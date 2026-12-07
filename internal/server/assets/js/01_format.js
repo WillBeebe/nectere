@@ -149,6 +149,154 @@
       .trim();
   }
 
+  function shortBucketLabel(bucketId) {
+    const raw = String(bucketId || '').trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    let label = raw;
+    if (lower.startsWith('unmapped:') || lower.startsWith('tier:') || lower.startsWith('cluster:')) {
+      const segs = raw.split(':').filter(Boolean);
+      const prefix = segs[0].toLowerCase();
+      const nonNumeric = segs.slice(1).filter((s) => !/^\d+(?:\.\d+)?$/.test(s));
+      if (prefix === 'cluster') {
+        label = nonNumeric.length ? `cluster:${nonNumeric[nonNumeric.length - 1]}` : 'cluster';
+      } else {
+        label = nonNumeric.length ? nonNumeric[nonNumeric.length - 1] : (segs.length > 1 ? segs[segs.length - 1] : prefix);
+      }
+    }
+    const stripped = label.replace(/^(?:quota|bucket)[-_:/]+/i, '').trim();
+    if (stripped) label = stripped;
+    return trim(label, 18);
+  }
+
+  function hasKnownQuota(m) {
+    if (!m || typeof m !== 'object') return false;
+    if (m.quota_known === false) return false;
+    if (m.quota_known === true) {
+      return m.quota_pct === undefined || m.quota_pct === null || Number.isFinite(Number(m.quota_pct));
+    }
+    return typeof m.quota_pct === 'number' && Number.isFinite(m.quota_pct);
+  }
+
+  function formatModelMetaCompact(m) {
+    if (!m || typeof m !== 'object') return '';
+    const parts = [];
+    if (hasKnownQuota(m)) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(m.quota_pct || 0))));
+      parts.push(`${pct}%`);
+    }
+    const bLabel = shortBucketLabel(m.bucket_id);
+    const unitUpper = String(m.unit || '').trim().toUpperCase();
+    if (bLabel) {
+      parts.push(unitUpper === 'WTU' ? `${bLabel} WTU` : bLabel);
+    } else if (unitUpper === 'WTU') {
+      parts.push('WTU');
+    }
+    if (m.disabled) {
+      parts.push('DISABLED');
+    } else if (m.frozen) {
+      parts.push('FROZEN');
+    } else if (m.verifier_reserve_active) {
+      parts.push('40% RES');
+    }
+    const cong = String(m.congestion_bucket || '').trim().toLowerCase();
+    if (!m.congestion_stale && (cong === 'degraded' || cong === 'slow')) {
+      parts.push(cong);
+    }
+    return parts.join(' · ');
+  }
+
+  function formatModelOptionLabel(m) {
+    if (!m || typeof m !== 'object') return '';
+    const base = String(m.label || m.model_enum || '').trim();
+    if (!base) return '';
+    const meta = formatModelMetaCompact(m);
+    return meta ? `${base} [${meta}]` : base;
+  }
+
+  function formatModelTooltip(m) {
+    if (!m || typeof m !== 'object') return '';
+    const parts = [];
+    const bucket = String(m.bucket_id || '').trim();
+    if (bucket) {
+      parts.push(`bucket: ${bucket}`);
+    }
+    const unitStr = String(m.unit || '').trim();
+    if (hasKnownQuota(m)) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(m.quota_pct || 0))));
+      parts.push(`quota: ${pct}%${unitStr ? ` ${unitStr}` : ''}`);
+    } else if (unitStr) {
+      parts.push(`unit: ${unitStr}`);
+    }
+    const resetRaw = String(m.reset_at || m.reset_time || '').trim();
+    if (resetRaw && !resetRaw.startsWith('0001-01-01')) {
+      parts.push(`reset: ${formatDateTime(resetRaw)}`);
+    }
+    const pool = String(m.serving_pool || '').trim();
+    const cong = String(m.congestion_bucket || '').trim().toLowerCase();
+    if (pool) {
+      const congNotes = [];
+      if (cong) congNotes.push(cong);
+      if (m.congestion_stale) congNotes.push('stale');
+      parts.push(congNotes.length ? `pool: ${pool} (${congNotes.join(', ')})` : `pool: ${pool}`);
+    } else if (cong) {
+      parts.push(`congestion: ${cong}${m.congestion_stale ? ' (stale)' : ''}`);
+    }
+    const roleTag = String(m.role_tag || '').trim();
+    if (roleTag) {
+      parts.push(`role: ${roleTag}`);
+    }
+    if (m.verifier_reserve_active) {
+      parts.push('verifier reserve active (40% floor)');
+    }
+    if (m.frozen) {
+      parts.push('frozen');
+    }
+    if (m.disabled) {
+      parts.push('disabled');
+    }
+    return parts.join(' · ');
+  }
+
+  function findModelInfo(models, modelEnum, modelLabel) {
+    if (!Array.isArray(models) || !models.length) return null;
+    const enumKey = String(modelEnum || '').trim();
+    const labelKey = String(modelLabel || '').trim();
+    if (enumKey) {
+      const byEnum = models.find((m) => m && m.model_enum === enumKey);
+      if (byEnum) return byEnum;
+    }
+    if (labelKey) {
+      const byLabel = models.find((m) => m && m.label === labelKey);
+      if (byLabel) return byLabel;
+      const lower = labelKey.toLowerCase();
+      const byCi = models.find((m) => {
+        if (!m) return false;
+        if (String(m.label || '').toLowerCase() === lower) return true;
+        if (String(m.model_enum || '').toLowerCase() === lower) return true;
+        return Array.isArray(m.alias_hints) && m.alias_hints.some((a) => String(a || '').toLowerCase() === lower);
+      });
+      if (byCi) return byCi;
+    }
+    return null;
+  }
+
+  function resolveModelMeta(models, modelEnum, modelLabel, bucketId) {
+    const matched = findModelInfo(models, modelEnum, modelLabel);
+    const cleanBucket = String(bucketId || '').trim();
+    if (matched) {
+      return cleanBucket && !matched.bucket_id ? { ...matched, bucket_id: cleanBucket } : matched;
+    }
+    if (cleanBucket) {
+      return {
+        label: String(modelLabel || '').trim(),
+        model_enum: String(modelEnum || '').trim(),
+        bucket_id: cleanBucket,
+      };
+    }
+    return null;
+  }
+
   function shortWorkspaceName(uri) {
     const clean = String(uri || '').replace(/^file:\/\//, '').replace(/\/+$/, '');
     if (!clean) return 'Inherited';
@@ -321,6 +469,12 @@
     formatRelativeAge,
     formatTokens,
     shortModelLabel,
+    shortBucketLabel,
+    formatModelMetaCompact,
+    formatModelOptionLabel,
+    formatModelTooltip,
+    findModelInfo,
+    resolveModelMeta,
     shortWorkspaceName,
     redactPaths,
     highlightMentions,

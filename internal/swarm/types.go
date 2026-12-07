@@ -99,44 +99,49 @@ type ActiveConvMeta struct {
 
 // MemberRecord tracks one named member of a Nexum Swarm.
 type MemberRecord struct {
-	Name              string         `json:"name"`
-	Role              string         `json:"role"` // coordinator | worker | verifier | planner
-	Agent             string         `json:"agent,omitempty"`
-	ConversationID    string         `json:"conversation_id"`
-	PublicID          string         `json:"public_id"`
-	ModelRequested    string         `json:"model_requested,omitempty"`
-	ModelEnum         string         `json:"model_enum,omitempty"`
-	ModelLabel        string         `json:"model_label,omitempty"`
-	ModelFamily       string         `json:"model_family,omitempty"` // anthropic | google | other
-	CostTier          string         `json:"cost_tier,omitempty"`    // trivial | standard | complex | critical
-	EscalationRung    int            `json:"escalation_rung,omitempty"`
-	Transport         string         `json:"transport,omitempty"` // local (default) | comlink
-	ComlinkPeer       string         `json:"comlink_peer,omitempty"`
-	ComlinkCallID     string         `json:"comlink_call_id,omitempty"`
-	PermissionPolicy  string         `json:"permission_policy,omitempty"`
-	WorkspaceMode     string         `json:"workspace_mode"` // inherit | worktree
-	Worktree          *worktree.Info `json:"worktree,omitempty"`
-	State             string         `json:"state"` // working | waiting | killed
-	WakeMode          string         `json:"wake_mode"`
-	WaitingExplicit   bool           `json:"waiting_explicit,omitempty"`
-	StartParked       bool           `json:"start_parked,omitempty"`
-	KickoffDelivered  bool           `json:"kickoff_delivered,omitempty"`
-	Brief             string         `json:"brief,omitempty"`
-	TaskPrefix        string         `json:"task_prefix,omitempty"`
-	LastReadSeq       uint64         `json:"last_read_seq"`
-	LastSeenPromptSeq uint64         `json:"last_seen_prompt_seq"`
-	LastWokenSeq      uint64         `json:"last_woken_seq"`
-	PendingWakeSeq    uint64         `json:"pending_wake_seq,omitempty"`
-	Inherited         bool           `json:"inherited,omitempty"`
-	RelevantBoardSeq  uint64         `json:"relevant_board_seq,omitempty"`
-	Subscriptions     []string       `json:"subscriptions,omitempty"`
-	ReviewsCompleted  int            `json:"reviews_completed,omitempty"`
-	NeedsRotation     bool           `json:"needs_rotation,omitempty"`
-	PostCount         int            `json:"post_count"`
-	QuestionsAnswered int            `json:"questions_answered,omitempty"`
-	PermissionsSolved int            `json:"permissions_solved,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	LastActiveAt      time.Time      `json:"last_active_at"`
+	Name               string         `json:"name"`
+	Role               string         `json:"role"` // coordinator | worker | verifier | planner
+	Agent              string         `json:"agent,omitempty"`
+	ConversationID     string         `json:"conversation_id"`
+	PublicID           string         `json:"public_id"`
+	ModelRequested     string         `json:"model_requested,omitempty"`
+	ModelEnum          string         `json:"model_enum,omitempty"`
+	ModelLabel         string         `json:"model_label,omitempty"`
+	ModelFamily        string         `json:"model_family,omitempty"` // anthropic | google | openai | other
+	CostTier           string         `json:"cost_tier,omitempty"`    // trivial | standard | complex | critical
+	BucketID           string         `json:"bucket_id,omitempty"`
+	OriginalModel      string         `json:"original_model,omitempty"`
+	FallbackFrom3P     bool           `json:"fallback_from_3p,omitempty"`
+	LastModelSwitchAt  time.Time      `json:"last_model_switch_at,omitempty"`
+	HorizontalSwitches int            `json:"horizontal_switches,omitempty"`
+	EscalationRung     int            `json:"escalation_rung,omitempty"`
+	Transport          string         `json:"transport,omitempty"` // local (default) | comlink
+	ComlinkPeer        string         `json:"comlink_peer,omitempty"`
+	ComlinkCallID      string         `json:"comlink_call_id,omitempty"`
+	PermissionPolicy   string         `json:"permission_policy,omitempty"`
+	WorkspaceMode      string         `json:"workspace_mode"` // inherit | worktree
+	Worktree           *worktree.Info `json:"worktree,omitempty"`
+	State              string         `json:"state"` // working | waiting | killed
+	WakeMode           string         `json:"wake_mode"`
+	WaitingExplicit    bool           `json:"waiting_explicit,omitempty"`
+	StartParked        bool           `json:"start_parked,omitempty"`
+	KickoffDelivered   bool           `json:"kickoff_delivered,omitempty"`
+	Brief              string         `json:"brief,omitempty"`
+	TaskPrefix         string         `json:"task_prefix,omitempty"`
+	LastReadSeq        uint64         `json:"last_read_seq"`
+	LastSeenPromptSeq  uint64         `json:"last_seen_prompt_seq"`
+	LastWokenSeq       uint64         `json:"last_woken_seq"`
+	PendingWakeSeq     uint64         `json:"pending_wake_seq,omitempty"`
+	Inherited          bool           `json:"inherited,omitempty"`
+	RelevantBoardSeq   uint64         `json:"relevant_board_seq,omitempty"`
+	Subscriptions      []string       `json:"subscriptions,omitempty"`
+	ReviewsCompleted   int            `json:"reviews_completed,omitempty"`
+	NeedsRotation      bool           `json:"needs_rotation,omitempty"`
+	PostCount          int            `json:"post_count"`
+	QuestionsAnswered  int            `json:"questions_answered,omitempty"`
+	PermissionsSolved  int            `json:"permissions_solved,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	LastActiveAt       time.Time      `json:"last_active_at"`
 }
 
 // PendingTaskDep captures a declared dependency on an upstream task before that
@@ -343,40 +348,41 @@ type AttentionEvent struct {
 
 // SwarmSnapshot is the complete durable state of one Nexum Swarm.
 type SwarmSnapshot struct {
-	SwarmID                string                   `json:"swarm_id"`
-	Title                  string                   `json:"title"`
-	GoalPurpose            string                   `json:"goal_purpose"`
-	Constraints            string                   `json:"constraints,omitempty"`
-	Status                 string                   `json:"status"`
-	PermissionPolicy       string                   `json:"permission_policy"`
-	AutoSettle             bool                     `json:"auto_settle,omitempty"`
-	AutoDispatch           bool                     `json:"auto_dispatch,omitempty"`
-	AutoEscalate           bool                     `json:"auto_escalate,omitempty"`
-	EscalationLadder       []string                 `json:"escalation_ladder,omitempty"`
-	MaxAutoRework          int                      `json:"max_auto_rework,omitempty"`
-	DefaultWitnessStrategy string                   `json:"default_witness_strategy,omitempty"`
-	DefaultWitnessCount    int                      `json:"default_witness_count,omitempty"`
-	PathLeaseMode          string                   `json:"path_lease_mode,omitempty"` // downgrade_to_read_on_report (default) | hold_through_review | release_on_report
-	Lineage                *SwarmLineage            `json:"lineage,omitempty"`
-	Recursion              *RecursionPolicy         `json:"recursion,omitempty"`
-	Budget                 *TreeBudget              `json:"budget,omitempty"`
-	PruneReason            string                   `json:"prune_reason,omitempty"`
-	PrunedAt               *time.Time               `json:"pruned_at,omitempty"`
-	WorkspaceURIs          []string                 `json:"workspace_uris,omitempty"`
-	CoordinatorConvID      string                   `json:"coordinator_conversation_id"`
-	SupervisorConvID       string                   `json:"supervisor_conversation_id,omitempty"`
-	NexumGoalID            string                   `json:"nexum_goal_id"`
-	NexumPlanHead          string                   `json:"nexum_plan_head"`
-	Height                 uint64                   `json:"height"`
-	BoardSeq               uint64                   `json:"board_seq"`
-	Members                map[string]*MemberRecord `json:"members"`
-	Tasks                  map[string]*TaskRecord   `json:"tasks"`
-	TaskOrder              []string                 `json:"task_order,omitempty"`
-	Accords                map[string]*AccordRecord `json:"accords,omitempty"`
-	AccordOrder            []string                 `json:"accord_order,omitempty"`
-	Attention              []AttentionEvent         `json:"attention,omitempty"`
-	CreatedAt              time.Time                `json:"created_at"`
-	UpdatedAt              time.Time                `json:"updated_at"`
+	SwarmID                  string                   `json:"swarm_id"`
+	Title                    string                   `json:"title"`
+	GoalPurpose              string                   `json:"goal_purpose"`
+	Constraints              string                   `json:"constraints,omitempty"`
+	Status                   string                   `json:"status"`
+	PermissionPolicy         string                   `json:"permission_policy"`
+	AutoSettle               bool                     `json:"auto_settle,omitempty"`
+	AutoDispatch             bool                     `json:"auto_dispatch,omitempty"`
+	AutoEscalate             bool                     `json:"auto_escalate,omitempty"`
+	EscalationLadder         []string                 `json:"escalation_ladder,omitempty"`
+	MaxAutoRework            int                      `json:"max_auto_rework,omitempty"`
+	DefaultWitnessStrategy   string                   `json:"default_witness_strategy,omitempty"`
+	DefaultWitnessCount      int                      `json:"default_witness_count,omitempty"`
+	RequireStrictCrossFamily bool                     `json:"require_strict_cross_family,omitempty"`
+	PathLeaseMode            string                   `json:"path_lease_mode,omitempty"` // downgrade_to_read_on_report (default) | hold_through_review | release_on_report
+	Lineage                  *SwarmLineage            `json:"lineage,omitempty"`
+	Recursion                *RecursionPolicy         `json:"recursion,omitempty"`
+	Budget                   *TreeBudget              `json:"budget,omitempty"`
+	PruneReason              string                   `json:"prune_reason,omitempty"`
+	PrunedAt                 *time.Time               `json:"pruned_at,omitempty"`
+	WorkspaceURIs            []string                 `json:"workspace_uris,omitempty"`
+	CoordinatorConvID        string                   `json:"coordinator_conversation_id"`
+	SupervisorConvID         string                   `json:"supervisor_conversation_id,omitempty"`
+	NexumGoalID              string                   `json:"nexum_goal_id"`
+	NexumPlanHead            string                   `json:"nexum_plan_head"`
+	Height                   uint64                   `json:"height"`
+	BoardSeq                 uint64                   `json:"board_seq"`
+	Members                  map[string]*MemberRecord `json:"members"`
+	Tasks                    map[string]*TaskRecord   `json:"tasks"`
+	TaskOrder                []string                 `json:"task_order,omitempty"`
+	Accords                  map[string]*AccordRecord `json:"accords,omitempty"`
+	AccordOrder              []string                 `json:"accord_order,omitempty"`
+	Attention                []AttentionEvent         `json:"attention,omitempty"`
+	CreatedAt                time.Time                `json:"created_at"`
+	UpdatedAt                time.Time                `json:"updated_at"`
 }
 
 // ProofVerificationItem reports offline verification of one TaskHandoff or AccordBundle.

@@ -3,9 +3,10 @@
   const {
     qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel,
     formatShortTime, formatDateTime, elapsedBetween, shortModelLabel,
-    shortWorkspaceName, redactPaths, highlightMentions, hasBlockingDissent,
-    taskBucket, accordBucket, glyphIdForBucket, toneForBucket,
-    pillClassForBucket, glyphHtml, renderTokenPopover,
+    formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip,
+    resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,
+    hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket,
+    toneForBucket, pillClassForBucket, glyphHtml, renderTokenPopover,
   } = N.fmt;
 
   let swarmGraph = null;
@@ -1736,14 +1737,16 @@
       if (stFilter === 'working' && m.state !== 'working') return false;
       if (q) {
         const leased = activeTasksByAssignee[m.name]?.name || '';
-        const hay = `@${m.name} ${m.role} ${m.model_label || ''} ${leased} ${m.state || ''}`.toLowerCase();
+        const hay = `@${m.name} ${m.role} ${m.model_label || ''} ${m.bucket_id || ''} ${m.original_model || ''} ${leased} ${m.state || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
 
     const expandedKey = Array.from(N.state.expandedMembers).sort().join(',');
-    const sig = `${sw.swarm_id}|${sw.updated_at || ''}|${stFilter}|${q}|${N.state.models.length}|${expandedKey}|${filtered.map((m) => `${m.name}:${m.state}:${m.model_label}:${activeTasksByAssignee[m.name]?.name || ''}`).join(',')}`;
+    const modelsSig = N.state.models.map((x) => `${x.model_enum || ''}:${x.bucket_id || ''}:${x.unit || ''}:${x.quota_known ? Math.round(x.quota_pct || 0) : ''}:${x.frozen ? 1 : 0}:${x.verifier_reserve_active ? 1 : 0}:${x.disabled ? 1 : 0}:${x.serving_pool || ''}:${x.congestion_stale ? '' : (x.congestion_bucket || '')}`).join(';');
+    const memberSig = filtered.map((m) => `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}:${m.fallback_from_3p ? 1 : 0}:${m.original_model || ''}:${m.horizontal_switches || 0}:${activeTasksByAssignee[m.name]?.name || ''}`).join(',');
+    const sig = `${sw.swarm_id}|${sw.updated_at || ''}|${stFilter}|${q}|${modelsSig}|${expandedKey}|${memberSig}`;
     if (sig === N.state.lastMembersRenderSig) return;
     N.state.lastMembersRenderSig = sig;
 
@@ -1759,26 +1762,49 @@
       const expanded = N.state.expandedMembers.has(m.name);
       const bucket = m.state === 'working' ? 'running' : m.state === 'waiting' ? 'waiting' : 'cancelled';
       const curModel = m.model_label || m.agent || 'Default model';
-      const subParts = [shortModelLabel(curModel)];
-      if (leased) subParts.push(leased.name);
-      else subParts.push(formatStatusLabel(m.state || 'waiting'));
-      if (m.transport === 'comlink') subParts.push('Comlink');
+      const modelMeta = resolveModelMeta(N.state.models, m.model_enum, m.model_label, m.bucket_id);
+      const modelTip = formatModelTooltip(modelMeta);
+      const modelCompact = modelMeta ? formatModelMetaCompact(modelMeta) : '';
+      const modelShort = shortModelLabel(curModel);
+      const modelDisplay = modelCompact ? `${modelShort} [${modelCompact}]` : modelShort;
+      const modelSpanHtml = modelTip
+        ? `<span class="member-model-label" title="${esc(modelTip)}">${esc(modelDisplay)}</span>`
+        : esc(modelDisplay);
+
+      const subRest = [];
+      if (leased) subRest.push(leased.name);
+      else subRest.push(formatStatusLabel(m.state || 'waiting'));
+      if (m.transport === 'comlink') subRest.push('Comlink');
+      const subLineHtml = `${modelSpanHtml}${subRest.length ? esc(` · ${subRest.join(' · ')}`) : ''}`;
+
+      const fallbackTip = m.original_model
+        ? `Fallback from ${m.original_model} to Google (${curModel}) due to 3P quota exhaustion`
+        : `Fallback from 3P to Google (${curModel}) due to 3P quota exhaustion`;
+      const fallbackBadgeHtml = m.fallback_from_3p
+        ? `<span class="pill pill-warn" title="${esc(fallbackTip)}">3P→G</span>`
+        : '';
 
       let drawerHtml = '';
       if (expanded) {
-        let modelCtrl = `<span class="muted-text">${esc(curModel)}</span>`;
+        let modelCtrl = `<span class="muted-text"${modelTip ? ` title="${esc(modelTip)}"` : ''}>${esc(curModel)}${modelCompact ? ` [${esc(modelCompact)}]` : ''}</span>`;
         if (!isCoord && isAlive && N.state.models.length) {
+          const isCurOption = (x) => x.label === curModel || (m.model_enum && x.model_enum === m.model_enum);
+          const prevModelVal = modelMeta ? (modelMeta.label || modelMeta.model_enum || curModel) : curModel;
           const opts = [];
-          if (!N.state.models.some((x) => x.label === curModel)) {
-            opts.push(`<option value="${esc(curModel)}" selected>${esc(curModel)}</option>`);
+          if (!N.state.models.some(isCurOption)) {
+            const curOptLabel = modelCompact ? `${curModel} [${modelCompact}]` : curModel;
+            opts.push(`<option value="${esc(curModel)}" selected${modelTip ? ` title="${esc(modelTip)}"` : ''}>${esc(curOptLabel)}</option>`);
           }
           for (const mod of N.state.models) {
-            opts.push(`<option value="${esc(mod.label)}"${mod.label === curModel ? ' selected' : ''}>${esc(mod.label)}</option>`);
+            const optVal = mod.label || mod.model_enum || '';
+            const optText = formatModelOptionLabel(mod) || optVal;
+            const optTip = formatModelTooltip(mod);
+            opts.push(`<option value="${esc(optVal)}"${isCurOption(mod) ? ' selected' : ''}${optTip ? ` title="${esc(optTip)}"` : ''}>${esc(optText)}</option>`);
           }
           modelCtrl = `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <label for="mod-sel-${esc(m.name)}">Model</label>
-              <select id="mod-sel-${esc(m.name)}" class="model-select" data-mem-model="${esc(m.name)}" data-prev-model="${esc(curModel)}">${opts.join('')}</select>
+              <select id="mod-sel-${esc(m.name)}" class="model-select" data-mem-model="${esc(m.name)}" data-prev-model="${esc(prevModelVal)}"${modelTip ? ` title="${esc(modelTip)}"` : ''}>${opts.join('')}</select>
             </div>
           `;
         }
@@ -1788,6 +1814,17 @@
           ['Wake mode', m.wake_mode || 'mentions', true],
           ['Public ID', m.public_id ? `${m.public_id.slice(0, 18)}…` : '—', true],
         ];
+        const effBucket = m.bucket_id || modelMeta?.bucket_id || '';
+        if (effBucket) metaRows.push(['Bucket', effBucket, true]);
+        if (m.fallback_from_3p) {
+          metaRows.push(['3P fallback', m.original_model ? `from ${m.original_model}` : 'active', true]);
+        }
+        if (m.horizontal_switches) {
+          const swAt = m.last_model_switch_at && !String(m.last_model_switch_at).startsWith('0001-01-01')
+            ? ` · ${formatShortTime(m.last_model_switch_at)}`
+            : '';
+          metaRows.push(['Model switches', `${m.horizontal_switches}${swAt}`, false]);
+        }
         if (m.cost_tier) metaRows.push(['Cost tier', m.cost_tier, true]);
         if (m.escalation_rung) metaRows.push(['Escalation', `rung ${m.escalation_rung}`, false]);
         if (m.transport === 'comlink') metaRows.push(['Comlink peer', m.comlink_peer || 'connected', true]);
@@ -1819,8 +1856,9 @@
                 <div class="member-top-line">
                   <span class="member-name">@${esc(m.name)}</span>
                   <span class="member-role${m.role === 'verifier' ? ' is-verifier' : ''}">${esc(sentenceCase(m.role))}</span>
+                  ${fallbackBadgeHtml}
                 </div>
-                <div class="member-sub-line">${esc(subParts.join(' · '))}</div>
+                <div class="member-sub-line">${subLineHtml}</div>
               </div>
             </button>
             ${m.conversation_id ? `<button type="button" class="btn-ghost btn-icon member-hop-btn" data-mem-open="${esc(m.conversation_id)}" aria-label="Open @${esc(m.name)} chat" title="Open @${esc(m.name)} chat">↗</button>` : ''}

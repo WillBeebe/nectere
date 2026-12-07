@@ -54,7 +54,18 @@ their assigned goal is genuinely satisfied.
    `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` as automatic
    `flash-lite` quota-exhaustion fallback; `neon-xhigh` only for genuinely
    hard deep-reasoning bottlenecks; cross-family `hydrogen-high` + `opus-high`
-   for verifiers), concise `<=200 lines` work reports, batch Nexum primitives
+   for verifiers), multi-bucket `BucketQuotaController` routing (3-tier
+   resolution via host Language Server metadata, reset-window clustering, and
+   isolated per-model fallback with auto-enrollment for Google/Anthropic/OpenAI;
+   Op A cross-bucket spillover with `allow_spillover: true` for explicit pins,
+   Op B `2%–15%` WTU soft effort throttling, Op C opt-in
+   `NECTERE_CONGESTION_PICKER_PATH` 15m fail-open congestion rerouting, Op D
+   same-family disabled-variant substitution; `NECTERE_VERIFIER_RESERVE_PCT`
+   default `40%` single-bucket verifier reserve down to `2%`; automatic
+   3P-exhausted `<=2%`/disabled fallback to equivalent-rank checkpoint-diverse
+   Google models with auto-restore `>2%`, or opt-in
+   `require_strict_cross_family: true` to block), concise `<=200 lines` work
+   reports, batch Nexum primitives
    (`nex_task_create(tasks=[...])`, `nex_worker_spawn(members=[...])`,
    `nex_task_resolve(tasks=[...])`), and zero-token `nex_wait` parking
    (`wake_mode: "mentions"|"events"|"any"`) without polling loops.

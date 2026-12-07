@@ -414,12 +414,22 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "language server client unavailable"})
 		return
 	}
+	if s.cfg.Swarms != nil {
+		enriched, err := s.cfg.Swarms.EnrichedModels(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
+		return
+	}
 	models, err := s.cfg.LS.GetModels(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+	enriched := swarm.ModelMetadataForAPI(models, nil, swarm.DefaultCongestionLoader().Snapshot())
+	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {

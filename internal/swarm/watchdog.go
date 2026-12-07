@@ -669,6 +669,9 @@ func (w *swarmWatchdog) ensureSupervisorConv(ctx context.Context, target watched
 		Title:          fmt.Sprintf("[Nectere Supervisor] %s", shortStr(target.swarmID, 12)),
 	})
 	if err != nil {
+		if lsclient.IsRateLimitErr(err) && w.mgr != nil {
+			w.mgr.recordModel429(resolved.Enum, resolved.Label)
+		}
 		return "", "", "", false, err
 	}
 	w.coordConvs[target.swarmID] = cid
@@ -738,6 +741,9 @@ Respond ONLY with valid JSON:
 				PlanModel:       planModel,
 				ClientMessageID: msgID,
 			}); sErr != nil {
+				if lsclient.IsRateLimitErr(sErr) && w.mgr != nil {
+					w.mgr.recordModel429(planModel, "")
+				}
 				return "", sErr
 			}
 			if _, wErr := w.ls.WaitForConversationFullyIdle(ctx, cid, true); wErr != nil {

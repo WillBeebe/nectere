@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,12 +124,14 @@ type Manager struct {
 	pollInterval     time.Duration
 	forceLLMGoalGate bool
 
-	mu              sync.Mutex
-	coordFallbackMu sync.Mutex
-	runs            map[string]*RunState
-	cancels         map[string]context.CancelFunc
-	wg              sync.WaitGroup
-	onChange        atomic.Pointer[func(runID, status string)]
+	mu                 sync.Mutex
+	coordFallbackMu    sync.Mutex
+	runs               map[string]*RunState
+	cancels            map[string]context.CancelFunc
+	wg                 sync.WaitGroup
+	onChange           atomic.Pointer[func(runID, status string)]
+	fallbackBucketCtrl *swarm.BucketQuotaController
+	fallbackCongestion *swarm.CongestionLoader
 }
 
 // SetChangeListener registers a lightweight non-blocking observer notified
@@ -260,8 +263,22 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	runID := newRunID()
 	now := time.Now().UTC()
 
-	nodes := make(map[string]*NodeRunState, len(plan.Pipeline.Nodes))
-	for _, n := range plan.Pipeline.Nodes {
+	effectivePlan := plan
+	if plan.Pipeline.Coordinator.IsEnabled() || strings.TrimSpace(plan.Pipeline.Coordinator.Model) != "" {
+		coordReq := nonEmpty(plan.Pipeline.Coordinator.Model, schema.DefaultCoordinatorModel)
+		coordRes, _, err := m.resolveModelWithCascade(ctx, coordReq, swarm.RoleCoordinator, 0, "", "")
+		if err != nil {
+			return nil, fmt.Errorf("coordinator model resolution failed: %w", err)
+		}
+		if coordRes.Enum != "" && coordRes.Enum != plan.Pipeline.Coordinator.Model {
+			cloned := *plan
+			cloned.Pipeline.Coordinator.Model = coordRes.Enum
+			effectivePlan = &cloned
+		}
+	}
+
+	nodes := make(map[string]*NodeRunState, len(effectivePlan.Pipeline.Nodes))
+	for _, n := range effectivePlan.Pipeline.Nodes {
 		ns := &NodeRunState{
 			ID:             n.ID,
 			Name:           n.Name,
@@ -274,27 +291,27 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 			Status:         NodeStatusPending,
 		}
 		if strings.TrimSpace(n.Model) != "" {
-			res, err := m.ls.ResolveModel(ctx, n.Model)
+			res, note, err := m.resolveModelWithCascade(ctx, n.Model, roleForNode(n), 0, "", "")
 			if err != nil {
 				return nil, fmt.Errorf("node %q model resolution failed: %w", n.ID, err)
 			}
 			ns.ModelEnum = res.Enum
 			ns.ModelLabel = res.Label
-			ns.ModelWarning = res.Warning
+			ns.ModelWarning = joinModelNotes(res.Warning, note)
 		}
 		nodes[n.ID] = ns
 	}
-	gates := make(map[string]*GateRunState, len(plan.Pipeline.Gates))
-	for _, g := range plan.Pipeline.Gates {
+	gates := make(map[string]*GateRunState, len(effectivePlan.Pipeline.Gates))
+	for _, g := range effectivePlan.Pipeline.Gates {
 		gates[g.ID] = &GateRunState{ID: g.ID, Status: "pending"}
 	}
 
 	st := &RunState{
 		RunID:               runID,
-		PipelineName:        plan.Pipeline.Name,
-		PipelineDescription: plan.Pipeline.Description,
-		Pipeline:            plan.Pipeline,
-		Layers:              plan.Layers,
+		PipelineName:        effectivePlan.Pipeline.Name,
+		PipelineDescription: effectivePlan.Pipeline.Description,
+		Pipeline:            effectivePlan.Pipeline,
+		Layers:              effectivePlan.Layers,
 		Inputs:              resolvedInputs,
 		WorkspaceURIs:       slices.Clone(workspaceURIs),
 		Status:              RunStatusRunning,
@@ -315,7 +332,7 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.executeRun(runCtx, plan, runID)
+		m.executeRun(runCtx, effectivePlan, runID)
 	}()
 	return snap, nil
 }
@@ -797,6 +814,7 @@ func (m *Manager) runSingleNode(
 	tmplCtx := m.buildTemplateContextLocked(st, inputs)
 	ns := st.Nodes[node.ID]
 	modelEnum := ns.ModelEnum
+	modelLabel := ns.ModelLabel
 
 	var pinnedDeps []nexumledger.PinnedDep
 	var upstreamInputs []nex.NamedArtifact
@@ -863,10 +881,52 @@ func (m *Manager) runSingleNode(
 			lastErr = ctx.Err()
 			break
 		}
+		if attemptIdx > 0 && (strings.TrimSpace(node.Model) != "" || strings.TrimSpace(modelEnum) != "") {
+			prevEnum := modelEnum
+			prevLabel := modelLabel
+			reqModel := nonEmpty(node.Model, prevEnum)
+			nextRes, note, resErr := m.resolveModelWithCascade(ctx, reqModel, roleForNode(node), attemptIdx, prevEnum, prevLabel)
+			if resErr != nil {
+				if errors.Is(resErr, swarm.ErrStrictCrossFamilyExhausted) {
+					lastErr = resErr
+					break
+				}
+			} else if nextRes.Enum != "" && !strings.EqualFold(nextRes.Enum, prevEnum) {
+				modelEnum = nextRes.Enum
+				modelLabel = nextRes.Label
+				escNote := note
+				if escNote == "" {
+					escNote = fmt.Sprintf("retry attempt %d switched model %s -> %s", attemptIdx+1, nonEmpty(prevLabel, prevEnum), nonEmpty(modelLabel, modelEnum))
+				}
+				m.mu.Lock()
+				ns := st.Nodes[node.ID]
+				ns.ModelEnum = modelEnum
+				ns.ModelLabel = modelLabel
+				ns.ModelWarning = joinModelNotes(ns.ModelWarning, joinModelNotes(nextRes.Warning, escNote))
+				prevConvID := ns.ConversationID
+				st.UpdatedAt = time.Now().UTC()
+				m.persistLocked(st)
+				m.mu.Unlock()
+				m.recordCoordinatorEvent(runID, coordinator.Event{
+					NodeID:         node.ID,
+					ConversationID: prevConvID,
+					Kind:           "model_escalated",
+					Summary:        escNote,
+					Detail:         fmt.Sprintf("%s (%s) -> %s (%s)", prevLabel, prevEnum, modelLabel, modelEnum),
+				})
+			} else if nextRes.Label != "" && prevLabel == "" {
+				modelLabel = nextRes.Label
+			}
+		}
 		attempt, err := ledger.RegisterAndClaimTask(node.ID, renderedGoal, renderedAcceptance, pinnedDeps, nexGateDeps, uint64(attemptIdx))
 		if err != nil {
 			lastErr = err
 			continue
+		}
+		releaseAttemptForRetry := func(reasonErr error) {
+			if attemptIdx+1 < maxAttempts && reasonErr != nil {
+				_, _ = ledger.CompleteAttempt(attempt, nex.TaskRejected, "", reasonErr.Error(), upstreamInputs)
+			}
 		}
 
 		// Acquire or reuse conversation based on SessionMode.
@@ -875,12 +935,14 @@ func (m *Manager) runSingleNode(
 		case schema.SessionModeContinue:
 			if sessionFromConvID == "" {
 				lastErr = fmt.Errorf("continue_session from %q has no conversation ID", node.SessionFrom)
+				releaseAttemptForRetry(lastErr)
 				continue
 			}
 			convID = sessionFromConvID
 		case schema.SessionModeFork:
 			if sessionFromConvID == "" {
 				lastErr = fmt.Errorf("fork_session from %q has no conversation ID", node.SessionFrom)
+				releaseAttemptForRetry(lastErr)
 				continue
 			}
 			convID, err = m.ls.StartCascade(ctx, lsclient.StartCascadeParams{
@@ -893,7 +955,9 @@ func (m *Manager) runSingleNode(
 				Title:          fmt.Sprintf("[Nectere Fork] %s / %s", plan.Pipeline.Name, node.Name),
 			})
 			if err != nil {
+				m.recordRateLimitErr(err, modelEnum, modelLabel)
 				lastErr = err
+				releaseAttemptForRetry(lastErr)
 				continue
 			}
 		default: // new_session
@@ -905,7 +969,9 @@ func (m *Manager) runSingleNode(
 				Title:          fmt.Sprintf("[Nectere] %s / %s", plan.Pipeline.Name, node.Name),
 			})
 			if err != nil {
+				m.recordRateLimitErr(err, modelEnum, modelLabel)
 				lastErr = err
+				releaseAttemptForRetry(lastErr)
 				continue
 			}
 		}
@@ -948,7 +1014,9 @@ func (m *Manager) runSingleNode(
 				IsInitialSwarm:   false,
 				WaitSwarmSettled: waitSwarm,
 			})
-			if err == nil {
+			if err != nil {
+				m.recordRateLimitErr(err, modelEnum, modelLabel)
+			} else {
 				fastOK, fastAssessment, fallbackReason := m.verifyNexumSwarmGoalGate(execRes.NexumSwarmID, node, execRes.Output)
 				if fastOK {
 					execRes.Outcome = nex.TaskAccepted
@@ -982,9 +1050,13 @@ func (m *Manager) runSingleNode(
 				IsInitialSwarm:   node.Swarm && !isNexumSwarm,
 				WaitSwarmSettled: waitSwarm,
 			})
+			if err != nil {
+				m.recordRateLimitErr(err, modelEnum, modelLabel)
+			}
 		}
 		if err != nil {
 			lastErr = err
+			releaseAttemptForRetry(lastErr)
 			continue
 		}
 
@@ -1559,6 +1631,7 @@ func (m *Manager) runNexumFallbackGoalGate(
 			WaitSwarmSettled: waitSwarm,
 		})
 		if err != nil {
+			m.recordRateLimitErr(err, modelEnum, "")
 			return turn1Res, err
 		}
 		nextRes.Turns += turn1Res.Turns
@@ -1619,12 +1692,15 @@ func (m *Manager) judgeFallbackGoalGate(
 	coordModel := nonEmpty(coordSpec.Model, schema.DefaultCoordinatorModel)
 	coordAgent := nonEmpty(coordSpec.Agent, schema.DefaultCoordinatorAgent)
 
-	resolved, err := m.ls.ResolveModel(ctx, coordModel)
+	resolved, _, err := m.resolveModelWithCascade(ctx, coordModel, swarm.RoleCoordinator, 0, "", "")
 	if err != nil {
 		return fallbackGoalGateVerdict{}, fmt.Errorf("resolve coordinator model %q: %w", coordModel, err)
 	}
 
-	coordConvID := sup.CoordinatorConversationID()
+	var coordConvID string
+	if sup != nil {
+		coordConvID = sup.CoordinatorConversationID()
+	}
 	if coordConvID == "" {
 		m.mu.Lock()
 		if st, ok := m.runs[runID]; ok {
@@ -1645,6 +1721,7 @@ func (m *Manager) judgeFallbackGoalGate(
 			Title:          fmt.Sprintf("[Nectere Coordinator] %s (%s)", plan.Pipeline.Name, shortRun),
 		})
 		if err != nil {
+			m.recordRateLimitErr(err, resolved.Enum, resolved.Label)
 			return fallbackGoalGateVerdict{}, fmt.Errorf("start dag-coordinator conversation: %w", err)
 		}
 		m.mu.Lock()
@@ -1688,6 +1765,7 @@ Respond ONLY with valid JSON:
 		PlanModel:       resolved.Enum,
 		ClientMessageID: msgID,
 	}); err != nil {
+		m.recordRateLimitErr(err, resolved.Enum, resolved.Label)
 		return fallbackGoalGateVerdict{}, fmt.Errorf("send to dag-coordinator: %w", err)
 	}
 	if _, err := m.ls.WaitForConversationFullyIdle(ctx, coordConvID, true); err != nil {
@@ -1722,4 +1800,292 @@ func extractFallbackJSONObject(s string) string {
 		return strings.TrimSpace(s[start : end+1])
 	}
 	return ""
+}
+
+func (m *Manager) cascadeControllers() (*swarm.BucketQuotaController, swarm.CongestionSnapshot) {
+	m.mu.Lock()
+	sm := m.swarms
+	if sm == nil {
+		if m.fallbackBucketCtrl == nil {
+			m.fallbackBucketCtrl = swarm.NewBucketQuotaController(64)
+		}
+		if m.fallbackCongestion == nil {
+			m.fallbackCongestion = swarm.DefaultCongestionLoader()
+		}
+		bc := m.fallbackBucketCtrl
+		cl := m.fallbackCongestion
+		m.mu.Unlock()
+		return bc, cl.Snapshot()
+	}
+	m.mu.Unlock()
+
+	bc := sm.BucketController()
+	if bc == nil {
+		m.mu.Lock()
+		if m.fallbackBucketCtrl == nil {
+			m.fallbackBucketCtrl = swarm.NewBucketQuotaController(64)
+		}
+		bc = m.fallbackBucketCtrl
+		m.mu.Unlock()
+	}
+	return bc, sm.CongestionSnapshot()
+}
+
+func (m *Manager) recordRateLimitErr(err error, enum, label string) {
+	if m == nil || err == nil || !lsclient.IsRateLimitErr(err) {
+		return
+	}
+	bc, _ := m.cascadeControllers()
+	if bc == nil {
+		return
+	}
+	if bid := bc.BucketForModel(enum, label); bid != "" {
+		bc.RecordBucket429(bid)
+	}
+}
+
+func roleForNode(n schema.NodeSpec) string {
+	ag := strings.ToLower(strings.TrimSpace(n.Agent))
+	switch {
+	case ag == "nexum-verifier" || ag == "red-team-auditor" || strings.Contains(ag, "verifier") || strings.Contains(ag, "auditor"):
+		return swarm.RoleVerifier
+	case ag == "dag-coordinator" || strings.Contains(ag, "coordinator"):
+		return swarm.RoleCoordinator
+	default:
+		return swarm.RoleWorker
+	}
+}
+
+func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
+	q := strings.TrimSpace(requested)
+	if q == "" {
+		return false
+	}
+	if _, _, fam, _, ok := swarm.CanonicalModelSpec(q); ok {
+		return strings.EqualFold(fam, "anthropic")
+	}
+	var buckets map[string]swarm.BucketMeta
+	ensureBuckets := func() map[string]swarm.BucketMeta {
+		if buckets == nil {
+			buckets = swarm.ResolveVirtualBuckets(models)
+		}
+		return buckets
+	}
+	checkModel := func(mdl lsclient.ModelInfo) bool {
+		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && strings.EqualFold(meta.Family, "anthropic") {
+			return true
+		}
+		switch swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q) {
+		case "opus-5.5", "sonnet-5.5":
+			return true
+		}
+		return false
+	}
+	for _, mdl := range models {
+		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {
+			return checkModel(mdl)
+		}
+	}
+	qLow := strings.ToLower(q)
+	for _, mdl := range models {
+		for _, h := range mdl.AliasHints {
+			if strings.EqualFold(strings.TrimSpace(h), qLow) {
+				return checkModel(mdl)
+			}
+		}
+	}
+	for _, mdl := range models {
+		if strings.Contains(strings.ToLower(mdl.Label), qLow) {
+			return checkModel(mdl)
+		}
+	}
+	switch swarm.InferModelCheckpoint("", "", q) {
+	case "opus-5.5", "sonnet-5.5":
+		return true
+	}
+	return strings.Contains(qLow, "claude") ||
+		strings.Contains(qLow, "opus") ||
+		strings.Contains(qLow, "sonnet") ||
+		strings.Contains(qLow, "haiku")
+}
+
+func joinModelNotes(a, b string) string {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	case strings.Contains(a, b):
+		return a
+	default:
+		return a + "; " + b
+	}
+}
+
+func (m *Manager) resolveModelWithCascade(ctx context.Context, requested, role string, attempt int, prevEnum, prevLabel string) (lsclient.ResolvedModel, string, error) {
+	if m == nil || m.ls == nil {
+		return lsclient.ResolvedModel{}, "", fmt.Errorf("language server client unavailable")
+	}
+
+	reqTrim := strings.TrimSpace(requested)
+	lowReq := strings.ToLower(reqTrim)
+	isAuto := lowReq == "auto" || strings.HasPrefix(lowReq, "auto:") || reqTrim == ""
+	costTier := ""
+	effectiveReq := reqTrim
+	if strings.HasPrefix(lowReq, "auto:") {
+		tierSpec := strings.TrimSpace(lowReq[len("auto:"):])
+		costTier = swarm.NormalizeCostTier(tierSpec)
+		if mapped := swarm.ModelForCostTier(costTier); mapped != "" {
+			effectiveReq = mapped
+		} else {
+			effectiveReq = "auto"
+		}
+	} else if lowReq == "auto" || reqTrim == "" {
+		effectiveReq = "auto"
+	}
+
+	offlineFallbackQuery := func() string {
+		if !isAuto {
+			return reqTrim
+		}
+		if costTier != "" {
+			if mapped := swarm.ModelForCostTier(costTier); mapped != "" {
+				return mapped
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(role), swarm.RoleVerifier) {
+			return "opus-high"
+		}
+		return "hydrogen-high"
+	}
+
+	prevEnumTrim := strings.TrimSpace(prevEnum)
+	prevLabelTrim := strings.TrimSpace(prevLabel)
+
+	bc, cong := m.cascadeControllers()
+	models, err := m.ls.GetModels(ctx)
+	if err != nil || len(models) == 0 {
+		if attempt > 0 && prevEnumTrim != "" {
+			return lsclient.ResolvedModel{Enum: prevEnumTrim, Label: prevLabelTrim}, "", nil
+		}
+		res, rErr := m.ls.ResolveModel(ctx, offlineFallbackQuery())
+		return res, "", rErr
+	}
+	if bc != nil {
+		bc.UpdateFromModels(models)
+	}
+
+	if attempt > 0 && prevEnumTrim != "" {
+		var prevModel lsclient.ModelInfo
+		var prevFound bool
+		for _, mdl := range models {
+			if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), prevEnumTrim) {
+				prevModel = mdl
+				prevFound = true
+				break
+			}
+		}
+		resolvedPrevLabel := nonEmpty(prevModel.Label, prevLabelTrim)
+		prevRank := swarm.InferModelCostRank(resolvedPrevLabel, prevEnumTrim, "")
+
+		// Omit the stale original YAML request from CurrentRequested so lower-ranked
+		// starting specs (e.g. flash-lite, auto:trivial, hydrogen-medium) cannot
+		// pollute curRank on retry 2+ and stall or oscillate vertical escalation.
+		alias, nextEnum, nextLabel, _, rungNote, fb3P, ok := swarm.SelectNextVerticalRung(swarm.VerticalEscalationRequest{
+			CurrentEnum:      prevEnumTrim,
+			CurrentLabel:     resolvedPrevLabel,
+			CurrentRequested: "",
+			Role:             role,
+			Models:           models,
+			Buckets:          bc,
+			Congestion:       cong,
+		})
+		if !ok && strings.Contains(rungNote, swarm.ErrStrictCrossFamilyExhausted.Error()) {
+			return lsclient.ResolvedModel{}, "", swarm.ErrStrictCrossFamilyExhausted
+		}
+		if ok && strings.TrimSpace(nextEnum) != "" {
+			nextRank := swarm.InferModelCostRank(nextLabel, nextEnum, alias)
+			if fb3P || nextRank >= prevRank {
+				note := strings.TrimSpace(rungNote)
+				if note == "" {
+					if fb3P {
+						note = fmt.Sprintf("3P exhausted during retry escalation -> %s (%s)", nextLabel, alias)
+					} else {
+						note = fmt.Sprintf("retry attempt %d vertical escalation -> %s (%s)", attempt+1, nextLabel, alias)
+					}
+				}
+				return lsclient.ResolvedModel{Enum: nextEnum, Label: nextLabel}, note, nil
+			}
+		}
+
+		// Never fall through to the original (potentially lower-ranked) YAML request
+		// when already at the vertical ceiling or when no higher rung is eligible.
+		// If the current model is hard-unavailable, allow non-downgrading lateral
+		// spillover anchored on prevEnum; otherwise keep the current escalated model.
+		prevHardUnavailable := !prevFound || prevModel.Disabled
+		if !prevHardUnavailable && bc != nil {
+			if bid := bc.BucketForModel(prevEnumTrim, resolvedPrevLabel); bid != "" {
+				if bc.IsBucketFrozen(bid) || bc.Recent429Count(bid) >= 2 {
+					prevHardUnavailable = true
+				}
+			}
+			if !prevHardUnavailable && isAnthropicModelQuery(nonEmpty(prevEnumTrim, resolvedPrevLabel), models) && bc.IsFamilyExhausted("anthropic") {
+				prevHardUnavailable = true
+			}
+		}
+		if prevHardUnavailable {
+			dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{
+				Requested:      prevEnumTrim,
+				Role:           role,
+				AllowSpillover: true,
+				IsAuto:         false,
+				Buckets:        bc,
+				Congestion:     cong,
+			})
+			if cErr != nil {
+				if errors.Is(cErr, swarm.ErrStrictCrossFamilyExhausted) {
+					return lsclient.ResolvedModel{}, "", cErr
+				}
+			} else if strings.TrimSpace(dec.Resolved.Enum) != "" {
+				candRank := swarm.InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, dec.Alias)
+				if dec.FallbackFrom3P || candRank >= prevRank {
+					note := strings.TrimSpace(dec.Note)
+					if note == "" && dec.Cascaded {
+						note = fmt.Sprintf("cascaded %s -> %s (%s)", nonEmpty(resolvedPrevLabel, prevEnumTrim), dec.Resolved.Label, dec.Alias)
+					}
+					return dec.Resolved, note, nil
+				}
+			}
+		}
+		return lsclient.ResolvedModel{Enum: prevEnumTrim, Label: resolvedPrevLabel}, "", nil
+	}
+
+	isAnthropic := isAnthropicModelQuery(effectiveReq, models)
+	allowSpillover := isAuto || swarm.IsLiteCascadeQuery(reqTrim) || (isAnthropic && bc != nil && bc.IsFamilyExhausted("anthropic"))
+	passIsAuto := strings.EqualFold(effectiveReq, "auto")
+
+	dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{
+		Requested:      effectiveReq,
+		Role:           role,
+		CostTier:       costTier,
+		AllowSpillover: allowSpillover,
+		IsAuto:         passIsAuto,
+		Buckets:        bc,
+		Congestion:     cong,
+	})
+	if cErr != nil {
+		if errors.Is(cErr, swarm.ErrStrictCrossFamilyExhausted) {
+			return lsclient.ResolvedModel{}, "", cErr
+		}
+		res, rErr := m.ls.ResolveModel(ctx, offlineFallbackQuery())
+		return res, "", rErr
+	}
+
+	note := strings.TrimSpace(dec.Note)
+	if note == "" && dec.Cascaded {
+		note = fmt.Sprintf("cascaded %s -> %s (%s)", nonEmpty(reqTrim, effectiveReq), dec.Resolved.Label, dec.Alias)
+	}
+	return dec.Resolved, note, nil
 }

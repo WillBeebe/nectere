@@ -131,13 +131,56 @@ type Manager struct {
 	localActive          *localActiveIndex           // per-host NECTERE_MAX_LOCAL_ACTIVE tracker
 	maxLocalActive       int
 	quotaCtrl            *FamilyQuotaController
+	bucketCtrl           *BucketQuotaController
+	congestion           *CongestionLoader
 	latencyTracker       *LatencyTracker
 	lineageClockNow      func() time.Time
 	aimdSlotsMu          sync.Mutex
-	aimdTaskSlots        map[string]string // "swarmID:taskName" -> family
+	aimdTaskSlots        map[string]aimdTaskSlot // "swarmID:taskName" -> family/bucket/429 tracking
 	escalationNotifier   EscalationNotifier
 	federationDispatcher FederationDispatcher
 	onChange             atomic.Pointer[func(swarmID string, boardSeq uint64)]
+}
+
+type aimdTaskSlot struct {
+	family   string
+	bucketID string
+	had429   bool
+}
+
+// BucketController returns the Manager's per-bucket AIMD quota controller.
+func (m *Manager) BucketController() *BucketQuotaController {
+	if m == nil {
+		return nil
+	}
+	return m.bucketCtrl
+}
+
+// CongestionSnapshot returns the latest fail-open fleet congestion snapshot.
+func (m *Manager) CongestionSnapshot() CongestionSnapshot {
+	if m == nil || m.congestion == nil {
+		return CongestionSnapshot{Available: false}
+	}
+	return m.congestion.Snapshot()
+}
+
+// EnrichedModels fetches the live Language Server model catalog, refreshes bucket
+// quota state, and returns models enriched with virtual bucket and congestion metadata.
+func (m *Manager) EnrichedModels(ctx context.Context) ([]EnrichedModelInfo, error) {
+	if m == nil || m.ls == nil {
+		return nil, errors.New("language server client unavailable")
+	}
+	models, err := m.ls.GetModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if m.bucketCtrl != nil {
+		m.bucketCtrl.UpdateFromModels(models)
+	}
+	if m.quotaCtrl != nil {
+		m.quotaCtrl.UpdateFromModels(models)
+	}
+	return ModelMetadataForAPI(models, m.bucketCtrl, m.CongestionSnapshot()), nil
 }
 
 // UsageTracker returns the Manager's shared singleflight UsageTracker for token
@@ -222,13 +265,26 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		localActive:             newLocalActiveIndex(),
 		maxLocalActive:          maxLocal,
 		quotaCtrl:               NewFamilyQuotaController(maxLocal),
+		bucketCtrl:              NewBucketQuotaController(maxLocal),
+		congestion:              DefaultCongestionLoader(),
 		latencyTracker:          NewLatencyTracker(),
-		aimdTaskSlots:           make(map[string]string),
+		aimdTaskSlots:           make(map[string]aimdTaskSlot),
+	}
+	if hookSetter, ok := ls.(lsclient.RateLimitHookSetter); ok {
+		hookSetter.SetOnRateLimit(func(path string, status int) {
+			if m.closing.Load() {
+				return
+			}
+			if inv, ok := m.ls.(lsclient.ModelsCacheInvalidator); ok {
+				inv.InvalidateModelsCache()
+			}
+		})
 	}
 	m.waker = newWakeRouter(ls, defaultWakeDebounce, m.onMemberWoken)
 	m.waker.SetCallbacks(m.onWakeDeferred, m.isMemberWaitingExplicit, m.buildStartParkedKickoffPrefix)
 	m.waker.SetSwarmPrefixCallback(m.buildMultiSwarmWakePrefix)
 	m.waker.SetModelResolverCallback(m.resolveWakePlanModel)
+	m.waker.SetRateLimitCallback(m.onWakeRateLimit)
 	m.watchdog = newSwarmWatchdog(m, ls, 800*time.Millisecond)
 
 	if err := m.loadExistingSwarms(); err != nil {
@@ -1203,30 +1259,31 @@ func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
 // InitSwarmRequest configures creation of a new Nexum Swarm anchored on CoordinatorConvID
 // (or a nested child swarm when sprouted by an active parent worker).
 type InitSwarmRequest struct {
-	Title                  string           `json:"title"`
-	GoalPurpose            string           `json:"goal_purpose"`
-	Constraints            string           `json:"constraints,omitempty"`
-	PermissionPolicy       string           `json:"permission_policy,omitempty"`
-	AutoSettle             bool             `json:"auto_settle,omitempty"`
-	AutoDispatch           *bool            `json:"auto_dispatch,omitempty"`
-	AutoEscalate           *bool            `json:"auto_escalate,omitempty"`
-	EscalationLadder       []string         `json:"escalation_ladder,omitempty"`
-	MaxAutoRework          int              `json:"max_auto_rework,omitempty"`
-	DefaultWitnessStrategy string           `json:"default_witness_strategy,omitempty"`
-	DefaultWitnessCount    int              `json:"default_witness_count,omitempty"`
-	PathLeaseMode          string           `json:"path_lease_mode,omitempty"`
-	WorkspaceURIs          []string         `json:"workspace_uris,omitempty"`
-	CoordinatorConvID      string           `json:"coordinator_conversation_id"`
-	CoordinatorModel       string           `json:"coordinator_model,omitempty"`
-	ParentSwarmID          string           `json:"parent_swarm_id,omitempty"`
-	ParentTaskName         string           `json:"parent_task_name,omitempty"`
-	BudgetShare            uint16           `json:"budget_share,omitempty"`
-	InheritVerifiers       *bool            `json:"inherit_verifiers,omitempty"`
-	IdleTTLSeconds         int              `json:"idle_ttl_seconds,omitempty"`
-	TTLSeconds             int              `json:"ttl_seconds,omitempty"`
-	PathEnvelope           []string         `json:"path_envelope,omitempty"`
-	Recursion              *RecursionPolicy `json:"recursion,omitempty"`
-	Budget                 *TreeBudget      `json:"budget,omitempty"`
+	Title                    string           `json:"title"`
+	GoalPurpose              string           `json:"goal_purpose"`
+	Constraints              string           `json:"constraints,omitempty"`
+	PermissionPolicy         string           `json:"permission_policy,omitempty"`
+	AutoSettle               bool             `json:"auto_settle,omitempty"`
+	AutoDispatch             *bool            `json:"auto_dispatch,omitempty"`
+	AutoEscalate             *bool            `json:"auto_escalate,omitempty"`
+	EscalationLadder         []string         `json:"escalation_ladder,omitempty"`
+	MaxAutoRework            int              `json:"max_auto_rework,omitempty"`
+	DefaultWitnessStrategy   string           `json:"default_witness_strategy,omitempty"`
+	DefaultWitnessCount      int              `json:"default_witness_count,omitempty"`
+	RequireStrictCrossFamily bool             `json:"require_strict_cross_family,omitempty"`
+	PathLeaseMode            string           `json:"path_lease_mode,omitempty"`
+	WorkspaceURIs            []string         `json:"workspace_uris,omitempty"`
+	CoordinatorConvID        string           `json:"coordinator_conversation_id"`
+	CoordinatorModel         string           `json:"coordinator_model,omitempty"`
+	ParentSwarmID            string           `json:"parent_swarm_id,omitempty"`
+	ParentTaskName           string           `json:"parent_task_name,omitempty"`
+	BudgetShare              uint16           `json:"budget_share,omitempty"`
+	InheritVerifiers         *bool            `json:"inherit_verifiers,omitempty"`
+	IdleTTLSeconds           int              `json:"idle_ttl_seconds,omitempty"`
+	TTLSeconds               int              `json:"ttl_seconds,omitempty"`
+	PathEnvelope             []string         `json:"path_envelope,omitempty"`
+	Recursion                *RecursionPolicy `json:"recursion,omitempty"`
+	Budget                   *TreeBudget      `json:"budget,omitempty"`
 }
 
 // InitSwarm creates a fresh encrypted Nexum GoalSpec and enrolls the caller conversation as @coordinator
@@ -1376,21 +1433,22 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		maxAutoRework = 2
 	}
 	st := &SwarmSnapshot{
-		SwarmID:                swarmID,
-		Title:                  req.Title,
-		GoalPurpose:            req.GoalPurpose,
-		Constraints:            constraints,
-		Status:                 SwarmStatusActive,
-		PermissionPolicy:       policy,
-		AutoSettle:             req.AutoSettle,
-		AutoDispatch:           autoDispatch,
-		AutoEscalate:           autoEscalate,
-		EscalationLadder:       escalationLadder,
-		MaxAutoRework:          maxAutoRework,
-		DefaultWitnessStrategy: strings.ToLower(strings.TrimSpace(req.DefaultWitnessStrategy)),
-		DefaultWitnessCount:    req.DefaultWitnessCount,
-		PathLeaseMode:          pathLeaseMode,
-		WorkspaceURIs:          slices.Clone(req.WorkspaceURIs),
+		SwarmID:                  swarmID,
+		Title:                    req.Title,
+		GoalPurpose:              req.GoalPurpose,
+		Constraints:              constraints,
+		Status:                   SwarmStatusActive,
+		PermissionPolicy:         policy,
+		AutoSettle:               req.AutoSettle,
+		AutoDispatch:             autoDispatch,
+		AutoEscalate:             autoEscalate,
+		EscalationLadder:         escalationLadder,
+		MaxAutoRework:            maxAutoRework,
+		DefaultWitnessStrategy:   strings.ToLower(strings.TrimSpace(req.DefaultWitnessStrategy)),
+		DefaultWitnessCount:      req.DefaultWitnessCount,
+		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
+		PathLeaseMode:            pathLeaseMode,
+		WorkspaceURIs:            slices.Clone(req.WorkspaceURIs),
 		Lineage: &SwarmLineage{
 			RootSwarmID:    swarmID,
 			Depth:          0,
@@ -1509,6 +1567,7 @@ type SpawnMemberRequest struct {
 	WitnessCount     int      `json:"witness_count,omitempty"`
 	StartParked      bool     `json:"start_parked,omitempty"`    // skip cold kickoff LLM turn; defaults true for verifiers when no task is reported yet
 	StartImmediate   bool     `json:"start_immediate,omitempty"` // explicitly force immediate kickoff even for verifiers
+	AllowSpillover   bool     `json:"allow_spillover,omitempty"` // allow automatic cross-bucket/cross-model quota & congestion spillover even for explicit model pins
 }
 
 // UnmarshalJSON detects explicit `"start_parked": false` in JSON payloads and sets StartImmediate=true
@@ -1572,7 +1631,7 @@ Workspace: %s%s
 		name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, boardSeq, caller, brief, rules)
 }
 
-// inferModelFamily classifies a member's model into "anthropic", "google", or "other"
+// inferModelFamily classifies a member's model into "anthropic", "google", "openai", or "other"
 // for cross-family witness pooling (e.g., guaranteeing >=1 Anthropic + >=1 Google reviewer per task).
 func inferModelFamily(label, enum, requested string) string {
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
@@ -1590,6 +1649,13 @@ func inferModelFamily(label, enum, requested string) string {
 		strings.Contains(joined, "argon") ||
 		strings.Contains(joined, "flash"):
 		return "google"
+	case strings.Contains(joined, "openai") ||
+		strings.Contains(joined, "gpt") ||
+		strings.Contains(joined, "o1-") ||
+		strings.Contains(joined, "o3-") ||
+		strings.Contains(joined, "o4-") ||
+		strings.Contains(joined, "codex"):
+		return "openai"
 	default:
 		return "other"
 	}
@@ -1638,6 +1704,96 @@ func resolveAutoModelWithLatency(role string, effectiveWorkerWidth, verifierSlot
 		}
 		return "neon-xhigh"
 	}
+}
+
+// activeWorkerCheckpointsLocked returns Google checkpoints currently used by active
+// workers (or bound task's assignee) so 3P-exhausted verifiers prefer checkpoint-diverse
+// Google fallback models. Falls back to existing Google verifiers' checkpoints when no
+// workers are enrolled yet. Caller MUST hold ls.mu.
+func (ls *liveSwarm) activeWorkerCheckpointsLocked(taskName string) []string {
+	if ls == nil || ls.state == nil {
+		return nil
+	}
+	var avoid []string
+	addCP := func(cp string) {
+		cp = strings.TrimSpace(cp)
+		if cp == "" || cp == "other" || slices.Contains(avoid, cp) {
+			return
+		}
+		avoid = append(avoid, cp)
+	}
+	if rawTask := strings.TrimSpace(taskName); rawTask != "" {
+		t := ls.state.Tasks[sanitizeName(rawTask)]
+		if t == nil {
+			t = ls.state.Tasks[rawTask]
+		}
+		if t != nil && t.Assignee != "" {
+			if am := ls.state.Members[t.Assignee]; am != nil && am.State != MemberStateKilled {
+				fam := nonEmpty(am.ModelFamily, inferModelFamily(am.ModelLabel, am.ModelEnum, am.ModelRequested))
+				if fam == "google" {
+					addCP(InferModelCheckpoint(am.ModelLabel, am.ModelEnum, am.ModelRequested))
+				}
+			}
+		}
+	}
+	counts := make(map[string]int)
+	totalGoogleWorkers := 0
+	for _, mem := range ls.state.Members {
+		if mem == nil || mem.State == MemberStateKilled || mem.Role != RoleWorker {
+			continue
+		}
+		fam := nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+		if fam != "google" {
+			continue
+		}
+		cp := InferModelCheckpoint(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+		if cp != "" && cp != "other" {
+			counts[cp]++
+			totalGoogleWorkers++
+		}
+	}
+	if totalGoogleWorkers > 0 {
+		type cpCount struct {
+			cp  string
+			cnt int
+		}
+		var ranked []cpCount
+		for cp, cnt := range counts {
+			ranked = append(ranked, cpCount{cp: cp, cnt: cnt})
+		}
+		sort.Slice(ranked, func(i, j int) bool {
+			if ranked[i].cnt != ranked[j].cnt {
+				return ranked[i].cnt > ranked[j].cnt
+			}
+			return ranked[i].cp < ranked[j].cp
+		})
+		for _, rc := range ranked {
+			if len(ranked) == 1 || rc.cnt*2 >= totalGoogleWorkers {
+				addCP(rc.cp)
+			}
+		}
+	}
+	if len(avoid) == 0 {
+		var verCPs []string
+		for _, mem := range ls.state.Members {
+			if mem == nil || mem.State == MemberStateKilled || mem.Role != RoleVerifier {
+				continue
+			}
+			fam := nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+			if fam != "google" {
+				continue
+			}
+			cp := InferModelCheckpoint(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+			if cp != "" && cp != "other" && !slices.Contains(verCPs, cp) {
+				verCPs = append(verCPs, cp)
+			}
+		}
+		sort.Strings(verCPs)
+		for _, cp := range verCPs {
+			addCP(cp)
+		}
+	}
+	return avoid
 }
 
 // inferSpawnCostTierLocked infers the cost tier for an auto-modeled worker spawn:
@@ -1841,6 +1997,11 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 	swarmGoal := ls.state.GoalPurpose
 	baseWS := slices.Clone(ls.state.WorkspaceURIs)
 	policy := normalizePolicy(nonEmpty(req.PermissionPolicy, ls.state.PermissionPolicy))
+	requireStrictCrossFamily := ls.state.RequireStrictCrossFamily
+	var avoidCheckpoints []string
+	if role == RoleVerifier {
+		avoidCheckpoints = ls.activeWorkerCheckpointsLocked(req.TaskName)
+	}
 	var forkConvID string
 	var forkStep int32
 	if hoistedFork != nil {
@@ -1894,15 +2055,22 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 		}
 	}
 
-	var modelEnum, modelLabel, cascadeNote string
+	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
+	var fallbackFrom3P bool
 	requestedModel := strings.TrimSpace(req.Model)
+	isAuto := false
+	inferredTier := ""
+	effectiveWorkerWidth := 1
 	if strings.HasPrefix(strings.ToLower(requestedModel), "auto:") {
+		isAuto = true
 		tierSpec := strings.TrimPrefix(strings.ToLower(requestedModel), "auto:")
+		inferredTier = NormalizeCostTier(tierSpec)
 		if mAlias := ModelForCostTier(tierSpec); mAlias != "" {
 			requestedModel = mAlias
 		}
 	}
 	if strings.EqualFold(requestedModel, "auto") {
+		isAuto = true
 		ls.mu.Lock()
 		liveWorkers := 0
 		liveVerifiers := 0
@@ -1916,32 +2084,100 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 				liveWorkers++
 			}
 		}
-		inferredTier := ls.inferSpawnCostTierLocked(req.TaskName, req.TaskPrefix)
+		inferredTier = ls.inferSpawnCostTierLocked(req.TaskName, req.TaskPrefix)
 		ls.mu.Unlock()
-		requestedModel = resolveAutoModelWithLatency(role, liveWorkers+1, liveVerifiers, liveVerifiers+1, inferredTier, m.latencyTracker)
+		effectiveWorkerWidth = liveWorkers + 1
+		requestedModel = resolveAutoModelWithLatency(role, effectiveWorkerWidth, liveVerifiers, liveVerifiers+1, inferredTier, m.latencyTracker)
 	}
 	if requestedModel != "" && m.ls != nil {
-		if IsLiteCascadeQuery(requestedModel) {
-			res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
-			if rErr != nil {
-				return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+		// Fetch live catalog once outside ls.mu and refresh BucketQuotaController + FamilyQuotaController.
+		liveModels, mErr := m.ls.GetModels(ctx)
+		if mErr == nil && len(liveModels) > 0 {
+			if m.bucketCtrl != nil {
+				m.bucketCtrl.UpdateFromModels(liveModels)
 			}
-			modelEnum = res.Enum
-			modelLabel = res.Label
-			if cNote != "" {
-				requestedModel = resolvedAlias
-				cascadeNote = cNote
+			if m.quotaCtrl != nil {
+				m.quotaCtrl.UpdateFromModels(liveModels)
+			}
+			allowSpill := req.AllowSpillover || isAuto || IsLiteCascadeQuery(requestedModel) || role == RoleVerifier
+			if !allowSpill && inferModelFamily("", "", requestedModel) == "anthropic" &&
+				m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic") && !requireStrictCrossFamily {
+				allowSpill = true
+			}
+			dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+				Requested:                requestedModel,
+				Role:                     role,
+				CostTier:                 inferredTier,
+				WorkerWidth:              effectiveWorkerWidth,
+				AllowSpillover:           allowSpill,
+				RequireStrictCrossFamily: requireStrictCrossFamily,
+				IsAuto:                   false,
+				AvoidCheckpoints:         avoidCheckpoints,
+				Buckets:                  m.bucketCtrl,
+				Congestion:               m.CongestionSnapshot(),
+			})
+			if cErr != nil {
+				if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
+				}
+				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				cascadeWarn = res.Warning
+			} else {
+				modelEnum = dec.Resolved.Enum
+				modelLabel = dec.Resolved.Label
+				bucketID = dec.BucketID
+				cascadeWarn = dec.Warning
+				if dec.FallbackFrom3P {
+					originalModel = requestedModel
+					fallbackFrom3P = true
+				}
+				if dec.Cascaded && dec.Alias != "" {
+					requestedModel = dec.Alias
+				}
+				if dec.Note != "" {
+					cascadeNote = dec.Note
+				}
+				if dec.FallbackFrom3P {
+					noteSuffix := " (Nexum witness identity separation workers ∩ reviewers = ∅ remains strictly enforced)"
+					if cascadeNote == "" {
+						cascadeNote = fmt.Sprintf("3P quota exhausted -> automatic Google fallback %s (%s)%s", modelLabel, requestedModel, noteSuffix)
+					} else if !strings.Contains(cascadeNote, "workers ∩ reviewers") {
+						cascadeNote += noteSuffix
+					}
+				}
 			}
 		} else {
-			res, err := m.ls.ResolveModel(ctx, requestedModel)
-			if err != nil {
-				return nil, fmt.Errorf("resolve model %q: %w", requestedModel, err)
+			if IsLiteCascadeQuery(requestedModel) {
+				res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				if cNote != "" {
+					requestedModel = resolvedAlias
+					cascadeNote = cNote
+				}
+			} else {
+				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				cascadeWarn = res.Warning
 			}
-			modelEnum = res.Enum
-			modelLabel = res.Label
 		}
 	}
 	modelFamily := inferModelFamily(modelLabel, modelEnum, requestedModel)
+	if bucketID == "" && m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+		bucketID = m.bucketCtrl.BucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
+	}
 	modelRank := InferModelCostRank(modelLabel, modelEnum, requestedModel)
 	costTier := CostTierFromRank(modelRank)
 
@@ -2044,6 +2280,9 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 				Title:          fmt.Sprintf("[Nectere @%s] %s", name, truncateText(swarmTitle, 42)),
 			})
 			if err != nil {
+				if lsclient.IsRateLimitErr(err) {
+					m.recordBucket429(bucketID, modelFamily)
+				}
 				if wtInfo != nil {
 					_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 				}
@@ -2090,6 +2329,9 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 		ModelLabel:       modelLabel,
 		ModelFamily:      modelFamily,
 		CostTier:         costTier,
+		BucketID:         bucketID,
+		OriginalModel:    originalModel,
+		FallbackFrom3P:   fallbackFrom3P,
 		Transport:        transportMode,
 		ComlinkPeer:      comlinkPeer,
 		ComlinkCallID:    comlinkCallID,
@@ -2138,19 +2380,36 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 		},
 	})
 	lastSeq := entry.Seq
-	if cascadeNote != "" {
+	if cascadeNote != "" || cascadeWarn != "" {
+		noteText := cascadeNote
+		if noteText == "" {
+			noteText = cascadeWarn
+		} else if cascadeWarn != "" && !strings.Contains(noteText, cascadeWarn) {
+			noteText = noteText + "; " + cascadeWarn
+		}
+		cascMeta := map[string]string{
+			"to_alias": requestedModel,
+			"to_model": modelLabel,
+			"to_enum":  modelEnum,
+		}
+		if bucketID != "" {
+			cascMeta["bucket_id"] = bucketID
+		}
+		if fallbackFrom3P {
+			cascMeta["fallback_from_3p"] = "true"
+			cascMeta["original_model"] = originalModel
+		}
+		if cascadeWarn != "" {
+			cascMeta["warning"] = cascadeWarn
+		}
 		cascEntry, _ := ls.appendBoardLocked(BoardEntry{
 			Kind:     BoardKindSystem,
 			Action:   "model_cascaded",
 			Author:   RoleCoordinator,
 			Mentions: []string{name},
 			TaskName: req.TaskName,
-			Text:     fmt.Sprintf("@%s %s", name, cascadeNote),
-			Meta: map[string]string{
-				"to_alias": requestedModel,
-				"to_model": modelLabel,
-				"to_enum":  modelEnum,
-			},
+			Text:     fmt.Sprintf("@%s %s", name, noteText),
+			Meta:     cascMeta,
 		})
 		lastSeq = cascEntry.Seq
 	}
@@ -2247,12 +2506,14 @@ func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberReques
 				wtInfo.Path, wtInfo.Branch, shortStr(wtInfo.BaseCommit, 10))
 		}
 		kickoff := formatRoleKickoff(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, entry.Seq, caller, req.Brief)
-		_ = m.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		if sendErr := m.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
 			CascadeID:       convID,
 			Prompt:          kickoff,
 			PlanModel:       modelEnum,
 			ClientMessageID: fmt.Sprintf("nectere-brief-%s-%s", swarmID, name),
-		})
+		}); sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
+			m.handleMemberRateLimit(swarmID, name, modelEnum)
+		}
 	}
 
 	ls.mu.Lock()
@@ -2283,6 +2544,7 @@ type SpawnMemberBatchRequest struct {
 	WitnessCount     int      `json:"witness_count,omitempty"`
 	StartParked      bool     `json:"start_parked,omitempty"`
 	StartImmediate   bool     `json:"start_immediate,omitempty"`
+	AllowSpillover   bool     `json:"allow_spillover,omitempty"`
 }
 
 // SpawnMemberBatch spawns N or len(Tasks) named members concurrently (max 64 in flight),
@@ -2317,6 +2579,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			Witness:          wit,
 			StartParked:      req.StartParked,
 			StartImmediate:   req.StartImmediate,
+			AllowSpillover:   req.AllowSpillover,
 		})
 		if err != nil {
 			return nil, err
@@ -2423,12 +2686,16 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				wit = normPool[idx%len(normPool)]
 			}
 			slotModel := req.Model
+			slotAllowSpill := req.AllowSpillover
 			if strings.EqualFold(strings.TrimSpace(slotModel), "auto") {
+				slotAllowSpill = true
 				totalVer := existingVerifiers
 				if batchRole == RoleVerifier {
 					totalVer += count
 				}
 				slotModel = resolveAutoModelWithLatency(batchRole, existingWorkers+count, existingVerifiers+idx, totalVer, slotTiers[idx], m.latencyTracker)
+			} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(slotModel)), "auto:") {
+				slotAllowSpill = true
 			}
 			mem, err := m.spawnMemberInternal(ctx, SpawnMemberRequest{
 				SwarmID:          req.SwarmID,
@@ -2448,6 +2715,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				WitnessCount:     req.WitnessCount,
 				StartParked:      req.StartParked,
 				StartImmediate:   req.StartImmediate,
+				AllowSpillover:   slotAllowSpill,
 			}, true, hoistedFork)
 			out[idx] = mem
 			errs[idx] = err
@@ -2604,7 +2872,10 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 					subRole = RoleWorker
 				}
 				if strings.EqualFold(strings.TrimSpace(sub.Model), "auto") {
+					sub.AllowSpillover = true
 					sub.Model = resolveAutoModelWithLatency(subRole, totalWorkerWidth, existingVerifiers+p, existingVerifiers+len(verifierIdxs), memberTiers[idx], m.latencyTracker)
+				} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sub.Model)), "auto:") {
+					sub.AllowSpillover = true
 				}
 				if applyPool && sub.Witness == "" && len(sub.Witnesses) == 0 && len(normPool) > 0 {
 					sub.Witness = normPool[p%len(normPool)]
@@ -2717,12 +2988,19 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 			}
 		}
 	}
+	now := time.Now().UTC()
 	mem.ModelRequested = modelQuery
 	mem.ModelEnum = enum
 	mem.ModelLabel = label
 	mem.ModelFamily = newFamily
 	mem.CostTier = CostTierFromRank(newRank)
-	mem.LastActiveAt = time.Now().UTC()
+	if m.bucketCtrl != nil {
+		mem.BucketID = m.bucketCtrl.BucketForModel(nonEmpty(enum, modelQuery), label)
+	}
+	mem.FallbackFrom3P = false
+	mem.OriginalModel = ""
+	mem.LastModelSwitchAt = now
+	mem.LastActiveAt = now
 	switchDisplay := label
 	if enum != "" {
 		switchDisplay = fmt.Sprintf("%s (%s)", label, enum)
@@ -4030,31 +4308,128 @@ func (ls *liveSwarm) selectWitnessesLocked(rec *TaskRecord, assignee string, req
 					sortWithRR(list)
 					byFamily[fam] = list
 				}
-				// Pass 1: guarantee cross-family representation (Anthropic + Google first, then other families).
-				picked := make(map[string]bool, wantCount)
-				for _, fam := range []string{"anthropic", "google", "other"} {
-					if len(witnessNames) >= wantCount {
+
+				anthExhausted := ls.mgr != nil && ls.mgr.bucketCtrl != nil && ls.mgr.bucketCtrl.IsFamilyExhausted("anthropic")
+				hasHealthyNonFallbackAnth := false
+				for _, v := range byFamily["anthropic"] {
+					if vm := ls.state.Members[v]; vm != nil && !vm.FallbackFrom3P {
+						hasHealthyNonFallbackAnth = true
 						break
 					}
-					if list := byFamily[fam]; len(list) > 0 {
-						witnessNames = append(witnessNames, list[0])
-						picked[list[0]] = true
-					}
 				}
-				// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
-				if len(witnessNames) < wantCount {
-					rem := make([]string, 0, len(verifiers))
-					for _, v := range verifiers {
-						if !picked[v] {
-							rem = append(rem, v)
-						}
+				allAnthFallback := len(byFamily["anthropic"]) == 0 && slices.ContainsFunc(verifiers, func(v string) bool {
+					vm := ls.state.Members[v]
+					return vm != nil && vm.FallbackFrom3P
+				})
+
+				if anthExhausted || allAnthFallback {
+					if ls.state.RequireStrictCrossFamily && (anthExhausted || !hasHealthyNonFallbackAnth) {
+						return nil
 					}
-					sortWithRR(rem)
-					for _, v := range rem {
+					// Checkpoint-diverse selection across available disjoint verifiers:
+					// prefer checkpoints distinct from assignee, and for >=2 witnesses prefer distinct checkpoints.
+					assigneeCP := ""
+					if assigneeMem != nil {
+						assigneeCP = InferModelCheckpoint(assigneeMem.ModelLabel, assigneeMem.ModelEnum, assigneeMem.ModelRequested)
+					}
+					verCP := func(v string) string {
+						if vm := ls.state.Members[v]; vm != nil {
+							return InferModelCheckpoint(vm.ModelLabel, vm.ModelEnum, vm.ModelRequested)
+						}
+						return ""
+					}
+					ordered := slices.Clone(verifiers)
+					n := len(ordered)
+					pos := make(map[string]int, n)
+					shift := int(rrOffset % uint64(n))
+					for i, v := range ordered {
+						pos[v] = (i - shift + n) % n
+					}
+					sort.Slice(ordered, func(i, j int) bool {
+						cpi, cpj := verCP(ordered[i]), verCP(ordered[j])
+						diffI := assigneeCP != "" && cpi != "" && cpi != "other" && cpi != assigneeCP
+						diffJ := assigneeCP != "" && cpj != "" && cpj != "other" && cpj != assigneeCP
+						if diffI != diffJ {
+							return diffI
+						}
+						si, sj := scoreLocalVerifier(ordered[i], loads), scoreLocalVerifier(ordered[j], loads)
+						if si != sj {
+							return si < sj
+						}
+						return pos[ordered[i]] < pos[ordered[j]]
+					})
+					picked := make(map[string]bool, wantCount)
+					usedCPs := make(map[string]bool, wantCount)
+					// Pass 1: pick distinct checkpoints first (skipping exhausted anthropic if alternatives exist).
+					for _, v := range ordered {
 						if len(witnessNames) >= wantCount {
 							break
 						}
+						if anthExhausted && slices.Contains(byFamily["anthropic"], v) {
+							continue
+						}
+						cp := verCP(v)
+						if cp != "" && cp != "other" && usedCPs[cp] {
+							continue
+						}
 						witnessNames = append(witnessNames, v)
+						picked[v] = true
+						if cp != "" && cp != "other" {
+							usedCPs[cp] = true
+						}
+					}
+					// Pass 2: fill remaining slots from non-exhausted verifiers.
+					for _, v := range ordered {
+						if len(witnessNames) >= wantCount {
+							break
+						}
+						if picked[v] || (anthExhausted && slices.Contains(byFamily["anthropic"], v)) {
+							continue
+						}
+						witnessNames = append(witnessNames, v)
+						picked[v] = true
+					}
+					// Pass 3: last resort if only anthropic verifiers exist and RequireStrictCrossFamily==false.
+					for _, v := range ordered {
+						if len(witnessNames) >= wantCount {
+							break
+						}
+						if picked[v] {
+							continue
+						}
+						witnessNames = append(witnessNames, v)
+						picked[v] = true
+					}
+				} else {
+					if ls.state.RequireStrictCrossFamily && !hasHealthyNonFallbackAnth {
+						return nil
+					}
+					// Pass 1: guarantee cross-family representation (Anthropic + Google first, then other families).
+					picked := make(map[string]bool, wantCount)
+					for _, fam := range []string{"anthropic", "google", "other"} {
+						if len(witnessNames) >= wantCount {
+							break
+						}
+						if list := byFamily[fam]; len(list) > 0 {
+							witnessNames = append(witnessNames, list[0])
+							picked[list[0]] = true
+						}
+					}
+					// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
+					if len(witnessNames) < wantCount {
+						rem := make([]string, 0, len(verifiers))
+						for _, v := range verifiers {
+							if !picked[v] {
+								rem = append(rem, v)
+							}
+						}
+						sortWithRR(rem)
+						for _, v := range rem {
+							if len(witnessNames) >= wantCount {
+								break
+							}
+							witnessNames = append(witnessNames, v)
+						}
 					}
 				}
 			default: // "least_loaded" with latency-weighted EMA + review bloat factor & RR tie-breaker
@@ -4153,8 +4528,9 @@ func (ls *liveSwarm) findOwnedPathConflictLocked(candidate *TaskRecord, assignee
 }
 
 // findNextReadyTaskLocked returns the first TaskStatusUnclaimed task matching optional prefix
-// whose deps, AccordGate dependencies, and shared-filesystem OwnedPaths leases are strictly satisfied.
-func (ls *liveSwarm) findNextReadyTaskLocked(prefix, assigneeWorkspaceMode string) (*TaskRecord, int) {
+// whose deps, AccordGate dependencies, shared-filesystem OwnedPaths leases, and optional
+// CostTier rank requirements (when assigneeRank > 0 and task.CostTier != "") are strictly satisfied.
+func (ls *liveSwarm) findNextReadyTaskLocked(prefix, assigneeWorkspaceMode string, assigneeRank int) (*TaskRecord, int) {
 	cleanPrefix := sanitizeName(prefix)
 	var first *TaskRecord
 	readyCount := 0
@@ -4177,6 +4553,11 @@ func (ls *liveSwarm) findNextReadyTaskLocked(prefix, assigneeWorkspaceMode strin
 		}
 		if ct, _, _ := ls.findOwnedPathConflictLocked(t, assigneeWorkspaceMode); ct != "" {
 			continue
+		}
+		if normTier := NormalizeCostTier(t.CostTier); normTier != "" && assigneeRank > 0 {
+			if reqRank := CostTierRank(normTier); reqRank > 0 && assigneeRank < reqRank {
+				continue
+			}
 		}
 		readyCount++
 		if first == nil {
@@ -4211,7 +4592,7 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 	var taskName string
 
 	if req.NextReady && strings.TrimSpace(req.TaskName) == "" {
-		cand, _ := ls.findNextReadyTaskLocked(req.TaskPrefix, assigneeWSMode)
+		cand, _ := ls.findNextReadyTaskLocked(req.TaskPrefix, assigneeWSMode, memberCostRank(assigneeMem))
 		if cand == nil {
 			return nil, nil, ErrQueueEmpty
 		}
@@ -4770,7 +5151,8 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 }
 
 // ClaimNextReady dynamically claims the next ready TaskStatusUnclaimed task (strictly skipping
-// waiting_deps, waiting_gate, blocked, and unsatisfied GateDeps), returning Claimed=false, QueueEmpty=true cleanly when empty.
+// waiting_deps, waiting_gate, blocked, unsatisfied GateDeps, tasks whose CostTier exceeds
+// memberCostRank, and buckets blocked by freeze/verifier-reserve), returning Claimed=false, QueueEmpty=true cleanly when empty.
 func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error) {
 	req.NextReady = true
 	req.TaskName = ""
@@ -4779,23 +5161,92 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		return nil, err
 	}
 	ls.mu.Lock()
-	cp, wake, err := ls.claimTaskLocked(caller, req, false, "", 0, false)
-	eff := ls.takePostUnlockEffectsLocked()
-	if errors.Is(err, ErrQueueEmpty) {
+	assignee := normalizeMemberName(req.Assignee)
+	if assignee == "" {
+		assignee = caller
+	}
+	am := ls.state.Members[assignee]
+	wsMode := WorkspaceInherit
+	myRank := 0
+	if am != nil {
+		if am.WorkspaceMode != "" {
+			wsMode = am.WorkspaceMode
+		}
+		myRank = memberCostRank(am)
+	}
+	cand, readyTotal := ls.findNextReadyTaskLocked(req.TaskPrefix, wsMode, myRank)
+	if cand == nil {
 		ls.mu.Unlock()
-		m.runPostUnlockEffects(eff)
 		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 	}
+
+	acquiredFam := ""
+	acquiredBucket := ""
+	if am != nil && am.Role == RoleWorker && m.bucketCtrl != nil {
+		bid, fam, switched, blocked := ls.gateWorkerBucketForDispatchLocked(am, cand.Name)
+		if blocked {
+			ls.mu.Unlock()
+			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
+		}
+		if bid != "" {
+			if !m.bucketCtrl.TryAcquireForRole(bid, am.Role) {
+				m.bucketCtrl.MarkDeferredBucket(bid)
+				if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
+					m.quotaCtrl.MarkDeferred(fam)
+				}
+				ls.mu.Unlock()
+				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
+			}
+			acquiredBucket = bid
+		}
+		if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
+			if !m.quotaCtrl.TryAcquire(fam) {
+				if acquiredBucket != "" {
+					m.bucketCtrl.ReleaseBucket(acquiredBucket, false)
+				}
+				m.quotaCtrl.MarkDeferred(fam)
+				if bid != "" {
+					m.bucketCtrl.MarkDeferredBucket(bid)
+				}
+				ls.mu.Unlock()
+				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
+			}
+			acquiredFam = fam
+		}
+		if !switched && am.HorizontalSwitches != 0 {
+			am.HorizontalSwitches = 0
+			ls.dirtySet.MarkMember(am.Name)
+		}
+	}
+
+	cp, wake, err := ls.claimTaskLocked(caller, req, false, "", 0, false)
+	eff := ls.takePostUnlockEffectsLocked()
 	if err != nil {
+		if acquiredBucket != "" {
+			m.bucketCtrl.ReleaseBucket(acquiredBucket, false)
+		}
+		if acquiredFam != "" && m.quotaCtrl != nil {
+			m.quotaCtrl.Release(acquiredFam, false)
+		}
+		if errors.Is(err, ErrQueueEmpty) {
+			ls.mu.Unlock()
+			m.runPostUnlockEffects(eff)
+			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
+		}
 		ls.mu.Unlock()
 		m.runPostUnlockEffects(eff)
 		return nil, err
 	}
-	wsMode := WorkspaceInherit
-	if am := ls.state.Members[caller]; am != nil && am.WorkspaceMode != "" {
-		wsMode = am.WorkspaceMode
+	if acquiredBucket != "" || acquiredFam != "" {
+		m.recordAIMDTaskSlot(ls.swarmID, cp.Name, acquiredFam, acquiredBucket)
 	}
-	_, remaining := ls.findNextReadyTaskLocked(req.TaskPrefix, wsMode)
+	if am = ls.state.Members[assignee]; am != nil {
+		if am.WorkspaceMode != "" {
+			wsMode = am.WorkspaceMode
+		}
+		myRank = memberCostRank(am)
+	}
+	_, remaining := ls.findNextReadyTaskLocked(req.TaskPrefix, wsMode, myRank)
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
 
@@ -6467,27 +6918,140 @@ func (ls *liveSwarm) allTasksTerminalLocked() bool {
 
 // escalateMemberLocked promotes memberName one rung up ls.state.EscalationLadder
 // (default: flash-lite -> hydrogen-medium -> hydrogen-high -> neon-xhigh) without killing its conversation.
-// When NextEscalationTarget returns an empty wire enum, mem.ModelEnum is cleared so the wake router
+// escalateMemberLocked promotes memberName one rung up the capability ladder
+// via SelectNextVerticalRung (enforcing maxCostTierRankLocked, skipping frozen/disabled/degraded
+// rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
+// RequireStrictCrossFamily is set) without killing its conversation.
+// When the resolved rung has an empty wire enum, mem.ModelEnum is cleared so the wake router
 // resolves mem.ModelRequested live via the Language Server outside ls.mu before wake delivery.
 func (ls *liveSwarm) escalateMemberLocked(memberName, reason string) (string, bool) {
 	mem := ls.state.Members[memberName]
 	if mem == nil || mem.State == MemberStateKilled {
 		return "", false
 	}
-	alias, nextEnum, nextLabel, nextFam, ok := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.state.EscalationLadder)
+	maxRank := ls.maxCostTierRankLocked()
+	var (
+		models           []lsclient.ModelInfo
+		bc               *BucketQuotaController
+		cong             CongestionSnapshot
+		avoidCheckpoints []string
+	)
+	if ls.mgr != nil {
+		bc = ls.mgr.bucketCtrl
+		if bc != nil {
+			models = bc.ModelsSnapshot()
+		}
+		cong = ls.mgr.CongestionSnapshot()
+	}
+	if mem.Role == RoleVerifier {
+		avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
+	}
+	var customLadder []string
+	if len(ls.state.EscalationLadder) > 0 && !slices.Equal(ls.state.EscalationLadder, DefaultEscalationLadder) {
+		customLadder = ls.state.EscalationLadder
+	}
+
+	hasLiveCatalog := false
+	for _, m := range models {
+		if m.QuotaKnown || m.Disabled || strings.TrimSpace(m.BucketID) != "" {
+			hasLiveCatalog = true
+			break
+		}
+	}
+	var evalModels []lsclient.ModelInfo
+	if hasLiveCatalog {
+		evalModels = models
+		// If a sparse mock catalog omits the next Google ladder rung's model and bucket entirely
+		// (neither present in models nor tracked in BucketQuotaController), synthesize a neutral
+		// entry so SelectNextVerticalRung still honors the canonical ladder while enforcing
+		// MaxRank and skipping any actually-frozen/disabled catalog rungs.
+		if mem.Role != RoleVerifier {
+			if defAlias, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.state.EscalationLadder); defOK && defFam == "google" {
+				_, _, defInModels := matchModelInCatalog(models, nonEmpty(defEnum, nonEmpty(defAlias, defLabel)))
+				defBucketTracked := false
+				if bc != nil {
+					if defBid := bc.BucketForModel(nonEmpty(defEnum, defAlias), defLabel); defBid != "" {
+						_, defBucketTracked = bc.Status(defBid)
+					}
+				}
+				if !defInModels && !defBucketTracked {
+					evalModels = append(slices.Clone(models), lsclient.ModelInfo{
+						ModelEnum: defEnum,
+						Label:     defLabel,
+					})
+				}
+			}
+		}
+	}
+
+	alias, nextEnum, nextLabel, nextFam, escNote, fallbackFrom3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+		CurrentEnum:              mem.ModelEnum,
+		CurrentLabel:             mem.ModelLabel,
+		CurrentRequested:         mem.ModelRequested,
+		Role:                     mem.Role,
+		MaxRank:                  maxRank,
+		RequireStrictCrossFamily: ls.state.RequireStrictCrossFamily,
+		AvoidCheckpoints:         avoidCheckpoints,
+		CustomLadder:             customLadder,
+		Models:                   evalModels,
+		Buckets:                  bc,
+		Congestion:               cong,
+	})
+	if !ok {
+		if strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) {
+			return "", false
+		}
+		// Offline/sparse-catalog fallback clamped strictly to maxCostTierRankLocked().
+		a2, e2, l2, f2, ok2 := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.state.EscalationLadder)
+		if !ok2 {
+			return "", false
+		}
+		if maxRank > 0 && InferModelCostRank(l2, e2, a2) > maxRank {
+			return "", false
+		}
+		if hasLiveCatalog {
+			if _, _, inCatalog := matchModelInCatalog(models, nonEmpty(e2, nonEmpty(a2, l2))); inCatalog {
+				// Model was present in live catalog and rejected by SelectNextVerticalRung (frozen/disabled/reserve).
+				return "", false
+			}
+			if bc != nil {
+				candBid := bc.BucketForModel(nonEmpty(e2, a2), l2)
+				if candBid != "" && (bc.IsBucketFrozen(candBid) || (!isVerifierRole(mem.Role) && bc.IsVerifierReserveActive(candBid))) {
+					return "", false
+				}
+			}
+		}
+		alias, nextEnum, nextLabel, nextFam, ok = a2, e2, l2, f2, true
+	}
 	if !ok {
 		return "", false
 	}
+
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
+	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	mem.ModelRequested = alias
 	mem.ModelEnum = nextEnum
 	mem.ModelLabel = nextLabel
 	mem.ModelFamily = nextFam
 	mem.CostTier = CostTierFromRank(InferModelCostRank(nextLabel, nextEnum, alias))
+	if bc != nil {
+		mem.BucketID = bc.BucketForModel(nonEmpty(nextEnum, alias), nextLabel)
+	}
+	if fallbackFrom3P {
+		if mem.OriginalModel == "" {
+			mem.OriginalModel = prevReq
+		}
+		mem.FallbackFrom3P = true
+	}
 	mem.EscalationRung++
 	now := time.Now().UTC()
+	if ls.mgr != nil {
+		now = ls.mgr.nowForLineage().UTC()
+	}
+	mem.LastModelSwitchAt = now
 	mem.LastActiveAt = now
 	ls.state.UpdatedAt = now
+	ls.dirtySet.MarkMember(memberName)
 	toDisplay := nextLabel
 	if nextEnum != "" {
 		toDisplay = fmt.Sprintf("%s (%s)", nextLabel, nextEnum)
@@ -6499,6 +7063,16 @@ func (ls *liveSwarm) escalateMemberLocked(memberName, reason string) (string, bo
 	}
 	if nextEnum != "" {
 		meta["to_enum"] = nextEnum
+	}
+	if mem.BucketID != "" {
+		meta["bucket_id"] = mem.BucketID
+	}
+	if fallbackFrom3P {
+		meta["fallback_from_3p"] = "true"
+		meta["original_model"] = mem.OriginalModel
+	}
+	if escNote != "" {
+		meta["note"] = escNote
 	}
 	_, _ = ls.appendBoardLocked(BoardEntry{
 		Kind:     BoardKindSystem,
@@ -6520,6 +7094,228 @@ func (ls *liveSwarm) escalateMemberLocked(memberName, reason string) (string, bo
 		ls.state.Attention = ls.state.Attention[len(ls.state.Attention)-maxAttentionEvents:]
 	}
 	return nextLabel, true
+}
+
+// tryCascadeMemberModelLocked performs lock-safe horizontal spillover / congestion rerouting
+// using BucketQuotaController.ModelsSnapshot() (zero network RPCs under ls.mu).
+func (ls *liveSwarm) tryCascadeMemberModelLocked(mem *MemberRecord, taskName string) (bool, string) {
+	if ls == nil || ls.mgr == nil || ls.mgr.bucketCtrl == nil || mem == nil || mem.State == MemberStateKilled {
+		return false, ""
+	}
+	models := ls.mgr.bucketCtrl.ModelsSnapshot()
+	if len(models) == 0 {
+		return false, ""
+	}
+	var avoidCheckpoints []string
+	if mem.Role == RoleVerifier {
+		avoidCheckpoints = ls.activeWorkerCheckpointsLocked(taskName)
+	}
+	reqModel := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, mem.ModelLabel))
+	if reqModel == "" {
+		return false, ""
+	}
+	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
+		Requested:                reqModel,
+		Role:                     mem.Role,
+		CostTier:                 mem.CostTier,
+		AllowSpillover:           true,
+		RequireStrictCrossFamily: ls.state.RequireStrictCrossFamily,
+		IsAuto:                   false,
+		WarmLease:                mem.KickoffDelivered,
+		AvoidCheckpoints:         avoidCheckpoints,
+		CurrentEnum:              mem.ModelEnum,
+		CurrentLabel:             mem.ModelLabel,
+		LastSwitchAt:             mem.LastModelSwitchAt,
+		HorizontalSwitches:       mem.HorizontalSwitches,
+		Buckets:                  ls.mgr.bucketCtrl,
+		Congestion:               ls.mgr.CongestionSnapshot(),
+	})
+	if err != nil || dec.Resolved.Enum == "" || strings.EqualFold(dec.Resolved.Enum, mem.ModelEnum) {
+		return false, ""
+	}
+	newAlias := nonEmpty(dec.Alias, dec.Resolved.Enum)
+	newRank := InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, newAlias)
+	if err := checkModelRankCap(newRank, ls.maxCostTierRankLocked()); err != nil {
+		return false, ""
+	}
+	newBid := nonEmpty(dec.BucketID, ls.mgr.bucketCtrl.BucketForModel(dec.Resolved.Enum, dec.Resolved.Label))
+	if newBid != "" {
+		if ls.mgr.bucketCtrl.IsBucketFrozen(newBid) {
+			return false, ""
+		}
+		if !isVerifierRole(mem.Role) && ls.mgr.bucketCtrl.IsVerifierReserveActive(newBid) {
+			return false, ""
+		}
+	}
+
+	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
+	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
+	mem.ModelRequested = newAlias
+	mem.ModelEnum = dec.Resolved.Enum
+	mem.ModelLabel = dec.Resolved.Label
+	mem.ModelFamily = nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, newAlias))
+	mem.CostTier = CostTierFromRank(newRank)
+	mem.BucketID = newBid
+	now := ls.mgr.nowForLineage().UTC()
+	mem.LastModelSwitchAt = now
+	mem.LastActiveAt = now
+	mem.HorizontalSwitches++
+	if dec.FallbackFrom3P {
+		if mem.OriginalModel == "" {
+			mem.OriginalModel = prevReq
+		}
+		mem.FallbackFrom3P = true
+	}
+	ls.state.UpdatedAt = now
+	ls.dirtySet.MarkMember(mem.Name)
+	note := nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "spillover")))
+	meta := map[string]string{
+		"from_model": prevLabel,
+		"to_model":   mem.ModelLabel,
+		"to_enum":    mem.ModelEnum,
+		"to_alias":   mem.ModelRequested,
+		"operator":   dec.Operator,
+	}
+	if mem.BucketID != "" {
+		meta["bucket_id"] = mem.BucketID
+	}
+	if dec.FallbackFrom3P {
+		meta["fallback_from_3p"] = "true"
+		meta["original_model"] = mem.OriginalModel
+	}
+	_, _ = ls.appendBoardLocked(BoardEntry{
+		Kind:     BoardKindSystem,
+		Action:   "model_cascaded",
+		Author:   RoleCoordinator,
+		Mentions: []string{mem.Name},
+		TaskName: taskName,
+		Text:     fmt.Sprintf("Quota-cascaded @%s from %s -> %s (%s): %s", mem.Name, prevLabel, mem.ModelLabel, mem.ModelEnum, note),
+		Meta:     meta,
+	})
+	return true, note
+}
+
+// gateWorkerBucketForDispatchLocked checks whether chosen's bucket/family is frozen,
+// verifier-reserve-blocked, degraded, or congested, attempting lock-safe horizontal
+// spillover from cached models before reporting whether dispatch must be deferred.
+func (ls *liveSwarm) gateWorkerBucketForDispatchLocked(chosen *MemberRecord, taskName string) (bid, fam string, switched, blocked bool) {
+	if ls == nil || ls.mgr == nil || chosen == nil {
+		return "", "", false, false
+	}
+	fam = nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested))
+	bid = chosen.BucketID
+	if bid == "" && ls.mgr.bucketCtrl != nil && (chosen.ModelEnum != "" || chosen.ModelLabel != "" || chosen.ModelRequested != "") {
+		bid = ls.mgr.bucketCtrl.BucketForModel(nonEmpty(chosen.ModelEnum, chosen.ModelRequested), chosen.ModelLabel)
+		chosen.BucketID = bid
+	}
+
+	bucketFrozen := ls.mgr.bucketCtrl != nil && bid != "" && ls.mgr.bucketCtrl.IsBucketFrozen(bid)
+	reserveBlocked := ls.mgr.bucketCtrl != nil && bid != "" && !isVerifierRole(chosen.Role) && ls.mgr.bucketCtrl.IsVerifierReserveActive(bid)
+	quotaDegraded := ls.mgr.bucketCtrl != nil && bid != "" && ls.mgr.bucketCtrl.IsBucketDegradedQuota(bid)
+	recent429s := 0
+	if ls.mgr.bucketCtrl != nil && bid != "" {
+		recent429s = ls.mgr.bucketCtrl.Recent429Count(bid)
+	}
+	congDegraded := ls.mgr.CongestionSnapshot().IsDegraded(chosen.ModelEnum, chosen.ModelLabel)
+	famFrozen := ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && ls.mgr.quotaCtrl.IsFrozen(fam)
+
+	if bucketFrozen || reserveBlocked || quotaDegraded || recent429s >= 2 || congDegraded || famFrozen {
+		if ok, _ := ls.tryCascadeMemberModelLocked(chosen, taskName); ok {
+			switched = true
+			fam = nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested))
+			bid = chosen.BucketID
+		}
+
+		// Legacy SpilloverModel fallback for sparse test catalogs where only 1 model per family exists,
+		// strictly enforcing BucketQuotaController freeze & verifier reserve gates.
+		stillBucketBlocked := ls.mgr.bucketCtrl != nil && bid != "" &&
+			(ls.mgr.bucketCtrl.IsBucketFrozen(bid) || (!isVerifierRole(chosen.Role) && ls.mgr.bucketCtrl.IsVerifierReserveActive(bid)))
+		stillFamFrozen := ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && ls.mgr.quotaCtrl.IsFrozen(fam)
+		if (stillBucketBlocked || stillFamFrozen) && ls.mgr.quotaCtrl != nil {
+			spillAlias := SpilloverModel(nonEmpty(chosen.ModelRequested, nonEmpty(chosen.ModelEnum, chosen.ModelLabel)), "", ls.mgr.quotaCtrl)
+			if spillAlias != "" {
+				if sEnum, sLabel, sFam, sRank, known := CanonicalModelSpec(spillAlias); known {
+					if checkModelRankCap(sRank, ls.maxCostTierRankLocked()) == nil {
+						if ls.mgr.bucketCtrl != nil {
+							if m, _, ok := matchModelInCatalog(ls.mgr.bucketCtrl.ModelsSnapshot(), spillAlias); ok {
+								if m.ModelEnum != "" {
+									sEnum = m.ModelEnum
+								}
+								if m.Label != "" {
+									sLabel = m.Label
+								}
+							}
+						}
+						sBid := ""
+						if ls.mgr.bucketCtrl != nil {
+							sBid = ls.mgr.bucketCtrl.BucketForModel(nonEmpty(sEnum, spillAlias), sLabel)
+						}
+						targetBlocked := ls.mgr.bucketCtrl != nil && sBid != "" &&
+							(ls.mgr.bucketCtrl.IsBucketFrozen(sBid) || (!isVerifierRole(chosen.Role) && ls.mgr.bucketCtrl.IsVerifierReserveActive(sBid)))
+						if !targetBlocked {
+							prevLabel := nonEmpty(chosen.ModelLabel, nonEmpty(chosen.ModelRequested, "default"))
+							chosen.ModelRequested = spillAlias
+							chosen.ModelEnum = sEnum
+							chosen.ModelLabel = sLabel
+							chosen.ModelFamily = sFam
+							chosen.CostTier = CostTierFromRank(sRank)
+							chosen.BucketID = sBid
+							now := ls.mgr.nowForLineage().UTC()
+							chosen.LastModelSwitchAt = now
+							chosen.LastActiveAt = now
+							chosen.HorizontalSwitches++
+							ls.dirtySet.MarkMember(chosen.Name)
+							toDisplay := sLabel
+							if sEnum != "" {
+								toDisplay = fmt.Sprintf("%s (%s)", sLabel, sEnum)
+							}
+							meta := map[string]string{
+								"from_model": prevLabel,
+								"to_model":   sLabel,
+								"to_alias":   spillAlias,
+							}
+							if sEnum != "" {
+								meta["to_enum"] = sEnum
+							}
+							if sBid != "" {
+								meta["bucket_id"] = sBid
+							}
+							_, _ = ls.appendBoardLocked(BoardEntry{
+								Kind:     BoardKindSystem,
+								Action:   "model_cascaded",
+								Author:   RoleCoordinator,
+								Mentions: []string{chosen.Name},
+								TaskName: taskName,
+								Text:     fmt.Sprintf("Quota-cascaded @%s from %s -> %s: family spillover", chosen.Name, prevLabel, toDisplay),
+								Meta:     meta,
+							})
+							fam = sFam
+							bid = sBid
+							switched = true
+						}
+					}
+				}
+			}
+		}
+
+		// Re-check hard blocks after spillover attempt.
+		if ls.mgr.bucketCtrl != nil && bid != "" &&
+			(ls.mgr.bucketCtrl.IsBucketFrozen(bid) || (!isVerifierRole(chosen.Role) && ls.mgr.bucketCtrl.IsVerifierReserveActive(bid))) {
+			ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
+			if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
+				ls.mgr.quotaCtrl.MarkDeferred(fam)
+			}
+			return bid, fam, switched, true
+		}
+		if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && ls.mgr.quotaCtrl.IsFrozen(fam) {
+			ls.mgr.quotaCtrl.MarkDeferred(fam)
+			if ls.mgr.bucketCtrl != nil && bid != "" {
+				ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
+			}
+			return bid, fam, switched, true
+		}
+	}
+	return bid, fam, switched, false
 }
 
 func memberCostRank(mem *MemberRecord) int {
@@ -6759,8 +7555,13 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 		chosenName := chosen.Name
 		// Enforce per-host NECTERE_MAX_LOCAL_ACTIVE and tree-wide MaxConcurrentActive before claiming.
 		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.maxConcurrentActive {
-			if ls.mgr != nil && ls.mgr.quotaCtrl != nil {
-				ls.mgr.quotaCtrl.MarkDeferred("")
+			if ls.mgr != nil {
+				if ls.mgr.quotaCtrl != nil {
+					ls.mgr.quotaCtrl.MarkDeferred("")
+				}
+				if ls.mgr.bucketCtrl != nil {
+					ls.mgr.bucketCtrl.MarkDeferredBucket("")
+				}
 			}
 			continue
 		}
@@ -6769,40 +7570,49 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 			if ls.mgr.quotaCtrl != nil {
 				ls.mgr.quotaCtrl.MarkDeferred(chosen.ModelFamily)
 			}
+			if ls.mgr.bucketCtrl != nil {
+				ls.mgr.bucketCtrl.MarkDeferredBucket(chosen.BucketID)
+			}
 			continue
 		}
 
-		// AIMD per-family quota gating + worker-only cross-family SpilloverModel.
+		// Per-bucket AIMD quota gating (plus legacy FamilyQuotaController lockstep) + horizontal spillover.
 		aimdFam := ""
-		if ls.mgr != nil && ls.mgr.quotaCtrl != nil && chosen.Role == RoleWorker {
-			fam := nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested))
-			if fam == "google" || fam == "anthropic" {
-				if ls.mgr.quotaCtrl.IsFrozen(fam) {
-					spillAlias := SpilloverModel(nonEmpty(chosen.ModelRequested, nonEmpty(chosen.ModelEnum, chosen.ModelLabel)), "", ls.mgr.quotaCtrl)
-					if spillAlias == "" {
+		aimdBucket := ""
+		if ls.mgr != nil && chosen.Role == RoleWorker && (ls.mgr.bucketCtrl != nil || ls.mgr.quotaCtrl != nil) {
+			bid, fam, switched, blocked := ls.gateWorkerBucketForDispatchLocked(chosen, t.Name)
+			if blocked {
+				continue
+			}
+			if ls.mgr.bucketCtrl != nil && bid != "" {
+				if !ls.mgr.bucketCtrl.TryAcquireForRole(bid, chosen.Role) {
+					ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
+					if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
 						ls.mgr.quotaCtrl.MarkDeferred(fam)
-						continue
 					}
-					if sEnum, sLabel, sFam, sRank, known := CanonicalModelSpec(spillAlias); known {
-						if err := checkModelRankCap(sRank, ls.maxCostTierRankLocked()); err != nil {
-							ls.mgr.quotaCtrl.MarkDeferred(fam)
-							continue
-						}
-						chosen.ModelRequested = spillAlias
-						chosen.ModelEnum = sEnum
-						chosen.ModelLabel = sLabel
-						chosen.ModelFamily = sFam
-						chosen.CostTier = CostTierFromRank(sRank)
-						ls.dirtySet.MarkMember(chosenName)
-						fam = sFam
-					}
+					continue
 				}
+				aimdBucket = bid
+			}
+			if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
 				if !ls.mgr.quotaCtrl.TryAcquire(fam) {
+					if aimdBucket != "" && ls.mgr.bucketCtrl != nil {
+						ls.mgr.bucketCtrl.ReleaseBucket(aimdBucket, false)
+					}
 					ls.mgr.quotaCtrl.MarkDeferred(fam)
+					if ls.mgr.bucketCtrl != nil && bid != "" {
+						ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
+					}
 					continue
 				}
 				aimdFam = fam
-				ls.mgr.recordAIMDTaskSlot(ls.swarmID, t.Name, aimdFam)
+			}
+			if aimdBucket != "" || aimdFam != "" {
+				ls.mgr.recordAIMDTaskSlot(ls.swarmID, t.Name, aimdFam, aimdBucket)
+			}
+			if !switched && chosen.HorizontalSwitches != 0 {
+				chosen.HorizontalSwitches = 0
+				ls.dirtySet.MarkMember(chosenName)
 			}
 		}
 
@@ -6812,7 +7622,7 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 			Assignee: chosenName,
 		}, deferPersist, fmt.Sprintf("auto-dispatched newly unlocked task %q", t.Name), 0, false)
 		if err != nil {
-			if aimdFam != "" && ls.mgr != nil {
+			if (aimdFam != "" || aimdBucket != "") && ls.mgr != nil {
 				ls.mgr.releaseAIMDTaskSlot(ls.swarmID, t.Name, false)
 			}
 			continue
@@ -8867,19 +9677,82 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	modelEnum := sa.assigneeModel
 	escNote := ""
 
-	// Check horizontal Flash Lite quota spillover BEFORE acquiring ls.mu.Lock() so no
+	// Check horizontal quota/congestion/429 spillover BEFORE acquiring ls.mu.Lock() so no
 	// Language Server RPC is ever executed while holding swarm state locks.
 	var cascadedRes lsclient.ResolvedModel
-	var cascadedAlias, cascadeNote string
-	if InferModelCostRank(sa.assigneeLabel, sa.assigneeModel, sa.assigneeRequested) == 1 && m.ls != nil {
+	var cascadedAlias, cascadeNote, cascadedBucket string
+	var cascadedFallbackFrom3P bool
+	if m.ls != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		res, rAlias, cNote, cErr := ResolveLiteWithCascade(cctx, m.ls, "flash-lite")
-		cancel()
-		if cErr == nil && cNote != "" && res.Enum != "" {
-			cascadedRes = res
-			cascadedAlias = rAlias
-			cascadeNote = cNote
+		if InferModelCostRank(sa.assigneeLabel, sa.assigneeModel, sa.assigneeRequested) == 1 {
+			res, rAlias, cNote, cErr := ResolveLiteWithCascade(cctx, m.ls, "flash-lite")
+			if cErr == nil && cNote != "" && res.Enum != "" {
+				cascadedRes = res
+				cascadedAlias = rAlias
+				cascadeNote = cNote
+			}
 		}
+		if cascadeNote == "" {
+			if liveModels, mErr := m.ls.GetModels(cctx); mErr == nil && len(liveModels) > 0 {
+				if m.bucketCtrl != nil {
+					m.bucketCtrl.UpdateFromModels(liveModels)
+				}
+				if m.quotaCtrl != nil {
+					m.quotaCtrl.UpdateFromModels(liveModels)
+				}
+				bid := ""
+				if m.bucketCtrl != nil {
+					bid = m.bucketCtrl.BucketForModel(sa.assigneeModel, sa.assigneeLabel)
+				}
+				needHorizontal := false
+				if m.bucketCtrl != nil && bid != "" {
+					needHorizontal = m.bucketCtrl.IsBucketFrozen(bid) ||
+						m.bucketCtrl.Recent429Count(bid) >= 2 ||
+						m.bucketCtrl.IsVerifierReserveActive(bid) ||
+						m.bucketCtrl.IsBucketDegradedQuota(bid)
+				}
+				if !needHorizontal && m.CongestionSnapshot().IsDegraded(sa.assigneeModel, sa.assigneeLabel) {
+					needHorizontal = true
+				}
+				if needHorizontal {
+					if ls, lErr := m.getLiveShallow(sa.swarmID); lErr == nil {
+						ls.mu.RLock()
+						var memSnap MemberRecord
+						hasMem := false
+						strictCF := ls.state.RequireStrictCrossFamily
+						if am := ls.state.Members[sa.assignee]; am != nil {
+							memSnap = *am
+							hasMem = true
+						}
+						ls.mu.RUnlock()
+						if hasMem {
+							reqModel := nonEmpty(memSnap.ModelRequested, nonEmpty(memSnap.ModelEnum, memSnap.ModelLabel))
+							if dec, dErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+								Requested:                reqModel,
+								Role:                     memSnap.Role,
+								CostTier:                 memSnap.CostTier,
+								AllowSpillover:           true,
+								RequireStrictCrossFamily: strictCF,
+								WarmLease:                memSnap.KickoffDelivered,
+								CurrentEnum:              memSnap.ModelEnum,
+								CurrentLabel:             memSnap.ModelLabel,
+								LastSwitchAt:             memSnap.LastModelSwitchAt,
+								HorizontalSwitches:       memSnap.HorizontalSwitches,
+								Buckets:                  m.bucketCtrl,
+								Congestion:               m.CongestionSnapshot(),
+							}); dErr == nil && dec.Resolved.Enum != "" && !strings.EqualFold(dec.Resolved.Enum, memSnap.ModelEnum) {
+								cascadedRes = dec.Resolved
+								cascadedAlias = nonEmpty(dec.Alias, dec.Resolved.Enum)
+								cascadeNote = nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "op_a")))
+								cascadedBucket = dec.BucketID
+								cascadedFallbackFrom3P = dec.FallbackFrom3P
+							}
+						}
+					}
+				}
+			}
+		}
+		cancel()
 	}
 
 	if ls, err := m.getLiveShallow(sa.swarmID); err == nil {
@@ -8887,15 +9760,42 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 		if cascadeNote != "" {
 			if am := ls.state.Members[sa.assignee]; am != nil && am.State != MemberStateKilled {
 				prevLabel := nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
+				prevReq := nonEmpty(am.ModelRequested, prevLabel)
 				nextFam := inferModelFamily(cascadedRes.Label, cascadedRes.Enum, cascadedAlias)
 				am.ModelRequested = cascadedAlias
 				am.ModelEnum = cascadedRes.Enum
 				am.ModelLabel = cascadedRes.Label
 				am.ModelFamily = nextFam
 				am.CostTier = CostTierFromRank(InferModelCostRank(cascadedRes.Label, cascadedRes.Enum, cascadedAlias))
-				now := time.Now().UTC()
+				if cascadedBucket != "" {
+					am.BucketID = cascadedBucket
+				} else if m.bucketCtrl != nil {
+					am.BucketID = m.bucketCtrl.BucketForModel(cascadedRes.Enum, cascadedRes.Label)
+				}
+				if cascadedFallbackFrom3P {
+					if am.OriginalModel == "" {
+						am.OriginalModel = prevReq
+					}
+					am.FallbackFrom3P = true
+				}
+				now := m.nowForLineage().UTC()
+				am.LastModelSwitchAt = now
 				am.LastActiveAt = now
+				am.HorizontalSwitches++
 				ls.state.UpdatedAt = now
+				meta := map[string]string{
+					"from_model": prevLabel,
+					"to_model":   cascadedRes.Label,
+					"to_enum":    cascadedRes.Enum,
+					"to_alias":   cascadedAlias,
+				}
+				if am.BucketID != "" {
+					meta["bucket_id"] = am.BucketID
+				}
+				if cascadedFallbackFrom3P {
+					meta["fallback_from_3p"] = "true"
+					meta["original_model"] = am.OriginalModel
+				}
 				_, _ = ls.appendBoardLocked(BoardEntry{
 					Kind:     BoardKindSystem,
 					Action:   "model_cascaded",
@@ -8903,12 +9803,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 					Mentions: []string{sa.assignee},
 					TaskName: sa.taskName,
 					Text:     fmt.Sprintf("Quota-cascaded @%s from %s -> %s (%s): %s", sa.assignee, prevLabel, cascadedRes.Label, cascadedRes.Enum, cascadeNote),
-					Meta: map[string]string{
-						"from_model": prevLabel,
-						"to_model":   cascadedRes.Label,
-						"to_enum":    cascadedRes.Enum,
-						"to_alias":   cascadedAlias,
-					},
+					Meta:     meta,
 				})
 				ls.state.Attention = append(ls.state.Attention, AttentionEvent{
 					ID:         fmt.Sprintf("cascade-%s-%d", sa.assignee, ls.state.BoardSeq),
@@ -9060,6 +9955,86 @@ func (m *Manager) onWakeDeferred(swarmID, memberName string, seq uint64, reason 
 	ls.mu.Unlock()
 }
 
+func (m *Manager) recordBucket429(bucketID, family string) int {
+	if m == nil {
+		return 0
+	}
+	count := 0
+	if m.bucketCtrl != nil && strings.TrimSpace(bucketID) != "" {
+		count = m.bucketCtrl.RecordBucket429(bucketID)
+	}
+	if m.quotaCtrl != nil && (family == "google" || family == "anthropic") {
+		m.quotaCtrl.Record429(family)
+	}
+	return count
+}
+
+func (m *Manager) recordModel429(modelEnum, modelLabel string) int {
+	if m == nil {
+		return 0
+	}
+	fam := inferModelFamily(modelLabel, modelEnum, "")
+	bid := ""
+	if m.bucketCtrl != nil {
+		bid = m.bucketCtrl.BucketForModel(modelEnum, modelLabel)
+	}
+	return m.recordBucket429(bid, fam)
+}
+
+func (m *Manager) onWakeRateLimit(swarmID, memberName, modelEnum string) {
+	m.handleMemberRateLimit(swarmID, memberName, modelEnum)
+}
+
+// handleMemberRateLimit records a real HTTP 429 for memberName's bucket and family,
+// flags any active leased tasks so releaseAIMDTaskSlot passes was429=true, and when
+// Recent429Count(bucketID) >= 2 on an active lease triggers horizontal Op A spillover
+// before vertical escalation.
+func (m *Manager) handleMemberRateLimit(swarmID, memberName, modelEnum string) {
+	if m == nil || swarmID == "" || memberName == "" {
+		return
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		if modelEnum != "" {
+			m.recordModel429(modelEnum, "")
+		}
+		return
+	}
+	ls.mu.Lock()
+	mem := ls.state.Members[memberName]
+	var bid, fam string
+	if mem != nil {
+		bid = mem.BucketID
+		if bid == "" && m.bucketCtrl != nil {
+			bid = m.bucketCtrl.BucketForModel(nonEmpty(modelEnum, mem.ModelEnum), mem.ModelLabel)
+			mem.BucketID = bid
+		}
+		fam = nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, nonEmpty(modelEnum, mem.ModelEnum), mem.ModelRequested))
+	} else if modelEnum != "" {
+		fam = inferModelFamily("", modelEnum, "")
+		if m.bucketCtrl != nil {
+			bid = m.bucketCtrl.BucketForModel(modelEnum, "")
+		}
+	}
+
+	var activeTasks []string
+	for _, tn := range ls.state.TaskOrder {
+		if t := ls.state.Tasks[tn]; t != nil && t.Status == TaskStatusActive && t.Assignee == memberName {
+			activeTasks = append(activeTasks, t.Name)
+		}
+	}
+	for _, tn := range activeTasks {
+		m.markAIMDTaskSlot429(swarmID, tn)
+	}
+	recent429s := m.recordBucket429(bid, fam)
+	if recent429s >= 2 && mem != nil && mem.State != MemberStateKilled && len(activeTasks) > 0 {
+		if switched, _ := ls.tryCascadeMemberModelLocked(mem, activeTasks[0]); switched {
+			ls.markDirtyLocked()
+		}
+	}
+	ls.mu.Unlock()
+}
+
 func (m *Manager) buildStartParkedKickoffPrefix(swarmID, memberName string) string {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
@@ -9160,6 +10135,9 @@ func (m *Manager) resolveWakePlanModel(ctx context.Context, swarmID, memberName,
 		}
 		curMem.ModelFamily = inferModelFamily(curMem.ModelLabel, curMem.ModelEnum, curMem.ModelRequested)
 		curMem.CostTier = CostTierFromRank(InferModelCostRank(curMem.ModelLabel, curMem.ModelEnum, curMem.ModelRequested))
+		if m.bucketCtrl != nil {
+			curMem.BucketID = m.bucketCtrl.BucketForModel(wireEnum, curMem.ModelLabel)
+		}
 		ls.dirtySet.MarkMember(memberName)
 		ls.markDirtyLocked()
 	}

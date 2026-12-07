@@ -27,14 +27,19 @@ const (
 
 // ModelInfo describes one model entry returned by GetCascadeModelConfigData.
 type ModelInfo struct {
-	Label      string   `json:"label"`
-	ModelEnum  string   `json:"model_enum"`
-	Disabled   bool     `json:"disabled"`
-	QuotaPct   float64  `json:"quota_pct,omitempty"`
-	QuotaKnown bool     `json:"quota_known,omitempty"`
-	ResetTime  string   `json:"reset_time,omitempty"`
-	IsDefault  bool     `json:"is_default,omitempty"`
-	AliasHints []string `json:"alias_hints,omitempty"`
+	Label          string   `json:"label"`
+	ModelEnum      string   `json:"model_enum"`
+	Disabled       bool     `json:"disabled"`
+	QuotaPct       float64  `json:"quota_pct,omitempty"`
+	QuotaKnown     bool     `json:"quota_known,omitempty"`
+	ResetTime      string   `json:"reset_time,omitempty"`
+	IsDefault      bool     `json:"is_default,omitempty"`
+	AliasHints     []string `json:"alias_hints,omitempty"`
+	BucketID       string   `json:"bucket_id,omitempty"`
+	QuotaUnit      string   `json:"quota_unit,omitempty"`
+	QuotaWindow    string   `json:"quota_window,omitempty"`
+	QuotaCapacity  int64    `json:"quota_capacity,omitempty"`
+	QuotaGroupDesc string   `json:"quota_group_desc,omitempty"`
 }
 
 // ResolvedModel is the result of resolving a user-supplied model string.
@@ -162,6 +167,18 @@ type FreshTrajectoriesProvider interface {
 	GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[string]TrajectorySummary, error)
 }
 
+// ModelsCacheInvalidator is an optional capability implemented by Client (and test doubles)
+// to clear the cached model catalog so subsequent GetModels calls refresh live quota state.
+type ModelsCacheInvalidator interface {
+	InvalidateModelsCache()
+}
+
+// RateLimitHookSetter is an optional capability implemented by Client (and test doubles)
+// to observe HTTP 429 Too Many Requests responses from RPC calls.
+type RateLimitHookSetter interface {
+	SetOnRateLimit(fn func(path string, status int))
+}
+
 // API is the interface consumed by coordinator and engine (mockable for tests).
 type API interface {
 	GetModels(ctx context.Context) ([]ModelInfo, error)
@@ -246,6 +263,8 @@ type Client struct {
 	mu            sync.Mutex
 	cachedModels  []ModelInfo
 	modelsFetched time.Time
+	negCache      map[string]time.Time
+	onRateLimit   func(path string, status int)
 	slashCache    map[string]*SlashCommandInfo
 
 	trajMu        sync.Mutex
@@ -256,8 +275,9 @@ type Client struct {
 	nextFetchSeq  uint64
 	trajsFetchSeq uint64
 
-	retryDelays      []time.Duration
-	writeRetryDelays []time.Duration
+	retryDelays       []time.Duration
+	writeRetryDelays  []time.Duration
+	enrichmentTimeout time.Duration
 
 	trajFlight   flightGroup[map[string]TrajectorySummary]
 	modelsFlight flightGroup[[]ModelInfo]
@@ -313,11 +333,29 @@ func New(baseURL, csrfToken string) *Client {
 			Transport: tr,
 			Timeout:   0,
 		},
+		negCache:         make(map[string]time.Time),
 		slashCache:       make(map[string]*SlashCommandInfo),
 		trajTTL:          400 * time.Millisecond,
 		retryDelays:      []time.Duration{150 * time.Millisecond, 400 * time.Millisecond},
 		writeRetryDelays: []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond},
 	}
+}
+
+// InvalidateModelsCache clears the cached GetModels snapshot so the next call
+// fetches fresh catalog and quota metadata from the Language Server.
+func (c *Client) InvalidateModelsCache() {
+	c.mu.Lock()
+	c.cachedModels = nil
+	c.modelsFetched = time.Time{}
+	c.mu.Unlock()
+}
+
+// SetOnRateLimit registers an optional callback invoked whenever an RPC receives
+// HTTP 429 Too Many Requests.
+func (c *Client) SetOnRateLimit(fn func(path string, status int)) {
+	c.mu.Lock()
+	c.onRateLimit = fn
+	c.mu.Unlock()
 }
 
 // InvalidateTrajectoriesCache clears the cached GetAllCascadeTrajectories snapshot.
@@ -380,6 +418,12 @@ type rpcStatusError struct {
 
 func (e *rpcStatusError) Error() string {
 	return fmt.Sprintf("rpc %s status %d: %s", e.path, e.status, e.body)
+}
+
+// IsRateLimitErr reports whether err wraps an HTTP 429 Too Many Requests RPC status error.
+func IsRateLimitErr(err error) bool {
+	var se *rpcStatusError
+	return errors.As(err, &se) && se.status == http.StatusTooManyRequests
 }
 
 func parseRetryAfter(val string) time.Duration {
@@ -474,7 +518,16 @@ func (c *Client) postJSONRetryIf(
 			return nil
 		}
 		lastErr = err
-		if attempt == len(delays) || !shouldRetry(ctx, err) {
+		if IsRateLimitErr(err) {
+			c.InvalidateModelsCache()
+			c.mu.Lock()
+			hook := c.onRateLimit
+			c.mu.Unlock()
+			if hook != nil {
+				hook(path, http.StatusTooManyRequests)
+			}
+		}
+		if attempt == len(delays) || shouldRetry == nil || !shouldRetry(ctx, err) {
 			return err
 		}
 	}
@@ -693,6 +746,7 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 		}
 		defaultEnum := resp.DefaultOverrideModelConfig.ModelOrAlias.Model
 		out := make([]ModelInfo, 0, len(resp.ClientModelConfigs))
+		rawFracs := make([]*float64, 0, len(resp.ClientModelConfigs))
 		for _, m := range resp.ClientModelConfigs {
 			enumName := m.ModelOrAlias.Model
 			if enumName == "" {
@@ -708,11 +762,14 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 			var quotaPct float64
 			var quotaKnown bool
 			var resetTime string
+			var rawFrac *float64
 			if m.QuotaInfo != nil {
 				resetTime = m.QuotaInfo.ResetTime
 				if m.QuotaInfo.RemainingFraction != nil {
+					frac := *m.QuotaInfo.RemainingFraction
+					rawFrac = &frac
 					quotaKnown = true
-					quotaPct = *m.QuotaInfo.RemainingFraction * 100
+					quotaPct = frac * 100
 					if quotaPct < 0 {
 						quotaPct = 0
 					} else if quotaPct > 100 {
@@ -730,7 +787,10 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 				IsDefault:  enumName == defaultEnum,
 				AliasHints: hints,
 			})
+			rawFracs = append(rawFracs, rawFrac)
 		}
+
+		c.enrichModelsQuotaMetadata(fctx, out, rawFracs)
 
 		c.mu.Lock()
 		c.cachedModels = append([]ModelInfo(nil), out...)
@@ -742,6 +802,501 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 		return nil, err
 	}
 	return append([]ModelInfo(nil), res...), nil
+}
+
+const (
+	enrichmentTimeout     = 2 * time.Second
+	enrichmentNegCacheTTL = 10 * time.Minute
+)
+
+type quotaBucketInfo struct {
+	bucketID          string
+	window            string
+	groupDesc         string
+	capacity          int64
+	remainingFraction *float64
+	resetTS           time.Time
+	hasResetTS        bool
+	groupLabels       []string
+	groupUniqueBucket bool
+}
+
+func (c *Client) isNegCached(endpoint string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.negCache == nil {
+		return false
+	}
+	until, ok := c.negCache[endpoint]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(c.negCache, endpoint)
+		return false
+	}
+	return true
+}
+
+func (c *Client) setNegCached(endpoint string, ttl time.Duration) {
+	c.mu.Lock()
+	if c.negCache == nil {
+		c.negCache = make(map[string]time.Time)
+	}
+	c.negCache[endpoint] = time.Now().Add(ttl)
+	c.mu.Unlock()
+}
+
+func isUnsupportedEndpointErr(err error) bool {
+	var se *rpcStatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	if se.status == http.StatusNotFound || se.status == http.StatusNotImplemented {
+		return true
+	}
+	low := strings.ToLower(se.body)
+	return strings.Contains(low, `"unimplemented"`) || strings.Contains(low, `"not_found"`)
+}
+
+func (c *Client) enrichModelsQuotaMetadata(ctx context.Context, models []ModelInfo, rawFracs []*float64) {
+	if len(models) == 0 {
+		return
+	}
+	timeout := c.enrichmentTimeout
+	if timeout <= 0 {
+		timeout = enrichmentTimeout
+	}
+	ectx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	summaryPath := lsServicePrefix + "RetrieveUserQuotaSummary"
+	availPath := lsServicePrefix + "GetAvailableModels"
+
+	var (
+		wg           sync.WaitGroup
+		buckets      []quotaBucketInfo
+		enumToBucket map[string]string
+	)
+
+	if !c.isNegCached(summaryPath) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, err := c.fetchQuotaSummary(ectx, summaryPath)
+			if err != nil {
+				if isUnsupportedEndpointErr(err) {
+					c.setNegCached(summaryPath, enrichmentNegCacheTTL)
+				}
+				return
+			}
+			buckets = b
+		}()
+	}
+
+	if !c.isNegCached(availPath) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := c.fetchAvailableModelBuckets(ectx, availPath)
+			if err != nil {
+				if isUnsupportedEndpointErr(err) {
+					c.setNegCached(availPath, enrichmentNegCacheTTL)
+				}
+				return
+			}
+			enumToBucket = m
+		}()
+	}
+
+	wg.Wait()
+	if len(buckets) == 0 && len(enumToBucket) == 0 {
+		return
+	}
+
+	byBucketID := make(map[string]quotaBucketInfo, len(buckets))
+	for _, b := range buckets {
+		if _, exists := byBucketID[b.bucketID]; !exists {
+			byBucketID[b.bucketID] = b
+		}
+	}
+
+	for i := range models {
+		if bid := enumToBucket[models[i].ModelEnum]; bid != "" {
+			models[i].BucketID = bid
+			if b, ok := byBucketID[bid]; ok {
+				applyBucketMetadata(&models[i], b)
+			}
+		} else if len(buckets) > 0 {
+			matched := matchBucketByResetAndFrac(models[i].ResetTime, rawFracs[i], buckets)
+			if matched == nil && models[i].Label != "" {
+				matched = matchBucketByGroupLabel(models[i].Label, buckets)
+			}
+			if matched != nil {
+				applyBucketMetadata(&models[i], *matched)
+			}
+		}
+
+		if models[i].BucketID != "" {
+			if strings.Contains(strings.ToLower(models[i].BucketID), "wtu") {
+				models[i].QuotaUnit = "WTU"
+			} else {
+				models[i].QuotaUnit = "calls"
+			}
+		}
+	}
+}
+
+func applyBucketMetadata(m *ModelInfo, b quotaBucketInfo) {
+	m.BucketID = b.bucketID
+	if b.window != "" {
+		m.QuotaWindow = b.window
+	}
+	if b.capacity > 0 {
+		m.QuotaCapacity = b.capacity
+	}
+	if b.groupDesc != "" {
+		m.QuotaGroupDesc = b.groupDesc
+	}
+}
+
+func matchBucketByResetAndFrac(resetTime string, frac *float64, buckets []quotaBucketInfo) *quotaBucketInfo {
+	if frac == nil || *frac >= 1.0 {
+		return nil
+	}
+	mReset, ok := parseRFC3339Time(resetTime)
+	if !ok {
+		return nil
+	}
+	var picked *quotaBucketInfo
+	for idx := range buckets {
+		b := &buckets[idx]
+		if !b.hasResetTS || b.remainingFraction == nil || *b.remainingFraction >= 1.0 {
+			continue
+		}
+		diff := b.resetTS.Sub(mReset)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > time.Second {
+			continue
+		}
+		if math.Abs(*b.remainingFraction-*frac) > 1e-4 {
+			continue
+		}
+		if picked == nil {
+			picked = b
+		} else if picked.bucketID != b.bucketID {
+			return nil
+		}
+	}
+	return picked
+}
+
+func matchBucketByGroupLabel(label string, buckets []quotaBucketInfo) *quotaBucketInfo {
+	var picked *quotaBucketInfo
+	for idx := range buckets {
+		b := &buckets[idx]
+		if !b.groupUniqueBucket || !containsFold(b.groupLabels, label) {
+			continue
+		}
+		if picked == nil {
+			picked = b
+		} else if picked.bucketID != b.bucketID {
+			return nil
+		}
+	}
+	return picked
+}
+
+func containsFold(items []string, target string) bool {
+	for _, it := range items {
+		if strings.EqualFold(it, target) {
+			return true
+		}
+	}
+	return false
+}
+
+type quotaSummaryGroup struct {
+	DisplayName string `json:"displayName"`
+	Description string `json:"description"`
+	Buckets     []struct {
+		BucketID          string          `json:"bucketId"`
+		DisplayName       string          `json:"displayName"`
+		Description       string          `json:"description"`
+		Disabled          bool            `json:"disabled"`
+		RemainingFraction *float64        `json:"remainingFraction"`
+		ResetTime         string          `json:"resetTime"`
+		Window            string          `json:"window"`
+		Capacity          json.RawMessage `json:"capacity"`
+		QuotaCapacity     json.RawMessage `json:"quotaCapacity"`
+		TotalAmount       json.RawMessage `json:"totalAmount"`
+	} `json:"buckets"`
+}
+
+type quotaSummaryPayload struct {
+	Groups []quotaSummaryGroup `json:"groups"`
+}
+
+func (c *Client) fetchQuotaSummary(ctx context.Context, path string) ([]quotaBucketInfo, error) {
+	var raw struct {
+		Groups       json.RawMessage      `json:"groups"`
+		Response     *quotaSummaryPayload `json:"response"`
+		QuotaSummary *quotaSummaryPayload `json:"quotaSummary"`
+	}
+	if err := c.postJSON(ctx, c.httpClient, path, map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	var groups []quotaSummaryGroup
+	if len(bytes.TrimSpace(raw.Groups)) > 0 {
+		_ = json.Unmarshal(raw.Groups, &groups)
+	} else if raw.Response != nil && len(raw.Response.Groups) > 0 {
+		groups = raw.Response.Groups
+	} else if raw.QuotaSummary != nil && len(raw.QuotaSummary.Groups) > 0 {
+		groups = raw.QuotaSummary.Groups
+	}
+	if len(groups) == 0 {
+		return nil, nil
+	}
+
+	var out []quotaBucketInfo
+	for _, g := range groups {
+		groupDesc := strings.TrimSpace(g.Description)
+		labels := parseQuotaGroupLabels(groupDesc)
+		uniqueIDs := make(map[string]struct{}, len(g.Buckets))
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			bid := strings.TrimSpace(b.BucketID)
+			if bid != "" {
+				uniqueIDs[bid] = struct{}{}
+			}
+		}
+		groupUnique := len(uniqueIDs) == 1
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			bid := strings.TrimSpace(b.BucketID)
+			if bid == "" {
+				continue
+			}
+			var frac *float64
+			if b.RemainingFraction != nil {
+				v := *b.RemainingFraction
+				frac = &v
+			}
+			resetTS, hasReset := parseRFC3339Time(b.ResetTime)
+			desc := groupDesc
+			if desc == "" {
+				desc = strings.TrimSpace(b.Description)
+			}
+			out = append(out, quotaBucketInfo{
+				bucketID:          bid,
+				window:            strings.TrimSpace(b.Window),
+				groupDesc:         desc,
+				capacity:          parseOptionalInt64(b.Capacity, b.QuotaCapacity, b.TotalAmount),
+				remainingFraction: frac,
+				resetTS:           resetTS,
+				hasResetTS:        hasReset,
+				groupLabels:       labels,
+				groupUniqueBucket: groupUnique,
+			})
+		}
+	}
+	return out, nil
+}
+
+type availModelEntry struct {
+	Model              string `json:"model"`
+	ModelEnum          string `json:"modelEnum"`
+	QuotaBucketName    string `json:"quotaBucketName"`
+	QuotaBucketNameAlt string `json:"quota_bucket_name"`
+	ModelOrAlias       struct {
+		Model string `json:"model"`
+	} `json:"modelOrAlias"`
+	ModelOrAliasAlt struct {
+		Model string `json:"model"`
+	} `json:"model_or_alias"`
+	BeyondModelInfo struct {
+		QuotaBucketName string `json:"quotaBucketName"`
+		QuotaBucket     string `json:"quotaBucket"`
+		Model           string `json:"model"`
+	} `json:"beyondModelInfo"`
+	BeyondModelInfoAlt struct {
+		QuotaBucketName string `json:"quota_bucket_name"`
+		QuotaBucket     string `json:"quota_bucket"`
+		Model           string `json:"model"`
+	} `json:"beyond_model_info"`
+	QuotaInfo struct {
+		QuotaBucketName string `json:"quotaBucketName"`
+	} `json:"quotaInfo"`
+}
+
+func (e availModelEntry) bucketName() string {
+	for _, s := range []string{
+		e.BeyondModelInfo.QuotaBucketName,
+		e.BeyondModelInfoAlt.QuotaBucketName,
+		e.BeyondModelInfo.QuotaBucket,
+		e.BeyondModelInfoAlt.QuotaBucket,
+		e.QuotaBucketName,
+		e.QuotaBucketNameAlt,
+		e.QuotaInfo.QuotaBucketName,
+	} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func (e availModelEntry) modelID() string {
+	for _, s := range []string{
+		e.ModelOrAlias.Model,
+		e.ModelOrAliasAlt.Model,
+		e.ModelEnum,
+		e.Model,
+		e.BeyondModelInfo.Model,
+		e.BeyondModelInfoAlt.Model,
+	} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func (c *Client) fetchAvailableModelBuckets(ctx context.Context, path string) (map[string]string, error) {
+	var raw struct {
+		Models   json.RawMessage `json:"models"`
+		Response *struct {
+			Models json.RawMessage `json:"models"`
+		} `json:"response"`
+	}
+	if err := c.postJSON(ctx, c.httpClient, path, map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	modelsRaw := bytes.TrimSpace(raw.Models)
+	if len(modelsRaw) == 0 && raw.Response != nil {
+		modelsRaw = bytes.TrimSpace(raw.Response.Models)
+	}
+	if len(modelsRaw) == 0 || bytes.Equal(modelsRaw, []byte("null")) {
+		return nil, nil
+	}
+
+	out := make(map[string]string)
+	switch modelsRaw[0] {
+	case '{':
+		var entries map[string]availModelEntry
+		if err := json.Unmarshal(modelsRaw, &entries); err != nil {
+			return nil, nil
+		}
+		for key, entry := range entries {
+			bucket := entry.bucketName()
+			if bucket == "" {
+				continue
+			}
+			if id := entry.modelID(); id != "" {
+				out[id] = bucket
+			}
+			if k := strings.TrimSpace(key); k != "" {
+				if _, exists := out[k]; !exists {
+					out[k] = bucket
+				}
+			}
+		}
+	case '[':
+		var entries []availModelEntry
+		if err := json.Unmarshal(modelsRaw, &entries); err != nil {
+			return nil, nil
+		}
+		for _, entry := range entries {
+			bucket := entry.bucketName()
+			if bucket == "" {
+				continue
+			}
+			if id := entry.modelID(); id != "" {
+				out[id] = bucket
+			}
+		}
+	}
+	return out, nil
+}
+
+func parseQuotaGroupLabels(desc string) []string {
+	s := strings.TrimSpace(desc)
+	if s == "" {
+		return nil
+	}
+	const marker = "models within this group:"
+	if idx := strings.Index(strings.ToLower(s), marker); idx >= 0 {
+		s = s[idx+len(marker):]
+	}
+	var labels []string
+	depth := 0
+	start := 0
+	flush := func(end int) {
+		item := strings.TrimSpace(s[start:end])
+		item = strings.TrimSpace(strings.TrimRight(item, "."))
+		if item != "" {
+			labels = append(labels, item)
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',', ';', '\n':
+			if depth == 0 {
+				flush(i)
+				start = i + 1
+			}
+		}
+	}
+	flush(len(s))
+	return labels
+}
+
+func parseRFC3339Time(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func parseOptionalInt64(raws ...json.RawMessage) int64 {
+	for _, r := range raws {
+		b := bytes.TrimSpace(r)
+		if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+			continue
+		}
+		var i int64
+		if err := json.Unmarshal(b, &i); err == nil && i > 0 {
+			return i
+		}
+		var s string
+		if err := json.Unmarshal(b, &s); err == nil {
+			if parsed, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+		var f float64
+		if err := json.Unmarshal(b, &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+			return int64(f)
+		}
+	}
+	return 0
 }
 
 // ResolveModel resolves a display label, slug, short alias, or enum name
@@ -1008,7 +1563,7 @@ func (c *Client) SendUserCascadeMessage(ctx context.Context, params SendMessageP
 			return errors.As(rerr, &se) && (se.status == http.StatusTooManyRequests || se.status == http.StatusServiceUnavailable)
 		})
 	} else {
-		err = c.postJSON(ctx, c.httpClient, lsServicePrefix+"SendUserCascadeMessage", reqBody, nil)
+		err = c.postJSONRetryIf(ctx, c.httpClient, lsServicePrefix+"SendUserCascadeMessage", reqBody, nil, nil, nil)
 	}
 	if err != nil {
 		return err

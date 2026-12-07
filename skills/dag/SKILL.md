@@ -111,6 +111,10 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
   active-lease stalls automatically promote the failing worker one rung up the
   vertical ladder (`flash-lite` -> `hydrogen-medium` -> `hydrogen-high` ->
   `neon-xhigh`) with zero coordinator turns.
+- **Multi-Bucket Quota Cascade (`BucketQuotaController`) & Routing Operators (`Op A/B/C/D`):**
+  - *3-tier dynamic bucket resolution:* Uses host Language Server quota metadata, dynamic reset-window clustering for partially consumed buckets, and safe isolated per-model fallback when untouched/unknown, while automatically enrolling newly exposed Google, Anthropic, and OpenAI models.
+  - *4 orthogonal operators:* **Op A** cross-bucket quota spillover across public Antigravity aliases (`allow_spillover: true` opts explicit pins into spillover), **Op B** same-model WTU soft effort throttling (`2%–15%` on token-weighted buckets), **Op C** opt-in fail-open congestion rerouting via `NECTERE_CONGESTION_PICKER_PATH` JSON feed (15m staleness fail-open, distinct serving-pool check), and **Op D** same-family disabled-variant substitution.
+  - *Verifier reserve & 3P fallback:* `NECTERE_VERIFIER_RESERVE_PCT` (default `40%`) keeps workers off a single-bucket cross-family witness provider while verifiers draw down to `2%`. When Anthropic quota reaches `<=2%` (or all Anthropic variants are disabled), workers and verifiers cascade to an equivalent-rank, checkpoint-diverse Google model (keeping `workers ∩ reviewers = ∅`), and parked fallback verifiers auto-restore when quota recovers `>2%` (pass `require_strict_cross_family: true` on `nex_swarm_init` to block instead).
 - **Dual-Family Verifiers & Batch Primitives:** Declare tasks in one batch via
   `nex_task_create(tasks=[...])` (accepts shorthand string `depends_on` like
   `["t0_01"]` as well as full dependency objects). Spawn cross-family verifiers

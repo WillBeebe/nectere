@@ -179,6 +179,9 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 		}
 		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)",
 			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework)
+		if snap.RequireStrictCrossFamily {
+			txt += "\n- **Strict Cross-Family:** `true`"
+		}
 		return snap, txt, nil
 
 	case "nex_swarm_status":
@@ -379,6 +382,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	topStrategy := strings.ToLower(strArg(args, "witness_strategy"))
 	topCount := intArg(args, "witness_count")
+	topAllowSpillover, _ := args["allow_spillover"].(bool)
 	// Expand compact pools[] shorthand into heterogeneous members[] so coordinators can spawn
 	// multiple verifier + cost-tiered worker pools concurrently in ONE MCP RPC.
 	if rawPools, ok := args["pools"]; ok && rawPools != nil {
@@ -436,6 +440,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						WitnessCount:     wCnt,
 						StartParked:      p.StartParked,
 						StartImmediate:   p.StartImmediate,
+						AllowSpillover:   p.AllowSpillover || topAllowSpillover,
 					})
 				}
 			}
@@ -495,6 +500,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				}
 				if mixedReq.Members[i].WitnessCount <= 0 && topCount > 0 {
 					mixedReq.Members[i].WitnessCount = topCount
+				}
+				if topAllowSpillover && !mixedReq.Members[i].AllowSpillover {
+					mixedReq.Members[i].AllowSpillover = true
 				}
 				if strat == "all_verifiers" && mixedReq.Members[i].TaskName != "" && mixedReq.Members[i].Witness == "" && len(mixedReq.Members[i].Witnesses) == 0 {
 					if vers := e.collectSpawnVerifiers(swarmID, mixedReq.Members, mixedReq.Members[i].Name); len(vers) > 0 {

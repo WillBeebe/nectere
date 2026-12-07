@@ -3,6 +3,8 @@ package lsclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +13,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+)
+
+var (
+	_ API                       = (*Client)(nil)
+	_ TokenUsageProvider        = (*Client)(nil)
+	_ FreshTrajectoriesProvider = (*Client)(nil)
+	_ ModelsCacheInvalidator    = (*Client)(nil)
+	_ RateLimitHookSetter       = (*Client)(nil)
 )
 
 func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
@@ -141,6 +151,9 @@ func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
 		"MODEL_TEST_FLASH_LITE":    {"flash-lite", "lite"},
 	}
 	for _, m := range models {
+		if !slices.IsSorted(m.AliasHints) {
+			t.Fatalf("AliasHints not sorted for %s: %v", m.ModelEnum, m.AliasHints)
+		}
 		want := wantHints[m.ModelEnum]
 		if !slices.Equal(m.AliasHints, want) {
 			t.Fatalf("AliasHints for %s (%s) = %v, want %v", m.ModelEnum, m.Label, m.AliasHints, want)
@@ -1027,5 +1040,432 @@ func TestClient_QuotaKnownDecoding(t *testing.T) {
 	}
 	if models[3].QuotaKnown || models[3].QuotaPct != 0 || models[3].ResetTime != "2026-12-07T10:00:00Z" {
 		t.Fatalf("Model D omitted remainingFraction mismatch: %+v", models[3])
+	}
+}
+
+func TestClient_IsRateLimitErrAnd429HookInvalidatesModelsCache(t *testing.T) {
+	if IsRateLimitErr(nil) {
+		t.Fatalf("expected IsRateLimitErr(nil) == false")
+	}
+	if IsRateLimitErr(errors.New("plain err")) {
+		t.Fatalf("expected IsRateLimitErr(plain) == false")
+	}
+	if IsRateLimitErr(&rpcStatusError{path: "/x", status: http.StatusServiceUnavailable}) {
+		t.Fatalf("expected IsRateLimitErr(503) == false")
+	}
+	err429 := &rpcStatusError{path: "/x", status: http.StatusTooManyRequests, body: "rate limited"}
+	if !IsRateLimitErr(err429) {
+		t.Fatalf("expected IsRateLimitErr(429) == true")
+	}
+	if !IsRateLimitErr(fmt.Errorf("wrapped: %w", err429)) {
+		t.Fatalf("expected IsRateLimitErr(wrapped 429) == true")
+	}
+
+	var modelHits atomic.Int32
+	var startHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
+			modelHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "StartCascade"):
+			if startHits.Add(1) == 1 {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"cascadeId": "c-ok"})
+		case strings.HasSuffix(r.URL.Path, "SendUserCascadeMessage"):
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	cl.writeRetryDelays = []time.Duration{time.Millisecond}
+	ctx := context.Background()
+
+	// Seed models cache.
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("initial GetModels: %v", err)
+	}
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("cached GetModels: %v", err)
+	}
+	if modelHits.Load() != 1 {
+		t.Fatalf("expected 1 GetModels RPC hit while cached, got %d", modelHits.Load())
+	}
+
+	// Direct InvalidateModelsCache forces a fresh RPC.
+	cl.InvalidateModelsCache()
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("post-invalidate GetModels: %v", err)
+	}
+	if modelHits.Load() != 2 {
+		t.Fatalf("expected 2 GetModels RPC hits after InvalidateModelsCache, got %d", modelHits.Load())
+	}
+
+	// Register hook that itself calls Client methods to verify c.mu is not held during callback.
+	var hookMu sync.Mutex
+	var hookEvents []string
+	cl.SetOnRateLimit(func(path string, status int) {
+		cl.InvalidateModelsCache()
+		hookMu.Lock()
+		hookEvents = append(hookEvents, fmt.Sprintf("%s:%d", path, status))
+		hookMu.Unlock()
+	})
+
+	cid, err := cl.StartCascade(ctx, StartCascadeParams{RequestedModel: "MODEL_TEST_HYDROGEN_HIGH"})
+	if err != nil || cid != "c-ok" {
+		t.Fatalf("StartCascade after single 429 failed: cid=%q err=%v", cid, err)
+	}
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("GetModels after 429 invalidation: %v", err)
+	}
+	if modelHits.Load() != 3 {
+		t.Fatalf("expected models cache invalidated by 429 (hits=3), got %d", modelHits.Load())
+	}
+
+	// SendUserCascadeMessage without ClientMessageID does not retry, yet still fires hook & invalidates cache on 429.
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "c-ok", Prompt: "hi"}); !IsRateLimitErr(err) {
+		t.Fatalf("expected 429 err from SendUserCascadeMessage, got %v", err)
+	}
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("GetModels after SendUserCascadeMessage 429: %v", err)
+	}
+	if modelHits.Load() != 4 {
+		t.Fatalf("expected models cache invalidated after SendUserCascadeMessage 429 (hits=4), got %d", modelHits.Load())
+	}
+
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	if len(hookEvents) != 2 {
+		t.Fatalf("expected 2 rate limit hook events, got %v", hookEvents)
+	}
+	if !strings.HasSuffix(hookEvents[0], "StartCascade:429") || !strings.HasSuffix(hookEvents[1], "SendUserCascadeMessage:429") {
+		t.Fatalf("unexpected rate limit hook events: %v", hookEvents)
+	}
+}
+
+func TestClient_ModelInfoAdditiveJSONTags(t *testing.T) {
+	bare := ModelInfo{Label: "Bare", ModelEnum: "MODEL_TEST_BARE"}
+	b1, err := json.Marshal(bare)
+	if err != nil {
+		t.Fatalf("marshal bare: %v", err)
+	}
+	s1 := string(b1)
+	for _, omitted := range []string{"bucket_id", "quota_unit", "quota_window", "quota_capacity", "quota_group_desc"} {
+		if strings.Contains(s1, omitted) {
+			t.Fatalf("expected %q omitted when empty/zero, got %s", omitted, s1)
+		}
+	}
+
+	full := ModelInfo{
+		Label:          "Full",
+		ModelEnum:      "MODEL_TEST_FULL",
+		BucketID:       "bucket-neon-wtu",
+		QuotaUnit:      "WTU",
+		QuotaWindow:    "20h",
+		QuotaCapacity:  50000000,
+		QuotaGroupDesc: "Models within this group: Gemini 4 Neon (XHigh)",
+	}
+	b2, err := json.Marshal(full)
+	if err != nil {
+		t.Fatalf("marshal full: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(b2, &decoded); err != nil {
+		t.Fatalf("unmarshal full: %v", err)
+	}
+	if decoded["bucket_id"] != "bucket-neon-wtu" ||
+		decoded["quota_unit"] != "WTU" ||
+		decoded["quota_window"] != "20h" ||
+		decoded["quota_capacity"] != float64(50000000) ||
+		decoded["quota_group_desc"] != "Models within this group: Gemini 4 Neon (XHigh)" {
+		t.Fatalf("unexpected JSON tags/values: %#v", decoded)
+	}
+}
+
+func TestClient_GetModelsBucketEnrichment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					// 1. Joined via GetAvailableModels exact enum (beyondModelInfo.quotaBucketName), even at 100%
+					{
+						"label":        "Gemini 4 Neon (High)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_HIGH"},
+						"quotaInfo":    map[string]any{"remainingFraction": 1.0, "resetTime": "2026-12-08T01:00:00Z"},
+					},
+					// 2. Joined via RetrieveUserQuotaSummary (reset_ts +-1s, frac +-1e-4) < 1.0 (exhausted 0.0)
+					{
+						"label":        "Claude Opus 5.5 (High)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_OPUS_HIGH"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.0, "resetTime": "2026-12-07T16:55:00Z"},
+					},
+					// 3. Joined via group.description exact case-insensitive label match at 100% (1 bucketId in group)
+					{
+						"label":        "Gemini Flash Lite",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"},
+						"quotaInfo":    map[string]any{"remainingFraction": 1.0, "resetTime": "2026-12-08T02:24:00Z"},
+					},
+					// 4. Untouched 100% sharing resetTime with Flash Lite, NOT in GetAvailableModels or group.description -> MUST NOT false-join!
+					{
+						"label":        "Gemini Flash",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_UNJOINED"},
+						"quotaInfo":    map[string]any{"remainingFraction": 1.0, "resetTime": "2026-12-08T02:24:00Z"},
+					},
+					// 5. Ambiguous (two distinct buckets share reset_ts & remainingFraction < 1.0), no label match -> MUST NOT false-join!
+					{
+						"label":        "Ambiguous Model",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_AMBIGUOUS"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.50, "resetTime": "2026-12-07T20:00:00Z"},
+					},
+					// 6. Joined via GetAvailableModels modelOrAlias.model + quotaBucketName (and multi-bucket group)
+					{
+						"label":        "Gemini 4 Hydrogen (High)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.463, "resetTime": "2026-12-07T12:25:00Z"},
+					},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "RetrieveUserQuotaSummary"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"groups": []map[string]any{
+					{
+						"displayName": "Gemini Neon Models",
+						"description": "Models within this group: Gemini 4 Neon (XHigh).",
+						"buckets": []map[string]any{
+							{
+								"bucketId":          "bucket-neon-wtu",
+								"remainingFraction": 1.0,
+								"resetTime":         "2026-12-08T01:00:00Z",
+								"window":            "20h",
+								"capacity":          50000000,
+							},
+						},
+					},
+					{
+						"displayName": "Third-Party Models",
+						"description": "Token weighted 3P bucket.",
+						"buckets": []map[string]any{
+							{
+								"bucketId":          "bucket-third-party-wtu",
+								"remainingFraction": 0.00005,                  // within 1e-4 of 0.0
+								"resetTime":         "2026-12-07T16:55:00.8Z", // within 1s
+								"window":            "20h",
+								"quotaCapacity":     "100000000",
+							},
+						},
+					},
+					{
+						"displayName": "Gemini Flash Group",
+						"description": "Models within this group: gemini flash lite, Gemini 4 Carbon (High).",
+						"buckets": []map[string]any{
+							{
+								"bucketId":          "bucket-flash",
+								"remainingFraction": 1.0,
+								"resetTime":         "2026-12-08T02:24:00Z",
+								"window":            "20h",
+								"totalAmount":       20000,
+							},
+						},
+					},
+					{
+						"displayName": "Shared Ambiguous A & B",
+						"description": "Multi-bucket group should not label-match.",
+						"buckets": []map[string]any{
+							{
+								"bucketId":          "ambig-a",
+								"remainingFraction": 0.50,
+								"resetTime":         "2026-12-07T20:00:00Z",
+								"window":            "20h",
+							},
+							{
+								"bucketId":          "ambig-b",
+								"remainingFraction": 0.50,
+								"resetTime":         "2026-12-07T20:00:00Z",
+								"window":            "5h",
+							},
+						},
+					},
+					{
+						"displayName": "Nil Fraction Bucket",
+						"description": "Bucket with omitted remainingFraction.",
+						"buckets": []map[string]any{
+							{
+								"bucketId":  "nil-frac-bucket",
+								"resetTime": "2026-12-07T18:00:00Z",
+								"window":    "20h",
+							},
+						},
+					},
+					{
+						"displayName": "Gemini Hydrogen Group",
+						"description": "Hydrogen group.",
+						"buckets": []map[string]any{
+							{
+								"bucketId":          "bucket-hydrogen",
+								"remainingFraction": 0.463,
+								"resetTime":         "2026-12-07T12:25:00Z",
+								"window":            "20h",
+							},
+						},
+					},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "GetAvailableModels"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": map[string]any{
+					"neon-high": map[string]any{
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_NEON_HIGH"},
+						"beyondModelInfo": map[string]any{"quotaBucketName": "bucket-neon-wtu"},
+					},
+					"hydrogen-high": map[string]any{
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"quotaBucketName": "bucket-hydrogen",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	models, err := cl.GetModels(context.Background())
+	if err != nil || len(models) != 6 {
+		t.Fatalf("GetModels failed: len=%d err=%v", len(models), err)
+	}
+
+	// 1. MODEL_TEST_NEON_HIGH via GetAvailableModels beyondModelInfo.quotaBucketName
+	if models[0].BucketID != "bucket-neon-wtu" || models[0].QuotaUnit != "WTU" || models[0].QuotaWindow != "20h" || models[0].QuotaCapacity != 50000000 {
+		t.Fatalf("MODEL_TEST_NEON_HIGH enrichment mismatch: %+v", models[0])
+	}
+	// 2. MODEL_TEST_OPUS_HIGH via RetrieveUserQuotaSummary (reset_ts +-1s, remainingFraction +-1e-4 at 0.0)
+	if models[1].BucketID != "bucket-third-party-wtu" || models[1].QuotaUnit != "WTU" || models[1].QuotaWindow != "20h" || models[1].QuotaCapacity != 100000000 || models[1].QuotaGroupDesc != "Token weighted 3P bucket." {
+		t.Fatalf("MODEL_TEST_OPUS_HIGH enrichment mismatch: %+v", models[1])
+	}
+	// 3. MODEL_TEST_FLASH_LITE via case-insensitive exact label in group.description at 100%
+	if models[2].BucketID != "bucket-flash" || models[2].QuotaUnit != "calls" || models[2].QuotaWindow != "20h" || models[2].QuotaCapacity != 20000 {
+		t.Fatalf("MODEL_TEST_FLASH_LITE enrichment mismatch: %+v", models[2])
+	}
+	// 4. MODEL_TEST_FLASH_UNJOINED ("Gemini Flash") MUST NOT false-join onto "gemini flash lite" or untouched 100% bucket
+	if models[3].BucketID != "" || models[3].QuotaUnit != "" {
+		t.Fatalf("expected MODEL_TEST_FLASH_UNJOINED untouched 100%% not to false-join, got %+v", models[3])
+	}
+	// 5. MODEL_TEST_AMBIGUOUS ambiguous reset+frac MUST NOT false-join
+	if models[4].BucketID != "" || models[4].QuotaUnit != "" {
+		t.Fatalf("expected MODEL_TEST_AMBIGUOUS ambiguous match not to false-join, got %+v", models[4])
+	}
+	// 6. MODEL_TEST_HYDROGEN_HIGH via GetAvailableModels modelOrAlias.model + quotaBucketName
+	if models[5].BucketID != "bucket-hydrogen" || models[5].QuotaUnit != "calls" || models[5].QuotaWindow != "20h" {
+		t.Fatalf("MODEL_TEST_HYDROGEN_HIGH enrichment mismatch: %+v", models[5])
+	}
+}
+
+func TestClient_GetModelsEnrichmentFailOpenAndNegativeCache(t *testing.T) {
+	var summaryMode atomic.Int32 // 0 = 501, 1 = 500, 2 = hang
+	var availMode atomic.Int32   // 0 = 404, 1 = slice ok
+	var summaryHits atomic.Int32
+	var availHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "RetrieveUserQuotaSummary"):
+			summaryHits.Add(1)
+			switch summaryMode.Load() {
+			case 0:
+				http.Error(w, "not implemented", http.StatusNotImplemented)
+			case 1:
+				http.Error(w, "transient internal error", http.StatusInternalServerError)
+			case 2:
+				time.Sleep(150 * time.Millisecond)
+				_ = json.NewEncoder(w).Encode(map[string]any{"groups": []any{}})
+			}
+		case strings.HasSuffix(r.URL.Path, "GetAvailableModels"):
+			availHits.Add(1)
+			if availMode.Load() == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"models": []map[string]any{
+					{
+						"modelOrAlias":    map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"beyondModelInfo": map[string]any{"quotaBucketName": "bucket-flash"},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	cl.enrichmentTimeout = 40 * time.Millisecond
+	ctx := context.Background()
+
+	// 1. 501 + 404 fail open cleanly and populate 10m negative cache per endpoint.
+	models, err := cl.GetModels(ctx)
+	if err != nil || len(models) != 1 || models[0].BucketID != "" {
+		t.Fatalf("expected fail-open GetModels on 501/404, got %+v err=%v", models, err)
+	}
+	if summaryHits.Load() != 1 || availHits.Load() != 1 {
+		t.Fatalf("expected 1 hit each without retries on enrichment, got summary=%d avail=%d", summaryHits.Load(), availHits.Load())
+	}
+
+	// Second call after cache invalidation must skip both negatively cached endpoints.
+	cl.InvalidateModelsCache()
+	if _, err := cl.GetModels(ctx); err != nil {
+		t.Fatalf("second GetModels: %v", err)
+	}
+	if summaryHits.Load() != 1 || availHits.Load() != 1 {
+		t.Fatalf("expected 10m negative cache to prevent re-querying 501/404, got summary=%d avail=%d", summaryHits.Load(), availHits.Load())
+	}
+
+	// 2. Clear negative cache and test transient 500 (NOT negatively cached) + slice GetAvailableModels.
+	cl.mu.Lock()
+	cl.negCache = make(map[string]time.Time)
+	cl.mu.Unlock()
+	summaryMode.Store(1)
+	availMode.Store(1)
+	cl.InvalidateModelsCache()
+	models, err = cl.GetModels(ctx)
+	if err != nil || len(models) != 1 || models[0].BucketID != "bucket-flash" || models[0].QuotaUnit != "calls" {
+		t.Fatalf("expected slice GetAvailableModels to enrich despite 500 on summary, got %+v err=%v", models, err)
+	}
+	if summaryHits.Load() != 2 {
+		t.Fatalf("expected summary hit=2, got %d", summaryHits.Load())
+	}
+
+	// 500 was NOT negatively cached, so next invalidation retries summary (which now times out at 40ms fail-open).
+	summaryMode.Store(2)
+	cl.InvalidateModelsCache()
+	start := time.Now()
+	models, err = cl.GetModels(ctx)
+	elapsed := time.Since(start)
+	if err != nil || len(models) != 1 || models[0].BucketID != "bucket-flash" {
+		t.Fatalf("expected fail-open on slow summary timeout, got %+v err=%v", models, err)
+	}
+	if summaryHits.Load() != 3 {
+		t.Fatalf("expected 500 not to be negatively cached (summaryHits=3), got %d", summaryHits.Load())
+	}
+	if elapsed >= 140*time.Millisecond {
+		t.Fatalf("expected derived enrichment timeout (~40ms) to bound slow enrichment, took %v", elapsed)
 	}
 }

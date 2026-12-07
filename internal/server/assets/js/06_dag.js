@@ -2,7 +2,8 @@
   const N = (root.__nectere = root.__nectere || {});
   const {
     qs, trim, esc, sentenceCase, formatStatusLabel, formatShortTime,
-    formatDateTime, elapsedBetween, shortModelLabel, redactPaths,
+    formatDateTime, elapsedBetween, shortModelLabel, formatModelMetaCompact,
+    formatModelTooltip, resolveModelMeta, redactPaths,
     dagNodeBucket, accordBucket, glyphIdForBucket, toneForBucket,
     pillClassForBucket, glyphHtml, renderTokenPopover,
   } = N.fmt;
@@ -368,7 +369,7 @@
       (r.events || []).length,
       r.error || '',
       N.state.dagMode,
-      Object.values(r.nodes || {}).map((n) => `${n.id}:${n.status}:${n.outcome || ''}:${n.turns || 0}`).sort().join(','),
+      Object.values(r.nodes || {}).map((n) => `${n.id}:${n.status}:${n.outcome || ''}:${n.turns || 0}:${n.model_enum || ''}:${n.model_label || ''}:${n.bucket_id || ''}:${n.fallback_from_3p ? 1 : 0}`).sort().join(','),
       Object.values(r.gates || {}).map((g) => `${g.id}:${g.status}:${g.winning_option || ''}`).sort().join(','),
     ].join('|');
 
@@ -463,6 +464,8 @@
       const bucket = dagNodeBucket(nr);
       const label = n.name || n.id;
       const modelTxt = shortModelLabel(nr?.model_label || n.model || 'Default');
+      const modelMeta = resolveModelMeta(N.state.models, nr?.model_enum, nr?.model_label || n.model, nr?.bucket_id);
+      const modelTip = formatModelTooltip(modelMeta);
       let subtitle;
       if (run && nr) {
         const dur = nr.started_at ? elapsedBetween(nr.started_at, nr.finished_at || (nr.status === 'running' ? '' : run.updated_at)) : '';
@@ -480,7 +483,7 @@
         shape: 'rect',
         title: label,
         subtitle,
-        tooltip: `${label} (${modelTxt}) — ${subtitle}${nr?.conversation_id ? '\nDouble-click to open chat' : ''}`,
+        tooltip: `${label} (${modelTxt}) — ${subtitle}${modelTip ? `\n${modelTip}` : ''}${nr?.conversation_id ? '\nDouble-click to open chat' : ''}`,
         bucket,
         convId: nr?.conversation_id || '',
       });
@@ -599,6 +602,10 @@
       const bucket = dagNodeBucket(nr);
       const sel = N.state.selectedDagItem?.kind === 'node' && N.state.selectedDagItem.id === n.id;
       const modelTxt = shortModelLabel(nr?.model_label || n.model || 'Default');
+      const modelMeta = resolveModelMeta(N.state.models, nr?.model_enum, nr?.model_label || n.model, nr?.bucket_id);
+      const modelCompact = modelMeta ? formatModelMetaCompact(modelMeta) : '';
+      const modelTip = formatModelTooltip(modelMeta);
+      const modelDisplay = modelCompact ? `${modelTxt} [${modelCompact}]` : modelTxt;
       const dur = nr?.started_at ? ` · ${elapsedBetween(nr.started_at, nr.finished_at || '')}` : '';
       return `
         <div class="flat-row${sel ? ' selected' : ''}" role="button" tabindex="0" data-dag-pick-kind="node" data-dag-pick-id="${esc(n.id)}">
@@ -606,7 +613,7 @@
             ${glyphHtml(glyphIdForBucket(bucket), toneForBucket(bucket), 13)}
             <div class="flat-row-main">
               <div class="flat-row-title">${esc(n.name || n.id)}</div>
-              <div class="flat-row-sub tnum">${esc(modelTxt)}${esc(dur)}</div>
+              <div class="flat-row-sub tnum"${modelTip ? ` title="${esc(modelTip)}"` : ''}>${esc(modelDisplay)}${esc(dur)}</div>
             </div>
           </div>
           <span class="pill ${pillClassForBucket(bucket)}">${esc(formatStatusLabel(nr?.status || 'pending'))}</span>
@@ -747,9 +754,19 @@
       `;
     }
 
+    const statusVal = nr ? `${formatStatusLabel(nr.status)}${nr.outcome ? ` (${nr.outcome})` : ''}` : 'Not run yet';
+    const modelDisplayRaw = nr?.model_label || spec?.model || 'Agent default';
+    const modelMeta = resolveModelMeta(N.state.models, nr?.model_enum, nr?.model_label || spec?.model, nr?.bucket_id);
+    const modelCompact = modelMeta ? formatModelMetaCompact(modelMeta) : '';
+    const modelTip = formatModelTooltip(modelMeta);
+    const modelText = modelCompact ? `${modelDisplayRaw} [${modelCompact}]` : modelDisplayRaw;
+    const fallbackBadgeHtml = nr?.fallback_from_3p
+      ? ` <span class="pill pill-warn" title="${esc(nr.original_model ? `Fallback from ${nr.original_model} to Google (${modelDisplayRaw})` : `Fallback from 3P to Google (${modelDisplayRaw})`)}">3P→G</span>`
+      : '';
+    const modelRowHtml = `<div class="kv-k">Model</div><div class="kv-v">${modelTip ? `<span title="${esc(modelTip)}">${esc(modelText)}</span>` : esc(modelText)}${fallbackBadgeHtml}</div>`;
+
     const primaryRows = [
-      ['Status', nr ? `${formatStatusLabel(nr.status)}${nr.outcome ? ` (${nr.outcome})` : ''}` : 'Not run yet'],
-      ['Model', nr?.model_label || spec?.model || 'Agent default'],
+      ['Status', statusVal],
       ['Agent', spec?.agent || 'Inherited session'],
     ];
     if (nr?.started_at) {
@@ -767,9 +784,11 @@
       ['Nexum digest', nr?.handoff_digest || '—'],
     ];
 
-    let html = callout + '<div class="kv-grid">' + primaryRows.map(([k, v]) =>
-      `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(String(v))}</div>`
-    ).join('') + '</div>';
+    let html = callout + '<div class="kv-grid">' +
+      `<div class="kv-k">${esc(primaryRows[0][0])}</div><div class="kv-v">${esc(String(primaryRows[0][1]))}</div>` +
+      modelRowHtml +
+      primaryRows.slice(1).map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(String(v))}</div>`).join('') +
+      '</div>';
 
     if (nr?.output) {
       html += `<div class="sub-heading">Output</div><pre class="output-pre">${esc(redactPaths(nr.output))}</pre>`;

@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"github.com/WillBeebe/nexum/v2/nex"
 )
@@ -2269,6 +2270,9 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	if m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family) {
 		return
 	}
+	if m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted(family) {
+		return
+	}
 	poolLS, err := m.getLiveShallow(poolSwarmID)
 	if err != nil || !poolLS.active.Load() || poolLS.treeTracker == nil {
 		return
@@ -2653,6 +2657,7 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 	if defaultWitCount <= 0 {
 		defaultWitCount = parentLS.state.DefaultWitnessCount
 	}
+	requireStrictCrossFamily := req.RequireStrictCrossFamily || parentLS.state.RequireStrictCrossFamily
 	parentTaskName := parentTask.Name
 	parentTaskID := parentTask.TaskID
 	parentGen := parentTask.Generation
@@ -2769,28 +2774,29 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 	}
 
 	st := &SwarmSnapshot{
-		SwarmID:                childSwarmID,
-		Title:                  req.Title,
-		GoalPurpose:            req.GoalPurpose,
-		Constraints:            constraints,
-		Status:                 SwarmStatusActive,
-		PermissionPolicy:       policy,
-		AutoSettle:             req.AutoSettle,
-		AutoDispatch:           autoDispatch,
-		AutoEscalate:           autoEscalate,
-		EscalationLadder:       escalationLadder,
-		MaxAutoRework:          maxAutoRework,
-		DefaultWitnessStrategy: defaultWitStrategy,
-		DefaultWitnessCount:    defaultWitCount,
-		PathLeaseMode:          pathLeaseMode,
-		Lineage:                lineage,
-		Recursion:              &childPolicy,
-		Budget:                 &childBudget,
-		WorkspaceURIs:          childWS,
-		CoordinatorConvID:      req.CoordinatorConvID,
-		NexumGoalID:            goalID,
-		NexumPlanHead:          goalID,
-		Height:                 2,
+		SwarmID:                  childSwarmID,
+		Title:                    req.Title,
+		GoalPurpose:              req.GoalPurpose,
+		Constraints:              constraints,
+		Status:                   SwarmStatusActive,
+		PermissionPolicy:         policy,
+		AutoSettle:               req.AutoSettle,
+		AutoDispatch:             autoDispatch,
+		AutoEscalate:             autoEscalate,
+		EscalationLadder:         escalationLadder,
+		MaxAutoRework:            maxAutoRework,
+		DefaultWitnessStrategy:   defaultWitStrategy,
+		DefaultWitnessCount:      defaultWitCount,
+		RequireStrictCrossFamily: requireStrictCrossFamily,
+		PathLeaseMode:            pathLeaseMode,
+		Lineage:                  lineage,
+		Recursion:                &childPolicy,
+		Budget:                   &childBudget,
+		WorkspaceURIs:            childWS,
+		CoordinatorConvID:        req.CoordinatorConvID,
+		NexumGoalID:              goalID,
+		NexumPlanHead:            goalID,
+		Height:                   2,
 		Members: map[string]*MemberRecord{
 			RoleCoordinator: {
 				Name:             RoleCoordinator,
@@ -5191,6 +5197,9 @@ func (m *Manager) isSwarmPurelyAdmissionQueuedLocked(ls *liveSwarm) bool {
 		if m.quotaCtrl != nil && (m.quotaCtrl.HasWaiters() || m.quotaCtrl.IsFrozen("google") || m.quotaCtrl.IsFrozen("anthropic")) {
 			return true
 		}
+		if m.bucketCtrl != nil && m.bucketCtrl.HasWaiters() {
+			return true
+		}
 	}
 	return false
 }
@@ -5374,18 +5383,47 @@ func (m *Manager) pollTreeBudgets(ctx context.Context) {
 }
 
 // triggerDeferredDispatches re-runs autoDispatch across active swarms when AIMD
-// quota resets or local/tree concurrency headroom opens, and checks verifier
+// quota resets or local/tree concurrency headroom opens, restores idle fallback
+// verifiers once 3P quota recovers (>2% and not disabled), and checks verifier
 // context-bloat rotation (reviews_completed >= 10 with 0 in-flight reviews).
 func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 	if m == nil || m.closing.Load() {
 		return
 	}
-	if m.ls != nil && m.quotaCtrl != nil {
+	var refreshedModels []lsclient.ModelInfo
+	if m.ls != nil && (m.quotaCtrl != nil || m.bucketCtrl != nil) {
 		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		if models, err := m.ls.GetModels(qCtx); err == nil && len(models) > 0 {
-			m.quotaCtrl.UpdateFromModels(models)
+			refreshedModels = models
+			if m.quotaCtrl != nil {
+				m.quotaCtrl.UpdateFromModels(models)
+			}
+			if m.bucketCtrl != nil {
+				m.bucketCtrl.UpdateFromModels(models)
+			}
 		}
 		cancel()
+	}
+	if len(refreshedModels) == 0 && m.bucketCtrl != nil {
+		refreshedModels = m.bucketCtrl.ModelsSnapshot()
+	}
+	canRestore3P := m.bucketCtrl != nil && !m.bucketCtrl.IsFamilyExhausted("anthropic") && len(refreshedModels) > 0
+	if canRestore3P {
+		hasHealthyAnth := false
+		for _, md := range refreshedModels {
+			if md.Disabled {
+				continue
+			}
+			if inferModelFamily(md.Label, md.ModelEnum, "") == "anthropic" {
+				if !md.QuotaKnown || md.QuotaPct > DefaultHardQuotaFloorPct {
+					hasHealthyAnth = true
+					break
+				}
+			}
+		}
+		if !hasHealthyAnth {
+			canRestore3P = false
+		}
 	}
 
 	m.mu.RLock()
@@ -5416,6 +5454,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 		return active[i].ls.swarmID < active[j].ls.swarmID
 	})
 
+	congSnap := m.CongestionSnapshot()
 	var allWakes []wakeRequest
 	var retireTargets []struct {
 		swarmID   string
@@ -5427,6 +5466,84 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 		ls := item.ls
 		ls.mu.Lock()
 		if ls.state.Status == SwarmStatusActive {
+			// Auto-restore idle/parked fallback verifiers to their original 3P model once 3P quota recovers (>2% and not disabled).
+			if canRestore3P {
+				for _, mem := range ls.state.Members {
+					if mem == nil || mem.Role != RoleVerifier || mem.State != MemberStateWaiting || !mem.FallbackFrom3P || mem.OriginalModel == "" {
+						continue
+					}
+					inFlightRev := false
+					for _, t := range ls.state.Tasks {
+						if t != nil && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) &&
+							slices.Contains(t.RequiredWitnesses, mem.Name) &&
+							!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+							inFlightRev = true
+							break
+						}
+					}
+					if inFlightRev {
+						continue
+					}
+					dec, rErr := ResolveModelWithCascadeFromModels(refreshedModels, CascadeRequest{
+						Requested:                mem.OriginalModel,
+						Role:                     RoleVerifier,
+						AllowSpillover:           true,
+						RequireStrictCrossFamily: true,
+						Buckets:                  m.bucketCtrl,
+						Congestion:               congSnap,
+					})
+					if rErr != nil || dec.Resolved.Enum == "" || dec.Family != "anthropic" || dec.FallbackFrom3P {
+						continue
+					}
+					prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "fallback"))
+					origModel := mem.OriginalModel
+					mem.ModelRequested = nonEmpty(dec.Alias, origModel)
+					mem.ModelEnum = dec.Resolved.Enum
+					mem.ModelLabel = dec.Resolved.Label
+					mem.ModelFamily = dec.Family
+					mem.CostTier = CostTierFromRank(InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, mem.ModelRequested))
+					mem.BucketID = nonEmpty(dec.BucketID, m.bucketCtrl.BucketForModel(dec.Resolved.Enum, dec.Resolved.Label))
+					mem.FallbackFrom3P = false
+					mem.OriginalModel = ""
+					now := m.nowForLineage().UTC()
+					mem.LastModelSwitchAt = now
+					mem.LastActiveAt = now
+					ls.state.UpdatedAt = now
+					_, _ = ls.appendBoardLocked(BoardEntry{
+						Kind:   BoardKindSystem,
+						Action: "model_switched",
+						Author: RoleCoordinator,
+						Text:   fmt.Sprintf("Auto-restored @%s from %s -> %s (%s) after 3P quota recovery", mem.Name, prevLabel, mem.ModelLabel, mem.ModelEnum),
+						Meta: map[string]string{
+							"silent":        "true",
+							"restored_from": prevLabel,
+							"to_model":      mem.ModelLabel,
+							"to_enum":       mem.ModelEnum,
+							"to_alias":      mem.ModelRequested,
+							"bucket_id":     mem.BucketID,
+						},
+					})
+					ls.dirtySet.MarkMeta()
+					ls.dirtySet.MarkMember(mem.Name)
+					ls.dirty.Store(true)
+					if !mem.Inherited && ls.treeTracker != nil {
+						ls.treeTracker.UpsertPoolVerifier(ls.swarmID, poolVerifierInfo{
+							Name:             mem.Name,
+							ConvID:           mem.ConversationID,
+							PublicID:         mem.PublicID,
+							ModelEnum:        mem.ModelEnum,
+							ModelLabel:       mem.ModelLabel,
+							ModelRequested:   mem.ModelRequested,
+							ModelFamily:      mem.ModelFamily,
+							CostTier:         mem.CostTier,
+							Transport:        mem.Transport,
+							ComlinkPeer:      mem.ComlinkPeer,
+							ComlinkCallID:    mem.ComlinkCallID,
+							ReviewsCompleted: mem.ReviewsCompleted,
+						})
+					}
+				}
+			}
 			if ls.state.AutoDispatch {
 				wakes := ls.autoDispatchUnlockedLocked(false)
 				if len(wakes) > 0 {
@@ -5484,6 +5601,9 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 		if m.quotaCtrl != nil {
 			m.quotaCtrl.ClearDeferred("")
 		}
+		if m.bucketCtrl != nil {
+			m.bucketCtrl.ClearDeferredBucket("")
+		}
 		m.scheduleActiveConvsSync()
 	}
 	for _, wk := range allWakes {
@@ -5512,15 +5632,31 @@ func (m *Manager) buildMultiSwarmWakePrefix(swarmID, convID string) string {
 
 // --- AIMD Per-Task Slot Accounting (Leaf-Locked) ---
 
-func (m *Manager) recordAIMDTaskSlot(swarmID, taskName, family string) {
-	if m == nil || swarmID == "" || taskName == "" || family == "" {
+func (m *Manager) recordAIMDTaskSlot(swarmID, taskName, family, bucketID string) {
+	if m == nil || swarmID == "" || taskName == "" || (family == "" && bucketID == "") {
 		return
 	}
 	m.aimdSlotsMu.Lock()
 	if m.aimdTaskSlots == nil {
-		m.aimdTaskSlots = make(map[string]string)
+		m.aimdTaskSlots = make(map[string]aimdTaskSlot)
 	}
-	m.aimdTaskSlots[swarmID+":"+taskName] = family
+	m.aimdTaskSlots[swarmID+":"+taskName] = aimdTaskSlot{
+		family:   family,
+		bucketID: bucketID,
+	}
+	m.aimdSlotsMu.Unlock()
+}
+
+func (m *Manager) markAIMDTaskSlot429(swarmID, taskName string) {
+	if m == nil || swarmID == "" || taskName == "" {
+		return
+	}
+	key := swarmID + ":" + taskName
+	m.aimdSlotsMu.Lock()
+	if slot, ok := m.aimdTaskSlots[key]; ok {
+		slot.had429 = true
+		m.aimdTaskSlots[key] = slot
+	}
 	m.aimdSlotsMu.Unlock()
 }
 
@@ -5530,13 +5666,20 @@ func (m *Manager) releaseAIMDTaskSlot(swarmID, taskName string, was429 bool) {
 	}
 	key := swarmID + ":" + taskName
 	m.aimdSlotsMu.Lock()
-	fam, ok := m.aimdTaskSlots[key]
+	slot, ok := m.aimdTaskSlots[key]
 	if ok {
 		delete(m.aimdTaskSlots, key)
 	}
 	m.aimdSlotsMu.Unlock()
-	if ok && m.quotaCtrl != nil {
-		m.quotaCtrl.Release(fam, was429)
+	if !ok {
+		return
+	}
+	effective429 := was429 || slot.had429
+	if slot.family != "" && m.quotaCtrl != nil {
+		m.quotaCtrl.Release(slot.family, effective429)
+	}
+	if slot.bucketID != "" && m.bucketCtrl != nil {
+		m.bucketCtrl.ReleaseBucket(slot.bucketID, effective429)
 	}
 }
 
@@ -5545,18 +5688,21 @@ func (m *Manager) releaseSwarmAIMDSlots(swarmID string) {
 		return
 	}
 	prefix := swarmID + ":"
-	var fams []string
+	var slots []aimdTaskSlot
 	m.aimdSlotsMu.Lock()
-	for k, fam := range m.aimdTaskSlots {
+	for k, slot := range m.aimdTaskSlots {
 		if strings.HasPrefix(k, prefix) {
-			fams = append(fams, fam)
+			slots = append(slots, slot)
 			delete(m.aimdTaskSlots, k)
 		}
 	}
 	m.aimdSlotsMu.Unlock()
-	if m.quotaCtrl != nil {
-		for _, fam := range fams {
-			m.quotaCtrl.Release(fam, false)
+	for _, slot := range slots {
+		if slot.family != "" && m.quotaCtrl != nil {
+			m.quotaCtrl.Release(slot.family, slot.had429)
+		}
+		if slot.bucketID != "" && m.bucketCtrl != nil {
+			m.bucketCtrl.ReleaseBucket(slot.bucketID, slot.had429)
 		}
 	}
 }

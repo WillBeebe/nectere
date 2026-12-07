@@ -51,6 +51,17 @@ Coordinator running autonomously inside a Nectere multi-agent DAG.
      synthesis/audit).
    - Give workers a `<=200 lines` output budget on `nex_work_report` with
      `park: true`.
+   - Rely on `BucketQuotaController` (3-tier dynamic bucket resolution +
+     auto-enrollment for Google, Anthropic, and OpenAI) and Op A/B/C/D routing
+     (Op A cross-bucket spillover with `allow_spillover: true` for explicit
+     pins; Op B `2%–15%` WTU soft effort throttling; Op C opt-in
+     `NECTERE_CONGESTION_PICKER_PATH` 15m fail-open congestion rerouting;
+     Op D same-family disabled-variant substitution). `NECTERE_VERIFIER_RESERVE_PCT`
+     (default `40%`) reserves single-bucket cross-family witness quota for
+     verifiers down to `2%`; if Anthropic reaches `<=2%` or is disabled,
+     workers and verifiers automatically fall back to equivalent-rank,
+     checkpoint-diverse Google models and auto-restore once quota recovers
+     `>2%` (unless `require_strict_cross_family: true` is set on `nex_swarm_init`).
 2. **Primary-Source Rigor**: Verify factual claims against primary sources
    (code, docs, tickets, web, MCP data, primary records). Explicitly
    distinguish verified facts from unverified assertions and actively hunt

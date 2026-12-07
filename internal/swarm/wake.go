@@ -89,6 +89,7 @@ type wakeRouter struct {
 	timers           map[string]*time.Timer
 	onWake           func(swarmID, memberName string, seq uint64, reason string)
 	onWakeDeferred   func(swarmID, memberName string, seq uint64, reason string)
+	onRateLimit      func(swarmID, memberName, modelEnum string)
 	isWaiting        func(swarmID, memberName string) bool
 	kickoffPrefix    func(swarmID, memberName string) string
 	swarmPrefix      func(swarmID, convID string) string
@@ -150,6 +151,15 @@ func (w *wakeRouter) SetModelResolverCallback(fn func(ctx context.Context, swarm
 	}
 	w.mu.Lock()
 	w.resolvePlanModel = fn
+	w.mu.Unlock()
+}
+
+func (w *wakeRouter) SetRateLimitCallback(fn func(swarmID, memberName, modelEnum string)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.onRateLimit = fn
 	w.mu.Unlock()
 }
 
@@ -437,6 +447,7 @@ func (w *wakeRouter) flush(key string) {
 	}
 	onWake := w.onWake
 	onDeferred := w.onWakeDeferred
+	onRateLimit := w.onRateLimit
 	isWaiting := w.isWaiting
 	kickoffPrefix := w.kickoffPrefix
 	swarmPrefixFn := w.swarmPrefix
@@ -531,8 +542,13 @@ func (w *wakeRouter) flush(key string) {
 		if onWake != nil {
 			onWake(target.swarmID, target.memberName, target.latestSeq, reasonSummary)
 		}
-	} else if onDeferred != nil {
-		// Record PendingWakeSeq on send failure so watchdog IDLE reconciliation can retry delivery.
-		onDeferred(target.swarmID, target.memberName, target.latestSeq, fmt.Sprintf("wake send error (%v): %s", err, reasonSummary))
+	} else {
+		if lsclient.IsRateLimitErr(err) && onRateLimit != nil {
+			onRateLimit(target.swarmID, target.memberName, nonEmpty(planModel, target.modelEnum))
+		}
+		if onDeferred != nil {
+			// Record PendingWakeSeq on send failure so watchdog IDLE reconciliation can retry delivery.
+			onDeferred(target.swarmID, target.memberName, target.latestSeq, fmt.Sprintf("wake send error (%v): %s", err, reasonSummary))
+		}
 	}
 }
