@@ -285,9 +285,14 @@ func TestNexBoardRead_HardeningMetadataAndCursors(t *testing.T) {
 		}
 		return s.Members[member].LastReadSeq, s.Members[member].LastSeenPromptSeq
 	}
+	w2InitRead, w2InitSeen := getCursors("worker-2")
+	if w2InitRead == 0 || w2InitSeen != w2InitRead {
+		t.Fatalf("expected worker-2 post-spawn cursors initialized >0 and equal, got (%d,%d)", w2InitRead, w2InitSeen)
+	}
 
-	// 1. Default 500+ entry tail read via MCP: defaults to limit=50, format=compact, lean StructuredContent.
-	tailRes := callSigned(w1.ConversationID, "nex_board_read", map[string]any{})
+	// 1. Default 500+ entry tail read via MCP (passing unread_only=false for initial tail check):
+	//    defaults to limit=50, format=compact, lean StructuredContent.
+	tailRes := callSigned(w1.ConversationID, "nex_board_read", map[string]any{"unread_only": false})
 	if tailRes.IsError {
 		t.Fatalf("default nex_board_read failed: %+v", tailRes)
 	}
@@ -336,9 +341,10 @@ func TestNexBoardRead_HardeningMetadataAndCursors(t *testing.T) {
 
 	// 2. Filtered reads (author, task_name, accord_gate_id, kinds, actions, mention) must NEVER advance worker-2 cursors.
 	filtAuthor := callSigned(w2.ConversationID, "nex_board_read", map[string]any{
-		"author": "worker-1",
-		"limit":  25,
-		"format": "full",
+		"author":      "worker-1",
+		"unread_only": false,
+		"limit":       25,
+		"format":      "full",
 	})
 	if filtAuthor.IsError {
 		t.Fatalf("filtered author read failed: %+v", filtAuthor)
@@ -351,8 +357,8 @@ func TestNexBoardRead_HardeningMetadataAndCursors(t *testing.T) {
 	if scA["cursor_advanced"] != false || scA["total_matching"] != wantW1Posts || scA["truncated"] != true || scA["has_more"] != false || scA["omitted_count"] != wantW1Posts-25 {
 		t.Fatalf("unexpected author filter StructuredContent: %+v", scA)
 	}
-	if lr, lsp := getCursors("worker-2"); lr != 0 || lsp != 0 {
-		t.Fatalf("author filter advanced worker-2 cursors: (%d,%d)", lr, lsp)
+	if lr, lsp := getCursors("worker-2"); lr != w2InitRead || lsp != w2InitSeen {
+		t.Fatalf("author filter advanced worker-2 cursors: got (%d,%d), want (%d,%d)", lr, lsp, w2InitRead, w2InitSeen)
 	}
 
 	filtTask := callSigned(w2.ConversationID, "nex_board_read", map[string]any{
@@ -408,8 +414,8 @@ func TestNexBoardRead_HardeningMetadataAndCursors(t *testing.T) {
 	if !ok || dig == nil || dig.KindCounts["chat"] < totalPosts {
 		t.Fatalf("unexpected BoardDigest: %+v", scD["digest"])
 	}
-	if lr, lsp := getCursors("worker-2"); lr != 0 || lsp != 0 {
-		t.Fatalf("filtered reads advanced worker-2 cursors: (%d,%d)", lr, lsp)
+	if lr, lsp := getCursors("worker-2"); lr != w2InitRead || lsp != w2InitSeen {
+		t.Fatalf("filtered reads advanced worker-2 cursors: got (%d,%d), want (%d,%d)", lr, lsp, w2InitRead, w2InitSeen)
 	}
 
 	// 3. Explicit forward pagination (since_seq=0, tail=false, limit=100) advances cursor ONLY to #100.
