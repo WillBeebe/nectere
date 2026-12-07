@@ -1,5 +1,5 @@
 // Command nectere-mcp is a zero-dependency MCP 2025-03-26 JSON-RPC 2.0 stdio
-// bridge that advertises Nectere's 17 Nexum Swarm tools and forwards tools/call
+// bridge that advertises Nectere's 22 Nexum Swarm tools and forwards tools/call
 // requests concurrently over a pooled authenticated loopback HTTP client to the
 // running dag-runner sidecar.
 package main
@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,22 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
-const maxConcurrentRequests = 64
+const maxConcurrentRequests = 256
+
+func effectiveMaxConcurrentRequests() int {
+	limit := maxConcurrentRequests
+	if raw := strings.TrimSpace(os.Getenv("NECTERE_MAX_LOCAL_ACTIVE")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 128 {
+			if n > 1000 {
+				n = 1000
+			}
+			if scaled := n * 2; scaled > limit {
+				limit = scaled
+			}
+		}
+	}
+	return limit
+}
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -56,8 +72,13 @@ func newMCPBridge() *mcpBridge {
 	} else {
 		tr = &http.Transport{}
 	}
-	tr.MaxIdleConns = 128
-	tr.MaxIdleConnsPerHost = 64
+	maxPerHost := effectiveMaxConcurrentRequests()
+	maxIdle := 512
+	if maxPerHost*2 > maxIdle {
+		maxIdle = maxPerHost * 2
+	}
+	tr.MaxIdleConns = maxIdle
+	tr.MaxIdleConnsPerHost = maxPerHost
 	tr.IdleConnTimeout = 90 * time.Second
 	return &mcpBridge{
 		httpClient: &http.Client{
@@ -112,7 +133,7 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 		writeMu.Unlock()
 	}
 
-	sem := make(chan struct{}, maxConcurrentRequests)
+	sem := make(chan struct{}, effectiveMaxConcurrentRequests())
 	var wg sync.WaitGroup
 
 	for scanner.Scan() {
