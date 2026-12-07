@@ -1,0 +1,2295 @@
+(function (root) {
+  const N = (root.__nectere = root.__nectere || {});
+  const {
+    qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel,
+    formatShortTime, formatDateTime, elapsedBetween, shortModelLabel,
+    shortWorkspaceName, redactPaths, highlightMentions, hasBlockingDissent,
+    taskBucket, accordBucket, glyphIdForBucket, toneForBucket,
+    pillClassForBucket, glyphHtml, renderTokenPopover,
+  } = N.fmt;
+
+  let swarmGraph = null;
+  let milestoneSwarmId = '';
+  let seenTaskBuckets = new Map();
+  let seenAccordPhases = new Map();
+  let seenPendingAttn = new Set();
+  let seenSwarmStatus = '';
+
+  function ensureGraph() {
+    if (swarmGraph) return swarmGraph;
+    swarmGraph = N.graph.createGraphController({
+      svg: qs('swarm-svg'),
+      viewport: qs('swarm-graph-box'),
+      emptyEl: qs('swarm-graph-empty'),
+      controlsEl: qs('swarm-graph-controls'),
+      legendEl: qs('swarm-graph-legend-popover'),
+      prefix: 'sw',
+      onSelect: (node) => {
+        N.state.selectedSwarmItem = { kind: node.kind, id: node.id };
+        swarmGraph.setSelectedKey(node.key);
+        renderSwarmDetailInspector();
+        renderSwarmList(N.state.activeSwarm);
+        requestAnimationFrame(() => swarmGraph.resize());
+      },
+      onOpenChat: (convId) => N.api.openConversation(convId),
+    });
+    return swarmGraph;
+  }
+
+  function accordVoterCount(a) {
+    return new Set((a?.ballots || []).map((b) => b.voter).filter(Boolean)).size;
+  }
+
+  function accordWinner(a) {
+    return a?.outcome?.winning_option_id || a?.gate_resolution?.winning_option_id || '';
+  }
+
+  function accordOutcomeHash(a) {
+    return a?.gate_resolution?.outcome_hash || a?.head || '';
+  }
+
+  function taskUpstreamDeps(t) {
+    const out = [];
+    const seen = new Set();
+    for (const d of (t?.pending_deps || [])) {
+      if (d?.task_name && !seen.has(d.task_name)) {
+        seen.add(d.task_name);
+        out.push({ name: d.task_name, outcome: d.outcome || '' });
+      }
+    }
+    for (const d of (t?.pinned_deps || [])) {
+      const n = d?.Input || d?.input;
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        out.push({ name: n, outcome: d?.Outcome || d?.outcome || '' });
+      }
+    }
+    return out;
+  }
+
+  function pendingMembersSet(sw) {
+    const set = new Set();
+    for (const a of (sw?.attention || [])) {
+      if (a.pending && a.member_name) set.add(a.member_name);
+    }
+    return set;
+  }
+
+  function emitSwarmMilestones(sw) {
+    if (!sw) {
+      milestoneSwarmId = '';
+      seenTaskBuckets.clear();
+      seenAccordPhases.clear();
+      seenPendingAttn.clear();
+      seenSwarmStatus = '';
+      return;
+    }
+    const pendingSet = pendingMembersSet(sw);
+    const seed = milestoneSwarmId !== sw.swarm_id;
+    if (seed) {
+      milestoneSwarmId = sw.swarm_id;
+      seenTaskBuckets = new Map();
+      seenAccordPhases = new Map();
+      seenPendingAttn = new Set();
+      seenSwarmStatus = sw.status || 'active';
+    }
+
+    for (const a of (sw.attention || [])) {
+      if (!a.pending) continue;
+      if (!seed && !seenPendingAttn.has(a.id)) {
+        N.ui.announceMilestone(`Action needed for @${a.member_name || 'worker'}`);
+      }
+      seenPendingAttn.add(a.id);
+    }
+    for (const id of Array.from(seenPendingAttn)) {
+      if (!(sw.attention || []).some((a) => a.pending && a.id === id)) {
+        seenPendingAttn.delete(id);
+      }
+    }
+
+    for (const name of (sw.task_order || [])) {
+      const t = sw.tasks?.[name];
+      if (!t) continue;
+      const b = taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)));
+      const prev = seenTaskBuckets.get(name);
+      if (!seed && prev && prev !== b) {
+        if (b === 'failed') {
+          N.ui.announceMilestone(hasBlockingDissent(t) ? `Witness dissent on ${name}` : `Task ${name} ${formatStatusLabel(t.status).toLowerCase()}`);
+        } else if (b === 'blocked') {
+          N.ui.announceMilestone(`Task ${name} blocked`);
+        } else if (b === 'ok') {
+          N.ui.announceMilestone(`Task ${name} accepted`);
+        }
+      }
+      seenTaskBuckets.set(name, b);
+    }
+
+    for (const gid of (sw.accord_order || [])) {
+      const a = sw.accords?.[gid];
+      if (!a) continue;
+      const ph = String(a.phase || 'open');
+      const prev = seenAccordPhases.get(gid);
+      if (!seed && prev && prev !== ph) {
+        const win = accordWinner(a);
+        N.ui.announceMilestone(win ? `Accord ${gid} decided: ${win}` : `Accord ${gid} ${formatStatusLabel(ph).toLowerCase()}`);
+      }
+      seenAccordPhases.set(gid, ph);
+    }
+
+    if (!seed && seenSwarmStatus !== sw.status && sw.status !== 'active') {
+      N.ui.announceMilestone(`Swarm ${formatStatusLabel(sw.status).toLowerCase()}`);
+    }
+    seenSwarmStatus = sw.status || 'active';
+  }
+
+  function updateSwarmTabTitle() {
+    if (!qs('tab-swarm')?.classList.contains('active')) return;
+    const sw = N.state.activeSwarm;
+    if (!sw) {
+      N.api.setTabTitle('Nectere');
+      return;
+    }
+    const pendingAttns = (sw.attention || []).filter((a) => a.pending).length;
+    if (pendingAttns > 0) {
+      N.api.setTabTitle(`Nectere · ${pendingAttns} blocked`);
+      return;
+    }
+    const pendingSet = pendingMembersSet(sw);
+    const tasks = (sw.task_order || []).map((n) => sw.tasks?.[n]).filter(Boolean);
+    const accords = (sw.accord_order || []).map((id) => sw.accords?.[id]).filter(Boolean);
+    const issueCount = tasks.filter((t) => ['failed', 'blocked'].includes(taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee))))).length +
+      accords.filter((a) => accordBucket(a) === 'failed').length;
+    if (issueCount > 0) {
+      N.api.setTabTitle(`Nectere · ${issueCount} issue${issueCount === 1 ? '' : 's'}`);
+      return;
+    }
+    if (sw.status === 'completed') {
+      N.api.setTabTitle(`Nectere · ${trim(sw.title || 'Swarm', 18)} (done)`);
+      return;
+    }
+    if (sw.status === 'cancelled') {
+      N.api.setTabTitle(`Nectere · ${trim(sw.title || 'Swarm', 18)} (cancelled)`);
+      return;
+    }
+    const done = tasks.filter((t) => t.status === 'accepted').length;
+    if (tasks.length) {
+      N.api.setTabTitle(`Nectere · ${done}/${tasks.length} active`);
+      return;
+    }
+    N.api.setTabTitle(`Nectere · ${trim(sw.title || 'Swarm', 22)}`);
+  }
+
+  async function refreshSwarmUsage(force = false) {
+    const sw = N.state.activeSwarm;
+    const btn = qs('btn-sw-tokens');
+    const pop = qs('sw-tokens-popover');
+    if (!sw) {
+      N.state.swarmUsage = null;
+      N.state.swarmUsageKey = '';
+      renderTokenPopover(btn, pop, null, 'Agent');
+      return;
+    }
+    const key = `${sw.swarm_id}:${sw.status}`;
+    const ttl = sw.status !== 'active' ? 600_000 : 6_000;
+    if (!force && N.state.swarmUsageKey === key && (Date.now() - N.state.swarmUsageAt) < ttl) {
+      return;
+    }
+    N.state.swarmUsageKey = key;
+    N.state.swarmUsageAt = Date.now();
+    try {
+      const rep = await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/usage`, { method: 'GET' });
+      if (N.state.activeSwarm?.swarm_id === sw.swarm_id) {
+        N.state.swarmUsage = rep;
+        renderTokenPopover(btn, pop, rep, 'Agent');
+      }
+    } catch (_) {}
+  }
+
+  async function refreshSwarmView() {
+    try {
+      const listResp = await N.api.fetch('/api/swarms', { method: 'GET' });
+      N.state.swarms = listResp.swarms || [];
+      N.state.swarmsLoaded = true;
+      N.state.lastSyncAt = Date.now();
+      N.state.consecutiveErrors = 0;
+      N.ui.setOutage('');
+
+      const convId = N.api.currentConvId();
+      let matchedConv = false;
+      N.state.chatSwarmId = null;
+      if (convId) {
+        try {
+          const byConv = await N.api.fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm`, { method: 'GET' });
+          if (byConv?.swarm?.swarm_id) {
+            N.state.chatSwarmId = byConv.swarm.swarm_id;
+            if (N.state.autoFollowConv) {
+              N.state.selectedSwarmId = byConv.swarm.swarm_id;
+              N.state.activeSwarm = byConv.swarm;
+              N.state.activeSwarmReady = byConv.ready_tasks || [];
+              matchedConv = true;
+            }
+          }
+        } catch (err) {
+          if (err.status === 401) throw err;
+        }
+      }
+
+      if (!matchedConv) {
+        if (!N.state.selectedSwarmId && N.state.swarms.length) {
+          const activeOne = N.state.swarms.find((s) => s.status === 'active');
+          N.state.selectedSwarmId = (activeOne || N.state.swarms[0]).swarm_id;
+        }
+        if (N.state.selectedSwarmId) {
+          const d = await N.api.fetch(`/api/swarms/${encodeURIComponent(N.state.selectedSwarmId)}`, { method: 'GET' });
+          N.state.activeSwarm = d.swarm;
+          N.state.activeSwarmReady = d.ready_tasks || [];
+        } else {
+          N.state.activeSwarm = null;
+          N.state.activeSwarmReady = [];
+        }
+      }
+
+      const canRefollow = Boolean(
+        N.state.chatSwarmId && (!N.state.autoFollowConv || N.state.selectedSwarmId !== N.state.chatSwarmId)
+      );
+      qs('swarm-detached-bar')?.classList.toggle('hidden', !canRefollow);
+
+      if (N.state.activeSwarm) {
+        const sid = N.state.activeSwarm.swarm_id;
+        if (N.state.boardSwarmId !== sid) {
+          N.state.boardSwarmId = sid;
+          N.state.boardEntries = [];
+          N.state.boardHeadSeq = 0;
+          N.state.boardShowAll = false;
+          N.state.boardAutoScroll = true;
+          N.state.boardRenderedKey = '';
+          N.state.boardRenderedSeq = 0;
+          N.state.boardDatalistSig = '';
+          N.state.expandedMembers.clear();
+          N.state.expandedProofs.clear();
+          N.state.goalExpanded = false;
+          N.state.lastSwarmRenderSig = '';
+          N.state.lastMembersRenderSig = '';
+          N.state.lastBlockerSig = '';
+          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?tail=true&limit=400`, { method: 'GET' });
+          N.state.boardEntries = bResp.entries || [];
+          N.state.boardHeadSeq = bResp.head_seq || (N.state.boardEntries.length ? N.state.boardEntries[N.state.boardEntries.length - 1].seq : 0);
+        } else if ((N.state.activeSwarm.board_seq || 0) > N.state.boardHeadSeq) {
+          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?since=${N.state.boardHeadSeq}&limit=1000`, { method: 'GET' });
+          const delta = bResp.entries || [];
+          if (delta.length) {
+            const seen = new Set(N.state.boardEntries.map((e) => e.seq));
+            for (const e of delta) {
+              if (!seen.has(e.seq)) N.state.boardEntries.push(e);
+            }
+            if (N.state.boardEntries.length > 2000) {
+              N.state.boardEntries = N.state.boardEntries.slice(-2000);
+              N.state.boardRenderedKey = '';
+            }
+          }
+          N.state.boardHeadSeq = Math.max(N.state.boardHeadSeq, bResp.head_seq || 0);
+        }
+      } else {
+        N.state.boardSwarmId = null;
+        N.state.boardEntries = [];
+        N.state.boardHeadSeq = 0;
+      }
+
+      emitSwarmMilestones(N.state.activeSwarm);
+      updateSwarmTabTitle();
+      N.ui.updateFreshnessUI();
+      renderSwarm(false);
+    } catch (err) {
+      N.state.consecutiveErrors += 1;
+      N.ui.updateFreshnessUI();
+      if (err.status !== 401 && N.state.consecutiveErrors >= 2) {
+        N.ui.setOutage(N.state.activeSwarm
+          ? 'Reconnecting to sidecar — showing last-known swarm state.'
+          : 'Unable to reach the Nectere sidecar. Check that the plugin is running.');
+      }
+      if (!N.state.swarmsLoaded) {
+        N.state.swarmsLoaded = true;
+        renderSwarm(true);
+      }
+    }
+  }
+
+  function renderSwarmSwitcherList() {
+    const list = qs('swarm-switcher-list');
+    if (!list) return;
+    if (!N.state.swarms.length) {
+      list.innerHTML = '<p class="empty-hint" style="padding:8px;">No swarms yet.</p>';
+      return;
+    }
+    const active = N.state.swarms.filter((s) => s.status === 'active');
+    const recent = N.state.swarms.filter((s) => s.status !== 'active');
+
+    const renderGroup = (label, items) => {
+      if (!items.length) return '';
+      return `<div class="list-group-label" style="padding-left:8px;">${esc(label)}</div>` + items.map((sw) => {
+        const isCurrent = sw.swarm_id === N.state.selectedSwarmId;
+        const tCount = sw.task_count ?? (sw.task_order || []).length;
+        const mCount = sw.member_count ?? Object.keys(sw.members || {}).length;
+        const bucket = sw.status === 'completed' ? 'ok' : sw.status === 'cancelled' ? 'cancelled' : 'running';
+        return `
+          <div class="run-picker-item${isCurrent ? ' active' : ''}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}">
+            <div class="flat-row-lead">
+              ${glyphHtml(glyphIdForBucket(bucket), toneForBucket(bucket), 12)}
+              <div class="flat-row-main">
+                <div class="flat-row-title">${esc(sw.title || sw.swarm_id)}</div>
+                <div class="flat-row-sub tnum">${tCount} task${tCount === 1 ? '' : 's'} · ${mCount} member${mCount === 1 ? '' : 's'}</div>
+              </div>
+            </div>
+            <span class="pill ${pillClassForBucket(bucket)}">${esc(formatStatusLabel(sw.status || 'active'))}</span>
+          </div>
+        `;
+      }).join('');
+    };
+
+    list.innerHTML = (active.length && recent.length)
+      ? renderGroup('Active', active) + renderGroup('Recent', recent)
+      : renderGroup(active.length ? 'Active' : 'Recent', N.state.swarms);
+
+    list.querySelectorAll('[data-switch-swarm]').forEach((row) => {
+      const pick = () => {
+        N.state.selectedSwarmId = row.dataset.switchSwarm;
+        N.state.autoFollowConv = false;
+        N.state.selectedSwarmItem = null;
+        N.state.proofReport = null;
+        N.state.proofSwarmId = null;
+        N.state.proofHasRaw = false;
+        N.state.swarmDetailsOpen = false;
+        N.state.swarmUsage = null;
+        N.state.swarmUsageKey = '';
+        renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), null, 'Agent');
+        qs('swarm-details-drawer')?.classList.add('hidden');
+        N.ui.closeAllPopovers();
+        refreshSwarmView();
+      };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          pick();
+        }
+      });
+    });
+  }
+
+  function renderSwarmDetailsDrawer() {
+    const drawer = qs('swarm-details-drawer');
+    const sw = N.state.activeSwarm;
+    if (!drawer) return;
+    if (!N.state.swarmDetailsOpen || !sw) {
+      drawer.classList.add('hidden');
+      return;
+    }
+    drawer.classList.remove('hidden');
+    const wsShort = shortWorkspaceName((sw.workspace_uris || [])[0] || N.state.workspaceUris[0]);
+    const strategy = sw.default_witness_strategy
+      ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}`
+      : 'manual';
+    const rows = [
+      ['Status', formatStatusLabel(sw.status || 'active'), false],
+      ['Policy', sw.permission_policy || 'yolo', true],
+      ['Witnesses', strategy, true],
+      ['Created', formatDateTime(sw.created_at), false],
+      ['Goal ID', sw.nexum_goal_id || '—', true],
+      ['Plan head', sw.nexum_plan_head || '—', true],
+      ['Swarm ID', sw.swarm_id, true],
+      ['Workspace', wsShort, true],
+    ];
+    drawer.innerHTML = `
+      <div class="inspector-head" style="margin-bottom:8px;">
+        <span class="inspector-title">Swarm details</span>
+        <button id="btn-close-swarm-details" type="button" class="btn-ghost btn-icon" aria-label="Close swarm details">✕</button>
+      </div>
+      <div class="kv-grid" style="margin-bottom:0;">
+        ${rows.map(([k, v, mono]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v${mono ? ' mono' : ' tnum'}">${esc(v)}</div>`).join('')}
+      </div>
+    `;
+    qs('btn-close-swarm-details')?.addEventListener('click', () => {
+      N.state.swarmDetailsOpen = false;
+      drawer.classList.add('hidden');
+    });
+  }
+
+  function renderSwarm(force = true) {
+    const loaded = N.state.swarmsLoaded;
+    const sw = N.state.activeSwarm;
+    const has = Boolean(sw);
+
+    qs('swarm-loading')?.classList.toggle('hidden', loaded);
+    qs('swarm-empty')?.classList.toggle('hidden', !loaded || has);
+    qs('swarm-workspace')?.classList.toggle('hidden', !loaded || !has);
+    qs('swarm-hero-header')?.classList.toggle('hidden', !loaded || !has);
+
+    if (!loaded || !has) {
+      qs('swarm-blockers')?.classList.add('hidden');
+      qs('swarm-details-drawer')?.classList.add('hidden');
+      N.ui.syncSheetBodyPadding();
+      return;
+    }
+
+    const titleText = sw.title || sw.swarm_id;
+    const multi = N.state.swarms.length > 1;
+    const plainTitle = qs('swarm-title');
+    const switchBtn = qs('btn-swarm-switcher');
+    const switchTxt = qs('swarm-switcher-text');
+    if (plainTitle && switchBtn && switchTxt) {
+      plainTitle.textContent = titleText;
+      plainTitle.title = titleText;
+      switchTxt.textContent = titleText;
+      switchBtn.title = `${titleText} — click to switch swarm`;
+      plainTitle.classList.toggle('hidden', multi);
+      switchBtn.classList.toggle('hidden', !multi);
+    }
+
+    const workingCount = Object.values(sw.members || {}).filter((m) => m.state === 'working').length;
+    const pendingAttns = (sw.attention || []).filter((a) => a.pending).length;
+    const headerBucket = sw.status === 'completed'
+      ? 'ok'
+      : sw.status === 'cancelled'
+        ? 'cancelled'
+        : pendingAttns > 0
+          ? 'blocked'
+          : workingCount > 0 ? 'running' : 'waiting';
+    const glyphSlot = qs('swarm-status-glyph');
+    if (glyphSlot) {
+      glyphSlot.innerHTML = glyphHtml(glyphIdForBucket(headerBucket), toneForBucket(headerBucket), 14);
+    }
+
+    qs('menu-swarm-finish')?.classList.toggle('hidden', sw.status !== 'active');
+    const coordConv = sw.coordinator_conversation_id;
+    const alreadyInCoord = Boolean(N.api.isAuxView && coordConv && coordConv === N.api.currentConvId());
+    qs('btn-swarm-peek-coord')?.classList.toggle('hidden', !coordConv || alreadyInCoord);
+
+    renderSwarmBlockers(sw);
+
+    const sig = [
+      sw.swarm_id,
+      sw.updated_at || '',
+      sw.board_seq || 0,
+      N.state.boardEntries.length,
+      N.state.activeSwarmReady.length,
+      sw.status,
+      N.state.overviewMode,
+      N.state.overviewScope,
+      N.state.selectedSwarmItem ? `${N.state.selectedSwarmItem.kind}:${N.state.selectedSwarmItem.id}` : '',
+      N.state.proofReport?.verified_at_utc || '',
+    ].join('|');
+
+    if (!force && sig === N.state.lastSwarmRenderSig) return;
+    N.state.lastSwarmRenderSig = sig;
+
+    const boardBadge = qs('subtab-board-badge');
+    const memBadge = qs('subtab-members-badge');
+    if (boardBadge) boardBadge.textContent = String(sw.board_seq || N.state.boardEntries.length);
+    if (memBadge) memBadge.textContent = String(Object.keys(sw.members || {}).length);
+
+    if (N.state.swarmDetailsOpen) renderSwarmDetailsDrawer();
+    renderSwarmOverview(force);
+    renderSwarmBoard();
+    renderSwarmMembers();
+    renderSwarmProofs();
+    refreshSwarmUsage(false);
+  }
+
+  function normalizeQuestionEntries(rawList) {
+    return rawList
+      .filter((q) => q && typeof q === 'object')
+      .map((q) => {
+        const opts = Array.isArray(q.options)
+          ? q.options.map((o, idx) => {
+            if (typeof o === 'string') return { id: o || `opt_${idx}`, text: o || `Option ${idx + 1}` };
+            const text = String(o?.text || o?.label || o?.id || `Option ${idx + 1}`).trim();
+            const id = String(o?.id || text || `opt_${idx}`).trim();
+            return { id, text };
+          })
+          : [];
+        return {
+          question: String(q.question || '').trim() || 'Provide a response',
+          isMultiSelect: Boolean(q.isMultiSelect || q.is_multi_select),
+          options: opts,
+        };
+      });
+  }
+
+  function parseAttentionQuestions(ev) {
+    if (Array.isArray(ev?.questions) && ev.questions.length) {
+      const parsed = normalizeQuestionEntries(ev.questions);
+      if (parsed.length) return parsed;
+    }
+    const raw = String(ev?.detail || '').trim();
+    if (raw.startsWith('[')) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) {
+          const parsed = normalizeQuestionEntries(arr);
+          if (parsed.length) return parsed;
+        }
+      } catch (_) {}
+    }
+    return [{
+      question: raw ? redactPaths(raw) : redactPaths(ev?.summary || 'Provide a response'),
+      isMultiSelect: false,
+      options: [],
+    }];
+  }
+
+  function ensureQuestionDraft(eventId, count) {
+    const existing = N.state.attentionDrafts[eventId];
+    if (existing && typeof existing === 'object' && Array.isArray(existing.answers) && existing.answers.length === count) {
+      existing.step = Math.max(0, Math.min(count - 1, existing.step || 0));
+      return existing;
+    }
+    const fresh = {
+      step: 0,
+      error: '',
+      answers: Array.from({ length: count }, () => ({
+        selected: [],
+        otherChecked: false,
+        writeIn: '',
+        skipped: false,
+      })),
+    };
+    N.state.attentionDrafts[eventId] = fresh;
+    return fresh;
+  }
+
+  function isQuestionAnswered(ans) {
+    return Boolean(ans && (ans.skipped || ans.selected.length > 0 || (ans.writeIn || '').trim().length > 0));
+  }
+
+  function buildQuestionCardInner(ev, qsList, draft) {
+    const total = qsList.length;
+    const step = draft.step;
+    const q = qsList[step];
+    const ans = draft.answers[step];
+    const isMulti = q.isMultiSelect;
+    const hasOptions = q.options.length > 0;
+    const member = ev.member_name || 'worker';
+    const pagerHtml = total > 1 ? `
+      <div class="q-pager-meta tnum">
+        <div class="q-dots" role="tablist" aria-label="Questions">
+          ${qsList.map((_, i) => {
+            const a = draft.answers[i];
+            const cls = i === step ? 'is-current' : a.skipped ? 'is-skipped' : isQuestionAnswered(a) ? 'is-answered' : '';
+            const stateWord = a.skipped ? 'skipped' : isQuestionAnswered(a) ? 'answered' : 'unanswered';
+            return `<button type="button" class="q-dot ${cls}" data-q-step="${i}" aria-label="Question ${i + 1} of ${total} (${stateWord})" aria-current="${i === step ? 'step' : 'false'}"><span class="q-dot-pip" aria-hidden="true"></span></button>`;
+          }).join('')}
+        </div>
+        <span>${step + 1} of ${total}</span>
+      </div>
+    ` : '';
+
+    const indMark = (selected) => {
+      if (!selected) return '';
+      return isMulti ? glyphHtml('g-ok', '', 10) : '<span class="q-ind-mark" aria-hidden="true"></span>';
+    };
+    const roleGroup = isMulti ? 'group' : 'radiogroup';
+    const roleItem = isMulti ? 'checkbox' : 'radio';
+    const indKind = isMulti ? 'check' : 'radio';
+
+    let bodyHtml;
+    if (hasOptions) {
+      const otherNum = q.options.length + 1;
+      const presetHtml = q.options.map((opt, idx) => {
+        const selected = ans.selected.includes(opt.id);
+        return `
+          <div class="q-opt-wrap">
+            <button type="button" class="q-opt${selected ? ' is-selected' : ''}" role="${roleItem}" aria-checked="${selected}" data-q-opt="${esc(opt.id)}">
+              <span class="q-indicator ${indKind}" aria-hidden="true">${indMark(selected)}</span>
+              <span class="q-num tnum">${idx + 1}</span>
+              <span class="q-opt-text">${esc(redactPaths(opt.text))}</span>
+            </button>
+          </div>
+        `;
+      }).join('');
+      const otherSelected = Boolean(ans.otherChecked);
+      const otherHtml = `
+        <div class="q-opt-wrap">
+          <button type="button" class="q-opt${otherSelected ? ' is-selected' : ''}" role="${roleItem}" aria-checked="${otherSelected}" data-q-other="1">
+            <span class="q-indicator ${indKind}" aria-hidden="true">${indMark(otherSelected)}</span>
+            <span class="q-num tnum">${otherNum}</span>
+            <span class="q-opt-text">Other</span>
+          </button>
+          ${otherSelected ? `
+            <div class="q-other-box">
+              <input type="text" class="q-other-input" data-attn-input="${esc(ev.id)}:${step}" aria-label="Custom response for question ${step + 1}" placeholder="Type your response…" value="${esc(ans.writeIn)}">
+            </div>
+          ` : ''}
+        </div>
+      `;
+      bodyHtml = `
+        <div class="q-list" role="${roleGroup}" aria-label="${esc(q.question)}">
+          ${presetHtml}
+          ${otherHtml}
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <input type="text" class="q-free-input" data-attn-input="${esc(ev.id)}:${step}" aria-label="${esc(q.question)}" placeholder="Reply to @${esc(member)}…" value="${esc(ans.writeIn)}">
+      `;
+    }
+
+    const isLast = step === total - 1;
+    const submitLabel = total > 1 ? 'Submit answers' : 'Send answer';
+    return `
+      <div class="blocker-head">
+        <span class="blocker-head-main">
+          ${glyphHtml('g-warn', 'tone-warn', 14)}
+          <span>@${esc(member)} needs ${total > 1 ? 'input' : 'an answer'}</span>
+        </span>
+        ${pagerHtml}
+      </div>
+      <fieldset class="q-fieldset">
+        <legend class="q-prompt">${esc(redactPaths(q.question))}</legend>
+        ${hasOptions && isMulti ? '<span class="q-hint">Select all that apply</span>' : ''}
+        ${ans.skipped ? '<span class="q-hint">Marked skipped</span>' : ''}
+        ${bodyHtml}
+      </fieldset>
+      <div class="blocker-validation${draft.error ? '' : ' hidden'}" data-attn-err="${esc(ev.id)}" role="alert">${esc(draft.error || '')}</div>
+      <div class="q-foot">
+        <button type="button" class="btn-ghost btn-sm" data-q-skip="1">Skip</button>
+        <div class="q-foot-nav">
+          ${total > 1 && step > 0 ? '<button type="button" class="btn-secondary btn-sm" data-q-prev="1">← Back</button>' : ''}
+          ${isLast
+            ? `<button type="button" class="btn-primary btn-sm" data-q-submit="1">${submitLabel}</button>`
+            : '<button type="button" class="btn-primary btn-sm" data-q-next="1">Next →</button>'}
+        </div>
+      </div>
+    `;
+  }
+
+  function mountQuestionCard(card, ev, focusSelector = '') {
+    const qsList = parseAttentionQuestions(ev);
+    const draft = ensureQuestionDraft(ev.id, qsList.length);
+    card.innerHTML = buildQuestionCardInner(ev, qsList, draft);
+
+    const step = draft.step;
+    const q = qsList[step];
+    const ans = draft.answers[step];
+
+    card.querySelectorAll('[data-q-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.step = Number(btn.dataset.qStep);
+        draft.error = '';
+        mountQuestionCard(card, ev);
+      });
+    });
+
+    card.querySelectorAll('[data-q-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const optId = btn.dataset.qOpt;
+        if (q.isMultiSelect) {
+          const idx = ans.selected.indexOf(optId);
+          if (idx >= 0) ans.selected.splice(idx, 1);
+          else ans.selected.push(optId);
+        } else {
+          ans.selected = [optId];
+          ans.otherChecked = false;
+          ans.writeIn = '';
+        }
+        ans.skipped = false;
+        draft.error = '';
+        mountQuestionCard(card, ev, `[data-q-opt="${CSS.escape(optId)}"]`);
+      });
+    });
+
+    card.querySelector('[data-q-other]')?.addEventListener('click', () => {
+      if (q.isMultiSelect) {
+        ans.otherChecked = !ans.otherChecked;
+        if (!ans.otherChecked) ans.writeIn = '';
+      } else {
+        ans.selected = [];
+        ans.otherChecked = true;
+      }
+      ans.skipped = false;
+      draft.error = '';
+      mountQuestionCard(card, ev, ans.otherChecked ? '.q-other-input' : '[data-q-other]');
+    });
+
+    const inp = card.querySelector('.q-other-input, .q-free-input');
+    if (inp) {
+      inp.addEventListener('input', () => {
+        ans.writeIn = inp.value;
+        ans.skipped = false;
+        draft.error = '';
+        card.querySelector(`[data-attn-err="${CSS.escape(ev.id)}"]`)?.classList.add('hidden');
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if (draft.step < qsList.length - 1) {
+            draft.step += 1;
+            draft.error = '';
+            mountQuestionCard(card, ev, '.q-other-input, .q-free-input, .q-opt');
+          } else {
+            submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
+          }
+        }
+      });
+    }
+
+    card.querySelector('[data-q-prev]')?.addEventListener('click', () => {
+      draft.step = Math.max(0, draft.step - 1);
+      draft.error = '';
+      mountQuestionCard(card, ev);
+    });
+
+    card.querySelector('[data-q-next]')?.addEventListener('click', () => {
+      draft.step = Math.min(qsList.length - 1, draft.step + 1);
+      draft.error = '';
+      mountQuestionCard(card, ev);
+    });
+
+    card.querySelector('[data-q-skip]')?.addEventListener('click', () => {
+      ans.selected = [];
+      ans.otherChecked = false;
+      ans.writeIn = '';
+      ans.skipped = true;
+      draft.error = '';
+      if (draft.step < qsList.length - 1) {
+        draft.step += 1;
+        mountQuestionCard(card, ev);
+        return;
+      }
+      const missing = draft.answers.findIndex((a) => !isQuestionAnswered(a));
+      if (missing >= 0) {
+        draft.step = missing;
+        draft.error = 'Answer or skip this question before submitting.';
+        mountQuestionCard(card, ev);
+        return;
+      }
+      submitQuestionCard(card, ev, qsList, draft, card.querySelector('[data-q-submit]'));
+    });
+
+    card.querySelector('[data-q-submit]')?.addEventListener('click', (e) => {
+      submitQuestionCard(card, ev, qsList, draft, e.currentTarget);
+    });
+
+    card.onkeydown = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.closest('input, textarea')) return;
+      if (q.options.length > 0 && e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        if (idx < q.options.length) {
+          e.preventDefault();
+          card.querySelector(`[data-q-opt="${CSS.escape(q.options[idx].id)}"]`)?.click();
+        } else if (idx === q.options.length) {
+          e.preventDefault();
+          card.querySelector('[data-q-other]')?.click();
+        }
+      }
+    };
+
+    if (focusSelector) {
+      const target = card.querySelector(focusSelector);
+      target?.focus();
+    }
+  }
+
+  function submitQuestionCard(card, ev, qsList, draft, triggerBtn) {
+    const missing = draft.answers.findIndex((a) => !isQuestionAnswered(a));
+    if (missing >= 0) {
+      draft.step = missing;
+      draft.error = qsList.length > 1
+        ? 'Answer or skip this question before submitting.'
+        : (qsList[0].options.length ? 'Choose an option, type a response, or click Skip.' : 'Enter a response or click Skip.');
+      mountQuestionCard(card, ev, '.q-other-input, .q-free-input');
+      return;
+    }
+    const answers = draft.answers.map((a, i) => ({
+      question_index: i,
+      selected_option_ids: a.skipped ? [] : a.selected.slice(),
+      write_in_response: a.skipped ? '' : (a.writeIn || '').trim(),
+      skipped: Boolean(a.skipped),
+    }));
+    const toastMsg = qsList.length > 1 ? 'Answers sent.' : 'Answer sent.';
+    resolveAttention(ev.id, { allow: true, answers }, triggerBtn, toastMsg);
+  }
+
+  function renderSwarmBlockers(sw) {
+    const region = qs('swarm-blockers');
+    if (!region) return;
+    const pending = (sw.attention || []).filter((a) => Boolean(a.pending));
+    const pendingIds = new Set(pending.map((ev) => ev.id));
+    for (const key of Object.keys(N.state.attentionDrafts)) {
+      if (!pendingIds.has(key)) delete N.state.attentionDrafts[key];
+    }
+
+    if (!pending.length) {
+      N.state.lastBlockerSig = '';
+      region.classList.add('hidden');
+      region.innerHTML = '';
+      return;
+    }
+
+    region.classList.remove('hidden');
+    const sig = pending.map((ev) => `${ev.id}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${JSON.stringify(ev.questions || [])}`).join('|');
+    if (sig === N.state.lastBlockerSig) return;
+
+    const prevFocus = document.activeElement?.dataset?.attnInput || null;
+    const prevStart = typeof document.activeElement?.selectionStart === 'number' ? document.activeElement.selectionStart : null;
+    const prevEnd = typeof document.activeElement?.selectionEnd === 'number' ? document.activeElement.selectionEnd : null;
+    N.state.lastBlockerSig = sig;
+    region.innerHTML = '';
+
+    for (const ev of pending) {
+      const card = document.createElement('div');
+      card.className = 'blocker-card';
+      card.dataset.attnId = ev.id;
+      const isQ = (ev.kind || '').includes('question');
+      if (isQ) {
+        mountQuestionCard(card, ev);
+      } else {
+        const detail = ev.detail ? `\n${redactPaths(ev.detail)}` : '';
+        card.innerHTML = `
+          <div class="blocker-head">
+            <span class="blocker-head-main">
+              ${glyphHtml('g-warn', 'tone-warn', 14)}
+              <span>@${esc(ev.member_name || 'worker')} needs permission</span>
+            </span>
+          </div>
+          <div class="blocker-detail">${esc(redactPaths(ev.summary))}${esc(detail)}</div>
+          <div class="blocker-controls">
+            <button type="button" class="btn-ok-soft btn-sm" data-attn-allow="${esc(ev.id)}">Allow</button>
+            <button type="button" class="btn-danger-soft btn-sm" data-attn-deny="${esc(ev.id)}">Deny</button>
+          </div>
+        `;
+        card.querySelector('[data-attn-allow]')?.addEventListener('click', (e) => {
+          resolveAttention(ev.id, { allow: true, answer: '' }, e.currentTarget, 'Permission granted.');
+        });
+        card.querySelector('[data-attn-deny]')?.addEventListener('click', (e) => {
+          resolveAttention(ev.id, { allow: false, answer: '' }, e.currentTarget, 'Permission denied.');
+        });
+      }
+      region.appendChild(card);
+    }
+
+    if (prevFocus) {
+      const restored = region.querySelector(`[data-attn-input="${CSS.escape(prevFocus)}"]`);
+      if (restored) {
+        restored.focus();
+        if (prevStart !== null && prevEnd !== null) {
+          try { restored.setSelectionRange(prevStart, prevEnd); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  async function resolveAttention(eventId, payload, triggerBtn, okMessage) {
+    if (!N.state.activeSwarm) return;
+    const card = triggerBtn?.closest('.blocker-card');
+    const controls = card ? Array.from(card.querySelectorAll('button, input')) : [];
+    const prevLabel = triggerBtn?.textContent;
+    controls.forEach((el) => { el.disabled = true; });
+    if (triggerBtn) triggerBtn.textContent = 'Sending…';
+    try {
+      await N.api.fetch(`/api/swarms/${encodeURIComponent(N.state.activeSwarm.swarm_id)}/attention/${encodeURIComponent(eventId)}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      delete N.state.attentionDrafts[eventId];
+      N.state.lastBlockerSig = '';
+      N.ui.showToast(okMessage || 'Submitted.', { variant: 'ok' });
+      await refreshSwarmView();
+    } catch (err) {
+      controls.forEach((el) => { el.disabled = false; });
+      if (triggerBtn && prevLabel) triggerBtn.textContent = prevLabel;
+      N.ui.showToast(`Could not resolve request: ${redactPaths(err.message)}`, { variant: 'err' });
+    }
+  }
+
+  function syncGoalCaption(sw) {
+    const narrowBtn = qs('sw-ov-goal');
+    const wideBtn = qs('sw-ov-goal-wide');
+    const exp = qs('sw-ov-goal-expanded');
+    const goal = (sw?.goal_purpose || '').trim();
+    const cons = (sw?.constraints || '').trim();
+    if (!goal && !cons) {
+      narrowBtn?.classList.add('hidden');
+      wideBtn?.classList.add('hidden');
+      exp?.classList.add('hidden');
+      return;
+    }
+    const text = goal || `Constraints: ${cons}`;
+    if (narrowBtn) {
+      narrowBtn.textContent = text;
+      narrowBtn.classList.remove('hidden');
+      narrowBtn.classList.add('has-inline-mirror');
+      narrowBtn.setAttribute('aria-expanded', String(N.state.goalExpanded));
+    }
+    if (wideBtn) {
+      wideBtn.textContent = `— ${text}`;
+      wideBtn.title = text;
+      wideBtn.classList.remove('hidden');
+      wideBtn.setAttribute('aria-expanded', String(N.state.goalExpanded));
+    }
+    if (exp) {
+      if (N.state.goalExpanded) {
+        exp.innerHTML = `${goal ? `<div>${esc(goal)}</div>` : ''}${cons ? `<div class="goal-constraints">Constraints: ${esc(cons)}</div>` : ''}`;
+        exp.classList.remove('hidden');
+      } else {
+        exp.classList.add('hidden');
+      }
+    }
+  }
+
+  function filteredSwarmItems(sw) {
+    const pendingSet = pendingMembersSet(sw);
+    const tasks = (sw.task_order || []).map((n) => sw.tasks?.[n]).filter(Boolean);
+    const accords = (sw.accord_order || []).map((id) => sw.accords?.[id]).filter(Boolean);
+    const q = (qs('ov-task-filter-text')?.value || '').trim().toLowerCase();
+    const scope = N.state.overviewScope;
+    const hasIssues = tasks.some((t) => ['failed', 'blocked'].includes(taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee))))) ||
+      accords.some((a) => accordBucket(a) === 'failed');
+
+    const fTasks = tasks.filter((t) => {
+      const b = taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)));
+      if (scope === 'issues') {
+        if (hasIssues ? !['blocked', 'failed'].includes(b) : !['running', 'waiting'].includes(b)) return false;
+      }
+      if (q) {
+        const hay = `${t.name} @${t.assignee || ''} ${t.status || ''} ${t.purpose || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const fAccords = accords.filter((a) => {
+      const b = accordBucket(a);
+      if (scope === 'issues') {
+        if (hasIssues ? b !== 'failed' : b !== 'waiting') return false;
+      }
+      if (q) {
+        const hay = `${a.gate_id} ${a.purpose || ''} ${a.phase || ''} ${accordWinner(a)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return { tasks: fTasks, accords: fAccords, allTasks: tasks, allAccords: accords, pendingSet };
+  }
+
+  function renderSwarmOverview(immediate = false) {
+    const sw = N.state.activeSwarm;
+    if (!sw) return;
+
+    syncGoalCaption(sw);
+
+    const { tasks, accords, allTasks, allAccords, pendingSet } = filteredSwarmItems(sw);
+    const doneTasks = allTasks.filter((t) => t.status === 'accepted').length;
+    const runningTasks = allTasks.filter((t) => t.status === 'active').length;
+    const reviewTasks = allTasks.filter((t) => t.status === 'reported' || t.status === 'reviewed').length;
+    const firstIssueTask = allTasks.find((t) => ['failed', 'blocked'].includes(taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)))));
+    const firstIssueAccord = allAccords.find((a) => accordBucket(a) === 'failed');
+    const issueCount = allTasks.filter((t) => ['failed', 'blocked'].includes(taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee))))).length +
+      allAccords.filter((a) => accordBucket(a) === 'failed').length;
+    const sealedCount = allAccords.filter((a) => a.privacy === 'sealed_paillier').length;
+    const pendingAttns = (sw.attention || []).filter((a) => a.pending);
+    const resolvedAttns = (sw.attention || []).filter((a) => !a.pending);
+
+    const summaryParts = [];
+    if (allTasks.length) summaryParts.push(`${doneTasks}/${allTasks.length} done`);
+    else summaryParts.push(formatStatusLabel(sw.status || 'active'));
+    if (runningTasks) summaryParts.push(`${runningTasks} active`);
+    else if (reviewTasks) summaryParts.push(`${reviewTasks} in review`);
+    if (N.state.activeSwarmReady.length) summaryParts.push(`${N.state.activeSwarmReady.length} ready`);
+    if (issueCount) summaryParts.push(`${issueCount} issue${issueCount === 1 ? '' : 's'}`);
+    if (allAccords.length) summaryParts.push(`${allAccords.length} Accord${allAccords.length === 1 ? '' : 's'}${sealedCount ? ` (${sealedCount} sealed)` : ''}`);
+    qs('sw-summary-text').textContent = summaryParts.join(' · ');
+
+    const elapsedEl = qs('sw-summary-elapsed');
+    if (elapsedEl && sw.created_at) {
+      const endTs = sw.status === 'active' ? '' : (sw.updated_at || '');
+      elapsedEl.dataset.elapsedSince = sw.created_at;
+      elapsedEl.dataset.elapsedEnd = endTs;
+      elapsedEl.textContent = elapsedBetween(sw.created_at, endTs);
+      elapsedEl.classList.remove('hidden');
+    } else {
+      elapsedEl?.classList.add('hidden');
+    }
+
+    // Disclose inline search strictly for larger graphs (> 8 nodes).
+    const searchEl = qs('ov-task-filter-text');
+    const showSearch = (allTasks.length + allAccords.length) > 8 || Boolean(searchEl?.value);
+    searchEl?.classList.toggle('hidden', !showSearch);
+
+    const scopeBtn = qs('btn-ov-scope-issues');
+    if (scopeBtn) scopeBtn.textContent = issueCount > 0 ? `Issues (${issueCount})` : 'Active';
+
+    // Single prioritized contextual CTA.
+    const cta = qs('btn-sw-contextual');
+    if (cta) {
+      if (pendingAttns.length) {
+        cta.textContent = 'Jump to blocker';
+        cta.className = 'btn-secondary btn-sm';
+        cta.onclick = () => {
+          const region = qs('swarm-blockers');
+          region?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          region?.querySelector('input, button')?.focus();
+        };
+      } else if (firstIssueTask || firstIssueAccord) {
+        const target = firstIssueTask
+          ? { kind: 'task', id: firstIssueTask.name }
+          : { kind: 'accord', id: firstIssueAccord.gate_id };
+        cta.textContent = 'Inspect issue';
+        cta.className = 'btn-danger-soft btn-sm';
+        cta.onclick = () => {
+          N.state.selectedSwarmItem = target;
+          const key = `${target.kind}:${target.id}`;
+          ensureGraph().focusNode(key);
+          ensureGraph().setSelectedKey(key);
+          renderSwarmDetailInspector();
+          renderSwarmList(sw);
+        };
+      } else if (sw.status === 'completed' && N.state.proofSwarmId !== sw.swarm_id) {
+        cta.textContent = 'Verify proofs';
+        cta.className = 'btn-primary btn-sm';
+        cta.onclick = () => {
+          N.switchSubTab('proofs');
+          runOfflineVerify(false);
+        };
+      } else {
+        cta.className = 'btn-secondary btn-sm hidden';
+        cta.onclick = null;
+      }
+    }
+
+    const isGraph = N.state.overviewMode === 'graph';
+    qs('sw-ov-graph-view')?.classList.toggle('hidden', !isGraph);
+    qs('sw-ov-list-view')?.classList.toggle('hidden', isGraph);
+
+    if (isGraph) {
+      renderSwarmGraph(sw, tasks, accords, pendingSet, immediate || sw.status !== 'active');
+    } else {
+      renderSwarmList(sw);
+    }
+
+    renderSwarmDetailInspector();
+
+    const wdDetails = qs('sw-watchdog-details');
+    if (wdDetails) {
+      wdDetails.classList.toggle('hidden', resolvedAttns.length === 0);
+      qs('sw-ov-attn-count').textContent = String(resolvedAttns.length);
+      qs('sw-ov-attention').innerHTML = resolvedAttns.slice().reverse().map((ev) => `
+        <div class="event-row">
+          <div class="event-head">
+            <span>@${esc(ev.member_name || 'system')} · ${esc(redactPaths(ev.summary))}</span>
+            <span class="muted-text tnum">${esc(formatShortTime(ev.timestamp))}</span>
+          </div>
+          ${ev.detail ? `<div class="event-detail">${esc(redactPaths(ev.detail))}</div>` : ''}
+        </div>
+      `).join('');
+    }
+  }
+
+  function renderSwarmGraph(sw, tasks, accords, pendingSet, immediate) {
+    const nodes = [];
+    const edges = [];
+
+    for (const t of tasks) {
+      const hasAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
+      const bucket = taskBucket(t, hasAttn);
+      const dissent = hasBlockingDissent(t);
+      const genTag = (t.generation || 1) > 1 ? `g${t.generation} · ` : '';
+      const isReady = N.state.activeSwarmReady.includes(t.name);
+      const statusWord = hasAttn
+        ? 'Needs approval'
+        : dissent && (t.status === 'reported' || t.status === 'reviewed')
+          ? 'Dissent'
+          : (!t.assignee && isReady)
+            ? 'Ready'
+            : formatStatusLabel(t.status);
+      const convId = t.assignee ? (sw.members?.[t.assignee]?.conversation_id || '') : '';
+      const subtitle = t.assignee
+        ? `@${t.assignee} · ${genTag}${statusWord}`
+        : `${genTag}${statusWord}`;
+      nodes.push({
+        key: `task:${t.name}`,
+        kind: 'task',
+        id: t.name,
+        shape: 'rect',
+        title: t.name,
+        subtitle,
+        tooltip: `${t.name} — ${subtitle}${t.purpose ? `\n${trim(t.purpose, 140)}` : ''}${convId ? '\nDouble-click to open chat' : ''}`,
+        bucket,
+        convId,
+      });
+    }
+
+    for (const a of accords) {
+      const isSealed = a.privacy === 'sealed_paillier';
+      const win = accordWinner(a);
+      const bucket = accordBucket(a);
+      const subtitle = win
+        ? `Winner: ${win}`
+        : `${accordVoterCount(a)}/${(a.voters || []).length} voted`;
+      nodes.push({
+        key: `accord:${a.gate_id}`,
+        kind: 'accord',
+        id: a.gate_id,
+        shape: 'hex',
+        accordType: isSealed ? 'sealed' : 'public',
+        title: a.gate_id,
+        subtitle,
+        tooltip: `Accord ${a.gate_id} (${isSealed ? 'Sealed Paillier' : 'Public'}) — ${subtitle}`,
+        bucket,
+      });
+    }
+
+    let hasHandoff = false;
+    let hasEvidence = false;
+    let hasGate = false;
+
+    for (const a of accords) {
+      for (const evTask of (a.evidence_tasks || [])) {
+        hasEvidence = true;
+        edges.push({
+          key: `task:${evTask}->accord:${a.gate_id}:evidence`,
+          from: `task:${evTask}`,
+          to: `accord:${a.gate_id}`,
+          kind: 'evidence',
+          label: 'evidence',
+          isBranchCondition: false,
+        });
+      }
+    }
+    for (const t of tasks) {
+      for (const dep of taskUpstreamDeps(t)) {
+        hasHandoff = true;
+        const branch = Boolean(dep.outcome && dep.outcome !== 'accepted');
+        edges.push({
+          key: `task:${dep.name}->task:${t.name}:handoff`,
+          from: `task:${dep.name}`,
+          to: `task:${t.name}`,
+          kind: 'handoff',
+          label: branch ? dep.outcome : '',
+          isBranchCondition: branch,
+        });
+      }
+      for (const gd of (t.gate_deps || [])) {
+        hasGate = true;
+        const lbl = gd.option_id || '';
+        edges.push({
+          key: `accord:${gd.gate_id}->task:${t.name}:gate`,
+          from: `accord:${gd.gate_id}`,
+          to: `task:${t.name}`,
+          kind: 'gate',
+          label: lbl || 'gate',
+          isBranchCondition: Boolean(lbl),
+        });
+      }
+    }
+
+    const legend = [];
+    if (hasHandoff) legend.push({ swatch: '<span class="leg-line"></span>', label: 'Task handoff' });
+    if (hasEvidence) legend.push({ swatch: '<span class="leg-line dot"></span>', label: 'Evidence attestation' });
+    if (hasGate || accords.length) legend.push({ swatch: '<span class="leg-hex"></span>', label: 'Accord gate' });
+
+    const filtered = N.state.overviewScope === 'issues' || Boolean(qs('ov-task-filter-text')?.value);
+    ensureGraph().update({
+      graphId: `swarm:${sw.swarm_id}`,
+      nodes,
+      edges,
+      legend,
+      selectedKey: N.state.selectedSwarmItem ? `${N.state.selectedSwarmItem.kind}:${N.state.selectedSwarmItem.id}` : null,
+      emptyText: filtered ? 'No tasks or Accords match this view.' : 'No tasks or Accords declared yet.',
+    }, { immediate });
+  }
+
+  function renderSwarmList(sw) {
+    const box = qs('sw-ov-list-view');
+    if (!box || !sw) return;
+    const { tasks, accords, pendingSet } = filteredSwarmItems(sw);
+    const filtered = N.state.overviewScope === 'issues' || Boolean(qs('ov-task-filter-text')?.value);
+    if (!tasks.length && !accords.length) {
+      box.innerHTML = `<p class="empty-hint">${filtered ? 'No tasks or Accords match this view.' : 'No tasks or Accords declared yet.'}</p>`;
+      return;
+    }
+
+    let html = '';
+    if (tasks.length) {
+      if (accords.length) html += '<div class="list-group-label">Tasks</div>';
+      html += tasks.map((t) => {
+        const hasAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
+        const bucket = taskBucket(t, hasAttn);
+        const sel = N.state.selectedSwarmItem?.kind === 'task' && N.state.selectedSwarmItem.id === t.name;
+        const gen = (t.generation || 1) > 1 ? ` · attempt ${t.generation}` : '';
+        const rev = (t.reviews || []).length ? ` · ${t.reviews.length} review${t.reviews.length === 1 ? '' : 's'}` : '';
+        const statusTxt = hasAttn ? 'Needs approval' : (hasBlockingDissent(t) && ['reported', 'reviewed'].includes(t.status) ? 'Dissent' : formatStatusLabel(t.status));
+        return `
+          <div class="flat-row${sel ? ' selected' : ''}" role="button" tabindex="0" aria-pressed="${sel}" data-pick-kind="task" data-pick-id="${esc(t.name)}">
+            <div class="flat-row-lead">
+              ${glyphHtml(glyphIdForBucket(bucket), toneForBucket(bucket), 13)}
+              <div class="flat-row-main">
+                <div class="flat-row-title">${esc(t.name)}</div>
+                <div class="flat-row-sub tnum">${t.assignee ? '@' + esc(t.assignee) : 'Unclaimed'}${gen}${rev}</div>
+              </div>
+            </div>
+            <div class="flat-row-right">
+              <span class="pill ${pillClassForBucket(bucket)}">${esc(statusTxt)}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+    if (accords.length) {
+      if (tasks.length) html += '<div class="list-group-label">Accords</div>';
+      html += accords.map((a) => {
+        const isSealed = a.privacy === 'sealed_paillier';
+        const bucket = accordBucket(a);
+        const sel = N.state.selectedSwarmItem?.kind === 'accord' && N.state.selectedSwarmItem.id === a.gate_id;
+        const win = accordWinner(a);
+        const sub = win
+          ? `Winner: ${win}${isSealed ? ' · Sealed' : ''}`
+          : `${accordVoterCount(a)}/${(a.voters || []).length} voted${isSealed ? ' · Sealed Paillier' : ''}`;
+        return `
+          <div class="flat-row${sel ? ' selected' : ''}" role="button" tabindex="0" aria-pressed="${sel}" data-pick-kind="accord" data-pick-id="${esc(a.gate_id)}">
+            <div class="flat-row-lead">
+              ${glyphHtml(glyphIdForBucket(bucket, { sealed: isSealed }), toneForBucket(bucket, { sealed: isSealed, accord: true }), 13)}
+              <div class="flat-row-main">
+                <div class="flat-row-title">${esc(a.gate_id)}</div>
+                <div class="flat-row-sub tnum">${esc(sub)}</div>
+              </div>
+            </div>
+            <div class="flat-row-right">
+              <span class="pill ${pillClassForBucket(bucket, { sealed: isSealed, accord: true })}">${esc(formatStatusLabel(a.phase || 'open'))}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    box.innerHTML = html;
+    box.querySelectorAll('[data-pick-kind]').forEach((row) => {
+      const pick = () => {
+        N.state.selectedSwarmItem = { kind: row.dataset.pickKind, id: row.dataset.pickId };
+        renderSwarmList(sw);
+        renderSwarmDetailInspector();
+      };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          pick();
+        }
+      });
+    });
+  }
+
+  function buildTaskDiagnosePrompt(sw, t) {
+    const dissents = (t.reviews || [])
+      .filter((r) => (typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent'))
+      .map((r) => `- @${r.witness}: ${trim(redactPaths(r.assessment || r.rationale || 'dissented'), 260)}`);
+    const lines = [
+      `Diagnose Nectere task "${t.name}" in swarm "${sw.title || sw.swarm_id}".`,
+      `- Status: ${t.status} (generation ${t.generation || 1})`,
+      `- Assignee: ${t.assignee ? '@' + t.assignee : 'unclaimed'}`,
+    ];
+    if (t.resolution_reason) lines.push(`- Resolution reason: ${redactPaths(t.resolution_reason)}`);
+    if (t.missing_obligations?.length) lines.push(`- Missing obligations: ${t.missing_obligations.join('; ')}`);
+    if (dissents.length) lines.push(`- Blocking witness dissents:\n${dissents.join('\n')}`);
+    if (t.result_hash) lines.push(`- Result hash: ${t.result_hash.slice(0, 16)}`);
+    lines.push('Inspect the root cause and recommend (or execute, if coordinator) the minimal next step to unblock or resolve it.');
+    return lines.join('\n');
+  }
+
+  function renderSwarmDetailInspector() {
+    const sw = N.state.activeSwarm;
+    const split = qs('sw-workspace-split');
+    const panel = qs('sw-inspector-panel');
+    const title = qs('sw-detail-title');
+    const body = qs('sw-detail-body');
+    const chatBtn = qs('btn-sw-inspector-chat');
+    const sel = N.state.selectedSwarmItem;
+
+    const close = () => {
+      panel?.classList.add('hidden');
+      chatBtn?.classList.add('hidden');
+      split?.classList.remove('has-inspector');
+      N.ui.syncSheetBodyPadding();
+    };
+
+    if (!sel || !sw || !panel || !body) {
+      close();
+      return;
+    }
+
+    if (sel.kind === 'task') {
+      const t = sw.tasks?.[sel.id];
+      if (!t) {
+        close();
+        return;
+      }
+      panel.classList.remove('hidden');
+      split?.classList.add('has-inspector');
+      N.ui.syncSheetBodyPadding();
+      title.textContent = t.name;
+
+      const convId = t.assignee ? sw.members?.[t.assignee]?.conversation_id : '';
+      if (convId) {
+        chatBtn.classList.remove('hidden');
+        chatBtn.textContent = `Open @${t.assignee} ↗`;
+        chatBtn.onclick = () => N.api.openConversation(convId);
+      } else {
+        chatBtn.classList.add('hidden');
+      }
+
+      const pendingSet = pendingMembersSet(sw);
+      const bucket = taskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)));
+      let calloutHtml = '';
+      if (bucket === 'failed' || bucket === 'blocked') {
+        const msg = hasBlockingDissent(t)
+          ? 'Blocking witness dissent recorded.'
+          : t.resolution_reason
+            ? redactPaths(t.resolution_reason)
+            : `Task is ${formatStatusLabel(t.status).toLowerCase()}.`;
+        calloutHtml = `
+          <div class="inspector-callout${bucket === 'blocked' ? ' warn' : ''}">
+            <span>${esc(msg)}</span>
+            <button type="button" class="btn-secondary btn-sm" id="btn-sw-diagnose">Ask Antigravity to diagnose</button>
+          </div>
+        `;
+      }
+
+      const primaryRows = [
+        ['Status', `${formatStatusLabel(t.status)}${(t.generation || 1) > 1 ? ` (attempt ${t.generation})` : ''}`],
+        ['Assignee', t.assignee ? `@${t.assignee}` : 'Unclaimed'],
+        ['Witnesses', (t.required_witnesses || []).map((w) => `@${w}`).join(', ') || 'None'],
+      ];
+      if (t.purpose) primaryRows.push(['Purpose', t.purpose]);
+      if (t.acceptance_criteria) primaryRows.push(['Acceptance', t.acceptance_criteria]);
+      if (t.missing_obligations?.length) primaryRows.push(['Missing', t.missing_obligations.join(' · ')]);
+
+      let ownedPathsRow = '';
+      if (t.owned_paths?.length) {
+        const chips = t.owned_paths.map((p) => {
+          const uri = N.api.resolveOwnedPathUri(p, sw.workspace_uris);
+          return uri
+            ? `<button type="button" class="path-chip mono" data-open-file="${esc(uri)}" title="Open in native viewer">${esc(p)} ↗</button>`
+            : `<span class="pill mono">${esc(p)}</span>`;
+        }).join('');
+        ownedPathsRow = `<div class="kv-k">Paths</div><div class="kv-v"><div class="path-chips">${chips}</div></div>`;
+      }
+
+      const artDigests = Object.entries(t.artifacts || {})
+        .map(([slot, ref]) => `${slot}: ${(ref.Digest || ref.digest || '').slice(0, 14)}`)
+        .join(', ');
+      const techRows = [
+        ['Dissent policy', t.dissent_policy || 'block'],
+        ['Cost tier', t.cost_tier || 'default'],
+        ['Protocol ID', t.protocol_id || '—'],
+        ['Protocol head', t.protocol_head || '—'],
+        ['Result hash', t.result_hash || '—'],
+        ['Artifacts', artDigests || '—'],
+      ];
+
+      let html = calloutHtml + '<div class="kv-grid">' + primaryRows.map(([k, v]) =>
+        `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(redactPaths(v))}</div>`
+      ).join('') + ownedPathsRow + '</div>';
+
+      if (t.reviews?.length) {
+        html += '<div class="sub-heading">Witness reviews</div>';
+        html += t.reviews.map((r) => {
+          const isDissent = typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent';
+          const hash = r.receipt_hash || r.review_hash || '';
+          const note = r.assessment || r.rationale || '';
+          return `
+            <div class="event-row">
+              <div class="event-head">
+                <span>@${esc(r.witness)} <span class="pill ${isDissent ? 'pill-err' : 'pill-ok'}">${isDissent ? 'Dissent' : 'Approved'}</span></span>
+                ${hash ? `<span class="muted-text mono">${esc(hash.slice(0, 10))}</span>` : ''}
+              </div>
+              ${note ? `<div class="event-detail">${esc(redactPaths(note))}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+
+      if (t.report_summary) {
+        html += `<div class="sub-heading">Work report</div><pre class="output-pre">${esc(redactPaths(t.report_summary))}</pre>`;
+      }
+
+      html += `
+        <details class="disclosure-inline">
+          <summary class="disclosure-link">Technical details</summary>
+          <div class="kv-grid" style="margin-top:8px;margin-bottom:0;">
+            ${techRows.map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v mono">${esc(String(v))}</div>`).join('')}
+          </div>
+        </details>
+      `;
+
+      body.innerHTML = html;
+      qs('btn-sw-diagnose')?.addEventListener('click', () => {
+        N.api.handoffToChat({
+          prompt: buildTaskDiagnosePrompt(sw, t),
+          targetConvId: sw.coordinator_conversation_id || convId || N.api.currentConvId(),
+          title: `Diagnose ${t.name}`,
+        });
+      });
+      body.querySelectorAll('[data-open-file]').forEach((btn) => {
+        btn.addEventListener('click', () => N.api.openWorkspaceFile(btn.dataset.openFile));
+      });
+      return;
+    }
+
+    if (sel.kind === 'accord') {
+      chatBtn.classList.add('hidden');
+      const a = sw.accords?.[sel.id];
+      if (!a) {
+        close();
+        return;
+      }
+      panel.classList.remove('hidden');
+      split?.classList.add('has-inspector');
+      N.ui.syncSheetBodyPadding();
+
+      const isSealed = a.privacy === 'sealed_paillier';
+      const win = accordWinner(a);
+      const outHash = accordOutcomeHash(a);
+      const bucket = accordBucket(a);
+      title.textContent = a.gate_id;
+
+      let calloutHtml = '';
+      if (bucket === 'failed') {
+        calloutHtml = `
+          <div class="inspector-callout">
+            <span>Accord ${esc(formatStatusLabel(a.phase).toLowerCase())}.</span>
+            <button type="button" class="btn-secondary btn-sm" id="btn-sw-accord-diagnose">Ask Antigravity to diagnose</button>
+          </div>
+        `;
+      }
+
+      const primaryRows = [
+        ['Status', formatStatusLabel(a.phase || 'open')],
+        ['Privacy', isSealed ? 'Sealed Paillier' : 'Public'],
+        ['Voters', (a.voters || []).map((v) => `@${v}`).join(', ') || '—'],
+      ];
+      if (win) primaryRows.splice(1, 0, ['Winner', win]);
+      if (a.purpose) primaryRows.push(['Purpose', a.purpose]);
+
+      let html = calloutHtml + '<div class="kv-grid">' + primaryRows.map(([k, v]) =>
+        `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(String(v))}</div>`
+      ).join('') + '</div>';
+
+      if (a.options?.length) {
+        html += '<div class="sub-heading">Options &amp; tally</div>';
+        const tallyByOpt = {};
+        for (const t of (a.outcome?.tallies || [])) tallyByOpt[t.option_id] = t;
+        html += a.options.map((o) => {
+          const t = tallyByOpt[o.id];
+          const isWin = win === o.id;
+          const dq = t?.disqualification_reasons?.length ? `Disqualified: ${t.disqualification_reasons.join(', ')}` : '';
+          const guardNote = o.require_evidence_tasks?.length
+            ? `Requires ${o.require_evidence_tasks.join(', ')}${t ? ` (${t.guard_passed ? 'passed' : 'failed'})` : ''}`
+            : '';
+          const detailLine = [guardNote, dq].filter(Boolean).join(' · ');
+          return `
+            <div class="event-row">
+              <div class="event-head">
+                <span><strong>${esc(o.id)}</strong>${o.title && o.title !== o.id ? ` — ${esc(o.title)}` : ''}</span>
+                ${t ? `<span class="pill tnum ${isWin ? 'pill-ok' : (dq || t.veto_effective) ? 'pill-err' : ''}">${t.approve_count} vote${t.approve_count === 1 ? '' : 's'}${t.veto_effective ? ' · Vetoed' : ''}</span>` : ''}
+              </div>
+              ${detailLine ? `<div class="event-detail">${esc(detailLine)}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+
+      if (a.ballots?.length) {
+        html += '<div class="sub-heading">Cast ballots</div>';
+        html += a.ballots.map((b) => `
+          <div class="event-row">
+            <div class="event-head">
+              <span>@${esc(b.voter)} ${b.sealed ? '<span class="pill pill-sealed">Sealed ballot</span>' : `<span class="pill pill-info">${esc(b.option_id || '')}</span>`}</span>
+              <span class="muted-text mono">${esc((b.receipt_hash || '').slice(0, 10))}</span>
+            </div>
+            ${b.rationale ? `<div class="event-detail">${esc(b.rationale)}</div>` : ''}
+          </div>
+        `).join('');
+      }
+
+      if (a.vetoes?.length) {
+        html += '<div class="sub-heading">Vetoes</div>';
+        html += a.vetoes.map((v) => `
+          <div class="event-row">
+            <div class="event-head">
+              <span>@${esc(v.voter)} vetoed <strong>${esc(v.option_id)}</strong></span>
+              <span class="muted-text mono">${esc((v.receipt_hash || '').slice(0, 10))}</span>
+            </div>
+            ${v.reason ? `<div class="event-detail">${esc(v.reason)}</div>` : ''}
+          </div>
+        `).join('');
+      }
+
+      html += `
+        <details class="disclosure-inline">
+          <summary class="disclosure-link">Technical details</summary>
+          <div class="kv-grid" style="margin-top:8px;margin-bottom:0;">
+            <div class="kv-k">Outcome hash</div><div class="kv-v mono">${esc(outHash || '—')}</div>
+            <div class="kv-k">Rules</div><div class="kv-v mono">veto=${Boolean(a.allow_veto)} · proposals=${Boolean(a.allow_proposals)}${isSealed ? ` · proof_ok=${Boolean(a.sealed_proof_ok)}` : ''}</div>
+          </div>
+        </details>
+      `;
+
+      body.innerHTML = html;
+      qs('btn-sw-accord-diagnose')?.addEventListener('click', () => {
+        N.api.handoffToChat({
+          prompt: `Diagnose ${a.phase} Accord "${a.gate_id}" in swarm "${sw.title || sw.swarm_id}" (${a.purpose || 'decision gate'}). Summarize ballot/veto conflicts and suggest how to resolve.`,
+          targetConvId: sw.coordinator_conversation_id || N.api.currentConvId(),
+          title: `Diagnose Accord ${a.gate_id}`,
+        });
+      });
+    }
+  }
+
+  function closeSwarmInspector() {
+    if (!N.state.selectedSwarmItem) return false;
+    N.state.selectedSwarmItem = null;
+    ensureGraph().setSelectedKey(null);
+    renderSwarmDetailInspector();
+    if (N.state.activeSwarm && N.state.overviewMode === 'list') {
+      renderSwarmList(N.state.activeSwarm);
+    }
+    requestAnimationFrame(() => ensureGraph().resize());
+    return true;
+  }
+
+  // ==================== TWO-PLANE BOARD (INCREMENTAL APPEND) ====================
+
+  function buildBoardEntryHtml(e) {
+    if (e.kind === 'system') {
+      return `
+        <article class="board-entry system-line" data-seq="${e.seq}">
+          <span>${esc(redactPaths(e.text || formatActionLabel(e.action || 'system')))}</span>
+          <span class="board-time tnum">#${e.seq} · ${esc(formatShortTime(e.timestamp))}</span>
+        </article>
+      `;
+    }
+    const isCommit = e.kind === 'commitment';
+    let extraClass = '';
+    if (isCommit) {
+      const act = (e.action || '').toLowerCase();
+      const txt = (e.text || '').toLowerCase();
+      if (act.includes('accept') || act.includes('resolved') || (act.includes('witness') && txt.includes('approved'))) extraClass = 'verdict-ok';
+      else if (act.includes('reject') || act.includes('dissent') || act.includes('veto') || (act.includes('witness') && txt.includes('dissented'))) extraClass = 'verdict-err';
+      else if (act.includes('sealed')) extraClass = 'verdict-sealed';
+    }
+    const pillCls = extraClass === 'verdict-ok' ? 'pill-ok' : extraClass === 'verdict-err' ? 'pill-err' : extraClass === 'verdict-sealed' ? 'pill-sealed' : 'pill-info';
+    const badge = isCommit ? `<span class="pill ${pillCls}">${esc(formatActionLabel(e.action))}</span>` : '';
+    const refs = [
+      e.task_name ? `<button type="button" class="board-ref-btn mono" data-board-jump-kind="task" data-board-jump-id="${esc(e.task_name)}">${esc(e.task_name)}</button>` : '',
+      e.accord_gate_id ? `<button type="button" class="board-ref-btn mono" data-board-jump-kind="accord" data-board-jump-id="${esc(e.accord_gate_id)}">${esc(e.accord_gate_id)}</button>` : '',
+    ].filter(Boolean).join(' ');
+
+    const metaParts = [];
+    if (e.receipt_hash) metaParts.push(`receipt ${e.receipt_hash.slice(0, 14)}`);
+    if (e.head) metaParts.push(`head ${e.head.slice(0, 14)}`);
+    if (e.digest) metaParts.push(`sha256 ${e.digest.slice(0, 14)}`);
+    if (metaParts.length && e.mentions?.length) metaParts.push(`to ${e.mentions.map((m) => `@${m}`).join(', ')}`);
+
+    return `
+      <article class="board-entry${isCommit ? ' commitment ' + extraClass : ''}" data-seq="${e.seq}">
+        <div class="board-head">
+          <div class="board-head-left">
+            <span class="board-author">@${esc(e.author)}</span>
+            ${badge}
+            ${refs}
+          </div>
+          <span class="board-time tnum">#${e.seq} · ${esc(formatShortTime(e.timestamp))}</span>
+        </div>
+        <div class="board-body">${highlightMentions(esc(redactPaths(e.text || '')))}</div>
+        ${metaParts.length ? `
+          <details class="board-meta-details">
+            <summary>Metadata</summary>
+            <div class="board-meta-line mono">${esc(metaParts.join(' · '))}</div>
+          </details>` : ''}
+      </article>
+    `;
+  }
+
+  function renderSwarmBoard() {
+    const sw = N.state.activeSwarm;
+    const feed = qs('board-feed');
+    if (!sw || !feed) return;
+
+    const memberNames = Object.keys(sw.members || {}).sort();
+    const dlSig = memberNames.join(',');
+    if (dlSig !== N.state.boardDatalistSig) {
+      N.state.boardDatalistSig = dlSig;
+      const dl = qs('board-members-datalist');
+      if (dl) dl.innerHTML = memberNames.map((m) => `<option value="@${esc(m)}">`).join('');
+    }
+
+    const rawQ = (qs('board-filter-text')?.value || '').trim().toLowerCase();
+    const tokens = rawQ ? rawQ.split(/\s+/) : [];
+    const authorToken = tokens.find((tok) => tok.startsWith('@') && tok.length > 1 && memberNames.some((m) => `@${m.toLowerCase()}` === tok));
+    const authorMatch = authorToken ? authorToken.slice(1) : '';
+    const textMatch = tokens.filter((tok) => tok !== authorToken).join(' ');
+
+    const filtered = N.state.boardEntries.filter((e) => {
+      if (N.state.boardKind === 'commitment' && e.kind !== 'commitment') return false;
+      if (N.state.boardKind === 'chat' && e.kind !== 'chat') return false;
+      if (authorMatch && String(e.author || '').toLowerCase() !== authorMatch) return false;
+      if (textMatch) {
+        const hay = `@${e.author} ${e.action || ''} ${e.task_name || ''} ${e.accord_gate_id || ''} ${e.text || ''}`.toLowerCase();
+        if (!hay.includes(textMatch)) return false;
+      }
+      return true;
+    });
+
+    const winBar = qs('board-window-bar');
+    const winInfo = qs('board-window-info');
+    const btnShowAll = qs('btn-board-show-all');
+
+    if (!filtered.length) {
+      N.state.boardRenderedKey = '';
+      N.state.boardRenderedSeq = 0;
+      winBar?.classList.add('hidden');
+      qs('btn-board-jump-latest')?.classList.add('hidden');
+      feed.innerHTML = '<p class="empty-hint">No board entries match this filter.</p>';
+      return;
+    }
+
+    const windowSize = 200;
+    const clipped = !N.state.boardShowAll && filtered.length > windowSize;
+    const visible = clipped ? filtered.slice(-windowSize) : filtered;
+    if (filtered.length > windowSize) {
+      winBar?.classList.remove('hidden');
+      if (winInfo) {
+        winInfo.textContent = clipped
+          ? `Showing latest ${visible.length} of ${filtered.length} entries`
+          : `Showing all ${filtered.length} entries`;
+      }
+      if (btnShowAll) {
+        btnShowAll.textContent = clipped ? `Show all ${filtered.length}` : `Show latest ${windowSize}`;
+      }
+    } else {
+      winBar?.classList.add('hidden');
+    }
+
+    const filterKey = `${sw.swarm_id}|${N.state.boardKind}|${rawQ}|${N.state.boardShowAll}`;
+    const tailSeq = visible[visible.length - 1].seq;
+
+    if (filterKey === N.state.boardRenderedKey && N.state.boardRenderedSeq > 0) {
+      if (tailSeq === N.state.boardRenderedSeq) return;
+      const fresh = visible.filter((e) => e.seq > N.state.boardRenderedSeq);
+      if (fresh.length) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = fresh.map(buildBoardEntryHtml).join('');
+        feed.appendChild(tpl.content);
+        if (clipped) {
+          while (feed.children.length > windowSize) feed.removeChild(feed.firstElementChild);
+        }
+        N.state.boardRenderedSeq = tailSeq;
+      }
+    } else {
+      feed.innerHTML = visible.map(buildBoardEntryHtml).join('');
+      N.state.boardRenderedKey = filterKey;
+      N.state.boardRenderedSeq = tailSeq;
+    }
+
+    if (N.state.boardAutoScroll) {
+      feed.scrollTop = feed.scrollHeight;
+      qs('btn-board-jump-latest')?.classList.add('hidden');
+    }
+  }
+
+  // ==================== MEMBERS (COMPACT EXPANDABLE ROWS) ====================
+
+  function isInteractingWithMemberSelect() {
+    const list = qs('members-list');
+    const active = document.activeElement;
+    return Boolean(list && active && list.contains(active) && active.tagName === 'SELECT');
+  }
+
+  function renderSwarmMembers() {
+    const sw = N.state.activeSwarm;
+    const list = qs('members-list');
+    if (!sw || !list || isInteractingWithMemberSelect()) return;
+
+    const orderRank = { working: 0, waiting: 1, killed: 2 };
+    const allMembers = Object.values(sw.members || {}).sort((a, b) => {
+      if (a.name === 'coordinator') return -1;
+      if (b.name === 'coordinator') return 1;
+      const ra = orderRank[a.state] ?? 1;
+      const rb = orderRank[b.state] ?? 1;
+      return ra !== rb ? ra - rb : a.name.localeCompare(b.name);
+    });
+
+    const stFilter = N.state.memberStateFilter;
+    const q = (qs('mem-filter-text')?.value || '').trim().toLowerCase();
+    const filterActive = stFilter !== 'all' || Boolean(q);
+    qs('members-toolbar')?.classList.toggle('hidden', allMembers.length <= 4 && !filterActive);
+
+    const activeTasksByAssignee = {};
+    for (const t of Object.values(sw.tasks || {})) {
+      if (t.assignee && (t.status === 'active' || t.status === 'reported')) {
+        activeTasksByAssignee[t.assignee] = t;
+      }
+    }
+
+    const filtered = allMembers.filter((m) => {
+      if (stFilter === 'working' && m.state !== 'working') return false;
+      if (q) {
+        const leased = activeTasksByAssignee[m.name]?.name || '';
+        const hay = `@${m.name} ${m.role} ${m.model_label || ''} ${leased} ${m.state || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const expandedKey = Array.from(N.state.expandedMembers).sort().join(',');
+    const sig = `${sw.swarm_id}|${sw.updated_at || ''}|${stFilter}|${q}|${N.state.models.length}|${expandedKey}|${filtered.map((m) => `${m.name}:${m.state}:${m.model_label}:${activeTasksByAssignee[m.name]?.name || ''}`).join(',')}`;
+    if (sig === N.state.lastMembersRenderSig) return;
+    N.state.lastMembersRenderSig = sig;
+
+    if (!filtered.length) {
+      list.innerHTML = '<p class="empty-hint">No members match this filter.</p>';
+      return;
+    }
+
+    list.innerHTML = filtered.map((m) => {
+      const leased = activeTasksByAssignee[m.name];
+      const isCoord = m.name === 'coordinator';
+      const isAlive = m.state !== 'killed';
+      const expanded = N.state.expandedMembers.has(m.name);
+      const bucket = m.state === 'working' ? 'running' : m.state === 'waiting' ? 'waiting' : 'cancelled';
+      const curModel = m.model_label || m.agent || 'Default model';
+      const subParts = [shortModelLabel(curModel)];
+      if (leased) subParts.push(leased.name);
+      else subParts.push(formatStatusLabel(m.state || 'waiting'));
+      if (m.transport === 'comlink') subParts.push('Comlink');
+
+      let drawerHtml = '';
+      if (expanded) {
+        let modelCtrl = `<span class="muted-text">${esc(curModel)}</span>`;
+        if (!isCoord && isAlive && N.state.models.length) {
+          const opts = [];
+          if (!N.state.models.some((x) => x.label === curModel)) {
+            opts.push(`<option value="${esc(curModel)}" selected>${esc(curModel)}</option>`);
+          }
+          for (const mod of N.state.models) {
+            opts.push(`<option value="${esc(mod.label)}"${mod.label === curModel ? ' selected' : ''}>${esc(mod.label)}</option>`);
+          }
+          modelCtrl = `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label for="mod-sel-${esc(m.name)}">Model</label>
+              <select id="mod-sel-${esc(m.name)}" class="model-select" data-mem-model="${esc(m.name)}" data-prev-model="${esc(curModel)}">${opts.join('')}</select>
+            </div>
+          `;
+        }
+        const metaRows = [
+          ['State', formatStatusLabel(m.state || 'waiting'), false],
+          ['Workspace', m.worktree?.branch ? `worktree (${m.worktree.branch})` : (m.workspace_mode || 'inherit'), true],
+          ['Wake mode', m.wake_mode || 'mentions', true],
+          ['Public ID', m.public_id ? `${m.public_id.slice(0, 18)}…` : '—', true],
+        ];
+        if (m.cost_tier) metaRows.push(['Cost tier', m.cost_tier, true]);
+        if (m.escalation_rung) metaRows.push(['Escalation', `rung ${m.escalation_rung}`, false]);
+        if (m.transport === 'comlink') metaRows.push(['Comlink peer', m.comlink_peer || 'connected', true]);
+        if (m.questions_answered || m.permissions_solved) {
+          metaRows.push(['Zero-HITL', `${m.questions_answered || 0} Q&A · ${m.permissions_solved || 0} perms`, false]);
+        }
+
+        drawerHtml = `
+          <div class="member-drawer">
+            ${!isCoord && isAlive ? `
+              <div class="member-actions-row">
+                ${modelCtrl}
+                <button type="button" class="btn-danger-soft btn-sm" data-mem-kill="${esc(m.name)}">Remove member…</button>
+              </div>
+            ` : ''}
+            <div class="kv-grid" style="margin-bottom:0;">
+              ${metaRows.map(([k, v, mono]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v${mono ? ' mono' : ' tnum'}">${esc(v)}</div>`).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="member-item state-${esc(m.state || 'waiting')}">
+          <div class="member-summary">
+            <button type="button" class="member-toggle" data-mem-toggle="${esc(m.name)}" aria-expanded="${expanded}">
+              ${glyphHtml(glyphIdForBucket(bucket), toneForBucket(bucket), 12)}
+              <div class="member-summary-main">
+                <div class="member-top-line">
+                  <span class="member-name">@${esc(m.name)}</span>
+                  <span class="member-role${m.role === 'verifier' ? ' is-verifier' : ''}">${esc(sentenceCase(m.role))}</span>
+                </div>
+                <div class="member-sub-line">${esc(subParts.join(' · '))}</div>
+              </div>
+            </button>
+            ${m.conversation_id ? `<button type="button" class="btn-ghost btn-icon member-hop-btn" data-mem-open="${esc(m.conversation_id)}" aria-label="Open @${esc(m.name)} chat" title="Open @${esc(m.name)} chat">↗</button>` : ''}
+          </div>
+          ${drawerHtml}
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function handleModelChange(sel) {
+    const sw = N.state.activeSwarm;
+    if (!sw) return;
+    const target = sel.dataset.memModel;
+    const prevModel = sel.dataset.prevModel;
+    const nextModel = sel.value;
+    if (!nextModel || nextModel === prevModel) return;
+    sel.disabled = true;
+    try {
+      await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/members/${encodeURIComponent(target)}/model`, {
+        method: 'POST',
+        body: JSON.stringify({ model: nextModel }),
+      });
+      sel.dataset.prevModel = nextModel;
+      sel.disabled = false;
+      N.ui.showToast(`Switched @${target} to ${shortModelLabel(nextModel)}.`, {
+        variant: 'ok',
+        undoLabel: 'Undo',
+        durationMs: 6000,
+        onUndo: async () => {
+          await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/members/${encodeURIComponent(target)}/model`, {
+            method: 'POST',
+            body: JSON.stringify({ model: prevModel }),
+          });
+          N.state.lastMembersRenderSig = '';
+          await refreshSwarmView();
+          N.ui.showToast(`Reverted @${target} to ${shortModelLabel(prevModel)}.`, { variant: 'ok' });
+        },
+      });
+      N.state.lastMembersRenderSig = '';
+      await refreshSwarmView();
+    } catch (err) {
+      sel.value = prevModel;
+      sel.disabled = false;
+      N.ui.showToast(`Could not switch @${target}: ${redactPaths(err.message)}`, { variant: 'err' });
+    }
+  }
+
+  function promptKillMember(target) {
+    const sw = N.state.activeSwarm;
+    if (!sw) return;
+    const mem = sw.members?.[target];
+    const leased = Object.values(sw.tasks || {}).find((t) => t.assignee === target && (t.status === 'active' || t.status === 'reported'));
+    const notes = [`Cancels @${target}'s conversation permanently.`];
+    if (leased) notes.push(`Active lease on "${leased.name}" will remain unresolved.`);
+    if (mem?.worktree?.branch) notes.push(`Cleans up worktree branch "${mem.worktree.branch}" (unmerged commits are protected).`);
+
+    N.ui.openConfirmDialog({
+      title: `Remove @${target}?`,
+      body: notes.join(' '),
+      confirmLabel: `Remove @${target}`,
+      danger: true,
+      onConfirm: async (dlg) => {
+        try {
+          await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/members/${encodeURIComponent(target)}/kill`, {
+            method: 'POST',
+            body: JSON.stringify({ force: false }),
+          });
+          dlg.close();
+          N.state.expandedMembers.delete(target);
+          N.ui.showToast(`Removed @${target}.`, { variant: 'ok' });
+          N.state.lastMembersRenderSig = '';
+          await refreshSwarmView();
+        } catch (err) {
+          const msg = String(err.message || '');
+          if (msg.toLowerCase().includes('unmerged') || msg.toLowerCase().includes('uncommitted')) {
+            dlg.escalate({
+              title: `Discard worktree changes for @${target}?`,
+              body: `Worktree "${mem?.worktree?.branch || target}" contains uncommitted or unmerged commits. Force removing will permanently delete those changes.`,
+              error: msg,
+              confirmLabel: 'Force remove & discard',
+              danger: true,
+              onConfirm: async (dlg2) => {
+                await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/members/${encodeURIComponent(target)}/kill`, {
+                  method: 'POST',
+                  body: JSON.stringify({ force: true }),
+                });
+                dlg2.close();
+                N.state.expandedMembers.delete(target);
+                N.ui.showToast(`Force-removed @${target} and discarded worktree.`, { variant: 'warn' });
+                N.state.lastMembersRenderSig = '';
+                await refreshSwarmView();
+              },
+            });
+          } else {
+            dlg.setError(msg || `Could not remove @${target}.`);
+          }
+        }
+      },
+    });
+  }
+
+  // ==================== PROOFS (AUTO-VERIFY + LAZY EXPAND) ====================
+
+  async function runOfflineVerify(includeRaw = false) {
+    const sw = N.state.activeSwarm;
+    if (!sw) return null;
+    const btn = qs('btn-run-verify');
+    const bar = qs('proofs-bar');
+    const txt = qs('proofs-summary-text');
+    N.state.proofLoading = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Verifying…';
+    }
+    if (bar) bar.className = 'proofs-bar';
+    if (txt) txt.textContent = 'Verifying signatures, SHA-256 digests, and Accord tally proofs…';
+
+    try {
+      const rep = await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ raw: includeRaw }),
+      });
+      N.state.proofReport = rep;
+      N.state.proofSwarmId = sw.swarm_id;
+      N.state.proofHasRaw = includeRaw;
+      renderSwarmProofs();
+      return rep;
+    } catch (err) {
+      if (bar) bar.className = 'proofs-bar err';
+      if (txt) txt.textContent = `Verification failed: ${redactPaths(err.message)}`;
+      return null;
+    } finally {
+      N.state.proofLoading = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = N.state.proofReport ? 'Re-verify' : 'Verify proofs';
+      }
+    }
+  }
+
+  async function ensureProofRawJson(idx) {
+    const sw = N.state.activeSwarm;
+    if (!sw) return '';
+    const cur = N.state.proofReport?.items?.[idx];
+    if (cur?.export_json) return cur.export_json;
+    const repRaw = await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ raw: true }),
+    });
+    N.state.proofReport = repRaw;
+    N.state.proofHasRaw = true;
+    return repRaw.items?.[idx]?.export_json || '';
+  }
+
+  function renderSwarmProofs() {
+    const sw = N.state.activeSwarm;
+    const rep = sw && N.state.proofSwarmId === sw.swarm_id ? N.state.proofReport : null;
+    const bar = qs('proofs-bar');
+    const txt = qs('proofs-summary-text');
+    const btn = qs('btn-run-verify');
+    const list = qs('proofs-list');
+    if (!bar || !txt || !btn || !list) return;
+
+    if (!rep) {
+      bar.className = 'proofs-bar';
+      txt.textContent = 'Checks signatures, artifact digests, and Accord tally proofs from disk.';
+      btn.textContent = 'Verify proofs';
+      list.innerHTML = '';
+      return;
+    }
+
+    btn.textContent = 'Re-verify';
+    const stamp = rep.verified_at_utc ? ` · ${formatShortTime(rep.verified_at_utc)}` : '';
+    if (rep.total_checked === 0) {
+      bar.className = 'proofs-bar';
+      txt.textContent = 'No finalized tasks or resolved Accords yet.';
+      list.innerHTML = '';
+      return;
+    }
+    bar.className = `proofs-bar ${rep.all_verified ? 'ok' : 'err'}`;
+    txt.innerHTML = rep.all_verified
+      ? `${glyphHtml('g-ok', 'tone-ok', 12)} <span>${rep.total_checked} proof${rep.total_checked === 1 ? '' : 's'} verified${esc(stamp)}</span>`
+      : `${glyphHtml('g-err', 'tone-err', 12)} <span>Verification failed${esc(stamp)}</span>`;
+
+    list.innerHTML = (rep.items || []).map((it, idx) => {
+      const expanded = N.state.expandedProofs.has(idx);
+      const kindLabel = it.kind === 'accord_bundle' ? 'Accord bundle' : 'Task handoff';
+      const subParts = [kindLabel, it.outcome, (it.head || '').slice(0, 12)];
+      if (it.artifacts_verified) subParts.push(`${it.artifacts_verified} artifact${it.artifacts_verified === 1 ? '' : 's'}`);
+      if (it.sealed) subParts.push('Sealed Paillier');
+
+      let bodyHtml = '';
+      if (expanded) {
+        const jsonText = it.export_json || '';
+        bodyHtml = `
+          <div class="proof-body">
+            ${it.error ? `<div class="inline-banner err" style="margin-bottom:0;">${esc(redactPaths(it.error))}</div>` : ''}
+            <div class="proof-body-actions">
+              <span class="muted-text mono">head ${(esc(it.head || '—'))}</span>
+              <div class="header-actions">
+                ${!it.verified ? `<button type="button" class="btn-danger-soft btn-sm" data-proof-diagnose="${idx}">Ask Antigravity to investigate</button>` : ''}
+                <button type="button" class="btn-secondary btn-sm" data-copy-proof="${idx}">Copy JSON</button>
+              </div>
+            </div>
+            <pre class="output-pre" id="proof-json-${idx}">${jsonText ? esc(jsonText) : 'Loading bundle JSON…'}</pre>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="proof-item ${it.verified ? 'ok' : 'err'}">
+          <button type="button" class="proof-toggle" data-proof-toggle="${idx}" aria-expanded="${expanded}">
+            <div class="flat-row-lead">
+              ${glyphHtml(it.verified ? 'g-ok' : 'g-err', it.verified ? 'tone-ok' : 'tone-err', 12)}
+              <div class="flat-row-main">
+                <div class="flat-row-title">${esc(it.name)}</div>
+                <div class="flat-row-sub tnum">${esc(subParts.filter(Boolean).join(' · '))}</div>
+              </div>
+            </div>
+            <span class="muted-text">${expanded ? '▾' : '▸'}</span>
+          </button>
+          ${bodyHtml}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function bindSwarmEvents() {
+    const toggleGoal = () => {
+      N.state.goalExpanded = !N.state.goalExpanded;
+      if (N.state.activeSwarm) syncGoalCaption(N.state.activeSwarm);
+    };
+    qs('sw-ov-goal')?.addEventListener('click', toggleGoal);
+    qs('sw-ov-goal-wide')?.addEventListener('click', toggleGoal);
+
+    qs('btn-empty-start-swarm')?.addEventListener('click', () => {
+      N.api.handoffToChat({
+        prompt: '/nectere — help me plan and launch a Nexum-backed swarm for the current workspace.',
+        targetConvId: N.api.currentConvId(),
+        title: 'New Nectere swarm',
+      });
+    });
+
+    qs('btn-follow-chat-inline')?.addEventListener('click', () => {
+      N.state.autoFollowConv = true;
+      N.state.selectedSwarmItem = null;
+      refreshSwarmView();
+    });
+
+    qs('btn-swarm-peek-coord')?.addEventListener('click', () => {
+      N.api.openConversation(N.state.activeSwarm?.coordinator_conversation_id);
+    });
+
+    qs('menu-swarm-details')?.addEventListener('click', () => {
+      N.ui.closeAllPopovers();
+      N.state.swarmDetailsOpen = !N.state.swarmDetailsOpen;
+      renderSwarmDetailsDrawer();
+    });
+
+    qs('menu-swarm-finish')?.addEventListener('click', () => {
+      N.ui.closeAllPopovers();
+      const sw = N.state.activeSwarm;
+      if (!sw) return;
+      const activeMembers = Object.values(sw.members || {}).filter((m) => m.state !== 'killed' && m.name !== 'coordinator').length;
+      const openTasks = (sw.task_order || []).filter((n) => !['accepted', 'rejected', 'incomplete'].includes(sw.tasks?.[n]?.status)).length;
+      const notes = [];
+      if (activeMembers) notes.push(`${activeMembers} active member${activeMembers === 1 ? '' : 's'} will stop receiving wakes`);
+      if (openTasks) notes.push(`${openTasks} open task${openTasks === 1 ? '' : 's'} remain in their current state`);
+      const body = `Marks "${sw.title || sw.swarm_id}" completed and detaches it from live chat hooks${notes.length ? ` (${notes.join('; ')})` : ''}. Proofs and history stay readable.`;
+
+      N.ui.openConfirmDialog({
+        title: 'Complete swarm?',
+        body,
+        confirmLabel: 'Complete swarm',
+        danger: true,
+        onConfirm: async (dlg) => {
+          await N.api.fetch(`/api/swarms/${encodeURIComponent(sw.swarm_id)}/finish`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'completed' }),
+          });
+          dlg.close();
+          N.ui.showToast(`Completed "${sw.title || sw.swarm_id}".`, { variant: 'ok' });
+          await refreshSwarmView();
+        },
+      });
+    });
+
+    document.querySelectorAll('[data-ov-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        N.state.overviewMode = btn.dataset.ovMode;
+        document.querySelectorAll('[data-ov-mode]').forEach((b) => {
+          const active = b.dataset.ovMode === N.state.overviewMode;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+        if (N.state.activeSwarm) renderSwarmOverview(true);
+      });
+    });
+
+    document.querySelectorAll('[data-ov-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        N.state.overviewScope = btn.dataset.ovScope;
+        document.querySelectorAll('[data-ov-scope]').forEach((b) => {
+          const active = b.dataset.ovScope === N.state.overviewScope;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+        if (N.state.activeSwarm) renderSwarmOverview(true);
+      });
+    });
+
+    qs('ov-task-filter-text')?.addEventListener('input', () => {
+      if (N.state.activeSwarm) renderSwarmOverview(true);
+    });
+
+    qs('btn-sw-inspector-close')?.addEventListener('click', closeSwarmInspector);
+
+    // Board controls & delegated jump links.
+    document.querySelectorAll('[data-board-kind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        N.state.boardKind = btn.dataset.boardKind;
+        document.querySelectorAll('[data-board-kind]').forEach((b) => {
+          const active = b.dataset.boardKind === N.state.boardKind;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+        renderSwarmBoard();
+      });
+    });
+    qs('board-filter-text')?.addEventListener('input', renderSwarmBoard);
+    qs('btn-board-show-all')?.addEventListener('click', () => {
+      N.state.boardShowAll = !N.state.boardShowAll;
+      renderSwarmBoard();
+    });
+    qs('board-feed')?.addEventListener('scroll', () => {
+      const feed = qs('board-feed');
+      const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+      N.state.boardAutoScroll = nearBottom;
+      qs('btn-board-jump-latest')?.classList.toggle('hidden', nearBottom);
+    });
+    qs('board-feed')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-board-jump-kind]');
+      if (!btn || !N.state.activeSwarm) return;
+      N.state.selectedSwarmItem = { kind: btn.dataset.boardJumpKind, id: btn.dataset.boardJumpId };
+      N.switchSubTab('overview');
+      renderSwarmOverview(true);
+    });
+    qs('btn-board-jump-latest')?.addEventListener('click', () => {
+      const feed = qs('board-feed');
+      N.state.boardAutoScroll = true;
+      feed.scrollTop = feed.scrollHeight;
+      qs('btn-board-jump-latest')?.classList.add('hidden');
+    });
+
+    // Members delegated controls.
+    document.querySelectorAll('[data-mem-state]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        N.state.memberStateFilter = btn.dataset.memState;
+        document.querySelectorAll('[data-mem-state]').forEach((b) => {
+          const active = b.dataset.memState === N.state.memberStateFilter;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+        N.state.lastMembersRenderSig = '';
+        renderSwarmMembers();
+      });
+    });
+    qs('mem-filter-text')?.addEventListener('input', () => {
+      N.state.lastMembersRenderSig = '';
+      renderSwarmMembers();
+    });
+    qs('members-list')?.addEventListener('click', (e) => {
+      const openBtn = e.target.closest('[data-mem-open]');
+      if (openBtn) {
+        N.api.openConversation(openBtn.dataset.memOpen);
+        return;
+      }
+      const killBtn = e.target.closest('[data-mem-kill]');
+      if (killBtn) {
+        promptKillMember(killBtn.dataset.memKill);
+        return;
+      }
+      const toggle = e.target.closest('[data-mem-toggle]');
+      if (toggle) {
+        const name = toggle.dataset.memToggle;
+        if (N.state.expandedMembers.has(name)) N.state.expandedMembers.delete(name);
+        else N.state.expandedMembers.add(name);
+        N.state.lastMembersRenderSig = '';
+        renderSwarmMembers();
+      }
+    });
+    qs('members-list')?.addEventListener('change', (e) => {
+      const sel = e.target.closest('[data-mem-model]');
+      if (sel) handleModelChange(sel);
+    });
+
+    // Proofs delegated controls.
+    qs('btn-run-verify')?.addEventListener('click', () => runOfflineVerify(N.state.proofHasRaw));
+    qs('proofs-list')?.addEventListener('click', async (e) => {
+      const diagBtn = e.target.closest('[data-proof-diagnose]');
+      if (diagBtn && N.state.activeSwarm) {
+        const it = N.state.proofReport?.items?.[Number(diagBtn.dataset.proofDiagnose)];
+        if (!it) return;
+        N.api.handoffToChat({
+          prompt: `Investigate failed offline Nexum proof "${it.name}" (${it.kind}, outcome ${it.outcome}, head ${(it.head || '').slice(0, 16)}) in swarm "${N.state.activeSwarm.title || N.state.activeSwarm.swarm_id}". Error: ${redactPaths(it.error || 'verification failed')}.`,
+          targetConvId: N.state.activeSwarm.coordinator_conversation_id || N.api.currentConvId(),
+          title: `Investigate proof ${it.name}`,
+        });
+        return;
+      }
+      const copyBtn = e.target.closest('[data-copy-proof]');
+      if (copyBtn) {
+        const idx = Number(copyBtn.dataset.copyProof);
+        copyBtn.disabled = true;
+        try {
+          const json = await ensureProofRawJson(idx);
+          if (json) {
+            await navigator.clipboard.writeText(json);
+            N.ui.showToast('Copied proof JSON.', { variant: 'ok', durationMs: 2400 });
+          }
+        } catch (_) {
+          N.ui.showToast('Clipboard unavailable in this frame — select directly from the preview.', { variant: 'warn' });
+        } finally {
+          copyBtn.disabled = false;
+        }
+        return;
+      }
+      const toggle = e.target.closest('[data-proof-toggle]');
+      if (toggle) {
+        const idx = Number(toggle.dataset.proofToggle);
+        if (N.state.expandedProofs.has(idx)) {
+          N.state.expandedProofs.delete(idx);
+          renderSwarmProofs();
+          return;
+        }
+        N.state.expandedProofs.add(idx);
+        renderSwarmProofs();
+        try {
+          const json = await ensureProofRawJson(idx);
+          const pre = qs(`proof-json-${idx}`);
+          if (pre) pre.textContent = json || 'No export payload available.';
+        } catch (err) {
+          const pre = qs(`proof-json-${idx}`);
+          if (pre) pre.textContent = `Could not load proof JSON: ${redactPaths(err.message)}`;
+        }
+      }
+    });
+  }
+
+  N.swarm = {
+    bindEvents: bindSwarmEvents,
+    refresh: refreshSwarmView,
+    refreshUsage: refreshSwarmUsage,
+    renderSwitcherList: renderSwarmSwitcherList,
+    renderMembers: renderSwarmMembers,
+    runVerify: runOfflineVerify,
+    closeInspector: closeSwarmInspector,
+    closeDetails: () => {
+      if (!N.state.swarmDetailsOpen) return false;
+      N.state.swarmDetailsOpen = false;
+      qs('swarm-details-drawer')?.classList.add('hidden');
+      return true;
+    },
+    updateTabTitle: updateSwarmTabTitle,
+    reflow: () => {
+      if (qs('tab-swarm')?.classList.contains('active') && N.state.activeSwarm && N.state.overviewMode === 'graph') {
+        ensureGraph().resize();
+      }
+    },
+  };
+})(window);

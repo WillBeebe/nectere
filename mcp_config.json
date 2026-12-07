@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nectere": {
+      "command": "/usr/bin/env",
+      "args": ["${PLUGIN_ROOT}/bin/nectere-mcp"]
+    }
+  }
+}

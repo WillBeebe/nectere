@@ -1,0 +1,1031 @@
+package lsclient
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestClient_DynamicModelResolutionAndAliasHints(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-codeium-csrf-token") != "test-csrf" {
+			http.Error(w, "missing csrf", http.StatusUnauthorized)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"defaultOverrideModelConfig": map[string]any{
+					"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+				},
+				"clientModelConfigs": []map[string]any{
+					{"label": "Gemini 4 Neon (XHigh)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_XHIGH"}},
+					{"label": "Gemini 4 Carbon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_CARBON_HIGH"}},
+					{"label": "Gemini 4 Hydrogen (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"}},
+					{"label": "Claude Opus 5.5 (High)", "disabled": true, "modelOrAlias": map[string]any{"model": "MODEL_TEST_OPUS_HIGH"}},
+					{"label": "Claude Sonnet 5.5 (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_SONNET_HIGH"}},
+					{"label": "Gemini Flash Lite (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"}},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "test-csrf")
+	ctx := context.Background()
+
+	// Empty query returns empty result without error.
+	if empty, err := cl.ResolveModel(ctx, "   "); err != nil || empty != (ResolvedModel{}) {
+		t.Fatalf("empty ResolveModel got %+v err=%v", empty, err)
+	}
+
+	// Exact enum and exact label resolution.
+	if res, err := cl.ResolveModel(ctx, "MODEL_TEST_HYDROGEN_HIGH"); err != nil || res.Enum != "MODEL_TEST_HYDROGEN_HIGH" || res.Label != "Gemini 4 Hydrogen (High)" || res.Warning != "" {
+		t.Fatalf("exact enum resolution got %+v err=%v", res, err)
+	}
+	if res, err := cl.ResolveModel(ctx, "Gemini 4 Hydrogen (High)"); err != nil || res.Enum != "MODEL_TEST_HYDROGEN_HIGH" || res.Warning != "" {
+		t.Fatalf("exact label resolution got %+v err=%v", res, err)
+	}
+
+	// Public alias exact matches (including carbon-high without deprecation redirect).
+	for _, tc := range []struct {
+		query string
+		enum  string
+		label string
+	}{
+		{"neon-xhigh", "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
+		{"gemini-4-neon-xhigh", "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
+		{"carbon-high", "MODEL_TEST_CARBON_HIGH", "Gemini 4 Carbon (High)"},
+		{"gemini-4-carbon-high", "MODEL_TEST_CARBON_HIGH", "Gemini 4 Carbon (High)"},
+		{"hydrogen-high", "MODEL_TEST_HYDROGEN_HIGH", "Gemini 4 Hydrogen (High)"},
+		{"sonnet-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet 5.5 (High)"},
+		{"sonnet-5.5-high", "MODEL_TEST_SONNET_HIGH", "Claude Sonnet 5.5 (High)"},
+	} {
+		res, err := cl.ResolveModel(ctx, tc.query)
+		if err != nil || res.Enum != tc.enum || res.Label != tc.label || res.Warning != "" {
+			t.Fatalf("ResolveModel(%q) got %+v err=%v, want enum=%s label=%q", tc.query, res, err, tc.enum, tc.label)
+		}
+	}
+
+	// Public alias normalized token match (flash-lite / lite -> Gemini Flash Lite (High)).
+	for _, alias := range []string{"flash-lite", "lite"} {
+		res, err := cl.ResolveModel(ctx, alias)
+		if err != nil || res.Enum != "MODEL_TEST_FLASH_LITE" || res.Label != "Gemini Flash Lite (High)" || res.Warning != "" {
+			t.Fatalf("ResolveModel(%q) token alias match got %+v err=%v", alias, res, err)
+		}
+	}
+
+	// Disabled warnings on exact enum, exact label, and alias exact match.
+	for _, query := range []string{"MODEL_TEST_OPUS_HIGH", "Claude Opus 5.5 (High)", "opus-high"} {
+		res, err := cl.ResolveModel(ctx, query)
+		if err != nil || res.Enum != "MODEL_TEST_OPUS_HIGH" || !strings.Contains(res.Warning, "disabled") {
+			t.Fatalf("ResolveModel(%q) disabled warning mismatch: got %+v err=%v", query, res, err)
+		}
+	}
+
+	// Missing alias must return actionable error (never fabricate an enum or confuse high with xhigh).
+	for _, missing := range []string{"neon-high", "hydrogen-low", "sonnet-max"} {
+		if res, err := cl.ResolveModel(ctx, missing); err == nil || !strings.Contains(err.Error(), "Antigravity") {
+			t.Fatalf("expected Antigravity catalog error for missing alias %q, got res=%+v err=%v", missing, res, err)
+		}
+	}
+
+	// Unknown non-alias must return error referencing Antigravity.
+	if res, err := cl.ResolveModel(ctx, "unknown-model-xyz"); err == nil || !strings.Contains(err.Error(), "Antigravity") {
+		t.Fatalf("expected Antigravity catalog error for unknown query, got res=%+v err=%v", res, err)
+	}
+
+	// Fuzzy token matching on enabled entries (and skipping disabled entries).
+	for _, tc := range []struct {
+		query string
+		enum  string
+	}{
+		{"neon xhigh", "MODEL_TEST_NEON_XHIGH"},
+		{"hydro high", "MODEL_TEST_HYDROGEN_HIGH"},
+		{"sonnet high", "MODEL_TEST_SONNET_HIGH"},
+	} {
+		res, err := cl.ResolveModel(ctx, tc.query)
+		if err != nil || res.Enum != tc.enum {
+			t.Fatalf("fuzzy ResolveModel(%q) got %+v err=%v, want %s", tc.query, res, err, tc.enum)
+		}
+	}
+	if res, err := cl.ResolveModel(ctx, "opus high"); err == nil {
+		t.Fatalf("expected fuzzy match to skip disabled Opus entry, got %+v", res)
+	}
+
+	// Explicit MODEL_* passthrough when online but absent from dropdown catalog attaches warning.
+	pass, err := cl.ResolveModel(ctx, "MODEL_TEST_UNLISTED_99")
+	if err != nil || pass.Enum != "MODEL_TEST_UNLISTED_99" || pass.Label != "MODEL_TEST_UNLISTED_99" || pass.Warning == "" {
+		t.Fatalf("expected MODEL_* passthrough with warning, got %+v err=%v", pass, err)
+	}
+
+	// AliasHints are deterministically sorted and accurately mapped by display label.
+	models, err := cl.GetModels(ctx)
+	if err != nil || len(models) != 6 {
+		t.Fatalf("GetModels got len=%d err=%v", len(models), err)
+	}
+	wantHints := map[string][]string{
+		"MODEL_TEST_NEON_XHIGH":    {"gemini-4-neon-xhigh", "neon-xhigh"},
+		"MODEL_TEST_CARBON_HIGH":   {"carbon-high", "gemini-4-carbon-high"},
+		"MODEL_TEST_HYDROGEN_HIGH": {"gemini-4-hydrogen-high", "hydrogen-high"},
+		"MODEL_TEST_OPUS_HIGH":     {"opus-5.5-high", "opus-high"},
+		"MODEL_TEST_SONNET_HIGH":   {"sonnet-5.5-high", "sonnet-high"},
+		"MODEL_TEST_FLASH_LITE":    {"flash-lite", "lite"},
+	}
+	for _, m := range models {
+		want := wantHints[m.ModelEnum]
+		if !slices.Equal(m.AliasHints, want) {
+			t.Fatalf("AliasHints for %s (%s) = %v, want %v", m.ModelEnum, m.Label, m.AliasHints, want)
+		}
+		if m.ModelEnum == "MODEL_TEST_HYDROGEN_HIGH" && !m.IsDefault {
+			t.Fatalf("expected MODEL_TEST_HYDROGEN_HIGH to be default")
+		}
+	}
+}
+
+func TestClient_ResolveModelOfflineBehavior(t *testing.T) {
+	offline := New("http://127.0.0.1:1", "test-csrf")
+	offline.retryDelays = []time.Duration{time.Millisecond}
+	ctx := context.Background()
+
+	// Offline MODEL_* passthrough succeeds without fabricating catalog data.
+	pass, err := offline.ResolveModel(ctx, "MODEL_TEST_OFFLINE_PASSTHROUGH")
+	if err != nil || pass.Enum != "MODEL_TEST_OFFLINE_PASSTHROUGH" || pass.Label != "MODEL_TEST_OFFLINE_PASSTHROUGH" || pass.Warning != "" {
+		t.Fatalf("offline MODEL_* passthrough got %+v err=%v", pass, err)
+	}
+
+	// Offline aliases and labels return an actionable error referencing Antigravity.
+	for _, q := range []string{"neon-high", "carbon-high", "flash-lite", "lite", "Gemini 4 Hydrogen (High)"} {
+		res, err := offline.ResolveModel(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), "Antigravity") {
+			t.Fatalf("expected actionable Antigravity error offline for %q, got res=%+v err=%v", q, res, err)
+		}
+	}
+}
+
+func TestClient_StartSendSwarmInteractAndExtract(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	var lastSend map[string]any
+	var lastInteract map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		calls = append(calls, r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "StartCascade"):
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"cascadeId": "conv-123"})
+			return
+		case strings.HasSuffix(r.URL.Path, "UpdateConversation"):
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			return
+		case strings.HasSuffix(r.URL.Path, "GetSlashCommands"):
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"commands": []map[string]any{
+					{"name": "swarm", "modelFacingText": "/swarm manual", "type": "SLASH_COMMAND_TYPE_SKILL"},
+				},
+			})
+			return
+		case strings.HasSuffix(r.URL.Path, "SendUserCascadeMessage"):
+			lastSend = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			return
+		case strings.HasSuffix(r.URL.Path, "HandleCascadeUserInteraction"):
+			lastInteract = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			return
+		case strings.HasSuffix(r.URL.Path, "WaitForConversationFullyIdle"):
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"timedOut": false})
+			return
+		case strings.HasSuffix(r.URL.Path, "GetCascadeTrajectory"):
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":        "CASCADE_RUN_STATUS_IDLE",
+				"numTotalSteps": 3,
+				"trajectory": map[string]any{
+					"trajectoryId": "traj-abc",
+					"steps": []map[string]any{
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT"},
+						{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "plannerResponse": map[string]any{"response": "intermediate"}},
+						{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "plannerResponse": map[string]any{"modifiedResponse": "final verified brief"}},
+					},
+				},
+			})
+			return
+		}
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf-xyz")
+	ctx := context.Background()
+
+	cid, err := cl.StartCascade(ctx, StartCascadeParams{
+		AgentName:      "swarm-researcher",
+		RequestedModel: "MODEL_TEST_NEON_XHIGH",
+		Tags:           []string{"nectere"},
+		Title:          "[Nectere] Test",
+	})
+	if err != nil || cid != "conv-123" {
+		t.Fatalf("StartCascade got %q err=%v", cid, err)
+	}
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{
+		CascadeID: cid,
+		Prompt:    "Investigate cloud AI trends",
+		PlanModel: "MODEL_TEST_NEON_XHIGH",
+		Swarm:     true,
+	}); err != nil {
+		t.Fatalf("SendUserCascadeMessage failed: %v", err)
+	}
+	items, _ := lastSend["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("expected SlashCommandScopeItem + text item for swarm=true, got %#v", lastSend["items"])
+	}
+	if err := cl.HandlePermission(ctx, cid, "traj-abc", 2, true, "PERMISSION_SCOPE_CONVERSATION", ""); err != nil {
+		t.Fatalf("HandlePermission failed: %v", err)
+	}
+	inter, _ := lastInteract["interaction"].(map[string]any)
+	if inter["trajectoryId"] != "traj-abc" {
+		t.Fatalf("unexpected interaction payload: %#v", lastInteract)
+	}
+	timedOut, err := cl.WaitForConversationFullyIdle(ctx, cid, true)
+	if err != nil || timedOut {
+		t.Fatalf("WaitForConversationFullyIdle got timedOut=%v err=%v", timedOut, err)
+	}
+	snap, err := cl.GetCascadeTrajectory(ctx, cid)
+	if err != nil || snap.LastReply != "final verified brief" || snap.StepCount != 3 {
+		t.Fatalf("unexpected snapshot: %+v err=%v", snap, err)
+	}
+}
+
+func TestClient_GetCascadeTokenUsagePaginated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "GetCascadeTrajectoryGeneratorMetadata") {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		offset := int(body["generator_metadata_offset"].(float64))
+		switch offset {
+		case 0:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"generatorMetadata": []map[string]any{
+					{"chatModel": map[string]any{"usage": map[string]any{
+						"inputTokens": "10000", "cacheReadTokens": "7500", "outputTokens": "800", "thinkingOutputTokens": "300",
+					}}},
+					{"chatModel": map[string]any{}}, // no usage entry should not count as call
+				},
+			})
+		case 2:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"generatorMetadata": []map[string]any{
+					{"chatModel": map[string]any{"usage": map[string]any{
+						"input_tokens": 5000, "cache_read_tokens": 4000, "cache_write_tokens": 500, "output_tokens": 450,
+					}}},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"generatorMetadata": []any{}})
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	u, err := cl.GetCascadeTokenUsage(context.Background(), "conv-1")
+	if err != nil {
+		t.Fatalf("GetCascadeTokenUsage failed: %v", err)
+	}
+	if u.InputTokens != 15000 || u.CacheReadTokens != 11500 || u.CacheWriteTokens != 500 || u.OutputTokens != 1250 || u.ThinkingTokens != 300 || u.ModelCalls != 2 {
+		t.Fatalf("unexpected token usage: %+v", u)
+	}
+}
+
+func TestClient_SharedTrajectoriesCacheSingleflightAndTransport(t *testing.T) {
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "GetAllCascadeTrajectories") {
+			http.NotFound(w, r)
+			return
+		}
+		n := hits.Add(1)
+		if n == 1 {
+			<-gate
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"trajectorySummaries": map[string]any{
+				"conv-1": map[string]any{
+					"trajectoryId": "traj-1",
+					"status":       "CASCADE_RUN_STATUS_IDLE",
+					"stepCount":    7,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	tr, ok := cl.httpClient.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost != 256 || tr.MaxIdleConns != 512 {
+		t.Fatalf("expected custom pooled transport (512/256), got %+v", cl.httpClient.Transport)
+	}
+
+	// 8 concurrent callers should collapse into 1 RPC via singleflight.
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := cl.GetAllCascadeTrajectories(context.Background())
+			if err != nil {
+				errs <- err
+				return
+			}
+			if m["conv-1"].StepCount != 7 {
+				errs <- context.DeadlineExceeded
+			}
+			// Mutate returned map to ensure cloning prevents races.
+			m["mutated"] = TrajectorySummary{CascadeID: "mutated"}
+		}()
+	}
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent GetAllCascadeTrajectories error: %v", err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 singleflight RPC hit, got %d", got)
+	}
+
+	// Subsequent call within 400ms TTL should still hit cache.
+	if _, err := cl.GetAllCascadeTrajectories(context.Background()); err != nil {
+		t.Fatalf("cached GetAllCascadeTrajectories error: %v", err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected cache hit within TTL, got %d RPCs", got)
+	}
+
+	// After cache invalidation (or TTL expiry), next call hits server again.
+	cl.InvalidateTrajectoriesCache()
+	if _, err := cl.GetAllCascadeTrajectories(context.Background()); err != nil {
+		t.Fatalf("post-invalidate GetAllCascadeTrajectories error: %v", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected 2 RPC hits after invalidation, got %d", got)
+	}
+}
+
+func TestClient_SingleflightModelsAndSlashCommand(t *testing.T) {
+	var modelHits, slashHits atomic.Int32
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
+			modelHits.Add(1)
+			<-gate
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{"label": "Gemini 4 Neon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_HIGH"}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "GetSlashCommands"):
+			slashHits.Add(1)
+			<-gate
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"commands": []map[string]any{
+					{"name": "swarm", "modelFacingText": "/swarm"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := cl.GetModels(context.Background()); err != nil {
+				t.Errorf("GetModels: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := cl.GetSlashCommand(context.Background(), "c1", "swarm"); err != nil {
+				t.Errorf("GetSlashCommand: %v", err)
+			}
+		}()
+	}
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if modelHits.Load() != 1 || slashHits.Load() != 1 {
+		t.Fatalf("expected singleflight 1/1 hits, got models=%d slash=%d", modelHits.Load(), slashHits.Load())
+	}
+}
+
+func TestClient_AsyncTitleAndBoundedReadRetries(t *testing.T) {
+	var trajAttempts atomic.Int32
+	titleDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "StartCascade"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"cascadeId": "conv-async"})
+		case strings.HasSuffix(r.URL.Path, "UpdateConversation"):
+			// Slow title update must NOT block StartCascade return.
+			time.Sleep(120 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			close(titleDone)
+		case strings.HasSuffix(r.URL.Path, "GetCascadeTrajectory"):
+			if trajAttempts.Add(1) <= 2 {
+				http.Error(w, "transient overload", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":        "CASCADE_RUN_STATUS_IDLE",
+				"numTotalSteps": 1,
+				"trajectory": map[string]any{
+					"trajectoryId": "t1",
+					"steps": []map[string]any{
+						{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "plannerResponse": map[string]any{"response": "ok after retry"}},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	cl.retryDelays = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+
+	start := time.Now()
+	cid, err := cl.StartCascade(context.Background(), StartCascadeParams{Title: "Async Title"})
+	elapsed := time.Since(start)
+	if err != nil || cid != "conv-async" {
+		t.Fatalf("StartCascade failed: cid=%q err=%v", cid, err)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("expected StartCascade to return before slow async title update (120ms), took %v", elapsed)
+	}
+	select {
+	case <-titleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected async UpdateConversation to complete in background")
+	}
+
+	snap, err := cl.GetCascadeTrajectory(context.Background(), cid)
+	if err != nil || snap.LastReply != "ok after retry" || trajAttempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts (2 retries) succeeding, got snap=%+v attempts=%d err=%v", snap, trajAttempts.Load(), err)
+	}
+}
+
+func TestClient_ResolveModelMatchesLiveLabelAcrossCatalogEnums(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{
+						"label":        "Gemini 4 Neon (High)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	res, err := cl.ResolveModel(context.Background(), "neon-high")
+	if err != nil {
+		t.Fatalf("ResolveModel(neon-high) failed: %v", err)
+	}
+	if res.Enum != "MODEL_TEST_TIER_NEON_HIGH" || res.Label != "Gemini 4 Neon (High)" {
+		t.Fatalf("expected live catalog enum MODEL_TEST_TIER_NEON_HIGH, got %+v", res)
+	}
+}
+
+func TestPatchTrajectoryByStepIndex(t *testing.T) {
+	var allHits atomic.Int32
+	freshGate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetAllCascadeTrajectories"):
+			hit := allHits.Add(1)
+			if hit == 2 {
+				<-freshGate
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trajectorySummaries": map[string]any{
+					"conv-a": map[string]any{
+						"trajectoryId": "traj-a",
+						"status":       "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":    10,
+						"waitingSteps": []map[string]any{
+							{
+								"stepIndex": 3,
+								"step": map[string]any{
+									"type": "CORTEX_STEP_TYPE_USER_INPUT",
+									"requestedInteraction": map[string]any{
+										"askQuestion": map[string]any{
+											"questions": []map[string]any{{"question": "Q1?"}},
+										},
+									},
+								},
+							},
+							{
+								"stepIndex": 7,
+								"step": map[string]any{
+									"type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+									"requestedInteraction": map[string]any{
+										"permission": map[string]any{"allow": false},
+									},
+								},
+							},
+						},
+					},
+					"conv-b": map[string]any{
+						"trajectoryId": "traj-b",
+						"status":       "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":    4,
+						"waitingSteps": []map[string]any{
+							{
+								"stepIndex": 2,
+								"step": map[string]any{
+									"type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+									"requestedInteraction": map[string]any{
+										"permission": map[string]any{"allow": false},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "HandleCascadeUserInteraction"):
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "CancelCascadeInvocation"):
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "SendUserCascadeMessage"):
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	ctx := context.Background()
+
+	m0, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("initial GetAllCascadeTrajectories: %v", err)
+	}
+	if len(m0["conv-a"].WaitingSteps) != 2 || len(m0["conv-b"].WaitingSteps) != 1 {
+		t.Fatalf("unexpected initial waiting steps: %+v", m0)
+	}
+
+	// 1. HandleAskQuestion removes ONLY stepIndex=3 on conv-a, preserving stepIndex=7 and conv-b.
+	if err := cl.HandleAskQuestion(ctx, "conv-a", "traj-a", 3, []AskQuestionEntry{{Question: "Q1?", WriteInResponse: "ok"}}); err != nil {
+		t.Fatalf("HandleAskQuestion: %v", err)
+	}
+	m1, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("cached GetAllCascadeTrajectories after ask: %v", err)
+	}
+	if allHits.Load() != 1 {
+		t.Fatalf("expected patched cache hit without extra RPC, got %d hits", allHits.Load())
+	}
+	if len(m1["conv-a"].WaitingSteps) != 1 || m1["conv-a"].WaitingSteps[0].StepIndex != 7 {
+		t.Fatalf("expected only stepIndex 7 remaining on conv-a, got %+v", m1["conv-a"].WaitingSteps)
+	}
+	if len(m1["conv-b"].WaitingSteps) != 1 {
+		t.Fatalf("expected sibling conv-b preserved, got %+v", m1["conv-b"])
+	}
+
+	// 2. HandlePermission removes ONLY stepIndex=7 on conv-a.
+	if err := cl.HandlePermission(ctx, "conv-a", "traj-a", 7, true, "", ""); err != nil {
+		t.Fatalf("HandlePermission: %v", err)
+	}
+	m2, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("cached GetAllCascadeTrajectories after permission: %v", err)
+	}
+	if len(m2["conv-a"].WaitingSteps) != 0 || allHits.Load() != 1 {
+		t.Fatalf("expected conv-a waiting steps cleared via cache patch without RPC, got %+v hits=%d", m2["conv-a"], allHits.Load())
+	}
+
+	// 3. CancelCascadeInvocation clears WaitingSteps, sets NotFullyIdle=true & Killed=true WITHOUT evicting conv-b.
+	if err := cl.CancelCascadeInvocation(ctx, "conv-b", true); err != nil {
+		t.Fatalf("CancelCascadeInvocation: %v", err)
+	}
+	m3, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("cached GetAllCascadeTrajectories after cancel: %v", err)
+	}
+	if allHits.Load() != 1 {
+		t.Fatalf("expected no cache eviction on CancelCascadeInvocation, got %d hits", allHits.Load())
+	}
+	cb, exists := m3["conv-b"]
+	if !exists || len(cb.WaitingSteps) != 0 || !cb.NotFullyIdle || !cb.Killed {
+		t.Fatalf("expected conv-b patched in place (NotFullyIdle=true, Killed=true, WaitingSteps empty), got exists=%v %+v", exists, cb)
+	}
+
+	// 4. SendUserCascadeMessage patches cached Status = CASCADE_RUN_STATUS_RUNNING.
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "conv-b", Prompt: "go"}); err != nil {
+		t.Fatalf("SendUserCascadeMessage: %v", err)
+	}
+	m4, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("cached GetAllCascadeTrajectories after send: %v", err)
+	}
+	if m4["conv-b"].Status != "CASCADE_RUN_STATUS_RUNNING" || allHits.Load() != 1 {
+		t.Fatalf("expected conv-b status RUNNING in cache without RPC, got %+v hits=%d", m4["conv-b"], allHits.Load())
+	}
+
+	// 5. GetAllCascadeTrajectoriesFresh bypasses TTL and coalesces concurrent fresh callers.
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := cl.GetAllCascadeTrajectoriesFresh(ctx); err != nil {
+				t.Errorf("GetAllCascadeTrajectoriesFresh: %v", err)
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(freshGate)
+	wg.Wait()
+	if allHits.Load() != 2 {
+		t.Fatalf("expected 5 concurrent Fresh calls to coalesce into 1 fresh RPC (total 2), got %d", allHits.Load())
+	}
+
+	// 6. Adaptive TTL scaling and NECTERE_MAX_LOCAL_ACTIVE transport scaling.
+	if got := adaptiveTrajTTL(0); got != 400*time.Millisecond {
+		t.Fatalf("expected 400ms at 0 convs, got %v", got)
+	}
+	if got := adaptiveTrajTTL(40); got != 400*time.Millisecond {
+		t.Fatalf("expected 400ms at 40 convs, got %v", got)
+	}
+	if got := adaptiveTrajTTL(95); got != 950*time.Millisecond {
+		t.Fatalf("expected 950ms at 95 convs, got %v", got)
+	}
+	if got := adaptiveTrajTTL(150); got != 1500*time.Millisecond {
+		t.Fatalf("expected 1500ms at 150 convs, got %v", got)
+	}
+	if got := adaptiveTrajTTL(500); got != 1500*time.Millisecond {
+		t.Fatalf("expected 1500ms at 500 convs, got %v", got)
+	}
+
+	t.Setenv("NECTERE_MAX_LOCAL_ACTIVE", "200")
+	scaledCl := New(srv.URL, "csrf")
+	tr, _ := scaledCl.httpClient.Transport.(*http.Transport)
+	if tr.MaxIdleConnsPerHost != 400 || tr.MaxIdleConns != 800 {
+		t.Fatalf("expected scaled transport (800/400) for NECTERE_MAX_LOCAL_ACTIVE=200, got %d/%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+}
+
+func TestWrite429RetryAndClientMessageID(t *testing.T) {
+	var startMode atomic.Int32 // 0 = 429 twice then ok; 1 = 503
+	var startHits atomic.Int32
+	var sendMode atomic.Int32 // 0 = 503 twice then ok; 1 = 429 twice then ok
+	var sendHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "StartCascade"):
+			n := startHits.Add(1)
+			if startMode.Load() == 0 {
+				if n <= 2 {
+					w.Header().Set("Retry-After", "0.01")
+					http.Error(w, "rate limited", http.StatusTooManyRequests)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"cascadeId": "conv-retried"})
+				return
+			}
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case strings.HasSuffix(r.URL.Path, "SendUserCascadeMessage"):
+			n := sendHits.Add(1)
+			if sendMode.Load() == 0 {
+				if n <= 2 {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			} else {
+				if n <= 2 {
+					w.Header().Set("Retry-After", "0.01")
+					http.Error(w, "rate limited", http.StatusTooManyRequests)
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{
+						"label":        "Model Known Zero",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_Q1"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.0, "resetTime": "2026-12-07T06:00:00Z"},
+					},
+					{
+						"label":        "Model Omitted Quota",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_Q2"},
+					},
+					{
+						"label":        "Model Partial Quota",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_Q3"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.42},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	cl.writeRetryDelays = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+	ctx := context.Background()
+
+	// 1. StartCascade retries strictly on 429 (2 retries -> succeeds on 3rd attempt).
+	cid, err := cl.StartCascade(ctx, StartCascadeParams{RequestedModel: "MODEL_TEST_Q1"})
+	if err != nil || cid != "conv-retried" || startHits.Load() != 3 {
+		t.Fatalf("expected StartCascade 429 retry to succeed on 3rd attempt, got cid=%q hits=%d err=%v", cid, startHits.Load(), err)
+	}
+
+	// 2. StartCascade must NOT retry on 503.
+	startMode.Store(1)
+	startHits.Store(0)
+	if _, err := cl.StartCascade(ctx, StartCascadeParams{RequestedModel: "MODEL_TEST_Q1"}); err == nil || startHits.Load() != 1 {
+		t.Fatalf("expected StartCascade NOT to retry on 503 (hits=1), got hits=%d err=%v", startHits.Load(), err)
+	}
+
+	// 3. SendUserCascadeMessage WITHOUT ClientMessageID must NOT retry on 503 or 429.
+	sendMode.Store(0)
+	sendHits.Store(0)
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "c1", Prompt: "hi"}); err == nil || sendHits.Load() != 1 {
+		t.Fatalf("expected SendUserCascadeMessage without ClientMessageID not to retry on 503, got hits=%d err=%v", sendHits.Load(), err)
+	}
+	sendMode.Store(1)
+	sendHits.Store(0)
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "c1", Prompt: "hi"}); err == nil || sendHits.Load() != 1 {
+		t.Fatalf("expected SendUserCascadeMessage without ClientMessageID not to retry on 429, got hits=%d err=%v", sendHits.Load(), err)
+	}
+
+	// 4. SendUserCascadeMessage WITH ClientMessageID retries on both 503 and 429.
+	sendMode.Store(0)
+	sendHits.Store(0)
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "c1", Prompt: "hi", ClientMessageID: "msg-1"}); err != nil || sendHits.Load() != 3 {
+		t.Fatalf("expected SendUserCascadeMessage with ClientMessageID to retry 503 and succeed, got hits=%d err=%v", sendHits.Load(), err)
+	}
+	sendMode.Store(1)
+	sendHits.Store(0)
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "c1", Prompt: "hi", ClientMessageID: "msg-2"}); err != nil || sendHits.Load() != 3 {
+		t.Fatalf("expected SendUserCascadeMessage with ClientMessageID to retry 429 and succeed, got hits=%d err=%v", sendHits.Load(), err)
+	}
+
+	// 5. Retry-After parsing and clamping <= 10s.
+	if got := parseRetryAfter("60"); got != 10*time.Second {
+		t.Fatalf("expected Retry-After 60 clamped to 10s, got %v", got)
+	}
+	if got := parseRetryAfter("2"); got != 2*time.Second {
+		t.Fatalf("expected Retry-After 2 parsed as 2s, got %v", got)
+	}
+	if got := parseRetryAfter("-5"); got != 0 {
+		t.Fatalf("expected negative Retry-After parsed as 0, got %v", got)
+	}
+	if got := parseRetryAfter("1e20"); got != 10*time.Second {
+		t.Fatalf("expected huge Retry-After clamped to 10s without overflow, got %v", got)
+	}
+	if got := parseRetryAfter("NaN"); got != 0 {
+		t.Fatalf("expected NaN Retry-After parsed as 0, got %v", got)
+	}
+	if got := parseRetryAfter("+Inf"); got != 0 {
+		t.Fatalf("expected +Inf Retry-After parsed as 0, got %v", got)
+	}
+
+	// 6. QuotaKnown decoding: explicit 0.0 => QuotaKnown=true, QuotaPct=0; omitted => QuotaKnown=false.
+	models, err := cl.GetModels(ctx)
+	if err != nil || len(models) != 3 {
+		t.Fatalf("GetModels failed: %+v err=%v", models, err)
+	}
+	if !models[0].QuotaKnown || models[0].QuotaPct != 0 || models[0].ResetTime == "" {
+		t.Fatalf("expected QuotaKnown=true QuotaPct=0 for explicit 0.0, got %+v", models[0])
+	}
+	if models[1].QuotaKnown || models[1].QuotaPct != 0 {
+		t.Fatalf("expected QuotaKnown=false for omitted quotaInfo, got %+v", models[1])
+	}
+	if !models[2].QuotaKnown || models[2].QuotaPct != 42 {
+		t.Fatalf("expected QuotaKnown=true QuotaPct=42, got %+v", models[2])
+	}
+}
+
+func TestPatchTrajectoryConcurrentWithSingleflightFetch(t *testing.T) {
+	var inFlightGate atomic.Pointer[chan struct{}]
+	var gateEntered atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetAllCascadeTrajectories"):
+			if g := inFlightGate.Load(); g != nil {
+				gateEntered.Add(1)
+				<-*g
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trajectorySummaries": map[string]any{
+					"conv-1": map[string]any{
+						"trajectoryId": "traj-1",
+						"status":       "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":    5,
+						"waitingSteps": []map[string]any{
+							{"stepIndex": 1, "step": map[string]any{"type": "CORTEX_STEP_TYPE_RUN_COMMAND"}},
+							{"stepIndex": 2, "step": map[string]any{"type": "CORTEX_STEP_TYPE_RUN_COMMAND"}},
+						},
+					},
+					"conv-2": map[string]any{
+						"trajectoryId": "traj-2",
+						"status":       "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":    3,
+					},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "SendUserCascadeMessage"),
+			strings.HasSuffix(r.URL.Path, "HandleCascadeUserInteraction"),
+			strings.HasSuffix(r.URL.Path, "CancelCascadeInvocation"):
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "csrf")
+	cl.trajTTL = time.Millisecond
+	ctx := context.Background()
+
+	// 1. Stress concurrent singleflight reads (cached + fresh) against copy-on-write patches under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				var err error
+				if (id+j)%2 == 0 {
+					_, err = cl.GetAllCascadeTrajectories(ctx)
+				} else {
+					_, err = cl.GetAllCascadeTrajectoriesFresh(ctx)
+				}
+				if err != nil {
+					t.Errorf("fetch error: %v", err)
+					return
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				var err error
+				switch (id + j) % 4 {
+				case 0:
+					err = cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "conv-1", Prompt: "go"})
+				case 1:
+					err = cl.HandleAskQuestion(ctx, "conv-1", "traj-1", 1, nil)
+				case 2:
+					err = cl.HandlePermission(ctx, "conv-1", "traj-1", 2, true, "", "")
+				case 3:
+					err = cl.CancelCascadeInvocation(ctx, "conv-2", true)
+				}
+				if err != nil {
+					t.Errorf("patch RPC error: %v", err)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// 2. A stale in-flight fresh fetch started before SendUserCascadeMessage must not overwrite the RUNNING patch.
+	cl.trajMu.Lock()
+	cl.trajTTL = 400 * time.Millisecond
+	cl.trajMu.Unlock()
+	if _, err := cl.GetAllCascadeTrajectoriesFresh(ctx); err != nil {
+		t.Fatalf("seed fetch: %v", err)
+	}
+	ch := make(chan struct{})
+	inFlightGate.Store(&ch)
+	done := make(chan error, 1)
+	go func() {
+		_, err := cl.GetAllCascadeTrajectoriesFresh(ctx)
+		done <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for gateEntered.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if gateEntered.Load() == 0 {
+		t.Fatalf("timed out waiting for in-flight fetch to reach server")
+	}
+	if err := cl.SendUserCascadeMessage(ctx, SendMessageParams{CascadeID: "conv-2", Prompt: "wake"}); err != nil {
+		t.Fatalf("mid-flight SendUserCascadeMessage: %v", err)
+	}
+	inFlightGate.Store(nil)
+	close(ch)
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight fetch failed: %v", err)
+	}
+	snap, err := cl.GetAllCascadeTrajectories(ctx)
+	if err != nil {
+		t.Fatalf("cached read after mid-flight patch: %v", err)
+	}
+	if snap["conv-2"].Status != "CASCADE_RUN_STATUS_RUNNING" {
+		t.Fatalf("expected stale in-flight fetch not to overwrite RUNNING patch, got %+v", snap["conv-2"])
+	}
+}
+
+func TestClient_QuotaKnownDecoding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "GetCascadeModelConfigData") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"clientModelConfigs": []map[string]any{
+					{
+						"label":        "Model A (Nonzero)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_FLASH_LITE"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.85, "resetTime": "2026-12-07T08:00:00Z"},
+					},
+					{
+						"label":        "Model B (Explicit Zero)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_CARBON_HIGH"},
+						"quotaInfo":    map[string]any{"remainingFraction": 0.0, "resetTime": "2026-12-07T09:00:00Z"},
+					},
+					{
+						"label":        "Model C (QuotaInfo Omitted)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_NEON_XHIGH"},
+					},
+					{
+						"label":        "Model D (RemainingFraction Omitted)",
+						"modelOrAlias": map[string]any{"model": "MODEL_TEST_HYDROGEN_HIGH"},
+						"quotaInfo":    map[string]any{"resetTime": "2026-12-07T10:00:00Z"},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL, "test-csrf")
+	ctx := context.Background()
+
+	models, err := cl.GetModels(ctx)
+	if err != nil || len(models) != 4 {
+		t.Fatalf("GetModels got len=%d err=%v", len(models), err)
+	}
+	if !models[0].QuotaKnown || models[0].QuotaPct != 85 || models[0].ResetTime != "2026-12-07T08:00:00Z" {
+		t.Fatalf("Model A nonzero mismatch: %+v", models[0])
+	}
+	if !models[1].QuotaKnown || models[1].QuotaPct != 0 || models[1].ResetTime != "2026-12-07T09:00:00Z" {
+		t.Fatalf("Model B explicit 0.0 mismatch: %+v", models[1])
+	}
+	if models[2].QuotaKnown || models[2].QuotaPct != 0 || models[2].ResetTime != "" {
+		t.Fatalf("Model C omitted quotaInfo mismatch: %+v", models[2])
+	}
+	if models[3].QuotaKnown || models[3].QuotaPct != 0 || models[3].ResetTime != "2026-12-07T10:00:00Z" {
+		t.Fatalf("Model D omitted remainingFraction mismatch: %+v", models[3])
+	}
+}

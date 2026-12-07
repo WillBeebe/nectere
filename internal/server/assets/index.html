@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nectere</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <!-- Shared 12x12 semantic glyphs (non-color state cues reused across SVG & HTML) -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="g-pending" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.8"/>
+      </symbol>
+      <symbol id="g-skipped" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <line x1="3.4" y1="8.6" x2="8.6" y2="3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="g-waiting" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35"/>
+        <path d="M6 3.7V6.2L7.8 7.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="g-running" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.24"/>
+        <path class="glyph-spinner-arc" d="M6 1.9A4.1 4.1 0 1 1 2.2 7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <circle class="glyph-spinner-static" cx="6" cy="6" r="1.8" fill="currentColor"/>
+      </symbol>
+      <symbol id="g-ok" viewBox="0 0 12 12">
+        <path d="M2.5 6.3L4.9 8.7L9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="g-warn" viewBox="0 0 12 12">
+        <path d="M6 2.1L10.3 9.7H1.7L6 2.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+        <line x1="6" y1="5" x2="6" y2="7.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+        <circle cx="6" cy="8.55" r="0.65" fill="currentColor"/>
+      </symbol>
+      <symbol id="g-err" viewBox="0 0 12 12">
+        <path d="M3.2 3.2L8.8 8.8M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="g-cancelled" viewBox="0 0 12 12">
+        <rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/>
+        <line x1="4.4" y1="6" x2="7.6" y2="6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="g-lock" viewBox="0 0 12 12">
+        <rect x="2.6" y="5.4" width="6.8" height="4.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M4.2 5.4V4a1.8 1.8 0 0 1 3.6 0v1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="g-cluster" viewBox="0 0 12 12">
+        <path d="M4.3 2.8L7.9 6L4.3 9.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <header class="topbar">
+      <nav class="tabs" role="tablist" aria-label="Primary views">
+        <button
+          id="tab-btn-swarm"
+          type="button"
+          class="tab active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="tab-swarm"
+          data-tab="swarm"
+          tabindex="0"
+        >Swarms</button>
+        <button
+          id="tab-btn-run"
+          type="button"
+          class="tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="tab-run"
+          data-tab="run"
+          tabindex="-1"
+        >DAGs</button>
+      </nav>
+
+      <div class="popover-anchor">
+        <button
+          id="freshness-btn"
+          type="button"
+          class="freshness-btn"
+          aria-expanded="false"
+          aria-controls="freshness-popover"
+          aria-label="Connection and sync status"
+        >
+          <span id="freshness-dot" class="status-dot muted" aria-hidden="true"></span>
+          <span id="freshness-label" class="freshness-label tnum">Connecting…</span>
+        </button>
+        <div id="freshness-popover" class="popover hidden" role="region" aria-label="Connection details">
+          <div id="freshness-popover-body" class="popover-body muted-text">Checking sidecar connection…</div>
+          <div class="popover-foot">
+            <button id="btn-manual-sync" type="button" class="btn-ghost btn-sm">Sync now</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div id="connection-banner" class="inline-banner err hidden" role="alert">
+      <span id="connection-banner-text"></span>
+      <div class="banner-actions">
+        <button id="btn-refresh-creds" type="button" class="btn-primary btn-sm hidden">Refresh credentials</button>
+        <button id="btn-retry-connection" type="button" class="btn-secondary btn-sm">Retry</button>
+      </div>
+    </div>
+
+    <main>
+      <!-- VIEW 1: SWARMS -->
+      <section id="tab-swarm" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-swarm">
+        <div id="swarm-loading" class="loading-state" role="status">
+          <svg class="glyph tone-info" width="14" height="14" aria-hidden="true"><use href="#g-running"/></svg>
+          <span>Loading swarms…</span>
+        </div>
+
+        <div id="swarm-empty" class="empty-hero hidden">
+          <h1 class="empty-title">No active swarm</h1>
+          <p class="muted-text">
+            Start a Nexum swarm with separated workers and read-only verifiers, or run a reusable pipeline in DAGs.
+          </p>
+          <div class="empty-actions">
+            <button id="btn-empty-start-swarm" type="button" class="btn-primary">Start swarm</button>
+            <button id="btn-empty-browse-dags" type="button" class="btn-secondary">Browse DAGs</button>
+          </div>
+        </div>
+
+        <div id="swarm-hero-header" class="topic-header hidden">
+          <div class="topic-header-top">
+            <div class="topic-title-wrap popover-anchor">
+              <span id="swarm-status-glyph" class="glyph-slot" aria-hidden="true"></span>
+              <h1 id="swarm-title" class="topic-title"></h1>
+              <button
+                id="btn-swarm-switcher"
+                type="button"
+                class="title-switcher hidden"
+                aria-expanded="false"
+                aria-controls="swarm-switcher-popover"
+                aria-label="Switch swarm"
+              >
+                <span id="swarm-switcher-text" class="topic-title"></span>
+                <span class="switcher-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="swarm-switcher-popover" class="popover runs-popover hidden" role="region" aria-label="Switch swarm">
+                <div class="popover-head">
+                  <span>Swarms</span>
+                </div>
+                <div id="swarm-switcher-list" class="runs-list"></div>
+              </div>
+              <button id="sw-ov-goal-wide" type="button" class="goal-inline-btn hidden" aria-expanded="false"></button>
+            </div>
+
+            <div class="header-actions">
+              <button id="btn-swarm-peek-coord" type="button" class="btn-ghost btn-sm hidden">Coordinator ↗</button>
+              <div class="popover-anchor">
+                <button
+                  id="btn-swarm-more"
+                  type="button"
+                  class="btn-ghost btn-icon"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="swarm-more-menu"
+                  aria-label="More swarm actions"
+                >⋯</button>
+                <div id="swarm-more-menu" class="popover menu-popover hidden" role="menu">
+                  <button id="menu-swarm-details" type="button" class="menu-item" role="menuitem">Swarm details</button>
+                  <button id="menu-swarm-finish" type="button" class="menu-item danger hidden" role="menuitem">Complete swarm…</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="swarm-detached-bar" class="detached-bar hidden">
+            <span class="muted-text">Pinned to another swarm</span>
+            <button id="btn-follow-chat-inline" type="button" class="btn-link">Follow active chat</button>
+          </div>
+        </div>
+
+        <div id="swarm-details-drawer" class="details-drawer hidden" role="region" aria-label="Swarm metadata"></div>
+
+        <!-- Persistent Strict-mode Action Needed Banner (visible across all subtabs) -->
+        <section id="swarm-blockers" class="blocker-region hidden" aria-label="Action needed"></section>
+
+        <!-- Active Swarm Workspace -->
+        <div id="swarm-workspace" class="hidden">
+          <nav class="subtabs" role="tablist" aria-label="Swarm sections">
+            <button
+              id="subtab-btn-overview"
+              type="button"
+              class="subtab active"
+              role="tab"
+              aria-selected="true"
+              aria-controls="subtab-overview"
+              data-subtab="overview"
+              tabindex="0"
+            >Overview</button>
+            <button
+              id="subtab-btn-board"
+              type="button"
+              class="subtab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="subtab-board"
+              data-subtab="board"
+              tabindex="-1"
+            >Board <span id="subtab-board-badge" class="count-tag tnum">0</span></button>
+            <button
+              id="subtab-btn-members"
+              type="button"
+              class="subtab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="subtab-members"
+              data-subtab="members"
+              tabindex="-1"
+            >Members <span id="subtab-members-badge" class="count-tag tnum">0</span></button>
+            <button
+              id="subtab-btn-proofs"
+              type="button"
+              class="subtab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="subtab-proofs"
+              data-subtab="proofs"
+              tabindex="-1"
+            >Proofs</button>
+          </nav>
+
+          <!-- SUBTAB 1: OVERVIEW -->
+          <div id="subtab-overview" class="subtab-panel active" role="tabpanel" aria-labelledby="subtab-btn-overview">
+            <button id="sw-ov-goal" type="button" class="goal-caption hidden" aria-expanded="false"></button>
+            <div id="sw-ov-goal-expanded" class="goal-expanded hidden"></div>
+
+            <div id="sw-workspace-split" class="workspace-split">
+              <div class="workspace-main">
+                <!-- Single compact summary + control strip paired with focal graph/list -->
+                <div class="summary-strip" aria-label="Swarm progress and view controls">
+                  <div class="summary-meta tnum">
+                    <span id="sw-summary-text" class="summary-text"></span>
+                    <span id="sw-summary-elapsed" class="summary-elapsed hidden" data-elapsed-since=""></span>
+                    <div class="popover-anchor">
+                      <button
+                        id="btn-sw-tokens"
+                        type="button"
+                        class="token-chip tnum hidden"
+                        aria-expanded="false"
+                        aria-controls="sw-tokens-popover"
+                      ></button>
+                      <div id="sw-tokens-popover" class="popover tokens-popover hidden" role="region" aria-label="Swarm token usage"></div>
+                    </div>
+                  </div>
+
+                  <div class="summary-controls">
+                    <input
+                      id="ov-task-filter-text"
+                      type="search"
+                      class="compact-search hidden"
+                      aria-label="Filter tasks or members"
+                      placeholder="Filter…"
+                    >
+                    <div class="segmented" role="group" aria-label="Task scope">
+                      <button id="btn-ov-scope-all" type="button" class="seg-btn active" aria-pressed="true" data-ov-scope="all">All</button>
+                      <button id="btn-ov-scope-issues" type="button" class="seg-btn" aria-pressed="false" data-ov-scope="issues">Active</button>
+                    </div>
+                    <div class="segmented" role="group" aria-label="View mode">
+                      <button id="btn-ov-mode-graph" type="button" class="seg-btn active" aria-pressed="true" data-ov-mode="graph">Graph</button>
+                      <button id="btn-ov-mode-list" type="button" class="seg-btn" aria-pressed="false" data-ov-mode="list">List</button>
+                    </div>
+                    <button id="btn-sw-contextual" type="button" class="btn-secondary btn-sm hidden"></button>
+                  </div>
+                </div>
+
+                <div id="sw-ov-graph-view" class="graph-surface">
+                  <div id="swarm-graph-box" class="graph-viewport">
+                    <svg id="swarm-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Swarm task and Accord graph. Use arrow keys to traverse nodes and Enter to inspect."></svg>
+                    <div id="swarm-graph-empty" class="graph-empty hidden">No tasks or Accords declared yet.</div>
+                  </div>
+                  <div id="swarm-graph-controls" class="graph-controls" role="toolbar" aria-label="Graph viewport controls"></div>
+                  <div id="swarm-graph-legend-popover" class="popover legend-popover hidden" role="region" aria-label="Edge legend"></div>
+                </div>
+
+                <div id="sw-ov-list-view" class="flat-list hidden"></div>
+
+                <details id="sw-watchdog-details" class="disclosure-section hidden">
+                  <summary class="disclosure-summary">
+                    <span>Watchdog log</span>
+                    <span id="sw-ov-attn-count" class="count-tag tnum">0</span>
+                  </summary>
+                  <div id="sw-ov-attention" class="events-list"></div>
+                </details>
+              </div>
+
+              <aside id="sw-inspector-panel" class="inspector-surface hidden" aria-label="Selected item details">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="inspector-head">
+                  <h2 class="inspector-title" id="sw-detail-title">Details</h2>
+                  <div class="header-actions">
+                    <button id="btn-sw-inspector-chat" type="button" class="btn-secondary btn-sm hidden">Open chat ↗</button>
+                    <button id="btn-sw-inspector-close" type="button" class="btn-ghost btn-icon" aria-label="Close details">✕</button>
+                  </div>
+                </div>
+                <div id="sw-detail-body" class="inspector-body"></div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- SUBTAB 2: TWO-PLANE BOARD -->
+          <div id="subtab-board" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-board">
+            <div class="control-row">
+              <div class="segmented" role="group" aria-label="Board plane filter">
+                <button type="button" class="seg-btn active" data-board-kind="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-board-kind="commitment" aria-pressed="false">Commitments</button>
+                <button type="button" class="seg-btn" data-board-kind="chat" aria-pressed="false">Chat</button>
+              </div>
+              <input
+                id="board-filter-text"
+                type="search"
+                class="compact-search grow"
+                list="board-members-datalist"
+                aria-label="Filter board by @member, task, or text"
+                placeholder="Filter @member, task, or text…"
+              >
+              <datalist id="board-members-datalist"></datalist>
+            </div>
+
+            <div id="board-window-bar" class="subtle-bar hidden">
+              <span id="board-window-info" class="muted-text tnum"></span>
+              <button id="btn-board-show-all" type="button" class="btn-link">Show all</button>
+            </div>
+
+            <div class="board-stage">
+              <div id="board-feed" class="board-feed"></div>
+              <button id="btn-board-jump-latest" type="button" class="jump-latest hidden">Jump to latest ↓</button>
+            </div>
+          </div>
+
+          <!-- SUBTAB 3: MEMBERS -->
+          <div id="subtab-members" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-members">
+            <div id="members-toolbar" class="control-row hidden">
+              <div class="segmented" role="group" aria-label="Member state filter">
+                <button type="button" class="seg-btn active" data-mem-state="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-mem-state="working" aria-pressed="false">Working</button>
+              </div>
+              <input
+                id="mem-filter-text"
+                type="search"
+                class="compact-search grow"
+                aria-label="Filter members by name, role, model, or task"
+                placeholder="Filter @member, role, model, or task…"
+              >
+            </div>
+
+            <div id="members-list" class="members-list"></div>
+          </div>
+
+          <!-- SUBTAB 4: PROOFS -->
+          <div id="subtab-proofs" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-proofs">
+            <div id="proofs-bar" class="proofs-bar" role="status">
+              <span id="proofs-summary-text" class="muted-text tnum">Checks signatures, artifact digests, and Accord tally proofs from disk.</span>
+              <button id="btn-run-verify" type="button" class="btn-ghost btn-sm">Verify proofs</button>
+            </div>
+            <div id="proofs-list" class="proofs-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: DAGS -->
+      <section id="tab-run" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-run">
+        <div class="topic-header">
+          <div class="topic-header-top">
+            <div class="topic-title-wrap">
+              <button id="btn-dag-back" type="button" class="btn-ghost btn-sm hidden">← New run</button>
+              <span id="dag-status-glyph" class="glyph-slot hidden" aria-hidden="true"></span>
+              <h1 id="dag-hero-title" class="topic-title">Pipelines</h1>
+            </div>
+
+            <div class="header-actions">
+              <div class="popover-anchor">
+                <button
+                  id="btn-dag-runs-toggle"
+                  type="button"
+                  class="btn-ghost btn-sm"
+                  aria-expanded="false"
+                  aria-controls="dag-runs-popover"
+                >Runs <span id="dag-runs-count" class="count-tag tnum">0</span></button>
+                <div id="dag-runs-popover" class="popover runs-popover hidden" role="region" aria-label="Recent DAG runs">
+                  <div class="popover-head">
+                    <span>Recent runs</span>
+                  </div>
+                  <div id="dag-runs-list" class="runs-list"></div>
+                </div>
+              </div>
+
+              <button id="btn-cancel" type="button" class="btn-danger-soft btn-sm hidden">Stop run</button>
+              <button id="btn-resume" type="button" class="btn-primary btn-sm hidden">Resume run</button>
+
+              <div class="popover-anchor">
+                <button
+                  id="btn-dag-more"
+                  type="button"
+                  class="btn-ghost btn-icon"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="dag-more-menu"
+                  aria-label="More pipeline actions"
+                >⋯</button>
+                <div id="dag-more-menu" class="popover menu-popover hidden" role="menu">
+                  <button id="menu-dag-rerun" type="button" class="menu-item hidden" role="menuitem">Run again with inputs…</button>
+                  <button id="menu-dag-coord" type="button" class="menu-item hidden" role="menuitem">Coordinator chat ↗</button>
+                  <button id="menu-dag-edit" type="button" class="menu-item" role="menuitem">Open YAML ↗</button>
+                  <button id="menu-dag-new" type="button" class="menu-item" role="menuitem">New pipeline in chat</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="dag-error-banner" class="inline-banner err hidden" role="alert"></div>
+
+        <!-- Topic-first launcher (auto-collapses while inspecting a run) -->
+        <div id="dag-launcher" class="launcher-block">
+          <div id="pipeline-pills" class="pipeline-pills" role="radiogroup" aria-label="Workflow template"></div>
+          <div id="pipeline-picker-wrap" class="popover-anchor hidden">
+            <button
+              id="btn-pipeline-picker"
+              type="button"
+              class="btn-secondary btn-sm"
+              aria-expanded="false"
+              aria-controls="pipeline-picker-popover"
+            ></button>
+            <div id="pipeline-picker-popover" class="popover runs-popover hidden" role="region" aria-label="Choose pipeline template">
+              <div id="pipeline-picker-list" class="runs-list"></div>
+            </div>
+          </div>
+          <button id="pipeline-desc" type="button" class="goal-caption hidden" aria-expanded="false"></button>
+
+          <form id="dag-inputs-form" class="inputs-area" novalidate>
+            <div id="inputs-required" class="inputs-stack"></div>
+            <div class="launcher-footer">
+              <details id="inputs-optional-wrap" class="disclosure-inline hidden">
+                <summary id="inputs-optional-summary" class="disclosure-link">Options</summary>
+                <div id="inputs-optional" class="inputs-stack"></div>
+              </details>
+              <button id="btn-run" type="button" class="btn-primary">Run pipeline</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="dag-workspace-split" class="workspace-split">
+          <div class="workspace-main">
+            <div class="summary-strip" aria-label="Pipeline progress and view controls">
+              <div class="summary-meta tnum">
+                <span id="dag-summary-text" class="summary-text"></span>
+                <span id="dag-summary-elapsed" class="summary-elapsed hidden" data-elapsed-since=""></span>
+                <div class="popover-anchor">
+                  <button
+                    id="btn-dag-tokens"
+                    type="button"
+                    class="token-chip tnum hidden"
+                    aria-expanded="false"
+                    aria-controls="dag-tokens-popover"
+                  ></button>
+                  <div id="dag-tokens-popover" class="popover tokens-popover hidden" role="region" aria-label="Pipeline token usage"></div>
+                </div>
+              </div>
+              <div class="summary-controls">
+                <div id="dag-mode-group" class="segmented hidden" role="group" aria-label="Pipeline view mode">
+                  <button id="btn-dag-mode-graph" type="button" class="seg-btn active" aria-pressed="true" data-dag-mode="graph">Graph</button>
+                  <button id="btn-dag-mode-list" type="button" class="seg-btn" aria-pressed="false" data-dag-mode="list">List</button>
+                </div>
+                <button id="btn-dag-contextual" type="button" class="btn-secondary btn-sm hidden"></button>
+              </div>
+            </div>
+
+            <div id="dag-graph-view" class="graph-surface">
+              <div id="graph-scroll" class="graph-viewport">
+                <svg id="dag-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Pipeline stage topology. Use arrow keys to traverse nodes and Enter to inspect."></svg>
+                <div id="dag-graph-empty" class="graph-empty hidden">Select a pipeline to preview stages.</div>
+              </div>
+              <div id="dag-graph-controls" class="graph-controls" role="toolbar" aria-label="Pipeline graph controls"></div>
+              <div id="dag-graph-legend-popover" class="popover legend-popover hidden" role="region" aria-label="Edge legend"></div>
+            </div>
+
+            <div id="dag-list-view" class="flat-list hidden"></div>
+
+            <details id="dag-events-details" class="disclosure-section hidden">
+              <summary class="disclosure-summary">
+                <span>Coordinator log</span>
+                <span id="events-count" class="count-tag tnum">0</span>
+              </summary>
+              <div id="events-list" class="events-list"></div>
+            </details>
+          </div>
+
+          <aside id="dag-inspector-panel" class="inspector-surface hidden" aria-label="Selected stage details">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <div class="inspector-head">
+              <h2 class="inspector-title" id="inspector-title">Details</h2>
+              <div class="header-actions">
+                <button id="btn-open-node-swarm" type="button" class="btn-primary btn-sm hidden">Open swarm</button>
+                <button id="btn-peek-node" type="button" class="btn-secondary btn-sm hidden">Open chat ↗</button>
+                <button id="btn-dag-inspector-close" type="button" class="btn-ghost btn-icon" aria-label="Close details">✕</button>
+              </div>
+            </div>
+            <div id="inspector-body" class="inspector-body"></div>
+          </aside>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Confirmation modal strictly for irreversible actions -->
+  <dialog id="confirm-dialog" class="modal-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <div class="modal-content">
+      <h2 id="confirm-title" class="modal-title"></h2>
+      <div id="confirm-body" class="modal-body"></div>
+      <div id="confirm-error" class="inline-banner err hidden" role="alert"></div>
+      <div class="modal-actions">
+        <button id="btn-confirm-cancel" type="button" class="btn-secondary">Cancel</button>
+        <button id="btn-confirm-ok" type="button" class="btn-danger"></button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Milestone-only polite live announcer (never fed per-tick timers) -->
+  <div id="graph-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Non-blocking status & Undo toasts -->
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

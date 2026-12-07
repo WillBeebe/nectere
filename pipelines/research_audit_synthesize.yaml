@@ -1,0 +1,86 @@
+version: 1
+name: research-audit-synthesize
+description: >-
+  Three-stage Research/GTM DAG using composable `uses:` sub-DAG handoff:
+  swarm-researcher running a Nectere Nexum Swarm (swarm_mode: nexum,
+  auto_settle, auto_escalate, cross-family witnesses) -> reusable
+  audit_and_synthesize sub-DAG (strictly read-only red-team-auditor on Hydrogen
+  High -> synthesizer on Hydrogen High), with an automatic incomplete-evidence
+  fallback branch.
+
+inputs:
+  topic:
+    type: string
+    required: true
+    description: Research or GTM topic to investigate
+  audience:
+    type: string
+    default: Account & engineering leadership
+    description: Audience for final executive memo
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini 4 Hydrogen (High)
+  max_turns_per_node: 5
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+nodes:
+  - id: swarm_research
+    name: Nectere Swarm Discovery
+    agent: swarm-researcher
+    model: Gemini 4 Hydrogen (High)
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Produce a comprehensive, citation-backed research brief on {{inputs.topic}}
+      using a Nectere Nexum Swarm with dual-family witness verification.
+    acceptance_criteria: >-
+      Structured brief with Verified Evidence, Disconfirming Evidence & Risks,
+      and Gaps. All Nectere swarm tasks settled and members closed cleanly.
+    prompt: |
+      Conduct a thorough multi-worker Nectere Nexum Swarm investigation on:
+      {{inputs.topic}}.
+      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, default_witness_strategy="cross_family", default_witness_count=2)`,
+      declare cost-tiered tasks via `nex_task_create(tasks=[...])`, spawn
+      cross-family verifiers (`opus-low` + `hydrogen-high`, `start_parked: true`)
+      and cost-optimal `nexum-worker` workers (`flash-lite` for
+      recon/extraction/summary -> `hydrogen-medium` -> `hydrogen-high` ->
+      `neon-xhigh`, spilling to `hydrogen-low` -> `hydrogen-medium` ->
+      `hydrogen-high` on `flash-lite` quota exhaustion), park via `nex_wait(wake_mode="events")`, finish cleanly
+      with `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
+      and synthesize the complete evidence brief.
+
+  - id: audit_and_deliver
+    name: Audit & Executive Synthesis
+    uses: ./components/audit_and_synthesize.yaml
+    depends_on:
+      - node: swarm_research
+        outcome: accepted
+    with:
+      topic: "{{inputs.topic}}"
+      audience: "{{inputs.audience}}"
+      research_brief: "{{nodes.swarm_research.output}}"
+      handoff_digest: "{{nodes.swarm_research.handoff_digest}}"
+
+  - id: incomplete_recovery
+    name: Partial-Evidence Triage Brief
+    agent: synthesizer
+    model: flash-lite
+    depends_on:
+      - node: swarm_research
+        outcome: incomplete
+    goal: >-
+      Synthesize what was gathered honestly and list exact missing obligations.
+    acceptance_criteria: >-
+      Explicitly surfaces gaps without fabricating unverified claims.
+    prompt: |
+      Upstream Nectere swarm research on "{{inputs.topic}}" closed as INCOMPLETE
+      (handoff digest: {{nodes.swarm_research.handoff_digest}}).
+
+      Partial brief:
+      {{nodes.swarm_research.output}}
+
+      Produce a concise triage brief for {{inputs.audience}} clearly separating
+      verified facts from missing evidence and listing concrete follow-up steps.

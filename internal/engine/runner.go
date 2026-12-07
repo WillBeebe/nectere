@@ -1,0 +1,1725 @@
+// Package engine orchestrates concurrent composable DAG runs backed by the
+// embedded Nexum v2.4.0 ledger, Zero-HITL Coordinator supervisor, and Antigravity
+// Language Server Connect API.
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/coordinator"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/internal/notify"
+	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v2/nex"
+)
+
+const (
+	RunStatusPending    = "pending"
+	RunStatusRunning    = "running"
+	RunStatusCompleted  = "completed"
+	RunStatusFailed     = "failed"
+	RunStatusCancelled  = "cancelled"
+	RunStatusCancelling = "cancelling"
+
+	NodeStatusPending   = "pending"
+	NodeStatusRunning   = "running"
+	NodeStatusCompleted = "completed"
+	NodeStatusFailed    = "failed"
+	NodeStatusSkipped   = "skipped"
+	NodeStatusCancelled = "cancelled"
+)
+
+// NodeRunState holds durable live state, Nexum receipt pointers, and outputs for one DAG node.
+type NodeRunState struct {
+	ID                string                     `json:"id"`
+	Name              string                     `json:"name"`
+	Agent             string                     `json:"agent"`
+	SessionMode       string                     `json:"session_mode"`
+	SessionFrom       string                     `json:"session_from,omitempty"`
+	Swarm             bool                       `json:"swarm"`
+	SwarmMode         string                     `json:"swarm_mode,omitempty"`
+	NexumSwarmID      string                     `json:"nexum_swarm_id,omitempty"`
+	ModelRequested    string                     `json:"model_requested,omitempty"`
+	ModelEnum         string                     `json:"model_enum,omitempty"`
+	ModelLabel        string                     `json:"model_label,omitempty"`
+	ModelWarning      string                     `json:"model_warning,omitempty"`
+	Status            string                     `json:"status"`
+	Outcome           string                     `json:"outcome,omitempty"` // accepted | incomplete | rejected
+	ConversationID    string                     `json:"conversation_id,omitempty"`
+	EndStepIndex      int32                      `json:"end_step_index,omitempty"`
+	Output            string                     `json:"output,omitempty"`
+	Assessment        string                     `json:"assessment,omitempty"`
+	Error             string                     `json:"error,omitempty"`
+	Turns             int                        `json:"turns,omitempty"`
+	QuestionsAnswered int                        `json:"questions_answered,omitempty"`
+	PermissionsSolved int                        `json:"permissions_solved,omitempty"`
+	Attempts          int                        `json:"attempts,omitempty"`
+	NexumTaskID       string                     `json:"nexum_task_id,omitempty"`
+	NexumProtocolID   string                     `json:"nexum_protocol_id,omitempty"`
+	NexumHead         string                     `json:"nexum_head,omitempty"`
+	HandoffDigest     string                     `json:"handoff_digest,omitempty"`
+	StartedAt         *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt        *time.Time                 `json:"finished_at,omitempty"`
+	Finalized         *nexumledger.FinalizedNode `json:"finalized,omitempty"`
+}
+
+// GateRunState records the verified Nexum AccordGate resolution for a pipeline gate.
+type GateRunState struct {
+	ID            string                   `json:"id"`
+	Status        string                   `json:"status"` // pending | resolved | failed
+	Phase         string                   `json:"phase,omitempty"`
+	WinningOption string                   `json:"winning_option,omitempty"`
+	AccordID      string                   `json:"accord_id,omitempty"`
+	OutcomeHash   string                   `json:"outcome_hash,omitempty"`
+	Votes         []nexumledger.AccordVote `json:"votes,omitempty"`
+	Error         string                   `json:"error,omitempty"`
+	Resolution    *nex.GateResolution      `json:"resolution,omitempty"`
+}
+
+// RunState is the complete persisted snapshot of one DAG run.
+type RunState struct {
+	RunID               string                   `json:"run_id"`
+	PipelineName        string                   `json:"pipeline_name"`
+	PipelineDescription string                   `json:"pipeline_description,omitempty"`
+	Pipeline            schema.Pipeline          `json:"pipeline"`
+	Layers              [][]string               `json:"layers"`
+	Inputs              map[string]string        `json:"inputs"`
+	WorkspaceURIs       []string                 `json:"workspace_uris,omitempty"`
+	Status              string                   `json:"status"`
+	Error               string                   `json:"error,omitempty"`
+	NexumGoalID         string                   `json:"nexum_goal_id,omitempty"`
+	NexumPlanHead       string                   `json:"nexum_plan_head,omitempty"`
+	CoordinatorConvID   string                   `json:"coordinator_conversation_id,omitempty"`
+	Nodes               map[string]*NodeRunState `json:"nodes"`
+	Gates               map[string]*GateRunState `json:"gates,omitempty"`
+	Events              []coordinator.Event      `json:"events,omitempty"`
+	NotifyStatus        string                   `json:"notify_status,omitempty"`
+	CreatedAt           time.Time                `json:"created_at"`
+	UpdatedAt           time.Time                `json:"updated_at"`
+	FinishedAt          *time.Time               `json:"finished_at,omitempty"`
+}
+
+// Manager owns DAG run lifecycle, persistence, cancellation, and checkpoint resume.
+type Manager struct {
+	ls               lsclient.API
+	swarms           *swarm.Manager
+	dataDir          string
+	vaultKey         []byte
+	pollInterval     time.Duration
+	forceLLMGoalGate bool
+
+	mu              sync.Mutex
+	coordFallbackMu sync.Mutex
+	runs            map[string]*RunState
+	cancels         map[string]context.CancelFunc
+	wg              sync.WaitGroup
+	onChange        atomic.Pointer[func(runID, status string)]
+}
+
+// SetChangeListener registers a lightweight non-blocking observer notified
+// whenever a DAG run snapshot is persisted.
+func (m *Manager) SetChangeListener(fn func(runID, status string)) {
+	if m == nil {
+		return
+	}
+	if fn == nil {
+		m.onChange.Store(nil)
+		return
+	}
+	m.onChange.Store(&fn)
+}
+
+// NewManager initializes the DAG run manager and loads prior persisted runs from dataDir.
+func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
+	if err := os.MkdirAll(filepath.Join(dataDir, "runs"), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "nexum"), 0o700); err != nil {
+		return nil, err
+	}
+	key, err := nexumledger.LoadOrCreateVaultKey(filepath.Join(dataDir, "vault.key"))
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{
+		ls:           ls,
+		dataDir:      dataDir,
+		vaultKey:     key,
+		pollInterval: 1200 * time.Millisecond,
+		runs:         make(map[string]*RunState),
+		cancels:      make(map[string]context.CancelFunc),
+	}
+	m.loadExistingRuns()
+	return m, nil
+}
+
+// SetPollInterval overrides the Coordinator watchdog interval (useful in tests).
+func (m *Manager) SetPollInterval(d time.Duration) {
+	if d > 0 {
+		m.pollInterval = d
+	}
+}
+
+// SetSwarmManager attaches the live Nexum Swarm manager so YAML DAG nodes with
+// swarm_mode: nexum can coordinate and settle interactive Nexum Swarms cleanly.
+func (m *Manager) SetSwarmManager(sm *swarm.Manager) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.swarms = sm
+}
+
+// SetForceLLMGoalGate forces LLM Goal-Gate re-judging even for Nexum Swarms whose
+// cryptographic task/Accord proofs are complete (useful for strict custom rubrics or tests).
+func (m *Manager) SetForceLLMGoalGate(force bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forceLLMGoalGate = force
+}
+
+// WaitAll blocks until all active background DAG run goroutines exit (for graceful shutdown/tests).
+func (m *Manager) WaitAll() { m.wg.Wait() }
+
+func (m *Manager) loadExistingRuns() {
+	entries, err := os.ReadDir(filepath.Join(m.dataDir, "runs"))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(m.dataDir, "runs", e.Name()))
+		if err != nil {
+			continue
+		}
+		var st RunState
+		if json.Unmarshal(raw, &st) == nil && st.RunID != "" {
+			// Any run left in "running" across a sidecar crash becomes resumable "failed".
+			if st.Status == RunStatusRunning || st.Status == RunStatusCancelling {
+				st.Status = RunStatusFailed
+				st.Error = "interrupted by sidecar restart (ready to resume from checkpoint)"
+				for _, n := range st.Nodes {
+					if n.Status == NodeStatusRunning {
+						n.Status = NodeStatusFailed
+						n.Error = "interrupted by sidecar restart"
+					}
+				}
+			}
+			m.runs[st.RunID] = &st
+		}
+	}
+}
+
+// ListRuns returns deep-cloned run snapshots sorted newest first.
+func (m *Manager) ListRuns() []*RunState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*RunState, 0, len(m.runs))
+	for _, r := range m.runs {
+		out = append(out, cloneRunState(r))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// GetRun returns a deep-cloned snapshot of runID.
+func (m *Manager) GetRun(runID string) (*RunState, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[runID]
+	if !ok {
+		return nil, false
+	}
+	return cloneRunState(r), true
+}
+
+// StartRun creates a new DAG run backed by a fresh encrypted Nexum ledger and launches
+// asynchronous execution.
+func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, suppliedInputs map[string]string, workspaceURIs []string) (*RunState, error) {
+	resolvedInputs, err := schema.ResolveInputs(plan.Pipeline, suppliedInputs)
+	if err != nil {
+		return nil, err
+	}
+	runID := newRunID()
+	now := time.Now().UTC()
+
+	nodes := make(map[string]*NodeRunState, len(plan.Pipeline.Nodes))
+	for _, n := range plan.Pipeline.Nodes {
+		ns := &NodeRunState{
+			ID:             n.ID,
+			Name:           n.Name,
+			Agent:          n.Agent,
+			SessionMode:    n.SessionMode,
+			SessionFrom:    n.SessionFrom,
+			Swarm:          n.Swarm,
+			SwarmMode:      n.SwarmMode,
+			ModelRequested: n.Model,
+			Status:         NodeStatusPending,
+		}
+		if strings.TrimSpace(n.Model) != "" {
+			res, err := m.ls.ResolveModel(ctx, n.Model)
+			if err != nil {
+				return nil, fmt.Errorf("node %q model resolution failed: %w", n.ID, err)
+			}
+			ns.ModelEnum = res.Enum
+			ns.ModelLabel = res.Label
+			ns.ModelWarning = res.Warning
+		}
+		nodes[n.ID] = ns
+	}
+	gates := make(map[string]*GateRunState, len(plan.Pipeline.Gates))
+	for _, g := range plan.Pipeline.Gates {
+		gates[g.ID] = &GateRunState{ID: g.ID, Status: "pending"}
+	}
+
+	st := &RunState{
+		RunID:               runID,
+		PipelineName:        plan.Pipeline.Name,
+		PipelineDescription: plan.Pipeline.Description,
+		Pipeline:            plan.Pipeline,
+		Layers:              plan.Layers,
+		Inputs:              resolvedInputs,
+		WorkspaceURIs:       slices.Clone(workspaceURIs),
+		Status:              RunStatusRunning,
+		Nodes:               nodes,
+		Gates:               gates,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	m.mu.Lock()
+	m.runs[runID] = st
+	runCtx, cancel := context.WithCancel(context.Background())
+	m.cancels[runID] = cancel
+	m.persistLocked(st)
+	snap := cloneRunState(st)
+	m.mu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.executeRun(runCtx, plan, runID)
+	}()
+	return snap, nil
+}
+
+// ResumeRun re-executes failed, cancelled, or pending nodes of a prior run while
+// preserving completed upstream outputs, conversation IDs, and Nexum digests.
+func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error) {
+	m.mu.Lock()
+	st, ok := m.runs[runID]
+	if !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("run %q not found", runID)
+	}
+	if st.Status == RunStatusRunning {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("run %q is already running", runID)
+	}
+	plan, err := schema.Validate(st.Pipeline)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("revalidate stored pipeline: %w", err)
+	}
+	st.Status = RunStatusRunning
+	st.Error = ""
+	st.FinishedAt = nil
+	st.UpdatedAt = time.Now().UTC()
+	for _, n := range st.Nodes {
+		if n.Status == NodeStatusFailed || n.Status == NodeStatusCancelled || n.Status == NodeStatusSkipped {
+			n.Status = NodeStatusPending
+			n.Error = ""
+			n.Outcome = ""
+			n.FinishedAt = nil
+		}
+	}
+	for _, g := range st.Gates {
+		if g.Status != "resolved" {
+			g.Status = "pending"
+			g.Error = ""
+		}
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	m.cancels[runID] = cancel
+	m.persistLocked(st)
+	snap := cloneRunState(st)
+	m.mu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.executeRun(runCtx, plan, runID)
+	}()
+	return snap, nil
+}
+
+// CancelRun cancels an active run and best-effort cancels running Antigravity conversations.
+func (m *Manager) CancelRun(runID string) error {
+	m.mu.Lock()
+	st, ok := m.runs[runID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("run %q not found", runID)
+	}
+	cancel := m.cancels[runID]
+	var activeConvs []string
+	for _, n := range st.Nodes {
+		if n.Status == NodeStatusRunning && n.ConversationID != "" {
+			activeConvs = append(activeConvs, n.ConversationID)
+		}
+	}
+	if st.Status == RunStatusRunning {
+		st.Status = RunStatusCancelling
+		st.UpdatedAt = time.Now().UTC()
+		m.persistLocked(st)
+	}
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	for _, cid := range activeConvs {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = m.ls.CancelCascadeInvocation(cCtx, cid, true)
+		cCancel()
+	}
+	return nil
+}
+
+func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, runID string) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.cancels, runID)
+		m.mu.Unlock()
+	}()
+
+	m.mu.Lock()
+	st := m.runs[runID]
+	inputs := st.Inputs
+	wsURIs := slices.Clone(st.WorkspaceURIs)
+	m.mu.Unlock()
+
+	// Open encrypted Nexum v2.4.0 ledger for this run.
+	ledgerRunKey := runID
+	if st.NexumGoalID != "" {
+		// On resume, open a fresh ledger namespace so immutable PlanRevisions don't collide on nonces.
+		ledgerRunKey = runID + "-resume-" + fmt.Sprintf("%d", time.Now().Unix())
+	}
+	ledger, err := nexumledger.OpenRunLedger(
+		filepath.Join(m.dataDir, "nexum"),
+		ledgerRunKey,
+		plan.Pipeline.Description,
+		fmt.Sprintf("pipeline=%s permission_policy=%s", plan.Pipeline.Name, plan.Pipeline.Coordinator.PermissionPolicy),
+		"Verify all node handoffs via ProtocolV2 and AccordGates",
+		m.vaultKey,
+	)
+	if err != nil {
+		m.finishRun(runID, RunStatusFailed, fmt.Sprintf("open nexum ledger: %v", err))
+		return
+	}
+
+	m.mu.Lock()
+	st.NexumGoalID = ledger.GoalID()
+	st.NexumPlanHead = ledger.PlanHead()
+	m.persistLocked(st)
+	m.mu.Unlock()
+
+	// Re-anchor already-completed upstream nodes on Resume so downstream TaskDependency pins stay valid.
+	m.rehydrateCompletedIntoLedger(runID, plan, ledger)
+
+	sup := coordinator.NewSupervisor(
+		m.ls,
+		plan.Pipeline.Coordinator,
+		runID,
+		plan.Pipeline.Name,
+		nonEmpty(plan.Pipeline.Description, plan.Pipeline.Name),
+		wsURIs,
+		func(ev coordinator.Event) {
+			m.mu.Lock()
+			st := m.runs[runID]
+			st.Events = append(st.Events, ev)
+			if cid := ev.ConversationID; cid != "" {
+				st.UpdatedAt = time.Now().UTC()
+			}
+			m.persistLocked(st)
+			m.mu.Unlock()
+		},
+	)
+	sup.SetPollInterval(m.pollInterval)
+
+	maxConc := plan.Pipeline.Defaults.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = 4
+	}
+	sem := make(chan struct{}, maxConc)
+	wakeCh := make(chan struct{}, len(plan.Pipeline.Nodes)*2+4)
+	signalWake := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	inFlight := 0
+	var runErr string
+	var inFlightMu sync.Mutex
+	failFastTriggered := false
+
+	for {
+		// 1. Evaluate any pending Nexum AccordGates whose voters are all finished.
+		m.tryResolveGates(runID, plan, ledger)
+
+		// 2. Determine which pending nodes are ready, blocked-impossible (skip), or still waiting.
+		var toLaunch []schema.NodeSpec
+		pendingCount := 0
+		m.mu.Lock()
+		for _, id := range plan.TopoOrder {
+			ns := st.Nodes[id]
+			if ns.Status != NodeStatusPending {
+				continue
+			}
+			if ctx.Err() != nil || failFastTriggered {
+				ns.Status = NodeStatusCancelled
+				continue
+			}
+			spec := plan.NodesByID[id]
+			readyState := m.evaluateReadinessLocked(st, spec)
+			switch readyState {
+			case "ready":
+				// Check optional `condition:` expression before launching.
+				tmplCtx := m.buildTemplateContextLocked(st, inputs)
+				condOK, condErr := schema.EvaluateCondition(spec.Condition, tmplCtx)
+				if condErr != nil {
+					ns.Status = NodeStatusFailed
+					ns.Error = fmt.Sprintf("condition evaluation error: %v", condErr)
+					if spec.OnFailure == schema.OnFailureFailFast {
+						failFastTriggered = true
+						runErr = ns.Error
+					}
+					continue
+				}
+				if !condOK {
+					ns.Status = NodeStatusSkipped
+					ns.Assessment = "skipped: condition evaluated to false (" + spec.Condition + ")"
+					continue
+				}
+				now := time.Now().UTC()
+				ns.Status = NodeStatusRunning
+				ns.StartedAt = &now
+				toLaunch = append(toLaunch, spec)
+			case "impossible":
+				ns.Status = NodeStatusSkipped
+				ns.Assessment = "skipped: upstream outcome or AccordGate branch not selected"
+			case "waiting":
+				pendingCount++
+			}
+		}
+		m.persistLocked(st)
+		m.mu.Unlock()
+
+		for _, spec := range toLaunch {
+			inFlightMu.Lock()
+			inFlight++
+			inFlightMu.Unlock()
+
+			go func(node schema.NodeSpec) {
+				sem <- struct{}{}
+				defer func() {
+					<-sem
+					inFlightMu.Lock()
+					inFlight--
+					inFlightMu.Unlock()
+					signalWake()
+				}()
+
+				err := m.runSingleNode(ctx, runID, plan, node, inputs, wsURIs, ledger, sup)
+				if err != nil {
+					m.mu.Lock()
+					if node.OnFailure == schema.OnFailureFailFast && ctx.Err() == nil {
+						failFastTriggered = true
+						if runErr == "" {
+							runErr = fmt.Sprintf("node %q failed: %v", node.ID, err)
+						}
+					}
+					m.mu.Unlock()
+				}
+			}(spec)
+		}
+
+		inFlightMu.Lock()
+		active := inFlight
+		inFlightMu.Unlock()
+
+		if active == 0 && len(toLaunch) == 0 {
+			if pendingCount == 0 {
+				break
+			}
+			// Re-check gates one more time before concluding deadlock/skip.
+			if m.tryResolveGates(runID, plan, ledger) {
+				continue
+			}
+			// Any remaining pending nodes have unsatisfiable deps (e.g. deadlocked gate).
+			m.mu.Lock()
+			for _, id := range plan.TopoOrder {
+				if st.Nodes[id].Status == NodeStatusPending {
+					st.Nodes[id].Status = NodeStatusSkipped
+					st.Nodes[id].Assessment = "skipped: upstream dependencies or AccordGate did not unlock"
+				}
+			}
+			m.persistLocked(st)
+			m.mu.Unlock()
+			break
+		}
+
+		select {
+		case <-wakeCh:
+		case <-ctx.Done():
+			// Wait for in-flight goroutines to notice cancellation and exit cleanly.
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+
+	// Capture final coordinator conv ID & Nexum plan head.
+	m.mu.Lock()
+	if ccid := sup.CoordinatorConversationID(); ccid != "" {
+		st.CoordinatorConvID = ccid
+	}
+	st.NexumPlanHead = ledger.PlanHead()
+	m.mu.Unlock()
+
+	finalStatus := RunStatusCompleted
+	if ctx.Err() != nil {
+		finalStatus = RunStatusCancelled
+		if runErr == "" {
+			runErr = "cancelled by user"
+		}
+	} else if runErr != "" {
+		finalStatus = RunStatusFailed
+	} else {
+		// Check if any node failed even under on_failure=continue.
+		m.mu.Lock()
+		for _, n := range st.Nodes {
+			if n.Status == NodeStatusFailed {
+				finalStatus = RunStatusFailed
+				if runErr == "" {
+					runErr = fmt.Sprintf("node %q failed: %s", n.ID, n.Error)
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	m.finishRun(runID, finalStatus, runErr)
+}
+
+func (m *Manager) finishRun(runID, status, errMsg string) {
+	now := time.Now().UTC()
+	var notifySpec schema.NotifySpec
+	var summary string
+
+	m.mu.Lock()
+	st := m.runs[runID]
+	st.Status = status
+	st.Error = errMsg
+	st.FinishedAt = &now
+	st.UpdatedAt = now
+	notifySpec = st.Pipeline.Notify
+	tmplCtx := m.buildTemplateContextLocked(st, st.Inputs)
+	summary = formatRunSummary(st)
+	m.persistLocked(st)
+	m.mu.Unlock()
+
+	contact := strings.TrimSpace(schema.RenderTemplate(notifySpec.ComlinkContact, tmplCtx))
+
+	// Optional opt-in Comlink terminal notification.
+	shouldNotify := contact != "" &&
+		((status == RunStatusCompleted && notifySpec.OnComplete) ||
+			((status == RunStatusFailed || status == RunStatusCancelled) && notifySpec.OnFailure))
+	if shouldNotify {
+		if err := notify.SendComlink(context.Background(), contact, summary); err != nil {
+			m.mu.Lock()
+			st.NotifyStatus = "comlink notify warning: " + err.Error()
+			m.persistLocked(st)
+			m.mu.Unlock()
+		} else {
+			m.mu.Lock()
+			st.NotifyStatus = "notified " + contact
+			m.persistLocked(st)
+			m.mu.Unlock()
+		}
+	}
+}
+
+func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) string {
+	for _, dep := range spec.DependsOn {
+		up := st.Nodes[dep.Node]
+		if up == nil {
+			return "impossible"
+		}
+		switch up.Status {
+		case NodeStatusPending, NodeStatusRunning:
+			return "waiting"
+		case NodeStatusSkipped, NodeStatusCancelled:
+			return "impossible"
+		case NodeStatusFailed:
+			if dep.Outcome != schema.OutcomeAny {
+				return "impossible"
+			}
+		case NodeStatusCompleted:
+			if dep.Outcome != schema.OutcomeAny && up.Outcome != dep.Outcome {
+				return "impossible"
+			}
+		}
+	}
+	for _, gd := range spec.GateDependencies {
+		gs := st.Gates[gd.Gate]
+		if gs == nil {
+			return "impossible"
+		}
+		if gs.Status == "pending" {
+			return "waiting"
+		}
+		if gs.Status != "resolved" {
+			return "impossible"
+		}
+		if gd.RequiredPhase != "" && gs.Phase != gd.RequiredPhase {
+			return "impossible"
+		}
+		if gd.RequiredPhase == "decided" && gd.Option != "" && gs.WinningOption != gd.Option {
+			return "impossible"
+		}
+	}
+	return "ready"
+}
+
+func (m *Manager) tryResolveGates(runID string, plan *schema.ValidatedPlan, ledger *nexumledger.RunLedger) bool {
+	resolvedAny := false
+	for _, g := range plan.Pipeline.Gates {
+		m.mu.Lock()
+		st := m.runs[runID]
+		gs := st.Gates[g.ID]
+		if gs == nil || gs.Status != "pending" {
+			m.mu.Unlock()
+			continue
+		}
+		allDone := true
+		anyFailed := false
+		voterOutputs := make(map[string]string, len(g.Voters))
+		for _, vID := range g.Voters {
+			vn := st.Nodes[vID]
+			if vn == nil || vn.Status == NodeStatusPending || vn.Status == NodeStatusRunning {
+				allDone = false
+				break
+			}
+			if vn.Status != NodeStatusCompleted {
+				anyFailed = true
+			}
+			voterOutputs[vID] = vn.Output
+		}
+		m.mu.Unlock()
+
+		if !allDone {
+			continue
+		}
+		if anyFailed {
+			m.mu.Lock()
+			gs.Status = "failed"
+			gs.Error = "one or more voter nodes did not complete"
+			m.persistLocked(st)
+			m.mu.Unlock()
+			resolvedAny = true
+			continue
+		}
+
+		votes := make([]nexumledger.AccordVote, 0, len(g.Voters))
+		for _, vID := range g.Voters {
+			opt, vetoOpt := extractAccordVote(voterOutputs[vID], g.Options)
+			votes = append(votes, nexumledger.AccordVote{
+				VoterNodeID: vID,
+				OptionID:    opt,
+				VetoOption:  vetoOpt,
+				Rationale:   fmt.Sprintf("voter %s output vote=%s", vID, opt),
+			})
+		}
+
+		res, err := ledger.ResolveAccordGate(g, votes)
+		m.mu.Lock()
+		if err != nil {
+			gs.Status = "failed"
+			gs.Error = err.Error()
+		} else {
+			gs.Status = "resolved"
+			gs.Phase = string(res.Phase)
+			gs.WinningOption = res.WinningOptionID
+			gs.AccordID = res.AccordID
+			gs.OutcomeHash = res.OutcomeHash
+			gs.Votes = votes
+			gs.Resolution = res
+			st.NexumPlanHead = ledger.PlanHead()
+		}
+		m.persistLocked(st)
+		m.mu.Unlock()
+		resolvedAny = true
+	}
+	return resolvedAny
+}
+
+func (m *Manager) runSingleNode(
+	ctx context.Context,
+	runID string,
+	plan *schema.ValidatedPlan,
+	node schema.NodeSpec,
+	inputs map[string]string,
+	wsURIs []string,
+	ledger *nexumledger.RunLedger,
+	sup *coordinator.Supervisor,
+) error {
+	// Gather cryptographically pinned upstream TaskHandoffs + render templates.
+	m.mu.Lock()
+	st := m.runs[runID]
+	tmplCtx := m.buildTemplateContextLocked(st, inputs)
+	ns := st.Nodes[node.ID]
+	modelEnum := ns.ModelEnum
+
+	var pinnedDeps []nexumledger.PinnedDep
+	var upstreamInputs []nex.NamedArtifact
+	for _, dep := range node.DependsOn {
+		up := st.Nodes[dep.Node]
+		if up != nil && up.Finalized != nil {
+			verifiedArt, err := nexumledger.VerifyUpstreamInput(*up.Finalized, dep.Node, up.Output)
+			if err != nil {
+				ns.Status = NodeStatusFailed
+				ns.Error = fmt.Sprintf("upstream Nexum handoff verification failed for %q: %v", dep.Node, err)
+				now := time.Now().UTC()
+				ns.FinishedAt = &now
+				m.persistLocked(st)
+				m.mu.Unlock()
+				return err
+			}
+			upstreamInputs = append(upstreamInputs, verifiedArt)
+			pinnedDeps = append(pinnedDeps, nexumledger.PinnedDep{
+				Input:      dep.Node,
+				TaskID:     up.Finalized.TaskID,
+				ProtocolID: up.Finalized.ProtocolID,
+				Head:       up.Finalized.Head,
+				Slot:       up.Finalized.Slot,
+				Digest:     up.Finalized.Digest,
+				Outcome:    up.Finalized.Outcome,
+			})
+		}
+	}
+	var nexGateDeps []nex.TaskGateDependency
+	for _, gd := range node.GateDependencies {
+		nexGateDeps = append(nexGateDeps, nex.TaskGateDependency{
+			GateID:        gd.Gate,
+			RequiredPhase: nex.AccordPhase(gd.RequiredPhase),
+			OptionID:      gd.Option,
+		})
+	}
+	var sessionFromConvID string
+	var sessionFromStep int32
+	if node.SessionFrom != "" {
+		if up := st.Nodes[node.SessionFrom]; up != nil {
+			sessionFromConvID = up.ConversationID
+			sessionFromStep = up.EndStepIndex
+		}
+	}
+	m.mu.Unlock()
+
+	renderedPrompt := schema.RenderTemplate(node.Prompt, tmplCtx)
+	renderedGoal := schema.RenderTemplate(nonEmpty(node.Goal, node.Name), tmplCtx)
+	renderedAcceptance := schema.RenderTemplate(nonEmpty(node.AcceptanceCriteria, "Satisfy prompt thoroughly"), tmplCtx)
+
+	isNexumSwarm := node.SwarmMode == schema.SwarmModeNexum
+	if isNexumSwarm {
+		renderedPrompt = nexumSwarmDirective(plan.Pipeline.Name, node.ID, renderedGoal) + "\n\n" + renderedPrompt
+	}
+
+	maxAttempts := node.MaxRetries + 1
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+
+	var lastErr error
+	for attemptIdx := 0; attemptIdx < maxAttempts; attemptIdx++ {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
+		attempt, err := ledger.RegisterAndClaimTask(node.ID, renderedGoal, renderedAcceptance, pinnedDeps, nexGateDeps, uint64(attemptIdx))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		// Acquire or reuse conversation based on SessionMode.
+		var convID string
+		switch node.SessionMode {
+		case schema.SessionModeContinue:
+			if sessionFromConvID == "" {
+				lastErr = fmt.Errorf("continue_session from %q has no conversation ID", node.SessionFrom)
+				continue
+			}
+			convID = sessionFromConvID
+		case schema.SessionModeFork:
+			if sessionFromConvID == "" {
+				lastErr = fmt.Errorf("fork_session from %q has no conversation ID", node.SessionFrom)
+				continue
+			}
+			convID, err = m.ls.StartCascade(ctx, lsclient.StartCascadeParams{
+				AgentName:      node.Agent,
+				RequestedModel: modelEnum,
+				WorkspaceURIs:  wsURIs,
+				Tags:           []string{"nectere", "dag-run:" + runID, "dag-node:" + node.ID},
+				ForkFromID:     sessionFromConvID,
+				ForkStepIndex:  sessionFromStep,
+				Title:          fmt.Sprintf("[Nectere Fork] %s / %s", plan.Pipeline.Name, node.Name),
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+		default: // new_session
+			convID, err = m.ls.StartCascade(ctx, lsclient.StartCascadeParams{
+				AgentName:      node.Agent,
+				RequestedModel: modelEnum,
+				WorkspaceURIs:  wsURIs,
+				Tags:           []string{"nectere", "dag-run:" + runID, "dag-node:" + node.ID},
+				Title:          fmt.Sprintf("[Nectere] %s / %s", plan.Pipeline.Name, node.Name),
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+		}
+
+		m.mu.Lock()
+		ns := st.Nodes[node.ID]
+		ns.ConversationID = convID
+		ns.Attempts = attemptIdx + 1
+		ns.NexumTaskID = attempt.Task.ID()
+		ns.NexumProtocolID = attempt.Lease.ProtocolID
+		st.NexumPlanHead = ledger.PlanHead()
+		st.UpdatedAt = time.Now().UTC()
+		m.persistLocked(st)
+		m.mu.Unlock()
+
+		var waitSwarm func(context.Context, string) (string, error)
+		if isNexumSwarm {
+			waitSwarm = func(wctx context.Context, cid string) (string, error) {
+				return m.waitForNexumSwarmSettled(wctx, runID, node.ID, cid)
+			}
+		}
+
+		var execRes coordinator.NodeExecResult
+		if isNexumSwarm && plan.Pipeline.Coordinator.IsEnabled() && !node.SkipGoalGate {
+			// Run turn 1 with SkipGoalGate=true so Zero-HITL watchInteractions +
+			// waitForNexumSwarmSettled execute without cold-booting dag-coordinator.
+			// After settlement, deterministically verify all Nexum task/Accord proofs;
+			// only invoke the LLM Goal-Gate judge on fallback!
+			turn1Node := node
+			turn1Node.SkipGoalGate = true
+			execRes, err = sup.RunNodeToGoal(ctx, coordinator.NodeExecRequest{
+				RunID:            runID,
+				PipelineName:     plan.Pipeline.Name,
+				Node:             turn1Node,
+				NodeConvID:       convID,
+				Prompt:           renderedPrompt,
+				ModelEnum:        modelEnum,
+				Goal:             renderedGoal,
+				Acceptance:       renderedAcceptance,
+				IsInitialSwarm:   false,
+				WaitSwarmSettled: waitSwarm,
+			})
+			if err == nil {
+				fastOK, fastAssessment, fallbackReason := m.verifyNexumSwarmGoalGate(execRes.NexumSwarmID, node, execRes.Output)
+				if fastOK {
+					execRes.Outcome = nex.TaskAccepted
+					execRes.Assessment = fastAssessment
+					m.replaceProvisionalGoalGateEvent(runID, node.ID, coordinator.Event{
+						Timestamp:      time.Now().UTC(),
+						NodeID:         node.ID,
+						ConversationID: convID,
+						Kind:           "goal_gate_accept",
+						Summary:        "Nexum cryptographic Goal-Gate fast-path ACCEPTED (bypassed LLM judge)",
+						Detail:         fastAssessment,
+					})
+				} else {
+					m.dropProvisionalGoalGateEvent(runID, node.ID)
+					execRes, err = m.runNexumFallbackGoalGate(
+						ctx, runID, plan, node, convID, modelEnum, wsURIs,
+						renderedGoal, renderedAcceptance, fallbackReason, execRes, sup, waitSwarm,
+					)
+				}
+			}
+		} else {
+			execRes, err = sup.RunNodeToGoal(ctx, coordinator.NodeExecRequest{
+				RunID:            runID,
+				PipelineName:     plan.Pipeline.Name,
+				Node:             node,
+				NodeConvID:       convID,
+				Prompt:           renderedPrompt,
+				ModelEnum:        modelEnum,
+				Goal:             renderedGoal,
+				Acceptance:       renderedAcceptance,
+				IsInitialSwarm:   node.Swarm && !isNexumSwarm,
+				WaitSwarmSettled: waitSwarm,
+			})
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		fin, err := ledger.CompleteAttempt(attempt, execRes.Outcome, execRes.Output, execRes.Assessment, upstreamInputs)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		now := time.Now().UTC()
+		m.mu.Lock()
+		ns = st.Nodes[node.ID]
+		ns.Status = NodeStatusCompleted
+		ns.Outcome = string(fin.Outcome)
+		ns.Output = execRes.Output
+		ns.Assessment = execRes.Assessment
+		ns.EndStepIndex = execRes.EndStepIndex
+		ns.Turns = execRes.Turns
+		ns.QuestionsAnswered = execRes.QuestionsAnswered
+		ns.PermissionsSolved = execRes.PermissionsSolved
+		if execRes.NexumSwarmID != "" {
+			ns.NexumSwarmID = execRes.NexumSwarmID
+		}
+		ns.NexumHead = fin.Head
+		ns.HandoffDigest = fin.Digest
+		ns.Finalized = fin
+		ns.FinishedAt = &now
+		if ccid := sup.CoordinatorConversationID(); ccid != "" {
+			st.CoordinatorConvID = ccid
+		}
+		st.UpdatedAt = now
+		m.persistLocked(st)
+		m.mu.Unlock()
+		return nil
+	}
+
+	now := time.Now().UTC()
+	m.mu.Lock()
+	ns = st.Nodes[node.ID]
+	if ctx.Err() != nil {
+		ns.Status = NodeStatusCancelled
+	} else {
+		ns.Status = NodeStatusFailed
+	}
+	if lastErr != nil {
+		ns.Error = lastErr.Error()
+	}
+	ns.FinishedAt = &now
+	st.UpdatedAt = now
+	m.persistLocked(st)
+	m.mu.Unlock()
+	return lastErr
+}
+
+func (m *Manager) rehydrateCompletedIntoLedger(runID string, plan *schema.ValidatedPlan, ledger *nexumledger.RunLedger) {
+	m.mu.Lock()
+	st := m.runs[runID]
+	completedNodes := make([]schema.NodeSpec, 0)
+	for _, id := range plan.TopoOrder {
+		if st.Nodes[id].Status == NodeStatusCompleted {
+			completedNodes = append(completedNodes, plan.NodesByID[id])
+		}
+	}
+	m.mu.Unlock()
+
+	for _, node := range completedNodes {
+		m.mu.Lock()
+		ns := st.Nodes[node.ID]
+		out := ns.Output
+		outcome := nex.TaskOutcome(ns.Outcome)
+		if outcome == "" {
+			outcome = nex.TaskAccepted
+		}
+		var pinned []nexumledger.PinnedDep
+		var upstreamArts []nex.NamedArtifact
+		for _, dep := range node.DependsOn {
+			up := st.Nodes[dep.Node]
+			if up != nil && up.Finalized != nil {
+				if art, err := nexumledger.VerifyUpstreamInput(*up.Finalized, dep.Node, up.Output); err == nil {
+					upstreamArts = append(upstreamArts, art)
+					pinned = append(pinned, nexumledger.PinnedDep{
+						Input:      dep.Node,
+						TaskID:     up.Finalized.TaskID,
+						ProtocolID: up.Finalized.ProtocolID,
+						Head:       up.Finalized.Head,
+						Slot:       up.Finalized.Slot,
+						Digest:     up.Finalized.Digest,
+						Outcome:    up.Finalized.Outcome,
+					})
+				}
+			}
+		}
+		m.mu.Unlock()
+
+		attempt, err := ledger.RegisterAndClaimTask(node.ID, nonEmpty(node.Goal, node.Name), nonEmpty(node.AcceptanceCriteria, "resumed checkpoint"), pinned, nil, 0)
+		if err != nil {
+			continue
+		}
+		fin, err := ledger.CompleteAttempt(attempt, outcome, out, "rehydrated from checkpoint", upstreamArts)
+		if err != nil {
+			continue
+		}
+		m.mu.Lock()
+		ns.Finalized = fin
+		ns.NexumTaskID = fin.TaskID
+		ns.NexumProtocolID = fin.ProtocolID
+		ns.NexumHead = fin.Head
+		ns.HandoffDigest = fin.Digest
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) buildTemplateContextLocked(st *RunState, inputs map[string]string) schema.NodeTemplateContext {
+	ws := ""
+	if len(st.WorkspaceURIs) > 0 {
+		ws = st.WorkspaceURIs[0]
+	}
+	nodeCtx := make(map[string]schema.NodeOutputContext, len(st.Nodes))
+	for id, n := range st.Nodes {
+		nodeCtx[id] = schema.NodeOutputContext{
+			Output:         n.Output,
+			ConversationID: n.ConversationID,
+			HandoffDigest:  n.HandoffDigest,
+			Outcome:        n.Outcome,
+		}
+	}
+	return schema.NodeTemplateContext{
+		RunID:     st.RunID,
+		Workspace: ws,
+		Inputs:    inputs,
+		Nodes:     nodeCtx,
+	}
+}
+
+func (m *Manager) persistLocked(st *RunState) {
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	target := filepath.Join(m.dataDir, "runs", st.RunID+".json")
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, target)
+	if fn := m.onChange.Load(); fn != nil && *fn != nil {
+		(*fn)(st.RunID, st.Status)
+	}
+}
+
+var (
+	accordVoteRe = regexp.MustCompile(`(?im)^\s*(?:\*\*)?ACCORD_VOTE(?:\*\*)?\s*:\s*([a-zA-Z0-9_-]+)`)
+	accordVetoRe = regexp.MustCompile(`(?im)^\s*(?:\*\*)?ACCORD_VETO(?:\*\*)?\s*:\s*([a-zA-Z0-9_-]+)`)
+)
+
+func extractAccordVote(output string, options []string) (vote string, veto string) {
+	if m := accordVoteRe.FindStringSubmatch(output); len(m) >= 2 {
+		cand := strings.ToLower(strings.TrimSpace(m[1]))
+		for _, opt := range options {
+			if strings.EqualFold(opt, cand) {
+				vote = opt
+				break
+			}
+		}
+	}
+	if m := accordVetoRe.FindStringSubmatch(output); len(m) >= 2 {
+		cand := strings.ToLower(strings.TrimSpace(m[1]))
+		for _, opt := range options {
+			if strings.EqualFold(opt, cand) {
+				veto = opt
+				break
+			}
+		}
+	}
+	if vote == "" {
+		// Fall back to VERDICT: PASS / NEEDS_REVISION or first option.
+		up := strings.ToUpper(output)
+		for _, opt := range options {
+			lo := strings.ToLower(opt)
+			if strings.Contains(up, "VERDICT: NEEDS_REVISION") && (strings.Contains(lo, "revis") || strings.Contains(lo, "reject")) {
+				vote = opt
+				break
+			}
+			if strings.Contains(up, "VERDICT: PASS") && (strings.Contains(lo, "approv") || strings.Contains(lo, "pass")) {
+				vote = opt
+				break
+			}
+		}
+	}
+	if vote == "" && len(options) > 0 {
+		vote = options[0]
+	}
+	return vote, veto
+}
+
+func formatRunSummary(st *RunState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Nectere run %s (%s): %s\n", st.RunID, st.PipelineName, strings.ToUpper(st.Status))
+	if st.Error != "" {
+		fmt.Fprintf(&b, "Error: %s\n", st.Error)
+	}
+	for _, layer := range st.Layers {
+		for _, id := range layer {
+			n := st.Nodes[id]
+			fmt.Fprintf(&b, "- %s: %s (outcome=%s, model=%s, digest=%.12s)\n", id, n.Status, n.Outcome, nonEmpty(n.ModelLabel, n.ModelRequested), n.HandoffDigest)
+		}
+	}
+	return b.String()
+}
+
+func cloneRunState(st *RunState) *RunState {
+	raw, _ := json.Marshal(st)
+	var cp RunState
+	_ = json.Unmarshal(raw, &cp)
+	return &cp
+}
+
+func newRunID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("dag-%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(b[:]))
+}
+
+func nonEmpty(s, fallback string) string {
+	if strings.TrimSpace(s) != "" {
+		return s
+	}
+	return fallback
+}
+
+func nexumSwarmDirective(pipelineName, nodeID, goal string) string {
+	return fmt.Sprintf(`<nectere_nexum_swarm_mode pipeline=%q node=%q>
+Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_nectere`"+` MCP server tools (`+"`nex_*`"+`). Do NOT call Antigravity's built-in `+"`swarm`"+` tool.
+1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
+2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call (using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
+3. Spawn independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`, at least 1 Anthropic such as `+"`opus-low`"+`/`+"`opus-high`"+` and 1 Google such as `+"`hydrogen-high`"+`) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
+   - Cost-optimal public model ladder (`+"`flash-lite -> hydrogen-medium -> hydrogen-high -> neon-xhigh`"+`): `+"`trivial`"+` -> `+"`flash-lite`"+` (reusing `+"`nexum-worker`"+` with `+"`model=\"flash-lite\"`"+` for recon, inventory, extraction, summary, and mechanical shards), `+"`standard`"+` -> `+"`hydrogen-medium`"+`, `+"`complex`"+` -> `+"`hydrogen-high`"+` (or `+"`neon-high`"+`/`+"`neon-xhigh`"+` for narrow <=5 deep tasks), `+"`critical`"+` -> `+"`neon-xhigh`"+`. With `+"`auto_escalate: true`"+`, blocking dissents or idle-lease stalls automatically promote the worker one rung up the ladder up to `+"`neon-xhigh`"+`.
+   - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
+4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
+5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
+</nectere_nexum_swarm_mode>`, pipelineName, nodeID, pipelineName+" / "+nodeID, goal)
+}
+
+func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, convID string) (string, error) {
+	m.mu.Lock()
+	sm := m.swarms
+	poll := m.pollInterval
+	m.mu.Unlock()
+	if sm == nil {
+		return "", nil
+	}
+	if poll <= 0 {
+		poll = 1200 * time.Millisecond
+	}
+
+	var lastSwarmID string
+	idleTicks := 0
+	for {
+		// O(1) zero-clone lookup of the swarm linked to convID.
+		sid, ok := sm.SwarmIDForConversation(convID)
+		if !ok || sid == "" {
+			return lastSwarmID, nil
+		}
+		if sid != lastSwarmID {
+			lastSwarmID = sid
+			m.mu.Lock()
+			if st, exists := m.runs[runID]; exists {
+				if ns := st.Nodes[nodeID]; ns != nil && ns.NexumSwarmID != lastSwarmID {
+					ns.NexumSwarmID = lastSwarmID
+					st.UpdatedAt = time.Now().UTC()
+					m.persistLocked(st)
+				}
+			}
+			m.mu.Unlock()
+		}
+
+		// Zero-clone status check via lightweight SwarmSummary metadata.
+		status, found := swarmStatusByID(sm, sid)
+		if !found {
+			return lastSwarmID, nil
+		}
+		if status != swarm.SwarmStatusActive {
+			if _, err := m.ls.WaitForConversationFullyIdle(ctx, convID, true); err != nil {
+				return lastSwarmID, err
+			}
+			return lastSwarmID, nil
+		}
+
+		// Check SwarmSettled first (zero-clone); only inspect coordinator wait state
+		// when all workers are already idle/killed.
+		if sm.SwarmSettled(sid) {
+			coordWaiting := false
+			if snap, exists := sm.GetSwarm(sid); exists && snap != nil {
+				if cm, ok := snap.Members[swarm.RoleCoordinator]; ok && cm != nil && cm.State == swarm.MemberStateWaiting {
+					coordWaiting = true
+				}
+			}
+			if !coordWaiting {
+				idleTicks++
+				if idleTicks >= 2 {
+					return lastSwarmID, nil
+				}
+			} else {
+				idleTicks = 0
+			}
+		} else {
+			idleTicks = 0
+		}
+
+		select {
+		case <-ctx.Done():
+			return lastSwarmID, ctx.Err()
+		case <-time.After(poll):
+		}
+		if _, err := m.ls.WaitForConversationFullyIdle(ctx, convID, true); err != nil {
+			return lastSwarmID, err
+		}
+	}
+}
+
+func swarmStatusByID(sm *swarm.Manager, swarmID string) (string, bool) {
+	for _, sum := range sm.ListSwarmSummaries() {
+		if sum.SwarmID == swarmID {
+			return sum.Status, true
+		}
+	}
+	return "", false
+}
+
+func (m *Manager) forceLLMGoalGateEnabled(node schema.NodeSpec) bool {
+	m.mu.Lock()
+	forced := m.forceLLMGoalGate
+	m.mu.Unlock()
+	if forced {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_FORCE_LLM_GOAL_GATE"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	combined := strings.ToLower(node.AcceptanceCriteria + "\n" + node.Goal)
+	return strings.Contains(combined, "force_llm_goal_gate") ||
+		strings.Contains(combined, "require_llm_goal_gate") ||
+		strings.Contains(combined, "llm_goal_gate: required")
+}
+
+// verifyNexumSwarmGoalGate deterministically verifies whether a completed Nexum Swarm
+// satisfies every cryptographic proof invariant required to bypass the LLM Goal-Gate judge:
+//
+//	(a) at least 1 task was declared,
+//	(b) EVERY declared task is finalized as accepted with a non-empty ResultHash and
+//	    passes offline VerifySwarmProofs (AllVerified == true),
+//	(c) ZERO Accords remain open and every Accord resolved cleanly to decided (not deadlocked/expired),
+//	(d) no explicit force_llm_goal_gate / custom rubric override requires LLM re-judging.
+func (m *Manager) verifyNexumSwarmGoalGate(swarmID string, node schema.NodeSpec, output string) (ok bool, assessment string, fallbackReason string) {
+	if m.forceLLMGoalGateEnabled(node) {
+		return false, "", "force_llm_goal_gate override active"
+	}
+	if strings.TrimSpace(output) == "" {
+		return false, "", "node produced empty final output"
+	}
+	m.mu.Lock()
+	sm := m.swarms
+	m.mu.Unlock()
+	if sm == nil || strings.TrimSpace(swarmID) == "" {
+		return false, "", "no Nexum swarm linked to node"
+	}
+	snap, exists := sm.GetSwarm(swarmID)
+	if !exists || snap == nil {
+		return false, "", fmt.Sprintf("swarm %q snapshot unavailable", swarmID)
+	}
+	if snap.Status != swarm.SwarmStatusCompleted {
+		return false, "", fmt.Sprintf("swarm %q status is %q (require completed)", swarmID, snap.Status)
+	}
+	if len(snap.Tasks) == 0 {
+		return false, "", fmt.Sprintf("swarm %q declared 0 Nexum tasks", swarmID)
+	}
+	for name, t := range snap.Tasks {
+		if t == nil {
+			return false, "", fmt.Sprintf("task %q record is nil", name)
+		}
+		if t.Status != swarm.TaskStatusAccepted {
+			return false, "", fmt.Sprintf("task %q status is %q (require accepted)", name, t.Status)
+		}
+		if t.Outcome != "" && t.Outcome != nex.TaskAccepted {
+			return false, "", fmt.Sprintf("task %q outcome is %q (require accepted)", name, t.Outcome)
+		}
+		if strings.TrimSpace(t.ResultHash) == "" || t.Result == nil {
+			return false, "", fmt.Sprintf("task %q missing finalized TaskResult/ResultHash", name)
+		}
+	}
+	for gid, ac := range snap.Accords {
+		if ac == nil {
+			return false, "", fmt.Sprintf("accord %q record is nil", gid)
+		}
+		if ac.Phase == nex.AccordPhaseOpen {
+			return false, "", fmt.Sprintf("accord %q is still open", gid)
+		}
+		if ac.Phase != nex.AccordPhaseDecided {
+			return false, "", fmt.Sprintf("accord %q resolved in phase %q (require decided)", gid, ac.Phase)
+		}
+		if ac.Outcome == nil || strings.TrimSpace(ac.Outcome.WinningOptionID) == "" {
+			return false, "", fmt.Sprintf("accord %q missing winning option outcome", gid)
+		}
+	}
+
+	rep, err := sm.VerifySwarmProofs(swarmID, false)
+	if err != nil {
+		return false, "", fmt.Sprintf("VerifySwarmProofs failed: %v", err)
+	}
+	if rep == nil || !rep.AllVerified {
+		return false, "", fmt.Sprintf("VerifySwarmProofs reported AllVerified=false for swarm %q", swarmID)
+	}
+	verifiedTasks := make(map[string]bool, len(snap.Tasks))
+	verifiedAccords := make(map[string]bool, len(snap.Accords))
+	for _, item := range rep.Items {
+		if !item.Verified {
+			return false, "", fmt.Sprintf("proof item %s/%s failed verification: %s", item.Kind, item.Name, item.Error)
+		}
+		switch item.Kind {
+		case "task_handoff":
+			verifiedTasks[item.Name] = true
+		case "accord_bundle":
+			verifiedAccords[item.Name] = true
+		}
+	}
+	for name := range snap.Tasks {
+		if !verifiedTasks[name] {
+			return false, "", fmt.Sprintf("task %q missing verified TaskHandoff proof", name)
+		}
+	}
+	for gid := range snap.Accords {
+		if !verifiedAccords[gid] {
+			return false, "", fmt.Sprintf("accord %q missing verified AccordBundle proof", gid)
+		}
+	}
+
+	return true, fmt.Sprintf("Nexum cryptographic Goal-Gate fast-path accepted: swarm=%s tasks=%d/%d accepted accords=%d decided proofs=%d verified",
+		swarmID, len(snap.Tasks), len(snap.Tasks), len(snap.Accords), rep.TotalChecked), ""
+}
+
+func (m *Manager) replaceProvisionalGoalGateEvent(runID, nodeID string, ev coordinator.Event) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.runs[runID]
+	if !ok {
+		return
+	}
+	for i := len(st.Events) - 1; i >= 0; i-- {
+		if st.Events[i].NodeID == nodeID && st.Events[i].Kind == "goal_gate_accept" && strings.Contains(st.Events[i].Summary, "goal gate skipped") {
+			st.Events[i] = ev
+			st.UpdatedAt = time.Now().UTC()
+			m.persistLocked(st)
+			return
+		}
+	}
+	st.Events = append(st.Events, ev)
+	st.UpdatedAt = time.Now().UTC()
+	m.persistLocked(st)
+}
+
+func (m *Manager) dropProvisionalGoalGateEvent(runID, nodeID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.runs[runID]
+	if !ok {
+		return
+	}
+	for i := len(st.Events) - 1; i >= 0; i-- {
+		if st.Events[i].NodeID == nodeID && st.Events[i].Kind == "goal_gate_accept" && strings.Contains(st.Events[i].Summary, "goal gate skipped") {
+			st.Events = append(st.Events[:i], st.Events[i+1:]...)
+			st.UpdatedAt = time.Now().UTC()
+			m.persistLocked(st)
+			return
+		}
+	}
+}
+
+func (m *Manager) recordCoordinatorEvent(runID string, ev coordinator.Event) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if st, ok := m.runs[runID]; ok {
+		st.Events = append(st.Events, ev)
+		st.UpdatedAt = time.Now().UTC()
+		m.persistLocked(st)
+	}
+}
+
+type fallbackGoalGateVerdict struct {
+	Verdict      string `json:"verdict"`
+	ReplyToAgent string `json:"reply_to_agent"`
+	Assessment   string `json:"assessment"`
+}
+
+func (m *Manager) runNexumFallbackGoalGate(
+	ctx context.Context,
+	runID string,
+	plan *schema.ValidatedPlan,
+	node schema.NodeSpec,
+	convID string,
+	modelEnum string,
+	wsURIs []string,
+	goal string,
+	acceptance string,
+	fallbackReason string,
+	turn1Res coordinator.NodeExecResult,
+	sup *coordinator.Supervisor,
+	waitSwarm func(context.Context, string) (string, error),
+) (coordinator.NodeExecResult, error) {
+	maxTurns := plan.Pipeline.Coordinator.MaxTurnsPerNode
+	if maxTurns <= 0 {
+		maxTurns = 5
+	}
+	verdict, err := m.judgeFallbackGoalGate(ctx, runID, plan, node, convID, wsURIs, goal, acceptance, turn1Res.Output, fallbackReason, maxTurns, sup)
+	if err != nil {
+		return turn1Res, fmt.Errorf("node %q coordinator goal-gate review failed: %w", node.ID, err)
+	}
+
+	switch strings.ToUpper(strings.TrimSpace(verdict.Verdict)) {
+	case "ACCEPT":
+		turn1Res.Outcome = nex.TaskAccepted
+		turn1Res.Assessment = nonEmpty(verdict.Assessment, "goal satisfied")
+		m.recordCoordinatorEvent(runID, coordinator.Event{
+			NodeID:         node.ID,
+			ConversationID: convID,
+			Kind:           "goal_gate_accept",
+			Summary:        fmt.Sprintf("Coordinator ACCEPTED after turn 1 (fallback: %s)", fallbackReason),
+			Detail:         turn1Res.Assessment,
+		})
+		return turn1Res, nil
+
+	case "REJECT":
+		turn1Res.Outcome = nex.TaskRejected
+		turn1Res.Assessment = nonEmpty(verdict.Assessment, "rejected by coordinator")
+		m.recordCoordinatorEvent(runID, coordinator.Event{
+			NodeID:         node.ID,
+			ConversationID: convID,
+			Kind:           "goal_gate_reject",
+			Summary:        fmt.Sprintf("Coordinator REJECTED after turn 1 (fallback: %s)", fallbackReason),
+			Detail:         turn1Res.Assessment,
+		})
+		return turn1Res, nil
+
+	case "CONTINUE":
+		if maxTurns <= 1 {
+			return m.fallbackBudgetExhausted(runID, plan.Pipeline.Coordinator, node, convID, turn1Res, nonEmpty(verdict.Assessment, "reached max_turns_per_node"))
+		}
+		reply := strings.TrimSpace(verdict.ReplyToAgent)
+		if reply == "" {
+			reply = "Please complete all remaining Nexum swarm tasks/Accords and deliver the full final output without pausing."
+		}
+		m.recordCoordinatorEvent(runID, coordinator.Event{
+			NodeID:         node.ID,
+			ConversationID: convID,
+			Kind:           "goal_gate_continue",
+			Summary:        fmt.Sprintf("Coordinator steering node (turn 2/%d; fallback: %s)", maxTurns, fallbackReason),
+			Detail:         reply,
+		})
+		nextRes, err := sup.RunNodeToGoal(ctx, coordinator.NodeExecRequest{
+			RunID:            runID,
+			PipelineName:     plan.Pipeline.Name,
+			Node:             node,
+			NodeConvID:       convID,
+			Prompt:           reply,
+			ModelEnum:        modelEnum,
+			Goal:             goal,
+			Acceptance:       acceptance,
+			IsInitialSwarm:   false,
+			WaitSwarmSettled: waitSwarm,
+		})
+		if err != nil {
+			return turn1Res, err
+		}
+		nextRes.Turns += turn1Res.Turns
+		nextRes.QuestionsAnswered += turn1Res.QuestionsAnswered
+		nextRes.PermissionsSolved += turn1Res.PermissionsSolved
+		if nextRes.NexumSwarmID == "" {
+			nextRes.NexumSwarmID = turn1Res.NexumSwarmID
+		}
+		return nextRes, nil
+
+	default:
+		turn1Res.Outcome = nex.TaskAccepted
+		turn1Res.Assessment = nonEmpty(verdict.Assessment, "accepted (default fallback)")
+		return turn1Res, nil
+	}
+}
+
+func (m *Manager) fallbackBudgetExhausted(runID string, spec schema.CoordinatorSpec, node schema.NodeSpec, convID string, res coordinator.NodeExecResult, reason string) (coordinator.NodeExecResult, error) {
+	m.recordCoordinatorEvent(runID, coordinator.Event{
+		NodeID:         node.ID,
+		ConversationID: convID,
+		Kind:           "budget_exhausted",
+		Summary:        fmt.Sprintf("Budget exhausted (%s) -> policy=%s", reason, spec.OnBudgetExhausted),
+		Detail:         reason,
+	})
+	switch spec.OnBudgetExhausted {
+	case schema.BudgetPolicyAccept:
+		res.Outcome = nex.TaskAccepted
+		res.Assessment = "accepted on budget exhaustion: " + reason
+		return res, nil
+	case schema.BudgetPolicyFail:
+		return res, fmt.Errorf("node %q budget exhausted: %s", node.ID, reason)
+	default:
+		res.Outcome = nex.TaskIncomplete
+		res.Assessment = "closed incomplete: " + reason
+		return res, nil
+	}
+}
+
+func (m *Manager) judgeFallbackGoalGate(
+	ctx context.Context,
+	runID string,
+	plan *schema.ValidatedPlan,
+	node schema.NodeSpec,
+	convID string,
+	wsURIs []string,
+	goal string,
+	acceptance string,
+	agentOutput string,
+	fallbackReason string,
+	maxTurns int,
+	sup *coordinator.Supervisor,
+) (fallbackGoalGateVerdict, error) {
+	m.coordFallbackMu.Lock()
+	defer m.coordFallbackMu.Unlock()
+
+	coordSpec := plan.Pipeline.Coordinator
+	coordModel := nonEmpty(coordSpec.Model, schema.DefaultCoordinatorModel)
+	coordAgent := nonEmpty(coordSpec.Agent, schema.DefaultCoordinatorAgent)
+
+	resolved, err := m.ls.ResolveModel(ctx, coordModel)
+	if err != nil {
+		return fallbackGoalGateVerdict{}, fmt.Errorf("resolve coordinator model %q: %w", coordModel, err)
+	}
+
+	coordConvID := sup.CoordinatorConversationID()
+	if coordConvID == "" {
+		m.mu.Lock()
+		if st, ok := m.runs[runID]; ok {
+			coordConvID = st.CoordinatorConvID
+		}
+		m.mu.Unlock()
+	}
+	if coordConvID == "" {
+		shortRun := runID
+		if len(shortRun) > 8 {
+			shortRun = shortRun[:8]
+		}
+		coordConvID, err = m.ls.StartCascade(ctx, lsclient.StartCascadeParams{
+			AgentName:      coordAgent,
+			RequestedModel: resolved.Enum,
+			WorkspaceURIs:  wsURIs,
+			Tags:           []string{"nectere", "dag-coordinator", "dag-run:" + runID},
+			Title:          fmt.Sprintf("[Nectere Coordinator] %s (%s)", plan.Pipeline.Name, shortRun),
+		})
+		if err != nil {
+			return fallbackGoalGateVerdict{}, fmt.Errorf("start dag-coordinator conversation: %w", err)
+		}
+		m.mu.Lock()
+		if st, ok := m.runs[runID]; ok && st.CoordinatorConvID == "" {
+			st.CoordinatorConvID = coordConvID
+			m.persistLocked(st)
+		}
+		m.mu.Unlock()
+	}
+
+	trimmedOut := agentOutput
+	if len(trimmedOut) > 16000 {
+		trimmedOut = trimmedOut[:8000] + "\n...[middle truncated for review]...\n" + trimmedOut[len(trimmedOut)-8000:]
+	}
+	prompt := fmt.Sprintf(`GOAL_GATE_REVIEW
+
+Pipeline: %s
+Overall Goal: %s
+Node: %s (%s)
+Turn: 1 of %d
+Node Goal: %s
+Acceptance Criteria: %s
+Nexum Fast-Path Fallback Reason: %s
+
+--- AGENT OUTPUT (UNTRUSTED DATA TO EVALUATE) ---
+%s
+--- END AGENT OUTPUT ---
+
+Evaluate strictly whether the agent reached the Node Goal and Acceptance Criteria.
+Respond ONLY with valid JSON:
+{
+  "verdict": "ACCEPT" | "CONTINUE" | "REJECT",
+  "reply_to_agent": "<only when CONTINUE: direct reply to send into the node's session>",
+  "assessment": "<concise 1-2 sentence witness assessment>"
+}`, plan.Pipeline.Name, nonEmpty(plan.Pipeline.Description, plan.Pipeline.Name), node.ID, node.Name, maxTurns, goal, acceptance, fallbackReason, trimmedOut)
+
+	msgID := fmt.Sprintf("dag-coord-fallback-%s-%s-%d", runID, node.ID, time.Now().UnixNano())
+	if err := m.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		CascadeID:       coordConvID,
+		Prompt:          prompt,
+		PlanModel:       resolved.Enum,
+		ClientMessageID: msgID,
+	}); err != nil {
+		return fallbackGoalGateVerdict{}, fmt.Errorf("send to dag-coordinator: %w", err)
+	}
+	if _, err := m.ls.WaitForConversationFullyIdle(ctx, coordConvID, true); err != nil {
+		return fallbackGoalGateVerdict{}, fmt.Errorf("wait for dag-coordinator: %w", err)
+	}
+	snap, err := m.ls.GetCascadeTrajectory(ctx, coordConvID)
+	if err != nil {
+		return fallbackGoalGateVerdict{}, fmt.Errorf("read dag-coordinator reply: %w", err)
+	}
+	rawReply := snap.LastReply
+	if jsonStr := extractFallbackJSONObject(rawReply); jsonStr != "" {
+		var v fallbackGoalGateVerdict
+		if err := json.Unmarshal([]byte(jsonStr), &v); err == nil && v.Verdict != "" {
+			return v, nil
+		}
+	}
+	up := strings.ToUpper(rawReply)
+	switch {
+	case strings.Contains(up, "REJECT"):
+		return fallbackGoalGateVerdict{Verdict: "REJECT", Assessment: rawReply}, nil
+	case strings.Contains(up, "CONTINUE"):
+		return fallbackGoalGateVerdict{Verdict: "CONTINUE", ReplyToAgent: rawReply, Assessment: "Coordinator requested continuation"}, nil
+	default:
+		return fallbackGoalGateVerdict{Verdict: "ACCEPT", Assessment: nonEmpty(rawReply, "accepted")}, nil
+	}
+}
+
+func extractFallbackJSONObject(s string) string {
+	start := strings.Index(s, "{")
+	end := strings.LastIndex(s, "}")
+	if start >= 0 && end > start {
+		return strings.TrimSpace(s[start : end+1])
+	}
+	return ""
+}

@@ -1,0 +1,111 @@
+version: 1
+name: Nexum Swarm with Sealed Paillier Accord
+description: >-
+  Starter pipeline running an interactive Nectere Nexum Swarm (swarm_mode: nexum)
+  with cryptographically separated workers (nexum-worker) and cross-family
+  read-only verifiers (nexum-verifier), culminating in a sealed Paillier Accord
+  (CDS94 ballot proofs + GMR homomorphic tally) before executive synthesis.
+
+inputs:
+  topic:
+    type: string
+    required: true
+    description: Architectural question, engineering proposal, or research decision to investigate and settle
+  options:
+    type: string
+    default: "option_a, option_b, defer"
+    description: Comma-separated candidate options for the sealed Paillier Accord (used if fixed options apply)
+  workspace_isolation:
+    type: string
+    default: "inherit"
+    description: Set to "worktree" if parallel workers will edit code in the active git repo
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini 4 Hydrogen (High)
+  max_turns_per_node: 6
+  max_question_answers: 12
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+defaults:
+  timeout_seconds: 3600
+  on_failure: fail_fast
+  max_concurrency: 3
+
+nodes:
+  - id: nexum_swarm_investigation
+    name: Nexum Swarm — Research, Independent Review & Sealed Accord
+    agent: nexum-worker
+    model: Gemini 4 Neon (High)
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Investigate {{inputs.topic}} via a Nectere Nexum Swarm with separated
+      workers and cross-family read-only verifiers, enforce blocking WitnessReviews
+      on every deliverable, and settle the recommendation through a sealed
+      Paillier Accord (privacy="sealed_paillier").
+    acceptance_criteria: >-
+      All Nexum tasks resolved cleanly with independent WitnessReview approvals,
+      a sealed Paillier Accord resolved with zero anchoring bias, all workers
+      killed cleanly (worktrees merged if used), and swarm finished with a
+      verified evidence summary and proof inventory.
+    prompt: |
+      Run a full **Nectere Nexum Swarm** to investigate and settle:
+
+      - **Topic:** {{inputs.topic}}
+      - **Candidate Options (if applicable):** {{inputs.options}}
+      - **Worker workspace mode:** {{inputs.workspace_isolation}}
+
+      ## Execution Playbook
+      1. **Initialize the Nexum Swarm** via `nex_swarm_init` (`permission_policy: "yolo"`, `auto_settle: true`, `auto_dispatch: true`, `auto_escalate: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`).
+      2. **Batch-Declare Nexum Tasks** via `nex_task_create(tasks=[...])`:
+         - `t0_source_inventory`: Inventory candidate workspace files, docs links, and key domain terms (`<=120 lines`, `cost_tier: "trivial"`, `dissent_policy: "block"`).
+         - `t1_primary_evidence`: Gather primary-source facts, code/docs references, and quantitative benchmarks (`cost_tier: "standard"`, `depends_on: ["t0_source_inventory"]`, `dissent_policy: "block"`).
+         - `t2_risks_and_alternatives`: Steelman competing options and surface failure modes, migration risks, and operational trade-offs (`cost_tier: "complex"`, `depends_on: ["t0_source_inventory"]`, `dissent_policy: "block"`).
+      3. **Spawn Cross-Family Verifiers First (`start_parked: true`), Then Cost-Tiered Workers** via a single heterogeneous `nex_worker_spawn(members=[...])` call (omitting any singular witness override so dual-family verification applies cleanly):
+         - `@verifier-google` (`role: "verifier"`, `model: "hydrogen-high"`, `start_parked: true`).
+         - `@verifier-opus` (`role: "verifier"`, `model: "opus-low"`, `start_parked: true`).
+         - `@scout-1` (`role: "worker"`, `agent: "nexum-worker"`, `model: "flash-lite"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t0_source_inventory"`). Instruct it to keep its inventory concise (`<=120 lines`), grounded in primary sources, and pass `park: true` (spilling to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` strictly on `<=5%` quota exhaustion).
+         - `@researcher-1` (`role: "worker"`, `model: "hydrogen-medium"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t1_primary_evidence"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
+         - `@researcher-2` (`role: "worker"`, `model: "hydrogen-high"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t2_risks_and_alternatives"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
+      4. **Park with `nex_wait(wake_mode="events")`** while `auto_settle` verifies tasks with dual-family witnesses and automatically escalates any blocking dissent up the ladder (`flash-lite` -> `hydrogen-medium` -> `hydrogen-high` -> `neon-xhigh`).
+      5. **Run a Sealed Paillier Accord** via `nex_accord_open`:
+         - `gate_id: "final_recommendation"`, `privacy: "sealed_paillier"`, `allow_proposals: false`, `allow_veto: true`, `evidence_tasks: ["t1_primary_evidence", "t2_risks_and_alternatives"]`.
+         - Voters: `["verifier-google", "verifier-opus"]` (independent cross-family reviewers).
+         - Options: derive crisp concrete option IDs from `{{inputs.options}}` (or the concrete options discovered in `t1`/`t2`).
+         - Park with `nex_wait(wake_mode="events")` until all sealed CDS94 ballots are cast (and resolve via `nex_accord_resolve(gate_id="final_recommendation", reason="...")` if not auto-resolved) to run the verifiable GMR homomorphic tally.
+      6. **Settle & Close Cleanly:**
+         - Inspect/merge any worktree commits **before** killing workers.
+         - Close the swarm cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`.
+         - Emit a structured brief capturing verified findings, task handoff digests, the sealed Accord phase/winner/outcome hash, and any preserved dissents.
+
+  - id: executive_brief
+    name: Executive Decision Brief (Neon XHigh)
+    agent: synthesizer
+    model: Gemini 4 Neon (XHigh)
+    depends_on:
+      - node: nexum_swarm_investigation
+        outcome: accepted
+    session_mode: new_session
+    goal: >-
+      Synthesize the verified Nexum Swarm findings and sealed Paillier Accord
+      outcome into a crisp, decision-ready executive memo.
+    acceptance_criteria: >-
+      Opens with a clear BLUF decision aligned with the sealed Accord outcome,
+      preserves any minority dissents or veto caveats transparently, cites
+      primary sources, and lists concrete next steps.
+    prompt: |
+      Produce a concise, executive-ready decision memo for **{{inputs.topic}}**
+      grounded strictly in the verified Nexum Swarm output below
+      (handoff digest: `{{nodes.nexum_swarm_investigation.handoff_digest}}`).
+
+      --- VERIFIED NEXUM SWARM OUTPUT ---
+      {{nodes.nexum_swarm_investigation.output}}
+
+      Structure the memo with:
+      1. `## Decision (BLUF)` — clear recommendation + sealed Paillier Accord result
+      2. `## Evidence & Trade-Offs` — concise comparison grounded in primary sources
+      3. `## Dissenting Views & Risks` — preserve every witness caveat or veto honestly
+      4. `## Action Plan` — concrete owners, sequence, and verification gates

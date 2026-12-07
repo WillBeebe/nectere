@@ -1,0 +1,68 @@
+version: 1
+name: audit-and-synthesize-component
+description: Reusable 2-node sub-DAG (strictly read-only Red Team Auditor -> Executive Synthesizer).
+
+inputs:
+  topic:
+    type: string
+    required: true
+  audience:
+    type: string
+    default: Executive leadership
+  research_brief:
+    type: string
+    required: true
+  handoff_digest:
+    type: string
+    default: ""
+
+nodes:
+  - id: red_team_audit
+    name: Red Team Audit (Read-Only)
+    agent: red-team-auditor
+    model: Gemini 4 Hydrogen (High)
+    session_mode: new_session
+    goal: >-
+      Independently verify claims in the research brief on {{inputs.topic}} and
+      return a structured PASS / NEEDS_REVISION verdict with findings.
+    acceptance_criteria: >-
+      Starts with VERDICT: PASS or VERDICT: NEEDS_REVISION and categorizes
+      Critical, Major, and Minor findings plus Required Fixes.
+    prompt: |
+      Audit the following research brief on "{{inputs.topic}}"
+      (Nexum handoff digest: {{inputs.handoff_digest}}).
+
+      --- RESEARCH BRIEF ---
+      {{inputs.research_brief}}
+      --- END BRIEF ---
+
+      Independently check key claims against primary sources using your read-only
+      tools. Begin line 1 with `VERDICT: PASS` or `VERDICT: NEEDS_REVISION` and
+      deliver your full structured findings.
+
+  - id: executive_brief
+    name: Final Executive Synthesis
+    agent: synthesizer
+    model: Gemini 4 Hydrogen (High)
+    depends_on:
+      - node: red_team_audit
+        outcome: any
+    session_mode: new_session
+    goal: >-
+      Deliver a decision-ready executive brief for {{inputs.audience}} honoring
+      all verified evidence and Red Team audit findings.
+    acceptance_criteria: >-
+      Answer-first executive summary, verified recommendations, risks/mitigations,
+      and explicit removal or caveat of every Red Team Critical/Major finding.
+    prompt: |
+      Author the final executive brief on "{{inputs.topic}}" for {{inputs.audience}}.
+
+      --- VERIFIED RESEARCH BRIEF ---
+      {{inputs.research_brief}}
+
+      --- RED TEAM AUDIT ---
+      {{nodes.red_team_audit.output}}
+
+      Reconcile both inputs: preserve verified evidence and citations, resolve
+      or explicitly caveat every Critical/Major audit finding, and produce a
+      crisp, decision-ready brief.

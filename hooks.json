@@ -1,0 +1,37 @@
+{
+  "nectere-swarm": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/nectere-hook session-start",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_.*nectere_.*|nex_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/nectere-hook pre-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/nectere-hook pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/nectere-hook stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

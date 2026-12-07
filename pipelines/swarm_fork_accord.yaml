@@ -1,0 +1,143 @@
+version: 1
+name: swarm-fork-accord
+description: >-
+  Demonstrates Nectere Nexum Swarm discovery + parallel fork_session branching
+  + Nexum AccordGate consensus: Nectere swarm research -> parallel forks on
+  Hydrogen High and Claude Opus 5.5 High -> Nexum AccordGate vote (approve vs
+  revise) -> conditionally unlocks either Neon XHigh executive synthesis or a
+  targeted Nectere remediation swarm.
+
+inputs:
+  topic:
+    type: string
+    required: true
+    description: High-stakes topic requiring cross-family model consensus
+  audience:
+    type: string
+    default: VP / Executive staff
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini 4 Hydrogen (High)
+  max_turns_per_node: 5
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+gates:
+  - id: review_accord
+    purpose: Cross-family consensus gate on whether the swarm brief is decision-ready
+    voters: [hydrogen_review, opus_review]
+    options: [approve, revise]
+    weights:
+      hydrogen_review: 1
+      opus_review: 1
+    allow_veto: true
+    quorum: 2
+
+nodes:
+  - id: swarm_research
+    name: Nectere Swarm Research
+    agent: swarm-researcher
+    model: Gemini 4 Hydrogen (High)
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: Complete multi-worker Nectere Nexum Swarm research brief on {{inputs.topic}}.
+    acceptance_criteria: Structured, primary-source-cited brief with explicit risks and gaps.
+    prompt: |
+      Run a Nectere Nexum Swarm research pass (`nex_*` MCP tools, never native
+      `swarm`) on: {{inputs.topic}}.
+      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, default_witness_strategy="cross_family", default_witness_count=2)`,
+      carve out `trivial` (`flash-lite`, reusing `nexum-worker`) recon/inventory/extraction
+      shards alongside `standard`/`complex` tasks via `nex_task_create(tasks=[...])`,
+      spawn cross-family verifiers (`opus-high` + `hydrogen-high`, `start_parked: true`)
+      and cost-optimal workers (`flash-lite` / `hydrogen-medium` / `hydrogen-high`,
+      spilling to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` on `flash-lite` quota exhaustion), settle
+      cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
+      and write the complete research brief.
+
+  - id: hydrogen_review
+    name: Hydrogen High Fork Audit
+    depends_on: [swarm_research]
+    session_mode: fork_session
+    session_from: swarm_research
+    model: Gemini 4 Hydrogen (High)
+    goal: Critically review the forked swarm session and cast a structured Accord vote.
+    acceptance_criteria: >-
+      Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
+    prompt: |
+      Critically audit the entire Nectere swarm investigation above on "{{inputs.topic}}".
+      At the top of your reply, emit exactly one vote line:
+      - `ACCORD_VOTE: approve` if evidence is solid and ready for executive synthesis, OR
+      - `ACCORD_VOTE: revise` if critical gaps or unsupported claims block sign-off.
+      Follow with concise evidence-cited justification.
+
+  - id: opus_review
+    name: Claude Opus 5.5 High Fork Audit
+    depends_on: [swarm_research]
+    session_mode: fork_session
+    session_from: swarm_research
+    model: Claude Opus 5.5 (High)
+    goal: Independent cross-family review of the forked swarm session with structured Accord vote.
+    acceptance_criteria: >-
+      Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
+    prompt: |
+      As an independent second model family, stress-test the Nectere swarm
+      investigation above on "{{inputs.topic}}" for blind spots, confirmation
+      bias, and risk.
+      At the top of your reply, emit exactly one vote line:
+      - `ACCORD_VOTE: approve` if ready for executive synthesis, OR
+      - `ACCORD_VOTE: revise` if critical gaps require another research pass.
+      Follow with concise evidence-cited justification.
+
+  - id: final_synthesis
+    name: Executive Deliverable (Neon XHigh Approved Path)
+    agent: synthesizer
+    model: Gemini 4 Neon (XHigh)
+    depends_on: [swarm_research, hydrogen_review, opus_review]
+    gate_dependencies:
+      - gate: review_accord
+        required_phase: decided
+        option: approve
+    goal: Produce final executive brief incorporating both cross-family reviews.
+    acceptance_criteria: Answer-first brief integrating swarm evidence and reviewer notes.
+    prompt: |
+      Both cross-family reviewers approved the Nectere swarm brief on "{{inputs.topic}}"
+      via Nexum AccordGate (`review_accord`).
+
+      --- SWARM BRIEF ---
+      {{nodes.swarm_research.output}}
+
+      --- HYDROGEN REVIEW ---
+      {{nodes.hydrogen_review.output}}
+
+      --- OPUS REVIEW ---
+      {{nodes.opus_review.output}}
+
+      Synthesize the final executive deliverable for {{inputs.audience}}.
+
+  - id: remediation_pass
+    name: Targeted Nectere Remediation (Revise / Deadlock Path)
+    depends_on: [swarm_research, hydrogen_review, opus_review]
+    gate_dependencies:
+      - gate: review_accord
+        required_phase: decided
+        option: revise
+    session_mode: continue_session
+    session_from: swarm_research
+    model: Gemini 4 Neon (XHigh)
+    swarm_mode: nexum
+    goal: Close the specific gaps flagged by the cross-family reviewers.
+    acceptance_criteria: Directly resolves every blocking finding from Hydrogen and Opus reviews.
+    prompt: |
+      The cross-family AccordGate (`review_accord`) voted `revise`.
+      Address these exact findings using targeted Nectere Nexum Swarm follow-up
+      workers (`nex_*` MCP tools, `auto_settle=true`, `auto_escalate=true`):
+
+      --- HYDROGEN REVIEW ---
+      {{nodes.hydrogen_review.output}}
+
+      --- OPUS REVIEW ---
+      {{nodes.opus_review.output}}
+
+      Produce an updated, reconciled brief closing all blocking gaps.

@@ -1,0 +1,95 @@
+version: 1
+name: swarm-then-continue
+description: >-
+  Run a first-class swarm-researcher using a Nectere Nexum Swarm (swarm_mode:
+  nexum) with cost-tiered workers, dual-family witnesses, and auto-settle, then
+  continue the EXACT same conversation on Gemini 4 Neon (XHigh) to critically distill
+  and finalize the executive brief.
+
+inputs:
+  topic:
+    type: string
+    required: true
+    description: Research question, account brief topic, or strategic decision to investigate
+  audience:
+    type: string
+    default: Executive leadership
+    description: Intended audience for the final synthesis
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini 4 Hydrogen (High)
+  max_turns_per_node: 5
+  max_question_answers: 12
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+defaults:
+  timeout_seconds: 1800
+  on_failure: fail_fast
+  max_concurrency: 4
+
+nodes:
+  - id: swarm_research
+    name: Nectere Nexum Swarm Research
+    agent: swarm-researcher
+    model: Gemini 4 Hydrogen (High)
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Run a parallel multi-worker Nectere Nexum Swarm investigation on
+      "{{inputs.topic}}" grounded in primary sources, counter-evidence,
+      dual-family witness verification, and explicit gap analysis.
+    acceptance_criteria: >-
+      Must include an Executive Summary, Verified Evidence with citations/links,
+      Disconfirming Evidence & Risks, and Gaps & Open Uncertainties. All Nexum
+      tasks settled cleanly with dual-family witness approvals.
+    prompt: |
+      Investigate: {{inputs.topic}}
+
+      Orchestrate a Nectere Nexum Swarm using `nex_*` MCP tools (never native
+      `swarm`):
+      1. `nex_swarm_init` with `permission_policy: "yolo"`, `auto_settle: true`,
+         `auto_dispatch: true`, `auto_escalate: true`,
+         `default_witness_strategy: "cross_family"`, `default_witness_count: 2`.
+      2. Declare orthogonal research tasks via `nex_task_create(tasks=[...])`
+         with explicit `cost_tier` (`trivial`/`standard`/`complex`) for primary
+         sources, metrics analysis, and risk checking.
+      3. Spawn cross-family read-only verifiers first (`start_parked: true`,
+         at least 1 Anthropic `opus-low`/`opus-high` and 1 Google
+         `hydrogen-high`), then spawn cost-tiered `nexum-worker` workers
+         (`flash-lite` for recon/inventory/extraction/summary,
+         `hydrogen-medium` for standard research, `hydrogen-high` for complex
+         analysis; spill to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high`
+         on `flash-lite` quota exhaustion).
+      4. Park with `nex_wait(wake_mode="events")` until all tasks auto-settle,
+         close cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
+         and deliver the complete structured research brief.
+
+  - id: executive_synthesis
+    name: Executive Synthesis (Session Continuation)
+    depends_on:
+      - node: swarm_research
+        outcome: any
+    session_mode: continue_session
+    session_from: swarm_research
+    model: Gemini 4 Neon (XHigh)
+    goal: >-
+      Critically audit the completed Nectere swarm research above and deliver a
+      crisp, answer-first executive brief tailored for {{inputs.audience}}.
+    acceptance_criteria: >-
+      Must flag any weak/unverified claims from Turn 1, present clear options
+      or recommendations with concrete tradeoffs and next steps, and preserve
+      citations and caveats.
+    prompt: |
+      Switching to Gemini 4 Neon (XHigh) for critical distillation and executive
+      synthesis (upstream Nexum handoff digest: {{nodes.swarm_research.handoff_digest}},
+      outcome: {{nodes.swarm_research.outcome}}).
+
+      Audience: {{inputs.audience}}
+
+      1. Red-team every claim in the Nectere swarm research above and call out
+         anything unverified, stale, or overstated.
+      2. Distill the verified findings into an answer-first executive brief with
+         clear recommendations, risks/mitigations, and concrete next steps.

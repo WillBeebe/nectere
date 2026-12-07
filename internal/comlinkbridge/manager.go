@@ -1,0 +1,385 @@
+package comlinkbridge
+
+import (
+	"context"
+	"fmt"
+	"hash/fnv"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm"
+)
+
+const (
+	// DefaultDispatchWorkers bounds the ev.Call-striped event dispatch worker pool.
+	DefaultDispatchWorkers = 32
+	// DefaultEventHandlerTimeout gives chunked writes and protocol handlers 30s per event.
+	DefaultEventHandlerTimeout = 30 * time.Second
+)
+
+// RestartClientFunc reconnects a Comlink handset Client after subprocess/transport disconnect.
+type RestartClientFunc func(ctx context.Context) (*Client, string, int, error)
+
+// Bridge coordinates a persistent Comlink handset MCP session (max_calls up to 32)
+// backing both optional mobile HITL escalation and host-multiplexed federated
+// transport="comlink" remote swarm execution with automatic reconnect and redial.
+type Bridge struct {
+	Client     *Client
+	Escalation *EscalationBridge
+	Federation *FederationBridge
+	Number     string
+	MaxCalls   int
+
+	ctx              context.Context
+	cancel           context.CancelFunc
+	events           chan Event
+	mu               sync.Mutex
+	restartFn        RestartClientFunc
+	restartBaseDelay time.Duration
+	restartMaxDelay  time.Duration
+	handlerTimeout   time.Duration
+	shardChans       []chan Event
+	workersWG        sync.WaitGroup
+	closeOnce        sync.Once
+	done             chan struct{}
+}
+
+// Start launches the configured Comlink handset subprocess, registers with
+// max_calls (default 32), attaches Escalation and Federation hooks onto swarms,
+// persists daemon-wide circuit state, and runs the ev.Call-striped worker pool
+// with automatic reconnect/redial on disconnect.
+func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, error) {
+	ctx, cancel := context.WithCancel(parent)
+
+	var bridgePtr atomic.Pointer[Bridge]
+	makeClient := func(cCtx context.Context) (*Client, string, int, error) {
+		cl, err := ConnectSubprocess(cCtx, cfg, ClientOptions{
+			OnTerminal: func(ev Event) {
+				if cur := bridgePtr.Load(); cur != nil && ev.Type == "disconnected" {
+					cur.Escalation.ClearCallState()
+					cur.Federation.MarkAllReconnecting()
+				}
+			},
+		})
+		if err != nil {
+			return nil, "", 0, err
+		}
+		regCtx, regCancel := context.WithTimeout(cCtx, 25*time.Second)
+		num, mc, err := cl.Register(regCtx, cfg.MaxCalls)
+		regCancel()
+		if err != nil {
+			cl.Close()
+			return nil, "", 0, fmt.Errorf("comlink handset register: %w", err)
+		}
+		return cl, num, mc, nil
+	}
+
+	client, num, mc, err := makeClient(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(cfg.StateDir)
+	}
+	allowedParents := cfg.AllowedParents
+	if allowedParents == "" {
+		allowedParents = strings.TrimSpace(os.Getenv(EnvAllowedParents))
+	}
+
+	fed := NewFederationBridgeWithOptions(client, swarms, FederationOptions{
+		DataDir:           dataDir,
+		SelfNumber:        num,
+		AllowedParentsRaw: allowedParents,
+		MaxTransferBytes:  int64(cfg.MaxTransferMB) << 20,
+	})
+
+	b := &Bridge{
+		Client:           client,
+		Escalation:       NewEscalationBridge(client, swarms, cfg.OwnerContact),
+		Federation:       fed,
+		Number:           num,
+		MaxCalls:         mc,
+		ctx:              ctx,
+		cancel:           cancel,
+		restartFn:        makeClient,
+		restartBaseDelay: DefaultRedialBaseDelay,
+		restartMaxDelay:  DefaultRedialMaxDelay,
+		handlerTimeout:   DefaultEventHandlerTimeout,
+		done:             make(chan struct{}),
+	}
+	bridgePtr.Store(b)
+	if swarms != nil {
+		if cfg.OwnerContact != "" {
+			swarms.SetEscalationNotifier(b.Escalation)
+		}
+		swarms.SetFederationDispatcher(b.Federation)
+	}
+	b.Federation.StartBackground(ctx)
+	b.Federation.TriggerRedialAll()
+	b.startWorkerPool()
+	go b.dispatchLoop()
+	return b, nil
+}
+
+// StartWithClient wires an already-connected Client (e.g. from ConnectPipes in tests).
+// When events is nil, Bridge reads directly from client's internal 2-tier mutex ring.
+func StartWithClient(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager) *Bridge {
+	return StartWithClientOptions(parent, client, events, ownerContact, swarms, FederationOptions{
+		AllowedParentsRaw: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
+	})
+}
+
+// StartWithClientOptions wires an already-connected Client with explicit FederationOptions.
+func StartWithClientOptions(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager, fedOpts FederationOptions) *Bridge {
+	ctx, cancel := context.WithCancel(parent)
+	fed := NewFederationBridgeWithOptions(client, swarms, fedOpts)
+	b := &Bridge{
+		Client:           client,
+		Escalation:       NewEscalationBridge(client, swarms, ownerContact),
+		Federation:       fed,
+		ctx:              ctx,
+		cancel:           cancel,
+		events:           events,
+		restartBaseDelay: DefaultRedialBaseDelay,
+		restartMaxDelay:  DefaultRedialMaxDelay,
+		handlerTimeout:   DefaultEventHandlerTimeout,
+		done:             make(chan struct{}),
+	}
+	if swarms != nil {
+		if ownerContact != "" {
+			swarms.SetEscalationNotifier(b.Escalation)
+		}
+		swarms.SetFederationDispatcher(b.Federation)
+	}
+	b.Federation.StartBackground(ctx)
+	b.startWorkerPool()
+	go b.dispatchLoop()
+	return b
+}
+
+// SetRestartFunc installs a reconnect callback invoked with exponential backoff
+// whenever the active Comlink Client disconnects.
+func (b *Bridge) SetRestartFunc(fn RestartClientFunc, baseDelay, maxDelay time.Duration) {
+	b.mu.Lock()
+	b.restartFn = fn
+	if baseDelay > 0 {
+		b.restartBaseDelay = baseDelay
+	}
+	if maxDelay > 0 {
+		b.restartMaxDelay = maxDelay
+	}
+	b.mu.Unlock()
+}
+
+func (b *Bridge) startWorkerPool() {
+	b.shardChans = make([]chan Event, DefaultDispatchWorkers)
+	for i := 0; i < DefaultDispatchWorkers; i++ {
+		ch := make(chan Event, 128)
+		b.shardChans[i] = ch
+		b.workersWG.Add(1)
+		go func(shard chan Event) {
+			defer b.workersWG.Done()
+			for ev := range shard {
+				timeout := b.handlerTimeout
+				if timeout <= 0 {
+					timeout = DefaultEventHandlerTimeout
+				}
+				callCtx, cancel := context.WithTimeout(b.ctx, timeout)
+				if !b.Escalation.HandleEvent(callCtx, ev) {
+					b.Federation.HandleEvent(callCtx, ev)
+				}
+				cancel()
+			}
+		}(ch)
+	}
+}
+
+func (b *Bridge) stopWorkerPool() {
+	for _, ch := range b.shardChans {
+		close(ch)
+	}
+	b.workersWG.Wait()
+}
+
+func shardForCall(callID string, numShards int) int {
+	if callID == "" || numShards <= 1 {
+		return 0
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(callID))
+	return int(h.Sum32() % uint32(numShards))
+}
+
+func (b *Bridge) enqueueToShard(ev Event) {
+	idx := shardForCall(ev.Call, len(b.shardChans))
+	select {
+	case b.shardChans[idx] <- ev:
+	case <-b.ctx.Done():
+	}
+}
+
+func (b *Bridge) dispatchLoop() {
+	defer func() {
+		b.stopWorkerPool()
+		close(b.done)
+	}()
+
+	for {
+		b.mu.Lock()
+		curClient := b.Client
+		evChan := b.events
+		b.mu.Unlock()
+
+		if curClient == nil {
+			if !b.reconnectClient() {
+				return
+			}
+			continue
+		}
+
+		// Pump events from current client until disconnect or Bridge context cancellation.
+		if evChan != nil {
+			disconnected := b.pumpFromChan(curClient, evChan)
+			if !disconnected {
+				return
+			}
+		} else {
+			disconnected := b.pumpFromRing(curClient)
+			if !disconnected {
+				return
+			}
+		}
+
+		// Handset disconnected: transition circuits to reconnecting (NEVER ClearAll!).
+		b.Escalation.ClearCallState()
+		b.Federation.MarkAllReconnecting()
+
+		if b.ctx.Err() != nil {
+			return
+		}
+		if !b.reconnectClient() {
+			return
+		}
+	}
+}
+
+func (b *Bridge) pumpFromChan(cl *Client, evChan chan Event) (disconnected bool) {
+	for {
+		select {
+		case <-b.ctx.Done():
+			return false
+		case <-cl.Done():
+			// Drain any already-buffered events before transitioning to reconnect.
+			for {
+				select {
+				case ev := <-evChan:
+					b.enqueueToShard(ev)
+				default:
+					return true
+				}
+			}
+		case ev := <-evChan:
+			b.enqueueToShard(ev)
+		}
+	}
+}
+
+func (b *Bridge) pumpFromRing(cl *Client) (disconnected bool) {
+	for {
+		ev, ok := cl.NextEvent(b.ctx)
+		if !ok {
+			if b.ctx.Err() != nil {
+				return false
+			}
+			return true
+		}
+		b.enqueueToShard(ev)
+	}
+}
+
+func (b *Bridge) reconnectClient() bool {
+	b.mu.Lock()
+	restartFn := b.restartFn
+	baseDelay := b.restartBaseDelay
+	maxDelay := b.restartMaxDelay
+	b.mu.Unlock()
+	if restartFn == nil {
+		return false
+	}
+	if baseDelay <= 0 {
+		baseDelay = DefaultRedialBaseDelay
+	}
+	if maxDelay <= 0 {
+		maxDelay = DefaultRedialMaxDelay
+	}
+
+	delay := baseDelay
+	for {
+		if b.ctx.Err() != nil {
+			return false
+		}
+		newClient, num, mc, err := restartFn(b.ctx)
+		if err == nil && newClient != nil {
+			b.mu.Lock()
+			b.Client = newClient
+			b.events = newClient.eventsChan
+			if num != "" {
+				b.Number = num
+			}
+			if mc > 0 {
+				b.MaxCalls = mc
+			}
+			b.mu.Unlock()
+			if num != "" {
+				b.Federation.SetSelfNumber(num)
+			}
+			b.Federation.SwapClient(newClient)
+			b.Federation.TriggerRedialAll()
+			log.Printf("[comlinkbridge] reconnected handset client; triggering circuit redial")
+			return true
+		}
+		if b.ctx.Err() != nil {
+			return false
+		}
+		log.Printf("[comlinkbridge] handset reconnect failed (%v); retrying in %s", err, delay)
+		timer := time.NewTimer(jitterDuration(delay))
+		select {
+		case <-b.ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+	}
+}
+
+// Close stops the worker pool, background loops, clears RAM call state, and shuts down the handset.
+func (b *Bridge) Close() {
+	if b == nil {
+		return
+	}
+	b.closeOnce.Do(func() {
+		b.cancel()
+		b.mu.Lock()
+		cl := b.Client
+		b.mu.Unlock()
+		if cl != nil {
+			cl.Close()
+		}
+		<-b.done
+		b.Escalation.ClearCallState()
+		b.Federation.Close()
+		b.Federation.ClearAll()
+		log.Printf("[comlinkbridge] stopped cleanly")
+	})
+}

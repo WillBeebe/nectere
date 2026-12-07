@@ -1,0 +1,954 @@
+package swarm
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/WillBeebe/nexum/v2/nex"
+)
+
+func testVaultKey(t *testing.T) []byte {
+	t.Helper()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("rand vault key: %v", err)
+	}
+	return key
+}
+
+func queryPragmaString(t *testing.T, db *sql.DB, pragma string) string {
+	t.Helper()
+	var val string
+	if err := db.QueryRow("PRAGMA " + pragma).Scan(&val); err != nil {
+		t.Fatalf("PRAGMA %s: %v", pragma, err)
+	}
+	return val
+}
+
+func queryPragmaInt(t *testing.T, db *sql.DB, pragma string) int {
+	t.Helper()
+	var val int
+	if err := db.QueryRow("PRAGMA " + pragma).Scan(&val); err != nil {
+		t.Fatalf("PRAGMA %s: %v", pragma, err)
+	}
+	return val
+}
+
+func TestSQLiteWAL_SplitPoolsDepthTuningAndReadOnly(t *testing.T) {
+	// Include URI-special characters (space, #, ?, %) in baseDir to verify file: URI escaping.
+	baseDir := filepath.Join(t.TempDir(), "swarms #1?% space")
+	key := testVaultKey(t)
+
+	backend, err := NewSQLiteFileBackend(baseDir, "sqlite", "", key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend: %v", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	// 1. Root swarm (depth == 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(8), cache_size(-16384).
+	rootID := "swm-root-wal"
+	rootStores, err := openSwarmStoresAtDepth(backend, rootID, 0)
+	if err != nil {
+		t.Fatalf("openSwarmStoresAtDepth(root, 0): %v", err)
+	}
+	if rootStores.Goals == nil || rootStores.Protocols == nil || rootStores.Coordination == nil || rootStores.Accords == nil {
+		t.Fatalf("expected all 4 Nexum stores non-nil: %+v", rootStores)
+	}
+
+	rootLease, err := backend.AcquireSwarmDB(rootID, 0)
+	if err != nil {
+		t.Fatalf("AcquireSwarmDB(root): %v", err)
+	}
+	defer func() { _ = rootLease.Release() }()
+
+	if rootLease.WriteDB() == nil || rootLease.ReadDB() == nil {
+		t.Fatal("expected non-nil writeDB and readDB")
+	}
+	if rootLease.WriteDB() == rootLease.ReadDB() {
+		t.Fatal("expected distinct writeDB and readDB pools for driver=sqlite")
+	}
+	if got := rootLease.WriteDB().Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("root writeDB MaxOpenConnections=%d, want 1", got)
+	}
+	if got := rootLease.ReadDB().Stats().MaxOpenConnections; got != 8 {
+		t.Fatalf("root readDB MaxOpenConnections=%d, want 8", got)
+	}
+
+	// Verify writeDB PRAGMAs.
+	if got := queryPragmaString(t, rootLease.WriteDB(), "journal_mode"); got != "wal" {
+		t.Fatalf("root writeDB journal_mode=%q, want wal", got)
+	}
+	if got := queryPragmaInt(t, rootLease.WriteDB(), "synchronous"); got != 1 {
+		t.Fatalf("root writeDB synchronous=%d, want 1 (NORMAL)", got)
+	}
+	if got := queryPragmaInt(t, rootLease.WriteDB(), "busy_timeout"); got != 5000 {
+		t.Fatalf("root writeDB busy_timeout=%d, want 5000", got)
+	}
+	if got := queryPragmaInt(t, rootLease.WriteDB(), "temp_store"); got != 2 {
+		t.Fatalf("root writeDB temp_store=%d, want 2 (MEMORY)", got)
+	}
+	if got := queryPragmaInt(t, rootLease.WriteDB(), "cache_size"); got != -16384 {
+		t.Fatalf("root writeDB cache_size=%d, want -16384", got)
+	}
+
+	// Verify readDB PRAGMAs (mode=ro + query_only=ON + cache_size=-16384).
+	if got := queryPragmaInt(t, rootLease.ReadDB(), "busy_timeout"); got != 5000 {
+		t.Fatalf("root readDB busy_timeout=%d, want 5000", got)
+	}
+	if got := queryPragmaInt(t, rootLease.ReadDB(), "temp_store"); got != 2 {
+		t.Fatalf("root readDB temp_store=%d, want 2 (MEMORY)", got)
+	}
+	if got := queryPragmaInt(t, rootLease.ReadDB(), "cache_size"); got != -16384 {
+		t.Fatalf("root readDB cache_size=%d, want -16384", got)
+	}
+	if got := queryPragmaInt(t, rootLease.ReadDB(), "query_only"); got != 1 {
+		t.Fatalf("root readDB query_only=%d, want 1 (ON)", got)
+	}
+	// Verify readDB rejects writes (mode=ro & query_only=ON).
+	if _, err := rootLease.ReadDB().Exec(`CREATE TABLE should_fail (id INTEGER)`); err == nil {
+		t.Fatal("expected write statement on mode=ro readDB to fail")
+	}
+
+	// Verify DB file exists at the escaped path and is non-empty (Nexum initSQLSchema ran on writeDB).
+	dbPath := filepath.Join(baseDir, rootID, "nexum.db")
+	info, err := os.Stat(dbPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty nexum.db at %q, err=%v info=%v", dbPath, err, info)
+	}
+
+	// 2. Child swarm (depth > 0): writeDB MaxOpenConns(1), readDB MaxOpenConns(2), cache_size(-2048).
+	childID := "swm-child-d2"
+	if _, err := openSwarmStoresAtDepth(backend, childID, 2); err != nil {
+		t.Fatalf("openSwarmStoresAtDepth(child, 2): %v", err)
+	}
+	childLease, err := backend.AcquireSwarmDB(childID, 2)
+	if err != nil {
+		t.Fatalf("AcquireSwarmDB(child): %v", err)
+	}
+	defer func() { _ = childLease.Release() }()
+
+	if got := childLease.WriteDB().Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("child writeDB MaxOpenConnections=%d, want 1", got)
+	}
+	if got := childLease.ReadDB().Stats().MaxOpenConnections; got != 2 {
+		t.Fatalf("child readDB MaxOpenConnections=%d, want 2", got)
+	}
+	if got := queryPragmaInt(t, childLease.WriteDB(), "cache_size"); got != -2048 {
+		t.Fatalf("child writeDB cache_size=%d, want -2048", got)
+	}
+	if got := queryPragmaInt(t, childLease.ReadDB(), "cache_size"); got != -2048 {
+		t.Fatalf("child readDB cache_size=%d, want -2048", got)
+	}
+	if got := queryPragmaInt(t, childLease.ReadDB(), "query_only"); got != 1 {
+		t.Fatalf("child readDB query_only=%d, want 1", got)
+	}
+	if _, err := childLease.ReadDB().Exec(`CREATE TABLE child_ro_fail (id INTEGER)`); err == nil {
+		t.Fatal("expected write statement on child readDB to fail")
+	}
+
+	// Verify URI builders never include journal_mode or synchronous on readDB.
+	rURI, err := sqliteReadURI(dbPath, 1)
+	if err != nil {
+		t.Fatalf("sqliteReadURI: %v", err)
+	}
+	for _, forbidden := range []string{"journal_mode", "synchronous"} {
+		if containsSubstr(rURI, forbidden) {
+			t.Fatalf("readDB URI %q must NOT contain %q", rURI, forbidden)
+		}
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestSQLiteWAL_DDLSchemaNoFederationCircuits(t *testing.T) {
+	baseDir := t.TempDir()
+	key := testVaultKey(t)
+	backend, err := NewSQLiteFileBackend(baseDir, "sqlite", "", key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend: %v", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	lease, err := backend.AcquireSwarmDB("swm-ddl", 0)
+	if err != nil {
+		t.Fatalf("AcquireSwarmDB: %v", err)
+	}
+	defer func() { _ = lease.Release() }()
+
+	if err := lease.EnsureStateSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureStateSchema: %v", err)
+	}
+
+	// Inspect tables.
+	rows, err := lease.ReadDB().Query(`SELECT name FROM sqlite_master WHERE type='table' ORDER BY name`)
+	if err != nil {
+		t.Fatalf("query sqlite_master tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	_ = rows.Close()
+
+	wantTables := []string{
+		"blackboard_entries",
+		"board_entries",
+		"swarm_accords",
+		"swarm_members",
+		"swarm_meta",
+		"swarm_tasks",
+	}
+	for _, wt := range wantTables {
+		if !slices.Contains(tables, wt) {
+			t.Fatalf("missing required table %q; got %v", wt, tables)
+		}
+	}
+	if slices.Contains(tables, "federation_circuits") {
+		t.Fatalf("per-swarm nexum.db must NOT contain federation_circuits table; got %v", tables)
+	}
+
+	// Inspect required indexes.
+	idxRows, err := lease.ReadDB().Query(`SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatalf("query sqlite_master indexes: %v", err)
+	}
+	var indexes []string
+	for idxRows.Next() {
+		var name string
+		if err := idxRows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		indexes = append(indexes, name)
+	}
+	_ = idxRows.Close()
+
+	wantIndexes := []string{
+		"idx_bb_domain_kind",
+		"idx_board_channel",
+		"idx_board_kind",
+		"idx_board_task",
+	}
+	for _, wi := range wantIndexes {
+		if !slices.Contains(indexes, wi) {
+			t.Fatalf("missing required index %q; got %v", wi, indexes)
+		}
+	}
+}
+
+func TestSQLiteWAL_RefCountedCloseReopenAndSharedDBGuard(t *testing.T) {
+	baseDir := t.TempDir()
+	key := testVaultKey(t)
+	backend, err := NewSQLiteFileBackend(baseDir, "sqlite", "", key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend: %v", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	sid := "swm-refcount"
+	stateStore := newSQLStateStore(backend, sid, 1)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	snap := &SwarmSnapshot{
+		SwarmID:     sid,
+		Title:       "RefCount Test",
+		GoalPurpose: "Verify ref-counted close and lazy reopen",
+		Status:      SwarmStatusActive,
+		BoardSeq:    1,
+		Members: map[string]*MemberRecord{
+			"coord": {Name: "coord", Role: RoleCoordinator, ConversationID: "c-coord", State: MemberStateWorking},
+		},
+		Tasks:     map[string]*TaskRecord{},
+		Accords:   map[string]*AccordRecord{},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := stateStore.SaveSnapshot(snap); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+
+	// Acquire 2 overlapping leases.
+	l1, err := backend.AcquireSwarmDB(sid, 1)
+	if err != nil {
+		t.Fatalf("AcquireSwarmDB l1: %v", err)
+	}
+	l2, ok := backend.AcquireExistingSwarmDB(sid)
+	if !ok || l2 == nil {
+		t.Fatal("AcquireExistingSwarmDB expected active handle")
+	}
+
+	// Mark closing while inFlight == 2: must detach from map without closing active DBs!
+	if err := backend.CloseSwarmDB(sid); err != nil {
+		t.Fatalf("CloseSwarmDB(inFlight=2): %v", err)
+	}
+	if backend.HasOpenSwarmDB(sid) {
+		t.Fatal("expected HasOpenSwarmDB=false once CloseSwarmDB detached handle")
+	}
+	if err := l1.WriteDB().Ping(); err != nil {
+		t.Fatalf("writeDB closed prematurely while inFlight=2: %v", err)
+	}
+	if err := l1.ReadDB().Ping(); err != nil {
+		t.Fatalf("readDB closed prematurely while inFlight=2: %v", err)
+	}
+
+	// Release l1 -> inFlight == 1: handles must STILL remain open!
+	if err := l1.Release(); err != nil {
+		t.Fatalf("l1.Release: %v", err)
+	}
+	if err := l2.WriteDB().Ping(); err != nil {
+		t.Fatalf("writeDB closed prematurely while inFlight=1: %v", err)
+	}
+	if err := l2.ReadDB().Ping(); err != nil {
+		t.Fatalf("readDB closed prematurely while inFlight=1: %v", err)
+	}
+
+	// Capture raw handles before releasing final lease to verify actual closure at inFlight==0.
+	rawW, rawR := l2.WriteDB(), l2.ReadDB()
+	if err := l2.Release(); err != nil {
+		t.Fatalf("l2.Release: %v", err)
+	}
+	// Second release must be an idempotent no-op.
+	if err := l2.Release(); err != nil {
+		t.Fatalf("second l2.Release: %v", err)
+	}
+	if err := rawW.Ping(); err == nil {
+		t.Fatal("expected writeDB to be closed once inFlight reached 0")
+	}
+	if err := rawR.Ping(); err == nil {
+		t.Fatal("expected readDB to be closed once inFlight reached 0")
+	}
+
+	// Lazy reopen via sqlStateStore (which caches NO raw *sql.DB) must succeed and read persisted state!
+	reloaded, err := stateStore.LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot after close+reopen: %v", err)
+	}
+	if reloaded.Title != snap.Title || reloaded.Members["coord"] == nil {
+		t.Fatalf("unexpected reloaded snapshot: %+v", reloaded)
+	}
+
+	// Concurrent stress test: readers/writers vs CloseSwarmDB under -race.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				if _, err := stateStore.LoadSnapshot(); err != nil {
+					errCh <- fmt.Errorf("reader %d iter %d: %w", id, i, err)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := backend.CloseSwarmDB(sid); err != nil {
+				errCh <- fmt.Errorf("closer iter %d: %w", i, err)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent ref-counted close/reopen failed: %v", err)
+	}
+
+	// SharedDB guard: CloseSwarmDB must be a strict no-op when b.sharedDB != nil.
+	sharedPath := filepath.Join(t.TempDir(), "shared.db")
+	sharedBackend, err := NewSQLiteFileBackend(t.TempDir(), "sqlite", sharedPath, key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend(sharedDSN): %v", err)
+	}
+	defer func() { _ = sharedBackend.Close() }()
+
+	if err := sharedBackend.CloseSwarmDB("any-swarm-id"); err != nil {
+		t.Fatalf("CloseSwarmDB on sharedDB: %v", err)
+	}
+	sLease, err := sharedBackend.AcquireSwarmDB("any-swarm-id", 0)
+	if err != nil {
+		t.Fatalf("AcquireSwarmDB after shared CloseSwarmDB: %v", err)
+	}
+	if err := sLease.WriteDB().Ping(); err != nil {
+		t.Fatalf("sharedDB should remain open after CloseSwarmDB: %v", err)
+	}
+	_ = sLease.Release()
+}
+
+func TestSQLiteWAL_StateStoreDirtySetCursorBoardAndBlackboard(t *testing.T) {
+	baseDir := t.TempDir()
+	key := testVaultKey(t)
+	backend, err := NewSQLiteFileBackend(baseDir, "sqlite", "", key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend: %v", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	sid := "swm-state-full"
+	st := newSQLStateStore(backend, sid, 0)
+
+	// Uninitialized DB returns os.ErrNotExist on LoadSnapshot and empty slices on ReadBoard/LoadBlackboard.
+	if _, err := st.LoadSnapshot(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist on empty DB, got %v", err)
+	}
+	if entries, err := st.ReadBoard(0, 10); err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty ReadBoard on fresh DB, got len=%d err=%v", len(entries), err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	snap := &SwarmSnapshot{
+		SwarmID:          sid,
+		Title:            "SQL State Test",
+		GoalPurpose:      "Row-level SQLite state, board pagination, blackboard",
+		Status:           SwarmStatusActive,
+		PermissionPolicy: "yolo",
+		AutoSettle:       true,
+		BoardSeq:         5,
+		TaskOrder:        []string{"t1", "t2"},
+		AccordOrder:      []string{"g1"},
+		Members: map[string]*MemberRecord{
+			"m1": {Name: "m1", Role: RoleWorker, ConversationID: "c1", State: MemberStateWorking, LastReadSeq: 1, LastSeenPromptSeq: 1},
+			"m2": {Name: "m2", Role: RoleVerifier, ConversationID: "c2", State: MemberStateWaiting, LastReadSeq: 2, LastSeenPromptSeq: 2},
+		},
+		Tasks: map[string]*TaskRecord{
+			"t1": {Name: "t1", Purpose: "Task 1", Status: TaskStatusActive, Assignee: "m1", Generation: 1},
+			"t2": {Name: "t2", Purpose: "Task 2", Status: TaskStatusUnclaimed, Generation: 0},
+		},
+		Accords: map[string]*AccordRecord{
+			"g1": {GateID: "g1", AccordID: "acc-1", Purpose: "Decide", Phase: nex.AccordPhaseOpen},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	if err := st.SaveSnapshot(snap); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+
+	// Verify dirty-set selectivity: mutate m1 and m2 in memory, but mark ONLY m2 and t2 dirty!
+	snap.Members["m1"].State = MemberStateKilled // NOT marked dirty -> must NOT be persisted
+	snap.Members["m2"].State = MemberStateWorking
+	snap.Tasks["t2"].Status = TaskStatusAccepted
+	snap.Tasks["t2"].Assignee = "m1"
+	snap.Tasks["t2"].Generation = 2
+	snap.BoardSeq = 10
+	if err := st.SaveDirty(snap, SwarmDirtySet{
+		Meta:    true,
+		Members: map[string]struct{}{"m2": {}},
+		Tasks:   map[string]struct{}{"t2": {}},
+	}); err != nil {
+		t.Fatalf("SaveDirty: %v", err)
+	}
+
+	loaded, err := st.LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot: %v", err)
+	}
+	if loaded.BoardSeq != 10 {
+		t.Fatalf("BoardSeq=%d, want 10", loaded.BoardSeq)
+	}
+	if loaded.Members["m1"].State != MemberStateWorking {
+		t.Fatalf("expected non-dirty m1 to keep original state=%q, got %q", MemberStateWorking, loaded.Members["m1"].State)
+	}
+	if loaded.Members["m2"].State != MemberStateWorking {
+		t.Fatalf("expected dirty m2 updated to working, got %q", loaded.Members["m2"].State)
+	}
+	if loaded.Tasks["t2"].Status != TaskStatusAccepted || loaded.Tasks["t2"].Generation != 2 {
+		t.Fatalf("expected dirty t2 updated, got %+v", loaded.Tasks["t2"])
+	}
+
+	// Verify cursor-only UPDATE does NOT rewrite member_json and overlays authoritative SQL columns on load.
+	if err := st.UpdateMemberCursor(snap, "m1", 42, 40); err != nil {
+		t.Fatalf("UpdateMemberCursor: %v", err)
+	}
+	lease, err := backend.AcquireSwarmDB(sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sqlRead, sqlSeen int64
+	var memRaw []byte
+	if err := lease.ReadDB().QueryRow(
+		`SELECT last_read_seq, last_seen_seq, member_json FROM swarm_members WHERE swarm_id = ? AND name = ?`,
+		sid, "m1",
+	).Scan(&sqlRead, &sqlSeen, &memRaw); err != nil {
+		_ = lease.Release()
+		t.Fatalf("query swarm_members cursor columns: %v", err)
+	}
+	_ = lease.Release()
+	if sqlRead != 42 || sqlSeen != 40 {
+		t.Fatalf("expected SQL cursor columns (42, 40), got (%d, %d)", sqlRead, sqlSeen)
+	}
+	if containsSubstr(string(memRaw), `"last_read_seq":42`) {
+		t.Fatalf("cursor-only UPDATE should not rewrite member_json: %s", string(memRaw))
+	}
+
+	// CursorMembers inside SaveDirty must also execute cursor-only UPDATE.
+	snap.Members["m2"].LastReadSeq = 55
+	snap.Members["m2"].LastSeenPromptSeq = 54
+	if err := st.SaveDirty(snap, SwarmDirtySet{CursorMembers: map[string]struct{}{"m2": {}}}); err != nil {
+		t.Fatalf("SaveDirty(CursorMembers): %v", err)
+	}
+
+	loaded2, err := st.LoadSnapshot()
+	if err != nil {
+		t.Fatalf("LoadSnapshot after cursor bumps: %v", err)
+	}
+	if loaded2.Members["m1"].LastReadSeq != 42 || loaded2.Members["m1"].LastSeenPromptSeq != 40 {
+		t.Fatalf("m1 cursors not overlaid from SQL: %+v", loaded2.Members["m1"])
+	}
+	if loaded2.Members["m2"].LastReadSeq != 55 || loaded2.Members["m2"].LastSeenPromptSeq != 54 {
+		t.Fatalf("m2 cursors not overlaid from SQL: %+v", loaded2.Members["m2"])
+	}
+
+	// Verify DeletedTasks / DeletedAccords in SaveDirty.
+	delete(snap.Accords, "g1")
+	if err := st.SaveDirty(snap, SwarmDirtySet{DeletedAccords: map[string]struct{}{"g1": {}}}); err != nil {
+		t.Fatalf("SaveDirty(DeletedAccords): %v", err)
+	}
+	loaded3, err := st.LoadSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := loaded3.Accords["g1"]; exists {
+		t.Fatal("expected g1 accord to be deleted")
+	}
+
+	// --- Board entries: Track-4 Meta columns + WHERE seq > ? LIMIT ? pagination ---
+	for i := uint64(1); i <= 10; i++ {
+		e := BoardEntry{
+			Seq:       i,
+			Kind:      BoardKindChat,
+			Action:    "post",
+			Author:    "m1",
+			TaskName:  fmt.Sprintf("t%d", (i%2)+1),
+			Text:      fmt.Sprintf("entry %d", i),
+			Timestamp: now.Add(time.Duration(i) * time.Second),
+		}
+		if i%3 == 0 {
+			e.Meta = map[string]string{
+				"channel":   "contracts",
+				"thread_id": "th-alpha",
+				"intent":    "contract",
+				"ttl_hops":  "2",
+			}
+		}
+		if err := st.AppendBoard(e); err != nil {
+			t.Fatalf("AppendBoard(%d): %v", i, err)
+		}
+	}
+
+	// Inspect Track-4 indexed columns on seq=3.
+	lease, err = backend.AcquireSwarmDB(sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ch, th, intent string
+	var ttl int
+	if err := lease.ReadDB().QueryRow(
+		`SELECT channel, thread_id, intent, ttl_hops FROM board_entries WHERE swarm_id = ? AND seq = 3`, sid,
+	).Scan(&ch, &th, &intent, &ttl); err != nil {
+		_ = lease.Release()
+		t.Fatalf("query board_entries Track-4 cols: %v", err)
+	}
+	_ = lease.Release()
+	if ch != "contracts" || th != "th-alpha" || intent != "contract" || ttl != 2 {
+		t.Fatalf("unexpected board_entries Track-4 cols: ch=%q th=%q intent=%q ttl=%d", ch, th, intent, ttl)
+	}
+
+	page1, err := st.ReadBoard(0, 3)
+	if err != nil || len(page1) != 3 || page1[0].Seq != 1 || page1[2].Seq != 3 {
+		t.Fatalf("ReadBoard(0, 3) = %+v err=%v", page1, err)
+	}
+	page2, err := st.ReadBoard(3, 3)
+	if err != nil || len(page2) != 3 || page2[0].Seq != 4 || page2[2].Seq != 6 {
+		t.Fatalf("ReadBoard(3, 3) = %+v err=%v", page2, err)
+	}
+	page3, err := st.ReadBoard(6, 10)
+	if err != nil || len(page3) != 4 || page3[0].Seq != 7 || page3[3].Seq != 10 {
+		t.Fatalf("ReadBoard(6, 10) = %+v err=%v", page3, err)
+	}
+	chanEntries, err := st.QueryBoard(BoardPageQuery{Channel: "contracts", ThreadID: "th-alpha"})
+	if err != nil || len(chanEntries) != 3 || chanEntries[0].Seq != 3 || chanEntries[2].Seq != 9 {
+		t.Fatalf("QueryBoard(channel=contracts) = %+v err=%v", chanEntries, err)
+	}
+	tailEntries, err := st.QueryBoard(BoardPageQuery{Tail: true, Limit: 2})
+	if err != nil || len(tailEntries) != 2 || tailEntries[0].Seq != 9 || tailEntries[1].Seq != 10 {
+		t.Fatalf("QueryBoard(tail, 2) = %+v err=%v", tailEntries, err)
+	}
+
+	// --- Blackboard persistence + UNIQUE (swarm_id, id) + hash-chain reload ---
+	bbStore, err := NewBlackboardStore(sid, st)
+	if err != nil {
+		t.Fatalf("NewBlackboardStore(sqlState): %v", err)
+	}
+	e1, err := bbStore.Put(BlackboardEntry{
+		ID:     "bb-contract-1",
+		Kind:   BlackboardKindContract,
+		Domain: "storage",
+		Files:  []string{"internal/swarm/store.go"},
+		Title:  "Split WAL pools",
+		Body:   "writeDB MaxOpenConns(1), readDB mode=ro",
+		Author: "w-t2",
+	})
+	if err != nil {
+		t.Fatalf("bbStore.Put e1: %v", err)
+	}
+	if _, err := bbStore.Put(BlackboardEntry{
+		ID:           "bb-contract-2",
+		Kind:         BlackboardKindContract,
+		Domain:       "storage",
+		Files:        []string{"internal/swarm/sql_state.go"},
+		Title:        "Row-level state store",
+		Body:         "Dirty-set upserts + cursor UPDATE",
+		SupersedesID: e1.ID,
+		Author:       "w-t2",
+	}); err != nil {
+		t.Fatalf("bbStore.Put e2: %v", err)
+	}
+	if _, err := bbStore.Put(BlackboardEntry{
+		ID:     "bb-hazard-1",
+		Kind:   BlackboardKindHazard,
+		Domain: "concurrency",
+		Files:  []string{"internal/swarm/engine.go"},
+		Title:  "No nested tx on writeDB",
+		Body:   "Never nest sqlStateStore tx around nex tx",
+		Author: "w-t2",
+	}); err != nil {
+		t.Fatalf("bbStore.Put e3: %v", err)
+	}
+	if err := bbStore.VerifyChain(); err != nil {
+		t.Fatalf("bbStore.VerifyChain: %v", err)
+	}
+
+	// Direct SQLite UNIQUE (swarm_id, id) enforcement even at a brand-new seq!
+	dupEntry := e1
+	dupEntry.Seq = 99
+	dupErr := st.AppendBlackboard(sid, dupEntry)
+	if !errors.Is(dupErr, ErrDuplicateBlackboardID) {
+		t.Fatalf("expected ErrDuplicateBlackboardID on duplicate (swarm_id, id) at seq=99, got %v", dupErr)
+	}
+
+	// Indexed QueryBlackboard filtering (domain + kind + file prefix + limit).
+	qRes, err := st.QueryBlackboard(sid, BlackboardQuery{
+		Domain:     "storage",
+		Kind:       BlackboardKindContract,
+		FilePrefix: "internal/swarm/sql_state.go",
+		Limit:      1,
+	})
+	if err != nil || len(qRes) != 1 || qRes[0].ID != "bb-contract-2" {
+		t.Fatalf("QueryBlackboard filtered=%+v err=%v", qRes, err)
+	}
+
+	// Close DB, reopen BlackboardStore from SQLite, verify hash chain survives restart!
+	if err := backend.CloseSwarmDB(sid); err != nil {
+		t.Fatalf("CloseSwarmDB: %v", err)
+	}
+	bbReloaded, err := NewBlackboardStore(sid, st)
+	if err != nil {
+		t.Fatalf("NewBlackboardStore after close: %v", err)
+	}
+	if bbReloaded.Len() != 3 {
+		t.Fatalf("expected 3 reloaded blackboard entries, got %d", bbReloaded.Len())
+	}
+	if err := bbReloaded.VerifyChain(); err != nil {
+		t.Fatalf("reloaded VerifyChain: %v", err)
+	}
+}
+
+func TestSQLiteWAL_FlatFileStateStoreAndPostgresGuard(t *testing.T) {
+	dir := t.TempDir()
+	ff := newFlatFileStateStore(dir)
+	if ff.BackendMode() != StoreBackendLocal {
+		t.Fatalf("flatFileStateStore.BackendMode=%q, want local", ff.BackendMode())
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	snap := &SwarmSnapshot{
+		SwarmID:   "swm-flat",
+		Title:     "Flat File",
+		Status:    SwarmStatusActive,
+		BoardSeq:  2,
+		Members:   map[string]*MemberRecord{"m1": {Name: "m1", Role: RoleWorker, State: MemberStateWorking}},
+		Tasks:     map[string]*TaskRecord{},
+		Accords:   map[string]*AccordRecord{},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := ff.SaveSnapshot(snap); err != nil {
+		t.Fatalf("flatFile SaveSnapshot: %v", err)
+	}
+	if err := ff.UpdateMemberCursor(snap, "m1", 7, 6); err != nil {
+		t.Fatalf("flatFile UpdateMemberCursor: %v", err)
+	}
+	loaded, err := ff.LoadSnapshot()
+	if err != nil || loaded.Members["m1"].LastReadSeq != 7 || loaded.Members["m1"].LastSeenPromptSeq != 6 {
+		t.Fatalf("flatFile LoadSnapshot=%+v err=%v", loaded, err)
+	}
+
+	for i := uint64(1); i <= 4; i++ {
+		if err := ff.AppendBoard(BoardEntry{
+			Seq:    i,
+			Kind:   BoardKindChat,
+			Action: "post",
+			Author: "m1",
+			Text:   fmt.Sprintf("flat %d", i),
+			Meta:   map[string]string{"channel": "general"},
+		}); err != nil {
+			t.Fatalf("flatFile AppendBoard(%d): %v", i, err)
+		}
+	}
+	pg, err := ff.ReadBoard(1, 2)
+	if err != nil || len(pg) != 2 || pg[0].Seq != 2 || pg[1].Seq != 3 {
+		t.Fatalf("flatFile ReadBoard(1,2)=%+v err=%v", pg, err)
+	}
+
+	// PostgreSQL backend must keep flatFileStateStore (Criterion 3).
+	rawDB, err := sql.Open(testSQLiteDriverName, "pg-guard-test-dsn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rawDB.Close() }()
+	pgBackend, err := NewSQLStoreBackend(rawDB, nex.SQLDialectPostgres, testVaultKey(t))
+	if err != nil {
+		t.Fatalf("NewSQLStoreBackend(postgres): %v", err)
+	}
+	pgState, err := NewSwarmStateStore(t.TempDir(), "swm-pg", 0, pgBackend)
+	if err != nil {
+		t.Fatalf("NewSwarmStateStore(postgres): %v", err)
+	}
+	if _, ok := pgState.(*flatFileStateStore); !ok {
+		t.Fatalf("expected *flatFileStateStore for postgres backend, got %T", pgState)
+	}
+}
+
+func TestResolveSwarmBackendModeSplitBrain(t *testing.T) {
+	// 1. Brand-new / nonexistent dir uses validated defaultMode.
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	if got, err := resolveSwarmBackendMode(missingDir, StoreBackendLocal); err != nil || got != StoreBackendLocal {
+		t.Fatalf("missing dir default=local: got=%q err=%v", got, err)
+	}
+	if got, err := resolveSwarmBackendMode(missingDir, StoreBackendSQLite); err != nil || got != StoreBackendSQLite {
+		t.Fatalf("missing dir default=sqlite: got=%q err=%v", got, err)
+	}
+	if _, err := resolveSwarmBackendMode(missingDir, "bogus"); err == nil {
+		t.Fatal("expected error for invalid defaultMode")
+	}
+
+	// 2. Existing nexum/ resolves to local even when defaultMode is sqlite.
+	localDir := filepath.Join(t.TempDir(), "legacy-local")
+	if err := os.MkdirAll(filepath.Join(localDir, "nexum"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveSwarmBackendMode(localDir, StoreBackendSQLite); err != nil || got != StoreBackendLocal {
+		t.Fatalf("legacy nexum/ dir: got=%q err=%v", got, err)
+	}
+	// A 0-byte stub nexum.db alongside nexum/ is NOT a valid initialized DB and still resolves to local.
+	if err := os.WriteFile(filepath.Join(localDir, "nexum.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveSwarmBackendMode(localDir, StoreBackendSQLite); err != nil || got != StoreBackendLocal {
+		t.Fatalf("legacy nexum/ + 0-byte nexum.db: got=%q err=%v", got, err)
+	}
+
+	// 3. Existing non-empty nexum.db resolves to sqlite even when defaultMode is local.
+	sqliteDir := filepath.Join(t.TempDir(), "existing-sqlite")
+	if err := os.MkdirAll(sqliteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sqliteDir, "nexum.db"), []byte("SQLite format 3\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveSwarmBackendMode(sqliteDir, StoreBackendLocal); err != nil || got != StoreBackendSQLite {
+		t.Fatalf("existing nexum.db dir: got=%q err=%v", got, err)
+	}
+
+	// 4. Split-brain: BOTH nexum/ and non-empty nexum.db MUST fail closed!
+	splitDir := filepath.Join(t.TempDir(), "split-brain")
+	if err := os.MkdirAll(filepath.Join(splitDir, "nexum"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(splitDir, "nexum.db"), []byte("SQLite format 3\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSwarmBackendMode(splitDir, StoreBackendSQLite); !errors.Is(err, ErrSwarmBackendSplitBrain) {
+		t.Fatalf("expected ErrSwarmBackendSplitBrain, got %v", err)
+	}
+
+	// 5. Non-ErrNotExist os.Stat error (parent path is a regular file -> ENOTDIR) MUST fail closed!
+	notADir := filepath.Join(t.TempDir(), "plain-file")
+	if err := os.WriteFile(notADir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSwarmBackendMode(notADir, StoreBackendLocal); err == nil {
+		t.Fatal("expected fail-closed error when os.Stat returns non-ErrNotExist (ENOTDIR)")
+	}
+
+	// 6. Direct SQLStoreBackend refuses to create nexum.db when nexum/ exists.
+	swarmsRoot := t.TempDir()
+	key := testVaultKey(t)
+	legacyID := "swm-legacy"
+	if err := os.MkdirAll(filepath.Join(swarmsRoot, legacyID, "nexum"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	directSQL, err := NewSQLiteFileBackend(swarmsRoot, "sqlite", "", key)
+	if err != nil {
+		t.Fatalf("NewSQLiteFileBackend: %v", err)
+	}
+	defer func() { _ = directSQL.Close() }()
+	if _, err := directSQL.OpenSwarmStores(legacyID); err == nil {
+		t.Fatal("expected direct SQLStoreBackend to refuse creating nexum.db when nexum/ exists")
+	}
+	if _, err := os.Stat(filepath.Join(swarmsRoot, legacyID, "nexum.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("nexum.db must NOT be created when nexum/ exists, stat err=%v", err)
+	}
+	if _, err := NewSwarmStateStore(filepath.Join(swarmsRoot, legacyID), legacyID, 0, directSQL); err == nil {
+		t.Fatal("expected NewSwarmStateStore(directSQL) to refuse dir containing nexum/")
+	}
+
+	// 7. autoDetectStoreBackend under NECTERE_STORE_BACKEND=sqlite preserves legacy local,
+	// creates SQLite for brand-new swarms, and fails closed on split-brain!
+	autoRoot := t.TempDir()
+	legacyAutoID := "swm-auto-legacy"
+	if err := os.MkdirAll(filepath.Join(autoRoot, legacyAutoID, "nexum"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	splitAutoID := "swm-auto-split"
+	if err := os.MkdirAll(filepath.Join(autoRoot, splitAutoID, "nexum"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(autoRoot, splitAutoID, "nexum.db"), []byte("SQLite format 3\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvSQLDriver, "sqlite")
+	t.Setenv(EnvSQLDSN, "")
+	autoBackend, err := DefaultStoreBackendFromEnv(autoRoot, key)
+	if err != nil {
+		t.Fatalf("DefaultStoreBackendFromEnv(sqlite, empty dsn): %v", err)
+	}
+	defer func() {
+		if c, ok := autoBackend.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}()
+	if _, ok := autoBackend.(*autoDetectStoreBackend); !ok {
+		t.Fatalf("expected *autoDetectStoreBackend when NECTERE_SQL_DSN is empty, got %T", autoBackend)
+	}
+
+	// Legacy local swarm opens via LocalEncryptedBackend + flatFileStateStore without creating nexum.db.
+	if _, err := autoBackend.OpenSwarmStores(legacyAutoID); err != nil {
+		t.Fatalf("autoBackend.OpenSwarmStores(legacy): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(autoRoot, legacyAutoID, "nexum.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("autoBackend must not create nexum.db inside legacy nexum/ dir, stat err=%v", err)
+	}
+	legacySS, err := NewSwarmStateStore(filepath.Join(autoRoot, legacyAutoID), legacyAutoID, 0, autoBackend)
+	if err != nil {
+		t.Fatalf("NewSwarmStateStore(legacy): %v", err)
+	}
+	if _, ok := legacySS.(*flatFileStateStore); !ok {
+		t.Fatalf("expected *flatFileStateStore for legacy dir, got %T", legacySS)
+	}
+
+	// Brand-new swarm opens via SQLStoreBackend + sqlStateStore (creates nexum.db, NOT nexum/).
+	freshID := "swm-auto-fresh"
+	if _, err := openSwarmStoresAtDepth(autoBackend, freshID, 0); err != nil {
+		t.Fatalf("autoBackend.OpenSwarmStoresWithDepth(fresh): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(autoRoot, freshID, "nexum.db")); err != nil {
+		t.Fatalf("expected nexum.db for brand-new sqlite swarm, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(autoRoot, freshID, "nexum")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no nexum/ dir for brand-new sqlite swarm, stat err=%v", err)
+	}
+	freshSS, err := NewSwarmStateStore(filepath.Join(autoRoot, freshID), freshID, 0, autoBackend)
+	if err != nil {
+		t.Fatalf("NewSwarmStateStore(fresh): %v", err)
+	}
+	if _, ok := freshSS.(*sqlStateStore); !ok {
+		t.Fatalf("expected *sqlStateStore for fresh sqlite dir, got %T", freshSS)
+	}
+
+	// Split-brain fails closed in BOTH StoreBackend and SwarmStateStore.
+	if _, err := autoBackend.OpenSwarmStores(splitAutoID); !errors.Is(err, ErrSwarmBackendSplitBrain) {
+		t.Fatalf("expected ErrSwarmBackendSplitBrain from OpenSwarmStores, got %v", err)
+	}
+	if _, err := NewSwarmStateStore(filepath.Join(autoRoot, splitAutoID), splitAutoID, 0, autoBackend); !errors.Is(err, ErrSwarmBackendSplitBrain) {
+		t.Fatalf("expected ErrSwarmBackendSplitBrain from NewSwarmStateStore, got %v", err)
+	}
+
+	// 8. Default SQLite flip + stray NECTERE_SQL_DSN guard:
+	// Unset NECTERE_STORE_BACKEND MUST ignore NECTERE_SQL_DSN and default to per-swarm StoreBackendSQLite (nexum.db).
+	unsetRoot := t.TempDir()
+	strayDSN := filepath.Join(t.TempDir(), "stray-hijack.db")
+	t.Setenv(EnvStoreBackend, "")
+	t.Setenv(EnvSQLDriver, "sqlite")
+	t.Setenv(EnvSQLDSN, strayDSN)
+	unsetBackend, err := DefaultStoreBackendFromEnv(unsetRoot, key)
+	if err != nil {
+		t.Fatalf("DefaultStoreBackendFromEnv(unset): %v", err)
+	}
+	defer func() {
+		if c, ok := unsetBackend.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}()
+	if ad, ok := unsetBackend.(*autoDetectStoreBackend); !ok || ad.DefaultMode() != StoreBackendSQLite {
+		t.Fatalf("expected unset NECTERE_STORE_BACKEND to default to StoreBackendSQLite, got %T", unsetBackend)
+	}
+	if _, err := unsetBackend.OpenSwarmStores("swm-unset-sqlite"); err != nil {
+		t.Fatalf("OpenSwarmStores(unset): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unsetRoot, "swm-unset-sqlite", "nexum.db")); err != nil {
+		t.Fatalf("expected nexum.db created under unset default=sqlite, err=%v", err)
+	}
+	if _, err := os.Stat(strayDSN); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stray NECTERE_SQL_DSN must NOT be touched when NECTERE_STORE_BACKEND is unset, err=%v", err)
+	}
+
+	// Explicit NECTERE_STORE_BACKEND=sqlite + explicit NECTERE_SQL_DSN returns *SQLStoreBackend directly.
+	explicitDSN := filepath.Join(t.TempDir(), "explicit-shared.db")
+	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvSQLDriver, "sqlite")
+	t.Setenv(EnvSQLDSN, explicitDSN)
+	explicitBackend, err := DefaultStoreBackendFromEnv(t.TempDir(), key)
+	if err != nil {
+		t.Fatalf("DefaultStoreBackendFromEnv(sqlite+dsn): %v", err)
+	}
+	defer func() {
+		if c, ok := explicitBackend.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}()
+	if _, ok := explicitBackend.(*SQLStoreBackend); !ok {
+		t.Fatalf("expected *SQLStoreBackend directly when NECTERE_SQL_DSN is explicit, got %T", explicitBackend)
+	}
+}

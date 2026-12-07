@@ -1,0 +1,11 @@
+# Compiled binaries & packaged release bundles (built via `make build` / `make dist-all`)
+sidecars/dag_runner/dag-runner
+bin/dag-ctl
+bin/nectere-mcp
+bin/nectere-hook
+dist/
+
+# Local runtime state / temp files
+*.log
+*.tmp
+.DS_Store
