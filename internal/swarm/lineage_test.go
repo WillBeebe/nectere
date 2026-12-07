@@ -2290,3 +2290,551 @@ func TestLocalActiveCapSeparateFromTreeCap(t *testing.T) {
 	wg.Wait()
 	_ = okCnt.Load()
 }
+
+func countFilesInDir(t *testing.T, dir string) int {
+	t.Helper()
+	var count int
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			count++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	return count
+}
+
+func TestReportWorkRejectsUnrelatedChildSwarmID(t *testing.T) {
+	mgr, _, _ := newLineageTestManager(t)
+	ctx := context.Background()
+
+	rootCoord := "conv-root-launder"
+	s0, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Root S0",
+		GoalPurpose:       "Reject unrelated child_swarm_ids",
+		CoordinatorConvID: rootCoord,
+		Recursion:         &RecursionPolicy{MaxDepth: 5, MaxChildrenPerNode: 5, MaxActiveSwarms: 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawnDualVerifiers(t, mgr, s0.SwarmID, rootCoord)
+	w1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "w1", Role: RoleWorker, Brief: "worker 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "w2", Role: RoleWorker, Brief: "worker 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "t1", Purpose: "task 1", OwnedPaths: []string{"pkg/t1/**"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "t2", Purpose: "task 2", OwnedPaths: []string{"pkg/t2/**"}}); err != nil {
+		t.Fatal(err)
+	}
+	t1Claimed, err := mgr.ClaimTask(ClaimTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, TaskName: "t1", Assignee: "w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2Claimed, err := mgr.ClaimTask(ClaimTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, TaskName: "t2", Assignee: "w2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// w2 sprouts a legitimate child swarm S2 under t2, completes a child task, and finishes S2.
+	s2, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Legit Child S2",
+		GoalPurpose:       "Child of t2",
+		CoordinatorConvID: w2.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t2",
+	})
+	if err != nil {
+		t.Fatalf("sprout S2 under t2: %v", err)
+	}
+	cw, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s2.SwarmID, CallerConvID: w2.ConversationID, Name: "cw", Role: RoleWorker, Brief: "child worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: s2.SwarmID, CallerConvID: w2.ConversationID, Name: "ct1", Purpose: "child leaf", OwnedPaths: []string{"pkg/t2/leaf.go"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctClaimed, err := mgr.ClaimTask(ClaimTaskRequest{SwarmID: s2.SwarmID, CallerConvID: w2.ConversationID, TaskName: "ct1", Assignee: "cw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{SwarmID: s2.SwarmID, CallerConvID: cw.ConversationID, TaskName: "ct1", Content: "child leaf done"}); err != nil {
+		t.Fatal(err)
+	}
+	s2Snap, _ := mgr.GetSwarm(s2.SwarmID)
+	for _, wn := range ctClaimed.RequiredWitnesses {
+		wm := s2Snap.Members[wn]
+		if _, err := mgr.WitnessReview(WitnessReviewRequest{SwarmID: s2.SwarmID, CallerConvID: wm.ConversationID, TaskName: "ct1", Assessment: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mgr.ResolveTask(ResolveTaskRequest{SwarmID: s2.SwarmID, CallerConvID: w2.ConversationID, TaskName: "ct1", Outcome: "accept", Reason: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.FinishSwarmWithOptions(ctx, s2.SwarmID, w2.ConversationID, SwarmStatusCompleted, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also create and complete an unrelated independent root swarm S_other.
+	otherCoord := "conv-other-root"
+	sOther, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Unrelated Root",
+		GoalPurpose:       "Unrelated swarm",
+		CoordinatorConvID: otherCoord,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.FinishSwarmWithOptions(ctx, sOther.SwarmID, otherCoord, SwarmStatusCompleted, true); err != nil {
+		t.Fatal(err)
+	}
+
+	s0ArtDir := filepath.Join(mgr.dataDir, "swarms", s0.SwarmID, "artifacts")
+	artCountBefore := countFilesInDir(t, s0ArtDir)
+
+	// (a)+(d) Reporting t1 with an unrelated sibling child swarm OR an unrelated root swarm MUST fail closed!
+	for _, bogusID := range []string{s2.SwarmID, sOther.SwarmID, "swm-nonexistent-999"} {
+		if _, err := mgr.ReportWork(ReportWorkRequest{
+			SwarmID:       s0.SwarmID,
+			CallerConvID:  w1.ConversationID,
+			TaskName:      "t1",
+			Content:       "attempting rollup laundering",
+			ChildSwarmIDs: []string{bogusID},
+		}); err == nil {
+			t.Fatalf("expected ReportWork on t1 with unrelated child_swarm_id %q to fail closed", bogusID)
+		}
+	}
+
+	// Verify t1 stayed active, no rollup artifact was linked, and zero artifacts were written to S0's ArtifactStore!
+	s0After, _ := mgr.GetSwarm(s0.SwarmID)
+	if s0After.Tasks["t1"].Status != TaskStatusActive {
+		t.Fatalf("expected t1 to remain active after rejected ReportWork, got %s", s0After.Tasks["t1"].Status)
+	}
+	if len(s0After.Tasks["t1"].ChildSwarmIDs) != 0 || len(s0After.Tasks["t1"].Artifacts) != 0 {
+		t.Fatalf("expected zero children/artifacts attached to t1, got children=%v arts=%v", s0After.Tasks["t1"].ChildSwarmIDs, s0After.Tasks["t1"].Artifacts)
+	}
+	if got := countFilesInDir(t, s0ArtDir); got != artCountBefore {
+		t.Fatalf("expected zero rollup artifacts stored in S0 artifacts dir (before=%d after=%d)", artCountBefore, got)
+	}
+
+	// (b) buildChildSwarmProofRollup must fail closed on mismatched parentSwarmID/parentTaskID or root swarm without child lineage!
+	if _, _, err := mgr.buildChildSwarmProofRollup(s0.SwarmID, "t1", t1Claimed.TaskID, t1Claimed.Generation, s2.SwarmID); err == nil {
+		t.Fatal("expected buildChildSwarmProofRollup with mismatched parentTaskID (t1 vs t2) to fail closed")
+	}
+	if _, _, err := mgr.buildChildSwarmProofRollup("swm-wrong-parent", "t2", t2Claimed.TaskID, t2Claimed.Generation, s2.SwarmID); err == nil {
+		t.Fatal("expected buildChildSwarmProofRollup with mismatched parentSwarmID to fail closed")
+	}
+	if _, _, err := mgr.buildChildSwarmProofRollup(s0.SwarmID, "t1", t1Claimed.TaskID, t1Claimed.Generation, sOther.SwarmID); err == nil {
+		t.Fatal("expected buildChildSwarmProofRollup on root swarm (no child lineage) to fail closed")
+	}
+	// Legitimate build (with empty args, as ExportRemoteChildProofBundle calls it) takes parent fields exclusively from snap.Lineage.
+	legitRollup, legitRollupRaw, err := mgr.buildChildSwarmProofRollup("", "", "", 0, s2.SwarmID)
+	if err != nil {
+		t.Fatalf("legitimate buildChildSwarmProofRollup failed: %v", err)
+	}
+	if legitRollup.ParentSwarmID != s0.SwarmID || legitRollup.ParentTaskID != t2Claimed.TaskID || legitRollup.ParentTaskName != "t2" || legitRollup.ParentGeneration != t2Claimed.Generation {
+		t.Fatalf("expected rollup parent fields exclusively from snap.Lineage, got %+v", legitRollup)
+	}
+
+	// (c) AttachRemoteChildRollup must reject mismatched ParentTaskID or ParentSwarmID BEFORE writing any artifacts!
+	if _, _, err := mgr.AttachRemoteChildRollup(s0.SwarmID, "t1", s2.SwarmID, legitRollupRaw, nil); err == nil {
+		t.Fatal("expected AttachRemoteChildRollup with mismatched parent task (t1 vs t2) to fail closed")
+	}
+	wrongParentRollup := *legitRollup
+	wrongParentRollup.ParentSwarmID = "swm-wrong-parent"
+	wrongParentRaw, _ := json.Marshal(wrongParentRollup)
+	if _, _, err := mgr.AttachRemoteChildRollup(s0.SwarmID, "t2", s2.SwarmID, wrongParentRaw, nil); err == nil {
+		t.Fatal("expected AttachRemoteChildRollup with mismatched ParentSwarmID to fail closed")
+	}
+	if got := countFilesInDir(t, s0ArtDir); got != artCountBefore {
+		t.Fatalf("expected rejected AttachRemoteChildRollup to store zero artifacts (before=%d after=%d)", artCountBefore, got)
+	}
+
+	// (c) ReportWork remote branch must ALSO reject a mismatched remote rollup even if manually planted on task artifacts!
+	ls0, err := mgr.getLiveShallow(s0.SwarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedCID := "swm-remote-forged-001"
+	forgedRollup := *legitRollup
+	forgedRollup.ChildSwarmID = forgedCID // ParentTaskID is still t2Claimed.TaskID != t1Claimed.TaskID!
+	forgedRaw, _ := json.Marshal(forgedRollup)
+	forgedRef, err := ls0.artifacts.Put(forgedRaw, "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls0.mu.Lock()
+	ls0.state.Tasks["t1"].ChildSwarmIDs = []string{forgedCID}
+	ls0.state.Tasks["t1"].Artifacts["child_rollup:"+forgedCID] = forgedRef
+	ls0.mu.Unlock()
+
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: w1.ConversationID,
+		TaskName:     "t1",
+		Content:      "attempting remote rollup parent mismatch",
+	}); err == nil {
+		t.Fatal("expected ReportWork remote branch to reject rollup with mismatched ParentTaskID")
+	}
+	s0Check, _ := mgr.GetSwarm(s0.SwarmID)
+	if s0Check.Tasks["t1"].Status != TaskStatusActive {
+		t.Fatalf("expected t1 to stay active after remote rollup mismatch, got %s", s0Check.Tasks["t1"].Status)
+	}
+}
+
+func TestLineageHardeningGlobEnvelopeRootKeyAndDepth1Grant(t *testing.T) {
+	mgr, _, _ := newLineageTestManager(t)
+	ctx := context.Background()
+
+	rootCoord := "conv-root-harden"
+	s0, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Hardening S0",
+		GoalPurpose:       "Test glob owned_paths, nil rootPub fail-closed, depth-1 Parent==Root",
+		CoordinatorConvID: rootCoord,
+		Recursion:         &RecursionPolicy{MaxDepth: 5, MaxChildrenPerNode: 5, MaxActiveSwarms: 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawnDualVerifiers(t, mgr, s0.SwarmID, rootCoord)
+	w1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "w1", Role: RoleWorker, Brief: "w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "w2", Role: RoleWorker, Brief: "w2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// (e) Parent task declared with glob owned_paths ("pkg/*_test.go") sprouts cleanly with canonical prefix envelope "pkg".
+	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "t_glob", Purpose: "glob owned", OwnedPaths: []string{"pkg/*_test.go"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, TaskName: "t_glob", Assignee: "w1"}); err != nil {
+		t.Fatal(err)
+	}
+	sGlob1, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Glob Child 1",
+		GoalPurpose:       "Child under glob parent task",
+		CoordinatorConvID: w1.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t_glob",
+	})
+	if err != nil {
+		t.Fatalf("expected child sprout from glob owned_paths task to succeed, got %v", err)
+	}
+	if !slices.Equal(sGlob1.Lineage.PathEnvelope, []string{"pkg"}) {
+		t.Fatalf("expected canonical child PathEnvelope [pkg], got %v", sGlob1.Lineage.PathEnvelope)
+	}
+
+	// (e) Legacy/unnormalized raw glob directly in parentTask.OwnedPaths ALSO sprouts cleanly without widening parent envelope!
+	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, Name: "t_raw_glob", Purpose: "raw glob", OwnedPaths: []string{"mod/sub"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{SwarmID: s0.SwarmID, CallerConvID: rootCoord, TaskName: "t_raw_glob", Assignee: "w2"}); err != nil {
+		t.Fatal(err)
+	}
+	ls0, err := mgr.getLiveShallow(s0.SwarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls0.mu.Lock()
+	ls0.state.Tasks["t_raw_glob"].OwnedPaths = []string{"mod/sub/*_test.go"}
+	ls0.mu.Unlock()
+
+	// Explicit glob in child req.PathEnvelope MUST STILL be rejected!
+	if _, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Bad Glob Envelope",
+		GoalPurpose:       "Reject glob in child PathEnvelope",
+		CoordinatorConvID: w2.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t_raw_glob",
+		PathEnvelope:      []string{"mod/sub/*.go"},
+	}); err == nil {
+		t.Fatal("expected explicit non-trailing glob in child PathEnvelope to still be rejected")
+	}
+	sGlob2, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Glob Child 2",
+		GoalPurpose:       "Child under raw-glob parent task",
+		CoordinatorConvID: w2.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t_raw_glob",
+	})
+	if err != nil {
+		t.Fatalf("expected child sprout from raw-glob parentTask.OwnedPaths to succeed, got %v", err)
+	}
+	if !slices.Equal(sGlob2.Lineage.PathEnvelope, []string{"mod/sub"}) {
+		t.Fatalf("expected child PathEnvelope [mod/sub], got %v", sGlob2.Lineage.PathEnvelope)
+	}
+	// Verify deriveParentBaseEnvelope never widens parentLineage.PathEnvelope on "*.go" -> ".".
+	narrowed, err := deriveParentBaseEnvelope([]string{"*.go"}, []string{"pkg/sub"})
+	if err != nil || !slices.Equal(narrowed, []string{"pkg/sub"}) {
+		t.Fatalf("expected *.go intersected with [pkg/sub] -> [pkg/sub], got %v err=%v", narrowed, err)
+	}
+
+	// (g) Depth-1 DelegationGrant with ParentSwarmID != RootSwarmID MUST fail closed in both VerifyDelegationGrant and VerifyGrantChain!
+	_, delPub, ok, err := ls0.vault.Identity("w1")
+	if err != nil || !ok {
+		t.Fatalf("missing w1 identity: err=%v ok=%v", err, ok)
+	}
+	badDepth1, _, err := signDelegationGrant(ls0.vault, RoleCoordinator, DelegationGrant{
+		Version:          1,
+		RootSwarmID:      "swm-root-expected",
+		ParentSwarmID:    "swm-parent-different",
+		ParentGoalID:     s0.NexumGoalID,
+		ParentTaskID:     "task-1",
+		ParentGeneration: 1,
+		DelegatePubID:    delPub.ID(),
+		ChildSwarmID:     "swm-child-bad-d1",
+		Depth:            1,
+		Policy:           defaultRecursionPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("sign bad depth-1 grant: %v", err)
+	}
+	if err := VerifyDelegationGrant(&badDepth1, &badDepth1.ParentAuthorityPub, time.Time{}); err == nil {
+		t.Fatal("expected VerifyDelegationGrant to reject depth-1 grant with ParentSwarmID != RootSwarmID")
+	}
+	if err := VerifyGrantChain([]DelegationGrant{badDepth1}, &badDepth1, &badDepth1.ParentAuthorityPub, time.Time{}); err == nil {
+		t.Fatal("expected VerifyGrantChain to reject depth-1 grant with ParentSwarmID != RootSwarmID")
+	}
+
+	// (f) VerifySwarmTree MUST fail closed when root coordinator public key is missing!
+	emptyVault, err := OpenKeyVault(filepath.Join(t.TempDir(), "empty_vault.enc"), s0.SwarmID, mgr.vaultKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls0.mu.Lock()
+	origVault := ls0.vault
+	ls0.vault = emptyVault
+	ls0.mu.Unlock()
+	if _, err := mgr.VerifySwarmTree(s0.SwarmID, false); err == nil {
+		t.Fatal("expected VerifySwarmTree to fail closed when root coordinator public key is missing")
+	}
+	ls0.mu.Lock()
+	ls0.vault = origVault
+	ls0.mu.Unlock()
+}
+
+// 18. TestAutoScalePoolVerifierNaming
+func TestAutoScalePoolVerifierNaming(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"google", "google"},
+		{"anthropic", "anthropic"},
+		{"openai", "openai"},
+		{"other", "other"},
+		{"", "other"},
+		{"  Google ", "google"},
+		{"customfamilyname", "customfami"},
+	}
+	for _, tc := range cases {
+		if got := autoScaleFamilyPrefix(tc.in); got != tc.want {
+			t.Fatalf("autoScaleFamilyPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	mgr, _, _ := newLineageTestManager(t)
+	ctx := context.Background()
+	rootCoord := "conv-autoscale-name-root"
+
+	s0, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "AutoScale Naming",
+		GoalPurpose:       "Verify canonical family prefix and collision bump",
+		CoordinatorConvID: rootCoord,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = spawnDualVerifiers(t, mgr, s0.SwarmID, rootCoord)
+
+	// Google family must produce ver-google-auto-2 (not ver-googl-auto-2).
+	mgr.autoScalePoolVerifierAsync(s0.SwarmID, "google")
+	s0Snap, _ := mgr.GetSwarm(s0.SwarmID)
+	if m := s0Snap.Members["ver-google-auto-2"]; m == nil || m.Role != RoleVerifier || m.State == MemberStateKilled {
+		t.Fatalf("expected live ver-google-auto-2 verifier, got members=%+v", s0Snap.Members)
+	}
+	if s0Snap.Members["ver-googl-auto-2"] != nil {
+		t.Fatalf("unexpected truncated name ver-googl-auto-2")
+	}
+
+	// Pre-occupy ver-anthropic-auto-2 with a live non-anthropic member so famCount stays 1
+	// and auto-scaling anthropic bumps index to ver-anthropic-auto-3.
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "ver-anthropic-auto-2",
+		Role:         RoleWorker,
+		Brief:        "occupy colliding name",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.autoScalePoolVerifierAsync(s0.SwarmID, "anthropic")
+	s0After, _ := mgr.GetSwarm(s0.SwarmID)
+	if m := s0After.Members["ver-anthropic-auto-3"]; m == nil || m.Role != RoleVerifier || m.State == MemberStateKilled {
+		t.Fatalf("expected collision bump to ver-anthropic-auto-3, got members=%+v", s0After.Members)
+	}
+}
+
+// 19. TestVerifySwarmTreePrunedUnclaimedChildRollup
+func TestVerifySwarmTreePrunedUnclaimedChildRollup(t *testing.T) {
+	mgr, _, _ := newLineageTestManager(t)
+	ctx := context.Background()
+	rootCoord := "conv-prune-rollup-root"
+
+	s0, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Pruned Unclaimed Rollup Root",
+		GoalPurpose:       "Verify pruned child with unclaimed task passes and status mismatch fails",
+		CoordinatorConvID: rootCoord,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	va, vg := spawnDualVerifiers(t, mgr, s0.SwarmID, rootCoord)
+	w1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "w1",
+		Role:         RoleWorker,
+		Brief:        "w1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CreateTask(CreateTaskRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "t1",
+		Purpose:      "p1",
+		OwnedPaths:   []string{"pkg/**"},
+		Witnesses:    []string{va.Name, vg.Name},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		TaskName:     "t1",
+		Assignee:     "w1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Pruned Child",
+		GoalPurpose:       "Child with unclaimed task",
+		CoordinatorConvID: w1.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create an unclaimed task in S1 (registered in child GoalPlan, never claimed/handed off).
+	if _, err := mgr.CreateTask(CreateTaskRequest{
+		SwarmID:      s1.SwarmID,
+		CallerConvID: w1.ConversationID,
+		Name:         "c_unclaimed",
+		Purpose:      "never claimed",
+		OwnedPaths:   []string{"pkg/unclaimed.go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prune S1 before c_unclaimed is ever claimed.
+	prunedSnap, err := mgr.PruneChildSwarm(ctx, rootCoord, s1.SwarmID, "cancelled_by_root", true)
+	if err != nil {
+		t.Fatalf("PruneChildSwarm: %v", err)
+	}
+	if prunedSnap.Status != SwarmStatusPruned {
+		t.Fatalf("expected s1 status pruned, got %s", prunedSnap.Status)
+	}
+
+	// Complete parent task t1 referencing the pruned child.
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID:            s0.SwarmID,
+		CallerConvID:       w1.ConversationID,
+		TaskName:           "t1",
+		Content:            "Parent t1 completed after child prune.",
+		Summary:            "t1 done",
+		AutoFinishChildren: true,
+	}); err != nil {
+		t.Fatalf("ReportWork t1: %v", err)
+	}
+	for _, wConv := range []string{va.ConversationID, vg.ConversationID} {
+		if _, err := mgr.WitnessReview(WitnessReviewRequest{
+			SwarmID:      s0.SwarmID,
+			CallerConvID: wConv,
+			TaskName:     "t1",
+			Dissent:      false,
+			Assessment:   "Verified t1.",
+		}); err != nil {
+			t.Fatalf("WitnessReview t1: %v", err)
+		}
+	}
+	if _, err := mgr.ResolveTask(ResolveTaskRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		TaskName:     "t1",
+		Outcome:      "accept",
+		Reason:       "accepted",
+	}); err != nil {
+		t.Fatalf("ResolveTask t1: %v", err)
+	}
+
+	// (1) VerifySwarmTree MUST pass when pruned child has an unclaimed task.
+	rep, err := mgr.VerifySwarmTree(s0.SwarmID, false)
+	if err != nil {
+		t.Fatalf("VerifySwarmTree(pruned unclaimed child): %v", err)
+	}
+	if !rep.AllVerified || !rep.GoalPlanVerified || !rep.DelegationVerified {
+		t.Fatalf("expected VerifySwarmTree to pass for pruned unclaimed child, got %+v", rep)
+	}
+
+	// (2) Non-pruned rollup with the same unfinalized task MUST fail closed.
+	ls1, err := mgr.getLiveShallow(s1.SwarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores1, _, release1, err := mgr.acquireSwarmStores(ls1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan1, err := stores1.Goals.View(s1.NexumGoalID)
+	release1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if covErr := verifyRollupGoalPlanCoverage(plan1, &ChildSwarmProofRollup{ChildStatus: SwarmStatusCompleted}); covErr == nil {
+		t.Fatal("expected verifyRollupGoalPlanCoverage to fail closed for non-pruned unfinalized task")
+	}
+
+	// (3) VerifySwarmTree MUST fail closed when expectedRollup.ChildStatus != snap.Status.
+	ls1.mu.Lock()
+	ls1.state.Status = SwarmStatusCompleted
+	ls1.mu.Unlock()
+	mismatchRep, err := mgr.VerifySwarmTree(s0.SwarmID, false)
+	ls1.mu.Lock()
+	ls1.state.Status = SwarmStatusPruned
+	ls1.mu.Unlock()
+	if err == nil && mismatchRep.AllVerified {
+		t.Fatal("expected VerifySwarmTree to fail closed when expectedRollup.ChildStatus != snap.Status")
+	}
+}

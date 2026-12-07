@@ -857,11 +857,17 @@ func TestCascadeMidLeaseStickinessAndBypass(t *testing.T) {
 func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	newTestBuckets := func(m []lsclient.ModelInfo) *BucketQuotaController {
+		bc := NewBucketQuotaController(64)
+		bc.nowFn = func() time.Time { return now }
+		bc.UpdateFromModels(m)
+		return bc
+	}
 	models := makeFullCascadeTestCatalog(now)
 
 	// 1. MaxRank cap prevents climbing above R2.
 	alias, enum, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 2, Models: models,
+		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 2, Models: models, Buckets: newTestBuckets(models),
 	})
 	if ok {
 		t.Fatalf("expected MaxRank=2 to cap escalation from R2 hydrogen-medium, got alias=%q enum=%q", alias, enum)
@@ -871,7 +877,7 @@ func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 	skipModels := makeFullCascadeTestCatalog(now)
 	disableEnums(skipModels, "MODEL_TEST_HYDROGEN_HIGH")
 	alias, enum, _, fam, _, fb3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: skipModels,
+		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: skipModels, Buckets: newTestBuckets(skipModels),
 	})
 	if !ok || enum != "MODEL_TEST_NEON_HIGH" || fam != "google" || fb3P {
 		t.Fatalf("expected R2->R3 skipping disabled hydrogen-high to pick neon-high, got alias=%q enum=%q fam=%q fb=%v ok=%v", alias, enum, fam, fb3P, ok)
@@ -885,14 +891,14 @@ func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 	setBucketQuota(ovModels, "bucket-argon", 1.0, now.Add(10*time.Hour))
 	setBucketQuota(ovModels, "bucket-anthropic-wtu", 30.0, now.Add(10*time.Hour))
 	_, enumNoOv, _, famNoOv, _, _, okNoOv := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels,
+		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels, Buckets: newTestBuckets(ovModels),
 	})
 	if okNoOv && famNoOv == "anthropic" {
 		t.Fatalf("worker escalation must NOT enter 3P at 30%% <= 40%%, got %q", enumNoOv)
 	}
 	setBucketQuota(ovModels, "bucket-anthropic-wtu", 60.0, now.Add(10*time.Hour))
 	aliasOv, enumOv, _, famOv, _, _, okOv := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels,
+		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels, Buckets: newTestBuckets(ovModels),
 	})
 	if !okOv || enumOv != "MODEL_TEST_OPUS_MED" || famOv != "anthropic" {
 		t.Fatalf("expected 3P overflow opus-medium at 60%% when all Google R3 frozen, got alias=%q enum=%q fam=%q ok=%v", aliasOv, enumOv, famOv, okOv)
@@ -901,8 +907,9 @@ func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 	// 4. Exhausted Anthropic verifier cascades to equivalent-rank checkpoint-diverse Google rung.
 	exModels := makeFullCascadeTestCatalog(now)
 	setBucketQuota(exModels, "bucket-anthropic-wtu", 1.0, now.Add(10*time.Hour))
+	exBuckets := newTestBuckets(exModels)
 	aliasV, enumV, _, famV, _, fbV, okV := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, AvoidCheckpoints: []string{"hydrogen"}, Models: exModels,
+		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, AvoidCheckpoints: []string{"hydrogen"}, Models: exModels, Buckets: exBuckets,
 	})
 	if !okV || !fbV || famV != "google" || InferModelCheckpoint("", enumV, aliasV) == "hydrogen" {
 		t.Fatalf("expected exhausted Anthropic verifier -> non-hydrogen R4 Google fallback, got alias=%q enum=%q fam=%q fb=%v ok=%v", aliasV, enumV, famV, fbV, okV)
@@ -910,7 +917,7 @@ func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 
 	// Strict cross-family rejects Google fallback on exhausted Anthropic verifier.
 	_, _, _, _, _, _, okStrict := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, RequireStrictCrossFamily: true, Models: exModels,
+		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, RequireStrictCrossFamily: true, Models: exModels, Buckets: exBuckets,
 	})
 	if okStrict {
 		t.Fatalf("expected RequireStrictCrossFamily=true to refuse Google fallback when 3P exhausted")
@@ -921,10 +928,13 @@ func TestEscalationAnthropicVerifierNoDowngradeFromRank4Sonnet(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	models := makeFullCascadeTestCatalog(now)
 	setBucketQuota(models, "bucket-anthropic-wtu", 60.0, now.Add(10*time.Hour))
+	bc := NewBucketQuotaController(64)
+	bc.nowFn = func() time.Time { return now }
+	bc.UpdateFromModels(models)
 
 	// Rank-4 non-Opus Anthropic model (sonnet-max) MUST NOT downgrade to R2 opus-low.
 	alias, enum, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_MAX", Role: RoleVerifier, Models: models,
+		CurrentEnum: "MODEL_TEST_SONNET_MAX", Role: RoleVerifier, Models: models, Buckets: bc,
 	})
 	if ok {
 		t.Fatalf("expected no downgrade from R4 sonnet-max verifier, got alias=%q enum=%q fam=%q", alias, enum, fam)
@@ -932,13 +942,13 @@ func TestEscalationAnthropicVerifierNoDowngradeFromRank4Sonnet(t *testing.T) {
 
 	// Lower-rank Sonnet verifiers still escalate strictly upward on anthLadder.
 	alias2, enum2, _, _, _, _, ok2 := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_LOW", Role: RoleVerifier, Models: models, // R2 -> R3 opus-medium
+		CurrentEnum: "MODEL_TEST_SONNET_LOW", Role: RoleVerifier, Models: models, Buckets: bc, // R2 -> R3 opus-medium
 	})
 	if !ok2 || enum2 != "MODEL_TEST_OPUS_MED" {
 		t.Fatalf("expected R2 sonnet-low verifier to escalate to opus-medium, got alias=%q enum=%q ok=%v", alias2, enum2, ok2)
 	}
 	alias3, enum3, _, _, _, _, ok3 := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_HIGH", Role: RoleVerifier, Models: models, // R3 -> R4 opus-high
+		CurrentEnum: "MODEL_TEST_SONNET_HIGH", Role: RoleVerifier, Models: models, Buckets: bc, // R3 -> R4 opus-high
 	})
 	if !ok3 || enum3 != "MODEL_TEST_OPUS_HIGH" {
 		t.Fatalf("expected R3 sonnet-high verifier to escalate to opus-high, got alias=%q enum=%q ok=%v", alias3, enum3, ok3)

@@ -1,5 +1,5 @@
 // Command nectere-hook handles Antigravity lifecycle hooks (SessionStart, PreToolUse,
-// PreInvocation, Stop) for Nectere Nexum Swarms.
+// PreInvocation, PostToolUse, Stop) for Nectere Nexum Swarms.
 //
 // Performance invariant: zero internal/swarm, Nexum, or net/http link dependencies;
 // for any conversation NOT enrolled in an active Nectere swarm (or enrolled with no
@@ -21,13 +21,18 @@ import (
 )
 
 type hookInput struct {
-	ConversationID     string   `json:"conversationId"`
-	WorkspacePaths     []string `json:"workspacePaths"`
-	StepIdx            int      `json:"stepIdx"`
-	HookEventName      string   `json:"hookEventName"`
-	TerminationReason  string   `json:"terminationReason"`
-	ContinuationActive bool     `json:"continuationActive"`
-	ToolCall           *struct {
+	ConversationID       string   `json:"conversationId"`
+	RootConversationID   string   `json:"rootConversationId,omitempty"`
+	ParentConversationID string   `json:"parentConversationId,omitempty"`
+	WorkspacePaths       []string `json:"workspacePaths"`
+	StepIdx              int      `json:"stepIdx"`
+	InvocationNum        int      `json:"invocationNum"`
+	HookEventName        string   `json:"hookEventName"`
+	TerminationReason    string   `json:"terminationReason"`
+	ContinuationActive   bool     `json:"continuationActive"`
+	Result               string   `json:"result,omitempty"`
+	Error                string   `json:"error,omitempty"`
+	ToolCall             *struct {
 		ID   string         `json:"id"`
 		Name string         `json:"name"`
 		Args map[string]any `json:"args"`
@@ -69,19 +74,19 @@ func handleHook(event string, in hookInput) map[string]any {
 	case "pre-tool-use":
 		return handlePreToolUse(in)
 	case "session-start":
-		if _, ok := lookupActiveConv(in.ConversationID); !ok {
+		if _, ok := lookupActiveConv(in.ConversationID); !ok && !hasAnyActiveWorkspace(in.WorkspacePaths) {
 			return map[string]any{}
 		}
 		return callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
 	case "pre-invocation":
 		meta, ok := lookupActiveConv(in.ConversationID)
-		if !ok {
-			return map[string]any{}
-		}
-		if shouldSkipPreInvocation(meta) {
+		swarmNeedsWake := ok && !shouldSkipPreInvocation(meta)
+		if !swarmNeedsWake && !hasUnreadWorkspaceMarker(in.ConversationID, in.WorkspacePaths) {
 			return map[string]any{}
 		}
 		return callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
+	case "post-tool-use":
+		return handlePostToolUse(in)
 	case "stop":
 		if in.ContinuationActive || (in.TerminationReason != "" && in.TerminationReason != "NO_TOOL_CALL") {
 			return map[string]any{}
@@ -96,7 +101,7 @@ func handleHook(event string, in hookInput) map[string]any {
 }
 
 func handlePreToolUse(in hookInput) map[string]any {
-	if in.ToolCall == nil || in.ConversationID == "" {
+	if in.ToolCall == nil {
 		return map[string]any{"decision": "allow"}
 	}
 	name := strings.TrimSpace(in.ToolCall.Name)
@@ -115,13 +120,16 @@ func handlePreToolUse(in hookInput) map[string]any {
 		return map[string]any{"decision": "allow"}
 	}
 
+	if in.ConversationID == "" {
+		return allowWithoutSignature(isLazy, in.ToolCall.Args)
+	}
 	rt, _, err := activeconv.DiscoverRuntime()
 	if err != nil {
-		return map[string]any{"decision": "allow"}
+		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
 	signKey := rt.EffectiveHMACKey()
 	if signKey == "" {
-		return map[string]any{"decision": "allow"}
+		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
 	sig := activeconv.SignCaller(signKey, in.ConversationID, in.StepIdx, targetTool)
 
@@ -135,7 +143,9 @@ func handlePreToolUse(in hookInput) map[string]any {
 		nested[activeconv.CallerConvField] = in.ConversationID
 		nested[activeconv.CallerStepField] = in.StepIdx
 		nested[activeconv.CallerSigField] = sig
+		delete(nested, activeconv.CallerRootConvField)
 		maybeAttachWorkspaceURIs(targetTool, nested, in.WorkspacePaths)
+		maybeAttachRootConvID(targetTool, nested, in.RootConversationID)
 		return map[string]any{
 			"decision":  "allow",
 			"overwrite": map[string]any{"Arguments": nested},
@@ -147,15 +157,104 @@ func handlePreToolUse(in hookInput) map[string]any {
 		activeconv.CallerStepField: in.StepIdx,
 		activeconv.CallerSigField:  sig,
 	}
-	if activeconv.NormalizeToolName(targetTool) == "nex_swarm_init" {
-		if _, hasWS := in.ToolCall.Args["workspace_uris"]; !hasWS && len(in.WorkspacePaths) > 0 {
-			ow["workspace_uris"] = toFileURIs(in.WorkspacePaths)
+	if _, hasWS := in.ToolCall.Args["workspace_uris"]; !hasWS {
+		maybeAttachWorkspaceURIs(targetTool, ow, in.WorkspacePaths)
+	}
+	maybeAttachRootConvID(targetTool, ow, in.RootConversationID)
+	// Direct eager hook overwrites merge shallowly onto ToolCall.Args, so any
+	// LLM-supplied _caller_root_conv_id must be explicitly cleared with "" when
+	// not replaced by a trusted host RootConversationID (SignCaller does not
+	// cover _caller_root_conv_id).
+	if _, set := ow[activeconv.CallerRootConvField]; !set {
+		if _, hasSpoofed := in.ToolCall.Args[activeconv.CallerRootConvField]; hasSpoofed {
+			ow[activeconv.CallerRootConvField] = ""
 		}
 	}
 	return map[string]any{
 		"decision":  "allow",
 		"overwrite": ow,
 	}
+}
+
+func allowWithoutSignature(isLazy bool, args map[string]any) map[string]any {
+	if isLazy {
+		if existing, ok := args["Arguments"].(map[string]any); ok {
+			if _, hasSpoofed := existing[activeconv.CallerRootConvField]; hasSpoofed {
+				nested := make(map[string]any, len(existing)-1)
+				for k, v := range existing {
+					if k == activeconv.CallerRootConvField {
+						continue
+					}
+					nested[k] = v
+				}
+				return map[string]any{
+					"decision":  "allow",
+					"overwrite": map[string]any{"Arguments": nested},
+				}
+			}
+		}
+		return map[string]any{"decision": "allow"}
+	}
+	if _, hasSpoofed := args[activeconv.CallerRootConvField]; hasSpoofed {
+		return map[string]any{
+			"decision":  "allow",
+			"overwrite": map[string]any{activeconv.CallerRootConvField: ""},
+		}
+	}
+	return map[string]any{"decision": "allow"}
+}
+
+func handlePostToolUse(in hookInput) map[string]any {
+	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
+		return map[string]any{}
+	}
+	editedPath := extractEditedPath(in.ToolCall.Args)
+	if editedPath == "" {
+		return map[string]any{}
+	}
+	wsKey := matchWorkspaceKey(editedPath, in.WorkspacePaths)
+	if wsKey == "" {
+		return map[string]any{}
+	}
+	if !hasWorkspaceMarker(wsKey) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1" {
+		return map[string]any{}
+	}
+	resp := callSidecarHook("/api/hooks/post-tool-use", in, 120*time.Millisecond)
+	if ow, ok := resp["overwriteResult"].(string); ok && ow != "" {
+		return map[string]any{"overwriteResult": ow}
+	}
+	return map[string]any{}
+}
+
+func extractEditedPath(args map[string]any) string {
+	for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
+		if v, ok := args[key].(string); ok {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func matchWorkspaceKey(editedPath string, wsPaths []string) string {
+	canon := activeconv.NormalizeWorkspaceKey(editedPath)
+	if canon == "" || !strings.HasPrefix(canon, "/") {
+		return ""
+	}
+	var best string
+	for _, rawWS := range wsPaths {
+		wsKey := activeconv.NormalizeWorkspaceKey(rawWS)
+		if wsKey == "" {
+			continue
+		}
+		if wsKey == "/" || canon == wsKey || strings.HasPrefix(canon, wsKey+"/") {
+			if len(wsKey) > len(best) {
+				best = wsKey
+			}
+		}
+	}
+	return best
 }
 
 func isNectereServer(serverName string) bool {
@@ -171,13 +270,23 @@ func isNectereDirectTool(name string) bool {
 }
 
 func maybeAttachWorkspaceURIs(toolName string, args map[string]any, wsPaths []string) {
-	if activeconv.NormalizeToolName(toolName) != "nex_swarm_init" || len(wsPaths) == 0 {
+	norm := activeconv.NormalizeToolName(toolName)
+	if (norm != "nex_swarm_init" && norm != "nex_workspace") || len(wsPaths) == 0 {
 		return
 	}
 	if _, exists := args["workspace_uris"]; exists {
 		return
 	}
 	args["workspace_uris"] = toFileURIs(wsPaths)
+}
+
+func maybeAttachRootConvID(toolName string, args map[string]any, rootConvID string) {
+	if activeconv.NormalizeToolName(toolName) != "nex_workspace" {
+		return
+	}
+	if rc := strings.TrimSpace(rootConvID); rc != "" {
+		args[activeconv.CallerRootConvField] = rc
+	}
 }
 
 func toFileURIs(paths []string) []string {
@@ -236,6 +345,58 @@ func lookupActiveConv(convID string) (activeconv.Meta, bool) {
 		}
 	}
 	return activeconv.Meta{}, false
+}
+
+func hasWorkspaceMarker(wsKey string) bool {
+	norm := activeconv.NormalizeWorkspaceKey(wsKey)
+	if norm == "" {
+		return false
+	}
+	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
+		if _, ok, err := activeconv.ReadWorkspaceMarker(baseDir, norm); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyActiveWorkspace(wsPaths []string) bool {
+	for _, raw := range wsPaths {
+		if hasWorkspaceMarker(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnreadWorkspaceMarker(convID string, wsPaths []string) bool {
+	if len(wsPaths) == 0 || activeconv.IsSyntheticConvID(convID) {
+		return false
+	}
+	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
+		var (
+			seenLoaded bool
+			seen       activeconv.WorkspaceSeen
+		)
+		for _, raw := range wsPaths {
+			wsKey := activeconv.NormalizeWorkspaceKey(raw)
+			if wsKey == "" {
+				continue
+			}
+			marker, ok, err := activeconv.ReadWorkspaceMarker(baseDir, wsKey)
+			if err != nil || !ok {
+				continue
+			}
+			if !seenLoaded {
+				seen, _, _ = activeconv.ReadWorkspaceSeen(baseDir, convID)
+				seenLoaded = true
+			}
+			if marker.Version > seen.Versions[wsKey] || marker.BusSeq > seen.BusSeqs[wsKey] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // callSidecarHook sends a minimal loopback HTTP/1.0 JSON POST over net.DialTimeout

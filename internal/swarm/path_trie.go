@@ -3,12 +3,12 @@ package swarm
 import (
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 const defaultWorkspaceTrieKey = "__default__"
@@ -33,6 +33,21 @@ type pathLease struct {
 	Assignee      string
 	Mode          pathLeaseMode
 	ReviewPin     bool
+}
+
+// ActivePathLease is a read-only point-in-time snapshot of a hard path lease,
+// downgraded review_pin, or pending writer entry stored in pathLeaseIndex.
+type ActivePathLease struct {
+	WorkspaceKey  string    `json:"workspace_key"`
+	RootSwarmID   string    `json:"root_swarm_id"`
+	SwarmID       string    `json:"swarm_id"`
+	AncestorTasks []TaskRef `json:"-"`
+	TaskName      string    `json:"task_name"`
+	Assignee      string    `json:"assignee"`
+	Path          string    `json:"path"`
+	Mode          string    `json:"mode"` // "write" | "read"
+	ReviewPin     bool      `json:"review_pin,omitempty"`
+	Pending       bool      `json:"pending,omitempty"`
 }
 
 type pathConflict struct {
@@ -334,22 +349,7 @@ func normalizeWorkspaceKeys(uris []string) []string {
 }
 
 func normalizeSingleWorkspaceURI(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(s), "file://") {
-		if u, err := url.Parse(s); err == nil && u.Path != "" {
-			s = u.Path
-		} else {
-			s = strings.TrimPrefix(s, "file://")
-		}
-	}
-	s = filepath.ToSlash(filepath.Clean(s))
-	if s != "/" {
-		s = strings.TrimRight(s, "/")
-	}
-	return s
+	return activeconv.NormalizeWorkspaceKey(raw)
 }
 
 func pathSegments(canon string) []string {
@@ -1071,4 +1071,194 @@ func (idx *pathLeaseIndex) PendingWriterCount(swarmID string) int {
 		}
 	}
 	return count
+}
+
+func sortActivePathLeases(leases []ActivePathLease) {
+	sort.Slice(leases, func(i, j int) bool {
+		a, b := leases[i], leases[j]
+		if a.WorkspaceKey != b.WorkspaceKey {
+			return a.WorkspaceKey < b.WorkspaceKey
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.SwarmID != b.SwarmID {
+			return a.SwarmID < b.SwarmID
+		}
+		if a.TaskName != b.TaskName {
+			return a.TaskName < b.TaskName
+		}
+		if a.Mode != b.Mode {
+			return a.Mode < b.Mode
+		}
+		if a.ReviewPin != b.ReviewPin {
+			return !a.ReviewPin
+		}
+		if a.Pending != b.Pending {
+			return !a.Pending
+		}
+		return a.Assignee < b.Assignee
+	})
+}
+
+func appendNodeActiveLeases(out *[]ActivePathLease, wsKey, nodePath string, node *pathTrieNode) {
+	if node == nil {
+		return
+	}
+	for _, w := range node.writers {
+		*out = append(*out, ActivePathLease{
+			WorkspaceKey:  wsKey,
+			RootSwarmID:   w.RootSwarmID,
+			SwarmID:       w.SwarmID,
+			AncestorTasks: slices.Clone(w.AncestorTasks),
+			TaskName:      w.TaskName,
+			Assignee:      w.Assignee,
+			Path:          nodePath,
+			Mode:          string(w.Mode),
+			ReviewPin:     w.ReviewPin,
+		})
+	}
+	for _, r := range node.readers {
+		*out = append(*out, ActivePathLease{
+			WorkspaceKey:  wsKey,
+			RootSwarmID:   r.RootSwarmID,
+			SwarmID:       r.SwarmID,
+			AncestorTasks: slices.Clone(r.AncestorTasks),
+			TaskName:      r.TaskName,
+			Assignee:      r.Assignee,
+			Path:          nodePath,
+			Mode:          string(r.Mode),
+			ReviewPin:     r.ReviewPin,
+		})
+	}
+	if len(node.pendingWriters) > 0 {
+		keys := make([]leaseKey, 0, len(node.pendingWriters))
+		for pk := range node.pendingWriters {
+			keys = append(keys, pk)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].SwarmID != keys[j].SwarmID {
+				return keys[i].SwarmID < keys[j].SwarmID
+			}
+			return keys[i].TaskName < keys[j].TaskName
+		})
+		for _, pk := range keys {
+			*out = append(*out, ActivePathLease{
+				WorkspaceKey: wsKey,
+				SwarmID:      pk.SwarmID,
+				TaskName:     pk.TaskName,
+				Path:         nodePath,
+				Mode:         string(leaseModeWrite),
+				Pending:      true,
+			})
+		}
+	}
+}
+
+func collectSubtreeActiveLeases(out *[]ActivePathLease, wsKey, basePath string, node *pathTrieNode) {
+	if node == nil || len(node.children) == 0 {
+		return
+	}
+	names := make([]string, 0, len(node.children))
+	for name := range node.children {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		child := node.children[name]
+		childPath := name
+		if basePath != "" && basePath != "." {
+			childPath = basePath + "/" + name
+		}
+		appendNodeActiveLeases(out, wsKey, childPath, child)
+		collectSubtreeActiveLeases(out, wsKey, childPath, child)
+	}
+}
+
+// Snapshot returns a deterministically sorted read-only snapshot of all active
+// write, read, review_pin, and pendingWriter leases for the given wsURIs (or
+// across all workspaces when wsURIs is empty). Acquires only idx.mu.
+func (idx *pathLeaseIndex) Snapshot(wsURIs []string) []ActivePathLease {
+	if idx == nil {
+		return nil
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+
+	var wsKeys []string
+	if len(wsURIs) == 0 {
+		wsKeys = make([]string, 0, len(idx.roots))
+		for wk := range idx.roots {
+			wsKeys = append(wsKeys, wk)
+		}
+		sort.Strings(wsKeys)
+	} else {
+		wsKeys = normalizeWorkspaceKeys(wsURIs)
+	}
+
+	var out []ActivePathLease
+	for _, wk := range wsKeys {
+		root := idx.roots[wk]
+		if root == nil {
+			continue
+		}
+		appendNodeActiveLeases(&out, wk, ".", root)
+		collectSubtreeActiveLeases(&out, wk, ".", root)
+	}
+	sortActivePathLeases(out)
+	return out
+}
+
+// MatchPath collects every writer, review_pin, reader, and pendingWriter along
+// ancestor prefix segments of rawRelPath AND in the subtree beneath rawRelPath
+// within wsKey, deterministically sorted. Acquires only idx.mu.
+func (idx *pathLeaseIndex) MatchPath(wsKey, rawRelPath string) []ActivePathLease {
+	if idx == nil {
+		return nil
+	}
+	canon, _, err := SanitizePathPattern(rawRelPath)
+	if err != nil {
+		return nil
+	}
+	wk := normalizeSingleWorkspaceURI(wsKey)
+	if wk == "" {
+		wk = defaultWorkspaceTrieKey
+	}
+
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+
+	root := idx.roots[wk]
+	if root == nil {
+		return nil
+	}
+	var out []ActivePathLease
+	appendNodeActiveLeases(&out, wk, ".", root)
+
+	cur := root
+	curPath := "."
+	reached := true
+	for _, seg := range pathSegments(canon) {
+		if cur.children == nil {
+			reached = false
+			break
+		}
+		next, ok := cur.children[seg]
+		if !ok || next == nil {
+			reached = false
+			break
+		}
+		if curPath == "." {
+			curPath = seg
+		} else {
+			curPath = curPath + "/" + seg
+		}
+		cur = next
+		appendNodeActiveLeases(&out, wk, curPath, cur)
+	}
+	if reached {
+		collectSubtreeActiveLeases(&out, wk, curPath, cur)
+	}
+	sortActivePathLeases(out)
+	return out
 }

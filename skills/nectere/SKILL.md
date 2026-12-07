@@ -172,3 +172,28 @@ Best for **cross-family quality gates, security sign-offs, and bias-free consens
 
 - Use **`/nectere`** for interactive, adaptive multi-agent swarms where you decompose, debate, vote, and re-plan live with Nexum guarantees.
 - Use **`/dag`** for repeatable declarative YAML pipelines (including sub-DAGs via `uses:` and embedded Nexum Swarms via `swarm_mode: nexum`).
+
+## Peer Workspace Bus & Cross-Session Etiquette
+
+Nectere coordinates concurrent sessions in the same repository (sibling `/nectere` swarms, linked local worktrees, solo Antigravity chats, and symmetric cross-host **Comlink v2** peers matched by `repo_fingerprint`) via the **Peer Workspace Bus**.
+
+### 1. Peer Discovery & `nex_workspace` (8 Actions)
+- **Check sibling peers:** `nex_swarm_init` and `nex_swarm_status` append an `Active Workspace Peers` footer when peers are active, and `SessionStart` / `PreInvocation` hooks inject compact `<nectere_workspace>` context.
+- `status`: Returns active swarms, linked-worktree siblings, solo sessions, remote Comlink peers, hard/soft path ownership, attributed dirty files (`include_dirty` default `true`), workspace notes, and unread count (allowed for unverified callers).
+- `join`: Explicitly registers a solo session (`label`, `goal`, optional `paths`, `ttl_seconds` default `900`, max `3600`).
+- `claim`: Registers **advisory soft path claims** (`paths`, `ttl_seconds`) for a solo session (does **not** acquire a hard Nexum `TaskLease`; swarm workers use task `owned_paths`).
+- `release`: Releases soft path claims (`paths`) held by the session.
+- `note`: Publishes a workspace-scoped durable note (`kind`: `contract` | `hazard` | `interface_reservation` | `handoff`, `title`, `body`, `status`, `paths`, optional `artifact_ref`/`branch`/`commit_sha`).
+- `message`: Coordinates overlapping edits or cross-host handoffs (`to`: `swarm_id` | `conv:<id>` | `peer:<peer12>:<id>` | `all`, `intent`: `fyi` | `request_reply` | `lease_request` | `lease_yielded` | `handoff`, `text`, `paths`, `thread_id`, `ttl_hops`, `silent`, `wake`) with server-monotonic `ttl_hops` (default `2`, clamped `0..6`, downgraded to `silent: true` at `0`).
+- `read`: Reads workspace bus messages and notes (`since_seq`, `unread_only`, `kind`, `path`, `from`, `limit`).
+- `leave`: Unregisters the solo session and releases its soft claims.
+
+### 2. Blackboard, Scoped Worktree Spawn & Disjoint Merge Extensions
+- `nex_blackboard_query(include_workspace_peers=true)`: Includes sibling swarms' `contract`/`hazard`/`interface_reservation` entries and workspace-scoped notes.
+- `nex_worker_spawn(scoped_paths=[...], include_dirty_paths=true)`: Prefer when spawning `workspace: "worktree"` off a shared dirty checkout; snapshots only scoped dirty files without mutating main `HEAD` or `.git/index`.
+- `nex_worker_manage(action="merge_child", allow_disjoint_dirty=true)`: Default `true`; merges child worktree commits while preserving unrelated dirty peer files in the parent checkout.
+
+### 3. Dirty-Peer Etiquette & Cross-Host Environment Controls
+- **Leave peer-owned dirty paths untouched:** Do **not** abort solely because the repo is dirty, and **never** revert peer files, run `git add -A`, or run broad `git checkout -- .` when peers are active.
+- **Advisory overlap surfacing:** `PostToolUse` surfaces `<nectere_workspace_advisory>` notices on peer overlap or edits outside `owned_paths` without blocking edits or `Stop`.
+- **Comlink Workspace Mesh:** Configure symmetric cross-host peers via `NECTERE_COMLINK_WORKSPACE_PEERS` (disjoint from `NECTERE_COMLINK_ALLOWED_PARENTS`) and `NECTERE_HOST_LABEL`.

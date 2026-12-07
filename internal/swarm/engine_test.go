@@ -781,7 +781,7 @@ func TestMarkWaitRefusesParkWithPendingReviewOrMention_AndCheckStopGuardPostWait
 	//    on a teammate (setting WaitingExplicit=true and returning advisory ActiveTasks), while stopping
 	//    WITHOUT calling MarkWait is still blocked by CheckStopGuard!
 	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "t_guard", Purpose: "Test wait guard", Witnesses: []string{"v1", "v2"},
+		SwarmID: sid, CallerConvID: coordConv, Name: "t_guard", Purpose: "Test wait guard", Witnesses: []string{"v1", "v2"}, DissentPolicy: "block",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1910,12 +1910,12 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 		t.Fatalf("expected watchdog IDLE reconciliation/rewake (%v) AND escalation to @coordinator (%v)", sawRewake, sawCoordEscalation)
 	}
 
-	// 3. Enriched BuildPreInvocationDelta prioritization: silent post skipped, @w1 mention prioritized ahead of noisy task_claimed,
-	//    and omission notice emitted when >8 unread!
+	// 3. Recipient-routed BuildPreInvocationDelta: unsubscribed silent post skipped, unrelated task_created
+	//    cards filtered out, and >8 relevant subscribed-channel entries emit an explicit omission footer with since_seq!
 	_, _ = mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: sid, CallerConvID: w1.ConversationID})
 	_, _ = mgr.PostBoard(PostBoardRequest{SwarmID: sid, CallerConvID: coordConv, Text: "SILENT-MARKER-DO-NOT-SHOW @w1", Silent: true})
 	_, _ = mgr.PostBoard(PostBoardRequest{SwarmID: sid, CallerConvID: coordConv, Text: "@w1 PRIORITY-MENTION-MARKER check interface"})
-	// Generate 10 noisy low-priority task_created cards after the direct mention!
+	// Generate 10 unrelated task_created cards -> must be filtered out of w1's recipient-routed delta.
 	for i := 0; i < 10; i++ {
 		_, _ = mgr.CreateTask(CreateTaskRequest{
 			SwarmID: sid, CallerConvID: coordConv, Name: "noise_" + string(rune('a'+i)), Purpose: "Low priority noise card",
@@ -1923,13 +1923,24 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 	}
 	delta := mgr.BuildPreInvocationDelta(w1.ConversationID)
 	if strings.Contains(delta, "SILENT-MARKER-DO-NOT-SHOW") {
-		t.Fatalf("expected silent post excluded from BuildPreInvocationDelta, got:\n%s", delta)
+		t.Fatalf("expected unsubscribed silent post excluded from BuildPreInvocationDelta, got:\n%s", delta)
 	}
 	if !strings.Contains(delta, "PRIORITY-MENTION-MARKER") {
-		t.Fatalf("expected direct @w1 mention prioritized ahead of 10 noisy task_created cards, got:\n%s", delta)
+		t.Fatalf("expected direct @w1 mention in recipient-routed delta, got:\n%s", delta)
 	}
-	if !strings.Contains(delta, "earlier unread omitted") {
-		t.Fatalf("expected omission notice when >8 unread entries exist, got:\n%s", delta)
+	if strings.Contains(delta, "noise_a") {
+		t.Fatalf("expected unrelated task_created cards filtered out of recipient-routed delta, got:\n%s", delta)
+	}
+	// Now emit 10 relevant entries on auto-subscribed "contracts" channel (passive silent:true) -> >8 triggers omission footer with since_seq=.
+	for i := 0; i < 10; i++ {
+		_, _ = mgr.PostBoard(PostBoardRequest{
+			SwarmID: sid, CallerConvID: coordConv, Channel: DefaultChannelContracts, Silent: true,
+			Text: fmt.Sprintf("CONTRACT-DELTA-%02d schema update", i),
+		})
+	}
+	deltaOverflow := mgr.BuildPreInvocationDelta(w1.ConversationID)
+	if !strings.Contains(deltaOverflow, "relevant omitted") || !strings.Contains(deltaOverflow, "since_seq=") {
+		t.Fatalf("expected omission footer with exact since_seq cursor when >8 relevant entries exist, got:\n%s", deltaOverflow)
 	}
 
 	// 4. Chunk-safe CreateTasksBatch rollback: (maxNexumPlanRevisionTasks+2) tasks where chunk 1 succeeds in GoalStore
@@ -2011,13 +2022,14 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 		SwarmID:      sid,
 		CallerConvID: coordConv,
 		Name:         "t_sync_check",
-		Purpose:      "verify CreateTask syncs active_convs shard board_seq",
+		Purpose:      "verify CreateTask syncs active_convs shard board_seq for relevant member",
+		Witnesses:    []string{"w1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	afterTaskIdx := readActiveMeta(w1Conv)
 	if afterTaskIdx.BoardSeq <= beforeTaskSeq {
-		t.Fatalf("expected CreateTask to immediately advance active_convs shard board_seq (%d -> %d)", beforeTaskSeq, afterTaskIdx.BoardSeq)
+		t.Fatalf("expected CreateTask targeting w1 to immediately advance active_convs shard board_seq (%d -> %d)", beforeTaskSeq, afterTaskIdx.BoardSeq)
 	}
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:      sid,
@@ -2799,5 +2811,272 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	sent = ls.sentFor(supConv)
 	if len(sent) != 4 || sent[2].PlanModel != "MODEL_TEST_FLASH_LITE" || sent[3].PlanModel != "MODEL_TEST_HYDROGEN_HIGH" {
 		t.Fatalf("expected turn 3 MODEL_TEST_FLASH_LITE then retry MODEL_TEST_HYDROGEN_HIGH (%s), got sent=%+v", schema.DefaultCoordinatorModel, sent)
+	}
+}
+
+func TestKillMembersBatch_SingularPluralWording(t *testing.T) {
+	ctx := context.Background()
+	ls := newFakeSwarmLS()
+	dir := t.TempDir()
+	mgr, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	coordConv := "conv-coord-kill-wording"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "KillBatch Wording",
+		GoalPurpose:       "Verify singular/plural batch kill and shared detach board messages",
+		CoordinatorConvID: coordConv,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spawnWorker := func(name string, inherited bool) {
+		t.Helper()
+		if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: name, Role: RoleWorker, Brief: "work " + name,
+		}); err != nil {
+			t.Fatalf("SpawnMember(%s): %v", name, err)
+		}
+		if inherited {
+			live, err := mgr.getLive(snap.SwarmID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live.mu.Lock()
+			if m := live.state.Members[name]; m != nil {
+				m.Inherited = true
+			}
+			live.mu.Unlock()
+		}
+	}
+
+	// Case 1: 1 killed + 1 shared detached -> singular "1 member" and "1 shared member".
+	spawnWorker("loc-1", false)
+	spawnWorker("shr-1", true)
+	if _, err := mgr.KillMembersBatch(ctx, KillMembersBatchRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Names: []string{"loc-1", "shr-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 2: 2 killed + 0 detached -> plural "2 members".
+	spawnWorker("loc-2", false)
+	spawnWorker("loc-3", false)
+	if _, err := mgr.KillMembersBatch(ctx, KillMembersBatchRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Names: []string{"loc-2", "loc-3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 3: 1 killed + 2 shared detached -> singular "1 member", plural "2 shared members".
+	spawnWorker("loc-4", false)
+	spawnWorker("shr-2", true)
+	spawnWorker("shr-3", true)
+	if _, err := mgr.KillMembersBatch(ctx, KillMembersBatchRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Names: []string{"loc-4", "shr-2", "shr-3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, _, err := mgr.ReadBoard(snap.SwarmID, coordConv, 0, "", "", "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchTexts []string
+	for _, e := range entries {
+		if e.Action == "members_batch_killed" {
+			batchTexts = append(batchTexts, e.Text)
+		}
+	}
+	if len(batchTexts) != 3 {
+		t.Fatalf("expected 3 members_batch_killed entries, got %d: %v", len(batchTexts), batchTexts)
+	}
+	if want := "Batch killed 1 member (@loc-1); detached 1 shared member (@shr-1, active sessions preserved)"; batchTexts[0] != want {
+		t.Fatalf("case 1 mismatch:\n got: %q\nwant: %q", batchTexts[0], want)
+	}
+	if want := "Batch killed 2 members: @loc-2, @loc-3"; batchTexts[1] != want {
+		t.Fatalf("case 2 mismatch:\n got: %q\nwant: %q", batchTexts[1], want)
+	}
+	if want := "Batch killed 1 member (@loc-4); detached 2 shared members (@shr-2, @shr-3, active sessions preserved)"; batchTexts[2] != want {
+		t.Fatalf("case 3 mismatch:\n got: %q\nwant: %q", batchTexts[2], want)
+	}
+}
+
+func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
+	ctx := context.Background()
+	ls := newFakeSwarmLS()
+	dir := t.TempDir()
+	mgr, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	longPurpose := "Implement full multi-stage verification pipeline across all submodules including edge cases for singular/plural formatting, UTF-8 boundary truncation, witness calibration, and persistent state recovery without dropping any required constraints. PURPOSE_TAIL_MARKER"
+	longCriteria := "(1) Fix singular/plural wording in KillMembersBatch for both killed and detached shared members. " +
+		"(2) Raise Purpose and AcceptanceCriteria truncation limit to 2000 bytes with explicit truncation suffix across claim, MarkWait, WorkReport, PreInvocation, pending-work, and active-lease recovery. " +
+		"(3) Add comprehensive unit tests verifying >400-char multi-criterion AcceptanceCriteria preservation end-to-end. " +
+		"(4) Verify all swarm package tests pass cleanly without regressions. CRITERIA_TAIL_MARKER"
+	if len(longPurpose) <= 200 || len(longCriteria) <= 400 {
+		t.Fatalf("test fixture lengths too short: purpose=%d criteria=%d", len(longPurpose), len(longCriteria))
+	}
+
+	// Verify truncateWakeTaskText preserves <=2000B and appends explicit suffix above 2000B.
+	if got := truncateWakeTaskText(longCriteria, maxWakeTaskTextLen); got != longCriteria {
+		t.Fatalf("expected <=2000B criteria preserved verbatim, got %q", got)
+	}
+	overLimit := strings.Repeat("a", maxWakeTaskTextLen+150)
+	trunc := truncateWakeTaskText(overLimit, maxWakeTaskTextLen)
+	if len(trunc) > maxWakeTaskTextLen || !strings.HasSuffix(trunc, wakeTaskTextTruncatedSuffix) {
+		t.Fatalf("expected truncated text <= %d ending with %q, got len=%d tail=%q",
+			maxWakeTaskTextLen, wakeTaskTextTruncatedSuffix, len(trunc), trunc[max(0, len(trunc)-64):])
+	}
+
+	coordConv := "conv-coord-long-criteria"
+	autoDispatch := true
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Long Criteria Preservation",
+		GoalPurpose:       "Verify >400-char AcceptanceCriteria and Purpose survive wake/review/recovery prompts",
+		CoordinatorConvID: coordConv,
+		AutoDispatch:      &autoDispatch,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w1", Role: RoleWorker, Brief: "worker 1", StartParked: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w2", Role: RoleWorker, Brief: "worker 2", StartParked: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "v1", Role: RoleVerifier, Brief: "verifier 1", StartParked: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
+		{
+			Name:               "t_claim",
+			Purpose:            longPurpose,
+			AcceptanceCriteria: longCriteria,
+			Witnesses:          []string{"v1"},
+		},
+		{
+			Name:               "t_steal",
+			Purpose:            longPurpose,
+			AcceptanceCriteria: longCriteria,
+			Witnesses:          []string{"v1"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. claimTaskLocked wake prompt preserves full Purpose & AcceptanceCriteria.
+	beforeW1 := len(ls.sentFor(w1.ConversationID))
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "t_claim", Assignee: "w1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(ls.sentFor(w1.ConversationID)) == beforeW1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sentW1 := ls.sentFor(w1.ConversationID)
+	if len(sentW1) <= beforeW1 {
+		t.Fatalf("expected claim wake for w1")
+	}
+	claimMsg := sentW1[len(sentW1)-1].Prompt
+	if !strings.Contains(claimMsg, "PURPOSE_TAIL_MARKER") || !strings.Contains(claimMsg, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("claim wake truncated Purpose/Criteria:\n%s", claimMsg)
+	}
+
+	// 2. MarkWait auto-dispatch work-stealing Reason preserves full Purpose & AcceptanceCriteria.
+	wrSteal, err := mgr.MarkWait(snap.SwarmID, w2.ConversationID, "mentions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrSteal.Parked {
+		t.Fatalf("expected w2 to auto-dispatch t_steal instead of parking")
+	}
+	if !strings.Contains(wrSteal.Reason, "PURPOSE_TAIL_MARKER") || !strings.Contains(wrSteal.Reason, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("MarkWait auto-dispatch reason truncated Purpose/Criteria:\n%s", wrSteal.Reason)
+	}
+
+	// 3. ReportWork witness wake, collectPendingWorkLocked, and BuildPreInvocationDelta preserve full AcceptanceCriteria.
+	beforeV1 := len(ls.sentFor(v1.ConversationID))
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: w2.ConversationID,
+		TaskName:     "t_steal",
+		Summary:      "Completed t_steal",
+		Content:      "All checks passed for t_steal.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(ls.sentFor(v1.ConversationID)) == beforeV1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sentV1 := ls.sentFor(v1.ConversationID)
+	if len(sentV1) <= beforeV1 {
+		t.Fatalf("expected WorkReport witness wake for v1")
+	}
+	reviewWakeMsg := sentV1[len(sentV1)-1].Prompt
+	if !strings.Contains(reviewWakeMsg, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("WorkReport witness wake truncated AcceptanceCriteria:\n%s", reviewWakeMsg)
+	}
+
+	live, err := mgr.getLive(snap.SwarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.mu.Lock()
+	pw, _ := live.collectPendingWorkLocked(live.state.Members["v1"])
+	live.mu.Unlock()
+	if len(pw.PendingReviews) != 1 || !strings.Contains(pw.PendingReviews[0].AcceptanceCriteria, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("collectPendingWorkLocked truncated AcceptanceCriteria: %+v", pw.PendingReviews)
+	}
+
+	preInv := mgr.BuildPreInvocationDelta(v1.ConversationID)
+	if !strings.Contains(preInv, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("BuildPreInvocationDelta truncated AcceptanceCriteria:\n%s", preInv)
+	}
+
+	// 4. recoverStalledActiveTask preserves full Purpose & AcceptanceCriteria.
+	beforeRec := len(ls.sentFor(w1.ConversationID))
+	mgr.recoverStalledActiveTask(stalledActiveTask{
+		swarmID:        snap.SwarmID,
+		taskName:       "t_claim",
+		generation:     1,
+		assignee:       "w1",
+		assigneeConvID: w1.ConversationID,
+		purpose:        longPurpose,
+		criteria:       longCriteria,
+	})
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(ls.sentFor(w1.ConversationID)) == beforeRec {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sentRec := ls.sentFor(w1.ConversationID)
+	if len(sentRec) <= beforeRec {
+		t.Fatalf("expected recovery wake for w1")
+	}
+	recMsg := sentRec[len(sentRec)-1].Prompt
+	if !strings.Contains(recMsg, "PURPOSE_TAIL_MARKER") || !strings.Contains(recMsg, "CRITERIA_TAIL_MARKER") {
+		t.Fatalf("recoverStalledActiveTask truncated Purpose/Criteria:\n%s", recMsg)
 	}
 }

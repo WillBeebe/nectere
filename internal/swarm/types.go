@@ -82,6 +82,11 @@ const (
 	BoardKindChat       = "chat"
 	BoardKindCommitment = "commitment"
 	BoardKindSystem     = "system"
+
+	BoardIntentFYI          = "fyi"
+	BoardIntentContract     = "contract"
+	BoardIntentRequestReply = "request_reply"
+	BoardIntentCritique     = "critique"
 )
 
 // ActiveConvMeta is the lightweight record written to active_convs.json so
@@ -180,17 +185,30 @@ type TaskGateDepSpec struct {
 	OptionID      string          `json:"option_id,omitempty"`
 }
 
+// ContextRef attaches non-blocking advisory upstream context (another task's
+// artifact slot or a blackboard entry ID) to a task without blocking readiness.
+type ContextRef struct {
+	TaskName     string `json:"task_name,omitempty"`
+	Slot         string `json:"slot,omitempty"`
+	BlackboardID string `json:"blackboard_id,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
 // ReviewRecord captures one witness review committed via ProtocolVersionV2.
 type ReviewRecord struct {
-	Witness        string                    `json:"witness"`
-	WitnessID      string                    `json:"witness_id"`
-	Dissent        bool                      `json:"dissent"`
-	Assessment     string                    `json:"assessment"`
-	AssessmentHash string                    `json:"assessment_hash"`
-	Attestation    *nex.ExecutionAttestation `json:"attestation,omitempty"`
-	ReceiptHash    string                    `json:"receipt_hash"`
-	Timestamp      time.Time                 `json:"timestamp"`
+	Witness             string                    `json:"witness"`
+	WitnessID           string                    `json:"witness_id"`
+	Dissent             bool                      `json:"dissent"`
+	Assessment          string                    `json:"assessment"`
+	AssessmentHash      string                    `json:"assessment_hash"`
+	ChallengeAssessment string                    `json:"challenge_assessment,omitempty"`
+	Attestation         *nex.ExecutionAttestation `json:"attestation,omitempty"`
+	ReceiptHash         string                    `json:"receipt_hash"`
+	Timestamp           time.Time                 `json:"timestamp"`
 }
+
+// WitnessReviewRecord aliases ReviewRecord for callers referencing the witness review schema name.
+type WitnessReviewRecord = ReviewRecord
 
 // TaskRecord tracks one task across its Nexum GoalStore / ProtocolV2 / CoordinationStore lifecycle.
 type TaskRecord struct {
@@ -210,6 +228,7 @@ type TaskRecord struct {
 	FailureOutputs        []string                   `json:"failure_outputs"`
 	PendingDeps           []PendingTaskDep           `json:"pending_deps,omitempty"`
 	PinnedDeps            []nex.TaskDependency       `json:"pinned_deps,omitempty"`
+	ContextRefs           []ContextRef               `json:"context_refs,omitempty"`
 	GateDeps              []TaskGateDepSpec          `json:"gate_deps,omitempty"`
 	RequiredWitnesses     []string                   `json:"required_witnesses,omitempty"`
 	DissentPolicy         string                     `json:"dissent_policy"` // block | block_fast | record
@@ -231,8 +250,16 @@ type TaskRecord struct {
 	ReportSummary         string                     `json:"report_summary,omitempty"`
 	ReportAttestation     *nex.ExecutionAttestation  `json:"report_attestation,omitempty"`
 	ReportedAt            *time.Time                 `json:"reported_at,omitempty"`
+	ClaimedAt             *time.Time                 `json:"claimed_at,omitempty"`
+	FirstReadyAt          *time.Time                 `json:"first_ready_at,omitempty"`
+	PhaseEnteredAt        *time.Time                 `json:"phase_entered_at,omitempty"`
+	PhaseDurationsMs      map[string]int64           `json:"phase_durations_ms,omitempty"`
 	Artifacts             map[string]nex.ArtifactRef `json:"artifacts,omitempty"`
 	Reviews               []ReviewRecord             `json:"reviews,omitempty"`
+	ChallengeCount        int                        `json:"challenge_count,omitempty"`
+	PriorSplitCalibration string                     `json:"prior_split_calibration,omitempty"`
+	PriorSplitApprovers   []string                   `json:"prior_split_approvers,omitempty"`
+	PriorSplitGeneration  uint64                     `json:"prior_split_generation,omitempty"`
 	ResolutionOutcome     string                     `json:"resolution_outcome,omitempty"`
 	ResolutionReason      string                     `json:"resolution_reason,omitempty"`
 	MissingObligations    []string                   `json:"missing_obligations,omitempty"`
@@ -275,38 +302,63 @@ type AccordVetoRecord struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
-// AccordRecord tracks one live or terminal Nexum Accord + AccordGate.
-type AccordRecord struct {
-	GateID           string                `json:"gate_id"`
-	AccordID         string                `json:"accord_id"`
-	Purpose          string                `json:"purpose"`
-	Privacy          nex.BallotPrivacy     `json:"privacy"` // public | sealed_paillier
-	BallotMode       nex.BallotMode        `json:"ballot_mode"`
-	AllowProposals   bool                  `json:"allow_proposals"`
-	AllowVeto        bool                  `json:"allow_veto"`
-	AutoResolve      bool                  `json:"auto_resolve"`
-	Voters           []string              `json:"voters"`
-	Weights          map[string]uint64     `json:"weights,omitempty"`
-	VoterRoles       map[string][]string   `json:"voter_roles,omitempty"`
-	MandatoryRoles   []nex.RoleRequirement `json:"mandatory_roles,omitempty"`
-	EvidenceTasks    []string              `json:"evidence_tasks,omitempty"`
-	Options          []AccordOptionSpec    `json:"options"`
-	Phase            nex.AccordPhase       `json:"phase"`
-	Head             string                `json:"head"`
-	Height           uint64                `json:"height"`
-	ProposalByHeight uint64                `json:"proposal_by_height,omitempty"`
-	VoteByHeight     uint64                `json:"vote_by_height"`
-	ResolveByHeight  uint64                `json:"resolve_by_height"`
-	Ballots          []AccordBallotRecord  `json:"ballots,omitempty"`
-	Vetoes           []AccordVetoRecord    `json:"vetoes,omitempty"`
-	Outcome          *nex.AccordOutcome    `json:"outcome,omitempty"`
-	GateResolution   *nex.GateResolution   `json:"gate_resolution,omitempty"`
-	SealedProofOK    bool                  `json:"sealed_proof_ok,omitempty"`
-	CreatedAt        time.Time             `json:"created_at"`
-	UpdatedAt        time.Time             `json:"updated_at"`
+// ReleasedRationale carries one decrypted & salted-hash-verified rationale
+// released after a sealed_paillier Accord reaches a terminal decided/deadlocked
+// outcome with ParticipatingCount >= 2. When RevealRationaleAuthors is false
+// (the default), Author, RationaleHash, and Salt MUST remain omitted and the
+// slice is CSPRNG-shuffled so arrival order cannot correlate voter identity.
+type ReleasedRationale struct {
+	Author        string `json:"author,omitempty"`
+	Text          string `json:"text"`
+	RationaleHash string `json:"rationale_hash,omitempty"`
+	Salt          string `json:"salt,omitempty"`
+	Verified      bool   `json:"verified"`
 }
 
-// BoardEntry is one line in the Two-Plane board feed (board.jsonl).
+// AccordRecord tracks one live or terminal Nexum Accord + AccordGate.
+type AccordRecord struct {
+	GateID                           string                `json:"gate_id"`
+	AccordID                         string                `json:"accord_id"`
+	Purpose                          string                `json:"purpose"`
+	Domain                           string                `json:"domain,omitempty"`
+	SubcommitteeMembers              []string              `json:"subcommittee_members,omitempty"`
+	DeriveFromTasks                  []string              `json:"derive_from_tasks,omitempty"`
+	Privacy                          nex.BallotPrivacy     `json:"privacy"` // public | sealed_paillier
+	BallotMode                       nex.BallotMode        `json:"ballot_mode"`
+	AllowProposals                   bool                  `json:"allow_proposals"`
+	AllowVeto                        bool                  `json:"allow_veto"`
+	AutoResolve                      bool                  `json:"auto_resolve"`
+	RevealRationaleAuthors           bool                  `json:"reveal_rationale_authors,omitempty"`
+	PolicyHash                       string                `json:"policy_hash,omitempty"`
+	PromotedFromGateID               string                `json:"promoted_from_gate_id,omitempty"`
+	PromotedFromAccordID             string                `json:"promoted_from_accord_id,omitempty"`
+	PromotedFromHead                 string                `json:"promoted_from_head,omitempty"`
+	PromotedFromOutcomeHash          string                `json:"promoted_from_outcome_hash,omitempty"`
+	Voters                           []string              `json:"voters"`
+	Weights                          map[string]uint64     `json:"weights,omitempty"`
+	VoterRoles                       map[string][]string   `json:"voter_roles,omitempty"`
+	MandatoryRoles                   []nex.RoleRequirement `json:"mandatory_roles,omitempty"`
+	EvidenceTasks                    []string              `json:"evidence_tasks,omitempty"`
+	Options                          []AccordOptionSpec    `json:"options"`
+	Phase                            nex.AccordPhase       `json:"phase"`
+	Head                             string                `json:"head"`
+	Height                           uint64                `json:"height"`
+	ProposalByHeight                 uint64                `json:"proposal_by_height,omitempty"`
+	VoteByHeight                     uint64                `json:"vote_by_height"`
+	ResolveByHeight                  uint64                `json:"resolve_by_height"`
+	Ballots                          []AccordBallotRecord  `json:"ballots,omitempty"`
+	Vetoes                           []AccordVetoRecord    `json:"vetoes,omitempty"`
+	ReleasedRationales               []ReleasedRationale   `json:"released_rationales,omitempty"`
+	TamperedRationales               int                   `json:"tampered_rationales,omitempty"`
+	RationaleReleaseSuppressedReason string                `json:"rationale_release_suppressed_reason,omitempty"`
+	Outcome                          *nex.AccordOutcome    `json:"outcome,omitempty"`
+	GateResolution                   *nex.GateResolution   `json:"gate_resolution,omitempty"`
+	SealedProofOK                    bool                  `json:"sealed_proof_ok,omitempty"`
+	CreatedAt                        time.Time             `json:"created_at"`
+	UpdatedAt                        time.Time             `json:"updated_at"`
+}
+
+// BoardEntry is one line in the Two-Plane board feed (board.jsonl / board_entries).
 type BoardEntry struct {
 	Seq          uint64            `json:"seq"`
 	Kind         string            `json:"kind"` // chat | commitment | system
@@ -315,6 +367,10 @@ type BoardEntry struct {
 	Mentions     []string          `json:"mentions,omitempty"`
 	TaskName     string            `json:"task_name,omitempty"`
 	AccordGateID string            `json:"accord_gate_id,omitempty"`
+	Channel      string            `json:"channel,omitempty"`
+	ThreadID     string            `json:"thread_id,omitempty"`
+	Intent       string            `json:"intent,omitempty"`
+	TTLHops      int               `json:"ttl_hops,omitempty"`
 	Text         string            `json:"text"`
 	ReceiptHash  string            `json:"receipt_hash,omitempty"`
 	Digest       string            `json:"digest,omitempty"`
@@ -380,9 +436,22 @@ type SwarmSnapshot struct {
 	TaskOrder                []string                 `json:"task_order,omitempty"`
 	Accords                  map[string]*AccordRecord `json:"accords,omitempty"`
 	AccordOrder              []string                 `json:"accord_order,omitempty"`
+	SeededBlackboard         []BlackboardEntry        `json:"seeded_blackboard,omitempty"`
 	Attention                []AttentionEvent         `json:"attention,omitempty"`
+	RuntimeMetrics           *SwarmRuntimeMetrics     `json:"runtime_metrics,omitempty"`
 	CreatedAt                time.Time                `json:"created_at"`
 	UpdatedAt                time.Time                `json:"updated_at"`
+}
+
+// SwarmRuntimeMetrics tracks peak member concurrency and cumulative duty-cycle
+// occupancy durations for a Nexum Swarm.
+type SwarmRuntimeMetrics struct {
+	PeakConcurrentWorking int        `json:"peak_concurrent_working,omitempty"`
+	PeakConcurrentWaiting int        `json:"peak_concurrent_waiting,omitempty"`
+	PeakTotalMembers      int        `json:"peak_total_members,omitempty"`
+	WorkingMemberMs       int64      `json:"working_member_ms,omitempty"`
+	WaitingMemberMs       int64      `json:"waiting_member_ms,omitempty"`
+	LastSampleAt          *time.Time `json:"last_sample_at,omitempty"`
 }
 
 // ProofVerificationItem reports offline verification of one TaskHandoff or AccordBundle.
@@ -452,6 +521,7 @@ type SwarmLineage struct {
 	GrantChain          []DelegationGrant `json:"grant_chain,omitempty"`           // ancestor chain back to root for remote offline verification
 	LineageConvIDs      []string          `json:"lineage_conv_ids,omitempty"`      // ancestor coordinator convIDs for cycle rejection (max len = MaxDepth)
 	ChildSwarmIDs       []string          `json:"child_swarm_ids,omitempty"`
+	RemoteParentPeer    string            `json:"remote_parent_peer,omitempty"` // Comlink parent peer number for remote blackboard_promote
 	// Live inactivity timestamp is tracked atomically via rootTreeTracker.lastActivityUnixNano[swarmID]
 	// (persisted periodically as LastActivityAt without acquiring parent ls.mu on touch).
 	LastActivityAt time.Time `json:"last_activity_at,omitempty"`

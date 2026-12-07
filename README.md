@@ -1,10 +1,10 @@
 # Nectere (`nectere`): Nexum-Backed Swarm & Composable DAG Plugin for Antigravity
 
-A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v2.4.0](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
+A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v2.4.1](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
 
 ## Core Architecture: The Two-Plane Board
 
-1. **Commitment Plane (Embedded Nexum v2.4.0):**
+1. **Commitment Plane (Embedded Nexum v2.4.1):**
    - Persistent per-member Ed25519 identities stored inside an AES-256-GCM encrypted swarm vault (`vault.enc`).
    - Dynamic `GoalPlan` + `CoordinationStore` + generation-fenced `ProtocolV2` `TaskLease` claims.
    - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`).
@@ -17,7 +17,7 @@ A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nex
    - Append-only `@mention` collaboration feed interleaved with signed Nexum Commitment Cards.
    - Zero-token parking (`nex_wait`) with automatic 200ms burst-coalesced wakeups via Language Server RPCs.
 3. **Zero-Spoofing Security & Lifecycle Hooks:**
-   - `bin/nectere-mcp` exposes 17 `nex_*` MCP tools over JSON-RPC 2.0 stdio to `dag-runner`.
+   - `bin/nectere-mcp` exposes 22 `nex_*` MCP tools over JSON-RPC 2.0 stdio to `dag-runner`.
    - `bin/nectere-hook` (`hooks.json`) stamps HMAC-SHA256 caller identities on `PreToolUse` (preventing workers from forging coordinator or witness identities), injects live board deltas on `SessionStart`/`PreInvocation` with a `<5ms` non-swarm fast path, and guards open leases/ballots on `Stop`.
 4. **Workspace Isolation & Zero-HITL Supervision:**
    - Shared-filesystem `owned_paths` exclusive path leases (`workspace: "inherit"`) or isolated `git worktree` branches (`workspace: "worktree"`) with dirty/unmerged kill protection (`ErrUnmergedChanges`).

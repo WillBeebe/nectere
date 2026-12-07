@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 const (
@@ -18,7 +20,31 @@ const (
 	urgentWakeDebounce  = 50 * time.Millisecond
 	fanInWakeDebounce   = 800 * time.Millisecond
 	wakeTrajCacheTTL    = 50 * time.Millisecond
+	maxWakeStepProbes   = 4096
+	wakeStepProbeTTL    = 15 * time.Minute
 )
+
+// Closed-vocabulary WakeMetrics dispatch outcomes, retry reasons, and deferral reasons.
+const (
+	wakeOutcomeDelivered         = "ok"
+	wakeOutcomeDeferredRetry     = "deferred_retry"
+	wakeOutcomeDeferredExhausted = "deferred_exhausted"
+	wakeOutcomeSkippedRunning    = "skipped_running"
+	wakeOutcomeSkippedKilled     = "skipped_killed"
+	wakeOutcomeRateLimited       = "rate_limited"
+	wakeOutcomeSendError         = "error"
+	wakeOutcomeCanceledStale     = "canceled_stale"
+
+	wakeReasonRunning   = "running"
+	wakeReasonRateLimit = "rate_limit"
+	wakeReasonSendError = "send_error"
+)
+
+type wakeStepProbe struct {
+	deliveredAt   time.Time
+	baseStepCount uint32
+	hasBase       bool
+}
 
 var defaultRunningRetryBackoffs = []time.Duration{
 	500 * time.Millisecond,
@@ -54,6 +80,7 @@ type wakeRequest struct {
 	reason       string
 	actionPrompt string
 	urgent       bool
+	urgentPeer   bool
 	fanIn        bool
 	commitment   bool
 	debounce     time.Duration
@@ -69,6 +96,7 @@ type wakeTarget struct {
 	latestSeq     uint64
 	commitment    bool
 	urgent        bool
+	urgentPeer    bool
 	fanIn         bool
 	retryCount    int
 }
@@ -97,18 +125,21 @@ type wakeRouter struct {
 	closed           bool
 	wg               sync.WaitGroup
 
-	sem        chan struct{}
-	trajMu     sync.Mutex
-	trajCache  map[string]lsclient.TrajectorySummary
-	trajAt     time.Time
-	trajFlight usageFlightGroup[map[string]lsclient.TrajectorySummary]
+	sem         chan struct{}
+	trajMu      sync.Mutex
+	trajCache   map[string]lsclient.TrajectorySummary
+	trajAt      time.Time
+	trajFlight  usageFlightGroup[map[string]lsclient.TrajectorySummary]
+	metrics     atomic.Pointer[telemetry.WakeMetrics]
+	stepProbeMu sync.Mutex
+	stepProbes  map[string]wakeStepProbe
 }
 
 func newWakeRouter(ls lsclient.API, debounce time.Duration, onWake func(swarmID, memberName string, seq uint64, reason string)) *wakeRouter {
 	if debounce <= 0 {
 		debounce = defaultWakeDebounce
 	}
-	return &wakeRouter{
+	w := &wakeRouter{
 		ls:             ls,
 		debounce:       debounce,
 		urgentDebounce: urgentWakeDebounce,
@@ -118,7 +149,31 @@ func newWakeRouter(ls lsclient.API, debounce time.Duration, onWake func(swarmID,
 		timers:         make(map[string]*time.Timer),
 		onWake:         onWake,
 		sem:            make(chan struct{}, 64),
+		stepProbes:     make(map[string]wakeStepProbe),
 	}
+	w.metrics.Store(telemetry.Default().Wake)
+	return w
+}
+
+// SetWakeMetrics sets the WakeMetrics collector (nil resets to telemetry.Default().Wake).
+func (w *wakeRouter) SetWakeMetrics(m *telemetry.WakeMetrics) {
+	if w == nil {
+		return
+	}
+	if m == nil {
+		m = telemetry.Default().Wake
+	}
+	w.metrics.Store(m)
+}
+
+func (w *wakeRouter) wakeMetrics() *telemetry.WakeMetrics {
+	if w == nil {
+		return nil
+	}
+	if m := w.metrics.Load(); m != nil {
+		return m
+	}
+	return telemetry.Default().Wake
 }
 
 func (w *wakeRouter) SetCallbacks(
@@ -210,6 +265,7 @@ func (w *wakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 		return
 	}
 	key := swarmID + ":" + memberName
+	canceled := false
 	w.mu.Lock()
 	if t, ok := w.pending[key]; ok && t.latestSeq <= readSeq {
 		if timer, exists := w.timers[key]; exists {
@@ -217,8 +273,12 @@ func (w *wakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 			delete(w.timers, key)
 		}
 		delete(w.pending, key)
+		canceled = true
 	}
 	w.mu.Unlock()
+	if canceled {
+		w.wakeMetrics().ObserveDispatch(wakeOutcomeCanceledStale)
+	}
 }
 
 // Stop cancels all pending wake timers and waits for any in-flight wake flushes to exit.
@@ -236,6 +296,9 @@ func (w *wakeRouter) Stop() {
 		delete(w.pending, k)
 	}
 	w.mu.Unlock()
+	w.stepProbeMu.Lock()
+	clear(w.stepProbes)
+	w.stepProbeMu.Unlock()
 	w.wg.Wait()
 }
 
@@ -278,12 +341,13 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 	}
 	key := req.swarmID + ":" + req.memberName
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return
 	}
 
 	delay := w.resolveDebounceLocked(req)
+	coalesced := false
 	t, ok := w.pending[key]
 	if !ok {
 		t = &wakeTarget{
@@ -294,10 +358,12 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 			latestSeq:  req.seq,
 			commitment: req.commitment,
 			urgent:     req.urgent,
+			urgentPeer: req.urgentPeer,
 			fanIn:      req.fanIn,
 		}
 		w.pending[key] = t
 	} else {
+		coalesced = true
 		if req.seq > t.latestSeq {
 			t.latestSeq = req.seq
 		}
@@ -306,6 +372,9 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 		}
 		if req.commitment {
 			t.commitment = true
+		}
+		if req.urgentPeer {
+			t.urgentPeer = true
 		}
 		if req.urgent {
 			t.urgent = true
@@ -331,11 +400,15 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 	}
 	if timer, exists := w.timers[key]; exists {
 		timer.Reset(delay)
-		return
+	} else {
+		w.timers[key] = time.AfterFunc(delay, func() {
+			w.flush(key)
+		})
 	}
-	w.timers[key] = time.AfterFunc(delay, func() {
-		w.flush(key)
-	})
+	w.mu.Unlock()
+	if coalesced {
+		w.wakeMetrics().ObserveCoalesced(1)
+	}
 }
 
 func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map[string]lsclient.TrajectorySummary, error) {
@@ -379,11 +452,13 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 		if err != nil {
 			return nil, err
 		}
+		fetchedAt := time.Now()
 		cached := maps.Clone(summaries)
 		w.trajMu.Lock()
 		w.trajCache = cached
-		w.trajAt = time.Now()
+		w.trajAt = fetchedAt
 		w.trajMu.Unlock()
+		w.observeTrajectoriesAt(cached, fetchedAt)
 		return cached, nil
 	})
 	if err != nil {
@@ -392,10 +467,95 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 	return maps.Clone(res), nil
 }
 
+// ObserveTrajectories inspects an already-fetched GetAllCascadeTrajectories map
+// to resolve pending wake-to-next-step latency probes without issuing extra RPCs.
+func (w *wakeRouter) ObserveTrajectories(summaries map[string]lsclient.TrajectorySummary) {
+	w.observeTrajectoriesAt(summaries, time.Now())
+}
+
+func (w *wakeRouter) recordWakeDelivered(convID string, deliveredAt time.Time, baseStepCount uint32, hasBase bool) {
+	if w == nil || convID == "" {
+		return
+	}
+	if deliveredAt.IsZero() {
+		deliveredAt = time.Now()
+	}
+	w.stepProbeMu.Lock()
+	if w.stepProbes == nil {
+		w.stepProbes = make(map[string]wakeStepProbe)
+	}
+	if _, exists := w.stepProbes[convID]; !exists && len(w.stepProbes) >= maxWakeStepProbes {
+		for id, p := range w.stepProbes {
+			if deliveredAt.Sub(p.deliveredAt) >= wakeStepProbeTTL {
+				delete(w.stepProbes, id)
+			}
+		}
+	}
+	if _, exists := w.stepProbes[convID]; exists || len(w.stepProbes) < maxWakeStepProbes {
+		w.stepProbes[convID] = wakeStepProbe{
+			deliveredAt:   deliveredAt,
+			baseStepCount: baseStepCount,
+			hasBase:       hasBase,
+		}
+	}
+	w.stepProbeMu.Unlock()
+}
+
+func (w *wakeRouter) observeTrajectoriesAt(summaries map[string]lsclient.TrajectorySummary, observedAt time.Time) {
+	if w == nil || len(summaries) == 0 {
+		return
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
+	var latencies []time.Duration
+
+	w.stepProbeMu.Lock()
+	if len(w.stepProbes) == 0 {
+		w.stepProbeMu.Unlock()
+		return
+	}
+	for convID, probe := range w.stepProbes {
+		if observedAt.Sub(probe.deliveredAt) >= wakeStepProbeTTL {
+			delete(w.stepProbes, convID)
+			continue
+		}
+		if observedAt.Before(probe.deliveredAt) {
+			continue
+		}
+		sum, ok := summaries[convID]
+		if !ok {
+			continue
+		}
+		if sum.Killed {
+			delete(w.stepProbes, convID)
+			continue
+		}
+		if !probe.hasBase {
+			probe.baseStepCount = sum.StepCount
+			probe.hasBase = true
+			w.stepProbes[convID] = probe
+			continue
+		}
+		if sum.StepCount > probe.baseStepCount {
+			latencies = append(latencies, observedAt.Sub(probe.deliveredAt))
+			delete(w.stepProbes, convID)
+		}
+	}
+	w.stepProbeMu.Unlock()
+
+	if len(latencies) > 0 {
+		m := w.wakeMetrics()
+		for _, d := range latencies {
+			m.ObserveWakeToStep(d)
+		}
+	}
+}
+
 func (w *wakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Duration) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return
 	}
 	if existing, ok := w.pending[key]; ok {
@@ -404,6 +564,8 @@ func (w *wakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 			existing.latestSeq = target.latestSeq
 		}
 		existing.commitment = existing.commitment || target.commitment
+		existing.urgent = existing.urgent || target.urgent
+		existing.urgentPeer = existing.urgentPeer || target.urgentPeer
 		for _, r := range target.reasons {
 			if r != "" && !slices.Contains(existing.reasons, r) {
 				existing.reasons = append(existing.reasons, r)
@@ -419,17 +581,20 @@ func (w *wakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		}
 		if timer, exists := w.timers[key]; exists {
 			timer.Reset(delay)
-			return
+		} else {
+			w.timers[key] = time.AfterFunc(delay, func() {
+				w.flush(key)
+			})
 		}
-		w.timers[key] = time.AfterFunc(delay, func() {
-			w.flush(key)
-		})
+		w.mu.Unlock()
+		w.wakeMetrics().ObserveCoalesced(1)
 		return
 	}
 	w.pending[key] = target
 	w.timers[key] = time.AfterFunc(delay, func() {
 		w.flush(key)
 	})
+	w.mu.Unlock()
 }
 
 func (w *wakeRouter) flush(key string) {
@@ -469,30 +634,47 @@ func (w *wakeRouter) flush(key string) {
 		reasonSummary = fmt.Sprintf("new board activity through #%d", target.latestSeq)
 	}
 
-	// Check if target is currently busy. If busy and waiting_explicit or commitment wake,
+	m := w.wakeMetrics()
+	var (
+		baseStepCount uint32
+		hasBase       bool
+	)
+	// Check if target is currently busy. If busy and waiting_explicit, commitment, or urgentPeer wake,
 	// persist PendingWakeSeq and retry with bounded backoff (1s, 2s, 4s) instead of dropping permanently.
 	if summaries, err := w.cachedSummaries(ctx, target.retryCount > 0); err == nil {
 		if sum, ok := summaries[target.convID]; ok {
 			if sum.Killed {
+				m.ObserveDispatch(wakeOutcomeSkippedKilled)
 				return
 			}
 			st := strings.ToUpper(sum.Status)
 			if strings.Contains(st, "RUNNING") && len(sum.WaitingSteps) == 0 {
 				waitingExplicit := isWaiting != nil && isWaiting(target.swarmID, target.memberName)
-				if !target.commitment && !waitingExplicit {
+				if !target.commitment && !target.urgentPeer && !waitingExplicit {
+					m.ObserveDispatch(wakeOutcomeSkippedRunning)
 					return
 				}
 				if onDeferred != nil {
 					onDeferred(target.swarmID, target.memberName, target.latestSeq, reasonSummary)
 				}
+				m.ObserveDeferral(wakeReasonRunning)
 				if target.retryCount < len(backoffs) {
 					delay := backoffs[target.retryCount]
 					retryTarget := *target
 					retryTarget.retryCount++
 					w.requeueRetry(key, &retryTarget, delay)
+					m.ObserveRetry(wakeReasonRunning)
+					m.ObserveDispatch(wakeOutcomeDeferredRetry)
+				} else {
+					m.ObserveDispatch(wakeOutcomeDeferredExhausted)
 				}
 				return
 			}
+			baseStepCount = sum.StepCount
+			hasBase = true
+		} else if summaries != nil {
+			baseStepCount = 0
+			hasBase = true
 		}
 	}
 
@@ -539,12 +721,21 @@ func (w *wakeRouter) flush(key string) {
 		PlanModel:       planModel,
 		ClientMessageID: msgID,
 	}); err == nil {
+		w.recordWakeDelivered(target.convID, time.Now(), baseStepCount, hasBase)
+		m.ObserveDispatch(wakeOutcomeDelivered)
 		if onWake != nil {
 			onWake(target.swarmID, target.memberName, target.latestSeq, reasonSummary)
 		}
 	} else {
-		if lsclient.IsRateLimitErr(err) && onRateLimit != nil {
-			onRateLimit(target.swarmID, target.memberName, nonEmpty(planModel, target.modelEnum))
+		if lsclient.IsRateLimitErr(err) {
+			if onRateLimit != nil {
+				onRateLimit(target.swarmID, target.memberName, nonEmpty(planModel, target.modelEnum))
+			}
+			m.ObserveDeferral(wakeReasonRateLimit)
+			m.ObserveDispatch(wakeOutcomeRateLimited)
+		} else {
+			m.ObserveDeferral(wakeReasonSendError)
+			m.ObserveDispatch(wakeOutcomeSendError)
 		}
 		if onDeferred != nil {
 			// Record PendingWakeSeq on send failure so watchdog IDLE reconciliation can retry delivery.

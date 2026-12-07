@@ -3,8 +3,6 @@ package comlinkbridge
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 const (
@@ -53,17 +53,10 @@ var (
 	gitBranchRegex   = regexp.MustCompile(`^[a-zA-Z0-9._/-]{1,128}$`)
 	gitBundleRefSafe = regexp.MustCompile(`^(HEAD|refs/(nectere/tmp/[a-zA-Z0-9._-]+|heads/[a-zA-Z0-9._/-]+))$`)
 
-	// hardenedGitFlags is prepended to EVERY git subprocess invocation to neutralize
-	// repository-controlled hooks, fsmonitor, symlinks, ext:: protocol, submodules, and LFS filters.
-	hardenedGitFlags = []string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.symlinks=false",
-		"-c", "protocol.ext.allow=never",
-		"-c", "submodule.recurse=false",
-		"-c", "filter.lfs.smudge=",
-		"-c", "filter.lfs.process=",
-	}
+	// hardenedGitFlags reuses worktree.UntrustedGitFlags and is prepended to EVERY
+	// git subprocess invocation to neutralize repository-controlled hooks, fsmonitor,
+	// symlinks, ext:: protocol, submodules, and LFS filters.
+	hardenedGitFlags = worktree.UntrustedGitFlags
 
 	gitCommonDirLocksMu sync.Mutex
 	gitCommonDirLocks   = make(map[string]*sync.Mutex)
@@ -92,6 +85,7 @@ type PrepareCodeSyncRequest struct {
 	Generation               int
 	Direction                string // "in" (dispatch) | "out" (return)
 	PeerTips                 []string
+	ScopedPaths              []string // optional: check/snapshot only these repo-relative paths without mutating HEAD or .git/index
 	AutoCheckpoint           bool
 	CheckpointMessage        string
 	MaxBundleBytes           int64  // defaults to MaxTransferBytesFromEnv()
@@ -195,10 +189,11 @@ func buildIsolatedBundleFetchRef(swarmID, taskName string, generation int) (stri
 	return fmt.Sprintf("refs/nectere/in/%s/%s/g%d", swarmID, taskName, generation), nil
 }
 
-// HardenedGitArgs prepends all RCE-hardening -c flags to a git subcommand invocation.
+// HardenedGitArgs prepends all RCE-hardening -c flags (worktree.UntrustedGitFlags)
+// to a git subcommand invocation.
 func HardenedGitArgs(args ...string) []string {
-	out := make([]string, 0, len(hardenedGitFlags)+len(args))
-	out = append(out, hardenedGitFlags...)
+	out := make([]string, 0, len(worktree.UntrustedGitFlags)+len(args))
+	out = append(out, worktree.UntrustedGitFlags...)
 	out = append(out, args...)
 	return out
 }
@@ -277,25 +272,14 @@ func ValidateConfiguredGitRemote(ctx context.Context, repoDir, remote string) er
 }
 
 // ComputeRepoFingerprint computes a stable SHA-256 fingerprint from the repository's
-// root commits so two independent clones of the same repo share an identical fingerprint.
+// root commits by delegating to worktree.RepoIdentity so local and Comlink peers
+// compute identical "nectere-repo-fp/v1:" fingerprints.
 func ComputeRepoFingerprint(ctx context.Context, repoDir string) (string, error) {
-	out, err := runHardenedGit(ctx, repoDir, "rev-list", "--max-parents=0", "--all", "--")
+	_, _, _, _, fp, err := worktree.RepoIdentity(ctx, repoDir)
 	if err != nil {
 		return "", err
 	}
-	var roots []string
-	for _, line := range strings.Split(out, "\n") {
-		s := strings.TrimSpace(line)
-		if s != "" && ValidateGitSHA(s) == nil {
-			roots = append(roots, s)
-		}
-	}
-	if len(roots) == 0 {
-		return "", fmt.Errorf("compute repo fingerprint: repository has no commits")
-	}
-	sort.Strings(roots)
-	h := sha256.Sum256([]byte("nectere-repo-fp/v1:" + strings.Join(roots, ",")))
-	return hex.EncodeToString(h[:]), nil
+	return fp, nil
 }
 
 // RepoTips returns the repo fingerprint and up to maxTips (capped at <= 16) recent commit SHAs
@@ -433,30 +417,64 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	}
 	defer unlock()
 
-	// Fail closed on dirty working tree unless caller explicitly opted into auto-checkpoint.
-	dirty, err := IsWorktreeDirty(ctx, req.RepoDir)
-	if err != nil {
-		return nil, err
-	}
-	if dirty {
-		if !req.AutoCheckpoint {
-			return nil, ErrDirtyWorktree
+	var headSHA string
+	if len(req.ScopedPaths) > 0 {
+		cleanScoped, sErr := sanitizeSyncScopedPaths(req.ScopedPaths)
+		if sErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, sErr)
 		}
-		msg := strings.TrimSpace(req.CheckpointMessage)
-		if msg == "" {
-			msg = fmt.Sprintf("nectere: auto-checkpoint %s/%s/g%d", req.SwarmID, req.TaskName, req.Generation)
+		dirtyPaths, hasUnmerged, dErr := worktree.DirtyPaths(ctx, req.RepoDir)
+		if dErr != nil {
+			return nil, dErr
 		}
-		if _, err := runHardenedGit(ctx, req.RepoDir, "add", "-A", "--", "."); err != nil {
-			return nil, fmt.Errorf("auto-checkpoint stage: %w", err)
+		if hasUnmerged {
+			return nil, fmt.Errorf("%w: repository has unmerged index entries or in-progress git operation", ErrDirtyWorktree)
 		}
-		if _, err := runHardenedGit(ctx, req.RepoDir, "commit", "--no-verify", "-m", msg, "--"); err != nil {
-			return nil, fmt.Errorf("auto-checkpoint commit: %w", err)
+		matchedDirty := filterDirtyByScopedPaths(dirtyPaths, cleanScoped)
+		if len(matchedDirty) > 0 {
+			if !req.AutoCheckpoint {
+				return nil, fmt.Errorf("%w: scoped paths dirty: %s", ErrDirtyWorktree, strings.Join(matchedDirty, ", "))
+			}
+			msg := strings.TrimSpace(req.CheckpointMessage)
+			if msg == "" {
+				msg = fmt.Sprintf("nectere: auto-checkpoint %s/%s/g%d", req.SwarmID, req.TaskName, req.Generation)
+			}
+			snapSHA, _, snapErr := worktree.BuildScopedSnapshotCommit(ctx, req.RepoDir, "HEAD", cleanScoped, msg, worktree.UntrustedGitFlags)
+			if snapErr != nil {
+				return nil, fmt.Errorf("auto-checkpoint scoped snapshot: %w", snapErr)
+			}
+			headSHA = snapSHA
+		} else {
+			headSHA, err = resolveCommitSHA(ctx, req.RepoDir, "HEAD")
+			if err != nil {
+				return nil, err
+			}
 		}
-	}
-
-	headSHA, err := resolveCommitSHA(ctx, req.RepoDir, "HEAD")
-	if err != nil {
-		return nil, err
+	} else {
+		// Fail closed on dirty working tree unless caller explicitly opted into auto-checkpoint.
+		dirty, err := IsWorktreeDirty(ctx, req.RepoDir)
+		if err != nil {
+			return nil, err
+		}
+		if dirty {
+			if !req.AutoCheckpoint {
+				return nil, ErrDirtyWorktree
+			}
+			msg := strings.TrimSpace(req.CheckpointMessage)
+			if msg == "" {
+				msg = fmt.Sprintf("nectere: auto-checkpoint %s/%s/g%d", req.SwarmID, req.TaskName, req.Generation)
+			}
+			if _, err := runHardenedGit(ctx, req.RepoDir, "add", "-A", "--", "."); err != nil {
+				return nil, fmt.Errorf("auto-checkpoint stage: %w", err)
+			}
+			if _, err := runHardenedGit(ctx, req.RepoDir, "commit", "--no-verify", "-m", msg, "--"); err != nil {
+				return nil, fmt.Errorf("auto-checkpoint commit: %w", err)
+			}
+		}
+		headSHA, err = resolveCommitSHA(ctx, req.RepoDir, "HEAD")
+		if err != nil {
+			return nil, err
+		}
 	}
 	fp, err := ComputeRepoFingerprint(ctx, req.RepoDir)
 	if err != nil {
@@ -800,4 +818,110 @@ func SweepOrphanGitRefs(ctx context.Context, repoDir, remoteName string, ttl tim
 		}
 	}
 	return deleted, nil
+}
+
+func sanitizeSyncScopedPattern(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("empty path pattern")
+	}
+	if strings.ContainsRune(s, '\x00') {
+		return "", fmt.Errorf("invalid path pattern %q: contains NUL byte", raw)
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "file://") {
+		return "", fmt.Errorf("invalid path pattern %q: URI/absolute paths are forbidden", raw)
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) {
+		return "", fmt.Errorf("invalid path pattern %q: absolute paths are forbidden", raw)
+	}
+	if len(s) >= 2 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' {
+		return "", fmt.Errorf("invalid path pattern %q: drive-qualified absolute paths are forbidden", raw)
+	}
+	slash := strings.ReplaceAll(s, `\`, "/")
+	rawSegs := strings.Split(slash, "/")
+	nonEmptySegs := make([]string, 0, len(rawSegs))
+	for _, seg := range rawSegs {
+		if seg == ".." {
+			return "", fmt.Errorf("invalid path pattern %q: parent directory traversal ('..') is forbidden", raw)
+		}
+		if seg == "" || seg == "." {
+			continue
+		}
+		nonEmptySegs = append(nonEmptySegs, seg)
+	}
+	if len(nonEmptySegs) == 0 {
+		return ".", nil
+	}
+	for len(nonEmptySegs) > 0 && (nonEmptySegs[len(nonEmptySegs)-1] == "**" || nonEmptySegs[len(nonEmptySegs)-1] == "*") {
+		nonEmptySegs = nonEmptySegs[:len(nonEmptySegs)-1]
+	}
+	if len(nonEmptySegs) == 0 {
+		return "", fmt.Errorf("invalid path pattern %q: wildcard matches entire repository (pass explicit \".\")", raw)
+	}
+	literal := make([]string, 0, len(nonEmptySegs))
+	for _, seg := range nonEmptySegs {
+		if strings.ContainsAny(seg, "*?[{") {
+			break
+		}
+		literal = append(literal, seg)
+	}
+	if len(literal) == 0 {
+		return "", fmt.Errorf("invalid path pattern %q: leading wildcard matches entire repository (pass literal prefix or \".\")", raw)
+	}
+	return strings.Join(literal, "/"), nil
+}
+
+func sanitizeSyncScopedPaths(paths []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		canon, err := sanitizeSyncScopedPattern(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := seen[canon]; !ok {
+			seen[canon] = struct{}{}
+			out = append(out, canon)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("scoped_paths must contain at least one valid path")
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func syncPathsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == "." || b == "." || a == b {
+		return true
+	}
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func filterDirtyByScopedPaths(dirtyPaths, scopedPaths []string) []string {
+	if len(dirtyPaths) == 0 || len(scopedPaths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var matched []string
+	for _, dp := range dirtyPaths {
+		if dp == "" {
+			continue
+		}
+		for _, sp := range scopedPaths {
+			if syncPathsOverlap(dp, sp) {
+				if _, ok := seen[dp]; !ok {
+					seen[dp] = struct{}{}
+					matched = append(matched, dp)
+				}
+				break
+			}
+		}
+	}
+	sort.Strings(matched)
+	return matched
 }

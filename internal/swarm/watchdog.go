@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/coordinator"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 const (
@@ -223,7 +224,25 @@ type stalledActiveTask struct {
 	coordModel        string
 }
 
+func closedPermissionPolicy(policy string) string {
+	switch policy {
+	case schema.PermissionPolicyYOLO:
+		return schema.PermissionPolicyYOLO
+	case schema.PermissionPolicyBoundedResearch:
+		return schema.PermissionPolicyBoundedResearch
+	case schema.PermissionPolicyStrict:
+		return schema.PermissionPolicyStrict
+	default:
+		return "other"
+	}
+}
+
 func (w *swarmWatchdog) tick() {
+	tickStart := time.Now()
+	defer func() {
+		telemetry.Default().Watchdog.ObserveTick(time.Since(tickStart))
+	}()
+
 	w.mu.Lock()
 	stallTimeout := w.witnessStallTimeout
 	escalateTimeout := w.witnessEscalateTimeout
@@ -276,6 +295,7 @@ func (w *swarmWatchdog) tick() {
 			w.mgr.pollTreeBudgets(pCtx)
 			w.mgr.rebalanceNexumCaches()
 			w.mgr.triggerDeferredDispatches(pCtx)
+			w.mgr.reapWorkspaceBus(now)
 		}
 		pCancel()
 		return
@@ -285,10 +305,17 @@ func (w *swarmWatchdog) tick() {
 
 	summaries, err := w.ls.GetAllCascadeTrajectories(ctx)
 	if err != nil {
+		telemetry.Default().Emit(telemetry.Event{
+			Component:  "watchdog",
+			Action:     "poll_trajectories",
+			Outcome:    telemetry.ClassifyMCPError(err),
+			DurationMs: time.Since(tickStart).Milliseconds(),
+		})
 		// Even on transient LS error, enforce child TTLs & periodic maintenance.
 		w.mgr.CheckChildSwarmTTLs(ctx, now)
 		if runPeriodic {
 			w.mgr.rebalanceNexumCaches()
+			w.mgr.reapWorkspaceBus(now)
 		}
 		return
 	}
@@ -367,6 +394,12 @@ func (w *swarmWatchdog) tick() {
 						Detail:         string(rawSpec),
 						Pending:        true,
 					})
+					telemetry.Default().Emit(telemetry.Event{
+						Component: "watchdog",
+						Action:    "permission_resolved",
+						Outcome:   "strict_pending",
+						Extra:     map[string]string{"policy": schema.PermissionPolicyStrict},
+					})
 					continue
 				}
 				w.dispatchAsync(stepKey, target, ws, false)
@@ -389,6 +422,12 @@ func (w *swarmWatchdog) tick() {
 						Detail:         string(qJSON),
 						Questions:      ws.Questions,
 						Pending:        true,
+					})
+					telemetry.Default().Emit(telemetry.Event{
+						Component: "watchdog",
+						Action:    "question_answered",
+						Outcome:   "strict_pending",
+						Extra:     map[string]string{"policy": schema.PermissionPolicyStrict},
 					})
 					continue
 				}
@@ -427,6 +466,11 @@ func (w *swarmWatchdog) tick() {
 		w.mu.Unlock()
 
 		w.mgr.reconcilePendingWake(pw)
+		telemetry.Default().Emit(telemetry.Event{
+			Component: "watchdog",
+			Action:    "missed_wake_reconciled",
+			Outcome:   "ok",
+		})
 	}
 
 	// 3. 90s witness liveness fallback for reported tasks: if a required witness is
@@ -448,6 +492,12 @@ func (w *swarmWatchdog) tick() {
 				w.mu.Unlock()
 				if !already {
 					w.mgr.escalateStalledWitness(sr, uw.name, "required witness is killed or unavailable")
+					telemetry.Default().Watchdog.ObserveWitnessEscalation()
+					telemetry.Default().Emit(telemetry.Event{
+						Component: "watchdog",
+						Action:    "witness_escalation",
+						Outcome:   "killed",
+					})
 				}
 				continue
 			}
@@ -464,12 +514,24 @@ func (w *swarmWatchdog) tick() {
 				w.witnessRewoken[key] = now
 				w.mu.Unlock()
 				w.mgr.rewakeStalledWitness(sr, uw)
+				telemetry.Default().Watchdog.ObserveWitnessRewoke()
+				telemetry.Default().Emit(telemetry.Event{
+					Component: "watchdog",
+					Action:    "witness_rewoke",
+					Outcome:   "ok",
+				})
 				continue
 			}
 			if !alreadyEscalated && now.Sub(rewokeAt) >= escalateTimeout {
 				w.witnessEscalated[key] = true
 				w.mu.Unlock()
 				w.mgr.escalateStalledWitness(sr, uw.name, "required witness remained IDLE after liveness re-wake")
+				telemetry.Default().Watchdog.ObserveWitnessEscalation()
+				telemetry.Default().Emit(telemetry.Event{
+					Component: "watchdog",
+					Action:    "witness_escalation",
+					Outcome:   "stalled",
+				})
 				continue
 			}
 			w.mu.Unlock()
@@ -495,6 +557,12 @@ func (w *swarmWatchdog) tick() {
 			w.mu.Unlock()
 			if !already {
 				w.mgr.escalateStalledActiveTask(sa, "assigned worker is killed or unavailable")
+				telemetry.Default().Watchdog.ObserveActiveEscalation()
+				telemetry.Default().Emit(telemetry.Event{
+					Component: "watchdog",
+					Action:    "active_escalation",
+					Outcome:   "killed",
+				})
 			}
 			continue
 		}
@@ -509,12 +577,24 @@ func (w *swarmWatchdog) tick() {
 			w.activeRecovered[key] = now
 			w.mu.Unlock()
 			w.mgr.recoverStalledActiveTask(sa)
+			telemetry.Default().Watchdog.ObserveActiveRecovery()
+			telemetry.Default().Emit(telemetry.Event{
+				Component: "watchdog",
+				Action:    "active_recovery",
+				Outcome:   "ok",
+			})
 			continue
 		}
 		if !alreadyEsc && now.Sub(recAt) >= activeTimeout {
 			w.activeEscalated[key] = true
 			w.mu.Unlock()
 			w.mgr.escalateStalledActiveTask(sa, "assigned worker remained IDLE with active lease after auto-recovery")
+			telemetry.Default().Watchdog.ObserveActiveEscalation()
+			telemetry.Default().Emit(telemetry.Event{
+				Component: "watchdog",
+				Action:    "active_escalation",
+				Outcome:   "stalled",
+			})
 			continue
 		}
 		w.mu.Unlock()
@@ -570,6 +650,7 @@ func (w *swarmWatchdog) tick() {
 		w.mgr.pollTreeBudgets(ctx)
 		w.mgr.rebalanceNexumCaches()
 		w.mgr.triggerDeferredDispatches(ctx)
+		w.mgr.reapWorkspaceBus(now)
 	}
 }
 
@@ -595,12 +676,24 @@ func (w *swarmWatchdog) dispatchAsync(stepKey string, target watchedMember, ws l
 		defer cancel()
 
 		if !isQuestion {
+			start := time.Now()
+			policyTok := closedPermissionPolicy(target.permissionPolicy)
 			dec := coordinator.EvaluatePermission(target.permissionPolicy, ws)
-			if err := w.ls.HandlePermission(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, dec.Allow, dec.Scope, dec.DenyInstruction); err == nil {
+			err := w.ls.HandlePermission(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, dec.Allow, dec.Scope, dec.DenyInstruction)
+			if err == nil {
 				action := "ALLOWED"
+				decision := "allowed"
 				if !dec.Allow {
 					action = "DENIED"
+					decision = "denied"
 				}
+				telemetry.Default().Emit(telemetry.Event{
+					Component:  "watchdog",
+					Action:     "permission_resolved",
+					Outcome:    "ok",
+					DurationMs: time.Since(start).Milliseconds(),
+					Extra:      map[string]string{"policy": policyTok, "decision": decision},
+				})
 				w.mgr.recordWorkerResolution(target.swarmID, target.memberName, true, false, AttentionEvent{
 					ID:             stepKey,
 					MemberName:     target.memberName,
@@ -613,9 +706,25 @@ func (w *swarmWatchdog) dispatchAsync(stepKey string, target watchedMember, ws l
 				})
 				return
 			}
+			telemetry.Default().Emit(telemetry.Event{
+				Component:  "watchdog",
+				Action:     "permission_resolved",
+				Outcome:    telemetry.ClassifyMCPError(err),
+				DurationMs: time.Since(start).Milliseconds(),
+				Extra:      map[string]string{"policy": policyTok},
+			})
 		} else {
-			answers := w.answerWorkerQuestions(stepCtx, target, ws)
-			if err := w.ls.HandleAskQuestion(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, answers); err == nil {
+			start := time.Now()
+			answers, source := w.answerWorkerQuestionsWithSource(stepCtx, target, ws)
+			err := w.ls.HandleAskQuestion(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, answers)
+			if err == nil {
+				telemetry.Default().Emit(telemetry.Event{
+					Component:  "watchdog",
+					Action:     "question_answered",
+					Outcome:    "ok",
+					DurationMs: time.Since(start).Milliseconds(),
+					Extra:      map[string]string{"source": source},
+				})
 				ansJSON, _ := json.Marshal(answers)
 				w.mgr.recordWorkerResolution(target.swarmID, target.memberName, false, true, AttentionEvent{
 					ID:             stepKey,
@@ -629,6 +738,13 @@ func (w *swarmWatchdog) dispatchAsync(stepKey string, target watchedMember, ws l
 				})
 				return
 			}
+			telemetry.Default().Emit(telemetry.Event{
+				Component:  "watchdog",
+				Action:     "question_answered",
+				Outcome:    telemetry.ClassifyMCPError(err),
+				DurationMs: time.Since(start).Milliseconds(),
+				Extra:      map[string]string{"source": source},
+			})
 		}
 
 		w.mu.Lock()
@@ -690,8 +806,14 @@ type watchdogAnswerReply struct {
 }
 
 func (w *swarmWatchdog) answerWorkerQuestions(ctx context.Context, target watchedMember, ws lsclient.WaitingStep) []lsclient.AskQuestionEntry {
+	answers, _ := w.answerWorkerQuestionsWithSource(ctx, target, ws)
+	return answers
+}
+
+func (w *swarmWatchdog) answerWorkerQuestionsWithSource(ctx context.Context, target watchedMember, ws lsclient.WaitingStep) ([]lsclient.AskQuestionEntry, string) {
 	out := make([]lsclient.AskQuestionEntry, len(ws.Questions))
 	copy(out, ws.Questions)
+	source := "deterministic_fallback"
 
 	cid, modelEnum, modelLabel, created, err := w.ensureSupervisorConv(ctx, target)
 	if err == nil && cid != "" {
@@ -786,17 +908,19 @@ Respond ONLY with valid JSON:
 			if initialIsLite {
 				for _, fallbackQuery := range []string{"hydrogen-low", "hydrogen-medium", schema.DefaultCoordinatorModel} {
 					if fb, fbErr := w.ls.ResolveModel(ctx, fallbackQuery); fbErr == nil && fb.Enum != "" && fb.Enum != modelEnum {
-						if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil {
-							applyAnswers(retryReply)
+						if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil && applyAnswers(retryReply) {
+							source = "supervisor_spillover"
 						}
 						break
 					}
 				}
 			}
-		} else if !applyAnswers(reply) {
+		} else if applyAnswers(reply) {
+			source = "supervisor_primary"
+		} else {
 			if coordRes, cErr := w.ls.ResolveModel(ctx, schema.DefaultCoordinatorModel); cErr == nil && coordRes.Enum != "" && coordRes.Enum != modelEnum {
-				if retryReply, retryErr := runTurn(coordRes.Enum); retryErr == nil {
-					applyAnswers(retryReply)
+				if retryReply, retryErr := runTurn(coordRes.Enum); retryErr == nil && applyAnswers(retryReply) {
+					source = "supervisor_coord_retry"
 				}
 			}
 		}
@@ -805,6 +929,7 @@ Respond ONLY with valid JSON:
 	// Deterministic non-empty fallback so a worker never stalls.
 	for i := range out {
 		if len(out[i].SelectedOptionIDs) == 0 && strings.TrimSpace(out[i].WriteInResponse) == "" {
+			source = "deterministic_fallback"
 			if len(out[i].Options) > 0 {
 				out[i].SelectedOptionIDs = []string{out[i].Options[0].ID}
 			} else {
@@ -812,7 +937,7 @@ Respond ONLY with valid JSON:
 			}
 		}
 	}
-	return out
+	return out, source
 }
 
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")

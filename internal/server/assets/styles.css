@@ -2211,3 +2211,212 @@ label {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==================== WORKSPACE PEERS DRAWER ==================== */
+
+.peers-chip {
+  border: 1px solid var(--info-border);
+  background: var(--info-tint);
+  color: var(--info-fg);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  padding: 2px var(--sp-2);
+  white-space: nowrap;
+}
+.peers-chip.active {
+  background: var(--accent-subtle);
+  border-color: var(--accent-primary);
+}
+.peers-chip.has-overlap {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn-fg);
+}
+.peers-chip:focus-visible,
+.peers-select:focus-visible,
+.peers-input:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.peers-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.peers-drawer.hidden {
+  display: none;
+}
+.peers-drawer-head {
+  margin-bottom: 0;
+  gap: var(--sp-2);
+}
+.peers-drawer-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.peers-drawer-meta {
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.peers-drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+.peers-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.peers-list,
+.peers-overlap-list,
+.peers-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.peers-feed {
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.peer-card {
+  background: var(--surface-card);
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-md);
+  padding: var(--sp-2) var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.peer-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.peer-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.peer-card-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.peer-card-meta,
+.peers-none-inline {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+.peer-card-goal {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.peers-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.peers-section-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.peers-overlap-item {
+  background: var(--warn-tint);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.peers-event {
+  background: var(--surface-content);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.peers-event-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  font-size: var(--text-xs);
+}
+.peers-event-sender {
+  color: var(--ink-fg);
+  word-break: break-word;
+}
+.peers-event-time {
+  margin-left: auto;
+}
+.peers-event-body {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.peers-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.peers-composer-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}
+.peers-select,
+.peers-input {
+  background: var(--surface-card);
+  color: var(--ink-fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  padding: 5px var(--sp-2);
+  min-height: 28px;
+}
+.peers-select {
+  max-width: 100%;
+  flex: 1 1 130px;
+}
+.peers-select-intent {
+  flex: 0 1 130px;
+}
+.peers-input-paths {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.peers-input-text {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.peers-input::placeholder {
+  color: var(--ink-placeholder);
+}

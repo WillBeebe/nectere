@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
 )
@@ -65,6 +69,8 @@ func main() {
 		cmdResume(args)
 	case "swarm":
 		cmdSwarm(args)
+	case "workspace":
+		cmdWorkspace(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage()
@@ -93,8 +99,13 @@ Commands:
   swarm status <swarm_id> [--json]       Inspect members, Nexum tasks, Accords, and store stats
   swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats() and DiscoverGoal telemetry
   swarm board <swarm_id> [--since N]     Read the unified Two-Plane Swarm Board
-  swarm verify <swarm_id> [--raw]        Independently verify Nexum proofs & GMR tallies
-  swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members)`)
+  swarm tree <swarm_id> [--json]         Inspect nested swarm hierarchy & budget
+  swarm verify [--recursive] <id> [--raw] Verify Nexum proofs & GMR tallies
+  swarm prune <child_id> [--reason R]    Prune a child swarm branch (--keep-partial=true)
+  swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members)
+  workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
+  workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
+  workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message`)
 }
 
 func cmdValidate(args []string) {
@@ -364,7 +375,7 @@ func printRunPretty(raw []byte) {
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|verify|finish> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -508,15 +519,49 @@ func cmdSwarm(args []string) {
 			}
 			fmt.Printf("#%-3d [%-26s] @%-16s%s — %s\n", e.Seq, tag, e.Author, extra, e.Text)
 		}
-	case "verify":
-		if len(rest) < 1 {
-			fatalf("usage: dag-ctl swarm verify <swarm_id> [--raw]")
+	case "tree":
+		id, flagArgs := splitSwarmArgs(rest, nil)
+		if id == "" {
+			fatalf("usage: dag-ctl swarm tree <swarm_id> [--json]")
 		}
-		id := rest[0]
+		fs := flag.NewFlagSet("swarm tree", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "output JSON")
+		_ = fs.Parse(flagArgs)
+		raw, err := apiRequest("GET", "/api/swarms/"+id+"/tree", nil)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if *asJSON {
+			mustPrintJSON(raw, nil)
+			return
+		}
+		printSwarmTreePretty(raw)
+	case "verify":
+		id, flagArgs := splitSwarmArgs(rest, nil)
+		if id == "" {
+			fatalf("usage: dag-ctl swarm verify [--recursive] <swarm_id> [--raw]")
+		}
 		fs := flag.NewFlagSet("swarm verify", flag.ExitOnError)
 		rawProofs := fs.Bool("raw", false, "include raw Nexum handoff/accord JSON")
-		_ = fs.Parse(rest[1:])
-		mustPrintJSON(apiRequest("POST", "/api/swarms/"+id+"/verify", map[string]any{"raw": *rawProofs}))
+		recursive := fs.Bool("recursive", false, "recursively verify nested child swarm tree")
+		_ = fs.Parse(flagArgs)
+		mustPrintJSON(apiRequest("POST", "/api/swarms/"+id+"/verify", map[string]any{
+			"raw":       *rawProofs,
+			"recursive": *recursive,
+		}))
+	case "prune":
+		id, flagArgs := splitSwarmArgs(rest, map[string]bool{"reason": true})
+		if id == "" {
+			fatalf("usage: dag-ctl swarm prune <child_id> [--reason ...] [--keep-partial=true]")
+		}
+		fs := flag.NewFlagSet("swarm prune", flag.ExitOnError)
+		reason := fs.String("reason", "", "prune reason")
+		keepPartial := fs.Bool("keep-partial", true, "record incomplete return for open tasks")
+		_ = fs.Parse(flagArgs)
+		mustPrintJSON(apiRequest("POST", "/api/swarms/"+id+"/prune", map[string]any{
+			"reason":       *reason,
+			"keep_partial": *keepPartial,
+		}))
 	case "finish":
 		if len(rest) < 1 {
 			fatalf("usage: dag-ctl swarm finish <swarm_id> [--status completed|cancelled] [--kill-members]")
@@ -531,7 +576,7 @@ func cmdSwarm(args []string) {
 			"kill_members": *killMembers,
 		}))
 	default:
-		fatalf("unknown swarm subcommand %q (want list|status|stats|board|verify|finish)", sub)
+		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish)", sub)
 	}
 }
 
@@ -723,6 +768,76 @@ func mustPrintJSON(raw []byte, err error) {
 	fmt.Println(string(raw))
 }
 
+func splitSwarmArgs(args []string, valueFlags map[string]bool) (string, []string) {
+	var pos string
+	var flags []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		if pos == "" {
+			pos = a
+		} else {
+			flags = append(flags, a)
+		}
+	}
+	return pos, flags
+}
+
+type swarmTreeCLI struct {
+	Summary struct {
+		SwarmID        string `json:"swarm_id"`
+		Title          string `json:"title"`
+		Status         string `json:"status"`
+		Depth          int    `json:"depth"`
+		TaskCount      int    `json:"task_count"`
+		AcceptedTasks  int    `json:"accepted_tasks"`
+		MemberCount    int    `json:"member_count"`
+		ActiveMembers  int    `json:"active_members"`
+		ParentTaskName string `json:"parent_task_name"`
+		PruneReason    string `json:"prune_reason"`
+	} `json:"summary"`
+	BudgetPct float64        `json:"budget_pct"`
+	Children  []swarmTreeCLI `json:"children"`
+}
+
+func printSwarmTreePretty(raw []byte) {
+	var root swarmTreeCLI
+	if err := json.Unmarshal(raw, &root); err != nil {
+		fmt.Println(string(raw))
+		return
+	}
+	var walk func(n swarmTreeCLI, indent int)
+	walk = func(n swarmTreeCLI, indent int) {
+		s := n.Summary
+		pad := strings.Repeat("  ", indent)
+		extra := ""
+		if s.ParentTaskName != "" {
+			extra += " via=" + s.ParentTaskName
+		}
+		if n.BudgetPct > 0 {
+			extra += fmt.Sprintf(" budget=%.0f%%", n.BudgetPct)
+		}
+		if s.PruneReason != "" {
+			extra += " reason=" + s.PruneReason
+		}
+		fmt.Printf("%s- %s [d=%d %s] %q tasks=%d/%d members=%d/%d%s\n",
+			pad, s.SwarmID, s.Depth, s.Status, s.Title,
+			s.AcceptedTasks, s.TaskCount, s.ActiveMembers, s.MemberCount, extra)
+		for _, ch := range n.Children {
+			walk(ch, indent+1)
+		}
+	}
+	walk(root, 0)
+}
+
 func shortStr(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -733,4 +848,350 @@ func shortStr(s string, n int) string {
 func fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "error: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+func resolveWorkspaceArg(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "file://") {
+		return activeconv.NormalizeWorkspaceKey(s)
+	}
+	if abs, err := filepath.Abs(s); err == nil {
+		s = abs
+	}
+	return activeconv.NormalizeWorkspaceKey(s)
+}
+
+func cmdWorkspace(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl workspace <status|log|send> ...")
+		os.Exit(1)
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "status":
+		fs := flag.NewFlagSet("workspace status", flag.ExitOnError)
+		ws := fs.String("ws", "", "workspace path (lists all active workspaces if omitted)")
+		asJSON := fs.Bool("json", false, "output JSON")
+		_ = fs.Parse(rest)
+		wsArg := strings.TrimSpace(*ws)
+		if wsArg == "" && fs.NArg() > 0 {
+			wsArg = fs.Arg(0)
+		}
+		endpoint := "/api/workspaces"
+		if wsArg != "" {
+			endpoint += "?ws=" + url.QueryEscape(resolveWorkspaceArg(wsArg))
+		}
+		raw, err := apiRequest("GET", endpoint, nil)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if *asJSON {
+			mustPrintJSON(raw, nil)
+			return
+		}
+		printWorkspacesPretty(raw)
+	case "log":
+		fs := flag.NewFlagSet("workspace log", flag.ExitOnError)
+		ws := fs.String("ws", "", "workspace path (defaults to current directory)")
+		since := fs.Uint64("since", 0, "show events after sequence N")
+		limit := fs.Int("limit", 50, "maximum number of events to return")
+		kind := fs.String("kind", "", "filter by event kind or intent")
+		pathFilter := fs.String("path", "", "filter by path prefix")
+		from := fs.String("from", "", "filter by sender session or label")
+		asJSON := fs.Bool("json", false, "output JSON")
+		_ = fs.Parse(rest)
+		wsArg := strings.TrimSpace(*ws)
+		if wsArg == "" && fs.NArg() > 0 {
+			wsArg = fs.Arg(0)
+		}
+		if wsArg == "" {
+			if wd, err := os.Getwd(); err == nil {
+				wsArg = wd
+			}
+		}
+		wsKey := resolveWorkspaceArg(wsArg)
+		if wsKey == "" {
+			fatalf("usage: dag-ctl workspace log [--ws <path>] [--since <seq>] [--limit <n>] [--json]")
+		}
+		params := url.Values{}
+		params.Set("ws", wsKey)
+		params.Set("since_seq", strconv.FormatUint(*since, 10))
+		if *limit > 0 {
+			params.Set("limit", strconv.Itoa(*limit))
+		}
+		if k := strings.TrimSpace(*kind); k != "" {
+			params.Set("kind", k)
+		}
+		if p := strings.TrimSpace(*pathFilter); p != "" {
+			params.Set("path", p)
+		}
+		if f := strings.TrimSpace(*from); f != "" {
+			params.Set("from", f)
+		}
+		raw, err := apiRequest("GET", "/api/workspaces/events?"+params.Encode(), nil)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if *asJSON {
+			mustPrintJSON(raw, nil)
+			return
+		}
+		printWorkspaceLogPretty(raw)
+	case "send":
+		fs := flag.NewFlagSet("workspace send", flag.ExitOnError)
+		ws := fs.String("ws", "", "workspace path (defaults to current directory)")
+		to := fs.String("to", "all", "target peer (swarm_id | conv:... | peer:<id>:<session> | all)")
+		toMember := fs.String("to-member", "", "target member name inside a target swarm")
+		intent := fs.String("intent", "fyi", "message intent (fyi|request_reply|lease_request|lease_yielded|handoff)")
+		pathsRaw := fs.String("paths", "", "optional comma-separated relative paths")
+		text := fs.String("text", "", "message text (required)")
+		threadID := fs.String("thread-id", "", "optional thread ID")
+		silent := fs.Bool("silent", false, "deliver passively without waking target")
+		fromLabel := fs.String("from-label", "cli", "sender label")
+		asJSON := fs.Bool("json", false, "output JSON")
+		_ = fs.Parse(rest)
+		wsArg := strings.TrimSpace(*ws)
+		if wsArg == "" {
+			if wd, err := os.Getwd(); err == nil {
+				wsArg = wd
+			}
+		}
+		wsKey := resolveWorkspaceArg(wsArg)
+		msgText := strings.TrimSpace(*text)
+		if wsKey == "" || msgText == "" {
+			fatalf("usage: dag-ctl workspace send --ws <path> --to <peer> [--intent <intent>] --text \"...\"")
+		}
+		var paths []string
+		for _, p := range strings.Split(*pathsRaw, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				paths = append(paths, trimmed)
+			}
+		}
+		raw, err := apiRequest("POST", "/api/workspaces/message", map[string]any{
+			"ws_key":     wsKey,
+			"to":         strings.TrimSpace(*to),
+			"to_member":  strings.TrimSpace(*toMember),
+			"intent":     strings.TrimSpace(*intent),
+			"paths":      paths,
+			"text":       msgText,
+			"thread_id":  strings.TrimSpace(*threadID),
+			"silent":     *silent,
+			"from_label": strings.TrimSpace(*fromLabel),
+		})
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if *asJSON {
+			mustPrintJSON(raw, nil)
+			return
+		}
+		var ev struct {
+			Seq         uint64 `json:"seq"`
+			Intent      string `json:"intent"`
+			FromSession string `json:"from_session"`
+			ToSession   string `json:"to_session"`
+			Body        string `json:"body"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.Seq == 0 {
+			mustPrintJSON(raw, nil)
+			return
+		}
+		fmt.Printf("Sent workspace message #%d (%s -> %s, intent=%s): %s\n",
+			ev.Seq, ev.FromSession, ev.ToSession, ev.Intent, ev.Body)
+	default:
+		fatalf("unknown workspace subcommand %q (want status|log|send)", sub)
+	}
+}
+
+func printWorkspacesPretty(raw []byte) {
+	var resp struct {
+		Workspaces []struct {
+			WSKey           string `json:"ws_key"`
+			RepoFingerprint string `json:"repo_fingerprint"`
+			Branch          string `json:"branch"`
+			Version         uint64 `json:"version"`
+			BusSeq          uint64 `json:"bus_seq"`
+			UnreadCount     int    `json:"unread_count"`
+			DirtyUnmerged   bool   `json:"dirty_unmerged"`
+			Swarms          []struct {
+				SwarmID          string `json:"swarm_id"`
+				Title            string `json:"title"`
+				Branch           string `json:"branch"`
+				IsolatedWorktree bool   `json:"isolated_worktree"`
+				ActiveTasks      int    `json:"active_tasks"`
+				ActiveMembers    int    `json:"active_members"`
+				Leases           []struct {
+					TaskName string `json:"task_name"`
+					Assignee string `json:"assignee"`
+					Path     string `json:"path"`
+					Mode     string `json:"mode"`
+				} `json:"leases"`
+			} `json:"swarms"`
+			Solos []struct {
+				SessionID  string         `json:"session_id"`
+				Label      string         `json:"label"`
+				Goal       string         `json:"goal"`
+				SoftClaims map[string]any `json:"soft_claims"`
+			} `json:"solos"`
+			Remotes []struct {
+				FullSessionID string   `json:"full_session_id"`
+				HostLabel     string   `json:"host_label"`
+				Branch        string   `json:"branch"`
+				WritePaths    []string `json:"write_paths"`
+				SoftPaths     []string `json:"soft_paths"`
+			} `json:"remotes"`
+			DirtyFiles []struct {
+				Path   string   `json:"path"`
+				Owners []string `json:"owners"`
+				Scope  string   `json:"scope"`
+			} `json:"dirty_files"`
+			Notes []struct {
+				Seq         uint64 `json:"seq"`
+				Intent      string `json:"intent"`
+				Title       string `json:"title"`
+				Body        string `json:"body"`
+				FromSession string `json:"from_session"`
+			} `json:"notes"`
+		} `json:"workspaces"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		fmt.Println(string(raw))
+		return
+	}
+	if len(resp.Workspaces) == 0 {
+		fmt.Println("No active workspaces recorded.")
+		return
+	}
+	for i, w := range resp.Workspaces {
+		if i > 0 {
+			fmt.Println()
+		}
+		meta := fmt.Sprintf("v=%d bus=#%d unread=%d", w.Version, w.BusSeq, w.UnreadCount)
+		if w.Branch != "" {
+			meta = "branch=" + w.Branch + " " + meta
+		}
+		if w.RepoFingerprint != "" {
+			meta += " fp=" + shortStr(w.RepoFingerprint, 24)
+		}
+		fmt.Printf("Workspace: %s (%s)\n", w.WSKey, meta)
+		for _, sw := range w.Swarms {
+			wt := ""
+			if sw.IsolatedWorktree {
+				wt = " [worktree]"
+			}
+			br := ""
+			if sw.Branch != "" {
+				br = " branch=" + sw.Branch
+			}
+			fmt.Printf("  Swarm %-24s %q%s%s tasks=%d members=%d\n",
+				sw.SwarmID, sw.Title, wt, br, sw.ActiveTasks, sw.ActiveMembers)
+			for _, l := range sw.Leases {
+				fmt.Printf("    - [%-5s] %s (task=%s @%s)\n", l.Mode, l.Path, l.TaskName, l.Assignee)
+			}
+		}
+		for _, s := range w.Solos {
+			lbl := s.SessionID
+			if s.Label != "" {
+				lbl += " (" + s.Label + ")"
+			}
+			fmt.Printf("  Solo  %-24s claims=%d %s\n", lbl, len(s.SoftClaims), s.Goal)
+			claimPaths := make([]string, 0, len(s.SoftClaims))
+			for p := range s.SoftClaims {
+				claimPaths = append(claimPaths, p)
+			}
+			sort.Strings(claimPaths)
+			for _, p := range claimPaths {
+				fmt.Printf("    - [soft ] %s\n", p)
+			}
+		}
+		for _, r := range w.Remotes {
+			br := ""
+			if r.Branch != "" {
+				br = " branch=" + r.Branch
+			}
+			fmt.Printf("  Remote %-24s host=%s%s\n", r.FullSessionID, r.HostLabel, br)
+			for _, p := range r.WritePaths {
+				fmt.Printf("    - [write] %s\n", p)
+			}
+			for _, p := range r.SoftPaths {
+				fmt.Printf("    - [soft ] %s\n", p)
+			}
+		}
+		if len(w.DirtyFiles) > 0 {
+			fmt.Printf("  DirtyFiles (%d, unmerged=%v):\n", len(w.DirtyFiles), w.DirtyUnmerged)
+			for _, df := range w.DirtyFiles {
+				if df.Scope == "unattributed" && (len(df.Owners) == 0 || (len(df.Owners) == 1 && df.Owners[0] == "unattributed")) {
+					fmt.Printf("    - %-36s [unattributed]\n", df.Path)
+				} else {
+					fmt.Printf("    - %-36s [%-17s] owners=%s\n", df.Path, df.Scope, strings.Join(df.Owners, ", "))
+				}
+			}
+		}
+		if len(w.Notes) > 0 {
+			fmt.Printf("  Notes (%d):\n", len(w.Notes))
+			for _, n := range w.Notes {
+				txt := n.Title
+				if txt == "" {
+					txt = n.Body
+				}
+				fmt.Printf("    - #%-3d [%-21s] %s: %s\n", n.Seq, n.Intent, n.FromSession, txt)
+			}
+		}
+	}
+}
+
+func printWorkspaceLogPretty(raw []byte) {
+	var res struct {
+		WSKey   string `json:"ws_key"`
+		HeadSeq uint64 `json:"head_seq"`
+		Events  []struct {
+			Seq         uint64   `json:"seq"`
+			Kind        string   `json:"kind"`
+			Intent      string   `json:"intent"`
+			Title       string   `json:"title"`
+			FromSession string   `json:"from_session"`
+			FromHost    string   `json:"from_host"`
+			ToSession   string   `json:"to_session"`
+			Paths       []string `json:"paths"`
+			Body        string   `json:"body"`
+			Silent      bool     `json:"silent"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		fmt.Println(string(raw))
+		return
+	}
+	fmt.Printf("Workspace log: %s (head=#%d, %d events)\n", res.WSKey, res.HeadSeq, len(res.Events))
+	for _, ev := range res.Events {
+		tag := ev.Kind
+		if ev.Intent != "" {
+			tag += "/" + ev.Intent
+		}
+		host := ev.FromHost
+		if host == "" {
+			host = "local"
+		}
+		route := ev.FromSession + "(" + host + ")"
+		if ev.ToSession != "" {
+			route += " -> " + ev.ToSession
+		}
+		extra := ""
+		if len(ev.Paths) > 0 {
+			extra = " [" + strings.Join(ev.Paths, ", ") + "]"
+		}
+		if ev.Silent {
+			extra += " (silent)"
+		}
+		txt := ev.Body
+		if ev.Title != "" && ev.Body != "" {
+			txt = ev.Title + ": " + ev.Body
+		} else if ev.Title != "" {
+			txt = ev.Title
+		}
+		fmt.Printf("#%-3d [%-24s] %s%s — %s\n", ev.Seq, tag, route, extra, txt)
+	}
 }

@@ -778,12 +778,13 @@ func TestLiveDogfoodRegressions(t *testing.T) {
 		t.Fatalf("expected ForkFromID=%s ForkStepIndex=2 (StepCount-1), got id=%s idx=%d", w1.ConversationID, forkParams.ForkFromID, forkParams.ForkStepIndex)
 	}
 
-	// 3. Emit 20 chat posts, then open an Accord -> BuildPreInvocationDelta must include the LATEST 8 entries
+	// 3. Emit 20 subscribed-channel chat posts, then open an Accord -> BuildPreInvocationDelta must include the LATEST 8 entries
 	//    AND include options=[opt_alpha, opt_beta] in both [BALLOT NEEDED] and the wake prompt!
 	for i := 1; i <= 20; i++ {
 		if _, err := mgr.PostBoard(PostBoardRequest{
 			SwarmID:      sid,
 			CallerConvID: coordConv,
+			Channel:      DefaultChannelContracts,
 			Text:         fmt.Sprintf("Chatter message #%02d", i),
 		}); err != nil {
 			t.Fatalf("PostBoard(%d): %v", i, err)
@@ -894,12 +895,17 @@ func TestBoardReadHardening_CursorsAndMetadata(t *testing.T) {
 			accordGate = "gate-beta"
 			wantAccordPosts++
 		}
+		postChannel := ""
+		if i%10 == 0 {
+			postChannel = DefaultChannelContracts
+		}
 		if _, err := mgr.PostBoard(PostBoardRequest{
 			SwarmID:      sid,
 			CallerConvID: caller,
 			Text:         fmt.Sprintf("Hardening post #%03d", i),
 			TaskName:     taskName,
 			AccordGateID: accordGate,
+			Channel:      postChannel,
 		}); err != nil {
 			t.Fatalf("PostBoard(%d): %v", i, err)
 		}

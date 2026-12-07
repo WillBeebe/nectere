@@ -26,6 +26,18 @@
         "timeout": 5
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/nectere-hook post-tool-use",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

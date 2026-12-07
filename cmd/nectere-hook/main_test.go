@@ -492,3 +492,374 @@ func TestShardedActiveConvMeta_PreInvocationMultiSwarmAndO1(t *testing.T) {
 		t.Fatalf("expected active_convs/ presence to block legacy fallback resurrection, calls=%d out=%+v", calls, out)
 	}
 }
+
+func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
+	var (
+		lastPath string
+		lastBody hookInput
+		calls    int
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		lastPath = r.URL.Path
+		lastBody = hookInput{}
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		switch r.URL.Path {
+		case "/api/hooks/session-start":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"injectSteps": []any{map[string]any{"systemMessage": map[string]any{"systemMessage": "ws-init"}}},
+			})
+		case "/api/hooks/pre-invocation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"injectSteps": []any{map[string]any{"systemMessage": map[string]any{"systemMessage": "ws-delta"}}},
+			})
+		case "/api/hooks/post-tool-use":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"overwriteResult": lastBody.Result + "\n<nectere_workspace_advisory>peer owns file</nectere_workspace_advisory>",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer ts.Close()
+
+	token := "tok-ws-hook"
+	dir := setupTestRuntime(t, token, ts.URL)
+	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "")
+	wsRoot := "/tmp/repo-ws"
+	wsSibling := "/tmp/repo-ws-other"
+
+	// 1. Idle repo with zero active_workspaces markers skips session-start, pre-invocation, and post-tool-use with 0 TCP calls.
+	if out := handleHook("session-start", hookInput{ConversationID: "conv-solo", WorkspacePaths: []string{wsRoot}}); calls != 0 || len(out) != 0 {
+		t.Fatalf("expected idle session-start to skip HTTP POST, calls=%d out=%+v", calls, out)
+	}
+	if out := handleHook("pre-invocation", hookInput{ConversationID: "conv-solo", WorkspacePaths: []string{wsRoot}}); calls != 0 || len(out) != 0 {
+		t.Fatalf("expected idle pre-invocation to skip HTTP POST, calls=%d out=%+v", calls, out)
+	}
+	if out := handleHook("post-tool-use", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{Name: "edit_file", Args: map[string]any{"Path": wsRoot + "/a.go"}},
+		Result: "ok",
+	}); calls != 0 || len(out) != 0 {
+		t.Fatalf("expected idle post-tool-use to skip HTTP POST, calls=%d out=%+v", calls, out)
+	}
+
+	// 2. Write active workspace marker (Version=1, BusSeq=1): session-start and pre-invocation now dial sidecar.
+	if err := activeconv.WriteWorkspaceMarker(dir, "file://"+wsRoot+"/", activeconv.WorkspaceMarker{
+		WSKey:        wsRoot,
+		Version:      1,
+		BusSeq:       1,
+		ActiveSwarms: 1,
+		UpdatedAt:    time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := handleHook("session-start", hookInput{
+		ConversationID:     "conv-solo",
+		RootConversationID: "conv-root-1",
+		WorkspacePaths:     []string{"file://" + wsRoot + "/"},
+	})
+	if calls != 1 || lastPath != "/api/hooks/session-start" || len(out["injectSteps"].([]any)) != 1 {
+		t.Fatalf("expected session-start to dial sidecar when workspace marker active, calls=%d path=%s out=%+v", calls, lastPath, out)
+	}
+
+	out = handleHook("pre-invocation", hookInput{
+		ConversationID:     "conv-solo",
+		RootConversationID: "conv-root-1",
+		WorkspacePaths:     []string{wsRoot},
+		InvocationNum:      0,
+	})
+	if calls != 2 || lastPath != "/api/hooks/pre-invocation" || len(out["injectSteps"].([]any)) != 1 {
+		t.Fatalf("expected pre-invocation to dial sidecar when seen missing, calls=%d path=%s out=%+v", calls, lastPath, out)
+	}
+
+	// 3. Once seen catches up (Version=1, BusSeq=1), pre-invocation skips even with invocationNum > 0.
+	if err := activeconv.WriteWorkspaceSeen(dir, "conv-solo", activeconv.WorkspaceSeen{
+		Versions:  map[string]uint64{wsRoot: 1},
+		BusSeqs:   map[string]uint64{wsRoot: 1},
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out = handleHook("pre-invocation", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		InvocationNum:  2,
+	}); calls != 2 || len(out) != 0 {
+		t.Fatalf("expected caught-up pre-invocation to skip HTTP POST, calls=%d out=%+v", calls, out)
+	}
+
+	// 4. Bumping Version or BusSeq re-triggers pre-invocation.
+	if err := activeconv.WriteWorkspaceMarker(dir, wsRoot, activeconv.WorkspaceMarker{
+		WSKey:        wsRoot,
+		Version:      1,
+		BusSeq:       2,
+		ActiveSwarms: 1,
+		UpdatedAt:    time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = handleHook("pre-invocation", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		InvocationNum:  3,
+	})
+	if calls != 3 || lastBody.InvocationNum != 3 || lastBody.RootConversationID != "" {
+		t.Fatalf("expected bumped BusSeq to trigger pre-invocation with InvocationNum=3, calls=%d body=%+v", calls, lastBody)
+	}
+
+	// 5. post-tool-use skips non-empty Error, out-of-workspace paths (brain & sibling prefix), and passes Path / TargetFile.
+	if out = handleHook("post-tool-use", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		Error:          "permission denied",
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{Name: "edit_file", Args: map[string]any{"Path": wsRoot + "/a.go"}},
+	}); calls != 3 || len(out) != 0 {
+		t.Fatalf("expected post-tool-use to skip on error, calls=%d out=%+v", calls, out)
+	}
+	for _, outside := range []string{"/home/user/.gemini/antigravity/brain/notes.md", wsSibling + "/a.go"} {
+		if out = handleHook("post-tool-use", hookInput{
+			ConversationID: "conv-solo",
+			WorkspacePaths: []string{wsRoot},
+			ToolCall: &struct {
+				ID   string         `json:"id"`
+				Name string         `json:"name"`
+				Args map[string]any `json:"args"`
+			}{Name: "edit_file", Args: map[string]any{"Path": outside}},
+			Result: "ok",
+		}); calls != 3 || len(out) != 0 {
+			t.Fatalf("expected post-tool-use to skip outside path %q, calls=%d out=%+v", outside, calls, out)
+		}
+	}
+
+	// Path field succeeds and returns overwriteResult.
+	out = handleHook("post-tool-use", hookInput{
+		ConversationID:     "conv-solo",
+		RootConversationID: "conv-root-1",
+		WorkspacePaths:     []string{wsRoot},
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{Name: "edit_file", Args: map[string]any{"Path": wsRoot + "/pkg/a.go"}},
+		Result: "Edited pkg/a.go",
+	})
+	if calls != 4 || lastPath != "/api/hooks/post-tool-use" || !strings.Contains(out["overwriteResult"].(string), "<nectere_workspace_advisory>") {
+		t.Fatalf("expected post-tool-use Path advisory passthrough, calls=%d path=%s out=%+v", calls, lastPath, out)
+	}
+
+	// Legacy TargetFile field also succeeds.
+	out = handleHook("post-tool-use", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{Name: "replace_file_content", Args: map[string]any{"TargetFile": wsRoot + "/pkg/b.go"}},
+		Result: "Replaced pkg/b.go",
+	})
+	if calls != 5 || !strings.Contains(out["overwriteResult"].(string), "Replaced pkg/b.go") {
+		t.Fatalf("expected post-tool-use TargetFile advisory passthrough, calls=%d out=%+v", calls, out)
+	}
+
+	// NECTERE_WORKSPACE_TRACK_SOLO=1 triggers post-tool-use even without an existing workspace marker.
+	if err := activeconv.RemoveWorkspaceMarker(dir, wsRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "1")
+	out = handleHook("post-tool-use", hookInput{
+		ConversationID: "conv-solo",
+		WorkspacePaths: []string{wsRoot},
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{Name: "write_file", Args: map[string]any{"Path": wsRoot + "/pkg/c.go"}},
+		Result: "Wrote pkg/c.go",
+	})
+	if calls != 6 || !strings.Contains(out["overwriteResult"].(string), "Wrote pkg/c.go") {
+		t.Fatalf("expected NECTERE_WORKSPACE_TRACK_SOLO=1 to allow post-tool-use without marker, calls=%d out=%+v", calls, out)
+	}
+
+	// 6. pre-tool-use attaches workspace_uris + _caller_root_conv_id for nex_workspace (lazy & direct),
+	// and strips spoofed _caller_root_conv_id when RootConversationID is empty.
+	out = handleHook("pre-tool-use", hookInput{
+		ConversationID:     "conv-sub-1",
+		RootConversationID: "conv-root-1",
+		WorkspacePaths:     []string{wsRoot},
+		StepIdx:            5,
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "call_mcp_tool",
+			Args: map[string]any{
+				"ServerName": "nectere_nectere",
+				"ToolName":   "nex_workspace",
+				"Arguments":  map[string]any{"action": "status", activeconv.CallerRootConvField: "spoofed"},
+			},
+		},
+	})
+	ow := out["overwrite"].(map[string]any)
+	nested := ow["Arguments"].(map[string]any)
+	if nested[activeconv.CallerRootConvField] != "conv-root-1" {
+		t.Fatalf("expected %s=conv-root-1, got %v", activeconv.CallerRootConvField, nested[activeconv.CallerRootConvField])
+	}
+	if wsURIs, ok := nested["workspace_uris"].([]string); !ok || len(wsURIs) != 1 || wsURIs[0] != "file://"+wsRoot {
+		t.Fatalf("expected workspace_uris attached on lazy nex_workspace, got %#v", nested["workspace_uris"])
+	}
+
+	// Empty RootConversationID strips any LLM-supplied _caller_root_conv_id.
+	out = handleHook("pre-tool-use", hookInput{
+		ConversationID: "conv-sub-1",
+		WorkspacePaths: []string{wsRoot},
+		StepIdx:        6,
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "call_mcp_tool",
+			Args: map[string]any{
+				"ServerName": "nectere",
+				"ToolName":   "nex_workspace",
+				"Arguments":  map[string]any{"action": "status", activeconv.CallerRootConvField: "spoofed"},
+			},
+		},
+	})
+	nested = out["overwrite"].(map[string]any)["Arguments"].(map[string]any)
+	if _, exists := nested[activeconv.CallerRootConvField]; exists {
+		t.Fatalf("expected spoofed %s stripped when RootConversationID empty", activeconv.CallerRootConvField)
+	}
+
+	// Direct eager nex_workspace attaches workspace_uris + _caller_root_conv_id.
+	out = handleHook("pre-tool-use", hookInput{
+		ConversationID:     "conv-sub-1",
+		RootConversationID: "conv-root-1",
+		WorkspacePaths:     []string{wsRoot},
+		StepIdx:            7,
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "nex_workspace",
+			Args: map[string]any{"action": "status"},
+		},
+	})
+	ow = out["overwrite"].(map[string]any)
+	if ow[activeconv.CallerRootConvField] != "conv-root-1" {
+		t.Fatalf("expected direct nex_workspace %s=conv-root-1, got %v", activeconv.CallerRootConvField, ow[activeconv.CallerRootConvField])
+	}
+	if wsURIs, ok := ow["workspace_uris"].([]string); !ok || len(wsURIs) != 1 || wsURIs[0] != "file://"+wsRoot {
+		t.Fatalf("expected workspace_uris attached on direct nex_workspace, got %#v", ow["workspace_uris"])
+	}
+
+	// Direct eager nex_workspace with spoofed _caller_root_conv_id and empty RootConversationID
+	// explicitly overwrites _caller_root_conv_id with "" (shallow merge cannot rely on key omission).
+	out = handleHook("pre-tool-use", hookInput{
+		ConversationID: "conv-sub-1",
+		WorkspacePaths: []string{wsRoot},
+		StepIdx:        8,
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "mcp_nectere_nectere_nex_workspace",
+			Args: map[string]any{"action": "claim", activeconv.CallerRootConvField: "victim-root"},
+		},
+	})
+	ow = out["overwrite"].(map[string]any)
+	if v, exists := ow[activeconv.CallerRootConvField]; !exists || v != "" {
+		t.Fatalf("expected direct nex_workspace spoofed %s overwritten with empty string, got exists=%v val=%#v", activeconv.CallerRootConvField, exists, v)
+	}
+
+	// Direct eager non-workspace Nectere tool also clears spoofed _caller_root_conv_id even when RootConversationID is set.
+	out = handleHook("pre-tool-use", hookInput{
+		ConversationID:     "conv-sub-1",
+		RootConversationID: "conv-root-1",
+		StepIdx:            9,
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "nex_board_post",
+			Args: map[string]any{"text": "hi", activeconv.CallerRootConvField: "victim-root"},
+		},
+	})
+	ow = out["overwrite"].(map[string]any)
+	if v, exists := ow[activeconv.CallerRootConvField]; !exists || v != "" {
+		t.Fatalf("expected direct non-workspace spoofed %s overwritten with empty string, got exists=%v val=%#v", activeconv.CallerRootConvField, exists, v)
+	}
+
+	// Unsigned early-exit paths (empty ConversationID) still neutralize spoofed _caller_root_conv_id for both lazy and direct calls.
+	out = handleHook("pre-tool-use", hookInput{
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "nex_workspace",
+			Args: map[string]any{"action": "status", activeconv.CallerRootConvField: "victim-root"},
+		},
+	})
+	ow = out["overwrite"].(map[string]any)
+	if v, exists := ow[activeconv.CallerRootConvField]; !exists || v != "" {
+		t.Fatalf("expected unsigned direct spoofed %s cleared, got exists=%v val=%#v", activeconv.CallerRootConvField, exists, v)
+	}
+
+	out = handleHook("pre-tool-use", hookInput{
+		ToolCall: &struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		}{
+			Name: "call_mcp_tool",
+			Args: map[string]any{
+				"ServerName": "nectere",
+				"ToolName":   "nex_workspace",
+				"Arguments":  map[string]any{"action": "status", activeconv.CallerRootConvField: "victim-root"},
+			},
+		},
+	})
+	nested = out["overwrite"].(map[string]any)["Arguments"].(map[string]any)
+	if _, exists := nested[activeconv.CallerRootConvField]; exists {
+		t.Fatalf("expected unsigned lazy spoofed %s stripped, got %#v", activeconv.CallerRootConvField, nested)
+	}
+
+	// 7. Verify hooks.json includes PostToolUse matching edit tools.
+	rawHooks, err := os.ReadFile(filepath.Join("..", "..", "hooks.json"))
+	if err != nil {
+		t.Fatalf("read hooks.json: %v", err)
+	}
+	var hooksCfg map[string]map[string][]struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(rawHooks, &hooksCfg); err != nil {
+		t.Fatalf("parse hooks.json: %v", err)
+	}
+	postHooks := hooksCfg["nectere-swarm"]["PostToolUse"]
+	if len(postHooks) != 1 || postHooks[0].Matcher != "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file" {
+		t.Fatalf("unexpected PostToolUse config in hooks.json: %+v", postHooks)
+	}
+	if len(postHooks[0].Hooks) != 1 || postHooks[0].Hooks[0].Command != "./bin/nectere-hook post-tool-use" {
+		t.Fatalf("unexpected PostToolUse command in hooks.json: %+v", postHooks[0].Hooks)
+	}
+}

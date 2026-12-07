@@ -22,7 +22,121 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
+
+const (
+	disconnectReasonReject        = "reject"
+	disconnectReasonHangup        = "hangup"
+	disconnectReasonClosed        = "closed"
+	disconnectReasonDisconnected  = "disconnected"
+	disconnectReasonEOF           = "eof"
+	disconnectReasonReadError     = "read_error"
+	disconnectReasonMalformedJSON = "malformed_json"
+	disconnectReasonProtocolError = "protocol_error"
+	disconnectReasonAuthError     = "auth_error"
+	disconnectReasonHelloTimeout  = "hello_timeout"
+	disconnectReasonOther         = "other"
+
+	redialReasonRestored = "restored"
+
+	sentinelErrFrameTooLarge           = "frame_too_large"
+	sentinelErrTransferTooLarge        = "transfer_too_large"
+	sentinelErrTransferChecksum        = "transfer_checksum_mismatch"
+	sentinelErrInvalidChunk            = "invalid_chunk"
+	sentinelErrV1MultiplexUnsupported  = "v1_multiplex_unsupported"
+	sentinelErrRemoteParentUnsupported = "remote_parent_unsupported"
+	sentinelErrPeerNotAllowed          = "peer_not_allowed"
+	sentinelErrPeerKeyPinMismatch      = "peer_key_pin_mismatch"
+	sentinelErrUnauthorizedStream      = "unauthorized_stream"
+	sentinelErrOutboundQueueFull       = "outbound_queue_full"
+)
+
+func normalizeDisconnectReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case disconnectReasonReject:
+		return disconnectReasonReject
+	case disconnectReasonHangup:
+		return disconnectReasonHangup
+	case disconnectReasonClosed:
+		return disconnectReasonClosed
+	case disconnectReasonDisconnected:
+		return disconnectReasonDisconnected
+	case disconnectReasonEOF:
+		return disconnectReasonEOF
+	case disconnectReasonReadError:
+		return disconnectReasonReadError
+	case disconnectReasonMalformedJSON:
+		return disconnectReasonMalformedJSON
+	case disconnectReasonProtocolError:
+		return disconnectReasonProtocolError
+	case disconnectReasonAuthError:
+		return disconnectReasonAuthError
+	case disconnectReasonHelloTimeout:
+		return disconnectReasonHelloTimeout
+	default:
+		return disconnectReasonOther
+	}
+}
+
+func normalizeRedialReason(raw string) string {
+	if strings.ToLower(strings.TrimSpace(raw)) == redialReasonRestored {
+		return redialReasonRestored
+	}
+	return normalizeDisconnectReason(raw)
+}
+
+func normalizeNectereOp(raw string) string {
+	switch raw {
+	case OpHostHello,
+		OpHostHeartbeat,
+		OpHostCapacity,
+		OpRepoSyncProbe,
+		OpRepoSyncHeads,
+		OpTaskDispatch,
+		OpReviewRequest,
+		OpWorkReport,
+		OpWitnessReview,
+		OpAccordVoteRequest,
+		OpAccordVoteSubmit,
+		OpBoardDelta,
+		OpBlackboardPromote,
+		OpChildSwarmDispatch,
+		OpChildSwarmPrune,
+		OpChildRollupReturn,
+		OpArtifactChunk,
+		OpArtifactAck,
+		OpBackpressure,
+		OpWorkspaceAnnounce,
+		OpWorkspaceLeaseDelta,
+		OpWorkspaceMessage,
+		OpWorkspaceBlackboard:
+		return raw
+	default:
+		return "other"
+	}
+}
+
+func extractNectereOp(text string) (string, bool) {
+	if !strings.Contains(text, `"nectere_op"`) {
+		return "", false
+	}
+	const prefix = `{"nectere_op":"`
+	if strings.HasPrefix(text, prefix) && strings.HasSuffix(text, "}") {
+		rest := text[len(prefix):]
+		if end := strings.IndexByte(rest, '"'); end > 0 && strings.IndexByte(rest[:end], '\\') < 0 {
+			return normalizeNectereOp(rest[:end]), true
+		}
+	}
+	var hdr struct {
+		NectereOp string `json:"nectere_op"`
+	}
+	if json.Unmarshal([]byte(text), &hdr) != nil || hdr.NectereOp == "" {
+		return "", false
+	}
+	return normalizeNectereOp(hdr.NectereOp), true
+}
 
 const (
 	EventCapability             = "comlink.fyi/events"
@@ -34,6 +148,9 @@ const (
 	MaxEventQueueCap            = DefaultEventRingCap
 	MaxEventTextBytes           = 65536
 	DefaultBackpressureDebounce = 2 * time.Second
+
+	EnvWorkspacePeers = "NECTERE_COMLINK_WORKSPACE_PEERS"
+	EnvHostLabel      = "NECTERE_HOST_LABEL"
 )
 
 var (
@@ -64,8 +181,20 @@ type Config struct {
 	OwnerContact   string
 	MaxCalls       int
 	AllowedParents string
+	WorkspacePeers string
+	HostLabel      string
 	GitRemote      string
 	MaxTransferMB  int
+}
+
+func defaultHostLabel() string {
+	if host := strings.TrimSpace(os.Getenv(EnvHostLabel)); host != "" {
+		return host
+	}
+	if h, err := os.Hostname(); err == nil {
+		return strings.TrimSpace(strings.Split(h, ".")[0])
+	}
+	return ""
 }
 
 // ConfigFromEnv reads optional Comlink bridge settings from environment variables.
@@ -104,6 +233,8 @@ func ConfigFromEnv() (Config, bool) {
 		OwnerContact:   strings.TrimSpace(os.Getenv("NECTERE_COMLINK_OWNER")),
 		MaxCalls:       maxCalls,
 		AllowedParents: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
+		WorkspacePeers: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
+		HostLabel:      defaultHostLabel(),
 		GitRemote:      strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)),
 		MaxTransferMB:  maxTransferMB,
 	}, true
@@ -164,7 +295,8 @@ func NewEventRing(capSize int) *EventRing {
 }
 
 // isTelemetryEvent classifies inbound Comlink events into droppable telemetry
-// (host_heartbeat, host_capacity, board_delta) vs non-droppable control/commitment.
+// (host_heartbeat, host_capacity, board_delta, workspace_announce, workspace_lease_delta)
+// vs non-droppable control/commitment (including workspace_message and workspace_blackboard).
 func isTelemetryEvent(ev Event) bool {
 	if ev.Type != "say" || ev.Text == "" {
 		return false
@@ -172,7 +304,9 @@ func isTelemetryEvent(ev Event) bool {
 	// Fast substring prefilter avoids JSON decoding on ~55 KiB artifact_chunk frames.
 	if !strings.Contains(ev.Text, OpHostHeartbeat) &&
 		!strings.Contains(ev.Text, OpHostCapacity) &&
-		!strings.Contains(ev.Text, OpBoardDelta) {
+		!strings.Contains(ev.Text, OpBoardDelta) &&
+		!strings.Contains(ev.Text, OpWorkspaceAnnounce) &&
+		!strings.Contains(ev.Text, OpWorkspaceLeaseDelta) {
 		return false
 	}
 	var hdr struct {
@@ -182,7 +316,7 @@ func isTelemetryEvent(ev Event) bool {
 		return false
 	}
 	switch hdr.NectereOp {
-	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta:
+	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta:
 		return true
 	default:
 		return false
@@ -192,7 +326,7 @@ func isTelemetryEvent(ev Event) bool {
 // Push enqueues ev into either the non-droppable control tier or the droppable
 // telemetry tier. Never blocks and never drops control/commitment frames.
 func (r *EventRing) Push(ev Event) (dropped bool, underPressure bool, depth int) {
-	telemetry := isTelemetryEvent(ev)
+	isTel := isTelemetryEvent(ev)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -202,7 +336,7 @@ func (r *EventRing) Push(ev Event) (dropped bool, underPressure bool, depth int)
 	telLen := len(r.telemetry) - r.telemetryHead
 	total := ctrlLen + telLen
 
-	if telemetry {
+	if isTel {
 		if total >= r.cap {
 			// Drop oldest telemetry when available to keep latest state fresh, or drop incoming.
 			if telLen > 0 {
@@ -243,6 +377,13 @@ func (r *EventRing) Push(ev Event) (dropped bool, underPressure bool, depth int)
 	}
 	depth = ctrlLen + telLen
 	r.mu.Unlock()
+
+	if dropped {
+		telemetry.Default().Comlink.ObserveRingDrop("telemetry", 1)
+	}
+	if underPressure {
+		telemetry.Default().Comlink.ObserveBackpressure()
+	}
 
 	select {
 	case r.notify <- struct{}{}:
@@ -691,7 +832,8 @@ func (c *Client) Close() {
 // Done is closed when the reader loop exits.
 func (c *Client) Done() <-chan struct{} { return c.done }
 
-func (c *Client) failSession() {
+func (c *Client) failSession(reason string) {
+	telemetry.Default().Comlink.ObserveDisconnect(normalizeDisconnectReason(reason))
 	if c.onTerminal != nil {
 		c.onTerminal(Event{Type: "disconnected"})
 	}
@@ -715,7 +857,7 @@ func (c *Client) readLoop() {
 		}
 		var env rpcEnvelope
 		if err := json.Unmarshal([]byte(line), &env); err != nil {
-			c.failSession()
+			c.failSession(disconnectReasonMalformedJSON)
 			return
 		}
 		if env.ID != nil && env.Method == "" {
@@ -733,7 +875,7 @@ func (c *Client) readLoop() {
 		}
 		var ev Event
 		if env.ID != nil || len(env.Params) > 262144 || json.Unmarshal(env.Params, &ev) != nil || ev.Version != EventVersion || ev.Seq != lastSeq+1 {
-			c.failSession()
+			c.failSession(disconnectReasonProtocolError)
 			return
 		}
 		terminal := false
@@ -742,7 +884,7 @@ func (c *Client) readLoop() {
 			terminal = true
 		case "ring", "answer", "say", "agreement":
 		default:
-			c.failSession()
+			c.failSession(disconnectReasonProtocolError)
 			return
 		}
 		if (ev.Type != "disconnected" && !callHex64Pattern.MatchString(ev.Call)) ||
@@ -750,16 +892,24 @@ func (c *Client) readLoop() {
 			(ev.From != "" && !numberBase36Regex.MatchString(ev.From)) ||
 			len(ev.Text) > MaxEventTextBytes ||
 			(ev.Type != "say" && ev.Text != "") {
-			c.failSession()
+			c.failSession(disconnectReasonProtocolError)
 			return
 		}
 		lastSeq = ev.Seq
 		if ev.Type == "disconnected" {
-			c.failSession()
+			c.failSession(disconnectReasonDisconnected)
 			return
 		}
-		if terminal && c.onTerminal != nil {
-			c.onTerminal(ev)
+		if terminal {
+			telemetry.Default().Comlink.ObserveDisconnect(normalizeDisconnectReason(ev.Type))
+			if c.onTerminal != nil {
+				c.onTerminal(ev)
+			}
+		}
+		if ev.Type == "say" && ev.Text != "" {
+			if op, ok := extractNectereOp(ev.Text); ok {
+				telemetry.Default().Comlink.ObserveFrame(op, int64(len(ev.Text)))
+			}
 		}
 		// Non-blocking enqueue into 2-tier mutex ring; NEVER call Say/SayFrame here.
 		dropped, underPressure, depth := c.ring.Push(ev)
@@ -776,7 +926,11 @@ func (c *Client) readLoop() {
 		}
 	}
 	if !c.closed.Load() {
-		c.failSession()
+		if scanner.Err() != nil {
+			c.failSession(disconnectReasonReadError)
+		} else {
+			c.failSession(disconnectReasonEOF)
+		}
 	}
 }
 
@@ -991,9 +1145,17 @@ func (c *Client) Say(ctx context.Context, call, text string) error {
 // Fails closed with ErrFrameTooLarge whenever len(text) > MaxEventTextBytes (65536).
 func (c *Client) SayFrame(ctx context.Context, call, text string) error {
 	if len(text) > MaxEventTextBytes {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(text), MaxEventTextBytes)
 	}
 	_, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
+	if err == nil {
+		op, ok := extractNectereOp(text)
+		if !ok {
+			op = "other"
+		}
+		telemetry.Default().Comlink.ObserveFrame(op, int64(len(text)))
+	}
 	return err
 }
 

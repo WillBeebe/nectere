@@ -256,6 +256,32 @@
     };
   }
 
+  function listWorkspaces(ws = '') {
+    const params = new URLSearchParams();
+    if (ws) params.set('ws', String(ws));
+    const qs = params.toString();
+    return api(`/api/workspaces${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  }
+
+  function getWorkspaceEvents(ws, sinceSeq = 0, limit = 50, opts = {}) {
+    const params = new URLSearchParams();
+    if (ws) params.set('ws', String(ws));
+    if (sinceSeq) params.set('since_seq', String(sinceSeq));
+    if (limit) params.set('limit', String(limit));
+    if (opts.kind) params.set('kind', String(opts.kind));
+    if (opts.path) params.set('path', String(opts.path));
+    if (opts.from) params.set('from', String(opts.from));
+    const qs = params.toString();
+    return api(`/api/workspaces/events${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  }
+
+  function sendWorkspaceMessage(payload = {}) {
+    return api('/api/workspaces/message', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   N.api = {
     urlParams,
     isAuxView,
@@ -268,5 +294,8 @@
     setTabTitle,
     requestCredentialRefresh,
     createEventStream,
+    listWorkspaces,
+    getWorkspaceEvents,
+    sendWorkspaceMessage,
   };
 })(window);

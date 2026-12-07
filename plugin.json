@@ -1,8 +1,8 @@
 {
   "name": "nectere",
   "displayName": "Nectere",
-  "version": "0.3.0",
-  "description": "Nectere — interactive Nexum v2.4.0 Swarm & composable multi-agent DAG plugin for Antigravity: Two-Plane Swarm Board (signed TaskLeases, SHA-256 work reports, independent blocking WitnessReviews, Public & Paillier Sealed Accords), isolated git worktrees, Zero-HITL Coordinator supervision, and first-class scoped agents.",
+  "version": "0.4.0",
+  "description": "Nectere — interactive Nexum v2.4.1 Swarm & composable multi-agent DAG plugin for Antigravity: Peer Workspace Bus & Comlink v2 workspace mesh across 22 MCP tools, multi-bucket quota cascades, fractal nested child swarms, SQLite WAL persistence, Phase 1 telemetry, Two-Plane Swarm Board (signed TaskLeases, SHA-256 work reports, independent blocking WitnessReviews, Public & Paillier Sealed Accords), isolated git worktrees, Zero-HITL Coordinator supervision, and first-class scoped agents.",
   "author": {
     "name": "Will Beebe",
     "url": "https://github.com/WillBeebe"
@@ -14,8 +14,8 @@
   },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "/nectere — launch an interactive Nexum v2.4.0 Swarm with separated workers, read-only verifiers, and verifiable Accords",
+    "/nectere — launch an interactive Nexum v2.4.1 Swarm with Peer Workspace Bus, fractal child swarms, multi-bucket quota cascades, separated workers, read-only verifiers, and verifiable Accords",
     "/dag list — inspect available composable DAG pipelines including Nexum Swarm & Accord templates",
-    "Open Nectere to watch live Nexum Swarms, inspect cryptographic proofs, and orchestrate autonomous DAG runs"
+    "Open Nectere to watch live Nexum v2.4.1 Swarms, SQLite WAL state, Phase 1 telemetry, 22 MCP tools, and cryptographic proofs"
   ]
 }

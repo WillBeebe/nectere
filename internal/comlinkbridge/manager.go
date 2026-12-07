@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 const (
@@ -28,11 +29,12 @@ type RestartClientFunc func(ctx context.Context) (*Client, string, int, error)
 // backing both optional mobile HITL escalation and host-multiplexed federated
 // transport="comlink" remote swarm execution with automatic reconnect and redial.
 type Bridge struct {
-	Client     *Client
-	Escalation *EscalationBridge
-	Federation *FederationBridge
-	Number     string
-	MaxCalls   int
+	Client        *Client
+	Escalation    *EscalationBridge
+	Federation    *FederationBridge
+	DaemonHandler *InboundDaemonHandler
+	Number        string
+	MaxCalls      int
 
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -92,11 +94,21 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 	if allowedParents == "" {
 		allowedParents = strings.TrimSpace(os.Getenv(EnvAllowedParents))
 	}
+	workspacePeers := cfg.WorkspacePeers
+	if workspacePeers == "" {
+		workspacePeers = strings.TrimSpace(os.Getenv(EnvWorkspacePeers))
+	}
+	hostLabel := strings.TrimSpace(cfg.HostLabel)
+	if hostLabel == "" {
+		hostLabel = defaultHostLabel()
+	}
 
 	fed := NewFederationBridgeWithOptions(client, swarms, FederationOptions{
 		DataDir:           dataDir,
 		SelfNumber:        num,
 		AllowedParentsRaw: allowedParents,
+		WorkspacePeersRaw: workspacePeers,
+		HostLabel:         hostLabel,
 		MaxTransferBytes:  int64(cfg.MaxTransferMB) << 20,
 	})
 
@@ -120,6 +132,14 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 			swarms.SetEscalationNotifier(b.Escalation)
 		}
 		swarms.SetFederationDispatcher(b.Federation)
+		swarms.SetWorkspaceMeshDispatcher(b.Federation)
+		if dh, dhErr := AttachInboundDaemonHandler(b, swarms, InboundDaemonOptions{
+			DataDir:       dataDir,
+			DefaultGitDir: "",
+			GitRemote:     cfg.GitRemote,
+		}); dhErr == nil {
+			b.DaemonHandler = dh
+		}
 	}
 	b.Federation.StartBackground(ctx)
 	b.Federation.TriggerRedialAll()
@@ -133,6 +153,8 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 func StartWithClient(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager) *Bridge {
 	return StartWithClientOptions(parent, client, events, ownerContact, swarms, FederationOptions{
 		AllowedParentsRaw: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
+		WorkspacePeersRaw: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
+		HostLabel:         defaultHostLabel(),
 	})
 }
 
@@ -157,11 +179,18 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 			swarms.SetEscalationNotifier(b.Escalation)
 		}
 		swarms.SetFederationDispatcher(b.Federation)
+		swarms.SetWorkspaceMeshDispatcher(b.Federation)
 	}
 	b.Federation.StartBackground(ctx)
 	b.startWorkerPool()
 	go b.dispatchLoop()
 	return b
+}
+
+// AttachDaemonHandler wires an InboundDaemonHandler onto b.Federation and starts
+// its terminal remote child completion watcher. Safe to call multiple times.
+func (b *Bridge) AttachDaemonHandler(swarms *swarm.Manager, opts InboundDaemonOptions) (*InboundDaemonHandler, error) {
+	return AttachInboundDaemonHandler(b, swarms, opts)
 }
 
 // SetRestartFunc installs a reconnect callback invoked with exponential backoff
@@ -325,6 +354,8 @@ func (b *Bridge) reconnectClient() bool {
 		if b.ctx.Err() != nil {
 			return false
 		}
+		attemptStart := time.Now()
+		telemetry.Default().Comlink.ObserveReconnect()
 		newClient, num, mc, err := restartFn(b.ctx)
 		if err == nil && newClient != nil {
 			b.mu.Lock()
@@ -342,12 +373,30 @@ func (b *Bridge) reconnectClient() bool {
 			}
 			b.Federation.SwapClient(newClient)
 			b.Federation.TriggerRedialAll()
+			telemetry.Default().Emit(telemetry.Event{
+				Component:  "comlinkbridge",
+				Action:     "subprocess_reconnect",
+				Outcome:    "ok",
+				DurationMs: time.Since(attemptStart).Milliseconds(),
+			})
 			log.Printf("[comlinkbridge] reconnected handset client; triggering circuit redial")
 			return true
 		}
 		if b.ctx.Err() != nil {
+			telemetry.Default().Emit(telemetry.Event{
+				Component:  "comlinkbridge",
+				Action:     "subprocess_reconnect",
+				Outcome:    "canceled",
+				DurationMs: time.Since(attemptStart).Milliseconds(),
+			})
 			return false
 		}
+		telemetry.Default().Emit(telemetry.Event{
+			Component:  "comlinkbridge",
+			Action:     "subprocess_reconnect",
+			Outcome:    "error",
+			DurationMs: time.Since(attemptStart).Milliseconds(),
+		})
 		log.Printf("[comlinkbridge] handset reconnect failed (%v); retrying in %s", err, delay)
 		timer := time.NewTimer(jitterDuration(delay))
 		select {
@@ -372,11 +421,16 @@ func (b *Bridge) Close() {
 		b.cancel()
 		b.mu.Lock()
 		cl := b.Client
+		dh := b.DaemonHandler
+		b.DaemonHandler = nil
 		b.mu.Unlock()
 		if cl != nil {
 			cl.Close()
 		}
 		<-b.done
+		if dh != nil {
+			dh.Close()
+		}
 		b.Escalation.ClearCallState()
 		b.Federation.Close()
 		b.Federation.ClearAll()

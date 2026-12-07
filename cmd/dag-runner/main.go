@@ -101,7 +101,7 @@ func main() {
 	}
 	backendMode := strings.ToLower(strings.TrimSpace(os.Getenv(swarm.EnvStoreBackend)))
 	if backendMode == "" {
-		backendMode = swarm.StoreBackendLocal
+		backendMode = swarm.StoreBackendSQLite
 	}
 	storeBackend, err := swarm.DefaultStoreBackendFromEnv(filepath.Join(dataDir, "swarms"), vaultKey)
 	if err != nil {

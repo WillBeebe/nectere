@@ -152,6 +152,7 @@ func (s *Server) routes() {
 
 	// Authenticated JSON API endpoints (constant-time token check).
 	s.mux.HandleFunc("GET /api/health", s.auth(s.handleHealth))
+	s.mux.HandleFunc("GET /api/telemetry", s.auth(s.handleTelemetry))
 	s.mux.HandleFunc("GET /api/models", s.auth(s.handleModels))
 	s.mux.HandleFunc("GET /api/agents", s.auth(s.handleAgents))
 	s.mux.HandleFunc("GET /api/pipelines", s.auth(s.handleListPipelines))
@@ -170,6 +171,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/swarms/{id}", s.auth(s.handleGetSwarm))
 	s.mux.HandleFunc("GET /api/swarms/{id}/usage", s.auth(s.handleSwarmUsage))
 	s.mux.HandleFunc("GET /api/swarms/{id}/stats", s.auth(s.handleSwarmStats))
+	s.mux.HandleFunc("GET /api/swarms/{id}/telemetry", s.auth(s.handleSwarmTelemetry))
 	s.mux.HandleFunc("GET /api/swarms/{id}/discovery", s.auth(s.handleSwarmDiscovery))
 	s.mux.HandleFunc("GET /api/swarms/{id}/board", s.auth(s.handleGetSwarmBoard))
 	s.mux.HandleFunc("POST /api/swarms/{id}/verify", s.auth(s.handleVerifySwarm))
@@ -178,10 +180,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/swarms/{id}/finish", s.auth(s.handleFinishSwarm))
 	s.mux.HandleFunc("POST /api/swarms/{id}/attention/{eventId}", s.auth(s.handleResolveAttention))
 
+	// Peer Workspace Bus API.
+	s.mux.HandleFunc("GET /api/workspaces", s.auth(s.handleListWorkspaces))
+	s.mux.HandleFunc("GET /api/workspaces/events", s.auth(s.handleWorkspaceEvents))
+	s.mux.HandleFunc("POST /api/workspaces/message", s.auth(s.handleWorkspaceMessage))
+
 	// MCP stdio bridge & Antigravity lifecycle hook endpoints.
 	s.mux.HandleFunc("POST /api/mcp/call", s.auth(s.handleMCPCall))
 	s.mux.HandleFunc("POST /api/hooks/session-start", s.auth(s.handleHookSessionStart))
 	s.mux.HandleFunc("POST /api/hooks/pre-invocation", s.auth(s.handleHookPreInvocation))
+	s.mux.HandleFunc("POST /api/hooks/post-tool-use", s.auth(s.handleHookPostToolUse))
 	s.mux.HandleFunc("POST /api/hooks/stop", s.auth(s.handleHookStop))
 }
 
@@ -962,16 +970,159 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
+	wsKey := strings.TrimSpace(r.URL.Query().Get("ws"))
+	if wsKey == "" {
+		wsKey = strings.TrimSpace(r.URL.Query().Get("ws_key"))
+	}
+	if s.cfg.Swarms == nil {
+		if wsKey != "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{}})
+		return
+	}
+	if wsKey != "" {
+		rep, err := s.cfg.Swarms.WorkspaceStatus(r.Context(), swarm.WorkspaceStatusRequest{WSKey: wsKey})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{rep}})
+		return
+	}
+	workspaces, err := s.cfg.Swarms.ListActiveWorkspaces(r.Context())
+	if err != nil {
+		logIfDiskError("list_workspaces", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if workspaces == nil {
+		workspaces = []*swarm.WorkspaceStatusReport{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": workspaces})
+}
+
+func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	q := r.URL.Query()
+	wsKey := strings.TrimSpace(q.Get("ws"))
+	if wsKey == "" {
+		wsKey = strings.TrimSpace(q.Get("ws_key"))
+	}
+	var sinceSeq uint64
+	rawSince := strings.TrimSpace(q.Get("since_seq"))
+	if rawSince == "" {
+		rawSince = strings.TrimSpace(q.Get("since"))
+	}
+	if rawSince != "" {
+		n, err := strconv.ParseUint(rawSince, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since_seq"})
+			return
+		}
+		sinceSeq = n
+	}
+	var limit int
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		n, err := strconv.Atoi(rawLim)
+		if err != nil || n <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid limit"})
+			return
+		}
+		limit = n
+	}
+	res, err := s.cfg.Swarms.WorkspaceRead(swarm.WorkspaceReadRequest{
+		WSKey:    wsKey,
+		SinceSeq: sinceSeq,
+		Kind:     strings.TrimSpace(q.Get("kind")),
+		Path:     strings.TrimSpace(q.Get("path")),
+		From:     strings.TrimSpace(q.Get("from")),
+		Limit:    limit,
+	})
+	if err != nil {
+		logIfDiskError("workspace_events", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if res.Events == nil {
+		res.Events = []swarm.WorkspaceEvent{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkspaceMessage(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	var req struct {
+		WSKey         string                      `json:"ws_key"`
+		WS            string                      `json:"ws"`
+		WorkspaceURIs []string                    `json:"workspace_uris"`
+		To            string                      `json:"to"`
+		ToMember      string                      `json:"to_member"`
+		Intent        string                      `json:"intent"`
+		Paths         []string                    `json:"paths"`
+		Text          string                      `json:"text"`
+		ThreadID      string                      `json:"thread_id"`
+		TTLHops       *int                        `json:"ttl_hops"`
+		Silent        bool                        `json:"silent"`
+		Wake          bool                        `json:"wake"`
+		FromLabel     string                      `json:"from_label"`
+		Branch        string                      `json:"branch"`
+		CommitSHA     string                      `json:"commit_sha"`
+		ArtifactRef   *swarm.WorkspaceArtifactRef `json:"artifact_ref"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	wsKey := strings.TrimSpace(req.WSKey)
+	if wsKey == "" {
+		wsKey = strings.TrimSpace(req.WS)
+	}
+	ev, err := s.cfg.Swarms.WorkspaceMessage(swarm.WorkspaceMessageRequest{
+		WSKey:         wsKey,
+		WorkspaceURIs: req.WorkspaceURIs,
+		FromLabel:     sanitizeWorkspaceLabel(req.FromLabel),
+		To:            req.To,
+		ToMember:      req.ToMember,
+		Intent:        req.Intent,
+		Paths:         req.Paths,
+		Text:          req.Text,
+		ThreadID:      req.ThreadID,
+		TTLHops:       req.TTLHops,
+		Silent:        req.Silent,
+		Wake:          req.Wake,
+		Branch:        req.Branch,
+		CommitSHA:     req.CommitSHA,
+		ArtifactRef:   req.ArtifactRef,
+	})
+	if err != nil {
+		logIfDiskError("workspace_message", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, ev)
+}
+
 func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Swarms == nil {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	var req struct {
-		ConversationID string `json:"conversationId"`
+		ConversationID     string   `json:"conversationId"`
+		RootConversationID string   `json:"rootConversationId"`
+		WorkspacePaths     []string `json:"workspacePaths"`
 	}
 	_ = decodeJSON(r, &req)
-	msg := s.cfg.Swarms.BuildSessionStartContext(req.ConversationID)
+	msg := s.cfg.Swarms.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths)
 	if msg == "" {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
@@ -989,10 +1140,13 @@ func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		ConversationID string `json:"conversationId"`
+		ConversationID     string   `json:"conversationId"`
+		RootConversationID string   `json:"rootConversationId"`
+		WorkspacePaths     []string `json:"workspacePaths"`
+		InvocationNum      int      `json:"invocationNum"`
 	}
 	_ = decodeJSON(r, &req)
-	msg := s.cfg.Swarms.BuildPreInvocationDelta(req.ConversationID)
+	msg := s.cfg.Swarms.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum)
 	if msg == "" {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
@@ -1002,6 +1156,83 @@ func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request)
 			{"systemMessage": map[string]any{"systemMessage": msg}},
 		},
 	})
+}
+
+func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	var req struct {
+		ConversationID     string   `json:"conversationId"`
+		RootConversationID string   `json:"rootConversationId"`
+		WorkspacePaths     []string `json:"workspacePaths"`
+		StepIdx            int      `json:"stepIdx"`
+		Result             string   `json:"result"`
+		Error              string   `json:"error"`
+		ToolCall           *struct {
+			ID   string         `json:"id"`
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		} `json:"toolCall"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.ToolCall == nil || strings.TrimSpace(req.Error) != "" {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	editedPath := extractHookEditedPath(req.ToolCall.Args)
+	if editedPath == "" {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	adv, err := s.cfg.Swarms.RecordFileEdit(swarm.FileEditHookRequest{
+		ConversationID:     req.ConversationID,
+		RootConversationID: req.RootConversationID,
+		WorkspacePaths:     req.WorkspacePaths,
+		ToolName:           req.ToolCall.Name,
+		EditedPath:         editedPath,
+		StepIdx:            req.StepIdx,
+	})
+	if err != nil || adv == nil || strings.TrimSpace(adv.AdvisoryText) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	combined := adv.AdvisoryText
+	if strings.TrimSpace(req.Result) != "" {
+		combined = strings.TrimRight(req.Result, "\r\n") + "\n\n" + adv.AdvisoryText
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"overwriteResult": combined,
+	})
+}
+
+func sanitizeWorkspaceLabel(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	lbl := strings.TrimSpace(b.String())
+	if lbl == "" {
+		return "ui"
+	}
+	return lbl
+}
+
+func extractHookEditedPath(args map[string]any) string {
+	for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
+		if v, ok := args[key].(string); ok {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {

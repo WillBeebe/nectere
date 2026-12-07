@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v2/nex"
 )
 
@@ -299,7 +301,7 @@ func NewSwarmStateStore(swarmDir, swarmID string, depth int, backend StoreBacken
 			if !supportsSQLStateStore(sb) {
 				return newFlatFileStateStore(swarmDir), nil
 			}
-			return newSQLStateStore(sb, swarmID, depth), nil
+			return newSQLStateStoreForDir(sb, swarmID, depth, swarmDir), nil
 		default:
 			return nil, fmt.Errorf("NewSwarmStateStore: unsupported resolved mode %q for %q", mode, swarmDir)
 		}
@@ -328,7 +330,7 @@ func NewSwarmStateStore(swarmDir, swarmID string, depth int, backend StoreBacken
 		if !supportsSQLStateStore(b) {
 			return newFlatFileStateStore(swarmDir), nil
 		}
-		return newSQLStateStore(b, swarmID, depth), nil
+		return newSQLStateStoreForDir(b, swarmID, depth, swarmDir), nil
 
 	default:
 		// LocalEncryptedBackend or custom non-SQL StoreBackend.
@@ -602,6 +604,7 @@ type sqlStateStore struct {
 	provider swarmDBProvider
 	swarmID  string
 	depth    int
+	dbPath   string
 }
 
 var (
@@ -613,11 +616,31 @@ func newSQLStateStore(provider swarmDBProvider, swarmID string, depth int) *sqlS
 	if depth < 0 {
 		depth = 0
 	}
+	sid := strings.TrimSpace(swarmID)
+	var dbPath string
+	if sb, ok := provider.(*SQLStoreBackend); ok && sb != nil {
+		if sb.sharedDB == nil && sb.baseDir != "" && sid != "" {
+			dbPath = filepath.Join(sb.baseDir, sid, "nexum.db")
+		} else if sb.sharedDB != nil && sb.dsn != "" {
+			dbPath = sqlitePathFromDSN(sb.dsn)
+		}
+	}
 	return &sqlStateStore{
 		provider: provider,
-		swarmID:  strings.TrimSpace(swarmID),
+		swarmID:  sid,
 		depth:    depth,
+		dbPath:   dbPath,
 	}
+}
+
+func newSQLStateStoreForDir(provider swarmDBProvider, swarmID string, depth int, swarmDir string) *sqlStateStore {
+	st := newSQLStateStore(provider, swarmID, depth)
+	if swarmDir != "" {
+		if sb, ok := provider.(*SQLStoreBackend); !ok || sb == nil || sb.sharedDB == nil {
+			st.dbPath = filepath.Join(swarmDir, "nexum.db")
+		}
+	}
+	return st
 }
 
 func (s *sqlStateStore) BackendMode() string {
@@ -836,7 +859,7 @@ func (s *sqlStateStore) SaveDirty(snap *SwarmSnapshot, dirty SwarmDirtySet) erro
 }
 
 // SaveDirtyWithLease persists only the dirty subsets of snap using an already-held SwarmDBLease.
-func (s *sqlStateStore) SaveDirtyWithLease(lease *SwarmDBLease, snap *SwarmSnapshot, dirty SwarmDirtySet) error {
+func (s *sqlStateStore) SaveDirtyWithLease(lease *SwarmDBLease, snap *SwarmSnapshot, dirty SwarmDirtySet) (retErr error) {
 	if dirty.Empty() {
 		return nil
 	}
@@ -850,6 +873,14 @@ func (s *sqlStateStore) SaveDirtyWithLease(lease *SwarmDBLease, snap *SwarmSnaps
 	if err != nil {
 		return err
 	}
+
+	start := time.Now()
+	defer func() {
+		recordSQLiteWALFlush("wal_save_dirty", start, retErr)
+		if retErr == nil {
+			s.observeDBSize(lease)
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
 	defer cancel()
@@ -986,7 +1017,7 @@ func (s *sqlStateStore) UpdateMemberCursor(snap *SwarmSnapshot, memberName strin
 }
 
 // UpdateMemberCursorWithLease executes a fast cursor-only UPDATE using an active SwarmDBLease.
-func (s *sqlStateStore) UpdateMemberCursorWithLease(lease *SwarmDBLease, snap *SwarmSnapshot, memberName string, lastReadSeq, lastSeenSeq uint64) error {
+func (s *sqlStateStore) UpdateMemberCursorWithLease(lease *SwarmDBLease, snap *SwarmSnapshot, memberName string, lastReadSeq, lastSeenSeq uint64) (retErr error) {
 	if lease == nil || lease.WriteDB() == nil {
 		return errors.New("sqlStateStore.UpdateMemberCursor: nil writeDB")
 	}
@@ -994,6 +1025,13 @@ func (s *sqlStateStore) UpdateMemberCursorWithLease(lease *SwarmDBLease, snap *S
 	if memberName == "" {
 		return errors.New("sqlStateStore.UpdateMemberCursor: empty memberName")
 	}
+	start := time.Now()
+	defer func() {
+		recordSQLiteWALFlush("wal_update_cursor", start, retErr)
+		if retErr == nil {
+			s.observeDBSize(lease)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
 	defer cancel()
 	if err := lease.EnsureStateSchema(ctx); err != nil {
@@ -1037,7 +1075,7 @@ func (s *sqlStateStore) AppendBoard(entry BoardEntry) error {
 }
 
 // AppendBoardWithLease inserts one board entry using an active SwarmDBLease.
-func (s *sqlStateStore) AppendBoardWithLease(lease *SwarmDBLease, entry BoardEntry) error {
+func (s *sqlStateStore) AppendBoardWithLease(lease *SwarmDBLease, entry BoardEntry) (retErr error) {
 	if lease == nil || lease.WriteDB() == nil {
 		return errors.New("sqlStateStore.AppendBoard: nil writeDB")
 	}
@@ -1049,6 +1087,14 @@ func (s *sqlStateStore) AppendBoardWithLease(lease *SwarmDBLease, entry BoardEnt
 		return fmt.Errorf("marshal board entry: %w", err)
 	}
 	channel, threadID, intent, ttlHops := boardEntryRoutingCols(entry)
+
+	start := time.Now()
+	defer func() {
+		recordSQLiteWALFlush("wal_append_board", start, retErr)
+		if retErr == nil {
+			s.observeDBSize(lease)
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
 	defer cancel()
@@ -1248,7 +1294,7 @@ func (s *sqlStateStore) loadBlackboardWithLease(lease *SwarmDBLease, swarmID str
 }
 
 // AppendBlackboard inserts a single blackboard entry on writeDB, enforcing UNIQUE (swarm_id, id).
-func (s *sqlStateStore) AppendBlackboard(swarmID string, entry BlackboardEntry) error {
+func (s *sqlStateStore) AppendBlackboard(swarmID string, entry BlackboardEntry) (retErr error) {
 	sid, err := s.resolveSwarmID(swarmID)
 	if err != nil {
 		return err
@@ -1269,6 +1315,14 @@ func (s *sqlStateStore) AppendBlackboard(swarmID string, entry BlackboardEntry) 
 		return err
 	}
 	defer func() { _ = lease.Release() }()
+
+	start := time.Now()
+	defer func() {
+		recordSQLiteWALFlush("wal_append_blackboard", start, retErr)
+		if retErr == nil {
+			s.observeDBSize(lease)
+		}
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
 	defer cancel()
@@ -1378,18 +1432,30 @@ func (s *sqlStateStore) QueryBlackboard(swarmID string, q BlackboardQuery) ([]Bl
 
 // --- Internal SQL & marshaling helpers ---
 
-// boardEntryRoutingCols extracts Track-4 routing columns from BoardEntry.Meta
-// (defaulting to empty/0) until t6c_collab_mesh_accords adds typed fields to BoardEntry.
+// boardEntryRoutingCols extracts Track-4 routing columns directly from BoardEntry's
+// typed fields (Channel, ThreadID, Intent, TTLHops), falling back to legacy Meta
+// keys when the typed fields are zero.
 func boardEntryRoutingCols(e BoardEntry) (channel, threadID, intent string, ttlHops int) {
-	if len(e.Meta) == 0 {
-		return "", "", "", 0
-	}
-	channel = strings.TrimSpace(e.Meta["channel"])
-	threadID = strings.TrimSpace(e.Meta["thread_id"])
-	intent = strings.TrimSpace(e.Meta["intent"])
-	if rawTTL := strings.TrimSpace(e.Meta["ttl_hops"]); rawTTL != "" {
-		if parsed, err := strconv.Atoi(rawTTL); err == nil {
-			ttlHops = parsed
+	channel = strings.TrimSpace(e.Channel)
+	threadID = strings.TrimSpace(e.ThreadID)
+	intent = strings.TrimSpace(e.Intent)
+	ttlHops = e.TTLHops
+	if len(e.Meta) > 0 {
+		if channel == "" {
+			channel = strings.TrimSpace(e.Meta["channel"])
+		}
+		if threadID == "" {
+			threadID = strings.TrimSpace(e.Meta["thread_id"])
+		}
+		if intent == "" {
+			intent = strings.TrimSpace(e.Meta["intent"])
+		}
+		if ttlHops == 0 {
+			if rawTTL := strings.TrimSpace(e.Meta["ttl_hops"]); rawTTL != "" {
+				if parsed, err := strconv.Atoi(rawTTL); err == nil {
+					ttlHops = parsed
+				}
+			}
 		}
 	}
 	return channel, threadID, intent, ttlHops
@@ -1654,4 +1720,76 @@ func sortedKeys(m map[string]struct{}) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func sqlitePathFromDSN(dsn string) string {
+	dsn = strings.TrimSpace(dsn)
+	if dsn == "" || dsn == ":memory:" {
+		return ""
+	}
+	lower := strings.ToLower(dsn)
+	if strings.HasPrefix(lower, "file::memory:") || strings.Contains(lower, "mode=memory") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "file:") {
+		u, err := url.Parse(dsn)
+		if err != nil || u.Path == "" {
+			return ""
+		}
+		return filepath.FromSlash(u.Path)
+	}
+	return dsn
+}
+
+func recordSQLiteWALFlush(action string, start time.Time, err error) {
+	if telemetry.IsDisabled() {
+		return
+	}
+	dur := time.Since(start)
+	tel := telemetry.Default()
+	tel.Nexum.ObserveWALFlush(dur)
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	tel.Emit(telemetry.Event{
+		Component:  "nexum",
+		Action:     action,
+		Outcome:    outcome,
+		DurationMs: dur.Milliseconds(),
+	})
+}
+
+func observeSQLiteDBSize(dbPath string) {
+	if dbPath == "" || telemetry.IsDisabled() {
+		return
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		return
+	}
+	total := info.Size()
+	if walInfo, err := os.Stat(dbPath + "-wal"); err == nil {
+		total += walInfo.Size()
+	}
+	telemetry.Default().Nexum.ObserveDBSize(dbPath, total)
+}
+
+func (s *sqlStateStore) resolvedDBPath(lease *SwarmDBLease) string {
+	if s != nil && s.dbPath != "" {
+		return s.dbPath
+	}
+	if lease != nil && lease.backend != nil {
+		if lease.sharedDB == nil && lease.backend.baseDir != "" && s != nil && s.swarmID != "" {
+			return filepath.Join(lease.backend.baseDir, s.swarmID, "nexum.db")
+		}
+		if lease.sharedDB != nil && lease.backend.dsn != "" {
+			return sqlitePathFromDSN(lease.backend.dsn)
+		}
+	}
+	return ""
+}
+
+func (s *sqlStateStore) observeDBSize(lease *SwarmDBLease) {
+	observeSQLiteDBSize(s.resolvedDBPath(lease))
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v2/nex"
@@ -102,18 +104,17 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 18 {
-		t.Fatalf("expected 18 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 22 {
+		t.Fatalf("expected 22 MCP tool definitions, got %d", len(defs))
 	}
-	foundAttest := false
+	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
-		if d.Name == "nex_accord_attest" {
-			foundAttest = true
-			break
-		}
+		found[d.Name] = true
 	}
-	if !foundAttest {
-		t.Fatal("expected nex_accord_attest in ToolDefinitions")
+	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace"} {
+		if !found[want] {
+			t.Fatalf("expected %s in ToolDefinitions", want)
+		}
 	}
 }
 
@@ -438,6 +439,46 @@ func TestNexBoardRead_HardeningMetadataAndCursors(t *testing.T) {
 	}
 	if delta := mgr.BuildPreInvocationDelta(w2.ConversationID); !strings.Contains(delta, "MCP entry #520") {
 		t.Fatalf("expected BuildPreInvocationDelta to still surface unread entries after forward page 1, got:\n%s", delta)
+	}
+
+	// Verify channel/thread_id/intent/ttl_hops posting & filtered channel reads do not advance LastReadSeq,
+	// and passive subscribed silent:true channel posts appear in BuildPreInvocationDelta while unsubscribed silent posts stay hidden.
+	w1PostRead, _ := getCursors("worker-1")
+	if postRes := callSigned(coordConv, "nex_board_post", map[string]any{
+		"text":      "Silent contract update",
+		"channel":   "contracts",
+		"thread_id": "th-contract",
+		"intent":    "contract",
+		"ttl_hops":  3,
+		"silent":    true,
+	}); postRes.IsError {
+		t.Fatalf("channel silent nex_board_post failed: %+v", postRes)
+	}
+	if postRes := callSigned(coordConv, "nex_board_post", map[string]any{
+		"text":    "Silent unsubscribed note",
+		"channel": "secret-other",
+		"silent":  true,
+	}); postRes.IsError {
+		t.Fatalf("unsubscribed silent nex_board_post failed: %+v", postRes)
+	}
+	chRead := callSigned(w1.ConversationID, "nex_board_read", map[string]any{
+		"channel":   "contracts",
+		"thread_id": "th-contract",
+		"intent":    "contract",
+	})
+	if chRead.IsError {
+		t.Fatalf("filtered channel nex_board_read failed: %+v", chRead)
+	}
+	chSC := chRead.StructuredContent.(map[string]any)
+	if chSC["cursor_advanced"] != false || chSC["total_matching"] != 1 {
+		t.Fatalf("expected channel filter to match 1 entry without advancing cursor: %+v", chSC)
+	}
+	if lr, _ := getCursors("worker-1"); lr != w1PostRead {
+		t.Fatalf("filtered channel read advanced worker-1 LastReadSeq from %d to %d", w1PostRead, lr)
+	}
+	w1Delta := mgr.BuildPreInvocationDelta(w1.ConversationID)
+	if !strings.Contains(w1Delta, "Silent contract update") || strings.Contains(w1Delta, "Silent unsubscribed note") {
+		t.Fatalf("unexpected recipient-routed silent delta for worker-1:\n%s", w1Delta)
 	}
 
 	fwdCoord := callSigned(coordConv, "nex_board_read", map[string]any{
@@ -1597,5 +1638,1011 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	}
 	if rec.CostTier != "" {
 		t.Fatalf("expected single-task CostTier unmutated empty string, got %q", rec.CostTier)
+	}
+}
+
+func TestMultiSwarmDispatchRouting(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	token := "multi-swarm-token"
+	exec := &Executor{Swarms: mgr, Token: token}
+	call := newSignedHelper(t, exec, token)
+
+	rootCoord := "conv-ms-root-coord"
+	initRoot := call(rootCoord, "nex_swarm_init", map[string]any{
+		"title":           "Root Multi-Swarm",
+		"goal_purpose":    "Verify ResolveTargetSwarm, nested child swarms, batch per-item swarm_id, and MarkWaitMulti",
+		"auto_settle":     false,
+		"path_lease_mode": "downgrade_to_read_on_report",
+		"recursion_policy": map[string]any{
+			"max_depth":               3,
+			"max_children_per_node":   4,
+			"allow_parallel_branches": true,
+		},
+		"tree_budget": map[string]any{
+			"max_tokens": 500000,
+		},
+	})
+	if initRoot.IsError {
+		t.Fatalf("root init failed: %+v", initRoot)
+	}
+	rootSnap := initRoot.StructuredContent.(*swarm.SwarmSnapshot)
+	rootID := rootSnap.SwarmID
+	if rootSnap.Recursion == nil || rootSnap.Recursion.MaxDepth != 3 || rootSnap.Budget == nil || rootSnap.Budget.MaxTokens != 500000 {
+		t.Fatalf("expected recursion_policy and tree_budget wired into root snapshot: rec=%+v budget=%+v", rootSnap.Recursion, rootSnap.Budget)
+	}
+
+	// Spawn 2 parked dual-family verifiers + 1 parent worker via pools[] with subscriptions[].
+	if res := call(rootCoord, "nex_worker_spawn", map[string]any{
+		"pools": []map[string]any{
+			{"name": "ver-a", "role": "verifier", "n": 1, "start_parked": true, "brief": "Shared verifier A", "subscriptions": []string{"domain:core"}},
+			{"name": "w-parent", "role": "worker", "n": 1, "brief": "Parent worker", "subscriptions": []string{"domain:core"}},
+		},
+	}); res.IsError {
+		t.Fatalf("pool spawn failed: %+v", res)
+	}
+	rootSnap, _ = mgr.GetSwarm(rootID)
+	parentWorkerConv := rootSnap.Members["w-parent"].ConversationID
+	sharedVerConv := rootSnap.Members["ver-a"].ConversationID
+
+	// Create parent task with owned_paths, read_paths, context_refs, and multi-slot outputs.
+	if res := call(rootCoord, "nex_task_create", map[string]any{
+		"tasks": []map[string]any{
+			{
+				"name":        "t_parent",
+				"purpose":     "Parent delegated task",
+				"owned_paths": []string{"pkg/sub/**"},
+				"read_paths":  []string{"docs/spec.md"},
+				"outputs":     []string{"output", "test_patch"},
+				"witnesses":   []string{"ver-a"},
+			},
+			{
+				"name":       "t_parent_ro",
+				"purpose":    "Read-only sibling task",
+				"read_only":  true,
+				"read_paths": []string{"docs/spec.md"},
+				"context_refs": []map[string]any{
+					{"task_name": "t_parent", "slot": "output", "note": "advisory upstream context"},
+				},
+				"witnesses": []string{"ver-a"},
+			},
+		},
+	}); res.IsError {
+		t.Fatalf("create parent tasks failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_task_claim", map[string]any{"task_name": "t_parent"}); res.IsError {
+		t.Fatalf("claim t_parent failed: %+v", res)
+	}
+
+	// Parent worker sprouts nested child swarm S1 via nex_swarm_init.
+	initChild := call(parentWorkerConv, "nex_swarm_init", map[string]any{
+		"title":             "Child S1",
+		"goal_purpose":      "Execute child subtasks under pkg/sub",
+		"parent_swarm_id":   rootID,
+		"parent_task_name":  "t_parent",
+		"inherit_verifiers": true,
+		"idle_ttl_seconds":  600,
+		"ttl_seconds":       1800,
+		"budget_share":      2500,
+		"path_envelope":     []string{"pkg/sub/**"},
+	})
+	if initChild.IsError {
+		t.Fatalf("child init failed: %+v", initChild)
+	}
+	childSnap := initChild.StructuredContent.(*swarm.SwarmSnapshot)
+	childID := childSnap.SwarmID
+	if childSnap.Lineage == nil || childSnap.Lineage.Depth != 1 || childSnap.Lineage.ParentSwarmID != rootID {
+		t.Fatalf("expected child depth=1 parent=%s, got %+v", rootID, childSnap.Lineage)
+	}
+
+	// Dual-enrolled parentWorkerConv is worker in rootID and coordinator in childID:
+	// Step 3 coordinator-only tool (nex_task_create) WITHOUT swarm_id routes deterministically to childID!
+	// Omit explicit witnesses so inherit_verifiers=true lazily attaches ver-a from root's verifier pool on claim.
+	if res := call(parentWorkerConv, "nex_task_create", map[string]any{
+		"name":        "c1_impl",
+		"purpose":     "Child implementation subtask",
+		"owned_paths": []string{"pkg/sub/a.go"},
+	}); res.IsError {
+		t.Fatalf("Step 3 coordinator-only routing for nex_task_create failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_task_create", map[string]any{
+		"name":      "c2_ro",
+		"purpose":   "Child read-only subtask",
+		"read_only": true,
+	}); res.IsError {
+		t.Fatalf("create c2_ro failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_worker_spawn", map[string]any{
+		"name":  "cw-1",
+		"role":  "worker",
+		"brief": "Child worker",
+	}); res.IsError {
+		t.Fatalf("spawn cw-1 in child failed: %+v", res)
+	}
+	childSnap, _ = mgr.GetSwarm(childID)
+	cw1Conv := childSnap.Members["cw-1"].ConversationID
+
+	// Batch claim via claims[] with per-item swarm_id (lazily attaches inherited verifier ver-a).
+	claimBatchRes := call(cw1Conv, "nex_task_claim", map[string]any{
+		"claims": []map[string]any{
+			{"swarm_id": childID, "task_name": "c1_impl"},
+			{"swarm_id": childID, "task_name": "c2_ro"},
+		},
+	})
+	if claimBatchRes.IsError {
+		t.Fatalf("batch claims[] with swarm_id failed: %+v", claimBatchRes)
+	}
+	cbSC := claimBatchRes.StructuredContent.(*swarm.ClaimBatchResult)
+	if len(cbSC.Claimed) != 2 || len(cbSC.Errors) > 0 {
+		t.Fatalf("expected 2 claimed child tasks with 0 errors, got claimed=%d errors=%v", len(cbSC.Claimed), cbSC.Errors)
+	}
+
+	// Also verify parentWorkerConv cannot finish rootID (non-coordinator error surfaced verbatim).
+	nonCoordFinish := call(parentWorkerConv, "nex_worker_manage", map[string]any{
+		"action":   "finish",
+		"swarm_id": rootID,
+	})
+	if !nonCoordFinish.IsError || !strings.Contains(nonCoordFinish.Content[0].Text, "only @coordinator") {
+		t.Fatalf("expected coordinator-only finish error verbatim, got: %+v", nonCoordFinish)
+	}
+
+	// Report child subtasks so shared verifier ver-a gets lazily attached to childID too.
+	if res := call(cw1Conv, "nex_work_report", map[string]any{
+		"task_name": "c1_impl",
+		"content":   "child c1 output bytes",
+		"summary":   "c1 done",
+	}); res.IsError {
+		t.Fatalf("report c1_impl failed: %+v", res)
+	}
+	if res := call(cw1Conv, "nex_work_report", map[string]any{
+		"task_name": "c2_ro",
+		"content":   "child c2 output bytes",
+		"summary":   "c2 done",
+		"park":      true,
+	}); res.IsError {
+		t.Fatalf("report c2_ro+park failed: %+v", res)
+	}
+
+	// Verify dual-enrolled parentWorkerConv calling nex_wait(swarm_id="all") parks cleanly via MarkWaitMulti!
+	waitMulti := call(parentWorkerConv, "nex_wait", map[string]any{"swarm_id": "all"})
+	if waitMulti.IsError {
+		t.Fatalf("nex_wait(swarm_id=all) failed: %+v", waitMulti)
+	}
+	wmSC := waitMulti.StructuredContent.(map[string]any)
+	if wmSC["parked"] != true {
+		t.Fatalf("expected parentWorkerConv parked across parent+child, got %+v", wmSC)
+	}
+	// Check WakeModeEvents in child and WakeModeMentions in parent!
+	rSnapAfterWait, _ := mgr.GetSwarm(rootID)
+	cSnapAfterWait, _ := mgr.GetSwarm(childID)
+	if rSnapAfterWait.Members["w-parent"].WakeMode != swarm.WakeModeMentions || cSnapAfterWait.Members[swarm.RoleCoordinator].WakeMode != swarm.WakeModeEvents {
+		t.Fatalf("expected MarkWaitMulti parent=mentions child=events, got parent=%s child=%s",
+			rSnapAfterWait.Members["w-parent"].WakeMode, cSnapAfterWait.Members[swarm.RoleCoordinator].WakeMode)
+	}
+
+	// Also submit t_parent_ro in rootID so shared verifier ver-a has pending reviews across BOTH rootID and childID!
+	if res := call(rootCoord, "nex_worker_spawn", map[string]any{"name": "w-ro", "role": "worker", "brief": "RO worker", "task_name": "t_parent_ro"}); res.IsError {
+		t.Fatalf("spawn w-ro failed: %+v", res)
+	}
+	rootSnap, _ = mgr.GetSwarm(rootID)
+	if res := call(rootSnap.Members["w-ro"].ConversationID, "nex_work_report", map[string]any{
+		"task_name": "t_parent_ro",
+		"content":   "root ro output bytes",
+		"summary":   "t_parent_ro done",
+		"park":      true,
+	}); res.IsError {
+		t.Fatalf("report t_parent_ro+park failed: %+v", res)
+	}
+
+	// Shared verifier ver-a is now enrolled in BOTH rootID and childID.
+	// 1) Ambiguous call without swarm_id and without task_name (e.g. nex_swarm_status) MUST fail closed!
+	ambStatus := call(sharedVerConv, "nex_swarm_status", map[string]any{})
+	if !ambStatus.IsError || !strings.Contains(ambStatus.Content[0].Text, "swarm_id") {
+		t.Fatalf("expected ambiguous nex_swarm_status without swarm_id to fail, got: %+v", ambStatus)
+	}
+	// 2) Step 2: nex_artifact_read with unique task_name WITHOUT swarm_id resolves automatically!
+	artStep2 := call(sharedVerConv, "nex_artifact_read", map[string]any{"task_name": "c1_impl"})
+	if artStep2.IsError || artStep2.StructuredContent.(map[string]any)["content"] != "child c1 output bytes" {
+		t.Fatalf("expected Step 2 task_name routing for nex_artifact_read, got: %+v", artStep2)
+	}
+	// 3) Batch nex_artifact_read with mixed per-item swarm_id in task_names[] & digests[]!
+	c2Dig := artStep2.StructuredContent.(map[string]any)["digest"].(string)
+	artBatch := call(sharedVerConv, "nex_artifact_read", map[string]any{
+		"task_names": []map[string]any{
+			{"task_name": "t_parent_ro", "swarm_id": rootID},
+			{"task_name": "c2_ro", "swarm_id": childID},
+		},
+		"digests": []map[string]any{
+			{"digest": c2Dig[:12], "swarm_id": childID},
+		},
+	})
+	if artBatch.IsError {
+		t.Fatalf("multi-swarm batch nex_artifact_read failed: %+v", artBatch)
+	}
+	artItems := artBatch.StructuredContent.(map[string]any)["artifacts"].([]ArtifactReadItem)
+	if len(artItems) != 3 || artItems[0].Content != "root ro output bytes" || artItems[1].Content != "child c2 output bytes" || artItems[2].Content != "child c1 output bytes" {
+		t.Fatalf("unexpected multi-swarm batch artifacts: %+v", artItems)
+	}
+
+	// 4) Batch nex_witness_review across rootID and childID with per-item swarm_id + compound park=true!
+	// Also verify challenge_assessment wiring reaches the engine (rejected cleanly when no split verdict exists).
+	chCheck := call(sharedVerConv, "nex_witness_review", map[string]any{
+		"swarm_id":             rootID,
+		"task_name":            "t_parent_ro",
+		"dissent":              false,
+		"assessment":           "Root RO verified",
+		"challenge_assessment": "Calibrated check",
+	})
+	if !chCheck.IsError || !strings.Contains(chCheck.Content[0].Text, "split witness verdict") {
+		t.Fatalf("expected challenge_assessment wired to engine split-verdict guard, got: %+v", chCheck)
+	}
+
+	revBatch := call(sharedVerConv, "nex_witness_review", map[string]any{
+		"reviews": []map[string]any{
+			{"swarm_id": rootID, "task_name": "t_parent_ro", "dissent": false, "assessment": "Root RO verified"},
+			{"swarm_id": childID, "task_name": "c1_impl", "dissent": false, "assessment": "Child c1 verified"},
+			{"swarm_id": childID, "task_name": "c2_ro", "dissent": false, "assessment": "Child c2 verified"},
+		},
+		"park": true,
+	})
+	if revBatch.IsError {
+		t.Fatalf("multi-swarm batch nex_witness_review+park failed: %+v", revBatch)
+	}
+	rbSC := revBatch.StructuredContent.(map[string]any)
+	if rbSC["parked"] != true || len(rbSC["errors"].([]string)) != 0 {
+		t.Fatalf("expected shared verifier parked cleanly across both swarms with 0 errors, got: %+v", rbSC)
+	}
+
+	// Resolve child tasks and finish child via nex_worker_manage(action="finish", cascade=true), OR test prune on another branch!
+	if res := call(parentWorkerConv, "nex_task_resolve", map[string]any{
+		"swarm_id":            childID,
+		"accept_all_reviewed": true,
+		"reason":              "Child tasks verified",
+	}); res.IsError {
+		t.Fatalf("resolve child tasks failed: %+v", res)
+	}
+
+	// Parent worker calls nex_work_report on t_parent WITHOUT swarm_id (Step 3 worker-role routing!) + auto_finish_children=true!
+	repParent := call(parentWorkerConv, "nex_work_report", map[string]any{
+		"task_name":            "t_parent",
+		"content":              "parent integrated output",
+		"additional_slots":     map[string]string{"test_patch": "test diff content"},
+		"summary":              "Parent complete with child rollup",
+		"auto_finish_children": true,
+	})
+	if repParent.IsError {
+		t.Fatalf("parent nex_work_report failed: %+v", repParent)
+	}
+
+	// Verify block_fast dissent label on t_parent ("DISSENTED (blocking)") by adding a block_fast task or setting block_fast.
+	if res := call(rootCoord, "nex_task_create", map[string]any{
+		"name":           "t_bf",
+		"purpose":        "Test block_fast dissent label",
+		"dissent_policy": "block_fast",
+		"witnesses":      []string{"ver-a"},
+	}); res.IsError {
+		t.Fatalf("create t_bf failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_task_claim", map[string]any{"swarm_id": rootID, "task_name": "t_bf"}); res.IsError {
+		t.Fatalf("claim t_bf failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_work_report", map[string]any{"swarm_id": rootID, "task_name": "t_bf", "content": "bf body", "summary": "bf"}); res.IsError {
+		t.Fatalf("report t_bf failed: %+v", res)
+	}
+	bfRev := call(sharedVerConv, "nex_witness_review", map[string]any{
+		"swarm_id":   rootID,
+		"task_name":  "t_bf",
+		"dissent":    true,
+		"assessment": "Blocking defect under block_fast",
+	})
+	if bfRev.IsError || !strings.Contains(bfRev.Content[0].Text, "DISSENTED (blocking)") {
+		t.Fatalf("expected block_fast dissent to label DISSENTED (blocking), got: %+v", bfRev)
+	}
+
+	// Test prune action on a second child swarm sprouted from t_bf (after reclaiming or new task).
+	if res := call(rootCoord, "nex_task_create", map[string]any{
+		"name":        "t_branch",
+		"purpose":     "Branch to prune",
+		"owned_paths": []string{"pkg/branch/**"},
+		"witnesses":   []string{"ver-a"},
+	}); res.IsError {
+		t.Fatalf("create t_branch failed: %+v", res)
+	}
+	if res := call(parentWorkerConv, "nex_task_claim", map[string]any{"swarm_id": rootID, "task_name": "t_branch"}); res.IsError {
+		t.Fatalf("claim t_branch failed: %+v", res)
+	}
+	child2 := call(parentWorkerConv, "nex_swarm_init", map[string]any{
+		"title":            "Child S2 Prune",
+		"goal_purpose":     "Prune test branch",
+		"parent_swarm_id":  rootID,
+		"parent_task_name": "t_branch",
+	})
+	if child2.IsError {
+		t.Fatalf("child2 init failed: %+v", child2)
+	}
+	child2ID := child2.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+	pruneRes := call(rootCoord, "nex_worker_manage", map[string]any{
+		"action":       "prune",
+		"swarm_id":     child2ID,
+		"reason":       "losing branch",
+		"keep_partial": true,
+	})
+	if pruneRes.IsError {
+		t.Fatalf("prune failed: %+v", pruneRes)
+	}
+	prunedSnap := pruneRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if prunedSnap.Status != swarm.SwarmStatusPruned || prunedSnap.PruneReason != "losing branch" {
+		t.Fatalf("unexpected pruned snapshot: %+v", prunedSnap)
+	}
+
+	// Finish root swarm with cascade=true, kill_members=true.
+	finRes := call(rootCoord, "nex_worker_manage", map[string]any{
+		"action":       "finish",
+		"swarm_id":     rootID,
+		"status":       "completed",
+		"kill_members": true,
+		"cascade":      true,
+	})
+	if finRes.IsError {
+		t.Fatalf("root finish failed: %+v", finRes)
+	}
+}
+
+func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	token := "bb-accord-token"
+	exec := &Executor{Swarms: mgr, Token: token}
+	call := newSignedHelper(t, exec, token)
+
+	coordConv := "conv-bb-coord"
+	initRoot := call(coordConv, "nex_swarm_init", map[string]any{
+		"title":        "Blackboard & Promote Swarm",
+		"goal_purpose": "Verify nex_blackboard_put, nex_blackboard_query, and nex_accord_promote",
+	})
+	if initRoot.IsError {
+		t.Fatalf("init failed: %+v", initRoot)
+	}
+	rootID := initRoot.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+
+	if res := call(coordConv, "nex_worker_spawn", map[string]any{
+		"members": []map[string]any{
+			{"name": "v-sec", "role": "verifier", "brief": "Security reviewer"},
+			{"name": "v-arch", "role": "verifier", "brief": "Architecture reviewer"},
+			{"name": "w-impl", "role": "worker", "brief": "Implementation worker"},
+		},
+	}); res.IsError {
+		t.Fatalf("spawn failed: %+v", res)
+	}
+	snap, _ := mgr.GetSwarm(rootID)
+	vSecConv := snap.Members["v-sec"].ConversationID
+	vArchConv := snap.Members["v-arch"].ConversationID
+	wImplConv := snap.Members["w-impl"].ConversationID
+
+	// 1. Put root contract + hazard entries onto Blackboard.
+	put1 := call(coordConv, "nex_blackboard_put", map[string]any{
+		"id":             "bb_contract_1",
+		"kind":           "contract",
+		"domain":         "auth",
+		"title":          "Require Ed25519 signature",
+		"body":           "All grants must be signed",
+		"files":          []string{"internal/auth/grant.go"},
+		"status":         "confirmed",
+		"notify_channel": "contracts",
+	})
+	if put1.IsError {
+		t.Fatalf("nex_blackboard_put root contract failed: %+v", put1)
+	}
+
+	// Create and claim parent task so w-impl can sprout child swarm and promote a blackboard entry.
+	if res := call(coordConv, "nex_task_create", map[string]any{
+		"name":        "t_auth",
+		"purpose":     "Auth subtask",
+		"owned_paths": []string{"internal/auth/**"},
+		"witnesses":   []string{"v-sec"},
+	}); res.IsError {
+		t.Fatalf("create t_auth failed: %+v", res)
+	}
+	if res := call(wImplConv, "nex_task_claim", map[string]any{"task_name": "t_auth"}); res.IsError {
+		t.Fatalf("claim t_auth failed: %+v", res)
+	}
+	childRes := call(wImplConv, "nex_swarm_init", map[string]any{
+		"title":            "Auth Child",
+		"goal_purpose":     "Investigate auth",
+		"parent_swarm_id":  rootID,
+		"parent_task_name": "t_auth",
+	})
+	if childRes.IsError {
+		t.Fatalf("child init failed: %+v", childRes)
+	}
+	childID := childRes.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+
+	// Child puts local finding + promotes a hazard to parent.
+	putChild := call(wImplConv, "nex_blackboard_put", map[string]any{
+		"swarm_id":          childID,
+		"id":                "bb_child_hazard",
+		"kind":              "hazard",
+		"domain":            "auth",
+		"title":             "Nonce replay risk",
+		"body":              "Check nonce uniqueness",
+		"files":             []string{"internal/auth/nonce.go"},
+		"promote_to_parent": true,
+	})
+	if putChild.IsError {
+		t.Fatalf("child nex_blackboard_put(promote_to_parent=true) failed: %+v", putChild)
+	}
+
+	// Query from child with include_ancestors default (true at depth > 0) filtering by file prefix!
+	qChild := call(wImplConv, "nex_blackboard_query", map[string]any{
+		"swarm_id": childID,
+		"file":     "internal/auth/",
+	})
+	if qChild.IsError {
+		t.Fatalf("nex_blackboard_query(child) failed: %+v", qChild)
+	}
+	qcMap := qChild.StructuredContent.(map[string]any)
+	qcEntries := qcMap["entries"].([]swarm.BlackboardEntry)
+	if len(qcEntries) < 2 {
+		t.Fatalf("expected ancestor contract + child hazard (>=2 entries), got %d: %+v", len(qcEntries), qcEntries)
+	}
+
+	// Query root directly for domain="auth", kind="hazard" -> sees promoted hazard!
+	qRootHazard := call(coordConv, "nex_blackboard_query", map[string]any{
+		"swarm_id": rootID,
+		"kind":     "hazard",
+		"domain":   "auth",
+	})
+	if qRootHazard.IsError || qRootHazard.StructuredContent.(map[string]any)["count"] != 1 {
+		t.Fatalf("expected 1 promoted hazard in root blackboard, got: %+v", qRootHazard)
+	}
+
+	// Finish child swarm cleanly before Accord tests.
+	if res := call(coordConv, "nex_worker_manage", map[string]any{"action": "finish", "swarm_id": childID}); res.IsError {
+		t.Fatalf("finish child failed: %+v", res)
+	}
+
+	// 2. Stage-1 public brainstorm Accord using subcommittee_members + domain.
+	openStage1 := call(coordConv, "nex_accord_open", map[string]any{
+		"swarm_id":             rootID,
+		"gate_id":              "brainstorm_auth",
+		"purpose":              "Brainstorm auth design options",
+		"domain":               "auth",
+		"privacy":              "public",
+		"allow_proposals":      true,
+		"subcommittee_members": []string{"v-sec", "v-arch"},
+		"auto_resolve":         true,
+		"options": []map[string]any{
+			{"id": "opt_ed25519", "title": "Ed25519 grants"},
+			{"id": "opt_hmac", "title": "HMAC grants"},
+		},
+	})
+	if openStage1.IsError {
+		t.Fatalf("open Stage-1 accord failed: %+v", openStage1)
+	}
+	if res := call(vSecConv, "nex_accord_vote", map[string]any{
+		"swarm_id":  rootID,
+		"gate_id":   "brainstorm_auth",
+		"option_id": "opt_ed25519",
+		"rationale": "Prefer Ed25519 asymmetric verification",
+	}); res.IsError {
+		t.Fatalf("v-sec stage-1 vote failed: %+v", res)
+	}
+	if res := call(vArchConv, "nex_accord_vote", map[string]any{
+		"swarm_id":  rootID,
+		"gate_id":   "brainstorm_auth",
+		"option_id": "opt_ed25519",
+		"rationale": "Agree on Ed25519",
+	}); res.IsError {
+		t.Fatalf("v-arch stage-1 vote failed: %+v", res)
+	}
+
+	// 3. Promote Stage-1 -> Stage-2 sealed_paillier Accord via nex_accord_promote!
+	promoteRes := call(coordConv, "nex_accord_promote", map[string]any{
+		"swarm_id":                 rootID,
+		"source_gate_id":           "brainstorm_auth",
+		"target_gate_id":           "ratify_auth",
+		"title":                    "Ratify final auth mechanism",
+		"top_k":                    2,
+		"derive_from_tasks":        []string{"t_auth"},
+		"voters":                   []string{"v-arch"},
+		"allow_veto":               true,
+		"reveal_rationale_authors": false,
+	})
+	if promoteRes.IsError {
+		t.Fatalf("nex_accord_promote failed: %+v", promoteRes)
+	}
+	stage2 := promoteRes.StructuredContent.(*swarm.AccordRecord)
+	if stage2.Privacy != nex.BallotPrivacySealedPaillier || stage2.PolicyHash == "" || stage2.PromotedFromGateID != "brainstorm_auth" {
+		t.Fatalf("unexpected promoted Stage-2 accord: %+v", stage2)
+	}
+
+	// Vote on Stage-2 with separate veto_reason vs sealed rationale.
+	if res := call(vSecConv, "nex_accord_vote", map[string]any{
+		"swarm_id":  rootID,
+		"gate_id":   "ratify_auth",
+		"option_id": "opt_ed25519",
+		"rationale": "Private sealed ballot reasoning",
+	}); res.IsError {
+		t.Fatalf("v-sec stage-2 vote failed: %+v", res)
+	}
+	if res := call(vArchConv, "nex_accord_vote", map[string]any{
+		"swarm_id":  rootID,
+		"gate_id":   "ratify_auth",
+		"option_id": "opt_ed25519",
+		"rationale": "Arch sealed rationale",
+	}); res.IsError {
+		t.Fatalf("v-arch stage-2 vote failed: %+v", res)
+	}
+	finalVote := call(wImplConv, "nex_accord_vote", map[string]any{
+		"swarm_id":    rootID,
+		"gate_id":     "ratify_auth",
+		"option_id":   "opt_ed25519",
+		"veto_reason": "Separate explicit veto text",
+		"rationale":   "Impl sealed rationale",
+	})
+	if finalVote.IsError {
+		t.Fatalf("w-impl stage-2 vote failed: %+v", finalVote)
+	}
+	ratified := finalVote.StructuredContent.(*swarm.AccordRecord)
+	if ratified.Phase != nex.AccordPhaseDecided || len(ratified.ReleasedRationales) != 3 {
+		t.Fatalf("expected Stage-2 decided with 3 released rationales, got phase=%s rationales=%d", ratified.Phase, len(ratified.ReleasedRationales))
+	}
+}
+
+func initTestGitRepoMCP(t *testing.T) string {
+	t.Helper()
+	repoDir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "file_a.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "file_a.go", "file_b.go")
+	run("commit", "-m", "init")
+	return repoDir
+}
+
+func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
+	// 1. Verify nex_workspace schema, action enum, and additive params on existing tools.
+	defs := ToolDefinitions()
+	if len(defs) != 22 {
+		t.Fatalf("expected 22 tools, got %d", len(defs))
+	}
+	byName := make(map[string]ToolDef, len(defs))
+	for _, d := range defs {
+		byName[d.Name] = d
+	}
+	wsDef, ok := byName["nex_workspace"]
+	if !ok {
+		t.Fatal("nex_workspace missing from ToolDefinitions()")
+	}
+	wsProps := wsDef.InputSchema["properties"].(map[string]any)
+	actionProp := wsProps["action"].(map[string]any)
+	enumVals, ok := actionProp["enum"].([]string)
+	if !ok || len(enumVals) != 8 {
+		t.Fatalf("expected 8-action enum on nex_workspace.action, got %+v", actionProp["enum"])
+	}
+	for _, key := range []string{
+		"action", "workspace_uris", "ws_key", "label", "goal", "paths", "ttl_seconds",
+		"kind", "title", "body", "status", "supersedes_id", "id",
+		"to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake",
+		"artifact_ref", "branch", "commit_sha",
+		"since_seq", "unread_only", "path", "from", "limit", "include_dirty",
+	} {
+		if _, exists := wsProps[key]; !exists {
+			t.Fatalf("nex_workspace missing property %q", key)
+		}
+	}
+	for tool, prop := range map[string]string{
+		"nex_blackboard_query": "include_workspace_peers",
+		"nex_worker_spawn":     "scoped_paths",
+		"nex_worker_manage":    "allow_disjoint_dirty",
+	} {
+		props := byName[tool].InputSchema["properties"].(map[string]any)
+		if _, exists := props[prop]; !exists {
+			t.Fatalf("%s missing additive property %q", tool, prop)
+		}
+	}
+
+	// 2. Setup Manager + Executor with HMAC verification enabled.
+	repoDir := initTestGitRepoMCP(t)
+	wsURI := "file://" + repoDir
+	pluginDir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, pluginDir, pluginDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	token := "ws-mcp-token"
+	exec := &Executor{Swarms: mgr, Token: token}
+	call := newSignedHelper(t, exec, token)
+
+	// 3. Unverified caller: status succeeds, mutating/cursor-advancing actions fail closed.
+	unverifiedStatus := exec.Execute(context.Background(), "nex_workspace", map[string]any{
+		"action":         "status",
+		"workspace_uris": []string{wsURI},
+	})
+	if unverifiedStatus.IsError {
+		t.Fatalf("expected unverified nex_workspace(action=status) to succeed, got %+v", unverifiedStatus)
+	}
+	for _, act := range []string{"join", "claim", "release", "note", "message", "read", "leave"} {
+		res := exec.Execute(context.Background(), "nex_workspace", map[string]any{
+			"action":         act,
+			"workspace_uris": []string{wsURI},
+		})
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "unverified caller identity") {
+			t.Fatalf("expected unverified nex_workspace(action=%s) rejected, got %+v", act, res)
+		}
+	}
+
+	// 4. Two root swarms sharing repoDir -> init & status surface Active Workspace Peers footer.
+	coordA := "conv-ws-coord-a"
+	initA := call(coordA, "nex_swarm_init", map[string]any{
+		"title":          "Swarm Alpha",
+		"goal_purpose":   "Refactor file_a",
+		"workspace_uris": []string{wsURI},
+	})
+	if initA.IsError {
+		t.Fatalf("initA failed: %+v", initA)
+	}
+	if strings.Contains(initA.Content[0].Text, "Active Workspace Peers") {
+		t.Fatalf("did not expect Active Workspace Peers footer when no peers exist yet:\n%s", initA.Content[0].Text)
+	}
+	swarmA := initA.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+
+	if res := call(coordA, "nex_task_create", map[string]any{
+		"swarm_id":    swarmA,
+		"name":        "t_alpha",
+		"purpose":     "Work on file_a",
+		"owned_paths": []string{"file_a.go"},
+	}); res.IsError {
+		t.Fatalf("create t_alpha failed: %+v", res)
+	}
+	if res := call(coordA, "nex_worker_spawn", map[string]any{
+		"swarm_id":  swarmA,
+		"name":      "w-a",
+		"brief":     "Alpha worker",
+		"task_name": "t_alpha",
+	}); res.IsError {
+		t.Fatalf("spawn w-a failed: %+v", res)
+	}
+
+	coordB := "conv-ws-coord-b"
+	initB := call(coordB, "nex_swarm_init", map[string]any{
+		"title":          "Swarm Beta",
+		"goal_purpose":   "Implement file_b",
+		"workspace_uris": []string{wsURI},
+	})
+	if initB.IsError {
+		t.Fatalf("initB failed: %+v", initB)
+	}
+	if !strings.Contains(initB.Content[0].Text, "Active Workspace Peers") || !strings.Contains(initB.Content[0].Text, swarmA) {
+		t.Fatalf("expected initB output to include Active Workspace Peers naming %s:\n%s", swarmA, initB.Content[0].Text)
+	}
+	swarmB := initB.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+
+	statusA := call(coordA, "nex_swarm_status", map[string]any{"swarm_id": swarmA})
+	if statusA.IsError || !strings.Contains(statusA.Content[0].Text, "Active Workspace Peers") || !strings.Contains(statusA.Content[0].Text, swarmB) {
+		t.Fatalf("expected statusA output to include Active Workspace Peers naming %s:\n%+v", swarmB, statusA)
+	}
+
+	// 5. Security: non-member / sibling swarm cannot spoof swarm_id on message/note/read.
+	spoofMsg := call(coordB, "nex_workspace", map[string]any{
+		"action":         "message",
+		"swarm_id":       swarmA,
+		"workspace_uris": []string{wsURI},
+		"to":             swarmB,
+		"text":           "spoofed from A",
+	})
+	if !spoofMsg.IsError || !strings.Contains(spoofMsg.Content[0].Text, "not authorized") {
+		t.Fatalf("expected non-member swarm_id spoof on message rejected, got %+v", spoofMsg)
+	}
+	spoofRead := call(coordB, "nex_workspace", map[string]any{
+		"action":         "read",
+		"swarm_id":       swarmA,
+		"workspace_uris": []string{wsURI},
+	})
+	if !spoofRead.IsError || !strings.Contains(spoofRead.Content[0].Text, "not authorized") {
+		t.Fatalf("expected non-member swarm_id spoof on read rejected, got %+v", spoofRead)
+	}
+
+	// 6. Two-root-swarm status -> message -> read + blackboard include_workspace_peers.
+	wsStatus := call(coordB, "nex_workspace", map[string]any{
+		"action":         "status",
+		"workspace_uris": []string{wsURI},
+	})
+	if wsStatus.IsError {
+		t.Fatalf("wsStatus failed: %+v", wsStatus)
+	}
+	rep := wsStatus.StructuredContent.(*swarm.WorkspaceStatusReport)
+	if len(rep.Swarms) != 2 {
+		t.Fatalf("expected 2 swarms in workspace status, got %d", len(rep.Swarms))
+	}
+
+	msgRes := call(coordB, "nex_workspace", map[string]any{
+		"action":         "message",
+		"workspace_uris": []string{wsURI},
+		"to":             swarmA,
+		"intent":         "request_reply",
+		"paths":          []string{"file_a.go"},
+		"text":           "Need read access to file_a.go",
+	})
+	if msgRes.IsError {
+		t.Fatalf("ws message failed: %+v", msgRes)
+	}
+	evMsg := msgRes.StructuredContent.(*swarm.WorkspaceEvent)
+	if evMsg.FromSession != swarmB || evMsg.ToSession != swarmA {
+		t.Fatalf("unexpected workspace message sender/target: %+v", evMsg)
+	}
+
+	// Swarm A reads workspace bus with unread_only=true and advances Swarm A's cursor.
+	readA := call(coordA, "nex_workspace", map[string]any{
+		"action":         "read",
+		"workspace_uris": []string{wsURI},
+		"unread_only":    true,
+	})
+	if readA.IsError {
+		t.Fatalf("ws readA failed: %+v", readA)
+	}
+	readResA := readA.StructuredContent.(*swarm.WorkspaceReadResult)
+	if !readResA.CursorAdvanced || len(readResA.Events) != 1 || readResA.Events[0].Body != "Need read access to file_a.go" {
+		t.Fatalf("unexpected ws readA result: %+v", readResA)
+	}
+
+	// 7. Solo conversation flow: join (with _caller_root_conv_id stripped) -> claim -> note -> release -> leave.
+	soloConv := "conv-solo-ws-1"
+	joinRes := call(soloConv, "nex_workspace", map[string]any{
+		"action":                       "join",
+		"workspace_uris":               []string{wsURI},
+		activeconv.CallerRootConvField: "conv-solo-root-1",
+		"label":                        "solo-helper",
+		"goal":                         "Fix docs",
+	})
+	if joinRes.IsError {
+		t.Fatalf("solo join failed: %+v", joinRes)
+	}
+	soloSess := joinRes.StructuredContent.(*swarm.WorkspaceSoloSession)
+	if soloSess.RootConvID != "conv-solo-root-1" || soloSess.Label != "solo-helper" {
+		t.Fatalf("unexpected solo session after join: %+v", soloSess)
+	}
+
+	claimRes := call(soloConv, "nex_workspace", map[string]any{
+		"action":         "claim",
+		"workspace_uris": []string{wsURI},
+		"paths":          []string{"docs/notes.md"},
+		"ttl_seconds":    300,
+	})
+	if claimRes.IsError {
+		t.Fatalf("solo claim failed: %+v", claimRes)
+	}
+	claimedSess := claimRes.StructuredContent.(*swarm.WorkspaceSoloSession)
+	if _, ok := claimedSess.SoftClaims["docs/notes.md"]; !ok {
+		t.Fatalf("expected docs/notes.md soft claim, got %+v", claimedSess.SoftClaims)
+	}
+
+	noteRes := call(soloConv, "nex_workspace", map[string]any{
+		"action":         "note",
+		"workspace_uris": []string{wsURI},
+		"kind":           "contract",
+		"title":          "Shared API schema",
+		"body":           "Keep JSON field names snake_case",
+		"paths":          []string{"docs/notes.md"},
+	})
+	if noteRes.IsError {
+		t.Fatalf("solo note failed: %+v", noteRes)
+	}
+
+	// Swarm A queries blackboard with include_workspace_peers=true -> sees solo's workspace note!
+	bbPeerRes := call(coordA, "nex_blackboard_query", map[string]any{
+		"swarm_id":                swarmA,
+		"include_workspace_peers": true,
+	})
+	if bbPeerRes.IsError {
+		t.Fatalf("nex_blackboard_query(include_workspace_peers=true) failed: %+v", bbPeerRes)
+	}
+	bbEntries := bbPeerRes.StructuredContent.(map[string]any)["entries"].([]swarm.BlackboardEntry)
+	sawSharedNote := false
+	for _, en := range bbEntries {
+		if en.Title == "Shared API schema" {
+			sawSharedNote = true
+			break
+		}
+	}
+	if !sawSharedNote {
+		t.Fatalf("expected include_workspace_peers=true to include workspace note, got %+v", bbEntries)
+	}
+
+	relRes := call(soloConv, "nex_workspace", map[string]any{
+		"action":         "release",
+		"workspace_uris": []string{wsURI},
+		"paths":          []string{"docs/notes.md"},
+	})
+	if relRes.IsError || len(relRes.StructuredContent.(*swarm.WorkspaceSoloSession).SoftClaims) != 0 {
+		t.Fatalf("solo release failed: %+v", relRes)
+	}
+
+	leaveRes := call(soloConv, "nex_workspace", map[string]any{
+		"action":         "leave",
+		"workspace_uris": []string{wsURI},
+	})
+	if leaveRes.IsError {
+		t.Fatalf("solo leave failed: %+v", leaveRes)
+	}
+}
+
+func TestWorkerSpawnScopedAndMergeChildDisjointDirtyMCP(t *testing.T) {
+	repoDir := initTestGitRepoMCP(t)
+	wsURI := "file://" + repoDir
+	pluginDir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, pluginDir, pluginDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// Leave peer-dirty change on file_a.go and caller-scoped dirty change on file_b.go.
+	if err := os.WriteFile(filepath.Join(repoDir, "file_a.go"), []byte("package main\n// peer edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package main\n// scoped dirty edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mcpExec := &Executor{Swarms: mgr, AllowUnverified: true}
+	coordConv := "conv-scoped-coord"
+	initRes := mcpExec.Execute(context.Background(), "nex_swarm_init", map[string]any{
+		"caller_conv_id": coordConv,
+		"title":          "Scoped Worktree Swarm",
+		"goal_purpose":   "Verify scoped_paths + include_dirty_paths + merge_child allow_disjoint_dirty",
+		"workspace_uris": []string{wsURI},
+	})
+	if initRes.IsError {
+		t.Fatalf("init failed: %+v", initRes)
+	}
+	swarmID := initRes.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
+
+	spawnRes := mcpExec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id":      coordConv,
+		"swarm_id":            swarmID,
+		"name":                "w-wt",
+		"workspace":           "worktree",
+		"brief":               "Edit file_b in isolated worktree",
+		"scoped_paths":        []string{"file_b.go"},
+		"include_dirty_paths": true,
+	})
+	if spawnRes.IsError {
+		t.Fatalf("scoped worktree spawn failed: %+v", spawnRes)
+	}
+	mem := spawnRes.StructuredContent.(*swarm.MemberRecord)
+	if mem.Worktree == nil {
+		t.Fatal("expected worktree info on spawned member")
+	}
+	wtData, err := os.ReadFile(filepath.Join(mem.Worktree.Path, "file_b.go"))
+	if err != nil || !strings.Contains(string(wtData), "scoped dirty edit") {
+		t.Fatalf("expected worktree file_b.go to carry scoped dirty edit, got %q (err=%v)", string(wtData), err)
+	}
+
+	// Commit a new disjoint file in the worker worktree, then test merge_child with allow_disjoint_dirty=false vs true.
+	if err := os.WriteFile(filepath.Join(mem.Worktree.Path, "file_c.go"), []byte("package main\n// from worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-C", mem.Worktree.Path, "config", "user.email", "test@example.com"},
+		{"-C", mem.Worktree.Path, "config", "user.name", "Test"},
+		{"-C", mem.Worktree.Path, "add", "file_c.go"},
+		{"-C", mem.Worktree.Path, "commit", "-m", "add file_c"},
+	} {
+		if out, cErr := exec.Command("git", args...).CombinedOutput(); cErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, cErr, string(out))
+		}
+	}
+
+	// Explicit allow_disjoint_dirty=false must fail because repoDir has dirty files.
+	failMerge := mcpExec.Execute(context.Background(), "nex_worker_manage", map[string]any{
+		"caller_conv_id":       coordConv,
+		"swarm_id":             swarmID,
+		"action":               "merge_child",
+		"name":                 "w-wt",
+		"allow_disjoint_dirty": false,
+	})
+	if !failMerge.IsError {
+		t.Fatalf("expected merge_child with allow_disjoint_dirty=false to fail on dirty base, got %+v", failMerge)
+	}
+
+	// Default (allow_disjoint_dirty=true) merges file_c.go while preserving peer dirty file_a.go.
+	okMerge := mcpExec.Execute(context.Background(), "nex_worker_manage", map[string]any{
+		"caller_conv_id": coordConv,
+		"swarm_id":       swarmID,
+		"action":         "merge_child",
+		"name":           "w-wt",
+	})
+	if okMerge.IsError {
+		t.Fatalf("expected default merge_child (allow_disjoint_dirty=true) to succeed, got %+v", okMerge)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "file_c.go")); err != nil {
+		t.Fatalf("expected file_c.go merged into repoDir: %v", err)
+	}
+	peerData, err := os.ReadFile(filepath.Join(repoDir, "file_a.go"))
+	if err != nil || !strings.Contains(string(peerData), "peer edit") {
+		t.Fatalf("expected peer dirty file_a.go preserved, got %q (err=%v)", string(peerData), err)
+	}
+
+	// Homogeneous batch spawn (n=2) with scoped_paths + include_dirty_paths must route through
+	// SpawnMembersMixed so both worktrees carry a fresh uncommitted scoped edit without peer dirty edits.
+	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package main\n// batch scoped dirty marker\n"), 0o600); err != nil {
+		t.Fatalf("write fresh scoped dirty edit to file_b.go: %v", err)
+	}
+	batchSpawn := mcpExec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id":      coordConv,
+		"swarm_id":            swarmID,
+		"name":                "w-batch",
+		"n":                   2,
+		"workspace":           "worktree",
+		"brief":               "Batch scoped worktree edit",
+		"scoped_paths":        []string{"file_b.go"},
+		"include_dirty_paths": true,
+	})
+	if batchSpawn.IsError {
+		t.Fatalf("batch scoped worktree spawn failed: %+v", batchSpawn)
+	}
+	batchSC := batchSpawn.StructuredContent.(map[string]any)
+	batchMems := batchSC["members"].([]*swarm.MemberRecord)
+	if len(batchMems) != 2 {
+		t.Fatalf("expected 2 batch-spawned members, got %d", len(batchMems))
+	}
+	for _, bm := range batchMems {
+		if bm.Worktree == nil {
+			t.Fatalf("expected worktree info on batch member %q", bm.Name)
+		}
+		gotB, err := os.ReadFile(filepath.Join(bm.Worktree.Path, "file_b.go"))
+		if err != nil || !strings.Contains(string(gotB), "batch scoped dirty marker") {
+			t.Fatalf("batch member %q missing fresh scoped dirty marker in file_b.go: %q (err=%v)", bm.Name, string(gotB), err)
+		}
+		gotA, err := os.ReadFile(filepath.Join(bm.Worktree.Path, "file_a.go"))
+		if err != nil || strings.Contains(string(gotA), "peer edit") {
+			t.Fatalf("batch member %q leaked peer dirty edit in file_a.go: %q (err=%v)", bm.Name, string(gotA), err)
+		}
+	}
+}
+
+func TestFormatWorkspaceStatusUnattributedLabel(t *testing.T) {
+	out := formatWorkspaceStatus(&swarm.WorkspaceStatusReport{
+		WSKey: "/tmp/demo",
+		DirtyFiles: []swarm.WorkspaceDirtyFile{
+			{Path: "raw.txt", Owners: []string{"unattributed"}, Scope: "unattributed"},
+			{Path: "engine.go", Owners: []string{"swm-1/@builder-1"}, Scope: "last_touched"},
+		},
+	})
+	if strings.Contains(out, "unattributed (unattributed)") {
+		t.Fatalf("unexpected duplicated unattributed label in:\n%s", out)
+	}
+	if !strings.Contains(out, "- `raw.txt` -> unattributed\n") {
+		t.Fatalf("missing compact unattributed line in:\n%s", out)
+	}
+	if !strings.Contains(out, "- `engine.go` -> swm-1/@builder-1 (last_touched)\n") {
+		t.Fatalf("missing last_touched line in:\n%s", out)
 	}
 }

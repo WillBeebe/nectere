@@ -30,11 +30,16 @@ type UsageBreakdownRow struct {
 
 // UsageReport summarizes deduplicated token usage across all conversations in a Swarm or DAG run.
 type UsageReport struct {
-	Total         lsclient.TokenUsage `json:"total"`
-	Conversations int                 `json:"conversations"`
-	Breakdown     []UsageBreakdownRow `json:"breakdown,omitempty"`
-	Partial       bool                `json:"partial,omitempty"`
-	UpdatedAtUTC  time.Time           `json:"updated_at_utc"`
+	Total                   lsclient.TokenUsage `json:"total"`
+	Conversations           int                 `json:"conversations"`
+	DirectSeedCount         int                 `json:"direct_seed_count,omitempty"`
+	TransitiveSubagentCount int                 `json:"transitive_subagent_count,omitempty"`
+	EffectiveMaxDepth       int                 `json:"effective_max_depth,omitempty"`
+	EffectiveMaxWidth       int                 `json:"effective_max_width,omitempty"`
+	EffectiveMaxBranching   int                 `json:"effective_max_branching,omitempty"`
+	Breakdown               []UsageBreakdownRow `json:"breakdown,omitempty"`
+	Partial                 bool                `json:"partial,omitempty"`
+	UpdatedAtUTC            time.Time           `json:"updated_at_utc"`
 }
 
 type usageCacheEntry struct {
@@ -428,12 +433,14 @@ func (ut *UsageTracker) Aggregate(ctx context.Context, ls lsclient.API, seeds ma
 	defer cancel()
 
 	convToLabel := make(map[string]string, len(seeds))
+	seedSet := make(map[string]struct{}, len(seeds))
 	for cid, lbl := range seeds {
 		cid = strings.TrimSpace(cid)
 		if cid == "" {
 			continue
 		}
 		convToLabel[cid] = lbl
+		seedSet[cid] = struct{}{}
 	}
 	if len(convToLabel) == 0 {
 		return rep
@@ -463,6 +470,9 @@ func (ut *UsageTracker) Aggregate(ctx context.Context, ls lsclient.API, seeds ma
 			}
 		}
 	}
+
+	rep.DirectSeedCount, rep.TransitiveSubagentCount, rep.EffectiveMaxDepth, rep.EffectiveMaxWidth, rep.EffectiveMaxBranching =
+		computeUsageTopology(seedSet, convToLabel, allTrajs)
 
 	type convResult struct {
 		label string
@@ -553,4 +563,155 @@ func (ut *UsageTracker) Aggregate(ctx context.Context, ls lsclient.API, seeds ma
 		return rep.Breakdown[i].Label < rep.Breakdown[j].Label
 	})
 	return rep
+}
+
+// computeUsageTopology derives effective transitive conversation depth, max level width,
+// max direct branching, direct seed count, and transitive subagent count from the already-fetched
+// allTrajs map without issuing additional LS RPCs.
+func computeUsageTopology(
+	seedSet map[string]struct{},
+	convToLabel map[string]string,
+	allTrajs map[string]lsclient.TrajectorySummary,
+) (directSeeds, transitiveSubagents, maxDepth, maxWidth, maxBranching int) {
+	directSeeds = len(seedSet)
+	if directSeeds == 0 {
+		return 0, 0, 0, 0, 0
+	}
+	if len(convToLabel) > directSeeds {
+		transitiveSubagents = len(convToLabel) - directSeeds
+	}
+	if len(allTrajs) == 0 || transitiveSubagents == 0 {
+		return directSeeds, transitiveSubagents, 0, directSeeds, 0
+	}
+
+	depth := make(map[string]int, len(convToLabel))
+	queue := make([]string, 0, len(convToLabel))
+	for cid := range seedSet {
+		depth[cid] = 0
+		queue = append(queue, cid)
+	}
+
+	nonSeeds := make([]string, 0, transitiveSubagents)
+	for cid := range convToLabel {
+		if _, isSeed := seedSet[cid]; !isSeed {
+			nonSeeds = append(nonSeeds, cid)
+		}
+	}
+	sort.Strings(nonSeeds)
+
+	primaryParent := make(map[string]string, len(nonSeeds))
+	rootFallback := make(map[string]string, len(nonSeeds))
+	primaryChildren := make(map[string][]string, len(convToLabel))
+
+	for _, cid := range nonSeeds {
+		traj, ok := allTrajs[cid]
+		if !ok {
+			continue
+		}
+		if p := strings.TrimSpace(traj.ParentConversationID); p != "" && p != cid {
+			if _, inGraph := convToLabel[p]; inGraph {
+				primaryParent[cid] = p
+				primaryChildren[p] = append(primaryChildren[p], cid)
+			}
+		}
+		if r := strings.TrimSpace(traj.RootConversationID); r != "" && r != cid {
+			if _, inGraph := convToLabel[r]; inGraph {
+				rootFallback[cid] = r
+			}
+		}
+	}
+
+	effectiveParent := make(map[string]string, len(nonSeeds))
+	drainPrimaryBFS := func() {
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			curDepth := depth[cur]
+			for _, child := range primaryChildren[cur] {
+				if _, seen := depth[child]; seen {
+					continue
+				}
+				depth[child] = curDepth + 1
+				effectiveParent[child] = cur
+				queue = append(queue, child)
+			}
+		}
+	}
+
+	// Phase 1: resolve all nodes reachable strictly via ParentConversationID from seeds.
+	drainPrimaryBFS()
+
+	tryRootFallback := func(cid string) bool {
+		r, hasRoot := rootFallback[cid]
+		if !hasRoot {
+			return false
+		}
+		rd, rootResolved := depth[r]
+		if !rootResolved {
+			return false
+		}
+		depth[cid] = rd + 1
+		effectiveParent[cid] = r
+		queue = append(queue, cid)
+		drainPrimaryBFS()
+		return true
+	}
+
+	// Phase 2: resolve remaining nodes via RootConversationID fallback (first nodes without
+	// a valid primary parent, then deterministic cycle-breaking in sorted order), propagating
+	// primary-edge BFS after each fallback resolution so no node is ever poisoned.
+	for len(depth) < len(convToLabel) {
+		progressed := false
+		for _, cid := range nonSeeds {
+			if _, resolved := depth[cid]; resolved {
+				continue
+			}
+			if _, hasPrimary := primaryParent[cid]; hasPrimary {
+				continue
+			}
+			if tryRootFallback(cid) {
+				progressed = true
+			}
+		}
+		if progressed {
+			continue
+		}
+
+		brokeCycle := false
+		for _, cid := range nonSeeds {
+			if _, resolved := depth[cid]; resolved {
+				continue
+			}
+			if tryRootFallback(cid) {
+				brokeCycle = true
+				break
+			}
+		}
+		if !brokeCycle {
+			break
+		}
+	}
+
+	levelCounts := make(map[int]int)
+	for _, d := range depth {
+		levelCounts[d]++
+		if d > maxDepth {
+			maxDepth = d
+		}
+	}
+	for _, w := range levelCounts {
+		if w > maxWidth {
+			maxWidth = w
+		}
+	}
+
+	childCounts := make(map[string]int)
+	for _, parent := range effectiveParent {
+		childCounts[parent]++
+		if childCounts[parent] > maxBranching {
+			maxBranching = childCounts[parent]
+		}
+	}
+
+	return directSeeds, transitiveSubagents, maxDepth, maxWidth, maxBranching
 }

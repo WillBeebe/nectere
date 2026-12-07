@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/internal/worktree"
 	"github.com/WillBeebe/nexum/v2/nex"
 )
 
@@ -38,6 +42,10 @@ type CompactBoardEntry struct {
 	Mentions     []string  `json:"mentions,omitempty"`
 	TaskName     string    `json:"task_name,omitempty"`
 	AccordGateID string    `json:"accord_gate_id,omitempty"`
+	Channel      string    `json:"channel,omitempty"`
+	ThreadID     string    `json:"thread_id,omitempty"`
+	Intent       string    `json:"intent,omitempty"`
+	TTLHops      int       `json:"ttl_hops,omitempty"`
 	Digest       string    `json:"digest,omitempty"`
 	ReceiptHash  string    `json:"receipt_hash,omitempty"`
 	Head         string    `json:"head,omitempty"`
@@ -46,6 +54,7 @@ type CompactBoardEntry struct {
 
 // ArtifactReadItem is one verified artifact payload returned by nex_artifact_read.
 type ArtifactReadItem struct {
+	SwarmID   string `json:"swarm_id,omitempty"`
 	TaskName  string `json:"task_name,omitempty"`
 	Slot      string `json:"slot,omitempty"`
 	Digest    string `json:"digest,omitempty"`
@@ -73,8 +82,21 @@ type Executor struct {
 // rotating PreviousToken grace window, and transition Token fallback), strips
 // internal _caller_* fields, normalizes tolerant arg aliases, and runs toolName
 // against swarm.Manager.
-func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[string]any) CallResult {
+func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[string]any) (res CallResult) {
 	name := NormalizeToolName(toolName)
+	start := time.Now()
+	metricTool := telemetryToolName(name)
+	defer func() {
+		if r := recover(); r != nil {
+			telemetry.Default().MCP.ObserveCallClass(metricTool, time.Since(start), "internal")
+			panic(r)
+		}
+		errClass := "none"
+		if res.IsError {
+			errClass = telemetry.ClassifyMCPError(errors.New(firstTextBlock(res.Content)))
+		}
+		telemetry.Default().MCP.ObserveCallClass(metricTool, time.Since(start), errClass)
+	}()
 	args := make(map[string]any, len(rawArgs))
 	for k, v := range rawArgs {
 		args[k] = v
@@ -105,17 +127,29 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	if err != nil {
 		return errResult(fmt.Errorf("caller identity verification failed: %w", err))
 	}
-	if !verified {
+	rawRootConv := strArg(args, activeconv.CallerRootConvField)
+	delete(args, activeconv.CallerRootConvField)
+
+	callerRootConvID := ""
+	if verified {
+		callerRootConvID = rawRootConv
+	} else {
 		if e.AllowUnverified {
 			if fallback := strArg(args, "caller_conv_id"); fallback != "" {
 				callerConvID = fallback
 			}
+			callerRootConvID = nonEmpty(rawRootConv, strArg(args, "root_conv_id"))
 		} else {
 			// Without a signed PreToolUse hook stamp, block privileged role mutations
 			// so a worker can never spoof another member's conversation identity.
 			switch name {
 			case "nex_swarm_status", "nex_board_read", "nex_artifact_read":
 				// Read-only lookups allowed with explicit swarm_id.
+			case "nex_workspace":
+				if strings.EqualFold(nonEmpty(strArg(args, "action"), strArg(args, "Action")), "status") {
+					break
+				}
+				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
 			case "nex_worker_manage":
 				if strings.EqualFold(strArg(args, "action"), "models") {
 					break
@@ -132,9 +166,9 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		return errResult(aliasErr)
 	}
 
-	data, text, callErr := e.dispatch(ctx, name, callerConvID, args)
+	data, text, callErr := e.dispatch(ctx, name, callerConvID, callerRootConvID, args)
 	if callErr != nil {
-		res := errResult(callErr)
+		res = errResult(callErr)
 		if data != nil {
 			res.StructuredContent = data
 		}
@@ -152,15 +186,62 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	}
 }
 
-func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args map[string]any) (any, string, error) {
+func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootConvID string, args map[string]any) (any, string, error) {
 	if e.Swarms == nil {
 		return nil, "", errors.New("swarm manager unavailable")
 	}
-	swarmID := strArg(args, "swarm_id")
-	if swarmID == "" && callerConvID != "" {
-		if sid, ok := e.Swarms.SwarmIDForConversation(callerConvID); ok {
-			swarmID = sid
+	explicitSwarmID := strArg(args, "swarm_id")
+	swarmID := explicitSwarmID
+	action := strArg(args, "action")
+
+	needsTopLevelResolve := true
+	switch name {
+	case "nex_swarm_init", "nex_workspace":
+		needsTopLevelResolve = false
+	case "nex_worker_manage":
+		if strings.EqualFold(action, "models") {
+			needsTopLevelResolve = false
 		}
+	case "nex_wait":
+		if explicitSwarmID == "" || strings.EqualFold(explicitSwarmID, "all") {
+			needsTopLevelResolve = false
+		}
+	case "nex_task_claim":
+		if hasNonEmptySliceArg(args, "claims") {
+			needsTopLevelResolve = false
+		}
+	case "nex_witness_review":
+		if hasNonEmptySliceArg(args, "reviews") {
+			needsTopLevelResolve = false
+		}
+	case "nex_artifact_read":
+		if hasNonEmptySliceArg(args, "task_names") || hasNonEmptySliceArg(args, "digests") {
+			needsTopLevelResolve = false
+		}
+	}
+
+	if needsTopLevelResolve {
+		resolveAction := action
+		if name == "nex_accord_propose" && boolArg(args, "close_proposals") {
+			resolveAction = "close_proposals"
+		}
+		taskName := strArg(args, "task_name")
+		if taskName == "" && name == "nex_task_resolve" {
+			taskName = singleBatchTaskName(args, "tasks")
+		}
+		gateID := strArg(args, "gate_id")
+		if gateID == "" && name == "nex_accord_promote" {
+			gateID = strArg(args, "source_gate_id")
+		}
+		targetExplicit := explicitSwarmID
+		if targetExplicit == "" && name == "nex_worker_manage" && (strings.EqualFold(action, "prune") || strings.EqualFold(action, "merge_child")) {
+			targetExplicit = strArg(args, "child_swarm_id")
+		}
+		resolved, err := e.Swarms.ResolveTargetSwarm(callerConvID, targetExplicit, name, resolveAction, taskName, gateID)
+		if err != nil {
+			return nil, "", err
+		}
+		swarmID = resolved
 	}
 
 	switch name {
@@ -179,8 +260,15 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 		}
 		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)",
 			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework)
+		if snap.Lineage != nil && snap.Lineage.Depth > 0 {
+			txt += fmt.Sprintf("\n- **Lineage:** depth=%d, parent=`%s` (task=`%s`), path_lease_mode=`%s`",
+				snap.Lineage.Depth, snap.Lineage.ParentSwarmID, snap.Lineage.ParentTaskName, snap.PathLeaseMode)
+		}
 		if snap.RequireStrictCrossFamily {
 			txt += "\n- **Strict Cross-Family:** `true`"
+		}
+		if footer, _ := e.activeWorkspacePeersSummary(ctx, snap, callerConvID, callerRootConvID); footer != "" {
+			txt += footer
 		}
 		return snap, txt, nil
 
@@ -209,7 +297,12 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 				out["gates_mismatch"] = disc.GatesMismatch
 			}
 		}
-		return out, formatSwarmStatus(snap, ready, disc), nil
+		txt := formatSwarmStatus(snap, ready, disc)
+		if footer, peers := e.activeWorkspacePeersSummary(ctx, snap, callerConvID, callerRootConvID); footer != "" {
+			txt += footer
+			out["workspace_peers"] = peers
+		}
+		return out, txt, nil
 
 	case "nex_worker_spawn":
 		return e.dispatchWorkerSpawn(ctx, swarmID, callerConvID, args)
@@ -337,12 +430,21 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 	case "nex_board_post":
 		silent := boolArg(args, "silent")
 		notify := strSliceArg(args, "notify")
+		var ttlHops *int
+		if rawTTL, hasTTL := args["ttl_hops"]; hasTTL && rawTTL != nil {
+			v := intFromAny(rawTTL)
+			ttlHops = &v
+		}
 		entry, err := e.Swarms.PostBoard(swarm.PostBoardRequest{
 			SwarmID:      swarmID,
 			CallerConvID: callerConvID,
 			Text:         strArg(args, "text"),
 			TaskName:     strArg(args, "task_name"),
 			AccordGateID: strArg(args, "accord_gate_id"),
+			Channel:      strArg(args, "channel"),
+			ThreadID:     strArg(args, "thread_id"),
+			Intent:       strArg(args, "intent"),
+			TTLHops:      ttlHops,
 			Silent:       silent,
 			Notify:       notify,
 		})
@@ -350,7 +452,10 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 			return nil, "", err
 		}
 		txt := fmt.Sprintf("Posted #%d to Two-Plane board", entry.Seq)
-		if silent {
+		if entry.Channel != "" {
+			txt += fmt.Sprintf(" [#%s]", entry.Channel)
+		}
+		if entry.Meta != nil && entry.Meta["silent"] == "true" {
 			txt += " (silent=true, zero wakes)"
 		} else if len(notify) > 0 {
 			txt += fmt.Sprintf(" (notify=@%s)", strings.Join(notify, ",@"))
@@ -362,17 +467,98 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID string, args
 		return e.dispatchBoardRead(swarmID, callerConvID, args)
 
 	case "nex_artifact_read":
-		return e.dispatchArtifactRead(swarmID, args)
+		return e.dispatchArtifactRead(swarmID, callerConvID, args)
 
 	case "nex_wait":
 		if strArg(args, "tool_name") != "" || strArg(args, "task_name") != "" || strArg(args, "content") != "" {
 			return nil, "", errors.New("wrong tool: nex_wait does not accept task_name, content, or nested tool_name; call ToolName=\"nex_work_report\" directly with task_name, content, summary, and park=true")
 		}
-		res, err := e.Swarms.MarkWait(swarmID, callerConvID, strArg(args, "wake_mode"))
+		waitScope := explicitSwarmID
+		if waitScope == "" {
+			waitScope = swarmID
+		}
+		res, err := e.Swarms.MarkWaitMulti(callerConvID, waitScope, strArg(args, "wake_mode"))
 		if err != nil {
 			return nil, "", err
 		}
 		return formatWaitStructured(res), formatWaitText(res), nil
+
+	case "nex_blackboard_put":
+		var req swarm.PutBlackboardRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		req.SwarmID = swarmID
+		req.CallerConvID = callerConvID
+		entry, err := e.Swarms.PutBlackboardEntry(ctx, req)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Recorded Blackboard entry `%s` (#%d, kind=%s, domain=%s, status=%s, sha256=`%.12s`): %s",
+			entry.ID, entry.Seq, entry.Kind, nonEmpty(entry.Domain, "-"), entry.Status, entry.EntrySHA256, entry.Title)
+		if req.PromoteToParent {
+			txt += " [promoted to parent]"
+		}
+		if ch := strArg(args, "notify_channel"); ch != "" {
+			txt += fmt.Sprintf(" [notified #%s]", ch)
+		}
+		return entry, txt, nil
+
+	case "nex_blackboard_query":
+		var req swarm.QueryBlackboardRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		if req.FilePrefix == "" {
+			req.FilePrefix = nonEmpty(strArg(args, "file"), strArg(args, "file_prefix"))
+		}
+		req.SwarmID = swarmID
+		req.CallerConvID = callerConvID
+		entries, err := e.Swarms.QueryBlackboard(req)
+		if err != nil {
+			return nil, "", err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Blackboard query returned **%d** entry(s):\n", len(entries))
+		for _, en := range entries {
+			fmt.Fprintf(&b, "- **#%d** `%s` [%s/%s · %s] @%s: %s",
+				en.Seq, en.ID, en.Kind, nonEmpty(en.Domain, "-"), en.Status, en.Author, en.Title)
+			if len(en.Files) > 0 {
+				fmt.Fprintf(&b, " (files=%s)", strings.Join(en.Files, ","))
+			}
+			if en.SupersedesID != "" {
+				fmt.Fprintf(&b, " (supersedes=%s)", en.SupersedesID)
+			}
+			b.WriteString("\n")
+			if strings.TrimSpace(en.Body) != "" {
+				fmt.Fprintf(&b, "  > %s\n", en.Body)
+			}
+		}
+		return map[string]any{"count": len(entries), "entries": entries}, b.String(), nil
+
+	case "nex_accord_promote":
+		normalizeRoleReqField(args, "mandatory_roles")
+		var req swarm.PromoteAccordRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		if strings.TrimSpace(req.Purpose) == "" && strings.TrimSpace(req.Title) != "" {
+			req.Purpose = req.Title
+		}
+		rec, err := e.Swarms.PromoteAccord(ctx, swarmID, callerConvID, req)
+		if err != nil {
+			return nil, "", err
+		}
+		optIDs := make([]string, 0, len(rec.Options))
+		for _, o := range rec.Options {
+			optIDs = append(optIDs, o.ID)
+		}
+		txt := fmt.Sprintf("Promoted Accord `%s` -> `%s` (accord_id=`%.12s`, privacy=%s, options=[%s], policy_hash=`%.12s`, voters=@%s).",
+			req.SourceGateID, rec.GateID, rec.AccordID, rec.Privacy, strings.Join(optIDs, ", "), rec.PolicyHash, strings.Join(rec.Voters, ",@"))
+		return rec, txt, nil
+
+	case "nex_workspace":
+		return e.dispatchWorkspace(ctx, callerConvID, callerRootConvID, args)
 
 	default:
 		return nil, "", fmt.Errorf("unknown nectere MCP tool %q", name)
@@ -383,12 +569,21 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topStrategy := strings.ToLower(strArg(args, "witness_strategy"))
 	topCount := intArg(args, "witness_count")
 	topAllowSpillover, _ := args["allow_spillover"].(bool)
+	topScopedPaths := strSliceArg(args, "scoped_paths")
+	topIncludeDirty := boolArg(args, "include_dirty_paths")
+	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
 	// Expand compact pools[] shorthand into heterogeneous members[] so coordinators can spawn
 	// multiple verifier + cost-tiered worker pools concurrently in ONE MCP RPC.
 	if rawPools, ok := args["pools"]; ok && rawPools != nil {
+		type poolSpawnItem struct {
+			swarm.SpawnMemberBatchRequest
+			ScopedPaths        []string `json:"scoped_paths,omitempty"`
+			IncludeDirtyPaths  bool     `json:"include_dirty_paths,omitempty"`
+			AllowDisjointDirty bool     `json:"allow_disjoint_dirty,omitempty"`
+		}
 		var poolWrap struct {
-			Pools       []swarm.SpawnMemberBatchRequest `json:"pools"`
-			WitnessPool []string                        `json:"witness_pool,omitempty"`
+			Pools       []poolSpawnItem `json:"pools"`
+			WitnessPool []string        `json:"witness_pool,omitempty"`
 		}
 		if err := remarshal(args, &poolWrap); err != nil {
 			return nil, "", err
@@ -403,6 +598,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if count <= 0 {
 					count = 1
 				}
+				scoped := p.ScopedPaths
+				if len(scoped) == 0 {
+					scoped = topScopedPaths
+				}
+				incDirty := p.IncludeDirtyPaths || topIncludeDirty
+				allowDisjoint := p.AllowDisjointDirty || topAllowDisjoint
 				for i := 0; i < count; i++ {
 					mName := p.Name
 					if count > 1 || len(p.Tasks) > 1 {
@@ -425,22 +626,26 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						wCnt = topCount
 					}
 					expanded = append(expanded, swarm.SpawnMemberRequest{
-						Name:             mName,
-						Role:             p.Role,
-						Agent:            p.Agent,
-						Model:            p.Model,
-						Workspace:        p.Workspace,
-						ForkFrom:         p.ForkFrom,
-						PermissionPolicy: p.PermissionPolicy,
-						Brief:            brief,
-						TaskPrefix:       p.TaskPrefix,
-						TaskName:         tName,
-						Witness:          p.Witness,
-						WitnessStrategy:  strat,
-						WitnessCount:     wCnt,
-						StartParked:      p.StartParked,
-						StartImmediate:   p.StartImmediate,
-						AllowSpillover:   p.AllowSpillover || topAllowSpillover,
+						Name:               mName,
+						Role:               p.Role,
+						Agent:              p.Agent,
+						Model:              p.Model,
+						Workspace:          p.Workspace,
+						ForkFrom:           p.ForkFrom,
+						PermissionPolicy:   p.PermissionPolicy,
+						Brief:              brief,
+						TaskPrefix:         p.TaskPrefix,
+						TaskName:           tName,
+						Witness:            p.Witness,
+						WitnessStrategy:    strat,
+						WitnessCount:       wCnt,
+						StartParked:        p.StartParked,
+						StartImmediate:     p.StartImmediate,
+						AllowSpillover:     p.AllowSpillover || topAllowSpillover,
+						Subscriptions:      p.Subscriptions,
+						ScopedPaths:        scoped,
+						IncludeDirtyPaths:  incDirty,
+						AllowDisjointDirty: allowDisjoint,
 					})
 				}
 			}
@@ -504,6 +709,15 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if topAllowSpillover && !mixedReq.Members[i].AllowSpillover {
 					mixedReq.Members[i].AllowSpillover = true
 				}
+				if len(mixedReq.Members[i].ScopedPaths) == 0 && len(topScopedPaths) > 0 {
+					mixedReq.Members[i].ScopedPaths = topScopedPaths
+				}
+				if topIncludeDirty && !mixedReq.Members[i].IncludeDirtyPaths {
+					mixedReq.Members[i].IncludeDirtyPaths = true
+				}
+				if topAllowDisjoint && !mixedReq.Members[i].AllowDisjointDirty {
+					mixedReq.Members[i].AllowDisjointDirty = true
+				}
 				if strat == "all_verifiers" && mixedReq.Members[i].TaskName != "" && mixedReq.Members[i].Witness == "" && len(mixedReq.Members[i].Witnesses) == 0 {
 					if vers := e.collectSpawnVerifiers(swarmID, mixedReq.Members, mixedReq.Members[i].Name); len(vers) > 0 {
 						mixedReq.Members[i].Witnesses = vers
@@ -552,13 +766,92 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 		}
 	}
 	topWitnesses := strSliceArg(args, "witnesses")
-	if batchReq.N > 1 || len(batchReq.Tasks) > 1 || (len(batchReq.Tasks) == 1 && len(topWitnesses) == 0) {
+	hasScopedOpts := len(topScopedPaths) > 0 || topIncludeDirty || topAllowDisjoint
+	if batchReq.N > 1 || len(batchReq.Tasks) > 1 || (len(batchReq.Tasks) == 1 && len(topWitnesses) == 0 && !hasScopedOpts) {
 		if len(batchReq.WitnessPool) == 0 && len(topWitnesses) > 0 && (batchReq.N > 1 || len(batchReq.Tasks) > 1) {
 			batchReq.WitnessPool = topWitnesses
 		}
-		batchReq.SwarmID = swarmID
-		batchReq.CallerConvID = callerConvID
-		mems, err := e.Swarms.SpawnMemberBatch(ctx, batchReq)
+		var (
+			mems []*swarm.MemberRecord
+			err  error
+		)
+		if hasScopedOpts {
+			count := len(batchReq.Tasks)
+			if count == 0 {
+				count = batchReq.N
+			}
+			if count > 512 {
+				return nil, "", fmt.Errorf("batch spawn count %d exceeds max 512", count)
+			}
+			base := strings.TrimSpace(batchReq.Name)
+			if len(base) > 22 {
+				base = strings.TrimRight(base[:22], "-_")
+			}
+			if base == "" || strings.EqualFold(base, swarm.RoleCoordinator) || strings.EqualFold(base, "all") {
+				return nil, "", fmt.Errorf("invalid base member name %q", batchReq.Name)
+			}
+			strat := nonEmpty(batchReq.WitnessStrategy, topStrategy)
+			wCnt := batchReq.WitnessCount
+			if wCnt <= 0 {
+				wCnt = topCount
+			}
+			var allVers []string
+			if strings.EqualFold(strat, "all_verifiers") {
+				allVers = e.collectSpawnVerifiers(swarmID, nil, "")
+			}
+			transport := strArg(args, "transport")
+			comlinkPeer := strArg(args, "comlink_peer")
+			expanded := make([]swarm.SpawnMemberRequest, 0, count)
+			for i := 0; i < count; i++ {
+				tName := ""
+				brief := batchReq.Brief
+				if i < len(batchReq.Tasks) {
+					tName = strings.TrimSpace(batchReq.Tasks[i])
+					if tName != "" {
+						brief = fmt.Sprintf("[Shard %d/%d · Task %q]\n%s", i+1, count, tName, batchReq.Brief)
+					}
+				}
+				var wList []string
+				if strings.EqualFold(strat, "all_verifiers") && tName != "" && batchReq.Witness == "" && len(allVers) > 0 {
+					wList = append([]string(nil), allVers...)
+				}
+				expanded = append(expanded, swarm.SpawnMemberRequest{
+					Name:               fmt.Sprintf("%s-%d", base, i+1),
+					Role:               batchReq.Role,
+					Agent:              batchReq.Agent,
+					Model:              batchReq.Model,
+					Workspace:          batchReq.Workspace,
+					Transport:          transport,
+					ComlinkPeer:        comlinkPeer,
+					ForkFrom:           batchReq.ForkFrom,
+					PermissionPolicy:   batchReq.PermissionPolicy,
+					Brief:              brief,
+					TaskPrefix:         batchReq.TaskPrefix,
+					TaskName:           tName,
+					Witness:            batchReq.Witness,
+					Witnesses:          wList,
+					WitnessStrategy:    strat,
+					WitnessCount:       wCnt,
+					StartParked:        batchReq.StartParked,
+					StartImmediate:     batchReq.StartImmediate,
+					AllowSpillover:     batchReq.AllowSpillover || topAllowSpillover,
+					Subscriptions:      append([]string(nil), batchReq.Subscriptions...),
+					ScopedPaths:        append([]string(nil), topScopedPaths...),
+					IncludeDirtyPaths:  topIncludeDirty,
+					AllowDisjointDirty: topAllowDisjoint,
+				})
+			}
+			mems, err = e.Swarms.SpawnMembersMixed(ctx, swarm.SpawnMembersMixedRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				Members:      expanded,
+				WitnessPool:  batchReq.WitnessPool,
+			})
+		} else {
+			batchReq.SwarmID = swarmID
+			batchReq.CallerConvID = callerConvID
+			mems, err = e.Swarms.SpawnMemberBatch(ctx, batchReq)
+		}
 		var names []string
 		for _, m := range mems {
 			names = append(names, "@"+m.Name)
@@ -587,6 +880,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	}
 	if req.TaskName == "" && len(batchReq.Tasks) == 1 {
 		req.TaskName = batchReq.Tasks[0]
+	}
+	if req.Witness == "" && len(req.Witnesses) == 0 && len(batchReq.WitnessPool) > 0 {
+		req.Witness = batchReq.WitnessPool[0]
 	}
 	if topStrategy == "all_verifiers" && req.TaskName != "" && req.Witness == "" && len(req.Witnesses) == 0 {
 		if vers := e.collectSpawnVerifiers(swarmID, nil, req.Name); len(vers) > 0 {
@@ -698,6 +994,10 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		killAll := boolArg(args, "kill_all")
 		killRole := strArg(args, "kill_role")
 		force := boolArg(args, "force")
+		cascade := true
+		if rawCascade, hasCascade := args["cascade"]; hasCascade && rawCascade != nil {
+			cascade = boolArg(args, "cascade")
+		}
 		if len(names) > 0 || killAll || killRole != "" {
 			if single := strArg(args, "name"); single != "" {
 				names = append(names, single)
@@ -712,6 +1012,16 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 			})
 			if err != nil {
 				return res, "", err
+			}
+			var prunedChildren []string
+			if cascade && len(res.Killed) > 0 {
+				var kMembers []string
+				for _, kr := range res.Killed {
+					if kr != nil && kr.Member != nil {
+						kMembers = append(kMembers, kr.Member.Name)
+					}
+				}
+				prunedChildren = e.pruneChildrenForMembers(ctx, swarmID, callerConvID, kMembers)
 			}
 			var b strings.Builder
 			if len(res.Killed) == 0 {
@@ -730,6 +1040,9 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 					}
 				}
 			}
+			if len(prunedChildren) > 0 {
+				fmt.Fprintf(&b, "\nCascaded prune to %d child swarm(s): %s", len(prunedChildren), strings.Join(prunedChildren, ", "))
+			}
 			if len(res.Errors) > 0 {
 				fmt.Fprintf(&b, "\nErrors (%d): %s", len(res.Errors), strings.Join(res.Errors, "; "))
 			}
@@ -739,15 +1052,29 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		if err != nil {
 			return res, "", err
 		}
+		var prunedChildren []string
+		if cascade && res.Member != nil {
+			prunedChildren = e.pruneChildrenForMembers(ctx, swarmID, callerConvID, []string{res.Member.Name})
+		}
 		txt := fmt.Sprintf("Killed @%s cleanly.", res.Member.Name)
 		if res.ArchivedTranscript != "" {
 			txt += fmt.Sprintf(" Archived transcript: `%s`", res.ArchivedTranscript)
 		}
+		if len(prunedChildren) > 0 {
+			txt += fmt.Sprintf(" Cascaded prune to child swarm(s): %s.", strings.Join(prunedChildren, ", "))
+		}
 		return res, txt, nil
 
 	case "finish":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only @coordinator (or an ancestor @coordinator) may finish or cancel a swarm")
+		}
 		killMembers := boolArg(args, "kill_members")
-		snap, err := e.Swarms.FinishSwarmWithOptions(ctx, swarmID, callerConvID, strArg(args, "status"), killMembers)
+		cascade := true
+		if rawCascade, hasCascade := args["cascade"]; hasCascade && rawCascade != nil {
+			cascade = boolArg(args, "cascade")
+		}
+		snap, err := e.Swarms.FinishSwarmWithCascade(ctx, swarmID, callerConvID, strArg(args, "status"), killMembers, cascade)
 		if err != nil {
 			return nil, "", err
 		}
@@ -755,16 +1082,53 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		if killMembers {
 			txt += " (all non-coordinator members killed cleanly)"
 		}
+		if cascade {
+			txt += " (cascade=true)"
+		}
 		txt += "."
 		return snap, txt, nil
 
+	case "prune":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only child @coordinator or an ancestor @coordinator may prune a child swarm")
+		}
+		targetChildID := nonEmpty(strArg(args, "child_swarm_id"), swarmID)
+		keepPartial := true
+		if rawKP, hasKP := args["keep_partial"]; hasKP && rawKP != nil {
+			keepPartial = boolArg(args, "keep_partial")
+		}
+		snap, err := e.Swarms.PruneChildSwarm(ctx, callerConvID, targetChildID, strArg(args, "reason"), keepPartial)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Pruned child swarm `%s` (status=%s, keep_partial=%t, reason=%q).",
+			snap.SwarmID, snap.Status, keepPartial, snap.PruneReason)
+		return snap, txt, nil
+
+	case "merge_child":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only @coordinator (or an ancestor @coordinator) may merge child worktrees")
+		}
+		allowDisjoint := true
+		if rawADD, hasADD := args["allow_disjoint_dirty"]; hasADD && rawADD != nil {
+			allowDisjoint = boolArg(args, "allow_disjoint_dirty")
+		}
+		wtInfo, err := e.Swarms.MergeChildWorktreeWithOptions(ctx, swarmID, callerConvID, strArg(args, "name"), strArg(args, "child_swarm_id"), worktree.MergeOptions{
+			AllowDisjointDirty: allowDisjoint,
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Merged child worktree `%s` (branch `%s`) into parent worktree.", wtInfo.Path, wtInfo.Branch)
+		return wtInfo, txt, nil
+
 	default:
-		return nil, "", fmt.Errorf("unknown nex_worker_manage action %q (want models, switch_model, kill, or finish)", action)
+		return nil, "", fmt.Errorf("unknown nex_worker_manage action %q (want models, switch_model, kill, finish, prune, or merge_child)", action)
 	}
 }
 
 func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[string]any) (any, string, error) {
-	if rawClaims, ok := args["claims"]; ok && rawClaims != nil {
+	if hasNonEmptySliceArg(args, "claims") {
 		var wrap struct {
 			Claims []swarm.ClaimTaskRequest `json:"claims"`
 		}
@@ -777,6 +1141,10 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			defWitnesses := strSliceArg(args, "witnesses")
 			defStrategy := strArg(args, "witness_strategy")
 			defCount := intArg(args, "witness_count")
+			groups := make(map[string][]swarm.ClaimTaskRequest)
+			var swarmOrder []string
+			var preErrs []string
+			var firstPreErr error
 			for i := range wrap.Claims {
 				if wrap.Claims[i].Assignee == "" && defAssignee != "" {
 					wrap.Claims[i].Assignee = defAssignee
@@ -791,20 +1159,49 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 				if wrap.Claims[i].WitnessCount <= 0 && defCount > 0 {
 					wrap.Claims[i].WitnessCount = defCount
 				}
+				itemExplicit := nonEmpty(strings.TrimSpace(wrap.Claims[i].SwarmID), swarmID)
+				targetSID, rErr := e.Swarms.ResolveTargetSwarm(callerConvID, itemExplicit, "nex_task_claim", "", wrap.Claims[i].TaskName, "")
+				if rErr != nil {
+					if firstPreErr == nil {
+						firstPreErr = rErr
+					}
+					preErrs = append(preErrs, fmt.Sprintf("%s: %v", nonEmpty(wrap.Claims[i].TaskName, "next_ready"), rErr))
+					continue
+				}
+				if _, exists := groups[targetSID]; !exists {
+					swarmOrder = append(swarmOrder, targetSID)
+				}
+				groups[targetSID] = append(groups[targetSID], wrap.Claims[i])
 			}
-			res, err := e.Swarms.ClaimTasksBatch(swarmID, callerConvID, wrap.Claims)
-			if err != nil {
-				return res, "", err
+			if len(swarmOrder) == 0 {
+				return nil, "", firstPreErr
+			}
+			combined := &swarm.ClaimBatchResult{Errors: preErrs}
+			for _, sid := range swarmOrder {
+				res, err := e.Swarms.ClaimTasksBatch(sid, callerConvID, groups[sid])
+				if err != nil {
+					if len(swarmOrder) == 1 && len(preErrs) == 0 {
+						return res, "", err
+					}
+					combined.Errors = append(combined.Errors, fmt.Sprintf("%s: %v", sid, err))
+					if res != nil {
+						combined.Claimed = append(combined.Claimed, res.Claimed...)
+						combined.Errors = append(combined.Errors, res.Errors...)
+					}
+					continue
+				}
+				combined.Claimed = append(combined.Claimed, res.Claimed...)
+				combined.Errors = append(combined.Errors, res.Errors...)
 			}
 			var parts []string
-			for _, rec := range res.Claimed {
+			for _, rec := range combined.Claimed {
 				parts = append(parts, fmt.Sprintf("`%s`(gen=%d,@%s,witness=@%s)", rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@")))
 			}
-			txt := fmt.Sprintf("Batch claimed **%d** task(s): %s", len(res.Claimed), strings.Join(parts, ", "))
-			if len(res.Errors) > 0 {
-				txt += fmt.Sprintf("\nErrors (%d): %s", len(res.Errors), strings.Join(res.Errors, "; "))
+			txt := fmt.Sprintf("Batch claimed **%d** task(s): %s", len(combined.Claimed), strings.Join(parts, ", "))
+			if len(combined.Errors) > 0 {
+				txt += fmt.Sprintf("\nErrors (%d): %s", len(combined.Errors), strings.Join(combined.Errors, "; "))
 			}
-			return res, txt, nil
+			return combined, txt, nil
 		}
 	}
 
@@ -914,7 +1311,7 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 	}
 
 	if park && !claimedNextTask {
-		waitRes, wErr := e.Swarms.MarkWait(swarmID, callerConvID, strArg(args, "wake_mode"))
+		waitRes, wErr := e.Swarms.MarkWaitMulti(callerConvID, strArg(args, "swarm_id"), strArg(args, "wake_mode"))
 		if wErr != nil {
 			out["wait_error"] = wErr.Error()
 			txt += fmt.Sprintf("\nCompound park error: %v", wErr)
@@ -932,21 +1329,59 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	park := boolArg(args, "park")
 	wakeMode := strArg(args, "wake_mode")
+	explicitSwarmID := strArg(args, "swarm_id")
 
-	if rawReviews, ok := args["reviews"]; ok && rawReviews != nil {
+	if hasNonEmptySliceArg(args, "reviews") {
 		var batchReq swarm.WitnessReviewBatchRequest
 		if err := remarshal(args, &batchReq); err != nil {
 			return nil, "", err
 		}
 		if len(batchReq.Reviews) > 0 {
-			batchReq.SwarmID = swarmID
-			batchReq.CallerConvID = callerConvID
-			res, err := e.Swarms.WitnessReviewBatch(batchReq)
-			if err != nil {
-				return res, "", err
+			groups := make(map[string][]swarm.WitnessReviewRequest)
+			var swarmOrder []string
+			var preErrs []string
+			var firstPreErr error
+			for _, r := range batchReq.Reviews {
+				itemExplicit := nonEmpty(strings.TrimSpace(r.SwarmID), explicitSwarmID)
+				targetSID, rErr := e.Swarms.ResolveTargetSwarm(callerConvID, itemExplicit, "nex_witness_review", "", r.TaskName, "")
+				if rErr != nil {
+					if firstPreErr == nil {
+						firstPreErr = rErr
+					}
+					preErrs = append(preErrs, fmt.Sprintf("%s: %v", r.TaskName, rErr))
+					continue
+				}
+				if _, exists := groups[targetSID]; !exists {
+					swarmOrder = append(swarmOrder, targetSID)
+				}
+				groups[targetSID] = append(groups[targetSID], r)
+			}
+			if len(swarmOrder) == 0 {
+				return nil, "", firstPreErr
+			}
+			combined := &swarm.WitnessReviewBatchResult{Errors: preErrs}
+			for _, sid := range swarmOrder {
+				res, err := e.Swarms.WitnessReviewBatch(swarm.WitnessReviewBatchRequest{
+					SwarmID:      sid,
+					CallerConvID: callerConvID,
+					Reviews:      groups[sid],
+				})
+				if err != nil {
+					if len(swarmOrder) == 1 && len(preErrs) == 0 {
+						return res, "", err
+					}
+					combined.Errors = append(combined.Errors, fmt.Sprintf("%s: %v", sid, err))
+					if res != nil {
+						combined.Reviewed = append(combined.Reviewed, res.Reviewed...)
+						combined.Errors = append(combined.Errors, res.Errors...)
+					}
+					continue
+				}
+				combined.Reviewed = append(combined.Reviewed, res.Reviewed...)
+				combined.Errors = append(combined.Errors, res.Errors...)
 			}
 			var parts []string
-			for _, rec := range res.Reviewed {
+			for _, rec := range combined.Reviewed {
 				verdict := "APPROVED"
 				if rec.Status == swarm.TaskStatusAccepted {
 					verdict = "APPROVED->auto_accepted"
@@ -957,26 +1392,26 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 				}
 				parts = append(parts, fmt.Sprintf("`%s`=%s", rec.Name, verdict))
 			}
-			txt := fmt.Sprintf("Batch recorded **%d** signed WitnessReview(s): %s.", len(res.Reviewed), strings.Join(parts, ", "))
-			if len(res.Errors) > 0 {
-				txt += fmt.Sprintf("\nErrors (%d): %s", len(res.Errors), strings.Join(res.Errors, "; "))
+			txt := fmt.Sprintf("Batch recorded **%d** signed WitnessReview(s): %s.", len(combined.Reviewed), strings.Join(parts, ", "))
+			if len(combined.Errors) > 0 {
+				txt += fmt.Sprintf("\nErrors (%d): %s", len(combined.Errors), strings.Join(combined.Errors, "; "))
 			}
-			remPending := e.Swarms.PendingReviewsForMember(swarmID, callerConvID)
+			remPending := e.pendingReviewsAcrossScope(explicitSwarmID, callerConvID, swarmOrder)
 			if len(remPending) > 0 {
 				txt += fmt.Sprintf("\nRemaining pending reviews assigned to you (%d): %s -> audit & batch-review immediately before parking.", len(remPending), strings.Join(remPending, ", "))
 			}
 			if !park {
 				if len(remPending) > 0 {
-					return map[string]any{"reviewed": res.Reviewed, "errors": res.Errors, "remaining_pending_reviews": remPending}, txt, nil
+					return map[string]any{"reviewed": combined.Reviewed, "errors": combined.Errors, "remaining_pending_reviews": remPending}, txt, nil
 				}
-				return res, txt, nil
+				return combined, txt, nil
 			}
 			out := map[string]any{
-				"reviewed":                  res.Reviewed,
-				"errors":                    res.Errors,
+				"reviewed":                  combined.Reviewed,
+				"errors":                    combined.Errors,
 				"remaining_pending_reviews": remPending,
 			}
-			waitRes, wErr := e.Swarms.MarkWait(swarmID, callerConvID, wakeMode)
+			waitRes, wErr := e.Swarms.MarkWaitMulti(callerConvID, explicitSwarmID, wakeMode)
 			if wErr != nil {
 				out["wait_error"] = wErr.Error()
 				txt += fmt.Sprintf("\nCompound park error: %v", wErr)
@@ -1003,7 +1438,7 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 	verdict := "APPROVED"
 	if req.Dissent {
 		policy := strings.TrimSpace(rec.DissentPolicy)
-		if policy == "" || policy == "block" {
+		if isBlockingDissentPolicy(policy) {
 			verdict = "DISSENTED (blocking)"
 		} else {
 			verdict = fmt.Sprintf("DISSENTED (%s)", policy)
@@ -1015,7 +1450,7 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 	} else if rec.Status == swarm.TaskStatusActive && rec.Generation > 1 {
 		txt += fmt.Sprintf(" Auto-reclaimed -> **gen=%d** for `@%s`.", rec.Generation, rec.Assignee)
 	}
-	remPending := e.Swarms.PendingReviewsForMember(swarmID, callerConvID)
+	remPending := e.pendingReviewsAcrossScope(explicitSwarmID, callerConvID, []string{swarmID})
 	if len(remPending) > 0 {
 		txt += fmt.Sprintf("\nRemaining pending reviews assigned to you (%d): %s -> audit & batch-review immediately before parking.", len(remPending), strings.Join(remPending, ", "))
 	}
@@ -1023,7 +1458,7 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 		return rec, txt, nil
 	}
 	out := map[string]any{"task": rec, "remaining_pending_reviews": remPending}
-	waitRes, wErr := e.Swarms.MarkWait(swarmID, callerConvID, wakeMode)
+	waitRes, wErr := e.Swarms.MarkWaitMulti(callerConvID, explicitSwarmID, wakeMode)
 	if wErr != nil {
 		out["wait_error"] = wErr.Error()
 		txt += fmt.Sprintf("\nCompound park error: %v", wErr)
@@ -1182,7 +1617,7 @@ func (e *Executor) dispatchAccordVote(swarmID, callerConvID string, args map[str
 		return rec, txt, nil
 	}
 	out := map[string]any{"accord": rec}
-	waitRes, wErr := e.Swarms.MarkWait(swarmID, callerConvID, strArg(args, "wake_mode"))
+	waitRes, wErr := e.Swarms.MarkWaitMulti(callerConvID, strArg(args, "swarm_id"), strArg(args, "wake_mode"))
 	if wErr != nil {
 		out["wait_error"] = wErr.Error()
 		txt += fmt.Sprintf("\nCompound park error: %v", wErr)
@@ -1209,6 +1644,9 @@ func (e *Executor) dispatchBoardRead(swarmID, callerConvID string, args map[stri
 		Author:           strArg(args, "author"),
 		TaskName:         strArg(args, "task_name"),
 		AccordGateID:     strArg(args, "accord_gate_id"),
+		Channel:          strArg(args, "channel"),
+		ThreadID:         strArg(args, "thread_id"),
+		Intent:           strArg(args, "intent"),
 		Kinds:            strSliceArg(args, "kinds"),
 		Actions:          strSliceArg(args, "actions"),
 		Mention:          strArg(args, "mention"),
@@ -1326,6 +1764,10 @@ func (e *Executor) dispatchBoardRead(swarmID, callerConvID string, args map[stri
 				Mentions:     en.Mentions,
 				TaskName:     en.TaskName,
 				AccordGateID: en.AccordGateID,
+				Channel:      en.Channel,
+				ThreadID:     en.ThreadID,
+				Intent:       en.Intent,
+				TTLHops:      en.TTLHops,
 				Digest:       en.Digest,
 				ReceiptHash:  en.ReceiptHash,
 				Head:         en.Head,
@@ -1342,7 +1784,104 @@ func (e *Executor) dispatchBoardRead(swarmID, callerConvID string, args map[stri
 	return structured, b.String(), nil
 }
 
-func (e *Executor) dispatchArtifactRead(swarmID string, args map[string]any) (any, string, error) {
+type artifactTaskReq struct {
+	TaskName string
+	SwarmID  string
+	Slot     string
+}
+
+type artifactDigestReq struct {
+	Digest  string
+	SwarmID string
+}
+
+func parseArtifactTaskItems(raw any, defaultSwarmID, defaultSlot string) []artifactTaskReq {
+	if raw == nil {
+		return nil
+	}
+	var out []artifactTaskReq
+	switch xs := raw.(type) {
+	case []string:
+		for _, s := range xs {
+			if tn := strings.TrimSpace(s); tn != "" {
+				out = append(out, artifactTaskReq{TaskName: tn, SwarmID: defaultSwarmID, Slot: defaultSlot})
+			}
+		}
+	case []any:
+		for _, el := range xs {
+			switch v := el.(type) {
+			case string:
+				if tn := strings.TrimSpace(v); tn != "" {
+					out = append(out, artifactTaskReq{TaskName: tn, SwarmID: defaultSwarmID, Slot: defaultSlot})
+				}
+			case map[string]any:
+				tn := nonEmpty(strArg(v, "task_name"), strArg(v, "name"))
+				if tn != "" {
+					out = append(out, artifactTaskReq{
+						TaskName: tn,
+						SwarmID:  nonEmpty(strArg(v, "swarm_id"), defaultSwarmID),
+						Slot:     nonEmpty(strArg(v, "slot"), defaultSlot),
+					})
+				}
+			}
+		}
+	case []map[string]any:
+		for _, v := range xs {
+			tn := nonEmpty(strArg(v, "task_name"), strArg(v, "name"))
+			if tn != "" {
+				out = append(out, artifactTaskReq{
+					TaskName: tn,
+					SwarmID:  nonEmpty(strArg(v, "swarm_id"), defaultSwarmID),
+					Slot:     nonEmpty(strArg(v, "slot"), defaultSlot),
+				})
+			}
+		}
+	}
+	return out
+}
+
+func parseArtifactDigestItems(raw any, defaultSwarmID string) []artifactDigestReq {
+	if raw == nil {
+		return nil
+	}
+	var out []artifactDigestReq
+	switch xs := raw.(type) {
+	case []string:
+		for _, s := range xs {
+			if d := strings.TrimSpace(s); d != "" {
+				out = append(out, artifactDigestReq{Digest: d, SwarmID: defaultSwarmID})
+			}
+		}
+	case []any:
+		for _, el := range xs {
+			switch v := el.(type) {
+			case string:
+				if d := strings.TrimSpace(v); d != "" {
+					out = append(out, artifactDigestReq{Digest: d, SwarmID: defaultSwarmID})
+				}
+			case map[string]any:
+				if d := strArg(v, "digest"); d != "" {
+					out = append(out, artifactDigestReq{
+						Digest:  d,
+						SwarmID: nonEmpty(strArg(v, "swarm_id"), defaultSwarmID),
+					})
+				}
+			}
+		}
+	case []map[string]any:
+		for _, v := range xs {
+			if d := strArg(v, "digest"); d != "" {
+				out = append(out, artifactDigestReq{
+					Digest:  d,
+					SwarmID: nonEmpty(strArg(v, "swarm_id"), defaultSwarmID),
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	slot := strArg(args, "slot")
 	maxBytes := intFromAny(args["max_bytes"])
 	if maxBytes < 0 {
@@ -1353,46 +1892,56 @@ func (e *Executor) dispatchArtifactRead(swarmID string, args map[string]any) (an
 		offset = 0
 	}
 
-	taskNames := strSliceArg(args, "task_names")
-	digests := strSliceArg(args, "digests")
+	explicitTop := strArg(args, "swarm_id")
+	taskItems := parseArtifactTaskItems(args["task_names"], explicitTop, slot)
+	digestItems := parseArtifactDigestItems(args["digests"], explicitTop)
 	singleTask := strArg(args, "task_name")
 	singleDigest := strArg(args, "digest")
 
-	if len(taskNames) > 0 || len(digests) > 0 {
+	if len(taskItems) > 0 || len(digestItems) > 0 {
 		if singleTask != "" {
-			taskNames = append([]string{singleTask}, taskNames...)
+			taskItems = append([]artifactTaskReq{{TaskName: singleTask, SwarmID: explicitTop, Slot: slot}}, taskItems...)
 		}
 		if singleDigest != "" {
-			digests = append([]string{singleDigest}, digests...)
+			digestItems = append([]artifactDigestReq{{Digest: singleDigest, SwarmID: explicitTop}}, digestItems...)
 		}
-		items := make([]ArtifactReadItem, 0, len(taskNames)+len(digests))
+		items := make([]ArtifactReadItem, 0, len(taskItems)+len(digestItems))
 		var errs []string
 		var b strings.Builder
-		fmt.Fprintf(&b, "Batch verified artifacts (%d requested):\n", len(taskNames)+len(digests))
+		fmt.Fprintf(&b, "Batch verified artifacts (%d requested):\n", len(taskItems)+len(digestItems))
 
-		for _, tn := range taskNames {
-			dig, resolvedSlot, ok := e.Swarms.TaskArtifactDigest(swarmID, tn, slot)
-			if !ok {
-				msg := fmt.Sprintf("task %q: no reported artifact found", tn)
-				if slot != "" {
-					msg = fmt.Sprintf("task %q slot %q: no reported artifact found", tn, slot)
-				}
+		for _, it := range taskItems {
+			targetSID, rErr := e.Swarms.ResolveTargetSwarm(callerConvID, it.SwarmID, "nex_artifact_read", "", it.TaskName, "")
+			if rErr != nil {
+				msg := fmt.Sprintf("task %q: %v", it.TaskName, rErr)
 				errs = append(errs, msg)
-				items = append(items, ArtifactReadItem{TaskName: tn, Slot: slot, Error: msg})
-				fmt.Fprintf(&b, "\n### Task `%s` — Error: %s\n", tn, msg)
+				items = append(items, ArtifactReadItem{SwarmID: it.SwarmID, TaskName: it.TaskName, Slot: it.Slot, Error: rErr.Error()})
+				fmt.Fprintf(&b, "\n### Task `%s` — Error: %v\n", it.TaskName, rErr)
 				continue
 			}
-			fullDig, raw, err := e.Swarms.GetArtifactResolved(swarmID, dig)
-			if err != nil {
-				msg := fmt.Sprintf("task %q: %v", tn, err)
+			dig, resolvedSlot, ok := e.Swarms.TaskArtifactDigest(targetSID, it.TaskName, it.Slot)
+			if !ok {
+				msg := fmt.Sprintf("task %q: no reported artifact found", it.TaskName)
+				if it.Slot != "" {
+					msg = fmt.Sprintf("task %q slot %q: no reported artifact found", it.TaskName, it.Slot)
+				}
 				errs = append(errs, msg)
-				items = append(items, ArtifactReadItem{TaskName: tn, Slot: resolvedSlot, Digest: dig, Error: err.Error()})
-				fmt.Fprintf(&b, "\n### Task `%s` — Error: %v\n", tn, err)
+				items = append(items, ArtifactReadItem{SwarmID: targetSID, TaskName: it.TaskName, Slot: it.Slot, Error: msg})
+				fmt.Fprintf(&b, "\n### Task `%s` — Error: %s\n", it.TaskName, msg)
+				continue
+			}
+			fullDig, raw, err := e.Swarms.GetArtifactResolved(targetSID, dig)
+			if err != nil {
+				msg := fmt.Sprintf("task %q: %v", it.TaskName, err)
+				errs = append(errs, msg)
+				items = append(items, ArtifactReadItem{SwarmID: targetSID, TaskName: it.TaskName, Slot: resolvedSlot, Digest: dig, Error: err.Error()})
+				fmt.Fprintf(&b, "\n### Task `%s` — Error: %v\n", it.TaskName, err)
 				continue
 			}
 			sliced, trunc := sliceArtifactBytes(raw, offset, maxBytes)
 			item := ArtifactReadItem{
-				TaskName:  tn,
+				SwarmID:   targetSID,
+				TaskName:  it.TaskName,
 				Slot:      resolvedSlot,
 				Digest:    fullDig,
 				TotalSize: len(raw),
@@ -1403,19 +1952,28 @@ func (e *Executor) dispatchArtifactRead(swarmID string, args map[string]any) (an
 			}
 			items = append(items, item)
 			fmt.Fprintf(&b, "\n### Task `%s` (slot=`%s`, `sha256:%s`, %d/%d bytes, offset=%d, truncated=%t)\n\n%s\n",
-				tn, resolvedSlot, fullDig, len(sliced), len(raw), offset, trunc, string(sliced))
+				it.TaskName, resolvedSlot, fullDig, len(sliced), len(raw), offset, trunc, string(sliced))
 		}
-		for _, d := range digests {
-			fullDig, raw, err := e.Swarms.GetArtifactResolved(swarmID, d)
-			if err != nil {
-				msg := fmt.Sprintf("digest %q: %v", d, err)
+		for _, it := range digestItems {
+			targetSID, rErr := e.Swarms.ResolveTargetSwarm(callerConvID, it.SwarmID, "nex_artifact_read", "", "", "")
+			if rErr != nil {
+				msg := fmt.Sprintf("digest %q: %v", it.Digest, rErr)
 				errs = append(errs, msg)
-				items = append(items, ArtifactReadItem{Digest: d, Error: err.Error()})
-				fmt.Fprintf(&b, "\n### Digest `%s` — Error: %v\n", d, err)
+				items = append(items, ArtifactReadItem{SwarmID: it.SwarmID, Digest: it.Digest, Error: rErr.Error()})
+				fmt.Fprintf(&b, "\n### Digest `%s` — Error: %v\n", it.Digest, rErr)
+				continue
+			}
+			fullDig, raw, err := e.Swarms.GetArtifactResolved(targetSID, it.Digest)
+			if err != nil {
+				msg := fmt.Sprintf("digest %q: %v", it.Digest, err)
+				errs = append(errs, msg)
+				items = append(items, ArtifactReadItem{SwarmID: targetSID, Digest: it.Digest, Error: err.Error()})
+				fmt.Fprintf(&b, "\n### Digest `%s` — Error: %v\n", it.Digest, err)
 				continue
 			}
 			sliced, trunc := sliceArtifactBytes(raw, offset, maxBytes)
 			item := ArtifactReadItem{
+				SwarmID:   targetSID,
 				Digest:    fullDig,
 				TotalSize: len(raw),
 				Size:      len(sliced),
@@ -1683,7 +2241,7 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		notes = append(notes, s)
 	}
 	normalizeMapKeysCase(args, note)
-	for _, arrayKey := range []string{"tasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "options"} {
+	for _, arrayKey := range []string{"tasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "options", "task_names", "digests", "context_refs"} {
 		rewriteNestedMaps(args, arrayKey, func(item map[string]any) {
 			normalizeMapKeysCase(item, note)
 		})
@@ -1739,6 +2297,21 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 	}
 
 	switch name {
+	case "nex_swarm_init":
+		aliasAny(args, "recursion", "recursion_policy")
+		aliasAny(args, "budget", "tree_budget")
+		for _, subKey := range []string{"recursion", "budget"} {
+			if sub, ok := args[subKey].(map[string]any); ok {
+				cp := make(map[string]any, len(sub))
+				for k, v := range sub {
+					cp[k] = v
+				}
+				normalizeMapKeysCase(cp, note)
+				args[subKey] = cp
+			}
+		}
+	case "nex_blackboard_query":
+		aliasStr(args, "file_prefix", "file")
 	case "nex_accord_vote":
 		aliasStr(args, "gate_id", "accord_id", "accord_name", "accord_gate_id")
 		aliasStr(args, "option_id", "choice", "option")
@@ -1777,6 +2350,19 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 			aliasStr(item, "assessment", "rationale")
 			normalizeVerdict(item)
 		})
+	case "nex_workspace":
+		aliasAny(args, "paths", "files")
+		if strings.EqualFold(strArg(args, "action"), "message") {
+			aliasStr(args, "text", "message", "body")
+		}
+		if rawRef, ok := args["artifact_ref"].(map[string]any); ok {
+			cp := make(map[string]any, len(rawRef))
+			for k, v := range rawRef {
+				cp[k] = v
+			}
+			normalizeMapKeysCase(cp, note)
+			args["artifact_ref"] = cp
+		}
 	}
 	return notes, normErr
 }
@@ -1940,4 +2526,585 @@ func errResult(err error) CallResult {
 		IsError: true,
 		Content: []ContentBlock{{Type: "text", Text: "Error: " + err.Error()}},
 	}
+}
+
+var (
+	knownToolsOnce sync.Once
+	knownTools     map[string]struct{}
+)
+
+// telemetryToolName constrains MCP metric labels strictly to the closed set of
+// ToolDefinitions names, collapsing any unrecognized caller input to "other".
+func telemetryToolName(name string) string {
+	knownToolsOnce.Do(func() {
+		defs := ToolDefinitions()
+		knownTools = make(map[string]struct{}, len(defs))
+		for _, d := range defs {
+			knownTools[d.Name] = struct{}{}
+		}
+	})
+	if _, ok := knownTools[name]; ok {
+		return name
+	}
+	return "other"
+}
+
+// firstTextBlock returns the first non-blank text block from MCP CallResult content.
+func firstTextBlock(blocks []ContentBlock) string {
+	for _, b := range blocks {
+		if (b.Type == "" || b.Type == "text") && strings.TrimSpace(b.Text) != "" {
+			return b.Text
+		}
+	}
+	return ""
+}
+
+func isBlockingDissentPolicy(p string) bool {
+	s := strings.TrimSpace(p)
+	return s == "" || s == "block" || s == "block_fast"
+}
+
+func hasNonEmptySliceArg(args map[string]any, key string) bool {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return false
+	}
+	switch xs := raw.(type) {
+	case []string:
+		return len(xs) > 0
+	case []any:
+		return len(xs) > 0
+	case []map[string]any:
+		return len(xs) > 0
+	default:
+		return false
+	}
+}
+
+func singleBatchTaskName(args map[string]any, key string) string {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	switch xs := raw.(type) {
+	case []any:
+		if len(xs) == 1 {
+			if m, ok := xs[0].(map[string]any); ok {
+				return strArg(m, "task_name")
+			}
+		}
+	case []map[string]any:
+		if len(xs) == 1 {
+			return strArg(xs[0], "task_name")
+		}
+	}
+	return ""
+}
+
+func (e *Executor) pendingReviewsAcrossScope(explicitSwarmID, callerConvID string, fallbackSwarms []string) []string {
+	if explicitSwarmID != "" {
+		return e.Swarms.PendingReviewsForMember(explicitSwarmID, callerConvID)
+	}
+	mems := e.Swarms.MembershipsForConversation(callerConvID)
+	if len(mems) <= 1 {
+		sid := ""
+		if len(mems) == 1 {
+			sid = mems[0].SwarmID
+		} else if len(fallbackSwarms) == 1 {
+			sid = fallbackSwarms[0]
+		}
+		if sid == "" {
+			return nil
+		}
+		return e.Swarms.PendingReviewsForMember(sid, callerConvID)
+	}
+	var all []string
+	for _, cm := range mems {
+		for _, tn := range e.Swarms.PendingReviewsForMember(cm.SwarmID, callerConvID) {
+			all = append(all, cm.SwarmID+":"+tn)
+		}
+	}
+	return all
+}
+
+func (e *Executor) pruneChildrenForMembers(ctx context.Context, parentSwarmID, callerConvID string, members []string) []string {
+	if len(members) == 0 {
+		return nil
+	}
+	snap, ok := e.Swarms.GetSwarm(parentSwarmID)
+	if !ok || snap == nil {
+		return nil
+	}
+	killedSet := make(map[string]bool, len(members))
+	for _, m := range members {
+		killedSet[strings.ToLower(strings.TrimSpace(m))] = true
+	}
+	seenChild := make(map[string]bool)
+	var childIDs []string
+	for _, t := range snap.Tasks {
+		if t == nil || !killedSet[t.Assignee] {
+			continue
+		}
+		if t.DelegatedChildSwarmID != "" && !seenChild[t.DelegatedChildSwarmID] {
+			seenChild[t.DelegatedChildSwarmID] = true
+			childIDs = append(childIDs, t.DelegatedChildSwarmID)
+		}
+		for _, cid := range t.ChildSwarmIDs {
+			if cid != "" && !seenChild[cid] {
+				seenChild[cid] = true
+				childIDs = append(childIDs, cid)
+			}
+		}
+	}
+	var pruned []string
+	for _, cid := range childIDs {
+		cs, ok := e.Swarms.GetSwarm(cid)
+		if !ok || cs == nil || cs.Status != swarm.SwarmStatusActive {
+			continue
+		}
+		if _, err := e.Swarms.PruneChildSwarm(ctx, callerConvID, cid, "parent_member_killed", true); err == nil {
+			pruned = append(pruned, cid)
+		}
+	}
+	return pruned
+}
+
+func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRootConvID string, args map[string]any) (any, string, error) {
+	action := strings.ToLower(strArg(args, "action"))
+	if action == "" {
+		return nil, "", errors.New("action is required (status, join, claim, release, note, message, read, or leave)")
+	}
+	explicitSwarmID := strArg(args, "swarm_id")
+	verifiedSwarmID := ""
+	if explicitSwarmID != "" && action != "status" {
+		resolved, err := e.Swarms.ResolveTargetSwarm(callerConvID, explicitSwarmID, "nex_workspace", action, "", "")
+		if err != nil {
+			return nil, "", err
+		}
+		verifiedSwarmID = resolved
+	}
+	wsKey := strArg(args, "ws_key")
+	wsURIs := strSliceArg(args, "workspace_uris")
+
+	switch action {
+	case "status":
+		req := swarm.WorkspaceStatusRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+			RootConvID:    callerRootConvID,
+		}
+		if rawDirty, hasDirty := args["include_dirty"]; hasDirty && rawDirty != nil {
+			v := boolArg(args, "include_dirty")
+			req.IncludeDirty = &v
+		}
+		rep, err := e.Swarms.WorkspaceStatus(ctx, req)
+		if err != nil {
+			return nil, "", err
+		}
+		return rep, formatWorkspaceStatus(rep), nil
+
+	case "join":
+		sess, err := e.Swarms.WorkspaceJoin(swarm.WorkspaceJoinRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+			RootConvID:    callerRootConvID,
+			Label:         strArg(args, "label"),
+			Goal:          strArg(args, "goal"),
+			Paths:         workspacePathsArg(args),
+			TTLSeconds:    intArg(args, "ttl_seconds"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		claimed := sortedSoftClaimPaths(sess.SoftClaims)
+		txt := fmt.Sprintf("Joined workspace `%s` as `%s` (expires=%s)", sess.WSKey, sess.SessionID, sess.ExpiresAt.Format(time.RFC3339))
+		if len(claimed) > 0 {
+			txt += fmt.Sprintf(" with soft claims: %s", strings.Join(claimed, ", "))
+		}
+		return sess, txt, nil
+
+	case "claim":
+		sess, err := e.Swarms.WorkspaceClaim(swarm.WorkspaceClaimRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+			RootConvID:    callerRootConvID,
+			Label:         strArg(args, "label"),
+			Goal:          strArg(args, "goal"),
+			Paths:         workspacePathsArg(args),
+			TTLSeconds:    intArg(args, "ttl_seconds"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		claimed := sortedSoftClaimPaths(sess.SoftClaims)
+		txt := fmt.Sprintf("Registered advisory soft path claims for `%s` on `%s`: %s (expires=%s)",
+			sess.SessionID, sess.WSKey, strings.Join(claimed, ", "), sess.ExpiresAt.Format(time.RFC3339))
+		return sess, txt, nil
+
+	case "release":
+		sess, err := e.Swarms.WorkspaceRelease(swarm.WorkspaceReleaseRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+			Paths:         workspacePathsArg(args),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Released soft path claims for `%s` on `%s` (remaining=%d).",
+			nonEmpty(sess.SessionID, sess.ConvID), sess.WSKey, len(sess.SoftClaims))
+		return sess, txt, nil
+
+	case "note":
+		var req swarm.WorkspaceNoteRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		req.WSKey = nonEmpty(req.WSKey, wsKey)
+		if len(req.WorkspaceURIs) == 0 {
+			req.WorkspaceURIs = wsURIs
+		}
+		// Never trust unverified swarm_id from tool input; use membership-verified ID only.
+		req.CallerConvID = callerConvID
+		req.SwarmID = verifiedSwarmID
+		if len(req.Paths) == 0 {
+			req.Paths = workspacePathsArg(args)
+		}
+		ev, err := e.Swarms.WorkspaceNote(req)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Recorded workspace note #%d `%s` [%s/%s] from `%s`: %s",
+			ev.Seq, ev.ID, ev.Intent, nonEmpty(ev.Status, "open"), ev.FromSession, nonEmpty(ev.Title, truncateWorkspaceText(ev.Body, 80)))
+		return ev, txt, nil
+
+	case "message":
+		var req swarm.WorkspaceMessageRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		req.WSKey = nonEmpty(req.WSKey, wsKey)
+		if len(req.WorkspaceURIs) == 0 {
+			req.WorkspaceURIs = wsURIs
+		}
+		// Never trust unverified swarm_id from tool input; use membership-verified ID only.
+		req.CallerConvID = callerConvID
+		req.RootConvID = callerRootConvID
+		req.SwarmID = verifiedSwarmID
+		if len(req.Paths) == 0 {
+			req.Paths = workspacePathsArg(args)
+		}
+		if strings.TrimSpace(req.Text) == "" {
+			req.Text = nonEmpty(strArg(args, "body"), strArg(args, "message"))
+		}
+		ev, err := e.Swarms.WorkspaceMessage(req)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Sent workspace message #%d from `%s` -> `%s` (intent=%s, ttl_hops=%d, silent=%t).",
+			ev.Seq, ev.FromSession, nonEmpty(ev.ToSession, "all"), nonEmpty(ev.Intent, "fyi"), ev.TTLHops, ev.Silent)
+		return ev, txt, nil
+
+	case "read":
+		rawSince := intFromAny(args["since_seq"])
+		if rawSince < 0 {
+			rawSince = 0
+		}
+		res, err := e.Swarms.WorkspaceRead(swarm.WorkspaceReadRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+			SwarmID:       verifiedSwarmID,
+			SinceSeq:      uint64(rawSince),
+			UnreadOnly:    boolArg(args, "unread_only"),
+			Kind:          strArg(args, "kind"),
+			Path:          strArg(args, "path"),
+			From:          strArg(args, "from"),
+			Limit:         intFromAny(args["limit"]),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		return res, formatWorkspaceRead(res), nil
+
+	case "leave":
+		if err := e.Swarms.WorkspaceLeave(swarm.WorkspaceLeaveRequest{
+			WSKey:         wsKey,
+			WorkspaceURIs: wsURIs,
+			CallerConvID:  callerConvID,
+		}); err != nil {
+			return nil, "", err
+		}
+		return map[string]any{"left": true, "conv_id": callerConvID}, "Left workspace room and cleared soft path claims.", nil
+
+	default:
+		return nil, "", fmt.Errorf("unknown nex_workspace action %q (want status, join, claim, release, note, message, read, or leave)", action)
+	}
+}
+
+func (e *Executor) activeWorkspacePeersSummary(ctx context.Context, snap *swarm.SwarmSnapshot, callerConvID, callerRootConvID string) (string, map[string]any) {
+	if e == nil || e.Swarms == nil || snap == nil || len(snap.WorkspaceURIs) == 0 {
+		return "", nil
+	}
+	includeDirty := false
+	rep, err := e.Swarms.WorkspaceStatus(ctx, swarm.WorkspaceStatusRequest{
+		WorkspaceURIs: snap.WorkspaceURIs,
+		CallerConvID:  callerConvID,
+		RootConvID:    callerRootConvID,
+		IncludeDirty:  &includeDirty,
+	})
+	if err != nil || rep == nil {
+		return "", nil
+	}
+	var sibSwarms []swarm.WorkspaceSwarmPeer
+	for _, sw := range rep.Swarms {
+		if sw.SwarmID == snap.SwarmID {
+			continue
+		}
+		sibSwarms = append(sibSwarms, sw)
+	}
+	if len(sibSwarms) == 0 && len(rep.Solos) == 0 && len(rep.Remotes) == 0 {
+		return "", nil
+	}
+
+	var b strings.Builder
+	b.WriteString("\n\n### Active Workspace Peers\n")
+	shown := 0
+	const maxPeers = 8
+	for _, sw := range sibSwarms {
+		if shown >= maxPeers {
+			break
+		}
+		shown++
+		tag := ""
+		if sw.IsolatedWorktree {
+			tag = ", worktree"
+		}
+		if sw.Branch != "" {
+			tag += ", branch=" + sw.Branch
+		}
+		var paths []string
+		for _, l := range sw.Leases {
+			if l.Mode == "write" || l.ReviewPin {
+				paths = append(paths, l.Path)
+			}
+		}
+		pathSummary := ""
+		if len(paths) > 0 {
+			if len(paths) > 5 {
+				pathSummary = fmt.Sprintf(": %s (+%d more)", strings.Join(paths[:5], ", "), len(paths)-5)
+			} else {
+				pathSummary = ": " + strings.Join(paths, ", ")
+			}
+		}
+		fmt.Fprintf(&b, "- **Swarm** `%s` (%q, tasks=%d%s)%s\n", sw.SwarmID, truncateWorkspaceText(sw.Title, 48), sw.ActiveTasks, tag, pathSummary)
+	}
+	for _, s := range rep.Solos {
+		if shown >= maxPeers {
+			break
+		}
+		shown++
+		lbl := s.SessionID
+		if s.Label != "" {
+			lbl += " (" + s.Label + ")"
+		}
+		claimed := sortedSoftClaimPaths(s.SoftClaims)
+		if len(claimed) > 5 {
+			claimed = append(claimed[:5], fmt.Sprintf("(+%d more)", len(claimed)-5))
+		}
+		if len(claimed) > 0 {
+			fmt.Fprintf(&b, "- **Solo** `%s`: %s\n", lbl, strings.Join(claimed, ", "))
+		} else {
+			fmt.Fprintf(&b, "- **Solo** `%s` (active)\n", lbl)
+		}
+	}
+	for _, rs := range rep.Remotes {
+		if shown >= maxPeers {
+			break
+		}
+		shown++
+		host := nonEmpty(rs.HostLabel, rs.PeerPrefix)
+		br := ""
+		if rs.Branch != "" {
+			br = ", branch=" + rs.Branch
+		}
+		paths := append(append([]string{}, rs.WritePaths...), rs.SoftPaths...)
+		if len(paths) > 5 {
+			paths = append(paths[:5], fmt.Sprintf("(+%d more)", len(paths)-5))
+		}
+		if len(paths) > 0 {
+			fmt.Fprintf(&b, "- **Remote** `%s` (host=%s%s): %s\n", rs.FullSessionID, host, br, strings.Join(paths, ", "))
+		} else {
+			fmt.Fprintf(&b, "- **Remote** `%s` (host=%s%s)\n", rs.FullSessionID, host, br)
+		}
+	}
+	totalPeers := len(sibSwarms) + len(rep.Solos) + len(rep.Remotes)
+	if totalPeers > shown {
+		fmt.Fprintf(&b, "- (+%d more peers; run `nex_workspace(action=\"status\")`)\n", totalPeers-shown)
+	}
+	b.WriteString("- Coordinate via `nex_workspace(action=\"status\"|\"message\"|\"note\"|\"read\")` — never revert or `git add -A` peer dirty files.")
+
+	structured := map[string]any{
+		"ws_key":       rep.WSKey,
+		"unread_count": rep.UnreadCount,
+		"swarms":       sibSwarms,
+		"solos":        rep.Solos,
+		"remotes":      rep.Remotes,
+	}
+	return b.String(), structured
+}
+
+func formatWorkspaceStatus(rep *swarm.WorkspaceStatusReport) string {
+	if rep == nil {
+		return "Workspace status unavailable."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Workspace Status (`%s`)\n", rep.WSKey)
+	fmt.Fprintf(&b, "- **Branch:** `%s` | **Head:** `%.12s` | **Version:** %d | **BusSeq:** #%d | **Unread:** %d\n",
+		nonEmpty(rep.Branch, "-"), nonEmpty(rep.HeadSHA, "-"), rep.Version, rep.BusSeq, rep.UnreadCount)
+	if rep.RepoFingerprint != "" {
+		fmt.Fprintf(&b, "- **RepoFingerprint:** `%.24s`\n", rep.RepoFingerprint)
+	}
+	if len(rep.Swarms) > 0 {
+		b.WriteString("\n### Local Swarms\n")
+		for _, sw := range rep.Swarms {
+			iso := ""
+			if sw.IsolatedWorktree {
+				iso = ", isolated_worktree"
+			}
+			fmt.Fprintf(&b, "- `%s` %q (branch=`%s`, active_tasks=%d, active_members=%d%s)\n",
+				sw.SwarmID, sw.Title, nonEmpty(sw.Branch, "-"), sw.ActiveTasks, sw.ActiveMembers, iso)
+			for _, l := range sw.Leases {
+				pin := ""
+				if l.ReviewPin {
+					pin = ",review_pin"
+				}
+				fmt.Fprintf(&b, "  - [%s%s] `%s` (task=`%s`, @%s)\n", l.Mode, pin, l.Path, l.TaskName, l.Assignee)
+			}
+		}
+	}
+	if len(rep.Solos) > 0 {
+		b.WriteString("\n### Solo Sessions\n")
+		for _, s := range rep.Solos {
+			lbl := s.SessionID
+			if s.Label != "" {
+				lbl += " (" + s.Label + ")"
+			}
+			claimed := sortedSoftClaimPaths(s.SoftClaims)
+			fmt.Fprintf(&b, "- `%s`", lbl)
+			if s.Goal != "" {
+				fmt.Fprintf(&b, " — %s", s.Goal)
+			}
+			if len(claimed) > 0 {
+				fmt.Fprintf(&b, " [soft: %s]", strings.Join(claimed, ", "))
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(rep.Remotes) > 0 {
+		b.WriteString("\n### Remote Comlink Peers\n")
+		for _, rs := range rep.Remotes {
+			fmt.Fprintf(&b, "- `%s` (host=%s, branch=`%s`)", rs.FullSessionID, nonEmpty(rs.HostLabel, rs.PeerPrefix), nonEmpty(rs.Branch, "-"))
+			if len(rs.WritePaths) > 0 {
+				fmt.Fprintf(&b, " [write: %s]", strings.Join(rs.WritePaths, ", "))
+			}
+			if len(rs.SoftPaths) > 0 {
+				fmt.Fprintf(&b, " [soft: %s]", strings.Join(rs.SoftPaths, ", "))
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(rep.DirtyFiles) > 0 {
+		fmt.Fprintf(&b, "\n### Dirty Files (%d)\n", len(rep.DirtyFiles))
+		limit := len(rep.DirtyFiles)
+		if limit > 25 {
+			limit = 25
+		}
+		for _, df := range rep.DirtyFiles[:limit] {
+			scope := nonEmpty(df.Scope, "unattributed")
+			if scope == "unattributed" && (len(df.Owners) == 0 || (len(df.Owners) == 1 && df.Owners[0] == "unattributed")) {
+				fmt.Fprintf(&b, "- `%s` -> unattributed\n", df.Path)
+			} else {
+				fmt.Fprintf(&b, "- `%s` -> %s (%s)\n", df.Path, strings.Join(df.Owners, ", "), scope)
+			}
+		}
+		if len(rep.DirtyFiles) > limit {
+			fmt.Fprintf(&b, "- (+%d more dirty files)\n", len(rep.DirtyFiles)-limit)
+		}
+	}
+	if len(rep.Notes) > 0 {
+		fmt.Fprintf(&b, "\n### Workspace Notes (%d)\n", len(rep.Notes))
+		for _, n := range rep.Notes {
+			fmt.Fprintf(&b, "- **#%d** `%s` [%s/%s] %s: %s\n", n.Seq, n.ID, n.Intent, nonEmpty(n.Status, "open"), n.FromSession, nonEmpty(n.Title, truncateWorkspaceText(n.Body, 100)))
+		}
+	}
+	if len(rep.PeerBlackboard) > 0 {
+		fmt.Fprintf(&b, "\n### Peer Blackboard Entries (%d)\n", len(rep.PeerBlackboard))
+		for _, en := range rep.PeerBlackboard {
+			fmt.Fprintf(&b, "- `%s` [%s/%s · %s] @%s: %s\n", en.ID, en.Kind, nonEmpty(en.Domain, "-"), en.Status, en.Author, en.Title)
+		}
+	}
+	return b.String()
+}
+
+func formatWorkspaceRead(res *swarm.WorkspaceReadResult) string {
+	if res == nil {
+		return "Workspace read unavailable."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Workspace bus (`%s`, head=#%d, applied_since=#%d, next_since_seq=#%d, cursor_advanced=%t, returned=%d):\n",
+		res.WSKey, res.HeadSeq, res.AppliedSince, res.NextSinceSeq, res.CursorAdvanced, len(res.Events))
+	for _, ev := range res.Events {
+		host := nonEmpty(ev.FromHost, "local")
+		fmt.Fprintf(&b, "- **#%d** [%s/%s] `%s` (%s)", ev.Seq, ev.Kind, nonEmpty(ev.Intent, "fyi"), ev.FromSession, host)
+		if ev.ToSession != "" {
+			fmt.Fprintf(&b, " -> `%s`", ev.ToSession)
+		}
+		if len(ev.Paths) > 0 {
+			fmt.Fprintf(&b, " [paths: %s]", strings.Join(ev.Paths, ", "))
+		}
+		if ev.Title != "" {
+			fmt.Fprintf(&b, " **%s**:", ev.Title)
+		} else {
+			b.WriteString(":")
+		}
+		fmt.Fprintf(&b, " %s\n", ev.Body)
+	}
+	return b.String()
+}
+
+func workspacePathsArg(args map[string]any) []string {
+	if ps := strSliceArg(args, "paths"); len(ps) > 0 {
+		return ps
+	}
+	if p := strArg(args, "path"); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
+func sortedSoftClaimPaths(claims map[string]swarm.SoftPathClaim) []string {
+	if len(claims) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(claims))
+	for p := range claims {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func truncateWorkspaceText(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	if max <= 3 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
 }
