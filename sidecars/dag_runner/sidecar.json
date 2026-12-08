@@ -22,11 +22,7 @@
     ]
   },
   "agent_permissions": {
-    "allows_user_interactions": true,
-    "access_grants": [
-      "read_file(${PLUGIN_DATA})",
-      "write_file(${PLUGIN_DATA})"
-    ]
+    "allows_user_interactions": true
   },
   "sandbox": {}
 }

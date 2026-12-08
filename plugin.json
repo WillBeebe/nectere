@@ -1,7 +1,7 @@
 {
   "name": "nectere",
   "displayName": "Nectere",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Nectere — interactive Nexum v2.4.1 Swarm & composable multi-agent DAG plugin for Antigravity: Peer Workspace Bus & Comlink v2 workspace mesh across 22 MCP tools, multi-bucket quota cascades, fractal nested child swarms, SQLite WAL persistence, Phase 1 telemetry, Two-Plane Swarm Board (signed TaskLeases, SHA-256 work reports, independent blocking WitnessReviews, Public & Paillier Sealed Accords), isolated git worktrees, Zero-HITL Coordinator supervision, and first-class scoped agents.",
   "author": {
     "name": "Will Beebe",
