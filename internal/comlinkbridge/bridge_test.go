@@ -2359,3 +2359,101 @@ func TestPersistentCircuitRedial(t *testing.T) {
 		}
 	})
 }
+
+func TestDaemonIdentityPersistenceAndRestartReconnect(t *testing.T) {
+	dataDir := t.TempDir()
+	selfNum := "host" + strings.Repeat("1", 124)
+	peerNum := "peer" + strings.Repeat("2", 124)
+
+	fed1 := NewFederationBridgeWithOptions(nil, nil, FederationOptions{
+		SelfNumber: selfNum,
+		DataDir:    dataDir,
+	})
+	pub1 := fed1.DaemonPublic().ID()
+	fed1.Close()
+	if pub1 == "" {
+		t.Fatal("expected non-empty persisted daemon public ID")
+	}
+	keyPath := filepath.Join(dataDir, FederationDaemonKeyFilename)
+	st, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", keyPath, err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %o", keyPath, st.Mode().Perm())
+	}
+
+	fed2 := NewFederationBridgeWithOptions(nil, nil, FederationOptions{
+		SelfNumber: selfNum,
+		DataDir:    dataDir,
+	})
+	defer fed2.Close()
+	if got := fed2.DaemonPublic().ID(); got != pub1 {
+		t.Fatalf("expected persisted DaemonPublic %q across restarts, got %q", pub1, got)
+	}
+
+	// Verify an unpinned peer restarting with a new DaemonIdentity reconnects cleanly on a new callID,
+	// while changing keys mid-circuit on the SAME callID still fails closed.
+	client, _, srv := startFakeHandset(t, selfNum, []Contact{
+		{Name: "peer", Number: peerNum, CommunicationApproved: true},
+	})
+	fed := NewFederationBridgeWithOptions(client, nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DataDir:           t.TempDir(),
+		WorkspacePeersRaw: peerNum,
+		RedialBaseDelay:   10 * time.Millisecond,
+		RedialMaxDelay:    20 * time.Millisecond,
+	})
+	defer fed.Close()
+
+	peerID1, _ := nex.NewIdentity()
+	peerID2, _ := nex.NewIdentity()
+	peerID3, _ := nex.NewIdentity()
+	pub2, _ := peerID2.Public()
+
+	call1 := strings.Repeat("a", 64)
+	fed.HandleEvent(context.Background(), Event{Type: "ring", Call: call1, From: peerNum})
+	hello1 := waitForSayOp(t, srv, call1, OpHostHello, 2*time.Second)
+	fed.HandleEvent(context.Background(), Event{
+		Type: "say",
+		Call: call1,
+		From: peerNum,
+		Text: buildPeerSignedHello(t, peerID1, peerNum, selfNum, generateRandomHex(32), hello1.HelloNonce, nil),
+	})
+	waitCondition(t, 2*time.Second, "call1 online", func() bool {
+		info, ok := fed.CircuitInfo(peerNum)
+		return ok && info.State == CircuitOnline && info.HelloVerified
+	})
+
+	// Same callID + different key MUST be rejected mid-circuit and hang up call1.
+	fed.HandleEvent(context.Background(), Event{
+		Type: "say",
+		Call: call1,
+		From: peerNum,
+		Text: buildPeerSignedHello(t, peerID3, peerNum, selfNum, generateRandomHex(32), hello1.HelloNonce, nil),
+	})
+	select {
+	case hu := <-srv.hangupCh:
+		if hu != call1 {
+			t.Fatalf("expected hangup on %s after mid-circuit key change, got %s", call1, hu)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hangup after mid-circuit key change")
+	}
+
+	// Simulate peer daemon restarting with peerID2 on a brand-new call2.
+	fed.HandleEvent(context.Background(), Event{Type: "hangup", Call: call1, From: peerNum})
+	call2 := strings.Repeat("b", 64)
+	fed.HandleEvent(context.Background(), Event{Type: "ring", Call: call2, From: peerNum})
+	hello2 := waitForSayOp(t, srv, call2, OpHostHello, 2*time.Second)
+	fed.HandleEvent(context.Background(), Event{
+		Type: "say",
+		Call: call2,
+		From: peerNum,
+		Text: buildPeerSignedHello(t, peerID2, peerNum, selfNum, generateRandomHex(32), hello2.HelloNonce, nil),
+	})
+	waitCondition(t, 2*time.Second, "call2 online with peerID2", func() bool {
+		info, ok := fed.CircuitInfo(peerNum)
+		return ok && info.State == CircuitOnline && info.HelloVerified && info.PeerPubID == pub2.ID()
+	})
+}

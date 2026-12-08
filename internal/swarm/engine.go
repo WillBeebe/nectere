@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,9 +31,10 @@ import (
 const (
 	defaultDirtyFlushInterval   = 250 * time.Millisecond
 	maxAttentionEvents          = 200
-	maxSpawnBoardTextLen        = 240
-	maxReviewBoardTextLen       = 400
-	defaultCompactBoardCap      = 240
+	maxSpawnBoardTextLen          = 240
+	maxReviewBoardTextLen         = 400
+	maxReworkDissentAssessmentLen = 1600
+	defaultCompactBoardCap        = 240
 	defaultReadOptionsLimit     = 50
 	maxWakeTaskTextLen          = 2000
 	wakeTaskTextTruncatedSuffix = "...[truncated; call nex_swarm_status for full task]"
@@ -163,6 +165,53 @@ type aimdTaskSlot struct {
 	family   string
 	bucketID string
 	had429   bool
+}
+
+// RemoteTaskReworkDispatcher is an optional backward-compatible extension of
+// FederationDispatcher allowing ClaimTask to forward rework notes / latest
+// witness dissent rationales into remote task_dispatch frames without changing
+// the FederationDispatcher interface.
+type RemoteTaskReworkDispatcher interface {
+	DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, witnessNames []string, reworkNotes string) error
+}
+
+// buildClaimReworkNotes constructs rework guidance for a claimed task from
+// wakeReasonOverride and (on gen > 1) any prior rejection reason / witness
+// dissent rationales before claimTaskLocked resets rec.Reviews and rec.ResolutionReason.
+func buildClaimReworkNotes(wakeReasonOverride string, nextGen uint64, resolutionReason string, priorReviews []ReviewRecord) string {
+	var dissentNotes []string
+	if nextGen > 1 {
+		for _, rev := range priorReviews {
+			if rev.Dissent && strings.TrimSpace(rev.Assessment) != "" {
+				dissentNotes = append(dissentNotes, fmt.Sprintf("@%s: %s", rev.Witness, truncateText(strings.TrimSpace(rev.Assessment), maxReworkDissentAssessmentLen)))
+			}
+		}
+	}
+	if notes := strings.TrimSpace(wakeReasonOverride); notes != "" {
+		if len(dissentNotes) > 0 && !strings.Contains(notes, "Dissent:") {
+			notes += " | Dissent: " + strings.Join(dissentNotes, "; ")
+		}
+		return notes
+	}
+	if nextGen <= 1 {
+		return ""
+	}
+	var parts []string
+	if reason := strings.TrimSpace(resolutionReason); reason != "" {
+		parts = append(parts, reason)
+	}
+	if len(dissentNotes) > 0 {
+		parts = append(parts, "Dissent: "+strings.Join(dissentNotes, "; "))
+	}
+	return strings.Join(parts, " | ")
+}
+
+// LS returns the Manager's Language Server API client (nil-safe).
+func (m *Manager) LS() lsclient.API {
+	if m == nil {
+		return nil
+	}
+	return m.ls
 }
 
 // BucketController returns the Manager's per-bucket AIMD quota controller.
@@ -1017,6 +1066,9 @@ func (m *Manager) syncActiveConvsIndex() {
 }
 
 func (m *Manager) getLiveShallow(swarmID string) (*liveSwarm, error) {
+	if m == nil {
+		return nil, errors.New("swarm manager unavailable")
+	}
 	m.mu.RLock()
 	ls, ok := m.swarms[swarmID]
 	m.mu.RUnlock()
@@ -1287,6 +1339,9 @@ func (m *Manager) SwarmCounts() SwarmCounts {
 
 // GetSwarm returns a deep-cloned snapshot of swarmID without hydrating historical Nexum stores.
 func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
+	if m == nil {
+		return nil, false
+	}
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
 		return nil, false
@@ -5177,6 +5232,7 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 	}
 
 	now := time.Now().UTC()
+	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
 	rec.DissentPolicy = effectiveDissentPolicy
 	if len(resolvedDeps) > 0 {
 		rec.PinnedDeps = resolvedDeps
@@ -5249,10 +5305,19 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 					taskCp := cloneTask(rec)
 					witsCp := slices.Clone(witnessNames)
 					sid := ls.state.SwarmID
+					notes := reworkNotes
 					go func() {
-						dCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+						dCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 						defer cancel()
-						_ = disp.DispatchRemoteTask(dCtx, sid, memCp, taskCp, witsCp)
+						var err error
+						if rdisp, ok := disp.(RemoteTaskReworkDispatcher); ok {
+							err = rdisp.DispatchRemoteTaskWithNotes(dCtx, sid, memCp, taskCp, witsCp, notes)
+						} else {
+							err = disp.DispatchRemoteTask(dCtx, sid, memCp, taskCp, witsCp)
+						}
+						if err != nil {
+							log.Printf("[swarm] DispatchRemoteTask(swarm=%s member=%s task=%s): %v", sid, memCp.Name, taskCp.Name, err)
+						}
 					}()
 				}
 			}
@@ -5515,9 +5580,69 @@ func buildExecutionAttestationWithMetadata(mem *MemberRecord, override *nex.Exec
 	return &att
 }
 
+// AuthorizeRemoteWorkReportCodeSync authoritatively verifies that memberName is
+// an active TransportComlink member holding the live TaskLease for taskName in
+// an active swarmID, that the task is writable (!ReadOnly), and that wireGen
+// matches the authoritative live TaskRecord.Generation (rejecting any non-zero
+// mismatch and rejecting omitted wireGen==0 once Generation > 1). Returns the
+// canonical task name and authoritative live generation on success.
+func (m *Manager) AuthorizeRemoteWorkReportCodeSync(swarmID, memberName, taskName string, wireGen uint64) (string, uint64, error) {
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return "", 0, err
+	}
+	normMember := normalizeMemberName(memberName)
+	normTask := sanitizeName(taskName)
+	if normTask == "" {
+		return "", 0, errors.New("task_name is required")
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if ls.state == nil || ls.state.Status != SwarmStatusActive {
+		return "", 0, fmt.Errorf("swarm %q is not active", swarmID)
+	}
+	mem := ls.state.Members[normMember]
+	if mem == nil || mem.State == MemberStateKilled {
+		return "", 0, fmt.Errorf("remote member @%s not found or killed", memberName)
+	}
+	if mem.Transport != TransportComlink {
+		return "", 0, fmt.Errorf("member @%s is not a remote comlink member (transport=%q)", normMember, mem.Transport)
+	}
+	rec, ok := ls.state.Tasks[normTask]
+	if !ok || rec == nil {
+		return "", 0, fmt.Errorf("task %q not found", taskName)
+	}
+	if rec.Status != TaskStatusActive || rec.Lease == nil {
+		return "", 0, fmt.Errorf("task %q is not active (status=%s)", normTask, rec.Status)
+	}
+	if rec.Assignee != normMember {
+		return "", 0, fmt.Errorf("only leased worker @%s may apply code_sync on task %q (caller=@%s)", rec.Assignee, normTask, normMember)
+	}
+	if rec.ReadOnly {
+		return "", 0, fmt.Errorf("task %q is read-only and cannot accept reverse code_sync", normTask)
+	}
+	if rec.Generation == 0 {
+		return "", 0, fmt.Errorf("task %q has invalid generation 0", normTask)
+	}
+	if wireGen > 0 && wireGen != rec.Generation {
+		return "", 0, fmt.Errorf("task %q generation mismatch: wire=%d live=%d", normTask, wireGen, rec.Generation)
+	}
+	if wireGen == 0 && rec.Generation > 1 {
+		return "", 0, fmt.Errorf("task %q reverse code_sync requires explicit generation=%d on reworked task", normTask, rec.Generation)
+	}
+	return normTask, rec.Generation, nil
+}
+
 // SubmitRemoteWorkReport commits a work deliverable received from a federated
 // transport="comlink" worker through Nectere's standard signed WorkReport path.
 func (m *Manager) SubmitRemoteWorkReport(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation) (*TaskRecord, error) {
+	return m.SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot, outcome, att, 0)
+}
+
+// SubmitRemoteWorkReportForGeneration commits a work deliverable received from
+// a federated transport="comlink" worker, atomically fencing to expectedGeneration
+// (when > 0) under liveSwarm.mu to eliminate TOCTOU races across generation reclaims.
+func (m *Manager) SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation, expectedGeneration uint64) (*TaskRecord, error) {
 	ls, err := m.getLive(swarmID)
 	if err != nil {
 		return nil, err
@@ -5530,7 +5655,7 @@ func (m *Manager) SubmitRemoteWorkReport(swarmID, memberName, taskName, content,
 	}
 	convID := mem.ConversationID
 	ls.mu.Unlock()
-	return m.ReportWork(ReportWorkRequest{
+	return m.reportWorkWithExpectedGen(ReportWorkRequest{
 		SwarmID:      swarmID,
 		CallerConvID: convID,
 		TaskName:     taskName,
@@ -5539,7 +5664,7 @@ func (m *Manager) SubmitRemoteWorkReport(swarmID, memberName, taskName, content,
 		Outcome:      outcome,
 		Summary:      summary,
 		Attestation:  att,
-	})
+	}, expectedGeneration)
 }
 
 // SubmitRemoteWitnessReview commits an independent review received from a federated
@@ -5572,6 +5697,10 @@ func (m *Manager) SubmitRemoteWitnessReview(swarmID, memberName, taskName string
 // upstream inputs, signs WorkReport, applies Option C3 path-lease transitions,
 // and selectively wakes required witnesses.
 func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
+	return m.reportWorkWithExpectedGen(req, 0)
+}
+
+func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen uint64) (*TaskRecord, error) {
 	if req.Attestation != nil && strings.TrimSpace(req.Attestation.MetadataHash) != "" {
 		return nil, errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
 	}
@@ -5600,6 +5729,10 @@ func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
 	if preRec.Assignee != caller {
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("only leased worker @%s may report work on task %q (caller=@%s)", preRec.Assignee, taskName, caller)
+	}
+	if expectedGen > 0 && preRec.Generation != expectedGen {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, preRec.Generation)
 	}
 	preOutputs := slices.Clone(preRec.Outputs)
 	preWorkOutcome := req.Outcome
@@ -5765,6 +5898,10 @@ func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
 	if rec.TaskID != parentTaskID || rec.Generation != parentGen {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q generation changed concurrently during report preparation; retry", taskName)
+	}
+	if expectedGen > 0 && rec.Generation != expectedGen {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, rec.Generation)
 	}
 	if rec.DelegatedChildSwarmID != "" && !recordedSet[rec.DelegatedChildSwarmID] {
 		ls.mu.Unlock()
@@ -6156,7 +6293,9 @@ func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
 				go func() {
 					dCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 					defer cancel()
-					_ = disp.DispatchRemoteReview(dCtx, swarmID, memCp, cp, artRef.Digest, rawBytes)
+					if err := disp.DispatchRemoteReview(dCtx, swarmID, memCp, cp, artRef.Digest, rawBytes); err != nil {
+						log.Printf("[swarm] DispatchRemoteReview(swarm=%s member=%s task=%s): %v", swarmID, memCp.Name, cp.Name, err)
+					}
 				}()
 			}
 		}

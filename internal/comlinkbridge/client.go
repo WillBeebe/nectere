@@ -1048,7 +1048,11 @@ func (c *Client) Register(ctx context.Context, maxCalls int) (string, int, error
 		return "", 0, errors.New("comlinkbridge: invalid number from register")
 	}
 	if out.MaxCalls <= 0 {
-		out.MaxCalls = 1
+		if maxCalls >= 1 && maxCalls <= 32 {
+			out.MaxCalls = maxCalls
+		} else {
+			out.MaxCalls = 1
+		}
 	}
 	c.selfNumber.Store(out.Number)
 	return out.Number, out.MaxCalls, nil

@@ -2,7 +2,7 @@
   const N = (root.__nectere = root.__nectere || {});
   const {
     qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel,
-    formatShortTime, formatDateTime, elapsedBetween, shortModelLabel,
+    formatShortTime, formatDateTime, elapsedBetween, formatTokens, shortModelLabel,
     formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip,
     resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,
     hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket,
@@ -27,6 +27,10 @@
 
   function ensureUiState() {
     const st = N.state;
+    if (!(st.subSwarmExpanded instanceof Map)) st.subSwarmExpanded = new Map();
+    if (!(st.foldedDoneExpanded instanceof Set)) st.foldedDoneExpanded = new Set();
+    if (!(st.childSwarmCache instanceof Map)) st.childSwarmCache = new Map();
+    if (!(st.lastBranchExpanded instanceof Map)) st.lastBranchExpanded = new Map();
     if (!Array.isArray(st.wsWorkspaces)) st.wsWorkspaces = [];
     if (st.wsActiveReport === undefined) st.wsActiveReport = null;
     if (st.wsPeersOpen === undefined) st.wsPeersOpen = false;
@@ -54,6 +58,9 @@
     N.state.wsPeersRenderSig = '';
     N.state.swarmUsage = null;
     N.state.swarmUsageKey = '';
+    N.state.subSwarmExpanded.clear();
+    N.state.foldedDoneExpanded.clear();
+    N.state.lastBranchExpanded.clear();
     renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), null, 'Agent');
     qs('swarm-details-drawer')?.classList.add('hidden');
     qs('swarm-peers-drawer')?.classList.add('hidden');
@@ -91,6 +98,9 @@
         requestAnimationFrame(() => swarmGraph.resize());
       },
       onOpenChat: (convId) => N.api.openConversation(convId),
+      onOpenSubSwarm: (childId) => selectSwarm(childId),
+      onToggleSubSwarm: (childId) => toggleSubSwarmDock(childId),
+      onToggleFoldedDone: (taskName) => toggleFoldedDoneDock(taskName),
     });
     return swarmGraph;
   }
@@ -260,6 +270,10 @@
       if (N.state.activeSwarm?.swarm_id === sw.swarm_id) {
         N.state.swarmUsage = rep;
         renderTokenPopover(btn, pop, rep, 'Agent');
+        if (N.state.overviewMode === 'graph') {
+          N.state.lastSwarmRenderSig = '';
+          renderSwarmOverview(true);
+        }
       }
     } catch (_) {}
   }
@@ -1200,15 +1214,604 @@
     }
   }
 
+  function findTreeNode(node, swarmId) {
+    if (!node || !swarmId) return null;
+    if (node.summary?.swarm_id === swarmId) return node;
+    for (const ch of (node.children || [])) {
+      const hit = findTreeNode(ch, swarmId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function resolveChildSummary(parentSw, childId) {
+    if (!childId) return null;
+    const fromList = (N.state.swarms || []).find((s) => s.swarm_id === childId);
+    if (fromList) return fromList;
+    const cached = N.state.childSwarmCache?.get(childId)?.swarm || null;
+    if (cached) {
+      const taskVals = Object.values(cached.tasks || {});
+      return {
+        swarm_id: cached.swarm_id || childId,
+        title: cached.title || '',
+        status: cached.status || 'active',
+        depth: cached.depth || ((parentSw?.depth || 0) + 1),
+        task_count: taskVals.length,
+        accepted_tasks: taskVals.filter((t) => t?.status === 'accepted').length,
+        created_at: cached.created_at || '',
+        updated_at: cached.updated_at || '',
+      };
+    }
+    return null;
+  }
+
+  function formatSubSwarmBadge(parentSw, childId) {
+    const sum = resolveChildSummary(parentSw, childId);
+    if (!sum) return 'Sub';
+    const d = sum.depth ? `d${sum.depth}` : 'Sub';
+    const tot = sum.task_count || 0;
+    const acc = sum.accepted_tasks || 0;
+    return tot > 0 ? `${d} ${acc}/${tot}` : d;
+  }
+
+  function usageRowTotal(row) {
+    if (!row) return 0;
+    return (row.input_tokens || 0) + (row.cache_read_tokens || 0) + (row.output_tokens || 0);
+  }
+
+  function buildUsageIndex(usage) {
+    const byMember = new Map();
+    const bySwarmDirect = new Map();
+    const bySwarmMember = new Map();
+    for (const row of (usage?.breakdown || [])) {
+      const lbl = String(row.label || '').trim();
+      const tot = usageRowTotal(row);
+      if (!lbl || tot <= 0) continue;
+      if (lbl.startsWith('@')) {
+        const m = lbl.slice(1);
+        byMember.set(m, (byMember.get(m) || 0) + tot);
+        continue;
+      }
+      const sep = lbl.indexOf(':');
+      if (sep > 0) {
+        const sid = lbl.slice(0, sep);
+        const rest = lbl.slice(sep + 1);
+        bySwarmDirect.set(sid, (bySwarmDirect.get(sid) || 0) + tot);
+        if (rest.startsWith('@')) {
+          const key = `${sid}:${rest.slice(1)}`;
+          bySwarmMember.set(key, (bySwarmMember.get(key) || 0) + tot);
+        }
+      }
+    }
+    return { byMember, bySwarmDirect, bySwarmMember };
+  }
+
+  function subtreeTokenTotal(swarmId, treeNode, usageIdx, seen = new Set()) {
+    if (!swarmId || seen.has(swarmId) || !usageIdx) return 0;
+    seen.add(swarmId);
+    let tot = usageIdx.bySwarmDirect.get(swarmId) || 0;
+    const node = treeNode || (N.state.swarmTree ? findTreeNode(N.state.swarmTree, swarmId) : null);
+    for (const ch of (node?.children || [])) {
+      const cid = ch?.summary?.swarm_id;
+      if (cid) tot += subtreeTokenTotal(cid, ch, usageIdx, seen);
+    }
+    if (!node) {
+      for (const s of (N.state.swarms || [])) {
+        if (s?.parent_swarm_id === swarmId && s.swarm_id) {
+          tot += subtreeTokenTotal(s.swarm_id, null, usageIdx, seen);
+        }
+      }
+    }
+    return tot;
+  }
+
+  function ensureChildSwarmLoaded(childId, isActive = false) {
+    if (!childId) return null;
+    ensureUiState();
+    const cache = N.state.childSwarmCache;
+    const prev = cache.get(childId);
+    const now = Date.now();
+    if (prev?.loading) return prev;
+    if (prev?.swarm) {
+      const terminal = prev.swarm.status && prev.swarm.status !== 'active';
+      if (terminal || (!isActive && (now - prev.fetchedAt) < 30_000) || (now - prev.fetchedAt) < 6_000) {
+        return prev;
+      }
+    }
+    const entry = { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: prev?.fetchedAt || 0, loading: true };
+    cache.set(childId, entry);
+    N.api.fetch(`/api/swarms/${encodeURIComponent(childId)}`, { method: 'GET' })
+      .then((d) => {
+        cache.set(childId, {
+          swarm: d?.swarm || null,
+          ready: d?.ready_tasks || [],
+          fetchedAt: Date.now(),
+          loading: false,
+        });
+        if (N.state.activeSwarm && N.state.overviewMode === 'graph') {
+          N.state.lastSwarmRenderSig = '';
+          renderSwarmOverview(true);
+        }
+      })
+      .catch(() => {
+        cache.set(childId, { swarm: prev?.swarm || null, ready: prev?.ready || [], fetchedAt: Date.now(), loading: false });
+      });
+    return entry;
+  }
+
+  function toggleSubSwarmDock(childId) {
+    if (!childId) return;
+    ensureUiState();
+    const wasOpen = N.state.lastBranchExpanded.get(childId) === true;
+    const next = !wasOpen;
+    N.state.subSwarmExpanded.set(childId, next);
+    if (next) ensureChildSwarmLoaded(childId, true);
+    N.state.lastSwarmRenderSig = '';
+    renderSwarmOverview(true);
+  }
+
+  function toggleFoldedDoneDock(taskName) {
+    if (!taskName) return;
+    ensureUiState();
+    if (N.state.foldedDoneExpanded.has(taskName)) N.state.foldedDoneExpanded.delete(taskName);
+    else N.state.foldedDoneExpanded.add(taskName);
+    N.state.lastSwarmRenderSig = '';
+    renderSwarmOverview(true);
+  }
+
+  function collectTaskChildSwarmIds(sw, task, parentTreeNode) {
+    const out = [];
+    const add = (id) => {
+      if (id && id !== sw?.swarm_id && !out.includes(id)) out.push(id);
+    };
+    if (task?.delegated_child_swarm_id) add(task.delegated_child_swarm_id);
+    for (const cid of (task?.child_swarm_ids || [])) add(cid);
+    for (const ch of (parentTreeNode?.children || [])) {
+      if (ch?.summary?.parent_task_name === task?.name) add(ch.summary.swarm_id);
+    }
+    if (sw?.swarm_id && task?.name) {
+      for (const s of (N.state.swarms || [])) {
+        if (s?.parent_swarm_id === sw.swarm_id && s.parent_task_name === task.name) add(s.swarm_id);
+      }
+    }
+    return out;
+  }
+
+  function computeSubtreeStats(swarmId, treeNode, fallbackSummary, seen = new Set()) {
+    const node = treeNode || (N.state.swarmTree ? findTreeNode(N.state.swarmTree, swarmId) : null);
+    const sum = node?.summary || fallbackSummary || N.state.swarms.find((s) => s.swarm_id === swarmId) || null;
+    const baseDepth = sum?.depth || 1;
+    if (seen.has(swarmId)) {
+      return {
+        sum,
+        node,
+        depth: baseDepth,
+        maxDepth: baseDepth,
+        descendantCount: 1,
+        taskCount: sum?.task_count || 0,
+        acceptedTasks: sum?.accepted_tasks || 0,
+        subtreeTaskCount: sum?.task_count || 0,
+        subtreeAcceptedTasks: sum?.accepted_tasks || 0,
+        isHot: false,
+        hasIssue: false,
+        bucket: 'ok',
+      };
+    }
+    seen.add(swarmId);
+    const st = sum?.status || 'active';
+    const cached = N.state.childSwarmCache?.get(swarmId)?.swarm || null;
+    let hasDissent = false;
+    let hasFailed = false;
+    if (cached?.tasks) {
+      for (const ct of Object.values(cached.tasks)) {
+        if (!ct) continue;
+        if (hasBlockingDissent(ct) && (ct.status === 'reported' || ct.status === 'reviewed')) hasDissent = true;
+        if (ct.status === 'incomplete') hasFailed = true;
+      }
+    }
+    const ownAttn = (sum?.pending_attention || 0) > 0;
+    const ownActive = st === 'active';
+    let maxDepth = baseDepth;
+    let descendantCount = 1;
+    let subtreeTaskCount = sum?.task_count ?? (cached ? Object.keys(cached.tasks || {}).length : 0);
+    let subtreeAcceptedTasks = sum?.accepted_tasks ?? (cached ? Object.values(cached.tasks || {}).filter((x) => x?.status === 'accepted').length : 0);
+    let childHot = false;
+    let childIssue = false;
+
+    const childEntries = (node?.children && node.children.length)
+      ? node.children.map((ch) => ({ id: ch?.summary?.swarm_id, node: ch, summary: ch?.summary }))
+      : (N.state.swarms || [])
+          .filter((s) => s?.parent_swarm_id === swarmId && s.swarm_id)
+          .map((s) => ({ id: s.swarm_id, node: null, summary: s }));
+
+    for (const ch of childEntries) {
+      if (!ch.id) continue;
+      const cs = computeSubtreeStats(ch.id, ch.node, ch.summary, seen);
+      if (cs.maxDepth > maxDepth) maxDepth = cs.maxDepth;
+      descendantCount += cs.descendantCount;
+      subtreeTaskCount += cs.subtreeTaskCount;
+      subtreeAcceptedTasks += cs.subtreeAcceptedTasks;
+      if (cs.isHot) childHot = true;
+      if (cs.hasIssue) childIssue = true;
+    }
+
+    const hasIssue = hasDissent || hasFailed || ownAttn || childIssue;
+    const isHot = ownActive || hasIssue || childHot;
+    const bucket = (hasDissent || hasFailed)
+      ? 'failed'
+      : ownAttn
+        ? 'blocked'
+        : isHot
+          ? 'running'
+          : (st === 'cancelled' || st === 'pruned')
+            ? 'cancelled'
+            : 'ok';
+
+    return {
+      sum,
+      node,
+      depth: baseDepth,
+      maxDepth,
+      descendantCount,
+      taskCount: sum?.task_count || 0,
+      acceptedTasks: sum?.accepted_tasks || 0,
+      subtreeTaskCount,
+      subtreeAcceptedTasks,
+      isHot,
+      hasIssue,
+      bucket,
+    };
+  }
+
+  function validTimestamp(ts) {
+    if (!ts) return '';
+    const s = String(ts).trim();
+    if (!s || s.startsWith('0001-01-01')) return '';
+    if (Number.isNaN(Date.parse(s))) return '';
+    return s;
+  }
+
+  function compactElapsed(startTs, endTs) {
+    const s = validTimestamp(startTs);
+    if (!s) return '';
+    const e = endTs ? validTimestamp(endTs) : '';
+    if (endTs && !e) return '';
+    const raw = elapsedBetween(s, e);
+    return raw ? raw.replace(/\s+/g, '') : '';
+  }
+
+  function resolveMemberModelDisplay(member) {
+    if (!member || typeof member !== 'object') return '';
+    const meta = resolveModelMeta(N.state.models, member.model_enum, member.model_label, member.bucket_id);
+    const candidates = [
+      member.model_label,
+      meta?.label,
+      member.model_requested,
+      member.model,
+      member.resolved_model,
+    ];
+    for (const c of candidates) {
+      const s = String(c || '').trim();
+      if (!s) continue;
+      const lower = s.toLowerCase();
+      if (lower === 'default' || lower === 'default model' || lower === 'agent default' || lower === 'unknown') continue;
+      return s;
+    }
+    const rawEnum = String(member.model_enum || '').trim();
+    if (rawEnum) {
+      return rawEnum;
+    }
+    return '';
+  }
+
+  function compactModelTag(model) {
+    if (model && typeof model === 'object') {
+      model = resolveMemberModelDisplay(model);
+    }
+    const raw = String(model || '').trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (lower === 'default' || lower === 'default model' || lower === 'agent default' || lower === 'unknown') {
+      return '';
+    }
+    const norm = lower.replace(/[_-]+/g, ' ');
+    if (/\bopus\b/.test(norm)) return 'opus';
+    if (/\bhydrogen\b|\bhydro\b/.test(norm)) return 'hydro';
+    if (/\bneon\b/.test(norm)) return 'neon';
+    if (/\b(?:flash\s*)?lite\b/.test(norm)) return 'lite';
+    if (/\bflash\b/.test(norm)) return 'flash';
+    if (/\bfable\b/.test(norm)) return 'fable';
+    if (/\bpro\b/.test(norm)) return 'pro';
+    const short = shortModelLabel(raw).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!short || short.toLowerCase() === 'default') return '';
+    return short.length > 7 ? trim(short, 7) : short;
+  }
+
+  function buildWitnessPips(task) {
+    if (!task || typeof task !== 'object') return [];
+    const byName = new Map();
+    const addWitness = (w) => {
+      const raw = typeof w === 'object' && w ? (w.name || w.witness || '') : w;
+      const name = String(raw || '').trim().replace(/^@+/, '');
+      if (name && !byName.has(name)) {
+        byName.set(name, { state: 'pending', ts: NaN });
+      }
+    };
+    if (Array.isArray(task.required_witnesses)) {
+      for (const w of task.required_witnesses) addWitness(w);
+    }
+    if (Array.isArray(task.witnesses)) {
+      for (const w of task.witnesses) addWitness(w);
+    }
+    if (Array.isArray(task.reviews)) {
+      for (const r of task.reviews) {
+        if (!r || typeof r !== 'object') continue;
+        const name = String(r.witness || r.reviewer || r.name || '').trim().replace(/^@+/, '');
+        if (!name) continue;
+        const isDissent = typeof r.dissent === 'boolean'
+          ? r.dissent
+          : String(r.verdict || '').toLowerCase() === 'dissent';
+        const state = isDissent ? 'dissent' : 'approve';
+        const tsStr = validTimestamp(r.timestamp);
+        const curTs = tsStr ? Date.parse(tsStr) : NaN;
+        const prev = byName.get(name);
+        if (prev && Number.isFinite(prev.ts) && Number.isFinite(curTs) && curTs < prev.ts) {
+          continue;
+        }
+        byName.set(name, { state, ts: curTs });
+      }
+    }
+    return Array.from(byName.entries(), ([name, info]) => ({ name, state: info.state }));
+  }
+
+  function taskDurationLabel(task, swarmStatus) {
+    if (!task || typeof task !== 'object') return '';
+    const st = String(task.status || '').toLowerCase();
+    const claimedAt = validTimestamp(task.claimed_at);
+    const isPreClaim = st === 'unclaimed' || st === 'waiting_deps' || st === 'waiting_gate' || st === 'waiting_paths';
+    if (isPreClaim && !claimedAt) return '';
+    const startTs = claimedAt || validTimestamp(task.created_at);
+    if (!startTs) return '';
+    const isTerminal = st === 'accepted' || st === 'rejected' || st === 'incomplete';
+    const swarmEnded = Boolean(swarmStatus && String(swarmStatus).toLowerCase() !== 'active');
+    let endTs = '';
+    if (isTerminal || swarmEnded) {
+      endTs = validTimestamp(task.resolved_at) ||
+        validTimestamp(task.updated_at) ||
+        validTimestamp(task.reported_at) ||
+        validTimestamp(task.phase_entered_at);
+      if (!endTs) return '';
+    }
+    return compactElapsed(startTs, endTs);
+  }
+
+  function summarizeChildWitnesses(childSnap) {
+    if (!childSnap?.tasks) return '';
+    let approve = 0;
+    let dissent = 0;
+    let total = 0;
+    for (const ct of Object.values(childSnap.tasks)) {
+      if (!ct) continue;
+      for (const pip of buildWitnessPips(ct)) {
+        total += 1;
+        if (pip.state === 'approve') approve += 1;
+        else if (pip.state === 'dissent') dissent += 1;
+      }
+    }
+    if (!total) return '';
+    return dissent > 0 ? `w:${approve}/${total}✓ ${dissent}!` : `w:${approve}/${total}✓`;
+  }
+
+  function buildBranchDescriptor(childId, parentSw, parentTreeNode, usageIdx, depthBudget, autoExpandHot, seenIds) {
+    const childNode = (parentTreeNode?.children || []).find((c) => c?.summary?.swarm_id === childId) || (N.state.swarmTree ? findTreeNode(N.state.swarmTree, childId) : null);
+    const stats = computeSubtreeStats(childId, childNode, resolveChildSummary(parentSw, childId));
+    const explicit = N.state.subSwarmExpanded.has(childId) ? N.state.subSwarmExpanded.get(childId) : null;
+    const expanded = explicit !== null ? explicit : Boolean(autoExpandHot && stats.isHot && depthBudget > 0);
+    N.state.lastBranchExpanded.set(childId, expanded);
+
+    const depthLabel = stats.maxDepth > stats.depth ? `d=${stats.depth}..${stats.maxDepth}` : `d=${stats.depth}`;
+    const acc = stats.subtreeAcceptedTasks;
+    const tot = stats.subtreeTaskCount;
+    const glyphMark = stats.bucket === 'ok' ? ' ✓' : stats.bucket === 'failed' ? ' !' : stats.bucket === 'running' ? ' ●' : '';
+    const statLabel = tot > 0 ? `${acc}/${tot}${glyphMark}` : (stats.sum?.status === 'pruned' ? 'Pruned' : formatStatusLabel(stats.sum?.status || 'active'));
+    const tokNum = subtreeTokenTotal(childId, childNode, usageIdx);
+    const tokenLabel = tokNum > 0 ? formatTokens(tokNum) : '';
+
+    const prevCached = N.state.childSwarmCache?.get(childId)?.swarm || null;
+    const brCreatedAt = stats.sum?.created_at || prevCached?.created_at || '';
+    const brStatus = stats.sum?.status || prevCached?.status || 'active';
+    const brUpdatedAt = stats.sum?.updated_at || prevCached?.updated_at || '';
+    const brEndTs = brStatus === 'active' ? '' : brUpdatedAt;
+    const durationLabel = (brStatus !== 'active' && !validTimestamp(brEndTs))
+      ? ''
+      : compactElapsed(brCreatedAt, brEndTs);
+
+    const br = {
+      swarmId: childId,
+      title: stats.sum?.title || trim(childId, 14),
+      depth: stats.depth,
+      maxDepth: stats.maxDepth,
+      depthLabel,
+      descendantCount: stats.descendantCount,
+      taskCount: stats.taskCount,
+      acceptedTasks: stats.acceptedTasks,
+      subtreeTaskCount: tot,
+      subtreeAcceptedTasks: acc,
+      isHot: stats.isHot,
+      bucket: stats.bucket,
+      statLabel,
+      tokenTotal: tokNum,
+      tokenLabel,
+      durationLabel,
+      witnessSummary: summarizeChildWitnesses(prevCached),
+      expanded,
+      loading: false,
+      tasks: [],
+      orphanDock: null,
+    };
+
+    if (expanded && depthBudget > 0 && !seenIds.has(childId)) {
+      const nextSeen = new Set(seenIds);
+      nextSeen.add(childId);
+      const cachedEntry = ensureChildSwarmLoaded(childId, stats.isHot);
+      const childSnap = cachedEntry?.swarm || null;
+      br.loading = Boolean(cachedEntry?.loading && !childSnap);
+      const claimedChildIds = new Set();
+
+      if (childSnap) {
+        if (!br.durationLabel && childSnap.created_at) {
+          const cs = childSnap.status || 'active';
+          const ce = cs === 'active' ? '' : (childSnap.updated_at || '');
+          if (cs === 'active' || validTimestamp(ce)) {
+            br.durationLabel = compactElapsed(childSnap.created_at, ce);
+          }
+        }
+        br.witnessSummary = summarizeChildWitnesses(childSnap);
+        const order = (childSnap.task_order && childSnap.task_order.length)
+          ? childSnap.task_order
+          : Object.keys(childSnap.tasks || {});
+        const pendingAttn = new Set((childSnap.attention || []).filter((e) => e.pending && e.member_name).map((e) => e.member_name));
+        for (const tName of order) {
+          const ct = childSnap.tasks?.[tName];
+          if (!ct) continue;
+          const hasAttn = Boolean(ct.assignee && pendingAttn.has(ct.assignee));
+          const cBucket = taskBucket(ct, hasAttn);
+          const dissent = hasBlockingDissent(ct);
+          const stWord = hasAttn
+            ? 'Approval'
+            : (dissent && (ct.status === 'reported' || ct.status === 'reviewed'))
+              ? 'Dissent'
+              : formatStatusLabel(ct.status);
+          const mTok = ct.assignee ? (usageIdx.bySwarmMember.get(`${childId}:${ct.assignee}`) || 0) : 0;
+          const cMember = ct.assignee ? (childSnap.members?.[ct.assignee] || null) : null;
+          const cModelTag = compactModelTag(resolveMemberModelDisplay(cMember));
+          const cWitnessPips = buildWitnessPips(ct);
+          const cDurationLabel = taskDurationLabel(ct, childSnap.status);
+          const cGenNum = ct.generation || 1;
+          const cGenLabel = `g${cGenNum}`;
+          const cIsRetry = cGenNum > 1;
+          const grandKids = collectTaskChildSwarmIds(childSnap, ct, childNode);
+          grandKids.forEach((gk) => claimedChildIds.add(gk));
+          const subDock = grandKids.length
+            ? buildDockFromChildIds(`${childId}:${ct.name}`, grandKids, childSnap, childNode, usageIdx, depthBudget - 1, nextSeen)
+            : null;
+          br.tasks.push({
+            name: ct.name,
+            title: ct.name,
+            subtitle: ct.assignee ? `@${ct.assignee} · ${stWord}` : stWord,
+            bucket: cBucket,
+            modelTag: cModelTag,
+            witnessPips: cWitnessPips,
+            tokenLabel: mTok > 0 ? formatTokens(mTok) : '',
+            durationLabel: cDurationLabel,
+            genLabel: cGenLabel,
+            isRetry: cIsRetry,
+            dock: subDock,
+          });
+        }
+      }
+
+      const orphanIds = (childNode?.children && childNode.children.length)
+        ? childNode.children.map((c) => c?.summary?.swarm_id).filter((cid) => cid && !claimedChildIds.has(cid))
+        : (N.state.swarms || [])
+            .filter((s) => s?.parent_swarm_id === childId && s.swarm_id && !claimedChildIds.has(s.swarm_id))
+            .map((s) => s.swarm_id);
+      if (orphanIds.length) {
+        br.orphanDock = buildDockFromChildIds(`${childId}:__orphans`, orphanIds, childSnap || parentSw, childNode, usageIdx, depthBudget - 1, nextSeen);
+      }
+    }
+    return br;
+  }
+
+  function buildDockSig(dock) {
+    if (!dock) return '';
+    const brSig = (b) => [
+      b.swarmId,
+      b.expanded ? 1 : 0,
+      b.loading ? 1 : 0,
+      b.bucket,
+      b.statLabel,
+      b.tokenLabel,
+      b.durationLabel || '',
+      b.witnessSummary || '',
+      (b.tasks || []).map((t) => {
+        const pipsSig = (t.witnessPips || []).map((p) => `${p.name}=${p.state}`).join(';');
+        return `${t.name}:${t.bucket}:${t.modelTag || ''}:${t.tokenLabel || ''}:${t.durationLabel || ''}:${t.genLabel || ''}:${t.isRetry ? 1 : 0}:${pipsSig}:${buildDockSig(t.dock)}`;
+      }).join(','),
+      buildDockSig(b.orphanDock),
+    ].join('~');
+    return [
+      dock.bucket,
+      dock.foldedExpanded ? 1 : 0,
+      (dock.branches || []).map(brSig).join('+'),
+      (dock.foldedDone || []).map((f) => `${f.swarmId}:${f.statLabel}:${f.tokenLabel}:${f.durationLabel || ''}:${f.witnessSummary || ''}`).join('+'),
+    ].join('#');
+  }
+
+  // Option K (Smart Adaptive F+H):
+  // - 1 child swarm -> compact single stacked dock (collapses green when done; auto-expands when hot).
+  // - N child swarms -> hot or explicitly expanded branches on top; completed siblings folded into
+  //   a single green stacked card at the bottom.
+  function buildDockFromChildIds(dockKey, childIds, parentSw, parentTreeNode, usageIdx, depthBudget, seenIds = new Set()) {
+    if (!childIds || !childIds.length) return null;
+    const isMulti = childIds.length >= 2;
+    const all = childIds.map((cid) =>
+      buildBranchDescriptor(cid, parentSw, parentTreeNode, usageIdx, depthBudget, true, seenIds)
+    );
+
+    let branches = [];
+    let foldedDone = [];
+    if (!isMulti) {
+      branches = all;
+    } else {
+      for (const br of all) {
+        const userOpened = N.state.subSwarmExpanded.get(br.swarmId) === true;
+        if (br.isHot || userOpened) branches.push(br);
+        else foldedDone.push(br);
+      }
+    }
+
+    const foldedAcc = foldedDone.reduce((s, b) => s + (b.subtreeAcceptedTasks || 0), 0);
+    const foldedTot = foldedDone.reduce((s, b) => s + (b.subtreeTaskCount || 0), 0);
+    const foldedTok = foldedDone.reduce((s, b) => s + (b.tokenTotal || 0), 0);
+    const hasFailed = all.some((b) => b.bucket === 'failed');
+    const hasBlocked = all.some((b) => b.bucket === 'blocked');
+    const hasRunning = all.some((b) => b.bucket === 'running');
+    const dockBucket = hasFailed ? 'failed' : hasBlocked ? 'blocked' : hasRunning ? 'running' : 'ok';
+
+    const dock = {
+      taskName: dockKey,
+      bucket: dockBucket,
+      branches,
+      foldedDone,
+      foldedExpanded: N.state.foldedDoneExpanded.has(dockKey),
+      foldedStatLabel: foldedTot > 0 ? `${foldedAcc}/${foldedTot} ✓` : `${foldedDone.length} done ✓`,
+      foldedTokenLabel: foldedTok > 0 ? formatTokens(foldedTok) : '',
+    };
+    dock.sig = buildDockSig(dock);
+    return dock;
+  }
+
   function renderSwarmGraph(sw, tasks, accords, pendingSet, immediate) {
+    ensureUiState();
     const nodes = [];
     const edges = [];
+    const usageIdx = buildUsageIndex(N.state.swarmUsage);
+    const parentTreeNode = N.state.swarmTree ? findTreeNode(N.state.swarmTree, sw.swarm_id) : null;
+    const memberTaskCounts = new Map();
+    for (const t of tasks) {
+      if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
+    }
+    let hasSubSwarmDock = false;
 
     for (const t of tasks) {
       const hasAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
       const bucket = taskBucket(t, hasAttn);
       const dissent = hasBlockingDissent(t);
-      const genTag = (t.generation || 1) > 1 ? `g${t.generation} · ` : '';
+      const genNum = t.generation || 1;
+      const genLabel = `g${genNum}`;
+      const isRetry = genNum > 1;
+      const genTag = isRetry ? `${genLabel} · ` : '';
       const isReady = N.state.activeSwarmReady.includes(t.name);
       const statusWord = hasAttn
         ? 'Needs approval'
@@ -1217,7 +1820,39 @@
           : (!t.assignee && isReady)
             ? 'Ready'
             : formatStatusLabel(t.status);
-      const convId = t.assignee ? (sw.members?.[t.assignee]?.conversation_id || '') : '';
+      const member = t.assignee ? (sw.members?.[t.assignee] || null) : null;
+      const modelDisplay = resolveMemberModelDisplay(member);
+      const modelTag = compactModelTag(modelDisplay);
+      const witnessPips = buildWitnessPips(t);
+      const durationLabel = taskDurationLabel(t, sw.status);
+      const convId = member?.conversation_id || '';
+      const childIds = collectTaskChildSwarmIds(sw, t, parentTreeNode);
+      const dock = childIds.length
+        ? buildDockFromChildIds(t.name, childIds, sw, parentTreeNode, usageIdx, 4, new Set([sw.swarm_id]))
+        : null;
+      if (dock) hasSubSwarmDock = true;
+      const childId = childIds.length ? childIds[childIds.length - 1] : '';
+      const subSwarmBadge = (!dock && childId) ? formatSubSwarmBadge(sw, childId) : '';
+      const memberTok = t.assignee ? (usageIdx.byMember.get(t.assignee) || 0) : 0;
+      const sharedCount = t.assignee ? (memberTaskCounts.get(t.assignee) || 1) : 1;
+      const childTokSum = childIds.reduce((s, cid) => s + subtreeTokenTotal(cid, null, usageIdx), 0);
+      const displayTok = memberTok + childTokSum;
+      const tokenLabel = displayTok > 0 ? formatTokens(displayTok) : '';
+      let tokTip = '';
+      if (displayTok > 0) {
+        const tokNotes = [];
+        if (childTokSum > 0) tokNotes.push(`worker ${formatTokens(memberTok)} + sub-swarms ${formatTokens(childTokSum)}`);
+        if (sharedCount > 1) tokNotes.push(`shared across ${sharedCount} @${t.assignee} tasks`);
+        tokTip = `\nTokens: ${formatTokens(displayTok)}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}`;
+      }
+      const telParts = [];
+      if (modelDisplay || modelTag) telParts.push(`Model: ${modelDisplay || modelTag}`);
+      if (durationLabel) telParts.push(`Duration: ${durationLabel}`);
+      telParts.push(`Gen: ${genLabel}${isRetry ? ' (retry)' : ''}`);
+      const telTip = telParts.length ? `\n${telParts.join(' · ')}` : '';
+      const witTip = witnessPips.length
+        ? `\nWitnesses: ${witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}`
+        : '';
       const subtitle = t.assignee
         ? `@${t.assignee} · ${genTag}${statusWord}`
         : `${genTag}${statusWord}`;
@@ -1226,11 +1861,21 @@
         kind: 'task',
         id: t.name,
         shape: 'rect',
+        dense: true,
         title: t.name,
         subtitle,
-        tooltip: `${t.name} — ${subtitle}${t.purpose ? `\n${trim(t.purpose, 140)}` : ''}${convId ? '\nDouble-click to open chat' : ''}`,
+        tooltip: `${t.name} — ${subtitle}${telTip}${witTip}${tokTip}${childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : ''}${t.purpose ? `\n${trim(t.purpose, 140)}` : ''}${convId ? '\nDouble-click to open chat' : ''}`,
         bucket,
         convId,
+        modelTag,
+        witnessPips,
+        tokenLabel,
+        durationLabel,
+        genLabel,
+        isRetry,
+        subSwarmId: dock ? '' : childId,
+        subSwarmBadge,
+        dock,
       });
     }
 
@@ -1302,6 +1947,7 @@
     if (hasHandoff) legend.push({ swatch: '<span class="leg-line"></span>', label: 'Task handoff' });
     if (hasEvidence) legend.push({ swatch: '<span class="leg-line dot"></span>', label: 'Evidence attestation' });
     if (hasGate || accords.length) legend.push({ swatch: '<span class="leg-hex"></span>', label: 'Accord gate' });
+    if (hasSubSwarmDock) legend.push({ swatch: '<span class="leg-line dot"></span>', label: 'Child swarm dock' });
 
     const filtered = N.state.overviewScope === 'issues' || Boolean(qs('ov-task-filter-text')?.value);
     ensureGraph().update({

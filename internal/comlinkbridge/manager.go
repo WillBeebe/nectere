@@ -134,9 +134,11 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
 		if dh, dhErr := AttachInboundDaemonHandler(b, swarms, InboundDaemonOptions{
-			DataDir:       dataDir,
-			DefaultGitDir: "",
-			GitRemote:     cfg.GitRemote,
+			DataDir:          dataDir,
+			DefaultGitDir:    strings.TrimSpace(os.Getenv(EnvComlinkDefaultGitDir)),
+			GitRemote:        cfg.GitRemote,
+			LS:               swarms.LS(),
+			PermissionPolicy: strings.TrimSpace(os.Getenv(EnvInboundPolicy)),
 		}); dhErr == nil {
 			b.DaemonHandler = dh
 		}

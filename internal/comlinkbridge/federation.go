@@ -4,13 +4,16 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +31,7 @@ const (
 
 	EnvAllowedParents           = "NECTERE_COMLINK_ALLOWED_PARENTS"
 	FederationStateFilename     = "comlink_federation.json"
+	FederationDaemonKeyFilename = "comlink_daemon.key"
 	DefaultHelloTimeout              = 2 * time.Second
 	DefaultHeartbeatInterval         = 15 * time.Second
 	DefaultWorkspaceAnnounceInterval = 30 * time.Second
@@ -93,6 +97,26 @@ var (
 type SwarmFederationAPI interface {
 	SubmitRemoteWorkReport(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation) (*swarm.TaskRecord, error)
 	SubmitRemoteWitnessReview(swarmID, memberName, taskName string, dissent bool, assessment string, att *nex.ExecutionAttestation) (*swarm.TaskRecord, error)
+}
+
+// swarmSnapshotGetter is an optional capability interface satisfied by *swarm.Manager
+// (and omitted safely by minimal mock SwarmFederationAPI implementations in tests)
+// to fetch parent swarm workspace URIs and default permission policy during dispatch.
+type swarmSnapshotGetter interface {
+	GetSwarm(swarmID string) (*swarm.SwarmSnapshot, bool)
+}
+
+// remoteWorkReportAuthorizer is satisfied by *swarm.Manager to enforce authoritative
+// fail-closed swarm/member/lease/assignee/read-only/generation verification strictly
+// BEFORE OnWorkReportCodeSync can apply remote code into the parent repository.
+type remoteWorkReportAuthorizer interface {
+	AuthorizeRemoteWorkReportCodeSync(swarmID, memberName, taskName string, wireGen uint64) (canonicalTask string, liveGen uint64, err error)
+}
+
+// remoteWorkReportGenSubmitter is satisfied by *swarm.Manager to atomically fence
+// SubmitRemoteWorkReport against expectedGeneration under liveSwarm.mu.
+type remoteWorkReportGenSubmitter interface {
+	SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation, expectedGeneration uint64) (*swarm.TaskRecord, error)
 }
 
 // HostCapacity advertises a remote Nectere host daemon's live worker slots,
@@ -170,6 +194,7 @@ type RemoteDispatchRecord struct {
 	SwarmID      string    `json:"swarm_id"`
 	MemberName   string    `json:"member_name"`
 	TaskName     string    `json:"task_name"`
+	Generation   uint64    `json:"generation,omitempty"`
 	PeerNumber   string    `json:"peer_number"`
 	DispatchedAt time.Time `json:"dispatched_at"`
 }
@@ -235,6 +260,18 @@ type remoteOpMessage struct {
 	ArtifactPreview    string   `json:"artifact_preview,omitempty"`
 	ArtifactTransferID string   `json:"artifact_transfer_id,omitempty"`
 	ArtifactSHA256     string   `json:"artifact_sha256,omitempty"`
+	Brief              string   `json:"brief,omitempty"`
+	Agent              string   `json:"agent,omitempty"`
+	ModelRequested     string   `json:"model_requested,omitempty"`
+	ModelEnum          string   `json:"model_enum,omitempty"`
+	ModelLabel         string   `json:"model_label,omitempty"`
+	CostTier           string   `json:"cost_tier,omitempty"`
+	PermissionPolicy   string   `json:"permission_policy,omitempty"`
+	WorkspaceURIs      []string `json:"workspace_uris,omitempty"`
+	OwnedPaths         []string `json:"owned_paths,omitempty"`
+	ReadPaths          []string `json:"read_paths,omitempty"`
+	ReadOnly           bool     `json:"read_only,omitempty"`
+	ReworkNotes        string   `json:"rework_notes,omitempty"`
 
 	// Signed host_hello challenge & heartbeat/capacity fields
 	DaemonPub        *nex.Public   `json:"daemon_pub,omitempty"`
@@ -270,8 +307,9 @@ type remoteOpMessage struct {
 	ProofArchiveSHA256     string          `json:"proof_archive_sha256,omitempty"`
 
 	// Hybrid code sync, chunking & backpressure
-	CodeSync   *CodeSyncSpec     `json:"code_sync,omitempty"`
-	Chunk      *ChunkFrame       `json:"chunk,omitempty"`
+	CodeSync       *CodeSyncSpec     `json:"code_sync,omitempty"`
+	CodeSyncSHA256 string            `json:"code_sync_sha256,omitempty"`
+	Chunk          *ChunkFrame       `json:"chunk,omitempty"`
 	Ack        *ChunkAck         `json:"ack,omitempty"`
 	QueueDepth int               `json:"queue_depth,omitempty"`
 	Dropped    uint64            `json:"dropped,omitempty"`
@@ -374,19 +412,21 @@ type InboundMessageContext struct {
 // FederationHooks exposes clean raw-JSON callbacks on FederationBridge for
 // Wave-3 InboundDaemonHandler wiring (t7b_comlink_daemon_wiring).
 type FederationHooks struct {
-	OnTaskDispatch       func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnReviewRequest      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnChildSwarmDispatch func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
-	OnChildSwarmPrune    func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
-	OnChildRollupReturn  func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
-	OnBlackboardPromote  func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
-	OnAccordVoteRequest  func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
-	OnAccordVoteSubmit   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
-	OnBoardDelta         func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
-	OnHostCapacity       func(ctx context.Context, peerNumber string, cap HostCapacity)
-	OnRemoteTokenUsage   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
-	OnRepoSyncProbe      func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
-	OnTransferComplete     func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
+	OnTaskDispatch          func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnReviewRequest         func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnWorkReportCodeSync    func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
+	OnChildSwarmDispatch    func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
+	OnChildSwarmPrune       func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
+	OnChildRollupReturn     func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
+	OnBlackboardPromote     func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
+	OnAccordVoteRequest     func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
+	OnAccordVoteSubmit      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
+	OnBoardDelta            func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
+	OnHostCapacity          func(ctx context.Context, peerNumber string, cap HostCapacity)
+	OnRemoteTokenUsage      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
+	OnRepoSyncProbe         func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
+	OnRepoSyncProbeWithURIs func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
+	OnTransferComplete      func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
 	OnBackpressure         func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
 	OnLeaseExpired         func(rec RemoteDispatchRecord)
 	OnWorkspaceAnnounce    func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
@@ -547,6 +587,7 @@ func (c *msgIDCache) Len() int {
 type completedTransferEntry struct {
 	kind       string
 	sha256Hex  string
+	memberName string
 	data       []byte
 	receivedAt time.Time
 }
@@ -661,7 +702,13 @@ type FederationBridge struct {
 	wsSendMu         sync.Mutex
 }
 
-var _ swarm.WorkspaceMeshDispatcher = (*FederationBridge)(nil)
+var (
+	_ swarm.FederationDispatcher       = (*FederationBridge)(nil)
+	_ swarm.RemoteTaskReworkDispatcher = (*FederationBridge)(nil)
+	_ swarm.WorkspaceMeshDispatcher    = (*FederationBridge)(nil)
+	_ remoteWorkReportAuthorizer       = (*swarm.Manager)(nil)
+	_ remoteWorkReportGenSubmitter     = (*swarm.Manager)(nil)
+)
 
 // NewFederationBridge builds a federated Comlink worker/verifier dispatcher with default options.
 func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationBridge {
@@ -675,19 +722,6 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 // NewFederationBridgeWithOptions builds a FederationBridge with explicit persistence,
 // allowlist, timeout, and hook configuration.
 func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
-	var id nex.Identity
-	var pub nex.Public
-	if opts.DaemonIdentity != nil {
-		id = *opts.DaemonIdentity
-		pub, _ = id.Public()
-	} else {
-		var err error
-		id, err = nex.NewIdentity()
-		if err == nil {
-			pub, _ = id.Public()
-		}
-	}
-
 	helloTimeout := opts.HelloTimeout
 	if helloTimeout <= 0 {
 		helloTimeout = DefaultHelloTimeout
@@ -749,8 +783,17 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	}
 
 	statePath := ""
-	if strings.TrimSpace(opts.DataDir) != "" {
-		statePath = filepath.Join(strings.TrimSpace(opts.DataDir), FederationStateFilename)
+	dir := strings.TrimSpace(opts.DataDir)
+	if dir != "" {
+		statePath = filepath.Join(dir, FederationStateFilename)
+	}
+	var id nex.Identity
+	var pub nex.Public
+	if opts.DaemonIdentity != nil {
+		id = *opts.DaemonIdentity
+		pub, _ = id.Public()
+	} else {
+		id, pub = loadOrCreateDaemonIdentity(dir)
 	}
 
 	selfNum := strings.TrimSpace(opts.SelfNumber)
@@ -1508,9 +1551,295 @@ func (f *FederationBridge) RegisterRemoteMember(ctx context.Context, swarmID str
 	return callID, nil
 }
 
+func (f *FederationBridge) swarmMetadata(swarmID string) (workspaceURIs []string, permissionPolicy string) {
+	if f == nil || f.swarms == nil || swarmID == "" {
+		return nil, ""
+	}
+	if rv := reflect.ValueOf(f.swarms); rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return nil, ""
+	}
+	getter, ok := f.swarms.(swarmSnapshotGetter)
+	if !ok {
+		return nil, ""
+	}
+	snap, found := getter.GetSwarm(swarmID)
+	if !found || snap == nil {
+		return nil, ""
+	}
+	if len(snap.WorkspaceURIs) > 0 {
+		workspaceURIs = append([]string(nil), snap.WorkspaceURIs...)
+	}
+	return workspaceURIs, snap.PermissionPolicy
+}
+
+// PeerCapacity returns the latest advertised HostCapacity for peerNumber, if known.
+func (f *FederationBridge) PeerCapacity(peerNumber string) (HostCapacity, bool) {
+	if f == nil || strings.TrimSpace(peerNumber) == "" {
+		return HostCapacity{}, false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.circuits[strings.TrimSpace(peerNumber)]
+	if c == nil {
+		return HostCapacity{}, false
+	}
+	return cloneHostCapacity(c.capacity), true
+}
+
+func resolveLocalGitRepoFromURIs(ctx context.Context, wsURIs []string) (repoDir, repoFP string) {
+	for _, raw := range wsURIs {
+		localPath := workspaceURIToLocalPath(raw)
+		if localPath == "" {
+			continue
+		}
+		st, err := os.Stat(localPath)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		fp, err := ComputeRepoFingerprint(ctx, localPath)
+		if err != nil || strings.TrimSpace(fp) == "" {
+			continue
+		}
+		resolvedDir := filepath.Clean(localPath)
+		if topOut, topErr := runHardenedGit(ctx, localPath, "rev-parse", "--path-format=absolute", "--show-toplevel", "--"); topErr == nil {
+			lines := strings.Split(topOut, "\n")
+			if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
+				resolvedDir = filepath.Clean(strings.TrimSpace(lines[0]))
+			}
+		}
+		return resolvedDir, strings.TrimSpace(fp)
+	}
+	return "", ""
+}
+
+func verifyCompletedCodeSyncTransfer(xfer *completedTransferEntry, expectedSHA256 string) error {
+	if xfer == nil {
+		return fmt.Errorf("%w: missing completed code_sync transfer", ErrInvalidChunk)
+	}
+	if xfer.kind != "" && xfer.kind != ChunkKindGitBundle {
+		return fmt.Errorf("%w: unexpected code_sync transfer kind %q (want %q)", ErrInvalidChunk, xfer.kind, ChunkKindGitBundle)
+	}
+	sum := sha256.Sum256(xfer.data)
+	actualHex := hex.EncodeToString(sum[:])
+	if xfer.sha256Hex != "" && !strings.EqualFold(xfer.sha256Hex, actualHex) {
+		return fmt.Errorf("%w: reassembled code_sync bytes sha256=%s != transfer=%s", ErrTransferChecksumMismatch, actualHex, xfer.sha256Hex)
+	}
+	if expected := strings.TrimSpace(expectedSHA256); expected != "" && !strings.EqualFold(actualHex, expected) {
+		return fmt.Errorf("%w: code_sync sha256=%s != expected=%s", ErrTransferChecksumMismatch, actualHex, expected)
+	}
+	return nil
+}
+
+func isValidRemoteWorkOutcome(o nex.WorkOutcome) bool {
+	switch o {
+	case "", nex.WorkCompleted, nex.WorkAttempted, nex.WorkFailedSafely, nex.WorkSpecDefect:
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *FederationBridge) dropCompletedTransferIfOwnedLocked(xferKey, memberName string) {
+	if xferKey == "" {
+		return
+	}
+	ent, ok := f.completedXfers[xferKey]
+	if !ok || ent == nil {
+		return
+	}
+	if ent.memberName == "" || ent.memberName == normalizeMember(memberName) {
+		delete(f.completedXfers, xferKey)
+	}
+}
+
+func (f *FederationBridge) dropCompletedTransferIfOwned(peerNum, transferID, memberName string) {
+	if f == nil || transferID == "" {
+		return
+	}
+	xferKey := scopedTransferKey(peerNum, transferID)
+	f.mu.Lock()
+	f.dropCompletedTransferIfOwnedLocked(xferKey, memberName)
+	f.mu.Unlock()
+}
+
+// authorizeWorkReportCodeSync fails closed unless f.swarms authoritatively confirms
+// that memberName is an active TransportComlink member holding the live TaskLease
+// for taskName in an active swarm, that the task is writable (!ReadOnly), that wireGen
+// matches the authoritative live TaskRecord.Generation (never trusting wire over live),
+// and that csSpec satisfies reverse code-sync mode/SHA/disjoint-ref constraints.
+func (f *FederationBridge) authorizeWorkReportCodeSync(swarmID, memberName, taskName string, wireGen uint64, csSpec *CodeSyncSpec) (string, uint64, error) {
+	if f == nil || f.swarms == nil {
+		return "", 0, errors.New("swarm manager unavailable for authoritative code_sync authorization")
+	}
+	if rv := reflect.ValueOf(f.swarms); rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return "", 0, errors.New("swarm manager unavailable for authoritative code_sync authorization")
+	}
+	if csSpec == nil {
+		return "", 0, fmt.Errorf("%w: nil code_sync spec", ErrInvalidGitSpec)
+	}
+	var (
+		canonicalTask string
+		liveGen       uint64
+		err           error
+	)
+	if auth, ok := f.swarms.(remoteWorkReportAuthorizer); ok {
+		canonicalTask, liveGen, err = auth.AuthorizeRemoteWorkReportCodeSync(swarmID, memberName, taskName, wireGen)
+		if err != nil {
+			return "", 0, err
+		}
+	} else if getter, ok := f.swarms.(swarmSnapshotGetter); ok {
+		snap, found := getter.GetSwarm(swarmID)
+		if !found || snap == nil {
+			return "", 0, fmt.Errorf("swarm %q not found", swarmID)
+		}
+		if snap.Status != swarm.SwarmStatusActive {
+			return "", 0, fmt.Errorf("swarm %q is not active (status=%s)", swarmID, snap.Status)
+		}
+		normMem := normalizeMember(memberName)
+		mem := snap.Members[normMem]
+		if mem == nil || mem.State == swarm.MemberStateKilled {
+			return "", 0, fmt.Errorf("remote member @%s not found or killed", memberName)
+		}
+		if mem.Transport != swarm.TransportComlink {
+			return "", 0, fmt.Errorf("member @%s is not a remote comlink member (transport=%q)", normMem, mem.Transport)
+		}
+		rec := snap.Tasks[strings.TrimSpace(taskName)]
+		if rec == nil {
+			return "", 0, fmt.Errorf("task %q not found", taskName)
+		}
+		if rec.Status != swarm.TaskStatusActive || rec.Lease == nil {
+			return "", 0, fmt.Errorf("task %q is not active (status=%s)", rec.Name, rec.Status)
+		}
+		if normalizeMember(rec.Assignee) != normMem {
+			return "", 0, fmt.Errorf("only leased worker @%s may apply code_sync on task %q (caller=@%s)", rec.Assignee, rec.Name, normMem)
+		}
+		if rec.ReadOnly {
+			return "", 0, fmt.Errorf("task %q is read-only and cannot accept reverse code_sync", rec.Name)
+		}
+		if rec.Generation == 0 {
+			return "", 0, fmt.Errorf("task %q has invalid generation 0", rec.Name)
+		}
+		if wireGen > 0 && wireGen != rec.Generation {
+			return "", 0, fmt.Errorf("task %q generation mismatch: wire=%d live=%d", rec.Name, wireGen, rec.Generation)
+		}
+		if wireGen == 0 && rec.Generation > 1 {
+			return "", 0, fmt.Errorf("task %q reverse code_sync requires explicit generation=%d on reworked task", rec.Name, rec.Generation)
+		}
+		canonicalTask = rec.Name
+		liveGen = rec.Generation
+	} else {
+		return "", 0, errors.New("swarm API lacks authoritative lease/generation verification for reverse code_sync")
+	}
+	if canonicalTask == "" || liveGen == 0 || liveGen > 999999 {
+		return "", 0, fmt.Errorf("%w: invalid authoritative task/generation (%q, %d)", ErrInvalidGitSpec, canonicalTask, liveGen)
+	}
+	switch csSpec.Mode {
+	case CodeSyncModeGitBundle:
+	case CodeSyncModeGitRef:
+		expectedRef, rErr := BuildDisjointRefName(swarmID, canonicalTask, int(liveGen), CodeSyncDirectionOut)
+		if rErr != nil {
+			return "", 0, rErr
+		}
+		if csSpec.RefName != expectedRef {
+			return "", 0, fmt.Errorf("%w: reverse git_ref %q does not match expected %q", ErrInvalidGitSpec, csSpec.RefName, expectedRef)
+		}
+	default:
+		return "", 0, fmt.Errorf("%w: unsupported reverse code_sync mode %q", ErrInvalidGitSpec, csSpec.Mode)
+	}
+	if csSpec.CommitSHA != "" {
+		if err := ValidateGitSHA(csSpec.CommitSHA); err != nil {
+			return "", 0, err
+		}
+	}
+	if csSpec.BaseSHA != "" {
+		if err := ValidateGitSHA(csSpec.BaseSHA); err != nil {
+			return "", 0, err
+		}
+	}
+	return canonicalTask, liveGen, nil
+}
+
+func (f *FederationBridge) prepareTaskForwardCodeSync(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef bool,
+) (*CodeSyncSpec, string) {
+	if f == nil || task == nil || task.ReadOnly {
+		return nil, ""
+	}
+	repoDir, repoFP := resolveLocalGitRepoFromURIs(ctx, wsURIs)
+	if repoDir == "" || repoFP == "" {
+		return nil, ""
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+	peerTips, probeErr := f.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repoFP, wsURIs)
+	probeCancel()
+	if probeErr != nil {
+		log.Printf("[comlinkbridge/federation] task_dispatch ProbeRepoHeads(peer=%.16s swarm=%s task=%s): %v; skipping code_sync",
+			peerNum, swarmID, task.Name, probeErr)
+		return nil, ""
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	prepReq := PrepareCodeSyncRequest{
+		Mode:                     CodeSyncModeGitBundle,
+		RepoDir:                  repoDir,
+		SwarmID:                  swarmID,
+		TaskName:                 task.Name,
+		Generation:               gen,
+		Direction:                CodeSyncDirectionIn,
+		PeerTips:                 peerTips,
+		MaxBundleBytes:           f.maxTransferBytes,
+		PeerSupportsGitRefRemote: peerSupportsGitRef,
+	}
+	if len(task.OwnedPaths) > 0 {
+		// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
+		// NEVER mutating parent HEAD or .git/index.
+		prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+		prepReq.AutoCheckpoint = true
+	} else {
+		// Without ScopedPaths, NEVER enable AutoCheckpoint (which would run git add -A + commit on parent).
+		// Dirty parent repos without a safe scoped snapshot skip gracefully.
+		prepReq.AutoCheckpoint = false
+	}
+	prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+	if prepErr != nil {
+		log.Printf("[comlinkbridge/federation] task_dispatch PrepareCodeSync(peer=%.16s swarm=%s task=%s): %v; skipping code_sync",
+			peerNum, swarmID, task.Name, prepErr)
+		return nil, ""
+	}
+	if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+		return nil, ""
+	}
+	specCopy := prepared.Spec
+	var csSHA string
+	if len(prepared.BundleBytes) > 0 {
+		xferID, totalSHA, sErr := f.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
+		if sErr != nil {
+			log.Printf("[comlinkbridge/federation] task_dispatch SendTransfer(git_bundle peer=%.16s swarm=%s task=%s): %v; skipping code_sync",
+				peerNum, swarmID, task.Name, sErr)
+			return nil, ""
+		}
+		specCopy.TransferID = xferID
+		csSHA = totalSHA
+	}
+	return &specCopy, csSHA
+}
+
 // DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
 // and delivers task instructions via fail-closed SayFrame (chunking if >56000 B).
 func (f *FederationBridge) DispatchRemoteTask(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string) error {
+	return f.DispatchRemoteTaskWithNotes(ctx, swarmID, mem, task, witnessNames, "")
+}
+
+// DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
+// hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
+// without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
+func (f *FederationBridge) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) error {
 	if f == nil || mem == nil || task == nil {
 		return nil
 	}
@@ -1528,18 +1857,36 @@ func (f *FederationBridge) DispatchRemoteTask(ctx context.Context, swarmID strin
 	if protoVer == 0 {
 		protoVer = ComlinkProtoV2
 	}
+	peerSupportsGitRef := c.capacity.SupportsGitRefRemote
 	normMem := normalizeMember(mem.Name)
 	dKey := dispatchKey(swarmID, task.Name, mem.Name)
 	f.activeDispatches[dKey] = &RemoteDispatchRecord{
 		SwarmID:      swarmID,
 		MemberName:   normMem,
 		TaskName:     task.Name,
+		Generation:   task.Generation,
 		PeerNumber:   peerNum,
 		DispatchedAt: time.Now().UTC(),
 	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	f.persistSnapshot(snap, seq)
+
+	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+	costTier := task.CostTier
+	if costTier == "" {
+		costTier = mem.CostTier
+	}
+	permPolicy := mem.PermissionPolicy
+	if permPolicy == "" {
+		permPolicy = swarmPermPolicy
+	}
+
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	if canSendNow && protoVer == ComlinkProtoV2 && !task.ReadOnly {
+		codeSyncSpec, codeSyncSHA = f.prepareTaskForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+	}
 
 	op := remoteOpMessage{
 		NectereOp:          OpTaskDispatch,
@@ -1555,6 +1902,20 @@ func (f *FederationBridge) DispatchRemoteTask(ctx context.Context, swarmID strin
 		Outputs:            append([]string(nil), task.Outputs...),
 		DissentPolicy:      task.DissentPolicy,
 		Witnesses:          append([]string(nil), witnessNames...),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		ReadOnly:           task.ReadOnly,
+		ReworkNotes:        strings.TrimSpace(reworkNotes),
+		CodeSync:           codeSyncSpec,
+		CodeSyncSHA256:     codeSyncSHA,
 	}
 	payload, err := json.Marshal(op)
 	if err != nil {
@@ -1649,6 +2010,16 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 	}
 	f.mu.Unlock()
 
+	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+	costTier := mem.CostTier
+	if costTier == "" {
+		costTier = task.CostTier
+	}
+	permPolicy := mem.PermissionPolicy
+	if permPolicy == "" {
+		permPolicy = swarmPermPolicy
+	}
+
 	normMem := normalizeMember(mem.Name)
 	op := remoteOpMessage{
 		NectereOp:          OpReviewRequest,
@@ -1659,11 +2030,23 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 		TaskName:           task.Name,
 		TaskID:             task.TaskID,
 		Generation:         task.Generation,
+		Purpose:            task.Purpose,
 		Assignee:           task.Assignee,
 		AcceptanceCriteria: task.AcceptanceCriteria,
 		ReportSummary:      task.ReportSummary,
 		ArtifactDigest:     artifactDigest,
 		ArtifactPreview:    string(artifactBytes),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		ReadOnly:           task.ReadOnly,
 	}
 	payload, err := json.Marshal(op)
 	if err != nil {
@@ -1692,6 +2075,228 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 			SwarmID:    swarmID,
 			MemberName: normMem,
 			TaskName:   task.Name,
+			FrameJSON:  string(payload),
+		})
+	}
+	return f.sendFrameOrQueue(ctx, peerNum, callID, op, payload)
+}
+
+// WorkReportRequest carries the payload sent by a remote worker daemon to its
+// parent swarm host via FederationBridge.SendWorkReport.
+type WorkReportRequest struct {
+	SwarmID     string
+	MemberName  string
+	TaskName    string
+	Generation  uint64
+	Slot        string
+	Content     string
+	Summary     string
+	Outcome     nex.WorkOutcome
+	Attestation *nex.ExecutionAttestation
+	TokenUsage  map[string]uint64
+	Capacity    *HostCapacity
+	CodeSync    *PreparedCodeSync
+}
+
+// SendWorkReport transmits an OpWorkReport frame back to peer (auto-chunking
+// Content via 40 KiB SendTransfer + ArtifactTransferID + ArtifactSHA256 whenever
+// ShouldChunkFrame(payload) is true) and delivers via sendFrameOrQueue.
+func (f *FederationBridge) SendWorkReport(ctx context.Context, peer string, req WorkReportRequest) error {
+	if f == nil {
+		return errors.New("comlink federation bridge unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	peerNum, _, err := f.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("no comlink circuit for peer %q", peer)
+	}
+	callID := c.callID
+	protoVer := c.protoVersion
+	if protoVer == 0 {
+		protoVer = ComlinkProtoV2
+	}
+	canSendNow := c.answered && c.state == CircuitOnline && c.protoVersion != 0
+	var localCapFn func() HostCapacity
+	if req.Capacity == nil {
+		localCapFn = f.localCapacityFn
+	}
+	f.mu.Unlock()
+
+	var capPtr *HostCapacity
+	if req.Capacity != nil {
+		cp := cloneHostCapacity(*req.Capacity)
+		capPtr = &cp
+	} else if localCapFn != nil {
+		localCap := cloneHostCapacity(localCapFn())
+		if !localCap.SupportsGitRefRemote && strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)) != "" {
+			localCap.SupportsGitRefRemote = true
+		}
+		localCap.UpdatedAt = time.Now().UTC()
+		capPtr = &localCap
+	}
+
+	var tokenUsage map[string]uint64
+	if len(req.TokenUsage) > 0 {
+		tokenUsage = make(map[string]uint64, len(req.TokenUsage))
+		for k, v := range req.TokenUsage {
+			tokenUsage[k] = v
+		}
+	}
+
+	normMem := normalizeMember(req.MemberName)
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	if req.CodeSync != nil {
+		specCopy := req.CodeSync.Spec
+		if len(req.CodeSync.BundleBytes) > 0 {
+			if specCopy.Mode == "" {
+				specCopy.Mode = CodeSyncModeGitBundle
+			}
+			xferID, totalSHA, sErr := f.SendTransfer(ctx, peerNum, req.SwarmID, normMem, req.TaskName, ChunkKindGitBundle, req.CodeSync.BundleBytes)
+			if sErr != nil {
+				return sErr
+			}
+			specCopy.TransferID = xferID
+			codeSyncSHA = totalSHA
+		}
+		if specCopy.Mode != "" && specCopy.Mode != CodeSyncModeNone {
+			codeSyncSpec = &specCopy
+		}
+	}
+
+	op := remoteOpMessage{
+		NectereOp:      OpWorkReport,
+		ProtoVersion:   protoVer,
+		MsgID:          newMsgID(),
+		SwarmID:        req.SwarmID,
+		MemberName:     normMem,
+		TaskName:       req.TaskName,
+		Generation:     req.Generation,
+		Slot:           req.Slot,
+		Content:        req.Content,
+		Summary:        req.Summary,
+		Outcome:        req.Outcome,
+		Attestation:    req.Attestation,
+		TokenUsage:     tokenUsage,
+		Capacity:       capPtr,
+		CodeSync:       codeSyncSpec,
+		CodeSyncSHA256: codeSyncSHA,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+
+	if ShouldChunkFrame(payload) {
+		if req.Content == "" {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d with empty content", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+		transferID, totalSHA, err := f.SendTransfer(ctx, peerNum, req.SwarmID, normMem, req.TaskName, ChunkKindArtifact, []byte(req.Content))
+		if err != nil {
+			return err
+		}
+		op.Content = ""
+		op.ArtifactTransferID = transferID
+		op.ArtifactSHA256 = totalSHA
+		payload, err = json.Marshal(op)
+		if err != nil {
+			return err
+		}
+		if ShouldChunkFrame(payload) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s metadata size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+	}
+
+	if !canSendNow {
+		return f.enqueueOutboundItem(peerNum, queuedOutbound{
+			MsgID:      op.MsgID,
+			Op:         op.NectereOp,
+			SwarmID:    req.SwarmID,
+			MemberName: normMem,
+			TaskName:   req.TaskName,
+			FrameJSON:  string(payload),
+		})
+	}
+	return f.sendFrameOrQueue(ctx, peerNum, callID, op, payload)
+}
+
+// WitnessReviewRequest carries the payload sent by a remote verifier daemon to
+// its parent swarm host via FederationBridge.SendWitnessReview.
+type WitnessReviewRequest struct {
+	SwarmID     string
+	MemberName  string
+	TaskName    string
+	Dissent     bool
+	Assessment  string
+	Attestation *nex.ExecutionAttestation
+}
+
+// SendWitnessReview transmits an OpWitnessReview frame back to peer via sendFrameOrQueue.
+func (f *FederationBridge) SendWitnessReview(ctx context.Context, peer string, req WitnessReviewRequest) error {
+	if f == nil {
+		return errors.New("comlink federation bridge unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	peerNum, _, err := f.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("no comlink circuit for peer %q", peer)
+	}
+	callID := c.callID
+	protoVer := c.protoVersion
+	if protoVer == 0 {
+		protoVer = ComlinkProtoV2
+	}
+	canSendNow := c.answered && c.state == CircuitOnline && c.protoVersion != 0
+	f.mu.Unlock()
+
+	normMem := normalizeMember(req.MemberName)
+	op := remoteOpMessage{
+		NectereOp:    OpWitnessReview,
+		ProtoVersion: protoVer,
+		MsgID:        newMsgID(),
+		SwarmID:      req.SwarmID,
+		MemberName:   normMem,
+		TaskName:     req.TaskName,
+		Dissent:      req.Dissent,
+		Assessment:   req.Assessment,
+		Attestation:  req.Attestation,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	if ShouldChunkFrame(payload) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+	}
+
+	if !canSendNow {
+		return f.enqueueOutboundItem(peerNum, queuedOutbound{
+			MsgID:      op.MsgID,
+			Op:         op.NectereOp,
+			SwarmID:    req.SwarmID,
+			MemberName: normMem,
+			TaskName:   req.TaskName,
 			FrameJSON:  string(payload),
 		})
 	}
@@ -2165,6 +2770,14 @@ func (f *FederationBridge) flushQueuedItems(ctx context.Context, client *Client,
 // ProbeRepoHeads sends an on-demand repo_sync_probe for repoFingerprint and awaits
 // the peer's repo_sync_heads reply (capped at <= 16 validated commit SHAs).
 func (f *FederationBridge) ProbeRepoHeads(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error) {
+	return f.ProbeRepoHeadsWithURIs(ctx, peerNumber, repoFingerprint, nil)
+}
+
+// ProbeRepoHeadsWithURIs sends an on-demand repo_sync_probe carrying optional
+// workspace URI hints (capped at maxProbeWorkspaceURIs) so idle remote workers
+// with no active local swarms can locate the matching repository strictly by
+// repoFingerprint.
+func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error) {
 	probeID := "probe-" + generateRandomHex(8)
 	ch := make(chan []string, 1)
 
@@ -2185,11 +2798,23 @@ func (f *FederationBridge) ProbeRepoHeads(ctx context.Context, peerNumber, repoF
 		f.mu.Unlock()
 	}()
 
+	var uriHints []string
+	for _, raw := range workspaceURIs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		uriHints = append(uriHints, raw)
+		if len(uriHints) >= maxProbeWorkspaceURIs {
+			break
+		}
+	}
 	msg := remoteOpMessage{
 		NectereOp:       OpRepoSyncProbe,
 		ProtoVersion:    ComlinkProtoV2,
 		MsgID:           newMsgID(),
 		RepoFingerprint: repoFingerprint,
+		WorkspaceURIs:   uriHints,
 		ProbeID:         probeID,
 	}
 	raw, err := json.Marshal(msg)
@@ -2417,6 +3042,10 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 			if c.state == CircuitOnline && f.isWorkspacePeerLocked(ev.From) {
 				notifyWSOffline = f.hooks.OnWorkspacePeerOffline
 			}
+		}
+		if c.callID != ev.Call {
+			c.peerPub = nil
+			c.peerPubID = ""
 		}
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()
@@ -3007,20 +3636,25 @@ func (f *FederationBridge) handleHeartbeatOrCapacity(ctx context.Context, peerNu
 
 func (f *FederationBridge) handleRepoSyncProbe(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
 	f.mu.Lock()
+	probeWithURIsFn := f.hooks.OnRepoSyncProbeWithURIs
 	probeFn := f.hooks.OnRepoSyncProbe
 	client := f.client
 	f.mu.Unlock()
 
 	var tips []string
-	if probeFn != nil {
-		t, err := probeFn(ctx, peerNum, op.RepoFingerprint)
-		if err == nil {
-			for _, sha := range t {
-				if ValidateGitSHA(sha) == nil {
-					tips = append(tips, sha)
-					if len(tips) >= MaxRepoSyncTips {
-						break
-					}
+	var t []string
+	var err error
+	if probeWithURIsFn != nil {
+		t, err = probeWithURIsFn(ctx, peerNum, op.RepoFingerprint, op.WorkspaceURIs)
+	} else if probeFn != nil {
+		t, err = probeFn(ctx, peerNum, op.RepoFingerprint)
+	}
+	if err == nil {
+		for _, sha := range t {
+			if ValidateGitSHA(sha) == nil {
+				tips = append(tips, sha)
+				if len(tips) >= MaxRepoSyncTipsFromEnv() {
+					break
 				}
 			}
 		}
@@ -3087,6 +3721,7 @@ func (f *FederationBridge) handleArtifactChunk(ctx context.Context, peerNum, cal
 		f.completedXfers[xferKey] = &completedTransferEntry{
 			kind:       op.Chunk.Kind,
 			sha256Hex:  op.Chunk.TotalSHA256,
+			memberName: normalizeMember(op.MemberName),
 			data:       data,
 			receivedAt: time.Now(),
 		}
@@ -3218,9 +3853,10 @@ func (f *FederationBridge) handleWorkReport(ctx context.Context, peerNum, callID
 		return
 	}
 	content := op.Content
+	var artXferKey string
 	if op.ArtifactTransferID != "" && content == "" {
-		xferKey := scopedTransferKey(peerNum, op.ArtifactTransferID)
-		if xfer, ok := f.completedXfers[xferKey]; ok {
+		artXferKey = scopedTransferKey(peerNum, op.ArtifactTransferID)
+		if xfer, ok := f.completedXfers[artXferKey]; ok {
 			if op.ArtifactSHA256 != "" && xfer.sha256Hex != op.ArtifactSHA256 {
 				f.mu.Unlock()
 				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
@@ -3228,11 +3864,10 @@ func (f *FederationBridge) handleWorkReport(ctx context.Context, peerNum, callID
 				return
 			}
 			content = string(xfer.data)
-			delete(f.completedXfers, xferKey)
 		} else {
 			queuedOp := op
 			queuedOp.MsgID = "" // already deduplicated on initial authorized arrival
-			f.pendingXferOps[xferKey] = append(f.pendingXferOps[xferKey], pendingTransferOp{
+			f.pendingXferOps[artXferKey] = append(f.pendingXferOps[artXferKey], pendingTransferOp{
 				peerNumber: peerNum,
 				callID:     callID,
 				op:         queuedOp,
@@ -3242,20 +3877,59 @@ func (f *FederationBridge) handleWorkReport(ctx context.Context, peerNum, callID
 			return
 		}
 	}
-	delete(f.activeDispatches, dispatchKey(swarmID, op.TaskName, memberName))
+	var csXferKey string
+	var csSpec *CodeSyncSpec
+	var onCodeSync func(context.Context, InboundMessageContext, string, string, string, int, *CodeSyncSpec) error
+	if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
+		if op.CodeSync.TransferID != "" {
+			csXferKey = scopedTransferKey(peerNum, op.CodeSync.TransferID)
+			csXfer, ok := f.completedXfers[csXferKey]
+			if !ok {
+				queuedOp := op
+				queuedOp.MsgID = "" // already deduplicated on initial authorized arrival
+				f.pendingXferOps[csXferKey] = append(f.pendingXferOps[csXferKey], pendingTransferOp{
+					peerNumber: peerNum,
+					callID:     callID,
+					op:         queuedOp,
+					receivedAt: time.Now(),
+				})
+				f.mu.Unlock()
+				return
+			}
+			if csXfer.memberName != "" && csXfer.memberName != memberName {
+				f.mu.Unlock()
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+				log.Printf("[comlinkbridge/federation] rejected work_report cross-member code_sync transfer from %.16s (report=%s transfer=%s)", peerNum, memberName, csXfer.memberName)
+				return
+			}
+			if err := verifyCompletedCodeSyncTransfer(csXfer, op.CodeSyncSHA256); err != nil {
+				f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+				f.dropCompletedTransferIfOwnedLocked(artXferKey, memberName)
+				f.mu.Unlock()
+				if errors.Is(err, ErrInvalidChunk) {
+					telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
+				} else {
+					telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+				}
+				log.Printf("[comlinkbridge/federation] rejected work_report code_sync transfer from %.16s (task=%s): %v", peerNum, op.TaskName, err)
+				return
+			}
+		}
+		cp := *op.CodeSync
+		csSpec = &cp
+		onCodeSync = f.hooks.OnWorkReportCodeSync
+	}
+	if artXferKey != "" {
+		f.dropCompletedTransferIfOwnedLocked(artXferKey, memberName)
+	}
+	if csXferKey != "" && onCodeSync == nil {
+		f.dropCompletedTransferIfOwnedLocked(csXferKey, memberName)
+	}
 	var capSnap *HostCapacity
 	var onCap func(context.Context, string, HostCapacity)
 	var onTokenUsage func(context.Context, InboundMessageContext, string, string, map[string]uint64)
 	var tokenUsage map[string]uint64
 	if op.Capacity != nil {
-		if c := f.circuits[peerNum]; c != nil {
-			prevRTT := c.capacity.RTTMs
-			c.capacity = cloneHostCapacity(*op.Capacity)
-			if c.capacity.RTTMs == 0 {
-				c.capacity.RTTMs = prevRTT
-			}
-			c.capacity.UpdatedAt = time.Now().UTC()
-		}
 		cp := cloneHostCapacity(*op.Capacity)
 		capSnap = &cp
 		onCap = f.hooks.OnHostCapacity
@@ -3279,19 +3953,96 @@ func (f *FederationBridge) handleWorkReport(ctx context.Context, peerNum, callID
 		onTokenUsage = f.hooks.OnRemoteTokenUsage
 	}
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
-	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 
-	f.persistSnapshot(snap, seq)
+	targetTask := op.TaskName
+	expectedGen := op.Generation
+	if csSpec != nil && onCodeSync != nil {
+		var preErr error
+		if strings.TrimSpace(content) == "" {
+			preErr = errors.New("content is required when reporting work with code_sync")
+		} else if op.Attestation != nil && strings.TrimSpace(op.Attestation.MetadataHash) != "" {
+			preErr = errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
+		} else if !isValidRemoteWorkOutcome(op.Outcome) {
+			preErr = fmt.Errorf("invalid work outcome %q", op.Outcome)
+		}
+		var canonicalTask string
+		var liveGen uint64
+		if preErr == nil {
+			canonicalTask, liveGen, preErr = f.authorizeWorkReportCodeSync(swarmID, memberName, op.TaskName, op.Generation, csSpec)
+		}
+		if preErr != nil {
+			if csSpec.TransferID != "" {
+				f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+			}
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+			log.Printf("[comlinkbridge/federation] rejected unauthorized/stale work_report code_sync from %.16s (%s/%s wire_gen=%d): %v",
+				peerNum, memberName, op.TaskName, op.Generation, preErr)
+			return
+		}
+		targetTask = canonicalTask
+		expectedGen = liveGen
+		if err := onCodeSync(ctx, meta, swarmID, memberName, canonicalTask, int(liveGen), csSpec); err != nil {
+			if csSpec.TransferID != "" {
+				f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+			}
+			log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
+			return
+		}
+	}
+
+	if capSnap != nil {
+		f.mu.Lock()
+		if c := f.circuits[peerNum]; c != nil {
+			prevRTT := c.capacity.RTTMs
+			c.capacity = cloneHostCapacity(*capSnap)
+			if c.capacity.RTTMs == 0 {
+				c.capacity.RTTMs = prevRTT
+			}
+			c.capacity.UpdatedAt = time.Now().UTC()
+		}
+		f.mu.Unlock()
+	}
 	if onCap != nil && capSnap != nil {
 		onCap(ctx, peerNum, *capSnap)
 	}
 	if onTokenUsage != nil && len(tokenUsage) > 0 {
 		onTokenUsage(ctx, meta, swarmID, memberName, tokenUsage)
 	}
+	submitted := true
 	if f.swarms != nil {
-		if _, err := f.swarms.SubmitRemoteWorkReport(swarmID, memberName, op.TaskName, content, op.Summary, op.Slot, op.Outcome, op.Attestation); err != nil {
-			log.Printf("[comlinkbridge/federation] SubmitRemoteWorkReport(%s/%s): %v", memberName, op.TaskName, err)
+		var subErr error
+		if genSub, ok := f.swarms.(remoteWorkReportGenSubmitter); ok && expectedGen > 0 {
+			_, subErr = genSub.SubmitRemoteWorkReportForGeneration(swarmID, memberName, targetTask, content, op.Summary, op.Slot, op.Outcome, op.Attestation, expectedGen)
+		} else {
+			_, subErr = f.swarms.SubmitRemoteWorkReport(swarmID, memberName, targetTask, content, op.Summary, op.Slot, op.Outcome, op.Attestation)
+		}
+		if subErr != nil {
+			submitted = false
+			log.Printf("[comlinkbridge/federation] SubmitRemoteWorkReport(%s/%s): %v", memberName, targetTask, subErr)
+		}
+	}
+	if submitted {
+		f.mu.Lock()
+		cleared := false
+		for _, tn := range []string{op.TaskName, targetTask} {
+			if tn == "" {
+				continue
+			}
+			dk := dispatchKey(swarmID, tn, memberName)
+			if cur := f.activeDispatches[dk]; cur != nil && (cur.Generation == 0 || expectedGen == 0 || cur.Generation == expectedGen) {
+				delete(f.activeDispatches, dk)
+				cleared = true
+			}
+		}
+		var snap persistedFederationState
+		var seq uint64
+		if cleared {
+			snap, seq = f.buildPersistSnapshotLocked()
+		}
+		f.mu.Unlock()
+		if cleared {
+			f.persistSnapshot(snap, seq)
 		}
 	}
 }
@@ -3366,7 +4117,8 @@ func (f *FederationBridge) handleInboundParentOp(ctx context.Context, peerNum, c
 	}
 	if (op.NectereOp == OpChildSwarmDispatch || op.NectereOp == OpTaskDispatch) && op.CodeSync != nil && op.CodeSync.TransferID != "" {
 		xferKey := scopedTransferKey(peerNum, op.CodeSync.TransferID)
-		if _, ok := f.completedXfers[xferKey]; !ok {
+		csXfer, ok := f.completedXfers[xferKey]
+		if !ok {
 			queuedOp := op
 			queuedOp.MsgID = "" // already deduplicated on initial authorized arrival
 			f.pendingXferOps[xferKey] = append(f.pendingXferOps[xferKey], pendingTransferOp{
@@ -3376,6 +4128,17 @@ func (f *FederationBridge) handleInboundParentOp(ctx context.Context, peerNum, c
 				receivedAt: time.Now(),
 			})
 			f.mu.Unlock()
+			return
+		}
+		if err := verifyCompletedCodeSyncTransfer(csXfer, op.CodeSyncSHA256); err != nil {
+			delete(f.completedXfers, xferKey)
+			f.mu.Unlock()
+			if errors.Is(err, ErrInvalidChunk) {
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
+			} else {
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			}
+			log.Printf("[comlinkbridge/federation] rejected %s code_sync transfer from %.16s: %v", op.NectereOp, peerNum, err)
 			return
 		}
 	}
@@ -3410,27 +4173,39 @@ func (f *FederationBridge) handleInboundParentOp(ctx context.Context, peerNum, c
 	switch op.NectereOp {
 	case OpTaskDispatch:
 		if hooks.OnTaskDispatch != nil {
-			_ = hooks.OnTaskDispatch(ctx, meta, op)
+			if err := hooks.OnTaskDispatch(ctx, meta, op); err != nil {
+				log.Printf("[comlinkbridge/federation] OnTaskDispatch(peer=%.16s swarm=%s member=%s task=%s): %v", peerNum, op.SwarmID, op.MemberName, op.TaskName, err)
+			}
 		}
 	case OpReviewRequest:
 		if hooks.OnReviewRequest != nil {
-			_ = hooks.OnReviewRequest(ctx, meta, op)
+			if err := hooks.OnReviewRequest(ctx, meta, op); err != nil {
+				log.Printf("[comlinkbridge/federation] OnReviewRequest(peer=%.16s swarm=%s member=%s task=%s): %v", peerNum, op.SwarmID, op.MemberName, op.TaskName, err)
+			}
 		}
 	case OpChildSwarmDispatch:
 		if hooks.OnChildSwarmDispatch != nil {
-			_ = hooks.OnChildSwarmDispatch(ctx, meta, op.SwarmID, op.ParentTaskName, op.ChildSwarmID, op.DelegationGrantRaw, op.BlackboardSeedRaw, op.CodeSync)
+			if err := hooks.OnChildSwarmDispatch(ctx, meta, op.SwarmID, op.ParentTaskName, op.ChildSwarmID, op.DelegationGrantRaw, op.BlackboardSeedRaw, op.CodeSync); err != nil {
+				log.Printf("[comlinkbridge/federation] OnChildSwarmDispatch(peer=%.16s swarm=%s child=%s): %v", peerNum, op.SwarmID, op.ChildSwarmID, err)
+			}
 		}
 	case OpChildSwarmPrune:
 		if hooks.OnChildSwarmPrune != nil {
-			_ = hooks.OnChildSwarmPrune(ctx, meta, op.SwarmID, op.ChildSwarmID, op.Reason)
+			if err := hooks.OnChildSwarmPrune(ctx, meta, op.SwarmID, op.ChildSwarmID, op.Reason); err != nil {
+				log.Printf("[comlinkbridge/federation] OnChildSwarmPrune(peer=%.16s swarm=%s child=%s): %v", peerNum, op.SwarmID, op.ChildSwarmID, err)
+			}
 		}
 	case OpAccordVoteRequest:
 		if hooks.OnAccordVoteRequest != nil {
-			_ = hooks.OnAccordVoteRequest(ctx, meta, op.SwarmID, op.MemberName, op.GateID, op.Payload)
+			if err := hooks.OnAccordVoteRequest(ctx, meta, op.SwarmID, op.MemberName, op.GateID, op.Payload); err != nil {
+				log.Printf("[comlinkbridge/federation] OnAccordVoteRequest(peer=%.16s swarm=%s member=%s gate=%s): %v", peerNum, op.SwarmID, op.MemberName, op.GateID, err)
+			}
 		}
 	case OpBoardDelta:
 		if hooks.OnBoardDelta != nil {
-			_ = hooks.OnBoardDelta(ctx, meta, op.SwarmID, op.BoardDelta)
+			if err := hooks.OnBoardDelta(ctx, meta, op.SwarmID, op.BoardDelta); err != nil {
+				log.Printf("[comlinkbridge/federation] OnBoardDelta(peer=%.16s swarm=%s): %v", peerNum, op.SwarmID, err)
+			}
 		}
 	}
 }
@@ -3589,6 +4364,8 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.echoedPeer = false
 	c.protoVersion = 0
 	c.helloSentAt = time.Time{}
+	c.peerPub = nil
+	c.peerPubID = ""
 }
 
 func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
@@ -4065,6 +4842,68 @@ func (f *FederationBridge) persistSnapshot(snap persistedFederationState, seq ui
 	f.lastPersistedSeq = seq
 }
 
+func loadOrCreateDaemonIdentity(dir string) (nex.Identity, nex.Public) {
+	if dir != "" {
+		keyPath := filepath.Join(dir, FederationDaemonKeyFilename)
+		if st, err := os.Lstat(keyPath); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o077 == 0 {
+			if raw, err := os.ReadFile(keyPath); err == nil {
+				var id nex.Identity
+				if json.Unmarshal(raw, &id) == nil && len(id.Signing) > 0 {
+					if pub, err := id.Public(); err == nil {
+						return id, pub
+					}
+				}
+			}
+		}
+	}
+	id, err := nex.NewIdentity()
+	if err != nil {
+		return nex.Identity{}, nex.Public{}
+	}
+	pub, _ := id.Public()
+	if dir != "" {
+		keyPath := filepath.Join(dir, FederationDaemonKeyFilename)
+		if err := writePrivateJSONFile(keyPath, id); err != nil {
+			log.Printf("[comlinkbridge/federation] warning: persist daemon key %q failed: %v", keyPath, err)
+		}
+	}
+	return id, pub
+}
+
+func writePrivateJSONFile(path string, v any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("mkdir state dir failed: %w", err)
+	}
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal state json failed: %w", err)
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), fedPersistTmpSeq.Add(1))
+	fp, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("write state tmp failed: %w", err)
+	}
+	if _, err := fp.Write(raw); err != nil {
+		_ = fp.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := fp.Sync(); err != nil {
+		_ = fp.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := fp.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename state file failed: %w", err)
+	}
+	return nil
+}
+
 // LoadState restores persisted daemon-wide hostCircuits, authorizedStreams, queued outbound
 // frames, and active remote dispatch records from <dataDir>/comlink_federation.json.
 func (f *FederationBridge) LoadState() error {
@@ -4098,7 +4937,6 @@ func (f *FederationBridge) LoadState() error {
 			state:          CircuitReconnecting,
 			inbound:        pc.Inbound,
 			protoVersion:   pc.ProtoVersion,
-			peerPubID:      pc.PeerPubID,
 			streams:        make(map[streamKey]*virtualStream, len(pc.Streams)),
 			queuedOutbound: append([]queuedOutbound(nil), pc.QueuedOutbound...),
 			protocols:      make(map[string]string),

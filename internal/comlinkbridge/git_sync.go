@@ -27,9 +27,181 @@ const (
 	CodeSyncDirectionIn  = "in"
 	CodeSyncDirectionOut = "out"
 
-	EnvComlinkGitRemote = "NECTERE_COMLINK_GIT_REMOTE"
-	MaxRepoSyncTips     = 16
+	EnvComlinkGitRemote         = "NECTERE_COMLINK_GIT_REMOTE"
+	EnvComlinkGitRefThresholdKB = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
+	DefaultGitRefThresholdKB    = 256
+	EnvComlinkMaxRepoTips       = "NECTERE_COMLINK_MAX_REPO_TIPS"
+	MaxRepoSyncTips             = 16
+	EnvComlinkDefaultGitDir     = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
+	EnvComlinkRepoRoots         = "NECTERE_COMLINK_REPO_ROOTS"
+	maxProbeWorkspaceURIs       = 8
+	maxRepoSearchRoots          = 16
+	maxRepoSearchEntries        = 64
 )
+
+// RepoSearchRootsFromEnv returns deduplicated existing directory roots searched
+// for fingerprint-matched local git clones during cross-host repo_sync_probe
+// and inbound task resolution. Honors NECTERE_COMLINK_REPO_ROOTS (OS path-list
+// separated); when unset, defaults to existing ~/repos, ~/src, and ~/code dirs.
+func RepoSearchRootsFromEnv() []string {
+	var rawRoots []string
+	if env := strings.TrimSpace(os.Getenv(EnvComlinkRepoRoots)); env != "" {
+		rawRoots = filepath.SplitList(env)
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		rawRoots = []string{
+			filepath.Join(home, "repos"),
+			filepath.Join(home, "src"),
+			filepath.Join(home, "code"),
+		}
+	}
+	seen := make(map[string]struct{}, len(rawRoots))
+	out := make([]string, 0, len(rawRoots))
+	for _, r := range rawRoots {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			continue
+		}
+		abs = filepath.Clean(abs)
+		if _, dup := seen[abs]; dup {
+			continue
+		}
+		st, err := os.Stat(abs)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		seen[abs] = struct{}{}
+		out = append(out, abs)
+		if len(out) >= maxRepoSearchRoots {
+			break
+		}
+	}
+	return out
+}
+
+func safeURIPathBasename(rawURI string) string {
+	p := workspaceURIToLocalPath(rawURI)
+	if p == "" {
+		return ""
+	}
+	base := filepath.Base(filepath.Clean(p))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, "/\\\x00") {
+		return ""
+	}
+	return base
+}
+
+func resolveRepoByFingerprintInSearchRoots(ctx context.Context, wantFP string, wsURIs, roots []string) string {
+	wantFP = strings.TrimSpace(wantFP)
+	if wantFP == "" || len(roots) == 0 {
+		return ""
+	}
+	checked := make(map[string]struct{}, 16)
+	checkCandidate := func(cand string) string {
+		cand = filepath.Clean(cand)
+		if _, dup := checked[cand]; dup {
+			return ""
+		}
+		checked[cand] = struct{}{}
+		if _, err := os.Stat(filepath.Join(cand, ".git")); err != nil {
+			return ""
+		}
+		if dir, fp := resolveLocalGitRepoDir(ctx, cand); dir != "" && fp == wantFP {
+			return dir
+		}
+		return ""
+	}
+	// Pass 1: check exact repo basenames derived from workspace URI hints (cross-user portability).
+	limit := len(wsURIs)
+	if limit > maxProbeWorkspaceURIs {
+		limit = maxProbeWorkspaceURIs
+	}
+	for i := 0; i < limit; i++ {
+		base := safeURIPathBasename(wsURIs[i])
+		if base == "" {
+			continue
+		}
+		for _, root := range roots {
+			if dir := checkCandidate(filepath.Join(root, base)); dir != "" {
+				return dir
+			}
+		}
+	}
+	// Pass 2: bounded 1-level scan across search roots for renamed clones sharing root-commit fingerprint.
+	scanned := 0
+	for _, root := range roots {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			name := e.Name()
+			if name == "" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			cand := filepath.Join(root, name)
+			if _, dup := checked[cand]; dup {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(cand, ".git")); err != nil {
+				continue
+			}
+			scanned++
+			if dir := checkCandidate(cand); dir != "" {
+				return dir
+			}
+			if scanned >= maxRepoSearchEntries {
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+// GitRefThresholdBytesFromEnv returns the incremental git_bundle byte size above which
+// PrepareCodeSync automatically promotes sync to CodeSyncModeGitRef when both peers
+// advertise git_ref support (NECTERE_COMLINK_GIT_REF_THRESHOLD_KB, default 256 KiB).
+func GitRefThresholdBytesFromEnv() int64 {
+	raw := strings.TrimSpace(os.Getenv(EnvComlinkGitRefThresholdKB))
+	if raw == "" {
+		return DefaultGitRefThresholdKB * 1024
+	}
+	kb, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || kb < 1 {
+		return DefaultGitRefThresholdKB * 1024
+	}
+	return kb * 1024
+}
+
+// MaxRepoSyncTipsFromEnv returns the max commit tips exchanged during on-demand
+// repo_sync_probe / repo_sync_heads negotiation (NECTERE_COMLINK_MAX_REPO_TIPS,
+// default 16, clamped to [16, 128]).
+func MaxRepoSyncTipsFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv(EnvComlinkMaxRepoTips))
+	if raw == "" {
+		return MaxRepoSyncTips
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return MaxRepoSyncTips
+	}
+	if n < MaxRepoSyncTips {
+		return MaxRepoSyncTips
+	}
+	if n > 128 {
+		return 128
+	}
+	return n
+}
 
 var (
 	// ErrBundleTooLarge is returned when an incremental git bundle exceeds
@@ -286,8 +458,9 @@ func ComputeRepoFingerprint(ctx context.Context, repoDir string) (string, error)
 // RepoTips returns the repo fingerprint and up to maxTips (capped at <= 16) recent commit SHAs
 // for on-demand repo_sync_probe / repo_sync_heads negotiation (never stuffed into heartbeats).
 func RepoTips(ctx context.Context, repoDir string, maxTips int) (string, []string, error) {
-	if maxTips <= 0 || maxTips > MaxRepoSyncTips {
-		maxTips = MaxRepoSyncTips
+	capTips := MaxRepoSyncTipsFromEnv()
+	if maxTips <= 0 || maxTips > capTips {
+		maxTips = capTips
 	}
 	fp, err := ComputeRepoFingerprint(ctx, repoDir)
 	if err != nil {
@@ -348,8 +521,8 @@ func FindCommonBase(ctx context.Context, repoDir string, peerTips []string) (str
 		return "", ErrNoCommonGitBase
 	}
 	limit := len(peerTips)
-	if limit > MaxRepoSyncTips {
-		limit = MaxRepoSyncTips
+	if capTips := MaxRepoSyncTipsFromEnv(); limit > capTips {
+		limit = capTips
 	}
 	for i := 0; i < limit; i++ {
 		tip := strings.TrimSpace(peerTips[i])
@@ -539,10 +712,11 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	if err != nil {
 		return nil, err
 	}
+	gitRefThreshold := GitRefThresholdBytesFromEnv()
+	if !req.DisableGitRefFallback && canUseGitRef && (info.Size() > gitRefThreshold || info.Size() > maxBytes) {
+		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+	}
 	if info.Size() > maxBytes {
-		if !req.DisableGitRefFallback && canUseGitRef {
-			return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
-		}
 		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, info.Size(), maxBytes)
 	}
 	bundleBytes, err := os.ReadFile(bundlePath)

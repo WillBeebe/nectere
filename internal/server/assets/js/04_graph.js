@@ -100,7 +100,7 @@
 
     const groups = new Map();
     for (const n of nodes) {
-      if (n.shape !== 'rect') continue;
+      if (n.shape !== 'rect' || n.dock) continue;
       const sig = `${depths.get(n.key) || 0}|${n.kind}|${inMap.get(n.key).slice().sort().join(',')}|${outMap.get(n.key).slice().sort().join(',')}`;
       if (!groups.has(sig)) groups.set(sig, []);
       groups.get(sig).push(n);
@@ -111,7 +111,7 @@
     const consumed = new Set();
     for (const n of nodes) {
       if (consumed.has(n.key)) continue;
-      if (n.shape === 'rect') {
+      if (n.shape === 'rect' && !n.dock) {
         const sig = `${depths.get(n.key) || 0}|${n.kind}|${inMap.get(n.key).slice().sort().join(',')}|${outMap.get(n.key).slice().sort().join(',')}`;
         const grp = groups.get(sig);
         if (grp && grp.length >= 4) {
@@ -167,7 +167,7 @@
         if (!cIn.get(e.to).includes(e.from)) cIn.get(e.to).push(e.from);
       }
     }
-    const isSettled = (n) => n && n.shape === 'rect' && n.bucket === 'ok';
+    const isSettled = (n) => n && n.shape === 'rect' && n.bucket === 'ok' && !n.dock;
     const chainRemap = new Map();
     const chainNodes = [];
     const visited = new Set();
@@ -269,6 +269,118 @@
     return dense;
   }
 
+  const DOCK_STEM_H = 16;
+  const DOCK_GAP = 10;
+  const DOCK_STACK_PAD = 8;
+  const DOCK_SINGLE_W = 228;
+  const DOCK_SINGLE_H = 56;
+  const DOCK_TASK_W = 186;
+  const DOCK_TASK_H = 64;
+  const DOCK_TASK_GAP_X = 20;
+  const DOCK_TASK_GAP_Y = 10;
+  const DOCK_DRAWER_PAD = 10;
+  const DOCK_DRAWER_HDR = 28;
+  const DOCK_FOLDED_HDR = 32;
+  const DOCK_FOLDED_ROW_H = 28;
+  const DOCK_FOLDED_ROW_GAP = 5;
+
+  function measureExpandedBranch(br) {
+    const minW = 300;
+    if (br.loading && !(br.tasks && br.tasks.length)) {
+      return { w: minW, h: DOCK_DRAWER_PAD * 2 + DOCK_DRAWER_HDR + 24, rows: [] };
+    }
+    const tasks = br.tasks || [];
+    if (!tasks.length) {
+      const fallback = br.orphanDock ? measureDock(br.orphanDock) : null;
+      const bodyW = fallback ? fallback.w : 220;
+      const bodyH = fallback ? fallback.h : 22;
+      return {
+        w: Math.max(minW, bodyW + DOCK_DRAWER_PAD * 2),
+        h: DOCK_DRAWER_PAD * 2 + DOCK_DRAWER_HDR + bodyH,
+        rows: [],
+        orphanMetrics: fallback,
+      };
+    }
+    // Wrap inline tasks into tidy horizontal rows (max 4 per row or <= 740px).
+    const rows = [];
+    let curRow = [];
+    let curW = 0;
+    for (const t of tasks) {
+      const subM = t.dock ? measureDock(t.dock) : null;
+      const fw = Math.max(DOCK_TASK_W, subM ? subM.w : 0);
+      const fh = DOCK_TASK_H + (subM ? DOCK_STEM_H + subM.h : 0);
+      const nextW = curRow.length ? curW + DOCK_TASK_GAP_X + fw : fw;
+      if (curRow.length && (curRow.length >= 4 || nextW > 740)) {
+        rows.push(curRow);
+        curRow = [];
+        curW = 0;
+      }
+      curRow.push({ task: t, subM, fw, fh });
+      curW = curRow.length === 1 ? fw : curW + DOCK_TASK_GAP_X + fw;
+    }
+    if (curRow.length) rows.push(curRow);
+
+    let maxRowW = 0;
+    let bodyH = 0;
+    rows.forEach((row, rIdx) => {
+      const rw = row.reduce((s, it, i) => s + it.fw + (i > 0 ? DOCK_TASK_GAP_X : 0), 0);
+      const rh = Math.max(...row.map((it) => it.fh), DOCK_TASK_H);
+      row._w = rw;
+      row._h = rh;
+      maxRowW = Math.max(maxRowW, rw);
+      bodyH += rh + (rIdx > 0 ? DOCK_TASK_GAP_Y : 0);
+    });
+
+    const orphanMetrics = br.orphanDock ? measureDock(br.orphanDock) : null;
+    if (orphanMetrics) {
+      maxRowW = Math.max(maxRowW, orphanMetrics.w);
+      bodyH += DOCK_GAP + orphanMetrics.h;
+    }
+
+    return {
+      w: Math.max(minW, maxRowW + DOCK_DRAWER_PAD * 2),
+      h: DOCK_DRAWER_PAD * 2 + DOCK_DRAWER_HDR + bodyH,
+      rows,
+      orphanMetrics,
+    };
+  }
+
+  function measureDock(dock) {
+    if (!dock) return null;
+    const sections = [];
+    let maxW = 0;
+    let totalH = 0;
+
+    for (const br of (dock.branches || [])) {
+      let m;
+      if (br.expanded) {
+        m = { kind: 'drawer', branch: br, ...measureExpandedBranch(br) };
+      } else {
+        const layers = br.descendantCount > 1 ? DOCK_STACK_PAD : 4;
+        m = { kind: 'single', branch: br, w: DOCK_SINGLE_W, h: DOCK_SINGLE_H + layers, cardH: DOCK_SINGLE_H, stackLayers: br.descendantCount > 1 ? 2 : 1 };
+      }
+      maxW = Math.max(maxW, m.w);
+      totalH += m.h + (sections.length ? DOCK_GAP : 0);
+      sections.push(m);
+    }
+
+    const folded = dock.foldedDone || [];
+    if (folded.length) {
+      const open = Boolean(dock.foldedExpanded);
+      const rowsH = open
+        ? 6 + folded.length * DOCK_FOLDED_ROW_H + Math.max(0, folded.length - 1) * DOCK_FOLDED_ROW_GAP
+        : DOCK_STACK_PAD;
+      const fw = Math.max(264, maxW);
+      const fh = DOCK_FOLDED_HDR + rowsH;
+      maxW = Math.max(maxW, fw);
+      totalH += fh + (sections.length ? DOCK_GAP : 0);
+      sections.push({ kind: 'folded', items: folded, open, w: fw, h: fh });
+    }
+
+    if (!sections.length) return null;
+    return { w: maxW, h: totalH, sections };
+  }
+
   function computeLayout(nodes, edges, containerW, orientation) {
     const layers = buildOrderedLayers(nodes, edges);
     const pos = new Map();
@@ -279,38 +391,81 @@
       return { layers, pos, contentW: containerW, contentH: 140 };
     }
 
+    const dockMetrics = new Map();
+    for (const n of nodes) {
+      if (n.dock) {
+        const m = measureDock(n.dock);
+        if (m) dockMetrics.set(n.key, m);
+      }
+    }
+
+    const nodeHeight = (n) => (n.shape === 'cluster' ? 46 : (n.shape === 'rect' && n.dense ? 74 : 54));
+
     if (orientation === 'LR') {
       const hasBranchLabels = edges.some((e) => e.isBranchCondition && e.label);
       const gapX = hasBranchLabels ? 82 : 44;
-      const gapY = 14;
+      const gapY = 16;
       const cols = Math.max(1, layers.length);
       const availPerCol = Math.floor((containerW - padX * 2 - gapX * (cols - 1)) / cols);
-      const nodeW = Math.min(204, Math.max(168, availPerCol));
+      const baseNodeW = Math.min(212, Math.max(172, availPerCol));
+      const denseNodeW = Math.min(224, Math.max(192, availPerCol));
+      const nodeWidth = (n) => (n.shape === 'rect' && n.dense ? denseNodeW : baseNodeW);
+
+      const colWidths = layers.map((layer) =>
+        Math.max(baseNodeW, ...layer.map((n) => {
+          const nw = nodeWidth(n);
+          const dm = dockMetrics.get(n.key);
+          return dm ? Math.max(nw, dm.w) : nw;
+        }))
+      );
+      const itemHeight = (n) => {
+        const bh = nodeHeight(n);
+        const dm = dockMetrics.get(n.key);
+        return dm ? bh + DOCK_STEM_H + dm.h : bh;
+      };
       const colHeights = layers.map((layer) =>
-        layer.reduce((sum, n, i) => sum + (n.shape === 'cluster' ? 46 : 54) + (i > 0 ? gapY : 0), 0)
+        layer.reduce((sum, n, i) => sum + itemHeight(n) + (i > 0 ? gapY : 0), 0)
       );
       const maxColH = Math.max(...colHeights, 54);
       const totalH = maxColH + padY * 2;
       let curX = padX;
       layers.forEach((layer, cIdx) => {
+        const cw = colWidths[cIdx];
         let curY = padY + Math.floor((maxColH - colHeights[cIdx]) / 2);
         layer.forEach((n) => {
-          const h = n.shape === 'cluster' ? 46 : 54;
-          pos.set(n.key, { x: curX, y: curY, w: nodeW, h, layer: cIdx });
-          curY += h + gapY;
+          const nw = nodeWidth(n);
+          const h = nodeHeight(n);
+          const dm = dockMetrics.get(n.key) || null;
+          const fh = dm ? h + DOCK_STEM_H + dm.h : h;
+          const tx = curX + Math.floor((cw - nw) / 2);
+          pos.set(n.key, {
+            x: tx,
+            y: curY,
+            w: nw,
+            h,
+            fx: curX,
+            fy: curY,
+            fw: cw,
+            fh,
+            dockM: dm,
+            layer: cIdx,
+          });
+          curY += fh + gapY;
         });
-        curX += nodeW + gapX;
+        curX += cw + gapX;
       });
       const usedW = curX - gapX + padX;
       return { layers, pos, contentW: Math.max(164, usedW), contentH: Math.max(164, totalH + 46) };
     }
 
-    // Top-down (TD): maintain legible card widths (>= 168px so 12px text never cramps or auto-shrinks).
+    // Top-down (TD): maintain legible card widths (>= 166px non-dense / >= 186px dense so 12px text never cramps).
     const W = Math.max(280, Math.floor(containerW));
-    const gapX = 12;
+    const hasDense = nodes.some((n) => n.shape === 'rect' && n.dense);
+    const gapX = 14;
     const gapY = 34;
-    const subRowGap = 10;
-    const maxPerRow = W < 368 ? 1 : W < 590 ? 2 : W < 860 ? 3 : Math.max(4, Math.floor((W - padX * 2 + gapX) / (196 + gapX)));
+    const subRowGap = 14;
+    const twoUpMin = hasDense ? 418 : 368;
+    const maxPerRow = W < twoUpMin ? 1 : W < 590 ? 2 : W < 860 ? 3 : Math.max(4, Math.floor((W - padX * 2 + gapX) / (196 + gapX)));
     let curY = padY;
     let maxRowW = 0;
 
@@ -323,15 +478,39 @@
         const m = row.length;
         const avail = W - padX * 2 - gapX * (m - 1);
         const capW = m === 1 ? Math.min(296, W - padX * 2) : 220;
-        const w = Math.min(capW, Math.max(166, Math.floor(avail / m)));
-        const rowW = m * w + (m - 1) * gapX;
+        const baseW = Math.min(capW, Math.max(166, Math.floor(avail / m)));
+        const denseW = Math.min(Math.max(186, capW), Math.max(186, Math.floor(avail / m)));
+        const nodeWidth = (n) => (n.shape === 'rect' && n.dense ? denseW : baseW);
+        const slotWidths = row.map((n) => {
+          const nw = nodeWidth(n);
+          const dm = dockMetrics.get(n.key);
+          return dm ? Math.max(nw, dm.w) : nw;
+        });
+        const rowW = slotWidths.reduce((s, sw) => s + sw, 0) + (m - 1) * gapX;
         maxRowW = Math.max(maxRowW, rowW + padX * 2);
-        const startX = Math.max(padX, Math.floor((W - rowW) / 2));
+        let curX = Math.max(padX, Math.floor((W - rowW) / 2));
         let rowMaxH = 0;
         row.forEach((n, idx) => {
-          const h = n.shape === 'cluster' ? 46 : 54;
-          rowMaxH = Math.max(rowMaxH, h);
-          pos.set(n.key, { x: startX + idx * (w + gapX), y: curY, w, h, layer: lIdx });
+          const sw = slotWidths[idx];
+          const nw = nodeWidth(n);
+          const h = nodeHeight(n);
+          const dm = dockMetrics.get(n.key) || null;
+          const fh = dm ? h + DOCK_STEM_H + dm.h : h;
+          rowMaxH = Math.max(rowMaxH, fh);
+          const tx = curX + Math.floor((sw - nw) / 2);
+          pos.set(n.key, {
+            x: tx,
+            y: curY,
+            w: nw,
+            h,
+            fx: curX,
+            fy: curY,
+            fw: sw,
+            fh,
+            dockM: dm,
+            layer: lIdx,
+          });
+          curX += sw + gapX;
         });
         curY += rowMaxH + (rIdx < rows.length - 1 ? subRowGap : 0);
       });
@@ -341,12 +520,17 @@
     let minX = Infinity;
     let maxX = 0;
     for (const p of pos.values()) {
-      if (p.x < minX) minX = p.x;
-      if (p.x + p.w > maxX) maxX = p.x + p.w;
+      const left = p.fx !== undefined ? p.fx : p.x;
+      const right = p.fx !== undefined ? p.fx + p.fw : p.x + p.w;
+      if (left < minX) minX = left;
+      if (right > maxX) maxX = right;
     }
     if (Number.isFinite(minX) && minX > padX) {
       const shift = minX - padX;
-      for (const p of pos.values()) p.x -= shift;
+      for (const p of pos.values()) {
+        p.x -= shift;
+        if (p.fx !== undefined) p.fx -= shift;
+      }
       maxX -= shift;
     }
 
@@ -372,7 +556,7 @@
       };
     }
     const x1 = src.x + src.w / 2;
-    const y1 = src.y + src.h;
+    const y1 = src.y + (src.fh || src.h);
     const x2 = dst.x + dst.w / 2;
     const y2 = dst.y - 1;
     const dy = Math.max(14, Math.abs(y2 - y1) * 0.48);
@@ -414,9 +598,57 @@
     return `${x0 + c},${y0} ${x1 - c},${y0} ${x1},${ym} ${x1 - c},${y1} ${x0 + c},${y1} ${x0},${ym}`;
   }
 
+  function populateWitnessPips(host, pips, rightX, cy) {
+    while (host.firstChild) host.removeChild(host.firstChild);
+    const list = Array.isArray(pips) ? pips : [];
+    if (!list.length) {
+      host.style.display = 'none';
+      return 0;
+    }
+    const pitch = 11;
+    const totalW = list.length * pitch;
+    const startX = rightX - (list.length - 1) * pitch - 3.5;
+    host.setAttribute('transform', `translate(${startX},${cy})`);
+    host.style.display = '';
+    list.forEach((p, idx) => {
+      const state = p?.state || 'pending';
+      const c = svgEl('circle', {
+        class: 'node-wit-pip',
+        cx: idx * pitch,
+        cy: 0,
+        r: 3.5,
+        'data-verdict': state,
+      });
+      const tip = svgEl('title');
+      tip.textContent = `@${p?.name || 'witness'}: ${state}`;
+      c.appendChild(tip);
+      host.appendChild(c);
+    });
+    return totalW + 4;
+  }
+
+  function populateMetaLine(el, durationLabel, genLabel, isRetry, genClass) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+    const dur = durationLabel || '';
+    const gen = genLabel || '';
+    if (dur && gen) {
+      el.appendChild(document.createTextNode(`${dur} · `));
+      const ts = svgEl('tspan', { class: `${genClass}${isRetry ? ' is-retry' : ''}` });
+      ts.textContent = gen;
+      el.appendChild(ts);
+    } else if (dur) {
+      el.textContent = dur;
+    } else if (gen) {
+      const ts = svgEl('tspan', { class: `${genClass}${isRetry ? ' is-retry' : ''}` });
+      ts.textContent = gen;
+      el.appendChild(ts);
+    }
+  }
+
   function createNodeElement(node, box, markerPrefix) {
+    const isDense = node.shape === 'rect' && Boolean(node.dense);
     const g = svgEl('g', {
-      class: 'g-node',
+      class: isDense ? 'g-node is-dense' : 'g-node',
       role: 'button',
       tabindex: '-1',
       'data-node-key': node.key,
@@ -463,7 +695,7 @@
     const leftPad = node.shape === 'hex' ? 17 : 12;
     const glyphHost = svgEl('g', {
       class: 'node-glyph',
-      transform: `translate(${leftPad}, ${node.shape === 'cluster' ? 11 : 13})`,
+      transform: `translate(${leftPad}, ${node.shape === 'cluster' ? 11 : (isDense ? 10 : 13)})`,
     });
     g.appendChild(glyphHost);
 
@@ -471,18 +703,73 @@
     const titleEl = svgEl('text', {
       class: 'node-title',
       x: textX,
-      y: node.shape === 'cluster' ? 21 : 23,
+      y: node.shape === 'cluster' ? 21 : (isDense ? 20 : 23),
     });
     const subEl = svgEl('text', {
       class: 'node-sub',
       x: textX,
-      y: node.shape === 'cluster' ? 37 : 41,
+      y: node.shape === 'cluster' ? 37 : (isDense ? 38 : 41),
     });
     g.appendChild(titleEl);
     g.appendChild(subEl);
 
     let hopEl = null;
+    let tokenEl = null;
+    let modelPillEl = null;
+    let modelBg = null;
+    let modelTxt = null;
+    let witPipsEl = null;
+    let footerTokEl = null;
+    let footerMetaEl = null;
+    let subBadgeEl = null;
+    let subBadgeBg = null;
+    let subBadgeTxt = null;
     if (node.shape === 'rect') {
+      if (isDense) {
+        modelPillEl = svgEl('g', {
+          class: 'node-model-pill',
+          style: 'display:none',
+        });
+        modelBg = svgEl('rect', { class: 'node-model-bg', width: 40, height: 18, rx: 5 });
+        modelTxt = svgEl('text', { class: 'node-model-text', x: 20, y: 13, 'text-anchor': 'middle' });
+        modelPillEl.appendChild(modelBg);
+        modelPillEl.appendChild(modelTxt);
+        g.appendChild(modelPillEl);
+
+        witPipsEl = svgEl('g', { class: 'node-wit-pips', style: 'display:none' });
+        g.appendChild(witPipsEl);
+
+        g.appendChild(svgEl('line', {
+          class: 'node-footer-line',
+          x1: 10,
+          y1: 49,
+          x2: box.w - 10,
+          y2: 49,
+        }));
+        footerTokEl = svgEl('text', {
+          class: 'node-footer-tok',
+          x: 12,
+          y: 64,
+        });
+        footerMetaEl = svgEl('text', {
+          class: 'node-footer-meta',
+          x: box.w - 10,
+          y: 64,
+          'text-anchor': 'end',
+        });
+        g.appendChild(footerTokEl);
+        g.appendChild(footerMetaEl);
+      } else {
+        tokenEl = svgEl('text', {
+          class: 'node-token',
+          x: box.w - 10,
+          y: 23,
+          'text-anchor': 'end',
+          style: 'display:none',
+        });
+        g.appendChild(tokenEl);
+      }
+
       hopEl = svgEl('g', {
         class: 'node-hop',
         role: 'button',
@@ -497,9 +784,45 @@
       hopEl.appendChild(svgEl('rect', { class: 'node-hop-bg', width: 24, height: 24, rx: 5 }));
       hopEl.appendChild(svgEl('path', { class: 'node-hop-arrow', d: 'M8.5 15.5L15.5 8.5M10 8.5H15.5V14' }));
       g.appendChild(hopEl);
+
+      subBadgeEl = svgEl('g', {
+        class: 'node-subswarm-badge',
+        role: 'button',
+        tabindex: '-1',
+        'data-subswarm-id': '',
+        style: 'display:none',
+      });
+      const subTip = svgEl('title');
+      subTip.textContent = 'Open child swarm';
+      subBadgeBg = svgEl('rect', { class: 'subswarm-badge-bg', width: 48, height: 18, rx: 9 });
+      subBadgeTxt = svgEl('text', { class: 'subswarm-badge-text', x: 7, y: 13 });
+      subBadgeEl.appendChild(subTip);
+      subBadgeEl.appendChild(subBadgeBg);
+      subBadgeEl.appendChild(subBadgeTxt);
+      g.appendChild(subBadgeEl);
     }
 
-    g._refs = { tip, glyphHost, titleEl, subEl, hopEl, textW: box.w - textX - (node.shape === 'hex' ? 14 : 10), glyphId: '' };
+    g._refs = {
+      isDense,
+      tip,
+      glyphHost,
+      titleEl,
+      subEl,
+      hopEl,
+      tokenEl,
+      modelPillEl,
+      modelBg,
+      modelTxt,
+      witPipsEl,
+      footerTokEl,
+      footerMetaEl,
+      subBadgeEl,
+      subBadgeBg,
+      subBadgeTxt,
+      boxW: box.w,
+      textW: box.w - textX - (node.shape === 'hex' ? 14 : 10),
+      glyphId: '',
+    };
     return g;
   }
 
@@ -545,10 +868,408 @@
     return g;
   }
 
-  function createGraphController({ svg, viewport, emptyEl, controlsEl, legendEl, prefix, onSelect, onOpenChat }) {
+  function makeDockHopButton(x, y, swarmId, titleText) {
+    const hop = svgEl('g', {
+      class: 'dock-hop',
+      role: 'button',
+      tabindex: '-1',
+      'data-subswarm-id': swarmId,
+      transform: `translate(${x},${y})`,
+      'aria-label': `Open child swarm ${titleText || swarmId}`,
+    });
+    const tip = svgEl('title');
+    tip.textContent = `Open ${titleText || swarmId}`;
+    hop.appendChild(tip);
+    hop.appendChild(svgEl('rect', { class: 'dock-hop-bg', width: 20, height: 20, rx: 4 }));
+    hop.appendChild(svgEl('path', { class: 'dock-hop-arrow', d: 'M6.5 13.5L13.5 6.5M8 6.5H13.5V12' }));
+    return hop;
+  }
+
+  function appendDockStem(parent, cx, y0, h, bucket) {
+    const g = svgEl('g', { class: 'dock-stem', 'data-bucket': bucket || 'ok' });
+    g.appendChild(svgEl('path', {
+      d: `M ${cx} ${y0} V ${y0 + h - 4}`,
+      'stroke-dasharray': '3 2.5',
+    }));
+    g.appendChild(svgEl('path', {
+      class: 'dock-stem-head',
+      d: `M ${cx - 3.8} ${y0 + h - 6.5} L ${cx} ${y0 + h - 1.5} L ${cx + 3.8} ${y0 + h - 6.5}`,
+    }));
+    parent.appendChild(g);
+  }
+
+  function makeDockChevron(x, y, isOpen) {
+    const g = svgEl('g', { transform: `translate(${x},${y})` });
+    g.appendChild(svgEl('path', {
+      class: isOpen ? 'dock-chevron is-open' : 'dock-chevron',
+      d: 'M 4 2.5 L 8.5 6 L 4 9.5',
+    }));
+    return g;
+  }
+
+  function makeDockDepthPill(x, y, depthTxt) {
+    const txt = String(depthTxt || '');
+    const pillW = Math.max(30, Math.round(txt.length * 6.8 + 12));
+    const g = svgEl('g', {
+      class: 'dock-depth-pill',
+      transform: `translate(${x},${y})`,
+    });
+    g.appendChild(svgEl('rect', { class: 'dock-depth-bg', width: pillW, height: 18, rx: 9 }));
+    const t = svgEl('text', { class: 'dock-depth-text', x: pillW / 2, y: 13, 'text-anchor': 'middle' });
+    t.textContent = txt;
+    g.appendChild(t);
+    return { el: g, w: pillW };
+  }
+
+  function dockGlyphColor(bucket) {
+    if (bucket === 'running' || bucket === 'waiting') return 'var(--info-fg)';
+    if (bucket === 'ok') return 'var(--ok-fg)';
+    if (bucket === 'blocked') return 'var(--warn-fg)';
+    if (bucket === 'failed') return 'var(--err-fg)';
+    return 'var(--ink-muted)';
+  }
+
+  function renderDockInto(container, dock, metrics, ox, oy, parentBucket) {
+    if (!dock || !metrics) return;
+    let curY = oy;
+    const centerX = ox + metrics.w / 2;
+
+    for (const sec of metrics.sections) {
+      const sx = Math.round(centerX - sec.w / 2);
+      if (sec.kind === 'single') {
+        const br = sec.branch;
+        const g = svgEl('g', {
+          class: 'dock-single',
+          role: 'button',
+          tabindex: '-1',
+          'data-bucket': br.bucket || parentBucket || 'ok',
+          'data-dock-toggle': br.swarmId,
+          transform: `translate(${sx},${curY})`,
+          'aria-label': `Expand child swarm ${br.title} (${br.depthLabel}, ${br.statLabel})`,
+        });
+        const tip = svgEl('title');
+        tip.textContent = `${br.title} (${br.depthLabel}) — ${br.statLabel}${br.tokenLabel ? ` · ${br.tokenLabel} tok` : ''}${br.durationLabel ? ` · ${br.durationLabel}` : ''}${br.witnessSummary ? ` · ${br.witnessSummary}` : ''}\nClick to expand inline; click ↗ to focus swarm.`;
+        g.appendChild(tip);
+
+        if (sec.stackLayers >= 2) {
+          g.appendChild(svgEl('rect', { class: 'dock-stack-layer is-deep', x: 6, y: 8, width: sec.w - 12, height: sec.cardH, rx: 7 }));
+        }
+        g.appendChild(svgEl('rect', { class: 'dock-stack-layer', x: 3, y: 4, width: sec.w - 6, height: sec.cardH, rx: 7 }));
+        g.appendChild(svgEl('rect', { class: 'dock-card-bg', width: sec.w, height: sec.cardH, rx: 7 }));
+
+        g.appendChild(makeDockChevron(8, 9, false));
+
+        const depthTxt = br.depthLabel || '';
+        const dp = depthTxt ? makeDockDepthPill(0, 6, depthTxt) : null;
+        const depthReserve = dp ? dp.w + 8 : 4;
+        const maxTitle = Math.max(8, Math.floor((sec.w - 24 - 29 - depthReserve) / 7.1));
+        const tEl = svgEl('text', { class: 'dock-title', x: 24, y: 19 });
+        tEl.textContent = trim(br.title || br.swarmId, maxTitle);
+        g.appendChild(tEl);
+
+        if (dp) {
+          dp.el.setAttribute('transform', `translate(${sec.w - 29 - dp.w},6)`);
+          g.appendChild(dp.el);
+        }
+
+        const subParts = [];
+        if (br.tokenLabel) subParts.push(br.tokenLabel);
+        if (br.durationLabel) subParts.push(br.durationLabel);
+        if (br.descendantCount > 1) subParts.push(`${br.descendantCount}x`);
+        const leftSub = subParts.length
+          ? subParts.join(' · ')
+          : (br.descendantCount > 1 ? `${br.descendantCount} nested swarms` : `${br.taskCount || 0} task${br.taskCount === 1 ? '' : 's'}`);
+        const statStr = br.statLabel || '';
+        const statW = statStr ? statStr.length * 7.0 + 10 : 0;
+        const sEl = svgEl('text', { class: 'dock-sub', x: 10, y: 42 });
+        sEl.textContent = trim(leftSub, Math.max(10, Math.floor((sec.w - 20 - statW) / 6.7)));
+        g.appendChild(sEl);
+
+        const stEl = svgEl('text', { class: 'dock-stat', x: sec.w - 10, y: 42, 'text-anchor': 'end' });
+        stEl.textContent = statStr;
+        g.appendChild(stEl);
+
+        g.appendChild(makeDockHopButton(sec.w - 25, 5, br.swarmId, br.title));
+        container.appendChild(g);
+      } else if (sec.kind === 'drawer') {
+        const br = sec.branch;
+        const g = svgEl('g', {
+          class: 'dock-drawer',
+          'data-bucket': br.bucket || 'ok',
+          transform: `translate(${sx},${curY})`,
+        });
+        g.appendChild(svgEl('rect', { class: 'dock-drawer-bg', width: sec.w, height: sec.h, rx: 8 }));
+
+        const hdr = svgEl('g', {
+          class: 'dock-drawer-hdr',
+          role: 'button',
+          tabindex: '-1',
+          'data-dock-toggle': br.swarmId,
+          'aria-label': `Collapse child swarm ${br.title}`,
+        });
+        const hdrTip = svgEl('title');
+        hdrTip.textContent = `${br.title} (${br.depthLabel}) — ${br.statLabel}${br.tokenLabel ? ` · ${br.tokenLabel} tok` : ''}${br.durationLabel ? ` · ${br.durationLabel}` : ''}${br.witnessSummary ? ` · ${br.witnessSummary}` : ''}\nClick to collapse.`;
+        hdr.appendChild(hdrTip);
+        hdr.appendChild(svgEl('rect', { class: 'dock-hit', x: 2, y: 2, width: Math.max(40, sec.w - 32), height: DOCK_DRAWER_HDR + 4, rx: 6 }));
+        hdr.appendChild(makeDockChevron(10, 10, true));
+
+        let rightX = sec.w - 32;
+        if (br.statLabel) {
+          const stEl = svgEl('text', { class: 'dock-stat', x: rightX, y: 20, 'text-anchor': 'end' });
+          stEl.textContent = br.statLabel;
+          hdr.appendChild(stEl);
+          rightX -= Math.round(br.statLabel.length * 6.9 + 10);
+        }
+        if (br.durationLabel) {
+          const dEl = svgEl('text', { class: 'dock-hdr-dur', x: rightX, y: 20, 'text-anchor': 'end' });
+          dEl.textContent = br.durationLabel;
+          hdr.appendChild(dEl);
+          rightX -= Math.round(br.durationLabel.length * 6.8 + 10);
+        }
+        if (br.tokenLabel) {
+          const tkEl = svgEl('text', { class: 'dock-hdr-tok', x: rightX, y: 20, 'text-anchor': 'end' });
+          tkEl.textContent = br.tokenLabel;
+          hdr.appendChild(tkEl);
+          rightX -= Math.round(br.tokenLabel.length * 7.0 + 10);
+        }
+
+        const dp = br.depthLabel ? makeDockDepthPill(0, 7, br.depthLabel) : null;
+        const dpReserve = dp ? dp.w + 10 : 4;
+        const titleMax = Math.max(6, Math.floor((rightX - 26 - dpReserve) / 7.2));
+        const titleStr = trim(br.title || br.swarmId, titleMax);
+        const hTitle = svgEl('text', { class: 'dock-drawer-title', x: 26, y: 20 });
+        hTitle.textContent = titleStr;
+        hdr.appendChild(hTitle);
+
+        if (dp) {
+          const dpX = Math.min(rightX - dp.w - 2, 26 + Math.round(titleStr.length * 7.1) + 7);
+          dp.el.setAttribute('transform', `translate(${Math.max(26, dpX)},7)`);
+          hdr.appendChild(dp.el);
+        }
+
+        g.appendChild(hdr);
+        g.appendChild(makeDockHopButton(sec.w - 26, 6, br.swarmId, br.title));
+
+        let bodyY = DOCK_DRAWER_PAD + DOCK_DRAWER_HDR;
+        if (br.loading && !(br.tasks && br.tasks.length)) {
+          const loadTxt = svgEl('text', { class: 'dock-sub', x: DOCK_DRAWER_PAD, y: bodyY + 15 });
+          loadTxt.textContent = 'Loading child swarm…';
+          g.appendChild(loadTxt);
+        } else if (sec.rows && sec.rows.length) {
+          sec.rows.forEach((row) => {
+            let rx = Math.round((sec.w - row._w) / 2);
+            row.forEach((it, idx) => {
+              const t = it.task;
+              const tx = rx + Math.floor((it.fw - DOCK_TASK_W) / 2);
+              const tg = svgEl('g', {
+                class: 'dock-task is-dense',
+                role: 'button',
+                tabindex: '-1',
+                'data-bucket': t.bucket || 'ok',
+                'data-subswarm-id': br.swarmId,
+                transform: `translate(${tx},${bodyY})`,
+              });
+              const tTip = svgEl('title');
+              const tMeta = [
+                t.modelTag ? `Model: ${t.modelTag}` : '',
+                t.durationLabel ? `Duration: ${t.durationLabel}` : '',
+                t.genLabel ? `Gen: ${t.genLabel}${t.isRetry ? ' (retry)' : ''}` : '',
+                t.tokenLabel ? `Tokens: ${t.tokenLabel}` : '',
+              ].filter(Boolean).join(' · ');
+              const tWit = (t.witnessPips && t.witnessPips.length)
+                ? `\nWitnesses: ${t.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}`
+                : '';
+              tTip.textContent = `${t.title} — ${t.subtitle}${tMeta ? `\n${tMeta}` : ''}${tWit}\nClick to open ${br.title}`;
+              tg.appendChild(tTip);
+              tg.appendChild(svgEl('rect', { class: 'dock-task-bg', width: DOCK_TASK_W, height: DOCK_TASK_H, rx: 6 }));
+              tg.appendChild(svgEl('rect', { class: 'dock-task-accent', x: 0, y: 4, width: 2.5, height: DOCK_TASK_H - 8, rx: 1.25 }));
+
+              const tgGlyph = svgEl('g', {
+                class: 'dock-task-glyph',
+                transform: 'translate(8,8)',
+                style: `color:${dockGlyphColor(t.bucket)}`,
+              });
+              populateGlyphHost(tgGlyph, glyphIdForBucket(t.bucket));
+              tg.appendChild(tgGlyph);
+
+              let mPillReserve = 8;
+              if (t.modelTag) {
+                const mPillW = Math.max(30, Math.round(t.modelTag.length * 7.2 + 10));
+                const mp = svgEl('g', { transform: `translate(${DOCK_TASK_W - mPillW - 7},5)` });
+                mp.appendChild(svgEl('rect', { class: 'dock-task-model-bg', width: mPillW, height: 17, rx: 4 }));
+                const mt = svgEl('text', { class: 'dock-task-model-text', x: mPillW / 2, y: 12.5, 'text-anchor': 'middle' });
+                mt.textContent = t.modelTag;
+                mp.appendChild(mt);
+                tg.appendChild(mp);
+                mPillReserve = mPillW + 12;
+              }
+
+              const tt = svgEl('text', { class: 'dock-task-title', x: 24, y: 18 });
+              tt.textContent = trim(t.title, Math.max(7, Math.floor((DOCK_TASK_W - 24 - mPillReserve) / 7.0)));
+              tg.appendChild(tt);
+
+              const pipHost = svgEl('g', { class: 'node-wit-pips', style: 'display:none' });
+              tg.appendChild(pipHost);
+              const pipsReserve = populateWitnessPips(pipHost, t.witnessPips || [], DOCK_TASK_W - 8, 30);
+
+              const ts = svgEl('text', { class: 'dock-sub', x: 9, y: 34 });
+              ts.textContent = trim(t.subtitle || '', Math.max(8, Math.floor((DOCK_TASK_W - 17 - pipsReserve) / 6.7)));
+              tg.appendChild(ts);
+
+              tg.appendChild(svgEl('line', {
+                class: 'dock-task-line',
+                x1: 8,
+                y1: 43,
+                x2: DOCK_TASK_W - 8,
+                y2: 43,
+              }));
+
+              const tk = svgEl('text', { class: 'dock-task-tok', x: 9, y: 56 });
+              tk.textContent = t.tokenLabel || '—';
+              tg.appendChild(tk);
+
+              if (t.durationLabel || t.genLabel) {
+                const tm = svgEl('text', { class: 'dock-task-meta', x: DOCK_TASK_W - 8, y: 56, 'text-anchor': 'end' });
+                populateMetaLine(tm, t.durationLabel || '', t.genLabel || '', Boolean(t.isRetry), 'dock-task-gen');
+                tg.appendChild(tm);
+              }
+              g.appendChild(tg);
+
+              if (idx < row.length - 1) {
+                const nextIt = row[idx + 1];
+                const ax1 = tx + DOCK_TASK_W + 2;
+                const ax2 = rx + it.fw + DOCK_TASK_GAP_X + Math.floor((nextIt.fw - DOCK_TASK_W) / 2) - 2;
+                const ay = bodyY + DOCK_TASK_H / 2;
+                if (ax2 > ax1 + 4) {
+                  g.appendChild(svgEl('path', {
+                    class: 'dock-mini-arrow',
+                    d: `M ${ax1} ${ay} H ${ax2 - 2} M ${ax2 - 5.5} ${ay - 3.2} L ${ax2 - 1} ${ay} L ${ax2 - 5.5} ${ay + 3.2}`,
+                  }));
+                }
+              }
+
+              if (t.dock && it.subM) {
+                appendDockStem(g, tx + DOCK_TASK_W / 2, bodyY + DOCK_TASK_H, DOCK_STEM_H, t.dock.bucket || t.bucket);
+                const subOx = rx + Math.floor((it.fw - it.subM.w) / 2);
+                renderDockInto(g, t.dock, it.subM, subOx, bodyY + DOCK_TASK_H + DOCK_STEM_H, t.bucket);
+              }
+              rx += it.fw + DOCK_TASK_GAP_X;
+            });
+            bodyY += row._h + DOCK_TASK_GAP_Y;
+          });
+          if (br.orphanDock && sec.orphanMetrics) {
+            const subOx = Math.round((sec.w - sec.orphanMetrics.w) / 2);
+            renderDockInto(g, br.orphanDock, sec.orphanMetrics, subOx, bodyY, br.bucket);
+          }
+        } else if (br.orphanDock && sec.orphanMetrics) {
+          const subOx = Math.round((sec.w - sec.orphanMetrics.w) / 2);
+          renderDockInto(g, br.orphanDock, sec.orphanMetrics, subOx, bodyY, br.bucket);
+        } else {
+          const emptyTxt = svgEl('text', { class: 'dock-sub', x: DOCK_DRAWER_PAD, y: bodyY + 14 });
+          emptyTxt.textContent = 'No tasks declared yet.';
+          g.appendChild(emptyTxt);
+        }
+
+        container.appendChild(g);
+      } else if (sec.kind === 'folded') {
+        const g = svgEl('g', {
+          class: 'dock-folded',
+          'data-bucket': 'ok',
+          transform: `translate(${sx},${curY})`,
+        });
+        const hdr = svgEl('g', {
+          class: 'dock-folded-hdr',
+          role: 'button',
+          tabindex: '-1',
+          'data-folded-toggle': dock.taskName,
+          'aria-expanded': String(sec.open),
+          'aria-label': `${sec.open ? 'Collapse' : 'Expand'} ${sec.items.length} completed child swarms`,
+        });
+        const fTip = svgEl('title');
+        fTip.textContent = `${sec.items.length} completed child swarm${sec.items.length === 1 ? '' : 's'} folded (${dock.foldedStatLabel}). Click to ${sec.open ? 'collapse' : 'expand'}.`;
+        hdr.appendChild(fTip);
+
+        if (!sec.open) {
+          hdr.appendChild(svgEl('rect', { class: 'dock-stack-layer is-ok is-deep', x: 6, y: 8, width: sec.w - 12, height: DOCK_FOLDED_HDR, rx: 7 }));
+          hdr.appendChild(svgEl('rect', { class: 'dock-stack-layer is-ok', x: 3, y: 4, width: sec.w - 6, height: DOCK_FOLDED_HDR, rx: 7 }));
+        }
+        hdr.appendChild(svgEl('rect', { class: 'dock-card-bg is-ok', width: sec.w, height: DOCK_FOLDED_HDR, rx: 7 }));
+
+        hdr.appendChild(makeDockChevron(10, 10, sec.open));
+
+        const rightTxt = [dock.foldedTokenLabel ? `${dock.foldedTokenLabel} tok` : '', dock.foldedStatLabel || ''].filter(Boolean).join(' · ');
+        const lblMax = Math.max(10, Math.floor((sec.w - rightTxt.length * 6.8 - 40) / 6.9));
+        const fLbl = svgEl('text', { class: 'dock-folded-label', x: 25, y: 20 });
+        fLbl.textContent = trim(`${sec.items.length} completed folded`, lblMax);
+        hdr.appendChild(fLbl);
+
+        if (rightTxt) {
+          const fStat = svgEl('text', { class: 'dock-stat is-ok', x: sec.w - 10, y: 20, 'text-anchor': 'end' });
+          fStat.textContent = rightTxt;
+          hdr.appendChild(fStat);
+        }
+        g.appendChild(hdr);
+
+        if (sec.open) {
+          const rowsTop = DOCK_FOLDED_HDR + 6;
+          const rowsTotalH = sec.items.length * DOCK_FOLDED_ROW_H + Math.max(0, sec.items.length - 1) * DOCK_FOLDED_ROW_GAP;
+          g.appendChild(svgEl('rect', { class: 'dock-folded-bar', x: 8, y: rowsTop, width: 2, height: rowsTotalH, rx: 1 }));
+          sec.items.forEach((br, idx) => {
+            const ry = rowsTop + idx * (DOCK_FOLDED_ROW_H + DOCK_FOLDED_ROW_GAP);
+            const rw = sec.w - 16;
+            const rg = svgEl('g', {
+              class: 'dock-folded-row',
+              role: 'button',
+              tabindex: '-1',
+              'data-bucket': br.bucket || 'ok',
+              'data-dock-toggle': br.swarmId,
+              transform: `translate(16,${ry})`,
+            });
+            const rTip = svgEl('title');
+            rTip.textContent = `${br.title || br.swarmId} (${br.depthLabel || ''}) — ${br.statLabel || ''}${br.tokenLabel ? ` · ${br.tokenLabel} tok` : ''}${br.durationLabel ? ` · ${br.durationLabel}` : ''}${br.witnessSummary ? ` · ${br.witnessSummary}` : ''}`;
+            rg.appendChild(rTip);
+            rg.appendChild(svgEl('rect', { class: 'dock-task-bg', width: rw, height: DOCK_FOLDED_ROW_H, rx: 6 }));
+            rg.appendChild(makeDockChevron(8, 8, false));
+            const rm = [br.tokenLabel || '', br.durationLabel || '', br.statLabel || ''].filter(Boolean).join(' · ');
+            const depthRes = br.depthLabel ? br.depthLabel.length * 7.0 + 8 : 0;
+            const rMax = Math.max(8, Math.floor((rw - rm.length * 6.8 - depthRes - 58) / 7.0));
+            const rt = svgEl('text', { class: 'dock-title', x: 23, y: 18 });
+            rt.textContent = `${trim(br.title || br.swarmId, rMax)} ${br.depthLabel || ''}`.trimEnd();
+            rg.appendChild(rt);
+            if (rm) {
+              const rs = svgEl('text', { class: 'dock-stat', x: rw - 28, y: 18, 'text-anchor': 'end' });
+              rs.textContent = rm;
+              rg.appendChild(rs);
+            }
+            rg.appendChild(makeDockHopButton(rw - 24, 4, br.swarmId, br.title));
+            g.appendChild(rg);
+          });
+        }
+        container.appendChild(g);
+      }
+      curY += sec.h + DOCK_GAP;
+    }
+  }
+
+  function createDockElement(node, box) {
+    if (!node.dock || !box.dockM) return null;
+    const g = svgEl('g', {
+      class: 'g-dock',
+      'data-dock-for': node.key,
+    });
+    const cx = box.x + box.w / 2;
+    const stemTop = box.y + box.h;
+    appendDockStem(g, cx, stemTop, DOCK_STEM_H, node.dock.bucket || node.bucket);
+    const ox = Math.round(cx - box.dockM.w / 2);
+    renderDockInto(g, node.dock, box.dockM, ox, stemTop + DOCK_STEM_H, node.bucket);
+    return g;
+  }
+
+  function createGraphController({ svg, viewport, emptyEl, controlsEl, legendEl, prefix, onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone }) {
     const markerId = `${prefix}-arrow`;
     const expandedClusters = new Set();
     const nodeEls = new Map();
+    const dockEls = new Map();
     const edgeEls = new Map();
     const prevBuckets = new Map();
     const echoTimers = new Map();
@@ -593,9 +1314,11 @@
 
     const vpGroup = svgEl('g', { class: 'g-viewport' });
     const edgesLayer = svgEl('g', { class: 'g-edges' });
+    const docksLayer = svgEl('g', { class: 'g-docks' });
     const nodesLayer = svgEl('g', { class: 'g-nodes' });
     const labelsLayer = svgEl('g', { class: 'g-edge-labels' });
     vpGroup.appendChild(edgesLayer);
+    vpGroup.appendChild(docksLayer);
     vpGroup.appendChild(nodesLayer);
     vpGroup.appendChild(labelsLayer);
     svg.appendChild(vpGroup);
@@ -722,6 +1445,9 @@
         el.setAttribute('aria-pressed', String(isSel));
         el.classList.toggle('is-dimmed', Boolean(chain && !chain.activeNodes.has(key)));
       }
+      for (const [key, el] of dockEls.entries()) {
+        el.classList.toggle('is-dimmed', Boolean(chain && !chain.activeNodes.has(key)));
+      }
       for (const [key, el] of edgeEls.entries()) {
         const hi = Boolean(chain && chain.activeEdges.has(key));
         const dim = Boolean(chain && !chain.activeEdges.has(key));
@@ -762,8 +1488,71 @@
 
         const refs = el._refs;
         refs.tip.textContent = node.tooltip || `${node.title} — ${node.subtitle}`;
-        const maxTitleChars = Math.max(10, Math.floor(refs.textW / 7.2));
-        const maxSubChars = Math.max(12, Math.floor(refs.textW / 6.7));
+        let reservedRight = 0;
+        let subBadgeReserve = 0;
+        if (refs.subBadgeEl) {
+          const subId = node.subSwarmId || '';
+          const subLbl = node.subSwarmBadge || '';
+          if (subId && subLbl) {
+            const pillW = Math.min(Math.max(42, Math.round(subLbl.length * 7.2 + 14)), Math.max(44, refs.boxW - 44));
+            const rightPad = node.convId ? 33 : 7;
+            const bx = Math.max(24, refs.boxW - pillW - rightPad);
+            refs.subBadgeEl.setAttribute('data-subswarm-id', subId);
+            refs.subBadgeEl.setAttribute('aria-label', `Open child swarm ${subLbl}`);
+            refs.subBadgeEl.setAttribute('transform', `translate(${bx},5)`);
+            refs.subBadgeEl.style.display = '';
+            refs.subBadgeBg.setAttribute('width', String(pillW));
+            refs.subBadgeTxt.textContent = trim(subLbl, Math.max(4, Math.floor((pillW - 10) / 7)));
+            subBadgeReserve = pillW + (node.convId ? 28 : 4);
+            reservedRight = subBadgeReserve;
+          } else {
+            refs.subBadgeEl.setAttribute('data-subswarm-id', '');
+            refs.subBadgeEl.style.display = 'none';
+          }
+        }
+        if (refs.modelPillEl) {
+          const tag = node.modelTag || '';
+          if (tag) {
+            const pillW = Math.max(32, Math.round(tag.length * 7.2 + 12));
+            const rightOffset = subBadgeReserve ? (subBadgeReserve + 10) : 8;
+            const mx = Math.max(24, refs.boxW - pillW - rightOffset);
+            refs.modelPillEl.setAttribute('transform', `translate(${mx},7)`);
+            refs.modelBg.setAttribute('width', String(pillW));
+            refs.modelTxt.setAttribute('x', String(pillW / 2));
+            if (refs.modelTxt.textContent !== tag) refs.modelTxt.textContent = tag;
+            refs.modelPillEl.style.display = '';
+            reservedRight = Math.max(reservedRight, pillW + rightOffset - 2, node.convId ? 28 : 0);
+          } else {
+            refs.modelTxt.textContent = '';
+            refs.modelPillEl.style.display = 'none';
+            if (node.convId) reservedRight = Math.max(reservedRight, 28);
+          }
+        }
+        if (refs.tokenEl) {
+          const tok = (!node.subSwarmBadge && node.tokenLabel) ? node.tokenLabel : '';
+          if (tok) {
+            refs.tokenEl.textContent = tok;
+            refs.tokenEl.style.display = '';
+            reservedRight = Math.max(reservedRight, Math.round(tok.length * 6.9 + 8));
+          } else {
+            refs.tokenEl.textContent = '';
+            refs.tokenEl.style.display = 'none';
+          }
+        }
+        let pipsReserved = 0;
+        if (refs.witPipsEl) {
+          pipsReserved = populateWitnessPips(refs.witPipsEl, node.witnessPips || [], refs.boxW - 10, 34);
+        }
+        if (refs.footerTokEl) {
+          const tokTxt = node.tokenLabel || '—';
+          if (refs.footerTokEl.textContent !== tokTxt) refs.footerTokEl.textContent = tokTxt;
+        }
+        if (refs.footerMetaEl) {
+          populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
+        }
+        const availTitleW = Math.max(60, refs.textW - reservedRight);
+        const maxTitleChars = Math.max(8, Math.floor(availTitleW / 7.2));
+        const maxSubChars = Math.max(10, Math.floor((refs.textW - pipsReserved) / 6.7));
         const nextTitle = trim(node.title, maxTitleChars);
         const nextSub = trim(node.subtitle, maxSubChars);
         if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
@@ -879,8 +1668,10 @@
         topoSig = 'empty';
         viewModel = { nodes: [], edges: [] };
         nodeEls.clear();
+        dockEls.clear();
         edgeEls.clear();
         edgesLayer.innerHTML = '';
+        docksLayer.innerHTML = '';
         nodesLayer.innerHTML = '';
         labelsLayer.innerHTML = '';
         svg.setAttribute('width', '0');
@@ -910,7 +1701,7 @@
         Math.round(containerW / 16) * 16,
         clustered.nodes.map((n) => {
           const b = nextLayout.pos.get(n.key);
-          return `${n.key}:${n.shape}:${b?.x},${b?.y},${b?.w},${b?.h}`;
+          return `${n.key}:${n.shape}:${n.dense ? 1 : 0}:${b?.x},${b?.y},${b?.w},${b?.h}:${n.dock?.sig || ''}`;
         }).join(';'),
         clustered.edges.map((e) => `${e.key}:${e.isBranchCondition ? 1 : 0}:${e.label || ''}`).join(';'),
       ].join('|');
@@ -923,8 +1714,10 @@
         const prevActive = document.activeElement?.closest?.('[data-node-key]')?.getAttribute('data-node-key') || null;
         topoSig = nextTopoSig;
         nodeEls.clear();
+        dockEls.clear();
         edgeEls.clear();
         edgesLayer.innerHTML = '';
+        docksLayer.innerHTML = '';
         nodesLayer.innerHTML = '';
         labelsLayer.innerHTML = '';
 
@@ -943,6 +1736,11 @@
           const el = createNodeElement(node, box, markerId);
           nodeEls.set(node.key, el);
           nodesLayer.appendChild(el);
+          const dockEl = createDockElement(node, box);
+          if (dockEl) {
+            dockEls.set(node.key, dockEl);
+            docksLayer.appendChild(dockEl);
+          }
         }
         patchStates(false);
         applyTransform();
@@ -1143,6 +1941,27 @@
 
     svg.addEventListener('click', (e) => {
       if (suppressClick) return;
+      const subBadge = e.target.closest('[data-subswarm-id]');
+      const subId = subBadge?.getAttribute('data-subswarm-id');
+      if (subId) {
+        e.stopPropagation();
+        onOpenSubSwarm?.(subId);
+        return;
+      }
+      const dockToggle = e.target.closest('[data-dock-toggle]');
+      const toggleSwarmId = dockToggle?.getAttribute('data-dock-toggle');
+      if (toggleSwarmId) {
+        e.stopPropagation();
+        onToggleSubSwarm?.(toggleSwarmId);
+        return;
+      }
+      const foldedToggle = e.target.closest('[data-folded-toggle]');
+      const foldedTask = foldedToggle?.getAttribute('data-folded-toggle');
+      if (foldedTask) {
+        e.stopPropagation();
+        onToggleFoldedDone?.(foldedTask);
+        return;
+      }
       const hop = e.target.closest('[data-hop-conv]');
       const hopConv = hop?.getAttribute('data-hop-conv');
       if (hopConv) {
@@ -1159,7 +1978,7 @@
     });
 
     svg.addEventListener('dblclick', (e) => {
-      if (e.target.closest('[data-hop-conv]')) return;
+      if (e.target.closest('[data-hop-conv]') || e.target.closest('[data-subswarm-id]') || e.target.closest('[data-dock-toggle]') || e.target.closest('[data-folded-toggle]')) return;
       const g = e.target.closest('[data-node-key]');
       if (!g) {
         if (vp.userControlled) resetViewport();
@@ -1173,7 +1992,8 @@
 
     svg.addEventListener('mouseover', (e) => {
       const g = e.target.closest('[data-node-key]');
-      const next = g ? g.getAttribute('data-node-key') : null;
+      const dockG = !g ? e.target.closest('[data-dock-for]') : null;
+      const next = g ? g.getAttribute('data-node-key') : (dockG ? dockG.getAttribute('data-dock-for') : null);
       if (next !== hoveredKey) {
         hoveredKey = next;
         applyHighlights();

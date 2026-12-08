@@ -1546,6 +1546,415 @@ label {
   stroke: var(--accent-primary-fg);
 }
 
+.g-node .node-subswarm-badge {
+  cursor: pointer;
+}
+.g-node .subswarm-badge-bg {
+  fill: var(--info-tint);
+  stroke: var(--info-border);
+  stroke-width: 1;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+.g-node .subswarm-badge-text {
+  fill: var(--info-fg);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.g-node .node-subswarm-badge:hover .subswarm-badge-bg {
+  fill: var(--accent-primary);
+  stroke: var(--accent-primary);
+}
+.g-node .node-subswarm-badge:hover .subswarm-badge-text {
+  fill: var(--accent-primary-fg);
+}
+
+.g-node .node-token {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.g-node[data-has-hop="true"]:hover .node-token,
+.g-node[data-has-hop="true"]:focus-within .node-token,
+.g-node[data-has-hop="true"].is-selected .node-token,
+.g-node[data-has-hop="true"]:hover .node-model-pill,
+.g-node[data-has-hop="true"]:focus-within .node-model-pill,
+.g-node[data-has-hop="true"].is-selected .node-model-pill {
+  opacity: 0;
+}
+
+/* Option K5 — Mission-Control Dense Telemetry Cards */
+.g-node.is-dense[data-bucket="running"] .node-bg {
+  fill: var(--info-tint);
+  stroke: var(--info-border);
+}
+.g-node.is-dense[data-bucket="blocked"] .node-bg {
+  fill: var(--warn-tint);
+  stroke: var(--warn-border);
+}
+.g-node.is-dense[data-bucket="failed"] .node-bg {
+  fill: var(--err-tint);
+  stroke: var(--err-border);
+}
+.g-node.is-dense[data-bucket="ok"] .node-bg {
+  fill: var(--surface-card);
+  stroke: color-mix(in srgb, var(--ok-border) 55%, var(--line-card));
+}
+.g-node.is-dense[data-bucket="waiting"]:where(:not([data-accord])) .node-bg {
+  fill: color-mix(in srgb, var(--accent-primary) 7%, var(--surface-card));
+  stroke: var(--info-border);
+}
+.g-node.is-dense:hover .node-bg {
+  stroke: color-mix(in srgb, var(--ink-fg) 48%, var(--line));
+}
+.g-node.is-dense.is-selected .node-bg {
+  stroke: var(--accent-primary);
+  stroke-width: 2;
+}
+.g-node.is-dense:focus-visible .node-bg {
+  stroke: var(--accent-primary);
+  stroke-width: 2.25;
+}
+
+.g-node .node-model-pill {
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.node-model-bg {
+  fill: var(--surface-secondary);
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.node-model-text {
+  fill: var(--ink-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.node-wit-pips {
+  pointer-events: none;
+}
+.node-wit-pip {
+  fill: transparent;
+  stroke: var(--line);
+  stroke-width: 1.4;
+}
+.node-wit-pip[data-verdict="approve"] {
+  fill: var(--ok-fg);
+  stroke: var(--ok-fg);
+}
+.node-wit-pip[data-verdict="dissent"] {
+  fill: var(--err-fg);
+  stroke: var(--err-fg);
+}
+.node-wit-pip[data-verdict="pending"] {
+  fill: transparent;
+  stroke: var(--warn-fg);
+}
+
+.node-footer-line {
+  stroke: color-mix(in srgb, var(--line) 72%, transparent);
+  stroke-width: 1;
+}
+.node-footer-tok {
+  fill: var(--ink-fg);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.node-footer-meta {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.node-footer-gen.is-retry {
+  fill: var(--warn-fg);
+  font-weight: 600;
+}
+
+/* Option K — Smart Adaptive Inline Sub-Swarm Docks (F+H) */
+.g-dock {
+  transition: opacity 160ms ease;
+}
+.g-dock.is-dimmed {
+  opacity: 0.24;
+}
+.dock-stem path {
+  fill: none;
+  stroke: var(--info-border);
+  stroke-width: 1.4;
+}
+.dock-stem .dock-stem-head {
+  stroke-dasharray: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dock-stem[data-bucket="ok"] path { stroke: var(--ok-border); }
+.dock-stem[data-bucket="running"] path { stroke: var(--info-border); }
+.dock-stem[data-bucket="blocked"] path { stroke: var(--warn-border); }
+.dock-stem[data-bucket="failed"] path { stroke: var(--err-border); }
+.dock-stem[data-bucket="cancelled"] path { stroke: var(--line); }
+
+.dock-single,
+.dock-drawer-hdr,
+.dock-folded-hdr,
+.dock-folded-row,
+.dock-task,
+.dock-hop {
+  cursor: pointer;
+}
+.dock-hit {
+  fill: transparent;
+}
+.dock-stack-layer {
+  fill: var(--surface-card);
+  stroke: var(--line-card);
+  stroke-width: 1;
+}
+.dock-stack-layer.is-deep {
+  opacity: 0.72;
+}
+.dock-single[data-bucket="ok"] .dock-stack-layer,
+.dock-stack-layer.is-ok {
+  stroke: var(--ok-border);
+}
+.dock-single[data-bucket="running"] .dock-stack-layer {
+  stroke: var(--info-border);
+}
+.dock-single[data-bucket="blocked"] .dock-stack-layer {
+  stroke: var(--warn-border);
+}
+.dock-single[data-bucket="failed"] .dock-stack-layer {
+  stroke: var(--err-border);
+}
+
+.dock-card-bg {
+  fill: var(--surface-card);
+  stroke: var(--line-card);
+  stroke-width: 1.15;
+  transition: stroke 140ms ease, fill 140ms ease;
+}
+.dock-single:hover .dock-card-bg,
+.dock-folded-hdr:hover .dock-card-bg {
+  stroke: var(--accent-primary);
+  fill: var(--accent-subtle);
+}
+.dock-folded-hdr:hover .dock-card-bg.is-ok {
+  stroke: var(--ok-hue);
+}
+.dock-single[data-bucket="running"] .dock-card-bg { stroke: var(--info-border); }
+.dock-single[data-bucket="blocked"] .dock-card-bg { stroke: var(--warn-border); }
+.dock-single[data-bucket="failed"] .dock-card-bg { stroke: var(--err-border); }
+
+.dock-drawer-bg {
+  fill: var(--surface-content);
+  stroke: var(--info-border);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+}
+.dock-drawer[data-bucket="ok"] .dock-drawer-bg { stroke: var(--ok-border); }
+.dock-drawer[data-bucket="blocked"] .dock-drawer-bg { stroke: var(--warn-border); }
+.dock-drawer[data-bucket="failed"] .dock-drawer-bg { stroke: var(--err-border); }
+.dock-drawer[data-bucket="cancelled"] .dock-drawer-bg { stroke: var(--line); }
+
+.dock-title,
+.dock-drawer-title,
+.dock-task-title {
+  fill: var(--ink-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dock-drawer[data-bucket="running"] .dock-drawer-title { fill: var(--info-fg); }
+.dock-drawer[data-bucket="blocked"] .dock-drawer-title { fill: var(--warn-fg); }
+.dock-drawer[data-bucket="failed"] .dock-drawer-title { fill: var(--err-fg); }
+.dock-drawer-hdr:hover .dock-drawer-title { fill: var(--accent-primary); }
+
+.dock-depth {
+  fill: var(--info-fg);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.dock-sub,
+.dock-folded-label,
+.dock-task-tok {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.dock-stat {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.dock-single[data-bucket="ok"] .dock-stat,
+.dock-drawer[data-bucket="ok"] .dock-stat,
+.dock-folded-row[data-bucket="ok"] .dock-stat,
+.dock-stat.is-ok { fill: var(--ok-fg); }
+.dock-single[data-bucket="running"] .dock-stat,
+.dock-drawer[data-bucket="running"] .dock-stat { fill: var(--info-fg); }
+.dock-single[data-bucket="blocked"] .dock-stat,
+.dock-drawer[data-bucket="blocked"] .dock-stat { fill: var(--warn-fg); }
+.dock-single[data-bucket="failed"] .dock-stat,
+.dock-drawer[data-bucket="failed"] .dock-stat { fill: var(--err-fg); }
+
+.dock-task-bg {
+  fill: var(--surface-card);
+  stroke: var(--line-card);
+  stroke-width: 1;
+  transition: stroke 120ms ease;
+}
+.dock-task:hover .dock-task-bg,
+.dock-folded-row:hover .dock-task-bg {
+  stroke: var(--accent-primary);
+}
+.dock-task[data-bucket="running"] .dock-task-bg { fill: var(--info-tint); stroke: var(--info-border); }
+.dock-task[data-bucket="blocked"] .dock-task-bg { fill: var(--warn-tint); stroke: var(--warn-border); }
+.dock-task[data-bucket="failed"] .dock-task-bg { fill: var(--err-tint); stroke: var(--err-border); }
+
+.dock-task-accent { fill: var(--line); }
+.dock-task[data-bucket="ok"] .dock-task-accent { fill: var(--ok-border); }
+.dock-task[data-bucket="running"] .dock-task-accent { fill: var(--accent-primary); }
+.dock-task[data-bucket="blocked"] .dock-task-accent { fill: var(--warn-hue); }
+.dock-task[data-bucket="failed"] .dock-task-accent { fill: var(--err-hue); }
+
+.dock-mini-arrow {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink-muted) 56%, var(--line));
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dock-folded-bar {
+  fill: var(--ok-border);
+}
+
+.dock-hop-bg {
+  fill: var(--surface-secondary);
+  stroke: var(--line);
+  stroke-width: 1;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+.dock-hop-arrow {
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 120ms ease;
+}
+.dock-hop:hover .dock-hop-bg {
+  fill: var(--accent-primary);
+  stroke: var(--accent-primary);
+}
+.dock-hop:hover .dock-hop-arrow {
+  stroke: var(--accent-primary-fg);
+}
+
+/* Option K5 — Dense Inline Sub-Swarm Dock Controls & Task Cards */
+.dock-chevron {
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 160ms ease, stroke 120ms ease;
+}
+.dock-chevron.is-open {
+  transform: rotate(90deg);
+}
+.dock-drawer-hdr:hover .dock-chevron,
+.dock-folded-hdr:hover .dock-chevron {
+  stroke: var(--accent-primary);
+}
+
+.dock-depth-pill {
+  pointer-events: none;
+}
+.dock-depth-bg {
+  fill: var(--info-tint);
+  stroke: var(--info-border);
+  stroke-width: 1;
+}
+.dock-depth-text {
+  fill: var(--info-fg);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dock-hdr-tok {
+  fill: var(--ink-fg);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dock-hdr-dur {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-task.is-dense .dock-task-bg {
+  fill: var(--surface-card);
+  stroke: var(--line-card);
+  stroke-width: 1;
+}
+.dock-task.is-dense[data-bucket="running"] .dock-task-bg {
+  fill: var(--info-tint);
+  stroke: var(--info-border);
+}
+.dock-task.is-dense[data-bucket="blocked"] .dock-task-bg {
+  fill: var(--warn-tint);
+  stroke: var(--warn-border);
+}
+.dock-task.is-dense[data-bucket="failed"] .dock-task-bg {
+  fill: var(--err-tint);
+  stroke: var(--err-border);
+}
+.dock-task.is-dense:hover .dock-task-bg {
+  stroke: var(--accent-primary);
+}
+.dock-task.is-dense:focus-visible .dock-task-bg {
+  stroke: var(--accent-primary);
+  stroke-width: 1.5;
+}
+.dock-task-line {
+  stroke: color-mix(in srgb, var(--line) 68%, transparent);
+  stroke-width: 1;
+}
+.dock-task-meta {
+  fill: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.dock-task-gen.is-retry {
+  fill: var(--warn-fg);
+  font-weight: 600;
+}
+.dock-task-model-bg {
+  fill: var(--surface-secondary);
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.dock-task-model-text {
+  fill: var(--ink-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .g-node:hover .node-bg {
   stroke: color-mix(in srgb, var(--ink-fg) 42%, var(--line));
 }
@@ -2206,6 +2615,9 @@ label {
   .g-node.state-echo .node-echo {
     animation: none !important;
     opacity: 0 !important;
+  }
+  .dock-chevron {
+    transition: none !important;
   }
   *, *::before, *::after {
     transition-duration: 0.01ms !important;

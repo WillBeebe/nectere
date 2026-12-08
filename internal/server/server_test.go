@@ -395,6 +395,18 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"prefers-reduced-motion",
 		"color-mix(",
 		".workspace-split",
+		".g-dock",
+		".dock-stack-layer",
+		".dock-drawer-bg",
+		".node-token",
+		".g-node.is-dense",
+		".node-model-pill",
+		".node-model-bg",
+		".node-wit-pip",
+		".node-footer-line",
+		".node-footer-gen.is-retry",
+		".dock-chevron",
+		".dock-task.is-dense",
 	} {
 		if !strings.Contains(stylesCSS, want) {
 			t.Errorf("styles.css missing %q", want)
@@ -448,6 +460,21 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"MAX_BG_CONCURRENT",
 		"evicted",
 		"recycle",
+		"data-dock-toggle",
+		"data-folded-toggle",
+		"buildDockFromChildIds",
+		"buildUsageIndex",
+		"onToggleSubSwarm",
+		"onToggleFoldedDone",
+		"node-token",
+		"compactModelTag",
+		"buildWitnessPips",
+		"witnessPips",
+		"populateWitnessPips",
+		"is-dense",
+		"node-model-pill",
+		"node-footer-line",
+		"dock-chevron",
 	} {
 		if !strings.Contains(appJS, want) {
 			t.Errorf("app.js missing %q", want)

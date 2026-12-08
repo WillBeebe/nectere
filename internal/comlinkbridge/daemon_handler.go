@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v2/nex"
 )
@@ -28,6 +31,16 @@ type InboundDaemonOptions struct {
 	MaxTransferBytes       int64
 	CompletionPollInterval time.Duration // <= 0 uses 200ms; < 0 disables background watcher
 	Clock                  func() time.Time
+
+	// LS is the local Language Server client used by the default async
+	// inbound task and review execution runners when custom hooks are nil.
+	LS lsclient.API
+	// TaskTimeout bounds one inbound remote worker/verifier execution (default
+	// NECTERE_COMLINK_INBOUND_TIMEOUT_SEC or 20m).
+	TaskTimeout time.Duration
+	// WaitPollInterval controls WaitingSteps polling cadence during inbound execution
+	// (default 500ms; lower values allow fast deterministic tests).
+	WaitPollInterval time.Duration
 
 	// AllowedRootAuthorityPubs optionally maps a verified 128-char peer number to
 	// the expected 64-hex Ed25519 root swarm authority public ID (distinct from
@@ -81,14 +94,32 @@ type InboundDaemonHandler struct {
 	maxTransferBytes int64
 	gitRemote        string
 	clock            func() time.Time
+	taskTimeout      time.Duration
+	waitPollInterval time.Duration
+	execSem          chan struct{}
+
+	execCtx    context.Context
+	execCancel context.CancelFunc
+	execWG     sync.WaitGroup
 
 	mu              sync.Mutex
 	seenLocalNonces map[string]time.Time
 	localChildren   map[string]*RemoteChildRecord
 	returning       map[string]bool
+	inFlightExecs   map[inboundExecKey]bool
+	completedExecs  map[inboundExecKey]time.Time
+	activeCascades  map[string]struct{}
+	activeWorktrees map[string]activeRemoteWorktree
+	repoDirCache    map[string]string
+	execParentStop  func() bool
 	watchCancel     context.CancelFunc
 	watchWG         sync.WaitGroup
 	closed          bool
+}
+
+type activeRemoteWorktree struct {
+	repoDir string
+	wtPath  string
 }
 
 // NewInboundDaemonHandler constructs an InboundDaemonHandler wired to swarms and fed.
@@ -111,6 +142,11 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	maxActive := swarm.MaxLocalActiveFromEnv()
+	if maxActive < 1 {
+		maxActive = 1
+	}
+	execCtx, execCancel := context.WithCancel(context.Background())
 	h := &InboundDaemonHandler{
 		swarms:           swarms,
 		fed:              fed,
@@ -118,9 +154,18 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		maxTransferBytes: maxXfer,
 		gitRemote:        gitRemote,
 		clock:            clock,
+		taskTimeout:      inboundTaskTimeoutFromEnv(opts.TaskTimeout),
+		waitPollInterval: inboundWaitPollInterval(opts.WaitPollInterval),
+		execSem:          make(chan struct{}, maxActive),
+		execCtx:          execCtx,
+		execCancel:       execCancel,
 		seenLocalNonces:  make(map[string]time.Time),
 		localChildren:    make(map[string]*RemoteChildRecord),
 		returning:        make(map[string]bool),
+		inFlightExecs:    make(map[inboundExecKey]bool),
+		completedExecs:   make(map[inboundExecKey]time.Time),
+		activeCascades:   make(map[string]struct{}),
+		activeWorktrees:  make(map[string]activeRemoteWorktree),
 	}
 	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.statePath == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
@@ -159,6 +204,17 @@ func AttachInboundDaemonHandler(b *Bridge, swarms *swarm.Manager, opts InboundDa
 func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	if h == nil || h.fed == nil {
 		return
+	}
+	if ctx != nil {
+		h.mu.Lock()
+		if !h.closed && h.execCancel != nil {
+			if h.execParentStop != nil {
+				h.execParentStop()
+			}
+			cancelExec := h.execCancel
+			h.execParentStop = context.AfterFunc(ctx, cancelExec)
+		}
+		h.mu.Unlock()
 	}
 	h.fed.SetInboundHooks(h.FederationHooks())
 	h.fed.SetLocalCapacityProvider(h.LocalCapacity)
@@ -204,44 +260,76 @@ func (h *InboundDaemonHandler) StartWatcher(parent context.Context) {
 	}()
 }
 
-// Close stops the background completion watcher cleanly.
+// Close stops the background completion watcher, cancels in-flight inbound remote
+// executions and active remote cascades with a bounded timeout, and waits for clean drain.
 func (h *InboundDaemonHandler) Close() {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	h.closed = true
-	cancel := h.watchCancel
+	watchCancel := h.watchCancel
 	h.watchCancel = nil
+	execCancel := h.execCancel
+	parentStop := h.execParentStop
+	h.execParentStop = nil
+	cascades := make([]string, 0, len(h.activeCascades))
+	for cid := range h.activeCascades {
+		cascades = append(cascades, cid)
+	}
 	h.mu.Unlock()
-	if cancel != nil {
-		cancel()
+
+	if parentStop != nil {
+		parentStop()
+	}
+	if watchCancel != nil {
+		watchCancel()
+	}
+	if execCancel != nil {
+		execCancel()
+	}
+	if len(cascades) > 0 {
+		cancelCascadesBounded(h.opts.LS, cascades)
 	}
 	h.watchWG.Wait()
+	h.execWG.Wait()
+
+	h.mu.Lock()
+	remainingWTs := make([]activeRemoteWorktree, 0, len(h.activeWorktrees))
+	for k, rec := range h.activeWorktrees {
+		remainingWTs = append(remainingWTs, rec)
+		delete(h.activeWorktrees, k)
+	}
+	h.mu.Unlock()
+	for _, rec := range remainingWTs {
+		cleanupRemoteWorktree(rec.repoDir, rec.wtPath)
+	}
 }
 
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:       h.HandleTaskDispatch,
-		OnReviewRequest:      h.HandleReviewRequest,
-		OnChildSwarmDispatch: h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:    h.HandleChildSwarmPrune,
-		OnChildRollupReturn:  h.HandleChildRollupReturn,
-		OnBlackboardPromote:  h.HandleBlackboardPromote,
-		OnAccordVoteRequest:  h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:   h.HandleAccordVoteSubmit,
-		OnBoardDelta:         h.HandleBoardDelta,
-		OnHostCapacity:       h.HandleHostCapacity,
-		OnRemoteTokenUsage:   h.HandleRemoteTokenUsage,
-		OnRepoSyncProbe:        h.HandleRepoSyncProbe,
-		OnTransferComplete:     h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:    h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:  h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:     h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:  h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:  h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline: h.HandleWorkspacePeerOffline,
+		OnTaskDispatch:          h.HandleTaskDispatch,
+		OnReviewRequest:         h.HandleReviewRequest,
+		OnWorkReportCodeSync:    h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:    h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:       h.HandleChildSwarmPrune,
+		OnChildRollupReturn:     h.HandleChildRollupReturn,
+		OnBlackboardPromote:     h.HandleBlackboardPromote,
+		OnAccordVoteRequest:     h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:      h.HandleAccordVoteSubmit,
+		OnBoardDelta:            h.HandleBoardDelta,
+		OnHostCapacity:          h.HandleHostCapacity,
+		OnRemoteTokenUsage:      h.HandleRemoteTokenUsage,
+		OnRepoSyncProbe:         h.HandleRepoSyncProbe,
+		OnRepoSyncProbeWithURIs: h.HandleRepoSyncProbeWithURIs,
+		OnTransferComplete:      h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:     h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:   h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:      h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:   h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:   h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline:  h.HandleWorkspacePeerOffline,
 	}
 }
 
@@ -584,13 +672,32 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 }
 
 // HandleTaskDispatch processes an inbound task_dispatch frame strictly fail-closed
-// against NECTERE_COMLINK_ALLOWED_PARENTS and applies any attached hybrid CodeSyncSpec.
+// against NECTERE_COMLINK_ALLOWED_PARENTS. When running via the built-in LS inbound
+// runner (OnInboundTaskDispatch == nil && !isNilLS(h.opts.LS)), any attached
+// CodeSyncSpec is deferred into the task's isolated detached git worktree so the
+// remote host's base checkout is never modified.
 func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	if h.opts.OnInboundTaskDispatch != nil {
+		if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
+			repoDir := h.resolveRepoDirForSwarm(ctx, op.SwarmID, op.TaskName, "", "", op.CodeSync)
+			gen := int(op.Generation)
+			if gen <= 0 {
+				gen = 1
+			}
+			if err := h.applyCodeSyncSpec(ctx, meta.PeerNumber, repoDir, op.SwarmID, op.TaskName, gen, op.CodeSync); err != nil {
+				return fmt.Errorf("apply task_dispatch code_sync: %w", err)
+			}
+		}
+		return h.opts.OnInboundTaskDispatch(ctx, meta, op)
+	}
+	if !isNilLS(h.opts.LS) {
+		return h.dispatchInboundTaskAsync(meta, op)
+	}
 	if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
-		repoDir := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
+		repoDir := h.resolveRepoDirForSwarm(ctx, op.SwarmID, op.TaskName, "", "", op.CodeSync)
 		gen := int(op.Generation)
 		if gen <= 0 {
 			gen = 1
@@ -599,8 +706,73 @@ func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta Inbo
 			return fmt.Errorf("apply task_dispatch code_sync: %w", err)
 		}
 	}
-	if h.opts.OnInboundTaskDispatch != nil {
-		return h.opts.OnInboundTaskDispatch(ctx, meta, op)
+	return nil
+}
+
+// HandleWorkReportCodeSync verifies and applies a remote worker's reverse CodeSyncSpec
+// onto the parent repository's disjoint local staging ref
+// refs/nectere/<swarmID>/<taskName>/g<gen>/out WITHOUT checking out over or modifying
+// the parent working tree, index, or HEAD.
+func (h *InboundDaemonHandler) HandleWorkReportCodeSync(
+	ctx context.Context,
+	meta InboundMessageContext,
+	swarmID, memberName, taskName string,
+	gen int,
+	codeSync *CodeSyncSpec,
+) error {
+	if codeSync == nil || codeSync.Mode == "" || codeSync.Mode == CodeSyncModeNone {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if gen <= 0 {
+		return fmt.Errorf("%w: invalid reverse code_sync generation %d", ErrInvalidGitSpec, gen)
+	}
+	stagingRef, err := BuildDisjointRefName(swarmID, taskName, gen, CodeSyncDirectionOut)
+	if err != nil {
+		return fmt.Errorf("comlinkbridge: invalid reverse code_sync staging ref: %w", err)
+	}
+	if err := ValidateGitSHA(codeSync.CommitSHA); err != nil {
+		return fmt.Errorf("comlinkbridge: invalid reverse code_sync commit_sha: %w", err)
+	}
+	repoDir := h.resolveRepoDirForSwarm(ctx, swarmID, taskName, "", "", codeSync)
+	if repoDir == "" {
+		return fmt.Errorf("comlinkbridge: cannot resolve parent git repo for reverse code_sync (%s/%s g%d)", swarmID, taskName, gen)
+	}
+	if fp := strings.TrimSpace(codeSync.RepoFingerprint); fp != "" {
+		localFP, fpErr := ComputeRepoFingerprint(ctx, repoDir)
+		if fpErr != nil {
+			return fmt.Errorf("comlinkbridge: compute parent repo fingerprint: %w", fpErr)
+		}
+		if localFP != fp {
+			return fmt.Errorf("comlinkbridge: reverse code_sync repo fingerprint mismatch: parent=%s remote=%s", localFP, fp)
+		}
+	}
+	// ApplyCodeSync with empty TargetBranch fetches and verifies CommitSHA strictly into
+	// the object store / isolated fetch ref without touching HEAD, index, or working tree.
+	if err := h.applyCodeSyncSpec(ctx, meta.PeerNumber, repoDir, swarmID, taskName, gen, codeSync); err != nil {
+		return fmt.Errorf("comlinkbridge: apply reverse work_report code_sync (%s/%s g%d): %w", swarmID, taskName, gen, err)
+	}
+
+	unlock, err := lockGitCommonDir(ctx, repoDir)
+	if err != nil {
+		return fmt.Errorf("comlinkbridge: lock parent git dir for staging ref: %w", err)
+	}
+	defer unlock()
+
+	verifiedSHA, err := resolveCommitSHA(ctx, repoDir, codeSync.CommitSHA)
+	if err != nil {
+		return fmt.Errorf("comlinkbridge: verify reverse code_sync commit %s: %w", codeSync.CommitSHA, err)
+	}
+	if verifiedSHA != codeSync.CommitSHA {
+		return fmt.Errorf("%w: resolved reverse commit %s != expected %s", ErrInvalidGitSpec, verifiedSHA, codeSync.CommitSHA)
+	}
+	if _, err := runHardenedGit(ctx, repoDir, "update-ref", "--", stagingRef, verifiedSHA); err != nil {
+		return fmt.Errorf("comlinkbridge: update parent staging ref %s: %w", stagingRef, err)
+	}
+	if isolatedRef, refErr := buildIsolatedBundleFetchRef(swarmID, taskName, gen); refErr == nil && isolatedRef != "" && isolatedRef != stagingRef {
+		_, _ = runHardenedGit(ctx, repoDir, "update-ref", "-d", "--", isolatedRef)
 	}
 	return nil
 }
@@ -612,6 +784,9 @@ func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta Inb
 	}
 	if h.opts.OnInboundReviewRequest != nil {
 		return h.opts.OnInboundReviewRequest(ctx, meta, op)
+	}
+	if !isNilLS(h.opts.LS) {
+		return h.dispatchInboundReviewAsync(meta, op)
 	}
 	return nil
 }
@@ -724,8 +899,43 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	}
 
 	coordConvID := strings.TrimSpace(payload.CoordinatorConvID)
+	autoBootCoord := false
+	var resolvedCoordModel lsclient.ResolvedModel
+	var coordWorkspaces []string
 	if coordConvID == "" {
-		coordConvID = "comlink-child:" + childSwarmID + ":coordinator"
+		if !isNilLS(h.opts.LS) {
+			if h.isClosing() {
+				return errors.New("comlinkbridge: inbound daemon handler is closed")
+			}
+			resolvedCoordModel = resolveInboundModel(ctx, h.opts.LS, remoteOpMessage{}, false)
+			coordWorkspaces = filterLocalWorkspaceURIs(payload.WorkspaceURIs, repoDir)
+			coordTitle := strings.TrimSpace(payload.Title)
+			if coordTitle == "" {
+				coordTitle = childSwarmID
+			}
+			startedCID, startErr := h.opts.LS.StartCascade(ctx, lsclient.StartCascadeParams{
+				RequestedModel: resolvedCoordModel.Enum,
+				WorkspaceURIs:  coordWorkspaces,
+				Tags: []string{
+					"nectere",
+					"comlink-remote-child-coordinator",
+					"swarm:" + childSwarmID,
+					"parent:" + swarmID,
+				},
+				Title: fmt.Sprintf("[Nectere Child Coordinator] %s", truncateRunes(coordTitle, 48)),
+			})
+			if startErr != nil {
+				return fmt.Errorf("comlinkbridge: auto-boot remote child coordinator StartCascade failed: %w", startErr)
+			}
+			startedCID = strings.TrimSpace(startedCID)
+			if startedCID == "" {
+				return errors.New("comlinkbridge: auto-boot remote child coordinator StartCascade returned empty conversation ID")
+			}
+			coordConvID = startedCID
+			autoBootCoord = true
+		} else {
+			coordConvID = "comlink-child:" + childSwarmID + ":coordinator"
+		}
 	}
 	var coordIdentity *nex.Identity
 	if h.opts.ChildCoordinatorIdentityFn != nil {
@@ -745,6 +955,10 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		permPolicy = "strict"
 	}
 
+	initWorkspaces := payload.WorkspaceURIs
+	if autoBootCoord && len(coordWorkspaces) > 0 {
+		initWorkspaces = coordWorkspaces
+	}
 	_, err = h.swarms.InitRemoteChildSwarm(ctx, swarm.InitRemoteChildSwarmRequest{
 		Grant:               grant,
 		GrantChain:          payload.GrantChain,
@@ -756,20 +970,29 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		PermissionPolicy:    permPolicy,
 		AutoSettle:          payload.AutoSettle,
 		AutoDispatch:        payload.AutoDispatch,
-		WorkspaceURIs:       payload.WorkspaceURIs,
+		WorkspaceURIs:       initWorkspaces,
 		CoordinatorConvID:   coordConvID,
 		CoordinatorIdentity: coordIdentity,
 		AncestorWitnessIDs:  payload.AncestorWitnessIDs,
 	})
 	if err != nil {
+		if autoBootCoord {
+			cancelCascadeBounded(h.opts.LS, coordConvID)
+		}
 		return err
 	}
 
 	if err := h.swarms.SetRemoteParentPeer(childSwarmID, meta.PeerNumber); err != nil {
+		if autoBootCoord {
+			cancelCascadeBounded(h.opts.LS, coordConvID)
+		}
 		return fmt.Errorf("bind remote parent peer: %w", err)
 	}
 	if len(seedEntries) > 0 {
 		if err := h.swarms.SeedBlackboardSnapshot(childSwarmID, seedEntries); err != nil {
+			if autoBootCoord {
+				cancelCascadeBounded(h.opts.LS, coordConvID)
+			}
 			return fmt.Errorf("seed remote child blackboard: %w", err)
 		}
 	}
@@ -791,6 +1014,13 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		CodeSyncBaseSHA:     csBaseSHA,
 		CreatedAt:           now,
 	})
+	if autoBootCoord {
+		prompt := buildRemoteChildCoordinatorPrompt(
+			childSwarmID, swarmID, parentTaskName, payload.Title, goalPurpose, payload.Constraints, permPolicy, grant, seedEntries,
+		)
+		msgID := fmt.Sprintf("comlink-child-boot-%s", sanitizeIDToken(childSwarmID))
+		h.kickoffRemoteChildCoordinatorAsync(childSwarmID, coordConvID, resolvedCoordModel.Enum, prompt, msgID)
+	}
 	return nil
 }
 
@@ -1281,8 +1511,17 @@ func (h *InboundDaemonHandler) forwardTokenUsage(peerNumber, explicitSwarmID, ex
 
 // HandleRepoSyncProbe responds to on-demand repo_sync_probe requests with <= 16
 // tips for the matching repoFingerprint.
-func (h *InboundDaemonHandler) HandleRepoSyncProbe(ctx context.Context, _ string, repoFingerprint string) ([]string, error) {
-	repoDir := h.resolveRepoDir("", "", "", "", &CodeSyncSpec{RepoFingerprint: repoFingerprint})
+func (h *InboundDaemonHandler) HandleRepoSyncProbe(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error) {
+	return h.HandleRepoSyncProbeWithURIs(ctx, peerNumber, repoFingerprint, nil)
+}
+
+// HandleRepoSyncProbeWithURIs responds to on-demand repo_sync_probe requests with
+// <= 16 tips for the local git repository strictly matching repoFingerprint.
+// Optional workspaceURIs are treated strictly as untrusted path/basename hints and
+// never return tips unless ComputeRepoFingerprint matches repoFingerprint.
+func (h *InboundDaemonHandler) HandleRepoSyncProbeWithURIs(ctx context.Context, _ string, repoFingerprint string, workspaceURIs []string) ([]string, error) {
+	wantFP := strings.TrimSpace(repoFingerprint)
+	repoDir := h.resolveRepoDirForProbe(ctx, wantFP, workspaceURIs)
 	if repoDir == "" {
 		return nil, nil
 	}
@@ -1290,10 +1529,164 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbe(ctx context.Context, _ string
 	if err != nil {
 		return nil, err
 	}
-	if repoFingerprint != "" && fp != repoFingerprint {
-		return nil, fmt.Errorf("repo fingerprint mismatch: got %s want %s", fp, repoFingerprint)
+	if wantFP != "" && fp != wantFP {
+		return nil, fmt.Errorf("repo fingerprint mismatch: got %s want %s", fp, wantFP)
 	}
 	return tips, nil
+}
+
+func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantFP string, workspaceURIs []string) string {
+	if h == nil {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wantFP = strings.TrimSpace(wantFP)
+	if cand := h.resolveRepoDirForSwarm(ctx, "", "", "", "", &CodeSyncSpec{RepoFingerprint: wantFP}); cand != "" {
+		if wantFP == "" {
+			return cand
+		}
+		if dir, fp := resolveLocalGitRepoDir(ctx, cand); dir != "" && fp == wantFP {
+			return dir
+		}
+	}
+	// Never scan untrusted URI hints or filesystem roots without a pinned fingerprint.
+	if wantFP == "" {
+		return ""
+	}
+	h.mu.Lock()
+	cached := h.repoDirCache[wantFP]
+	h.mu.Unlock()
+	if cached != "" {
+		if dir, fp := resolveLocalGitRepoDir(ctx, cached); dir != "" && fp == wantFP {
+			return dir
+		}
+		h.mu.Lock()
+		delete(h.repoDirCache, wantFP)
+		h.mu.Unlock()
+	}
+	remember := func(dir string) string {
+		h.mu.Lock()
+		if h.repoDirCache == nil {
+			h.repoDirCache = make(map[string]string, 8)
+		}
+		if len(h.repoDirCache) >= 128 {
+			for k := range h.repoDirCache {
+				delete(h.repoDirCache, k)
+				break
+			}
+		}
+		h.repoDirCache[wantFP] = dir
+		h.mu.Unlock()
+		return dir
+	}
+	if h.swarms != nil {
+		if reports, err := h.swarms.ListActiveWorkspaces(ctx); err == nil {
+			for _, rep := range reports {
+				if rep == nil || strings.TrimSpace(rep.RepoFingerprint) != wantFP {
+					continue
+				}
+				commonDir := strings.TrimSpace(rep.GitCommonDir)
+				if commonDir == "" {
+					continue
+				}
+				parent := filepath.Dir(filepath.Clean(commonDir))
+				if dir, fp := resolveLocalGitRepoDir(ctx, parent); dir != "" && fp == wantFP {
+					return remember(dir)
+				}
+			}
+		}
+	}
+	if len(workspaceURIs) > 0 {
+		hints := workspaceURIs
+		if len(hints) > maxProbeWorkspaceURIs {
+			hints = hints[:maxProbeWorkspaceURIs]
+		}
+		if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, hints, wantFP); dir != "" && fp == wantFP {
+			return remember(dir)
+		}
+	}
+	if dir := resolveRepoByFingerprintInSearchRoots(ctx, wantFP, workspaceURIs, RepoSearchRootsFromEnv()); dir != "" {
+		return remember(dir)
+	}
+	return ""
+}
+
+func (h *InboundDaemonHandler) resolveRepoDirForSwarm(ctx context.Context, swarmID, parentTaskName, childSwarmID, explicit string, cs *CodeSyncSpec) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	if h == nil {
+		return ""
+	}
+	wantFP := ""
+	if cs != nil {
+		wantFP = strings.TrimSpace(cs.RepoFingerprint)
+	}
+	if h.opts.RepoDirForSwarmFn != nil {
+		if dir := strings.TrimSpace(h.opts.RepoDirForSwarmFn(swarmID, parentTaskName, childSwarmID, wantFP)); dir != "" {
+			return dir
+		}
+	}
+	if childSwarmID != "" {
+		if rec, ok := h.getChildRecord(childSwarmID); ok && rec.CodeSyncRepoDir != "" {
+			return rec.CodeSyncRepoDir
+		}
+	}
+	defaultDir := strings.TrimSpace(h.opts.DefaultGitDir)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if wantFP != "" {
+		if defaultDir != "" {
+			if dir, fp := resolveLocalGitRepoDir(ctx, defaultDir); dir != "" && fp == wantFP {
+				return defaultDir
+			}
+		}
+		if h != nil && h.swarms != nil {
+			if sid := strings.TrimSpace(swarmID); sid != "" {
+				if snap, ok := h.swarms.GetSwarm(sid); ok && snap != nil && len(snap.WorkspaceURIs) > 0 {
+					if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, snap.WorkspaceURIs, wantFP); dir != "" && fp == wantFP {
+						return dir
+					}
+				}
+			}
+			for _, snap := range h.swarms.ListSwarms() {
+				if snap == nil || len(snap.WorkspaceURIs) == 0 {
+					continue
+				}
+				if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, snap.WorkspaceURIs, wantFP); dir != "" && fp == wantFP {
+					return dir
+				}
+			}
+		}
+		return defaultDir
+	}
+	if defaultDir != "" {
+		return defaultDir
+	}
+	if h != nil && h.swarms != nil {
+		if sid := strings.TrimSpace(swarmID); sid != "" {
+			if snap, ok := h.swarms.GetSwarm(sid); ok && snap != nil && len(snap.WorkspaceURIs) > 0 {
+				if dir, _ := resolveLocalGitRepoFromURIsMatchingFP(ctx, snap.WorkspaceURIs, ""); dir != "" {
+					return dir
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (h *InboundDaemonHandler) remoteWorktreesBaseDir() string {
+	dataDir := strings.TrimSpace(h.opts.DataDir)
+	if dataDir == "" && h.fed != nil && strings.TrimSpace(h.fed.statePath) != "" {
+		dataDir = filepath.Dir(h.fed.statePath)
+	}
+	if dataDir == "" {
+		dataDir = filepath.Join(os.TempDir(), "nectere")
+	}
+	return filepath.Join(dataDir, "remote-worktrees")
 }
 
 func (h *InboundDaemonHandler) resolveRepoDir(swarmID, parentTaskName, childSwarmID, explicit string, cs *CodeSyncSpec) string {

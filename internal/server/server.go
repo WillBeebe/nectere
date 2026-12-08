@@ -79,8 +79,10 @@ type Server struct {
 	started     time.Time
 	events      *eventHub
 	appJSBundle []byte
-	usageMu     sync.Mutex
-	usageCache  map[string]cachedUsage
+	usageMu      sync.Mutex
+	usageCache   map[string]cachedUsage
+	convMetaOnce sync.Once
+	convMeta     *convMetaCache
 }
 
 // New constructs a Server wired to Config.
@@ -326,13 +328,30 @@ func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "conversationId is required"})
 		return
 	}
-	snap, err := s.cfg.LS.GetCascadeTrajectory(r.Context(), convID)
+	res, err := s.convMetadataCache().getOrFetch(
+		r.Context(),
+		convID,
+		func() bool { return s.isTerminalSwarmConv(convID) },
+		func(ctx context.Context) (convMetaResult, error) {
+			return s.fetchConvMetadata(ctx, convID)
+		},
+	)
 	if err != nil {
 		log.Printf("[nectere/error] sidecar_conv_metadata conv=%s err=%v", convID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not load conversation metadata"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conversationId": convID, "trajectory": snap})
+	resp := map[string]any{
+		"conversationId": convID,
+		"trajectory":     res.Snapshot,
+	}
+	if res.SummaryOnly {
+		resp["summaryOnly"] = true
+	}
+	if res.Truncated {
+		resp["truncated"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type statusRecorder struct {

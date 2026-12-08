@@ -25,7 +25,11 @@ import (
 const (
 	lsServicePrefix      = "/exa.language_server_pb.LanguageServerService/"
 	productServicePrefix = "/jetski.product.v1.ConversationService/"
+	maxRPCResponseBytes  = 32 << 20
 )
+
+// ErrResponseTooLarge is returned when an LS RPC response exceeds maxRPCResponseBytes (32 MiB).
+var ErrResponseTooLarge = errors.New("rpc response exceeds 32 MiB limit")
 
 // ModelInfo describes one model entry returned by GetCascadeModelConfigData.
 type ModelInfo struct {
@@ -463,7 +467,7 @@ func isRetryableRPCErr(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrResponseTooLarge) {
 		return false
 	}
 	var se *rpcStatusError
@@ -575,9 +579,12 @@ func (c *Client) postJSON(ctx context.Context, hc *http.Client, path string, req
 		return fmt.Errorf("rpc %s: %w", path, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRPCResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read %s response: %w", path, err)
+	}
+	if len(body) > maxRPCResponseBytes {
+		return fmt.Errorf("read %s response: %w", path, ErrResponseTooLarge)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &rpcStatusError{

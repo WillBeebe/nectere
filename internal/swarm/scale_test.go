@@ -151,6 +151,7 @@ func dirSizeBytes(root string) int64 {
 }
 
 func TestScale50Members100Tasks(t *testing.T) {
+	t.Setenv(EnvMaxLocalActive, "64")
 	ctx := context.Background()
 	ls := newScaleMockLS()
 	dir := t.TempDir()
