@@ -3,7 +3,7 @@
   "args": [],
   "restart_policy": "always",
   "display_name": "Nectere",
-  "description": "Nectere: Interactive Nexum v2.4 Swarm and Zero-HITL Composable Multi-Agent DAG orchestrator with Two-Plane Board, sealed Paillier Accords, isolated git worktrees, Comlink federation/escalation, and live offline proof verification.",
+  "description": "Nectere: Interactive Nexum v2.4.1 Swarm and Zero-HITL Composable Multi-Agent DAG orchestrator with Two-Plane Board, sealed Paillier Accords, isolated git worktrees, Peer Workspace Bus, and live offline proof verification.",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "Nectere",
@@ -21,15 +21,12 @@
       }
     ]
   },
-  "sandbox": {
-    "allowed_http_hosts": [
-      "api.comlink.fyi"
-    ],
-    "read_only_paths": [
-      "${PLUGIN_ROOT}"
-    ],
-    "read_write_paths": [
-      "${PLUGIN_DATA}"
+  "agent_permissions": {
+    "allows_user_interactions": true,
+    "access_grants": [
+      "read_file(${PLUGIN_DATA})",
+      "write_file(${PLUGIN_DATA})"
     ]
-  }
+  },
+  "sandbox": {}
 }

@@ -107,7 +107,8 @@ type Manager struct {
 	ls            lsclient.API
 	dataDir       string
 	pluginDataDir string
-	brainDir      string
+	brainDir       string
+	brainDirDenied atomic.Bool
 	vaultKey      []byte
 	backend       StoreBackend
 	wt            *worktree.Manager
@@ -254,8 +255,14 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 			return nil, err
 		}
 	}
-	home, _ := os.UserHomeDir()
-	brainDir := activeconv.ResolveBrainDir(pluginDataDir, dataDir, home)
+	var home string
+	if strings.TrimSpace(pluginDataDir) == "" && strings.TrimSpace(dataDir) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	brainDir := ""
+	if strings.TrimSpace(os.Getenv("NECTERE_DISABLE_TRANSCRIPT_ARCHIVE")) != "1" {
+		brainDir = activeconv.ResolveBrainDir(pluginDataDir, dataDir, home)
+	}
 
 	maxLocal := MaxLocalActiveFromEnv()
 	m := &Manager{
@@ -453,6 +460,7 @@ func (m *Manager) SetWakeRetryBackoffsForTests(backoffs []time.Duration) {
 // SetBrainDirForTests overrides the Antigravity brain directory used for transcript archival on kill.
 func (m *Manager) SetBrainDirForTests(dir string) {
 	m.brainDir = dir
+	m.brainDirDenied.Store(false)
 }
 
 func (m *Manager) loadExistingSwarms() error {
@@ -3145,12 +3153,20 @@ type KillMemberResult struct {
 // archiveMemberTranscript best-effort snapshots the Antigravity brain transcript.jsonl
 // into data/swarms/<swarmID>/transcripts/<memberName>.jsonl before cancelling/cleaning up the member.
 func (m *Manager) archiveMemberTranscript(swarmID, memberName, convID string) string {
-	if m.brainDir == "" || strings.TrimSpace(convID) == "" || strings.TrimSpace(memberName) == "" {
+	if m.brainDir == "" || m.brainDirDenied.Load() || strings.TrimSpace(convID) == "" || strings.TrimSpace(memberName) == "" {
 		return ""
 	}
 	src := filepath.Join(m.brainDir, convID, ".system_generated", "logs", "transcript.jsonl")
 	raw, err := os.ReadFile(src)
-	if err != nil || len(raw) == 0 {
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			if m.brainDirDenied.CompareAndSwap(false, true) {
+				fmt.Fprintf(os.Stderr, "[dag-runner] transcript archival disabled (sandbox/permission denied reading %q)\n", m.brainDir)
+			}
+		}
+		return ""
+	}
+	if len(raw) == 0 {
 		return ""
 	}
 	dstDir := filepath.Join(m.dataDir, "swarms", swarmID, "transcripts")

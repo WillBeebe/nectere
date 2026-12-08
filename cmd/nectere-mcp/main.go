@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
@@ -77,6 +78,7 @@ func newMCPBridge() *mcpBridge {
 	if maxPerHost*2 > maxIdle {
 		maxIdle = maxPerHost * 2
 	}
+	tr.Proxy = nil // Strictly loopback 127.0.0.1 daemon calls must never traverse HTTP_PROXY.
 	tr.MaxIdleConns = maxIdle
 	tr.MaxIdleConnsPerHost = maxPerHost
 	tr.IdleConnTimeout = 90 * time.Second
@@ -118,6 +120,10 @@ func (b *mcpBridge) invalidateRuntime(stale *mcp.RuntimeInfo) {
 }
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("nectere-mcp %s\n", activeconv.BinaryVersion)
+		return
+	}
 	serveStdio(os.Stdin, os.Stdout, newMCPBridge())
 }
 

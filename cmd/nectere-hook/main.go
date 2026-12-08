@@ -40,6 +40,10 @@ type hookInput struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("nectere-hook %s\n", activeconv.BinaryVersion)
+		return
+	}
 	if len(os.Args) < 2 {
 		fmt.Println("{}")
 		return

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 // ErrUnmergedChanges is returned by Remove when a worktree has dirty files or
@@ -2352,26 +2354,10 @@ func gitRawOutWithFlags(ctx context.Context, dir string, flags []string, extraEn
 }
 
 func buildGitEnv(ctx context.Context, dir string, flags []string, extraEnv []string, identityFallback bool) []string {
-	overrideKeys := make(map[string]struct{}, len(extraEnv)+2)
-	overrideKeys["GIT_TERMINAL_PROMPT"] = struct{}{}
-	overrideKeys["GIT_OPTIONAL_LOCKS"] = struct{}{}
-	for _, kv := range extraEnv {
-		if idx := strings.IndexByte(kv, '='); idx > 0 {
-			overrideKeys[kv[:idx]] = struct{}{}
-		}
-	}
-	base := os.Environ()
-	env := make([]string, 0, len(base)+len(extraEnv)+6)
-	for _, kv := range base {
-		if idx := strings.IndexByte(kv, '='); idx > 0 {
-			if _, drop := overrideKeys[kv[:idx]]; drop {
-				continue
-			}
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	env = append(env, extraEnv...)
+	mergedExtra := make([]string, 0, len(extraEnv)+2)
+	mergedExtra = append(mergedExtra, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	mergedExtra = append(mergedExtra, extraEnv...)
+	env := activeconv.SanitizedSubprocessEnv(os.Environ(), mergedExtra)
 
 	if identityFallback {
 		needName := os.Getenv("GIT_AUTHOR_NAME") == ""

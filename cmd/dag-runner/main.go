@@ -30,6 +30,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
+		return
+	}
 	bootStart := time.Now()
 
 	portStr := os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT")
@@ -55,15 +59,19 @@ func main() {
 		pluginRoot = filepath.Clean(filepath.Join(filepath.Dir(exe), "..", ".."))
 	}
 
-	dataDir := os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
+	pluginDataDir := strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	dataDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR"))
 	if dataDir == "" {
-		home, _ := os.UserHomeDir()
-		dataDir = activeconv.DefaultSidecarDataDir(home)
+		if pluginDataDir != "" {
+			dataDir = pluginDataDir
+		} else {
+			home, _ := os.UserHomeDir()
+			dataDir = activeconv.DefaultSidecarDataDir(home)
+		}
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
 	}
-	pluginDataDir := os.Getenv("PLUGIN_DATA")
 	if pluginDataDir == "" {
 		pluginDataDir = dataDir
 	}
@@ -174,9 +182,13 @@ func main() {
 		PreviousTokenExpiresAt: prevExpiresAt,
 		HMACKey:                hmacKey,
 		PID:                    os.Getpid(),
+		PIDNamespaced:          os.Getpid() <= 2,
 		StartedAt:              now,
 	}
-	rtBytes, _ := json.MarshalIndent(rt, "", "  ")
+	rtBytes, err := json.MarshalIndent(rt, "", "  ")
+	if err != nil {
+		log.Fatalf("marshal runtime.json: %v", err)
+	}
 	writeRuntimeFile(filepath.Join(pluginDataDir, "runtime.json"), rtBytes)
 	if filepath.Clean(pluginDataDir) != filepath.Clean(dataDir) {
 		writeRuntimeFile(filepath.Join(dataDir, "runtime.json"), rtBytes)
@@ -187,11 +199,16 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	// Watch binary mtime/size so rebuilds automatically restart cleanly (Damocles pattern).
+	// Watch binary mtime/size and optional .runtime_version file so local rebuilds
+	// and staged runtime updates trigger a graceful WAL drain & restart.
 	stopWatcher := make(chan struct{})
 	var stopWatcherOnce sync.Once
 	closeWatcher := func() { stopWatcherOnce.Do(func() { close(stopWatcher) }) }
-	go watchSelfBinary(stopWatcher, httpSrv, func() { shutdownSwarms("binary_reload") })
+	runtimeVersionPath := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_VERSION_FILE"))
+	if runtimeVersionPath == "" && pluginRoot != "" {
+		runtimeVersionPath = filepath.Join(pluginRoot, ".runtime_version")
+	}
+	go watchSelfBinary(stopWatcher, runtimeVersionPath, httpSrv, func() { shutdownSwarms("binary_reload") })
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -249,12 +266,13 @@ func writeRuntimeFile(path string, data []byte) {
 		logDiskErr("write_runtime_mkdir", path, err)
 		return
 	}
-	tmp := path + ".tmp"
+	tmp := fmt.Sprintf("%s.tmp.%d", path, os.Getpid())
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		logDiskErr("write_runtime_tmp", tmp, err)
 		return
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		logDiskErr("write_runtime_rename", path, err)
 	}
 }
@@ -270,14 +288,27 @@ func logDiskErr(op, path string, err error) {
 	log.Printf("[dag-runner] warning: %s path=%q err=%v", op, path, err)
 }
 
-func watchSelfBinary(stop <-chan struct{}, srv *http.Server, onReload func()) {
-	exe, err := os.Executable()
-	if err != nil {
+func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.Server, onReload func()) {
+	exe := strings.TrimSpace(os.Getenv("NECTERE_WATCH_BINARY"))
+	var exeErr error
+	if exe == "" {
+		exe, exeErr = os.Executable()
+	}
+	var initInfo os.FileInfo
+	if exeErr == nil {
+		initInfo, exeErr = os.Stat(exe)
+	}
+	initVer, initVerOK := readRuntimeVersionStamp(runtimeVersionPath)
+	if exeErr != nil && !initVerOK {
 		return
 	}
-	initInfo, err := os.Stat(exe)
-	if err != nil {
-		return
+	trigger := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv.Shutdown(ctx)
+		cancel()
+		if onReload != nil {
+			onReload()
+		}
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -286,18 +317,41 @@ func watchSelfBinary(stop <-chan struct{}, srv *http.Server, onReload func()) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			cur, err := os.Stat(exe)
-			if err == nil && (cur.ModTime() != initInfo.ModTime() || cur.Size() != initInfo.Size()) {
-				log.Printf("[dag-runner] reload_trigger reason=binary_updated exe=%q old_size=%d new_size=%d old_mtime=%s new_mtime=%s",
-					exe, initInfo.Size(), cur.Size(), initInfo.ModTime().UTC().Format(time.RFC3339), cur.ModTime().UTC().Format(time.RFC3339))
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = srv.Shutdown(ctx)
-				cancel()
-				if onReload != nil {
-					onReload()
+			if exeErr == nil {
+				cur, err := os.Stat(exe)
+				if err == nil && (cur.ModTime() != initInfo.ModTime() || cur.Size() != initInfo.Size()) {
+					log.Printf("[dag-runner] reload_trigger reason=binary_updated exe=%q old_size=%d new_size=%d old_mtime=%s new_mtime=%s",
+						exe, initInfo.Size(), cur.Size(), initInfo.ModTime().UTC().Format(time.RFC3339), cur.ModTime().UTC().Format(time.RFC3339))
+					trigger()
+					return
 				}
-				return
+			}
+			if runtimeVersionPath != "" {
+				if curVer, ok := readRuntimeVersionStamp(runtimeVersionPath); ok && (!initVerOK || curVer != initVer) {
+					log.Printf("[dag-runner] reload_trigger reason=runtime_version_updated path=%q old=%q new=%q",
+						runtimeVersionPath, initVer, curVer)
+					trigger()
+					return
+				}
 			}
 		}
 	}
+}
+
+func readRuntimeVersionStamp(path string) (string, bool) {
+	if strings.TrimSpace(path) == "" {
+		return "", false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	if len(raw) > 64 {
+		raw = raw[:64]
+	}
+	line := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	if line == "" {
+		return "", false
+	}
+	return line, true
 }

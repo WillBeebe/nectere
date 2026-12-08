@@ -49,6 +49,8 @@ func main() {
 	args := os.Args[2:]
 
 	switch cmd {
+	case "--version", "-version", "version":
+		fmt.Printf("dag-ctl %s\n", activeconv.BinaryVersion)
 	case "validate":
 		cmdValidate(args)
 	case "health":
@@ -744,7 +746,8 @@ func apiRequest(method, path string, body any) ([]byte, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Sidecar-Token", rt.Token)
-	resp, err := (&http.Client{Timeout: 180 * time.Second}).Do(req)
+	tr := &http.Transport{Proxy: nil}
+	resp, err := (&http.Client{Transport: tr, Timeout: 180 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 const (
@@ -316,6 +318,9 @@ func New(baseURL, csrfToken string) *Client {
 	maxIdleConns := 512
 	if maxIdlePerHost*2 > maxIdleConns {
 		maxIdleConns = maxIdlePerHost * 2
+	}
+	if activeconv.IsLoopbackURL(baseURL) {
+		tr.Proxy = nil
 	}
 	tr.MaxIdleConns = maxIdleConns
 	tr.MaxIdleConnsPerHost = maxIdlePerHost

@@ -85,6 +85,7 @@ type RuntimeInfo struct {
 	PreviousTokenExpiresAt time.Time `json:"previous_token_expires_at,omitempty"`
 	HMACKey                string    `json:"hmac_key,omitempty"`
 	PID                    int       `json:"pid"`
+	PIDNamespaced          bool      `json:"pid_namespaced,omitempty"`
 	StartedAt              time.Time `json:"started_at"`
 }
 
@@ -629,7 +630,11 @@ func DiscoverRuntime() (*RuntimeInfo, string, error) {
 			lastErr = fmt.Errorf("invalid runtime.json at %q", p)
 			continue
 		}
-		if isLivePID(rt.PID) {
+		// Under Linux sidecar-sandbox (CLONE_NEWPID), dag-runner observes PID 1/2
+		// inside its isolated namespace, which cannot match a same-user host PID.
+		// Treat explicitly namespaced entries alongside live host PIDs so a newer
+		// sandboxed sidecar is never shadowed by an older unsandboxed runtime.json.
+		if isLivePID(rt.PID) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
 			if len(paths) == 1 {
 				cp := rt
 				return &cp, p, nil

@@ -133,7 +133,15 @@ func buildAppJSBundle() []byte {
 }
 
 // Handler returns the root http.Handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler returns the HTTP handler wrapped with defensive baseline response
+// headers (leaving framing permitted for host AuxPane/Sidebar embedding).
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		s.mux.ServeHTTP(w, r)
+	})
+}
 
 func (s *Server) routes() {
 	// Embedded static UI assets (unauthenticated GET, matching Sidecar SDK convention).
@@ -336,7 +344,8 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 func (s *Server) isTokenValid(got string) bool {
 	if s.cfg.Token == "" {
-		return true
+		// Fail closed if the server was misconfigured without a token.
+		return false
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) == 1 {
 		return true
@@ -351,21 +360,19 @@ func (s *Server) isTokenValid(got string) bool {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.Token != "" {
-			got := r.Header.Get("X-Sidecar-Token")
-			if got == "" {
-				if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-					got = strings.TrimSpace(authz[7:])
-				}
+		got := r.Header.Get("X-Sidecar-Token")
+		if got == "" {
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+				got = strings.TrimSpace(authz[7:])
 			}
-			if got == "" {
-				got = r.URL.Query().Get("token")
-			}
-			if !s.isTokenValid(got) {
-				log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-				return
-			}
+		}
+		if got == "" {
+			got = r.URL.Query().Get("token")
+		}
+		if !s.isTokenValid(got) {
+			log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
 		}
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}

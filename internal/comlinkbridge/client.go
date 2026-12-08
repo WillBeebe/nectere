@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
@@ -611,6 +612,7 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 		args = append(args, "--max-calls", strconv.Itoa(maxCalls))
 	}
 	cmd := exec.CommandContext(ctx, cfg.HandsetBinary, args...)
+	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
 	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

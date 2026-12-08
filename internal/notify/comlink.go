@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 // SendComlink delivers a concise summary to an already-approved Comlink contact
@@ -35,6 +37,7 @@ func SendComlink(ctx context.Context, contact, message string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(callCtx, bin, "send", "--to", contact, "--message-stdin")
+	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
 	cmd.Stdin = strings.NewReader(message)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -45,11 +48,22 @@ func SendComlink(ctx context.Context, contact, message string) error {
 }
 
 func resolveComlinkConnect() string {
+	if explicit := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_CONNECT_BIN")); explicit != "" {
+		if info, err := os.Stat(explicit); err == nil && !info.IsDir() {
+			return explicit
+		}
+	}
+	if root := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); root != "" {
+		candidate := filepath.Join(root, "bin", "comlink-connect")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
 	if p, err := exec.LookPath("comlink-connect"); err == nil {
 		return p
 	}
 	home, err := os.UserHomeDir()
-	if err != nil {
+	if err != nil || strings.TrimSpace(home) == "" {
 		return ""
 	}
 	candidate := filepath.Join(home, ".local", "bin", "comlink-connect")
