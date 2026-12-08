@@ -30,24 +30,148 @@
     return fetch(path, { ...opts, headers });
   }
 
-  async function api(path, opts = {}) {
-    const resp = await rawFetch(path, opts);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = resp.status === 401
-        ? 'Sidecar session credentials expired.'
-        : N.fmt.redactPaths(data.error || `Request failed (${resp.status})`);
-      const err = new Error(msg);
-      err.status = resp.status;
-      if (resp.status === 401 && N.ui?.setAuthExpired) {
-        N.ui.setAuthExpired(true);
+  const MAX_BG_CONCURRENT = 3;
+  const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+  let bgInFlight = 0;
+  const bgQueue = [];
+
+  function makeAbortError() {
+    if (typeof DOMException !== 'undefined') {
+      return new DOMException('The operation was aborted.', 'AbortError');
+    }
+    const err = new Error('The operation was aborted.');
+    err.name = 'AbortError';
+    return err;
+  }
+
+  function drainBgQueue() {
+    while (bgInFlight < MAX_BG_CONCURRENT && bgQueue.length) {
+      const next = bgQueue.shift();
+      if (next.cancelled) continue;
+      next.start();
+    }
+  }
+
+  function scheduleBg(fn, signal) {
+    if (signal?.aborted) {
+      return Promise.reject(makeAbortError());
+    }
+    return new Promise((resolve, reject) => {
+      const entry = {
+        cancelled: false,
+        start: null,
+      };
+      const onAbort = () => {
+        entry.cancelled = true;
+        const idx = bgQueue.indexOf(entry);
+        if (idx >= 0) bgQueue.splice(idx, 1);
+        reject(makeAbortError());
+      };
+      const run = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (entry.cancelled || signal?.aborted) {
+          reject(makeAbortError());
+          drainBgQueue();
+          return;
+        }
+        bgInFlight += 1;
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            bgInFlight = Math.max(0, bgInFlight - 1);
+            drainBgQueue();
+          });
+      };
+      entry.start = run;
+      if (bgInFlight < MAX_BG_CONCURRENT) {
+        run();
+      } else {
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        bgQueue.push(entry);
       }
-      throw err;
+    });
+  }
+
+  function createTimeoutSignal(callerSignal, timeoutMs) {
+    if (typeof AbortController === 'undefined') {
+      return { signal: callerSignal, cleanup: () => {}, timedOut: () => false };
     }
-    if (N.ui?.setAuthExpired) {
-      N.ui.setAuthExpired(false);
+    const ac = new AbortController();
+    let didTimeout = false;
+    let timer = null;
+    const onCallerAbort = () => ac.abort();
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        ac.abort();
+        return { signal: ac.signal, cleanup: () => {}, timedOut: () => false };
+      }
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
-    return data;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        didTimeout = true;
+        ac.abort();
+      }, timeoutMs);
+    }
+    return {
+      signal: ac.signal,
+      timedOut: () => didTimeout,
+      cleanup: () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (callerSignal) {
+          callerSignal.removeEventListener('abort', onCallerAbort);
+        }
+      },
+    };
+  }
+
+  async function api(path, opts = {}) {
+    const method = String(opts.method || 'GET').toUpperCase();
+    const isHighPriority = opts.priority === 'high' || method !== 'GET';
+    const timeoutMs = opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : DEFAULT_FETCH_TIMEOUT_MS;
+    const callerSignal = opts.signal;
+    const { priority: _p, timeoutMs: _t, signal: _s, ...forwardOpts } = opts;
+
+    const exec = async () => {
+      const { signal, cleanup, timedOut } = createTimeoutSignal(callerSignal, timeoutMs);
+      try {
+        const resp = await rawFetch(path, { ...forwardOpts, ...(signal ? { signal } : {}) });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const msg = resp.status === 401
+            ? 'Sidecar session credentials expired.'
+            : N.fmt.redactPaths(data.error || `Request failed (${resp.status})`);
+          const err = new Error(msg);
+          err.status = resp.status;
+          if (resp.status === 401 && N.ui?.setAuthExpired) {
+            N.ui.setAuthExpired(true);
+          }
+          throw err;
+        }
+        if (N.ui?.setAuthExpired) {
+          N.ui.setAuthExpired(false);
+        }
+        return data;
+      } catch (err) {
+        if (timedOut() && !callerSignal?.aborted) {
+          const tErr = new Error('Request timed out');
+          tErr.name = 'TimeoutError';
+          throw tErr;
+        }
+        throw err;
+      } finally {
+        cleanup();
+      }
+    };
+
+    if (isHighPriority) {
+      return exec();
+    }
+    return scheduleBg(exec, callerSignal);
   }
 
   function openConversation(convId) {
@@ -151,57 +275,140 @@
     }
   }
 
-  // Authenticated SSE subscriber using fetch ReadableStream; falls back cleanly to polling on failure.
+  // Authenticated SSE subscriber with BroadcastChannel single-leader sharing; falls back cleanly to direct SSE or polling.
   function createEventStream({ onEvent, onStatus }) {
+    const tabId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const channelName = `nectere-sse-v1:${window.location?.pathname || '/'}`;
+
+    let bc = null;
     let controller = null;
-    let stopped = false;
+    let activeReader = null;
+    let stopped = true;
+    let paused = false;
     let retryMs = 1500;
     let retryTimer = null;
+    let leaderMode = false;
+    let leaderId = '';
+    let leaderClaimTs = 0;
+    let myClaimTs = 0;
+    let lastLeaderSeenAt = 0;
+    let discoveryTimer = null;
+    let resignTakeoverTimer = null;
+    let heartbeatTimer = null;
+    let watchdogTimer = null;
+    let currentStatus = 'polling';
 
-    const scheduleReconnect = () => {
-      if (stopped || retryTimer) return;
-      onStatus('polling');
-      const delay = retryMs;
-      retryMs = Math.min(12000, Math.floor(retryMs * 1.6));
+    const isHigherPriority = (tsA, idA, tsB, idB) => {
+      if (tsA !== tsB) return tsA < tsB;
+      return String(idA) < String(idB);
+    };
+
+    const postMsg = (msg) => {
+      if (!bc) return;
+      try { bc.postMessage({ ...msg, from: tabId }); } catch (_) {}
+    };
+
+    const emitStatus = (mode) => {
+      currentStatus = mode;
+      onStatus(mode);
+      if (leaderMode && bc) {
+        postMsg({ type: 'status', mode, ts: Date.now() });
+      }
+    };
+
+    const clearRetryTimer = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const clearElectionTimers = () => {
+      if (discoveryTimer) {
+        clearTimeout(discoveryTimer);
+        discoveryTimer = null;
+      }
+      if (resignTakeoverTimer) {
+        clearTimeout(resignTakeoverTimer);
+        resignTakeoverTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const abortConnection = () => {
+      clearRetryTimer();
+      if (activeReader) {
+        const r = activeReader;
+        activeReader = null;
+        try { r.cancel().catch(() => {}); } catch (_) {}
+      }
+      if (controller) {
+        const c = controller;
+        controller = null;
+        try { c.abort(); } catch (_) {}
+      }
+    };
+
+    const scheduleReconnect = (overrideDelayMs = null) => {
+      if (stopped || paused || !leaderMode || retryTimer) return;
+      emitStatus('polling');
+      let delay;
+      if (typeof overrideDelayMs === 'number' && overrideDelayMs >= 0) {
+        delay = overrideDelayMs;
+        retryMs = 1500;
+      } else {
+        delay = retryMs;
+        retryMs = Math.min(12000, Math.floor(retryMs * 1.6));
+      }
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        if (!stopped && !document.hidden) connect();
+        if (!stopped && !paused && leaderMode && !document.hidden) connect();
       }, delay);
     };
 
     const connect = async () => {
-      if (stopped || controller || document.hidden) return;
+      if (stopped || paused || !leaderMode || controller || document.hidden) return;
       if (typeof AbortController === 'undefined') {
-        onStatus('polling');
+        emitStatus('polling');
         return;
       }
       const ac = new AbortController();
       controller = ac;
+      let localReader = null;
+      let customReconnectMs = null;
       try {
         const resp = await rawFetch('/api/events', {
           method: 'GET',
           headers: { Accept: 'text/event-stream' },
           signal: ac.signal,
         });
+        if (stopped || paused || !leaderMode || controller !== ac) return;
         if (resp.status === 401) {
           N.ui?.setAuthExpired(true);
-          controller = null;
-          scheduleReconnect();
           return;
         }
         const ct = String(resp.headers.get('content-type') || '').toLowerCase();
         if (!resp.ok || !ct.includes('text/event-stream') || !resp.body?.getReader) {
-          controller = null;
-          scheduleReconnect();
           return;
         }
         retryMs = 1500;
-        onStatus('sse');
-        const reader = resp.body.getReader();
+        emitStatus('sse');
+        localReader = resp.body.getReader();
+        activeReader = localReader;
         const decoder = new TextDecoder();
         let buf = '';
-        while (!stopped) {
-          const { value, done } = await reader.read();
+        let breakStream = false;
+        while (!stopped && !paused && leaderMode && controller === ac && !breakStream) {
+          const { value, done } = await localReader.read();
           if (done) break;
           buf += decoder.decode(value, { stream: true });
           const frames = buf.split('\n\n');
@@ -217,40 +424,297 @@
             if (!dataLines.length) continue;
             let payload = {};
             try { payload = JSON.parse(dataLines.join('\n')); } catch (_) {}
+            if (eventName === 'evicted') {
+              customReconnectMs = 15000 + Math.floor(Math.random() * 5000);
+              breakStream = true;
+              try { localReader.cancel().catch(() => {}); } catch (_) {}
+              break;
+            }
+            if (eventName === 'recycle') {
+              customReconnectMs = 300 + Math.floor(Math.random() * 400);
+              breakStream = true;
+              try { localReader.cancel().catch(() => {}); } catch (_) {}
+              break;
+            }
+            if (bc && leaderMode) {
+              postMsg({ type: 'event', eventName, payload });
+            }
             onEvent(eventName, payload);
           }
         }
       } catch (_) {
         // Abort or transient disconnect — fall through to quiet reconnect while polling covers ticks.
       } finally {
+        if (localReader) {
+          if (activeReader === localReader) activeReader = null;
+          try { localReader.cancel().catch(() => {}); } catch (_) {}
+        }
         if (controller === ac) controller = null;
-        if (!stopped) scheduleReconnect();
+        if (!stopped && !paused && leaderMode && !document.hidden) {
+          scheduleReconnect(customReconnectMs);
+        }
       }
+    };
+
+    const becomeLeader = (claimTs) => {
+      if (stopped || paused || document.hidden) return;
+      if (discoveryTimer) {
+        clearTimeout(discoveryTimer);
+        discoveryTimer = null;
+      }
+      if (resignTakeoverTimer) {
+        clearTimeout(resignTakeoverTimer);
+        resignTakeoverTimer = null;
+      }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+      leaderMode = true;
+      leaderId = tabId;
+      myClaimTs = claimTs || Date.now();
+      leaderClaimTs = myClaimTs;
+      lastLeaderSeenAt = Date.now();
+      if (bc) {
+        postMsg({ type: 'claim', claimTs: myClaimTs, mode: currentStatus, ts: Date.now() });
+        if (!heartbeatTimer) {
+          heartbeatTimer = setInterval(() => {
+            if (stopped || paused || !leaderMode || !bc) return;
+            postMsg({ type: 'heartbeat', claimTs: myClaimTs, mode: currentStatus, ts: Date.now() });
+          }, 4000);
+        }
+      }
+      connect();
+    };
+
+    const becomeFollower = (newLeaderId, newClaimTs, mode) => {
+      if (discoveryTimer) {
+        clearTimeout(discoveryTimer);
+        discoveryTimer = null;
+      }
+      if (resignTakeoverTimer) {
+        clearTimeout(resignTakeoverTimer);
+        resignTakeoverTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      const wasLeader = leaderMode;
+      leaderMode = false;
+      leaderId = newLeaderId;
+      leaderClaimTs = newClaimTs || 0;
+      lastLeaderSeenAt = Date.now();
+      if (wasLeader) {
+        abortConnection();
+      }
+      if (mode) {
+        currentStatus = mode;
+        onStatus(mode);
+      }
+      if (!watchdogTimer && bc && !stopped && !paused) {
+        watchdogTimer = setInterval(() => {
+          if (stopped || paused || leaderMode || !bc || document.hidden) return;
+          if ((Date.now() - lastLeaderSeenAt) > 10500) {
+            leaderId = '';
+            leaderClaimTs = 0;
+            if (!resignTakeoverTimer) {
+              resignTakeoverTimer = setTimeout(() => {
+                resignTakeoverTimer = null;
+                if (!stopped && !paused && !document.hidden && !leaderMode && !leaderId) {
+                  becomeLeader(Date.now());
+                }
+              }, 150 + Math.floor(Math.random() * 250));
+            }
+          }
+        }, 3500);
+      }
+    };
+
+    const beginDiscovery = () => {
+      if (stopped || paused || document.hidden) return;
+      if (!bc) {
+        becomeLeader(Date.now());
+        return;
+      }
+      if (discoveryTimer) return;
+      leaderId = '';
+      leaderClaimTs = 0;
+      lastLeaderSeenAt = Date.now();
+      postMsg({ type: 'hello', ts: Date.now() });
+      discoveryTimer = setTimeout(() => {
+        discoveryTimer = null;
+        if (!stopped && !paused && !document.hidden && !leaderMode && !leaderId) {
+          becomeLeader(Date.now());
+        }
+      }, 180);
+    };
+
+    const handleChannelMsg = (msg) => {
+      if (!msg || msg.from === tabId || stopped) return;
+      switch (msg.type) {
+        case 'hello':
+          if (leaderMode && !paused && !document.hidden) {
+            postMsg({ type: 'heartbeat', claimTs: myClaimTs, mode: currentStatus, ts: Date.now() });
+          }
+          break;
+        case 'claim': {
+          if (paused || document.hidden) return;
+          const incomingTs = Number(msg.claimTs || msg.ts || 0);
+          if (leaderMode) {
+            if (isHigherPriority(incomingTs, msg.from, myClaimTs, tabId)) {
+              becomeFollower(msg.from, incomingTs, msg.mode);
+            } else {
+              postMsg({ type: 'claim', claimTs: myClaimTs, mode: currentStatus, ts: Date.now() });
+            }
+          } else {
+            becomeFollower(msg.from, incomingTs, msg.mode);
+          }
+          break;
+        }
+        case 'heartbeat': {
+          if (paused || document.hidden) return;
+          const incomingTs = Number(msg.claimTs || msg.ts || 0);
+          if (leaderMode) {
+            if (isHigherPriority(incomingTs, msg.from, myClaimTs, tabId)) {
+              becomeFollower(msg.from, incomingTs, msg.mode);
+            } else {
+              postMsg({ type: 'claim', claimTs: myClaimTs, mode: currentStatus, ts: Date.now() });
+            }
+          } else {
+            becomeFollower(msg.from, incomingTs, msg.mode);
+          }
+          break;
+        }
+        case 'event':
+          if (!leaderMode && !paused && !document.hidden) {
+            lastLeaderSeenAt = Date.now();
+            onEvent(msg.eventName, msg.payload || {});
+          }
+          break;
+        case 'status':
+          if (!leaderMode && !paused) {
+            lastLeaderSeenAt = Date.now();
+            currentStatus = msg.mode || 'polling';
+            onStatus(currentStatus);
+          }
+          break;
+        case 'resign':
+          if (!leaderMode && !paused && !document.hidden && (!leaderId || leaderId === msg.from)) {
+            leaderId = '';
+            leaderClaimTs = 0;
+            if (!resignTakeoverTimer) {
+              resignTakeoverTimer = setTimeout(() => {
+                resignTakeoverTimer = null;
+                if (!stopped && !paused && !document.hidden && !leaderMode && !leaderId) {
+                  becomeLeader(Date.now());
+                }
+              }, 80 + Math.floor(Math.random() * 180));
+            }
+          }
+          break;
+        case 'nudge':
+          if (leaderMode && !paused && !document.hidden && !controller) {
+            retryMs = 1500;
+            clearRetryTimer();
+            connect();
+          }
+          break;
+        default:
+          break;
+      }
+    };
+
+    const openChannel = () => {
+      if (bc || typeof BroadcastChannel === 'undefined') return bc;
+      try {
+        bc = new BroadcastChannel(channelName);
+        bc.onmessage = (ev) => handleChannelMsg(ev.data);
+      } catch (_) {
+        bc = null;
+      }
+      return bc;
+    };
+
+    const closeChannel = () => {
+      if (!bc) return;
+      try { bc.close(); } catch (_) {}
+      bc = null;
     };
 
     return {
       start() {
         stopped = false;
-        connect();
+        paused = false;
+        retryMs = 1500;
+        openChannel();
+        if (document.hidden) {
+          paused = true;
+          return;
+        }
+        if (leaderMode) {
+          if (!controller) connect();
+        } else {
+          beginDiscovery();
+        }
       },
       pause() {
-        if (retryTimer) {
-          clearTimeout(retryTimer);
-          retryTimer = null;
+        paused = true;
+        const wasLeader = leaderMode;
+        leaderMode = false;
+        leaderId = '';
+        leaderClaimTs = 0;
+        clearElectionTimers();
+        abortConnection();
+        if (wasLeader && bc) {
+          postMsg({ type: 'resign', ts: Date.now() });
         }
-        if (controller) {
-          controller.abort();
-          controller = null;
+        currentStatus = 'polling';
+        onStatus('polling');
+      },
+      resume() {
+        if (stopped) {
+          this.start();
+          return;
+        }
+        if (!paused && (leaderMode || leaderId)) return;
+        paused = false;
+        retryMs = 1500;
+        openChannel();
+        if (!document.hidden) {
+          beginDiscovery();
         }
       },
+      stop() {
+        const wasLeader = leaderMode;
+        stopped = true;
+        paused = true;
+        leaderMode = false;
+        leaderId = '';
+        leaderClaimTs = 0;
+        clearElectionTimers();
+        abortConnection();
+        if (wasLeader && bc) {
+          postMsg({ type: 'resign', ts: Date.now() });
+        }
+        closeChannel();
+      },
       nudge() {
-        if (!stopped && !controller && !document.hidden) {
-          retryMs = 1500;
-          if (retryTimer) {
-            clearTimeout(retryTimer);
-            retryTimer = null;
+        if (stopped || paused || document.hidden) return;
+        if (leaderMode) {
+          if (!controller) {
+            retryMs = 1500;
+            clearRetryTimer();
+            connect();
           }
-          connect();
+        } else if (bc) {
+          if (leaderId) {
+            postMsg({ type: 'nudge', ts: Date.now() });
+          } else if (!discoveryTimer) {
+            beginDiscovery();
+          }
+        } else {
+          becomeLeader(Date.now());
         }
       },
     };

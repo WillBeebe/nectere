@@ -12,6 +12,8 @@
   let milestoneRunId = '';
   let seenNodeBuckets = new Map();
   let seenRunStatus = '';
+  let runPollSeq = 0;
+  let runPollInFlight = false;
 
   function ensureGraph() {
     if (dagGraph) return dagGraph;
@@ -894,10 +896,15 @@
   }
 
   async function pollActiveRun() {
+    if (runPollInFlight) return;
     const r = N.state.activeRun;
     if (!r || !['running', 'cancelling', 'pending'].includes(r.status)) return;
+    const targetRunId = r.run_id;
+    const seq = ++runPollSeq;
+    runPollInFlight = true;
     try {
-      const resp = await N.api.fetch(`/api/runs/${encodeURIComponent(r.run_id)}`, { method: 'GET' });
+      const resp = await N.api.fetch(`/api/runs/${encodeURIComponent(targetRunId)}`, { method: 'GET' });
+      if (seq !== runPollSeq || N.state.activeRun?.run_id !== targetRunId) return;
       N.state.activeRun = resp.run;
       N.state.lastSyncAt = Date.now();
       N.state.consecutiveErrors = 0;
@@ -910,10 +917,15 @@
         refreshRunUsage(true);
       }
     } catch (err) {
+      if (seq !== runPollSeq || err?.name === 'AbortError') return;
       N.state.consecutiveErrors += 1;
       N.ui.updateFreshnessUI();
       if (err.status !== 401 && N.state.consecutiveErrors >= 2) {
         N.ui.setOutage('Reconnecting to sidecar — showing last-known pipeline state.');
+      }
+    } finally {
+      if (seq === runPollSeq) {
+        runPollInFlight = false;
       }
     }
   }

@@ -28,6 +28,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"gopkg.in/yaml.v3"
 )
 
 var slowRPCLatencyThreshold = 500 * time.Millisecond
@@ -132,7 +133,13 @@ func buildAppJSBundle() []byte {
 	return buf.Bytes()
 }
 
-// Handler returns the root http.Handler.
+// Close gracefully terminates all active SSE subscribers and rejects new streams.
+func (s *Server) Close() {
+	if s != nil && s.events != nil {
+		s.events.Close()
+	}
+}
+
 // Handler returns the HTTP handler wrapped with defensive baseline response
 // headers (leaving framing permitted for host AuxPane/Sidebar embedding).
 func (s *Server) Handler() http.Handler {
@@ -385,11 +392,15 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	runs := s.cfg.Manager.ListRuns()
+	totalRuns := 0
 	active := 0
-	for _, run := range runs {
-		if run.Status == engine.RunStatusRunning {
-			active++
+	if s.cfg.Manager != nil {
+		runs := s.cfg.Manager.ListRuns()
+		totalRuns = len(runs)
+		for _, run := range runs {
+			if run.Status == engine.RunStatusRunning {
+				active++
+			}
 		}
 	}
 	lsOK := false
@@ -408,19 +419,24 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		swarmCounts = s.cfg.Swarms.SwarmCounts()
 		storeStats = s.cfg.Swarms.AggregateStoreStats()
 	}
+	activeSSE := 0
+	if s.events != nil {
+		activeSSE = s.events.ActiveCount()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":         "ok",
-		"uptime_seconds": int(time.Since(s.started).Seconds()),
-		"ls_connected":   lsOK,
-		"model_count":    modelCount,
-		"active_runs":    active,
-		"total_runs":     len(runs),
-		"active_swarms":  swarmCounts.Active,
-		"total_swarms":   swarmCounts.Total,
-		"swarm_counts":   swarmCounts,
-		"store_stats":    storeStats,
-		"plugin_root":    s.cfg.PluginRoot,
-		"data_dir":       s.cfg.DataDir,
+		"status":                 "ok",
+		"uptime_seconds":         int(time.Since(s.started).Seconds()),
+		"ls_connected":           lsOK,
+		"model_count":            modelCount,
+		"active_runs":            active,
+		"total_runs":             totalRuns,
+		"active_swarms":          swarmCounts.Active,
+		"total_swarms":           swarmCounts.Total,
+		"active_sse_subscribers": activeSSE,
+		"swarm_counts":           swarmCounts,
+		"store_stats":            storeStats,
+		"plugin_root":            s.cfg.PluginRoot,
+		"data_dir":               s.cfg.DataDir,
 	})
 }
 
@@ -447,6 +463,39 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
 }
 
+func parseAgentMarkdownFrontmatter(raw []byte) (string, string, bool) {
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return "", "", false
+	}
+	endIdx := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endIdx = i
+			break
+		}
+	}
+	if endIdx <= 1 {
+		return "", "", false
+	}
+	frontmatter := strings.Join(lines[1:endIdx], "\n")
+	var fm struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+	}
+	if err := yaml.Unmarshal([]byte(frontmatter), &fm); err != nil {
+		return "", "", false
+	}
+	fm.Name = strings.TrimSpace(fm.Name)
+	fm.Description = strings.TrimSpace(fm.Description)
+	if fm.Name == "" {
+		return "", "", false
+	}
+	return fm.Name, fm.Description, true
+}
+
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	type agentCard struct {
 		Name        string `json:"name"`
@@ -460,20 +509,32 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		if !e.IsDir() {
 			continue
 		}
-		manifestPath := filepath.Join(agentsDir, e.Name(), "agent.json")
-		raw, err := os.ReadFile(manifestPath)
+		dirPath := filepath.Join(agentsDir, e.Name())
+		manifestPath := filepath.Join(dirPath, "agent.json")
+		if raw, err := os.ReadFile(manifestPath); err == nil {
+			var m struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			if json.Unmarshal(raw, &m) == nil && strings.TrimSpace(m.Name) != "" {
+				agents = append(agents, agentCard{
+					Name:        strings.TrimSpace(m.Name),
+					Description: strings.TrimSpace(m.Description),
+					Path:        manifestPath,
+				})
+				continue
+			}
+		}
+		mdPath := filepath.Join(dirPath, "agent.md")
+		rawMD, err := os.ReadFile(mdPath)
 		if err != nil {
 			continue
 		}
-		var m struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-		}
-		if json.Unmarshal(raw, &m) == nil && m.Name != "" {
+		if name, desc, ok := parseAgentMarkdownFrontmatter(rawMD); ok {
 			agents = append(agents, agentCard{
-				Name:        m.Name,
-				Description: m.Description,
-				Path:        manifestPath,
+				Name:        name,
+				Description: desc,
+				Path:        mdPath,
 			})
 		}
 	}

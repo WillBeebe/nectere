@@ -19,6 +19,11 @@
   let wsPeersPending = false;
   let wsPeersReqSeq = 0;
   let wsEventsReqSeq = 0;
+  let refreshSeq = 0;
+  let refreshInFlight = false;
+  let refreshPending = false;
+  let refreshAbort = null;
+  let lastConvCheckAt = 0;
 
   function ensureUiState() {
     const st = N.state;
@@ -53,8 +58,20 @@
     qs('swarm-details-drawer')?.classList.add('hidden');
     qs('swarm-peers-drawer')?.classList.add('hidden');
     qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
+    const picked = N.state.swarms.find((s) => s.swarm_id === swarmId);
+    const pendingTitle = picked?.title || swarmId;
+    const plainTitle = qs('swarm-title');
+    const switchBtn = qs('btn-swarm-switcher');
+    const switchTxt = qs('swarm-switcher-text');
+    if (plainTitle && switchBtn && switchTxt) {
+      plainTitle.textContent = `${pendingTitle} · Switching…`;
+      switchTxt.textContent = `${pendingTitle} · Switching…`;
+      switchBtn.setAttribute('aria-busy', 'true');
+    }
+    const canRefollowNow = Boolean(N.state.chatSwarmId && swarmId !== N.state.chatSwarmId);
+    qs('swarm-detached-bar')?.classList.toggle('hidden', !canRefollowNow);
     N.ui.closeAllPopovers();
-    refreshSwarmView();
+    refreshSwarmView({ abortInFlight: true, priority: 'high', fastSwitch: true });
   }
 
   function ensureGraph() {
@@ -247,32 +264,73 @@
     } catch (_) {}
   }
 
-  async function refreshSwarmView() {
+  async function refreshSwarmView(opts = {}) {
+    if (opts.background && refreshInFlight) {
+      refreshPending = true;
+      return;
+    }
+    if (opts.abortInFlight && refreshAbort) {
+      refreshAbort.abort();
+      refreshAbort = null;
+    }
+    const seq = ++refreshSeq;
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    refreshAbort = ac;
+    refreshInFlight = true;
+    const fetchOpts = {
+      method: 'GET',
+      ...(ac ? { signal: ac.signal } : {}),
+      ...(opts.priority ? { priority: opts.priority } : {}),
+    };
     try {
-      const listResp = await N.api.fetch('/api/swarms', { method: 'GET' });
-      N.state.swarms = listResp.swarms || [];
-      N.state.swarmsLoaded = true;
-      N.state.lastSyncAt = Date.now();
-      N.state.consecutiveErrors = 0;
-      N.ui.setOutage('');
+      const skipSwarmsList = Boolean(
+        opts.fastSwitch && N.state.swarmsLoaded && (Date.now() - N.state.lastSyncAt) < 5000
+      );
+      if (!skipSwarmsList) {
+        const listResp = await N.api.fetch('/api/swarms', fetchOpts);
+        if (seq !== refreshSeq) return;
+        N.state.swarms = listResp.swarms || [];
+        N.state.swarmsLoaded = true;
+        N.state.lastSyncAt = Date.now();
+        N.state.consecutiveErrors = 0;
+        N.ui.setOutage('');
+      }
 
       const convId = N.api.currentConvId();
       let matchedConv = false;
-      N.state.chatSwarmId = null;
-      if (convId) {
-        try {
-          const byConv = await N.api.fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm`, { method: 'GET' });
-          if (byConv?.swarm?.swarm_id) {
-            N.state.chatSwarmId = byConv.swarm.swarm_id;
-            if (N.state.autoFollowConv) {
-              N.state.selectedSwarmId = byConv.swarm.swarm_id;
-              N.state.activeSwarm = byConv.swarm;
-              N.state.activeSwarmReady = byConv.ready_tasks || [];
-              matchedConv = true;
+      if (!convId) {
+        N.state.chatSwarmId = null;
+      } else {
+        const skipConvCheck = !N.state.autoFollowConv && (
+          opts.fastSwitch || (lastConvCheckAt > 0 && (Date.now() - lastConvCheckAt) < 15000)
+        );
+        if (!skipConvCheck) {
+          try {
+            const byConv = await N.api.fetch(`/api/conversations/${encodeURIComponent(convId)}/swarm`, fetchOpts);
+            if (seq !== refreshSeq) return;
+            lastConvCheckAt = Date.now();
+            if (byConv?.swarm?.swarm_id) {
+              N.state.chatSwarmId = byConv.swarm.swarm_id;
+              if (N.state.autoFollowConv) {
+                N.state.selectedSwarmId = byConv.swarm.swarm_id;
+                N.state.activeSwarm = byConv.swarm;
+                N.state.activeSwarmReady = byConv.ready_tasks || [];
+                N.state.lastSyncAt = Date.now();
+                N.state.consecutiveErrors = 0;
+                N.ui.setOutage('');
+                matchedConv = true;
+              }
+            } else {
+              N.state.chatSwarmId = null;
+            }
+          } catch (err) {
+            if (seq !== refreshSeq || err?.name === 'AbortError') return;
+            if (err.status === 401) throw err;
+            if (err.status === 404) {
+              N.state.chatSwarmId = null;
+              lastConvCheckAt = Date.now();
             }
           }
-        } catch (err) {
-          if (err.status === 401) throw err;
         }
       }
 
@@ -281,27 +339,37 @@
           const activeOne = N.state.swarms.find((s) => s.status === 'active');
           N.state.selectedSwarmId = (activeOne || N.state.swarms[0]).swarm_id;
         }
-        if (N.state.selectedSwarmId) {
-          const d = await N.api.fetch(`/api/swarms/${encodeURIComponent(N.state.selectedSwarmId)}`, { method: 'GET' });
+        const targetSwarmId = N.state.selectedSwarmId;
+        if (targetSwarmId) {
+          const d = await N.api.fetch(`/api/swarms/${encodeURIComponent(targetSwarmId)}`, fetchOpts);
+          if (seq !== refreshSeq) return;
           N.state.activeSwarm = d.swarm;
           N.state.activeSwarmReady = d.ready_tasks || [];
+          N.state.lastSyncAt = Date.now();
+          N.state.consecutiveErrors = 0;
+          N.ui.setOutage('');
         } else {
           N.state.activeSwarm = null;
           N.state.activeSwarmReady = [];
         }
       }
 
+      if (seq !== refreshSeq) return;
       const canRefollow = Boolean(
         N.state.chatSwarmId && (!N.state.autoFollowConv || N.state.selectedSwarmId !== N.state.chatSwarmId)
       );
       qs('swarm-detached-bar')?.classList.toggle('hidden', !canRefollow);
 
-      if (N.state.activeSwarm) {
-        const sid = N.state.activeSwarm.swarm_id;
+      const activeSwarm = N.state.activeSwarm;
+      if (activeSwarm) {
+        const sid = activeSwarm.swarm_id;
         if (N.state.boardSwarmId !== sid) {
+          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?tail=true&limit=400`, fetchOpts);
+          if (seq !== refreshSeq) return;
+          const entries = bResp.entries || [];
           N.state.boardSwarmId = sid;
-          N.state.boardEntries = [];
-          N.state.boardHeadSeq = 0;
+          N.state.boardEntries = entries;
+          N.state.boardHeadSeq = bResp.head_seq || (entries.length ? entries[entries.length - 1].seq : 0);
           N.state.boardShowAll = false;
           N.state.boardAutoScroll = true;
           N.state.boardRenderedKey = '';
@@ -313,11 +381,9 @@
           N.state.lastSwarmRenderSig = '';
           N.state.lastMembersRenderSig = '';
           N.state.lastBlockerSig = '';
-          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?tail=true&limit=400`, { method: 'GET' });
-          N.state.boardEntries = bResp.entries || [];
-          N.state.boardHeadSeq = bResp.head_seq || (N.state.boardEntries.length ? N.state.boardEntries[N.state.boardEntries.length - 1].seq : 0);
-        } else if ((N.state.activeSwarm.board_seq || 0) > N.state.boardHeadSeq) {
-          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?since=${N.state.boardHeadSeq}&limit=1000`, { method: 'GET' });
+        } else if ((activeSwarm.board_seq || 0) > N.state.boardHeadSeq) {
+          const bResp = await N.api.fetch(`/api/swarms/${encodeURIComponent(sid)}/board?since=${N.state.boardHeadSeq}&limit=1000`, fetchOpts);
+          if (seq !== refreshSeq) return;
           const delta = bResp.entries || [];
           if (delta.length) {
             const seen = new Set(N.state.boardEntries.map((e) => e.seq));
@@ -332,17 +398,20 @@
           N.state.boardHeadSeq = Math.max(N.state.boardHeadSeq, bResp.head_seq || 0);
         }
       } else {
+        if (seq !== refreshSeq) return;
         N.state.boardSwarmId = null;
         N.state.boardEntries = [];
         N.state.boardHeadSeq = 0;
       }
 
+      if (seq !== refreshSeq) return;
       emitSwarmMilestones(N.state.activeSwarm);
       updateSwarmTabTitle();
       N.ui.updateFreshnessUI();
       renderSwarm(false);
       refreshWorkspacePeers(false);
     } catch (err) {
+      if (seq !== refreshSeq || err?.name === 'AbortError') return;
       N.state.consecutiveErrors += 1;
       N.ui.updateFreshnessUI();
       if (err.status !== 401 && N.state.consecutiveErrors >= 2) {
@@ -353,6 +422,19 @@
       if (!N.state.swarmsLoaded) {
         N.state.swarmsLoaded = true;
         renderSwarm(true);
+      }
+    } finally {
+      if (refreshAbort === ac) {
+        refreshAbort = null;
+      }
+      if (seq === refreshSeq) {
+        qs('btn-swarm-switcher')?.removeAttribute('aria-busy');
+        refreshInFlight = false;
+        const shouldFollowUp = refreshPending && !document.hidden;
+        refreshPending = false;
+        if (shouldFollowUp) {
+          setTimeout(() => refreshSwarmView({ background: true }), 60);
+        }
       }
     }
   }
@@ -471,6 +553,7 @@
       plainTitle.title = titleText;
       switchTxt.textContent = titleText;
       switchBtn.title = `${titleText} — click to switch swarm`;
+      switchBtn.removeAttribute('aria-busy');
       plainTitle.classList.toggle('hidden', multi);
       switchBtn.classList.toggle('hidden', !multi);
     }
@@ -2711,7 +2794,7 @@
     qs('btn-follow-chat-inline')?.addEventListener('click', () => {
       N.state.autoFollowConv = true;
       N.state.selectedSwarmItem = null;
-      refreshSwarmView();
+      refreshSwarmView({ abortInFlight: true, priority: 'high', fastSwitch: true });
     });
 
     qs('btn-swarm-peek-coord')?.addEventListener('click', () => {

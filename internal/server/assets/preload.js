@@ -420,13 +420,24 @@
 
   // secureFetch helper automatically injects the security token
   // for requests to the sidecar backend.
+  const DEFAULT_SECURE_FETCH_TIMEOUT_MS = 15000;
+
   function secureFetch(url, options = {}) {
     const headers = new Headers(options.headers || {});
-    headers.set('Content-Type', 'application/json');
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
     if (token) {
       headers.set('X-Sidecar-Token', token);
     }
-    return fetch(url, { ...options, headers });
+    const { timeoutMs, ...fetchOpts } = options;
+    if (fetchOpts.signal || timeoutMs === 0 || typeof AbortController === 'undefined') {
+      return fetch(url, { ...fetchOpts, headers });
+    }
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_SECURE_FETCH_TIMEOUT_MS;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms);
+    return fetch(url, { ...fetchOpts, headers, signal: ac.signal }).finally(() => clearTimeout(timer));
   }
 
   // Defer project metadata lookup until the first Agent API write on remote

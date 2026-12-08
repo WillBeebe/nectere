@@ -450,10 +450,20 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 	mgr, _ := newSpeedTestManager(t)
 	defer mgr.Close()
 
+	buildTasks, integTasks := 60, 40
+	numVerifiers, numWorkers, numIntegrators := 6, 15, 5
+	if testing.Short() {
+		// Keep all 5 shared-FS path buckets and dual-family verification active while leaving
+		// generous CI headroom under -race -short on slower runners.
+		buildTasks, integTasks = 18, 12
+		numVerifiers, numWorkers, numIntegrators = 4, 6, 3
+	}
+	totalTasks := buildTasks + integTasks
+
 	start := time.Now()
 	snap, err := mgr.InitSwarm(context.Background(), InitSwarmRequest{
 		Title:                  "100-Task Auto-Settle Dual-Family Scale Test",
-		GoalPurpose:            "Prove 60 build tasks + 40 shared-FS integration tasks across 20 workers, 5 parallel integrators, and 6 dual-family verifiers with zero coordinator resolves",
+		GoalPurpose:            "Prove build tasks + shared-FS integration tasks across workers, parallel integrators, and dual-family verifiers with zero coordinator resolves",
 		CoordinatorConvID:      "coord-scale-100",
 		AutoSettle:             true,
 		MaxAutoRework:          2,
@@ -464,10 +474,10 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 		t.Fatalf("InitSwarm: %v", err)
 	}
 
-	// Build 60 independent build shards (b01..b60) + 40 integration shards (integ_01..integ_40)
-	// across 5 shared-FS path buckets (bucket_0..bucket_4) so 5 parallel integrators share 1 filesystem safely!
-	tasks := make([]CreateTaskRequest, 0, 100)
-	for i := 1; i <= 60; i++ {
+	// Build independent build shards + integration shards across 5 shared-FS path buckets
+	// (bucket_0..bucket_4) so parallel integrators share 1 filesystem safely!
+	tasks := make([]CreateTaskRequest, 0, totalTasks)
+	for i := 1; i <= buildTasks; i++ {
 		tasks = append(tasks, CreateTaskRequest{
 			Name:               "b" + pad2(i),
 			Purpose:            "Build shard",
@@ -475,9 +485,9 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 			OwnedPaths:         []string{"modules/m" + pad2(i) + ".py"},
 		})
 	}
-	for i := 1; i <= 40; i++ {
-		dep1 := "b" + pad2(((i-1)%60)+1)
-		dep2 := "b" + pad2((i%60)+1)
+	for i := 1; i <= integTasks; i++ {
+		dep1 := "b" + pad2(((i-1)%buildTasks)+1)
+		dep2 := "b" + pad2((i%buildTasks)+1)
 		bucket := i % 5
 		tasks = append(tasks, CreateTaskRequest{
 			Name:               "integ_" + pad2(i),
@@ -488,23 +498,22 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 		})
 	}
 	if _, err := mgr.CreateTasksBatch(snap.SwarmID, "coord-scale-100", tasks); err != nil {
-		t.Fatalf("CreateTasksBatch(100): %v", err)
+		t.Fatalf("CreateTasksBatch(%d): %v", totalTasks, err)
 	}
 
-	// Spawn 6 verifiers (model=auto -> 3 Anthropic Opus + 3 Google Hydrogen), 15 wide workers (auto -> hydrogen-high),
-	// and 5 parallel shared-filesystem integrators (task_prefix="integ_", auto -> hydrogen-high)!
-	roster := make([]SpawnMemberRequest, 0, 26)
-	for i := 1; i <= 6; i++ {
+	// Spawn dual-family verifiers, wide workers, and parallel shared-filesystem integrators (task_prefix="integ_").
+	roster := make([]SpawnMemberRequest, 0, numVerifiers+numWorkers+numIntegrators)
+	for i := 1; i <= numVerifiers; i++ {
 		roster = append(roster, SpawnMemberRequest{
 			Name: "ver-" + pad2(i), Role: RoleVerifier, Model: "auto", Brief: "Verify", StartParked: true,
 		})
 	}
-	for i := 1; i <= 15; i++ {
+	for i := 1; i <= numWorkers; i++ {
 		roster = append(roster, SpawnMemberRequest{
 			Name: "w-" + pad2(i), Role: RoleWorker, Model: "auto", Brief: "Build", TaskName: "b" + pad2(i),
 		})
 	}
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= numIntegrators; i++ {
 		roster = append(roster, SpawnMemberRequest{
 			Name: "integ-" + pad2(i), Role: RoleWorker, Model: "auto", Brief: "Integrate", TaskPrefix: "integ_", StartParked: true,
 		})
@@ -512,10 +521,10 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 	if _, err := mgr.SpawnMembersMixed(context.Background(), SpawnMembersMixedRequest{
 		SwarmID: snap.SwarmID, CallerConvID: "coord-scale-100", Members: roster,
 	}); err != nil {
-		t.Fatalf("SpawnMembersMixed(26): %v", err)
+		t.Fatalf("SpawnMembersMixed(%d): %v", len(roster), err)
 	}
 
-	// Simulate workers & verifiers pumping all 100 tasks to completion with ZERO coordinator ResolveTask calls!
+	// Simulate workers & verifiers pumping all tasks to completion with ZERO coordinator ResolveTask calls!
 	for iter := 0; iter < 400; iter++ {
 		st := mgr.GetSwarmOrNil(snap.SwarmID)
 		accepted := 0
@@ -578,11 +587,11 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 				}
 			}
 		}
-		if accepted == 100 {
+		if accepted == totalTasks {
 			break
 		}
 		if activeFound == 0 && reportedFound == 0 {
-			t.Fatalf("stalled at iter=%d accepted=%d/100", iter, accepted)
+			t.Fatalf("stalled at iter=%d accepted=%d/%d", iter, accepted, totalTasks)
 		}
 	}
 
@@ -593,17 +602,18 @@ func TestScaleAutoSettle100TasksDualFamilyAndParallelIntegrators(t *testing.T) {
 			accepted++
 		}
 	}
-	if accepted != 100 {
-		t.Fatalf("expected 100/100 auto-settled accepted tasks, got %d", accepted)
+	if accepted != totalTasks {
+		t.Fatalf("expected %d/%d auto-settled accepted tasks, got %d", totalTasks, totalTasks, accepted)
 	}
 	proofs, err := mgr.VerifySwarmProofs(snap.SwarmID, false)
 	if err != nil {
-		t.Fatalf("VerifySwarmProofs(100): %v", err)
+		t.Fatalf("VerifySwarmProofs(%d): %v", totalTasks, err)
 	}
-	if !proofs.AllVerified || !proofs.GoalPlanVerified || proofs.TotalChecked != 101 {
-		t.Fatalf("expected 101/101 verified proofs, got %+v", proofs)
+	if !proofs.AllVerified || !proofs.GoalPlanVerified || proofs.TotalChecked != totalTasks+1 {
+		t.Fatalf("expected %d/%d verified proofs, got %+v", totalTasks+1, totalTasks+1, proofs)
 	}
-	t.Logf("100 tasks (60 build + 40 shared-FS integration across 5 buckets, 200 dual-family reviews, 0 coordinator resolves) verified offline in %s", time.Since(start).Round(time.Millisecond))
+	t.Logf("%d tasks (%d build + %d shared-FS integration across 5 buckets, %d dual-family reviews, 0 coordinator resolves) verified offline in %s",
+		totalTasks, buildTasks, integTasks, totalTasks*2, time.Since(start).Round(time.Millisecond))
 }
 
 func pad2(n int) string {

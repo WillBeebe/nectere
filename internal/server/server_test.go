@@ -438,6 +438,16 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"renderTokenPopover",
 		"waiting_gate",
 		"redactPaths",
+		"pagehide",
+		"beforeunload",
+		"pageshow",
+		"BroadcastChannel",
+		"refreshSeq",
+		"abortInFlight",
+		"fastSwitch",
+		"MAX_BG_CONCURRENT",
+		"evicted",
+		"recycle",
 	} {
 		if !strings.Contains(appJS, want) {
 			t.Errorf("app.js missing %q", want)
@@ -994,5 +1004,114 @@ func TestServer_ResolveAttentionEmptyAnswersRejected(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "at least one question answer is required") {
 		t.Fatalf("expected 400 from ResolvePendingAttentionAnswers dispatch, got %d %s", resp.StatusCode, string(body))
+	}
+}
+
+func TestServer_AgentsFallbackToAgentMD(t *testing.T) {
+	pluginRoot := t.TempDir()
+	agentsDir := filepath.Join(pluginRoot, "agents")
+
+	// 1. Agent with both agent.json and agent.md: agent.json takes precedence.
+	jsonAgentDir := filepath.Join(agentsDir, "worker-json")
+	if err := os.MkdirAll(jsonAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jsonAgentDir, "agent.json"), []byte(`{"name":"worker-json","description":"Configured via JSON manifest"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jsonAgentDir, "agent.md"), []byte("---\nname: worker-json-md\ndescription: Should not override JSON\n---\n# Body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Agent with only agent.md (agent.json absent): parses YAML frontmatter (name + description).
+	mdAgentDir := filepath.Join(agentsDir, "researcher-md")
+	if err := os.MkdirAll(mdAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mdAgentDir, "agent.md"), []byte("\xef\xbb\xbf---\r\nname: researcher-md\r\ndescription: \"Fallback YAML frontmatter: reads name and description\"\r\ntools:\r\n  - read_file\r\n---\r\n\r\n# Researcher\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Agent with agent.json missing name and valid agent.md: falls back to agent.md.
+	emptyJSONDir := filepath.Join(agentsDir, "fallback-empty-json")
+	if err := os.MkdirAll(emptyJSONDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyJSONDir, "agent.json"), []byte(`{"name":"","description":"incomplete"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyJSONDir, "agent.md"), []byte("---\nname: fallback-empty-json\ndescription: Recovered from agent.md\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Invalid agent.md (missing frontmatter) and stray non-directory file: skipped cleanly.
+	invalidDir := filepath.Join(agentsDir, "broken-md")
+	if err := os.MkdirAll(invalidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(invalidDir, "agent.md"), []byte("# Missing YAML frontmatter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "README.txt"), []byte("ignore non-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const tok = "agents-fallback-tok"
+	srv := New(Config{
+		PluginRoot: pluginRoot,
+		DataDir:    t.TempDir(),
+		Token:      tok,
+		LS:         stubLS{},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/agents", nil)
+	req.Header.Set("X-Sidecar-Token", tok)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/agents failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/agents status = %d, want 200", resp.StatusCode)
+	}
+
+	var out struct {
+		Agents []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Path        string `json:"path"`
+		} `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode /api/agents: %v", err)
+	}
+	if len(out.Agents) != 3 {
+		t.Fatalf("expected 3 agents, got %d: %+v", len(out.Agents), out.Agents)
+	}
+
+	got := make(map[string]struct {
+		Description string
+		Path        string
+	}, len(out.Agents))
+	for _, a := range out.Agents {
+		got[a.Name] = struct {
+			Description string
+			Path        string
+		}{Description: a.Description, Path: a.Path}
+	}
+
+	wantJSONPath := filepath.Join(jsonAgentDir, "agent.json")
+	if a, ok := got["worker-json"]; !ok || a.Description != "Configured via JSON manifest" || a.Path != wantJSONPath {
+		t.Fatalf("unexpected worker-json entry: %+v (want path %q)", a, wantJSONPath)
+	}
+	wantMDPath := filepath.Join(mdAgentDir, "agent.md")
+	if a, ok := got["researcher-md"]; !ok || a.Description != "Fallback YAML frontmatter: reads name and description" || a.Path != wantMDPath {
+		t.Fatalf("unexpected researcher-md entry: %+v (want path %q)", a, wantMDPath)
+	}
+	wantFallbackPath := filepath.Join(emptyJSONDir, "agent.md")
+	if a, ok := got["fallback-empty-json"]; !ok || a.Description != "Recovered from agent.md" || a.Path != wantFallbackPath {
+		t.Fatalf("unexpected fallback-empty-json entry: %+v (want path %q)", a, wantFallbackPath)
 	}
 }

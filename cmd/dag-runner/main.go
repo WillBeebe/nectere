@@ -197,6 +197,7 @@ func main() {
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	// Watch binary mtime/size and optional .runtime_version file so local rebuilds
@@ -208,7 +209,7 @@ func main() {
 	if runtimeVersionPath == "" && pluginRoot != "" {
 		runtimeVersionPath = filepath.Join(pluginRoot, ".runtime_version")
 	}
-	go watchSelfBinary(stopWatcher, runtimeVersionPath, httpSrv, func() { shutdownSwarms("binary_reload") })
+	go watchSelfBinary(stopWatcher, runtimeVersionPath, httpSrv, srv.Close, func() { shutdownSwarms("binary_reload") })
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -216,6 +217,7 @@ func main() {
 		sig := <-sigCh
 		closeWatcher()
 		log.Printf("[dag-runner] shutdown_signal signal=%s", sig.String())
+		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
@@ -288,7 +290,7 @@ func logDiskErr(op, path string, err error) {
 	log.Printf("[dag-runner] warning: %s path=%q err=%v", op, path, err)
 }
 
-func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.Server, onReload func()) {
+func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.Server, beforeShutdown func(), onReload func()) {
 	exe := strings.TrimSpace(os.Getenv("NECTERE_WATCH_BINARY"))
 	var exeErr error
 	if exe == "" {
@@ -303,6 +305,9 @@ func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.
 		return
 	}
 	trigger := func() {
+		if beforeShutdown != nil {
+			beforeShutdown()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = srv.Shutdown(ctx)
 		cancel()

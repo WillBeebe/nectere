@@ -175,10 +175,35 @@ func cleanAbsPath(p string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if abs, err := filepath.Abs(trimmed); err == nil {
-		return filepath.Clean(abs)
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return filepath.Clean(trimmed)
 	}
-	return filepath.Clean(trimmed)
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	// If the leaf path does not exist yet (e.g., a future worktree destination
+	// under a symlinked parent such as macOS /var -> /private/var), resolve
+	// symlinks on the deepest existing ancestor and re-join trailing segments.
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
 }
 
 func (m *Manager) metaPath() string {
@@ -213,6 +238,33 @@ func (m *Manager) loadMetaLocked() (*worktreeMetaFile, error) {
 	if mf.Worktrees == nil {
 		mf.Worktrees = make(map[string]Info)
 	}
+	norm := make(map[string]Info, len(mf.Worktrees))
+	for k, info := range mf.Worktrees {
+		key := cleanAbsPath(info.Path)
+		if key == "" {
+			key = cleanAbsPath(k)
+		}
+		if key == "" {
+			continue
+		}
+		info.Path = key
+		if strings.HasPrefix(info.URI, "file://") {
+			info.URI = "file://" + key
+		}
+		if info.RepoRoot != "" {
+			info.RepoRoot = cleanAbsPath(info.RepoRoot)
+		}
+		if info.CommonGitDir != "" {
+			info.CommonGitDir = cleanAbsPath(info.CommonGitDir)
+		}
+		if info.ParentWorktree != "" {
+			info.ParentWorktree = cleanAbsPath(info.ParentWorktree)
+		}
+		if _, exists := norm[key]; !exists || cleanAbsPath(k) == key {
+			norm[key] = info
+		}
+	}
+	mf.Worktrees = norm
 	return mf, nil
 }
 
@@ -794,7 +846,7 @@ func isLinkedWorktree(root, commonDir string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(root, target)
 	}
-	target = filepath.Clean(target)
+	target = cleanAbsPath(target)
 	wtAdminRoot := filepath.Join(cleanAbsPath(commonDir), "worktrees") + string(filepath.Separator)
 	return strings.HasPrefix(target, wtAdminRoot)
 }
@@ -2230,9 +2282,9 @@ func (m *Manager) pruneEmptyParentDir(wtPath string) {
 	if strings.TrimSpace(m.baseDir) == "" || strings.TrimSpace(wtPath) == "" {
 		return
 	}
-	absBase, err1 := filepath.Abs(m.baseDir)
-	absParent, err2 := filepath.Abs(filepath.Dir(wtPath))
-	if err1 != nil || err2 != nil {
+	absBase := cleanAbsPath(m.baseDir)
+	absParent := cleanAbsPath(filepath.Dir(wtPath))
+	if absBase == "" || absParent == "" {
 		return
 	}
 	if filepath.Dir(absParent) != absBase {

@@ -235,17 +235,26 @@ func (s *fakeHandsetServer) handleToolCall(id int64, name string, args map[strin
 func waitForSayOp(t *testing.T, srv *fakeHandsetServer, wantCall, wantOp string, timeout time.Duration) remoteOpMessage {
 	t.Helper()
 	deadline := time.After(timeout)
+	var skipped []struct{ Call, Text string }
+	requeue := func() {
+		for _, rec := range skipped {
+			select {
+			case srv.sayCh <- rec:
+			default:
+			}
+		}
+	}
 	for {
 		select {
 		case rec := <-srv.sayCh:
-			if wantCall != "" && rec.Call != wantCall {
-				continue
-			}
 			var op remoteOpMessage
-			if json.Unmarshal([]byte(rec.Text), &op) == nil && op.NectereOp == wantOp {
+			if (wantCall == "" || rec.Call == wantCall) && json.Unmarshal([]byte(rec.Text), &op) == nil && op.NectereOp == wantOp {
+				requeue()
 				return op
 			}
+			skipped = append(skipped, rec)
 		case <-deadline:
+			requeue()
 			t.Fatalf("timed out waiting for say op=%q call=%q", wantOp, wantCall)
 		}
 	}
@@ -798,10 +807,15 @@ func TestHostMultiplexedFederation(t *testing.T) {
 	})
 	srv.emitEvent(Event{Type: "say", Call: cid1, From: hostBNum, Text: bHello})
 
-	// Wait for host-b circuit to reach v2 Online.
+	// Wait for host-b circuit to reach v2 Online and deliver OnHostCapacity hook.
 	deadline := time.Now().Add(2 * time.Second)
+	var tokenUsageGoogle uint64
 	for time.Now().Before(deadline) {
-		if info, ok := fed.CircuitInfo(hostBNum); ok && info.ProtoVersion == ComlinkProtoV2 && info.HelloVerified && info.State == CircuitOnline {
+		info, ok := fed.CircuitInfo(hostBNum)
+		hookMu.Lock()
+		tokenUsageGoogle = gotTokenUsage["google"]
+		hookMu.Unlock()
+		if ok && info.ProtoVersion == ComlinkProtoV2 && info.HelloVerified && info.State == CircuitOnline && tokenUsageGoogle == 42000 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -811,10 +825,14 @@ func TestHostMultiplexedFederation(t *testing.T) {
 		t.Fatalf("expected verified v2 circuit for host-b, got %+v", infoB)
 	}
 	hookMu.Lock()
-	if gotTokenUsage["google"] != 42000 {
-		t.Fatalf("expected OnHostCapacity TokenUsage=42000, got %+v", gotTokenUsage)
+	gotUsageSnap := make(map[string]uint64, len(gotTokenUsage))
+	for k, v := range gotTokenUsage {
+		gotUsageSnap[k] = v
 	}
 	hookMu.Unlock()
+	if gotUsageSnap["google"] != 42000 {
+		t.Fatalf("expected OnHostCapacity TokenUsage=42000, got %+v", gotUsageSnap)
+	}
 
 	// 2. Multiplex 3 additional members across 2 swarms onto the EXACT SAME host-b callID!
 	cid2, err := fed.RegisterRemoteMember(context.Background(), "sw-1", &swarm.MemberRecord{
@@ -880,15 +898,17 @@ func TestHostMultiplexedFederation(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	mockSwarms.mu.Lock()
-	if len(mockSwarms.reports) != 0 || len(mockSwarms.reviews) != 0 {
-		t.Fatalf("unauthorized stream accepted: reports=%d reviews=%d", len(mockSwarms.reports), len(mockSwarms.reviews))
-	}
+	unauthReports, unauthReviews := len(mockSwarms.reports), len(mockSwarms.reviews)
 	mockSwarms.mu.Unlock()
-	hookMu.Lock()
-	if gotAccordVotes != 0 {
-		t.Fatalf("unauthorized accord_vote_submit accepted: %d", gotAccordVotes)
+	if unauthReports != 0 || unauthReviews != 0 {
+		t.Fatalf("unauthorized stream accepted: reports=%d reviews=%d", unauthReports, unauthReviews)
 	}
+	hookMu.Lock()
+	accordVotesSnap := gotAccordVotes
 	hookMu.Unlock()
+	if accordVotesSnap != 0 {
+		t.Fatalf("unauthorized accord_vote_submit accepted: %d", accordVotesSnap)
+	}
 
 	// Authorized streams on the same multiplexed host-b call succeed cleanly!
 	authReport, _ := json.Marshal(remoteOpMessage{
@@ -989,13 +1009,33 @@ func TestHostMultiplexedFederation(t *testing.T) {
 	srv.emitEvent(Event{Type: "say", Call: cid1, From: hostBNum, Text: string(rollupRaw)})
 	<-rollupDoneCh
 
-	hookMu.Lock()
-	if !gotChildDispatch || len(gotBlackboardRaw) == 0 || gotPruneChild != "sw-child-1" ||
-		len(gotRollupRaw) == 0 || !bytes.Equal(gotProofArchive, archiveBytes) {
-		t.Fatalf("raw hooks mismatch: dispatch=%v bb=%s prune=%q rollup=%s archiveLen=%d/%d",
-			gotChildDispatch, string(gotBlackboardRaw), gotPruneChild, string(gotRollupRaw), len(gotProofArchive), len(archiveBytes))
+	deadline = time.Now().Add(2 * time.Second)
+	var (
+		childDispatchSnap bool
+		bbRawSnap         json.RawMessage
+		pruneChildSnap    string
+		rollupRawSnap     json.RawMessage
+		proofArchiveSnap  []byte
+	)
+	for time.Now().Before(deadline) {
+		hookMu.Lock()
+		childDispatchSnap = gotChildDispatch
+		bbRawSnap = gotBlackboardRaw
+		pruneChildSnap = gotPruneChild
+		rollupRawSnap = gotRollupRaw
+		proofArchiveSnap = gotProofArchive
+		hookMu.Unlock()
+		if childDispatchSnap && len(bbRawSnap) > 0 && pruneChildSnap == "sw-child-1" &&
+			len(rollupRawSnap) > 0 && bytes.Equal(proofArchiveSnap, archiveBytes) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	hookMu.Unlock()
+	if !childDispatchSnap || len(bbRawSnap) == 0 || pruneChildSnap != "sw-child-1" ||
+		len(rollupRawSnap) == 0 || !bytes.Equal(proofArchiveSnap, archiveBytes) {
+		t.Fatalf("raw hooks mismatch: dispatch=%v bb=%s prune=%q rollup=%s archiveLen=%d/%d",
+			childDispatchSnap, string(bbRawSnap), pruneChildSnap, string(rollupRawSnap), len(proofArchiveSnap), len(archiveBytes))
+	}
 
 	// 6. Verify ev.Call-striped worker pool runs two distinct calls concurrently (NOT serially).
 	// Allowlist host-b & host-c for inbound board_delta overlap check, choosing callIDs on different shards.
@@ -1514,8 +1554,8 @@ func TestHybridCodeSyncDisjointRefsEmptyBundleAndHardening(t *testing.T) {
 	repoB := filepath.Join(tmp, "repoB")
 	repoUnrelated := filepath.Join(tmp, "repoUnrelated")
 
-	runTestGit(t, tmp, "init", "--bare", remoteBare)
-	runTestGit(t, tmp, "init", repoA)
+	runTestGit(t, tmp, "init", "--bare", "-b", "main", remoteBare)
+	runTestGit(t, tmp, "init", "-b", "main", repoA)
 	runTestGit(t, repoA, "config", "user.email", "a@nectere.test")
 	runTestGit(t, repoA, "config", "user.name", "Host A")
 	runTestGit(t, repoA, "remote", "add", "staging", remoteBare)
@@ -1537,7 +1577,7 @@ func TestHybridCodeSyncDisjointRefsEmptyBundleAndHardening(t *testing.T) {
 	_ = os.WriteFile(hookPath, []byte("#!/bin/sh\ntouch "+pwnSentinel+"\n"), 0o755)
 
 	// Unrelated repo for ErrNoCommonGitBase check.
-	runTestGit(t, tmp, "init", repoUnrelated)
+	runTestGit(t, tmp, "init", "-b", "main", repoUnrelated)
 	runTestGit(t, repoUnrelated, "config", "user.email", "u@nectere.test")
 	runTestGit(t, repoUnrelated, "config", "user.name", "Unrelated")
 	_ = os.WriteFile(filepath.Join(repoUnrelated, "u.txt"), []byte("unrelated\n"), 0o644)

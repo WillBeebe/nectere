@@ -84,7 +84,7 @@
     N.ui.syncSheetBodyPadding();
     if (name === 'swarm') {
       N.swarm.updateTabTitle();
-      N.swarm.refresh();
+      N.swarm.refresh({ priority: 'high' });
       requestAnimationFrame(() => N.swarm.reflow());
     } else if (name === 'run') {
       N.dag.updateTabTitle();
@@ -118,11 +118,20 @@
     }
   }
 
-  async function refreshHealth() {
+  let healthInFlight = false;
+  let lastHealthAt = 0;
+
+  async function refreshHealth(force = false) {
+    if (healthInFlight) return;
+    if (!force && N.state.streamMode === 'sse' && lastHealthAt > 0 && (Date.now() - lastHealthAt) < 30000) {
+      return;
+    }
+    healthInFlight = true;
     const body = qs('freshness-popover-body');
     try {
       const h = await N.api.fetch('/api/health', { method: 'GET' });
       N.state.health = h;
+      lastHealthAt = Date.now();
       const modeLabel = N.state.streamMode === 'sse' ? 'Live event stream' : 'Polling every 1.5s';
       const swTxt = `${h.active_swarms || 0} active swarm${h.active_swarms === 1 ? '' : 's'}`;
       const runTxt = `${h.active_runs || 0} active DAG${h.active_runs === 1 ? '' : 's'}`;
@@ -136,6 +145,8 @@
       if (body) {
         body.innerHTML = `<div><strong>Sidecar unreachable</strong></div><div class="muted-text">${esc(redactPaths(err.message))}</div>`;
       }
+    } finally {
+      healthInFlight = false;
     }
     N.ui.updateFreshnessUI();
   }
@@ -153,10 +164,10 @@
 
   function syncNow() {
     N.ui.closeAllPopovers();
-    refreshHealth();
+    refreshHealth(true);
     loadModels();
     if (qs('tab-swarm')?.classList.contains('active')) {
-      N.swarm.refresh();
+      N.swarm.refresh({ priority: 'high' });
       N.swarm.refreshUsage(true);
     } else {
       N.dag.loadPipelines();
@@ -190,7 +201,7 @@
     if (panelId === 'swarm-switcher-popover') N.swarm.renderSwitcherList();
     else if (panelId === 'dag-runs-popover') N.dag.loadRuns();
     else if (panelId === 'freshness-popover') {
-      refreshHealth();
+      refreshHealth(true);
       if (N.state.consecutiveErrors >= 1) syncNow();
     }
   });
@@ -257,49 +268,137 @@
     });
   });
 
-  // Live SSE hint stream with quiet polling fallback.
+  // Live SSE hint stream with payload-aware routing and quiet polling fallback.
   let sseSwarmTimer = null;
+  let sseUnrelatedSwarmTimer = null;
+  let ssePeersTimer = null;
   let sseRunTimer = null;
+
+  function clearSseTimers() {
+    if (sseSwarmTimer) {
+      clearTimeout(sseSwarmTimer);
+      sseSwarmTimer = null;
+    }
+    if (sseUnrelatedSwarmTimer) {
+      clearTimeout(sseUnrelatedSwarmTimer);
+      sseUnrelatedSwarmTimer = null;
+    }
+    if (ssePeersTimer) {
+      clearTimeout(ssePeersTimer);
+      ssePeersTimer = null;
+    }
+    if (sseRunTimer) {
+      clearTimeout(sseRunTimer);
+      sseRunTimer = null;
+    }
+  }
+
+  function sseJitterDelayMs() {
+    return (typeof document.hasFocus === 'function' && document.hasFocus())
+      ? 80
+      : (120 + Math.floor(Math.random() * 120));
+  }
+
   const eventStream = N.api.createEventStream({
     onStatus: (mode) => {
       N.state.streamMode = mode;
       N.ui.updateFreshnessUI();
     },
-    onEvent: (eventName) => {
+    onEvent: (eventName, payload = {}) => {
       if (document.hidden) return;
       if (eventName === 'swarm' && qs('tab-swarm')?.classList.contains('active')) {
-        if (!sseSwarmTimer) {
-          sseSwarmTimer = setTimeout(() => {
-            sseSwarmTimer = null;
-            N.swarm.refresh();
-          }, 80);
+        const sid = String(payload?.swarm_id || '');
+        if (sid === '_workspace' || sid.startsWith('workspace:')) {
+          if (!ssePeersTimer) {
+            ssePeersTimer = setTimeout(() => {
+              ssePeersTimer = null;
+              if (!document.hidden) N.swarm.refreshPeers(false);
+            }, 80);
+          }
+          return;
+        }
+        const activeId = N.state.activeSwarm?.swarm_id || '';
+        const selectedId = N.state.selectedSwarmId || '';
+        const chatId = N.state.chatSwarmId || '';
+        const lineage = N.state.activeSwarm?.lineage;
+        const inLineage = Boolean(
+          sid && lineage && (
+            lineage.root_swarm_id === sid ||
+            lineage.parent_swarm_id === sid ||
+            (lineage.child_swarm_ids || []).includes(sid)
+          )
+        );
+        const isKnownSwarm = Boolean(sid && N.state.swarms.some((s) => s.swarm_id === sid));
+        const isRelevant = !sid || !selectedId || sid === selectedId || sid === activeId || sid === chatId || inLineage || !isKnownSwarm;
+        if (isRelevant) {
+          if (sseUnrelatedSwarmTimer) {
+            clearTimeout(sseUnrelatedSwarmTimer);
+            sseUnrelatedSwarmTimer = null;
+          }
+          if (!sseSwarmTimer) {
+            sseSwarmTimer = setTimeout(() => {
+              sseSwarmTimer = null;
+              if (!document.hidden) N.swarm.refresh({ background: true });
+            }, sseJitterDelayMs());
+          }
+        } else if (!sseSwarmTimer && !sseUnrelatedSwarmTimer) {
+          sseUnrelatedSwarmTimer = setTimeout(() => {
+            sseUnrelatedSwarmTimer = null;
+            if (!document.hidden) N.swarm.refresh({ background: true });
+          }, 3000);
         }
       } else if (eventName === 'run' && qs('tab-run')?.classList.contains('active')) {
+        const runId = String(payload?.run_id || '');
+        const activeRunId = N.state.activeRun?.run_id || '';
+        if (activeRunId && runId && runId !== activeRunId) {
+          if (!qs('dag-runs-popover')?.classList.contains('hidden') && !sseRunTimer) {
+            sseRunTimer = setTimeout(() => {
+              sseRunTimer = null;
+              if (!document.hidden) N.dag.loadRuns();
+            }, 500);
+          }
+          return;
+        }
         if (!sseRunTimer) {
           sseRunTimer = setTimeout(() => {
             sseRunTimer = null;
+            if (document.hidden) return;
             if (N.state.activeRun) N.dag.pollActiveRun();
             else N.dag.loadRuns();
-          }, 80);
+          }, sseJitterDelayMs());
         }
       }
     },
   });
 
+  function teardownStream() {
+    clearSseTimers();
+    eventStream.stop();
+  }
+
+  window.addEventListener('pagehide', teardownStream);
+  window.addEventListener('beforeunload', teardownStream);
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && !document.hidden) {
+      eventStream.start();
+      syncNow();
+    }
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      clearSseTimers();
       eventStream.pause();
       return;
     }
+    eventStream.resume();
     syncNow();
   });
 
-  // Boot fetches.
-  refreshHealth();
+  // Boot fetches (DAG pipelines/runs are deferred until switchTopTab('run')).
+  refreshHealth(true);
   loadModels();
-  N.dag.loadPipelines();
-  N.dag.loadRuns();
-  N.swarm.refresh().then(() => {
+  N.swarm.refresh({ priority: 'high' }).then(() => {
     if (!N.api.isAuxView && !N.state.swarms.length) {
       switchTopTab('run');
     }
@@ -314,7 +413,7 @@
     if (N.state.streamMode === 'sse' && pollTicks % 7 !== 0) return;
     if (N.state.consecutiveErrors >= 2 && pollTicks % 3 !== 0) return;
     if (qs('tab-swarm')?.classList.contains('active')) {
-      N.swarm.refresh();
+      N.swarm.refresh({ background: true });
       N.swarm.refreshUsage(false);
     } else if (N.state.activeRun) {
       N.dag.pollActiveRun();
@@ -322,7 +421,7 @@
   }, 1500);
 
   setInterval(() => {
-    if (!document.hidden) refreshHealth();
+    if (!document.hidden) refreshHealth(false);
   }, 15000);
 
   setInterval(tickElapsedLabels, 1000);

@@ -2148,3 +2148,174 @@ func TestHardeningNonBlockingFixes(t *testing.T) {
 		t.Fatalf("dirty backslash file disturbed: %q err=%v", b, err)
 	}
 }
+
+func TestCleanAbsPathSymlinkResolution(t *testing.T) {
+	if got := cleanAbsPath("   "); got != "" {
+		t.Fatalf("cleanAbsPath(whitespace) = %q, want empty", got)
+	}
+	if got := cleanAbsPath(string(filepath.Separator)); got != string(filepath.Separator) {
+		t.Fatalf("cleanAbsPath(root) = %q, want %q", got, string(filepath.Separator))
+	}
+
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real-dir")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realResolved := cleanAbsPath(realDir)
+
+	linkDir := filepath.Join(root, "link-dir")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlinks unsupported in test env: %v", err)
+	}
+
+	// Existing symlinked directory resolves to canonical target.
+	if got := cleanAbsPath(linkDir); got != realResolved {
+		t.Fatalf("cleanAbsPath(%q) = %q, want %q", linkDir, got, realResolved)
+	}
+
+	// Non-existent nested path beneath symlinked ancestor resolves the ancestor.
+	nonExistentViaLink := filepath.Join(linkDir, "future-swarm", "worker-1")
+	wantNonExistent := filepath.Join(realResolved, "future-swarm", "worker-1")
+	if got := cleanAbsPath(nonExistentViaLink); got != wantNonExistent {
+		t.Fatalf("cleanAbsPath(non-existent %q) = %q, want %q", nonExistentViaLink, got, wantNonExistent)
+	}
+
+	// Relative path inside symlinked cwd resolves cleanly.
+	t.Chdir(linkDir)
+	if got := cleanAbsPath(filepath.Join(".", "rel", "child")); got != filepath.Join(realResolved, "rel", "child") {
+		t.Fatalf("cleanAbsPath(relative in symlink cwd) = %q, want %q", got, filepath.Join(realResolved, "rel", "child"))
+	}
+
+	// Broken symlink does not panic and falls back to deepest existing ancestor.
+	brokenLink := filepath.Join(root, "broken-link")
+	if err := os.Symlink(filepath.Join(root, "does-not-exist"), brokenLink); err != nil {
+		t.Fatal(err)
+	}
+	wantBroken := filepath.Join(cleanAbsPath(root), "broken-link", "sub")
+	if got := cleanAbsPath(filepath.Join(brokenLink, "sub")); got != wantBroken {
+		t.Fatalf("cleanAbsPath(broken symlink child) = %q, want %q", got, wantBroken)
+	}
+}
+
+func TestWorktreeSymlinkedBaseDirAndRepo(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+
+	realRepo := filepath.Join(root, "real-repo")
+	if err := os.MkdirAll(realRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, realRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(realRepo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, realRepo, "add", "README.md")
+	runGitTest(t, realRepo, "commit", "-m", "initial commit")
+
+	realBase := filepath.Join(root, "real-base")
+	if err := os.MkdirAll(realBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	repoLink := filepath.Join(root, "repo-link")
+	if err := os.Symlink(realRepo, repoLink); err != nil {
+		t.Skipf("symlinks unsupported in test env: %v", err)
+	}
+	baseLink := filepath.Join(root, "base-link")
+	if err := os.Symlink(realBase, baseLink); err != nil {
+		t.Skipf("symlinks unsupported in test env: %v", err)
+	}
+
+	// Non-existent worktrees directory beneath a symlinked base directory.
+	wtBase := filepath.Join(baseLink, "worktrees")
+	mgr := NewManager(wtBase)
+
+	canonRepo := cleanAbsPath(realRepo)
+	canonWTBase := cleanAbsPath(wtBase)
+
+	top, common, _, _, _, err := RepoIdentity(ctx, repoLink)
+	if err != nil {
+		t.Fatalf("RepoIdentity(repoLink): %v", err)
+	}
+	if top != canonRepo || top != cleanAbsPath(repoLink) || common != filepath.Join(canonRepo, ".git") {
+		t.Fatalf("RepoIdentity mismatch: top=%q common=%q canonRepo=%q", top, common, canonRepo)
+	}
+
+	parentSwarm := "swm-20261208-000000-aa11bb22"
+	parentWT, err := mgr.Create(ctx, repoLink, parentSwarm, "parent")
+	if err != nil {
+		t.Fatalf("Create parentWT via symlinked repo/base: %v", err)
+	}
+	wantParentPath := filepath.Join(canonWTBase, parentSwarm, "parent")
+	if parentWT.Path != wantParentPath || parentWT.RepoRoot != canonRepo {
+		t.Fatalf("parentWT path/repo not canonicalized: got path=%q root=%q, want path=%q root=%q",
+			parentWT.Path, parentWT.RepoRoot, wantParentPath, canonRepo)
+	}
+
+	childSwarm := "swm-20261208-000000-cc33dd44"
+	unresolvedParentPath := filepath.Join(wtBase, parentSwarm, "parent")
+	childWT, err := mgr.Create(ctx, unresolvedParentPath, childSwarm, "child")
+	if err != nil {
+		t.Fatalf("Create childWT from unresolved parent path: %v", err)
+	}
+	if childWT.ParentWorktree != parentWT.Path || childWT.CommonGitDir != parentWT.CommonGitDir {
+		t.Fatalf("nested childWT mismatch across symlink: child=%+v parent=%+v", childWT, parentWT)
+	}
+
+	// Removing parent via either canonical or unresolved symlink path must block with ErrHasActiveChildren.
+	restarted := NewManager(wtBase)
+	if _, err := restarted.Remove(ctx, repoLink, unresolvedParentPath, parentWT.BaseCommit, true); !errors.Is(err, ErrHasActiveChildren) {
+		t.Fatalf("expected ErrHasActiveChildren via unresolved parent path, got %v", err)
+	}
+
+	// Simulate pre-fix metadata stored with unresolved symlink keys; restarted manager still normalizes and matches.
+	legacyJSON := fmt.Sprintf(`{
+  "version": 1,
+  "worktrees": {
+    %q: {
+      "repo_root": %q,
+      "common_git_dir": %q,
+      "path": %q,
+      "uri": %q,
+      "branch": %q,
+      "base_commit": %q
+    },
+    %q: {
+      "repo_root": %q,
+      "common_git_dir": %q,
+      "path": %q,
+      "uri": %q,
+      "branch": %q,
+      "base_commit": %q,
+      "parent_worktree": %q,
+      "parent_branch": %q
+    }
+  }
+}`,
+		unresolvedParentPath, repoLink, filepath.Join(repoLink, ".git"), unresolvedParentPath, "file://"+unresolvedParentPath, parentWT.Branch, parentWT.BaseCommit,
+		filepath.Join(wtBase, childSwarm, "child"), repoLink, filepath.Join(repoLink, ".git"), filepath.Join(wtBase, childSwarm, "child"), "file://"+filepath.Join(wtBase, childSwarm, "child"), childWT.Branch, childWT.BaseCommit, unresolvedParentPath, parentWT.Branch,
+	)
+	if err := os.WriteFile(filepath.Join(wtBase, metaFileName), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := restarted.GetMetadata(parentWT.Path); !ok || meta.Path != parentWT.Path {
+		t.Fatalf("expected GetMetadata to match legacy symlinked entry, ok=%v meta=%+v", ok, meta)
+	}
+	if _, err := restarted.Remove(ctx, parentWT.RepoRoot, parentWT.Path, parentWT.BaseCommit, true); !errors.Is(err, ErrHasActiveChildren) {
+		t.Fatalf("expected ErrHasActiveChildren on legacy symlinked metadata, got %v", err)
+	}
+
+	// Removing child then parent succeeds and prunes both empty swarm parent dirs under realBase/worktrees.
+	if _, err := restarted.Remove(ctx, childWT.RepoRoot, childWT.Path, childWT.BaseCommit, false); err != nil {
+		t.Fatalf("Remove childWT: %v", err)
+	}
+	if _, err := restarted.Remove(ctx, parentWT.RepoRoot, parentWT.Path, parentWT.BaseCommit, false); err != nil {
+		t.Fatalf("Remove parentWT: %v", err)
+	}
+	for _, sw := range []string{childSwarm, parentSwarm} {
+		if _, err := os.Stat(filepath.Join(realBase, "worktrees", sw)); !os.IsNotExist(err) {
+			t.Fatalf("expected empty swarm dir %q to be pruned across symlinked baseDir, stat err=%v", sw, err)
+		}
+	}
+}

@@ -314,7 +314,7 @@ func setupClonedMeshRepos(t *testing.T) (bareDir, repoA, repoB, repoUnrelated st
 	repoB = filepath.Join(tmp, "repoB")
 	repoUnrelated = filepath.Join(tmp, "repoUnrelated")
 
-	runMeshTestGit(t, tmp, "init", "--bare", bareDir)
+	runMeshTestGit(t, tmp, "init", "--bare", "-b", "main", bareDir)
 	runMeshTestGit(t, tmp, "init", "-b", "main", repoA)
 	if err := os.MkdirAll(filepath.Join(repoA, "pkg"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1486,6 +1486,16 @@ func TestPrepareCodeSyncScopedPaths(t *testing.T) {
 }
 
 func startControllableAnswerHandset(t *testing.T, selfNumber string, beforeAnswerReply func(callID string)) (*Client, chan string, chan string) {
+	cl, hangupCh, rejectCh, _ := startControllableGlareHandset(t, selfNumber, beforeAnswerReply, nil)
+	return cl, hangupCh, rejectCh
+}
+
+func startControllableGlareHandset(
+	t *testing.T,
+	selfNumber string,
+	beforeAnswerReply func(callID string),
+	onDial func(to string, emit func(Event)) string,
+) (*Client, chan string, chan string, func(Event)) {
 	t.Helper()
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
@@ -1493,12 +1503,22 @@ func startControllableAnswerHandset(t *testing.T, selfNumber string, beforeAnswe
 	rejectCh := make(chan string, 16)
 
 	var wMu sync.Mutex
+	var evSeq atomic.Uint64
 	writeJSON := func(v any) {
 		b, _ := json.Marshal(v)
 		b = append(b, '\n')
 		wMu.Lock()
 		_, _ = s2cW.Write(b)
 		wMu.Unlock()
+	}
+	emitEvent := func(ev Event) {
+		ev.Version = EventVersion
+		ev.Seq = evSeq.Add(1)
+		writeJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  EventNotification,
+			"params":  ev,
+		})
 	}
 
 	go func() {
@@ -1545,6 +1565,17 @@ func startControllableAnswerHandset(t *testing.T, selfNumber string, beforeAnswe
 				switch tc.Name {
 				case "register":
 					reply(map[string]any{"number": selfNumber, "max_calls": DefaultMaxCalls})
+				case "whois":
+					reply(map[string]any{"online": true})
+				case "dial":
+					to, _ := tc.Arguments["to"].(string)
+					go func() {
+						cid := fmt.Sprintf("%064x", 1)
+						if onDial != nil {
+							cid = onDial(to, emitEvent)
+						}
+						reply(map[string]any{"call": cid})
+					}()
 				case "answer":
 					cid, _ := tc.Arguments["call"].(string)
 					// Run hook in a goroutine so subsequent RPCs (like hangup) aren't blocked by the scanner loop.
@@ -1580,7 +1611,7 @@ func startControllableAnswerHandset(t *testing.T, selfNumber string, beforeAnswe
 		cl.Close()
 		_ = c2sR.Close()
 	})
-	return cl, hangupCh, rejectCh
+	return cl, hangupCh, rejectCh, emitEvent
 }
 
 func TestWorkspaceMeshGlareTOCTOUAndPickHostForTask(t *testing.T) {
@@ -1817,6 +1848,69 @@ func TestWorkspaceMeshGlareTOCTOUAndPickHostForTask(t *testing.T) {
 		fed.mu.Unlock()
 		if peer, _, ok := fed.PickHostForTask("google"); !ok || peer != highNum {
 			t.Fatalf("PickHostForTask with active stream = (%q, %v), want (%q, true)", peer, ok, highNum)
+		}
+	})
+
+	// 4. Early "answer" arriving before redial Client.Dial() returns MUST adopt newCallID cleanly
+	//    and MUST NOT trigger a spurious Hangup(newCallID) when Dial() completes.
+	t.Run("EarlyAnswerBeforeRedialDialReturnDoesNotHangup", func(t *testing.T) {
+		adoptedCall := fmt.Sprintf("%064x", 0x9901)
+		dialEntered := make(chan struct{})
+		releaseDial := make(chan struct{})
+		dialOnce := sync.Once{}
+
+		cl, hangupCh, _, _ := startControllableGlareHandset(t, lowNum, nil, func(_ string, _ func(Event)) string {
+			dialOnce.Do(func() { close(dialEntered) })
+			<-releaseDial
+			return adoptedCall
+		})
+
+		fed := NewFederationBridgeWithOptions(cl, nil, FederationOptions{
+			SelfNumber:        lowNum,
+			DaemonIdentity:    &idLow,
+			AllowedParentsRaw: "",
+			WorkspacePeersRaw: highNum,
+			HelloTimeout:      5 * time.Second,
+			RedialBaseDelay:   10 * time.Millisecond,
+			RedialMaxDelay:    20 * time.Millisecond,
+		})
+		defer fed.Close()
+
+		fed.mu.Lock()
+		fed.circuits[highNum] = &hostCircuit{
+			peerNumber: highNum,
+			state:      CircuitReconnecting,
+			streams:    make(map[streamKey]*virtualStream),
+			protocols:  make(map[string]string),
+		}
+		fed.mu.Unlock()
+
+		fed.TriggerRedialAll()
+		select {
+		case <-dialEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for startRedialLocked to enter Client.Dial")
+		}
+
+		// Deliver early "answer" before Client.Dial() RPC returns -> handleAnswer adopts adoptedCall.
+		fed.HandleEvent(ctx, Event{Type: "answer", Call: adoptedCall, From: highNum})
+
+		waitCondition(t, 2*time.Second, "early answer adopts callID into CircuitHandshaking", func() bool {
+			info, ok := fed.CircuitInfo(highNum)
+			return ok && info.CallID == adoptedCall && info.State == CircuitHandshaking
+		})
+
+		close(releaseDial)
+
+		select {
+		case hu := <-hangupCh:
+			t.Fatalf("expected NO Hangup on adopted redial call %s, got Hangup(%s)", adoptedCall, hu)
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		info, ok := fed.CircuitInfo(highNum)
+		if !ok || info.CallID != adoptedCall || info.State != CircuitHandshaking {
+			t.Fatalf("adopted circuit corrupted after Dial return: ok=%v info=%+v", ok, info)
 		}
 	})
 }

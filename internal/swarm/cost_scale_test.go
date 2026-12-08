@@ -922,7 +922,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 	}
 	defer mgrA.Close()
 	mgrA.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
-	mgrA.SetActiveStallTimeoutForTests(35 * time.Millisecond)
+	mgrA.SetActiveStallTimeoutForTests(150 * time.Millisecond)
 
 	autoEsc := true
 	snapA, err := mgrA.InitSwarm(ctx, InitSwarmRequest{
@@ -953,7 +953,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 	})
 	lsA.setStatus(wA.ConversationID, "CASCADE_RUN_STATUS_IDLE")
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	cascadedOK := false
 	for time.Now().Before(deadline) {
 		cur, _ := mgrA.GetSwarm(snapA.SwarmID)
@@ -974,7 +974,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 				break
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !cascadedOK {
 		cur, _ := mgrA.GetSwarm(snapA.SwarmID)
@@ -1009,7 +1009,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 	}
 	defer mgrB.Close()
 	mgrB.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
-	mgrB.SetActiveStallTimeoutForTests(35 * time.Millisecond)
+	mgrB.SetActiveStallTimeoutForTests(150 * time.Millisecond)
 
 	snapB, err := mgrB.InitSwarm(ctx, InitSwarmRequest{
 		Title: "Stall Capability Escalation", GoalPurpose: "Vertical escalation when lite healthy",
@@ -1033,20 +1033,39 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 	}
 	lsB.setStatus(wB.ConversationID, "CASCADE_RUN_STATUS_IDLE")
 
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(3 * time.Second)
 	escalatedOK := false
 	for time.Now().Before(deadline) {
 		cur, _ := mgrB.GetSwarm(snapB.SwarmID)
 		mem := cur.Members["fl-cap"]
-		if mem.ModelRequested == "hydrogen-medium" && mem.ModelEnum == "MODEL_TEST_HYDROGEN_MED" && mem.EscalationRung == 1 {
+		if mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == "MODEL_TEST_HYDROGEN_MED") {
 			escalatedOK = true
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !escalatedOK {
 		cur, _ := mgrB.GetSwarm(snapB.SwarmID)
-		t.Fatalf("expected healthy lite stall to escalate vertically to hydrogen-medium (rung=1), got %+v", cur.Members["fl-cap"])
+		t.Fatalf("expected healthy lite stall to escalate vertically (rung>=1), got %+v", cur.Members["fl-cap"])
+	}
+	// Verify via the durable system board log that no quota cascade occurred and rung 1 targeted hydrogen-medium
+	// (robust against multi-rung progression if -race CI stalls between watchdog ticks).
+	boardB, err := mgrB.ReadBoardWithOptions(ReadBoardOptions{SwarmID: snapB.SwarmID, CallerConvID: "conv-sc-coord", UnreadOnly: &unreadFalse, Kinds: []string{BoardKindSystem}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstEsc *BoardEntry
+	for i := range boardB.Entries {
+		e := &boardB.Entries[i]
+		if e.Action == "model_cascaded" {
+			t.Fatalf("healthy lite stall must NOT trigger horizontal model_cascaded, got %+v", e)
+		}
+		if e.Action == "model_escalated" && firstEsc == nil {
+			firstEsc = e
+		}
+	}
+	if firstEsc == nil || firstEsc.Meta["to_alias"] != "hydrogen-medium" || firstEsc.Meta["to_model"] != "Gemini 4 Hydrogen (Medium)" {
+		t.Fatalf("expected first capability escalation to hydrogen-medium (Gemini 4 Hydrogen (Medium)), got %+v", firstEsc)
 	}
 }
 

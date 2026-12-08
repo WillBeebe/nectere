@@ -1480,7 +1480,9 @@ func (f *FederationBridge) RegisterRemoteMember(ctx context.Context, swarmID str
 		snap, seq := f.buildPersistSnapshotLocked()
 		f.mu.Unlock()
 		f.persistSnapshot(snap, seq)
-		_ = client.Hangup(ctx, callID)
+		if existingCall != callID {
+			_ = client.Hangup(ctx, callID)
+		}
 		return existingCall, nil
 	}
 
@@ -3810,6 +3812,14 @@ func (f *FederationBridge) startRedialLocked(c *hostCircuit) {
 							snap, seq := f.buildPersistSnapshotLocked()
 							f.mu.Unlock()
 							f.persistSnapshot(snap, seq)
+							emitCircuitRedial("ok", dropReason, time.Since(attemptStart))
+							return
+						} else if cur != nil && !f.closed && cur.state != CircuitClosed && cur.callID == newCallID {
+							// Early "answer" notification already adopted newCallID while Dial was in flight.
+							cur.lastDropReason = ""
+							cur.redialing = false
+							cur.redialCancel = nil
+							f.mu.Unlock()
 							emitCircuitRedial("ok", dropReason, time.Since(attemptStart))
 							return
 						} else if cur != nil {
