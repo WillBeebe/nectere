@@ -811,15 +811,21 @@ func TestLiveDogfoodRegressions(t *testing.T) {
 	if !strings.Contains(delta, "options=[opt_alpha, opt_beta]") {
 		t.Fatalf("expected BuildPreInvocationDelta [BALLOT NEEDED] to include option IDs, got:\n%s", delta)
 	}
-	time.Sleep(60 * time.Millisecond)
-	ls.mu.Lock()
 	var sawWakeOpts bool
-	for _, msg := range ls.sent {
-		if msg.CascadeID == v1.ConversationID && strings.Contains(msg.Prompt, "options=[opt_alpha, opt_beta]") {
-			sawWakeOpts = true
+	wakeDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(wakeDeadline) && !sawWakeOpts {
+		ls.mu.Lock()
+		for _, msg := range ls.sent {
+			if msg.CascadeID == v1.ConversationID && strings.Contains(msg.Prompt, "options=[opt_alpha, opt_beta]") {
+				sawWakeOpts = true
+				break
+			}
+		}
+		ls.mu.Unlock()
+		if !sawWakeOpts {
+			time.Sleep(15 * time.Millisecond)
 		}
 	}
-	ls.mu.Unlock()
 	if !sawWakeOpts {
 		t.Fatalf("expected OpenAccord wake prompt to include options=[opt_alpha, opt_beta]")
 	}

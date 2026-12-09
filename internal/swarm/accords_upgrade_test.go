@@ -278,17 +278,22 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}
 
 	// Wait for voter open wakes and verify exact nex_accord_vote syntax + options!
-	time.Sleep(80 * time.Millisecond)
-	ls.mu.Lock()
 	var sawExactSyntax bool
-	for _, m := range ls.sent {
-		if m.CascadeID == convs["v1"] &&
-			strings.Contains(m.Prompt, "options=[opt_a, opt_b]") &&
-			strings.Contains(m.Prompt, `nex_accord_vote(gate_id="wake_manual_quorum", option_id="<choice>", rationale="...")`) {
-			sawExactSyntax = true
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !sawExactSyntax; {
+		ls.mu.Lock()
+		for _, m := range ls.sent {
+			if m.CascadeID == convs["v1"] &&
+				strings.Contains(m.Prompt, "options=[opt_a, opt_b]") &&
+				strings.Contains(m.Prompt, `nex_accord_vote(gate_id="wake_manual_quorum", option_id="<choice>", rationale="...")`) {
+				sawExactSyntax = true
+				break
+			}
+		}
+		ls.mu.Unlock()
+		if !sawExactSyntax {
+			time.Sleep(15 * time.Millisecond)
 		}
 	}
-	ls.mu.Unlock()
 	if !sawExactSyntax {
 		t.Fatalf("expected OpenAccord wake to inline options=[opt_a, opt_b] and exact nex_accord_vote syntax")
 	}
@@ -320,8 +325,14 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ballot 2: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
-	afterB2 := countCoordWakes()
+	var afterB2 []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		afterB2 = countCoordWakes()
+		if len(afterB2) >= coordBefore+1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(afterB2) != coordBefore+1 || !strings.Contains(afterB2[len(afterB2)-1], "Quorum reached") {
 		t.Fatalf("expected quorumJustReached to wake @coordinator once, got wakes=%v", afterB2)
 	}
@@ -367,8 +378,14 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ballot v3: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
-	afterAuto := countCoordWakes()
+	var afterAuto []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		afterAuto = countCoordWakes()
+		if len(afterAuto) >= coordBeforeAuto+1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(afterAuto) != coordBeforeAuto+1 || !strings.Contains(afterAuto[len(afterAuto)-1], `Accord "wake_auto" resolved`) {
 		t.Fatalf("expected final auto-resolve ballot to wake @coordinator, got %v", afterAuto)
 	}
@@ -399,8 +416,14 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("veto ballot: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
-	afterVeto := countCoordWakes()
+	var afterVeto []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		afterVeto = countCoordWakes()
+		if len(afterVeto) >= coordBeforeVeto+1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(afterVeto) != coordBeforeVeto+1 || !strings.Contains(afterVeto[len(afterVeto)-1], "blocking VETO") {
 		t.Fatalf("expected blocking veto to wake @coordinator immediately, got %v", afterVeto)
 	}

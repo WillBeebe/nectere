@@ -20,6 +20,10 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 	}
 	defer mgr.Close()
 	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
+	mgr.watchdog.mu.Lock()
+	mgr.watchdog.lastPeriodicAt = time.Now()
+	mgr.watchdog.periodicInterval = time.Hour // prevent periodic AutoDispatch from racing explicit ClaimTask(s0_triv)
+	mgr.watchdog.mu.Unlock()
 
 	autoDispatch := true
 	// Omit AutoEscalate (nil): must default to true whenever AutoSettle is true!

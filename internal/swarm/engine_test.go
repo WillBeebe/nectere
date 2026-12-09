@@ -2915,6 +2915,11 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
+	mgr.SetTimingForTests(50*time.Millisecond, 15*time.Millisecond)
+	mgr.watchdog.mu.Lock()
+	mgr.watchdog.lastPeriodicAt = time.Now()
+	mgr.watchdog.periodicInterval = time.Hour // prevent periodic AutoDispatch from stealing t_steal before MarkWait(w2)
+	mgr.watchdog.mu.Unlock()
 
 	longPurpose := "Implement full multi-stage verification pipeline across all submodules including edge cases for singular/plural formatting, UTF-8 boundary truncation, witness calibration, and persistent state recovery without dropping any required constraints. PURPOSE_TAIL_MARKER"
 	longCriteria := "(1) Fix singular/plural wording in KillMembersBatch for both killed and detached shared members. " +

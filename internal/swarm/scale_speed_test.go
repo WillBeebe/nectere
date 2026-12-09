@@ -126,7 +126,14 @@ func TestAutoSettleUnanimousApproveAndAutoDispatch(t *testing.T) {
 		t.Fatalf("expected 0 coordinator wakes before swarm completion, got %d: %v", len(coordSent), coordSent)
 	}
 	// @integ-1 MUST have been woken with its auto-dispatched lease!
-	integSent := sentPromptsFor(ls, integConv)
+	var integSent []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		integSent = sentPromptsFor(ls, integConv)
+		if len(integSent) > 0 && strings.Contains(integSent[len(integSent)-1], "integ_a") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(integSent) == 0 || !strings.Contains(integSent[len(integSent)-1], "integ_a") {
 		t.Fatalf("expected @integ-1 woken for integ_a, got: %v", integSent)
 	}
@@ -143,8 +150,13 @@ func TestAutoSettleUnanimousApproveAndAutoDispatch(t *testing.T) {
 		t.Fatalf("expected integ_a auto-accepted, got %s", revRec.Status)
 	}
 
-	time.Sleep(80 * time.Millisecond)
-	coordSent = sentPromptsFor(ls, "coord-auto-1")
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		coordSent = sentPromptsFor(ls, "coord-auto-1")
+		if len(coordSent) >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(coordSent) != 1 || !strings.Contains(coordSent[0], "SWARM COMPLETE") {
 		t.Fatalf("expected exactly 1 SWARM COMPLETE coordinator wake, got %d: %v", len(coordSent), coordSent)
 	}
@@ -239,8 +251,14 @@ func TestAutoSettleDualWitnessDissentAutoReworkAndEscalation(t *testing.T) {
 	if r3.Status != TaskStatusReviewed || r3.Generation != 2 {
 		t.Fatalf("expected gen=2 dissent past max_auto_rework to remain reviewed for escalation, got status=%s gen=%d", r3.Status, r3.Generation)
 	}
-	time.Sleep(80 * time.Millisecond)
-	coordSent := sentPromptsFor(ls, "coord-auto-2")
+	var coordSent []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		coordSent = sentPromptsFor(ls, "coord-auto-2")
+		if len(coordSent) >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(coordSent) != 1 || !strings.Contains(coordSent[0], "ESCALATED BLOCKING DISSENT") {
 		t.Fatalf("expected urgent coordinator escalation on gen=2 dissent, got %v", coordSent)
 	}
@@ -440,8 +458,15 @@ func TestOwnedPathsConflictGuardAndAutoRelease(t *testing.T) {
 		t.Fatalf("expected integ_3 auto-dispatched to @i3 immediately on path release, got status=%s assignee=%s",
 			st.Tasks["integ_3"].Status, st.Tasks["integ_3"].Assignee)
 	}
-	time.Sleep(60 * time.Millisecond)
-	if prompts := sentPromptsFor(ls, i3Conv); len(prompts) == 0 || !strings.Contains(prompts[len(prompts)-1], "integ_3") {
+	var prompts []string
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		prompts = sentPromptsFor(ls, i3Conv)
+		if len(prompts) > 0 && strings.Contains(prompts[len(prompts)-1], "integ_3") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(prompts) == 0 || !strings.Contains(prompts[len(prompts)-1], "integ_3") {
 		t.Fatalf("expected @i3 woken for integ_3, got %v", prompts)
 	}
 }
