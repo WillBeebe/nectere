@@ -16,7 +16,16 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Run tests with race detector
-        run: go test -race -short -timeout 20m ./...
+        run: |
+          set +e
+          go test -race -short -timeout 20m ./... 2>&1 | tee /tmp/go-test.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^(--- FAIL:|FAIL\t|[[:space:]]+[a-zA-Z0-9_./-]+:[0-9]+:|panic:|WARNING: DATA RACE)' /tmp/go-test.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$rc"
 
   release:
     needs: test
