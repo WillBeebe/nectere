@@ -676,12 +676,19 @@ func TestDirtyPathsRenameUnmergedAndInProgressOps(t *testing.T) {
 
 	mergeCmd := exec.Command("git", "merge", "side")
 	mergeCmd.Dir = conflictRepo
-	if err := mergeCmd.Run(); err == nil {
-		t.Fatalf("expected merge conflict")
+	mergeCmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	mergeOut, mergeErr := mergeCmd.CombinedOutput()
+	if mergeErr == nil {
+		t.Fatalf("expected merge conflict, got success:\n%s", string(mergeOut))
 	}
 	cPaths, cUnmerged, err := DirtyPaths(ctx, conflictRepo)
 	if err != nil || !cUnmerged || !slices.Contains(cPaths, "README.md") {
-		t.Fatalf("expected unmerged conflict detection, got paths=%v unmerged=%v err=%v", cPaths, cUnmerged, err)
+		t.Fatalf("expected unmerged conflict detection, got paths=%v unmerged=%v err=%v (merge output: %s)", cPaths, cUnmerged, err, string(mergeOut))
 	}
 
 	// Stage resolved content so porcelain no longer shows U, while MERGE_HEAD still exists.
