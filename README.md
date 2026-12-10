@@ -1,48 +1,54 @@
-# Nectere (`nectere`): Nexum-Backed Swarm & Composable DAG Plugin for Antigravity
+# Nectere v1.0.0 (`nectere`): Nexum v3.0.2 Swarm & Composable DAG Plugin for Antigravity
 
-A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v2.4.1](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
+A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v3.0.2](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
 
 ## Core Architecture: The Two-Plane Board
 
-1. **Commitment Plane (Embedded Nexum v2.4.1):**
+1. **Commitment Plane (Embedded Nexum v3.0.2):**
    - Persistent per-member Ed25519 identities stored inside an AES-256-GCM encrypted swarm vault (`vault.enc`).
-   - Dynamic `GoalPlan` + `CoordinationStore` + generation-fenced `ProtocolV2` `TaskLease` claims.
-   - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`).
-   - Cryptographically enforced witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) with blocking or advisory `WitnessReview` dissents.
+   - Dynamic `GoalPlan` + optional **`ShardedGoalStore`** (`goal_store_mode: "sharded"` / `NECTERE_GOAL_STORE=sharded`) + `CoordinationStore` + generation-fenced `ProtocolV2` / **`ProtocolSpecV3`** `TaskLease` claims + SQLite WAL / optional PostgreSQL persistence (`NECTERE_POSTGRES_DSN`).
+   - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`) plus signed hash-chained **`StreamingWorkReport`** checkpoints (`WorkCheckpoint` + `SealSigned`).
+   - Cryptographically enforced witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) backed by **`CausalSoDGraph`** multi-hop `SubLease` fork-taint closure, Anti-Dissent-to-Seize causal replay, and graded **`WitnessReview`** severity (`advisory|minor|major|critical|blocking`).
    - Verifiable multi-agent **Accords**:
      - **Public Accords (`privacy: "public"`):** dynamic proposals (`allow_proposals: true`), weighted tallies, bounded vetoes, and evidence-guarded options.
-     - **Paillier Sealed Accords (`privacy: "sealed_paillier"`):** 2048-bit Paillier keypair persisted across restarts (`ExportPrivateState`/`RestoreSealedTallyKey`), CDS94 zero-knowledge ballot validity proofs, non-equivocating veto openings, and verifiable GMR homomorphic tallies.
-   - Full offline proof verification (`POST /api/swarms/{id}/verify` or `dag-ctl swarm verify <id>`).
+     - **3072-bit Paillier Sealed & Two-Phase Sealed Accords (`privacy: "sealed_paillier"` | `"two_phase_sealed"`):** 3072-bit Paillier keypair persisted across restarts (`ExportPrivateState`/`RestoreSealedTallyKey`), binary `NXOR\x01` CDS94 zero-knowledge ballot validity proofs, two-phase proposal freeze (`freeze_proposals=true`), non-equivocating veto openings, and verifiable GMR homomorphic tallies.
+     - **Non-Custodial `(t,n)-Threshold Paillier` Accords (`privacy: "threshold_paillier"`):** `(t,n)` threshold DKG (`threshold_public_bundle` / `threshold_authorities`) with isolated Chaum-Pedersen partial decryptions (`prepare_threshold_snapshot`, `contribute_partial`, `threshold_partial`).
+   - **Raft & HotStuff BFT `EpochCommit` Anchoring:** Authority clusters (`consensus_mode: "majority"` | `"bft"`) anchor streaming reports, `ProtocolSpecV3` transcripts, and threshold Accords via authority-held Ed25519 signers.
+   - Full offline proof verification (`nex_proof_export`, `POST /api/swarms/{id}/verify`, `dag-ctl swarm verify --pretty`, and zero-token `bin/nectere-proof-verifier`).
 2. **Discussion Plane (`board.jsonl` + Debounced Wake Router):**
-   - Append-only `@mention` collaboration feed interleaved with signed Nexum Commitment Cards.
+   - Append-only `@mention` collaboration feed with scoped channels, `thread_id`/`ttl_hops`, and typed blackboard (`nex_blackboard_put`/`query`), interleaved with signed Nexum Commitment Cards.
    - Zero-token parking (`nex_wait`) with automatic 200ms burst-coalesced wakeups via Language Server RPCs.
-3. **Zero-Spoofing Security & Lifecycle Hooks:**
-   - `bin/nectere-mcp` exposes 22 `nex_*` MCP tools over JSON-RPC 2.0 stdio to `dag-runner`.
-   - `bin/nectere-hook` (`hooks.json`) stamps HMAC-SHA256 caller identities on `PreToolUse` (preventing workers from forging coordinator or witness identities), injects live board deltas on `SessionStart`/`PreInvocation` with a `<5ms` non-swarm fast path, and guards open leases/ballots on `Stop`.
-4. **Workspace Isolation & Zero-HITL Supervision:**
-   - Shared-filesystem `owned_paths` exclusive path leases (`workspace: "inherit"`) or isolated `git worktree` branches (`workspace: "worktree"`) with dirty/unmerged kill protection (`ErrUnmergedChanges`).
+3. **Zero-Spoofing Security, `27` MCP Tools, `12` Binaries & Lifecycle Hooks:**
+   - `bin/nectere-mcp` exposes **27 `nex_*` MCP tools** over JSON-RPC 2.0 stdio to `dag-runner` (with `4` eager `antigravity/alwaysLoad` tools: `nex_swarm_status`, `nex_wait`, `nex_work_report`, `nex_board_read`).
+   - `bin/nectere-hook` (`hooks.json`) stamps HMAC-SHA256 caller identities on `PreToolUse` (preventing workers from forging coordinator or witness identities), injects live board deltas & AuxPane status on `SessionStart`/`PreInvocation` with a `<5ms` non-swarm fast path, and guards open leases/ballots on `Stop`.
+   - **8 zero-token Style #3 executable binaries** (`nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`) run deterministic verification, pacing, budget accounting, Tarjan SCC deadlock detection, fenced Accord actuation, and Comlink peer placement using member-scoped NC-2 execauth tokens.
+4. **Native Antigravity Integration (Tiers 1–4) & UI:**
+   - **Tier 1 (`@nectere` Context Provider & Portable Agents):** Persistent `bin/dag-ctl context-serve` provider matching `nectere://` & `sidecar://nectere/dag_runner` URIs plus 31 portable `agents/*/agent.md` + 7 Style #3 `agents/*/agent.json` manifests (38 agents total).
+   - **Tier 2 (SEP-1865 MCP Apps `ui://` Inline Cards):** Self-contained `< 100 KB` interactive HTML cards (`ui://nectere/swarm-card.html` defaulting to `Graph TD`, `ui://nectere/mesh-card.html`, and `ui://nectere/proof-card.html` with Nexum v3 sections).
+   - **Tier 3 (Model-Decision Routing Rule):** `rules/nectere-routing.md` (`trigger: model_decision`) + compact `skills/nectere/SKILL.md`.
+   - **Tier 4 (AuxPane Inspector, Element Icons UI & Active-Member Hooks):** Role-scoped AuxPane attention banners, Element Icons & Nerd Physics model badges with persisted preferences, superseded-incomplete / bypassed downstream lineage visualization, live Nexum v3 proof/consensus badges (`Sharded`, `BFT`, `Threshold`, `CausalSoD`, `Streaming`), Blackboard & Lineage tabs, and Comlink v3 mesh federation (`comlink-agreement-v3`).
+5. **Workspace Isolation & Zero-HITL Supervision:**
+   - Shared-filesystem `owned_paths` exclusive path leases (`workspace: "inherit"`) or isolated `git worktree` branches (`workspace: "worktree"`) with dirty/unmerged kill protection (`ErrUnmergedChanges`) and disjoint dirty merges (`merge_child`).
    - Full Zero-HITL default (`permission_policy: "yolo"` + read-only `dag-coordinator` auto-answering worker `ask_question` prompts), with live AuxPane Attention logging and manual override for `strict` mode.
 
-## First-Class Scoped Agents (`agents/*/agent.md`)
+## First-Class & Specialist Agents (`agents/`)
 
-- **`nexum-worker`** (`neon-high`): full coding/research/CLI worker for Nexum Swarms (no native `swarm` tools; pass `model: "flash-lite"` or `"auto:trivial"` for fast exploratory/summary shards).
-- **`nexum-verifier`** (`hydrogen-high`): strictly read-only independent witness & Accord voter (zero write/edit/shell/swarm tools).
-- **`dag-coordinator`** (`hydrogen-high`, read-only): autonomous Zero-HITL supervisor & Goal-Gate witness judge.
-- **`swarm-researcher`** (`neon-high`): Research & GTM coordinator orchestrating Nectere Nexum Swarms.
-- **`red-team-auditor`** (`hydrogen-high`, read-only): adversarial DAG auditor.
-- **`synthesizer`** (`hydrogen-high`): executive deliverable & memo author.
+- **6 Core Main Agents:** `nexum-worker`, `nexum-verifier`, `dag-coordinator`, `swarm-researcher`, `red-team-auditor`, `synthesizer`.
+- **25 Specialist LLM Subagents:** Read-only scouts (`micro-shard-scout`), batch witnesses (`batch-fast-witness`), reducers (`context-compactor-reducer`), Accord councilors & mediators (`sealed-veto-councilor`, `split-verdict-mediator`, `accord-stage-architect`), workspace/worktree specialists (`workspace-conflict-arbiter`, `worktree-merge-train`, `cross-repo-conductor`), liveness healer (`liveness-deadlock-healer`), CI incident responder (`external-ci-incident-responder`), and more.
+- **7 Zero-Token Style #3 Executable Agents:** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, `comlink-event-sentinel`.
 
 ## Dynamic Live-Catalog Model Routing & Escalation Ladder
 
-Nectere queries the active Language Server model catalog dynamically at runtime (`nex_worker_manage(action="models")` / `dag-ctl models`) and supports `model: "auto"` width-aware tiering:
+Nectere queries the active Language Server model catalog dynamically at runtime (`nex_worker_manage(action="models")` / `dag-ctl models`) and supports `model: "auto"` width-aware tiering plus reversible intelligence annealing (`annealing_mode: "balanced"|"aggressive"|"off"`):
 
-- **Configurable escalation ladder:** `['flash-lite', 'hydrogen-medium', 'hydrogen-high', 'neon-xhigh']`
+- **Configurable escalation ladder:** `['flash-lite', 'hydrogen-medium', 'hydrogen-high', 'neon-xhigh']` (with `flash-next` supported whenever present in the live catalog).
 - **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
 - **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `hydrogen-high` (Google) via `default_witness_strategy: "cross_family"`.
 
 ## Starter Pipelines (`pipelines/`)
 
-- **`nexum_swarm_sealed_accord.yaml`**: Interactive Nectere Nexum Swarm (`swarm_mode: nexum`) with dual-family witnesses, Paillier Sealed Accord, and `synthesizer` (`Gemini 4 Neon (XHigh)`) executive brief.
+- **`nexum_swarm_sealed_accord.yaml`**: Interactive Nectere Nexum Swarm (`swarm_mode: nexum`) with dual-family witnesses, 3072-bit Paillier Sealed Accord, and `synthesizer` executive brief.
+- **`specialist_tier0_swarm.yaml`**: Wave-0 specialist swarm showcasing `micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `sealed-veto-councilor`, and Stage-1 -> Stage-2 Accord promotion.
 - **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini 4 Neon (XHigh)`.
 - **`research_audit_synthesize.yaml`**: `swarm-researcher` Nexum Swarm -> composable `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor` -> `synthesizer`) with `incomplete` recovery branch.
 - **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini 4 Hydrogen (High)` & `Claude Opus 5.5 (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
@@ -65,15 +71,15 @@ tar -xzf nectere-<os>-<arch>.tar.gz -C ~/.gemini/config/plugins
 git clone https://github.com/WillBeebe/nectere.git
 cd nectere
 make test-race
-make install    # builds dag-runner, dag-ctl, nectere-mcp, nectere-hook & symlinks ~/.gemini/config/plugins/nectere
+make install    # builds all 12 binaries & symlinks ~/.gemini/config/plugins/nectere
 make validate   # runs: agy plugin validate --strict .
 ```
 
 Enable **Nectere** (`nectere`) in Antigravity under **Customizations -> Installed -> Plugins**, then type `/nectere` or `/dag list` in chat (or open **Nectere** in the Sidebar / AuxPane toolbar).
 
-## Opt-In Comlink Notifications
+## Opt-In Comlink Federation & Notifications
 
-Comlink terminal notifications (`notify.comlink_contact` in DAGs or `NECTERE_COMLINK_*` environment variables) are **dormant unless explicitly configured**. When enabled, outbound notifications connect only to `api.comlink.fyi` as declared in `sidecars/dag_runner/sidecar.json`.
+Comlink v3 mesh federation and terminal notifications (`notify.comlink_contact` in DAGs or `NECTERE_COMLINK_*` environment variables) are **dormant unless explicitly configured**. Default `sidecars/dag_runner/sidecar.json` ships with `"sandbox": {}` and zero outbound network egress.
 
 ## License
 

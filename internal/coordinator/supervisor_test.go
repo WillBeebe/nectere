@@ -9,7 +9,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type fakeLS struct {
@@ -27,7 +27,7 @@ type fakeLS struct {
 
 func (f *fakeLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) { return nil, nil }
 func (f *fakeLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: q}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: q}, nil
 }
 func (f *fakeLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
 	f.mu.Lock()
@@ -86,7 +86,7 @@ func (f *fakeLS) GetAllCascadeTrajectories(context.Context) (map[string]lsclient
 				TrajectoryID:   "traj-node",
 				StepIndex:      2,
 				Kind:           "permission",
-				PermissionSpec: map[string]any{"command": "echo test foo"},
+				PermissionSpec: map[string]any{"command": "cs --tool_tag=ANTIGRAVITY foo"},
 			}},
 		}
 	}
@@ -201,7 +201,7 @@ func TestSupervisor_ZeroHITLInterceptsSwarmWorkerAndSteersToGoal(t *testing.T) {
 		},
 		NodeConvID:     "conv-node",
 		Prompt:         "Research AI strategy",
-		ModelEnum:      "MODEL_TEST_NEON_XHIGH",
+		ModelEnum:      "MODEL_GEMINI_4_NEON_XHIGH",
 		Goal:           "Deliver complete brief with risk matrix",
 		Acceptance:     "Includes Executive Summary and risk matrix",
 		IsInitialSwarm: true,
@@ -316,7 +316,7 @@ func TestSupervisor_AsyncAskQuestionImmediateCheckAndNonBlockingCoordID(t *testi
 			},
 			NodeConvID: "conv-node",
 			Prompt:     "go",
-			ModelEnum:  "MODEL_TEST_NEON_HIGH",
+			ModelEnum:  "MODEL_GEMINI_4_NEON_HIGH",
 		})
 	}()
 

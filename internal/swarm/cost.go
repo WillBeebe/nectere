@@ -47,6 +47,25 @@ const (
 	// valid float in [0, 100].
 	EnvVerifierReservePct = "NECTERE_VERIFIER_RESERVE_PCT"
 
+	// Flash Trust call-bucket IDs and peer load-spreading penalty.
+	BucketGeminiFlash            = "gemini-2.5-flash"
+	BucketGeminiFlashNext        = "gemini-flash-next"
+	DefaultFlashTrustPeerPenalty = 0.15
+
+	// WTU soft-offload & critical offload thresholds.
+	DefaultWTUSoftOffloadPct         = 45.0
+	EnvWTUSoftOffloadPct             = "NECTERE_WTU_SOFT_OFFLOAD_PCT"
+	DefaultCriticalOrchestratorOffloadPct = 50.0
+
+	// Top-down lifecycle intelligence annealing modes & step/context thresholds.
+	AnnealingModeOff              = "off"
+	AnnealingModeBalanced         = "balanced"
+	AnnealingModeAggressive       = "aggressive"
+	DefaultWTUOffloadCtxTokens    = 80000
+	AggressiveWTUOffloadCtxTokens = 48000
+	DefaultAnnealStepThreshold    = uint32(12)
+	ReadOnlyAnnealStepThreshold   = uint32(6)
+
 	// Mid-lease cache-stickiness and anti-thrashing constants.
 	MinSwitchCooldown             = 90 * time.Second
 	MaxHorizontalSwitchesPerLease = 2
@@ -55,9 +74,10 @@ const (
 	MidLeaseCacheAffinityBonus    = 0.25
 
 	// Capacity-optional Headroom x TTR task-start scoring constants.
-	DefaultEstCallsPerTask = 12.0
-	DefaultMinReserveTasks = 25.0
-	DefaultUrgencyCap      = 6.5
+	DefaultEstCallsPerTask     = 12.0
+	DefaultMinReserveTasks     = 25.0
+	DefaultUrgencyCap          = 6.5
+	DefaultUrgencyHorizonHours = 6.0
 
 	// Rolling window for counting per-bucket 429s toward horizontal spillover.
 	bucketRecent429Window = 60 * time.Second
@@ -72,7 +92,7 @@ var ErrStrictCrossFamilyExhausted = errors.New("strict cross-family verification
 // Vertical capability escalation steps flash-lite -> hydrogen-medium -> hydrogen-high -> neon-xhigh.
 var DefaultEscalationLadder = []string{
 	"flash-lite",
-	"hydrogen-medium",
+	"flash-next",
 	"hydrogen-high",
 	"neon-xhigh",
 }
@@ -105,6 +125,38 @@ func LiteQuotaFloorPct() float64 {
 // reserve threshold clamped to [0, 100], defaulting to DefaultVerifierReservePct (40.0).
 func VerifierReservePct() float64 {
 	return parseClampedPctEnv(EnvVerifierReservePct, DefaultVerifierReservePct)
+}
+
+// WTUSoftOffloadPct returns the configured WTU soft-offload threshold
+// clamped to [0, 100], defaulting to DefaultWTUSoftOffloadPct (45.0).
+func WTUSoftOffloadPct() float64 {
+	return parseClampedPctEnv(EnvWTUSoftOffloadPct, DefaultWTUSoftOffloadPct)
+}
+
+func isFlashTrustBucket(bid string) bool {
+	switch strings.ToLower(strings.TrimSpace(bid)) {
+	case BucketGeminiFlash, BucketGeminiFlashNext:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeAnnealingMode maps friendly annealing mode tokens to canonical mode
+// constants ("off", "balanced", "aggressive"), returning "" when unset or unknown.
+func NormalizeAnnealingMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return ""
+	case "off", "disabled", "none", "false", "0":
+		return AnnealingModeOff
+	case "balanced", "default", "normal", "standard":
+		return AnnealingModeBalanced
+	case "aggressive", "fast":
+		return AnnealingModeAggressive
+	default:
+		return ""
+	}
 }
 
 // IsLiteCascadeQuery returns true ONLY for logical Flash Lite aliases that
@@ -193,7 +245,7 @@ func ModelForCostTier(tier string) string {
 	case CostTierTrivial:
 		return "flash-lite"
 	case CostTierStandard:
-		return "hydrogen-medium"
+		return "flash-next"
 	case CostTierComplex:
 		return "hydrogen-high"
 	case CostTierCritical:
@@ -288,6 +340,9 @@ var ladderCatalog = map[string]modelCatalogEntry{
 	"flash-lite-high":          {label: "Gemini Flash Lite", family: "google", rank: 1, checkpoint: "flash-lite"},
 	"flash-lite-highest":       {label: "Gemini Flash Lite", family: "google", rank: 1, checkpoint: "flash-lite"},
 	"gemini-4-flash-lite":      {label: "Gemini 4 Flash Lite", family: "google", rank: 1, checkpoint: "flash-lite"},
+	"flash-next":               {label: "Gemini Flash Next", family: "google", rank: 2, checkpoint: "flash-next"},
+	"gemini-flash-next":        {label: "Gemini Flash Next", family: "google", rank: 2, checkpoint: "flash-next"},
+	"flash":                    {label: "Gemini Flash", family: "google", rank: 2, checkpoint: "flash-next"},
 	"hydrogen-low":             {label: "Gemini 4 Hydrogen (Low)", family: "google", rank: 2, checkpoint: "hydrogen"},
 	"hydrogen-medium":          {label: "Gemini 4 Hydrogen (Medium)", family: "google", rank: 2, checkpoint: "hydrogen"},
 	"hydrogen-high":            {label: "Gemini 4 Hydrogen (High)", family: "google", rank: 3, checkpoint: "hydrogen"},
@@ -338,6 +393,8 @@ var ladderCatalog = map[string]modelCatalogEntry{
 var preferredAliasByLabel = map[string]string{
 	"gemini flash lite":          "flash-lite",
 	"gemini 4 flash lite":        "flash-lite",
+	"gemini flash next":          "flash-next",
+	"gemini flash":               "flash-next",
 	"gemini 4 hydrogen (low)":    "hydrogen-low",
 	"gemini 4 hydrogen (medium)": "hydrogen-medium",
 	"gemini 4 hydrogen (high)":   "hydrogen-high",
@@ -372,6 +429,8 @@ func InferModelCheckpoint(label, enum, requested string) string {
 	switch {
 	case strings.Contains(joined, "flash-lite") || strings.Contains(joined, "flash lite") || has["lite"]:
 		return "flash-lite"
+	case strings.Contains(joined, "flash-next") || strings.Contains(joined, "flash next") || (has["flash"] && !has["lite"]):
+		return "flash-next"
 	case has["hydrogen"]:
 		return "hydrogen"
 	case has["neon"]:
@@ -650,6 +709,31 @@ func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, la
 
 var geminiVersionRe = regexp.MustCompile(`(?i)\bgemini[\s-]+(\d+)(?:\.(\d+))?\b`)
 
+func hasExplicitNonGoogleMarker(joined string) bool {
+	for _, marker := range []string{
+		"anthropic", "claude", "opus", "sonnet", "haiku",
+		"openai", "gpt", "codex", "o1-", "o3-", "o4-",
+	} {
+		if strings.Contains(joined, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsNextGenLiteModel reports whether m represents a next-generation Google lite
+// model (Gemini 4.x Flash Lite) eligible for automatic promotion over earlier Flash Lite models.
+func IsNextGenLiteModel(m lsclient.ModelInfo) bool {
+	joined := strings.ToLower(strings.TrimSpace(m.Label + " " + m.ModelEnum + " " + strings.Join(m.AliasHints, " ")))
+	if joined == "" || hasExplicitNonGoogleMarker(joined) {
+		return false
+	}
+	return strings.Contains(joined, "4.0-flash-lite") ||
+		strings.Contains(joined, "4-flash-lite") ||
+		strings.Contains(joined, "4.0 flash lite") ||
+		strings.Contains(joined, "4 flash lite")
+}
+
 func isLiteModel(m lsclient.ModelInfo) bool {
 	labelLow := strings.ToLower(strings.TrimSpace(m.Label))
 	if strings.Contains(labelLow, "flash lite") || strings.Contains(labelLow, "flash-lite") {
@@ -755,11 +839,16 @@ func fallbackAliasForModel(m lsclient.ModelInfo) string {
 	return strings.TrimSpace(m.ModelEnum)
 }
 
-func matchesHydrogenCascadeTarget(m lsclient.ModelInfo, alias, tierToken string) bool {
+func matchesLiteCascadeTarget(m lsclient.ModelInfo, alias, tierToken string) bool {
 	for _, h := range m.AliasHints {
 		if strings.EqualFold(strings.TrimSpace(h), alias) {
 			return true
 		}
+	}
+	if tierToken == "flash-next" {
+		low := strings.ToLower(strings.TrimSpace(m.Label + " " + m.ModelEnum))
+		has := tokenizeModelName(low)
+		return strings.Contains(low, "flash-next") || strings.Contains(low, "flash next") || strings.Contains(low, "flash_next") || (has["flash"] && has["next"])
 	}
 	has := tokenizeModelName(m.Label)
 	if !has["hydrogen"] {
@@ -841,6 +930,7 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 		alias     string
 		tierToken string
 	}{
+		{alias: "flash-next", tierToken: "flash-next"},
 		{alias: "hydrogen-low", tierToken: "low"},
 		{alias: "hydrogen-medium", tierToken: "medium"},
 		{alias: "hydrogen-high", tierToken: "high"},
@@ -852,7 +942,7 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 			if m.Disabled || (m.QuotaKnown && m.QuotaPct <= floorPct) {
 				continue
 			}
-			if matchesHydrogenCascadeTarget(m, cand.alias, cand.tierToken) {
+			if matchesLiteCascadeTarget(m, cand.alias, cand.tierToken) {
 				if !pickedOK || effQuota(m) > effQuota(picked) {
 					picked = m
 					pickedOK = true
@@ -941,12 +1031,146 @@ func SuggestLiteCostTier(taskName, purpose string) bool {
 	return false
 }
 
+var standardTaskPrefixes = []string{
+	"test_", "tests_", "unit_", "doc_", "docs_", "readme_",
+	"fmt_", "format_", "gofmt_", "chore_", "clean_", "cleanup_",
+	"config_", "cfg_", "yaml_", "json_", "schema_", "typo_",
+	"rename_", "helper_", "util_", "stub_", "mock_", "fixture_",
+	"validate_", "verify_",
+}
+
+var standardPurposeKeywords = map[string]bool{
+	"test": true, "tests": true, "testing": true, "unit": true,
+	"doc": true, "docs": true, "documentation": true, "docstring": true,
+	"comment": true, "comments": true, "markdown": true, "readme": true,
+	"changelog": true, "typo": true, "typos": true, "format": true,
+	"formatting": true, "gofmt": true, "cleanup": true, "chore": true,
+	"rename": true, "renaming": true, "config": true, "configs": true,
+	"yaml": true, "json": true, "schema": true, "fixture": true,
+	"fixtures": true, "mock": true, "mocks": true, "stub": true,
+	"stubs": true, "helper": true, "helpers": true, "validate": true,
+	"validation": true, "verify": true, "verification": true,
+	"standard": true, "routine": true, "straightforward": true, "minor": true,
+}
+
+var mutatingTaskKeywords = map[string]bool{
+	"implement": true, "implements": true, "implemented": true, "implementing": true,
+	"impl": true, "fix": true, "fixes": true, "fixed": true, "fixing": true,
+	"hotfix": true, "patch": true, "patches": true, "patched": true, "patching": true,
+	"edit": true, "edits": true, "edited": true, "editing": true,
+	"modify": true, "modifies": true, "modified": true, "modifying": true,
+	"write": true, "writes": true, "writing": true,
+	"update": true, "updates": true, "updating": true,
+	"upgrade": true, "upgrades": true, "upgrading": true,
+	"integrate": true, "integrates": true, "integrating": true, "integration": true,
+	"deploy": true, "deploys": true, "deployed": true, "deploying": true,
+	"debug": true, "debugging": true, "add": true, "adds": true, "adding": true,
+	"create": true, "creates": true, "creating": true,
+	"remove": true, "delete": true, "build": true, "builds": true, "building": true,
+}
+
+var complexOrCriticalTaskKeywords = map[string]bool{
+	"architect": true, "architecture": true, "architectural": true,
+	"design": true, "redesign": true,
+	"refactor": true, "refactors": true, "refactored": true, "refactoring": true,
+	"migrate": true, "migrates": true, "migrated": true, "migration": true,
+	"rewrite": true, "rewrites": true, "rewriting": true,
+	"security": true, "vulnerability": true, "auth": true, "oauth": true,
+	"cryptographic": true, "crypto": true, "consensus": true, "accord": true,
+	"concurrency": true, "concurrent": true, "race": true, "deadlock": true,
+	"mutex": true, "distributed": true, "protocol": true, "compiler": true,
+	"scheduler": true, "engine": true, "core": true, "kernel": true,
+	"critical": true, "complex": true, "deep": true,
+	"synthesize": true, "synthesis": true,
+}
+
+func splitRoutingTokens(s string) map[string]bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(low, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	tokens := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			tokens[p] = true
+		}
+	}
+	return tokens
+}
+
+func hasAnyRoutingToken(tokens map[string]bool, dict map[string]bool) bool {
+	for tok := range tokens {
+		if dict[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasComplexOrCriticalSignal(purposeLow string, nameTokens, purposeTokens map[string]bool) bool {
+	if hasAnyRoutingToken(nameTokens, complexOrCriticalTaskKeywords) ||
+		hasAnyRoutingToken(purposeTokens, complexOrCriticalTaskKeywords) {
+		return true
+	}
+	return strings.Contains(purposeLow, "root-cause") ||
+		strings.Contains(purposeLow, "root cause") ||
+		strings.Contains(purposeLow, "threat model")
+}
+
+// SuggestAutoTaskCostTier infers an automatic cost tier ("trivial", "standard", or "")
+// for untagged non-read-only tasks without overriding complex/critical signals; readOnly tasks default to "trivial".
+func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
+	if SuggestLiteCostTier(taskName, purpose) || readOnly {
+		return CostTierTrivial
+	}
+	name := strings.ToLower(strings.TrimSpace(taskName))
+	purposeLow := strings.ToLower(strings.TrimSpace(purpose))
+	nameTokens := splitRoutingTokens(name)
+	purposeTokens := splitRoutingTokens(purposeLow)
+	if hasComplexOrCriticalSignal(purposeLow, nameTokens, purposeTokens) {
+		return ""
+	}
+	for _, pfx := range standardTaskPrefixes {
+		base := strings.TrimSuffix(pfx, "_")
+		if strings.HasPrefix(name, pfx) || strings.HasPrefix(name, base+"-") || name == base {
+			return CostTierStandard
+		}
+	}
+	for _, phrase := range []string{
+		"unit test", "unit tests", "smoke test", "clean up",
+		"small fix", "minor fix", "simple fix",
+		"config update", "doc update", "update doc", "update docs",
+	} {
+		if strings.Contains(purposeLow, phrase) {
+			return CostTierStandard
+		}
+	}
+	if hasAnyRoutingToken(purposeTokens, standardPurposeKeywords) {
+		return CostTierStandard
+	}
+	if hasAnyRoutingToken(nameTokens, mutatingTaskKeywords) ||
+		hasAnyRoutingToken(purposeTokens, mutatingTaskKeywords) {
+		return CostTierStandard
+	}
+	return ""
+}
+
 // ModelRoleTag returns a concise cost/role annotation for live model catalog listings.
 func ModelRoleTag(m lsclient.ModelInfo) string {
+	low := strings.ToLower(strings.TrimSpace(m.Label + " " + m.ModelEnum + " " + strings.Join(m.AliasHints, " ")))
+	has := tokenizeModelName(low)
 	if isLiteModel(m) || InferModelCostRank(m.Label, m.ModelEnum, "") == 1 {
 		return "trivial · primary lite"
 	}
-	has := tokenizeModelName(m.Label + " " + m.ModelEnum)
+	if strings.Contains(low, "flash-next") || strings.Contains(low, "flash next") || strings.Contains(low, "flash_next") || (has["flash"] && has["next"]) {
+		return "standard · primary flash"
+	}
+	if strings.Contains(low, "hydrogen-xhigh") || strings.Contains(low, "hydrogen (xhigh)") || strings.Contains(low, "hydrogen_xhigh") {
+		return "complex/critical · call-metered flash trust"
+	}
 	if has["carbon"] && (has["high"] || has["xhigh"] || has["max"] || (!has["low"] && !has["medium"] && !has["med"])) {
 		return "critical"
 	}
@@ -2095,6 +2319,11 @@ func (c *BucketQuotaController) IsVerifierReserveActive(bucketID string) bool {
 // Non-verifiers are blocked when IsVerifierReserveActive(bucketID) is true;
 // verifiers may draw down to the 2% hard freeze floor.
 func (c *BucketQuotaController) TryAcquireForRole(bucketID, role string) bool {
+	return c.TryAcquireForQuotaClass(bucketID, "", role)
+}
+
+// TryAcquireForQuotaClass reserves one concurrency slot on bucketID for quotaClass/role.
+func (c *BucketQuotaController) TryAcquireForQuotaClass(bucketID, quotaClass, role string) bool {
 	if c == nil || strings.TrimSpace(bucketID) == "" {
 		return true
 	}
@@ -2105,7 +2334,7 @@ func (c *BucketQuotaController) TryAcquireForRole(bucketID, role string) bool {
 	if c.isFrozenLocked(st, now) {
 		return false
 	}
-	if !isVerifierRole(role) && c.isVerifierReserveActiveLocked(st, now) {
+	if !UsesVerifierReserve(quotaClass, role) && c.isVerifierReserveActiveLocked(st, now) {
 		return false
 	}
 	if st.inFlight >= st.window {
@@ -2228,6 +2457,12 @@ func (c *BucketQuotaController) HasWaiters() bool {
 // IsFamilyFrozenForRole returns true when family has >=1 tracked live bucket and
 // every bucket in family is frozen or (for non-verifiers) blocked by verifier reserve.
 func (c *BucketQuotaController) IsFamilyFrozenForRole(family, role string) bool {
+	return c.IsFamilyUnavailableForQuotaClass(family, "", role)
+}
+
+// IsFamilyUnavailableForQuotaClass returns true when family has >=1 tracked live bucket and
+// every bucket in family is frozen or blocked by verifier reserve for quotaClass/role.
+func (c *BucketQuotaController) IsFamilyUnavailableForQuotaClass(family, quotaClass, role string) bool {
 	if c == nil {
 		return false
 	}
@@ -2236,7 +2471,7 @@ func (c *BucketQuotaController) IsFamilyFrozenForRole(family, role string) bool 
 		return false
 	}
 	now := c.now()
-	verifier := isVerifierRole(role)
+	verifier := UsesVerifierReserve(quotaClass, role)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	found := false
@@ -2315,6 +2550,7 @@ func (c *BucketQuotaController) ModelsSnapshot() []lsclient.ModelInfo {
 type CascadeRequest struct {
 	Requested                string
 	Role                     string
+	QuotaClass               string
 	CostTier                 string
 	WorkerWidth              int
 	AllowSpillover           bool
@@ -2516,6 +2752,10 @@ func (e *cascadeEvalContext) isBucketFrozenForFloor(bv *cascadeBucketView, floor
 }
 
 func (e *cascadeEvalContext) isModelAvailable(m lsclient.ModelInfo, role string, floorPct float64, requireAboveSoft bool, overflowOnly bool) bool {
+	return e.isModelAvailableForQuotaClass(m, "", role, floorPct, requireAboveSoft, overflowOnly)
+}
+
+func (e *cascadeEvalContext) isModelAvailableForQuotaClass(m lsclient.ModelInfo, quotaClass, role string, floorPct float64, requireAboveSoft bool, overflowOnly bool) bool {
 	if m.Disabled {
 		return false
 	}
@@ -2529,7 +2769,7 @@ func (e *cascadeEvalContext) isModelAvailable(m lsclient.ModelInfo, role string,
 	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= DefaultSoftQuotaFloorPct {
 		return false
 	}
-	if !isVerifierRole(role) && (bv.verifierReserveActive || (overflowOnly && !bv.expired && bv.quotaKnown && bv.quotaPct <= VerifierReservePct())) {
+	if !UsesVerifierReserve(quotaClass, role) && (bv.verifierReserveActive || (overflowOnly && !bv.expired && bv.quotaKnown && bv.quotaPct <= VerifierReservePct())) {
 		return false
 	}
 	return true
@@ -2833,9 +3073,23 @@ func prependRung(primRef string, rungs []cascadeRung) []cascadeRung {
 
 func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto bool, effectiveTier string) cascadeProfile {
 	role := strings.TrimSpace(req.Role)
-	verifier := isVerifierRole(role)
+	qc := EffectiveQuotaClass(req.QuotaClass, role)
+	verifier := qc == QuotaClassVerifier
 	orchestrator := strings.EqualFold(role, "orchestrator")
 	requested := strings.TrimSpace(req.Requested)
+
+	if effectiveTier == "" && isAuto {
+		switch qc {
+		case QuotaClassTrivial:
+			effectiveTier = CostTierTrivial
+		case QuotaClassStandard:
+			effectiveTier = CostTierStandard
+		case QuotaClassComplex:
+			effectiveTier = CostTierComplex
+		case QuotaClassCritical:
+			effectiveTier = CostTierCritical
+		}
+	}
 
 	var reqAlias, reqRef, reqFam string
 	if !isAuto && requested != "" {
@@ -2868,11 +3122,13 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		}
 		opA := []cascadeRung{
 			{ref: primRef},
+			{ref: "flash-next"},
 			{ref: "hydrogen-low"},
 			{ref: "hydrogen-medium"},
 			{ref: "hydrogen-high"},
 		}
 		opC := []cascadeRung{
+			{ref: "flash-next"},
 			{ref: "hydrogen-low"},
 			{ref: "hydrogen-medium"},
 			{ref: "hydrogen-high"},
@@ -2974,7 +3230,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 	}
 
 	// 4. Critical / Orchestrator worker profile.
-	if orchestrator || (isAuto && effectiveTier == CostTierCritical) {
+	if orchestrator || effectiveTier == CostTierCritical {
 		primRef := reqRef
 		primAlias := reqAlias
 		if primRef == "" {
@@ -3009,6 +3265,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 
 	// 5. Standard worker profile.
 	if (isAuto && effectiveTier == CostTierStandard) ||
+		reqAlias == "flash-next" ||
 		reqAlias == "hydrogen-medium" ||
 		reqAlias == "hydrogen-low" ||
 		reqAlias == "neon-low" ||
@@ -3016,16 +3273,26 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		primRef := reqRef
 		primAlias := reqAlias
 		if primRef == "" {
-			primRef = "hydrogen-medium"
-			primAlias = "hydrogen-medium"
+			if len(eval.models) == 0 {
+				primRef = "flash-next"
+				primAlias = "flash-next"
+			} else if fn, _, ok := eval.modelByAliasOrEnum("flash-next"); ok && !fn.Disabled {
+				primRef = fn.ModelEnum
+				primAlias = "flash-next"
+			} else {
+				primRef = "hydrogen-medium"
+				primAlias = "hydrogen-medium"
+			}
 		}
 		opA := prependRung(primAlias, []cascadeRung{
+			{ref: "flash-next"},
 			{ref: "hydrogen-medium"},
 			{ref: "neon-low"},
 			{ref: "carbon-low"},
 			{ref: "opus-low", overflowOnly: true},
 		})
 		opC := []cascadeRung{
+			{ref: "flash-next"},
 			{ref: "neon-low"},
 			{ref: "carbon-low"},
 			{ref: "hydrogen-medium"},
@@ -3277,12 +3544,14 @@ func fullBucketTasks(e *cascadeEvalContext, m lsclient.ModelInfo, req CascadeReq
 	return capVal / DefaultEstCallsPerTask
 }
 
-func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, primFullTasks float64) float64 {
+func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, primFullTasks float64, primBid string) float64 {
 	bv := e.bucketOfModel(m)
 	burnUrgency := 0.0
 	isWTU := false
+	candBid := ""
 	candFullTasks := fullBucketTasks(e, m, req)
 	if bv != nil {
+		candBid = bv.meta.BucketID
 		isWTU = strings.EqualFold(bv.meta.Unit, "WTU")
 		pct := 100.0
 		if !bv.expired && bv.quotaKnown {
@@ -3317,7 +3586,11 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 	// while smoothly promoting abundant/fast-resetting peers as primary drains.
 	tierFitPenalty := 0.0
 	if rungIdx == 1 {
-		tierFitPenalty = 0.95
+		if isFlashTrustBucket(primBid) && isFlashTrustBucket(candBid) && !strings.EqualFold(primBid, candBid) {
+			tierFitPenalty = DefaultFlashTrustPeerPenalty
+		} else {
+			tierFitPenalty = 0.95
+		}
 	} else if rungIdx >= 2 {
 		tierFitPenalty = 1.60 + float64(rungIdx-2)*0.45
 	}
@@ -3346,6 +3619,51 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 	return burnUrgency - tierFitPenalty - wtuPenalty - congPenalty
 }
 
+func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, aliases []string, requireAboveSoft bool) (lsclient.ModelInfo, string, bool) {
+	if eval == nil || len(aliases) == 0 {
+		return lsclient.ModelInfo{}, "", false
+	}
+	var primFull float64
+	primBid := ""
+	for _, al := range aliases {
+		if m, _, ok := eval.modelByAliasOrEnum(al); ok {
+			if bv := eval.bucketOfModel(m); bv != nil && isFlashTrustBucket(bv.meta.BucketID) {
+				primFull = fullBucketTasks(eval, m, req)
+				primBid = bv.meta.BucketID
+				break
+			}
+		}
+	}
+	var best lsclient.ModelInfo
+	bestAlias := ""
+	bestScore := -1e9
+	found := false
+	for _, al := range aliases {
+		m, matched, ok := eval.modelByAliasOrEnum(al)
+		if !ok || m.Disabled {
+			continue
+		}
+		bv := eval.bucketOfModel(m)
+		if bv == nil || !isFlashTrustBucket(bv.meta.BucketID) {
+			continue
+		}
+		if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, requireAboveSoft, false) {
+			continue
+		}
+		if req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
+			continue
+		}
+		score := scoreCascadeCandidate(eval, m, 0, req, primFull, primBid)
+		if !found || score > bestScore {
+			best = m
+			bestAlias = nonEmptyCascade(matched, al)
+			bestScore = score
+			found = true
+		}
+	}
+	return best, bestAlias, found
+}
+
 func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, dec CascadeDecision) CascadeDecision {
 	if !req.WarmLease || (strings.TrimSpace(req.CurrentEnum) == "" && strings.TrimSpace(req.CurrentLabel) == "") {
 		return dec
@@ -3363,7 +3681,7 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 		// Exception: if a warm worker lease is already active on an Anthropic model and
 		// merely crossed <= 40% verifier reserve (still > 2%, enabled, < 2 429s), finish active lease.
 		curBV := e.bucketOfModel(curModel)
-		if !isVerifierRole(req.Role) && !curModel.Disabled && curBV != nil &&
+		if !UsesVerifierReserve(req.QuotaClass, req.Role) && !curModel.Disabled && curBV != nil &&
 			strings.EqualFold(curBV.meta.Family, "anthropic") &&
 			!curBV.frozen && !curBV.disabledAll && curBV.recent429s < 2 &&
 			(curBV.expired || !curBV.quotaKnown || curBV.quotaPct > DefaultHardQuotaFloorPct) {
@@ -3401,12 +3719,20 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	if !candFound {
 		return dec
 	}
+	curBid := ""
+	if curBV != nil {
+		curBid = curBV.meta.BucketID
+	}
 	curFull := fullBucketTasks(e, curModel, req)
-	curScore := scoreCascadeCandidate(e, curModel, 0, req, curFull) + MidLeaseCacheAffinityBonus
-	candScore := scoreCascadeCandidate(e, candModel, 0, req, curFull)
-	if dec.Operator == "op_b" {
-		// WTU effort throttle provides explicit burn savings when in (2%, 15%].
+	curScore := scoreCascadeCandidate(e, curModel, 0, req, curFull, curBid) + MidLeaseCacheAffinityBonus
+	candScore := scoreCascadeCandidate(e, candModel, 0, req, curFull, curBid)
+	switch dec.Operator {
+	case "op_b", "orchestrator_offload":
+		// WTU effort throttle and critical offload provide explicit conservation once cooldown has elapsed.
 		candScore += 0.80
+	case "wtu_soft_offload":
+		// WTU soft offload moves off WTU buckets onto Flash Trust call buckets after cooldown.
+		candScore += 2.50
 	}
 	curFam := AutoEnrollModel(curModel).family
 	candFam := AutoEnrollModel(candModel).family
@@ -3451,11 +3777,19 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 	}
 
+	// Step 0: Zero-token executable quota_class short-circuit when no explicit LLM model is pinned.
+	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken && isAuto {
+		return CascadeDecision{
+			Operator: "zero_token",
+			Note:     "quota_class=zero_token: executable agent bypasses LLM model cascade",
+		}, nil
+	}
+
 	// Step 1: Explicit-pin bypass (non-IsAuto && !IsLiteCascadeQuery && !AllowSpillover).
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
 		if m, alias, ok := matchModelInCatalog(models, requestedTrim); ok {
 			warning := ""
-			if !isVerifierRole(req.Role) {
+			if !UsesVerifierReserve(req.QuotaClass, req.Role) {
 				if bv := eval.bucketOfModel(m); bv != nil && bv.verifierReserveActive {
 					warning = fmt.Sprintf("explicit worker pin %s targets %s at %.1f%% (<= %.0f%% verifier reserve)",
 						alias, bv.meta.BucketID, bv.quotaPct, bv.verifierReservePct)
@@ -3485,7 +3819,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		primRank := InferModelCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
 		exhausted := eval.is3PExhausted() || (primBV != nil && (primBV.frozen || primBV.disabledAll || primBV.recent429s >= 2))
 		if exhausted {
-			if isVerifierRole(req.Role) && req.RequireStrictCrossFamily {
+			if UsesVerifierReserve(req.QuotaClass, req.Role) && req.RequireStrictCrossFamily {
 				return CascadeDecision{}, ErrStrictCrossFamilyExhausted
 			}
 			if res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, models, req.Buckets, req.Congestion); ok {
@@ -3501,7 +3835,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 
 		// Non-verifier worker blocked by single-bucket verifier reserve (default 40%).
-		if !isVerifierRole(req.Role) && primBV != nil && primBV.verifierReserveActive {
+		if !UsesVerifierReserve(req.QuotaClass, req.Role) && primBV != nil && primBV.verifierReserveActive {
 			if res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, models, req.Buckets, req.Congestion); ok {
 				fbModel, _ := eval.modelByEnum(res.Enum)
 				if fbModel.ModelEnum == "" {
@@ -3524,7 +3858,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if !ok || sub.Disabled {
 				continue
 			}
-			if !eval.isModelAvailable(sub, req.Role, profile.hardFloorPct, false, false) {
+			if !eval.isModelAvailableForQuotaClass(sub, req.QuotaClass, req.Role, profile.hardFloorPct, false, false) {
 				continue
 			}
 			note := fmt.Sprintf("Op D disabled substitution: %s disabled -> %s (%s)", primModel.Label, sub.Label, matchedAlias)
@@ -3536,15 +3870,15 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		primCP := InferModelCheckpoint(primModel.Label, primModel.ModelEnum, primAlias)
 		if (primCP == "opus-5.5" || primCP == "sonnet-5.5") && eval.allCheckpointDisabled(primCP) {
 			eligible3P := primBV == nil ||
-				(isVerifierRole(req.Role) && !primBV.frozen) ||
-				(!isVerifierRole(req.Role) && !primBV.verifierReserveActive && (primBV.expired || !primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))
+				(UsesVerifierReserve(req.QuotaClass, req.Role) && !primBV.frozen) ||
+				(!UsesVerifierReserve(req.QuotaClass, req.Role) && !primBV.verifierReserveActive && (primBV.expired || !primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))
 			if eligible3P {
 				for _, fbAlias := range crossModelAnthropicOutageFallbacks(primAlias) {
 					fb, matchedAlias, ok := eval.modelByAliasOrEnum(fbAlias)
 					if !ok || fb.Disabled {
 						continue
 					}
-					if !eval.isModelAvailable(fb, req.Role, DefaultHardQuotaFloorPct, false, !isVerifierRole(req.Role)) {
+					if !eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, !UsesVerifierReserve(req.QuotaClass, req.Role)) {
 						continue
 					}
 					note := fmt.Sprintf("Op D full %s outage fallback -> %s (%s)", primCP, fb.Label, matchedAlias)
@@ -3580,7 +3914,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 					visitedBuckets[bv.meta.BucketID] = true
 				}
 			}
-			if !eval.isModelAvailable(m, req.Role, DefaultHardQuotaFloorPct, false, rung.overflowOnly) {
+			if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, rung.overflowOnly) {
 				continue
 			}
 			reason := "quota/availability spillover"
@@ -3603,6 +3937,43 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			return decisionFromModel(eval, lsclient.ModelInfo{Label: cLabel}, profile.primaryAlias, "primary", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("no eligible live model found for %q", req.Requested)
+	}
+
+	// Step 4.5a: WTU soft-offload for complex-deep Neon WTU primaries when quota <= WTUSoftOffloadPct (45%)
+	// or estimated context >= DefaultWTUOffloadCtxTokens (80,000), offloading onto healthy Flash Trust call buckets.
+	if profile.name == "complex-deep" && !primHardUnavailable && !primModel.Disabled && primBV != nil {
+		isNeonWTU := InferModelCheckpoint(primModel.Label, primModel.ModelEnum, profile.primaryAlias) == "neon" &&
+			strings.EqualFold(primBV.meta.Unit, "WTU")
+		quotaLow := !primBV.expired && primBV.quotaKnown && primBV.quotaPct <= WTUSoftOffloadPct()
+		ctxHigh := req.EstCtxTokens >= DefaultWTUOffloadCtxTokens
+		if isNeonWTU && (quotaLow || ctxHigh) {
+			if best, bestAlias, ok := selectBestFlashTrustPair(eval, req, []string{"flash-next", "hydrogen-xhigh"}, true); ok {
+				reason := fmt.Sprintf("est_ctx_tokens %d >= %d", req.EstCtxTokens, DefaultWTUOffloadCtxTokens)
+				if quotaLow {
+					reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, WTUSoftOffloadPct())
+				}
+				note := fmt.Sprintf("WTU soft-offload (%s) -> %s (%s)", reason, best.Label, bestAlias)
+				dec := decisionFromModel(eval, best, bestAlias, "wtu_soft_offload", true, false, "", note)
+				return applyMidLeaseStickiness(eval, req, profile, dec), nil
+			}
+		}
+	}
+
+	// Step 4.5b: Critical Flash Trust offload when primary critical bucket <= 50% (above hard floor)
+	// and a distinct healthy Flash Trust model (flash-next / hydrogen-xhigh) is live in catalog.
+	if profile.name == "critical" &&
+		primBV != nil &&
+		!primBV.expired &&
+		primBV.quotaKnown &&
+		primBV.quotaPct > DefaultHardQuotaFloorPct &&
+		primBV.quotaPct <= DefaultCriticalOrchestratorOffloadPct &&
+		!isFlashTrustBucket(primBV.meta.BucketID) {
+		if best, bestAlias, ok := selectBestFlashTrustPair(eval, req, []string{"flash-next", "hydrogen-xhigh"}, true); ok {
+			note := fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)",
+				primBV.meta.BucketID, primBV.quotaPct, DefaultCriticalOrchestratorOffloadPct, best.Label, bestAlias)
+			dec := decisionFromModel(eval, best, bestAlias, "orchestrator_offload", true, false, "", note)
+			return applyMidLeaseStickiness(eval, req, profile, dec), nil
+		}
 	}
 
 	// Step 5: Op B — WTU soft throttle for 2% < pct <= 15% on WTU buckets ONLY.
@@ -3633,7 +4004,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				continue
 			}
 			// Target bucket must be > 15% softFloorPct and not frozen/429-tripped.
-			if !eval.isModelAvailable(cand, req.Role, DefaultHardQuotaFloorPct, true, rung.overflowOnly) {
+			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, true, rung.overflowOnly) {
 				continue
 			}
 			// Must have DegradedArmShare < 0.50 and PoolOverlap < 0.50.
@@ -3654,9 +4025,10 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		bestModel := primModel
 		bestAlias := profile.primaryAlias
 		primFull := fullBucketTasks(eval, primModel, req)
-		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull)
+		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull, primBV.meta.BucketID)
 		bestIdx := 0
 		visitedBuckets := map[string]bool{primBV.meta.BucketID: true}
+		peerRank := 0
 
 		for idx, rung := range profile.opARungs {
 			if idx == 0 || rung.overflowOnly {
@@ -3674,13 +4046,25 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if !strings.EqualFold(candBV.meta.Family, "google") {
 				continue
 			}
-			if !eval.isModelAvailable(cand, req.Role, DefaultHardQuotaFloorPct, true, false) {
+			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, true, false) {
 				continue
 			}
 			if req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) {
 				continue
 			}
-			s := scoreCascadeCandidate(eval, cand, idx, req, primFull)
+			// Flash-Trust downward-steal guard: when both prim and cand are Flash Trust
+			// call buckets and prim is healthy, never score-switch to equal or lower quotaPct.
+			primExpiringSoon := !primBV.resetAt.IsZero() && primBV.resetAt.Sub(eval.now).Hours() < DefaultUrgencyHorizonHours
+			primCongestedOrDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) ||
+				req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 ||
+				primBV.recent429s > 0
+			if isFlashTrustBucket(primBV.meta.BucketID) && isFlashTrustBucket(candBV.meta.BucketID) &&
+				!primExpiringSoon && !primCongestedOrDegraded &&
+				candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
+				continue
+			}
+			peerRank++
+			s := scoreCascadeCandidate(eval, cand, peerRank, req, primFull, primBV.meta.BucketID)
 			if s > bestScore {
 				bestScore = s
 				bestModel = cand
@@ -3745,6 +4129,7 @@ type VerticalEscalationRequest struct {
 	CurrentLabel             string
 	CurrentRequested         string
 	Role                     string
+	QuotaClass               string
 	MaxRank                  int
 	RequireStrictCrossFamily bool
 	AvoidCheckpoints         []string
@@ -4045,7 +4430,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	}
 
 	googleByRank := map[int][]string{
-		2: {"hydrogen-medium", "neon-low", "carbon-low", "hydrogen-low"},
+		2: {"flash-next", "hydrogen-medium", "neon-low", "carbon-low", "hydrogen-low"},
 		3: {"hydrogen-high", "neon-high", "carbon-high", "argon-high", "neon-medium", "carbon-medium"},
 		4: {"neon-xhigh", "carbon-xhigh", "hydrogen-xhigh"},
 	}
@@ -4095,6 +4480,182 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	}
 
 	return "", "", "", "", "", false, false
+}
+
+// ============================================================================
+// Top-Down Lifecycle Intelligence Annealing (SelectNextAnnealRung)
+// ============================================================================
+
+// AnnealingRequest configures one reversible step down the Google model ladder
+// when a member's context grows heavy or a clean sub-phase completes.
+type AnnealingRequest struct {
+	CurrentEnum    string
+	CurrentLabel   string
+	InitialModel   string
+	Role           string
+	QuotaClass     string
+	TaskCostTier   string
+	ReadOnly       bool
+	WarmLease      bool
+	AnnealStep     int
+	MaxAnnealSteps int
+	AllowLiteFloor bool
+	EstCtxTokens   int
+	Models         []lsclient.ModelInfo
+	Buckets        *BucketQuotaController
+	Congestion     CongestionSnapshot
+}
+
+// SelectNextAnnealRung picks the next healthier lower-cost Google rung for a
+// member without ever crossing families into Anthropic or dropping warm
+// non-trivial write leases onto Flash Lite unless a next-gen lite model is live.
+func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, note string, ok bool) {
+	if req.MaxAnnealSteps > 0 && req.AnnealStep >= req.MaxAnnealSteps {
+		return "", "", "", "", "", false
+	}
+	models := req.Models
+	if len(models) == 0 && req.Buckets != nil {
+		models = req.Buckets.ModelsSnapshot()
+	}
+	curEnum := strings.TrimSpace(req.CurrentEnum)
+	curLabel := strings.TrimSpace(req.CurrentLabel)
+	curAlias := ""
+	if len(models) > 0 {
+		if curM, matched, found := matchModelInCatalog(models, nonEmptyCascade(curEnum, curLabel)); found {
+			curEnum = curM.ModelEnum
+			if curLabel == "" {
+				curLabel = curM.Label
+			}
+			curAlias = matched
+		}
+	}
+	if curAlias == "" {
+		curAlias = canonicalAliasForQuery(nonEmptyCascade(curLabel, curEnum))
+	}
+	curRank := InferModelCostRank(curLabel, curEnum, curAlias)
+	if curRank <= 1 {
+		return "", "", "", "", "", false
+	}
+
+	now := time.Now()
+	if req.Buckets != nil {
+		now = req.Buckets.now()
+	}
+	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, now)
+	curDisplay := nonEmptyCascade(curLabel, nonEmptyCascade(curAlias, nonEmptyCascade(curEnum, nonEmptyCascade(req.InitialModel, "current"))))
+
+	pickPool := func(aliases []string) (lsclient.ModelInfo, string, bool) {
+		if len(models) == 0 {
+			al := aliases[0]
+			if _, cLabel, _, _, known := CanonicalModelSpec(al); known {
+				return lsclient.ModelInfo{Label: cLabel}, al, true
+			}
+			return lsclient.ModelInfo{}, "", false
+		}
+		for _, requireAboveSoft := range []bool{true, false} {
+			var best lsclient.ModelInfo
+			bestAlias := ""
+			bestQuota := -1.0
+			found := false
+			for _, al := range aliases {
+				m, matched, mok := eval.modelByAliasOrEnum(al)
+				if !mok || m.Disabled {
+					continue
+				}
+				if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, requireAboveSoft, false) {
+					continue
+				}
+				if req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
+					continue
+				}
+				q := 100.0
+				if bv := eval.bucketOfModel(m); bv != nil && !bv.expired && bv.quotaKnown {
+					q = bv.quotaPct
+				}
+				if !found || q > bestQuota {
+					best = m
+					bestAlias = nonEmptyCascade(matched, al)
+					bestQuota = q
+					found = true
+				}
+			}
+			if found {
+				return best, bestAlias, true
+			}
+		}
+		for _, al := range aliases {
+			if m, matched, mok := eval.modelByAliasOrEnum(al); mok && !m.Disabled &&
+				eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, false) {
+				return m, nonEmptyCascade(matched, al), true
+			}
+		}
+		return lsclient.ModelInfo{}, "", false
+	}
+
+	isSameModel := func(m lsclient.ModelInfo, al string) bool {
+		if curEnum != "" && m.ModelEnum != "" && strings.EqualFold(curEnum, m.ModelEnum) {
+			return true
+		}
+		if curAlias != "" && al != "" && strings.EqualFold(curAlias, al) {
+			return true
+		}
+		return false
+	}
+
+	// Rank 4 (excluding hydrogen-xhigh) -> healthiest of {flash-next, hydrogen-xhigh} then hydrogen-medium.
+	if curRank >= 4 && !strings.EqualFold(curAlias, "hydrogen-xhigh") {
+		if m, al, found := pickPool([]string{"flash-next", "hydrogen-xhigh"}); found && !isSameModel(m, al) {
+			return al, m.ModelEnum, m.Label, AutoEnrollModel(m).family,
+				fmt.Sprintf("top-down anneal R4->FlashTrust (%s -> %s)", curDisplay, al), true
+		}
+		if m, al, found := pickPool([]string{"hydrogen-medium"}); found && !isSameModel(m, al) {
+			return al, m.ModelEnum, m.Label, AutoEnrollModel(m).family,
+				fmt.Sprintf("top-down anneal fallback (%s -> %s)", curDisplay, al), true
+		}
+		return "", "", "", "", "", false
+	}
+
+	// Rank 3 or hydrogen-xhigh or neon-low -> healthiest of {flash-next, hydrogen-medium}.
+	if curRank == 3 || strings.EqualFold(curAlias, "hydrogen-xhigh") || strings.EqualFold(curAlias, "neon-low") {
+		if m, al, found := pickPool([]string{"flash-next", "hydrogen-medium"}); found && !isSameModel(m, al) {
+			return al, m.ModelEnum, m.Label, AutoEnrollModel(m).family,
+				fmt.Sprintf("top-down anneal -> FlashTrust R2 (%s -> %s)", curDisplay, al), true
+		}
+		if strings.EqualFold(curAlias, "neon-low") {
+			return "", "", "", "", "", false
+		}
+	}
+
+	// Rank 2 floor guardrail: never drop below Rank 2 onto Flash Lite on warm
+	// non-trivial write leases unless a live next-gen lite model is present and AllowLiteFloor is true.
+	taskTier := NormalizeCostTier(req.TaskCostTier)
+	allowReadOnlyOrTrivial := req.ReadOnly ||
+		taskTier == CostTierTrivial ||
+		(taskTier == "" && EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassTrivial)
+	if !req.AllowLiteFloor && !allowReadOnlyOrTrivial {
+		return "", "", "", "", "", false
+	}
+	floorPct := LiteQuotaFloorPct()
+	if len(models) == 0 {
+		if req.WarmLease && !allowReadOnlyOrTrivial {
+			return "", "", "", "", "", false
+		}
+		return "flash-lite", "", "Gemini Flash Lite", "google",
+			fmt.Sprintf("top-down anneal R2->R1 (%s -> flash-lite)", curDisplay), true
+	}
+	best, found := SelectHighestLiteModel(models, floorPct)
+	if !found {
+		return "", "", "", "", "", false
+	}
+	if req.WarmLease && !allowReadOnlyOrTrivial && !IsNextGenLiteModel(best) {
+		return "", "", "", "", "", false
+	}
+	al := canonicalAliasForModel(best)
+	if !strings.EqualFold(al, "flash-lite") && !IsLiteCascadeQuery(al) {
+		al = "flash-lite"
+	}
+	return al, best.ModelEnum, best.Label, AutoEnrollModel(best).family,
+		fmt.Sprintf("top-down anneal R2->R1 (%s -> %s)", curDisplay, best.Label), true
 }
 
 // ============================================================================

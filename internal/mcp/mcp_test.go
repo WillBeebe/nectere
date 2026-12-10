@@ -14,7 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func newSignedHelper(t *testing.T, exec *Executor, signKey string) func(convID, tool string, args map[string]any) CallResult {
@@ -104,14 +104,14 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 22 {
-		t.Fatalf("expected 22 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 27 {
+		t.Fatalf("expected 27 MCP tool definitions, got %d", len(defs))
 	}
 	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
 		found[d.Name] = true
 	}
-	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace"} {
+	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace", "nex_proof_export", "nex_external_effect", "nex_federation_peers", "nex_budget_transfer", "nex_steer"} {
 		if !found[want] {
 			t.Fatalf("expected %s in ToolDefinitions", want)
 		}
@@ -1030,11 +1030,12 @@ func TestWave1Dispatch_SpawnClaimReportArtifactReviewResolveWaitManageStatus(t *
 		t.Fatalf("expected archived_transcript path surfaced in kill text:\n%s", killRes.Content[0].Text)
 	}
 
-	// Finish with kill_members=true kills remaining ver-1 and closes swarm.
+	// Finish with kill_members=true and force=true kills remaining ver-1 and closes swarm while lane_3/other_1 remain active.
 	finRes := call(coordConv, "nex_worker_manage", map[string]any{
 		"action":       "finish",
 		"status":       "completed",
 		"kill_members": true,
+		"force":        true,
 	})
 	if finRes.IsError {
 		t.Fatalf("finish with kill_members failed: %+v", finRes)
@@ -1519,8 +1520,8 @@ func TestMCPKeyNormalizationAndErgonomics(t *testing.T) {
 	if res := call(coordConv, "nex_worker_spawn", map[string]any{
 		"pools": []map[string]any{
 			{"name": "vo", "role": "verifier", "model": "opus-low", "count": 2, "start_parked": true, "brief": "Anthropic reviewer"},
-			{"name": "vg", "role": "verifier", "model": "hydrogen-high", "count": 2, "start_parked": true, "brief": "Google reviewer"},
-			{"name": "hm", "role": "worker", "model": "hydrogen-medium", "n": 2, "start_parked": true, "brief": "Standard workers"},
+			{"name": "vg", "role": "verifier", "model": "flash-next", "count": 2, "start_parked": true, "brief": "Google reviewer"},
+			{"name": "fn", "role": "worker", "model": "flash-next", "n": 2, "start_parked": true, "brief": "Standard workers"},
 		},
 	}); res.IsError || !strings.Contains(res.Content[0].Text, "Pool-spawned **6** members across 3 pools") {
 		t.Fatalf("pools[] single-RPC spawn failed: %+v", res)
@@ -1546,10 +1547,10 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 
 	ls := &fakeModelsLS{
 		models: []lsclient.ModelInfo{
-			{Label: "Gemini Flash Lite (Highest)", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaPct: 92, AliasHints: []string{"flash-lite"}},
-			{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MEDIUM", QuotaPct: 80, AliasHints: []string{"hydrogen-medium"}},
-			{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", QuotaPct: 75, AliasHints: []string{"hydrogen-high"}},
-			{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH", QuotaPct: 70, AliasHints: []string{"neon-xhigh"}},
+			{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: "MODEL_GEMINI_FLASH_LITE", QuotaPct: 92, AliasHints: []string{"flash-lite"}},
+			{Label: "Gemini 4 Flash (Next)", ModelEnum: "MODEL_GEMINI_FLASH_NEXT", QuotaPct: 80, AliasHints: []string{"flash-next"}},
+			{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_CUSTOM_TEST", QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
+			{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_XHIGH", QuotaPct: 88, AliasHints: []string{"hydrogen-xhigh"}},
 		},
 	}
 
@@ -1565,7 +1566,7 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 		t.Fatalf("init failed: %+v", res)
 	}
 
-	// 1. action=models emits ModelRoleTag annotations across the public model ladder.
+	// 1. action=models emits ModelRoleTag annotations for primary lite and primary standard flash.
 	modelsRes := call(coordConv, "nex_worker_manage", map[string]any{
 		"action": "models",
 	})
@@ -1574,18 +1575,17 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	}
 	modelsTxt := modelsRes.Content[0].Text
 	for _, want := range []string{
-		"Live Antigravity models:",
 		"[trivial · primary lite]",
+		"[standard · primary flash]",
 		"[standard]",
-		"[complex]",
-		"[critical]",
+		"[complex/critical · call-metered flash trust]",
 	} {
 		if !strings.Contains(modelsTxt, want) {
 			t.Fatalf("action=models output missing %q:\n%s", want, modelsTxt)
 		}
 	}
 
-	// 2. Batch nex_task_create emits advisory suggested_lite_tasks for untagged scout_* without mutating CostTier.
+	// 2. Batch nex_task_create emits advisory suggested_lite_tasks and auto-populates CostTier="trivial" for untagged scout_*.
 	batchRes := call(coordConv, "nex_task_create", map[string]any{
 		"tasks": []map[string]any{
 			{"name": "scout_repo", "purpose": "Scan repository layout"},
@@ -1616,12 +1616,15 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 		t.Fatalf("expected tasks []*swarm.TaskRecord, got %T", scMap["tasks"])
 	}
 	for _, r := range recs {
-		if r.Name == "scout_repo" && r.CostTier != "" {
-			t.Fatalf("expected scout_repo CostTier to remain unmutated empty string, got %q", r.CostTier)
+		if r.Name == "scout_repo" && r.CostTier != swarm.CostTierTrivial {
+			t.Fatalf("expected scout_repo CostTier auto-populated as %q, got %q", swarm.CostTierTrivial, r.CostTier)
+		}
+		if r.Name == "impl_core" && r.CostTier != "" {
+			t.Fatalf("expected complex impl_core CostTier to remain empty, got %q", r.CostTier)
 		}
 	}
 
-	// 3. Single-task nex_task_create emits advisory without mutating CostTier or StructuredContent shape.
+	// 3. Single-task nex_task_create emits advisory and auto-populates CostTier="trivial" while preserving StructuredContent shape.
 	singleRes := call(coordConv, "nex_task_create", map[string]any{
 		"name":    "inventory_files",
 		"purpose": "List owned files",
@@ -1636,8 +1639,8 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *swarm.TaskRecord StructuredContent in single mode, got %T", singleRes.StructuredContent)
 	}
-	if rec.CostTier != "" {
-		t.Fatalf("expected single-task CostTier unmutated empty string, got %q", rec.CostTier)
+	if rec.CostTier != swarm.CostTierTrivial {
+		t.Fatalf("expected single-task CostTier auto-populated as %q, got %q", swarm.CostTierTrivial, rec.CostTier)
 	}
 }
 
@@ -1808,7 +1811,8 @@ func TestMultiSwarmDispatchRouting(t *testing.T) {
 		t.Fatalf("report c2_ro+park failed: %+v", res)
 	}
 
-	// Verify dual-enrolled parentWorkerConv calling nex_wait(swarm_id="all") parks cleanly via MarkWaitMulti!
+	// Verify dual-enrolled parentWorkerConv calling nex_wait(swarm_id="all") parks cleanly when child has no blocking work for parentWorkerConv?
+	// Wait: parentWorkerConv is child coordinator and c1_impl/c2_ro are reported (not reviewed yet, so not PendingResolves). Let's test MarkWaitMulti via nex_wait!
 	waitMulti := call(parentWorkerConv, "nex_wait", map[string]any{"swarm_id": "all"})
 	if waitMulti.IsError {
 		t.Fatalf("nex_wait(swarm_id=all) failed: %+v", waitMulti)
@@ -1980,13 +1984,29 @@ func TestMultiSwarmDispatchRouting(t *testing.T) {
 		t.Fatalf("unexpected pruned snapshot: %+v", prunedSnap)
 	}
 
-	// Finish root swarm with cascade=true, kill_members=true.
+	// Finish root swarm without force rejects while non-terminal tasks remain (swarm stays active).
+	finReject := call(rootCoord, "nex_worker_manage", map[string]any{
+		"action":       "finish",
+		"swarm_id":     rootID,
+		"status":       "completed",
+		"kill_members": true,
+		"cascade":      true,
+	})
+	if !finReject.IsError || !strings.Contains(finReject.Content[0].Text, "non-terminal task(s) remain") {
+		t.Fatalf("expected finish without force to reject while non-terminal tasks remain, got: %+v", finReject)
+	}
+	if rootSnap, ok := mgr.GetSwarm(rootID); !ok || rootSnap.Status != swarm.SwarmStatusActive {
+		t.Fatalf("expected root swarm to remain active after rejected finish, got ok=%v snap=%+v", ok, rootSnap)
+	}
+
+	// Finish root swarm with cascade=true, kill_members=true, force=true succeeds.
 	finRes := call(rootCoord, "nex_worker_manage", map[string]any{
 		"action":       "finish",
 		"swarm_id":     rootID,
 		"status":       "completed",
 		"kill_members": true,
 		"cascade":      true,
+		"force":        true,
 	})
 	if finRes.IsError {
 		t.Fatalf("root finish failed: %+v", finRes)
@@ -2227,8 +2247,8 @@ func initTestGitRepoMCP(t *testing.T) string {
 func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	// 1. Verify nex_workspace schema, action enum, and additive params on existing tools.
 	defs := ToolDefinitions()
-	if len(defs) != 22 {
-		t.Fatalf("expected 22 tools, got %d", len(defs))
+	if len(defs) != 27 {
+		t.Fatalf("expected 27 tools, got %d", len(defs))
 	}
 	byName := make(map[string]ToolDef, len(defs))
 	for _, d := range defs {
@@ -2644,5 +2664,223 @@ func TestFormatWorkspaceStatusUnattributedLabel(t *testing.T) {
 	}
 	if !strings.Contains(out, "- `engine.go` -> swm-1/@builder-1 (last_touched)\n") {
 		t.Fatalf("missing last_touched line in:\n%s", out)
+	}
+}
+
+func TestCL1_WorkerSpawnAutoTransportSchemaAndFallback(t *testing.T) {
+	// 1. Verify ToolDefinitions() documents transport="auto" and comlink_peer="auto" on nex_worker_spawn.
+	var spawnDef *ToolDef
+	for i := range ToolDefinitions() {
+		d := &ToolDefinitions()[i]
+		if d.Name == "nex_worker_spawn" {
+			spawnDef = d
+			break
+		}
+	}
+	if spawnDef == nil {
+		t.Fatal("nex_worker_spawn missing from ToolDefinitions()")
+	}
+	props, _ := spawnDef.InputSchema["properties"].(map[string]any)
+	trProp, _ := props["transport"].(map[string]any)
+	cpProp, _ := props["comlink_peer"].(map[string]any)
+	trDesc, _ := trProp["description"].(string)
+	cpDesc, _ := cpProp["description"].(string)
+	if !strings.Contains(trDesc, "auto") || !strings.Contains(cpDesc, "auto") {
+		t.Fatalf("expected transport and comlink_peer schema descriptions to document 'auto', got transport=%q comlink_peer=%q", trDesc, cpDesc)
+	}
+
+	// 2. Execute nex_worker_spawn with transport="auto" & comlink_peer="auto" when 0 Comlink peers exist -> fail-closed local fallback.
+	dir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	exec := &Executor{Swarms: mgr, AllowUnverified: true}
+
+	coordConv := "conv-mcp-cl1"
+	initRes := exec.Execute(context.Background(), "nex_swarm_init", map[string]any{
+		"caller_conv_id": coordConv,
+		"title":          "MCP CL1 Auto",
+		"goal_purpose":   "Verify transport=auto via MCP executor",
+	})
+	if initRes.IsError {
+		t.Fatalf("nex_swarm_init failed: %+v", initRes)
+	}
+
+	autoRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": coordConv,
+		"name":           "w-mcp-auto",
+		"role":           "worker",
+		"transport":      "auto",
+		"comlink_peer":   "auto",
+		"brief":          "auto transport MCP check",
+	})
+	if autoRes.IsError {
+		t.Fatalf("nex_worker_spawn(transport=auto) failed: %+v", autoRes)
+	}
+	mem, ok := autoRes.StructuredContent.(*swarm.MemberRecord)
+	if !ok || mem.Transport != swarm.TransportLocal {
+		t.Fatalf("expected fail-closed local fallback MemberRecord, got %+v", autoRes.StructuredContent)
+	}
+
+	// 3. Execute nex_worker_spawn with transport="comlink" & comlink_peer="auto" and 0 peers -> clear error.
+	forcedRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": coordConv,
+		"name":           "w-mcp-comlink",
+		"role":           "worker",
+		"transport":      "comlink",
+		"comlink_peer":   "auto",
+		"brief":          "forced comlink with 0 peers",
+	})
+	if !forcedRes.IsError {
+		t.Fatalf("expected forced transport=comlink with 0 peers to return IsError=true, got %+v", forcedRes)
+	}
+}
+
+func TestAnnealingAndDepthDecayMCP_SchemaAndDispatch(t *testing.T) {
+	// 1. Verify ToolDefinitions() exposes annealing_mode, auto_depth_decay, wtu_offload_ctx_tokens
+	//    on nex_swarm_init and annealing_mode on nex_worker_spawn + members.items.
+	defs := ToolDefinitions()
+	byName := make(map[string]ToolDef, len(defs))
+	for _, d := range defs {
+		byName[d.Name] = d
+	}
+	initProps := byName["nex_swarm_init"].InputSchema["properties"].(map[string]any)
+	for _, field := range []string{"annealing_mode", "auto_depth_decay", "wtu_offload_ctx_tokens"} {
+		if _, ok := initProps[field]; !ok {
+			t.Fatalf("nex_swarm_init schema missing %q", field)
+		}
+	}
+	spawnProps := byName["nex_worker_spawn"].InputSchema["properties"].(map[string]any)
+	if _, ok := spawnProps["annealing_mode"]; !ok {
+		t.Fatal("nex_worker_spawn schema missing annealing_mode")
+	}
+	membersProp := spawnProps["members"].(map[string]any)
+	memberItems := membersProp["items"].(map[string]any)
+	memberProps := memberItems["properties"].(map[string]any)
+	if _, ok := memberProps["annealing_mode"]; !ok {
+		t.Fatal("nex_worker_spawn.members.items schema missing annealing_mode")
+	}
+
+	// 2. Verify default annealing_mode="balanced" + auto_depth_decay=true on auto_settle=true,
+	//    explicit overrides, and annealing_mode propagation across single, members[], pools[], and scoped batch.
+	repoDir := initTestGitRepoMCP(t)
+	wsURI := "file://" + repoDir
+	pluginDir := t.TempDir()
+	mgr, err := swarm.NewManager(nil, pluginDir, pluginDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	exec := &Executor{Swarms: mgr, AllowUnverified: true}
+
+	defCoord := "conv-anneal-default"
+	defRes := exec.Execute(context.Background(), "nex_swarm_init", map[string]any{
+		"caller_conv_id": defCoord,
+		"title":          "Default Annealing Swarm",
+		"goal_purpose":   "Verify balanced annealing defaults",
+		"auto_settle":    true,
+	})
+	if defRes.IsError {
+		t.Fatalf("default nex_swarm_init failed: %+v", defRes)
+	}
+	defSnap := defRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if defSnap.AnnealingMode != swarm.AnnealingModeBalanced || !defSnap.AutoDepthDecay || defSnap.WTUOffloadCtxTokens != swarm.DefaultWTUOffloadCtxTokens {
+		t.Fatalf("unexpected default annealing snapshot: mode=%q depth=%t wtu_ctx=%d", defSnap.AnnealingMode, defSnap.AutoDepthDecay, defSnap.WTUOffloadCtxTokens)
+	}
+	if !strings.Contains(defRes.Content[0].Text, "mode=`balanced`") || !strings.Contains(defRes.Content[0].Text, "auto_depth_decay=`true`") {
+		t.Fatalf("expected annealing summary in init text, got:\n%s", defRes.Content[0].Text)
+	}
+
+	ovCoord := "conv-anneal-override"
+	ovRes := exec.Execute(context.Background(), "nex_swarm_init", map[string]any{
+		"caller_conv_id":         ovCoord,
+		"title":                  "Aggressive Annealing Swarm",
+		"goal_purpose":           "Verify explicit annealing overrides and spawn propagation",
+		"auto_settle":            true,
+		"annealing_mode":         "aggressive",
+		"auto_depth_decay":       false,
+		"wtu_offload_ctx_tokens": 48000,
+		"workspace_uris":         []string{wsURI},
+	})
+	if ovRes.IsError {
+		t.Fatalf("override nex_swarm_init failed: %+v", ovRes)
+	}
+	ovSnap := ovRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if ovSnap.AnnealingMode != swarm.AnnealingModeAggressive || ovSnap.AutoDepthDecay || ovSnap.WTUOffloadCtxTokens != 48000 {
+		t.Fatalf("unexpected override annealing snapshot: mode=%q depth=%t wtu_ctx=%d", ovSnap.AnnealingMode, ovSnap.AutoDepthDecay, ovSnap.WTUOffloadCtxTokens)
+	}
+
+	// Single spawn with explicit annealing_mode.
+	singleRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": ovCoord,
+		"swarm_id":       ovSnap.SwarmID,
+		"name":           "w-single-off",
+		"annealing_mode": "off",
+		"brief":          "Single spawn annealing off",
+	})
+	if singleRes.IsError {
+		t.Fatalf("single spawn failed: %+v", singleRes)
+	}
+	if got := singleRes.StructuredContent.(*swarm.MemberRecord).AnnealingMode; got != swarm.AnnealingModeOff {
+		t.Fatalf("single spawn AnnealingMode = %q, want off", got)
+	}
+
+	// members[] spawn with per-member + top-level fallback annealing_mode.
+	mixRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": ovCoord,
+		"swarm_id":       ovSnap.SwarmID,
+		"annealing_mode": "balanced",
+		"members": []map[string]any{
+			{"name": "w-mix-inherit", "brief": "Inherits top-level balanced"},
+			{"name": "w-mix-off", "annealing_mode": "off", "brief": "Explicit off"},
+		},
+	})
+	if mixRes.IsError {
+		t.Fatalf("members[] spawn failed: %+v", mixRes)
+	}
+	mixMems := mixRes.StructuredContent.(map[string]any)["members"].([]*swarm.MemberRecord)
+	if mixMems[0].AnnealingMode != swarm.AnnealingModeBalanced || mixMems[1].AnnealingMode != swarm.AnnealingModeOff {
+		t.Fatalf("members[] AnnealingMode mismatch: got %q, %q", mixMems[0].AnnealingMode, mixMems[1].AnnealingMode)
+	}
+
+	// pools[] spawn with per-pool + top-level fallback annealing_mode.
+	poolRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": ovCoord,
+		"swarm_id":       ovSnap.SwarmID,
+		"annealing_mode": "balanced",
+		"pools": []map[string]any{
+			{"name": "p-agg", "annealing_mode": "aggressive", "n": 1, "brief": "Pool explicit aggressive"},
+			{"name": "p-top", "n": 1, "brief": "Pool fallback balanced"},
+		},
+	})
+	if poolRes.IsError {
+		t.Fatalf("pools[] spawn failed: %+v", poolRes)
+	}
+	poolMems := poolRes.StructuredContent.(map[string]any)["members"].([]*swarm.MemberRecord)
+	if poolMems[0].AnnealingMode != swarm.AnnealingModeAggressive || poolMems[1].AnnealingMode != swarm.AnnealingModeBalanced {
+		t.Fatalf("pools[] AnnealingMode mismatch: got %q, %q", poolMems[0].AnnealingMode, poolMems[1].AnnealingMode)
+	}
+
+	// Scoped batch spawn (n=2 + scoped_paths) propagates annealing_mode.
+	batchRes := exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": ovCoord,
+		"swarm_id":       ovSnap.SwarmID,
+		"name":           "w-scoped",
+		"n":              2,
+		"workspace":      "worktree",
+		"scoped_paths":   []string{"README.md"},
+		"annealing_mode": "off",
+		"brief":          "Scoped batch annealing off",
+	})
+	if batchRes.IsError {
+		t.Fatalf("scoped batch spawn failed: %+v", batchRes)
+	}
+	batchMems := batchRes.StructuredContent.(map[string]any)["members"].([]*swarm.MemberRecord)
+	for _, bm := range batchMems {
+		if bm.AnnealingMode != swarm.AnnealingModeOff {
+			t.Fatalf("scoped batch member %s AnnealingMode = %q, want off", bm.Name, bm.AnnealingMode)
+		}
 	}
 }

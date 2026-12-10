@@ -1,5 +1,5 @@
 // Package server implements the loopback-only HTTP server and embedded Web UI
-// for the Nectere Antigravity Sidecar.
+// for the nectere (Nectere) Antigravity Sidecar.
 package server
 
 import (
@@ -28,7 +28,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"gopkg.in/yaml.v3"
 )
 
 var slowRPCLatencyThreshold = 500 * time.Millisecond
@@ -74,20 +73,34 @@ type PipelineSummary struct {
 
 // Server serves the Nectere UI and authenticated JSON API.
 type Server struct {
-	cfg         Config
-	mux         *http.ServeMux
-	started     time.Time
-	events      *eventHub
-	appJSBundle []byte
-	usageMu      sync.Mutex
-	usageCache   map[string]cachedUsage
-	convMetaOnce sync.Once
-	convMeta     *convMetaCache
+	cfg               Config
+	mux               *http.ServeMux
+	started           time.Time
+	events            *eventHub
+	appJSBundle       []byte
+	usageMu           sync.Mutex
+	usageCache        map[string]cachedUsage
+	agentsMu          sync.RWMutex
+	agentsCacheDir    string
+	agentsCacheMod    time.Time
+	agentsCacheHasMod bool
+	agentsCacheLoaded bool
+	agentsCache       []swarm.AgentDescriptor
+	convMetaOnce      sync.Once
+	convMeta          *convMetaCache
+	hookUIOnce        sync.Once
+	hookUICache       *hookUICache
+	prefsMu           sync.RWMutex
+	memPrefs          mcp.UIPrefs
+	hasMemPref        bool
 }
 
 // New constructs a Server wired to Config.
 func New(cfg Config) *Server {
 	if cfg.MCP != nil {
+		if cfg.MCP.DataDir == "" && cfg.DataDir != "" {
+			cfg.MCP.DataDir = cfg.DataDir
+		}
 		if cfg.MCP.Token == "" && cfg.Token != "" {
 			cfg.MCP.Token = cfg.Token
 		}
@@ -108,6 +121,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.Swarms != nil {
 		cfg.Swarms.SetChangeListener(s.events.PublishSwarm)
+		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
+			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
+		}
 	}
 	if cfg.Manager != nil {
 		cfg.Manager.SetChangeListener(s.events.PublishRun)
@@ -169,6 +185,8 @@ func (s *Server) routes() {
 
 	// Authenticated JSON API endpoints (constant-time token check).
 	s.mux.HandleFunc("GET /api/health", s.auth(s.handleHealth))
+	s.mux.HandleFunc("GET /api/prefs", s.auth(s.handleGetPrefs))
+	s.mux.HandleFunc("POST /api/prefs", s.auth(s.handleSavePrefs))
 	s.mux.HandleFunc("GET /api/telemetry", s.auth(s.handleTelemetry))
 	s.mux.HandleFunc("GET /api/models", s.auth(s.handleModels))
 	s.mux.HandleFunc("GET /api/agents", s.auth(s.handleAgents))
@@ -186,12 +204,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/swarms", s.auth(s.handleListSwarms))
 	s.mux.HandleFunc("GET /api/conversations/{convId}/swarm", s.auth(s.handleSwarmByConversation))
 	s.mux.HandleFunc("GET /api/swarms/{id}", s.auth(s.handleGetSwarm))
+	s.mux.HandleFunc("GET /api/swarms/{id}/tree", s.auth(s.handleSwarmTree))
 	s.mux.HandleFunc("GET /api/swarms/{id}/usage", s.auth(s.handleSwarmUsage))
 	s.mux.HandleFunc("GET /api/swarms/{id}/stats", s.auth(s.handleSwarmStats))
 	s.mux.HandleFunc("GET /api/swarms/{id}/telemetry", s.auth(s.handleSwarmTelemetry))
 	s.mux.HandleFunc("GET /api/swarms/{id}/discovery", s.auth(s.handleSwarmDiscovery))
+	s.mux.HandleFunc("GET /api/swarms/{id}/waitfor", s.auth(s.handleSwarmWaitFor))
 	s.mux.HandleFunc("GET /api/swarms/{id}/board", s.auth(s.handleGetSwarmBoard))
+	s.mux.HandleFunc("GET /api/swarms/{id}/blackboard", s.auth(s.handleSwarmBlackboard))
 	s.mux.HandleFunc("POST /api/swarms/{id}/verify", s.auth(s.handleVerifySwarm))
+	s.mux.HandleFunc("POST /api/swarms/{id}/prune", s.auth(s.handlePruneSwarm))
 	s.mux.HandleFunc("POST /api/swarms/{id}/members/{name}/kill", s.auth(s.handleKillSwarmMember))
 	s.mux.HandleFunc("POST /api/swarms/{id}/members/{name}/model", s.auth(s.handleSwitchSwarmModel))
 	s.mux.HandleFunc("POST /api/swarms/{id}/finish", s.auth(s.handleFinishSwarm))
@@ -318,6 +340,7 @@ func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		ConversationID string `json:"conversationId"`
+		SummaryOnly    bool   `json:"summaryOnly"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
@@ -328,14 +351,8 @@ func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "conversationId is required"})
 		return
 	}
-	res, err := s.convMetadataCache().getOrFetch(
-		r.Context(),
-		convID,
-		func() bool { return s.isTerminalSwarmConv(convID) },
-		func(ctx context.Context) (convMetaResult, error) {
-			return s.fetchConvMetadata(ctx, convID)
-		},
-	)
+	summaryOnly := req.SummaryOnly || isSummaryOnlyRequest(r)
+	res, err := s.getConvMetadata(r.Context(), convID, summaryOnly)
 	if err != nil {
 		log.Printf("[nectere/error] sidecar_conv_metadata conv=%s err=%v", convID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not load conversation metadata"})
@@ -396,9 +413,18 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			got = r.URL.Query().Get("token")
 		}
 		if !s.isTokenValid(got) {
-			log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
+			if execReq, handled, status, msg := s.authenticateExecRequest(r); handled {
+				if status != 0 {
+					log.Printf("[nectere/error] exec_auth_rejected method=%s path=%s status=%d", r.Method, r.URL.Path, status)
+					writeJSON(w, status, map[string]any{"error": msg})
+					return
+				}
+				r = execReq
+			} else {
+				log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				return
+			}
 		}
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -482,81 +508,76 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
 }
 
-func parseAgentMarkdownFrontmatter(raw []byte) (string, string, bool) {
-	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
-		return "", "", false
-	}
-	endIdx := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			endIdx = i
-			break
-		}
-	}
-	if endIdx <= 1 {
-		return "", "", false
-	}
-	frontmatter := strings.Join(lines[1:endIdx], "\n")
-	var fm struct {
-		Name        string `yaml:"name"`
-		Description string `yaml:"description"`
-	}
-	if err := yaml.Unmarshal([]byte(frontmatter), &fm); err != nil {
-		return "", "", false
-	}
-	fm.Name = strings.TrimSpace(fm.Name)
-	fm.Description = strings.TrimSpace(fm.Description)
-	if fm.Name == "" {
-		return "", "", false
-	}
-	return fm.Name, fm.Description, true
-}
-
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	type agentCard struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Path        string `json:"path"`
-	}
-	var agents []agentCard
-	agentsDir := filepath.Join(s.cfg.PluginRoot, "agents")
-	entries, _ := os.ReadDir(agentsDir)
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		dirPath := filepath.Join(agentsDir, e.Name())
-		manifestPath := filepath.Join(dirPath, "agent.json")
-		if raw, err := os.ReadFile(manifestPath); err == nil {
-			var m struct {
-				Name        string `json:"name"`
-				Description string `json:"description"`
-			}
-			if json.Unmarshal(raw, &m) == nil && strings.TrimSpace(m.Name) != "" {
-				agents = append(agents, agentCard{
-					Name:        strings.TrimSpace(m.Name),
-					Description: strings.TrimSpace(m.Description),
-					Path:        manifestPath,
-				})
-				continue
+	refresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
+	var agents []swarm.AgentDescriptor
+
+	// Prefer the already-loaded in-memory AgentRegistry on Swarm Manager to avoid
+	// per-request filesystem scans of all 38+ agent manifests on every GET /api/agents.
+	if s.cfg.Swarms != nil {
+		if refresh {
+			if strings.TrimSpace(s.cfg.PluginRoot) != "" {
+				_ = s.cfg.Swarms.LoadAgentRegistry(s.cfg.PluginRoot)
+			} else if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
+				_ = reg.Reload()
 			}
 		}
-		mdPath := filepath.Join(dirPath, "agent.md")
-		rawMD, err := os.ReadFile(mdPath)
-		if err != nil {
-			continue
-		}
-		if name, desc, ok := parseAgentMarkdownFrontmatter(rawMD); ok {
-			agents = append(agents, agentCard{
-				Name:        name,
-				Description: desc,
-				Path:        mdPath,
-			})
+		if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
+			if list := reg.List(); len(list) > 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"agents": list})
+				return
+			}
 		}
 	}
+
+	// Fallback for standalone Server instances (Swarms == nil or empty registry):
+	// cache LoadAgentRegistry keyed by agentsDir + directory ModTime, bypassing on refresh=true.
+	agentsDir := ""
+	if strings.TrimSpace(s.cfg.PluginRoot) != "" {
+		agentsDir = filepath.Join(s.cfg.PluginRoot, "agents")
+	}
+	var modTime time.Time
+	hasMod := false
+	if agentsDir != "" {
+		if fi, err := os.Stat(agentsDir); err == nil && fi.IsDir() {
+			modTime = fi.ModTime()
+			hasMod = true
+		}
+	}
+
+	if !refresh {
+		s.agentsMu.RLock()
+		if s.agentsCacheLoaded && s.agentsCacheDir == agentsDir && s.agentsCacheHasMod == hasMod && (!hasMod || s.agentsCacheMod.Equal(modTime)) {
+			agents = s.agentsCache
+			s.agentsMu.RUnlock()
+			writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+			return
+		}
+		s.agentsMu.RUnlock()
+	}
+
+	if agentsDir != "" {
+		if reg, err := swarm.LoadAgentRegistry(agentsDir); err == nil {
+			agents = reg.List()
+		}
+	}
+	if len(agents) == 0 && s.cfg.Swarms != nil {
+		if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
+			agents = reg.List()
+		}
+	}
+	if agents == nil {
+		agents = []swarm.AgentDescriptor{}
+	}
+
+	s.agentsMu.Lock()
+	s.agentsCacheDir = agentsDir
+	s.agentsCacheMod = modTime
+	s.agentsCacheHasMod = hasMod
+	s.agentsCacheLoaded = true
+	s.agentsCache = agents
+	s.agentsMu.Unlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
@@ -848,11 +869,31 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ready, _ := s.cfg.Swarms.ReadyTasks(snap.SwarmID)
+	memberships := s.cfg.Swarms.MembershipsForConversation(convID)
+	if len(memberships) == 0 {
+		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"swarm":       snap,
 		"member":      member,
 		"ready_tasks": ready,
+		"memberships": memberships,
 	})
+}
+
+func (s *Server) handleSwarmTree(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	tree, err := s.cfg.Swarms.BuildSwarmTreeSummary(id)
+	if err != nil {
+		logIfDiskError("swarm_tree", err)
+		writeJSON(w, statusForSwarmErr(err, http.StatusNotFound), map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, tree)
 }
 
 func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
@@ -893,12 +934,78 @@ func (s *Server) handleGetSwarmBoard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tail := q.Get("tail") == "1" || strings.EqualFold(q.Get("tail"), "true")
-	res, err := s.cfg.Swarms.ReadBoardWindowMeta(id, "", since, q.Get("author"), q.Get("task"), q.Get("accord"), limit, tail)
+	unreadFalse := false
+	var kinds []string
+	if k := strings.TrimSpace(q.Get("kind")); k != "" {
+		kinds = []string{k}
+	}
+	res, err := s.cfg.Swarms.ReadBoardWithOptions(swarm.ReadBoardOptions{
+		SwarmID:          id,
+		SinceSeq:         since,
+		SinceSeqExplicit: true,
+		UnreadOnly:       &unreadFalse,
+		Tail:             &tail,
+		Author:           q.Get("author"),
+		TaskName:         q.Get("task"),
+		AccordGateID:     q.Get("accord"),
+		Channel:          q.Get("channel"),
+		ThreadID:         q.Get("thread_id"),
+		Intent:           q.Get("intent"),
+		Kinds:            kinds,
+		Format:           "full",
+		Limit:            limit,
+	})
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		writeJSON(w, statusForSwarmErr(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSwarmBlackboard(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	q := r.URL.Query()
+	req := swarm.QueryBlackboardRequest{
+		SwarmID:    id,
+		Kind:       q.Get("kind"),
+		Domain:     q.Get("domain"),
+		Status:     q.Get("status"),
+		FilePrefix: q.Get("file"),
+	}
+	if req.FilePrefix == "" {
+		req.FilePrefix = q.Get("file_prefix")
+	}
+	if rawSince := strings.TrimSpace(q.Get("since_seq")); rawSince != "" {
+		if n, err := strconv.ParseUint(rawSince, 10, 64); err == nil {
+			req.SinceSeq = n
+		}
+	}
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
+			req.Limit = n
+		}
+	}
+	if rawAnc := strings.TrimSpace(q.Get("include_ancestors")); rawAnc != "" {
+		b := rawAnc == "1" || strings.EqualFold(rawAnc, "true")
+		req.IncludeAncestors = &b
+	}
+	entries, err := s.cfg.Swarms.QueryBlackboard(req)
+	if err != nil {
+		logIfDiskError("swarm_blackboard", err)
+		writeJSON(w, statusForSwarmErr(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
+		return
+	}
+	if entries == nil {
+		entries = []swarm.BlackboardEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"swarm_id": id,
+		"entries":  entries,
+	})
 }
 
 func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
@@ -908,10 +1015,72 @@ func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var req struct {
-		Raw bool `json:"raw"`
+		Raw       bool `json:"raw"`
+		Recursive bool `json:"recursive"`
 	}
 	_ = decodeJSON(r, &req)
-	rep, err := s.cfg.Swarms.VerifySwarmProofs(id, req.Raw)
+	var (
+		rep *swarm.SwarmProofReport
+		err error
+	)
+	rep, err = s.cfg.Swarms.VerifySwarmWithV3(id, req.Raw, req.Recursive)
+	if err != nil {
+		writeJSON(w, statusForSwarmErr(err, http.StatusNotFound), map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handlePruneSwarm(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	snap, ok := s.cfg.Swarms.GetSwarm(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
+		return
+	}
+	var req struct {
+		CallerConvID string `json:"caller_conv_id"`
+		Reason       string `json:"reason"`
+		KeepPartial  *bool  `json:"keep_partial"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	callerConv := strings.TrimSpace(req.CallerConvID)
+	if callerConv == "" {
+		callerConv = snap.CoordinatorConvID
+	}
+	keepPartial := true
+	if req.KeepPartial != nil {
+		keepPartial = *req.KeepPartial
+	}
+	out, err := s.cfg.Swarms.PruneChildSwarm(r.Context(), callerConv, id, req.Reason, keepPartial)
+	if err != nil {
+		logIfDiskError("prune_swarm", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"swarm": out})
+}
+
+func (s *Server) handleSwarmWaitFor(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+		return
+	}
+	id := r.PathValue("id")
+	stallThreshold := swarm.DefaultWaitForStallThreshold
+	if raw := strings.TrimSpace(r.URL.Query().Get("stall_seconds")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			stallThreshold = time.Duration(sec) * time.Second
+		}
+	}
+	rep, err := s.cfg.Swarms.WaitForGraph(id, stallThreshold)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
@@ -984,9 +1153,10 @@ func (s *Server) handleFinishSwarm(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Status      string `json:"status"`
 		KillMembers bool   `json:"kill_members"`
+		Force       bool   `json:"force"`
 	}
 	_ = decodeJSON(r, &req)
-	out, err := s.cfg.Swarms.FinishSwarmWithOptions(r.Context(), id, snap.CoordinatorConvID, req.Status, req.KillMembers)
+	out, err := s.cfg.Swarms.FinishSwarmWithForce(r.Context(), id, snap.CoordinatorConvID, req.Status, req.KillMembers, true, req.Force)
 	if err != nil {
 		logIfDiskError("finish_swarm", err)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1038,6 +1208,12 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	boundArgs, bindErr := bindExecTokenToMCPArgs(r, req.Arguments)
+	if bindErr != "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": bindErr})
+		return
+	}
+	req.Arguments = boundArgs
 	start := time.Now()
 	res := s.cfg.MCP.Execute(r.Context(), req.Name, req.Arguments)
 	dur := time.Since(start)
@@ -1210,14 +1386,13 @@ func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = decodeJSON(r, &req)
 	msg := s.cfg.Swarms.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths)
-	if msg == "" {
+	steps := buildHookInjectSteps(msg, nil)
+	if len(steps) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"injectSteps": []map[string]any{
-			{"systemMessage": map[string]any{"systemMessage": msg}},
-		},
+		"injectSteps": steps,
 	})
 }
 
@@ -1234,14 +1409,14 @@ func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request)
 	}
 	_ = decodeJSON(r, &req)
 	msg := s.cfg.Swarms.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum)
-	if msg == "" {
+	uiSteps := s.buildPreInvocationUISteps(req.ConversationID)
+	steps := buildHookInjectSteps(msg, uiSteps)
+	if len(steps) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"injectSteps": []map[string]any{
-			{"systemMessage": map[string]any{"systemMessage": msg}},
-		},
+		"injectSteps": steps,
 	})
 }
 
@@ -1386,7 +1561,10 @@ func isHMACRejectionText(msg string) bool {
 	lo := strings.ToLower(msg)
 	return strings.Contains(lo, "caller identity verification failed") ||
 		strings.Contains(lo, "invalid caller identity signature") ||
-		strings.Contains(lo, "unverified caller identity")
+		strings.Contains(lo, "unverified caller identity") ||
+		strings.Contains(lo, "exec token verification failed") ||
+		strings.Contains(lo, "exec token binding failed") ||
+		strings.Contains(lo, "exec token scope mismatch")
 }
 
 func isDiskErrorText(msg string) bool {
@@ -1405,4 +1583,15 @@ func logIfDiskError(op string, err error) {
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EIO) || isDiskErrorText(err.Error()) {
 		log.Printf("[nectere/error] disk_error op=%s error=%q", op, err.Error())
 	}
+}
+
+func statusForSwarmErr(err error, fallback int) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	lo := strings.ToLower(err.Error())
+	if strings.Contains(lo, "not found") || strings.Contains(lo, "unknown swarm") {
+		return http.StatusNotFound
+	}
+	return fallback
 }

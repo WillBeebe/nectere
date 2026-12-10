@@ -1,5 +1,5 @@
 // Package engine orchestrates concurrent composable DAG runs backed by the
-// embedded Nexum v2.4.0 ledger, Zero-HITL Coordinator supervisor, and Antigravity
+// embedded Nexum v2.3.1 ledger, Zero-HITL Coordinator supervisor, and Antigravity
 // Language Server Connect API.
 package engine
 
@@ -26,7 +26,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/notify"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -291,7 +291,7 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 			Status:         NodeStatusPending,
 		}
 		if strings.TrimSpace(n.Model) != "" {
-			res, note, err := m.resolveModelWithCascade(ctx, n.Model, roleForNode(n), 0, "", "")
+			res, note, err := m.resolveModelWithCascadeQuota(ctx, n.Model, m.roleForNode(n), m.quotaClassForNode(n), 0, "", "")
 			if err != nil {
 				return nil, fmt.Errorf("node %q model resolution failed: %w", n.ID, err)
 			}
@@ -433,7 +433,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 	wsURIs := slices.Clone(st.WorkspaceURIs)
 	m.mu.Unlock()
 
-	// Open encrypted Nexum v2.4.0 ledger for this run.
+	// Open encrypted Nexum v2.3.1 ledger for this run.
 	ledgerRunKey := runID
 	if st.NexumGoalID != "" {
 		// On resume, open a fresh ledger namespace so immutable PlanRevisions don't collide on nonces.
@@ -885,13 +885,13 @@ func (m *Manager) runSingleNode(
 			prevEnum := modelEnum
 			prevLabel := modelLabel
 			reqModel := nonEmpty(node.Model, prevEnum)
-			nextRes, note, resErr := m.resolveModelWithCascade(ctx, reqModel, roleForNode(node), attemptIdx, prevEnum, prevLabel)
+			nextRes, note, resErr := m.resolveModelWithCascadeQuota(ctx, reqModel, m.roleForNode(node), m.quotaClassForNode(node), attemptIdx, prevEnum, prevLabel)
 			if resErr != nil {
 				if errors.Is(resErr, swarm.ErrStrictCrossFamilyExhausted) {
 					lastErr = resErr
 					break
 				}
-			} else if nextRes.Enum != "" && !strings.EqualFold(nextRes.Enum, prevEnum) {
+			} else if nextRes.Enum != "" && (nextRes.Enum != prevEnum || nextRes.Label != prevLabel) {
 				modelEnum = nextRes.Enum
 				modelLabel = nextRes.Label
 				escNote := note
@@ -914,8 +914,6 @@ func (m *Manager) runSingleNode(
 					Summary:        escNote,
 					Detail:         fmt.Sprintf("%s (%s) -> %s (%s)", prevLabel, prevEnum, modelLabel, modelEnum),
 				})
-			} else if nextRes.Label != "" && prevLabel == "" {
-				modelLabel = nextRes.Label
 			}
 		}
 		attempt, err := ledger.RegisterAndClaimTask(node.ID, renderedGoal, renderedAcceptance, pinnedDeps, nexGateDeps, uint64(attemptIdx))
@@ -1254,7 +1252,7 @@ func extractAccordVote(output string, options []string) (vote string, veto strin
 
 func formatRunSummary(st *RunState) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Nectere run %s (%s): %s\n", st.RunID, st.PipelineName, strings.ToUpper(st.Status))
+	fmt.Fprintf(&b, "Nectere (nectere) run %s (%s): %s\n", st.RunID, st.PipelineName, strings.ToUpper(st.Status))
 	if st.Error != "" {
 		fmt.Fprintf(&b, "Error: %s\n", st.Error)
 	}
@@ -1290,10 +1288,10 @@ func nonEmpty(s, fallback string) string {
 func nexumSwarmDirective(pipelineName, nodeID, goal string) string {
 	return fmt.Sprintf(`<nectere_nexum_swarm_mode pipeline=%q node=%q>
 Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_nectere`"+` MCP server tools (`+"`nex_*`"+`). Do NOT call Antigravity's built-in `+"`swarm`"+` tool.
-1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
-2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call (using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
-3. Spawn independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`, at least 1 Anthropic such as `+"`opus-low`"+`/`+"`opus-high`"+` and 1 Google such as `+"`hydrogen-high`"+`) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
-   - Cost-optimal public model ladder (`+"`flash-lite -> hydrogen-medium -> hydrogen-high -> neon-xhigh`"+`): `+"`trivial`"+` -> `+"`flash-lite`"+` (reusing `+"`nexum-worker`"+` with `+"`model=\"flash-lite\"`"+` for recon, inventory, extraction, summary, and mechanical shards), `+"`standard`"+` -> `+"`hydrogen-medium`"+`, `+"`complex`"+` -> `+"`hydrogen-high`"+` (or `+"`neon-high`"+`/`+"`neon-xhigh`"+` for narrow <=5 deep tasks), `+"`critical`"+` -> `+"`neon-xhigh`"+`. With `+"`auto_escalate: true`"+`, blocking dissents or idle-lease stalls automatically promote the worker one rung up the ladder up to `+"`neon-xhigh`"+`.
+1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`annealing_mode: \"balanced\"`"+`, `+"`auto_depth_decay: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
+2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call following the 4-stage tapered pattern (Warm Recon -> Crystallize -> Execute -> Cross-Family Verify; using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
+3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash-next`"+` for trivial/standard/complex/general or `+"`hydrogen-xhigh`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
+   - 40k Flash Trust & cost-optimal ladder (`+"`flash-lite -> flash-next -> hydrogen-high -> neon-xhigh`"+`, with `+"`flash-next`"+` and `+"`hydrogen-*`"+` actively load-spreading across combined call buckets via `+"`DefaultFlashTrustPeerPenalty = 0.15`"+`, `+"`flash-next`"+` serving as primary `+"`standard`"+`, untagged, wide `+"`complex`"+` (`+"`>=6`"+`), and `+"`flash-lite <= 5%%`"+` spillover router, spilling `+"`standard`"+` to `+"`hydrogen-medium`"+`/`+"`neon-low`"+` via Op A): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to Gemini 4 Flash Lite when exposed; reusing `+"`nexum-worker`"+` with `+"`model=\"flash-lite\"`"+`), `+"`standard`"+` / untagged -> `+"`flash-next`"+` (Op A spillover: `+"`hydrogen-medium`"+`), `+"`complex`"+` -> call-metered `+"`hydrogen-xhigh`"+` (narrow <6) or `+"`flash-next`"+` (wide >=6, annealing down to `+"`flash-next`"+`), reserving WTU-metered `+"`neon-high`"+`/`+"`neon-xhigh`"+` for explicit pins, narrow critical lanes, or re-heat via WTU soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash-next`"+`), `+"`critical`"+` -> `+"`neon-xhigh`"+` (offloading to `+"`flash-next`"+` / `+"`hydrogen-xhigh`"+` when `+"`neon-xhigh <= 50%%`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`neon-xhigh`"+`.
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
 5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
@@ -1845,15 +1843,98 @@ func (m *Manager) recordRateLimitErr(err error, enum, label string) {
 }
 
 func roleForNode(n schema.NodeSpec) string {
-	ag := strings.ToLower(strings.TrimSpace(n.Agent))
-	switch {
-	case ag == "nexum-verifier" || ag == "red-team-auditor" || strings.Contains(ag, "verifier") || strings.Contains(ag, "auditor"):
-		return swarm.RoleVerifier
-	case ag == "dag-coordinator" || strings.Contains(ag, "coordinator"):
-		return swarm.RoleCoordinator
-	default:
-		return swarm.RoleWorker
+	return roleForNodeWithRegistry(n, nil)
+}
+
+func (m *Manager) agentRegistry() *swarm.AgentRegistry {
+	if m == nil {
+		return nil
 	}
+	m.mu.Lock()
+	sm := m.swarms
+	m.mu.Unlock()
+	if sm == nil {
+		return nil
+	}
+	return sm.AgentRegistry()
+}
+
+func (m *Manager) roleForNode(n schema.NodeSpec) string {
+	return roleForNodeWithRegistry(n, m.agentRegistry())
+}
+
+func (m *Manager) quotaClassForNode(n schema.NodeSpec) string {
+	if reg := m.agentRegistry(); reg != nil && strings.TrimSpace(n.Agent) != "" {
+		if qc, ok := reg.ResolveQuotaClass(n.Agent); ok {
+			return qc
+		}
+	}
+	return ""
+}
+
+func roleForNodeWithRegistry(n schema.NodeSpec, reg *swarm.AgentRegistry) string {
+	if reg != nil && strings.TrimSpace(n.Agent) != "" {
+		if role, ok := reg.ResolveRole(n.Agent); ok && role != "" {
+			return role
+		}
+	}
+	return swarm.InferDefaultRoleForAgent(n.Agent, nil)
+}
+
+func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *swarm.BucketQuotaController) bool {
+	q := strings.TrimSpace(requested)
+	if q == "" {
+		return false
+	}
+	isFlashBucket := func(bid string) bool {
+		return strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlash) ||
+			strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlashNext)
+	}
+	switch strings.ToLower(q) {
+	case "flash-next", "flash", "gemini-flash-next", "hydrogen-low", "hydrogen-medium", "hydrogen-high", "hydrogen-xhigh":
+		return true
+	}
+	if enum, _, _, _, ok := swarm.CanonicalModelSpec(q); ok {
+		if bc != nil && isFlashBucket(bc.BucketForModel(enum, q)) {
+			return true
+		}
+	}
+	var buckets map[string]swarm.BucketMeta
+	ensureBuckets := func() map[string]swarm.BucketMeta {
+		if buckets == nil {
+			buckets = swarm.ResolveVirtualBuckets(models)
+		}
+		return buckets
+	}
+	checkModel := func(mdl lsclient.ModelInfo) bool {
+		if isFlashBucket(mdl.BucketID) {
+			return true
+		}
+		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && isFlashBucket(meta.BucketID) {
+			return true
+		}
+		if bc != nil && isFlashBucket(bc.BucketForModel(mdl.ModelEnum, mdl.Label)) {
+			return true
+		}
+		return false
+	}
+	for _, mdl := range models {
+		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {
+			return checkModel(mdl)
+		}
+	}
+	qLow := strings.ToLower(q)
+	for _, mdl := range models {
+		for _, h := range mdl.AliasHints {
+			if strings.EqualFold(strings.TrimSpace(h), qLow) {
+				return checkModel(mdl)
+			}
+		}
+	}
+	if bc != nil && isFlashBucket(bc.BucketForModel(q, q)) {
+		return true
+	}
+	return false
 }
 
 func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
@@ -1876,7 +1957,7 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 			return true
 		}
 		switch swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q) {
-		case "opus-5.5", "sonnet-5.5":
+		case "opus-5.5", "sonnet-5.2", "sonnet-5.1":
 			return true
 		}
 		return false
@@ -1900,11 +1981,12 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		}
 	}
 	switch swarm.InferModelCheckpoint("", "", q) {
-	case "opus-5.5", "sonnet-5.5":
+	case "opus-5.5", "sonnet-5.2", "sonnet-5.1":
 		return true
 	}
 	return strings.Contains(qLow, "claude") ||
 		strings.Contains(qLow, "opus") ||
+		strings.Contains(qLow, "sonnet") ||
 		strings.Contains(qLow, "sonnet") ||
 		strings.Contains(qLow, "haiku")
 }
@@ -1925,12 +2007,26 @@ func joinModelNotes(a, b string) string {
 }
 
 func (m *Manager) resolveModelWithCascade(ctx context.Context, requested, role string, attempt int, prevEnum, prevLabel string) (lsclient.ResolvedModel, string, error) {
+	return m.resolveModelWithCascadeQuota(ctx, requested, role, "", attempt, prevEnum, prevLabel)
+}
+
+func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, role, quotaClass string, attempt int, prevEnum, prevLabel string) (lsclient.ResolvedModel, string, error) {
 	if m == nil || m.ls == nil {
 		return lsclient.ResolvedModel{}, "", fmt.Errorf("language server client unavailable")
 	}
 
 	reqTrim := strings.TrimSpace(requested)
 	lowReq := strings.ToLower(reqTrim)
+	explicitStrict := false
+	if strings.HasPrefix(lowReq, "strict:") {
+		explicitStrict = true
+		reqTrim = strings.TrimSpace(reqTrim[len("strict:"):])
+		lowReq = strings.ToLower(reqTrim)
+	} else if strings.HasPrefix(lowReq, "pin:") {
+		explicitStrict = true
+		reqTrim = strings.TrimSpace(reqTrim[len("pin:"):])
+		lowReq = strings.ToLower(reqTrim)
+	}
 	isAuto := lowReq == "auto" || strings.HasPrefix(lowReq, "auto:") || reqTrim == ""
 	costTier := ""
 	effectiveReq := reqTrim
@@ -1955,21 +2051,15 @@ func (m *Manager) resolveModelWithCascade(ctx context.Context, requested, role s
 				return mapped
 			}
 		}
-		if strings.EqualFold(strings.TrimSpace(role), swarm.RoleVerifier) {
+		if swarm.UsesVerifierReserve(quotaClass, role) {
 			return "opus-high"
 		}
-		return "hydrogen-high"
+		return "flash-next"
 	}
-
-	prevEnumTrim := strings.TrimSpace(prevEnum)
-	prevLabelTrim := strings.TrimSpace(prevLabel)
 
 	bc, cong := m.cascadeControllers()
 	models, err := m.ls.GetModels(ctx)
 	if err != nil || len(models) == 0 {
-		if attempt > 0 && prevEnumTrim != "" {
-			return lsclient.ResolvedModel{Enum: prevEnumTrim, Label: prevLabelTrim}, "", nil
-		}
 		res, rErr := m.ls.ResolveModel(ctx, offlineFallbackQuery())
 		return res, "", rErr
 	}
@@ -1977,98 +2067,39 @@ func (m *Manager) resolveModelWithCascade(ctx context.Context, requested, role s
 		bc.UpdateFromModels(models)
 	}
 
-	if attempt > 0 && prevEnumTrim != "" {
-		var prevModel lsclient.ModelInfo
-		var prevFound bool
-		for _, mdl := range models {
-			if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), prevEnumTrim) {
-				prevModel = mdl
-				prevFound = true
-				break
-			}
-		}
-		resolvedPrevLabel := nonEmpty(prevModel.Label, prevLabelTrim)
-		prevRank := swarm.InferModelCostRank(resolvedPrevLabel, prevEnumTrim, "")
-
-		// Omit the stale original YAML request from CurrentRequested so lower-ranked
-		// starting specs (e.g. flash-lite, auto:trivial, hydrogen-medium) cannot
-		// pollute curRank on retry 2+ and stall or oscillate vertical escalation.
+	if attempt > 0 && strings.TrimSpace(prevEnum) != "" {
 		alias, nextEnum, nextLabel, _, rungNote, fb3P, ok := swarm.SelectNextVerticalRung(swarm.VerticalEscalationRequest{
-			CurrentEnum:      prevEnumTrim,
-			CurrentLabel:     resolvedPrevLabel,
-			CurrentRequested: "",
+			CurrentEnum:      prevEnum,
+			CurrentLabel:     prevLabel,
+			CurrentRequested: effectiveReq,
 			Role:             role,
+			QuotaClass:       quotaClass,
 			Models:           models,
 			Buckets:          bc,
 			Congestion:       cong,
 		})
-		if !ok && strings.Contains(rungNote, swarm.ErrStrictCrossFamilyExhausted.Error()) {
-			return lsclient.ResolvedModel{}, "", swarm.ErrStrictCrossFamilyExhausted
-		}
 		if ok && strings.TrimSpace(nextEnum) != "" {
-			nextRank := swarm.InferModelCostRank(nextLabel, nextEnum, alias)
-			if fb3P || nextRank >= prevRank {
-				note := strings.TrimSpace(rungNote)
-				if note == "" {
-					if fb3P {
-						note = fmt.Sprintf("3P exhausted during retry escalation -> %s (%s)", nextLabel, alias)
-					} else {
-						note = fmt.Sprintf("retry attempt %d vertical escalation -> %s (%s)", attempt+1, nextLabel, alias)
-					}
+			note := strings.TrimSpace(rungNote)
+			if note == "" {
+				if fb3P {
+					note = fmt.Sprintf("3P exhausted during retry escalation -> %s (%s)", nextLabel, alias)
+				} else {
+					note = fmt.Sprintf("retry attempt %d vertical escalation -> %s (%s)", attempt+1, nextLabel, alias)
 				}
-				return lsclient.ResolvedModel{Enum: nextEnum, Label: nextLabel}, note, nil
 			}
+			return lsclient.ResolvedModel{Enum: nextEnum, Label: nextLabel}, note, nil
 		}
-
-		// Never fall through to the original (potentially lower-ranked) YAML request
-		// when already at the vertical ceiling or when no higher rung is eligible.
-		// If the current model is hard-unavailable, allow non-downgrading lateral
-		// spillover anchored on prevEnum; otherwise keep the current escalated model.
-		prevHardUnavailable := !prevFound || prevModel.Disabled
-		if !prevHardUnavailable && bc != nil {
-			if bid := bc.BucketForModel(prevEnumTrim, resolvedPrevLabel); bid != "" {
-				if bc.IsBucketFrozen(bid) || bc.Recent429Count(bid) >= 2 {
-					prevHardUnavailable = true
-				}
-			}
-			if !prevHardUnavailable && isAnthropicModelQuery(nonEmpty(prevEnumTrim, resolvedPrevLabel), models) && bc.IsFamilyExhausted("anthropic") {
-				prevHardUnavailable = true
-			}
-		}
-		if prevHardUnavailable {
-			dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{
-				Requested:      prevEnumTrim,
-				Role:           role,
-				AllowSpillover: true,
-				IsAuto:         false,
-				Buckets:        bc,
-				Congestion:     cong,
-			})
-			if cErr != nil {
-				if errors.Is(cErr, swarm.ErrStrictCrossFamilyExhausted) {
-					return lsclient.ResolvedModel{}, "", cErr
-				}
-			} else if strings.TrimSpace(dec.Resolved.Enum) != "" {
-				candRank := swarm.InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, dec.Alias)
-				if dec.FallbackFrom3P || candRank >= prevRank {
-					note := strings.TrimSpace(dec.Note)
-					if note == "" && dec.Cascaded {
-						note = fmt.Sprintf("cascaded %s -> %s (%s)", nonEmpty(resolvedPrevLabel, prevEnumTrim), dec.Resolved.Label, dec.Alias)
-					}
-					return dec.Resolved, note, nil
-				}
-			}
-		}
-		return lsclient.ResolvedModel{Enum: prevEnumTrim, Label: resolvedPrevLabel}, "", nil
 	}
 
 	isAnthropic := isAnthropicModelQuery(effectiveReq, models)
-	allowSpillover := isAuto || swarm.IsLiteCascadeQuery(reqTrim) || (isAnthropic && bc != nil && bc.IsFamilyExhausted("anthropic"))
+	isFlashTrust := !explicitStrict && isFlashTrustModelQuery(effectiveReq, models, bc)
+	allowSpillover := isAuto || (!explicitStrict && swarm.IsLiteCascadeQuery(reqTrim)) || isFlashTrust || (isAnthropic && bc != nil && bc.IsFamilyExhausted("anthropic"))
 	passIsAuto := strings.EqualFold(effectiveReq, "auto")
 
 	dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{
 		Requested:      effectiveReq,
 		Role:           role,
+		QuotaClass:     quotaClass,
 		CostTier:       costTier,
 		AllowSpillover: allowSpillover,
 		IsAuto:         passIsAuto,

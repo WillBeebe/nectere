@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,12 +30,12 @@ type stubLS struct{}
 
 func (stubLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return []lsclient.ModelInfo{
-		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH"},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH"},
+		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH"},
+		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH"},
 	}, nil
 }
 func (stubLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: q}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: q}, nil
 }
 func (stubLS) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
 	return "conv-1", nil
@@ -302,6 +303,7 @@ func TestServer_SwarmMCPAndHookEndpoints(t *testing.T) {
 }
 
 func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
+	t.Setenv(mcp.EnvModelIcons, "")
 	pluginRoot := t.TempDir()
 	dataDir := t.TempDir()
 	mgr, err := engine.NewManager(stubLS{}, dataDir)
@@ -352,11 +354,24 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="swarm-blockers"`,
 		`id="swarm-title"`,
 		`id="btn-swarm-switcher"`,
+		`id="swarm-lineage-bar"`,
+		`id="swarm-breadcrumb"`,
+		`id="btn-prune-branch"`,
+		`id="menu-swarm-prune"`,
+		`data-subtab="blackboard"`,
+		`id="subtab-blackboard"`,
+		`id="board-channel-pills"`,
+		`id="board-thread-pills"`,
+		`id="btn-verify-tree"`,
+		`id="blackboard-list"`,
 		`id="pipeline-pills"`,
 		`id="dag-launcher"`,
 		`id="confirm-dialog"`,
 		`id="graph-live-region"`,
 		`id="toast-region"`,
+		`data-pref-icon-pack="elements"`,
+		`data-pref-icon-pack="physics"`,
+		`data-pref-icon-pack="text"`,
 	} {
 		if !strings.Contains(indexHTML, want) {
 			t.Errorf("index.html missing %q", want)
@@ -402,11 +417,19 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		".g-node.is-dense",
 		".node-model-pill",
 		".node-model-bg",
+		".node-host-bg",
 		".node-wit-pip",
 		".node-footer-line",
 		".node-footer-gen.is-retry",
 		".dock-chevron",
 		".dock-task.is-dense",
+		`[data-model-tone="h"]`,
+		`[data-model-tone="ne"]`,
+		`[data-model-tone="pro"]`,
+		`[data-model-tone="flash"]`,
+		".node-model-sheen",
+		".node-model-symbol",
+		".node-model-orbit",
 	} {
 		if !strings.Contains(stylesCSS, want) {
 			t.Errorf("styles.css missing %q", want)
@@ -446,10 +469,27 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"__ANTIGRAVITY_SIDECAR_SEARCH__",
 		"requestCredentialRefresh",
 		"createGraphController",
+		"compactHostTag",
 		"clusterGraph",
 		"renderTokenPopover",
 		"waiting_gate",
 		"redactPaths",
+		"getSwarmTree",
+		"pruneSwarm",
+		"getSwarmBlackboard",
+		"renderSwarmBreadcrumb",
+		"data-subswarm-id",
+		"data-dock-toggle",
+		"data-folded-toggle",
+		"buildDockFromChildIds",
+		"buildUsageIndex",
+		"onToggleSubSwarm",
+		"onToggleFoldedDone",
+		"node-token",
+		"released_rationales",
+		"renderSwarmBlackboard",
+		"data-tree-toggle",
+		"include_children=true",
 		"pagehide",
 		"beforeunload",
 		"pageshow",
@@ -460,13 +500,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"MAX_BG_CONCURRENT",
 		"evicted",
 		"recycle",
-		"data-dock-toggle",
-		"data-folded-toggle",
-		"buildDockFromChildIds",
-		"buildUsageIndex",
-		"onToggleSubSwarm",
-		"onToggleFoldedDone",
-		"node-token",
+		"Force complete swarm",
 		"compactModelTag",
 		"buildWitnessPips",
 		"witnessPips",
@@ -475,10 +509,63 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"node-model-pill",
 		"node-footer-line",
 		"dock-chevron",
+		"ELEMENT_MODEL_MAP",
+		"resolveModelBadge",
+		"populateModelBadge",
+		"setModelIconPack",
+		"getPrefs",
+		"savePrefs",
+		"/api/prefs",
 	} {
 		if !strings.Contains(appJS, want) {
 			t.Errorf("app.js missing %q", want)
 		}
+	}
+	jsFontRe := regexp.MustCompile(`font-size\s*[:=]\s*["']?([0-9]+(?:\.[0-9]+)?)`)
+	for _, m := range jsFontRe.FindAllStringSubmatch(appJS, -1) {
+		sz, err := strconv.ParseFloat(m[1], 64)
+		if err == nil && sz < 12.0 {
+			t.Errorf("app.js has sub-12px font-size: %s", m[0])
+		}
+	}
+
+	// Authenticated /api/prefs roundtrip on the same test server.
+	if resp, err := http.Get(ts.URL + "/api/prefs"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauth GET /api/prefs, got %v err=%v", resp, err)
+	} else {
+		resp.Body.Close()
+	}
+	doPrefs := func(method, body string) (int, mcp.UIPrefs) {
+		t.Helper()
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+"/api/prefs", rdr)
+		req.Header.Set("X-Sidecar-Token", "tok")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s /api/prefs failed: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var p mcp.UIPrefs
+		_ = json.NewDecoder(resp.Body).Decode(&p)
+		return resp.StatusCode, p
+	}
+	if code, p := doPrefs(http.MethodGet, ""); code != http.StatusOK || p.ModelIconPack != mcp.ModelIconPackElements {
+		t.Fatalf("GET /api/prefs initial = (%d, %+v), want (200, elements)", code, p)
+	}
+	if code, p := doPrefs(http.MethodPost, `{"model_icon_pack":"physics"}`); code != http.StatusOK || p.ModelIconPack != mcp.ModelIconPackPhysics {
+		t.Fatalf("POST /api/prefs physics = (%d, %+v), want (200, physics)", code, p)
+	}
+	if code, p := doPrefs(http.MethodGet, ""); code != http.StatusOK || p.ModelIconPack != mcp.ModelIconPackPhysics {
+		t.Fatalf("GET /api/prefs roundtrip = (%d, %+v), want (200, physics)", code, p)
+	}
+	if code, p := doPrefs(http.MethodPost, `{"model_icon_pack":"elements"}`); code != http.StatusOK || p.ModelIconPack != mcp.ModelIconPackElements {
+		t.Fatalf("POST /api/prefs elements = (%d, %+v), want (200, elements)", code, p)
 	}
 }
 
@@ -771,13 +858,26 @@ func TestServer_SummariesStatsDiscoveryFinishKillAndStructuredLogs(t *testing.T)
 		t.Fatalf("GET /api/swarms/{id}/discovery failed: %d %s", code, out)
 	}
 
-	// 5. POST /api/swarms/{id}/finish with kill_members=true kills non-coordinator members.
+	// 5. POST /api/swarms/{id}/finish with status=completed rejects without force while
+	// task_one is unclaimed (leaving worker-obs alive), and succeeds with force=true killing worker-obs.
 	code, out = doJSON("POST", "/api/swarms/"+snap.SwarmID+"/finish", map[string]any{
 		"status":       "completed",
 		"kill_members": true,
 	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected POST finish without force to return 400 while task_one is unclaimed, got %d %s", code, out)
+	}
+	cur, ok := swarmMgr.GetSwarm(snap.SwarmID)
+	if !ok || cur == nil || cur.Status != swarm.SwarmStatusActive || cur.Members["worker-obs"] == nil || cur.Members["worker-obs"].State == swarm.MemberStateKilled {
+		t.Fatalf("expected swarm active and worker-obs alive after rejected finish, got ok=%v snap=%+v", ok, cur)
+	}
+	code, out = doJSON("POST", "/api/swarms/"+snap.SwarmID+"/finish", map[string]any{
+		"status":       "completed",
+		"kill_members": true,
+		"force":        true,
+	})
 	if code != http.StatusOK {
-		t.Fatalf("POST finish kill_members failed: %d %s", code, out)
+		t.Fatalf("POST finish kill_members force=true failed: %d %s", code, out)
 	}
 	var finResp struct {
 		Swarm swarm.SwarmSnapshot `json:"swarm"`
@@ -1031,6 +1131,319 @@ func TestServer_ResolveAttentionEmptyAnswersRejected(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "at least one question answer is required") {
 		t.Fatalf("expected 400 from ResolvePendingAttentionAnswers dispatch, got %d %s", resp.StatusCode, string(body))
+	}
+}
+
+type treeStubLS struct {
+	stubLS
+	seq atomic.Int64
+}
+
+func (l *treeStubLS) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
+	n := l.seq.Add(1)
+	return "conv-tree-" + strconv.FormatInt(n, 10), nil
+}
+
+func (l *treeStubLS) GetCascadeTokenUsage(_ context.Context, cid string) (*lsclient.TokenUsage, error) {
+	switch cid {
+	case "conv-root-coord":
+		return &lsclient.TokenUsage{InputTokens: 1000, CacheReadTokens: 200, OutputTokens: 100, ModelCalls: 1}, nil
+	case "conv-tree-1":
+		return &lsclient.TokenUsage{InputTokens: 500, CacheReadTokens: 100, OutputTokens: 50, ModelCalls: 1}, nil
+	case "conv-tree-2":
+		return &lsclient.TokenUsage{InputTokens: 300, CacheReadTokens: 50, OutputTokens: 25, ModelCalls: 1}, nil
+	default:
+		return &lsclient.TokenUsage{InputTokens: 200, CacheReadTokens: 0, OutputTokens: 20, ModelCalls: 1}, nil
+	}
+}
+
+func TestServer_NestedTreePruneVerifyBlackboardAndUsage(t *testing.T) {
+	dir := t.TempDir()
+	ls := &treeStubLS{}
+	swarmMgr, err := swarm.NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer swarmMgr.Close()
+
+	ctx := context.Background()
+	rootCoord := "conv-root-coord"
+	s0, err := swarmMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
+		Title:             "Root Tree Swarm",
+		GoalPurpose:       "Verify Wave 3 server tree/prune/verify/blackboard/usage routes",
+		CoordinatorConvID: rootCoord,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w1, err := swarmMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "w1",
+		Role:         swarm.RoleWorker,
+		Brief:        "Parent worker",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := swarmMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "v1",
+		Role:         swarm.RoleVerifier,
+		Model:        "Gemini 4 Hydrogen (High)",
+		Brief:        "Verifier 1",
+		StartParked:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := swarmMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "v2",
+		Role:         swarm.RoleVerifier,
+		Model:        "Claude Opus 5.5 (High)",
+		Brief:        "Verifier 2",
+		StartParked:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = v1
+	_ = v2
+
+	if _, err := swarmMgr.CreateTask(swarm.CreateTaskRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Name:         "t_parent",
+		Purpose:      "Delegate to child swarm",
+		OwnedPaths:   []string{"pkg/"},
+		Witnesses:    []string{"v1", "v2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := swarmMgr.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: w1.ConversationID,
+		TaskName:     "t_parent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inheritTrue := true
+	s1, err := swarmMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
+		Title:             "Child Branch S1",
+		GoalPurpose:       "Child task execution",
+		CoordinatorConvID: w1.ConversationID,
+		ParentSwarmID:     s0.SwarmID,
+		ParentTaskName:    "t_parent",
+		InheritVerifiers:  &inheritTrue,
+		Budget:            &swarm.TreeBudget{MaxTokens: 10000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw1, err := swarmMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+		SwarmID:      s1.SwarmID,
+		CallerConvID: w1.ConversationID,
+		Name:         "cw1",
+		Role:         swarm.RoleWorker,
+		Brief:        "Child worker",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := swarmMgr.CreateTask(swarm.CreateTaskRequest{
+		SwarmID:      s1.SwarmID,
+		CallerConvID: w1.ConversationID,
+		Name:         "c1",
+		Purpose:      "Child leaf",
+		OwnedPaths:   []string{"pkg/sub/"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := swarmMgr.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID:      s1.SwarmID,
+		CallerConvID: cw1.ConversationID,
+		TaskName:     "c1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := swarmMgr.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: rootCoord,
+		Kind:         swarm.BlackboardKindContract,
+		Domain:       "api",
+		Files:        []string{"pkg/api.go"},
+		Title:        "Root API contract",
+		Body:         "Keep interface stable",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := swarmMgr.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID:      s1.SwarmID,
+		CallerConvID: cw1.ConversationID,
+		Kind:         swarm.BlackboardKindFinding,
+		Domain:       "impl",
+		Files:        []string{"pkg/sub/impl.go"},
+		Title:        "Child finding",
+		Body:         "Verified sub-module",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := swarmMgr.PostBoard(swarm.PostBoardRequest{
+		SwarmID:      s0.SwarmID,
+		CallerConvID: w1.ConversationID,
+		Text:         "contract posted",
+		Channel:      "contracts",
+		ThreadID:     "th-api",
+		Intent:       swarm.BoardIntentContract,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(Config{
+		PluginRoot: t.TempDir(),
+		DataDir:    dir,
+		Token:      "tree-tok",
+		LS:         ls,
+		Swarms:     swarmMgr,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doJSON := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		req.Header.Set("X-Sidecar-Token", "tree-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+
+	// 1. GET /api/swarms/{id}/tree
+	code, out := doJSON("GET", "/api/swarms/"+s0.SwarmID+"/tree", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /tree status=%d body=%s", code, out)
+	}
+	var tree swarm.SwarmTreeNode
+	if err := json.Unmarshal(out, &tree); err != nil {
+		t.Fatal(err)
+	}
+	if tree.Summary.SwarmID != s0.SwarmID || len(tree.Children) != 1 || tree.Children[0].Summary.SwarmID != s1.SwarmID {
+		t.Fatalf("unexpected tree payload: %+v", tree)
+	}
+
+	// 2. GET /api/conversations/{convId}/swarm preserves deepest active + adds memberships
+	code, out = doJSON("GET", "/api/conversations/"+w1.ConversationID+"/swarm", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /conversations/{convId}/swarm status=%d body=%s", code, out)
+	}
+	var byConv struct {
+		Member      string                 `json:"member"`
+		Swarm       swarm.SwarmSnapshot    `json:"swarm"`
+		Memberships []swarm.ConvMembership `json:"memberships"`
+	}
+	if err := json.Unmarshal(out, &byConv); err != nil {
+		t.Fatal(err)
+	}
+	if byConv.Swarm.SwarmID != s1.SwarmID || byConv.Member != swarm.RoleCoordinator || len(byConv.Memberships) != 2 {
+		t.Fatalf("expected deepest active S1 + 2 memberships, got swarm=%s member=%s memberships=%+v",
+			byConv.Swarm.SwarmID, byConv.Member, byConv.Memberships)
+	}
+
+	// 3. GET /api/swarms/{id}/blackboard (with and without ancestors)
+	code, out = doJSON("GET", "/api/swarms/"+s1.SwarmID+"/blackboard?include_ancestors=true", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /blackboard status=%d body=%s", code, out)
+	}
+	var bbResp struct {
+		SwarmID string                  `json:"swarm_id"`
+		Entries []swarm.BlackboardEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(out, &bbResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(bbResp.Entries) != 2 {
+		t.Fatalf("expected 2 blackboard entries (root contract + child finding), got %d: %+v", len(bbResp.Entries), bbResp.Entries)
+	}
+	code, out = doJSON("GET", "/api/swarms/"+s1.SwarmID+"/blackboard?kind=finding&domain=impl&file=pkg/sub/&include_ancestors=false", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET filtered /blackboard status=%d body=%s", code, out)
+	}
+	bbResp.Entries = nil
+	if err := json.Unmarshal(out, &bbResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(bbResp.Entries) != 1 || bbResp.Entries[0].Title != "Child finding" {
+		t.Fatalf("expected 1 filtered child finding, got %+v", bbResp.Entries)
+	}
+
+	// 4. GET /api/swarms/{id}/board channel/thread filter
+	code, out = doJSON("GET", "/api/swarms/"+s0.SwarmID+"/board?channel=contracts&thread_id=th-api", nil)
+	if code != http.StatusOK || !strings.Contains(string(out), "contract posted") {
+		t.Fatalf("GET filtered /board failed: %d %s", code, out)
+	}
+
+	// 5. GET /api/swarms/{id}/usage?include_children=true deduplicates shared w1
+	code, out = doJSON("GET", "/api/swarms/"+s0.SwarmID+"/usage?include_children=true", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /usage?include_children=true status=%d body=%s", code, out)
+	}
+	var uRep UsageReport
+	if err := json.Unmarshal(out, &uRep); err != nil {
+		t.Fatal(err)
+	}
+	// Unique convs: rootCoord (1000) + w1/conv-tree-1 (500) + v1/conv-tree-2 (300) + v2/conv-tree-3 (200) + cw1/conv-tree-4 (200) = 2200 input tokens across 5 unique convs.
+	if uRep.Conversations != 5 || uRep.Total.InputTokens != 2200 {
+		t.Fatalf("unexpected tree usage report: %+v", uRep)
+	}
+
+	// 6. POST /api/swarms/{id}/prune marks S1 pruned with incomplete task return
+	code, out = doJSON("POST", "/api/swarms/"+s1.SwarmID+"/prune", map[string]any{
+		"reason":       "branch_superseded",
+		"keep_partial": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST /prune status=%d body=%s", code, out)
+	}
+	var pruneResp struct {
+		Swarm swarm.SwarmSnapshot `json:"swarm"`
+	}
+	if err := json.Unmarshal(out, &pruneResp); err != nil {
+		t.Fatal(err)
+	}
+	if pruneResp.Swarm.Status != swarm.SwarmStatusPruned || pruneResp.Swarm.PruneReason != "branch_superseded" {
+		t.Fatalf("expected pruned swarm with reason, got status=%s reason=%s", pruneResp.Swarm.Status, pruneResp.Swarm.PruneReason)
+	}
+
+	// 7. POST /api/swarms/{id}/verify {"recursive": true} invokes VerifySwarmTree
+	code, out = doJSON("POST", "/api/swarms/"+s0.SwarmID+"/verify", map[string]any{
+		"recursive": true,
+		"raw":       false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST /verify recursive status=%d body=%s", code, out)
+	}
+	var verifyRep swarm.SwarmProofReport
+	if err := json.Unmarshal(out, &verifyRep); err != nil {
+		t.Fatal(err)
+	}
+	if verifyRep.SwarmID != s0.SwarmID || !verifyRep.GoalPlanVerified {
+		t.Fatalf("unexpected recursive verify report: %+v", verifyRep)
 	}
 }
 

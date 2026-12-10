@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func TestEngineTelemetry_TaskPhaseDurationsLifecycleAndDownstreamUnlock(t *testing.T) {

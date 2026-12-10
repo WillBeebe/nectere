@@ -73,6 +73,8 @@ func main() {
 		cmdSwarm(args)
 	case "workspace":
 		cmdWorkspace(args)
+	case "context-serve":
+		cmdContextServe(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage()
@@ -99,15 +101,16 @@ Commands:
   resume <run_id> [--wait]               Resume a failed/cancelled run from checkpoint
   swarm list [--json]                    List interactive Nexum Swarms
   swarm status <swarm_id> [--json]       Inspect members, Nexum tasks, Accords, and store stats
-  swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats() and DiscoverGoal telemetry
+  swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats(), ShardedGoalStore, Consensus & DiscoverGoal telemetry
   swarm board <swarm_id> [--since N]     Read the unified Two-Plane Swarm Board
   swarm tree <swarm_id> [--json]         Inspect nested swarm hierarchy & budget
-  swarm verify [--recursive] <id> [--raw] Verify Nexum proofs & GMR tallies
+  swarm verify [--recursive] <id> [--raw] [--pretty] Verify Nexum v2+v3 proofs, CausalSoD, EpochChain & tallies
   swarm prune <child_id> [--reason R]    Prune a child swarm branch (--keep-partial=true)
-  swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members)
+  swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members, --force)
   workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
   workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
-  workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message`)
+  workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message
+  context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0`)
 }
 
 func cmdValidate(args []string) {
@@ -541,16 +544,25 @@ func cmdSwarm(args []string) {
 	case "verify":
 		id, flagArgs := splitSwarmArgs(rest, nil)
 		if id == "" {
-			fatalf("usage: dag-ctl swarm verify [--recursive] <swarm_id> [--raw]")
+			fatalf("usage: dag-ctl swarm verify [--recursive] <swarm_id> [--raw] [--pretty]")
 		}
 		fs := flag.NewFlagSet("swarm verify", flag.ExitOnError)
 		rawProofs := fs.Bool("raw", false, "include raw Nexum handoff/accord JSON")
 		recursive := fs.Bool("recursive", false, "recursively verify nested child swarm tree")
+		pretty := fs.Bool("pretty", false, "human-readable summary of Nexum v2/v3 cryptographic checks")
 		_ = fs.Parse(flagArgs)
-		mustPrintJSON(apiRequest("POST", "/api/swarms/"+id+"/verify", map[string]any{
+		raw, err := apiRequest("POST", "/api/swarms/"+id+"/verify", map[string]any{
 			"raw":       *rawProofs,
 			"recursive": *recursive,
-		}))
+		})
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if *pretty {
+			printSwarmVerifyPretty(raw)
+			return
+		}
+		mustPrintJSON(raw, nil)
 	case "prune":
 		id, flagArgs := splitSwarmArgs(rest, map[string]bool{"reason": true})
 		if id == "" {
@@ -566,16 +578,18 @@ func cmdSwarm(args []string) {
 		}))
 	case "finish":
 		if len(rest) < 1 {
-			fatalf("usage: dag-ctl swarm finish <swarm_id> [--status completed|cancelled] [--kill-members]")
+			fatalf("usage: dag-ctl swarm finish <swarm_id> [--status completed|cancelled] [--kill-members] [--force]")
 		}
 		id := rest[0]
 		fs := flag.NewFlagSet("swarm finish", flag.ExitOnError)
 		status := fs.String("status", "completed", "terminal status (completed|cancelled)")
 		killMembers := fs.Bool("kill-members", false, "kill all non-coordinator members before finishing")
+		force := fs.Bool("force", false, "allow status=completed even when non-terminal tasks or open accords remain")
 		_ = fs.Parse(rest[1:])
 		mustPrintJSON(apiRequest("POST", "/api/swarms/"+id+"/finish", map[string]any{
 			"status":       *status,
 			"kill_members": *killMembers,
+			"force":        *force,
 		}))
 	default:
 		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish)", sub)
@@ -586,6 +600,31 @@ func printSwarmStatsPretty(raw []byte) {
 	var resp struct {
 		SwarmID    string `json:"swarm_id"`
 		StoreStats *struct {
+			GoalStoreMode string `json:"goal_store_mode"`
+			ShardCount    int    `json:"shard_count"`
+			ShardedTasks  int    `json:"sharded_tasks"`
+			ShardedBytes  int64  `json:"sharded_bytes"`
+			ConsensusMode string `json:"consensus_mode"`
+			EpochHeight   uint64 `json:"epoch_height"`
+			EpochHead     string `json:"epoch_head"`
+			StateRoot     string `json:"state_root"`
+			Sharded       *struct {
+				Enabled         bool   `json:"enabled"`
+				Backend         string `json:"backend"`
+				ShardCount      int    `json:"shard_count"`
+				MaxShardBytes   int64  `json:"max_shard_bytes"`
+				TotalShardBytes int64  `json:"total_shard_bytes"`
+				AvgShardBytes   int64  `json:"avg_shard_bytes"`
+				TotalTasks      int    `json:"total_tasks"`
+				PendingTasks    int    `json:"pending_tasks"`
+				ReadyTasks      int    `json:"ready_tasks"`
+				CompletedTasks  int    `json:"completed_tasks"`
+				LogAppends      int64  `json:"log_appends"`
+				Compactions     int64  `json:"compactions"`
+				HeapAllocBytes  uint64 `json:"heap_alloc_bytes"`
+				CacheBytes      int64  `json:"cache_bytes"`
+				SQLitePageBytes int64  `json:"sqlite_page_bytes"`
+			} `json:"sharded"`
 			Total struct {
 				LockAcquisitions uint64 `json:"lock_acquisitions"`
 				CheckpointReads  uint64 `json:"checkpoint_reads"`
@@ -609,9 +648,25 @@ func printSwarmStatsPretty(raw []byte) {
 		return
 	}
 	if resp.StoreStats != nil {
-		t := resp.StoreStats.Total
+		ss := resp.StoreStats
+		t := ss.Total
 		fmt.Printf("StoreStats: reads=%d writes=%d cache_hits=%d cache_misses=%d locks=%d dir_syncs=%d\n",
 			t.CheckpointReads, t.CheckpointWrites, t.CacheHits, t.CacheMisses, t.LockAcquisitions, t.DirSyncOps)
+		if ss.GoalStoreMode == "sharded" || (ss.Sharded != nil && ss.Sharded.Enabled) {
+			sh := ss.Sharded
+			if sh != nil {
+				fmt.Printf("ShardedGoalStore: mode=%s backend=%s shards=%d tasks=%d (pending=%d ready=%d completed=%d) bytes=%d (max_shard=%d avg=%d) appends=%d compact=%d heap=%d cache=%d\n",
+					nonEmptyStr(ss.GoalStoreMode, "sharded"), sh.Backend, sh.ShardCount, sh.TotalTasks, sh.PendingTasks, sh.ReadyTasks, sh.CompletedTasks,
+					sh.TotalShardBytes, sh.MaxShardBytes, sh.AvgShardBytes, sh.LogAppends, sh.Compactions, sh.HeapAllocBytes, sh.CacheBytes)
+			} else {
+				fmt.Printf("ShardedGoalStore: mode=%s shards=%d tasks=%d bytes=%d\n",
+					ss.GoalStoreMode, ss.ShardCount, ss.ShardedTasks, ss.ShardedBytes)
+			}
+		}
+		if (ss.ConsensusMode != "" && ss.ConsensusMode != "single") || ss.EpochHeight > 0 {
+			fmt.Printf("Consensus: mode=%s epoch=#%d head=%s state_root=%s\n",
+				ss.ConsensusMode, ss.EpochHeight, shortStr(ss.EpochHead, 12), shortStr(ss.StateRoot, 12))
+		}
 	}
 	if resp.Discovery != nil {
 		d := resp.Discovery
@@ -631,6 +686,65 @@ func printSwarmStatsPretty(raw []byte) {
 	}
 }
 
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+func printSwarmVerifyPretty(raw []byte) {
+	var rep struct {
+		SwarmID            string `json:"swarm_id"`
+		ProtocolVersion    int    `json:"protocol_version"`
+		GoalStoreMode      string `json:"goal_store_mode"`
+		ConsensusMode      string `json:"consensus_mode"`
+		GoalPlanVerified   bool   `json:"goal_plan_verified"`
+		CausalSoDVerified  bool   `json:"causal_sod_verified"`
+		EpochChainVerified bool   `json:"epoch_chain_verified"`
+		EpochHeight        uint64 `json:"epoch_height"`
+		StateRoot          string `json:"state_root"`
+		ShardCount         int    `json:"shard_count"`
+		AllVerified        bool   `json:"all_verified"`
+		TotalChecked       int    `json:"total_checked"`
+		Items              []struct {
+			Kind     string `json:"kind"`
+			Name     string `json:"name"`
+			Outcome  string `json:"outcome"`
+			Head     string `json:"head"`
+			Verified bool   `json:"verified"`
+			Error    string `json:"error"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		fmt.Println(string(raw))
+		return
+	}
+	verdict := "PASS"
+	if !rep.AllVerified {
+		verdict = "FAIL"
+	}
+	fmt.Printf("Verify [%s]: swarm=%s checked=%d goal_plan=%t", verdict, rep.SwarmID, rep.TotalChecked, rep.GoalPlanVerified)
+	if rep.ProtocolVersion >= 3 || rep.GoalStoreMode == "sharded" || (rep.ConsensusMode != "" && rep.ConsensusMode != "single") {
+		fmt.Printf(" protocol=v%d goal_store=%s shards=%d consensus=%s causal_sod=%t epoch_chain=%t epoch=#%d root=%s",
+			rep.ProtocolVersion, nonEmptyStr(rep.GoalStoreMode, "default"), rep.ShardCount,
+			nonEmptyStr(rep.ConsensusMode, "single"), rep.CausalSoDVerified, rep.EpochChainVerified,
+			rep.EpochHeight, shortStr(rep.StateRoot, 12))
+	}
+	fmt.Println()
+	for _, it := range rep.Items {
+		st := "OK"
+		if !it.Verified {
+			st = "ERR"
+		}
+		fmt.Printf("  [%-3s] %-26s %-26s outcome=%-16s head=%s", st, it.Kind, it.Name, it.Outcome, shortStr(it.Head, 12))
+		if it.Error != "" {
+			fmt.Printf(" err=%s", it.Error)
+		}
+		fmt.Println()
+	}
+}
+
 func printSwarmPretty(raw []byte) {
 	var resp struct {
 		ReadyTasks []string `json:"ready_tasks"`
@@ -643,6 +757,11 @@ func printSwarmPretty(raw []byte) {
 			NexumGoalID      string `json:"nexum_goal_id"`
 			NexumPlanHead    string `json:"nexum_plan_head"`
 			BoardSeq         uint64 `json:"board_seq"`
+			ProtocolVersion  int    `json:"protocol_version"`
+			GoalStoreMode    string `json:"goal_store_mode"`
+			ConsensusMode    string `json:"consensus_mode"`
+			EpochHeight      uint64 `json:"epoch_height"`
+			StateRoot        string `json:"state_root"`
 			Members          map[string]struct {
 				Name          string `json:"name"`
 				Role          string `json:"role"`
@@ -679,6 +798,11 @@ func printSwarmPretty(raw []byte) {
 	sw := resp.Swarm
 	fmt.Printf("Swarm: %s | %s [%s] policy=%s\n", sw.SwarmID, sw.Title, sw.Status, sw.PermissionPolicy)
 	fmt.Printf("Nexum GoalID=%s PlanHead=%s Board=#%d\n", shortStr(sw.NexumGoalID, 16), shortStr(sw.NexumPlanHead, 16), sw.BoardSeq)
+	if sw.ProtocolVersion >= 3 || sw.GoalStoreMode == "sharded" || (sw.ConsensusMode != "" && sw.ConsensusMode != "single") || sw.EpochHeight > 0 {
+		fmt.Printf("Nexum v3: protocol=v%d goal_store=%s consensus=%s epoch=#%d state_root=%s\n",
+			sw.ProtocolVersion, nonEmptyStr(sw.GoalStoreMode, "default"), nonEmptyStr(sw.ConsensusMode, "single"),
+			sw.EpochHeight, shortStr(sw.StateRoot, 12))
+	}
 	if len(sw.Members) > 0 {
 		fmt.Println("Members:")
 		for _, mem := range sw.Members {
@@ -722,7 +846,7 @@ func printSwarmPretty(raw []byte) {
 func loadRuntime() (*mcp.RuntimeInfo, error) {
 	rt, _, err := mcp.DiscoverRuntime()
 	if err != nil {
-		return nil, fmt.Errorf("discover dag-runner runtime (is the nectere plugin enabled?): %w", err)
+		return nil, fmt.Errorf("discover dag-runner runtime (is the nectere / Nectere plugin enabled?): %w", err)
 	}
 	return rt, nil
 }

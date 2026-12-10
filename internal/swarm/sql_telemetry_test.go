@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type sqlTestSink struct {

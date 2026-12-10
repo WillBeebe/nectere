@@ -720,6 +720,43 @@
     };
   }
 
+  function getSwarmTree(swarmId) {
+    return api(`/api/swarms/${encodeURIComponent(swarmId)}/tree`, { method: 'GET' });
+  }
+
+  function pruneSwarm(swarmId, { reason = '', keepPartial = true } = {}) {
+    return api(`/api/swarms/${encodeURIComponent(swarmId)}/prune`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, keep_partial: keepPartial }),
+    });
+  }
+
+  function verifySwarm(swarmId, { raw = false, recursive = false } = {}) {
+    return api(`/api/swarms/${encodeURIComponent(swarmId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ raw, recursive }),
+    });
+  }
+
+  function getSwarmBlackboard(swarmId, opts = {}) {
+    const params = new URLSearchParams();
+    if (opts.kind) params.set('kind', opts.kind);
+    if (opts.domain) params.set('domain', opts.domain);
+    if (opts.status) params.set('status', opts.status);
+    if (opts.file) params.set('file', opts.file);
+    if (opts.sinceSeq) params.set('since_seq', String(opts.sinceSeq));
+    if (opts.limit) params.set('limit', String(opts.limit));
+    if (typeof opts.includeAncestors === 'boolean') {
+      params.set('include_ancestors', opts.includeAncestors ? 'true' : 'false');
+    }
+    const qs = params.toString();
+    return api(`/api/swarms/${encodeURIComponent(swarmId)}/blackboard${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  }
+
+  function getSwarmUsage(swarmId, includeChildren = true) {
+    return api(`/api/swarms/${encodeURIComponent(swarmId)}/usage${includeChildren ? '?include_children=true' : ''}`, { method: 'GET' });
+  }
+
   function listWorkspaces(ws = '') {
     const params = new URLSearchParams();
     if (ws) params.set('ws', String(ws));
@@ -746,6 +783,22 @@
     });
   }
 
+  function getPrefs() {
+    return api('/api/prefs', { method: 'GET' });
+  }
+
+  function savePrefs(prefs = {}) {
+    const payload = { ...(prefs || {}) };
+    if (payload.model_icon_pack === undefined && payload.modelIconPack !== undefined) {
+      payload.model_icon_pack = payload.modelIconPack;
+      delete payload.modelIconPack;
+    }
+    return api('/api/prefs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   N.api = {
     urlParams,
     isAuxView,
@@ -758,8 +811,15 @@
     setTabTitle,
     requestCredentialRefresh,
     createEventStream,
+    getSwarmTree,
+    pruneSwarm,
+    verifySwarm,
+    getSwarmBlackboard,
+    getSwarmUsage,
     listWorkspaces,
     getWorkspaceEvents,
     sendWorkspaceMessage,
+    getPrefs,
+    savePrefs,
   };
 })(window);

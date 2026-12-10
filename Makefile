@@ -17,6 +17,14 @@ build:
 	GOCACHE=$(GOCACHE) go build -o bin/dag-ctl ./cmd/dag-ctl
 	GOCACHE=$(GOCACHE) go build -o bin/nectere-mcp ./cmd/nectere-mcp
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-hook ./cmd/nectere-hook
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-pacer ./cmd/nectere-pacer
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-actuator ./cmd/nectere-actuator
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 
 test:
 	GOCACHE=$(GOCACHE) go test -v ./...
@@ -42,15 +50,27 @@ define package_target
 	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -o "$$STAGE/bin/dag-ctl" ./cmd/dag-ctl; \
 	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -o "$$STAGE/bin/nectere-mcp" ./cmd/nectere-mcp; \
 	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-hook" ./cmd/nectere-hook; \
-	chmod +x "$$STAGE/sidecars/dag_runner/dag-runner" "$$STAGE/bin/dag-ctl" "$$STAGE/bin/nectere-mcp" "$$STAGE/bin/nectere-hook"; \
-	cp plugin.json README.md LICENSE mcp_config.json hooks.json "$$STAGE/"; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-gate-witness" ./cmd/nectere-gate-witness; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-proof-verifier" ./cmd/nectere-proof-verifier; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-pacer" ./cmd/nectere-pacer; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-budget-treasurer" ./cmd/nectere-budget-treasurer; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-liveness-detector" ./cmd/nectere-liveness-detector; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-actuator" ./cmd/nectere-actuator; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-mesh-broker" ./cmd/nectere-mesh-broker; \
+	CGO_ENABLED=0 GOOS=$(1) GOARCH=$(2) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o "$$STAGE/bin/nectere-event-sentinel" ./cmd/nectere-event-sentinel; \
+	chmod +x "$$STAGE/sidecars/dag_runner/dag-runner" "$$STAGE/bin/dag-ctl" "$$STAGE/bin/nectere-mcp" "$$STAGE/bin/nectere-hook" "$$STAGE/bin/nectere-gate-witness" "$$STAGE/bin/nectere-proof-verifier" "$$STAGE/bin/nectere-pacer" "$$STAGE/bin/nectere-budget-treasurer" "$$STAGE/bin/nectere-liveness-detector" "$$STAGE/bin/nectere-actuator" "$$STAGE/bin/nectere-mesh-broker" "$$STAGE/bin/nectere-event-sentinel"; \
+	cp plugin.json README.md LICENSE mcp_config.json hooks.json .runtime_version "$$STAGE/"; \
 	cp sidecars/dag_runner/sidecar.json "$$STAGE/sidecars/dag_runner/"; \
-	cp -R assets skills pipelines "$$STAGE/"; \
+	cp -R assets rules skills pipelines "$$STAGE/"; \
 	for d in agents/*/; do \
+		[ -d "$$d" ] || continue; \
 		name=$$(basename "$$d"); \
 		if [ -f "$$d/agent.md" ]; then \
 			mkdir -p "$$STAGE/agents/$$name"; \
 			cp "$$d/agent.md" "$$STAGE/agents/$$name/agent.md"; \
+		elif [ -f "$$d/agent.json" ]; then \
+			mkdir -p "$$STAGE/agents/$$name"; \
+			cp "$$d/agent.json" "$$STAGE/agents/$$name/agent.json"; \
 		fi; \
 	done; \
 	tar -czf "$$TARBALL" -C "$(DIST_DIR)/staging/$(1)-$(2)" "$(PLUGIN_NAME)"; \
@@ -84,4 +104,4 @@ dist-all: dist-darwin-arm64 dist-darwin-amd64 dist-linux-amd64 dist-linux-arm64
 	@echo "Generated $(DIST_DIR)/SHA256SUMS"
 
 clean:
-	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook $(DIST_DIR)
+	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel $(DIST_DIR)

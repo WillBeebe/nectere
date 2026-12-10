@@ -1,5 +1,5 @@
 // Command nectere-hook handles Antigravity lifecycle hooks (SessionStart, PreToolUse,
-// PreInvocation, PostToolUse, Stop) for Nectere Nexum Swarms.
+// PreInvocation, Stop) for Nectere Nexum Swarms.
 //
 // Performance invariant: zero internal/swarm, Nexum, or net/http link dependencies;
 // for any conversation NOT enrolled in an active Nectere swarm (or enrolled with no
@@ -326,7 +326,7 @@ func shouldSkipPreInvocation(meta activeconv.Meta) bool {
 			return false
 		}
 		for _, entry := range meta.Swarms {
-			if entry.RelevantBoardSeq > entry.LastSeenSeq || entry.HasPendingAction {
+			if entry.RelevantBoardSeq > entry.LastSeenSeq || entry.HasPendingAction || entry.LastSeenSeq == 0 {
 				return false
 			}
 		}

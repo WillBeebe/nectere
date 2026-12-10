@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type scaleMockLS struct {
@@ -42,24 +42,22 @@ func newScaleMockLS() *scaleMockLS {
 
 func (f *scaleMockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return []lsclient.ModelInfo{
-		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH"},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MED"},
-		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE"},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH"},
+		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH"},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_GEMINI_FLASH_NEXT"},
+		{Label: "Gemini 3.5 Flash Lite", ModelEnum: "MODEL_GEMINI_FLASH_LITE"},
+		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH"},
 	}, nil
 }
 
 func (f *scaleMockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
 	low := strings.ToLower(q)
 	switch {
-	case strings.Contains(low, "neon"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
+	case strings.Contains(low, "pro"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	case strings.Contains(low, "lite"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_FLASH_LITE", Label: "Gemini 4 Flash Lite"}, nil
-	case strings.Contains(low, "medium"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_MED", Label: "Gemini 4 Hydrogen (Medium)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next"}, nil
 	}
 }
 
@@ -161,12 +159,8 @@ func TestScale50Members100Tasks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	defer mgr.Close()
+	t.Cleanup(func() { mgr.Close() })
 	mgr.SetTimingForTests(50*time.Millisecond, 25*time.Millisecond)
-	mgr.watchdog.mu.Lock()
-	mgr.watchdog.lastPeriodicAt = time.Now()
-	mgr.watchdog.periodicInterval = time.Hour // keep fixed verifier-1..4 roster intact across 100 tasks + 50-voter Accord
-	mgr.watchdog.mu.Unlock()
 
 	coordConv := "conv-coord-scale"
 	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
@@ -186,6 +180,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 		CallerConvID: coordConv,
 		Name:         "lead-planner",
 		Role:         RolePlanner,
+		Permissions:  []string{PermitAssignWitnesses},
 		Model:        "neon-xhigh",
 		Brief:        "Plan and assign 100 tasks across 45 workers",
 	})
@@ -198,7 +193,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 		Name:         "worker",
 		N:            45,
 		Role:         RoleWorker,
-		Model:        "hydrogen-medium",
+		Model:        "flash-next",
 		Brief:        "Execute assigned micro-tasks with SHA-256 evidence",
 	})
 	if err != nil {
@@ -510,13 +505,14 @@ func TestScale50Members100Tasks(t *testing.T) {
 	t.Logf("Resolved 50-voter PUBLIC Accord (with dynamic proposal + veto) in %v", time.Since(tPub))
 
 	// 8. SEALED PAILLIER Accord with option guard disqualification + evidence-cited VETO + MID-ACCORD RESTART!
-	//    Full mode tests all 50 voters; -short mode tests 10 sealed voters so -race CI stays fast.
+	//    Full mode tests all 50 voters; -short mode tests 4 sealed voters so 3072-bit -race CI stays fast.
 	tSeal := time.Now()
 	sealedVoters := allVoters
 	if testing.Short() {
-		sealedVoters = allVoters[:10]
+		sealedVoters = allVoters[:4]
 	}
 	splitIdx := len(sealedVoters) / 2
+	vetoIdx := splitIdx - 1
 	autoRes := false
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:       swarmID,
@@ -553,7 +549,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 					Position:     nex.BallotApprove,
 					Rationale:    fmt.Sprintf("%s sealed ballot #%d", label, i+1),
 				}
-				if i == 4 {
+				if i == vetoIdx {
 					req.VetoOptionID = "opt_vetoed_sealed"
 					req.VetoEvidenceIDs = []string{"t001"}
 				}
@@ -578,10 +574,6 @@ func TestScale50Members100Tasks(t *testing.T) {
 	}
 	defer mgr2.Close()
 	mgr2.SetTimingForTests(50*time.Millisecond, 25*time.Millisecond)
-	mgr2.watchdog.mu.Lock()
-	mgr2.watchdog.lastPeriodicAt = time.Now()
-	mgr2.watchdog.periodicInterval = time.Hour
-	mgr2.watchdog.mu.Unlock()
 
 	// Remaining sealed ballots concurrently after restart!
 	castSealedRange(mgr2, splitIdx, len(sealedVoters), "post-restart")
@@ -761,13 +753,14 @@ func TestLiveDogfoodRegressions(t *testing.T) {
 	}
 
 	// 2. fork_from must pass ForkStepIndex == StepCount - 1 (scaleMockLS returns StepCount=3 -> want ForkStepIndex=2).
+	// Note: bb-21 forbids RoleVerifier from using fork_from; sibling RoleWorker fork_from remains allowed (KV-prefix priming).
 	v1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
 		Name:         "v1",
-		Role:         RoleVerifier,
+		Role:         RoleWorker,
 		ForkFrom:     "w1",
-		Brief:        "Forked verifier",
+		Brief:        "Forked sibling worker",
 	})
 	if err != nil {
 		t.Fatalf("SpawnMember(fork_from): %v", err)

@@ -1,0 +1,916 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nectere Proof Card</title>
+<style>
+  :root {
+    --fb-bg-primary: #ffffff;
+    --fb-bg-secondary: #f6f8fa;
+    --fb-bg-tertiary: #eef1f5;
+    --fb-text-primary: #1f2328;
+    --fb-text-secondary: #59636e;
+    --fb-text-tertiary: #6e7781;
+    --fb-border-primary: #d0d7de;
+    --fb-border-secondary: #e2e8f0;
+    --fb-ok-bg: #e6f4ea;
+    --fb-ok-fg: #137333;
+    --fb-ok-bd: #81c995;
+    --fb-warn-bg: #fef7e0;
+    --fb-warn-fg: #a15500;
+    --fb-warn-bd: #f6c95b;
+    --fb-err-bg: #fce8e6;
+    --fb-err-fg: #c5221f;
+    --fb-err-bd: #f28b82;
+    --fb-info-bg: #e8f0fe;
+    --fb-info-fg: #1967d2;
+    --fb-info-bd: #8ab4f8;
+    --fb-sealed-bg: #f3e8fd;
+    --fb-sealed-fg: #6b21a8;
+    --fb-sealed-bd: #c084fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --fb-bg-primary: #111318;
+      --fb-bg-secondary: #161a23;
+      --fb-bg-tertiary: #1f2430;
+      --fb-text-primary: #e8eaed;
+      --fb-text-secondary: #9aa0a6;
+      --fb-text-tertiary: #80868b;
+      --fb-border-primary: #2d3444;
+      --fb-border-secondary: #242a37;
+      --fb-ok-bg: #132a1c;
+      --fb-ok-fg: #81c995;
+      --fb-ok-bd: #2e6b40;
+      --fb-warn-bg: #2b2110;
+      --fb-warn-fg: #fdd663;
+      --fb-warn-bd: #6b4e16;
+      --fb-err-bg: #2e1717;
+      --fb-err-fg: #f28b82;
+      --fb-err-bd: #6e2b27;
+      --fb-info-bg: #16243a;
+      --fb-info-fg: #8ab4f8;
+      --fb-info-bd: #2b4c7e;
+      --fb-sealed-bg: #241736;
+      --fb-sealed-fg: #d8b4fe;
+      --fb-sealed-bd: #582f8c;
+    }
+  }
+  :root[data-theme="dark"] {
+    --fb-bg-primary: #111318;
+    --fb-bg-secondary: #161a23;
+    --fb-bg-tertiary: #1f2430;
+    --fb-text-primary: #e8eaed;
+    --fb-text-secondary: #9aa0a6;
+    --fb-text-tertiary: #80868b;
+    --fb-border-primary: #2d3444;
+    --fb-border-secondary: #242a37;
+    --fb-ok-bg: #132a1c;
+    --fb-ok-fg: #81c995;
+    --fb-ok-bd: #2e6b40;
+    --fb-warn-bg: #2b2110;
+    --fb-warn-fg: #fdd663;
+    --fb-warn-bd: #6b4e16;
+    --fb-err-bg: #2e1717;
+    --fb-err-fg: #f28b82;
+    --fb-err-bd: #6e2b27;
+    --fb-info-bg: #16243a;
+    --fb-info-fg: #8ab4f8;
+    --fb-info-bd: #2b4c7e;
+    --fb-sealed-bg: #241736;
+    --fb-sealed-fg: #d8b4fe;
+    --fb-sealed-bd: #582f8c;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--color-background-primary, var(--fb-bg-primary));
+    color: var(--color-text-primary, var(--fb-text-primary));
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  #app {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 150px;
+  }
+  .hdr {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hdr-title {
+    font-size: 15px;
+    font-weight: var(--font-weight-semibold, 600);
+    margin: 0;
+  }
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+    font-size: 12px;
+  }
+  .mono {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+    font-size: 12px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--border-radius-full, 999px);
+    font-size: 12px;
+    font-weight: var(--font-weight-medium, 500);
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+    white-space: nowrap;
+  }
+  .pill-ok {
+    background: var(--color-background-success, var(--fb-ok-bg));
+    color: var(--color-text-success, var(--fb-ok-fg));
+    border-color: var(--color-border-success, var(--fb-ok-bd));
+  }
+  .pill-warn {
+    background: var(--color-background-warning, var(--fb-warn-bg));
+    color: var(--color-text-warning, var(--fb-warn-fg));
+    border-color: var(--color-border-warning, var(--fb-warn-bd));
+  }
+  .pill-err {
+    background: var(--color-background-danger, var(--fb-err-bg));
+    color: var(--color-text-danger, var(--fb-err-fg));
+    border-color: var(--color-border-danger, var(--fb-err-bd));
+  }
+  .pill-info {
+    background: var(--color-background-info, var(--fb-info-bg));
+    color: var(--color-text-info, var(--fb-info-fg));
+    border-color: var(--color-border-info, var(--fb-info-bd));
+  }
+  .pill-sealed {
+    background: var(--fb-sealed-bg);
+    color: var(--fb-sealed-fg);
+    border-color: var(--fb-sealed-bd);
+  }
+  .summary-card {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-md, 8px);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sec-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: var(--font-weight-semibold, 600);
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin-bottom: 4px;
+  }
+  .list-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+  .row {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .row-name {
+    font-weight: var(--font-weight-semibold, 600);
+    font-size: 13px;
+  }
+  .guard-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .alert-box {
+    background: var(--color-background-danger, var(--fb-err-bg));
+    border: 1px solid var(--color-border-danger, var(--fb-err-bd));
+    color: var(--color-text-danger, var(--fb-err-fg));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+  .text-fallback {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 8px 10px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+  }
+  .btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  button {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: var(--font-weight-medium, 500);
+    line-height: 1.25;
+    padding: 5px 10px;
+    border-radius: var(--border-radius-sm, 6px);
+    border: 1px solid var(--color-border-primary, var(--fb-border-primary));
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    color: var(--color-text-primary, var(--fb-text-primary));
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    background: var(--color-background-tertiary, var(--fb-bg-tertiary));
+  }
+  button:focus-visible {
+    outline: 2px solid var(--color-ring-primary, var(--fb-info-fg));
+    outline-offset: 1px;
+  }
+  button.primary {
+    background: var(--color-background-info, var(--fb-info-bg));
+    color: var(--color-text-info, var(--fb-info-fg));
+    border-color: var(--color-border-info, var(--fb-info-bd));
+  }
+  button:disabled { opacity: 0.6; cursor: default; }
+  button[hidden] { display: none; }
+  .status-note {
+    font-size: 12px;
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+  }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite">
+  <div id="content">
+    <div class="summary-card">
+      <div class="hdr-title">Cryptographic Proof Bundle</div>
+      <div class="meta-row">Waiting for proof verification bundle…</div>
+    </div>
+  </div>
+  <footer class="actions">
+    <div class="btn-group">
+      <button type="button" id="btn-board" class="primary">Open Nectere Board</button>
+      <button type="button" id="btn-refresh">Refresh</button>
+      <button type="button" id="btn-attach" aria-label="Attach context to prompt" hidden>Attach to prompt</button>
+    </div>
+    <span id="action-note" class="status-note"></span>
+  </footer>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  const PROTOCOL_VERSION = "2026-01-26";
+  const AUX_PANE_URI = "sidecar://nectere/dag_runner/?view=aux";
+  const REFRESH_TOOL = "nex_proof_export";
+
+  let nextId = 1;
+  const pending = new Map();
+  let hostCapabilities = {};
+  let hostContext = {};
+  let lastToolInput = null;
+  let lastToolResult = null;
+  let resizeObserver = null;
+  let resizeScheduled = false;
+  let lastW = 0;
+  let lastH = 0;
+
+  const contentEl = document.getElementById("content");
+  const btnBoard = document.getElementById("btn-board");
+  const btnRefresh = document.getElementById("btn-refresh");
+  const btnAttach = document.getElementById("btn-attach");
+  const noteEl = document.getElementById("action-note");
+
+  function esc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function shaBadge(label, hex) {
+    const s = String(hex || "").trim();
+    if (!s) return "";
+    const shortVal = s.length > 12 ? s.slice(0, 12) + "…" : s;
+    return '<span class="pill mono" title="' + esc(label + ": " + s) + '">sha256:' + esc(label) + '=' + esc(shortVal) + "</span>";
+  }
+
+  function setNote(text) {
+    if (noteEl) noteEl.textContent = text || "";
+  }
+
+  function postRPC(msg) {
+    if (window.parent && typeof window.parent.postMessage === "function") {
+      window.parent.postMessage(msg, "*");
+    }
+  }
+
+  function sendNotification(method, params) {
+    postRPC({ jsonrpc: "2.0", method: method, params: params || {} });
+  }
+
+  function sendRequest(method, params) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("RPC timeout: " + method));
+      }, 30000);
+      pending.set(id, { resolve, reject, timer });
+      postRPC({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    const root = document.documentElement;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      root.setAttribute("data-theme", ctx.theme);
+      root.style.colorScheme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof v === "string" && v !== "") {
+          root.style.setProperty(k, v);
+        }
+      }
+    }
+    const fontCss = ctx.styles && ctx.styles.css && ctx.styles.css.fonts;
+    if (typeof fontCss === "string" && fontCss.trim() !== "") {
+      let styleEl = document.getElementById("__mcp-host-fonts");
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "__mcp-host-fonts";
+        document.head.appendChild(styleEl);
+      }
+      if (styleEl.textContent !== fontCss) styleEl.textContent = fontCss;
+    }
+    btnAttach.hidden = !(hostCapabilities && hostCapabilities.updateModelContext);
+  }
+
+  function scheduleSizeReport() {
+    if (resizeScheduled) return;
+    resizeScheduled = true;
+    const raf = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame
+      : (fn) => setTimeout(fn, 0);
+    raf(() => {
+      resizeScheduled = false;
+      const html = document.documentElement;
+      const appEl = document.getElementById("app");
+      const prevH = html.style.height;
+      html.style.height = "max-content";
+      const rawH = Math.ceil(Math.max(
+        appEl ? appEl.getBoundingClientRect().height : 0,
+        document.body ? document.body.scrollHeight : 0,
+        html.getBoundingClientRect().height
+      ));
+      html.style.height = prevH;
+      const height = Math.max(150, Math.min(800, rawH || 150));
+      const width = Math.ceil(window.innerWidth || html.clientWidth || 0);
+      if (height !== lastH || width !== lastW) {
+        lastH = height;
+        lastW = width;
+        sendNotification("ui/notifications/size-changed", width > 0 ? { width, height } : { height });
+      }
+    });
+  }
+
+  function extractTextFallback(result) {
+    if (!result || !Array.isArray(result.content)) return "";
+    return result.content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n\n");
+  }
+
+  function renderLoading(args) {
+    const sid = args && args.swarm_id ? " (" + String(args.swarm_id) + ")" : "";
+    contentEl.innerHTML =
+      '<div class="summary-card">' +
+      '<div class="hdr-title">Cryptographic Proof Bundle' + esc(sid) + "</div>" +
+      '<div class="meta-row"><span class="pill pill-info">Verifying TaskHandoffs, AccordBundles &amp; Rollups…</span></div>' +
+      "</div>";
+    scheduleSizeReport();
+  }
+
+  function renderResult(result) {
+    if (!result) return;
+    const textFallback = extractTextFallback(result);
+    const sc = result.structuredContent;
+
+    if (result.isError && (!sc || typeof sc !== "object")) {
+      contentEl.innerHTML = '<div class="alert-box"><strong>Proof Export Error</strong><div>' + esc(textFallback || "Proof export failed") + "</div></div>";
+      scheduleSizeReport();
+      return;
+    }
+
+    if (!sc || typeof sc !== "object" || (!sc.swarm_id && !Array.isArray(sc.task_handoffs) && !Array.isArray(sc.accord_bundles))) {
+      contentEl.innerHTML = textFallback
+        ? '<pre class="text-fallback">' + esc(textFallback) + "</pre>"
+        : '<div class="summary-card"><div class="meta-row">No proof bundle returned.</div></div>';
+      scheduleSizeReport();
+      return;
+    }
+
+    const handoffs = Array.isArray(sc.task_handoffs) ? sc.task_handoffs : [];
+    const accords = Array.isArray(sc.accord_bundles) ? sc.accord_bundles : [];
+    const evProtos = Array.isArray(sc.evidence_protocol_bundles) ? sc.evidence_protocol_bundles : [];
+    const rollups = Array.isArray(sc.child_rollups) ? sc.child_rollups : [];
+    const streams = Array.isArray(sc.streaming_work_reports) ? sc.streaming_work_reports : [];
+    const tpSealed = Array.isArray(sc.two_phase_sealed_accords) ? sc.two_phase_sealed_accords : [];
+    const tpThresh = Array.isArray(sc.two_phase_threshold_accords) ? sc.two_phase_threshold_accords : [];
+    const p3Trans = Array.isArray(sc.protocol_v3_transcripts) ? sc.protocol_v3_transcripts : [];
+    const epochs = Array.isArray(sc.epoch_commits) ? sc.epoch_commits : [];
+    const checkpoints = Array.isArray(sc.certified_checkpoints) ? sc.certified_checkpoints : [];
+    const sod = sc.causal_sod_bundle && typeof sc.causal_sod_bundle === "object" ? sc.causal_sod_bundle : null;
+    const isV3 = Boolean(
+      sc.protocol_version >= 3 ||
+      sc.goal_store_mode === "sharded" ||
+      (sc.consensus_mode && sc.consensus_mode !== "single") ||
+      sc.causal_sod_verified ||
+      sc.epoch_chain_verified ||
+      sod || streams.length || tpSealed.length || tpThresh.length || p3Trans.length || epochs.length
+    );
+    const allVerified = Boolean(sc.all_verified);
+
+    let html = "";
+    if (result.isError && textFallback) {
+      html += '<div class="alert-box"><strong>Error</strong><div>' + esc(textFallback) + "</div></div>";
+    }
+
+    html += '<header class="hdr">';
+    html += '<div><h1 class="hdr-title">Cryptographic Proof Bundle' + (isV3 ? " (Nexum v3.0.0)" : "") + "</h1>";
+    html += '<div class="meta-row">';
+    if (sc.swarm_id) html += '<span class="pill mono">' + esc(sc.swarm_id) + "</span>";
+    if (sc.goal_id) html += shaBadge("goal", sc.goal_id);
+    if (sc.plan_head) html += shaBadge("plan", sc.plan_head);
+    if (sc.goal_store_mode === "sharded") {
+      html += '<span class="pill pill-info">sharded' + (sc.shard_count ? " ×" + esc(sc.shard_count) : "") + "</span>";
+    }
+    if (sc.consensus_mode && sc.consensus_mode !== "single") {
+      html += '<span class="pill pill-info">consensus:' + esc(sc.consensus_mode) + (sc.epoch_height ? " #" + esc(sc.epoch_height) : "") + "</span>";
+    }
+    if (sc.state_root) html += shaBadge("state", sc.state_root);
+    html += "</div></div>";
+    html += '<span class="pill ' + (allVerified ? "pill-ok" : "pill-err") + '">' +
+      (allVerified ? "ALL VERIFIED" : "VERIFICATION FAILED") + "</span>";
+    html += "</header>";
+
+    html += '<section class="summary-card"><div class="meta-row">';
+    html += '<span class="pill">TaskHandoffs: ' + handoffs.filter((x) => x && x.verified).length + "/" + handoffs.length + "</span>";
+    html += '<span class="pill">AccordBundles: ' + accords.filter((x) => x && x.verified).length + "/" + accords.length + "</span>";
+    if (evProtos.length > 0) {
+      html += '<span class="pill">EvidenceProtocols: ' + evProtos.filter((x) => x && x.verified).length + "/" + evProtos.length + "</span>";
+    }
+    html += '<span class="pill">ChildRollups: ' + rollups.filter((x) => x && x.verified).length + "/" + rollups.length + "</span>";
+    if (isV3) {
+      if (sc.causal_sod_verified || sod) {
+        html += '<span class="pill ' + (sc.causal_sod_verified ? "pill-ok" : "pill-err") + '">CausalSoDGraph: ' + (sc.causal_sod_verified ? "verified" : "failed") + "</span>";
+      }
+      if (streams.length > 0) {
+        html += '<span class="pill pill-info">StreamingReports: ' + streams.length + "</span>";
+      }
+      if (tpSealed.length + tpThresh.length > 0) {
+        html += '<span class="pill pill-sealed">V3 Accords: ' + (tpSealed.length + tpThresh.length) + "</span>";
+      }
+      if (p3Trans.length > 0) {
+        html += '<span class="pill pill-info">ProtocolV3: ' + p3Trans.length + "</span>";
+      }
+      if (sc.epoch_chain_verified || epochs.length > 0 || checkpoints.length > 0) {
+        html += '<span class="pill ' + (sc.epoch_chain_verified ? "pill-ok" : "pill-err") + '">EpochChain: ' +
+          (sc.epoch_chain_verified ? "verified" : "unverified") + " (" + epochs.length + " commits / " + checkpoints.length + " ckpts)</span>";
+      }
+    }
+    html += "</div></section>";
+
+    if (handoffs.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>TaskHandoffs</span><span>' + handoffs.length + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const h of handoffs) {
+        if (!h) continue;
+        html += '<div class="row">';
+        html += '<div class="row-top">';
+        html += '<span class="row-name mono">' + esc(h.task_name) + "</span>";
+        html += '<div class="meta-row">';
+        if (h.outcome) html += '<span class="pill">' + esc(h.outcome) + "</span>";
+        html += '<span class="pill ' + (h.verified ? "pill-ok" : "pill-err") + '">' + (h.verified ? "verified" : "failed") + "</span>";
+        html += "</div></div>";
+        html += '<div class="meta-row">';
+        if (h.head) html += shaBadge("head", h.head);
+        if (h.result_hash) html += shaBadge("result", h.result_hash);
+        if (h.protocol_id) html += shaBadge("proto", h.protocol_id);
+        html += "</div>";
+        if (h.error) html += '<div class="alert-box">' + esc(h.error) + "</div>";
+        html += "</div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (accords.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>AccordBundles &amp; GuardStatuses</span><span>' + accords.length + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const a of accords) {
+        if (!a) continue;
+        const guards = Array.isArray(a.guard_statuses) ? a.guard_statuses : [];
+        html += '<div class="row">';
+        html += '<div class="row-top">';
+        html += '<span class="row-name mono">' + esc(a.gate_id) + "</span>";
+        html += '<div class="meta-row">';
+        html += '<span class="pill ' + (a.sealed ? "pill-sealed" : "") + '">' + (a.sealed ? "sealed_paillier" : "public") + "</span>";
+        if (a.phase) html += '<span class="pill">' + esc(a.phase) + "</span>";
+        html += '<span class="pill ' + (a.verified ? "pill-ok" : "pill-err") + '">' + (a.verified ? "verified" : "failed") + "</span>";
+        html += "</div></div>";
+        html += '<div class="meta-row">';
+        if (a.head) html += shaBadge("head", a.head);
+        if (a.accord_id) html += shaBadge("accord", a.accord_id);
+        html += "</div>";
+        if (guards.length > 0) {
+          html += '<div class="guard-list">';
+          for (const g of guards) {
+            if (!g) continue;
+            const sat = Array.isArray(g.satisfied_evidence_ids) ? g.satisfied_evidence_ids.length : 0;
+            const fail = Array.isArray(g.failed_predicates) ? g.failed_predicates.length : 0;
+            html += '<span class="pill ' + (g.passed ? "pill-ok" : "pill-err") + '">guard:' + esc(g.option_id) +
+              (g.passed ? " PASS" : " FAIL") + " (" + sat + " ok" + (fail > 0 ? ", " + fail + " fail" : "") + ")</span>";
+          }
+          html += "</div>";
+        }
+        if (a.error) html += '<div class="alert-box">' + esc(a.error) + "</div>";
+        html += "</div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (evProtos.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>EvidenceProtocolBundles</span><span>' + evProtos.length + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const ep of evProtos) {
+        if (!ep) continue;
+        html += '<div class="row">';
+        html += '<div class="row-top">';
+        html += '<span class="row-name mono">' + esc(ep.evidence_id || ep.protocol_id) + "</span>";
+        html += '<div class="meta-row">';
+        if (ep.phase) html += '<span class="pill">' + esc(ep.phase) + "</span>";
+        html += '<span class="pill ' + (ep.verified ? "pill-ok" : "pill-err") + '">' + (ep.verified ? "verified" : "failed") + "</span>";
+        html += "</div></div>";
+        html += '<div class="meta-row">' + shaBadge("proto", ep.protocol_id) + shaBadge("head", ep.head) + "</div>";
+        if (ep.error) html += '<div class="alert-box">' + esc(ep.error) + "</div>";
+        html += "</div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (rollups.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>ChildSwarmProofRollups</span><span>' + rollups.length + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const r of rollups) {
+        if (!r) continue;
+        html += '<div class="row">';
+        html += '<div class="row-top">';
+        html += '<span class="row-name mono">' + esc(r.child_swarm_id) + "</span>";
+        html += '<div class="meta-row">';
+        if (r.parent_task_name) html += '<span class="pill mono">task:' + esc(r.parent_task_name) + "</span>";
+        if (r.rollup && r.rollup.child_status) html += '<span class="pill">' + esc(r.rollup.child_status) + "</span>";
+        html += '<span class="pill ' + (r.verified ? "pill-ok" : "pill-err") + '">' + (r.verified ? "verified" : "failed") + "</span>";
+        html += "</div></div>";
+        html += '<div class="meta-row">';
+        if (r.rollup_sha256) html += shaBadge("rollup", r.rollup_sha256);
+        if (r.rollup && r.rollup.descendant_workers_digest) html += shaBadge("workers", r.rollup.descendant_workers_digest);
+        if (r.rollup && r.rollup.descendant_worker_count) html += '<span class="pill">workers:' + esc(r.rollup.descendant_worker_count) + "</span>";
+        if (r.child_proofs) html += '<span class="pill pill-info">nested bundle</span>';
+        html += "</div>";
+        if (r.error) html += '<div class="alert-box">' + esc(r.error) + "</div>";
+        html += "</div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (sod) {
+      const actors = Array.isArray(sod.actors) ? sod.actors : [];
+      const stages = Array.isArray(sod.stages) ? sod.stages : [];
+      const edges = Array.isArray(sod.edges) ? sod.edges : [];
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>CausalSoDGraph</span><span>' + stages.length + " stages</span></div>";
+      html += '<div class="summary-card"><div class="meta-row">';
+      html += '<span class="pill ' + (sc.causal_sod_verified ? "pill-ok" : "pill-err") + '">' + (sc.causal_sod_verified ? "verified" : "failed") + "</span>";
+      html += '<span class="pill">actors:' + actors.length + "</span>";
+      html += '<span class="pill">stages:' + stages.length + "</span>";
+      html += '<span class="pill">sublease_edges:' + edges.length + "</span>";
+      html += "</div></div></section>";
+    }
+
+    if (streams.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>StreamingWorkReports</span><span>' + streams.length + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const s of streams) {
+        if (!s) continue;
+        const cks = Array.isArray(s.checkpoints) ? s.checkpoints : [];
+        html += '<div class="row">';
+        html += '<div class="row-top"><span class="row-name mono">' + esc(s.task_id) + " (g" + esc(s.generation) + ")</span>";
+        html += '<div class="meta-row"><span class="pill">chunks:' + cks.length + '</span><span class="pill ' + (s.sealed ? "pill-ok" : "pill-err") + '">' + (s.sealed ? "sealed" : "open") + "</span></div></div>";
+        html += '<div class="meta-row">';
+        if (s.sealed_root_digest) html += shaBadge("root", s.sealed_root_digest);
+        if (s.worker_id) html += shaBadge("worker", s.worker_id);
+        html += "</div></div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (tpThresh.length > 0 || tpSealed.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>TwoPhase &amp; Threshold Accords</span><span>' + (tpThresh.length + tpSealed.length) + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const tb of tpThresh) {
+        if (!tb || !tb.accord) continue;
+        const sp = tb.accord.spec || {};
+        const tt = tb.threshold_tally || {};
+        const ps = Array.isArray(tb.partials) ? tb.partials : [];
+        html += '<div class="row">';
+        html += '<div class="row-top"><span class="row-name mono">' + esc(sp.gate_id || sp.accord_id || "threshold") + "</span>";
+        html += '<div class="meta-row"><span class="pill pill-sealed">(' + esc(sp.threshold) + "," + esc((sp.threshold_authorities || []).length) + ") threshold</span>";
+        if (tt.winning_option_id) html += '<span class="pill pill-ok">winner:' + esc(tt.winning_option_id) + "</span>";
+        html += '<span class="pill">partials:' + ps.length + "</span></div></div>";
+        html += '<div class="meta-row">';
+        if (tt.tally_digest) html += shaBadge("tally", tt.tally_digest);
+        if (sp.accord_id) html += shaBadge("accord", sp.accord_id);
+        html += "</div></div>";
+      }
+      for (const sb of tpSealed) {
+        if (!sb) continue;
+        const sp = sb.spec || {};
+        const tl = sb.tally || {};
+        html += '<div class="row">';
+        html += '<div class="row-top"><span class="row-name mono">' + esc(sp.gate_id || sp.accord_id || "two_phase") + "</span>";
+        html += '<div class="meta-row"><span class="pill pill-sealed">two_phase_sealed</span>';
+        if (tl.winning_option_id) html += '<span class="pill pill-ok">winner:' + esc(tl.winning_option_id) + "</span>";
+        html += "</div></div>";
+        html += '<div class="meta-row">';
+        if (sp.accord_id) html += shaBadge("accord", sp.accord_id);
+        if (sb.freeze && sb.freeze.commitment_digest) html += shaBadge("freeze", sb.freeze.commitment_digest);
+        html += "</div></div>";
+      }
+      html += "</div></section>";
+    }
+
+    if (p3Trans.length > 0 || epochs.length > 0) {
+      html += "<section>";
+      html += '<div class="sec-hdr"><span>ProtocolV3 &amp; Authority EpochCommits</span><span>' + (p3Trans.length + epochs.length) + "</span></div>";
+      html += '<div class="list-scroll">';
+      for (const tr of p3Trans) {
+        if (!tr) continue;
+        const stg = Array.isArray(tr.stages) ? tr.stages : [];
+        html += '<div class="row"><div class="row-top"><span class="row-name mono">protocol_v3</span><span class="pill">stages:' + stg.length + "</span></div>";
+        if (tr.protocol_id) html += '<div class="meta-row">' + shaBadge("proto", tr.protocol_id) + "</div>";
+        html += "</div>";
+      }
+      for (const ep of epochs) {
+        if (!ep) continue;
+        html += '<div class="row"><div class="row-top"><span class="row-name mono">epoch #' + esc(ep.height) + ' (v' + esc(ep.view) + ')</span><span class="pill pill-info">committed</span></div>';
+        html += '<div class="meta-row">';
+        if (ep.epoch_hash) html += shaBadge("epoch", ep.epoch_hash);
+        if (ep.state_root) html += shaBadge("state", ep.state_root);
+        html += "</div></div>";
+      }
+      html += "</div></section>";
+    }
+
+    contentEl.innerHTML = html;
+    scheduleSizeReport();
+  }
+
+  function buildRefreshArgs() {
+    const args = Object.assign({}, lastToolInput || {});
+    const sc = lastToolResult && lastToolResult.structuredContent;
+    if (!args.swarm_id && sc && sc.swarm_id) args.swarm_id = sc.swarm_id;
+    return args;
+  }
+
+  function buildContextPayload() {
+    const sc = lastToolResult && lastToolResult.structuredContent;
+    if (!sc || typeof sc !== "object") {
+      return {
+        label: "Nexum Proofs",
+        text: extractTextFallback(lastToolResult) || "Nexum cryptographic proof export"
+      };
+    }
+    const handoffs = Array.isArray(sc.task_handoffs) ? sc.task_handoffs : [];
+    const accords = Array.isArray(sc.accord_bundles) ? sc.accord_bundles : [];
+    const rollups = Array.isArray(sc.child_rollups) ? sc.child_rollups : [];
+    const lines = [
+      "ProofExport swarm=" + (sc.swarm_id || "unknown") + " all_verified=" + Boolean(sc.all_verified) + " plan_head=" + (sc.plan_head || ""),
+      "TaskHandoffs: " + handoffs.length + " | AccordBundles: " + accords.length + " | ChildRollups: " + rollups.length
+    ];
+    if (sc.protocol_version >= 3 || sc.goal_store_mode || sc.consensus_mode) {
+      lines.push("V3: protocol=" + (sc.protocol_version || 3) + " goal_store=" + (sc.goal_store_mode || "default") +
+        " consensus=" + (sc.consensus_mode || "single") + " causal_sod_verified=" + Boolean(sc.causal_sod_verified) +
+        " epoch_chain_verified=" + Boolean(sc.epoch_chain_verified) + " epoch_height=" + (sc.epoch_height || 0));
+    }
+    for (const h of handoffs.slice(0, 15)) {
+      if (!h) continue;
+      lines.push("- task " + h.task_name + ": verified=" + Boolean(h.verified) + " outcome=" + (h.outcome || "") + " head=" + (h.head || ""));
+    }
+    for (const a of accords.slice(0, 10)) {
+      if (!a) continue;
+      lines.push("- accord " + a.gate_id + ": verified=" + Boolean(a.verified) + " phase=" + (a.phase || "") + " head=" + (a.head || ""));
+    }
+    return {
+      label: "Proofs: " + (sc.swarm_id || "Swarm") + " (" + (sc.all_verified ? "verified" : "unverified") + ")",
+      text: lines.join("\n")
+    };
+  }
+
+  btnBoard.addEventListener("click", async () => {
+    setNote("Opening board…");
+    try {
+      const res = await sendRequest("com.google.antigravity/toggle-aux-pane", {
+        tabType: "sidecarView",
+        uri: AUX_PANE_URI
+      });
+      setNote(res && res.isError ? "AuxPane unavailable" : "");
+    } catch (err) {
+      setNote("AuxPane unavailable");
+    }
+  });
+
+  btnRefresh.addEventListener("click", async () => {
+    btnRefresh.disabled = true;
+    setNote("Refreshing…");
+    try {
+      const res = await sendRequest("tools/call", {
+        name: REFRESH_TOOL,
+        arguments: buildRefreshArgs()
+      });
+      if (res) {
+        lastToolResult = res;
+        renderResult(res);
+      }
+      setNote("");
+    } catch (err) {
+      setNote(err && err.message ? err.message : "Refresh failed");
+    } finally {
+      btnRefresh.disabled = false;
+    }
+  });
+
+  btnAttach.addEventListener("click", async () => {
+    const ctxPayload = buildContextPayload();
+    setNote("Attaching…");
+    try {
+      await sendRequest("ui/update-model-context", {
+        content: [
+          {
+            type: "text",
+            text: ctxPayload.text,
+            _meta: {
+              "com.google.antigravity/ui": {
+                label: ctxPayload.label
+              }
+            }
+          }
+        ]
+      });
+      setNote("Attached to prompt");
+    } catch (err) {
+      setNote(err && err.message ? err.message : "Attach failed");
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.source && event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    const hasId = msg.id !== undefined && msg.id !== null;
+    if (!msg.method && hasId) {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pending.delete(msg.id);
+      if (msg.error) {
+        const err = new Error(msg.error.message || "RPC error");
+        err.code = msg.error.code;
+        entry.reject(err);
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method && hasId) {
+      if (msg.method === "ping" || msg.method === "ui/resource-teardown") {
+        if (msg.method === "ui/resource-teardown") {
+          if (resizeObserver) resizeObserver.disconnect();
+          for (const entry of pending.values()) clearTimeout(entry.timer);
+          pending.clear();
+        }
+        postRPC({ jsonrpc: "2.0", id: msg.id, result: {} });
+      } else {
+        postRPC({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32601, message: "Method not found: " + msg.method }
+        });
+      }
+      return;
+    }
+
+    switch (msg.method) {
+      case "ui/notifications/host-context-changed":
+        Object.assign(hostContext, msg.params || {});
+        applyHostContext(hostContext);
+        scheduleSizeReport();
+        break;
+      case "ui/notifications/tool-input":
+        lastToolInput = (msg.params && msg.params.arguments) || {};
+        if (!lastToolResult) renderLoading(lastToolInput);
+        break;
+      case "ui/notifications/tool-input-partial":
+        if (!lastToolResult) renderLoading((msg.params && msg.params.arguments) || {});
+        break;
+      case "ui/notifications/tool-result":
+        lastToolResult = msg.params || {};
+        renderResult(lastToolResult);
+        break;
+      case "ui/notifications/tool-cancelled":
+        setNote("Cancelled" + (msg.params && msg.params.reason ? ": " + msg.params.reason : ""));
+        break;
+    }
+  });
+
+  async function init() {
+    try {
+      const res = await sendRequest("ui/initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        appInfo: { name: "nectere-proof-card", version: "1.0.0" },
+        appCapabilities: {}
+      });
+      hostCapabilities = (res && res.hostCapabilities) || {};
+      hostContext = (res && res.hostContext) || {};
+      applyHostContext(hostContext);
+      sendNotification("ui/notifications/initialized", {});
+    } catch (err) {
+      setNote("Host bridge offline");
+    }
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(scheduleSizeReport);
+      resizeObserver.observe(document.documentElement);
+      if (document.body) resizeObserver.observe(document.body);
+      const appEl = document.getElementById("app");
+      if (appEl) resizeObserver.observe(appEl);
+    }
+    scheduleSizeReport();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

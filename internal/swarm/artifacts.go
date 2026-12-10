@@ -4,16 +4,24 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const minDigestPrefixLen = 12
+const (
+	minDigestPrefixLen = 12
+
+	// StreamingReportMediaType is the canonical MIME media type for sealed Nexum v3
+	// StreamingWorkReport payloads stored in ArtifactStore.
+	StreamingReportMediaType = "application/vnd.nexum.streaming-report+json"
+)
 
 var artifactTmpSeq atomic.Uint64
 
@@ -135,6 +143,107 @@ func (s *ArtifactStore) GetByDigestResolved(digestOrPrefix string) (string, []by
 func (s *ArtifactStore) GetByDigest(digest string) ([]byte, error) {
 	_, raw, err := s.GetByDigestResolved(digest)
 	return raw, err
+}
+
+// PutStreamingReport strictly verifies report offline via nex.VerifyStreamingWorkReportStrict
+// (requiring a sealed report with a valid Ed25519 SealSignature from workerPub) and persists
+// its canonical JSON payload in the content-addressed ArtifactStore.
+func (s *ArtifactStore) PutStreamingReport(workerPub nex.Public, report *nex.StreamingWorkReport) (nex.ArtifactRef, error) {
+	if s == nil {
+		return nex.ArtifactRef{}, errors.New("nil ArtifactStore")
+	}
+	if report == nil {
+		return nex.ArtifactRef{}, nex.ErrStreamingReport
+	}
+	if err := nex.VerifyStreamingWorkReportStrict(workerPub, report); err != nil {
+		return nex.ArtifactRef{}, fmt.Errorf("strict verify streaming work report: %w", err)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return nex.ArtifactRef{}, fmt.Errorf("marshal streaming work report: %w", err)
+	}
+	return s.Put(raw, StreamingReportMediaType)
+}
+
+// GetStreamingReport reads a sealed StreamingWorkReport by ArtifactRef, verifies its SHA-256
+// content digest, and enforces strict offline verification via nex.VerifyStreamingWorkReportStrict.
+func (s *ArtifactStore) GetStreamingReport(ref nex.ArtifactRef, workerPub nex.Public) (*nex.StreamingWorkReport, error) {
+	if s == nil {
+		return nil, errors.New("nil ArtifactStore")
+	}
+	raw, err := s.GetVerified(ref)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAndVerifyStreamingReport(raw, workerPub, true)
+}
+
+// GetStreamingReportByDigest resolves a full or >=12-char hex digest prefix, verifies its
+// SHA-256 content digest, and enforces strict offline verification via nex.VerifyStreamingWorkReportStrict.
+func (s *ArtifactStore) GetStreamingReportByDigest(digestOrPrefix string, workerPub nex.Public) (string, *nex.StreamingWorkReport, error) {
+	if s == nil {
+		return "", nil, errors.New("nil ArtifactStore")
+	}
+	full, raw, err := s.GetByDigestResolved(digestOrPrefix)
+	if err != nil {
+		return "", nil, err
+	}
+	rep, err := decodeAndVerifyStreamingReport(raw, workerPub, true)
+	if err != nil {
+		return "", nil, err
+	}
+	return full, rep, nil
+}
+
+// GetStreamingReportUnsealed reads a StreamingWorkReport by digest/prefix and verifies
+// incremental or unsigned-seal integrity via nex.VerifyStreamingWorkReport.
+func (s *ArtifactStore) GetStreamingReportUnsealed(digestOrPrefix string, workerPub nex.Public) (string, *nex.StreamingWorkReport, error) {
+	if s == nil {
+		return "", nil, errors.New("nil ArtifactStore")
+	}
+	full, raw, err := s.GetByDigestResolved(digestOrPrefix)
+	if err != nil {
+		return "", nil, err
+	}
+	rep, err := decodeAndVerifyStreamingReport(raw, workerPub, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return full, rep, nil
+}
+
+func decodeAndVerifyStreamingReport(raw []byte, workerPub nex.Public, strict bool) (*nex.StreamingWorkReport, error) {
+	var rep nex.StreamingWorkReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		return nil, fmt.Errorf("%w: unmarshal streaming report: %v", nex.ErrStreamingReport, err)
+	}
+	if strict {
+		if err := nex.VerifyStreamingWorkReportStrict(workerPub, &rep); err != nil {
+			return nil, err
+		}
+		return &rep, nil
+	}
+	if err := nex.VerifyStreamingWorkReport(workerPub, &rep); err != nil {
+		return nil, err
+	}
+	return &rep, nil
+}
+
+func writeArtifactSidecarAtomic(target string, content []byte) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", target, os.Getpid(), artifactTmpSeq.Add(1))
+	if err := os.WriteFile(tmp, content, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func isHex64(s string) bool {

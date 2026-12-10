@@ -1,4 +1,4 @@
-// Package nexumledger embeds github.com/WillBeebe/nexum/v2/nex to provide
+// Package nexumledger embeds github.com/WillBeebe/nexum/v3/nex to provide
 // encrypted durable DAG checkpoints, generation-fenced TaskLeases, content-addressed
 // SHA-256 ProtocolV2 TaskHandoffs, outcome-typed DAG scheduling, and optional
 // AccordGate collective decision branching.
@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 	"sync"
 
 	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type actor struct {
@@ -91,10 +92,13 @@ type RunLedger struct {
 	witness actor
 	voters  map[string]actor
 
-	goals    *nex.GoalStore
-	attempts *nex.ProtocolStore
-	tasks    *nex.CoordinationStore
-	accords  *nex.AccordStore
+	goals            *nex.GoalStore
+	shardedGoals     *nex.ShardedGoalStore
+	ownsShardedGoals bool
+	goalStoreMode    string
+	attempts         *nex.ProtocolStore
+	tasks            *nex.CoordinationStore
+	accords          *nex.AccordStore
 
 	finalized map[string]FinalizedNode
 	gates     map[string]nex.GateResolution
@@ -123,8 +127,18 @@ func LoadOrCreateVaultKey(keyPath string) ([]byte, error) {
 	return key, nil
 }
 
-// OpenRunLedger initializes encrypted Nexum v2.3.1 stores and creates the immutable GoalSpec.
+// OpenRunLedger initializes encrypted Nexum stores and creates the immutable GoalSpec.
+// When NECTERE_GOAL_STORE=sharded is set, it also initializes an encrypted local
+// ShardedGoalStore alongside the standard v2 GoalStore for backward compatibility.
 func OpenRunLedger(baseDir, runID, purpose, constraints, completionPolicy string, key []byte) (*RunLedger, error) {
+	return OpenRunLedgerWithOptions(baseDir, runID, purpose, constraints, completionPolicy, key, RunLedgerOptions{})
+}
+
+func openRunLedgerCore(baseDir, runID, purpose, constraints, completionPolicy string, key []byte, opts RunLedgerOptions) (*RunLedger, error) {
+	mode, err := resolveLedgerGoalStoreMode(opts)
+	if err != nil {
+		return nil, err
+	}
 	runDir := filepath.Join(baseDir, runID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, err
@@ -154,6 +168,29 @@ func OpenRunLedger(baseDir, runID, purpose, constraints, completionPolicy string
 		return nil, fmt.Errorf("open nexum accord store: %w", err)
 	}
 
+	var (
+		shardedGoals     *nex.ShardedGoalStore
+		ownsShardedGoals bool
+	)
+	if mode == GoalStoreSharded {
+		switch {
+		case opts.ShardedStore != nil:
+			shardedGoals = opts.ShardedStore
+		case opts.UseMemorySharded:
+			shardedGoals, err = nex.OpenMemoryShardedGoalStore(opts.ShardConfig)
+			if err != nil {
+				return nil, fmt.Errorf("open memory sharded goal store: %w", err)
+			}
+			ownsShardedGoals = true
+		default:
+			shardedGoals, err = nex.OpenLocalShardedGoalStore(filepath.Join(runDir, "sharded_goals"), key, opts.ShardConfig)
+			if err != nil {
+				return nil, fmt.Errorf("open local sharded goal store: %w", err)
+			}
+			ownsShardedGoals = true
+		}
+	}
+
 	if strings.TrimSpace(purpose) == "" {
 		purpose = "Execute composable multi-agent DAG " + runID
 	}
@@ -172,22 +209,28 @@ func OpenRunLedger(baseDir, runID, purpose, constraints, completionPolicy string
 		Planners:             []nex.Public{planner.public},
 	})
 	if err != nil {
+		if ownsShardedGoals && shardedGoals != nil {
+			_ = shardedGoals.Close()
+		}
 		return nil, fmt.Errorf("create nexum GoalSpec: %w", err)
 	}
 	return &RunLedger{
-		runDir:    runDir,
-		goalID:    goalID,
-		planHead:  goalID,
-		height:    1,
-		planner:   planner,
-		witness:   witness,
-		voters:    make(map[string]actor),
-		goals:     goals,
-		attempts:  attempts,
-		tasks:     tasks,
-		accords:   accords,
-		finalized: make(map[string]FinalizedNode),
-		gates:     make(map[string]nex.GateResolution),
+		runDir:           runDir,
+		goalID:           goalID,
+		planHead:         goalID,
+		height:           1,
+		planner:          planner,
+		witness:          witness,
+		voters:           make(map[string]actor),
+		goals:            goals,
+		shardedGoals:     shardedGoals,
+		ownsShardedGoals: ownsShardedGoals,
+		goalStoreMode:    mode,
+		attempts:         attempts,
+		tasks:            tasks,
+		accords:          accords,
+		finalized:        make(map[string]FinalizedNode),
+		gates:            make(map[string]nex.GateResolution),
 	}, nil
 }
 
@@ -261,6 +304,15 @@ func (l *RunLedger) RegisterAndClaimTask(
 			return nil, fmt.Errorf("nexum append task %q: %w", nodeID, err)
 		}
 		l.planHead = newHead
+		if l.shardedGoals != nil {
+			if _, gErr := l.shardedGoals.GetTask(taskSpec.ID()); errors.Is(gErr, nex.ErrNotFound) {
+				if pErr := l.shardedGoals.PutTask(nex.ShardedTaskFromSpec(taskSpec)); pErr != nil {
+					return nil, fmt.Errorf("nexum sharded append task %q: %w", nodeID, pErr)
+				}
+			} else if gErr != nil {
+				return nil, fmt.Errorf("nexum sharded lookup task %q: %w", nodeID, gErr)
+			}
+		}
 	}
 
 	worker, err := newActor()
@@ -514,6 +566,15 @@ func (l *RunLedger) CompleteAttempt(
 	if err != nil {
 		return nil, fmt.Errorf("nexum finalize %q: %w", attempt.NodeID, err)
 	}
+	if l.shardedGoals != nil {
+		if st, gErr := l.shardedGoals.GetTask(attempt.Task.ID()); gErr == nil && st.State != nex.ShardedTaskCompleted {
+			if _, cErr := l.shardedGoals.CompleteTask(attempt.Task.ID(), result.Outcome, digestHex); cErr != nil {
+				return nil, fmt.Errorf("nexum sharded complete %q: %w", attempt.NodeID, cErr)
+			}
+		} else if gErr != nil && !errors.Is(gErr, nex.ErrNotFound) {
+			return nil, fmt.Errorf("nexum sharded get %q: %w", attempt.NodeID, gErr)
+		}
+	}
 	// ExportHandoffRaw skips redundant re-verification right after local Finalize();
 	// downstream consumers still run full offline VerifyTaskHandoff via VerifyUpstreamInput.
 	handoff, err := l.tasks.ExportHandoffRaw(attempt.Claim, attempt.ClaimSig)
@@ -675,6 +736,7 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 		MinApprovalWeight:          minApprovalWeight,
 		TieBreak:                   nex.TieBreakLowestPriority,
 		RequireIndependentResolver: true,
+		Veto:                       nex.VetoPolicy{Mode: nex.VetoDisabled},
 	}
 	if gate.AllowVeto {
 		rules.Veto = nex.VetoPolicy{

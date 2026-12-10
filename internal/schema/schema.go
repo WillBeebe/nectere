@@ -1,6 +1,5 @@
 // Package schema parses, composes (`uses:` sub-DAGs), validates, and renders
-// declarative YAML/JSON DAG specifications for Nectere (Antigravity plugin,
-// Nexum v2.4.0).
+// declarative YAML/JSON DAG specifications for nectere (Nectere).
 package schema
 
 import (
@@ -194,13 +193,13 @@ type NodeSpec struct {
 
 // ValidatedPlan is a fully expanded, normalized, topologically sorted DAG.
 type ValidatedPlan struct {
-	Pipeline  Pipeline
-	NodesByID map[string]NodeSpec
-	GatesByID map[string]GateSpec
-	TopoOrder []string
-	Layers    [][]string // Topological layers for UI graph layout
-	Ancestors map[string]map[string]bool
-	Warnings  []string
+	Pipeline    Pipeline
+	NodesByID   map[string]NodeSpec
+	GatesByID   map[string]GateSpec
+	TopoOrder   []string
+	Layers      [][]string // Topological layers for UI graph layout
+	Ancestors   map[string]map[string]bool
+	Warnings    []string
 }
 
 // LoadFile reads, expands (`uses:` sub-DAGs), normalizes, and validates a YAML or JSON pipeline file.

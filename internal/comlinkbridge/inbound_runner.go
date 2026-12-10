@@ -22,7 +22,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/worktree"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -37,6 +37,7 @@ const (
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
 	defaultInboundShutdownCancelTimeout = 5 * time.Second
 	defaultInboundReportSendTimeout     = 30 * time.Second
+	defaultInboundCodeSyncSendTimeout   = 2 * time.Minute
 	defaultInboundDedupTTL              = 15 * time.Minute
 	maxInboundCompletedDedup            = 4096
 	maxReviewAssessmentRunes            = 16000
@@ -794,7 +795,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 
 	var preparedCS *PreparedCodeSync
 	if taskWT != nil && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted) {
-		syncCtx, syncCancel := context.WithTimeout(h.execCtx, defaultInboundReportSendTimeout)
+		syncCtx, syncCancel := context.WithTimeout(h.execCtx, defaultInboundCodeSyncSendTimeout)
 		cs, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
 		syncCancel()
 		if syncErr != nil {
@@ -813,7 +814,11 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	}
 
 	if h.fed != nil {
-		sendCtx, sendCancel := context.WithTimeout(h.execCtx, defaultInboundReportSendTimeout)
+		reportTimeout := defaultInboundReportSendTimeout
+		if preparedCS != nil {
+			reportTimeout = defaultInboundCodeSyncSendTimeout
+		}
+		sendCtx, sendCancel := context.WithTimeout(h.execCtx, reportTimeout)
 		defer sendCancel()
 		if err := h.fed.SendWorkReport(sendCtx, meta.PeerNumber, WorkReportRequest{
 			SwarmID:     op.SwarmID,
@@ -1264,19 +1269,15 @@ func inferInboundProviderFamily(label, enum, requested string) string {
 	switch {
 	case strings.Contains(joined, "claude") ||
 		strings.Contains(joined, "opus") ||
-		strings.Contains(joined, "fable") ||
 		strings.Contains(joined, "sonnet") ||
 		strings.Contains(joined, "haiku"):
 		return "anthropic"
 	case strings.Contains(joined, "gemini") ||
-		strings.Contains(joined, "electron") ||
 		strings.Contains(joined, "neon") ||
 		strings.Contains(joined, "hydrogen") ||
 		strings.Contains(joined, "flash") ||
 		strings.Contains(joined, "carbon") ||
-		strings.Contains(joined, "pro-next") ||
-		strings.Contains(joined, "pro next") ||
-		strings.Contains(joined, "pro-orchestrator"):
+		strings.Contains(joined, "argon"):
 		return "google"
 	case strings.Contains(joined, "openai") ||
 		strings.Contains(joined, "gpt") ||

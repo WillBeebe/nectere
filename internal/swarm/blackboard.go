@@ -248,6 +248,37 @@ func (p *JSONLBlackboardPersistence) QueryBlackboard(swarmID string, q Blackboar
 	return FilterBlackboardEntries(entries, q), nil
 }
 
+// BlackboardPutHook receives committed BlackboardEntry records strictly after
+// BlackboardStore.mu is released (zero bb.mu -> ls.mu lock inversion).
+type BlackboardPutHook func(entry BlackboardEntry)
+
+var (
+	bbPutHooksMu sync.RWMutex
+	bbPutHooks   = make(map[string]BlackboardPutHook)
+)
+
+// RegisterBlackboardPutHook registers a post-commit callback for swarmID.
+func RegisterBlackboardPutHook(swarmID string, fn BlackboardPutHook) {
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" || fn == nil {
+		return
+	}
+	bbPutHooksMu.Lock()
+	bbPutHooks[sid] = fn
+	bbPutHooksMu.Unlock()
+}
+
+// UnregisterBlackboardPutHook removes any post-commit callback for swarmID.
+func UnregisterBlackboardPutHook(swarmID string) {
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" {
+		return
+	}
+	bbPutHooksMu.Lock()
+	delete(bbPutHooks, sid)
+	bbPutHooksMu.Unlock()
+}
+
 // BlackboardStore manages a thread-safe, append-only SHA-256 hash-chained blackboard for one swarm.
 type BlackboardStore struct {
 	mu          sync.RWMutex
@@ -336,92 +367,109 @@ func (s *BlackboardStore) Entries() []BlackboardEntry {
 
 // Put validates, deduplicates, hash-chains, persists, and appends entry to the store.
 func (s *BlackboardStore) Put(entry BlackboardEntry) (BlackboardEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	stored, sid, err := func() (BlackboardEntry, string, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 
-	entry.SwarmID = strings.TrimSpace(entry.SwarmID)
-	if entry.SwarmID == "" {
-		entry.SwarmID = s.swarmID
-	}
-	if entry.SwarmID == "" {
-		return BlackboardEntry{}, errors.New("blackboard entry requires swarm_id")
-	}
-	if s.swarmID != "" && entry.SwarmID != s.swarmID {
-		return BlackboardEntry{}, fmt.Errorf("blackboard entry swarm_id %q does not match store %q", entry.SwarmID, s.swarmID)
-	}
+		entry.SwarmID = strings.TrimSpace(entry.SwarmID)
+		if entry.SwarmID == "" {
+			entry.SwarmID = s.swarmID
+		}
+		if entry.SwarmID == "" {
+			return BlackboardEntry{}, "", errors.New("blackboard entry requires swarm_id")
+		}
+		if s.swarmID != "" && entry.SwarmID != s.swarmID {
+			return BlackboardEntry{}, "", fmt.Errorf("blackboard entry swarm_id %q does not match store %q", entry.SwarmID, s.swarmID)
+		}
 
-	entry.Kind = strings.ToLower(strings.TrimSpace(entry.Kind))
-	if err := ValidateBlackboardKind(entry.Kind); err != nil {
-		return BlackboardEntry{}, err
-	}
+		entry.Kind = strings.ToLower(strings.TrimSpace(entry.Kind))
+		if err := ValidateBlackboardKind(entry.Kind); err != nil {
+			return BlackboardEntry{}, "", err
+		}
 
-	entry.Status = strings.ToLower(strings.TrimSpace(entry.Status))
-	if entry.Status == "" {
-		entry.Status = BlackboardStatusOpen
-	}
-	if err := ValidateBlackboardStatus(entry.Status); err != nil {
-		return BlackboardEntry{}, err
-	}
+		entry.Status = strings.ToLower(strings.TrimSpace(entry.Status))
+		if entry.Status == "" {
+			entry.Status = BlackboardStatusOpen
+		}
+		if err := ValidateBlackboardStatus(entry.Status); err != nil {
+			return BlackboardEntry{}, "", err
+		}
 
-	entry.Domain = strings.TrimSpace(entry.Domain)
-	entry.Title = strings.TrimSpace(entry.Title)
-	entry.SupersedesID = strings.TrimSpace(entry.SupersedesID)
-	entry.EvidenceRef = strings.TrimSpace(entry.EvidenceRef)
-	entry.Author = strings.TrimSpace(entry.Author)
-	entry.Files = normalizeBlackboardFiles(entry.Files)
+		entry.Domain = strings.TrimSpace(entry.Domain)
+		entry.Title = strings.TrimSpace(entry.Title)
+		entry.SupersedesID = strings.TrimSpace(entry.SupersedesID)
+		entry.EvidenceRef = strings.TrimSpace(entry.EvidenceRef)
+		entry.Author = strings.TrimSpace(entry.Author)
+		entry.Files = normalizeBlackboardFiles(entry.Files)
 
-	nextSeq := uint64(len(s.entries) + 1)
-	if len(s.entries) > 0 && s.entries[len(s.entries)-1].Seq >= nextSeq {
-		nextSeq = s.entries[len(s.entries)-1].Seq + 1
-	}
+		nextSeq := uint64(len(s.entries) + 1)
+		if len(s.entries) > 0 && s.entries[len(s.entries)-1].Seq >= nextSeq {
+			nextSeq = s.entries[len(s.entries)-1].Seq + 1
+		}
 
-	entry.ID = strings.TrimSpace(entry.ID)
-	if entry.ID == "" {
-		for {
-			candidate := newAutoBlackboardID(nextSeq)
-			if _, exists := s.byID[candidate]; !exists {
-				entry.ID = candidate
-				break
+		entry.ID = strings.TrimSpace(entry.ID)
+		if entry.ID == "" {
+			for {
+				candidate := newAutoBlackboardID(nextSeq)
+				if _, exists := s.byID[candidate]; !exists {
+					entry.ID = candidate
+					break
+				}
+			}
+		} else if _, exists := s.byID[entry.ID]; exists {
+			return BlackboardEntry{}, "", fmt.Errorf("%w: %s", ErrDuplicateBlackboardID, entry.ID)
+		}
+
+		if entry.SupersedesID != "" && entry.SupersedesID == entry.ID {
+			return BlackboardEntry{}, "", fmt.Errorf("blackboard entry %q cannot supersede itself", entry.ID)
+		}
+
+		if entry.CreatedAt.IsZero() {
+			entry.CreatedAt = time.Now().UTC()
+		} else {
+			entry.CreatedAt = entry.CreatedAt.UTC().Round(0)
+		}
+
+		var prevSHA string
+		if len(s.entries) > 0 {
+			prevSHA = s.entries[len(s.entries)-1].EntrySHA256
+		}
+		entry.Seq = nextSeq
+		entry.PrevSHA256 = prevSHA
+		entry.EntrySHA256 = ComputeBlackboardEntrySHA256(entry)
+
+		persisted := cloneBlackboardEntry(entry)
+		if s.persistence != nil {
+			if err := s.persistence.AppendBlackboard(s.swarmID, persisted); err != nil {
+				return BlackboardEntry{}, "", err
 			}
 		}
-	} else if _, exists := s.byID[entry.ID]; exists {
-		return BlackboardEntry{}, fmt.Errorf("%w: %s", ErrDuplicateBlackboardID, entry.ID)
+
+		s.byID[entry.ID] = len(s.entries)
+		s.entries = append(s.entries, persisted)
+		return cloneBlackboardEntry(persisted), entry.SwarmID, nil
+	}()
+	if err != nil {
+		return BlackboardEntry{}, err
 	}
 
-	if entry.SupersedesID != "" && entry.SupersedesID == entry.ID {
-		return BlackboardEntry{}, fmt.Errorf("blackboard entry %q cannot supersede itself", entry.ID)
+	bbPutHooksMu.RLock()
+	hook := bbPutHooks[sid]
+	bbPutHooksMu.RUnlock()
+	if hook != nil {
+		hook(cloneBlackboardEntry(stored))
 	}
-
-	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = time.Now().UTC()
-	} else {
-		entry.CreatedAt = entry.CreatedAt.UTC().Round(0)
-	}
-
-	var prevSHA string
-	if len(s.entries) > 0 {
-		prevSHA = s.entries[len(s.entries)-1].EntrySHA256
-	}
-	entry.Seq = nextSeq
-	entry.PrevSHA256 = prevSHA
-	entry.EntrySHA256 = ComputeBlackboardEntrySHA256(entry)
-
-	persisted := cloneBlackboardEntry(entry)
-	if s.persistence != nil {
-		if err := s.persistence.AppendBlackboard(s.swarmID, persisted); err != nil {
-			return BlackboardEntry{}, err
-		}
-	}
-
-	s.byID[entry.ID] = len(s.entries)
-	s.entries = append(s.entries, persisted)
-	return cloneBlackboardEntry(persisted), nil
+	return stored, nil
 }
 
 // Query filters entries matching q in ascending sequence order.
+// When backed by SQLite (sqlStateStore), delegates to indexed SQL WHERE queries.
 func (s *BlackboardStore) Query(q BlackboardQuery) ([]BlackboardEntry, error) {
 	if err := validateBlackboardQueryFilters(q); err != nil {
 		return nil, err
+	}
+	if sqlP, ok := s.persistence.(*sqlStateStore); ok && sqlP != nil {
+		return sqlP.QueryBlackboard(s.swarmID, q)
 	}
 	s.mu.RLock()
 	entries := s.entries

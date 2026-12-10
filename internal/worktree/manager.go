@@ -141,10 +141,12 @@ type worktreeMetaFile struct {
 
 // Manager creates, inspects, and cleans up per-swarm Git worktrees under baseDir.
 type Manager struct {
-	baseDir   string
-	mu        sync.Mutex
-	repoLocks map[string]*sync.Mutex
-	metaMu    sync.Mutex
+	baseDir     string
+	mu          sync.Mutex
+	repoLocks   map[string]*sync.Mutex
+	metaMu      sync.Mutex
+	reg         *sqliteRegistry
+	useLegacyFS bool
 }
 
 // NewManager initializes a Manager storing worktrees under baseDir.
@@ -153,6 +155,21 @@ func NewManager(baseDir string) *Manager {
 		baseDir:   baseDir,
 		repoLocks: make(map[string]*sync.Mutex),
 	}
+}
+
+// Close releases any open SQLite registry handles held by the Manager.
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.metaMu.Lock()
+	reg := m.reg
+	m.reg = nil
+	m.metaMu.Unlock()
+	if reg != nil {
+		return reg.close()
+	}
+	return nil
 }
 
 func (m *Manager) repoMutex(commonDir string) *sync.Mutex {
@@ -213,6 +230,52 @@ func (m *Manager) metaPath() string {
 	return filepath.Join(m.baseDir, metaFileName)
 }
 
+func (m *Manager) dbPath() string {
+	if strings.TrimSpace(m.baseDir) == "" {
+		return ""
+	}
+	return filepath.Join(m.baseDir, worktreeDBFileName)
+}
+
+func (m *Manager) ensureRegistry(createIfMissing bool) (*sqliteRegistry, error) {
+	dbPath := m.dbPath()
+	if dbPath == "" {
+		return nil, nil
+	}
+	jsonPath := m.metaPath()
+
+	m.metaMu.Lock()
+	defer m.metaMu.Unlock()
+
+	if m.useLegacyFS {
+		return nil, nil
+	}
+	if m.reg == nil {
+		_, jsonErr := os.Stat(jsonPath)
+		jsonExists := jsonErr == nil
+		if !createIfMissing && !jsonExists {
+			if _, dbErr := os.Stat(dbPath); dbErr != nil {
+				return nil, nil
+			}
+		}
+		reg, err := openSQLiteRegistry(dbPath)
+		if err != nil {
+			if errors.Is(err, errNoSQLiteDriver) {
+				m.useLegacyFS = true
+				return nil, nil
+			}
+			return nil, err
+		}
+		m.reg = reg
+	}
+	if _, err := os.Stat(jsonPath); err == nil {
+		if _, err := m.reg.importLegacyJSON(context.Background(), jsonPath); err != nil {
+			return nil, err
+		}
+	}
+	return m.reg, nil
+}
+
 func (m *Manager) loadMetaLocked() (*worktreeMetaFile, error) {
 	mf := &worktreeMetaFile{
 		Version:   1,
@@ -260,7 +323,7 @@ func (m *Manager) loadMetaLocked() (*worktreeMetaFile, error) {
 		if info.ParentWorktree != "" {
 			info.ParentWorktree = cleanAbsPath(info.ParentWorktree)
 		}
-		if _, exists := norm[key]; !exists || cleanAbsPath(k) == key {
+		if _, exists := norm[key]; !exists || k == key {
 			norm[key] = info
 		}
 	}
@@ -312,8 +375,21 @@ func (m *Manager) upsertMeta(info Info) error {
 		return nil
 	}
 	info.Path = key
+	reg, err := m.ensureRegistry(true)
+	if err != nil {
+		return err
+	}
+	if reg != nil {
+		return reg.upsert(context.Background(), info)
+	}
+	if strings.TrimSpace(m.baseDir) == "" {
+		return nil
+	}
 	m.metaMu.Lock()
 	defer m.metaMu.Unlock()
+	if !m.useLegacyFS {
+		return nil
+	}
 	mf, err := m.loadMetaLocked()
 	if err != nil {
 		return err
@@ -327,8 +403,25 @@ func (m *Manager) getMeta(wtPath string) (Info, bool) {
 	if key == "" {
 		return Info{}, false
 	}
+	reg, err := m.ensureRegistry(false)
+	if err != nil {
+		return Info{}, false
+	}
+	if reg != nil {
+		info, ok, gErr := reg.get(context.Background(), key)
+		if gErr != nil {
+			return Info{}, false
+		}
+		return info, ok
+	}
+	if strings.TrimSpace(m.baseDir) == "" {
+		return Info{}, false
+	}
 	m.metaMu.Lock()
 	defer m.metaMu.Unlock()
+	if !m.useLegacyFS {
+		return Info{}, false
+	}
 	mf, err := m.loadMetaLocked()
 	if err != nil {
 		return Info{}, false
@@ -342,8 +435,21 @@ func (m *Manager) deleteMeta(wtPath string) error {
 	if key == "" {
 		return nil
 	}
+	reg, err := m.ensureRegistry(false)
+	if err != nil {
+		return err
+	}
+	if reg != nil {
+		return reg.delete(context.Background(), key)
+	}
+	if strings.TrimSpace(m.baseDir) == "" {
+		return nil
+	}
 	m.metaMu.Lock()
 	defer m.metaMu.Unlock()
+	if !m.useLegacyFS {
+		return nil
+	}
 	mf, err := m.loadMetaLocked()
 	if err != nil {
 		return err
@@ -360,8 +466,25 @@ func (m *Manager) hasChildrenInMeta(parentWT string) (bool, []string) {
 	if key == "" {
 		return false, nil
 	}
+	reg, err := m.ensureRegistry(false)
+	if err != nil {
+		return false, nil
+	}
+	if reg != nil {
+		children, cErr := reg.children(context.Background(), key)
+		if cErr != nil {
+			return false, nil
+		}
+		return len(children) > 0, children
+	}
+	if strings.TrimSpace(m.baseDir) == "" {
+		return false, nil
+	}
 	m.metaMu.Lock()
 	defer m.metaMu.Unlock()
+	if !m.useLegacyFS {
+		return false, nil
+	}
 	mf, err := m.loadMetaLocked()
 	if err != nil {
 		return false, nil
@@ -575,7 +698,17 @@ func RepoIdentity(ctx context.Context, dir string) (topLevel, commonDir, branch,
 		branch = strings.TrimSpace(b)
 	}
 
-	rootsOut, err := gitOutWithFlags(ctx, topLevel, UntrustedGitFlags, "rev-list", "--max-parents=0", "--all", "--")
+	// Exclude machine-local ephemeral refs (notably refs/stash from `git stash -u`,
+	// whose untracked-files parent commit has zero parents, plus refs/notes/*,
+	// refs/original/*, and refs/nectere/*) so local stashes never poison cross-host
+	// repo fingerprints.
+	rootsOut, err := gitOutWithFlags(ctx, topLevel, UntrustedGitFlags,
+		"rev-list", "--max-parents=0",
+		"--exclude=refs/stash",
+		"--exclude=refs/nectere/*",
+		"--exclude=refs/notes/*",
+		"--exclude=refs/original/*",
+		"--all", "HEAD", "--")
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("worktree: list root commits: %w", err)
 	}
@@ -1469,7 +1602,7 @@ func materializeDisjointMerge(ctx context.Context, parentRoot, newHEAD string, r
 func detectPrivateSnapshotBase(ctx context.Context, parentRoot, parentHEAD, childBase, snapshotParent, childTip string) (ok bool, snapshotSHA, snapshotParentSHA string) {
 	base := strings.TrimSpace(childBase)
 	wantParent := strings.TrimSpace(snapshotParent)
-	if base == "" || wantParent == "" || base == wantParent {
+	if base == "" || wantParent == "" || base == wantParent || strings.HasPrefix(base, "-") || strings.HasPrefix(wantParent, "-") {
 		return false, "", ""
 	}
 	if _, err := gitOutWithFlags(ctx, parentRoot, LocalSafeGitFlags, "merge-base", "--is-ancestor", base, childTip); err != nil {
@@ -1785,6 +1918,9 @@ func (m *Manager) persistMergeMeta(childInfo *Info, commonDir, parentBranch, mer
 
 func resolveCherryPickBase(ctx context.Context, parentRoot, parentHEAD, childBaseCommit, childTip string) (string, error) {
 	base := strings.TrimSpace(childBaseCommit)
+	if strings.HasPrefix(base, "-") {
+		base = ""
+	}
 	if base != "" {
 		if _, err := gitOutWithFlags(ctx, parentRoot, LocalSafeGitFlags, "merge-base", "--is-ancestor", base, childTip); err != nil {
 			base = ""
@@ -2077,6 +2213,10 @@ func (m *Manager) inspect(ctx context.Context, wtPath, baseCommit string, includ
 	if strings.TrimSpace(wtPath) == "" {
 		return nil, errors.New("worktree: path is required")
 	}
+	trimmedBase := strings.TrimSpace(baseCommit)
+	if strings.HasPrefix(trimmedBase, "-") {
+		return nil, fmt.Errorf("worktree: invalid baseCommit %q", baseCommit)
+	}
 	if _, err := os.Stat(wtPath); err != nil {
 		return nil, err
 	}
@@ -2092,14 +2232,14 @@ func (m *Manager) inspect(ctx context.Context, wtPath, baseCommit string, includ
 	}
 	ahead := 0
 	var diffStat string
-	if strings.TrimSpace(baseCommit) != "" {
-		if cntStr, err := gitOut(ctx, wtPath, "rev-list", "--count", baseCommit+"..HEAD", "--"); err == nil {
+	if trimmedBase != "" {
+		if cntStr, err := gitOut(ctx, wtPath, "rev-list", "--count", trimmedBase+"..HEAD", "--"); err == nil {
 			if n, err := strconv.Atoi(strings.TrimSpace(cntStr)); err == nil {
 				ahead = n
 			}
 		}
 		if includeDiffStat {
-			if stat, err := gitOut(ctx, wtPath, "diff", "--stat", baseCommit, "--"); err == nil {
+			if stat, err := gitOut(ctx, wtPath, "diff", "--stat", trimmedBase, "--"); err == nil {
 				diffStat = strings.TrimSpace(stat)
 			}
 		}
@@ -2119,6 +2259,13 @@ func (m *Manager) inspect(ctx context.Context, wtPath, baseCommit string, includ
 // removing a parent worktree while any active child references it in
 // .nectere-wt-meta.json.
 func (m *Manager) Remove(ctx context.Context, repoRoot, wtPath, baseCommit string, force bool) (*Status, error) {
+	if strings.TrimSpace(wtPath) == "" {
+		return nil, errors.New("worktree: path is required")
+	}
+	trimmedBase := strings.TrimSpace(baseCommit)
+	if strings.HasPrefix(trimmedBase, "-") {
+		return nil, fmt.Errorf("worktree: invalid baseCommit %q", baseCommit)
+	}
 	metaInfo, hasMeta := m.getMeta(wtPath)
 	commonDir := ""
 	if hasMeta && metaInfo.CommonGitDir != "" {
@@ -2164,7 +2311,10 @@ func (m *Manager) Remove(ctx context.Context, repoRoot, wtPath, baseCommit strin
 	if force {
 		_, inspectErr = os.Stat(wtPath)
 	} else {
-		st, inspectErr = m.inspect(ctx, wtPath, baseCommit, false)
+		st, inspectErr = m.inspect(ctx, wtPath, trimmedBase, false)
+		if inspectErr != nil && !os.IsNotExist(inspectErr) {
+			return st, inspectErr
+		}
 		if inspectErr == nil {
 			unmerged := st.CommitsAhead > 0
 			if unmerged && gitExecDir != "" {
@@ -2177,8 +2327,8 @@ func (m *Manager) Remove(ctx context.Context, repoRoot, wtPath, baseCommit strin
 				}
 			}
 			if st.Dirty || unmerged {
-				if strings.TrimSpace(baseCommit) != "" {
-					if stat, err := gitOut(ctx, wtPath, "diff", "--stat", baseCommit, "--"); err == nil {
+				if trimmedBase != "" {
+					if stat, err := gitOut(ctx, wtPath, "diff", "--stat", trimmedBase, "--"); err == nil {
 						st.DiffStat = strings.TrimSpace(stat)
 					}
 				}

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // --- Minimal in-process SQLite database/sql/driver for hermetic SQLStoreBackend tests ---

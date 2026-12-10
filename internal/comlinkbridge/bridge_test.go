@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type fakeHandsetServer struct {
@@ -530,7 +530,7 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 		Role:         swarm.RoleWorker,
 		Transport:    swarm.TransportComlink,
 		ComlinkPeer:  "remote-worker",
-		Model:        "hydrogen-medium",
+		Model:        "flash-next",
 		Brief:        "Execute federated task over Comlink",
 	})
 	if err != nil || rw.Transport != swarm.TransportComlink || rw.ComlinkCallID == "" {
@@ -599,7 +599,7 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 		"outcome":    nex.WorkCompleted,
 		"attestation": nex.ExecutionAttestation{
 			ProviderFamily: "google",
-			ModelID:        "hydrogen-medium",
+			ModelID:        "flash-next",
 			CostTier:       "standard",
 		},
 	})
@@ -646,7 +646,7 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 		t.Fatalf("VerifySwarmProofs failed: %+v err=%v", proofs, err)
 	}
 	atts := proofs.Items[0].Attestations
-	if atts["worker"] == nil || atts["worker"].ModelID != "hydrogen-medium" {
+	if atts["worker"] == nil || atts["worker"].ModelID != "flash-next" {
 		t.Fatalf("expected verified worker ExecutionAttestation, got %+v", atts)
 	}
 	if atts["witness:witness-rem-v1"] == nil || atts["witness:witness-rem-v1"].ProviderFamily != "anthropic" {
@@ -1375,7 +1375,7 @@ func TestSayFrameRejectsOversizeAnd40KiBChunker(t *testing.T) {
 	}
 
 	// 8. DispatchRemoteReview removes 32,000 B truncation, auto-chunks >56,000 B via SayFrame,
-	//    verifies ArtifactSHA256 in handleWorkReport, and excludes queued chunks from comlink_federation.json.
+	//    verifies ArtifactSHA256 in handleWorkReport, and excludes queued chunks from comlink_federation.db.
 	stateDir := t.TempDir()
 	mockSw := &mockFedSwarms{reportCh: make(chan struct{}, 4)}
 	peerID, _ := nex.NewIdentity()
@@ -1390,14 +1390,25 @@ func TestSayFrameRejectsOversizeAnd40KiBChunker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterRemoteMember: %v", err)
 	}
-	// Queue a chunked transfer BEFORE answer -> verify comlink_federation.json excludes ephemeral chunk frames!
+	// Queue a chunked transfer BEFORE answer -> verify comlink_federation.db excludes ephemeral chunk frames!
 	if _, _, err := fed.SendTransfer(context.Background(), peerNum, "sw-r", "ver1", "t_pre", ChunkKindArtifact, bytes.Repeat([]byte("Q"), 90000)); err != nil {
 		t.Fatalf("SendTransfer pre-answer: %v", err)
 	}
-	if rawJSON, rErr := os.ReadFile(filepath.Join(stateDir, FederationStateFilename)); rErr == nil {
-		if strings.Contains(string(rawJSON), `"artifact_chunk"`) {
-			t.Fatalf("ephemeral artifact_chunk frames must not be persisted to %s", FederationStateFilename)
+	if fedReader, rErr := newSQLFederationStore(filepath.Join(stateDir, FederationDBFilename), ""); rErr == nil {
+		snap, lErr := fedReader.LoadAll()
+		_ = fedReader.Close()
+		if lErr != nil {
+			t.Fatalf("LoadAll %s: %v", FederationDBFilename, lErr)
 		}
+		for _, pc := range snap.Circuits {
+			for _, q := range pc.QueuedOutbound {
+				if q.Op == OpArtifactChunk {
+					t.Fatalf("ephemeral artifact_chunk frames must not be persisted to %s", FederationDBFilename)
+				}
+			}
+		}
+	} else {
+		t.Fatalf("open %s: %v", FederationDBFilename, rErr)
 	}
 
 	// Complete v2 signed host_hello handshake so circuit is Online (v2).
@@ -1494,7 +1505,25 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// isolateComlinkEnv clears host-leaked NECTERE_COMLINK_*, NECTERE_FEDERATION_*,
+// and NECTERE_HOST_* env vars for t via t.Setenv, restoring them on cleanup.
+func isolateComlinkEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(k, "NECTERE_COMLINK_") ||
+			strings.HasPrefix(k, "NECTERE_FEDERATION_") ||
+			strings.HasPrefix(k, "NECTERE_HOST_") {
+			t.Setenv(k, "")
+		}
+	}
+}
+
 func TestHybridCodeSyncDisjointRefsEmptyBundleAndHardening(t *testing.T) {
+	isolateComlinkEnv(t)
 	ctx := context.Background()
 
 	// 1. Strict SHA, RefName, and RemoteName validation.
@@ -2093,7 +2122,7 @@ func TestPersistentCircuitRedial(t *testing.T) {
 	})
 	defer bridge.Close()
 
-	// Register worker & dispatch task while dialing -> queued outbound & persisted to comlink_federation.json!
+	// Register worker & dispatch task while dialing -> queued outbound & persisted to comlink_federation.db!
 	cid1, err := bridge.Federation.RegisterRemoteMember(context.Background(), "sw-p1", &swarm.MemberRecord{
 		Name: "w1", Role: swarm.RoleWorker, ComlinkPeer: "worker-host",
 	})
@@ -2106,8 +2135,8 @@ func TestPersistentCircuitRedial(t *testing.T) {
 		t.Fatalf("DispatchRemoteTask: %v", err)
 	}
 
-	// Verify atomic daemon-wide <dataDir>/comlink_federation.json persisted cleanly with 0600 mode.
-	statePath := filepath.Join(dataDir, FederationStateFilename)
+	// Verify atomic daemon-wide <dataDir>/comlink_federation.db persisted cleanly with 0600 mode.
+	statePath := filepath.Join(dataDir, FederationDBFilename)
 	st, err := os.Stat(statePath)
 	if err != nil {
 		t.Fatalf("expected %s to exist: %v", statePath, err)
@@ -2456,4 +2485,144 @@ func TestDaemonIdentityPersistenceAndRestartReconnect(t *testing.T) {
 		info, ok := fed.CircuitInfo(peerNum)
 		return ok && info.State == CircuitOnline && info.HelloVerified && info.PeerPubID == pub2.ID()
 	})
+}
+
+func TestOutboundTransferCache_SuppressesAckStorm(t *testing.T) {
+	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	cache := newOutboundTransferCache(5 * time.Minute)
+	cache.nowFunc = func() time.Time { return now }
+
+	frames := make([]ChunkFrame, 10)
+	for i := range frames {
+		frames[i] = ChunkFrame{TransferID: "xfer-storm", Index: i, Total: 10, Kind: ChunkKindGitBundle}
+	}
+	peer := "corp0001peer"
+	cache.Put("xfer-storm", &outboundTransfer{
+		peerNumber: peer,
+		swarmID:    "swm-1",
+		memberName: "w1",
+		taskName:   "t1",
+		kind:       ChunkKindGitBundle,
+		totalBytes: 400 * 1024,
+		frames:     frames,
+	})
+
+	// 1. Before MarkSendDone, per-chunk progress ACKs must emit ZERO retransmits.
+	got, _, _, _, ok := cache.TakeRetransmitFrames("xfer-storm", peer, 1, []int{1, 2, 3, 4, 5, 6, 7, 8, 9})
+	if !ok || len(got) != 0 {
+		t.Fatalf("expected 0 retransmits while sendDone=false, got %d (ok=%v)", len(got), ok)
+	}
+
+	// 2. After MarkSendDone, unpatched-peer trailing-suffix ACKs within cooldown must emit ZERO retransmits.
+	cache.MarkSendDone("xfer-storm")
+	for recvUpTo := 1; recvUpTo < 10; recvUpTo++ {
+		var suffix []int
+		for j := recvUpTo; j < 10; j++ {
+			suffix = append(suffix, j)
+		}
+		got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, recvUpTo, suffix)
+		if !ok || len(got) != 0 {
+			t.Fatalf("recvUpTo=%d: expected 0 retransmits on trailing suffix within cooldown, got %d", recvUpTo, len(got))
+		}
+	}
+
+	// 3. Genuine interior gap (chunk 2 received, chunk 1 missing, [3..9] still in flight) retransmits ONLY chunk 1.
+	got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, 1, []int{1, 1, 3, 4, 5, 6, 7, 8, 9})
+	if !ok || len(got) != 1 || got[0].Index != 1 {
+		t.Fatalf("expected only interior gap chunk 1 retransmitted, got %+v", got)
+	}
+
+	// 4. Repeat ACK for chunk 1 inside cooldown is suppressed.
+	now = now.Add(2 * time.Second)
+	got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, 1, []int{1, 3, 4, 5, 6, 7, 8, 9})
+	if !ok || len(got) != 0 {
+		t.Fatalf("expected cooldown to suppress duplicate interior gap retransmit, got %d", len(got))
+	}
+
+	// 5. After cooldown elapses, genuinely stalled trailing chunk 9 retransmits once.
+	now = now.Add(DefaultChunkRetransmitCooldown)
+	got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, 9, []int{9})
+	if !ok || len(got) != 1 || got[0].Index != 9 {
+		t.Fatalf("expected stalled trailing chunk 9 after cooldown, got %+v", got)
+	}
+
+	// 6. Post-redial resume bypasses cooldown once, then re-arms cooldown.
+	cache.MarkPeerResumed(peer)
+	got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, 8, []int{8, 9})
+	if !ok || len(got) != 2 {
+		t.Fatalf("expected immediate 2-chunk retransmit after redial resume, got %d", len(got))
+	}
+	got, _, _, _, ok = cache.TakeRetransmitFrames("xfer-storm", peer, 8, []int{8, 9})
+	if !ok || len(got) != 0 {
+		t.Fatalf("expected post-redial bypass to reset after first retransmit, got %d", len(got))
+	}
+}
+
+func TestHandleArtifactChunk_EmitsOnlyTerminalAck(t *testing.T) {
+	selfNum := "acktest0" + strings.Repeat("a", 120)
+	peerNum := "acktest0" + strings.Repeat("b", 120)
+	client, _, srv := startFakeHandset(t, selfNum, []Contact{
+		{Name: "peer", Number: peerNum, CommunicationApproved: true},
+	})
+	fed := NewFederationBridgeWithOptions(client, nil, FederationOptions{
+		SelfNumber:        selfNum,
+		DataDir:           t.TempDir(),
+		AllowedParentsRaw: peerNum,
+		MaxTransferBytes:  4 << 20,
+	})
+	defer fed.Close()
+
+	peerID, _ := nex.NewIdentity()
+	callID := strings.Repeat("c", 64)
+	fed.HandleEvent(context.Background(), Event{Type: "ring", Call: callID, From: peerNum})
+	hello := waitForSayOp(t, srv, callID, OpHostHello, 2*time.Second)
+	fed.HandleEvent(context.Background(), Event{
+		Type: "say",
+		Call: callID,
+		From: peerNum,
+		Text: buildPeerSignedHello(t, peerID, peerNum, selfNum, generateRandomHex(32), hello.HelloNonce, nil),
+	})
+	waitCondition(t, 2*time.Second, "call online", func() bool {
+		info, ok := fed.CircuitInfo(peerNum)
+		return ok && info.State == CircuitOnline && info.HelloVerified
+	})
+	// Drain any handshake control frames before streaming chunks.
+	for {
+		select {
+		case <-srv.sayCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+	payload := bytes.Repeat([]byte("chunk-ack-storm-regression-"), 4000) // ~108 KiB -> 3 chunks
+	frames, _, err := SplitIntoChunks("xfer-term-ack", ChunkKindGitBundle, payload, 0)
+	if err != nil || len(frames) != 3 {
+		t.Fatalf("SplitIntoChunks: len=%d err=%v", len(frames), err)
+	}
+
+	// Deliver chunks 0 and 1: receiver must NOT emit intermediate per-chunk ACKs.
+	for i := 0; i < 2; i++ {
+		raw, _ := json.Marshal(remoteOpMessage{
+			NectereOp: OpArtifactChunk, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(),
+			SwarmID: "swm-ack", MemberName: "w1", TaskName: "t1", Chunk: &frames[i],
+		})
+		fed.HandleEvent(context.Background(), Event{Type: "say", Call: callID, From: peerNum, Text: string(raw)})
+	}
+	select {
+	case s := <-srv.sayCh:
+		t.Fatalf("unexpected intermediate ACK frame before completion: %s", s.Text)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Deliver final chunk 2: receiver emits exactly one Complete=true ACK.
+	raw, _ := json.Marshal(remoteOpMessage{
+		NectereOp: OpArtifactChunk, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(),
+		SwarmID: "swm-ack", MemberName: "w1", TaskName: "t1", Chunk: &frames[2],
+	})
+	fed.HandleEvent(context.Background(), Event{Type: "say", Call: callID, From: peerNum, Text: string(raw)})
+	ackOp := waitForSayOp(t, srv, callID, OpArtifactAck, 2*time.Second)
+	if ackOp.Ack == nil || !ackOp.Ack.Complete || ackOp.Ack.TransferID != "xfer-term-ack" {
+		t.Fatalf("expected terminal complete ACK, got %+v", ackOp.Ack)
+	}
 }

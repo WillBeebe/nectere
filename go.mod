@@ -3,7 +3,7 @@ module github.com/WillBeebe/nectere
 go 1.26.0
 
 require (
-	github.com/WillBeebe/nexum/v2 v2.4.2
+	github.com/WillBeebe/nexum/v3 v3.0.2
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )

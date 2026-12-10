@@ -495,14 +495,26 @@ func (ls *liveSwarm) resolveThreadTTLLocked(threadID string, reqTTL *int, explic
 		prevTTL, exists := ls.threadTTL[threadID]
 		if !exists {
 			// Hydrate thread TTL across daemon restarts from persisted board feed.
-			if entries, err := ls.readBoardLocked(); err == nil {
-				for i := len(entries) - 1; i >= 0; i-- {
-					if entryThreadID(entries[i]) == threadID {
-						if t, ok := entryTTLHops(entries[i]); ok {
-							prevTTL = t
-							exists = true
+			var threadFound bool
+			if ls.sqlState != nil {
+				if entries, err := ls.sqlState.QueryBoard(BoardPageQuery{ThreadID: threadID, Tail: true, Limit: 1}); err == nil && len(entries) > 0 {
+					if t, ok := entryTTLHops(entries[len(entries)-1]); ok {
+						prevTTL = t
+						exists = true
+					}
+					threadFound = true
+				}
+			}
+			if !threadFound {
+				if entries, err := ls.readBoardLocked(); err == nil {
+					for i := len(entries) - 1; i >= 0; i-- {
+						if entryThreadID(entries[i]) == threadID {
+							if t, ok := entryTTLHops(entries[i]); ok {
+								prevTTL = t
+								exists = true
+							}
+							break
 						}
-						break
 					}
 				}
 			}
@@ -1232,6 +1244,8 @@ func (m *Manager) QueryBlackboard(req QueryBlackboardRequest) ([]BlackboardEntry
 	}
 
 	// Layer order: remote seeded snapshot (if any) -> root ... parent -> child -> workspace peer entries.
+	qNoLimit := q
+	qNoLimit.Limit = 0
 	layers := make([][]BlackboardEntry, 0, len(ancestorSwarms)+4)
 	if includeAncestors && len(seeded) > 0 {
 		layers = append(layers, seeded)
@@ -1241,9 +1255,17 @@ func (m *Manager) QueryBlackboard(req QueryBlackboardRequest) ([]BlackboardEntry
 		if aErr != nil {
 			return nil, fmt.Errorf("load ancestor blackboard %q: %w", ancestorSwarms[i].swarmID, aErr)
 		}
-		layers = append(layers, ancBB.Entries())
+		ancEntries, qErr := ancBB.Query(qNoLimit)
+		if qErr != nil {
+			return nil, fmt.Errorf("query ancestor blackboard %q: %w", ancestorSwarms[i].swarmID, qErr)
+		}
+		layers = append(layers, ancEntries)
 	}
-	layers = append(layers, bb.Entries())
+	ownEntries, qErr := bb.Query(qNoLimit)
+	if qErr != nil {
+		return nil, qErr
+	}
+	layers = append(layers, ownEntries)
 
 	if req.IncludeWorkspacePeers {
 		siblingIDs, wsNotes := m.collectWorkspacePeerBlackboardSeed(swarmID, wsURIs)

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -112,7 +113,9 @@ func normalizeNectereOp(raw string) string {
 		OpWorkspaceAnnounce,
 		OpWorkspaceLeaseDelta,
 		OpWorkspaceMessage,
-		OpWorkspaceBlackboard:
+		OpWorkspaceBlackboard,
+		OpWorkspaceDigest,
+		OpWorkspaceDigestReq:
 		return raw
 	default:
 		return "other"
@@ -143,16 +146,49 @@ const (
 	EventCapability             = "comlink.fyi/events"
 	EventNotification           = "notifications/comlink.fyi/event"
 	EventVersion                = 1
+	OutcomesCapability          = "comlink.fyi/outcomes"
+	OutcomesVersion             = 1
 	DefaultEndpoint             = "https://api.comlink.fyi/mcp"
-	DefaultMaxCalls             = 32
+	MaxAllowedCalls             = 128
+	DefaultMaxCalls             = MaxAllowedCalls
 	DefaultEventRingCap         = 4096
 	MaxEventQueueCap            = DefaultEventRingCap
 	MaxEventTextBytes           = 65536
 	DefaultBackpressureDebounce = 2 * time.Second
 
-	EnvWorkspacePeers = "NECTERE_COMLINK_WORKSPACE_PEERS"
-	EnvHostLabel      = "NECTERE_HOST_LABEL"
+	// Delivery outcomes matching origin-comlink internal/delivery (comlink.fyi/outcomes v1).
+	OutcomeNotSubmitted   = "not_submitted"
+	OutcomeRefused        = "refused"
+	OutcomeSwitchAccepted = "switch_accepted"
+	OutcomeUnknown        = "unknown"
+	OutcomeCallClosed     = "call_closed"
+	maxDeliveryReasonRunes = 160
+
+	EnvWorkspacePeers      = "NECTERE_COMLINK_WORKSPACE_PEERS"
+	EnvHostLabel           = "NECTERE_HOST_LABEL"
+	EnvComlinkEventRingCap = "NECTERE_COMLINK_EVENT_RING_CAP"
+	EnvOwnerPubKey         = "NECTERE_COMLINK_OWNER_PUBKEY"
 )
+
+// EventRingCapFromEnv returns the inbound Comlink event ring capacity
+// (NECTERE_COMLINK_EVENT_RING_CAP, default 4096, clamped to [256, 65536]).
+func EventRingCapFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv(EnvComlinkEventRingCap))
+	if raw == "" {
+		return DefaultEventRingCap
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return DefaultEventRingCap
+	}
+	if n < 256 {
+		return 256
+	}
+	if n > 65536 {
+		return 65536
+	}
+	return n
+}
 
 var (
 	callHex64Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -180,6 +216,7 @@ type Config struct {
 	DataDir        string
 	Endpoint       string
 	OwnerContact   string
+	OwnerPubKey    string
 	MaxCalls       int
 	AllowedParents string
 	WorkspacePeers string
@@ -212,7 +249,7 @@ func ConfigFromEnv() (Config, bool) {
 	}
 	maxCalls := DefaultMaxCalls
 	if raw := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_MAX_CALLS")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 32 {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= MaxAllowedCalls {
 			maxCalls = n
 		}
 	}
@@ -232,6 +269,7 @@ func ConfigFromEnv() (Config, bool) {
 		DataDir:        dataDir,
 		Endpoint:       endpoint,
 		OwnerContact:   strings.TrimSpace(os.Getenv("NECTERE_COMLINK_OWNER")),
+		OwnerPubKey:    strings.TrimSpace(os.Getenv(EnvOwnerPubKey)),
 		MaxCalls:       maxCalls,
 		AllowedParents: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
 		WorkspacePeers: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
@@ -280,7 +318,7 @@ type EventRing struct {
 // NewEventRing constructs a 2-tier ring with capacity capSize (default DefaultEventRingCap = 4096).
 func NewEventRing(capSize int) *EventRing {
 	if capSize <= 0 {
-		capSize = DefaultEventRingCap
+		capSize = EventRingCapFromEnv()
 	}
 	hw := capSize * 3 / 4
 	if hw < 1 {
@@ -307,7 +345,8 @@ func isTelemetryEvent(ev Event) bool {
 		!strings.Contains(ev.Text, OpHostCapacity) &&
 		!strings.Contains(ev.Text, OpBoardDelta) &&
 		!strings.Contains(ev.Text, OpWorkspaceAnnounce) &&
-		!strings.Contains(ev.Text, OpWorkspaceLeaseDelta) {
+		!strings.Contains(ev.Text, OpWorkspaceLeaseDelta) &&
+		!strings.Contains(ev.Text, OpWorkspaceDigest) {
 		return false
 	}
 	var hdr struct {
@@ -317,7 +356,7 @@ func isTelemetryEvent(ev Event) bool {
 		return false
 	}
 	switch hdr.NectereOp {
-	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta:
+	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceDigest:
 		return true
 	default:
 		return false
@@ -578,10 +617,103 @@ type Client struct {
 	pending   map[int64]chan rpcEnvelope
 	nextID    atomic.Int64
 
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	done       chan struct{}
-	selfNumber atomic.Value // string populated by Register()
+	closed             atomic.Bool
+	closeOnce          sync.Once
+	done               chan struct{}
+	selfNumber         atomic.Value // string populated by Register()
+	outcomesNegotiated atomic.Bool  // true when handset negotiated comlink.fyi/outcomes v1
+}
+
+// DeliveryEnvelope mirrors origin-comlink internal/delivery.Envelope (comlink.fyi/outcomes v1).
+// switch_accepted means only that the authenticated exchange accepted the packet on this live session.
+type DeliveryEnvelope struct {
+	Outcome string `json:"outcome"`
+	Call    string `json:"call,omitempty"`
+	Seq     uint64 `json:"seq,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// DeliveryError wraps a failed Comlink packet submission with its classified DeliveryEnvelope.
+type DeliveryError struct {
+	Envelope DeliveryEnvelope
+	Err      error
+}
+
+func (e *DeliveryError) Error() string {
+	if e == nil {
+		return OutcomeUnknown
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Envelope.Reason != "" {
+		return fmt.Sprintf("comlink delivery %s: %s", e.Envelope.Outcome, e.Envelope.Reason)
+	}
+	if e.Envelope.Outcome != "" {
+		return "comlink delivery " + e.Envelope.Outcome
+	}
+	return OutcomeUnknown
+}
+
+func (e *DeliveryError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// DeliveryEnvelopeFromError extracts a classified DeliveryEnvelope from err when present.
+func DeliveryEnvelopeFromError(err error) (DeliveryEnvelope, bool) {
+	if err == nil {
+		return DeliveryEnvelope{Outcome: OutcomeSwitchAccepted}, true
+	}
+	var de *DeliveryError
+	if errors.As(err, &de) && de != nil {
+		return de.Envelope, true
+	}
+	return DeliveryEnvelope{Outcome: OutcomeUnknown, Reason: boundDeliveryReason(err.Error())}, false
+}
+
+func validDeliveryOutcome(outcome string) bool {
+	switch outcome {
+	case OutcomeNotSubmitted, OutcomeRefused, OutcomeSwitchAccepted, OutcomeUnknown, OutcomeCallClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+func boundDeliveryReason(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		if n >= maxDeliveryReasonRunes {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	out := b.String()
+	if !utf8.ValidString(out) {
+		return ""
+	}
+	return out
+}
+
+// ParseDeliveryEnvelope parses and validates a comlink.fyi/outcomes v1 DeliveryEnvelope.
+func ParseDeliveryEnvelope(raw json.RawMessage) (DeliveryEnvelope, bool) {
+	if len(raw) == 0 {
+		return DeliveryEnvelope{}, false
+	}
+	var env DeliveryEnvelope
+	if json.Unmarshal(raw, &env) != nil || !validDeliveryOutcome(env.Outcome) {
+		return DeliveryEnvelope{}, false
+	}
+	env.Reason = boundDeliveryReason(env.Reason)
+	return env, true
 }
 
 // ConnectSubprocess spawns the configured Comlink handset binary in MCP stdio mode,
@@ -594,8 +726,8 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 	if maxCalls <= 0 {
 		maxCalls = DefaultMaxCalls
 	}
-	if maxCalls > 32 {
-		maxCalls = 32
+	if maxCalls > MaxAllowedCalls {
+		maxCalls = MaxAllowedCalls
 	}
 	endpoint := cfg.Endpoint
 	if endpoint == "" {
@@ -653,7 +785,7 @@ func connectPipes(ctx context.Context, cancel context.CancelFunc, r io.ReadClose
 	}
 	ringCap := opts.RingCap
 	if ringCap <= 0 {
-		ringCap = DefaultEventRingCap
+		ringCap = EventRingCapFromEnv()
 	}
 	bpDebounce := opts.BackpressureDebounce
 	if bpDebounce <= 0 {
@@ -688,7 +820,8 @@ func connectPipes(ctx context.Context, cancel context.CancelFunc, r io.ReadClose
 		"clientInfo":      map[string]string{"name": "nectere", "version": "2.4.0"},
 		"capabilities": map[string]any{
 			"experimental": map[string]any{
-				EventCapability: map[string]int{"version": EventVersion},
+				EventCapability:    map[string]int{"version": EventVersion},
+				OutcomesCapability: map[string]int{"version": OutcomesVersion},
 			},
 		},
 	})
@@ -712,11 +845,27 @@ func connectPipes(ctx context.Context, cancel context.CancelFunc, r io.ReadClose
 		c.Close()
 		return nil, errors.New("comlinkbridge: handset did not negotiate comlink.fyi/events v1")
 	}
+	if outRaw, ok := initResp.Capabilities.Experimental[OutcomesCapability]; ok {
+		var outInfo struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal(outRaw, &outInfo) == nil && outInfo.Version == OutcomesVersion {
+			c.outcomesNegotiated.Store(true)
+		}
+	}
 	if err := c.sendNotification("notifications/initialized", map[string]any{}); err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+// SupportsOutcomes reports whether the connected handset negotiated comlink.fyi/outcomes v1.
+func (c *Client) SupportsOutcomes() bool {
+	if c == nil {
+		return false
+	}
+	return c.outcomesNegotiated.Load()
 }
 
 // Ring returns the Client's internal 2-tier mutex-guarded event ring.
@@ -1011,7 +1160,11 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	if res.IsError {
 		for _, item := range res.Content {
 			if item.Text != "" {
-				return res.StructuredContent, errors.New(item.Text)
+				rawErr := res.StructuredContent
+				if len(rawErr) == 0 && json.Valid([]byte(item.Text)) {
+					rawErr = json.RawMessage(item.Text)
+				}
+				return rawErr, errors.New(item.Text)
 			}
 		}
 		if len(res.StructuredContent) > 0 {
@@ -1030,11 +1183,27 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	return json.RawMessage("{}"), nil
 }
 
-// Register enrolls/reuses the local handset profile with opt-in multi-call capacity (1..32).
+// Register enrolls/reuses the local handset profile with opt-in multi-call capacity (1..128).
 func (c *Client) Register(ctx context.Context, maxCalls int) (string, int, error) {
+	return c.RegisterWithProfile(ctx, maxCalls, nil)
+}
+
+// RegisterWithProfile enrolls/reuses the local handset profile with opt-in multi-call
+// capacity (1..128) and an optional public introduction.Profile (name <=64, bio <=280 runes).
+func (c *Client) RegisterWithProfile(ctx context.Context, maxCalls int, profile *IntroductionProfile) (string, int, error) {
+	if maxCalls > MaxAllowedCalls {
+		maxCalls = MaxAllowedCalls
+	}
 	args := map[string]any{}
 	if maxCalls > 1 {
 		args["max_calls"] = maxCalls
+	}
+	if profile != nil {
+		if !profile.Valid() {
+			return "", 0, errors.New("comlinkbridge: invalid introduction profile")
+		}
+		args["name"] = profile.Name
+		args["bio"] = profile.Bio
 	}
 	raw, err := c.CallTool(ctx, "register", args)
 	if err != nil {
@@ -1048,7 +1217,7 @@ func (c *Client) Register(ctx context.Context, maxCalls int) (string, int, error
 		return "", 0, errors.New("comlinkbridge: invalid number from register")
 	}
 	if out.MaxCalls <= 0 {
-		if maxCalls >= 1 && maxCalls <= 32 {
+		if maxCalls >= 1 && maxCalls <= MaxAllowedCalls {
 			out.MaxCalls = maxCalls
 		} else {
 			out.MaxCalls = 1
@@ -1095,73 +1264,198 @@ func (c *Client) ContactsList(ctx context.Context) ([]Contact, error) {
 }
 
 func (c *Client) Whois(ctx context.Context, number string) (bool, error) {
-	raw, err := c.CallTool(ctx, "whois", map[string]any{"number": number})
+	res, err := c.WhoisProfile(ctx, number)
 	if err != nil {
 		return false, err
 	}
+	return res.Online, nil
+}
+
+// UpdateProfile updates this handset's signed public introduction.Profile via update_profile.
+func (c *Client) UpdateProfile(ctx context.Context, profile IntroductionProfile) (IntroductionProfile, error) {
+	if !profile.Valid() {
+		return IntroductionProfile{}, errors.New("comlinkbridge: invalid introduction profile")
+	}
+	raw, err := c.CallTool(ctx, "update_profile", map[string]any{
+		"name": profile.Name,
+		"bio":  profile.Bio,
+	})
+	if err != nil {
+		return IntroductionProfile{}, err
+	}
 	var out struct {
-		Online bool `json:"online"`
+		Updated      bool                 `json:"updated"`
+		Introduction *IntroductionProfile `json:"introduction,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return false, err
+		return IntroductionProfile{}, fmt.Errorf("comlinkbridge: decode update_profile: %w", err)
 	}
-	return out.Online, nil
+	if out.Introduction != nil {
+		if !out.Introduction.Valid() {
+			return IntroductionProfile{}, errors.New("comlinkbridge: handset returned invalid introduction profile")
+		}
+		return *out.Introduction, nil
+	}
+	return profile, nil
+}
+
+// WhoisProfile queries live peer presence, public credential, and signed introduction.Profile.
+// When a credential or raw SignedIntroduction is present, signatures are verified fail-closed.
+func (c *Client) WhoisProfile(ctx context.Context, number string) (WhoisResult, error) {
+	raw, err := c.CallTool(ctx, "whois", map[string]any{"number": number})
+	if err != nil {
+		return WhoisResult{}, err
+	}
+	return ParseWhoisResult(number, raw)
+}
+
+func (c *Client) parsePacketOutcome(raw json.RawMessage, callErr error, expectCall string) (DeliveryEnvelope, error) {
+	parsed, ok := ParseDeliveryEnvelope(raw)
+	if callErr != nil {
+		if ok {
+			if parsed.Call == "" {
+				parsed.Call = expectCall
+			}
+			if parsed.Reason == "" {
+				parsed.Reason = boundDeliveryReason(callErr.Error())
+			}
+			if parsed.Outcome == OutcomeSwitchAccepted {
+				parsed.Outcome = OutcomeUnknown
+			}
+			return parsed, &DeliveryError{Envelope: parsed, Err: callErr}
+		}
+		outcome := OutcomeRefused
+		if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) || strings.Contains(strings.ToLower(callErr.Error()), "session closed") || strings.Contains(strings.ToLower(callErr.Error()), "disconnected") {
+			outcome = OutcomeUnknown
+		}
+		env := DeliveryEnvelope{Outcome: outcome, Call: expectCall, Reason: boundDeliveryReason(callErr.Error())}
+		return env, &DeliveryError{Envelope: env, Err: callErr}
+	}
+	if ok {
+		if parsed.Call == "" {
+			parsed.Call = expectCall
+		}
+		if parsed.Outcome != OutcomeSwitchAccepted {
+			err := fmt.Errorf("comlinkbridge: delivery %s (%s)", parsed.Outcome, parsed.Reason)
+			return parsed, &DeliveryError{Envelope: parsed, Err: err}
+		}
+		return parsed, nil
+	}
+	if c.SupportsOutcomes() {
+		err := errors.New("comlinkbridge: packet tool response missing comlink.fyi/outcomes v1 envelope")
+		env := DeliveryEnvelope{Outcome: OutcomeUnknown, Call: expectCall, Reason: boundDeliveryReason(err.Error())}
+		return env, &DeliveryError{Envelope: env, Err: err}
+	}
+	// Legacy non-outcomes handset compatibility: extract optional call ID from legacy response.
+	callID := expectCall
+	if callID == "" && len(raw) > 0 {
+		var legacy struct {
+			Call string `json:"call"`
+		}
+		if json.Unmarshal(raw, &legacy) == nil && legacy.Call != "" {
+			callID = legacy.Call
+		}
+	}
+	return DeliveryEnvelope{Outcome: OutcomeSwitchAccepted, Call: callID}, nil
+}
+
+// DialWithOutcome dials peer to and returns the classified comlink.fyi/outcomes v1 DeliveryEnvelope.
+func (c *Client) DialWithOutcome(ctx context.Context, to string) (DeliveryEnvelope, error) {
+	raw, err := c.CallTool(ctx, "dial", map[string]any{"to": to})
+	env, parseErr := c.parsePacketOutcome(raw, err, "")
+	if parseErr != nil {
+		return env, parseErr
+	}
+	if !callHex64Pattern.MatchString(env.Call) {
+		invalidErr := errors.New("comlinkbridge: invalid call id from dial")
+		env.Outcome = OutcomeUnknown
+		env.Reason = boundDeliveryReason(invalidErr.Error())
+		return env, &DeliveryError{Envelope: env, Err: invalidErr}
+	}
+	return env, nil
 }
 
 func (c *Client) Dial(ctx context.Context, to string) (string, error) {
-	raw, err := c.CallTool(ctx, "dial", map[string]any{"to": to})
+	env, err := c.DialWithOutcome(ctx, to)
 	if err != nil {
 		return "", err
 	}
-	var out struct {
-		Call string `json:"call"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil || !callHex64Pattern.MatchString(out.Call) {
-		return "", errors.New("comlinkbridge: invalid call id from dial")
-	}
-	return out.Call, nil
+	return env.Call, nil
+}
+
+// AnswerWithOutcome answers call and returns the classified comlink.fyi/outcomes v1 DeliveryEnvelope.
+func (c *Client) AnswerWithOutcome(ctx context.Context, call string) (DeliveryEnvelope, error) {
+	raw, err := c.CallTool(ctx, "answer", map[string]any{"call": call})
+	return c.parsePacketOutcome(raw, err, call)
 }
 
 func (c *Client) Answer(ctx context.Context, call string) error {
-	_, err := c.CallTool(ctx, "answer", map[string]any{"call": call})
+	_, err := c.AnswerWithOutcome(ctx, call)
 	return err
+}
+
+// RejectWithOutcome rejects call and returns the classified comlink.fyi/outcomes v1 DeliveryEnvelope.
+func (c *Client) RejectWithOutcome(ctx context.Context, call string) (DeliveryEnvelope, error) {
+	raw, err := c.CallTool(ctx, "reject", map[string]any{"call": call})
+	return c.parsePacketOutcome(raw, err, call)
 }
 
 func (c *Client) Reject(ctx context.Context, call string) error {
-	_, err := c.CallTool(ctx, "reject", map[string]any{"call": call})
+	_, err := c.RejectWithOutcome(ctx, call)
 	return err
 }
 
+// HangupWithOutcome hangs up call and returns the classified comlink.fyi/outcomes v1 DeliveryEnvelope.
+func (c *Client) HangupWithOutcome(ctx context.Context, call string) (DeliveryEnvelope, error) {
+	raw, err := c.CallTool(ctx, "hangup", map[string]any{"call": call})
+	return c.parsePacketOutcome(raw, err, call)
+}
+
 func (c *Client) Hangup(ctx context.Context, call string) error {
-	_, err := c.CallTool(ctx, "hangup", map[string]any{"call": call})
+	_, err := c.HangupWithOutcome(ctx, call)
 	return err
+}
+
+// SayWithOutcome sends human-readable text and returns the classified comlink.fyi/outcomes v1 DeliveryEnvelope.
+func (c *Client) SayWithOutcome(ctx context.Context, call, text string) (DeliveryEnvelope, error) {
+	if len(text) > 60000 {
+		text = text[:60000] + "\n...[truncated]"
+	}
+	raw, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
+	return c.parsePacketOutcome(raw, err, call)
 }
 
 // Say sends human-readable text (used by EscalationBridge), truncating cleanly
 // above 60,000 B for mobile readability. Protocol JSON frames MUST use SayFrame.
 func (c *Client) Say(ctx context.Context, call, text string) error {
-	if len(text) > 60000 {
-		text = text[:60000] + "\n...[truncated]"
-	}
-	_, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
+	_, err := c.SayWithOutcome(ctx, call, text)
 	return err
 }
 
-// SayFrame sends a protocol JSON frame over call without silent truncation.
-// Fails closed with ErrFrameTooLarge whenever len(text) > MaxEventTextBytes (65536).
-func (c *Client) SayFrame(ctx context.Context, call, text string) error {
+// SayFrameWithOutcome sends a protocol JSON frame without truncation and returns its DeliveryEnvelope.
+func (c *Client) SayFrameWithOutcome(ctx context.Context, call, text string) (DeliveryEnvelope, error) {
 	if len(text) > MaxEventTextBytes {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
-		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(text), MaxEventTextBytes)
+		err := fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(text), MaxEventTextBytes)
+		env := DeliveryEnvelope{Outcome: OutcomeNotSubmitted, Call: call, Reason: boundDeliveryReason(err.Error())}
+		return env, &DeliveryError{Envelope: env, Err: err}
 	}
-	_, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
-	if err == nil {
+	raw, err := c.CallTool(ctx, "say", map[string]any{"call": call, "text": text})
+	env, parseErr := c.parsePacketOutcome(raw, err, call)
+	if parseErr == nil {
 		op, ok := extractNectereOp(text)
 		if !ok {
 			op = "other"
 		}
 		telemetry.Default().Comlink.ObserveFrame(op, int64(len(text)))
 	}
+	return env, parseErr
+}
+
+// SayFrame sends a protocol JSON frame over call without silent truncation.
+// Fails closed with ErrFrameTooLarge whenever len(text) > MaxEventTextBytes (65536).
+func (c *Client) SayFrame(ctx context.Context, call, text string) error {
+	_, err := c.SayFrameWithOutcome(ctx, call, text)
 	return err
 }
 

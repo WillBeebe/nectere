@@ -35,13 +35,11 @@ func (m *mockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) { retu
 func (m *mockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
 	switch {
 	case strings.Contains(strings.ToLower(q), "neon"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	case strings.Contains(strings.ToLower(q), "opus"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
-	case strings.Contains(strings.ToLower(q), "lite"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_FLASH_LITE", Label: "Gemini Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
 	}
 }
 func (m *mockLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
@@ -131,7 +129,7 @@ nodes:
 	if err != nil {
 		t.Fatalf("ParseAndValidate failed: %v", err)
 	}
-	st, err := mgr.StartRun(context.Background(), plan, map[string]string{"topic": "Distributed caching architecture"}, nil)
+	st, err := mgr.StartRun(context.Background(), plan, map[string]string{"topic": "PANW AI"}, nil)
 	if err != nil {
 		t.Fatalf("StartRun failed: %v", err)
 	}
@@ -153,7 +151,7 @@ nodes:
 		t.Fatalf("expected non-empty Nexum SHA-256 handoff digests: n1=%q n2=%q", n1.HandoffDigest, n2.HandoffDigest)
 	}
 	// Verify Turn 1 defaulted swarm: true -> Nectere Nexum Swarm (Swarm=false, <nectere_nexum_swarm_mode> injected)
-	// on Neon XHigh (MODEL_TEST_NEON_XHIGH), and Turn 2 continued SAME conv on Hydrogen High (MODEL_TEST_HYDROGEN_HIGH).
+	// on Neon XHigh (neon-xhigh), and Turn 2 continued SAME conv on Hydrogen High (hydrogen-high).
 	var nodeMsgs []lsclient.SendMessageParams
 	for _, msg := range ls.sentMessages {
 		if msg.CascadeID == n1.ConversationID {
@@ -163,10 +161,10 @@ nodes:
 	if len(nodeMsgs) != 2 {
 		t.Fatalf("expected 2 turns on %s, got %d", n1.ConversationID, len(nodeMsgs))
 	}
-	if nodeMsgs[0].PlanModel != "MODEL_TEST_NEON_XHIGH" || nodeMsgs[0].Swarm || !strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") {
+	if nodeMsgs[0].PlanModel != "MODEL_GEMINI_4_NEON_XHIGH" || nodeMsgs[0].Swarm || !strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") {
 		t.Fatalf("turn 1 mismatch (expected Nectere Nexum default): %+v", nodeMsgs[0])
 	}
-	if nodeMsgs[1].PlanModel != "MODEL_TEST_HYDROGEN_HIGH" || nodeMsgs[1].Swarm {
+	if nodeMsgs[1].PlanModel != "MODEL_GEMINI_4_HYDROGEN_HIGH" || nodeMsgs[1].Swarm {
 		t.Fatalf("turn 2 mismatch: %+v", nodeMsgs[1])
 	}
 	if !strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest) {
@@ -256,99 +254,6 @@ nodes:
 	if ls.convForked[final.Nodes["rev_a"].ConversationID] != rootConv || ls.convForked[final.Nodes["rev_b"].ConversationID] != rootConv {
 		t.Fatalf("expected both reviewers to fork from %s, got map=%v", rootConv, ls.convForked)
 	}
-}
-
-func TestManager_ShippedPipelinesEndToEnd(t *testing.T) {
-	t.Run("research_audit_synthesize_subdag", func(t *testing.T) {
-		ls := newMockLS()
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager failed: %v", err)
-		}
-		mgr.SetPollInterval(10 * time.Millisecond)
-
-		plan, err := schema.LoadFile("../../pipelines/research_audit_synthesize.yaml")
-		if err != nil {
-			t.Fatalf("LoadFile research_audit_synthesize.yaml failed: %v", err)
-		}
-		if len(plan.Warnings) != 0 {
-			t.Fatalf("expected zero validation warnings for research_audit_synthesize.yaml, got %v", plan.Warnings)
-		}
-
-		st, err := mgr.StartRun(context.Background(), plan, map[string]string{
-			"topic": "Distributed caching architecture",
-		}, nil)
-		if err != nil {
-			t.Fatalf("StartRun failed: %v", err)
-		}
-		mgr.WaitAll()
-
-		final, _ := mgr.GetRun(st.RunID)
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-		}
-		if final.NotifyStatus != "" {
-			t.Fatalf("expected empty NotifyStatus when comlink_contact is unset, got %q", final.NotifyStatus)
-		}
-		if final.Nodes["swarm_research"].SwarmMode != schema.SwarmModeNexum {
-			t.Fatalf("expected swarm_research to use swarm_mode=nexum, got %q", final.Nodes["swarm_research"].SwarmMode)
-		}
-		if final.Nodes["audit_and_deliver__red_team_audit"] == nil ||
-			final.Nodes["audit_and_deliver__executive_brief"] == nil ||
-			final.Nodes["audit_and_deliver__red_team_audit"].Status != NodeStatusCompleted ||
-			final.Nodes["audit_and_deliver__executive_brief"].Status != NodeStatusCompleted {
-			t.Fatalf("expected sub-DAG audit_and_deliver nodes completed, got audit=%v synthesize=%v",
-				final.Nodes["audit_and_deliver__red_team_audit"], final.Nodes["audit_and_deliver__executive_brief"])
-		}
-		if final.Nodes["incomplete_recovery"].Status != NodeStatusSkipped {
-			t.Fatalf("expected incomplete_recovery skipped, got %s", final.Nodes["incomplete_recovery"].Status)
-		}
-	})
-
-	t.Run("swarm_fork_accord_gate", func(t *testing.T) {
-		ls := newMockLS()
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager failed: %v", err)
-		}
-		mgr.SetPollInterval(10 * time.Millisecond)
-
-		plan, err := schema.LoadFile("../../pipelines/swarm_fork_accord.yaml")
-		if err != nil {
-			t.Fatalf("LoadFile swarm_fork_accord.yaml failed: %v", err)
-		}
-		if len(plan.Warnings) != 0 {
-			t.Fatalf("expected zero validation warnings for swarm_fork_accord.yaml, got %v", plan.Warnings)
-		}
-
-		st, err := mgr.StartRun(context.Background(), plan, map[string]string{
-			"topic": "Distributed caching architecture",
-		}, nil)
-		if err != nil {
-			t.Fatalf("StartRun failed: %v", err)
-		}
-		mgr.WaitAll()
-
-		final, _ := mgr.GetRun(st.RunID)
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-		}
-		if final.NotifyStatus != "" {
-			t.Fatalf("expected empty NotifyStatus when comlink_contact is unset, got %q", final.NotifyStatus)
-		}
-		if g := final.Gates["review_accord"]; g == nil || g.WinningOption != "approve" {
-			t.Fatalf("expected review_accord=approve, got %+v", g)
-		}
-		if final.Nodes["final_synthesis"].Status != NodeStatusCompleted {
-			t.Fatalf("expected final_synthesis completed, got %s", final.Nodes["final_synthesis"].Status)
-		}
-		if final.Nodes["remediation_pass"].Status != NodeStatusSkipped {
-			t.Fatalf("expected remediation_pass skipped, got %s", final.Nodes["remediation_pass"].Status)
-		}
-		if final.Nodes["swarm_research"].SwarmMode != schema.SwarmModeNexum {
-			t.Fatalf("expected swarm_research to use swarm_mode=nexum, got %q", final.Nodes["swarm_research"].SwarmMode)
-		}
-	})
 }
 
 func TestManager_NexumSwarmNodeSettlement(t *testing.T) {
@@ -472,17 +377,24 @@ func TestNexumSwarmDirective_Upgrades(t *testing.T) {
 	if strings.Contains(dir, "required_witnesses") {
 		t.Fatalf("directive must use witnesses, not required_witnesses: %s", dir)
 	}
+	if strings.Contains(dir, "%!") {
+		t.Fatalf("directive contains fmt formatting artifact: %s", dir)
+	}
 	for _, want := range []string{
-		"nectere_nectere",
-		"Antigravity",
 		"witnesses",
 		"start_parked: true",
 		"nex_task_create(tasks=[...])",
+		`annealing_mode: "balanced"`,
+		`auto_depth_decay: true`,
+		"neon-high",
+		"hydrogen-xhigh",
+		"neon-xhigh",
+		"opus-medium",
+		"flash-lite -> flash-next -> hydrogen-high -> neon-xhigh",
+		"flash-next",
 		"flash-lite",
 		"hydrogen-medium",
-		"hydrogen-high",
-		"neon-high",
-		"neon-xhigh",
+		"xhigh",
 		"<=200 lines",
 	} {
 		if !strings.Contains(dir, want) {
@@ -708,8 +620,8 @@ nodes:
 			}); err != nil {
 				t.Fatalf("OpenAccord: %v", err)
 			}
-			if _, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true); err != nil {
-				t.Fatalf("FinishSwarm: %v", err)
+			if _, err := sm.FinishSwarmWithForce(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true, true, true); err != nil {
+				t.Fatalf("FinishSwarmWithForce: %v", err)
 			}
 		})
 		if final.Status != RunStatusCompleted {

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
@@ -51,6 +52,8 @@ var defaultRunningRetryBackoffs = []time.Duration{
 	1 * time.Second,
 	2 * time.Second,
 	4 * time.Second,
+	8 * time.Second,
+	15 * time.Second,
 }
 
 var mentionRe = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})`)
@@ -108,22 +111,23 @@ type wakeTarget struct {
 type wakeRouter struct {
 	ls lsclient.API
 
-	mu               sync.Mutex
-	debounce         time.Duration
-	urgentDebounce   time.Duration
-	fanInDebounce    time.Duration
-	retryBackoffs    []time.Duration
-	pending          map[string]*wakeTarget // key: swarmID + ":" + memberName
-	timers           map[string]*time.Timer
-	onWake           func(swarmID, memberName string, seq uint64, reason string)
-	onWakeDeferred   func(swarmID, memberName string, seq uint64, reason string)
-	onRateLimit      func(swarmID, memberName, modelEnum string)
-	isWaiting        func(swarmID, memberName string) bool
-	kickoffPrefix    func(swarmID, memberName string) string
+	mu             sync.Mutex
+	debounce       time.Duration
+	urgentDebounce time.Duration
+	fanInDebounce  time.Duration
+	retryBackoffs  []time.Duration
+	pending        map[string]*wakeTarget // key: swarmID + ":" + memberName
+	timers         map[string]*time.Timer
+	onWake         func(swarmID, memberName string, seq uint64, reason string)
+	onWakeDeferred func(swarmID, memberName string, seq uint64, reason string)
+	onRateLimit    func(swarmID, memberName, modelEnum string)
+	isWaiting      func(swarmID, memberName string) bool
+	kickoffPrefix  func(swarmID, memberName string) string
+	steeringPrefix   func(swarmID, memberName string) string
 	swarmPrefix      func(swarmID, convID string) string
 	resolvePlanModel func(ctx context.Context, swarmID, memberName, currentEnum string) string
 	closed           bool
-	wg               sync.WaitGroup
+	wg             sync.WaitGroup
 
 	sem         chan struct{}
 	trajMu      sync.Mutex
@@ -139,6 +143,10 @@ func newWakeRouter(ls lsclient.API, debounce time.Duration, onWake func(swarmID,
 	if debounce <= 0 {
 		debounce = defaultWakeDebounce
 	}
+	semCap := MaxLocalActiveFromEnv()
+	if semCap < 64 {
+		semCap = 64
+	}
 	w := &wakeRouter{
 		ls:             ls,
 		debounce:       debounce,
@@ -148,7 +156,7 @@ func newWakeRouter(ls lsclient.API, debounce time.Duration, onWake func(swarmID,
 		pending:        make(map[string]*wakeTarget),
 		timers:         make(map[string]*time.Timer),
 		onWake:         onWake,
-		sem:            make(chan struct{}, 64),
+		sem:            make(chan struct{}, semCap),
 		stepProbes:     make(map[string]wakeStepProbe),
 	}
 	w.metrics.Store(telemetry.Default().Wake)
@@ -197,6 +205,15 @@ func (w *wakeRouter) SetSwarmPrefixCallback(fn func(swarmID, convID string) stri
 	}
 	w.mu.Lock()
 	w.swarmPrefix = fn
+	w.mu.Unlock()
+}
+
+func (w *wakeRouter) SetSteeringPrefixCallback(fn func(swarmID, memberName string) string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.steeringPrefix = fn
 	w.mu.Unlock()
 }
 
@@ -255,6 +272,38 @@ func (w *wakeRouter) SetRetryBackoffs(backoffs []time.Duration) {
 	w.mu.Lock()
 	w.retryBackoffs = slices.Clone(backoffs)
 	w.mu.Unlock()
+}
+
+// FlushDeferredForMember immediately reschedules any queued RUNNING-retry timer for
+// (swarmID, memberName) to fire urgently once the conversation parks cleanly.
+func (w *wakeRouter) FlushDeferredForMember(swarmID, memberName string) bool {
+	if w == nil || swarmID == "" || memberName == "" {
+		return false
+	}
+	key := swarmID + ":" + memberName
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return false
+	}
+	t, ok := w.pending[key]
+	if !ok || t == nil {
+		return false
+	}
+	t.retryCount = 0
+	t.urgent = true
+	delay := w.urgentDebounce
+	if delay <= 0 {
+		delay = urgentWakeDebounce
+	}
+	if timer, exists := w.timers[key]; exists {
+		timer.Reset(delay)
+	} else {
+		w.timers[key] = time.AfterFunc(delay, func() {
+			w.flush(key)
+		})
+	}
+	return true
 }
 
 // CancelStale cancels any pending debounced wake timer for (swarmID, memberName)
@@ -336,7 +385,7 @@ func (w *wakeRouter) resolveDebounceLocked(req wakeRequest) time.Duration {
 }
 
 func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
-	if w == nil || w.ls == nil || strings.TrimSpace(req.convID) == "" {
+	if w == nil || w.ls == nil || activeconv.IsSyntheticConvID(req.convID) {
 		return
 	}
 	key := req.swarmID + ":" + req.memberName
@@ -415,7 +464,8 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 	if !bypassCache {
 		w.trajMu.Lock()
 		if w.trajCache != nil && time.Since(w.trajAt) < wakeTrajCacheTTL {
-			hit := maps.Clone(w.trajCache)
+			// trajCache is swapped immutably on refresh; callers only perform reads.
+			hit := w.trajCache
 			w.trajMu.Unlock()
 			return hit, nil
 		}
@@ -430,7 +480,7 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 		if !bypassCache {
 			w.trajMu.Lock()
 			if w.trajCache != nil && time.Since(w.trajAt) < wakeTrajCacheTTL {
-				hit := maps.Clone(w.trajCache)
+				hit := w.trajCache
 				w.trajMu.Unlock()
 				return hit, nil
 			}
@@ -464,7 +514,7 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 	if err != nil {
 		return nil, err
 	}
-	return maps.Clone(res), nil
+	return res, nil
 }
 
 // ObserveTrajectories inspects an already-fetched GetAllCascadeTrajectories map
@@ -615,6 +665,7 @@ func (w *wakeRouter) flush(key string) {
 	onRateLimit := w.onRateLimit
 	isWaiting := w.isWaiting
 	kickoffPrefix := w.kickoffPrefix
+	steeringPrefix := w.steeringPrefix
 	swarmPrefixFn := w.swarmPrefix
 	resolveModelFn := w.resolvePlanModel
 	backoffs := slices.Clone(w.retryBackoffs)
@@ -701,6 +752,11 @@ func (w *wakeRouter) flush(key string) {
 		prompt = fmt.Sprintf("%s %s. Call `nex_board_read(unread_only=true)` (or `nex_swarm_status` if needed) and continue your role.",
 			wakeHeader, reasonSummary)
 	}
+	if steeringPrefix != nil {
+		if sp := steeringPrefix(target.swarmID, target.memberName); sp != "" {
+			prompt = sp + "\n\n" + prompt
+		}
+	}
 	if kickoffPrefix != nil {
 		if prefix := kickoffPrefix(target.swarmID, target.memberName); prefix != "" {
 			prompt = prefix + "\n\n" + prompt
@@ -729,7 +785,7 @@ func (w *wakeRouter) flush(key string) {
 	} else {
 		if lsclient.IsRateLimitErr(err) {
 			if onRateLimit != nil {
-				onRateLimit(target.swarmID, target.memberName, nonEmpty(planModel, target.modelEnum))
+				onRateLimit(target.swarmID, target.memberName, planModel)
 			}
 			m.ObserveDeferral(wakeReasonRateLimit)
 			m.ObserveDispatch(wakeOutcomeRateLimited)

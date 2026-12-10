@@ -102,6 +102,9 @@ func waitActiveCount(t *testing.T, hub *eventHub, want int, timeout time.Duratio
 }
 
 func TestServer_SSEOldestSubscriberEviction(t *testing.T) {
+	if maxSSESubscribers != 64 {
+		t.Fatalf("maxSSESubscribers = %d, want 64", maxSSESubscribers)
+	}
 	const token = "evict-tok"
 	srv := New(Config{
 		PluginRoot: t.TempDir(),
@@ -109,6 +112,9 @@ func TestServer_SSEOldestSubscriberEviction(t *testing.T) {
 		Token:      token,
 		LS:         stubLS{},
 	})
+	if srv.events.maxSubs != 64 {
+		t.Fatalf("eventHub.maxSubs = %d, want 64", srv.events.maxSubs)
+	}
 	srv.events.mu.Lock()
 	srv.events.coalesce = 10 * time.Millisecond
 	srv.events.ping = 5 * time.Second
@@ -122,21 +128,21 @@ func TestServer_SSEOldestSubscriberEviction(t *testing.T) {
 	}()
 	client := ts.Client()
 
-	subs := make([]*sseTestClient, 0, 5)
+	subs := make([]*sseTestClient, 0, maxSSESubscribers+1)
 	defer func() {
 		for _, c := range subs {
 			c.close()
 		}
 	}()
 
-	for i := 0; i < 4; i++ {
-		subs = append(subs, openSSEStream(t, client, ts.URL, token, 5*time.Second))
+	for i := 0; i < maxSSESubscribers; i++ {
+		subs = append(subs, openSSEStream(t, client, ts.URL, token, 10*time.Second))
 	}
-	if got := srv.events.ActiveCount(); got != 4 {
-		t.Fatalf("ActiveCount after 4 streams = %d, want 4", got)
+	if got := srv.events.ActiveCount(); got != maxSSESubscribers {
+		t.Fatalf("ActiveCount after %d streams = %d, want %d", maxSSESubscribers, got, maxSSESubscribers)
 	}
 
-	// Verify /api/health reports active_sse_subscribers == 4.
+	// Verify /api/health reports active_sse_subscribers == 64.
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/health", nil)
 	req.Header.Set("X-Sidecar-Token", token)
 	hResp, err := client.Do(req)
@@ -149,13 +155,13 @@ func TestServer_SSEOldestSubscriberEviction(t *testing.T) {
 		t.Fatalf("decode /api/health: %v", err)
 	}
 	hResp.Body.Close()
-	if got, ok := health["active_sse_subscribers"].(float64); !ok || int(got) != 4 {
-		t.Fatalf("expected active_sse_subscribers=4 in /api/health, got %#v", health["active_sse_subscribers"])
+	if got, ok := health["active_sse_subscribers"].(float64); !ok || int(got) != maxSSESubscribers {
+		t.Fatalf("expected active_sse_subscribers=%d in /api/health, got %#v", maxSSESubscribers, health["active_sse_subscribers"])
 	}
 
-	// Connect 5th subscriber: must evict oldest (sub #1) rather than 503-rejecting.
-	sub5 := openSSEStream(t, client, ts.URL, token, 5*time.Second)
-	subs = append(subs, sub5)
+	// Connect 65th subscriber: must evict oldest (sub #1) rather than 503-rejecting.
+	subExtra := openSSEStream(t, client, ts.URL, token, 10*time.Second)
+	subs = append(subs, subExtra)
 
 	ev, data, err := readSSEEvent(t, subs[0].br)
 	if err != nil {
@@ -173,19 +179,19 @@ func TestServer_SSEOldestSubscriberEviction(t *testing.T) {
 		t.Fatalf("sub #1 expected EOF after evicted frame, got trailing %q", string(rest))
 	}
 
-	if got := srv.events.ActiveCount(); got > 4 {
-		t.Fatalf("ActiveCount exceeded cap: %d > 4", got)
+	if got := srv.events.ActiveCount(); got > maxSSESubscribers {
+		t.Fatalf("ActiveCount exceeded cap: %d > %d", got, maxSSESubscribers)
 	}
-	waitActiveCount(t, srv.events, 4, time.Second)
+	waitActiveCount(t, srv.events, maxSSESubscribers, time.Second)
 
-	// Sub #5 must receive subsequent swarm broadcasts.
+	// Newest subscriber must receive subsequent swarm broadcasts.
 	srv.events.PublishSwarm("sw-evict", 42)
-	ev, data, err = readSSEEvent(t, sub5.br)
+	ev, data, err = readSSEEvent(t, subExtra.br)
 	if err != nil {
-		t.Fatalf("sub #5 read swarm event: %v", err)
+		t.Fatalf("newest sub read swarm event: %v", err)
 	}
 	if ev != "swarm" || !strings.Contains(data, `"swarm_id":"sw-evict"`) || !strings.Contains(data, `"board_seq":42`) {
-		t.Fatalf("sub #5 unexpected event=%q data=%q", ev, data)
+		t.Fatalf("newest sub unexpected event=%q data=%q", ev, data)
 	}
 }
 

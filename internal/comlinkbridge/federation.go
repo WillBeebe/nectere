@@ -22,12 +22,16 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
-	ComlinkProtoV1 = 1
-	ComlinkProtoV2 = 2
+	ComlinkProtoV1       = 1
+	ComlinkProtoV2       = 2
+	ComlinkProtoV3       = 3
+	NexumProtocolVersion = "v3.0.0"
+	ComlinkAgreementV2   = "comlink-agreement-v2"
+	ComlinkAgreementV3   = "comlink-agreement-v3"
 
 	EnvAllowedParents           = "NECTERE_COMLINK_ALLOWED_PARENTS"
 	FederationStateFilename     = "comlink_federation.json"
@@ -70,7 +74,65 @@ const (
 	OpWorkspaceLeaseDelta = "workspace_lease_delta"
 	OpWorkspaceMessage    = "workspace_message"
 	OpWorkspaceBlackboard = "workspace_blackboard"
+	OpWorkspaceDigest     = "workspace_digest"
+	OpWorkspaceDigestReq  = "workspace_digest_req"
+
+	// EnvComlinkDualLane enables an optional second Comlink callID per peer circuit
+	// dedicated to bulk OpArtifactChunk / OpArtifactAck frames (up to 64 peers per 128-call handset).
+	EnvComlinkDualLane = "NECTERE_COMLINK_DUAL_LANE"
+	// EnvHostRoleHint sets the advertised HostCapacity.RoleHint ("general", "worker", "verifier_farm", "edge").
+	EnvHostRoleHint = "NECTERE_HOST_ROLE_HINT"
 )
+
+func comlinkDualLaneFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvComlinkDualLane))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultFederationCapabilities returns the canonical Nexum v3.0.0 and Comlink
+// agreement capability identifiers advertised by this host on federation handshakes.
+func DefaultFederationCapabilities() []string {
+	return []string{
+		"nexum/" + NexumProtocolVersion,
+		ComlinkAgreementV3,
+		ComlinkAgreementV2,
+	}
+}
+
+func capabilitySliceContains(caps []string, want string) bool {
+	for _, capTag := range caps {
+		if capTag == want {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeCapabilities(primary []string, secondary []string) []string {
+	if len(primary) == 0 && len(secondary) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	out := make([]string, 0, len(primary)+len(secondary))
+	for _, list := range [][]string{primary, secondary} {
+		for _, tag := range list {
+			trimmed := strings.TrimSpace(tag)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
 
 var (
 	// ErrV1MultiplexUnsupported is returned when attempting to multiplex >1 virtual
@@ -125,11 +187,19 @@ type remoteWorkReportGenSubmitter interface {
 type HostCapacity struct {
 	MaxLocalWorkers      int               `json:"max_local_workers"`
 	ActiveWorkers        int               `json:"active_workers"`
+	ActiveSwarms         int               `json:"active_swarms,omitempty"`
 	FreeSlots            int               `json:"free_slots"`
+	RSSBytes             uint64            `json:"rss_bytes,omitempty"`
+	WakeP95Ms            int64             `json:"wake_p95_ms,omitempty"`
 	FamilyQuotaPct       map[string]int    `json:"family_quota_pct,omitempty"`
+	BucketQuotaPct       map[string]int    `json:"bucket_quota_pct,omitempty"`
+	RoleHint             string            `json:"role_hint,omitempty"`
 	Models               []string          `json:"models,omitempty"`
 	TokenUsage           map[string]uint64 `json:"token_usage,omitempty"`
 	SupportsGitRefRemote bool              `json:"supports_git_ref_remote,omitempty"`
+	NexumVersion         string            `json:"nexum_version,omitempty"`
+	AgreementProtocol    string            `json:"agreement_protocol,omitempty"`
+	Capabilities         []string          `json:"capabilities,omitempty"`
 	RTTMs                int64             `json:"rtt_ms,omitempty"`
 	UpdatedAt            time.Time         `json:"updated_at,omitempty"`
 }
@@ -142,8 +212,17 @@ func cloneHostCapacity(c HostCapacity) HostCapacity {
 			out.FamilyQuotaPct[k] = v
 		}
 	}
+	if len(c.BucketQuotaPct) > 0 {
+		out.BucketQuotaPct = make(map[string]int, len(c.BucketQuotaPct))
+		for k, v := range c.BucketQuotaPct {
+			out.BucketQuotaPct[k] = v
+		}
+	}
 	if len(c.Models) > 0 {
 		out.Models = append([]string(nil), c.Models...)
+	}
+	if len(c.Capabilities) > 0 {
+		out.Capabilities = append([]string(nil), c.Capabilities...)
 	}
 	if len(c.TokenUsage) > 0 {
 		out.TokenUsage = make(map[string]uint64, len(c.TokenUsage))
@@ -203,7 +282,18 @@ type hostCircuit struct {
 	peerNumber     string
 	peerSpec       string
 	callID         string
-	state          CircuitState
+	bulkCallID     string // optional secondary lane dedicated to OpArtifactChunk / OpArtifactAck when DualLane is enabled
+	bulkInbound    bool   // true when bulkCallID was accepted from an inbound ring
+	bulkConfirmed  bool   // true once bulk traffic (OpArtifactChunk / OpArtifactAck) arrived on bulkCallID
+	bulkDialing    bool
+	bulkDialDone   chan struct{}
+	bulkDropAt     time.Time // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
+	peerHelloSeen         bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
+	peerDualLane          bool     // peer advertised DualLane=true in its signed OpHostHello
+	peerNexumVersion      string   // advertised peer Nexum version (e.g. v3.0.0)
+	peerAgreementProtocol string   // advertised peer agreement protocol (e.g. comlink-agreement-v3)
+	peerCapabilities      []string // advertised peer capability tags
+	state                 CircuitState
 	inbound        bool
 	answered       bool
 	protoVersion   int // 0 = handshaking, 1 = legacy v1 (max 1 stream), 2 = multiplexed v2
@@ -279,10 +369,14 @@ type remoteOpMessage struct {
 	EchoNonce        string        `json:"echo_nonce,omitempty"`
 	HelloSig         []byte        `json:"hello_sig,omitempty"`
 	TargetNumber     string        `json:"target_number,omitempty"`
-	Capacity         *HostCapacity `json:"capacity,omitempty"`
-	SentAtUnixMs     int64         `json:"sent_at_unix_ms,omitempty"`
+	Capacity          *HostCapacity `json:"capacity,omitempty"`
+	NexumVersion      string        `json:"nexum_version,omitempty"`
+	AgreementProtocol string        `json:"agreement_protocol,omitempty"`
+	Capabilities      []string      `json:"capabilities,omitempty"`
+	SentAtUnixMs      int64         `json:"sent_at_unix_ms,omitempty"`
 	EchoSentAtUnixMs int64         `json:"echo_sent_at_unix_ms,omitempty"`
 	HeartbeatAck     bool          `json:"heartbeat_ack,omitempty"`
+	DualLane         bool          `json:"dual_lane,omitempty"`
 
 	// On-demand repo sync probe / heads
 	RepoFingerprint string   `json:"repo_fingerprint,omitempty"`
@@ -319,8 +413,10 @@ type remoteOpMessage struct {
 	// Peer Workspace Bus mesh envelopes (v2 only; strictly authorized by NECTERE_COMLINK_WORKSPACE_PEERS)
 	WorkspaceAnnounceRaw   json.RawMessage `json:"workspace_announce_raw,omitempty"`
 	WorkspaceLeaseDeltaRaw json.RawMessage `json:"workspace_lease_delta_raw,omitempty"`
-	WorkspaceEventRaw      json.RawMessage `json:"workspace_event_raw,omitempty"`
-	RequestFullSync        bool            `json:"request_full_sync,omitempty"`
+	WorkspaceEventRaw      json.RawMessage   `json:"workspace_event_raw,omitempty"`
+	RequestFullSync        bool              `json:"request_full_sync,omitempty"`
+	WorkspaceDigests       map[string]string `json:"workspace_digests,omitempty"`
+	WorkspacePrefixes      []string          `json:"workspace_prefixes,omitempty"`
 }
 
 type signedWorkspaceEventPayload struct {
@@ -412,21 +508,21 @@ type InboundMessageContext struct {
 // FederationHooks exposes clean raw-JSON callbacks on FederationBridge for
 // Wave-3 InboundDaemonHandler wiring (t7b_comlink_daemon_wiring).
 type FederationHooks struct {
-	OnTaskDispatch          func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnReviewRequest         func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnWorkReportCodeSync    func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
-	OnChildSwarmDispatch    func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
-	OnChildSwarmPrune       func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
-	OnChildRollupReturn     func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
-	OnBlackboardPromote     func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
-	OnAccordVoteRequest     func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
-	OnAccordVoteSubmit      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
-	OnBoardDelta            func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
-	OnHostCapacity          func(ctx context.Context, peerNumber string, cap HostCapacity)
-	OnRemoteTokenUsage      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
+	OnTaskDispatch       func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnReviewRequest      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnWorkReportCodeSync func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
+	OnChildSwarmDispatch func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
+	OnChildSwarmPrune    func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
+	OnChildRollupReturn  func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
+	OnBlackboardPromote  func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
+	OnAccordVoteRequest  func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
+	OnAccordVoteSubmit   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
+	OnBoardDelta         func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
+	OnHostCapacity       func(ctx context.Context, peerNumber string, cap HostCapacity)
+	OnRemoteTokenUsage   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
 	OnRepoSyncProbe         func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
 	OnRepoSyncProbeWithURIs func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
-	OnTransferComplete      func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
+	OnTransferComplete     func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
 	OnBackpressure         func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
 	OnLeaseExpired         func(rec RemoteDispatchRecord)
 	OnWorkspaceAnnounce    func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
@@ -435,6 +531,7 @@ type FederationHooks struct {
 	OnWorkspaceBlackboard  func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
 	OnWorkspacePeerOnline  func(ctx context.Context, peerNumber, peerPubID string)
 	OnWorkspacePeerOffline func(peerNumber string)
+	OnPeerProfile          func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
 }
 
 // FederationOptions configures optional FederationBridge v2 behavior.
@@ -455,6 +552,9 @@ type FederationOptions struct {
 	RedialMaxDelay     time.Duration // default 30s
 	MaxTransferBytes   int64         // default NECTERE_COMLINK_MAX_TRANSFER_MB (32 MiB)
 	ChunkTempDir       string
+	StoreBackend       string // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
+	DualLane           bool   // opt-in secondary bulk callID per peer (or NECTERE_COMLINK_DUAL_LANE=true)
+	MaxCalls           int    // negotiated handset max_calls (1..128, defaults to DefaultMaxCalls)
 	LocalCapacityFn    func() HostCapacity
 	Hooks              FederationHooks
 }
@@ -660,6 +760,9 @@ type FederationBridge struct {
 	daemonPub nex.Public
 
 	statePath                 string
+	storeBackend              string
+	store                     federationStore
+	dualLane                  bool
 	helloTimeout              time.Duration
 	heartbeatInterval         time.Duration
 	workspaceAnnounceInterval time.Duration
@@ -677,11 +780,13 @@ type FederationBridge struct {
 	mu                sync.Mutex
 	client            *Client
 	selfNumber        string
+	maxCalls          int
 	allowedParents    map[string]string // peerBase36 -> optional 64-hex Ed25519 rootPubID pin
 	workspacePeers    map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
 	localCapacityFn   func() HostCapacity
 	hooks             FederationHooks
 	circuits          map[string]*hostCircuit           // peerNumber -> hostCircuit
+	peerProfiles      map[string]*peerProfileRecord     // peerNumber -> verified introduction.Profile directory entry
 	callToPeer        map[string]string                 // callID -> peerNumber
 	memberToPeer      map[string]string                 // memberKey(swarmID, memberName) -> peerNumber
 	authorizedStreams map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
@@ -690,25 +795,48 @@ type FederationBridge struct {
 	seenGrantNonces   map[string]SeenGrantNonce         // nonceKey -> anti-replay record
 	completedXfers    map[string]*completedTransferEntry
 	pendingXferOps    map[string][]pendingTransferOp
-	repoProbes        map[string]chan []string // probeID -> tips channel
+	repoProbes        map[string]chan []string                   // probeID -> tips channel
+	lastSentWSDigest  map[string]map[string]string               // peerNumber -> repoFP -> sha256
+	lastPeerWSDigest  map[string]map[string]string               // peerNumber -> repoFP -> sha256
+	localWSAnnounces  map[string]swarm.RemoteWorkspaceAnnounce   // repoFP -> latest summarized announce
 	stateSeq          uint64
+	hasSQLStore       bool
 	bgCancel          context.CancelFunc
 	bgDone            chan struct{}
 	redialWG          sync.WaitGroup
 	closed            bool
 
-	persistMu        sync.Mutex
-	lastPersistedSeq uint64
-	wsSendMu         sync.Mutex
+	persistMu           sync.Mutex
+	lastPersistedSeq    uint64
+	lastFullSnapshotSeq uint64
+	maxPointPersistSeq  uint64
+	childPersistSeq     map[string]uint64
+	noncePersistSeq     map[string]uint64
+	wsSendMu            sync.Mutex
 }
 
 var (
 	_ swarm.FederationDispatcher       = (*FederationBridge)(nil)
 	_ swarm.RemoteTaskReworkDispatcher = (*FederationBridge)(nil)
 	_ swarm.WorkspaceMeshDispatcher    = (*FederationBridge)(nil)
+	_ swarm.FederationPeerDirectory    = (*FederationBridge)(nil)
+	_ swarm.FederationBridgeStatus     = (*FederationBridge)(nil)
 	_ remoteWorkReportAuthorizer       = (*swarm.Manager)(nil)
 	_ remoteWorkReportGenSubmitter     = (*swarm.Manager)(nil)
 )
+
+func openFederationStoreIfSQLite(dir, legacyJSONPath, explicitBackend string) federationStore {
+	if federationStoreBackendFromEnv(explicitBackend) != FederationStoreSQLite {
+		return nil
+	}
+	dbPath := filepath.Join(dir, FederationDBFilename)
+	sqlStore, err := newSQLFederationStore(dbPath, legacyJSONPath)
+	if err != nil {
+		log.Printf("[comlinkbridge/federation] warning: sqlite federation store init failed (%v); falling back to json", err)
+		return nil
+	}
+	return sqlStore
+}
 
 // NewFederationBridge builds a federated Comlink worker/verifier dispatcher with default options.
 func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationBridge {
@@ -716,6 +844,8 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 		AllowedParentsRaw: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
 		WorkspacePeersRaw: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
 		HostLabel:         defaultHostLabel(),
+		StoreBackend:      strings.TrimSpace(os.Getenv(EnvFederationStore)),
+		DualLane:          comlinkDualLaneFromEnv(),
 	})
 }
 
@@ -783,9 +913,12 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	}
 
 	statePath := ""
+	storeBackend := strings.TrimSpace(opts.StoreBackend)
+	var store federationStore
 	dir := strings.TrimSpace(opts.DataDir)
 	if dir != "" {
 		statePath = filepath.Join(dir, FederationStateFilename)
+		store = openFederationStoreIfSQLite(dir, statePath, storeBackend)
 	}
 	var id nex.Identity
 	var pub nex.Public
@@ -795,10 +928,18 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	} else {
 		id, pub = loadOrCreateDaemonIdentity(dir)
 	}
+	dualLane := opts.DualLane || comlinkDualLaneFromEnv()
 
 	selfNum := strings.TrimSpace(opts.SelfNumber)
 	if selfNum == "" && client != nil {
 		selfNum = client.SelfNumber()
+	}
+	maxCalls := opts.MaxCalls
+	if maxCalls <= 0 {
+		maxCalls = DefaultMaxCalls
+	}
+	if maxCalls > MaxAllowedCalls {
+		maxCalls = MaxAllowedCalls
 	}
 
 	f := &FederationBridge{
@@ -806,6 +947,10 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		daemonID:                  id,
 		daemonPub:                 pub,
 		statePath:                 statePath,
+		storeBackend:              storeBackend,
+		store:                     store,
+		hasSQLStore:               store != nil,
+		dualLane:                  dualLane,
 		helloTimeout:              helloTimeout,
 		heartbeatInterval:         hbInterval,
 		workspaceAnnounceInterval: wsAnnInterval,
@@ -820,11 +965,13 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		msgDedup:                  newMsgIDCache(opts.MsgIDCacheMax, opts.MsgIDCacheTTL),
 		client:                    client,
 		selfNumber:                selfNum,
+		maxCalls:                  maxCalls,
 		allowedParents:            allowed,
 		workspacePeers:            wsPeers,
 		localCapacityFn:           opts.LocalCapacityFn,
 		hooks:                     opts.Hooks,
 		circuits:                  make(map[string]*hostCircuit),
+		peerProfiles:              make(map[string]*peerProfileRecord),
 		callToPeer:                make(map[string]string),
 		memberToPeer:              make(map[string]string),
 		authorizedStreams:         make(map[string]map[streamKey]struct{}),
@@ -834,6 +981,11 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		completedXfers:            make(map[string]*completedTransferEntry),
 		pendingXferOps:            make(map[string][]pendingTransferOp),
 		repoProbes:                make(map[string]chan []string),
+		lastSentWSDigest:          make(map[string]map[string]string),
+		lastPeerWSDigest:          make(map[string]map[string]string),
+		localWSAnnounces:          make(map[string]swarm.RemoteWorkspaceAnnounce),
+		childPersistSeq:           make(map[string]uint64),
+		noncePersistSeq:           make(map[string]uint64),
 	}
 	if statePath != "" {
 		if err := f.LoadState(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -845,6 +997,19 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 
 // DaemonPublic returns this daemon's Ed25519/X25519 Nexum public identity used in host_hello.
 func (f *FederationBridge) DaemonPublic() nex.Public { return f.daemonPub }
+
+// SetMaxCalls records the active handset's negotiated max_calls capacity (1..128).
+func (f *FederationBridge) SetMaxCalls(maxCalls int) {
+	if f == nil || maxCalls <= 0 {
+		return
+	}
+	if maxCalls > MaxAllowedCalls {
+		maxCalls = MaxAllowedCalls
+	}
+	f.mu.Lock()
+	f.maxCalls = maxCalls
+	f.mu.Unlock()
+}
 
 func (f *FederationBridge) daemonIdentity() nex.Identity { return f.daemonID }
 
@@ -916,7 +1081,7 @@ func (f *FederationBridge) isWorkspacePeerLocked(peerNumber string) bool {
 }
 
 // CheckAndRecordGrantNonce checks if nonceKey was previously accepted (anti-replay)
-// and atomically records and persists it into <dataDir>/comlink_federation.json.
+// and atomically records and persists it in daemon-wide federation storage.
 func (f *FederationBridge) CheckAndRecordGrantNonce(nonceKey string, expiresAt, now time.Time) bool {
 	if f == nil || nonceKey == "" {
 		return true
@@ -925,15 +1090,21 @@ func (f *FederationBridge) CheckAndRecordGrantNonce(nonceKey string, expiresAt, 
 		now = time.Now().UTC()
 	}
 	f.mu.Lock()
+	useDirect := f.hasSQLStore
+	var prunedKeys []string
 	for k, rec := range f.seenGrantNonces {
 		if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt.Add(1*time.Hour)) {
 			delete(f.seenGrantNonces, k)
+			if useDirect {
+				prunedKeys = append(prunedKeys, k)
+			}
 		}
 	}
 	if _, exists := f.seenGrantNonces[nonceKey]; exists {
 		f.mu.Unlock()
 		return true
 	}
+	var evictedKey string
 	if len(f.seenGrantNonces) >= DefaultMsgIDCacheMax {
 		// Evict oldest entry to keep persisted state bounded.
 		var oldestKey string
@@ -946,12 +1117,21 @@ func (f *FederationBridge) CheckAndRecordGrantNonce(nonceKey string, expiresAt, 
 		}
 		if oldestKey != "" {
 			delete(f.seenGrantNonces, oldestKey)
+			evictedKey = oldestKey
 		}
 	}
-	f.seenGrantNonces[nonceKey] = SeenGrantNonce{
+	gn := SeenGrantNonce{
 		Key:       nonceKey,
 		ExpiresAt: expiresAt,
 		SeenAt:    now,
+	}
+	f.seenGrantNonces[nonceKey] = gn
+	if useDirect {
+		f.stateSeq++
+		seq := f.stateSeq
+		f.mu.Unlock()
+		f.persistNonceRecord(gn, evictedKey, prunedKeys, now.Add(-1*time.Hour), seq)
+		return false
 	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
@@ -960,7 +1140,7 @@ func (f *FederationBridge) CheckAndRecordGrantNonce(nonceKey string, expiresAt, 
 }
 
 // UpsertRemoteChild records or updates a remote child swarm record in daemon-wide
-// persistence (<dataDir>/comlink_federation.json, NOT per-swarm nexum.db).
+// persistence (<dataDir>/comlink_federation.db or comlink_federation.json, NOT per-swarm nexum.db).
 func (f *FederationBridge) UpsertRemoteChild(rec RemoteChildRecord) {
 	if f == nil || rec.ChildSwarmID == "" {
 		return
@@ -987,6 +1167,13 @@ func (f *FederationBridge) UpsertRemoteChild(rec RemoteChildRecord) {
 	}
 	cp := rec
 	f.remoteChildren[rec.ChildSwarmID] = &cp
+	if f.hasSQLStore {
+		f.stateSeq++
+		seq := f.stateSeq
+		f.mu.Unlock()
+		f.persistChildUpsert(cp, seq)
+		return
+	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	f.persistSnapshot(snap, seq)
@@ -1002,6 +1189,13 @@ func (f *FederationBridge) deleteRemoteChild(childSwarmID string) {
 		return
 	}
 	delete(f.remoteChildren, childSwarmID)
+	if f.hasSQLStore {
+		f.stateSeq++
+		seq := f.stateSeq
+		f.mu.Unlock()
+		f.persistChildDelete(childSwarmID, seq)
+		return
+	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	f.persistSnapshot(snap, seq)
@@ -1079,6 +1273,13 @@ func (f *FederationBridge) recordOutboundChildForDispatch(peerNum, swarmID, pare
 	}
 	cp := rec
 	f.remoteChildren[rec.ChildSwarmID] = &cp
+	if f.hasSQLStore {
+		f.stateSeq++
+		seq := f.stateSeq
+		f.mu.Unlock()
+		f.persistChildUpsert(cp, seq)
+		return created, nil
+	}
 	snap, seq := f.buildPersistSnapshotLocked()
 	f.mu.Unlock()
 	f.persistSnapshot(snap, seq)
@@ -1206,15 +1407,43 @@ func (f *FederationBridge) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.mu.Unlock()
 }
 
-// SetStateDir configures atomic circuit persistence at <dir>/comlink_federation.json and loads existing state.
+// SetStateDir configures daemon-wide federation persistence in dir (SQLite WAL
+// <dir>/comlink_federation.db by default with one-shot legacy JSON import, or
+// atomic 0600 <dir>/comlink_federation.json when NECTERE_FEDERATION_STORE=json)
+// and loads existing state.
 func (f *FederationBridge) SetStateDir(dir string) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return nil
 	}
+	statePath := filepath.Join(dir, FederationStateFilename)
+
+	f.persistMu.Lock()
 	f.mu.Lock()
-	f.statePath = filepath.Join(dir, FederationStateFilename)
+	closed := f.closed
 	f.mu.Unlock()
+	if closed {
+		f.persistMu.Unlock()
+		return nil
+	}
+	prevStore := f.store
+	f.store = nil
+	if prevStore != nil {
+		_ = prevStore.Close()
+	}
+	newStore := openFederationStoreIfSQLite(dir, statePath, f.storeBackend)
+	f.store = newStore
+	f.lastPersistedSeq = 0
+	f.lastFullSnapshotSeq = 0
+	f.maxPointPersistSeq = 0
+	clear(f.childPersistSeq)
+	clear(f.noncePersistSeq)
+	f.mu.Lock()
+	f.statePath = statePath
+	f.hasSQLStore = newStore != nil
+	f.mu.Unlock()
+	f.persistMu.Unlock()
+
 	err := f.LoadState()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -1282,6 +1511,7 @@ func (f *FederationBridge) Close() {
 	}
 	f.mu.Lock()
 	f.closed = true
+	f.hasSQLStore = false
 	cancel := f.bgCancel
 	done := f.bgDone
 	f.bgCancel = nil
@@ -1307,6 +1537,13 @@ func (f *FederationBridge) Close() {
 	f.redialWG.Wait()
 	if f.reassembler != nil {
 		f.reassembler.Close()
+	}
+	f.persistMu.Lock()
+	store := f.store
+	f.store = nil
+	f.persistMu.Unlock()
+	if store != nil {
+		_ = store.Close()
 	}
 }
 
@@ -1339,27 +1576,66 @@ func (f *FederationBridge) localCapacityLocked() HostCapacity {
 	if !capInfo.SupportsGitRefRemote && strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)) != "" {
 		capInfo.SupportsGitRefRemote = true
 	}
+	if capInfo.NexumVersion == "" {
+		capInfo.NexumVersion = NexumProtocolVersion
+	}
+	if capInfo.AgreementProtocol == "" {
+		capInfo.AgreementProtocol = ComlinkAgreementV3
+	}
+	if len(capInfo.Capabilities) == 0 {
+		capInfo.Capabilities = DefaultFederationCapabilities()
+	}
 	capInfo.UpdatedAt = time.Now().UTC()
 	return capInfo
 }
 
 // CircuitSnapshot describes the public observable state of one hostCircuit (for diagnostics & tests).
 type CircuitSnapshot struct {
-	PeerNumber    string
-	CallID        string
-	State         CircuitState
-	ProtoVersion  int
-	PeerPubID     string
-	HelloVerified bool
-	Inbound       bool
-	StreamCount   int
-	QueuedCount   int
-	Capacity      HostCapacity
-	ActiveStreams []string
+	PeerNumber        string
+	CallID            string
+	BulkCallID        string
+	State             CircuitState
+	ProtoVersion      int
+	PeerPubID         string
+	HelloVerified     bool
+	Inbound           bool
+	StreamCount       int
+	QueuedCount       int
+	NexumVersion      string
+	AgreementProtocol string
+	Capabilities      []string
+	Capacity          HostCapacity
+	ActiveStreams     []string
+}
+
+// HasCapability reports whether the peer circuit advertised capTag.
+func (s CircuitSnapshot) HasCapability(capTag string) bool {
+	return capabilitySliceContains(s.Capabilities, capTag) || capabilitySliceContains(s.Capacity.Capabilities, capTag)
+}
+
+// SupportsAgreementV3 reports whether the peer advertised comlink-agreement-v3 or Nexum v3.0.0.
+func (s CircuitSnapshot) SupportsAgreementV3() bool {
+	return s.AgreementProtocol == ComlinkAgreementV3 ||
+		s.Capacity.AgreementProtocol == ComlinkAgreementV3 ||
+		s.HasCapability(ComlinkAgreementV3) ||
+		s.NexumVersion == NexumProtocolVersion ||
+		s.Capacity.NexumVersion == NexumProtocolVersion
+}
+
+// PeerSupportsAgreementV3 reports whether peerNumber is online and advertised comlink-agreement-v3 / v3.0.0.
+func (f *FederationBridge) PeerSupportsAgreementV3(peerNumber string) bool {
+	snap, ok := f.CircuitInfo(peerNumber)
+	if !ok {
+		return false
+	}
+	return snap.State == CircuitOnline && snap.HelloVerified && snap.SupportsAgreementV3()
 }
 
 // CircuitInfo returns a point-in-time snapshot of the circuit for peerNumber.
 func (f *FederationBridge) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
+	if f == nil {
+		return CircuitSnapshot{}, false
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.circuits[peerNumber]
@@ -1371,26 +1647,87 @@ func (f *FederationBridge) CircuitInfo(peerNumber string) (CircuitSnapshot, bool
 		streams = append(streams, k.SwarmID+":"+k.MemberName)
 	}
 	sort.Strings(streams)
+	nexVer := strings.TrimSpace(c.peerNexumVersion)
+	if nexVer == "" {
+		nexVer = strings.TrimSpace(c.capacity.NexumVersion)
+	}
+	agreeProto := strings.TrimSpace(c.peerAgreementProtocol)
+	if agreeProto == "" {
+		agreeProto = strings.TrimSpace(c.capacity.AgreementProtocol)
+	}
+	caps := mergeCapabilities(c.peerCapabilities, c.capacity.Capabilities)
 	return CircuitSnapshot{
-		PeerNumber:    c.peerNumber,
-		CallID:        c.callID,
-		State:         c.state,
-		ProtoVersion:  c.protoVersion,
-		PeerPubID:     c.peerPubID,
-		HelloVerified: c.helloVerified,
-		Inbound:       c.inbound,
-		StreamCount:   len(c.streams),
-		QueuedCount:   len(c.queuedOutbound),
-		Capacity:      cloneHostCapacity(c.capacity),
-		ActiveStreams: streams,
+		PeerNumber:        c.peerNumber,
+		CallID:            c.callID,
+		BulkCallID:        c.bulkCallID,
+		State:             c.state,
+		ProtoVersion:      c.protoVersion,
+		PeerPubID:         c.peerPubID,
+		HelloVerified:     c.helloVerified,
+		Inbound:           c.inbound,
+		StreamCount:       len(c.streams),
+		QueuedCount:       len(c.queuedOutbound),
+		NexumVersion:      nexVer,
+		AgreementProtocol: agreeProto,
+		Capabilities:      caps,
+		Capacity:          cloneHostCapacity(c.capacity),
+		ActiveStreams:     streams,
 	}, true
+}
+
+func lookupQuotaPct(m map[string]int, key string) (int, bool) {
+	if len(m) == 0 || key == "" {
+		return 0, false
+	}
+	if pct, ok := m[key]; ok {
+		return pct, true
+	}
+	lower := strings.ToLower(key)
+	if pct, ok := m[lower]; ok {
+		return pct, true
+	}
+	for k, pct := range m {
+		if strings.EqualFold(k, key) {
+			return pct, true
+		}
+	}
+	return 0, false
+}
+
+// PickHostForTaskFamily implements swarm.RemoteHostPicker.
+func (f *FederationBridge) PickHostForTaskFamily(modelFamily string) (string, int, bool) {
+	peer, capInfo, ok := f.PickHostForTask(modelFamily)
+	if !ok {
+		return "", 0, false
+	}
+	return peer, capInfo.FreeSlots, true
+}
+
+// SelectBestRemotePeerForTask implements swarm.RemotePeerSelector.
+func (f *FederationBridge) SelectBestRemotePeerForTask(req swarm.RemotePeerSelectionRequest) (string, bool) {
+	return f.SelectBestRemotePeer(PeerSelectionRequest{
+		TargetFamily:  req.TargetFamily,
+		TargetBucket:  req.TargetBucket,
+		PreferredRole: req.PreferredRole,
+		RequireGitRef: req.RequireGitRef,
+		MinFreeSlots:  req.MinFreeSlots,
+		MaxStaleness:  req.MaxStaleness,
+		ExcludePeers:  req.ExcludePeers,
+		Now:           req.Now,
+	})
 }
 
 // PickHostForTask selects the online circuit with highest FreeSlots and healthy
 // FamilyQuotaPct for modelFamily (ties broken by highest quota, lowest RTTMs, peerNumber).
 func (f *FederationBridge) PickHostForTask(modelFamily string) (string, HostCapacity, bool) {
+	if f == nil {
+		return "", HostCapacity{}, false
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.closed {
+		return "", HostCapacity{}, false
+	}
 
 	fam := strings.ToLower(strings.TrimSpace(modelFamily))
 	var bestPeer string
@@ -1398,7 +1735,13 @@ func (f *FederationBridge) PickHostForTask(modelFamily string) (string, HostCapa
 	bestScoreQuota := -1
 
 	for peerNum, c := range f.circuits {
-		if c.state != CircuitOnline || c.capacity.FreeSlots <= 0 {
+		if c == nil || c.state != CircuitOnline || c.capacity.FreeSlots <= 0 {
+			continue
+		}
+		if c.protoVersion == ComlinkProtoV2 && !c.helloVerified {
+			continue
+		}
+		if f.selfNumber != "" && peerNum == f.selfNumber {
 			continue
 		}
 		// Enforce allowlist for inbound circuits and exclude workspace-only outbound circuits
@@ -1412,7 +1755,7 @@ func (f *FederationBridge) PickHostForTask(modelFamily string) (string, HostCapa
 		}
 		quota := 100
 		if fam != "" && len(c.capacity.FamilyQuotaPct) > 0 {
-			if pct, known := c.capacity.FamilyQuotaPct[fam]; known {
+			if pct, known := lookupQuotaPct(c.capacity.FamilyQuotaPct, fam); known {
 				if pct < 15 {
 					// Unhealthy/exhausted family quota (matches Track 3.4 <15% threshold).
 					continue
@@ -1994,9 +2337,22 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 	if f == nil || mem == nil || task == nil {
 		return nil
 	}
+	normMem := normalizeMember(mem.Name)
 	f.mu.Lock()
 	client := f.client
 	peerNum := f.memberToPeer[memberKey(swarmID, mem.Name)]
+	if peerNum == "" && mem.Inherited && strings.TrimSpace(mem.ComlinkPeer) != "" {
+		candidate := strings.TrimSpace(mem.ComlinkPeer)
+		if cCand := f.circuits[candidate]; cCand != nil && cCand.state != CircuitClosed {
+			peerNum = candidate
+			sk := streamKey{SwarmID: swarmID, MemberName: normMem}
+			if f.authorizedStreams[peerNum] == nil {
+				f.authorizedStreams[peerNum] = make(map[streamKey]struct{})
+			}
+			f.authorizedStreams[peerNum][sk] = struct{}{}
+			f.memberToPeer[memberKey(swarmID, mem.Name)] = peerNum
+		}
+	}
 	c := f.circuits[peerNum]
 	if client == nil || c == nil {
 		f.mu.Unlock()
@@ -2020,7 +2376,6 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 		permPolicy = swarmPermPolicy
 	}
 
-	normMem := normalizeMember(mem.Name)
 	op := remoteOpMessage{
 		NectereOp:          OpReviewRequest,
 		ProtoVersion:       protoVer,
@@ -2322,12 +2677,14 @@ func (f *FederationBridge) SendTransfer(ctx context.Context, peerNumber, swarmID
 		frames:     frames,
 	})
 
+	f.ensureDualLaneForTransfer(ctx, peerNumber)
+
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
 	callID := ""
 	canSendNow := false
 	if c != nil {
-		callID = c.callID
+		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
 		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
 	}
 	f.mu.Unlock()
@@ -2388,6 +2745,7 @@ func (f *FederationBridge) SendTransfer(ctx context.Context, peerNumber, swarmID
 			return "", "", err
 		}
 	}
+	f.outboundTransfers.MarkSendDone(transferID)
 	return transferID, totalSHA, nil
 }
 
@@ -2753,17 +3111,382 @@ func (f *FederationBridge) enqueueOutboundChunks(peerNum string, items []queuedO
 	return nil
 }
 
+const outboundControlBurstLimit = 8
+
+// prioritizeOutboundQueue orders control/coordination frames ahead of bulk OpArtifactChunk
+// slices while interleaving 1 bulk frame after every outboundControlBurstLimit consecutive
+// control frames so bulk transfers make steady progress without head-of-line blocking.
+func prioritizeOutboundQueue(items []queuedOutbound) []queuedOutbound {
+	if len(items) <= 1 {
+		return items
+	}
+	var ctrl, bulk []queuedOutbound
+	for _, it := range items {
+		if it.Ephemeral || it.Op == OpArtifactChunk {
+			bulk = append(bulk, it)
+		} else {
+			ctrl = append(ctrl, it)
+		}
+	}
+	if len(ctrl) == 0 || len(bulk) == 0 {
+		return items
+	}
+	out := make([]queuedOutbound, 0, len(items))
+	ci, bi, burst := 0, 0, 0
+	for ci < len(ctrl) && bi < len(bulk) {
+		if burst < outboundControlBurstLimit {
+			out = append(out, ctrl[ci])
+			ci++
+			burst++
+		} else {
+			out = append(out, bulk[bi])
+			bi++
+			burst = 0
+		}
+	}
+	out = append(out, ctrl[ci:]...)
+	out = append(out, bulk[bi:]...)
+	return out
+}
+
+func (f *FederationBridge) isDualLaneEnabledLocked() bool {
+	return f.dualLane || comlinkDualLaneFromEnv()
+}
+
+// DualLaneEnabled reports whether secondary bulk-lane routing is enabled via
+// FederationOptions.DualLane or NECTERE_COMLINK_DUAL_LANE=true.
+func (f *FederationBridge) DualLaneEnabled() bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	enabled := f.isDualLaneEnabledLocked()
+	f.mu.Unlock()
+	return enabled
+}
+
+// BindBulkCall attaches (or clears when bulkCallID == "") a secondary Comlink callID
+// dedicated to bulk OpArtifactChunk / OpArtifactAck traffic when DualLane is enabled.
+func (f *FederationBridge) BindBulkCall(peerNumber, bulkCallID string) error {
+	if f == nil {
+		return errors.New("comlinkbridge: federation bridge is nil")
+	}
+	peerNumber = strings.TrimSpace(peerNumber)
+	if peerNumber == "" {
+		return errors.New("comlinkbridge: peer_number is required")
+	}
+	bulkCallID = strings.TrimSpace(bulkCallID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bindBulkCallLocked(peerNumber, bulkCallID)
+}
+
+func (f *FederationBridge) bindBulkCallLocked(peerNumber, bulkCallID string) error {
+	if f.closed {
+		return errors.New("comlinkbridge: federation bridge is closed")
+	}
+	c := f.circuits[peerNumber]
+	if c == nil || c.state == CircuitClosed {
+		return fmt.Errorf("comlinkbridge: no active circuit for peer %.16s", peerNumber)
+	}
+	if bulkCallID != "" {
+		if existingPeer, exists := f.callToPeer[bulkCallID]; exists && existingPeer != peerNumber {
+			return fmt.Errorf("comlinkbridge: bulk call %q already bound to peer %.16s", bulkCallID, existingPeer)
+		}
+	}
+	if c.bulkCallID != "" && c.bulkCallID != bulkCallID {
+		delete(f.callToPeer, c.bulkCallID)
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+	}
+	if bulkCallID == c.callID {
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+		return nil
+	}
+	c.bulkCallID = bulkCallID
+	if bulkCallID != "" {
+		f.callToPeer[bulkCallID] = peerNumber
+		c.bulkDropAt = time.Time{}
+	} else {
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+	}
+	return nil
+}
+
+// EnsureDualLaneBulkCall ensures a secondary bulk callID is bound for peerNumber when
+// DualLane is enabled (via FederationOptions.DualLane or NECTERE_COMLINK_DUAL_LANE=true).
+// Fails closed on empty/missing/unverified circuits and fails open to the primary control
+// lane callID when DualLane is disabled, protocol is v1, or dialing the bulk lane fails.
+func (f *FederationBridge) EnsureDualLaneBulkCall(ctx context.Context, peerNumber string) (string, error) {
+	if f == nil {
+		return "", errors.New("comlinkbridge: federation bridge is nil")
+	}
+	peerNumber = strings.TrimSpace(peerNumber)
+	if peerNumber == "" {
+		return "", errors.New("comlinkbridge: peer_number is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	f.mu.Lock()
+	for {
+		if f.closed {
+			f.mu.Unlock()
+			return "", errors.New("comlinkbridge: federation bridge is closed")
+		}
+		c := f.circuits[peerNumber]
+		if c == nil || c.state == CircuitClosed {
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: no active circuit for peer %.16s", peerNumber)
+		}
+		if c.state != CircuitOnline || c.callID == "" {
+			state := c.state
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not online (state=%s)", peerNumber, state)
+		}
+		if c.protoVersion == ComlinkProtoV2 && !c.helloVerified {
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not verified", peerNumber)
+		}
+		ctrlCallID := c.callID
+		if c.protoVersion == ComlinkProtoV1 || !f.isDualLaneEnabledLocked() {
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		if c.peerHelloSeen && !c.peerDualLane {
+			// Remote peer completed v2 host_hello with DualLane disabled; fail open to
+			// primary control lane without dialing a second call the peer cannot bind as bulk.
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		if c.bulkCallID != "" {
+			bulkID := c.bulkCallID
+			f.mu.Unlock()
+			return bulkID, nil
+		}
+		if c.bulkDialing && c.bulkDialDone != nil {
+			waitCh := c.bulkDialDone
+			f.mu.Unlock()
+			select {
+			case <-waitCh:
+				f.mu.Lock()
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		client := f.client
+		if client == nil {
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		c.bulkDialing = true
+		doneCh := make(chan struct{})
+		c.bulkDialDone = doneCh
+		f.mu.Unlock()
+
+		dialCtx := ctx
+		var dialCancel context.CancelFunc
+		if _, hasDeadline := dialCtx.Deadline(); !hasDeadline {
+			dialCtx, dialCancel = context.WithTimeout(dialCtx, 10*time.Second)
+		}
+		bulkCallID, dialErr := client.Dial(dialCtx, peerNumber)
+		if dialCancel != nil {
+			dialCancel()
+		}
+		bulkCallID = strings.TrimSpace(bulkCallID)
+
+		f.mu.Lock()
+		if cur := f.circuits[peerNumber]; cur == c {
+			cur.bulkDialing = false
+			if cur.bulkDialDone == doneCh {
+				cur.bulkDialDone = nil
+			}
+		}
+		cur := f.circuits[peerNumber]
+		curOnline := !f.closed && cur != nil && cur.state == CircuitOnline && cur.callID != "" &&
+			(cur.protoVersion != ComlinkProtoV2 || cur.helloVerified)
+		canBind := curOnline && cur == c && cur.callID == ctrlCallID && cur.protoVersion == ComlinkProtoV2
+
+		if dialErr != nil || bulkCallID == "" {
+			fallbackCall := ""
+			if curOnline {
+				fallbackCall = cur.callID
+			}
+			f.mu.Unlock()
+			close(doneCh)
+			if fallbackCall != "" {
+				log.Printf("[comlinkbridge/federation] dual-lane bulk dial failed for peer %.16s (%v); failing open to control lane %s", peerNumber, dialErr, fallbackCall)
+				return fallbackCall, nil
+			}
+			if dialErr != nil {
+				return "", dialErr
+			}
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s closed during bulk dial", peerNumber)
+		}
+
+		// If the primary circuit dropped to reconnecting, closed, rotated callID, or
+		// lost verification mid-dial, do NOT bind bulkCallID into cur.bulkCallID or
+		// f.callToPeer; hang up the orphan call cleanly.
+		if !canBind {
+			fallbackCall := ""
+			if curOnline {
+				if cur.bulkCallID != "" {
+					fallbackCall = cur.bulkCallID
+				} else {
+					fallbackCall = cur.callID
+				}
+			}
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			if fallbackCall != "" {
+				return fallbackCall, nil
+			}
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s changed state during bulk dial", peerNumber)
+		}
+
+		// Preserve an existing bulk call bound concurrently while Dial was in flight.
+		if cur.bulkCallID != "" && cur.bulkCallID != bulkCallID {
+			existingBulk := cur.bulkCallID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			return existingBulk, nil
+		}
+
+		// If DualLane was disabled mid-dial, hang up the unused bulk call and stay on control lane.
+		if !f.isDualLaneEnabledLocked() {
+			fallbackCall := cur.callID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			return fallbackCall, nil
+		}
+
+		bindErr := f.bindBulkCallLocked(peerNumber, bulkCallID)
+		if bindErr != nil {
+			fallbackCall := cur.callID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			log.Printf("[comlinkbridge/federation] dual-lane bulk bind failed for peer %.16s (%v); failing open to control lane %s", peerNumber, bindErr, fallbackCall)
+			return fallbackCall, nil
+		}
+		if cur.bulkCallID != "" {
+			cur.bulkInbound = false
+			cur.bulkConfirmed = false
+		}
+		bound := cur.bulkCallID
+		if bound == "" {
+			bound = cur.callID
+		}
+		f.mu.Unlock()
+		close(doneCh)
+		return bound, nil
+	}
+}
+
+func (f *FederationBridge) circuitCallForOpLocked(c *hostCircuit, op string) string {
+	if c == nil {
+		return ""
+	}
+	if f.isDualLaneEnabledLocked() && c.bulkCallID != "" && (op == OpArtifactChunk || op == OpArtifactAck) {
+		return c.bulkCallID
+	}
+	return c.callID
+}
+
+// ensureDualLaneForTransfer automatically dials and binds a secondary bulk lane
+// on verified v2 DualLane-capable circuits before sending OpArtifactChunk traffic,
+// applying a brief cooldown if the bulk lane previously dropped or failed to dial.
+func (f *FederationBridge) ensureDualLaneForTransfer(ctx context.Context, peerNumber string) {
+	if f == nil || peerNumber == "" {
+		return
+	}
+	const bulkAutoCooldown = 5 * time.Second
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	needBulkEnsure := c != nil && c.answered && c.state == CircuitOnline &&
+		c.protoVersion == ComlinkProtoV2 && c.helloVerified &&
+		f.isDualLaneEnabledLocked() && c.bulkCallID == "" &&
+		!(c.peerHelloSeen && !c.peerDualLane) &&
+		(c.bulkDropAt.IsZero() || time.Since(c.bulkDropAt) >= bulkAutoCooldown)
+	f.mu.Unlock()
+	if !needBulkEnsure {
+		return
+	}
+	_, _ = f.EnsureDualLaneBulkCall(ctx, peerNumber)
+	f.mu.Lock()
+	if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == "" && f.isDualLaneEnabledLocked() {
+		cur.bulkDropAt = time.Now()
+	}
+	f.mu.Unlock()
+}
+
 func (f *FederationBridge) flushQueuedItems(ctx context.Context, client *Client, peerNum, callID string, items []queuedOutbound) {
 	if client == nil || callID == "" || len(items) == 0 {
 		return
 	}
 	for _, q := range items {
+		if q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck {
+			f.ensureDualLaneForTransfer(ctx, peerNum)
+			break
+		}
+	}
+	bulkCallID := ""
+	f.mu.Lock()
+	if f.isDualLaneEnabledLocked() {
+		if c := f.circuits[peerNum]; c != nil {
+			bulkCallID = c.bulkCallID
+		}
+	}
+	f.mu.Unlock()
+	flushedChunk := false
+	chunkFailed := false
+	for _, q := range prioritizeOutboundQueue(items) {
+		targetCall := callID
+		if bulkCallID != "" && (q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck) {
+			targetCall = bulkCallID
+		}
 		if q.Op == OpTaskDispatch && len(q.AgreementArgs) > 0 {
 			f.openProtocolAgreement(ctx, client, peerNum, callID, q.TaskName, q.AgreementArgs)
 		}
-		if err := client.SayFrame(ctx, callID, q.FrameJSON); err != nil {
+		if err := client.SayFrame(ctx, targetCall, q.FrameJSON); err != nil {
+			if q.Op == OpArtifactChunk {
+				chunkFailed = true
+			}
 			_ = f.enqueueOutboundItem(peerNum, q)
+		} else if q.Op == OpArtifactChunk {
+			flushedChunk = true
 		}
+	}
+	if flushedChunk && !chunkFailed {
+		f.outboundTransfers.MarkPeerSendDone(peerNum)
 	}
 }
 
@@ -2890,6 +3613,7 @@ func (f *FederationBridge) CloseRemoteMember(ctx context.Context, swarmID string
 	delete(f.memberToPeer, mk)
 
 	var hangupCallID string
+	var hangupBulkCallID string
 	if peerNum != "" {
 		if authSet := f.authorizedStreams[peerNum]; authSet != nil {
 			delete(authSet, sk)
@@ -2919,6 +3643,13 @@ func (f *FederationBridge) CloseRemoteMember(ctx context.Context, swarmID string
 				if c.callID != "" {
 					delete(f.callToPeer, c.callID)
 				}
+				hangupBulkCallID = c.bulkCallID
+				if c.bulkCallID != "" {
+					delete(f.callToPeer, c.bulkCallID)
+					c.bulkCallID = ""
+					c.bulkInbound = false
+					c.bulkConfirmed = false
+				}
 				delete(f.circuits, peerNum)
 			}
 		}
@@ -2929,6 +3660,9 @@ func (f *FederationBridge) CloseRemoteMember(ctx context.Context, swarmID string
 
 	if hangupCallID != "" && client != nil {
 		_ = client.Hangup(ctx, hangupCallID)
+	}
+	if hangupBulkCallID != "" && client != nil {
+		_ = client.Hangup(ctx, hangupBulkCallID)
 	}
 	return nil
 }
@@ -2971,6 +3705,28 @@ func (f *FederationBridge) shouldKeepOutboundOnGlareLocked(existing *hostCircuit
 		f.selfNumber < peerNum
 }
 
+// canAcceptInboundBulkLaneLocked reports whether an inbound ring from an already
+// online, Ed25519-verified v2 peer should be bound as the secondary DualLane bulk
+// lane without disturbing the primary control circuit.
+func (f *FederationBridge) canAcceptInboundBulkLaneLocked(c *hostCircuit, inboundCallID string) bool {
+	return f.isDualLaneEnabledLocked() &&
+		c != nil &&
+		c.state == CircuitOnline &&
+		c.protoVersion == ComlinkProtoV2 &&
+		c.helloVerified &&
+		c.callID != "" &&
+		c.callID != inboundCallID
+}
+
+// shouldKeepOutboundBulkOnGlareLocked resolves simultaneous DualLane bulk dials:
+// lower selfNumber keeps its outbound bulk lane and rejects the duplicate inbound bulk ring.
+func (f *FederationBridge) shouldKeepOutboundBulkOnGlareLocked(c *hostCircuit, peerNum, inboundCallID string) bool {
+	return c != nil &&
+		(c.bulkDialing || (c.bulkCallID != "" && !c.bulkInbound && c.bulkCallID != inboundCallID)) &&
+		f.selfNumber != "" &&
+		f.selfNumber < peerNum
+}
+
 func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 	if !numberBase36Regex.MatchString(ev.From) {
 		return false
@@ -2979,7 +3735,10 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 	client := f.client
 	_, allowedParent := f.allowedParents[ev.From]
 	_, allowedWS := f.workspacePeers[ev.From]
-	if !allowedParent && !allowedWS {
+	existing := f.circuits[ev.From]
+	bulkCandidate := f.canAcceptInboundBulkLaneLocked(existing, ev.Call)
+	bulkOnly := !allowedParent && !allowedWS
+	if bulkOnly && !bulkCandidate {
 		f.mu.Unlock()
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		log.Printf("[comlinkbridge/federation] rejected inbound ring on call %s from non-allowlisted peer %.16s", ev.Call, ev.From)
@@ -2988,9 +3747,20 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 		}
 		return true
 	}
-	// Deterministic glare tie-breaking on simultaneous symmetric dials:
-	// selfNumber < peerNumber keeps outbound and drops the duplicate inbound ring.
-	if existing := f.circuits[ev.From]; f.shouldKeepOutboundOnGlareLocked(existing, ev.From, ev.Call) {
+	if bulkCandidate {
+		if f.shouldKeepOutboundBulkOnGlareLocked(existing, ev.From, ev.Call) {
+			existingBulk := existing.bulkCallID
+			f.mu.Unlock()
+			log.Printf("[comlinkbridge/federation] dual-lane bulk glare tie-break: keeping outbound bulk call %s over inbound %s for peer %.16s",
+				existingBulk, ev.Call, ev.From)
+			if client != nil {
+				_ = client.Reject(ctx, ev.Call)
+			}
+			return true
+		}
+	} else if f.shouldKeepOutboundOnGlareLocked(existing, ev.From, ev.Call) {
+		// Deterministic glare tie-breaking on simultaneous symmetric dials:
+		// selfNumber < peerNumber keeps outbound and drops the duplicate inbound ring.
 		existingCallID := existing.callID
 		f.mu.Unlock()
 		log.Printf("[comlinkbridge/federation] glare tie-break: keeping outbound call %s over inbound %s for peer %.16s",
@@ -3014,10 +3784,47 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 	now := time.Now().UTC()
 
 	var replacedCallID string
+	var replacedBulkCallID string
 	var notifyWSOffline func(string)
 
 	f.mu.Lock()
 	c := f.circuits[ev.From]
+	// Secondary DualLane bulk lane: bind strictly as c.bulkCallID without touching the
+	// online, verified v2 primary control circuit (and re-check bulk glare post-answer).
+	if f.canAcceptInboundBulkLaneLocked(c, ev.Call) {
+		if f.shouldKeepOutboundBulkOnGlareLocked(c, ev.From, ev.Call) {
+			existingBulk := c.bulkCallID
+			f.mu.Unlock()
+			log.Printf("[comlinkbridge/federation] dual-lane bulk glare tie-break (post-answer): keeping outbound bulk call %s and hanging up duplicate inbound %s for peer %.16s",
+				existingBulk, ev.Call, ev.From)
+			_ = client.Hangup(ctx, ev.Call)
+			return true
+		}
+		if c.bulkCallID != "" && c.bulkCallID != ev.Call {
+			replacedBulkCallID = c.bulkCallID
+		}
+		if err := f.bindBulkCallLocked(ev.From, ev.Call); err != nil {
+			f.mu.Unlock()
+			log.Printf("[comlinkbridge/federation] failed to bind inbound bulk call %s for peer %.16s: %v", ev.Call, ev.From, err)
+			_ = client.Hangup(ctx, ev.Call)
+			return true
+		}
+		c.bulkInbound = true
+		c.bulkConfirmed = false
+		c.lastActivity = now
+		f.mu.Unlock()
+		if replacedBulkCallID != "" {
+			_ = client.Hangup(ctx, replacedBulkCallID)
+		}
+		return true
+	}
+	// If the peer was only authorized as a bulk lane for an existing outbound circuit that
+	// is no longer online/eligible after Answer returned, fail closed and hang up.
+	if bulkOnly {
+		f.mu.Unlock()
+		_ = client.Hangup(ctx, ev.Call)
+		return true
+	}
 	// Re-check simultaneous-dial glare after re-acquiring f.mu across client.Answer:
 	// an outbound Dial may have completed while Answer was in flight.
 	if f.shouldKeepOutboundOnGlareLocked(c, ev.From, ev.Call) {
@@ -3043,6 +3850,13 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 				notifyWSOffline = f.hooks.OnWorkspacePeerOffline
 			}
 		}
+		if c.bulkCallID != "" && c.bulkCallID != ev.Call {
+			replacedBulkCallID = c.bulkCallID
+			delete(f.callToPeer, c.bulkCallID)
+			c.bulkCallID = ""
+			c.bulkInbound = false
+			c.bulkConfirmed = false
+		}
 		if c.callID != ev.Call {
 			c.peerPub = nil
 			c.peerPubID = ""
@@ -3066,6 +3880,8 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 	c.peerNonce = ""
 	c.echoedPeer = false
 	c.helloVerified = false
+	c.peerHelloSeen = false
+	c.peerDualLane = false
 	c.helloSentAt = now
 	c.lastActivity = now
 	f.callToPeer[ev.Call] = ev.From
@@ -3079,6 +3895,9 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 	}
 	if replacedCallID != "" {
 		_ = client.Hangup(ctx, replacedCallID)
+	}
+	if replacedBulkCallID != "" {
+		_ = client.Hangup(ctx, replacedBulkCallID)
 	}
 	f.persistSnapshot(snap, seq)
 	if len(helloRaw) > 0 {
@@ -3094,6 +3913,13 @@ func (f *FederationBridge) handleAnswer(ctx context.Context, ev Event) bool {
 	if ok {
 		c = f.circuits[peerNum]
 	} else if ev.From != "" {
+		// Handle race where an early "answer" arrives for an in-flight DualLane bulk dial
+		// before EnsureDualLaneBulkCall finishes binding c.bulkCallID.
+		if cand := f.circuits[ev.From]; cand != nil && cand.bulkDialing &&
+			cand.state == CircuitOnline && cand.callID != "" && cand.callID != ev.Call {
+			f.mu.Unlock()
+			return true
+		}
 		// Handle race where an early "answer" notification arrives before Dial()'s RPC
 		// reply finishes recording callToPeer[callID] in startRedialLocked/RegisterRemoteMember.
 		if cand := f.circuits[ev.From]; cand != nil && !cand.inbound &&
@@ -3113,6 +3939,11 @@ func (f *FederationBridge) handleAnswer(ctx context.Context, ev Event) bool {
 	if c == nil {
 		f.mu.Unlock()
 		return false
+	}
+	// Secondary DualLane bulk call answer must NOT reset primary circuit handshake state.
+	if c.bulkCallID != "" && ev.Call == c.bulkCallID {
+		f.mu.Unlock()
+		return true
 	}
 	// If an early peer host_hello already started or finished handshake for THIS exact callID,
 	// do NOT overwrite c.helloNonce (which would invalidate an in-flight peer echo).
@@ -3182,6 +4013,12 @@ func (f *FederationBridge) onHelloTimeout(peerNum, expectedCallID string) {
 		pin, allowed := f.allowedParents[peerNum]
 		wsPin := f.workspacePeers[peerNum]
 		if !allowed || pin != "" || wsPin != "" {
+			if c.bulkCallID != "" {
+				delete(f.callToPeer, c.bulkCallID)
+				c.bulkCallID = ""
+				c.bulkInbound = false
+				c.bulkConfirmed = false
+			}
 			c.state = CircuitClosed
 			delete(f.callToPeer, expectedCallID)
 			delete(f.circuits, peerNum)
@@ -3204,6 +4041,12 @@ func (f *FederationBridge) onHelloTimeout(peerNum, expectedCallID string) {
 		}
 	}
 
+	if c.bulkCallID != "" {
+		delete(f.callToPeer, c.bulkCallID)
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+	}
 	c.protoVersion = ComlinkProtoV1
 	c.state = CircuitOnline
 	c.helloTimer = nil
@@ -3253,7 +4096,8 @@ func (f *FederationBridge) onHelloTimeout(peerNum, expectedCallID string) {
 		// Drop v2-only ops and frames targeting evicted streams on v1 circuits.
 		switch q.Op {
 		case OpChildSwarmDispatch, OpChildSwarmPrune, OpChildRollupReturn, OpBlackboardPromote,
-			OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard:
+			OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
+			OpWorkspaceDigest, OpWorkspaceDigestReq:
 			continue
 		}
 		if len(evictedStreams) > 0 && (q.SwarmID != "" || q.MemberName != "") {
@@ -3301,15 +4145,19 @@ func (f *FederationBridge) buildSignedHelloLocked(peerNum, nonce, echoNonce stri
 	}
 	pubCopy := f.daemonPub
 	msg := remoteOpMessage{
-		NectereOp:    OpHostHello,
-		ProtoVersion: ComlinkProtoV2,
-		MsgID:        newMsgID(),
-		DaemonPub:    &pubCopy,
-		HelloNonce:   nonce,
-		EchoNonce:    echoNonce,
-		HelloSig:     sig,
-		TargetNumber: peerNum,
-		Capacity:     &capInfo,
+		NectereOp:         OpHostHello,
+		ProtoVersion:      ComlinkProtoV2,
+		MsgID:             newMsgID(),
+		DaemonPub:         &pubCopy,
+		HelloNonce:        nonce,
+		EchoNonce:         echoNonce,
+		HelloSig:          sig,
+		TargetNumber:      peerNum,
+		Capacity:          &capInfo,
+		NexumVersion:      NexumProtocolVersion,
+		AgreementProtocol: ComlinkAgreementV3,
+		Capabilities:      DefaultFederationCapabilities(),
+		DualLane:          f.isDualLaneEnabledLocked(),
 	}
 	raw, _ := json.Marshal(msg)
 	return raw
@@ -3327,6 +4175,8 @@ func (f *FederationBridge) handleSay(ctx context.Context, ev Event) bool {
 		f.mu.Unlock()
 		return false
 	}
+	isBulkLane := c.bulkCallID != "" && ev.Call == c.bulkCallID
+	bulkConfirmed := c.bulkConfirmed
 	f.mu.Unlock()
 
 	// Strict peer authentication: ignore any spoofed sender.
@@ -3341,9 +4191,26 @@ func (f *FederationBridge) handleSay(ctx context.Context, ev Event) bool {
 		return true
 	}
 
+	// Enforce DualLane lane isolation: only OpArtifactChunk and OpArtifactAck are
+	// accepted on the dedicated secondary bulk callID (except a cryptographically
+	// verified OpHostHello on an unconfirmed inbound bulk call, which indicates a
+	// silent-drop primary reconnect from an allowlisted peer).
+	if isBulkLane && op.NectereOp != OpArtifactChunk && op.NectereOp != OpArtifactAck {
+		if op.NectereOp == OpHostHello && !bulkConfirmed {
+			f.tryPromoteUnconfirmedBulkToPrimary(ctx, peerNum, ev.Call, ev.From, op)
+			return true
+		}
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		log.Printf("[comlinkbridge/federation] ignored non-bulk op %q on DualLane bulk call %s from %.16s", op.NectereOp, ev.Call, peerNum)
+		return true
+	}
+
 	f.mu.Lock()
 	if cur := f.circuits[peerNum]; cur != nil {
 		cur.lastActivity = time.Now().UTC()
+		if isBulkLane && cur.bulkCallID == ev.Call {
+			cur.bulkConfirmed = true
+		}
 	}
 	f.mu.Unlock()
 
@@ -3380,14 +4247,15 @@ func (f *FederationBridge) handleSay(ctx context.Context, ev Event) bool {
 		f.handleBlackboardPromote(ctx, peerNum, ev.Call, op)
 	case OpChildRollupReturn:
 		f.handleChildRollupReturn(ctx, peerNum, ev.Call, op)
-	case OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard:
+	case OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
+		OpWorkspaceDigest, OpWorkspaceDigestReq:
 		f.handleInboundWorkspaceOp(ctx, peerNum, ev.Call, len(ev.Text), op)
 	}
 	return true
 }
 
 func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage) {
-	if op.ProtoVersion != ComlinkProtoV2 || op.DaemonPub == nil || op.DaemonPub.Validate() != nil || len(op.HelloNonce) < 16 {
+	if (op.ProtoVersion != ComlinkProtoV2 && op.ProtoVersion != ComlinkProtoV3) || op.DaemonPub == nil || op.DaemonPub.Validate() != nil || len(op.HelloNonce) < 16 {
 		log.Printf("[comlinkbridge/federation] rejected malformed host_hello from %.16s", peerNum)
 		return
 	}
@@ -3436,7 +4304,7 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 		PeerNumber:   targetInSig,
 		Nonce:        op.HelloNonce,
 		EchoNonce:    op.EchoNonce,
-		ProtoVersion: ComlinkProtoV2,
+		ProtoVersion: op.ProtoVersion,
 	}
 	if err := nex.Verify(*op.DaemonPub, helloSignDomain, verifyPayload, op.HelloSig); err != nil {
 		// Also accept PeerNumber="" when remote did not know our number prior to handshake.
@@ -3455,6 +4323,7 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 	var hasCap bool
 	var onWSOnline func(context.Context, string, string)
 	var wsOnlinePubID string
+	var triggerProfileRefresh bool
 
 	f.mu.Lock()
 	c = f.circuits[peerNum]
@@ -3490,6 +4359,25 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 	}
 
 	// If we haven't echoed their nonce yet, send our signed response echoing op.HelloNonce.
+	c.peerHelloSeen = true
+	c.peerDualLane = op.DualLane
+	if nv := strings.TrimSpace(op.NexumVersion); nv != "" {
+		c.peerNexumVersion = nv
+	} else if op.Capacity != nil && strings.TrimSpace(op.Capacity.NexumVersion) != "" {
+		c.peerNexumVersion = strings.TrimSpace(op.Capacity.NexumVersion)
+	}
+	if ap := strings.TrimSpace(op.AgreementProtocol); ap != "" {
+		c.peerAgreementProtocol = ap
+	} else if op.Capacity != nil && strings.TrimSpace(op.Capacity.AgreementProtocol) != "" {
+		c.peerAgreementProtocol = strings.TrimSpace(op.Capacity.AgreementProtocol)
+	}
+	if len(op.Capabilities) > 0 || (op.Capacity != nil && len(op.Capacity.Capabilities) > 0) {
+		var capCaps []string
+		if op.Capacity != nil {
+			capCaps = op.Capacity.Capabilities
+		}
+		c.peerCapabilities = mergeCapabilities(op.Capabilities, capCaps)
+	}
 	if !c.echoedPeer || c.peerNonce != op.HelloNonce {
 		c.peerNonce = op.HelloNonce
 		c.echoedPeer = true
@@ -3524,6 +4412,11 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 			onWSOnline = f.hooks.OnWorkspacePeerOnline
 			wsOnlinePubID = pubID
 		}
+		if becameOnline && client != nil && client.SupportsOutcomes() {
+			if rec := f.peerProfiles[peerNum]; rec == nil || time.Since(rec.UpdatedAt) > 5*time.Minute {
+				triggerProfileRefresh = true
+			}
+		}
 	}
 	if op.Capacity != nil {
 		rtt := c.capacity.RTTMs
@@ -3554,6 +4447,99 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 	if onWSOnline != nil {
 		onWSOnline(ctx, peerNum, wsOnlinePubID)
 	}
+	if triggerProfileRefresh {
+		go func(pn string) {
+			pCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, _ = f.RefreshPeerProfile(pCtx, pn)
+		}(peerNum)
+	}
+}
+
+func (f *FederationBridge) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage) {
+	if (op.ProtoVersion != ComlinkProtoV2 && op.ProtoVersion != ComlinkProtoV3) || op.DaemonPub == nil || op.DaemonPub.Validate() != nil || len(op.HelloNonce) < 16 {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		return
+	}
+	pubID := op.DaemonPub.ID()
+
+	f.mu.Lock()
+	selfNum := f.selfNumber
+	pin, hasAllowEntry := f.allowedParents[peerNum]
+	wsPin, hasWSAllow := f.workspacePeers[peerNum]
+	c := f.circuits[peerNum]
+	if c == nil || c.bulkCallID != callID || c.bulkConfirmed {
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+
+	if !hasAllowEntry && !hasWSAllow {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+		return
+	}
+	if (hasAllowEntry && pin != "" && pubID != pin) || (hasWSAllow && wsPin != "" && pubID != wsPin) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+		return
+	}
+	targetInSig := op.TargetNumber
+	if targetInSig == "" {
+		targetInSig = selfNum
+	}
+	verifyPayload := signedHelloPayload{
+		SenderNumber: evFrom,
+		PeerNumber:   targetInSig,
+		Nonce:        op.HelloNonce,
+		EchoNonce:    op.EchoNonce,
+		ProtoVersion: op.ProtoVersion,
+	}
+	if err := nex.Verify(*op.DaemonPub, helloSignDomain, verifyPayload, op.HelloSig); err != nil {
+		verifyPayload.PeerNumber = ""
+		if err2 := nex.Verify(*op.DaemonPub, helloSignDomain, verifyPayload, op.HelloSig); err2 != nil {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+			return
+		}
+	}
+
+	var replacedCtrlCallID string
+	var notifyWSOffline func(string)
+	var client *Client
+	f.mu.Lock()
+	c = f.circuits[peerNum]
+	if c == nil || c.bulkCallID != callID || c.bulkConfirmed {
+		f.mu.Unlock()
+		return
+	}
+	client = f.client
+	if c.callID != "" && c.callID != callID {
+		replacedCtrlCallID = c.callID
+		delete(f.callToPeer, c.callID)
+		if c.state == CircuitOnline && f.isWorkspacePeerLocked(peerNum) {
+			notifyWSOffline = f.hooks.OnWorkspacePeerOffline
+		}
+	}
+	if c.helloTimer != nil {
+		c.helloTimer.Stop()
+		c.helloTimer = nil
+	}
+	c.bulkCallID = ""
+	c.bulkInbound = false
+	c.bulkConfirmed = false
+	c.callID = callID
+	c.inbound = true
+	resetHandshakeStateLocked(c)
+	c.answered = true
+	c.state = CircuitHandshaking
+	f.callToPeer[callID] = peerNum
+	f.mu.Unlock()
+
+	if notifyWSOffline != nil {
+		notifyWSOffline(peerNum)
+	}
+	if replacedCtrlCallID != "" && client != nil {
+		_ = client.Hangup(ctx, replacedCtrlCallID)
+	}
+	f.handleHostHello(ctx, peerNum, callID, evFrom, op)
 }
 
 func (f *FederationBridge) rejectCircuitOnAuthError(ctx context.Context, peerNum, callID string) {
@@ -3563,6 +4549,12 @@ func (f *FederationBridge) rejectCircuitOnAuthError(ctx context.Context, peerNum
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
+		}
+		if c.bulkCallID != "" {
+			delete(f.callToPeer, c.bulkCallID)
+			c.bulkCallID = ""
+			c.bulkInbound = false
+			c.bulkConfirmed = false
 		}
 		c.state = CircuitClosed
 		delete(f.callToPeer, callID)
@@ -3598,6 +4590,15 @@ func (f *FederationBridge) handleHeartbeatOrCapacity(ctx context.Context, peerNu
 		c.capacity = cloneHostCapacity(*op.Capacity)
 		if c.capacity.RTTMs == 0 {
 			c.capacity.RTTMs = prevRTT
+		}
+		if c.peerNexumVersion == "" && strings.TrimSpace(op.Capacity.NexumVersion) != "" {
+			c.peerNexumVersion = strings.TrimSpace(op.Capacity.NexumVersion)
+		}
+		if c.peerAgreementProtocol == "" && strings.TrimSpace(op.Capacity.AgreementProtocol) != "" {
+			c.peerAgreementProtocol = strings.TrimSpace(op.Capacity.AgreementProtocol)
+		}
+		if len(op.Capacity.Capabilities) > 0 {
+			c.peerCapabilities = mergeCapabilities(c.peerCapabilities, op.Capacity.Capabilities)
 		}
 		c.capacity.UpdatedAt = now
 		capSnap = cloneHostCapacity(c.capacity)
@@ -3680,7 +4681,7 @@ func (f *FederationBridge) handleRepoSyncHeads(op remoteOpMessage) {
 	for _, sha := range op.RepoTips {
 		if ValidateGitSHA(sha) == nil {
 			valid = append(valid, sha)
-			if len(valid) >= MaxRepoSyncTips {
+			if len(valid) >= MaxRepoSyncTipsFromEnv() {
 				break
 			}
 		}
@@ -3733,7 +4734,19 @@ func (f *FederationBridge) handleArtifactChunk(ctx context.Context, peerNum, cal
 	if err != nil {
 		log.Printf("[comlinkbridge/federation] chunk receive failed peer=%.16s transfer=%s: %v", peerNum, op.Chunk.TransferID, err)
 	}
-	if client != nil {
+	// Emit OpArtifactAck only on terminal completion or error during normal streaming;
+	// emitting per-chunk Missing lists [receivedUpTo..total-1] triggers O(2^N) retransmit
+	// storms on large multi-chunk transfers. Resumable missing-chunk ACKs use BuildAckScoped
+	// on circuit reconnect/resume.
+	if client != nil && (complete || err != nil) {
+		ackCallID := callID
+		f.mu.Lock()
+		if cur := f.circuits[peerNum]; cur != nil {
+			if target := f.circuitCallForOpLocked(cur, OpArtifactAck); target != "" {
+				ackCallID = target
+			}
+		}
+		f.mu.Unlock()
 		ackFrame := remoteOpMessage{
 			NectereOp:    OpArtifactAck,
 			ProtoVersion: ComlinkProtoV2,
@@ -3744,7 +4757,7 @@ func (f *FederationBridge) handleArtifactChunk(ctx context.Context, peerNum, cal
 			Ack:          &ack,
 		}
 		if raw, mErr := json.Marshal(ackFrame); mErr == nil {
-			_ = client.SayFrame(ctx, callID, string(raw))
+			_ = client.SayFrame(ctx, ackCallID, string(raw))
 		}
 	}
 	if complete {
@@ -3782,31 +4795,55 @@ func (f *FederationBridge) handleArtifactAck(ctx context.Context, peerNum, callI
 		}
 		return
 	}
-	frames, swarmID, memberName, taskName, ok := f.outboundTransfers.TakeRetransmitFrames(op.Ack.TransferID, peerNum, op.Ack.Missing)
+	frames, swarmID, memberName, taskName, ok := f.outboundTransfers.TakeRetransmitFrames(op.Ack.TransferID, peerNum, op.Ack.ReceivedUpTo, op.Ack.Missing)
 	if !ok || len(frames) == 0 {
 		return
 	}
 	f.mu.Lock()
 	client := f.client
-	f.mu.Unlock()
-	if client == nil {
+	closed := f.closed
+	if client == nil || closed {
+		f.mu.Unlock()
 		return
 	}
-	for i := range frames {
-		fr := frames[i]
-		msg := remoteOpMessage{
-			NectereOp:    OpArtifactChunk,
-			ProtoVersion: ComlinkProtoV2,
-			MsgID:        newMsgID(),
-			SwarmID:      swarmID,
-			MemberName:   memberName,
-			TaskName:     taskName,
-			Chunk:        &fr,
+	f.redialWG.Add(1)
+	f.mu.Unlock()
+
+	// Stream retransmissions asynchronously so large ACKs never block NextEvent() draining.
+	go func() {
+		defer f.redialWG.Done()
+		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		for i := range frames {
+			f.mu.Lock()
+			isClosed := f.closed
+			targetCall := callID
+			if cur := f.circuits[peerNum]; cur != nil {
+				if resolved := f.circuitCallForOpLocked(cur, OpArtifactChunk); resolved != "" {
+					targetCall = resolved
+				}
+			}
+			f.mu.Unlock()
+			if isClosed || rCtx.Err() != nil {
+				return
+			}
+			fr := frames[i]
+			msg := remoteOpMessage{
+				NectereOp:    OpArtifactChunk,
+				ProtoVersion: ComlinkProtoV2,
+				MsgID:        newMsgID(),
+				SwarmID:      swarmID,
+				MemberName:   memberName,
+				TaskName:     taskName,
+				Chunk:        &fr,
+			}
+			if raw, err := json.Marshal(msg); err == nil {
+				if err := client.SayFrame(rCtx, targetCall, string(raw)); err != nil {
+					return
+				}
+			}
 		}
-		if raw, err := json.Marshal(msg); err == nil {
-			_ = client.SayFrame(ctx, callID, string(raw))
-		}
-	}
+	}()
 }
 
 func (f *FederationBridge) resolveAuthorizedStreamLocked(peerNum string, op remoteOpMessage) (swarmID, memberName string, ok bool) {
@@ -4366,6 +5403,8 @@ func resetHandshakeStateLocked(c *hostCircuit) {
 	c.helloSentAt = time.Time{}
 	c.peerPub = nil
 	c.peerPubID = ""
+	c.peerHelloSeen = false
+	c.peerDualLane = false
 }
 
 func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
@@ -4380,6 +5419,21 @@ func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
 	if c == nil {
 		f.mu.Unlock()
 		return true
+	}
+	// If only the optional bulk lane dropped, fall back gracefully to single-lane primary callID.
+	if c.bulkCallID != "" && ev.Call == c.bulkCallID {
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+		c.bulkDropAt = time.Now()
+		f.mu.Unlock()
+		return true
+	}
+	if c.bulkCallID != "" {
+		delete(f.callToPeer, c.bulkCallID)
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
 	}
 	if c.helloTimer != nil {
 		c.helloTimer.Stop()
@@ -4458,6 +5512,9 @@ func (f *FederationBridge) MarkAllReconnecting() {
 		}
 		c.redialing = false
 		c.callID = ""
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
 		resetHandshakeStateLocked(c)
 		c.state = CircuitReconnecting
 		c.lastDropReason = disconnectReasonDisconnected
@@ -4794,52 +5851,193 @@ func (f *FederationBridge) buildPersistSnapshotLocked() (persistedFederationStat
 	return snap, seq
 }
 
+// Persistence ordering invariant (lock order: persistMu -> mu; NEVER mu -> persistMu):
+// Point SQLite ops skip only when seq <= lastFullSnapshotSeq || seq <= keySeq[k], so distinct-key
+// concurrent writes are never dropped while stale same-key ops cannot overwrite newer state.
+// Full snapshots skip when seq <= lastFullSnapshotSeq, and rebuild fresh under f.mu if seq < maxPointPersistSeq.
 func (f *FederationBridge) persistSnapshot(snap persistedFederationState, seq uint64) {
+	f.persistMu.Lock()
+	defer f.persistMu.Unlock()
+	if seq <= f.lastFullSnapshotSeq {
+		return
+	}
+	if f.store != nil {
+		if seq < f.maxPointPersistSeq {
+			f.mu.Lock()
+			snap, seq = f.buildPersistSnapshotLocked()
+			f.mu.Unlock()
+		}
+		if err := f.store.SaveSnapshot(snap); err != nil {
+			log.Printf("[comlinkbridge/federation] persist sqlite snapshot failed: %v", err)
+			return
+		}
+		f.recordFullSnapshotLocked(seq)
+		return
+	}
 	f.mu.Lock()
 	path := f.statePath
 	f.mu.Unlock()
 	if path == "" {
 		return
 	}
+	if err := writeFederationStateJSON(path, snap); err != nil {
+		log.Printf("[comlinkbridge/federation] %v", err)
+		return
+	}
+	f.recordFullSnapshotLocked(seq)
+}
+
+func (f *FederationBridge) recordFullSnapshotLocked(seq uint64) {
+	if seq > f.lastFullSnapshotSeq {
+		f.lastFullSnapshotSeq = seq
+	}
+	if seq > f.lastPersistedSeq {
+		f.lastPersistedSeq = seq
+	}
+	for k, v := range f.childPersistSeq {
+		if v <= f.lastFullSnapshotSeq {
+			delete(f.childPersistSeq, k)
+		}
+	}
+	for k, v := range f.noncePersistSeq {
+		if v <= f.lastFullSnapshotSeq {
+			delete(f.noncePersistSeq, k)
+		}
+	}
+}
+
+func (f *FederationBridge) persistFallbackJSONLocked() {
+	f.mu.Lock()
+	if f.closed || f.statePath == "" {
+		f.mu.Unlock()
+		return
+	}
+	path := f.statePath
+	snap, freshSeq := f.buildPersistSnapshotLocked()
+	f.mu.Unlock()
+	if err := writeFederationStateJSON(path, snap); err != nil {
+		log.Printf("[comlinkbridge/federation] %v", err)
+		return
+	}
+	f.recordFullSnapshotLocked(freshSeq)
+}
+
+func (f *FederationBridge) persistChildUpsert(rec RemoteChildRecord, seq uint64) {
 	f.persistMu.Lock()
 	defer f.persistMu.Unlock()
-	if seq < f.lastPersistedSeq {
+	if seq <= f.lastFullSnapshotSeq || seq <= f.childPersistSeq[rec.ChildSwarmID] {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		log.Printf("[comlinkbridge/federation] mkdir state dir failed: %v", err)
+	if f.store == nil {
+		f.persistFallbackJSONLocked()
 		return
 	}
-	raw, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
+	if err := f.store.UpsertChild(rec); err != nil {
+		log.Printf("[comlinkbridge/federation] persist sqlite child upsert %q failed: %v", rec.ChildSwarmID, err)
 		return
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), fedPersistTmpSeq.Add(1))
-	fp, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		log.Printf("[comlinkbridge/federation] write state tmp failed: %v", err)
+	if f.childPersistSeq == nil {
+		f.childPersistSeq = make(map[string]uint64)
+	}
+	f.childPersistSeq[rec.ChildSwarmID] = seq
+	if seq > f.maxPointPersistSeq {
+		f.maxPointPersistSeq = seq
+	}
+	if seq > f.lastPersistedSeq {
+		f.lastPersistedSeq = seq
+	}
+}
+
+func (f *FederationBridge) persistChildDelete(childSwarmID string, seq uint64) {
+	f.persistMu.Lock()
+	defer f.persistMu.Unlock()
+	if seq <= f.lastFullSnapshotSeq || seq <= f.childPersistSeq[childSwarmID] {
 		return
 	}
-	if _, err := fp.Write(raw); err != nil {
-		_ = fp.Close()
-		_ = os.Remove(tmp)
+	if f.store == nil {
+		f.persistFallbackJSONLocked()
 		return
 	}
-	if err := fp.Sync(); err != nil {
-		_ = fp.Close()
-		_ = os.Remove(tmp)
+	if err := f.store.DeleteChild(childSwarmID); err != nil {
+		log.Printf("[comlinkbridge/federation] persist sqlite child delete %q failed: %v", childSwarmID, err)
 		return
 	}
-	if err := fp.Close(); err != nil {
-		_ = os.Remove(tmp)
+	if f.childPersistSeq == nil {
+		f.childPersistSeq = make(map[string]uint64)
+	}
+	f.childPersistSeq[childSwarmID] = seq
+	if seq > f.maxPointPersistSeq {
+		f.maxPointPersistSeq = seq
+	}
+	if seq > f.lastPersistedSeq {
+		f.lastPersistedSeq = seq
+	}
+}
+
+func (f *FederationBridge) persistNonceRecord(gn SeenGrantNonce, evictedKey string, prunedKeys []string, pruneBefore time.Time, seq uint64) {
+	f.persistMu.Lock()
+	defer f.persistMu.Unlock()
+	if seq <= f.lastFullSnapshotSeq {
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		log.Printf("[comlinkbridge/federation] rename state file failed: %v", err)
+	if f.store == nil {
+		f.persistFallbackJSONLocked()
 		return
 	}
-	f.lastPersistedSeq = seq
+	if f.noncePersistSeq == nil {
+		f.noncePersistSeq = make(map[string]uint64)
+	}
+	updated := false
+	if len(prunedKeys) > 0 {
+		if len(prunedKeys) > 32 && !pruneBefore.IsZero() && seq >= f.maxPointPersistSeq {
+			if _, err := f.store.PruneExpiredNonces(pruneBefore); err != nil {
+				log.Printf("[comlinkbridge/federation] persist sqlite prune expired nonces failed: %v", err)
+			} else {
+				for _, pk := range prunedKeys {
+					if seq > f.noncePersistSeq[pk] {
+						f.noncePersistSeq[pk] = seq
+					}
+				}
+				updated = true
+			}
+		} else {
+			for _, pk := range prunedKeys {
+				if seq <= f.noncePersistSeq[pk] {
+					continue
+				}
+				if err := f.store.DeleteNonce(pk); err != nil {
+					log.Printf("[comlinkbridge/federation] persist sqlite nonce prune delete %q failed: %v", pk, err)
+					continue
+				}
+				f.noncePersistSeq[pk] = seq
+				updated = true
+			}
+		}
+	}
+	if evictedKey != "" && seq > f.noncePersistSeq[evictedKey] {
+		if err := f.store.DeleteNonce(evictedKey); err != nil {
+			log.Printf("[comlinkbridge/federation] persist sqlite nonce evict %q failed: %v", evictedKey, err)
+		} else {
+			f.noncePersistSeq[evictedKey] = seq
+			updated = true
+		}
+	}
+	if seq > f.noncePersistSeq[gn.Key] {
+		if err := f.store.RecordNonce(gn); err != nil {
+			log.Printf("[comlinkbridge/federation] persist sqlite nonce record %q failed: %v", gn.Key, err)
+		} else {
+			f.noncePersistSeq[gn.Key] = seq
+			updated = true
+		}
+	}
+	if updated {
+		if seq > f.maxPointPersistSeq {
+			f.maxPointPersistSeq = seq
+		}
+		if seq > f.lastPersistedSeq {
+			f.lastPersistedSeq = seq
+		}
+	}
 }
 
 func loadOrCreateDaemonIdentity(dir string) (nex.Identity, nex.Public) {
@@ -4886,16 +6084,16 @@ func writePrivateJSONFile(path string, v any) error {
 	if _, err := fp.Write(raw); err != nil {
 		_ = fp.Close()
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf("write state tmp body failed: %w", err)
 	}
 	if err := fp.Sync(); err != nil {
 		_ = fp.Close()
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf("sync state tmp failed: %w", err)
 	}
 	if err := fp.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf("close state tmp failed: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
@@ -4904,22 +6102,37 @@ func writePrivateJSONFile(path string, v any) error {
 	return nil
 }
 
+func writeFederationStateJSON(path string, snap persistedFederationState) error {
+	return writePrivateJSONFile(path, snap)
+}
+
 // LoadState restores persisted daemon-wide hostCircuits, authorizedStreams, queued outbound
 // frames, and active remote dispatch records from <dataDir>/comlink_federation.json.
 func (f *FederationBridge) LoadState() error {
 	f.mu.Lock()
 	path := f.statePath
 	f.mu.Unlock()
-	if path == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
 	var snap persistedFederationState
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return fmt.Errorf("decode %s: %w", path, err)
+	f.persistMu.Lock()
+	store := f.store
+	f.persistMu.Unlock()
+	if store != nil {
+		loaded, err := store.LoadAll()
+		if err != nil {
+			return err
+		}
+		snap = loaded
+	} else {
+		if path == "" {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return fmt.Errorf("decode %s: %w", path, err)
+		}
 	}
 
 	f.mu.Lock()
@@ -5032,16 +6245,78 @@ func (f *FederationBridge) handleInboundWorkspaceOp(ctx context.Context, peerNum
 
 	switch op.NectereOp {
 	case OpWorkspaceAnnounce:
-		if len(op.WorkspaceAnnounceRaw) > 0 && hooks.OnWorkspaceAnnounce != nil {
+		if len(op.WorkspaceAnnounceRaw) > 0 {
 			var ann swarm.RemoteWorkspaceAnnounce
 			if err := json.Unmarshal(op.WorkspaceAnnounceRaw, &ann); err == nil {
-				_ = hooks.OnWorkspaceAnnounce(ctx, meta, ann)
+				ann = FilterWorkspaceAnnounceByPrefixes(ann, WorkspacePrefixesFromEnv())
+				if digests := ComputeWorkspaceDigest(ann); len(digests) > 0 {
+					f.mu.Lock()
+					if f.lastPeerWSDigest == nil {
+						f.lastPeerWSDigest = make(map[string]map[string]string)
+					}
+					if f.lastPeerWSDigest[peerNum] == nil {
+						f.lastPeerWSDigest[peerNum] = make(map[string]string)
+					}
+					for fp, d := range digests {
+						f.lastPeerWSDigest[peerNum][fp] = d
+					}
+					f.mu.Unlock()
+				}
+				if hooks.OnWorkspaceAnnounce != nil {
+					_ = hooks.OnWorkspaceAnnounce(ctx, meta, ann)
+				}
 			} else {
 				log.Printf("[comlinkbridge/federation] malformed workspace_announce from %.16s: %v", peerNum, err)
 			}
 		}
 		if op.RequestFullSync && hooks.OnWorkspacePeerOnline != nil {
 			hooks.OnWorkspacePeerOnline(ctx, peerNum, meta.PeerPubID)
+		}
+
+	case OpWorkspaceDigest:
+		if len(op.WorkspaceDigests) == 0 || client == nil {
+			return
+		}
+		f.mu.Lock()
+		known := f.lastPeerWSDigest[peerNum]
+		matched := true
+		for fp, want := range op.WorkspaceDigests {
+			if known == nil || known[fp] != want {
+				matched = false
+				break
+			}
+		}
+		f.mu.Unlock()
+		if !matched {
+			reqMsg := remoteOpMessage{
+				NectereOp:         OpWorkspaceDigestReq,
+				ProtoVersion:      ComlinkProtoV2,
+				MsgID:             newMsgID(),
+				WorkspacePrefixes: WorkspacePrefixesFromEnv(),
+			}
+			if raw, err := json.Marshal(reqMsg); err == nil {
+				_ = f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw))
+			}
+		}
+
+	case OpWorkspaceDigestReq:
+		f.mu.Lock()
+		cached := make([]swarm.RemoteWorkspaceAnnounce, 0, len(f.localWSAnnounces))
+		for _, ann := range f.localWSAnnounces {
+			cached = append(cached, cloneWorkspaceAnnounce(ann))
+		}
+		f.mu.Unlock()
+		if len(cached) == 0 {
+			if hooks.OnWorkspacePeerOnline != nil {
+				hooks.OnWorkspacePeerOnline(ctx, peerNum, meta.PeerPubID)
+			}
+			return
+		}
+		for _, ann := range cached {
+			if len(op.WorkspacePrefixes) > 0 {
+				ann = FilterWorkspaceAnnounceByPrefixes(ann, op.WorkspacePrefixes)
+			}
+			_ = f.SendWorkspaceAnnounceToPeer(ctx, peerNum, ann)
 		}
 
 	case OpWorkspaceLeaseDelta:
@@ -5220,6 +6495,17 @@ func fitWorkspaceAnnounceFrame(ann swarm.RemoteWorkspaceAnnounce, maxFrameBytes 
 		return raw, nil
 	}
 
+	// Fold descendant child swarms under RootSwarmID and collapse paths to directory prefixes
+	// before falling back to lossy path slicing or dropping sessions.
+	for _, prefCap := range []int{4, 2, 1} {
+		summarized := SummarizeWorkspaceAnnounce(work, prefCap)
+		summarized.Truncated = true
+		if sRaw, sErr := marshalFrame(summarized); sErr == nil && len(sRaw) <= maxFrameBytes {
+			return sRaw, nil
+		}
+		work = summarized
+	}
+
 	// Progressively trim per-session path slices & metadata until the frame fits.
 	work.Truncated = true
 	for _, pathCap := range []int{128, 64, 32, 16, 8, 4, 2, 1, 0} {
@@ -5393,12 +6679,19 @@ func (f *FederationBridge) SendWorkspaceAnnounceToPeer(ctx context.Context, peer
 	explicitHost := f.explicitHostLabel
 	f.mu.Unlock()
 
+	announce = FilterWorkspaceAnnounceByPrefixes(announce, WorkspacePrefixesFromEnv())
 	announce = applyHostLabelToAnnounce(announce, hostLabel, explicitHost)
 	raw, err := fitWorkspaceAnnounceFrame(announce, FrameChunkTriggerBytes)
 	if err != nil {
 		return err
 	}
-	return f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw))
+	if err := f.sendWorkspaceOrderedFrame(ctx, client, callID, string(raw)); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.recordSentWorkspaceAnnounceLocked(peerNum, announce)
+	f.mu.Unlock()
+	return nil
 }
 
 // BroadcastWorkspaceAnnounce implements swarm.WorkspaceMeshDispatcher, sending a sized
@@ -5415,6 +6708,7 @@ func (f *FederationBridge) BroadcastWorkspaceAnnounce(ctx context.Context, annou
 	if client == nil || len(targets) == 0 {
 		return nil
 	}
+	announce = FilterWorkspaceAnnounceByPrefixes(announce, WorkspacePrefixesFromEnv())
 	announce = applyHostLabelToAnnounce(announce, hostLabel, explicitHost)
 	var firstErr error
 	for _, t := range targets {
@@ -5425,9 +6719,15 @@ func (f *FederationBridge) BroadcastWorkspaceAnnounce(ctx context.Context, annou
 			}
 			continue
 		}
-		if err := f.sendWorkspaceOrderedFrame(ctx, client, t.callID, string(raw)); err != nil && firstErr == nil {
-			firstErr = err
+		if err := f.sendWorkspaceOrderedFrame(ctx, client, t.callID, string(raw)); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		f.mu.Lock()
+		f.recordSentWorkspaceAnnounceLocked(t.peerNum, announce)
+		f.mu.Unlock()
 	}
 	return firstErr
 }
@@ -5619,3 +6919,168 @@ func (f *FederationBridge) RefreshWorkspaceAnnounces(ctx context.Context) {
 	}
 	onOnline(ctx, "", "")
 }
+
+// PeerSelectionRequest describes target workload constraints for choosing the
+// healthiest online, verified v2 remote Comlink host peer.
+type PeerSelectionRequest struct {
+	TargetFamily  string
+	TargetBucket  string
+	PreferredRole string // e.g. "general", "worker", "verifier_farm", "edge"
+	RequireGitRef bool
+	MinFreeSlots  int           // defaults to 1 when <= 0
+	MaxStaleness  time.Duration // defaults to 90s when <= 0
+	ExcludePeers  map[string]bool
+	Now           time.Time // optional clock override (defaults to time.Now())
+}
+
+// SelectBestRemotePeer scores online, verified, non-stale v2 peer circuits using
+// HostCapacity (free slots, bucket/family quota headroom, role hint, git_ref support,
+// wake p95 latency, and circuit RTT) with deterministic peer-number tie breaking.
+func (f *FederationBridge) SelectBestRemotePeer(req PeerSelectionRequest) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	minFree := req.MinFreeSlots
+	if minFree <= 0 {
+		minFree = 1
+	}
+	maxStale := req.MaxStaleness
+	if maxStale <= 0 {
+		maxStale = 90 * time.Second
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	targetFamily := strings.ToLower(strings.TrimSpace(req.TargetFamily))
+	targetBucket := strings.TrimSpace(req.TargetBucket)
+	prefRole := strings.ToLower(strings.TrimSpace(req.PreferredRole))
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return "", false
+	}
+
+	bestPeer := ""
+	bestScore := int64(0)
+	found := false
+	for peerNum, c := range f.circuits {
+		if c == nil || c.state != CircuitOnline || c.protoVersion != ComlinkProtoV2 || !c.helloVerified {
+			continue
+		}
+		if f.selfNumber != "" && peerNum == f.selfNumber {
+			continue
+		}
+		if req.ExcludePeers[peerNum] {
+			continue
+		}
+		_, allowedParent := f.allowedParents[peerNum]
+		if c.inbound && !allowedParent {
+			continue
+		}
+		if !c.inbound && f.isWorkspacePeerLocked(peerNum) && !allowedParent && len(c.streams) == 0 {
+			continue
+		}
+		capInfo := c.capacity
+		if capInfo.FreeSlots < minFree {
+			continue
+		}
+		if req.RequireGitRef && !capInfo.SupportsGitRefRemote {
+			continue
+		}
+		if !capInfo.UpdatedAt.IsZero() && now.Sub(capInfo.UpdatedAt) > maxStale {
+			continue
+		}
+		if targetFamily != "" && capInfo.FamilyQuotaPct != nil {
+			if pct, ok := lookupQuotaPct(capInfo.FamilyQuotaPct, targetFamily); ok && pct <= 0 {
+				continue
+			}
+		}
+		if targetBucket != "" && capInfo.BucketQuotaPct != nil {
+			if pct, ok := lookupQuotaPct(capInfo.BucketQuotaPct, targetBucket); ok && pct <= 2 {
+				continue
+			}
+		}
+
+		slots := capInfo.FreeSlots
+		if slots > 64 {
+			slots = 64
+		}
+		score := int64(slots) * 6
+		if targetBucket != "" && capInfo.BucketQuotaPct != nil {
+			if pct, ok := lookupQuotaPct(capInfo.BucketQuotaPct, targetBucket); ok {
+				score += int64(pct) * 3
+			}
+		}
+		if targetFamily != "" && capInfo.FamilyQuotaPct != nil {
+			if pct, ok := lookupQuotaPct(capInfo.FamilyQuotaPct, targetFamily); ok {
+				score += int64(pct) * 2
+			}
+		}
+		role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
+		if prefRole != "" && role == prefRole {
+			score += 300
+		} else if role == "edge" && prefRole != "edge" {
+			score -= 200
+		}
+		if capInfo.SupportsGitRefRemote {
+			score += 50
+		}
+		if capInfo.WakeP95Ms > 0 {
+			pen := capInfo.WakeP95Ms / 50
+			if pen > 250 {
+				pen = 250
+			}
+			score -= pen
+		}
+		if capInfo.RTTMs > 0 {
+			pen := capInfo.RTTMs / 2
+			if pen > 200 {
+				pen = 200
+			}
+			score -= pen
+		}
+		if !found || score > bestScore || (score == bestScore && peerNum < bestPeer) {
+			bestPeer = peerNum
+			bestScore = score
+			found = true
+		}
+	}
+	return bestPeer, found
+}
+
+func estimateDurationHistP95Ms(snap telemetry.DurationHistSnapshot) int64 {
+	if snap.Count == 0 {
+		return 0
+	}
+	target := (snap.Count*95 + 99) / 100
+	if target < 1 {
+		target = 1
+	}
+	ordered := []struct {
+		label string
+		ms    int64
+	}{
+		{"<=1ms", 1},
+		{"<=5ms", 5},
+		{"<=25ms", 25},
+		{"<=100ms", 100},
+		{"<=500ms", 500},
+		{"<=2s", 2000},
+		{"<=10s", 10000},
+		{"<=60s", 60000},
+	}
+	var cum uint64
+	for _, b := range ordered {
+		cum += snap.Buckets[b.label]
+		if cum >= target {
+			return b.ms
+		}
+	}
+	if snap.MaxNs > 0 {
+		return int64(snap.MaxNs / uint64(time.Millisecond))
+	}
+	return 60000
+}
+

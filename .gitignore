@@ -3,9 +3,17 @@ sidecars/dag_runner/dag-runner
 bin/dag-ctl
 bin/nectere-mcp
 bin/nectere-hook
+bin/nectere-gate-witness
+bin/nectere-proof-verifier
+bin/nectere-pacer
+bin/nectere-budget-treasurer
+bin/nectere-liveness-detector
+bin/nectere-actuator
+bin/nectere-mesh-broker
+bin/nectere-event-sentinel
 dist/
 
-# Local runtime state / temp files
-*.log
-*.tmp
+# OS & editor junk
 .DS_Store
+*.swp
+*.tmp

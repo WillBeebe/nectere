@@ -221,8 +221,12 @@ func TestDiscoverRuntimeShortCircuitAndRestartSafeHMAC(t *testing.T) {
 	primaryDir := t.TempDir()
 	secondaryDir := t.TempDir()
 
-	// Clear explicit override env var to test primary short-circuiting.
+	// Isolate HOME so a freshly hot-reloaded live dag-runner in ~/.gemini/antigravity/plugin_data
+	// does not outrank the test's synthetic primaryRT by StartedAt.
+	t.Setenv("HOME", t.TempDir())
+	// Clear explicit override env vars to test primary short-circuiting.
 	t.Setenv("NECTERE_RUNTIME_FILE", "")
+	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
 	t.Setenv("PLUGIN_DATA", primaryDir)
 	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", secondaryDir)
 
@@ -861,5 +865,114 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 	}
 	if len(postHooks[0].Hooks) != 1 || postHooks[0].Hooks[0].Command != "./bin/nectere-hook post-tool-use" {
 		t.Fatalf("unexpected PostToolUse command in hooks.json: %+v", postHooks[0].Hooks)
+	}
+}
+
+func TestPreInvocation_FirstTimeSwarmPillNotSkippedAndUserMarkdownPreserved(t *testing.T) {
+	calls := 0
+	const pillMarkdown = `> **[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)** · Swarm ` + "`Demo`" + ` (` + "`swm-demo`" + `)`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"injectSteps": []any{
+				map[string]any{
+					"systemMessage": map[string]any{
+						"systemMessage": "",
+						"metadata": map[string]any{
+							"user_markdown": pillMarkdown,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	dir := setupTestRuntime(t, "tok-ui-pill", ts.URL)
+
+	// 1. Newly anchored coordinator (BoardSeq=1, RelevantBoardSeq=0, LastSeenSeq=0)
+	// must NOT skip PreInvocation so its one-time Swarm Board Pill can emit.
+	if err := activeconv.WriteConvMeta(dir, "conv-coord-fresh", activeconv.Meta{
+		Swarms: []activeconv.SwarmMetaEntry{
+			{
+				SwarmID:          "swm-demo",
+				MemberName:       "coordinator",
+				Role:             "coordinator",
+				Status:           "working",
+				Depth:            0,
+				RelevantBoardSeq: 0,
+				BoardSeq:         1,
+				LastSeenSeq:      0,
+				HasPendingAction: false,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := handleHook("pre-invocation", hookInput{ConversationID: "conv-coord-fresh", InvocationNum: 0})
+	if calls != 1 {
+		t.Fatalf("expected fresh swarm shard (LastSeenSeq=0) to hit sidecar, got calls=%d out=%+v", calls, out)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal hook output: %v", err)
+	}
+	if !strings.Contains(string(raw), `"systemMessage":""`) || !strings.Contains(string(raw), `"user_markdown"`) {
+		t.Fatalf("expected empty systemMessage and metadata.user_markdown preserved, got: %s", string(raw))
+	}
+	var parsed struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string            `json:"systemMessage"`
+				Metadata      map[string]string `json:"metadata"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.InjectSteps) != 1 {
+		t.Fatalf("unexpected injectSteps JSON %s (err=%v)", string(raw), err)
+	}
+	if parsed.InjectSteps[0].SystemMessage.SystemMessage != "" || parsed.InjectSteps[0].SystemMessage.Metadata["user_markdown"] != pillMarkdown {
+		t.Fatalf("unexpected decoded user_markdown payload: %+v", parsed.InjectSteps[0])
+	}
+
+	// 2. Multi-swarm member with caught-up parent S0 (LastSeenSeq=12) and newly joined
+	// child S1 (BoardSeq=1, RelevantBoardSeq=0, LastSeenSeq=0) must NOT skip.
+	if err := activeconv.WriteConvMeta(dir, "conv-multi-fresh-child", activeconv.Meta{
+		Swarms: []activeconv.SwarmMetaEntry{
+			{
+				SwarmID:          "swm-S0",
+				MemberName:       "w1",
+				Role:             "worker",
+				Status:           "working",
+				Depth:            0,
+				RelevantBoardSeq: 12,
+				BoardSeq:         12,
+				LastSeenSeq:      12,
+			},
+			{
+				SwarmID:          "swm-S1",
+				MemberName:       "coordinator",
+				Role:             "coordinator",
+				Status:           "working",
+				Depth:            1,
+				ParentSwarmID:    "swm-S0",
+				RelevantBoardSeq: 0,
+				BoardSeq:         1,
+				LastSeenSeq:      0,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = handleHook("pre-invocation", hookInput{ConversationID: "conv-multi-fresh-child", InvocationNum: 3})
+	if calls != 2 || len(out) == 0 {
+		t.Fatalf("expected newly joined child swarm (LastSeenSeq=0) to hit sidecar, calls=%d out=%+v", calls, out)
+	}
+
+	// 3. Non-swarm conversation still exits in O(1) with 0 sidecar calls.
+	out = handleHook("pre-invocation", hookInput{ConversationID: "conv-solo-fastpath", InvocationNum: 0})
+	if calls != 2 || len(out) != 0 {
+		t.Fatalf("expected non-swarm conversation to skip HTTP POST, calls=%d out=%+v", calls, out)
 	}
 }

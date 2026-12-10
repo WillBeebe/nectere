@@ -23,9 +23,29 @@ import (
 )
 
 const (
-	CallerConvField = "_caller_conv_id"
-	CallerStepField = "_caller_step_idx"
-	CallerSigField  = "_caller_sig"
+	CallerConvField      = "_caller_conv_id"
+	CallerStepField      = "_caller_step_idx"
+	CallerSigField       = "_caller_sig"
+	CallerExecTokenField = "_caller_exec_token"
+
+	// ExecConvIDPrefix marks synthetic conversation IDs belonging to Style #3
+	// executable agents ("exec:<swarm_id>:<member_name>") which have no local
+	// Antigravity session or active_convs hook shard on disk.
+	ExecConvIDPrefix = "exec:"
+
+	// ExecAuthEnvelopeVersion is the current schema version for ExecAuthEnvelope.
+	ExecAuthEnvelopeVersion = 1
+
+	// Subprocess environment keys used to pass Style #3 executable auth metadata.
+	EnvExecAuthEnvelope  = "NECTERE_EXEC_AUTH_ENVELOPE"
+	EnvExecSidecarURL    = "NECTERE_SIDECAR_URL"
+	EnvExecToken         = "NECTERE_EXEC_TOKEN"
+	EnvExecSwarmID       = "NECTERE_SWARM_ID"
+	EnvExecMemberName    = "NECTERE_MEMBER_NAME"
+	EnvExecRole          = "NECTERE_MEMBER_ROLE"
+	EnvExecPublicID      = "NECTERE_PUBLIC_ID"
+	EnvExecConvID        = "NECTERE_CONV_ID"
+	EnvExecWorkspaceRoot = "NECTERE_WORKSPACE_ROOT"
 
 	// ActiveConvsDirName is the sharded per-conversation metadata directory under baseDir.
 	ActiveConvsDirName = "active_convs"
@@ -40,6 +60,11 @@ var shardTmpSeq atomic.Uint64
 // ErrInvalidCallerSig is returned when an MCP tool call carries a forged or
 // mismatched HMAC caller identity stamp.
 var ErrInvalidCallerSig = errors.New("nectere mcp: invalid caller identity signature")
+
+// ErrInvalidExecAuthEnvelope is returned when a Style #3 executable auth
+// envelope is malformed, missing required member-binding fields, or targets a
+// non-loopback sidecar URL.
+var ErrInvalidExecAuthEnvelope = errors.New("nectere execauth: invalid Style #3 executable auth envelope")
 
 // SwarmMetaEntry tracks a conversation's watermark and pending-action state
 // within a single active swarm.
@@ -181,11 +206,28 @@ func ActiveConvsBaseDirs() []string {
 }
 
 // IsSyntheticConvID reports whether convID is empty or a synthetic transport
-// identifier (such as "comlink:<swarmID>:<member>") that has no local Antigravity
-// session and must never be written as an active_convs shard.
+// identifier (such as "comlink:<swarmID>:<member>" or "exec:<swarmID>:<member>")
+// that has no local Antigravity session and must never be written as an active_convs shard.
 func IsSyntheticConvID(convID string) bool {
 	trimmed := strings.TrimSpace(convID)
-	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:")
+	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:") || strings.HasPrefix(trimmed, ExecConvIDPrefix)
+}
+
+// IsExecConvID reports whether convID is a Style #3 executable agent synthetic
+// conversation identifier ("exec:<swarm_id>:<member_name>").
+func IsExecConvID(convID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(convID), ExecConvIDPrefix)
+}
+
+// ExecConvID constructs the canonical synthetic conversation ID for a Style #3
+// executable member ("exec:<swarm_id>:<member_name>").
+func ExecConvID(swarmID, memberName string) string {
+	s := strings.TrimSpace(swarmID)
+	m := strings.TrimSpace(memberName)
+	if s == "" || m == "" {
+		return ""
+	}
+	return ExecConvIDPrefix + s + ":" + m
 }
 
 // ShardsDir returns the per-conversation active_convs shard directory under baseDir.
@@ -831,4 +873,206 @@ func intFromAny(v any) int {
 	default:
 		return 0
 	}
+}
+
+// ExecAuthEnvelope carries Style #3 executable agent bootstrap and member-scoped
+// authentication metadata passed via stdin init payloads or subprocess
+// environment variables without exposing the host sidecar master bearer token.
+type ExecAuthEnvelope struct {
+	Version        int       `json:"version"`
+	SidecarURL     string    `json:"sidecar_url"`
+	ExecToken      string    `json:"exec_token"`
+	SwarmID        string    `json:"swarm_id"`
+	MemberName     string    `json:"member_name"`
+	Role           string    `json:"role"`
+	PublicID       string    `json:"public_id"`
+	ConversationID string    `json:"conversation_id,omitempty"`
+	WorkspaceRoot  string    `json:"workspace_root,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at,omitempty"`
+}
+
+// Normalize trims string fields, fills default Version=1, and derives the
+// canonical exec:<swarm_id>:<member_name> ConversationID when omitted.
+func (e ExecAuthEnvelope) Normalize() ExecAuthEnvelope {
+	e.SidecarURL = strings.TrimRight(strings.TrimSpace(e.SidecarURL), "/")
+	e.ExecToken = strings.TrimSpace(e.ExecToken)
+	e.SwarmID = strings.TrimSpace(e.SwarmID)
+	e.MemberName = strings.TrimSpace(e.MemberName)
+	e.Role = strings.TrimSpace(e.Role)
+	e.PublicID = strings.TrimSpace(e.PublicID)
+	e.ConversationID = strings.TrimSpace(e.ConversationID)
+	e.WorkspaceRoot = strings.TrimSpace(e.WorkspaceRoot)
+	if e.Version == 0 {
+		e.Version = ExecAuthEnvelopeVersion
+	}
+	if e.ConversationID == "" && e.SwarmID != "" && e.MemberName != "" {
+		e.ConversationID = ExecConvID(e.SwarmID, e.MemberName)
+	}
+	return e
+}
+
+// ValidateExecAuthEnvelope checks that a Style #3 executable auth envelope is
+// well-formed, bound to a single member, and strictly scoped to a loopback
+// sidecar URL so bearer tokens cannot exfiltrate off-host.
+func ValidateExecAuthEnvelope(env ExecAuthEnvelope) error {
+	if env.Version != 0 && env.Version != ExecAuthEnvelopeVersion {
+		return fmt.Errorf("%w: unsupported version %d", ErrInvalidExecAuthEnvelope, env.Version)
+	}
+	for _, s := range []string{env.SidecarURL, env.ExecToken, env.SwarmID, env.MemberName, env.Role, env.PublicID, env.ConversationID} {
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("%w: control character in auth envelope", ErrInvalidExecAuthEnvelope)
+			}
+		}
+	}
+	n := env.Normalize()
+	if n.SidecarURL == "" || !IsLoopbackURL(n.SidecarURL) {
+		return fmt.Errorf("%w: sidecar_url %q must be a valid loopback URL", ErrInvalidExecAuthEnvelope, n.SidecarURL)
+	}
+	if n.ExecToken == "" || n.SwarmID == "" || n.MemberName == "" || n.Role == "" || n.PublicID == "" {
+		return fmt.Errorf("%w: exec_token, swarm_id, member_name, role, and public_id are required", ErrInvalidExecAuthEnvelope)
+	}
+	return nil
+}
+
+// MarshalExecAuthEnvelope normalizes, validates, and serializes env as compact JSON.
+func MarshalExecAuthEnvelope(env ExecAuthEnvelope) (string, error) {
+	if err := ValidateExecAuthEnvelope(env); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(env.Normalize())
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidExecAuthEnvelope, err)
+	}
+	return string(b), nil
+}
+
+// ParseExecAuthEnvelope parses a Style #3 executable auth envelope from JSON.
+// It accepts either a direct ExecAuthEnvelope JSON object or a wrapper object
+// carrying an "exec_auth" field (such as a Style #3 stdin init message).
+func ParseExecAuthEnvelope(raw []byte) (ExecAuthEnvelope, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return ExecAuthEnvelope{}, fmt.Errorf("%w: empty payload", ErrInvalidExecAuthEnvelope)
+	}
+	var wrapper struct {
+		ExecAuth *ExecAuthEnvelope `json:"exec_auth"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil && wrapper.ExecAuth != nil {
+		env := *wrapper.ExecAuth
+		if err := ValidateExecAuthEnvelope(env); err != nil {
+			return ExecAuthEnvelope{}, err
+		}
+		return env.Normalize(), nil
+	}
+	var env ExecAuthEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return ExecAuthEnvelope{}, fmt.Errorf("%w: %v", ErrInvalidExecAuthEnvelope, err)
+	}
+	if err := ValidateExecAuthEnvelope(env); err != nil {
+		return ExecAuthEnvelope{}, err
+	}
+	return env.Normalize(), nil
+}
+
+// ExecAuthEnvelopeToEnv serializes env into KEY=VALUE environment entries
+// suitable for passing as extra args to SanitizedSubprocessEnv.
+func ExecAuthEnvelopeToEnv(env ExecAuthEnvelope) ([]string, error) {
+	raw, err := MarshalExecAuthEnvelope(env)
+	if err != nil {
+		return nil, err
+	}
+	n := env.Normalize()
+	out := []string{
+		EnvExecAuthEnvelope + "=" + raw,
+		EnvExecSidecarURL + "=" + n.SidecarURL,
+		EnvExecToken + "=" + n.ExecToken,
+		EnvExecSwarmID + "=" + n.SwarmID,
+		EnvExecMemberName + "=" + n.MemberName,
+		EnvExecRole + "=" + n.Role,
+		EnvExecPublicID + "=" + n.PublicID,
+		EnvExecConvID + "=" + n.ConversationID,
+	}
+	if n.WorkspaceRoot != "" {
+		out = append(out, EnvExecWorkspaceRoot+"="+n.WorkspaceRoot)
+	}
+	return out, nil
+}
+
+// ParseExecAuthEnvelopeFromEnv loads a Style #3 executable auth envelope from
+// environment variables (using os.Getenv when getenv is nil). Returns
+// (zero, false, nil) when no NC-2 exec auth env vars are present so regular
+// hook and CLI flows are unaffected.
+func ParseExecAuthEnvelopeFromEnv(getenv func(string) string) (ExecAuthEnvelope, bool, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	rawEnv := strings.TrimSpace(getenv(EnvExecAuthEnvelope))
+	sidecarURL := strings.TrimSpace(getenv(EnvExecSidecarURL))
+	execToken := strings.TrimSpace(getenv(EnvExecToken))
+	swarmID := strings.TrimSpace(getenv(EnvExecSwarmID))
+	memberName := strings.TrimSpace(getenv(EnvExecMemberName))
+	role := strings.TrimSpace(getenv(EnvExecRole))
+	publicID := strings.TrimSpace(getenv(EnvExecPublicID))
+	convID := strings.TrimSpace(getenv(EnvExecConvID))
+	wsRoot := strings.TrimSpace(getenv(EnvExecWorkspaceRoot))
+
+	// Key presence on actual NC-2 exec auth envelope/token/sidecar URL so stray
+	// metadata variables (e.g. NECTERE_SWARM_ID alone in non-exec or offline runs)
+	// do not trigger spurious exec-auth parse errors.
+	if rawEnv == "" && sidecarURL == "" && execToken == "" {
+		return ExecAuthEnvelope{}, false, nil
+	}
+
+	var env ExecAuthEnvelope
+	if rawEnv != "" {
+		if err := json.Unmarshal([]byte(rawEnv), &env); err != nil {
+			return ExecAuthEnvelope{}, true, fmt.Errorf("%w: parse %s: %v", ErrInvalidExecAuthEnvelope, EnvExecAuthEnvelope, err)
+		}
+	}
+	if sidecarURL != "" {
+		env.SidecarURL = sidecarURL
+	}
+	if execToken != "" {
+		env.ExecToken = execToken
+	}
+	if swarmID != "" {
+		env.SwarmID = swarmID
+	}
+	if memberName != "" {
+		env.MemberName = memberName
+	}
+	if role != "" {
+		env.Role = role
+	}
+	if publicID != "" {
+		env.PublicID = publicID
+	}
+	if convID != "" {
+		env.ConversationID = convID
+	}
+	if wsRoot != "" {
+		env.WorkspaceRoot = wsRoot
+	}
+	if err := ValidateExecAuthEnvelope(env); err != nil {
+		return ExecAuthEnvelope{}, true, err
+	}
+	return env.Normalize(), true, nil
+}
+
+// ExtractAndStripExecToken removes CallerExecTokenField ("_caller_exec_token")
+// from an MCP tool arguments map and returns its trimmed string value without
+// modifying or disturbing standard hook _caller_* HMAC fields.
+func ExtractAndStripExecToken(args map[string]any) (string, bool) {
+	if args == nil {
+		return "", false
+	}
+	raw, ok := args[CallerExecTokenField]
+	if !ok {
+		return "", false
+	}
+	delete(args, CallerExecTokenField)
+	s, _ := raw.(string)
+	s = strings.TrimSpace(s)
+	return s, s != ""
 }

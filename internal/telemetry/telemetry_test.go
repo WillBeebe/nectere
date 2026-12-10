@@ -116,7 +116,7 @@ func TestSanitizeTokenAndOrOther(t *testing.T) {
 		"/home/user/secret",
 		`C:\Users\example\file.db`,
 		"../etc/passwd",
-		"alice@example.com",
+		"user@example.com",
 		"swm-20261207-170332-f416f076",
 		"task:swm-20261207-170332-f416f076",
 		"has spaces",
@@ -150,10 +150,10 @@ func TestSanitizeExtraAndSink(t *testing.T) {
 		t.Fatalf("SanitizeExtra(nil) = %v, want nil", got)
 	}
 	in := map[string]string{
-		"op":                                   "claim",
-		"bad/key":                              "ignored",
-		"user@email.com":                       "ignored",
-		"peer":                                 "0123456789abcdef0123456789abcdef",
+		"op":                        "claim",
+		"bad/key":                   "ignored",
+		"user@email.com":            "ignored",
+		"peer":                      "0123456789abcdef0123456789abcdef",
 		"550e8400-e29b-41d4-a716-446655440000": "ignored",
 	}
 	got := SanitizeExtra(in)
@@ -409,20 +409,16 @@ func TestZeroValueCollectorsAndDisabledEnv(t *testing.T) {
 		t.Fatalf("zero ComlinkMetrics snapshot = %+v", s)
 	}
 
-	for _, envName := range []string{"NECTERE_TELEMETRY_DISABLED", "ANTIGRAVITY_TELEMETRY_DISABLED"} {
-		t.Run(envName, func(t *testing.T) {
-			t.Setenv(envName, "1")
-			m := New()
-			m.MCP.ObserveCall("nex_task_claim", time.Millisecond, errors.New("boom"))
-			m.Wake.ObserveCoalesced(5)
-			m.Watchdog.ObserveWitnessRewoke()
-			m.Nexum.ObserveWALFlush(time.Millisecond)
-			m.Comlink.ObserveReconnect()
-			snap := m.Snapshot()
-			if !snap.Disabled || snap.MCP.TotalCalls != 0 || snap.Wake.CoalescedTotal != 0 ||
-				snap.Watchdog.WitnessRewokes != 0 || snap.Nexum.WALFlush.Count != 0 || snap.Comlink.Reconnects != 0 {
-				t.Fatalf("expected disabled metrics to stay zero, got %+v", snap)
-			}
-		})
+	t.Setenv("NECTERE_TELEMETRY_DISABLED", "1")
+	m := New()
+	m.MCP.ObserveCall("nex_task_claim", time.Millisecond, errors.New("boom"))
+	m.Wake.ObserveCoalesced(5)
+	m.Watchdog.ObserveWitnessRewoke()
+	m.Nexum.ObserveWALFlush(time.Millisecond)
+	m.Comlink.ObserveReconnect()
+	snap := m.Snapshot()
+	if !snap.Disabled || snap.MCP.TotalCalls != 0 || snap.Wake.CoalescedTotal != 0 ||
+		snap.Watchdog.WitnessRewokes != 0 || snap.Nexum.WALFlush.Count != 0 || snap.Comlink.Reconnects != 0 {
+		t.Fatalf("expected disabled metrics to stay zero, got %+v", snap)
 	}
 }

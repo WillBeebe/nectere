@@ -1,0 +1,161 @@
+version: 1
+name: Wave 0 Specialist Tier-0 Swarm with Sealed Paillier Accord
+description: >-
+  Starter Nectere Nexum Swarm pipeline (swarm_mode: nexum) showcasing Wave-0
+  Tier-0 specialist subagents (micro-shard-scout, batch-fast-witness,
+  context-compactor-reducer, sealed-veto-councilor, split-verdict-mediator)
+  under bounded_research read-only policy, small-swarm activation floors,
+  Stage-1 public -> Stage-2 sealed Paillier Accord promotion, and executive
+  synthesis.
+
+inputs:
+  topic:
+    type: string
+    required: true
+    description: Architectural question, codebase audit, or engineering decision to investigate and settle
+  scope_paths:
+    type: string
+    default: "."
+    description: Comma-separated read-only paths or module prefixes for recon micro-sharding
+  options:
+    type: string
+    default: "option_a, option_b, defer"
+    description: Comma-separated candidate options for the Stage-1 -> Stage-2 Accord
+  audience:
+    type: string
+    default: Engineering & platform leadership
+    description: Target audience for the final executive synthesis
+  swarm_size_hint:
+    type: string
+    default: standard
+    description: >-
+      "small" (<=6 tasks: enforce <=4 archetypes max) or "standard" (>=6 tasks:
+      full Wave-0 specialist pool as thresholds trigger)
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini Flash Next
+  max_turns_per_node: 6
+  max_question_answers: 12
+  permission_policy: bounded_research
+  on_budget_exhausted: incomplete
+
+defaults:
+  timeout_seconds: 3600
+  on_failure: fail_fast
+  max_concurrency: 3
+
+nodes:
+  - id: wave0_specialist_swarm
+    name: Wave 0 Specialist Swarm — Recon, Batch Review, Compaction & Sealed Accord
+    agent: nexum-worker
+    model: Gemini Flash Next
+    session_mode: new_session
+    swarm_mode: nexum
+    permission_policy: bounded_research
+    goal: >-
+      Investigate {{inputs.topic}} across {{inputs.scope_paths}} using a
+      read-only bounded_research Nectere Nexum Swarm composed of Wave-0
+      specialist subagents (micro-shard-scout, batch-fast-witness,
+      context-compactor-reducer, sealed-veto-councilor, split-verdict-mediator),
+      honoring small-swarm activation floors, and settle the decision via a
+      Stage-1 public -> Stage-2 sealed Paillier Accord.
+    acceptance_criteria: >-
+      All Nexum tasks resolved under bounded_research with independent blocking
+      WitnessReviews, small-swarm archetype limits respected, Stage-1 -> Stage-2
+      sealed Paillier Accord decided with zero pre-tally preference leakage, all
+      members closed cleanly, and verified findings + proof inventory emitted.
+    prompt: |
+      Run a read-only **Wave-0 Specialist Nectere Nexum Swarm** (`swarm_mode: nexum`,
+      `permission_policy: "bounded_research"`) to investigate and settle:
+
+      - **Topic:** {{inputs.topic}}
+      - **Read-only scope paths:** {{inputs.scope_paths}}
+      - **Candidate options:** {{inputs.options}}
+      - **Swarm size hint:** {{inputs.swarm_size_hint}}
+
+      ## Tier-0 Safety & Policy Guardrails
+      1. **Read-Only `bounded_research` Policy (Zero `strict` Deadlocks):**
+         Initialize via `nex_swarm_init(title="Wave 0 Specialist Swarm", goal_purpose=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`.
+         Tier-0 Zero-HITL runs MUST use `bounded_research` with stripped read-only specialist toolsets (avoid `strict`, which halts in `swarmWatchdog` until Tier-1 `EvaluatePermission` reconciliation).
+      2. **Witness-Selection SoD:** Keep witness assignment (`witnesses`) strictly on `@coordinator`; never delegate witness-list mutation to advisory planners.
+      3. **Tier-0 Accord Guardrails:** Never set `require_proposal_close: true` on `nex_accord_open`. If using `ballot_mode: "approval"` in Stage 1, set `auto_resolve: false` and resolve explicitly after all ballots arrive.
+
+      ## Small-Swarm Activation Guidance (`<=4` Archetypes Floor)
+      Enforce strict activation thresholds so standing specialists never inflate idle wait on small runs:
+      - **Small swarms (`{{inputs.swarm_size_hint}} == "small"` OR `<=6` tasks / `<8` members):** Cap at **`<=4` archetypes max** (`micro-shard-scout` + `batch-fast-witness` + `sealed-veto-councilor` only if an Accord is opened; omit `context-compactor-reducer` on `<=4`-task fan-ins and keep `split-verdict-mediator` parked/omitted unless a split occurs).
+      - **`micro-shard-scout`** (`flash-lite` `MODEL_GEMINI_FLASH_LITE`, auto-promoting to Gemini 4 Flash Lite when exposed): Activate on any atomic read-only `trivial` recon/check shard (`<=3` file reads/shard or single check, even on `<4`-task swarms; Stage 1 Warm Recon). Work-steals via `nex_task_claim(next_ready=true)` -> `nex_work_report(claim_next_ready=true)` (`<=80` lines + `additional_slots["metrics_json"]`).
+      - **`batch-fast-witness`** (`flash-next` `MODEL_GEMINI_FLASH_NEXT` + `opus-low` for `trivial`/`standard`; `hydrogen-medium` `MODEL_GEMINI_4_HYDROGEN_MEDIUM` / `hydrogen-high` + `opus-medium` for `complex`, `start_parked: true`): Tier-matched witness (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `hydrogen-xhigh` for `critical`/security/crypto/kernel). Activate when `>=4` `trivial`/`standard` shards or pending queue `>=4`. Batch-drains `1-8` tasks via `nex_artifact_read(task_names=[...], max_bytes=16384)` -> `nex_witness_review(reviews=[...], park=true)` with `>=2` falsified hypotheses/task, rotating past `>10` reviews.
+      - **`context-compactor-reducer`** (`flash-lite` leaf `k=8` / `flash-next` standard synthesis): Stage 3 40k Flash Trust (`hydrogen-xhigh`/`hydrogen-high` <-> `flash-next` + Reversible Annealing) reduction. Activate ONLY when `len(depends_on) > 8` or aggregate upstream artifacts `>32 KiB`. Folds `<=8` artifacts (`max_bytes=16384`) into an `<=80`-line SHA-256-indexed summary + `additional_slots["index_json", "contradictions"]`, calling `nex_blackboard_put(promote_to_parent=true)` ONLY when `depth > 0`.
+      - **`split-verdict-mediator`** (3rd-family `neon-xhigh` or disjoint family, `start_parked: true`): `0` tokens when witnesses agree; wakes ONLY on split verdict (`witness:<task>`) or `rework_exhausted` to classify `{true_worker_defect, witness_false_positive, spec_ambiguity}`, post `calibration_rubric`, and hand off `spec_ambiguity`.
+      - **`sealed-veto-councilor`** (`opus-high` + `hydrogen-high`, `start_parked: true`): Spawn `3-5` cross-family councilors ONLY for the Stage-2 `sealed_paillier` Accord. Strictly read-only and intentionally omits `nex_board_post` to guarantee zero pre-tally preference leakage.
+
+      ## Execution Playbook
+      1. **Batch-Declare Read-Only Tasks** via `nex_task_create(tasks=[...])` (with explicit `witnesses: ["bw-flash", "bw-opus"]` kept strictly on `@coordinator` so parked councilors/mediator are never auto-assigned regular shard reviews):
+         - `r0_shard_1..N`: Read-only recon shards over `{{inputs.scope_paths}}` (`read_only: true`, `cost_tier: "trivial"`, `required_agent: "micro-shard-scout"`, `witnesses: ["bw-flash", "bw-opus"]`, `dissent_policy: "block_fast"`).
+         - `r1_compact_evidence` *(only if `>8` shards or `>32 KiB`)*: Reduce upstream shard findings (`depends_on: [...]`, `read_only: true`, `cost_tier: "standard"`, `witnesses: ["bw-flash", "bw-opus"]`, `dissent_policy: "block_fast"`).
+         - `r2_tradeoff_analysis`: Synthesize primary evidence and steelman `{{inputs.options}}` (`depends_on: [...]`, `read_only: true`, `cost_tier: "standard"`, `witnesses: ["bw-flash", "bw-opus"]`, `dissent_policy: "block_fast"`).
+      2. **Spawn Parked Witnesses/Mediator First, Then Specialists** via `nex_worker_spawn(members=[...])`:
+         - Witnesses & standby mediator (`start_parked: true`, tier-matched for `trivial`/`standard` tasks): `@bw-flash` (`role: "verifier"`, `agent: "batch-fast-witness"`, `model: "flash-next"`), `@bw-opus` (`role: "verifier"`, `agent: "batch-fast-witness"`, `model: "opus-low"`), `@mediator` (`role: "verifier"`, `agent: "split-verdict-mediator"`, `model: "neon-xhigh"`). (Add `hydrogen-high` + `opus-medium` witnesses if any `complex` tasks are declared.)
+         - Stage-2 Accord councilors (`start_parked: true`, `3-5` cross-family): `@councilor-opus-1` (`model: "opus-high"`), `@councilor-hydro-1` (`model: "hydrogen-high"`), `@councilor-opus-2` (`model: "opus-high"`) (`role: "verifier"`, `agent: "sealed-veto-councilor"`).
+         - Workers: `@scout-1..N` (`role: "worker"`, `agent: "micro-shard-scout"`, `model: "flash-lite"`, `task_prefix: "r0_"`), plus `@reducer-1` (`role: "worker"`, `agent: "context-compactor-reducer"`, `model: "flash-next"`) for compaction/trade-off reduction (or a standard `flash-next` worker for `r2_tradeoff_analysis` when compaction is skipped on small swarms).
+      3. **Park & Settle Tasks:** Call `nex_wait(wake_mode="events")` while `auto_settle` + `auto_dispatch` verify and finalize tasks.
+      4. **Run Stage-1 Public -> Stage-2 Sealed Paillier Accord:**
+         - **Stage 1 (`public`):** Open via `nex_accord_open(gate_id="stage1_public_slate", purpose="Screen candidate options for {{inputs.topic}}", privacy="public", ballot_mode="single_choice", allow_proposals=false, auto_resolve=true, evidence_tasks=["r2_tradeoff_analysis"], derive_from_tasks=["r2_tradeoff_analysis"], tie_break="lexicographic_id", options=[...])` with per-option `require_evidence_tasks: ["r2_tradeoff_analysis"]`, `require_accepted: true`, and `require_no_witness_dissent: true` derived from `{{inputs.options}}`.
+         - **Stage 2 (`sealed_paillier`):** Once Stage 1 is `decided`, promote via `nex_accord_promote(source_gate_id="stage1_public_slate", target_gate_id="stage2_sealed_decision", carry_guards=true, evidence_tasks=["r2_tradeoff_analysis"], privacy="sealed_paillier", reveal_rationale_authors=false, allow_veto=true, quorum=3, voters=["councilor-opus-1", "councilor-hydro-1", "councilor-opus-2"])`.
+         - Each `sealed-veto-councilor` reads `evidence_tasks` via `nex_artifact_read(max_bytes=32768)` and casts one CDS94 ballot via `nex_accord_vote(gate_id="stage2_sealed_decision", option_id=..., rationale=..., veto_option_id=..., veto_evidence_ids=[...], veto_reason=..., park=true)` — keeping plaintext `veto_reason` strictly separate from sealed `rationale`.
+         - Park via `nex_wait(wake_mode="events")` and resolve via `nex_accord_resolve(gate_id="stage2_sealed_decision", reason="Finalize GMR homomorphic tally")` if not auto-resolved.
+      5. **Close Cleanly:** Call `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` and emit a concise brief recording verified task handoff digests, Stage-1 & Stage-2 Accord outcomes/hashes, and any preserved dissents or vetoes.
+
+  - id: executive_synthesis
+    name: Executive Synthesis (Neon XHigh)
+    agent: synthesizer
+    model: Gemini 4 Neon (XHigh)
+    permission_policy: bounded_research
+    depends_on:
+      - node: wave0_specialist_swarm
+        outcome: accepted
+    session_mode: new_session
+    goal: >-
+      Synthesize the verified Wave-0 Specialist Swarm evidence and Stage-2 sealed
+      Paillier Accord outcome into an executive-ready decision memo.
+    acceptance_criteria: >-
+      Answer-first BLUF decision aligned with the sealed Paillier Accord tally,
+      primary-source citations, preserved dissents/vetoes, and concrete next steps.
+    prompt: |
+      Produce a concise, decision-ready executive memo on **{{inputs.topic}}** for
+      **{{inputs.audience}}** grounded strictly in the verified Wave-0 Specialist
+      Swarm brief below (handoff digest: `{{nodes.wave0_specialist_swarm.handoff_digest}}`).
+
+      --- VERIFIED WAVE-0 SWARM BRIEF ---
+      {{nodes.wave0_specialist_swarm.output}}
+
+      Structure the memo with:
+      1. `## Decision (BLUF)` — recommendation + Stage-1 -> Stage-2 sealed Accord outcome
+      2. `## Verified Evidence & Trade-Offs` — primary-source comparison and compacted metrics
+      3. `## Dissents, Vetoes & Constraints` — honest preservation of witness/councilor caveats
+      4. `## Next Steps` — concrete owners, sequencing, and verification gates
+
+  - id: incomplete_recovery
+    name: Partial-Evidence Triage Brief
+    agent: synthesizer
+    model: Gemini Flash Lite
+    permission_policy: bounded_research
+    depends_on:
+      - node: wave0_specialist_swarm
+        outcome: incomplete
+    session_mode: new_session
+    goal: >-
+      Report verified partial findings honestly and enumerate missing obligations.
+    acceptance_criteria: >-
+      Separates verified facts from missing evidence without fabricating claims.
+    prompt: |
+      The upstream Wave-0 Specialist Swarm on "{{inputs.topic}}" closed as INCOMPLETE
+      (handoff digest: {{nodes.wave0_specialist_swarm.handoff_digest}}).
+
+      Partial brief:
+      {{nodes.wave0_specialist_swarm.output}}
+
+      Produce a concise triage brief for {{inputs.audience}} clearly separating
+      verified evidence from incomplete tasks or unresolved Accords, with next steps.

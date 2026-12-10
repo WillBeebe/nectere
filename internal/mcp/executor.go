@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nectere/internal/worktree"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // CallResult mirrors the MCP tools/call response payload.
@@ -52,6 +53,10 @@ type CompactBoardEntry struct {
 	Timestamp    time.Time `json:"timestamp"`
 }
 
+// DefaultArtifactReadMaxBytes is the authoritative per-artifact read cap (64 KiB)
+// applied by nex_artifact_read when max_bytes is omitted or 0 (pass -1 for unbounded).
+const DefaultArtifactReadMaxBytes = 65536
+
 // ArtifactReadItem is one verified artifact payload returned by nex_artifact_read.
 type ArtifactReadItem struct {
 	SwarmID   string `json:"swarm_id,omitempty"`
@@ -71,11 +76,59 @@ type ArtifactReadItem struct {
 type Executor struct {
 	Swarms                 *swarm.Manager
 	LS                     lsclient.API
+	DataDir                string
 	Token                  string
 	HMACKey                string
 	PreviousToken          string
 	PreviousTokenExpiresAt time.Time
-	AllowUnverified        bool // test-only override when hooks aren't attached
+	ExecAuth               *execauth.Issuer // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
+	AllowUnverified        bool             // test-only override when hooks aren't attached
+
+	execIssuerMu    sync.Mutex
+	fallbackIssuer  *execauth.Issuer
+	fallbackKey     string
+	fallbackPrev    string
+	fallbackPrevExp time.Time
+}
+
+// execIssuer returns the fail-closed NC-2 execauth.Issuer for verifying Style #3
+// member-scoped bearer tokens.
+func (e *Executor) execIssuer() *execauth.Issuer {
+	if e == nil {
+		return nil
+	}
+	if e.ExecAuth != nil {
+		return e.ExecAuth
+	}
+	if e.Swarms != nil {
+		if iss := e.Swarms.ExecAuthIssuer(); iss != nil {
+			return iss
+		}
+	}
+	effectiveKey := strings.TrimSpace(e.HMACKey)
+	if effectiveKey == "" {
+		effectiveKey = strings.TrimSpace(e.Token)
+	}
+	if len(effectiveKey) < execauth.MinKeyBytes {
+		return nil
+	}
+	e.execIssuerMu.Lock()
+	defer e.execIssuerMu.Unlock()
+	if e.fallbackIssuer != nil && e.fallbackKey == effectiveKey && e.fallbackPrev == e.PreviousToken && e.fallbackPrevExp.Equal(e.PreviousTokenExpiresAt) {
+		return e.fallbackIssuer
+	}
+	iss, err := execauth.NewIssuer(effectiveKey)
+	if err != nil {
+		return nil
+	}
+	if strings.TrimSpace(e.PreviousToken) != "" && !e.PreviousTokenExpiresAt.IsZero() {
+		iss.SetPreviousKey(e.PreviousToken, e.PreviousTokenExpiresAt)
+	}
+	e.fallbackIssuer = iss
+	e.fallbackKey = effectiveKey
+	e.fallbackPrev = e.PreviousToken
+	e.fallbackPrevExp = e.PreviousTokenExpiresAt
+	return iss
 }
 
 // Execute authenticates any HMAC caller stamp (supporting persisted HMACKey,
@@ -100,6 +153,20 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	args := make(map[string]any, len(rawArgs))
 	for k, v := range rawArgs {
 		args[k] = v
+	}
+
+	// Detect and unconditionally strip NC-2 Style #3 exec token before PreToolUse HMAC checks.
+	_, hasExecTokField := args[activeconv.CallerExecTokenField]
+	execTok, hasExecTokValue := activeconv.ExtractAndStripExecToken(args)
+
+	_, hasHookConv := args[CallerConvField]
+	_, hasHookSig := args[CallerSigField]
+	if hasExecTokField && (hasHookConv || hasHookSig) {
+		delete(args, CallerConvField)
+		delete(args, CallerStepField)
+		delete(args, CallerSigField)
+		delete(args, activeconv.CallerRootConvField)
+		return errResult(errors.New("caller identity verification failed: ambiguous authentication (cannot combine PreToolUse HMAC stamp and exec bearer token)"))
 	}
 
 	effectiveKey := strings.TrimSpace(e.HMACKey)
@@ -131,7 +198,50 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	delete(args, activeconv.CallerRootConvField)
 
 	callerRootConvID := ""
-	if verified {
+	if hasExecTokField {
+		// NC-2 Style #3 member-scoped executable authentication (fail closed on any defect).
+		if !hasExecTokValue {
+			return errResult(errors.New("exec token verification failed: empty or malformed exec bearer token"))
+		}
+		issuer := e.execIssuer()
+		if issuer == nil {
+			return errResult(errors.New("exec token verification failed: execauth issuer unavailable"))
+		}
+		claims, vErr := issuer.Verify(execTok)
+		if vErr != nil {
+			return errResult(fmt.Errorf("exec token verification failed: %w", vErr))
+		}
+		if e.Swarms == nil {
+			return errResult(errors.New("exec token verification failed: swarm manager unavailable"))
+		}
+		mem, bErr := e.Swarms.VerifyExecMemberBinding(claims)
+		if bErr != nil {
+			return errResult(fmt.Errorf("exec token binding failed: %w", bErr))
+		}
+		if explicitSwarm := strings.TrimSpace(strArg(args, "swarm_id")); explicitSwarm != "" && explicitSwarm != claims.SwarmID {
+			return errResult(fmt.Errorf("exec token scope mismatch: token is bound to swarm %q, cannot target %q", claims.SwarmID, explicitSwarm))
+		}
+		if childSwarm := strings.TrimSpace(strArg(args, "child_swarm_id")); childSwarm != "" && childSwarm != claims.SwarmID {
+			return errResult(fmt.Errorf("exec token scope mismatch: token is bound to swarm %q, cannot target child_swarm_id %q", claims.SwarmID, childSwarm))
+		}
+		if err := enforceExecBatchSwarmScope(args, claims.SwarmID); err != nil {
+			return errResult(err)
+		}
+		if name == "nex_swarm_init" {
+			parentSwarm := strings.TrimSpace(strArg(args, "parent_swarm_id"))
+			if parentSwarm == "" || parentSwarm != claims.SwarmID {
+				return errResult(fmt.Errorf("exec token scope mismatch: nex_swarm_init requires parent_swarm_id=%q", claims.SwarmID))
+			}
+		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" {
+			args["swarm_id"] = claims.SwarmID
+		}
+		callerConvID = mem.ConversationID
+		if callerConvID == "" {
+			callerConvID = claims.ConversationID
+		}
+		verified = true
+		callerRootConvID = ""
+	} else if verified {
 		callerRootConvID = rawRootConv
 	} else {
 		if e.AllowUnverified {
@@ -140,11 +250,11 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			}
 			callerRootConvID = nonEmpty(rawRootConv, strArg(args, "root_conv_id"))
 		} else {
-			// Without a signed PreToolUse hook stamp, block privileged role mutations
-			// so a worker can never spoof another member's conversation identity.
+			// Without a signed PreToolUse hook stamp or valid member-scoped exec token,
+			// block privileged role mutations so a caller can never spoof another member's identity.
 			switch name {
-			case "nex_swarm_status", "nex_board_read", "nex_artifact_read":
-				// Read-only lookups allowed with explicit swarm_id.
+			case "nex_swarm_status", "nex_board_read", "nex_artifact_read", "nex_proof_export", "nex_federation_peers":
+				// Read-only lookups allowed with explicit swarm_id (or globally for nex_federation_peers).
 			case "nex_workspace":
 				if strings.EqualFold(nonEmpty(strArg(args, "action"), strArg(args, "Action")), "status") {
 					break
@@ -163,7 +273,16 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 
 	aliases, aliasErr := normalizeToolArgs(name, args)
 	if aliasErr != nil {
-		return errResult(aliasErr)
+		res = errResult(aliasErr)
+		var coerceErr *ArgCoercionError
+		if errors.As(aliasErr, &coerceErr) {
+			res.StructuredContent = map[string]any{
+				"error":        coerceErr.Error(),
+				"tool":         coerceErr.Tool,
+				"schema_hints": coerceErr.Issues,
+			}
+		}
+		return res
 	}
 
 	data, text, callErr := e.dispatch(ctx, name, callerConvID, callerRootConvID, args)
@@ -196,7 +315,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_workspace":
+	case "nex_swarm_init", "nex_workspace", "nex_federation_peers":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -222,7 +341,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	if needsTopLevelResolve {
 		resolveAction := action
-		if name == "nex_accord_propose" && boolArg(args, "close_proposals") {
+		if name == "nex_accord_propose" && (boolArg(args, "close_proposals") || boolArg(args, "freeze_proposals")) {
 			resolveAction = "close_proposals"
 		}
 		taskName := strArg(args, "task_name")
@@ -232,6 +351,9 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		gateID := strArg(args, "gate_id")
 		if gateID == "" && name == "nex_accord_promote" {
 			gateID = strArg(args, "source_gate_id")
+		}
+		if gateID == "" && name == "nex_external_effect" {
+			gateID = strArg(args, "accord_gate_id")
 		}
 		targetExplicit := explicitSwarmID
 		if targetExplicit == "" && name == "nex_worker_manage" && (strings.EqualFold(action, "prune") || strings.EqualFold(action, "merge_child")) {
@@ -260,12 +382,35 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)",
 			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework)
+		if snap.AnnealingMode != "" || snap.AutoDepthDecay || snap.WTUOffloadCtxTokens > 0 {
+			txt += fmt.Sprintf("\n- **Annealing:** mode=`%s`, auto_depth_decay=`%t`, wtu_offload_ctx_tokens=`%d`",
+				nonEmpty(snap.AnnealingMode, "off"), snap.AutoDepthDecay, snap.WTUOffloadCtxTokens)
+		}
 		if snap.Lineage != nil && snap.Lineage.Depth > 0 {
 			txt += fmt.Sprintf("\n- **Lineage:** depth=%d, parent=`%s` (task=`%s`), path_lease_mode=`%s`",
 				snap.Lineage.Depth, snap.Lineage.ParentSwarmID, snap.Lineage.ParentTaskName, snap.PathLeaseMode)
+			if snap.Recursion != nil && snap.Recursion.MaxCostTierRank > 0 {
+				txt += fmt.Sprintf(", max_cost_tier_rank=%d", snap.Recursion.MaxCostTierRank)
+			}
+			if req.ReadOnly {
+				txt += ", read_only=`true`"
+			}
+		} else if req.ReadOnly {
+			txt += "\n- **Read-Only:** `true`"
 		}
 		if snap.RequireStrictCrossFamily {
 			txt += "\n- **Strict Cross-Family:** `true`"
+		}
+		if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
+			(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
+			txt += fmt.Sprintf("\n- **Nexum v3.0.0:** protocol=`v%d`, goal_store=`%s`, consensus=`%s`",
+				max(snap.ProtocolVersion, 2), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
+			if snap.ThresholdT > 0 {
+				txt += fmt.Sprintf(", threshold=(%d,%d)", snap.ThresholdT, snap.ThresholdN)
+			}
+			if snap.EpochHeight > 0 {
+				txt += fmt.Sprintf(", epoch=#%d", snap.EpochHeight)
+			}
 		}
 		if footer, _ := e.activeWorkspacePeersSummary(ctx, snap, callerConvID, callerRootConvID); footer != "" {
 			txt += footer
@@ -284,7 +429,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 				disc = d
 			}
 		}
-		out := map[string]any{"swarm": snap, "ready_tasks": ready}
+		out := map[string]any{"swarm": snap, "ready_tasks": ready, "ui_prefs": LoadUIPrefs(e.DataDir)}
 		if disc != nil {
 			out["discovery"] = disc
 			if len(disc.Reclaimable) > 0 {
@@ -319,27 +464,44 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 				return nil, "", err
 			}
 			if len(batchWrap.Tasks) > 0 {
+				autoAssigned := make([]string, len(batchWrap.Tasks))
+				for i := range batchWrap.Tasks {
+					autoAssigned[i] = autoAssignTaskCostTier(&batchWrap.Tasks[i])
+				}
 				recs, err := e.Swarms.CreateTasksBatch(swarmID, callerConvID, batchWrap.Tasks)
 				if err != nil {
 					return nil, "", err
 				}
 				readyCount := 0
-				var suggested []string
-				for _, r := range recs {
+				var suggestedLite []string
+				var autoStandard []string
+				for i, r := range recs {
 					if r.Status == swarm.TaskStatusUnclaimed {
 						readyCount++
 					}
-					if strings.TrimSpace(r.CostTier) == "" && swarm.SuggestLiteCostTier(r.Name, r.Purpose) {
-						suggested = append(suggested, r.Name)
+					var assigned string
+					if i < len(autoAssigned) {
+						assigned = autoAssigned[i]
+					}
+					switch {
+					case assigned == swarm.CostTierTrivial || (strings.TrimSpace(r.CostTier) == "" && swarm.SuggestLiteCostTier(r.Name, r.Purpose)):
+						suggestedLite = append(suggestedLite, r.Name)
+					case assigned == swarm.CostTierStandard:
+						autoStandard = append(autoStandard, r.Name)
 					}
 				}
 				txt := fmt.Sprintf("Batch created **%d** Nexum tasks (%d ready, %d waiting_deps/gate): `%s` .. `%s`",
 					len(recs), readyCount, len(recs)-readyCount, recs[0].Name, recs[len(recs)-1].Name)
 				out := map[string]any{"count": len(recs), "tasks": recs}
-				if len(suggested) > 0 {
-					txt += fmt.Sprintf("\nAdvisory: %d untagged task(s) look suited for `cost_tier=\"trivial\"` (`flash-lite`): %s",
-						len(suggested), strings.Join(suggested, ", "))
-					out["suggested_lite_tasks"] = suggested
+				if len(suggestedLite) > 0 {
+					txt += fmt.Sprintf("\nAdvisory: suggested and auto-assigned `cost_tier=\"trivial\"` (`flash-lite`) for %d untagged task(s): %s",
+						len(suggestedLite), strings.Join(suggestedLite, ", "))
+					out["suggested_lite_tasks"] = suggestedLite
+				}
+				if len(autoStandard) > 0 {
+					txt += fmt.Sprintf("\nAuto-assigned `cost_tier=\"standard\"` (`flash-next`) for %d untagged task(s): %s",
+						len(autoStandard), strings.Join(autoStandard, ", "))
+					out["auto_standard_tasks"] = autoStandard
 				}
 				return out, txt, nil
 			}
@@ -350,13 +512,23 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		req.SwarmID = swarmID
 		req.CallerConvID = callerConvID
+		autoTier := autoAssignTaskCostTier(&req)
 		rec, err := e.Swarms.CreateTask(req)
 		if err != nil {
 			return nil, "", err
 		}
 		txt := fmt.Sprintf("Created task `%s` (status=%s, dissent_policy=%s, task_id=`%.12s`)", rec.Name, rec.Status, rec.DissentPolicy, rec.TaskID)
-		if strings.TrimSpace(rec.CostTier) == "" && swarm.SuggestLiteCostTier(rec.Name, rec.Purpose) {
-			txt += "\nAdvisory: task looks suited for `cost_tier=\"trivial\"` (`flash-lite`)."
+		if rec.RequiredAgent != "" {
+			txt += fmt.Sprintf(" [required_agent=%s]", rec.RequiredAgent)
+		}
+		if rec.CostTier != "" {
+			txt += fmt.Sprintf(" [cost_tier=%s]", rec.CostTier)
+		}
+		switch {
+		case autoTier == swarm.CostTierTrivial || (strings.TrimSpace(rec.CostTier) == "" && swarm.SuggestLiteCostTier(rec.Name, rec.Purpose)):
+			txt += "\nAdvisory: suggested and auto-assigned `cost_tier=\"trivial\"` (`flash-lite`)."
+		case autoTier == swarm.CostTierStandard:
+			txt += "\nAuto-assigned `cost_tier=\"standard\"` (`flash-next`)."
 		}
 		return rec, txt, nil
 
@@ -374,6 +546,14 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	case "nex_accord_open":
 		normalizeAccordOpenRoles(args)
+		if sub, ok := args["threshold_public_bundle"].(map[string]any); ok {
+			cp := make(map[string]any, len(sub))
+			for k, v := range sub {
+				cp[k] = v
+			}
+			normalizeMapKeysCase(cp, func(string) {})
+			args["threshold_public_bundle"] = cp
+		}
 		var req swarm.OpenAccordRequest
 		if err := remarshal(args, &req); err != nil {
 			return nil, "", err
@@ -386,6 +566,18 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		txt := fmt.Sprintf("Opened %s Accord `%s` (accord_id=`%.12s`, voters=@%s). Registered AccordGate on GoalPlan and woke voters.",
 			rec.Privacy, rec.GateID, rec.AccordID, strings.Join(rec.Voters, ",@"))
+		if rec.ThresholdT > 0 {
+			txt += fmt.Sprintf(" [threshold=(%d,%d)]", rec.ThresholdT, rec.ThresholdN)
+		}
+		if rec.FreezePhase != "" {
+			txt += fmt.Sprintf(" [freeze=%s]", rec.FreezePhase)
+		}
+		if rec.AutoActuateBinding {
+			txt += " [auto_actuate_binding=true]"
+		}
+		if gs := formatGuardStatusesBrief(rec.GuardStatuses); gs != "" {
+			txt += " " + gs
+		}
 		return rec, txt, nil
 
 	case "nex_accord_propose":
@@ -395,10 +587,72 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchAccordVote(swarmID, callerConvID, args)
 
 	case "nex_accord_resolve":
+		gateID := strArg(args, "gate_id")
+		if boolArg(args, "prepare_threshold_snapshot") {
+			snap, err := e.Swarms.PrepareAccordThresholdSnapshot(swarm.PrepareThresholdSnapshotRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				GateID:       gateID,
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, fmt.Sprintf("Prepared pure-public TwoPhaseThresholdSnapshot for Accord `%s` (votes=%d, head=`%.12s`).",
+				gateID, snap.ParticipatingCount, snap.AggregateDigest), nil
+		}
+		if rawPartial, ok := args["threshold_partial"]; ok && rawPartial != nil {
+			var partial nex.TwoPhaseThresholdPartialDecryption
+			rawBytes, mErr := json.Marshal(rawPartial)
+			if mErr != nil {
+				return nil, "", fmt.Errorf("invalid threshold_partial: %w", mErr)
+			}
+			if uErr := json.Unmarshal(rawBytes, &partial); uErr != nil {
+				return nil, "", fmt.Errorf("invalid threshold_partial: %w", uErr)
+			}
+			rec, err := e.Swarms.SubmitAccordThresholdPartial(swarm.SubmitThresholdPartialRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				GateID:       gateID,
+				Partial:      partial,
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			partialCnt := 0
+			if v3Rec, vErr := e.Swarms.V3Accords().Record(swarmID, rec.GateID); vErr == nil && v3Rec != nil {
+				partialCnt = v3Rec.PartialCount
+			}
+			txt := fmt.Sprintf("Recorded threshold partial #%d on Accord `%s` (partials=%d/%d, phase=%s).",
+				partial.AuthorityIndex, rec.GateID, partialCnt, rec.ThresholdT, rec.Phase)
+			if rec.Outcome != nil && rec.Outcome.WinningOptionID != "" {
+				txt += fmt.Sprintf(" Winner: `%s`.", rec.Outcome.WinningOptionID)
+			}
+			return rec, txt, nil
+		}
+		if boolArg(args, "contribute_partial") {
+			rec, partial, err := e.Swarms.ContributeAccordThresholdPartial(swarm.ContributeThresholdPartialRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				GateID:       gateID,
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			partialCnt := 0
+			if v3Rec, vErr := e.Swarms.V3Accords().Record(swarmID, rec.GateID); vErr == nil && v3Rec != nil {
+				partialCnt = v3Rec.PartialCount
+			}
+			txt := fmt.Sprintf("Contributed authority partial #%d on Accord `%s` (partials=%d/%d, phase=%s).",
+				partial.AuthorityIndex, rec.GateID, partialCnt, rec.ThresholdT, rec.Phase)
+			if rec.Outcome != nil && rec.Outcome.WinningOptionID != "" {
+				txt += fmt.Sprintf(" Auto-resolved winner: `%s`.", rec.Outcome.WinningOptionID)
+			}
+			return map[string]any{"accord": rec, "partial": partial}, txt, nil
+		}
 		rec, err := e.Swarms.ResolveAccord(swarm.ResolveAccordRequest{
 			SwarmID:      swarmID,
 			CallerConvID: callerConvID,
-			GateID:       strArg(args, "gate_id"),
+			GateID:       gateID,
 			Reason:       strArg(args, "reason"),
 		})
 		if err != nil {
@@ -410,21 +664,48 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		txt := fmt.Sprintf("Resolved Accord `%s` -> **%s** (winner=`%s`, sealed_proof_ok=%t, AccordBundle verified offline).",
 			rec.GateID, rec.Phase, winner, rec.SealedProofOK)
+		if rec.ThresholdT > 0 {
+			partialCnt := 0
+			if v3Rec, vErr := e.Swarms.V3Accords().Record(swarmID, rec.GateID); vErr == nil && v3Rec != nil {
+				partialCnt = v3Rec.PartialCount
+			}
+			txt += fmt.Sprintf(" [threshold=(%d,%d) partials=%d]", rec.ThresholdT, rec.ThresholdN, partialCnt)
+		}
+		if gs := formatGuardStatusesBrief(rec.GuardStatuses); gs != "" {
+			txt += " " + gs
+		}
+		if len(rec.ActuatedResults) > 0 {
+			last := rec.ActuatedResults[len(rec.ActuatedResults)-1]
+			txt += fmt.Sprintf(" [actuated=%t kind=%s", last.Actuated, last.BindingKind)
+			if last.CreatedTaskName != "" {
+				txt += fmt.Sprintf(" task=%s", last.CreatedTaskName)
+			}
+			if len(last.ProtocolIDs) > 0 {
+				txt += fmt.Sprintf(" protocols=%d", len(last.ProtocolIDs))
+			}
+			if last.AppliedDisposition != "" {
+				txt += fmt.Sprintf(" disposition=%s", last.AppliedDisposition)
+			}
+			txt += "]"
+		}
 		return rec, txt, nil
 
 	case "nex_accord_attest":
 		gateID := strArg(args, "gate_id")
-		taskName := strArg(args, "task_name")
-		rec, err := e.Swarms.AttestAccordEvidence(swarmID, callerConvID, gateID, taskName)
+		slotKey := nonEmpty(strArg(args, "task_name"), nonEmpty(strArg(args, "evidence_id"), strArg(args, "protocol_id")))
+		rec, err := e.Swarms.AttestAccordEvidence(swarmID, callerConvID, gateID, slotKey)
 		if err != nil {
 			return nil, "", err
 		}
-		txt := fmt.Sprintf("Attested verified TaskHandoff `%s` onto Accord `%s` (phase=%s, head=`%.12s`",
-			taskName, rec.GateID, rec.Phase, rec.Head)
+		txt := fmt.Sprintf("Attested verified evidence `%s` onto Accord `%s` (phase=%s, head=`%.12s`",
+			slotKey, rec.GateID, rec.Phase, rec.Head)
 		if rec.Phase != nex.AccordPhaseOpen && rec.Outcome != nil && rec.Outcome.WinningOptionID != "" {
 			txt += fmt.Sprintf(", winner=`%s`", rec.Outcome.WinningOptionID)
 		}
 		txt += ")."
+		if gs := formatGuardStatusesBrief(rec.GuardStatuses); gs != "" {
+			txt += " " + gs
+		}
 		return rec, txt, nil
 
 	case "nex_board_post":
@@ -560,15 +841,98 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 	case "nex_workspace":
 		return e.dispatchWorkspace(ctx, callerConvID, callerRootConvID, args)
 
+	case "nex_proof_export":
+		return e.dispatchProofExport(swarmID, args)
+
+	case "nex_external_effect":
+		return e.dispatchExternalEffect(ctx, swarmID, callerConvID, args)
+
+	case "nex_federation_peers":
+		return e.dispatchFederationPeers(ctx, args)
+
+	case "nex_budget_transfer":
+		var req swarm.BudgetTransferRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		req.SwarmID = swarmID
+		req.CallerConvID = callerConvID
+		res, err := e.Swarms.BudgetTransfer(req)
+		if err != nil {
+			return nil, "", err
+		}
+		var txt string
+		if res.Receipt != nil {
+			txt = fmt.Sprintf("ChargeLedger `%s`: %d tokens `%s` -> `%s` (seq=%d, child_grants=%d/%d, conservation=%t, signed=%t, hash=`%.12s`, state_root=`%.12s`).",
+				res.Action, res.Receipt.Amount, res.Receipt.FromScope, res.Receipt.ToScope,
+				res.Seq, res.ChildGrantsTotal, res.RootMaxTokens, res.ConservationOK, res.Receipt.Signed,
+				res.Receipt.Hash, res.StateRoot)
+		} else {
+			txt = fmt.Sprintf("ChargeLedger `status` (root=`%s`, max=%d, child_grants=%d, seq=%d, conservation=%t, receipt_chain=%t, state_root=`%.12s`).",
+				res.RootSwarmID, res.RootMaxTokens, res.ChildGrantsTotal, res.Seq,
+				res.ConservationOK, res.ReceiptChainOK, res.StateRoot)
+		}
+		return res, txt, nil
+
+	case "nex_steer":
+		var req swarm.SteerRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		req.SwarmID = swarmID
+		req.CallerConvID = callerConvID
+		res, err := e.Swarms.Steer(req)
+		if err != nil {
+			return nil, "", err
+		}
+		var txt string
+		switch res.Action {
+		case "set":
+			d := res.Directive.Signed.Directive
+			txt = fmt.Sprintf("Signed steering directive `%s` (L%d op=%s epoch=%d pri=%d, payload=`%.12s`, L0=`%.12s`).",
+				d.DirectiveID, d.Layer, d.Op, d.Epoch, d.Priority, d.PayloadSHA256, res.ConstitutionalL0Hash)
+		case "revoke":
+			d := res.Directive.Signed.Directive
+			txt = fmt.Sprintf("Revoked steering directive `%s` (L%d epoch=%d, L0=`%.12s`).",
+				d.DirectiveID, d.Layer, d.Epoch, res.ConstitutionalL0Hash)
+		case "compose":
+			txt = fmt.Sprintf("Composed steering context stack: **%d** active layer(s), eff=`%.12s`, L0=`%.12s`.",
+				len(res.Layers), res.EffectiveContextHash, res.ConstitutionalL0Hash)
+			if res.RenderedContext != "" {
+				txt += "\n" + res.RenderedContext
+			}
+		default:
+			txt = fmt.Sprintf("Steering directives for `%s`: **%d** persisted (epoch=%d, L0=`%.12s`).",
+				res.SwarmID, len(res.Directives), res.SteeringEpoch, res.ConstitutionalL0Hash)
+		}
+		return res, txt, nil
+
 	default:
 		return nil, "", fmt.Errorf("unknown nectere MCP tool %q", name)
 	}
+}
+
+// autoAssignTaskCostTier auto-classifies an unset ("" or "auto") CostTier on req
+// via swarm.SuggestAutoTaskCostTier before task creation, returning the auto-assigned
+// canonical tier ("trivial" or "standard") or "" when CostTier was explicit or unclassified.
+func autoAssignTaskCostTier(req *swarm.CreateTaskRequest) string {
+	if req == nil || swarm.NormalizeCostTier(req.CostTier) != "" {
+		return ""
+	}
+	tier := swarm.NormalizeCostTier(swarm.SuggestAutoTaskCostTier(req.Name, req.Purpose, req.ReadOnly))
+	if tier != "" {
+		req.CostTier = tier
+	}
+	return tier
 }
 
 func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	topStrategy := strings.ToLower(strArg(args, "witness_strategy"))
 	topCount := intArg(args, "witness_count")
 	topAllowSpillover, _ := args["allow_spillover"].(bool)
+	topAnnealingMode := strArg(args, "annealing_mode")
+	topTransport := strArg(args, "transport")
+	topComlinkPeer := strArg(args, "comlink_peer")
 	topScopedPaths := strSliceArg(args, "scoped_paths")
 	topIncludeDirty := boolArg(args, "include_dirty_paths")
 	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
@@ -629,8 +993,13 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						Name:               mName,
 						Role:               p.Role,
 						Agent:              p.Agent,
+						QuotaClass:         p.QuotaClass,
+						Permissions:        append([]string(nil), p.Permissions...),
+						CapabilityTags:     append([]string(nil), p.CapabilityTags...),
 						Model:              p.Model,
 						Workspace:          p.Workspace,
+						Transport:          nonEmpty(p.Transport, topTransport),
+						ComlinkPeer:        nonEmpty(p.ComlinkPeer, topComlinkPeer),
 						ForkFrom:           p.ForkFrom,
 						PermissionPolicy:   p.PermissionPolicy,
 						Brief:              brief,
@@ -642,6 +1011,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						StartParked:        p.StartParked,
 						StartImmediate:     p.StartImmediate,
 						AllowSpillover:     p.AllowSpillover || topAllowSpillover,
+						AnnealingMode:      nonEmpty(p.AnnealingMode, topAnnealingMode),
+						ExplicitModelPin:   p.ExplicitModelPin,
 						Subscriptions:      p.Subscriptions,
 						ScopedPaths:        scoped,
 						IncludeDirtyPaths:  incDirty,
@@ -708,6 +1079,15 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				}
 				if topAllowSpillover && !mixedReq.Members[i].AllowSpillover {
 					mixedReq.Members[i].AllowSpillover = true
+				}
+				if mixedReq.Members[i].AnnealingMode == "" && topAnnealingMode != "" {
+					mixedReq.Members[i].AnnealingMode = topAnnealingMode
+				}
+				if mixedReq.Members[i].Transport == "" && topTransport != "" {
+					mixedReq.Members[i].Transport = topTransport
+				}
+				if mixedReq.Members[i].ComlinkPeer == "" && topComlinkPeer != "" {
+					mixedReq.Members[i].ComlinkPeer = topComlinkPeer
 				}
 				if len(mixedReq.Members[i].ScopedPaths) == 0 && len(topScopedPaths) > 0 {
 					mixedReq.Members[i].ScopedPaths = topScopedPaths
@@ -819,6 +1199,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 					Name:               fmt.Sprintf("%s-%d", base, i+1),
 					Role:               batchReq.Role,
 					Agent:              batchReq.Agent,
+					QuotaClass:         batchReq.QuotaClass,
+					Permissions:        append([]string(nil), batchReq.Permissions...),
+					CapabilityTags:     append([]string(nil), batchReq.CapabilityTags...),
 					Model:              batchReq.Model,
 					Workspace:          batchReq.Workspace,
 					Transport:          transport,
@@ -835,6 +1218,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 					StartParked:        batchReq.StartParked,
 					StartImmediate:     batchReq.StartImmediate,
 					AllowSpillover:     batchReq.AllowSpillover || topAllowSpillover,
+					AnnealingMode:      nonEmpty(batchReq.AnnealingMode, topAnnealingMode),
+					ExplicitModelPin:   batchReq.ExplicitModelPin,
 					Subscriptions:      append([]string(nil), batchReq.Subscriptions...),
 					ScopedPaths:        append([]string(nil), topScopedPaths...),
 					IncludeDirtyPaths:  topIncludeDirty,
@@ -1074,7 +1459,8 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		if rawCascade, hasCascade := args["cascade"]; hasCascade && rawCascade != nil {
 			cascade = boolArg(args, "cascade")
 		}
-		snap, err := e.Swarms.FinishSwarmWithCascade(ctx, swarmID, callerConvID, strArg(args, "status"), killMembers, cascade)
+		force := boolArg(args, "force")
+		snap, err := e.Swarms.FinishSwarmWithForce(ctx, swarmID, callerConvID, strArg(args, "status"), killMembers, cascade, force)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1084,6 +1470,9 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		}
 		if cascade {
 			txt += " (cascade=true)"
+		}
+		if force {
+			txt += " (force=true)"
 		}
 		txt += "."
 		return snap, txt, nil
@@ -1122,8 +1511,55 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		txt := fmt.Sprintf("Merged child worktree `%s` (branch `%s`) into parent worktree.", wtInfo.Path, wtInfo.Branch)
 		return wtInfo, txt, nil
 
+	case "dismiss_attention":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only @coordinator (or an ancestor @coordinator) may dismiss attention events")
+		}
+		ev, err := e.Swarms.DismissSwarmAttention(swarmID, callerConvID, strArg(args, "event_id"), strArg(args, "reason"))
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Dismissed attention event `%s` (%s): %s", ev.ID, ev.Kind, ev.Summary)
+		return ev, txt, nil
+
+	case "swap_stalled_witness":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only healer or @coordinator may invoke swap_stalled_witness")
+		}
+		res, err := e.Swarms.SwapStalledWitness(ctx, swarm.SwapStalledWitnessRequest{
+			SwarmID:            swarmID,
+			CallerConvID:       callerConvID,
+			TaskName:           strArg(args, "task_name"),
+			StalledWitness:     strArg(args, "stalled_witness"),
+			ReplacementWitness: strArg(args, "replacement_witness"),
+			Reason:             strArg(args, "reason"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Swapped stalled witness @%s (%ds > 90s) -> @%s on task %q (gen %d -> %d; receipt=%s).",
+			res.StalledWitness, res.StalledSeconds, res.ReplacementWitness, res.Task.Name, res.PriorGeneration, res.NewGeneration, shortReceiptHash(res.Receipt.ReceiptHash))
+		return res, txt, nil
+
+	case "break_review_pin_livelock":
+		if strings.TrimSpace(callerConvID) == "" {
+			return nil, "", errors.New("only healer or @coordinator may invoke break_review_pin_livelock")
+		}
+		res, err := e.Swarms.BreakReviewPinLivelock(ctx, swarm.BreakReviewPinLivelockRequest{
+			SwarmID:      swarmID,
+			CallerConvID: callerConvID,
+			TaskName:     strArg(args, "task_name"),
+			Reason:       strArg(args, "reason"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Dropped contested review_pin on task %q (paths=%s, unblocked=%s; receipt=%s).",
+			res.Task.Name, strings.Join(res.DroppedPaths, ","), nonEmpty(strings.Join(res.UnblockedWriters, ","), "none"), shortReceiptHash(res.Receipt.ReceiptHash))
+		return res, txt, nil
+
 	default:
-		return nil, "", fmt.Errorf("unknown nex_worker_manage action %q (want models, switch_model, kill, finish, prune, or merge_child)", action)
+		return nil, "", fmt.Errorf("unknown nex_worker_manage action %q (want models, switch_model, kill, finish, prune, merge_child, dismiss_attention, swap_stalled_witness, or break_review_pin_livelock)", action)
 	}
 }
 
@@ -1267,6 +1703,12 @@ func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[str
 	}
 	txt := fmt.Sprintf("Committed WorkReport on `%s` (outcome=%s, digest=`%.16s`, head=`%.12s`). Witnesses (@%s) woken for independent review.",
 		rec.Name, rec.ReportOutcome, dig, rec.ProtocolHead, strings.Join(rec.RequiredWitnesses, ",@"))
+	if rec.StreamingRootDigest != "" {
+		txt += fmt.Sprintf(" [streaming chunks=%d root=`%.12s`]", rec.StreamingChunks, rec.StreamingRootDigest)
+	}
+	if rec.ProtocolVersion >= swarm.ProtocolVersionV3 {
+		txt += fmt.Sprintf(" [protocol=v%d stage=`%s`]", rec.ProtocolVersion, rec.CausalStageID)
+	}
 
 	out := map[string]any{
 		"task": rec,
@@ -1445,6 +1887,12 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 		}
 	}
 	txt := fmt.Sprintf("Recorded signed WitnessReview (%s) on `%s` (head=`%.12s`).", verdict, rec.Name, rec.ProtocolHead)
+	if len(rec.Reviews) > 0 {
+		lastRev := rec.Reviews[len(rec.Reviews)-1]
+		if lastRev.ReviewSeverity != "" {
+			txt += fmt.Sprintf(" [severity=%s score=%.2f]", lastRev.ReviewSeverity, lastRev.ReviewScore)
+		}
+	}
 	if rec.Status == swarm.TaskStatusAccepted {
 		txt += " Auto-settled -> **accepted** (handoff verified offline)."
 	} else if rec.Status == swarm.TaskStatusActive && rec.Generation > 1 {
@@ -1525,13 +1973,60 @@ func (e *Executor) dispatchTaskResolve(swarmID, callerConvID string, args map[st
 		return rec, txt, nil
 	}
 	txt := fmt.Sprintf("Finalized task `%s` -> **%s** (result_hash=`%.16s`, verified offline).", rec.Name, rec.Outcome, rec.ResultHash)
+	if rec.ResolutionDisposition != "" && rec.ResolutionDisposition != "continue" && rec.ResolutionDisposition != "retry" {
+		txt += fmt.Sprintf(" [disposition=%s]", rec.ResolutionDisposition)
+	}
+	if len(rec.SuccessorSpecs) > 0 {
+		txt += fmt.Sprintf(" [successor_specs=%d]", len(rec.SuccessorSpecs))
+	}
 	return rec, txt, nil
+}
+
+func (e *Executor) dispatchProofExport(swarmID string, args map[string]any) (any, string, error) {
+	var req swarm.V3ExportProofsRequest
+	if err := remarshal(args, &req); err != nil {
+		return nil, "", err
+	}
+	req.SwarmID = swarmID
+	wantV3 := req.IncludeV3Proofs || req.VerifyCausalSoD || req.VerifyEpochChain ||
+		req.IncludeStreamingReports || req.IncludeProtocolV3 || req.IncludeThresholdAccords ||
+		e.Swarms.HasV3Artifacts(swarmID)
+	if !wantV3 {
+		bundle, err := e.Swarms.ExportSwarmProofs(req.ExportProofsRequest)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Exported offline-verifiable proofs for `%s` (all_verified=%t, task_handoffs=%d, accord_bundles=%d, evidence_protocol_bundles=%d, child_rollups=%d).",
+			bundle.SwarmID, bundle.AllVerified, len(bundle.TaskHandoffs), len(bundle.AccordBundles), len(bundle.EvidenceProtocolBundles), len(bundle.ChildRollups))
+		return bundle, txt, nil
+	}
+	v3Bundle, err := e.Swarms.ExportSwarmProofsWithV3(req)
+	if err != nil {
+		return nil, "", err
+	}
+	txt := fmt.Sprintf("Exported Nexum v3.0.0 offline-verifiable proofs for `%s` (all_verified=%t, task_handoffs=%d, accord_bundles=%d, streaming=%d, causal_sod_verified=%t, epoch_chain_verified=%t, epoch_height=%d).",
+		v3Bundle.SwarmID, v3Bundle.AllVerified, len(v3Bundle.TaskHandoffs), len(v3Bundle.AccordBundles),
+		len(v3Bundle.StreamingWorkReports), v3Bundle.CausalSoDVerified, v3Bundle.EpochChainVerified, v3Bundle.EpochHeight)
+	return v3Bundle, txt, nil
+}
+
+func formatGuardStatusesBrief(guards []nex.OptionGuardStatus) string {
+	if len(guards) == 0 {
+		return ""
+	}
+	passed := 0
+	for _, g := range guards {
+		if g.Passed {
+			passed++
+		}
+	}
+	return fmt.Sprintf("[guards=%d/%d passed]", passed, len(guards))
 }
 
 func (e *Executor) dispatchAccordPropose(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	gateID := strArg(args, "gate_id")
-	if boolArg(args, "close_proposals") {
-		rec, err := e.Swarms.CloseAccordProposals(swarm.CloseProposalsRequest{
+	if boolArg(args, "close_proposals") || boolArg(args, "freeze_proposals") {
+		rec, err := e.Swarms.FreezeSwarmAccordProposals(swarm.CloseProposalsRequest{
 			SwarmID:      swarmID,
 			CallerConvID: callerConvID,
 			GateID:       gateID,
@@ -1540,7 +2035,11 @@ func (e *Executor) dispatchAccordPropose(swarmID, callerConvID string, args map[
 		if err != nil {
 			return nil, "", err
 		}
-		return rec, fmt.Sprintf("Closed proposal window on Accord `%s` (%d candidate options now open for voting).", rec.GateID, len(rec.Options)), nil
+		txt := fmt.Sprintf("Closed/frozen proposal window on Accord `%s` (%d candidate options now open for voting).", rec.GateID, len(rec.Options))
+		if rec.FreezeCommitmentDigest != "" {
+			txt += fmt.Sprintf(" [freeze_commitment=`%.12s`]", rec.FreezeCommitmentDigest)
+		}
+		return rec, txt, nil
 	}
 
 	normalizeRoleReqField(args, "extra_mandatory_roles")
@@ -1883,9 +2382,19 @@ func parseArtifactDigestItems(raw any, defaultSwarmID string) []artifactDigestRe
 
 func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	slot := strArg(args, "slot")
-	maxBytes := intFromAny(args["max_bytes"])
-	if maxBytes < 0 {
-		maxBytes = 0
+	maxBytes := DefaultArtifactReadMaxBytes
+	if rawMax, hasMax := args["max_bytes"]; hasMax && rawMax != nil {
+		parsed := intFromAny(rawMax)
+		switch {
+		case parsed < 0:
+			// Explicit negative (e.g. max_bytes=-1) requests unbounded full-artifact read.
+			maxBytes = 0
+		case parsed > 0:
+			maxBytes = parsed
+		default:
+			// max_bytes=0 uses the authoritative 64 KiB default.
+			maxBytes = DefaultArtifactReadMaxBytes
+		}
 	}
 	offset := intFromAny(args["offset"])
 	if offset < 0 {
@@ -2112,6 +2621,15 @@ func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.Sw
 	fmt.Fprintf(&b, "## Nexum Swarm: %s (`%s`)\n", snap.Title, snap.SwarmID)
 	fmt.Fprintf(&b, "- **Status:** %s | **GoalID:** `%.16s` | **PlanHead:** `%.16s` | **Board Head:** #%d\n",
 		snap.Status, snap.NexumGoalID, snap.NexumPlanHead, snap.BoardSeq)
+	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
+		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.EpochHeight > 0 {
+		fmt.Fprintf(&b, "- **Nexum v3:** protocol=`v%d` | goal_store=`%s` | consensus=`%s`",
+			max(snap.ProtocolVersion, 2), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
+		if snap.EpochHeight > 0 {
+			fmt.Fprintf(&b, " | epoch=#%d root=`%.12s`", snap.EpochHeight, snap.StateRoot)
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("\n### Members\n")
 	memberNames := make([]string, 0, len(snap.Members))
 	for name := range snap.Members {
@@ -2161,8 +2679,27 @@ func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.Sw
 			for _, bl := range ac.Ballots {
 				votersCast[bl.Voter] = struct{}{}
 			}
-			fmt.Fprintf(&b, "- `%s` (%s): **%s** (voters=%d/%d, winner=%s)\n",
+			fmt.Fprintf(&b, "- `%s` (%s): **%s** (voters=%d/%d, winner=%s)",
 				ac.GateID, ac.Privacy, ac.Phase, len(votersCast), len(ac.Voters), winner)
+			if gs := formatGuardStatusesBrief(ac.GuardStatuses); gs != "" {
+				fmt.Fprintf(&b, " %s", gs)
+			}
+			if len(ac.ActuatedResults) > 0 {
+				fmt.Fprintf(&b, " [actuated=%d]", len(ac.ActuatedResults))
+			}
+			b.WriteString("\n")
+		}
+	}
+	var pendingAttns []swarm.AttentionEvent
+	for _, ev := range snap.Attention {
+		if ev.Pending {
+			pendingAttns = append(pendingAttns, ev)
+		}
+	}
+	if len(pendingAttns) > 0 {
+		b.WriteString("\n### Pending Attention\n")
+		for _, ev := range pendingAttns {
+			fmt.Fprintf(&b, "- `%s` (%s): %s\n", ev.ID, ev.Kind, ev.Summary)
 		}
 	}
 	return b.String()
@@ -2214,7 +2751,8 @@ func normalizeMapKeysCase(m map[string]any, note func(string)) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		sk := camelOrPascalToSnake(k)
+		trimmed := strings.TrimSpace(k)
+		sk := camelOrPascalToSnake(trimmed)
 		if sk == k {
 			continue
 		}
@@ -2226,10 +2764,14 @@ func normalizeMapKeysCase(m map[string]any, note func(string)) {
 	}
 }
 
-// normalizeToolArgs rewrites common lightweight-model argument aliases and
-// PascalCase/camelCase keys to canonical snake_case parameter names without
-// mutating the caller's nested maps.
+// normalizeToolArgs rewrites common lightweight-model argument aliases,
+// PascalCase/camelCase keys, dotted paths, numeric slot indices, and stringified
+// scalar/array coercions to canonical schema types while returning structured
+// actionable hints on invalid schema inputs.
 func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
+	if args == nil {
+		return nil, nil
+	}
 	var notes []string
 	var normErr error
 	note := func(s string) {
@@ -2241,7 +2783,10 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		notes = append(notes, s)
 	}
 	normalizeMapKeysCase(args, note)
-	for _, arrayKey := range []string{"tasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "options", "task_names", "digests", "context_refs"} {
+	expandDottedArgPaths(args, note)
+	arrayContainerKeys := []string{"tasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "options", "task_names", "digests", "context_refs", "streaming_checkpoints", "threshold_authorities", "authority_members"}
+	preCoerceArrayContainers(name, args, arrayContainerKeys, note)
+	for _, arrayKey := range arrayContainerKeys {
 		rewriteNestedMaps(args, arrayKey, func(item map[string]any) {
 			normalizeMapKeysCase(item, note)
 		})
@@ -2316,8 +2861,14 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		aliasStr(args, "gate_id", "accord_id", "accord_name", "accord_gate_id")
 		aliasStr(args, "option_id", "choice", "option")
 		aliasStr(args, "veto_option_id", "veto_option")
+	case "nex_accord_open":
+		aliasAny(args, "evidence_protocols", "protocol_evidence")
 	case "nex_accord_propose", "nex_accord_resolve", "nex_accord_attest":
 		aliasStr(args, "gate_id", "accord_id", "accord_name", "accord_gate_id")
+	case "nex_proof_export":
+		aliasAny(args, "task_names", "tasks")
+		aliasAny(args, "accord_gate_ids", "gate_ids", "accords")
+		aliasAny(args, "include_children", "recursive")
 	case "nex_board_post":
 		aliasStr(args, "text", "message", "content")
 	case "nex_worker_spawn":
@@ -2363,8 +2914,42 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 			normalizeMapKeysCase(cp, note)
 			args["artifact_ref"] = cp
 		}
+	case "nex_external_effect":
+		aliasStr(args, "accord_gate_id", "gate_id")
+		aliasStr(args, "effect_id", "id")
+		aliasStr(args, "namespace", "destination", "dest")
+		aliasAny(args, "payload", "params", "parameters")
+	case "nex_federation_peers":
+		aliasStr(args, "target_family", "family", "model_family")
+		aliasStr(args, "target_bucket", "bucket")
+		aliasStr(args, "preferred_role", "role", "role_hint")
+		aliasAny(args, "require_verified_profile", "require_verified")
+	case "nex_budget_transfer":
+		aliasStr(args, "from_swarm_id", "from")
+		aliasStr(args, "to_swarm_id", "to")
+		aliasStr(args, "reason", "rationale")
+	case "nex_steer":
+		aliasStr(args, "content", "payload", "text")
+		aliasStr(args, "directive_id", "id")
+		aliasStr(args, "reason", "rationale")
+		for _, subKey := range []string{"selector", "profile"} {
+			if sub, ok := args[subKey].(map[string]any); ok {
+				cp := make(map[string]any, len(sub))
+				for k, v := range sub {
+					cp[k] = v
+				}
+				normalizeMapKeysCase(cp, note)
+				args[subKey] = cp
+			}
+		}
 	}
-	return notes, normErr
+	if normErr != nil {
+		return notes, normErr
+	}
+	if coerceErr := coerceToolArgs(name, args, note); coerceErr != nil {
+		return notes, coerceErr
+	}
+	return notes, nil
 }
 
 func rewriteNestedMaps(args map[string]any, key string, fn func(map[string]any)) {
@@ -3107,4 +3692,291 @@ func truncateWorkspaceText(s string, max int) string {
 		return s[:max]
 	}
 	return s[:max-3] + "..."
+}
+
+func shortReceiptHash(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]any) (any, string, error) {
+	q := swarm.FederationPeerQuery{
+		TargetFamily:           strArg(args, "target_family"),
+		TargetBucket:           strArg(args, "target_bucket"),
+		PreferredRole:          strArg(args, "preferred_role"),
+		RequireGitRef:          boolArg(args, "require_git_ref"),
+		RequireOnline:          boolArg(args, "require_online"),
+		RequireVerifiedProfile: boolArg(args, "require_verified_profile"),
+		MinFreeSlots:           intArg(args, "min_free_slots"),
+		IncludeOffline:         boolArg(args, "include_offline"),
+		RefreshProfiles:        boolArg(args, "refresh_profiles"),
+		Limit:                  intArg(args, "limit"),
+	}
+	if staleSec := intArg(args, "max_staleness_sec"); staleSec > 0 {
+		q.MaxStaleness = time.Duration(staleSec) * time.Second
+	}
+	snap, err := e.Swarms.ListFederationPeers(ctx, q)
+	if err != nil {
+		return nil, "", err
+	}
+	var b strings.Builder
+	if !snap.Configured {
+		b.WriteString("Comlink federation bridge is not configured on this daemon (0 peers).")
+		return snap, b.String(), nil
+	}
+	fmt.Fprintf(&b, "Comlink Federation Peers: %d total (%d eligible) | max_calls=%d dual_lane=%v outcomes_v1=%v",
+		snap.Count, snap.EligibleCount, snap.MaxCalls, snap.DualLaneEnabled, snap.OutcomesNegotiated)
+	if snap.SelfNumber != "" {
+		shortSelf := snap.SelfNumber
+		if len(shortSelf) > 16 {
+			shortSelf = shortSelf[:16]
+		}
+		fmt.Fprintf(&b, " self=%s", shortSelf)
+	}
+	b.WriteString("\n")
+	for _, p := range snap.Peers {
+		status := "ineligible"
+		if p.Eligible {
+			status = "eligible"
+		} else if p.IneligibleReason != "" {
+			status = "ineligible:" + p.IneligibleReason
+		}
+		fmt.Fprintf(&b, "- `%s` state=%s (%s) score=%d slots=%d/%d role=%s dual_lane=%v",
+			p.PeerShortID, p.State, status, p.Score, p.FreeSlots, p.MaxLocalWorkers, nonEmpty(p.RoleHint, "general"), p.DualLaneActive)
+		if p.ProfileName != "" {
+			fmt.Fprintf(&b, " profile=%q(verified=%v)", p.ProfileName, p.ProfileVerified)
+		}
+		if p.SupportsGitRefRemote {
+			b.WriteString(" git_ref=true")
+		}
+		if p.RTTMs > 0 {
+			fmt.Fprintf(&b, " rtt=%dms", p.RTTMs)
+		}
+		b.WriteString("\n")
+	}
+	return snap, b.String(), nil
+}
+
+// enforceExecBatchSwarmScope rejects any per-item swarm_id inside batch MCP
+// argument arrays (reviews[], claims[], task_names[], digests[]) that attempts
+// to escape the exec token's boundSwarmID.
+func enforceExecBatchSwarmScope(args map[string]any, boundSwarmID string) error {
+	for _, field := range []string{"reviews", "claims", "task_names", "digests"} {
+		raw, ok := args[field]
+		if !ok || raw == nil {
+			continue
+		}
+		items, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		for i, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if itemSwarm := strings.TrimSpace(strArg(m, "swarm_id")); itemSwarm != "" && itemSwarm != boundSwarmID {
+				return fmt.Errorf("exec token scope mismatch: %s[%d].swarm_id=%q escapes bound swarm %q", field, i, itemSwarm, boundSwarmID)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Executor) dispatchExternalEffect(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	if strings.TrimSpace(callerConvID) == "" {
+		return nil, "", errors.New("caller_conv_id is required for nex_external_effect")
+	}
+	dryRun := boolArg(args, "dry_run")
+	namespace := strArg(args, "namespace")
+	effectType := strArg(args, "effect_type")
+	effectiveNS := nonEmpty(namespace, effectType)
+	effectID := strArg(args, "effect_id")
+	accordGateID := strArg(args, "accord_gate_id")
+	accordID := strArg(args, "accord_id")
+	accordHead := strArg(args, "accord_head")
+	winningOpt := strArg(args, "winning_option_id")
+	winningCommit := strArg(args, "winning_commitment")
+	idempotencyKey := strArg(args, "idempotency_key")
+	target := strArg(args, "target")
+	taskName := strArg(args, "task_name")
+	evidence := strArg(args, "evidence")
+	phaseFilter := strArg(args, "phase")
+
+	action := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+	if action == "" {
+		if dryRun {
+			action = swarm.EffectActionIntend
+		} else if effectiveNS != "" || accordID != "" || winningCommit != "" || effectID != "" {
+			action = swarm.EffectActionApply
+		} else {
+			return nil, "", errors.New("nex_external_effect requires action (intend | apply | status | list | reconcile)")
+		}
+	}
+
+	var payloadRaw json.RawMessage
+	if rawPayload, ok := args["payload"]; ok && rawPayload != nil {
+		if s, isStr := rawPayload.(string); isStr {
+			trimmed := strings.TrimSpace(s)
+			if trimmed != "" {
+				if json.Valid([]byte(trimmed)) {
+					payloadRaw = json.RawMessage(trimmed)
+				} else {
+					b, err := json.Marshal(trimmed)
+					if err != nil {
+						return nil, "", err
+					}
+					payloadRaw = json.RawMessage(b)
+				}
+			}
+		} else {
+			b, err := json.Marshal(rawPayload)
+			if err != nil {
+				return nil, "", err
+			}
+			payloadRaw = json.RawMessage(b)
+		}
+	}
+
+	enqueueReq := swarm.EnqueueExternalEffectRequest{
+		SwarmID:           swarmID,
+		CallerConvID:      callerConvID,
+		EffectID:          effectID,
+		Namespace:         effectiveNS,
+		Action:            nonEmpty(effectType, action),
+		AccordGateID:      accordGateID,
+		AccordID:          accordID,
+		AccordHead:        accordHead,
+		WinningOptionID:   winningOpt,
+		WinningCommitment: winningCommit,
+		TaskName:          taskName,
+		IdempotencyKey:    idempotencyKey,
+		EffectType:        effectType,
+		Target:            target,
+		Payload:           payloadRaw,
+		Evidence:          evidence,
+		DryRun:            dryRun,
+	}
+
+	switch action {
+	case swarm.EffectActionIntend:
+		rec, err := e.Swarms.EnqueueExternalEffect(ctx, enqueueReq)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Intended external effect `%s` (namespace=`%s`, phase=`%s`, digest=`%s`, dry_run=`%t`).",
+			rec.EffectID, rec.Namespace, rec.Phase, shortReceiptHash(rec.Digest), rec.DryRun)
+		return rec, txt, nil
+
+	case swarm.EffectActionApply:
+		hasSpecExtras := len(payloadRaw) > 0 || accordGateID != "" || accordID != "" || idempotencyKey != "" || target != "" || evidence != ""
+		if effectID != "" && !hasSpecExtras {
+			existing, gErr := e.Swarms.GetExternalEffect(swarmID, callerConvID, effectID)
+			if gErr == nil && existing != nil {
+				if dryRun {
+					txt := fmt.Sprintf("Dry-run external effect `%s` (namespace=`%s`, phase=`%s`, digest=`%s`).",
+						existing.EffectID, existing.Namespace, existing.Phase, shortReceiptHash(existing.Digest))
+					return existing, txt, nil
+				}
+				rec, err := e.Swarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
+					SwarmID:      swarmID,
+					CallerConvID: callerConvID,
+					EffectID:     effectID,
+					Namespace:    effectiveNS,
+				})
+				if err != nil {
+					return rec, "", err
+				}
+				txt := fmt.Sprintf("Applied external effect `%s` (namespace=`%s`, phase=`%s`, attempts=%d, fence_gen=%d, receipt=`%s`).",
+					rec.EffectID, rec.Namespace, rec.Phase, rec.Attempts, rec.FenceGeneration, shortReceiptHash(rec.ReceiptHash))
+				return rec, txt, nil
+			}
+			if errors.Is(gErr, swarm.ErrExternalEffectUnauthorized) || effectiveNS == "" {
+				return nil, "", gErr
+			}
+		}
+		intended, err := e.Swarms.EnqueueExternalEffect(ctx, enqueueReq)
+		if err != nil {
+			return nil, "", err
+		}
+		if dryRun {
+			txt := fmt.Sprintf("Dry-run external effect `%s` (namespace=`%s`, phase=`%s`, digest=`%s`).",
+				intended.EffectID, intended.Namespace, intended.Phase, shortReceiptHash(intended.Digest))
+			return intended, txt, nil
+		}
+		rec, err := e.Swarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
+			SwarmID:      swarmID,
+			CallerConvID: callerConvID,
+			EffectID:     intended.EffectID,
+			Namespace:    intended.Namespace,
+		})
+		if err != nil {
+			return rec, "", err
+		}
+		txt := fmt.Sprintf("Applied external effect `%s` (namespace=`%s`, phase=`%s`, attempts=%d, fence_gen=%d, receipt=`%s`).",
+			rec.EffectID, rec.Namespace, rec.Phase, rec.Attempts, rec.FenceGeneration, shortReceiptHash(rec.ReceiptHash))
+		return rec, txt, nil
+
+	case swarm.EffectActionStatus:
+		if effectID == "" && idempotencyKey != "" && effectiveNS != "" {
+			effectID = swarm.DeriveExternalEffectID(effectiveNS, "", idempotencyKey, "", target, "")
+		}
+		if effectID == "" {
+			return nil, "", errors.New("effect_id is required for nex_external_effect action=\"status\"")
+		}
+		rec, err := e.Swarms.GetExternalEffect(swarmID, callerConvID, effectID)
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("External effect `%s`: phase=`%s` (adapter=`%s`, namespace=`%s`, attempts=%d, confirmed=`%t`, fence_gen=%d, digest=`%s`)",
+			rec.EffectID, rec.Phase, rec.AdapterPhase, rec.Namespace, rec.Attempts, rec.Confirmed, rec.FenceGeneration, shortReceiptHash(rec.Digest))
+		if rec.QuarantineReason != "" {
+			txt += fmt.Sprintf(" [quarantined: %s]", rec.QuarantineReason)
+		}
+		return rec, txt, nil
+
+	case swarm.EffectActionList:
+		recs, err := e.Swarms.ListExternalEffects(swarmID, callerConvID, effectiveNS, phaseFilter)
+		if err != nil {
+			return nil, "", err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "External effects for `%s` (**%d** record(s)):\n", swarmID, len(recs))
+		for _, r := range recs {
+			fmt.Fprintf(&b, "- `%s` [%s] phase=`%s` attempts=%d confirmed=%t fence_gen=%d digest=`%s`",
+				r.EffectID, r.Namespace, r.Phase, r.Attempts, r.Confirmed, r.FenceGeneration, shortReceiptHash(r.Digest))
+			if r.QuarantineReason != "" {
+				fmt.Fprintf(&b, " (quarantined: %s)", r.QuarantineReason)
+			}
+			b.WriteString("\n")
+		}
+		return map[string]any{"count": len(recs), "effects": recs}, b.String(), nil
+
+	case swarm.EffectActionReconcile:
+		reconcileNS := nonEmpty(effectiveNS, "*")
+		if _, err := e.Swarms.AuthorizeExternalEffectCaller(swarmID, callerConvID, swarm.EffectActionReconcile, reconcileNS); err != nil {
+			return nil, "", err
+		}
+		var (
+			rep *swarm.ReconcileEffectsReport
+			err error
+		)
+		if effectiveNS != "" {
+			rep, err = e.Swarms.ReconcilePendingEffectsForNamespace(ctx, swarmID, effectiveNS)
+		} else {
+			rep, err = e.Swarms.ReconcilePendingEffects(ctx, swarmID)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Reconciled pending effects for `%s` (fence_gen=%d, checked=%d, confirmed=%d, replayed=%d, quarantined=%d).",
+			rep.SwarmID, rep.FenceGeneration, rep.Checked, rep.Confirmed, rep.Replayed, rep.Quarantined)
+		return rep, txt, nil
+
+	default:
+		return nil, "", fmt.Errorf("unsupported nex_external_effect action %q (want intend, apply, status, list, or reconcile)", action)
+	}
 }

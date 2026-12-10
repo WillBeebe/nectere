@@ -3,7 +3,7 @@
   const {
     qs, trim, esc, sentenceCase, formatStatusLabel, formatShortTime,
     formatDateTime, elapsedBetween, shortModelLabel, formatModelMetaCompact,
-    formatModelTooltip, resolveModelMeta, redactPaths,
+    formatModelTooltip, resolveModelMeta, compactModelTag, resolveModelBadge, redactPaths,
     dagNodeBucket, accordBucket, glyphIdForBucket, toneForBucket,
     pillClassForBucket, glyphHtml, renderTokenPopover,
   } = N.fmt;
@@ -371,7 +371,8 @@
       (r.events || []).length,
       r.error || '',
       N.state.dagMode,
-      Object.values(r.nodes || {}).map((n) => `${n.id}:${n.status}:${n.outcome || ''}:${n.turns || 0}:${n.model_enum || ''}:${n.model_label || ''}:${n.bucket_id || ''}:${n.fallback_from_3p ? 1 : 0}`).sort().join(','),
+      N.ui?.getModelIconPack?.() || 'elements',
+      Object.values(r.nodes || {}).map((n) => `${n.id}:${n.status}:${n.outcome || ''}:${n.turns || 0}:${n.model_enum || ''}:${n.model_label || ''}`).sort().join(','),
       Object.values(r.gates || {}).map((g) => `${g.id}:${g.status}:${g.winning_option || ''}`).sort().join(','),
     ].join('|');
 
@@ -465,8 +466,14 @@
       const nr = run?.nodes?.[n.id];
       const bucket = dagNodeBucket(nr);
       const label = n.name || n.id;
-      const modelTxt = shortModelLabel(nr?.model_label || n.model || 'Default');
-      const modelMeta = resolveModelMeta(N.state.models, nr?.model_enum, nr?.model_label || n.model, nr?.bucket_id);
+      const rawModelStr = nr?.model_label || n.model || '';
+      const modelMeta = resolveModelMeta(N.state.models, nr?.model_enum, rawModelStr || 'Default', nr?.bucket_id);
+      const modelTxt = shortModelLabel(nr?.model_label || modelMeta?.label || n.model || 'Default');
+      const modelInput = (nr?.model_enum || rawModelStr)
+        ? { model_enum: nr?.model_enum || modelMeta?.model_enum || '', model_label: nr?.model_label || '', label: modelMeta?.label || '', model: n.model || '' }
+        : '';
+      const modelBadge = modelInput ? resolveModelBadge(modelInput, N.state.models) : null;
+      const modelTag = modelBadge?.text || (modelInput ? compactModelTag(modelInput, N.state.models) : '');
       const modelTip = formatModelTooltip(modelMeta);
       let subtitle;
       if (run && nr) {
@@ -488,6 +495,8 @@
         tooltip: `${label} (${modelTxt}) — ${subtitle}${modelTip ? `\n${modelTip}` : ''}${nr?.conversation_id ? '\nDouble-click to open chat' : ''}`,
         bucket,
         convId: nr?.conversation_id || '',
+        modelTag,
+        modelBadge,
       });
     }
 
@@ -1096,6 +1105,15 @@
     pollActiveRun,
     closeInspector: closeDagInspector,
     updateTabTitle: updateDagTabTitle,
+    onPrefsChanged: () => {
+      N.state.lastDagRenderSig = '';
+      if (N.state.activeRun) {
+        renderActiveRun(true);
+      } else if (N.state.selectedPipelineId || N.state.pipelines?.length) {
+        const p = currentPipelineSummary();
+        renderDagTopology(p?.plan?.Pipeline || null, null, true);
+      }
+    },
     reflow: () => {
       if (qs('tab-run')?.classList.contains('active') && N.state.dagMode === 'graph') {
         ensureGraph().resize();

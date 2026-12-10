@@ -4,6 +4,9 @@
 
   N.state = {
     health: null,
+    federationMesh: null,
+    federationError: '',
+    federationUpdatedAt: 0,
     models: [],
     workspaceUris: [],
     streamMode: 'polling', // 'sse' | 'polling'
@@ -49,6 +52,9 @@
     expandedProofs: new Set(),
 
     // Memoization & usage caches
+    uiPrefs: {
+      modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements',
+    },
     lastSwarmRenderSig: '',
     lastMembersRenderSig: '',
     swarmUsage: null,
@@ -118,14 +124,98 @@
     }
   }
 
+  const FEDERATION_REFRESH_MS = 20000;
   let healthInFlight = false;
   let lastHealthAt = 0;
+  let federationInFlight = false;
+  let federationPendingForce = false;
+  let federationReqSeq = 0;
+  let lastFederationAt = 0;
+
+  async function refreshFederationPeers(force = false) {
+    if (!force && lastFederationAt > 0 && (Date.now() - lastFederationAt) < FEDERATION_REFRESH_MS) {
+      return;
+    }
+    if (federationInFlight) {
+      if (force) federationPendingForce = true;
+      return;
+    }
+    federationInFlight = true;
+    const reqSeq = ++federationReqSeq;
+    try {
+      const res = await N.api.fetch('/api/mcp/call', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'nex_federation_peers',
+          arguments: { include_offline: true },
+        }),
+      });
+      if (reqSeq !== federationReqSeq) return;
+      const snap = res?.structuredContent && typeof res.structuredContent === 'object'
+        ? res.structuredContent
+        : null;
+      const errMsg = res?.isError
+        ? String(res?.content?.[0]?.text || snap?.error || '').trim()
+        : (typeof snap?.error === 'string' ? snap.error.trim() : '');
+
+      if (res?.isError) {
+        const isStandaloneUnavailable = /mcp executor unavailable|swarm manager unavailable/i.test(errMsg);
+        if (isStandaloneUnavailable) {
+          N.state.federationMesh = null;
+          N.state.federationError = '';
+        } else if (
+          snap?.configured ||
+          N.state.federationMesh?.configured ||
+          N.ui?.isCredentialErrorText?.(errMsg) ||
+          /comlink|federation|circuit/i.test(errMsg)
+        ) {
+          N.state.federationMesh = snap || N.state.federationMesh || { configured: true, count: 0, eligible_count: 0, peers: [] };
+          N.state.federationError = errMsg || 'Comlink federation check failed';
+        } else {
+          N.state.federationMesh = null;
+          N.state.federationError = '';
+        }
+      } else if (snap && snap.configured) {
+        N.state.federationMesh = snap;
+        N.state.federationError = errMsg;
+      } else {
+        N.state.federationMesh = snap || null;
+        N.state.federationError = '';
+      }
+      N.state.federationUpdatedAt = Date.now();
+      lastFederationAt = N.state.federationUpdatedAt;
+    } catch (err) {
+      if (reqSeq !== federationReqSeq) return;
+      const msg = String(err?.message || '').trim();
+      const status = Number(err?.status || 0);
+      if (status === 404 || status === 501 || status === 503) {
+        N.state.federationMesh = null;
+        N.state.federationError = '';
+      } else if (N.state.federationMesh?.configured && N.ui?.isCredentialErrorText?.(msg)) {
+        N.state.federationError = msg;
+      } else if (!N.state.federationMesh?.configured) {
+        N.state.federationMesh = null;
+        N.state.federationError = '';
+      }
+      lastFederationAt = Date.now();
+    } finally {
+      federationInFlight = false;
+      N.ui.renderFederationMesh?.();
+      N.ui.updateFreshnessUI?.();
+      N.ui.syncConnectionBanner?.();
+      if (federationPendingForce) {
+        federationPendingForce = false;
+        void refreshFederationPeers(true);
+      }
+    }
+  }
 
   async function refreshHealth(force = false) {
-    if (healthInFlight) return;
     if (!force && N.state.streamMode === 'sse' && lastHealthAt > 0 && (Date.now() - lastHealthAt) < 30000) {
       return;
     }
+    void refreshFederationPeers(force);
+    if (healthInFlight) return;
     healthInFlight = true;
     const body = qs('freshness-popover-body');
     try {
@@ -162,10 +252,24 @@
     } catch (_) {}
   }
 
+  async function loadPrefs() {
+    if (!N.api?.getPrefs || !N.ui?.setModelIconPack) return;
+    const epochAtStart = N.ui.getPrefsEpoch?.() || 0;
+    try {
+      const data = await N.api.getPrefs();
+      if ((N.ui.getPrefsEpoch?.() || 0) !== epochAtStart) return;
+      const raw = data?.model_icon_pack ?? data?.modelIconPack;
+      if (raw) {
+        N.ui.setModelIconPack(raw, { persist: false, fromServer: true });
+      }
+    } catch (_) {}
+  }
+
   function syncNow() {
     N.ui.closeAllPopovers();
     refreshHealth(true);
     loadModels();
+    loadPrefs();
     if (qs('tab-swarm')?.classList.contains('active')) {
       N.swarm.refresh({ priority: 'high' });
       N.swarm.refreshUsage(true);
@@ -194,6 +298,8 @@
   N.switchTopTab = switchTopTab;
   N.switchSubTab = switchSubTab;
   N.refreshHealth = refreshHealth;
+  N.refreshFederationPeers = refreshFederationPeers;
+  N.loadPrefs = loadPrefs;
 
   // Bind global controls.
   N.ui.bindConfirmDialog();
@@ -223,7 +329,9 @@
   qs('btn-manual-sync')?.addEventListener('click', syncNow);
   qs('btn-retry-connection')?.addEventListener('click', syncNow);
   qs('btn-refresh-creds')?.addEventListener('click', () => N.api.requestCredentialRefresh());
+  qs('btn-popover-refresh-creds')?.addEventListener('click', () => N.api.requestCredentialRefresh());
 
+  N.ui.bindPrefsControls?.();
   N.swarm.bindEvents();
   N.dag.bindEvents();
 
@@ -398,6 +506,7 @@
   // Boot fetches (DAG pipelines/runs are deferred until switchTopTab('run')).
   refreshHealth(true);
   loadModels();
+  loadPrefs();
   N.swarm.refresh({ priority: 'high' }).then(() => {
     if (!N.api.isAuxView && !N.state.swarms.length) {
       switchTopTab('run');

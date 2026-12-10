@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func TestSwarm_BlockFastEarlyAutoEscalateWithoutWaitingForSiblingWitness(t *testing.T) {
@@ -79,7 +79,7 @@ func TestSwarm_BlockFastEarlyAutoEscalateWithoutWaitingForSiblingWitness(t *test
 	}
 
 	// ONLY v1 dissents (v2 NEVER reviews gen 1!): block_fast must immediately reject,
-	// auto-escalate w1 from flash-lite -> hydrogen-medium (EscalationRung=1), and lease gen 2!
+	// auto-escalate w1 from flash-lite -> flash-next (EscalationRung=1), and lease gen 2!
 	rev, err := mgr.WitnessReview(WitnessReviewRequest{
 		SwarmID: snap.SwarmID, CallerConvID: v1.ConversationID, TaskName: "dual_task",
 		Dissent: true, Assessment: "Found critical defect on line 1",
@@ -91,8 +91,8 @@ func TestSwarm_BlockFastEarlyAutoEscalateWithoutWaitingForSiblingWitness(t *test
 		t.Fatalf("expected immediate auto-reclaim to gen 2 active without waiting for v2, got gen=%d status=%s", rev.Generation, rev.Status)
 	}
 	cur, _ := mgr.GetSwarm(snap.SwarmID)
-	if cur.Members["w1"].EscalationRung != 1 || cur.Members["w1"].ModelRequested != "hydrogen-medium" {
-		t.Fatalf("expected w1 escalated to rung 1 / hydrogen-medium, got rung=%d model=%s", cur.Members["w1"].EscalationRung, cur.Members["w1"].ModelRequested)
+	if cur.Members["w1"].EscalationRung != 1 || cur.Members["w1"].ModelRequested != "flash-next" {
+		t.Fatalf("expected w1 escalated to rung 1 / flash-next, got rung=%d model=%s", cur.Members["w1"].EscalationRung, cur.Members["w1"].ModelRequested)
 	}
 
 	// Gen 2: worker submits fixed output. Accept MUST still require BOTH v1 and v2!

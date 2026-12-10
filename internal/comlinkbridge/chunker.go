@@ -30,15 +30,37 @@ const (
 
 	// EnvMaxTransferMB overrides the per-transfer size ceiling (in MiB).
 	EnvMaxTransferMB     = "NECTERE_COMLINK_MAX_TRANSFER_MB"
-	DefaultMaxTransferMB = 32
-	DefaultTransferTTL   = 5 * time.Minute
+	DefaultMaxTransferMB          = 32
+	DefaultTransferTTL            = 5 * time.Minute
+	DefaultChunkRetransmitCooldown = 10 * time.Second
 
 	ChunkKindArtifact     = "artifact"
 	ChunkKindGitBundle    = "git_bundle"
 	ChunkKindProofArchive = "proof_archive"
 
-	maxInFlightTransfers = 256
+	EnvComlinkMaxInFlightTransfers = "NECTERE_COMLINK_MAX_INFLIGHT_TRANSFERS"
+	maxInFlightTransfers           = 256
 )
+
+// MaxInFlightTransfersFromEnv returns the chunk reassembler's concurrent in-flight
+// transfer ceiling (NECTERE_COMLINK_MAX_INFLIGHT_TRANSFERS, default 256, clamped to [16, 4096]).
+func MaxInFlightTransfersFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv(EnvComlinkMaxInFlightTransfers))
+	if raw == "" {
+		return maxInFlightTransfers
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return maxInFlightTransfers
+	}
+	if n < 16 {
+		return 16
+	}
+	if n > 4096 {
+		return 4096
+	}
+	return n
+}
 
 var (
 	transferIDRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
@@ -365,7 +387,7 @@ func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkA
 
 	st, exists := r.active[activeKey]
 	if !exists {
-		if len(r.active) >= maxInFlightTransfers {
+		if len(r.active) >= MaxInFlightTransfersFromEnv() {
 			r.evictOldestLocked()
 		}
 		if int64(len(raw)) > r.maxTransferBytes {
@@ -667,16 +689,20 @@ func (r *ChunkReassembler) Close() {
 // outboundTransfer retains chunks briefly so sender can retransmit missing indices
 // on artifact_ack (resumable retransmission after circuit redial).
 type outboundTransfer struct {
-	peerNumber      string
-	swarmID         string
-	memberName      string
-	taskName        string
-	kind            string
-	totalBytes      int64
-	frames          []ChunkFrame
-	createdAt       time.Time
-	retransmitCount int
-	resumed         bool
+	peerNumber         string
+	swarmID            string
+	memberName         string
+	taskName           string
+	kind               string
+	totalBytes         int64
+	frames             []ChunkFrame
+	createdAt          time.Time
+	sendDone           bool
+	lastSent           []time.Time
+	lastRetx           []time.Time
+	retransmitCount    int
+	resumed            bool
+	resumedAfterRedial bool
 }
 
 type outboundTransferSummary struct {
@@ -689,10 +715,12 @@ type outboundTransferSummary struct {
 }
 
 type outboundTransferCache struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	maxHeld int
-	items   map[string]*outboundTransfer
+	mu                 sync.Mutex
+	ttl                time.Duration
+	retransmitCooldown time.Duration
+	nowFunc            func() time.Time
+	maxHeld            int
+	items              map[string]*outboundTransfer
 }
 
 func newOutboundTransferCache(ttl time.Duration) *outboundTransferCache {
@@ -700,16 +728,25 @@ func newOutboundTransferCache(ttl time.Duration) *outboundTransferCache {
 		ttl = DefaultTransferTTL
 	}
 	return &outboundTransferCache{
-		ttl:     ttl,
-		maxHeld: 64,
-		items:   make(map[string]*outboundTransfer),
+		ttl:                ttl,
+		retransmitCooldown: DefaultChunkRetransmitCooldown,
+		nowFunc:            time.Now,
+		maxHeld:            64,
+		items:              make(map[string]*outboundTransfer),
 	}
+}
+
+func (c *outboundTransferCache) now() time.Time {
+	if c != nil && c.nowFunc != nil {
+		return c.nowFunc()
+	}
+	return time.Now()
 }
 
 func (c *outboundTransferCache) Put(transferID string, item *outboundTransfer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := time.Now()
+	now := c.now()
 	for id, it := range c.items {
 		if now.Sub(it.createdAt) > c.ttl {
 			delete(c.items, id)
@@ -729,7 +766,60 @@ func (c *outboundTransferCache) Put(transferID string, item *outboundTransfer) {
 		}
 	}
 	item.createdAt = now
+	if len(item.frames) > 0 && len(item.lastSent) != len(item.frames) {
+		item.lastSent = make([]time.Time, len(item.frames))
+	}
 	c.items[transferID] = item
+}
+
+// MarkSendDone marks initial chunk streaming complete and stamps any unstamped
+// chunk send timestamps so trailing-suffix progress ACKs cannot trigger premature
+// O(2^N) retransmission storms while chunks are still in flight.
+func (c *outboundTransferCache) MarkSendDone(transferID string) {
+	if c == nil || transferID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	it, exists := c.items[transferID]
+	if !exists {
+		return
+	}
+	now := c.now()
+	it.sendDone = true
+	if len(it.lastSent) != len(it.frames) {
+		it.lastSent = make([]time.Time, len(it.frames))
+	}
+	for i := range it.lastSent {
+		if it.lastSent[i].IsZero() {
+			it.lastSent[i] = now
+		}
+	}
+}
+
+// MarkPeerSendDone marks all in-flight outbound transfers for peerNumber as sendDone
+// after a queued outbound flush completes.
+func (c *outboundTransferCache) MarkPeerSendDone(peerNumber string) {
+	if c == nil || peerNumber == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	for _, it := range c.items {
+		if it.peerNumber != peerNumber || it.sendDone {
+			continue
+		}
+		it.sendDone = true
+		if len(it.lastSent) != len(it.frames) {
+			it.lastSent = make([]time.Time, len(it.frames))
+		}
+		for i := range it.lastSent {
+			if it.lastSent[i].IsZero() {
+				it.lastSent[i] = now
+			}
+		}
+	}
 }
 
 func (c *outboundTransferCache) Get(transferID string) (*outboundTransfer, bool) {
@@ -739,35 +829,101 @@ func (c *outboundTransferCache) Get(transferID string) (*outboundTransfer, bool)
 	if !ok {
 		return nil, false
 	}
-	if time.Since(it.createdAt) > c.ttl {
+	if c.now().Sub(it.createdAt) > c.ttl {
 		delete(c.items, transferID)
 		return nil, false
 	}
 	return it, true
 }
 
-// TakeRetransmitFrames atomically validates transfer ownership, collects the requested
-// missing chunk frames, and records retransmit/resumed metadata under c.mu.
-func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber string, missing []int) (frames []ChunkFrame, swarmID, memberName, taskName string, ok bool) {
+// TakeRetransmitFrames atomically validates transfer ownership and collects missing
+// chunk frames while preventing O(2^N) retransmission storms from per-chunk progress ACKs:
+//   - Deduplicates repeated indices in ack.Missing.
+//   - Suppresses unreceived trailing-suffix chunks (idx > highestReceived) until initial
+//     send completes AND per-chunk retransmitCooldown has elapsed (unless resumedAfterRedial).
+//   - Retransmits genuine interior gaps (idx < highestReceived) immediately once sendDone
+//     is true, and rate-limits repeat retransmissions of any chunk to once per cooldown.
+func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber string, receivedUpTo int, missing []int) (frames []ChunkFrame, swarmID, memberName, taskName string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, exists := c.items[transferID]
 	if !exists || it.peerNumber != peerNumber {
 		return nil, "", "", "", false
 	}
-	if time.Since(it.createdAt) > c.ttl {
+	now := c.now()
+	if now.Sub(it.createdAt) > c.ttl {
 		delete(c.items, transferID)
 		return nil, "", "", "", false
 	}
+	total := len(it.frames)
+	if total == 0 || len(missing) == 0 {
+		return nil, it.swarmID, it.memberName, it.taskName, true
+	}
+	cooldown := c.retransmitCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultChunkRetransmitCooldown
+	}
+	missingSet := make(map[int]struct{}, len(missing))
+	uniqueMissing := make([]int, 0, len(missing))
 	for _, idx := range missing {
-		if idx < 0 || idx >= len(it.frames) {
+		if idx < 0 || idx >= total {
 			continue
 		}
+		if _, dup := missingSet[idx]; dup {
+			continue
+		}
+		missingSet[idx] = struct{}{}
+		uniqueMissing = append(uniqueMissing, idx)
+	}
+	if len(uniqueMissing) == 0 {
+		return nil, it.swarmID, it.memberName, it.taskName, true
+	}
+	highestReceived := -1
+	for i := total - 1; i >= 0; i-- {
+		if _, isMissing := missingSet[i]; !isMissing {
+			highestReceived = i
+			break
+		}
+	}
+	if ru := receivedUpTo - 1; ru > highestReceived {
+		if ru >= total {
+			ru = total - 1
+		}
+		highestReceived = ru
+	}
+	if len(it.lastRetx) != total {
+		it.lastRetx = make([]time.Time, total)
+	}
+	if len(it.lastSent) != total {
+		it.lastSent = make([]time.Time, total)
+	}
+	allowRedialBypass := it.resumedAfterRedial
+	for _, idx := range uniqueMissing {
+		if !allowRedialBypass {
+			if !it.sendDone {
+				continue
+			}
+			if !it.lastRetx[idx].IsZero() && now.Sub(it.lastRetx[idx]) < cooldown {
+				continue
+			}
+			if idx > highestReceived {
+				sentAt := it.lastSent[idx]
+				if sentAt.IsZero() {
+					sentAt = it.createdAt
+				}
+				if now.Sub(sentAt) < cooldown {
+					continue
+				}
+			}
+		}
+		it.lastRetx[idx] = now
+		it.lastSent[idx] = now
 		frames = append(frames, it.frames[idx])
 	}
 	if len(frames) > 0 {
 		it.retransmitCount += len(frames)
 		it.resumed = true
+		it.resumedAfterRedial = false
 	}
 	return frames, it.swarmID, it.memberName, it.taskName, true
 }
@@ -795,7 +951,7 @@ func (c *outboundTransferCache) Complete(transferID, peerNumber string) (outboun
 		chunkCount:      len(it.frames),
 		retransmitCount: it.retransmitCount,
 		resumed:         it.resumed,
-		duration:        time.Since(it.createdAt),
+		duration:        c.now().Sub(it.createdAt),
 	}, true
 }
 
@@ -808,6 +964,7 @@ func (c *outboundTransferCache) MarkPeerResumed(peerNumber string) {
 	for _, it := range c.items {
 		if it.peerNumber == peerNumber {
 			it.resumed = true
+			it.resumedAfterRedial = true
 		}
 	}
 	c.mu.Unlock()
@@ -821,6 +978,7 @@ func (c *outboundTransferCache) MarkAllResumed() {
 	c.mu.Lock()
 	for _, it := range c.items {
 		it.resumed = true
+		it.resumedAfterRedial = true
 	}
 	c.mu.Unlock()
 }

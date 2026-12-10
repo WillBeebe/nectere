@@ -10,13 +10,47 @@ import (
 	"time"
 )
 
+// Standard CL-4 human-actionable escalation kinds (generalized beyond the legacy 4-kind filter).
+const (
+	EscalationKindPendingPermission = "pending_permission"
+	EscalationKindPendingQuestion   = "pending_question"
+	EscalationKindAccordDeadlocked  = "accord_deadlocked"
+	EscalationKindReworkExhausted   = "rework_exhausted"
+	EscalationKindEffectQuarantined = "effect_quarantined"
+	EscalationKindBudgetThreshold   = "budget_threshold"
+	EscalationKindSpecDefect        = "spec_defect"
+	EscalationKindCustom            = "custom"
+)
+
+// IsEscalatableAttentionKind reports whether a pending AttentionEvent kind
+// represents a genuine human-actionable escalation. Routine autonomous events
+// (wake, system, info, permission_resolved, question_answered, model_escalated,
+// model_cascaded) remain strictly silent; all other non-empty pending kinds
+// (including the 4 legacy kinds, effect_quarantined, budget_threshold,
+// spec_defect, custom, and custom:* kinds) escalate cleanly.
+func IsEscalatableAttentionKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		return false
+	}
+	switch k {
+	case "wake", "system", "info",
+		"permission_resolved", "question_answered",
+		"model_escalated", "model_cascaded":
+		return false
+	default:
+		return true
+	}
+}
+
 // EscalationEvent describes a genuine human-required blocker surfaced to an
-// optional Comlink mobile escalation bridge (strict pending_permission,
-// pending_question, exhausted max_auto_rework at top model rung, or deadlocked Accord).
+// optional Comlink mobile escalation bridge (generalized across pending_permission,
+// pending_question, rework_exhausted, accord_deadlocked, effect_quarantined,
+// budget_threshold, spec_defect, custom, and custom:* escalation kinds).
 type EscalationEvent struct {
 	SwarmID    string `json:"swarm_id"`
 	EventID    string `json:"event_id"`
-	Kind       string `json:"kind"` // pending_permission | pending_question | rework_exhausted | accord_deadlocked
+	Kind       string `json:"kind"` // pending_permission | pending_question | rework_exhausted | accord_deadlocked | effect_quarantined | budget_threshold | spec_defect | custom
 	MemberName string `json:"member_name,omitempty"`
 	TaskName   string `json:"task_name,omitempty"`
 	GateID     string `json:"gate_id,omitempty"`
@@ -37,6 +71,125 @@ type FederationDispatcher interface {
 	DispatchRemoteTask(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, witnessNames []string) error
 	DispatchRemoteReview(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, artifactDigest string, artifactBytes []byte) error
 	CloseRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) error
+}
+
+// RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without
+// introducing a reverse dependency from internal/swarm onto internal/comlinkbridge.
+type RemotePeerSelectionRequest struct {
+	TargetFamily  string
+	TargetBucket  string
+	PreferredRole string // e.g. "general", "worker", "verifier_farm", "edge"
+	RequireGitRef bool
+	MinFreeSlots  int
+	MaxStaleness  time.Duration
+	ExcludePeers  map[string]bool
+	Now           time.Time
+}
+
+// RemotePeerSelector is an optional extension of FederationDispatcher implemented
+// by comlinkbridge.FederationBridge to expose SelectBestRemotePeer.
+type RemotePeerSelector interface {
+	SelectBestRemotePeerForTask(req RemotePeerSelectionRequest) (peer string, ok bool)
+}
+
+// RemoteHostPicker is an optional extension of FederationDispatcher implemented
+// by comlinkbridge.FederationBridge to expose PickHostForTask.
+type RemoteHostPicker interface {
+	PickHostForTaskFamily(modelFamily string) (peer string, freeSlots int, ok bool)
+}
+
+// FederationPeerQuery filters and ranks live Comlink federation peers for
+// nex_federation_peers without introducing a reverse dependency on internal/comlinkbridge.
+type FederationPeerQuery struct {
+	TargetFamily           string        `json:"target_family,omitempty"`
+	TargetBucket           string        `json:"target_bucket,omitempty"`
+	PreferredRole          string        `json:"preferred_role,omitempty"`
+	RequireGitRef          bool          `json:"require_git_ref,omitempty"`
+	RequireOnline          bool          `json:"require_online,omitempty"`
+	RequireVerifiedProfile bool          `json:"require_verified_profile,omitempty"`
+	MinFreeSlots           int           `json:"min_free_slots,omitempty"`
+	MaxStaleness           time.Duration `json:"max_staleness,omitempty"`
+	IncludeOffline         bool          `json:"include_offline,omitempty"`
+	RefreshProfiles        bool          `json:"refresh_profiles,omitempty"`
+	Limit                  int           `json:"limit,omitempty"`
+}
+
+// FederationPeerInfo describes one live Comlink peer entry combining HostCapacity,
+// verified introduction.Profile metadata, circuit state, and DualLane bulk-lane status.
+type FederationPeerInfo struct {
+	PeerNumber           string            `json:"peer_number"`
+	PeerShortID          string            `json:"peer_short_id"`
+	PeerPubID            string            `json:"peer_pub_id,omitempty"`
+	State                string            `json:"state"`
+	Online               bool              `json:"online"`
+	ProtoVersion         int               `json:"proto_version"`
+	HelloVerified        bool              `json:"hello_verified"`
+	Inbound              bool              `json:"inbound,omitempty"`
+	AllowedParent        bool              `json:"allowed_parent,omitempty"`
+	WorkspacePeer        bool              `json:"workspace_peer,omitempty"`
+	CallID               string            `json:"call_id,omitempty"`
+	DualLaneLocal        bool              `json:"dual_lane_local,omitempty"`
+	DualLanePeer         bool              `json:"dual_lane_peer,omitempty"`
+	DualLaneActive       bool              `json:"dual_lane_active,omitempty"`
+	BulkCallID           string            `json:"bulk_call_id,omitempty"`
+	StreamCount          int               `json:"stream_count"`
+	QueuedCount          int               `json:"queued_count,omitempty"`
+	Score                int64             `json:"score"`
+	Eligible             bool              `json:"eligible"`
+	IneligibleReason     string            `json:"ineligible_reason,omitempty"`
+	MaxLocalWorkers      int               `json:"max_local_workers,omitempty"`
+	ActiveWorkers        int               `json:"active_workers,omitempty"`
+	ActiveSwarms         int               `json:"active_swarms,omitempty"`
+	FreeSlots            int               `json:"free_slots"`
+	RoleHint             string            `json:"role_hint,omitempty"`
+	Models               []string          `json:"models,omitempty"`
+	FamilyQuotaPct       map[string]int    `json:"family_quota_pct,omitempty"`
+	BucketQuotaPct       map[string]int    `json:"bucket_quota_pct,omitempty"`
+	SupportsGitRefRemote bool              `json:"supports_git_ref_remote,omitempty"`
+	WakeP95Ms            int64             `json:"wake_p95_ms,omitempty"`
+	RTTMs                int64             `json:"rtt_ms,omitempty"`
+	CapacityUpdatedAt    time.Time         `json:"capacity_updated_at,omitempty"`
+	ProfileName          string            `json:"profile_name,omitempty"`
+	ProfileBio           string            `json:"profile_bio,omitempty"`
+	ProfileVerified      bool              `json:"profile_verified,omitempty"`
+	ProfileSelfDescribed bool              `json:"profile_self_described,omitempty"`
+	ProfileUpdatedAt     time.Time         `json:"profile_updated_at,omitempty"`
+	ProfileTags          []string          `json:"profile_tags,omitempty"`
+}
+
+// FederationStatusSnapshot summarizes the local Comlink bridge capabilities and status.
+type FederationStatusSnapshot struct {
+	Configured         bool   `json:"configured"`
+	SelfNumber         string `json:"self_number,omitempty"`
+	HostLabel          string `json:"host_label,omitempty"`
+	DualLaneEnabled    bool   `json:"dual_lane_enabled"`
+	OutcomesNegotiated bool   `json:"outcomes_negotiated"`
+	MaxCalls           int    `json:"max_calls,omitempty"`
+}
+
+// FederationPeersSnapshot is the structured result returned by Manager.ListFederationPeers.
+type FederationPeersSnapshot struct {
+	Configured         bool                 `json:"configured"`
+	SelfNumber         string               `json:"self_number,omitempty"`
+	HostLabel          string               `json:"host_label,omitempty"`
+	DualLaneEnabled    bool                 `json:"dual_lane_enabled"`
+	OutcomesNegotiated bool                 `json:"outcomes_negotiated"`
+	MaxCalls           int                  `json:"max_calls,omitempty"`
+	Count              int                  `json:"count"`
+	EligibleCount      int                  `json:"eligible_count"`
+	Peers              []FederationPeerInfo `json:"peers"`
+}
+
+// FederationPeerDirectory is an optional extension of FederationDispatcher implemented
+// by comlinkbridge.FederationBridge to serve ranked live peers for nex_federation_peers.
+type FederationPeerDirectory interface {
+	ListFederationPeersForSwarm(ctx context.Context, req FederationPeerQuery) ([]FederationPeerInfo, error)
+}
+
+// FederationBridgeStatus is an optional extension of FederationDispatcher exposing
+// daemon-wide Comlink bridge metadata (self number, DualLane, outcomes v1, max_calls).
+type FederationBridgeStatus interface {
+	FederationStatus() FederationStatusSnapshot
 }
 
 // FederationRawHookDispatcher is an additive v2 extension implemented by
@@ -190,6 +343,44 @@ func (m *Manager) getFederationRawDispatcher() FederationRawHookDispatcher {
 	}
 	rd, _ := d.(FederationRawHookDispatcher)
 	return rd
+}
+
+// selectAutoRemotePeer resolves the healthiest verified v2 remote Comlink peer
+// for the given member role, model family, and virtual bucket. Returns ("", false)
+// fail-closed when no federation bridge is attached or 0 eligible peers exist.
+func (m *Manager) selectAutoRemotePeer(role, modelFamily, bucketID string, requireGitRef bool) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return "", false
+	}
+	prefRole := "worker"
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleVerifier:
+		prefRole = "verifier_farm"
+	case RolePlanner:
+		prefRole = "worker"
+	}
+	if sel, ok := disp.(RemotePeerSelector); ok {
+		if peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
+			TargetFamily:  modelFamily,
+			TargetBucket:  bucketID,
+			PreferredRole: prefRole,
+			RequireGitRef: requireGitRef,
+			MinFreeSlots:  1,
+		}); found && strings.TrimSpace(peer) != "" {
+			return strings.TrimSpace(peer), true
+		}
+		return "", false
+	}
+	if picker, ok := disp.(RemoteHostPicker); ok {
+		if peer, _, found := picker.PickHostForTaskFamily(modelFamily); found && strings.TrimSpace(peer) != "" {
+			return strings.TrimSpace(peer), true
+		}
+	}
+	return "", false
 }
 
 func normalizeComlinkV1Error(err error) error {
@@ -391,4 +582,81 @@ func (m *Manager) SnapshotBlackboardForRemoteChild(parentSwarmID string) ([]Blac
 		return nil, errors.New("swarm manager unavailable")
 	}
 	return m.SnapshotBlackboardForChild(parentSwarmID, BlackboardKindContract, BlackboardKindHazard)
+}
+
+// ListFederationPeers returns the live ranked Comlink peer capability directory
+// combining HostCapacity, verified introduction.Profile metadata, and DualLane status.
+// Returns Configured=false with an empty peer list cleanly when Comlink is unconfigured.
+func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQuery) (FederationPeersSnapshot, error) {
+	if m == nil {
+		return FederationPeersSnapshot{Peers: []FederationPeerInfo{}}, errors.New("swarm manager unavailable")
+	}
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return FederationPeersSnapshot{
+			Configured: false,
+			Peers:      []FederationPeerInfo{},
+		}, nil
+	}
+	snap := FederationPeersSnapshot{
+		Configured: true,
+		Peers:      []FederationPeerInfo{},
+	}
+	if st, ok := disp.(FederationBridgeStatus); ok {
+		info := st.FederationStatus()
+		snap.Configured = info.Configured
+		snap.SelfNumber = info.SelfNumber
+		snap.HostLabel = info.HostLabel
+		snap.DualLaneEnabled = info.DualLaneEnabled
+		snap.OutcomesNegotiated = info.OutcomesNegotiated
+		snap.MaxCalls = info.MaxCalls
+	}
+	dir, ok := disp.(FederationPeerDirectory)
+	if !ok {
+		return snap, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	peers, err := dir.ListFederationPeersForSwarm(ctx, req)
+	if err != nil {
+		return snap, err
+	}
+	if peers == nil {
+		peers = []FederationPeerInfo{}
+	}
+	eligible := 0
+	for _, p := range peers {
+		if p.Eligible {
+			eligible++
+		}
+	}
+	snap.Count = len(peers)
+	snap.EligibleCount = eligible
+	snap.Peers = peers
+	return snap, nil
+}
+
+// EmitEscalation records a pending human-actionable AttentionEvent on swarmID
+// (such as effect_quarantined, budget_threshold, spec_defect, or custom) and
+// notifies any attached EscalationNotifier.
+func (m *Manager) EmitEscalation(swarmID string, ev AttentionEvent) error {
+	if m == nil {
+		return errors.New("swarm manager unavailable")
+	}
+	if !IsEscalatableAttentionKind(ev.Kind) {
+		return fmt.Errorf("attention kind %q is not escalatable", ev.Kind)
+	}
+	if _, err := m.getLiveShallow(swarmID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(ev.ID) == "" {
+		ev.ID = fmt.Sprintf("esc-%s-%d", strings.ToLower(strings.TrimSpace(ev.Kind)), time.Now().UTC().UnixNano())
+	}
+	ev.Pending = true
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	m.recordAttention(swarmID, ev)
+	return nil
 }

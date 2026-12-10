@@ -3,6 +3,211 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const { trim, glyphIdForBucket, sentenceCase } = N.fmt;
 
+  const RECOVERY_STATUS_RANK = {
+    accepted: 4,
+    reviewed: 3,
+    reported: 2,
+    active: 1,
+  };
+
+  function extractTaskDeps(task, taskById) {
+    const out = [];
+    const byName = new Map();
+    const record = (rawName, rawOutcome) => {
+      const name = String(rawName || '').trim();
+      if (!name) return;
+      const outcome = String(rawOutcome || '').trim().toLowerCase();
+      if (byName.has(name)) {
+        const existing = byName.get(name);
+        if (!existing.outcome && outcome) existing.outcome = outcome;
+        return;
+      }
+      const entry = { name, outcome };
+      byName.set(name, entry);
+      out.push(entry);
+    };
+
+    for (const d of (task?.pending_deps || [])) {
+      if (!d) continue;
+      record(d.task_name || d.name || d.input, d.outcome);
+    }
+    for (const d of (task?.depends_on || [])) {
+      if (!d) continue;
+      if (typeof d === 'string') {
+        record(d, '');
+      } else {
+        record(d.task_name || d.name || d.input, d.outcome);
+      }
+    }
+    for (const d of (task?.pinned_deps || [])) {
+      if (!d) continue;
+      const idMatch = (d.TaskID && taskById?.get(d.TaskID)) || (d.task_id && taskById?.get(d.task_id)) || '';
+      record(idMatch || d.task_name || d.Input || d.input, d.Outcome || d.outcome);
+    }
+    return out;
+  }
+
+  function normalizeTaskList(input) {
+    if (!input) return [];
+    if (Array.isArray(input)) {
+      return input.filter((t) => t && typeof t === 'object' && t.name);
+    }
+    const taskMap = (input.tasks && typeof input.tasks === 'object' && !Array.isArray(input.tasks))
+      ? input.tasks
+      : input;
+    if (!taskMap || typeof taskMap !== 'object') return [];
+
+    const out = [];
+    const seen = new Set();
+    const push = (name, raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const key = String(raw.name || name || '').trim();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(raw.name ? raw : { ...raw, name: key });
+    };
+    if (Array.isArray(input.task_order)) {
+      for (const name of input.task_order) push(name, taskMap[name]);
+    }
+    for (const [name, raw] of Object.entries(taskMap)) {
+      push(name, raw);
+    }
+    return out;
+  }
+
+  // Computes immutable-ledger-preserving recovery lineage across swarm tasks:
+  // - supersededBy: Map<incompleteTaskName, recoveryTask> for incomplete tasks that have a
+  //   downstream recovery task (outcome === 'incomplete') in active/reported/reviewed/accepted
+  //   status (preferring accepted > reviewed > reported > active), including chained recoveries.
+  // - bypassedBy: Map<waitingDepsTaskName, { supersededTask, recoveryTask, viaTask }> for
+  //   waiting_deps tasks transitively blocked solely by superseded incomplete task(s) (never
+  //   masking tasks also blocked by an unrecovered incomplete or rejected dependency).
+  function computeTaskRecoveryLineage(input) {
+    const tasks = normalizeTaskList(input);
+    const supersededBy = new Map();
+    const bypassedBy = new Map();
+    if (!tasks.length) return { supersededBy, bypassedBy };
+
+    const byName = new Map();
+    const byId = new Map();
+    for (const t of tasks) {
+      byName.set(t.name, t);
+      if (t.task_id) byId.set(t.task_id, t.name);
+    }
+
+    const depsByTask = new Map();
+    for (const t of tasks) {
+      depsByTask.set(t.name, extractTaskDeps(t, byId));
+    }
+
+    const recoveryRank = (t) => RECOVERY_STATUS_RANK[String(t?.status || '').toLowerCase()] || 0;
+    const considerRecovery = (parentName, candidate) => {
+      const rank = recoveryRank(candidate);
+      if (rank <= 0) return false;
+      const prev = supersededBy.get(parentName);
+      if (!prev || rank > recoveryRank(prev)) {
+        supersededBy.set(parentName, candidate);
+        return true;
+      }
+      return false;
+    };
+
+    // Pass 1a: Direct recovery children (outcome === 'incomplete', status active/reported/reviewed/accepted).
+    for (const t of tasks) {
+      if (recoveryRank(t) <= 0) continue;
+      for (const dep of (depsByTask.get(t.name) || [])) {
+        if (dep.outcome !== 'incomplete' || dep.name === t.name) continue;
+        const parent = byName.get(dep.name);
+        if (!parent || String(parent.status || '').toLowerCase() !== 'incomplete') continue;
+        considerRecovery(parent.name, t);
+      }
+    }
+
+    // Pass 1b: Chained recovery (e.g. t1 incomplete -> t1b incomplete -> t1c active/accepted).
+    for (let iter = 0; iter < tasks.length; iter++) {
+      let changed = false;
+      for (const t of tasks) {
+        if (String(t.status || '').toLowerCase() !== 'incomplete') continue;
+        const terminal = supersededBy.get(t.name);
+        if (!terminal) continue;
+        for (const dep of (depsByTask.get(t.name) || [])) {
+          if (dep.outcome !== 'incomplete' || dep.name === t.name) continue;
+          const parent = byName.get(dep.name);
+          if (!parent || parent.name === terminal.name || String(parent.status || '').toLowerCase() !== 'incomplete') continue;
+          if (considerRecovery(parent.name, terminal)) changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    // Pass 2a: Identify waiting_deps tasks transitively blocked by an unrecovered incomplete or rejected task.
+    const isAcceptedDep = (dep) => !dep.outcome || dep.outcome === 'accepted';
+    const unrecoveredBlocked = new Set();
+    for (let iter = 0; iter < tasks.length; iter++) {
+      let changed = false;
+      for (const t of tasks) {
+        if (unrecoveredBlocked.has(t.name)) continue;
+        if (String(t.status || '').toLowerCase() !== 'waiting_deps') continue;
+        const deps = (depsByTask.get(t.name) || []).filter(isAcceptedDep);
+        const hitsUnrecovered = deps.some((dep) => {
+          if (unrecoveredBlocked.has(dep.name)) return true;
+          const up = byName.get(dep.name);
+          if (!up) return false;
+          const st = String(up.status || '').toLowerCase();
+          return st === 'rejected' || (st === 'incomplete' && !supersededBy.has(up.name));
+        });
+        if (hitsUnrecovered) {
+          unrecoveredBlocked.add(t.name);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    // Pass 2b: Transitively mark waiting_deps tasks blocked solely by superseded incomplete task(s).
+    for (let iter = 0; iter < tasks.length; iter++) {
+      let changed = false;
+      for (const t of tasks) {
+        if (bypassedBy.has(t.name) || unrecoveredBlocked.has(t.name)) continue;
+        if (String(t.status || '').toLowerCase() !== 'waiting_deps') continue;
+        const deps = (depsByTask.get(t.name) || []).filter(isAcceptedDep);
+        if (!deps.length) continue;
+
+        let best = null;
+        for (const dep of deps) {
+          let cand = null;
+          if (supersededBy.has(dep.name)) {
+            const supTask = byName.get(dep.name);
+            const recTask = supersededBy.get(dep.name);
+            if (supTask && recTask) {
+              cand = { supersededTask: supTask, recoveryTask: recTask, viaTask: supTask };
+            }
+          } else if (bypassedBy.has(dep.name)) {
+            const prev = bypassedBy.get(dep.name);
+            const viaTask = byName.get(dep.name) || prev.viaTask;
+            cand = { supersededTask: prev.supersededTask, recoveryTask: prev.recoveryTask, viaTask };
+          }
+          if (cand && (!best || recoveryRank(cand.recoveryTask) > recoveryRank(best.recoveryTask))) {
+            best = cand;
+          }
+        }
+        if (best) {
+          bypassedBy.set(t.name, best);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    return { supersededBy, bypassedBy };
+  }
+
+  function glyphIdForNode(bucket, opts = {}) {
+    if (bucket === 'superseded') return 'g-superseded';
+    if (bucket === 'bypassed') return 'g-skipped';
+    return glyphIdForBucket(bucket, opts);
+  }
+
   function svgEl(tag, attrs = {}) {
     const el = document.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -583,9 +788,279 @@
       }));
       return;
     }
+    if (glyphId === 'g-superseded') {
+      host.appendChild(svgEl('path', {
+        d: 'M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.45, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      }));
+      host.appendChild(svgEl('path', {
+        d: 'M7.1 5.8L9.5 8L7.1 10.2',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.45, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      }));
+      return;
+    }
     const use = svgEl('use', { width: 12, height: 12 });
     use.setAttribute('href', `#${glyphId}`);
     host.appendChild(use);
+  }
+
+  const NUM_GLYPHS_3X5 = {
+    0: [7, 5, 5, 5, 7],
+    1: [2, 6, 2, 2, 7],
+    2: [7, 1, 7, 4, 7],
+    3: [7, 1, 7, 1, 7],
+    4: [5, 5, 7, 1, 1],
+    5: [7, 4, 7, 1, 7],
+    6: [7, 4, 7, 5, 7],
+    7: [7, 1, 1, 1, 1],
+    8: [7, 5, 7, 5, 7],
+    9: [7, 5, 7, 1, 7],
+  };
+
+  function bitmapNumPath(numStr, startX, startY, s = 0.8) {
+    const str = String(numStr == null ? '' : numStr).trim();
+    if (!str) return '';
+    let d = '';
+    let cx = startX;
+    for (let i = 0; i < str.length; i++) {
+      const rows = NUM_GLYPHS_3X5[str[i]];
+      if (!rows) continue;
+      for (let r = 0; r < 5; r++) {
+        const bits = rows[r];
+        for (let c = 0; c < 3; c++) {
+          if (bits & (1 << (2 - c))) {
+            const px = (cx + c * s).toFixed(2);
+            const py = (startY + r * s).toFixed(2);
+            d += `M${px},${py}h${s}v${s}h-${s}z`;
+          }
+        }
+      }
+      cx += 4 * s;
+    }
+    return d;
+  }
+
+  function novaPath(cx, cy, r, pinch = 0.27) {
+    const d = r * pinch * Math.SQRT1_2;
+    return [
+      'M', cx, cy - r,
+      'L', (cx + d).toFixed(2), (cy - d).toFixed(2),
+      'L', cx + r, cy,
+      'L', (cx + d).toFixed(2), (cy + d).toFixed(2),
+      'L', cx, cy + r,
+      'L', (cx - d).toFixed(2), (cy + d).toFixed(2),
+      'L', cx - r, cy,
+      'L', (cx - d).toFixed(2), (cy - d).toFixed(2), 'Z',
+    ].join(' ');
+  }
+
+  function boltPath(x, y, w, h) {
+    const p = (fx, fy) => `${(x + fx * w).toFixed(2)},${(y + fy * h).toFixed(2)}`;
+    return `M${p(0.58, 0)} L${p(0, 0.56)} L${p(0.45, 0.56)} L${p(0.36, 1)} L${p(1, 0.42)} L${p(0.54, 0.42)}Z`;
+  }
+
+  // Vector stroke glyphs (box 0..w x 0..8.4) used whenever a badge is scaled below 1:1
+  // (e.g. <=18px dock cards) so zero <text> nodes ever render below 12px effective size.
+  const VECTOR_SYMBOL_GLYPHS = {
+    A: { w: 5.8, d: 'M0.4,8.2 L2.9,0.2 L5.4,8.2 M1.2,5.6 H4.6' },
+    B: { w: 5.4, d: 'M0.5,0.2 V8.2 H3.4 C4.7,8.2 5.1,7.3 5.1,6.2 C5.1,5.0 4.5,4.1 3.2,4.1 H0.5 M0.5,0.2 H3.2 C4.4,0.2 4.9,1.0 4.9,2.1 C4.9,3.2 4.3,4.1 3.2,4.1' },
+    C: { w: 5.4, d: 'M5.0,1.4 C4.5,0.5 3.6,0.2 2.7,0.2 C1.1,0.2 0.3,1.8 0.3,4.2 C0.3,6.6 1.1,8.2 2.7,8.2 C3.7,8.2 4.6,7.8 5.0,6.9' },
+    E: { w: 5.0, d: 'M4.6,0.2 H0.5 V8.2 H4.7 M0.5,4.1 H4.0' },
+    G: { w: 5.8, d: 'M5.1,1.4 C4.6,0.5 3.7,0.2 2.8,0.2 C1.1,0.2 0.3,1.8 0.3,4.2 C0.3,6.6 1.1,8.2 2.9,8.2 C4.2,8.2 5.2,7.3 5.2,5.8 V4.5 H3.1' },
+    H: { w: 5.4, d: 'M0.5,0.2 V8.2 M4.9,0.2 V8.2 M0.5,4.1 H4.9' },
+    K: { w: 5.4, d: 'M0.5,0.2 V8.2 M4.9,0.3 L0.7,4.3 L5.0,8.2' },
+    L: { w: 4.6, d: 'M0.5,0.2 V8.2 H4.4' },
+    N: { w: 5.6, d: 'M0.5,8.2 V0.2 L5.1,8.2 V0.2' },
+    S: { w: 5.2, d: 'M4.7,1.4 C4.3,0.5 3.5,0.2 2.5,0.2 C1.2,0.2 0.4,1.0 0.4,2.1 C0.4,3.3 1.4,3.8 2.7,4.2 C4.1,4.6 4.9,5.2 4.9,6.3 C4.9,7.5 3.9,8.2 2.5,8.2 C1.4,8.2 0.6,7.7 0.3,6.8' },
+    T: { w: 5.4, d: 'M0.3,0.2 H5.1 M2.7,0.2 V8.2' },
+    X: { w: 5.4, d: 'M0.4,0.2 L5.0,8.2 M5.0,0.2 L0.4,8.2' },
+    a: { w: 4.6, d: 'M0.8,3.4 C1.4,2.7 2.4,2.5 3.2,2.8 C3.9,3.1 4.2,3.8 4.2,4.8 V8.2 M4.2,5.2 C2.9,5.0 0.4,5.2 0.4,6.7 C0.4,7.8 1.3,8.3 2.3,8.2 C3.2,8.1 3.8,7.6 4.2,6.9' },
+    e: { w: 4.8, d: 'M0.4,5.4 H4.5 C4.5,3.7 3.6,2.6 2.4,2.6 C1.1,2.6 0.3,3.8 0.3,5.4 C0.3,7.2 1.2,8.2 2.6,8.2 C3.5,8.2 4.1,7.8 4.5,7.2' },
+    g: { w: 4.8, d: 'M4.3,2.7 V7.9 C4.3,9.5 3.4,10.2 2.1,10.2 C1.3,10.2 0.7,9.8 0.4,9.2 M4.3,5.2 C4.3,3.7 3.4,2.6 2.2,2.6 C1.0,2.6 0.3,3.7 0.3,5.3 C0.3,6.9 1.0,7.9 2.2,7.9 C3.2,7.9 3.9,7.2 4.3,6.1' },
+    i: { w: 2.0, d: 'M1.0,2.8 V8.2 M1.0,0.4 V0.7' },
+    r: { w: 3.4, d: 'M0.6,2.7 V8.2 M0.6,4.5 C1.1,3.2 2.0,2.6 3.1,2.7' },
+  };
+
+  function vectorSymbolPaths(text, cx, baselineY) {
+    const str = String(text || '').trim();
+    const specs = [];
+    for (let i = 0; i < str.length; i++) {
+      const g = VECTOR_SYMBOL_GLYPHS[str[i]];
+      if (g) specs.push(g);
+    }
+    if (!specs.length) specs.push(VECTOR_SYMBOL_GLYPHS.E);
+    const gap = 1.6;
+    const totalW = specs.reduce((s, g, idx) => s + g.w + (idx > 0 ? gap : 0), 0);
+    let x = cx - totalW / 2;
+    const y = baselineY - 8.4;
+    const out = [];
+    for (let i = 0; i < specs.length; i++) {
+      out.push({ d: specs[i].d, x, y });
+      x += specs[i].w + gap;
+    }
+    return out;
+  }
+
+  function populateModelBadge(host, badge, opts = {}) {
+    if (!host) return { w: 0, h: 0 };
+    while (host.firstChild) host.removeChild(host.firstChild);
+    if (!badge || (!badge.fullLabel && !badge.text)) {
+      host.removeAttribute('data-model-tone');
+      host.style.display = 'none';
+      return { w: 0, h: 0 };
+    }
+
+    const isDock = opts.variant === 'dock';
+    const clsPfx = isDock ? 'dock-task-model-' : 'node-model-';
+    const tone = badge.tone || '3p';
+    const maxH = opts.maxHeight > 0 ? opts.maxHeight : 0;
+    const useVectorText = Boolean(isDock || (maxH && maxH < 24));
+    host.setAttribute('data-model-tone', tone);
+    host.style.display = '';
+
+    const tip = svgEl('title');
+    tip.textContent = badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || '');
+    host.appendChild(tip);
+
+    const elems = [];
+    const add = (tag, attrs, txt) => {
+      const el = svgEl(tag, attrs);
+      if (txt !== undefined) el.textContent = txt;
+      elems.push(el);
+      return el;
+    };
+    const appendVectorSymbol = (text, cx, baselineY) => {
+      for (const item of vectorSymbolPaths(text, cx, baselineY)) {
+        add('path', {
+          class: `${clsPfx}orbit`,
+          d: item.d,
+          transform: `translate(${item.x.toFixed(2)},${item.y.toFixed(2)})`,
+          fill: 'none',
+          'stroke-width': 1.65,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          style: 'stroke:var(--model-ink,currentColor)',
+        });
+      }
+    };
+    const orbit = (r, sw, op) => add('circle', {
+      class: `${clsPfx}orbit`,
+      cx: 12,
+      cy: 12,
+      r,
+      'stroke-width': sw,
+      opacity: op,
+    });
+    const dot = (cx, cy, r) => add('circle', {
+      class: `${clsPfx}glyph`,
+      cx,
+      cy,
+      r,
+    });
+    const particleSym = (ex, ey, gx) => {
+      if (useVectorText) appendVectorSymbol('g', gx, 15.8);
+      else add('text', { class: `${clsPfx}symbol`, x: gx, y: 15.8, 'text-anchor': 'middle' }, 'g');
+    };
+
+    let rawW;
+    let rawH;
+    const kind = (opts.pillMode || badge.kind === 'pill') ? 'pill' : badge.kind;
+    if (kind === 'pill') {
+      const txt = badge.text || N.fmt?.compactModelTag?.(badge.fullLabel, N.state?.models) || 'model';
+      rawW = isDock
+        ? Math.max(30, Math.min(58, Math.round(txt.length * 7.2 + 10)))
+        : Math.max(32, Math.min(62, Math.round(txt.length * 7.2 + 12)));
+      rawH = isDock ? 17 : 18;
+      add('rect', { class: `${clsPfx}bg`, width: rawW, height: rawH, rx: isDock ? 4 : 5 });
+      add('text', {
+        class: `${clsPfx}text`,
+        x: rawW / 2,
+        y: isDock ? 12.5 : 13,
+        'text-anchor': 'middle',
+      }, txt);
+    } else if (badge.pack === 'physics') {
+      if (kind === 'pro') {
+        rawW = 24;
+        rawH = 24;
+        add('polygon', { class: `${clsPfx}bg`, points: '7,1.1 17,1.1 22.9,7 22.9,17 17,22.9 7,22.9 1.1,17 1.1,7' });
+        add('ellipse', { class: `${clsPfx}orbit`, cx: 12, cy: 12, rx: 8.4, ry: 3.6, 'stroke-width': 0.9, opacity: 0.72, transform: 'rotate(-35 12 12)' });
+        add('ellipse', { class: `${clsPfx}orbit`, cx: 12, cy: 12, rx: 8.4, ry: 3.6, 'stroke-width': 0.9, opacity: 0.72, transform: 'rotate(35 12 12)' });
+        add('path', { class: `${clsPfx}glyph`, d: novaPath(12, 12, 4.4, 0.27) });
+      } else if (kind === 'flash-next') {
+        rawW = 28;
+        rawH = 22;
+        add('polygon', { class: `${clsPfx}bg`, points: '5.5,1.1 26.9,1.1 22.5,20.9 1.1,20.9' });
+        add('circle', { class: `${clsPfx}orbit`, cx: 14, cy: 11, r: 7.2, 'stroke-width': 0.85, 'stroke-dasharray': '2.4 2', opacity: 0.68 });
+        add('path', { class: `${clsPfx}glyph`, d: boltPath(9.6, 4.0, 9.0, 14.0) });
+      } else if (kind === 'particle') {
+        rawW = 24;
+        rawH = 24;
+        add('circle', { class: `${clsPfx}bg`, cx: 12, cy: 12, r: 10.8 });
+        add('ellipse', { class: `${clsPfx}orbit`, cx: 12, cy: 12, rx: 9.5, ry: 4.0, 'stroke-width': 0.9, opacity: 0.72, transform: 'rotate(-28 12 12)' });
+        particleSym(10.4, 16.2, 12);
+      } else {
+        rawW = 24;
+        rawH = 24;
+        add('rect', { class: `${clsPfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
+        if (badge.key === 'h') {
+          orbit(7.2, 1.0, 0.75);
+          dot(12, 12, 2.6);
+          dot(17.1, 6.9, 1.9);
+        } else if (badge.key === 'ne' || badge.key === 'c') {
+          const r2 = badge.key === 'ne' ? 8.2 : 8.1;
+          orbit(4.8, 0.9, 0.65);
+          orbit(r2, 0.9, 0.78);
+          dot(12, 12, badge.key === 'ne' ? 2.1 : 2.2);
+          [[12, 12 - r2], [12 + r2, 12], [12, 12 + r2], [12 - r2, 12]].forEach(([dx, dy]) => dot(dx, dy, 1.35));
+        } else {
+          orbit(4.1, 0.85, 0.6);
+          orbit(6.5, 0.85, 0.7);
+          orbit(9.0, 0.85, 0.8);
+          dot(12, 12, 1.8);
+        }
+      }
+    } else if (kind === 'pro') {
+      rawW = 24;
+      rawH = 24;
+      add('polygon', { class: `${clsPfx}bg`, points: '7,1.1 17,1.1 22.9,7 22.9,17 17,22.9 7,22.9 1.1,17 1.1,7' });
+      add('polygon', { class: `${clsPfx}sheen`, points: '8.1,3.2 15.9,3.2 20.8,8.1 20.8,15.9 15.9,20.8 8.1,20.8 3.2,15.9 3.2,8.1', 'stroke-width': 0.75, opacity: 0.42 });
+      add('path', { class: `${clsPfx}glyph`, d: novaPath(12, 12, 6.0, 0.27) });
+    } else if (kind === 'flash-next') {
+      rawW = 29;
+      rawH = 22;
+      add('polygon', { class: `${clsPfx}bg`, points: '5.8,1.1 27.9,1.1 23.2,20.9 1.1,20.9' });
+      add('line', { class: `${clsPfx}orbit`, x1: 5.0, y1: 8.0, x2: 9.4, y2: 8.0, 'stroke-width': 1.35, 'stroke-linecap': 'round', opacity: 0.62 });
+      add('line', { class: `${clsPfx}orbit`, x1: 3.8, y1: 12.5, x2: 8.4, y2: 12.5, 'stroke-width': 1.35, 'stroke-linecap': 'round', opacity: 0.45 });
+      add('path', { class: `${clsPfx}glyph`, d: boltPath(10.6, 3.6, 10.2, 14.8) });
+    } else if (kind === 'particle') {
+      rawW = 24;
+      rawH = 24;
+      add('circle', { class: `${clsPfx}bg`, cx: 12, cy: 12, r: 10.8 });
+      add('circle', { class: `${clsPfx}sheen`, cx: 12, cy: 12, r: 9.0, opacity: 0.24 });
+      particleSym(10.2, 16.4, 12);
+    } else {
+      rawW = 26;
+      rawH = 24;
+      add('rect', { class: `${clsPfx}bg`, x: 0.6, y: 0.6, width: 24.8, height: 22.8, rx: 5 });
+      add('rect', { class: `${clsPfx}sheen`, x: 2.2, y: 2.2, width: 21.6, height: 19.6, rx: 3.5, opacity: 0.24 });
+      const numPath = bitmapNumPath(badge.atomicNum, 3.3, 3.1, 0.8);
+      if (numPath) add('path', { class: `${clsPfx}num`, d: numPath });
+      if (useVectorText) {
+        appendVectorSymbol(badge.symbol || 'E', 13.6, 17.8);
+      } else {
+        add('text', { class: `${clsPfx}symbol`, x: 13.6, y: 17.8, 'text-anchor': 'middle' }, badge.symbol || 'E');
+      }
+    }
+
+    if (maxH && rawH > maxH) {
+      const scale = maxH / rawH;
+      const art = svgEl('g', { transform: `scale(${scale.toFixed(4)})` });
+      for (const el of elems) art.appendChild(el);
+      host.appendChild(art);
+      return { w: Number((rawW * scale).toFixed(2)), h: maxH, rawW, rawH, scale };
+    }
+    for (const el of elems) host.appendChild(el);
+    return { w: rawW, h: rawH, rawW, rawH, scale: 1 };
   }
 
   function hexPoints(w, h, inset = 0) {
@@ -716,26 +1191,24 @@
     let hopEl = null;
     let tokenEl = null;
     let modelPillEl = null;
-    let modelBg = null;
-    let modelTxt = null;
     let witPipsEl = null;
     let footerTokEl = null;
+    let hostPillEl = null;
+    let hostBg = null;
+    let hostTxt = null;
+    let hostTip = null;
     let footerMetaEl = null;
     let subBadgeEl = null;
     let subBadgeBg = null;
     let subBadgeTxt = null;
     if (node.shape === 'rect') {
-      if (isDense) {
-        modelPillEl = svgEl('g', {
-          class: 'node-model-pill',
-          style: 'display:none',
-        });
-        modelBg = svgEl('rect', { class: 'node-model-bg', width: 40, height: 18, rx: 5 });
-        modelTxt = svgEl('text', { class: 'node-model-text', x: 20, y: 13, 'text-anchor': 'middle' });
-        modelPillEl.appendChild(modelBg);
-        modelPillEl.appendChild(modelTxt);
-        g.appendChild(modelPillEl);
+      modelPillEl = svgEl('g', {
+        class: 'node-model-pill',
+        style: 'display:none',
+      });
+      g.appendChild(modelPillEl);
 
+      if (isDense) {
         witPipsEl = svgEl('g', { class: 'node-wit-pips', style: 'display:none' });
         g.appendChild(witPipsEl);
 
@@ -751,6 +1224,16 @@
           x: 12,
           y: 64,
         });
+        hostPillEl = svgEl('g', {
+          class: 'node-host-pill',
+          style: 'display:none',
+        });
+        hostTip = svgEl('title');
+        hostBg = svgEl('rect', { class: 'node-host-bg', width: 48, height: 17, rx: 4 });
+        hostTxt = svgEl('text', { class: 'node-host-text', x: 6, y: 12.5 });
+        hostPillEl.appendChild(hostTip);
+        hostPillEl.appendChild(hostBg);
+        hostPillEl.appendChild(hostTxt);
         footerMetaEl = svgEl('text', {
           class: 'node-footer-meta',
           x: box.w - 10,
@@ -758,6 +1241,7 @@
           'text-anchor': 'end',
         });
         g.appendChild(footerTokEl);
+        g.appendChild(hostPillEl);
         g.appendChild(footerMetaEl);
       } else {
         tokenEl = svgEl('text', {
@@ -811,10 +1295,12 @@
       hopEl,
       tokenEl,
       modelPillEl,
-      modelBg,
-      modelTxt,
       witPipsEl,
       footerTokEl,
+      hostPillEl,
+      hostBg,
+      hostTxt,
+      hostTip,
       footerMetaEl,
       subBadgeEl,
       subBadgeBg,
@@ -822,6 +1308,9 @@
       boxW: box.w,
       textW: box.w - textX - (node.shape === 'hex' ? 14 : 10),
       glyphId: '',
+      modelBadgeSig: '',
+      modelBadgeW: 0,
+      modelBadgeH: 0,
     };
     return g;
   }
@@ -926,6 +1415,7 @@
     if (bucket === 'ok') return 'var(--ok-fg)';
     if (bucket === 'blocked') return 'var(--warn-fg)';
     if (bucket === 'failed') return 'var(--err-fg)';
+    if (bucket === 'superseded') return 'var(--superseded-fg, var(--ink-muted))';
     return 'var(--ink-muted)';
   }
 
@@ -1070,10 +1560,12 @@
                 transform: `translate(${tx},${bodyY})`,
               });
               const tTip = svgEl('title');
+              const dockModelFull = t.modelBadge?.fullLabel || t.modelTag || '';
               const tMeta = [
-                t.modelTag ? `Model: ${t.modelTag}` : '',
+                t.hostTag ? `Host: ${t.hostFull || t.hostTag} (Comlink)` : '',
+                dockModelFull ? `Model: ${dockModelFull}` : '',
                 t.durationLabel ? `Duration: ${t.durationLabel}` : '',
-                t.genLabel ? `Gen: ${t.genLabel}${t.isRetry ? ' (retry)' : ''}` : '',
+                t.genLabel ? `Gen: ${t.genLabel} (${t.isRetry ? 'retry ' : ''}attempt ${t.genLabel.slice(1)})` : '',
                 t.tokenLabel ? `Tokens: ${t.tokenLabel}` : '',
               ].filter(Boolean).join(' · ');
               const tWit = (t.witnessPips && t.witnessPips.length)
@@ -1089,19 +1581,21 @@
                 transform: 'translate(8,8)',
                 style: `color:${dockGlyphColor(t.bucket)}`,
               });
-              populateGlyphHost(tgGlyph, glyphIdForBucket(t.bucket));
+              populateGlyphHost(tgGlyph, glyphIdForNode(t.bucket));
               tg.appendChild(tgGlyph);
 
               let mPillReserve = 8;
-              if (t.modelTag) {
-                const mPillW = Math.max(30, Math.round(t.modelTag.length * 7.2 + 10));
-                const mp = svgEl('g', { transform: `translate(${DOCK_TASK_W - mPillW - 7},5)` });
-                mp.appendChild(svgEl('rect', { class: 'dock-task-model-bg', width: mPillW, height: 17, rx: 4 }));
-                const mt = svgEl('text', { class: 'dock-task-model-text', x: mPillW / 2, y: 12.5, 'text-anchor': 'middle' });
-                mt.textContent = t.modelTag;
-                mp.appendChild(mt);
+              const dockBadge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
+              if (dockBadge && (dockBadge.fullLabel || dockBadge.text)) {
+                const mp = svgEl('g', { class: 'dock-task-model-badge' });
+                const dims = populateModelBadge(mp, dockBadge, { variant: 'dock', maxHeight: 18 });
+                const bw = dims.w || 18;
+                const bh = dims.h || 18;
+                const mx = DOCK_TASK_W - bw - 7;
+                const my = dockBadge.kind === 'pill' ? 5 : Math.round(5 + Math.max(0, 18 - bh) / 2);
+                mp.setAttribute('transform', `translate(${mx},${my})`);
                 tg.appendChild(mp);
-                mPillReserve = mPillW + 12;
+                mPillReserve = Math.ceil(bw) + 12;
               }
 
               const tt = svgEl('text', { class: 'dock-task-title', x: 24, y: 18 });
@@ -1124,8 +1618,12 @@
                 y2: 43,
               }));
 
-              const tk = svgEl('text', { class: 'dock-task-tok', x: 9, y: 56 });
-              tk.textContent = t.tokenLabel || '—';
+              const tk = svgEl('text', { class: t.hostTag && !t.tokenLabel ? 'dock-task-tok is-host' : 'dock-task-tok', x: 9, y: 56 });
+              const dMetaLen = ((t.durationLabel ? t.durationLabel.length + 3 : 0) + (t.genLabel ? t.genLabel.length : 0));
+              const dLeftChars = Math.max(5, Math.floor((DOCK_TASK_W - 22 - dMetaLen * 6.5) / 7.0));
+              tk.textContent = t.tokenLabel
+                ? (t.hostTag && (t.tokenLabel.length + 3 + t.hostTag.length <= dLeftChars) ? `${t.tokenLabel} · ${t.hostTag}` : t.tokenLabel)
+                : (t.hostTag ? trim(t.hostTag, dLeftChars) : '—');
               tg.appendChild(tk);
 
               if (t.durationLabel || t.genLabel) {
@@ -1510,20 +2008,34 @@
             refs.subBadgeEl.style.display = 'none';
           }
         }
+        let modelRightReserve = 0;
         if (refs.modelPillEl) {
-          const tag = node.modelTag || '';
-          if (tag) {
-            const pillW = Math.max(32, Math.round(tag.length * 7.2 + 12));
-            const rightOffset = subBadgeReserve ? (subBadgeReserve + 10) : 8;
-            const mx = Math.max(24, refs.boxW - pillW - rightOffset);
-            refs.modelPillEl.setAttribute('transform', `translate(${mx},7)`);
-            refs.modelBg.setAttribute('width', String(pillW));
-            refs.modelTxt.setAttribute('x', String(pillW / 2));
-            if (refs.modelTxt.textContent !== tag) refs.modelTxt.textContent = tag;
+          const badge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
+          if (badge && (badge.fullLabel || badge.text)) {
+            const badgeSig = `${badge.sig}:${badge.kind}:${badge.pack}`;
+            if (refs.modelBadgeSig !== badgeSig) {
+              const dims = populateModelBadge(refs.modelPillEl, badge, { variant: 'node' });
+              refs.modelBadgeSig = badgeSig;
+              refs.modelBadgeW = dims.w;
+              refs.modelBadgeH = dims.h;
+            }
+            const bw = refs.modelBadgeW || 32;
+            const bh = refs.modelBadgeH || 18;
+            const rightOffset = subBadgeReserve ? (subBadgeReserve + 10) : (badge.kind === 'pill' ? 8 : 5);
+            const mx = Math.max(24, refs.boxW - bw - rightOffset);
+            const my = bh >= 24 ? 5 : (bh >= 20 ? 6 : 7);
+            refs.modelPillEl.setAttribute('transform', `translate(${mx},${my})`);
             refs.modelPillEl.style.display = '';
-            reservedRight = Math.max(reservedRight, pillW + rightOffset - 2, node.convId ? 28 : 0);
+            modelRightReserve = bw + rightOffset;
+            reservedRight = Math.max(reservedRight, modelRightReserve - 2, node.convId ? 28 : 0);
           } else {
-            refs.modelTxt.textContent = '';
+            if (refs.modelBadgeSig !== '') {
+              while (refs.modelPillEl.firstChild) refs.modelPillEl.removeChild(refs.modelPillEl.firstChild);
+              refs.modelPillEl.removeAttribute('data-model-tone');
+              refs.modelBadgeSig = '';
+              refs.modelBadgeW = 0;
+              refs.modelBadgeH = 0;
+            }
             refs.modelPillEl.style.display = 'none';
             if (node.convId) reservedRight = Math.max(reservedRight, 28);
           }
@@ -1531,9 +2043,12 @@
         if (refs.tokenEl) {
           const tok = (!node.subSwarmBadge && node.tokenLabel) ? node.tokenLabel : '';
           if (tok) {
+            const tokX = modelRightReserve > 0 ? Math.max(40, refs.boxW - modelRightReserve - 6) : (refs.boxW - 10);
+            refs.tokenEl.setAttribute('x', String(tokX));
             refs.tokenEl.textContent = tok;
             refs.tokenEl.style.display = '';
-            reservedRight = Math.max(reservedRight, Math.round(tok.length * 6.9 + 8));
+            const tokW = Math.round(tok.length * 6.9 + 8);
+            reservedRight = Math.max(reservedRight, (refs.boxW - tokX) + tokW);
           } else {
             refs.tokenEl.textContent = '';
             refs.tokenEl.style.display = 'none';
@@ -1544,13 +2059,39 @@
           pipsReserved = populateWitnessPips(refs.witPipsEl, node.witnessPips || [], refs.boxW - 10, 34);
         }
         if (refs.footerTokEl) {
-          const tokTxt = node.tokenLabel || '—';
+          const tokTxt = node.tokenLabel || (node.hostTag ? '' : '—');
           if (refs.footerTokEl.textContent !== tokTxt) refs.footerTokEl.textContent = tokTxt;
+        }
+        if (refs.hostPillEl) {
+          const hostLbl = node.hostTag || '';
+          if (hostLbl) {
+            const durTxt = node.durationLabel || '';
+            const genTxt = node.genLabel || '';
+            const metaChars = (durTxt && genTxt) ? (durTxt.length + 3 + genTxt.length) : (durTxt.length || genTxt.length);
+            const metaReserve = metaChars > 0 ? Math.round(metaChars * 6.5 + 10) : 0;
+            const tokShown = node.tokenLabel || '';
+            const hx = tokShown ? Math.round(12 + tokShown.length * 6.9 + 6) : 10;
+            const availW = refs.boxW - 10 - metaReserve - hx - 4;
+            if (availW >= 36) {
+              const maxChars = Math.max(4, Math.floor((availW - 10) / 7.1));
+              const shownHost = trim(hostLbl, maxChars);
+              const pillW = Math.min(availW, Math.max(34, Math.round(shownHost.length * 7.1 + 10)));
+              refs.hostPillEl.setAttribute('transform', `translate(${hx},51)`);
+              refs.hostBg.setAttribute('width', String(pillW));
+              if (refs.hostTxt.textContent !== shownHost) refs.hostTxt.textContent = shownHost;
+              if (refs.hostTip) refs.hostTip.textContent = `Remote peer host: ${node.hostFull || hostLbl} (Comlink)`;
+              refs.hostPillEl.style.display = '';
+            } else {
+              refs.hostPillEl.style.display = 'none';
+            }
+          } else {
+            refs.hostPillEl.style.display = 'none';
+          }
         }
         if (refs.footerMetaEl) {
           populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
         }
-        const availTitleW = Math.max(60, refs.textW - reservedRight);
+        const availTitleW = Math.max(36, refs.textW - reservedRight);
         const maxTitleChars = Math.max(8, Math.floor(availTitleW / 7.2));
         const maxSubChars = Math.max(10, Math.floor((refs.textW - pipsReserved) / 6.7));
         const nextTitle = trim(node.title, maxTitleChars);
@@ -1558,7 +2099,7 @@
         if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
         if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
 
-        const nextGlyph = glyphIdForBucket(node.bucket, {
+        const nextGlyph = glyphIdForNode(node.bucket, {
           cluster: node.shape === 'cluster',
           sealed: node.accordType === 'sealed',
         });
@@ -1598,9 +2139,13 @@
         const feeding = Boolean(dst?.bucket === 'running' && src && ['ok', 'waiting', 'running'].includes(src.bucket));
         const issue = Boolean(dst?.bucket === 'failed');
         const blocked = Boolean(dst?.bucket === 'blocked');
+        const recovery = Boolean(src?.bucket === 'superseded' && edge.isBranchCondition && edge.label === 'incomplete');
+        const bypassed = Boolean(dst?.bucket === 'bypassed' || src?.bucket === 'bypassed');
         el.classList.toggle('is-feeding', feeding);
         el.classList.toggle('is-issue', !feeding && issue);
         el.classList.toggle('is-blocked', !feeding && !issue && blocked);
+        el.classList.toggle('is-recovery', !feeding && !issue && !blocked && recovery);
+        el.classList.toggle('is-bypassed', !feeding && !issue && !blocked && !recovery && bypassed);
       }
 
       applyHighlights();
@@ -2076,5 +2621,10 @@
     };
   }
 
-  N.graph = { createGraphController };
+  N.graph = {
+    createGraphController,
+    extractTaskDeps,
+    computeTaskRecoveryLineage,
+    populateModelBadge,
+  };
 })(window);

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -413,5 +415,317 @@ func TestConvMeta_ErrResponseTooLargeSummaryFallback(t *testing.T) {
 	}
 	if atomic.LoadInt32(&mock.trajCalls) != beforeCalls {
 		t.Fatalf("expected negative cooldown to suppress repeat LS calls")
+	}
+}
+
+func TestConvMeta_SummaryOnlyFastPath(t *testing.T) {
+	// 1. Verify ?summary_only=true / ?summaryOnly=true query parsing.
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{
+		{"/_sidecar/get-conversation-metadata?summary_only=true", true},
+		{"/_sidecar/get-conversation-metadata?summary_only=1", true},
+		{"/_sidecar/get-conversation-metadata?summary_only=YES", true},
+		{"/_sidecar/get-conversation-metadata?summaryOnly=true", true},
+		{"/_sidecar/get-conversation-metadata?summary_only=false", false},
+		{"/_sidecar/get-conversation-metadata", false},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.url, nil)
+		if got := isSummaryOnlyRequest(req); got != tc.want {
+			t.Fatalf("isSummaryOnlyRequest(%q) = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+
+	// 2. Summary-only fast path must hit GetAllCascadeTrajectories directly and NEVER call GetCascadeTrajectory.
+	mock := &convMetaMockLS{
+		getTraj: func(_ context.Context, cid string) (*lsclient.TrajectorySnapshot, error) {
+			if cid == "conv-summary" {
+				return nil, errors.New("GetCascadeTrajectory must not be called for summaryOnly")
+			}
+			return &lsclient.TrajectorySnapshot{
+				CascadeID:    cid,
+				TrajectoryID: "traj-" + cid,
+				Status:       "CASCADE_RUN_STATUS_IDLE",
+				StepCount:    12,
+				LastReply:    "heavy reply payload",
+				LastError:    "heavy error payload",
+			}, nil
+		},
+		getAll: func(_ context.Context) (map[string]lsclient.TrajectorySummary, error) {
+			return map[string]lsclient.TrajectorySummary{
+				"conv-summary": {
+					CascadeID:    "conv-summary",
+					TrajectoryID: "traj-summary",
+					Status:       "CASCADE_RUN_STATUS_RUNNING",
+					StepCount:    19,
+					WaitingSteps: []lsclient.WaitingStep{
+						{ConversationID: "conv-summary", TrajectoryID: "traj-summary", StepIndex: 18, Kind: "permission"},
+					},
+				},
+			}, nil
+		},
+	}
+
+	dir := t.TempDir()
+	mgr, err := swarm.NewManager(mock, dir, dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	if _, err := mgr.InitSwarm(context.Background(), swarm.InitSwarmRequest{
+		Title:             "Summary Fallback Swarm",
+		GoalPurpose:       "verify swarm summary fallback",
+		CoordinatorConvID: "conv-swarm-only",
+	}); err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+
+	srv := New(Config{
+		PluginRoot: t.TempDir(),
+		DataDir:    dir,
+		Token:      "tok",
+		LS:         mock,
+		Swarms:     mgr,
+	})
+
+	res, err := srv.getConvMetadata(context.Background(), "conv-summary", true)
+	if err != nil {
+		t.Fatalf("getConvMetadata(summaryOnly=true): %v", err)
+	}
+	if !res.SummaryOnly || res.Truncated {
+		t.Fatalf("expected SummaryOnly=true Truncated=false, got %+v", res)
+	}
+	if res.Snapshot == nil || res.Snapshot.TrajectoryID != "traj-summary" || res.Snapshot.StepCount != 19 || len(res.Snapshot.WaitingSteps) != 1 {
+		t.Fatalf("unexpected summary snapshot: %+v", res.Snapshot)
+	}
+	if atomic.LoadInt32(&mock.trajCalls) != 0 || atomic.LoadInt32(&mock.allCalls) != 1 {
+		t.Fatalf("expected 0 trajCalls and 1 allCall, got traj=%d all=%d", mock.trajCalls, mock.allCalls)
+	}
+
+	// Second call hits summary cache with zero extra RPCs.
+	res2, err := srv.getConvMetadata(context.Background(), "conv-summary", true)
+	if err != nil || !res2.SummaryOnly || res2.Snapshot.StepCount != 19 {
+		t.Fatalf("cached summary mismatch: res=%+v err=%v", res2, err)
+	}
+	if atomic.LoadInt32(&mock.trajCalls) != 0 || atomic.LoadInt32(&mock.allCalls) != 1 {
+		t.Fatalf("expected cache hit with 0 extra RPCs, got traj=%d all=%d", mock.trajCalls, mock.allCalls)
+	}
+
+	// 3. When a full entry is already cached, summaryOnly=true projects lightweight metadata with 0 extra RPCs.
+	fullRes, err := srv.getConvMetadata(context.Background(), "conv-full", false)
+	if err != nil || fullRes.SummaryOnly || fullRes.Snapshot.LastReply != "heavy reply payload" {
+		t.Fatalf("full fetch mismatch: res=%+v err=%v", fullRes, err)
+	}
+	allBefore := atomic.LoadInt32(&mock.allCalls)
+	projRes, err := srv.getConvMetadata(context.Background(), "conv-full", true)
+	if err != nil {
+		t.Fatalf("projected summary fetch failed: %v", err)
+	}
+	if !projRes.SummaryOnly || projRes.Snapshot.LastReply != "" || projRes.Snapshot.LastError != "" || projRes.Snapshot.StepCount != 12 {
+		t.Fatalf("expected lightweight projected summary without heavy fields, got %+v", projRes.Snapshot)
+	}
+	if atomic.LoadInt32(&mock.allCalls) != allBefore {
+		t.Fatalf("expected full-cache projection to issue 0 extra GetAllCascadeTrajectories RPCs")
+	}
+
+	// 4. Swarm-known conversation missing from LS trajectory summaries falls back to swarm status.
+	swRes, err := srv.getConvMetadata(context.Background(), "conv-swarm-only", true)
+	if err != nil || !swRes.SummaryOnly || swRes.Snapshot == nil || swRes.Snapshot.CascadeID != "conv-swarm-only" {
+		t.Fatalf("expected swarm fallback summary, got res=%+v err=%v", swRes, err)
+	}
+
+	// 5. Concurrent summary-only callers coalesce via singleflight with 0 GetCascadeTrajectory calls.
+	sfGate := make(chan struct{})
+	var sfStarted atomic.Int32
+	sfMock := &convMetaMockLS{
+		getTraj: func(_ context.Context, _ string) (*lsclient.TrajectorySnapshot, error) {
+			return nil, errors.New("GetCascadeTrajectory must not be called in summary-only singleflight")
+		},
+		getAll: func(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {
+			sfStarted.Add(1)
+			select {
+			case <-sfGate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return map[string]lsclient.TrajectorySummary{
+				"conv-sf-summary": {
+					CascadeID:    "conv-sf-summary",
+					TrajectoryID: "traj-sf-summary",
+					Status:       "CASCADE_RUN_STATUS_RUNNING",
+					StepCount:    33,
+				},
+			}, nil
+		},
+	}
+	sfSrv := New(Config{
+		PluginRoot: t.TempDir(),
+		DataDir:    t.TempDir(),
+		Token:      "tok",
+		LS:         sfMock,
+	})
+	const n = 16
+	var wg sync.WaitGroup
+	wg.Add(n)
+	sfErrs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			r, err := sfSrv.getConvMetadata(context.Background(), "conv-sf-summary", true)
+			if err != nil || !r.SummaryOnly || r.Snapshot == nil || r.Snapshot.StepCount != 33 {
+				sfErrs <- fmt.Errorf("unexpected summary singleflight result: res=%+v err=%v", r, err)
+			}
+		}()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for sfStarted.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(sfGate)
+	wg.Wait()
+	close(sfErrs)
+	for err := range sfErrs {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&sfMock.trajCalls) != 0 || atomic.LoadInt32(&sfMock.allCalls) != 1 {
+		t.Fatalf("expected 0 trajCalls and 1 coalesced allCall, got traj=%d all=%d", sfMock.trajCalls, sfMock.allCalls)
+	}
+
+	// 6. Verify HTTP handler POST /_sidecar/get-conversation-metadata?summary_only=true routes to summaryOnly fast path.
+	httpReq := httptest.NewRequest(http.MethodPost, "/_sidecar/get-conversation-metadata?summary_only=true", bytes.NewReader([]byte(`{"conversationId":"conv-summary"}`)))
+	httpReq.Header.Set("Authorization", "Bearer tok")
+	httpRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(httpRec, httpReq)
+	if httpRec.Code != http.StatusOK || !bytes.Contains(httpRec.Body.Bytes(), []byte(`"summaryOnly":true`)) {
+		t.Fatalf("expected 200 OK with summaryOnly=true from HTTP handler, got %d body=%s", httpRec.Code, httpRec.Body.String())
+	}
+}
+
+func TestConvMeta_DecodeErrorRecovery(t *testing.T) {
+	if got := clampStepCount(uint32(math.MaxInt32) + 50); got != math.MaxInt32 {
+		t.Fatalf("clampStepCount overflow = %d, want %d", got, math.MaxInt32)
+	}
+
+	// End-to-end test through real lsclient.Client returning malformed JSON on GetCascadeTrajectory
+	// and valid summaries on GetAllCascadeTrajectories.
+	var trajHits atomic.Int32
+	var allHits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "GetCascadeTrajectory"):
+			trajHits.Add(1)
+			// Corrupt/truncated JSON triggers decode error in lsclient.
+			_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"steps":[`))
+		case strings.HasSuffix(r.URL.Path, "GetAllCascadeTrajectories"):
+			allHits.Add(1)
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{"conv-bad-json":{"trajectoryId":"traj-recovered","status":"CASCADE_RUN_STATUS_IDLE","stepCount":77}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	cl := lsclient.New(ts.URL, "csrf")
+	srv := New(Config{
+		PluginRoot: t.TempDir(),
+		DataDir:    t.TempDir(),
+		Token:      "tok",
+		LS:         cl,
+	})
+	h := srv.Handler()
+
+	code, out := postConvMetadata(t, h, "tok", "conv-bad-json")
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 OK via decode error recovery, got %d (%+v)", code, out)
+	}
+	if out["summaryOnly"] != true || out["truncated"] != true {
+		t.Fatalf("expected summaryOnly=true and truncated=true on decode recovery, got %+v", out)
+	}
+	traj, ok := out["trajectory"].(map[string]any)
+	if !ok || traj["TrajectoryID"] != "traj-recovered" || traj["StepCount"] != float64(77) {
+		t.Fatalf("unexpected recovered trajectory payload: %+v", out)
+	}
+
+	// Second call must hit cache without re-triggering GetCascadeTrajectory decode error.
+	trajBefore := trajHits.Load()
+	allBefore := allHits.Load()
+	code2, out2 := postConvMetadata(t, h, "tok", "conv-bad-json")
+	if code2 != http.StatusOK || out2["summaryOnly"] != true {
+		t.Fatalf("expected cached decode-recovered result, got %d %+v", code2, out2)
+	}
+	if trajHits.Load() != trajBefore || allHits.Load() != allBefore {
+		t.Fatalf("expected cache hit with zero extra LS RPCs")
+	}
+
+	// Verify additional decode error variants & nil snapshot recovery, while non-decode transport errors fail closed.
+	for _, tc := range []struct {
+		name        string
+		trajErr     error
+		trajSnap    *lsclient.TrajectorySnapshot
+		wantRecover bool
+	}{
+		{
+			name:        "unexpected_eof",
+			trajErr:     fmt.Errorf("decode GetCascadeTrajectory response: %w", io.ErrUnexpectedEOF),
+			wantRecover: true,
+		},
+		{
+			name:        "unmarshal_type_error",
+			trajErr:     &json.UnmarshalTypeError{Value: "string", Type: nil, Offset: 12},
+			wantRecover: true,
+		},
+		{
+			name:        "nil_snapshot_no_err",
+			trajErr:     nil,
+			trajSnap:    nil,
+			wantRecover: true,
+		},
+		{
+			name:        "connection_refused_not_masked",
+			trajErr:     errors.New("dial tcp 127.0.0.1:9: connect: connection refused"),
+			wantRecover: false,
+		},
+		{
+			name:        "context_canceled_not_masked",
+			trajErr:     context.Canceled,
+			wantRecover: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &convMetaMockLS{
+				getTraj: func(_ context.Context, _ string) (*lsclient.TrajectorySnapshot, error) {
+					return tc.trajSnap, tc.trajErr
+				},
+				getAll: func(_ context.Context) (map[string]lsclient.TrajectorySummary, error) {
+					return map[string]lsclient.TrajectorySummary{
+						"conv-case": {
+							CascadeID:    "conv-case",
+							TrajectoryID: "traj-case",
+							Status:       "CASCADE_RUN_STATUS_IDLE",
+							StepCount:    11,
+						},
+					}, nil
+				},
+			}
+			s := New(Config{
+				PluginRoot: t.TempDir(),
+				DataDir:    t.TempDir(),
+				Token:      "tok",
+				LS:         mock,
+			})
+			res, err := s.getConvMetadata(context.Background(), "conv-case", false)
+			if tc.wantRecover {
+				if err != nil || !res.SummaryOnly || res.Snapshot == nil || res.Snapshot.TrajectoryID != "traj-case" {
+					t.Fatalf("expected summary recovery, got res=%+v err=%v", res, err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("expected non-recoverable error to propagate, got res=%+v", res)
+				}
+			}
+		})
 	}
 }

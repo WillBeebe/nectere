@@ -8,7 +8,7 @@ import (
 const maxExtraEntries = 16
 
 // Event represents a Phase 2 closed-vocabulary telemetry event ready for
-// downstream analytics export or local JSONL emission.
+// RecordAnalyticsEvent or local JSONL export.
 type Event struct {
 	Timestamp  time.Time         `json:"ts"`
 	Component  string            `json:"component"`

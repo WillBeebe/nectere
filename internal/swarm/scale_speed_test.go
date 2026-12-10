@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
 func newSpeedTestManager(t *testing.T) (*Manager, *fakeSwarmLS) {
@@ -270,8 +272,23 @@ func (m *Manager) GetSwarmOrNil(swarmID string) *SwarmSnapshot {
 }
 
 func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
-	mgr, _ := newSpeedTestManager(t)
+	mgr, ls := newSpeedTestManager(t)
 	defer mgr.Close()
+	catNow := time.Now()
+	cat := makeFullCascadeTestCatalog(catNow)
+	cat = append(cat, lsclient.ModelInfo{
+		Label:         "Gemini Flash Next",
+		ModelEnum:     "MODEL_TEST_FLASH_NEXT",
+		BucketID:      BucketGeminiFlashNext,
+		QuotaUnit:     "calls",
+		QuotaCapacity: 20000,
+		QuotaKnown:    true,
+		QuotaPct:      95,
+		AliasHints:    []string{"flash-next", "gemini-flash-next"},
+		ResetTime:     catNow.Add(10 * time.Hour).UTC().Format(time.RFC3339),
+	})
+	setBucketQuota(cat, BucketGeminiFlash, 95.0, catNow.Add(10*time.Hour))
+	ls.setModels(cat)
 
 	// 1. Verify cross-family witness selection guarantees >=1 Anthropic + >=1 Google least-loaded across a 4-verifier pool!
 	snap, err := mgr.InitSwarm(context.Background(), InitSwarmRequest{
@@ -298,7 +315,7 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 	}
 
 	// Spawn 4 verifiers with model="auto" (should alternate opus-high / hydrogen-high -> 2 Anthropic + 2 Google)
-	// + 6 workers with model="auto" (width=6 >= 6 -> should ALL route to hydrogen-high!).
+	// + 6 workers with model="auto" on untagged tasks (should ALL route to flash-next!).
 	mems, err := mgr.SpawnMembersMixed(context.Background(), SpawnMembersMixedRequest{
 		SwarmID:      snap.SwarmID,
 		CallerConvID: "coord-xfam",
@@ -329,10 +346,10 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 		t.Fatalf("expected alternating anthropic/google verifiers, got v1=%s v2=%s v3=%s v4=%s",
 			st.Members["v1"].ModelFamily, st.Members["v2"].ModelFamily, st.Members["v3"].ModelFamily, st.Members["v4"].ModelFamily)
 	}
-	// Verify wide batch (>=6 workers) auto-tiered to hydrogen-high!
+	// Verify untagged workers on untagged tasks default to flash-next regardless of width!
 	for _, wn := range []string{"w1", "w2", "w3", "w4", "w5", "w6"} {
-		if st.Members[wn].ModelRequested != "hydrogen-high" {
-			t.Fatalf("expected wide worker @%s auto-tiered to hydrogen-high, got %q", wn, st.Members[wn].ModelRequested)
+		if st.Members[wn].ModelRequested != "flash-next" {
+			t.Fatalf("expected untagged wide worker @%s auto-tiered to flash-next, got %q", wn, st.Members[wn].ModelRequested)
 		}
 	}
 	// Verify EVERY task got 2 witnesses: 1 Anthropic AND 1 Google, load-balanced across v1/v3 and v2/v4!
@@ -357,10 +374,10 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 		}
 	}
 
-	// 2. Verify narrow batch (<=5 workers) auto-tiers to neon-xhigh!
+	// 2. Verify narrow untagged batch (<=5 workers) defaults to flash-next!
 	snap2, err := mgr.InitSwarm(context.Background(), InitSwarmRequest{
 		Title:             "Narrow Auto-Tier Test",
-		GoalPurpose:       "Test narrow <=5 auto-tiering to neon-xhigh",
+		GoalPurpose:       "Test narrow <=5 untagged auto-tiering to flash-next",
 		CoordinatorConvID: "coord-narrow",
 	})
 	if err != nil {
@@ -378,8 +395,8 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 		t.Fatalf("SpawnMemberBatch narrow: %v", err)
 	}
 	for _, m := range narrowMems {
-		if m.ModelRequested != "neon-xhigh" {
-			t.Fatalf("expected narrow worker @%s auto-tiered to neon-xhigh, got %q", m.Name, m.ModelRequested)
+		if m.ModelRequested != "flash-next" {
+			t.Fatalf("expected untagged narrow worker @%s auto-tiered to flash-next, got %q", m.Name, m.ModelRequested)
 		}
 	}
 }

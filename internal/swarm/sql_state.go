@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const sqlStateOpTimeout = 15 * time.Second
@@ -42,6 +42,8 @@ var sqlStateDDL = []string{
 		state TEXT NOT NULL,
 		last_read_seq INTEGER NOT NULL,
 		last_seen_seq INTEGER NOT NULL,
+		fork_source_conv_id TEXT NOT NULL DEFAULT '',
+		fork_root_conv_id TEXT NOT NULL DEFAULT '',
 		member_json BLOB NOT NULL,
 		PRIMARY KEY (swarm_id, name)
 	);`,
@@ -94,11 +96,113 @@ var sqlStateDDL = []string{
 		UNIQUE (swarm_id, id)
 	);`,
 	`CREATE INDEX IF NOT EXISTS idx_bb_domain_kind ON blackboard_entries (swarm_id, domain, kind, status, seq);`,
+	`CREATE TABLE IF NOT EXISTS blackboard_files (
+		swarm_id TEXT NOT NULL,
+		seq INTEGER NOT NULL,
+		file TEXT NOT NULL,
+		PRIMARY KEY (swarm_id, file, seq)
+	);`,
+}
+
+// sqlStatePostgresDDL defines the PostgreSQL-native (BYTEA / BIGINT) equivalent of sqlStateDDL
+// for NX-6 NECTERE_STORE_BACKEND=postgres deployments.
+var sqlStatePostgresDDL = []string{
+	`CREATE TABLE IF NOT EXISTS swarm_meta (
+		swarm_id TEXT PRIMARY KEY,
+		status TEXT NOT NULL,
+		board_seq BIGINT NOT NULL,
+		updated_at TEXT NOT NULL,
+		meta_json BYTEA NOT NULL
+	);`,
+	`CREATE TABLE IF NOT EXISTS swarm_members (
+		swarm_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		conv_id TEXT NOT NULL,
+		role TEXT NOT NULL,
+		state TEXT NOT NULL,
+		last_read_seq BIGINT NOT NULL,
+		last_seen_seq BIGINT NOT NULL,
+		fork_source_conv_id TEXT NOT NULL DEFAULT '',
+		fork_root_conv_id TEXT NOT NULL DEFAULT '',
+		member_json BYTEA NOT NULL,
+		PRIMARY KEY (swarm_id, name)
+	);`,
+	`CREATE TABLE IF NOT EXISTS swarm_tasks (
+		swarm_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		status TEXT NOT NULL,
+		assignee TEXT NOT NULL,
+		generation BIGINT NOT NULL,
+		task_json BYTEA NOT NULL,
+		PRIMARY KEY (swarm_id, name)
+	);`,
+	`CREATE TABLE IF NOT EXISTS swarm_accords (
+		swarm_id TEXT NOT NULL,
+		gate_id TEXT NOT NULL,
+		phase TEXT NOT NULL,
+		accord_json BYTEA NOT NULL,
+		PRIMARY KEY (swarm_id, gate_id)
+	);`,
+	`CREATE TABLE IF NOT EXISTS board_entries (
+		swarm_id TEXT NOT NULL,
+		seq BIGINT NOT NULL,
+		kind TEXT NOT NULL,
+		action TEXT NOT NULL,
+		author TEXT NOT NULL,
+		task_name TEXT NOT NULL,
+		accord_gate_id TEXT NOT NULL,
+		channel TEXT NOT NULL DEFAULT '',
+		thread_id TEXT NOT NULL DEFAULT '',
+		intent TEXT NOT NULL DEFAULT '',
+		ttl_hops INTEGER NOT NULL DEFAULT 0,
+		entry_json BYTEA NOT NULL,
+		PRIMARY KEY (swarm_id, seq)
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_board_task ON board_entries (swarm_id, task_name, seq);`,
+	`CREATE INDEX IF NOT EXISTS idx_board_kind ON board_entries (swarm_id, kind, action, seq);`,
+	`CREATE INDEX IF NOT EXISTS idx_board_channel ON board_entries (swarm_id, channel, seq);`,
+	`CREATE TABLE IF NOT EXISTS blackboard_entries (
+		swarm_id TEXT NOT NULL,
+		seq BIGINT NOT NULL,
+		id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		domain TEXT NOT NULL,
+		status TEXT NOT NULL,
+		author TEXT NOT NULL,
+		entry_sha256 TEXT NOT NULL,
+		prev_sha256 TEXT NOT NULL,
+		entry_json BYTEA NOT NULL,
+		PRIMARY KEY (swarm_id, seq),
+		UNIQUE (swarm_id, id)
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_bb_domain_kind ON blackboard_entries (swarm_id, domain, kind, status, seq);`,
+	`CREATE TABLE IF NOT EXISTS blackboard_files (
+		swarm_id TEXT NOT NULL,
+		seq BIGINT NOT NULL,
+		file TEXT NOT NULL,
+		PRIMARY KEY (swarm_id, file, seq)
+	);`,
 }
 
 func initSQLStateSchema(ctx context.Context, writeDB *sql.DB) error {
+	return initSQLStateSchemaForDialect(ctx, writeDB, nex.SQLDialectSQLite)
+}
+
+func initSQLStateSchemaForDialect(ctx context.Context, writeDB *sql.DB, dialect nex.SQLDialect) error {
 	if writeDB == nil {
 		return errors.New("initSQLStateSchema: nil writeDB")
+	}
+	if dialect == "" {
+		dialect = nex.SQLDialectSQLite
+	}
+	var ddl []string
+	switch dialect {
+	case nex.SQLDialectSQLite:
+		ddl = sqlStateDDL
+	case nex.SQLDialectPostgres:
+		ddl = sqlStatePostgresDDL
+	default:
+		return fmt.Errorf("initSQLStateSchema: unsupported SQL dialect %q", dialect)
 	}
 	tx, err := writeDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -110,9 +214,24 @@ func initSQLStateSchema(ctx context.Context, writeDB *sql.DB) error {
 			_ = tx.Rollback()
 		}
 	}()
-	for _, stmt := range sqlStateDDL {
+	for _, stmt := range ddl {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("exec sql state ddl: %w", err)
+			return fmt.Errorf("exec sql state ddl (%s): %w", dialect, err)
+		}
+	}
+	if dialect == nex.SQLDialectPostgres {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE swarm_members ADD COLUMN IF NOT EXISTS fork_source_conv_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate postgres swarm_members add fork_source_conv_id: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE swarm_members ADD COLUMN IF NOT EXISTS fork_root_conv_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate postgres swarm_members add fork_root_conv_id: %w", err)
+		}
+	} else {
+		if err := ensureSwarmMembersForkColumnsTx(ctx, tx); err != nil {
+			return err
+		}
+		if err := ensureBlackboardFilesBackfillTx(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -120,6 +239,136 @@ func initSQLStateSchema(ctx context.Context, writeDB *sql.DB) error {
 	}
 	committed = true
 	return nil
+}
+
+func ensureBlackboardFilesBackfillTx(ctx context.Context, tx *sql.Tx) error {
+	var hasEntries int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM blackboard_entries)`).Scan(&hasEntries); err != nil {
+		return fmt.Errorf("check blackboard_entries for backfill: %w", err)
+	}
+	if hasEntries == 0 {
+		return nil
+	}
+	var hasFiles int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM blackboard_files)`).Scan(&hasFiles); err != nil {
+		return fmt.Errorf("check blackboard_files for backfill: %w", err)
+	}
+	if hasFiles != 0 {
+		return nil
+	}
+	type bbRow struct {
+		swarmID string
+		seq     uint64
+		files   []string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT swarm_id, seq, entry_json FROM blackboard_entries`)
+	if err != nil {
+		return fmt.Errorf("scan blackboard_entries for files backfill: %w", err)
+	}
+	var pending []bbRow
+	for rows.Next() {
+		var sid string
+		var seq int64
+		var raw []byte
+		if err := rows.Scan(&sid, &seq, &raw); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan blackboard_entries backfill row: %w", err)
+		}
+		var e BlackboardEntry
+		if json.Unmarshal(raw, &e) == nil && len(e.Files) > 0 && seq > 0 {
+			pending = append(pending, bbRow{swarmID: sid, seq: uint64(seq), files: e.Files})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate blackboard_entries backfill: %w", err)
+	}
+	_ = rows.Close()
+	for _, item := range pending {
+		if err := insertBlackboardFilesTx(ctx, tx, item.swarmID, item.seq, item.files); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertBlackboardFilesTx(ctx context.Context, tx *sql.Tx, swarmID string, seq uint64, files []string) error {
+	if len(files) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		norm := normalizeBlackboardFilePath(f)
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO blackboard_files (swarm_id, seq, file) VALUES (?, ?, ?)`,
+			swarmID, int64(seq), norm,
+		); err != nil {
+			return fmt.Errorf("insert blackboard_files seq=%d file=%q: %w", seq, norm, err)
+		}
+	}
+	return nil
+}
+
+// prefixByteRange computes an exclusive [lo, hi) byte-order range for UTF-8 prefix matching
+// under SQLite BINARY collation.
+func prefixByteRange(prefix string) (lo, hi string, hasHi bool) {
+	lo = prefix
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return lo, string(b[:i+1]), true
+		}
+	}
+	return lo, "", false
+}
+
+func ensureSwarmMembersForkColumnsTx(ctx context.Context, tx *sql.Tx) error {
+	cols, err := sqliteTableColumnsTx(ctx, tx, "swarm_members")
+	if err != nil {
+		return err
+	}
+	if !cols["fork_source_conv_id"] {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE swarm_members ADD COLUMN fork_source_conv_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate swarm_members add fork_source_conv_id: %w", err)
+		}
+	}
+	if !cols["fork_root_conv_id"] {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE swarm_members ADD COLUMN fork_root_conv_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate swarm_members add fork_root_conv_id: %w", err)
+		}
+	}
+	return nil
+}
+
+func sqliteTableColumnsTx(ctx context.Context, tx *sql.Tx, table string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return nil, fmt.Errorf("pragma table_info(%s): %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, fmt.Errorf("scan table_info(%s): %w", table, err)
+		}
+		cols[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate table_info(%s): %w", table, err)
+	}
+	return cols, nil
 }
 
 // SwarmDirtySet tracks row-level dirty entities for a liveSwarm so SQLite WAL
@@ -246,9 +495,12 @@ type BoardPageQuery struct {
 	Limit        int // <= 0 returns all matching rows
 	TaskName     string
 	Kind         string
+	Kinds        []string
 	Action       string
+	Actions      []string
 	Channel      string
 	ThreadID     string
+	Intent       string
 	AccordGateID string
 	Author       string
 	// Tail, when true with SinceSeq == 0 and Limit > 0, returns the latest Limit
@@ -528,10 +780,23 @@ func (s *flatFileStateStore) QueryBlackboard(swarmID string, q BlackboardQuery) 
 
 func filterBoardEntries(all []BoardEntry, q BoardPageQuery) []BoardEntry {
 	taskFilter := strings.TrimSpace(q.TaskName)
-	kindFilter := strings.TrimSpace(q.Kind)
-	actionFilter := strings.TrimSpace(q.Action)
+	kindFilter := strings.ToLower(strings.TrimSpace(q.Kind))
+	var kindsFilter []string
+	for _, k := range q.Kinds {
+		if ck := strings.ToLower(strings.TrimSpace(k)); ck != "" {
+			kindsFilter = append(kindsFilter, ck)
+		}
+	}
+	actionFilter := strings.ToLower(strings.TrimSpace(q.Action))
+	var actionsFilter []string
+	for _, a := range q.Actions {
+		if ca := strings.ToLower(strings.TrimSpace(a)); ca != "" {
+			actionsFilter = append(actionsFilter, ca)
+		}
+	}
 	channelFilter := strings.TrimSpace(q.Channel)
 	threadFilter := strings.TrimSpace(q.ThreadID)
+	intentFilter := strings.ToLower(strings.TrimSpace(q.Intent))
 	accordFilter := strings.TrimSpace(q.AccordGateID)
 	authorFilter := strings.TrimSpace(q.Author)
 
@@ -539,27 +804,36 @@ func filterBoardEntries(all []BoardEntry, q BoardPageQuery) []BoardEntry {
 		if q.SinceSeq > 0 && e.Seq <= q.SinceSeq {
 			return false
 		}
-		if taskFilter != "" && e.TaskName != taskFilter {
+		if taskFilter != "" && !strings.EqualFold(e.TaskName, taskFilter) {
 			return false
 		}
-		if kindFilter != "" && e.Kind != kindFilter {
+		if kindFilter != "" && !strings.EqualFold(e.Kind, kindFilter) {
 			return false
 		}
-		if actionFilter != "" && e.Action != actionFilter {
+		if len(kindsFilter) > 0 && !slices.Contains(kindsFilter, strings.ToLower(e.Kind)) {
 			return false
 		}
-		if accordFilter != "" && e.AccordGateID != accordFilter {
+		if actionFilter != "" && !strings.EqualFold(e.Action, actionFilter) {
 			return false
 		}
-		if authorFilter != "" && e.Author != authorFilter {
+		if len(actionsFilter) > 0 && !slices.Contains(actionsFilter, strings.ToLower(e.Action)) {
 			return false
 		}
-		if channelFilter != "" || threadFilter != "" {
-			ch, th, _, _ := boardEntryRoutingCols(e)
+		if accordFilter != "" && !strings.EqualFold(e.AccordGateID, accordFilter) {
+			return false
+		}
+		if authorFilter != "" && !strings.EqualFold(e.Author, authorFilter) {
+			return false
+		}
+		if channelFilter != "" || threadFilter != "" || intentFilter != "" {
+			ch, th, intent, _ := boardEntryRoutingCols(e)
 			if channelFilter != "" && ch != channelFilter {
 				return false
 			}
 			if threadFilter != "" && th != threadFilter {
+				return false
+			}
+			if intentFilter != "" && strings.ToLower(intent) != intentFilter {
 				return false
 			}
 		}
@@ -733,22 +1007,36 @@ func (s *sqlStateStore) LoadSnapshotWithLease(lease *SwarmDBLease) (*SwarmSnapsh
 	}
 	normalizeLoadedSnapshot(&snap)
 
-	// Hydrate swarm_members, overlaying authoritative last_read_seq/last_seen_seq columns
-	// (cursor-only UPDATEs mutate those columns without rewriting member_json).
-	memRows, err := tx.QueryContext(ctx,
-		`SELECT name, last_read_seq, last_seen_seq, member_json FROM swarm_members WHERE swarm_id = ?`,
-		s.swarmID,
-	)
+	// Hydrate swarm_members, overlaying authoritative last_read_seq/last_seen_seq and
+	// immutable fork_source_conv_id/fork_root_conv_id columns (handling pre-migration DBs).
+	memberCols, err := sqliteTableColumnsTx(ctx, tx, "swarm_members")
+	if err != nil {
+		return nil, err
+	}
+	hasForkCols := memberCols["fork_source_conv_id"] && memberCols["fork_root_conv_id"]
+	memberQuery := `SELECT name, last_read_seq, last_seen_seq, member_json FROM swarm_members WHERE swarm_id = ?`
+	if hasForkCols {
+		memberQuery = `SELECT name, last_read_seq, last_seen_seq, fork_source_conv_id, fork_root_conv_id, member_json FROM swarm_members WHERE swarm_id = ?`
+	}
+	memRows, err := tx.QueryContext(ctx, memberQuery, s.swarmID)
 	if err != nil {
 		return nil, fmt.Errorf("query swarm_members for %q: %w", s.swarmID, err)
 	}
 	for memRows.Next() {
 		var name string
 		var lastRead, lastSeen int64
+		var forkSrc, forkRoot string
 		var raw []byte
-		if err := memRows.Scan(&name, &lastRead, &lastSeen, &raw); err != nil {
-			_ = memRows.Close()
-			return nil, fmt.Errorf("scan swarm_members: %w", err)
+		if hasForkCols {
+			if err := memRows.Scan(&name, &lastRead, &lastSeen, &forkSrc, &forkRoot, &raw); err != nil {
+				_ = memRows.Close()
+				return nil, fmt.Errorf("scan swarm_members: %w", err)
+			}
+		} else {
+			if err := memRows.Scan(&name, &lastRead, &lastSeen, &raw); err != nil {
+				_ = memRows.Close()
+				return nil, fmt.Errorf("scan swarm_members: %w", err)
+			}
 		}
 		var mem MemberRecord
 		if err := json.Unmarshal(raw, &mem); err != nil {
@@ -763,6 +1051,12 @@ func (s *sqlStateStore) LoadSnapshotWithLease(lease *SwarmDBLease) (*SwarmSnapsh
 		}
 		if lastSeen >= 0 {
 			mem.LastSeenPromptSeq = uint64(lastSeen)
+		}
+		if strings.TrimSpace(forkSrc) != "" {
+			mem.ForkSourceConvID = strings.TrimSpace(forkSrc)
+		}
+		if strings.TrimSpace(forkRoot) != "" {
+			mem.ForkRootConvID = strings.TrimSpace(forkRoot)
 		}
 		cp := mem
 		snap.Members[mem.Name] = &cp
@@ -1142,22 +1436,7 @@ func (s *sqlStateStore) QueryBoard(q BoardPageQuery) ([]BoardEntry, error) {
 	return s.QueryBoardWithLease(lease, q)
 }
 
-// QueryBoardWithLease executes an indexed paginated board read using an active SwarmDBLease.
-func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuery) ([]BoardEntry, error) {
-	if lease == nil || lease.ReadDB() == nil {
-		return nil, errors.New("sqlStateStore.QueryBoard: nil readDB")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
-	defer cancel()
-
-	exists, err := sqliteTableExistsDB(ctx, lease.ReadDB(), "board_entries")
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, nil
-	}
-
+func (s *sqlStateStore) buildBoardWhereSQL(q BoardPageQuery) (string, []any) {
 	var where []string
 	var args []any
 	where = append(where, "swarm_id = ?")
@@ -1174,10 +1453,32 @@ func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuer
 	if v := strings.TrimSpace(q.Kind); v != "" {
 		where = append(where, "kind = ?")
 		args = append(args, v)
+	} else if len(q.Kinds) > 0 {
+		phs := make([]string, 0, len(q.Kinds))
+		for _, k := range q.Kinds {
+			if ck := strings.ToLower(strings.TrimSpace(k)); ck != "" {
+				phs = append(phs, "?")
+				args = append(args, ck)
+			}
+		}
+		if len(phs) > 0 {
+			where = append(where, "kind IN ("+strings.Join(phs, ",")+")")
+		}
 	}
 	if v := strings.TrimSpace(q.Action); v != "" {
 		where = append(where, "action = ?")
 		args = append(args, v)
+	} else if len(q.Actions) > 0 {
+		phs := make([]string, 0, len(q.Actions))
+		for _, a := range q.Actions {
+			if ca := strings.ToLower(strings.TrimSpace(a)); ca != "" {
+				phs = append(phs, "?")
+				args = append(args, ca)
+			}
+		}
+		if len(phs) > 0 {
+			where = append(where, "action IN ("+strings.Join(phs, ",")+")")
+		}
 	}
 	if v := strings.TrimSpace(q.Channel); v != "" {
 		where = append(where, "channel = ?")
@@ -1187,6 +1488,10 @@ func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuer
 		where = append(where, "thread_id = ?")
 		args = append(args, v)
 	}
+	if v := strings.TrimSpace(q.Intent); v != "" {
+		where = append(where, "intent = ?")
+		args = append(args, strings.ToLower(v))
+	}
 	if v := strings.TrimSpace(q.AccordGateID); v != "" {
 		where = append(where, "accord_gate_id = ?")
 		args = append(args, v)
@@ -1195,6 +1500,49 @@ func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuer
 		where = append(where, "author = ?")
 		args = append(args, v)
 	}
+	return strings.Join(where, " AND "), args
+}
+
+// CountBoardWithLease returns the total number of matching board entries using an active SwarmDBLease.
+func (s *sqlStateStore) CountBoardWithLease(lease *SwarmDBLease, q BoardPageQuery) (int, error) {
+	if lease == nil || lease.ReadDB() == nil {
+		return 0, errors.New("sqlStateStore.CountBoard: nil readDB")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
+	defer cancel()
+
+	exists, err := sqliteTableExistsDB(ctx, lease.ReadDB(), "board_entries")
+	if err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, nil
+	}
+	whereSQL, args := s.buildBoardWhereSQL(q)
+	var count int
+	if err := lease.ReadDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM board_entries WHERE "+whereSQL, args...).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count board_entries: %w", err)
+	}
+	return count, nil
+}
+
+// QueryBoardWithLease executes an indexed paginated board read using an active SwarmDBLease.
+func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuery) ([]BoardEntry, error) {
+	if lease == nil || lease.ReadDB() == nil {
+		return nil, errors.New("sqlStateStore.QueryBoard: nil readDB")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sqlStateOpTimeout)
+	defer cancel()
+
+	exists, err := sqliteTableExistsDB(ctx, lease.ReadDB(), "board_entries")
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, nil
+	}
+
+	whereSQL, args := s.buildBoardWhereSQL(q)
 
 	tailMode := q.Tail && q.SinceSeq == 0 && q.Limit > 0
 	orderDir := "ASC"
@@ -1202,7 +1550,7 @@ func (s *sqlStateStore) QueryBoardWithLease(lease *SwarmDBLease, q BoardPageQuer
 		orderDir = "DESC"
 	}
 
-	query := "SELECT entry_json FROM board_entries WHERE " + strings.Join(where, " AND ") + " ORDER BY seq " + orderDir
+	query := "SELECT entry_json FROM board_entries WHERE " + whereSQL + " ORDER BY seq " + orderDir
 	if q.Limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, q.Limit)
@@ -1330,7 +1678,18 @@ func (s *sqlStateStore) AppendBlackboard(swarmID string, entry BlackboardEntry) 
 		return err
 	}
 
-	_, err = lease.WriteDB().ExecContext(ctx,
+	tx, err := lease.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin append blackboard tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO blackboard_entries (
 			swarm_id, seq, id, kind, domain, status, author,
 			entry_sha256, prev_sha256, entry_json
@@ -1344,10 +1703,17 @@ func (s *sqlStateStore) AppendBlackboard(swarmID string, entry BlackboardEntry) 
 		}
 		return fmt.Errorf("insert blackboard entry seq=%d id=%q: %w", entry.Seq, entry.ID, err)
 	}
+	if err := insertBlackboardFilesTx(ctx, tx, sid, entry.Seq, entry.Files); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit append blackboard tx: %w", err)
+	}
+	committed = true
 	return nil
 }
 
-// QueryBlackboard queries blackboard_entries via readDB using idx_bb_domain_kind.
+// QueryBlackboard queries blackboard_entries via readDB using idx_bb_domain_kind and blackboard_files.
 func (s *sqlStateStore) QueryBlackboard(swarmID string, q BlackboardQuery) ([]BlackboardEntry, error) {
 	sid, err := s.resolveSwarmID(swarmID)
 	if err != nil {
@@ -1375,30 +1741,47 @@ func (s *sqlStateStore) QueryBlackboard(swarmID string, q BlackboardQuery) ([]Bl
 
 	var where []string
 	var args []any
-	where = append(where, "swarm_id = ?")
+	where = append(where, "blackboard_entries.swarm_id = ?")
 	args = append(args, sid)
 
 	if domain := strings.TrimSpace(q.Domain); domain != "" {
-		where = append(where, "domain = ?")
+		where = append(where, "blackboard_entries.domain = ?")
 		args = append(args, domain)
 	}
 	if kind := strings.ToLower(strings.TrimSpace(q.Kind)); kind != "" {
-		where = append(where, "kind = ?")
+		where = append(where, "blackboard_entries.kind = ?")
 		args = append(args, kind)
 	}
 	if status := strings.ToLower(strings.TrimSpace(q.Status)); status != "" {
-		where = append(where, "status = ?")
+		where = append(where, "blackboard_entries.status = ?")
 		args = append(args, status)
 	}
 	if q.SinceSeq > 0 {
-		where = append(where, "seq > ?")
+		where = append(where, "blackboard_entries.seq > ?")
 		args = append(args, int64(q.SinceSeq))
 	}
 
 	filePrefix := normalizeBlackboardFilePath(q.FilePrefix)
-	query := "SELECT entry_json FROM blackboard_entries WHERE " + strings.Join(where, " AND ") + " ORDER BY seq ASC"
-	// Apply SQL LIMIT directly only when no post-decode FilePrefix filter is needed.
-	if q.Limit > 0 && filePrefix == "" {
+	hasFilesTable := false
+	if filePrefix != "" {
+		hasFilesTable, err = sqliteTableExistsDB(ctx, lease.ReadDB(), "blackboard_files")
+		if err != nil {
+			return nil, err
+		}
+		if hasFilesTable {
+			lo, hi, hasHi := prefixByteRange(filePrefix)
+			if hasHi {
+				where = append(where, "EXISTS (SELECT 1 FROM blackboard_files bf WHERE bf.swarm_id = blackboard_entries.swarm_id AND bf.seq = blackboard_entries.seq AND bf.file >= ? AND bf.file < ?)")
+				args = append(args, lo, hi)
+			} else {
+				where = append(where, "EXISTS (SELECT 1 FROM blackboard_files bf WHERE bf.swarm_id = blackboard_entries.swarm_id AND bf.seq = blackboard_entries.seq AND bf.file >= ?)")
+				args = append(args, lo)
+			}
+		}
+	}
+
+	query := "SELECT entry_json FROM blackboard_entries WHERE " + strings.Join(where, " AND ") + " ORDER BY blackboard_entries.seq ASC"
+	if q.Limit > 0 && (filePrefix == "" || hasFilesTable) {
 		query += " LIMIT ?"
 		args = append(args, q.Limit)
 	}
@@ -1424,7 +1807,7 @@ func (s *sqlStateStore) QueryBlackboard(swarmID string, q BlackboardQuery) ([]Bl
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate blackboard_entries: %w", err)
 	}
-	if filePrefix != "" {
+	if filePrefix != "" && !hasFilesTable {
 		return FilterBlackboardEntries(out, q), nil
 	}
 	return out, nil
@@ -1502,17 +1885,22 @@ func upsertMemberTx(ctx context.Context, tx *sql.Tx, swarmID, name string, mem *
 		return fmt.Errorf("marshal member %q: %w", name, err)
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO swarm_members (swarm_id, name, conv_id, role, state, last_read_seq, last_seen_seq, member_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO swarm_members (
+			swarm_id, name, conv_id, role, state, last_read_seq, last_seen_seq,
+			fork_source_conv_id, fork_root_conv_id, member_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(swarm_id, name) DO UPDATE SET
 			conv_id = excluded.conv_id,
 			role = excluded.role,
 			state = excluded.state,
 			last_read_seq = excluded.last_read_seq,
 			last_seen_seq = excluded.last_seen_seq,
+			fork_source_conv_id = CASE WHEN swarm_members.fork_source_conv_id != '' THEN swarm_members.fork_source_conv_id ELSE excluded.fork_source_conv_id END,
+			fork_root_conv_id = CASE WHEN swarm_members.fork_root_conv_id != '' THEN swarm_members.fork_root_conv_id ELSE excluded.fork_root_conv_id END,
 			member_json = excluded.member_json`,
 		swarmID, name, mem.ConversationID, mem.Role, mem.State,
-		int64(mem.LastReadSeq), int64(mem.LastSeenPromptSeq), raw,
+		int64(mem.LastReadSeq), int64(mem.LastSeenPromptSeq),
+		strings.TrimSpace(mem.ForkSourceConvID), strings.TrimSpace(mem.ForkRootConvID), raw,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert swarm_members %q: %w", name, err)

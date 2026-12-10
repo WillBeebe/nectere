@@ -11,7 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // Event records one autonomous Coordinator action for the run log & Nectere UI.

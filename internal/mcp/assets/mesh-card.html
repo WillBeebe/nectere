@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nectere Mesh Card</title>
+<style>
+  :root {
+    --fb-bg-primary: #ffffff;
+    --fb-bg-secondary: #f6f8fa;
+    --fb-bg-tertiary: #eef1f5;
+    --fb-text-primary: #1f2328;
+    --fb-text-secondary: #59636e;
+    --fb-text-tertiary: #6e7781;
+    --fb-border-primary: #d0d7de;
+    --fb-border-secondary: #e2e8f0;
+    --fb-ok-bg: #e6f4ea;
+    --fb-ok-fg: #137333;
+    --fb-ok-bd: #81c995;
+    --fb-warn-bg: #fef7e0;
+    --fb-warn-fg: #a15500;
+    --fb-warn-bd: #f6c95b;
+    --fb-err-bg: #fce8e6;
+    --fb-err-fg: #c5221f;
+    --fb-err-bd: #f28b82;
+    --fb-info-bg: #e8f0fe;
+    --fb-info-fg: #1967d2;
+    --fb-info-bd: #8ab4f8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --fb-bg-primary: #111318;
+      --fb-bg-secondary: #161a23;
+      --fb-bg-tertiary: #1f2430;
+      --fb-text-primary: #e8eaed;
+      --fb-text-secondary: #9aa0a6;
+      --fb-text-tertiary: #80868b;
+      --fb-border-primary: #2d3444;
+      --fb-border-secondary: #242a37;
+      --fb-ok-bg: #132a1c;
+      --fb-ok-fg: #81c995;
+      --fb-ok-bd: #2e6b40;
+      --fb-warn-bg: #2b2110;
+      --fb-warn-fg: #fdd663;
+      --fb-warn-bd: #6b4e16;
+      --fb-err-bg: #2e1717;
+      --fb-err-fg: #f28b82;
+      --fb-err-bd: #6e2b27;
+      --fb-info-bg: #16243a;
+      --fb-info-fg: #8ab4f8;
+      --fb-info-bd: #2b4c7e;
+    }
+  }
+  :root[data-theme="dark"] {
+    --fb-bg-primary: #111318;
+    --fb-bg-secondary: #161a23;
+    --fb-bg-tertiary: #1f2430;
+    --fb-text-primary: #e8eaed;
+    --fb-text-secondary: #9aa0a6;
+    --fb-text-tertiary: #80868b;
+    --fb-border-primary: #2d3444;
+    --fb-border-secondary: #242a37;
+    --fb-ok-bg: #132a1c;
+    --fb-ok-fg: #81c995;
+    --fb-ok-bd: #2e6b40;
+    --fb-warn-bg: #2b2110;
+    --fb-warn-fg: #fdd663;
+    --fb-warn-bd: #6b4e16;
+    --fb-err-bg: #2e1717;
+    --fb-err-fg: #f28b82;
+    --fb-err-bd: #6e2b27;
+    --fb-info-bg: #16243a;
+    --fb-info-fg: #8ab4f8;
+    --fb-info-bd: #2b4c7e;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--color-background-primary, var(--fb-bg-primary));
+    color: var(--color-text-primary, var(--fb-text-primary));
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  #app {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 150px;
+  }
+  .hdr {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hdr-title {
+    font-size: 15px;
+    font-weight: var(--font-weight-semibold, 600);
+    margin: 0;
+  }
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+    font-size: 12px;
+  }
+  .mono {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+    font-size: 12px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--border-radius-full, 999px);
+    font-size: 12px;
+    font-weight: var(--font-weight-medium, 500);
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+    white-space: nowrap;
+  }
+  .pill-ok {
+    background: var(--color-background-success, var(--fb-ok-bg));
+    color: var(--color-text-success, var(--fb-ok-fg));
+    border-color: var(--color-border-success, var(--fb-ok-bd));
+  }
+  .pill-warn {
+    background: var(--color-background-warning, var(--fb-warn-bg));
+    color: var(--color-text-warning, var(--fb-warn-fg));
+    border-color: var(--color-border-warning, var(--fb-warn-bd));
+  }
+  .pill-err {
+    background: var(--color-background-danger, var(--fb-err-bg));
+    color: var(--color-text-danger, var(--fb-err-fg));
+    border-color: var(--color-border-danger, var(--fb-err-bd));
+  }
+  .pill-info {
+    background: var(--color-background-info, var(--fb-info-bg));
+    color: var(--color-text-info, var(--fb-info-fg));
+    border-color: var(--color-border-info, var(--fb-info-bd));
+  }
+  .summary-card {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-md, 8px);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .list-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .peer-row {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .peer-label {
+    font-weight: var(--font-weight-semibold, 600);
+    font-size: 13px;
+  }
+  .slot-bar {
+    width: 84px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--color-background-tertiary, var(--fb-bg-tertiary));
+    overflow: hidden;
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .slot-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--color-text-success, var(--fb-ok-fg));
+  }
+  .alert-box {
+    background: var(--color-background-danger, var(--fb-err-bg));
+    border: 1px solid var(--color-border-danger, var(--fb-err-bd));
+    color: var(--color-text-danger, var(--fb-err-fg));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+  .text-fallback {
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    border: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+    border-radius: var(--border-radius-sm, 6px);
+    padding: 8px 10px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--color-border-secondary, var(--fb-border-secondary));
+  }
+  .btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  button {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: var(--font-weight-medium, 500);
+    line-height: 1.25;
+    padding: 5px 10px;
+    border-radius: var(--border-radius-sm, 6px);
+    border: 1px solid var(--color-border-primary, var(--fb-border-primary));
+    background: var(--color-background-secondary, var(--fb-bg-secondary));
+    color: var(--color-text-primary, var(--fb-text-primary));
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    background: var(--color-background-tertiary, var(--fb-bg-tertiary));
+  }
+  button:focus-visible {
+    outline: 2px solid var(--color-ring-primary, var(--fb-info-fg));
+    outline-offset: 1px;
+  }
+  button.primary {
+    background: var(--color-background-info, var(--fb-info-bg));
+    color: var(--color-text-info, var(--fb-info-fg));
+    border-color: var(--color-border-info, var(--fb-info-bd));
+  }
+  button:disabled { opacity: 0.6; cursor: default; }
+  button[hidden] { display: none; }
+  .status-note {
+    font-size: 12px;
+    color: var(--color-text-secondary, var(--fb-text-secondary));
+  }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite">
+  <div id="content">
+    <div class="summary-card">
+      <div class="hdr-title">Comlink v2 Federation Mesh</div>
+      <div class="meta-row">Waiting for federation peer directory…</div>
+    </div>
+  </div>
+  <footer class="actions">
+    <div class="btn-group">
+      <button type="button" id="btn-board" class="primary">Open Nectere Board</button>
+      <button type="button" id="btn-refresh">Refresh</button>
+      <button type="button" id="btn-attach" aria-label="Attach context to prompt" hidden>Attach to prompt</button>
+    </div>
+    <span id="action-note" class="status-note"></span>
+  </footer>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  const PROTOCOL_VERSION = "2026-01-26";
+  const AUX_PANE_URI = "sidecar://nectere/dag_runner/?view=aux";
+  const REFRESH_TOOL = "nex_federation_peers";
+
+  let nextId = 1;
+  const pending = new Map();
+  let hostCapabilities = {};
+  let hostContext = {};
+  let lastToolInput = null;
+  let lastToolResult = null;
+  let resizeObserver = null;
+  let resizeScheduled = false;
+  let lastW = 0;
+  let lastH = 0;
+
+  const contentEl = document.getElementById("content");
+  const btnBoard = document.getElementById("btn-board");
+  const btnRefresh = document.getElementById("btn-refresh");
+  const btnAttach = document.getElementById("btn-attach");
+  const noteEl = document.getElementById("action-note");
+
+  function esc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function shortHex(v, n) {
+    const s = String(v || "").trim();
+    if (!s) return "";
+    return s.length > n ? s.slice(0, n) + "…" : s;
+  }
+
+  function setNote(text) {
+    if (noteEl) noteEl.textContent = text || "";
+  }
+
+  function postRPC(msg) {
+    if (window.parent && typeof window.parent.postMessage === "function") {
+      window.parent.postMessage(msg, "*");
+    }
+  }
+
+  function sendNotification(method, params) {
+    postRPC({ jsonrpc: "2.0", method: method, params: params || {} });
+  }
+
+  function sendRequest(method, params) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("RPC timeout: " + method));
+      }, 30000);
+      pending.set(id, { resolve, reject, timer });
+      postRPC({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    const root = document.documentElement;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      root.setAttribute("data-theme", ctx.theme);
+      root.style.colorScheme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof v === "string" && v !== "") {
+          root.style.setProperty(k, v);
+        }
+      }
+    }
+    const fontCss = ctx.styles && ctx.styles.css && ctx.styles.css.fonts;
+    if (typeof fontCss === "string" && fontCss.trim() !== "") {
+      let styleEl = document.getElementById("__mcp-host-fonts");
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "__mcp-host-fonts";
+        document.head.appendChild(styleEl);
+      }
+      if (styleEl.textContent !== fontCss) styleEl.textContent = fontCss;
+    }
+    btnAttach.hidden = !(hostCapabilities && hostCapabilities.updateModelContext);
+  }
+
+  function scheduleSizeReport() {
+    if (resizeScheduled) return;
+    resizeScheduled = true;
+    const raf = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame
+      : (fn) => setTimeout(fn, 0);
+    raf(() => {
+      resizeScheduled = false;
+      const html = document.documentElement;
+      const appEl = document.getElementById("app");
+      const prevH = html.style.height;
+      html.style.height = "max-content";
+      const rawH = Math.ceil(Math.max(
+        appEl ? appEl.getBoundingClientRect().height : 0,
+        document.body ? document.body.scrollHeight : 0,
+        html.getBoundingClientRect().height
+      ));
+      html.style.height = prevH;
+      const height = Math.max(150, Math.min(800, rawH || 150));
+      const width = Math.ceil(window.innerWidth || html.clientWidth || 0);
+      if (height !== lastH || width !== lastW) {
+        lastH = height;
+        lastW = width;
+        sendNotification("ui/notifications/size-changed", width > 0 ? { width, height } : { height });
+      }
+    });
+  }
+
+  function extractTextFallback(result) {
+    if (!result || !Array.isArray(result.content)) return "";
+    return result.content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n\n");
+  }
+
+  function renderLoading() {
+    contentEl.innerHTML =
+      '<div class="summary-card">' +
+      '<div class="hdr-title">Comlink v2 Federation Mesh</div>' +
+      '<div class="meta-row"><span class="pill pill-info">Probing federation peers…</span></div>' +
+      "</div>";
+    scheduleSizeReport();
+  }
+
+  function renderResult(result) {
+    if (!result) return;
+    const textFallback = extractTextFallback(result);
+    const sc = result.structuredContent;
+
+    if (result.isError && (!sc || typeof sc !== "object")) {
+      contentEl.innerHTML = '<div class="alert-box"><strong>Mesh Error</strong><div>' + esc(textFallback || "Peer query failed") + "</div></div>";
+      scheduleSizeReport();
+      return;
+    }
+
+    if (!sc || typeof sc !== "object" || (!("configured" in sc) && !Array.isArray(sc.peers))) {
+      contentEl.innerHTML = textFallback
+        ? '<pre class="text-fallback">' + esc(textFallback) + "</pre>"
+        : '<div class="summary-card"><div class="meta-row">No mesh telemetry returned.</div></div>';
+      scheduleSizeReport();
+      return;
+    }
+
+    const peers = Array.isArray(sc.peers) ? sc.peers : [];
+    const configured = Boolean(sc.configured);
+    const eligibleCount = Number(sc.eligible_count || 0);
+    const totalCount = Number(sc.count != null ? sc.count : peers.length);
+    const dualLane = Boolean(sc.dual_lane_enabled);
+    const outcomesV1 = Boolean(sc.outcomes_negotiated);
+
+    let html = "";
+    if (result.isError && textFallback) {
+      html += '<div class="alert-box"><strong>Error</strong><div>' + esc(textFallback) + "</div></div>";
+    }
+
+    html += '<header class="hdr">';
+    html += '<div><h1 class="hdr-title">Comlink v2 Federation Mesh</h1>';
+    html += '<div class="meta-row">';
+    if (sc.host_label) html += '<span class="pill">' + esc(sc.host_label) + "</span>";
+    if (sc.self_number) html += '<span class="pill mono" title="' + esc(sc.self_number) + '">self:' + esc(shortHex(sc.self_number, 12)) + "</span>";
+    html += '<span class="pill ' + (dualLane ? "pill-ok" : "") + '">dual_lane:' + (dualLane ? "on" : "off") + "</span>";
+    html += '<span class="pill ' + (outcomesV1 ? "pill-ok" : "") + '">outcomes_v1:' + (outcomesV1 ? "on" : "off") + "</span>";
+    if (sc.max_calls > 0) html += '<span class="pill">max_calls:' + esc(sc.max_calls) + "</span>";
+    html += "</div></div>";
+    html += '<span class="pill ' + (configured ? (eligibleCount > 0 ? "pill-ok" : "pill-warn") : "") + '">' +
+      (configured ? (eligibleCount + "/" + totalCount + " eligible") : "unconfigured") + "</span>";
+    html += "</header>";
+
+    if (!configured) {
+      html += '<div class="summary-card"><div class="meta-row">Comlink federation is not configured on this daemon (0 peers).</div></div>';
+      contentEl.innerHTML = html;
+      scheduleSizeReport();
+      return;
+    }
+
+    if (peers.length === 0) {
+      html += '<div class="summary-card"><div class="meta-row">No remote peers matched the current filter.</div></div>';
+      contentEl.innerHTML = html;
+      scheduleSizeReport();
+      return;
+    }
+
+    html += '<section class="list-scroll">';
+    for (const p of peers) {
+      if (!p) continue;
+      const label = p.profile_name || p.peer_short_id || shortHex(p.peer_number, 12) || "peer";
+      const shortID = p.peer_short_id || shortHex(p.peer_number, 12);
+      const maxSlots = Number(p.max_local_workers || 0);
+      const freeSlots = Number(p.free_slots || 0);
+      const slotPct = maxSlots > 0 ? Math.max(0, Math.min(100, Math.round((freeSlots / maxSlots) * 100))) : 0;
+      const peerDual = Boolean(p.dual_lane_active || (p.dual_lane_local && p.dual_lane_peer));
+      const peerOutcomes = p.proto_version >= 2 ? outcomesV1 : false;
+
+      html += '<div class="peer-row">';
+      html += '<div class="row-top">';
+      html += '<div class="meta-row">';
+      html += '<span class="peer-label">' + esc(label) + "</span>";
+      if (shortID && shortID !== label) html += '<span class="pill mono" title="' + esc(p.peer_number || shortID) + '">' + esc(shortID) + "</span>";
+      if (p.profile_verified) html += '<span class="pill pill-ok">verified</span>';
+      if (p.role_hint) html += '<span class="pill">' + esc(p.role_hint) + "</span>";
+      html += "</div>";
+      html += '<div class="meta-row">';
+      html += '<span class="pill ' + (p.online ? "pill-ok" : "pill-err") + '">' + esc(p.state || (p.online ? "online" : "offline")) + "</span>";
+      html += '<span class="pill ' + (p.eligible ? "pill-ok" : "pill-warn") + '">' + (p.eligible ? "eligible" : "ineligible") + "</span>";
+      html += "</div></div>";
+
+      html += '<div class="meta-row">';
+      html += '<span>slots: <strong>' + freeSlots + "/" + maxSlots + "</strong></span>";
+      if (maxSlots > 0) {
+        html += '<span class="slot-bar" aria-hidden="true"><span class="slot-fill" style="width:' + slotPct + '%"></span></span>';
+      }
+      if (p.rtt_ms > 0) {
+        const rttTone = p.rtt_ms < 60 ? "pill-ok" : (p.rtt_ms > 200 ? "pill-warn" : "");
+        html += '<span class="pill ' + rttTone + '">RTT ' + esc(p.rtt_ms) + " ms</span>";
+      }
+      if (p.supports_git_ref_remote) html += '<span class="pill pill-info">git_ref</span>';
+      if (peerDual) html += '<span class="pill pill-info">dual_lane</span>';
+      if (peerOutcomes) html += '<span class="pill">outcomes_v1</span>';
+      if (p.score) html += '<span class="pill">score:' + esc(p.score) + "</span>";
+      html += "</div>";
+
+      if (!p.eligible && p.ineligible_reason) {
+        html += '<div class="meta-row">Reason: ' + esc(p.ineligible_reason) + "</div>";
+      }
+      if (Array.isArray(p.models) && p.models.length > 0) {
+        html += '<div class="meta-row">models: ' + esc(p.models.slice(0, 4).join(", ")) + (p.models.length > 4 ? " +" + (p.models.length - 4) : "") + "</div>";
+      }
+      html += "</div>";
+    }
+    html += "</section>";
+
+    contentEl.innerHTML = html;
+    scheduleSizeReport();
+  }
+
+  function buildContextPayload() {
+    const sc = lastToolResult && lastToolResult.structuredContent;
+    if (!sc || typeof sc !== "object") {
+      return {
+        label: "Comlink Mesh",
+        text: extractTextFallback(lastToolResult) || "Comlink federation peers snapshot"
+      };
+    }
+    const peers = Array.isArray(sc.peers) ? sc.peers : [];
+    const lines = [
+      "Comlink Federation Mesh: " + (sc.eligible_count || 0) + "/" + (sc.count != null ? sc.count : peers.length) + " eligible | dual_lane=" + Boolean(sc.dual_lane_enabled) + " outcomes_v1=" + Boolean(sc.outcomes_negotiated)
+    ];
+    for (const p of peers.slice(0, 20)) {
+      if (!p) continue;
+      const name = p.profile_name || p.peer_short_id || shortHex(p.peer_number, 12);
+      lines.push("- " + name + ": " + (p.online ? "online" : "offline") + " (" + (p.eligible ? "eligible" : "ineligible") + ") slots=" + (p.free_slots || 0) + "/" + (p.max_local_workers || 0) + " rtt=" + (p.rtt_ms || 0) + "ms git_ref=" + Boolean(p.supports_git_ref_remote));
+    }
+    return {
+      label: "Mesh: " + (sc.eligible_count || 0) + "/" + (sc.count != null ? sc.count : peers.length) + " peers",
+      text: lines.join("\n")
+    };
+  }
+
+  btnBoard.addEventListener("click", async () => {
+    setNote("Opening board…");
+    try {
+      const res = await sendRequest("com.google.antigravity/toggle-aux-pane", {
+        tabType: "sidecarView",
+        uri: AUX_PANE_URI
+      });
+      setNote(res && res.isError ? "AuxPane unavailable" : "");
+    } catch (err) {
+      setNote("AuxPane unavailable");
+    }
+  });
+
+  btnRefresh.addEventListener("click", async () => {
+    btnRefresh.disabled = true;
+    setNote("Refreshing…");
+    try {
+      const res = await sendRequest("tools/call", {
+        name: REFRESH_TOOL,
+        arguments: lastToolInput || {}
+      });
+      if (res) {
+        lastToolResult = res;
+        renderResult(res);
+      }
+      setNote("");
+    } catch (err) {
+      setNote(err && err.message ? err.message : "Refresh failed");
+    } finally {
+      btnRefresh.disabled = false;
+    }
+  });
+
+  btnAttach.addEventListener("click", async () => {
+    const ctxPayload = buildContextPayload();
+    setNote("Attaching…");
+    try {
+      await sendRequest("ui/update-model-context", {
+        content: [
+          {
+            type: "text",
+            text: ctxPayload.text,
+            _meta: {
+              "com.google.antigravity/ui": {
+                label: ctxPayload.label
+              }
+            }
+          }
+        ]
+      });
+      setNote("Attached to prompt");
+    } catch (err) {
+      setNote(err && err.message ? err.message : "Attach failed");
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.source && event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    const hasId = msg.id !== undefined && msg.id !== null;
+    if (!msg.method && hasId) {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pending.delete(msg.id);
+      if (msg.error) {
+        const err = new Error(msg.error.message || "RPC error");
+        err.code = msg.error.code;
+        entry.reject(err);
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method && hasId) {
+      if (msg.method === "ping" || msg.method === "ui/resource-teardown") {
+        if (msg.method === "ui/resource-teardown") {
+          if (resizeObserver) resizeObserver.disconnect();
+          for (const entry of pending.values()) clearTimeout(entry.timer);
+          pending.clear();
+        }
+        postRPC({ jsonrpc: "2.0", id: msg.id, result: {} });
+      } else {
+        postRPC({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32601, message: "Method not found: " + msg.method }
+        });
+      }
+      return;
+    }
+
+    switch (msg.method) {
+      case "ui/notifications/host-context-changed":
+        Object.assign(hostContext, msg.params || {});
+        applyHostContext(hostContext);
+        scheduleSizeReport();
+        break;
+      case "ui/notifications/tool-input":
+        lastToolInput = (msg.params && msg.params.arguments) || {};
+        if (!lastToolResult) renderLoading();
+        break;
+      case "ui/notifications/tool-input-partial":
+        if (!lastToolResult) renderLoading();
+        break;
+      case "ui/notifications/tool-result":
+        lastToolResult = msg.params || {};
+        renderResult(lastToolResult);
+        break;
+      case "ui/notifications/tool-cancelled":
+        setNote("Cancelled" + (msg.params && msg.params.reason ? ": " + msg.params.reason : ""));
+        break;
+    }
+  });
+
+  async function init() {
+    try {
+      const res = await sendRequest("ui/initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        appInfo: { name: "nectere-mesh-card", version: "1.0.0" },
+        appCapabilities: {}
+      });
+      hostCapabilities = (res && res.hostCapabilities) || {};
+      hostContext = (res && res.hostContext) || {};
+      applyHostContext(hostContext);
+      sendNotification("ui/notifications/initialized", {});
+    } catch (err) {
+      setNote("Host bridge offline");
+    }
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(scheduleSizeReport);
+      resizeObserver.observe(document.documentElement);
+      if (document.body) resizeObserver.observe(document.body);
+      const appEl = document.getElementById("app");
+      if (appEl) resizeObserver.observe(appEl);
+    }
+    scheduleSizeReport();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

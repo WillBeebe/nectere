@@ -25,7 +25,7 @@ const (
 // RestartClientFunc reconnects a Comlink handset Client after subprocess/transport disconnect.
 type RestartClientFunc func(ctx context.Context) (*Client, string, int, error)
 
-// Bridge coordinates a persistent Comlink handset MCP session (max_calls up to 32)
+// Bridge coordinates a persistent Comlink handset MCP session (max_calls up to 128)
 // backing both optional mobile HITL escalation and host-multiplexed federated
 // transport="comlink" remote swarm execution with automatic reconnect and redial.
 type Bridge struct {
@@ -51,7 +51,7 @@ type Bridge struct {
 }
 
 // Start launches the configured Comlink handset subprocess, registers with
-// max_calls (default 32), attaches Escalation and Federation hooks onto swarms,
+// max_calls (default 128), attaches Escalation and Federation hooks onto swarms,
 // persists daemon-wide circuit state, and runs the ev.Call-striped worker pool
 // with automatic reconnect/redial on disconnect.
 func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, error) {
@@ -109,12 +109,28 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		AllowedParentsRaw: allowedParents,
 		WorkspacePeersRaw: workspacePeers,
 		HostLabel:         hostLabel,
+		MaxCalls:          mc,
 		MaxTransferBytes:  int64(cfg.MaxTransferMB) << 20,
 	})
 
+	esc := NewEscalationBridge(client, swarms, cfg.OwnerContact)
+	if rawPub := strings.TrimSpace(cfg.OwnerPubKey); rawPub != "" {
+		ownerPub, pubErr := ParseEd25519PublicKey(rawPub)
+		if pubErr != nil {
+			client.Close()
+			cancel()
+			return nil, fmt.Errorf("invalid %s: %w", EnvOwnerPubKey, pubErr)
+		}
+		if err := esc.SetOwnerPublicKey(ownerPub); err != nil {
+			client.Close()
+			cancel()
+			return nil, err
+		}
+	}
+
 	b := &Bridge{
 		Client:           client,
-		Escalation:       NewEscalationBridge(client, swarms, cfg.OwnerContact),
+		Escalation:       esc,
 		Federation:       fed,
 		Number:           num,
 		MaxCalls:         mc,
@@ -193,6 +209,78 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 // its terminal remote child completion watcher. Safe to call multiple times.
 func (b *Bridge) AttachDaemonHandler(swarms *swarm.Manager, opts InboundDaemonOptions) (*InboundDaemonHandler, error) {
 	return AttachInboundDaemonHandler(b, swarms, opts)
+}
+
+// SelectBestRemotePeer delegates to b.Federation.SelectBestRemotePeer safely.
+func (b *Bridge) SelectBestRemotePeer(req PeerSelectionRequest) (string, bool) {
+	if b == nil || b.Federation == nil {
+		return "", false
+	}
+	return b.Federation.SelectBestRemotePeer(req)
+}
+
+// SelectBestRemotePeerForTask implements swarm.RemotePeerSelector safely.
+func (b *Bridge) SelectBestRemotePeerForTask(req swarm.RemotePeerSelectionRequest) (string, bool) {
+	if b == nil || b.Federation == nil {
+		return "", false
+	}
+	return b.Federation.SelectBestRemotePeerForTask(req)
+}
+
+// PickHostForTask delegates to b.Federation.PickHostForTask safely.
+func (b *Bridge) PickHostForTask(modelFamily string) (string, HostCapacity, bool) {
+	if b == nil || b.Federation == nil {
+		return "", HostCapacity{}, false
+	}
+	return b.Federation.PickHostForTask(modelFamily)
+}
+
+// PickHostForTaskFamily implements swarm.RemoteHostPicker safely.
+func (b *Bridge) PickHostForTaskFamily(modelFamily string) (string, int, bool) {
+	if b == nil || b.Federation == nil {
+		return "", 0, false
+	}
+	return b.Federation.PickHostForTaskFamily(modelFamily)
+}
+
+// BindBulkCall delegates to b.Federation.BindBulkCall safely.
+func (b *Bridge) BindBulkCall(peerNumber, bulkCallID string) error {
+	if b == nil || b.Federation == nil {
+		return fmt.Errorf("comlinkbridge: federation bridge unavailable")
+	}
+	return b.Federation.BindBulkCall(peerNumber, bulkCallID)
+}
+
+// EnsureDualLaneBulkCall delegates to b.Federation.EnsureDualLaneBulkCall safely.
+func (b *Bridge) EnsureDualLaneBulkCall(ctx context.Context, peerNumber string) (string, error) {
+	if b == nil || b.Federation == nil {
+		return "", fmt.Errorf("comlinkbridge: federation bridge unavailable")
+	}
+	return b.Federation.EnsureDualLaneBulkCall(ctx, peerNumber)
+}
+
+// DualLaneEnabled reports whether secondary bulk-lane routing is enabled on b.Federation.
+func (b *Bridge) DualLaneEnabled() bool {
+	if b == nil || b.Federation == nil {
+		return false
+	}
+	return b.Federation.DualLaneEnabled()
+}
+
+// ListFederationPeers delegates to b.Federation.ListFederationPeers safely.
+func (b *Bridge) ListFederationPeers(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
+	if b == nil || b.Federation == nil {
+		return []swarm.FederationPeerInfo{}, nil
+	}
+	return b.Federation.ListFederationPeers(ctx, req)
+}
+
+// FederationStatus delegates to b.Federation.FederationStatus safely.
+func (b *Bridge) FederationStatus() swarm.FederationStatusSnapshot {
+	if b == nil || b.Federation == nil {
+		return swarm.FederationStatusSnapshot{Configured: false}
+	}
+	return b.Federation.FederationStatus()
 }
 
 // SetRestartFunc installs a reconnect callback invoked with exponential backoff
@@ -372,6 +460,9 @@ func (b *Bridge) reconnectClient() bool {
 			b.mu.Unlock()
 			if num != "" {
 				b.Federation.SetSelfNumber(num)
+			}
+			if mc > 0 {
+				b.Federation.SetMaxCalls(mc)
 			}
 			b.Federation.SwapClient(newClient)
 			b.Federation.TriggerRedialAll()

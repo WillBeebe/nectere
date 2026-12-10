@@ -15,7 +15,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func TestDefaultStoreBackend_DefaultsToSQLiteAndAutoDetectsLegacyLocal(t *testing.T) {
@@ -708,9 +708,9 @@ func TestSwitchModel_RecursionMaxCostTierRank(t *testing.T) {
 	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "neon-xhigh"); err == nil {
 		t.Fatal("expected SwitchModel to neon-xhigh rejected when Recursion.MaxCostTierRank=2")
 	}
-	// Rank 2 (hydrogen-medium) MUST succeed.
-	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "hydrogen-medium"); err != nil {
-		t.Fatalf("expected SwitchModel to hydrogen-medium allowed under MaxCostTierRank=2, got %v", err)
+	// Rank 2 (flash-next) MUST succeed.
+	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "flash-next"); err != nil {
+		t.Fatalf("expected SwitchModel to flash-next allowed under MaxCostTierRank=2, got %v", err)
 	}
 }
 

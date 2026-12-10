@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	maxSSESubscribers      = 4
+	maxSSESubscribers      = 64
 	defaultSSECoalesce     = 150 * time.Millisecond
 	defaultSSEPing         = 20 * time.Second
 	defaultSSETTL          = 5 * time.Minute

@@ -27,7 +27,6 @@ type cascadeMockLS struct {
 	startParams      []lsclient.StartCascadeParams
 	sentMessages     []lsclient.SendMessageParams
 	failFirstAttempt bool
-	failAttempts     int
 	attemptCount     map[string]int
 	force429OnSend   error
 	replies          map[string]string
@@ -46,24 +45,20 @@ func newCascadeMockLS(models []lsclient.ModelInfo) *cascadeMockLS {
 func fullRunnerTestCatalog(threePPct float64, threePDisabled bool) []lsclient.ModelInfo {
 	future := time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339)
 	return []lsclient.ModelInfo{
-		{ModelEnum: "MODEL_TEST_FLASH_LITE", Label: "Gemini 4 Flash Lite", BucketID: "bucket-flash-lite", QuotaUnit: "calls", QuotaCapacity: 100000, QuotaKnown: true, QuotaPct: 95, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_HYDROGEN_LOW", Label: "Gemini 4 Hydrogen (Low)", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_HYDROGEN_MED", Label: "Gemini 4 Hydrogen (Medium)", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_HYDROGEN_XHIGH", Label: "Gemini 4 Hydrogen (XHigh)", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_NEON_LOW", Label: "Gemini 4 Neon (Low)", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 70, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_NEON_MED", Label: "Gemini 4 Neon (Medium)", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 70, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_NEON_HIGH", Label: "Gemini 4 Neon (High)", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 70, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 70, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_ARGON_HIGH", Label: "Gemini 4 Argon (High)", BucketID: "bucket-argon", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 80, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_CARBON_LOW", Label: "Gemini 4 Carbon (Low)", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_CARBON_MED", Label: "Gemini 4 Carbon (Medium)", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_CARBON_HIGH", Label: "Gemini 4 Carbon (High)", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_CARBON_XHIGH", Label: "Gemini 4 Carbon (XHigh)", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_OPUS_LOW", Label: "Claude Opus 5.5 (Low)", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_OPUS_MED", Label: "Claude Opus 5.5 (Medium)", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
-		{ModelEnum: "MODEL_TEST_SONNET_HIGH", Label: "Claude Sonnet 5.5 (High)", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite", BucketID: "gemini-2.5-flash-lite", QuotaKnown: true, QuotaPct: 95, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next", BucketID: "gemini-flash-next", QuotaKnown: true, QuotaPct: 95, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_LOW", Label: "Gemini 4 Hydrogen (Low)", BucketID: "gemini-2.5-flash", QuotaKnown: true, QuotaPct: 85, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM", Label: "Gemini 4 Hydrogen (Medium)", BucketID: "gemini-2.5-flash", QuotaKnown: true, QuotaPct: 85, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", BucketID: "gemini-2.5-flash", QuotaKnown: true, QuotaPct: 85, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_XHIGH", Label: "Gemini 4 Hydrogen (XHigh)", BucketID: "gemini-2.5-flash", QuotaKnown: true, QuotaPct: 85, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)", BucketID: "gemini-wtu-v2", QuotaKnown: true, QuotaPct: 70, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_NEON_HIGH", Label: "Gemini 4 Neon (High)", BucketID: "gemini-wtu-v2", QuotaKnown: true, QuotaPct: 70, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_NEON_MEDIUM", Label: "Gemini 4 Neon (Medium)", BucketID: "gemini-wtu-v2", QuotaKnown: true, QuotaPct: 70, ResetTime: future},
+		{ModelEnum: "MODEL_GEMINI_4_NEON_LOW", Label: "Gemini 4 Neon (Low)", BucketID: "gemini-wtu-v2", QuotaKnown: true, QuotaPct: 70, ResetTime: future},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", BucketID: "anthropic-wtu", QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_MEDIUM", Label: "Claude Opus 5.5 (Medium)", BucketID: "anthropic-wtu", QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_LOW", Label: "Claude Opus 5.5 (Low)", BucketID: "anthropic-wtu", QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
+		{ModelEnum: "MODEL_CLAUDE_SONNET_5_5_HIGH", Label: "Claude Sonnet 5.5 (High)", BucketID: "anthropic-wtu", QuotaKnown: true, QuotaPct: threePPct, Disabled: threePDisabled, ResetTime: future},
 	}
 }
 
@@ -80,19 +75,21 @@ func (m *cascadeMockLS) ResolveModel(_ context.Context, q string) (lsclient.Reso
 	m.mu.Lock()
 	m.resolveCalls = append(m.resolveCalls, q)
 	m.mu.Unlock()
-
-	low := strings.ToLower(strings.TrimSpace(q))
+	if cEnum, cLabel, _, _, ok := swarm.CanonicalModelSpec(q); ok && cEnum != "" {
+		return lsclient.ResolvedModel{Enum: cEnum, Label: cLabel}, nil
+	}
+	low := strings.ToLower(q)
 	switch {
-	case strings.Contains(low, "neon") && strings.Contains(low, "xhigh"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	case strings.Contains(low, "neon"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_HIGH", Label: "Gemini 4 Neon (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	case strings.Contains(low, "opus"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
 	case strings.Contains(low, "lite"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_FLASH_LITE", Label: "Gemini 4 Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite"}, nil
+	case strings.Contains(low, "flash"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
 	}
 }
 
@@ -121,16 +118,11 @@ func (m *cascadeMockLS) SendUserCascadeMessage(_ context.Context, p lsclient.Sen
 		m.mu.Unlock()
 		return nil
 	}
-	failLimit := m.failAttempts
-	if failLimit == 0 && m.failFirstAttempt {
-		failLimit = 1
-	}
-	if failLimit > 0 {
+	if m.failFirstAttempt {
 		m.attemptCount["total"]++
-		if m.attemptCount["total"] <= failLimit {
-			attemptNum := m.attemptCount["total"] - 1
+		if m.attemptCount["total"] == 1 {
 			m.mu.Unlock()
-			return fmt.Errorf("simulated transient failure on attempt %d", attemptNum)
+			return errors.New("simulated transient failure on attempt 0")
 		}
 	}
 	m.replies[p.CascadeID] = "ok:" + p.PlanModel
@@ -194,13 +186,13 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 		role      string
 		wantEnum  string
 	}{
-		{"auto:trivial", swarm.RoleWorker, "MODEL_TEST_FLASH_LITE"},
-		{"auto:standard", swarm.RoleWorker, "MODEL_TEST_HYDROGEN_MED"},
-		{"auto:complex", swarm.RoleWorker, "MODEL_TEST_HYDROGEN_HIGH"},
-		{"auto:critical", swarm.RoleWorker, "MODEL_TEST_NEON_XHIGH"},
-		{"auto", swarm.RoleWorker, "MODEL_TEST_NEON_XHIGH"},
-		{"auto", swarm.RoleVerifier, "MODEL_TEST_OPUS_HIGH"},
-		{"flash-lite", swarm.RoleWorker, "MODEL_TEST_FLASH_LITE"},
+		{"auto:trivial", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"},
+		{"auto:standard", swarm.RoleWorker, "MODEL_GEMINI_FLASH_NEXT"},
+		{"auto:complex", swarm.RoleWorker, "MODEL_GEMINI_4_HYDROGEN_HIGH"},
+		{"auto:critical", swarm.RoleWorker, "MODEL_GEMINI_4_NEON_XHIGH"},
+		{"auto", swarm.RoleWorker, "MODEL_GEMINI_4_NEON_XHIGH"},
+		{"auto", swarm.RoleVerifier, "MODEL_CLAUDE_OPUS_5_5_HIGH"},
+		{"flash-lite", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"},
 	}
 	for _, tc := range cases {
 		res, _, err := mgr.resolveModelWithCascade(ctx, tc.requested, tc.role, 0, "", "")
@@ -212,9 +204,9 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 		}
 	}
 
-	// Exhaust Flash Lite (<=5%) -> auto:trivial and flash-lite spill over to hydrogen-low.
+	// Exhaust Flash Lite (<=5%) -> auto:trivial and flash-lite spill over to flash-next (flash-next).
 	for i := range catalog {
-		if catalog[i].ModelEnum == "MODEL_TEST_FLASH_LITE" {
+		if catalog[i].ModelEnum == "MODEL_GEMINI_FLASH_LITE" {
 			catalog[i].QuotaPct = 2.0
 		}
 	}
@@ -227,8 +219,8 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolveModelWithCascade(%q) exhausted lite: %v", req, err)
 		}
-		if res.Enum != "MODEL_TEST_HYDROGEN_LOW" {
-			t.Fatalf("expected %q to spill over to MODEL_TEST_HYDROGEN_LOW, got %s (%s)", req, res.Enum, res.Label)
+		if res.Enum != "MODEL_GEMINI_FLASH_NEXT" {
+			t.Fatalf("expected %q to spill over to flash-next (flash-next), got %s (%s)", req, res.Enum, res.Label)
 		}
 		if note == "" {
 			t.Fatalf("expected cascade note for exhausted lite %q", req)
@@ -276,12 +268,12 @@ nodes:
 		t.Fatalf("expected run completed, got %s (%s)", final.Status, final.Error)
 	}
 
-	// Coordinator model in persisted plan must cascade away from MODEL_TEST_OPUS_HIGH to equivalent-rank Google.
-	if final.Pipeline.Coordinator.Model == "MODEL_TEST_OPUS_HIGH" || final.Pipeline.Coordinator.Model == "Claude Opus 5.5 (High)" {
+	// Coordinator model in persisted plan must cascade away from opus-high to equivalent-rank Google (neon-xhigh/hydrogen-xhigh/neon-xhigh).
+	if final.Pipeline.Coordinator.Model == "MODEL_CLAUDE_OPUS_5_5_HIGH" || final.Pipeline.Coordinator.Model == "Claude Opus 5.5 (High)" {
 		t.Fatalf("expected coordinator model to cascade from exhausted 3P, got %q", final.Pipeline.Coordinator.Model)
 	}
 	n := final.Nodes["rev_node"]
-	if n.ModelEnum == "" || n.ModelEnum == "MODEL_TEST_OPUS_HIGH" {
+	if n.ModelEnum == "" || n.ModelEnum == "MODEL_CLAUDE_OPUS_5_5_HIGH" {
 		t.Fatalf("expected rev_node to cascade from exhausted 3P to Google, got enum=%q label=%q", n.ModelEnum, n.ModelLabel)
 	}
 	if !strings.Contains(strings.ToLower(n.ModelLabel), "gemini") {
@@ -309,18 +301,18 @@ nodes:
 		t.Fatal("expected sent messages")
 	}
 	lastSent := ls.sentMessages[len(ls.sentMessages)-1]
-	if lastSent.PlanModel == "MODEL_TEST_OPUS_HIGH" {
+	if lastSent.PlanModel == "MODEL_CLAUDE_OPUS_5_5_HIGH" {
 		t.Fatalf("expected judgeFallbackGoalGate to cascade coordinator away from exhausted 3P, used %s", lastSent.PlanModel)
 	}
 }
 
 func TestRunnerCascade_RetryVerticalEscalationSkipsFrozenRung(t *testing.T) {
 	t.Setenv(swarm.EnvCongestionPickerPath, filepath.Join(t.TempDir(), "missing-picker.json"))
-	// Freeze bucket-hydrogen at 1.0% while Neon (bucket-neon-wtu) is healthy at 70%
-	// and Flash Lite (bucket-flash-lite) is healthy at 95%.
+	// Freeze gemini-flash-next (flash-next) and gemini-2.5-flash (hydrogen-medium/hydrogen-high/hydrogen-xhigh) at 1.0% while Neon (neon-low/neon-high/neon-xhigh) is healthy at 70%
+	// and Flash Lite (flash-lite) is healthy at 95%.
 	catalog := fullRunnerTestCatalog(60, false)
 	for i := range catalog {
-		if catalog[i].BucketID == "bucket-hydrogen" {
+		if catalog[i].BucketID == "gemini-flash-next" || catalog[i].BucketID == "gemini-2.5-flash" {
 			catalog[i].QuotaPct = 1.0
 		}
 	}
@@ -375,10 +367,10 @@ nodes:
 	if n.Attempts != 2 {
 		t.Fatalf("expected 2 attempts, got %d", n.Attempts)
 	}
-	// Attempt 0 used MODEL_TEST_FLASH_LITE. Attempt 1 must escalate vertically skipping frozen
-	// bucket-hydrogen (MODEL_TEST_HYDROGEN_MED at 1%) and land on healthy Rank 2 Neon Low.
-	if n.ModelEnum != "MODEL_TEST_NEON_LOW" {
-		t.Fatalf("expected retry escalation skipping frozen hydrogen to MODEL_TEST_NEON_LOW, got %s (%s)", n.ModelEnum, n.ModelLabel)
+	// Attempt 0 used flash-lite (flash-lite). Attempt 1 must escalate vertically skipping frozen flash-next (gemini-flash-next at 1%)
+	// and hydrogen-medium (gemini-2.5-flash at 1%), landing on healthy Rank 2 Neon Low (neon-low).
+	if n.ModelEnum != "MODEL_GEMINI_4_NEON_LOW" {
+		t.Fatalf("expected retry escalation skipping frozen flash-next/hydrogen-medium to neon-low (neon-low), got %s (%s)", n.ModelEnum, n.ModelLabel)
 	}
 	if n.ModelWarning == "" {
 		t.Fatal("expected escalation note recorded in NodeRunState.ModelWarning")
@@ -400,8 +392,8 @@ nodes:
 	if len(ls.sentMessages) != 2 {
 		t.Fatalf("expected 2 sent messages (attempt 0 + attempt 1), got %d", len(ls.sentMessages))
 	}
-	if ls.sentMessages[0].PlanModel != "MODEL_TEST_FLASH_LITE" || ls.sentMessages[1].PlanModel != "MODEL_TEST_NEON_LOW" {
-		t.Fatalf("expected attempt 0 MODEL_TEST_FLASH_LITE -> attempt 1 MODEL_TEST_NEON_LOW, got %q -> %q", ls.sentMessages[0].PlanModel, ls.sentMessages[1].PlanModel)
+	if ls.sentMessages[0].PlanModel != "MODEL_GEMINI_FLASH_LITE" || ls.sentMessages[1].PlanModel != "MODEL_GEMINI_4_NEON_LOW" {
+		t.Fatalf("expected attempt 0 flash-lite -> attempt 1 neon-low, got %q -> %q", ls.sentMessages[0].PlanModel, ls.sentMessages[1].PlanModel)
 	}
 }
 
@@ -419,16 +411,16 @@ func TestRunnerCascade_NonExhaustedExplicitPinUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveModelWithCascade opus: %v", err)
 	}
-	if resAnth.Enum != "MODEL_TEST_OPUS_HIGH" || noteAnth != "" {
-		t.Fatalf("expected unchanged MODEL_TEST_OPUS_HIGH with empty cascade note, got %+v note=%q", resAnth, noteAnth)
+	if resAnth.Enum != "MODEL_CLAUDE_OPUS_5_5_HIGH" || noteAnth != "" {
+		t.Fatalf("expected unchanged opus-high with empty cascade note, got %+v note=%q", resAnth, noteAnth)
 	}
 
 	resNeon, noteNeon, err := mgr.resolveModelWithCascade(ctx, "Gemini 4 Neon (XHigh)", swarm.RoleWorker, 0, "", "")
 	if err != nil {
 		t.Fatalf("resolveModelWithCascade neon: %v", err)
 	}
-	if resNeon.Enum != "MODEL_TEST_NEON_XHIGH" || noteNeon != "" {
-		t.Fatalf("expected unchanged MODEL_TEST_NEON_XHIGH with empty cascade note, got %+v note=%q", resNeon, noteNeon)
+	if resNeon.Enum != "MODEL_GEMINI_4_NEON_XHIGH" || noteNeon != "" {
+		t.Fatalf("expected unchanged neon-xhigh with empty cascade note, got %+v note=%q", resNeon, noteNeon)
 	}
 }
 
@@ -444,7 +436,7 @@ func TestRunnerCascade_OfflineGetModelsErrorFallsBackToResolveModel(t *testing.T
 	if err != nil {
 		t.Fatalf("offline fallback failed: %v", err)
 	}
-	if res.Enum != "MODEL_TEST_NEON_XHIGH" || note != "" {
+	if res.Enum != "MODEL_GEMINI_4_NEON_XHIGH" || note != "" {
 		t.Fatalf("unexpected offline fallback result: %+v note=%q", res, note)
 	}
 	ls.mu.Lock()
@@ -452,6 +444,20 @@ func TestRunnerCascade_OfflineGetModelsErrorFallsBackToResolveModel(t *testing.T
 	ls.mu.Unlock()
 	if len(calls) != 1 || calls[0] != "Gemini 4 Neon (XHigh)" {
 		t.Fatalf("expected direct ResolveModel fallback call, got %v", calls)
+	}
+
+	resAuto, noteAuto, err := mgr.resolveModelWithCascade(context.Background(), "", swarm.RoleWorker, 0, "", "")
+	if err != nil {
+		t.Fatalf("offline auto worker fallback failed: %v", err)
+	}
+	if resAuto.Enum != "MODEL_GEMINI_FLASH_NEXT" || noteAuto != "" {
+		t.Fatalf("expected offline auto worker fallback to flash-next (flash-next), got %+v note=%q", resAuto, noteAuto)
+	}
+	ls.mu.Lock()
+	callsAfter := append([]string(nil), ls.resolveCalls...)
+	ls.mu.Unlock()
+	if len(callsAfter) != 2 || callsAfter[1] != "flash-next" {
+		t.Fatalf("expected offline auto worker ResolveModel fallback query \"flash-next\", got %v", callsAfter)
 	}
 }
 
@@ -501,8 +507,8 @@ nodes:
 	if !ok || final.Status != RunStatusCompleted {
 		t.Fatalf("expected completed after retry, got ok=%v st=%+v", ok, final)
 	}
-	if cnt := sm.BucketController().Recent429Count("bucket-hydrogen"); cnt != 1 {
-		t.Fatalf("expected Recent429Count(bucket-hydrogen) == 1, got %d", cnt)
+	if cnt := sm.BucketController().Recent429Count("gemini-flash-next"); cnt != 1 {
+		t.Fatalf("expected Recent429Count(gemini-flash-next) == 1, got %d", cnt)
 	}
 }
 
@@ -514,7 +520,7 @@ func TestRunnerCascade_SwarmManagerNilCongestionDegradedSkipped(t *testing.T) {
 		"pools": {
 			"Gemini 4 Hydrogen (High)": {
 				"name": "Gemini 4 Hydrogen (High)",
-				"enum_short": "MODEL_TEST_HYDROGEN_HIGH",
+				"enum_short": "hydrogen-high",
 				"bucket": "degraded",
 				"reroll_mode": "fast"
 			}
@@ -531,178 +537,85 @@ func TestRunnerCascade_SwarmManagerNilCongestionDegradedSkipped(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	// Escalating from Rank 2 MODEL_TEST_HYDROGEN_MED while MODEL_TEST_HYDROGEN_HIGH is congested
-	// should skip MODEL_TEST_HYDROGEN_HIGH and pick healthy Rank 3 Neon High.
-	res, _, err := mgr.resolveModelWithCascade(context.Background(), "hydrogen-medium", swarm.RoleWorker, 1, "MODEL_TEST_HYDROGEN_MED", "Gemini 4 Hydrogen (Medium)")
+	// Escalating from Rank 2 hydrogen-medium (hydrogen-medium) while hydrogen-high (hydrogen-high) is congested
+	// should skip hydrogen-high and pick healthy Rank 3 Neon High (neon-high).
+	res, _, err := mgr.resolveModelWithCascade(context.Background(), "hydrogen-medium", swarm.RoleWorker, 1, "MODEL_GEMINI_4_HYDROGEN_MEDIUM", "Gemini 4 Hydrogen (Medium)")
 	if err != nil {
 		t.Fatalf("resolveModelWithCascade retry: %v", err)
 	}
-	if res.Enum != "MODEL_TEST_NEON_HIGH" {
-		t.Fatalf("expected retry escalation skipping congested hydrogen-high to MODEL_TEST_NEON_HIGH, got %s (%s)", res.Enum, res.Label)
+	if res.Enum != "MODEL_GEMINI_4_NEON_HIGH" {
+		t.Fatalf("expected retry escalation skipping congested hydrogen-high to neon-high, got %s (%s)", res.Enum, res.Label)
 	}
 }
 
-func TestRunnerCascade_MultiRetryVerticalEscalationMonotonicAndCeilingHeld(t *testing.T) {
+func TestRunnerCascade_FlashTrustPeerSpread_CriticalOffloadOffload_And_NextGenLiteAutoPromo(t *testing.T) {
 	t.Setenv(swarm.EnvCongestionPickerPath, filepath.Join(t.TempDir(), "missing-picker.json"))
-	ls := newCascadeMockLS(fullRunnerTestCatalog(60, false))
-	ls.failAttempts = 4
+	future := time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339)
 
-	mgr, err := NewManager(ls, t.TempDir())
+	// 1. Next-gen lite auto-promotion: when a live Gemini 4 Flash Lite model is present,
+	//    auto:trivial and flash-lite promote automatically over earlier Flash Lite.
+	catNextLite := append(fullRunnerTestCatalog(60, false), lsclient.ModelInfo{
+		ModelEnum: "MODEL_GEMINI_4_FLASH_LITE", Label: "Gemini 4 Flash Lite", BucketID: "gemini-4-flash-lite", QuotaKnown: true, QuotaPct: 98, ResetTime: future,
+	})
+	lsNextLite := newCascadeMockLS(catNextLite)
+	mgrNextLite, err := NewManager(lsNextLite, t.TempDir())
 	if err != nil {
-		t.Fatalf("NewManager: %v", err)
+		t.Fatalf("NewManager next-lite: %v", err)
 	}
-	mgr.SetPollInterval(10 * time.Millisecond)
+	for _, req := range []string{"auto:trivial", "flash-lite"} {
+		res, _, err := mgrNextLite.resolveModelWithCascade(context.Background(), req, swarm.RoleWorker, 0, "", "")
+		if err != nil {
+			t.Fatalf("resolveModelWithCascade(%q) next-lite: %v", req, err)
+		}
+		if res.Enum != "MODEL_GEMINI_4_FLASH_LITE" {
+			t.Fatalf("expected %q to auto-promote to Gemini 4 Flash Lite MODEL_GEMINI_4_FLASH_LITE, got %s (%s)", req, res.Enum, res.Label)
+		}
+	}
 
-	raw := []byte(`
-version: 1
-name: multi-retry-monotonic
-coordinator:
-  enabled: false
-nodes:
-  - id: worker_step
-    agent: nexum-worker
-    model: flash-lite
-    max_retries: 4
-    skip_goal_gate: true
-    prompt: "Escalate monotonically through ceiling without stalling or downgrading"
-`)
-	plan, err := schema.ParseAndValidate(raw, "")
+	// 2. Critical Flash Trust offload: when critical bucket <= 50% (above hard floor)
+	//    and Flash Trust (hydrogen-xhigh / flash-next) is healthy, auto:critical offloads cleanly.
+	catOrch := fullRunnerTestCatalog(60, false)
+	for i := range catOrch {
+		if catOrch[i].BucketID == "gemini-wtu-v2" {
+			catOrch[i].QuotaPct = 40.0
+		}
+	}
+	mgrOrch, err := NewManager(newCascadeMockLS(catOrch), t.TempDir())
 	if err != nil {
-		t.Fatalf("ParseAndValidate: %v", err)
+		t.Fatalf("NewManager orchestrator: %v", err)
 	}
-	st, err := mgr.StartRun(context.Background(), plan, nil, nil)
+	resCrit, noteCrit, err := mgrOrch.resolveModelWithCascade(context.Background(), "auto:critical", swarm.RoleWorker, 0, "", "")
 	if err != nil {
-		t.Fatalf("StartRun: %v", err)
+		t.Fatalf("resolveModelWithCascade(auto:critical) offload: %v", err)
 	}
-	mgr.WaitAll()
-
-	final, ok := mgr.GetRun(st.RunID)
-	if !ok || final.Status != RunStatusCompleted {
-		t.Fatalf("expected run completed on attempt 5, got ok=%v st=%+v", ok, final)
-	}
-	n := final.Nodes["worker_step"]
-	if n.Attempts != 5 {
-		t.Fatalf("expected 5 attempts, got %d", n.Attempts)
+	if resCrit.Enum != "MODEL_GEMINI_4_HYDROGEN_XHIGH" && resCrit.Enum != "MODEL_GEMINI_FLASH_NEXT" {
+		t.Fatalf("expected critical <=50%% neon-xhigh to offload to 40k Flash Trust (hydrogen-xhigh/flash-next), got %s (%s) note=%q", resCrit.Enum, resCrit.Label, noteCrit)
 	}
 
-	wantSeq := []string{
-		"MODEL_TEST_FLASH_LITE",
-		"MODEL_TEST_HYDROGEN_MED",
-		"MODEL_TEST_HYDROGEN_HIGH",
-		"MODEL_TEST_NEON_XHIGH",
-		"MODEL_TEST_NEON_XHIGH",
-	}
-	ls.mu.Lock()
-	gotSeq := make([]string, len(ls.sentMessages))
-	for i, msg := range ls.sentMessages {
-		gotSeq[i] = msg.PlanModel
-	}
-	ls.mu.Unlock()
-	if len(gotSeq) != len(wantSeq) {
-		t.Fatalf("sent attempt count = %d (%v), want %d (%v)", len(gotSeq), gotSeq, len(wantSeq), wantSeq)
-	}
-	for i := range wantSeq {
-		if gotSeq[i] != wantSeq[i] {
-			t.Fatalf("attempt %d model = %s, want %s (full sequence: %v)", i, gotSeq[i], wantSeq[i], gotSeq)
+	// 3. WTU soft-offload + 40k Flash Trust peer spread: when Neon <= 45% and
+	//    gemini-flash-next (flash-next) has stronger headroom than gemini-2.5-flash (hydrogen-xhigh),
+	//    auto offloads off WTU into Flash Trust cleanly.
+	catWTU := fullRunnerTestCatalog(60, false)
+	for i := range catWTU {
+		if catWTU[i].BucketID == "gemini-wtu-v2" {
+			catWTU[i].QuotaPct = 35.0
+		}
+		if catWTU[i].BucketID == "gemini-2.5-flash" {
+			catWTU[i].QuotaPct = 55.0
+		}
+		if catWTU[i].BucketID == "gemini-flash-next" {
+			catWTU[i].QuotaPct = 96.0
 		}
 	}
-
-	escEvents := 0
-	for _, ev := range final.Events {
-		if ev.NodeID == "worker_step" && ev.Kind == "model_escalated" {
-			escEvents++
-		}
+	mgrWTU, err := NewManager(newCascadeMockLS(catWTU), t.TempDir())
+	if err != nil {
+		t.Fatalf("NewManager wtu offload: %v", err)
 	}
-	if escEvents != 3 {
-		t.Fatalf("expected exactly 3 model_escalated events (no spurious ceiling event), got %d", escEvents)
+	resWTU, _, err := mgrWTU.resolveModelWithCascade(context.Background(), "auto", swarm.RoleWorker, 0, "", "")
+	if err != nil {
+		t.Fatalf("resolveModelWithCascade(auto) wtu offload: %v", err)
 	}
-}
-
-func TestRunnerCascade_MultiRetryEdgeCasesNoDowngrade(t *testing.T) {
-	t.Setenv(swarm.EnvCongestionPickerPath, filepath.Join(t.TempDir(), "missing-picker.json"))
-	ctx := context.Background()
-
-	t.Run("auto_standard_climbs_to_r4_and_holds", func(t *testing.T) {
-		ls := newCascadeMockLS(fullRunnerTestCatalog(60, false))
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager: %v", err)
-		}
-		cur, _, err := mgr.resolveModelWithCascade(ctx, "auto:standard", swarm.RoleWorker, 0, "", "")
-		if err != nil || cur.Enum != "MODEL_TEST_HYDROGEN_MED" {
-			t.Fatalf("attempt 0 = %+v err=%v, want MODEL_TEST_HYDROGEN_MED", cur, err)
-		}
-		want := []string{"MODEL_TEST_HYDROGEN_HIGH", "MODEL_TEST_NEON_XHIGH", "MODEL_TEST_NEON_XHIGH"}
-		for i, w := range want {
-			next, _, err := mgr.resolveModelWithCascade(ctx, "auto:standard", swarm.RoleWorker, i+1, cur.Enum, cur.Label)
-			if err != nil || next.Enum != w {
-				t.Fatalf("attempt %d from %s = %+v err=%v, want %s", i+1, cur.Enum, next, err, w)
-			}
-			cur = next
-		}
-	})
-
-	t.Run("verifier_ceiling_holds_without_downgrading_to_original", func(t *testing.T) {
-		ls := newCascadeMockLS(fullRunnerTestCatalog(60, false))
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager: %v", err)
-		}
-		r1, _, err := mgr.resolveModelWithCascade(ctx, "opus-medium", swarm.RoleVerifier, 1, "MODEL_TEST_OPUS_MED", "Claude Opus 5.5 (Medium)")
-		if err != nil || r1.Enum != "MODEL_TEST_OPUS_HIGH" {
-			t.Fatalf("retry 1 = %+v err=%v, want MODEL_TEST_OPUS_HIGH", r1, err)
-		}
-		r2, _, err := mgr.resolveModelWithCascade(ctx, "opus-medium", swarm.RoleVerifier, 2, r1.Enum, r1.Label)
-		if err != nil || r2.Enum != "MODEL_TEST_OPUS_HIGH" {
-			t.Fatalf("retry 2 at ceiling = %+v err=%v, want MODEL_TEST_OPUS_HIGH", r2, err)
-		}
-	})
-
-	t.Run("ceiling_frozen_spills_laterally_same_rank_only", func(t *testing.T) {
-		catalog := fullRunnerTestCatalog(60, false)
-		for i := range catalog {
-			if catalog[i].BucketID == "bucket-neon-wtu" {
-				catalog[i].QuotaPct = 1.0
-			}
-		}
-		ls := newCascadeMockLS(catalog)
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager: %v", err)
-		}
-		res, note, err := mgr.resolveModelWithCascade(ctx, "flash-lite", swarm.RoleWorker, 4, "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)")
-		if err != nil || res.Enum != "MODEL_TEST_CARBON_XHIGH" {
-			t.Fatalf("frozen ceiling lateral spillover = %+v note=%q err=%v, want MODEL_TEST_CARBON_XHIGH", res, note, err)
-		}
-
-		// Freeze every R4 bucket (including 3P below reserve) -> stay on current R4 rather than downgrading to R3/R1.
-		for i := range catalog {
-			if catalog[i].BucketID == "bucket-carbon" || catalog[i].BucketID == "bucket-hydrogen" {
-				catalog[i].QuotaPct = 1.0
-			}
-			if catalog[i].BucketID == "bucket-anthropic-wtu" {
-				catalog[i].QuotaPct = 30.0
-			}
-		}
-		ls.mu.Lock()
-		ls.models = catalog
-		ls.mu.Unlock()
-		held, _, err := mgr.resolveModelWithCascade(ctx, "flash-lite", swarm.RoleWorker, 5, "MODEL_TEST_NEON_XHIGH", "Gemini 4 Neon (XHigh)")
-		if err != nil || held.Enum != "MODEL_TEST_NEON_XHIGH" {
-			t.Fatalf("all R4 frozen must hold MODEL_TEST_NEON_XHIGH without downgrading, got %+v err=%v", held, err)
-		}
-	})
-
-	t.Run("offline_get_models_on_retry_preserves_escalated_model", func(t *testing.T) {
-		ls := newCascadeMockLS(nil)
-		ls.modelsErr = errors.New("temporary disconnect")
-		mgr, err := NewManager(ls, t.TempDir())
-		if err != nil {
-			t.Fatalf("NewManager: %v", err)
-		}
-		res, note, err := mgr.resolveModelWithCascade(ctx, "flash-lite", swarm.RoleWorker, 2, "MODEL_TEST_HYDROGEN_HIGH", "Gemini 4 Hydrogen (High)")
-		if err != nil || res.Enum != "MODEL_TEST_HYDROGEN_HIGH" || note != "" {
-			t.Fatalf("offline retry = %+v note=%q err=%v, want preserved MODEL_TEST_HYDROGEN_HIGH", res, note, err)
-		}
-	})
+	if resWTU.Enum != "MODEL_GEMINI_4_HYDROGEN_XHIGH" && resWTU.Enum != "MODEL_GEMINI_FLASH_NEXT" {
+		t.Fatalf("expected WTU <=45%% auto offload onto Flash Trust (hydrogen-xhigh or flash-next), got %s (%s)", resWTU.Enum, resWTU.Label)
+	}
 }

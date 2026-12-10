@@ -41,7 +41,7 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := snap.SwarmID
-	if !snap.AutoEscalate || len(snap.EscalationLadder) != 4 || snap.EscalationLadder[0] != "flash-lite" || snap.EscalationLadder[1] != "hydrogen-medium" || snap.EscalationLadder[2] != "hydrogen-high" || snap.EscalationLadder[3] != "neon-xhigh" {
+	if !snap.AutoEscalate || len(snap.EscalationLadder) != 4 || snap.EscalationLadder[0] != "flash-lite" || snap.EscalationLadder[1] != "flash-next" || snap.EscalationLadder[2] != "hydrogen-high" || snap.EscalationLadder[3] != "neon-xhigh" {
 		t.Fatalf("expected auto_settle=true to default auto_escalate=true with default ladder: auto=%v ladder=%v", snap.AutoEscalate, snap.EscalationLadder)
 	}
 	// Verify explicit auto_escalate=false opts out cleanly even when auto_settle=true.
@@ -120,8 +120,8 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 		t.Fatalf("expected auto-rework gen=2 after blocking dissent, got status=%s gen=%d", rev2.Status, rev2.Generation)
 	}
 	curSnap, _ = mgr.GetSwarm(sid)
-	if curSnap.Members["w-lite"].ModelRequested != "hydrogen-medium" || curSnap.Members["w-lite"].ModelLabel != "Gemini 4 Hydrogen (Medium)" {
-		t.Fatalf("expected w-lite auto-escalated to hydrogen-medium, got req=%q enum=%q label=%q",
+	if curSnap.Members["w-lite"].ModelRequested != "flash-next" || curSnap.Members["w-lite"].ModelLabel != "Gemini Flash Next" {
+		t.Fatalf("expected w-lite auto-escalated to flash-next, got req=%q enum=%q label=%q",
 			curSnap.Members["w-lite"].ModelRequested, curSnap.Members["w-lite"].ModelEnum, curSnap.Members["w-lite"].ModelLabel)
 	}
 
@@ -341,12 +341,12 @@ func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		cur, _ := mgr.GetSwarm(sid)
-		if cur.Members["fl-stall"].ModelRequested == "hydrogen-medium" {
+		if cur.Members["fl-stall"].ModelRequested == "flash-next" {
 			// Verify recovery wake was sent using the escalated PlanModel!
 			fakeLS.mu.Lock()
 			foundEscalatedWake := false
 			for _, msg := range fakeLS.sent {
-				if msg.CascadeID == wMem.ConversationID && msg.PlanModel == "MODEL_TEST_HYDROGEN_MED" && strings.Contains(msg.Prompt, "ACTIVE LEASE RECOVERY") {
+				if msg.CascadeID == wMem.ConversationID && msg.PlanModel == "MODEL_TEST_FLASH_NEXT" && strings.Contains(msg.Prompt, "ACTIVE LEASE RECOVERY") {
 					foundEscalatedWake = true
 					break
 				}
@@ -359,7 +359,7 @@ func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	cur, _ := mgr.GetSwarm(sid)
-	t.Fatalf("expected watchdog to escalate fl-stall to hydrogen-medium and send ACTIVE LEASE RECOVERY wake; model=%q enum=%q",
+	t.Fatalf("expected watchdog to escalate fl-stall to flash-next and send ACTIVE LEASE RECOVERY wake; model=%q enum=%q",
 		cur.Members["fl-stall"].ModelRequested, cur.Members["fl-stall"].ModelEnum)
 }
 
@@ -816,29 +816,35 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 	if got := resolveAutoModel(RoleWorker, 2, 0, "trivial"); got != "flash-lite" {
 		t.Fatalf("trivial -> %q, want flash-lite", got)
 	}
-	if got := resolveAutoModel(RoleWorker, 2, 0, "standard"); got != "hydrogen-medium" {
-		t.Fatalf("standard -> %q, want hydrogen-medium", got)
+	if got := resolveAutoModel(RoleWorker, 2, 0, "standard"); got != "flash-next" {
+		t.Fatalf("standard -> %q, want flash-next", got)
 	}
 	if got := resolveAutoModel(RoleWorker, 2, 0, "critical"); got != "neon-xhigh" {
 		t.Fatalf("critical -> %q, want neon-xhigh", got)
 	}
-	if got := resolveAutoModel(RoleWorker, 3, 0, "complex"); got != "neon-high" {
-		t.Fatalf("complex narrow -> %q, want neon-high", got)
+	if got := resolveAutoModel(RoleWorker, 3, 0, "complex"); got != "hydrogen-xhigh" {
+		t.Fatalf("complex narrow -> %q, want hydrogen-xhigh", got)
 	}
-	if got := resolveAutoModel(RoleWorker, 6, 0, "complex"); got != "hydrogen-high" {
-		t.Fatalf("complex wide -> %q, want hydrogen-high", got)
+	if got := resolveAutoModel(RoleWorker, 6, 0, "complex"); got != "flash-next" {
+		t.Fatalf("complex wide -> %q, want flash-next", got)
 	}
-	if got := resolveAutoModel(RoleWorker, 3, 0, ""); got != "neon-xhigh" {
-		t.Fatalf("unset narrow -> %q, want neon-xhigh", got)
+	if got := resolveAutoModel(RoleWorker, 3, 0, ""); got != "flash-next" {
+		t.Fatalf("unset narrow -> %q, want flash-next", got)
 	}
-	if got := resolveAutoModel(RoleWorker, 6, 0, ""); got != "hydrogen-high" {
-		t.Fatalf("unset wide -> %q, want hydrogen-high", got)
+	if got := resolveAutoModel(RoleWorker, 6, 0, ""); got != "flash-next" {
+		t.Fatalf("unset wide -> %q, want flash-next", got)
 	}
-	if got := resolveAutoModel(RoleVerifier, 2, 0, "trivial"); got != "opus-high" {
-		t.Fatalf("verifier slot 0 -> %q, want opus-high", got)
+	if got := resolveAutoModel(RoleVerifier, 2, 0, "trivial"); got != "opus-low" {
+		t.Fatalf("verifier trivial slot 0 -> %q, want opus-low", got)
 	}
-	if got := resolveAutoModel(RoleVerifier, 2, 1, "trivial"); got != "hydrogen-high" {
-		t.Fatalf("verifier slot 1 -> %q, want hydrogen-high", got)
+	if got := resolveAutoModel(RoleVerifier, 2, 1, "trivial"); got != "flash-next" {
+		t.Fatalf("verifier trivial slot 1 -> %q, want flash-next", got)
+	}
+	if got := resolveAutoModel(RoleVerifier, 2, 0, "critical"); got != "opus-high" {
+		t.Fatalf("verifier critical slot 0 -> %q, want opus-high", got)
+	}
+	if got := resolveAutoModel(RoleVerifier, 2, 1, "critical"); got != "hydrogen-xhigh" {
+		t.Fatalf("verifier critical slot 1 -> %q, want hydrogen-xhigh", got)
 	}
 
 	// End-to-end spawn inference across SpawnMember, SpawnMemberBatch, and SpawnMembersMixed.
@@ -874,8 +880,8 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wStd.ModelRequested != "hydrogen-medium" {
-		t.Fatalf("expected bound standard task -> hydrogen-medium, got %q", wStd.ModelRequested)
+	if wStd.ModelRequested != "flash-next" {
+		t.Fatalf("expected bound standard task -> flash-next, got %q", wStd.ModelRequested)
 	}
 
 	// Batch spawn with uniform trivial TaskPrefix ("scout_") -> flash-lite.
@@ -892,7 +898,7 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 		}
 	}
 
-	// Mixed spawn: mixed TaskPrefix ("mix_") and untyped TaskName fall back to width-aware (narrow <=5 -> neon-xhigh).
+	// Mixed spawn: mixed TaskPrefix ("mix_") and untyped TaskName default to flash-next.
 	mixed, err := mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
 		SwarmID: snap.SwarmID, CallerConvID: "conv-auto-coord",
 		Members: []SpawnMemberRequest{
@@ -904,8 +910,8 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range mixed {
-		if m.ModelRequested != "neon-xhigh" {
-			t.Fatalf("expected mixed/untyped narrow worker @%s to fall back to neon-xhigh, got %q", m.Name, m.ModelRequested)
+		if m.ModelRequested != "flash-next" {
+			t.Fatalf("expected mixed/untyped worker @%s to default to flash-next, got %q", m.Name, m.ModelRequested)
 		}
 	}
 }
@@ -1000,12 +1006,12 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 		t.Fatalf("expected BoardKindSystem model_cascaded entry, got %+v", boardA.Entries)
 	}
 
-	// Part B: Healthy Flash Lite quota (80%) -> vertical capability escalation to hydrogen-medium WITH EscalationRung=1.
+	// Part B: Healthy Flash Lite quota (80%) -> vertical capability escalation to flash-next WITH EscalationRung=1.
 	dirB := t.TempDir()
 	lsB := newFakeSwarmLS()
 	lsB.setModels([]lsclient.ModelInfo{
 		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaKnown: true, QuotaPct: 80},
-		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW", QuotaKnown: true, QuotaPct: 90},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_TEST_FLASH_NEXT", QuotaKnown: true, QuotaPct: 90},
 	})
 	mgrB, err := NewManager(lsB, dirB, dirB, nil)
 	if err != nil {
@@ -1042,7 +1048,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 	for time.Now().Before(deadline) {
 		cur, _ := mgrB.GetSwarm(snapB.SwarmID)
 		mem := cur.Members["fl-cap"]
-		if mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == "MODEL_TEST_HYDROGEN_MED") {
+		if mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == "MODEL_TEST_FLASH_NEXT") {
 			escalatedOK = true
 			break
 		}
@@ -1052,7 +1058,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 		cur, _ := mgrB.GetSwarm(snapB.SwarmID)
 		t.Fatalf("expected healthy lite stall to escalate vertically (rung>=1), got %+v", cur.Members["fl-cap"])
 	}
-	// Verify via the durable system board log that no quota cascade occurred and rung 1 targeted hydrogen-medium
+	// Verify via the durable system board log that no quota cascade occurred and rung 1 targeted flash-next
 	// (robust against multi-rung progression if -race CI stalls between watchdog ticks).
 	boardB, err := mgrB.ReadBoardWithOptions(ReadBoardOptions{SwarmID: snapB.SwarmID, CallerConvID: "conv-sc-coord", UnreadOnly: &unreadFalse, Kinds: []string{BoardKindSystem}})
 	if err != nil {
@@ -1068,8 +1074,8 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 			firstEsc = e
 		}
 	}
-	if firstEsc == nil || firstEsc.Meta["to_alias"] != "hydrogen-medium" || firstEsc.Meta["to_model"] != "Gemini 4 Hydrogen (Medium)" {
-		t.Fatalf("expected first capability escalation to hydrogen-medium (Gemini 4 Hydrogen (Medium)), got %+v", firstEsc)
+	if firstEsc == nil || firstEsc.Meta["to_alias"] != "flash-next" || firstEsc.Meta["to_model"] != "Gemini Flash Next" {
+		t.Fatalf("expected first capability escalation to flash-next (Gemini Flash Next), got %+v", firstEsc)
 	}
 }
 
@@ -1127,8 +1133,8 @@ func TestLiteHelpers_SuggestRoleTagNormalizeFamily(t *testing.T) {
 			t.Fatalf("NormalizeCostTier(%q) = %q, want %q", alias, got, CostTierTrivial)
 		}
 	}
-	if got := ModelForCostTier(CostTierStandard); got != "hydrogen-medium" {
-		t.Fatalf("ModelForCostTier(standard) = %q, want hydrogen-medium", got)
+	if got := ModelForCostTier(CostTierStandard); got != "flash-next" {
+		t.Fatalf("ModelForCostTier(standard) = %q, want flash-next", got)
 	}
 	if got := ModelForCostTier(CostTierCritical); got != "neon-xhigh" {
 		t.Fatalf("ModelForCostTier(critical) = %q, want neon-xhigh", got)
@@ -1245,10 +1251,10 @@ func TestAutoEscalation_LiveEnumRefreshAndNeverRawAliasPlanModel(t *testing.T) {
 	}
 
 	// 1. Direct check: NextEscalationTarget returns empty wire enum for logical aliases,
-	//    and escalateMemberLocked records ModelRequested="hydrogen-medium" with ModelEnum=""
+	//    and escalateMemberLocked records ModelRequested="flash-next" with ModelEnum=""
 	//    and clean board text without empty "()".
 	alias, nextEnum, nextLabel, nextFam, ok := NextEscalationTarget(w.ModelEnum, w.ModelLabel, w.ModelRequested, DefaultEscalationLadder)
-	if !ok || alias != "hydrogen-medium" || nextEnum != "" || nextLabel != "Gemini 4 Hydrogen (Medium)" || nextFam != "google" {
+	if !ok || alias != "flash-next" || nextEnum != "" || nextLabel != "Gemini Flash Next" || nextFam != "google" {
 		t.Fatalf("NextEscalationTarget mismatch: alias=%q enum=%q label=%q fam=%q ok=%v", alias, nextEnum, nextLabel, nextFam, ok)
 	}
 
@@ -1260,11 +1266,11 @@ func TestAutoEscalation_LiveEnumRefreshAndNeverRawAliasPlanModel(t *testing.T) {
 	lbl, escOK := live.escalateMemberLocked("w-esc", "unit check empty enum")
 	memAfterEsc := cloneMember(live.state.Members["w-esc"])
 	live.mu.Unlock()
-	if !escOK || lbl != "Gemini 4 Hydrogen (Medium)" {
+	if !escOK || lbl != "Gemini Flash Next" {
 		t.Fatalf("escalateMemberLocked failed: lbl=%q ok=%v", lbl, escOK)
 	}
-	if memAfterEsc.ModelRequested != "hydrogen-medium" || memAfterEsc.ModelEnum != "" {
-		t.Fatalf("expected escalateMemberLocked to set ModelRequested=hydrogen-medium and clear ModelEnum=\"\", got req=%q enum=%q",
+	if memAfterEsc.ModelRequested != "flash-next" || memAfterEsc.ModelEnum != "" {
+		t.Fatalf("expected escalateMemberLocked to set ModelRequested=flash-next and clear ModelEnum=\"\", got req=%q enum=%q",
 			memAfterEsc.ModelRequested, memAfterEsc.ModelEnum)
 	}
 	unreadFalse := false
@@ -1278,8 +1284,8 @@ func TestAutoEscalation_LiveEnumRefreshAndNeverRawAliasPlanModel(t *testing.T) {
 		}
 	}
 
-	// 2. Wake delivery resolves "hydrogen-medium" live via ResolveModel outside ls.mu,
-	//    sends real wire enum MODEL_TEST_HYDROGEN_MED as PlanModel, and persists it onto mem.
+	// 2. Wake delivery resolves "flash-next" live via ResolveModel outside ls.mu,
+	//    sends real wire enum MODEL_TEST_FLASH_NEXT as PlanModel, and persists it onto mem.
 	if _, err := mgr.CreateTask(CreateTaskRequest{SwarmID: sid, CallerConvID: "conv-esc-coord", Name: "t_esc", Purpose: "Test escalation", Witnesses: []string{"v1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1290,7 +1296,7 @@ func TestAutoEscalation_LiveEnumRefreshAndNeverRawAliasPlanModel(t *testing.T) {
 	gotLiveWake := false
 	for time.Now().Before(deadline) {
 		for _, msg := range ls.sentFor(w.ConversationID) {
-			if msg.PlanModel == "MODEL_TEST_HYDROGEN_MED" {
+			if msg.PlanModel == "MODEL_TEST_FLASH_NEXT" {
 				gotLiveWake = true
 				break
 			}
@@ -1301,10 +1307,10 @@ func TestAutoEscalation_LiveEnumRefreshAndNeverRawAliasPlanModel(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	if !gotLiveWake {
-		t.Fatalf("expected wake delivery to resolve hydrogen-medium -> MODEL_TEST_HYDROGEN_MED, sent=%+v calls=%v", ls.sentFor(w.ConversationID), ls.resolveCalls())
+		t.Fatalf("expected wake delivery to resolve flash-next -> MODEL_TEST_FLASH_NEXT, sent=%+v calls=%v", ls.sentFor(w.ConversationID), ls.resolveCalls())
 	}
 	curSnap, _ := mgr.GetSwarm(sid)
-	if curSnap.Members["w-esc"].ModelEnum != "MODEL_TEST_HYDROGEN_MED" {
+	if curSnap.Members["w-esc"].ModelEnum != "MODEL_TEST_FLASH_NEXT" {
 		t.Fatalf("expected resolved wire enum persisted onto w-esc, got %q", curSnap.Members["w-esc"].ModelEnum)
 	}
 

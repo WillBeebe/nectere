@@ -35,7 +35,8 @@ const (
 
 const (
 	maxRemoteReposPerPeer    = 64
-	maxRemoteSessionsPerPeer = 256
+	maxRemoteSessionsPerPeer = 2048
+	envMaxRemoteSessions     = "NECTERE_WS_MAX_REMOTE_SESSIONS"
 	maxPathsPerRemoteSession = 128
 
 	defaultRemoteSessionTTL = 90 * time.Second
@@ -46,17 +47,24 @@ const (
 	minSoloSessionTTL       = 60 * time.Second
 	maxSoloSessionTTL       = 3600 * time.Second
 	defaultRecentTouchTTL   = 2 * time.Hour
-	maxRecentTouchesPerRoom = 512
+	maxRecentTouchesPerRoom = 4096
 
-	overlapNoticeCooldown   = 60 * time.Second
-	repoIdentityCacheTTL    = 15 * time.Second
+	overlapNoticeCooldown     = 60 * time.Second
+	repoIdentityCacheTTL      = 15 * time.Second
+	repoIdentityStaleTTL      = 5 * time.Minute
+	dirtyPathsCacheTTL        = 1500 * time.Millisecond
+	dirtyPathsStaleTTL        = 30 * time.Second
+	workspaceSnapshotCacheTTL = 1500 * time.Millisecond
+	workspaceSnapshotStaleTTL = 30 * time.Second
+	listWorkspacesWorkers     = 8
+	maxWorkspaceSeenCache     = 4096
 	hookRepoIdentityTimeout = 80 * time.Millisecond
 	repoIdentityTimeout     = 2 * time.Second
 	workspaceSeenMaxAge     = 24 * time.Hour
 
-	workspaceLogMaxEvents   = 1000
-	workspaceLogCompactKeep = 500
-	workspaceLogMaxBytes    = 1 << 20
+	workspaceLogMaxEvents   = 4000
+	workspaceLogCompactKeep = 2000
+	workspaceLogMaxBytes    = 4 << 20
 
 	maxWorkspaceHookLeaseLines = 12
 	maxWorkspaceHookEventLines = 6
@@ -96,6 +104,7 @@ type RemoteWorkspaceSession struct {
 	PeerPubID       string    `json:"peer_pub_id,omitempty"`
 	HostLabel       string    `json:"host_label,omitempty"`
 	RepoFingerprint string    `json:"repo_fingerprint"`
+	RootSwarmID     string    `json:"root_swarm_id,omitempty"`
 	SessionID       string    `json:"session_id"`
 	FullSessionID   string    `json:"full_session_id"`
 	Kind            string    `json:"kind,omitempty"` // "swarm" | "solo"
@@ -129,6 +138,7 @@ type RemoteWorkspaceAnnounce struct {
 type RemoteWorkspaceLeaseDelta struct {
 	HostLabel       string    `json:"host_label,omitempty"`
 	RepoFingerprint string    `json:"repo_fingerprint"`
+	RootSwarmID     string    `json:"root_swarm_id,omitempty"`
 	SessionID       string    `json:"session_id"`
 	Kind            string    `json:"kind,omitempty"`
 	Title           string    `json:"title,omitempty"`
@@ -388,10 +398,26 @@ type repoIdentityInfo struct {
 }
 
 type localSwarmMeta struct {
-	SwarmID string
-	Title   string
-	Goal    string
-	WSKeys  []string
+	SwarmID     string
+	RootSwarmID string
+	Title       string
+	Goal        string
+	WSKeys      []string
+}
+
+type dirtyPathsResult struct {
+	paths       []string
+	hasUnmerged bool
+	fetchedAt   time.Time
+}
+
+func maxRemoteSessionsLimit() int {
+	if raw := strings.TrimSpace(os.Getenv(envMaxRemoteSessions)); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 16 && n <= 65536 {
+			return n
+		}
+	}
+	return maxRemoteSessionsPerPeer
 }
 
 type recentPathTouch struct {
@@ -427,6 +453,19 @@ type workspaceRoom struct {
 
 var workspaceLogTmpSeq atomic.Uint64
 
+type workspaceStatusCacheEntry struct {
+	report    *WorkspaceStatusReport
+	fetchedAt time.Time
+	epoch     uint64
+}
+
+type workspaceListCacheEntry struct {
+	reports   []*WorkspaceStatusReport
+	fetchedAt time.Time
+	epoch     uint64
+	hasValue  bool
+}
+
 // workspaceBus is a Manager-owned, strictly leaf-locked peer workspace coordinator.
 // LOCK INVARIANT: NEVER acquire Manager.mu, liveSwarm.mu, pathLeaseIndex.mu, or run
 // external git/network I/O while holding wb.mu.
@@ -435,15 +474,28 @@ type workspaceBus struct {
 	nowFn         func() time.Time
 	hostLabel     string
 
-	mu          sync.Mutex
-	rooms       map[string]*workspaceRoom                     // wsKey -> room
-	swarms      map[string]localSwarmMeta                     // swarmID -> shallow metadata (title, wsKeys)
-	byCommonDir map[string]map[string]struct{}                // gitCommonDir -> set of wsKeys
-	byRepoFP    map[string]map[string]struct{}                // repoFingerprint -> set of wsKeys
-	remoteByFP  map[string]map[string]*RemoteWorkspaceSession // repoFP -> (peerNum|sessionID -> session)
-	repoCache   map[string]repoIdentityInfo                   // wsKey -> cached RepoIdentity
+	mu               sync.Mutex
+	rooms            map[string]*workspaceRoom                     // wsKey -> room
+	swarms           map[string]localSwarmMeta                     // swarmID -> shallow metadata (title, wsKeys)
+	byCommonDir      map[string]map[string]struct{}                // gitCommonDir -> set of wsKeys
+	byRepoFP         map[string]map[string]struct{}                // repoFingerprint -> set of wsKeys
+	remoteByFP       map[string]map[string]*RemoteWorkspaceSession // repoFP -> (peerNum|sessionID -> session)
+	repoCache        map[string]repoIdentityInfo                   // wsKey -> cached RepoIdentity
+	dirtyCache       map[string]dirtyPathsResult                   // wsKey -> short-TTL singleflight git status snapshot
+	statusCache      map[string]workspaceStatusCacheEntry          // cacheKey -> SWR WorkspaceStatusReport snapshot
+	listCache        workspaceListCacheEntry                       // SWR ListActiveWorkspaces snapshot
+	seenCache        map[string]activeconv.WorkspaceSeen           // convID -> in-memory PreInvocation cursor cache
+	repoRefreshing   map[string]bool
+	dirtyRefreshing  map[string]bool
+	statusRefreshing map[string]bool
+	listRefreshing   atomic.Bool
+	stateEpoch       atomic.Uint64
+	bgClosing        bool
+	bgWG             sync.WaitGroup
 
-	repoFlight usageFlightGroup[repoIdentityInfo]
+	repoFlight   usageFlightGroup[repoIdentityInfo]
+	dirtyFlight  usageFlightGroup[dirtyPathsResult]
+	dirtyPathsFn func(context.Context, string) ([]string, bool, error)
 }
 
 func newWorkspaceBus(pluginDataDir string, nowFn func() time.Time) *workspaceBus {
@@ -457,16 +509,166 @@ func newWorkspaceBus(pluginDataDir string, nowFn func() time.Time) *workspaceBus
 		}
 	}
 	return &workspaceBus{
-		pluginDataDir: pluginDataDir,
-		nowFn:         nowFn,
-		hostLabel:     host,
-		rooms:         make(map[string]*workspaceRoom),
-		swarms:        make(map[string]localSwarmMeta),
-		byCommonDir:   make(map[string]map[string]struct{}),
-		byRepoFP:      make(map[string]map[string]struct{}),
-		remoteByFP:    make(map[string]map[string]*RemoteWorkspaceSession),
-		repoCache:     make(map[string]repoIdentityInfo),
+		pluginDataDir:    pluginDataDir,
+		nowFn:            nowFn,
+		hostLabel:        host,
+		rooms:            make(map[string]*workspaceRoom),
+		swarms:           make(map[string]localSwarmMeta),
+		byCommonDir:      make(map[string]map[string]struct{}),
+		byRepoFP:         make(map[string]map[string]struct{}),
+		remoteByFP:       make(map[string]map[string]*RemoteWorkspaceSession),
+		repoCache:        make(map[string]repoIdentityInfo),
+		dirtyCache:       make(map[string]dirtyPathsResult),
+		statusCache:      make(map[string]workspaceStatusCacheEntry),
+		seenCache:        make(map[string]activeconv.WorkspaceSeen),
+		repoRefreshing:   make(map[string]bool),
+		dirtyRefreshing:  make(map[string]bool),
+		statusRefreshing: make(map[string]bool),
 	}
+}
+
+func (wb *workspaceBus) bumpStateEpoch() {
+	if wb != nil {
+		wb.stateEpoch.Add(1)
+	}
+}
+
+func (wb *workspaceBus) spawnAsync(fn func()) bool {
+	if wb == nil || fn == nil {
+		return false
+	}
+	wb.mu.Lock()
+	if wb.bgClosing {
+		wb.mu.Unlock()
+		return false
+	}
+	wb.bgWG.Add(1)
+	wb.mu.Unlock()
+	go func() {
+		defer wb.bgWG.Done()
+		fn()
+	}()
+	return true
+}
+
+func (wb *workspaceBus) close() {
+	if wb == nil {
+		return
+	}
+	wb.mu.Lock()
+	wb.bgClosing = true
+	wb.mu.Unlock()
+	wb.bgWG.Wait()
+}
+
+func (wb *workspaceBus) waitAsyncForTests() {
+	if wb != nil {
+		wb.bgWG.Wait()
+	}
+}
+
+func (wb *workspaceBus) invalidateDirtyCacheLocked(wsKey string) {
+	if wb != nil && wb.dirtyCache != nil && wsKey != "" {
+		delete(wb.dirtyCache, wsKey)
+		wb.stateEpoch.Add(1)
+	}
+}
+
+func (wb *workspaceBus) fetchAndStoreDirtyPaths(ctx context.Context, wsKey string, fn func(context.Context, string) ([]string, bool, error)) (dirtyPathsResult, error) {
+	if fn == nil {
+		fn = worktree.DirtyPaths
+	}
+	return wb.dirtyFlight.do(ctx, wsKey, func(fctx context.Context) (dirtyPathsResult, error) {
+		dirtyCtx, cancel := context.WithTimeout(fctx, 500*time.Millisecond)
+		defer cancel()
+		dPaths, hasUnmerged, dErr := fn(dirtyCtx, wsKey)
+		if dErr != nil {
+			return dirtyPathsResult{}, dErr
+		}
+		out := dirtyPathsResult{
+			paths:       slices.Clone(dPaths),
+			hasUnmerged: hasUnmerged,
+			fetchedAt:   wb.now(),
+		}
+		wb.mu.Lock()
+		if wb.dirtyCache == nil {
+			wb.dirtyCache = make(map[string]dirtyPathsResult)
+		}
+		wb.dirtyCache[wsKey] = out
+		// Invalidate downstream snapshot caches so the next poll reflects fresh git status.
+		for k := range wb.statusCache {
+			if strings.HasPrefix(k, wsKey+"|") {
+				delete(wb.statusCache, k)
+			}
+		}
+		wb.listCache.hasValue = false
+		wb.stateEpoch.Add(1)
+		wb.mu.Unlock()
+		return out, nil
+	})
+}
+
+func (wb *workspaceBus) triggerDirtyRefreshAsync(wsKey string, fn func(context.Context, string) ([]string, bool, error)) {
+	if wb == nil || wsKey == "" {
+		return
+	}
+	started := wb.spawnAsync(func() {
+		defer func() {
+			wb.mu.Lock()
+			delete(wb.dirtyRefreshing, wsKey)
+			wb.mu.Unlock()
+		}()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = wb.fetchAndStoreDirtyPaths(bgCtx, wsKey, fn)
+	})
+	if !started {
+		wb.mu.Lock()
+		delete(wb.dirtyRefreshing, wsKey)
+		wb.mu.Unlock()
+	}
+}
+
+func (wb *workspaceBus) cachedDirtyPaths(ctx context.Context, wsKey string) ([]string, bool, error) {
+	if wb == nil || wsKey == "" {
+		return nil, false, nil
+	}
+	now := wb.now()
+	wb.mu.Lock()
+	if ent, ok := wb.dirtyCache[wsKey]; ok && !ent.fetchedAt.IsZero() {
+		age := now.Sub(ent.fetchedAt)
+		if age < dirtyPathsCacheTTL {
+			cp := slices.Clone(ent.paths)
+			unm := ent.hasUnmerged
+			wb.mu.Unlock()
+			return cp, unm, nil
+		}
+		if age < dirtyPathsStaleTTL {
+			cp := slices.Clone(ent.paths)
+			unm := ent.hasUnmerged
+			shouldRefresh := !wb.dirtyRefreshing[wsKey]
+			var fn func(context.Context, string) ([]string, bool, error)
+			if shouldRefresh {
+				if wb.dirtyRefreshing == nil {
+					wb.dirtyRefreshing = make(map[string]bool)
+				}
+				wb.dirtyRefreshing[wsKey] = true
+				fn = wb.dirtyPathsFn
+			}
+			wb.mu.Unlock()
+			if shouldRefresh {
+				wb.triggerDirtyRefreshAsync(wsKey, fn)
+			}
+			return cp, unm, nil
+		}
+	}
+	fn := wb.dirtyPathsFn
+	wb.mu.Unlock()
+	res, err := wb.fetchAndStoreDirtyPaths(ctx, wsKey, fn)
+	if err != nil {
+		return nil, false, err
+	}
+	return slices.Clone(res.paths), res.hasUnmerged, nil
 }
 
 func (wb *workspaceBus) now() time.Time {
@@ -526,6 +728,7 @@ func (wb *workspaceBus) ensureRoomLocked(wsKey string) *workspaceRoom {
 	}
 	wb.loadRoomLogLocked(r)
 	wb.rooms[norm] = r
+	wb.stateEpoch.Add(1)
 	return r
 }
 
@@ -631,6 +834,7 @@ func (wb *workspaceBus) appendEventLocked(r *workspaceRoom, ev WorkspaceEvent) (
 	r.busSeq = nextSeq
 	r.version++
 	r.updatedAt = now
+	wb.stateEpoch.Add(1)
 	r.lastHash = ev.EntrySHA256
 	if ev.OriginMsgID != "" {
 		r.originMsgIDs[ev.OriginMsgID] = struct{}{}
@@ -794,6 +998,7 @@ func (wb *workspaceBus) syncRoomMarkerLocked(r *workspaceRoom, now time.Time) {
 		if r.lastMarkerKey != "" {
 			_ = activeconv.RemoveWorkspaceMarker(wb.pluginDataDir, r.wsKey)
 			r.lastMarkerKey = ""
+			wb.stateEpoch.Add(1)
 		} else {
 			_ = activeconv.RemoveWorkspaceMarker(wb.pluginDataDir, r.wsKey)
 		}
@@ -803,6 +1008,7 @@ func (wb *workspaceBus) syncRoomMarkerLocked(r *workspaceRoom, now time.Time) {
 	if key == r.lastMarkerKey {
 		return
 	}
+	wb.stateEpoch.Add(1)
 	m := activeconv.WorkspaceMarker{
 		WSKey:         r.wsKey,
 		GitCommonDir:  r.gitCommonDir,
@@ -863,33 +1069,18 @@ func (wb *workspaceBus) updateRoomRepoIdentityLocked(r *workspaceRoom, id repoId
 			r.version++
 		}
 	}
-	if id.branch != "" {
+	if id.branch != "" && id.branch != r.branch {
 		r.branch = id.branch
+		wb.stateEpoch.Add(1)
 	}
-	if id.headSHA != "" {
+	if id.headSHA != "" && id.headSHA != r.headSHA {
 		r.headSHA = id.headSHA
+		wb.stateEpoch.Add(1)
 	}
 	wb.syncRoomMarkerLocked(r, now)
 }
 
-// resolveRepoIdentity fetches worktree.RepoIdentity with 15s TTL caching and singleflight
-// deduplication. NEVER called while holding wb.mu.
-func (wb *workspaceBus) resolveRepoIdentity(ctx context.Context, wsKey string, maxWait time.Duration) repoIdentityInfo {
-	if wb == nil {
-		return repoIdentityInfo{}
-	}
-	norm := activeconv.NormalizeWorkspaceKey(wsKey)
-	if norm == "" || norm == defaultWorkspaceTrieKey {
-		return repoIdentityInfo{}
-	}
-	now := wb.now()
-	wb.mu.Lock()
-	if cached, ok := wb.repoCache[norm]; ok && now.Sub(cached.fetchedAt) < repoIdentityCacheTTL {
-		wb.mu.Unlock()
-		return cached
-	}
-	wb.mu.Unlock()
-
+func (wb *workspaceBus) fetchAndStoreRepoIdentity(ctx context.Context, norm string, maxWait time.Duration) repoIdentityInfo {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -927,8 +1118,74 @@ func (wb *workspaceBus) resolveRepoIdentity(ctx context.Context, wsKey string, m
 	if r := wb.rooms[norm]; r != nil {
 		wb.updateRoomRepoIdentityLocked(r, info, wb.now())
 	}
+	for k := range wb.statusCache {
+		if strings.HasPrefix(k, norm+"|") {
+			delete(wb.statusCache, k)
+		}
+	}
+	wb.listCache.hasValue = false
+	wb.stateEpoch.Add(1)
 	wb.mu.Unlock()
 	return info
+}
+
+func (wb *workspaceBus) triggerRepoRefreshAsync(norm string) {
+	if wb == nil || norm == "" {
+		return
+	}
+	started := wb.spawnAsync(func() {
+		defer func() {
+			wb.mu.Lock()
+			delete(wb.repoRefreshing, norm)
+			wb.mu.Unlock()
+		}()
+		bgCtx, cancel := context.WithTimeout(context.Background(), repoIdentityTimeout)
+		defer cancel()
+		_ = wb.fetchAndStoreRepoIdentity(bgCtx, norm, repoIdentityTimeout)
+	})
+	if !started {
+		wb.mu.Lock()
+		delete(wb.repoRefreshing, norm)
+		wb.mu.Unlock()
+	}
+}
+
+// resolveRepoIdentity fetches worktree.RepoIdentity with 15s TTL caching, 5m stale-while-revalidate
+// async refresh, and singleflight deduplication. NEVER called while holding wb.mu.
+func (wb *workspaceBus) resolveRepoIdentity(ctx context.Context, wsKey string, maxWait time.Duration) repoIdentityInfo {
+	if wb == nil {
+		return repoIdentityInfo{}
+	}
+	norm := activeconv.NormalizeWorkspaceKey(wsKey)
+	if norm == "" || norm == defaultWorkspaceTrieKey {
+		return repoIdentityInfo{}
+	}
+	now := wb.now()
+	wb.mu.Lock()
+	if cached, ok := wb.repoCache[norm]; ok && !cached.fetchedAt.IsZero() {
+		age := now.Sub(cached.fetchedAt)
+		if age < repoIdentityCacheTTL {
+			wb.mu.Unlock()
+			return cached
+		}
+		if age < repoIdentityStaleTTL {
+			shouldRefresh := !wb.repoRefreshing[norm]
+			if shouldRefresh {
+				if wb.repoRefreshing == nil {
+					wb.repoRefreshing = make(map[string]bool)
+				}
+				wb.repoRefreshing[norm] = true
+			}
+			wb.mu.Unlock()
+			if shouldRefresh {
+				wb.triggerRepoRefreshAsync(norm)
+			}
+			return cached
+		}
+	}
+	wb.mu.Unlock()
+
+	return wb.fetchAndStoreRepoIdentity(ctx, norm, maxWait)
 }
 
 // SwarmTitle returns the cached title of swarmID under leaf lock wb.mu (never acquires Manager.mu or liveSwarm.mu).
@@ -1001,6 +1258,9 @@ func (wb *workspaceBus) reapExpiredWithWindow(now time.Time, wakeWindow time.Dur
 		}
 	}
 
+	if len(expiredFPs) > 0 {
+		wb.stateEpoch.Add(1)
+	}
 	// 2. Reap expired solo claims, idle solos, and overlap cooldowns per room.
 	for wk, r := range wb.rooms {
 		if r == nil {
@@ -1065,6 +1325,7 @@ func (wb *workspaceBus) reapExpiredWithWindow(now time.Time, wakeWindow time.Dur
 		if mutated {
 			r.version++
 			r.updatedAt = now
+			wb.stateEpoch.Add(1)
 			wb.syncRoomMarkerLocked(r, now)
 			changedWS = append(changedWS, wk)
 		}
@@ -1216,9 +1477,17 @@ func randomWorkspaceID(prefix string) string {
 // --- Manager Integration Helpers ---
 
 func (m *Manager) registerSwarmWorkspace(swarmID, title, goal string, wsURIs []string) {
+	m.registerSwarmWorkspaceWithRoot(swarmID, swarmID, title, goal, wsURIs)
+}
+
+func (m *Manager) registerSwarmWorkspaceWithRoot(swarmID, rootSwarmID, title, goal string, wsURIs []string) {
 	if m == nil || m.wsBus == nil || swarmID == "" {
 		return
 	}
+	if strings.TrimSpace(rootSwarmID) == "" {
+		rootSwarmID = swarmID
+	}
+	isChild := rootSwarmID != swarmID
 	var keys []string
 	for _, raw := range wsURIs {
 		wk := activeconv.NormalizeWorkspaceKey(raw)
@@ -1239,24 +1508,32 @@ func (m *Manager) registerSwarmWorkspace(swarmID, title, goal string, wsURIs []s
 	}
 	m.wsBus.mu.Lock()
 	m.wsBus.swarms[swarmID] = localSwarmMeta{
-		SwarmID: swarmID,
-		Title:   title,
-		Goal:    goal,
-		WSKeys:  slices.Clone(keys),
+		SwarmID:     swarmID,
+		RootSwarmID: rootSwarmID,
+		Title:       title,
+		Goal:        goal,
+		WSKeys:      slices.Clone(keys),
 	}
 	for _, wk := range keys {
 		r := m.wsBus.ensureRoomLocked(wk)
 		if r == nil {
 			continue
 		}
+		_, rootAlreadyPresent := r.localSwarms[rootSwarmID]
 		r.localSwarms[swarmID] = struct{}{}
-		r.version++
-		r.updatedAt = now
-		m.wsBus.syncRoomMarkerLocked(r, now)
-		changed = append(changed, struct {
-			wsKey  string
-			busSeq uint64
-		}{wk, r.busSeq})
+		m.wsBus.stateEpoch.Add(1)
+		// Avoid busting every peer agent's PreInvocation cursor when a lease-less nested child
+		// swarm sprouts under an already-announced root tree; hard leases still bump r.version.
+		if !isChild || !rootAlreadyPresent {
+			r.version++
+			r.updatedAt = now
+			m.wsBus.stateEpoch.Add(1)
+			m.wsBus.syncRoomMarkerLocked(r, now)
+			changed = append(changed, struct {
+				wsKey  string
+				busSeq uint64
+			}{wk, r.busSeq})
+		}
 	}
 	m.wsBus.mu.Unlock()
 
@@ -1329,6 +1606,7 @@ func (m *Manager) unregisterSwarmWorkspace(swarmID string) {
 			delete(r.swarmCursors, swarmID)
 			r.version++
 			r.updatedAt = now
+			m.wsBus.stateEpoch.Add(1)
 			m.wsBus.syncRoomMarkerLocked(r, now)
 			changed = append(changed, struct {
 				wsKey  string
@@ -1379,6 +1657,7 @@ func (m *Manager) notifyWorkspaceLeaseChanged(swarmID string, wsURIs []string) {
 	}
 	m.wsBus.mu.Lock()
 	for _, wk := range keys {
+		m.wsBus.invalidateDirtyCacheLocked(wk)
 		r := m.wsBus.ensureRoomLocked(wk)
 		if r == nil {
 			continue
@@ -1555,6 +1834,7 @@ func (m *Manager) WorkspaceJoin(req WorkspaceJoinRequest) (*WorkspaceSoloSession
 	}
 	r.version++
 	r.updatedAt = now
+	m.wsBus.stateEpoch.Add(1)
 	m.wsBus.syncRoomMarkerLocked(r, now)
 	out := cloneSoloSession(s)
 	busSeq := r.busSeq
@@ -1633,6 +1913,7 @@ func (m *Manager) WorkspaceRelease(req WorkspaceReleaseRequest) (*WorkspaceSoloS
 	s.LastActiveAt = now
 	r.version++
 	r.updatedAt = now
+	m.wsBus.stateEpoch.Add(1)
 	m.wsBus.syncRoomMarkerLocked(r, now)
 	out := cloneSoloSession(s)
 	busSeq := r.busSeq
@@ -1677,6 +1958,7 @@ func (m *Manager) WorkspaceLeave(req WorkspaceLeaveRequest) error {
 			delete(r.solos, convID)
 			r.version++
 			r.updatedAt = now
+			m.wsBus.stateEpoch.Add(1)
 			m.wsBus.syncRoomMarkerLocked(r, now)
 			busSeq = r.busSeq
 		}
@@ -2029,11 +2311,18 @@ func (m *Manager) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEven
 	}
 
 	now := m.wsBus.now()
+	isLocalSender := ev.FromHost == "" || ev.FromHost == "local"
 	var targetSwarms []string
 	var targetSolos []WorkspaceSoloSession
 	var relatedWS []string
 
 	m.wsBus.mu.Lock()
+	var fromRoot string
+	if isLocalSender {
+		if fm, ok := m.wsBus.swarms[ev.FromSession]; ok {
+			fromRoot = nonEmpty(fm.RootSwarmID, ev.FromSession)
+		}
+	}
 	r := m.wsBus.rooms[wsKey]
 	if r != nil {
 		relatedWS = append(relatedWS, wsKey)
@@ -2055,6 +2344,20 @@ func (m *Manager) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEven
 				}
 				if to != "all" && to != sid {
 					continue
+				}
+				if to == "all" {
+					// Broadcasts target peer root swarms only (depth == 0) and never bounce
+					// a local child swarm's broadcast back to its own root swarm.
+					targetRoot := sid
+					if sm, ok := m.wsBus.swarms[sid]; ok {
+						targetRoot = nonEmpty(sm.RootSwarmID, sid)
+					}
+					if targetRoot != sid {
+						continue
+					}
+					if fromRoot != "" && targetRoot == fromRoot {
+						continue
+					}
 				}
 				if _, dup := seenSwarm[sid]; !dup {
 					seenSwarm[sid] = struct{}{}
@@ -2086,7 +2389,6 @@ func (m *Manager) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEven
 	sort.Strings(targetSwarms)
 	// For local senders only, allow direct delivery to an active local swarm ID not yet registered in this room.
 	// Inbound remote Comlink messages stay strictly scoped to rooms matching ev.RepoFingerprint.
-	isLocalSender := ev.FromHost == "" || ev.FromHost == "local"
 	if isLocalSender && to != "all" && !strings.HasPrefix(to, "conv:") && len(targetSwarms) == 0 && to != ev.FromSession {
 		if _, dup := seenSwarm[to]; !dup {
 			if ls, err := m.getLiveShallow(to); err == nil && ls != nil && ls.active.Load() {
@@ -2100,6 +2402,9 @@ func (m *Manager) deliverWorkspaceEventLocalDedup(wsKey string, ev WorkspaceEven
 	for _, sid := range targetSwarms {
 		ls, err := m.getLiveShallow(sid)
 		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		if to == "all" && ls.depth > 0 {
 			continue
 		}
 		var wk *wakeRequest
@@ -2386,10 +2691,104 @@ func (m *Manager) WorkspaceRead(req WorkspaceReadRequest) (*WorkspaceReadResult,
 	}, nil
 }
 
+func cloneWorkspaceStatusReport(rep *WorkspaceStatusReport) *WorkspaceStatusReport {
+	if rep == nil {
+		return nil
+	}
+	cp := *rep
+	cp.Swarms = slices.Clone(rep.Swarms)
+	for i := range cp.Swarms {
+		cp.Swarms[i].Leases = slices.Clone(cp.Swarms[i].Leases)
+	}
+	cp.Solos = slices.Clone(rep.Solos)
+	for i := range cp.Solos {
+		if rep.Solos[i].SoftClaims != nil {
+			sc := make(map[string]SoftPathClaim, len(rep.Solos[i].SoftClaims))
+			for k, v := range rep.Solos[i].SoftClaims {
+				sc[k] = v
+			}
+			cp.Solos[i].SoftClaims = sc
+		}
+	}
+	cp.Remotes = slices.Clone(rep.Remotes)
+	for i := range cp.Remotes {
+		cp.Remotes[i].WritePaths = slices.Clone(rep.Remotes[i].WritePaths)
+		cp.Remotes[i].ReadPaths = slices.Clone(rep.Remotes[i].ReadPaths)
+		cp.Remotes[i].SoftPaths = slices.Clone(rep.Remotes[i].SoftPaths)
+	}
+	cp.Leases = slices.Clone(rep.Leases)
+	cp.DirtyFiles = slices.Clone(rep.DirtyFiles)
+	for i := range cp.DirtyFiles {
+		cp.DirtyFiles[i].Owners = slices.Clone(rep.DirtyFiles[i].Owners)
+		if rep.DirtyFiles[i].LastTouchedAt != nil {
+			t := *rep.DirtyFiles[i].LastTouchedAt
+			cp.DirtyFiles[i].LastTouchedAt = &t
+		}
+	}
+	cp.Notes = slices.Clone(rep.Notes)
+	cp.PeerBlackboard = slices.Clone(rep.PeerBlackboard)
+	return &cp
+}
+
+func cloneWorkspaceStatusReports(list []*WorkspaceStatusReport) []*WorkspaceStatusReport {
+	out := make([]*WorkspaceStatusReport, len(list))
+	for i, rep := range list {
+		out[i] = cloneWorkspaceStatusReport(rep)
+	}
+	return out
+}
+
+func workspaceStatusCacheKey(wsKey string, includeDirty bool) string {
+	return wsKey + "|dirty=" + strconv.FormatBool(includeDirty)
+}
+
+func (m *Manager) refreshWorkspaceStatusAsync(wsKey string, includeDirty bool, cacheKey string) {
+	if m == nil || m.wsBus == nil {
+		return
+	}
+	started := m.wsBus.spawnAsync(func() {
+		defer func() {
+			m.wsBus.mu.Lock()
+			delete(m.wsBus.statusRefreshing, cacheKey)
+			m.wsBus.mu.Unlock()
+		}()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		startEpoch := m.wsBus.stateEpoch.Load()
+		inc := includeDirty
+		rep, err := m.computeWorkspaceStatus(bgCtx, WorkspaceStatusRequest{
+			WSKey:        wsKey,
+			IncludeDirty: &inc,
+		})
+		if err != nil || rep == nil {
+			return
+		}
+		m.wsBus.mu.Lock()
+		if m.wsBus.stateEpoch.Load() == startEpoch {
+			if m.wsBus.statusCache == nil {
+				m.wsBus.statusCache = make(map[string]workspaceStatusCacheEntry)
+			}
+			m.wsBus.statusCache[cacheKey] = workspaceStatusCacheEntry{
+				report:    cloneWorkspaceStatusReport(rep),
+				fetchedAt: m.wsBus.now(),
+				epoch:     startEpoch,
+			}
+		}
+		m.wsBus.mu.Unlock()
+	})
+	if !started {
+		m.wsBus.mu.Lock()
+		delete(m.wsBus.statusRefreshing, cacheKey)
+		m.wsBus.mu.Unlock()
+	}
+}
+
 // WorkspaceStatus returns the merged live peer view for a workspace, including
 // local active swarms (same wsKey + sibling linked worktrees sharing gitCommonDir),
 // solo sessions, remote Comlink projections, active path leases, dirty-file owners,
 // workspace notes, and sibling swarms' contract/hazard/interface_reservation entries.
+// Uses TTL-cached stale-while-revalidate snapshots and async git/disk refreshes to
+// avoid synchronous stalls on polling endpoints.
 func (m *Manager) WorkspaceStatus(ctx context.Context, req WorkspaceStatusRequest) (*WorkspaceStatusReport, error) {
 	if m == nil || m.wsBus == nil {
 		return nil, errors.New("workspace bus unavailable")
@@ -2398,6 +2797,75 @@ func (m *Manager) WorkspaceStatus(ctx context.Context, req WorkspaceStatusReques
 		ctx = context.Background()
 	}
 	wsKey := m.resolveWSKey(req.WSKey, req.WorkspaceURIs, req.CallerConvID)
+	if wsKey == "" {
+		return nil, errors.New("ws_key or workspace_uris is required")
+	}
+	includeDirty := true
+	if req.IncludeDirty != nil {
+		includeDirty = *req.IncludeDirty
+	}
+
+	useSnapshotCache := strings.TrimSpace(req.CallerConvID) == ""
+	cacheKey := workspaceStatusCacheKey(wsKey, includeDirty)
+	if useSnapshotCache {
+		now := m.wsBus.now()
+		m.wsBus.mu.Lock()
+		curEpoch := m.wsBus.stateEpoch.Load()
+		if ent, ok := m.wsBus.statusCache[cacheKey]; ok && ent.report != nil && ent.epoch == curEpoch {
+			age := now.Sub(ent.fetchedAt)
+			if age < workspaceSnapshotCacheTTL {
+				cp := cloneWorkspaceStatusReport(ent.report)
+				m.wsBus.mu.Unlock()
+				return cp, nil
+			}
+			if age < workspaceSnapshotStaleTTL {
+				cp := cloneWorkspaceStatusReport(ent.report)
+				shouldRefresh := !m.wsBus.statusRefreshing[cacheKey]
+				if shouldRefresh {
+					if m.wsBus.statusRefreshing == nil {
+						m.wsBus.statusRefreshing = make(map[string]bool)
+					}
+					m.wsBus.statusRefreshing[cacheKey] = true
+				}
+				m.wsBus.mu.Unlock()
+				if shouldRefresh {
+					m.refreshWorkspaceStatusAsync(wsKey, includeDirty, cacheKey)
+				}
+				return cp, nil
+			}
+		}
+		m.wsBus.mu.Unlock()
+	}
+
+	startEpoch := m.wsBus.stateEpoch.Load()
+	reqCopy := req
+	reqCopy.WSKey = wsKey
+	rep, err := m.computeWorkspaceStatus(ctx, reqCopy)
+	if err != nil {
+		return nil, err
+	}
+	if useSnapshotCache && rep != nil {
+		m.wsBus.mu.Lock()
+		if m.wsBus.stateEpoch.Load() == startEpoch {
+			if m.wsBus.statusCache == nil {
+				m.wsBus.statusCache = make(map[string]workspaceStatusCacheEntry)
+			}
+			m.wsBus.statusCache[cacheKey] = workspaceStatusCacheEntry{
+				report:    cloneWorkspaceStatusReport(rep),
+				fetchedAt: m.wsBus.now(),
+				epoch:     startEpoch,
+			}
+		}
+		m.wsBus.mu.Unlock()
+	}
+	return rep, nil
+}
+
+func (m *Manager) computeWorkspaceStatus(ctx context.Context, req WorkspaceStatusRequest) (*WorkspaceStatusReport, error) {
+	wsKey := req.WSKey
+	if wsKey == "" {
+		wsKey = m.resolveWSKey(req.WSKey, req.WorkspaceURIs, req.CallerConvID)
+	}
 	if wsKey == "" {
 		return nil, errors.New("ws_key or workspace_uris is required")
 	}
@@ -2597,9 +3065,7 @@ func (m *Manager) WorkspaceStatus(ctx context.Context, req WorkspaceStatusReques
 	var dirtyFiles []WorkspaceDirtyFile
 	var dirtyUnmerged bool
 	if includeDirty && wsKey != "" {
-		dirtyCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		dPaths, hasUnmerged, dErr := worktree.DirtyPaths(dirtyCtx, wsKey)
-		cancel()
+		dPaths, hasUnmerged, dErr := m.wsBus.cachedDirtyPaths(ctx, wsKey)
 		if dErr == nil {
 			dirtyUnmerged = hasUnmerged
 			if len(dPaths) > 0 {
@@ -2878,14 +3344,7 @@ func (m *Manager) attributePathOwners(wsKey, relPath string, siblingWSKeys []str
 	return owners, scope, nil
 }
 
-// ListActiveWorkspaces returns status summaries for every currently active workspace room.
-func (m *Manager) ListActiveWorkspaces(ctx context.Context) ([]*WorkspaceStatusReport, error) {
-	if m == nil || m.wsBus == nil {
-		return nil, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (m *Manager) computeActiveWorkspaces(ctx context.Context, bypassStatusCache bool) []*WorkspaceStatusReport {
 	now := m.wsBus.now()
 	var keys []string
 	m.wsBus.mu.Lock()
@@ -2899,15 +3358,122 @@ func (m *Manager) ListActiveWorkspaces(ctx context.Context) ([]*WorkspaceStatusR
 	}
 	m.wsBus.mu.Unlock()
 	sort.Strings(keys)
+	if len(keys) == 0 {
+		return []*WorkspaceStatusReport{}
+	}
+	fetchOne := func(key string) (*WorkspaceStatusReport, error) {
+		if bypassStatusCache {
+			return m.computeWorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: key})
+		}
+		return m.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: key})
+	}
+	if len(keys) == 1 {
+		rep, err := fetchOne(keys[0])
+		if err != nil || rep == nil {
+			return []*WorkspaceStatusReport{}
+		}
+		return []*WorkspaceStatusReport{rep}
+	}
+
+	results := make([]*WorkspaceStatusReport, len(keys))
+	workers := listWorkspacesWorkers
+	if len(keys) < workers {
+		workers = len(keys)
+	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i, wk := range keys {
+		wg.Add(1)
+		go func(idx int, key string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if rep, err := fetchOne(key); err == nil && rep != nil {
+				results[idx] = rep
+			}
+		}(i, wk)
+	}
+	wg.Wait()
 
 	out := make([]*WorkspaceStatusReport, 0, len(keys))
-	for _, wk := range keys {
-		rep, err := m.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: wk})
-		if err != nil {
-			continue
+	for _, rep := range results {
+		if rep != nil {
+			out = append(out, rep)
 		}
-		out = append(out, rep)
 	}
+	return out
+}
+
+func (m *Manager) refreshListActiveWorkspacesAsync() {
+	if m == nil || m.wsBus == nil {
+		return
+	}
+	started := m.wsBus.spawnAsync(func() {
+		defer m.wsBus.listRefreshing.Store(false)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		startEpoch := m.wsBus.stateEpoch.Load()
+		out := m.computeActiveWorkspaces(bgCtx, true)
+		m.wsBus.mu.Lock()
+		if m.wsBus.stateEpoch.Load() == startEpoch {
+			m.wsBus.listCache = workspaceListCacheEntry{
+				reports:   cloneWorkspaceStatusReports(out),
+				fetchedAt: m.wsBus.now(),
+				epoch:     startEpoch,
+				hasValue:  true,
+			}
+		}
+		m.wsBus.mu.Unlock()
+	})
+	if !started {
+		m.wsBus.listRefreshing.Store(false)
+	}
+}
+
+// ListActiveWorkspaces returns status summaries for every currently active workspace room
+// using TTL-cached stale-while-revalidate async snapshots so polling GET /api/workspaces
+// never stalls on synchronous git/disk calls.
+func (m *Manager) ListActiveWorkspaces(ctx context.Context) ([]*WorkspaceStatusReport, error) {
+	if m == nil || m.wsBus == nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := m.wsBus.now()
+	m.wsBus.mu.Lock()
+	curEpoch := m.wsBus.stateEpoch.Load()
+	if m.wsBus.listCache.hasValue && m.wsBus.listCache.epoch == curEpoch {
+		age := now.Sub(m.wsBus.listCache.fetchedAt)
+		if age < workspaceSnapshotCacheTTL {
+			out := cloneWorkspaceStatusReports(m.wsBus.listCache.reports)
+			m.wsBus.mu.Unlock()
+			return out, nil
+		}
+		if age < workspaceSnapshotStaleTTL {
+			out := cloneWorkspaceStatusReports(m.wsBus.listCache.reports)
+			shouldRefresh := m.wsBus.listRefreshing.CompareAndSwap(false, true)
+			m.wsBus.mu.Unlock()
+			if shouldRefresh {
+				m.refreshListActiveWorkspacesAsync()
+			}
+			return out, nil
+		}
+	}
+	m.wsBus.mu.Unlock()
+
+	startEpoch := m.wsBus.stateEpoch.Load()
+	out := m.computeActiveWorkspaces(ctx, false)
+	m.wsBus.mu.Lock()
+	if m.wsBus.stateEpoch.Load() == startEpoch {
+		m.wsBus.listCache = workspaceListCacheEntry{
+			reports:   cloneWorkspaceStatusReports(out),
+			fetchedAt: m.wsBus.now(),
+			epoch:     startEpoch,
+			hasValue:  true,
+		}
+	}
+	m.wsBus.mu.Unlock()
 	return out, nil
 }
 
@@ -3434,8 +4000,26 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 	}
 
 	var seen activeconv.WorkspaceSeen
-	if !activeconv.IsSyntheticConvID(convID) && m.pluginDataDir != "" {
-		seen, _, _ = activeconv.ReadWorkspaceSeen(m.pluginDataDir, convID)
+	if !activeconv.IsSyntheticConvID(convID) {
+		m.wsBus.mu.Lock()
+		cachedSeen, hit := m.wsBus.seenCache[convID]
+		m.wsBus.mu.Unlock()
+		if hit {
+			seen = activeconv.WorkspaceSeen{
+				ConversationID: cachedSeen.ConversationID,
+				UpdatedAt:      cachedSeen.UpdatedAt,
+				Versions:       make(map[string]uint64, len(cachedSeen.Versions)),
+				BusSeqs:        make(map[string]uint64, len(cachedSeen.BusSeqs)),
+			}
+			for k, v := range cachedSeen.Versions {
+				seen.Versions[k] = v
+			}
+			for k, v := range cachedSeen.BusSeqs {
+				seen.BusSeqs[k] = v
+			}
+		} else if m.pluginDataDir != "" {
+			seen, _, _ = activeconv.ReadWorkspaceSeen(m.pluginDataDir, convID)
+		}
 	}
 	if seen.Versions == nil {
 		seen.Versions = make(map[string]uint64)
@@ -3445,10 +4029,35 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 	}
 
 	callerSwarms := make(map[string]struct{})
+	callerRoots := make(map[string]struct{})
+	var callerPaths []string
 	if !activeconv.IsSyntheticConvID(convID) {
-		for _, cm := range m.MembershipsForConversation(convID) {
+		mems := m.MembershipsForConversation(convID)
+		m.wsBus.mu.Lock()
+		for _, cm := range mems {
 			callerSwarms[cm.SwarmID] = struct{}{}
+			rootID := nonEmpty(m.wsBus.swarms[cm.SwarmID].RootSwarmID, cm.SwarmID)
+			callerRoots[rootID] = struct{}{}
 		}
+		m.wsBus.mu.Unlock()
+		if m.pathIndex != nil && len(callerSwarms) > 0 {
+			for _, l := range m.pathIndex.Snapshot(keys) {
+				if _, isSelf := callerSwarms[l.SwarmID]; isSelf && l.Path != "" {
+					callerPaths = append(callerPaths, l.Path)
+				}
+			}
+		}
+	}
+	isSameTree := func(sid, explicitRoot string) bool {
+		if _, ok := callerSwarms[sid]; ok {
+			return true
+		}
+		if explicitRoot != "" {
+			if _, ok := callerRoots[explicitRoot]; ok {
+				return true
+			}
+		}
+		return false
 	}
 
 	now := m.wsBus.now()
@@ -3482,10 +4091,13 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 			continue
 		}
 
-		// Snapshot peer metadata under wb.mu.
+		// Snapshot external peer metadata under wb.mu (excluding same-tree descendants/ancestors).
 		var peerSwarmIDs []string
+		swarmRoots := make(map[string]string)
 		for sid := range r.localSwarms {
-			if _, isSelf := callerSwarms[sid]; !isSelf {
+			rootID := nonEmpty(m.wsBus.swarms[sid].RootSwarmID, sid)
+			swarmRoots[sid] = rootID
+			if !isSameTree(sid, rootID) {
 				peerSwarmIDs = append(peerSwarmIDs, sid)
 			}
 		}
@@ -3548,7 +4160,9 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 			m.wsBus.mu.Lock()
 			if sr := m.wsBus.rooms[swk]; sr != nil {
 				for sid := range sr.localSwarms {
-					if _, isSelf := callerSwarms[sid]; !isSelf && !slices.Contains(peerSwarmIDs, sid) {
+					rootID := nonEmpty(m.wsBus.swarms[sid].RootSwarmID, sid)
+					swarmRoots[sid] = rootID
+					if !isSameTree(sid, rootID) && !slices.Contains(peerSwarmIDs, sid) {
 						peerSwarmIDs = append(peerSwarmIDs, sid)
 						swarmTitles[sid] = m.wsBus.swarms[sid].Title
 					}
@@ -3565,12 +4179,21 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 			continue
 		}
 
-		// Collect peer lease/claim lines (capped at 12 + overflow).
-		var leaseLines []string
+		// Collect peer lease/claim lines ranked by path-prefix relevance to caller's leases
+		// (same-tree descendants excluded; lease-less child swarms collapsed under RootSwarmID).
+		type rankedLeaseLine struct {
+			rank     int
+			modeRank int
+			line     string
+		}
+		var rankedLeases []rankedLeaseLine
+		leasedRoots := make(map[string]bool)
 		for _, l := range m.pathIndex.Snapshot(append([]string{wk}, sibWSKeys...)) {
-			if _, isSelf := callerSwarms[l.SwarmID]; isSelf {
+			rootID := nonEmpty(l.RootSwarmID, nonEmpty(swarmRoots[l.SwarmID], l.SwarmID))
+			if isSameTree(l.SwarmID, rootID) {
 				continue
 			}
+			leasedRoots[rootID] = true
 			scopeTag := ""
 			if l.WorkspaceKey != wk {
 				scopeTag = " [isolated_worktree]"
@@ -3579,22 +4202,59 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 			if title != "" {
 				title = fmt.Sprintf(" %q", truncateText(title, 36))
 			}
-			leaseLines = append(leaseLines, fmt.Sprintf("- [lease:%s]%s %s%s task=%s @%s -> %s", l.Mode, scopeTag, l.SwarmID, title, l.TaskName, l.Assignee, l.Path))
+			modeRank := 1
+			if strings.EqualFold(string(l.Mode), string(leaseModeWrite)) {
+				modeRank = 0
+			}
+			line := fmt.Sprintf("- [lease:%s]%s %s%s task=%s @%s -> %s", l.Mode, scopeTag, l.SwarmID, title, l.TaskName, l.Assignee, l.Path)
+			rankedLeases = append(rankedLeases, rankedLeaseLine{
+				rank:     workspacePathRelevanceRank(l.Path, callerPaths),
+				modeRank: modeRank,
+				line:     line,
+			})
 		}
+		sort.SliceStable(rankedLeases, func(i, j int) bool {
+			if rankedLeases[i].rank != rankedLeases[j].rank {
+				return rankedLeases[i].rank < rankedLeases[j].rank
+			}
+			if rankedLeases[i].modeRank != rankedLeases[j].modeRank {
+				return rankedLeases[i].modeRank < rankedLeases[j].modeRank
+			}
+			return rankedLeases[i].line < rankedLeases[j].line
+		})
+		leaseLines := make([]string, 0, len(rankedLeases)+len(peerSolos)+len(remotes))
+		for _, rl := range rankedLeases {
+			leaseLines = append(leaseLines, rl.line)
+		}
+		rootChildCounts := make(map[string]int)
+		var unleasedRoots []string
+		seenRoot := make(map[string]bool)
 		for _, sid := range peerSwarmIDs {
-			hasLease := false
-			for _, ll := range leaseLines {
-				if strings.Contains(ll, sid) {
-					hasLease = true
-					break
+			rootID := nonEmpty(swarmRoots[sid], sid)
+			if sid != rootID {
+				rootChildCounts[rootID]++
+			}
+			if !seenRoot[rootID] {
+				seenRoot[rootID] = true
+				if !leasedRoots[rootID] {
+					unleasedRoots = append(unleasedRoots, rootID)
 				}
 			}
-			if !hasLease {
-				title := swarmTitles[sid]
-				if title != "" {
-					title = fmt.Sprintf(" %q", truncateText(title, 48))
-				}
-				leaseLines = append(leaseLines, fmt.Sprintf("- [swarm] %s%s (active)", sid, title))
+		}
+		peerCount = len(seenRoot) + len(peerSolos) + len(remotes)
+		if peerCount == 0 && len(unreadEvents) == 0 {
+			continue
+		}
+		sort.Strings(unleasedRoots)
+		for _, rootID := range unleasedRoots {
+			title := swarmTitles[rootID]
+			if title != "" {
+				title = fmt.Sprintf(" %q", truncateText(title, 48))
+			}
+			if children := rootChildCounts[rootID]; children > 0 {
+				leaseLines = append(leaseLines, fmt.Sprintf("- [swarm] %s%s (active, +%d child swarms)", rootID, title, children))
+			} else {
+				leaseLines = append(leaseLines, fmt.Sprintf("- [swarm] %s%s (active)", rootID, title))
 			}
 		}
 		for _, s := range peerSolos {
@@ -3659,13 +4319,73 @@ func (m *Manager) BuildWorkspaceContextForHook(convID, rootConvID string, wsPath
 		blocks = append(blocks, block)
 	}
 
-	if seenDirty && !activeconv.IsSyntheticConvID(convID) && m.pluginDataDir != "" {
+	if !activeconv.IsSyntheticConvID(convID) {
 		seen.ConversationID = convID
 		seen.UpdatedAt = now
-		_ = activeconv.WriteWorkspaceSeen(m.pluginDataDir, convID, seen)
+		m.wsBus.mu.Lock()
+		if m.wsBus.seenCache == nil {
+			m.wsBus.seenCache = make(map[string]activeconv.WorkspaceSeen)
+		}
+		if len(m.wsBus.seenCache) >= maxWorkspaceSeenCache {
+			clear(m.wsBus.seenCache)
+		}
+		cachedCopy := activeconv.WorkspaceSeen{
+			ConversationID: seen.ConversationID,
+			UpdatedAt:      seen.UpdatedAt,
+			Versions:       make(map[string]uint64, len(seen.Versions)),
+			BusSeqs:        make(map[string]uint64, len(seen.BusSeqs)),
+		}
+		for k, v := range seen.Versions {
+			cachedCopy.Versions[k] = v
+		}
+		for k, v := range seen.BusSeqs {
+			cachedCopy.BusSeqs[k] = v
+		}
+		m.wsBus.seenCache[convID] = cachedCopy
+		m.wsBus.mu.Unlock()
+		if seenDirty && m.pluginDataDir != "" {
+			_ = activeconv.WriteWorkspaceSeen(m.pluginDataDir, convID, seen)
+		}
 	}
 
 	return strings.Join(blocks, "\n")
+}
+
+// workspacePathRelevanceRank scores peer lease proximity relative to callerPaths:
+// 0 = exact match, 1 = ancestor/descendant overlap, 2 = shared top-level segment, 3 = unrelated.
+func workspacePathRelevanceRank(peerPath string, callerPaths []string) int {
+	if len(callerPaths) == 0 || peerPath == "" {
+		return 3
+	}
+	pp := strings.Trim(filepath.ToSlash(peerPath), "/")
+	pTop := pp
+	if idx := strings.IndexByte(pp, '/'); idx > 0 {
+		pTop = pp[:idx]
+	}
+	best := 3
+	for _, raw := range callerPaths {
+		cp := strings.Trim(filepath.ToSlash(raw), "/")
+		if cp == "" {
+			continue
+		}
+		if cp == pp {
+			return 0
+		}
+		if cp == "." || pp == "." || strings.HasPrefix(pp, cp+"/") || strings.HasPrefix(cp, pp+"/") {
+			if best > 1 {
+				best = 1
+			}
+			continue
+		}
+		cTop := cp
+		if idx := strings.IndexByte(cp, '/'); idx > 0 {
+			cTop = cp[:idx]
+		}
+		if cTop == pTop && best > 2 {
+			best = 2
+		}
+	}
+	return best
 }
 
 // --- Inbound Comlink v2 Mesh Ingestion & Outbound Export ---
@@ -3690,6 +4410,7 @@ func (wb *workspaceBus) peerRepoAndSessionCountsLocked(peerNum, excludeFP string
 
 func (wb *workspaceBus) bumpLocalRoomsForFPLocked(repoFP string, now time.Time) []string {
 	var touched []string
+	wb.stateEpoch.Add(1)
 	for wk := range wb.byRepoFP[repoFP] {
 		if r := wb.rooms[wk]; r != nil {
 			r.version++
@@ -3739,7 +4460,7 @@ func (m *Manager) IngestRemoteWorkspaceAnnounce(peerNum, peerPubID string, msg R
 			}
 		}
 	}
-	budget := maxRemoteSessionsPerPeer - otherSessions
+	budget := maxRemoteSessionsLimit() - otherSessions
 	if budget < 0 {
 		budget = 0
 	}
@@ -3803,6 +4524,8 @@ func (m *Manager) IngestRemoteWorkspaceAnnounce(peerNum, peerPubID string, msg R
 	var touched []string
 	if changed {
 		touched = m.wsBus.bumpLocalRoomsForFPLocked(repoFP, now)
+	} else if len(nextLive) > 0 || len(prevLive) > 0 {
+		m.wsBus.stateEpoch.Add(1)
 	}
 	m.wsBus.mu.Unlock()
 
@@ -3873,7 +4596,7 @@ func (m *Manager) IngestRemoteWorkspaceLeaseDelta(peerNum, peerPubID string, del
 			m.wsBus.mu.Unlock()
 			return false
 		}
-		if otherSessions+sameRepoPeerSessions >= maxRemoteSessionsPerPeer {
+		if otherSessions+sameRepoPeerSessions >= maxRemoteSessionsLimit() {
 			m.wsBus.mu.Unlock()
 			return false
 		}

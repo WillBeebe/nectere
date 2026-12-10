@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func setupAccordTestSwarm(t *testing.T, voterNames ...string) (*Manager, *fakeSwarmLS, string, string, map[string]string) {
@@ -137,7 +137,7 @@ func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
 		t.Fatalf("second pool.Acquire() failed: %v", err)
 	}
 	if slices.Equal(k1.PublicKey(), k2.PublicKey()) {
-		t.Fatalf("expected distinct 2048-bit Paillier moduli from pool")
+		t.Fatalf("expected distinct 3072-bit Paillier moduli from pool")
 	}
 	pool.Release(k2)
 

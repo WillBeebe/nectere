@@ -1,5 +1,5 @@
-github.com/WillBeebe/nexum/v2 v2.4.2 h1:8uKpoZabXl7vbJni79YBqxZROiV+o+R7+TCljvJPbB0=
-github.com/WillBeebe/nexum/v2 v2.4.2/go.mod h1:TIzcYyiWBpFEkBsPDnuMJkEanmUdWOZ96VdprLneffQ=
+github.com/WillBeebe/nexum/v3 v3.0.2 h1:9gxhc436L5P4SSgZdcaR2sGnfGDvVfNd5kjD7ojTXV8=
+github.com/WillBeebe/nexum/v3 v3.0.2/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

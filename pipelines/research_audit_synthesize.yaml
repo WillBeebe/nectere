@@ -21,7 +21,7 @@ inputs:
 coordinator:
   enabled: true
   agent: dag-coordinator
-  model: Gemini 4 Hydrogen (High)
+  model: Gemini Flash Next
   max_turns_per_node: 5
   permission_policy: yolo
   on_budget_exhausted: incomplete
@@ -30,7 +30,7 @@ nodes:
   - id: swarm_research
     name: Nectere Swarm Discovery
     agent: swarm-researcher
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Flash Next
     session_mode: new_session
     swarm_mode: nexum
     goal: >-
@@ -42,13 +42,28 @@ nodes:
     prompt: |
       Conduct a thorough multi-worker Nectere Nexum Swarm investigation on:
       {{inputs.topic}}.
-      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, default_witness_strategy="cross_family", default_witness_count=2)`,
-      declare cost-tiered tasks via `nex_task_create(tasks=[...])`, spawn
-      cross-family verifiers (`opus-low` + `hydrogen-high`, `start_parked: true`)
-      and cost-optimal `nexum-worker` workers (`flash-lite` for
-      recon/extraction/summary -> `hydrogen-medium` -> `hydrogen-high` ->
-      `neon-xhigh`, spilling to `hydrogen-low` -> `hydrogen-medium` ->
-      `hydrogen-high` on `flash-lite` quota exhaustion), park via `nex_wait(wake_mode="events")`, finish cleanly
+      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`,
+      declare cost-tiered tasks via `nex_task_create(tasks=[...])` following the
+      4-stage tapered pattern (Warm Recon `micro-shard-scout` on
+      `flash-lite`/Gemini 4 Flash Lite for atomic `<=3`-file / single-check read-only
+      `trivial` shards -> Crystallize `neon-xhigh` offloading `<= 50%`
+      onto 40k Flash Trust with `neon-xhigh` on `5k`
+      `gemini-next-v2` reserved for Op C/D fallback -> Execute
+      `flash-next` for `standard`/untagged and 40k Flash Trust with
+      Reversible Annealing -> Tier-Matched Cross-Family Verify), spawn
+      tier-matched cross-family verifiers (`opus-low`/`opus-medium`/`opus-high` +
+      `flash-next`/`flash-next`/`hydrogen-xhigh`, `start_parked: true`)
+      and cost-tiered specialist workers (`micro-shard-scout` on `flash-lite` /
+      auto-detected Gemini 4 Flash Lite for `trivial` -> `flash-next` pools for
+      `standard` -> `nexum-worker` `hydrogen-xhigh` `hydrogen-high` for `complex` -> `neon-xhigh` for `critical`, under the
+      6-bucket 40k Flash Trust peer-spread `DefaultFlashTrustPeerPenalty = 0.15`
+      + Op A/B/C/D cascade with WTU soft-offload `<= 45%` / `>= 80k` ctx,
+      Reversible Annealing with `ReadOnlyAnnealStepThreshold = 6` + symmetric
+      re-heat, `40%` `anthropic-wtu` worker reserve
+      `NECTERE_VERIFIER_RESERVE_PCT`, Opus `1x` vs Sonnet `2x`/`2.5x` weight guard,
+      and automatic 3P-exhausted `<= 2%` Google fallback with checkpoint
+      diversity & auto-restore unless `require_strict_cross_family: true`),
+      park via `nex_wait(wake_mode="events")`, finish cleanly
       with `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
       and synthesize the complete evidence brief.
 
@@ -67,7 +82,7 @@ nodes:
   - id: incomplete_recovery
     name: Partial-Evidence Triage Brief
     agent: synthesizer
-    model: flash-lite
+    model: Gemini Flash Lite
     depends_on:
       - node: swarm_research
         outcome: incomplete

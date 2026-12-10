@@ -1,5 +1,5 @@
 // Command nectere-mcp is a zero-dependency MCP 2025-03-26 JSON-RPC 2.0 stdio
-// bridge that advertises Nectere's 22 Nexum Swarm tools and forwards tools/call
+// bridge that advertises Nectere's Nexum Swarm tools and forwards tools/call
 // requests concurrently over a pooled authenticated loopback HTTP client to the
 // running dag-runner sidecar.
 package main
@@ -7,7 +7,9 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,10 +20,30 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
-const maxConcurrentRequests = 256
+const (
+	maxConcurrentRequests  = 256
+	envMCPComlinkProbe     = "NECTERE_MCP_COMLINK_PROBE"
+	defaultComlinkProbeTTL = 1500 * time.Millisecond
+)
+
+// ComlinkProbeStatus summarizes optional Comlink federation bridge configuration
+// and live loopback sidecar health without adding boot latency when unconfigured.
+type ComlinkProbeStatus struct {
+	Configured         bool      `json:"configured"`
+	MaxCalls           int       `json:"max_calls,omitempty"`
+	DualLane           bool      `json:"dual_lane,omitempty"`
+	SidecarReachable   bool      `json:"sidecar_reachable,omitempty"`
+	SelfNumber         string    `json:"self_number,omitempty"`
+	OutcomesNegotiated bool      `json:"outcomes_negotiated,omitempty"`
+	PeerCount          int       `json:"peer_count,omitempty"`
+	EligibleCount      int       `json:"eligible_count,omitempty"`
+	CheckedAt          time.Time `json:"checked_at"`
+	Error              string    `json:"error,omitempty"`
+}
 
 func effectiveMaxConcurrentRequests() int {
 	limit := maxConcurrentRequests
@@ -58,12 +80,16 @@ type rpcResponse struct {
 }
 
 type mcpBridge struct {
-	httpClient *http.Client
-	discover   func() (*mcp.RuntimeInfo, string, error)
-	retryBase  time.Duration
+	httpClient        *http.Client
+	discover          func() (*mcp.RuntimeInfo, string, error)
+	comlinkConfigFn   func() (comlinkbridge.Config, bool)
+	retryBase         time.Duration
+	probeTimeout      time.Duration
 
-	rtMu     sync.RWMutex
-	cachedRT *mcp.RuntimeInfo
+	rtMu      sync.RWMutex
+	cachedRT  *mcp.RuntimeInfo
+	probeMu   sync.RWMutex
+	lastProbe *ComlinkProbeStatus
 }
 
 func newMCPBridge() *mcpBridge {
@@ -87,9 +113,148 @@ func newMCPBridge() *mcpBridge {
 			Transport: tr,
 			Timeout:   300 * time.Second,
 		},
-		discover:  mcp.DiscoverRuntime,
-		retryBase: 400 * time.Millisecond,
+		discover:        mcp.DiscoverRuntime,
+		comlinkConfigFn: comlinkbridge.ConfigFromEnv,
+		retryBase:       400 * time.Millisecond,
+		probeTimeout:    defaultComlinkProbeTTL,
 	}
+}
+
+func comlinkProbeEnvEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envMCPComlinkProbe))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func comlinkDualLaneEnvEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkDualLane))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// ProbeComlink runs a fast, bounded Comlink federation status check.
+// When Comlink is unconfigured, it returns immediately with zero I/O or network traffic.
+func (b *mcpBridge) ProbeComlink(ctx context.Context) ComlinkProbeStatus {
+	now := time.Now().UTC()
+	cfgFn := b.comlinkConfigFn
+	if cfgFn == nil {
+		cfgFn = comlinkbridge.ConfigFromEnv
+	}
+	cfg, configured := cfgFn()
+	if !configured {
+		st := ComlinkProbeStatus{
+			Configured: false,
+			CheckedAt:  now,
+		}
+		b.probeMu.Lock()
+		cp := st
+		b.lastProbe = &cp
+		b.probeMu.Unlock()
+		return st
+	}
+	st := ComlinkProbeStatus{
+		Configured: true,
+		MaxCalls:   cfg.MaxCalls,
+		DualLane:   comlinkDualLaneEnvEnabled(),
+		CheckedAt:  now,
+	}
+	timeout := b.probeTimeout
+	if timeout <= 0 {
+		timeout = defaultComlinkProbeTTL
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	rt, err := b.getRuntime(false)
+	if err != nil {
+		st.Error = err.Error()
+		b.storeProbeStatus(st)
+		return st
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"name":      "nex_federation_peers",
+		"arguments": map[string]any{"include_offline": true},
+	})
+	url := fmt.Sprintf("http://127.0.0.1:%d/api/mcp/call", rt.Port)
+	httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		st.Error = err.Error()
+		b.storeProbeStatus(st)
+		return st
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Sidecar-Token", rt.Token)
+
+	resp, err := b.httpClient.Do(httpReq)
+	if err != nil {
+		st.Error = err.Error()
+		b.storeProbeStatus(st)
+		return st
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		st.Error = fmt.Sprintf("sidecar HTTP %d", resp.StatusCode)
+		b.storeProbeStatus(st)
+		return st
+	}
+	st.SidecarReachable = true
+	var callRes struct {
+		IsError           bool `json:"isError"`
+		StructuredContent struct {
+			Configured         bool   `json:"configured"`
+			SelfNumber         string `json:"self_number"`
+			DualLaneEnabled    bool   `json:"dual_lane_enabled"`
+			OutcomesNegotiated bool   `json:"outcomes_negotiated"`
+			MaxCalls           int    `json:"max_calls"`
+			Count              int    `json:"count"`
+			EligibleCount      int    `json:"eligible_count"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(body, &callRes); err != nil {
+		st.Error = "decode probe response: " + err.Error()
+		b.storeProbeStatus(st)
+		return st
+	}
+	if !callRes.IsError {
+		sc := callRes.StructuredContent
+		if sc.MaxCalls > 0 {
+			st.MaxCalls = sc.MaxCalls
+		}
+		st.DualLane = sc.DualLaneEnabled || st.DualLane
+		st.SelfNumber = sc.SelfNumber
+		st.OutcomesNegotiated = sc.OutcomesNegotiated
+		st.PeerCount = sc.Count
+		st.EligibleCount = sc.EligibleCount
+	}
+	b.storeProbeStatus(st)
+	return st
+}
+
+func (b *mcpBridge) storeProbeStatus(st ComlinkProbeStatus) {
+	b.probeMu.Lock()
+	cp := st
+	b.lastProbe = &cp
+	b.probeMu.Unlock()
+}
+
+func (b *mcpBridge) LastComlinkProbe() *ComlinkProbeStatus {
+	b.probeMu.RLock()
+	defer b.probeMu.RUnlock()
+	if b.lastProbe == nil {
+		return nil
+	}
+	cp := *b.lastProbe
+	return &cp
 }
 
 func (b *mcpBridge) getRuntime(forceRefresh bool) (*mcp.RuntimeInfo, error) {
@@ -122,6 +287,11 @@ func (b *mcpBridge) invalidateRuntime(stale *mcp.RuntimeInfo) {
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		fmt.Printf("nectere-mcp %s\n", activeconv.BinaryVersion)
+		return
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "--probe-comlink" || os.Args[1] == "--comlink-status") {
+		st := newMCPBridge().ProbeComlink(context.Background())
+		_ = json.NewEncoder(os.Stdout).Encode(st)
 		return
 	}
 	serveStdio(os.Stdin, os.Stdout, newMCPBridge())
@@ -202,19 +372,49 @@ func isWaitToolCall(rawParams json.RawMessage) bool {
 func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 	switch req.Method {
 	case "initialize":
+		caps := map[string]any{
+			"tools": map[string]any{"listChanged": false},
+			"resources": map[string]any{
+				"subscribe":   false,
+				"listChanged": false,
+			},
+		}
+		cfgFn := b.comlinkConfigFn
+		if cfgFn == nil {
+			cfgFn = comlinkbridge.ConfigFromEnv
+		}
+		if cfg, ok := cfgFn(); ok {
+			caps["experimental"] = map[string]any{
+				"comlink.fyi/bridge": map[string]any{
+					"configured": true,
+					"max_calls":  cfg.MaxCalls,
+					"dual_lane":  comlinkDualLaneEnvEnabled(),
+				},
+			}
+			if comlinkProbeEnvEnabled() {
+				go func() {
+					_ = b.ProbeComlink(context.Background())
+				}()
+			}
+		}
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
 				"protocolVersion": "2025-03-26",
-				"capabilities": map[string]any{
-					"tools": map[string]any{"listChanged": false},
-				},
+				"capabilities":    caps,
 				"serverInfo": map[string]any{
 					"name":    "nectere",
 					"version": "2.0.0",
 				},
 			},
+		}
+
+	case "nectere/comlink_probe", "comlink/status":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  b.ProbeComlink(context.Background()),
 		}
 
 	case "ping":
@@ -225,6 +425,53 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{"tools": mcp.ToolDefinitions()},
+		}
+
+	case "resources/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": mcp.MCPAppResourceDefinitions()},
+		}
+
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				return rpcResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Error:   &rpcError{Code: -32602, Message: "invalid resources/read params: " + err.Error()},
+				}
+			}
+		}
+		if strings.TrimSpace(params.URI) == "" {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "invalid resources/read params: uri is required"},
+			}
+		}
+		content, err := mcp.ReadMCPAppResource(params.URI)
+		if err != nil {
+			code := -32603
+			if errors.Is(err, mcp.ErrResourceNotFound) {
+				code = -32002
+			}
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: code, Message: err.Error()},
+			}
+		}
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []mcp.ResourceContent{content},
+			},
 		}
 
 	case "tools/call":
@@ -323,6 +570,6 @@ func (b *mcpBridge) forwardToolCall(toolName string, args map[string]any) mcp.Ca
 	}
 	return mcp.CallResult{
 		IsError: true,
-		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity.", lastErr)}},
+		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity Hub.", lastErr)}},
 	}
 }

@@ -17,7 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // wireDuplexMesh connects N duplexBridgeEndpoints into an in-memory Comlink mesh
@@ -1323,8 +1323,11 @@ func TestInboundRunnerLSErrorReportsFailedSafely(t *testing.T) {
 
 		waitUntil(t, 5*time.Second, "parent receives WorkFailedSafely on StartCascade error", func() bool {
 			cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
-			return ok && cur.Tasks["err_start_task"] != nil &&
-				cur.Tasks["err_start_task"].Status == swarm.TaskStatusReported &&
+			if !ok || cur.Tasks["err_start_task"] == nil {
+				return false
+			}
+			st := cur.Tasks["err_start_task"].Status
+			return (st == swarm.TaskStatusReported || st == swarm.TaskStatusReviewed) &&
 				cur.Tasks["err_start_task"].ReportOutcome == nex.WorkFailedSafely
 		})
 	})

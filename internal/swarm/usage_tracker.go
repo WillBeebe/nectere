@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -14,12 +15,20 @@ import (
 
 const (
 	// MaxUsageCacheEntries caps the UsageTracker entry map (bounded sweep on overflow).
-	MaxUsageCacheEntries = 8192
+	MaxUsageCacheEntries = 32768
 	// UsageFetchWorkers bounds concurrent GetCascadeTokenUsage RPCs inside UsageTracker.
 	UsageFetchWorkers = 24
 	// UsageTransitivePasses bounds transitive subagent discovery passes (>= HardMaxRecursionDepth).
 	UsageTransitivePasses = 12
+	// usageChangeLogCap bounds the incremental high-water change ring used for O(1) tree budget sync.
+	usageChangeLogCap = 4096
 )
+
+type usageTokenChange struct {
+	epoch  uint64
+	convID string
+	total  uint64
+}
 
 // UsageBreakdownRow summarizes aggregated token usage for one member, stage, or coordinator.
 type UsageBreakdownRow struct {
@@ -113,6 +122,8 @@ func (g *usageFlightGroup[T]) do(ctx context.Context, key string, fn func(contex
 type UsageTracker struct {
 	mu           sync.Mutex
 	cache        map[string]usageCacheEntry
+	tokenEpoch   atomic.Uint64
+	tokenRing    []usageTokenChange
 	convFlight   usageFlightGroup[lsclient.TokenUsage]
 	reportFlight usageFlightGroup[UsageReport]
 }
@@ -226,6 +237,88 @@ func (ut *UsageTracker) HighWater(convID string) lsclient.TokenUsage {
 	return ut.cache["conv:"+convID].highWater
 }
 
+func convTotalTokens(hw lsclient.TokenUsage) uint64 {
+	var total uint64
+	if hw.InputTokens > 0 {
+		total += uint64(hw.InputTokens)
+	}
+	if hw.OutputTokens > 0 {
+		total += uint64(hw.OutputTokens)
+	}
+	return total
+}
+
+// TokenEpoch returns the monotonically increasing epoch incremented whenever any
+// conversation's tracked InputTokens + OutputTokens high-water mark increases.
+func (ut *UsageTracker) TokenEpoch() uint64 {
+	if ut == nil {
+		return 0
+	}
+	return ut.tokenEpoch.Load()
+}
+
+func (ut *UsageTracker) recordHighWaterChangeLocked(convID string, oldHW, newHW lsclient.TokenUsage) {
+	newTotal := convTotalTokens(newHW)
+	if newTotal <= convTotalTokens(oldHW) {
+		return
+	}
+	if len(ut.tokenRing) < usageChangeLogCap {
+		ut.tokenRing = make([]usageTokenChange, usageChangeLogCap)
+	}
+	nextEpoch := ut.tokenEpoch.Load() + 1
+	ut.tokenRing[int((nextEpoch-1)%usageChangeLogCap)] = usageTokenChange{
+		epoch:  nextEpoch,
+		convID: convID,
+		total:  newTotal,
+	}
+	ut.tokenEpoch.Store(nextEpoch)
+}
+
+// ChangesSince returns incremental high-water token updates recorded strictly
+// after sinceEpoch. Returns ok=false if the bounded ring wrapped and a full resync is needed.
+func (ut *UsageTracker) ChangesSince(sinceEpoch uint64) ([]usageTokenChange, uint64, bool) {
+	if ut == nil {
+		return nil, 0, true
+	}
+	ut.mu.Lock()
+	defer ut.mu.Unlock()
+	cur := ut.tokenEpoch.Load()
+	if cur == sinceEpoch {
+		return nil, cur, true
+	}
+	if cur < sinceEpoch || cur-sinceEpoch > usageChangeLogCap {
+		return nil, cur, false
+	}
+	n := int(cur - sinceEpoch)
+	out := make([]usageTokenChange, 0, n)
+	for seq := sinceEpoch + 1; seq <= cur; seq++ {
+		out = append(out, ut.tokenRing[int((seq-1)%usageChangeLogCap)])
+	}
+	return out, cur, true
+}
+
+// TokensForConvsWithEpoch returns per-conversation high-water totals for convIDs
+// atomically paired with the matching TokenEpoch.
+func (ut *UsageTracker) TokensForConvsWithEpoch(convIDs []string) (map[string]uint64, uint64) {
+	out := make(map[string]uint64, len(convIDs))
+	if ut == nil {
+		return out, 0
+	}
+	ut.mu.Lock()
+	defer ut.mu.Unlock()
+	for _, cid := range convIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if _, exists := out[cid]; exists {
+			continue
+		}
+		out[cid] = convTotalTokens(ut.cache["conv:"+cid].highWater)
+	}
+	return out, ut.tokenEpoch.Load()
+}
+
 // TotalTokensForConvs returns the deduplicated sum of monotonic InputTokens + OutputTokens
 // across convIDs (used by TreeBudget accounting).
 func (ut *UsageTracker) TotalTokensForConvs(convIDs []string) uint64 {
@@ -245,13 +338,7 @@ func (ut *UsageTracker) TotalTokensForConvs(convIDs []string) uint64 {
 			continue
 		}
 		seen[cid] = struct{}{}
-		hw := ut.cache["conv:"+cid].highWater
-		if hw.InputTokens > 0 {
-			total += uint64(hw.InputTokens)
-		}
-		if hw.OutputTokens > 0 {
-			total += uint64(hw.OutputTokens)
-		}
+		total += convTotalTokens(ut.cache["conv:"+cid].highWater)
 	}
 	return total
 }
@@ -270,7 +357,8 @@ func (ut *UsageTracker) ApplyMonotonicUsage(convID string, u lsclient.TokenUsage
 		ut.cache = make(map[string]usageCacheEntry)
 	}
 	entry, exists := ut.cache[key]
-	clamped := clampMonotonicTokenUsage(u, entry.highWater)
+	oldHW := entry.highWater
+	clamped := clampMonotonicTokenUsage(u, oldHW)
 	entry.highWater = clamped
 	if entry.expires.IsZero() {
 		entry.expires = now.Add(30 * time.Minute)
@@ -279,6 +367,7 @@ func (ut *UsageTracker) ApplyMonotonicUsage(convID string, u lsclient.TokenUsage
 		ut.pruneCacheLocked(now)
 	}
 	ut.cache[key] = entry
+	ut.recordHighWaterChangeLocked(convID, oldHW, clamped)
 	return clamped
 }
 
@@ -329,7 +418,8 @@ func (ut *UsageTracker) PutConvUsageByStep(convID string, stepCount uint32, u ls
 		ut.cache = make(map[string]usageCacheEntry)
 	}
 	entry, exists := ut.cache[key]
-	clamped := clampMonotonicTokenUsage(u, entry.highWater)
+	oldHW := entry.highWater
+	clamped := clampMonotonicTokenUsage(u, oldHW)
 	entry.hasConv = true
 	entry.convStepCount = stepCount
 	entry.convUsage = clamped
@@ -339,6 +429,7 @@ func (ut *UsageTracker) PutConvUsageByStep(convID string, stepCount uint32, u ls
 		ut.pruneCacheLocked(now)
 	}
 	ut.cache[key] = entry
+	ut.recordHighWaterChangeLocked(convID, oldHW, clamped)
 	ut.mu.Unlock()
 }
 
@@ -391,9 +482,55 @@ func (ut *UsageTracker) pruneCacheLocked(now time.Time) {
 	}
 }
 
+func (ut *UsageTracker) getConvsUsageByStepBatch(cids []string, allTrajs map[string]lsclient.TrajectorySummary) (hits map[int]lsclient.TokenUsage, idleStep map[int]uint32) {
+	if ut == nil || len(cids) == 0 || len(allTrajs) == 0 {
+		return nil, nil
+	}
+	now := time.Now()
+	ut.mu.Lock()
+	defer ut.mu.Unlock()
+	for i, cid := range cids {
+		traj, hasTraj := allTrajs[cid]
+		if !isUsageTrajectoryIdle(traj, hasTraj) {
+			continue
+		}
+		if idleStep == nil {
+			idleStep = make(map[int]uint32)
+		}
+		idleStep[i] = traj.StepCount
+		if ut.cache == nil {
+			continue
+		}
+		key := "conv:" + cid
+		hit, ok := ut.cache[key]
+		if !ok || !hit.hasConv || hit.convStepCount != traj.StepCount {
+			continue
+		}
+		if now.After(hit.expires) {
+			hit.hasConv = false
+			hit.convStepCount = 0
+			hit.convUsage = lsclient.TokenUsage{}
+			if hit.highWater == (lsclient.TokenUsage{}) {
+				delete(ut.cache, key)
+			} else {
+				ut.cache[key] = hit
+			}
+			continue
+		}
+		if hits == nil {
+			hits = make(map[int]lsclient.TokenUsage)
+		}
+		hits[i] = hit.convUsage
+	}
+	return hits, idleStep
+}
+
 // AggregateCached returns a cached report if fresh, otherwise coalesces concurrent
 // polls for cacheKey via singleflight and caches the aggregated report.
 func (ut *UsageTracker) AggregateCached(ctx context.Context, ls lsclient.API, cacheKey string, terminal bool, seeds map[string]string) UsageReport {
+	if ut == nil {
+		return NewUsageTracker().Aggregate(ctx, ls, seeds)
+	}
 	if rep, hit := ut.GetCachedReport(cacheKey); hit {
 		return rep
 	}
@@ -418,6 +555,9 @@ func (ut *UsageTracker) AggregateCached(ctx context.Context, ls lsclient.API, ca
 // fetches per-conversation token usage with 24 bounded workers + singleflight
 // deduplication, enforces monotonic high-water marks, and returns an aggregated UsageReport.
 func (ut *UsageTracker) Aggregate(ctx context.Context, ls lsclient.API, seeds map[string]string) UsageReport {
+	if ut == nil {
+		ut = NewUsageTracker()
+	}
 	rep := UsageReport{
 		UpdatedAtUTC: time.Now().UTC(),
 	}
@@ -487,18 +627,14 @@ func (ut *UsageTracker) Aggregate(ctx context.Context, ls lsclient.API, seeds ma
 
 	sem := make(chan struct{}, UsageFetchWorkers)
 	var wg sync.WaitGroup
+	stepHits, idleSteps := ut.getConvsUsageByStepBatch(cids, allTrajs)
 	for i, cid := range cids {
 		label := convToLabel[cid]
-		traj, hasTraj := allTrajs[cid]
-		idle := isUsageTrajectoryIdle(traj, hasTraj)
-		var stepCount uint32
-		if idle {
-			stepCount = traj.StepCount
-			if cached, ok := ut.GetConvUsageByStep(cid, stepCount); ok {
-				results[i] = convResult{label: label, usage: cached}
-				continue
-			}
+		if cached, ok := stepHits[i]; ok {
+			results[i] = convResult{label: label, usage: cached}
+			continue
 		}
+		stepCount, idle := idleSteps[i]
 		wg.Add(1)
 		go func(idx int, convID, lbl string, steps uint32, cacheable bool) {
 			defer wg.Done()

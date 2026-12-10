@@ -16,7 +16,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type fakeSwarmLS struct {
@@ -44,7 +44,6 @@ func newFakeSwarmLS() *fakeSwarmLS {
 		statuses:     make(map[string]string),
 		killed:       make(map[string]bool),
 		waitingSteps: make(map[string][]lsclient.WaitingStep),
-		resolveErrs:  make(map[string]error),
 		failNextSend: make(map[string]int),
 	}
 }
@@ -125,9 +124,11 @@ func (f *fakeSwarmLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	}
 	return []lsclient.ModelInfo{
 		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE"},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_TEST_FLASH_NEXT"},
 		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW"},
 		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MED"},
 		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", IsDefault: true},
+		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_TEST_HYDROGEN_XHIGH"},
 		{Label: "Gemini 4 Neon (High)", ModelEnum: "MODEL_TEST_NEON_HIGH"},
 		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH"},
 		{Label: "Claude Opus 5.5 (Low)", ModelEnum: "MODEL_TEST_OPUS_LOW"},
@@ -156,15 +157,21 @@ func (f *fakeSwarmLS) ResolveModel(_ context.Context, q string) (lsclient.Resolv
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_LOW", Label: "Gemini 4 Hydrogen (Low)"}, nil
 	case strings.Contains(low, "hydrogen-medium") || strings.Contains(low, "hydrogen (medium)") || strings.Contains(low, "model_test_hydrogen_med"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_MED", Label: "Gemini 4 Hydrogen (Medium)"}, nil
-	case strings.Contains(low, "opus-low") || strings.Contains(low, "opus 5.5 (low)") || strings.Contains(low, "model_test_opus_low"):
+	case strings.Contains(low, "hydrogen-xhigh") || strings.Contains(low, "hydrogen (xhigh)") || strings.Contains(low, "model_test_hydrogen_xhigh"):
+		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_XHIGH", Label: "Gemini 4 Hydrogen (XHigh)"}, nil
+	case strings.Contains(low, "hydrogen-high") || strings.Contains(low, "hydrogen (high)") || strings.Contains(low, "model_test_hydrogen_high"):
+		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+	case strings.Contains(low, "flash") || strings.Contains(low, "model_test_flash_next"):
+		return lsclient.ResolvedModel{Enum: "MODEL_TEST_FLASH_NEXT", Label: "Gemini Flash Next"}, nil
+	case strings.Contains(low, "opus-low") || strings.Contains(low, "opus 5.5 (low)") || strings.Contains(low, "opus (low)") || strings.Contains(low, "model_test_opus_low"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_LOW", Label: "Claude Opus 5.5 (Low)"}, nil
-	case strings.Contains(low, "opus-medium") || strings.Contains(low, "opus 5.5 (medium)") || strings.Contains(low, "model_test_opus_med"):
+	case strings.Contains(low, "opus-medium") || strings.Contains(low, "opus 5.5 (medium)") || strings.Contains(low, "opus (medium)") || strings.Contains(low, "opus-med") || strings.Contains(low, "model_test_opus_med"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_MED", Label: "Claude Opus 5.5 (Medium)"}, nil
-	case strings.Contains(low, "opus") || strings.Contains(low, "claude"):
+	case strings.Contains(low, "opus") || strings.Contains(low, "model_test_opus_high"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
 	case strings.Contains(low, "neon-high") || strings.Contains(low, "neon (high)") || strings.Contains(low, "model_test_neon_high"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_HIGH", Label: "Gemini 4 Neon (High)"}, nil
-	case strings.Contains(low, "neon"):
+	case strings.Contains(low, "neon") || strings.Contains(low, "model_test_neon_xhigh"):
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	default:
 		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
@@ -987,9 +994,9 @@ func TestMultiWitnessPreservedOnSingularClaimAndStatusFlipAndStrategies(t *testi
 	sid := snap.SwarmID
 
 	w1, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "w1", Role: RoleWorker, Brief: "Worker 1"})
-	v1, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v1", Role: RoleVerifier, Brief: "Verifier 1"})
-	v2, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v2", Role: RoleVerifier, Brief: "Verifier 2"})
-	v3, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v3", Role: RoleVerifier, Brief: "Verifier 3"})
+	v1, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v1", Role: RoleVerifier, Model: "opus-medium", Brief: "Verifier 1"})
+	v2, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v2", Role: RoleVerifier, Model: "opus-medium", Brief: "Verifier 2"})
+	v3, _ := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v3", Role: RoleVerifier, Model: "opus-medium", Brief: "Verifier 3"})
 
 	// 1. Live 164533 regression: task declared with 2 witnesses [v1, v2], claimed with singular Witness="v1" ->
 	//    MUST preserve BOTH [v1, v2] (never clobber v2!).
@@ -1110,7 +1117,7 @@ func TestSelectiveReportWorkWake_RunningRetryBackoff_WatchdogLivenessAndFlashSup
 	coordConv := "conv-coord-liveness"
 	ls.setStatus(coordConv, "CASCADE_RUN_STATUS_IDLE")
 	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Liveness & Retry Swarm", GoalPurpose: "Verify RUNNING retry, IDLE reconciliation, 90s witness fallback & Flash Lite supervisor", CoordinatorConvID: coordConv,
+		Title: "Liveness & Retry Swarm", GoalPurpose: "Verify RUNNING retry, IDLE reconciliation, 90s witness fallback & Flash Next supervisor", CoordinatorConvID: coordConv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1608,16 +1615,26 @@ func TestClaimNextReadyWorkStealing_BatchPrimitives_TranscriptArchival_AndFinish
 	if err != nil || len(killBatch.Killed) != 2 {
 		t.Fatalf("KillMembersBatch(worker) failed: %+v err=%v", killBatch, err)
 	}
-	archivedPath := filepath.Join(dir, "swarms", sid, "transcripts", "w1.jsonl")
-	rawArchive, err := os.ReadFile(archivedPath)
+	archivedPath := filepath.Join(dir, "swarms", sid, "transcripts", "w1.jsonl.gz")
+	if _, err := os.Stat(archivedPath); err != nil {
+		t.Fatalf("expected gzip archived transcript at %s: %v", archivedPath, err)
+	}
+	rawArchive, err := ReadTranscriptFile(archivedPath)
 	if err != nil || string(rawArchive) != transcriptContent {
 		t.Fatalf("expected archived transcript at %s with exact content, got %q err=%v", archivedPath, string(rawArchive), err)
 	}
 
-	// FinishSwarmWithOptions(killMembers=true) kills remaining verifier v1 cleanly!
-	finSnap, err := mgr.FinishSwarmWithOptions(ctx, sid, coordConv, SwarmStatusCompleted, true)
+	// Unforced completed finish rejects while non-terminal tasks/open accords remain without killing v1.
+	if _, err := mgr.FinishSwarmWithOptions(ctx, sid, coordConv, SwarmStatusCompleted, true); err == nil {
+		t.Fatal("expected unforced FinishSwarmWithOptions(completed) to reject non-terminal tasks/open accord")
+	}
+	if cur, ok := mgr.GetSwarm(sid); !ok || cur.Members["v1"].State == MemberStateKilled {
+		t.Fatalf("expected v1 untouched after rejected unforced finish, got ok=%v v1=%+v", ok, cur.Members["v1"])
+	}
+	// FinishSwarmWithForce(force=true, killMembers=true) kills remaining verifier v1 cleanly!
+	finSnap, err := mgr.FinishSwarmWithForce(ctx, sid, coordConv, SwarmStatusCompleted, true, true, true)
 	if err != nil {
-		t.Fatalf("FinishSwarmWithOptions: %v", err)
+		t.Fatalf("FinishSwarmWithForce: %v", err)
 	}
 	if finSnap.Status != SwarmStatusCompleted || finSnap.Members["v1"].State != MemberStateKilled {
 		t.Fatalf("expected swarm completed and v1 killed, got status=%s v1=%+v", finSnap.Status, finSnap.Members["v1"])
@@ -2077,7 +2094,7 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 	}
 
 	// 9. N5: Watchdog prunes witnessRewoken / witnessEscalated / reconcileCooldown / handledSteps once swarm finishes!
-	if _, err := mgr.FinishSwarmWithOptions(ctx, sid, coordConv, SwarmStatusCompleted, true); err != nil {
+	if _, err := mgr.FinishSwarmWithOptions(ctx, sid, coordConv, SwarmStatusCancelled, true); err != nil {
 		t.Fatal(err)
 	}
 	mgr.watchdog.tick()
@@ -2736,10 +2753,10 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	ls := newFakeSwarmLS()
-	// Start with Flash Lite at 0% quota and Hydrogen Low at 80% -> supervisor MUST spill over to MODEL_TEST_HYDROGEN_LOW!
+	// Start with Flash Lite at 0% quota and Flash Next at 80% -> supervisor MUST spill over to flash-next!
 	ls.setModels([]lsclient.ModelInfo{
-		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaKnown: true, QuotaPct: 0},
-		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW", QuotaKnown: true, QuotaPct: 80},
+		{Label: "Gemini 3.5 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaKnown: true, QuotaPct: 0},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_TEST_FLASH_NEXT", QuotaKnown: true, QuotaPct: 80},
 	})
 	mgr, err := NewManager(ls, dir, dir, nil)
 	if err != nil {
@@ -2766,7 +2783,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 		}},
 	}
 
-	// 1. 0% Flash Lite quota spills supervisor creation & turn straight to hydrogen-low (MODEL_TEST_HYDROGEN_LOW).
+	// 1. 0% Flash Lite quota spills supervisor creation & turn straight to flash-next.
 	answers := mgr.watchdog.answerWorkerQuestions(ctx, target, ws)
 	if len(answers) != 1 || len(answers[0].SelectedOptionIDs) != 1 || answers[0].SelectedOptionIDs[0] != "opt1" {
 		t.Fatalf("unexpected answers on 0%% spillover: %+v", answers)
@@ -2775,31 +2792,31 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	supConv := mgr.watchdog.coordConvs[snap.SwarmID]
 	mgr.watchdog.coordMu.Unlock()
 	sent := ls.sentFor(supConv)
-	if len(sent) != 1 || sent[0].PlanModel != "MODEL_TEST_HYDROGEN_LOW" {
-		t.Fatalf("expected 0%% Flash Lite spillover to send PlanModel=MODEL_TEST_HYDROGEN_LOW, got %+v", sent)
+	if len(sent) != 1 || sent[0].PlanModel != "MODEL_TEST_FLASH_NEXT" {
+		t.Fatalf("expected 0%% Flash Lite spillover to send PlanModel=MODEL_TEST_FLASH_NEXT, got %+v", sent)
 	}
 
-	// 2. Restore Flash Lite quota -> next turn on existing supervisor conv refreshes back to MODEL_TEST_FLASH_LITE;
-	//    inject send error on Flash Lite -> retries once on resolved hydrogen-low (MODEL_TEST_HYDROGEN_LOW)!
+	// 2. Restore Flash Lite quota -> next turn on existing supervisor conv refreshes back to flash-lite;
+	//    inject send error on flash-lite -> retries once on resolved flash-next!
 	ls.setModels([]lsclient.ModelInfo{
-		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaKnown: true, QuotaPct: 90},
-		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW", QuotaKnown: true, QuotaPct: 80},
+		{Label: "Gemini 3.5 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", QuotaKnown: true, QuotaPct: 90},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_TEST_FLASH_NEXT", QuotaKnown: true, QuotaPct: 80},
 	})
 	ls.mu.Lock()
 	ls.failNextSend[supConv] = 1
 	ls.mu.Unlock()
-	ls.enqueueReplies(supConv, `{"answers":[{"question_index":0,"selected_option_ids":["opt2"],"write_in_response":"Recovered via hydrogen-low"}]}`)
+	ls.enqueueReplies(supConv, `{"answers":[{"question_index":0,"selected_option_ids":["opt2"],"write_in_response":"Recovered via flash-next"}]}`)
 
 	answers2 := mgr.watchdog.answerWorkerQuestions(ctx, target, ws)
 	if len(answers2) != 1 || len(answers2[0].SelectedOptionIDs) != 1 || answers2[0].SelectedOptionIDs[0] != "opt2" {
-		t.Fatalf("expected hydrogen-low retry to return opt2, got %+v", answers2)
+		t.Fatalf("expected flash-next retry to return opt2, got %+v", answers2)
 	}
 	sent = ls.sentFor(supConv)
-	if len(sent) != 2 || sent[1].PlanModel != "MODEL_TEST_HYDROGEN_LOW" {
-		t.Fatalf("expected send-failure retry to use PlanModel=MODEL_TEST_HYDROGEN_LOW, got %+v", sent)
+	if len(sent) != 2 || sent[1].PlanModel != "MODEL_TEST_FLASH_NEXT" {
+		t.Fatalf("expected send-failure retry to use PlanModel=MODEL_TEST_FLASH_NEXT, got %+v", sent)
 	}
 
-	// 3. Invalid JSON reply from Flash Lite -> retries once on schema.DefaultCoordinatorModel (MODEL_TEST_HYDROGEN_HIGH)!
+	// 3. Invalid JSON reply from Flash Lite -> retries once on schema.DefaultCoordinatorModel!
 	ls.enqueueReplies(supConv,
 		`Sorry, I am not sure what JSON format you want.`,
 		`{"answers":[{"question_index":0,"selected_option_ids":["opt2"],"write_in_response":"Coordinator JSON retry"}]}`,
@@ -2810,7 +2827,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	}
 	sent = ls.sentFor(supConv)
 	if len(sent) != 4 || sent[2].PlanModel != "MODEL_TEST_FLASH_LITE" || sent[3].PlanModel != "MODEL_TEST_HYDROGEN_HIGH" {
-		t.Fatalf("expected turn 3 MODEL_TEST_FLASH_LITE then retry MODEL_TEST_HYDROGEN_HIGH (%s), got sent=%+v", schema.DefaultCoordinatorModel, sent)
+		t.Fatalf("expected turn 3 flash-lite then retry MODEL_TEST_HYDROGEN_HIGH (%s), got sent=%+v", schema.DefaultCoordinatorModel, sent)
 	}
 }
 
@@ -2960,7 +2977,7 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	w2, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w2", Role: RoleWorker, Brief: "worker 2", StartParked: true,
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w2", Role: RoleWorker, Brief: "worker 2", StartParked: false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3083,5 +3100,86 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 	recMsg := sentRec[len(sentRec)-1].Prompt
 	if !strings.Contains(recMsg, "PURPOSE_TAIL_MARKER") || !strings.Contains(recMsg, "CRITERIA_TAIL_MARKER") {
 		t.Fatalf("recoverStalledActiveTask truncated Purpose/Criteria:\n%s", recMsg)
+	}
+}
+
+func TestSubmitRemoteWorkReport_ParksWorkerToWaiting(t *testing.T) {
+	ctx := context.Background()
+	ls := newFakeSwarmLS()
+	dir := t.TempDir()
+	mgr, err := NewManager(ls, dir, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	fed := &mockFedDispatcher{}
+	mgr.SetFederationDispatcher(fed)
+
+	coordConv := "coord-remote-park"
+	autoDisp := false
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Remote Park Test",
+		GoalPurpose:       "Verify remote Comlink worker returns to waiting after report",
+		CoordinatorConvID: coordConv,
+		AutoSettle:        true,
+		AutoDispatch:      &autoDisp,
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: coordConv,
+		Name:         "ver-r",
+		Role:         RoleVerifier,
+		Transport:    TransportComlink,
+		ComlinkPeer:  "peer-ver",
+		StartParked:  true,
+		Brief:        "remote verifier",
+	}); err != nil {
+		t.Fatalf("SpawnMember ver-r: %v", err)
+	}
+	if _, err := mgr.CreateTask(CreateTaskRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: coordConv,
+		Name:         "t_remote_1",
+		Purpose:      "run remotely",
+		Witnesses:    []string{"ver-r"},
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: coordConv,
+		Name:         "w-r",
+		Role:         RoleWorker,
+		Transport:    TransportComlink,
+		ComlinkPeer:  "peer-w1",
+		StartParked:  true,
+		Brief:        "remote worker",
+	}); err != nil {
+		t.Fatalf("SpawnMember w-r: %v", err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: coordConv,
+		TaskName:     "t_remote_1",
+		Assignee:     "w-r",
+		Witnesses:    []string{"ver-r"},
+	}); err != nil {
+		t.Fatalf("ClaimTask: %v", err)
+	}
+	gotSnap, ok := mgr.GetSwarm(snap.SwarmID)
+	if !ok || gotSnap.Members["w-r"].State != MemberStateWorking {
+		t.Fatalf("expected w-r state=working after remote ClaimTask, got %+v", gotSnap.Members["w-r"])
+	}
+
+	if _, err := mgr.SubmitRemoteWorkReportForGeneration(snap.SwarmID, "w-r", "t_remote_1", "done payload", "done summary", "output", nex.WorkCompleted, nil, 1); err != nil {
+		t.Fatalf("SubmitRemoteWorkReportForGeneration: %v", err)
+	}
+	gotSnap, ok = mgr.GetSwarm(snap.SwarmID)
+	if !ok || gotSnap.Members["w-r"].State != MemberStateWaiting || !gotSnap.Members["w-r"].WaitingExplicit {
+		t.Fatalf("expected w-r state=waiting (explicit=true) after remote report, got state=%q explicit=%v",
+			gotSnap.Members["w-r"].State, gotSnap.Members["w-r"].WaitingExplicit)
 	}
 }

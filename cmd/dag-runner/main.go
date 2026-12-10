@@ -22,6 +22,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -78,6 +79,7 @@ func main() {
 	if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
 		log.Fatalf("create pluginDataDir %q: %v", pluginDataDir, err)
 	}
+	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
 
 	// Load or create persisted 0600 HMAC key so binary restarts never invalidate
 	// in-flight PreToolUse caller signatures.
@@ -120,6 +122,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("init Nexum swarm manager: %v", err)
 	}
+	if regErr := swarmMgr.LoadAgentRegistry(pluginRoot); regErr != nil {
+		log.Printf("[dag-runner] warning: load agent registry from %q failed: %v", pluginRoot, regErr)
+	}
 	var comlinkBridge *comlinkbridge.Bridge
 	if cbCfg, enabled := comlinkbridge.ConfigFromEnv(); enabled {
 		cb, cbErr := comlinkbridge.Start(context.Background(), cbCfg, swarmMgr)
@@ -127,8 +132,9 @@ func main() {
 			log.Printf("[dag-runner] warning: comlink bridge unavailable (%v); continuing without Comlink federation/escalation", cbErr)
 		} else {
 			comlinkBridge = cb
-			log.Printf("[dag-runner] comlink_bridge connected number=%.16s... max_calls=%d owner_escalation=%v",
-				cb.Number, cb.MaxCalls, cbCfg.OwnerContact != "")
+			gitRefRemote := strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkGitRemote))
+			log.Printf("[dag-runner] comlink_bridge connected number=%.16s... max_calls=%d owner_escalation=%v git_ref_remote=%q",
+				cb.Number, cb.MaxCalls, cbCfg.OwnerContact != "", gitRefRemote)
 		}
 	}
 	var closeOnce sync.Once
@@ -146,6 +152,17 @@ func main() {
 	defer shutdownSwarms("exit")
 	mgr.SetSwarmManager(swarmMgr)
 
+	var execIssuer *execauth.Issuer
+	if iss, iErr := execauth.NewIssuer(hmacKey); iErr == nil {
+		if prevToken != "" && !prevExpiresAt.IsZero() {
+			iss.SetPreviousKey(prevToken, prevExpiresAt)
+		}
+		execIssuer = iss
+		swarmMgr.SetExecAuthIssuer(execIssuer)
+	} else {
+		log.Printf("[dag-runner] warning: init NC-2 execauth issuer failed: %v", iErr)
+	}
+
 	mcpExec := &mcp.Executor{
 		Swarms:                 swarmMgr,
 		LS:                     ls,
@@ -153,6 +170,7 @@ func main() {
 		HMACKey:                hmacKey,
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
+		ExecAuth:               execIssuer,
 	}
 
 	srv := server.New(server.Config{
@@ -174,6 +192,7 @@ func main() {
 		log.Fatalf("listen 127.0.0.1:%d: %v", port, err)
 	}
 	actualPort := ln.Addr().(*net.TCPAddr).Port
+	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
 
 	rt := mcp.RuntimeInfo{
 		Port:                   actualPort,
@@ -201,27 +220,39 @@ func main() {
 	}
 
 	// Watch binary mtime/size and optional .runtime_version file so local rebuilds
-	// and staged runtime updates trigger a graceful WAL drain & restart.
+	// and decoupled BinFS/release promotions trigger a graceful WAL drain & restart.
 	stopWatcher := make(chan struct{})
 	var stopWatcherOnce sync.Once
 	closeWatcher := func() { stopWatcherOnce.Do(func() { close(stopWatcher) }) }
+	var shutdownOnce sync.Once
+	shutdownDone := make(chan struct{})
+	initiateShutdown := func(reason string, timeout time.Duration) {
+		shutdownOnce.Do(func() {
+			defer close(shutdownDone)
+			closeWatcher()
+			srv.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			_ = httpSrv.Shutdown(ctx)
+			shutdownSwarms(reason)
+		})
+	}
 	runtimeVersionPath := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_VERSION_FILE"))
 	if runtimeVersionPath == "" && pluginRoot != "" {
 		runtimeVersionPath = filepath.Join(pluginRoot, ".runtime_version")
 	}
-	go watchSelfBinary(stopWatcher, runtimeVersionPath, httpSrv, srv.Close, func() { shutdownSwarms("binary_reload") })
+	go watchSelfBinary(stopWatcher, runtimeVersionPath, func() { initiateShutdown("binary_reload", 3*time.Second) })
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	go func() {
-		sig := <-sigCh
-		closeWatcher()
-		log.Printf("[dag-runner] shutdown_signal signal=%s", sig.String())
-		srv.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
-		shutdownSwarms("signal:" + sig.String())
+		select {
+		case sig := <-sigCh:
+			log.Printf("[dag-runner] shutdown_signal signal=%s", sig.String())
+			initiateShutdown("signal:"+sig.String(), 5*time.Second)
+		case <-shutdownDone:
+		}
 	}()
 
 	bootMS := time.Since(bootStart).Milliseconds()
@@ -230,15 +261,20 @@ func main() {
 		prevPID = prevRT.PID
 	}
 	counts := swarmMgr.SwarmCounts()
-	log.Printf("[dag-runner] listening on http://127.0.0.1:%d boot_ms=%d backend=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
-		actualPort, bootMS, backendMode, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
+	sqliteLayout := "n/a"
+	if backendMode == swarm.StoreBackendSQLite {
+		sqliteLayout = swarm.SQLiteLayoutFromEnv()
+	}
+	log.Printf("[dag-runner] listening on http://127.0.0.1:%d boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
+		actualPort, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		closeWatcher()
+		srv.Close()
 		shutdownSwarms("serve_error")
 		log.Fatalf("serve failed: %v", err)
 	}
-	closeWatcher()
-	shutdownSwarms("server_closed")
+	initiateShutdown("server_closed", 5*time.Second)
+	<-shutdownDone
 }
 
 func readPreviousRuntime(pluginDataDir, dataDir string) *mcp.RuntimeInfo {
@@ -290,7 +326,7 @@ func logDiskErr(op, path string, err error) {
 	log.Printf("[dag-runner] warning: %s path=%q err=%v", op, path, err)
 }
 
-func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.Server, beforeShutdown func(), onReload func()) {
+func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, onTrigger func()) {
 	exe := strings.TrimSpace(os.Getenv("NECTERE_WATCH_BINARY"))
 	var exeErr error
 	if exe == "" {
@@ -305,14 +341,8 @@ func watchSelfBinary(stop <-chan struct{}, runtimeVersionPath string, srv *http.
 		return
 	}
 	trigger := func() {
-		if beforeShutdown != nil {
-			beforeShutdown()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = srv.Shutdown(ctx)
-		cancel()
-		if onReload != nil {
-			onReload()
+		if onTrigger != nil {
+			onTrigger()
 		}
 	}
 	ticker := time.NewTicker(15 * time.Second)
@@ -359,4 +389,109 @@ func readRuntimeVersionStamp(path string) (string, bool) {
 		return "", false
 	}
 	return line, true
+}
+
+func nectereEnvCandidatePaths(pluginDataDir, dataDir string) []string {
+	var paths []string
+	seen := make(map[string]struct{}, 3)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		paths = append(paths, clean)
+	}
+	if pluginDataDir != "" {
+		add(filepath.Join(pluginDataDir, "nectere.env"))
+	}
+	if dataDir != "" {
+		add(filepath.Join(dataDir, "nectere.env"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		add(filepath.Join(home, ".config", "antigravity", "hub.env"))
+	}
+	return paths
+}
+
+func isSafeNectereEnvKey(k string) bool {
+	if !strings.HasPrefix(k, "NECTERE_") || len(k) <= len("NECTERE_") || len(k) > 96 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// loadNectereEnvFiles fills unset NECTERE_* environment variables from optional
+// runtime env files (e.g. ~/.config/antigravity/hub.env or <pluginDataDir>/nectere.env)
+// so binary hot-reloads pick up newly added Nectere settings without restarting
+// the parent Antigravity hub service. Already-set process env vars always win.
+func loadNectereEnvFiles(paths []string) {
+	const maxEnvFileBytes = 64 * 1024
+	hintTarget := "${PLUGIN_DATA}/nectere.env"
+	if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
+		hintTarget = paths[0]
+	}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+				target := hintTarget
+				if target == p {
+					target = "${PLUGIN_DATA}/nectere.env"
+				}
+				log.Printf("[dag-runner] sandbox_hint: cannot read %s (%v); place NECTERE_* overrides in %s instead", p, err, target)
+			}
+			continue
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		if len(raw) > maxEnvFileBytes {
+			raw = raw[:maxEnvFileBytes]
+		}
+		var loaded []string
+		for _, rawLine := range strings.Split(string(raw), "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "export ") {
+				line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+			}
+			eq := strings.IndexByte(line, '=')
+			if eq <= 0 {
+				continue
+			}
+			key := strings.TrimSpace(line[:eq])
+			if !isSafeNectereEnvKey(key) {
+				continue
+			}
+			if _, exists := os.LookupEnv(key); exists {
+				continue
+			}
+			val := strings.TrimSpace(line[eq+1:])
+			if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+				val = val[1 : len(val)-1]
+			}
+			if val == "" {
+				continue
+			}
+			if err := os.Setenv(key, val); err == nil {
+				loaded = append(loaded, key)
+			}
+		}
+		if len(loaded) > 0 {
+			log.Printf("[dag-runner] loaded %d NECTERE_* env default(s) from %s: %s", len(loaded), p, strings.Join(loaded, ", "))
+		}
+	}
 }

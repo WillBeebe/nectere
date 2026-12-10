@@ -3,7 +3,7 @@
   "args": [],
   "restart_policy": "always",
   "display_name": "Nectere",
-  "description": "Nectere: Interactive Nexum v2.4.1 Swarm and Zero-HITL Composable Multi-Agent DAG orchestrator with Two-Plane Board, sealed Paillier Accords, isolated git worktrees, Peer Workspace Bus, and live offline proof verification.",
+  "description": "Nectere v1.0.0: Interactive Nexum v3.0.2 Swarm (38 agents, 27 MCP tools, 12 binaries) and Zero-HITL Composable Multi-Agent DAG orchestrator with Two-Plane Board, Comlink v3 mesh federation, SEP-1865 MCP Apps, @nectere context provider, 3072-bit & (t,n)-Threshold Paillier Accords, isolated git worktrees, Peer Workspace Bus, and live offline proof verification.",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "Nectere",
@@ -17,7 +17,8 @@
         "path": "/?view=aux",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
         "title": "Nectere",
-        "show_in_toolbar": true
+        "show_in_toolbar": true,
+        "hide_floating_composer": true
       }
     ]
   },

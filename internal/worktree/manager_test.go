@@ -567,6 +567,20 @@ func TestGitFlagsAndRepoIdentity(t *testing.T) {
 		t.Fatalf("clone identity mismatch: cloneCommon=%q common=%q cloneFP=%q fp=%q", cloneCommon, common, cloneFP, fp)
 	}
 
+	// Machine-local `git stash push -u` creates a zero-parent untracked-files commit
+	// under refs/stash; RepoIdentity MUST ignore refs/stash so fingerprints stay identical.
+	if err := os.WriteFile(filepath.Join(cloneDir, "local-untracked.tmp"), []byte("stash-me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, cloneDir, "stash", "push", "-u", "-m", "untracked-stash-probe")
+	_, _, _, _, stashedFP, err := RepoIdentity(ctx, cloneDir)
+	if err != nil {
+		t.Fatalf("RepoIdentity(clone after stash -u): %v", err)
+	}
+	if stashedFP != fp {
+		t.Fatalf("git stash -u poisoned RepoIdentity fingerprint: got %q want %q", stashedFP, fp)
+	}
+
 	// Multi-root repository hashes sorted root commits joined with commas.
 	runGitTest(t, cloneDir, "checkout", "--orphan", "second-root")
 	runGitTest(t, cloneDir, "rm", "-rf", ".")
@@ -2313,9 +2327,10 @@ func TestWorktreeSymlinkedBaseDirAndRepo(t *testing.T) {
 		t.Fatalf("expected ErrHasActiveChildren on legacy symlinked metadata, got %v", err)
 	}
 
-	// Removing child then parent succeeds and prunes both empty swarm parent dirs under realBase/worktrees.
-	if _, err := restarted.Remove(ctx, childWT.RepoRoot, childWT.Path, childWT.BaseCommit, false); err != nil {
-		t.Fatalf("Remove childWT: %v", err)
+	// Removing child via unresolved symlink path and then parent succeeds and prunes both empty swarm parent dirs under realBase/worktrees.
+	unresolvedChildPath := filepath.Join(wtBase, childSwarm, "child")
+	if _, err := restarted.Remove(ctx, repoLink, unresolvedChildPath, childWT.BaseCommit, false); err != nil {
+		t.Fatalf("Remove childWT via unresolved symlink path: %v", err)
 	}
 	if _, err := restarted.Remove(ctx, parentWT.RepoRoot, parentWT.Path, parentWT.BaseCommit, false); err != nil {
 		t.Fatalf("Remove parentWT: %v", err)
@@ -2324,5 +2339,36 @@ func TestWorktreeSymlinkedBaseDirAndRepo(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(realBase, "worktrees", sw)); !os.IsNotExist(err) {
 			t.Fatalf("expected empty swarm dir %q to be pruned across symlinked baseDir, stat err=%v", sw, err)
 		}
+	}
+}
+
+func TestWorktreeValidationAndFailClosedGuards(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	mgr := NewManager(filepath.Join(t.TempDir(), "wt"))
+
+	wt, err := mgr.Create(ctx, repo, "swm-20261208-000000-ee55ff66", "guard")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Leading '-' in baseCommit must be rejected by Inspect and Remove (flag-injection guard).
+	if _, err := mgr.Inspect(ctx, wt.Path, "--output=/tmp/evil"); err == nil {
+		t.Fatalf("expected Inspect to reject flag-like baseCommit")
+	}
+	if _, err := mgr.Remove(ctx, wt.RepoRoot, wt.Path, "--output=/tmp/evil", false); err == nil {
+		t.Fatalf("expected Remove to reject flag-like baseCommit")
+	}
+	// Empty wtPath must be rejected even with force=true.
+	if _, err := mgr.Remove(ctx, wt.RepoRoot, "   ", wt.BaseCommit, true); err == nil {
+		t.Fatalf("expected Remove to reject empty wtPath")
+	}
+	// Non-git existing directory must fail closed on Remove(force=false) instead of proceeding past inspect.
+	nonGitDir := t.TempDir()
+	if _, err := mgr.Remove(ctx, wt.RepoRoot, nonGitDir, wt.BaseCommit, false); err == nil {
+		t.Fatalf("expected Remove(force=false) on non-git dir to fail closed")
+	}
+	if _, err := mgr.Remove(ctx, wt.RepoRoot, wt.Path, wt.BaseCommit, false); err != nil {
+		t.Fatalf("clean Remove failed: %v", err)
 	}
 }

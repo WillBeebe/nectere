@@ -10,13 +10,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const defaultChildCompletionPollInterval = 200 * time.Millisecond
@@ -32,7 +34,7 @@ type InboundDaemonOptions struct {
 	CompletionPollInterval time.Duration // <= 0 uses 200ms; < 0 disables background watcher
 	Clock                  func() time.Time
 
-	// LS is the local Language Server client used by the default async
+	// LS is the local Antigravity Language Server client used by the default async
 	// inbound task and review execution runners when custom hooks are nil.
 	LS lsclient.API
 	// TaskTimeout bounds one inbound remote worker/verifier execution (default
@@ -62,6 +64,7 @@ type InboundDaemonOptions struct {
 	OnInboundAccordVoteRequest func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
 	OnInboundBoardDelta        func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
 	OnRemoteArtifactReceived   func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
+	OnPeerProfile              func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
 }
 
 // RemoteChildDispatchPayload is the optional structured wrapper carried in
@@ -309,37 +312,61 @@ func (h *InboundDaemonHandler) Close() {
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:          h.HandleTaskDispatch,
-		OnReviewRequest:         h.HandleReviewRequest,
-		OnWorkReportCodeSync:    h.HandleWorkReportCodeSync,
-		OnChildSwarmDispatch:    h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:       h.HandleChildSwarmPrune,
-		OnChildRollupReturn:     h.HandleChildRollupReturn,
-		OnBlackboardPromote:     h.HandleBlackboardPromote,
-		OnAccordVoteRequest:     h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:      h.HandleAccordVoteSubmit,
-		OnBoardDelta:            h.HandleBoardDelta,
-		OnHostCapacity:          h.HandleHostCapacity,
-		OnRemoteTokenUsage:      h.HandleRemoteTokenUsage,
+		OnTaskDispatch:         h.HandleTaskDispatch,
+		OnReviewRequest:        h.HandleReviewRequest,
+		OnWorkReportCodeSync:   h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:   h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:      h.HandleChildSwarmPrune,
+		OnChildRollupReturn:    h.HandleChildRollupReturn,
+		OnBlackboardPromote:    h.HandleBlackboardPromote,
+		OnAccordVoteRequest:    h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:     h.HandleAccordVoteSubmit,
+		OnBoardDelta:           h.HandleBoardDelta,
+		OnHostCapacity:         h.HandleHostCapacity,
+		OnRemoteTokenUsage:     h.HandleRemoteTokenUsage,
 		OnRepoSyncProbe:         h.HandleRepoSyncProbe,
 		OnRepoSyncProbeWithURIs: h.HandleRepoSyncProbeWithURIs,
-		OnTransferComplete:      h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:     h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:   h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:      h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:   h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:   h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline:  h.HandleWorkspacePeerOffline,
+		OnTransferComplete:     h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:    h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:  h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:     h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:  h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:  h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline: h.HandleWorkspacePeerOffline,
+		OnPeerProfile:          h.HandlePeerProfile,
 	}
+}
+
+// HandlePeerProfile forwards verified introduction.Profile updates from FederationBridge's
+// peer capability directory to any registered daemon hook.
+func (h *InboundDaemonHandler) HandlePeerProfile(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool) {
+	if h == nil || h.opts.OnPeerProfile == nil {
+		return
+	}
+	h.opts.OnPeerProfile(ctx, peerNumber, profile, verified)
+}
+
+// ListFederationPeers exposes FederationBridge's ranked live peer capability directory safely.
+func (h *InboundDaemonHandler) ListFederationPeers(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
+	if h == nil || h.fed == nil {
+		return []swarm.FederationPeerInfo{}, nil
+	}
+	return h.fed.ListFederationPeers(ctx, req)
 }
 
 // LocalCapacity computes live daemon HostCapacity from *swarm.Manager for host_hello
 // and 15s host_heartbeat advertisements.
 func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	maxLocal := swarm.MaxLocalActiveFromEnv()
+	var memStats runtime.MemStats
+	runtime.ReadMemStats(&memStats)
 	capInfo := HostCapacity{
 		MaxLocalWorkers: maxLocal,
 		FreeSlots:       maxLocal,
+		RSSBytes:        memStats.Sys,
+		WakeP95Ms:       estimateDurationHistP95Ms(telemetry.Default().Wake.Snapshot().WakeToStep),
+		RoleHint:        strings.TrimSpace(os.Getenv(EnvHostRoleHint)),
+		UpdatedAt:       time.Now().UTC(),
 	}
 	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
 		capInfo.SupportsGitRefRemote = true
@@ -360,6 +387,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 			capInfo.FamilyQuotaPct = famPct
 		}
 	}
+	activeSwarms := 0
 	activeWorkers := 0
 	var allConvs []string
 	seenConv := make(map[string]struct{})
@@ -367,6 +395,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		if snap == nil || snap.Status != swarm.SwarmStatusActive {
 			continue
 		}
+		activeSwarms++
 		for _, mem := range snap.Members {
 			if mem == nil || mem.State == swarm.MemberStateKilled {
 				continue
@@ -382,6 +411,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 			}
 		}
 	}
+	capInfo.ActiveSwarms = activeSwarms
 	capInfo.ActiveWorkers = activeWorkers
 	if activeWorkers < maxLocal {
 		capInfo.FreeSlots = maxLocal - activeWorkers
@@ -1525,7 +1555,7 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbeWithURIs(ctx context.Context, 
 	if repoDir == "" {
 		return nil, nil
 	}
-	fp, tips, err := RepoTips(ctx, repoDir, MaxRepoSyncTips)
+	fp, tips, err := RepoTips(ctx, repoDir, MaxRepoSyncTipsFromEnv())
 	if err != nil {
 		return nil, err
 	}

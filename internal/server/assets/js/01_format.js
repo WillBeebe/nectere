@@ -149,24 +149,210 @@
       .trim();
   }
 
+  const ELEMENT_MODEL_MAP = Object.freeze({
+    h: Object.freeze({ key: 'h', tone: 'h', symbol: 'H', atomicNum: 1, name: 'Hydrogen' }),
+    he: Object.freeze({ key: 'he', tone: 'ne', symbol: 'He', atomicNum: 2, name: 'Helium' }),
+    li: Object.freeze({ key: 'li', tone: 'h', symbol: 'Li', atomicNum: 3, name: 'Lithium' }),
+    b: Object.freeze({ key: 'b', tone: 'c', symbol: 'B', atomicNum: 5, name: 'Boron' }),
+    c: Object.freeze({ key: 'c', tone: 'c', symbol: 'C', atomicNum: 6, name: 'Carbon' }),
+    ne: Object.freeze({ key: 'ne', tone: 'ne', symbol: 'Ne', atomicNum: 10, name: 'Neon' }),
+    si: Object.freeze({ key: 'si', tone: 'c', symbol: 'Si', atomicNum: 14, name: 'Silicon' }),
+    ar: Object.freeze({ key: 'ar', tone: 'ar', symbol: 'Ar', atomicNum: 18, name: 'Argon' }),
+    ti: Object.freeze({ key: 'ti', tone: 'ar', symbol: 'Ti', atomicNum: 22, name: 'Titanium' }),
+    ga: Object.freeze({ key: 'ga', tone: 'ar', symbol: 'Ga', atomicNum: 31, name: 'Gallium' }),
+    kr: Object.freeze({ key: 'kr', tone: 'ne', symbol: 'Kr', atomicNum: 36, name: 'Krypton' }),
+    xe: Object.freeze({ key: 'xe', tone: 'ne', symbol: 'Xe', atomicNum: 54, name: 'Xenon' }),
+    'flash-lite': Object.freeze({ key: 'flash-next', tone: 'lite', symbol: '⚡', atomicNum: '', name: 'Flash Lite' }),
+    pro: Object.freeze({ key: 'pro', tone: 'pro', symbol: '✦', atomicNum: '', name: 'Pro' }),
+    'flash-next': Object.freeze({ key: 'flash-next', tone: 'flash', symbol: '⚡', atomicNum: '', name: 'Flash' }),
+  });
+
+  function isDefaultModelPlaceholderText(s) {
+    const lower = String(s || '').trim().toLowerCase();
+    return !lower || lower === 'default' || lower === 'default model' || lower === 'agent default' || lower === 'unknown';
+  }
+
+  function resolveDisplayFromModelObject(model, models) {
+    const modelList = Array.isArray(models) ? models : N.state?.models;
+    const meta = resolveModelMeta(modelList, model.model_enum, model.model_label || model.label, model.bucket_id);
+    const candidates = [
+      model.model_label,
+      model.label,
+      meta?.label,
+      model.model_requested,
+      model.model,
+      model.resolved_model,
+    ];
+    for (const c of candidates) {
+      const s = String(c || '').trim();
+      if (isDefaultModelPlaceholderText(s)) continue;
+      if (s.toLowerCase().startsWith('model_placeholder_')) continue;
+      return s;
+    }
+    const rawEnum = String(model.model_enum || '').trim();
+    if (rawEnum && !rawEnum.toLowerCase().startsWith('model_placeholder_')) {
+      return rawEnum;
+    }
+    return '';
+  }
+
+  function compactModelTag(model, models) {
+    const modelList = Array.isArray(models) ? models : N.state?.models;
+    if (model && typeof model === 'object') {
+      model = resolveDisplayFromModelObject(model, modelList);
+    }
+    const raw = String(model || '').trim();
+    if (isDefaultModelPlaceholderText(raw)) {
+      return '';
+    }
+    const lower = raw.toLowerCase();
+    if (lower.startsWith('model_placeholder_')) {
+      const meta = resolveModelMeta(modelList, raw, '');
+      return meta?.label ? compactModelTag(meta.label, modelList) : '';
+    }
+    const norm = lower.replace(/[_-]+/g, ' ');
+    if (/\bopus\b/.test(norm)) return 'opus';
+    if (/\bsonnet\b/.test(norm)) return 'sonnet';
+    if (/\bhydrogen\b|\bhydro\b/.test(norm)) return 'hydro';
+    if (/\bneon\b/.test(norm)) return 'neon';
+    if (/\b(?:flash\s*)?lite\b/.test(norm)) return 'lite';
+    if (/\bflash\b/.test(norm)) return 'flash';
+    if (/\bpro\b/.test(norm)) return 'pro';
+    const short = shortModelLabel(raw).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!short || short.toLowerCase() === 'default') return '';
+    return short.length > 7 ? trim(short, 7) : short;
+  }
+
+  function matchElementModelEntry(fullLabel, enumHint) {
+    const norm = String(fullLabel || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+    const enumNorm = String(enumHint || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+    const hay = `${norm} ${enumNorm}`.trim();
+    if (!hay) return null;
+
+    // 3P / non-Google markers always map to 3p text-pill fallback.
+    if (/\b(?:claude|opus|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b/.test(hay) ||
+        /\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) {
+      return { key: '3p', tone: '3p', symbol: '', atomicNum: '' };
+    }
+
+    if (/\bflash\s*lite\b|\blite\b/.test(hay)) return ELEMENT_MODEL_MAP['flash-lite'];
+    if (/\bpro\b/.test(hay)) return ELEMENT_MODEL_MAP.pro;
+    if (/\bflash\b/.test(hay)) return ELEMENT_MODEL_MAP['flash-next'];
+
+    // Strip tier/version suffixes so exact elemental symbols (e.g. "H", "Ne", "Ti") match cleanly
+    // without false positives from "(High)" or "Gemini 4".
+    const stem = norm
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\b(?:low|medium|med|high|xhigh|max|highest)\b/g, ' ')
+      .replace(/\bgemini\b/g, ' ')
+      .replace(/\b\d+(?:\.\d+)?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (/\bhydrogen\b|\bhydro\b/.test(hay) || stem === 'h') return ELEMENT_MODEL_MAP.h;
+    if (/\bneon\b/.test(hay) || stem === 'ne') return ELEMENT_MODEL_MAP.ne;
+    if (/\bcarbon\b/.test(hay) || stem === 'c') return ELEMENT_MODEL_MAP.c;
+    if (/\bargon\b/.test(hay) || stem === 'ar') return ELEMENT_MODEL_MAP.ar;
+    if (/\bhelium\b/.test(hay) || stem === 'he') return ELEMENT_MODEL_MAP.he;
+    if (/\blithium\b/.test(hay) || stem === 'li') return ELEMENT_MODEL_MAP.li;
+    if (/\bboron\b/.test(hay) || stem === 'b') return ELEMENT_MODEL_MAP.b;
+    if (/\bsilicon\b/.test(hay) || stem === 'si') return ELEMENT_MODEL_MAP.si;
+    if (/\btitanium\b/.test(hay) || stem === 'ti') return ELEMENT_MODEL_MAP.ti;
+    if (/\bgallium\b/.test(hay) || stem === 'ga') return ELEMENT_MODEL_MAP.ga;
+    if (/\bkrypton\b/.test(hay) || stem === 'kr') return ELEMENT_MODEL_MAP.kr;
+    if (/\bxenon\b/.test(hay) || stem === 'xe') return ELEMENT_MODEL_MAP.xe;
+
+    return { key: '3p', tone: '3p', symbol: '', atomicNum: '' };
+  }
+
+  function resolveModelBadge(modelDisplay, models, pack) {
+    const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'elements').trim().toLowerCase();
+    const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'elements';
+    const modelList = Array.isArray(models) ? models : N.state?.models;
+
+    let fullLabel = '';
+    let enumHint = '';
+    if (modelDisplay && typeof modelDisplay === 'object') {
+      enumHint = String(modelDisplay.model_enum || '').trim();
+      fullLabel = resolveDisplayFromModelObject(modelDisplay, modelList);
+    } else {
+      const raw = String(modelDisplay || '').trim();
+      if (!isDefaultModelPlaceholderText(raw)) {
+        if (/^model_placeholder_/i.test(raw)) {
+          enumHint = raw;
+          const meta = resolveModelMeta(modelList, raw, '');
+          fullLabel = (meta?.label && !isDefaultModelPlaceholderText(meta.label)) ? meta.label : '';
+        } else {
+          const meta = resolveModelMeta(modelList, '', raw);
+          enumHint = String(meta?.model_enum || '').trim();
+          fullLabel = (meta?.label && !isDefaultModelPlaceholderText(meta.label)) ? meta.label : raw;
+        }
+      }
+    }
+
+    if (!fullLabel) {
+      return {
+        sig: `${resolvedPack}:::`,
+        pack: resolvedPack,
+        kind: 'pill',
+        key: '',
+        tone: '',
+        symbol: '',
+        atomicNum: '',
+        text: '',
+        fullLabel: '',
+      };
+    }
+
+    const spec = matchElementModelEntry(fullLabel, enumHint) || { key: '3p', tone: '3p', symbol: '', atomicNum: '' };
+    const key = spec.key || '3p';
+    const tone = spec.tone || '3p';
+    const symbol = spec.symbol || '';
+    const atomicNum = spec.atomicNum ?? '';
+    const text = compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7);
+
+    let kind;
+    if (resolvedPack === 'text' || tone === '3p' || !key) {
+      kind = 'pill';
+    } else if (key === 'pro') {
+      kind = 'pro';
+    } else if (key === 'flash-next') {
+      kind = 'flash-next';
+    } else {
+      kind = 'element';
+    }
+
+    return {
+      sig: `${resolvedPack}:${key}:${tone}:${text}`,
+      pack: resolvedPack,
+      kind,
+      key,
+      tone,
+      symbol,
+      atomicNum,
+      text,
+      fullLabel,
+    };
+  }
+
   function shortBucketLabel(bucketId) {
     const raw = String(bucketId || '').trim();
     if (!raw) return '';
     const lower = raw.toLowerCase();
-    let label = raw;
-    if (lower.startsWith('unmapped:') || lower.startsWith('tier:') || lower.startsWith('cluster:')) {
+    const map = {
+      'gemini-2.5-flash-lite': 'flash-lite',
+      'gemini-flash-next': 'flash-next',
+      'gemini-2.5-flash': 'flash',
+      'claude-dropdown': 'claude',
+      'shared-dynamic': 'shared',
+    };
+    if (map[lower]) return map[lower];
+    if (lower.startsWith('unmapped:')) {
       const segs = raw.split(':').filter(Boolean);
-      const prefix = segs[0].toLowerCase();
-      const nonNumeric = segs.slice(1).filter((s) => !/^\d+(?:\.\d+)?$/.test(s));
-      if (prefix === 'cluster') {
-        label = nonNumeric.length ? `cluster:${nonNumeric[nonNumeric.length - 1]}` : 'cluster';
-      } else {
-        label = nonNumeric.length ? nonNumeric[nonNumeric.length - 1] : (segs.length > 1 ? segs[segs.length - 1] : prefix);
-      }
+      return segs.length > 1 ? segs[segs.length - 1] : 'unmapped';
     }
-    const stripped = label.replace(/^(?:quota|bucket)[-_:/]+/i, '').trim();
-    if (stripped) label = stripped;
-    return trim(label, 18);
+    if (lower.startsWith('cluster:')) return 'cluster';
+    return raw;
   }
 
   function hasKnownQuota(m) {
@@ -309,9 +495,13 @@
     const raw = String(text || '').split('\n').filter((line) => !/^\s+(at\s+|\S+\.go:\d+)/.test(line)).join('\n');
     return raw
       .replace(/file:\/\/\/[^\s'",)]+/g, (m) => shortWorkspaceName(m))
-      .replace(/(?:\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, (m) => {
+      .replace(/(?:\/usr\/local\/google\/home|\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, (m) => {
         const segs = m.split('/').filter(Boolean);
         return segs.length > 2 ? `…/${segs.slice(-2).join('/')}` : '…';
+      })
+      .replace(/\/google\/src\/cloud\/[^\s'",):]+/g, (m) => {
+        const segs = m.split('/').filter(Boolean);
+        return `…/${segs.slice(-2).join('/')}`;
       })
       .trim();
   }
@@ -469,6 +659,9 @@
     formatRelativeAge,
     formatTokens,
     shortModelLabel,
+    ELEMENT_MODEL_MAP,
+    compactModelTag,
+    resolveModelBadge,
     shortBucketLabel,
     formatModelMetaCompact,
     formatModelOptionLabel,

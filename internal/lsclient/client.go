@@ -645,6 +645,8 @@ var publicLabelAliases = map[string]string{
 	"sonnet-5.5-medium":        "Claude Sonnet 5.5 (Medium)",
 	"sonnet-low":               "Claude Sonnet 5.5 (Low)",
 	"sonnet-5.5-low":           "Claude Sonnet 5.5 (Low)",
+	"flash-next":               "Gemini Flash Next",
+	"gemini-flash-next":        "Gemini Flash Next",
 	"flash-lite":               "Gemini Flash Lite",
 	"lite":                     "Gemini Flash Lite",
 }

@@ -27,16 +27,16 @@ const (
 	CodeSyncDirectionIn  = "in"
 	CodeSyncDirectionOut = "out"
 
-	EnvComlinkGitRemote         = "NECTERE_COMLINK_GIT_REMOTE"
-	EnvComlinkGitRefThresholdKB = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
-	DefaultGitRefThresholdKB    = 256
-	EnvComlinkMaxRepoTips       = "NECTERE_COMLINK_MAX_REPO_TIPS"
-	MaxRepoSyncTips             = 16
-	EnvComlinkDefaultGitDir     = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
-	EnvComlinkRepoRoots         = "NECTERE_COMLINK_REPO_ROOTS"
-	maxProbeWorkspaceURIs       = 8
-	maxRepoSearchRoots          = 16
-	maxRepoSearchEntries        = 64
+	EnvComlinkGitRemote          = "NECTERE_COMLINK_GIT_REMOTE"
+	EnvComlinkGitRefThresholdKB  = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
+	DefaultGitRefThresholdKB     = 256
+	EnvComlinkMaxRepoTips        = "NECTERE_COMLINK_MAX_REPO_TIPS"
+	MaxRepoSyncTips              = 16
+	EnvComlinkDefaultGitDir      = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
+	EnvComlinkRepoRoots          = "NECTERE_COMLINK_REPO_ROOTS"
+	maxProbeWorkspaceURIs        = 8
+	maxRepoSearchRoots           = 16
+	maxRepoSearchEntries         = 64
 )
 
 // RepoSearchRootsFromEnv returns deduplicated existing directory roots searched

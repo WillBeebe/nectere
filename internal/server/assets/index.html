@@ -88,10 +88,17 @@
         >
           <span id="freshness-dot" class="status-dot muted" aria-hidden="true"></span>
           <span id="freshness-label" class="freshness-label tnum">Connecting…</span>
+          <span id="freshness-mesh-badge" class="mesh-badge tnum hidden"></span>
         </button>
         <div id="freshness-popover" class="popover hidden" role="region" aria-label="Connection details">
           <div id="freshness-popover-body" class="popover-body muted-text">Checking sidecar connection…</div>
+          <div id="freshness-mesh-section" class="mesh-section hidden" aria-label="Comlink v2 mesh health">
+            <div id="freshness-mesh-summary" class="mesh-summary"></div>
+            <div id="freshness-mesh-alert" class="mesh-alert hidden" role="status"></div>
+            <div id="freshness-mesh-peers" class="mesh-peers-list"></div>
+          </div>
           <div class="popover-foot">
+            <button id="btn-popover-refresh-creds" type="button" class="btn-primary btn-sm hidden">Refresh credentials</button>
             <button id="btn-manual-sync" type="button" class="btn-ghost btn-sm">Sync now</button>
           </div>
         </div>
@@ -148,6 +155,7 @@
                 <div id="swarm-switcher-list" class="runs-list"></div>
               </div>
               <button id="sw-ov-goal-wide" type="button" class="goal-inline-btn hidden" aria-expanded="false"></button>
+              <span id="swarm-v3-badges" class="meta-row hidden" aria-label="Nexum v3 features"></span>
             </div>
 
             <div class="header-actions">
@@ -164,10 +172,24 @@
                 >⋯</button>
                 <div id="swarm-more-menu" class="popover menu-popover hidden" role="menu">
                   <button id="menu-swarm-details" type="button" class="menu-item" role="menuitem">Swarm details</button>
+                  <button id="menu-swarm-prune" type="button" class="menu-item danger hidden" role="menuitem">Prune branch…</button>
                   <button id="menu-swarm-finish" type="button" class="menu-item danger hidden" role="menuitem">Complete swarm…</button>
+                  <div class="menu-prefs-group" role="group" aria-label="Model icons">
+                    <span class="menu-prefs-label">Model icons</span>
+                    <div class="segmented" role="group" aria-label="Model icon pack">
+                      <button type="button" class="seg-btn active" data-pref-icon-pack="elements" aria-pressed="true">Elements</button>
+                      <button type="button" class="seg-btn" data-pref-icon-pack="physics" aria-pressed="false">Nerd #7</button>
+                      <button type="button" class="seg-btn" data-pref-icon-pack="text" aria-pressed="false">Text</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
+          </div>
+
+          <div id="swarm-lineage-bar" class="lineage-bar hidden">
+            <nav id="swarm-breadcrumb" class="breadcrumb-strip" aria-label="Swarm lineage"></nav>
+            <button id="btn-prune-branch" type="button" class="btn-danger-soft btn-sm hidden">Prune Branch</button>
           </div>
 
           <div id="swarm-detached-bar" class="detached-bar hidden">
@@ -224,6 +246,16 @@
               data-subtab="proofs"
               tabindex="-1"
             >Proofs</button>
+            <button
+              id="subtab-btn-blackboard"
+              type="button"
+              class="subtab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="subtab-blackboard"
+              data-subtab="blackboard"
+              tabindex="-1"
+            >Blackboard <span id="subtab-blackboard-badge" class="count-tag tnum">0</span></button>
           </nav>
 
           <!-- SUBTAB 1: OVERVIEW -->
@@ -323,6 +355,11 @@
               <datalist id="board-members-datalist"></datalist>
             </div>
 
+            <div id="board-facet-bar" class="board-facet-bar hidden">
+              <div id="board-channel-pills" class="facet-pills" role="group" aria-label="Filter by channel"></div>
+              <div id="board-thread-pills" class="facet-pills hidden" role="group" aria-label="Filter by thread"></div>
+            </div>
+
             <div id="board-window-bar" class="subtle-bar hidden">
               <span id="board-window-info" class="muted-text tnum"></span>
               <button id="btn-board-show-all" type="button" class="btn-link">Show all</button>
@@ -357,9 +394,35 @@
           <div id="subtab-proofs" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-proofs">
             <div id="proofs-bar" class="proofs-bar" role="status">
               <span id="proofs-summary-text" class="muted-text tnum">Checks signatures, artifact digests, and Accord tally proofs from disk.</span>
-              <button id="btn-run-verify" type="button" class="btn-ghost btn-sm">Verify proofs</button>
+              <div class="header-actions">
+                <button id="btn-verify-tree" type="button" class="btn-secondary btn-sm hidden">Verify Tree</button>
+                <button id="btn-run-verify" type="button" class="btn-ghost btn-sm">Verify proofs</button>
+              </div>
             </div>
+            <div id="proofs-v3-strip" class="meta-row hidden" aria-label="Nexum v3 verification summary"></div>
             <div id="proofs-list" class="proofs-list"></div>
+          </div>
+
+          <!-- SUBTAB 5: BLACKBOARD -->
+          <div id="subtab-blackboard" class="subtab-panel" role="tabpanel" aria-labelledby="subtab-btn-blackboard">
+            <div class="control-row">
+              <div id="bb-kind-pills" class="segmented" role="group" aria-label="Blackboard kind filter">
+                <button type="button" class="seg-btn active" data-bb-kind="" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-bb-kind="contract" aria-pressed="false">Contracts</button>
+                <button type="button" class="seg-btn" data-bb-kind="hazard" aria-pressed="false">Hazards</button>
+                <button type="button" class="seg-btn" data-bb-kind="finding" aria-pressed="false">Findings</button>
+                <button type="button" class="seg-btn" data-bb-kind="interface_reservation" aria-pressed="false">Interfaces</button>
+              </div>
+              <input
+                id="bb-filter-text"
+                type="search"
+                class="compact-search grow"
+                aria-label="Filter blackboard by domain, file, or text"
+                placeholder="Domain, file, or text…"
+              >
+              <button id="btn-bb-ancestors" type="button" class="btn-secondary btn-sm hidden" aria-pressed="true">Ancestors: On</button>
+            </div>
+            <div id="blackboard-list" class="blackboard-list"></div>
           </div>
         </div>
       </section>
@@ -409,6 +472,14 @@
                   <button id="menu-dag-coord" type="button" class="menu-item hidden" role="menuitem">Coordinator chat ↗</button>
                   <button id="menu-dag-edit" type="button" class="menu-item" role="menuitem">Open YAML ↗</button>
                   <button id="menu-dag-new" type="button" class="menu-item" role="menuitem">New pipeline in chat</button>
+                  <div class="menu-prefs-group" role="group" aria-label="Model icons">
+                    <span class="menu-prefs-label">Model icons</span>
+                    <div class="segmented" role="group" aria-label="Model icon pack">
+                      <button type="button" class="seg-btn active" data-pref-icon-pack="elements" aria-pressed="true">Elements</button>
+                      <button type="button" class="seg-btn" data-pref-icon-pack="physics" aria-pressed="false">Nerd #7</button>
+                      <button type="button" class="seg-btn" data-pref-icon-pack="text" aria-pressed="false">Text</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

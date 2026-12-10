@@ -1,6 +1,6 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { qs } = N.fmt;
+  const { qs, esc, trim, redactPaths } = N.fmt;
 
   let toastSeq = 0;
   function showToast(message, opts = {}) {
@@ -68,6 +68,114 @@
   let authExpired = false;
   let outageMessage = '';
 
+  function isCredentialErrorText(msg) {
+    const text = String(msg || '').trim();
+    if (!text) return false;
+    return /auth[_-]?err|unauthoriz|cred|gcert|loas|fido2?|ssh|token|cert|expired|hello_unverified|permission\s*denied|\b401\b|\b403\b/i.test(text);
+  }
+
+  function compactPeerId(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return 'peer';
+    if (s.length <= 16) return s;
+    if (/^[a-z0-9]{24,}$/i.test(s)) return `${s.slice(0, 8)}…${s.slice(-4)}`;
+    return trim(s, 18);
+  }
+
+  function isPeerOnline(p) {
+    if (!p || typeof p !== 'object') return false;
+    if (p.online === true) return true;
+    return String(p.state || '').toLowerCase() === 'online';
+  }
+
+  function isPeerAuthError(p) {
+    if (!p || typeof p !== 'object') return false;
+    if (isCredentialErrorText(p.state) || isCredentialErrorText(p.ineligible_reason) || isCredentialErrorText(p.error)) {
+      return true;
+    }
+    return isPeerOnline(p) && p.hello_verified === false;
+  }
+
+  function isPeerDegraded(p) {
+    if (!p || typeof p !== 'object') return false;
+    if (!isPeerOnline(p)) return true;
+    if (isPeerAuthError(p)) return true;
+    const st = String(p.state || '').toLowerCase();
+    if (st && st !== 'online') return true;
+    const reason = String(p.ineligible_reason || '').toLowerCase();
+    return (
+      reason === 'stale_capacity' ||
+      reason === 'hello_unverified' ||
+      reason === 'no_circuit' ||
+      reason.startsWith('circuit_') ||
+      reason.startsWith('proto_')
+    );
+  }
+
+  function formatPeerDisplayName(p) {
+    const hostLabel = String(p?.host_label || p?.profile_name || '').trim();
+    const shortId = String(p?.peer_short_id || compactPeerId(p?.peer_number || p?.peer_pub_id || '')).trim();
+    return {
+      hostLabel,
+      shortId,
+      primary: hostLabel || shortId || 'peer',
+      showIdChip: Boolean(hostLabel && shortId && hostLabel !== shortId),
+    };
+  }
+
+  function computeFederationSummary() {
+    const st = N.state || {};
+    const snap = st.federationMesh;
+    const errText = String(st.federationError || '').trim();
+    const configured = Boolean(snap && snap.configured);
+    const peers = Array.isArray(snap?.peers) ? snap.peers : [];
+    const totalCount = Math.max(Number(snap?.count || 0), peers.length);
+    const onlineCount = peers.length
+      ? peers.filter(isPeerOnline).length
+      : Number(snap?.eligible_count || 0);
+    const eligibleCount = Number(snap?.eligible_count ?? peers.filter((p) => p && p.eligible).length);
+    const degradedPeers = peers.filter(isPeerDegraded);
+    const hasAuthError = isCredentialErrorText(errText) || peers.some(isPeerAuthError);
+    const hasOfflineOrDegraded = configured && ((totalCount > 0 && onlineCount < totalCount) || degradedPeers.length > 0);
+    const dualLaneEnabled = Boolean(snap?.dual_lane_enabled);
+    const outcomesNegotiated = Boolean(snap?.outcomes_negotiated);
+    const gitRefPeers = peers.filter((p) => Boolean(p && (p.supports_git_ref_remote || p.git_ref))).length;
+    const gitRefSupported = Boolean(snap?.git_ref_enabled || gitRefPeers > 0);
+    const degraded = configured && (hasAuthError || hasOfflineOrDegraded || Boolean(errText));
+    const needsCredRefresh = authExpired || (configured && (hasAuthError || hasOfflineOrDegraded)) || (!configured && isCredentialErrorText(errText));
+    return {
+      configured,
+      snap,
+      peers,
+      totalCount,
+      onlineCount,
+      eligibleCount,
+      degradedPeers,
+      errText,
+      hasAuthError,
+      hasOfflineOrDegraded,
+      dualLaneEnabled,
+      outcomesNegotiated,
+      gitRefPeers,
+      gitRefSupported,
+      degraded,
+      needsCredRefresh,
+    };
+  }
+
+  function describeMeshDegradation(mesh) {
+    if (mesh.errText) return redactPaths(mesh.errText);
+    const details = mesh.degradedPeers.slice(0, 2).map((p) => {
+      const name = formatPeerDisplayName(p).primary;
+      const reason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
+      return `${name}: ${reason}`;
+    });
+    if (mesh.degradedPeers.length > 2) {
+      details.push(`+${mesh.degradedPeers.length - 2} more`);
+    }
+    return details.join(', ');
+  }
+
   function syncConnectionBanner() {
     const banner = qs('connection-banner');
     const text = qs('connection-banner-text');
@@ -75,7 +183,10 @@
     const retryBtn = qs('btn-retry-connection');
     if (!banner || !text) return;
 
+    const mesh = computeFederationSummary();
+
     if (authExpired) {
+      banner.className = 'inline-banner err';
       text.textContent = 'Session credentials expired. Refresh credentials to resume live updates.';
       refreshBtn?.classList.remove('hidden');
       retryBtn?.classList.add('hidden');
@@ -83,24 +194,208 @@
       return;
     }
     if (outageMessage) {
+      banner.className = 'inline-banner err';
       text.textContent = outageMessage;
-      refreshBtn?.classList.add('hidden');
+      refreshBtn?.classList.toggle('hidden', !(mesh.needsCredRefresh || isCredentialErrorText(outageMessage)));
       retryBtn?.classList.remove('hidden');
       banner.classList.remove('hidden');
       return;
     }
-    banner.classList.add('hidden');
+    if (mesh.degraded || (!mesh.configured && isCredentialErrorText(mesh.errText))) {
+      const detail = describeMeshDegradation(mesh);
+      const isErr = mesh.hasAuthError || (mesh.totalCount > 0 && mesh.onlineCount === 0);
+      banner.className = isErr ? 'inline-banner err' : 'inline-banner warn';
+      if (mesh.hasAuthError) {
+        text.textContent = detail
+          ? `Comlink mesh credential or circuit auth error (${detail}). Refresh credentials to restore remote peers.`
+          : 'Comlink mesh credential or circuit auth error. Refresh credentials to restore remote peers.';
+      } else {
+        text.textContent = detail
+          ? `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online (${detail}). Refresh credentials if gcert/FIDO2 or SSH expired.`
+          : `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online. Refresh credentials if gcert/FIDO2 or SSH expired.`;
+      }
+      refreshBtn?.classList.remove('hidden');
+      retryBtn?.classList.remove('hidden');
+      banner.classList.remove('hidden');
+      return;
+    }
+    refreshBtn?.classList.add('hidden');
+    banner.className = 'inline-banner err hidden';
   }
 
   function setAuthExpired(expired) {
-    authExpired = Boolean(expired);
-    if (authExpired) updateFreshnessUI();
-    syncConnectionBanner();
+    const next = Boolean(expired);
+    const changed = next !== authExpired;
+    authExpired = next;
+    if (authExpired || changed) {
+      updateFreshnessUI();
+      renderFederationMesh();
+      syncConnectionBanner();
+    }
   }
 
   function setOutage(msg) {
-    outageMessage = msg ? N.fmt.redactPaths(msg) : '';
+    outageMessage = msg ? redactPaths(msg) : '';
     syncConnectionBanner();
+  }
+
+  let lastMeshRenderSig = '';
+
+  function renderFederationMesh() {
+    const mesh = computeFederationSummary();
+    const badge = qs('freshness-mesh-badge');
+    const popover = qs('freshness-popover');
+    const section = qs('freshness-mesh-section');
+    const summaryEl = qs('freshness-mesh-summary');
+    const alertEl = qs('freshness-mesh-alert');
+    const peersEl = qs('freshness-mesh-peers');
+    const popCredBtn = qs('btn-popover-refresh-creds');
+
+    popCredBtn?.classList.toggle('hidden', !mesh.needsCredRefresh);
+
+    const sig = JSON.stringify({
+      configured: mesh.configured,
+      hasAuthError: mesh.hasAuthError,
+      authExpired,
+      errText: mesh.errText,
+      onlineCount: mesh.onlineCount,
+      totalCount: mesh.totalCount,
+      dualLaneEnabled: mesh.dualLaneEnabled,
+      outcomesNegotiated: mesh.outcomesNegotiated,
+      gitRefPeers: mesh.gitRefPeers,
+      hostLabel: mesh.snap?.host_label || '',
+      selfNumber: mesh.snap?.self_number || '',
+      peers: mesh.peers,
+    });
+    if (sig === lastMeshRenderSig) return;
+    lastMeshRenderSig = sig;
+
+    if (!mesh.configured && !mesh.hasAuthError) {
+      if (badge) {
+        badge.className = 'mesh-badge tnum hidden';
+        badge.textContent = '';
+        badge.removeAttribute('title');
+      }
+      if (section) section.classList.add('hidden');
+      if (popover) popover.classList.remove('has-mesh');
+      if (summaryEl) summaryEl.innerHTML = '';
+      if (alertEl) {
+        alertEl.className = 'mesh-alert hidden';
+        alertEl.textContent = '';
+      }
+      if (peersEl) peersEl.innerHTML = '';
+      return;
+    }
+
+    const isErr = mesh.hasAuthError || (mesh.totalCount > 0 && mesh.onlineCount === 0);
+    const badgeTone = isErr ? 'is-err' : (mesh.degraded ? 'is-warn' : 'is-ok');
+    if (badge) {
+      badge.textContent = mesh.totalCount > 0
+        ? `Mesh ${mesh.onlineCount}/${mesh.totalCount}`
+        : (mesh.hasAuthError ? 'Mesh auth' : 'Mesh 0/0');
+      badge.className = `mesh-badge tnum ${badgeTone}`;
+      badge.title = `Comlink v2 mesh: ${mesh.onlineCount}/${mesh.totalCount} online${mesh.dualLaneEnabled ? ' · dual_lane' : ''}${mesh.gitRefSupported ? ' · git_ref' : ''}`;
+    }
+
+    if (section) section.classList.remove('hidden');
+    if (popover) popover.classList.add('has-mesh');
+
+    if (summaryEl) {
+      const selfHost = String(mesh.snap?.host_label || '').trim()
+        || (mesh.snap?.self_number ? compactPeerId(mesh.snap.self_number) : '');
+      const dotTone = isErr ? 'err' : (mesh.degraded ? 'warn' : 'ok');
+      const gitRefLabel = mesh.totalCount > 0
+        ? (mesh.gitRefPeers === mesh.totalCount ? 'on' : (mesh.gitRefPeers > 0 ? `${mesh.gitRefPeers}/${mesh.totalCount}` : 'off'))
+        : (mesh.gitRefSupported ? 'on' : 'off');
+      const dualLaneLabel = mesh.dualLaneEnabled ? 'on' : 'off';
+      summaryEl.innerHTML = `
+        <div class="mesh-summary-head">
+          <span class="mesh-summary-title">
+            <span class="status-dot ${dotTone}" aria-hidden="true"></span>
+            <span>Mesh: <strong class="tnum">${esc(mesh.onlineCount)}/${esc(mesh.totalCount)}</strong> online</span>
+          </span>
+          ${selfHost ? `<span class="pill mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
+        </div>
+        <div class="mesh-summary-caps tnum">
+          <span class="pill ${mesh.gitRefSupported ? 'pill-info' : ''} mono">git_ref: ${esc(gitRefLabel)}</span>
+          <span class="pill ${mesh.dualLaneEnabled ? 'pill-ok' : ''} mono">dual_lane: ${esc(dualLaneLabel)}</span>
+          ${mesh.outcomesNegotiated ? '<span class="pill mono">outcomes v1</span>' : ''}
+        </div>
+      `;
+    }
+
+    if (alertEl) {
+      if (!authExpired && (mesh.errText || mesh.degraded)) {
+        const detail = describeMeshDegradation(mesh);
+        alertEl.className = `mesh-alert ${isErr ? 'err' : 'warn'}`;
+        alertEl.textContent = mesh.hasAuthError
+          ? (detail ? `Auth/credential issue (${detail}) — refresh credentials.` : 'Auth/credential issue on Comlink mesh — refresh credentials.')
+          : (detail ? `Degraded peers (${detail}) — refresh credentials if gcert/FIDO2 or SSH expired.` : 'Comlink peers offline — refresh credentials if gcert/FIDO2 or SSH expired.');
+      } else {
+        alertEl.className = 'mesh-alert hidden';
+        alertEl.textContent = '';
+      }
+    }
+
+    if (peersEl) {
+      if (!mesh.peers.length) {
+        peersEl.innerHTML = '<div class="muted-text">No federation peers configured in directory yet.</div>';
+      } else {
+        peersEl.innerHTML = mesh.peers.map((p) => {
+          const online = isPeerOnline(p);
+          const peerAuthErr = isPeerAuthError(p);
+          const peerDegraded = isPeerDegraded(p);
+          const dotCls = (peerAuthErr || String(p.state || '').toLowerCase() === 'closed')
+            ? 'err'
+            : (!online || peerDegraded ? 'warn' : 'ok');
+          const { hostLabel, shortId, primary, showIdChip } = formatPeerDisplayName(p);
+          const role = String(p.role_hint || 'general').trim();
+          const freeSlots = Number(p.free_slots ?? 0);
+          const maxWorkers = Number(p.max_local_workers || 0);
+          const slotsLabel = maxWorkers > 0 ? `${freeSlots}/${maxWorkers} slots` : `${freeSlots} free`;
+          const rttMs = Number(p.rtt_ms || 0);
+          const rttLabel = rttMs > 0 ? `${rttMs}ms RTT` : 'RTT —';
+          const hasGitRef = Boolean(p.supports_git_ref_remote || p.git_ref);
+          const hasDualLane = Boolean(p.dual_lane_active || p.dual_lane_peer);
+          const stateReason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
+          const stateLabel = online && !peerDegraded ? 'online' : (stateReason || 'offline');
+          const rowClass = peerAuthErr
+            ? 'mesh-peer-row is-auth-err'
+            : (peerDegraded ? 'mesh-peer-row is-degraded' : 'mesh-peer-row');
+          const titleParts = [
+            hostLabel ? `Host: ${hostLabel}` : '',
+            p.peer_number ? `Peer: ${p.peer_number}` : '',
+            `State: ${p.state || (online ? 'online' : 'offline')}`,
+            `Role: ${role}`,
+            p.ineligible_reason ? `Reason: ${p.ineligible_reason}` : '',
+            p.profile_bio ? `Bio: ${p.profile_bio}` : '',
+          ].filter(Boolean);
+          return `
+            <div class="${rowClass}" title="${esc(titleParts.join(' · '))}">
+              <div class="mesh-peer-top">
+                <span class="mesh-peer-name">
+                  <span class="status-dot ${dotCls}" aria-hidden="true"></span>
+                  <span class="mesh-peer-label">${esc(primary)}</span>
+                  ${showIdChip ? `<span class="mesh-peer-id mono">${esc(shortId)}</span>` : ''}
+                </span>
+                <span class="mesh-peer-state ${peerAuthErr ? 'tone-err' : (!online || peerDegraded ? 'tone-warn' : 'tone-ok')} tnum">${esc(stateLabel)}</span>
+              </div>
+              <div class="mesh-peer-meta tnum">
+                <span class="pill">${esc(role)}</span>
+                <span class="pill">${esc(slotsLabel)}</span>
+                <span class="pill">${esc(rttLabel)}</span>
+                <span class="pill ${hasGitRef ? 'pill-ok' : ''} mono">${hasGitRef ? 'git_ref' : 'no git_ref'}</span>
+                ${hasDualLane ? '<span class="pill pill-info mono">dual_lane</span>' : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    if (popover && !popover.classList.contains('hidden')) {
+      requestAnimationFrame(() => clampPopover(popover));
+    }
   }
 
   function updateFreshnessUI() {
@@ -110,47 +405,54 @@
     if (!btn || !dot || !lbl || !N.state) return;
 
     const st = N.state;
+    const mesh = computeFederationSummary();
+    const meshSuffix = mesh.configured ? ` · Mesh ${mesh.onlineCount}/${mesh.totalCount} online` : '';
+
     if (authExpired) {
       btn.className = 'freshness-btn is-err';
       dot.className = 'status-dot err';
       lbl.textContent = 'Session expired';
-      btn.title = 'Click to view status or refresh credentials';
+      btn.title = `Click to view status or refresh credentials${meshSuffix}`;
       return;
     }
     if (st.consecutiveErrors >= 2) {
       btn.className = 'freshness-btn is-err';
       dot.className = 'status-dot err';
       lbl.textContent = 'Reconnecting…';
-      btn.title = 'Sidecar unreachable — click to retry';
+      btn.title = `Sidecar unreachable — click to retry${meshSuffix}`;
       return;
     }
     if (st.consecutiveErrors === 1) {
       btn.className = 'freshness-btn is-warn';
       dot.className = 'status-dot warn';
       lbl.textContent = 'Reconnecting…';
-      btn.title = 'Transient sync retry in progress';
+      btn.title = `Transient sync retry in progress${meshSuffix}`;
       return;
     }
     if (st.health && !st.health.ls_connected) {
       btn.className = 'freshness-btn is-warn';
       dot.className = 'status-dot warn';
       lbl.textContent = 'LS offline';
-      btn.title = 'Language Server unavailable — showing last-known state';
+      btn.title = `Language Server unavailable — showing last-known state${meshSuffix}`;
       return;
     }
     if (st.lastSyncAt) {
-      btn.className = 'freshness-btn';
+      btn.className = mesh.hasAuthError
+        ? 'freshness-btn is-err'
+        : (mesh.degraded ? 'freshness-btn is-warn' : 'freshness-btn');
       dot.className = 'status-dot ok';
       lbl.textContent = st.streamMode === 'sse' ? 'Live' : N.fmt.formatRelativeAge(st.lastSyncAt);
-      btn.title = st.streamMode === 'sse'
+      btn.title = (st.streamMode === 'sse'
         ? 'Connected via live stream — click for status or sync'
-        : `Updated ${N.fmt.formatRelativeAge(st.lastSyncAt)} — click to sync`;
+        : `Updated ${N.fmt.formatRelativeAge(st.lastSyncAt)} — click to sync`) + meshSuffix;
       return;
     }
-    btn.className = 'freshness-btn';
+    btn.className = mesh.hasAuthError
+      ? 'freshness-btn is-err'
+      : (mesh.degraded ? 'freshness-btn is-warn' : 'freshness-btn');
     dot.className = 'status-dot muted';
     lbl.textContent = 'Connecting…';
-    btn.title = 'Connecting to Nectere sidecar';
+    btn.title = `Connecting to Nectere sidecar${meshSuffix}`;
   }
 
   function syncSheetBodyPadding() {
@@ -351,11 +653,105 @@
     });
   }
 
+  const MODEL_ICON_PACK_KEY = 'nectere.modelIconPack';
+  const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
+  let prefsEpoch = 0;
+
+  function normalizeModelIconPack(pack) {
+    const clean = String(pack || '').trim().toLowerCase();
+    return VALID_MODEL_ICON_PACKS.has(clean) ? clean : 'elements';
+  }
+
+  function readLocalModelIconPack() {
+    try {
+      const raw = root.localStorage?.getItem(MODEL_ICON_PACK_KEY);
+      return normalizeModelIconPack(raw);
+    } catch (_) {
+      return 'elements';
+    }
+  }
+
+  function writeLocalModelIconPack(pack) {
+    try {
+      root.localStorage?.setItem(MODEL_ICON_PACK_KEY, pack);
+    } catch (_) {}
+  }
+
+  function ensureUiPrefs() {
+    if (!N.state) N.state = {};
+    if (!N.state.uiPrefs || typeof N.state.uiPrefs !== 'object') {
+      N.state.uiPrefs = { modelIconPack: readLocalModelIconPack() };
+    } else {
+      N.state.uiPrefs.modelIconPack = normalizeModelIconPack(N.state.uiPrefs.modelIconPack);
+    }
+    return N.state.uiPrefs;
+  }
+
+  function getModelIconPack() {
+    return ensureUiPrefs().modelIconPack;
+  }
+
+  function syncModelIconPackButtons(pack) {
+    const activePack = normalizeModelIconPack(pack);
+    document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
+      const active = btn.dataset.prefIconPack === activePack;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function getPrefsEpoch() {
+    return prefsEpoch;
+  }
+
+  function setModelIconPack(pack, opts = {}) {
+    const next = normalizeModelIconPack(pack);
+    const prefs = ensureUiPrefs();
+    const prev = normalizeModelIconPack(prefs.modelIconPack);
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+    }
+    prefs.modelIconPack = next;
+    writeLocalModelIconPack(next);
+    syncModelIconPackButtons(next);
+
+    if (!opts.fromServer || next !== prev) {
+      N.swarm?.onPrefsChanged?.();
+      N.dag?.onPrefsChanged?.();
+    }
+    if (opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ model_icon_pack: next })).catch(() => {});
+    }
+    return next;
+  }
+
+  function bindPrefsControls() {
+    syncModelIconPackButtons(getModelIconPack());
+    document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
+      if (btn.dataset.prefBound === '1') return;
+      btn.dataset.prefBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setModelIconPack(btn.dataset.prefIconPack);
+      });
+    });
+  }
+
   N.ui = {
+    normalizeModelIconPack,
+    readLocalModelIconPack,
+    getModelIconPack,
+    setModelIconPack,
+    syncModelIconPackButtons,
+    bindPrefsControls,
+    getPrefsEpoch,
     showToast,
     announceMilestone,
     setAuthExpired,
     setOutage,
+    syncConnectionBanner,
+    renderFederationMesh,
+    isCredentialErrorText,
     updateFreshnessUI,
     syncSheetBodyPadding,
     clampPopover,

@@ -419,11 +419,11 @@ func (w *WakeMetrics) Snapshot() WakeSnapshot {
 
 // WatchdogSnapshot is a point-in-time snapshot of WatchdogMetrics.
 type WatchdogSnapshot struct {
-	WitnessRewokes     uint64               `json:"witness_rewokes"`
-	WitnessEscalations uint64               `json:"witness_escalations"`
-	ActiveRecoveries   uint64               `json:"active_recoveries"`
-	ActiveEscalations  uint64               `json:"active_escalations"`
-	TickLatency        DurationHistSnapshot `json:"tick_latency"`
+	WitnessRewokes    uint64               `json:"witness_rewokes"`
+	WitnessEscalations uint64              `json:"witness_escalations"`
+	ActiveRecoveries  uint64               `json:"active_recoveries"`
+	ActiveEscalations uint64               `json:"active_escalations"`
+	TickLatency       DurationHistSnapshot `json:"tick_latency"`
 }
 
 // WatchdogMetrics tracks SwarmWatchdog witness stall rewokes/escalations and

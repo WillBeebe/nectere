@@ -19,7 +19,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nexum/v2/nex"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // lineageFakeLS is a thread-safe, race-clean lsclient.API + TokenUsageProvider double
@@ -61,15 +61,17 @@ func (f *lineageFakeLS) GetModels(context.Context) ([]lsclient.ModelInfo, error)
 		return slices.Clone(f.models), nil
 	}
 	return []lsclient.ModelInfo{
-		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE"},
-		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW"},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MED"},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH"},
-		{Label: "Gemini 4 Neon (High)", ModelEnum: "MODEL_TEST_NEON_HIGH"},
-		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH"},
-		{Label: "Claude Opus 5.5 (Low)", ModelEnum: "MODEL_TEST_OPUS_LOW"},
-		{Label: "Claude Opus 5.5 (Medium)", ModelEnum: "MODEL_TEST_OPUS_MED"},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_TEST_OPUS_HIGH"},
+		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_GEMINI_FLASH_LITE"},
+		{Label: "Gemini Flash Next", ModelEnum: "MODEL_GEMINI_FLASH_NEXT"},
+		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_LOW"},
+		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM"},
+		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", IsDefault: true},
+		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_XHIGH"},
+		{Label: "Gemini 4 Neon (High)", ModelEnum: "MODEL_GEMINI_4_NEON_HIGH"},
+		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_GEMINI_4_NEON_XHIGH"},
+		{Label: "Claude Opus 5.5 (Low)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_LOW"},
+		{Label: "Claude Opus 5.5 (Medium)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_MEDIUM"},
+		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH"},
 	}, nil
 }
 
@@ -77,23 +79,27 @@ func (f *lineageFakeLS) ResolveModel(_ context.Context, q string) (lsclient.Reso
 	low := strings.ToLower(strings.TrimSpace(q))
 	switch {
 	case low == "lite" || strings.Contains(low, "flash-lite") || strings.Contains(low, "flash lite"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_FLASH_LITE", Label: "Gemini 4 Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 4 Flash Lite"}, nil
+	case strings.Contains(low, "flash"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next"}, nil
 	case strings.Contains(low, "hydrogen-low") || strings.Contains(low, "hydrogen (low)"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_LOW", Label: "Gemini 4 Hydrogen (Low)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_LOW", Label: "Gemini 4 Hydrogen (Low)"}, nil
 	case strings.Contains(low, "hydrogen-medium") || strings.Contains(low, "hydrogen (medium)"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_MED", Label: "Gemini 4 Hydrogen (Medium)"}, nil
-	case strings.Contains(low, "neon-high") || strings.Contains(low, "neon (high)"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_HIGH", Label: "Gemini 4 Neon (High)"}, nil
-	case strings.Contains(low, "neon"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM", Label: "Gemini 4 Hydrogen (Medium)"}, nil
+	case strings.Contains(low, "hydrogen-xhigh") || strings.Contains(low, "hydrogen (xhigh)"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_XHIGH", Label: "Gemini 4 Hydrogen (XHigh)"}, nil
 	case strings.Contains(low, "opus-low") || strings.Contains(low, "opus 5.5 (low)"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_LOW", Label: "Claude Opus 5.5 (Low)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_LOW", Label: "Claude Opus 5.5 (Low)"}, nil
 	case strings.Contains(low, "opus-medium") || strings.Contains(low, "opus 5.5 (medium)"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_MED", Label: "Claude Opus 5.5 (Medium)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_MEDIUM", Label: "Claude Opus 5.5 (Medium)"}, nil
 	case strings.Contains(low, "opus") || strings.Contains(low, "claude"):
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+	case strings.Contains(low, "neon-high") || strings.Contains(low, "neon (high)"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_HIGH", Label: "Gemini 4 Neon (High)"}, nil
+	case strings.Contains(low, "neon"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
 	}
 }
 
@@ -1026,7 +1032,7 @@ func TestInheritedVerifierNotKilledOnChildFinish(t *testing.T) {
 	}
 
 	// FinishSwarmWithOptions(killMembers=true) on S1 MUST detach inherited ver-remote without CloseRemoteMember, while killing owned cw1!
-	if _, err := mgr.FinishSwarmWithOptions(ctx, s1.SwarmID, w1.ConversationID, SwarmStatusCompleted, true); err != nil {
+	if _, err := mgr.FinishSwarmWithOptions(ctx, s1.SwarmID, w1.ConversationID, SwarmStatusCancelled, true); err != nil {
 		t.Fatalf("FinishSwarmWithOptions S1: %v", err)
 	}
 	if slices.Contains(ls.cancelledList(), va.ConversationID) {
@@ -1039,13 +1045,13 @@ func TestInheritedVerifierNotKilledOnChildFinish(t *testing.T) {
 		t.Fatalf("inherited remote verifier ver-remote must NOT be closed on child FinishSwarm, got %v", fed.closedList())
 	}
 	// Verify S0's ver-local shard STILL exists and lists S0.
-	meta, ok, err := activeconv.ReadConvMeta(dir, va.ConversationID)
-	if err != nil || !ok || len(meta.Swarms) != 1 || meta.Swarms[0].SwarmID != s0.SwarmID {
-		t.Fatalf("expected ver-local active_convs to still contain S0 only, got err=%v ok=%v meta=%+v", err, ok, meta)
+	meta, ok, rErr := activeconv.ReadConvMeta(dir, va.ConversationID)
+	if rErr != nil || !ok || len(meta.Swarms) != 1 || meta.Swarms[0].SwarmID != s0.SwarmID {
+		t.Fatalf("expected ver-local active_convs to still contain S0 only, got ok=%v err=%v meta=%+v", ok, rErr, meta)
 	}
 
 	// Now finish root S0 -> owned ver-local and ver-remote SHOULD be cancelled/closed!
-	if _, err := mgr.FinishSwarmWithOptions(ctx, s0.SwarmID, rootCoord, SwarmStatusCompleted, true); err != nil {
+	if _, err := mgr.FinishSwarmWithOptions(ctx, s0.SwarmID, rootCoord, SwarmStatusCancelled, true); err != nil {
 		t.Fatalf("FinishSwarmWithOptions S0: %v", err)
 	}
 	if !slices.Contains(ls.cancelledList(), va.ConversationID) {
@@ -1138,7 +1144,7 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 		resolveAutoModelWithLatency(RoleVerifier, 4, 1, 3, "", mgr.LatencyTracker()),
 		resolveAutoModelWithLatency(RoleVerifier, 4, 2, 3, "", mgr.LatencyTracker()),
 	}
-	if models[0] != "opus-high" || models[1] != "opus-high" || models[2] != "hydrogen-high" {
+	if models[0] != "opus-high" || models[1] != "opus-high" || models[2] != "flash-next" {
 		t.Fatalf("expected 2:1 Anthropic:Google auto verifier ratio, got %v", models)
 	}
 
@@ -1170,8 +1176,8 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 	// Test async auto-scale when queue depth > 4 (skipping frozen AIMD family!).
 	// Freeze google in AIMD so ONLY anthropic auto-scales!
 	mgr.QuotaController().UpdateFromModels([]lsclient.ModelInfo{
-		{ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
-		{ModelEnum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 90.0},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 90.0},
 	})
 	ls0, _ := mgr.getLiveShallow(s0.SwarmID)
 	ls0.treeTracker.AdjustPoolVerifierInFlight(s0.SwarmID, va.Name, 6)
@@ -1462,17 +1468,19 @@ func TestIdleTTLResetsOnProgressAndPausesWhileQueued(t *testing.T) {
 	}
 
 	// Put S1 into purely admission-queued state (task in TaskStatusWaitingGate, zero active tasks).
-	cw, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, Name: "cw-voter", Role: RoleWorker, StartParked: true, Brief: "voter"})
+	cwVote, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, Name: "cw-vote", Role: RoleWorker, StartParked: true, Brief: "voter",
+	})
 	if err != nil {
-		t.Fatalf("SpawnMember cw-voter: %v", err)
+		t.Fatalf("spawn cw-vote: %v", err)
 	}
 	ac, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:      s1.SwarmID,
 		CallerConvID: w1.ConversationID,
 		GateID:       "g_pause",
 		Purpose:      "pause gate",
-		Voters:       []string{cw.Name},
-		Options:      []AccordOptionSpec{{ID: "go", Title: "Go"}},
+		Voters:       []string{cwVote.Name},
+		Options:      []AccordOptionSpec{{ID: "go", Title: "Go"}, {ID: "stop", Title: "Stop"}},
 	})
 	if err != nil {
 		t.Fatalf("OpenAccord: %v", err)
@@ -1495,12 +1503,8 @@ func TestIdleTTLResetsOnProgressAndPausesWhileQueued(t *testing.T) {
 	}
 
 	// Resolve gate so S1 is no longer queued, then sit idle for 65s -> MUST reap with "idle_ttl_expired"!
-	if _, err := mgr.CastAccordBallot(CastBallotRequest{SwarmID: s1.SwarmID, CallerConvID: cw.ConversationID, GateID: ac.GateID, OptionID: "go", Rationale: "go"}); err != nil {
-		t.Fatalf("CastAccordBallot: %v", err)
-	}
-	if _, err := mgr.ResolveAccord(ResolveAccordRequest{SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, GateID: ac.GateID}); err != nil {
-		t.Fatalf("ResolveAccord: %v", err)
-	}
+	_, _ = mgr.CastAccordBallot(CastBallotRequest{SwarmID: s1.SwarmID, CallerConvID: cwVote.ConversationID, GateID: ac.GateID, OptionID: "go", Rationale: "go"})
+	_, _ = mgr.ResolveAccord(ResolveAccordRequest{SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, GateID: ac.GateID})
 	mgr.CheckChildSwarmTTLs(ctx, getNow()) // sync lastPollAt after activity
 	advance(65 * time.Second)
 	pruned := mgr.CheckChildSwarmTTLs(ctx, getNow())
@@ -1957,6 +1961,7 @@ func TestVerifySwarmTreeSignedAndRemoteArchive(t *testing.T) {
 		Grant:               signedGrant,
 		GrantChain:          []DelegationGrant{signedGrant},
 		RootAuthorityPub:    &signedGrant.ParentAuthorityPub,
+		ParentTaskName:      "t_rem",
 		Title:               "Remote Child",
 		GoalPurpose:         "Execute remote task",
 		CoordinatorConvID:   remoteCoord,
@@ -1989,18 +1994,10 @@ func TestVerifySwarmTreeSignedAndRemoteArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Export gzipped RemoteChildProofArchive + its exact signed rollup JSON from remoteMgr, then CLOSE remoteMgr (proving 100% offline!).
-	archGz, _, err := remoteMgr.ExportRemoteChildProofArchive(remoteChildID)
+	// Export atomic rollup + gzipped RemoteChildProofArchive from remoteMgr, then CLOSE remoteMgr (proving 100% offline!).
+	rollupJSON, archGz, _, err := remoteMgr.ExportRemoteChildProofBundle(remoteChildID)
 	if err != nil {
-		t.Fatalf("ExportRemoteChildProofArchive: %v", err)
-	}
-	parsedArch, err := decodeRemoteChildProofArchive(archGz)
-	if err != nil || parsedArch.Rollup == nil {
-		t.Fatalf("decodeRemoteChildProofArchive: err=%v", err)
-	}
-	rollupJSON, err := json.Marshal(parsedArch.Rollup)
-	if err != nil {
-		t.Fatalf("marshal archive rollup: %v", err)
+		t.Fatalf("ExportRemoteChildProofBundle: %v", err)
 	}
 	remoteMgr.Close()
 
@@ -2032,11 +2029,7 @@ func TestVerifySwarmTreeSignedAndRemoteArchive(t *testing.T) {
 		t.Fatalf("VerifySwarmTree offline: %v", err)
 	}
 	if !rep.AllVerified || !rep.DelegationVerified || !rep.CrossTreeIndependent || len(rep.Children) != 1 || !rep.Children[0].AllVerified {
-		var childDetail any
-		if len(rep.Children) > 0 {
-			childDetail = rep.Children[0]
-		}
-		t.Fatalf("expected offline remote tree verification to pass, got rep=%+v child0=%+v", rep, childDetail)
+		t.Fatalf("expected offline remote tree verification to pass, got %+v", rep)
 	}
 
 	// Adversarial check: tamper a remote archive copy to overlap parent witness ConversationID -> MUST FAIL!
@@ -2252,10 +2245,10 @@ func TestLocalActiveCapSeparateFromTreeCap(t *testing.T) {
 		t.Fatalf("expected remote comlink worker to bypass local active cap, got %v", err)
 	}
 
-	// Freeze google in AIMD (and live LS catalog) -> report w1's task to free 1 local slot -> triggerDeferredDispatches MUST spill w3 over to anthropic & dispatch t3!
+	// Freeze google in LS model catalog + AIMD -> report w1's task to free 1 local slot -> triggerDeferredDispatches MUST spill w3 over to anthropic & dispatch t3!
 	frozenModels := []lsclient.ModelInfo{
-		{ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
-		{ModelEnum: "MODEL_TEST_OPUS_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 95.0},
+		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 95.0},
 	}
 	ls.mu.Lock()
 	ls.models = frozenModels

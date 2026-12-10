@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/coordinator"
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with automatic catalog fallback)
+	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with quota spillover to flash-next)
 	// for fast, ultra-low-cost ask_question interception.
 	defaultWatchdogSupervisorModel = "flash-lite"
 	defaultWitnessStallTimeout     = 45 * time.Second
@@ -55,6 +56,8 @@ type swarmWatchdog struct {
 	coordModelLabel   string
 	coordMu           sync.Mutex
 	sem               chan struct{}
+	periodicInFlight  atomic.Bool
+	periodicHook      func(context.Context, time.Time)
 	wg                sync.WaitGroup
 	stopCtx           context.Context
 	stopCancel        context.CancelFunc
@@ -168,12 +171,14 @@ func (w *swarmWatchdog) Stop() {
 }
 
 type watchedMember struct {
-	swarmID          string
-	swarmGoal        string
-	memberName       string
-	convID           string
-	permissionPolicy string
-	workspaceURIs    []string
+	swarmID             string
+	swarmGoal           string
+	memberName          string
+	convID              string
+	permissionPolicy    string
+	workspaceURIs       []string
+	stepAnnealCandidate bool
+	annealStepThreshold uint32
 }
 
 type pendingWakeMember struct {
@@ -208,20 +213,20 @@ type stalledReviewTask struct {
 }
 
 type stalledActiveTask struct {
-	swarmID           string
-	taskName          string
-	generation        uint64
-	assignee          string
-	assigneeConvID    string
-	assigneeModel     string
-	assigneeRequested string
-	assigneeLabel     string
-	assigneeKilled    bool
-	purpose           string
-	criteria          string
-	boardSeq          uint64
-	coordConvID       string
-	coordModel        string
+	swarmID            string
+	taskName           string
+	generation         uint64
+	assignee           string
+	assigneeConvID     string
+	assigneeModel      string
+	assigneeLabel      string
+	assigneeKilled     bool
+	purpose            string
+	criteria           string
+	boardSeq           uint64
+	coordConvID        string
+	coordModel         string
+	emptyChildSwarmIDs []string
 }
 
 func closedPermissionPolicy(policy string) string {
@@ -288,16 +293,13 @@ func (w *swarmWatchdog) tick() {
 		}
 		w.mu.Unlock()
 
-		// Still enforce child swarm IdleTTL / DeadlineAtUTC and 10s periodic maintenance even with 0 spawned workers.
+		// Still enforce child swarm IdleTTL / DeadlineAtUTC and non-overlapping async 10s periodic maintenance.
 		pCtx, pCancel := context.WithTimeout(w.stopCtx, 15*time.Second)
 		w.mgr.CheckChildSwarmTTLs(pCtx, now)
-		if runPeriodic {
-			w.mgr.pollTreeBudgets(pCtx)
-			w.mgr.rebalanceNexumCaches()
-			w.mgr.triggerDeferredDispatches(pCtx)
-			w.mgr.reapWorkspaceBus(now)
-		}
 		pCancel()
+		if runPeriodic {
+			w.triggerPeriodicAsync(now)
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(w.stopCtx, 20*time.Second)
@@ -311,11 +313,10 @@ func (w *swarmWatchdog) tick() {
 			Outcome:    telemetry.ClassifyMCPError(err),
 			DurationMs: time.Since(tickStart).Milliseconds(),
 		})
-		// Even on transient LS error, enforce child TTLs & periodic maintenance.
+		// Even on transient LS error, enforce child TTLs & non-overlapping periodic maintenance.
 		w.mgr.CheckChildSwarmTTLs(ctx, now)
 		if runPeriodic {
-			w.mgr.rebalanceNexumCaches()
-			w.mgr.reapWorkspaceBus(now)
+			w.triggerPeriodicAsync(now)
 		}
 		return
 	}
@@ -343,6 +344,13 @@ func (w *swarmWatchdog) tick() {
 				w.mgr.touchSubtreeActivity(t.swarmID, now)
 			} else {
 				w.mu.Unlock()
+			}
+			stepThresh := t.annealStepThreshold
+			if stepThresh == 0 {
+				stepThresh = ReadOnlyAnnealStepThreshold
+			}
+			if t.stepAnnealCandidate && sum.StepCount >= stepThresh {
+				w.mgr.markMemberStepAnnealEligible(t.swarmID, t.memberName, sum.StepCount)
 			}
 		}
 	}
@@ -381,7 +389,13 @@ func (w *swarmWatchdog) tick() {
 			switch ws.Kind {
 			case "permission":
 				if target.permissionPolicy == schema.PermissionPolicyStrict {
-					// Surface for manual approval in the AuxPane Attention queue.
+					dec := coordinator.EvaluatePermission(target.permissionPolicy, ws)
+					if dec.Allow {
+						// Reconciled strict read-only permission: auto-approve without halting Zero-HITL runs.
+						w.dispatchAsync(stepKey, target, ws, false)
+						continue
+					}
+					// Non-read-only strict permission: surface for manual approval in the AuxPane Attention queue.
 					rawSpec, _ := json.Marshal(ws.PermissionSpec)
 					w.mgr.recordAttention(target.swarmID, AttentionEvent{
 						ID:             stepKey,
@@ -398,7 +412,7 @@ func (w *swarmWatchdog) tick() {
 						Component: "watchdog",
 						Action:    "permission_resolved",
 						Outcome:   "strict_pending",
-						Extra:     map[string]string{"policy": schema.PermissionPolicyStrict},
+						Extra:     map[string]string{"policy": schema.PermissionPolicyStrict, "decision": "pending_manual"},
 					})
 					continue
 				}
@@ -566,8 +580,10 @@ func (w *swarmWatchdog) tick() {
 			}
 			continue
 		}
-		isIdle := hasSum && !sum.Killed && strings.Contains(strings.ToUpper(sum.Status), "IDLE") && len(sum.WaitingSteps) == 0
-		if !isIdle {
+		stUpper := strings.ToUpper(sum.Status)
+		isIdleOrErr := hasSum && !sum.Killed && len(sum.WaitingSteps) == 0 &&
+			(strings.Contains(stUpper, "IDLE") || strings.Contains(stUpper, "ERROR") || strings.Contains(stUpper, "FAILED"))
+		if !isIdleOrErr {
 			continue
 		}
 		w.mu.Lock()
@@ -588,7 +604,11 @@ func (w *swarmWatchdog) tick() {
 		if !alreadyEsc && now.Sub(recAt) >= activeTimeout {
 			w.activeEscalated[key] = true
 			w.mu.Unlock()
-			w.mgr.escalateStalledActiveTask(sa, "assigned worker remained IDLE with active lease after auto-recovery")
+			cause := "assigned worker remained IDLE with active lease after auto-recovery"
+			if strings.Contains(stUpper, "ERROR") || strings.Contains(stUpper, "FAILED") {
+				cause = fmt.Sprintf("assigned worker remained %s with active lease after auto-recovery", sum.Status)
+			}
+			w.mgr.escalateStalledActiveTask(sa, cause)
 			telemetry.Default().Watchdog.ObserveActiveEscalation()
 			telemetry.Default().Emit(telemetry.Event{
 				Component: "watchdog",
@@ -643,15 +663,37 @@ func (w *swarmWatchdog) tick() {
 	}
 	w.mu.Unlock()
 
-	// 5. Enforce child swarm IdleTTL (paused while admission-queued) and hard DeadlineAtUTC,
-	//    plus 10s periodic TreeBudget polling, B3 cache rebalancing, and AIMD re-dispatch.
+	// 5. Enforce child swarm IdleTTL (paused while admission-queued) and hard DeadlineAtUTC;
+	//    dispatch 10s periodic TreeBudget polling, B3 cache rebalancing, AIMD re-dispatch, and
+	//    workspace-bus reaping asynchronously (non-overlapping) so slow RPCs never stall the 800ms tick.
 	w.mgr.CheckChildSwarmTTLs(ctx, now)
 	if runPeriodic {
-		w.mgr.pollTreeBudgets(ctx)
-		w.mgr.rebalanceNexumCaches()
-		w.mgr.triggerDeferredDispatches(ctx)
-		w.mgr.reapWorkspaceBus(now)
+		w.triggerPeriodicAsync(now)
 	}
+}
+
+func (w *swarmWatchdog) triggerPeriodicAsync(now time.Time) {
+	if w == nil || !w.periodicInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	w.mu.Lock()
+	hook := w.periodicHook
+	w.mu.Unlock()
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer w.periodicInFlight.Store(false)
+		pCtx, pCancel := context.WithTimeout(w.stopCtx, 25*time.Second)
+		defer pCancel()
+		if hook != nil {
+			hook(pCtx, now)
+			return
+		}
+		w.mgr.pollTreeBudgets(pCtx)
+		w.mgr.rebalanceNexumCaches()
+		w.mgr.triggerDeferredDispatches(pCtx)
+		w.mgr.reapWorkspaceBus(now)
+	}()
 }
 
 func (w *swarmWatchdog) dispatchAsync(stepKey string, target watchedMember, ws lsclient.WaitingStep, isQuestion bool) {
@@ -818,7 +860,7 @@ func (w *swarmWatchdog) answerWorkerQuestionsWithSource(ctx context.Context, tar
 	cid, modelEnum, modelLabel, created, err := w.ensureSupervisorConv(ctx, target)
 	if err == nil && cid != "" {
 		// Refresh modelEnum per turn on an existing supervisor conversation so live
-		// Flash Lite quota depletion spills over immediately to the catalog fallback chain.
+		// Flash Lite quota depletion spills over immediately to flash-next.
 		if !created {
 			if refreshed, _, _, rErr := ResolveLiteWithCascade(ctx, w.ls, defaultWatchdogSupervisorModel); rErr == nil && refreshed.Enum != "" {
 				modelEnum = refreshed.Enum
@@ -906,12 +948,9 @@ Respond ONLY with valid JSON:
 		reply, turnErr := runTurn(modelEnum)
 		if turnErr != nil {
 			if initialIsLite {
-				for _, fallbackQuery := range []string{"hydrogen-low", "hydrogen-medium", schema.DefaultCoordinatorModel} {
-					if fb, fbErr := w.ls.ResolveModel(ctx, fallbackQuery); fbErr == nil && fb.Enum != "" && fb.Enum != modelEnum {
-						if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil && applyAnswers(retryReply) {
-							source = "supervisor_spillover"
-						}
-						break
+				if fb, fbErr := w.ls.ResolveModel(ctx, "flash-next"); fbErr == nil && fb.Enum != "" && fb.Enum != modelEnum {
+					if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil && applyAnswers(retryReply) {
+						source = "supervisor_spillover"
 					}
 				}
 			}

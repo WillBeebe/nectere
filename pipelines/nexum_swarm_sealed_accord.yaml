@@ -2,9 +2,10 @@ version: 1
 name: Nexum Swarm with Sealed Paillier Accord
 description: >-
   Starter pipeline running an interactive Nectere Nexum Swarm (swarm_mode: nexum)
-  with cryptographically separated workers (nexum-worker) and cross-family
-  read-only verifiers (nexum-verifier), culminating in a sealed Paillier Accord
-  (CDS94 ballot proofs + GMR homomorphic tally) before executive synthesis.
+  with cryptographically separated workers (micro-shard-scout / flash-next /
+  nexum-worker) and tier-matched cross-family read-only verifiers
+  (nexum-verifier), culminating in a sealed Paillier Accord (CDS94 ballot proofs
+  + GMR homomorphic tally) before executive synthesis.
 
 inputs:
   topic:
@@ -23,7 +24,7 @@ inputs:
 coordinator:
   enabled: true
   agent: dag-coordinator
-  model: Gemini 4 Hydrogen (High)
+  model: Gemini Flash Next
   max_turns_per_node: 6
   max_question_answers: 12
   permission_policy: yolo
@@ -38,7 +39,7 @@ nodes:
   - id: nexum_swarm_investigation
     name: Nexum Swarm — Research, Independent Review & Sealed Accord
     agent: nexum-worker
-    model: Gemini 4 Neon (High)
+    model: Gemini Flash Next
     session_mode: new_session
     swarm_mode: nexum
     goal: >-
@@ -59,18 +60,20 @@ nodes:
       - **Worker workspace mode:** {{inputs.workspace_isolation}}
 
       ## Execution Playbook
-      1. **Initialize the Nexum Swarm** via `nex_swarm_init` (`permission_policy: "yolo"`, `auto_settle: true`, `auto_dispatch: true`, `auto_escalate: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`).
-      2. **Batch-Declare Nexum Tasks** via `nex_task_create(tasks=[...])`:
-         - `t0_source_inventory`: Inventory candidate workspace files, docs links, and key domain terms (`<=120 lines`, `cost_tier: "trivial"`, `dissent_policy: "block"`).
-         - `t1_primary_evidence`: Gather primary-source facts, code/docs references, and quantitative benchmarks (`cost_tier: "standard"`, `depends_on: ["t0_source_inventory"]`, `dissent_policy: "block"`).
-         - `t2_risks_and_alternatives`: Steelman competing options and surface failure modes, migration risks, and operational trade-offs (`cost_tier: "complex"`, `depends_on: ["t0_source_inventory"]`, `dissent_policy: "block"`).
-      3. **Spawn Cross-Family Verifiers First (`start_parked: true`), Then Cost-Tiered Workers** via a single heterogeneous `nex_worker_spawn(members=[...])` call (omitting any singular witness override so dual-family verification applies cleanly):
-         - `@verifier-google` (`role: "verifier"`, `model: "hydrogen-high"`, `start_parked: true`).
-         - `@verifier-opus` (`role: "verifier"`, `model: "opus-low"`, `start_parked: true`).
-         - `@scout-1` (`role: "worker"`, `agent: "nexum-worker"`, `model: "flash-lite"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t0_source_inventory"`). Instruct it to keep its inventory concise (`<=120 lines`), grounded in primary sources, and pass `park: true` (spilling to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` strictly on `<=5%` quota exhaustion).
-         - `@researcher-1` (`role: "worker"`, `model: "hydrogen-medium"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t1_primary_evidence"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
-         - `@researcher-2` (`role: "worker"`, `model: "hydrogen-high"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t2_risks_and_alternatives"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
-      4. **Park with `nex_wait(wake_mode="events")`** while `auto_settle` verifies tasks with dual-family witnesses and automatically escalates any blocking dissent up the ladder (`flash-lite` -> `hydrogen-medium` -> `hydrogen-high` -> `neon-xhigh`).
+      1. **Initialize the Nexum Swarm** via `nex_swarm_init` (`permission_policy: "yolo"`, `auto_settle: true`, `auto_dispatch: true`, `auto_escalate: true`, `annealing_mode: "balanced"`, `auto_depth_decay: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`).
+      2. **Batch-Declare Nexum Tasks (4-Stage Tapered Pattern)** via `nex_task_create(tasks=[...])`:
+         - `t0_source_inventory`: Stage 1 Warm Recon — inventory candidate workspace files, docs links, and key domain terms (`<=120 lines`, `cost_tier: "trivial"`, `read_only: true`, `required_agent: "micro-shard-scout"`, `witnesses: ["verifier-flash", "verifier-opus-low"]`, `dissent_policy: "block"`).
+         - `t1_primary_evidence`: Stage 3 Flash Trust Execution — gather primary-source facts, code/docs references, and quantitative benchmarks (`cost_tier: "standard"`, `depends_on: ["t0_source_inventory"]`, `witnesses: ["verifier-flash", "verifier-opus-low"]`, `dissent_policy: "block"`).
+         - `t2_risks_and_alternatives`: Stage 2/3 Crystallize & Execute — steelman competing options and surface failure modes, migration risks, and operational trade-offs (`cost_tier: "complex"`, `depends_on: ["t0_source_inventory"]`, `witnesses: ["verifier-google", "verifier-opus"]`, `dissent_policy: "block"`).
+      3. **Spawn Tier-Matched Cross-Family Verifiers First (`start_parked: true`), Then Cost-Tiered Workers** via a single heterogeneous `nex_worker_spawn(members=[...])` call (omitting any singular witness override so dual-family verification applies cleanly):
+         - `@verifier-flash` (`role: "verifier"`, `model: "flash-next"`, `start_parked: true` — tier-matched Google slot for `trivial`/`standard`).
+         - `@verifier-opus-low` (`role: "verifier"`, `model: "opus-low"`, `start_parked: true` — tier-matched Anthropic slot for `trivial`/`standard`).
+         - `@verifier-google` (`role: "verifier"`, `model: "flash-next"`, `start_parked: true` — tier-matched Google slot for `complex`; use `hydrogen-xhigh` for `critical`).
+         - `@verifier-opus` (`role: "verifier"`, `model: "opus-medium"`, `start_parked: true` — tier-matched Anthropic slot for `complex`; use `opus-high` for `critical`).
+         - `@scout-1` (`role: "worker"`, `agent: "micro-shard-scout"`, `model: "flash-lite"`, `task_name: "t0_source_inventory"`). Auto-promotes to Gemini 4 Flash Lite (`IsNextGenLiteModel`) when exposed; handles atomic `<=3`-file / single-check read-only `trivial` inventory (`<=120 lines`), grounded in primary sources, passing `park: true` (under the 6-bucket `BucketQuotaController` cascade with 40k Flash Trust peer spread `DefaultFlashTrustPeerPenalty = 0.15` across `hydrogen-xhigh` `hydrogen-high` <-> `flash-next` and Reversible Annealing: `annealing_mode: "balanced"` steps workers down cleanly after `ContractPosted`, `TasksCompleted >= 1`, `StepCount >= 12` or `6` via `ReadOnlyAnnealStepThreshold` when `read_only`/`trivial`, or WTU soft-offload `<= 45%` / `>= 80k` ctx while symmetrically re-heating on escalation; `neon-xhigh <= 50%` offloads to 40k Flash Trust with `neon-xhigh` on `5k` `gemini-next-v2` reserved for Op C/D fallback; `40%` `anthropic-wtu` worker reserve `NECTERE_VERIFIER_RESERVE_PCT`; never swap Opus `1x` -> Sonnet 5.5 `2x` / Sonnet 5.5 `2.5x` for quota relief; automatic 3P-exhausted `<= 2%` Google fallback with checkpoint diversity & auto-restore unless `require_strict_cross_family: true`; explicit pins require `allow_spillover: true`).
+         - `@researcher-1` (`role: "worker"`, `model: "flash-next"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t1_primary_evidence"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
+         - `@researcher-2` (`role: "worker"`, `model: "hydrogen-xhigh"`, `workspace: "{{inputs.workspace_isolation}}"`, `task_name: "t2_risks_and_alternatives"`). Instruct it to keep its verified `nex_work_report.content` concise (`<=200 lines`), grounded in primary sources, and pass `park: true`.
+      4. **Park with `nex_wait(wake_mode="events")`** while `auto_settle` verifies tasks with tier-matched dual-family witnesses and automatically escalates (or re-heats annealed workers) up the ladder (`flash-lite` -> `flash-next` -> `hydrogen-high` / `hydrogen-xhigh` -> `neon-xhigh` / `neon-xhigh`).
       5. **Run a Sealed Paillier Accord** via `nex_accord_open`:
          - `gate_id: "final_recommendation"`, `privacy: "sealed_paillier"`, `allow_proposals: false`, `allow_veto: true`, `evidence_tasks: ["t1_primary_evidence", "t2_risks_and_alternatives"]`.
          - Voters: `["verifier-google", "verifier-opus"]` (independent cross-family reviewers).
