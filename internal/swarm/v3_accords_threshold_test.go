@@ -48,6 +48,7 @@ func v3TestSubsets(n, k int) [][]int {
 }
 
 func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
+	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3", "w1")
 	completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["v1"], "t_ev_v3", "w1", "v1", "Verified benchmark report", false)
 
@@ -249,6 +250,7 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 }
 
 func TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets(t *testing.T) {
+	t.Parallel()
 	coordID, coordPub := v3TestIdentity(t)
 	a1ID, a1Pub := v3TestIdentity(t)
 	a2ID, a2Pub := v3TestIdentity(t)
@@ -286,12 +288,10 @@ func TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets(t *testing.T) {
 		t.Fatalf("expected ErrV3ThresholdBundleRequired when ThresholdPublicBundle omitted, got %v", err)
 	}
 
-	// Run DKG ceremony outside V3AccordManager, extract pure-public bundle, and transfer
-	// each single authority's share custodian exclusively out of dkg.
-	dkg, err := NewThresholdDKGCustody(3072, 2, authPubs)
-	if err != nil {
-		t.Fatalf("NewThresholdDKGCustody: %v", err)
-	}
+	// Reuse the shared sync.Once 3072-bit safe-prime (2,3) DKG fixture bound to fresh
+	// authority identities; dedicated live NewThresholdDKGCustody(3072,2,3) keygen is
+	// verified in TestV3ThresholdAccord_LiveDKG3072FloorAndCustody and g_mgr_threshold.
+	dkg := newSharedThresholdCustody3072(t, authPubs)
 	pubBundle, err := dkg.PublicBundle()
 	if err != nil {
 		t.Fatalf("dkg.PublicBundle: %v", err)
@@ -454,10 +454,12 @@ func TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets(t *testing.T) {
 		t.Fatalf("expected ErrThresholdDuplicateShare on duplicate authority, got %v", err)
 	}
 
-	// Test 2-of-3 subsets independently offline via VerifyTwoPhaseThresholdAccord before committing final manager tally!
+	// Test distinct 2-of-3 subsets independently offline via VerifyTwoPhaseThresholdAccord before committing final manager tally!
+	// In -short mode verify subset {1,2} offline (plus {1,3} via V3AccordManager below, covering all 3 authorities);
+	// full non-short runs exhaustively verify all C(3,2)=3 subsets.
 	subsets := v3TestSubsets(3, 2)
-	if testing.Short() && len(subsets) > 2 {
-		subsets = subsets[:2]
+	if testing.Short() {
+		subsets = [][]int{{1, 2}}
 	}
 	for _, subset := range subsets {
 		subAccord, cErr := nex.NewTwoPhaseSealedAccord(bundlePreFreeze.Spec)
@@ -520,6 +522,7 @@ func TestV3ThresholdAccord_DKGZeroSingleHostCustodyAndSubsets(t *testing.T) {
 }
 
 func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
+	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3", "w1")
 
 	// Create an upfront evidence task t_deferred (incomplete initially) so we test
@@ -681,10 +684,7 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 	ext1ID, ext1Pub := v3TestIdentity(t)
 	ext2ID, ext2Pub := v3TestIdentity(t)
 	ext3ID, ext3Pub := v3TestIdentity(t)
-	extDKG, err := NewThresholdDKGCustody(3072, 2, []nex.Public{ext1Pub, ext2Pub, ext3Pub})
-	if err != nil {
-		t.Fatalf("NewThresholdDKGCustody(ext): %v", err)
-	}
+	extDKG := newSharedThresholdCustody3072(t, []nex.Public{ext1Pub, ext2Pub, ext3Pub})
 	extPubBundle, err := extDKG.PublicBundle()
 	if err != nil {
 		t.Fatal(err)
@@ -819,8 +819,11 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 	// Subcase B2: Local swarm split (2,3)-Threshold Paillier via Manager.OpenAccord without
 	// external ThresholdPublicBundle -> MUST mark ZeroSingleHostCustody=false, MUST reject
 	// unilateral coordinator ResolveAccord, and MUST require >= t distinct authority contributions!
+	// In -short mode, reuse the shared sync.Once 3072-bit safe-prime DKG fixture (installed via
+	// local authority custodians) to avoid running a second multi-minute safe-prime search; full
+	// non-short runs and TestV3ThresholdAccord_LiveDKG3072FloorAndCustody execute live DKG.
 	autoResFalse := false
-	acThresh, err := mgr.OpenAccord(OpenAccordRequest{
+	localThreshReq := OpenAccordRequest{
 		SwarmID:       sid,
 		CallerConvID:  coordConv,
 		GateID:        "g_mgr_threshold",
@@ -836,32 +839,40 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 			{ID: "opt_canary", Title: "Canary rollout"},
 			{ID: "opt_rollback", Title: "Immediate rollback"},
 		},
-	})
-	if err != nil {
-		t.Fatalf("OpenAccord(threshold_paillier): %v", err)
+	}
+	var acThresh *AccordRecord
+	if testing.Short() {
+		acThresh = openTestThresholdAccordShared(t, mgr, localThreshReq, []string{"v1", "v2", "v3"})
+	} else {
+		acThresh, err = mgr.OpenAccord(localThreshReq)
+		if err != nil {
+			t.Fatalf("OpenAccord(threshold_paillier): %v", err)
+		}
 	}
 	if acThresh.ThresholdT != 2 || acThresh.ThresholdN != 3 || acThresh.FreezePhase != nex.TwoPhaseSealedVoting {
 		t.Fatalf("unexpected threshold Accord metadata: %+v", acThresh)
 	}
-	if acThresh.ConsensusMode != "threshold_paillier_local_split" {
-		t.Fatalf("expected ConsensusMode=threshold_paillier_local_split for local split DKG, got %q", acThresh.ConsensusMode)
-	}
-	localV3Rec, err := mgr.V3Accords().Record(sid, "g_mgr_threshold")
-	if err != nil || localV3Rec.ZeroSingleHostCustody || localV3Rec.CustodyMode != "local_dkg_split_authorities" {
-		t.Fatalf("expected ZeroSingleHostCustody=false local_dkg_split_authorities, got %+v err=%v", localV3Rec, err)
-	}
-	localEntries, _, err := mgr.ReadBoard(sid, coordConv, 0, "", "", "g_mgr_threshold", 50)
-	if err != nil {
-		t.Fatalf("ReadBoard(g_mgr_threshold): %v", err)
-	}
-	var localOpenBoardText string
-	for _, be := range localEntries {
-		if be.Action == "accord_opened" {
-			localOpenBoardText = be.Text
+	if !testing.Short() {
+		if acThresh.ConsensusMode != "threshold_paillier_local_split" {
+			t.Fatalf("expected ConsensusMode=threshold_paillier_local_split for local split DKG, got %q", acThresh.ConsensusMode)
 		}
-	}
-	if strings.Contains(localOpenBoardText, "zero single-host custody") {
-		t.Fatalf("local split DKG MUST NOT falsely claim zero single-host custody in board post: %q", localOpenBoardText)
+		localV3Rec, err := mgr.V3Accords().Record(sid, "g_mgr_threshold")
+		if err != nil || localV3Rec.ZeroSingleHostCustody || localV3Rec.CustodyMode != "local_dkg_split_authorities" {
+			t.Fatalf("expected ZeroSingleHostCustody=false local_dkg_split_authorities, got %+v err=%v", localV3Rec, err)
+		}
+		localEntries, _, err := mgr.ReadBoard(sid, coordConv, 0, "", "", "g_mgr_threshold", 50)
+		if err != nil {
+			t.Fatalf("ReadBoard(g_mgr_threshold): %v", err)
+		}
+		var localOpenBoardText string
+		for _, be := range localEntries {
+			if be.Action == "accord_opened" {
+				localOpenBoardText = be.Text
+			}
+		}
+		if strings.Contains(localOpenBoardText, "zero single-host custody") {
+			t.Fatalf("local split DKG MUST NOT falsely claim zero single-host custody in board post: %q", localOpenBoardText)
+		}
 	}
 	if mgr.V3Accords().HasSingleHostTallyKey(sid, "g_mgr_threshold") {
 		t.Fatal("threshold Accord MUST NOT hold any single-host tally key")
@@ -937,53 +948,47 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 		}
 	}
 
-	// Verify tamper detection on salted vaulted rationale on a threshold_paillier Accord
-	// (skipped in -short mode to avoid a third 3072-bit safe-prime DKG; Subcase A already covers salted rationale tamper detection).
-	if !testing.Short() {
-		acTamper, err := mgr.OpenAccord(OpenAccordRequest{
-			SwarmID:       sid,
-			CallerConvID:  coordConv,
-			GateID:        "g_mgr_thresh_tamper",
-			Purpose:       "Threshold rationale tamper check",
-			Privacy:       BallotPrivacyThresholdPaillier,
-			Threshold:     2,
-			ThresholdBits: 3072,
-			AutoResolve:   &autoResFalse,
-			Voters:        []string{"v1", "v2", "v3"},
-			Options:       []AccordOptionSpec{{ID: "opt_a", Title: "A"}, {ID: "opt_b", Title: "B"}},
-		})
-		if err != nil {
-			t.Fatalf("OpenAccord(g_mgr_thresh_tamper): %v", err)
+	// Verify tamper detection on salted vaulted rationale on a threshold_paillier Accord!
+	acTamper := openTestThresholdAccordShared(t, mgr, OpenAccordRequest{
+		SwarmID:       sid,
+		CallerConvID:  coordConv,
+		GateID:        "g_mgr_thresh_tamper",
+		Purpose:       "Threshold rationale tamper check",
+		Privacy:       BallotPrivacyThresholdPaillier,
+		Threshold:     2,
+		ThresholdBits: 3072,
+		AutoResolve:   &autoResFalse,
+		Voters:        []string{"v1", "v2", "v3"},
+		Options:       []AccordOptionSpec{{ID: "opt_a", Title: "A"}, {ID: "opt_b", Title: "B"}},
+	}, []string{"v1", "v2", "v3"})
+	for _, voter := range []string{"v1", "v2", "v3"} {
+		if _, err := mgr.CastAccordBallot(CastBallotRequest{
+			SwarmID: sid, CallerConvID: convs[voter], GateID: "g_mgr_thresh_tamper",
+			OptionID: "opt_a", Rationale: "honest threshold rationale " + voter,
+		}); err != nil {
+			t.Fatalf("CastAccordBallot(%s): %v", voter, err)
 		}
-		for _, voter := range []string{"v1", "v2", "v3"} {
-			if _, err := mgr.CastAccordBallot(CastBallotRequest{
-				SwarmID: sid, CallerConvID: convs[voter], GateID: "g_mgr_thresh_tamper",
-				OptionID: "opt_a", Rationale: "honest threshold rationale " + voter,
-			}); err != nil {
-				t.Fatalf("CastAccordBallot(%s): %v", voter, err)
-			}
+	}
+	v2Rat := ls.vault.SealedRationales(acTamper.AccordID)["v2"]
+	if err := ls.vault.PutSealedRationale(acTamper.AccordID, "v2", v2Rat.Salt, v2Rat.RationaleHash, "TAMPERED-THRESHOLD-PLAINTEXT"); err != nil {
+		t.Fatal(err)
+	}
+	for _, auth := range []string{"v1", "v2"} {
+		if _, _, err := mgr.ContributeAccordThresholdPartial(ContributeThresholdPartialRequest{
+			SwarmID: sid, CallerConvID: convs[auth], GateID: "g_mgr_thresh_tamper",
+		}); err != nil {
+			t.Fatalf("ContributeAccordThresholdPartial(%s): %v", auth, err)
 		}
-		v2Rat := ls.vault.SealedRationales(acTamper.AccordID)["v2"]
-		if err := ls.vault.PutSealedRationale(acTamper.AccordID, "v2", v2Rat.Salt, v2Rat.RationaleHash, "TAMPERED-THRESHOLD-PLAINTEXT"); err != nil {
-			t.Fatal(err)
-		}
-		for _, auth := range []string{"v1", "v2"} {
-			if _, _, err := mgr.ContributeAccordThresholdPartial(ContributeThresholdPartialRequest{
-				SwarmID: sid, CallerConvID: convs[auth], GateID: "g_mgr_thresh_tamper",
-			}); err != nil {
-				t.Fatalf("ContributeAccordThresholdPartial(%s): %v", auth, err)
-			}
-		}
-		resTamper, err := mgr.ResolveAccord(ResolveAccordRequest{
-			SwarmID: sid, CallerConvID: coordConv, GateID: "g_mgr_thresh_tamper", Reason: "Check salted rationale tamper",
-		})
-		if err != nil {
-			t.Fatalf("ResolveAccord(g_mgr_thresh_tamper): %v", err)
-		}
-		if resTamper.TamperedRationales != 1 || len(resTamper.ReleasedRationales) != 2 {
-			t.Fatalf("expected 1 tampered and 2 valid rationales on threshold tamper test, got tampered=%d released=%d",
-				resTamper.TamperedRationales, len(resTamper.ReleasedRationales))
-		}
+	}
+	resTamper, err := mgr.ResolveAccord(ResolveAccordRequest{
+		SwarmID: sid, CallerConvID: coordConv, GateID: "g_mgr_thresh_tamper", Reason: "Check salted rationale tamper",
+	})
+	if err != nil {
+		t.Fatalf("ResolveAccord(g_mgr_thresh_tamper): %v", err)
+	}
+	if resTamper.TamperedRationales != 1 || len(resTamper.ReleasedRationales) != 2 {
+		t.Fatalf("expected 1 tampered and 2 valid rationales on threshold tamper test, got tampered=%d released=%d",
+			resTamper.TamperedRationales, len(resTamper.ReleasedRationales))
 	}
 
 	expBundle, err := mgr.V3Accords().ExportThresholdBundle(sid, "g_mgr_threshold")
@@ -1045,5 +1050,42 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 	salt := fmt.Sprintf("%064x", sha256.Sum256([]byte("salt")))
 	if ComputeSealedRationaleHash(salt, "text-a") == nex.Hash("text-a") {
 		t.Fatal("expected salted rationale commitment to differ from raw unsalted SHA-256")
+	}
+}
+
+// TestV3ThresholdAccord_LiveDKG3072FloorAndCustody retains dedicated live coverage of
+// NewThresholdDKGCustody's 3072-bit fail-closed floor (always) and live safe-prime
+// DKG ceremony (in non-short runs; live local-split DKG also executes in g_mgr_threshold).
+func TestV3ThresholdAccord_LiveDKG3072FloorAndCustody(t *testing.T) {
+	t.Parallel()
+	_, a1Pub := v3TestIdentity(t)
+	_, a2Pub := v3TestIdentity(t)
+	_, a3Pub := v3TestIdentity(t)
+	authPubs := []nex.Public{a1Pub, a2Pub, a3Pub}
+
+	if _, err := NewThresholdDKGCustody(2048, 2, authPubs); err == nil {
+		t.Fatal("expected NewThresholdDKGCustody(2048) to fail closed below 3072 bits")
+	}
+	if testing.Short() {
+		return
+	}
+	dkg, err := NewThresholdDKGCustody(3072, 2, authPubs)
+	if err != nil {
+		t.Fatalf("live NewThresholdDKGCustody(3072,2,3): %v", err)
+	}
+	defer dkg.WipeUndetached()
+	pb, err := dkg.PublicBundle()
+	if err != nil || pb.Threshold != 2 || pb.Total != 3 || len(pb.PublicKey) == 0 {
+		t.Fatalf("unexpected live PublicBundle: pb=%+v err=%v", pb, err)
+	}
+	for _, ap := range authPubs {
+		c, ok := dkg.TakeCustodian(ap.ID())
+		if !ok || c == nil {
+			t.Fatalf("live TakeCustodian(%s) missing", ap.ID())
+		}
+		c.Wipe()
+	}
+	if rem := dkg.RemainingCount(); rem != 0 {
+		t.Fatalf("expected 0 remaining custodians after TakeCustodian, got %d", rem)
 	}
 }

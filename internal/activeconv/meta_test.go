@@ -3,345 +3,196 @@ package activeconv
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeAndActiveConvsPathsIncludeAntigravity(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PLUGIN_DATA", "")
-	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
-	t.Setenv("NECTERE_RUNTIME_FILE", "")
-
-	rtPaths := RuntimePaths()
-	for _, appDir := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
-		wantPlugin := filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", "runtime.json")
-		wantSidecar := filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", "runtime.json")
-		if !slices.Contains(rtPaths, wantPlugin) {
-			t.Errorf("RuntimePaths missing %q; got %v", wantPlugin, rtPaths)
-		}
-		if !slices.Contains(rtPaths, wantSidecar) {
-			t.Errorf("RuntimePaths missing %q; got %v", wantSidecar, rtPaths)
-		}
+	for _, k := range []string{"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR", "NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE"} {
+		t.Setenv(k, "")
 	}
-
-	acPaths := ActiveConvsPaths()
-	for _, appDir := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
-		wantPlugin := filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", "active_convs.json")
-		wantSidecar := filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", "active_convs.json")
-		if !slices.Contains(acPaths, wantPlugin) {
-			t.Errorf("ActiveConvsPaths missing %q; got %v", wantPlugin, acPaths)
-		}
-		if !slices.Contains(acPaths, wantSidecar) {
-			t.Errorf("ActiveConvsPaths missing %q; got %v", wantSidecar, acPaths)
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		name, file string
+		paths      []string
+	}{
+		{"RuntimePaths", "runtime.json", RuntimePaths()},
+		{"ActiveConvsPaths", "active_convs.json", ActiveConvsPaths()},
+	} {
+		for _, appDir := range []string{"antigravity", "antigravity", "antigravity-ide", "antigravity-cli"} {
+			for _, sub := range [][]string{{"plugin_data", "nectere", tc.file}, {"sidecar_data", "nectere", "dag_runner", "data", tc.file}} {
+				want := filepath.Join(append([]string{home, ".gemini", appDir}, sub...)...)
+				acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
+			}
 		}
 	}
 }
 
 func TestResolveBrainDirAndDefaultSidecarDataDir(t *testing.T) {
 	home := t.TempDir()
-
-	// 1. Derives <appDataDir>/brain directly from PLUGIN_DATA or ANTIGRAVITY_EXECUTABLE_DATA_DIR.
-	got := ResolveBrainDir(
-		filepath.Join(home, ".gemini", "antigravity", "plugin_data", "nectere"),
-		"",
-		home,
-	)
-	want := filepath.Join(home, ".gemini", "antigravity", "brain")
-	if got != want {
-		t.Fatalf("ResolveBrainDir(PLUGIN_DATA) = %q, want %q", got, want)
+	for _, tc := range []struct{ plugin, data, want string }{
+		{filepath.Join(home, ".gemini", "antigravity", "plugin_data", "nectere"), "", filepath.Join(home, ".gemini", "antigravity", "brain")},
+		{"", filepath.Join(home, ".gemini", "antigravity-ide", "sidecar_data", "nectere", "dag_runner", "data"), filepath.Join(home, ".gemini", "antigravity-ide", "brain")},
+	} {
+		acReq(t, ResolveBrainDir(tc.plugin, tc.data, home) == tc.want, "ResolveBrainDir(%q,%q) != %q", tc.plugin, tc.data, tc.want)
 	}
-
-	got = ResolveBrainDir(
-		"",
-		filepath.Join(home, ".gemini", "antigravity-ide", "sidecar_data", "nectere", "dag_runner", "data"),
-		home,
-	)
-	want = filepath.Join(home, ".gemini", "antigravity-ide", "brain")
-	if got != want {
-		t.Fatalf("ResolveBrainDir(DATA_DIR) = %q, want %q", got, want)
-	}
-
-	// 2. Falls back to existing ~/.gemini/antigravity when ~/.gemini/antigravity-ide does not exist.
 	agyBrain := filepath.Join(home, ".gemini", "antigravity", "brain")
-	if err := os.MkdirAll(agyBrain, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := ResolveBrainDir("", "", home); got != agyBrain {
-		t.Fatalf("ResolveBrainDir(fallback) = %q, want %q", got, agyBrain)
-	}
-	wantData := filepath.Join(home, ".gemini", "antigravity", "sidecar_data", "nectere", "dag_runner", "data")
-	if got := DefaultSidecarDataDir(home); got != wantData {
-		t.Fatalf("DefaultSidecarDataDir = %q, want %q", got, wantData)
-	}
+	acReq(t, os.MkdirAll(agyBrain, 0o700) == nil, "mkdir brain")
+	acReq(t, ResolveBrainDir("", "", home) == agyBrain, "ResolveBrainDir fallback")
+	acReq(t, DefaultSidecarDataDir(home) == filepath.Join(home, ".gemini", "antigravity", "sidecar_data", "nectere", "dag_runner", "data"), "DefaultSidecarDataDir mismatch")
 }
 
 func TestShardedActiveConvMeta_PathsTraversalPrefixAndComlink(t *testing.T) {
 	base := t.TempDir()
-
-	// 1. SHA-256 hex filename prevents path traversal and >60-char prefix collisions.
 	traversalID := "../../etc/passwd"
-	pTraversal := ShardPath(base, traversalID)
-	if filepath.Dir(pTraversal) != ShardsDir(base) {
-		t.Fatalf("traversal ShardPath escaped shards dir: got %q, want parent %q", pTraversal, ShardsDir(base))
-	}
-	baseName := filepath.Base(pTraversal)
+	pTrav := ShardPath(base, traversalID)
 	wantSum := sha256.Sum256([]byte(traversalID))
 	wantName := hex.EncodeToString(wantSum[:]) + ".json"
-	if baseName != wantName || len(strings.TrimSuffix(baseName, ".json")) != 64 {
-		t.Fatalf("unexpected shard filename %q, want %q", baseName, wantName)
-	}
-
+	acReq(t, filepath.Dir(pTrav) == ShardsDir(base) && filepath.Base(pTrav) == wantName && len(strings.TrimSuffix(filepath.Base(pTrav), ".json")) == 64, "bad shard path %q vs %q", pTrav, wantName)
 	prefix := strings.Repeat("a", 64)
-	idA := prefix + "-worker-alpha"
-	idB := prefix + "-worker-beta"
-	if ShardPath(base, idA) == ShardPath(base, idB) {
-		t.Fatalf("prefix collision on ShardPath for long IDs")
-	}
+	acReq(t, ShardPath(base, prefix+"-worker-alpha") != ShardPath(base, prefix+"-worker-beta"), "long ID prefix collision")
 
-	// 2. Empty and synthetic comlink: IDs are skipped cleanly.
-	for _, synth := range []string{"", "   ", "comlink:swm-1:w1", " comlink:swm-2:v1"} {
-		if !IsSyntheticConvID(synth) {
-			t.Fatalf("IsSyntheticConvID(%q) = false, want true", synth)
-		}
-		if got := ShardPath(base, synth); got != "" {
-			t.Fatalf("ShardPath(%q) = %q, want empty", synth, got)
-		}
-		if err := WriteConvMeta(base, synth, Meta{SwarmID: "swm-1"}); err != nil {
-			t.Fatalf("WriteConvMeta(%q) error = %v", synth, err)
-		}
+	for _, synth := range []string{"", "   ", "comlink:swm-1:w1", " comlink:swm-2:v1", "exec:swm-1:gate-witness", " exec:swm-2:pacer"} {
+		acReq(t, IsSyntheticConvID(synth) && ShardPath(base, synth) == "" && WriteConvMeta(base, synth, Meta{SwarmID: "swm-1"}) == nil, "synthetic conv %q failed", synth)
 	}
-	if _, err := os.Lstat(ShardsDir(base)); !os.IsNotExist(err) {
-		t.Fatalf("expected active_convs/ not created when only synthetic IDs written, lstat err = %v", err)
-	}
+	_, err := os.Lstat(ShardsDir(base))
+	acReq(t, os.IsNotExist(err), "active_convs/ should not exist for synthetic IDs, err=%v", err)
 }
 
 func TestShardedActiveConvMeta_WriteReadPermissionsAndMultiSwarm(t *testing.T) {
 	base := t.TempDir()
 	convID := "conv-multi-1"
-
-	// Parent S0 has unread RelevantBoardSeq (10 > 7) and pending action;
-	// child S1 (depth 1) is completely caught up; killed child S2 (depth 2) is inactive.
-	err := WriteConvMeta(base, convID, Meta{
+	acReq(t, WriteConvMeta(base, convID, Meta{
 		Swarms: []SwarmMetaEntry{
-			{
-				SwarmID:          "swm-parent",
-				MemberName:       "w1",
-				Role:             "worker",
-				Status:           "working",
-				Depth:            0,
-				RelevantBoardSeq: 10,
-				BoardSeq:         15,
-				LastSeenSeq:      7,
-				HasPendingAction: true,
-			},
-			{
-				SwarmID:          "swm-child",
-				MemberName:       "coord",
-				Role:             "coordinator",
-				Status:           "waiting",
-				Depth:            1,
-				ParentSwarmID:    "swm-parent",
-				RelevantBoardSeq: 22,
-				BoardSeq:         22,
-				LastSeenSeq:      22,
-				HasPendingAction: false,
-			},
-			{
-				SwarmID:          "swm-killed",
-				MemberName:       "coord",
-				Role:             "coordinator",
-				Status:           "killed",
-				Depth:            2,
-				ParentSwarmID:    "swm-child",
-				RelevantBoardSeq: 5,
-				BoardSeq:         5,
-				LastSeenSeq:      5,
-			},
+			{SwarmID: "swm-parent", MemberName: "w1", Role: "worker", Status: "working", Depth: 0, RelevantBoardSeq: 10, BoardSeq: 15, LastSeenSeq: 7, HasPendingAction: true},
+			{SwarmID: "swm-child", MemberName: "coord", Role: "coordinator", Status: "waiting", Depth: 1, ParentSwarmID: "swm-parent", RelevantBoardSeq: 22, BoardSeq: 22, LastSeenSeq: 22},
+			{SwarmID: "swm-killed", MemberName: "coord", Role: "coordinator", Status: "killed", Depth: 2, ParentSwarmID: "swm-child", RelevantBoardSeq: 5, BoardSeq: 5, LastSeenSeq: 5},
 		},
-	})
-	if err != nil {
-		t.Fatalf("WriteConvMeta: %v", err)
-	}
+	}) == nil, "WriteConvMeta")
 
 	dirInfo, err := os.Lstat(ShardsDir(base))
-	if err != nil {
-		t.Fatalf("Lstat shards dir: %v", err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("active_convs/ perm = %o, want 0700", dirInfo.Mode().Perm())
-	}
+	acReq(t, err == nil && dirInfo.Mode().Perm() == 0o700, "active_convs/ perm=%v err=%v", dirInfo.Mode().Perm(), err)
 	shardInfo, err := os.Lstat(ShardPath(base, convID))
-	if err != nil {
-		t.Fatalf("Lstat shard: %v", err)
-	}
-	if shardInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("shard file perm = %o, want 0600", shardInfo.Mode().Perm())
-	}
+	acReq(t, err == nil && shardInfo.Mode().Perm() == 0o600, "shard perm=%v err=%v", shardInfo.Mode().Perm(), err)
 
 	got, ok, err := ReadConvMeta(base, convID)
-	if err != nil || !ok {
-		t.Fatalf("ReadConvMeta: ok=%v err=%v", ok, err)
-	}
-	if got.ConversationID != convID {
-		t.Fatalf("ConversationID = %q, want %q", got.ConversationID, convID)
-	}
-	if !got.AnyUnread || !got.AnyPendingAction {
-		t.Fatalf("expected AnyUnread=true and AnyPendingAction=true from parent S0, got %+v", got)
-	}
-	// Legacy top-level fields populated from deepest ACTIVE membership (swm-child, depth 1), not killed depth 2.
-	if got.SwarmID != "swm-child" || got.Role != "coordinator" || got.BoardSeq != 22 {
-		t.Fatalf("expected legacy top-level fields from deepest active membership swm-child, got %+v", got)
-	}
+	acReq(t, err == nil && ok && got.ConversationID == convID && got.AnyUnread && got.AnyPendingAction && got.SwarmID == "swm-child" && got.Role == "coordinator" && got.BoardSeq == 22, "got=%+v ok=%v err=%v", got, ok, err)
 
-	// Global BoardSeq > LastSeenSeq with RelevantBoardSeq <= LastSeenSeq must NOT mark AnyUnread=true.
-	if err := WriteConvMeta(base, "conv-quiet", Meta{
-		Swarms: []SwarmMetaEntry{
-			{
-				SwarmID:          "swm-parent",
-				MemberName:       "w2",
-				Role:             "worker",
-				Status:           "working",
-				Depth:            0,
-				RelevantBoardSeq: 4,
-				BoardSeq:         50,
-				LastSeenSeq:      4,
-			},
-		},
-	}); err != nil {
-		t.Fatalf("WriteConvMeta quiet: %v", err)
-	}
+	acReq(t, WriteConvMeta(base, "conv-quiet", Meta{Swarms: []SwarmMetaEntry{{SwarmID: "swm-parent", MemberName: "w2", Role: "worker", Status: "working", RelevantBoardSeq: 4, BoardSeq: 50, LastSeenSeq: 4}}}) == nil, "WriteConvMeta quiet")
 	quiet, ok, err := ReadConvMeta(base, "conv-quiet")
-	if err != nil || !ok {
-		t.Fatalf("ReadConvMeta quiet: ok=%v err=%v", ok, err)
-	}
-	if quiet.AnyUnread || quiet.AnyPendingAction {
-		t.Fatalf("expected quiet worker AnyUnread=false (relevant<=lastSeen despite higher global BoardSeq), got %+v", quiet)
-	}
+	acReq(t, err == nil && ok && !quiet.AnyUnread && !quiet.AnyPendingAction, "quiet=%+v ok=%v err=%v", quiet, ok, err)
 }
 
 func TestShardedActiveConvMeta_RejectsCorruptSiblingsMismatchAndSymlink(t *testing.T) {
 	base := t.TempDir()
-	convTarget := "conv-target"
-	if err := WriteConvMeta(base, convTarget, Meta{
-		SwarmID:     "swm-1",
-		MemberName:  "w1",
-		Role:        "worker",
-		Status:      "working",
-		BoardSeq:    9,
-		LastSeenSeq: 9,
-	}); err != nil {
-		t.Fatalf("WriteConvMeta: %v", err)
-	}
+	acReq(t, WriteConvMeta(base, "conv-target", Meta{SwarmID: "swm-1", MemberName: "w1", Role: "worker", Status: "working", BoardSeq: 9, LastSeenSeq: 9}) == nil, "WriteConvMeta")
+	acReq(t, os.WriteFile(ShardPath(base, "conv-corrupt-sibling"), []byte("{not-json"), 0o600) == nil, "write corrupt sibling")
+	got, ok, err := ReadConvMeta(base, "conv-target")
+	acReq(t, err == nil && ok && got.SwarmID == "swm-1", "corrupt sibling broke ReadConvMeta: ok=%v err=%v", ok, err)
 
-	// 1. Corrupt sibling file in active_convs/ is ignored by O(1) ReadConvMeta.
-	corruptSibling := ShardPath(base, "conv-corrupt-sibling")
-	if err := os.WriteFile(corruptSibling, []byte("{not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, ok, err := ReadConvMeta(base, convTarget)
-	if err != nil || !ok || got.SwarmID != "swm-1" {
-		t.Fatalf("ReadConvMeta failed despite only sibling being corrupt: ok=%v err=%v got=%+v", ok, err, got)
-	}
+	writeJSONFile(t, ShardPath(base, "conv-mismatch"), Meta{ConversationID: "conv-other", SwarmID: "swm-1"})
+	_, ok, err = ReadConvMeta(base, "conv-mismatch")
+	acReq(t, err != nil && !ok, "expected mismatch rejection, ok=%v err=%v", ok, err)
 
-	// 2. Mismatched conversation_id inside shard JSON is rejected.
-	convMismatch := "conv-mismatch"
-	mismatchPayload, _ := json.Marshal(Meta{
-		ConversationID: "conv-other",
-		SwarmID:        "swm-1",
-	})
-	if err := os.WriteFile(ShardPath(base, convMismatch), mismatchPayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := ReadConvMeta(base, convMismatch); err == nil || ok {
-		t.Fatalf("expected mismatch error on ReadConvMeta, got ok=%v err=%v", ok, err)
-	}
-
-	// 3. Symlink shard is rejected on ReadConvMeta, WriteConvMeta, and RemoveConvMeta.
 	outside := filepath.Join(t.TempDir(), "outside.json")
-	outsidePayload, _ := json.Marshal(Meta{ConversationID: "conv-sym", SwarmID: "swm-1"})
-	if err := os.WriteFile(outside, outsidePayload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	symPath := ShardPath(base, "conv-sym")
-	if err := os.Symlink(outside, symPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := ReadConvMeta(base, "conv-sym"); err == nil || ok {
-		t.Fatalf("expected symlink ReadConvMeta rejection, got ok=%v err=%v", ok, err)
-	}
-	if err := WriteConvMeta(base, "conv-sym", Meta{SwarmID: "swm-1"}); err == nil {
-		t.Fatalf("expected symlink WriteConvMeta rejection")
-	}
-	if err := RemoveConvMeta(base, "conv-sym"); err == nil {
-		t.Fatalf("expected symlink RemoveConvMeta rejection")
-	}
-	if _, err := os.Stat(outside); err != nil {
-		t.Fatalf("symlink target should remain untouched: %v", err)
-	}
+	writeJSONFile(t, outside, Meta{ConversationID: "conv-sym", SwarmID: "swm-1"})
+	acReq(t, os.Symlink(outside, ShardPath(base, "conv-sym")) == nil, "symlink")
+	_, ok, err = ReadConvMeta(base, "conv-sym")
+	acReq(t, err != nil && !ok, "expected symlink read error")
+	acReq(t, WriteConvMeta(base, "conv-sym", Meta{SwarmID: "swm-1"}) != nil, "expected symlink write error")
+	acReq(t, RemoveConvMeta(base, "conv-sym") != nil, "expected symlink remove error")
+	_, err = os.Stat(outside)
+	acReq(t, err == nil, "outside target tampered: %v", err)
 }
 
 func TestShardedActiveConvMeta_LegacyFallbackAndReconcile(t *testing.T) {
 	base := t.TempDir()
 	legacyPath := filepath.Join(base, "active_convs.json")
-	legacyData, _ := json.Marshal(map[string]Meta{
-		"conv-legacy-1": {
-			SwarmID:     "swm-legacy",
-			MemberName:  "w1",
-			Role:        "worker",
-			Status:      "working",
-			BoardSeq:    4,
-			LastSeenSeq: 4,
-		},
-	})
-	if err := os.WriteFile(legacyPath, legacyData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeJSONFile(t, legacyPath, map[string]Meta{"conv-legacy-1": {SwarmID: "swm-legacy", MemberName: "w1", Role: "worker", Status: "working", BoardSeq: 4, LastSeenSeq: 4}})
 
-	// 1. Before active_convs/ exists, ReadConvMeta falls back to legacy active_convs.json.
 	got, ok, err := ReadConvMeta(base, "conv-legacy-1")
-	if err != nil || !ok || got.SwarmID != "swm-legacy" {
-		t.Fatalf("expected legacy fallback when active_convs/ missing, got ok=%v err=%v meta=%+v", ok, err, got)
+	acReq(t, err == nil && ok && got.SwarmID == "swm-legacy", "legacy fallback failed: ok=%v err=%v", ok, err)
+
+	for _, id := range []string{"conv-active", "conv-orphan", "conv-terminal"} {
+		acReq(t, WriteConvMeta(base, id, Meta{SwarmID: "swm-" + id, Status: "working", BoardSeq: 5, LastSeenSeq: 5}) == nil, "write %s", id)
+	}
+	acReq(t, RemoveConvMeta(base, "conv-terminal") == nil, "remove terminal")
+	for _, missing := range []string{"conv-legacy-1", "conv-terminal"} {
+		_, ok, err := ReadConvMeta(base, missing)
+		acReq(t, err == nil && !ok, "%s should be absent, ok=%v err=%v", missing, ok, err)
 	}
 
-	// 2. Once active_convs/ exists, ReadConvMeta MUST NOT fall back or resurrect deleted shards.
-	if err := WriteConvMeta(base, "conv-active", Meta{SwarmID: "swm-new", Status: "working", BoardSeq: 5, LastSeenSeq: 5}); err != nil {
-		t.Fatal(err)
+	acReq(t, ReconcileShards(base, map[string]struct{}{"conv-active": {}}) == nil, "ReconcileShards")
+	_, ok, err = ReadConvMeta(base, "conv-active")
+	acReq(t, err == nil && ok, "conv-active lost")
+	for _, pruned := range []string{ShardPath(base, "conv-orphan"), legacyPath} {
+		_, err := os.Lstat(pruned)
+		acReq(t, os.IsNotExist(err), "%s not pruned, err=%v", pruned, err)
 	}
-	if err := WriteConvMeta(base, "conv-orphan", Meta{SwarmID: "swm-old", Status: "working", BoardSeq: 2, LastSeenSeq: 2}); err != nil {
-		t.Fatal(err)
+}
+
+func TestExecAuthEnvelope_RoundTripEnvAndHookCompatibility(t *testing.T) {
+	exp := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+	env := ExecAuthEnvelope{
+		SidecarURL: "http://127.0.0.1:18999/", ExecToken: "nexexec1.payload.sig", SwarmID: "swm-exec-1",
+		MemberName: "gate-witness", Role: "verifier", PublicID: "pub-hex-1234", WorkspaceRoot: "/tmp/ws", ExpiresAt: exp,
 	}
-	if err := WriteConvMeta(base, "conv-terminal", Meta{SwarmID: "swm-done", Status: "working", BoardSeq: 3, LastSeenSeq: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveConvMeta(base, "conv-terminal"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := ReadConvMeta(base, "conv-legacy-1"); err != nil || ok {
-		t.Fatalf("expected NO legacy fallback when active_convs/ exists, got ok=%v err=%v", ok, err)
-	}
-	if _, ok, err := ReadConvMeta(base, "conv-terminal"); err != nil || ok {
-		t.Fatalf("expected deleted terminal shard to remain absent, got ok=%v err=%v", ok, err)
+	raw, err := MarshalExecAuthEnvelope(env)
+	acReq(t, err == nil, "MarshalExecAuthEnvelope: %v", err)
+	for _, payload := range []string{raw, `{"type":"init","exec_auth":` + raw + `}`} {
+		p, err := ParseExecAuthEnvelope([]byte(payload))
+		acReq(t, err == nil && p.Version == ExecAuthEnvelopeVersion && p.SidecarURL == "http://127.0.0.1:18999" && p.ConversationID == "exec:swm-exec-1:gate-witness" && IsExecConvID(p.ConversationID) && IsSyntheticConvID(p.ConversationID), "ParseExecAuthEnvelope: %+v err=%v", p, err)
 	}
 
-	// 3. ReconcileShards prunes orphan *.json shards, preserves active shards, and removes legacy active_convs.json.
-	if err := ReconcileShards(base, map[string]struct{}{
-		"conv-active": {},
-	}); err != nil {
-		t.Fatalf("ReconcileShards: %v", err)
+	extraEnv, err := ExecAuthEnvelopeToEnv(env)
+	acReq(t, err == nil, "ExecAuthEnvelopeToEnv: %v", err)
+	sanitized := SanitizedSubprocessEnv([]string{"PATH=/usr/bin", "ANTIGRAVITY_SIDECAR_UI_TOKEN=secret-master", "NECTERE_RUNTIME_FILE=/tmp/runtime.json"}, extraEnv)
+	envMap := make(map[string]string, len(sanitized))
+	for _, kv := range sanitized {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
 	}
-	if _, ok, err := ReadConvMeta(base, "conv-active"); err != nil || !ok {
-		t.Fatalf("expected conv-active preserved after ReconcileShards, ok=%v err=%v", ok, err)
+	_, leaked := envMap["ANTIGRAVITY_SIDECAR_UI_TOKEN"]
+	acReq(t, !leaked, "SanitizedSubprocessEnv leaked master UI token")
+	fromEnv, found, err := ParseExecAuthEnvelopeFromEnv(func(k string) string { return envMap[k] })
+	acReq(t, err == nil && found && fromEnv.ExecToken == env.ExecToken && fromEnv.ConversationID == "exec:swm-exec-1:gate-witness", "fromEnv=%+v found=%v err=%v", fromEnv, found, err)
+
+	for _, lookup := range []func(string) string{
+		func(string) string { return "" },
+		func(k string) string {
+			if k == EnvExecSwarmID || k == EnvExecMemberName {
+				return "stray"
+			}
+			return ""
+		},
+	} {
+		_, found, err := ParseExecAuthEnvelopeFromEnv(lookup)
+		acReq(t, !found && err == nil, "expected found=false err=nil, got found=%v err=%v", found, err)
 	}
-	if _, err := os.Lstat(ShardPath(base, "conv-orphan")); !os.IsNotExist(err) {
-		t.Fatalf("expected orphan shard pruned, lstat err=%v", err)
+
+	for i, bad := range []ExecAuthEnvelope{
+		{SidecarURL: "https://evil.example.com", ExecToken: "t", SwarmID: "s", MemberName: "m", Role: "r", PublicID: "p"},
+		{SidecarURL: "http://127.0.0.1:8080", ExecToken: "", SwarmID: "s", MemberName: "m", Role: "r", PublicID: "p"},
+		{Version: 99, SidecarURL: "http://127.0.0.1:8080", ExecToken: "t", SwarmID: "s", MemberName: "m", Role: "r", PublicID: "p"},
+		{SidecarURL: "http://127.0.0.1:8080", ExecToken: "t\nbad", SwarmID: "s", MemberName: "m", Role: "r", PublicID: "p"},
+	} {
+		acReq(t, errors.Is(ValidateExecAuthEnvelope(bad), ErrInvalidExecAuthEnvelope), "badEnvs[%d] expected ErrInvalidExecAuthEnvelope", i)
 	}
-	if _, err := os.Lstat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy active_convs.json removed, lstat err=%v", err)
+
+	args := map[string]any{
+		CallerConvField: "conv-hook-1", CallerStepField: 7,
+		CallerSigField: SignCaller("hmac-secret-key", "conv-hook-1", 7, "nex_witness_review"), CallerExecTokenField: "nexexec1.tok.sig", "task_name": "t1",
 	}
+	tok, ok := ExtractAndStripExecToken(args)
+	_, stillThere := args[CallerExecTokenField]
+	acReq(t, ok && tok == "nexexec1.tok.sig" && !stillThere, "ExtractAndStripExecToken failed")
+	convID, verified, err := VerifyAndStripCaller("hmac-secret-key", "nex_witness_review", args)
+	acReq(t, err == nil && verified && convID == "conv-hook-1", "VerifyAndStripCaller failed: conv=%q ok=%v err=%v", convID, verified, err)
 }

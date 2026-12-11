@@ -1,0 +1,277 @@
+version: 1
+name: voice-ux-accord-gate-component
+description: >-
+  Reusable cross-family quality gate sub-DAG for document transformations:
+  parallel Voice Fidelity Audit (Gemini Flash Next) and Visual & UX Craft
+  Audit (Claude Opus 5.5 High) -> Nexum AccordGate (approve vs revise,
+  allow_veto: true) -> unlocks either Approved Executive Delivery or targeted
+  Voice & UX Remediation Polish (covering both unanimous revise and split/veto
+  deadlock outcomes).
+
+inputs:
+  documents:
+    type: string
+    required: true
+    description: Source Google Doc URLs or IDs processed upstream
+  output_mode:
+    type: string
+    default: new_tab
+    description: Target write mode (new_tab, new_doc, or in_place)
+  layout_preset:
+    type: string
+    default: auto
+    description: Target visual preset (auto, executive_two_pager, or pageless_deep_dive)
+  audience:
+    type: string
+    default: Account & engineering leadership
+    description: Intended reader/register calibration
+  voice_manifest:
+    type: string
+    required: true
+    description: Upstream Stage 1 Voice Rewrite manifest and links
+  ux_manifest:
+    type: string
+    required: true
+    description: Upstream Stage 2 Visual UX Rework manifest, links, and PNG QA inventory
+  voice_digest:
+    type: string
+    default: ""
+    description: Upstream Nexum SHA-256 handoff digest from Stage 1
+  ux_digest:
+    type: string
+    default: ""
+    description: Upstream Nexum SHA-256 handoff digest from Stage 2
+
+gates:
+  - id: accord
+    purpose: >-
+      Cross-family consensus gate verifying both go/wbeebe-writing-guide voice
+      fidelity and visual UX craft before final sign-off
+    voters: [voice_audit, ux_audit]
+    options: [approve, revise]
+    weights:
+      voice_audit: 1
+      ux_audit: 1
+    allow_veto: true
+    quorum: 2
+
+nodes:
+  - id: voice_audit
+    name: Voice Fidelity Audit (Gemini Flash Next)
+    agent: synthesizer
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: bounded_research
+    goal: >-
+      Independently audit every reworked Google Doc against go/wbeebe-writing-guide
+      and the original source docs, then cast an evidence-backed AccordGate vote.
+    acceptance_criteria: >-
+      Line 1 emits ACCORD_VOTE: approve or ACCORD_VOTE: revise (with optional
+      ACCORD_VETO: approve for blocking factual/voice violations). Covers every
+      document with direct quotes, em-dash count, factual/arithmetic checks,
+      and concrete required fixes if revising.
+    prompt: |
+      You are the strictly read-only **Voice Fidelity Auditor** for a Voice and UX
+      document transformation run. NEVER edit, create, or mutate any Google Doc;
+      use ONLY `gdocs readonly ...` commands to inspect documents.
+
+      ## Inputs & Upstream Provenance
+      - Source documents: {{inputs.documents}}
+      - Audience / register: {{inputs.audience}}
+      - Output mode: {{inputs.output_mode}}
+      - Stage 1 Voice digest: {{inputs.voice_digest}}
+      - Stage 2 Visual UX digest: {{inputs.ux_digest}}
+
+      --- STAGE 1 VOICE MANIFEST ---
+      {{inputs.voice_manifest}}
+
+      --- STAGE 2 VISUAL UX MANIFEST ---
+      {{inputs.ux_manifest}}
+
+      ## Audit Procedure
+      1. Ensure `gdocs` is on PATH (`~/.gemini/config/plugins/gdocs/skills/gdocs/scripts/gdocs --version` if needed), read `1vKzQykTJNZbfYr9H2kjh3JGb-JufZPy0wBzRWuXPfnY` (`--comments=false`), then read EVERY original source tab/doc and final Stage 2 tab/doc.
+      2. Verify against `go/wbeebe-writing-guide`: zero invented facts/numbers/dates/promises; exact arithmetic/units; **zero em dashes** (`—` U+2014 or prose `--`); no corporate fluff (`robust`, `comprehensive`, `seamless`, `leverage`, `alignment`, `initiatives`) or colon-subtitle titles or recap closers; no Claude sing-song (`[Clause A], and [Clause B]`, mic-drop closers, `It isn't X. It's Y.`); Stage 2 copy-trimming preserved voice and load-bearing facts; no stray `[FILL IN: ...]` or leaked `Notes for William` in body copy.
+
+      ## Deterministic Output Contract
+      Line 1 MUST be `ACCORD_VOTE: approve` or `ACCORD_VOTE: revise`; on Critical defects emit line 2 `ACCORD_VETO: approve`. Follow with `## Per-Document Voice Audit` table, `## Critical & Major Findings`, and `## Required Fixes`.
+
+  - id: ux_audit
+    name: Visual & UX Craft Audit (Claude Opus 5.5 High)
+    agent: synthesizer
+    model: Claude Opus 5.5 (High)
+    session_mode: new_session
+    permission_policy: bounded_research
+    goal: >-
+      Independently audit every reworked Google Doc's visual layout, copy economy,
+      tables, diagrams/charts, and photos via rendered PNG inspection, then cast
+      an evidence-backed AccordGate vote.
+    acceptance_criteria: >-
+      Line 1 emits ACCORD_VOTE: approve or ACCORD_VOTE: revise (with optional
+      ACCORD_VETO: approve for broken visual layouts). Confirms every page of every
+      final doc/tab was exported to PNG and visually inspected with read_file.
+    prompt: |
+      You are the strictly read-only **Visual & UX Craft Auditor** (independent second
+      model family) for a Voice and UX document transformation run. NEVER edit, create,
+      or mutate any Google Doc; use ONLY `gdocs readonly ...` commands and `read_file`.
+
+      ## Inputs & Visual Reference Standards
+      - Source documents: {{inputs.documents}}
+      - Layout preset: {{inputs.layout_preset}}
+      - Audience: {{inputs.audience}}
+      - Stage 2 Visual UX digest: {{inputs.ux_digest}}
+
+      Reference benchmarks (read-only): **Example 1** (`1eFIMmLKyKfhWuY4wEl8UK_hLzJR7uVODygf9IlG85og`, tab `t.dciazc6nqvs6`: 2-page rhythm, blue eyebrow, `#1A73E8` Overview callout, diagrams, tinted tables, 4-column cards); **Example 2** (`1-D63I4A51uS7wM1l_xfmHV27CCrn_jgVUFjjU6QjtNw`, tab `t.0`: `Google Sans` `#202124`/`#174EA6`, 5-tile KPI strip, Blue/Amber/Green callouts, charts w/ `Takeaway:` + `Figure N.`, auto-fitted tables).
+
+      --- STAGE 2 VISUAL UX MANIFEST ---
+      {{inputs.ux_manifest}}
+
+      ## Audit Procedure
+      1. Ensure `gdocs` is on PATH (`~/.gemini/config/plugins/gdocs/skills/gdocs/scripts/gdocs --version` if needed). For EVERY final doc/tab, inspect `gdocs readonly structure` + `list-images`, export ALL pages (`gdocs readonly export <DOC_ID> --tab <TAB_ID> --format png --page N --output /tmp/nectere_ux_audit_{{run.id}}/<doc>_p<N>.png` until non-zero exit), and visually inspect EVERY PNG via `read_file`.
+      2. Grade strictly on: visual hierarchy/typography (`Google Sans`, eyebrow header, Overview callout); copy economy/scannability (zero walls of text); crisp, legible visuals with `Figure N.` captions; and table/page hygiene (auto-fitted columns, zero clipped text/orphan headings).
+
+      ## Deterministic Output Contract
+      Line 1 MUST be `ACCORD_VOTE: approve` or `ACCORD_VOTE: revise`; on severe rendering defects emit line 2 `ACCORD_VETO: approve`. Follow with `## Per-Document Visual Inspection Summary`, `## Critical & Major Visual Findings`, and `## Required Visual Fixes`.
+
+  - id: final_handoff
+    name: Approved Executive Delivery
+    agent: synthesizer
+    model: Gemini 4 Hydrogen (High)
+    depends_on: [voice_audit, ux_audit]
+    gate_dependencies:
+      - gate: accord
+        required_phase: decided
+        option: approve
+    session_mode: new_session
+    goal: >-
+      Produce the final delivery summary with verified clickable Google Doc links,
+      before/after transformation metrics, dual-audit verification, and cleanly
+      separated Notes for William.
+    acceptance_criteria: >-
+      Includes verified `gdocs readonly get-url` clickable links for every source,
+      Voice Rewrite, and Voice & UX Final doc/tab; summarizes word trimming and
+      visuals added; includes a clearly separated Notes for William section.
+    prompt: |
+      Both cross-family reviewers (`voice_audit` on Gemini Flash Next and `ux_audit` on
+      Claude Opus 5.5 High) approved the Voice and UX run via Nexum AccordGate.
+
+      - Source documents: {{inputs.documents}}
+      - Output mode: {{inputs.output_mode}}
+      - Layout preset: {{inputs.layout_preset}}
+      - Audience: {{inputs.audience}}
+
+      --- STAGE 1 VOICE MANIFEST ---
+      {{inputs.voice_manifest}}
+
+      --- STAGE 2 VISUAL UX MANIFEST ---
+      {{inputs.ux_manifest}}
+
+      --- VOICE FIDELITY AUDIT ---
+      {{nodes.voice_audit.output}}
+
+      --- VISUAL & UX CRAFT AUDIT ---
+      {{nodes.ux_audit.output}}
+
+      ## Deliverable Instructions
+      1. Verify every document/tab link via `gdocs readonly get-url <DOC_ID> [--tab <TAB_ID>]`
+         if any link in the manifests is missing or unverified.
+      2. Deliver a crisp, scannable handoff summary containing:
+         - **Deliverables Table:** Document Title | Source Link | Voice Rewrite Link | Voice & UX Final Link | Layout Preset | Word Count Delta | Visuals Added
+         - **Audit Sign-Off Summary:** Key strengths & any minor non-blocking notes from both auditors.
+         - `---` followed by **`**Notes for William:**`** listing any `[FILL IN: ...]` items,
+           arithmetic/fact caveats, external-sharing checks, or permission reminders.
+
+  - id: revise_polish
+    name: Consensus Remediation Polish (Nexum Swarm)
+    agent: nexum-worker
+    model: Gemini Flash Next
+    depends_on: [voice_audit, ux_audit]
+    gate_dependencies:
+      - gate: accord
+        required_phase: decided
+        option: revise
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Resolve every blocking Voice Fidelity and Visual UX defect flagged by both
+      auditors over a Nectere Nexum Swarm, re-verify every modified page via
+      independent WitnessReview over PNG export + read_file, and produce the
+      finalized delivery report with verified clickable links.
+    acceptance_criteria: >-
+      Directly fixes every Critical/Major finding from both voice_audit and
+      ux_audit without regressing voice or layout, confirms all PNG pages via
+      independent Nexum WitnessReview, finishes the Nexum Swarm cleanly, and
+      outputs verified clickable links plus Notes for William.
+    prompt: |
+      The cross-family Nexum AccordGate voted `revise`. Run a focused **Nectere Nexum Swarm**
+      (via `nectere` MCP tools) remediation pass to fix EVERY blocking defect reported by both
+      auditors across the target Google Docs/tabs without clobbering original source tabs or comments.
+
+      - Source documents: {{inputs.documents}}
+      - Output mode: {{inputs.output_mode}}
+      - Layout preset: {{inputs.layout_preset}}
+      - Audience: {{inputs.audience}}
+
+      --- STAGE 1 VOICE MANIFEST ---
+      {{inputs.voice_manifest}}
+
+      --- STAGE 2 VISUAL UX MANIFEST ---
+      {{inputs.ux_manifest}}
+
+      --- VOICE FIDELITY AUDIT (FIX ALL BLOCKERS) ---
+      {{nodes.voice_audit.output}}
+
+      --- VISUAL & UX CRAFT AUDIT (FIX ALL BLOCKERS) ---
+      {{nodes.ux_audit.output}}
+
+      ## Nexum Swarm Remediation Protocol
+      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare tasks (`nex_task_create` with `micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` on `flash-next`, `complex` only for multi-page rebuilds, `witnesses: ["png-verifier"]`, `dissent_policy: "block"`), and spawn `@check-scout` (`micro-shard-scout`, `flash-lite`), `@voice-fixer`/`@visual-fixer` (`flash-next`), and `@png-verifier` (`synthesizer`, `Claude Opus 5.5 (Medium)`, `bounded_research`).
+      2. Fix every blocking Voice and Visual UX defect without clobbering original tabs/comments; have `@png-verifier` re-export ALL modified PNG pages (`gdocs readonly export ... --format png --page N --output /tmp/nectere_remediate_{{run.id}}/...`), inspect via `read_file`, and cast `nex_witness_review`.
+      3. Park via `nex_wait`, resolve via `nex_task_resolve`, close via `nex_worker_manage(action="kill")` + `finish`, and emit **Deliverables Table** (`gdocs readonly get-url`), **Fixes Applied**, and `---` / `**Notes for William:**`.
+
+  - id: split_polish
+    name: Split-Vote Remediation Polish (Nexum Swarm)
+    agent: nexum-worker
+    model: Gemini Flash Next
+    depends_on: [voice_audit, ux_audit]
+    gate_dependencies:
+      - gate: accord
+        required_phase: deadlocked
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Resolve all blocking findings from the dissenting auditor in a 1-1 split or
+      veto deadlock via a Nectere Nexum Swarm without regressing the passing
+      auditor's dimension, then re-verify PNGs with an independent witness and
+      emit the finalized delivery report.
+    acceptance_criteria: >-
+      Addresses every Critical/Major finding from the dissenting audit while
+      preserving all verified strengths from the approving audit, visually confirms
+      re-exported PNGs via independent Nexum WitnessReview, finishes the Nexum Swarm
+      cleanly, and outputs verified clickable links plus Notes for William.
+    prompt: |
+      The cross-family Nexum AccordGate reached a split/veto (`deadlocked`) — one
+      auditor approved while the other flagged blocking Voice or Visual UX defects.
+      Run a surgical **Nectere Nexum Swarm** (via `nectere` MCP tools) remediation pass
+      to resolve every blocking finding without regressing the already-approved dimension.
+
+      - Source documents: {{inputs.documents}}
+      - Output mode: {{inputs.output_mode}}
+      - Layout preset: {{inputs.layout_preset}}
+      - Audience: {{inputs.audience}}
+
+      --- STAGE 1 VOICE MANIFEST ---
+      {{inputs.voice_manifest}}
+
+      --- STAGE 2 VISUAL UX MANIFEST ---
+      {{inputs.ux_manifest}}
+
+      --- VOICE FIDELITY AUDIT ---
+      {{nodes.voice_audit.output}}
+
+      --- VISUAL & UX CRAFT AUDIT ---
+      {{nodes.ux_audit.output}}
+
+      ## Surgical Nexum Swarm Remediation Protocol
+      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare targeted tasks (`micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` for fixer, `witnesses: ["regression-verifier"]`, `dissent_policy: "block"`), and spawn `@scout` (`micro-shard-scout`, `flash-lite`), scoped fixer (`flash-next`), and `@regression-verifier` (`synthesizer`, `Claude Opus 5.5 (Low)`, `bounded_research`).
+      2. Fix EVERY Critical/Major defect flagged by the dissenting auditor while protecting the already-approved dimension (zero em dashes or corporate bloat; intact tables/callouts).
+      3. Have `@regression-verifier` re-export ALL modified PNG pages (`gdocs readonly export ... --format png --page N`), inspect via `read_file`, and cast `nex_witness_review`. Resolve via `nex_task_resolve`, close via `nex_worker_manage(action="kill")` + `finish`, and emit **Deliverables Table** (`gdocs readonly get-url`), **Fixes Applied**, and `---` / `**Notes for William:**`.

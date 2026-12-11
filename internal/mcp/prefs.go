@@ -23,12 +23,51 @@ const (
 	// EnvModelIcons specifies the fallback model icon pack when ui_prefs.json is absent.
 	EnvModelIcons = "NECTERE_MODEL_ICONS"
 
+	// MeshPlacementAutoResource routes light tasks locally while offloading HeavyCompute and degraded hosts.
+	MeshPlacementAutoResource = "auto_resource"
+	// MeshPlacementPreferMesh biases scheduling toward healthy remote mesh peers.
+	MeshPlacementPreferMesh = "prefer_mesh"
+	// MeshPlacementLocalOnly disables remote mesh offloading.
+	MeshPlacementLocalOnly = "local_only"
+	// MeshPlacementMeshOnly requires an eligible remote mesh peer (fail-closed).
+	MeshPlacementMeshOnly = "mesh_only"
+
+	// EnvMeshPlacementPolicy specifies the fallback mesh placement policy when ui_prefs.json is absent.
+	EnvMeshPlacementPolicy = "NECTERE_MESH_PLACEMENT_POLICY"
+
+	// GraphOrientationTD lays out dependency graphs top-down (default).
+	GraphOrientationTD = "TD"
+	// GraphOrientationLR lays out dependency graphs left-to-right.
+	GraphOrientationLR = "LR"
+
+	// EnvGraphOrientation specifies the fallback graph orientation when ui_prefs.json is absent.
+	EnvGraphOrientation = "NECTERE_GRAPH_ORIENTATION"
+
+	// ProgressStyleBreakout renders top-lit beveled LED bricks inside a recessed tray with a bouncing white spark on active tasks (default).
+	ProgressStyleBreakout = "breakout"
+	// ProgressStyleStudio renders the recessed tray with beveled bricks, diagonal active hatch + spark, and hatched issue sockets.
+	ProgressStyleStudio = "studio"
+	// ProgressStylePulse renders beveled done bricks, hollow glass channels with bouncing cyan orb on active tasks, and split amber double-pips on issues.
+	ProgressStylePulse = "pulse"
+	// ProgressStyleEqualizer renders stacked 3-pixel LED equalizer columns inside a recessed rack.
+	ProgressStyleEqualizer = "equalizer"
+	// ProgressStyleHatch renders beveled bricks inside a hardware tray with moving diagonal cobalt stripes on active tasks.
+	ProgressStyleHatch = "hatch"
+	// ProgressStyleCharge renders retro beveled 3-step charge cells on active tasks.
+	ProgressStyleCharge = "charge"
+
+	// EnvProgressStyle specifies the fallback progress bar style when ui_prefs.json is absent.
+	EnvProgressStyle = "NECTERE_PROGRESS_STYLE"
+
 	uiPrefsFileName = "ui_prefs.json"
 )
 
 // UIPrefs stores persistent UI presentation preferences shared across AuxPane and MCP App cards.
 type UIPrefs struct {
-	ModelIconPack string `json:"model_icon_pack"`
+	ModelIconPack       string `json:"model_icon_pack"`
+	MeshPlacementPolicy string `json:"mesh_placement_policy,omitempty"`
+	GraphOrientation    string `json:"graph_orientation,omitempty"`
+	ProgressStyle       string `json:"progress_style,omitempty"`
 }
 
 var (
@@ -61,11 +100,96 @@ func NormalizeModelIconPack(raw string) string {
 }
 
 // DefaultUIPrefs returns baseline UIPrefs seeded from NECTERE_MODEL_ICONS
-// (falling back to "elements" when unset or invalid).
+// (falling back to "elements" when unset or invalid) and NECTERE_MESH_PLACEMENT_POLICY.
 func DefaultUIPrefs() UIPrefs {
 	return UIPrefs{
-		ModelIconPack: NormalizeModelIconPack(os.Getenv(EnvModelIcons)),
+		ModelIconPack:       NormalizeModelIconPack(os.Getenv(EnvModelIcons)),
+		MeshPlacementPolicy: NormalizeMeshPlacementPolicy(os.Getenv(EnvMeshPlacementPolicy)),
+		GraphOrientation:    NormalizeGraphOrientation(os.Getenv(EnvGraphOrientation)),
+		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
 	}
+}
+
+// IsValidProgressStyle reports whether raw matches one of the 6 supported progress bar styles.
+func IsValidProgressStyle(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProgressStyleStudio, ProgressStyleBreakout, ProgressStylePulse, ProgressStyleEqualizer, ProgressStyleHatch, ProgressStyleCharge:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeProgressStyle canonicalizes raw into one of the 6 supported progress bar styles, defaulting to "breakout".
+func NormalizeProgressStyle(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ProgressStyleStudio:
+		return ProgressStyleStudio
+	case ProgressStylePulse:
+		return ProgressStylePulse
+	case ProgressStyleEqualizer:
+		return ProgressStyleEqualizer
+	case ProgressStyleHatch:
+		return ProgressStyleHatch
+	case ProgressStyleCharge:
+		return ProgressStyleCharge
+	default:
+		return ProgressStyleBreakout
+	}
+}
+
+// IsValidGraphOrientation reports whether raw matches "TD" or "LR" (case-insensitive).
+func IsValidGraphOrientation(raw string) bool {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case GraphOrientationTD, GraphOrientationLR:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeGraphOrientation canonicalizes raw into "TD" or "LR", defaulting to "TD".
+func NormalizeGraphOrientation(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), GraphOrientationLR) {
+		return GraphOrientationLR
+	}
+	return GraphOrientationTD
+}
+
+// IsValidMeshPlacementPolicy reports whether raw (after trimming and lowercasing)
+// matches a supported mesh placement policy ("", "auto_resource", "prefer_mesh", "local_only", or "mesh_only").
+func IsValidMeshPlacementPolicy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeMeshPlacementPolicy canonicalizes raw into a supported mesh placement policy
+// ("auto_resource", "prefer_mesh", "local_only", "mesh_only") or "" when empty/unrecognized.
+func NormalizeMeshPlacementPolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MeshPlacementAutoResource:
+		return MeshPlacementAutoResource
+	case MeshPlacementPreferMesh:
+		return MeshPlacementPreferMesh
+	case MeshPlacementLocalOnly:
+		return MeshPlacementLocalOnly
+	case MeshPlacementMeshOnly:
+		return MeshPlacementMeshOnly
+	default:
+		return ""
+	}
+}
+
+// EffectiveMeshPlacementPolicy returns the active placement policy, defaulting "" to "auto_resource".
+func (p UIPrefs) EffectiveMeshPlacementPolicy() string {
+	if norm := NormalizeMeshPlacementPolicy(p.MeshPlacementPolicy); norm != "" {
+		return norm
+	}
+	return MeshPlacementAutoResource
 }
 
 // UIPrefsPath returns the ui_prefs.json path under dataDir (or "" when empty).
@@ -78,8 +202,8 @@ func UIPrefsPath(dataDir string) string {
 }
 
 // LoadUIPrefs loads UIPrefs from filepath.Join(dataDir, "ui_prefs.json"),
-// falling back to DefaultUIPrefs() (NECTERE_MODEL_ICONS -> "elements") when
-// dataDir is empty, the file is missing/unreadable/corrupt, or model_icon_pack is empty.
+// falling back to DefaultUIPrefs() (NECTERE_MODEL_ICONS -> "elements", NECTERE_MESH_PLACEMENT_POLICY -> "")
+// when dataDir is empty, the file is missing/unreadable/corrupt, or individual fields are empty/invalid.
 func LoadUIPrefs(dataDir string) UIPrefs {
 	def := DefaultUIPrefs()
 	target := UIPrefsPath(dataDir)
@@ -102,11 +226,27 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return def
 	}
-	if strings.TrimSpace(disk.ModelIconPack) == "" {
-		return def
+	pack := def.ModelIconPack
+	if strings.TrimSpace(disk.ModelIconPack) != "" {
+		pack = NormalizeModelIconPack(disk.ModelIconPack)
+	}
+	policy := def.MeshPlacementPolicy
+	if diskPolicy := NormalizeMeshPlacementPolicy(disk.MeshPlacementPolicy); diskPolicy != "" {
+		policy = diskPolicy
+	}
+	orient := def.GraphOrientation
+	if strings.TrimSpace(disk.GraphOrientation) != "" {
+		orient = NormalizeGraphOrientation(disk.GraphOrientation)
+	}
+	progStyle := def.ProgressStyle
+	if strings.TrimSpace(disk.ProgressStyle) != "" {
+		progStyle = NormalizeProgressStyle(disk.ProgressStyle)
 	}
 	return UIPrefs{
-		ModelIconPack: NormalizeModelIconPack(disk.ModelIconPack),
+		ModelIconPack:       pack,
+		MeshPlacementPolicy: policy,
+		GraphOrientation:    orient,
+		ProgressStyle:       progStyle,
 	}
 }
 
@@ -122,7 +262,10 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		return fmt.Errorf("create ui prefs dir: %w", err)
 	}
 	norm := UIPrefs{
-		ModelIconPack: NormalizeModelIconPack(prefs.ModelIconPack),
+		ModelIconPack:       NormalizeModelIconPack(prefs.ModelIconPack),
+		MeshPlacementPolicy: NormalizeMeshPlacementPolicy(prefs.MeshPlacementPolicy),
+		GraphOrientation:    NormalizeGraphOrientation(prefs.GraphOrientation),
+		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
 	}
 	payload, err := json.MarshalIndent(norm, "", "  ")
 	if err != nil {

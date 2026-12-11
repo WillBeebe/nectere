@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -172,7 +174,151 @@ type ProofExportBundle struct {
 	TaskHandoffs            []ExportedTaskHandoff            `json:"task_handoffs,omitempty"`
 	AccordBundles           []ExportedAccordBundle           `json:"accord_bundles,omitempty"`
 	EvidenceProtocolBundles []ExportedEvidenceProtocolBundle `json:"evidence_protocol_bundles,omitempty"`
-	ChildRollups            []ExportedChildRollup            `json:"child_rollups,omitempty"`
+	LifecycleReceipts       []TaskLifecycleReceipt           `json:"lifecycle_receipts,omitempty"`
+	// ClaimedLifecycleAuthorities is informational metadata exported alongside receipts.
+	// It is NEVER trusted automatically during offline verification; callers MUST supply
+	// an external trust anchor map to VerifyExportedLifecycleReceipts.
+	ClaimedLifecycleAuthorities map[string]nex.Public `json:"claimed_lifecycle_authorities,omitempty"`
+	ChildRollups                []ExportedChildRollup `json:"child_rollups,omitempty"`
+}
+
+func resolveSwarmTrustedLifecycleAuthorities(stores *NexumStores, snap *SwarmSnapshot, vaultTrusted map[string]nex.Public) (map[string]nex.Public, error) {
+	trusted := make(map[string]nex.Public)
+	if snap == nil {
+		return trusted, nil
+	}
+	if stores != nil && stores.Goals != nil && snap.NexumGoalID != "" {
+		plan, err := stores.Goals.View(snap.NexumGoalID)
+		if err != nil {
+			return nil, fmt.Errorf("load GoalPlan %s: %w", snap.NexumGoalID, err)
+		}
+		if err := nex.VerifyGoalPlan(plan, snap.NexumGoalID, snap.NexumPlanHead); err != nil {
+			return nil, fmt.Errorf("VerifyGoalPlan failed: %w", err)
+		}
+		for id, pub := range CollectTrustedLifecycleAuthorities(snap, plan.Spec.Planners...) {
+			trusted[id] = pub
+		}
+		// Add verified RolePlanner keys whose PublicID matches snap.Members (coordinator
+		// key must still remain anchored via GoalSpec.Planners above).
+		for _, mem := range snap.Members {
+			if mem == nil || mem.Role != RolePlanner || strings.TrimSpace(mem.PublicID) == "" {
+				continue
+			}
+			if pub, ok := vaultTrusted[strings.TrimSpace(mem.PublicID)]; ok {
+				if err := pub.Validate(); err == nil && pub.ID() == mem.PublicID {
+					trusted[pub.ID()] = pub
+				}
+			}
+		}
+		return trusted, nil
+	}
+	var fallback []nex.Public
+	for _, pub := range vaultTrusted {
+		fallback = append(fallback, pub)
+	}
+	return CollectTrustedLifecycleAuthorities(snap, fallback...), nil
+}
+
+func verifySwarmTaskLifecycleReceipt(t *TaskRecord, swarmID string, r *TaskLifecycleReceipt, trusted map[string]nex.Public) error {
+	if err := VerifyTaskLifecycleReceipt(r, trusted); err != nil {
+		return err
+	}
+	if swarmID != "" && r.SwarmID != swarmID {
+		return fmt.Errorf("lifecycle receipt swarm_id %q does not match swarm %q", r.SwarmID, swarmID)
+	}
+	if t != nil {
+		if r.TaskName != t.Name {
+			return fmt.Errorf("lifecycle receipt task_name %q does not match task %q", r.TaskName, t.Name)
+		}
+		if t.TaskID != "" && r.TaskID != "" && r.TaskID != t.TaskID {
+			return fmt.Errorf("lifecycle receipt task_id %q does not match task %q task_id %q", r.TaskID, t.Name, t.TaskID)
+		}
+		if IsTaskOmittedFromActiveTotal(t.Status) && r.ToStatus != t.Status {
+			return fmt.Errorf("lifecycle receipt to_status %q does not match task %q status %q", r.ToStatus, t.Name, t.Status)
+		}
+	}
+	return nil
+}
+
+func verifySwarmLifecycleItems(snap *SwarmSnapshot, stores *NexumStores, vaultTrusted map[string]nex.Public, includeRawJSON bool) []ProofVerificationItem {
+	tasks := orderedTasksFromSnapshot(snap)
+	if len(tasks) == 0 {
+		return nil
+	}
+	var candidates []*TaskRecord
+	for _, t := range tasks {
+		if t != nil && (t.LifecycleReceipt != nil || IsTaskOmittedFromActiveTotal(t.Status)) {
+			candidates = append(candidates, t)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	trusted, authErr := resolveSwarmTrustedLifecycleAuthorities(stores, snap, vaultTrusted)
+	items := make([]ProofVerificationItem, 0, len(candidates))
+	for _, t := range candidates {
+		item := ProofVerificationItem{
+			Kind:    "task_lifecycle",
+			Name:    t.Name,
+			ID:      nonEmpty(t.TaskID, snap.SwarmID+":"+t.Name),
+			Outcome: t.Status,
+		}
+		if t.LifecycleReceipt == nil {
+			item.Error = fmt.Sprintf("task %q in terminal status %q is missing signed TaskLifecycleReceipt", t.Name, t.Status)
+			items = append(items, item)
+			continue
+		}
+		r := *cloneTaskLifecycleReceiptPtr(t.LifecycleReceipt)
+		item.ID = nonEmpty(r.TaskID, item.ID)
+		item.Head = nex.Hash(r)
+		item.Outcome = nonEmpty(r.ToStatus, t.Status)
+		if includeRawJSON {
+			if raw, err := json.Marshal(r); err == nil {
+				item.ExportJSON = string(raw)
+			}
+		}
+		if authErr != nil {
+			item.Error = fmt.Sprintf("trusted lifecycle authorities unavailable: %v", authErr)
+			items = append(items, item)
+			continue
+		}
+		if err := verifySwarmTaskLifecycleReceipt(t, snap.SwarmID, &r, trusted); err != nil {
+			item.Error = err.Error()
+			items = append(items, item)
+			continue
+		}
+		item.Verified = true
+		items = append(items, item)
+	}
+	return items
+}
+
+// VerifyExportedLifecycleReceipts performs completely offline Ed25519 verification
+// across every TaskLifecycleReceipt in an exported ProofExportBundle using strictly the
+// caller-supplied external trust anchor map (never bundle.ClaimedLifecycleAuthorities).
+// Empty or nil trusted maps fail closed.
+func VerifyExportedLifecycleReceipts(bundle *ProofExportBundle, trusted map[string]nex.Public) error {
+	if bundle == nil {
+		return errors.New("proof export bundle is nil")
+	}
+	if len(trusted) == 0 {
+		return errors.New("offline lifecycle receipt verification requires explicit non-empty trusted authority key map")
+	}
+	if len(bundle.LifecycleReceipts) == 0 {
+		return nil
+	}
+	var errs []error
+	for i := range bundle.LifecycleReceipts {
+		r := bundle.LifecycleReceipts[i]
+		if err := VerifyTaskLifecycleReceipt(&r, trusted); err != nil {
+			errs = append(errs, fmt.Errorf("lifecycle_receipts[%d] (%s): %w", i, r.TaskName, err))
+			continue
+		}
+		if bundle.SwarmID != "" && r.SwarmID != bundle.SwarmID {
+			errs = append(errs, fmt.Errorf("lifecycle_receipts[%d] (%s): swarm_id %q does not match bundle %q", i, r.TaskName, r.SwarmID, bundle.SwarmID))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func cloneNexProtocolSpec(ps nex.ProtocolSpec) nex.ProtocolSpec {
@@ -255,60 +401,224 @@ func cloneProtocolSpecs(in []nex.ProtocolSpec) []nex.ProtocolSpec {
 	return out
 }
 
-// replayAccordBundleToAccord replays bundle offline into a verified *nex.Accord
-// instance so callers can invoke nex.Accord.EvaluateGuards() directly.
-func replayAccordBundleToAccord(bundle nex.AccordBundle, expectedAccordID, expectedHead string) (*nex.Accord, error) {
+func evaluateEvidencePredicateFromView(p nex.EvidencePredicate, facts map[string]nex.VerifiedEvidenceFact) (passed bool, attestedRef bool, reason string) {
+	fact, ok := facts[p.EvidenceID]
+	switch p.Op {
+	case nex.GuardAttested:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		return true, true, ""
+	case nex.GuardNotAttested:
+		if ok {
+			return false, false, "evidence_already_attested"
+		}
+		return true, false, ""
+	case nex.GuardOutcomeIn:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if slices.Contains(p.Outcomes, fact.Outcome) {
+			return true, true, ""
+		}
+		return false, false, "outcome_mismatch"
+	case nex.GuardArtifactSlot:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if !slices.Contains(p.Outcomes, fact.Outcome) {
+			return false, false, "outcome_mismatch"
+		}
+		for _, a := range fact.Artifacts {
+			if a.Slot == p.Slot && (p.Digest == "" || a.Digest == p.Digest) {
+				return true, true, ""
+			}
+		}
+		return false, false, "artifact_slot_missing"
+	case nex.GuardNoWitnessDissent:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if fact.ProtocolPhase != "complete" {
+			return false, false, "protocol_not_complete"
+		}
+		if len(fact.MissingWitnesses) > 0 {
+			return false, false, "missing_witnesses"
+		}
+		if fact.HasWitnessDissent {
+			return false, false, "witness_dissent_present"
+		}
+		return true, true, ""
+	case nex.GuardHasWitnessDissent:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if fact.HasWitnessDissent {
+			return true, true, ""
+		}
+		return false, false, "no_witness_dissent"
+	case nex.GuardWitnessReviewed:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if slices.Contains(fact.ReviewingWitnesses, p.ActorID) {
+			return true, true, ""
+		}
+		return false, false, "witness_did_not_review"
+	case nex.GuardWitnessApproved:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if !slices.Contains(fact.ReviewingWitnesses, p.ActorID) {
+			return false, false, "witness_did_not_review"
+		}
+		if slices.Contains(fact.DissentingWitnesses, p.ActorID) {
+			return false, false, "witness_dissented"
+		}
+		return true, true, ""
+	case nex.GuardParticipantPresent:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if slices.Contains(fact.Participants, p.ActorID) {
+			return true, true, ""
+		}
+		return false, false, "participant_not_present"
+	case nex.GuardAuthorityMatch:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if fact.AuthorityID == p.ActorID {
+			return true, true, ""
+		}
+		return false, false, "authority_mismatch"
+	case nex.GuardDispositionIn:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if fact.Disposition != "" && slices.Contains(p.Dispositions, fact.Disposition) {
+			return true, true, ""
+		}
+		return false, false, "disposition_mismatch"
+	case nex.GuardMinGeneration:
+		if !ok {
+			return false, false, "evidence_not_attested"
+		}
+		if fact.Generation >= p.MinGeneration {
+			return true, true, ""
+		}
+		return false, false, "generation_below_minimum"
+	default:
+		return false, false, "evidence_not_attested"
+	}
+}
+
+// evaluateOptionGuardsFromView computes deterministic OptionGuardStatus slices
+// directly from an already-verified or transactional nex.AccordView without replaying events.
+func evaluateOptionGuardsFromView(view nex.AccordView) []nex.OptionGuardStatus {
+	if len(view.Options) == 0 {
+		return nil
+	}
+	facts := make(map[string]nex.VerifiedEvidenceFact, len(view.Evidence))
+	for _, f := range view.Evidence {
+		facts[f.EvidenceID] = f
+	}
+	out := make([]nex.OptionGuardStatus, len(view.Options))
+	for idx, ro := range view.Options {
+		opt := ro.Option
+		status := nex.OptionGuardStatus{
+			OptionID: opt.ID,
+			Passed:   true,
+		}
+		satisfiedSet := make(map[string]bool)
+		for i, p := range opt.Guard.AllOf {
+			ok, attestedRef, reason := evaluateEvidencePredicateFromView(p, facts)
+			if ok {
+				if attestedRef {
+					satisfiedSet[p.EvidenceID] = true
+				}
+			} else {
+				status.Passed = false
+				status.FailedPredicates = append(status.FailedPredicates, nex.PredicateFailure{
+					Clause:     "all_of",
+					Index:      i,
+					EvidenceID: p.EvidenceID,
+					Op:         p.Op,
+					Reason:     reason,
+				})
+			}
+		}
+		if len(opt.Guard.AnyOf) > 0 {
+			anyPassed := false
+			var anyFailures []nex.PredicateFailure
+			for i, p := range opt.Guard.AnyOf {
+				ok, attestedRef, reason := evaluateEvidencePredicateFromView(p, facts)
+				if ok {
+					anyPassed = true
+					if attestedRef {
+						satisfiedSet[p.EvidenceID] = true
+					}
+				} else {
+					anyFailures = append(anyFailures, nex.PredicateFailure{
+						Clause:     "any_of",
+						Index:      i,
+						EvidenceID: p.EvidenceID,
+						Op:         p.Op,
+						Reason:     reason,
+					})
+				}
+			}
+			if !anyPassed {
+				status.Passed = false
+				status.FailedPredicates = append(status.FailedPredicates, anyFailures...)
+			}
+		}
+		if len(satisfiedSet) > 0 {
+			status.SatisfiedEvidenceIDs = make([]string, 0, len(satisfiedSet))
+			for id := range satisfiedSet {
+				status.SatisfiedEvidenceIDs = append(status.SatisfiedEvidenceIDs, id)
+			}
+			slices.Sort(status.SatisfiedEvidenceIDs)
+		}
+		if len(status.FailedPredicates) == 0 {
+			status.FailedPredicates = nil
+		}
+		out[idx] = status
+	}
+	return out
+}
+
+// EvaluateAccordBundleGuards verifies an exported AccordBundle offline via
+// VerifyAccordBundleCached and evaluates OptionGuards directly from the verified AccordView.
+func EvaluateAccordBundleGuards(bundle nex.AccordBundle, expectedAccordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
 	if expectedAccordID != "" && !isHex64(expectedAccordID) {
 		return nil, nex.ErrAccordStale
 	}
 	if expectedHead != "" && !isHex64(expectedHead) {
 		return nil, nex.ErrAccordStale
 	}
-	a, err := nex.NewAccord(bundle.Spec)
+	view, err := VerifyAccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead)
 	if err != nil {
 		return nil, err
 	}
-	if expectedAccordID != "" && a.View().ID != expectedAccordID {
-		return nil, nex.ErrAccordStale
-	}
-	for _, ev := range bundle.Events {
-		head, err := a.Apply(ev.Command, ev.Signature, ev.Command.Height)
-		if err != nil {
-			return nil, err
-		}
-		if head != ev.ReceiptHash {
-			return nil, nex.ErrAccordStale
-		}
-	}
-	if expectedHead != "" && a.View().Head != expectedHead {
-		return nil, nex.ErrAccordStale
-	}
-	return a, nil
-}
-
-// EvaluateAccordBundleGuards replays an exported AccordBundle offline and invokes
-// (*nex.Accord).EvaluateGuards() to return deterministic OptionGuardStatus results.
-func EvaluateAccordBundleGuards(bundle nex.AccordBundle, expectedAccordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
-	a, err := replayAccordBundleToAccord(bundle, expectedAccordID, expectedHead)
-	if err != nil {
-		return nil, err
-	}
-	return a.EvaluateGuards(), nil
+	return evaluateOptionGuardsFromView(view), nil
 }
 
 func evaluateAccordGuardsFromStore(stores *NexumStores, accordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
 	if stores == nil || stores.Accords == nil || accordID == "" {
 		return nil, errors.New("accord store unavailable")
 	}
-	bundle, err := stores.Accords.Export(accordID)
+	view, err := stores.Accords.View(accordID)
 	if err != nil {
 		return nil, err
 	}
-	return EvaluateAccordBundleGuards(bundle, accordID, expectedHead)
+	if expectedHead != "" && view.Head != expectedHead {
+		return nil, nex.ErrAccordStale
+	}
+	return evaluateOptionGuardsFromView(view), nil
 }
 
-// EvaluateAccordGuards exports the live AccordBundle for gateID, replays it offline
-// into a *nex.Accord, and calls (*nex.Accord).EvaluateGuards().
+// EvaluateAccordGuards reads the durable AccordView for gateID and evaluates OptionGuards.
 func (m *Manager) EvaluateAccordGuards(swarmID, gateID string) ([]nex.OptionGuardStatus, error) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
@@ -467,18 +777,31 @@ func (ls *liveSwarm) findEvidenceProtocolSlotLocked(rec *AccordRecord, rawKey st
 	return nil, false
 }
 
-// attestProtocolBundleEvidenceLocked attests a finalized ProtocolBundle onto an open
-// Accord whose EvidenceProtocolBundle slot was declared upfront. Caller must hold ls.mu.
-func (ls *liveSwarm) attestProtocolBundleEvidenceLocked(rec *AccordRecord, slotKey string) (bool, error) {
-	if rec == nil {
-		return false, errors.New("accord record is nil")
+// attestProtocolBundleEvidenceOffLock attests a finalized ProtocolBundle onto an open
+// Accord whose EvidenceProtocolBundle slot was declared upfront, keeping stores.Accords.Transact
+// and quorum AutoResolve off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
+func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string) (bool, error) {
+	gID := sanitizeName(gateID)
+	ls.mu.RLock()
+	rec, ok := ls.state.Accords[gID]
+	if !ok || rec == nil {
+		ls.mu.RUnlock()
+		return false, fmt.Errorf("accord %q not found", gID)
 	}
 	if rec.Phase != nex.AccordPhaseOpen {
-		return false, fmt.Errorf("accord %q is already %s", rec.GateID, rec.Phase)
+		phase := rec.Phase
+		ls.mu.RUnlock()
+		return false, fmt.Errorf("accord %q is already %s", rec.GateID, phase)
 	}
 	ep, found := ls.findEvidenceProtocolSlotLocked(rec, slotKey)
+	accordID := rec.AccordID
+	h := rec.Height
+	voteByHeight := rec.VoteByHeight
+	totalSlots := len(rec.EvidenceTasks) + len(rec.EvidenceProtocols)
+	ls.mu.RUnlock()
+
 	if !found {
-		return false, fmt.Errorf("protocol evidence slot %q is not declared on accord %q", slotKey, rec.GateID)
+		return false, fmt.Errorf("protocol evidence slot %q is not declared on accord %q", slotKey, gID)
 	}
 	stores, _, releaseStores, err := ls.mgr.acquireSwarmStores(ls)
 	if err != nil {
@@ -494,7 +817,7 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceLocked(rec *AccordRecord, slotK
 		return false, fmt.Errorf("protocol %s for slot %q has no events yet", ep.ProtocolID, ep.ID)
 	}
 	pHead := pBundle.Events[len(pBundle.Events)-1].ReceiptHash
-	pView, err := nex.VerifyProtocolBundle(pBundle, ep.ProtocolID, pHead)
+	pView, err := VerifyProtocolBundleCached(DefaultProofCache(), pBundle, ep.ProtocolID, pHead)
 	if err != nil {
 		return false, fmt.Errorf("verify protocol bundle %s for slot %q: %w", ep.ProtocolID, ep.ID, err)
 	}
@@ -506,23 +829,22 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceLocked(rec *AccordRecord, slotK
 	if err != nil || !ok {
 		return false, errors.New("coordinator identity missing")
 	}
-	h := rec.Height
 	if h < 1 {
 		h = 1
 	}
-	if h >= rec.VoteByHeight {
-		return false, fmt.Errorf("accord %q voting window closed; cannot attest protocol slot %q", rec.GateID, ep.ID)
+	if h >= voteByHeight {
+		return false, fmt.Errorf("accord %q voting window closed; cannot attest protocol slot %q", gID, ep.ID)
 	}
 
-	accordScope := "swarm/accord/" + rec.GateID
+	accordScope := "swarm/accord/" + gID
 	didApply := false
-	txView, err := stores.Accords.Transact(rec.AccordID, h, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
+	txView, err := stores.Accords.Transact(accordID, h, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
 		for _, ev := range view.Evidence {
 			if ev.EvidenceID == ep.ID {
 				return nex.AccordCommand{}, nil, false, nil
 			}
 		}
-		cmd := newAccordCommand(rec.AccordID, view.Head, coordPub.ID(), "coordinator", accordScope, "attest", sanitizeName("attest-proto-"+ep.ID), h)
+		cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "attest", sanitizeName("attest-proto-"+ep.ID), h)
 		pbCopy := pBundle
 		cmd.Attest = &nex.AttestPayload{EvidenceID: ep.ID, Protocol: &pbCopy}
 		sig, sErr := nex.SignAccordCommand(coordID, cmd)
@@ -533,29 +855,36 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceLocked(rec *AccordRecord, slotK
 		return cmd, sig, true, nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("nexum Accord attest protocol %q on %q: %w", ep.ID, rec.GateID, err)
+		return false, fmt.Errorf("nexum Accord attest protocol %q on %q: %w", ep.ID, gID, err)
 	}
 	if !didApply {
 		return false, nil
 	}
 
-	now := time.Now().UTC()
-	rec.Head = txView.Head
-	rec.Height = h + 1
-	rec.UpdatedAt = now
-	if guards, gErr := evaluateAccordGuardsFromStore(stores, rec.AccordID, rec.Head); gErr == nil {
-		rec.GuardStatuses = guards
+	guards := evaluateOptionGuardsFromView(txView)
+
+	ls.mu.Lock()
+	cur := ls.state.Accords[gID]
+	if cur == nil {
+		ls.mu.Unlock()
+		return true, fmt.Errorf("accord %q disappeared during protocol attest", gID)
 	}
+	now := time.Now().UTC()
+	cur.Head = txView.Head
+	if cur.Height < h+1 {
+		cur.Height = h + 1
+	}
+	cur.UpdatedAt = now
+	cur.GuardStatuses = guards
 	ls.state.UpdatedAt = now
 
-	totalSlots := len(rec.EvidenceTasks) + len(rec.EvidenceProtocols)
 	_, _ = ls.appendBoardLocked(BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_evidence_attested",
 		Author:       RoleCoordinator,
 		TaskName:     ep.TaskName,
-		AccordGateID: rec.GateID,
-		Text:         fmt.Sprintf("Attested verified EvidenceProtocolBundle %q (protocol=%.12s, phase=%s) onto Accord %q", ep.ID, ep.ProtocolID, pView.Phase, rec.GateID),
+		AccordGateID: cur.GateID,
+		Text:         fmt.Sprintf("Attested verified EvidenceProtocolBundle %q (protocol=%.12s, phase=%s) onto Accord %q", ep.ID, ep.ProtocolID, pView.Phase, cur.GateID),
 		ReceiptHash:  txView.Head,
 		Head:         txView.Head,
 		Meta: map[string]string{
@@ -566,22 +895,31 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceLocked(rec *AccordRecord, slotK
 			"attested":    fmt.Sprintf("%d/%d", len(txView.Evidence), totalSlots),
 		},
 	})
+	ls.dirtySet.MarkAccord(cur.GateID)
+	ls.dirtySet.MarkMeta()
+	_ = ls.flushDirtyLocked()
 
-	if rec.AutoResolve {
-		spec, specErr := loadAccordSpecLocked(ls, rec.AccordID)
+	shouldAutoResolve := false
+	if cur.AutoResolve && cur.Phase == nex.AccordPhaseOpen {
+		votedActors := make(map[string]bool, len(cur.Ballots))
+		for _, b := range cur.Ballots {
+			votedActors[b.Voter] = true
+		}
+		if len(votedActors) >= len(cur.Voters) {
+			shouldAutoResolve = true
+		}
+	}
+	ls.mu.Unlock()
+
+	if shouldAutoResolve {
+		spec, specErr := loadAccordSpecFromStores(stores, accordID)
 		allEvidenceReady := len(txView.Evidence) >= totalSlots
 		if specErr == nil {
 			allEvidenceReady = !hasPendingDeferredEvidence(spec, txView)
 		}
 		if allEvidenceReady {
-			votedActors := make(map[string]bool, len(rec.Ballots))
-			for _, b := range rec.Ballots {
-				votedActors[b.Voter] = true
-			}
-			if len(votedActors) >= len(rec.Voters) {
-				if err := ls.resolveAccordLocked(rec, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
-					return true, err
-				}
+			if err := ls.resolveAccordOffLock(gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
+				return true, err
 			}
 		}
 	}
@@ -600,29 +938,58 @@ func hasAttestedSuccessorHashes(view nex.AccordView, evidenceID string) bool {
 	return false
 }
 
-// VerifyAndAuthorizeAccordBinding runs full offline verification via nex.VerifyAccordBundle
-// and the binding-specific Authorize*FromAccord helper, failing closed on any tamper,
-// commitment mismatch, non-decided phase, or unproposed successor specification.
-func VerifyAndAuthorizeAccordBinding(
-	bundle nex.AccordBundle,
-	expectedAccordID, expectedHead string,
-	opts AccordActuationOptions,
-) (*AccordActuationResult, nex.AccordView, error) {
-	now := time.Now().UTC()
-	res := &AccordActuationResult{
-		AccordID:   expectedAccordID,
-		Head:       expectedHead,
-		ActuatedAt: now,
+func collectAttestedSuccessorHashesFromView(view nex.AccordView, evidenceID string) ([]string, error) {
+	if evidenceID != "" {
+		if strings.TrimSpace(evidenceID) == "" || len(evidenceID) > 64 {
+			return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
+		}
+		for _, fact := range view.Evidence {
+			if fact.EvidenceID != evidenceID {
+				continue
+			}
+			if fact.ProtocolPhase != "complete" || len(fact.SuccessorSpecs) == 0 {
+				return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
+			}
+			return slices.Clone(fact.SuccessorSpecs), nil
+		}
+		return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
 	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, fact := range view.Evidence {
+		if fact.ProtocolPhase != "complete" || len(fact.SuccessorSpecs) == 0 {
+			continue
+		}
+		for _, h := range fact.SuccessorSpecs {
+			if !isHex64(h) {
+				return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
+			}
+			if !seen[h] {
+				seen[h] = true
+				out = append(out, h)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
+	}
+	slices.Sort(out)
+	return out, nil
+}
 
-	view, err := nex.VerifyAccordBundle(bundle, expectedAccordID, expectedHead)
-	if err != nil {
-		res.Error = fmt.Sprintf("offline VerifyAccordBundle failed: %v", err)
-		return res, nex.AccordView{}, fmt.Errorf("offline VerifyAccordBundle failed: %w", err)
+func authorizeAccordBindingFromView(
+	view nex.AccordView,
+	opts AccordActuationOptions,
+	now time.Time,
+) (*AccordActuationResult, error) {
+	res := &AccordActuationResult{
+		AccordID:   view.ID,
+		Head:       view.Head,
+		ActuatedAt: now,
 	}
 	if view.Phase != nex.AccordPhaseDecided || view.Outcome == nil || view.Outcome.WinningBinding == nil {
 		res.Error = fmt.Sprintf("accord is not decided with a winning binding (phase=%s)", view.Phase)
-		return res, view, fmt.Errorf("%w: accord phase=%s", nex.ErrAccordBinding, view.Phase)
+		return res, fmt.Errorf("%w: accord phase=%s", nex.ErrAccordBinding, view.Phase)
 	}
 
 	wb := view.Outcome.WinningBinding
@@ -630,144 +997,213 @@ func VerifyAndAuthorizeAccordBinding(
 	res.WinningCommitment = view.Outcome.WinningCommitment
 	res.BindingKind = wb.Kind
 
-	// Fail closed if WinningBinding.Commitment() diverges from Outcome.WinningCommitment.
 	if wb.Commitment() == "" || wb.Commitment() != view.Outcome.WinningCommitment {
 		res.Error = "winning binding commitment mismatch"
-		return res, view, fmt.Errorf("%w: winning binding commitment mismatch", nex.ErrAccordBinding)
+		return res, fmt.Errorf("%w: winning binding commitment mismatch", nex.ErrAccordBinding)
 	}
 
 	switch wb.Kind {
 	case nex.BindingTaskSpec:
 		if wb.TaskSpec == nil {
 			res.Error = "binding task_spec is nil"
-			return res, view, nex.ErrAccordBinding
+			return res, nex.ErrAccordBinding
 		}
-		if _, err := nex.AuthorizeTaskFromAccord(bundle, expectedAccordID, expectedHead, *wb.TaskSpec); err != nil {
-			res.Error = fmt.Sprintf("AuthorizeTaskFromAccord failed: %v", err)
-			return res, view, err
+		if wb.TaskSpec.ID() != view.Outcome.WinningCommitment {
+			res.Error = "AuthorizeTaskFromAccord failed: task commitment mismatch"
+			return res, nex.ErrAccordBinding
 		}
 		res.Verified = true
 		res.CreatedTaskID = wb.TaskSpec.ID()
-		return res, view, nil
+		return res, nil
 
 	case nex.BindingProtocolSpec:
 		if wb.ProtocolSpec == nil {
 			res.Error = "binding protocol_spec is nil"
-			return res, view, nex.ErrAccordBinding
+			return res, nex.ErrAccordBinding
 		}
 		spec := cloneNexProtocolSpec(*wb.ProtocolSpec)
 		if opts.AllowSuccessors && hasAttestedSuccessorHashes(view, opts.EvidenceID) {
-			if _, _, err := nex.AuthorizeSuccessorsFromAccord(bundle, expectedAccordID, expectedHead, opts.EvidenceID, []nex.ProtocolSpec{spec}); err != nil {
+			proposedHashes, err := collectAttestedSuccessorHashesFromView(view, opts.EvidenceID)
+			if err != nil {
 				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
-				return res, view, err
+				return res, err
 			}
-		} else {
-			if _, _, err := nex.AuthorizeProtocolFromAccord(bundle, expectedAccordID, expectedHead, spec); err != nil {
-				res.Error = fmt.Sprintf("AuthorizeProtocolFromAccord failed: %v", err)
-				return res, view, err
+			if err := nex.ValidateSuccessorSpecs(proposedHashes, []nex.ProtocolSpec{spec}); err != nil {
+				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+				return res, err
 			}
+		}
+		if nex.Hash(spec) != view.Outcome.WinningCommitment {
+			res.Error = "AuthorizeProtocolFromAccord failed: commitment mismatch"
+			return res, nex.ErrAccordBinding
+		}
+		if _, err := nex.NewProtocol(spec); err != nil {
+			res.Error = fmt.Sprintf("AuthorizeProtocolFromAccord failed: %v", err)
+			return res, err
 		}
 		res.Verified = true
 		res.ProtocolIDs = []string{nex.Hash(spec)}
-		return res, view, nil
+		return res, nil
 
 	case nex.BindingDisposition:
 		res.Disposition = wb.Disposition
 		res.ActionHash = wb.ActionHash
 		res.ParametersHash = wb.ParametersHash
-		if _, err := nex.AuthorizeDispositionFromAccord(bundle, expectedAccordID, expectedHead, wb.Disposition, wb.ActionHash, wb.ParametersHash); err != nil {
-			res.Error = fmt.Sprintf("AuthorizeDispositionFromAccord failed: %v", err)
-			return res, view, err
+		candidate := nex.OptionBinding{
+			Kind:           nex.BindingDisposition,
+			Disposition:    wb.Disposition,
+			ActionHash:     wb.ActionHash,
+			ParametersHash: wb.ParametersHash,
+		}
+		if candidate.Commitment() == "" || candidate.Commitment() != view.Outcome.WinningCommitment {
+			res.Error = "AuthorizeDispositionFromAccord failed: commitment mismatch"
+			return res, nex.ErrAccordBinding
 		}
 		if opts.AllowSuccessors && len(opts.SuccessorSpecs) > 0 && (wb.Disposition == "continue" || wb.Disposition == "retry") {
-			if _, _, err := nex.AuthorizeSuccessorsFromAccord(bundle, expectedAccordID, expectedHead, opts.EvidenceID, opts.SuccessorSpecs); err != nil {
+			proposedHashes, err := collectAttestedSuccessorHashesFromView(view, opts.EvidenceID)
+			if err != nil {
 				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
-				return res, view, err
+				return res, err
+			}
+			if err := nex.ValidateSuccessorSpecs(proposedHashes, opts.SuccessorSpecs); err != nil {
+				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+				return res, err
+			}
+			wantActionHash, err := nex.SuccessorSpecsCommitment(opts.SuccessorSpecs)
+			if err != nil || wb.ActionHash != wantActionHash {
+				res.Error = "AuthorizeSuccessorsFromAccord failed: action_hash mismatch"
+				return res, nex.ErrAccordBinding
 			}
 			ids := make([]string, len(opts.SuccessorSpecs))
 			for i, s := range opts.SuccessorSpecs {
+				if _, pErr := nex.NewProtocol(s); pErr != nil {
+					res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", pErr)
+					return res, pErr
+				}
 				ids[i] = nex.Hash(s)
 			}
 			res.ProtocolIDs = ids
 		}
 		res.Verified = true
-		return res, view, nil
+		return res, nil
 
 	default:
 		res.Error = fmt.Sprintf("unsupported binding kind %q", wb.Kind)
-		return res, view, fmt.Errorf("%w: unsupported binding kind %q", nex.ErrAccordBinding, wb.Kind)
+		return res, fmt.Errorf("%w: unsupported binding kind %q", nex.ErrAccordBinding, wb.Kind)
 	}
 }
 
-// actuateDecidedAccordLocked verifies bundle offline and actuates the decided WinningBinding
-// (registering the authorized TaskSpec on GoalPlan + TaskRecord, creating the authorized
-// v2 Protocol(s) in ProtocolStore, or applying the authorized Disposition).
-// Caller MUST hold ls.mu; this helper temporarily releases ls.mu during pure offline
-// cryptographic verification and ProtocolStore creation while stores remains pinned.
-func (ls *liveSwarm) actuateDecidedAccordLocked(
-	rec *AccordRecord,
+// VerifyAndAuthorizeAccordBinding runs single-pass offline verification via
+// VerifyAccordBundleCached and validates the binding purely from the verified AccordView,
+// failing closed on any tamper, commitment mismatch, non-decided phase, or unproposed successor.
+func VerifyAndAuthorizeAccordBinding(
+	bundle nex.AccordBundle,
+	expectedAccordID, expectedHead string,
+	opts AccordActuationOptions,
+) (*AccordActuationResult, nex.AccordView, error) {
+	now := time.Now().UTC()
+	view, err := VerifyAccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead)
+	if err != nil {
+		return &AccordActuationResult{
+			AccordID:   expectedAccordID,
+			Head:       expectedHead,
+			ActuatedAt: now,
+			Error:      fmt.Sprintf("offline VerifyAccordBundle failed: %v", err),
+		}, nex.AccordView{}, fmt.Errorf("offline VerifyAccordBundle failed: %w", err)
+	}
+	res, authErr := authorizeAccordBindingFromView(view, opts, now)
+	res.AccordID = expectedAccordID
+	res.Head = expectedHead
+	return res, view, authErr
+}
+
+// actuateDecidedAccordOffLock verifies bundle (or uses caller-supplied preVerifiedView)
+// and creates authorized v2 protocols completely off ls.mu, acquiring ls.mu only briefly
+// to commit Task/Disposition state and append the commitment card.
+// Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
+func (ls *liveSwarm) actuateDecidedAccordOffLock(
+	gateID string,
+	recSnapshot AccordRecord,
 	stores *NexumStores,
 	bundle nex.AccordBundle,
+	preVerifiedView *nex.AccordView,
 	head string,
 	now time.Time,
 ) (*AccordActuationResult, error) {
-	gateID := rec.GateID
-	accordID := rec.AccordID
+	gID := sanitizeName(gateID)
+	accordID := recSnapshot.AccordID
 	opts := AccordActuationOptions{
-		AllowSuccessors: rec.AllowSuccessors,
-		SuccessorSpecs:  cloneProtocolSpecs(rec.SuccessorSpecs),
+		AllowSuccessors: recSnapshot.AllowSuccessors,
+		SuccessorSpecs:  cloneProtocolSpecs(recSnapshot.SuccessorSpecs),
 	}
 
-	// Run offline VerifyAccordBundle + Authorize*FromAccord + ProtocolStore creation lock-free.
-	ls.mu.Unlock()
-	res, view, err := VerifyAndAuthorizeAccordBinding(bundle, accordID, head, opts)
-	res.GateID = gateID
+	var (
+		res  *AccordActuationResult
+		view nex.AccordView
+		err  error
+	)
+	if preVerifiedView != nil && preVerifiedView.ID == accordID && (head == "" || preVerifiedView.Head == head) {
+		view = *preVerifiedView
+		res, err = authorizeAccordBindingFromView(view, opts, now)
+		res.AccordID = accordID
+		res.Head = head
+	} else {
+		res, view, err = VerifyAndAuthorizeAccordBinding(bundle, accordID, head, opts)
+	}
+	res.GateID = recSnapshot.GateID
 	res.ActuatedAt = now
+
 	if err == nil {
 		switch res.BindingKind {
 		case nex.BindingProtocolSpec:
-			if opts.AllowSuccessors && hasAttestedSuccessorHashes(view, opts.EvidenceID) {
-				spec := cloneNexProtocolSpec(*view.Outcome.WinningBinding.ProtocolSpec)
-				ids, _, cErr := nex.CreateSuccessorsFromAccord(stores.Protocols, bundle, accordID, head, opts.EvidenceID, []nex.ProtocolSpec{spec})
-				if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
-					err = fmt.Errorf("CreateSuccessorsFromAccord: %w", cErr)
-					res.Error = err.Error()
-				} else {
-					if len(ids) > 0 {
-						res.ProtocolIDs = ids
-					}
-					res.Actuated = true
-					res.Summary = fmt.Sprintf("Authorized and created successor protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), gateID)
-				}
+			spec := cloneNexProtocolSpec(*view.Outcome.WinningBinding.ProtocolSpec)
+			id, cErr := stores.Protocols.Create(spec)
+			if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
+				err = fmt.Errorf("CreateProtocolFromAccord: %w", cErr)
+				res.Error = err.Error()
 			} else {
-				id, _, cErr := nex.CreateProtocolFromAccord(stores.Protocols, bundle, accordID, head)
-				if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
-					err = fmt.Errorf("CreateProtocolFromAccord: %w", cErr)
-					res.Error = err.Error()
+				if id != "" {
+					res.ProtocolIDs = []string{id}
 				} else {
-					if id != "" {
-						res.ProtocolIDs = []string{id}
-					}
-					res.Actuated = true
-					res.Summary = fmt.Sprintf("Authorized and created v2 protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), gateID)
+					res.ProtocolIDs = []string{nex.Hash(spec)}
+				}
+				res.Actuated = true
+				if opts.AllowSuccessors && hasAttestedSuccessorHashes(view, opts.EvidenceID) {
+					res.Summary = fmt.Sprintf("Authorized and created successor protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
+				} else {
+					res.Summary = fmt.Sprintf("Authorized and created v2 protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
 				}
 			}
 		case nex.BindingDisposition:
 			if opts.AllowSuccessors && len(opts.SuccessorSpecs) > 0 && (res.Disposition == "continue" || res.Disposition == "retry") {
-				ids, _, cErr := nex.CreateSuccessorsFromAccord(stores.Protocols, bundle, accordID, head, opts.EvidenceID, opts.SuccessorSpecs)
-				if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
-					err = fmt.Errorf("CreateSuccessorsFromAccord: %w", cErr)
-					res.Error = err.Error()
-				} else if len(ids) > 0 {
+				ids := make([]string, 0, len(opts.SuccessorSpecs))
+				for _, s := range opts.SuccessorSpecs {
+					id, cErr := stores.Protocols.Create(cloneNexProtocolSpec(s))
+					if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
+						err = fmt.Errorf("CreateSuccessorsFromAccord: %w", cErr)
+						res.Error = err.Error()
+						break
+					}
+					if id == "" {
+						id = nex.Hash(s)
+					}
+					ids = append(ids, id)
+				}
+				if err == nil && len(ids) > 0 {
 					res.ProtocolIDs = ids
 				}
 			}
 		}
 	}
-	ls.mu.Lock()
 
-	if cur, exists := ls.state.Accords[gateID]; exists && cur != nil {
-		rec = cur
+	ls.mu.Lock()
+	rec := ls.state.Accords[gID]
+	if rec == nil {
+		ls.mu.Unlock()
+		if err != nil {
+			return res, err
+		}
+		return res, fmt.Errorf("accord %q disappeared during actuation", gID)
 	}
 	if err != nil {
 		res.Actuated = false
@@ -775,6 +1211,9 @@ func (ls *liveSwarm) actuateDecidedAccordLocked(
 			res.Error = err.Error()
 		}
 		rec.ActuatedResults = append(rec.ActuatedResults, *res)
+		ls.dirtySet.MarkAccord(rec.GateID)
+		ls.dirtySet.MarkMeta()
+		ls.mu.Unlock()
 		return res, err
 	}
 
@@ -784,6 +1223,9 @@ func (ls *liveSwarm) actuateDecidedAccordLocked(
 			res.Actuated = false
 			res.Error = actErr.Error()
 			rec.ActuatedResults = append(rec.ActuatedResults, *res)
+			ls.dirtySet.MarkAccord(rec.GateID)
+			ls.dirtySet.MarkMeta()
+			ls.mu.Unlock()
 			return res, actErr
 		}
 	case nex.BindingDisposition:
@@ -793,6 +1235,7 @@ func (ls *liveSwarm) actuateDecidedAccordLocked(
 	rec.ActuatedResults = append(rec.ActuatedResults, *res)
 	rec.UpdatedAt = now
 	ls.state.UpdatedAt = now
+	ls.dirtySet.MarkAccord(rec.GateID)
 	ls.dirtySet.MarkMeta()
 
 	meta := map[string]string{
@@ -822,6 +1265,7 @@ func (ls *liveSwarm) actuateDecidedAccordLocked(
 		Head:         head,
 		Meta:         meta,
 	})
+	ls.mu.Unlock()
 	return res, nil
 }
 
@@ -1025,7 +1469,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 
 // ActuateAccordBinding verifies an explicitly supplied AccordBundle offline against
 // expectedHead (or the stored Accord's head when empty) and actuates its decided
-// WinningBinding. Fails closed on any signature, head, commitment, or successor mismatch.
+// WinningBinding under the per-accord mutex, keeping verification and ProtocolStore creation off ls.mu.
 func (m *Manager) ActuateAccordBinding(
 	swarmID, callerConvID, gateID string,
 	bundle nex.AccordBundle,
@@ -1043,6 +1487,10 @@ func (m *Manager) ActuateAccordBinding(
 	if gID == "" {
 		return nil, errors.New("gate_id is required")
 	}
+
+	opLock := ls.getAccordOpLock(gID)
+	opLock.Lock()
+	defer opLock.Unlock()
 
 	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
 	if err != nil {
@@ -1064,11 +1512,21 @@ func (m *Manager) ActuateAccordBinding(
 	if len(successors) > 0 {
 		rec.SuccessorSpecs = cloneProtocolSpecs(successors)
 	}
-	res, actErr := ls.actuateDecidedAccordLocked(rec, stores, bundle, head, time.Now().UTC())
+	recSnapshot := cloneAccord(rec)
+	ls.mu.Unlock()
+
+	res, actErr := ls.actuateDecidedAccordOffLock(gID, *recSnapshot, stores, bundle, nil, head, time.Now().UTC())
 	if actErr != nil && len(successors) > 0 {
-		rec.SuccessorSpecs = prevSucc
+		ls.mu.Lock()
+		if cur := ls.state.Accords[gID]; cur != nil {
+			cur.SuccessorSpecs = prevSucc
+		}
+		ls.mu.Unlock()
 	}
-	_ = ls.persistStateLocked()
+	ls.mu.Lock()
+	ls.dirtySet.MarkAccord(gID)
+	ls.dirtySet.MarkMeta()
+	_ = ls.flushDirtyLocked()
 	ls.mu.Unlock()
 	return res, actErr
 }
@@ -1199,22 +1657,68 @@ func (ls *liveSwarm) routeWorkSpecDefectLocked(
 	return cloneTask(rec), wakes
 }
 
-// ExportSwarmProofs performs a strictly read-only export and offline cryptographic
-// verification of TaskHandoffs, AccordBundles, EvidenceProtocolBundles, and optional
-// descendant ChildSwarmProofRollups for req.SwarmID.
-func (m *Manager) ExportSwarmProofs(req ExportProofsRequest) (*ProofExportBundle, error) {
-	return m.exportSwarmProofsRecursive(req, make(map[string]bool))
+type proofExportVisited struct {
+	mu      sync.Mutex
+	visited map[string]bool
 }
 
-func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited map[string]bool) (*ProofExportBundle, error) {
+func (v *proofExportVisited) claim(swarmID string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.visited[swarmID] {
+		return false
+	}
+	v.visited[swarmID] = true
+	return true
+}
+
+func runParallelRange(n, workers int, fn func(i int)) {
+	if n <= 0 {
+		return
+	}
+	if n == 1 || workers == 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	par := min(workers, n)
+	var wg sync.WaitGroup
+	jobs := make(chan int, n)
+	for i := range n {
+		jobs <- i
+	}
+	close(jobs)
+	for range par {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				fn(idx)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// ExportSwarmProofs performs a strictly read-only export and parallel offline
+// cryptographic verification (backed by VerifiedProofCache) of TaskHandoffs,
+// AccordBundles, EvidenceProtocolBundles, and optional descendant ChildSwarmProofRollups.
+func (m *Manager) ExportSwarmProofs(req ExportProofsRequest) (*ProofExportBundle, error) {
+	return m.exportSwarmProofsRecursive(req, &proofExportVisited{visited: make(map[string]bool)})
+}
+
+func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *proofExportVisited) (*ProofExportBundle, error) {
 	swarmID := strings.TrimSpace(req.SwarmID)
 	if swarmID == "" {
 		return nil, errors.New("swarm_id is required")
 	}
-	if visited[swarmID] {
+	if !visited.claim(swarmID) {
 		return nil, nil
 	}
-	visited[swarmID] = true
 
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
@@ -1233,6 +1737,7 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 	snap := cloneSwarmSnapshot(ls.state)
 	vault := ls.vault
 	arts := ls.artifacts
+	vaultTrusted := ls.trustedLifecycleAuthoritiesLocked()
 	ls.mu.RUnlock()
 
 	out := &ProofExportBundle{
@@ -1262,7 +1767,19 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 		taskNames = slices.Clone(snap.TaskOrder)
 	}
 
-	// 1. Export & offline-verify finalized TaskHandoffs.
+	// 1. Export & parallel batch offline-verify finalized TaskHandoffs + unique Artifacts.
+	type exportedTaskJob struct {
+		itemIdx    int
+		taskID     string
+		resultHash string
+		handoff    nex.TaskHandoff
+	}
+	var (
+		handoffJobs   []exportedTaskJob
+		batchHandoffs []nex.TaskHandoff
+		batchTaskIDs  []string
+		batchHashes   []string
+	)
 	for _, tn := range taskNames {
 		t := snap.Tasks[tn]
 		if t == nil || t.Result == nil {
@@ -1291,14 +1808,59 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			continue
 		}
 		item.Handoff = ho
-		verifiedRes, verErr := nex.VerifyTaskHandoff(ho, t.TaskID, item.ResultHash)
-		if verErr != nil {
-			item.Error = verErr.Error()
-			out.AllVerified = false
-		} else {
+		idx := len(out.TaskHandoffs)
+		out.TaskHandoffs = append(out.TaskHandoffs, item)
+		handoffJobs = append(handoffJobs, exportedTaskJob{
+			itemIdx:    idx,
+			taskID:     t.TaskID,
+			resultHash: item.ResultHash,
+			handoff:    ho,
+		})
+		batchHandoffs = append(batchHandoffs, ho)
+		batchTaskIDs = append(batchTaskIDs, t.TaskID)
+		batchHashes = append(batchHashes, item.ResultHash)
+	}
+
+	if len(handoffJobs) > 0 {
+		proofCache := DefaultProofCache()
+		verResults, verErrs := VerifyTaskHandoffsPerItemCached(proofCache, batchHandoffs, batchTaskIDs, batchHashes, runtime.GOMAXPROCS(0))
+
+		uniqueDigests := make([]string, 0)
+		seenDigest := make(map[string]bool)
+		for j := range handoffJobs {
+			if verErrs[j] != nil {
+				continue
+			}
+			for _, art := range verResults[j].Artifacts {
+				if !seenDigest[art.Digest] {
+					seenDigest[art.Digest] = true
+					uniqueDigests = append(uniqueDigests, art.Digest)
+				}
+			}
+		}
+		artErrByDigest := make(map[string]error, len(uniqueDigests))
+		if len(uniqueDigests) > 0 {
+			artErrs := make([]error, len(uniqueDigests))
+			runParallelRange(len(uniqueDigests), runtime.GOMAXPROCS(0), func(i int) {
+				artErrs[i] = VerifyArtifactStoreCached(proofCache, arts, uniqueDigests[i])
+			})
+			for i, d := range uniqueDigests {
+				if artErrs[i] != nil {
+					artErrByDigest[d] = artErrs[i]
+				}
+			}
+		}
+
+		for j, job := range handoffJobs {
+			item := &out.TaskHandoffs[job.itemIdx]
+			if verErrs[j] != nil {
+				item.Error = verErrs[j].Error()
+				out.AllVerified = false
+				continue
+			}
 			artOK := true
-			for _, art := range verifiedRes.Artifacts {
-				if _, gErr := arts.GetByDigest(art.Digest); gErr != nil {
+			for _, art := range verResults[j].Artifacts {
+				if gErr := artErrByDigest[art.Digest]; gErr != nil {
 					artOK = false
 					item.Error = fmt.Sprintf("artifact %s (%s) verification failed: %v", art.Slot, art.Digest, gErr)
 					out.AllVerified = false
@@ -1307,7 +1869,6 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			}
 			item.Verified = artOK
 		}
-		out.TaskHandoffs = append(out.TaskHandoffs, item)
 	}
 
 	// Build accord selection list.
@@ -1329,7 +1890,23 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 		gateIDs = slices.Clone(snap.AccordOrder)
 	}
 
-	// 2. Export & offline-verify AccordBundles + attested/associated EvidenceProtocolBundles.
+	// 2. Export & parallel offline-verify AccordBundles + attested/associated EvidenceProtocolBundles.
+	type accordVerifyJob struct {
+		itemIdx  int
+		accordID string
+		head     string
+		bundle   nex.AccordBundle
+	}
+	type protoVerifyJob struct {
+		itemIdx    int
+		protocolID string
+		head       string
+		bundle     nex.ProtocolBundle
+	}
+	var (
+		accordJobs []accordVerifyJob
+		protoJobs  []protoVerifyJob
+	)
 	seenProtoEv := make(map[string]bool)
 	for _, gid := range gateIDs {
 		ac := snap.Accords[gid]
@@ -1351,18 +1928,15 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			continue
 		}
 		item.Bundle = bundle
-		if _, verErr := nex.VerifyAccordBundle(bundle, ac.AccordID, ac.Head); verErr != nil {
-			item.Error = verErr.Error()
-			out.AllVerified = false
-		} else {
-			item.Verified = true
-			if guards, gErr := EvaluateAccordBundleGuards(bundle, ac.AccordID, ac.Head); gErr == nil {
-				item.GuardStatuses = guards
-			}
-		}
+		aIdx := len(out.AccordBundles)
 		out.AccordBundles = append(out.AccordBundles, item)
+		accordJobs = append(accordJobs, accordVerifyJob{
+			itemIdx:  aIdx,
+			accordID: ac.AccordID,
+			head:     ac.Head,
+			bundle:   bundle,
+		})
 
-		// Extract and verify every attested EvidenceProtocolBundle from bundle events.
 		slotProtoID := make(map[string]string, len(bundle.Spec.Evidence))
 		for _, slot := range bundle.Spec.Evidence {
 			if slot.Kind == nex.EvidenceProtocolBundle {
@@ -1389,25 +1963,22 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			if len(pb.Events) > 0 {
 				pHead = pb.Events[len(pb.Events)-1].ReceiptHash
 			}
-			epItem := ExportedEvidenceProtocolBundle{
+			epIdx := len(out.EvidenceProtocolBundles)
+			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, ExportedEvidenceProtocolBundle{
 				GateID:     gid,
 				EvidenceID: evID,
 				ProtocolID: protoID,
 				Head:       pHead,
 				Bundle:     pb,
-			}
-			if pView, pvErr := nex.VerifyProtocolBundle(pb, protoID, pHead); pvErr != nil {
-				epItem.Error = pvErr.Error()
-				out.AllVerified = false
-			} else {
-				epItem.Phase = pView.Phase
-				epItem.Verified = true
-			}
-			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, epItem)
+			})
+			protoJobs = append(protoJobs, protoVerifyJob{
+				itemIdx:    epIdx,
+				protocolID: protoID,
+				head:       pHead,
+				bundle:     pb,
+			})
 		}
 
-		// Also export any declared EvidenceProtocolBundle slots not yet embedded in attest events
-		// if they exist in ProtocolStore.
 		for _, ep := range ac.EvidenceProtocols {
 			dedupKey := gid + ":" + ep.ID + ":" + ep.ProtocolID
 			if seenProtoEv[dedupKey] || ep.ProtocolID == "" {
@@ -1422,25 +1993,117 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			if len(pb.Events) > 0 {
 				pHead = pb.Events[len(pb.Events)-1].ReceiptHash
 			}
-			epItem := ExportedEvidenceProtocolBundle{
+			epIdx := len(out.EvidenceProtocolBundles)
+			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, ExportedEvidenceProtocolBundle{
 				GateID:     gid,
 				EvidenceID: ep.ID,
 				ProtocolID: ep.ProtocolID,
 				Head:       pHead,
 				Bundle:     pb,
-			}
-			if pView, pvErr := nex.VerifyProtocolBundle(pb, ep.ProtocolID, pHead); pvErr != nil {
-				epItem.Error = pvErr.Error()
-				out.AllVerified = false
-			} else {
-				epItem.Phase = pView.Phase
-				epItem.Verified = true
-			}
-			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, epItem)
+			})
+			protoJobs = append(protoJobs, protoVerifyJob{
+				itemIdx:    epIdx,
+				protocolID: ep.ProtocolID,
+				head:       pHead,
+				bundle:     pb,
+			})
 		}
 	}
 
-	// 3. Optionally export & verify ChildSwarmProofRollups (and nested child proofs).
+	if len(accordJobs) > 0 || len(protoJobs) > 0 {
+		proofCache := DefaultProofCache()
+		type accordRes struct {
+			verified bool
+			guards   []nex.OptionGuardStatus
+			errStr   string
+		}
+		type protoRes struct {
+			verified bool
+			phase    string
+			errStr   string
+		}
+		accordResults := make([]accordRes, len(accordJobs))
+		protoResults := make([]protoRes, len(protoJobs))
+
+		totalJobs := len(accordJobs) + len(protoJobs)
+		runParallelRange(totalJobs, runtime.GOMAXPROCS(0), func(i int) {
+			if i < len(accordJobs) {
+				job := accordJobs[i]
+				view, verErr := VerifyAccordBundleCached(proofCache, job.bundle, job.accordID, job.head)
+				if verErr != nil {
+					accordResults[i] = accordRes{errStr: verErr.Error()}
+					return
+				}
+				accordResults[i] = accordRes{
+					verified: true,
+					guards:   evaluateOptionGuardsFromView(view),
+				}
+				return
+			}
+			job := protoJobs[i-len(accordJobs)]
+			pView, pvErr := VerifyProtocolBundleCached(proofCache, job.bundle, job.protocolID, job.head)
+			if pvErr != nil {
+				protoResults[i-len(accordJobs)] = protoRes{errStr: pvErr.Error()}
+				return
+			}
+			protoResults[i-len(accordJobs)] = protoRes{verified: true, phase: pView.Phase}
+		})
+
+		for i, job := range accordJobs {
+			res := accordResults[i]
+			item := &out.AccordBundles[job.itemIdx]
+			if !res.verified {
+				item.Error = res.errStr
+				out.AllVerified = false
+			} else {
+				item.Verified = true
+				item.GuardStatuses = res.guards
+			}
+		}
+		for i, job := range protoJobs {
+			res := protoResults[i]
+			item := &out.EvidenceProtocolBundles[job.itemIdx]
+			if !res.verified {
+				item.Error = res.errStr
+				out.AllVerified = false
+			} else {
+				item.Phase = res.phase
+				item.Verified = true
+			}
+		}
+	}
+
+	// 2b. Export & offline-verify TaskLifecycleReceipts for skipped/cancelled/superseded/bypassed tasks.
+	trustedAuthorities, authErr := resolveSwarmTrustedLifecycleAuthorities(stores, snap, vaultTrusted)
+	var lifecycleTaskOrder []*TaskRecord
+	if len(req.TaskNames) > 0 {
+		for _, tn := range taskNames {
+			if t := snap.Tasks[tn]; t != nil {
+				lifecycleTaskOrder = append(lifecycleTaskOrder, t)
+			}
+		}
+	} else {
+		lifecycleTaskOrder = orderedTasksFromSnapshot(snap)
+	}
+	for _, t := range lifecycleTaskOrder {
+		if t == nil {
+			continue
+		}
+		if t.LifecycleReceipt != nil {
+			r := *cloneTaskLifecycleReceiptPtr(t.LifecycleReceipt)
+			out.LifecycleReceipts = append(out.LifecycleReceipts, r)
+			if authErr != nil || verifySwarmTaskLifecycleReceipt(t, snap.SwarmID, &r, trustedAuthorities) != nil {
+				out.AllVerified = false
+			}
+		} else if IsTaskOmittedFromActiveTotal(t.Status) {
+			out.AllVerified = false
+		}
+	}
+	if len(out.LifecycleReceipts) > 0 && len(trustedAuthorities) > 0 {
+		out.ClaimedLifecycleAuthorities = trustedAuthorities
+	}
+
+	// 3. Optionally export & parallel-verify ChildSwarmProofRollups (and nested child proofs).
 	if req.IncludeChildren {
 		type childRef struct {
 			childID    string
@@ -1469,7 +2132,6 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 				addChild(cid, tn, t)
 			}
 		}
-		// Include any registered direct child swarms if no task_names filter was specified.
 		if len(req.TaskNames) == 0 {
 			m.mu.RLock()
 			for cid, cls := range m.swarms {
@@ -1490,105 +2152,119 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited ma
 			m.mu.RUnlock()
 		}
 
-		for _, cr := range childRefs {
-			item := ExportedChildRollup{
-				ChildSwarmID:   cr.childID,
-				ParentTaskName: cr.parentTask,
-			}
+		if len(childRefs) > 0 {
+			out.ChildRollups = make([]ExportedChildRollup, len(childRefs))
+			childFailed := make([]bool, len(childRefs))
+			var wg sync.WaitGroup
+			for i, cr := range childRefs {
+				i, cr := i, cr
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					item := ExportedChildRollup{
+						ChildSwarmID:   cr.childID,
+						ParentTaskName: cr.parentTask,
+					}
+					var rollup *ChildSwarmProofRollup
+					var rollupRaw []byte
+					var childArts *ArtifactStore
+					var childCoordPub nex.Public
+					var hasCoordPub bool
+					hasLocal := false
 
-			var rollup *ChildSwarmProofRollup
-			var rollupRaw []byte
-			var childArts *ArtifactStore
-			var childCoordPub nex.Public
-			var hasCoordPub bool
-
-			if childLS, localErr := m.getLiveShallow(cr.childID); localErr == nil && childLS != nil {
-				if m.ensureVaultAndArtifacts(childLS) == nil {
-					childLS.mu.RLock()
-					childArts = childLS.artifacts
-					if childLS.vault != nil {
-						if pub, ok, pErr := childLS.vault.PublicKey(RoleCoordinator); pErr == nil && ok {
-							childCoordPub = pub
-							hasCoordPub = true
+					if childLS, localErr := m.getLiveShallow(cr.childID); localErr == nil && childLS != nil {
+						hasLocal = true
+						if m.ensureVaultAndArtifacts(childLS) == nil {
+							childLS.mu.RLock()
+							childArts = childLS.artifacts
+							if childLS.vault != nil {
+								if pub, ok, pErr := childLS.vault.PublicKey(RoleCoordinator); pErr == nil && ok {
+									childCoordPub = pub
+									hasCoordPub = true
+								}
+							}
+							childLS.mu.RUnlock()
 						}
 					}
-					childLS.mu.RUnlock()
-				}
-			}
 
-			// Prefer already-committed rollup artifact stored on parent task.
-			if cr.task != nil {
-				if ref, ok := cr.task.Artifacts["child_rollup:"+cr.childID]; ok && ref.Digest != "" {
-					item.RollupSHA256 = ref.Digest
-					if raw, gErr := arts.GetByDigest(ref.Digest); gErr == nil {
-						var parsed ChildSwarmProofRollup
-						if uErr := json.Unmarshal(raw, &parsed); uErr == nil {
-							rollup = &parsed
+					if cr.task != nil {
+						if ref, ok := cr.task.Artifacts["child_rollup:"+cr.childID]; ok && ref.Digest != "" {
+							item.RollupSHA256 = ref.Digest
+							if raw, gErr := arts.GetByDigest(ref.Digest); gErr == nil {
+								var parsed ChildSwarmProofRollup
+								if uErr := json.Unmarshal(raw, &parsed); uErr == nil {
+									rollup = &parsed
+									rollupRaw = raw
+								}
+							}
+						}
+						if !hasCoordPub && cr.task.Assignee != "" {
+							if pub, ok, pErr := vault.PublicKey(cr.task.Assignee); pErr == nil && ok {
+								childCoordPub = pub
+								hasCoordPub = true
+							}
+						}
+					}
+
+					if rollup == nil {
+						if built, raw, bErr := m.buildChildSwarmProofRollup(swarmID, cr.parentTask, "", 0, cr.childID); bErr == nil {
+							rollup = built
 							rollupRaw = raw
+							sum := sha256.Sum256(raw)
+							item.RollupSHA256 = hex.EncodeToString(sum[:])
+						} else {
+							item.Error = fmt.Sprintf("build child rollup for %s: %v", cr.childID, bErr)
+							childFailed[i] = true
 						}
 					}
-				}
-				if !hasCoordPub && cr.task.Assignee != "" {
-					if pub, ok, pErr := vault.PublicKey(cr.task.Assignee); pErr == nil && ok {
-						childCoordPub = pub
-						hasCoordPub = true
-					}
-				}
-			}
 
-			// Fallback: build rollup directly if child is local.
-			if rollup == nil {
-				if built, raw, bErr := m.buildChildSwarmProofRollup(swarmID, cr.parentTask, "", 0, cr.childID); bErr == nil {
-					rollup = built
-					rollupRaw = raw
-					sum := sha256.Sum256(raw)
-					item.RollupSHA256 = hex.EncodeToString(sum[:])
-				} else {
-					item.Error = fmt.Sprintf("build child rollup for %s: %v", cr.childID, bErr)
+					if rollup != nil {
+						item.Rollup = rollup
+						if item.RollupSHA256 == "" && len(rollupRaw) > 0 {
+							sum := sha256.Sum256(rollupRaw)
+							item.RollupSHA256 = hex.EncodeToString(sum[:])
+						}
+						if hasCoordPub {
+							var verifyStores []*ArtifactStore
+							if arts != nil {
+								verifyStores = append(verifyStores, arts)
+							}
+							if childArts != nil {
+								verifyStores = append(verifyStores, childArts)
+							}
+							if _, vErr := verifyChildSwarmProofRollupWithArtifacts(rollup, childCoordPub, verifyStores...); vErr != nil {
+								item.Error = fmt.Sprintf("verify child rollup signature: %v", vErr)
+								childFailed[i] = true
+							} else {
+								item.Verified = true
+							}
+						} else {
+							item.Error = "missing child coordinator public key for rollup verification"
+							childFailed[i] = true
+						}
+					}
+
+					if hasLocal {
+						if subProofs, subErr := m.exportSwarmProofsRecursive(ExportProofsRequest{
+							SwarmID:         cr.childID,
+							IncludeChildren: true,
+						}, visited); subErr == nil && subProofs != nil {
+							item.ChildProofs = subProofs
+							if !subProofs.AllVerified {
+								childFailed[i] = true
+							}
+						}
+					}
+					out.ChildRollups[i] = item
+				}()
+			}
+			wg.Wait()
+			for _, failed := range childFailed {
+				if failed {
 					out.AllVerified = false
+					break
 				}
 			}
-
-			if rollup != nil {
-				item.Rollup = rollup
-				if item.RollupSHA256 == "" && len(rollupRaw) > 0 {
-					sum := sha256.Sum256(rollupRaw)
-					item.RollupSHA256 = hex.EncodeToString(sum[:])
-				}
-				if hasCoordPub {
-					var verifyStores []*ArtifactStore
-					if arts != nil {
-						verifyStores = append(verifyStores, arts)
-					}
-					if childArts != nil {
-						verifyStores = append(verifyStores, childArts)
-					}
-					if _, vErr := verifyChildSwarmProofRollupWithArtifacts(rollup, childCoordPub, verifyStores...); vErr != nil {
-						item.Error = fmt.Sprintf("verify child rollup signature: %v", vErr)
-						out.AllVerified = false
-					} else {
-						item.Verified = true
-					}
-				} else {
-					item.Error = "missing child coordinator public key for rollup verification"
-					out.AllVerified = false
-				}
-			}
-
-			// Recursively attach local child swarm's verified proofs.
-			if _, localErr := m.getLiveShallow(cr.childID); localErr == nil {
-				if subProofs, subErr := m.exportSwarmProofsRecursive(ExportProofsRequest{
-					SwarmID:         cr.childID,
-					IncludeChildren: true,
-				}, visited); subErr == nil && subProofs != nil {
-					item.ChildProofs = subProofs
-					if !subProofs.AllVerified {
-						out.AllVerified = false
-					}
-				}
-			}
-
-			out.ChildRollups = append(out.ChildRollups, item)
 		}
 	}
 

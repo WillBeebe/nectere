@@ -1,38 +1,43 @@
 package comlinkbridge
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
 const (
-	// ChunkRawBytes is 40 KiB raw -> 54,616 B base64, leaving >10 KiB headroom
-	// under MaxEventTextBytes (65,536 B) for JSON envelope fields.
-	ChunkRawBytes = 40960
-
-	// FrameChunkTriggerBytes triggers chunked transfer whenever a marshaled JSON
-	// frame exceeds 56,000 B (accounting for JSON string escaping expansion).
-	FrameChunkTriggerBytes = 56000
-
-	// EnvMaxTransferMB overrides the per-transfer size ceiling (in MiB).
-	EnvMaxTransferMB     = "NECTERE_COMLINK_MAX_TRANSFER_MB"
-	DefaultMaxTransferMB          = 32
-	DefaultTransferTTL            = 5 * time.Minute
+	ChunkRawBytes                  = 40960
+	FrameChunkTriggerBytes         = 56000
+	EnvMaxTransferMB               = "NECTERE_COMLINK_MAX_TRANSFER_MB"
+	DefaultMaxTransferMB           = 32
+	DefaultTransferTTL             = 5 * time.Minute
+	DefaultStaleChunkDirMaxAge     = 24 * time.Hour
 	DefaultChunkRetransmitCooldown = 10 * time.Second
+	chunkTempDirPrefix             = "nectere-comlink-chunks-"
+
+	DefaultChunkSendConcurrency    = 16
+	EnvComlinkChunkSendConcurrency = "NECTERE_COMLINK_CHUNK_SEND_CONCURRENCY"
+	ChunkInRAMThresholdBytes       = 4 << 20
 
 	ChunkKindArtifact     = "artifact"
 	ChunkKindGitBundle    = "git_bundle"
@@ -42,52 +47,39 @@ const (
 	maxInFlightTransfers           = 256
 )
 
-// MaxInFlightTransfersFromEnv returns the chunk reassembler's concurrent in-flight
-// transfer ceiling (NECTERE_COMLINK_MAX_INFLIGHT_TRANSFERS, default 256, clamped to [16, 4096]).
+func ChunkSendConcurrencyFromEnv() int {
+	return min(max(envIntOrDefault(EnvComlinkChunkSendConcurrency, DefaultChunkSendConcurrency), 1), 64)
+}
+
+func envIntOrDefault(name string, def int) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name))); err == nil {
+		return n
+	}
+	return def
+}
+
 func MaxInFlightTransfersFromEnv() int {
-	raw := strings.TrimSpace(os.Getenv(EnvComlinkMaxInFlightTransfers))
-	if raw == "" {
-		return maxInFlightTransfers
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return maxInFlightTransfers
-	}
-	if n < 16 {
-		return 16
-	}
-	if n > 4096 {
-		return 4096
-	}
-	return n
+	return min(max(envIntOrDefault(EnvComlinkMaxInFlightTransfers, maxInFlightTransfers), 16), 4096)
 }
 
 var (
 	transferIDRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 	sha256HexRegex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-	// ErrTransferTooLarge is returned when a payload or reassembled stream exceeds
-	// the configured NECTERE_COMLINK_MAX_TRANSFER_MB ceiling.
-	ErrTransferTooLarge = errors.New("comlinkbridge: transfer exceeds NECTERE_COMLINK_MAX_TRANSFER_MB limit")
-	// ErrTransferChecksumMismatch is returned when SHA256(reassembled) != TotalSHA256.
+	ErrTransferTooLarge         = errors.New("comlinkbridge: transfer exceeds NECTERE_COMLINK_MAX_TRANSFER_MB limit")
 	ErrTransferChecksumMismatch = errors.New("comlinkbridge: reassembled transfer SHA-256 mismatch")
-	// ErrInvalidChunk is returned on malformed chunk metadata or base64 payload.
-	ErrInvalidChunk = errors.New("comlinkbridge: invalid chunk frame")
+	ErrInvalidChunk             = errors.New("comlinkbridge: invalid chunk frame")
 )
 
-// ChunkFrame carries one 40 KiB raw (<= 54,616 B base64) slice of a content-addressed transfer.
 type ChunkFrame struct {
 	TransferID  string `json:"transfer_id"`
-	Kind        string `json:"kind"` // "artifact" | "git_bundle" | "proof_archive"
+	Kind        string `json:"kind"`
 	TotalSHA256 string `json:"total_sha256"`
 	Index       int    `json:"index"`
 	Total       int    `json:"total"`
 	DataB64     string `json:"data_b64"`
 }
 
-// ChunkAck reports receiver reassembly progress for resumable retransmission after redial.
-// ReceivedUpTo is the count of contiguous chunks received starting from index 0
-// (i.e. every chunk index < ReceivedUpTo has been stored).
 type ChunkAck struct {
 	TransferID   string `json:"transfer_id"`
 	ReceivedUpTo int    `json:"received_up_to"`
@@ -96,440 +88,313 @@ type ChunkAck struct {
 	Error        string `json:"error,omitempty"`
 }
 
-// MaxTransferBytesFromEnv returns the configured transfer limit in bytes
-// (default 32 MiB via NECTERE_COMLINK_MAX_TRANSFER_MB).
 func MaxTransferBytesFromEnv() int64 {
-	mb := DefaultMaxTransferMB
-	if raw := strings.TrimSpace(os.Getenv(EnvMaxTransferMB)); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			mb = n
-		}
+	mb := envIntOrDefault(EnvMaxTransferMB, DefaultMaxTransferMB)
+	if mb <= 0 {
+		mb = DefaultMaxTransferMB
 	}
 	return int64(mb) << 20
 }
 
-// ShouldChunkFrame reports whether a marshaled JSON protocol frame exceeds
-// FrameChunkTriggerBytes (56,000 B) and must be sent via chunked transfer.
-func ShouldChunkFrame(marshaled []byte) bool {
-	return len(marshaled) > FrameChunkTriggerBytes
-}
+func ShouldChunkFrame(marshaled []byte) bool { return len(marshaled) > FrameChunkTriggerBytes }
 
 func isValidChunkKind(kind string) bool {
-	switch kind {
-	case ChunkKindArtifact, ChunkKindGitBundle, ChunkKindProofArchive:
-		return true
-	default:
-		return false
-	}
-}
-
-func normalizeChunkKind(kind string) string {
-	switch kind {
-	case ChunkKindArtifact, ChunkKindGitBundle, ChunkKindProofArchive:
-		return kind
-	default:
-		return "other"
-	}
+	return kind == ChunkKindArtifact || kind == ChunkKindGitBundle || kind == ChunkKindProofArchive
 }
 
 func observeChunkTransferTelemetry(direction, kind string, duration time.Duration, totalBytes int64, chunkCount, retransmitCount int, resumed, ok bool) {
-	if duration < 0 {
-		duration = 0
-	}
-	if totalBytes < 0 {
-		totalBytes = 0
-	}
+	duration, totalBytes = max(duration, 0), max(totalBytes, 0)
+	outcome, dir := "error", "other"
 	if ok {
+		outcome = "ok"
 		telemetry.Default().Comlink.ObserveChunkTransfer(duration, totalBytes, resumed)
 	}
-	outcome := "ok"
-	if !ok {
-		outcome = "error"
-	}
-	resumedStr := "false"
-	if resumed {
-		resumedStr = "true"
-	}
-	dir := "other"
-	switch direction {
-	case "inbound", "outbound":
+	if direction == "inbound" || direction == "outbound" {
 		dir = direction
 	}
+	if !isValidChunkKind(kind) {
+		kind = "other"
+	}
 	telemetry.Default().Emit(telemetry.Event{
-		Component:  "comlinkbridge",
-		Action:     "chunk_transfer",
-		Outcome:    outcome,
-		DurationMs: duration.Milliseconds(),
-		Bytes:      totalBytes,
+		Component: "comlinkbridge", Action: "chunk_transfer", Outcome: outcome,
+		DurationMs: duration.Milliseconds(), Bytes: totalBytes,
 		Extra: map[string]string{
-			"direction":   dir,
-			"kind":        normalizeChunkKind(kind),
-			"chunks":      strconv.Itoa(chunkCount),
-			"retransmits": strconv.Itoa(retransmitCount),
-			"resumed":     resumedStr,
+			"direction": dir, "kind": kind, "chunks": strconv.Itoa(chunkCount),
+			"retransmits": strconv.Itoa(retransmitCount), "resumed": strconv.FormatBool(resumed),
 		},
 	})
+}
+
+func observeChunkSentinel(err error) {
+	for _, m := range []struct {
+		target error
+		code   string
+	}{{ErrTransferChecksumMismatch, sentinelErrTransferChecksum}, {ErrTransferTooLarge, sentinelErrTransferTooLarge}, {ErrInvalidChunk, sentinelErrInvalidChunk}} {
+		if errors.Is(err, m.target) {
+			telemetry.Default().Comlink.ObserveSentinelError(m.code)
+			return
+		}
+	}
 }
 
 func generateRandomHex(numBytes int) string {
 	b := make([]byte, numBytes)
 	if _, err := rand.Read(b); err != nil {
-		// Fallback to timestamp entropy if OS CSPRNG ever fails (should not happen).
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())))
 		return hex.EncodeToString(sum[:numBytes])
 	}
 	return hex.EncodeToString(b)
 }
 
-// SplitIntoChunks splits payload into 40 KiB raw (54,616 B base64) ChunkFrames
-// enforcing maxBytes (defaults to MaxTransferBytesFromEnv when <= 0).
 func SplitIntoChunks(transferID, kind string, payload []byte, maxBytes int64) ([]ChunkFrame, string, error) {
+	fail := func(sentinel error, format string, args ...any) ([]ChunkFrame, string, error) {
+		err := fmt.Errorf("%w: "+format, append([]any{sentinel}, args...)...)
+		observeChunkSentinel(err)
+		return nil, "", err
+	}
 	if !isValidChunkKind(kind) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return nil, "", fmt.Errorf("%w: unsupported kind %q", ErrInvalidChunk, kind)
+		return fail(ErrInvalidChunk, "unsupported kind %q", kind)
 	}
 	if maxBytes <= 0 {
 		maxBytes = MaxTransferBytesFromEnv()
 	}
 	if int64(len(payload)) > maxBytes {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge)
-		return nil, "", fmt.Errorf("%w: %d > %d", ErrTransferTooLarge, len(payload), maxBytes)
+		return fail(ErrTransferTooLarge, "%d > %d", len(payload), maxBytes)
 	}
 	if transferID == "" {
 		transferID = "xfer-" + generateRandomHex(12)
 	}
 	if !transferIDRegex.MatchString(transferID) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return nil, "", fmt.Errorf("%w: invalid transfer_id %q", ErrInvalidChunk, transferID)
+		return fail(ErrInvalidChunk, "invalid transfer_id %q", transferID)
 	}
 
 	sum := sha256.Sum256(payload)
 	totalSHA := hex.EncodeToString(sum[:])
-
 	if len(payload) == 0 {
-		return []ChunkFrame{{
-			TransferID:  transferID,
-			Kind:        kind,
-			TotalSHA256: totalSHA,
-			Index:       0,
-			Total:       1,
-			DataB64:     "",
-		}}, totalSHA, nil
+		return []ChunkFrame{{TransferID: transferID, Kind: kind, TotalSHA256: totalSHA, Total: 1}}, totalSHA, nil
 	}
-
 	total := (len(payload) + ChunkRawBytes - 1) / ChunkRawBytes
 	frames := make([]ChunkFrame, total)
-	for i := 0; i < total; i++ {
+	encodeOne := func(i int) {
 		start := i * ChunkRawBytes
-		end := start + ChunkRawBytes
-		if end > len(payload) {
-			end = len(payload)
-		}
 		frames[i] = ChunkFrame{
-			TransferID:  transferID,
-			Kind:        kind,
-			TotalSHA256: totalSHA,
-			Index:       i,
-			Total:       total,
-			DataB64:     base64.StdEncoding.EncodeToString(payload[start:end]),
+			TransferID: transferID, Kind: kind, TotalSHA256: totalSHA,
+			Index: i, Total: total, DataB64: base64.StdEncoding.EncodeToString(payload[start:min(start+ChunkRawBytes, len(payload))]),
+		}
+	}
+	if total >= 32 {
+		workers := min(runtime.GOMAXPROCS(0), 8, total)
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= total {
+						return
+					}
+					encodeOne(idx)
+				}
+			}()
+		}
+		wg.Wait()
+	} else {
+		for i := range total {
+			encodeOne(i)
 		}
 	}
 	return frames, totalSHA, nil
 }
 
-type activeTransfer struct {
-	transferID      string
-	kind            string
-	totalSHA256     string
-	total           int
-	dirPath         string
-	received        []bool
-	receivedCount   int
-	receivedBytes   int64
-	retransmitCount int
-	resumed         bool
-	createdAt       time.Time
-	lastActivity    time.Time
-}
-
-// ChunkReassembler performs bounded, temp-dir-backed reassembly of ChunkFrames
-// with SHA-256 verification, 5-minute TTL eviction, and resumable ChunkAcks.
-type ChunkReassembler struct {
-	mu                sync.Mutex
-	tempDir           string
-	ownsTempDir       bool
-	maxTransferBytes  int64
-	maxAggregateBytes int64
-	ttl               time.Duration
-	nowFunc           func() time.Time
-	active            map[string]*activeTransfer
-	aggregateBytes    int64
-}
-
-// NewChunkReassembler creates a temp-dir-backed ChunkReassembler.
-// If tempDir is empty, a private 0700 temp directory is created and removed on Close().
-func NewChunkReassembler(tempDir string, maxTransferBytes int64, ttl time.Duration) (*ChunkReassembler, error) {
-	if maxTransferBytes <= 0 {
-		maxTransferBytes = MaxTransferBytesFromEnv()
+// SendChunksPipelined dispatches chunk frames with bounded concurrency (default K=16),
+// enforcing fail-fast cancellation on the first send error or context cancellation.
+func SendChunksPipelined(ctx context.Context, frames []ChunkFrame, concurrency int, send func(context.Context, ChunkFrame) error) error {
+	if len(frames) == 0 {
+		return nil
 	}
-	if ttl <= 0 {
-		ttl = DefaultTransferTTL
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	owns := false
-	if tempDir == "" {
-		d, err := os.MkdirTemp("", "nectere-comlink-chunks-*")
-		if err != nil {
-			return nil, fmt.Errorf("create chunker temp dir: %w", err)
+	if concurrency <= 0 {
+		concurrency = ChunkSendConcurrencyFromEnv()
+	}
+	if concurrency == 1 || len(frames) == 1 {
+		for i := range frames {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := send(ctx, frames[i]); err != nil {
+				return err
+			}
 		}
-		_ = os.Chmod(d, 0o700)
-		tempDir = d
-		owns = true
-	} else {
-		if err := os.MkdirAll(tempDir, 0o700); err != nil {
-			return nil, fmt.Errorf("mkdir chunker temp dir: %w", err)
-		}
+		return nil
 	}
-	maxAgg := maxTransferBytes * 4
-	if maxAgg < 128<<20 {
-		maxAgg = 128 << 20
+
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := min(concurrency, len(frames))
+	var (
+		next     atomic.Int64
+		errOnce  sync.Once
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if pctx.Err() != nil {
+					return
+				}
+				idx := int(next.Add(1) - 1)
+				if idx >= len(frames) {
+					return
+				}
+				if err := send(pctx, frames[idx]); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+			}
+		}()
 	}
-	if maxTransferBytes < 1<<20 {
-		// Honor tight limits in unit tests while still permitting multi-transfer concurrency.
-		maxAgg = maxTransferBytes * 4
-		if maxAgg < maxTransferBytes {
-			maxAgg = maxTransferBytes
-		}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
 	}
-	return &ChunkReassembler{
-		tempDir:           tempDir,
-		ownsTempDir:       owns,
-		maxTransferBytes:  maxTransferBytes,
-		maxAggregateBytes: maxAgg,
-		ttl:               ttl,
-		nowFunc:           time.Now,
-		active:            make(map[string]*activeTransfer),
-	}, nil
+	return ctx.Err()
 }
 
-// SetNowFunc overrides the clock (used by deterministic TTL eviction tests).
-func (r *ChunkReassembler) SetNowFunc(fn func() time.Time) {
-	r.mu.Lock()
-	if fn == nil {
-		r.nowFunc = time.Now
-	} else {
-		r.nowFunc = fn
-	}
-	r.mu.Unlock()
-}
-
-// Receive validates and stores a single ChunkFrame using TransferID as key.
-// Multi-peer callers should prefer ReceiveScoped(peerNum, frame) to isolate transfer IDs per peer.
-func (r *ChunkReassembler) Receive(frame ChunkFrame) (ChunkAck, []byte, bool, error) {
-	return r.ReceiveScoped("", frame)
-}
-
-// ReceiveScoped validates and stores a single ChunkFrame keyed by scope+":"+TransferID
-// (isolating sender-chosen TransferIDs across distinct remote peers).
-func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkAck, []byte, bool, error) {
-	if !transferIDRegex.MatchString(frame.TransferID) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return ChunkAck{}, nil, false, fmt.Errorf("%w: invalid transfer_id", ErrInvalidChunk)
-	}
-	if !isValidChunkKind(frame.Kind) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: invalid kind %q", ErrInvalidChunk, frame.Kind)
-	}
-	if !sha256HexRegex.MatchString(frame.TotalSHA256) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: invalid total_sha256", ErrInvalidChunk)
-	}
-	if frame.Total < 1 || frame.Index < 0 || frame.Index >= frame.Total {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-		return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: invalid index %d/%d", ErrInvalidChunk, frame.Index, frame.Total)
-	}
-
-	activeKey := frame.TransferID
-	if scope != "" {
-		activeKey = scope + ":" + frame.TransferID
-	}
-
-	var postUnlock func()
-	defer func() {
-		if postUnlock != nil {
-			postUnlock()
-		}
-	}()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	now := r.nowFunc()
-	r.evictExpiredLocked(now)
-
-	maxChunks := int((r.maxTransferBytes+ChunkRawBytes-1)/ChunkRawBytes) + 1
-	if frame.Total > maxChunks {
-		postUnlock = func() { telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge) }
-		return ChunkAck{TransferID: frame.TransferID, Error: ErrTransferTooLarge.Error()}, nil, false,
-			fmt.Errorf("%w: declared %d chunks exceeds max %d", ErrTransferTooLarge, frame.Total, maxChunks)
-	}
-
-	raw, err := base64.StdEncoding.DecodeString(frame.DataB64)
+// SendTransferPipelined splits and transmits a chunked transfer over Comlink using up to
+// ChunkSendConcurrencyFromEnv() (default K=16) concurrent SayFrame RPCs while preserving
+// identical framing, dual-lane routing, offline queueing, and outbound retransmit tracking.
+func (f *FederationBridge) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
+	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
 	if err != nil {
-		postUnlock = func() { telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk) }
-		return ChunkAck{TransferID: frame.TransferID, Error: ErrInvalidChunk.Error()}, nil, false,
-			fmt.Errorf("%w: decode base64: %v", ErrInvalidChunk, err)
+		return "", "", err
 	}
-	if len(raw) > ChunkRawBytes {
-		postUnlock = func() { telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk) }
-		return ChunkAck{TransferID: frame.TransferID, Error: ErrInvalidChunk.Error()}, nil, false,
-			fmt.Errorf("%w: chunk size %d exceeds %d", ErrInvalidChunk, len(raw), ChunkRawBytes)
-	}
+	transferID := frames[0].TransferID
+	f.outboundTransfers.Put(transferID, &outboundTransfer{
+		peerNumber: peerNumber, swarmID: swarmID, memberName: memberName,
+		taskName: taskName, kind: kind, totalBytes: int64(len(payload)), frames: frames,
+	})
+	f.ensureDualLaneForTransfer(ctx, peerNumber)
 
-	st, exists := r.active[activeKey]
-	if !exists {
-		if len(r.active) >= MaxInFlightTransfersFromEnv() {
-			r.evictOldestLocked()
-		}
-		if int64(len(raw)) > r.maxTransferBytes {
-			postUnlock = func() { telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge) }
-			return ChunkAck{TransferID: frame.TransferID, Error: ErrTransferTooLarge.Error()}, nil, false,
-				fmt.Errorf("%w: chunk %d exceeds limit %d", ErrTransferTooLarge, len(raw), r.maxTransferBytes)
-		}
-		// Hash scoped transfer key so on-disk subdirectory path is strictly safe hex and peer-isolated.
-		idHash := sha256.Sum256([]byte(activeKey))
-		dirPath := filepath.Join(r.tempDir, hex.EncodeToString(idHash[:16]))
-		if err := os.MkdirAll(dirPath, 0o700); err != nil {
-			return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("mkdir transfer dir: %w", err)
-		}
-		st = &activeTransfer{
-			transferID:   frame.TransferID,
-			kind:         frame.Kind,
-			totalSHA256:  frame.TotalSHA256,
-			total:        frame.Total,
-			dirPath:      dirPath,
-			received:     make([]bool, frame.Total),
-			createdAt:    now,
-			lastActivity: now,
-		}
-		r.active[activeKey] = st
-	} else {
-		if st.kind != frame.Kind || st.total != frame.Total || st.totalSHA256 != frame.TotalSHA256 {
-			postUnlock = func() { telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk) }
-			return r.buildAckLocked(st), nil, false, fmt.Errorf("%w: metadata mismatch for transfer %q", ErrInvalidChunk, frame.TransferID)
-		}
-		st.lastActivity = now
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	callID, canSendNow := "", false
+	if c != nil {
+		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
+		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
 	}
+	f.mu.Unlock()
 
-	if !st.received[frame.Index] {
-		if st.receivedBytes+int64(len(raw)) > r.maxTransferBytes {
-			kind, total, recvBytes, retx, resumed, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, st.resumed, now.Sub(st.createdAt)
-			r.removeTransferLocked(activeKey)
-			postUnlock = func() {
-				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge)
-				observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
+	if !canSendNow {
+		batch := make([]queuedOutbound, 0, len(frames))
+		now := time.Now().UTC()
+		for i := range frames {
+			fr := frames[i]
+			msg := remoteOpMessage{
+				NectereOp: OpArtifactChunk, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(),
+				SwarmID: swarmID, MemberName: memberName, TaskName: taskName, Chunk: &fr,
 			}
-			return ChunkAck{TransferID: frame.TransferID, Error: ErrTransferTooLarge.Error()}, nil, false,
-				fmt.Errorf("%w: transfer exceeded %d bytes", ErrTransferTooLarge, r.maxTransferBytes)
-		}
-		// Enforce aggregate temp-dir budget by evicting oldest unrelated transfers if needed.
-		for r.aggregateBytes+int64(len(raw)) > r.maxAggregateBytes && len(r.active) > 1 {
-			if !r.evictOldestExcludingLocked(activeKey) {
-				break
+			raw, mErr := json.Marshal(msg)
+			if mErr != nil {
+				return "", "", mErr
 			}
+			batch = append(batch, queuedOutbound{
+				MsgID: msg.MsgID, Op: msg.NectereOp, SwarmID: swarmID, MemberName: memberName,
+				TaskName: taskName, FrameJSON: string(raw), EnqueuedAt: now, Ephemeral: true,
+			})
 		}
-		if r.aggregateBytes+int64(len(raw)) > r.maxAggregateBytes {
-			kind, total, recvBytes, retx, resumed, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, st.resumed, now.Sub(st.createdAt)
-			r.removeTransferLocked(activeKey)
-			postUnlock = func() {
-				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge)
-				observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
-			}
-			return ChunkAck{TransferID: frame.TransferID, Error: ErrTransferTooLarge.Error()}, nil, false,
-				fmt.Errorf("%w: aggregate temp-dir budget exceeded", ErrTransferTooLarge)
+		if err := f.enqueueOutboundChunks(peerNumber, batch); err != nil {
+			f.outboundTransfers.Delete(transferID)
+			observeChunkTransferTelemetry("outbound", kind, 0, int64(len(payload)), len(frames), 0, false, false)
+			return "", "", err
 		}
-
-		chunkFile := filepath.Join(st.dirPath, fmt.Sprintf("chunk_%06d.bin", frame.Index))
-		if err := os.WriteFile(chunkFile, raw, 0o600); err != nil {
-			return r.buildAckLocked(st), nil, false, fmt.Errorf("write chunk file: %w", err)
-		}
-		st.received[frame.Index] = true
-		st.receivedCount++
-		st.receivedBytes += int64(len(raw))
-		r.aggregateBytes += int64(len(raw))
-	} else {
-		st.retransmitCount++
+		return transferID, totalSHA, nil
 	}
 
-	if st.receivedCount < st.total {
-		return r.buildAckLocked(st), nil, false, nil
-	}
-
-	// All chunks present: reassemble in order and verify SHA-256.
-	kind, total, recvBytes, retx, resumed, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, st.resumed, now.Sub(st.createdAt)
-	data, reErr := r.reassembleLocked(st)
-	r.removeTransferLocked(activeKey)
-	if reErr != nil {
-		errCopy := reErr
-		postUnlock = func() {
-			switch {
-			case errors.Is(errCopy, ErrTransferChecksumMismatch):
-				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
-			case errors.Is(errCopy, ErrTransferTooLarge):
-				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferTooLarge)
-			case errors.Is(errCopy, ErrInvalidChunk):
-				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrInvalidChunk)
-			}
-			observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
+	err = SendChunksPipelined(ctx, frames, ChunkSendConcurrencyFromEnv(), func(wctx context.Context, fr ChunkFrame) error {
+		msg := remoteOpMessage{
+			NectereOp: OpArtifactChunk, ProtoVersion: ComlinkProtoV2, MsgID: newMsgID(),
+			SwarmID: swarmID, MemberName: memberName, TaskName: taskName, Chunk: &fr,
 		}
-		return ChunkAck{
-			TransferID: frame.TransferID,
-			Error:      reErr.Error(),
-		}, nil, false, reErr
+		raw, mErr := json.Marshal(msg)
+		if mErr != nil {
+			return mErr
+		}
+		return f.sendFrameOrQueue(wctx, peerNumber, callID, msg, raw)
+	})
+	if err != nil {
+		return "", "", err
 	}
-	dataLen := int64(len(data))
-	postUnlock = func() {
-		observeChunkTransferTelemetry("inbound", kind, dur, dataLen, total, retx, resumed, true)
-	}
-	return ChunkAck{
-		TransferID:   frame.TransferID,
-		ReceivedUpTo: frame.Total,
-		Complete:     true,
-	}, data, true, nil
+	f.outboundTransfers.MarkSendDone(transferID)
+	return transferID, totalSHA, nil
 }
 
-func (r *ChunkReassembler) reassembleLocked(st *activeTransfer) ([]byte, error) {
-	out := make([]byte, 0, st.receivedBytes)
-	h := sha256.New()
-	var totalWritten int64
-	for i := 0; i < st.total; i++ {
-		chunkFile := filepath.Join(st.dirPath, fmt.Sprintf("chunk_%06d.bin", i))
-		f, err := os.Open(chunkFile)
-		if err != nil {
-			return nil, fmt.Errorf("read chunk %d: %w", i, err)
-		}
-		chunkBytes, err := io.ReadAll(io.LimitReader(f, ChunkRawBytes+1))
-		_ = f.Close()
-		if err != nil {
-			return nil, fmt.Errorf("read chunk %d body: %w", i, err)
-		}
-		if len(chunkBytes) > ChunkRawBytes {
-			return nil, fmt.Errorf("%w: on-disk chunk %d exceeds max", ErrInvalidChunk, i)
-		}
-		totalWritten += int64(len(chunkBytes))
-		if totalWritten > r.maxTransferBytes {
-			return nil, fmt.Errorf("%w: reassembled size %d > %d", ErrTransferTooLarge, totalWritten, r.maxTransferBytes)
-		}
-		_, _ = h.Write(chunkBytes)
-		out = append(out, chunkBytes...)
-	}
-	actualSHA := hex.EncodeToString(h.Sum(nil))
-	if actualSHA != st.totalSHA256 {
-		return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
-	}
-	return out, nil
+type activeTransfer struct {
+	// Immutable after creation.
+	transferID, kind, totalSHA256 string
+	total                         int
+	useRAM                        bool
+	slabCap                       int
+	createdAt                     time.Time
+
+	// Guarded strictly by ChunkReassembler.mu (never nested with st.mu).
+	lastActivity time.Time
+	resumed      bool
+	acctBytes    int64
+
+	// Per-transfer mutex guarding chunk I/O, slab/file storage, and SHA-256 reassembly.
+	mu              sync.Mutex
+	slab            []byte
+	file            *os.File
+	filePath        string
+	received        []bool
+	chunkLens       []uint32
+	receivedCount   int
+	retransmitCount int
+	receivedBytes   int64
+	nonUniform      bool
+	closed          bool
+	completed       bool
 }
 
-func (r *ChunkReassembler) buildAckLocked(st *activeTransfer) ChunkAck {
+func (st *activeTransfer) cleanupLocked() {
+	st.closed = true
+	st.slab = nil
+	if st.file != nil {
+		_ = st.file.Close()
+		st.file = nil
+	}
+	if st.filePath != "" {
+		_ = os.Remove(st.filePath)
+		st.filePath = ""
+	}
+}
+
+func (st *activeTransfer) cleanup() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.cleanupLocked()
+	st.mu.Unlock()
+}
+
+func cleanupTransfers(list []*activeTransfer) {
+	for _, st := range list {
+		st.cleanup()
+	}
+}
+
+func (st *activeTransfer) buildAckLocked() ChunkAck {
 	receivedUpTo := 0
 	for receivedUpTo < st.total && st.received[receivedUpTo] {
 		receivedUpTo++
@@ -548,37 +413,536 @@ func (r *ChunkReassembler) buildAckLocked(st *activeTransfer) ChunkAck {
 	}
 }
 
-// BuildAck synthesizes a resumable ChunkAck for an unscoped in-flight transfer.
+func (st *activeTransfer) reassembleLocked(maxTransferBytes int64) ([]byte, error) {
+	if st.receivedBytes > maxTransferBytes {
+		return nil, fmt.Errorf("%w: reassembled size %d > %d", ErrTransferTooLarge, st.receivedBytes, maxTransferBytes)
+	}
+	var out []byte
+	if st.useRAM {
+		if st.receivedBytes == 0 {
+			out = []byte{}
+		} else if !st.nonUniform {
+			// Contiguous fast path: slab ownership transfers directly to caller on cleanup.
+			out = st.slab[:st.receivedBytes]
+		} else {
+			out = make([]byte, 0, st.receivedBytes)
+			for i := range st.total {
+				n := int(st.chunkLens[i])
+				off := i * ChunkRawBytes
+				out = append(out, st.slab[off:off+n]...)
+			}
+		}
+	} else {
+		if st.file == nil {
+			return nil, fmt.Errorf("missing temp file for transfer %q", st.transferID)
+		}
+		if !st.nonUniform {
+			out = make([]byte, st.receivedBytes)
+			if st.receivedBytes > 0 {
+				if _, err := io.ReadFull(io.NewSectionReader(st.file, 0, st.receivedBytes), out); err != nil {
+					return nil, fmt.Errorf("read transfer body: %w", err)
+				}
+			}
+		} else {
+			out = make([]byte, 0, st.receivedBytes)
+			var buf [ChunkRawBytes]byte
+			for i := range st.total {
+				n := int(st.chunkLens[i])
+				if n == 0 {
+					continue
+				}
+				if m, err := st.file.ReadAt(buf[:n], int64(i)*ChunkRawBytes); (err != nil && !errors.Is(err, io.EOF)) || m != n {
+					return nil, fmt.Errorf("read chunk %d body: %w", i, err)
+				}
+				out = append(out, buf[:n]...)
+			}
+		}
+	}
+	sum := sha256.Sum256(out)
+	if actualSHA := hex.EncodeToString(sum[:]); actualSHA != st.totalSHA256 {
+		return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
+	}
+	return out, nil
+}
+
+type ChunkReassembler struct {
+	mu                                  sync.Mutex
+	baseDir                             string
+	tempDir                             string
+	ownsTempDir                         bool
+	dirEnsured                          bool
+	closed                              bool
+	maxTransferBytes, maxAggregateBytes int64
+	ttl                                 time.Duration
+	nowFunc                             func() time.Time
+	active                              map[string]*activeTransfer
+	aggregateBytes                      int64
+}
+
+// NewChunkReassembler creates a ChunkReassembler whose temp directory is created
+// lazily inside ReceiveScoped when a disk-backed transfer (> ChunkInRAMThresholdBytes)
+// is received. When tempDir is empty, a private "nectere-comlink-chunks-*"
+// directory is created under os.TempDir() on first disk transfer and removed on Close.
+func NewChunkReassembler(tempDir string, maxTransferBytes int64, ttl time.Duration) (*ChunkReassembler, error) {
+	return NewChunkReassemblerWithBase("", tempDir, maxTransferBytes, ttl)
+}
+
+// NewChunkReassemblerWithBase creates a lazy ChunkReassembler like NewChunkReassembler,
+// placing auto-created "nectere-comlink-chunks-*" directories under baseDir (e.g. DataDir)
+// when tempDir is empty and baseDir is non-empty.
+func NewChunkReassemblerWithBase(baseDir, tempDir string, maxTransferBytes int64, ttl time.Duration) (*ChunkReassembler, error) {
+	if maxTransferBytes <= 0 {
+		maxTransferBytes = MaxTransferBytesFromEnv()
+	}
+	if ttl <= 0 {
+		ttl = DefaultTransferTTL
+	}
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir != "" {
+		baseDir = filepath.Clean(baseDir)
+	}
+	tempDir = strings.TrimSpace(tempDir)
+	owns := tempDir == ""
+	if !owns {
+		tempDir = filepath.Clean(tempDir)
+	}
+	maxAgg := maxTransferBytes * 4
+	if maxTransferBytes >= 1<<20 && maxAgg < 128<<20 {
+		maxAgg = 128 << 20
+	}
+	return &ChunkReassembler{
+		baseDir: baseDir, tempDir: tempDir, ownsTempDir: owns, maxTransferBytes: maxTransferBytes,
+		maxAggregateBytes: maxAgg, ttl: ttl, nowFunc: time.Now, active: make(map[string]*activeTransfer),
+	}, nil
+}
+
+// TempDir returns the currently allocated chunk temp directory path (empty until
+// a disk-backed transfer triggers lazy initialization when constructed with tempDir=="").
+func (r *ChunkReassembler) TempDir() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tempDir
+}
+
+func (r *ChunkReassembler) ensureTempDirLocked() (string, error) {
+	if r.closed {
+		return "", fmt.Errorf("%w: chunk reassembler closed", ErrInvalidChunk)
+	}
+	if r.ownsTempDir {
+		if r.tempDir != "" && r.dirEnsured {
+			return r.tempDir, nil
+		}
+		if r.baseDir != "" {
+			if err := os.MkdirAll(r.baseDir, 0o700); err != nil {
+				return "", fmt.Errorf("mkdir chunker base dir: %w", err)
+			}
+		}
+		d, err := os.MkdirTemp(r.baseDir, chunkTempDirPrefix+"*")
+		if err != nil {
+			return "", fmt.Errorf("create chunker temp dir: %w", err)
+		}
+		_ = os.Chmod(d, 0o700)
+		r.tempDir = d
+		r.dirEnsured = true
+		return d, nil
+	}
+	if !r.dirEnsured {
+		if err := os.MkdirAll(r.tempDir, 0o700); err != nil {
+			return "", fmt.Errorf("mkdir chunker temp dir: %w", err)
+		}
+		r.dirEnsured = true
+	}
+	return r.tempDir, nil
+}
+
+// SweepStaleChunkDirs removes abandoned "nectere-comlink-chunks-*" directories
+// under baseDir (defaulting to os.TempDir() when empty) whose modification time
+// is older than maxAge (defaulting to DefaultStaleChunkDirMaxAge when <= 0).
+// Non-matching entries, symlinks, and regular files are left untouched.
+func SweepStaleChunkDirs(baseDir string, maxAge time.Duration) (int, error) {
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	if maxAge <= 0 {
+		maxAge = DefaultStaleChunkDirMaxAge
+	}
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read chunk base dir %q: %w", baseDir, err)
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	var errs []error
+	for _, ent := range entries {
+		if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, chunkTempDirPrefix) {
+			continue
+		}
+		cand := filepath.Join(baseDir, name)
+		fi, sErr := os.Lstat(cand)
+		if sErr != nil {
+			if !os.IsNotExist(sErr) {
+				errs = append(errs, sErr)
+			}
+			continue
+		}
+		if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || fi.ModTime().After(cutoff) {
+			continue
+		}
+		if rmErr := os.RemoveAll(cand); rmErr != nil {
+			if !os.IsNotExist(rmErr) {
+				errs = append(errs, rmErr)
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
+}
+
+func (r *ChunkReassembler) SetNowFunc(fn func() time.Time) {
+	r.mu.Lock()
+	if fn == nil {
+		fn = time.Now
+	}
+	r.nowFunc = fn
+	r.mu.Unlock()
+}
+
+func (r *ChunkReassembler) Receive(frame ChunkFrame) (ChunkAck, []byte, bool, error) {
+	return r.ReceiveScoped("", frame)
+}
+
+func scopedTransferKey(scope, transferID string) string {
+	if scope == "" {
+		return transferID
+	}
+	return scope + ":" + transferID
+}
+
+func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkAck, []byte, bool, error) {
+	// Lock-free validation and base64 decode BEFORE touching r.mu or any transfer lock.
+	var initErr error
+	switch {
+	case !transferIDRegex.MatchString(frame.TransferID):
+		initErr = fmt.Errorf("%w: invalid transfer_id", ErrInvalidChunk)
+	case !isValidChunkKind(frame.Kind) || !sha256HexRegex.MatchString(frame.TotalSHA256) || frame.Total < 1 || frame.Index < 0 || frame.Index >= frame.Total:
+		initErr = fmt.Errorf("%w: invalid metadata or index %d/%d", ErrInvalidChunk, frame.Index, frame.Total)
+	}
+	if initErr != nil {
+		observeChunkSentinel(initErr)
+		return ChunkAck{TransferID: frame.TransferID}, nil, false, initErr
+	}
+
+	maxChunks := int((r.maxTransferBytes+ChunkRawBytes-1)/ChunkRawBytes) + 1
+	if frame.Total > maxChunks {
+		err := fmt.Errorf("%w: declared %d chunks exceeds max %d", ErrTransferTooLarge, frame.Total, maxChunks)
+		observeChunkSentinel(err)
+		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+	}
+	raw, err := base64.StdEncoding.DecodeString(frame.DataB64)
+	if err != nil {
+		err = fmt.Errorf("%w: decode base64: %v", ErrInvalidChunk, err)
+		observeChunkSentinel(err)
+		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+	}
+	if len(raw) > ChunkRawBytes {
+		err = fmt.Errorf("%w: chunk size %d exceeds %d", ErrInvalidChunk, len(raw), ChunkRawBytes)
+		observeChunkSentinel(err)
+		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+	}
+	rawLen := int64(len(raw))
+	if rawLen > r.maxTransferBytes {
+		err = fmt.Errorf("%w: chunk %d exceeds limit %d", ErrTransferTooLarge, len(raw), r.maxTransferBytes)
+		observeChunkSentinel(err)
+		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+	}
+
+	activeKey := scopedTransferKey(scope, frame.TransferID)
+	refundReservation := func(st *activeTransfer, n int64) {
+		if n <= 0 {
+			return
+		}
+		r.mu.Lock()
+		if cur, ok := r.active[activeKey]; ok && cur == st {
+			dec := min(n, st.acctBytes)
+			st.acctBytes -= dec
+			r.aggregateBytes = max(r.aggregateBytes-dec, 0)
+		}
+		r.mu.Unlock()
+	}
+
+	for attempt := range 2 {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: chunk reassembler closed", ErrInvalidChunk)
+		}
+		now := r.nowFunc()
+		evicted := r.evictExpiredLocked(now)
+
+		var reserveBytes int64
+		var frameCharge int64
+		st, exists := r.active[activeKey]
+		if !exists {
+			if len(r.active) >= MaxInFlightTransfersFromEnv() {
+				if ev := r.evictOldestExcludingLocked(""); ev != nil {
+					evicted = append(evicted, ev)
+				}
+			}
+			useRAM := int64(frame.Total)*ChunkRawBytes <= ChunkInRAMThresholdBytes
+			var slabCap int64
+			if useRAM {
+				if frame.Total == 1 {
+					slabCap = rawLen
+				} else {
+					slabCap = int64(frame.Total) * ChunkRawBytes
+				}
+				// Reserve full slab capacity upfront against r.aggregateBytes so partial
+				// RAM-slab transfers cannot bypass maxAggregateBytes.
+				reserveBytes = slabCap
+			} else {
+				reserveBytes = rawLen
+				frameCharge = rawLen
+			}
+			st = &activeTransfer{
+				transferID:   frame.TransferID,
+				kind:         frame.Kind,
+				totalSHA256:  frame.TotalSHA256,
+				total:        frame.Total,
+				useRAM:       useRAM,
+				slabCap:      int(slabCap),
+				createdAt:    now,
+				lastActivity: now,
+				received:     make([]bool, frame.Total),
+				chunkLens:    make([]uint32, frame.Total),
+			}
+			r.active[activeKey] = st
+		} else {
+			if st.kind != frame.Kind || st.total != frame.Total || st.totalSHA256 != frame.TotalSHA256 {
+				r.mu.Unlock()
+				cleanupTransfers(evicted)
+				st.mu.Lock()
+				var ack ChunkAck
+				if !st.closed {
+					ack = st.buildAckLocked()
+				} else {
+					ack = ChunkAck{TransferID: frame.TransferID}
+				}
+				st.mu.Unlock()
+				mErr := fmt.Errorf("%w: metadata mismatch for transfer %q", ErrInvalidChunk, frame.TransferID)
+				observeChunkSentinel(mErr)
+				return ack, nil, false, mErr
+			}
+			st.lastActivity = now
+			if !st.useRAM {
+				reserveBytes = rawLen
+				frameCharge = rawLen
+			}
+		}
+
+		// Reserve aggregate bytes under r.mu:
+		// - RAM-slab transfers charge slabCap once on creation (refunded via removeTransferLocked).
+		// - File-backed sparse transfers charge rawLen per frame (refunded via frameCharge on dup/error).
+		if reserveBytes > 0 {
+			for r.aggregateBytes+reserveBytes > r.maxAggregateBytes && len(r.active) > 1 {
+				ev := r.evictOldestExcludingLocked(activeKey)
+				if ev == nil {
+					break
+				}
+				evicted = append(evicted, ev)
+			}
+			if r.aggregateBytes+reserveBytes > r.maxAggregateBytes {
+				resumed := st.resumed
+				r.removeTransferLocked(activeKey)
+				r.mu.Unlock()
+				cleanupTransfers(evicted)
+				st.mu.Lock()
+				kind, total, recvBytes, retx, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, now.Sub(st.createdAt)
+				st.cleanupLocked()
+				st.mu.Unlock()
+				bErr := fmt.Errorf("%w: aggregate temp-dir budget exceeded", ErrTransferTooLarge)
+				observeChunkSentinel(bErr)
+				observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
+				return ChunkAck{TransferID: frame.TransferID, Error: bErr.Error()}, nil, false, bErr
+			}
+			st.acctBytes += reserveBytes
+			r.aggregateBytes += reserveBytes
+		}
+		var transferTempDir string
+		if !st.useRAM {
+			var dirErr error
+			transferTempDir, dirErr = r.ensureTempDirLocked()
+			if dirErr != nil {
+				if reserveBytes > 0 {
+					dec := min(reserveBytes, st.acctBytes)
+					st.acctBytes -= dec
+					r.aggregateBytes = max(r.aggregateBytes-dec, 0)
+				}
+				if !exists {
+					r.removeTransferLocked(activeKey)
+				}
+				r.mu.Unlock()
+				cleanupTransfers(evicted)
+				if !exists {
+					st.cleanup()
+				}
+				return ChunkAck{TransferID: frame.TransferID, Error: dirErr.Error()}, nil, false, dirErr
+			}
+		}
+		r.mu.Unlock()
+		cleanupTransfers(evicted)
+
+		// Per-transfer critical section: I/O, slab/file writes, and SHA-256 hashing run without holding r.mu.
+		st.mu.Lock()
+		if st.closed {
+			completed := st.completed
+			total := st.total
+			st.mu.Unlock()
+			refundReservation(st, frameCharge)
+			if completed {
+				return ChunkAck{TransferID: frame.TransferID, ReceivedUpTo: total, Complete: true}, nil, false, nil
+			}
+			if attempt == 0 {
+				continue
+			}
+			return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: transfer evicted during receive", ErrInvalidChunk)
+		}
+
+		if st.received[frame.Index] {
+			st.retransmitCount++
+			ack := st.buildAckLocked()
+			st.mu.Unlock()
+			refundReservation(st, frameCharge)
+			return ack, nil, false, nil
+		}
+
+		if st.receivedBytes+rawLen > r.maxTransferBytes {
+			kind, total, recvBytes, retx, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, now.Sub(st.createdAt)
+			st.cleanupLocked()
+			st.mu.Unlock()
+			r.mu.Lock()
+			resumed := st.resumed
+			if cur, ok := r.active[activeKey]; ok && cur == st {
+				r.removeTransferLocked(activeKey)
+			}
+			r.mu.Unlock()
+			tErr := fmt.Errorf("%w: transfer exceeded %d bytes", ErrTransferTooLarge, r.maxTransferBytes)
+			observeChunkSentinel(tErr)
+			observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
+			return ChunkAck{TransferID: frame.TransferID, Error: tErr.Error()}, nil, false, tErr
+		}
+
+		if st.useRAM {
+			if st.slab == nil {
+				slabSize := st.slabCap
+				if st.total == 1 && len(raw) > slabSize {
+					slabSize = len(raw)
+				}
+				st.slab = make([]byte, slabSize)
+			}
+			copy(st.slab[frame.Index*ChunkRawBytes:], raw)
+		} else {
+			if st.file == nil {
+				f, fErr := os.CreateTemp(transferTempDir, "xfer-*.bin")
+				if fErr != nil {
+					ack := st.buildAckLocked()
+					st.mu.Unlock()
+					refundReservation(st, frameCharge)
+					return ack, nil, false, fmt.Errorf("create transfer temp file: %w", fErr)
+				}
+				_ = f.Chmod(0o600)
+				_ = f.Truncate(int64(st.total) * ChunkRawBytes)
+				st.file = f
+				st.filePath = f.Name()
+			}
+			if _, wErr := st.file.WriteAt(raw, int64(frame.Index)*ChunkRawBytes); wErr != nil {
+				ack := st.buildAckLocked()
+				st.mu.Unlock()
+				refundReservation(st, frameCharge)
+				return ack, nil, false, fmt.Errorf("write chunk at offset: %w", wErr)
+			}
+		}
+
+		st.received[frame.Index] = true
+		st.chunkLens[frame.Index] = uint32(len(raw))
+		if frame.Index < st.total-1 && len(raw) != ChunkRawBytes {
+			st.nonUniform = true
+		}
+		st.receivedCount++
+		st.receivedBytes += rawLen
+
+		if st.receivedCount < st.total {
+			ack := st.buildAckLocked()
+			st.mu.Unlock()
+			return ack, nil, false, nil
+		}
+
+		kind, total, recvBytes, retx, dur := st.kind, st.total, st.receivedBytes, st.retransmitCount, now.Sub(st.createdAt)
+		data, reErr := st.reassembleLocked(r.maxTransferBytes)
+		st.completed = reErr == nil
+		st.cleanupLocked()
+		st.mu.Unlock()
+
+		r.mu.Lock()
+		resumed := st.resumed
+		if cur, ok := r.active[activeKey]; ok && cur == st {
+			r.removeTransferLocked(activeKey)
+		}
+		r.mu.Unlock()
+
+		if reErr != nil {
+			observeChunkSentinel(reErr)
+			observeChunkTransferTelemetry("inbound", kind, dur, recvBytes, total, retx, resumed, false)
+			return ChunkAck{TransferID: frame.TransferID, Error: reErr.Error()}, nil, false, reErr
+		}
+		observeChunkTransferTelemetry("inbound", kind, dur, int64(len(data)), total, retx, resumed, true)
+		return ChunkAck{TransferID: frame.TransferID, ReceivedUpTo: frame.Total, Complete: true}, data, true, nil
+	}
+	return ChunkAck{TransferID: frame.TransferID}, nil, false, fmt.Errorf("%w: transfer receive aborted", ErrInvalidChunk)
+}
+
 func (r *ChunkReassembler) BuildAck(transferID string) (ChunkAck, bool) {
 	return r.BuildAckScoped("", transferID)
 }
 
-// BuildAckScoped synthesizes a resumable ChunkAck for a peer-scoped in-flight transfer.
 func (r *ChunkReassembler) BuildAckScoped(scope, transferID string) (ChunkAck, bool) {
-	key := transferID
-	if scope != "" {
-		key = scope + ":" + transferID
-	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evictExpiredLocked(r.nowFunc())
-	st, ok := r.active[key]
+	evicted := r.evictExpiredLocked(r.nowFunc())
+	st, ok := r.active[scopedTransferKey(scope, transferID)]
+	if ok {
+		st.resumed = true
+	}
+	r.mu.Unlock()
+	cleanupTransfers(evicted)
 	if !ok {
 		return ChunkAck{}, false
 	}
-	st.resumed = true
-	return r.buildAckLocked(st), true
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		return ChunkAck{}, false
+	}
+	return st.buildAckLocked(), true
 }
 
-// MarkScopeResumed marks all in-flight transfers for scope (e.g. a peer whose
-// circuit dropped/redialed) as resumed so completion telemetry sets resumed=true.
 func (r *ChunkReassembler) MarkScopeResumed(scope string) {
 	if r == nil {
 		return
 	}
-	prefix := ""
-	if scope != "" {
-		prefix = scope + ":"
+	prefix := scope + ":"
+	if scope == "" {
+		prefix = ""
 	}
 	r.mu.Lock()
 	for key, st := range r.active {
@@ -589,151 +953,123 @@ func (r *ChunkReassembler) MarkScopeResumed(scope string) {
 	r.mu.Unlock()
 }
 
-// MarkAllResumed marks all in-flight inbound transfers as resumed (e.g. after handset reconnect).
-func (r *ChunkReassembler) MarkAllResumed() {
-	r.MarkScopeResumed("")
-}
+func (r *ChunkReassembler) MarkAllResumed() { r.MarkScopeResumed("") }
 
-// PendingTransferIDs returns the IDs of all currently in-flight incomplete transfers.
 func (r *ChunkReassembler) PendingTransferIDs() []string {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evictExpiredLocked(r.nowFunc())
-	out := make([]string, 0, len(r.active))
-	for id := range r.active {
-		out = append(out, id)
-	}
-	return out
+	evicted := r.evictExpiredLocked(r.nowFunc())
+	ids := slices.Collect(maps.Keys(r.active))
+	r.mu.Unlock()
+	cleanupTransfers(evicted)
+	return ids
 }
 
-// EvictExpired removes all incomplete transfers idle longer than TTL and deletes their temp dirs.
 func (r *ChunkReassembler) EvictExpired() int {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.evictExpiredLocked(r.nowFunc())
+	evicted := r.evictExpiredLocked(r.nowFunc())
+	r.mu.Unlock()
+	cleanupTransfers(evicted)
+	return len(evicted)
 }
 
-func (r *ChunkReassembler) evictExpiredLocked(now time.Time) int {
-	evicted := 0
+func (r *ChunkReassembler) evictExpiredLocked(now time.Time) []*activeTransfer {
+	var evicted []*activeTransfer
 	for id, st := range r.active {
 		if now.Sub(st.lastActivity) > r.ttl {
-			r.removeTransferLocked(id)
-			evicted++
+			if removed := r.removeTransferLocked(id); removed != nil {
+				evicted = append(evicted, removed)
+			}
 		}
 	}
 	return evicted
 }
 
-func (r *ChunkReassembler) evictOldestLocked() bool {
-	return r.evictOldestExcludingLocked("")
-}
-
-func (r *ChunkReassembler) evictOldestExcludingLocked(excludeID string) bool {
+func (r *ChunkReassembler) evictOldestExcludingLocked(excludeID string) *activeTransfer {
 	var oldestID string
 	var oldestTime time.Time
 	for id, st := range r.active {
-		if id == excludeID {
-			continue
-		}
-		if oldestID == "" || st.lastActivity.Before(oldestTime) {
-			oldestID = id
-			oldestTime = st.lastActivity
+		if id != excludeID && (oldestID == "" || st.lastActivity.Before(oldestTime)) {
+			oldestID, oldestTime = id, st.lastActivity
 		}
 	}
 	if oldestID == "" {
-		return false
+		return nil
 	}
-	r.removeTransferLocked(oldestID)
-	return true
+	return r.removeTransferLocked(oldestID)
 }
 
-func (r *ChunkReassembler) removeTransferLocked(id string) {
+func (r *ChunkReassembler) removeTransferLocked(id string) *activeTransfer {
 	st, ok := r.active[id]
 	if !ok {
-		return
+		return nil
 	}
-	r.aggregateBytes -= st.receivedBytes
-	if r.aggregateBytes < 0 {
-		r.aggregateBytes = 0
-	}
+	r.aggregateBytes = max(r.aggregateBytes-st.acctBytes, 0)
+	st.acctBytes = 0
 	delete(r.active, id)
-	if st.dirPath != "" {
-		_ = os.RemoveAll(st.dirPath)
-	}
+	return st
 }
 
-// ActiveCount returns the number of incomplete in-flight transfers.
 func (r *ChunkReassembler) ActiveCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.active)
 }
 
-// Close removes all in-flight temp directories (and the root temp dir if owned).
 func (r *ChunkReassembler) Close() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	r.closed = true
+	removed := make([]*activeTransfer, 0, len(r.active))
 	for id := range r.active {
-		r.removeTransferLocked(id)
+		if st := r.removeTransferLocked(id); st != nil {
+			removed = append(removed, st)
+		}
 	}
-	owns := r.ownsTempDir
-	dir := r.tempDir
+	owns, ensured, dir := r.ownsTempDir, r.dirEnsured, r.tempDir
+	if owns {
+		r.tempDir = ""
+		r.dirEnsured = false
+	}
 	r.mu.Unlock()
-	if owns && dir != "" {
+	cleanupTransfers(removed)
+	if owns && ensured && dir != "" {
 		_ = os.RemoveAll(dir)
 	}
 }
 
-// outboundTransfer retains chunks briefly so sender can retransmit missing indices
-// on artifact_ack (resumable retransmission after circuit redial).
 type outboundTransfer struct {
-	peerNumber         string
-	swarmID            string
-	memberName         string
-	taskName           string
-	kind               string
-	totalBytes         int64
-	frames             []ChunkFrame
-	createdAt          time.Time
-	sendDone           bool
-	lastSent           []time.Time
-	lastRetx           []time.Time
-	retransmitCount    int
-	resumed            bool
-	resumedAfterRedial bool
+	peerNumber, swarmID, memberName, taskName, kind string
+	totalBytes                                      int64
+	frames                                          []ChunkFrame
+	createdAt                                       time.Time
+	sendDone, resumed, resumedAfterRedial           bool
+	lastSent, lastRetx                              []time.Time
+	retransmitCount                                 int
 }
 
 type outboundTransferSummary struct {
-	kind            string
-	totalBytes      int64
-	chunkCount      int
-	retransmitCount int
-	resumed         bool
-	duration        time.Duration
+	kind                        string
+	totalBytes                  int64
+	chunkCount, retransmitCount int
+	resumed                     bool
+	duration                    time.Duration
 }
 
 type outboundTransferCache struct {
-	mu                 sync.Mutex
-	ttl                time.Duration
-	retransmitCooldown time.Duration
-	nowFunc            func() time.Time
-	maxHeld            int
-	items              map[string]*outboundTransfer
+	mu                      sync.Mutex
+	ttl, retransmitCooldown time.Duration
+	nowFunc                 func() time.Time
+	maxHeld                 int
+	items                   map[string]*outboundTransfer
 }
 
 func newOutboundTransferCache(ttl time.Duration) *outboundTransferCache {
 	if ttl <= 0 {
 		ttl = DefaultTransferTTL
 	}
-	return &outboundTransferCache{
-		ttl:                ttl,
-		retransmitCooldown: DefaultChunkRetransmitCooldown,
-		nowFunc:            time.Now,
-		maxHeld:            64,
-		items:              make(map[string]*outboundTransfer),
-	}
+	return &outboundTransferCache{ttl: ttl, retransmitCooldown: DefaultChunkRetransmitCooldown, nowFunc: time.Now, maxHeld: 64, items: make(map[string]*outboundTransfer)}
 }
 
 func (c *outboundTransferCache) now() time.Time {
@@ -743,116 +1079,103 @@ func (c *outboundTransferCache) now() time.Time {
 	return time.Now()
 }
 
+func (it *outboundTransfer) ensureTimestamps() {
+	if n := len(it.frames); len(it.lastSent) != n {
+		it.lastSent = make([]time.Time, n)
+	}
+	if n := len(it.frames); len(it.lastRetx) != n {
+		it.lastRetx = make([]time.Time, n)
+	}
+}
+
 func (c *outboundTransferCache) Put(transferID string, item *outboundTransfer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
+	now, oldestID, oldestTime := c.now(), "", time.Time{}
 	for id, it := range c.items {
 		if now.Sub(it.createdAt) > c.ttl {
 			delete(c.items, id)
+		} else if oldestID == "" || it.createdAt.Before(oldestTime) {
+			oldestID, oldestTime = id, it.createdAt
 		}
 	}
-	if len(c.items) >= c.maxHeld {
-		var oldestID string
-		var oldestTime time.Time
-		for id, it := range c.items {
-			if oldestID == "" || it.createdAt.Before(oldestTime) {
-				oldestID = id
-				oldestTime = it.createdAt
-			}
-		}
-		if oldestID != "" {
-			delete(c.items, oldestID)
-		}
+	if len(c.items) >= c.maxHeld && oldestID != "" {
+		delete(c.items, oldestID)
 	}
 	item.createdAt = now
-	if len(item.frames) > 0 && len(item.lastSent) != len(item.frames) {
-		item.lastSent = make([]time.Time, len(item.frames))
-	}
+	item.ensureTimestamps()
 	c.items[transferID] = item
 }
 
-// MarkSendDone marks initial chunk streaming complete and stamps any unstamped
-// chunk send timestamps so trailing-suffix progress ACKs cannot trigger premature
-// O(2^N) retransmission storms while chunks are still in flight.
-func (c *outboundTransferCache) MarkSendDone(transferID string) {
-	if c == nil || transferID == "" {
+func (c *outboundTransferCache) updateTransfers(transferID, peerNumber string, all, setDone, setResumed bool) {
+	if c == nil || (!all && transferID == "" && peerNumber == "") {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	it, exists := c.items[transferID]
-	if !exists {
+	now := c.now()
+	apply := func(it *outboundTransfer) {
+		if setDone && !it.sendDone {
+			it.sendDone = true
+			it.ensureTimestamps()
+			for i := range it.lastSent {
+				if it.lastSent[i].IsZero() {
+					it.lastSent[i] = now
+				}
+			}
+		}
+		if setResumed {
+			it.resumed, it.resumedAfterRedial = true, true
+		}
+	}
+	if transferID != "" {
+		if it, ok := c.items[transferID]; ok {
+			apply(it)
+		}
 		return
 	}
-	now := c.now()
-	it.sendDone = true
-	if len(it.lastSent) != len(it.frames) {
-		it.lastSent = make([]time.Time, len(it.frames))
-	}
-	for i := range it.lastSent {
-		if it.lastSent[i].IsZero() {
-			it.lastSent[i] = now
+	for _, it := range c.items {
+		if all || it.peerNumber == peerNumber {
+			apply(it)
 		}
 	}
 }
 
-// MarkPeerSendDone marks all in-flight outbound transfers for peerNumber as sendDone
-// after a queued outbound flush completes.
+func (c *outboundTransferCache) MarkSendDone(transferID string) {
+	c.updateTransfers(transferID, "", false, true, false)
+}
 func (c *outboundTransferCache) MarkPeerSendDone(peerNumber string) {
-	if c == nil || peerNumber == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	for _, it := range c.items {
-		if it.peerNumber != peerNumber || it.sendDone {
-			continue
-		}
-		it.sendDone = true
-		if len(it.lastSent) != len(it.frames) {
-			it.lastSent = make([]time.Time, len(it.frames))
-		}
-		for i := range it.lastSent {
-			if it.lastSent[i].IsZero() {
-				it.lastSent[i] = now
-			}
-		}
+	if peerNumber != "" {
+		c.updateTransfers("", peerNumber, false, true, false)
 	}
 }
+func (c *outboundTransferCache) MarkPeerResumed(peerNumber string) {
+	if peerNumber != "" {
+		c.updateTransfers("", peerNumber, false, false, true)
+	}
+}
+func (c *outboundTransferCache) MarkAllResumed() { c.updateTransfers("", "", true, false, true) }
 
 func (c *outboundTransferCache) Get(transferID string) (*outboundTransfer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, ok := c.items[transferID]
-	if !ok {
-		return nil, false
-	}
-	if c.now().Sub(it.createdAt) > c.ttl {
+	if !ok || c.now().Sub(it.createdAt) > c.ttl {
 		delete(c.items, transferID)
 		return nil, false
 	}
 	return it, true
 }
 
-// TakeRetransmitFrames atomically validates transfer ownership and collects missing
-// chunk frames while preventing O(2^N) retransmission storms from per-chunk progress ACKs:
-//   - Deduplicates repeated indices in ack.Missing.
-//   - Suppresses unreceived trailing-suffix chunks (idx > highestReceived) until initial
-//     send completes AND per-chunk retransmitCooldown has elapsed (unless resumedAfterRedial).
-//   - Retransmits genuine interior gaps (idx < highestReceived) immediately once sendDone
-//     is true, and rate-limits repeat retransmissions of any chunk to once per cooldown.
 func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber string, receivedUpTo int, missing []int) (frames []ChunkFrame, swarmID, memberName, taskName string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, exists := c.items[transferID]
-	if !exists || it.peerNumber != peerNumber {
-		return nil, "", "", "", false
-	}
 	now := c.now()
-	if now.Sub(it.createdAt) > c.ttl {
-		delete(c.items, transferID)
+	if !exists || it.peerNumber != peerNumber || now.Sub(it.createdAt) > c.ttl {
+		if exists && it.peerNumber == peerNumber {
+			delete(c.items, transferID)
+		}
 		return nil, "", "", "", false
 	}
 	total := len(it.frames)
@@ -863,17 +1186,14 @@ func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber stri
 	if cooldown <= 0 {
 		cooldown = DefaultChunkRetransmitCooldown
 	}
-	missingSet := make(map[int]struct{}, len(missing))
-	uniqueMissing := make([]int, 0, len(missing))
+	missingSet, uniqueMissing := make(map[int]struct{}, len(missing)), make([]int, 0, len(missing))
 	for _, idx := range missing {
-		if idx < 0 || idx >= total {
-			continue
+		if idx >= 0 && idx < total {
+			if _, dup := missingSet[idx]; !dup {
+				missingSet[idx] = struct{}{}
+				uniqueMissing = append(uniqueMissing, idx)
+			}
 		}
-		if _, dup := missingSet[idx]; dup {
-			continue
-		}
-		missingSet[idx] = struct{}{}
-		uniqueMissing = append(uniqueMissing, idx)
 	}
 	if len(uniqueMissing) == 0 {
 		return nil, it.swarmID, it.memberName, it.taskName, true
@@ -885,25 +1205,11 @@ func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber stri
 			break
 		}
 	}
-	if ru := receivedUpTo - 1; ru > highestReceived {
-		if ru >= total {
-			ru = total - 1
-		}
-		highestReceived = ru
-	}
-	if len(it.lastRetx) != total {
-		it.lastRetx = make([]time.Time, total)
-	}
-	if len(it.lastSent) != total {
-		it.lastSent = make([]time.Time, total)
-	}
-	allowRedialBypass := it.resumedAfterRedial
+	highestReceived = max(highestReceived, min(receivedUpTo-1, total-1))
+	it.ensureTimestamps()
 	for _, idx := range uniqueMissing {
-		if !allowRedialBypass {
-			if !it.sendDone {
-				continue
-			}
-			if !it.lastRetx[idx].IsZero() && now.Sub(it.lastRetx[idx]) < cooldown {
+		if !it.resumedAfterRedial {
+			if !it.sendDone || (!it.lastRetx[idx].IsZero() && now.Sub(it.lastRetx[idx]) < cooldown) {
 				continue
 			}
 			if idx > highestReceived {
@@ -916,28 +1222,21 @@ func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber stri
 				}
 			}
 		}
-		it.lastRetx[idx] = now
-		it.lastSent[idx] = now
+		it.lastRetx[idx], it.lastSent[idx] = now, now
 		frames = append(frames, it.frames[idx])
 	}
 	if len(frames) > 0 {
 		it.retransmitCount += len(frames)
-		it.resumed = true
-		it.resumedAfterRedial = false
+		it.resumed, it.resumedAfterRedial = true, false
 	}
 	return frames, it.swarmID, it.memberName, it.taskName, true
 }
 
-// Complete atomically removes a transfer owned by peerNumber (or any peer when
-// peerNumber == "") and returns its telemetry summary.
 func (c *outboundTransferCache) Complete(transferID, peerNumber string) (outboundTransferSummary, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	it, ok := c.items[transferID]
-	if !ok {
-		return outboundTransferSummary{}, false
-	}
-	if peerNumber != "" && it.peerNumber != peerNumber {
+	if !ok || (peerNumber != "" && it.peerNumber != peerNumber) {
 		return outboundTransferSummary{}, false
 	}
 	delete(c.items, transferID)
@@ -945,42 +1244,7 @@ func (c *outboundTransferCache) Complete(transferID, peerNumber string) (outboun
 	if kind == "" && len(it.frames) > 0 {
 		kind = it.frames[0].Kind
 	}
-	return outboundTransferSummary{
-		kind:            kind,
-		totalBytes:      it.totalBytes,
-		chunkCount:      len(it.frames),
-		retransmitCount: it.retransmitCount,
-		resumed:         it.resumed,
-		duration:        c.now().Sub(it.createdAt),
-	}, true
-}
-
-// MarkPeerResumed marks all in-flight outbound transfers for peerNumber as resumed.
-func (c *outboundTransferCache) MarkPeerResumed(peerNumber string) {
-	if c == nil || peerNumber == "" {
-		return
-	}
-	c.mu.Lock()
-	for _, it := range c.items {
-		if it.peerNumber == peerNumber {
-			it.resumed = true
-			it.resumedAfterRedial = true
-		}
-	}
-	c.mu.Unlock()
-}
-
-// MarkAllResumed marks all in-flight outbound transfers as resumed.
-func (c *outboundTransferCache) MarkAllResumed() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	for _, it := range c.items {
-		it.resumed = true
-		it.resumedAfterRedial = true
-	}
-	c.mu.Unlock()
+	return outboundTransferSummary{kind, it.totalBytes, len(it.frames), it.retransmitCount, it.resumed, c.now().Sub(it.createdAt)}, true
 }
 
 func (c *outboundTransferCache) Delete(transferID string) {

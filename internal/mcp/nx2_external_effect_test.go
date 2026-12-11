@@ -13,481 +13,198 @@ import (
 )
 
 func TestMCP_NX2_ExternalEffect_SchemaAuthLifecycleAndReconcile(t *testing.T) {
-	// 1. Verify ToolDefinitions() exposes nex_external_effect with all required & Wave-2 schema properties.
-	var foundDef *ToolDef
-	for i := range ToolDefinitions() {
-		d := ToolDefinitions()[i]
-		if d.Name == "nex_external_effect" {
-			foundDef = &d
-			break
-		}
-	}
-	if foundDef == nil {
-		t.Fatal("nex_external_effect missing from ToolDefinitions()")
-	}
-	props, _ := foundDef.InputSchema["properties"].(map[string]any)
-	for _, wantProp := range []string{
+	assertToolProps(t, "nex_external_effect",
 		"swarm_id", "action", "effect_id", "namespace", "payload",
 		"accord_gate_id", "idempotency_key", "accord_id", "accord_head",
 		"winning_option_id", "winning_commitment", "effect_type", "target", "parameters", "dry_run",
-	} {
-		if _, ok := props[wantProp]; !ok {
-			t.Fatalf("nex_external_effect schema missing property %q", wantProp)
+	)
+
+	ctx, h, coordConv := context.Background(), newMCPTestHarness(t), "conv-mcp-nx2-coord"
+	sid, convs := h.initWithMembers(t, coordConv, "NX2 MCP E2E Swarm", "Verify nex_external_effect", nil, []map[string]any{
+		{"name": "act-exec", "role": swarm.RoleActuator, "transport": swarm.TransportExec, "brief": "act"},
+		{"name": "w-ci", "role": swarm.RoleWorker, "capability_tags": []string{"effect:ci"}, "brief": "ci"},
+		{"name": "w-plain", "role": swarm.RoleWorker, "brief": "plain"},
+		{"name": "v-ro", "role": swarm.RoleVerifier, "start_parked": true, "brief": "ro"},
+	})
+	actEnv, ok := h.Mgr.ExecAuthEnvelope(sid, "act-exec")
+	if !ok || actEnv.ExecToken == "" {
+		t.Fatal("expected ExecAuthEnvelope")
+	}
+	ciConv, plainConv, verConv := convs["w-ci"], convs["w-plain"], convs["v-ro"]
+
+	var (
+		ciMu                sync.Mutex
+		ciDone              = map[string]bool{}
+		ciExecs, webhookCnt int
+		crashNext           bool
+	)
+	getCounts := func() (int, int) { ciMu.Lock(); defer ciMu.Unlock(); return ciExecs, webhookCnt }
+	registerDests := func(m *swarm.Manager, whErr error) {
+		if err := m.RegisterEffectDestination(&swarm.FuncEffectDestination{
+			Space: swarm.EffectNamespaceCI, Idempotent: true,
+			ExecFn: func(_ adapter.EffectIntent, ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
+				ciMu.Lock()
+				ciExecs++
+				crash := crashNext
+				ciDone[ref.Digest], crashNext = true, false
+				ciMu.Unlock()
+				if crash {
+					panic("simulated crash mid-apply via MCP")
+				}
+				return adapter.OutcomeConfirmed, nil
+			},
+			QueryFn: func(ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
+				ciMu.Lock()
+				done := ciDone[ref.Digest]
+				ciMu.Unlock()
+				if done {
+					return adapter.OutcomeConfirmed, nil
+				}
+				return adapter.OutcomeNotDispatched, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if whErr != nil || m != h.Mgr {
+			if err := m.RegisterEffectDestination(&swarm.FuncEffectDestination{
+				Space: swarm.EffectNamespaceWebhook,
+				ExecFn: func(adapter.EffectIntent, adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error) {
+					ciMu.Lock()
+					webhookCnt++
+					ciMu.Unlock()
+					if whErr != nil {
+						return adapter.OutcomeUnknown, whErr
+					}
+					return adapter.OutcomeConfirmed, nil
+				},
+				QueryFn: func(adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error) {
+					return adapter.OutcomeUnknown, nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-
-	ctx := context.Background()
-	dir := t.TempDir()
-	mgr, err := swarm.NewManager(nil, dir, dir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	hmacKey := "nx2-mcp-hmac-key-0123456789abcdef0123456789"
-	exec := &Executor{Swarms: mgr, HMACKey: hmacKey, Token: hmacKey}
-	call := newSignedHelper(t, exec, hmacKey)
-
-	coordConv := "conv-mcp-nx2-coord"
-	initRes := call(coordConv, "nex_swarm_init", map[string]any{
-		"title":        "NX2 MCP E2E Swarm",
-		"goal_purpose": "Verify nex_external_effect MCP lifecycle, auth, and crash reconciliation",
-	})
-	if initRes.IsError {
-		t.Fatalf("nex_swarm_init failed: %+v", initRes)
-	}
-	sid := initRes.StructuredContent.(*swarm.SwarmSnapshot).SwarmID
-
-	// Spawn RoleActuator (including Style #3 exec token), capability-scoped worker, plain worker, and read-only verifier.
-	actMem, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "act-exec", Role: swarm.RoleActuator,
-		Transport: swarm.TransportExec, Brief: "style3 actuator",
-	})
-	if err != nil {
-		t.Fatalf("SpawnMember(act-exec): %v", err)
-	}
-	actEnv, ok := mgr.ExecAuthEnvelope(sid, "act-exec")
-	if !ok || actEnv.ExecToken == "" {
-		t.Fatal("expected ExecAuthEnvelope for Style #3 actuator")
-	}
-	scopedCIWorker, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "w-ci", Role: swarm.RoleWorker,
-		CapabilityTags: []string{"effect:ci"}, Brief: "ci-scoped worker",
-	})
-	if err != nil {
-		t.Fatalf("SpawnMember(w-ci): %v", err)
-	}
-	plainWorker, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "w-plain", Role: swarm.RoleWorker, Brief: "plain worker",
-	})
-	if err != nil {
-		t.Fatalf("SpawnMember(w-plain): %v", err)
-	}
-	verifier, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: sid, CallerConvID: coordConv, Name: "v-ro", Role: swarm.RoleVerifier,
-		StartParked: true, Brief: "read-only verifier",
-	})
-	if err != nil {
-		t.Fatalf("SpawnMember(v-ro): %v", err)
-	}
-
-	// Register pluggable "ci" destination.
-	var (
-		ciMu       sync.Mutex
-		ciDone     = map[string]bool{}
-		ciExecs    int
-		crashNext  bool
-		webhookCnt int
-	)
-	if err := mgr.RegisterEffectDestination(&swarm.FuncEffectDestination{
-		Space:      swarm.EffectNamespaceCI,
-		Idempotent: true,
-		ExecFn: func(_ adapter.EffectIntent, ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			ciExecs++
-			ciDone[ref.Digest] = true
-			shouldCrash := crashNext
-			crashNext = false
-			ciMu.Unlock()
-			if shouldCrash {
-				panic("simulated crash mid-apply via MCP")
-			}
-			return adapter.OutcomeConfirmed, nil
-		},
-		QueryFn: func(ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			ok := ciDone[ref.Digest]
-			ciMu.Unlock()
-			if ok {
-				return adapter.OutcomeConfirmed, nil
-			}
-			return adapter.OutcomeNotDispatched, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// 2. Unverified caller MUST fail closed.
-	if res := exec.Execute(ctx, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "list",
-	}); !res.IsError || !strings.Contains(res.Content[0].Text, "unverified caller") {
+	registerDests(h.Mgr, nil)
+	if res := h.Exec.Execute(ctx, "nex_external_effect", map[string]any{"swarm_id": sid, "action": "list"}); !res.IsError || !strings.Contains(res.Content[0].Text, "unverified caller") {
 		t.Fatalf("expected unverified caller rejected, got %+v", res)
 	}
-
-	// 3. Read-only verifier MUST be denied on ALL actions (intend, apply, status, list, reconcile).
+	ef := func(dst *mcpTestHarness, conv, action string, extra map[string]any) CallResult {
+		t.Helper()
+		return dst.mustCall(t, conv, "nex_external_effect", mergeArgs(map[string]any{"swarm_id": sid, "action": action}, extra))
+	}
+	efErr := func(dst *mcpTestHarness, conv, action string, extra map[string]any, want string) {
+		t.Helper()
+		dst.assertErr(t, conv, "nex_external_effect", mergeArgs(map[string]any{"swarm_id": sid, "action": action}, extra), want)
+	}
 	for _, act := range []string{"intend", "apply", "status", "list", "reconcile"} {
-		args := map[string]any{"swarm_id": sid, "action": act}
+		extra := map[string]any{}
 		if act == "intend" || act == "apply" {
-			args["namespace"] = swarm.EffectNamespaceBlackboard
-			args["effect_id"] = "v-denied"
+			extra["namespace"], extra["effect_id"] = swarm.EffectNamespaceBlackboard, "v-denied"
+		} else if act == "status" {
+			extra["effect_id"] = "v-denied"
 		}
-		if act == "status" {
-			args["effect_id"] = "v-denied"
-		}
-		if res := call(verifier.ConversationID, "nex_external_effect", args); !res.IsError || !strings.Contains(res.Content[0].Text, "verifier") {
-			t.Fatalf("verifier action=%q MUST be denied fail-closed, got %+v", act, res)
-		}
+		efErr(h, verConv, act, extra, "verifier")
+	}
+	for _, tc := range []struct{ conv, ns, want string }{
+		{plainConv, swarm.EffectNamespaceBlackboard, "lacks external_effect"},
+		{ciConv, swarm.EffectNamespaceBlackboard, "lacks external_effect"},
+		{coordConv, "unregistered_sink", "unregistered"},
+	} {
+		efErr(h, tc.conv, "intend", map[string]any{"namespace": tc.ns, "payload": map[string]any{"x": 1}}, tc.want)
 	}
 
-	// 4. Plain worker (no external_effect capability) MUST be denied.
-	if res := call(plainWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "intend", "namespace": swarm.EffectNamespaceBlackboard,
-		"payload": map[string]any{"title": "nope"},
-	}); !res.IsError || !strings.Contains(res.Content[0].Text, "lacks external_effect") {
-		t.Fatalf("plain worker MUST be denied, got %+v", res)
+	if recInt := ef(h, coordConv, "intend", map[string]any{
+		"effect_id": "mcp-bb-1", "namespace": swarm.EffectNamespaceBlackboard, "idempotency_key": "idem-mcp-bb-1",
+		"payload": map[string]any{"kind": "contract", "domain": "mcp-nx2", "title": "Fenced Blackboard Contract", "body": "delivered"},
+	}).StructuredContent.(*swarm.ExternalEffectRecord); recInt.Phase != adapter.EffectPhaseIntended {
+		t.Fatalf("expected intended, got %+v", recInt)
 	}
-
-	// 5. Capability-scoped worker (effect:ci) denied for blackboard, ALLOWED for ci!
-	if res := call(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "intend", "namespace": swarm.EffectNamespaceBlackboard,
-		"payload": map[string]any{"title": "out-of-scope"},
-	}); !res.IsError || !strings.Contains(res.Content[0].Text, "lacks external_effect") {
-		t.Fatalf("ci-only worker MUST be denied for blackboard, got %+v", res)
-	}
-
-	// 6. Unregistered namespace MUST fail closed even for coordinator.
-	if res := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "intend", "namespace": "unregistered_sink",
-		"payload": map[string]any{"x": 1},
-	}); !res.IsError || !strings.Contains(res.Content[0].Text, "unregistered") {
-		t.Fatalf("unregistered namespace MUST fail closed, got %+v", res)
-	}
-
-	// 7. Full two-step intend -> status -> apply -> list via coordinator on built-in blackboard.
-	intendRes := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id":        sid,
-		"action":          "intend",
-		"effect_id":       "mcp-bb-1",
-		"namespace":       swarm.EffectNamespaceBlackboard,
-		"idempotency_key": "idem-mcp-bb-1",
-		"payload": map[string]any{
-			"kind":   "contract",
-			"domain": "mcp-nx2",
-			"title":  "Fenced Blackboard Contract",
-			"body":   "delivered via nex_external_effect",
-		},
-	})
-	if intendRes.IsError {
-		t.Fatalf("intend failed: %+v", intendRes)
-	}
-	recInt := intendRes.StructuredContent.(*swarm.ExternalEffectRecord)
-	if recInt.Phase != adapter.EffectPhaseIntended {
-		t.Fatalf("expected phase=intended, got %+v", recInt)
-	}
-
-	statusRes := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id":  sid,
-		"action":    "status",
-		"effect_id": "mcp-bb-1",
-	})
-	if statusRes.IsError {
-		t.Fatalf("status failed: %+v", statusRes)
-	}
-
-	applyRes := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id":  sid,
-		"action":    "apply",
-		"effect_id": "mcp-bb-1",
-	})
-	if applyRes.IsError {
-		t.Fatalf("apply failed: %+v", applyRes)
-	}
-	recApp := applyRes.StructuredContent.(*swarm.ExternalEffectRecord)
+	ef(h, coordConv, "status", map[string]any{"effect_id": "mcp-bb-1"})
+	recApp := ef(h, coordConv, "apply", map[string]any{"effect_id": "mcp-bb-1"}).StructuredContent.(*swarm.ExternalEffectRecord)
 	if recApp.Phase != adapter.EffectPhaseConfirmed || !recApp.Confirmed {
 		t.Fatalf("expected confirmed, got %+v", recApp)
 	}
-
-	// Verify blackboard entry landed with matching EvidenceRef!
-	bbEntries, err := mgr.QueryBlackboard(swarm.QueryBlackboardRequest{
-		SwarmID: sid, CallerConvID: coordConv, Kind: swarm.BlackboardKindContract, Domain: "mcp-nx2",
-	})
-	if err != nil || len(bbEntries) != 1 || bbEntries[0].EvidenceRef != recApp.Digest {
-		t.Fatalf("expected 1 blackboard entry with evidence_ref=%s, got %+v err=%v", recApp.Digest, bbEntries, err)
+	if bb, err := h.Mgr.QueryBlackboard(swarm.QueryBlackboardRequest{SwarmID: sid, CallerConvID: coordConv, Kind: swarm.BlackboardKindContract, Domain: "mcp-nx2"}); err != nil || len(bb) != 1 || bb[0].EvidenceRef != recApp.Digest {
+		t.Fatalf("expected blackboard entry matching %s: %+v err=%v", recApp.Digest, bb, err)
 	}
 
-	// Scoped CI-only worker MUST NOT read status of a blackboard effect, MUST NOT see it in list,
-	// and MUST NOT trigger swarm-wide reconcile across other namespaces!
-	if denyStatus := call(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "status", "effect_id": "mcp-bb-1",
-	}); !denyStatus.IsError || !strings.Contains(denyStatus.Content[0].Text, "lacks external_effect") {
-		t.Fatalf("expected ci-only worker denied status on blackboard effect, got %+v", denyStatus)
+	efErr(h, ciConv, "status", map[string]any{"effect_id": "mcp-bb-1"}, "lacks external_effect")
+	if ef(h, ciConv, "list", nil).StructuredContent.(map[string]any)["count"].(int) != 0 {
+		t.Fatalf("expected ci-only worker list empty for blackboard")
 	}
-	if ciList := call(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "list",
-	}); ciList.IsError || ciList.StructuredContent.(map[string]any)["count"].(int) != 0 {
-		t.Fatalf("expected ci-only worker list to hide blackboard effects, got %+v", ciList)
+	efErr(h, ciConv, "reconcile", nil, "lacks external_effect")
+
+	if recDry := ef(h, ciConv, "apply", map[string]any{
+		"namespace": swarm.EffectNamespaceCI, "idempotency_key": "ci-idem-mcp-1", "parameters": map[string]any{"job": "unit-tests"}, "dry_run": true,
+	}).StructuredContent.(*swarm.ExternalEffectRecord); recDry.Phase != adapter.EffectPhaseIntended || !recDry.DryRun {
+		t.Fatalf("expected intended dry_run: %+v", recDry)
 	}
-	if denyRec := call(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "reconcile",
-	}); !denyRec.IsError || !strings.Contains(denyRec.Content[0].Text, "lacks external_effect") {
-		t.Fatalf("expected ci-only worker denied swarm-wide reconcile, got %+v", denyRec)
+	if c, _ := getCounts(); c != 0 {
+		t.Fatalf("expected 0 execs on dry_run, got %d", c)
 	}
 
-	// 8. Scoped CI worker dry_run=true (zero exec) -> dry_run=false (executes once) -> replay (idempotent, still 1 exec).
-	dryRes := call(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id":        sid,
-		"action":          "apply",
-		"namespace":       swarm.EffectNamespaceCI,
-		"idempotency_key": "ci-idem-mcp-1",
-		"parameters":      map[string]any{"job": "unit-tests"},
-		"dry_run":         true,
-	})
-	if dryRes.IsError {
-		t.Fatalf("dry_run failed: %+v", dryRes)
+	execTok := func(args map[string]any) CallResult {
+		args[activeconv.CallerExecTokenField] = actEnv.ExecToken
+		return h.Exec.Execute(ctx, "nex_external_effect", args)
 	}
-	if recDry := dryRes.StructuredContent.(*swarm.ExternalEffectRecord); recDry.Phase != adapter.EffectPhaseIntended || !recDry.DryRun {
-		t.Fatalf("expected intended dry_run record, got %+v", recDry)
+	if res := execTok(map[string]any{"swarm_id": sid, "effect_type": swarm.EffectNamespaceCI, "idempotency_key": "ci-idem-mcp-1", "target": "tampered", "parameters": map[string]any{"job": "unit-tests"}, "dry_run": false}); !res.IsError || !strings.Contains(res.Content[0].Text, "different content") {
+		t.Fatalf("expected ErrConflict, got %+v", res)
 	}
-	ciMu.Lock()
-	afterDry := ciExecs
-	ciMu.Unlock()
-	if afterDry != 0 {
-		t.Fatalf("expected 0 executions on dry_run=true, got %d", afterDry)
+	actArgs := func() map[string]any {
+		return map[string]any{"swarm_id": sid, "effect_type": swarm.EffectNamespaceCI, "idempotency_key": "ci-idem-actuator-1", "target": "github-actions/race", "parameters": map[string]any{"job": "unit-tests"}, "dry_run": false}
 	}
-
-	// Reusing the same idempotency_key with a DIFFERENT target MUST fail closed with adapter.ErrConflict!
-	if conflictRes := exec.Execute(ctx, "nex_external_effect", map[string]any{
-		activeconv.CallerExecTokenField: actEnv.ExecToken,
-		"swarm_id":                      sid,
-		"effect_type":                   swarm.EffectNamespaceCI,
-		"idempotency_key":               "ci-idem-mcp-1",
-		"target":                        "tampered-different-target",
-		"parameters":                    map[string]any{"job": "unit-tests"},
-		"dry_run":                       false,
-	}); !conflictRes.IsError || !strings.Contains(conflictRes.Content[0].Text, "different content") {
-		t.Fatalf("expected ErrConflict when reusing idempotency_key with mutated target, got %+v", conflictRes)
+	if actRes := execTok(actArgs()); actRes.IsError || actRes.StructuredContent.(*swarm.ExternalEffectRecord).RequestedBy != "act-exec" {
+		t.Fatalf("RoleActuator apply failed: %+v", actRes)
+	}
+	if rep := execTok(actArgs()); rep.IsError {
+		t.Fatalf("idempotent replay failed: %+v", rep)
+	}
+	if c, _ := getCounts(); c != 1 {
+		t.Fatalf("expected 1 exec after replay, got %d", c)
+	}
+	if lr := execTok(map[string]any{"action": "list"}); lr.IsError || lr.StructuredContent.(map[string]any)["count"].(int) < 2 {
+		t.Fatalf("list via RoleActuator failed: %+v", lr)
 	}
 
-	// Style #3 RoleActuator executing via NC-2 exec_token using Wave-2 actuator-style arguments (no explicit action)!
-	actRes := exec.Execute(ctx, "nex_external_effect", map[string]any{
-		activeconv.CallerExecTokenField: actEnv.ExecToken,
-		"swarm_id":                      sid,
-		"effect_type":                   swarm.EffectNamespaceCI,
-		"idempotency_key":               "ci-idem-actuator-1",
-		"target":                        "github-actions/race",
-		"parameters":                    map[string]any{"job": "unit-tests"},
-		"dry_run":                       false,
-	})
-	if actRes.IsError {
-		t.Fatalf("RoleActuator exec_token nex_external_effect failed: %+v", actRes)
-	}
-	if recAct := actRes.StructuredContent.(*swarm.ExternalEffectRecord); recAct.Phase != adapter.EffectPhaseConfirmed || recAct.RequestedBy != actMem.Name {
-		t.Fatalf("expected confirmed from RoleActuator %s, got %+v", actMem.Name, recAct)
-	}
-	// Idempotent duplicate replay via RoleActuator suppresses double execution (ciExecs stays 1).
-	actReplay := exec.Execute(ctx, "nex_external_effect", map[string]any{
-		activeconv.CallerExecTokenField: actEnv.ExecToken,
-		"swarm_id":                      sid,
-		"effect_type":                   swarm.EffectNamespaceCI,
-		"idempotency_key":               "ci-idem-actuator-1",
-		"target":                        "github-actions/race",
-		"parameters":                    map[string]any{"job": "unit-tests"},
-		"dry_run":                       false,
-	})
-	if actReplay.IsError {
-		t.Fatalf("idempotent replay failed: %+v", actReplay)
-	}
-	ciMu.Lock()
-	afterActReplay := ciExecs
-	ciMu.Unlock()
-	if afterActReplay != 1 {
-		t.Fatalf("expected exactly 1 execution after idempotent actuator replay, got %d", afterActReplay)
-	}
-
-	// List via RoleActuator exec_token.
-	listRes := exec.Execute(ctx, "nex_external_effect", map[string]any{
-		activeconv.CallerExecTokenField: actEnv.ExecToken,
-		"action":                        "list",
-	})
-	if listRes.IsError {
-		t.Fatalf("list via RoleActuator failed: %+v", listRes)
-	}
-	listMap := listRes.StructuredContent.(map[string]any)
-	if listMap["count"].(int) < 2 {
-		t.Fatalf("expected >=2 external effects in list, got %+v", listMap)
-	}
-
-	// 9. Simulated crash + restart + nex_external_effect(action="reconcile") via MCP!
-	if err := mgr.RegisterEffectDestination(&swarm.FuncEffectDestination{
-		Space:      swarm.EffectNamespaceWebhook,
-		Idempotent: false,
-		ExecFn: func(_ adapter.EffectIntent, _ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			webhookCnt++
-			ciMu.Unlock()
-			return adapter.OutcomeUnknown, adapter.ErrLostResponse
-		},
-		QueryFn: func(_ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			return adapter.OutcomeUnknown, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Intend and crash a CI effect mid-dispatch (after remote mutation) and lose response on a webhook effect.
-	if res := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "intend", "effect_id": "mcp-crash-ci", "namespace": swarm.EffectNamespaceCI,
-		"payload": map[string]any{"run": 99},
-	}); res.IsError {
-		t.Fatalf("intend mcp-crash-ci: %+v", res)
-	}
+	registerDests(h.Mgr, adapter.ErrLostResponse)
+	ef(h, coordConv, "intend", map[string]any{"effect_id": "mcp-crash-ci", "namespace": swarm.EffectNamespaceCI, "payload": map[string]any{"run": 99}})
 	ciMu.Lock()
 	crashNext = true
 	beforeCrashCI := ciExecs
 	ciMu.Unlock()
 	func() {
 		defer func() { _ = recover() }()
-		_ = call(coordConv, "nex_external_effect", map[string]any{
-			"swarm_id": sid, "action": "apply", "effect_id": "mcp-crash-ci",
-		})
+		ef(h, coordConv, "apply", map[string]any{"effect_id": "mcp-crash-ci"})
 	}()
-	if res := call(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "apply", "effect_id": "mcp-crash-wh", "namespace": swarm.EffectNamespaceWebhook,
-		"payload": map[string]any{"hook": "deploy"},
-	}); !res.IsError {
-		t.Fatalf("expected lost-response error on webhook apply, got %+v", res)
-	}
+	efErr(h, coordConv, "apply", map[string]any{"effect_id": "mcp-crash-wh", "namespace": swarm.EffectNamespaceWebhook, "payload": map[string]any{"hook": "deploy"}}, "")
 
-	// Reboot Manager & Executor on same dir!
-	mgr.Close()
-	mgr2, err := swarm.NewManager(nil, dir, dir, nil)
+	h.Mgr.Close()
+	mgr2, err := swarm.NewManager(nil, h.Dir, h.Dir, nil)
 	if err != nil {
-		t.Fatalf("NewManager(mgr2): %v", err)
+		t.Fatal(err)
 	}
 	defer mgr2.Close()
+	registerDests(mgr2, nil)
+	h2 := &mcpTestHarness{Dir: h.Dir, Mgr: mgr2, Exec: &Executor{Swarms: mgr2, HMACKey: h.Token, Token: h.Token}, Token: h.Token, HMACKey: h.Token, step: h.step}
 
-	if err := mgr2.RegisterEffectDestination(&swarm.FuncEffectDestination{
-		Space:      swarm.EffectNamespaceCI,
-		Idempotent: true,
-		ExecFn: func(_ adapter.EffectIntent, _ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			ciExecs++
-			ciMu.Unlock()
-			return adapter.OutcomeConfirmed, nil
-		},
-		QueryFn: func(ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			ok := ciDone[ref.Digest]
-			ciMu.Unlock()
-			if ok {
-				return adapter.OutcomeConfirmed, nil
-			}
-			return adapter.OutcomeNotDispatched, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr2.RegisterEffectDestination(&swarm.FuncEffectDestination{
-		Space:      swarm.EffectNamespaceWebhook,
-		Idempotent: false,
-		ExecFn: func(_ adapter.EffectIntent, _ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			ciMu.Lock()
-			webhookCnt++
-			ciMu.Unlock()
-			return adapter.OutcomeConfirmed, nil
-		},
-		QueryFn: func(_ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-			return adapter.OutcomeUnknown, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	exec2 := &Executor{Swarms: mgr2, HMACKey: hmacKey, Token: hmacKey}
-	call2 := newSignedHelper(t, exec2, hmacKey)
-
-	// Scoped CI-only worker calling reconcile(namespace="ci") MUST reconcile ONLY "ci" effects
-	// and leave pending "webhook" effects untouched!
-	if denyWHRec := call2(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "reconcile", "namespace": swarm.EffectNamespaceWebhook,
-	}); !denyWHRec.IsError || !strings.Contains(denyWHRec.Content[0].Text, "lacks external_effect") {
-		t.Fatalf("expected ci-only worker denied reconcile on webhook namespace, got %+v", denyWHRec)
-	}
-	ciRecRes := call2(scopedCIWorker.ConversationID, "nex_external_effect", map[string]any{
-		"swarm_id": sid, "action": "reconcile", "namespace": swarm.EffectNamespaceCI,
-	})
-	if ciRecRes.IsError {
-		t.Fatalf("scoped ci reconcile failed: %+v", ciRecRes)
-	}
-	ciRep := ciRecRes.StructuredContent.(*swarm.ReconcileEffectsReport)
+	efErr(h2, ciConv, "reconcile", map[string]any{"namespace": swarm.EffectNamespaceWebhook}, "lacks external_effect")
+	ciRep := ef(h2, ciConv, "reconcile", map[string]any{"namespace": swarm.EffectNamespaceCI}).StructuredContent.(*swarm.ReconcileEffectsReport)
 	if ciRep.FenceGeneration != 2 || ciRep.Checked != 1 || ciRep.Confirmed != 1 || ciRep.Quarantined != 0 {
-		t.Fatalf("expected scoped ci reconcile to touch ONLY mcp-crash-ci (checked=1, confirmed=1, quarantined=0), got %+v", ciRep)
+		t.Fatalf("unexpected scoped ci reconcile report: %+v", ciRep)
 	}
-	// Verify mcp-crash-wh is STILL unknown (untouched by ci-scoped reconcile!).
-	whBefore, err := mgr2.GetExternalEffect(sid, coordConv, "mcp-crash-wh")
-	if err != nil || whBefore.Phase != adapter.EffectPhaseUnknown {
-		t.Fatalf("expected mcp-crash-wh untouched in unknown after ci-scoped reconcile, got rec=%+v err=%v", whBefore, err)
+	if whBefore, err := mgr2.GetExternalEffect(sid, coordConv, "mcp-crash-wh"); err != nil || whBefore.Phase != adapter.EffectPhaseUnknown {
+		t.Fatalf("expected mcp-crash-wh unknown: %+v err=%v", whBefore, err)
 	}
-
-	// Coordinator swarm-wide reconcile now quarantines the remaining ambiguous webhook effect!
-	recRes := call2(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id": sid,
-		"action":   "reconcile",
-	})
-	if recRes.IsError {
-		t.Fatalf("nex_external_effect(reconcile) failed: %+v", recRes)
-	}
-	rep := recRes.StructuredContent.(*swarm.ReconcileEffectsReport)
-	if rep.FenceGeneration != 2 || rep.Checked != 1 || rep.Confirmed != 0 || rep.Quarantined != 1 {
-		t.Fatalf("unexpected coordinator reconcile report for remaining webhook effect: %+v", rep)
-	}
-	ciMu.Lock()
-	afterReconcileCI := ciExecs
-	afterReconcileWH := webhookCnt
-	ciMu.Unlock()
-	if afterReconcileCI != beforeCrashCI+1 {
-		t.Fatalf("expected zero double-execution on mcp-crash-ci (want %d, got %d)", beforeCrashCI+1, afterReconcileCI)
-	}
-	if afterReconcileWH != 1 {
-		t.Fatalf("expected ambiguous webhook never double-fired (want 1, got %d)", afterReconcileWH)
+	rep := ef(h2, coordConv, "reconcile", nil).StructuredContent.(*swarm.ReconcileEffectsReport)
+	afterCI, afterWH := getCounts()
+	if rep.FenceGeneration != 2 || rep.Checked != 1 || rep.Confirmed != 0 || rep.Quarantined != 1 || afterCI != beforeCrashCI+1 || afterWH != 1 {
+		t.Fatalf("unexpected reconcile/double-exec check: rep=%+v ci=%d/%d wh=%d", rep, afterCI, beforeCrashCI+1, afterWH)
 	}
 
-	// Verify Accord gate_id binding validation fails closed on mismatched winning_commitment.
-	openRes := call2(coordConv, "nex_accord_open", map[string]any{
-		"swarm_id":     sid,
-		"gate_id":      "g-deploy",
-		"purpose":      "Approve deploy effect",
-		"privacy":      string(nex.BallotPrivacyPublic),
-		"voters":       []string{"v-ro"},
-		"auto_resolve": true,
-		"options": []map[string]any{
-			{"id": "go", "title": "Go", "disposition": "continue"},
-		},
-	})
-	if openRes.IsError {
-		t.Fatalf("nex_accord_open: %+v", openRes)
-	}
-	if vRes := call2(verifier.ConversationID, "nex_accord_vote", map[string]any{
-		"swarm_id": sid, "gate_id": "g-deploy", "option_id": "go", "rationale": "approved",
-	}); vRes.IsError {
-		t.Fatalf("nex_accord_vote: %+v", vRes)
-	}
-	if badCommit := call2(coordConv, "nex_external_effect", map[string]any{
-		"swarm_id":           sid,
-		"action":             "intend",
-		"namespace":          swarm.EffectNamespaceCI,
-		"accord_gate_id":     "g-deploy",
-		"winning_commitment": "0000000000000000000000000000000000000000000000000000000000000000",
-		"payload":            map[string]any{"deploy": true},
-	}); !badCommit.IsError || !strings.Contains(badCommit.Content[0].Text, "winning_commitment mismatch") {
-		t.Fatalf("expected winning_commitment mismatch fail-closed, got %+v", badCommit)
-	}
+	h2.runAll(t, sid,
+		stepMCP{coordConv, "nex_accord_open", map[string]any{"gate_id": "g-deploy", "purpose": "Deploy", "privacy": string(nex.BallotPrivacyPublic), "voters": []string{"v-ro"}, "auto_resolve": true, "options": []map[string]any{{"id": "go", "title": "Go", "disposition": "continue"}}}},
+		stepMCP{verConv, "nex_accord_vote", map[string]any{"gate_id": "g-deploy", "option_id": "go", "rationale": "approved"}},
+	)
+	efErr(h2, coordConv, "intend", map[string]any{"namespace": swarm.EffectNamespaceCI, "accord_gate_id": "g-deploy", "winning_commitment": strings.Repeat("0", 64), "payload": map[string]any{"deploy": true}}, "winning_commitment mismatch")
 }

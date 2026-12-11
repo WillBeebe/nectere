@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,103 +19,107 @@ import (
 )
 
 const (
-	maxConvMetaCacheEntries   = 1024
-	convMetaActiveTTL         = 5 * time.Second
-	convMetaTerminalTTL       = 10 * time.Minute
-	convMetaNegativeTTL       = 30 * time.Second
-	convMetaSummaryKeyPrefix  = "summary:"
+	maxConvMetaCacheEntries  = 1024
+	convMetaActiveTTL        = 5 * time.Second
+	convMetaTerminalTTL      = 10 * time.Minute
+	convMetaNegativeTTL      = 30 * time.Second
+	convMetaSummaryKeyPrefix = "summary:"
 )
 
-type convMetaResult struct {
-	Snapshot    *lsclient.TrajectorySnapshot
-	SummaryOnly bool
-	Truncated   bool
-}
-
-type convMetaEntry struct {
-	result     convMetaResult
-	err        error
-	expiresAt  time.Time
-	lastAccess time.Time
-}
-
-type convMetaFlight struct {
-	done chan struct{}
-	res  convMetaResult
-	err  error
-}
-
-type convMetaCache struct {
-	mu         sync.Mutex
-	entries    map[string]*convMetaEntry
-	inflight   map[string]*convMetaFlight
-	maxEntries int
-	now        func() time.Time
-}
+type (
+	convMetaResult struct {
+		Snapshot               *lsclient.TrajectorySnapshot
+		SummaryOnly, Truncated bool
+	}
+	convMetaEntry struct {
+		result                convMetaResult
+		err                   error
+		expiresAt, lastAccess time.Time
+	}
+	convMetaFlight struct {
+		done chan struct{}
+		res  convMetaResult
+		err  error
+	}
+	convMetaCache struct {
+		mu         sync.Mutex
+		entries    map[string]*convMetaEntry
+		inflight   map[string]*convMetaFlight
+		maxEntries int
+		now        func() time.Time
+		bgWG       sync.WaitGroup
+	}
+)
 
 func newConvMetaCache() *convMetaCache {
-	return &convMetaCache{
-		entries:    make(map[string]*convMetaEntry),
-		inflight:   make(map[string]*convMetaFlight),
-		maxEntries: maxConvMetaCacheEntries,
-		now:        time.Now,
+	return &convMetaCache{entries: make(map[string]*convMetaEntry), inflight: make(map[string]*convMetaFlight), maxEntries: maxConvMetaCacheEntries, now: time.Now}
+}
+
+func (c *convMetaCache) waitBGForTests() {
+	if c != nil {
+		c.bgWG.Wait()
 	}
 }
 
-func summaryMetaCacheKey(convID string) string {
-	return convMetaSummaryKeyPrefix + convID
-}
-
-// isSummaryOnlyRequest parses ?summary_only=true (or 1/yes) and camelCase
-// ?summaryOnly=true for callers requesting lightweight metadata handling.
 func isSummaryOnlyRequest(r *http.Request) bool {
-	if r == nil || r.URL == nil {
-		return false
-	}
-	q := r.URL.Query()
-	for _, key := range []string{"summary_only", "summaryOnly"} {
-		val := strings.ToLower(strings.TrimSpace(q.Get(key)))
-		switch val {
-		case "1", "true", "yes":
-			return true
-		}
-	}
-	return false
+	return r != nil && r.URL != nil && queryBool(r.URL.Query(), "summary_only", "summaryOnly")
 }
 
-func (c *convMetaCache) getOrFetch(
-	ctx context.Context,
-	convID string,
-	isTerminal func() bool,
-	fetch func(context.Context) (convMetaResult, error),
-) (convMetaResult, error) {
-	return c.getOrFetchKey(ctx, convID, "", isTerminal, fetch)
+func isTerminalStatus(status string) bool {
+	return status == swarm.SwarmStatusCompleted || status == swarm.SwarmStatusCancelled || status == swarm.SwarmStatusPruned
 }
 
-func (c *convMetaCache) getOrFetchWithOptions(
-	ctx context.Context,
-	convID string,
-	summaryOnly bool,
-	isTerminal func() bool,
-	fetch func(context.Context) (convMetaResult, error),
-) (convMetaResult, error) {
+func (c *convMetaCache) getOrFetch(ctx context.Context, convID string, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error)) (convMetaResult, error) {
+	return c.getOrFetchKey(ctx, convID, "", false, isTerminal, fetch)
+}
+
+func (c *convMetaCache) getOrFetchWithOptions(ctx context.Context, convID string, summaryOnly bool, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error)) (convMetaResult, error) {
 	trimmed := strings.TrimSpace(convID)
 	if trimmed == "" {
 		return convMetaResult{}, errors.New("conversationId is required")
 	}
 	if !summaryOnly {
-		return c.getOrFetchKey(ctx, trimmed, "", isTerminal, fetch)
+		return c.getOrFetchKey(ctx, trimmed, "", true, isTerminal, fetch)
 	}
-	return c.getOrFetchKey(ctx, summaryMetaCacheKey(trimmed), trimmed, isTerminal, fetch)
+	return c.getOrFetchKey(ctx, convMetaSummaryKeyPrefix+trimmed, trimmed, true, isTerminal, fetch)
 }
 
-func (c *convMetaCache) getOrFetchKey(
-	ctx context.Context,
-	cacheKey string,
-	fullFallbackKey string,
-	isTerminal func() bool,
-	fetch func(context.Context) (convMetaResult, error),
-) (convMetaResult, error) {
+func (c *convMetaCache) runFetch(ctx context.Context, cacheKey string, isSWR bool, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error), f *convMetaFlight) (r convMetaResult, ferr error) {
+	defer func() {
+		if p := recover(); p != nil {
+			ferr = fmt.Errorf("conv metadata singleflight panic: %v", p)
+		}
+		if ferr == nil && r.Snapshot == nil {
+			ferr = errors.New("conv metadata fetch returned nil snapshot")
+		}
+		doneAt := c.now()
+		var entry *convMetaEntry
+		if ferr == nil {
+			ttl := convMetaActiveTTL
+			if isTerminal != nil && isTerminal() {
+				ttl = convMetaTerminalTTL
+			}
+			entry = &convMetaEntry{result: r, expiresAt: doneAt.Add(ttl), lastAccess: doneAt}
+		} else if !isSWR && !(ctx.Err() != nil && (errors.Is(ferr, context.Canceled) || errors.Is(ferr, context.DeadlineExceeded))) {
+			entry = &convMetaEntry{err: ferr, expiresAt: doneAt.Add(convMetaNegativeTTL), lastAccess: doneAt}
+		}
+		c.mu.Lock()
+		if entry != nil {
+			c.putLocked(cacheKey, entry, doneAt)
+		} else if isSWR && ferr != nil {
+			if cur, ok := c.entries[cacheKey]; ok && cur.err == nil && cur.result.Snapshot != nil {
+				cur.expiresAt, cur.lastAccess = doneAt.Add(convMetaActiveTTL), doneAt
+			}
+		}
+		f.res, f.err = r, ferr
+		delete(c.inflight, cacheKey)
+		close(f.done)
+		c.mu.Unlock()
+	}()
+	return fetch(ctx)
+}
+
+func (c *convMetaCache) getOrFetchKey(ctx context.Context, cacheKey, fullFallbackKey string, allowSWR bool, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error)) (convMetaResult, error) {
 	if err := ctx.Err(); err != nil {
 		return convMetaResult{}, err
 	}
@@ -137,22 +142,33 @@ func (c *convMetaCache) getOrFetchKey(
 				c.mu.Unlock()
 				return res, err
 			}
+			if allowSWR && e.err == nil && e.result.Snapshot != nil {
+				e.lastAccess = now
+				staleRes := e.result
+				if _, active := c.inflight[cacheKey]; !active {
+					f := &convMetaFlight{done: make(chan struct{})}
+					c.inflight[cacheKey] = f
+					c.bgWG.Add(1)
+					c.mu.Unlock()
+					go func() {
+						defer c.bgWG.Done()
+						bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+						defer cancel()
+						_, _ = c.runFetch(bgCtx, cacheKey, true, isTerminal, fetch, f)
+					}()
+					return staleRes, nil
+				}
+				c.mu.Unlock()
+				return staleRes, nil
+			}
 			delete(c.entries, cacheKey)
 		}
-		// Summary-only fast path: if a fresh full entry is already cached, project a
-		// lightweight summary copy without issuing an extra LS RPC.
 		if fullFallbackKey != "" {
-			if fe, ok := c.entries[fullFallbackKey]; ok {
-				if now.Before(fe.expiresAt) && fe.err == nil && fe.result.Snapshot != nil {
-					fe.lastAccess = now
-					proj := convMetaResult{
-						Snapshot:    lightweightSnapshot(fullFallbackKey, fe.result.Snapshot),
-						SummaryOnly: true,
-						Truncated:   fe.result.Truncated,
-					}
-					c.mu.Unlock()
-					return proj, nil
-				}
+			if fe, ok := c.entries[fullFallbackKey]; ok && now.Before(fe.expiresAt) && fe.err == nil && fe.result.Snapshot != nil {
+				fe.lastAccess = now
+				proj := convMetaResult{Snapshot: lightweightSnapshot(fullFallbackKey, fe.result.Snapshot), SummaryOnly: true, Truncated: fe.result.Truncated}
+				c.mu.Unlock()
+				return proj, nil
 			}
 		}
 		if f, ok := c.inflight[cacheKey]; ok {
@@ -170,73 +186,24 @@ func (c *convMetaCache) getOrFetchKey(
 		f := &convMetaFlight{done: make(chan struct{})}
 		c.inflight[cacheKey] = f
 		c.mu.Unlock()
-
-		res, err := func() (r convMetaResult, ferr error) {
-			defer func() {
-				if p := recover(); p != nil {
-					ferr = fmt.Errorf("conv metadata singleflight panic: %v", p)
-				}
-				if ferr == nil && r.Snapshot == nil {
-					ferr = errors.New("conv metadata fetch returned nil snapshot")
-				}
-				doneAt := c.now()
-				var entry *convMetaEntry
-				if ferr != nil {
-					if !(ctx.Err() != nil && (errors.Is(ferr, context.Canceled) || errors.Is(ferr, context.DeadlineExceeded))) {
-						entry = &convMetaEntry{
-							err:        ferr,
-							expiresAt:  doneAt.Add(convMetaNegativeTTL),
-							lastAccess: doneAt,
-						}
-					}
-				} else {
-					ttl := convMetaActiveTTL
-					if isTerminal != nil && isTerminal() {
-						ttl = convMetaTerminalTTL
-					}
-					entry = &convMetaEntry{
-						result:     r,
-						expiresAt:  doneAt.Add(ttl),
-						lastAccess: doneAt,
-					}
-				}
-
-				c.mu.Lock()
-				if entry != nil {
-					c.putLocked(cacheKey, entry, doneAt)
-				}
-				f.res = r
-				f.err = ferr
-				delete(c.inflight, cacheKey)
-				close(f.done)
-				c.mu.Unlock()
-			}()
-			return fetch(ctx)
-		}()
-		return res, err
+		return c.runFetch(ctx, cacheKey, false, isTerminal, fetch, f)
 	}
 }
 
 func (c *convMetaCache) putLocked(convID string, entry *convMetaEntry, now time.Time) {
-	maxEntries := c.maxEntries
-	if maxEntries <= 0 {
-		maxEntries = maxConvMetaCacheEntries
-	}
-	if _, exists := c.entries[convID]; !exists && len(c.entries) >= maxEntries {
+	limit := cmp.Or(c.maxEntries, maxConvMetaCacheEntries)
+	if _, exists := c.entries[convID]; !exists && len(c.entries) >= limit {
 		for k, e := range c.entries {
 			if !now.Before(e.expiresAt) {
 				delete(c.entries, k)
 			}
 		}
-		for len(c.entries) >= maxEntries {
+		for len(c.entries) >= limit {
 			var oldestKey string
 			var oldestTime time.Time
-			first := true
 			for k, e := range c.entries {
-				if first || e.lastAccess.Before(oldestTime) {
-					oldestKey = k
-					oldestTime = e.lastAccess
-					first = false
+				if oldestKey == "" || e.lastAccess.Before(oldestTime) {
+					oldestKey, oldestTime = k, e.lastAccess
 				}
 			}
 			if oldestKey == "" {
@@ -249,92 +216,71 @@ func (c *convMetaCache) putLocked(convID string, entry *convMetaEntry, now time.
 }
 
 func (s *Server) convMetadataCache() *convMetaCache {
-	s.convMetaOnce.Do(func() {
-		s.convMeta = newConvMetaCache()
-	})
+	s.convMetaOnce.Do(func() { s.convMeta = newConvMetaCache() })
 	return s.convMeta
 }
 
 func (s *Server) isTerminalSwarmConv(convID string) bool {
-	if s == nil || s.cfg.Swarms == nil {
+	if s == nil || s.cfg.Swarms == nil || strings.TrimSpace(convID) == "" {
 		return false
 	}
-	snap, _, ok := s.cfg.Swarms.ResolveByConversation(convID)
-	if !ok || snap == nil {
-		return false
+	if snap, _, ok := s.cfg.Swarms.ResolveByConversation(convID); ok && snap != nil {
+		return isTerminalStatus(snap.Status)
 	}
-	return snap.Status == swarm.SwarmStatusCompleted || snap.Status == swarm.SwarmStatusCancelled
+	for _, sum := range s.cfg.Swarms.ListSwarmSummaries() {
+		if sum.Status != swarm.SwarmStatusPruned {
+			continue
+		}
+		if sum.CoordinatorConvID == convID {
+			return true
+		}
+		if sw, ok := s.cfg.Swarms.GetSwarm(sum.SwarmID); ok && sw != nil {
+			for _, mem := range sw.Members {
+				if mem != nil && mem.ConversationID == convID {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
-func clampStepCount(n uint32) int32 {
-	if n > math.MaxInt32 {
-		return math.MaxInt32
+func clampStepCount(n uint32) int32 { return int32(min(n, uint32(math.MaxInt32))) }
+
+func buildLightSnap(convID, cid, trajID, status string, steps int32, wait []lsclient.WaitingStep) *lsclient.TrajectorySnapshot {
+	return &lsclient.TrajectorySnapshot{
+		CascadeID: firstNonEmpty(cid, convID), TrajectoryID: trajID, Status: status,
+		StepCount: max(steps, int32(0)), WaitingSteps: slices.Clone(wait),
 	}
-	return int32(n)
 }
 
 func lightweightSnapshot(convID string, snap *lsclient.TrajectorySnapshot) *lsclient.TrajectorySnapshot {
 	if snap == nil {
 		return &lsclient.TrajectorySnapshot{CascadeID: convID}
 	}
-	cid := strings.TrimSpace(snap.CascadeID)
-	if cid == "" {
-		cid = convID
-	}
-	steps := snap.StepCount
-	if steps < 0 {
-		steps = 0
-	}
-	return &lsclient.TrajectorySnapshot{
-		CascadeID:    cid,
-		TrajectoryID: snap.TrajectoryID,
-		Status:       snap.Status,
-		StepCount:    steps,
-		WaitingSteps: slices.Clone(snap.WaitingSteps),
-	}
+	return buildLightSnap(convID, snap.CascadeID, snap.TrajectoryID, snap.Status, snap.StepCount, snap.WaitingSteps)
 }
 
 func snapshotFromSummary(convID string, sum lsclient.TrajectorySummary) *lsclient.TrajectorySnapshot {
-	cid := strings.TrimSpace(sum.CascadeID)
-	if cid == "" {
-		cid = convID
-	}
-	return &lsclient.TrajectorySnapshot{
-		CascadeID:    cid,
-		TrajectoryID: sum.TrajectoryID,
-		Status:       sum.Status,
-		StepCount:    clampStepCount(sum.StepCount),
-		WaitingSteps: slices.Clone(sum.WaitingSteps),
-	}
+	return buildLightSnap(convID, sum.CascadeID, sum.TrajectoryID, sum.Status, clampStepCount(sum.StepCount), sum.WaitingSteps)
 }
 
-func isConvMetaDecodeError(err error) bool {
-	if err == nil {
-		return false
+func isConvMetaRecoverableErr(err error) bool {
+	if errors.Is(err, lsclient.ErrResponseTooLarge) {
+		return true
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	var synErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	var invErr *json.InvalidUnmarshalError
-	if errors.As(err, &synErr) || errors.As(err, &typeErr) || errors.As(err, &invErr) {
-		return true
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.As(err, &synErr) || errors.As(err, &typeErr) || errors.As(err, &invErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	lo := strings.ToLower(err.Error())
 	return (strings.Contains(lo, "decode ") && strings.Contains(lo, "response")) ||
-		strings.Contains(lo, "json:") ||
-		strings.Contains(lo, "unmarshal") ||
-		strings.Contains(lo, "unexpected end of") ||
-		strings.Contains(lo, "invalid character") ||
-		strings.Contains(lo, "unexpected eof")
-}
-
-func isConvMetaRecoverableErr(err error) bool {
-	return errors.Is(err, lsclient.ErrResponseTooLarge) || isConvMetaDecodeError(err)
+		containsAnyFold(lo, "json:", "unmarshal", "unexpected end of", "invalid character", "unexpected eof")
 }
 
 func (s *Server) swarmConvSummaryFallback(convID string, truncated bool) (convMetaResult, bool) {
@@ -346,112 +292,65 @@ func (s *Server) swarmConvSummaryFallback(convID string, truncated bool) (convMe
 		return convMetaResult{}, false
 	}
 	status := "CASCADE_RUN_STATUS_RUNNING"
-	if snap.Status == swarm.SwarmStatusCompleted || snap.Status == swarm.SwarmStatusCancelled || snap.Status == swarm.SwarmStatusPruned {
+	if m := snap.Members[memberName]; isTerminalStatus(snap.Status) || (m != nil && (m.State == swarm.MemberStateWaiting || m.State == swarm.MemberStateKilled)) {
 		status = "CASCADE_RUN_STATUS_IDLE"
-	} else if memberName != "" {
-		for _, m := range snap.Members {
-			if m.Name == memberName && (m.State == swarm.MemberStateWaiting || m.State == swarm.MemberStateKilled) {
-				status = "CASCADE_RUN_STATUS_IDLE"
-				break
-			}
-		}
 	}
-	return convMetaResult{
-		Snapshot: &lsclient.TrajectorySnapshot{
-			CascadeID: convID,
-			Status:    status,
-		},
-		SummaryOnly: true,
-		Truncated:   truncated,
-	}, true
+	return convMetaResult{Snapshot: &lsclient.TrajectorySnapshot{CascadeID: convID, Status: status}, SummaryOnly: true, Truncated: truncated}, true
 }
 
-// getConvMetadata resolves conversation metadata via the singleflight/TTL cache,
-// routing summaryOnly=true requests directly to the lightweight GetAllCascadeTrajectories
-// fast path without fetching full trajectories.
 func (s *Server) getConvMetadata(ctx context.Context, convID string, summaryOnly bool) (convMetaResult, error) {
 	return s.convMetadataCache().getOrFetchWithOptions(
-		ctx,
-		convID,
-		summaryOnly,
+		ctx, convID, summaryOnly,
 		func() bool { return s.isTerminalSwarmConv(convID) },
 		func(fctx context.Context) (convMetaResult, error) {
-			if summaryOnly {
-				return s.fetchConvMetadataSummaryOnly(fctx, convID)
-			}
-			return s.fetchConvMetadata(fctx, convID)
+			return s.fetchConvMetadataMode(fctx, convID, summaryOnly)
 		},
 	)
 }
 
-func (s *Server) fetchConvMetadataSummaryOnly(ctx context.Context, convID string) (convMetaResult, error) {
+func (s *Server) fetchConvMetadataMode(ctx context.Context, convID string, summaryOnly bool) (convMetaResult, error) {
 	if s == nil || s.cfg.LS == nil {
 		return convMetaResult{}, errors.New("language server unavailable")
 	}
+	var origErr error
+	if !summaryOnly {
+		snap, err := s.cfg.LS.GetCascadeTrajectory(ctx, convID)
+		if err == nil && snap != nil {
+			if strings.TrimSpace(snap.CascadeID) == "" || snap.StepCount < 0 {
+				cp := *snap
+				cp.CascadeID, cp.StepCount = firstNonEmpty(cp.CascadeID, convID), max(cp.StepCount, int32(0))
+				snap = &cp
+			}
+			return convMetaResult{Snapshot: snap}, nil
+		}
+		if err != nil && !isConvMetaRecoverableErr(err) {
+			return convMetaResult{}, err
+		}
+		origErr = err
+	}
+	truncated := origErr != nil
 	trajs, sumErr := s.cfg.LS.GetAllCascadeTrajectories(ctx)
 	if sumErr == nil && trajs != nil {
 		if sum, ok := trajs[convID]; ok {
-			return convMetaResult{
-				Snapshot:    snapshotFromSummary(convID, sum),
-				SummaryOnly: true,
-				Truncated:   false,
-			}, nil
+			return convMetaResult{Snapshot: snapshotFromSummary(convID, sum), SummaryOnly: true, Truncated: truncated}, nil
 		}
 	}
-	if sumErr == nil || isConvMetaRecoverableErr(sumErr) {
-		if fb, ok := s.swarmConvSummaryFallback(convID, sumErr != nil); ok {
+	if sumErr == nil || !summaryOnly || isConvMetaRecoverableErr(sumErr) {
+		if fb, ok := s.swarmConvSummaryFallback(convID, truncated || (summaryOnly && sumErr != nil)); ok {
 			return fb, nil
 		}
 	}
-	if sumErr != nil {
-		return convMetaResult{}, sumErr
-	}
-	return convMetaResult{}, fmt.Errorf("conversation %s missing from trajectory summaries", convID)
-}
-
-func (s *Server) fetchConvMetadata(ctx context.Context, convID string) (convMetaResult, error) {
-	if s == nil || s.cfg.LS == nil {
-		return convMetaResult{}, errors.New("language server unavailable")
-	}
-	snap, err := s.cfg.LS.GetCascadeTrajectory(ctx, convID)
-	if err == nil && snap != nil {
-		if strings.TrimSpace(snap.CascadeID) == "" || snap.StepCount < 0 {
-			cp := *snap
-			if strings.TrimSpace(cp.CascadeID) == "" {
-				cp.CascadeID = convID
-			}
-			if cp.StepCount < 0 {
-				cp.StepCount = 0
-			}
-			snap = &cp
+	if summaryOnly {
+		if sumErr != nil {
+			return convMetaResult{}, sumErr
 		}
-		return convMetaResult{Snapshot: snap}, nil
+		return convMetaResult{}, fmt.Errorf("conversation %s missing from trajectory summaries", convID)
 	}
-	if err != nil && !isConvMetaRecoverableErr(err) {
-		return convMetaResult{}, err
-	}
-
-	trajs, sumErr := s.cfg.LS.GetAllCascadeTrajectories(ctx)
-	if sumErr == nil && trajs != nil {
-		if sum, ok := trajs[convID]; ok {
-			return convMetaResult{
-				Snapshot:    snapshotFromSummary(convID, sum),
-				SummaryOnly: true,
-				Truncated:   err != nil,
-			}, nil
-		}
-	}
-	if fb, ok := s.swarmConvSummaryFallback(convID, err != nil); ok {
-		return fb, nil
-	}
-	if err == nil {
-		return convMetaResult{
-			Snapshot:    &lsclient.TrajectorySnapshot{CascadeID: convID},
-			SummaryOnly: true,
-		}, nil
+	if origErr == nil {
+		return convMetaResult{Snapshot: &lsclient.TrajectorySnapshot{CascadeID: convID}, SummaryOnly: true}, nil
 	}
 	if sumErr != nil {
-		return convMetaResult{}, fmt.Errorf("%w (summary fallback failed: %v)", err, sumErr)
+		return convMetaResult{}, fmt.Errorf("%w (summary fallback failed: %v)", origErr, sumErr)
 	}
-	return convMetaResult{}, fmt.Errorf("%w: conversation %s missing from trajectory summaries", err, convID)
+	return convMetaResult{}, fmt.Errorf("%w: conversation %s missing from trajectory summaries", origErr, convID)
 }

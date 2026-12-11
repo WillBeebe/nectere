@@ -78,14 +78,12 @@ func handleHook(event string, in hookInput) map[string]any {
 	case "pre-tool-use":
 		return handlePreToolUse(in)
 	case "session-start":
-		if _, ok := lookupActiveConv(in.ConversationID); !ok && !hasAnyActiveWorkspace(in.WorkspacePaths) {
+		if !hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
 			return map[string]any{}
 		}
 		return callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
 	case "pre-invocation":
-		meta, ok := lookupActiveConv(in.ConversationID)
-		swarmNeedsWake := ok && !shouldSkipPreInvocation(meta)
-		if !swarmNeedsWake && !hasUnreadWorkspaceMarker(in.ConversationID, in.WorkspacePaths) {
+		if !needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
 			return map[string]any{}
 		}
 		return callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
@@ -338,6 +336,30 @@ func shouldSkipPreInvocation(meta activeconv.Meta) bool {
 	return meta.BoardSeq > 0 && meta.BoardSeq <= meta.LastSeenSeq && !meta.HasPendingAction
 }
 
+func normalizeWorkspaceKeys(wsPaths []string) []string {
+	if len(wsPaths) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(wsPaths))
+	for _, raw := range wsPaths {
+		norm := activeconv.NormalizeWorkspaceKey(raw)
+		if norm == "" {
+			continue
+		}
+		dup := false
+		for _, ex := range keys {
+			if ex == norm {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			keys = append(keys, norm)
+		}
+	}
+	return keys
+}
+
 func lookupActiveConv(convID string) (activeconv.Meta, bool) {
 	if activeconv.IsSyntheticConvID(convID) {
 		return activeconv.Meta{}, false
@@ -351,53 +373,65 @@ func lookupActiveConv(convID string) (activeconv.Meta, bool) {
 	return activeconv.Meta{}, false
 }
 
+func hasActiveConvOrWorkspace(convID string, wsPaths []string) bool {
+	isSynthetic := activeconv.IsSyntheticConvID(convID)
+	normKeys := normalizeWorkspaceKeys(wsPaths)
+	if isSynthetic && len(normKeys) == 0 {
+		return false
+	}
+	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
+		if !isSynthetic {
+			if _, ok, err := activeconv.ReadConvMeta(baseDir, convID); err == nil && ok {
+				return true
+			}
+		}
+		if len(normKeys) > 0 {
+			if anyMarker, _, err := activeconv.CheckBaseDirWorkspaceMarkers(baseDir, convID, normKeys, false); err == nil && anyMarker {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsPreInvocationHook(convID string, wsPaths []string) bool {
+	isSynthetic := activeconv.IsSyntheticConvID(convID)
+	if isSynthetic {
+		return false
+	}
+	normKeys := normalizeWorkspaceKeys(wsPaths)
+	convChecked := false
+	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
+		if !convChecked {
+			meta, ok, err := activeconv.ReadConvMeta(baseDir, convID)
+			if err == nil && ok {
+				convChecked = true
+				if !shouldSkipPreInvocation(meta) {
+					return true
+				}
+				if len(normKeys) == 0 {
+					return false
+				}
+			}
+		}
+		if len(normKeys) > 0 {
+			if _, hasUnread, err := activeconv.CheckBaseDirWorkspaceMarkers(baseDir, convID, normKeys, true); err == nil && hasUnread {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasWorkspaceMarker(wsKey string) bool {
 	norm := activeconv.NormalizeWorkspaceKey(wsKey)
 	if norm == "" {
 		return false
 	}
+	keys := []string{norm}
 	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
-		if _, ok, err := activeconv.ReadWorkspaceMarker(baseDir, norm); err == nil && ok {
+		if anyMarker, _, err := activeconv.CheckBaseDirWorkspaceMarkers(baseDir, "", keys, false); err == nil && anyMarker {
 			return true
-		}
-	}
-	return false
-}
-
-func hasAnyActiveWorkspace(wsPaths []string) bool {
-	for _, raw := range wsPaths {
-		if hasWorkspaceMarker(raw) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasUnreadWorkspaceMarker(convID string, wsPaths []string) bool {
-	if len(wsPaths) == 0 || activeconv.IsSyntheticConvID(convID) {
-		return false
-	}
-	for _, baseDir := range activeconv.ActiveConvsBaseDirs() {
-		var (
-			seenLoaded bool
-			seen       activeconv.WorkspaceSeen
-		)
-		for _, raw := range wsPaths {
-			wsKey := activeconv.NormalizeWorkspaceKey(raw)
-			if wsKey == "" {
-				continue
-			}
-			marker, ok, err := activeconv.ReadWorkspaceMarker(baseDir, wsKey)
-			if err != nil || !ok {
-				continue
-			}
-			if !seenLoaded {
-				seen, _, _ = activeconv.ReadWorkspaceSeen(baseDir, convID)
-				seenLoaded = true
-			}
-			if marker.Version > seen.Versions[wsKey] || marker.BusSeq > seen.BusSeqs[wsKey] {
-				return true
-			}
 		}
 	}
 	return false

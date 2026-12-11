@@ -1,12 +1,11 @@
 package swarm
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,1588 +15,553 @@ import (
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
-func initWorkspaceTestRepo(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-	}
-	runGit("init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "file_a.go"), []byte("package demo\n// a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "file_b.go"), []byte("package demo\n// b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "file_c.go"), []byte("package demo\n// c\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGit("add", ".")
-	runGit("commit", "-m", "init")
-	return dir
-}
-
-type fakeWorkspaceMeshDispatcher struct {
-	mu          sync.Mutex
-	announces   []RemoteWorkspaceAnnounce
-	deltas      []RemoteWorkspaceLeaseDelta
-	messages    []WorkspaceEvent
-	blackboards []WorkspaceEvent
-}
-
-func (f *fakeWorkspaceMeshDispatcher) BroadcastWorkspaceAnnounce(_ context.Context, a RemoteWorkspaceAnnounce) error {
-	f.mu.Lock()
-	f.announces = append(f.announces, a)
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeWorkspaceMeshDispatcher) BroadcastWorkspaceLeaseDelta(_ context.Context, d RemoteWorkspaceLeaseDelta) error {
-	f.mu.Lock()
-	f.deltas = append(f.deltas, d)
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeWorkspaceMeshDispatcher) SendWorkspaceMessage(_ context.Context, _ string, ev WorkspaceEvent) error {
-	f.mu.Lock()
-	f.messages = append(f.messages, ev)
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeWorkspaceMeshDispatcher) BroadcastWorkspaceBlackboard(_ context.Context, ev WorkspaceEvent) error {
-	f.mu.Lock()
-	f.blackboards = append(f.blackboards, ev)
-	f.mu.Unlock()
-	return nil
-}
-
 func TestPathTrieSnapshotAndMatchPath(t *testing.T) {
 	idx := newPathLeaseIndex()
-	wsURI := "file:///tmp/nectere-ws-repo/"
-	wsPlain := "/tmp/nectere-ws-repo"
+	wsURI, wsPlain := "file:///tmp/nectere-ws-repo/", "/tmp/nectere-ws-repo"
+	wantEq(t, normalizeSingleWorkspaceURI(wsURI), activeconv.NormalizeWorkspaceKey(wsPlain), "norm URI")
 
-	if normalizeSingleWorkspaceURI(wsURI) != activeconv.NormalizeWorkspaceKey(wsPlain) {
-		t.Fatalf("normalizeSingleWorkspaceURI mismatch: %q vs %q", normalizeSingleWorkspaceURI(wsURI), activeconv.NormalizeWorkspaceKey(wsPlain))
-	}
-
-	if c, err := idx.TryAcquire([]string{wsURI}, pathLeaseRequest{
+	c1, err := idx.TryAcquire([]string{wsURI}, pathLeaseRequest{
 		RootSwarmID: "s1", SwarmID: "s1", TaskName: "t_dir", Assignee: "w1",
-		OwnedPaths: []string{"internal/swarm"},
-		ReadPaths:  []string{"internal/activeconv/workspace.go"},
-	}); err != nil || c != nil {
-		t.Fatalf("TryAcquire s1: conflict=%+v err=%v", c, err)
-	}
-	if c, err := idx.TryAcquire([]string{wsPlain}, pathLeaseRequest{
-		RootSwarmID: "s2", SwarmID: "s2", TaskName: "t_leaf", Assignee: "w2",
-		OwnedPaths: []string{"cmd/nectere-hook/main.go"},
-	}); err != nil || c != nil {
-		t.Fatalf("TryAcquire s2: conflict=%+v err=%v", c, err)
-	}
-	// Downgrade s2/t_leaf to review_pin and add pending writer on internal/activeconv/workspace.go.
-	idx.DowngradeWriteToReviewPin("s2", "t_leaf")
-	acquired, conflict, _, err := idx.ReclaimOrQueueWrite([]string{wsPlain}, pathLeaseRequest{
-		RootSwarmID: "s3", SwarmID: "s3", TaskName: "t_wait", Assignee: "w3",
-		OwnedPaths: []string{"internal/activeconv/workspace.go"},
+		OwnedPaths: []string{"internal/swarm"}, ReadPaths: []string{"internal/activeconv/workspace.go"},
 	})
-	if err != nil || acquired || conflict == nil {
-		t.Fatalf("expected pending writer queued, got acquired=%v conflict=%+v err=%v", acquired, conflict, err)
-	}
+	wantTrue(t, err == nil && c1 == nil, "s1 acquire: %+v %v", c1, err)
+	c2, err := idx.TryAcquire([]string{wsPlain}, pathLeaseRequest{
+		RootSwarmID: "s2", SwarmID: "s2", TaskName: "t_leaf", Assignee: "w2", OwnedPaths: []string{"cmd/nectere-hook/main.go"},
+	})
+	wantTrue(t, err == nil && c2 == nil, "s2 acquire: %+v %v", c2, err)
+	idx.DowngradeWriteToReviewPin("s2", "t_leaf")
+	acq, conf, _, err := idx.ReclaimOrQueueWrite([]string{wsPlain}, pathLeaseRequest{
+		RootSwarmID: "s3", SwarmID: "s3", TaskName: "t_wait", Assignee: "w3", OwnedPaths: []string{"internal/activeconv/workspace.go"},
+	})
+	wantTrue(t, err == nil && !acq && conf != nil, "pending writer: acq=%v conf=%+v err=%v", acq, conf, err)
 
-	snap := idx.Snapshot([]string{wsPlain})
-	if len(snap) != 4 {
-		t.Fatalf("expected 4 active leases in Snapshot, got %d: %+v", len(snap), snap)
-	}
-
-	// Ancestor match: querying file inside leased dir "internal/swarm".
+	wantEq(t, len(idx.Snapshot([]string{wsPlain})), 4, "Snapshot len")
 	m1 := idx.MatchPath(wsURI, "internal/swarm/workspace_bus.go")
-	if len(m1) != 1 || m1[0].SwarmID != "s1" || m1[0].TaskName != "t_dir" || m1[0].Mode != "write" {
-		t.Fatalf("MatchPath ancestor mismatch: %+v", m1)
-	}
-
-	// Subtree match: querying parent dir "cmd" should find review_pin on "cmd/nectere-hook/main.go".
+	wantTrue(t, len(m1) == 1 && m1[0].SwarmID == "s1" && m1[0].TaskName == "t_dir" && m1[0].Mode == "write", "m1=%+v", m1)
 	m2 := idx.MatchPath(wsPlain, "cmd")
-	if len(m2) != 1 || m2[0].SwarmID != "s2" || !m2[0].ReviewPin {
-		t.Fatalf("MatchPath subtree review_pin mismatch: %+v", m2)
-	}
-
-	// Reader + pendingWriter match on exact path.
+	wantTrue(t, len(m2) == 1 && m2[0].SwarmID == "s2" && m2[0].ReviewPin, "m2=%+v", m2)
 	m3 := idx.MatchPath(wsPlain, "internal/activeconv/workspace.go")
-	if len(m3) != 2 {
-		t.Fatalf("expected reader + pending writer on workspace.go, got %+v", m3)
-	}
-	foundPending := false
-	for _, l := range m3 {
-		if l.Pending && l.SwarmID == "s3" && l.TaskName == "t_wait" {
-			foundPending = true
-		}
-	}
-	if !foundPending {
-		t.Fatalf("expected pending writer s3/t_wait in MatchPath, got %+v", m3)
-	}
+	wantEq(t, len(m3), 2, "m3 len")
+	wantTrue(t, slices.ContainsFunc(m3, func(l ActivePathLease) bool { return l.Pending && l.SwarmID == "s3" && l.TaskName == "t_wait" }), "m3 pending=%+v", m3)
+	wantEq(t, len(idx.MatchPath(wsPlain, "docs/README.md")), 0, "disjoint MatchPath")
+}
 
-	// Disjoint path returns empty.
-	if m4 := idx.MatchPath(wsPlain, "docs/README.md"); len(m4) != 0 {
-		t.Fatalf("expected 0 matches for disjoint path, got %+v", m4)
-	}
+func initWSSwarm(h *testHarness, conv, title, goal, wsURI string) *swarmFixture {
+	h.t.Helper()
+	return h.initSwarm(conv, title, goal, func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{wsURI} })
+}
+
+func ownFileTask(f *swarmFixture, w, v, tn, path string) {
+	f.t.Helper()
+	f.spawnMixed(nil,
+		SpawnMemberRequest{Name: w, Role: RoleWorker, Brief: "edit " + path},
+		SpawnMemberRequest{Name: v, Role: RoleVerifier, Brief: "verify", StartParked: true},
+	)
+	f.task(tn, "Own "+path, func(r *CreateTaskRequest) { r.OwnedPaths = []string{path}; r.Witnesses = []string{v} })
+	f.claim(tn, w, func(r *ClaimTaskRequest) { r.Witnesses = []string{v} })
 }
 
 func TestWorkspaceBusCrossRootConflictAndSiblingDiscovery(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t, withTiming(40*time.Millisecond, 10*time.Millisecond))
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-	mgr.SetTimingForTests(40*time.Millisecond, 10*time.Millisecond)
+	fA := initWSSwarm(h, "conv-coord-a", "Alpha Refactor", "Refactor file_a.go", wsURI)
+	fB := initWSSwarm(h, "conv-coord-b", "Beta Feature", "Add feature touching file_b.go", wsURI)
+	marker, ok, err := activeconv.ReadWorkspaceMarker(h.dir, repoDir)
+	wantTrue(t, err == nil && ok && marker.ActiveSwarms == 2, "marker ok=%v err=%v %+v", ok, err, marker)
 
-	// Init Swarm A and Swarm B in the same repo.
-	snapA, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Alpha Refactor",
-		GoalPurpose:       "Refactor file_a.go",
-		CoordinatorConvID: "conv-coord-a",
-		WorkspaceURIs:     []string{wsURI},
+	ownFileTask(fA, "w1", "v1", "t_a", "file_a.go")
+	fB.spawnMixed(nil, SpawnMemberRequest{Name: "w2", Role: RoleWorker, Brief: "edit file_a"}, SpawnMemberRequest{Name: "v2", Role: RoleVerifier, Brief: "verify", StartParked: true})
+	fB.task("t_b_conflict", "Conflict on file_a", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"file_a.go"}; r.Witnesses = []string{"v2"} })
+	_, claimErr := h.mgr.ClaimTask(ClaimTaskRequest{SwarmID: fB.id, CallerConvID: fB.coordConv, TaskName: "t_b_conflict", Assignee: "w2", Witnesses: []string{"v2"}})
+	wantErr(t, claimErr, fA.id, "Alpha Refactor", "t_a", "@w1", "nex_workspace", "lease_request")
+
+	writeTestFile(t, filepath.Join(repoDir, "file_a.go"), "package demo\n// edited by A\n")
+	writeTestFile(t, filepath.Join(repoDir, "file_b.go"), "package demo\n// edited by solo\n")
+	writeTestFile(t, filepath.Join(repoDir, "untracked.txt"), "mystery\n")
+	soloSess, err := h.mgr.WorkspaceClaim(WorkspaceClaimRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-solo-12345678", Label: "solo-helper", Paths: []string{"file_b.go"},
 	})
-	if err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	snapB, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Beta Feature",
-		GoalPurpose:       "Add feature touching file_b.go",
-		CoordinatorConvID: "conv-coord-b",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
+	noErr(t, err, "WorkspaceClaim")
 
-	// Verify active_workspaces marker exists on disk.
-	marker, ok, err := activeconv.ReadWorkspaceMarker(dataDir, repoDir)
-	if err != nil || !ok || marker.ActiveSwarms != 2 {
-		t.Fatalf("expected marker with ActiveSwarms=2, got ok=%v err=%v marker=%+v", ok, err, marker)
-	}
-
-	// Spawn worker + verifier in Swarm A and claim file_a.go.
-	_, err = mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
-		SwarmID:      snapA.SwarmID,
-		CallerConvID: "conv-coord-a",
-		Members: []SpawnMemberRequest{
-			{Name: "w1", Role: RoleWorker, Brief: "edit file_a"},
-			{Name: "v1", Role: RoleVerifier, Brief: "verify", StartParked: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SpawnMembersMixed A: %v", err)
-	}
-	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-coord-a",
-		Name: "t_a", Purpose: "Edit file_a", OwnedPaths: []string{"file_a.go"}, Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("CreateTask A: %v", err)
-	}
-	if _, err := mgr.ClaimTask(ClaimTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-coord-a", TaskName: "t_a", Assignee: "w1", Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("ClaimTask A: %v", err)
-	}
-
-	// Swarm B tries to claim file_a.go -> must fail naming Swarm A's SwarmID, title, task, @w1, and nex_workspace hint.
-	_, err = mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
-		SwarmID:      snapB.SwarmID,
-		CallerConvID: "conv-coord-b",
-		Members: []SpawnMemberRequest{
-			{Name: "w2", Role: RoleWorker, Brief: "edit file_a"},
-			{Name: "v2", Role: RoleVerifier, Brief: "verify", StartParked: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SpawnMembersMixed B: %v", err)
-	}
-	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: snapB.SwarmID, CallerConvID: "conv-coord-b",
-		Name: "t_b_conflict", Purpose: "Conflict on file_a", OwnedPaths: []string{"file_a.go"}, Witnesses: []string{"v2"},
-	}); err != nil {
-		t.Fatalf("CreateTask B: %v", err)
-	}
-	_, claimErr := mgr.ClaimTask(ClaimTaskRequest{
-		SwarmID: snapB.SwarmID, CallerConvID: "conv-coord-b", TaskName: "t_b_conflict", Assignee: "w2", Witnesses: []string{"v2"},
-	})
-	if claimErr == nil {
-		t.Fatal("expected cross-swarm owned_paths conflict")
-	}
-	for _, want := range []string{snapA.SwarmID, "Alpha Refactor", "t_a", "@w1", "nex_workspace", "lease_request"} {
-		if !strings.Contains(claimErr.Error(), want) {
-			t.Fatalf("expected conflict error to contain %q, got: %v", want, claimErr)
-		}
-	}
-
-	// Dirty files on disk: file_a.go (Swarm A), file_b.go (solo claim), untracked.txt (unattributed).
-	if err := os.WriteFile(filepath.Join(repoDir, "file_a.go"), []byte("package demo\n// edited by A\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package demo\n// edited by solo\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "untracked.txt"), []byte("mystery\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	soloSess, err := mgr.WorkspaceClaim(WorkspaceClaimRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-solo-12345678",
-		Label:         "solo-helper",
-		Paths:         []string{"file_b.go"},
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceClaim: %v", err)
-	}
-
-	status, err := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-coord-b",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceStatus: %v", err)
-	}
-	if len(status.Swarms) != 2 || len(status.Solos) != 1 || status.RepoFingerprint == "" {
-		t.Fatalf("unexpected WorkspaceStatus: swarms=%d solos=%d fp=%q", len(status.Swarms), len(status.Solos), status.RepoFingerprint)
-	}
-	dirtyMap := make(map[string]WorkspaceDirtyFile)
+	status, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: fB.coordConv})
+	noErr(t, err, "WorkspaceStatus")
+	wantTrue(t, len(status.Swarms) == 2 && len(status.Solos) == 1 && status.RepoFingerprint != "", "status=%+v", status)
+	dirtyMap := map[string]WorkspaceDirtyFile{}
 	for _, df := range status.DirtyFiles {
 		dirtyMap[df.Path] = df
 	}
-	if df := dirtyMap["file_a.go"]; df.Scope != "local_hard" || !strings.Contains(strings.Join(df.Owners, ","), snapA.SwarmID) {
-		t.Fatalf("expected file_a.go attributed to Swarm A local_hard, got %+v", df)
-	}
-	if df := dirtyMap["file_b.go"]; df.Scope != "local_soft" || !strings.Contains(strings.Join(df.Owners, ","), soloSess.SessionID) {
-		t.Fatalf("expected file_b.go attributed to solo local_soft, got %+v", df)
-	}
-	if df := dirtyMap["untracked.txt"]; df.Scope != "unattributed" {
-		t.Fatalf("expected untracked.txt unattributed, got %+v", df)
-	}
+	wantTrue(t, dirtyMap["file_a.go"].Scope == "local_hard" && strings.Contains(strings.Join(dirtyMap["file_a.go"].Owners, ","), fA.id), "file_a=%+v", dirtyMap["file_a.go"])
+	wantTrue(t, dirtyMap["file_b.go"].Scope == "local_soft" && strings.Contains(strings.Join(dirtyMap["file_b.go"].Owners, ","), soloSess.SessionID), "file_b=%+v", dirtyMap["file_b.go"])
+	wantEq(t, dirtyMap["untracked.txt"].Scope, "unattributed", "untracked")
 
-	// Verify ListActiveWorkspaces includes repoDir.
-	allWS, err := mgr.ListActiveWorkspaces(ctx)
-	if err != nil || len(allWS) != 1 || allWS[0].WSKey != activeconv.NormalizeWorkspaceKey(repoDir) {
-		t.Fatalf("ListActiveWorkspaces mismatch: len=%d err=%v", len(allWS), err)
-	}
+	allWS, err := h.mgr.ListActiveWorkspaces(h.ctx)
+	noErr(t, err, "ListActiveWorkspaces")
+	wantTrue(t, len(allWS) == 1 && allWS[0].WSKey == activeconv.NormalizeWorkspaceKey(repoDir), "allWS=%+v", allWS)
+}
+
+func recFileEdit(t *testing.T, mgr *Manager, repoDir, conv, rel string) *FileEditAdvisory {
+	t.Helper()
+	adv, err := mgr.RecordFileEdit(FileEditHookRequest{ConversationID: conv, WorkspacePaths: []string{repoDir}, EditedPath: filepath.Join(repoDir, rel)})
+	noErr(t, err, "RecordFileEdit", rel)
+	return adv
 }
 
 func TestWorkspaceBusRecordFileEditAdvisoryAndCooldown(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t)
+	fA := initWSSwarm(h, "conv-coord-owner", "Owner Swarm", "Own file_a.go", wsURI)
+	ownFileTask(fA, "w1", "v1", "t_a", "file_a.go")
+	w1Conv := fA.conv("w1")
+	recEdit := func(conv, rel string) *FileEditAdvisory { return recFileEdit(t, h.mgr, repoDir, conv, rel) }
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
+	advOwn := recEdit(w1Conv, "file_a.go")
+	wantTrue(t, advOwn != nil && advOwn.AdvisoryText == "" && !advOwn.OutsideOwnedPath && len(advOwn.Overlaps) == 0, "advOwn=%+v", advOwn)
 
-	snapA, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Owner Swarm",
-		GoalPurpose:       "Own file_a.go",
-		CoordinatorConvID: "conv-coord-owner",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	_, err = mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
-		SwarmID:      snapA.SwarmID,
-		CallerConvID: "conv-coord-owner",
-		Members: []SpawnMemberRequest{
-			{Name: "w1", Role: RoleWorker, Brief: "edit file_a"},
-			{Name: "v1", Role: RoleVerifier, Brief: "verify", StartParked: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SpawnMembersMixed: %v", err)
-	}
-	curSnap, _ := mgr.GetSwarm(snapA.SwarmID)
-	w1Conv := curSnap.Members["w1"].ConversationID
+	advOut := recEdit(w1Conv, "file_c.go")
+	wantTrue(t, advOut != nil && advOut.OutsideOwnedPath && strings.Contains(advOut.AdvisoryText, "outside your leased owned_paths"), "advOut=%+v", advOut)
 
-	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-coord-owner",
-		Name: "t_a", Purpose: "Edit file_a", OwnedPaths: []string{"file_a.go"}, Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	if _, err := mgr.ClaimTask(ClaimTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-coord-owner", TaskName: "t_a", Assignee: "w1", Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("ClaimTask: %v", err)
-	}
+	advDisjoint := recEdit("conv-solo-root-1", "file_b.go")
+	wantTrue(t, advDisjoint != nil && advDisjoint.AdvisoryText == "" && len(advDisjoint.Overlaps) == 0, "advDisjoint=%+v", advDisjoint)
 
-	// 1. Worker editing its own leased file -> zero overlap, zero advisory.
-	advOwn, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: w1Conv,
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_a.go"),
-	})
-	if err != nil || advOwn == nil || advOwn.AdvisoryText != "" || advOwn.OutsideOwnedPath || len(advOwn.Overlaps) != 0 {
-		t.Fatalf("expected zero overlap for worker's own leased path, got %+v err=%v", advOwn, err)
-	}
+	advSub, err := h.mgr.RecordFileEdit(FileEditHookRequest{ConversationID: "conv-solo-sub-1", RootConversationID: "conv-solo-root-1", WorkspacePaths: []string{repoDir}, EditedPath: filepath.Join(repoDir, "file_b.go")})
+	noErr(t, err, "sub")
+	wantTrue(t, advSub != nil && len(advSub.Overlaps) == 0, "advSub=%+v", advSub)
 
-	// 2. Worker editing OUTSIDE its leased owned_paths -> gentle reminder, no blocking.
-	advOut, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: w1Conv,
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_c.go"),
-	})
-	if err != nil || advOut == nil || !advOut.OutsideOwnedPath || !strings.Contains(advOut.AdvisoryText, "outside your leased owned_paths") {
-		t.Fatalf("expected outside-owned-path reminder, got %+v err=%v", advOut, err)
-	}
+	advOv1 := recEdit("conv-solo-root-1", "file_a.go")
+	wantTrue(t, advOv1 != nil && len(advOv1.Overlaps) == 1 && advOv1.NoticePosted, "advOv1=%+v", advOv1)
+	wantContains(t, advOv1.AdvisoryText, "<nectere_workspace_advisory", "advisory tag")
+	wantContains(t, advOv1.AdvisoryText, fA.id, "advisory swarm")
 
-	// 3. Solo chat editing disjoint file_b.go -> auto-attaches soft claim, zero advisory.
-	advDisjoint, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-solo-root-1",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_b.go"),
-	})
-	if err != nil || advDisjoint == nil || advDisjoint.AdvisoryText != "" || len(advDisjoint.Overlaps) != 0 {
-		t.Fatalf("expected zero advisory on disjoint solo edit, got %+v err=%v", advDisjoint, err)
-	}
+	advOv2 := recEdit("conv-solo-root-1", "file_a.go")
+	wantTrue(t, advOv2 != nil && len(advOv2.Overlaps) == 1 && !advOv2.NoticePosted, "cooldown failed: %+v", advOv2)
 
-	// 4. Child subagent with matching RootConversationID editing file_b.go -> self-exempt!
-	advSub, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID:     "conv-solo-sub-1",
-		RootConversationID: "conv-solo-root-1",
-		WorkspacePaths:     []string{repoDir},
-		EditedPath:         filepath.Join(repoDir, "file_b.go"),
+	status, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
+	noErr(t, err, "status")
+	h.mgr.IngestRemoteWorkspaceAnnounce("peer1234567890abcdef", "pub-remote-1", RemoteWorkspaceAnnounce{
+		HostLabel: "macbook-pro", RepoFingerprint: status.RepoFingerprint, Branch: "feat/remote",
+		Sessions: []RemoteWorkspaceSession{{SessionID: "swm-remote-1", Kind: "swarm", Title: "Remote Swarm", Branch: "feat/remote", WritePaths: []string{"file_b.go"}, LeaseSeq: 1}},
 	})
-	if err != nil || advSub == nil || len(advSub.Overlaps) != 0 {
-		t.Fatalf("expected rootConvID self-exemption, got %+v err=%v", advSub, err)
-	}
-
-	// 5. Solo chat editing Swarm A's file_a.go -> inline advisory + overlap_notice posted.
-	advOverlap1, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-solo-root-1",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_a.go"),
-	})
-	if err != nil || advOverlap1 == nil || len(advOverlap1.Overlaps) != 1 || !advOverlap1.NoticePosted {
-		t.Fatalf("expected overlap advisory + notice posted, got %+v err=%v", advOverlap1, err)
-	}
-	if !strings.Contains(advOverlap1.AdvisoryText, "<nectere_workspace_advisory") || !strings.Contains(advOverlap1.AdvisoryText, snapA.SwarmID) {
-		t.Fatalf("unexpected advisory text: %s", advOverlap1.AdvisoryText)
-	}
-
-	// 6. Second overlapping edit within 60s -> inline advisory still returned, but NoticePosted == false (cooldown).
-	advOverlap2, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-solo-root-1",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_a.go"),
-	})
-	if err != nil || advOverlap2 == nil || len(advOverlap2.Overlaps) != 1 || advOverlap2.NoticePosted {
-		t.Fatalf("expected 60s overlap cooldown to suppress duplicate notice, got %+v err=%v", advOverlap2, err)
-	}
-
-	// 7. Remote Comlink peer projection matching repo_fingerprint triggers scope="remote_host".
-	status, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
-	mgr.IngestRemoteWorkspaceAnnounce("peer1234567890abcdef", "pub-remote-1", RemoteWorkspaceAnnounce{
-		HostLabel:       "macbook-pro",
-		RepoFingerprint: status.RepoFingerprint,
-		Branch:          "feat/remote",
-		Sessions: []RemoteWorkspaceSession{
-			{
-				SessionID:  "swm-remote-1",
-				Kind:       "swarm",
-				Title:      "Remote Swarm",
-				Branch:     "feat/remote",
-				WritePaths: []string{"file_b.go"},
-				LeaseSeq:   1,
-			},
-		},
-	})
-	advRemote, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-solo-other-2",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_b.go"),
-	})
-	if err != nil || advRemote == nil {
-		t.Fatalf("RecordFileEdit remote overlap: %v", err)
-	}
-	foundRemote := false
-	for _, ov := range advRemote.Overlaps {
-		if ov.Scope == "remote_host" && ov.HostLabel == "macbook-pro" && ov.Branch == "feat/remote" {
-			foundRemote = true
-		}
-	}
-	if !foundRemote {
-		t.Fatalf("expected remote_host overlap with host & branch, got %+v", advRemote.Overlaps)
-	}
+	advRem := recEdit("conv-solo-other-2", "file_b.go")
+	wantTrue(t, slices.ContainsFunc(advRem.Overlaps, func(ov FileEditOverlap) bool {
+		return ov.Scope == "remote_host" && ov.HostLabel == "macbook-pro" && ov.Branch == "feat/remote"
+	}), "remote overlap: %+v", advRem.Overlaps)
 }
 
 func TestWorkspaceBusMessagesTTLHopsWakesAndCursors(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t, withTiming(30*time.Millisecond, 10*time.Millisecond))
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-	mgr.SetTimingForTests(30*time.Millisecond, 10*time.Millisecond)
-
-	snapA, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Swarm A",
-		GoalPurpose:       "Goal A",
-		CoordinatorConvID: "conv-coord-a",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	snapB, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Swarm B",
-		GoalPurpose:       "Goal B",
-		CoordinatorConvID: "conv-coord-b",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
-
-	// Join a local solo session.
+	fA := initWSSwarm(h, "conv-coord-a", "Swarm A", "Goal A", wsURI)
+	fB := initWSSwarm(h, "conv-coord-b", "Swarm B", "Goal B", wsURI)
 	soloConv := "conv-solo-msg-01"
-	soloSess, err := mgr.WorkspaceJoin(WorkspaceJoinRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  soloConv,
-		Label:         "solo-dev",
-		Paths:         []string{"file_b.go"},
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceJoin: %v", err)
-	}
+	soloSess, err := h.mgr.WorkspaceJoin(WorkspaceJoinRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: soloConv, Label: "solo-dev", Paths: []string{"file_b.go"}})
+	noErr(t, err, "join")
 
-	// 1. SessionStart & PreInvocation hook context: emits once, advances seen/, then skips on unchanged invocation.
-	ssCtx := mgr.BuildSessionStartContextWithWorkspace(soloConv, "", []string{repoDir})
-	if !strings.Contains(ssCtx, "<nectere_workspace") || !strings.Contains(ssCtx, snapA.SwarmID) || !strings.Contains(ssCtx, "nex_workspace") {
-		t.Fatalf("expected self-teaching <nectere_workspace> context on SessionStart, got: %s", ssCtx)
-	}
-	preSame := mgr.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 1)
-	if preSame != "" {
-		t.Fatalf("expected empty PreInvocation delta when version/bus_seq unchanged, got: %s", preSame)
-	}
+	ssCtx := h.mgr.BuildSessionStartContextWithWorkspace(soloConv, "", []string{repoDir})
+	wantContains(t, ssCtx, "<nectere_workspace", "session start")
+	wantContains(t, ssCtx, fA.id, "session start swarm")
+	wantContains(t, ssCtx, "nex_workspace", "session start tool")
+	wantEq(t, h.mgr.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 1), "", "empty unchanged delta")
 
-	// 2. Swarm B sends request_reply message to Swarm A -> board card + wake + monotonic ttl_hops.
-	ev1, err := mgr.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-coord-b",
-		SwarmID:       snapB.SwarmID,
-		To:            snapA.SwarmID,
-		Intent:        "request_reply",
-		ThreadID:      "th-coord",
-		Paths:         []string{"file_a.go"},
-		Text:          "Can we coordinate on file_a.go?",
+	ev1, err := h.mgr.WorkspaceMessage(WorkspaceMessageRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: fB.coordConv, SwarmID: fB.id, To: fA.id,
+		Intent: "request_reply", ThreadID: "th-coord", Paths: []string{"file_a.go"}, Text: "Can we coordinate on file_a.go?",
 	})
-	if err != nil {
-		t.Fatalf("WorkspaceMessage B->A: %v", err)
-	}
-	if ev1.TTLHops != 2 || ev1.Silent {
-		t.Fatalf("expected initial ttl_hops=2 silent=false, got ttl=%d silent=%v", ev1.TTLHops, ev1.Silent)
-	}
+	noErr(t, err, "B->A")
+	wantTrue(t, ev1.TTLHops == 2 && !ev1.Silent, "ev1=%+v", ev1)
+	ev2, err := h.mgr.WorkspaceMessage(WorkspaceMessageRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: fA.coordConv, SwarmID: fA.id, To: fB.id,
+		Intent: "fyi", ThreadID: "th-coord", Text: "Ack hop 1",
+	})
+	noErr(t, err, "A->B")
+	wantTrue(t, ev2.TTLHops == 1 && !ev2.Silent, "ev2=%+v", ev2)
+	ev3, err := h.mgr.WorkspaceMessage(WorkspaceMessageRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: fB.coordConv, SwarmID: fB.id, To: fA.id,
+		Intent: "request_reply", ThreadID: "th-coord", Text: "Hop 0 should downgrade to silent",
+	})
+	noErr(t, err, "B->A hop0")
+	wantTrue(t, ev3.TTLHops == 0 && ev3.Silent, "ev3=%+v", ev3)
 
-	// Reply on same thread -> ttl decrements 2 -> 1 -> 0 (downgraded to silent: true).
-	ev2, err := mgr.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-coord-a",
-		SwarmID:       snapA.SwarmID,
-		To:            snapB.SwarmID,
-		Intent:        "fyi",
-		ThreadID:      "th-coord",
-		Text:          "Ack hop 1",
-	})
-	if err != nil || ev2.TTLHops != 1 || ev2.Silent {
-		t.Fatalf("expected hop 2 ttl=1 silent=false, got ttl=%d silent=%v err=%v", ev2.TTLHops, ev2.Silent, err)
-	}
-	ev3, err := mgr.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-coord-b",
-		SwarmID:       snapB.SwarmID,
-		To:            snapA.SwarmID,
-		Intent:        "request_reply",
-		ThreadID:      "th-coord",
-		Text:          "Hop 0 should downgrade to silent",
-	})
-	if err != nil || ev3.TTLHops != 0 || !ev3.Silent {
-		t.Fatalf("expected hop 3 ttl=0 silent=true, got ttl=%d silent=%v err=%v", ev3.TTLHops, ev3.Silent, err)
-	}
+	boardA, _, err := h.mgr.ReadBoard(fA.id, fA.coordConv, 0, "", "", "", 50)
+	noErr(t, err, "ReadBoard A")
+	wantTrue(t, slices.ContainsFunc(boardA, func(b BoardEntry) bool {
+		return b.Kind == BoardKindSystem && b.Action == "workspace_peer_message" && b.Author == "peer:"+fB.id
+	}), "boardA missing peer card: %+v", boardA)
+	h.ls.waitSentContains(t, fA.coordConv, "Can we coordinate on file_a.go?", 2*time.Second)
 
-	// Verify Swarm A's board received the external attributed card.
-	boardA, _, err := mgr.ReadBoard(snapA.SwarmID, "conv-coord-a", 0, "", "", "", 50)
-	if err != nil {
-		t.Fatalf("ReadBoard A: %v", err)
-	}
-	foundCard := false
-	for _, b := range boardA {
-		if b.Kind == BoardKindSystem && b.Action == "workspace_peer_message" && b.Author == "peer:"+snapB.SwarmID {
-			foundCard = true
-			break
-		}
-	}
-	if !foundCard {
-		t.Fatalf("expected workspace_peer_message card on Swarm A board, got %+v", boardA)
-	}
+	noErr(t, drop(h.mgr.WorkspaceMessage(WorkspaceMessageRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: fA.coordConv, SwarmID: fA.id, To: soloSess.SessionID,
+		Intent: "request_reply", Text: "Hey solo, please check file_b.go",
+	})), "A->solo")
+	h.ls.waitSentContains(t, soloConv, "Hey solo, please check file_b.go", 2*time.Second)
+	blocked, reason := h.mgr.CheckStopGuard(soloConv)
+	wantTrue(t, !blocked, "solo stop guard blocked: %q", reason)
 
-	// Verify Swarm A coordinator was woken via SendUserCascadeMessage.
-	waitForCondition(t, 2*time.Second, "Swarm A wake from workspace message", func() bool {
-		for _, m := range ls.sentFor("conv-coord-a") {
-			if strings.Contains(m.Prompt, "Can we coordinate on file_a.go?") {
-				return true
-			}
-		}
-		return false
-	})
-
-	// 3. Message to local solo session with intent="request_reply" wakes solo, while CheckStopGuard remains unblocked.
-	_, err = mgr.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-coord-a",
-		SwarmID:       snapA.SwarmID,
-		To:            soloSess.SessionID,
-		Intent:        "request_reply",
-		Text:          "Hey solo, please check file_b.go",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceMessage A->solo: %v", err)
-	}
-	waitForCondition(t, 2*time.Second, "solo wake from workspace request_reply", func() bool {
-		for _, m := range ls.sentFor(soloConv) {
-			if strings.Contains(m.Prompt, "Hey solo, please check file_b.go") {
-				return true
-			}
-		}
-		return false
-	})
-	if blocked, reason := mgr.CheckStopGuard(soloConv); blocked {
-		t.Fatalf("solo CheckStopGuard MUST remain unblocked, got blocked=%v reason=%q", blocked, reason)
-	}
-
-	// 4. Filtered WorkspaceRead NEVER advances LastReadSeq; unfiltered DOES advance.
-	resFiltered, err := mgr.WorkspaceRead(WorkspaceReadRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  soloConv,
-		Kind:          WorkspaceEventMessage,
-	})
-	if err != nil || resFiltered.CursorAdvanced || len(resFiltered.Events) == 0 {
-		t.Fatalf("filtered read must not advance cursor: %+v err=%v", resFiltered, err)
-	}
-	resUnfiltered, err := mgr.WorkspaceRead(WorkspaceReadRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  soloConv,
-		UnreadOnly:    true,
-	})
-	if err != nil || !resUnfiltered.CursorAdvanced || len(resUnfiltered.Events) < 4 {
-		t.Fatalf("unfiltered read must return all unread events and advance cursor: %+v err=%v", resUnfiltered, err)
-	}
-	resAfter, err := mgr.WorkspaceRead(WorkspaceReadRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  soloConv,
-		UnreadOnly:    true,
-	})
-	if err != nil || len(resAfter.Events) != 0 {
-		t.Fatalf("expected 0 unread events after cursor advance, got %+v err=%v", resAfter, err)
-	}
+	resFilt, err := h.mgr.WorkspaceRead(WorkspaceReadRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: soloConv, Kind: WorkspaceEventMessage})
+	noErr(t, err, "filtered")
+	wantTrue(t, !resFilt.CursorAdvanced && len(resFilt.Events) > 0, "resFilt=%+v", resFilt)
+	resUnfilt, err := h.mgr.WorkspaceRead(WorkspaceReadRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: soloConv, UnreadOnly: true})
+	noErr(t, err, "unfiltered")
+	wantTrue(t, resUnfilt.CursorAdvanced && len(resUnfilt.Events) >= 4, "resUnfilt=%+v", resUnfilt)
+	resAfter, err := h.mgr.WorkspaceRead(WorkspaceReadRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: soloConv, UnreadOnly: true})
+	noErr(t, err, "after")
+	wantEq(t, len(resAfter.Events), 0, "unread after advance")
 }
 
 func TestWorkspaceBusRemoteIngestionCapsExpiryAndBlackboard(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t, withMesh(), withStoppedWatchdog(), withClock(time.Now().UTC()))
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
+	fA := initWSSwarm(h, "conv-coord-a", "Swarm A", "Goal A", wsURI)
+	fB := initWSSwarm(h, "conv-coord-b", "Swarm B", "Goal B", wsURI)
+	stFP, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
+	noErr(t, err, "status")
+	repoFP := stFP.RepoFingerprint
+	wantTrue(t, repoFP != "", "empty RepoFingerprint")
 
-	fakeMesh := &fakeWorkspaceMeshDispatcher{}
-	mgr.SetWorkspaceMeshDispatcher(fakeMesh)
+	announces := h.mgr.ExportLocalWorkspaceAnnounces()
+	wantTrue(t, len(announces) == 1 && announces[0].RepoFingerprint == repoFP && len(announces[0].Sessions) == 2, "announces=%+v", announces)
 
-	now := time.Now().UTC()
-	var clockMu sync.Mutex
-	mgr.watchdog.Stop()
-	mgr.SetLineageClockForTests(func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	})
-
-	snapA, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Swarm A",
-		GoalPurpose:       "Goal A",
-		CoordinatorConvID: "conv-coord-a",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	snapB, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Swarm B",
-		GoalPurpose:       "Goal B",
-		CoordinatorConvID: "conv-coord-b",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
-
-	status, err := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
-	if err != nil || status.RepoFingerprint == "" {
-		t.Fatalf("WorkspaceStatus repoFP: %+v err=%v", status, err)
-	}
-	repoFP := status.RepoFingerprint
-
-	// 1. ExportLocalWorkspaceAnnounces never leaks local absolute path.
-	announces := mgr.ExportLocalWorkspaceAnnounces()
-	if len(announces) != 1 || announces[0].RepoFingerprint != repoFP || len(announces[0].Sessions) != 2 {
-		t.Fatalf("unexpected ExportLocalWorkspaceAnnounces: %+v", announces)
-	}
-
-	// 2. Monotonic LeaseSeq drops stale updates & flags gaps with needFullSync=true.
 	peerNum := "peer999999999999aaaa"
-	needSync := mgr.IngestRemoteWorkspaceLeaseDelta(peerNum, "pub-999", RemoteWorkspaceLeaseDelta{
-		HostLabel:       "remote-host",
-		RepoFingerprint: repoFP,
-		SessionID:       "swm-rem-1",
-		LeaseSeq:        3,
-		WritePaths:      []string{"file_a.go"},
+	wantTrue(t, h.mgr.IngestRemoteWorkspaceLeaseDelta(peerNum, "pub-999", RemoteWorkspaceLeaseDelta{
+		HostLabel: "remote-host", RepoFingerprint: repoFP, SessionID: "swm-rem-1", LeaseSeq: 3, WritePaths: []string{"file_a.go"},
+	}), "expected needFullSync=true")
+	h.mgr.IngestRemoteWorkspaceLeaseDelta(peerNum, "pub-999", RemoteWorkspaceLeaseDelta{
+		HostLabel: "remote-host", RepoFingerprint: repoFP, SessionID: "swm-rem-1", LeaseSeq: 2, WritePaths: []string{"stale.go"},
 	})
-	if !needSync {
-		t.Fatal("expected needFullSync=true on initial LeaseSeq=3 gap")
-	}
-	// Stale delta (LeaseSeq=2 <= 3) must be dropped without clobbering WritePaths.
-	mgr.IngestRemoteWorkspaceLeaseDelta(peerNum, "pub-999", RemoteWorkspaceLeaseDelta{
-		HostLabel:       "remote-host",
-		RepoFingerprint: repoFP,
-		SessionID:       "swm-rem-1",
-		LeaseSeq:        2,
-		WritePaths:      []string{"stale.go"},
-	})
-	stAfterStale, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
-	if len(stAfterStale.Remotes) != 1 || len(stAfterStale.Remotes[0].WritePaths) != 1 || stAfterStale.Remotes[0].WritePaths[0] != "file_a.go" {
-		t.Fatalf("stale delta clobbered remote session: %+v", stAfterStale.Remotes)
-	}
+	stStale, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
+	noErr(t, err, "stale")
+	wantTrue(t, len(stStale.Remotes) == 1 && slices.Equal(stStale.Remotes[0].WritePaths, []string{"file_a.go"}), "remotes=%+v", stStale.Remotes)
 
-	// 3. Per-peer path cap (maxPathsPerRemoteSession = 128).
-	var hugePaths []string
-	for i := 0; i < 200; i++ {
-		hugePaths = append(hugePaths, fmt.Sprintf("pkg/file_%03d.go", i))
+	hugePaths := make([]string, 200)
+	for i := range hugePaths {
+		hugePaths[i] = fmt.Sprintf("pkg/file_%03d.go", i)
 	}
-	mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-999", RemoteWorkspaceAnnounce{
-		HostLabel:       "remote-host",
-		RepoFingerprint: repoFP,
-		Sessions: []RemoteWorkspaceSession{
-			{SessionID: "swm-rem-cap", WritePaths: hugePaths, LeaseSeq: 1},
-		},
+	h.mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-999", RemoteWorkspaceAnnounce{
+		HostLabel: "remote-host", RepoFingerprint: repoFP, Sessions: []RemoteWorkspaceSession{{SessionID: "swm-rem-cap", WritePaths: hugePaths, LeaseSeq: 1}},
 	})
-	stCap, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
-	if len(stCap.Remotes) != 1 || len(stCap.Remotes[0].WritePaths) != maxPathsPerRemoteSession {
-		t.Fatalf("expected WritePaths clamped to %d, got %+v", maxPathsPerRemoteSession, stCap.Remotes)
-	}
+	stCap, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}})
+	noErr(t, err, "cap")
+	wantTrue(t, len(stCap.Remotes) == 1 && len(stCap.Remotes[0].WritePaths) == maxPathsPerRemoteSession, "cap=%+v", stCap.Remotes)
 
-	// 4. QueryBlackboard(IncludeWorkspacePeers: true) returns sibling contract/hazard + workspace notes (local & remote).
-	if _, err := mgr.PutBlackboardEntry(ctx, PutBlackboardRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-coord-a",
-		Kind: BlackboardKindContract, Domain: "api", Title: "Sibling API Contract", Body: "v1 schema",
-	}); err != nil {
-		t.Fatalf("PutBlackboardEntry A: %v", err)
-	}
-	if _, err := mgr.WorkspaceNote(WorkspaceNoteRequest{
-		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-coord-a", SwarmID: snapA.SwarmID,
-		Kind: "hazard", Title: "Shared Lock Hazard", Body: "Keep wb.mu leaf-locked",
-	}); err != nil {
-		t.Fatalf("WorkspaceNote: %v", err)
-	}
-	if err := mgr.IngestRemoteWorkspaceBlackboard(peerNum, "pub-999", WorkspaceEvent{
-		RepoFingerprint: repoFP,
-		Intent:          "interface_reservation",
-		Title:           "Remote Interface Reservation",
-		Body:            "Reserved /api/v2",
-		OriginMsgID:     "orig-bb-1",
-	}); err != nil {
-		t.Fatalf("IngestRemoteWorkspaceBlackboard: %v", err)
-	}
-	// Duplicate OriginMsgID must be deduplicated.
-	_ = mgr.IngestRemoteWorkspaceBlackboard(peerNum, "pub-999", WorkspaceEvent{
-		RepoFingerprint: repoFP,
-		Intent:          "interface_reservation",
-		Title:           "Remote Interface Reservation",
-		Body:            "Reserved /api/v2",
-		OriginMsgID:     "orig-bb-1",
-	})
+	noErr(t, drop(h.mgr.PutBlackboardEntry(h.ctx, PutBlackboardRequest{
+		SwarmID: fA.id, CallerConvID: fA.coordConv, Kind: BlackboardKindContract, Domain: "api", Title: "Sibling API Contract", Body: "v1 schema",
+	})), "PutBlackboardEntry")
+	noErr(t, drop(h.mgr.WorkspaceNote(WorkspaceNoteRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: fA.coordConv, SwarmID: fA.id, Kind: "hazard", Title: "Shared Lock Hazard", Body: "Keep wb.mu leaf-locked",
+	})), "WorkspaceNote")
+	bbEv := WorkspaceEvent{RepoFingerprint: repoFP, Intent: "interface_reservation", Title: "Remote Interface Reservation", Body: "Reserved /api/v2", OriginMsgID: "orig-bb-1"}
+	noErr(t, h.mgr.IngestRemoteWorkspaceBlackboard(peerNum, "pub-999", bbEv), "IngestRemoteWorkspaceBlackboard")
+	_ = h.mgr.IngestRemoteWorkspaceBlackboard(peerNum, "pub-999", bbEv)
 
-	// Default IncludeWorkspacePeers=false excludes sibling entries.
-	bbLocalOnly, err := mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: snapB.SwarmID})
-	if err != nil || len(bbLocalOnly) != 0 {
-		t.Fatalf("expected 0 local-only blackboard entries on Swarm B, got %+v err=%v", bbLocalOnly, err)
-	}
-	// IncludeWorkspacePeers=true returns all 3 peer entries without lock inversion.
-	bbWithPeers, err := mgr.QueryBlackboard(QueryBlackboardRequest{
-		SwarmID:               snapB.SwarmID,
-		IncludeWorkspacePeers: true,
-	})
-	if err != nil || len(bbWithPeers) != 3 {
-		t.Fatalf("expected 3 peer blackboard entries (sibling contract + local hazard note + remote note), got %d: %+v err=%v", len(bbWithPeers), bbWithPeers, err)
-	}
+	localBB, err := h.mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: fB.id})
+	noErr(t, err, "local bb")
+	wantEq(t, len(localBB), 0, "local bb")
+	peerBB, err := h.mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: fB.id, IncludeWorkspacePeers: true})
+	noErr(t, err, "peer bb")
+	wantEq(t, len(peerBB), 3, "peer bb")
 
-	// Concurrent stress test under -race (QueryBlackboard + WorkspaceStatus + RecordFileEdit + ReapExpired).
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			for j := 0; j < 10; j++ {
-				_, _ = mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: snapB.SwarmID, IncludeWorkspacePeers: true})
-				_, _ = mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}, IncludeDirty: boolPtr(false)})
-				_, _ = mgr.RecordFileEdit(FileEditHookRequest{
-					ConversationID: fmt.Sprintf("conv-race-%d", idx),
-					WorkspacePaths: []string{repoDir},
-					EditedPath:     filepath.Join(repoDir, "file_b.go"),
-				})
+				_, _ = h.mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: fB.id, IncludeWorkspacePeers: true})
+				_, _ = h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WorkspaceURIs: []string{wsURI}, IncludeDirty: boolPtr(false)})
+				_, _ = h.mgr.RecordFileEdit(FileEditHookRequest{ConversationID: fmt.Sprintf("conv-race-%d", idx), WorkspacePaths: []string{repoDir}, EditedPath: filepath.Join(repoDir, "file_b.go")})
 			}
 		}(i)
 	}
 	wg.Wait()
 
-	// 5. Expiry + finish all swarms removes disk marker completely!
-	if _, err := mgr.FinishSwarm(snapA.SwarmID, "conv-coord-a", SwarmStatusCompleted); err != nil {
-		t.Fatalf("FinishSwarm A: %v", err)
-	}
-	if _, err := mgr.FinishSwarm(snapB.SwarmID, "conv-coord-b", SwarmStatusCompleted); err != nil {
-		t.Fatalf("FinishSwarm B: %v", err)
-	}
-	clockMu.Lock()
-	now = now.Add(20 * time.Minute)
-	clockMu.Unlock()
-	mgr.reapWorkspaceBus(now)
-
-	if _, ok, err := activeconv.ReadWorkspaceMarker(dataDir, repoDir); err != nil || ok {
-		t.Fatalf("expected workspace marker removed once all swarms/solos/remotes exited, got ok=%v err=%v", ok, err)
-	}
+	fA.finish(SwarmStatusCompleted, false)
+	fB.finish(SwarmStatusCompleted, false)
+	h.advance(20 * time.Minute)
+	h.mgr.reapWorkspaceBus(h.now())
+	_, ok, err := activeconv.ReadWorkspaceMarker(h.dir, repoDir)
+	wantTrue(t, err == nil && !ok, "expected marker removed, ok=%v err=%v", ok, err)
 }
 
 func TestWorkspaceBusScopedWorktreeSpawnAndDisjointMerge(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t)
+	f := initWSSwarm(h, "conv-coord-wt", "Worktree Swarm", "Scoped snapshot and disjoint merge", wsURI)
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
+	noErr(t, drop(h.mgr.WorkspaceClaim(WorkspaceClaimRequest{
+		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-solo-peer-wt", Label: "peer-solo", Paths: []string{"file_a.go"},
+	})), "WorkspaceClaim")
+	writeTestFile(t, filepath.Join(repoDir, "file_a.go"), "package demo\n// peer dirty a\n")
+	writeTestFile(t, filepath.Join(repoDir, "file_b.go"), "package demo\n// scoped dirty b\n")
 
-	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Worktree Swarm",
-		GoalPurpose:       "Scoped snapshot and disjoint merge",
-		CoordinatorConvID: "conv-coord-wt",
-		WorkspaceURIs:     []string{wsURI},
+	mem := f.spawn("wt1", RoleWorker, "", func(r *SpawnMemberRequest) {
+		r.Workspace = WorkspaceWorktree
+		r.ScopedPaths = []string{"file_b.go"}
+		r.IncludeDirtyPaths = true
+		r.StartParked = true
 	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-
-	// Leave peer dirty edits in file_a.go (claimed by solo) and scoped dirty edit in file_b.go.
-	if _, err := mgr.WorkspaceClaim(WorkspaceClaimRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-solo-peer-wt",
-		Label:         "peer-solo",
-		Paths:         []string{"file_a.go"},
-	}); err != nil {
-		t.Fatalf("WorkspaceClaim: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_a.go"), []byte("package demo\n// peer dirty a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package demo\n// scoped dirty b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Spawn worktree worker with ScopedPaths + IncludeDirtyPaths: true.
-	mem, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID:           snap.SwarmID,
-		CallerConvID:      "conv-coord-wt",
-		Name:              "wt1",
-		Role:              RoleWorker,
-		Workspace:         WorkspaceWorktree,
-		Brief:             "work in isolated worktree",
-		ScopedPaths:       []string{"file_b.go"},
-		IncludeDirtyPaths: true,
-		StartParked:       true,
-	})
-	if err != nil {
-		t.Fatalf("SpawnMember worktree scoped: %v", err)
-	}
-	if mem.Worktree == nil {
-		t.Fatal("expected non-nil Worktree info")
-	}
-
-	// Worker worktree has scoped dirty file_b.go, NOT peer dirty file_a.go.
+	wantTrue(t, mem.Worktree != nil, "expected non-nil Worktree")
 	wtB, err := os.ReadFile(filepath.Join(mem.Worktree.Path, "file_b.go"))
-	if err != nil || !strings.Contains(string(wtB), "scoped dirty b") {
-		t.Fatalf("expected scoped dirty file_b.go in worktree, got %q err=%v", string(wtB), err)
-	}
+	noErr(t, err, "wtB")
+	wantContains(t, string(wtB), "scoped dirty b", "wtB")
 	wtA, err := os.ReadFile(filepath.Join(mem.Worktree.Path, "file_a.go"))
-	if err != nil || strings.Contains(string(wtA), "peer dirty a") {
-		t.Fatalf("peer dirty file_a.go leaked into scoped worktree: %q err=%v", string(wtA), err)
-	}
+	noErr(t, err, "wtA")
+	wantTrue(t, !strings.Contains(string(wtA), "peer dirty a"), "peer dirty leaked")
 
-	// Commit a disjoint change to file_c.go inside the child worktree, then merge cleanly onto dirty parent!
-	if err := os.WriteFile(filepath.Join(mem.Worktree.Path, "file_c.go"), []byte("package demo\n// from wt1\n"), 0o600); err != nil {
-		t.Fatal(err)
+	commitWT := func(rel, body, msg string) {
+		writeTestFile(t, filepath.Join(mem.Worktree.Path, rel), body)
+		gitRun(t, mem.Worktree.Path, "add", rel)
+		gitRun(t, mem.Worktree.Path, "commit", "-m", msg)
 	}
-	runGitWT := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = mem.Worktree.Path
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-	}
-	runGitWT("add", "file_c.go")
-	runGitWT("commit", "-m", "update file_c")
+	commitWT("file_c.go", "package demo\n// from wt1\n", "update file_c")
+	merged, err := h.mgr.MergeChildWorktreeWithOptions(h.ctx, f.id, f.coordConv, "wt1", "", worktree.MergeOptions{AllowDisjointDirty: true})
+	noErr(t, err, "disjoint merge")
+	wantTrue(t, merged != nil && merged.MergedCommit != "", "merged=%+v", merged)
+	parentA, err := os.ReadFile(filepath.Join(repoDir, "file_a.go"))
+	noErr(t, err, "parentA")
+	wantContains(t, string(parentA), "peer dirty a", "parentA clobbered")
 
-	merged, err := mgr.MergeChildWorktreeWithOptions(ctx, snap.SwarmID, "conv-coord-wt", "wt1", "", worktree.MergeOptions{
-		AllowDisjointDirty: true,
-	})
-	if err != nil || merged == nil || merged.MergedCommit == "" {
-		t.Fatalf("expected disjoint merge onto dirty parent to succeed, got merged=%+v err=%v", merged, err)
-	}
-	// Peer dirty edit in file_a.go must remain intact on parent!
-	parentA, _ := os.ReadFile(filepath.Join(repoDir, "file_a.go"))
-	if !strings.Contains(string(parentA), "peer dirty a") {
-		t.Fatalf("disjoint merge clobbered peer dirty file_a.go: %q", string(parentA))
-	}
-
-	// Now commit an overlapping change to file_a.go in wt1 -> MergeChildWorktreeWithOptions must fail closed
-	// with wrapped ErrDirtyBase annotated with peer-solo owner & nex_workspace ping hint!
-	if err := os.WriteFile(filepath.Join(mem.Worktree.Path, "file_a.go"), []byte("package demo\n// wt1 overlap a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitWT("add", "file_a.go")
-	runGitWT("commit", "-m", "overlap file_a")
-
-	_, overlapErr := mgr.MergeChildWorktreeWithOptions(ctx, snap.SwarmID, "conv-coord-wt", "wt1", "", worktree.MergeOptions{
-		AllowDisjointDirty: true,
-	})
-	if overlapErr == nil {
-		t.Fatal("expected DirtyOverlapError when child commit overlaps dirty file_a.go")
-	}
-	if !errors.Is(overlapErr, worktree.ErrDirtyBase) {
-		t.Fatalf("expected wrapped ErrDirtyBase, got: %v", overlapErr)
-	}
+	commitWT("file_a.go", "package demo\n// wt1 overlap a\n", "overlap file_a")
+	_, overlapErr := h.mgr.MergeChildWorktreeWithOptions(h.ctx, f.id, f.coordConv, "wt1", "", worktree.MergeOptions{AllowDisjointDirty: true})
 	var dirtyOverlap *worktree.DirtyOverlapError
-	if !errors.As(overlapErr, &dirtyOverlap) {
-		t.Fatalf("expected errors.As DirtyOverlapError, got: %v", overlapErr)
-	}
-	if !strings.Contains(overlapErr.Error(), "peer-solo") || !strings.Contains(overlapErr.Error(), "nex_workspace") {
-		t.Fatalf("expected owner & nex_workspace annotation on overlap error, got: %v", overlapErr)
-	}
+	wantTrue(t, errors.Is(overlapErr, worktree.ErrDirtyBase) && errors.As(overlapErr, &dirtyOverlap), "err=%v", overlapErr)
+	wantErr(t, overlapErr, "peer-solo", "nex_workspace")
 
-	// Verify isolated_worktree overlap detection (worktree worker edits file_b.go -> main checkout sees scope="isolated_worktree").
-	wtConv := mem.ConversationID
-	if _, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: wtConv,
-		WorkspacePaths: []string{mem.Worktree.Path},
-		EditedPath:     filepath.Join(mem.Worktree.Path, "file_b.go"),
-	}); err != nil {
-		t.Fatalf("RecordFileEdit in worktree: %v", err)
-	}
-	advMain, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-main-editor",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_b.go"),
-	})
-	if err != nil || advMain == nil {
-		t.Fatalf("RecordFileEdit in main: %v", err)
-	}
-	foundWT := false
-	for _, ov := range advMain.Overlaps {
-		if ov.Scope == "isolated_worktree" && ov.Branch == mem.Worktree.Branch {
-			foundWT = true
-		}
-	}
-	if !foundWT {
-		t.Fatalf("expected isolated_worktree overlap with branch %q, got %+v", mem.Worktree.Branch, advMain.Overlaps)
-	}
+	noErr(t, drop(h.mgr.RecordFileEdit(FileEditHookRequest{ConversationID: mem.ConversationID, WorkspacePaths: []string{mem.Worktree.Path}, EditedPath: filepath.Join(mem.Worktree.Path, "file_b.go")})), "wt edit")
+	advMain := recFileEdit(t, h.mgr, repoDir, "conv-main-editor", "file_b.go")
+	wantTrue(t, slices.ContainsFunc(advMain.Overlaps, func(ov FileEditOverlap) bool {
+		return ov.Scope == "isolated_worktree" && ov.Branch == mem.Worktree.Branch
+	}), "isolated_worktree overlap missing: %+v", advMain.Overlaps)
 }
 
 func TestWorkspaceBusJSONLPersistenceAndHashChain(t *testing.T) {
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
-	dataDir := t.TempDir()
+	h := newTestHarness(t)
+	ev1, err := h.mgr.WorkspaceNote(WorkspaceNoteRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-1", Kind: "contract", Title: "Contract 1", Body: "body 1"})
+	noErr(t, err, "note 1")
+	ev2, err := h.mgr.WorkspaceMessage(WorkspaceMessageRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-1", To: "all", Intent: "fyi", Text: "msg 2"})
+	noErr(t, err, "msg 2")
+	wantTrue(t, ev2.PrevSHA256 == ev1.EntrySHA256 && ev2.EntrySHA256 != "", "broken hash chain")
 
-	ls1 := newFakeSwarmLS()
-	mgr1, err := NewManager(ls1, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager 1: %v", err)
-	}
-	ev1, err := mgr1.WorkspaceNote(WorkspaceNoteRequest{
-		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-1",
-		Kind: "contract", Title: "Contract 1", Body: "body 1",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceNote 1: %v", err)
-	}
-	ev2, err := mgr1.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-1",
-		To: "all", Intent: "fyi", Text: "msg 2",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceMessage 2: %v", err)
-	}
-	if ev2.PrevSHA256 != ev1.EntrySHA256 || ev2.EntrySHA256 == "" {
-		t.Fatalf("broken hash chain: ev1=%q ev2.prev=%q ev2.hash=%q", ev1.EntrySHA256, ev2.PrevSHA256, ev2.EntrySHA256)
-	}
-	mgr1.Close()
-
-	// Reopen Manager on same dataDir and verify persisted events + chain continuation.
-	ls2 := newFakeSwarmLS()
-	mgr2, err := NewManager(ls2, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager 2: %v", err)
-	}
-	defer mgr2.Close()
-
+	mgr2 := h.reopen()
 	readRes, err := mgr2.WorkspaceRead(WorkspaceReadRequest{WorkspaceURIs: []string{wsURI}})
-	if err != nil || len(readRes.Events) != 2 || readRes.HeadSeq != 2 {
-		t.Fatalf("expected 2 reloaded events, got %+v err=%v", readRes, err)
-	}
-	ev3, err := mgr2.WorkspaceMessage(WorkspaceMessageRequest{
-		WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-2",
-		To: "all", Intent: "fyi", Text: "msg 3 after restart",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceMessage 3: %v", err)
-	}
-	if ev3.Seq != 3 || ev3.PrevSHA256 != ev2.EntrySHA256 {
-		t.Fatalf("expected Seq=3 linked to ev2 hash %q, got seq=%d prev=%q", ev2.EntrySHA256, ev3.Seq, ev3.PrevSHA256)
-	}
+	noErr(t, err, "read")
+	wantTrue(t, len(readRes.Events) == 2 && readRes.HeadSeq == 2, "readRes=%+v", readRes)
+	ev3, err := mgr2.WorkspaceMessage(WorkspaceMessageRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-persist-2", To: "all", Intent: "fyi", Text: "msg 3"})
+	noErr(t, err, "msg 3")
+	wantTrue(t, ev3.Seq == 3 && ev3.PrevSHA256 == ev2.EntrySHA256, "ev3=%+v", ev3)
 }
 
 func TestWorkspaceBusRecordFileEditBroadcastUsesSessionID(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
+	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
+	h := newTestHarness(t, withMesh())
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-
-	fakeMesh := &fakeWorkspaceMeshDispatcher{}
-	mgr.SetWorkspaceMeshDispatcher(fakeMesh)
-
-	// 1. Labeled solo session calling RecordFileEdit must broadcast its SessionID (not Label) with Removed=false.
-	solo, err := mgr.WorkspaceJoin(WorkspaceJoinRequest{
-		WorkspaceURIs: []string{wsURI},
-		CallerConvID:  "conv-labeled-solo-99",
-		Label:         "human-friendly-label",
-	})
-	if err != nil {
-		t.Fatalf("WorkspaceJoin: %v", err)
-	}
-	if _, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: "conv-labeled-solo-99",
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_b.go"),
-	}); err != nil {
-		t.Fatalf("RecordFileEdit labeled solo: %v", err)
-	}
-
-	waitForCondition(t, 2*time.Second, "labeled solo soft-claim lease delta", func() bool {
-		fakeMesh.mu.Lock()
-		defer fakeMesh.mu.Unlock()
-		for _, d := range fakeMesh.deltas {
-			if d.SessionID == "human-friendly-label" {
-				t.Errorf("unexpected lease delta keyed by solo Label instead of SessionID: %+v", d)
-				return true
+	waitDelta := func(msg, badSess, sessID, kind, title, path string) {
+		waitFor(t, 2*time.Second, msg, func() bool {
+			h.mesh.mu.Lock()
+			defer h.mesh.mu.Unlock()
+			for _, d := range h.mesh.deltas {
+				wantTrue(t, d.SessionID != badSess, "delta keyed by %q: %+v", badSess, d)
+				if d.SessionID == sessID && !d.Removed && d.Kind == kind && d.Title == title && slices.Equal(d.SoftPaths, []string{path}) {
+					return true
+				}
 			}
-			if d.SessionID == solo.SessionID && !d.Removed && d.Kind == "solo" && d.Title == "human-friendly-label" && len(d.SoftPaths) == 1 && d.SoftPaths[0] == "file_b.go" {
-				return true
-			}
-		}
-		return false
-	})
+			return false
+		})
+	}
+	solo, err := h.mgr.WorkspaceJoin(WorkspaceJoinRequest{WorkspaceURIs: []string{wsURI}, CallerConvID: "conv-labeled-solo-99", Label: "human-friendly-label"})
+	noErr(t, err, "join")
+	recFileEdit(t, h.mgr, repoDir, "conv-labeled-solo-99", "file_b.go")
+	waitDelta("labeled solo soft-claim lease delta", "human-friendly-label", solo.SessionID, "solo", "human-friendly-label", "file_b.go")
 
-	// 2. Out-of-lease enrolled worker calling RecordFileEdit must also broadcast s.SessionID (not swarmID/member) with Removed=false.
-	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title:             "Worker Swarm",
-		GoalPurpose:       "Test out-of-lease broadcast",
-		CoordinatorConvID: "conv-coord-bcast",
-		WorkspaceURIs:     []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	if _, err := mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
-		SwarmID:      snap.SwarmID,
-		CallerConvID: "conv-coord-bcast",
-		Members: []SpawnMemberRequest{
-			{Name: "w1", Role: RoleWorker, Brief: "worker"},
-			{Name: "v1", Role: RoleVerifier, Brief: "verifier", StartParked: true},
-		},
-	}); err != nil {
-		t.Fatalf("SpawnMembersMixed: %v", err)
-	}
-	cur, _ := mgr.GetSwarm(snap.SwarmID)
-	w1Conv := cur.Members["w1"].ConversationID
-	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-bcast",
-		Name: "t_a", Purpose: "own file_a", OwnedPaths: []string{"file_a.go"}, Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	if _, err := mgr.ClaimTask(ClaimTaskRequest{
-		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-bcast",
-		TaskName: "t_a", Assignee: "w1", Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("ClaimTask: %v", err)
-	}
-	adv, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: w1Conv,
-		WorkspacePaths: []string{repoDir},
-		EditedPath:     filepath.Join(repoDir, "file_b.go"),
-	})
-	if err != nil || adv == nil || !adv.OutsideOwnedPath || !adv.NoticePosted {
-		t.Fatalf("expected outside-owned overlap notice for worker edit on file_b.go, got adv=%+v err=%v", adv, err)
-	}
-	wantLabel := snap.SwarmID + "/w1"
-	wantSessPrefix := "conv:" + shortStr(w1Conv, 8)
-	waitForCondition(t, 2*time.Second, "out-of-lease worker soft-claim lease delta", func() bool {
-		fakeMesh.mu.Lock()
-		defer fakeMesh.mu.Unlock()
-		for _, d := range fakeMesh.deltas {
-			if d.SessionID == wantLabel {
-				t.Errorf("unexpected lease delta keyed by worker label %q instead of SessionID: %+v", wantLabel, d)
-				return true
-			}
-			if d.SessionID == wantSessPrefix && !d.Removed && d.Title == wantLabel && len(d.SoftPaths) == 1 && d.SoftPaths[0] == "file_b.go" {
-				return true
-			}
-		}
-		return false
-	})
+	f := initWSSwarm(h, "conv-coord-bcast", "Worker Swarm", "Test out-of-lease broadcast", wsURI)
+	ownFileTask(f, "w1", "v1", "t_a", "file_a.go")
+	w1Conv := f.conv("w1")
 
-	// 3. Verify overlap_notice FromSession uses routable SessionID (with display label in FromLabel).
-	readRes, err := mgr.WorkspaceRead(WorkspaceReadRequest{
-		WorkspaceURIs: []string{wsURI},
-		Kind:          WorkspaceEventOverlapNotice,
-	})
-	if err != nil || len(readRes.Events) == 0 {
-		t.Fatalf("expected overlap_notice event, got %+v err=%v", readRes, err)
-	}
+	adv := recFileEdit(t, h.mgr, repoDir, w1Conv, "file_b.go")
+	wantTrue(t, adv != nil && adv.OutsideOwnedPath && adv.NoticePosted, "adv=%+v", adv)
+	wantLabel, wantSessPrefix := f.id+"/w1", "conv:"+shortStr(w1Conv, 8)
+	waitDelta("out-of-lease worker soft-claim lease delta", wantLabel, wantSessPrefix, "solo", wantLabel, "file_b.go")
+
+	readRes, err := h.mgr.WorkspaceRead(WorkspaceReadRequest{WorkspaceURIs: []string{wsURI}, Kind: WorkspaceEventOverlapNotice})
+	noErr(t, err, "overlap read")
+	wantTrue(t, len(readRes.Events) > 0, "expected overlap_notice")
 	lastEv := readRes.Events[len(readRes.Events)-1]
-	if lastEv.FromSession != wantSessPrefix || lastEv.FromLabel != wantLabel {
-		t.Fatalf("expected overlap_notice FromSession=%q FromLabel=%q, got FromSession=%q FromLabel=%q",
-			wantSessPrefix, wantLabel, lastEv.FromSession, lastEv.FromLabel)
-	}
+	wantTrue(t, lastEv.FromSession == wantSessPrefix && lastEv.FromLabel == wantLabel, "FromSession=%q FromLabel=%q", lastEv.FromSession, lastEv.FromLabel)
 }
 
 func TestWorkspaceBusRemoteMessageIsolationAndSpoofBinding(t *testing.T) {
-	ctx := context.Background()
-	repoA := initWorkspaceTestRepo(t)
-	repoB := initWorkspaceTestRepo(t)
-	// Ensure repoB has a distinct root commit so repo_fingerprint differs from repoA.
-	if err := os.WriteFile(filepath.Join(repoB, "unique_b.txt"), []byte("repo-b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("git", "add", "unique_b.txt")
-	cmd.Dir = repoB
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git add repoB: %v\n%s", err, string(out))
-	}
-	cmd = exec.Command("git", "commit", "--amend", "--no-edit")
-	cmd.Dir = repoB
-	cmd.Env = append(os.Environ(), "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git commit amend repoB: %v\n%s", err, string(out))
-	}
+	repoA, repoB := initTestGitRepo(t), initTestGitRepo(t)
+	writeTestFile(t, filepath.Join(repoB, "unique_b.txt"), "repo-b\n")
+	gitRun(t, repoB, "add", "unique_b.txt")
+	gitRun(t, repoB, "commit", "--amend", "--no-edit")
 
-	ls := newFakeSwarmLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-
-	snapA, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "RepoA Swarm", GoalPurpose: "A", CoordinatorConvID: "conv-a", WorkspaceURIs: []string{"file://" + repoA},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	// Spawn a worktree worker in repoA so two local rooms share repoA's repo_fingerprint.
-	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: "conv-a", Name: "wt1", Role: RoleWorker, Workspace: WorkspaceWorktree, Brief: "wt", StartParked: true,
-	}); err != nil {
-		t.Fatalf("SpawnMember wt1: %v", err)
-	}
-	snapB, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "RepoB Swarm", GoalPurpose: "B", CoordinatorConvID: "conv-b", WorkspaceURIs: []string{"file://" + repoB},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
-	stA, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoA})
-	stB, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoB})
-	if stA.RepoFingerprint == "" || stB.RepoFingerprint == "" || stA.RepoFingerprint == stB.RepoFingerprint {
-		t.Fatalf("expected distinct fingerprints: A=%q B=%q", stA.RepoFingerprint, stB.RepoFingerprint)
-	}
+	h := newTestHarness(t)
+	fA := initWSSwarm(h, "conv-a", "RepoA Swarm", "A", "file://"+repoA)
+	fA.spawn("wt1", RoleWorker, "", func(r *SpawnMemberRequest) { r.Workspace = WorkspaceWorktree; r.StartParked = true })
+	fB := initWSSwarm(h, "conv-b", "RepoB Swarm", "B", "file://"+repoB)
+	stA, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoA})
+	noErr(t, err, "stA")
+	stB, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoB})
+	noErr(t, err, "stB")
+	wantTrue(t, stA.RepoFingerprint != "" && stB.RepoFingerprint != "" && stA.RepoFingerprint != stB.RepoFingerprint, "fps: %q vs %q", stA.RepoFingerprint, stB.RepoFingerprint)
 
 	authPeer := "peerauth1234567890"
-	authPrefix := shortStr(authPeer, 12)
-	// 1. Remote message authenticated to repoA targeting repoB's swarmID must NOT cross repo_fingerprint boundary.
-	if err := mgr.IngestRemoteWorkspaceMessage(authPeer, "pub-auth", WorkspaceEvent{
-		RepoFingerprint: stA.RepoFingerprint,
-		FromSession:     "peer:victim999999:swm-spoof",
-		ToSession:       snapB.SwarmID,
-		Intent:          "fyi",
-		Body:            "cross-repo probe",
-		OriginMsgID:     "msg-cross-repo-1",
-	}); err != nil {
-		t.Fatalf("IngestRemoteWorkspaceMessage cross-repo: %v", err)
-	}
-	boardB, _, _ := mgr.ReadBoard(snapB.SwarmID, "conv-b", 0, "", "", "", 50)
-	for _, b := range boardB {
-		if b.Action == "workspace_peer_message" {
-			t.Fatalf("remote message crossed repo_fingerprint into repoB swarm: %+v", b)
-		}
-	}
+	noErr(t, h.mgr.IngestRemoteWorkspaceMessage(authPeer, "pub-auth", WorkspaceEvent{
+		RepoFingerprint: stA.RepoFingerprint, FromSession: "peer:victim999999:swm-spoof", ToSession: fB.id, Intent: "fyi", Body: "cross-repo probe", OriginMsgID: "msg-cross-repo-1",
+	}), "cross-repo")
+	boardB, _, _ := h.mgr.ReadBoard(fB.id, "conv-b", 0, "", "", "", 50)
+	wantTrue(t, !slices.ContainsFunc(boardB, func(b BoardEntry) bool { return b.Action == "workspace_peer_message" }), "crossed repo boundary")
 
-	// 2. Spoofed peer prefix is forced under authenticated peerPrefix, and multi-worktree repoA receives exactly 1 board card.
-	if err := mgr.IngestRemoteWorkspaceMessage(authPeer, "pub-auth", WorkspaceEvent{
-		RepoFingerprint: stA.RepoFingerprint,
-		FromSession:     "peer:victim999999:swm-spoof",
-		ToSession:       "all",
-		Intent:          "fyi",
-		Body:            "dedup and prefix check",
-		OriginMsgID:     "msg-dedup-1",
-	}); err != nil {
-		t.Fatalf("IngestRemoteWorkspaceMessage repoA: %v", err)
-	}
-	boardA, _, _ := mgr.ReadBoard(snapA.SwarmID, "conv-a", 0, "", "", "", 50)
+	noErr(t, h.mgr.IngestRemoteWorkspaceMessage(authPeer, "pub-auth", WorkspaceEvent{
+		RepoFingerprint: stA.RepoFingerprint, FromSession: "peer:victim999999:swm-spoof", ToSession: "all", Intent: "fyi", Body: "dedup and prefix check", OriginMsgID: "msg-dedup-1",
+	}), "repoA")
+	boardA, _, _ := h.mgr.ReadBoard(fA.id, "conv-a", 0, "", "", "", 50)
+	wantAuthor := "peer:peer:" + shortStr(authPeer, 12) + ":peer:victim999999:swm-spoof"
 	count := 0
 	for _, b := range boardA {
 		if b.Action == "workspace_peer_message" {
 			count++
-			wantAuthor := "peer:peer:" + authPrefix + ":peer:victim999999:swm-spoof"
-			if b.Author != wantAuthor {
-				t.Fatalf("expected spoofed FromSession bound to %q, got %q", wantAuthor, b.Author)
-			}
+			wantEq(t, b.Author, wantAuthor, "spoof bound author")
 		}
 	}
-	if count != 1 {
-		t.Fatalf("expected exactly 1 workspace_peer_message card across repoA + linked worktree, got %d", count)
-	}
+	wantEq(t, count, 1, "dedup across worktree")
 }
 
 func TestWorkspaceBusVersionMonotonicAcrossRestart(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
-	wsURI := "file://" + repoDir
-	dataDir := t.TempDir()
-	soloConv := "conv-solo-restart"
-
-	mgr1, err := NewManager(newFakeSwarmLS(), dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager 1: %v", err)
-	}
-	if _, err := mgr1.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Swarm Pre-Restart", GoalPurpose: "A", CoordinatorConvID: "conv-a", WorkspaceURIs: []string{wsURI},
-	}); err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	// Pump room version well past initial hydration count and persist seen shard.
+	repoDir := initTestGitRepo(t)
+	wsURI, soloConv := "file://"+repoDir, "conv-solo-restart"
+	h := newTestHarness(t)
+	h.initSwarm("conv-a", "Swarm Pre-Restart", "A", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{wsURI} })
 	for i := 0; i < 40; i++ {
-		if _, err := mgr1.WorkspaceClaim(WorkspaceClaimRequest{
-			WSKey: repoDir, CallerConvID: "conv-churn", Paths: []string{"file_b.go"},
-		}); err != nil {
-			t.Fatalf("WorkspaceClaim %d: %v", i, err)
-		}
+		noErr(t, drop(h.mgr.WorkspaceClaim(WorkspaceClaimRequest{WSKey: repoDir, CallerConvID: "conv-churn", Paths: []string{"file_b.go"}})), "claim")
 	}
-	if got := mgr1.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 0); got == "" {
-		t.Fatal("expected initial PreInvocation context before restart")
-	}
-	seenBefore, ok, err := activeconv.ReadWorkspaceSeen(dataDir, soloConv)
-	if err != nil || !ok {
-		t.Fatalf("expected persisted seen shard before restart, ok=%v err=%v", ok, err)
-	}
-	normKey := activeconv.NormalizeWorkspaceKey(repoDir)
-	prevVer := seenBefore.Versions[normKey]
-	if prevVer == 0 {
-		t.Fatalf("expected non-zero persisted version in seen shard: %+v", seenBefore)
-	}
-	mgr1.Close()
+	wantTrue(t, h.mgr.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 0) != "", "initial delta")
+	seenBefore, ok, err := activeconv.ReadWorkspaceSeen(h.dir, soloConv)
+	wantTrue(t, err == nil && ok, "seenBefore ok=%v err=%v", ok, err)
+	prevVer := seenBefore.Versions[activeconv.NormalizeWorkspaceKey(repoDir)]
+	wantTrue(t, prevVer > 0, "prevVer=0")
 
-	// Restart Manager on same dataDir and initialize a second sibling swarm.
-	mgr2, err := NewManager(newFakeSwarmLS(), dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager 2: %v", err)
-	}
-	defer mgr2.Close()
-
-	snapB, err := mgr2.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Swarm Post-Restart", GoalPurpose: "B", CoordinatorConvID: "conv-b", WorkspaceURIs: []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
-	marker, ok, err := activeconv.ReadWorkspaceMarker(dataDir, repoDir)
-	if err != nil || !ok {
-		t.Fatalf("expected marker after restart, ok=%v err=%v", ok, err)
-	}
-	if marker.Version <= prevVer {
-		t.Fatalf("room version regressed across restart: marker.Version=%d <= seen=%d", marker.Version, prevVer)
-	}
-	delta := mgr2.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 1)
-	if delta == "" || !strings.Contains(delta, snapB.SwarmID) {
-		t.Fatalf("expected non-empty PreInvocation delta containing %s after restart, got: %q", snapB.SwarmID, delta)
-	}
+	mgr2 := h.reopen()
+	fB := h.initSwarm("conv-b", "Swarm Post-Restart", "B", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{wsURI} })
+	marker, ok, err := activeconv.ReadWorkspaceMarker(h.dir, repoDir)
+	wantTrue(t, err == nil && ok && marker.Version > prevVer, "marker=%+v prev=%d err=%v", marker, prevVer, err)
+	wantContains(t, mgr2.BuildPreInvocationDeltaWithWorkspace(soloConv, "", []string{repoDir}, 1), fB.id, "post-restart delta")
 }
 
 func TestWorkspaceBusIdenticalRemoteAnnounceNoVersionBump(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
-	wsURI := "file://" + repoDir
-	dataDir := t.TempDir()
-
-	mgr, err := NewManager(newFakeSwarmLS(), dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
+	repoDir := initTestGitRepo(t)
+	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC()))
+	h.initSwarm("conv-local", "Local Swarm", "Local", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{"file://" + repoDir} })
+	status := func() *WorkspaceStatusReport {
+		st, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
+		noErr(t, err, "status")
+		return st
 	}
-	defer mgr.Close()
-
-	var clockMu sync.Mutex
-	now := time.Now().UTC()
-	mgr.watchdog.Stop()
-	mgr.SetLineageClockForTests(func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	})
-
-	if _, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Local Swarm", GoalPurpose: "Local", CoordinatorConvID: "conv-local", WorkspaceURIs: []string{wsURI},
-	}); err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	st0, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
+	st0 := status()
 	peerNum := "peerrefresh1234567890"
+	sendAnn := func(seq uint64, paths ...string) {
+		h.mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-r", RemoteWorkspaceAnnounce{
+			HostLabel: "laptop", RepoFingerprint: st0.RepoFingerprint, Branch: "main", HeadSHA: "abc123",
+			Sessions: func() []RemoteWorkspaceSession {
+				if len(paths) == 0 {
+					return nil
+				}
+				return []RemoteWorkspaceSession{{SessionID: "swm-r1", Kind: "swarm", Title: "Remote", Branch: "main", HeadSHA: "abc123", WritePaths: paths, LeaseSeq: seq}}
+			}(),
+		})
+	}
+	sendAnn(0)
+	wantEq(t, status().Version, st0.Version, "empty announce version")
+	sendAnn(1, "file_b.go", "file_a.go")
+	st1 := status()
+	wantTrue(t, st1.Version > st0.Version && len(st1.Remotes) == 1, "st1=%+v", st1)
+	h.advance(30 * time.Second)
+	sendAnn(1, "file_a.go", "file_b.go")
+	st2 := status()
+	wantTrue(t, st2.Version == st1.Version && st2.Remotes[0].ExpiresAt.After(st1.Remotes[0].ExpiresAt), "st2=%+v", st2)
+	sendAnn(2, "file_c.go")
+	wantTrue(t, status().Version > st2.Version, "changed remote must bump")
 
-	// Empty announce for unknown peer must not bump room version.
-	mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-r", RemoteWorkspaceAnnounce{
-		HostLabel: "laptop", RepoFingerprint: st0.RepoFingerprint,
-	})
-	stEmpty, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
-	if stEmpty.Version != st0.Version {
-		t.Fatalf("empty announce bumped version from %d to %d", st0.Version, stEmpty.Version)
-	}
-
-	// First non-empty announce bumps version once.
-	mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-r", RemoteWorkspaceAnnounce{
-		HostLabel:       "laptop",
-		RepoFingerprint: st0.RepoFingerprint,
-		Branch:          "main",
-		HeadSHA:         "abc123",
-		Sessions: []RemoteWorkspaceSession{
-			{SessionID: "swm-r1", Kind: "swarm", Title: "Remote", Branch: "main", HeadSHA: "abc123", WritePaths: []string{"file_b.go", "file_a.go"}, LeaseSeq: 1},
-		},
-	})
-	st1, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
-	if st1.Version <= st0.Version || len(st1.Remotes) != 1 {
-		t.Fatalf("first announce should bump version: before=%d after=%d remotes=%d", st0.Version, st1.Version, len(st1.Remotes))
-	}
-	exp1 := st1.Remotes[0].ExpiresAt
-
-	// Advance clock 30s and re-ingest identical projection (with reordered WritePaths): TTL refreshes, version unchanged.
-	clockMu.Lock()
-	now = now.Add(30 * time.Second)
-	clockMu.Unlock()
-	mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-r", RemoteWorkspaceAnnounce{
-		HostLabel:       "laptop",
-		RepoFingerprint: st0.RepoFingerprint,
-		Branch:          "main",
-		HeadSHA:         "abc123",
-		Sessions: []RemoteWorkspaceSession{
-			{SessionID: "swm-r1", Kind: "swarm", Title: "Remote", Branch: "main", HeadSHA: "abc123", WritePaths: []string{"file_a.go", "file_b.go"}, LeaseSeq: 1},
-		},
-	})
-	st2, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
-	if st2.Version != st1.Version {
-		t.Fatalf("identical 30s TTL refresh announce bumped version from %d to %d", st1.Version, st2.Version)
-	}
-	if !st2.Remotes[0].ExpiresAt.After(exp1) {
-		t.Fatalf("expected ExpiresAt to refresh past %v, got %v", exp1, st2.Remotes[0].ExpiresAt)
-	}
-
-	// Mutating a leased path DOES bump version.
-	mgr.IngestRemoteWorkspaceAnnounce(peerNum, "pub-r", RemoteWorkspaceAnnounce{
-		HostLabel:       "laptop",
-		RepoFingerprint: st0.RepoFingerprint,
-		Branch:          "main",
-		HeadSHA:         "abc123",
-		Sessions: []RemoteWorkspaceSession{
-			{SessionID: "swm-r1", Kind: "swarm", Title: "Remote", Branch: "main", HeadSHA: "abc123", WritePaths: []string{"file_c.go"}, LeaseSeq: 2},
-		},
-	})
-	st3, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
-	if st3.Version <= st2.Version {
-		t.Fatalf("changed remote announce must bump version: before=%d after=%d", st2.Version, st3.Version)
-	}
-
-	// ExportLocalWorkspaceAnnounces is strictly read-only on LeaseSeq (N2).
-	a1 := mgr.ExportLocalWorkspaceAnnounces()
-	a2 := mgr.ExportLocalWorkspaceAnnounces()
-	if len(a1) != 1 || len(a2) != 1 || a1[0].Sessions[0].LeaseSeq != a2[0].Sessions[0].LeaseSeq {
-		t.Fatalf("ExportLocalWorkspaceAnnounces mutated LeaseSeq across read-only calls: %d vs %d",
-			a1[0].Sessions[0].LeaseSeq, a2[0].Sessions[0].LeaseSeq)
-	}
+	a1, a2 := h.mgr.ExportLocalWorkspaceAnnounces(), h.mgr.ExportLocalWorkspaceAnnounces()
+	wantTrue(t, len(a1) == 1 && len(a2) == 1 && a1[0].Sessions[0].LeaseSeq == a2[0].Sessions[0].LeaseSeq, "LeaseSeq mutated")
 }
 
 func TestWorkspaceBusRemoteWakeRateLimitKeyedByHost(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
-	wsURI := "file://" + repoDir
-	dataDir := t.TempDir()
-
-	ls := newFakeSwarmLS()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-	mgr.watchdog.Stop()
-	mgr.waker.SetDebounce(5 * time.Millisecond)
+	repoDir := initTestGitRepo(t)
+	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC()))
+	h.mgr.waker.SetDebounce(5 * time.Millisecond)
 	const wakeCap = 3
-	mgr.SetPeerWakeRateLimitForTests(wakeCap, time.Minute)
-
-	var clockMu sync.Mutex
-	now := time.Now().UTC()
-	mgr.watchdog.Stop()
-	mgr.SetLineageClockForTests(func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	})
-
-	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Target Swarm", GoalPurpose: "Guard wakes", CoordinatorConvID: "conv-coord-rl", WorkspaceURIs: []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
+	h.mgr.SetPeerWakeRateLimitForTests(wakeCap, time.Minute)
+	h.initSwarm("conv-coord-rl", "Target Swarm", "Guard wakes", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{"file://" + repoDir} })
 	soloConv := "conv-solo-rl"
-	if _, err := mgr.WorkspaceJoin(WorkspaceJoinRequest{
-		WSKey: repoDir, CallerConvID: soloConv, Label: "solo-rl",
-	}); err != nil {
-		t.Fatalf("WorkspaceJoin: %v", err)
-	}
-	st, _ := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
-	peerNum := "peerflood1234567890ab"
+	noErr(t, drop(h.mgr.WorkspaceJoin(WorkspaceJoinRequest{WSKey: repoDir, CallerConvID: soloConv, Label: "solo-rl"})), "join")
+	stFP, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
+	noErr(t, err, "status")
+	fp := stFP.RepoFingerprint
 
 	for i := 0; i < 20; i++ {
-		if err := mgr.IngestRemoteWorkspaceMessage(peerNum, "pub-flood", WorkspaceEvent{
-			RepoFingerprint: st.RepoFingerprint,
-			Kind:            workspaceEventCompactionBoundary, // also verifies N3 kind whitelist
-			FromSession:     fmt.Sprintf("rotating-sess-%02d", i),
-			ToSession:       "all",
-			Intent:          "request_reply",
-			ThreadID:        fmt.Sprintf("rotating-thread-%02d", i),
-			TTLHops:         2,
-			Body:            fmt.Sprintf("flood message %d", i),
-			OriginMsgID:     fmt.Sprintf("flood-orig-%02d", i),
-		}); err != nil {
-			t.Fatalf("IngestRemoteWorkspaceMessage %d: %v", i, err)
-		}
+		noErr(t, h.mgr.IngestRemoteWorkspaceMessage("peerflood1234567890ab", "pub-flood", WorkspaceEvent{
+			RepoFingerprint: fp, Kind: workspaceEventCompactionBoundary, FromSession: fmt.Sprintf("rotating-sess-%02d", i),
+			ToSession: "all", Intent: "request_reply", ThreadID: fmt.Sprintf("rotating-thread-%02d", i), TTLHops: 2,
+			Body: fmt.Sprintf("flood message %d", i), OriginMsgID: fmt.Sprintf("flood-orig-%02d", i),
+		}), "flood")
 		if i < 5 {
-			// Wait past the 5ms wake debounce on early sends so we test rate limiting, not debounce coalescing.
 			time.Sleep(15 * time.Millisecond)
 		}
 	}
 	time.Sleep(40 * time.Millisecond)
+	wantTrue(t, len(h.ls.sentFor("conv-coord-rl")) >= 1 && len(h.ls.sentFor("conv-coord-rl")) <= wakeCap, "swarm wakes")
+	wantTrue(t, len(h.ls.sentFor(soloConv)) >= 1 && len(h.ls.sentFor(soloConv)) <= wakeCap, "solo wakes")
 
-	if got := len(ls.sentFor("conv-coord-rl")); got == 0 || got > wakeCap {
-		t.Fatalf("expected swarm wakes in [1, %d] despite rotating remote FromSession, got %d", wakeCap, got)
-	}
-	if got := len(ls.sentFor(soloConv)); got == 0 || got > wakeCap {
-		t.Fatalf("expected solo wakes in [1, %d] despite rotating remote FromSession, got %d", wakeCap, got)
-	}
-	// Verify N3: compaction_boundary kind injected by remote sender was coerced to WorkspaceEventMessage and visible on read.
-	res, err := mgr.WorkspaceRead(WorkspaceReadRequest{WSKey: repoDir, Limit: 50})
-	if err != nil || len(res.Events) != 20 {
-		t.Fatalf("expected all 20 remote messages visible (not hidden as compaction_boundary), got len=%d err=%v", len(res.Events), err)
-	}
-	if res.Events[0].Kind != WorkspaceEventMessage {
-		t.Fatalf("expected coerced Kind=%q, got %q", WorkspaceEventMessage, res.Events[0].Kind)
-	}
-	// Verify B3: single host bucket in soloWakeLog and pruned by reapWorkspaceBus after wake window expires.
+	res, err := h.mgr.WorkspaceRead(WorkspaceReadRequest{WSKey: repoDir, Limit: 50})
+	noErr(t, err, "read")
+	wantTrue(t, len(res.Events) == 20 && res.Events[0].Kind == WorkspaceEventMessage, "coerced events: %+v", res.Events)
+
 	normKey := activeconv.NormalizeWorkspaceKey(repoDir)
-	mgr.wsBus.mu.Lock()
-	bucketsBefore := len(mgr.wsBus.rooms[normKey].soloWakeLog)
-	mgr.wsBus.mu.Unlock()
-	if bucketsBefore != 1 {
-		t.Fatalf("expected exactly 1 host-keyed bucket in soloWakeLog, got %d", bucketsBefore)
-	}
-	clockMu.Lock()
-	now = now.Add(2 * time.Minute)
-	clockMu.Unlock()
-	mgr.reapWorkspaceBus(now)
-	mgr.wsBus.mu.Lock()
-	bucketsAfter := len(mgr.wsBus.rooms[normKey].soloWakeLog)
-	mgr.wsBus.mu.Unlock()
-	if bucketsAfter != 0 {
-		t.Fatalf("expected soloWakeLog pruned to 0 entries after wake window, got %d", bucketsAfter)
-	}
-	_ = snap
+	h.mgr.wsBus.mu.Lock()
+	bucketsBefore := len(h.mgr.wsBus.rooms[normKey].soloWakeLog)
+	h.mgr.wsBus.mu.Unlock()
+	wantEq(t, bucketsBefore, 1, "soloWakeLog bucketsBefore")
+	h.advance(2 * time.Minute)
+	h.mgr.reapWorkspaceBus(h.now())
+	h.mgr.wsBus.mu.Lock()
+	bucketsAfter := len(h.mgr.wsBus.rooms[normKey].soloWakeLog)
+	h.mgr.wsBus.mu.Unlock()
+	wantEq(t, bucketsAfter, 0, "soloWakeLog bucketsAfter")
 }
 
 func TestWorkspaceBusLastTouchedDirtyAttribution(t *testing.T) {
-	ctx := context.Background()
-	repoDir := initWorkspaceTestRepo(t)
-	wsURI := "file://" + repoDir
-	normKey := activeconv.NormalizeWorkspaceKey(repoDir)
-	dataDir := t.TempDir()
+	repoDir := initTestGitRepo(t)
+	wsURI, normKey := "file://"+repoDir, activeconv.NormalizeWorkspaceKey(repoDir)
+	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	f := h.initSwarm("conv-coord-touch", "Touch Swarm", "Track settled touches", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{wsURI} })
+	ownFileTask(f, "w1", "v1", "t_a", "file_a.go")
+	writeTestFile(t, filepath.Join(repoDir, "file_a.go"), "package demo\n// by w1\n")
+	recFileEdit(t, h.mgr, repoDir, f.conv("w1"), "file_a.go")
 
-	ls := newFakeSwarmLS()
-	mgr, err := NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	defer mgr.Close()
-	mgr.watchdog.Stop()
+	noErr(t, drop(h.mgr.WorkspaceJoin(WorkspaceJoinRequest{WSKey: repoDir, CallerConvID: "conv-solo-release", Label: "solo-one", Paths: []string{"file_b.go"}})), "join solo1")
+	writeTestFile(t, filepath.Join(repoDir, "file_b.go"), "package demo\n// by solo1\n")
+	noErr(t, drop(h.mgr.WorkspaceRelease(WorkspaceReleaseRequest{WSKey: repoDir, CallerConvID: "conv-solo-release", Paths: []string{"file_b.go"}})), "release solo1")
+	noErr(t, drop(h.mgr.WorkspaceJoin(WorkspaceJoinRequest{WSKey: repoDir, CallerConvID: "conv-solo-expire", Label: "solo-two", Paths: []string{"file_c.go"}})), "join solo2")
+	writeTestFile(t, filepath.Join(repoDir, "file_c.go"), "package demo\n// by solo2\n")
+	writeTestFile(t, filepath.Join(repoDir, "never_touched.txt"), "raw\n")
 
-	var clockMu sync.Mutex
-	now := time.Now().UTC().Truncate(time.Second)
-	mgr.SetLineageClockForTests(func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	})
-
-	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
-		Title: "Touch Swarm", GoalPurpose: "Track settled touches", CoordinatorConvID: "conv-coord-touch", WorkspaceURIs: []string{wsURI},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	mems, err := mgr.SpawnMembersMixed(ctx, SpawnMembersMixedRequest{
-		SwarmID:      snap.SwarmID,
-		CallerConvID: "conv-coord-touch",
-		Members: []SpawnMemberRequest{
-			{Name: "w1", Role: RoleWorker, Brief: "edit file_a"},
-			{Name: "v1", Role: RoleVerifier, Brief: "verify", StartParked: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SpawnMembersMixed: %v", err)
-	}
-	var w1Conv string
-	for _, m := range mems {
-		if m.Name == "w1" {
-			w1Conv = m.ConversationID
-		}
-	}
-	if _, err := mgr.CreateTask(CreateTaskRequest{
-		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-touch",
-		Name: "t_a", Purpose: "Edit file_a", OwnedPaths: []string{"file_a.go"}, Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	if _, err := mgr.ClaimTask(ClaimTaskRequest{
-		SwarmID: snap.SwarmID, CallerConvID: "conv-coord-touch", TaskName: "t_a", Assignee: "w1", Witnesses: []string{"v1"},
-	}); err != nil {
-		t.Fatalf("ClaimTask: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_a.go"), []byte("package demo\n// by w1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.RecordFileEdit(FileEditHookRequest{
-		ConversationID: w1Conv, WorkspacePaths: []string{repoDir}, EditedPath: filepath.Join(repoDir, "file_a.go"),
-	}); err != nil {
-		t.Fatalf("RecordFileEdit w1: %v", err)
-	}
-
-	// Solo 1 claims file_b.go and then releases it; Solo 2 edits file_c.go and expires after 16m.
-	solo1 := "conv-solo-release"
-	if _, err := mgr.WorkspaceJoin(WorkspaceJoinRequest{
-		WSKey: repoDir, CallerConvID: solo1, Label: "solo-one", Paths: []string{"file_b.go"},
-	}); err != nil {
-		t.Fatalf("WorkspaceJoin solo1: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_b.go"), []byte("package demo\n// by solo1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.WorkspaceRelease(WorkspaceReleaseRequest{
-		WSKey: repoDir, CallerConvID: solo1, Paths: []string{"file_b.go"},
-	}); err != nil {
-		t.Fatalf("WorkspaceRelease solo1: %v", err)
-	}
-	solo2 := "conv-solo-expire"
-	if _, err := mgr.WorkspaceJoin(WorkspaceJoinRequest{
-		WSKey: repoDir, CallerConvID: solo2, Label: "solo-two", Paths: []string{"file_c.go"},
-	}); err != nil {
-		t.Fatalf("WorkspaceJoin solo2: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "file_c.go"), []byte("package demo\n// by solo2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repoDir, "never_touched.txt"), []byte("raw\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Release swarm task lease directly as if settled, then advance 16m so solo2's soft claim expires.
-	mgr.pathIndex.ReleaseTask(snap.SwarmID, "t_a")
-	clockMu.Lock()
-	now = now.Add(16 * time.Minute)
-	clockMu.Unlock()
-	mgr.reapWorkspaceBus(now)
+	h.mgr.pathIndex.ReleaseTask(f.id, "t_a")
+	h.advance(16 * time.Minute)
+	h.mgr.reapWorkspaceBus(h.now())
 
 	dirtyByPath := func() map[string]WorkspaceDirtyFile {
-		t.Helper()
-		rep, err := mgr.WorkspaceStatus(ctx, WorkspaceStatusRequest{WSKey: repoDir})
-		if err != nil {
-			t.Fatalf("WorkspaceStatus: %v", err)
-		}
+		rep, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoDir})
+		noErr(t, err, "WorkspaceStatus")
 		out := make(map[string]WorkspaceDirtyFile, len(rep.DirtyFiles))
 		for _, df := range rep.DirtyFiles {
 			out[df.Path] = df
@@ -1606,48 +570,25 @@ func TestWorkspaceBusLastTouchedDirtyAttribution(t *testing.T) {
 	}
 
 	got := dirtyByPath()
-	wantOwnerA := snap.SwarmID + "/@w1"
-	if df := got["file_a.go"]; df.Scope != "last_touched" || len(df.Owners) != 1 || df.Owners[0] != wantOwnerA || df.LastTouchedAt == nil {
-		t.Fatalf("file_a.go = %+v, want last_touched owner %q", df, wantOwnerA)
-	}
-	if df := got["file_b.go"]; df.Scope != "last_touched" || len(df.Owners) != 1 || !strings.Contains(df.Owners[0], "solo-one") || df.LastTouchedAt == nil {
-		t.Fatalf("file_b.go = %+v, want last_touched solo-one", df)
-	}
-	if df := got["file_c.go"]; df.Scope != "last_touched" || len(df.Owners) != 1 || !strings.Contains(df.Owners[0], "solo-two") || df.LastTouchedAt == nil {
-		t.Fatalf("file_c.go = %+v, want last_touched solo-two", df)
-	}
-	if df := got["never_touched.txt"]; df.Scope != "unattributed" || len(df.Owners) != 1 || df.Owners[0] != "unattributed" {
-		t.Fatalf("never_touched.txt = %+v, want unattributed", df)
-	}
+	wantOwnerA := f.id + "/@w1"
+	wantTrue(t, got["file_a.go"].Scope == "last_touched" && slices.Equal(got["file_a.go"].Owners, []string{wantOwnerA}) && got["file_a.go"].LastTouchedAt != nil, "file_a=%+v", got["file_a.go"])
+	wantTrue(t, got["file_b.go"].Scope == "last_touched" && len(got["file_b.go"].Owners) == 1 && strings.Contains(got["file_b.go"].Owners[0], "solo-one") && got["file_b.go"].LastTouchedAt != nil, "file_b=%+v", got["file_b.go"])
+	wantTrue(t, got["file_c.go"].Scope == "last_touched" && len(got["file_c.go"].Owners) == 1 && strings.Contains(got["file_c.go"].Owners[0], "solo-two") && got["file_c.go"].LastTouchedAt != nil, "file_c=%+v", got["file_c.go"])
+	wantTrue(t, got["never_touched.txt"].Scope == "unattributed" && slices.Equal(got["never_touched.txt"].Owners, []string{"unattributed"}), "never=%+v", got["never_touched.txt"])
 
-	// Simulate dag-runner restart clearing in-memory recentTouches: settled/non-unclaimed swarm task owned_paths still attribute file_a.go.
-	mgr.wsBus.mu.Lock()
-	clear(mgr.wsBus.rooms[normKey].recentTouches)
-	mgr.wsBus.mu.Unlock()
-	gotAfterRestart := dirtyByPath()
-	if df := gotAfterRestart["file_a.go"]; df.Scope != "last_touched" || len(df.Owners) != 1 || df.Owners[0] != wantOwnerA {
-		t.Fatalf("file_a.go after clearing recentTouches = %+v, want retroactive last_touched %q", df, wantOwnerA)
-	}
+	h.mgr.wsBus.mu.Lock()
+	clear(h.mgr.wsBus.rooms[normKey].recentTouches)
+	h.mgr.wsBus.mu.Unlock()
+	gotAfter := dirtyByPath()
+	wantTrue(t, gotAfter["file_a.go"].Scope == "last_touched" && slices.Equal(gotAfter["file_a.go"].Owners, []string{wantOwnerA}), "retroactive=%+v", gotAfter["file_a.go"])
 
-	// Active soft claim takes precedence over last_touched.
-	if _, err := mgr.WorkspaceClaim(WorkspaceClaimRequest{
-		WSKey: repoDir, CallerConvID: "conv-active-override", Paths: []string{"file_a.go"},
-	}); err != nil {
-		t.Fatalf("WorkspaceClaim override: %v", err)
-	}
-	if df := dirtyByPath()["file_a.go"]; df.Scope != "local_soft" {
-		t.Fatalf("expected active local_soft to override last_touched, got %+v", df)
-	}
+	noErr(t, drop(h.mgr.WorkspaceClaim(WorkspaceClaimRequest{WSKey: repoDir, CallerConvID: "conv-active-override", Paths: []string{"file_a.go"}})), "override")
+	wantEq(t, dirtyByPath()["file_a.go"].Scope, "local_soft", "active override")
 
-	// Past defaultRecentTouchTTL (2h+), both in-memory touches and settled task fallback expire back to unattributed.
-	clockMu.Lock()
-	now = now.Add(defaultRecentTouchTTL + time.Minute)
-	clockMu.Unlock()
-	mgr.reapWorkspaceBus(now)
-	gotExpired := dirtyByPath()
+	h.advance(defaultRecentTouchTTL + time.Minute)
+	h.mgr.reapWorkspaceBus(h.now())
+	gotExp := dirtyByPath()
 	for _, p := range []string{"file_a.go", "file_b.go", "file_c.go"} {
-		if df := gotExpired[p]; df.Scope != "unattributed" {
-			t.Fatalf("expected %s expired to unattributed after 2h TTL, got %+v", p, df)
-		}
+		wantEq(t, gotExp[p].Scope, "unattributed", "expired "+p)
 	}
 }

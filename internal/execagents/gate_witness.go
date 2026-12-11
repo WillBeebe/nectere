@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,37 +19,29 @@ import (
 )
 
 const (
-	defaultCheckTimeout   = 60 * time.Second
-	maxCheckOutputBytes   = 8192
-	maxAssessmentOutBytes = 4000
+	defaultCheckTimeout = 60 * time.Second
+	maxCheckOutputBytes = 8192
 )
 
 // GateCheckSpec describes one deterministic pass/fail verification check.
 type GateCheckSpec struct {
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"` // command | file_exists | artifact_check | json_valid
-	Required        *bool    `json:"required,omitempty"`
-	Argv            []string `json:"argv,omitempty"`
-	WorkDir         string   `json:"work_dir,omitempty"`
-	TimeoutSeconds  int      `json:"timeout_seconds,omitempty"`
-	ExpectedExit    int      `json:"expected_exit,omitempty"`
-	Path            string   `json:"path,omitempty"`
-	Slot            string   `json:"slot,omitempty"`
-	MinBytes        int      `json:"min_bytes,omitempty"`
-	MaxBytes        int      `json:"max_bytes,omitempty"`
-	MaxLines        int      `json:"max_lines,omitempty"`
-	ExpectedSHA256  string   `json:"expected_sha256,omitempty"`
-	MustContain     []string `json:"must_contain,omitempty"`
-	MustNotContain  []string `json:"must_not_contain,omitempty"`
-	RequiredKeys    []string `json:"required_keys,omitempty"`
-	InlineContent   string   `json:"inline_content,omitempty"`
-}
-
-func (c GateCheckSpec) isRequired() bool {
-	if c.Required == nil {
-		return true
-	}
-	return *c.Required
+	Name           string   `json:"name"`
+	Kind           string   `json:"kind"`
+	Required       *bool    `json:"required,omitempty"`
+	Argv           []string `json:"argv,omitempty"`
+	WorkDir        string   `json:"work_dir,omitempty"`
+	TimeoutSeconds int      `json:"timeout_seconds,omitempty"`
+	ExpectedExit   int      `json:"expected_exit,omitempty"`
+	Path           string   `json:"path,omitempty"`
+	Slot           string   `json:"slot,omitempty"`
+	MinBytes       int      `json:"min_bytes,omitempty"`
+	MaxBytes       int      `json:"max_bytes,omitempty"`
+	MaxLines       int      `json:"max_lines,omitempty"`
+	ExpectedSHA256 string   `json:"expected_sha256,omitempty"`
+	MustContain    []string `json:"must_contain,omitempty"`
+	MustNotContain []string `json:"must_not_contain,omitempty"`
+	RequiredKeys   []string `json:"required_keys,omitempty"`
+	InlineContent  string   `json:"inline_content,omitempty"`
 }
 
 // GateWitnessPayload configures a single deterministic witness verification turn.
@@ -88,291 +81,186 @@ type GateWitnessResult struct {
 	Results         []GateCheckResult `json:"results"`
 }
 
-// GateWitnessEngine implements Core-20 Agent "zero-token-gate-witness":
-// a deterministic pass/fail check runner that submits Ed25519-backed
-// nex_witness_review verdicts via the sidecar without consuming LLM tokens.
+// GateWitnessEngine implements Core-20 Agent "zero-token-gate-witness".
 type GateWitnessEngine struct {
-	// DefaultCommandRunner can be overridden in tests to avoid spawning real subprocesses.
-	CommandRunner func(ctx context.Context, argv []string, workDir string, timeout time.Duration) (exitCode int, output string, err error)
+	CommandRunner func(ctx context.Context, argv []string, workDir string, timeout time.Duration) (int, string, error)
 }
 
 // NewGateWitnessEngine constructs a deterministic gate-witness engine.
 func NewGateWitnessEngine() *GateWitnessEngine {
-	return &GateWitnessEngine{
-		CommandRunner: runSanitizedCommand,
-	}
+	return &GateWitnessEngine{CommandRunner: runSanitizedCommand}
 }
 
 func (e *GateWitnessEngine) Name() string { return "zero-token-gate-witness" }
-
 func (e *GateWitnessEngine) Capabilities() []string {
 	return []string{"command_check", "file_exists", "artifact_check", "json_valid", "nex_witness_review"}
 }
 
 func (e *GateWitnessEngine) HandleTurn(ctx context.Context, client SidecarClient, auth activeconv.ExecAuthEnvelope, req TurnRequest) (TurnResponse, error) {
-	var payload GateWitnessPayload
-	if err := decodePayloadOrPrompt(req, &payload); err != nil {
-		return TurnResponse{Action: "error", Summary: "invalid gate-witness payload"}, fmt.Errorf("gate-witness: parse payload: %w", err)
+	payload, _, errResp, err := parseTurnAndNow[GateWitnessPayload](req, "gate-witness", nil, nil)
+	if err != nil {
+		return errResp, err
 	}
-	swarmID := firstNonEmpty(payload.SwarmID, req.SwarmID, auth.SwarmID)
-	taskName := firstNonEmpty(payload.TaskName, req.TaskName)
-	baseDir := firstNonEmpty(payload.WorkDir, req.WorkspaceRoot, auth.WorkspaceRoot)
-
-	// Fail closed if no checks were specified so a gate witness can never rubber-stamp approval.
+	swarmID, taskName, baseDir := firstNonEmpty(payload.SwarmID, req.SwarmID, auth.SwarmID), firstNonEmpty(payload.TaskName, req.TaskName), firstNonEmpty(payload.WorkDir, req.WorkspaceRoot, auth.WorkspaceRoot)
 	if len(payload.Checks) == 0 {
-		return TurnResponse{Action: "fail_closed", Summary: "no deterministic checks specified"}, errors.New("gate-witness: at least one check is required (fail closed)")
+		return failClosed("gate-witness", "at least one check is required")
 	}
 
 	results := make([]GateCheckResult, 0, len(payload.Checks))
-	passedAllRequired := true
-	passedCount := 0
-	failedCount := 0
-	mcpCalls := 0
-
+	passedAllRequired, passedCount, failedCount, mcpCalls := true, 0, 0, 0
 	for idx, chk := range payload.Checks {
-		name := strings.TrimSpace(chk.Name)
-		if name == "" {
-			name = fmt.Sprintf("check_%d", idx+1)
-		}
-		res, calls := e.runOneCheck(ctx, client, swarmID, taskName, baseDir, name, chk)
+		res, calls := e.runOneCheck(ctx, client, swarmID, taskName, baseDir, firstNonEmpty(chk.Name, fmt.Sprintf("check_%d", idx+1)), chk)
 		mcpCalls += calls
 		results = append(results, res)
 		if res.Passed {
 			passedCount++
 		} else {
 			failedCount++
-			if res.Required {
-				passedAllRequired = false
-			}
+			passedAllRequired = passedAllRequired && !res.Required
 		}
 	}
 
-	dissent := !passedAllRequired
-	assessment := formatGateAssessment(taskName, passedCount, len(results), results, payload.ChallengeNote)
-
-	submitReview := client != nil && taskName != ""
-	if payload.SubmitReview != nil {
-		submitReview = *payload.SubmitReview
+	dissent, assessment := !passedAllRequired, formatGateAssessment(taskName, passedCount, len(results), results, payload.ChallengeNote)
+	out := GateWitnessResult{
+		SwarmID: swarmID, TaskName: taskName, Passed: passedAllRequired, Dissent: dissent,
+		ChecksTotal: len(results), ChecksPassed: passedCount, ChecksFailed: failedCount, Assessment: assessment, Results: results,
 	}
-	reviewSubmitted := false
-	if submitReview {
-		if client == nil {
-			return TurnResponse{Action: "error", Summary: "sidecar client unavailable for nex_witness_review"}, errors.New("gate-witness: sidecar client required to submit nex_witness_review")
+	if derefOr(payload.SubmitReview, client != nil && taskName != "") {
+		if client == nil || taskName == "" {
+			return TurnResponse{Action: "error", Summary: "sidecar client and task_name required for nex_witness_review"}, errors.New("gate-witness: sidecar client and task_name required to submit nex_witness_review")
 		}
-		if taskName == "" {
-			return TurnResponse{Action: "error", Summary: "task_name required for nex_witness_review"}, errors.New("gate-witness: task_name required to submit nex_witness_review")
-		}
-		reviewArgs := map[string]any{
-			"task_name":  taskName,
-			"dissent":    dissent,
-			"assessment": assessment,
-		}
-		if swarmID != "" {
-			reviewArgs["swarm_id"] = swarmID
-		}
-		park := req.Park
-		if payload.Park != nil {
-			park = *payload.Park
-		}
-		if park {
-			reviewArgs["park"] = true
-		}
-		if _, err := client.CallMCP(ctx, "nex_witness_review", reviewArgs); err != nil {
-			out := GateWitnessResult{
-				SwarmID:         swarmID,
-				TaskName:        taskName,
-				Passed:          passedAllRequired,
-				Dissent:         dissent,
-				ChecksTotal:     len(results),
-				ChecksPassed:    passedCount,
-				ChecksFailed:    failedCount,
-				ReviewSubmitted: false,
-				Assessment:      assessment,
-				Results:         results,
-			}
+		if err := postWitnessReview(ctx, client, swarmID, taskName, dissent, assessment, derefOr(payload.Park, req.Park)); err != nil {
 			return TurnResponse{Action: "review_failed", Summary: "deterministic checks ran but nex_witness_review failed", Data: out, MCPCalls: mcpCalls + 1}, err
 		}
 		mcpCalls++
-		reviewSubmitted = true
+		out.ReviewSubmitted = true
 	}
 
 	action := "approve"
 	if dissent {
 		action = "dissent"
 	}
-	summary := fmt.Sprintf("gate-witness %s on %s (%d/%d checks passed, review_submitted=%v)",
-		action, firstNonEmpty(taskName, "<local>"), passedCount, len(results), reviewSubmitted)
-
 	return TurnResponse{
-		Action:  action,
-		Summary: summary,
-		Data: GateWitnessResult{
-			SwarmID:         swarmID,
-			TaskName:        taskName,
-			Passed:          passedAllRequired,
-			Dissent:         dissent,
-			ChecksTotal:     len(results),
-			ChecksPassed:    passedCount,
-			ChecksFailed:    failedCount,
-			ReviewSubmitted: reviewSubmitted,
-			Assessment:      assessment,
-			Results:         results,
-		},
-		MCPCalls: mcpCalls,
+		Action: action, Data: out, MCPCalls: mcpCalls,
+		Summary: fmt.Sprintf("gate-witness %s on %s (%d/%d checks passed, review_submitted=%v)", action, firstNonEmpty(taskName, "<local>"), passedCount, len(results), out.ReviewSubmitted),
 	}, nil
 }
 
-func (e *GateWitnessEngine) runOneCheck(ctx context.Context, client SidecarClient, swarmID, taskName, baseDir, name string, chk GateCheckSpec) (GateCheckResult, int) {
+func (e *GateWitnessEngine) runOneCheck(ctx context.Context, client SidecarClient, swarmID, taskName, baseDir, name string, chk GateCheckSpec) (res GateCheckResult, mcpCalls int) {
 	start := time.Now()
+	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
 	kind := strings.ToLower(strings.TrimSpace(chk.Kind))
-	res := GateCheckResult{
-		Name:     name,
-		Kind:     kind,
-		Required: chk.isRequired(),
-	}
-	mcpCalls := 0
+	res = GateCheckResult{Name: name, Kind: kind, Required: derefOr(chk.Required, true)}
 
+	var content, okDetail string
+	var err error
 	switch kind {
 	case "command":
 		if len(chk.Argv) == 0 || strings.TrimSpace(chk.Argv[0]) == "" {
 			res.Detail = "command check requires non-empty argv"
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
+			return
 		}
-		workDir, err := resolveSafePath(baseDir, chk.WorkDir)
-		if err != nil {
-			res.Detail = err.Error()
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
-		}
-		timeout := defaultCheckTimeout
-		if chk.TimeoutSeconds > 0 {
-			timeout = time.Duration(chk.TimeoutSeconds) * time.Second
+		workDir, rerr := resolveSafePath(baseDir, chk.WorkDir)
+		if rerr != nil {
+			res.Detail = rerr.Error()
+			return
 		}
 		runner := e.CommandRunner
 		if runner == nil {
 			runner = runSanitizedCommand
 		}
-		exitCode, out, err := runner(ctx, chk.Argv, workDir, timeout)
-		res.ExitCode = exitCode
-		res.Output = truncateString(out, 1024)
 		var exitErr *exec.ExitError
+		res.ExitCode, content, err = runner(ctx, chk.Argv, workDir, time.Duration(posOr(chk.TimeoutSeconds, int(defaultCheckTimeout/time.Second)))*time.Second)
+		res.Output = truncateString(content, 1024)
 		if err != nil && !errors.As(err, &exitErr) {
 			res.Detail = err.Error()
-		} else if exitCode != chk.ExpectedExit {
-			res.Detail = fmt.Sprintf("exit_code=%d want=%d", exitCode, chk.ExpectedExit)
-		} else if assertErr := evaluateContentAssertions(out, chk); assertErr != nil {
-			res.Detail = assertErr.Error()
-		} else {
-			res.Passed = true
-			res.Detail = fmt.Sprintf("exit_code=%d ok", exitCode)
+			return
 		}
-
+		if res.ExitCode != chk.ExpectedExit {
+			res.Detail = fmt.Sprintf("exit_code=%d want=%d", res.ExitCode, chk.ExpectedExit)
+			return
+		}
+		err = nil // Non-zero exit matching ExpectedExit still returns *exec.ExitError; clear before content assertions.
+		okDetail = fmt.Sprintf("exit_code=%d ok", res.ExitCode)
 	case "file_exists":
-		target, err := resolveSafePath(baseDir, chk.Path)
-		if err != nil || target == "" {
-			if err != nil {
-				res.Detail = err.Error()
-			} else {
-				res.Detail = "file_exists check requires path"
-			}
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
-		}
-		info, err := os.Stat(target)
-		if err != nil {
-			res.Detail = fmt.Sprintf("stat %q: %v", chk.Path, err)
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
-		}
-		if info.IsDir() {
-			res.Detail = fmt.Sprintf("path %q is a directory, want file", chk.Path)
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
-		}
-		raw, err := os.ReadFile(target)
-		if err != nil {
-			res.Detail = fmt.Sprintf("read %q: %v", chk.Path, err)
-			res.DurationMs = time.Since(start).Milliseconds()
-			return res, 0
-		}
-		if assertErr := evaluateContentAssertions(string(raw), chk); assertErr != nil {
-			res.Detail = assertErr.Error()
-		} else {
-			res.Passed = true
-			res.Detail = fmt.Sprintf("file %q verified (%d bytes)", chk.Path, len(raw))
-		}
-
+		content, err = readWorkspaceFile(baseDir, chk.Path, true)
+		okDetail = fmt.Sprintf("file %q verified (%d bytes)", chk.Path, len(content))
 	case "artifact_check", "json_valid":
-		var content string
-		if chk.InlineContent != "" {
-			content = chk.InlineContent
-		} else if chk.Path != "" {
-			target, err := resolveSafePath(baseDir, chk.Path)
-			if err != nil {
-				res.Detail = err.Error()
-				res.DurationMs = time.Since(start).Milliseconds()
-				return res, 0
-			}
-			raw, err := os.ReadFile(target)
-			if err != nil {
-				res.Detail = fmt.Sprintf("read %q: %v", chk.Path, err)
-				res.DurationMs = time.Since(start).Milliseconds()
-				return res, 0
-			}
-			content = string(raw)
-		} else {
-			if client == nil || taskName == "" {
-				res.Detail = "artifact_check requires inline_content, path, or sidecar client + task_name"
-				res.DurationMs = time.Since(start).Milliseconds()
-				return res, 0
-			}
-			args := map[string]any{"task_name": taskName}
-			if swarmID != "" {
-				args["swarm_id"] = swarmID
-			}
-			if strings.TrimSpace(chk.Slot) != "" {
-				args["slot"] = strings.TrimSpace(chk.Slot)
-			}
-			callRes, err := client.CallMCP(ctx, "nex_artifact_read", args)
-			mcpCalls++
-			if err != nil {
-				res.Detail = fmt.Sprintf("nex_artifact_read: %v", err)
-				res.DurationMs = time.Since(start).Milliseconds()
-				return res, mcpCalls
-			}
-			content = extractArtifactText(callRes)
-		}
-
-		if kind == "json_valid" {
+		var calls int
+		content, calls, err = loadArtifactContent(ctx, client, swarmID, taskName, baseDir, chk)
+		mcpCalls += calls
+		if err == nil && kind == "json_valid" {
 			var parsed map[string]any
-			if err := json.Unmarshal([]byte(content), &parsed); err != nil {
-				res.Detail = fmt.Sprintf("invalid JSON object: %v", err)
-				res.DurationMs = time.Since(start).Milliseconds()
-				return res, mcpCalls
-			}
-			for _, rk := range chk.RequiredKeys {
-				if _, ok := parsed[rk]; !ok {
-					res.Detail = fmt.Sprintf("missing required JSON key %q", rk)
-					res.DurationMs = time.Since(start).Milliseconds()
-					return res, mcpCalls
+			if err = json.Unmarshal([]byte(content), &parsed); err != nil {
+				err = fmt.Errorf("invalid JSON object: %w", err)
+			} else {
+				for _, rk := range chk.RequiredKeys {
+					if _, ok := parsed[rk]; !ok {
+						err = fmt.Errorf("missing required JSON key %q", rk)
+						break
+					}
 				}
 			}
 		}
-
-		if assertErr := evaluateContentAssertions(content, chk); assertErr != nil {
-			res.Detail = assertErr.Error()
-		} else {
-			res.Passed = true
-			res.Detail = fmt.Sprintf("%s verified (%d bytes)", kind, len(content))
-		}
-
+		okDetail = fmt.Sprintf("%s verified (%d bytes)", kind, len(content))
 	default:
 		res.Detail = fmt.Sprintf("unsupported check kind %q", chk.Kind)
+		return
 	}
+	if err == nil {
+		err = evaluateContentAssertions(content, chk)
+	}
+	if err != nil {
+		res.Detail = err.Error()
+		return
+	}
+	res.Passed, res.Detail = true, okDetail
+	return
+}
 
-	res.DurationMs = time.Since(start).Milliseconds()
-	return res, mcpCalls
+func loadArtifactContent(ctx context.Context, client SidecarClient, swarmID, taskName, baseDir string, chk GateCheckSpec) (string, int, error) {
+	if chk.InlineContent != "" {
+		return chk.InlineContent, 0, nil
+	}
+	if chk.Path != "" {
+		c, err := readWorkspaceFile(baseDir, chk.Path, false)
+		return c, 0, err
+	}
+	if client == nil || taskName == "" {
+		return "", 0, errors.New("artifact_check requires inline_content, path, or sidecar client + task_name")
+	}
+	args := map[string]any{"task_name": taskName}
+	setIfNonEmpty(args, "swarm_id", swarmID)
+	setIfNonEmpty(args, "slot", strings.TrimSpace(chk.Slot))
+	callRes, err := client.CallMCP(ctx, "nex_artifact_read", args)
+	if err != nil {
+		return "", 1, fmt.Errorf("nex_artifact_read: %w", err)
+	}
+	return extractArtifactText(callRes), 1, nil
+}
+
+func readWorkspaceFile(baseDir, path string, requireNonDir bool) (string, error) {
+	target, err := resolveSafePath(baseDir, path)
+	if err != nil {
+		return "", err
+	}
+	if target == "" {
+		return "", errors.New("file_exists check requires path")
+	}
+	if requireNonDir {
+		info, err := os.Stat(target)
+		if err != nil {
+			return "", fmt.Errorf("stat %q: %w", path, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("path %q is a directory, want file", path)
+		}
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return "", fmt.Errorf("read %q: %w", path, err)
+	}
+	return string(raw), nil
 }
 
 func evaluateContentAssertions(content string, chk GateCheckSpec) error {
@@ -383,15 +271,13 @@ func evaluateContentAssertions(content string, chk GateCheckSpec) error {
 		return fmt.Errorf("size %d > max_bytes %d", len(content), chk.MaxBytes)
 	}
 	if chk.MaxLines > 0 {
-		lines := countLines(content)
-		if lines > chk.MaxLines {
+		if lines := countLines(content); lines > chk.MaxLines {
 			return fmt.Errorf("lines %d > max_lines %d", lines, chk.MaxLines)
 		}
 	}
 	if wantHash := strings.ToLower(strings.TrimSpace(chk.ExpectedSHA256)); wantHash != "" {
 		sum := sha256.Sum256([]byte(content))
-		got := hex.EncodeToString(sum[:])
-		if got != wantHash {
+		if got := hex.EncodeToString(sum[:]); got != wantHash {
 			return fmt.Errorf("sha256 mismatch: got %s want %s", got, wantHash)
 		}
 	}
@@ -411,17 +297,10 @@ func evaluateContentAssertions(content string, chk GateCheckSpec) error {
 func runSanitizedCommand(ctx context.Context, argv []string, workDir string, timeout time.Duration) (int, string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	if workDir != "" {
-		cmd.Dir = workDir
-	}
-	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
-	var buf limitedBuffer
-	buf.limit = maxCheckOutputBytes
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-
+	cmd.Dir, cmd.Env = workDir, activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
+	buf := limitedBuffer{limit: maxCheckOutputBytes}
+	cmd.Stdout, cmd.Stderr = &buf, &buf
 	err := cmd.Run()
 	if err == nil {
 		return 0, buf.String(), nil
@@ -437,8 +316,7 @@ func runSanitizedCommand(ctx context.Context, argv []string, workDir string, tim
 }
 
 func resolveSafePath(baseDir, relOrAbs string) (string, error) {
-	base := strings.TrimSpace(baseDir)
-	p := strings.TrimSpace(relOrAbs)
+	base, p := strings.TrimSpace(baseDir), strings.TrimSpace(relOrAbs)
 	if p == "" {
 		return base, nil
 	}
@@ -449,54 +327,38 @@ func resolveSafePath(baseDir, relOrAbs string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid base dir: %w", err)
 	}
-	var target string
-	if filepath.IsAbs(p) {
-		target = filepath.Clean(p)
-	} else {
+	target := filepath.Clean(p)
+	if !filepath.IsAbs(p) {
 		target = filepath.Clean(filepath.Join(absBase, p))
 	}
-	rel, err := filepath.Rel(absBase, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if escapesRoot(absBase, target) {
 		return "", fmt.Errorf("path %q escapes workspace root %q", relOrAbs, absBase)
 	}
-
-	// Enforce symlink containment so symlinks inside workspace_root cannot escape it.
 	evalBase := absBase
-	if resolvedBase, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
-		evalBase = resolvedBase
+	if resolved, rerr := filepath.EvalSymlinks(absBase); rerr == nil {
+		evalBase = resolved
 	}
-	evalTarget, ok := evalPathOrExistingParent(target)
-	if ok {
-		evalRel, rerr := filepath.Rel(evalBase, evalTarget)
-		if rerr != nil || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("path %q escapes workspace root %q via symlink", relOrAbs, absBase)
+	// Resolve deepest existing parent so symlinks inside workspace_root cannot escape it.
+	for cur, tail := target, []string(nil); ; cur = filepath.Dir(cur) {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(tail)
+			if escapesRoot(evalBase, filepath.Join(append([]string{resolved}, tail...)...)) {
+				return "", fmt.Errorf("path %q escapes workspace root %q via symlink", relOrAbs, absBase)
+			}
+			break
 		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
 	}
 	return target, nil
 }
 
-func evalPathOrExistingParent(target string) (string, bool) {
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		return resolved, true
-	}
-	cur := target
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", false
-		}
-		tail = append(tail, filepath.Base(cur))
-		if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
-			parts := make([]string, 0, len(tail)+1)
-			parts = append(parts, resolvedParent)
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
-			}
-			return filepath.Join(parts...), true
-		}
-		cur = parent
-	}
+func escapesRoot(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func extractArtifactText(res *MCPCallResult) string {
@@ -521,24 +383,19 @@ func extractArtifactText(res *MCPCallResult) string {
 func formatGateAssessment(taskName string, passed, total int, results []GateCheckResult, note string) string {
 	var b strings.Builder
 	verdict := "APPROVE"
-	if passed < total {
-		for _, r := range results {
-			if r.Required && !r.Passed {
-				verdict = "DISSENT"
-				break
-			}
-		}
+	if slices.ContainsFunc(results, func(r GateCheckResult) bool { return r.Required && !r.Passed }) {
+		verdict = "DISSENT"
 	}
 	fmt.Fprintf(&b, "%s (zero-token-gate-witness): %d/%d checks passed for %s.", verdict, passed, total, firstNonEmpty(taskName, "target"))
-	if strings.TrimSpace(note) != "" {
-		fmt.Fprintf(&b, " %s", strings.TrimSpace(note))
+	if n := strings.TrimSpace(note); n != "" {
+		b.WriteString(" " + n)
 	}
 	for _, r := range results {
-		status := "PASS"
-		if !r.Passed {
-			status = "FAIL"
+		st := "FAIL"
+		if r.Passed {
+			st = "PASS"
 		}
-		fmt.Fprintf(&b, "\n- [%s] %s (%s, %dms): %s", status, r.Name, r.Kind, r.DurationMs, r.Detail)
+		fmt.Fprintf(&b, "\n- [%s] %s (%s, %dms): %s", st, r.Name, r.Kind, r.DurationMs, r.Detail)
 	}
 	return truncateString(b.String(), maxAssessmentOutBytes)
 }
@@ -553,14 +410,9 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	if l.limit <= 0 {
 		return l.buf.Write(p)
 	}
-	remain := l.limit - l.buf.Len()
-	if remain > 0 {
-		if len(p) <= remain {
-			_, _ = l.buf.Write(p)
-		} else {
-			_, _ = l.buf.Write(p[:remain])
-			l.truncated = true
-		}
+	if remain := max(l.limit-l.buf.Len(), 0); remain > 0 {
+		_, _ = l.buf.Write(p[:min(len(p), remain)])
+		l.truncated = l.truncated || len(p) > remain
 	} else {
 		l.truncated = true
 	}
@@ -578,28 +430,5 @@ func countLines(s string) int {
 	if s == "" {
 		return 0
 	}
-	n := strings.Count(s, "\n")
-	if !strings.HasSuffix(s, "\n") {
-		n++
-	}
-	return n
-}
-
-func truncateString(s string, max int) string {
-	if max <= 0 || len(s) <= max {
-		return s
-	}
-	if max <= 3 {
-		return s[:max]
-	}
-	return s[:max-3] + "..."
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
+	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
 }

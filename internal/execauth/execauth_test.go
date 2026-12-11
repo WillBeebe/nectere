@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -17,436 +18,211 @@ const (
 	testKey2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
-func TestIssuer_MintAndVerifyRoundTrip(t *testing.T) {
+func check(t *testing.T, cond bool, format string, args ...any) {
+	t.Helper()
+	if !cond {
+		t.Fatalf(format, args...)
+	}
+}
+
+func mustIssuer(t *testing.T, key string, now func() time.Time) *Issuer {
+	t.Helper()
+	iss, err := NewIssuerWithClock(key, now)
+	check(t, err == nil, "NewIssuerWithClock: %v", err)
+	return iss
+}
+
+func mustMint(t *testing.T, iss *Issuer, swarm, member, role, pub string, ttl time.Duration, gen uint64) (string, Claims) {
+	t.Helper()
+	tok, claims, err := iss.Mint(MintRequest{SwarmID: swarm, MemberName: member, Role: role, PublicID: pub, TTL: ttl, Generation: gen})
+	check(t, err == nil, "Mint: %v", err)
+	return tok, claims
+}
+
+func assertErrIs(t *testing.T, err, want error, label string) {
+	t.Helper()
+	check(t, errors.Is(err, want), "%s: got err=%v, want %v", label, err, want)
+}
+
+func assertVerify(t *testing.T, iss *Issuer, tok string, wantErr error, label string) {
+	t.Helper()
+	_, err := iss.Verify(tok)
+	assertErrIs(t, err, wantErr, label)
+}
+
+func TestIssuer_MintVerifyAndScope(t *testing.T) {
 	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	iss, err := NewIssuerWithClock(testKey1, func() time.Time { return now })
-	if err != nil {
-		t.Fatalf("NewIssuerWithClock: %v", err)
-	}
-
-	tok, minted, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-123",
-		MemberName: "gate-witness-1",
-		Role:       "verifier",
-		PublicID:   "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-		TTL:        5 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("Mint: %v", err)
-	}
-	if !IsExecToken(tok) {
-		t.Fatalf("expected IsExecToken=true for %q", tok)
-	}
-	if minted.ConversationID != "exec:swm-123:gate-witness-1" {
-		t.Fatalf("ConversationID = %q, want exec:swm-123:gate-witness-1", minted.ConversationID)
-	}
-
+	iss := mustIssuer(t, testKey1, func() time.Time { return now })
+	tok, minted := mustMint(t, iss, "swm-123", "gate-witness-1", "verifier", "a1b2c3d4e5f60718293a4b5c6d7e8f90", 5*time.Minute, 0)
+	check(t, IsExecToken(tok) && minted.ConversationID == "exec:swm-123:gate-witness-1", "minted=%+v", minted)
 	got, err := iss.Verify(tok)
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-	if got != minted {
-		t.Fatalf("verified claims mismatch:\n got=%+v\nwant=%+v", got, minted)
-	}
-
-	// VerifyForMember succeeds on exact match and fails closed on any scope mismatch.
-	if _, err := iss.VerifyForMember(tok, "swm-123", "gate-witness-1", "verifier", minted.PublicID); err != nil {
-		t.Fatalf("VerifyForMember exact: %v", err)
-	}
-	for _, tc := range []struct {
-		name                             string
-		swarmID, member, role, publicID string
-	}{
+	check(t, err == nil && got == minted, "Verify: err=%v got=%+v", err, got)
+	_, err = iss.VerifyForMember(tok, "swm-123", "gate-witness-1", "verifier", minted.PublicID)
+	check(t, err == nil, "VerifyForMember: %v", err)
+	for _, tc := range [][5]string{
 		{"wrong_swarm", "swm-other", "gate-witness-1", "verifier", minted.PublicID},
 		{"wrong_member", "swm-123", "other-member", "verifier", minted.PublicID},
 		{"wrong_role", "swm-123", "gate-witness-1", "coordinator", minted.PublicID},
 		{"wrong_pub", "swm-123", "gate-witness-1", "verifier", "deadbeef"},
 	} {
-		if _, err := iss.VerifyForMember(tok, tc.swarmID, tc.member, tc.role, tc.publicID); !errors.Is(err, ErrScopeMismatch) {
-			t.Errorf("%s: got err=%v, want ErrScopeMismatch", tc.name, err)
-		}
+		_, err := iss.VerifyForMember(tok, tc[1], tc[2], tc[3], tc[4])
+		assertErrIs(t, err, ErrScopeMismatch, tc[0])
 	}
-
-	// Stateless VerifyWithKey also verifies cleanly.
 	stateless, err := VerifyWithKey(testKey1, tok, now)
-	if err != nil || stateless != minted {
-		t.Fatalf("VerifyWithKey: err=%v got=%+v", err, stateless)
-	}
+	check(t, err == nil && stateless == minted, "VerifyWithKey: err=%v got=%+v", err, stateless)
+	_, err = VerifyWithKey("short", tok, now)
+	assertErrIs(t, err, ErrMissingKey, "VerifyWithKey short")
 }
 
 func TestIssuer_FailClosedInputsAndTampering(t *testing.T) {
 	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-
-	// Nil / short keys rejected.
-	if _, err := NewIssuer(""); !errors.Is(err, ErrMissingKey) {
-		t.Fatalf("expected ErrMissingKey for empty key, got %v", err)
-	}
-	if _, err := NewIssuer("too-short-15chr"); !errors.Is(err, ErrMissingKey) {
-		t.Fatalf("expected ErrMissingKey for short key, got %v", err)
+	for _, k := range []string{"", "too-short-15chr"} {
+		_, err := NewIssuer(k)
+		assertErrIs(t, err, ErrMissingKey, "NewIssuer:"+k)
 	}
 	var nilIssuer *Issuer
-	if _, err := nilIssuer.Verify("nexexec1.abc.def"); !errors.Is(err, ErrMissingKey) {
-		t.Fatalf("expected ErrMissingKey for nil issuer, got %v", err)
-	}
+	assertVerify(t, nilIssuer, "nexexec1.abc.def", ErrMissingKey, "nilIssuer.Verify")
 
-	iss, err := NewIssuerWithClock(testKey1, func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Missing required claims or invalid TTL rejected on Mint.
-	badReqs := []MintRequest{
+	iss := mustIssuer(t, testKey1, func() time.Time { return now })
+	for idx, r := range []MintRequest{
 		{MemberName: "m", Role: "worker", PublicID: "p"},
 		{SwarmID: "s", Role: "worker", PublicID: "p"},
 		{SwarmID: "s", MemberName: "m", PublicID: "p"},
 		{SwarmID: "s", MemberName: "m", Role: "worker"},
 		{SwarmID: "s\n", MemberName: "m", Role: "worker", PublicID: "p"},
-		{SwarmID: "s", MemberName: "m", Role: "worker", PublicID: "p", TTL: -1 * time.Second},
+		{SwarmID: "s", MemberName: "m", Role: "worker", PublicID: "p", TTL: -time.Second},
 		{SwarmID: "s", MemberName: "m", Role: "worker", PublicID: "p", TTL: MaxTTL + time.Second},
-	}
-	for idx, r := range badReqs {
-		if _, _, err := iss.Mint(r); !errors.Is(err, ErrInvalidClaims) {
-			t.Errorf("badReq[%d]: got err=%v, want ErrInvalidClaims", idx, err)
-		}
+	} {
+		_, _, err := iss.Mint(r)
+		assertErrIs(t, err, ErrInvalidClaims, fmt.Sprintf("badReq[%d]", idx))
 	}
 
-	tok, claims, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-1",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-1",
-		TTL:        10 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tok, claims := mustMint(t, iss, "swm-1", "w1", "worker", "pub-1", 10*time.Minute, 0)
 	parts := strings.Split(tok, ".")
+	claims.Role = "coordinator"
+	tamperedRaw, _ := json.Marshal(claims)
+	assertVerify(t, iss, parts[0]+"."+base64.RawURLEncoding.EncodeToString(tamperedRaw)+"."+parts[2], ErrInvalidSignature, "tampered")
+	assertVerify(t, mustIssuer(t, testKey2, func() time.Time { return now }), tok, ErrInvalidSignature, "wrongKey")
 
-	// Tampered claims payload with original signature -> ErrInvalidSignature.
-	tampered := claims
-	tampered.Role = "coordinator"
-	tamperedRaw, _ := json.Marshal(tampered)
-	tamperedTok := parts[0] + "." + base64.RawURLEncoding.EncodeToString(tamperedRaw) + "." + parts[2]
-	if _, err := iss.Verify(tamperedTok); !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("tampered payload: got %v, want ErrInvalidSignature", err)
+	signRaw := func(raw string) string {
+		enc := base64.RawURLEncoding.EncodeToString([]byte(raw))
+		return TokenPrefix + "." + enc + "." + base64.RawURLEncoding.EncodeToString(computeMAC([]byte(testKey1), enc))
 	}
-
-	// Wrong signing key -> ErrInvalidSignature.
-	otherIss, _ := NewIssuerWithClock(testKey2, func() time.Time { return now })
-	if _, err := otherIss.Verify(tok); !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("wrong key: got %v, want ErrInvalidSignature", err)
+	smuggled := signRaw(fmt.Sprintf(`{"v":1,"jti":"a","swarm_id":"s","member_name":"m","role":"w","public_id":"p","iat":%d,"exp":%d,"admin":true}`, now.Unix(), now.Add(time.Minute).Unix()))
+	badVer := signRaw(fmt.Sprintf(`{"v":99,"jti":"a","swarm_id":"s","member_name":"m","role":"w","public_id":"p","iat":%d,"exp":%d}`, now.Unix(), now.Add(time.Minute).Unix()))
+	for _, tc := range [][2]string{
+		{"empty", ""}, {"lead_ws", " " + tok}, {"trail_nl", tok + "\n"}, {"bad_prefix", "wrongprefix." + parts[1] + "." + parts[2]},
+		{"two_parts", parts[0] + "." + parts[1]}, {"four_parts", tok + ".extra"}, {"padded_b64", parts[0] + "." + parts[1] + "=." + parts[2]},
+		{"short_sig", parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString([]byte("short"))}, {"unknown_field", smuggled},
+	} {
+		assertVerify(t, iss, tc[1], ErrMalformedToken, tc[0])
 	}
-
-	// Malformed formats fail closed.
-	malformed := []string{
-		"",
-		" " + tok,
-		tok + "\n",
-		"wrongprefix." + parts[1] + "." + parts[2],
-		parts[0] + "." + parts[1],
-		parts[0] + "." + parts[1] + "." + parts[2] + ".extra",
-		parts[0] + "." + parts[1] + "=." + parts[2],
-		parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString([]byte("short")),
-	}
-	for _, bad := range malformed {
-		if _, err := iss.Verify(bad); !errors.Is(err, ErrMalformedToken) {
-			t.Errorf("malformed %q: got %v, want ErrMalformedToken", bad, err)
-		}
-	}
-
-	// Unknown JSON fields inside a signed payload fail closed (strict schema).
-	smuggledRaw := []byte(`{"v":1,"jti":"abc","swarm_id":"s","member_name":"m","role":"worker","public_id":"p","iat":` +
-		jsonInt(now.Unix()) + `,"exp":` + jsonInt(now.Add(time.Minute).Unix()) + `,"admin":true}`)
-	smuggledEnc := base64.RawURLEncoding.EncodeToString(smuggledRaw)
-	smuggledSig := base64.RawURLEncoding.EncodeToString(computeMAC([]byte(testKey1), smuggledEnc))
-	if _, err := iss.Verify(TokenPrefix + "." + smuggledEnc + "." + smuggledSig); !errors.Is(err, ErrMalformedToken) {
-		t.Fatalf("smuggled unknown field: got %v, want ErrMalformedToken", err)
-	}
+	assertVerify(t, iss, badVer, ErrUnsupportedVersion, "bad_version")
 }
 
-func TestIssuer_ExpirationAndClockSkew(t *testing.T) {
-	cur := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	iss, err := NewIssuerWithClock(testKey1, func() time.Time { return cur })
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestIssuer_ExpirationClockSkewRotationAndRevocation(t *testing.T) {
+	base := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	cur := base
+	iss := mustIssuer(t, testKey1, func() time.Time { return cur })
 	iss.SetClockSkew(2 * time.Second)
-
-	tok, _, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-exp",
-		MemberName: "pacer",
-		Role:       "worker",
-		PublicID:   "pub-pacer",
-		TTL:        30 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
+	tokExp, _ := mustMint(t, iss, "swm-exp", "pacer", "worker", "pub-pacer", 30*time.Second, 0)
+	for _, tc := range []struct {
+		name    string
+		at      time.Time
+		wantErr error
+	}{
+		{"within_neg_skew", base.Add(-2 * time.Second), nil},
+		{"beyond_neg_skew", base.Add(-4 * time.Second), ErrTokenNotYetValid},
+		{"at_exp_plus_skew", base.Add(32 * time.Second), nil},
+		{"past_exp_plus_skew", base.Add(33 * time.Second), ErrTokenExpired},
+	} {
+		cur = tc.at
+		assertVerify(t, iss, tokExp, tc.wantErr, tc.name)
 	}
 
-	// Within skew before iat still valid; beyond skew fails ErrTokenNotYetValid.
-	cur = cur.Add(-2 * time.Second)
-	if _, err := iss.Verify(tok); err != nil {
-		t.Fatalf("within negative skew: %v", err)
-	}
-	cur = cur.Add(-2 * time.Second)
-	if _, err := iss.Verify(tok); !errors.Is(err, ErrTokenNotYetValid) {
-		t.Fatalf("before iat beyond skew: got %v, want ErrTokenNotYetValid", err)
-	}
-
-	// Exactly at exp+skew still valid; 1s past fails ErrTokenExpired.
-	cur = time.Date(2026, 12, 9, 4, 0, 32, 0, time.UTC)
-	if _, err := iss.Verify(tok); err != nil {
-		t.Fatalf("at exp+skew: %v", err)
-	}
-	cur = cur.Add(1 * time.Second)
-	if _, err := iss.Verify(tok); !errors.Is(err, ErrTokenExpired) {
-		t.Fatalf("after exp+skew: got %v, want ErrTokenExpired", err)
-	}
-}
-
-func TestIssuer_KeyRotationAndRevocation(t *testing.T) {
-	cur := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	iss, err := NewIssuerWithClock(testKey1, func() time.Time { return cur })
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tok1, claims1, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-rot",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		TTL:        10 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Rotate key with 60s grace: old token still verifies during grace, new tokens sign with key2.
-	if err := iss.RotateKey(testKey2, 60*time.Second); err != nil {
-		t.Fatalf("RotateKey: %v", err)
-	}
-	if _, err := iss.Verify(tok1); err != nil {
-		t.Fatalf("old token should verify during grace window: %v", err)
-	}
-	tok2, _, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-rot",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		TTL:        10 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Advance past grace window: tok1 fails closed, tok2 stays valid.
+	cur = base
+	tok1, claims1 := mustMint(t, iss, "swm-rot", "w1", "worker", "pub-w1", 10*time.Minute, 0)
+	check(t, iss.RotateKey(testKey2, 60*time.Second) == nil, "RotateKey failed")
+	assertVerify(t, iss, tok1, nil, "grace verify")
+	tok2, _ := mustMint(t, iss, "swm-rot", "w1", "worker", "pub-w1", 10*time.Minute, 0)
 	cur = cur.Add(61 * time.Second)
-	if _, err := iss.Verify(tok1); !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("old token after grace: got %v, want ErrInvalidSignature", err)
-	}
-	if _, err := iss.Verify(tok2); err != nil {
-		t.Fatalf("new token after grace: %v", err)
-	}
+	assertVerify(t, iss, tok1, ErrInvalidSignature, "after grace")
+	assertVerify(t, iss, tok2, nil, "new key verify")
 
-	// Token-level revocation.
-	tok3, claims3, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-rot",
-		MemberName: "w2",
-		Role:       "verifier",
-		PublicID:   "pub-w2",
-		TTL:        2 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tok3, claims3 := mustMint(t, iss, "swm-rot", "w2", "verifier", "pub-w2", 2*time.Minute, 0)
 	iss.RevokeToken(claims3.TokenID, time.Unix(claims3.ExpiresAt, 0).UTC())
-	if _, err := iss.Verify(tok3); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("revoked jti: got %v, want ErrTokenRevoked", err)
-	}
+	iss.RevokeToken("id-zero-exp", time.Time{})
+	assertVerify(t, iss, tok3, ErrTokenRevoked, "revoked jti")
 
-	// Member revocation + RotateMember (same-second generation bump!).
 	iss.RevokeMember("swm-rot", "w1")
-	if _, err := iss.Verify(tok2); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("revoked member: got %v, want ErrTokenRevoked", err)
-	}
-	if _, _, err := iss.Mint(MintRequest{SwarmID: "swm-rot", MemberName: "w1", Role: "worker", PublicID: "pub-w1"}); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("mint for revoked member must fail: got %v", err)
-	}
-	tokRotated, claimsRotated, err := iss.RotateMember(MintRequest{
-		SwarmID:    "swm-rot",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		TTL:        5 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("RotateMember: %v", err)
-	}
-	if claimsRotated.Generation <= claims1.Generation {
-		t.Fatalf("expected rotated generation > %d, got %d", claims1.Generation, claimsRotated.Generation)
-	}
-	if _, err := iss.Verify(tokRotated); err != nil {
-		t.Fatalf("rotated member token should verify: %v", err)
-	}
-	if _, err := iss.Verify(tok2); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("superseded generation token must stay revoked: got %v", err)
-	}
+	assertVerify(t, iss, tok2, ErrTokenRevoked, "revoked member verify")
+	_, _, err := iss.Mint(MintRequest{SwarmID: "swm-rot", MemberName: "w1", Role: "worker", PublicID: "pub-w1"})
+	assertErrIs(t, err, ErrTokenRevoked, "revoked member mint")
 
-	// Swarm revocation revokes everything in that swarm and blocks new mints.
+	tokRot, claimsRot, err := iss.RotateMember(MintRequest{SwarmID: "swm-rot", MemberName: "w1", Role: "worker", PublicID: "pub-w1", TTL: 5 * time.Minute})
+	check(t, err == nil && claimsRot.Generation > claims1.Generation, "RotateMember: err=%v gen=%d prev=%d", err, claimsRot.Generation, claims1.Generation)
+	assertVerify(t, iss, tokRot, nil, "rotated verify")
+	assertVerify(t, iss, tok2, ErrTokenRevoked, "superseded gen")
+
 	iss.RevokeSwarm("swm-rot")
-	if _, err := iss.Verify(tokRotated); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("revoked swarm token: got %v, want ErrTokenRevoked", err)
-	}
-	if _, _, err := iss.RotateMember(MintRequest{SwarmID: "swm-rot", MemberName: "w1", Role: "worker", PublicID: "pub-w1"}); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("RotateMember on revoked swarm must fail: got %v", err)
-	}
+	assertVerify(t, iss, tokRot, ErrTokenRevoked, "revoked swarm")
+	_, _, err = iss.RotateMember(MintRequest{SwarmID: "swm-rot", MemberName: "w1", Role: "worker", PublicID: "pub-w1"})
+	assertErrIs(t, err, ErrTokenRevoked, "RotateMember revoked swarm")
 
-	// PruneExpiredRevocations cleans expired jti entries.
 	cur = cur.Add(3 * time.Minute)
-	if pruned := iss.PruneExpiredRevocations(); pruned != 1 {
-		t.Fatalf("PruneExpiredRevocations = %d, want 1", pruned)
-	}
-
-	// SetPreviousKey with zero expiry fails closed.
+	check(t, iss.PruneExpiredRevocations() == 1, "PruneExpiredRevocations mismatch")
 	iss.SetPreviousKey(testKey1, time.Time{})
-	if _, err := iss.Verify(tok1); !errors.Is(err, ErrInvalidSignature) {
-		t.Fatalf("SetPreviousKey(zero expiry) must fail closed, got %v", err)
-	}
+	assertVerify(t, iss, tok1, ErrInvalidSignature, "SetPreviousKey(zero)")
 }
 
-func TestIssuer_HighGenerationCannotSurviveRotateOrRevoke(t *testing.T) {
+func TestIssuer_HighGenerationMonotonicityAndHeaders(t *testing.T) {
 	cur := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	iss, err := NewIssuerWithClock(testKey1, func() time.Time { return cur })
-	if err != nil {
-		t.Fatal(err)
+	iss := mustIssuer(t, testKey1, func() time.Time { return cur })
+	req := func(gen uint64) MintRequest {
+		return MintRequest{SwarmID: "swm-gen", MemberName: "w1", Role: "worker", PublicID: "pub-w1", TTL: 5 * time.Minute, Generation: gen}
 	}
 
-	// 1. Mint(gen=5) -> RotateMember -> old gen=5 token MUST be revoked.
-	tokGen5, claimsGen5, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-gen",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		Generation: 5,
-		TTL:        5 * time.Minute,
-	})
-	if err != nil || claimsGen5.Generation != 5 {
-		t.Fatalf("Mint(gen=5): err=%v claims=%+v", err, claimsGen5)
-	}
-	tokRot1, claimsRot1, err := iss.RotateMember(MintRequest{
-		SwarmID:    "swm-gen",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		TTL:        5 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("RotateMember after gen=5: %v", err)
-	}
-	if claimsRot1.Generation <= 5 {
-		t.Fatalf("expected rotated generation > 5, got %d", claimsRot1.Generation)
-	}
-	if _, err := iss.Verify(tokGen5); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("old gen=5 token survived RotateMember: got err=%v, want ErrTokenRevoked", err)
-	}
-	if _, err := iss.Verify(tokRot1); err != nil {
-		t.Fatalf("new rotated token should verify: %v", err)
-	}
+	tokGen5, claimsGen5 := mustMint(t, iss, "swm-gen", "w1", "worker", "pub-w1", 5*time.Minute, 5)
+	check(t, claimsGen5.Generation == 5, "gen=%d, want 5", claimsGen5.Generation)
+	tokRot1, claimsRot1, err := iss.RotateMember(req(0))
+	check(t, err == nil && claimsRot1.Generation > 5, "RotateMember after gen=5: err=%v gen=%d", err, claimsRot1.Generation)
+	assertVerify(t, iss, tokGen5, ErrTokenRevoked, "gen=5 after RotateMember")
+	assertVerify(t, iss, tokRot1, nil, "rot1 verify")
 
-	// 2. Mint(gen=10) -> RevokeMember -> RotateMember -> old gen=10 token MUST NOT resurrect.
-	tokGen10, claimsGen10, err := iss.Mint(MintRequest{
-		SwarmID:    "swm-gen",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		Generation: 10,
-		TTL:        5 * time.Minute,
-	})
-	if err != nil || claimsGen10.Generation != 10 {
-		t.Fatalf("Mint(gen=10): err=%v claims=%+v", err, claimsGen10)
-	}
+	tokGen10, _ := mustMint(t, iss, "swm-gen", "w1", "worker", "pub-w1", 5*time.Minute, 10)
 	iss.RevokeMember("swm-gen", "w1")
-	if _, err := iss.Verify(tokGen10); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("gen=10 token after RevokeMember: got %v, want ErrTokenRevoked", err)
-	}
+	assertVerify(t, iss, tokGen10, ErrTokenRevoked, "gen=10 revoked")
+	_, _, err = iss.RotateMember(MintRequest{SwarmID: "swm-gen", MemberName: "w1", PublicID: "pub-w1"})
+	assertErrIs(t, err, ErrInvalidClaims, "invalid RotateMember")
+	_, _, err = iss.Mint(req(0))
+	assertErrIs(t, err, ErrTokenRevoked, "still revoked after failed RotateMember")
 
-	// 3. Invalid RotateMember (missing Role) MUST NOT clear member revocation state.
-	if _, _, err := iss.RotateMember(MintRequest{SwarmID: "swm-gen", MemberName: "w1", PublicID: "pub-w1"}); !errors.Is(err, ErrInvalidClaims) {
-		t.Fatalf("invalid RotateMember: got %v, want ErrInvalidClaims", err)
-	}
-	if _, _, err := iss.Mint(MintRequest{SwarmID: "swm-gen", MemberName: "w1", Role: "worker", PublicID: "pub-w1"}); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("member should remain revoked after failed RotateMember, got %v", err)
-	}
+	tokRot2, claimsRot2, err := iss.RotateMember(req(0))
+	check(t, err == nil && claimsRot2.Generation > 10, "RotateMember after RevokeMember: err=%v gen=%d", err, claimsRot2.Generation)
+	assertVerify(t, iss, tokGen10, ErrTokenRevoked, "gen=10 resurrected")
+	assertVerify(t, iss, tokRot2, nil, "rot2 verify")
+	_, _, err = iss.Mint(req(math.MaxUint64))
+	assertErrIs(t, err, ErrInvalidClaims, "MaxUint64 gen")
 
-	// Valid RotateMember after RevokeMember advances strictly past gen=10 and keeps gen=10 revoked.
-	tokRot2, claimsRot2, err := iss.RotateMember(MintRequest{
-		SwarmID:    "swm-gen",
-		MemberName: "w1",
-		Role:       "worker",
-		PublicID:   "pub-w1",
-		TTL:        5 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("RotateMember after RevokeMember: %v", err)
-	}
-	if claimsRot2.Generation <= 10 {
-		t.Fatalf("expected rotated generation > 10, got %d", claimsRot2.Generation)
-	}
-	if _, err := iss.Verify(tokGen10); !errors.Is(err, ErrTokenRevoked) {
-		t.Fatalf("old gen=10 token resurrected after RevokeMember+RotateMember: got %v, want ErrTokenRevoked", err)
-	}
-	if _, err := iss.Verify(tokRot2); err != nil {
-		t.Fatalf("fresh rotated token should verify: %v", err)
-	}
-
-	// 4. MaxUint64 generation rejected fail closed to prevent wraparound.
-	if _, _, err := iss.Mint(MintRequest{
-		SwarmID: "swm-gen", MemberName: "w1", Role: "worker", PublicID: "pub-w1", Generation: math.MaxUint64,
-	}); !errors.Is(err, ErrInvalidClaims) {
-		t.Fatalf("MaxUint64 generation should fail ErrInvalidClaims, got %v", err)
-	}
-}
-
-func TestExtractBearerToken(t *testing.T) {
-	iss, _ := NewIssuer(testKey1)
-	tok, _, err := iss.Mint(MintRequest{SwarmID: "s", MemberName: "m", Role: "r", PublicID: "p"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := ExtractBearerToken("", tok); got != tok {
-		t.Fatalf("execHeader extraction = %q, want %q", got, tok)
-	}
-	if got := ExtractBearerToken("Bearer "+tok, ""); got != tok {
-		t.Fatalf("Authorization Bearer extraction = %q, want %q", got, tok)
-	}
-	if got := ExtractBearerToken("Bearer master-sidecar-token-12345", ""); got != "" {
-		t.Fatalf("non-exec master bearer token must not be extracted as exec token, got %q", got)
-	}
-	if got := ExtractBearerToken("Basic dXNlcjpwYXNz", "not-an-exec-token"); got != "" {
-		t.Fatalf("invalid headers must return empty, got %q", got)
+	tok, _ := mustMint(t, iss, "s", "m", "r", "p", 0, 0)
+	for _, tc := range [][3]string{
+		{"", tok, tok}, {"Bearer " + tok, "", tok},
+		{"Bearer master-sidecar-token-12345", "", ""}, {"Basic dXNlcjpwYXNz", "not-an-exec-token", ""},
+	} {
+		check(t, ExtractBearerToken(tc[0], tc[1]) == tc[2], "ExtractBearerToken(%q, %q) != %q", tc[0], tc[1], tc[2])
 	}
 }
 
 func TestIssuer_ConcurrentRaceSafety(t *testing.T) {
-	iss, err := NewIssuer(testKey1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	iss := mustIssuer(t, testKey1, nil)
 	var wg sync.WaitGroup
 	var verified atomic.Int64
-	for g := 0; g < 8; g++ {
+	for range 8 {
 		wg.Add(1)
-		go func(id int) {
+		go func() {
 			defer wg.Done()
-			for j := 0; j < 40; j++ {
-				tok, claims, err := iss.Mint(MintRequest{
-					SwarmID:    "swm-race",
-					MemberName: "worker",
-					Role:       "worker",
-					PublicID:   "pub-race",
-					TTL:        5 * time.Minute,
-				})
+			for j := range 40 {
+				tok, claims, err := iss.Mint(MintRequest{SwarmID: "swm-race", MemberName: "worker", Role: "worker", PublicID: "pub-race", TTL: 5 * time.Minute})
 				if err != nil {
 					continue
 				}
@@ -457,27 +233,20 @@ func TestIssuer_ConcurrentRaceSafety(t *testing.T) {
 					iss.RevokeToken(claims.TokenID, time.Now().UTC().Add(time.Minute))
 				}
 			}
-		}(g)
+		}()
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for k := 0; k < 10; k++ {
+		for k := range 10 {
+			key := testKey1
 			if k%2 == 0 {
-				_ = iss.RotateKey(testKey2, time.Minute)
-			} else {
-				_ = iss.RotateKey(testKey1, time.Minute)
+				key = testKey2
 			}
+			_ = iss.RotateKey(key, time.Minute)
 			iss.PruneExpiredRevocations()
 		}
 	}()
 	wg.Wait()
-	if verified.Load() == 0 {
-		t.Fatal("expected concurrent mint+verify calls to succeed")
-	}
-}
-
-func jsonInt(v int64) string {
-	b, _ := json.Marshal(v)
-	return string(b)
+	check(t, verified.Load() > 0, "expected concurrent mint+verify calls to succeed")
 }

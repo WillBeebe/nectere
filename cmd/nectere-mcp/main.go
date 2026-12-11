@@ -80,11 +80,11 @@ type rpcResponse struct {
 }
 
 type mcpBridge struct {
-	httpClient        *http.Client
-	discover          func() (*mcp.RuntimeInfo, string, error)
-	comlinkConfigFn   func() (comlinkbridge.Config, bool)
-	retryBase         time.Duration
-	probeTimeout      time.Duration
+	httpClient      *http.Client
+	discover        func() (*mcp.RuntimeInfo, string, error)
+	comlinkConfigFn func() (comlinkbridge.Config, bool)
+	retryBase       time.Duration
+	probeTimeout    time.Duration
 
 	rtMu      sync.RWMutex
 	cachedRT  *mcp.RuntimeInfo
@@ -339,7 +339,7 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 		// nex_wait acts as an ordering barrier: drain all previously pipelined
 		// tool calls (e.g., nex_board_post, nex_work_report, nex_witness_review)
 		// before parking the caller so state transitions cannot invert.
-		if isWaitToolCall(req.Params) {
+		if bytes.Contains(req.Params, []byte("nex_wait")) && isWaitToolCall(req.Params) {
 			wg.Wait()
 			writeResp(bridge.handleRequest(req))
 			continue
@@ -475,18 +475,16 @@ func (b *mcpBridge) handleRequest(req rpcRequest) rpcResponse {
 		}
 
 	case "tools/call":
-		var params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
+		trimmed := bytes.TrimSpace(req.Params)
+		if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' || !json.Valid(trimmed) {
 			return rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params: " + err.Error()},
+				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params: expected JSON object"},
 			}
 		}
-		callRes := b.forwardToolCall(params.Name, params.Arguments)
+		// Forward raw json.RawMessage params directly without unmarshaling/re-marshaling arguments.
+		callRes := b.forwardToolPayload(trimmed)
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -510,6 +508,10 @@ func (b *mcpBridge) forwardToolCall(toolName string, args map[string]any) mcp.Ca
 	if err != nil {
 		return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error marshaling request: " + err.Error()}}}
 	}
+	return b.forwardToolPayload(payload)
+}
+
+func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 
 	retryBase := b.retryBase
 	if retryBase <= 0 {

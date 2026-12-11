@@ -157,17 +157,19 @@ const (
 	DefaultBackpressureDebounce = 2 * time.Second
 
 	// Delivery outcomes matching origin-comlink internal/delivery (comlink.fyi/outcomes v1).
-	OutcomeNotSubmitted   = "not_submitted"
-	OutcomeRefused        = "refused"
-	OutcomeSwitchAccepted = "switch_accepted"
-	OutcomeUnknown        = "unknown"
-	OutcomeCallClosed     = "call_closed"
+	OutcomeNotSubmitted    = "not_submitted"
+	OutcomeRefused         = "refused"
+	OutcomeSwitchAccepted  = "switch_accepted"
+	OutcomeUnknown         = "unknown"
+	OutcomeCallClosed      = "call_closed"
 	maxDeliveryReasonRunes = 160
 
-	EnvWorkspacePeers      = "NECTERE_COMLINK_WORKSPACE_PEERS"
-	EnvHostLabel           = "NECTERE_HOST_LABEL"
-	EnvComlinkEventRingCap = "NECTERE_COMLINK_EVENT_RING_CAP"
-	EnvOwnerPubKey         = "NECTERE_COMLINK_OWNER_PUBKEY"
+	EnvWorkspacePeers          = "NECTERE_COMLINK_WORKSPACE_PEERS"
+	EnvHostLabel               = "NECTERE_HOST_LABEL"
+	EnvComlinkEventRingCap     = "NECTERE_COMLINK_EVENT_RING_CAP"
+	EnvOwnerPubKey             = "NECTERE_COMLINK_OWNER_PUBKEY"
+	EnvAllowedRootPubs         = "NECTERE_COMLINK_ALLOWED_ROOT_PUBS"
+	EnvAutoCheckpointWorkspace = "NECTERE_COMLINK_AUTO_CHECKPOINT_WORKSPACE"
 )
 
 // EventRingCapFromEnv returns the inbound Comlink event ring capacity
@@ -207,25 +209,35 @@ type Event struct {
 	Call    string `json:"call,omitempty"`
 	From    string `json:"from,omitempty"`
 	Text    string `json:"text,omitempty"`
+
+	// parsedOp caches the single JSON decode of Text performed in readLoop
+	// so EventRing telemetry classification and FederationBridge.handleSay
+	// avoid redundant json.Unmarshal passes over every inbound say frame.
+	parsedOp *remoteOpMessage `json:"-"`
 }
 
 // Config configures the optional persistent Comlink handset bridge.
 type Config struct {
-	HandsetBinary  string
-	StateDir       string
-	DataDir        string
-	Endpoint       string
-	OwnerContact   string
-	OwnerPubKey    string
-	MaxCalls       int
-	AllowedParents string
-	WorkspacePeers string
-	HostLabel      string
-	GitRemote      string
-	MaxTransferMB  int
+	HandsetBinary           string
+	StateDir                string
+	DataDir                 string
+	Endpoint                string
+	OwnerContact            string
+	OwnerPubKey             string
+	MaxCalls                int
+	AllowedParents          string
+	AllowedWorkers          string
+	AllowedRootPubs         string
+	WorkspacePeers          string
+	HostLabel               string
+	GitRemote               string
+	MaxTransferMB           int
+	AutoCheckpointWorkspace bool
 }
 
-func defaultHostLabel() string {
+// DefaultHostLabel returns NECTERE_HOST_LABEL when set, falling back to the
+// short OS hostname.
+func DefaultHostLabel() string {
 	if host := strings.TrimSpace(os.Getenv(EnvHostLabel)); host != "" {
 		return host
 	}
@@ -233,6 +245,10 @@ func defaultHostLabel() string {
 		return strings.TrimSpace(strings.Split(h, ".")[0])
 	}
 	return ""
+}
+
+func defaultHostLabel() string {
+	return DefaultHostLabel()
 }
 
 // ConfigFromEnv reads optional Comlink bridge settings from environment variables.
@@ -264,18 +280,21 @@ func ConfigFromEnv() (Config, bool) {
 		dataDir = state
 	}
 	return Config{
-		HandsetBinary:  bin,
-		StateDir:       state,
-		DataDir:        dataDir,
-		Endpoint:       endpoint,
-		OwnerContact:   strings.TrimSpace(os.Getenv("NECTERE_COMLINK_OWNER")),
-		OwnerPubKey:    strings.TrimSpace(os.Getenv(EnvOwnerPubKey)),
-		MaxCalls:       maxCalls,
-		AllowedParents: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
-		WorkspacePeers: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
-		HostLabel:      defaultHostLabel(),
-		GitRemote:      strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)),
-		MaxTransferMB:  maxTransferMB,
+		HandsetBinary:           bin,
+		StateDir:                state,
+		DataDir:                 dataDir,
+		Endpoint:                endpoint,
+		OwnerContact:            strings.TrimSpace(os.Getenv("NECTERE_COMLINK_OWNER")),
+		OwnerPubKey:             strings.TrimSpace(os.Getenv(EnvOwnerPubKey)),
+		MaxCalls:                maxCalls,
+		AllowedParents:          strings.TrimSpace(os.Getenv(EnvAllowedParents)),
+		AllowedWorkers:          strings.TrimSpace(os.Getenv(EnvAllowedWorkers)),
+		AllowedRootPubs:         strings.TrimSpace(os.Getenv(EnvAllowedRootPubs)),
+		WorkspacePeers:          strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
+		HostLabel:               DefaultHostLabel(),
+		GitRemote:               strings.TrimSpace(os.Getenv(EnvComlinkGitRemote)),
+		MaxTransferMB:           maxTransferMB,
+		AutoCheckpointWorkspace: parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
 	}, true
 }
 
@@ -333,6 +352,15 @@ func NewEventRing(capSize int) *EventRing {
 	}
 }
 
+func isTelemetryOp(op string) bool {
+	switch op {
+	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceDigest:
+		return true
+	default:
+		return false
+	}
+}
+
 // isTelemetryEvent classifies inbound Comlink events into droppable telemetry
 // (host_heartbeat, host_capacity, board_delta, workspace_announce, workspace_lease_delta)
 // vs non-droppable control/commitment (including workspace_message and workspace_blackboard).
@@ -340,7 +368,11 @@ func isTelemetryEvent(ev Event) bool {
 	if ev.Type != "say" || ev.Text == "" {
 		return false
 	}
-	// Fast substring prefilter avoids JSON decoding on ~55 KiB artifact_chunk frames.
+	if ev.parsedOp != nil {
+		return isTelemetryOp(ev.parsedOp.NectereOp)
+	}
+	// Fast substring prefilter avoids JSON decoding on ~55 KiB artifact_chunk frames
+	// for synthetic Event structs pushed directly to EventRing in tests.
 	if !strings.Contains(ev.Text, OpHostHeartbeat) &&
 		!strings.Contains(ev.Text, OpHostCapacity) &&
 		!strings.Contains(ev.Text, OpBoardDelta) &&
@@ -355,12 +387,7 @@ func isTelemetryEvent(ev Event) bool {
 	if json.Unmarshal([]byte(ev.Text), &hdr) != nil {
 		return false
 	}
-	switch hdr.NectereOp {
-	case OpHostHeartbeat, OpHostCapacity, OpBoardDelta, OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceDigest:
-		return true
-	default:
-		return false
-	}
+	return isTelemetryOp(hdr.NectereOp)
 }
 
 // Push enqueues ev into either the non-droppable control tier or the droppable
@@ -596,6 +623,25 @@ type ToolCallResult struct {
 	} `json:"content,omitempty"`
 }
 
+const (
+	whoisCacheFreshTTL        = 60 * time.Second
+	whoisCacheStaleTTL        = 5 * time.Minute
+	whoisOfflineCacheFreshTTL = 2 * time.Second
+	whoisOfflineCacheStaleTTL = 10 * time.Second
+	whoisCacheMaxEntries      = 1024
+)
+
+type whoisCacheEntry struct {
+	result    WhoisResult
+	fetchedAt time.Time
+}
+
+type whoisInFlight struct {
+	done chan struct{}
+	res  WhoisResult
+	err  error
+}
+
 // Client is a concurrency-safe MCP stdio JSON-RPC 2.0 client speaking
 // comlink.fyi/events v1 to a local Comlink handset.
 type Client struct {
@@ -616,6 +662,11 @@ type Client struct {
 	pendingMu sync.Mutex
 	pending   map[int64]chan rpcEnvelope
 	nextID    atomic.Int64
+
+	whoisMu       sync.Mutex
+	whoisCache    map[string]whoisCacheEntry
+	whoisInFlight map[string]*whoisInFlight
+	whoisNow      func() time.Time // optional test clock override
 
 	closed             atomic.Bool
 	closeOnce          sync.Once
@@ -1057,9 +1108,13 @@ func (c *Client) readLoop() {
 				c.onTerminal(ev)
 			}
 		}
-		if ev.Type == "say" && ev.Text != "" {
-			if op, ok := extractNectereOp(ev.Text); ok {
-				telemetry.Default().Comlink.ObserveFrame(op, int64(len(ev.Text)))
+		if ev.Type == "say" && ev.Text != "" && strings.Contains(ev.Text, `"nectere_op"`) {
+			var op remoteOpMessage
+			if json.Unmarshal([]byte(ev.Text), &op) == nil && op.NectereOp != "" {
+				ev.parsedOp = &op
+				telemetry.Default().Comlink.ObserveFrame(normalizeNectereOp(op.NectereOp), int64(len(ev.Text)))
+			} else if opName, ok := extractNectereOp(ev.Text); ok {
+				telemetry.Default().Comlink.ObserveFrame(opName, int64(len(ev.Text)))
 			}
 		}
 		// Non-blocking enqueue into 2-tier mutex ring; NEVER call Say/SayFrame here.
@@ -1263,10 +1318,22 @@ func (c *Client) ContactsList(ctx context.Context) ([]Contact, error) {
 	return direct, nil
 }
 
+// Whois performs a live presence check via the handset whois RPC without serving
+// stale cache hits (critical for dial/redial transitions right after hangup), while
+// refreshing the WhoisProfile SWR cache on verified success.
 func (c *Client) Whois(ctx context.Context, number string) (bool, error) {
-	res, err := c.WhoisProfile(ctx, number)
+	if c == nil {
+		return false, errors.New("comlinkbridge: nil client")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := c.fetchWhoisProfile(ctx, number)
 	if err != nil {
 		return false, err
+	}
+	if key := strings.TrimSpace(number); key != "" {
+		c.storeWhoisCacheEntry(key, res)
 	}
 	return res.Online, nil
 }
@@ -1294,14 +1361,221 @@ func (c *Client) UpdateProfile(ctx context.Context, profile IntroductionProfile)
 		if !out.Introduction.Valid() {
 			return IntroductionProfile{}, errors.New("comlinkbridge: handset returned invalid introduction profile")
 		}
+		c.invalidateWhoisCache(c.SelfNumber())
 		return *out.Introduction, nil
 	}
+	c.invalidateWhoisCache(c.SelfNumber())
 	return profile, nil
 }
 
+func cloneWhoisResult(r WhoisResult) WhoisResult {
+	out := r
+	if r.Credential != nil {
+		cp := *r.Credential
+		if len(cp.Owner.Signing) > 0 {
+			cp.Owner.Signing = append([]byte(nil), cp.Owner.Signing...)
+		}
+		if len(cp.Mother) > 0 {
+			cp.Mother = append([]byte(nil), cp.Mother...)
+		}
+		if len(cp.Signature) > 0 {
+			cp.Signature = append([]byte(nil), cp.Signature...)
+		}
+		out.Credential = &cp
+	}
+	if r.Introduction != nil {
+		cp := *r.Introduction
+		out.Introduction = &cp
+	}
+	if r.SignedIntroduction != nil {
+		cp := *r.SignedIntroduction
+		if len(cp.Signature) > 0 {
+			cp.Signature = append([]byte(nil), cp.Signature...)
+		}
+		out.SignedIntroduction = &cp
+	}
+	return out
+}
+
+func (c *Client) whoisClock() time.Time {
+	if c != nil && c.whoisNow != nil {
+		return c.whoisNow()
+	}
+	return time.Now()
+}
+
+func (c *Client) invalidateWhoisCache(number string) {
+	number = strings.TrimSpace(number)
+	if c == nil || number == "" {
+		return
+	}
+	c.whoisMu.Lock()
+	delete(c.whoisCache, number)
+	c.whoisMu.Unlock()
+}
+
 // WhoisProfile queries live peer presence, public credential, and signed introduction.Profile.
-// When a credential or raw SignedIntroduction is present, signatures are verified fail-closed.
+// Verified successful responses are served via a bounded per-Client SWR cache (60s fresh / 5m stale
+// for online peers; 2s fresh / 10s stale for offline peers) with singleflight deduplication.
+// Errors and signature verification failures are never cached (fail-closed).
 func (c *Client) WhoisProfile(ctx context.Context, number string) (WhoisResult, error) {
+	if c == nil {
+		return WhoisResult{}, errors.New("comlinkbridge: nil client")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := strings.TrimSpace(number)
+	if key == "" {
+		return c.fetchWhoisProfile(ctx, number)
+	}
+	now := c.whoisClock()
+
+	c.whoisMu.Lock()
+	if entry, ok := c.whoisCache[key]; ok {
+		freshTTL := whoisCacheFreshTTL
+		staleTTL := whoisCacheStaleTTL
+		if !entry.result.Online {
+			freshTTL = whoisOfflineCacheFreshTTL
+			staleTTL = whoisOfflineCacheStaleTTL
+		}
+		age := now.Sub(entry.fetchedAt)
+		if age >= 0 && age < freshTTL {
+			res := cloneWhoisResult(entry.result)
+			c.whoisMu.Unlock()
+			return res, nil
+		}
+		if age >= 0 && age < staleTTL {
+			res := cloneWhoisResult(entry.result)
+			if !c.closed.Load() && c.ctx != nil && c.whoisInFlight[key] == nil {
+				fl := &whoisInFlight{done: make(chan struct{})}
+				if c.whoisInFlight == nil {
+					c.whoisInFlight = make(map[string]*whoisInFlight)
+				}
+				c.whoisInFlight[key] = fl
+				go func() {
+					bgCtx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+					defer cancel()
+					c.completeWhoisFlight(bgCtx, key, number, fl)
+				}()
+			}
+			c.whoisMu.Unlock()
+			return res, nil
+		}
+	}
+
+	if fl, ok := c.whoisInFlight[key]; ok {
+		c.whoisMu.Unlock()
+		select {
+		case <-fl.done:
+			if fl.err != nil {
+				return WhoisResult{}, fl.err
+			}
+			return cloneWhoisResult(fl.res), nil
+		case <-ctx.Done():
+			return WhoisResult{}, ctx.Err()
+		}
+	}
+
+	fl := &whoisInFlight{done: make(chan struct{})}
+	if c.whoisInFlight == nil {
+		c.whoisInFlight = make(map[string]*whoisInFlight)
+	}
+	c.whoisInFlight[key] = fl
+	c.whoisMu.Unlock()
+
+	// Run the RPC on a goroutine detached from a single caller's cancellation when
+	// Client has a lifecycle context so a second coalesced caller isn't needlessly
+	// aborted if the first caller cancels early; fall back to ctx directly otherwise.
+	fetchCtx := ctx
+	var fetchCancel context.CancelFunc
+	if c.ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			fetchCtx, fetchCancel = context.WithDeadline(c.ctx, deadline)
+		} else {
+			fetchCtx, fetchCancel = context.WithTimeout(c.ctx, 15*time.Second)
+		}
+		go func() {
+			defer fetchCancel()
+			c.completeWhoisFlight(fetchCtx, key, number, fl)
+		}()
+		select {
+		case <-fl.done:
+			if fl.err != nil {
+				return WhoisResult{}, fl.err
+			}
+			return cloneWhoisResult(fl.res), nil
+		case <-ctx.Done():
+			return WhoisResult{}, ctx.Err()
+		}
+	}
+	c.completeWhoisFlight(fetchCtx, key, number, fl)
+	if fl.err != nil {
+		return WhoisResult{}, fl.err
+	}
+	return cloneWhoisResult(fl.res), nil
+}
+
+func (c *Client) storeWhoisCacheEntry(key string, res WhoisResult) {
+	c.whoisMu.Lock()
+	if c.whoisCache == nil {
+		c.whoisCache = make(map[string]whoisCacheEntry)
+	}
+	if len(c.whoisCache) >= whoisCacheMaxEntries {
+		if _, exists := c.whoisCache[key]; !exists {
+			c.evictOldestWhoisLocked()
+		}
+	}
+	c.whoisCache[key] = whoisCacheEntry{
+		result:    cloneWhoisResult(res),
+		fetchedAt: c.whoisClock(),
+	}
+	c.whoisMu.Unlock()
+}
+
+func (c *Client) completeWhoisFlight(ctx context.Context, key, number string, fl *whoisInFlight) {
+	res, err := c.fetchWhoisProfile(ctx, number)
+	fl.res = res
+	fl.err = err
+	c.whoisMu.Lock()
+	if err == nil {
+		if c.whoisCache == nil {
+			c.whoisCache = make(map[string]whoisCacheEntry)
+		}
+		if len(c.whoisCache) >= whoisCacheMaxEntries {
+			if _, exists := c.whoisCache[key]; !exists {
+				c.evictOldestWhoisLocked()
+			}
+		}
+		c.whoisCache[key] = whoisCacheEntry{
+			result:    cloneWhoisResult(res),
+			fetchedAt: c.whoisClock(),
+		}
+	}
+	if c.whoisInFlight[key] == fl {
+		delete(c.whoisInFlight, key)
+	}
+	c.whoisMu.Unlock()
+	close(fl.done)
+}
+
+func (c *Client) evictOldestWhoisLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, v := range c.whoisCache {
+		if first || v.fetchedAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.fetchedAt
+			first = false
+		}
+	}
+	if !first {
+		delete(c.whoisCache, oldestKey)
+	}
+}
+
+func (c *Client) fetchWhoisProfile(ctx context.Context, number string) (WhoisResult, error) {
 	raw, err := c.CallTool(ctx, "whois", map[string]any{"number": number})
 	if err != nil {
 		return WhoisResult{}, err

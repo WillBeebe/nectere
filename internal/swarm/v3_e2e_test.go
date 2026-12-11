@@ -34,6 +34,7 @@ func v3E2ESignersForSwarm(t *testing.T, mgr *Manager, sid string, st *V3Authorit
 }
 
 func TestV3E2E_FullStack_ShardedStreamingCausalThresholdBFTAndOfflineVerify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mgr, err := NewManager(nil, dir, dir, nil)
 	if err != nil {
@@ -251,7 +252,7 @@ func TestV3E2E_FullStack_ShardedStreamingCausalThresholdBFTAndOfflineVerify(t *t
 	}
 
 	// 7. Open TwoPhaseSealedAccord with (2,3)-Threshold Paillier DKG + dynamic proposals + proposal freeze.
-	openedAccord, err := mgr.OpenAccord(OpenAccordRequest{
+	openedAccord := openTestThresholdAccordShared(t, mgr, OpenAccordRequest{
 		SwarmID:              sid,
 		CallerConvID:         coordConv,
 		GateID:               "g_threshold_ship",
@@ -268,10 +269,7 @@ func TestV3E2E_FullStack_ShardedStreamingCausalThresholdBFTAndOfflineVerify(t *t
 		Options: []AccordOptionSpec{
 			{ID: "hold", Title: "Hold release", Disposition: "hold"},
 		},
-	})
-	if err != nil {
-		t.Fatalf("OpenAccord(threshold_paillier): %v", err)
-	}
+	}, []string{"auth1", "auth2", "auth3"})
 	if openedAccord.ThresholdT != 2 || openedAccord.ThresholdN != 3 {
 		t.Fatalf("expected ThresholdT=2 ThresholdN=3, got %+v", openedAccord)
 	}
@@ -490,6 +488,7 @@ func TestV3E2E_FullStack_ShardedStreamingCausalThresholdBFTAndOfflineVerify(t *t
 }
 
 func TestV3E2E_CausalSoDBlockingDissentAndGenerationRework(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mgr, err := NewManager(nil, dir, dir, nil)
 	if err != nil {

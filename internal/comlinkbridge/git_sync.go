@@ -27,16 +27,16 @@ const (
 	CodeSyncDirectionIn  = "in"
 	CodeSyncDirectionOut = "out"
 
-	EnvComlinkGitRemote          = "NECTERE_COMLINK_GIT_REMOTE"
-	EnvComlinkGitRefThresholdKB  = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
-	DefaultGitRefThresholdKB     = 256
-	EnvComlinkMaxRepoTips        = "NECTERE_COMLINK_MAX_REPO_TIPS"
-	MaxRepoSyncTips              = 16
-	EnvComlinkDefaultGitDir      = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
-	EnvComlinkRepoRoots          = "NECTERE_COMLINK_REPO_ROOTS"
-	maxProbeWorkspaceURIs        = 8
-	maxRepoSearchRoots           = 16
-	maxRepoSearchEntries         = 64
+	EnvComlinkGitRemote         = "NECTERE_COMLINK_GIT_REMOTE"
+	EnvComlinkGitRefThresholdKB = "NECTERE_COMLINK_GIT_REF_THRESHOLD_KB"
+	DefaultGitRefThresholdKB    = 256
+	EnvComlinkMaxRepoTips       = "NECTERE_COMLINK_MAX_REPO_TIPS"
+	MaxRepoSyncTips             = 16
+	EnvComlinkDefaultGitDir     = "NECTERE_COMLINK_DEFAULT_GIT_DIR"
+	EnvComlinkRepoRoots         = "NECTERE_COMLINK_REPO_ROOTS"
+	maxProbeWorkspaceURIs       = 8
+	maxRepoSearchRoots          = 16
+	maxRepoSearchEntries        = 64
 )
 
 // RepoSearchRootsFromEnv returns deduplicated existing directory roots searched
@@ -204,6 +204,11 @@ func MaxRepoSyncTipsFromEnv() int {
 }
 
 var (
+	// DefaultArtifactExcludePaths lists repo-relative build artifact directory prefixes
+	// excluded by default from workspace snapshots and reverse code_sync bundles so
+	// compiled Go binaries never trigger ErrBundleTooLarge.
+	DefaultArtifactExcludePaths = []string{"bin/", "dist/", "sidecars/"}
+
 	// ErrBundleTooLarge is returned when an incremental git bundle exceeds
 	// NECTERE_COMLINK_MAX_TRANSFER_MB and opt-in git_ref fallback is not enabled on both hosts.
 	ErrBundleTooLarge = errors.New("comlinkbridge: git bundle exceeds NECTERE_COMLINK_MAX_TRANSFER_MB")
@@ -247,6 +252,7 @@ type CodeSyncSpec struct {
 	CommitSHA       string `json:"commit_sha,omitempty"`
 	RefName         string `json:"ref_name,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
+	RelMount        string `json:"rel_mount,omitempty"`
 }
 
 // PrepareCodeSyncRequest configures sender-side code-sync packaging (dispatch or return).
@@ -259,7 +265,9 @@ type PrepareCodeSyncRequest struct {
 	Direction                string // "in" (dispatch) | "out" (return)
 	PeerTips                 []string
 	ScopedPaths              []string // optional: check/snapshot only these repo-relative paths without mutating HEAD or .git/index
+	ExcludePaths             []string // optional: repo-relative prefixes excluded from dirty checks and snapshots (e.g. bin/, dist/, sidecars/)
 	AutoCheckpoint           bool
+	NonMutatingCheckpoint    bool // when true (even with empty ScopedPaths), snapshot dirty changes via ephemeral GIT_INDEX_FILE instead of mutating HEAD/.git/index
 	CheckpointMessage        string
 	MaxBundleBytes           int64  // defaults to MaxTransferBytesFromEnv()
 	LocalGitRemote           string // defaults to os.Getenv(NECTERE_COMLINK_GIT_REMOTE)
@@ -372,6 +380,10 @@ func HardenedGitArgs(args ...string) []string {
 }
 
 func runHardenedGit(ctx context.Context, repoDir string, args ...string) (string, error) {
+	return runHardenedGitWithStdin(ctx, repoDir, "", args...)
+}
+
+func runHardenedGitWithStdin(ctx context.Context, repoDir, stdinData string, args ...string) (string, error) {
 	fullArgs := HardenedGitArgs(args...)
 	testGitArgObserverMu.RLock()
 	obs := testGitArgObserver
@@ -384,6 +396,9 @@ func runHardenedGit(ctx context.Context, repoDir string, args ...string) (string
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Dir = repoDir
 	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"})
+	if stdinData != "" {
+		cmd.Stdin = strings.NewReader(stdinData)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -515,6 +530,8 @@ func resolveCommitSHA(ctx context.Context, repoDir, rev string) (string, error) 
 }
 
 // FindCommonBase finds the newest common ancestor between local HEAD and up to 16 peerTips.
+// Uses a single batched `git cat-file --batch-check` followed by a single `git merge-base`
+// call (at most 2 git subprocesses instead of up to 32).
 // Returns ErrNoCommonGitBase if none of peerTips share history with HEAD.
 func FindCommonBase(ctx context.Context, repoDir string, peerTips []string) (string, error) {
 	if len(peerTips) == 0 {
@@ -524,19 +541,59 @@ func FindCommonBase(ctx context.Context, repoDir string, peerTips []string) (str
 	if capTips := MaxRepoSyncTipsFromEnv(); limit > capTips {
 		limit = capTips
 	}
+	var batchIn strings.Builder
+	batchIn.Grow(limit * 52)
+	seenIn := make(map[string]struct{}, limit)
 	for i := 0; i < limit; i++ {
 		tip := strings.TrimSpace(peerTips[i])
 		if err := ValidateGitSHA(tip); err != nil {
 			return "", err
 		}
-		if _, err := resolveCommitSHA(ctx, repoDir, tip); err != nil {
+		if _, dup := seenIn[tip]; dup {
 			continue
 		}
-		base, err := runHardenedGit(ctx, repoDir, "merge-base", "--", "HEAD", tip)
-		if err != nil {
+		seenIn[tip] = struct{}{}
+		batchIn.WriteString(tip)
+		batchIn.WriteString("^{commit}\n")
+	}
+	if batchIn.Len() == 0 {
+		return "", ErrNoCommonGitBase
+	}
+
+	checkOut, err := runHardenedGitWithStdin(ctx, repoDir, batchIn.String(), "cat-file", "--batch-check=%(objecttype) %(objectname)", "--")
+	if err != nil {
+		return "", ErrNoCommonGitBase
+	}
+	present := make([]string, 0, len(seenIn))
+	seenPresent := make(map[string]struct{}, len(seenIn))
+	for _, line := range strings.Split(checkOut, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "commit" {
 			continue
 		}
-		base = strings.TrimSpace(base)
+		sha := strings.TrimSpace(fields[1])
+		if ValidateGitSHA(sha) != nil {
+			continue
+		}
+		if _, dup := seenPresent[sha]; dup {
+			continue
+		}
+		seenPresent[sha] = struct{}{}
+		present = append(present, sha)
+	}
+	if len(present) == 0 {
+		return "", ErrNoCommonGitBase
+	}
+
+	mergeArgs := make([]string, 0, 3+len(present))
+	mergeArgs = append(mergeArgs, "merge-base", "--", "HEAD")
+	mergeArgs = append(mergeArgs, present...)
+	baseOut, err := runHardenedGit(ctx, repoDir, mergeArgs...)
+	if err != nil {
+		return "", ErrNoCommonGitBase
+	}
+	for _, line := range strings.Split(baseOut, "\n") {
+		base := strings.TrimSpace(line)
 		if ValidateGitSHA(base) == nil {
 			return base, nil
 		}
@@ -592,10 +649,19 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	defer unlock()
 
 	var headSHA string
-	if len(req.ScopedPaths) > 0 {
-		cleanScoped, sErr := sanitizeSyncScopedPaths(req.ScopedPaths)
-		if sErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, sErr)
+	cleanExcluded, exErr := sanitizeSyncExcludePaths(req.ExcludePaths)
+	if exErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, exErr)
+	}
+	if len(req.ScopedPaths) > 0 || req.NonMutatingCheckpoint {
+		isExplicitScope := len(req.ScopedPaths) > 0
+		cleanScoped := []string{"."}
+		if isExplicitScope {
+			var sErr error
+			cleanScoped, sErr = sanitizeSyncScopedPaths(req.ScopedPaths)
+			if sErr != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, sErr)
+			}
 		}
 		dirtyPaths, hasUnmerged, dErr := worktree.DirtyPaths(ctx, req.RepoDir)
 		if dErr != nil {
@@ -605,15 +671,22 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 			return nil, fmt.Errorf("%w: repository has unmerged index entries or in-progress git operation", ErrDirtyWorktree)
 		}
 		matchedDirty := filterDirtyByScopedPaths(dirtyPaths, cleanScoped)
+		if len(cleanExcluded) > 0 {
+			matchedDirty = filterOutExcludedSyncPaths(matchedDirty, cleanExcluded)
+		}
 		if len(matchedDirty) > 0 {
 			if !req.AutoCheckpoint {
-				return nil, fmt.Errorf("%w: scoped paths dirty: %s", ErrDirtyWorktree, strings.Join(matchedDirty, ", "))
+				if isExplicitScope {
+					return nil, fmt.Errorf("%w: scoped paths dirty: %s", ErrDirtyWorktree, strings.Join(matchedDirty, ", "))
+				}
+				return nil, fmt.Errorf("%w: workspace dirty: %s", ErrDirtyWorktree, strings.Join(matchedDirty, ", "))
 			}
 			msg := strings.TrimSpace(req.CheckpointMessage)
 			if msg == "" {
 				msg = fmt.Sprintf("nectere: auto-checkpoint %s/%s/g%d", req.SwarmID, req.TaskName, req.Generation)
 			}
-			snapSHA, _, snapErr := worktree.BuildScopedSnapshotCommit(ctx, req.RepoDir, "HEAD", cleanScoped, msg, worktree.UntrustedGitFlags)
+			snapshotScope := snapshotScopeForFilteredDirty(cleanScoped, matchedDirty, cleanExcluded)
+			snapSHA, _, snapErr := worktree.BuildScopedSnapshotCommit(ctx, req.RepoDir, "HEAD", snapshotScope, msg, worktree.UntrustedGitFlags)
 			if snapErr != nil {
 				return nil, fmt.Errorf("auto-checkpoint scoped snapshot: %w", snapErr)
 			}
@@ -1099,4 +1172,935 @@ func filterDirtyByScopedPaths(dirtyPaths, scopedPaths []string) []string {
 	}
 	sort.Strings(matched)
 	return matched
+}
+
+func sanitizeSyncExcludePaths(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		canon, err := sanitizeSyncScopedPattern(raw)
+		if err != nil {
+			return nil, err
+		}
+		if canon == "." {
+			return nil, errors.New("exclude_paths cannot exclude entire repository (\".\")")
+		}
+		if _, ok := seen[canon]; !ok {
+			seen[canon] = struct{}{}
+			out = append(out, canon)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func filterOutExcludedSyncPaths(paths, excludePrefixes []string) []string {
+	if len(paths) == 0 || len(excludePrefixes) == 0 {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		excluded := false
+		for _, ex := range excludePrefixes {
+			if p == ex || strings.HasPrefix(p, ex+"/") {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func snapshotScopeForFilteredDirty(cleanScoped, matchedDirty, cleanExcluded []string) []string {
+	if len(cleanExcluded) == 0 {
+		return cleanScoped
+	}
+	for _, p := range matchedDirty {
+		if strings.ContainsAny(p, "*?[{") {
+			// Fall back to cleanScoped only if any glob-containing dirty path could be broadened.
+			return cleanScoped
+		}
+	}
+	return matchedDirty
+}
+
+// PrepareWorkspaceSnapshotRequest configures a fail-closed, non-mutating workspace
+// snapshot across either ScopedPaths or the full workspace (when ScopedPaths is empty),
+// never mutating parent HEAD or .git/index.
+type PrepareWorkspaceSnapshotRequest struct {
+	Mode                     string // "none" | "git_bundle" (default) | "git_ref"
+	RepoDir                  string
+	SwarmID                  string
+	TaskName                 string
+	Generation               int
+	Direction                string // "in" (default) | "out"
+	PeerTips                 []string
+	ScopedPaths              []string // empty defaults to "." (whole workspace, subject to ExcludePaths)
+	ExcludePaths             []string // repo-relative path prefixes excluded from dirty checks and snapshots
+	ExcludeDefaultArtifacts  bool     // when true, appends DefaultArtifactExcludePaths (bin/, dist/, sidecars/)
+	AutoCheckpoint           bool     // opt-in for dirty ScopedPaths snapshot
+	AutoCheckpointWorkspace  bool     // opt-in for dirty full-workspace snapshot when ScopedPaths is empty
+	CheckpointMessage        string
+	MaxBundleBytes           int64
+	LocalGitRemote           string
+	PeerSupportsGitRefRemote bool
+	DisableGitRefFallback    bool
+}
+
+// PrepareWorkspaceSnapshot packages uncommitted and committed repository state
+// without touching RepoDir's HEAD, .git/index, or working tree. Fails closed with
+// ErrDirtyWorktree when dirty non-excluded files exist without checkpoint opt-in.
+func PrepareWorkspaceSnapshot(ctx context.Context, req PrepareWorkspaceSnapshotRequest) (*PreparedCodeSync, error) {
+	exclude := append([]string(nil), req.ExcludePaths...)
+	if req.ExcludeDefaultArtifacts {
+		exclude = append(exclude, DefaultArtifactExcludePaths...)
+	}
+	autoCP := req.AutoCheckpointWorkspace
+	if len(req.ScopedPaths) > 0 {
+		autoCP = req.AutoCheckpoint || req.AutoCheckpointWorkspace
+	}
+	return PrepareCodeSync(ctx, PrepareCodeSyncRequest{
+		Mode:                     req.Mode,
+		RepoDir:                  req.RepoDir,
+		SwarmID:                  req.SwarmID,
+		TaskName:                 req.TaskName,
+		Generation:               req.Generation,
+		Direction:                req.Direction,
+		PeerTips:                 req.PeerTips,
+		ScopedPaths:              req.ScopedPaths,
+		ExcludePaths:             exclude,
+		AutoCheckpoint:           autoCP,
+		NonMutatingCheckpoint:    true,
+		CheckpointMessage:        req.CheckpointMessage,
+		MaxBundleBytes:           req.MaxBundleBytes,
+		LocalGitRemote:           req.LocalGitRemote,
+		PeerSupportsGitRefRemote: req.PeerSupportsGitRefRemote,
+		DisableGitRefFallback:    req.DisableGitRefFallback,
+	})
+}
+
+func sanitizeMultiRepoRelMount(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("empty rel_mount")
+	}
+	if strings.ContainsRune(s, '\x00') {
+		return "", fmt.Errorf("invalid rel_mount %q: contains NUL byte", raw)
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "file://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`) {
+		return "", fmt.Errorf("invalid rel_mount %q: absolute or URI paths are forbidden", raw)
+	}
+	if len(s) >= 2 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' {
+		return "", fmt.Errorf("invalid rel_mount %q: drive-qualified paths are forbidden", raw)
+	}
+	slash := strings.ReplaceAll(s, `\`, "/")
+	segs := strings.Split(slash, "/")
+	cleanSegs := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." || seg == ".git" || strings.ContainsAny(seg, "*?[{") {
+			return "", fmt.Errorf("invalid rel_mount %q: forbidden path segment %q", raw, seg)
+		}
+		cleanSegs = append(cleanSegs, seg)
+	}
+	if len(cleanSegs) == 0 {
+		return "", fmt.Errorf("invalid rel_mount %q: resolves to workspace root", raw)
+	}
+	return strings.Join(cleanSegs, "/"), nil
+}
+
+// MultiRepoSyncEntry configures one repository packaged in PrepareMultiRepoCodeSync.
+type MultiRepoSyncEntry struct {
+	RelMount                 string // relative mount dir under remote ws/ (defaults to filepath.Base(RepoDir))
+	Mode                     string
+	RepoDir                  string
+	PeerTips                 []string
+	ScopedPaths              []string
+	ExcludePaths             []string
+	ExcludeDefaultArtifacts  bool
+	AutoCheckpoint           bool
+	AutoCheckpointWorkspace  bool
+	CheckpointMessage        string
+	MaxBundleBytes           int64
+	LocalGitRemote           string
+	PeerSupportsGitRefRemote bool
+	DisableGitRefFallback    bool
+}
+
+// PrepareMultiRepoCodeSyncRequest configures sender-side multi-repository packaging.
+type PrepareMultiRepoCodeSyncRequest struct {
+	SwarmID    string
+	TaskName   string
+	Generation int
+	Direction  string // "in" (default) | "out"
+	Entries    []MultiRepoSyncEntry
+}
+
+// PreparedMultiRepoSyncEntry pairs a normalized mount path with its PreparedCodeSync.
+type PreparedMultiRepoSyncEntry struct {
+	RelMount string
+	RepoDir  string
+	Prepared *PreparedCodeSync
+}
+
+// PreparedMultiRepoCodeSync holds ordered per-repo CodeSyncSpecs and bundle payloads.
+type PreparedMultiRepoCodeSync struct {
+	Specs   []CodeSyncSpec
+	Entries []PreparedMultiRepoSyncEntry
+}
+
+// PrepareMultiRepoCodeSync packages one or more git repositories (e.g. nectere
+// plus sibling ../nexum) without mutating any repository HEAD or .git/index.
+func PrepareMultiRepoCodeSync(ctx context.Context, req PrepareMultiRepoCodeSyncRequest) (*PreparedMultiRepoCodeSync, error) {
+	if len(req.Entries) == 0 {
+		return nil, fmt.Errorf("%w: multi-repo code sync requires at least one entry", ErrInvalidGitSpec)
+	}
+	dir := strings.TrimSpace(req.Direction)
+	if dir == "" {
+		dir = CodeSyncDirectionIn
+	}
+	if _, err := BuildDisjointRefName(req.SwarmID, req.TaskName, req.Generation, dir); err != nil {
+		return nil, err
+	}
+
+	normMounts := make([]string, len(req.Entries))
+	for i, entry := range req.Entries {
+		if strings.TrimSpace(entry.RepoDir) == "" {
+			return nil, fmt.Errorf("%w: entry[%d] repo_dir is required", ErrInvalidGitSpec, i)
+		}
+		rawMount := strings.TrimSpace(entry.RelMount)
+		if rawMount == "" {
+			rawMount = filepath.Base(filepath.Clean(entry.RepoDir))
+		}
+		cleanMount, err := sanitizeMultiRepoRelMount(rawMount)
+		if err != nil {
+			return nil, fmt.Errorf("%w: entry[%d]: %v", ErrInvalidGitSpec, i, err)
+		}
+		for j := 0; j < i; j++ {
+			if syncPathsOverlap(normMounts[j], cleanMount) {
+				return nil, fmt.Errorf("%w: overlapping rel_mount paths %q and %q", ErrInvalidGitSpec, normMounts[j], cleanMount)
+			}
+		}
+		normMounts[i] = cleanMount
+	}
+
+	out := &PreparedMultiRepoCodeSync{
+		Specs:   make([]CodeSyncSpec, 0, len(req.Entries)),
+		Entries: make([]PreparedMultiRepoSyncEntry, 0, len(req.Entries)),
+	}
+	for i, entry := range req.Entries {
+		prep, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
+			Mode:                     entry.Mode,
+			RepoDir:                  entry.RepoDir,
+			SwarmID:                  req.SwarmID,
+			TaskName:                 req.TaskName,
+			Generation:               req.Generation,
+			Direction:                dir,
+			PeerTips:                 entry.PeerTips,
+			ScopedPaths:              entry.ScopedPaths,
+			ExcludePaths:             entry.ExcludePaths,
+			ExcludeDefaultArtifacts:  entry.ExcludeDefaultArtifacts,
+			AutoCheckpoint:           entry.AutoCheckpoint,
+			AutoCheckpointWorkspace:  entry.AutoCheckpointWorkspace,
+			CheckpointMessage:        entry.CheckpointMessage,
+			MaxBundleBytes:           entry.MaxBundleBytes,
+			LocalGitRemote:           entry.LocalGitRemote,
+			PeerSupportsGitRefRemote: entry.PeerSupportsGitRefRemote,
+			DisableGitRefFallback:    entry.DisableGitRefFallback,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("prepare multi-repo entry %q: %w", normMounts[i], err)
+		}
+		prep.Spec.RelMount = normMounts[i]
+		out.Specs = append(out.Specs, prep.Spec)
+		out.Entries = append(out.Entries, PreparedMultiRepoSyncEntry{
+			RelMount: normMounts[i],
+			RepoDir:  entry.RepoDir,
+			Prepared: prep,
+		})
+	}
+	return out, nil
+}
+
+// MultiRepoApplyEntry configures one repository mount in ApplyMultiRepoCodeSync.
+type MultiRepoApplyEntry struct {
+	RelMount       string // relative mount under WorkspaceRoot (defaults to Spec.RelMount or filepath.Base(RepoDir))
+	RepoDir        string // base local git repository checkout
+	Spec           CodeSyncSpec
+	BundleBytes    []byte
+	TargetBranch   string
+	MaxBundleBytes int64
+	LocalGitRemote string
+}
+
+// ApplyMultiRepoCodeSyncRequest configures receiver-side multi-repo unpack and optional
+// transient go.work generation under WorkspaceRoot.
+type ApplyMultiRepoCodeSyncRequest struct {
+	WorkspaceRoot string // parent workspace dir holding <RelMount>/ detached worktrees + go.work
+	SwarmID       string
+	TaskName      string
+	Generation    int
+	Entries       []MultiRepoApplyEntry
+	WriteGoWork   bool              // explicitly write transient <WorkspaceRoot>/go.work
+	SkipGoWork    bool              // disable go.work generation even with >=2 Go modules
+	ExtraReplaces map[string]string // optional module -> path replaces for non-workspace modules
+}
+
+// AppliedMultiRepoMount describes one materialized repository directory.
+type AppliedMultiRepoMount struct {
+	RelMount    string
+	BaseRepoDir string
+	MountDir    string
+	RepoFP      string
+	CommitSHA   string
+	Worktree    bool
+}
+
+// AppliedMultiRepoCodeSync describes the materialized multi-repo workspace and optional go.work.
+type AppliedMultiRepoCodeSync struct {
+	WorkspaceRoot string
+	GoWorkPath    string
+	Mounts        []AppliedMultiRepoMount
+}
+
+// ApplyMultiRepoCodeSync unpacks one or more CodeSyncSpecs into isolated detached worktrees
+// under WorkspaceRoot/<RelMount> (or directly into RepoDir when WorkspaceRoot is empty),
+// verifies fingerprints and commit SHAs fail-closed (rolling back all created worktrees
+// on any error), and materializes a transient go.work overriding local replace directives
+// without dirtying any tracked go.mod.
+func ApplyMultiRepoCodeSync(ctx context.Context, req ApplyMultiRepoCodeSyncRequest) (*AppliedMultiRepoCodeSync, error) {
+	if len(req.Entries) == 0 {
+		return nil, fmt.Errorf("%w: multi-repo apply requires at least one entry", ErrInvalidGitSpec)
+	}
+	if err := validateGitRefComponents(req.SwarmID, req.TaskName, req.Generation); err != nil {
+		return nil, err
+	}
+
+	wsRoot := strings.TrimSpace(req.WorkspaceRoot)
+	if wsRoot != "" {
+		if abs, err := filepath.Abs(wsRoot); err == nil {
+			wsRoot = filepath.Clean(abs)
+		} else {
+			wsRoot = filepath.Clean(wsRoot)
+		}
+	}
+
+	normMounts := make([]string, len(req.Entries))
+	for i, entry := range req.Entries {
+		if strings.TrimSpace(entry.RepoDir) == "" {
+			return nil, fmt.Errorf("%w: entry[%d] repo_dir is required", ErrInvalidGitSpec, i)
+		}
+		if wsRoot != "" {
+			rawMount := strings.TrimSpace(entry.RelMount)
+			if rawMount == "" {
+				rawMount = strings.TrimSpace(entry.Spec.RelMount)
+			}
+			if rawMount == "" {
+				rawMount = filepath.Base(filepath.Clean(entry.RepoDir))
+			}
+			cleanMount, err := sanitizeMultiRepoRelMount(rawMount)
+			if err != nil {
+				return nil, fmt.Errorf("%w: entry[%d]: %v", ErrInvalidGitSpec, i, err)
+			}
+			for j := 0; j < i; j++ {
+				if syncPathsOverlap(normMounts[j], cleanMount) {
+					return nil, fmt.Errorf("%w: overlapping rel_mount paths %q and %q", ErrInvalidGitSpec, normMounts[j], cleanMount)
+				}
+			}
+			normMounts[i] = cleanMount
+		}
+	}
+
+	applied := &AppliedMultiRepoCodeSync{
+		WorkspaceRoot: wsRoot,
+		Mounts:        make([]AppliedMultiRepoMount, 0, len(req.Entries)),
+	}
+	rollback := func() {
+		CleanupAppliedMultiRepoWorktrees(applied)
+	}
+
+	for i, entry := range req.Entries {
+		baseRepoDir := filepath.Clean(strings.TrimSpace(entry.RepoDir))
+		if abs, err := filepath.Abs(baseRepoDir); err == nil {
+			baseRepoDir = filepath.Clean(abs)
+		}
+		localFP, fpErr := ComputeRepoFingerprint(ctx, baseRepoDir)
+		if fpErr != nil {
+			rollback()
+			return nil, fmt.Errorf("compute repo fingerprint for %s: %w", baseRepoDir, fpErr)
+		}
+		if wantFP := strings.TrimSpace(entry.Spec.RepoFingerprint); wantFP != "" && localFP != wantFP {
+			rollback()
+			return nil, fmt.Errorf("%w: repo fingerprint mismatch for %s: local=%s incoming=%s", ErrInvalidGitSpec, baseRepoDir, localFP, wantFP)
+		}
+
+		mountDir := baseRepoDir
+		isWT := false
+		if wsRoot != "" {
+			mountDir = filepath.Join(wsRoot, filepath.FromSlash(normMounts[i]))
+			isWT = true
+			unlock, err := lockGitCommonDir(ctx, baseRepoDir)
+			if err != nil {
+				rollback()
+				return nil, fmt.Errorf("lock base repo %s: %w", baseRepoDir, err)
+			}
+			baseHeadSHA, err := resolveCommitSHA(ctx, baseRepoDir, "HEAD")
+			if err == nil {
+				err = os.MkdirAll(filepath.Dir(mountDir), 0o700)
+			}
+			if err == nil {
+				_, err = runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", mountDir, baseHeadSHA)
+			}
+			unlock()
+			if err != nil {
+				_ = os.RemoveAll(mountDir)
+				rollback()
+				return nil, fmt.Errorf("create detached worktree %s: %w", mountDir, err)
+			}
+		}
+
+		mountRec := AppliedMultiRepoMount{
+			RelMount:    normMounts[i],
+			BaseRepoDir: baseRepoDir,
+			MountDir:    mountDir,
+			RepoFP:      localFP,
+			Worktree:    isWT,
+		}
+		applied.Mounts = append(applied.Mounts, mountRec)
+
+		specMode := strings.TrimSpace(entry.Spec.Mode)
+		if specMode != "" && specMode != CodeSyncModeNone {
+			if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
+				RepoDir:        mountDir,
+				SwarmID:        req.SwarmID,
+				TaskName:       req.TaskName,
+				Generation:     req.Generation,
+				Spec:           entry.Spec,
+				BundleBytes:    entry.BundleBytes,
+				TargetBranch:   entry.TargetBranch,
+				MaxBundleBytes: entry.MaxBundleBytes,
+				LocalGitRemote: entry.LocalGitRemote,
+			}); err != nil {
+				rollback()
+				return nil, fmt.Errorf("apply code_sync for mount %q: %w", normMounts[i], err)
+			}
+			if isWT && strings.TrimSpace(entry.TargetBranch) == "" {
+				if _, err := runHardenedGit(ctx, mountDir, "checkout", "--detach", entry.Spec.CommitSHA, "--"); err != nil {
+					rollback()
+					return nil, fmt.Errorf("checkout synced commit %s in mount %q: %w", entry.Spec.CommitSHA, normMounts[i], err)
+				}
+				resolvedHead, err := resolveCommitSHA(ctx, mountDir, "HEAD")
+				if err != nil || resolvedHead != entry.Spec.CommitSHA {
+					rollback()
+					return nil, fmt.Errorf("verify mount %q HEAD=%s (want %s): %v", normMounts[i], resolvedHead, entry.Spec.CommitSHA, err)
+				}
+				if isoRef, rErr := buildIsolatedBundleFetchRef(req.SwarmID, req.TaskName, req.Generation); rErr == nil && isoRef != "" {
+					if uLock, lErr := lockGitCommonDir(ctx, mountDir); lErr == nil {
+						_, _ = runHardenedGit(ctx, mountDir, "update-ref", "-d", "--", isoRef)
+						uLock()
+					}
+				}
+			}
+		}
+		headSHA, err := resolveCommitSHA(ctx, mountDir, "HEAD")
+		if err != nil {
+			rollback()
+			return nil, fmt.Errorf("resolve final HEAD for mount %q: %w", normMounts[i], err)
+		}
+		applied.Mounts[len(applied.Mounts)-1].CommitSHA = headSHA
+	}
+
+	if wsRoot != "" && !req.SkipGoWork {
+		var goModDirs []string
+		hasLocalReplace := false
+		for _, m := range applied.Mounts {
+			goModPath := filepath.Join(m.MountDir, "go.mod")
+			if st, err := os.Stat(goModPath); err == nil && !st.IsDir() {
+				goModDirs = append(goModDirs, m.MountDir)
+				if parsed, pErr := parseGoModInfo(goModPath); pErr == nil && len(parsed.localReplaces) > 0 {
+					hasLocalReplace = true
+				}
+			}
+		}
+		if len(goModDirs) > 0 && (req.WriteGoWork || len(goModDirs) >= 2 || len(req.ExtraReplaces) > 0 || hasLocalReplace) {
+			res, err := WriteTransientGoWork(wsRoot, goModDirs, req.ExtraReplaces)
+			if err != nil {
+				rollback()
+				return nil, fmt.Errorf("write transient go.work: %w", err)
+			}
+			applied.GoWorkPath = res.GoWorkPath
+		}
+	}
+	return applied, nil
+}
+
+// CleanupAppliedMultiRepoWorktrees removes detached git worktrees and transient go.work
+// artifacts materialized by ApplyMultiRepoCodeSync without mutating base checkouts.
+func CleanupAppliedMultiRepoWorktrees(applied *AppliedMultiRepoCodeSync) {
+	if applied == nil {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	for _, m := range applied.Mounts {
+		if !m.Worktree || strings.TrimSpace(m.MountDir) == "" {
+			continue
+		}
+		wtPath := filepath.Clean(m.MountDir)
+		baseRepo := strings.TrimSpace(m.BaseRepoDir)
+		if baseRepo != "" {
+			if unlock, err := lockGitCommonDir(cleanCtx, baseRepo); err == nil {
+				if _, rErr := runHardenedGit(cleanCtx, baseRepo, "worktree", "remove", "--force", "--", wtPath); rErr != nil {
+					_ = os.RemoveAll(wtPath)
+					_, _ = runHardenedGit(cleanCtx, baseRepo, "worktree", "prune")
+				}
+				unlock()
+			} else {
+				_ = os.RemoveAll(wtPath)
+			}
+		} else {
+			_ = os.RemoveAll(wtPath)
+		}
+	}
+	if strings.TrimSpace(applied.GoWorkPath) != "" {
+		_ = os.Remove(applied.GoWorkPath)
+		_ = os.Remove(applied.GoWorkPath + ".sum")
+	}
+	if wsRoot := strings.TrimSpace(applied.WorkspaceRoot); wsRoot != "" {
+		_ = os.Remove(filepath.Join(wsRoot, "go.work"))
+		_ = os.Remove(filepath.Join(wsRoot, "go.work.sum"))
+		_ = os.Remove(wsRoot)
+		_ = os.Remove(filepath.Dir(wsRoot))
+	}
+}
+
+// TransientGoWorkResult summarizes a generated transient go.work workspace file.
+type TransientGoWorkResult struct {
+	GoWorkPath         string
+	GoVersion          string
+	UsedModules        []string
+	ModuleNames        map[string]string
+	OverriddenReplaces []string
+}
+
+type parsedGoModReplace struct {
+	oldMod    string
+	newTarget string
+}
+
+type parsedGoMod struct {
+	modulePath    string
+	goVersion     string
+	localReplaces []parsedGoModReplace
+}
+
+// WriteTransientGoWork writes a transient go.work file inside workDir (outside tracked git
+// repositories) referencing all Go modules in moduleDirs, overriding local absolute or
+// sibling relative replace directives (such as ../nexum or /abs/path/nexum) in go.mod
+// without modifying or dirtying any tracked go.mod file.
+func WriteTransientGoWork(workDir string, moduleDirs []string, extraReplaces map[string]string) (*TransientGoWorkResult, error) {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		return nil, fmt.Errorf("%w: work_dir is required for go.work", ErrInvalidGitSpec)
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve go.work dir %q: %w", workDir, err)
+	}
+	absWorkDir = filepath.Clean(absWorkDir)
+	if err := os.MkdirAll(absWorkDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create go.work dir %q: %w", absWorkDir, err)
+	}
+
+	candidates := moduleDirs
+	if len(candidates) == 0 {
+		if entries, err := os.ReadDir(absWorkDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+					candidates = append(candidates, filepath.Join(absWorkDir, e.Name()))
+				}
+			}
+		}
+	}
+
+	seenDirs := make(map[string]struct{}, len(candidates))
+	validDirs := make([]string, 0, len(candidates))
+	moduleNames := make(map[string]string, len(candidates))
+	dirByMod := make(map[string]string, len(candidates))
+	var parsedList []parsedGoMod
+	maxGoVer := "1.26.0"
+	hasExplicitGoVer := false
+
+	for _, rawDir := range candidates {
+		trimmed := strings.TrimSpace(rawDir)
+		if trimmed == "" {
+			continue
+		}
+		absDir, aErr := filepath.Abs(trimmed)
+		if aErr != nil {
+			continue
+		}
+		absDir = filepath.Clean(absDir)
+		if _, dup := seenDirs[absDir]; dup {
+			continue
+		}
+		goModPath := filepath.Join(absDir, "go.mod")
+		st, sErr := os.Stat(goModPath)
+		if sErr != nil || st.IsDir() {
+			continue
+		}
+		parsed, pErr := parseGoModInfo(goModPath)
+		if pErr != nil {
+			return nil, fmt.Errorf("parse %s: %w", goModPath, pErr)
+		}
+		seenDirs[absDir] = struct{}{}
+		validDirs = append(validDirs, absDir)
+		if parsed.modulePath != "" {
+			moduleNames[absDir] = parsed.modulePath
+			if _, exists := dirByMod[parsed.modulePath]; !exists {
+				dirByMod[parsed.modulePath] = absDir
+			}
+		}
+		if parsed.goVersion != "" {
+			if !hasExplicitGoVer || compareGoVersions(parsed.goVersion, maxGoVer) > 0 {
+				maxGoVer = parsed.goVersion
+				hasExplicitGoVer = true
+			}
+		}
+		parsedList = append(parsedList, parsed)
+	}
+	if len(validDirs) == 0 {
+		return nil, fmt.Errorf("%w: no Go module directories with go.mod found under %s", ErrInvalidGitSpec, absWorkDir)
+	}
+	sort.Strings(validDirs)
+
+	usedModules := make([]string, 0, len(validDirs))
+	for _, absDir := range validDirs {
+		usedModules = append(usedModules, formatGoWorkPath(absWorkDir, absDir))
+	}
+
+	overriddenSet := make(map[string]struct{})
+	replaceLines := make(map[string]string)
+
+	for _, parsed := range parsedList {
+		for _, rep := range parsed.localReplaces {
+			if _, inWorkspace := dirByMod[rep.oldMod]; inWorkspace {
+				// Workspace `use (...)` resolves this module directly to the mounted worktree,
+				// overriding go.mod's local replace without dirtying tracked go.mod.
+				overriddenSet[rep.oldMod] = struct{}{}
+				continue
+			}
+			if target, ok := extraReplaces[rep.oldMod]; ok && strings.TrimSpace(target) != "" {
+				resolved, rErr := resolveGoWorkReplaceTarget(absWorkDir, target)
+				if rErr != nil {
+					return nil, rErr
+				}
+				replaceLines[rep.oldMod] = resolved
+				overriddenSet[rep.oldMod] = struct{}{}
+			}
+		}
+	}
+	for mod, target := range extraReplaces {
+		mod = strings.TrimSpace(mod)
+		target = strings.TrimSpace(target)
+		if mod == "" || target == "" {
+			continue
+		}
+		if _, inWorkspace := dirByMod[mod]; inWorkspace {
+			// Go forbids unversioned `replace` of a workspace `use` module; `use` already wins.
+			overriddenSet[mod] = struct{}{}
+			continue
+		}
+		resolved, rErr := resolveGoWorkReplaceTarget(absWorkDir, target)
+		if rErr != nil {
+			return nil, rErr
+		}
+		replaceLines[mod] = resolved
+		overriddenSet[mod] = struct{}{}
+	}
+
+	overridden := make([]string, 0, len(overriddenSet))
+	for mod := range overriddenSet {
+		overridden = append(overridden, mod)
+	}
+	sort.Strings(overridden)
+
+	var b strings.Builder
+	b.WriteString("// Code generated by Nectere transient workspace materializer; DO NOT COMMIT.\n")
+	fmt.Fprintf(&b, "go %s\n\n", maxGoVer)
+	b.WriteString("use (\n")
+	for _, u := range usedModules {
+		fmt.Fprintf(&b, "\t%s\n", u)
+	}
+	b.WriteString(")\n")
+	if len(replaceLines) > 0 {
+		mods := make([]string, 0, len(replaceLines))
+		for mod := range replaceLines {
+			mods = append(mods, mod)
+		}
+		sort.Strings(mods)
+		b.WriteString("\nreplace (\n")
+		for _, mod := range mods {
+			fmt.Fprintf(&b, "\t%s => %s\n", mod, replaceLines[mod])
+		}
+		b.WriteString(")\n")
+	}
+
+	goWorkPath := filepath.Join(absWorkDir, "go.work")
+	tmp, err := os.CreateTemp(absWorkDir, ".go.work.tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp go.work: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, goWorkPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("install transient go.work: %w", err)
+	}
+
+	return &TransientGoWorkResult{
+		GoWorkPath:         goWorkPath,
+		GoVersion:          maxGoVer,
+		UsedModules:        usedModules,
+		ModuleNames:        moduleNames,
+		OverriddenReplaces: overridden,
+	}, nil
+}
+
+func formatGoWorkPath(absWorkDir, absTarget string) string {
+	rel, err := filepath.Rel(absWorkDir, absTarget)
+	if err == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+		return "./" + filepath.ToSlash(rel)
+	}
+	return filepath.Clean(absTarget)
+}
+
+func resolveGoWorkReplaceTarget(absWorkDir, rawTarget string) (string, error) {
+	t := strings.TrimSpace(rawTarget)
+	if t == "" {
+		return "", fmt.Errorf("%w: empty go.work replace target", ErrInvalidGitSpec)
+	}
+	absTarget, err := filepath.Abs(t)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve go.work replace target %q: %v", ErrInvalidGitSpec, t, err)
+	}
+	absTarget = filepath.Clean(absTarget)
+	return formatGoWorkPath(absWorkDir, absTarget), nil
+}
+
+func parseGoModInfo(goModPath string) (parsedGoMod, error) {
+	raw, err := os.ReadFile(goModPath)
+	if err != nil {
+		return parsedGoMod{}, err
+	}
+	var res parsedGoMod
+	inReplaceBlock := false
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(stripGoModComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if inReplaceBlock {
+			if line == ")" {
+				inReplaceBlock = false
+				continue
+			}
+			if rep, ok := parseGoModReplaceClause(line); ok {
+				res.localReplaces = append(res.localReplaces, rep)
+			}
+			continue
+		}
+		if line == "replace" || strings.HasPrefix(line, "replace ") || strings.HasPrefix(line, "replace\t") || strings.HasPrefix(line, "replace(") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "replace"))
+			if rest == "(" {
+				inReplaceBlock = true
+				continue
+			}
+			if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+				inner := strings.TrimSpace(rest[1 : len(rest)-1])
+				if rep, ok := parseGoModReplaceClause(inner); ok {
+					res.localReplaces = append(res.localReplaces, rep)
+				}
+				continue
+			}
+			if rep, ok := parseGoModReplaceClause(rest); ok {
+				res.localReplaces = append(res.localReplaces, rep)
+			}
+			continue
+		}
+		toks := splitGoModTokens(line)
+		if len(toks) >= 2 && toks[0] == "module" {
+			res.modulePath = toks[1]
+		} else if len(toks) >= 2 && toks[0] == "go" {
+			res.goVersion = toks[1]
+		}
+	}
+	return res, nil
+}
+
+func parseGoModReplaceClause(clause string) (parsedGoModReplace, bool) {
+	arrowIdx := strings.Index(clause, "=>")
+	if arrowIdx < 0 {
+		return parsedGoModReplace{}, false
+	}
+	left := splitGoModTokens(clause[:arrowIdx])
+	right := splitGoModTokens(clause[arrowIdx+2:])
+	if len(left) == 0 || len(right) == 0 {
+		return parsedGoModReplace{}, false
+	}
+	oldMod := left[0]
+	newTarget := right[0]
+	if !isLocalGoModReplaceTarget(newTarget) {
+		return parsedGoModReplace{}, false
+	}
+	return parsedGoModReplace{oldMod: oldMod, newTarget: newTarget}, true
+}
+
+func isLocalGoModReplaceTarget(target string) bool {
+	if target == "" {
+		return false
+	}
+	if strings.HasPrefix(target, "/") ||
+		strings.HasPrefix(target, "./") ||
+		strings.HasPrefix(target, "../") ||
+		strings.HasPrefix(target, `.\`) ||
+		strings.HasPrefix(target, `..\`) ||
+		filepath.IsAbs(target) {
+		return true
+	}
+	return len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':'
+}
+
+func stripGoModComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func splitGoModTokens(s string) []string {
+	var toks []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' || s[i] == '`' {
+			q := s[i]
+			i++
+			start := i
+			var b strings.Builder
+			for i < len(s) {
+				if q == '"' && s[i] == '\\' && i+1 < len(s) {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				if s[i] == q {
+					break
+				}
+				b.WriteByte(s[i])
+				i++
+			}
+			if i == start && b.Len() == 0 {
+				toks = append(toks, "")
+			} else {
+				toks = append(toks, b.String())
+			}
+			if i < len(s) && s[i] == q {
+				i++
+			}
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' {
+			i++
+		}
+		toks = append(toks, s[start:i])
+	}
+	return toks
+}
+
+func compareGoVersions(a, b string) int {
+	pa := parseGoVerNums(a)
+	pb := parseGoVerNums(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseGoVerNums(v string) [3]int {
+	var nums [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "go")
+	for i, part := range strings.SplitN(v, ".", 3) {
+		if i >= 3 {
+			break
+		}
+		digits := part
+		for j := 0; j < len(digits); j++ {
+			if digits[j] < '0' || digits[j] > '9' {
+				digits = digits[:j]
+				break
+			}
+		}
+		if digits != "" {
+			if n, err := strconv.Atoi(digits); err == nil {
+				nums[i] = n
+			}
+		}
+	}
+	return nums
 }

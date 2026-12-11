@@ -41,11 +41,17 @@ func (s *Server) execAuthIssuer() *execauth.Issuer {
 //   - handled=true, statusCode>0 means exec auth failed closed and the caller must reject with statusCode.
 func (s *Server) authenticateExecRequest(r *http.Request) (*http.Request, bool, int, string) {
 	rawExec := execauth.ExtractBearerToken(r.Header.Get("Authorization"), r.Header.Get(execauth.HeaderExecToken))
-	if rawExec == "" {
-		// Also fail closed if X-Nectere-Exec-Token header was explicitly set to a malformed value.
-		if hdr := strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)); hdr != "" {
+	if hdr := strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)); hdr != "" && hdr != rawExec {
+		// Fail closed if X-Nectere-Exec-Token header was explicitly set to a malformed or conflicting value.
+		return r, true, http.StatusUnauthorized, "unauthorized"
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		if authTok := strings.TrimSpace(auth[7:]); execauth.IsExecToken(authTok) && authTok != rawExec {
+			// Fail closed if Authorization carries a different exec token than X-Nectere-Exec-Token.
 			return r, true, http.StatusUnauthorized, "unauthorized"
 		}
+	}
+	if rawExec == "" {
 		return r, false, 0, ""
 	}
 	iss := s.execAuthIssuer()
@@ -101,16 +107,20 @@ func bindExecTokenToMCPArgs(r *http.Request, args map[string]any) (map[string]an
 }
 
 // isExecAllowedHTTPRequest enforces least-privilege HTTP endpoint scoping for
-// NC-2 Style #3 member-scoped tokens:
+// NC-2 Style #3 member-scoped tokens (and NECTERE_EXEC_TOKEN CLI fallbacks):
 //   - POST /api/mcp/call (further enforced by mcp.Executor + swarm.Manager)
+//   - POST /api/verify/run (allowlisted BuildBroker verification for workers & read-only verifiers)
 //   - GET /api/health
 //   - GET /api/swarms/{id} and read-only subresources strictly for {id} == boundSwarmID
+//
+// Operator mutating routes (/tasks/*/skip|cancel|hold|resume, /archive, /api/worktrees/prune)
+// and /api/worktrees remain strictly forbidden for exec tokens.
 func isExecAllowedHTTPRequest(r *http.Request, boundSwarmID string) bool {
 	if r == nil || boundSwarmID == "" {
 		return false
 	}
 	path := r.URL.Path
-	if r.Method == http.MethodPost && path == "/api/mcp/call" {
+	if r.Method == http.MethodPost && (path == "/api/mcp/call" || path == "/api/verify/run") {
 		return true
 	}
 	if r.Method != http.MethodGet {

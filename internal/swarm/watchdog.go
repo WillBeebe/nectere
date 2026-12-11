@@ -23,8 +23,13 @@ const (
 	defaultWitnessStallTimeout     = 45 * time.Second
 	defaultWitnessEscalateTimeout  = 90 * time.Second
 	defaultActiveStallTimeout      = 35 * time.Second
+	defaultRemoteActiveTimeout     = 25 * time.Minute // > inbound_runner.go's 20m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
 	defaultWatchdogPeriodicTick    = 10 * time.Second
 )
+
+func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
+	return fmt.Sprintf("%s:%s:%d:%s", swarmID, taskName, gen, assignee)
+}
 
 // swarmWatchdog continuously watches all active worker conversations across
 // live Nexum Swarms, autonomously resolving permission prompts (default yolo),
@@ -39,6 +44,7 @@ type swarmWatchdog struct {
 	witnessStallTimeout    time.Duration
 	witnessEscalateTimeout time.Duration
 	activeStallTimeout     time.Duration
+	remoteActiveTimeout    time.Duration
 	periodicInterval       time.Duration
 
 	mu                sync.Mutex
@@ -70,6 +76,9 @@ func newSwarmWatchdog(mgr *Manager, ls lsclient.API, pollInterval time.Duration)
 	if pollInterval <= 0 {
 		pollInterval = 800 * time.Millisecond
 	}
+	if mgr != nil && mgr.waker != nil {
+		mgr.waker.SetCancelRemoteCallback(mgr.cancelRemoteTask)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &swarmWatchdog{
 		mgr:                    mgr,
@@ -78,6 +87,7 @@ func newSwarmWatchdog(mgr *Manager, ls lsclient.API, pollInterval time.Duration)
 		witnessStallTimeout:    defaultWitnessStallTimeout,
 		witnessEscalateTimeout: defaultWitnessEscalateTimeout,
 		activeStallTimeout:     defaultActiveStallTimeout,
+		remoteActiveTimeout:    defaultRemoteActiveTimeout,
 		periodicInterval:       defaultWatchdogPeriodicTick,
 		handledSteps:           make(map[string]bool),
 		lastStepCount:          make(map[string]uint32),
@@ -124,6 +134,15 @@ func (w *swarmWatchdog) SetActiveStallTimeout(d time.Duration) {
 	w.mu.Unlock()
 }
 
+func (w *swarmWatchdog) SetRemoteActiveTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.remoteActiveTimeout = d
+	w.mu.Unlock()
+}
+
 func (w *swarmWatchdog) Start() {
 	if w == nil || w.ls == nil {
 		return
@@ -138,14 +157,34 @@ func (w *swarmWatchdog) Start() {
 
 	go func() {
 		defer close(w.doneCh)
-		ticker := time.NewTicker(w.pollInterval)
-		defer ticker.Stop()
+		idleInterval := w.pollInterval
+		maxIdleInterval := w.pollInterval * 4
+		if maxIdleInterval > 5*time.Second {
+			maxIdleInterval = 5 * time.Second
+		}
+		if w.periodicInterval > 0 && w.periodicInterval < maxIdleInterval {
+			maxIdleInterval = w.periodicInterval
+		}
+		if maxIdleInterval < w.pollInterval {
+			maxIdleInterval = w.pollInterval
+		}
+		timer := time.NewTimer(idleInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-w.stopCh:
 				return
-			case <-ticker.C:
-				w.tick()
+			case <-timer.C:
+				activeWork := w.tick()
+				if activeWork || w.mgr.hasAnyActiveSwarmForWatchdog() {
+					idleInterval = w.pollInterval
+				} else {
+					idleInterval *= 2
+					if idleInterval > maxIdleInterval {
+						idleInterval = maxIdleInterval
+					}
+				}
+				timer.Reset(idleInterval)
 			}
 		}
 	}()
@@ -242,7 +281,7 @@ func closedPermissionPolicy(policy string) string {
 	}
 }
 
-func (w *swarmWatchdog) tick() {
+func (w *swarmWatchdog) tick() bool {
 	tickStart := time.Now()
 	defer func() {
 		telemetry.Default().Watchdog.ObserveTick(time.Since(tickStart))
@@ -255,22 +294,22 @@ func (w *swarmWatchdog) tick() {
 		escalateTimeout = stallTimeout
 	}
 	activeTimeout := w.activeStallTimeout
+	remoteActiveTimeout := w.remoteActiveTimeout
+	if remoteActiveTimeout <= 0 {
+		remoteActiveTimeout = defaultRemoteActiveTimeout
+	}
 	periodicInterval := w.periodicInterval
 	if periodicInterval <= 0 {
 		periodicInterval = defaultWatchdogPeriodicTick
 	}
 	lastPeriodic := w.lastPeriodicAt
+	hasHook := w.periodicHook != nil
 	w.mu.Unlock()
 
 	now := w.mgr.nowForLineage()
 	runPeriodic := lastPeriodic.IsZero() || now.Sub(lastPeriodic) >= periodicInterval
-	if runPeriodic {
-		w.mu.Lock()
-		w.lastPeriodicAt = now
-		w.mu.Unlock()
-	}
 
-	targets, pendingWakes, stalledReviews, stalledActive := w.mgr.collectWatchdogState(stallTimeout, activeTimeout)
+	targets, pendingWakes, stalledReviews, stalledActive, allActiveLeaseKeys := w.mgr.collectWatchdogSnapshot(stallTimeout, activeTimeout)
 	if len(targets) == 0 && len(pendingWakes) == 0 && len(stalledReviews) == 0 && len(stalledActive) == 0 {
 		cooldown := 2500 * time.Millisecond
 		if w.pollInterval*3 < cooldown {
@@ -291,16 +330,29 @@ func (w *swarmWatchdog) tick() {
 				delete(w.reconcileCooldown, ckey)
 			}
 		}
+		if runPeriodic && (hasHook || w.mgr.hasAnyActiveSwarmForWatchdog()) {
+			w.lastPeriodicAt = now
+		} else {
+			runPeriodic = false
+		}
 		w.mu.Unlock()
 
-		// Still enforce child swarm IdleTTL / DeadlineAtUTC and non-overlapping async 10s periodic maintenance.
-		pCtx, pCancel := context.WithTimeout(w.stopCtx, 15*time.Second)
-		w.mgr.CheckChildSwarmTTLs(pCtx, now)
-		pCancel()
+		// Adaptive idle polling: skip GetAllCascadeTrajectories and ChildSwarmTTLs
+		// when 0 active/pending targets and no active child swarms exist.
+		if w.mgr.hasActiveChildSwarmsForWatchdog() {
+			pCtx, pCancel := context.WithTimeout(w.stopCtx, 15*time.Second)
+			w.enforceChildSwarmTTLs(pCtx, now)
+			pCancel()
+		}
 		if runPeriodic {
 			w.triggerPeriodicAsync(now)
 		}
-		return
+		return false
+	}
+	if runPeriodic {
+		w.mu.Lock()
+		w.lastPeriodicAt = now
+		w.mu.Unlock()
 	}
 	ctx, cancel := context.WithTimeout(w.stopCtx, 20*time.Second)
 	defer cancel()
@@ -314,11 +366,11 @@ func (w *swarmWatchdog) tick() {
 			DurationMs: time.Since(tickStart).Milliseconds(),
 		})
 		// Even on transient LS error, enforce child TTLs & non-overlapping periodic maintenance.
-		w.mgr.CheckChildSwarmTTLs(ctx, now)
+		w.enforceChildSwarmTTLs(ctx, now)
 		if runPeriodic {
 			w.triggerPeriodicAsync(now)
 		}
-		return
+		return true
 	}
 
 	// 1. Permission & ask_question supervision for spawned workers/verifiers,
@@ -342,6 +394,7 @@ func (w *swarmWatchdog) tick() {
 				w.lastStepCount[scKey] = sum.StepCount
 				w.mu.Unlock()
 				w.mgr.touchSubtreeActivity(t.swarmID, now)
+				w.mgr.touchMemberActivityAtomic(t.swarmID, t.memberName, t.convID, now)
 			} else {
 				w.mu.Unlock()
 			}
@@ -464,10 +517,7 @@ func (w *swarmWatchdog) tick() {
 		ckey := fmt.Sprintf("%s:%s:%d", pw.swarmID, pw.memberName, pw.pendingWakeSeq)
 		activeReconcileKeys[ckey] = true
 		sum, ok := summaries[pw.convID]
-		if !ok || sum.Killed || len(sum.WaitingSteps) > 0 {
-			continue
-		}
-		if !strings.Contains(strings.ToUpper(sum.Status), "IDLE") {
+		if !isTrajectoryIdleOrUnstarted(sum, ok) {
 			continue
 		}
 		w.mu.Lock()
@@ -496,6 +546,7 @@ func (w *swarmWatchdog) tick() {
 			key := fmt.Sprintf("%s:%s:%d:%s", sr.swarmID, sr.taskName, sr.generation, uw.name)
 			activeStallKeys[key] = true
 			sum, hasSum := summaries[uw.convID]
+			isComlink := isComlinkConvID(uw.convID)
 			dead := uw.killed || (hasSum && sum.Killed)
 			if dead {
 				w.mu.Lock()
@@ -505,6 +556,18 @@ func (w *swarmWatchdog) tick() {
 				}
 				w.mu.Unlock()
 				if !already {
+					convID, peer, _, _, deadComlink := w.lookupStalledComlinkTarget(sr.swarmID, uw.name, sr.taskName, uw.convID, now)
+					if deadComlink {
+						w.cancelRemoteTaskAsync(RemoteTaskCancelRequest{
+							SwarmID:    sr.swarmID,
+							Peer:       peer,
+							MemberName: uw.name,
+							TaskName:   sr.taskName,
+							Generation: sr.generation,
+							ConvID:     convID,
+							Reason:     "watchdog_witness_unavailable",
+						})
+					}
 					w.mgr.escalateStalledWitness(sr, uw.name, "required witness is killed or unavailable")
 					telemetry.Default().Watchdog.ObserveWitnessEscalation()
 					telemetry.Default().Emit(telemetry.Event{
@@ -516,7 +579,7 @@ func (w *swarmWatchdog) tick() {
 				continue
 			}
 
-			isIdle := hasSum && !sum.Killed && strings.Contains(strings.ToUpper(sum.Status), "IDLE") && len(sum.WaitingSteps) == 0
+			isIdle := isTrajectoryIdleOrUnstarted(sum, hasSum)
 			if !isIdle {
 				continue
 			}
@@ -539,7 +602,21 @@ func (w *swarmWatchdog) tick() {
 			if !alreadyEscalated && now.Sub(rewokeAt) >= escalateTimeout {
 				w.witnessEscalated[key] = true
 				w.mu.Unlock()
-				w.mgr.escalateStalledWitness(sr, uw.name, "required witness remained IDLE after liveness re-wake")
+				if isComlink {
+					w.cancelRemoteTaskAsync(RemoteTaskCancelRequest{
+						SwarmID:    sr.swarmID,
+						MemberName: uw.name,
+						TaskName:   sr.taskName,
+						Generation: sr.generation,
+						ConvID:     uw.convID,
+						Reason:     "watchdog_witness_stall_timeout",
+					})
+				}
+				cause := "required witness remained IDLE after liveness re-wake"
+				if isComlink {
+					cause = "remote comlink witness remained unresponsive after liveness grace"
+				}
+				w.mgr.escalateStalledWitness(sr, uw.name, cause)
 				telemetry.Default().Watchdog.ObserveWitnessEscalation()
 				telemetry.Default().Emit(telemetry.Event{
 					Component: "watchdog",
@@ -556,11 +633,20 @@ func (w *swarmWatchdog) tick() {
 	//     without calling nex_work_report (e.g. cheap-model schema error or accidental park)
 	//     and stays IDLE past activeTimeout, automatically escalate one rung up the cost ladder
 	//     (when auto_escalate=true) and re-wake it; escalate to @coordinator if still IDLE.
-	activeLeaseKeys := make(map[string]bool)
+	//     For remote comlink:* workers (no local LS summary, forbidden from calling nex_*
+	//     mid-run), NEVER cancel healthy running builds/tests at activeTimeout (35s): only
+	//     cancel and escalate when the assignee is dead/killed, its Comlink peer is confirmed
+	//     offline past activeTimeout, or elapsed runtime exceeds remoteActiveTimeout (25m).
+	activeLeaseKeys := make(map[string]bool, len(allActiveLeaseKeys)+len(stalledActive))
+	for k := range allActiveLeaseKeys {
+		activeLeaseKeys[k] = true
+	}
+	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(stalledActive)
 	for _, sa := range stalledActive {
-		key := fmt.Sprintf("%s:%s:%d:%s", sa.swarmID, sa.taskName, sa.generation, sa.assignee)
+		key := watchdogActiveTaskKey(sa.swarmID, sa.taskName, sa.generation, sa.assignee)
 		activeLeaseKeys[key] = true
 		sum, hasSum := summaries[sa.assigneeConvID]
+		isComlink := isComlinkConvID(sa.assigneeConvID)
 		dead := sa.assigneeKilled || (hasSum && sum.Killed)
 		if dead {
 			w.mu.Lock()
@@ -570,12 +656,65 @@ func (w *swarmWatchdog) tick() {
 			}
 			w.mu.Unlock()
 			if !already {
+				convID, peer, _, _, deadComlink := w.lookupStalledComlinkTarget(sa.swarmID, sa.assignee, sa.taskName, sa.assigneeConvID, now)
+				if deadComlink {
+					w.cancelRemoteTaskAsync(RemoteTaskCancelRequest{
+						SwarmID:    sa.swarmID,
+						Peer:       peer,
+						MemberName: sa.assignee,
+						TaskName:   sa.taskName,
+						Generation: sa.generation,
+						ConvID:     convID,
+						Reason:     "watchdog_active_assignee_unavailable",
+					})
+				}
 				w.mgr.escalateStalledActiveTask(sa, "assigned worker is killed or unavailable")
 				telemetry.Default().Watchdog.ObserveActiveEscalation()
 				telemetry.Default().Emit(telemetry.Event{
 					Component: "watchdog",
 					Action:    "active_escalation",
 					Outcome:   "killed",
+				})
+			}
+			continue
+		}
+		if isComlink {
+			convID, peer, elapsed, hasElapsed, _ := w.lookupStalledComlinkTarget(sa.swarmID, sa.assignee, sa.taskName, sa.assigneeConvID, now)
+			peerOnline, peerKnown := peerOnlineByID[peer]
+			peerOffline := peer != "" && peerKnown && !peerOnline
+			remoteExpired := remoteActiveTimeout > 0 && hasElapsed && elapsed >= remoteActiveTimeout
+			if !peerOffline && !remoteExpired {
+				// Healthy or still-within-budget remote comlink task: never interrupt at 35s activeStallTimeout.
+				continue
+			}
+			w.mu.Lock()
+			alreadyEsc := w.activeEscalated[key]
+			if !alreadyEsc {
+				w.activeEscalated[key] = true
+			}
+			w.mu.Unlock()
+			if !alreadyEsc {
+				cancelReason := "watchdog_remote_lease_expired"
+				cause := "remote comlink active lease exceeded max runtime timeout"
+				if peerOffline {
+					cancelReason = "watchdog_remote_peer_offline"
+					cause = "remote comlink peer offline with active lease"
+				}
+				w.cancelRemoteTaskAsync(RemoteTaskCancelRequest{
+					SwarmID:    sa.swarmID,
+					Peer:       peer,
+					MemberName: sa.assignee,
+					TaskName:   sa.taskName,
+					Generation: sa.generation,
+					ConvID:     convID,
+					Reason:     cancelReason,
+				})
+				w.mgr.escalateStalledActiveTask(sa, cause)
+				telemetry.Default().Watchdog.ObserveActiveEscalation()
+				telemetry.Default().Emit(telemetry.Event{
+					Component: "watchdog",
+					Action:    "active_escalation",
+					Outcome:   "stalled",
 				})
 			}
 			continue
@@ -592,13 +731,7 @@ func (w *swarmWatchdog) tick() {
 		if !alreadyRec {
 			w.activeRecovered[key] = now
 			w.mu.Unlock()
-			w.mgr.recoverStalledActiveTask(sa)
-			telemetry.Default().Watchdog.ObserveActiveRecovery()
-			telemetry.Default().Emit(telemetry.Event{
-				Component: "watchdog",
-				Action:    "active_recovery",
-				Outcome:   "ok",
-			})
+			w.recoverStalledActiveAsync(sa)
 			continue
 		}
 		if !alreadyEsc && now.Sub(recAt) >= activeTimeout {
@@ -666,9 +799,252 @@ func (w *swarmWatchdog) tick() {
 	// 5. Enforce child swarm IdleTTL (paused while admission-queued) and hard DeadlineAtUTC;
 	//    dispatch 10s periodic TreeBudget polling, B3 cache rebalancing, AIMD re-dispatch, and
 	//    workspace-bus reaping asynchronously (non-overlapping) so slow RPCs never stall the 800ms tick.
-	w.mgr.CheckChildSwarmTTLs(ctx, now)
+	w.enforceChildSwarmTTLs(ctx, now)
 	if runPeriodic {
 		w.triggerPeriodicAsync(now)
+	}
+	return true
+}
+
+func isTrajectoryIdleOrUnstarted(sum lsclient.TrajectorySummary, hasSum bool) bool {
+	if !hasSum {
+		return true
+	}
+	if sum.Killed || len(sum.WaitingSteps) > 0 {
+		return false
+	}
+	st := strings.ToUpper(strings.TrimSpace(sum.Status))
+	return st == "" || st == "CASCADE_RUN_STATUS_UNSPECIFIED" || strings.Contains(st, "IDLE")
+}
+
+func (m *Manager) hasAnyActiveSwarmForWatchdog() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			m.mu.RUnlock()
+			return true
+		}
+	}
+	m.mu.RUnlock()
+	return false
+}
+
+func (m *Manager) hasActiveChildSwarmsForWatchdog() bool {
+	if m == nil {
+		return false
+	}
+	var active []*liveSwarm
+	m.mu.RLock()
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			active = append(active, ls)
+		}
+	}
+	m.mu.RUnlock()
+	for _, ls := range active {
+		ls.mu.RLock()
+		isChild := ls.depth > 0 && ls.state != nil && ls.state.Status == SwarmStatusActive
+		ls.mu.RUnlock()
+		if isChild {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *swarmWatchdog) recoverStalledActiveAsync(sa stalledActiveTask) {
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		select {
+		case w.sem <- struct{}{}:
+			defer func() { <-w.sem }()
+		case <-w.stopCtx.Done():
+			return
+		}
+		w.mgr.recoverStalledActiveTask(sa)
+		telemetry.Default().Watchdog.ObserveActiveRecovery()
+		telemetry.Default().Emit(telemetry.Event{
+			Component: "watchdog",
+			Action:    "active_recovery",
+			Outcome:   "ok",
+		})
+	}()
+}
+
+func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActiveTask) map[string]bool {
+	if w == nil || w.mgr == nil || len(stalledActive) == 0 {
+		return nil
+	}
+	hasLiveComlink := false
+	for _, sa := range stalledActive {
+		if !sa.assigneeKilled && isComlinkConvID(sa.assigneeConvID) {
+			hasLiveComlink = true
+			break
+		}
+	}
+	if !hasLiveComlink {
+		return nil
+	}
+	pCtx, cancel := context.WithTimeout(w.stopCtx, 2*time.Second)
+	defer cancel()
+	snap, err := w.mgr.ListFederationPeers(pCtx, FederationPeerQuery{
+		IncludeOffline: true,
+	})
+	if err != nil || len(snap.Peers) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(snap.Peers))
+	for _, p := range snap.Peers {
+		peerNum := strings.TrimSpace(p.PeerNumber)
+		if peerNum == "" {
+			continue
+		}
+		state := strings.ToLower(strings.TrimSpace(p.State))
+		online := p.Online && state != "offline" && state != "disconnected" && state != "closed"
+		out[peerNum] = online
+	}
+	return out
+}
+
+func (w *swarmWatchdog) lookupStalledComlinkTarget(swarmID, memberName, taskName, fallbackConvID string, now time.Time) (convID, peer string, elapsed time.Duration, hasElapsed, isComlink bool) {
+	convID = strings.TrimSpace(fallbackConvID)
+	isComlink = isComlinkConvID(convID)
+	if w == nil || w.mgr == nil || strings.TrimSpace(swarmID) == "" || strings.TrimSpace(memberName) == "" {
+		return convID, "", 0, false, isComlink
+	}
+	ls, err := w.mgr.getLiveShallow(swarmID)
+	if err != nil || ls == nil {
+		return convID, "", 0, false, isComlink
+	}
+	ls.mu.RLock()
+	if ls.state != nil {
+		var lastAct time.Time
+		if mem := ls.state.Members[memberName]; mem != nil {
+			if convID == "" {
+				convID = strings.TrimSpace(mem.ConversationID)
+			}
+			peer = strings.TrimSpace(mem.ComlinkPeer)
+			isComlink = isComlinkConvID(convID) || mem.Transport == TransportComlink
+			lastAct = mem.LastActiveAt
+			if atomAct := w.mgr.getMemberAtomicLastActiveAt(swarmID, memberName, convID); atomAct.After(lastAct) {
+				lastAct = atomAct
+			}
+		}
+		if taskName != "" {
+			if t := ls.state.Tasks[taskName]; t != nil && t.UpdatedAt.After(lastAct) {
+				lastAct = t.UpdatedAt
+			}
+		}
+		if !lastAct.IsZero() && !now.IsZero() {
+			elapsed = now.Sub(lastAct)
+			hasElapsed = true
+		}
+	}
+	ls.mu.RUnlock()
+	return convID, peer, elapsed, hasElapsed, isComlink
+}
+
+func (w *swarmWatchdog) cancelRemoteTaskAsync(req RemoteTaskCancelRequest) {
+	if w == nil || w.mgr == nil {
+		return
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		select {
+		case w.sem <- struct{}{}:
+			defer func() { <-w.sem }()
+		case <-w.stopCtx.Done():
+			return
+		}
+		cCtx, cancel := context.WithTimeout(w.stopCtx, 5*time.Second)
+		_ = w.mgr.cancelRemoteTask(cCtx, req)
+		cancel()
+	}()
+}
+
+func (w *swarmWatchdog) enforceChildSwarmTTLs(ctx context.Context, now time.Time) {
+	if w == nil || w.mgr == nil || !w.mgr.hasActiveChildSwarmsForWatchdog() {
+		return
+	}
+	prunedIDs := w.mgr.CheckChildSwarmTTLs(ctx, now)
+	if len(prunedIDs) > 0 {
+		w.cancelPrunedChildRemoteTasks(prunedIDs)
+	}
+}
+
+func (w *swarmWatchdog) cancelPrunedChildRemoteTasks(prunedIDs []string) {
+	if w == nil || w.mgr == nil {
+		return
+	}
+	var reqs []RemoteTaskCancelRequest
+	for _, sid := range prunedIDs {
+		ls, err := w.mgr.getLiveShallow(sid)
+		if err != nil || ls == nil {
+			continue
+		}
+		ls.mu.RLock()
+		if ls.state != nil {
+			reason := strings.TrimSpace(ls.state.PruneReason)
+			if reason == "" {
+				reason = "ttl_expired"
+			}
+			fullReason := "child_swarm_" + reason
+			for _, t := range ls.state.Tasks {
+				if t == nil {
+					continue
+				}
+				prunedIncomplete := t.Status == TaskStatusIncomplete && strings.HasPrefix(t.ResolutionReason, "pruned: ")
+				activeAtPrune := t.Status == TaskStatusActive || (prunedIncomplete && t.ReportedAt == nil)
+				reportedAtPrune := t.Status == TaskStatusReported || t.Status == TaskStatusReviewed || (prunedIncomplete && t.ReportedAt != nil)
+				if activeAtPrune {
+					if am := ls.state.Members[t.Assignee]; am != nil && isComlinkConvID(am.ConversationID) {
+						reqs = append(reqs, RemoteTaskCancelRequest{
+							SwarmID:    sid,
+							Peer:       strings.TrimSpace(am.ComlinkPeer),
+							MemberName: am.Name,
+							TaskName:   t.Name,
+							Generation: t.Generation,
+							ConvID:     am.ConversationID,
+							Reason:     fullReason,
+						})
+					}
+				}
+				if reportedAtPrune {
+					for _, wn := range t.RequiredWitnesses {
+						alreadyReviewed := false
+						for _, rv := range t.Reviews {
+							if rv.Witness == wn {
+								alreadyReviewed = true
+								break
+							}
+						}
+						if alreadyReviewed {
+							continue
+						}
+						if wm := ls.state.Members[wn]; wm != nil && isComlinkConvID(wm.ConversationID) {
+							reqs = append(reqs, RemoteTaskCancelRequest{
+								SwarmID:    sid,
+								Peer:       strings.TrimSpace(wm.ComlinkPeer),
+								MemberName: wm.Name,
+								TaskName:   t.Name,
+								Generation: t.Generation,
+								ConvID:     wm.ConversationID,
+								Reason:     fullReason,
+							})
+						}
+					}
+				}
+			}
+		}
+		ls.mu.RUnlock()
+	}
+	for _, req := range reqs {
+		w.cancelRemoteTaskAsync(req)
 	}
 }
 

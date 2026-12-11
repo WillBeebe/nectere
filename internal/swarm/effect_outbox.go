@@ -1,6 +1,8 @@
 package swarm
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -10,10 +12,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,14 +28,12 @@ import (
 )
 
 const (
-	// Canonical capability-fenced external effect destination namespaces.
 	EffectNamespaceBlackboard      = "blackboard"
 	EffectNamespaceAccordActuation = "accord_actuation"
 	EffectNamespaceComlinkDispatch = "comlink_dispatch"
 	EffectNamespaceWebhook         = "webhook"
 	EffectNamespaceCI              = "ci"
 
-	// Canonical nex_external_effect MCP actions.
 	EffectActionIntend    = "intend"
 	EffectActionApply     = "apply"
 	EffectActionStatus    = "status"
@@ -44,23 +45,15 @@ const (
 )
 
 var (
-	// ErrUnregisteredEffectNamespace is returned fail-closed whenever an external
-	// effect targets a destination namespace not registered in the Manager registry.
 	ErrUnregisteredEffectNamespace = errors.New("effect outbox: unregistered destination namespace")
+	ErrExternalEffectUnauthorized  = errors.New("effect outbox: caller unauthorized for external effects")
+	ErrEffectQuarantined           = errors.New("effect outbox: effect is quarantined and requires operator intervention")
 
-	// ErrExternalEffectUnauthorized is returned fail-closed when a caller (such as a
-	// read-only verifier or an unscoped worker) lacks authority for nex_external_effect.
-	ErrExternalEffectUnauthorized = errors.New("effect outbox: caller unauthorized for external effects")
-
-	// ErrEffectQuarantined is returned fail-closed when attempting to intend or apply
-	// an effect previously quarantined due to ambiguous, fenced, or corrupt state.
-	ErrEffectQuarantined = errors.New("effect outbox: effect is quarantined and requires operator intervention")
+	effectTmpSeq      atomic.Uint64
+	vaultAEADCache    sync.Map
+	vaultAEADCacheLen atomic.Int64
 )
 
-var effectTmpSeq atomic.Uint64
-
-// ExternalEffectRecord is the durable, crash-safe audit and lifecycle record for
-// one external effect backed by github.com/WillBeebe/nexum/v3/adapter.
 type ExternalEffectRecord struct {
 	EffectID           string          `json:"effect_id"`
 	SwarmID            string          `json:"swarm_id"`
@@ -80,7 +73,7 @@ type ExternalEffectRecord struct {
 	PayloadSHA256      string          `json:"payload_sha256,omitempty"`
 	Evidence           string          `json:"evidence,omitempty"`
 	Digest             string          `json:"digest"`
-	Phase              string          `json:"phase"` // intended | dispatching | confirmed | unknown | quarantined
+	Phase              string          `json:"phase"`
 	AdapterPhase       string          `json:"adapter_phase,omitempty"`
 	PhaseHistory       []string        `json:"phase_history,omitempty"`
 	Attempts           int             `json:"attempts"`
@@ -102,8 +95,7 @@ type ExternalEffectRecord struct {
 
 func cloneExternalEffectRecord(r ExternalEffectRecord) ExternalEffectRecord {
 	cp := r
-	cp.Payload = slices.Clone(r.Payload)
-	cp.PhaseHistory = slices.Clone(r.PhaseHistory)
+	cp.Payload, cp.PhaseHistory = slices.Clone(r.Payload), slices.Clone(r.PhaseHistory)
 	if r.ReconciledAt != nil {
 		t := *r.ReconciledAt
 		cp.ReconciledAt = &t
@@ -112,17 +104,11 @@ func cloneExternalEffectRecord(r ExternalEffectRecord) ExternalEffectRecord {
 }
 
 func appendPhaseHistory(rec *ExternalEffectRecord, phase string) {
-	if rec == nil || phase == "" {
-		return
+	if rec != nil && phase != "" && (len(rec.PhaseHistory) == 0 || rec.PhaseHistory[len(rec.PhaseHistory)-1] != phase) {
+		rec.PhaseHistory = append(rec.PhaseHistory, phase)
 	}
-	if n := len(rec.PhaseHistory); n > 0 && rec.PhaseHistory[n-1] == phase {
-		return
-	}
-	rec.PhaseHistory = append(rec.PhaseHistory, phase)
 }
 
-// EnqueueExternalEffectRequest records an effect intent in the crash-safe AEAD
-// EffectAdapter vault (and optionally queues a signed OutboundItem in adapter.Outbox).
 type EnqueueExternalEffectRequest struct {
 	SwarmID           string                `json:"swarm_id"`
 	CallerConvID      string                `json:"caller_conv_id,omitempty"`
@@ -145,8 +131,6 @@ type EnqueueExternalEffectRequest struct {
 	OutboxItem        *adapter.OutboundItem `json:"-"`
 }
 
-// ApplyExternalEffectRequest dispatches a previously intended effect through its
-// registered capability-fenced EffectDestination under an active DurableCoordinator Fence.
 type ApplyExternalEffectRequest struct {
 	SwarmID      string         `json:"swarm_id"`
 	CallerConvID string         `json:"caller_conv_id,omitempty"`
@@ -155,9 +139,6 @@ type ApplyExternalEffectRequest struct {
 	Fence        *adapter.Fence `json:"-"`
 }
 
-// ExternalEffectReceiptRequest records a verified receipt for an external effect
-// and (when OutboxResponse/OutboxSignature are provided) verifies and persists it
-// into adapter.Outbox via RecordVerified.
 type ExternalEffectReceiptRequest struct {
 	SwarmID           string                         `json:"swarm_id"`
 	CallerConvID      string                         `json:"caller_conv_id,omitempty"`
@@ -170,7 +151,6 @@ type ExternalEffectReceiptRequest struct {
 	OutboxSignature   []byte                         `json:"-"`
 }
 
-// ReconcileEffectsReport summarizes crash/restart reconciliation over pending effects.
 type ReconcileEffectsReport struct {
 	SwarmID         string                 `json:"swarm_id"`
 	FenceGeneration uint64                 `json:"fence_generation"`
@@ -183,8 +163,6 @@ type ReconcileEffectsReport struct {
 	Records         []ExternalEffectRecord `json:"records,omitempty"`
 }
 
-// AccordBindingActuationRequest describes a decided Accord whose WinningBinding
-// side effect must execute idempotently under DurableCoordinator fencing.
 type AccordBindingActuationRequest struct {
 	SwarmID           string             `json:"swarm_id"`
 	GateID            string             `json:"gate_id"`
@@ -196,8 +174,6 @@ type AccordBindingActuationRequest struct {
 	Payload           json.RawMessage    `json:"payload,omitempty"`
 }
 
-// AccordBindingActuation is passed to an AccordActuationHandler inside the
-// fenced EffectAdapter.Apply boundary.
 type AccordBindingActuation struct {
 	EffectID          string             `json:"effect_id"`
 	SwarmID           string             `json:"swarm_id"`
@@ -211,26 +187,27 @@ type AccordBindingActuation struct {
 	FenceGeneration   uint64             `json:"fence_generation"`
 }
 
-// AccordActuationHandler executes domain side effects for a decided Accord's
-// WinningBinding inside the fenced EffectAdapter.Apply execution boundary.
 type AccordActuationHandler func(ctx context.Context, act AccordBindingActuation) error
 
-// ComlinkEffectHandler allows an external Comlink bridge or test harness to
-// execute and query durable fenced comlink_dispatch effects.
 type ComlinkEffectHandler interface {
 	ExecuteComlinkEffect(ctx context.Context, swarmID string, payload json.RawMessage, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error)
 	QueryComlinkEffect(ctx context.Context, swarmID string, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error)
 }
 
-// FuncEffectDestination is a pluggable adapter.EffectDestination (and adapter.EpochSealer)
-// suitable for registering webhook, ci, or custom namespaces on Manager.
+func atomicBumpUint64(dst *atomic.Uint64, val uint64) {
+	for cur := dst.Load(); val > cur; cur = dst.Load() {
+		if dst.CompareAndSwap(cur, val) {
+			return
+		}
+	}
+}
+
 type FuncEffectDestination struct {
 	Space      string
 	Idempotent bool
-	ExecFn     func(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error)
-	QueryFn    func(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error)
-	SealFn     func(ctx context.Context, scope string, generation uint64) error
-
+	ExecFn     func(adapter.EffectIntent, adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error)
+	QueryFn    func(adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error)
+	SealFn     func(context.Context, string, uint64) error
 	lastSealed atomic.Uint64
 }
 
@@ -245,18 +222,13 @@ func (d *FuncEffectDestination) Namespace() string {
 	}
 	return normalizeEffectNamespace(d.Space)
 }
-
-func (d *FuncEffectDestination) DurableIdempotent() bool {
-	return d != nil && d.Idempotent
-}
-
+func (d *FuncEffectDestination) DurableIdempotent() bool { return d != nil && d.Idempotent }
 func (d *FuncEffectDestination) SealedGeneration() uint64 {
 	if d == nil {
 		return 0
 	}
 	return d.lastSealed.Load()
 }
-
 func (d *FuncEffectDestination) SealFenceEpoch(ctx context.Context, scope string, generation uint64) error {
 	if d == nil {
 		return nil
@@ -266,36 +238,30 @@ func (d *FuncEffectDestination) SealFenceEpoch(ctx context.Context, scope string
 			return err
 		}
 	}
-	for {
-		cur := d.lastSealed.Load()
-		if generation <= cur {
-			return nil
-		}
-		if d.lastSealed.CompareAndSwap(cur, generation) {
-			return nil
-		}
-	}
+	atomicBumpUint64(&d.lastSealed, generation)
+	return nil
 }
-
-func (d *FuncEffectDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+func (d *FuncEffectDestination) guardFence(fence adapter.Fence) error {
 	if d == nil {
-		return adapter.OutcomeUnknown, adapter.ErrItem
+		return adapter.ErrItem
 	}
-	if sealed := d.lastSealed.Load(); sealed > 0 && fence.Generation <= sealed {
-		return adapter.OutcomeUnknown, adapter.ErrFenced
+	if s := d.lastSealed.Load(); s > 0 && fence.Generation <= s {
+		return adapter.ErrFenced
+	}
+	return nil
+}
+func (d *FuncEffectDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+	if err := d.guardFence(fence); err != nil {
+		return adapter.OutcomeUnknown, err
 	}
 	if d.ExecFn == nil {
 		return adapter.OutcomeNotDispatched, errors.New("effect destination missing execute handler")
 	}
 	return d.ExecFn(intent, ref, fence)
 }
-
 func (d *FuncEffectDestination) Query(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	if d == nil {
-		return adapter.OutcomeUnknown, adapter.ErrItem
-	}
-	if sealed := d.lastSealed.Load(); sealed > 0 && fence.Generation <= sealed {
-		return adapter.OutcomeUnknown, adapter.ErrFenced
+	if err := d.guardFence(fence); err != nil {
+		return adapter.OutcomeUnknown, err
 	}
 	if d.QueryFn == nil {
 		return adapter.OutcomeUnknown, nil
@@ -303,9 +269,6 @@ func (d *FuncEffectDestination) Query(ref adapter.EffectRef, fence adapter.Fence
 	return d.QueryFn(ref, fence)
 }
 
-// effectManagerState holds Manager-wide NX-2 outbox registries and cached
-// per-swarm SwarmEffectOutbox handles under a leaf mutex (never held across I/O
-// or while acquiring Manager.mu / liveSwarm.mu).
 type effectManagerState struct {
 	mu               sync.Mutex
 	ownerID          string
@@ -314,29 +277,24 @@ type effectManagerState struct {
 	extraSealer      adapter.EpochSealer
 	accordActHandler AccordActuationHandler
 	comlinkHandler   ComlinkEffectHandler
-	inFlightActFns   map[string]AccordActuationHandler // effectID -> one-shot actuation callback
+	inFlightActFns   map[string]AccordActuationHandler
 }
 
 func newEffectManagerState(m *Manager) *effectManagerState {
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
-	st := &effectManagerState{
+	return &effectManagerState{
 		ownerID:        fmt.Sprintf("nectere-%d-%s", os.Getpid(), hex.EncodeToString(rnd[:])),
 		outboxes:       make(map[string]*SwarmEffectOutbox),
-		dests:          make(map[string]adapter.EffectDestination),
 		inFlightActFns: make(map[string]AccordActuationHandler),
+		dests: map[string]adapter.EffectDestination{
+			EffectNamespaceBlackboard:      &blackboardEffectDestination{mgr: m},
+			EffectNamespaceAccordActuation: newAccordActuationDestination(m),
+			EffectNamespaceComlinkDispatch: newComlinkDispatchDestination(m),
+		},
 	}
-	// Register the 3 built-in kernel destinations; external namespaces such as
-	// webhook / ci are pluggable and fail closed until explicitly registered.
-	st.dests[EffectNamespaceBlackboard] = &blackboardEffectDestination{mgr: m}
-	st.dests[EffectNamespaceAccordActuation] = &accordActuationDestination{mgr: m}
-	st.dests[EffectNamespaceComlinkDispatch] = &comlinkDispatchDestination{mgr: m}
-	return st
 }
 
-// effectManifestPayload is persisted encrypted (AES-256-GCM, 0600) at
-// <swarmDir>/effects_manifest.enc so effect enumeration, payload commitments,
-// quarantine status, and checkpoint heads survive restarts crash-safely.
 type effectManifestPayload struct {
 	Version          int                             `json:"version"`
 	SwarmID          string                          `json:"swarm_id"`
@@ -347,41 +305,29 @@ type effectManifestPayload struct {
 	Order            []string                        `json:"order,omitempty"`
 }
 
-// effectLockEntry ref-counts per-effect in-process serialization mutexes so
-// concurrent ApplyExternalEffect and ReconcilePendingEffects calls on the same
-// effectID never interleave manifest state transitions, while distinct effects
-// execute concurrently and idle entries are reclaimed with zero memory leak.
 type effectLockEntry struct {
 	mu   sync.Mutex
 	refs int
 }
 
-// SwarmEffectOutbox owns one swarm's crash-safe nexum/adapter EffectAdapter,
-// AEAD Outbox, DurableCoordinator, EpochSealer, and encrypted effect manifest.
+// SwarmEffectOutbox owns one swarm's crash-safe EffectAdapter, AEAD Outbox,
+// DurableCoordinator, EpochSealer, and encrypted manifest.
 type SwarmEffectOutbox struct {
-	swarmID      string
-	swarmDir     string
-	effectsDir   string
-	outboxDir    string
-	coordDir     string
-	manifestPath string
-	manifestAAD  []byte
-	vaultKey     []byte
-
-	mgr     *Manager
-	effects *adapter.EffectAdapter
-	outbox  *adapter.Outbox
-	coord   *adapter.DurableCoordinator
-	sealer  *swarmEpochSealer
-
-	effectLocksMu sync.Mutex
-	effectLocks   map[string]*effectLockEntry
-
-	mu          sync.Mutex
-	ownerID     string
-	activeFence adapter.Fence
-	manifest    effectManifestPayload
-	closed      bool
+	swarmID, swarmDir, manifestPath string
+	manifestAAD, vaultKey           []byte
+	manifestAEAD                    cipher.AEAD
+	mgr                             *Manager
+	effects                         *adapter.EffectAdapter
+	outbox                          *adapter.Outbox
+	coord                           *adapter.DurableCoordinator
+	sealer                          *swarmEpochSealer
+	effectLocksMu                   sync.Mutex
+	effectLocks                     map[string]*effectLockEntry
+	mu                              sync.Mutex
+	ownerID                         string
+	activeFence                     adapter.Fence
+	manifest                        effectManifestPayload
+	closed                          bool
 }
 
 func (eo *SwarmEffectOutbox) lockEffect(effectID string) func() {
@@ -389,78 +335,42 @@ func (eo *SwarmEffectOutbox) lockEffect(effectID string) func() {
 	if eo.effectLocks == nil {
 		eo.effectLocks = make(map[string]*effectLockEntry)
 	}
-	entry, ok := eo.effectLocks[effectID]
-	if !ok {
+	entry := eo.effectLocks[effectID]
+	if entry == nil {
 		entry = &effectLockEntry{}
 		eo.effectLocks[effectID] = entry
 	}
 	entry.refs++
 	eo.effectLocksMu.Unlock()
-
 	entry.mu.Lock()
 	return func() {
 		entry.mu.Unlock()
 		eo.effectLocksMu.Lock()
-		entry.refs--
-		if entry.refs == 0 && eo.effectLocks[effectID] == entry {
+		if entry.refs--; entry.refs == 0 && eo.effectLocks[effectID] == entry {
 			delete(eo.effectLocks, effectID)
 		}
 		eo.effectLocksMu.Unlock()
 	}
 }
 
-// Effects returns the underlying nexum/adapter EffectAdapter for this swarm.
-func (eo *SwarmEffectOutbox) Effects() *adapter.EffectAdapter {
-	if eo == nil {
-		return nil
-	}
-	return eo.effects
-}
-
-// Outbox returns the underlying nexum/adapter AEAD Outbox for this swarm.
-func (eo *SwarmEffectOutbox) Outbox() *adapter.Outbox {
-	if eo == nil {
-		return nil
-	}
-	return eo.outbox
-}
-
-// Coordinator returns the underlying nexum/adapter DurableCoordinator for this swarm.
-func (eo *SwarmEffectOutbox) Coordinator() *adapter.DurableCoordinator {
-	if eo == nil {
-		return nil
-	}
-	return eo.coord
-}
-
-// ActiveFence returns a defensive copy of the swarm's current active Fence.
+func (eo *SwarmEffectOutbox) Effects() *adapter.EffectAdapter          { return eo.effects }
+func (eo *SwarmEffectOutbox) Outbox() *adapter.Outbox                  { return eo.outbox }
+func (eo *SwarmEffectOutbox) Coordinator() *adapter.DurableCoordinator { return eo.coord }
 func (eo *SwarmEffectOutbox) ActiveFence() (adapter.Fence, error) {
 	if eo == nil || eo.coord == nil {
 		return adapter.Fence{}, adapter.ErrFenced
 	}
 	return eo.coord.Current()
 }
-
-// SealedEpoch returns the highest fenced epoch durably sealed by EpochSealer.
-func (eo *SwarmEffectOutbox) SealedEpoch() uint64 {
-	if eo == nil || eo.sealer == nil {
-		return 0
-	}
-	return eo.sealer.SealedGeneration()
-}
-
-// SetEpochSealer attaches an optional per-swarm EpochSealer invoked in addition
-// to outbox admission sealing and destination epoch sealers during StopAndFence.
+func (eo *SwarmEffectOutbox) SealedEpoch() uint64 { return eo.sealer.SealedGeneration() }
 func (eo *SwarmEffectOutbox) SetEpochSealer(sealer adapter.EpochSealer) {
-	if eo == nil || eo.sealer == nil {
-		return
+	if eo != nil && eo.sealer != nil {
+		eo.sealer.mu.Lock()
+		eo.sealer.extra = sealer
+		eo.sealer.mu.Unlock()
 	}
-	eo.sealer.setExtra(sealer)
 }
 
-// swarmEpochSealer implements adapter.EpochSealer to seal adapter.Outbox admission,
-// registered destination epoch sealers, optional custom sealers, and the durable
-// manifest watermark before DurableCoordinator grants fence proof.
 type swarmEpochSealer struct {
 	eo     *SwarmEffectOutbox
 	mu     sync.RWMutex
@@ -470,86 +380,50 @@ type swarmEpochSealer struct {
 
 var _ adapter.EpochSealer = (*swarmEpochSealer)(nil)
 
-func (s *swarmEpochSealer) setExtra(sealer adapter.EpochSealer) {
-	s.mu.Lock()
-	s.extra = sealer
-	s.mu.Unlock()
-}
-
 func (s *swarmEpochSealer) SealedGeneration() uint64 {
 	if s == nil {
 		return 0
 	}
 	return s.sealed.Load()
 }
-
 func (s *swarmEpochSealer) IsGenerationSealed(gen uint64) bool {
-	if s == nil || gen == 0 {
-		return false
-	}
-	return gen <= s.sealed.Load()
-}
-
-func (s *swarmEpochSealer) bumpWatermark(gen uint64) {
-	for {
-		cur := s.sealed.Load()
-		if gen <= cur {
-			return
-		}
-		if s.sealed.CompareAndSwap(cur, gen) {
-			return
-		}
-	}
+	return s != nil && gen > 0 && gen <= s.sealed.Load()
 }
 
 func (s *swarmEpochSealer) SealFenceEpoch(ctx context.Context, scope string, generation uint64) error {
 	if s == nil || s.eo == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	// 1. Durably seal adapter.Outbox admission at generation so no zombie process
-	// can enqueue outbound commands at <= generation.
+	ctx = cmp.Or(ctx, context.Background())
 	if s.eo.outbox != nil {
 		if err := s.eo.outbox.SealAdmission(generation); err != nil {
 			return fmt.Errorf("seal outbox admission at gen %d: %w", generation, err)
 		}
 	}
-	// 2. Seal every registered destination that implements adapter.EpochSealer.
+	var sealers []adapter.EpochSealer
 	if s.eo.mgr != nil && s.eo.mgr.effects != nil {
-		var destSealers []adapter.EpochSealer
-		var mgrExtra adapter.EpochSealer
 		s.eo.mgr.effects.mu.Lock()
 		for _, dest := range s.eo.mgr.effects.dests {
 			if ds, ok := dest.(adapter.EpochSealer); ok && ds != nil {
-				destSealers = append(destSealers, ds)
+				sealers = append(sealers, ds)
 			}
 		}
-		mgrExtra = s.eo.mgr.effects.extraSealer
+		if s.eo.mgr.effects.extraSealer != nil {
+			sealers = append(sealers, s.eo.mgr.effects.extraSealer)
+		}
 		s.eo.mgr.effects.mu.Unlock()
-		for _, ds := range destSealers {
-			if err := ds.SealFenceEpoch(ctx, scope, generation); err != nil {
-				return fmt.Errorf("seal destination epoch gen %d: %w", generation, err)
-			}
-		}
-		if mgrExtra != nil {
-			if err := mgrExtra.SealFenceEpoch(ctx, scope, generation); err != nil {
-				return fmt.Errorf("seal manager epoch sealer gen %d: %w", generation, err)
-			}
-		}
 	}
-	// 3. Invoke optional per-swarm extra EpochSealer.
 	s.mu.RLock()
-	extra := s.extra
+	if s.extra != nil {
+		sealers = append(sealers, s.extra)
+	}
 	s.mu.RUnlock()
-	if extra != nil {
-		if err := extra.SealFenceEpoch(ctx, scope, generation); err != nil {
-			return fmt.Errorf("seal swarm epoch sealer gen %d: %w", generation, err)
+	for _, ds := range sealers {
+		if err := ds.SealFenceEpoch(ctx, scope, generation); err != nil {
+			return fmt.Errorf("seal epoch gen %d: %w", generation, err)
 		}
 	}
-	// 4. Advance in-memory watermark and persist durable SealedEpoch.
-	s.bumpWatermark(generation)
+	atomicBumpUint64(&s.sealed, generation)
 	s.eo.mu.Lock()
 	if generation > s.eo.manifest.SealedEpoch {
 		s.eo.manifest.SealedEpoch = generation
@@ -559,124 +433,62 @@ func (s *swarmEpochSealer) SealFenceEpoch(ctx context.Context, scope string, gen
 	return nil
 }
 
-// fencedEffectDestination wraps any adapter.EffectDestination with atomic
-// DurableCoordinator.Authorize mutation fencing and EpochSealer watermark checks.
 type fencedEffectDestination struct {
-	inner  adapter.EffectDestination
-	coord  *adapter.DurableCoordinator
-	sealer *swarmEpochSealer
+	inner    adapter.EffectDestination
+	coord    *adapter.DurableCoordinator
+	sealer   *swarmEpochSealer
+	observe  bool
+	executed atomic.Bool
+	obsMu    sync.Mutex
+	queried  bool
+	queryOut adapter.DestinationOutcome
+	queryErr error
 }
 
 var _ adapter.EffectDestination = (*fencedEffectDestination)(nil)
 
-func (f *fencedEffectDestination) Namespace() string {
-	return f.inner.Namespace()
-}
+func (f *fencedEffectDestination) Namespace() string       { return f.inner.Namespace() }
+func (f *fencedEffectDestination) DurableIdempotent() bool { return f.inner.DurableIdempotent() }
 
-func (f *fencedEffectDestination) DurableIdempotent() bool {
-	return f.inner.DurableIdempotent()
-}
-
-func (f *fencedEffectDestination) isSameGuardMemoryDest() bool {
-	md, ok := f.inner.(*adapter.MemoryDestination)
-	return ok && md != nil && md.Guard == f.coord
+func (f *fencedEffectDestination) runAuthorized(fence adapter.Fence, fn func() (adapter.DestinationOutcome, error)) (adapter.DestinationOutcome, error) {
+	if f.sealer != nil && f.sealer.IsGenerationSealed(fence.Generation) {
+		return adapter.OutcomeUnknown, adapter.ErrFenced
+	}
+	if md, ok := f.inner.(*adapter.MemoryDestination); ok && md != nil && md.Guard == f.coord {
+		if err := f.coord.Authorize(fence, func() error { return nil }); err != nil {
+			return adapter.OutcomeUnknown, err
+		}
+		return fn()
+	}
+	var outcome adapter.DestinationOutcome
+	var fnErr error
+	if authErr := f.coord.Authorize(fence, func() error { outcome, fnErr = fn(); return nil }); authErr != nil {
+		return adapter.OutcomeUnknown, authErr
+	}
+	return outcome, fnErr
 }
 
 func (f *fencedEffectDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	if f.sealer != nil && f.sealer.IsGenerationSealed(fence.Generation) {
-		return adapter.OutcomeUnknown, adapter.ErrFenced
+	if f.observe {
+		f.executed.Store(true)
 	}
-	if f.isSameGuardMemoryDest() {
-		// Pre-check fence without holding coordinator lock across MemoryDestination's own Authorize
-		// to prevent non-reentrant flock/mutex self-deadlock while preserving exact ErrFenced semantics.
-		if err := f.coord.Authorize(fence, func() error { return nil }); err != nil {
-			return adapter.OutcomeUnknown, err
-		}
-		return f.inner.Execute(intent, ref, fence)
-	}
-	var (
-		outcome adapter.DestinationOutcome
-		execErr error
-	)
-	authErr := f.coord.Authorize(fence, func() error {
-		outcome, execErr = f.inner.Execute(intent, ref, fence)
-		return nil
-	})
-	if authErr != nil {
-		return adapter.OutcomeUnknown, authErr
-	}
-	return outcome, execErr
+	return f.runAuthorized(fence, func() (adapter.DestinationOutcome, error) { return f.inner.Execute(intent, ref, fence) })
 }
 
 func (f *fencedEffectDestination) Query(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	if f.sealer != nil && f.sealer.IsGenerationSealed(fence.Generation) {
-		return adapter.OutcomeUnknown, adapter.ErrFenced
+	out, err := f.runAuthorized(fence, func() (adapter.DestinationOutcome, error) { return f.inner.Query(ref, fence) })
+	if f.observe {
+		f.obsMu.Lock()
+		f.queried, f.queryOut, f.queryErr = true, out, err
+		f.obsMu.Unlock()
 	}
-	if f.isSameGuardMemoryDest() {
-		if err := f.coord.Authorize(fence, func() error { return nil }); err != nil {
-			return adapter.OutcomeUnknown, err
-		}
-		return f.inner.Query(ref, fence)
-	}
-	var (
-		outcome adapter.DestinationOutcome
-		qErr    error
-	)
-	authErr := f.coord.Authorize(fence, func() error {
-		outcome, qErr = f.inner.Query(ref, fence)
-		return nil
-	})
-	if authErr != nil {
-		return adapter.OutcomeUnknown, authErr
-	}
-	return outcome, qErr
+	return out, err
 }
 
-// reconcileObserverDestination wraps fencedEffectDestination directly inside
-// EffectAdapter.Apply so Query, the dispatching write, Execute, and persistOutcome
-// ALL execute atomically under EffectAdapter's vault lock (effect.lock), eliminating
-// any TOCTOU window between Query and Execute across both goroutines and OS processes.
-//
-// DurableIdempotent() always returns false during crash/reboot reconciliation so an
-// ambiguous OutcomeUnknown from Query NEVER triggers blind re-execution; EffectAdapter
-// atomically persists EffectPhaseUnknown and returns adapter.ErrEffectReexecute so
-// reconcilePendingEffectsInternal transitions the effect cleanly to quarantined.
-type reconcileObserverDestination struct {
-	inner     *fencedEffectDestination
-	queried   atomic.Bool
-	executed  atomic.Bool
-	mu        sync.Mutex
-	lastQuery adapter.DestinationOutcome
-	lastQErr  error
-}
-
-var _ adapter.EffectDestination = (*reconcileObserverDestination)(nil)
-
-func (r *reconcileObserverDestination) Namespace() string       { return r.inner.Namespace() }
-func (r *reconcileObserverDestination) DurableIdempotent() bool { return false }
-
-func (r *reconcileObserverDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	r.executed.Store(true)
-	return r.inner.Execute(intent, ref, fence)
-}
-
-func (r *reconcileObserverDestination) Query(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	outcome, err := r.inner.Query(ref, fence)
-	r.mu.Lock()
-	r.lastQuery = outcome
-	r.lastQErr = err
-	r.mu.Unlock()
-	r.queried.Store(true)
-	return outcome, err
-}
-
-func (r *reconcileObserverDestination) observedQuery() (adapter.DestinationOutcome, error, bool) {
-	if !r.queried.Load() {
-		return "", nil, false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lastQuery, r.lastQErr, true
+func (f *fencedEffectDestination) observedQuery() (adapter.DestinationOutcome, error, bool) {
+	f.obsMu.Lock()
+	defer f.obsMu.Unlock()
+	return f.queryOut, f.queryErr, f.queried
 }
 
 func openSwarmEffectOutbox(ctx context.Context, m *Manager, swarmID, swarmDir, ownerID string) (*SwarmEffectOutbox, error) {
@@ -692,80 +504,80 @@ func openSwarmEffectOutbox(ctx context.Context, m *Manager, swarmID, swarmDir, o
 	if err := os.MkdirAll(swarmDir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir swarm dir for effect outbox: %w", err)
 	}
-
-	effectsDir := filepath.Join(swarmDir, "effects")
-	outboxDir := filepath.Join(swarmDir, "outbox")
-	coordDir := filepath.Join(swarmDir, "coordinator")
-	manifestPath := filepath.Join(swarmDir, "effects_manifest.enc")
-
-	effects, err := adapter.OpenEffects(effectsDir, m.vaultKey)
+	effects, err := adapter.OpenEffects(filepath.Join(swarmDir, "effects"), m.vaultKey)
 	if err != nil {
 		return nil, fmt.Errorf("adapter.OpenEffects(%s): %w", swarmID, err)
 	}
-	outbox, err := adapter.OpenOutbox(outboxDir, m.vaultKey)
+	outbox, err := adapter.OpenOutbox(filepath.Join(swarmDir, "outbox"), m.vaultKey)
 	if err != nil {
 		return nil, fmt.Errorf("adapter.OpenOutbox(%s): %w", swarmID, err)
 	}
-	coord, err := adapter.OpenCoordinator(coordDir, m.vaultKey)
+	coord, err := adapter.OpenCoordinator(filepath.Join(swarmDir, "coordinator"), m.vaultKey)
 	if err != nil {
 		return nil, fmt.Errorf("adapter.OpenCoordinator(%s): %w", swarmID, err)
 	}
-
 	eo := &SwarmEffectOutbox{
-		swarmID:      swarmID,
-		swarmDir:     swarmDir,
-		effectsDir:   effectsDir,
-		outboxDir:    outboxDir,
-		coordDir:     coordDir,
-		manifestPath: manifestPath,
+		swarmID: swarmID, swarmDir: swarmDir,
+		manifestPath: filepath.Join(swarmDir, "effects_manifest.enc"),
 		manifestAAD:  []byte("nectere/effect-manifest/v1:" + swarmID),
-		vaultKey:     append([]byte(nil), m.vaultKey...),
-		mgr:          m,
-		effects:      effects,
-		outbox:       outbox,
-		coord:        coord,
-		ownerID:      ownerID,
-		manifest: effectManifestPayload{
-			Version: effectManifestVersion,
-			SwarmID: swarmID,
-			Effects: make(map[string]ExternalEffectRecord),
-		},
+		vaultKey:     slices.Clone(m.vaultKey), mgr: m, effects: effects, outbox: outbox, coord: coord, ownerID: ownerID,
+		manifest: effectManifestPayload{Version: effectManifestVersion, SwarmID: swarmID, Effects: make(map[string]ExternalEffectRecord)},
 	}
 	eo.sealer = &swarmEpochSealer{eo: eo}
+	eo.manifestAEAD, _ = getOrNewVaultAEAD(m.vaultKey)
 	if err := eo.loadManifestLocked(); err != nil {
 		return nil, err
 	}
 	if eo.manifest.SealedEpoch > 0 {
-		eo.sealer.bumpWatermark(eo.manifest.SealedEpoch)
+		atomicBumpUint64(&eo.sealer.sealed, eo.manifest.SealedEpoch)
 	}
 	coord.SetEpochSealer(swarmID, eo.sealer)
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := eo.ensureActiveFence(ctx, ownerID); err != nil {
 		return nil, err
 	}
 	return eo, nil
 }
 
-// ensureActiveFence establishes or advances the swarm's DurableCoordinator epoch.
-// On restart (whether after graceful Close or ungraceful crash), any prior owner's
-// generation is fenced via StopAndFenceContext (invoking EpochSealer) before
-// Activate mints generation+1 so stale pre-restart fences fail closed with ErrFenced.
-func (eo *SwarmEffectOutbox) ensureActiveFence(ctx context.Context, ownerID string) error {
-	if ctx == nil {
-		ctx = context.Background()
+func (eo *SwarmEffectOutbox) genCheckpoint(gen uint64) string {
+	return fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, gen)
+}
+
+func (eo *SwarmEffectOutbox) checkpointAndFenceActive(ctx context.Context, cur adapter.Fence, persistMissing bool) (string, error) {
+	ctx = cmp.Or(ctx, context.Background())
+	eo.mu.Lock()
+	cpHead := cmp.Or(eo.manifest.CheckpointHead, eo.genCheckpoint(cur.Generation))
+	changed := eo.manifest.CheckpointHead != cpHead
+	eo.manifest.CheckpointHead = cpHead
+	if persistMissing || changed {
+		_ = eo.persistManifestLocked()
 	}
-	cur, curErr := eo.coord.Current()
-	if curErr == nil {
+	eo.mu.Unlock()
+	if err := eo.coord.RecordCheckpoint(cpHead); err != nil {
+		return cpHead, err
+	}
+	_, err := eo.coord.StopAndFenceContext(ctx, cur.Owner)
+	return cpHead, err
+}
+
+func (eo *SwarmEffectOutbox) activateAndCommitFence(ownerID, cpHead, errCtx string) (adapter.Fence, error) {
+	nextFence, err := eo.coord.Activate(ownerID, cpHead)
+	if err != nil {
+		if errCtx != "" {
+			return adapter.Fence{}, fmt.Errorf("%s: %w", errCtx, err)
+		}
+		return adapter.Fence{}, err
+	}
+	return nextFence, eo.commitActivatedFence(nextFence)
+}
+
+func (eo *SwarmEffectOutbox) ensureActiveFence(ctx context.Context, ownerID string) error {
+	ctx = cmp.Or(ctx, context.Background())
+	if cur, err := eo.coord.Current(); err == nil {
 		if cur.Owner == ownerID {
 			eo.mu.Lock()
-			eo.activeFence = cloneAdapterFence(cur)
-			eo.manifest.ActiveGeneration = cur.Generation
-			cpHead := eo.manifest.CheckpointHead
-			if cpHead == "" {
-				cpHead = fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, cur.Generation)
+			eo.activeFence, eo.manifest.ActiveGeneration = cur, cur.Generation
+			cpHead := cmp.Or(eo.manifest.CheckpointHead, eo.genCheckpoint(cur.Generation))
+			if eo.manifest.CheckpointHead == "" {
 				eo.manifest.CheckpointHead = cpHead
 				_ = eo.persistManifestLocked()
 			}
@@ -774,45 +586,25 @@ func (eo *SwarmEffectOutbox) ensureActiveFence(ctx context.Context, ownerID stri
 			_ = eo.outbox.ResumeAdmission(cur.Generation)
 			return nil
 		}
-		// Previous process crashed without graceful Close: checkpoint, fence & seal old epoch, then Activate gen+1.
-		eo.mu.Lock()
-		cpHead := nonEmpty(eo.manifest.CheckpointHead, fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, cur.Generation))
-		eo.manifest.CheckpointHead = cpHead
-		_ = eo.persistManifestLocked()
-		eo.mu.Unlock()
-		if err := eo.coord.RecordCheckpoint(cpHead); err != nil {
-			return fmt.Errorf("record checkpoint before crash takeover: %w", err)
+		cpHead, fErr := eo.checkpointAndFenceActive(ctx, cur, true)
+		if fErr != nil {
+			return fmt.Errorf("checkpoint/fence prior owner %q: %w", cur.Owner, fErr)
 		}
-		if _, err := eo.coord.StopAndFenceContext(ctx, cur.Owner); err != nil {
-			return fmt.Errorf("stop and fence prior owner %q: %w", cur.Owner, err)
-		}
-		nextFence, err := eo.coord.Activate(ownerID, cpHead)
-		if err != nil {
-			return fmt.Errorf("activate replacement owner %q: %w", ownerID, err)
-		}
-		return eo.commitActivatedFence(nextFence)
+		_, err := eo.activateAndCommitFence(ownerID, cpHead, fmt.Sprintf("activate replacement owner %q", ownerID))
+		return err
 	}
-
-	// Not currently active: check if previously fenced (graceful restart) or brand-new unissued.
-	hist, histErr := eo.coord.Historical()
-	if histErr == nil {
-		if err := eo.coord.ReadyForHandoff(); err != nil {
-			// Prior shutdown may have been left in fenced_unproven; complete epoch proof first.
+	if hist, err := eo.coord.Historical(); err == nil {
+		if eo.coord.ReadyForHandoff() != nil {
 			if cErr := eo.coord.ConfirmFenceProofContext(ctx, hist.Owner); cErr != nil {
 				return fmt.Errorf("confirm fence proof for prior owner %q: %w", hist.Owner, cErr)
 			}
 		}
 		eo.mu.Lock()
-		observedHead := nonEmpty(eo.manifest.CheckpointHead, fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, hist.Generation))
+		observedHead := cmp.Or(eo.manifest.CheckpointHead, eo.genCheckpoint(hist.Generation))
 		eo.mu.Unlock()
-		nextFence, err := eo.coord.Activate(ownerID, observedHead)
-		if err != nil {
-			return fmt.Errorf("activate owner %q after handoff: %w", ownerID, err)
-		}
-		return eo.commitActivatedFence(nextFence)
+		_, err := eo.activateAndCommitFence(ownerID, observedHead, fmt.Sprintf("activate owner %q after handoff", ownerID))
+		return err
 	}
-
-	// Fresh unissued coordinator: mint generation 1.
 	fence, err := eo.coord.Issue(ownerID)
 	if err != nil {
 		return fmt.Errorf("issue initial fence for %q: %w", ownerID, err)
@@ -821,7 +613,7 @@ func (eo *SwarmEffectOutbox) ensureActiveFence(ctx context.Context, ownerID stri
 }
 
 func (eo *SwarmEffectOutbox) commitActivatedFence(fence adapter.Fence) error {
-	nextHead := fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, fence.Generation)
+	nextHead := eo.genCheckpoint(fence.Generation)
 	if err := eo.coord.RecordCheckpoint(nextHead); err != nil {
 		return fmt.Errorf("record checkpoint for gen %d: %w", fence.Generation, err)
 	}
@@ -829,29 +621,21 @@ func (eo *SwarmEffectOutbox) commitActivatedFence(fence adapter.Fence) error {
 		return fmt.Errorf("resume outbox admission at gen %d: %w", fence.Generation, err)
 	}
 	eo.mu.Lock()
-	eo.ownerID = fence.Owner
-	eo.activeFence = cloneAdapterFence(fence)
-	eo.manifest.ActiveGeneration = fence.Generation
-	eo.manifest.CheckpointHead = nextHead
+	eo.ownerID, eo.activeFence = fence.Owner, fence
+	eo.manifest.ActiveGeneration, eo.manifest.CheckpointHead = fence.Generation, nextHead
 	err := eo.persistManifestLocked()
 	eo.mu.Unlock()
 	return err
 }
 
-// RotateEpoch fences the current generation via StopAndFenceContext (invoking
-// EpochSealer + Outbox.SealAdmission) and activates newOwner at generation+1.
 func (eo *SwarmEffectOutbox) RotateEpoch(ctx context.Context, newOwner string) (adapter.Fence, error) {
 	if eo == nil || eo.coord == nil {
 		return adapter.Fence{}, adapter.ErrFenced
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	newOwner = strings.TrimSpace(newOwner)
-	if newOwner == "" {
+	if newOwner = strings.TrimSpace(newOwner); newOwner == "" {
 		var rnd [4]byte
 		_, _ = rand.Read(rnd[:])
-		newOwner = fmt.Sprintf("nectere-rot-%s", hex.EncodeToString(rnd[:]))
+		newOwner = "nectere-rot-" + hex.EncodeToString(rnd[:])
 	}
 	if err := validateEffectID(newOwner); err != nil {
 		return adapter.Fence{}, err
@@ -860,132 +644,123 @@ func (eo *SwarmEffectOutbox) RotateEpoch(ctx context.Context, newOwner string) (
 	if err != nil {
 		return adapter.Fence{}, err
 	}
-	eo.mu.Lock()
-	cpHead := nonEmpty(eo.manifest.CheckpointHead, fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, cur.Generation))
-	eo.manifest.CheckpointHead = cpHead
-	_ = eo.persistManifestLocked()
-	eo.mu.Unlock()
-	if err := eo.coord.RecordCheckpoint(cpHead); err != nil {
-		return adapter.Fence{}, err
-	}
-	if _, err := eo.coord.StopAndFenceContext(ctx, cur.Owner); err != nil {
-		return adapter.Fence{}, err
-	}
-	nextFence, err := eo.coord.Activate(newOwner, cpHead)
+	cpHead, err := eo.checkpointAndFenceActive(ctx, cur, true)
 	if err != nil {
 		return adapter.Fence{}, err
 	}
-	if err := eo.commitActivatedFence(nextFence); err != nil {
-		return adapter.Fence{}, err
-	}
-	return cloneAdapterFence(nextFence), nil
+	return eo.activateAndCommitFence(newOwner, cpHead, "")
 }
 
-// Close gracefully checkpoints and fences the active generation on shutdown,
-// sealing outbox admission and invoking EpochSealer before releasing the handle.
 func (eo *SwarmEffectOutbox) Close(ctx context.Context) error {
 	if eo == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	eo.mu.Lock()
-	if eo.closed {
-		eo.mu.Unlock()
-		return nil
-	}
+	already := eo.closed
 	eo.closed = true
-	cpHead := eo.manifest.CheckpointHead
 	eo.mu.Unlock()
-
-	if eo.coord == nil {
+	if already || eo.coord == nil {
 		return nil
 	}
-	cur, err := eo.coord.Current()
-	if err != nil {
-		return nil
-	}
-	if cpHead == "" {
-		cpHead = fmt.Sprintf("checkpoint:%s:g%d", eo.swarmID, cur.Generation)
-	}
-	eo.mu.Lock()
-	eo.manifest.CheckpointHead = cpHead
-	_ = eo.persistManifestLocked()
-	eo.mu.Unlock()
-	_ = eo.coord.RecordCheckpoint(cpHead)
-	_, stopErr := eo.coord.StopAndFenceContext(ctx, cur.Owner)
-	return stopErr
-}
-
-// --- Encrypted 0600 Manifest & Receipt Helpers ---
-
-func encryptVaultJSON(key, aad []byte, v any) ([]byte, error) {
-	if len(key) != 32 {
-		return nil, adapter.ErrStorageKey
-	}
-	plain, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(plain)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return gcm.Seal(nonce, nonce, plain, aad), nil
-}
-
-func decryptVaultJSON(key, aad, raw []byte, dest any) error {
-	if len(key) != 32 {
-		return adapter.ErrStorageKey
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
-	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
-		return adapter.ErrCorrupt
-	}
-	nonce := raw[:gcm.NonceSize()]
-	plain, err := gcm.Open(nil, nonce, raw[gcm.NonceSize():], aad)
-	if err != nil {
-		return fmt.Errorf("%w: %v", adapter.ErrCorrupt, err)
-	}
-	defer clear(plain)
-	if err := json.Unmarshal(plain, dest); err != nil {
-		return fmt.Errorf("%w: %v", adapter.ErrCorrupt, err)
+	if cur, err := eo.coord.Current(); err == nil {
+		_, stopErr := eo.checkpointAndFenceActive(ctx, cur, false)
+		return stopErr
 	}
 	return nil
 }
 
-func atomicWriteFile0600(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+// --- Encrypted 0600 Vault, Atomic Stream Writer & Receipt Store ---
+
+func getOrNewVaultAEAD(key []byte) (cipher.AEAD, error) {
+	if len(key) != 32 {
+		return nil, adapter.ErrStorageKey
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), effectTmpSeq.Add(1))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	digest := sha256.Sum256(key)
+	if cached, ok := vaultAEADCache.Load(digest); ok {
+		return cached.(cipher.AEAD), nil
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if vaultAEADCacheLen.Load() >= 512 {
+		vaultAEADCache.Range(func(k, _ any) bool { vaultAEADCache.Delete(k); return true })
+		vaultAEADCacheLen.Store(0)
+	}
+	actual, loaded := vaultAEADCache.LoadOrStore(digest, gcm)
+	if !loaded {
+		vaultAEADCacheLen.Add(1)
+	}
+	return actual.(cipher.AEAD), nil
+}
+
+func readSealedVaultJSON(gcm cipher.AEAD, key, aad []byte, path string, dest any) (bool, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if gcm == nil {
+		if gcm, err = getOrNewVaultAEAD(key); err != nil {
+			return true, err
+		}
+	}
+	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
+		return true, adapter.ErrCorrupt
+	}
+	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], aad)
+	if err != nil {
+		return true, fmt.Errorf("%w: %v", adapter.ErrCorrupt, err)
+	}
+	defer clear(plain)
+	if err := json.Unmarshal(plain, dest); err != nil {
+		return true, fmt.Errorf("%w: %v", adapter.ErrCorrupt, err)
+	}
+	return true, nil
+}
+
+func writeSealedVaultJSON(gcm cipher.AEAD, key, aad []byte, path string, src any) error {
+	var err error
+	if gcm == nil {
+		if gcm, err = getOrNewVaultAEAD(key); err != nil {
+			return err
+		}
+	}
+	plain, err := json.Marshal(src)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	defer clear(plain)
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	blob := gcm.Seal(nonce, nonce, plain, aad)
+	return atomicWriteStream0600(path, &effectTmpSeq, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, max(4096, len(blob)))
+		if _, err := bw.Write(blob); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
+}
+
+func atomicWriteStream0600(path string, seq *atomic.Uint64, writeFn func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), seq.Add(1))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := writeFn(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
@@ -994,32 +769,22 @@ func atomicWriteFile0600(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if dirF, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = dirF.Sync()
-		_ = dirF.Close()
-	}
+	_ = os.Chmod(path, 0o600)
 	return nil
 }
 
 func (eo *SwarmEffectOutbox) loadManifestLocked() error {
-	raw, err := os.ReadFile(eo.manifestPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read effect manifest: %w", err)
-	}
 	var p effectManifestPayload
-	if err := decryptVaultJSON(eo.vaultKey, eo.manifestAAD, raw, &p); err != nil {
-		return fmt.Errorf("decrypt effect manifest: %w", err)
+	exists, err := readSealedVaultJSON(eo.manifestAEAD, eo.vaultKey, eo.manifestAAD, eo.manifestPath, &p)
+	if err != nil {
+		return fmt.Errorf("load effect manifest: %w", err)
+	}
+	if !exists {
+		return nil
 	}
 	if p.Version != effectManifestVersion {
 		return fmt.Errorf("%w: manifest version %d", adapter.ErrVersion, p.Version)
@@ -1032,23 +797,134 @@ func (eo *SwarmEffectOutbox) loadManifestLocked() error {
 }
 
 func (eo *SwarmEffectOutbox) persistManifestLocked() error {
-	eo.manifest.Version = effectManifestVersion
-	eo.manifest.SwarmID = eo.swarmID
+	eo.manifest.Version, eo.manifest.SwarmID = effectManifestVersion, eo.swarmID
 	if eo.manifest.Effects == nil {
 		eo.manifest.Effects = make(map[string]ExternalEffectRecord)
 	}
-	sealed, err := encryptVaultJSON(eo.vaultKey, eo.manifestAAD, eo.manifest)
-	if err != nil {
-		return err
+	return writeSealedVaultJSON(eo.manifestAEAD, eo.vaultKey, eo.manifestAAD, eo.manifestPath, eo.manifest)
+}
+
+func (eo *SwarmEffectOutbox) orderedEffectIDs() []string {
+	eo.mu.Lock()
+	defer eo.mu.Unlock()
+	if len(eo.manifest.Order) > 0 {
+		return slices.Clone(eo.manifest.Order)
 	}
-	return atomicWriteFile0600(eo.manifestPath, sealed)
+	return slices.Sorted(maps.Keys(eo.manifest.Effects))
+}
+
+func (eo *SwarmEffectOutbox) mutateRecord(effectID string, persist bool, fn func(*ExternalEffectRecord)) (ExternalEffectRecord, error) {
+	eo.mu.Lock()
+	defer eo.mu.Unlock()
+	rec := eo.manifest.Effects[effectID]
+	fn(&rec)
+	eo.manifest.Effects[effectID] = rec
+	if persist {
+		if err := eo.persistManifestLocked(); err != nil {
+			return cloneExternalEffectRecord(rec), err
+		}
+	}
+	return cloneExternalEffectRecord(rec), nil
+}
+
+func (eo *SwarmEffectOutbox) manifestRecord(effectID string) ExternalEffectRecord {
+	if eo == nil {
+		return ExternalEffectRecord{}
+	}
+	eo.mu.Lock()
+	defer eo.mu.Unlock()
+	return eo.manifest.Effects[effectID]
+}
+
+func (eo *SwarmEffectOutbox) syncFromAdapterLocked(effectID string, aRec adapter.EffectRecord, now time.Time, forceReceipt bool) ExternalEffectRecord {
+	cur := eo.manifest.Effects[effectID]
+	syncManifestRecordFromAdapter(&cur, aRec, now)
+	if cur.Confirmed {
+		cur.DryRun = false
+		if forceReceipt || cur.ReceiptHash == "" {
+			cur.ReceiptHash = computeExternalEffectReceiptHash(cur)
+		}
+	}
+	eo.manifest.Effects[effectID] = cur
+	return cur
+}
+
+type receiptVaultPayload[T any] struct {
+	Version  int          `json:"version"`
+	Receipts map[string]T `json:"receipts"`
+}
+
+type encryptedReceiptStore[T any] struct {
+	mgr       *Manager
+	mu        sync.Mutex
+	filename  string
+	aadPrefix string
+}
+
+func (s *encryptedReceiptStore[T]) loadLocked(swarmDir, swarmID string) (receiptVaultPayload[T], error) {
+	st := receiptVaultPayload[T]{Version: effectReceiptVersion, Receipts: make(map[string]T)}
+	_, err := readSealedVaultJSON(nil, s.mgr.vaultKey, []byte(s.aadPrefix+swarmID), filepath.Join(swarmDir, s.filename), &st)
+	if st.Receipts == nil {
+		st.Receipts = make(map[string]T)
+	}
+	return st, err
+}
+
+func (s *encryptedReceiptStore[T]) has(swarmDir, swarmID, digest string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.loadLocked(swarmDir, swarmID)
+	if err != nil {
+		return false, err
+	}
+	_, ok := st.Receipts[digest]
+	return ok, nil
+}
+
+func (s *encryptedReceiptStore[T]) queryOutcome(ref adapter.EffectRef) (adapter.DestinationOutcome, error) {
+	ls, err := s.mgr.getLiveShallow(ref.Tenant)
+	if err != nil {
+		return adapter.OutcomeUnknown, err
+	}
+	ok, err := s.has(ls.dir, ref.Tenant, ref.Digest)
+	if err != nil {
+		return adapter.OutcomeUnknown, err
+	}
+	if ok {
+		return adapter.OutcomeConfirmed, nil
+	}
+	return adapter.OutcomeNotDispatched, nil
+}
+
+func (s *encryptedReceiptStore[T]) executeIdempotent(ref adapter.EffectRef, run func() (adapter.DestinationOutcome, T, error)) (adapter.DestinationOutcome, error) {
+	ls, err := s.mgr.getLiveShallow(ref.Tenant)
+	if err != nil {
+		return adapter.OutcomeNotDispatched, err
+	}
+	if ok, err := s.has(ls.dir, ref.Tenant, ref.Digest); err != nil {
+		return adapter.OutcomeUnknown, err
+	} else if ok {
+		return adapter.OutcomeConfirmed, nil
+	}
+	outcome, rec, err := run()
+	if err != nil || outcome != adapter.OutcomeConfirmed {
+		return outcome, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.loadLocked(ls.dir, ref.Tenant)
+	if err != nil {
+		return adapter.OutcomeUnknown, err
+	}
+	st.Version, st.Receipts[ref.Digest] = effectReceiptVersion, rec
+	if err := writeSealedVaultJSON(nil, s.mgr.vaultKey, []byte(s.aadPrefix+ref.Tenant), filepath.Join(ls.dir, s.filename), st); err != nil {
+		return adapter.OutcomeUnknown, err
+	}
+	return adapter.OutcomeConfirmed, nil
 }
 
 // --- Manager Registry & Lifecycle Methods ---
 
-// RegisterEffectDestination registers a capability-fenced adapter.EffectDestination
-// under dest.Namespace(). Callers may register custom destinations (e.g. webhook, ci)
-// or replace a destination in tests.
 func (m *Manager) RegisterEffectDestination(dest adapter.EffectDestination) error {
 	if m == nil || m.effects == nil {
 		return errors.New("swarm manager unavailable")
@@ -1066,43 +942,21 @@ func (m *Manager) RegisterEffectDestination(dest adapter.EffectDestination) erro
 	return nil
 }
 
-// UnregisterEffectDestination removes namespace from the Manager's capability-fenced
-// destination registry so subsequent calls fail closed with ErrUnregisteredEffectNamespace.
 func (m *Manager) UnregisterEffectDestination(namespace string) {
-	if m == nil || m.effects == nil {
-		return
+	if ns := normalizeEffectNamespace(namespace); ns != "" {
+		m.withEffectsState(func(s *effectManagerState) { delete(s.dests, ns) })
 	}
-	ns := normalizeEffectNamespace(namespace)
-	if ns == "" {
-		return
-	}
-	m.effects.mu.Lock()
-	delete(m.effects.dests, ns)
-	m.effects.mu.Unlock()
 }
 
-// RegisteredEffectNamespaces returns the sorted list of currently registered
-// capability-fenced destination namespaces.
 func (m *Manager) RegisteredEffectNamespaces() []string {
-	if m == nil || m.effects == nil {
-		return nil
-	}
-	m.effects.mu.Lock()
-	out := make([]string, 0, len(m.effects.dests))
-	for ns := range m.effects.dests {
-		out = append(out, ns)
-	}
-	m.effects.mu.Unlock()
-	sort.Strings(out)
-	return out
+	var keys []string
+	m.withEffectsState(func(s *effectManagerState) { keys = slices.Sorted(maps.Keys(s.dests)) })
+	return keys
 }
 
 func (m *Manager) lookupEffectDestination(namespace string) (adapter.EffectDestination, bool) {
-	if m == nil || m.effects == nil {
-		return nil, false
-	}
 	ns := normalizeEffectNamespace(namespace)
-	if ns == "" {
+	if m == nil || m.effects == nil || ns == "" {
 		return nil, false
 	}
 	m.effects.mu.Lock()
@@ -1111,56 +965,37 @@ func (m *Manager) lookupEffectDestination(namespace string) (adapter.EffectDesti
 	return dest, ok
 }
 
-// SetEffectEpochSealer attaches an optional Manager-wide adapter.EpochSealer
-// invoked on every swarm's DurableCoordinator StopAndFence / ConfirmFenceProof.
+func (m *Manager) withEffectsState(fn func(*effectManagerState)) {
+	if m != nil && m.effects != nil {
+		m.effects.mu.Lock()
+		fn(m.effects)
+		m.effects.mu.Unlock()
+	}
+}
+
 func (m *Manager) SetEffectEpochSealer(sealer adapter.EpochSealer) {
-	if m == nil || m.effects == nil {
-		return
-	}
-	m.effects.mu.Lock()
-	m.effects.extraSealer = sealer
-	m.effects.mu.Unlock()
+	m.withEffectsState(func(s *effectManagerState) { s.extraSealer = sealer })
 }
-
-// SetAccordActuationHandler installs a Manager-wide default handler invoked inside
-// ActuateAccordBindingFenced when no per-call callback is supplied.
 func (m *Manager) SetAccordActuationHandler(fn AccordActuationHandler) {
-	if m == nil || m.effects == nil {
-		return
-	}
-	m.effects.mu.Lock()
-	m.effects.accordActHandler = fn
-	m.effects.mu.Unlock()
+	m.withEffectsState(func(s *effectManagerState) { s.accordActHandler = fn })
 }
-
-// SetComlinkEffectHandler installs an optional handler for comlink_dispatch effects.
 func (m *Manager) SetComlinkEffectHandler(h ComlinkEffectHandler) {
-	if m == nil || m.effects == nil {
-		return
-	}
-	m.effects.mu.Lock()
-	m.effects.comlinkHandler = h
-	m.effects.mu.Unlock()
+	m.withEffectsState(func(s *effectManagerState) { s.comlinkHandler = h })
 }
 
-// SwarmEffectOutbox opens (or returns the cached) crash-safe SwarmEffectOutbox
-// for swarmID.
 func (m *Manager) SwarmEffectOutbox(swarmID string) (*SwarmEffectOutbox, error) {
 	if m == nil || m.effects == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
-	swarmID = strings.TrimSpace(swarmID)
-	if swarmID == "" {
+	if swarmID = strings.TrimSpace(swarmID); swarmID == "" {
 		return nil, errors.New("swarm_id is required")
 	}
 	m.effects.mu.Lock()
-	if existing, ok := m.effects.outboxes[swarmID]; ok && existing != nil {
-		m.effects.mu.Unlock()
+	existing, ownerID := m.effects.outboxes[swarmID], m.effects.ownerID
+	m.effects.mu.Unlock()
+	if existing != nil {
 		return existing, nil
 	}
-	ownerID := m.effects.ownerID
-	m.effects.mu.Unlock()
-
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
 		return nil, err
@@ -1170,7 +1005,7 @@ func (m *Manager) SwarmEffectOutbox(swarmID string) (*SwarmEffectOutbox, error) 
 		return nil, err
 	}
 	m.effects.mu.Lock()
-	if existing, ok := m.effects.outboxes[ls.swarmID]; ok && existing != nil {
+	if existing = m.effects.outboxes[ls.swarmID]; existing != nil {
 		m.effects.mu.Unlock()
 		return existing, nil
 	}
@@ -1193,26 +1028,18 @@ func (m *Manager) closeEffectOutbox(swarmID string) {
 }
 
 func (m *Manager) closeEffectOutboxes() {
-	if m == nil || m.effects == nil {
-		return
-	}
-	m.effects.mu.Lock()
-	list := make([]*SwarmEffectOutbox, 0, len(m.effects.outboxes))
-	for id, eo := range m.effects.outboxes {
-		if eo != nil {
-			list = append(list, eo)
-		}
-		delete(m.effects.outboxes, id)
-	}
-	m.effects.mu.Unlock()
+	var list []*SwarmEffectOutbox
+	m.withEffectsState(func(s *effectManagerState) {
+		list = slices.Collect(maps.Values(s.outboxes))
+		clear(s.outboxes)
+	})
 	for _, eo := range list {
-		_ = eo.Close(context.Background())
+		if eo != nil {
+			_ = eo.Close(context.Background())
+		}
 	}
 }
 
-// reconcilePendingEffectsOnStartup runs during NewManager after loadExistingSwarms
-// so any active swarm with an on-disk effect vault advances its DurableCoordinator
-// epoch (fencing pre-restart owners) and reconciles pending dispatching/unknown effects.
 func (m *Manager) reconcilePendingEffectsOnStartup() {
 	if m == nil || m.effects == nil {
 		return
@@ -1225,40 +1052,24 @@ func (m *Manager) reconcilePendingEffectsOnStartup() {
 		}
 	}
 	m.mu.RUnlock()
-
 	for _, ls := range targets {
-		if !swarmHasEffectVaultOnDisk(ls.dir) {
-			continue
+		hasVault := slices.ContainsFunc([]string{"effects_manifest.enc", "effects", "coordinator", "outbox"}, func(rel string) bool {
+			_, err := os.Stat(filepath.Join(ls.dir, rel))
+			return err == nil
+		})
+		if hasVault {
+			_, _ = m.reconcilePendingEffectsInternal(context.Background(), ls.swarmID, nil, "", true)
 		}
-		_, _ = m.reconcilePendingEffectsInternal(context.Background(), ls.swarmID, nil, "", true)
 	}
 }
 
-func swarmHasEffectVaultOnDisk(swarmDir string) bool {
-	for _, rel := range []string{"effects_manifest.enc", "effects", "coordinator", "outbox"} {
-		if _, err := os.Stat(filepath.Join(swarmDir, rel)); err == nil {
-			return true
-		}
-	}
-	return false
-}
+// --- Caller Capability Authorization & Core Effect Lifecycle ---
 
-// --- Caller Capability Authorization (Fail-Closed) ---
-
-// AuthorizeExternalEffectCaller enforces strict capability-fenced authorization
-// for nex_external_effect:
-//   - Allowed: swarm @coordinator (or ancestor @coordinator), RoleActuator (scoped
-//     to any explicit effect:<ns> tags if present), or explicitly capability-scoped
-//     non-verifier workers holding PermitExternalEffects or capability tag
-//     "external_effect" / "external_effects" / "effect:*" / "effect:<namespace>".
-//   - Denied fail-closed: RoleVerifier (always), unscoped workers/sub-roles, killed
-//     members, and unenrolled callers.
 func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, namespace string) (string, error) {
 	if m == nil {
 		return "", errors.New("swarm manager unavailable")
 	}
-	callerConvID = strings.TrimSpace(callerConvID)
-	if callerConvID == "" {
+	if callerConvID = strings.TrimSpace(callerConvID); callerConvID == "" {
 		return "", fmt.Errorf("%w: caller_conv_id is required", ErrExternalEffectUnauthorized)
 	}
 	ls, err := m.getLiveShallow(swarmID)
@@ -1266,19 +1077,10 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 		return "", err
 	}
 	ns := normalizeEffectNamespace(namespace)
-
 	ls.mu.RLock()
-	var (
-		member *MemberRecord
-		coord  bool
-	)
-	if ls.state != nil {
-		if ls.state.CoordinatorConvID == callerConvID {
-			coord = true
-		}
-		if ls.state.Lineage != nil && slices.Contains(ls.state.Lineage.LineageConvIDs, callerConvID) {
-			coord = true
-		}
+	var member *MemberRecord
+	coord := ls.state != nil && (ls.state.CoordinatorConvID == callerConvID || (ls.state.Lineage != nil && slices.Contains(ls.state.Lineage.LineageConvIDs, callerConvID)))
+	if !coord && ls.state != nil {
 		for _, mem := range ls.state.Members {
 			if mem != nil && mem.ConversationID == callerConvID {
 				member = cloneMember(mem)
@@ -1287,7 +1089,6 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 		}
 	}
 	ls.mu.RUnlock()
-
 	if coord {
 		return RoleCoordinator, nil
 	}
@@ -1309,16 +1110,103 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 	return "", fmt.Errorf("%w: member @%s (role=%s) lacks external_effect capability", ErrExternalEffectUnauthorized, member.Name, member.Role)
 }
 
-// --- Core External Effect Lifecycle Operations ---
+func validateEnqueueAccordRef(ls *liveSwarm, req EnqueueExternalEffectRequest) (gateID, accordID, head, winOpt, winCommit string, err error) {
+	gateID, accordID, head = sanitizeName(req.AccordGateID), strings.TrimSpace(req.AccordID), strings.TrimSpace(req.AccordHead)
+	winOpt, winCommit = strings.TrimSpace(req.WinningOptionID), strings.TrimSpace(req.WinningCommitment)
+	if gateID == "" && accordID == "" {
+		return
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if ls.state == nil {
+		return
+	}
+	arec := ls.state.Accords[gateID]
+	if arec == nil && accordID != "" {
+		for _, cand := range ls.state.Accords {
+			if cand != nil && cand.AccordID == accordID {
+				arec, gateID = cand, cand.GateID
+				break
+			}
+		}
+	}
+	if arec == nil {
+		return
+	}
+	bind := func(got, want, field string, mismatch bool) (string, error) {
+		if got == "" {
+			return want, nil
+		}
+		if mismatch && want != "" && got != want {
+			return "", fmt.Errorf("%s mismatch for gate %q: got %s want %s", field, gateID, got, want)
+		}
+		return got, nil
+	}
+	if accordID == "" {
+		accordID = arec.AccordID
+	} else if arec.AccordID != "" && accordID != arec.AccordID {
+		return "", "", "", "", "", fmt.Errorf("accord_id %q does not match gate %q (%s)", accordID, gateID, arec.AccordID)
+	}
+	if head, err = bind(head, arec.Head, "accord_head", arec.Phase != nex.AccordPhaseOpen); err != nil {
+		return "", "", "", "", "", err
+	}
+	if arec.Outcome != nil {
+		if winOpt, err = bind(winOpt, arec.Outcome.WinningOptionID, "winning_option_id", true); err != nil {
+			return "", "", "", "", "", err
+		}
+		if arec.Outcome.WinningBinding != nil {
+			if winCommit, err = bind(winCommit, cmp.Or(arec.Outcome.WinningCommitment, arec.Outcome.WinningBinding.Commitment()), "winning_commitment", true); err != nil {
+				return "", "", "", "", "", err
+			}
+		}
+	}
+	return
+}
 
-// EnqueueExternalEffect durably records an effect intent in adapter.EffectAdapter
-// (transitioning to phase "intended") and persists its encrypted manifest metadata.
-// Unregistered destination namespaces are rejected fail-closed.
+func (m *Manager) loadEffectForAction(swarmID, callerConvID, action, rawEffectID, nsOverride string, rejectQuarantined bool) (*SwarmEffectOutbox, ExternalEffectRecord, string, error) {
+	if m == nil || m.effects == nil {
+		return nil, ExternalEffectRecord{}, "", errors.New("swarm manager unavailable")
+	}
+	effectID := strings.TrimSpace(rawEffectID)
+	if err := validateEffectID(effectID); err != nil {
+		return nil, ExternalEffectRecord{}, "", fmt.Errorf("invalid effect_id %q: %w", rawEffectID, err)
+	}
+	reqNS := normalizeEffectNamespace(nsOverride)
+	hasCaller := strings.TrimSpace(callerConvID) != ""
+	if hasCaller {
+		// Authorize caller BEFORE reading the manifest to prevent effectID existence oracles.
+		if _, err := m.AuthorizeExternalEffectCaller(swarmID, callerConvID, action, reqNS); err != nil {
+			return nil, ExternalEffectRecord{}, "", err
+		}
+	}
+	eo, err := m.SwarmEffectOutbox(swarmID)
+	if err != nil {
+		return nil, ExternalEffectRecord{}, "", err
+	}
+	rec := eo.manifestRecord(effectID)
+	if rec.EffectID == "" {
+		return nil, ExternalEffectRecord{}, "", fmt.Errorf("%w: effect %q in swarm %q", adapter.ErrNotFound, effectID, swarmID)
+	}
+	ns := normalizeEffectNamespace(cmp.Or(reqNS, rec.Namespace))
+	if reqNS != "" && rec.Namespace != "" && ns != rec.Namespace {
+		return nil, ExternalEffectRecord{}, "", fmt.Errorf("%w: effect %q registered under namespace %q, got %q", adapter.ErrConflict, effectID, rec.Namespace, ns)
+	}
+	if hasCaller && rec.Namespace != "" && rec.Namespace != reqNS {
+		if _, err := m.AuthorizeExternalEffectCaller(swarmID, callerConvID, action, rec.Namespace); err != nil {
+			return nil, ExternalEffectRecord{}, "", err
+		}
+	}
+	if rejectQuarantined && rec.Phase == adapter.EffectPhaseQuarantined {
+		return nil, ExternalEffectRecord{}, "", fmt.Errorf("%w: effect %q (%s)", ErrEffectQuarantined, effectID, rec.QuarantineReason)
+	}
+	return eo, rec, ns, nil
+}
+
 func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternalEffectRequest) (*ExternalEffectRecord, error) {
 	if m == nil || m.effects == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
-	ns := normalizeEffectNamespace(nonEmpty(req.Namespace, req.EffectType))
+	ns := normalizeEffectNamespace(cmp.Or(req.Namespace, req.EffectType))
 	if ns == "" {
 		return nil, fmt.Errorf("%w: namespace is required", ErrUnregisteredEffectNamespace)
 	}
@@ -1333,108 +1221,40 @@ func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternal
 	if _, ok := m.lookupEffectDestination(ns); !ok {
 		return nil, fmt.Errorf("%w: %q (registered: %v)", ErrUnregisteredEffectNamespace, ns, m.RegisteredEffectNamespaces())
 	}
-
 	ls, err := m.getLiveShallow(req.SwarmID)
 	if err != nil {
 		return nil, err
 	}
-
-	accordGateID := sanitizeName(req.AccordGateID)
-	accordID := strings.TrimSpace(req.AccordID)
-	accordHead := strings.TrimSpace(req.AccordHead)
-	winningOpt := strings.TrimSpace(req.WinningOptionID)
-	winningCommit := strings.TrimSpace(req.WinningCommitment)
-	agreementID := strings.TrimSpace(req.AgreementID)
-
-	// Cross-check optional Accord reference against live swarm state (fail closed on tampering).
-	if accordGateID != "" || accordID != "" {
-		ls.mu.RLock()
-		var arec *AccordRecord
-		if ls.state != nil {
-			if accordGateID != "" {
-				arec = ls.state.Accords[accordGateID]
-			} else if accordID != "" {
-				for _, cand := range ls.state.Accords {
-					if cand != nil && cand.AccordID == accordID {
-						arec = cand
-						accordGateID = cand.GateID
-						break
-					}
-				}
-			}
-		}
-		if arec != nil {
-			if accordID == "" {
-				accordID = arec.AccordID
-			} else if arec.AccordID != "" && accordID != arec.AccordID {
-				ls.mu.RUnlock()
-				return nil, fmt.Errorf("accord_id %q does not match gate %q (%s)", accordID, accordGateID, arec.AccordID)
-			}
-			if accordHead == "" {
-				accordHead = arec.Head
-			} else if arec.Phase != nex.AccordPhaseOpen && arec.Head != "" && accordHead != arec.Head {
-				ls.mu.RUnlock()
-				return nil, fmt.Errorf("accord_head mismatch for gate %q: got %s want %s", accordGateID, accordHead, arec.Head)
-			}
-			if arec.Outcome != nil {
-				if winningOpt == "" {
-					winningOpt = arec.Outcome.WinningOptionID
-				} else if arec.Outcome.WinningOptionID != "" && winningOpt != arec.Outcome.WinningOptionID {
-					ls.mu.RUnlock()
-					return nil, fmt.Errorf("winning_option_id mismatch for gate %q: got %s want %s", accordGateID, winningOpt, arec.Outcome.WinningOptionID)
-				}
-				if arec.Outcome.WinningBinding != nil {
-					wantCommit := nonEmpty(arec.Outcome.WinningCommitment, arec.Outcome.WinningBinding.Commitment())
-					if winningCommit == "" {
-						winningCommit = wantCommit
-					} else if wantCommit != "" && winningCommit != wantCommit {
-						ls.mu.RUnlock()
-						return nil, fmt.Errorf("winning_commitment mismatch for gate %q: got %s want %s", accordGateID, winningCommit, wantCommit)
-					}
-				}
-			}
-		}
-		ls.mu.RUnlock()
+	accordGateID, accordID, accordHead, winningOpt, winningCommit, err := validateEnqueueAccordRef(ls, req)
+	if err != nil {
+		return nil, err
 	}
-
-	if agreementID == "" {
-		agreementID = nonEmpty(accordID, nonEmpty(accordGateID, ls.swarmID))
-	}
+	agreementID := cmp.Or(strings.TrimSpace(req.AgreementID), accordID, accordGateID, ls.swarmID)
 	if err := validateEffectID(agreementID); err != nil {
 		return nil, fmt.Errorf("invalid agreement_id %q: %w", agreementID, err)
 	}
-
 	canonicalPayload, payloadSHA, err := normalizeEffectPayload(req.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("invalid effect payload: %w", err)
 	}
-
-	effectID := strings.TrimSpace(req.EffectID)
-	if effectID == "" {
-		effectID = DeriveExternalEffectID(ns, agreementID, req.IdempotencyKey, req.Action, req.Target, payloadSHA)
-	}
+	effectID := cmp.Or(strings.TrimSpace(req.EffectID), DeriveExternalEffectID(ns, agreementID, req.IdempotencyKey, req.Action, req.Target, payloadSHA))
 	if err := validateEffectID(effectID); err != nil {
 		return nil, fmt.Errorf("invalid effect_id %q: %w", effectID, err)
 	}
-
-	evidence := buildEffectEvidenceCommitment(ns, req.Action, req.Target, accordHead, winningCommit, payloadSHA, req.Evidence)
-	intent := adapter.EffectIntent{
-		Tenant:      ls.swarmID,
-		EffectID:    effectID,
-		AgreementID: agreementID,
-		Evidence:    evidence,
-	}
-
+	evidence := sha256JSON(struct {
+		Namespace         string `json:"namespace"`
+		Action            string `json:"action,omitempty"`
+		Target            string `json:"target,omitempty"`
+		AccordHead        string `json:"accord_head,omitempty"`
+		WinningCommitment string `json:"winning_commitment,omitempty"`
+		PayloadSHA256     string `json:"payload_sha256"`
+		Evidence          string `json:"evidence,omitempty"`
+	}{ns, strings.TrimSpace(req.Action), strings.TrimSpace(req.Target), strings.TrimSpace(accordHead), strings.TrimSpace(winningCommit), payloadSHA, strings.TrimSpace(req.Evidence)})
 	eo, err := m.SwarmEffectOutbox(ls.swarmID)
 	if err != nil {
 		return nil, err
 	}
-
-	// Check existing manifest entry for quarantine or conflicting namespace before touching EffectAdapter.
-	eo.mu.Lock()
-	existing, hasExisting := eo.manifest.Effects[effectID]
-	eo.mu.Unlock()
-	if hasExisting {
+	if existing := eo.manifestRecord(effectID); existing.EffectID != "" {
 		if existing.Phase == adapter.EffectPhaseQuarantined {
 			return nil, fmt.Errorf("%w: effect %q (%s)", ErrEffectQuarantined, effectID, existing.QuarantineReason)
 		}
@@ -1442,33 +1262,18 @@ func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternal
 			return nil, fmt.Errorf("%w: effect %q bound to namespace %q, got %q", adapter.ErrConflict, effectID, existing.Namespace, ns)
 		}
 	}
-
-	if err := eo.effects.Intend(intent); err != nil {
+	if err := eo.effects.Intend(adapter.EffectIntent{Tenant: ls.swarmID, EffectID: effectID, AgreementID: agreementID, Evidence: evidence}); err != nil {
 		return nil, err
 	}
 	aRec, err := eo.effects.Get(ls.swarmID, effectID)
 	if err != nil {
 		return nil, err
 	}
-
 	var outboxOpID string
 	if req.OutboxItem != nil {
 		item := *req.OutboxItem
-		if item.Version == 0 {
-			item.Version = adapter.Version
-		}
-		if item.Tenant == "" {
-			item.Tenant = ls.swarmID
-		}
-		if item.AgreementID == "" {
-			item.AgreementID = agreementID
-		}
-		if item.OperationID == "" {
-			item.OperationID = effectID
-		}
-		if item.Destination == "" {
-			item.Destination = ns
-		}
+		item.Version, item.Tenant = cmp.Or(item.Version, adapter.Version), cmp.Or(item.Tenant, ls.swarmID)
+		item.AgreementID, item.OperationID, item.Destination = cmp.Or(item.AgreementID, agreementID), cmp.Or(item.OperationID, effectID), cmp.Or(item.Destination, ns)
 		if item.CreatedAt.IsZero() {
 			item.CreatedAt = time.Now().UTC()
 		}
@@ -1477,124 +1282,65 @@ func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternal
 		}
 		outboxOpID = item.OperationID
 	}
-
 	now := time.Now().UTC()
-	eo.mu.Lock()
-	rec, exists := eo.manifest.Effects[effectID]
-	if !exists {
-		rec = ExternalEffectRecord{
-			EffectID:          effectID,
-			SwarmID:           ls.swarmID,
-			Namespace:         ns,
-			Action:            strings.TrimSpace(req.Action),
-			AgreementID:       agreementID,
-			AccordGateID:      accordGateID,
-			AccordID:          accordID,
-			AccordHead:        accordHead,
-			WinningOptionID:   winningOpt,
-			WinningCommitment: winningCommit,
-			TaskName:          strings.TrimSpace(req.TaskName),
-			IdempotencyKey:    strings.TrimSpace(req.IdempotencyKey),
-			EffectType:        strings.TrimSpace(req.EffectType),
-			Target:            strings.TrimSpace(req.Target),
-			Payload:           canonicalPayload,
-			PayloadSHA256:     payloadSHA,
-			Evidence:          evidence,
-			OutboxOperationID: outboxOpID,
-			RequestedBy:       requestedBy,
-			DryRun:            req.DryRun,
-			CreatedAt:         now,
+	out, err := eo.mutateRecord(effectID, true, func(rec *ExternalEffectRecord) {
+		if rec.EffectID == "" {
+			*rec = ExternalEffectRecord{
+				EffectID: effectID, SwarmID: ls.swarmID, Namespace: ns, Action: strings.TrimSpace(req.Action),
+				AgreementID: agreementID, AccordGateID: accordGateID, AccordID: accordID, AccordHead: accordHead,
+				WinningOptionID: winningOpt, WinningCommitment: winningCommit, TaskName: strings.TrimSpace(req.TaskName),
+				IdempotencyKey: strings.TrimSpace(req.IdempotencyKey), EffectType: strings.TrimSpace(req.EffectType),
+				Target: strings.TrimSpace(req.Target), Payload: canonicalPayload, PayloadSHA256: payloadSHA,
+				Evidence: evidence, OutboxOperationID: outboxOpID, RequestedBy: requestedBy, DryRun: req.DryRun, CreatedAt: now,
+			}
+			eo.manifest.Order = append(eo.manifest.Order, effectID)
+		} else if outboxOpID != "" && rec.OutboxOperationID == "" {
+			rec.OutboxOperationID = outboxOpID
 		}
-		eo.manifest.Order = append(eo.manifest.Order, effectID)
-	} else if outboxOpID != "" && rec.OutboxOperationID == "" {
-		rec.OutboxOperationID = outboxOpID
-	}
-	syncManifestRecordFromAdapter(&rec, aRec, now)
-	eo.manifest.Effects[effectID] = rec
-	if err := eo.persistManifestLocked(); err != nil {
-		eo.mu.Unlock()
-		return nil, err
-	}
-	out := cloneExternalEffectRecord(rec)
-	eo.mu.Unlock()
-	return &out, nil
-}
-
-// ApplyExternalEffect dispatches a previously intended effect through its registered
-// EffectDestination wrapped by DurableCoordinator.Authorize and EpochSealer checks.
-func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffectRequest) (*ExternalEffectRecord, error) {
-	if m == nil || m.effects == nil {
-		return nil, errors.New("swarm manager unavailable")
-	}
-	effectID := strings.TrimSpace(req.EffectID)
-	if err := validateEffectID(effectID); err != nil {
-		return nil, fmt.Errorf("invalid effect_id %q: %w", req.EffectID, err)
-	}
-	eo, err := m.SwarmEffectOutbox(req.SwarmID)
+		syncManifestRecordFromAdapter(rec, aRec, now)
+	})
 	if err != nil {
 		return nil, err
 	}
+	return &out, nil
+}
 
-	eo.mu.Lock()
-	rec, exists := eo.manifest.Effects[effectID]
-	eo.mu.Unlock()
-	if !exists {
-		return nil, fmt.Errorf("%w: effect %q in swarm %q", adapter.ErrNotFound, effectID, req.SwarmID)
+func resolveFenceOrCurrent(eo *SwarmEffectOutbox, override *adapter.Fence) (adapter.Fence, error) {
+	if override != nil {
+		return *override, nil
 	}
-	ns := normalizeEffectNamespace(nonEmpty(req.Namespace, rec.Namespace))
-	if rec.Namespace != "" && ns != rec.Namespace {
-		return nil, fmt.Errorf("%w: effect %q registered under namespace %q, got %q", adapter.ErrConflict, effectID, rec.Namespace, ns)
-	}
-	if strings.TrimSpace(req.CallerConvID) != "" {
-		if _, err := m.AuthorizeExternalEffectCaller(req.SwarmID, req.CallerConvID, EffectActionApply, ns); err != nil {
-			return nil, err
-		}
-	}
-	if rec.Phase == adapter.EffectPhaseQuarantined {
-		return nil, fmt.Errorf("%w: effect %q (%s)", ErrEffectQuarantined, effectID, rec.QuarantineReason)
-	}
+	return eo.coord.Current()
+}
 
+func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffectRequest) (*ExternalEffectRecord, error) {
+	eo, _, ns, err := m.loadEffectForAction(req.SwarmID, req.CallerConvID, EffectActionApply, req.EffectID, req.Namespace, true)
+	if err != nil {
+		return nil, err
+	}
+	effectID := strings.TrimSpace(req.EffectID)
 	dest, ok := m.lookupEffectDestination(ns)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnregisteredEffectNamespace, ns)
 	}
-
-	var fence adapter.Fence
-	if req.Fence != nil {
-		fence = cloneAdapterFence(*req.Fence)
-	} else {
-		curFence, fErr := eo.coord.Current()
-		if fErr != nil {
-			return nil, fErr
-		}
-		fence = curFence
+	fence, err := resolveFenceOrCurrent(eo, req.Fence)
+	if err != nil {
+		return nil, err
 	}
+	unlock := eo.lockEffect(effectID)
+	defer unlock()
 
-	// Serialize per-effect apply/reconcile manifest + adapter transitions in-process
-	// (strictly above EffectAdapter's effect.lock -> coordinator.lock -> eo.mu).
-	unlockEffect := eo.lockEffect(effectID)
-	defer unlockEffect()
-
-	// Short-circuit cleanly if adapter already durably confirmed this effect.
 	if aRec, gErr := eo.effects.Get(eo.swarmID, effectID); gErr == nil {
 		if aRec.Phase == adapter.EffectPhaseQuarantined {
 			return nil, fmt.Errorf("%w: effect %q quarantined by adapter", ErrEffectQuarantined, effectID)
 		}
 		if aRec.Phase == adapter.EffectPhaseConfirmed {
-			now := time.Now().UTC()
-			eo.mu.Lock()
-			curRec := eo.manifest.Effects[effectID]
-			syncManifestRecordFromAdapter(&curRec, aRec, now)
-			eo.manifest.Effects[effectID] = curRec
-			_ = eo.persistManifestLocked()
-			out := cloneExternalEffectRecord(curRec)
-			eo.mu.Unlock()
+			out, _ := eo.mutateRecord(effectID, true, func(rec *ExternalEffectRecord) {
+				*rec = eo.syncFromAdapterLocked(effectID, aRec, time.Now().UTC(), false)
+			})
 			return &out, nil
 		}
 	}
 
-	// Durably record dispatching phase in manifest BEFORE Execute so a hard crash
-	// mid-Execute leaves both EffectAdapter and the manifest in dispatching.
 	now := time.Now().UTC()
 	eo.mu.Lock()
 	curRec := eo.manifest.Effects[effectID]
@@ -1607,175 +1353,85 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 		eo.mu.Unlock()
 		return &out, nil
 	}
-	curRec.Phase = adapter.EffectPhaseDispatching
-	curRec.Reconcile = true
-	curRec.FenceGeneration = fence.Generation
-	curRec.FenceOwner = fence.Owner
-	curRec.DryRun = false
-	curRec.UpdatedAt = now
+	curRec.Phase, curRec.Reconcile, curRec.DryRun, curRec.UpdatedAt = adapter.EffectPhaseDispatching, true, false, now
+	curRec.FenceGeneration, curRec.FenceOwner = fence.Generation, fence.Owner
 	appendPhaseHistory(&curRec, adapter.EffectPhaseDispatching)
 	eo.manifest.Effects[effectID] = curRec
-	if err := eo.persistManifestLocked(); err != nil {
-		eo.mu.Unlock()
-		return nil, err
-	}
 	eo.mu.Unlock()
 
-	fencedDest := &fencedEffectDestination{
-		inner:  dest,
-		coord:  eo.coord,
-		sealer: eo.sealer,
-	}
-	applyErr := eo.effects.Apply(eo.swarmID, effectID, fencedDest, fence)
-
+	applyErr := eo.effects.Apply(eo.swarmID, effectID, &fencedEffectDestination{inner: dest, coord: eo.coord, sealer: eo.sealer}, fence)
 	aRec, getErr := eo.effects.Get(eo.swarmID, effectID)
 	afterNow := time.Now().UTC()
-	eo.mu.Lock()
-	updated := eo.manifest.Effects[effectID]
-	wasConfirmed := updated.Phase == adapter.EffectPhaseConfirmed && updated.Confirmed
-	if getErr == nil {
-		syncManifestRecordFromAdapter(&updated, aRec, afterNow)
-	} else if applyErr != nil && !wasConfirmed {
-		updated.Phase = adapter.EffectPhaseUnknown
-		updated.Reconcile = true
-		updated.UpdatedAt = afterNow
-		appendPhaseHistory(&updated, adapter.EffectPhaseUnknown)
-	}
-	if !wasConfirmed {
-		updated.FenceGeneration = fence.Generation
-		updated.FenceOwner = fence.Owner
-	}
-	if updated.Phase == adapter.EffectPhaseConfirmed {
-		updated.ReceiptHash = computeExternalEffectReceiptHash(updated)
-	}
-	eo.manifest.Effects[effectID] = updated
-	_ = eo.persistManifestLocked()
-	out := cloneExternalEffectRecord(updated)
-	eo.mu.Unlock()
-
+	out, _ := eo.mutateRecord(effectID, applyErr != nil, func(updated *ExternalEffectRecord) {
+		wasConfirmed := updated.Phase == adapter.EffectPhaseConfirmed && updated.Confirmed
+		if getErr == nil {
+			syncManifestRecordFromAdapter(updated, aRec, afterNow)
+		} else if applyErr != nil && !wasConfirmed {
+			updated.Phase, updated.Reconcile, updated.UpdatedAt = adapter.EffectPhaseUnknown, true, afterNow
+			appendPhaseHistory(updated, adapter.EffectPhaseUnknown)
+		}
+		if !wasConfirmed {
+			updated.FenceGeneration, updated.FenceOwner = fence.Generation, fence.Owner
+		}
+		if updated.Phase == adapter.EffectPhaseConfirmed {
+			updated.ReceiptHash = computeExternalEffectReceiptHash(*updated)
+		}
+	})
 	if applyErr != nil {
 		return &out, applyErr
 	}
-	// Advance coordinator checkpoint to bind confirmed effect digest.
 	cpHead := fmt.Sprintf("effect:%s:%s", effectID, shortDigest(out.Digest, 16))
-	if err := eo.coord.RecordCheckpoint(cpHead); err == nil {
-		eo.mu.Lock()
+	cpErr := eo.coord.RecordCheckpoint(cpHead)
+	eo.mu.Lock()
+	if cpErr == nil {
 		eo.manifest.CheckpointHead = cpHead
-		_ = eo.persistManifestLocked()
-		eo.mu.Unlock()
 	}
+	_ = eo.persistManifestLocked()
+	eo.mu.Unlock()
 	return &out, nil
 }
 
-// RecordExternalEffectReceipt records an external verification receipt onto an
-// effect record and (when OutboxResponse/OutboxSignature are provided) verifies
-// and persists the signed response into adapter.Outbox.RecordVerified.
 func (m *Manager) RecordExternalEffectReceipt(ctx context.Context, req ExternalEffectReceiptRequest) (*ExternalEffectRecord, error) {
-	if m == nil || m.effects == nil {
-		return nil, errors.New("swarm manager unavailable")
-	}
-	effectID := strings.TrimSpace(req.EffectID)
-	if err := validateEffectID(effectID); err != nil {
-		return nil, fmt.Errorf("invalid effect_id %q: %w", req.EffectID, err)
-	}
-	eo, err := m.SwarmEffectOutbox(req.SwarmID)
+	eo, rec, _, err := m.loadEffectForAction(req.SwarmID, req.CallerConvID, EffectActionApply, req.EffectID, "", true)
 	if err != nil {
 		return nil, err
 	}
-	eo.mu.Lock()
-	rec, exists := eo.manifest.Effects[effectID]
-	eo.mu.Unlock()
-	if !exists {
-		return nil, fmt.Errorf("%w: effect %q in swarm %q", adapter.ErrNotFound, effectID, req.SwarmID)
-	}
-	if strings.TrimSpace(req.CallerConvID) != "" {
-		if _, err := m.AuthorizeExternalEffectCaller(req.SwarmID, req.CallerConvID, EffectActionApply, rec.Namespace); err != nil {
-			return nil, err
-		}
-	}
-	if rec.Phase == adapter.EffectPhaseQuarantined {
-		return nil, fmt.Errorf("%w: effect %q (%s)", ErrEffectQuarantined, effectID, rec.QuarantineReason)
-	}
-
+	effectID := strings.TrimSpace(req.EffectID)
 	if req.OutboxResponse != nil {
-		opID := nonEmpty(strings.TrimSpace(req.OutboxOperationID), nonEmpty(rec.OutboxOperationID, effectID))
+		opID := cmp.Or(strings.TrimSpace(req.OutboxOperationID), rec.OutboxOperationID, effectID)
 		if err := eo.outbox.RecordVerified(eo.swarmID, opID, *req.OutboxResponse, req.OutboxAuthority, req.OutboxSignature); err != nil {
 			return nil, fmt.Errorf("adapter.Outbox.RecordVerified: %w", err)
 		}
 	}
-
-	now := time.Now().UTC()
-	eo.mu.Lock()
-	cur := eo.manifest.Effects[effectID]
-	if ev := strings.TrimSpace(req.ConfirmEvidence); ev != "" {
-		cur.ConfirmEvidence = ev
-	}
-	if rh := strings.TrimSpace(req.ReceiptHash); rh != "" {
-		cur.ReceiptHash = rh
-	} else {
-		cur.ReceiptHash = computeExternalEffectReceiptHash(cur)
-	}
-	cur.UpdatedAt = now
-	eo.manifest.Effects[effectID] = cur
-	if err := eo.persistManifestLocked(); err != nil {
-		eo.mu.Unlock()
-		return nil, err
-	}
-	out := cloneExternalEffectRecord(cur)
-	eo.mu.Unlock()
-	return &out, nil
-}
-
-// GetExternalEffect returns the live synchronized record for one effect.
-func (m *Manager) GetExternalEffect(swarmID, callerConvID, effectID string) (*ExternalEffectRecord, error) {
-	if m == nil || m.effects == nil {
-		return nil, errors.New("swarm manager unavailable")
-	}
-	effectID = strings.TrimSpace(effectID)
-	if err := validateEffectID(effectID); err != nil {
-		return nil, fmt.Errorf("invalid effect_id %q: %w", effectID, err)
-	}
-	if strings.TrimSpace(callerConvID) != "" {
-		if _, err := m.AuthorizeExternalEffectCaller(swarmID, callerConvID, EffectActionStatus, ""); err != nil {
-			return nil, err
-		}
-	}
-	eo, err := m.SwarmEffectOutbox(swarmID)
+	out, err := eo.mutateRecord(effectID, true, func(cur *ExternalEffectRecord) {
+		cur.ConfirmEvidence = cmp.Or(strings.TrimSpace(req.ConfirmEvidence), cur.ConfirmEvidence)
+		cur.ReceiptHash, cur.UpdatedAt = cmp.Or(strings.TrimSpace(req.ReceiptHash), computeExternalEffectReceiptHash(*cur)), time.Now().UTC()
+	})
 	if err != nil {
 		return nil, err
 	}
-	eo.mu.Lock()
-	rec, exists := eo.manifest.Effects[effectID]
-	eo.mu.Unlock()
-	if !exists {
-		return nil, fmt.Errorf("%w: effect %q in swarm %q", adapter.ErrNotFound, effectID, swarmID)
-	}
-	if strings.TrimSpace(callerConvID) != "" && rec.Namespace != "" {
-		if _, err := m.AuthorizeExternalEffectCaller(swarmID, callerConvID, EffectActionStatus, rec.Namespace); err != nil {
-			return nil, err
-		}
-	}
-	if aRec, gErr := eo.effects.Get(eo.swarmID, effectID); gErr == nil {
-		eo.mu.Lock()
-		cur := eo.manifest.Effects[effectID]
-		syncManifestRecordFromAdapter(&cur, aRec, cur.UpdatedAt)
-		eo.manifest.Effects[effectID] = cur
-		rec = cloneExternalEffectRecord(cur)
-		eo.mu.Unlock()
-	} else {
-		rec = cloneExternalEffectRecord(rec)
-	}
-	return &rec, nil
+	return &out, nil
 }
 
-// ListExternalEffects enumerates all external effects for swarmID, optionally
-// filtered by namespace and/or phase, synchronized against adapter.EffectAdapter.
+func (m *Manager) GetExternalEffect(swarmID, callerConvID, effectID string) (*ExternalEffectRecord, error) {
+	eo, rec, _, err := m.loadEffectForAction(swarmID, callerConvID, EffectActionStatus, effectID, "", false)
+	if err != nil {
+		return nil, err
+	}
+	effectID = strings.TrimSpace(effectID)
+	if aRec, gErr := eo.effects.Get(eo.swarmID, effectID); gErr == nil {
+		out, _ := eo.mutateRecord(effectID, false, func(cur *ExternalEffectRecord) { *cur = eo.syncFromAdapterLocked(effectID, aRec, cur.UpdatedAt, false) })
+		return &out, nil
+	}
+	cp := cloneExternalEffectRecord(rec)
+	return &cp, nil
+}
+
 func (m *Manager) ListExternalEffects(swarmID, callerConvID, namespace, phase string) ([]ExternalEffectRecord, error) {
 	if m == nil || m.effects == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
-	nsFilter := normalizeEffectNamespace(namespace)
-	phaseFilter := strings.ToLower(strings.TrimSpace(phase))
+	nsFilter, phaseFilter := normalizeEffectNamespace(namespace), strings.ToLower(strings.TrimSpace(phase))
 	if strings.TrimSpace(callerConvID) != "" {
 		if _, err := m.AuthorizeExternalEffectCaller(swarmID, callerConvID, EffectActionList, nsFilter); err != nil {
 			return nil, err
@@ -1785,36 +1441,17 @@ func (m *Manager) ListExternalEffects(swarmID, callerConvID, namespace, phase st
 	if err != nil {
 		return nil, err
 	}
-	eo.mu.Lock()
-	order := slices.Clone(eo.manifest.Order)
-	if len(order) == 0 && len(eo.manifest.Effects) > 0 {
-		for id := range eo.manifest.Effects {
-			order = append(order, id)
-		}
-		sort.Strings(order)
-	}
-	eo.mu.Unlock()
-
 	var out []ExternalEffectRecord
-	for _, id := range order {
+	for _, id := range eo.orderedEffectIDs() {
 		aRec, gErr := eo.effects.Get(eo.swarmID, id)
 		eo.mu.Lock()
 		rec, ok := eo.manifest.Effects[id]
-		if !ok {
-			eo.mu.Unlock()
-			continue
-		}
-		if gErr == nil {
-			syncManifestRecordFromAdapter(&rec, aRec, rec.UpdatedAt)
-			eo.manifest.Effects[id] = rec
+		if ok && gErr == nil {
+			rec = eo.syncFromAdapterLocked(id, aRec, rec.UpdatedAt, false)
 		}
 		cp := cloneExternalEffectRecord(rec)
 		eo.mu.Unlock()
-
-		if nsFilter != "" && cp.Namespace != nsFilter {
-			continue
-		}
-		if phaseFilter != "" && cp.Phase != phaseFilter {
+		if !ok || (nsFilter != "" && cp.Namespace != nsFilter) || (phaseFilter != "" && cp.Phase != phaseFilter) {
 			continue
 		}
 		if strings.TrimSpace(callerConvID) != "" && cp.Namespace != "" {
@@ -1827,258 +1464,165 @@ func (m *Manager) ListExternalEffects(swarmID, callerConvID, namespace, phase st
 	return out, nil
 }
 
-// --- Crash / Reboot Reconciliation ---
+// --- Crash / Restart Reconciliation & Quarantine ---
 
-// ReconcilePendingEffects inspects all effects in swarmID left in dispatching or
-// unknown state, drives EffectAdapter.Apply atomically under EffectAdapter's vault
-// lock (effect.lock) so Query and any single-replay Execute see the exact same
-// locked record state under the active DurableCoordinator fence, and transitions
-// ambiguous, fenced, corrupt, or unregistered outcomes cleanly to quarantined while
-// emitting an AttentionEvent and Blackboard hazard.
 func (m *Manager) ReconcilePendingEffects(ctx context.Context, swarmID string) (*ReconcileEffectsReport, error) {
 	return m.reconcilePendingEffectsInternal(ctx, swarmID, nil, "", false)
 }
-
-// ReconcilePendingEffectsForNamespace runs crash/reboot reconciliation strictly
-// scoped to effects belonging to namespace (empty reconciles all namespaces).
 func (m *Manager) ReconcilePendingEffectsForNamespace(ctx context.Context, swarmID, namespace string) (*ReconcileEffectsReport, error) {
-	return m.reconcilePendingEffectsInternal(ctx, swarmID, nil, normalizeEffectNamespace(namespace), false)
+	return m.reconcilePendingEffectsInternal(ctx, swarmID, nil, namespace, false)
 }
-
-// ReconcilePendingEffectsWithFence runs ReconcilePendingEffects using an explicit
-// Fence (useful for verifying fail-closed quarantine when reconciliation is
-// attempted with a stale or fenced token).
 func (m *Manager) ReconcilePendingEffectsWithFence(ctx context.Context, swarmID string, fence *adapter.Fence) (*ReconcileEffectsReport, error) {
 	return m.reconcilePendingEffectsInternal(ctx, swarmID, fence, "", false)
+}
+
+func reconcileFailureReason(ns, effectID string, recDest *fencedEffectDestination, applyErr error) string {
+	qOutcome, qErr, wasQueried := recDest.observedQuery()
+	switch {
+	case wasQueried && qErr != nil:
+		return fmt.Sprintf("reconcile query failed for %s (%s): %v", effectID, ns, qErr)
+	case wasQueried && qOutcome == adapter.OutcomeUnknown:
+		return fmt.Sprintf("ambiguous destination outcome %q during crash reconciliation for %s (%s): %v", qOutcome, effectID, ns, applyErr)
+	case recDest.executed.Load():
+		return fmt.Sprintf("reconcile replay failed for %s (%s): %v", effectID, ns, applyErr)
+	default:
+		return fmt.Sprintf("reconcile failed for %s (%s): %v", effectID, ns, applyErr)
+	}
 }
 
 func (m *Manager) reconcilePendingEffectsInternal(ctx context.Context, swarmID string, fenceOverride *adapter.Fence, namespaceFilter string, deferUnregistered bool) (*ReconcileEffectsReport, error) {
 	if m == nil || m.effects == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	nsFilter := normalizeEffectNamespace(namespaceFilter)
+	ctx, nsFilter := cmp.Or(ctx, context.Background()), normalizeEffectNamespace(namespaceFilter)
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
 		return nil, err
 	}
-
-	var fence adapter.Fence
-	if fenceOverride != nil {
-		fence = cloneAdapterFence(*fenceOverride)
-	} else {
-		curFence, fErr := eo.coord.Current()
-		if fErr != nil {
-			return nil, fErr
-		}
-		fence = curFence
+	fence, err := resolveFenceOrCurrent(eo, fenceOverride)
+	if err != nil {
+		return nil, err
 	}
+	report := &ReconcileEffectsReport{SwarmID: eo.swarmID, FenceGeneration: fence.Generation, FenceOwner: fence.Owner}
+	for _, effectID := range eo.orderedEffectIDs() {
+		unlock := eo.lockEffect(effectID)
+		aRec, gErr := eo.effects.Get(eo.swarmID, effectID)
+		now := time.Now().UTC()
 
-	report := &ReconcileEffectsReport{
-		SwarmID:         eo.swarmID,
-		FenceGeneration: fence.Generation,
-		FenceOwner:      fence.Owner,
-	}
-
-	eo.mu.Lock()
-	order := slices.Clone(eo.manifest.Order)
-	if len(order) == 0 && len(eo.manifest.Effects) > 0 {
-		for id := range eo.manifest.Effects {
-			order = append(order, id)
-		}
-		sort.Strings(order)
-	}
-	eo.mu.Unlock()
-
-	for _, id := range order {
-		func(effectID string) {
-			unlockEffect := eo.lockEffect(effectID)
-			defer unlockEffect()
-
-			aRec, gErr := eo.effects.Get(eo.swarmID, effectID)
-			now := time.Now().UTC()
-
-			eo.mu.Lock()
-			rec, exists := eo.manifest.Effects[effectID]
-			if !exists {
-				eo.mu.Unlock()
-				return
-			}
-			if nsFilter != "" && normalizeEffectNamespace(rec.Namespace) != nsFilter {
-				eo.mu.Unlock()
-				return
-			}
-			prevPhase := rec.Phase
-			if gErr == nil {
-				syncManifestRecordFromAdapter(&rec, aRec, now)
-				eo.manifest.Effects[effectID] = rec
-			}
-			phase := rec.Phase
-			ns := rec.Namespace
-			if (prevPhase == adapter.EffectPhaseDispatching || prevPhase == adapter.EffectPhaseUnknown) && phase == adapter.EffectPhaseConfirmed {
-				rec.ReconciledAt = &now
-				rec.ReceiptHash = computeExternalEffectReceiptHash(rec)
-				eo.manifest.Effects[effectID] = rec
-				_ = eo.persistManifestLocked()
-				cp := cloneExternalEffectRecord(rec)
-				eo.mu.Unlock()
-				report.Checked++
-				report.Confirmed++
-				report.Records = append(report.Records, cp)
-				return
-			}
-			if prevPhase == adapter.EffectPhaseDispatching && phase == adapter.EffectPhaseIntended {
-				_ = eo.persistManifestLocked()
-				eo.mu.Unlock()
-				return
-			}
+		eo.mu.Lock()
+		rec, exists := eo.manifest.Effects[effectID]
+		if !exists || (nsFilter != "" && normalizeEffectNamespace(rec.Namespace) != nsFilter) {
 			eo.mu.Unlock()
-
-			// Already quarantined by adapter corruption/contradiction -> ensure alert emitted once.
-			if phase == adapter.EffectPhaseQuarantined {
-				report.Checked++
-				qRec := m.quarantineEffectAndAlert(ctx, eo, effectID, nonEmpty(rec.QuarantineReason, "quarantined by adapter vault normalization"))
-				report.Quarantined++
-				report.Records = append(report.Records, qRec)
-				return
-			}
-			// Only reconcile records left in dispatching or unknown.
-			if phase != adapter.EffectPhaseDispatching && phase != adapter.EffectPhaseUnknown {
-				return
-			}
-			report.Checked++
-
-			dest, ok := m.lookupEffectDestination(ns)
-			if !ok {
-				if deferUnregistered {
-					// During automatic NewManager startup before pluggable destinations (webhook/ci)
-					// are registered, keep blocked in unknown without executing.
-					eo.mu.Lock()
-					cur := eo.manifest.Effects[effectID]
-					if cur.Phase == adapter.EffectPhaseDispatching {
-						cur.Phase = adapter.EffectPhaseUnknown
-						appendPhaseHistory(&cur, adapter.EffectPhaseUnknown)
-					}
-					cur.Reconcile = true
-					cur.UpdatedAt = now
-					eo.manifest.Effects[effectID] = cur
-					_ = eo.persistManifestLocked()
-					cp := cloneExternalEffectRecord(cur)
-					eo.mu.Unlock()
-					report.Deferred++
-					report.Records = append(report.Records, cp)
-					return
-				}
-				qRec := m.quarantineEffectAndAlert(ctx, eo, effectID, fmt.Sprintf("unregistered destination namespace %q during reconciliation", ns))
-				report.Quarantined++
-				report.Records = append(report.Records, qRec)
-				return
-			}
-
-			// Execute reconciliation atomically inside EffectAdapter.Apply so effect.lock
-			// spans readEffect -> Query(ref, fence) -> (markConfirmed | markIntended +
-			// dispatching write + Execute + persistOutcome) with ZERO TOCTOU window.
-			recDest := &reconcileObserverDestination{
-				inner: &fencedEffectDestination{
-					inner:  dest,
-					coord:  eo.coord,
-					sealer: eo.sealer,
-				},
-			}
-			applyErr := eo.effects.Apply(eo.swarmID, effectID, recDest, fence)
-			if applyErr != nil {
-				qOutcome, qErr, wasQueried := recDest.observedQuery()
-				var reason string
-				switch {
-				case wasQueried && qErr != nil:
-					reason = fmt.Sprintf("reconcile query failed for %s (%s): %v", effectID, ns, qErr)
-				case wasQueried && qOutcome == adapter.OutcomeUnknown:
-					reason = fmt.Sprintf("ambiguous destination outcome %q during crash reconciliation for %s (%s): %v", qOutcome, effectID, ns, applyErr)
-				case recDest.executed.Load():
-					reason = fmt.Sprintf("reconcile replay failed for %s (%s): %v", effectID, ns, applyErr)
-				default:
-					reason = fmt.Sprintf("reconcile failed for %s (%s): %v", effectID, ns, applyErr)
-				}
-				qRec := m.quarantineEffectAndAlert(ctx, eo, effectID, reason)
-				report.Quarantined++
-				report.Records = append(report.Records, qRec)
-				return
-			}
-
-			synced, _ := eo.effects.Get(eo.swarmID, effectID)
-			reconciledAt := time.Now().UTC()
-			eo.mu.Lock()
-			cur := eo.manifest.Effects[effectID]
-			syncManifestRecordFromAdapter(&cur, synced, reconciledAt)
-			cur.FenceGeneration = fence.Generation
-			cur.FenceOwner = fence.Owner
-			cur.ReconciledAt = &reconciledAt
-			cur.ReceiptHash = computeExternalEffectReceiptHash(cur)
-			eo.manifest.Effects[effectID] = cur
+			unlock()
+			continue
+		}
+		prevPhase := rec.Phase
+		if gErr == nil {
+			syncManifestRecordFromAdapter(&rec, aRec, now)
+			eo.manifest.Effects[effectID] = rec
+		}
+		phase, ns := rec.Phase, rec.Namespace
+		if (prevPhase == adapter.EffectPhaseIntended || prevPhase == adapter.EffectPhaseDispatching || prevPhase == adapter.EffectPhaseUnknown) && phase == adapter.EffectPhaseConfirmed {
+			rec.DryRun, rec.ReconciledAt, rec.ReceiptHash = false, &now, computeExternalEffectReceiptHash(rec)
+			eo.manifest.Effects[effectID] = rec
 			_ = eo.persistManifestLocked()
-			cp := cloneExternalEffectRecord(cur)
+			cp := cloneExternalEffectRecord(rec)
 			eo.mu.Unlock()
-			if recDest.executed.Load() {
-				report.Replayed++
-			}
+			unlock()
+			report.Checked++
 			report.Confirmed++
 			report.Records = append(report.Records, cp)
-		}(id)
-	}
+			continue
+		}
+		if prevPhase == adapter.EffectPhaseDispatching && phase == adapter.EffectPhaseIntended {
+			_ = eo.persistManifestLocked()
+			eo.mu.Unlock()
+			unlock()
+			continue
+		}
+		eo.mu.Unlock()
 
+		if phase == adapter.EffectPhaseQuarantined {
+			report.Checked++
+			report.Quarantined++
+			report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, cmp.Or(rec.QuarantineReason, "quarantined by adapter vault normalization")))
+			unlock()
+			continue
+		}
+		if phase != adapter.EffectPhaseDispatching && phase != adapter.EffectPhaseUnknown {
+			unlock()
+			continue
+		}
+		report.Checked++
+
+		dest, ok := m.lookupEffectDestination(ns)
+		if !ok {
+			if deferUnregistered {
+				cp, _ := eo.mutateRecord(effectID, true, func(cur *ExternalEffectRecord) {
+					if cur.Phase == adapter.EffectPhaseDispatching {
+						cur.Phase = adapter.EffectPhaseUnknown
+						appendPhaseHistory(cur, adapter.EffectPhaseUnknown)
+					}
+					cur.Reconcile, cur.UpdatedAt = true, now
+				})
+				report.Deferred++
+				report.Records = append(report.Records, cp)
+			} else {
+				report.Quarantined++
+				report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, fmt.Sprintf("unregistered destination namespace %q during reconciliation", ns)))
+			}
+			unlock()
+			continue
+		}
+
+		recDest := &fencedEffectDestination{inner: dest, coord: eo.coord, sealer: eo.sealer, observe: true}
+		if applyErr := eo.effects.Apply(eo.swarmID, effectID, recDest, fence); applyErr != nil {
+			report.Quarantined++
+			report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, reconcileFailureReason(ns, effectID, recDest, applyErr)))
+			unlock()
+			continue
+		}
+		synced, _ := eo.effects.Get(eo.swarmID, effectID)
+		reconciledAt := time.Now().UTC()
+		cp, _ := eo.mutateRecord(effectID, true, func(cur *ExternalEffectRecord) {
+			*cur = eo.syncFromAdapterLocked(effectID, synced, reconciledAt, true)
+			cur.FenceGeneration, cur.FenceOwner, cur.ReconciledAt = fence.Generation, fence.Owner, &reconciledAt
+		})
+		if recDest.executed.Load() {
+			report.Replayed++
+		}
+		report.Confirmed++
+		report.Records = append(report.Records, cp)
+		unlock()
+	}
 	return report, nil
 }
 
-func (m *Manager) quarantineEffectAndAlert(ctx context.Context, eo *SwarmEffectOutbox, effectID, reason string) ExternalEffectRecord {
-	now := time.Now().UTC()
-	eo.mu.Lock()
-	rec := eo.manifest.Effects[effectID]
-	alreadyNotified := rec.QuarantineNotified
-	rec.Phase = adapter.EffectPhaseQuarantined
-	rec.Confirmed = false
-	rec.ConfirmEvidence = ""
-	rec.Reconcile = true
-	rec.QuarantineReason = strings.TrimSpace(reason)
-	rec.QuarantineNotified = true
-	rec.ReconciledAt = &now
-	rec.UpdatedAt = now
-	appendPhaseHistory(&rec, adapter.EffectPhaseQuarantined)
-	eo.manifest.Effects[effectID] = rec
-	_ = eo.persistManifestLocked()
-	cp := cloneExternalEffectRecord(rec)
-	eo.mu.Unlock()
-
+func (m *Manager) quarantineEffectAndAlert(eo *SwarmEffectOutbox, effectID, reason string) ExternalEffectRecord {
+	now, alreadyNotified := time.Now().UTC(), false
+	cp, _ := eo.mutateRecord(effectID, true, func(rec *ExternalEffectRecord) {
+		alreadyNotified = rec.QuarantineNotified
+		rec.Phase, rec.Confirmed, rec.ConfirmEvidence, rec.Reconcile = adapter.EffectPhaseQuarantined, false, "", true
+		rec.QuarantineReason, rec.QuarantineNotified = strings.TrimSpace(reason), true
+		rec.ReconciledAt, rec.UpdatedAt = &now, now
+		appendPhaseHistory(rec, adapter.EffectPhaseQuarantined)
+	})
 	if !alreadyNotified {
-		evID := fmt.Sprintf("effect-quarantined-%s-%d", sanitizeName(effectID), now.UnixNano())
-		summary := fmt.Sprintf("External effect %q (%s) quarantined: %s", cp.EffectID, cp.Namespace, truncateText(cp.QuarantineReason, 160))
 		detail := fmt.Sprintf("effect_id=%s namespace=%s agreement_id=%s digest=%s attempts=%d reason=%s",
 			cp.EffectID, cp.Namespace, cp.AgreementID, cp.Digest, cp.Attempts, cp.QuarantineReason)
 		m.recordAttention(eo.swarmID, AttentionEvent{
-			ID:        evID,
-			Timestamp: now,
-			GateID:    cp.AccordGateID,
-			TaskName:  cp.TaskName,
-			Kind:      "effect_quarantined",
-			Summary:   summary,
-			Detail:    detail,
-			Pending:   true,
+			ID: fmt.Sprintf("effect-quarantined-%s-%d", sanitizeName(effectID), now.UnixNano()), Timestamp: now,
+			GateID: cp.AccordGateID, TaskName: cp.TaskName, Kind: "effect_quarantined",
+			Summary: fmt.Sprintf("External effect %q (%s) quarantined: %s", cp.EffectID, cp.Namespace, truncateText(cp.QuarantineReason, 160)),
+			Detail:  detail, Pending: true,
 		})
 		if ls, err := m.getLiveShallow(eo.swarmID); err == nil && ls != nil {
 			if bb, bErr := ls.getOrInitBlackboard(); bErr == nil && bb != nil {
-				hazardID := "hazard-effect-quarantine-" + shortDigest(nonEmpty(cp.Digest, cp.EffectID), 24)
 				_, _ = bb.Put(BlackboardEntry{
-					SwarmID:     eo.swarmID,
-					ID:          hazardID,
-					Kind:        BlackboardKindHazard,
-					Domain:      "effect_outbox",
-					Title:       fmt.Sprintf("Effect quarantined: %s (%s)", cp.EffectID, cp.Namespace),
-					Body:        detail,
-					Status:      BlackboardStatusOpen,
-					EvidenceRef: cp.Digest,
-					Author:      RoleCoordinator,
-					CreatedAt:   now,
+					SwarmID: eo.swarmID, ID: "hazard-effect-quarantine-" + shortDigest(cmp.Or(cp.Digest, cp.EffectID), 24),
+					Kind: BlackboardKindHazard, Domain: "effect_outbox",
+					Title: fmt.Sprintf("Effect quarantined: %s (%s)", cp.EffectID, cp.Namespace), Body: detail,
+					Status: BlackboardStatusOpen, EvidenceRef: cp.Digest, Author: RoleCoordinator, CreatedAt: now,
 				})
 			}
 		}
@@ -2086,25 +1630,17 @@ func (m *Manager) quarantineEffectAndAlert(ctx context.Context, eo *SwarmEffectO
 	return cp
 }
 
-// --- Accord Binding Fenced Actuation ---
+// --- Accord Binding Actuation & Coordinator Outbox Forwarding ---
 
-// AccordActuationEffectID deterministically derives the stable EffectID for an
-// Accord binding actuation from (accordID, head, winningCommitment).
 func AccordActuationEffectID(accordID, head, winningCommitment string) string {
-	sum := sha256.Sum256([]byte("nectere/accord-actuation/v1|" + strings.TrimSpace(accordID) + "|" + strings.TrimSpace(head) + "|" + strings.TrimSpace(winningCommitment)))
-	return "accord-act-" + hex.EncodeToString(sum[:16])
+	return "accord-act-" + shortDigest(sha256Pipe("nectere/accord-actuation/v1", accordID, head, winningCommitment), 32)
 }
 
-// ActuateAccordBindingFenced idempotently executes a decided Accord's WinningBinding
-// side effect through adapter.EffectAdapter keyed by (accordID, head, winningCommitment)
-// under the swarm's DurableCoordinator fence so duplicate restarts never double-actuate.
 func (m *Manager) ActuateAccordBindingFenced(ctx context.Context, req AccordBindingActuationRequest, fn AccordActuationHandler) (*ExternalEffectRecord, error) {
 	if m == nil || m.effects == nil {
 		return nil, errors.New("swarm manager unavailable")
 	}
-	accordID := strings.TrimSpace(req.AccordID)
-	head := strings.TrimSpace(req.Head)
-	winningCommit := strings.TrimSpace(req.WinningCommitment)
+	accordID, head, winningCommit := strings.TrimSpace(req.AccordID), strings.TrimSpace(req.Head), strings.TrimSpace(req.WinningCommitment)
 	if winningCommit == "" && req.Binding != nil {
 		winningCommit = strings.TrimSpace(req.Binding.Commitment())
 	}
@@ -2112,7 +1648,7 @@ func (m *Manager) ActuateAccordBindingFenced(ctx context.Context, req AccordBind
 		return nil, errors.New("accord actuation requires non-empty accord_id, head, and winning_commitment")
 	}
 	effectID := AccordActuationEffectID(accordID, head, winningCommit)
-	payloadObj := struct {
+	payloadRaw, err := json.Marshal(struct {
 		GateID            string             `json:"gate_id,omitempty"`
 		AccordID          string             `json:"accord_id"`
 		Head              string             `json:"head"`
@@ -2120,83 +1656,37 @@ func (m *Manager) ActuateAccordBindingFenced(ctx context.Context, req AccordBind
 		WinningCommitment string             `json:"winning_commitment"`
 		Binding           *nex.OptionBinding `json:"binding,omitempty"`
 		Extra             json.RawMessage    `json:"extra,omitempty"`
-	}{
-		GateID:            sanitizeName(req.GateID),
-		AccordID:          accordID,
-		Head:              head,
-		WinningOptionID:   strings.TrimSpace(req.WinningOptionID),
-		WinningCommitment: winningCommit,
-		Binding:           req.Binding,
-		Extra:             req.Payload,
-	}
-	payloadRaw, err := json.Marshal(payloadObj)
+	}{sanitizeName(req.GateID), accordID, head, strings.TrimSpace(req.WinningOptionID), winningCommit, req.Binding, req.Payload})
 	if err != nil {
 		return nil, fmt.Errorf("marshal accord actuation payload: %w", err)
 	}
-
 	if fn != nil {
-		m.effects.mu.Lock()
-		m.effects.inFlightActFns[effectID] = fn
-		m.effects.mu.Unlock()
-		defer func() {
-			m.effects.mu.Lock()
-			delete(m.effects.inFlightActFns, effectID)
-			m.effects.mu.Unlock()
-		}()
+		m.withEffectsState(func(s *effectManagerState) { s.inFlightActFns[effectID] = fn })
+		defer m.withEffectsState(func(s *effectManagerState) { delete(s.inFlightActFns, effectID) })
 	}
-
 	intended, err := m.EnqueueExternalEffect(ctx, EnqueueExternalEffectRequest{
-		SwarmID:           req.SwarmID,
-		EffectID:          effectID,
-		Namespace:         EffectNamespaceAccordActuation,
-		Action:            "actuate_accord_binding",
-		AgreementID:       accordID,
-		AccordGateID:      sanitizeName(req.GateID),
-		AccordID:          accordID,
-		AccordHead:        head,
-		WinningOptionID:   strings.TrimSpace(req.WinningOptionID),
-		WinningCommitment: winningCommit,
-		IdempotencyKey:    effectID,
-		Payload:           payloadRaw,
-		Evidence:          head + ":" + winningCommit,
+		SwarmID: req.SwarmID, EffectID: effectID, Namespace: EffectNamespaceAccordActuation, Action: "actuate_accord_binding",
+		AgreementID: accordID, AccordGateID: sanitizeName(req.GateID), AccordID: accordID, AccordHead: head,
+		WinningOptionID: strings.TrimSpace(req.WinningOptionID), WinningCommitment: winningCommit,
+		IdempotencyKey: effectID, Payload: payloadRaw, Evidence: head + ":" + winningCommit,
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || (intended.Confirmed && intended.Phase == adapter.EffectPhaseConfirmed) {
+		return intended, err
 	}
-	if intended.Confirmed && intended.Phase == adapter.EffectPhaseConfirmed {
-		return intended, nil
-	}
-	return m.ApplyExternalEffect(ctx, ApplyExternalEffectRequest{
-		SwarmID:   req.SwarmID,
-		EffectID:  effectID,
-		Namespace: EffectNamespaceAccordActuation,
-	})
+	return m.ApplyExternalEffect(ctx, ApplyExternalEffectRequest{SwarmID: req.SwarmID, EffectID: effectID, Namespace: EffectNamespaceAccordActuation})
 }
 
 func (m *Manager) actuateResolvedAccordOnResolve(swarmID, gateID, accordID, head, winningOptionID, winningCommitment string, binding *nex.OptionBinding) {
-	if m == nil || m.effects == nil || binding == nil || accordID == "" || head == "" {
-		return
+	if m != nil && m.effects != nil && binding != nil && accordID != "" && head != "" {
+		if wc := cmp.Or(winningCommitment, binding.Commitment()); wc != "" {
+			_, _ = m.ActuateAccordBindingFenced(context.Background(), AccordBindingActuationRequest{
+				SwarmID: swarmID, GateID: gateID, AccordID: accordID, Head: head,
+				WinningOptionID: winningOptionID, WinningCommitment: wc, Binding: binding,
+			}, nil)
+		}
 	}
-	if winningCommitment == "" {
-		winningCommitment = binding.Commitment()
-	}
-	if winningCommitment == "" {
-		return
-	}
-	_, _ = m.ActuateAccordBindingFenced(context.Background(), AccordBindingActuationRequest{
-		SwarmID:           swarmID,
-		GateID:            gateID,
-		AccordID:          accordID,
-		Head:              head,
-		WinningOptionID:   winningOptionID,
-		WinningCommitment: winningCommitment,
-		Binding:           binding,
-	}, nil)
 }
 
-// --- Coordinator Epoch & Signed adapter.Outbox Helpers ---
-
-// ActiveSwarmFence returns the active DurableCoordinator Fence for swarmID.
 func (m *Manager) ActiveSwarmFence(swarmID string) (adapter.Fence, error) {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
@@ -2205,8 +1695,6 @@ func (m *Manager) ActiveSwarmFence(swarmID string) (adapter.Fence, error) {
 	return eo.ActiveFence()
 }
 
-// RotateSwarmFenceEpoch seals the current generation via EpochSealer +
-// Outbox.SealAdmission and activates newOwner at generation+1.
 func (m *Manager) RotateSwarmFenceEpoch(ctx context.Context, swarmID, newOwner string) (adapter.Fence, error) {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
@@ -2215,26 +1703,18 @@ func (m *Manager) RotateSwarmFenceEpoch(ctx context.Context, swarmID, newOwner s
 	return eo.RotateEpoch(ctx, newOwner)
 }
 
-// EnqueueSignedOutboxItem persists a signed Nexum Agreement/Protocol/Accord command
-// into the swarm's AEAD-encrypted adapter.Outbox vault.
 func (m *Manager) EnqueueSignedOutboxItem(ctx context.Context, swarmID string, item adapter.OutboundItem) error {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
 		return err
 	}
-	if item.Version == 0 {
-		item.Version = adapter.Version
-	}
-	if item.Tenant == "" {
-		item.Tenant = eo.swarmID
-	}
+	item.Version, item.Tenant = cmp.Or(item.Version, adapter.Version), cmp.Or(item.Tenant, eo.swarmID)
 	if item.CreatedAt.IsZero() {
 		item.CreatedAt = time.Now().UTC()
 	}
 	return eo.outbox.Enqueue(item)
 }
 
-// ReconcileSignedOutboxItem replays an exact persisted signed command against auth.
 func (m *Manager) ReconcileSignedOutboxItem(ctx context.Context, swarmID, operationID string, auth adapter.Authority) (adapter.AuthenticatedResponse, error) {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
@@ -2243,8 +1723,6 @@ func (m *Manager) ReconcileSignedOutboxItem(ctx context.Context, swarmID, operat
 	return eo.outbox.Reconcile(eo.swarmID, operationID, auth)
 }
 
-// RecordSignedOutboxVerified verifies and persists an authority-signed response
-// onto the swarm's AEAD adapter.Outbox.
 func (m *Manager) RecordSignedOutboxVerified(ctx context.Context, swarmID, operationID string, resp adapter.AuthenticatedResponse, authority nex.Public, sig []byte) error {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
@@ -2253,8 +1731,6 @@ func (m *Manager) RecordSignedOutboxVerified(ctx context.Context, swarmID, opera
 	return eo.outbox.RecordVerified(eo.swarmID, operationID, resp, authority, sig)
 }
 
-// OutboxAdmissionStatus returns the persisted admission.gate state and generation
-// of swarmID's adapter.Outbox.
 func (m *Manager) OutboxAdmissionStatus(swarmID string) (bool, uint64, error) {
 	eo, err := m.SwarmEffectOutbox(swarmID)
 	if err != nil {
@@ -2265,15 +1741,34 @@ func (m *Manager) OutboxAdmissionStatus(swarmID string) (bool, uint64, error) {
 
 // --- Built-in Capability-Fenced Destinations ---
 
-// 1. blackboard destination (durably idempotent via deterministic entry ID).
-type blackboardEffectDestination struct {
-	mgr *Manager
+func (m *Manager) readManifestEffectRecord(tenant, effectID string) ExternalEffectRecord {
+	if eo, _ := m.SwarmEffectOutbox(tenant); eo != nil {
+		return eo.manifestRecord(effectID)
+	}
+	return ExternalEffectRecord{}
 }
 
-var _ adapter.EffectDestination = (*blackboardEffectDestination)(nil)
+type idempotentReceiptDest[T any] struct {
+	ns         string
+	idempotent bool
+	store      encryptedReceiptStore[T]
+	execFn     func(adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, T, error)
+	queryFn    func(adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error)
+}
 
-func (d *blackboardEffectDestination) Namespace() string       { return EffectNamespaceBlackboard }
-func (d *blackboardEffectDestination) DurableIdempotent() bool { return true }
+func (d *idempotentReceiptDest[T]) Namespace() string       { return d.ns }
+func (d *idempotentReceiptDest[T]) DurableIdempotent() bool { return d.idempotent }
+func (d *idempotentReceiptDest[T]) Execute(_ adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+	return d.store.executeIdempotent(ref, func() (adapter.DestinationOutcome, T, error) { return d.execFn(ref, fence) })
+}
+func (d *idempotentReceiptDest[T]) Query(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+	if out, err := d.store.queryOutcome(ref); err != nil || out == adapter.OutcomeConfirmed || d.queryFn == nil {
+		return out, err
+	}
+	return d.queryFn(ref, fence)
+}
+
+type blackboardEffectDestination struct{ mgr *Manager }
 
 type blackboardEffectPayload struct {
 	Kind         string   `json:"kind,omitempty"`
@@ -2287,11 +1782,9 @@ type blackboardEffectPayload struct {
 	Author       string   `json:"author,omitempty"`
 }
 
-func blackboardEffectEntryID(digest string) string {
-	return "eff-bb-" + shortDigest(digest, 24)
-}
-
-func (d *blackboardEffectDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+func (d *blackboardEffectDestination) Namespace() string       { return EffectNamespaceBlackboard }
+func (d *blackboardEffectDestination) DurableIdempotent() bool { return true }
+func (d *blackboardEffectDestination) Execute(_ adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
 	ls, err := d.mgr.getLiveShallow(ref.Tenant)
 	if err != nil {
 		return adapter.OutcomeNotDispatched, err
@@ -2300,71 +1793,35 @@ func (d *blackboardEffectDestination) Execute(intent adapter.EffectIntent, ref a
 	if err != nil {
 		return adapter.OutcomeNotDispatched, err
 	}
-	entryID := blackboardEffectEntryID(ref.Digest)
-	if entries, qErr := bb.Query(BlackboardQuery{}); qErr == nil {
-		for _, existing := range entries {
-			if existing.ID == entryID {
-				return adapter.OutcomeConfirmed, nil
-			}
-		}
+	entryID := "eff-bb-" + shortDigest(ref.Digest, 24)
+	if _, exists := bb.GetByID(entryID); exists {
+		return adapter.OutcomeConfirmed, nil
 	}
-
 	var p blackboardEffectPayload
-	eo, _ := d.mgr.SwarmEffectOutbox(ref.Tenant)
-	if eo != nil {
-		eo.mu.Lock()
-		rec := eo.manifest.Effects[ref.EffectID]
-		eo.mu.Unlock()
-		if len(rec.Payload) > 0 {
-			_ = json.Unmarshal(rec.Payload, &p)
-		}
-		if p.Author == "" {
-			p.Author = rec.RequestedBy
-		}
+	rec := d.mgr.readManifestEffectRecord(ref.Tenant, ref.EffectID)
+	if len(rec.Payload) > 0 {
+		_ = json.Unmarshal(rec.Payload, &p)
 	}
-	kind := strings.ToLower(strings.TrimSpace(p.Kind))
-	if kind == "" {
-		kind = BlackboardKindFinding
-	}
+	kind := cmp.Or(strings.ToLower(strings.TrimSpace(p.Kind)), BlackboardKindFinding)
 	if err := ValidateBlackboardKind(kind); err != nil {
 		return adapter.OutcomeNotDispatched, fmt.Errorf("%w: %v", adapter.ErrEffectRejected, err)
 	}
-	status := strings.ToLower(strings.TrimSpace(p.Status))
-	if status == "" {
-		status = BlackboardStatusOpen
-	}
+	status := cmp.Or(strings.ToLower(strings.TrimSpace(p.Status)), BlackboardStatusOpen)
 	if err := ValidateBlackboardStatus(status); err != nil {
 		return adapter.OutcomeNotDispatched, fmt.Errorf("%w: %v", adapter.ErrEffectRejected, err)
 	}
-	domain := nonEmpty(strings.TrimSpace(p.Domain), "external_effect")
-	title := nonEmpty(strings.TrimSpace(p.Title), fmt.Sprintf("External effect %s", ref.EffectID))
-	body := nonEmpty(p.Body, fmt.Sprintf("Confirmed fenced effect %s (agreement=%s, digest=%s, fence_gen=%d)", ref.EffectID, ref.AgreementID, shortDigest(ref.Digest, 16), fence.Generation))
-	author := nonEmpty(strings.TrimSpace(p.Author), RoleCoordinator)
-	evRef := nonEmpty(strings.TrimSpace(p.EvidenceRef), ref.Digest)
-
 	_, err = bb.Put(BlackboardEntry{
-		SwarmID:      ref.Tenant,
-		ID:           entryID,
-		Kind:         kind,
-		Domain:       domain,
-		Files:        p.Files,
-		Title:        title,
-		Body:         body,
-		Status:       status,
-		SupersedesID: strings.TrimSpace(p.SupersedesID),
-		EvidenceRef:  evRef,
-		Author:       author,
-		CreatedAt:    time.Now().UTC(),
+		SwarmID: ref.Tenant, ID: entryID, Kind: kind, Domain: cmp.Or(strings.TrimSpace(p.Domain), "external_effect"), Files: p.Files,
+		Title:  cmp.Or(strings.TrimSpace(p.Title), "External effect "+ref.EffectID),
+		Body:   cmp.Or(p.Body, fmt.Sprintf("Confirmed fenced effect %s (agreement=%s, digest=%s, fence_gen=%d)", ref.EffectID, ref.AgreementID, shortDigest(ref.Digest, 16), fence.Generation)),
+		Status: status, SupersedesID: strings.TrimSpace(p.SupersedesID), EvidenceRef: cmp.Or(strings.TrimSpace(p.EvidenceRef), ref.Digest),
+		Author: cmp.Or(strings.TrimSpace(cmp.Or(p.Author, rec.RequestedBy)), RoleCoordinator), CreatedAt: time.Now().UTC(),
 	})
-	if errors.Is(err, ErrDuplicateBlackboardID) {
-		return adapter.OutcomeConfirmed, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrDuplicateBlackboardID) {
 		return adapter.OutcomeNotDispatched, err
 	}
 	return adapter.OutcomeConfirmed, nil
 }
-
 func (d *blackboardEffectDestination) Query(ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
 	ls, err := d.mgr.getLiveShallow(ref.Tenant)
 	if err != nil {
@@ -2374,203 +1831,66 @@ func (d *blackboardEffectDestination) Query(ref adapter.EffectRef, _ adapter.Fen
 	if err != nil {
 		return adapter.OutcomeUnknown, err
 	}
-	entryID := blackboardEffectEntryID(ref.Digest)
-	entries, qErr := bb.Query(BlackboardQuery{})
-	if qErr != nil {
-		return adapter.OutcomeUnknown, qErr
-	}
-	for _, existing := range entries {
-		if existing.ID == entryID {
-			return adapter.OutcomeConfirmed, nil
-		}
+	if _, exists := bb.GetByID("eff-bb-" + shortDigest(ref.Digest, 24)); exists {
+		return adapter.OutcomeConfirmed, nil
 	}
 	return adapter.OutcomeNotDispatched, nil
 }
 
-// 2. accord_actuation destination (durably idempotent via encrypted 0600 receipts file).
 type accordActuationReceipt struct {
-	EffectID          string    `json:"effect_id"`
-	AccordID          string    `json:"accord_id"`
-	Head              string    `json:"head"`
-	WinningOptionID   string    `json:"winning_option_id,omitempty"`
-	WinningCommitment string    `json:"winning_commitment"`
-	Digest            string    `json:"digest"`
-	FenceGeneration   uint64    `json:"fence_generation"`
-	ConfirmedAt       time.Time `json:"confirmed_at"`
+	EffectID, AccordID, Head, WinningOptionID, WinningCommitment, Digest string
+	FenceGeneration                                                      uint64
+	ConfirmedAt                                                          time.Time
 }
 
-type accordActuationReceiptStore struct {
-	Version  int                               `json:"version"`
-	Receipts map[string]accordActuationReceipt `json:"receipts"` // keyed by ref.Digest
-}
-
-type accordActuationDestination struct {
-	mgr *Manager
-	mu  sync.Mutex
-}
-
-var _ adapter.EffectDestination = (*accordActuationDestination)(nil)
-
-func (d *accordActuationDestination) Namespace() string       { return EffectNamespaceAccordActuation }
-func (d *accordActuationDestination) DurableIdempotent() bool { return true }
-
-func (d *accordActuationDestination) storePathAndAAD(swarmDir, swarmID string) (string, []byte) {
-	return filepath.Join(swarmDir, "accord_actuations.enc"), []byte("nectere/accord-actuations/v1:" + swarmID)
-}
-
-func (d *accordActuationDestination) loadStoreLocked(swarmDir, swarmID string) (accordActuationReceiptStore, error) {
-	st := accordActuationReceiptStore{
-		Version:  effectReceiptVersion,
-		Receipts: make(map[string]accordActuationReceipt),
-	}
-	path, aad := d.storePathAndAAD(swarmDir, swarmID)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return st, nil
-	}
-	if err != nil {
-		return st, err
-	}
-	if err := decryptVaultJSON(d.mgr.vaultKey, aad, raw, &st); err != nil {
-		return st, err
-	}
-	if st.Receipts == nil {
-		st.Receipts = make(map[string]accordActuationReceipt)
-	}
-	return st, nil
-}
-
-func (d *accordActuationDestination) saveStoreLocked(swarmDir, swarmID string, st accordActuationReceiptStore) error {
-	st.Version = effectReceiptVersion
-	path, aad := d.storePathAndAAD(swarmDir, swarmID)
-	sealed, err := encryptVaultJSON(d.mgr.vaultKey, aad, st)
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile0600(path, sealed)
-}
-
-func (d *accordActuationDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	ls, err := d.mgr.getLiveShallow(ref.Tenant)
-	if err != nil {
-		return adapter.OutcomeNotDispatched, err
-	}
-	d.mu.Lock()
-	st, err := d.loadStoreLocked(ls.dir, ref.Tenant)
-	if err != nil {
-		d.mu.Unlock()
-		return adapter.OutcomeUnknown, err
-	}
-	if _, already := st.Receipts[ref.Digest]; already {
-		d.mu.Unlock()
-		return adapter.OutcomeConfirmed, nil
-	}
-	d.mu.Unlock()
-
-	var act AccordBindingActuation
-	act.EffectID = ref.EffectID
-	act.SwarmID = ref.Tenant
-	act.AccordID = ref.AgreementID
-	act.Digest = ref.Digest
-	act.FenceGeneration = fence.Generation
-
-	if eo, eoErr := d.mgr.SwarmEffectOutbox(ref.Tenant); eoErr == nil && eo != nil {
-		eo.mu.Lock()
-		rec := eo.manifest.Effects[ref.EffectID]
-		eo.mu.Unlock()
-		act.GateID = rec.AccordGateID
-		act.AccordID = nonEmpty(rec.AccordID, ref.AgreementID)
-		act.Head = rec.AccordHead
-		act.WinningOptionID = rec.WinningOptionID
-		act.WinningCommitment = rec.WinningCommitment
-		if len(rec.Payload) > 0 {
-			var parsed struct {
-				GateID            string             `json:"gate_id"`
-				AccordID          string             `json:"accord_id"`
-				Head              string             `json:"head"`
-				WinningOptionID   string             `json:"winning_option_id"`
-				WinningCommitment string             `json:"winning_commitment"`
-				Binding           *nex.OptionBinding `json:"binding"`
+func newAccordActuationDestination(m *Manager) adapter.EffectDestination {
+	return &idempotentReceiptDest[accordActuationReceipt]{
+		ns: EffectNamespaceAccordActuation, idempotent: true,
+		store: encryptedReceiptStore[accordActuationReceipt]{mgr: m, filename: "accord_actuations.enc", aadPrefix: "nectere/accord-actuations/v1:"},
+		execFn: func(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, accordActuationReceipt, error) {
+			act := AccordBindingActuation{EffectID: ref.EffectID, SwarmID: ref.Tenant, AccordID: ref.AgreementID, Digest: ref.Digest, FenceGeneration: fence.Generation}
+			if rec := m.readManifestEffectRecord(ref.Tenant, ref.EffectID); rec.EffectID != "" {
+				act.GateID, act.AccordID = rec.AccordGateID, cmp.Or(rec.AccordID, ref.AgreementID)
+				act.Head, act.WinningOptionID, act.WinningCommitment = rec.AccordHead, rec.WinningOptionID, rec.WinningCommitment
+				if len(rec.Payload) > 0 {
+					var p struct {
+						GateID, AccordID, Head, WinningOptionID, WinningCommitment string
+						Binding                                                    *nex.OptionBinding `json:"binding"`
+					}
+					if json.Unmarshal(rec.Payload, &p) == nil {
+						act.GateID, act.AccordID = cmp.Or(act.GateID, p.GateID), cmp.Or(act.AccordID, p.AccordID)
+						act.Head, act.WinningOptionID, act.WinningCommitment = cmp.Or(act.Head, p.Head), cmp.Or(act.WinningOptionID, p.WinningOptionID), cmp.Or(act.WinningCommitment, p.WinningCommitment)
+						act.Binding = p.Binding
+					}
+				}
 			}
-			if json.Unmarshal(rec.Payload, &parsed) == nil {
-				act.GateID = nonEmpty(act.GateID, parsed.GateID)
-				act.AccordID = nonEmpty(act.AccordID, parsed.AccordID)
-				act.Head = nonEmpty(act.Head, parsed.Head)
-				act.WinningOptionID = nonEmpty(act.WinningOptionID, parsed.WinningOptionID)
-				act.WinningCommitment = nonEmpty(act.WinningCommitment, parsed.WinningCommitment)
-				act.Binding = parsed.Binding
+			var fn AccordActuationHandler
+			m.withEffectsState(func(s *effectManagerState) {
+				if fn = s.inFlightActFns[ref.EffectID]; fn == nil {
+					fn = s.accordActHandler
+				}
+			})
+			if fn != nil {
+				if err := fn(context.Background(), act); err != nil {
+					if errors.Is(err, adapter.ErrEffectRejected) {
+						return adapter.OutcomeNotDispatched, accordActuationReceipt{}, err
+					}
+					return adapter.OutcomeUnknown, accordActuationReceipt{}, err
+				}
 			}
-		}
+			return adapter.OutcomeConfirmed, accordActuationReceipt{
+				EffectID: ref.EffectID, AccordID: act.AccordID, Head: act.Head, WinningOptionID: act.WinningOptionID,
+				WinningCommitment: act.WinningCommitment, Digest: ref.Digest, FenceGeneration: fence.Generation, ConfirmedAt: time.Now().UTC(),
+			}, nil
+		},
 	}
-
-	d.mgr.effects.mu.Lock()
-	fn := d.mgr.effects.inFlightActFns[ref.EffectID]
-	if fn == nil {
-		fn = d.mgr.effects.accordActHandler
-	}
-	d.mgr.effects.mu.Unlock()
-
-	if fn != nil {
-		if err := fn(context.Background(), act); err != nil {
-			if errors.Is(err, adapter.ErrEffectRejected) {
-				return adapter.OutcomeNotDispatched, err
-			}
-			return adapter.OutcomeUnknown, err
-		}
-	}
-
-	d.mu.Lock()
-	st, err = d.loadStoreLocked(ls.dir, ref.Tenant)
-	if err != nil {
-		d.mu.Unlock()
-		return adapter.OutcomeUnknown, err
-	}
-	st.Receipts[ref.Digest] = accordActuationReceipt{
-		EffectID:          ref.EffectID,
-		AccordID:          act.AccordID,
-		Head:              act.Head,
-		WinningOptionID:   act.WinningOptionID,
-		WinningCommitment: act.WinningCommitment,
-		Digest:            ref.Digest,
-		FenceGeneration:   fence.Generation,
-		ConfirmedAt:       time.Now().UTC(),
-	}
-	saveErr := d.saveStoreLocked(ls.dir, ref.Tenant, st)
-	d.mu.Unlock()
-	if saveErr != nil {
-		return adapter.OutcomeUnknown, saveErr
-	}
-	return adapter.OutcomeConfirmed, nil
 }
 
-func (d *accordActuationDestination) Query(ref adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
-	ls, err := d.mgr.getLiveShallow(ref.Tenant)
-	if err != nil {
-		return adapter.OutcomeUnknown, err
-	}
-	d.mu.Lock()
-	st, err := d.loadStoreLocked(ls.dir, ref.Tenant)
-	d.mu.Unlock()
-	if err != nil {
-		return adapter.OutcomeUnknown, err
-	}
-	if _, ok := st.Receipts[ref.Digest]; ok {
-		return adapter.OutcomeConfirmed, nil
-	}
-	return adapter.OutcomeNotDispatched, nil
-}
-
-// 3. comlink_dispatch destination (fenced remote dispatch with encrypted receipt ledger).
 type comlinkDispatchReceipt struct {
 	EffectID        string    `json:"effect_id"`
 	Digest          string    `json:"digest"`
 	FenceGeneration uint64    `json:"fence_generation"`
 	ConfirmedAt     time.Time `json:"confirmed_at"`
-}
-
-type comlinkDispatchReceiptStore struct {
-	Version  int                               `json:"version"`
-	Receipts map[string]comlinkDispatchReceipt `json:"receipts"`
 }
 
 type comlinkDispatchPayload struct {
@@ -2586,177 +1906,70 @@ type comlinkDispatchPayload struct {
 	VotePayload    json.RawMessage  `json:"vote_payload,omitempty"`
 }
 
-type comlinkDispatchDestination struct {
-	mgr *Manager
-	mu  sync.Mutex
-}
-
-var _ adapter.EffectDestination = (*comlinkDispatchDestination)(nil)
-
-func (d *comlinkDispatchDestination) Namespace() string { return EffectNamespaceComlinkDispatch }
-
-// DurableIdempotent returns false so an unconfirmed remote Comlink dispatch whose
-// transport outcome was lost is NEVER blindly double-sent; reconciliation queries
-// durable receipts (or ComlinkEffectHandler.Query) and quarantines ambiguous sends.
-func (d *comlinkDispatchDestination) DurableIdempotent() bool { return false }
-
-func (d *comlinkDispatchDestination) storePathAndAAD(swarmDir, swarmID string) (string, []byte) {
-	return filepath.Join(swarmDir, "comlink_dispatches.enc"), []byte("nectere/comlink-dispatches/v1:" + swarmID)
-}
-
-func (d *comlinkDispatchDestination) loadStoreLocked(swarmDir, swarmID string) (comlinkDispatchReceiptStore, error) {
-	st := comlinkDispatchReceiptStore{
-		Version:  effectReceiptVersion,
-		Receipts: make(map[string]comlinkDispatchReceipt),
-	}
-	path, aad := d.storePathAndAAD(swarmDir, swarmID)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return st, nil
-	}
-	if err != nil {
-		return st, err
-	}
-	if err := decryptVaultJSON(d.mgr.vaultKey, aad, raw, &st); err != nil {
-		return st, err
-	}
-	if st.Receipts == nil {
-		st.Receipts = make(map[string]comlinkDispatchReceipt)
-	}
-	return st, nil
-}
-
-func (d *comlinkDispatchDestination) saveStoreLocked(swarmDir, swarmID string, st comlinkDispatchReceiptStore) error {
-	st.Version = effectReceiptVersion
-	path, aad := d.storePathAndAAD(swarmDir, swarmID)
-	sealed, err := encryptVaultJSON(d.mgr.vaultKey, aad, st)
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile0600(path, sealed)
-}
-
-func (d *comlinkDispatchDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	ls, err := d.mgr.getLiveShallow(ref.Tenant)
-	if err != nil {
-		return adapter.OutcomeNotDispatched, err
-	}
-	d.mu.Lock()
-	st, err := d.loadStoreLocked(ls.dir, ref.Tenant)
-	if err != nil {
-		d.mu.Unlock()
-		return adapter.OutcomeUnknown, err
-	}
-	if _, already := st.Receipts[ref.Digest]; already {
-		d.mu.Unlock()
-		return adapter.OutcomeConfirmed, nil
-	}
-	d.mu.Unlock()
-
-	var payloadRaw json.RawMessage
-	if eo, eoErr := d.mgr.SwarmEffectOutbox(ref.Tenant); eoErr == nil && eo != nil {
-		eo.mu.Lock()
-		payloadRaw = slices.Clone(eo.manifest.Effects[ref.EffectID].Payload)
-		eo.mu.Unlock()
-	}
-
-	d.mgr.effects.mu.Lock()
-	handler := d.mgr.effects.comlinkHandler
-	d.mgr.effects.mu.Unlock()
-
-	if handler != nil {
-		outcome, hErr := handler.ExecuteComlinkEffect(context.Background(), ref.Tenant, payloadRaw, ref, fence)
-		if hErr != nil || outcome != adapter.OutcomeConfirmed {
-			return outcome, hErr
-		}
-	} else {
-		var p comlinkDispatchPayload
-		if len(payloadRaw) > 0 {
-			if err := json.Unmarshal(payloadRaw, &p); err != nil {
-				return adapter.OutcomeNotDispatched, fmt.Errorf("%w: invalid comlink_dispatch payload: %v", adapter.ErrEffectRejected, err)
+func newComlinkDispatchDestination(m *Manager) adapter.EffectDestination {
+	return &idempotentReceiptDest[comlinkDispatchReceipt]{
+		ns: EffectNamespaceComlinkDispatch, idempotent: false,
+		store: encryptedReceiptStore[comlinkDispatchReceipt]{mgr: m, filename: "comlink_dispatches.enc", aadPrefix: "nectere/comlink-dispatches/v1:"},
+		execFn: func(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, comlinkDispatchReceipt, error) {
+			recOut := comlinkDispatchReceipt{EffectID: ref.EffectID, Digest: ref.Digest, FenceGeneration: fence.Generation, ConfirmedAt: time.Now().UTC()}
+			payloadRaw := slices.Clone(m.readManifestEffectRecord(ref.Tenant, ref.EffectID).Payload)
+			var handler ComlinkEffectHandler
+			m.withEffectsState(func(s *effectManagerState) { handler = s.comlinkHandler })
+			if handler != nil {
+				out, err := handler.ExecuteComlinkEffect(context.Background(), ref.Tenant, payloadRaw, ref, fence)
+				return out, recOut, err
 			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		var dispErr error
-		switch strings.ToLower(strings.TrimSpace(p.Op)) {
-		case "promote_blackboard":
-			if p.Entry == nil {
-				return adapter.OutcomeNotDispatched, fmt.Errorf("%w: promote_blackboard requires entry", adapter.ErrEffectRejected)
+			var p comlinkDispatchPayload
+			if len(payloadRaw) > 0 && json.Unmarshal(payloadRaw, &p) != nil {
+				return adapter.OutcomeNotDispatched, recOut, fmt.Errorf("%w: invalid comlink_dispatch payload", adapter.ErrEffectRejected)
 			}
-			dispErr = d.mgr.PromoteBlackboardToRemoteParent(ctx, p.Peer, nonEmpty(p.ParentSwarmID, ref.Tenant), *p.Entry)
-		case "prune_child_swarm":
-			dispErr = d.mgr.PruneRemoteChildSwarm(ctx, p.Peer, nonEmpty(p.ParentSwarmID, ref.Tenant), p.ChildSwarmID, p.Reason)
-		case "return_child_rollup":
-			dispErr = d.mgr.ReturnRemoteChildRollup(ctx, p.Peer, nonEmpty(p.ParentSwarmID, ref.Tenant), p.ParentTaskName, p.ChildSwarmID)
-		case "request_accord_vote":
-			var vp any
-			if len(p.VotePayload) > 0 {
-				vp = p.VotePayload
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			var dispErr error
+			switch strings.ToLower(strings.TrimSpace(p.Op)) {
+			case "promote_blackboard":
+				if p.Entry == nil {
+					return adapter.OutcomeNotDispatched, recOut, fmt.Errorf("%w: promote_blackboard requires entry", adapter.ErrEffectRejected)
+				}
+				dispErr = m.PromoteBlackboardToRemoteParent(ctx, p.Peer, cmp.Or(p.ParentSwarmID, ref.Tenant), *p.Entry)
+			case "prune_child_swarm":
+				dispErr = m.PruneRemoteChildSwarm(ctx, p.Peer, cmp.Or(p.ParentSwarmID, ref.Tenant), p.ChildSwarmID, p.Reason)
+			case "return_child_rollup":
+				dispErr = m.ReturnRemoteChildRollup(ctx, p.Peer, cmp.Or(p.ParentSwarmID, ref.Tenant), p.ParentTaskName, p.ChildSwarmID)
+			case "request_accord_vote":
+				var vp any
+				if len(p.VotePayload) > 0 {
+					vp = p.VotePayload
+				}
+				dispErr = m.RequestRemoteAccordVote(ctx, p.Peer, ref.Tenant, p.MemberName, p.GateID, vp)
+			default:
+				if m.getFederationRawDispatcher() == nil {
+					return adapter.OutcomeNotDispatched, recOut, ErrRemoteParentUnsupported
+				}
+				return adapter.OutcomeNotDispatched, recOut, fmt.Errorf("%w: unsupported comlink_dispatch op %q", adapter.ErrEffectRejected, p.Op)
 			}
-			dispErr = d.mgr.RequestRemoteAccordVote(ctx, p.Peer, ref.Tenant, p.MemberName, p.GateID, vp)
-		default:
-			if d.mgr.getFederationRawDispatcher() == nil {
-				return adapter.OutcomeNotDispatched, ErrRemoteParentUnsupported
+			if dispErr != nil {
+				if errors.Is(dispErr, ErrRemoteParentUnsupported) {
+					return adapter.OutcomeNotDispatched, recOut, dispErr
+				}
+				return adapter.OutcomeUnknown, recOut, dispErr
 			}
-			return adapter.OutcomeNotDispatched, fmt.Errorf("%w: unsupported comlink_dispatch op %q", adapter.ErrEffectRejected, p.Op)
-		}
-		if dispErr != nil {
-			if errors.Is(dispErr, ErrRemoteParentUnsupported) {
-				return adapter.OutcomeNotDispatched, dispErr
+			return adapter.OutcomeConfirmed, recOut, nil
+		},
+		queryFn: func(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+			var handler ComlinkEffectHandler
+			m.withEffectsState(func(s *effectManagerState) { handler = s.comlinkHandler })
+			if handler != nil {
+				return handler.QueryComlinkEffect(context.Background(), ref.Tenant, ref, fence)
 			}
-			return adapter.OutcomeUnknown, dispErr
-		}
+			return adapter.OutcomeUnknown, nil
+		},
 	}
-
-	d.mu.Lock()
-	st, err = d.loadStoreLocked(ls.dir, ref.Tenant)
-	if err != nil {
-		d.mu.Unlock()
-		return adapter.OutcomeUnknown, err
-	}
-	st.Receipts[ref.Digest] = comlinkDispatchReceipt{
-		EffectID:        ref.EffectID,
-		Digest:          ref.Digest,
-		FenceGeneration: fence.Generation,
-		ConfirmedAt:     time.Now().UTC(),
-	}
-	saveErr := d.saveStoreLocked(ls.dir, ref.Tenant, st)
-	d.mu.Unlock()
-	if saveErr != nil {
-		return adapter.OutcomeUnknown, saveErr
-	}
-	return adapter.OutcomeConfirmed, nil
 }
 
-func (d *comlinkDispatchDestination) Query(ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
-	ls, err := d.mgr.getLiveShallow(ref.Tenant)
-	if err != nil {
-		return adapter.OutcomeUnknown, err
-	}
-	d.mu.Lock()
-	st, err := d.loadStoreLocked(ls.dir, ref.Tenant)
-	d.mu.Unlock()
-	if err != nil {
-		return adapter.OutcomeUnknown, err
-	}
-	if _, ok := st.Receipts[ref.Digest]; ok {
-		return adapter.OutcomeConfirmed, nil
-	}
-	d.mgr.effects.mu.Lock()
-	handler := d.mgr.effects.comlinkHandler
-	d.mgr.effects.mu.Unlock()
-	if handler != nil {
-		return handler.QueryComlinkEffect(context.Background(), ref.Tenant, ref, fence)
-	}
-	return adapter.OutcomeUnknown, nil
-}
+// --- Deterministic Digest, Validation & Projection Helpers ---
 
-// --- Pure Helpers ---
-
-func normalizeEffectNamespace(ns string) string {
-	return strings.ToLower(strings.TrimSpace(ns))
-}
+func normalizeEffectNamespace(ns string) string { return strings.ToLower(strings.TrimSpace(ns)) }
 
 func validateEffectID(id string) error {
 	if len(id) < 1 || len(id) > 128 || strings.TrimSpace(id) != id || !utf8.ValidString(id) || strings.ContainsAny(id, "/\\\x00") {
@@ -2765,24 +1978,31 @@ func validateEffectID(id string) error {
 	return nil
 }
 
+func sha256JSON(v any) string {
+	raw, _ := json.Marshal(v)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256Pipe(parts ...string) string {
+	trimmed := make([]string, len(parts))
+	for i, p := range parts {
+		trimmed[i] = strings.TrimSpace(p)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(trimmed, "|")))
+	return hex.EncodeToString(sum[:])
+}
+
 func normalizeEffectPayload(raw json.RawMessage) (json.RawMessage, string, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		empty := json.RawMessage("{}")
-		sum := sha256.Sum256(empty)
-		return empty, hex.EncodeToString(sum[:]), nil
+		return nil, "", nil
 	}
-	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
-		// Treat plain non-JSON string safely as JSON string if caller passed raw text.
-		quoted, mErr := json.Marshal(trimmed)
-		if mErr != nil {
-			return nil, "", err
-		}
-		sum := sha256.Sum256(quoted)
-		return json.RawMessage(quoted), hex.EncodeToString(sum[:]), nil
+	var anyVal any
+	if err := json.Unmarshal([]byte(trimmed), &anyVal); err != nil {
+		return nil, "", err
 	}
-	canonical, err := json.Marshal(parsed)
+	canonical, err := json.Marshal(anyVal)
 	if err != nil {
 		return nil, "", err
 	}
@@ -2790,41 +2010,16 @@ func normalizeEffectPayload(raw json.RawMessage) (json.RawMessage, string, error
 	return json.RawMessage(canonical), hex.EncodeToString(sum[:]), nil
 }
 
-// DeriveExternalEffectID deterministically derives a valid 1..128 char EffectID.
 func DeriveExternalEffectID(namespace, agreementID, idempotencyKey, action, target, payloadSHA256 string) string {
 	ns := normalizeEffectNamespace(namespace)
 	if key := strings.TrimSpace(idempotencyKey); key != "" {
-		sum := sha256.Sum256([]byte("nectere/effect-id/v1|" + ns + "|idem|" + key))
-		return "eff-" + hex.EncodeToString(sum[:16])
+		return "eff-" + shortDigest(sha256Pipe("nectere/effect-id/v1", ns, "idem", key), 32)
 	}
-	sum := sha256.Sum256([]byte("nectere/effect-id/v1|" + ns + "|" + strings.TrimSpace(agreementID) + "|" + strings.TrimSpace(action) + "|" + strings.TrimSpace(target) + "|" + payloadSHA256))
-	return "eff-" + hex.EncodeToString(sum[:16])
-}
-
-func buildEffectEvidenceCommitment(namespace, action, target, accordHead, winningCommit, payloadSHA, extraEvidence string) string {
-	raw, _ := json.Marshal(struct {
-		Namespace         string `json:"namespace"`
-		Action            string `json:"action,omitempty"`
-		Target            string `json:"target,omitempty"`
-		AccordHead        string `json:"accord_head,omitempty"`
-		WinningCommitment string `json:"winning_commitment,omitempty"`
-		PayloadSHA256     string `json:"payload_sha256"`
-		Evidence          string `json:"evidence,omitempty"`
-	}{
-		Namespace:         namespace,
-		Action:            strings.TrimSpace(action),
-		Target:            strings.TrimSpace(target),
-		AccordHead:        strings.TrimSpace(accordHead),
-		WinningCommitment: strings.TrimSpace(winningCommit),
-		PayloadSHA256:     payloadSHA,
-		Evidence:          strings.TrimSpace(extraEvidence),
-	})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return "eff-" + shortDigest(sha256Pipe("nectere/effect-id/v1", ns, agreementID, action, target, payloadSHA256), 32)
 }
 
 func computeExternalEffectReceiptHash(rec ExternalEffectRecord) string {
-	raw, _ := json.Marshal(struct {
+	return sha256JSON(struct {
 		SwarmID         string `json:"swarm_id"`
 		EffectID        string `json:"effect_id"`
 		Namespace       string `json:"namespace"`
@@ -2832,57 +2027,29 @@ func computeExternalEffectReceiptHash(rec ExternalEffectRecord) string {
 		Phase           string `json:"phase"`
 		ConfirmEvidence string `json:"confirm_evidence"`
 		FenceGeneration uint64 `json:"fence_generation"`
-	}{
-		SwarmID:         rec.SwarmID,
-		EffectID:        rec.EffectID,
-		Namespace:       rec.Namespace,
-		Digest:          rec.Digest,
-		Phase:           rec.Phase,
-		ConfirmEvidence: rec.ConfirmEvidence,
-		FenceGeneration: rec.FenceGeneration,
-	})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	}{rec.SwarmID, rec.EffectID, rec.Namespace, rec.Digest, rec.Phase, rec.ConfirmEvidence, rec.FenceGeneration})
 }
 
 func syncManifestRecordFromAdapter(rec *ExternalEffectRecord, aRec adapter.EffectRecord, now time.Time) {
 	if rec == nil {
 		return
 	}
-	rec.Digest = nonEmpty(aRec.Digest, rec.Digest)
-	rec.AdapterPhase = aRec.Phase
-	rec.Attempts = aRec.Attempts
-	if rec.Namespace == "" && aRec.Namespace != "" {
-		rec.Namespace = aRec.Namespace
-	}
-	// Preserve explicit manifest quarantine once quarantined unless adapter confirms corruption.
+	rec.Digest, rec.AdapterPhase, rec.Attempts = cmp.Or(aRec.Digest, rec.Digest), aRec.Phase, aRec.Attempts
+	rec.Namespace = cmp.Or(rec.Namespace, aRec.Namespace)
 	if rec.Phase == adapter.EffectPhaseQuarantined {
-		rec.Confirmed = false
-		rec.ConfirmEvidence = ""
-		rec.Reconcile = true
+		rec.Confirmed, rec.ConfirmEvidence, rec.Reconcile = false, "", true
 		return
 	}
 	rec.Phase = aRec.Phase
 	rec.Confirmed = aRec.Confirmed && aRec.Phase == adapter.EffectPhaseConfirmed
-	rec.ConfirmEvidence = aRec.ConfirmEvidence
-	rec.Reconcile = aRec.Reconcile
+	rec.ConfirmEvidence, rec.Reconcile = aRec.ConfirmEvidence, aRec.Reconcile
 	appendPhaseHistory(rec, rec.Phase)
 	if !now.IsZero() {
 		rec.UpdatedAt = now
 	}
 }
 
-func cloneAdapterFence(f adapter.Fence) adapter.Fence {
-	return adapter.Fence{
-		Version:    f.Version,
-		Generation: f.Generation,
-		Owner:      f.Owner,
-		Token:      slices.Clone(f.Token),
-	}
-}
-
 func shortDigest(s string, n int) string {
-	s = strings.TrimSpace(s)
 	if len(s) <= n {
 		return s
 	}

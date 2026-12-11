@@ -1,13 +1,14 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,513 +20,352 @@ import (
 	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
-func serverPort(t *testing.T, url string) int {
+func mcpReq(t *testing.T, cond bool, format string, args ...any) {
 	t.Helper()
-	parts := strings.Split(url, ":")
-	p, err := strconv.Atoi(parts[len(parts)-1])
-	if err != nil {
-		t.Fatalf("parse port from %q: %v", url, err)
+	if !cond {
+		t.Fatalf(format, args...)
 	}
+}
+
+func serverPort(t *testing.T, srv *httptest.Server) int {
+	t.Helper()
+	u, err := url.Parse(srv.URL)
+	mcpReq(t, err == nil, "parse URL %q: %v", srv.URL, err)
+	p, err := strconv.Atoi(u.Port())
+	mcpReq(t, err == nil, "parse port %q: %v", u.Port(), err)
 	return p
 }
 
+func newTestBridge(discover func() (*mcp.RuntimeInfo, string, error), comlinkFn func() (comlinkbridge.Config, bool)) *mcpBridge {
+	b := newMCPBridge()
+	b.discover = discover
+	b.comlinkConfigFn = comlinkFn
+	b.retryBase = 5 * time.Millisecond
+	b.probeTimeout = 300 * time.Millisecond
+	return b
+}
+
+func serveStdioRequests(t *testing.T, b *mcpBridge, reqs ...any) (map[string]rpcResponse, int) {
+	t.Helper()
+	var in bytes.Buffer
+	for _, r := range reqs {
+		switch v := r.(type) {
+		case string:
+			in.WriteString(strings.TrimSpace(v))
+		default:
+			raw, err := json.Marshal(v)
+			mcpReq(t, err == nil, "marshal request: %v", err)
+			in.Write(raw)
+		}
+		in.WriteByte('\n')
+	}
+	var out bytes.Buffer
+	serveStdio(&in, &out, b)
+
+	resps := make(map[string]rpcResponse)
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var r rpcResponse
+		mcpReq(t, json.Unmarshal([]byte(line), &r) == nil, "unmarshal response %q", line)
+		count++
+		resps[strings.TrimSpace(string(r.ID))] = r
+	}
+	return resps, count
+}
+
+func mcpRPC(id any, method string, params any) map[string]any {
+	m := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		m["params"] = params
+	}
+	return m
+}
+
+func mcpToolCall(id int, name string, args map[string]any) map[string]any {
+	return mcpRPC(id, "tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func rpcResultMap(t *testing.T, r rpcResponse) map[string]any {
+	t.Helper()
+	mcpReq(t, r.Error == nil, "unexpected rpc error: %+v", r.Error)
+	raw, err := json.Marshal(r.Result)
+	mcpReq(t, err == nil, "remarshal result: %v", err)
+	var m map[string]any
+	mcpReq(t, json.Unmarshal(raw, &m) == nil, "decode result map")
+	return m
+}
+
 func TestConcurrentStdioMCPDispatch(t *testing.T) {
-	var inFlight atomic.Int32
-	var maxInFlight atomic.Int32
-	allReady := make(chan struct{})
-	const totalCalls = 8
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Sidecar-Token") != "tok-concurrent" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
+	var active, maxConc, discoveries atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mcpReq(t, r.URL.Path == "/api/mcp/call" && r.Header.Get("X-Sidecar-Token") == "tok-1", "bad path/token: %s %q", r.URL.Path, r.Header.Get("X-Sidecar-Token"))
+		var body struct {
+			Name string `json:"name"`
 		}
-		cur := inFlight.Add(1)
-		for {
-			prev := maxInFlight.Load()
-			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
-				break
-			}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		cur := active.Add(1)
+		for prev := maxConc.Load(); cur > prev && !maxConc.CompareAndSwap(prev, cur); prev = maxConc.Load() {
 		}
-		if cur >= 4 {
-			select {
-			case <-allReady:
-			default:
-				close(allReady)
-			}
+		if body.Name == "nex_board_read" || body.Name == "nex_swarm_status" || body.Name == "nex_task_claim" || body.Name == "nex_work_report" {
+			time.Sleep(35 * time.Millisecond)
 		}
-		select {
-		case <-allReady:
-		case <-time.After(150 * time.Millisecond):
-		}
-		inFlight.Add(-1)
-
-		var req struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		_ = json.NewEncoder(w).Encode(mcp.CallResult{
-			Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("ok:%v", req.Arguments["seq"])}},
-		})
+		active.Add(-1)
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "ok:" + body.Name}}})
 	}))
-	defer ts.Close()
+	defer srv.Close()
 
-	port := serverPort(t, ts.URL)
-	var discoverCalls atomic.Int32
-	bridge := newMCPBridge()
-	bridge.retryBase = 5 * time.Millisecond
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		discoverCalls.Add(1)
-		return &mcp.RuntimeInfo{Port: port, Token: "tok-concurrent"}, "test", nil
-	}
-	// Pre-populate or let first call populate; pre-warming guarantees 1 discover across parallel bursts.
-	if _, err := bridge.getRuntime(false); err != nil {
-		t.Fatal(err)
-	}
+	port := serverPort(t, srv)
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		discoveries.Add(1)
+		return &mcp.RuntimeInfo{Port: port, Token: "tok-1"}, "", nil
+	}, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{}, false })
 
-	var stdinBuf bytes.Buffer
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":0,"method":"ping"}` + "\n")
-	for i := 1; i <= totalCalls; i++ {
-		fmt.Fprintf(&stdinBuf, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"nex_swarm_status","arguments":{"seq":%d}}}`+"\n", i, i)
+	reqs := []any{
+		mcpRPC(1, "initialize", map[string]any{}),
+		map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"},
+		mcpRPC(2, "ping", nil),
+		mcpRPC(3, "tools/list", nil),
 	}
-
-	var stdoutBuf bytes.Buffer
-	start := time.Now()
-	serveStdio(&stdinBuf, &stdoutBuf, bridge)
-	elapsed := time.Since(start)
-
-	if maxInFlight.Load() < 4 {
-		t.Fatalf("expected >=4 concurrent tool calls in flight, peak was %d (elapsed=%v)", maxInFlight.Load(), elapsed)
+	for i, tool := range []string{"nex_swarm_status", "nex_board_read", "nex_task_claim", "nex_work_report", "nex_accord_vote", "nex_board_post"} {
+		reqs = append(reqs, mcpToolCall(4+i, tool, map[string]any{"swarm_id": "swm-1"}))
 	}
-	if discoverCalls.Load() != 1 {
-		t.Fatalf("expected cached RuntimeInfo (1 discover call), got %d", discoverCalls.Load())
+	resps, count := serveStdioRequests(t, b, reqs...)
+	mcpReq(t, count == 9 && len(resps) == 9, "count=%d unique=%d, want 9", count, len(resps))
+	for id := 1; id <= 9; id++ {
+		r, ok := resps[strconv.Itoa(id)]
+		mcpReq(t, ok && r.Error == nil, "id %d missing or erred: %+v", id, r)
 	}
-
-	// Verify every response line is valid JSON with unique expected IDs (no interleaved writes).
-	seenIDs := make(map[string]bool)
-	sc := bufio.NewScanner(&stdoutBuf)
-	for sc.Scan() {
-		var resp rpcResponse
-		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
-			t.Fatalf("corrupted JSON line %q: %v", sc.Text(), err)
-		}
-		idStr := strings.TrimSpace(string(resp.ID))
-		if seenIDs[idStr] {
-			t.Fatalf("duplicate response ID %s", idStr)
-		}
-		seenIDs[idStr] = true
-	}
-	if len(seenIDs) != totalCalls+1 {
-		t.Fatalf("expected %d responses (ping + %d tool calls), got %d", totalCalls+1, totalCalls, len(seenIDs))
-	}
+	mcpReq(t, maxConc.Load() >= 4, "maxConc=%d, want >= 4", maxConc.Load())
+	mcpReq(t, discoveries.Load() == 1, "discoveries=%d, want 1", discoveries.Load())
 }
 
 func TestMCPBridgeRediscoversOn401AndConnError(t *testing.T) {
-	// Start first sidecar, then rotate token (causing 401) -> bridge must invalidate & rediscover.
-	var mu sync.Mutex
-	activeToken := "tok-v1"
 	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		tok := activeToken
-		mu.Unlock()
-		if r.Header.Get("X-Sidecar-Token") != tok {
+		if r.Header.Get("X-Sidecar-Token") != "tok-new" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(mcp.CallResult{
-			Content: []mcp.ContentBlock{{Type: "text", Text: "ok:" + tok}},
-		})
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "srv1-ok"}}})
 	}))
-	defer srv1.Close()
-
-	// Second sidecar for connection-error re-discovery test.
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Sidecar-Token") != "tok-v3" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if r.Header.Get("X-Sidecar-Token") != "tok-2" {
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(mcp.CallResult{
-			Content: []mcp.ContentBlock{{Type: "text", Text: "ok:srv2"}},
-		})
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "srv2-ok"}}})
 	}))
 	defer srv2.Close()
 
-	port1 := serverPort(t, srv1.URL)
-	port2 := serverPort(t, srv2.URL)
+	p1, p2 := serverPort(t, srv1), serverPort(t, srv2)
+	var discoveries atomic.Int64
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		switch discoveries.Add(1) {
+		case 1:
+			return &mcp.RuntimeInfo{Port: p1, Token: "tok-old"}, "", nil
+		case 2:
+			return &mcp.RuntimeInfo{Port: p1, Token: "tok-new"}, "", nil
+		default:
+			return &mcp.RuntimeInfo{Port: p2, Token: "tok-2"}, "", nil
+		}
+	}, nil)
 
-	var discMu sync.Mutex
-	curRT := &mcp.RuntimeInfo{Port: port1, Token: "tok-v1"}
-	discCount := 0
-
-	bridge := newMCPBridge()
-	bridge.retryBase = 5 * time.Millisecond
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		discMu.Lock()
-		defer discMu.Unlock()
-		discCount++
-		cp := *curRT
-		return &cp, "mem", nil
-	}
-
-	// 1. Initial call caches tok-v1.
-	res := bridge.forwardToolCall("nex_swarm_status", map[string]any{})
-	if res.IsError || res.Content[0].Text != "ok:tok-v1" {
-		t.Fatalf("initial call failed: %+v", res)
-	}
-
-	// 2. Rotate token on srv1 -> cached tok-v1 hits 401 -> rediscovers tok-v2 and succeeds.
-	mu.Lock()
-	activeToken = "tok-v2"
-	mu.Unlock()
-	discMu.Lock()
-	curRT = &mcp.RuntimeInfo{Port: port1, Token: "tok-v2"}
-	discMu.Unlock()
-
-	res = bridge.forwardToolCall("nex_swarm_status", map[string]any{})
-	if res.IsError || res.Content[0].Text != "ok:tok-v2" {
-		t.Fatalf("expected 401 recovery with tok-v2, got %+v", res)
-	}
-
-	// 3. Shut down srv1 -> cached port1 hits conn refused -> rediscovers srv2 and succeeds.
+	c1 := b.forwardToolCall("nex_swarm_status", map[string]any{"swarm_id": "swm-1"})
+	mcpReq(t, !c1.IsError && len(c1.Content) == 1 && c1.Content[0].Text == "srv1-ok", "c1=%+v", c1)
 	srv1.Close()
-	discMu.Lock()
-	curRT = &mcp.RuntimeInfo{Port: port2, Token: "tok-v3"}
-	discMu.Unlock()
 
-	res = bridge.forwardToolCall("nex_swarm_status", map[string]any{})
-	if res.IsError || res.Content[0].Text != "ok:srv2" {
-		t.Fatalf("expected conn-error recovery to srv2, got %+v", res)
-	}
-	discMu.Lock()
-	gotDisc := discCount
-	discMu.Unlock()
-	if gotDisc != 3 {
-		t.Fatalf("expected 3 discover calls (initial + 401 + connerr), got %d", gotDisc)
-	}
+	c2 := b.forwardToolCall("nex_board_read", map[string]any{"swarm_id": "swm-1"})
+	mcpReq(t, !c2.IsError && len(c2.Content) == 1 && c2.Content[0].Text == "srv2-ok", "c2=%+v", c2)
+	mcpReq(t, discoveries.Load() == 3, "discoveries=%d, want 3", discoveries.Load())
 }
 
 func TestStdioMCPDispatch_NexWaitOrderingBarrier(t *testing.T) {
-	var arrivalMu sync.Mutex
-	var arrivals []string
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+	var mu sync.Mutex
+	var order []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Name == "nex_board_post" {
-			time.Sleep(80 * time.Millisecond)
-		} else if req.Name == "nex_work_report" {
-			time.Sleep(50 * time.Millisecond)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		switch body.Name {
+		case "nex_board_post":
+			time.Sleep(35 * time.Millisecond)
+		case "nex_work_report":
+			time.Sleep(15 * time.Millisecond)
 		}
-		arrivalMu.Lock()
-		arrivals = append(arrivals, req.Name)
-		arrivalMu.Unlock()
-
-		_ = json.NewEncoder(w).Encode(mcp.CallResult{
-			Content: []mcp.ContentBlock{{Type: "text", Text: "done:" + req.Name}},
-		})
+		mu.Lock()
+		order = append(order, body.Name)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: body.Name}}})
 	}))
-	defer ts.Close()
+	defer srv.Close()
+	port := serverPort(t, srv)
 
-	port := serverPort(t, ts.URL)
-	bridge := newMCPBridge()
-	bridge.retryBase = 5 * time.Millisecond
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		return &mcp.RuntimeInfo{Port: port, Token: "tok-barrier"}, "mem", nil
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		return &mcp.RuntimeInfo{Port: port, Token: "tok-wait"}, "", nil
+	}, nil)
+
+	var in bytes.Buffer
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nex_board_post","arguments":{"text":"hi"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nex_work_report","arguments":{"task_name":"t1","content":"ok"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nex_wait","arguments":{"swarm_id":"swm-1"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
+	} {
+		in.WriteString(line + "\n")
 	}
+	var out bytes.Buffer
+	serveStdio(&in, &out, b)
 
-	// Pipeline two slow mutating calls immediately followed by nex_wait in a single burst.
-	var stdinBuf bytes.Buffer
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nex_board_post","arguments":{"text":"hi"}}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nex_work_report","arguments":{"task_name":"t1","content":"ok"}}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nex_wait","arguments":{"wake_mode":"mentions"}}}` + "\n")
-
-	var stdoutBuf bytes.Buffer
-	serveStdio(&stdinBuf, &stdoutBuf, bridge)
-
-	arrivalMu.Lock()
-	gotArrivals := append([]string(nil), arrivals...)
-	arrivalMu.Unlock()
-	if len(gotArrivals) != 3 {
-		t.Fatalf("expected 3 sidecar arrivals, got %v", gotArrivals)
-	}
-	if gotArrivals[2] != "nex_wait" {
-		t.Fatalf("expected nex_wait to arrive strictly AFTER pipelined calls completed, got arrival order %v", gotArrivals)
-	}
-
-	// Also assert stdout response order puts id=3 (nex_wait) last.
-	var respIDs []string
-	sc := bufio.NewScanner(&stdoutBuf)
-	for sc.Scan() {
-		var resp rpcResponse
-		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
-			t.Fatalf("invalid JSON response %q: %v", sc.Text(), err)
+	var toolRespIDs []string
+	var count int
+	for _, raw := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if strings.TrimSpace(raw) == "" {
+			continue
 		}
-		respIDs = append(respIDs, strings.TrimSpace(string(resp.ID)))
+		var r rpcResponse
+		mcpReq(t, json.Unmarshal([]byte(raw), &r) == nil && r.Error == nil, "resp=%q", raw)
+		count++
+		if id := strings.TrimSpace(string(r.ID)); id == "2" || id == "3" || id == "4" {
+			toolRespIDs = append(toolRespIDs, id)
+		}
 	}
-	if len(respIDs) != 3 || respIDs[2] != "3" {
-		t.Fatalf("expected nex_wait (id=3) response last, got order %v", respIDs)
-	}
+	mcpReq(t, count == 5 && len(toolRespIDs) == 3 && toolRespIDs[2] == "4", "count=%d toolRespIDs=%v", count, toolRespIDs)
+	mcpReq(t, len(order) == 3 && order[2] == "nex_wait", "order=%v, want nex_wait last", order)
 }
 
 func TestComlinkProbe_ZeroLatencyFastBootWhenUnconfigured(t *testing.T) {
 	t.Setenv("NECTERE_COMLINK_HANDSET", "")
 	t.Setenv("NECTERE_COMLINK_STATE", "")
 	t.Setenv(envMCPComlinkProbe, "")
-
-	var discoverCalls atomic.Int32
-	bridge := newMCPBridge()
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		discoverCalls.Add(1)
-		return nil, "", fmt.Errorf("discover must not be called when Comlink is unconfigured")
-	}
+	t.Setenv(comlinkbridge.EnvComlinkDualLane, "")
+	var discoveries atomic.Int64
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		discoveries.Add(1)
+		return nil, "", fmt.Errorf("unexpected discover")
+	}, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{}, false })
 
 	start := time.Now()
-	st := bridge.ProbeComlink(context.Background())
-	elapsed := time.Since(start)
-	if st.Configured {
-		t.Fatalf("expected Configured=false when Comlink env unset, got %+v", st)
-	}
-	if discoverCalls.Load() != 0 {
-		t.Fatalf("expected 0 discover calls when unconfigured, got %d", discoverCalls.Load())
-	}
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("unconfigured ProbeComlink took too long: %v", elapsed)
-	}
+	st := b.ProbeComlink(context.Background())
+	mcpReq(t, time.Since(start) < 200*time.Millisecond, "probe took too long: %v", time.Since(start))
+	mcpReq(t, !st.Configured && !st.SidecarReachable && st.Error == "" && !st.CheckedAt.IsZero(), "st=%+v", st)
+	cached := b.LastComlinkProbe()
+	mcpReq(t, cached != nil && !cached.Configured, "cached=%+v", cached)
 
-	// initialize and tools/list must complete with zero sidecar discovery calls and expose nex_federation_peers.
-	var stdinBuf bytes.Buffer
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":3,"method":"nectere/comlink_probe","params":{}}` + "\n")
-	var stdoutBuf bytes.Buffer
-	serveStdio(&stdinBuf, &stdoutBuf, bridge)
-
-	if discoverCalls.Load() != 0 {
-		t.Fatalf("expected 0 discover calls during initialize/tools/list/unconfigured probe, got %d", discoverCalls.Load())
-	}
-	outText := stdoutBuf.String()
-	if !strings.Contains(outText, `"nex_federation_peers"`) {
-		t.Fatalf("expected tools/list to advertise nex_federation_peers, got: %s", outText)
-	}
-	if strings.Contains(outText, `"comlink.fyi/bridge"`) {
-		t.Fatalf("expected initialize to omit comlink.fyi/bridge when unconfigured, got: %s", outText)
-	}
+	resps, _ := serveStdioRequests(t, b, mcpRPC(1, "initialize", map[string]any{}), mcpRPC(2, "tools/list", nil), mcpRPC(3, "nectere/comlink_probe", nil))
+	initRes := rpcResultMap(t, resps["1"])
+	caps, _ := initRes["capabilities"].(map[string]any)
+	_, hasExp := caps["experimental"]
+	probeRes := rpcResultMap(t, resps["3"])
+	toolsRaw, _ := json.Marshal(rpcResultMap(t, resps["2"])["tools"])
+	mcpReq(t, !hasExp && probeRes["configured"] == false && discoveries.Load() == 0 && strings.Contains(string(toolsRaw), "nex_federation_peers"), "unexpected network/cap: init=%v probe=%v", initRes, probeRes)
 }
 
 func TestComlinkProbe_ConfiguredQueriesSidecarCleanly(t *testing.T) {
-	t.Setenv(comlinkbridge.EnvComlinkDualLane, "true")
 	t.Setenv(envMCPComlinkProbe, "false")
-
-	var probeHits atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Sidecar-Token") != "tok-probe" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		var req struct {
+	t.Setenv(comlinkbridge.EnvComlinkDualLane, "true")
+	var probeHits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probeHits.Add(1)
+		mcpReq(t, r.URL.Path == "/api/mcp/call" && r.Header.Get("X-Sidecar-Token") == "tok-comlink", "bad comlink request")
+		var body struct {
 			Name string `json:"name"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Name != "nex_federation_peers" {
-			http.Error(w, "unexpected tool "+req.Name, http.StatusBadRequest)
-			return
-		}
-		probeHits.Add(1)
-		_ = json.NewEncoder(w).Encode(mcp.CallResult{
-			Content: []mcp.ContentBlock{{Type: "text", Text: "ok"}},
-			StructuredContent: map[string]any{
-				"configured":          true,
-				"self_number":         "mother00" + strings.Repeat("a", 120),
-				"dual_lane_enabled":   true,
-				"outcomes_negotiated": true,
-				"max_calls":           128,
-				"count":               3,
-				"eligible_count":      2,
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		mcpReq(t, body.Name == "nex_federation_peers", "tool=%q, want nex_federation_peers", body.Name)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"isError": false,
+			"structuredContent": map[string]any{
+				"configured": true, "self_number": "+15550100", "dual_lane_enabled": true,
+				"outcomes_negotiated": true, "max_calls": 128, "count": 4, "eligible_count": 3,
 			},
 		})
 	}))
-	defer ts.Close()
+	defer srv.Close()
 
-	port := serverPort(t, ts.URL)
-	bridge := newMCPBridge()
-	bridge.probeTimeout = 2 * time.Second
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		return &mcp.RuntimeInfo{Port: port, Token: "tok-probe"}, "mem", nil
-	}
-	bridge.comlinkConfigFn = func() (comlinkbridge.Config, bool) {
-		return comlinkbridge.Config{
-			HandsetBinary: "/usr/local/bin/comlink",
-			StateDir:      "/tmp/comlink-state",
-			MaxCalls:      128,
-		}, true
-	}
+	port := serverPort(t, srv)
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		return &mcp.RuntimeInfo{Port: port, Token: "tok-comlink"}, "", nil
+	}, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{MaxCalls: 128}, true })
 
-	// initialize advertises comlink.fyi/bridge metadata without hitting the sidecar when auto-probe is disabled.
-	initResp := bridge.handleRequest(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "initialize"})
-	initJSON, _ := json.Marshal(initResp)
-	if !strings.Contains(string(initJSON), `"comlink.fyi/bridge"`) || !strings.Contains(string(initJSON), `"max_calls":128`) {
-		t.Fatalf("expected initialize to advertise comlink.fyi/bridge with max_calls=128, got: %s", string(initJSON))
-	}
-	if probeHits.Load() != 0 {
-		t.Fatalf("expected 0 sidecar hits on initialize when auto-probe disabled, got %d", probeHits.Load())
-	}
+	// initialize advertises comlink.fyi/bridge metadata with 0 sidecar hits when auto-probe is disabled.
+	initResp, _ := serveStdioRequests(t, b, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}})
+	caps, _ := rpcResultMap(t, initResp["1"])["capabilities"].(map[string]any)
+	exp, _ := caps["experimental"].(map[string]any)
+	bridgeCap, _ := exp["comlink.fyi/bridge"].(map[string]any)
+	mcpReq(t, probeHits.Load() == 0 && bridgeCap["configured"] == true && bridgeCap["dual_lane"] == true && bridgeCap["max_calls"] == float64(128), "hits=%d bridgeCap=%v", probeHits.Load(), bridgeCap)
 
-	// Explicit RPC probe queries sidecar nex_federation_peers and caches status.
-	rpcResp := bridge.handleRequest(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("2"), Method: "nectere/comlink_probe"})
-	st, ok := rpcResp.Result.(ComlinkProbeStatus)
-	if !ok {
-		t.Fatalf("expected ComlinkProbeStatus result, got %T", rpcResp.Result)
-	}
-	if !st.Configured || !st.SidecarReachable || st.MaxCalls != 128 || !st.DualLane || !st.OutcomesNegotiated || st.PeerCount != 3 || st.EligibleCount != 2 {
-		t.Fatalf("unexpected ComlinkProbeStatus: %+v", st)
-	}
-	if last := bridge.LastComlinkProbe(); last == nil || last.PeerCount != 3 {
-		t.Fatalf("expected cached LastComlinkProbe, got %+v", last)
-	}
+	st := b.ProbeComlink(context.Background())
+	mcpReq(t, probeHits.Load() == 1 && st.Configured && st.SidecarReachable && st.DualLane && st.MaxCalls == 128 && st.SelfNumber == "+15550100" && st.OutcomesNegotiated && st.PeerCount == 4 && st.EligibleCount == 3 && st.Error == "", "st=%+v", st)
+	cached := b.LastComlinkProbe()
+	mcpReq(t, cached != nil && cached.SidecarReachable && cached.MaxCalls == 128, "cached=%+v", cached)
+
+	resps, _ := serveStdioRequests(t, b, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "comlink/status"})
+	statusRes := rpcResultMap(t, resps["2"])
+	mcpReq(t, probeHits.Load() == 2 && statusRes["sidecar_reachable"] == true && statusRes["peer_count"] == float64(4), "statusRes=%v", statusRes)
 }
 
 func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
-	var discoverCalls atomic.Int32
-	bridge := newMCPBridge()
-	bridge.discover = func() (*mcp.RuntimeInfo, string, error) {
-		discoverCalls.Add(1)
-		return nil, "", fmt.Errorf("discover must not be called for initialize/tools/list/resources/*")
-	}
+	var discoveries atomic.Int64
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		discoveries.Add(1)
+		t.Fatal("discover must not be called")
+		return nil, "", nil
+	}, nil)
 
-	var stdinBuf bytes.Buffer
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ui://nectere/swarm-card.html"}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"ui://nectere/mesh-card.html"}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"ui://nectere/proof-card.html"}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"ui://nectere/unknown.html"}}` + "\n")
-	stdinBuf.WriteString(`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{}}` + "\n")
+	resps, count := serveStdioRequests(t, b,
+		mcpRPC(1, "initialize", map[string]any{}),
+		mcpRPC(2, "tools/list", nil),
+		mcpRPC(3, "resources/list", nil),
+		mcpRPC(4, "resources/read", map[string]any{"uri": mcp.MCPAppSwarmCardURI}),
+		mcpRPC(5, "resources/read", map[string]any{"uri": mcp.MCPAppMeshCardURI}),
+		mcpRPC(6, "resources/read", map[string]any{"uri": mcp.MCPAppProofCardURI}),
+		mcpRPC(7, "resources/read", map[string]any{"uri": "ui://nectere/does-not-exist.html"}),
+		mcpRPC(8, "resources/read", map[string]any{}),
+	)
+	mcpReq(t, count == 8 && discoveries.Load() == 0, "count=%d discoveries=%d", count, discoveries.Load())
 
-	var stdoutBuf bytes.Buffer
-	serveStdio(&stdinBuf, &stdoutBuf, bridge)
+	caps, _ := rpcResultMap(t, resps["1"])["capabilities"].(map[string]any)
+	mcpReq(t, caps["resources"] != nil && caps["tools"] != nil, "caps=%v", caps)
 
-	if discoverCalls.Load() != 0 {
-		t.Fatalf("expected 0 discover calls, got %d", discoverCalls.Load())
+	toolsRaw, _ := json.Marshal(rpcResultMap(t, resps["2"])["tools"])
+	var tools []mcp.ToolDef
+	mcpReq(t, json.Unmarshal(toolsRaw, &tools) == nil, "unmarshal tools")
+	uiTools := map[string]string{}
+	eager := map[string]bool{}
+	for _, td := range tools {
+		eager[td.Name] = true
+		if ui, _ := td.Meta["ui"].(map[string]any); ui != nil {
+			if uri, _ := ui["resourceUri"].(string); uri != "" {
+				uiTools[td.Name] = uri
+			}
+		}
 	}
+	for _, reqName := range []string{"nex_swarm_status", "nex_work_report", "nex_board_read", "nex_wait"} {
+		mcpReq(t, eager[reqName], "missing tool %s", reqName)
+	}
+	mcpReq(t, uiTools["nex_swarm_init"] == mcp.MCPAppSwarmCardURI && uiTools["nex_swarm_status"] == mcp.MCPAppSwarmCardURI &&
+		uiTools["nex_federation_peers"] == mcp.MCPAppMeshCardURI && uiTools["nex_proof_export"] == mcp.MCPAppProofCardURI, "uiTools=%v", uiTools)
 
-	resps := make(map[string]rpcResponse)
-	sc := bufio.NewScanner(&stdoutBuf)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		var resp rpcResponse
-		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil {
-			t.Fatalf("decode response line: %v", err)
-		}
-		resps[strings.TrimSpace(string(resp.ID))] = resp
+	resListRaw, _ := json.Marshal(rpcResultMap(t, resps["3"])["resources"])
+	var resList []mcp.ResourceDef
+	mcpReq(t, json.Unmarshal(resListRaw, &resList) == nil && len(resList) == 3, "resList len=%d", len(resList))
+	for i, uri := range []string{mcp.MCPAppSwarmCardURI, mcp.MCPAppMeshCardURI, mcp.MCPAppProofCardURI} {
+		mcpReq(t, resList[i].MimeType == mcp.MCPAppMimeType, "resList[%d]=%+v", i, resList[i])
+		cRaw, _ := json.Marshal(rpcResultMap(t, resps[strconv.Itoa(4+i)])["contents"])
+		var contents []mcp.ResourceContent
+		mcpReq(t, json.Unmarshal(cRaw, &contents) == nil && len(contents) == 1, "contents=%v", cRaw)
+		c := contents[0]
+		mcpReq(t, c.URI == uri && c.MimeType == mcp.MCPAppMimeType && len(c.Text) > 0 && len(c.Text) <= mcp.MCPAppMaxHTMLBytes && strings.Contains(c.Text, "ui/initialize"), "bad resource %s", uri)
+		ui, _ := c.Meta["ui"].(map[string]any)
+		mcpReq(t, ui["prefersBorder"] == true, "prefersBorder=%v", ui)
 	}
-	if err := sc.Err(); err != nil {
-		t.Fatalf("scanner error: %v", err)
-	}
-	if len(resps) != 8 {
-		t.Fatalf("expected 8 JSON-RPC responses, got %d", len(resps))
-	}
-
-	// 1. initialize advertises resources capability.
-	initBytes, _ := json.Marshal(resps["1"].Result)
-	var initResult struct {
-		Capabilities map[string]any `json:"capabilities"`
-	}
-	if err := json.Unmarshal(initBytes, &initResult); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := initResult.Capabilities["resources"].(map[string]any); !ok {
-		t.Fatalf("initialize missing capabilities.resources: %s", string(initBytes))
-	}
-
-	// 2. tools/list has exactly 4 antigravity/alwaysLoad tools and 4 ui.resourceUri bindings.
-	toolsBytes, _ := json.Marshal(resps["2"].Result)
-	var toolsResult struct {
-		Tools []mcp.ToolDef `json:"tools"`
-	}
-	if err := json.Unmarshal(toolsBytes, &toolsResult); err != nil {
-		t.Fatal(err)
-	}
-	eagerCount := 0
-	uiCount := 0
-	for _, td := range toolsResult.Tools {
-		if td.Meta == nil {
-			continue
-		}
-		if b, _ := td.Meta["antigravity/alwaysLoad"].(bool); b {
-			eagerCount++
-		}
-		if uiMap, ok := td.Meta["ui"].(map[string]any); ok && uiMap["resourceUri"] != "" {
-			uiCount++
-		}
-	}
-	if eagerCount != 4 {
-		t.Fatalf("tools/list eager count = %d, want 4", eagerCount)
-	}
-	if uiCount != 4 {
-		t.Fatalf("tools/list UI-bound count = %d, want 4", uiCount)
-	}
-
-	// 3. resources/list advertises all 3 ui:// resources with prefersBorder:true.
-	resListBytes, _ := json.Marshal(resps["3"].Result)
-	var resList struct {
-		Resources []mcp.ResourceDef `json:"resources"`
-	}
-	if err := json.Unmarshal(resListBytes, &resList); err != nil {
-		t.Fatal(err)
-	}
-	if len(resList.Resources) != 3 {
-		t.Fatalf("resources/list returned %d resources, want 3", len(resList.Resources))
-	}
-	for _, r := range resList.Resources {
-		if r.MimeType != mcp.MCPAppMimeType {
-			t.Fatalf("resources/list %s mimeType=%q, want %q", r.URI, r.MimeType, mcp.MCPAppMimeType)
-		}
-	}
-
-	// 4. resources/read returns valid single-file HTML bundles for ids 4, 5, 6.
-	wantURIs := map[string]string{
-		"4": mcp.MCPAppSwarmCardURI,
-		"5": mcp.MCPAppMeshCardURI,
-		"6": mcp.MCPAppProofCardURI,
-	}
-	for id, wantURI := range wantURIs {
-		r := resps[id]
-		if r.Error != nil {
-			t.Fatalf("resources/read id=%s returned error: %+v", id, r.Error)
-		}
-		b, _ := json.Marshal(r.Result)
-		var readOut struct {
-			Contents []mcp.ResourceContent `json:"contents"`
-		}
-		if err := json.Unmarshal(b, &readOut); err != nil {
-			t.Fatal(err)
-		}
-		if len(readOut.Contents) != 1 {
-			t.Fatalf("resources/read id=%s contents len=%d, want 1", id, len(readOut.Contents))
-		}
-		c := readOut.Contents[0]
-		if c.URI != wantURI || c.MimeType != mcp.MCPAppMimeType {
-			t.Fatalf("resources/read id=%s unexpected content header: %+v", id, c)
-		}
-		if !strings.Contains(c.Text, "ui/initialize") || len(c.Text) >= mcp.MCPAppMaxHTMLBytes {
-			t.Fatalf("resources/read id=%s invalid HTML bundle len=%d", id, len(c.Text))
-		}
-		uiMeta, _ := c.Meta["ui"].(map[string]any)
-		if pb, _ := uiMeta["prefersBorder"].(bool); !pb {
-			t.Fatalf("resources/read id=%s missing prefersBorder:true in _meta: %+v", id, c.Meta)
-		}
-	}
-
-	// 5. Unknown URI returns -32002, missing URI returns -32602.
-	if resps["7"].Error == nil || resps["7"].Error.Code != -32002 {
-		t.Fatalf("expected -32002 for unknown resource URI, got %+v", resps["7"].Error)
-	}
-	if resps["8"].Error == nil || resps["8"].Error.Code != -32602 {
-		t.Fatalf("expected -32602 for empty resource URI, got %+v", resps["8"].Error)
-	}
+	mcpReq(t, resps["7"].Error != nil && resps["7"].Error.Code == -32002, "unknown uri err=%+v", resps["7"].Error)
+	mcpReq(t, resps["8"].Error != nil && resps["8"].Error.Code == -32602, "empty uri err=%+v", resps["8"].Error)
 }

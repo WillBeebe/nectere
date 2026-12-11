@@ -234,6 +234,10 @@ type inFlightRPC struct {
 
 type contextProviderServer struct {
 	cfg contextProviderConfig
+
+	epMu        sync.RWMutex
+	cachedEP    sidecarEndpoint
+	hasCachedEP bool
 }
 
 func (c contextProviderConfig) withDefaults() contextProviderConfig {
@@ -513,6 +517,19 @@ func (s *contextProviderServer) resolveEndpoint() (sidecarEndpoint, error) {
 			token:   strings.TrimSpace(s.cfg.token),
 		}, nil
 	}
+	s.epMu.RLock()
+	if s.hasCachedEP {
+		ep := s.cachedEP
+		s.epMu.RUnlock()
+		return ep, nil
+	}
+	s.epMu.RUnlock()
+
+	s.epMu.Lock()
+	defer s.epMu.Unlock()
+	if s.hasCachedEP {
+		return s.cachedEP, nil
+	}
 	rt, _, err := s.cfg.discover()
 	if err != nil {
 		return sidecarEndpoint{}, err
@@ -520,10 +537,47 @@ func (s *contextProviderServer) resolveEndpoint() (sidecarEndpoint, error) {
 	if rt == nil || rt.Port <= 0 {
 		return sidecarEndpoint{}, errors.New("dag-runner runtime port unavailable")
 	}
-	return sidecarEndpoint{
+	ep := sidecarEndpoint{
 		baseURL: fmt.Sprintf("http://127.0.0.1:%d", rt.Port),
 		token:   strings.TrimSpace(rt.Token),
-	}, nil
+	}
+	s.cachedEP = ep
+	s.hasCachedEP = true
+	return ep, nil
+}
+
+func (s *contextProviderServer) invalidateEndpoint(stale sidecarEndpoint) {
+	if strings.TrimSpace(s.cfg.baseURL) != "" {
+		return
+	}
+	s.epMu.Lock()
+	if s.hasCachedEP && s.cachedEP == stale {
+		s.hasCachedEP = false
+		s.cachedEP = sidecarEndpoint{}
+	}
+	s.epMu.Unlock()
+}
+
+func shouldRetryStaleEndpoint(ctx context.Context, status int, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	return status == 0 || status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+func (s *contextProviderServer) sidecarRequest(ctx context.Context, method, path string, body any) ([]byte, int, error) {
+	ep, err := s.resolveEndpoint()
+	if err != nil {
+		return nil, 0, err
+	}
+	out, status, err := s.doSidecarJSON(ctx, ep, method, path, body)
+	if err != nil && strings.TrimSpace(s.cfg.baseURL) == "" && shouldRetryStaleEndpoint(ctx, status, err) {
+		ep2, discErr := s.resolveEndpoint()
+		if discErr == nil && ep2 != ep {
+			return s.doSidecarJSON(ctx, ep2, method, path, body)
+		}
+	}
+	return out, status, err
 }
 
 func (s *contextProviderServer) doSidecarJSON(ctx context.Context, ep sidecarEndpoint, method, path string, body any) ([]byte, int, error) {
@@ -547,6 +601,9 @@ func (s *contextProviderServer) doSidecarJSON(ctx context.Context, ep sidecarEnd
 	}
 	resp, err := s.cfg.httpClient.Do(req)
 	if err != nil {
+		if shouldRetryStaleEndpoint(ctx, 0, err) {
+			s.invalidateEndpoint(ep)
+		}
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
@@ -555,7 +612,11 @@ func (s *contextProviderServer) doSidecarJSON(ctx context.Context, ep sidecarEnd
 		return nil, resp.StatusCode, readErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return out, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+		statusErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+		if shouldRetryStaleEndpoint(ctx, resp.StatusCode, statusErr) {
+			s.invalidateEndpoint(ep)
+		}
+		return out, resp.StatusCode, statusErr
 	}
 	return out, resp.StatusCode, nil
 }
@@ -589,17 +650,7 @@ func (s *contextProviderServer) handleProbe(ctx context.Context, req ProbeReques
 	probeCtx, cancel := context.WithTimeout(ctx, s.cfg.probeTimeout)
 	defer cancel()
 
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return ProbeResponse{
-			ContractVersion: contextContractVersion,
-			Status:          probeStatusError,
-			StatusMessage:   sidecarNotRunningMsg,
-			UserHelp:        sidecarUserHelp,
-		}
-	}
-
-	raw, _, err := s.doSidecarJSON(probeCtx, ep, http.MethodGet, "/api/health", nil)
+	raw, _, err := s.sidecarRequest(probeCtx, http.MethodGet, "/api/health", nil)
 	if err != nil {
 		return ProbeResponse{
 			ContractVersion: contextContractVersion,
@@ -1299,11 +1350,7 @@ func (s *contextProviderServer) resolveSidecarURI(ctx context.Context, rawURI st
 		item.Label = "Nectere Swarm " + swarmID
 	}
 
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return item
-	}
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/health", nil)
+	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/health", nil)
 	if err != nil {
 		return item
 	}
@@ -1322,11 +1369,7 @@ func (s *contextProviderServer) resolveSwarmURI(ctx context.Context, rawURI, id 
 		Label:       id,
 		Description: "Nexum Swarm",
 	}
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return fallback
-	}
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/swarms/"+url.PathEscape(id), nil)
+	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/swarms/"+url.PathEscape(id), nil)
 	if err != nil {
 		return fallback
 	}
@@ -1347,11 +1390,7 @@ func (s *contextProviderServer) resolvePeerURI(ctx context.Context, rawURI, id s
 		Label:       id,
 		Description: "Comlink v2 peer",
 	}
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return fallback
-	}
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodPost, "/api/mcp/call", map[string]any{
+	raw, _, err := s.sidecarRequest(ctx, http.MethodPost, "/api/mcp/call", map[string]any{
 		"name":      "nex_federation_peers",
 		"arguments": map[string]any{"include_offline": true},
 	})
@@ -1383,11 +1422,7 @@ func (s *contextProviderServer) resolveDAGURI(ctx context.Context, rawURI, id st
 		Label:       id,
 		Description: "Nectere DAG pipeline",
 	}
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return fallback
-	}
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/pipelines", nil)
+	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/pipelines", nil)
 	if err != nil {
 		return fallback
 	}
@@ -1413,11 +1448,7 @@ func (s *contextProviderServer) resolveWorkspaceURI(ctx context.Context, rawURI,
 		Label:       id,
 		Description: "Nectere workspace session",
 	}
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return fallback
-	}
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/workspaces", nil)
+	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/workspaces", nil)
 	if err != nil {
 		return fallback
 	}

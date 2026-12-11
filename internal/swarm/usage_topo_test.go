@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -20,6 +23,8 @@ type usageTopoFakeLS struct {
 	usageErr     map[string]error
 	allTrajCalls atomic.Int32
 	tokenCalls   atomic.Int32
+	blockCh      map[string]chan struct{}
+	delay        map[string]time.Duration
 }
 
 func (f *usageTopoFakeLS) GetAllCascadeTrajectories(context.Context) (map[string]lsclient.TrajectorySummary, error) {
@@ -29,251 +34,235 @@ func (f *usageTopoFakeLS) GetAllCascadeTrajectories(context.Context) (map[string
 	if f.trajsErr != nil {
 		return nil, f.trajsErr
 	}
-	out := make(map[string]lsclient.TrajectorySummary, len(f.trajs))
-	for k, v := range f.trajs {
-		out[k] = v
-	}
-	return out, nil
+	return maps.Clone(f.trajs), nil
 }
 
-func (f *usageTopoFakeLS) GetCascadeTokenUsage(_ context.Context, cascadeID string) (*lsclient.TokenUsage, error) {
+func (f *usageTopoFakeLS) GetCascadeTokenUsage(ctx context.Context, cid string) (*lsclient.TokenUsage, error) {
+	if ch := f.blockCh[cid]; ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if d := f.delay[cid]; d > 0 {
+		tm := time.NewTimer(d)
+		defer tm.Stop()
+		select {
+		case <-tm.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	f.tokenCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err, ok := f.usageErr[cascadeID]; ok {
+	if err, ok := f.usageErr[cid]; ok {
 		return nil, err
 	}
-	u := f.usage[cascadeID]
+	u := f.usage[cid]
 	return &u, nil
+}
+
+func idleTraj(id, parent, root string) lsclient.TrajectorySummary {
+	return lsclient.TrajectorySummary{CascadeID: id, ParentConversationID: parent, RootConversationID: root, Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1}
+}
+
+func makeTrajs(specs ...[3]string) map[string]lsclient.TrajectorySummary {
+	out := make(map[string]lsclient.TrajectorySummary, len(specs))
+	for _, s := range specs {
+		out[s[0]] = idleTraj(s[0], s[1], s[2])
+	}
+	return out
+}
+
+func flatUsageMap(tok int64, ids ...string) map[string]lsclient.TokenUsage {
+	out := make(map[string]lsclient.TokenUsage, len(ids))
+	for _, id := range ids {
+		out[id] = lsclient.TokenUsage{InputTokens: tok, OutputTokens: tok / 10, ModelCalls: 1}
+	}
+	return out
+}
+
+func assertTopology(t *testing.T, rep UsageReport, want [5]int) {
+	t.Helper()
+	got := [5]int{rep.DirectSeedCount, rep.TransitiveSubagentCount, rep.EffectiveMaxDepth, rep.EffectiveMaxWidth, rep.EffectiveMaxBranching}
+	if got != want {
+		t.Fatalf("topology=%v, want %v", got, want)
+	}
 }
 
 func TestUsageTopology_TreeAndZeroExtraRPCs(t *testing.T) {
 	ls := &usageTopoFakeLS{
-		trajs: map[string]lsclient.TrajectorySummary{
-			"seed-coord":  {CascadeID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 3},
-			"seed-worker": {CascadeID: "seed-worker", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 2},
-			"sub-a":       {CascadeID: "sub-a", ParentConversationID: "seed-coord", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 4},
-			"sub-b":       {CascadeID: "sub-b", ParentConversationID: "seed-coord", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 2},
-			"sub-c":       {CascadeID: "sub-c", ParentConversationID: "seed-worker", RootConversationID: "seed-worker", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 2},
-			"leaf-1":      {CascadeID: "leaf-1", ParentConversationID: "sub-a", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"leaf-2":      {CascadeID: "leaf-2", ParentConversationID: "sub-a", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"leaf-3":      {CascadeID: "leaf-3", ParentConversationID: "sub-a", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"deep-1":      {CascadeID: "deep-1", ParentConversationID: "leaf-1", RootConversationID: "seed-coord", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-		},
-		usage: map[string]lsclient.TokenUsage{
-			"seed-coord":  {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"seed-worker": {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"sub-a":       {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"sub-b":       {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"sub-c":       {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"leaf-1":      {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"leaf-2":      {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"leaf-3":      {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-			"deep-1":      {InputTokens: 100, OutputTokens: 10, ModelCalls: 1},
-		},
+		trajs: makeTrajs(
+			[3]string{"seed-coord"}, [3]string{"seed-worker"}, [3]string{"sub-a", "seed-coord", "seed-coord"},
+			[3]string{"sub-b", "seed-coord", "seed-coord"}, [3]string{"sub-c", "seed-worker", "seed-worker"},
+			[3]string{"leaf-1", "sub-a", "seed-coord"}, [3]string{"leaf-2", "sub-a", "seed-coord"},
+			[3]string{"leaf-3", "sub-a", "seed-coord"}, [3]string{"deep-1", "leaf-1", "seed-coord"},
+		),
+		usage: flatUsageMap(100, "seed-coord", "seed-worker", "sub-a", "sub-b", "sub-c", "leaf-1", "leaf-2", "leaf-3", "deep-1"),
 	}
-
-	ut := NewUsageTracker()
-	rep := ut.Aggregate(context.Background(), ls, map[string]string{
-		"seed-coord":  "@coordinator",
-		"seed-worker": "@worker-1",
-	})
-
-	if rep.Conversations != 9 {
-		t.Fatalf("Conversations = %d, want 9", rep.Conversations)
+	rep := NewUsageTracker().Aggregate(context.Background(), ls, map[string]string{"seed-coord": "@coordinator", "seed-worker": "@worker-1"})
+	if rep.Conversations != 9 || ls.allTrajCalls.Load() != 1 || ls.tokenCalls.Load() != 9 {
+		t.Fatalf("convs=%d trajCalls=%d tokenCalls=%d", rep.Conversations, ls.allTrajCalls.Load(), ls.tokenCalls.Load())
 	}
-	if rep.DirectSeedCount != 2 {
-		t.Errorf("DirectSeedCount = %d, want 2", rep.DirectSeedCount)
-	}
-	if rep.TransitiveSubagentCount != 7 {
-		t.Errorf("TransitiveSubagentCount = %d, want 7", rep.TransitiveSubagentCount)
-	}
-	if rep.EffectiveMaxDepth != 3 {
-		t.Errorf("EffectiveMaxDepth = %d, want 3", rep.EffectiveMaxDepth)
-	}
-	if rep.EffectiveMaxWidth != 3 {
-		t.Errorf("EffectiveMaxWidth = %d, want 3", rep.EffectiveMaxWidth)
-	}
-	if rep.EffectiveMaxBranching != 3 {
-		t.Errorf("EffectiveMaxBranching = %d, want 3", rep.EffectiveMaxBranching)
-	}
-	if got := ls.allTrajCalls.Load(); got != 1 {
-		t.Errorf("GetAllCascadeTrajectories calls = %d, want 1", got)
-	}
-	if got := ls.tokenCalls.Load(); got != 9 {
-		t.Errorf("GetCascadeTokenUsage calls = %d, want 9", got)
-	}
+	assertTopology(t, rep, [5]int{2, 7, 3, 3, 3})
 }
 
 func TestUsageTopology_RootOnlyFallback(t *testing.T) {
 	ls := &usageTopoFakeLS{
-		trajs: map[string]lsclient.TrajectorySummary{
-			"seed-1":            {CascadeID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 2},
-			"sub-root-only":     {CascadeID: "sub-root-only", ParentConversationID: "", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"sub-unknown-par":   {CascadeID: "sub-unknown-par", ParentConversationID: "external-conv", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"sub-nested-via-ro": {CascadeID: "sub-nested-via-ro", ParentConversationID: "sub-root-only", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-		},
-		usage: map[string]lsclient.TokenUsage{
-			"seed-1":            {InputTokens: 50, ModelCalls: 1},
-			"sub-root-only":     {InputTokens: 50, ModelCalls: 1},
-			"sub-unknown-par":   {InputTokens: 50, ModelCalls: 1},
-			"sub-nested-via-ro": {InputTokens: 50, ModelCalls: 1},
-		},
+		trajs: makeTrajs([3]string{"seed-1"}, [3]string{"sub-root-only", "", "seed-1"}, [3]string{"sub-unknown-par", "external-conv", "seed-1"}, [3]string{"sub-nested-via-ro", "sub-root-only", "seed-1"}),
+		usage: flatUsageMap(50, "seed-1", "sub-root-only", "sub-unknown-par", "sub-nested-via-ro"),
 	}
-
-	ut := NewUsageTracker()
-	rep := ut.Aggregate(context.Background(), ls, map[string]string{"seed-1": "@coordinator"})
-
-	if rep.DirectSeedCount != 1 {
-		t.Errorf("DirectSeedCount = %d, want 1", rep.DirectSeedCount)
-	}
-	if rep.TransitiveSubagentCount != 3 {
-		t.Errorf("TransitiveSubagentCount = %d, want 3", rep.TransitiveSubagentCount)
-	}
-	if rep.EffectiveMaxDepth != 2 {
-		t.Errorf("EffectiveMaxDepth = %d, want 2", rep.EffectiveMaxDepth)
-	}
-	if rep.EffectiveMaxWidth != 2 {
-		t.Errorf("EffectiveMaxWidth = %d, want 2", rep.EffectiveMaxWidth)
-	}
-	if rep.EffectiveMaxBranching != 2 {
-		t.Errorf("EffectiveMaxBranching = %d, want 2", rep.EffectiveMaxBranching)
-	}
+	assertTopology(t, NewUsageTracker().Aggregate(context.Background(), ls, map[string]string{"seed-1": "@coordinator"}), [5]int{1, 3, 2, 2, 2})
 }
 
 func TestUsageTopology_ParentCyclesTerminateCleanly(t *testing.T) {
 	ls := &usageTopoFakeLS{
-		trajs: map[string]lsclient.TrajectorySummary{
-			"seed-1": {CascadeID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"cyc-a":  {CascadeID: "cyc-a", ParentConversationID: "cyc-b", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"cyc-b":  {CascadeID: "cyc-b", ParentConversationID: "cyc-a", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"self-c": {CascadeID: "self-c", ParentConversationID: "self-c", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-		},
-		usage: map[string]lsclient.TokenUsage{
-			"seed-1": {InputTokens: 10, ModelCalls: 1},
-			"cyc-a":  {InputTokens: 10, ModelCalls: 1},
-			"cyc-b":  {InputTokens: 10, ModelCalls: 1},
-			"self-c": {InputTokens: 10, ModelCalls: 1},
-		},
+		trajs: makeTrajs([3]string{"seed-1"}, [3]string{"cyc-a", "cyc-b", "seed-1"}, [3]string{"cyc-b", "cyc-a", "seed-1"}, [3]string{"self-c", "self-c", "seed-1"}),
+		usage: flatUsageMap(10, "seed-1", "cyc-a", "cyc-b", "self-c"),
 	}
-
-	ut := NewUsageTracker()
-	rep := ut.Aggregate(context.Background(), ls, map[string]string{"seed-1": "@coordinator"})
-
-	if rep.DirectSeedCount != 1 {
-		t.Errorf("DirectSeedCount = %d, want 1", rep.DirectSeedCount)
+	assertTopology(t, NewUsageTracker().Aggregate(context.Background(), ls, map[string]string{"seed-1": "@coordinator"}), [5]int{1, 3, 2, 2, 2})
+	if ls.allTrajCalls.Load() != 1 {
+		t.Errorf("allTrajCalls = %d, want 1", ls.allTrajCalls.Load())
 	}
-	if rep.TransitiveSubagentCount != 3 {
-		t.Errorf("TransitiveSubagentCount = %d, want 3", rep.TransitiveSubagentCount)
-	}
-	if rep.EffectiveMaxDepth != 2 {
-		t.Errorf("EffectiveMaxDepth = %d, want 2", rep.EffectiveMaxDepth)
-	}
-	if rep.EffectiveMaxWidth != 2 {
-		t.Errorf("EffectiveMaxWidth = %d, want 2", rep.EffectiveMaxWidth)
-	}
-	if got := ls.allTrajCalls.Load(); got != 1 {
-		t.Errorf("GetAllCascadeTrajectories calls = %d, want 1", got)
-	}
-
-	// Direct unit check for an unresolvable pure cycle with no root fallback.
 	seedSet := map[string]struct{}{"seed-1": {}}
-	convToLabel := map[string]string{"seed-1": "@c", "orphan-a": "@c", "orphan-b": "@c"}
-	trajs := map[string]lsclient.TrajectorySummary{
-		"orphan-a": {CascadeID: "orphan-a", ParentConversationID: "orphan-b"},
-		"orphan-b": {CascadeID: "orphan-b", ParentConversationID: "orphan-a"},
-	}
-	ds, ts, md, mw, mb := computeUsageTopology(seedSet, convToLabel, trajs)
-	if ds != 1 || ts != 2 || md != 0 || mw != 1 || mb != 0 {
-		t.Errorf("pure cycle topology = (%d,%d,%d,%d,%d), want (1,2,0,1,0)", ds, ts, md, mw, mb)
-	}
-
-	// Regression check for asymmetric cycle (A->B with no root, B->A with RootConversationID=seed-1):
-	// must deterministically resolve B (depth 1) and A (depth 2) regardless of map iteration order.
-	asymConvToLabel := map[string]string{"seed-1": "@c", "asym-a": "@c", "asym-b": "@c"}
-	asymTrajs := map[string]lsclient.TrajectorySummary{
-		"asym-a": {CascadeID: "asym-a", ParentConversationID: "asym-b"},
-		"asym-b": {CascadeID: "asym-b", ParentConversationID: "asym-a", RootConversationID: "seed-1"},
-	}
-	for i := 0; i < 50; i++ {
-		ds, ts, md, mw, mb = computeUsageTopology(seedSet, asymConvToLabel, asymTrajs)
-		if ds != 1 || ts != 2 || md != 2 || mw != 1 || mb != 1 {
-			t.Fatalf("iter %d: asymmetric cycle topology = (%d,%d,%d,%d,%d), want (1,2,2,1,1)", i, ds, ts, md, mw, mb)
+	checkTopo := func(lbl string, graph map[string]string, trajs map[string]lsclient.TrajectorySummary, want [5]int) {
+		ds, ts, md, mw, mb := computeUsageTopology(seedSet, graph, trajs)
+		if got := [5]int{ds, ts, md, mw, mb}; got != want {
+			t.Fatalf("%s = %v, want %v", lbl, got, want)
 		}
+	}
+	checkTopo("pure cycle", map[string]string{"seed-1": "@c", "orphan-a": "@c", "orphan-b": "@c"}, makeTrajs([3]string{"orphan-a", "orphan-b"}, [3]string{"orphan-b", "orphan-a"}), [5]int{1, 2, 0, 1, 0})
+	asym := makeTrajs([3]string{"asym-a", "asym-b"}, [3]string{"asym-b", "asym-a", "seed-1"})
+	for range 50 {
+		checkTopo("asym cycle", map[string]string{"seed-1": "@c", "asym-a": "@c", "asym-b": "@c"}, asym, [5]int{1, 2, 2, 1, 1})
 	}
 }
 
 func TestUsageTopology_NoAllTrajsAndOmitEmptyJSON(t *testing.T) {
-	ls := &usageTopoFakeLS{
-		trajsErr: errors.New("ls unavailable"),
-		usage: map[string]lsclient.TokenUsage{
-			"seed-1": {InputTokens: 10, ModelCalls: 1},
-			"seed-2": {InputTokens: 20, ModelCalls: 1},
-		},
-	}
-
+	ls := &usageTopoFakeLS{trajsErr: errors.New("ls unavailable"), usage: flatUsageMap(10, "seed-1", "seed-2")}
 	ut := NewUsageTracker()
-	rep := ut.Aggregate(context.Background(), ls, map[string]string{
-		"seed-1": "@w1",
-		"seed-2": "@w2",
-	})
-
-	if rep.DirectSeedCount != 2 {
-		t.Errorf("DirectSeedCount = %d, want 2", rep.DirectSeedCount)
-	}
-	if rep.TransitiveSubagentCount != 0 || rep.EffectiveMaxDepth != 0 || rep.EffectiveMaxBranching != 0 {
-		t.Errorf("unexpected non-zero subagent metrics: %+v", rep)
-	}
-	if rep.EffectiveMaxWidth != 2 {
-		t.Errorf("EffectiveMaxWidth = %d, want 2", rep.EffectiveMaxWidth)
-	}
-
+	rep := ut.Aggregate(context.Background(), ls, map[string]string{"seed-1": "@w1", "seed-2": "@w2"})
+	assertTopology(t, rep, [5]int{2, 0, 0, 2, 0})
 	raw, err := json.Marshal(rep)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("json.Unmarshal: %v", err)
+	if err != nil || json.Unmarshal(raw, &m) != nil {
+		t.Fatalf("json roundtrip err=%v", err)
 	}
-	for _, omitted := range []string{"transitive_subagent_count", "effective_max_depth", "effective_max_branching"} {
-		if _, exists := m[omitted]; exists {
-			t.Errorf("expected %q to be omitted when zero, got %v", omitted, m[omitted])
+	for _, k := range []string{"transitive_subagent_count", "effective_max_depth", "effective_max_branching"} {
+		if _, exists := m[k]; exists {
+			t.Errorf("expected %q omitted, got %v", k, m[k])
 		}
 	}
-
-	emptyRep := ut.Aggregate(context.Background(), ls, nil)
-	if emptyRep.DirectSeedCount != 0 || emptyRep.EffectiveMaxWidth != 0 {
-		t.Errorf("expected zero topology for empty seeds, got %+v", emptyRep)
-	}
+	assertTopology(t, ut.Aggregate(context.Background(), ls, nil), [5]int{0, 0, 0, 0, 0})
 }
 
 func TestUsageTopology_PartialTokenFailurePreservesTopology(t *testing.T) {
 	ls := &usageTopoFakeLS{
-		trajs: map[string]lsclient.TrajectorySummary{
-			"seed-1": {CascadeID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"sub-1":  {CascadeID: "sub-1", ParentConversationID: "seed-1", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-			"sub-2":  {CascadeID: "sub-2", ParentConversationID: "seed-1", RootConversationID: "seed-1", Status: "CASCADE_RUN_STATUS_IDLE", StepCount: 1},
-		},
-		usage: map[string]lsclient.TokenUsage{
-			"seed-1": {InputTokens: 10, ModelCalls: 1},
-			"sub-1":  {InputTokens: 10, ModelCalls: 1},
-		},
-		usageErr: map[string]error{
-			"sub-2": errors.New("rpc timeout"),
-		},
+		trajs:    makeTrajs([3]string{"seed-1"}, [3]string{"sub-1", "seed-1", "seed-1"}, [3]string{"sub-2", "seed-1", "seed-1"}),
+		usage:    flatUsageMap(10, "seed-1", "sub-1"),
+		usageErr: map[string]error{"sub-2": errors.New("rpc timeout")},
 	}
+	rep := NewUsageTracker().Aggregate(context.Background(), ls, map[string]string{"seed-1": "@c"})
+	if !rep.Partial || rep.Conversations != 2 {
+		t.Fatalf("Partial=%v convs=%d", rep.Partial, rep.Conversations)
+	}
+	assertTopology(t, rep, [5]int{1, 2, 1, 2, 2})
+}
 
+func TestUsage_AggregateCachedSWRAndPermanentTerminalLRU(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Unix(1_700_000_000, 0)
+	advance := func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() }
+	gate := make(chan struct{})
+	ls := &usageTopoFakeLS{
+		trajs: map[string]lsclient.TrajectorySummary{"seed-a": {CascadeID: "seed-a", Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 1}},
+		usage: map[string]lsclient.TokenUsage{"seed-a": {InputTokens: 100, OutputTokens: 10, ModelCalls: 1}},
+	}
 	ut := NewUsageTracker()
-	rep := ut.Aggregate(context.Background(), ls, map[string]string{"seed-1": "@c"})
+	ut.nowFn = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now }
+	seeds := map[string]string{"seed-a": "@coord"}
 
-	if !rep.Partial {
-		t.Errorf("expected Partial=true when a token RPC fails")
+	if rep := ut.AggregateCached(context.Background(), ls, "swarm:swm-active:active", false, seeds); rep.Total.InputTokens != 100 || ls.tokenCalls.Load() != 1 {
+		t.Fatalf("cold=%+v calls=%d", rep, ls.tokenCalls.Load())
 	}
-	if rep.Conversations != 2 {
-		t.Errorf("Conversations = %d, want 2", rep.Conversations)
+	ls.mu.Lock()
+	ls.usage["seed-a"] = lsclient.TokenUsage{InputTokens: 250, OutputTokens: 30, ModelCalls: 2}
+	ls.mu.Unlock()
+	ls.blockCh = map[string]chan struct{}{"seed-a": gate}
+	advance(20 * time.Second)
+
+	t0 := time.Now()
+	if rep := ut.AggregateCached(context.Background(), ls, "swarm:swm-active:active", false, seeds); time.Since(t0) > 250*time.Millisecond || rep.Total.InputTokens != 100 {
+		t.Fatalf("SWR stale=%+v elapsed=%v", rep.Total, time.Since(t0))
 	}
-	if rep.DirectSeedCount != 1 || rep.TransitiveSubagentCount != 2 || rep.EffectiveMaxDepth != 1 || rep.EffectiveMaxWidth != 2 || rep.EffectiveMaxBranching != 2 {
-		t.Errorf("unexpected topology: %+v", rep)
+	_ = ut.AggregateCached(context.Background(), ls, "swarm:swm-active:active", false, seeds)
+	close(gate)
+	ut.WaitBGForTests()
+	if rep := ut.AggregateCached(context.Background(), ls, "swarm:swm-active:active", false, seeds); rep.Total.InputTokens != 250 || ls.tokenCalls.Load() != 2 {
+		t.Fatalf("refreshed=%+v calls=%d", rep.Total, ls.tokenCalls.Load())
 	}
+	ls.blockCh = nil
+	if rep := ut.AggregateCached(context.Background(), ls, "swarm:swm-term:completed", true, seeds); rep.Total.InputTokens != 250 {
+		t.Fatalf("terminal=%+v", rep)
+	}
+	callsBefore := ls.tokenCalls.Load()
+	advance(24 * time.Hour)
+	if rep := ut.AggregateCached(context.Background(), ls, "swarm:swm-term:completed", true, seeds); rep.Total.InputTokens != 250 || ls.tokenCalls.Load() != callsBefore {
+		t.Fatalf("terminal 24h hit=%+v calls %d->%d", rep.Total, callsBefore, ls.tokenCalls.Load())
+	}
+}
+
+func TestUsage_PerConvTimeoutHighWaterFallback(t *testing.T) {
+	ls := &usageTopoFakeLS{
+		trajs: map[string]lsclient.TrajectorySummary{"c-fast": {CascadeID: "c-fast", Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 1}, "c-slow": {CascadeID: "c-slow", Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 1}},
+		usage: map[string]lsclient.TokenUsage{"c-fast": {InputTokens: 100, OutputTokens: 10, ModelCalls: 1}, "c-slow": {InputTokens: 200, OutputTokens: 20, ModelCalls: 1}},
+	}
+	ut := NewUsageTracker()
+	ut.perConvTimeout = 30 * time.Millisecond
+	seeds := map[string]string{"c-fast": "@fast", "c-slow": "@slow"}
+
+	if rep := ut.Aggregate(context.Background(), ls, seeds); rep.Partial || rep.Conversations != 2 || rep.Total.InputTokens != 300 {
+		t.Fatalf("initial=%+v", rep)
+	}
+	ls.mu.Lock()
+	ls.usage["c-fast"] = lsclient.TokenUsage{InputTokens: 150, OutputTokens: 15, ModelCalls: 2}
+	ls.mu.Unlock()
+	ls.delay = map[string]time.Duration{"c-slow": 500 * time.Millisecond}
+	start := time.Now()
+	if rep := ut.Aggregate(context.Background(), ls, seeds); time.Since(start) > 250*time.Millisecond || !rep.Partial || rep.Conversations != 2 || rep.Total.InputTokens != 350 || rep.Total.OutputTokens != 35 {
+		t.Fatalf("timeout fallback=%+v elapsed=%v", rep, time.Since(start))
+	}
+}
+
+func TestUsage_O1ParentChildIndexPriorityAnd12Hops(t *testing.T) {
+	trajs, usage := make(map[string]lsclient.TrajectorySummary, 520), make(map[string]lsclient.TokenUsage, 520)
+	for i := range 500 {
+		cid := fmt.Sprintf("unrelated-%03d", i)
+		trajs[cid] = idleTraj(cid, "", "")
+	}
+	for _, c := range []struct {
+		id, p, r string
+		tok      int64
+	}{{"seed-coord", "", "", 100}, {"seed-w1", "seed-coord", "seed-coord", 200}, {"w1-child", "seed-w1", "seed-coord", 300}} {
+		trajs[c.id] = idleTraj(c.id, c.p, c.r)
+		usage[c.id] = lsclient.TokenUsage{InputTokens: c.tok, ModelCalls: 1}
+	}
+	for hop, prev := 1, "w1-child"; hop <= 11; hop++ {
+		cid := fmt.Sprintf("hop-%02d", hop)
+		trajs[cid] = idleTraj(cid, prev, "seed-coord")
+		usage[cid] = lsclient.TokenUsage{InputTokens: 10, ModelCalls: 1}
+		prev = cid
+	}
+	rep := NewUsageTracker().Aggregate(context.Background(), &usageTopoFakeLS{trajs: trajs, usage: usage}, map[string]string{"seed-coord": "@coordinator", "seed-w1": "@worker-1"})
+	if rep.Conversations != 14 {
+		t.Fatalf("Conversations=%d, want 14", rep.Conversations)
+	}
+	for _, row := range rep.Breakdown {
+		if row.Label == "@worker-1" && row.InputTokens == 610 {
+			return
+		}
+	}
+	t.Fatalf("@worker-1 tokens != 610 (breakdown=%+v)", rep.Breakdown)
 }

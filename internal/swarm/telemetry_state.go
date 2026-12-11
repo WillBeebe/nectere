@@ -3,23 +3,14 @@ package swarm
 import "time"
 
 func isTerminalTelemetryPhase(status string) bool {
-	switch status {
-	case TaskStatusAccepted, TaskStatusRejected, TaskStatusIncomplete:
-		return true
-	default:
-		return false
-	}
+	return status == TaskStatusAccepted || status == TaskStatusRejected || status == TaskStatusIncomplete
 }
 
 func clampElapsedMs(from, to time.Time) int64 {
 	if from.IsZero() || to.IsZero() || !to.After(from) {
 		return 0
 	}
-	ms := to.Sub(from).Milliseconds()
-	if ms < 0 {
-		return 0
-	}
-	return ms
+	return max(0, to.Sub(from).Milliseconds())
 }
 
 func normalizeTelemetryTime(now time.Time) time.Time {
@@ -40,8 +31,6 @@ func setTaskMilestoneLocked(rec *TaskRecord, status string, ts time.Time) {
 	}
 }
 
-// initTaskPhaseLocked initializes a TaskRecord's status and phase entry timestamp.
-// Caller must hold ls.mu.
 func initTaskPhaseLocked(rec *TaskRecord, status string, now time.Time) {
 	if rec == nil {
 		return
@@ -53,16 +42,12 @@ func initTaskPhaseLocked(rec *TaskRecord, status string, now time.Time) {
 	setTaskMilestoneLocked(rec, status, ts)
 }
 
-// setTaskStatusLocked transitions rec.Status to newStatus while accumulating
-// elapsed time in the previous non-terminal phase. Caller must hold ls.mu.
 func setTaskStatusLocked(rec *TaskRecord, newStatus string, now time.Time) {
 	if rec == nil {
 		return
 	}
 	ts := normalizeTelemetryTime(now)
 	if rec.Status == newStatus {
-		// Preserve PhaseEnteredAt on idempotent transitions, but backfill nil
-		// PhaseEnteredAt for legacy snapshots loaded without phase timestamps.
 		if rec.PhaseEnteredAt == nil && !isTerminalTelemetryPhase(newStatus) {
 			entered := ts
 			rec.PhaseEnteredAt = &entered
@@ -70,37 +55,29 @@ func setTaskStatusLocked(rec *TaskRecord, newStatus string, now time.Time) {
 		setTaskMilestoneLocked(rec, newStatus, ts)
 		return
 	}
-
 	if rec.Status != "" && !isTerminalTelemetryPhase(rec.Status) && rec.PhaseEnteredAt != nil {
-		elapsedMs := clampElapsedMs(*rec.PhaseEnteredAt, ts)
 		if rec.PhaseDurationsMs == nil {
 			rec.PhaseDurationsMs = make(map[string]int64)
 		}
-		rec.PhaseDurationsMs[rec.Status] += elapsedMs
+		rec.PhaseDurationsMs[rec.Status] += clampElapsedMs(*rec.PhaseEnteredAt, ts)
 	}
-
 	rec.Status = newStatus
 	entered := ts
 	rec.PhaseEnteredAt = &entered
 	setTaskMilestoneLocked(rec, newStatus, ts)
 }
 
-// SnapshotTaskPhaseDurations returns a non-mutating copy of rec.PhaseDurationsMs
-// including any in-flight duration in the current non-terminal phase up to now.
+// SnapshotTaskPhaseDurations returns a non-mutating copy of rec.PhaseDurationsMs including in-flight elapsed time.
 func SnapshotTaskPhaseDurations(rec *TaskRecord, now time.Time) map[string]int64 {
 	if rec == nil {
 		return nil
 	}
 	out := make(map[string]int64, len(rec.PhaseDurationsMs)+1)
 	for phase, ms := range rec.PhaseDurationsMs {
-		if ms < 0 {
-			ms = 0
-		}
-		out[phase] = ms
+		out[phase] = max(0, ms)
 	}
 	if rec.Status != "" && !isTerminalTelemetryPhase(rec.Status) && rec.PhaseEnteredAt != nil && !rec.PhaseEnteredAt.IsZero() {
-		ts := normalizeTelemetryTime(now)
-		out[rec.Status] += clampElapsedMs(*rec.PhaseEnteredAt, ts)
+		out[rec.Status] += clampElapsedMs(*rec.PhaseEnteredAt, normalizeTelemetryTime(now))
 	}
 	return out
 }
@@ -125,9 +102,12 @@ func isSwarmTelemetryActive(st *SwarmSnapshot) bool {
 	return st != nil && (st.Status == "" || st.Status == SwarmStatusActive)
 }
 
-// sampleMemberOccupancyLocked advances cumulative WorkingMemberMs/WaitingMemberMs
-// up to now and updates peak concurrency counters on st.RuntimeMetrics while the
-// swarm is active. Caller must hold ls.mu.
+func raiseRuntimePeaks(rm *SwarmRuntimeMetrics, working, waiting, total int) {
+	rm.PeakConcurrentWorking = max(rm.PeakConcurrentWorking, working)
+	rm.PeakConcurrentWaiting = max(rm.PeakConcurrentWaiting, waiting)
+	rm.PeakTotalMembers = max(rm.PeakTotalMembers, total)
+}
+
 func sampleMemberOccupancyLocked(st *SwarmSnapshot, now time.Time) {
 	if st == nil {
 		return
@@ -138,30 +118,18 @@ func sampleMemberOccupancyLocked(st *SwarmSnapshot, now time.Time) {
 	}
 	rm := st.RuntimeMetrics
 	working, waiting, total := countMemberStates(st.Members)
-
 	if rm.LastSampleAt != nil && !rm.LastSampleAt.IsZero() {
 		elapsedMs := clampElapsedMs(*rm.LastSampleAt, ts)
 		rm.WorkingMemberMs += int64(working) * elapsedMs
 		rm.WaitingMemberMs += int64(waiting) * elapsedMs
 	}
 	if isSwarmTelemetryActive(st) {
-		if working > rm.PeakConcurrentWorking {
-			rm.PeakConcurrentWorking = working
-		}
-		if waiting > rm.PeakConcurrentWaiting {
-			rm.PeakConcurrentWaiting = waiting
-		}
-		if total > rm.PeakTotalMembers {
-			rm.PeakTotalMembers = total
-		}
+		raiseRuntimePeaks(rm, working, waiting, total)
 	}
 	last := ts
 	rm.LastSampleAt = &last
 }
 
-// setMemberStateLocked samples occupancy prior to the state change, updates
-// mem.State to newState, and updates peak concurrency counts while active.
-// Caller must hold ls.mu.
 func setMemberStateLocked(st *SwarmSnapshot, mem *MemberRecord, newState string, now time.Time) {
 	ts := normalizeTelemetryTime(now)
 	if st != nil {
@@ -175,9 +143,7 @@ func setMemberStateLocked(st *SwarmSnapshot, mem *MemberRecord, newState string,
 	}
 }
 
-// SnapshotRuntimeMetrics returns a non-mutating copy of st.RuntimeMetrics,
-// projecting in-flight occupancy up to now for active swarms and safely
-// handling zero-value or nil RuntimeMetrics on legacy snapshots.
+// SnapshotRuntimeMetrics returns a non-mutating copy of st.RuntimeMetrics, projecting active occupancy up to now.
 func SnapshotRuntimeMetrics(st *SwarmSnapshot, now time.Time) *SwarmRuntimeMetrics {
 	if st == nil {
 		return &SwarmRuntimeMetrics{}
@@ -185,42 +151,23 @@ func SnapshotRuntimeMetrics(st *SwarmSnapshot, now time.Time) *SwarmRuntimeMetri
 	active := isSwarmTelemetryActive(st)
 	working, waiting, total := countMemberStates(st.Members)
 	if st.RuntimeMetrics == nil {
-		if !active {
-			return &SwarmRuntimeMetrics{}
+		out := &SwarmRuntimeMetrics{}
+		if active {
+			raiseRuntimePeaks(out, working, waiting, total)
 		}
-		return &SwarmRuntimeMetrics{
-			PeakConcurrentWorking: working,
-			PeakConcurrentWaiting: waiting,
-			PeakTotalMembers:      total,
-		}
+		return out
 	}
-
 	rm := st.RuntimeMetrics
 	out := &SwarmRuntimeMetrics{
 		PeakConcurrentWorking: rm.PeakConcurrentWorking,
 		PeakConcurrentWaiting: rm.PeakConcurrentWaiting,
 		PeakTotalMembers:      rm.PeakTotalMembers,
-		WorkingMemberMs:       rm.WorkingMemberMs,
-		WaitingMemberMs:       rm.WaitingMemberMs,
-	}
-	if out.WorkingMemberMs < 0 {
-		out.WorkingMemberMs = 0
-	}
-	if out.WaitingMemberMs < 0 {
-		out.WaitingMemberMs = 0
+		WorkingMemberMs:       max(0, rm.WorkingMemberMs),
+		WaitingMemberMs:       max(0, rm.WaitingMemberMs),
 	}
 	if active {
-		if working > out.PeakConcurrentWorking {
-			out.PeakConcurrentWorking = working
-		}
-		if waiting > out.PeakConcurrentWaiting {
-			out.PeakConcurrentWaiting = waiting
-		}
-		if total > out.PeakTotalMembers {
-			out.PeakTotalMembers = total
-		}
+		raiseRuntimePeaks(out, working, waiting, total)
 	}
-
 	if rm.LastSampleAt != nil && !rm.LastSampleAt.IsZero() {
 		if active {
 			ts := normalizeTelemetryTime(now)

@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,83 +11,60 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// BlackboardKind enumerates the allowed typed blackboard record kinds.
-type BlackboardKind = string
+type (
+	BlackboardKind    = string
+	BlackboardStatus  = string
+	BlackboardPutHook func(entry BlackboardEntry)
+)
 
 const (
 	BlackboardKindFinding              BlackboardKind = "finding"
 	BlackboardKindContract             BlackboardKind = "contract"
 	BlackboardKindHazard               BlackboardKind = "hazard"
 	BlackboardKindInterfaceReservation BlackboardKind = "interface_reservation"
-)
 
-// BlackboardStatus enumerates the allowed lifecycle statuses for blackboard records.
-type BlackboardStatus = string
-
-const (
 	BlackboardStatusOpen       BlackboardStatus = "open"
 	BlackboardStatusConfirmed  BlackboardStatus = "confirmed"
 	BlackboardStatusSuperseded BlackboardStatus = "superseded"
 	BlackboardStatusResolved   BlackboardStatus = "resolved"
-)
 
-const blackboardEntryHashDomain = "nectere/blackboard-entry/v1"
+	blackboardEntryHashDomain = "nectere/blackboard-entry/v1"
+)
 
 var (
-	// ErrDuplicateBlackboardID is returned when inserting an entry whose ID already exists in the swarm.
-	// Revisions must use a new ID pointing to the prior entry via SupersedesID.
-	ErrDuplicateBlackboardID = errors.New("duplicate blackboard entry id")
-
-	// ErrRemoteParentUnsupported is returned when promote_to_parent is requested against a v1 remote Comlink peer.
-	ErrRemoteParentUnsupported = errors.New("blackboard promote_to_parent unsupported on v1 remote parent")
-
-	// ErrInvalidBlackboardKind is returned when an entry carries an unrecognized BlackboardKind.
-	ErrInvalidBlackboardKind = errors.New("invalid blackboard kind")
-
-	// ErrInvalidBlackboardStatus is returned when an entry carries an unrecognized BlackboardStatus.
-	ErrInvalidBlackboardStatus = errors.New("invalid blackboard status")
-
-	// ErrBlackboardChainCorrupted is returned by VerifyChain when sequence numbers, PrevSHA256 links, or EntrySHA256 digests fail verification.
+	ErrDuplicateBlackboardID    = errors.New("duplicate blackboard entry id")
+	ErrRemoteParentUnsupported  = errors.New("blackboard promote_to_parent unsupported on v1 remote parent")
+	ErrInvalidBlackboardKind    = errors.New("invalid blackboard kind")
+	ErrInvalidBlackboardStatus  = errors.New("invalid blackboard status")
 	ErrBlackboardChainCorrupted = errors.New("blackboard hash chain corrupted")
+
+	validBlackboardKinds    = []string{BlackboardKindFinding, BlackboardKindContract, BlackboardKindHazard, BlackboardKindInterfaceReservation}
+	validBlackboardStatuses = []string{BlackboardStatusOpen, BlackboardStatusConfirmed, BlackboardStatusSuperseded, BlackboardStatusResolved}
+
+	bbPutHooksMu sync.RWMutex
+	bbPutHooks   = make(map[string]BlackboardPutHook)
 )
 
-// IsValidBlackboardKind reports whether kind is one of the allowed BlackboardKind values.
-func IsValidBlackboardKind(kind string) bool {
-	switch kind {
-	case BlackboardKindFinding, BlackboardKindContract, BlackboardKindHazard, BlackboardKindInterfaceReservation:
-		return true
-	default:
-		return false
-	}
-}
-
-// ValidateBlackboardKind returns ErrInvalidBlackboardKind if kind is not a valid BlackboardKind.
-func ValidateBlackboardKind(kind string) error {
-	if !IsValidBlackboardKind(kind) {
-		return fmt.Errorf("%w: %q", ErrInvalidBlackboardKind, kind)
-	}
-	return nil
-}
-
-// IsValidBlackboardStatus reports whether status is one of the allowed BlackboardStatus values.
+func IsValidBlackboardKind(kind string) bool { return slices.Contains(validBlackboardKinds, kind) }
 func IsValidBlackboardStatus(status string) bool {
-	switch status {
-	case BlackboardStatusOpen, BlackboardStatusConfirmed, BlackboardStatusSuperseded, BlackboardStatusResolved:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validBlackboardStatuses, status)
 }
-
-// ValidateBlackboardStatus returns ErrInvalidBlackboardStatus if status is not a valid BlackboardStatus.
+func ValidateBlackboardKind(kind string) error {
+	return validateBBValue(validBlackboardKinds, ErrInvalidBlackboardKind, kind)
+}
 func ValidateBlackboardStatus(status string) error {
-	if !IsValidBlackboardStatus(status) {
-		return fmt.Errorf("%w: %q", ErrInvalidBlackboardStatus, status)
+	return validateBBValue(validBlackboardStatuses, ErrInvalidBlackboardStatus, status)
+}
+func validateBBValue(allowed []string, sentinel error, val string) error {
+	if !slices.Contains(allowed, val) {
+		return fmt.Errorf("%w: %q", sentinel, val)
 	}
 	return nil
 }
@@ -121,11 +99,58 @@ type BlackboardQuery struct {
 }
 
 // BlackboardPersistence abstracts durable storage for append-only blackboard records.
-// Implementations include JSONLBlackboardPersistence (local backend) and sqlStateStore (SQLite WAL).
 type BlackboardPersistence interface {
 	LoadBlackboard(swarmID string) ([]BlackboardEntry, error)
 	AppendBlackboard(swarmID string, entry BlackboardEntry) error
 	QueryBlackboard(swarmID string, q BlackboardQuery) ([]BlackboardEntry, error)
+}
+
+func readJSONLLines[T any](path string, maxTokenBytes int, skipInvalid bool, cloneFn func(T) T) ([]T, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []T
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), maxTokenBytes)
+	for lineNum := 1; sc.Scan(); lineNum++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			if skipInvalid {
+				continue
+			}
+			return nil, fmt.Errorf("line %d: %w", lineNum, err)
+		}
+		if cloneFn != nil {
+			item = cloneFn(item)
+		}
+		out = append(out, item)
+	}
+	return out, sc.Err()
+}
+
+func appendJSONLLineLocked(mu *sync.Mutex, path string, raw []byte) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(append(raw, '\n'))
+	return errors.Join(wErr, f.Close())
 }
 
 // JSONLBlackboardPersistence persists blackboard entries in an append-only 0600 JSONL file.
@@ -134,62 +159,27 @@ type JSONLBlackboardPersistence struct {
 	path string
 }
 
-// NewJSONLBlackboardPersistence creates a file-backed append-only blackboard persistence store at path.
 func NewJSONLBlackboardPersistence(path string) *JSONLBlackboardPersistence {
 	return &JSONLBlackboardPersistence{path: path}
 }
-
-// Path returns the underlying JSONL file path.
 func (p *JSONLBlackboardPersistence) Path() string {
 	if p == nil {
 		return ""
 	}
 	return p.path
 }
-
-// LoadBlackboard reads all persisted entries from the JSONL file in append order.
-func (p *JSONLBlackboardPersistence) LoadBlackboard(swarmID string) ([]BlackboardEntry, error) {
+func (p *JSONLBlackboardPersistence) LoadBlackboard(_ string) ([]BlackboardEntry, error) {
 	if p == nil {
 		return nil, errors.New("nil jsonl blackboard persistence")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.loadLocked()
-}
-
-func (p *JSONLBlackboardPersistence) loadLocked() ([]BlackboardEntry, error) {
-	f, err := os.Open(p.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	out, err := readJSONLLines(p.path, 16*1024*1024, false, cloneBlackboardEntry)
 	if err != nil {
-		return nil, fmt.Errorf("open blackboard jsonl: %w", err)
-	}
-	defer f.Close()
-
-	var out []BlackboardEntry
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	lineNum := 0
-	for sc.Scan() {
-		lineNum++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var e BlackboardEntry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			return nil, fmt.Errorf("parse blackboard jsonl line %d: %w", lineNum, err)
-		}
-		out = append(out, cloneBlackboardEntry(e))
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan blackboard jsonl: %w", err)
+		return nil, fmt.Errorf("load blackboard jsonl: %w", err)
 	}
 	return out, nil
 }
-
-// AppendBlackboard appends a single entry as one line of JSON with 0600 permissions.
 func (p *JSONLBlackboardPersistence) AppendBlackboard(swarmID string, entry BlackboardEntry) error {
 	if p == nil {
 		return errors.New("nil jsonl blackboard persistence")
@@ -201,82 +191,35 @@ func (p *JSONLBlackboardPersistence) AppendBlackboard(swarmID string, entry Blac
 	if err != nil {
 		return fmt.Errorf("marshal blackboard entry: %w", err)
 	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if dir := filepath.Dir(p.path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("mkdir blackboard dir: %w", err)
-		}
-	}
-	f, err := os.OpenFile(p.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open blackboard jsonl for append: %w", err)
-	}
-	_, wErr := f.Write(append(raw, '\n'))
-	cErr := f.Close()
-	if wErr != nil {
-		return fmt.Errorf("write blackboard jsonl: %w", wErr)
-	}
-	if cErr != nil {
-		return fmt.Errorf("close blackboard jsonl: %w", cErr)
+	if err := appendJSONLLineLocked(&p.mu, p.path, raw); err != nil {
+		return fmt.Errorf("append blackboard jsonl: %w", err)
 	}
 	return nil
 }
-
-// QueryBlackboard loads entries from the JSONL file and applies q.
 func (p *JSONLBlackboardPersistence) QueryBlackboard(swarmID string, q BlackboardQuery) ([]BlackboardEntry, error) {
-	if p == nil {
-		return nil, errors.New("nil jsonl blackboard persistence")
-	}
-	p.mu.Lock()
-	entries, err := p.loadLocked()
-	p.mu.Unlock()
+	entries, err := p.LoadBlackboard(swarmID)
 	if err != nil {
 		return nil, err
 	}
 	if swarmID != "" {
-		filtered := make([]BlackboardEntry, 0, len(entries))
-		for _, e := range entries {
-			if e.SwarmID == swarmID {
-				filtered = append(filtered, e)
-			}
-		}
-		entries = filtered
+		entries = slices.DeleteFunc(entries, func(e BlackboardEntry) bool { return e.SwarmID != swarmID })
 	}
 	return FilterBlackboardEntries(entries, q), nil
 }
 
-// BlackboardPutHook receives committed BlackboardEntry records strictly after
-// BlackboardStore.mu is released (zero bb.mu -> ls.mu lock inversion).
-type BlackboardPutHook func(entry BlackboardEntry)
-
-var (
-	bbPutHooksMu sync.RWMutex
-	bbPutHooks   = make(map[string]BlackboardPutHook)
-)
-
-// RegisterBlackboardPutHook registers a post-commit callback for swarmID.
 func RegisterBlackboardPutHook(swarmID string, fn BlackboardPutHook) {
-	sid := strings.TrimSpace(swarmID)
-	if sid == "" || fn == nil {
-		return
+	if sid := strings.TrimSpace(swarmID); sid != "" && fn != nil {
+		bbPutHooksMu.Lock()
+		bbPutHooks[sid] = fn
+		bbPutHooksMu.Unlock()
 	}
-	bbPutHooksMu.Lock()
-	bbPutHooks[sid] = fn
-	bbPutHooksMu.Unlock()
 }
-
-// UnregisterBlackboardPutHook removes any post-commit callback for swarmID.
 func UnregisterBlackboardPutHook(swarmID string) {
-	sid := strings.TrimSpace(swarmID)
-	if sid == "" {
-		return
+	if sid := strings.TrimSpace(swarmID); sid != "" {
+		bbPutHooksMu.Lock()
+		delete(bbPutHooks, sid)
+		bbPutHooksMu.Unlock()
 	}
-	bbPutHooksMu.Lock()
-	delete(bbPutHooks, sid)
-	bbPutHooksMu.Unlock()
 }
 
 // BlackboardStore manages a thread-safe, append-only SHA-256 hash-chained blackboard for one swarm.
@@ -288,13 +231,8 @@ type BlackboardStore struct {
 	byID        map[string]int
 }
 
-// NewBlackboardStore initializes a BlackboardStore for swarmID, hydrating existing records from persistence if non-nil.
 func NewBlackboardStore(swarmID string, persistence BlackboardPersistence) (*BlackboardStore, error) {
-	s := &BlackboardStore{
-		swarmID:     strings.TrimSpace(swarmID),
-		persistence: persistence,
-		byID:        make(map[string]int),
-	}
+	s := &BlackboardStore{swarmID: strings.TrimSpace(swarmID), persistence: persistence, byID: make(map[string]int)}
 	if persistence != nil {
 		loaded, err := persistence.LoadBlackboard(s.swarmID)
 		if err != nil {
@@ -311,27 +249,24 @@ func NewBlackboardStore(swarmID string, persistence BlackboardPersistence) (*Bla
 	}
 	return s, nil
 }
-
-// OpenJSONLBlackboardStore opens a BlackboardStore backed by a 0600 JSONL file at path.
 func OpenJSONLBlackboardStore(swarmID, path string) (*BlackboardStore, error) {
 	return NewBlackboardStore(swarmID, NewJSONLBlackboardPersistence(path))
 }
-
-// SwarmID returns the swarm identifier bound to this store.
+func (s *BlackboardStore) withRLock(fn func()) {
+	s.mu.RLock()
+	fn()
+	s.mu.RUnlock()
+}
 func (s *BlackboardStore) SwarmID() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.swarmID
+	var id string
+	s.withRLock(func() { id = s.swarmID })
+	return id
 }
-
-// Len returns the number of entries currently in the store.
 func (s *BlackboardStore) Len() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.entries)
+	var n int
+	s.withRLock(func() { n = len(s.entries) })
+	return n
 }
-
-// Head returns the latest sequence number and entry SHA-256 digest (0, "" when empty).
 func (s *BlackboardStore) Head() (uint64, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -341,118 +276,30 @@ func (s *BlackboardStore) Head() (uint64, string) {
 	last := s.entries[len(s.entries)-1]
 	return last.Seq, last.EntrySHA256
 }
-
-// GetByID returns a deep-cloned entry by unique ID if present.
 func (s *BlackboardStore) GetByID(id string) (BlackboardEntry, bool) {
-	id = strings.TrimSpace(id)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	idx, ok := s.byID[id]
-	if !ok || idx < 0 || idx >= len(s.entries) {
-		return BlackboardEntry{}, false
+	if idx, ok := s.byID[strings.TrimSpace(id)]; ok && idx >= 0 && idx < len(s.entries) {
+		return cloneBlackboardEntry(s.entries[idx]), true
 	}
-	return cloneBlackboardEntry(s.entries[idx]), true
+	return BlackboardEntry{}, false
 }
-
-// Entries returns a deep-cloned slice of all entries in append order.
-func (s *BlackboardStore) Entries() []BlackboardEntry {
+func (s *BlackboardStore) HasID(id string) bool {
+	if s == nil {
+		return false
+	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]BlackboardEntry, len(s.entries))
-	for i, e := range s.entries {
-		out[i] = cloneBlackboardEntry(e)
-	}
-	return out
+	idx, ok := s.byID[strings.TrimSpace(id)]
+	s.mu.RUnlock()
+	return ok && idx >= 0 && idx < len(s.entries)
 }
+func (s *BlackboardStore) Entries() []BlackboardEntry { return s.SnapshotForKinds() }
 
-// Put validates, deduplicates, hash-chains, persists, and appends entry to the store.
 func (s *BlackboardStore) Put(entry BlackboardEntry) (BlackboardEntry, error) {
-	stored, sid, err := func() (BlackboardEntry, string, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		entry.SwarmID = strings.TrimSpace(entry.SwarmID)
-		if entry.SwarmID == "" {
-			entry.SwarmID = s.swarmID
-		}
-		if entry.SwarmID == "" {
-			return BlackboardEntry{}, "", errors.New("blackboard entry requires swarm_id")
-		}
-		if s.swarmID != "" && entry.SwarmID != s.swarmID {
-			return BlackboardEntry{}, "", fmt.Errorf("blackboard entry swarm_id %q does not match store %q", entry.SwarmID, s.swarmID)
-		}
-
-		entry.Kind = strings.ToLower(strings.TrimSpace(entry.Kind))
-		if err := ValidateBlackboardKind(entry.Kind); err != nil {
-			return BlackboardEntry{}, "", err
-		}
-
-		entry.Status = strings.ToLower(strings.TrimSpace(entry.Status))
-		if entry.Status == "" {
-			entry.Status = BlackboardStatusOpen
-		}
-		if err := ValidateBlackboardStatus(entry.Status); err != nil {
-			return BlackboardEntry{}, "", err
-		}
-
-		entry.Domain = strings.TrimSpace(entry.Domain)
-		entry.Title = strings.TrimSpace(entry.Title)
-		entry.SupersedesID = strings.TrimSpace(entry.SupersedesID)
-		entry.EvidenceRef = strings.TrimSpace(entry.EvidenceRef)
-		entry.Author = strings.TrimSpace(entry.Author)
-		entry.Files = normalizeBlackboardFiles(entry.Files)
-
-		nextSeq := uint64(len(s.entries) + 1)
-		if len(s.entries) > 0 && s.entries[len(s.entries)-1].Seq >= nextSeq {
-			nextSeq = s.entries[len(s.entries)-1].Seq + 1
-		}
-
-		entry.ID = strings.TrimSpace(entry.ID)
-		if entry.ID == "" {
-			for {
-				candidate := newAutoBlackboardID(nextSeq)
-				if _, exists := s.byID[candidate]; !exists {
-					entry.ID = candidate
-					break
-				}
-			}
-		} else if _, exists := s.byID[entry.ID]; exists {
-			return BlackboardEntry{}, "", fmt.Errorf("%w: %s", ErrDuplicateBlackboardID, entry.ID)
-		}
-
-		if entry.SupersedesID != "" && entry.SupersedesID == entry.ID {
-			return BlackboardEntry{}, "", fmt.Errorf("blackboard entry %q cannot supersede itself", entry.ID)
-		}
-
-		if entry.CreatedAt.IsZero() {
-			entry.CreatedAt = time.Now().UTC()
-		} else {
-			entry.CreatedAt = entry.CreatedAt.UTC().Round(0)
-		}
-
-		var prevSHA string
-		if len(s.entries) > 0 {
-			prevSHA = s.entries[len(s.entries)-1].EntrySHA256
-		}
-		entry.Seq = nextSeq
-		entry.PrevSHA256 = prevSHA
-		entry.EntrySHA256 = ComputeBlackboardEntrySHA256(entry)
-
-		persisted := cloneBlackboardEntry(entry)
-		if s.persistence != nil {
-			if err := s.persistence.AppendBlackboard(s.swarmID, persisted); err != nil {
-				return BlackboardEntry{}, "", err
-			}
-		}
-
-		s.byID[entry.ID] = len(s.entries)
-		s.entries = append(s.entries, persisted)
-		return cloneBlackboardEntry(persisted), entry.SwarmID, nil
-	}()
+	stored, sid, err := s.putLocked(entry)
 	if err != nil {
 		return BlackboardEntry{}, err
 	}
-
 	bbPutHooksMu.RLock()
 	hook := bbPutHooks[sid]
 	bbPutHooksMu.RUnlock()
@@ -462,8 +309,75 @@ func (s *BlackboardStore) Put(entry BlackboardEntry) (BlackboardEntry, error) {
 	return stored, nil
 }
 
-// Query filters entries matching q in ascending sequence order.
-// When backed by SQLite (sqlStateStore), delegates to indexed SQL WHERE queries.
+func (s *BlackboardStore) putLocked(entry BlackboardEntry) (BlackboardEntry, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry.SwarmID = nonEmpty(strings.TrimSpace(entry.SwarmID), s.swarmID)
+	entry.Kind = strings.ToLower(strings.TrimSpace(entry.Kind))
+	entry.Status = nonEmpty(strings.ToLower(strings.TrimSpace(entry.Status)), BlackboardStatusOpen)
+	if entry.SwarmID == "" {
+		return BlackboardEntry{}, "", errors.New("blackboard entry requires swarm_id")
+	}
+	if s.swarmID != "" && entry.SwarmID != s.swarmID {
+		return BlackboardEntry{}, "", fmt.Errorf("blackboard entry swarm_id %q does not match store %q", entry.SwarmID, s.swarmID)
+	}
+	if err := cmp.Or(ValidateBlackboardKind(entry.Kind), ValidateBlackboardStatus(entry.Status)); err != nil {
+		return BlackboardEntry{}, "", err
+	}
+	for _, p := range []*string{&entry.Domain, &entry.Title, &entry.SupersedesID, &entry.EvidenceRef, &entry.Author, &entry.ID} {
+		*p = strings.TrimSpace(*p)
+	}
+	var normFiles []string
+	for _, f := range entry.Files {
+		if norm := normalizeBlackboardFilePath(f); norm != "" {
+			normFiles = append(normFiles, norm)
+		}
+	}
+	entry.Files = normFiles
+
+	nextSeq := uint64(len(s.entries) + 1)
+	if n := len(s.entries); n > 0 && s.entries[n-1].Seq >= nextSeq {
+		nextSeq = s.entries[n-1].Seq + 1
+	}
+	if entry.ID == "" {
+		for {
+			var buf [4]byte
+			cand := fmt.Sprintf("bb-%d-%d", nextSeq, time.Now().UTC().UnixNano())
+			if _, err := rand.Read(buf[:]); err == nil {
+				cand = fmt.Sprintf("bb-%d-%s", nextSeq, hex.EncodeToString(buf[:]))
+			}
+			if _, dup := s.byID[cand]; !dup {
+				entry.ID = cand
+				break
+			}
+		}
+	} else if _, exists := s.byID[entry.ID]; exists {
+		return BlackboardEntry{}, "", fmt.Errorf("%w: %s", ErrDuplicateBlackboardID, entry.ID)
+	}
+	if entry.SupersedesID != "" && entry.SupersedesID == entry.ID {
+		return BlackboardEntry{}, "", fmt.Errorf("blackboard entry %q cannot supersede itself", entry.ID)
+	}
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now().UTC()
+	} else {
+		entry.CreatedAt = entry.CreatedAt.UTC().Round(0)
+	}
+	entry.PrevSHA256, entry.Seq = "", nextSeq
+	if n := len(s.entries); n > 0 {
+		entry.PrevSHA256 = s.entries[n-1].EntrySHA256
+	}
+	entry.EntrySHA256 = ComputeBlackboardEntrySHA256(entry)
+	persisted := cloneBlackboardEntry(entry)
+	if s.persistence != nil {
+		if err := s.persistence.AppendBlackboard(s.swarmID, persisted); err != nil {
+			return BlackboardEntry{}, "", err
+		}
+	}
+	s.byID[entry.ID] = len(s.entries)
+	s.entries = append(s.entries, persisted)
+	return cloneBlackboardEntry(persisted), entry.SwarmID, nil
+}
+
 func (s *BlackboardStore) Query(q BlackboardQuery) ([]BlackboardEntry, error) {
 	if err := validateBlackboardQueryFilters(q); err != nil {
 		return nil, err
@@ -473,88 +387,64 @@ func (s *BlackboardStore) Query(q BlackboardQuery) ([]BlackboardEntry, error) {
 	}
 	s.mu.RLock()
 	entries := s.entries
+	if q.SinceSeq > 0 && len(entries) > 0 {
+		entries = entries[sort.Search(len(entries), func(i int) bool { return entries[i].Seq > q.SinceSeq }):]
+	}
+	out := FilterBlackboardEntries(entries, q)
 	s.mu.RUnlock()
-	return FilterBlackboardEntries(entries, q), nil
+	return out, nil
 }
 
-// SnapshotForKinds returns cloned entries matching any of kinds in ascending sequence order.
-// When kinds is empty, all entries are returned. Used to seed remote child swarms with
-// contract/hazard snapshots.
 func (s *BlackboardStore) SnapshotForKinds(kinds ...string) []BlackboardEntry {
-	var allowed map[string]struct{}
-	if len(kinds) > 0 {
-		allowed = make(map[string]struct{}, len(kinds))
-		for _, k := range kinds {
-			if norm := strings.ToLower(strings.TrimSpace(k)); norm != "" {
-				allowed[norm] = struct{}{}
-			}
+	allowed := make(map[string]struct{}, len(kinds))
+	for _, k := range kinds {
+		if norm := strings.ToLower(strings.TrimSpace(k)); norm != "" {
+			allowed[norm] = struct{}{}
 		}
 	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
 	out := make([]BlackboardEntry, 0, len(s.entries))
 	for _, e := range s.entries {
-		if allowed != nil {
-			if _, ok := allowed[e.Kind]; !ok {
-				continue
-			}
+		if _, ok := allowed[e.Kind]; len(kinds) == 0 || ok {
+			out = append(out, cloneBlackboardEntry(e))
 		}
-		out = append(out, cloneBlackboardEntry(e))
 	}
 	return out
 }
 
-// VerifyChain validates sequential Seq numbering (1..N), PrevSHA256 linkage,
-// SwarmID consistency, ID uniqueness, and recomputed EntrySHA256 digests.
-func (s *BlackboardStore) VerifyChain() error {
-	s.mu.RLock()
-	snapshot := make([]BlackboardEntry, len(s.entries))
-	for i, e := range s.entries {
-		snapshot[i] = cloneBlackboardEntry(e)
-	}
-	swarmID := s.swarmID
-	s.mu.RUnlock()
+func (s *BlackboardStore) VerifyChain() error { return VerifyBlackboardChain(s.Entries(), s.SwarmID()) }
 
-	return VerifyBlackboardChain(snapshot, swarmID)
-}
-
-// VerifyBlackboardChain verifies sequential Seq (1..N), PrevSHA256 linkage,
-// unique non-empty IDs, valid Kind/Status, and recomputed EntrySHA256 over entries.
 func VerifyBlackboardChain(entries []BlackboardEntry, expectedSwarmID string) error {
 	expectedSwarmID = strings.TrimSpace(expectedSwarmID)
-	seenIDs := make(map[string]struct{}, len(entries))
-	prevSHA := ""
-
+	seenIDs, prevSHA := make(map[string]struct{}, len(entries)), ""
+	corrupt := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{ErrBlackboardChainCorrupted}, args...)...)
+	}
 	for i, e := range entries {
 		wantSeq := uint64(i + 1)
-		if e.Seq != wantSeq {
-			return fmt.Errorf("%w: entry index %d has seq %d, want %d", ErrBlackboardChainCorrupted, i, e.Seq, wantSeq)
-		}
-		if expectedSwarmID != "" && e.SwarmID != expectedSwarmID {
-			return fmt.Errorf("%w: seq %d has swarm_id %q, want %q", ErrBlackboardChainCorrupted, e.Seq, e.SwarmID, expectedSwarmID)
-		}
-		if strings.TrimSpace(e.ID) == "" {
-			return fmt.Errorf("%w: seq %d has empty id", ErrBlackboardChainCorrupted, e.Seq)
+		switch {
+		case e.Seq != wantSeq:
+			return corrupt("entry index %d has seq %d, want %d", i, e.Seq, wantSeq)
+		case expectedSwarmID != "" && e.SwarmID != expectedSwarmID:
+			return corrupt("seq %d has swarm_id %q, want %q", e.Seq, e.SwarmID, expectedSwarmID)
+		case strings.TrimSpace(e.ID) == "":
+			return corrupt("seq %d has empty id", e.Seq)
 		}
 		if _, dup := seenIDs[e.ID]; dup {
-			return fmt.Errorf("%w: seq %d duplicates id %q", ErrBlackboardChainCorrupted, e.Seq, e.ID)
+			return corrupt("seq %d duplicates id %q", e.Seq, e.ID)
 		}
 		seenIDs[e.ID] = struct{}{}
-
-		if !IsValidBlackboardKind(e.Kind) {
-			return fmt.Errorf("%w: seq %d invalid kind %q", ErrBlackboardChainCorrupted, e.Seq, e.Kind)
+		switch {
+		case !IsValidBlackboardKind(e.Kind):
+			return corrupt("seq %d invalid kind %q", e.Seq, e.Kind)
+		case !IsValidBlackboardStatus(e.Status):
+			return corrupt("seq %d invalid status %q", e.Seq, e.Status)
+		case e.PrevSHA256 != prevSHA:
+			return corrupt("seq %d prev_sha256 %q, want %q", e.Seq, e.PrevSHA256, prevSHA)
 		}
-		if !IsValidBlackboardStatus(e.Status) {
-			return fmt.Errorf("%w: seq %d invalid status %q", ErrBlackboardChainCorrupted, e.Seq, e.Status)
-		}
-		if e.PrevSHA256 != prevSHA {
-			return fmt.Errorf("%w: seq %d prev_sha256 %q, want %q", ErrBlackboardChainCorrupted, e.Seq, e.PrevSHA256, prevSHA)
-		}
-		wantSHA := ComputeBlackboardEntrySHA256(e)
-		if e.EntrySHA256 != wantSHA {
-			return fmt.Errorf("%w: seq %d (%s) entry_sha256 %q, want %q", ErrBlackboardChainCorrupted, e.Seq, e.ID, e.EntrySHA256, wantSHA)
+		if wantSHA := ComputeBlackboardEntrySHA256(e); e.EntrySHA256 != wantSHA {
+			return corrupt("seq %d (%s) entry_sha256 %q, want %q", e.Seq, e.ID, e.EntrySHA256, wantSHA)
 		}
 		prevSHA = e.EntrySHA256
 	}
@@ -579,61 +469,31 @@ type canonicalBlackboardEntry struct {
 	PrevSHA256   string   `json:"prev_sha256"`
 }
 
-// ComputeBlackboardEntrySHA256 computes the deterministic canonical SHA-256 hex digest
-// covering PrevSHA256 and all content fields of e.
 func ComputeBlackboardEntrySHA256(e BlackboardEntry) string {
-	files := e.Files
-	if len(files) == 0 {
-		files = nil
+	var files []string
+	if len(e.Files) > 0 {
+		files = e.Files
 	}
-	payload := canonicalBlackboardEntry{
-		HashDomain:   blackboardEntryHashDomain,
-		SwarmID:      e.SwarmID,
-		Seq:          e.Seq,
-		ID:           e.ID,
-		Kind:         e.Kind,
-		Domain:       e.Domain,
-		Files:        files,
-		Title:        e.Title,
-		Body:         e.Body,
-		Status:       e.Status,
-		SupersedesID: e.SupersedesID,
-		EvidenceRef:  e.EvidenceRef,
-		Author:       e.Author,
-		CreatedAtUTC: e.CreatedAt.UTC().Format(time.RFC3339Nano),
-		PrevSHA256:   e.PrevSHA256,
-	}
-	raw, err := json.Marshal(payload)
+	raw, err := json.Marshal(canonicalBlackboardEntry{
+		HashDomain: blackboardEntryHashDomain, SwarmID: e.SwarmID, Seq: e.Seq, ID: e.ID,
+		Kind: e.Kind, Domain: e.Domain, Files: files, Title: e.Title, Body: e.Body, Status: e.Status,
+		SupersedesID: e.SupersedesID, EvidenceRef: e.EvidenceRef, Author: e.Author,
+		CreatedAtUTC: e.CreatedAt.UTC().Format(time.RFC3339Nano), PrevSHA256: e.PrevSHA256,
+	})
 	if err != nil {
-		// All fields are strings, uint64, and []string; json.Marshal cannot fail.
 		panic(fmt.Sprintf("blackboard: cannot marshal canonical entry: %v", err))
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-// FilterBlackboardEntries applies q to entries without mutating the input slice.
 func FilterBlackboardEntries(entries []BlackboardEntry, q BlackboardQuery) []BlackboardEntry {
-	kindFilter := strings.ToLower(strings.TrimSpace(q.Kind))
-	domainFilter := strings.TrimSpace(q.Domain)
-	statusFilter := strings.ToLower(strings.TrimSpace(q.Status))
-	filePrefix := normalizeBlackboardFilePath(q.FilePrefix)
-
+	kindF, domainF := strings.ToLower(strings.TrimSpace(q.Kind)), strings.TrimSpace(q.Domain)
+	statusF, filePrefix := strings.ToLower(strings.TrimSpace(q.Status)), normalizeBlackboardFilePath(q.FilePrefix)
 	var out []BlackboardEntry
 	for _, e := range entries {
-		if q.SinceSeq > 0 && e.Seq <= q.SinceSeq {
-			continue
-		}
-		if kindFilter != "" && e.Kind != kindFilter {
-			continue
-		}
-		if domainFilter != "" && e.Domain != domainFilter {
-			continue
-		}
-		if statusFilter != "" && e.Status != statusFilter {
-			continue
-		}
-		if filePrefix != "" && !matchesBlackboardFilePrefix(e.Files, filePrefix) {
+		if (q.SinceSeq > 0 && e.Seq <= q.SinceSeq) || (kindF != "" && e.Kind != kindF) || (domainF != "" && e.Domain != domainF) || (statusF != "" && e.Status != statusF) ||
+			(filePrefix != "" && !slices.ContainsFunc(e.Files, func(f string) bool { return strings.HasPrefix(normalizeBlackboardFilePath(f), filePrefix) })) {
 			continue
 		}
 		out = append(out, cloneBlackboardEntry(e))
@@ -644,28 +504,17 @@ func FilterBlackboardEntries(entries []BlackboardEntry, q BlackboardQuery) []Bla
 	return out
 }
 
-// MergeAncestorEntries combines multiple blackboard entry slices (for example ancestor
-// contract/hazard layers plus a child swarm's entries), deduplicates by (SwarmID, ID),
-// and applies q (with Limit enforced across the merged result).
 func MergeAncestorEntries(q BlackboardQuery, layers ...[]BlackboardEntry) []BlackboardEntry {
-	type dedupKey struct {
-		swarmID string
-		id      string
-	}
-	seen := make(map[dedupKey]struct{})
-	merged := make([]BlackboardEntry, 0)
-
-	// Apply non-limit filters first so Limit caps the combined deduplicated output.
-	filterNoLimit := q
+	type dedupKey struct{ swarmID, id string }
+	seen, merged, filterNoLimit := make(map[dedupKey]struct{}), make([]BlackboardEntry, 0), q
 	filterNoLimit.Limit = 0
-
 	for _, layer := range layers {
 		for _, e := range FilterBlackboardEntries(layer, filterNoLimit) {
-			key := dedupKey{swarmID: e.SwarmID, id: e.ID}
-			if _, ok := seen[key]; ok {
+			k := dedupKey{e.SwarmID, e.ID}
+			if _, ok := seen[k]; ok {
 				continue
 			}
-			seen[key] = struct{}{}
+			seen[k] = struct{}{}
 			merged = append(merged, e)
 			if q.Limit > 0 && len(merged) >= q.Limit {
 				return merged
@@ -682,42 +531,13 @@ func validateBlackboardQueryFilters(q BlackboardQuery) error {
 		}
 	}
 	if status := strings.ToLower(strings.TrimSpace(q.Status)); status != "" {
-		if err := ValidateBlackboardStatus(status); err != nil {
-			return err
-		}
+		return ValidateBlackboardStatus(status)
 	}
 	return nil
 }
 
-func matchesBlackboardFilePrefix(files []string, prefix string) bool {
-	for _, f := range files {
-		if strings.HasPrefix(normalizeBlackboardFilePath(f), prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeBlackboardFiles(files []string) []string {
-	if len(files) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(files))
-	for _, f := range files {
-		norm := normalizeBlackboardFilePath(f)
-		if norm != "" {
-			out = append(out, norm)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 func normalizeBlackboardFilePath(p string) string {
-	p = strings.TrimSpace(p)
-	p = filepath.ToSlash(p)
+	p = filepath.ToSlash(strings.TrimSpace(p))
 	for strings.HasPrefix(p, "./") {
 		p = strings.TrimPrefix(p, "./")
 	}
@@ -725,19 +545,6 @@ func normalizeBlackboardFilePath(p string) string {
 }
 
 func cloneBlackboardEntry(e BlackboardEntry) BlackboardEntry {
-	cp := e
-	if len(e.Files) > 0 {
-		cp.Files = append([]string(nil), e.Files...)
-	} else {
-		cp.Files = nil
-	}
-	return cp
-}
-
-func newAutoBlackboardID(seq uint64) string {
-	var buf [4]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("bb-%d-%d", seq, time.Now().UTC().UnixNano())
-	}
-	return fmt.Sprintf("bb-%d-%s", seq, hex.EncodeToString(buf[:]))
+	e.Files = slices.Clone(e.Files)
+	return e
 }

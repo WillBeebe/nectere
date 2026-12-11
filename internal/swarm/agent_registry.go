@@ -1,12 +1,13 @@
 package swarm
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -30,14 +31,10 @@ func (c *CommandSpec) EffectiveCommand() string {
 	if c == nil {
 		return ""
 	}
-	if cmd := strings.TrimSpace(c.Command); cmd != "" {
-		return cmd
-	}
-	return strings.TrimSpace(c.Binary)
+	return firstNonEmptyStr(c.Command, c.Binary)
 }
 
-// AgentDescriptor is the data-driven metadata record parsed from
-// agents/<name>/{agent.json,config.yaml,agent.md}.
+// AgentDescriptor is the data-driven metadata record parsed from agents/<name>/{agent.json,config.yaml,agent.md}.
 type AgentDescriptor struct {
 	Name                    string       `json:"name"`
 	Description             string       `json:"description,omitempty"`
@@ -70,19 +67,13 @@ func (d AgentDescriptor) Clone() AgentDescriptor {
 	if d.CommandSpec != nil {
 		cs := *d.CommandSpec
 		cs.Args = slices.Clone(d.CommandSpec.Args)
-		if len(d.CommandSpec.Env) > 0 {
-			cs.Env = make(map[string]string, len(d.CommandSpec.Env))
-			for k, v := range d.CommandSpec.Env {
-				cs.Env[k] = v
-			}
-		}
+		cs.Env = maps.Clone(d.CommandSpec.Env)
 		out.CommandSpec = &cs
 	}
 	return out
 }
 
-// AgentRegistry is a thread-safe data-driven catalog of shipped and workspace
-// agent archetypes loaded from agents/*/{agent.json,config.yaml,agent.md}.
+// AgentRegistry is a thread-safe catalog of shipped and workspace agent archetypes.
 type AgentRegistry struct {
 	mu        sync.RWMutex
 	agentsDir string
@@ -92,10 +83,7 @@ type AgentRegistry struct {
 
 // NewAgentRegistry constructs an empty AgentRegistry bound to agentsDir.
 func NewAgentRegistry(agentsDir string) *AgentRegistry {
-	return &AgentRegistry{
-		agentsDir: strings.TrimSpace(agentsDir),
-		byName:    make(map[string]AgentDescriptor),
-	}
+	return &AgentRegistry{agentsDir: strings.TrimSpace(agentsDir), byName: make(map[string]AgentDescriptor)}
 }
 
 // NewAgentRegistryFromDescriptors constructs an in-memory AgentRegistry for tests.
@@ -103,25 +91,18 @@ func NewAgentRegistryFromDescriptors(descs []AgentDescriptor) *AgentRegistry {
 	r := NewAgentRegistry("")
 	for _, d := range descs {
 		norm := normalizeAgentDescriptor(d)
-		key := normalizeAgentArchetype(norm.Name)
-		if key == "" {
-			continue
+		if key := normalizeAgentArchetype(norm.Name); key != "" {
+			r.byName[key] = norm
 		}
-		r.byName[key] = norm
 	}
 	r.rebuildOrderedLocked()
 	return r
 }
 
-// LoadAgentRegistry loads all agent manifests from agentsDir (e.g. <pluginRoot>/agents).
-// If agentsDir does not exist, it returns an empty registry and nil error so offline/test
-// setups without an agents directory degrade gracefully.
+// LoadAgentRegistry loads all agent manifests from agentsDir (degrading cleanly if absent).
 func LoadAgentRegistry(agentsDir string) (*AgentRegistry, error) {
 	r := NewAgentRegistry(agentsDir)
-	if err := r.Reload(); err != nil {
-		return nil, err
-	}
-	return r, nil
+	return r, r.Reload()
 }
 
 // AgentsDir returns the configured agents root directory.
@@ -149,30 +130,23 @@ func (r *AgentRegistry) Reload() error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			r.mu.Lock()
-			r.byName = make(map[string]AgentDescriptor)
-			r.ordered = nil
+			r.byName, r.ordered = make(map[string]AgentDescriptor), nil
 			r.mu.Unlock()
 			return nil
 		}
 		return fmt.Errorf("read agents dir %q: %w", dir, err)
 	}
-
 	next := make(map[string]AgentDescriptor, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		desc, ok, pErr := ParseAgentDir(filepath.Join(dir, e.Name()))
-		if pErr != nil || !ok {
-			continue
+		if desc, ok, pErr := ParseAgentDir(filepath.Join(dir, e.Name())); pErr == nil && ok {
+			if key := normalizeAgentArchetype(desc.Name); key != "" {
+				next[key] = desc
+			}
 		}
-		key := normalizeAgentArchetype(desc.Name)
-		if key == "" {
-			continue
-		}
-		next[key] = desc
 	}
-
 	r.mu.Lock()
 	r.byName = next
 	r.rebuildOrderedLocked()
@@ -185,9 +159,7 @@ func (r *AgentRegistry) rebuildOrderedLocked() {
 	for _, d := range r.byName {
 		list = append(list, d)
 	}
-	sort.Slice(list, func(i, j int) bool {
-		return list[i].Name < list[j].Name
-	})
+	slices.SortFunc(list, func(a, b AgentDescriptor) int { return cmp.Compare(a.Name, b.Name) })
 	r.ordered = list
 }
 
@@ -233,8 +205,7 @@ func (r *AgentRegistry) Len() int {
 	return len(r.ordered)
 }
 
-// ResolveRole resolves the default swarm role for an agent name using the registry
-// with deterministic fallback inference.
+// ResolveRole resolves the default swarm role for an agent name using the registry or fallback inference.
 func (r *AgentRegistry) ResolveRole(agentName string) (string, bool) {
 	if d, ok := r.Get(agentName); ok && d.DefaultRole != "" {
 		return d.DefaultRole, true
@@ -253,165 +224,147 @@ func (r *AgentRegistry) ResolveQuotaClass(agentName string) (string, bool) {
 	return "", false
 }
 
+type rawAgentCore struct {
+	Name                    string       `json:"name" yaml:"name"`
+	Description             string       `json:"description" yaml:"description"`
+	MainAgent               *bool        `json:"main_agent" yaml:"main_agent"`
+	Subagent                *bool        `json:"subagent" yaml:"subagent"`
+	Hidden                  *bool        `json:"hidden" yaml:"hidden"`
+	ProviderName            string       `json:"provider_name" yaml:"provider_name"`
+	CommandSpec             *CommandSpec `json:"command_spec" yaml:"command_spec"`
+	Model                   string       `json:"model" yaml:"model"`
+	QuotaClass              string       `json:"quota_class" yaml:"quota_class"`
+	CapabilityTags          []string     `json:"capability_tags" yaml:"capability_tags"`
+	DomainRoles             []string     `json:"domain_roles" yaml:"domain_roles"`
+	KickoffTemplate         string       `json:"kickoff_template" yaml:"kickoff_template"`
+	DefaultRole             string       `json:"default_role" yaml:"default_role"`
+	DefaultPermissionPolicy string       `json:"default_permission_policy" yaml:"default_permission_policy"`
+}
+
 type rawAgentJSON struct {
-	Name                    string       `json:"name"`
-	Description             string       `json:"description"`
-	MainAgent               *bool        `json:"main_agent"`
-	Subagent                *bool        `json:"subagent"`
-	Hidden                  *bool        `json:"hidden"`
-	ProviderName            string       `json:"provider_name"`
-	CommandSpec             *CommandSpec `json:"command_spec"`
-	Model                   string       `json:"model"`
-	QuotaClass              string       `json:"quota_class"`
-	CapabilityTags          []string     `json:"capability_tags"`
-	DomainRoles             []string     `json:"domain_roles"`
-	KickoffTemplate         string       `json:"kickoff_template"`
-	DefaultRole             string       `json:"default_role"`
-	DefaultPermissionPolicy string       `json:"default_permission_policy"`
-	ConfigPath              struct {
+	rawAgentCore `json:",inline"`
+	ConfigPath   struct {
 		RelativePath string `json:"relativePathToConfig"`
 	} `json:"configPath"`
 }
 
 type rawAgentConfigYAML struct {
-	Model                   string       `yaml:"model"`
-	QuotaClass              string       `yaml:"quota_class"`
-	CapabilityTags          []string     `yaml:"capability_tags"`
-	DomainRoles             []string     `yaml:"domain_roles"`
-	KickoffTemplate         string       `yaml:"kickoff_template"`
-	DefaultRole             string       `yaml:"default_role"`
-	DefaultPermissionPolicy string       `yaml:"default_permission_policy"`
-	CommandSpec             *CommandSpec `yaml:"command_spec"`
-	AgentConfig             struct {
-		Model                   string       `yaml:"model"`
-		QuotaClass              string       `yaml:"quota_class"`
-		CapabilityTags          []string     `yaml:"capability_tags"`
-		DomainRoles             []string     `yaml:"domain_roles"`
-		KickoffTemplate         string       `yaml:"kickoff_template"`
-		DefaultRole             string       `yaml:"default_role"`
-		DefaultPermissionPolicy string       `yaml:"default_permission_policy"`
-		CommandSpec             *CommandSpec `yaml:"command_spec"`
-		MixinConfig             struct {
+	rawAgentCore `yaml:",inline"`
+	AgentConfig  struct {
+		rawAgentCore `yaml:",inline"`
+		MixinConfig  struct {
 			Tools []struct {
-				Name    string `yaml:"name"`
-				Builtin bool   `yaml:"builtin"`
+				Name string `yaml:"name"`
 			} `yaml:"tools"`
 		} `yaml:"mixin_config"`
 	} `yaml:"agent_config"`
 }
 
 type rawAgentMDFrontmatter struct {
-	Name                    string       `yaml:"name"`
-	Description             string       `yaml:"description"`
-	MainAgent               *bool        `yaml:"mainAgent"`
-	MainAgentSnake          *bool        `yaml:"main_agent"`
-	Subagent                *bool        `yaml:"subagent"`
-	Hidden                  *bool        `yaml:"hidden"`
-	ProviderName            string       `yaml:"provider_name"`
-	ProviderNameCamel       string       `yaml:"providerName"`
-	CommandSpec             *CommandSpec `yaml:"command_spec"`
-	CommandSpecCamel        *CommandSpec `yaml:"commandSpec"`
-	Model                   string       `yaml:"model"`
-	QuotaClass              string       `yaml:"quota_class"`
-	QuotaClassCamel         string       `yaml:"quotaClass"`
-	CapabilityTags          []string     `yaml:"capability_tags"`
-	CapabilityTagsCamel     []string     `yaml:"capabilityTags"`
-	DomainRoles             []string     `yaml:"domain_roles"`
-	DomainRolesCamel        []string     `yaml:"domainRoles"`
-	KickoffTemplate         string       `yaml:"kickoff_template"`
-	KickoffTemplateCamel    string       `yaml:"kickoffTemplate"`
-	DefaultRole             string       `yaml:"default_role"`
-	DefaultRoleCamel        string       `yaml:"defaultRole"`
-	DefaultPermissionPolicy string       `yaml:"default_permission_policy"`
-	DefaultPermissionCamel  string       `yaml:"defaultPermissionPolicy"`
-	Tools                   []string     `yaml:"tools"`
-	CommandExecutionPolicy  string       `yaml:"commandExecutionPolicy"`
+	rawAgentCore           `yaml:",inline"`
+	MainAgentCamel         *bool        `yaml:"mainAgent"`
+	ProviderNameCamel      string       `yaml:"providerName"`
+	CommandSpecCamel       *CommandSpec `yaml:"commandSpec"`
+	QuotaClassCamel        string       `yaml:"quotaClass"`
+	CapabilityTagsCamel    []string     `yaml:"capabilityTags"`
+	DomainRolesCamel       []string     `yaml:"domainRoles"`
+	KickoffTemplateCamel   string       `yaml:"kickoffTemplate"`
+	DefaultRoleCamel       string       `yaml:"defaultRole"`
+	DefaultPermissionCamel string       `yaml:"defaultPermissionPolicy"`
+	Tools                  []string     `yaml:"tools"`
+}
+
+func (c *rawAgentCore) applyTo(desc *AgentDescriptor, overrideCmd bool) {
+	for _, s := range []struct {
+		dst *string
+		val string
+	}{
+		{&desc.Name, c.Name},
+		{&desc.Description, c.Description},
+		{&desc.ProviderName, c.ProviderName},
+		{&desc.Model, c.Model},
+		{&desc.QuotaClass, c.QuotaClass},
+		{&desc.KickoffTemplate, c.KickoffTemplate},
+		{&desc.DefaultRole, c.DefaultRole},
+		{&desc.DefaultPermissionPolicy, c.DefaultPermissionPolicy},
+	} {
+		if v := strings.TrimSpace(s.val); v != "" {
+			*s.dst = v
+		}
+	}
+	for _, b := range []struct {
+		dst *bool
+		val *bool
+	}{
+		{&desc.MainAgent, c.MainAgent},
+		{&desc.Subagent, c.Subagent},
+		{&desc.Hidden, c.Hidden},
+	} {
+		if b.val != nil {
+			*b.dst = *b.val
+		}
+	}
+	if c.CommandSpec != nil && (overrideCmd || desc.CommandSpec == nil) {
+		desc.CommandSpec = c.CommandSpec
+	}
+	desc.CapabilityTags = mergeStringLists(desc.CapabilityTags, c.CapabilityTags)
+	desc.DomainRoles = mergeStringLists(desc.DomainRoles, c.DomainRoles)
+}
+
+func firstPtr[T any](vals ...*T) *T {
+	for _, v := range vals {
+		if v != nil {
+			return v
+		}
+	}
+	return nil
 }
 
 // ParseAgentDir parses agents/<name>/{agent.json,config.yaml,agent.md} into one
 // normalized AgentDescriptor. Precedence: agent.json > config.yaml > agent.md.
 func ParseAgentDir(dirPath string) (AgentDescriptor, bool, error) {
-	var desc AgentDescriptor
-	desc.Dir = dirPath
-
+	desc := AgentDescriptor{Dir: dirPath}
 	hasAnySource := false
-	var cfgRel string
 
-	// 1. Parse agent.md frontmatter first (lowest precedence).
+	// 1. agent.md frontmatter (lowest precedence).
 	mdPath := filepath.Join(dirPath, "agent.md")
 	if rawMD, err := os.ReadFile(mdPath); err == nil {
 		if fm, ok := parseAgentFrontmatter(rawMD); ok {
 			hasAnySource = true
 			desc.Path = mdPath
-			desc.Name = strings.TrimSpace(fm.Name)
-			desc.Description = strings.TrimSpace(fm.Description)
-			if fm.MainAgent != nil {
-				desc.MainAgent = *fm.MainAgent
-			} else if fm.MainAgentSnake != nil {
-				desc.MainAgent = *fm.MainAgentSnake
-			}
-			if fm.Subagent != nil {
-				desc.Subagent = *fm.Subagent
-			}
-			if fm.Hidden != nil {
-				desc.Hidden = *fm.Hidden
-			}
-			desc.ProviderName = firstNonEmptyStr(fm.ProviderName, fm.ProviderNameCamel)
-			if fm.CommandSpec != nil {
-				desc.CommandSpec = fm.CommandSpec
-			} else if fm.CommandSpecCamel != nil {
-				desc.CommandSpec = fm.CommandSpecCamel
-			}
-			desc.Model = strings.TrimSpace(fm.Model)
-			desc.QuotaClass = firstNonEmptyStr(fm.QuotaClass, fm.QuotaClassCamel)
-			desc.CapabilityTags = mergeStringLists(desc.CapabilityTags, fm.CapabilityTags, fm.CapabilityTagsCamel)
-			desc.DomainRoles = mergeStringLists(desc.DomainRoles, fm.DomainRoles, fm.DomainRolesCamel)
-			desc.KickoffTemplate = firstNonEmptyStr(fm.KickoffTemplate, fm.KickoffTemplateCamel)
-			desc.DefaultRole = firstNonEmptyStr(fm.DefaultRole, fm.DefaultRoleCamel)
-			desc.DefaultPermissionPolicy = firstNonEmptyStr(fm.DefaultPermissionPolicy, fm.DefaultPermissionCamel)
+			core := fm.rawAgentCore
+			core.MainAgent = firstPtr(fm.MainAgentCamel, fm.MainAgent)
+			core.ProviderName = firstNonEmptyStr(fm.ProviderName, fm.ProviderNameCamel)
+			core.CommandSpec = firstPtr(fm.CommandSpec, fm.CommandSpecCamel)
+			core.QuotaClass = firstNonEmptyStr(fm.QuotaClass, fm.QuotaClassCamel)
+			core.CapabilityTags = mergeStringLists(fm.CapabilityTags, fm.CapabilityTagsCamel)
+			core.DomainRoles = mergeStringLists(fm.DomainRoles, fm.DomainRolesCamel)
+			core.KickoffTemplate = firstNonEmptyStr(fm.KickoffTemplate, fm.KickoffTemplateCamel)
+			core.DefaultRole = firstNonEmptyStr(fm.DefaultRole, fm.DefaultRoleCamel)
+			core.DefaultPermissionPolicy = firstNonEmptyStr(fm.DefaultPermissionPolicy, fm.DefaultPermissionCamel)
+			core.applyTo(&desc, true)
 			desc.Tools = mergeStringLists(desc.Tools, fm.Tools)
 		}
 	}
 
-	// 2. Parse agent.json (highest precedence for manifest metadata when name is non-empty).
+	// 2. agent.json (resolve ConfigPath before config.yaml; applied last for highest precedence).
 	var aj rawAgentJSON
 	hasJSON := false
+	cfgRel := "config.yaml"
 	manifestPath := filepath.Join(dirPath, "agent.json")
 	if rawJSON, err := os.ReadFile(manifestPath); err == nil {
 		if err := json.Unmarshal(rawJSON, &aj); err != nil {
 			return AgentDescriptor{}, false, fmt.Errorf("parse %s: %w", manifestPath, err)
 		}
-		if v := strings.TrimSpace(aj.Name); v != "" {
-			hasAnySource = true
-			hasJSON = true
-			desc.Path = manifestPath
-			desc.Name = v
-			if d := strings.TrimSpace(aj.Description); d != "" {
-				desc.Description = d
+		if strings.TrimSpace(aj.Name) != "" {
+			hasAnySource, hasJSON = true, true
+			if rel := strings.TrimSpace(aj.ConfigPath.RelativePath); rel != "" {
+				cfgRel = rel
 			}
-			if aj.MainAgent != nil {
-				desc.MainAgent = *aj.MainAgent
-			}
-			if aj.Subagent != nil {
-				desc.Subagent = *aj.Subagent
-			}
-			if aj.Hidden != nil {
-				desc.Hidden = *aj.Hidden
-			}
-			if p := strings.TrimSpace(aj.ProviderName); p != "" {
-				desc.ProviderName = p
-			}
-			if aj.CommandSpec != nil {
-				desc.CommandSpec = aj.CommandSpec
-			}
-			cfgRel = strings.TrimSpace(aj.ConfigPath.RelativePath)
 		}
 	}
 
-	// 3. Parse config.yaml (middle precedence: overrides agent.md, overridden by explicit agent.json).
-	if cfgRel == "" {
-		cfgRel = "config.yaml"
-	}
+	// 3. config.yaml (middle precedence).
 	cfgPath := filepath.Join(dirPath, cfgRel)
 	if rawYAML, err := os.ReadFile(cfgPath); err == nil {
 		var cy rawAgentConfigYAML
@@ -420,31 +373,20 @@ func ParseAgentDir(dirPath string) (AgentDescriptor, bool, error) {
 		}
 		hasAnySource = true
 		desc.ConfigPath = cfgRel
-		if v := firstNonEmptyStr(cy.AgentConfig.Model, cy.Model); v != "" {
-			desc.Model = v
+		yamlLayer := rawAgentCore{
+			Model:                   firstNonEmptyStr(cy.AgentConfig.Model, cy.Model),
+			QuotaClass:              firstNonEmptyStr(cy.AgentConfig.QuotaClass, cy.QuotaClass),
+			CapabilityTags:          mergeStringLists(cy.CapabilityTags, cy.AgentConfig.CapabilityTags),
+			DomainRoles:             mergeStringLists(cy.DomainRoles, cy.AgentConfig.DomainRoles),
+			KickoffTemplate:         firstNonEmptyStr(cy.AgentConfig.KickoffTemplate, cy.KickoffTemplate),
+			DefaultRole:             firstNonEmptyStr(cy.AgentConfig.DefaultRole, cy.DefaultRole),
+			DefaultPermissionPolicy: firstNonEmptyStr(cy.AgentConfig.DefaultPermissionPolicy, cy.DefaultPermissionPolicy),
+			CommandSpec:             firstPtr(cy.AgentConfig.CommandSpec, cy.CommandSpec),
 		}
-		if v := firstNonEmptyStr(cy.AgentConfig.QuotaClass, cy.QuotaClass); v != "" {
-			desc.QuotaClass = v
-		}
-		desc.CapabilityTags = mergeStringLists(desc.CapabilityTags, cy.CapabilityTags, cy.AgentConfig.CapabilityTags)
-		desc.DomainRoles = mergeStringLists(desc.DomainRoles, cy.DomainRoles, cy.AgentConfig.DomainRoles)
-		if v := firstNonEmptyStr(cy.AgentConfig.KickoffTemplate, cy.KickoffTemplate); v != "" {
-			desc.KickoffTemplate = v
-		}
-		if v := firstNonEmptyStr(cy.AgentConfig.DefaultRole, cy.DefaultRole); v != "" {
-			desc.DefaultRole = v
-		}
-		if v := firstNonEmptyStr(cy.AgentConfig.DefaultPermissionPolicy, cy.DefaultPermissionPolicy); v != "" {
-			desc.DefaultPermissionPolicy = v
-		}
-		if cy.AgentConfig.CommandSpec != nil && desc.CommandSpec == nil {
-			desc.CommandSpec = cy.AgentConfig.CommandSpec
-		} else if cy.CommandSpec != nil && desc.CommandSpec == nil {
-			desc.CommandSpec = cy.CommandSpec
-		}
-		if len(cy.AgentConfig.MixinConfig.Tools) > 0 {
-			yamlTools := make([]string, 0, len(cy.AgentConfig.MixinConfig.Tools))
-			for _, t := range cy.AgentConfig.MixinConfig.Tools {
+		yamlLayer.applyTo(&desc, false)
+		if tools := cy.AgentConfig.MixinConfig.Tools; len(tools) > 0 {
+			var yamlTools []string
+			for _, t := range tools {
 				if tn := strings.TrimSpace(t.Name); tn != "" {
 					yamlTools = append(yamlTools, tn)
 				}
@@ -455,32 +397,10 @@ func ParseAgentDir(dirPath string) (AgentDescriptor, bool, error) {
 		}
 	}
 
-	// Apply agent.json overrides for optional NC-1 metadata fields so agent.json always wins over config.yaml.
+	// 4. agent.json overrides (highest precedence).
 	if hasJSON {
-		if v := strings.TrimSpace(aj.Model); v != "" {
-			desc.Model = v
-		}
-		if v := strings.TrimSpace(aj.QuotaClass); v != "" {
-			desc.QuotaClass = v
-		}
-		if len(aj.CapabilityTags) > 0 {
-			desc.CapabilityTags = mergeStringLists(desc.CapabilityTags, aj.CapabilityTags)
-		}
-		if len(aj.DomainRoles) > 0 {
-			desc.DomainRoles = mergeStringLists(desc.DomainRoles, aj.DomainRoles)
-		}
-		if v := strings.TrimSpace(aj.KickoffTemplate); v != "" {
-			desc.KickoffTemplate = v
-		}
-		if v := strings.TrimSpace(aj.DefaultRole); v != "" {
-			desc.DefaultRole = v
-		}
-		if v := strings.TrimSpace(aj.DefaultPermissionPolicy); v != "" {
-			desc.DefaultPermissionPolicy = v
-		}
-		if aj.CommandSpec != nil {
-			desc.CommandSpec = aj.CommandSpec
-		}
+		desc.Path = manifestPath
+		aj.rawAgentCore.applyTo(&desc, true)
 	}
 
 	if !hasAnySource {
@@ -493,25 +413,20 @@ func ParseAgentDir(dirPath string) (AgentDescriptor, bool, error) {
 }
 
 func parseAgentFrontmatter(raw []byte) (rawAgentMDFrontmatter, bool) {
-	s := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"), "\r\n", "\n")
 	if !strings.HasPrefix(s, "---\n") {
 		return rawAgentMDFrontmatter{}, false
 	}
 	rest := s[len("---\n"):]
 	endIdx := strings.Index(rest, "\n---\n")
 	if endIdx < 0 {
-		if strings.HasSuffix(rest, "\n---") {
-			endIdx = len(rest) - len("\n---")
-		} else {
+		if !strings.HasSuffix(rest, "\n---") {
 			return rawAgentMDFrontmatter{}, false
 		}
+		endIdx = len(rest) - len("\n---")
 	}
 	var fm rawAgentMDFrontmatter
-	if err := yaml.Unmarshal([]byte(rest[:endIdx]), &fm); err != nil {
-		return rawAgentMDFrontmatter{}, false
-	}
-	if strings.TrimSpace(fm.Name) == "" {
+	if err := yaml.Unmarshal([]byte(rest[:endIdx]), &fm); err != nil || strings.TrimSpace(fm.Name) == "" {
 		return rawAgentMDFrontmatter{}, false
 	}
 	return fm, true
@@ -525,32 +440,27 @@ func normalizeAgentDescriptor(d AgentDescriptor) AgentDescriptor {
 	d.KickoffTemplate = strings.TrimSpace(d.KickoffTemplate)
 	d.CapabilityTags = normalizeCapabilityTags(d.CapabilityTags)
 	d.DomainRoles = normalizeCapabilityTags(d.DomainRoles)
-	d.Tools = dedupePreserveStrings(d.Tools)
+	d.Tools = mergeStringLists(d.Tools)
 
 	if d.CommandSpec != nil && d.CommandSpec.EffectiveCommand() == "" {
 		d.CommandSpec = nil
 	}
-	if d.CommandSpec != nil {
+	switch {
+	case d.CommandSpec != nil:
 		d.Style = "executable"
-	} else if d.MainAgent {
+	case d.MainAgent:
 		d.Style = "main"
-	} else {
+	default:
 		d.Style = "subagent"
 	}
-
 	if len(d.Tools) > 0 {
 		d.ReadOnly = !hasMutatingTool(d.Tools)
 	}
-
-	// Normalize DefaultRole; infer deterministically if omitted or invalid.
 	role := strings.ToLower(strings.TrimSpace(d.DefaultRole))
 	if !IsValidMemberRole(role) {
 		role = InferDefaultRoleForAgent(d.Name, d.Tools)
 	}
 	d.DefaultRole = role
-
-	// Normalize explicit DefaultPermissionPolicy if declared (never force a policy
-	// if omitted so swarm-level permission_policy inheritance remains intact).
 	if pol := strings.ToLower(strings.TrimSpace(d.DefaultPermissionPolicy)); pol != "" {
 		switch pol {
 		case schema.PermissionPolicyYOLO, schema.PermissionPolicyBoundedResearch, schema.PermissionPolicyStrict:
@@ -559,91 +469,75 @@ func normalizeAgentDescriptor(d AgentDescriptor) AgentDescriptor {
 			d.DefaultPermissionPolicy = ""
 		}
 	}
-
-	// Normalize QuotaClass; infer deterministically when omitted.
-	qc := NormalizeQuotaClass(d.QuotaClass)
-	if qc == "" {
-		qc = InferQuotaClassForAgent(d)
+	if qc := NormalizeQuotaClass(d.QuotaClass); qc != "" {
+		d.QuotaClass = qc
+	} else {
+		d.QuotaClass = InferQuotaClassForAgent(d)
 	}
-	d.QuotaClass = qc
 	return d
 }
 
 func hasMutatingTool(tools []string) bool {
-	for _, t := range tools {
+	return slices.ContainsFunc(tools, func(t string) bool {
 		switch strings.ToLower(strings.TrimSpace(t)) {
 		case "write_file", "edit_file", "run_command":
 			return true
 		}
-	}
-	return false
+		return false
+	})
 }
 
-// InferDefaultRoleForAgent maps an agent archetype name (and optional tool list)
-// to its canonical default swarm role when default_role is omitted in metadata.
-func InferDefaultRoleForAgent(agentName string, tools []string) string {
+// InferDefaultRoleForAgent maps an agent archetype name to its canonical default swarm role.
+func InferDefaultRoleForAgent(agentName string, _ []string) string {
 	ag := normalizeAgentArchetype(agentName)
+	if ag == "" {
+		return RoleWorker
+	}
+	containsAny := func(subs ...string) bool {
+		return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(ag, sub) })
+	}
 	switch {
-	case ag == "":
-		return RoleWorker
-	case ag == "dag-coordinator" || strings.Contains(ag, "coordinator"):
+	case ag == "dag-coordinator" || containsAny("coordinator"):
 		return RoleCoordinator
-	case ag == "nexum-verifier" || ag == "red-team-auditor" ||
-		strings.Contains(ag, "verifier") || strings.Contains(ag, "witness") ||
-		strings.Contains(ag, "auditor") || strings.Contains(ag, "mediator") ||
-		strings.Contains(ag, "councilor") || strings.Contains(ag, "guardian"):
+	case ag == "nexum-verifier" || ag == "red-team-auditor" || containsAny("verifier", "witness", "auditor", "mediator", "councilor", "guardian"):
 		return RoleVerifier
-	case strings.Contains(ag, "planner"):
+	case containsAny("planner"):
 		return RolePlanner
-	case strings.Contains(ag, "broker") || strings.Contains(ag, "arbiter") ||
-		strings.Contains(ag, "renegotiator") || strings.Contains(ag, "auction") ||
-		strings.Contains(ag, "dispatcher"):
+	case containsAny("broker", "arbiter", "renegotiator", "auction", "dispatcher"):
 		return RoleBroker
-	case strings.Contains(ag, "healer") || strings.Contains(ag, "salvager") || strings.Contains(ag, "liveness"):
+	case containsAny("healer", "salvager", "liveness"):
 		return RoleHealer
-	case ag == "accord-stage-architect" || strings.Contains(ag, "accord-compiler") || strings.Contains(ag, "accord_compiler"):
+	case ag == "accord-stage-architect" || containsAny("accord-compiler", "accord_compiler"):
 		return RoleAccordCompiler
-	case strings.Contains(ag, "actuator") || strings.Contains(ag, "actuation") || strings.Contains(ag, "sandbox-hw"):
+	case containsAny("actuator", "actuation", "sandbox-hw"):
 		return RoleActuator
-	case strings.Contains(ag, "operator") || strings.Contains(ag, "pacer") ||
-		strings.Contains(ag, "treasurer") || strings.Contains(ag, "merge-train") ||
-		strings.Contains(ag, "conductor") || strings.Contains(ag, "refactorer") ||
-		strings.Contains(ag, "sentinel"):
+	case containsAny("operator", "pacer", "treasurer", "merge-train", "conductor", "refactorer", "sentinel"):
 		return RoleOperator
-	case strings.Contains(ag, "incident") || strings.Contains(ag, "responder"):
-		return RoleWorker
 	default:
-		_ = tools
 		return RoleWorker
 	}
 }
 
-// InferQuotaClassForAgent derives a canonical quota_class from an AgentDescriptor's
-// command_spec, role, and declared model when quota_class is not explicitly set.
+// InferQuotaClassForAgent derives a canonical quota_class from an AgentDescriptor.
 func InferQuotaClassForAgent(d AgentDescriptor) string {
 	if d.CommandSpec != nil && d.CommandSpec.EffectiveCommand() != "" {
 		return QuotaClassZeroToken
 	}
-	modelTrim := strings.TrimSpace(d.Model)
 	if d.DefaultRole == RoleVerifier {
-		// Fast/lite witnesses pinned to Flash Lite keep their lower tier
-		// only if explicitly declared via quota_class; otherwise verifiers default to verifier class.
-		if modelTrim != "" && InferModelCostRank(modelTrim, modelTrim, modelTrim) == 1 {
+		if strings.EqualFold(d.Model, "MODEL_GEMINI_FLASH_LITE") {
 			return QuotaClassTrivial
 		}
 		return QuotaClassVerifier
 	}
-	if modelTrim != "" {
-		switch InferModelCostRank(modelTrim, modelTrim, modelTrim) {
-		case 1:
-			return QuotaClassTrivial
-		case 2:
-			return QuotaClassStandard
-		case 3:
-			return QuotaClassComplex
-		case 4:
-			return QuotaClassCritical
-		}
+	switch strings.ToUpper(strings.TrimSpace(d.Model)) {
+	case "MODEL_GEMINI_FLASH_LITE":
+		return QuotaClassTrivial
+	case "MODEL_GEMINI_4_HYDROGEN_MEDIUM", "MODEL_GEMINI_FLASH_NEXT", "MODEL_GEMINI_4_HYDROGEN_LOW", "MODEL_GEMINI_4_NEON_LOW":
+		return QuotaClassStandard
+	case "MODEL_GEMINI_PRO_NEXT", "MODEL_GEMINI_PRO_ORCHESTRATOR", "MODEL_GEMINI_4_NEON_XHIGH":
+		return QuotaClassCritical
+	case "MODEL_GEMINI_4_HYDROGEN_XHIGH", "MODEL_GEMINI_4_HYDROGEN_HIGH", "MODEL_GEMINI_4_NEON_HIGH", "MODEL_GEMINI_4_NEON_MEDIUM":
+		return QuotaClassComplex
 	}
 	switch d.DefaultRole {
 	case RoleBroker, RoleHealer, RoleOperator, RoleActuator:
@@ -668,28 +562,10 @@ func mergeStringLists(lists ...[]string) []string {
 	var out []string
 	for _, list := range lists {
 		for _, item := range list {
-			s := strings.TrimSpace(item)
-			if s != "" && !slices.Contains(out, s) {
+			if s := strings.TrimSpace(item); s != "" && !slices.Contains(out, s) {
 				out = append(out, s)
 			}
 		}
-	}
-	return out
-}
-
-func dedupePreserveStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(in))
-	for _, item := range in {
-		s := strings.TrimSpace(item)
-		if s != "" && !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }

@@ -3,7 +3,7 @@ name: swarm-then-continue
 description: >-
   Run a first-class swarm-researcher using a Nectere Nexum Swarm (swarm_mode:
   nexum) with cost-tiered workers, dual-family witnesses, and auto-settle, then
-  continue the EXACT same conversation on Gemini 4 Neon (XHigh) to critically distill
+  continue the EXACT same conversation on Gemini Pro Next to critically distill
   and finalize the executive brief.
 
 inputs:
@@ -57,36 +57,19 @@ nodes:
       2. Declare orthogonal 4-stage tapered tasks via `nex_task_create(tasks=[...])`
          with explicit `cost_tier` (`trivial`/`standard`/`complex`/`critical`)
          for Warm Recon, Crystallize, Flash Trust Execution, and Verification.
-      3. Spawn tier-matched cross-family read-only verifiers first (`start_parked: true`:
-         Anthropic `opus-low`/`opus-medium`/`opus-high` paired with Google
-         `flash-next`/`flash-next`/`hydrogen-xhigh`), then spawn cost-tiered
-         specialist workers (`micro-shard-scout` on `flash-lite` / auto-detected
-         Gemini 4 Flash Lite for atomic `<=3`-file / single-check read-only `trivial` Warm
-         Recon, `flash-next` worker pools as primary `standard` /
-         untagged Flash router & Rank-2 rung, `nexum-worker` `hydrogen-xhigh`
-         `hydrogen-high` for call-metered 40k Flash Trust
-         complex execution with Reversible Annealing [`ReadOnlyAnnealStepThreshold = 6`]
-         & WTU soft-offload `<= 45%` / `>= 80k` ctx, and `neon-xhigh`
-         for critical Crystallization offloading `<= 50%` onto 40k Flash Trust
-         while reserving `neon-xhigh` on `5k` `gemini-next-v2`
-         for Op C/D fallback; 6-bucket `DefaultFlashTrustPeerPenalty = 0.15`
-         + Op A/B/C/D cascade enforces `40%` `anthropic-wtu` worker reserve
-         `NECTERE_VERIFIER_RESERVE_PCT` and Opus `1x` vs Sonnet `2x`/`2.5x`
-         weights, and cascades 3P-exhausted `<= 2%` tasks/verifiers to
-         checkpoint-diverse Google models with auto-restore unless
-         `require_strict_cross_family: true`).
+      3. Spawn tier-matched cross-family read-only verifiers first (`start_parked: true`: `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`hydrogen-xhigh`), then cost-tiered workers (`micro-shard-scout` on `flash-lite`/Electron for `<=3`-file `trivial` recon, `flash-next` `M381` for `standard`/wide `complex`, 40k Flash Trust `M674`/`M483` + Reversible Annealing for narrow `complex`, `pro-next` `M260` for `critical` with `pro-orchestrator` `M415` reserved for Op C/D fallback, honoring `40%` `3p-wtu-daily` reserve and Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`).
       4. Park with `nex_wait(wake_mode="events")` until all tasks auto-settle,
          close cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`,
          and deliver the complete structured research brief.
 
-  - id: neon_xhigh_synthesis
-    name: Neon XHigh Session Continuation
+  - id: pro_next_synthesis
+    name: Pro Next Session Continuation
     depends_on:
       - node: swarm_research
         outcome: any
     session_mode: continue_session
     session_from: swarm_research
-    model: Gemini 4 Neon (XHigh)
+    model: Gemini Pro Next
     goal: >-
       Critically audit the completed Nectere swarm research above and deliver a
       crisp, answer-first executive brief tailored for {{inputs.audience}}.
@@ -95,7 +78,7 @@ nodes:
       or recommendations with concrete tradeoffs and next steps, and preserve
       citations and caveats.
     prompt: |
-      Switching to Gemini 4 Neon (XHigh) for critical distillation and executive
+      Switching to Gemini Pro Next for critical distillation and executive
       synthesis (upstream Nexum handoff digest: {{nodes.swarm_research.handoff_digest}},
       outcome: {{nodes.swarm_research.outcome}}).
 

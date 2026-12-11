@@ -2,8 +2,9 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/engine"
@@ -11,25 +12,18 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-// UsageBreakdownRow aliases swarm.UsageBreakdownRow for backward compatibility.
-type UsageBreakdownRow = swarm.UsageBreakdownRow
-
-// UsageReport aliases swarm.UsageReport for backward compatibility.
-type UsageReport = swarm.UsageReport
+type (
+	UsageBreakdownRow = swarm.UsageBreakdownRow
+	UsageReport       = swarm.UsageReport
+	cachedUsage       struct{ tracker *swarm.UsageTracker }
+)
 
 const (
 	maxUsageCacheEntries  = swarm.MaxUsageCacheEntries
 	usageFetchWorkers     = swarm.UsageFetchWorkers
 	usageTransitivePasses = swarm.UsageTransitivePasses
+	serverUsageTrackerKey = "__usage_tracker__"
 )
-
-const serverUsageTrackerKey = "__usage_tracker__"
-
-// cachedUsage holds the Server's fallback *swarm.UsageTracker when s.cfg.Swarms is nil,
-// preserving Server's existing struct layout in server.go with zero cross-file edits.
-type cachedUsage struct {
-	tracker *swarm.UsageTracker
-}
 
 func (s *Server) usageTracker() *swarm.UsageTracker {
 	if s != nil && s.cfg.Swarms != nil {
@@ -42,7 +36,7 @@ func (s *Server) usageTracker() *swarm.UsageTracker {
 	if s.usageCache == nil {
 		s.usageCache = make(map[string]cachedUsage)
 	}
-	if hit, ok := s.usageCache[serverUsageTrackerKey]; ok && hit.tracker != nil {
+	if hit := s.usageCache[serverUsageTrackerKey]; hit.tracker != nil {
 		return hit.tracker
 	}
 	t := swarm.NewUsageTracker()
@@ -50,150 +44,107 @@ func (s *Server) usageTracker() *swarm.UsageTracker {
 	return t
 }
 
-func (s *Server) getCachedUsage(key string) (UsageReport, bool) {
-	return s.usageTracker().GetCachedReport(key)
-}
-
-func (s *Server) putCachedUsage(key string, rep UsageReport, terminal bool) {
-	s.usageTracker().PutCachedReport(key, rep, terminal)
-}
-
-func (s *Server) getConvUsageByStep(convID string, stepCount uint32) (lsclient.TokenUsage, bool) {
-	return s.usageTracker().GetConvUsageByStep(convID, stepCount)
-}
-
 func (s *Server) putConvUsageByStep(convID string, stepCount uint32, u lsclient.TokenUsage) {
 	s.usageTracker().PutConvUsageByStep(convID, stepCount, u)
 }
 
-func (s *Server) handleSwarmUsage(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
+func addUsageSeed(seeds map[string]string, convID, label string, skipComlink bool) {
+	if convID = strings.TrimSpace(convID); convID == "" || (skipComlink && strings.HasPrefix(convID, "comlink:")) {
 		return
 	}
-	id := r.PathValue("id")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
+	if _, exists := seeds[convID]; !exists {
+		seeds[convID] = label
 	}
-	includeChildren := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("include_children")), "true") ||
-		strings.TrimSpace(r.URL.Query().Get("include_children")) == "1"
+}
 
-	terminal := snap.Status != swarm.SwarmStatusActive
+func collectSwarmUsageSeeds(seeds map[string]string, sw *swarm.SwarmSnapshot, prefix string, fixedLabel bool) {
+	if sw == nil {
+		return
+	}
+	lbl := func(suffix string) string {
+		if fixedLabel {
+			return prefix
+		}
+		return prefix + suffix
+	}
+	addUsageSeed(seeds, sw.CoordinatorConvID, lbl("@coordinator"), !fixedLabel)
+	addUsageSeed(seeds, sw.SupervisorConvID, lbl("Watchdog"), !fixedLabel)
+	for _, name := range slices.Sorted(maps.Keys(sw.Members)) {
+		if m := sw.Members[name]; m != nil {
+			addUsageSeed(seeds, m.ConversationID, lbl("@"+m.Name), !fixedLabel)
+		}
+	}
+}
+
+func (s *Server) serveUsage(w http.ResponseWriter, r *http.Request, cacheKey string, build func() (bool, map[string]string)) {
+	tracker := s.usageTracker()
+	if rep, hit := tracker.GetCachedReport(cacheKey); hit {
+		writeJSON(w, http.StatusOK, rep)
+		return
+	}
+	terminal, seeds := build()
+	writeJSON(w, http.StatusOK, tracker.AggregateCached(r.Context(), s.cfg.LS, cacheKey, terminal, seeds))
+}
+
+func (s *Server) handleSwarmUsage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	swarms, snap, ok := s.requireSwarm(w, id)
+	if !ok {
+		return
+	}
+	includeChildren := queryBool(r.URL.Query(), "include_children")
 	cacheKey := "swarm:" + id + ":" + snap.Status
 	if includeChildren {
 		cacheKey += ":tree"
 	}
-
-	seeds := make(map[string]string) // convID -> owner label (deduplicates shared inherited verifiers)
-	addSeed := func(convID, label string) {
-		convID = strings.TrimSpace(convID)
-		if convID == "" || strings.HasPrefix(convID, "comlink:") {
-			return
-		}
-		if _, exists := seeds[convID]; !exists {
-			seeds[convID] = label
-		}
-	}
-	collectSwarmSeeds := func(sw *swarm.SwarmSnapshot, prefix string) {
-		if sw == nil {
-			return
-		}
-		addSeed(sw.CoordinatorConvID, prefix+"@coordinator")
-		addSeed(sw.SupervisorConvID, prefix+"Watchdog")
-		memberNames := make([]string, 0, len(sw.Members))
-		for name := range sw.Members {
-			memberNames = append(memberNames, name)
-		}
-		sort.Strings(memberNames)
-		for _, name := range memberNames {
-			if m := sw.Members[name]; m != nil {
-				addSeed(m.ConversationID, prefix+"@"+m.Name)
+	s.serveUsage(w, r, cacheKey, func() (bool, map[string]string) {
+		terminal, seeds := snap.Status != swarm.SwarmStatusActive, make(map[string]string)
+		collectSwarmUsageSeeds(seeds, snap, "", false)
+		if includeChildren && snap.Lineage != nil {
+			visited := map[string]bool{snap.SwarmID: true}
+			for queue := slices.Clone(snap.Lineage.ChildSwarmIDs); len(queue) > 0; queue = queue[1:] {
+				cid := queue[0]
+				if cid == "" || visited[cid] {
+					continue
+				}
+				visited[cid] = true
+				if child, ok := swarms.GetSwarm(cid); ok && child != nil {
+					terminal = terminal && child.Status != swarm.SwarmStatusActive
+					collectSwarmUsageSeeds(seeds, child, cid+":", false)
+					if child.Lineage != nil {
+						queue = append(queue, child.Lineage.ChildSwarmIDs...)
+					}
+				}
 			}
 		}
-	}
-
-	collectSwarmSeeds(snap, "")
-	if includeChildren {
-		visited := map[string]bool{snap.SwarmID: true}
-		var queue []string
-		if snap.Lineage != nil {
-			queue = append(queue, snap.Lineage.ChildSwarmIDs...)
-		}
-		for len(queue) > 0 {
-			cid := queue[0]
-			queue = queue[1:]
-			if cid == "" || visited[cid] {
-				continue
-			}
-			visited[cid] = true
-			childSnap, ok := s.cfg.Swarms.GetSwarm(cid)
-			if !ok || childSnap == nil {
-				continue
-			}
-			if childSnap.Status == swarm.SwarmStatusActive {
-				terminal = false
-			}
-			collectSwarmSeeds(childSnap, cid+":")
-			if childSnap.Lineage != nil {
-				queue = append(queue, childSnap.Lineage.ChildSwarmIDs...)
-			}
-		}
-	}
-
-	rep := s.usageTracker().AggregateCached(r.Context(), s.cfg.LS, cacheKey, terminal, seeds)
-	writeJSON(w, http.StatusOK, rep)
+		return terminal, seeds
+	})
 }
 
 func (s *Server) handleRunUsage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	run, ok := s.cfg.Manager.GetRun(id)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "run not found"})
+		writeErr(w, http.StatusNotFound, "run not found")
 		return
 	}
 	terminal := run.Status != engine.RunStatusRunning && run.Status != engine.RunStatusCancelling && run.Status != engine.RunStatusPending
-	cacheKey := "run:" + id + ":" + run.Status
-
-	seeds := make(map[string]string) // convID -> stage/owner label
-	addSeed := func(convID, label string) {
-		convID = strings.TrimSpace(convID)
-		if convID == "" {
-			return
-		}
-		if _, exists := seeds[convID]; !exists {
-			seeds[convID] = label
-		}
-	}
-
-	// Preserve pipeline node order so continue_session attribution stays deterministic.
-	for _, spec := range run.Pipeline.Nodes {
-		nr := run.Nodes[spec.ID]
-		if nr == nil {
-			continue
-		}
-		label := spec.Name
-		if label == "" {
-			label = spec.ID
-		}
-		addSeed(nr.ConversationID, label)
-		if nr.NexumSwarmID != "" && s.cfg.Swarms != nil {
-			if sw, ok := s.cfg.Swarms.GetSwarm(nr.NexumSwarmID); ok && sw != nil {
-				addSeed(sw.CoordinatorConvID, label)
-				addSeed(sw.SupervisorConvID, label)
-				for _, m := range sw.Members {
-					if m != nil {
-						addSeed(m.ConversationID, label)
+	s.serveUsage(w, r, "run:"+id+":"+run.Status, func() (bool, map[string]string) {
+		seeds := make(map[string]string)
+		for _, spec := range run.Pipeline.Nodes {
+			if nr := run.Nodes[spec.ID]; nr != nil {
+				label := firstNonEmpty(spec.Name, spec.ID)
+				addUsageSeed(seeds, nr.ConversationID, label, false)
+				if nr.NexumSwarmID != "" && s.cfg.Swarms != nil {
+					if sw, ok := s.cfg.Swarms.GetSwarm(nr.NexumSwarmID); ok {
+						collectSwarmUsageSeeds(seeds, sw, label, true)
 					}
 				}
 			}
 		}
-	}
-	addSeed(run.CoordinatorConvID, "Coordinator")
-
-	rep := s.usageTracker().AggregateCached(r.Context(), s.cfg.LS, cacheKey, terminal, seeds)
-	writeJSON(w, http.StatusOK, rep)
+		addUsageSeed(seeds, run.CoordinatorConvID, "Coordinator", false)
+		return terminal, seeds
+	})
 }
 
 func (s *Server) aggregateConversationUsage(ctx context.Context, seeds map[string]string) UsageReport {

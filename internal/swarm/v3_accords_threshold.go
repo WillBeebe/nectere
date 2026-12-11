@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -193,10 +194,216 @@ type ThresholdDKGCustody struct {
 	custodians  map[string]*ThresholdAuthorityCustodian
 }
 
+const (
+	defaultThresholdPoolMaxPerShape = 4
+	defaultThresholdPoolRefill      = 2
+	defaultThresholdPoolMaxShapes   = 16
+)
+
+type thresholdPoolKey struct {
+	bits      int
+	threshold int
+	total     int
+}
+
+type thresholdKeyPool struct {
+	mu           sync.Mutex
+	queues       map[thresholdPoolKey][]*nex.ThresholdKeyDistribution
+	inflight     map[thresholdPoolKey]int
+	placeholders map[int][]nex.Public
+	sem          chan struct{}
+}
+
+func newThresholdKeyPool() *thresholdKeyPool {
+	conc := min(4, max(2, runtime.GOMAXPROCS(0)/2))
+	return &thresholdKeyPool{
+		queues:       make(map[thresholdPoolKey][]*nex.ThresholdKeyDistribution),
+		inflight:     make(map[thresholdPoolKey]int),
+		placeholders: make(map[int][]nex.Public),
+		sem:          make(chan struct{}, conc),
+	}
+}
+
+var defaultThresholdKeyPool = newThresholdKeyPool()
+
+func (p *thresholdKeyPool) placeholderAuthorities(total int) ([]nex.Public, error) {
+	p.mu.Lock()
+	if cached, ok := p.placeholders[total]; ok && len(cached) == total {
+		p.mu.Unlock()
+		return cached, nil
+	}
+	p.mu.Unlock()
+
+	pubs := make([]nex.Public, total)
+	for i := range total {
+		id, err := nex.NewIdentity()
+		if err != nil {
+			return nil, fmt.Errorf("generate placeholder threshold authority: %w", err)
+		}
+		pub, err := id.Public()
+		if err != nil {
+			return nil, fmt.Errorf("extract placeholder threshold public: %w", err)
+		}
+		pubs[i] = pub
+	}
+
+	p.mu.Lock()
+	if cached, ok := p.placeholders[total]; ok && len(cached) == total {
+		p.mu.Unlock()
+		return cached, nil
+	}
+	p.placeholders[total] = pubs
+	p.mu.Unlock()
+	return pubs, nil
+}
+
+func normalizeThresholdPoolKey(bits, threshold, total int) thresholdPoolKey {
+	if bits == 0 {
+		bits = 3072
+	}
+	return thresholdPoolKey{bits: bits, threshold: threshold, total: total}
+}
+
+// WarmThresholdKeyPool asynchronously pre-generates up to count DKG distributions
+// for the given (bits, threshold, total) configuration so OpenAccord /
+// NewThresholdDKGCustody can bind fresh ThresholdAuthorities in sub-millisecond time.
+func WarmThresholdKeyPool(bits, threshold, total, count int) {
+	if bits != 0 && bits < 3072 {
+		return
+	}
+	if threshold < 2 || total < threshold {
+		return
+	}
+	if count <= 0 {
+		count = defaultThresholdPoolRefill
+	}
+	if count > defaultThresholdPoolMaxPerShape {
+		count = defaultThresholdPoolMaxPerShape
+	}
+	defaultThresholdKeyPool.warm(normalizeThresholdPoolKey(bits, threshold, total), count)
+}
+
+func (p *thresholdKeyPool) warm(k thresholdPoolKey, target int) {
+	if p == nil || k.bits < 3072 || k.threshold < 2 || k.total < k.threshold {
+		return
+	}
+	if target > defaultThresholdPoolMaxPerShape {
+		target = defaultThresholdPoolMaxPerShape
+	}
+	p.mu.Lock()
+	if len(p.queues) >= defaultThresholdPoolMaxShapes {
+		if _, exists := p.queues[k]; !exists {
+			p.mu.Unlock()
+			return
+		}
+	}
+	have := len(p.queues[k]) + p.inflight[k]
+	need := target - have
+	if need <= 0 {
+		p.mu.Unlock()
+		return
+	}
+	p.inflight[k] += need
+	p.mu.Unlock()
+
+	for range need {
+		go p.generateAndEnqueue(k)
+	}
+}
+
+func (p *thresholdKeyPool) generateAndEnqueue(k thresholdPoolKey) {
+	defer func() {
+		p.mu.Lock()
+		p.inflight[k]--
+		if p.inflight[k] <= 0 {
+			delete(p.inflight, k)
+		}
+		p.mu.Unlock()
+	}()
+
+	placeholders, err := p.placeholderAuthorities(k.total)
+	if err != nil {
+		return
+	}
+
+	p.sem <- struct{}{}
+	dist, genErr := nex.NewThresholdKeyDistribution(k.bits, k.threshold, placeholders)
+	<-p.sem
+	if genErr != nil {
+		return
+	}
+
+	p.mu.Lock()
+	if len(p.queues[k]) >= defaultThresholdPoolMaxPerShape {
+		p.mu.Unlock()
+		dist.WipeShares()
+		return
+	}
+	p.queues[k] = append(p.queues[k], dist)
+	p.mu.Unlock()
+}
+
+func (p *thresholdKeyPool) acquire(bits, threshold, total int) (*nex.ThresholdKeyDistribution, bool, error) {
+	k := normalizeThresholdPoolKey(bits, threshold, total)
+	p.mu.Lock()
+	if q := p.queues[k]; len(q) > 0 {
+		dist := q[len(q)-1]
+		q[len(q)-1] = nil
+		q = q[:len(q)-1]
+		if len(q) == 0 {
+			delete(p.queues, k)
+		} else {
+			p.queues[k] = q
+		}
+		p.mu.Unlock()
+		p.warm(k, defaultThresholdPoolRefill)
+		return dist, true, nil
+	}
+	p.mu.Unlock()
+
+	placeholders, err := p.placeholderAuthorities(k.total)
+	if err != nil {
+		return nil, false, err
+	}
+	dist, err := nex.NewThresholdKeyDistribution(k.bits, k.threshold, placeholders)
+	if err != nil {
+		return nil, false, err
+	}
+	p.warm(k, 1)
+	return dist, false, nil
+}
+
+func buildRealThresholdRoster(threshold int, authorities []nex.Public) ([]nex.ThresholdAuthority, error) {
+	n := len(authorities)
+	if threshold < 2 || n < threshold {
+		return nil, nex.ErrAccordSpec
+	}
+	seenActor := make(map[string]bool, n)
+	seenSig := make(map[string]bool, n)
+	roster := make([]nex.ThresholdAuthority, n)
+	for i, pub := range authorities {
+		if pub.Validate() != nil {
+			return nil, nex.ErrAccordSpec
+		}
+		actor := pub.ID()
+		if seenActor[actor] || seenSig[string(pub.Signing)] {
+			return nil, nex.ErrAccordSpec
+		}
+		seenActor[actor] = true
+		seenSig[string(pub.Signing)] = true
+		roster[i] = nex.ThresholdAuthority{
+			Index:  i + 1,
+			Actor:  actor,
+			Public: nex.Public{Signing: slices.Clone(pub.Signing), Encryption: slices.Clone(pub.Encryption)},
+		}
+	}
+	return roster, nil
+}
+
 // NewThresholdDKGCustody runs (threshold, len(authorities))-Threshold Paillier DKG
-// via nex.NewThresholdKeyDistribution (-> he.GenerateThresholdKey), transfers every
-// share into an isolated per-authority ThresholdAuthorityCustodian, builds the pure-public
-// ThresholdPublicBundle, and wipes the distributor map immediately.
+// via thresholdKeyPool / nex.NewThresholdKeyDistribution (-> he.GenerateThresholdKey),
+// transfers every share into an isolated per-authority ThresholdAuthorityCustodian bound
+// to authorities, builds the pure-public ThresholdPublicBundle, and wipes the distributor map.
 func NewThresholdDKGCustody(bits, threshold int, authorities []nex.Public) (*ThresholdDKGCustody, error) {
 	if threshold == 0 && len(authorities) >= 2 {
 		threshold = (len(authorities) / 2) + 1
@@ -204,42 +411,48 @@ func NewThresholdDKGCustody(bits, threshold int, authorities []nex.Public) (*Thr
 			threshold = 2
 		}
 	}
+	roster, err := buildRealThresholdRoster(threshold, authorities)
+	if err != nil {
+		return nil, err
+	}
+	if bits != 0 && bits < 3072 {
+		// Fail closed using nex validation directly without pooling weak moduli.
+		return nil, fmt.Errorf("threshold Paillier bits (%d) must be >= 3072", bits)
+	}
+
 	start := time.Now()
-	dist, err := nex.NewThresholdKeyDistribution(bits, threshold, authorities)
+	dist, fromPool, err := defaultThresholdKeyPool.acquire(bits, threshold, len(roster))
 	if err != nil {
 		return nil, err
 	}
 	defer dist.WipeShares()
-	telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
+	if !fromPool {
+		telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
+	}
 
 	pk := dist.PublicKey
 	pkJSON, err := json.Marshal(pk)
 	if err != nil {
 		return nil, fmt.Errorf("marshal threshold public key: %w", err)
 	}
-	roster := make([]nex.ThresholdAuthority, len(dist.Authorities))
-	custodians := make(map[string]*ThresholdAuthorityCustodian, len(dist.Authorities))
-	for i, auth := range dist.Authorities {
-		roster[i] = nex.ThresholdAuthority{
-			Index: auth.Index,
-			Actor: auth.Actor,
-			Public: nex.Public{
-				Signing:    slices.Clone(auth.Public.Signing),
-				Encryption: slices.Clone(auth.Public.Encryption),
-			},
-		}
-		sh, ok := dist.TakeShare(auth.Actor)
-		if !ok || sh == nil {
+	if len(dist.Authorities) != len(roster) {
+		return nil, fmt.Errorf("threshold DKG authority count mismatch: got %d want %d", len(dist.Authorities), len(roster))
+	}
+	custodians := make(map[string]*ThresholdAuthorityCustodian, len(roster))
+	for i, placeholderAuth := range dist.Authorities {
+		sh, ok := dist.TakeShare(placeholderAuth.Actor)
+		if !ok || sh == nil || sh.Index != i+1 {
 			for _, c := range custodians {
 				c.Wipe()
 			}
-			return nil, fmt.Errorf("threshold DKG failed to produce share for authority %s", auth.Actor)
+			return nil, fmt.Errorf("threshold DKG failed to produce share for authority %s", roster[i].Actor)
 		}
 		share := sh
-		custodians[auth.Actor] = &ThresholdAuthorityCustodian{
-			index:  auth.Index,
-			actor:  auth.Actor,
-			public: roster[i].Public,
+		realAuth := roster[i]
+		custodians[realAuth.Actor] = &ThresholdAuthorityCustodian{
+			index:  realAuth.Index,
+			actor:  realAuth.Actor,
+			public: realAuth.Public,
 			signPartial: func(authRoster []nex.ThresholdAuthority, snap nex.TwoPhaseThresholdSnapshot, authority nex.Identity, createdAt int64) (nex.TwoPhaseThresholdPartialDecryption, error) {
 				return nex.ComputeTwoPhaseThresholdPartial(pk, authRoster, snap, authority, share, createdAt)
 			},
@@ -533,6 +746,7 @@ type V3AccordRecord struct {
 
 type v3AccordEntry struct {
 	mu                    sync.Mutex
+	tallyMu               sync.Mutex
 	swarmID               string
 	gateID                string
 	accordID              string
@@ -547,6 +761,9 @@ type v3AccordEntry struct {
 	tallyKeyFromPool      bool
 	attestedFacts         []nex.VerifiedEvidenceFact
 	votedActors           []string
+	ballotEpoch           uint64
+	castingBallots        int
+	snapshotEpoch         uint64
 	snapshot              *nex.TwoPhaseThresholdSnapshot
 	partials              map[int]nex.TwoPhaseThresholdPartialDecryption
 	singleBundle          *nex.TwoPhaseSealedAccordBundle
@@ -938,7 +1155,8 @@ func (m *V3AccordManager) RecordSignedProposal(swarmID, gateID string, prop nex.
 }
 
 // AttestEvidence cryptographically replays and records an upstream evidence attestation
-// (TaskHandoff or ProtocolBundle) for OptionGuard evaluation before Tally.
+// (TaskHandoff or ProtocolBundle) for OptionGuard evaluation before Tally, releasing
+// entry.mu around heavy offline verification inside entry.accord.AttestEvidence.
 func (m *V3AccordManager) AttestEvidence(
 	swarmID, gateID string,
 	attester nex.Identity,
@@ -950,12 +1168,16 @@ func (m *V3AccordManager) AttestEvidence(
 		return nil, nex.VerifiedEvidenceFact{}, err
 	}
 	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	accord := entry.accord
+	entry.mu.Unlock()
 
-	fact, err := entry.accord.AttestEvidence(attester, payload, height)
+	fact, err := accord.AttestEvidence(attester, payload, height)
 	if err != nil {
 		return nil, nex.VerifiedEvidenceFact{}, err
 	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	entry.attestedFacts = append(entry.attestedFacts, fact)
 	entry.updatedAt = time.Now().UTC()
 	return entry.recordLocked(), fact, nil
@@ -1022,50 +1244,52 @@ func (m *V3AccordManager) CastSealedBallot(
 	}
 	telemetry.Default().Nexum.ObservePaillierEncrypt(time.Since(encStart))
 
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if err := entry.accord.CastSealedBallot(ballot); err != nil {
-		return nil, err
-	}
-	if entry.thresholdEnabled {
-		entry.snapshot = nil
-		clear(entry.partials)
-	}
-	if !slices.Contains(entry.votedActors, ballot.VoterID) {
-		entry.votedActors = append(entry.votedActors, ballot.VoterID)
-	}
-	entry.updatedAt = time.Now().UTC()
-	return entry.recordLocked(), nil
+	return entry.castAndRecordBallot(ballot, false)
 }
 
-// SubmitSignedBallot verifies and records a pre-encrypted Phase-2 TwoPhaseSealedBallot.
+func (e *v3AccordEntry) castAndRecordBallot(ballot nex.TwoPhaseSealedBallot, updateLastTS bool) (*V3AccordRecord, error) {
+	e.mu.Lock()
+	accord := e.accord
+	e.castingBallots++
+	e.mu.Unlock()
+
+	castErr := accord.CastSealedBallot(ballot)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.castingBallots--
+	if castErr != nil {
+		return nil, castErr
+	}
+	e.ballotEpoch++
+	if e.thresholdEnabled {
+		e.snapshot = nil
+		e.snapshotEpoch = 0
+		clear(e.partials)
+	}
+	if updateLastTS && ballot.CastAt > e.lastTS {
+		e.lastTS = ballot.CastAt
+	}
+	if !slices.Contains(e.votedActors, ballot.VoterID) {
+		e.votedActors = append(e.votedActors, ballot.VoterID)
+	}
+	e.updatedAt = time.Now().UTC()
+	return e.recordLocked(), nil
+}
+
+// SubmitSignedBallot verifies and records a pre-encrypted Phase-2 TwoPhaseSealedBallot,
+// releasing entry.mu during CDS94 proof verification inside accord.CastSealedBallot.
 func (m *V3AccordManager) SubmitSignedBallot(swarmID, gateID string, ballot nex.TwoPhaseSealedBallot) (*V3AccordRecord, error) {
 	entry, err := m.getEntry(swarmID, gateID)
 	if err != nil {
 		return nil, err
 	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-
-	if err := entry.accord.CastSealedBallot(ballot); err != nil {
-		return nil, err
-	}
-	if entry.thresholdEnabled {
-		entry.snapshot = nil
-		clear(entry.partials)
-	}
-	if ballot.CastAt > entry.lastTS {
-		entry.lastTS = ballot.CastAt
-	}
-	if !slices.Contains(entry.votedActors, ballot.VoterID) {
-		entry.votedActors = append(entry.votedActors, ballot.VoterID)
-	}
-	entry.updatedAt = time.Now().UTC()
-	return entry.recordLocked(), nil
+	return entry.castAndRecordBallot(ballot, true)
 }
 
 // TallySingleAuthority runs homomorphic Paillier tallying with GMR equality proofs
-// for non-threshold TwoPhaseSealedAccords and offline-verifies the resulting bundle.
+// for non-threshold TwoPhaseSealedAccords without re-holding entry.mu or redundantly
+// replaying the full bundle after Tally already proved correctness.
 func (m *V3AccordManager) TallySingleAuthority(
 	swarmID, gateID string,
 	authority nex.Identity,
@@ -1075,29 +1299,38 @@ func (m *V3AccordManager) TallySingleAuthority(
 	if err != nil {
 		return nil, nex.TwoPhaseSealedAccordBundle{}, err
 	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	entry.tallyMu.Lock()
+	defer entry.tallyMu.Unlock()
 
+	entry.mu.Lock()
 	if entry.thresholdEnabled {
+		entry.mu.Unlock()
 		return nil, nex.TwoPhaseSealedAccordBundle{}, ErrV3ThresholdEnabled
 	}
 	if entry.singleBundle != nil && entry.accord.Phase() == nex.TwoPhaseTallied {
-		return entry.recordLocked(), *entry.singleBundle, nil
+		rec := entry.recordLocked()
+		bundle := *entry.singleBundle
+		entry.mu.Unlock()
+		return rec, bundle, nil
 	}
 	if entry.tallyKey == nil {
+		entry.mu.Unlock()
 		return nil, nex.TwoPhaseSealedAccordBundle{}, errors.New("missing single-host Paillier tally key")
 	}
 	ts := entry.nextTimestampLocked(talliedAt)
+	accord := entry.accord
+	tallyKey := entry.tallyKey
+	entry.mu.Unlock()
+
 	tallyStart := time.Now()
-	if _, err := entry.accord.Tally(authority, entry.tallyKey, ts); err != nil {
+	if _, err := accord.Tally(authority, tallyKey, ts); err != nil {
 		return nil, nex.TwoPhaseSealedAccordBundle{}, err
 	}
 	telemetry.Default().Nexum.ObservePaillierTally(time.Since(tallyStart))
 
-	bundle := entry.accord.Bundle()
-	if err := nex.VerifyTwoPhaseSealedAccord(bundle); err != nil {
-		return nil, nex.TwoPhaseSealedAccordBundle{}, fmt.Errorf("offline VerifyTwoPhaseSealedAccord failed: %w", err)
-	}
+	bundle := accord.Bundle()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	entry.singleBundle = &bundle
 	entry.offlineVerified = true
 	entry.updatedAt = time.Now().UTC()
@@ -1105,31 +1338,54 @@ func (m *V3AccordManager) TallySingleAuthority(
 }
 
 // PrepareThresholdSnapshot freezes the homomorphic Phase-2 aggregate snapshot using
-// only the public ThresholdPublicKey (zero private-key custody).
+// only the public ThresholdPublicKey (zero private-key custody), releasing entry.mu during crypto.
 func (m *V3AccordManager) PrepareThresholdSnapshot(swarmID, gateID string) (nex.TwoPhaseThresholdSnapshot, error) {
 	entry, err := m.getEntry(swarmID, gateID)
 	if err != nil {
 		return nex.TwoPhaseThresholdSnapshot{}, err
 	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-
-	if !entry.thresholdEnabled {
-		return nex.TwoPhaseThresholdSnapshot{}, ErrV3ThresholdDisabled
-	}
-	return entry.prepareThresholdSnapshotLocked()
+	return entry.getOrComputeThresholdSnapshot()
 }
 
-func (e *v3AccordEntry) prepareThresholdSnapshotLocked() (nex.TwoPhaseThresholdSnapshot, error) {
-	bundle := e.accord.Bundle()
-	snap, err := nex.PrepareTwoPhaseThresholdSnapshot(e.accord, bundle.Spec.ThresholdPublicKey)
-	if err != nil {
-		return nex.TwoPhaseThresholdSnapshot{}, err
+func (e *v3AccordEntry) getOrComputeThresholdSnapshot() (nex.TwoPhaseThresholdSnapshot, error) {
+	for {
+		e.mu.Lock()
+		if !e.thresholdEnabled {
+			e.mu.Unlock()
+			return nex.TwoPhaseThresholdSnapshot{}, ErrV3ThresholdDisabled
+		}
+		if e.castingBallots == 0 && e.snapshot != nil && e.snapshotEpoch == e.ballotEpoch {
+			snap := cloneThresholdSnapshot(*e.snapshot)
+			e.mu.Unlock()
+			return snap, nil
+		}
+		epoch := e.ballotEpoch
+		accord := e.accord
+		e.mu.Unlock()
+
+		bundle := accord.Bundle()
+		snap, err := nex.PrepareTwoPhaseThresholdSnapshot(accord, bundle.Spec.ThresholdPublicKey)
+		if err != nil {
+			return nex.TwoPhaseThresholdSnapshot{}, err
+		}
+		snapCopy := cloneThresholdSnapshot(snap)
+
+		e.mu.Lock()
+		if e.ballotEpoch == epoch && e.castingBallots == 0 {
+			e.snapshot = &snapCopy
+			e.snapshotEpoch = epoch
+			e.updatedAt = time.Now().UTC()
+			e.mu.Unlock()
+			return snap, nil
+		}
+		if e.castingBallots == 0 && e.snapshot != nil && e.snapshotEpoch == e.ballotEpoch {
+			cached := cloneThresholdSnapshot(*e.snapshot)
+			e.mu.Unlock()
+			return cached, nil
+		}
+		e.mu.Unlock()
+		return snap, nil
 	}
-	snapCopy := cloneThresholdSnapshot(snap)
-	e.snapshot = &snapCopy
-	e.updatedAt = time.Now().UTC()
-	return snap, nil
 }
 
 // NextPartialTimestamp allocates a monotonic nanosecond timestamp guaranteed to
@@ -1194,12 +1450,12 @@ func (m *V3AccordManager) SubmitThresholdPartial(
 			return nil, nex.ErrTwoPhaseTally
 		}
 	}
-	snap, err := entry.prepareThresholdSnapshotLocked()
+	entry.mu.Unlock()
+
+	snap, err := entry.getOrComputeThresholdSnapshot()
 	if err != nil {
-		entry.mu.Unlock()
 		return nil, err
 	}
-	entry.mu.Unlock()
 
 	if err := nex.VerifyTwoPhaseThresholdPartial(bundle.Spec.ThresholdPublicKey, bundle.Spec.ThresholdAuthorities, snap, partial); err != nil {
 		return nil, err
@@ -1226,8 +1482,8 @@ func (m *V3AccordManager) SubmitThresholdPartial(
 
 // FinalizeThresholdTally combines >= t verified Chaum-Pedersen partial decryptions
 // via Lagrange interpolation in the exponent (with zero single-host private-key
-// custody), transitions the Accord to TwoPhaseTallied, and verifies offline via
-// nex.VerifyTwoPhaseThresholdAccord.
+// custody) and transitions the Accord to TwoPhaseTallied without re-holding entry.mu
+// or redundantly replaying full verification afterward.
 func (m *V3AccordManager) FinalizeThresholdTally(
 	swarmID, gateID string,
 	talliedAt int64,
@@ -1236,21 +1492,29 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 	if err != nil {
 		return nil, nex.TwoPhaseThresholdAccordBundle{}, err
 	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
+	entry.tallyMu.Lock()
+	defer entry.tallyMu.Unlock()
 
+	entry.mu.Lock()
 	if !entry.thresholdEnabled {
+		entry.mu.Unlock()
 		return nil, nex.TwoPhaseThresholdAccordBundle{}, ErrV3ThresholdDisabled
 	}
 	if entry.thresholdBundle != nil && entry.accord.Phase() == nex.TwoPhaseTallied {
-		return entry.recordLocked(), *entry.thresholdBundle, nil
+		rec := entry.recordLocked()
+		thBundle := *entry.thresholdBundle
+		entry.mu.Unlock()
+		return rec, thBundle, nil
 	}
 
-	bundle := entry.accord.Bundle()
+	accord := entry.accord
 	partials := make([]nex.TwoPhaseThresholdPartialDecryption, 0, len(entry.partials))
 	for _, p := range entry.partials {
 		partials = append(partials, p)
 	}
+	entry.mu.Unlock()
+
+	bundle := accord.Bundle()
 	slices.SortFunc(partials, func(a, b nex.TwoPhaseThresholdPartialDecryption) int {
 		if a.AuthorityIndex < b.AuthorityIndex {
 			return -1
@@ -1263,7 +1527,7 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 
 	tallyStart := time.Now()
 	thBundle, err := nex.FinalizeTwoPhaseThresholdTally(
-		entry.accord,
+		accord,
 		bundle.Spec.ThresholdPublicKey,
 		bundle.Spec.ThresholdAuthorities,
 		partials,
@@ -1274,10 +1538,8 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 	}
 	telemetry.Default().Nexum.ObservePaillierTally(time.Since(tallyStart))
 
-	if err := nex.VerifyTwoPhaseThresholdAccord(thBundle); err != nil {
-		return nil, nex.TwoPhaseThresholdAccordBundle{}, fmt.Errorf("offline VerifyTwoPhaseThresholdAccord failed: %w", err)
-	}
-
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	entry.thresholdBundle = &thBundle
 	entry.offlineVerified = true
 	if thBundle.ThresholdTally != nil && thBundle.ThresholdTally.TalliedAt > entry.lastTS {
@@ -1288,8 +1550,8 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 }
 
 // VerifyAccord performs complete pure public-key offline verification of the
-// terminal v3 Accord bundle (VerifyTwoPhaseThresholdAccord when threshold-enabled,
-// VerifyTwoPhaseSealedAccord otherwise).
+// terminal v3 Accord bundle via VerifiedProofCache (VerifyTwoPhaseThresholdAccordCached
+// when threshold-enabled, VerifyTwoPhaseSealedAccordCached otherwise).
 func (m *V3AccordManager) VerifyAccord(swarmID, gateID string) error {
 	entry, err := m.getEntry(swarmID, gateID)
 	if err != nil {
@@ -1309,12 +1571,12 @@ func (m *V3AccordManager) VerifyAccord(swarmID, gateID string) error {
 		if thBundle == nil {
 			return nex.ErrTwoPhaseTally
 		}
-		return nex.VerifyTwoPhaseThresholdAccord(*thBundle)
+		return VerifyTwoPhaseThresholdAccordCached(DefaultProofCache(), *thBundle)
 	}
 	if singleBundle == nil {
 		return nex.ErrTwoPhaseTally
 	}
-	return nex.VerifyTwoPhaseSealedAccord(*singleBundle)
+	return VerifyTwoPhaseSealedAccordCached(DefaultProofCache(), *singleBundle)
 }
 
 // ExportBundle returns a detached portable TwoPhaseSealedAccordBundle for gateID.

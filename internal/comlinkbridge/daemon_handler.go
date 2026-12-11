@@ -3,16 +3,23 @@ package comlinkbridge
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -21,7 +28,30 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const defaultChildCompletionPollInterval = 200 * time.Millisecond
+const (
+	defaultChildCompletionPollInterval = 200 * time.Millisecond
+	defaultChildCompletionIdleInterval = 30 * time.Second
+	activeSwarmStatsCacheTTL           = 2 * time.Second
+)
+
+func readProcessTotalMemBytes() uint64 {
+	var samples [1]metrics.Sample
+	samples[0].Name = "/memory/classes/total:bytes"
+	metrics.Read(samples[:])
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		return samples[0].Value.Uint64()
+	}
+	return 0
+}
+
+type activeSwarmStatsCache struct {
+	fingerprint   uint64
+	activeCount   int
+	activeWorkers int
+	allConvs      []string
+	workspaceDirs []string
+	capturedAt    time.Time
+}
 
 // InboundDaemonOptions configures how InboundDaemonHandler binds Comlink v2
 // protocol frames onto a local *swarm.Manager and optional git/task handlers.
@@ -61,6 +91,7 @@ type InboundDaemonOptions struct {
 
 	OnInboundTaskDispatch      func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundReviewRequest     func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnInboundTaskCancel        func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
 	OnInboundAccordVoteRequest func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
 	OnInboundBoardDelta        func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
 	OnRemoteArtifactReceived   func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
@@ -100,24 +131,31 @@ type InboundDaemonHandler struct {
 	taskTimeout      time.Duration
 	waitPollInterval time.Duration
 	execSem          chan struct{}
+	hostMetrics      *HostMetricsCollector
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
 	execWG     sync.WaitGroup
 
-	mu              sync.Mutex
-	seenLocalNonces map[string]time.Time
-	localChildren   map[string]*RemoteChildRecord
-	returning       map[string]bool
-	inFlightExecs   map[inboundExecKey]bool
-	completedExecs  map[inboundExecKey]time.Time
-	activeCascades  map[string]struct{}
-	activeWorktrees map[string]activeRemoteWorktree
-	repoDirCache    map[string]string
-	execParentStop  func() bool
-	watchCancel     context.CancelFunc
-	watchWG         sync.WaitGroup
-	closed          bool
+	mu                sync.Mutex
+	seenLocalNonces   map[string]time.Time
+	localChildren     map[string]*RemoteChildRecord
+	returning         map[string]bool
+	inFlightExecs     map[inboundExecKey]bool
+	activeRuns        map[inboundExecKey]*inboundRunHandle
+	completedExecs    map[inboundExecKey]time.Time
+	activeCascades    map[string]struct{}
+	activeWorktrees   map[string]activeRemoteWorktree
+	repoDirCache      map[string]string
+	lastModelWarmAt   time.Time
+	modelWarmInFlight bool
+	activeStatsCache  activeSwarmStatsCache
+	execParentStop    func() bool
+	watchCancel       context.CancelFunc
+	watchNotify       chan struct{}
+	watchPollCount    atomic.Int64
+	watchWG           sync.WaitGroup
+	closed            bool
 }
 
 type activeRemoteWorktree struct {
@@ -141,6 +179,15 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		}
 	}
 	gitRemote := strings.TrimSpace(opts.GitRemote)
+	if len(opts.AllowedRootAuthorityPubs) == 0 {
+		if rawRoots := strings.TrimSpace(os.Getenv(EnvAllowedRootPubs)); rawRoots != "" {
+			if parsedRoots, rErr := ParseAllowedRootPubs(rawRoots); rErr == nil && len(parsedRoots) > 0 {
+				opts.AllowedRootAuthorityPubs = parsedRoots
+			} else if rErr != nil {
+				log.Printf("[comlinkbridge/daemon] invalid %s (%v); continuing with empty root authority pins", EnvAllowedRootPubs, rErr)
+			}
+		}
+	}
 	clock := opts.Clock
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
@@ -150,6 +197,17 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		maxActive = 1
 	}
 	execCtx, execCancel := context.WithCancel(context.Background())
+	diskPath := strings.TrimSpace(opts.DataDir)
+	if diskPath == "" {
+		diskPath = strings.TrimSpace(opts.DefaultGitDir)
+	}
+	metrics := NewHostMetricsCollector(HostMetricsOptions{
+		DiskPath:         diskPath,
+		DefaultGitDir:    strings.TrimSpace(opts.DefaultGitDir),
+		RepoSearchRoots:  RepoSearchRootsFromEnv(),
+		PermissionPolicy: strings.TrimSpace(opts.PermissionPolicy),
+		NowFn:            clock,
+	})
 	h := &InboundDaemonHandler{
 		swarms:           swarms,
 		fed:              fed,
@@ -160,21 +218,25 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		taskTimeout:      inboundTaskTimeoutFromEnv(opts.TaskTimeout),
 		waitPollInterval: inboundWaitPollInterval(opts.WaitPollInterval),
 		execSem:          make(chan struct{}, maxActive),
+		hostMetrics:      metrics,
 		execCtx:          execCtx,
 		execCancel:       execCancel,
 		seenLocalNonces:  make(map[string]time.Time),
 		localChildren:    make(map[string]*RemoteChildRecord),
 		returning:        make(map[string]bool),
 		inFlightExecs:    make(map[inboundExecKey]bool),
+		activeRuns:       make(map[inboundExecKey]*inboundRunHandle),
 		completedExecs:   make(map[inboundExecKey]time.Time),
 		activeCascades:   make(map[string]struct{}),
 		activeWorktrees:  make(map[string]activeRemoteWorktree),
+		watchNotify:      make(chan struct{}, 1),
 	}
 	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.statePath == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
 			return nil, fmt.Errorf("configure federation state dir: %w", err)
 		}
 	}
+	metrics.WarmAsync(h.launchAsync)
 	return h, nil
 }
 
@@ -224,9 +286,22 @@ func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	h.StartWatcher(ctx)
 }
 
-// StartWatcher launches the background watcher that streams RemoteChildProofArchive
-// + child_rollup_return back to the parent peer when an inbound remote child swarm
-// reaches a terminal status (completed / cancelled / pruned).
+// notifyWatcher wakes the event-driven child completion watcher immediately.
+func (h *InboundDaemonHandler) notifyWatcher() {
+	if h == nil || h.watchNotify == nil {
+		return
+	}
+	select {
+	case h.watchNotify <- struct{}{}:
+	default:
+	}
+}
+
+// StartWatcher launches the event-driven background watcher that streams
+// RemoteChildProofArchive + child_rollup_return back to the parent peer when an
+// inbound remote child swarm reaches a terminal status (completed / cancelled / pruned).
+// When zero active inbound children exist, the watcher parks on watchNotify with a
+// 30s safety sweep instead of polling at 5Hz.
 func (h *InboundDaemonHandler) StartWatcher(parent context.Context) {
 	if h == nil || h.opts.CompletionPollInterval < 0 {
 		return
@@ -243,6 +318,10 @@ func (h *InboundDaemonHandler) StartWatcher(parent context.Context) {
 		h.mu.Unlock()
 		return
 	}
+	if h.watchNotify == nil {
+		h.watchNotify = make(chan struct{}, 1)
+	}
+	notifyCh := h.watchNotify
 	ctx, cancel := context.WithCancel(parent)
 	h.watchCancel = cancel
 	h.mu.Unlock()
@@ -250,14 +329,47 @@ func (h *InboundDaemonHandler) StartWatcher(parent context.Context) {
 	h.watchWG.Add(1)
 	go func() {
 		defer h.watchWG.Done()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		activeCount := h.pollCompletedInboundChildren(ctx)
+		nextWait := defaultChildCompletionIdleInterval
+		if activeCount > 0 {
+			nextWait = interval
+		}
+		timer := time.NewTimer(nextWait)
+		defer func() {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}()
+		resetTimer := func(d time.Duration) {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(d)
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				h.pollCompletedInboundChildren(ctx)
+			case <-notifyCh:
+				activeCount = h.pollCompletedInboundChildren(ctx)
+				if activeCount > 0 {
+					resetTimer(interval)
+				} else {
+					resetTimer(defaultChildCompletionIdleInterval)
+				}
+			case <-timer.C:
+				activeCount = h.pollCompletedInboundChildren(ctx)
+				if activeCount > 0 {
+					timer.Reset(interval)
+				} else {
+					timer.Reset(defaultChildCompletionIdleInterval)
+				}
 			}
 		}
 	}()
@@ -312,28 +424,29 @@ func (h *InboundDaemonHandler) Close() {
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:         h.HandleTaskDispatch,
-		OnReviewRequest:        h.HandleReviewRequest,
-		OnWorkReportCodeSync:   h.HandleWorkReportCodeSync,
-		OnChildSwarmDispatch:   h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:      h.HandleChildSwarmPrune,
-		OnChildRollupReturn:    h.HandleChildRollupReturn,
-		OnBlackboardPromote:    h.HandleBlackboardPromote,
-		OnAccordVoteRequest:    h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:     h.HandleAccordVoteSubmit,
-		OnBoardDelta:           h.HandleBoardDelta,
-		OnHostCapacity:         h.HandleHostCapacity,
-		OnRemoteTokenUsage:     h.HandleRemoteTokenUsage,
+		OnTaskDispatch:          h.HandleTaskDispatch,
+		OnReviewRequest:         h.HandleReviewRequest,
+		OnTaskCancel:            h.HandleTaskCancel,
+		OnWorkReportCodeSync:    h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:    h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:       h.HandleChildSwarmPrune,
+		OnChildRollupReturn:     h.HandleChildRollupReturn,
+		OnBlackboardPromote:     h.HandleBlackboardPromote,
+		OnAccordVoteRequest:     h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:      h.HandleAccordVoteSubmit,
+		OnBoardDelta:            h.HandleBoardDelta,
+		OnHostCapacity:          h.HandleHostCapacity,
+		OnRemoteTokenUsage:      h.HandleRemoteTokenUsage,
 		OnRepoSyncProbe:         h.HandleRepoSyncProbe,
 		OnRepoSyncProbeWithURIs: h.HandleRepoSyncProbeWithURIs,
-		OnTransferComplete:     h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:    h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:  h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:     h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:  h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:  h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline: h.HandleWorkspacePeerOffline,
-		OnPeerProfile:          h.HandlePeerProfile,
+		OnTransferComplete:      h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:     h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:   h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:      h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:   h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:   h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline:  h.HandleWorkspacePeerOffline,
+		OnPeerProfile:           h.HandlePeerProfile,
 	}
 }
 
@@ -354,48 +467,952 @@ func (h *InboundDaemonHandler) ListFederationPeers(ctx context.Context, req swar
 	return h.fed.ListFederationPeers(ctx, req)
 }
 
-// LocalCapacity computes live daemon HostCapacity from *swarm.Manager for host_hello
-// and 15s host_heartbeat advertisements.
-func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
-	maxLocal := swarm.MaxLocalActiveFromEnv()
-	var memStats runtime.MemStats
-	runtime.ReadMemStats(&memStats)
-	capInfo := HostCapacity{
-		MaxLocalWorkers: maxLocal,
-		FreeSlots:       maxLocal,
-		RSSBytes:        memStats.Sys,
-		WakeP95Ms:       estimateDurationHistP95Ms(telemetry.Default().Wake.Snapshot().WakeToStep),
-		RoleHint:        strings.TrimSpace(os.Getenv(EnvHostRoleHint)),
-		UpdatedAt:       time.Now().UTC(),
+const (
+	defaultHostMetricsTTL   = 5 * time.Second
+	defaultHostRepoTTL      = 60 * time.Second
+	defaultGoEnvTTL         = 5 * time.Minute
+	maxWarmRepoFingerprints = 8
+	maxHostMetricRepoScan   = 16
+)
+
+type osHostMetrics struct {
+	CPUCores                  int
+	Load1mMilli               int64
+	CPUIdlePct                int
+	CPUPressureSomeAvg10Milli int64
+	MemTotalBytes             uint64
+	MemAvailBytes             uint64
+	SwapUsedBytes             uint64
+	DiskFreeBytes             uint64
+}
+
+type procStatCPUSample struct {
+	valid bool
+	total uint64
+	idle  uint64
+}
+
+// HostMetricsSnapshot captures OS resource telemetry, unified Go cache health,
+// advertised execution tools, and warm repository fingerprints.
+type HostMetricsSnapshot struct {
+	CPUCores                  int
+	Load1mMilli               int64
+	CPUIdlePct                int
+	CPUPressureSomeAvg10Milli int64
+	MemTotalBytes             uint64
+	MemAvailBytes             uint64
+	SwapUsedBytes             uint64
+	DiskFreeBytes             uint64
+	GoCacheWarm               bool
+	WarmRepoFingerprints      []string
+	AvailableTools            []string
+	CollectedAt               time.Time
+}
+
+// HostMetricsOptions configures HostMetricsCollector TTL caching and test probes.
+type HostMetricsOptions struct {
+	TTL                    time.Duration // defaults to 5s
+	RepoTTL                time.Duration // defaults to 60s
+	DiskPath               string
+	DefaultGitDir          string
+	ExtraRepoDirs          []string
+	RepoSearchRoots        []string
+	DisableDefaultRepoScan bool
+	PermissionPolicy       string
+	ProcRoot               string // Linux procfs root override (defaults to "/proc")
+	NowFn                  func() time.Time
+	StatfsFn               func(path string) (uint64, error)
+	GoEnvFn                func(ctx context.Context) (goVersion, goCacheDir, goModCacheDir string)
+	RepoFPFn               func(ctx context.Context) []string
+}
+
+// HostMetricsCollector gathers and caches local host telemetry (5s TTL) for
+// HostCapacity advertisements and ScoreHost local-vs-remote decisions.
+type HostMetricsCollector struct {
+	opts HostMetricsOptions
+
+	collectMu sync.Mutex
+	mu        sync.Mutex
+
+	extraRepoDirs []string
+	extraRepoFPs  []string
+	lastAt        time.Time
+	lastSnap      HostMetricsSnapshot
+	prevCPU       procStatCPUSample
+	lastIdlePct   int
+	hasIdlePct    bool
+
+	lastRepoAt  time.Time
+	lastRepoFPs []string
+
+	checkedGoBin   bool
+	hasGoBin       bool
+	lastGoEnvAt    time.Time
+	cachedGoVer    string
+	cachedGoDir    string
+	cachedModDir   string
+	warmupInFlight bool
+}
+
+// NewHostMetricsCollector creates a 5s-TTL host telemetry collector.
+func NewHostMetricsCollector(opts HostMetricsOptions) *HostMetricsCollector {
+	if opts.TTL <= 0 {
+		opts.TTL = defaultHostMetricsTTL
 	}
-	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
-		capInfo.SupportsGitRefRemote = true
+	if opts.RepoTTL <= 0 {
+		opts.RepoTTL = defaultHostRepoTTL
 	}
-	if h.swarms == nil {
-		return capInfo
+	if !opts.DisableDefaultRepoScan && len(opts.RepoSearchRoots) == 0 {
+		opts.RepoSearchRoots = RepoSearchRootsFromEnv()
 	}
-	if qc := h.swarms.QuotaController(); qc != nil {
-		famPct := make(map[string]int)
-		for _, fam := range []string{"google", "anthropic"} {
-			if qc.IsFrozen(fam) {
-				famPct[fam] = 0
-			} else if qc.Window(fam) > 0 {
-				famPct[fam] = 100
+	return &HostMetricsCollector{
+		opts:          opts,
+		extraRepoDirs: append([]string(nil), opts.ExtraRepoDirs...),
+	}
+}
+
+// SetRepoHints records known repository fingerprints and extra candidate dirs
+// discovered dynamically by InboundDaemonHandler without invalidating OS TTL.
+func (c *HostMetricsCollector) SetRepoHints(knownFPs, extraDirs []string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.extraRepoFPs = normalizeRepoFingerprintList(knownFPs)
+	c.extraRepoDirs = normalizeUniquePaths(extraDirs)
+}
+
+func (c *HostMetricsCollector) now() time.Time {
+	if c != nil && c.opts.NowFn != nil {
+		return c.opts.NowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Collect returns cached OS and toolchain metrics if within TTL (5s), otherwise
+// refreshes OS metrics (and Go cache / warm repos lazily).
+func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot {
+	if c == nil {
+		return HostMetricsSnapshot{CPUCores: maxInt(runtime.NumCPU(), 1)}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	now := c.now()
+	c.mu.Lock()
+	if !c.lastAt.IsZero() {
+		age := now.Sub(c.lastAt)
+		if age >= 0 && age < c.opts.TTL {
+			snap := cloneHostMetricsSnapshot(c.lastSnap)
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			c.mu.Unlock()
+			return snap
+		}
+	}
+	c.mu.Unlock()
+
+	c.collectMu.Lock()
+	defer c.collectMu.Unlock()
+
+	now = c.now()
+	c.mu.Lock()
+	if !c.lastAt.IsZero() {
+		age := now.Sub(c.lastAt)
+		if age >= 0 && age < c.opts.TTL {
+			snap := cloneHostMetricsSnapshot(c.lastSnap)
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			c.mu.Unlock()
+			return snap
+		}
+	}
+	opts := c.opts
+	prevCPU := c.prevCPU
+	prevIdle := c.lastIdlePct
+	hasPrevIdle := c.hasIdlePct
+	extraDirs := append([]string(nil), c.extraRepoDirs...)
+	extraFPs := append([]string(nil), c.extraRepoFPs...)
+	needRepoRefresh := c.lastRepoAt.IsZero() || now.Sub(c.lastRepoAt) >= c.opts.RepoTTL || now.Sub(c.lastRepoAt) < 0
+	cachedRepoFPs := append([]string(nil), c.lastRepoFPs...)
+	checkedGoBin := c.checkedGoBin
+	hasGoBin := c.hasGoBin
+	needGoEnv := opts.GoEnvFn != nil || c.lastGoEnvAt.IsZero() || now.Sub(c.lastGoEnvAt) >= defaultGoEnvTTL || now.Sub(c.lastGoEnvAt) < 0
+	goVer := c.cachedGoVer
+	goCacheDir := c.cachedGoDir
+	goModCacheDir := c.cachedModDir
+	c.mu.Unlock()
+
+	osSample, nextCPU, nextIdle, nextHasIdle := collectOSHostMetrics(opts, prevCPU, prevIdle, hasPrevIdle)
+
+	if opts.GoEnvFn != nil {
+		probeCtx, cancel := boundedProbeContext(ctx, 2*time.Second)
+		goVer, goCacheDir, goModCacheDir = opts.GoEnvFn(probeCtx)
+		cancel()
+		goVer = formatGoMinorToolTag(goVer)
+		hasGoBin = goVer != ""
+		checkedGoBin = true
+	} else {
+		if !checkedGoBin {
+			_, err := exec.LookPath("go")
+			hasGoBin = err == nil
+			checkedGoBin = true
+		}
+		if hasGoBin {
+			goVer = formatGoMinorToolTag(runtime.Version())
+		} else {
+			goVer = ""
+		}
+		envGoCache := strings.TrimSpace(os.Getenv("GOCACHE"))
+		envModCache := strings.TrimSpace(os.Getenv("GOMODCACHE"))
+		if envGoCache != "" && envModCache != "" {
+			goCacheDir = envGoCache
+			goModCacheDir = envModCache
+			needGoEnv = false
+		} else if needGoEnv && hasGoBin {
+			probeCtx, cancel := boundedProbeContext(ctx, 2*time.Second)
+			qCache, qMod := probeGoEnvDirs(probeCtx)
+			cancel()
+			if envGoCache != "" {
+				qCache = envGoCache
+			}
+			if envModCache != "" {
+				qMod = envModCache
+			}
+			goCacheDir = qCache
+			goModCacheDir = qMod
+		} else {
+			if envGoCache != "" {
+				goCacheDir = envGoCache
+			}
+			if envModCache != "" {
+				goModCacheDir = envModCache
 			}
 		}
-		if len(famPct) > 0 {
-			capInfo.FamilyQuotaPct = famPct
+	}
+
+	goCacheWarm := isGoCacheWarm(goCacheDir, goModCacheDir)
+	tools := collectAvailableTools(goVer, opts.PermissionPolicy)
+
+	repoFPs := cachedRepoFPs
+	repoRefreshed := false
+	if needRepoRefresh {
+		probeCtx, cancel := boundedProbeContext(ctx, 1500*time.Millisecond)
+		if opts.RepoFPFn != nil {
+			repoFPs = normalizeRepoFingerprintList(opts.RepoFPFn(probeCtx))
+		} else {
+			repoFPs = collectWarmRepoFingerprints(probeCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
+		}
+		cancel()
+		repoRefreshed = true
+	}
+	mergedFPs := mergeRepoFingerprints(extraFPs, repoFPs, maxWarmRepoFingerprints)
+
+	snap := HostMetricsSnapshot{
+		CPUCores:                  osSample.CPUCores,
+		Load1mMilli:               osSample.Load1mMilli,
+		CPUIdlePct:                osSample.CPUIdlePct,
+		CPUPressureSomeAvg10Milli: osSample.CPUPressureSomeAvg10Milli,
+		MemTotalBytes:             osSample.MemTotalBytes,
+		MemAvailBytes:             osSample.MemAvailBytes,
+		SwapUsedBytes:             osSample.SwapUsedBytes,
+		DiskFreeBytes:             osSample.DiskFreeBytes,
+		GoCacheWarm:               goCacheWarm,
+		WarmRepoFingerprints:      mergedFPs,
+		AvailableTools:            tools,
+		CollectedAt:               now,
+	}
+
+	c.mu.Lock()
+	c.prevCPU = nextCPU
+	c.lastIdlePct = nextIdle
+	c.hasIdlePct = nextHasIdle
+	c.checkedGoBin = checkedGoBin
+	c.hasGoBin = hasGoBin
+	if opts.GoEnvFn == nil && (needGoEnv || (goCacheDir != "" && goModCacheDir != "")) {
+		c.lastGoEnvAt = now
+		c.cachedGoVer = goVer
+		c.cachedGoDir = goCacheDir
+		c.cachedModDir = goModCacheDir
+	}
+	if repoRefreshed {
+		c.lastRepoAt = now
+		c.lastRepoFPs = append([]string(nil), repoFPs...)
+	}
+	c.lastAt = now
+	c.lastSnap = cloneHostMetricsSnapshot(snap)
+	c.mu.Unlock()
+	return snap
+}
+
+// WarmAsync schedules non-blocking background probing of Go env caches and warm
+// repository fingerprints so handshake LocalCapacity() calls never block on subprocesses.
+func (c *HostMetricsCollector) WarmAsync(launch func(func(context.Context))) {
+	if c == nil || launch == nil {
+		return
+	}
+	now := c.now()
+	c.mu.Lock()
+	if c.warmupInFlight || c.opts.GoEnvFn != nil || c.opts.RepoFPFn != nil {
+		c.mu.Unlock()
+		return
+	}
+	needRepo := c.lastRepoAt.IsZero() || now.Sub(c.lastRepoAt) >= c.opts.RepoTTL || now.Sub(c.lastRepoAt) < 0
+	needGoEnv := c.lastGoEnvAt.IsZero() || now.Sub(c.lastGoEnvAt) >= defaultGoEnvTTL || now.Sub(c.lastGoEnvAt) < 0
+	if !needRepo && !needGoEnv {
+		c.mu.Unlock()
+		return
+	}
+	c.warmupInFlight = true
+	opts := c.opts
+	extraDirs := append([]string(nil), c.extraRepoDirs...)
+	c.mu.Unlock()
+
+	launch(func(ctx context.Context) {
+		defer func() {
+			c.mu.Lock()
+			c.warmupInFlight = false
+			c.mu.Unlock()
+		}()
+		if ctx == nil || ctx.Err() != nil {
+			return
+		}
+		var (
+			goVer    string
+			goCache  string
+			goMod    string
+			gotGoEnv bool
+			repoFPs  []string
+			gotRepos bool
+			probeNow = c.now()
+		)
+		if needGoEnv {
+			envGoCache := strings.TrimSpace(os.Getenv("GOCACHE"))
+			envModCache := strings.TrimSpace(os.Getenv("GOMODCACHE"))
+			_, err := exec.LookPath("go")
+			hasGo := err == nil
+			if hasGo {
+				goVer = formatGoMinorToolTag(runtime.Version())
+			}
+			if envGoCache != "" && envModCache != "" {
+				goCache = envGoCache
+				goMod = envModCache
+				gotGoEnv = true
+			} else if hasGo {
+				pCtx, cancel := boundedProbeContext(ctx, 2*time.Second)
+				qCache, qMod := probeGoEnvDirs(pCtx)
+				cancel()
+				if envGoCache != "" {
+					qCache = envGoCache
+				}
+				if envModCache != "" {
+					qMod = envModCache
+				}
+				goCache = qCache
+				goMod = qMod
+				gotGoEnv = true
+			}
+		}
+		if needRepo && ctx.Err() == nil {
+			pCtx, cancel := boundedProbeContext(ctx, 1500*time.Millisecond)
+			repoFPs = collectWarmRepoFingerprints(pCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
+			cancel()
+			gotRepos = true
+		}
+
+		c.mu.Lock()
+		if gotGoEnv {
+			c.checkedGoBin = true
+			c.hasGoBin = goVer != ""
+			c.cachedGoVer = goVer
+			c.cachedGoDir = goCache
+			c.cachedModDir = goMod
+			c.lastGoEnvAt = probeNow
+		}
+		if gotRepos {
+			c.lastRepoFPs = append([]string(nil), repoFPs...)
+			c.lastRepoAt = probeNow
+		}
+		if !c.lastAt.IsZero() {
+			if gotGoEnv {
+				c.lastSnap.GoCacheWarm = isGoCacheWarm(c.cachedGoDir, c.cachedModDir)
+				c.lastSnap.AvailableTools = collectAvailableTools(c.cachedGoVer, opts.PermissionPolicy)
+			}
+			if gotRepos {
+				c.lastSnap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+			}
+		}
+		c.mu.Unlock()
+	})
+}
+
+// CollectFast collects OS /proc + Statfs telemetry synchronously (<1ms) and triggers
+// background warmup for Go env / git repo scans when cold or expired so handshake
+// paths (OpHostHello) never stall waiting for external subprocesses.
+func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) HostMetricsSnapshot {
+	if c == nil {
+		return HostMetricsSnapshot{CPUCores: maxInt(runtime.NumCPU(), 1)}
+	}
+	now := c.now()
+	c.mu.Lock()
+	if !c.lastAt.IsZero() {
+		age := now.Sub(c.lastAt)
+		if age >= 0 && age < c.opts.TTL {
+			snap := cloneHostMetricsSnapshot(c.lastSnap)
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+			c.mu.Unlock()
+			return snap
 		}
 	}
-	activeSwarms := 0
-	activeWorkers := 0
-	var allConvs []string
+	opts := c.opts
+	prevCPU := c.prevCPU
+	prevIdle := c.lastIdlePct
+	hasPrevIdle := c.hasIdlePct
+	extraFPs := append([]string(nil), c.extraRepoFPs...)
+	cachedRepoFPs := append([]string(nil), c.lastRepoFPs...)
+	checkedGoBin := c.checkedGoBin
+	hasGoBin := c.hasGoBin
+	goVer := c.cachedGoVer
+	goCacheDir := c.cachedGoDir
+	goModCacheDir := c.cachedModDir
+	needRepo := c.lastRepoAt.IsZero() || now.Sub(c.lastRepoAt) >= c.opts.RepoTTL || now.Sub(c.lastRepoAt) < 0
+	needGoEnv := c.lastGoEnvAt.IsZero() || now.Sub(c.lastGoEnvAt) >= defaultGoEnvTTL || now.Sub(c.lastGoEnvAt) < 0
+	c.mu.Unlock()
+
+	osSample, nextCPU, nextIdle, nextHasIdle := collectOSHostMetrics(opts, prevCPU, prevIdle, hasPrevIdle)
+
+	if !checkedGoBin {
+		_, err := exec.LookPath("go")
+		hasGoBin = err == nil
+		checkedGoBin = true
+	}
+	if hasGoBin {
+		goVer = formatGoMinorToolTag(runtime.Version())
+	} else {
+		goVer = ""
+	}
+	if envGoCache := strings.TrimSpace(os.Getenv("GOCACHE")); envGoCache != "" {
+		goCacheDir = envGoCache
+	} else if goCacheDir == "" {
+		if uc, err := os.UserCacheDir(); err == nil && uc != "" {
+			goCacheDir = filepath.Join(uc, "go-build")
+		}
+	}
+	if envModCache := strings.TrimSpace(os.Getenv("GOMODCACHE")); envModCache != "" {
+		goModCacheDir = envModCache
+	} else if goModCacheDir == "" {
+		if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
+			goModCacheDir = filepath.Join(gp, "pkg", "mod")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			goModCacheDir = filepath.Join(home, "go", "pkg", "mod")
+		}
+	}
+
+	snap := HostMetricsSnapshot{
+		CPUCores:                  osSample.CPUCores,
+		Load1mMilli:               osSample.Load1mMilli,
+		CPUIdlePct:                osSample.CPUIdlePct,
+		CPUPressureSomeAvg10Milli: osSample.CPUPressureSomeAvg10Milli,
+		MemTotalBytes:             osSample.MemTotalBytes,
+		MemAvailBytes:             osSample.MemAvailBytes,
+		SwapUsedBytes:             osSample.SwapUsedBytes,
+		DiskFreeBytes:             osSample.DiskFreeBytes,
+		GoCacheWarm:               isGoCacheWarm(goCacheDir, goModCacheDir),
+		WarmRepoFingerprints:      mergeRepoFingerprints(extraFPs, cachedRepoFPs, maxWarmRepoFingerprints),
+		AvailableTools:            collectAvailableTools(goVer, opts.PermissionPolicy),
+		CollectedAt:               now,
+	}
+
+	c.mu.Lock()
+	c.prevCPU = nextCPU
+	c.lastIdlePct = nextIdle
+	c.hasIdlePct = nextHasIdle
+	c.checkedGoBin = checkedGoBin
+	c.hasGoBin = hasGoBin
+	if goVer != "" {
+		c.cachedGoVer = goVer
+	}
+	c.lastAt = now
+	c.lastSnap = cloneHostMetricsSnapshot(snap)
+	c.mu.Unlock()
+
+	if (needRepo || needGoEnv) && launch != nil {
+		c.WarmAsync(launch)
+	}
+	return snap
+}
+
+func cloneHostMetricsSnapshot(s HostMetricsSnapshot) HostMetricsSnapshot {
+	out := s
+	if len(s.WarmRepoFingerprints) > 0 {
+		out.WarmRepoFingerprints = append([]string(nil), s.WarmRepoFingerprints...)
+	}
+	if len(s.AvailableTools) > 0 {
+		out.AvailableTools = append([]string(nil), s.AvailableTools...)
+	}
+	return out
+}
+
+func boundedProbeContext(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.WithTimeout(context.Background(), d)
+	}
+	if dl, ok := parent.Deadline(); ok && time.Until(dl) < d {
+		return parent, func() {}
+	}
+	return context.WithTimeout(parent, d)
+}
+
+func formatGoMinorToolTag(raw string) string {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	s = strings.TrimPrefix(s, "go")
+	if s == "" {
+		return ""
+	}
+	readDigits := func(in string) (string, string) {
+		i := 0
+		for i < len(in) && in[i] >= '0' && in[i] <= '9' {
+			i++
+		}
+		return in[:i], in[i:]
+	}
+	major, rest := readDigits(s)
+	if major == "" || !strings.HasPrefix(rest, ".") {
+		return ""
+	}
+	minor, _ := readDigits(rest[1:])
+	if minor == "" {
+		return ""
+	}
+	return "go" + major + "." + minor
+}
+
+func probeGoEnvDirs(ctx context.Context) (string, string) {
+	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOCACHE", "GOMODCACHE")
+	raw, err := cmd.Output()
+	if err != nil {
+		return "", ""
+	}
+	var parsed struct {
+		GoCache    string `json:"GOCACHE"`
+		GoModCache string `json:"GOMODCACHE"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(parsed.GoCache), strings.TrimSpace(parsed.GoModCache)
+}
+
+func isTwoHexName(name string) bool {
+	if len(name) != 2 {
+		return false
+	}
+	for i := 0; i < 2; i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func dirHasContent(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == "" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func isGoCacheWarm(goCacheDir, goModCacheDir string) bool {
+	return isGoBuildCacheWarm(goCacheDir) && isGoModCacheWarm(goModCacheDir)
+}
+
+func isGoBuildCacheWarm(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	hexChecks := 0
+	for _, e := range entries {
+		name := e.Name()
+		if name == "" || strings.HasPrefix(name, ".") || name == "README" || name == "trim.txt" || name == "CACHEDIR.TAG" {
+			continue
+		}
+		if !e.IsDir() {
+			return true
+		}
+		if isTwoHexName(name) {
+			if hexChecks < 32 {
+				hexChecks++
+				if dirHasContent(filepath.Join(dir, name)) {
+					return true
+				}
+			}
+			continue
+		}
+		if dirHasContent(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGoModCacheWarm(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if name == "" || strings.HasPrefix(name, ".") || name == "lock" {
+			continue
+		}
+		if !e.IsDir() {
+			return true
+		}
+		if name == "cache" {
+			dlDir := filepath.Join(dir, "cache", "download")
+			if dirHasContent(dlDir) {
+				return true
+			}
+			continue
+		}
+		if dirHasContent(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectAvailableTools(goMinorTag, permPolicy string) []string {
+	tools := make([]string, 0, 3)
+	if strings.TrimSpace(goMinorTag) != "" {
+		tools = append(tools, strings.TrimSpace(goMinorTag))
+	}
+	tools = append(tools, "gate_witness")
+	switch strings.ToLower(strings.TrimSpace(permPolicy)) {
+	case "strict", "deny", "read_only", "readonly":
+		// Fail closed on arbitrary shell execution when daemon runs under strict/read-only policy.
+	default:
+		tools = append(tools, "cmd_exec")
+	}
+	return tools
+}
+
+func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extraDirs, searchRoots []string, maxCount int) []string {
+	if maxCount <= 0 {
+		return nil
+	}
+	seenDirs := make(map[string]struct{}, 16)
+	seenFPs := make(map[string]struct{}, maxCount)
+	out := make([]string, 0, maxCount)
+	addRepo := func(raw string) bool {
+		if ctx != nil && ctx.Err() != nil {
+			return len(out) < maxCount
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return true
+		}
+		clean := filepath.Clean(raw)
+		if _, dup := seenDirs[clean]; dup {
+			return true
+		}
+		seenDirs[clean] = struct{}{}
+		perCtx, cancel := boundedProbeContext(ctx, 500*time.Millisecond)
+		top, fp := resolveLocalGitRepoDir(perCtx, clean)
+		cancel()
+		if fp == "" {
+			return true
+		}
+		if top != "" {
+			seenDirs[filepath.Clean(top)] = struct{}{}
+		}
+		if _, ok := seenFPs[fp]; !ok {
+			seenFPs[fp] = struct{}{}
+			out = append(out, fp)
+		}
+		return len(out) < maxCount
+	}
+
+	if !addRepo(defaultGitDir) {
+		sort.Strings(out)
+		return out
+	}
+	for _, d := range extraDirs {
+		if !addRepo(d) {
+			sort.Strings(out)
+			return out
+		}
+	}
+	scanned := 0
+	for _, root := range searchRoots {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if scanned >= maxHostMetricRepoScan || len(out) >= maxCount {
+				sort.Strings(out)
+				return out
+			}
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			name := e.Name()
+			if name == "" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			cand := filepath.Join(root, name)
+			if _, err := os.Stat(filepath.Join(cand, ".git")); err != nil {
+				continue
+			}
+			scanned++
+			if !addRepo(cand) {
+				sort.Strings(out)
+				return out
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizeUniquePaths(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizeRepoFingerprintList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, minInt(len(in), maxWarmRepoFingerprints))
+	for _, fp := range in {
+		fp = strings.TrimSpace(fp)
+		if fp == "" {
+			continue
+		}
+		if _, ok := seen[fp]; ok {
+			continue
+		}
+		seen[fp] = struct{}{}
+		out = append(out, fp)
+	}
+	sort.Strings(out)
+	if len(out) > maxWarmRepoFingerprints {
+		out = out[:maxWarmRepoFingerprints]
+	}
+	return out
+}
+
+func mergeRepoFingerprints(primary, secondary []string, capLimit int) []string {
+	if capLimit <= 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	out := make([]string, 0, minInt(capLimit, len(primary)+len(secondary)))
+	for _, src := range [][]string{primary, secondary} {
+		for _, fp := range src {
+			fp = strings.TrimSpace(fp)
+			if fp == "" {
+				continue
+			}
+			if _, ok := seen[fp]; ok {
+				continue
+			}
+			seen[fp] = struct{}{}
+			out = append(out, fp)
+		}
+	}
+	sort.Strings(out)
+	if len(out) > capLimit {
+		out = out[:capLimit]
+	}
+	return out
+}
+
+func resolveDiskStatPath(diskPath, defaultGitDir string) string {
+	for _, p := range []string{diskPath, defaultGitDir} {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			return filepath.Clean(p)
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		return cwd
+	}
+	return string(filepath.Separator)
+}
+
+func findExistingStatPath(raw string) string {
+	p := filepath.Clean(strings.TrimSpace(raw))
+	if p == "" || p == "." {
+		if cwd, err := os.Getwd(); err == nil && cwd != "" {
+			p = cwd
+		} else {
+			return string(filepath.Separator)
+		}
+	}
+	for {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return string(filepath.Separator)
+		}
+		p = parent
+	}
+}
+
+func clampIntRange(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (h *InboundDaemonHandler) launchAsync(fn func(context.Context)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	ctx := h.execCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.execWG.Add(1)
+	h.mu.Unlock()
+
+	go func() {
+		defer h.execWG.Done()
+		fn(ctx)
+	}()
+}
+
+// collectActiveSwarmStats summarizes active swarms without deep-cloning
+// completed/cancelled swarms. It uses lock-free SwarmCounts() + ListSwarmSummaries()
+// and fingerprints active summaries so unchanged active swarms incur zero GetSwarm clones.
+func (h *InboundDaemonHandler) collectActiveSwarmStats() (activeSwarms int, activeWorkers int, allConvs []string, workspaceDirs []string) {
+	if h == nil || h.swarms == nil {
+		return 0, 0, nil, nil
+	}
+	counts := h.swarms.SwarmCounts()
+	if counts.Active == 0 {
+		return 0, 0, nil, nil
+	}
+	summaries := h.swarms.ListSwarmSummaries()
+	activeIDs := make([]string, 0, counts.Active)
+	hasher := fnv.New64a()
+	var buf [8]byte
+	for _, sum := range summaries {
+		if sum.Status != swarm.SwarmStatusActive {
+			continue
+		}
+		activeIDs = append(activeIDs, sum.SwarmID)
+		_, _ = hasher.Write([]byte(sum.SwarmID))
+		_, _ = hasher.Write([]byte{0})
+		binary.LittleEndian.PutUint64(buf[:], sum.BoardSeq)
+		_, _ = hasher.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(sum.MemberCount))
+		_, _ = hasher.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(sum.ActiveMembers))
+		_, _ = hasher.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(sum.UpdatedAt.UnixNano()))
+		_, _ = hasher.Write(buf[:])
+	}
+	if len(activeIDs) == 0 {
+		return 0, 0, nil, nil
+	}
+	fp := hasher.Sum64()
+	now := h.clock()
+
+	h.mu.Lock()
+	if h.activeStatsCache.fingerprint == fp &&
+		h.activeStatsCache.activeCount == len(activeIDs) &&
+		!h.activeStatsCache.capturedAt.IsZero() &&
+		now.Sub(h.activeStatsCache.capturedAt) < activeSwarmStatsCacheTTL {
+		cached := h.activeStatsCache
+		h.mu.Unlock()
+		return cached.activeCount, cached.activeWorkers, cached.allConvs, cached.workspaceDirs
+	}
+	h.mu.Unlock()
+
 	seenConv := make(map[string]struct{})
-	for _, snap := range h.swarms.ListSwarms() {
-		if snap == nil || snap.Status != swarm.SwarmStatusActive {
+	seenDir := make(map[string]struct{})
+	for _, sid := range activeIDs {
+		snap, ok := h.swarms.GetSwarm(sid)
+		if !ok || snap == nil || snap.Status != swarm.SwarmStatusActive {
 			continue
 		}
 		activeSwarms++
+		for _, u := range snap.WorkspaceURIs {
+			if p := workspaceURIToLocalPath(u); p != "" {
+				if _, ok := seenDir[p]; !ok {
+					seenDir[p] = struct{}{}
+					workspaceDirs = append(workspaceDirs, p)
+				}
+			}
+		}
 		for _, mem := range snap.Members {
 			if mem == nil || mem.State == swarm.MemberStateKilled {
 				continue
@@ -411,6 +1428,182 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 			}
 		}
 	}
+
+	h.mu.Lock()
+	h.activeStatsCache = activeSwarmStatsCache{
+		fingerprint:   fp,
+		activeCount:   activeSwarms,
+		activeWorkers: activeWorkers,
+		allConvs:      allConvs,
+		workspaceDirs: workspaceDirs,
+		capturedAt:    now,
+	}
+	h.mu.Unlock()
+	return activeSwarms, activeWorkers, allConvs, workspaceDirs
+}
+
+// LocalCapacity computes live daemon HostCapacity from OS telemetry (5s TTL),
+// *swarm.Manager BucketQuotaController / ModelsSnapshot, and inbound execSem occupancy.
+func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
+	maxLocal := swarm.MaxLocalActiveFromEnv()
+	rssBytes := readProcessTotalMemBytes()
+
+	hostLabel := ""
+	dualLaneReady := comlinkDualLaneFromEnv()
+	acceptsSelf := false
+	if h != nil && h.fed != nil {
+		// hostLabel, dualLane, and hasAllowedParents are lock-free on FederationBridge,
+		// so reading them directly never acquires f.mu inside LocalCapacity().
+		hostLabel = strings.TrimSpace(h.fed.hostLabel)
+		dualLaneReady = dualLaneReady || h.fed.dualLane
+		acceptsSelf = h.fed.hasAllowedParents.Load()
+	}
+	if hostLabel == "" {
+		hostLabel = DefaultHostLabel()
+	}
+
+	var knownFPs []string
+	var extraDirs []string
+	activeSwarms := 0
+	activeWorkers := 0
+	var allConvs []string
+	if h != nil {
+		h.mu.Lock()
+		for fp, dir := range h.repoDirCache {
+			if strings.TrimSpace(fp) != "" {
+				knownFPs = append(knownFPs, fp)
+			}
+			if strings.TrimSpace(dir) != "" {
+				extraDirs = append(extraDirs, dir)
+			}
+		}
+		h.mu.Unlock()
+		if defaultDir := strings.TrimSpace(h.opts.DefaultGitDir); defaultDir != "" {
+			extraDirs = append(extraDirs, defaultDir)
+		}
+		var activeDirs []string
+		activeSwarms, activeWorkers, allConvs, activeDirs = h.collectActiveSwarmStats()
+		if len(activeDirs) > 0 {
+			extraDirs = append(extraDirs, activeDirs...)
+		}
+	}
+
+	var metricsSnap HostMetricsSnapshot
+	if h != nil && h.hostMetrics != nil {
+		h.hostMetrics.SetRepoHints(knownFPs, extraDirs)
+		metricsSnap = h.hostMetrics.CollectFast(h.launchAsync)
+	} else {
+		metricsSnap = NewHostMetricsCollector(HostMetricsOptions{
+			DiskPath:               strings.TrimSpace(h.opts.DefaultGitDir),
+			DefaultGitDir:          strings.TrimSpace(h.opts.DefaultGitDir),
+			ExtraRepoDirs:          extraDirs,
+			PermissionPolicy:       strings.TrimSpace(h.opts.PermissionPolicy),
+			DisableDefaultRepoScan: true,
+			NowFn:                  h.clock,
+		}).CollectFast(nil)
+	}
+
+	capInfo := HostCapacity{
+		MaxLocalWorkers:           maxLocal,
+		FreeSlots:                 maxLocal,
+		RSSBytes:                  rssBytes,
+		WakeP95Ms:                 estimateDurationHistP95Ms(telemetry.Default().Wake.Snapshot().WakeToStep),
+		RoleHint:                  strings.TrimSpace(os.Getenv(EnvHostRoleHint)),
+		HostLabel:                 hostLabel,
+		AcceptsSelf:               acceptsSelf,
+		DualLaneReady:             dualLaneReady,
+		CPUCores:                  metricsSnap.CPUCores,
+		Load1mMilli:               metricsSnap.Load1mMilli,
+		CPUIdlePct:                metricsSnap.CPUIdlePct,
+		CPUPressureSomeAvg10Milli: metricsSnap.CPUPressureSomeAvg10Milli,
+		MemTotalBytes:             metricsSnap.MemTotalBytes,
+		MemAvailBytes:             metricsSnap.MemAvailBytes,
+		SwapUsedBytes:             metricsSnap.SwapUsedBytes,
+		DiskFreeBytes:             metricsSnap.DiskFreeBytes,
+		InboundActive:             len(h.execSem),
+		InboundMax:                cap(h.execSem),
+		WarmRepoFingerprints:      metricsSnap.WarmRepoFingerprints,
+		GoCacheWarm:               metricsSnap.GoCacheWarm,
+		AvailableTools:            metricsSnap.AvailableTools,
+		UpdatedAt:                 time.Now().UTC(),
+	}
+	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
+		capInfo.SupportsGitRefRemote = true
+	}
+	if h.swarms == nil {
+		return capInfo
+	}
+
+	famPct := make(map[string]int)
+	if bc := h.swarms.BucketController(); bc != nil {
+		statuses := bc.AllStatuses()
+		if len(statuses) > 0 {
+			bucketPct := make(map[string]int, len(statuses))
+			for bid, st := range statuses {
+				pct := 0
+				switch {
+				case st.DisabledAll || st.Frozen:
+					pct = 0
+				case st.QuotaKnown:
+					pct = clampIntRange(int(math.Round(st.QuotaPct)), 0, 100)
+				default:
+					pct = 100
+				}
+				bucketPct[bid] = pct
+				if fam := strings.ToLower(strings.TrimSpace(st.Family)); fam != "" {
+					if prev, exists := famPct[fam]; !exists || pct > prev {
+						famPct[fam] = pct
+					}
+				}
+			}
+			if len(bucketPct) > 0 {
+				capInfo.BucketQuotaPct = bucketPct
+			}
+		}
+		models := bc.ModelsSnapshot()
+		if len(models) > 0 {
+			seenModels := make(map[string]struct{}, len(models))
+			enabledModels := make([]string, 0, len(models))
+			for _, m := range models {
+				if m.Disabled {
+					continue
+				}
+				id := strings.TrimSpace(m.ModelEnum)
+				if id == "" {
+					id = strings.TrimSpace(m.Label)
+				}
+				if id == "" {
+					continue
+				}
+				if _, ok := seenModels[id]; !ok {
+					seenModels[id] = struct{}{}
+					enabledModels = append(enabledModels, id)
+					if len(enabledModels) >= 32 {
+						break
+					}
+				}
+			}
+			if len(enabledModels) > 0 {
+				capInfo.Models = enabledModels
+			}
+		} else if h.opts.LS != nil {
+			h.maybeWarmModelCatalogAsync()
+		}
+	}
+
+	if qc := h.swarms.QuotaController(); qc != nil {
+		for _, fam := range []string{"google", "anthropic"} {
+			if qc.IsFrozen(fam) {
+				famPct[fam] = 0
+			} else if _, exists := famPct[fam]; !exists && qc.Window(fam) > 0 {
+				famPct[fam] = 100
+			}
+		}
+	}
+	if len(famPct) > 0 {
+		capInfo.FamilyQuotaPct = famPct
+	}
+
 	capInfo.ActiveSwarms = activeSwarms
 	capInfo.ActiveWorkers = activeWorkers
 	if activeWorkers < maxLocal {
@@ -424,6 +1617,38 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		}
 	}
 	return capInfo
+}
+
+func (h *InboundDaemonHandler) maybeWarmModelCatalogAsync() {
+	if h == nil || h.swarms == nil || h.opts.LS == nil {
+		return
+	}
+	now := h.clock()
+	h.mu.Lock()
+	if h.closed || h.modelWarmInFlight || (!h.lastModelWarmAt.IsZero() && now.Sub(h.lastModelWarmAt) < 60*time.Second) {
+		h.mu.Unlock()
+		return
+	}
+	h.modelWarmInFlight = true
+	h.lastModelWarmAt = now
+	parentCtx := h.execCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	h.execWG.Add(1)
+	h.mu.Unlock()
+
+	go func() {
+		defer h.execWG.Done()
+		defer func() {
+			h.mu.Lock()
+			h.modelWarmInFlight = false
+			h.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		defer cancel()
+		_, _ = h.swarms.EnrichedModels(ctx)
+	}()
 }
 
 func (h *InboundDaemonHandler) requireAllowedParent(meta InboundMessageContext) error {
@@ -516,14 +1741,21 @@ func (h *InboundDaemonHandler) HandleWorkspaceBlackboard(_ context.Context, meta
 
 // HandleWorkspacePeerOnline exports local workspace announcements and transmits them
 // to peerNumber (or broadcasts to all online workspace peers when peerNumber=="").
-func (h *InboundDaemonHandler) HandleWorkspacePeerOnline(ctx context.Context, peerNumber, _ string) {
+// When mode=="digest" (periodic announce tick), changed workspaces transmit compact
+// workspace_digest frames instead of full workspace_announce payloads.
+func (h *InboundDaemonHandler) HandleWorkspacePeerOnline(ctx context.Context, peerNumber, mode string) {
 	if h == nil || h.swarms == nil || h.fed == nil {
+		return
+	}
+	if peerNumber == "" && !h.fed.HasOnlineWorkspacePeers() {
 		return
 	}
 	announces := h.swarms.ExportLocalWorkspaceAnnounces()
 	for _, ann := range announces {
 		if peerNumber != "" {
 			_ = h.fed.SendWorkspaceAnnounceToPeer(ctx, peerNumber, ann)
+		} else if mode == "digest" {
+			_ = h.fed.BroadcastWorkspaceDigestIfChanged(ctx, ann)
 		} else {
 			_ = h.fed.BroadcastWorkspaceAnnounce(ctx, ann)
 		}
@@ -578,17 +1810,20 @@ func (h *InboundDaemonHandler) checkAndRecordNonce(nonceKey string, expiresAt, n
 func (h *InboundDaemonHandler) upsertChildRecord(rec RemoteChildRecord) {
 	if h.fed != nil {
 		h.fed.UpsertRemoteChild(rec)
-		return
+	} else {
+		now := h.clock()
+		if rec.CreatedAt.IsZero() {
+			rec.CreatedAt = now
+		}
+		rec.UpdatedAt = now
+		h.mu.Lock()
+		cp := rec
+		h.localChildren[rec.ChildSwarmID] = &cp
+		h.mu.Unlock()
 	}
-	now := h.clock()
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = now
+	if rec.Direction == "inbound" {
+		h.notifyWatcher()
 	}
-	rec.UpdatedAt = now
-	h.mu.Lock()
-	cp := rec
-	h.localChildren[rec.ChildSwarmID] = &cp
-	h.mu.Unlock()
 }
 
 func (h *InboundDaemonHandler) getChildRecord(childSwarmID string) (RemoteChildRecord, bool) {
@@ -817,6 +2052,83 @@ func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta Inb
 	}
 	if !isNilLS(h.opts.LS) {
 		return h.dispatchInboundReviewAsync(meta, op)
+	}
+	return nil
+}
+
+// HandleTaskCancel processes an inbound task_cancel frame fail-closed against
+// NECTERE_COMLINK_ALLOWED_PARENTS, cancels matching active inbound execution
+// contexts, and invokes ls.CancelCascadeInvocation safely.
+func (h *InboundDaemonHandler) HandleTaskCancel(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+	if h == nil {
+		return nil
+	}
+	if err := h.requireAllowedParent(meta); err != nil {
+		return err
+	}
+	if h.opts.OnInboundTaskCancel != nil {
+		if err := h.opts.OnInboundTaskCancel(ctx, meta, op); err != nil {
+			return err
+		}
+	}
+
+	swarmID := strings.TrimSpace(op.SwarmID)
+	normMem := normalizeMember(op.MemberName)
+	taskName := strings.TrimSpace(op.TaskName)
+	convID := strings.TrimSpace(op.ConvID)
+	if (swarmID == "" || normMem == "") && strings.HasPrefix(convID, "comlink:") {
+		parts := strings.SplitN(strings.TrimPrefix(convID, "comlink:"), ":", 2)
+		if len(parts) == 2 {
+			if swarmID == "" {
+				swarmID = strings.TrimSpace(parts[0])
+			}
+			if normMem == "" {
+				normMem = normalizeMember(parts[1])
+			}
+		}
+	}
+	if swarmID == "" || (taskName == "" && normMem == "") {
+		return nil
+	}
+
+	var cancels []context.CancelFunc
+	var cascadeIDs []string
+	h.mu.Lock()
+	for k, run := range h.activeRuns {
+		if run == nil {
+			continue
+		}
+		if k.peerNumber != meta.PeerNumber {
+			continue
+		}
+		if k.swarmID != swarmID {
+			continue
+		}
+		if normMem != "" && k.memberName != normMem {
+			continue
+		}
+		if taskName != "" && k.taskName != taskName {
+			continue
+		}
+		if op.Generation > 0 && k.generation != op.Generation {
+			continue
+		}
+		run.canceled = true
+		if run.cancel != nil {
+			cancels = append(cancels, run.cancel)
+		}
+		if !h.closed && run.cascadeID != "" && !run.cascadeCanceled {
+			run.cascadeCanceled = true
+			cascadeIDs = append(cascadeIDs, run.cascadeID)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, cancelFn := range cancels {
+		cancelFn()
+	}
+	if len(cascadeIDs) > 0 {
+		cancelCascadesBounded(h.opts.LS, cascadeIDs)
 	}
 	return nil
 }
@@ -1370,20 +2682,25 @@ func (h *InboundDaemonHandler) returnRemoteChildRollupLocked(
 	return nil
 }
 
-func (h *InboundDaemonHandler) pollCompletedInboundChildren(ctx context.Context) {
+func (h *InboundDaemonHandler) pollCompletedInboundChildren(ctx context.Context) int {
+	h.watchPollCount.Add(1)
 	recs := h.listChildRecords()
+	activeRemaining := 0
 	for _, rec := range recs {
 		if rec.Direction != "inbound" || rec.Status != "active" {
 			continue
 		}
 		snap, ok := h.swarms.GetSwarm(rec.ChildSwarmID)
 		if !ok || snap == nil || snap.Status == swarm.SwarmStatusActive {
+			activeRemaining++
 			continue
 		}
 		if err := h.ReturnRemoteChildRollup(ctx, rec.ChildSwarmID, nil); err != nil {
+			activeRemaining++
 			log.Printf("[comlinkbridge/daemon_handler] auto-return remote child %s failed: %v", rec.ChildSwarmID, err)
 		}
 	}
+	return activeRemaining
 }
 
 // HandleAccordVoteRequest processes an inbound accord_vote_request fail-closed.
@@ -1565,6 +2882,51 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbeWithURIs(ctx context.Context, 
 	return tips, nil
 }
 
+func (h *InboundDaemonHandler) rememberRepoDir(wantFP, dir string) string {
+	wantFP = strings.TrimSpace(wantFP)
+	dir = strings.TrimSpace(dir)
+	if h == nil || wantFP == "" || dir == "" {
+		return dir
+	}
+	h.mu.Lock()
+	if h.repoDirCache == nil {
+		h.repoDirCache = make(map[string]string, 8)
+	}
+	if len(h.repoDirCache) >= 128 {
+		if _, exists := h.repoDirCache[wantFP]; !exists {
+			for k := range h.repoDirCache {
+				delete(h.repoDirCache, k)
+				break
+			}
+		}
+	}
+	h.repoDirCache[wantFP] = dir
+	h.mu.Unlock()
+	return dir
+}
+
+func (h *InboundDaemonHandler) lookupCachedRepoDir(ctx context.Context, wantFP string) string {
+	wantFP = strings.TrimSpace(wantFP)
+	if h == nil || wantFP == "" {
+		return ""
+	}
+	h.mu.Lock()
+	cached := h.repoDirCache[wantFP]
+	h.mu.Unlock()
+	if cached == "" {
+		return ""
+	}
+	if dir, fp := resolveLocalGitRepoDir(ctx, cached); dir != "" && fp == wantFP {
+		return dir
+	}
+	h.mu.Lock()
+	if h.repoDirCache[wantFP] == cached {
+		delete(h.repoDirCache, wantFP)
+	}
+	h.mu.Unlock()
+	return ""
+}
+
 func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantFP string, workspaceURIs []string) string {
 	if h == nil {
 		return ""
@@ -1573,43 +2935,34 @@ func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantF
 		ctx = context.Background()
 	}
 	wantFP = strings.TrimSpace(wantFP)
+	// Respect explicit test/host override hook before cache lookup.
+	if h.opts.RepoDirForSwarmFn != nil {
+		if cand := strings.TrimSpace(h.opts.RepoDirForSwarmFn("", "", "", wantFP)); cand != "" {
+			if wantFP == "" {
+				return cand
+			}
+			if dir, fp := resolveLocalGitRepoDir(ctx, cand); dir != "" && fp == wantFP {
+				return h.rememberRepoDir(wantFP, dir)
+			}
+		}
+	}
+	// Check repoDirCache BEFORE touching swarms or scanning filesystem roots.
+	if wantFP != "" {
+		if dir := h.lookupCachedRepoDir(ctx, wantFP); dir != "" {
+			return dir
+		}
+	}
 	if cand := h.resolveRepoDirForSwarm(ctx, "", "", "", "", &CodeSyncSpec{RepoFingerprint: wantFP}); cand != "" {
 		if wantFP == "" {
 			return cand
 		}
 		if dir, fp := resolveLocalGitRepoDir(ctx, cand); dir != "" && fp == wantFP {
-			return dir
+			return h.rememberRepoDir(wantFP, dir)
 		}
 	}
 	// Never scan untrusted URI hints or filesystem roots without a pinned fingerprint.
 	if wantFP == "" {
 		return ""
-	}
-	h.mu.Lock()
-	cached := h.repoDirCache[wantFP]
-	h.mu.Unlock()
-	if cached != "" {
-		if dir, fp := resolveLocalGitRepoDir(ctx, cached); dir != "" && fp == wantFP {
-			return dir
-		}
-		h.mu.Lock()
-		delete(h.repoDirCache, wantFP)
-		h.mu.Unlock()
-	}
-	remember := func(dir string) string {
-		h.mu.Lock()
-		if h.repoDirCache == nil {
-			h.repoDirCache = make(map[string]string, 8)
-		}
-		if len(h.repoDirCache) >= 128 {
-			for k := range h.repoDirCache {
-				delete(h.repoDirCache, k)
-				break
-			}
-		}
-		h.repoDirCache[wantFP] = dir
-		h.mu.Unlock()
-		return dir
 	}
 	if h.swarms != nil {
 		if reports, err := h.swarms.ListActiveWorkspaces(ctx); err == nil {
@@ -1623,7 +2976,7 @@ func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantF
 				}
 				parent := filepath.Dir(filepath.Clean(commonDir))
 				if dir, fp := resolveLocalGitRepoDir(ctx, parent); dir != "" && fp == wantFP {
-					return remember(dir)
+					return h.rememberRepoDir(wantFP, dir)
 				}
 			}
 		}
@@ -1634,11 +2987,11 @@ func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantF
 			hints = hints[:maxProbeWorkspaceURIs]
 		}
 		if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, hints, wantFP); dir != "" && fp == wantFP {
-			return remember(dir)
+			return h.rememberRepoDir(wantFP, dir)
 		}
 	}
 	if dir := resolveRepoByFingerprintInSearchRoots(ctx, wantFP, workspaceURIs, RepoSearchRootsFromEnv()); dir != "" {
-		return remember(dir)
+		return h.rememberRepoDir(wantFP, dir)
 	}
 	return ""
 }
@@ -1669,24 +3022,82 @@ func (h *InboundDaemonHandler) resolveRepoDirForSwarm(ctx context.Context, swarm
 		ctx = context.Background()
 	}
 	if wantFP != "" {
+		if dir := h.lookupCachedRepoDir(ctx, wantFP); dir != "" {
+			return dir
+		}
 		if defaultDir != "" {
 			if dir, fp := resolveLocalGitRepoDir(ctx, defaultDir); dir != "" && fp == wantFP {
-				return defaultDir
+				return h.rememberRepoDir(wantFP, defaultDir)
 			}
 		}
 		if h != nil && h.swarms != nil {
 			if sid := strings.TrimSpace(swarmID); sid != "" {
 				if snap, ok := h.swarms.GetSwarm(sid); ok && snap != nil && len(snap.WorkspaceURIs) > 0 {
 					if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, snap.WorkspaceURIs, wantFP); dir != "" && fp == wantFP {
-						return dir
+						return h.rememberRepoDir(wantFP, dir)
 					}
 				}
 			}
-			for _, snap := range h.swarms.ListSwarms() {
-				if snap == nil || len(snap.WorkspaceURIs) == 0 {
+			// Fast path: check active workspace reports without deep-cloning swarms.
+			if reports, err := h.swarms.ListActiveWorkspaces(ctx); err == nil {
+				for _, rep := range reports {
+					if rep == nil || strings.TrimSpace(rep.RepoFingerprint) != wantFP {
+						continue
+					}
+					commonDir := strings.TrimSpace(rep.GitCommonDir)
+					if commonDir == "" {
+						continue
+					}
+					parent := filepath.Dir(filepath.Clean(commonDir))
+					if dir, fp := resolveLocalGitRepoDir(ctx, parent); dir != "" && fp == wantFP {
+						return h.rememberRepoDir(wantFP, dir)
+					}
+				}
+			}
+			// Fallback: inspect active swarm summaries first, then recent summaries,
+			// deduplicating WorkspaceURIs without deep-cloning all historical swarms at once.
+			seenURI := make(map[string]struct{})
+			summaries := h.swarms.ListSwarmSummaries()
+			checkSwarmID := func(sid string) string {
+				snap, ok := h.swarms.GetSwarm(sid)
+				if !ok || snap == nil || len(snap.WorkspaceURIs) == 0 {
+					return ""
+				}
+				var unseen []string
+				for _, u := range snap.WorkspaceURIs {
+					if _, dup := seenURI[u]; dup {
+						continue
+					}
+					seenURI[u] = struct{}{}
+					unseen = append(unseen, u)
+				}
+				if len(unseen) == 0 {
+					return ""
+				}
+				if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, unseen, wantFP); dir != "" && fp == wantFP {
+					return h.rememberRepoDir(wantFP, dir)
+				}
+				return ""
+			}
+			for _, sum := range summaries {
+				if sum.Status != swarm.SwarmStatusActive {
 					continue
 				}
-				if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, snap.WorkspaceURIs, wantFP); dir != "" && fp == wantFP {
+				if dir := checkSwarmID(sum.SwarmID); dir != "" {
+					return dir
+				}
+			}
+			const maxFallbackInactiveSwarms = 16
+			checked := 0
+			for _, sum := range summaries {
+				if sum.Status == swarm.SwarmStatusActive {
+					continue
+				}
+				if checked >= maxFallbackInactiveSwarms {
+					break
+				}
+				checked++
+				if dir := checkSwarmID(sum.SwarmID); dir != "" {
 					return dir
 				}
 			}

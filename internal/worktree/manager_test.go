@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,34 +14,125 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
+
+type seedRepoEntry struct {
+	rel   string
+	isDir bool
+	mode  fs.FileMode
+	data  []byte
+}
+
+var (
+	seedRepoOnce    sync.Once
+	seedRepoEntries []seedRepoEntry
+	seedRepoErr     error
+)
+
+func loadSeedRepoTemplate() ([]seedRepoEntry, error) {
+	seedRepoOnce.Do(func() {
+		tmp, err := os.MkdirTemp("", "nectere-wt-seed-*")
+		if err != nil {
+			seedRepoErr = err
+			return
+		}
+		defer os.RemoveAll(tmp)
+
+		run := func(args ...string) error {
+			cmd := exec.Command(resolvedGitBin(), args...)
+			cmd.Dir = tmp
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("git %v failed: %v\n%s", args, err, out)
+			}
+			return nil
+		}
+		if err := run("init", "-b", "main"); err != nil {
+			seedRepoErr = err
+			return
+		}
+		// Ephemeral test repos only: skip per-object fsync and auto-gc to avoid ext4 journal contention under t.Parallel().
+		_ = run("config", "core.fsync", "none")
+		_ = run("config", "gc.auto", "0")
+		if err := os.WriteFile(filepath.Join(tmp, "README.md"), []byte("hello\n"), 0o600); err != nil {
+			seedRepoErr = err
+			return
+		}
+		if err := run("add", "README.md"); err != nil {
+			seedRepoErr = err
+			return
+		}
+		if err := run("commit", "-m", "initial commit"); err != nil {
+			seedRepoErr = err
+			return
+		}
+
+		var entries []seedRepoEntry
+		err = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(tmp, p)
+			if err != nil || rel == "." {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				entries = append(entries, seedRepoEntry{rel: rel, isDir: true, mode: info.Mode().Perm()})
+				return nil
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, seedRepoEntry{rel: rel, mode: info.Mode().Perm(), data: data})
+			return nil
+		})
+		if err != nil {
+			seedRepoErr = err
+			return
+		}
+		seedRepoEntries = entries
+	})
+	return seedRepoEntries, seedRepoErr
+}
 
 func initTestRepo(t *testing.T) string {
 	t.Helper()
+	entries, err := loadSeedRepoTemplate()
+	if err != nil {
+		t.Fatalf("seed template repo: %v", err)
+	}
 	dir := t.TempDir()
-	run := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+	for _, e := range entries {
+		dst := filepath.Join(dir, e.rel)
+		if e.isDir {
+			if err := os.MkdirAll(dst, e.mode|0o700); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, e.data, e.mode); err != nil {
+			t.Fatal(err)
 		}
 	}
-	run("init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run("add", "README.md")
-	run("commit", "-m", "initial commit")
 	return dir
 }
 
 func TestWorktree_LifecycleAndDirtyProtection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	mgr := NewManager(filepath.Join(t.TempDir(), "worktrees"))
@@ -98,7 +190,7 @@ func TestWorktree_LifecycleAndDirtyProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit := func(dir string, args ...string) {
-		cmd := exec.Command("git", args...)
+		cmd := exec.Command(resolvedGitBin(), args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
 			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
@@ -126,6 +218,7 @@ func TestWorktree_LifecycleAndDirtyProtection(t *testing.T) {
 }
 
 func TestConcurrentWorktreeCreateNoLockCollisionAndUniqueBranchSuffix(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
@@ -200,6 +293,7 @@ func TestConcurrentWorktreeCreateNoLockCollisionAndUniqueBranchSuffix(t *testing
 }
 
 func TestWorktreeRemoveForceSkipsInspectAndCleansParentDir(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
@@ -246,7 +340,7 @@ func TestWorktreeRemoveForceSkipsInspectAndCleansParentDir(t *testing.T) {
 
 func runGitTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command(resolvedGitBin(), args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=Test",
@@ -262,6 +356,7 @@ func runGitTest(t *testing.T, dir string, args ...string) string {
 }
 
 func TestNestedWorktreeCommonDirLockAndMergeChild(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
@@ -377,6 +472,7 @@ func TestNestedWorktreeCommonDirLockAndMergeChild(t *testing.T) {
 }
 
 func TestWorktreeRemoveMergedChildAndAbortConflict(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
@@ -411,7 +507,7 @@ func TestWorktreeRemoveMergedChildAndAbortConflict(t *testing.T) {
 	if st := runGitTest(t, parentWT.Path, "status", "--porcelain"); st != "" {
 		t.Fatalf("expected clean parentWT after cherry-pick --abort, got %q", st)
 	}
-	cpHeadCmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD")
+	cpHeadCmd := exec.Command(resolvedGitBin(), "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD")
 	cpHeadCmd.Dir = parentWT.Path
 	if err := cpHeadCmd.Run(); err == nil {
 		t.Fatalf("expected CHERRY_PICK_HEAD to be cleared after abort")
@@ -471,6 +567,7 @@ func fileSHA256(t *testing.T, p string) string {
 }
 
 func TestGitFlagsAndRepoIdentity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// Verify LocalSafeGitFlags and UntrustedGitFlags contracts.
@@ -479,6 +576,7 @@ func TestGitFlagsAndRepoIdentity(t *testing.T) {
 		"core.hooksPath=/dev/null",
 		"core.fsmonitor=false",
 		"protocol.ext.allow=never",
+		"protocol.file.allow=user",
 		"submodule.recurse=false",
 	} {
 		if !strings.Contains(localJoined, want) {
@@ -494,6 +592,7 @@ func TestGitFlagsAndRepoIdentity(t *testing.T) {
 		"core.fsmonitor=false",
 		"core.symlinks=false",
 		"protocol.ext.allow=never",
+		"protocol.file.allow=user",
 		"submodule.recurse=false",
 		"filter.lfs.smudge=",
 		"filter.lfs.process=",
@@ -609,6 +708,7 @@ func TestGitFlagsAndRepoIdentity(t *testing.T) {
 }
 
 func TestDirtyPathsRenameUnmergedAndInProgressOps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 
@@ -688,21 +788,14 @@ func TestDirtyPathsRenameUnmergedAndInProgressOps(t *testing.T) {
 	runGitTest(t, conflictRepo, "add", "README.md")
 	runGitTest(t, conflictRepo, "commit", "-m", "main edit")
 
-	mergeCmd := exec.Command("git", "merge", "side")
+	mergeCmd := exec.Command(resolvedGitBin(), "merge", "side")
 	mergeCmd.Dir = conflictRepo
-	mergeCmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Test",
-		"GIT_AUTHOR_EMAIL=test@example.com",
-		"GIT_COMMITTER_NAME=Test",
-		"GIT_COMMITTER_EMAIL=test@example.com",
-	)
-	mergeOut, mergeErr := mergeCmd.CombinedOutput()
-	if mergeErr == nil {
-		t.Fatalf("expected merge conflict, got success:\n%s", string(mergeOut))
+	if err := mergeCmd.Run(); err == nil {
+		t.Fatalf("expected merge conflict")
 	}
 	cPaths, cUnmerged, err := DirtyPaths(ctx, conflictRepo)
 	if err != nil || !cUnmerged || !slices.Contains(cPaths, "README.md") {
-		t.Fatalf("expected unmerged conflict detection, got paths=%v unmerged=%v err=%v (merge output: %s)", cPaths, cUnmerged, err, string(mergeOut))
+		t.Fatalf("expected unmerged conflict detection, got paths=%v unmerged=%v err=%v", cPaths, cUnmerged, err)
 	}
 
 	// Stage resolved content so porcelain no longer shows U, while MERGE_HEAD still exists.
@@ -738,6 +831,7 @@ func TestDirtyPathsRenameUnmergedAndInProgressOps(t *testing.T) {
 }
 
 func TestBuildScopedSnapshotCommitAndCreateWithOptions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 
@@ -845,7 +939,7 @@ func TestBuildScopedSnapshotCommitAndCreateWithOptions(t *testing.T) {
 		t.Fatalf("snap pkg/a/renamed.go = %q", got)
 	}
 	for _, absent := range []string{"pkg/a/del.go", "pkg/a/old.go", "other/untracked.go"} {
-		cmd := exec.Command("git", "cat-file", "-e", snapSHA+":"+absent)
+		cmd := exec.Command(resolvedGitBin(), "cat-file", "-e", snapSHA+":"+absent)
 		cmd.Dir = repo
 		if err := cmd.Run(); err == nil {
 			t.Fatalf("expected %s to be absent in snapshot commit", absent)
@@ -945,6 +1039,7 @@ func TestBuildScopedSnapshotCommitAndCreateWithOptions(t *testing.T) {
 }
 
 func TestMergeChildWithOptions_DisjointDirtyFastForwardAndCherryPick(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 
@@ -1173,29 +1268,31 @@ func TestMergeChildWithOptions_DisjointDirtyFastForwardAndCherryPick(t *testing.
 }
 
 func TestMergeChildWithOptions_DirtyOverlapAndUnmergedFailClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestRepo(t)
-	for rel, content := range map[string]string{
-		"direct.txt":      "base\n",
-		"ren_old.txt":     "rename content 1\nline 2\nline 3\n",
-		"pkg/dir/leaf.go": "package dir\n",
-		"p_old.txt":       "parent rename 1\nline 2\nline 3\n",
-	} {
-		full := filepath.Join(repo, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	runGitTest(t, repo, "add", ".")
-	runGitTest(t, repo, "commit", "-m", "seed overlap repo")
 
-	baseDir := filepath.Join(t.TempDir(), "wt")
-	mgr := NewManager(baseDir)
+	setupPair := func(t *testing.T, tag string) (*Manager, string, *Info, *Info) {
+		t.Helper()
+		repo := initTestRepo(t)
+		for rel, content := range map[string]string{
+			"direct.txt":      "base\n",
+			"ren_old.txt":     "rename content 1\nline 2\nline 3\n",
+			"pkg/dir/leaf.go": "package dir\n",
+			"p_old.txt":       "parent rename 1\nline 2\nline 3\n",
+		} {
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGitTest(t, repo, "add", ".")
+		runGitTest(t, repo, "commit", "-m", "seed overlap repo")
 
-	newPair := func(tag string) (*Info, *Info) {
+		baseDir := filepath.Join(t.TempDir(), "wt")
+		mgr := NewManager(baseDir)
 		p, err := mgr.Create(ctx, repo, "swm-20261207-000000-8888000"+tag, "parent")
 		if err != nil {
 			t.Fatalf("Create parent %s: %v", tag, err)
@@ -1204,354 +1301,401 @@ func TestMergeChildWithOptions_DirtyOverlapAndUnmergedFailClosed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Create child %s: %v", tag, err)
 		}
-		return p, c
+		return mgr, baseDir, p, c
 	}
 
 	// 1. Direct file overlap.
-	p1, c1 := newPair("1")
-	if err := os.WriteFile(filepath.Join(c1.Path, "direct.txt"), []byte("child\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, c1.Path, "add", "direct.txt")
-	runGitTest(t, c1.Path, "commit", "-m", "edit direct")
-	if err := os.WriteFile(filepath.Join(p1.Path, "direct.txt"), []byte("parent dirty\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p1Head := runGitTest(t, p1.Path, "rev-parse", "HEAD")
-	_, err := mgr.MergeChildWithOptions(ctx, p1.Path, c1, MergeOptions{AllowDisjointDirty: true})
-	var oe *DirtyOverlapError
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"direct.txt"}) {
-		t.Fatalf("direct overlap: expected DirtyOverlapError[direct.txt], got %v (oe=%+v)", err, oe)
-	}
-	if runGitTest(t, p1.Path, "rev-parse", "HEAD") != p1Head {
-		t.Fatalf("direct overlap mutated parent HEAD")
-	}
+	t.Run("direct_overlap", func(t *testing.T) {
+		t.Parallel()
+		mgr, _, p1, c1 := setupPair(t, "1")
+		if err := os.WriteFile(filepath.Join(c1.Path, "direct.txt"), []byte("child\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, c1.Path, "add", "direct.txt")
+		runGitTest(t, c1.Path, "commit", "-m", "edit direct")
+		if err := os.WriteFile(filepath.Join(p1.Path, "direct.txt"), []byte("parent dirty\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p1Head := runGitTest(t, p1.Path, "rev-parse", "HEAD")
+		_, err := mgr.MergeChildWithOptions(ctx, p1.Path, c1, MergeOptions{AllowDisjointDirty: true})
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"direct.txt"}) {
+			t.Fatalf("direct overlap: expected DirtyOverlapError[direct.txt], got %v (oe=%+v)", err, oe)
+		}
+		if runGitTest(t, p1.Path, "rev-parse", "HEAD") != p1Head {
+			t.Fatalf("direct overlap mutated parent HEAD")
+		}
+	})
 
 	// 2. Rename destination overlap (child renames ren_old.txt -> ren_new.txt, parent has dirty ren_new.txt).
-	p2, c2 := newPair("2")
-	runGitTest(t, c2.Path, "mv", "ren_old.txt", "ren_new.txt")
-	runGitTest(t, c2.Path, "commit", "-m", "rename to ren_new")
-	if err := os.WriteFile(filepath.Join(p2.Path, "ren_new.txt"), []byte("parent untracked at dest\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = mgr.MergeChildWithOptions(ctx, p2.Path, c2, MergeOptions{AllowDisjointDirty: true})
-	oe = nil
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"ren_new.txt"}) {
-		t.Fatalf("rename dest overlap: expected DirtyOverlapError[ren_new.txt], got %v (oe=%+v)", err, oe)
-	}
+	t.Run("rename_dest_overlap", func(t *testing.T) {
+		t.Parallel()
+		mgr, _, p2, c2 := setupPair(t, "2")
+		runGitTest(t, c2.Path, "mv", "ren_old.txt", "ren_new.txt")
+		runGitTest(t, c2.Path, "commit", "-m", "rename to ren_new")
+		if err := os.WriteFile(filepath.Join(p2.Path, "ren_new.txt"), []byte("parent untracked at dest\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := mgr.MergeChildWithOptions(ctx, p2.Path, c2, MergeOptions{AllowDisjointDirty: true})
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"ren_new.txt"}) {
+			t.Fatalf("rename dest overlap: expected DirtyOverlapError[ren_new.txt], got %v (oe=%+v)", err, oe)
+		}
+	})
 
 	// 3. File-vs-directory prefix overlap (both directions).
-	p3, c3 := newPair("3")
-	if err := os.MkdirAll(filepath.Join(c3.Path, "pkg", "foo"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(c3.Path, "pkg", "foo", "bar.go"), []byte("package foo\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, c3.Path, "add", ".")
-	runGitTest(t, c3.Path, "commit", "-m", "add pkg/foo/bar.go")
-	if err := os.WriteFile(filepath.Join(p3.Path, "pkg", "foo"), []byte("parent file at dir path\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = mgr.MergeChildWithOptions(ctx, p3.Path, c3, MergeOptions{AllowDisjointDirty: true})
-	oe = nil
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"pkg/foo"}) {
-		t.Fatalf("file-vs-dir overlap: expected DirtyOverlapError[pkg/foo], got %v (oe=%+v)", err, oe)
-	}
+	t.Run("file_vs_dir_overlap", func(t *testing.T) {
+		t.Parallel()
+		mgr, _, p3, c3 := setupPair(t, "3")
+		if err := os.MkdirAll(filepath.Join(c3.Path, "pkg", "foo"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(c3.Path, "pkg", "foo", "bar.go"), []byte("package foo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, c3.Path, "add", ".")
+		runGitTest(t, c3.Path, "commit", "-m", "add pkg/foo/bar.go")
+		if err := os.WriteFile(filepath.Join(p3.Path, "pkg", "foo"), []byte("parent file at dir path\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := mgr.MergeChildWithOptions(ctx, p3.Path, c3, MergeOptions{AllowDisjointDirty: true})
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"pkg/foo"}) {
+			t.Fatalf("file-vs-dir overlap: expected DirtyOverlapError[pkg/foo], got %v (oe=%+v)", err, oe)
+		}
+	})
 
 	// Reverse direction: parent has dirty pkg/dir/leaf.go and child replaces pkg/dir with file pkg/dir.
-	p4, c4 := newPair("4")
-	if err := os.RemoveAll(filepath.Join(c4.Path, "pkg", "dir")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(c4.Path, "pkg", "dir"), []byte("file replacing dir\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, c4.Path, "add", "-A")
-	runGitTest(t, c4.Path, "commit", "-m", "replace pkg/dir with file")
-	if err := os.WriteFile(filepath.Join(p4.Path, "pkg", "dir", "leaf.go"), []byte("parent dirty inside dir\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = mgr.MergeChildWithOptions(ctx, p4.Path, c4, MergeOptions{AllowDisjointDirty: true})
-	oe = nil
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"pkg/dir/leaf.go"}) {
-		t.Fatalf("dir-vs-file overlap: expected DirtyOverlapError[pkg/dir/leaf.go], got %v (oe=%+v)", err, oe)
-	}
+	t.Run("dir_vs_file_overlap", func(t *testing.T) {
+		t.Parallel()
+		mgr, _, p4, c4 := setupPair(t, "4")
+		if err := os.RemoveAll(filepath.Join(c4.Path, "pkg", "dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(c4.Path, "pkg", "dir"), []byte("file replacing dir\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, c4.Path, "add", "-A")
+		runGitTest(t, c4.Path, "commit", "-m", "replace pkg/dir with file")
+		if err := os.WriteFile(filepath.Join(p4.Path, "pkg", "dir", "leaf.go"), []byte("parent dirty inside dir\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := mgr.MergeChildWithOptions(ctx, p4.Path, c4, MergeOptions{AllowDisjointDirty: true})
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"pkg/dir/leaf.go"}) {
+			t.Fatalf("dir-vs-file overlap: expected DirtyOverlapError[pkg/dir/leaf.go], got %v (oe=%+v)", err, oe)
+		}
+	})
 
 	// 4. Parent staged rename overlap: parent renames p_old.txt -> p_new.txt, child edits p_old.txt.
-	p5, c5 := newPair("5")
-	if err := os.WriteFile(filepath.Join(c5.Path, "p_old.txt"), []byte("child edit p_old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, c5.Path, "add", "p_old.txt")
-	runGitTest(t, c5.Path, "commit", "-m", "edit p_old")
-	runGitTest(t, p5.Path, "mv", "p_old.txt", "p_new.txt")
-	_, err = mgr.MergeChildWithOptions(ctx, p5.Path, c5, MergeOptions{AllowDisjointDirty: true})
-	oe = nil
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"p_old.txt"}) {
-		t.Fatalf("parent rename source overlap: expected DirtyOverlapError[p_old.txt], got %v (oe=%+v)", err, oe)
-	}
-
-	// 5. Unmerged index entry / MERGE_HEAD in parent fails closed wrapping ErrDirtyBase.
-	p6, c6 := newPair("6")
-	if err := os.WriteFile(filepath.Join(c6.Path, "safe_disjoint.txt"), []byte("disjoint\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, c6.Path, "add", "safe_disjoint.txt")
-	runGitTest(t, c6.Path, "commit", "-m", "disjoint commit")
-	p6GitDir := runGitTest(t, p6.Path, "rev-parse", "--path-format=absolute", "--git-dir")
-	p6Head := runGitTest(t, p6.Path, "rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(p6GitDir, "MERGE_HEAD"), []byte(p6Head+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.MergeChildWithOptions(ctx, p6.Path, c6, MergeOptions{AllowDisjointDirty: true}); !errors.Is(err, ErrDirtyBase) {
-		t.Fatalf("expected MERGE_HEAD to fail closed with ErrDirtyBase, got %v", err)
-	}
-	_ = os.Remove(filepath.Join(p6GitDir, "MERGE_HEAD"))
-
-	// 6. Re-check DirtyPaths immediately before CAS update-ref catches race where parent dirties target path mid-merge.
-	if err := os.WriteFile(filepath.Join(p6.Path, "unrelated_dirty.txt"), []byte("dirty\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	testHookMu.Lock()
-	testBeforeCASUpdateRefHook = func(parentRoot, _ string) error {
-		return os.WriteFile(filepath.Join(parentRoot, "safe_disjoint.txt"), []byte("raced edit\n"), 0o600)
-	}
-	testHookMu.Unlock()
-	t.Cleanup(func() {
-		testHookMu.Lock()
-		testBeforeCASUpdateRefHook = nil
-		testHookMu.Unlock()
+	t.Run("parent_staged_rename_overlap", func(t *testing.T) {
+		t.Parallel()
+		mgr, _, p5, c5 := setupPair(t, "5")
+		if err := os.WriteFile(filepath.Join(c5.Path, "p_old.txt"), []byte("child edit p_old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, c5.Path, "add", "p_old.txt")
+		runGitTest(t, c5.Path, "commit", "-m", "edit p_old")
+		runGitTest(t, p5.Path, "mv", "p_old.txt", "p_new.txt")
+		_, err := mgr.MergeChildWithOptions(ctx, p5.Path, c5, MergeOptions{AllowDisjointDirty: true})
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"p_old.txt"}) {
+			t.Fatalf("parent rename source overlap: expected DirtyOverlapError[p_old.txt], got %v (oe=%+v)", err, oe)
+		}
 	})
-	_, err = mgr.MergeChildWithOptions(ctx, p6.Path, c6, MergeOptions{AllowDisjointDirty: true})
-	testHookMu.Lock()
-	testBeforeCASUpdateRefHook = nil
-	testHookMu.Unlock()
-	oe = nil
-	if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"safe_disjoint.txt"}) {
-		t.Fatalf("pre-CAS re-check: expected DirtyOverlapError[safe_disjoint.txt], got %v (oe=%+v)", err, oe)
-	}
-	if runGitTest(t, p6.Path, "rev-parse", "HEAD") != p6Head {
-		t.Fatalf("pre-CAS re-check failed to prevent ref update")
-	}
-	if _, err := os.Stat(filepath.Join(baseDir, ".merge-tmp")); !os.IsNotExist(err) {
-		t.Fatalf("expected .merge-tmp cleaned up after pre-CAS abort, stat err=%v", err)
-	}
+
+	// 5 & 6. Unmerged MERGE_HEAD fail-closed + pre-CAS race DirtyPaths re-check.
+	t.Run("unmerged_and_pre_cas_race", func(t *testing.T) {
+		t.Parallel()
+		mgr, baseDir, p6, c6 := setupPair(t, "6")
+		if err := os.WriteFile(filepath.Join(c6.Path, "safe_disjoint.txt"), []byte("disjoint\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, c6.Path, "add", "safe_disjoint.txt")
+		runGitTest(t, c6.Path, "commit", "-m", "disjoint commit")
+		p6GitDir := runGitTest(t, p6.Path, "rev-parse", "--path-format=absolute", "--git-dir")
+		p6Head := runGitTest(t, p6.Path, "rev-parse", "HEAD")
+		if err := os.WriteFile(filepath.Join(p6GitDir, "MERGE_HEAD"), []byte(p6Head+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.MergeChildWithOptions(ctx, p6.Path, c6, MergeOptions{AllowDisjointDirty: true}); !errors.Is(err, ErrDirtyBase) {
+			t.Fatalf("expected MERGE_HEAD to fail closed with ErrDirtyBase, got %v", err)
+		}
+		_ = os.Remove(filepath.Join(p6GitDir, "MERGE_HEAD"))
+
+		// Re-check DirtyPaths immediately before CAS update-ref catches race where parent dirties target path mid-merge.
+		if err := os.WriteFile(filepath.Join(p6.Path, "unrelated_dirty.txt"), []byte("dirty\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setTestCASHookForRepo(p6.Path, func(parentRoot, _ string) error {
+			return os.WriteFile(filepath.Join(parentRoot, "safe_disjoint.txt"), []byte("raced edit\n"), 0o600)
+		})
+		t.Cleanup(func() {
+			setTestCASHookForRepo(p6.Path, nil)
+		})
+		_, err := mgr.MergeChildWithOptions(ctx, p6.Path, c6, MergeOptions{AllowDisjointDirty: true})
+		setTestCASHookForRepo(p6.Path, nil)
+		var oe *DirtyOverlapError
+		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"safe_disjoint.txt"}) {
+			t.Fatalf("pre-CAS re-check: expected DirtyOverlapError[safe_disjoint.txt], got %v (oe=%+v)", err, oe)
+		}
+		if runGitTest(t, p6.Path, "rev-parse", "HEAD") != p6Head {
+			t.Fatalf("pre-CAS re-check failed to prevent ref update")
+		}
+		if _, err := os.Stat(filepath.Join(baseDir, ".merge-tmp")); !os.IsNotExist(err) {
+			t.Fatalf("expected .merge-tmp cleaned up after pre-CAS abort, stat err=%v", err)
+		}
+	})
 }
 
 func TestMergeChildWithOptions_ConflictRollbackArgMaxAndHooks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestRepo(t)
-	if err := os.WriteFile(filepath.Join(repo, "to_delete.txt"), []byte("restore on rollback\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, repo, "add", "to_delete.txt")
-	runGitTest(t, repo, "commit", "-m", "add to_delete.txt")
 
-	baseDir := filepath.Join(t.TempDir(), "wt")
-	mgr := NewManager(baseDir)
-
-	// 1. Conflict in ephemeral merge worktree leaves dirty parent byte-for-byte intact and cleans up .merge-tmp/.
-	parentWT, err := mgr.Create(ctx, repo, "swm-20261207-000000-99990001", "parent")
-	if err != nil {
-		t.Fatalf("Create parentWT: %v", err)
-	}
-	conflictChild, err := mgr.Create(ctx, parentWT.Path, "swm-20261207-000000-99990002", "conflict-child")
-	if err != nil {
-		t.Fatalf("Create conflictChild: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(parentWT.Path, "README.md"), []byte("parent line\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, parentWT.Path, "add", "README.md")
-	runGitTest(t, parentWT.Path, "commit", "-m", "parent edit README")
-	parentHeadBefore := runGitTest(t, parentWT.Path, "rev-parse", "HEAD")
-
-	if err := os.WriteFile(filepath.Join(conflictChild.Path, "README.md"), []byte("child line\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, conflictChild.Path, "add", "README.md")
-	runGitTest(t, conflictChild.Path, "commit", "-m", "child conflicting edit README")
-
-	// Dirty an unrelated file on parentWT.
-	if err := os.WriteFile(filepath.Join(parentWT.Path, "dirty_keep.txt"), []byte("must remain intact\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = mgr.MergeChildWithOptions(ctx, parentWT.Path, conflictChild, MergeOptions{AllowDisjointDirty: true})
-	if !errors.Is(err, ErrMergeConflict) || !strings.Contains(err.Error(), "README.md") {
-		t.Fatalf("expected ErrMergeConflict naming README.md, got %v", err)
-	}
-	if runGitTest(t, parentWT.Path, "rev-parse", "HEAD") != parentHeadBefore {
-		t.Fatalf("conflict mutated parent HEAD")
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
-		t.Fatalf("dirty_keep.txt changed after conflict: %q err=%v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "README.md")); err != nil || string(b) != "parent line\n" {
-		t.Fatalf("README.md changed after conflict: %q err=%v", b, err)
-	}
-	if _, err := os.Stat(filepath.Join(baseDir, ".merge-tmp")); !os.IsNotExist(err) {
-		t.Fatalf("expected .merge-tmp cleaned up after conflict, stat err=%v", err)
-	}
-
-	// 2. CAS rollback + partial-materialization recovery when Step 8 fails mid-way.
-	rbChild, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990003", "rb-child", CreateOptions{
-		ScopedPaths:        []string{"to_delete.txt", "to_add.txt"},
-		AllowDisjointDirty: true,
-	})
-	if err != nil {
-		t.Fatalf("Create rbChild: %v", err)
-	}
-	runGitTest(t, rbChild.Path, "rm", "to_delete.txt")
-	if err := os.WriteFile(filepath.Join(rbChild.Path, "to_add.txt"), []byte("should not land\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, rbChild.Path, "add", "to_add.txt")
-	runGitTest(t, rbChild.Path, "commit", "-m", "delete and add for rollback test")
-
-	var sawAdvancedRef bool
-	testHookMu.Lock()
-	testBeforeMaterializeCheckoutHook = func(parentRoot, newHEAD string) error {
-		curHead := runGitTest(t, parentRoot, "rev-parse", "HEAD")
-		if curHead == newHEAD {
-			sawAdvancedRef = true
-		}
-		return errors.New("simulated checkout I/O failure")
-	}
-	testHookMu.Unlock()
-	t.Cleanup(func() {
-		testHookMu.Lock()
-		testBeforeMaterializeCheckoutHook = nil
-		testHookMu.Unlock()
-	})
-	_, rbErr := mgr.MergeChildWithOptions(ctx, parentWT.Path, rbChild, MergeOptions{AllowDisjointDirty: true})
-	testHookMu.Lock()
-	testBeforeMaterializeCheckoutHook = nil
-	testHookMu.Unlock()
-	if rbErr == nil || !sawAdvancedRef {
-		t.Fatalf("expected rollback error after CAS advance, err=%v sawAdvancedRef=%v", rbErr, sawAdvancedRef)
-	}
-	if gotHead := runGitTest(t, parentWT.Path, "rev-parse", "HEAD"); gotHead != parentHeadBefore {
-		t.Fatalf("CAS rollback failed: HEAD=%q want=%q", gotHead, parentHeadBefore)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "to_delete.txt")); err != nil || string(b) != "restore on rollback\n" {
-		t.Fatalf("expected to_delete.txt restored after rollback, got %q err=%v", b, err)
-	}
-	if _, err := os.Stat(filepath.Join(parentWT.Path, "to_add.txt")); !os.IsNotExist(err) {
-		t.Fatalf("expected to_add.txt absent after rollback, stat err=%v", err)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
-		t.Fatalf("dirty_keep.txt disturbed by rollback: %q err=%v", b, err)
-	}
-
-	// 3. chunkPathsForArgMax splits by both count and byte caps.
-	chunks := chunkPathsForArgMax([]string{"a", "b", "c", "d", "e"}, 2, 1024)
-	if len(chunks) != 3 || len(chunks[0]) != 2 || len(chunks[1]) != 2 || len(chunks[2]) != 1 {
-		t.Fatalf("count chunking unexpected: %v", chunks)
-	}
-	byteChunks := chunkPathsForArgMax([]string{"123456", "123456", "123456"}, 100, 10)
-	if len(byteChunks) != 3 {
-		t.Fatalf("byte chunking unexpected: %v", byteChunks)
-	}
-
-	// 4. Multi-batch (>256 files) disjoint dirty merge + malicious post-checkout hook neutralization.
-	hookMarker := filepath.Join(t.TempDir(), "hook-ran.marker")
-	hookScript := fmt.Sprintf("#!/bin/sh\necho pwned > %q\nexit 1\n", hookMarker)
-	hookPath := filepath.Join(repo, ".git", "hooks", "post-checkout")
-	if err := os.MkdirAll(filepath.Dir(hookPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hookPath, []byte(hookScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	batchChild, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990004", "batch-child", CreateOptions{
-		ScopedPaths:        []string{"many/**"},
-		AllowDisjointDirty: true,
-	})
-	if err != nil {
-		t.Fatalf("Create batchChild with failing post-checkout hook: %v", err)
-	}
-	batchDir := filepath.Join(batchChild.Path, "many")
-	if err := os.MkdirAll(batchDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const totalFiles = 270
-	for i := 0; i < totalFiles; i++ {
-		if err := os.WriteFile(filepath.Join(batchDir, fmt.Sprintf("f-%03d.txt", i)), []byte("ok\n"), 0o600); err != nil {
+	setupDirtyParent := func(t *testing.T, tag string) (repo, baseDir string, mgr *Manager, parentWT *Info, parentHeadBefore string) {
+		t.Helper()
+		repo = initTestRepo(t)
+		if err := os.WriteFile(filepath.Join(repo, "to_delete.txt"), []byte("restore on rollback\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	runGitTest(t, batchChild.Path, "add", "many")
-	runGitTest(t, batchChild.Path, "commit", "-m", "add 270 files")
+		runGitTest(t, repo, "add", "to_delete.txt")
+		runGitTest(t, repo, "commit", "-m", "add to_delete.txt")
 
-	if _, err := mgr.MergeChildWithOptions(ctx, parentWT.Path, batchChild, MergeOptions{AllowDisjointDirty: true}); err != nil {
-		t.Fatalf("multi-batch disjoint merge failed: %v", err)
+		baseDir = filepath.Join(t.TempDir(), "wt")
+		mgr = NewManager(baseDir)
+		var err error
+		parentWT, err = mgr.Create(ctx, repo, "swm-20261207-000000-999900"+tag, "parent")
+		if err != nil {
+			t.Fatalf("Create parentWT: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(parentWT.Path, "README.md"), []byte("parent line\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, parentWT.Path, "add", "README.md")
+		runGitTest(t, parentWT.Path, "commit", "-m", "parent edit README")
+		parentHeadBefore = runGitTest(t, parentWT.Path, "rev-parse", "HEAD")
+		if err := os.WriteFile(filepath.Join(parentWT.Path, "dirty_keep.txt"), []byte("must remain intact\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return repo, baseDir, mgr, parentWT, parentHeadBefore
 	}
-	if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
-		t.Fatalf("malicious post-checkout hook executed despite LocalSafeGitFlags!")
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "many", "f-269.txt")); err != nil || string(b) != "ok\n" {
-		t.Fatalf("expected multi-batch file f-269.txt materialized, got %q err=%v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
-		t.Fatalf("dirty_keep.txt lost after multi-batch merge: %q err=%v", b, err)
-	}
+
+	// 1. Conflict in ephemeral merge worktree leaves dirty parent byte-for-byte intact and cleans up .merge-tmp/.
+	t.Run("conflict_clean_abort", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestRepo(t)
+		baseDir := filepath.Join(t.TempDir(), "wt")
+		mgr := NewManager(baseDir)
+		parentWT, err := mgr.Create(ctx, repo, "swm-20261207-000000-99990001", "parent")
+		if err != nil {
+			t.Fatalf("Create parentWT: %v", err)
+		}
+		conflictChild, err := mgr.Create(ctx, parentWT.Path, "swm-20261207-000000-99990002", "conflict-child")
+		if err != nil {
+			t.Fatalf("Create conflictChild: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(parentWT.Path, "README.md"), []byte("parent line\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, parentWT.Path, "add", "README.md")
+		runGitTest(t, parentWT.Path, "commit", "-m", "parent edit README")
+		parentHeadBefore := runGitTest(t, parentWT.Path, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(filepath.Join(conflictChild.Path, "README.md"), []byte("child line\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, conflictChild.Path, "add", "README.md")
+		runGitTest(t, conflictChild.Path, "commit", "-m", "child conflicting edit README")
+
+		if err := os.WriteFile(filepath.Join(parentWT.Path, "dirty_keep.txt"), []byte("must remain intact\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = mgr.MergeChildWithOptions(ctx, parentWT.Path, conflictChild, MergeOptions{AllowDisjointDirty: true})
+		if !errors.Is(err, ErrMergeConflict) || !strings.Contains(err.Error(), "README.md") {
+			t.Fatalf("expected ErrMergeConflict naming README.md, got %v", err)
+		}
+		if runGitTest(t, parentWT.Path, "rev-parse", "HEAD") != parentHeadBefore {
+			t.Fatalf("conflict mutated parent HEAD")
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
+			t.Fatalf("dirty_keep.txt changed after conflict: %q err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "README.md")); err != nil || string(b) != "parent line\n" {
+			t.Fatalf("README.md changed after conflict: %q err=%v", b, err)
+		}
+		if _, err := os.Stat(filepath.Join(baseDir, ".merge-tmp")); !os.IsNotExist(err) {
+			t.Fatalf("expected .merge-tmp cleaned up after conflict, stat err=%v", err)
+		}
+	})
+
+	// 2. CAS rollback + partial-materialization recovery when Step 8 fails mid-way.
+	t.Run("cas_rollback", func(t *testing.T) {
+		t.Parallel()
+		_, _, mgr, parentWT, parentHeadBefore := setupDirtyParent(t, "02")
+		rbChild, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990003", "rb-child", CreateOptions{
+			ScopedPaths:        []string{"to_delete.txt", "to_add.txt"},
+			AllowDisjointDirty: true,
+		})
+		if err != nil {
+			t.Fatalf("Create rbChild: %v", err)
+		}
+		runGitTest(t, rbChild.Path, "rm", "to_delete.txt")
+		if err := os.WriteFile(filepath.Join(rbChild.Path, "to_add.txt"), []byte("should not land\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, rbChild.Path, "add", "to_add.txt")
+		runGitTest(t, rbChild.Path, "commit", "-m", "delete and add for rollback test")
+
+		var sawAdvancedRef bool
+		setTestCheckoutHookForRepo(parentWT.Path, func(parentRoot, newHEAD string) error {
+			curHead := runGitTest(t, parentRoot, "rev-parse", "HEAD")
+			if curHead == newHEAD {
+				sawAdvancedRef = true
+			}
+			return errors.New("simulated checkout I/O failure")
+		})
+		t.Cleanup(func() {
+			setTestCheckoutHookForRepo(parentWT.Path, nil)
+		})
+		_, rbErr := mgr.MergeChildWithOptions(ctx, parentWT.Path, rbChild, MergeOptions{AllowDisjointDirty: true})
+		setTestCheckoutHookForRepo(parentWT.Path, nil)
+		if rbErr == nil || !sawAdvancedRef {
+			t.Fatalf("expected rollback error after CAS advance, err=%v sawAdvancedRef=%v", rbErr, sawAdvancedRef)
+		}
+		if gotHead := runGitTest(t, parentWT.Path, "rev-parse", "HEAD"); gotHead != parentHeadBefore {
+			t.Fatalf("CAS rollback failed: HEAD=%q want=%q", gotHead, parentHeadBefore)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "to_delete.txt")); err != nil || string(b) != "restore on rollback\n" {
+			t.Fatalf("expected to_delete.txt restored after rollback, got %q err=%v", b, err)
+		}
+		if _, err := os.Stat(filepath.Join(parentWT.Path, "to_add.txt")); !os.IsNotExist(err) {
+			t.Fatalf("expected to_add.txt absent after rollback, stat err=%v", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
+			t.Fatalf("dirty_keep.txt disturbed by rollback: %q err=%v", b, err)
+		}
+	})
+
+	// 3. chunkPathsForArgMax splits by both count and byte caps.
+	t.Run("chunk_paths_for_argmax", func(t *testing.T) {
+		t.Parallel()
+		chunks := chunkPathsForArgMax([]string{"a", "b", "c", "d", "e"}, 2, 1024)
+		if len(chunks) != 3 || len(chunks[0]) != 2 || len(chunks[1]) != 2 || len(chunks[2]) != 1 {
+			t.Fatalf("count chunking unexpected: %v", chunks)
+		}
+		byteChunks := chunkPathsForArgMax([]string{"123456", "123456", "123456"}, 100, 10)
+		if len(byteChunks) != 3 {
+			t.Fatalf("byte chunking unexpected: %v", byteChunks)
+		}
+	})
+
+	// 4. Multi-batch (>256 files) disjoint dirty merge + malicious post-checkout hook neutralization.
+	t.Run("multi_batch_and_hook_neutralization", func(t *testing.T) {
+		t.Parallel()
+		repo, _, mgr, parentWT, _ := setupDirtyParent(t, "04")
+		hookMarker := filepath.Join(t.TempDir(), "hook-ran.marker")
+		hookScript := fmt.Sprintf("#!/bin/sh\necho pwned > %q\nexit 1\n", hookMarker)
+		hookPath := filepath.Join(repo, ".git", "hooks", "post-checkout")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hookPath, []byte(hookScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		batchChild, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990004", "batch-child", CreateOptions{
+			ScopedPaths:        []string{"many/**"},
+			AllowDisjointDirty: true,
+		})
+		if err != nil {
+			t.Fatalf("Create batchChild with failing post-checkout hook: %v", err)
+		}
+		batchDir := filepath.Join(batchChild.Path, "many")
+		if err := os.MkdirAll(batchDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const totalFiles = 270
+		for i := 0; i < totalFiles; i++ {
+			if err := os.WriteFile(filepath.Join(batchDir, fmt.Sprintf("f-%03d.txt", i)), []byte("ok\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGitTest(t, batchChild.Path, "add", "many")
+		runGitTest(t, batchChild.Path, "commit", "-m", "add 270 files")
+
+		if _, err := mgr.MergeChildWithOptions(ctx, parentWT.Path, batchChild, MergeOptions{AllowDisjointDirty: true}); err != nil {
+			t.Fatalf("multi-batch disjoint merge failed: %v", err)
+		}
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Fatalf("malicious post-checkout hook executed despite LocalSafeGitFlags!")
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "many", "f-269.txt")); err != nil || string(b) != "ok\n" {
+			t.Fatalf("expected multi-batch file f-269.txt materialized, got %q err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
+			t.Fatalf("dirty_keep.txt lost after multi-batch merge: %q err=%v", b, err)
+		}
+	})
 
 	// 5. Concurrent disjoint dirty merges serialize cleanly under repoMutex.
-	parA, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990005", "par-a", CreateOptions{
-		ScopedPaths:        []string{"par_a.txt"},
-		AllowDisjointDirty: true,
-	})
-	if err != nil {
-		t.Fatalf("Create parA: %v", err)
-	}
-	parB, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990005", "par-b", CreateOptions{
-		ScopedPaths:        []string{"par_b.txt"},
-		AllowDisjointDirty: true,
-	})
-	if err != nil {
-		t.Fatalf("Create parB: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(parA.Path, "par_a.txt"), []byte("a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, parA.Path, "add", "par_a.txt")
-	runGitTest(t, parA.Path, "commit", "-m", "par A")
-	if err := os.WriteFile(filepath.Join(parB.Path, "par_b.txt"), []byte("b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, parB.Path, "add", "par_b.txt")
-	runGitTest(t, parB.Path, "commit", "-m", "par B")
+	t.Run("concurrent_disjoint_merges", func(t *testing.T) {
+		t.Parallel()
+		_, _, mgr, parentWT, _ := setupDirtyParent(t, "05")
+		parA, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990005", "par-a", CreateOptions{
+			ScopedPaths:        []string{"par_a.txt"},
+			AllowDisjointDirty: true,
+		})
+		if err != nil {
+			t.Fatalf("Create parA: %v", err)
+		}
+		parB, err := mgr.CreateWithOptions(ctx, parentWT.Path, "swm-20261207-000000-99990005", "par-b", CreateOptions{
+			ScopedPaths:        []string{"par_b.txt"},
+			AllowDisjointDirty: true,
+		})
+		if err != nil {
+			t.Fatalf("Create parB: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(parA.Path, "par_a.txt"), []byte("a\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, parA.Path, "add", "par_a.txt")
+		runGitTest(t, parA.Path, "commit", "-m", "par A")
+		if err := os.WriteFile(filepath.Join(parB.Path, "par_b.txt"), []byte("b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, parB.Path, "add", "par_b.txt")
+		runGitTest(t, parB.Path, "commit", "-m", "par B")
 
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for _, c := range []*Info{parA, parB} {
-		wg.Add(1)
-		go func(child *Info) {
-			defer wg.Done()
-			if _, err := mgr.MergeChildWithOptions(ctx, parentWT.Path, child, MergeOptions{AllowDisjointDirty: true}); err != nil {
-				errs <- err
-			}
-		}(c)
-	}
-	wg.Wait()
-	close(errs)
-	for e := range errs {
-		t.Fatalf("concurrent disjoint dirty merge failed: %v", e)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "par_a.txt")); err != nil || string(b) != "a\n" {
-		t.Fatalf("par_a.txt missing: %q err=%v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "par_b.txt")); err != nil || string(b) != "b\n" {
-		t.Fatalf("par_b.txt missing: %q err=%v", b, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
-		t.Fatalf("dirty_keep.txt lost after concurrent merges: %q err=%v", b, err)
-	}
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for _, c := range []*Info{parA, parB} {
+			wg.Add(1)
+			go func(child *Info) {
+				defer wg.Done()
+				if _, err := mgr.MergeChildWithOptions(ctx, parentWT.Path, child, MergeOptions{AllowDisjointDirty: true}); err != nil {
+					errs <- err
+				}
+			}(c)
+		}
+		wg.Wait()
+		close(errs)
+		for e := range errs {
+			t.Fatalf("concurrent disjoint dirty merge failed: %v", e)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "par_a.txt")); err != nil || string(b) != "a\n" {
+			t.Fatalf("par_a.txt missing: %q err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "par_b.txt")); err != nil || string(b) != "b\n" {
+			t.Fatalf("par_b.txt missing: %q err=%v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(parentWT.Path, "dirty_keep.txt")); err != nil || string(b) != "must remain intact\n" {
+			t.Fatalf("dirty_keep.txt lost after concurrent merges: %q err=%v", b, err)
+		}
+	})
 }
 
 func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// Helper to create a repo with scoped files and peer files, dirtying both.
@@ -1624,6 +1768,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 	// (a) Dirty checkout with peer staged/unstaged/untracked + scoped dirty -> Create(IncludeDirtyPaths)
 	// -> child commits only a disjoint file -> MergeChildWithOptions(AllowDisjointDirty) succeeds cleanly.
 	t.Run("disjoint_child_commit_ff", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, _ := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000001", "w-a", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -1670,6 +1815,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (b) Child edits snapshotted file, reverts another back to H, and deletes a snapshotted untracked file.
 	t.Run("child_edits_reverts_and_deletes_snapshotted_files", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, _ := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000002", "w-b", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -1712,6 +1858,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (c) Parent edits scoped file AFTER snapshot (disk edit, staged-only third version, or mid-merge race) -> DirtyOverlapError.
 	t.Run("parent_edits_after_snapshot_fails_closed", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, origHEAD := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000003", "w-c", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -1755,20 +1902,14 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 		// Restore index to snapshot version and test c3: mid-merge race right before CAS update-ref.
 		runGitTest(t, repo, "add", "pkg/a/wip.go")
-		testHookMu.Lock()
-		testBeforeCASUpdateRefHook = func(parentRoot, _ string) error {
+		setTestCASHookForRepo(repo, func(parentRoot, _ string) error {
 			return os.WriteFile(filepath.Join(parentRoot, "pkg", "a", "wip.go"), []byte("package a // raced-after-snap\n"), 0o600)
-		}
-		testHookMu.Unlock()
+		})
 		t.Cleanup(func() {
-			testHookMu.Lock()
-			testBeforeCASUpdateRefHook = nil
-			testHookMu.Unlock()
+			setTestCASHookForRepo(repo, nil)
 		})
 		_, err = mgr.MergeChildWithOptions(ctx, repo, wt, MergeOptions{AllowDisjointDirty: true})
-		testHookMu.Lock()
-		testBeforeCASUpdateRefHook = nil
-		testHookMu.Unlock()
+		setTestCASHookForRepo(repo, nil)
 		oe = nil
 		if !errors.Is(err, ErrDirtyBase) || !errors.As(err, &oe) || !slices.Equal(oe.Paths, []string{"pkg/a/wip.go"}) {
 			t.Fatalf("pre-CAS post-snapshot race: expected DirtyOverlapError[pkg/a/wip.go], got %v (oe=%+v)", err, oe)
@@ -1781,6 +1922,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (d) Diverged parent (parent HEAD advances H -> H' before merge) with snapshot base S.
 	t.Run("diverged_parent_with_snapshot_base", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, origHEAD := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000004", "w-d", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -1836,6 +1978,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 	// (e) User commits the scoped WIP themselves before merging the snapshot child:
 	// once with a clean parent via legacy MergeChild, and once with a peer-dirty parent.
 	t.Run("user_commits_scoped_wip_before_merge_clean_and_peer_dirty", func(t *testing.T) {
+		t.Parallel()
 		// e1: Clean parent + legacy MergeChild.
 		repoClean := initTestRepo(t)
 		if err := os.MkdirAll(filepath.Join(repoClean, "pkg", "a"), 0o700); err != nil {
@@ -1910,6 +2053,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 	// (f) Legacy contract: plain child created at tip X; parent amends X -> X' (message-only);
 	// MergeChild (and disjoint MergeChildWithOptions) picks only child commits without empty-pick conflict.
 	t.Run("legacy_parent_amended_tip_picks_child_commits_only", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestRepo(t)
 		if err := os.WriteFile(filepath.Join(repo, "base_x.txt"), []byte("commit X\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -1973,6 +2117,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (g) Two children snapshotted from the same dirty state, merged in sequence.
 	t.Run("two_children_same_snapshot_merged_in_sequence", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, _ := setup(t)
 		c1, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000009", "snap-1", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -2024,6 +2169,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (i) Snapshot child with zero worker commits (childTip == S) is a no-op and never silently commits caller's WIP.
 	t.Run("zero_commit_snapshot_child_does_not_commit_wip", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, origHEAD := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000010", "w-zero", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -2051,6 +2197,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 
 	// (ii) Rollback of unstaged exempted snapshot path preserves both bytes and unstaged .git/index state.
 	t.Run("rollback_preserves_unstaged_exempted_snapshot_index_state", func(t *testing.T) {
+		t.Parallel()
 		repo, _, mgr, origHEAD := setup(t)
 		wt, err := mgr.CreateWithOptions(ctx, repo, "swm-20261207-000000-aa000011", "w-rb", CreateOptions{
 			ScopedPaths:       []string{"pkg/a/**"},
@@ -2065,20 +2212,14 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 		runGitTest(t, wt.Path, "add", "pkg/a/wip.go")
 		runGitTest(t, wt.Path, "commit", "-m", "edit for rollback")
 
-		testHookMu.Lock()
-		testBeforeMaterializeCheckoutHook = func(_, _ string) error {
+		setTestCheckoutHookForRepo(repo, func(_, _ string) error {
 			return errors.New("simulated step-8 checkout failure")
-		}
-		testHookMu.Unlock()
+		})
 		t.Cleanup(func() {
-			testHookMu.Lock()
-			testBeforeMaterializeCheckoutHook = nil
-			testHookMu.Unlock()
+			setTestCheckoutHookForRepo(repo, nil)
 		})
 		_, err = mgr.MergeChildWithOptions(ctx, repo, wt, MergeOptions{AllowDisjointDirty: true})
-		testHookMu.Lock()
-		testBeforeMaterializeCheckoutHook = nil
-		testHookMu.Unlock()
+		setTestCheckoutHookForRepo(repo, nil)
 		if err == nil {
 			t.Fatalf("expected rollback error")
 		}
@@ -2097,6 +2238,7 @@ func TestScopedSnapshotAndDisjointDirtyMergeComposition(t *testing.T) {
 }
 
 func TestHardeningNonBlockingFixes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 
@@ -2220,6 +2362,7 @@ func TestCleanAbsPathSymlinkResolution(t *testing.T) {
 }
 
 func TestWorktreeSymlinkedBaseDirAndRepo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
 
@@ -2343,6 +2486,7 @@ func TestWorktreeSymlinkedBaseDirAndRepo(t *testing.T) {
 }
 
 func TestWorktreeValidationAndFailClosedGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
 	mgr := NewManager(filepath.Join(t.TempDir(), "wt"))
@@ -2370,5 +2514,472 @@ func TestWorktreeValidationAndFailClosedGuards(t *testing.T) {
 	}
 	if _, err := mgr.Remove(ctx, wt.RepoRoot, wt.Path, wt.BaseCommit, false); err != nil {
 		t.Fatalf("clean Remove failed: %v", err)
+	}
+}
+
+func TestIsWorktreeMerged_CherryPickRebaseAndSquash(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("cherry_picked_commits_detected_via_git_cherry_without_MergeChild_meta", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestRepo(t)
+		mgr := NewManager(filepath.Join(t.TempDir(), "wt"))
+		defer mgr.Close()
+
+		wt, err := mgr.Create(ctx, repo, "swm-20261211-000000-aa001122", "cherry-w")
+		if err != nil {
+			t.Fatalf("Create wt: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wt.Path, "part1.txt"), []byte("one\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, wt.Path, "add", "part1.txt")
+		runGitTest(t, wt.Path, "commit", "-m", "commit part 1")
+		c1 := runGitTest(t, wt.Path, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(filepath.Join(wt.Path, "part2.txt"), []byte("two\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, wt.Path, "add", "part2.txt")
+		runGitTest(t, wt.Path, "commit", "-m", "commit part 2")
+		c2 := runGitTest(t, wt.Path, "rev-parse", "HEAD")
+
+		// Cherry-picking only 1 of 2 commits must keep Remove(force=false) blocked.
+		runGitTest(t, repo, "cherry-pick", c1)
+		if _, err := mgr.Remove(ctx, wt.RepoRoot, wt.Path, wt.BaseCommit, false); !errors.Is(err, ErrUnmergedChanges) {
+			t.Fatalf("expected ErrUnmergedChanges with partial cherry-pick, got %v", err)
+		}
+
+		// Install malicious post-checkout hook to verify RCE hardening during isWorktreeMerged/Remove.
+		hookMarker := filepath.Join(t.TempDir(), "hook.marker")
+		hookPath := filepath.Join(repo, ".git", "hooks", "post-checkout")
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hookPath, []byte(fmt.Sprintf("#!/bin/sh\necho pwn > %q\nexit 1\n", hookMarker)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Cherry-picking the remaining commit makes all patches equivalent in main -> Remove(force=false) succeeds.
+		runGitTest(t, repo, "cherry-pick", c2)
+		if _, err := mgr.Remove(ctx, wt.RepoRoot, wt.Path, wt.BaseCommit, false); err != nil {
+			t.Fatalf("expected Remove(force=false) to succeed after all commits cherry-picked, got %v", err)
+		}
+		if branchExists(ctx, repo, wt.Branch) {
+			t.Fatalf("expected cherry-pick-merged branch %q deleted", wt.Branch)
+		}
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Fatalf("malicious hook executed during Remove")
+		}
+	})
+
+	t.Run("squashed_commits_detected_via_patch_id_and_divergent_squash_rejected", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestRepo(t)
+		mgr := NewManager(filepath.Join(t.TempDir(), "wt"))
+		defer mgr.Close()
+
+		wtSquash, err := mgr.Create(ctx, repo, "swm-20261211-000000-bb001122", "squash-w")
+		if err != nil {
+			t.Fatalf("Create wtSquash: %v", err)
+		}
+		for _, f := range []struct{ name, body, msg string }{
+			{"sq1.txt", "squash part 1\n", "sq1"},
+			{"sq2.txt", "squash part 2\n", "sq2"},
+		} {
+			if err := os.WriteFile(filepath.Join(wtSquash.Path, f.name), []byte(f.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runGitTest(t, wtSquash.Path, "add", f.name)
+			runGitTest(t, wtSquash.Path, "commit", "-m", f.msg)
+		}
+
+		// Before squash: must fail closed.
+		if _, err := mgr.Remove(ctx, wtSquash.RepoRoot, wtSquash.Path, wtSquash.BaseCommit, false); !errors.Is(err, ErrUnmergedChanges) {
+			t.Fatalf("expected ErrUnmergedChanges before squash, got %v", err)
+		}
+
+		// Squash-merge into main and commit: net patch-ID matches even though individual commit patch-IDs differ.
+		runGitTest(t, repo, "merge", "--squash", wtSquash.Branch)
+		runGitTest(t, repo, "commit", "-m", "squash wtSquash")
+
+		if _, err := mgr.Remove(ctx, wtSquash.RepoRoot, wtSquash.Path, wtSquash.BaseCommit, false); err != nil {
+			t.Fatalf("expected Remove(force=false) on squash-merged worktree to succeed, got %v", err)
+		}
+		if branchExists(ctx, repo, wtSquash.Branch) {
+			t.Fatalf("expected squash-merged branch %q deleted", wtSquash.Branch)
+		}
+
+		// Divergent squash (squash + extra unrelated edits in same commit) must NOT silently auto-approve.
+		wtDiv, err := mgr.Create(ctx, repo, "swm-20261211-000000-cc001122", "div-w")
+		if err != nil {
+			t.Fatalf("Create wtDiv: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wtDiv.Path, "div1.txt"), []byte("d1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, wtDiv.Path, "add", "div1.txt")
+		runGitTest(t, wtDiv.Path, "commit", "-m", "div1")
+		if err := os.WriteFile(filepath.Join(wtDiv.Path, "div2.txt"), []byte("d2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, wtDiv.Path, "add", "div2.txt")
+		runGitTest(t, wtDiv.Path, "commit", "-m", "div2")
+
+		runGitTest(t, repo, "merge", "--squash", wtDiv.Branch)
+		if err := os.WriteFile(filepath.Join(repo, "extra_in_squash.txt"), []byte("extra\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, repo, "add", "extra_in_squash.txt")
+		runGitTest(t, repo, "commit", "-m", "diverged squash")
+
+		if _, err := mgr.Remove(ctx, wtDiv.RepoRoot, wtDiv.Path, wtDiv.BaseCommit, false); !errors.Is(err, ErrUnmergedChanges) {
+			t.Fatalf("expected ErrUnmergedChanges on divergent squash, got %v", err)
+		}
+		if _, err := mgr.Remove(ctx, wtDiv.RepoRoot, wtDiv.Path, wtDiv.BaseCommit, true); err != nil {
+			t.Fatalf("force Remove failed: %v", err)
+		}
+	})
+}
+
+func TestCleanupSwarmDir_HardeningAndSafety(t *testing.T) {
+	t.Parallel()
+	baseDir := filepath.Join(t.TempDir(), "worktrees")
+	mgr := NewManager(baseDir)
+	defer mgr.Close()
+
+	// Nil manager & empty/traversal inputs are safe no-ops.
+	var nilMgr *Manager
+	if err := nilMgr.CleanupSwarmDir("swm-1"); err != nil {
+		t.Fatalf("nil CleanupSwarmDir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(baseDir, "wt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "wt", "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "   ", ".", "..", "../escape", "a/b", `a\b`} {
+		if err := mgr.CleanupSwarmDir(bad); err != nil {
+			t.Fatalf("CleanupSwarmDir(%q) failed: %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(baseDir, "wt", "keep.txt")); err != nil {
+		t.Fatalf("traversal input touched wt dir: %v", err)
+	}
+
+	// Non-empty swarm dir preserved; empty swarm dir removed cleanly.
+	nonEmpty := filepath.Join(baseDir, "swm-nonempty")
+	if err := os.MkdirAll(nonEmpty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmpty, "marker"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.CleanupSwarmDir("swm-nonempty"); err != nil {
+		t.Fatalf("CleanupSwarmDir non-empty: %v", err)
+	}
+	if _, err := os.Stat(nonEmpty); err != nil {
+		t.Fatalf("non-empty swarm dir was removed: %v", err)
+	}
+
+	emptySwarm := filepath.Join(baseDir, "swm-empty")
+	if err := os.MkdirAll(emptySwarm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.CleanupSwarmDir("swm-empty"); err != nil {
+		t.Fatalf("CleanupSwarmDir empty: %v", err)
+	}
+	if _, err := os.Stat(emptySwarm); !os.IsNotExist(err) {
+		t.Fatalf("expected empty swarm dir removed, stat err=%v", err)
+	}
+
+	// Symlink named like a swarm dir must never be followed or unlinked.
+	extTarget := t.TempDir()
+	symSwarm := filepath.Join(baseDir, "swm-symlink")
+	if err := os.Symlink(extTarget, symSwarm); err == nil {
+		if err := mgr.CleanupSwarmDir("swm-symlink"); err != nil {
+			t.Fatalf("CleanupSwarmDir symlink: %v", err)
+		}
+		if _, err := os.Lstat(symSwarm); err != nil {
+			t.Fatalf("symlink unexpectedly removed: %v", err)
+		}
+		if _, err := os.Stat(extTarget); err != nil {
+			t.Fatalf("symlink target unexpectedly removed: %v", err)
+		}
+	}
+}
+
+func TestListWorktrees_And_PruneOrphanWorktrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	baseDir := filepath.Join(t.TempDir(), "worktrees")
+	mgr := NewManager(baseDir)
+	defer mgr.Close()
+
+	oldTime := time.Now().Add(-3 * time.Hour)
+
+	// 1. Active swarm (must always be skipped).
+	wtActive, err := mgr.Create(ctx, repo, "swm-active", "w-active")
+	if err != nil {
+		t.Fatalf("Create active: %v", err)
+	}
+	if err := os.Chtimes(wtActive.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Orphan clean 0-commit worktree (aged -> prunable).
+	wtClean, err := mgr.Create(ctx, repo, "swm-orphan-clean", "w-clean")
+	if err != nil {
+		t.Fatalf("Create clean: %v", err)
+	}
+	if err := os.Chtimes(wtClean.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Orphan cherry-picked worktree (aged -> prunable via git cherry).
+	wtMerged, err := mgr.Create(ctx, repo, "swm-orphan-merged", "w-merged")
+	if err != nil {
+		t.Fatalf("Create merged: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtMerged.Path, "m.txt"), []byte("merged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, wtMerged.Path, "add", "m.txt")
+	runGitTest(t, wtMerged.Path, "commit", "-m", "merged commit")
+	runGitTest(t, repo, "cherry-pick", runGitTest(t, wtMerged.Path, "rev-parse", "HEAD"))
+	if err := os.Chtimes(wtMerged.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Orphan dirty worktree (aged -> must be skipped without Force).
+	wtDirty, err := mgr.Create(ctx, repo, "swm-orphan-dirty", "w-dirty")
+	if err != nil {
+		t.Fatalf("Create dirty: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDirty.Path, "wip.txt"), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wtDirty.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Orphan unmerged worktree (aged -> must be skipped without Force).
+	wtUnmerged, err := mgr.Create(ctx, repo, "swm-orphan-unmerged", "w-unmerged")
+	if err != nil {
+		t.Fatalf("Create unmerged: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtUnmerged.Path, "unmerged.txt"), []byte("unmerged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, wtUnmerged.Path, "add", "unmerged.txt")
+	runGitTest(t, wtUnmerged.Path, "commit", "-m", "unmerged commit")
+	if err := os.Chtimes(wtUnmerged.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Recent clean orphan worktree (skipped when maxAge=1h).
+	wtRecent, err := mgr.Create(ctx, repo, "swm-orphan-recent", "w-recent")
+	if err != nil {
+		t.Fatalf("Create recent: %v", err)
+	}
+
+	// 7. Nested parent + child clean orphans (multi-pass GC prunes child before parent).
+	wtParent, err := mgr.Create(ctx, repo, "swm-orphan-parent", "w-parent")
+	if err != nil {
+		t.Fatalf("Create parent: %v", err)
+	}
+	wtChild, err := mgr.Create(ctx, wtParent.Path, "swm-orphan-child", "w-child")
+	if err != nil {
+		t.Fatalf("Create child: %v", err)
+	}
+	if err := os.Chtimes(wtParent.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wtChild.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8. Nested parent + dirty child orphans (child skipped dirty -> parent skipped has_children).
+	wtParentBlocked, err := mgr.Create(ctx, repo, "swm-orphan-pblocked", "w-pblocked")
+	if err != nil {
+		t.Fatalf("Create parentBlocked: %v", err)
+	}
+	wtChildDirty, err := mgr.Create(ctx, wtParentBlocked.Path, "swm-orphan-cblocked", "w-cblocked")
+	if err != nil {
+		t.Fatalf("Create childDirty: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtChildDirty.Path, "dirty.txt"), []byte("dirty child\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wtParentBlocked.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(wtChildDirty.Path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 9. Stale metadata record whose directory was removed out-of-band.
+	wtMissingDir, err := mgr.Create(ctx, repo, "swm-orphan-stale-meta", "w-missing")
+	if err != nil {
+		t.Fatalf("Create stale-meta: %v", err)
+	}
+	if err := os.RemoveAll(wtMissingDir.Path); err != nil {
+		t.Fatal(err)
+	}
+	// Age metadata record by updating or setting maxAge=0 on second check; first check verifies Exists=false & Orphan=true.
+	if err := os.Remove(filepath.Dir(wtMissingDir.Path)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	// 10. Untracked worktree directory on disk under baseDir (created directly with git without metadata).
+	untrackedPath := filepath.Join(baseDir, "swm-untracked", "w-raw")
+	if err := os.MkdirAll(filepath.Dir(untrackedPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repo, "worktree", "add", "--detach", "--", untrackedPath, runGitTest(t, repo, "rev-parse", "HEAD"))
+	if err := os.Chtimes(untrackedPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 11. Pre-existing aged empty swarm directory.
+	emptySwarmDir := filepath.Join(baseDir, "swm-empty-orphan")
+	if err := os.MkdirAll(emptySwarmDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(emptySwarmDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify ListWorktrees + concurrent -race safety.
+	var listWG sync.WaitGroup
+	for range 4 {
+		listWG.Go(func() {
+			list, lErr := mgr.ListWorktrees(ctx)
+			if lErr != nil {
+				t.Errorf("concurrent ListWorktrees failed: %v", lErr)
+				return
+			}
+			if len(list) < 10 {
+				t.Errorf("expected >=10 worktrees listed, got %d", len(list))
+			}
+		})
+	}
+	listWG.Wait()
+
+	listed, err := mgr.ListWorktrees(ctx)
+	if err != nil {
+		t.Fatalf("ListWorktrees: %v", err)
+	}
+	byPath := make(map[string]WorktreeEntry, len(listed))
+	for _, e := range listed {
+		byPath[e.Info.Path] = e
+	}
+	if e := byPath[wtActive.Path]; !e.Exists || !e.Tracked || e.Dirty || !e.Merged || e.Orphan {
+		t.Fatalf("unexpected active entry: %+v", e)
+	}
+	if e := byPath[wtMerged.Path]; !e.Exists || !e.Tracked || e.Dirty || !e.Merged {
+		t.Fatalf("expected cherry-picked wtMerged Merged=true, got %+v", e)
+	}
+	if e := byPath[wtDirty.Path]; !e.Exists || !e.Dirty {
+		t.Fatalf("expected wtDirty Dirty=true, got %+v", e)
+	}
+	if e := byPath[wtUnmerged.Path]; !e.Exists || e.Dirty || e.Merged {
+		t.Fatalf("expected wtUnmerged Merged=false, got %+v", e)
+	}
+	if e := byPath[wtMissingDir.Path]; e.Exists || !e.Tracked || !e.Orphan {
+		t.Fatalf("expected wtMissingDir Exists=false Orphan=true, got %+v", e)
+	}
+	if e := byPath[untrackedPath]; !e.Exists || e.Tracked || !e.Orphan || !e.Merged {
+		t.Fatalf("expected untrackedPath Tracked=false Orphan=true Merged=true, got %+v", e)
+	}
+
+	activeIDs := map[string]bool{"swm-active": true}
+
+	// DryRun predicts exact prunes/skips without modifying disk or metadata.
+	dryRes, err := mgr.PruneOrphanWorktreesWithOptions(ctx, activeIDs, time.Hour, PruneOptions{DryRun: true})
+	if err != nil {
+		t.Fatalf("DryRun PruneOrphanWorktreesWithOptions: %v", err)
+	}
+	for _, wantPruned := range []string{wtClean.Path, wtMerged.Path, wtChild.Path, wtParent.Path, untrackedPath} {
+		if !slices.Contains(dryRes.Pruned, wantPruned) {
+			t.Fatalf("DryRun missing expected pruned %q: %+v", wantPruned, dryRes)
+		}
+		if _, statErr := os.Stat(wantPruned); statErr != nil {
+			t.Fatalf("DryRun deleted %q on disk: %v", wantPruned, statErr)
+		}
+	}
+	if !slices.Contains(dryRes.SkippedActive, wtActive.Path) {
+		t.Fatalf("DryRun missing SkippedActive %q: %+v", wtActive.Path, dryRes)
+	}
+	if !slices.Contains(dryRes.SkippedRecent, wtRecent.Path) {
+		t.Fatalf("DryRun missing SkippedRecent %q: %+v", wtRecent.Path, dryRes)
+	}
+	if !slices.Contains(dryRes.SkippedDirty, wtDirty.Path) || !slices.Contains(dryRes.SkippedDirty, wtChildDirty.Path) {
+		t.Fatalf("DryRun missing SkippedDirty: %+v", dryRes)
+	}
+	if !slices.Contains(dryRes.SkippedUnmerged, wtUnmerged.Path) {
+		t.Fatalf("DryRun missing SkippedUnmerged: %+v", dryRes)
+	}
+	if !slices.Contains(dryRes.SkippedHasChildren, wtParentBlocked.Path) {
+		t.Fatalf("DryRun missing SkippedHasChildren: %+v", dryRes)
+	}
+	if !slices.Contains(dryRes.EmptyDirsRemoved, emptySwarmDir) {
+		t.Fatalf("DryRun missing EmptyDirsRemoved %q: %+v", emptySwarmDir, dryRes)
+	}
+
+	// Real PruneOrphanWorktrees with maxAge=1h reaps aged clean/merged/untracked/parent-child & empty dir.
+	res, err := mgr.PruneOrphanWorktrees(ctx, activeIDs, time.Hour)
+	if err != nil {
+		t.Fatalf("PruneOrphanWorktrees: %v", err)
+	}
+	for _, gone := range []string{wtClean.Path, wtMerged.Path, wtChild.Path, wtParent.Path, untrackedPath, emptySwarmDir} {
+		if _, statErr := os.Stat(gone); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %q pruned, stat err=%v (res=%+v)", gone, statErr, res)
+		}
+	}
+	if branchExists(ctx, repo, wtMerged.Branch) {
+		t.Fatalf("expected pruned merged branch %q deleted", wtMerged.Branch)
+	}
+	for _, kept := range []string{wtActive.Path, wtDirty.Path, wtUnmerged.Path, wtRecent.Path, wtChildDirty.Path, wtParentBlocked.Path} {
+		if _, statErr := os.Stat(kept); statErr != nil {
+			t.Fatalf("expected protected/active/recent worktree %q preserved, err=%v", kept, statErr)
+		}
+	}
+
+	// Prune with maxAge=0 reaps recent clean orphan & stale metadata record, while STILL protecting dirty/unmerged/active!
+	resZeroAge, err := mgr.PruneOrphanWorktrees(ctx, activeIDs, 0)
+	if err != nil {
+		t.Fatalf("PruneOrphanWorktrees(maxAge=0): %v", err)
+	}
+	if !slices.Contains(resZeroAge.Pruned, wtRecent.Path) {
+		t.Fatalf("expected wtRecent pruned at maxAge=0, got %+v", resZeroAge)
+	}
+	if !slices.Contains(resZeroAge.StaleMetaRemoved, wtMissingDir.Path) {
+		t.Fatalf("expected stale metadata %q removed, got %+v", wtMissingDir.Path, resZeroAge)
+	}
+	for _, stillProtected := range []string{wtActive.Path, wtDirty.Path, wtUnmerged.Path, wtChildDirty.Path, wtParentBlocked.Path} {
+		if _, statErr := os.Stat(stillProtected); statErr != nil {
+			t.Fatalf("expected %q preserved at maxAge=0, err=%v", stillProtected, statErr)
+		}
+	}
+
+	// Force=true reaps dirty/unmerged orphans while STILL skipping activeSwarmIDs!
+	resForce, err := mgr.PruneOrphanWorktreesWithOptions(ctx, activeIDs, 0, PruneOptions{Force: true})
+	if err != nil {
+		t.Fatalf("PruneOrphanWorktreesWithOptions(Force=true): %v", err)
+	}
+	if !slices.Contains(resForce.SkippedActive, wtActive.Path) {
+		t.Fatalf("Force prune must still skip active swarm %q: %+v", wtActive.Path, resForce)
+	}
+	if _, statErr := os.Stat(wtActive.Path); statErr != nil {
+		t.Fatalf("active worktree %q was deleted on Force prune: %v", wtActive.Path, statErr)
+	}
+	for _, forceGone := range []string{wtDirty.Path, wtUnmerged.Path, wtChildDirty.Path, wtParentBlocked.Path} {
+		if _, statErr := os.Stat(forceGone); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %q force-pruned, stat err=%v (res=%+v)", forceGone, statErr, resForce)
+		}
 	}
 }

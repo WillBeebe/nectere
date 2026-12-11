@@ -10,8 +10,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// V3GradedReviewInput captures the inputs for signing a ProtocolSpecV3
-// GradedReview bound to spec.Digest(), StageID, and TargetDigest.
+// V3GradedReviewInput captures the inputs for signing a ProtocolSpecV3 GradedReview.
 type V3GradedReviewInput struct {
 	StageID         string             `json:"stage_id"`
 	TargetDigest    string             `json:"target_digest"`
@@ -23,8 +22,7 @@ type V3GradedReviewInput struct {
 	ChallengeDigest string             `json:"challenge_digest,omitempty"`
 }
 
-// NormalizeV3ReviewSeverity canonicalizes a graded review severity string
-// (advisory, minor, major, critical, blocking) and fails closed on unknowns.
+// NormalizeV3ReviewSeverity canonicalizes a graded review severity string and fails closed on unknowns.
 func NormalizeV3ReviewSeverity(raw string) (nex.ReviewSeverity, error) {
 	sev := nex.ReviewSeverity(strings.ToLower(strings.TrimSpace(raw)))
 	if !sev.Valid() {
@@ -33,15 +31,13 @@ func NormalizeV3ReviewSeverity(raw string) (nex.ReviewSeverity, error) {
 	return sev, nil
 }
 
-// ComputeV3ChallengeDigest wraps nex.ComputeReviewChallengeDigest to derive the
-// canonical SHA-256 ChallengeDigest pinning spec.Digest() (including Nonce),
-// stageID, and targetDigest.
+// ComputeV3ChallengeDigest derives the canonical SHA-256 ChallengeDigest pinning spec.Digest().
 func ComputeV3ChallengeDigest(spec nex.ProtocolSpecV3, stageID, targetDigest string) (string, error) {
 	return nex.ComputeReviewChallengeDigest(spec, stageID, targetDigest)
 }
 
-// SignV3GradedReview validates input severity/score invariants, derives (or
-// checks) ComputeReviewChallengeDigest, and returns an Ed25519-signed GradedReview.
+// SignV3GradedReview validates input severity/score invariants, derives/checks ChallengeDigest,
+// and returns an Ed25519-signed GradedReview.
 func SignV3GradedReview(spec nex.ProtocolSpecV3, reviewer nex.Identity, in V3GradedReviewInput) (nex.GradedReview, error) {
 	pub, err := reviewer.Public()
 	if err != nil {
@@ -66,7 +62,6 @@ func SignV3GradedReview(spec nex.ProtocolSpecV3, reviewer nex.Identity, in V3Gra
 	} else if challenge != expectedChallenge {
 		return nex.GradedReview{}, fmt.Errorf("%w: challenge_digest mismatch", nex.ErrProtocolV3Review)
 	}
-
 	return nex.SignGradedReview(reviewer, nex.GradedReview{
 		ProtocolID:      spec.ProtocolID,
 		StageID:         in.StageID,
@@ -81,8 +76,7 @@ func SignV3GradedReview(spec nex.ProtocolSpecV3, reviewer nex.Identity, in V3Gra
 	})
 }
 
-// SignV3GradedReviewFromVault signs a GradedReview using a member's Ed25519
-// identity stored inside vault.
+// SignV3GradedReviewFromVault signs a GradedReview using a member's vaulted Ed25519 identity.
 func SignV3GradedReviewFromVault(spec nex.ProtocolSpecV3, vault *KeyVault, memberName string, in V3GradedReviewInput) (nex.GradedReview, error) {
 	if vault == nil {
 		return nex.GradedReview{}, fmt.Errorf("%w: nil keyvault", nex.ErrProtocolV3Signature)
@@ -94,8 +88,7 @@ func SignV3GradedReviewFromVault(spec nex.ProtocolSpecV3, vault *KeyVault, membe
 	return SignV3GradedReview(spec, id, in)
 }
 
-// V3StageReviewIsBlocking reports whether rev constitutes a blocking dissent
-// under stageID's effective GradedReviewPolicy (!rev.Approve || rev.Severity.IsBlocking(policy)).
+// V3StageReviewIsBlocking reports whether rev is a blocking dissent under stageID's policy.
 func V3StageReviewIsBlocking(spec nex.ProtocolSpecV3, stageID string, rev nex.GradedReview) (bool, error) {
 	stSpec, ok := findProtocolV3Stage(spec, stageID)
 	if !ok {
@@ -111,58 +104,76 @@ func V3StageReviewIsBlocking(spec nex.ProtocolSpecV3, stageID string, rev nex.Gr
 	return !rev.Approve || rev.Severity.IsBlocking(policy), nil
 }
 
-// EvaluateWitnessQuorum evaluates reviews against quorum, policy, and optional
-// workerModelFamily via nex.WitnessQuorum.EvaluateQuorumWithContext.
+// EvaluateWitnessQuorum evaluates reviews against quorum, policy, and optional workerModelFamily.
 func EvaluateWitnessQuorum(quorum nex.WitnessQuorum, policy nex.GradedReviewPolicy, reviews []nex.GradedReview, workerModelFamily string) (nex.QuorumEvaluation, error) {
 	return quorum.EvaluateQuorumWithContext(reviews, policy, strings.ToLower(strings.TrimSpace(workerModelFamily)))
 }
 
-// EvaluateV3StageQuorum verifies every review's TargetDigest consistency,
-// ChallengeDigest, Ed25519 signature against spec.Participants, AllowedWitnesses,
-// and optional spec.SoDValidator, then evaluates the stage's WitnessQuorum and
-// GradedReviewPolicy via EvaluateQuorumWithContext.
+func participantMap(participants []nex.Public) map[string]nex.Public {
+	pubByID := make(map[string]nex.Public, len(participants))
+	for _, p := range participants {
+		pubByID[p.ID()] = p
+	}
+	return pubByID
+}
+
+func verifyV3GradedReview(spec nex.ProtocolSpecV3, stSpec nex.StageSpec, pubByID map[string]nex.Public, requireParticipant bool, expectedTarget string, rev nex.GradedReview) error {
+	if !isHex64(rev.TargetDigest) {
+		return nex.ErrProtocolV3Review
+	}
+	if expectedTarget != "" && rev.TargetDigest != expectedTarget {
+		return nex.ErrProtocolV3Review
+	}
+	expectedChallenge, err := nex.ComputeReviewChallengeDigest(spec, stSpec.ID, rev.TargetDigest)
+	if err != nil || rev.ChallengeDigest != expectedChallenge {
+		return nex.ErrProtocolV3Review
+	}
+	if len(stSpec.AllowedWitnesses) > 0 && !slices.Contains(stSpec.AllowedWitnesses, rev.ReviewerID) {
+		return nex.ErrProtocolV3Review
+	}
+	if requireParticipant {
+		rPub, found := pubByID[rev.ReviewerID]
+		if !found {
+			return nex.ErrProtocolV3Signature
+		}
+		if err := nex.VerifyGradedReview(rPub, rev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func evalV3StageQuorum(quorum *nex.WitnessQuorum, policy nex.GradedReviewPolicy, reviews []nex.GradedReview, workerModelFamily string) (nex.QuorumEvaluation, error) {
+	if quorum == nil {
+		if len(reviews) == 0 {
+			return nex.QuorumEvaluation{Status: nex.QuorumPending, Reason: "awaiting_reviews"}, nil
+		}
+		q := nex.WitnessQuorum{RequiredM: len(reviews), TotalN: len(reviews)}
+		quorum = &q
+	}
+	return quorum.EvaluateQuorumWithContext(reviews, policy, strings.ToLower(strings.TrimSpace(workerModelFamily)))
+}
+
+// EvaluateV3StageQuorum verifies all reviews' TargetDigest, ChallengeDigest, signatures,
+// AllowedWitnesses, and SoDValidator, then evaluates WitnessQuorum and GradedReviewPolicy.
 func EvaluateV3StageQuorum(spec nex.ProtocolSpecV3, stageID string, reviews []nex.GradedReview, workerModelFamily string) (nex.QuorumEvaluation, error) {
 	stSpec, ok := findProtocolV3Stage(spec, stageID)
 	if !ok {
 		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Stage
 	}
-	pubByID := make(map[string]nex.Public, len(spec.Participants))
-	for _, p := range spec.Participants {
-		pubByID[p.ID()] = p
-	}
+	pubByID := participantMap(spec.Participants)
 	var targetDigest string
 	seenReviewers := make(map[string]bool, len(reviews))
 	for _, rev := range reviews {
-		if rev.ProtocolID != spec.ProtocolID || rev.StageID != stageID {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-		}
-		if seenReviewers[rev.ReviewerID] {
+		if rev.ProtocolID != spec.ProtocolID || rev.StageID != stageID || seenReviewers[rev.ReviewerID] {
 			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
 		}
 		seenReviewers[rev.ReviewerID] = true
-		if !isHex64(rev.TargetDigest) {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
+		if err := verifyV3GradedReview(spec, stSpec, pubByID, len(pubByID) > 0, targetDigest, rev); err != nil {
+			return nex.QuorumEvaluation{}, err
 		}
 		if targetDigest == "" {
 			targetDigest = rev.TargetDigest
-		} else if rev.TargetDigest != targetDigest {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-		}
-		expectedChallenge, err := nex.ComputeReviewChallengeDigest(spec, stageID, rev.TargetDigest)
-		if err != nil || rev.ChallengeDigest != expectedChallenge {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-		}
-		if len(stSpec.AllowedWitnesses) > 0 && !slices.Contains(stSpec.AllowedWitnesses, rev.ReviewerID) {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-		}
-		if len(pubByID) > 0 {
-			rPub, found := pubByID[rev.ReviewerID]
-			if !found {
-				return nex.QuorumEvaluation{}, nex.ErrProtocolV3Signature
-			}
-			if err := nex.VerifyGradedReview(rPub, rev); err != nil {
-				return nex.QuorumEvaluation{}, err
-			}
 		}
 		if spec.SoDValidator != nil {
 			if err := spec.SoDValidator.ValidateSoD(spec, nex.SoDAction{
@@ -176,34 +187,18 @@ func EvaluateV3StageQuorum(spec nex.ProtocolSpecV3, stageID string, reviews []ne
 			}
 		}
 	}
-
-	policy := effectiveV3ReviewPolicy(spec, stSpec)
-	quorum := stSpec.Quorum
-	if quorum == nil {
-		if len(reviews) == 0 {
-			return nex.QuorumEvaluation{
-				Status: nex.QuorumPending,
-				Reason: "awaiting_reviews",
-			}, nil
-		}
-		q := nex.WitnessQuorum{RequiredM: len(reviews), TotalN: len(reviews)}
-		quorum = &q
-	}
-	return quorum.EvaluateQuorumWithContext(reviews, policy, strings.ToLower(strings.TrimSpace(workerModelFamily)))
+	return evalV3StageQuorum(stSpec.Quorum, effectiveV3ReviewPolicy(spec, stSpec), reviews, workerModelFamily)
 }
 
-// VerifyV3ProtocolTranscript verifies exec against spec using
-// CausalSoDValidator.VerifyTranscriptAndProof when a Blueprint §7.5 validator is
-// attached (or via sodMgr), or nex.VerifyProtocolV3Transcript otherwise.
+// VerifyV3ProtocolTranscript verifies exec against spec using CausalSoDValidator when attached.
 func VerifyV3ProtocolTranscript(spec nex.ProtocolSpecV3, exec nex.ProtocolV3Transcript, sodMgr *V3CausalSoDManager) error {
-	specCopy := spec
 	if sodMgr != nil {
-		return sodMgr.VerifyTranscriptAndProof(specCopy, exec)
+		return sodMgr.VerifyTranscriptAndProof(spec, exec)
 	}
-	if cv, ok := specCopy.SoDValidator.(*nex.CausalSoDValidator); ok {
-		return cv.VerifyTranscriptAndProof(specCopy, exec)
+	if cv, ok := spec.SoDValidator.(*nex.CausalSoDValidator); ok {
+		return cv.VerifyTranscriptAndProof(spec, exec)
 	}
-	return nex.VerifyProtocolV3Transcript(specCopy, exec)
+	return nex.VerifyProtocolV3Transcript(spec, exec)
 }
 
 type v3StageRuntime struct {
@@ -216,12 +211,7 @@ type v3StageRuntime struct {
 	workerFamily string
 }
 
-// V3ProtocolSession manages live multi-stage execution of a nex.ProtocolSpecV3
-// DAG with integrated V3CausalSoDManager enforcement, graded witness quorums,
-// speculative hedging sets (forbidding workers from pruning), causal stage
-// transitions, and full offline VerifyTranscriptAndProof replay.
-//
-// All exported methods are safe for concurrent use.
+// V3ProtocolSession manages live multi-stage execution of a nex.ProtocolSpecV3 DAG.
 type V3ProtocolSession struct {
 	mu          sync.Mutex
 	spec        nex.ProtocolSpecV3
@@ -234,9 +224,7 @@ type V3ProtocolSession struct {
 	seenTrans   map[string]bool
 }
 
-// NewV3ProtocolSession validates spec, binds sodMgr (when non-nil), seeds
-// SpeculativeAttemptSet instances for speculative stages, and initializes entry
-// stage reachability.
+// NewV3ProtocolSession validates spec, binds sodMgr, seeds SpeculativeAttemptSets, and initializes reachability.
 func NewV3ProtocolSession(spec nex.ProtocolSpecV3, sodMgr *V3CausalSoDManager) (*V3ProtocolSession, error) {
 	specCopy := spec
 	if sodMgr != nil {
@@ -267,10 +255,7 @@ func NewV3ProtocolSession(spec nex.ProtocolSpecV3, sodMgr *V3CausalSoDManager) (
 
 	for _, st := range specCopy.Stages {
 		order = append(order, st.ID)
-		rt := &v3StageRuntime{
-			spec:       st,
-			seenReview: make(map[string]bool),
-		}
+		rt := &v3StageRuntime{spec: st, seenReview: make(map[string]bool)}
 		if st.Kind == nex.StageKindSpeculative || st.MaxSpeculativeAttempts > 0 {
 			set, err := nex.NewSpeculativeAttemptSetForSpec(specCopy, st.ID)
 			if err != nil {
@@ -316,154 +301,109 @@ func (s *V3ProtocolSession) Spec() nex.ProtocolSpecV3 {
 	return s.spec
 }
 
-// SpecDigest returns the canonical SHA-256 spec.Digest() pinned across all
-// reports, speculative attempts, graded reviews, and transitions.
+// SpecDigest returns the canonical SHA-256 spec.Digest() pinned across this session.
 func (s *V3ProtocolSession) SpecDigest() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.specDigest
 }
 
-// SpeculativeSet returns the stage's SpeculativeAttemptSet if configured.
-func (s *V3ProtocolSession) SpeculativeSet(stageID string) (*nex.SpeculativeAttemptSet, error) {
+func withSpeculativeStage[T any](s *V3ProtocolSession, stageID string, requireReached bool, notSpecMsg string, fn func(*v3StageRuntime) (T, error)) (T, error) {
+	var zero T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rt, ok := s.stages[stageID]
-	if !ok {
-		return nil, nex.ErrProtocolV3Stage
+	if !ok || (requireReached && !s.reached[stageID]) {
+		return zero, nex.ErrProtocolV3Stage
 	}
 	if rt.speculative == nil {
-		return nil, fmt.Errorf("%w: stage %q is not configured for speculative hedging", nex.ErrSpeculativeAttempt, stageID)
+		return zero, fmt.Errorf("%w: stage %q %s", nex.ErrSpeculativeAttempt, stageID, notSpecMsg)
 	}
-	return rt.speculative, nil
+	return fn(rt)
+}
+
+// SpeculativeSet returns the stage's SpeculativeAttemptSet if configured.
+func (s *V3ProtocolSession) SpeculativeSet(stageID string) (*nex.SpeculativeAttemptSet, error) {
+	return withSpeculativeStage(s, stageID, false, "is not configured for speculative hedging", func(rt *v3StageRuntime) (*nex.SpeculativeAttemptSet, error) {
+		return rt.speculative, nil
+	})
 }
 
 // RegisterSpeculativeAttempt registers a parallel worker hedging attempt on stageID.
 func (s *V3ProtocolSession) RegisterSpeculativeAttempt(stageID string, worker nex.Identity, attemptID, modelFamily string) (nex.SpeculativeAttempt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rt, ok := s.stages[stageID]
-	if !ok || !s.reached[stageID] {
-		return nex.SpeculativeAttempt{}, nex.ErrProtocolV3Stage
-	}
-	if rt.speculative == nil {
-		return nex.SpeculativeAttempt{}, fmt.Errorf("%w: stage %q is not speculative", nex.ErrSpeculativeAttempt, stageID)
-	}
-	att, err := rt.speculative.RegisterAttempt(worker, attemptID, strings.ToLower(strings.TrimSpace(modelFamily)))
-	if err != nil {
-		return nex.SpeculativeAttempt{}, err
-	}
-	if s.sodMgr != nil {
-		if err := s.sodMgr.AdmitWorker(stageID, att.WorkerID); err != nil {
-			return nex.SpeculativeAttempt{}, err
+	return withSpeculativeStage(s, stageID, true, "is not speculative", func(rt *v3StageRuntime) (nex.SpeculativeAttempt, error) {
+		att, err := rt.speculative.RegisterAttempt(worker, attemptID, strings.ToLower(strings.TrimSpace(modelFamily)))
+		if err == nil && s.sodMgr != nil {
+			err = s.sodMgr.AdmitWorker(stageID, att.WorkerID)
 		}
-	}
-	return att, nil
+		return att, err
+	})
 }
 
 // SubmitSpeculativeReport records a worker's signed report digest for attemptID.
 func (s *V3ProtocolSession) SubmitSpeculativeReport(stageID string, worker nex.Identity, attemptID, reportDigest, summary string) (nex.SpeculativeAttempt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rt, ok := s.stages[stageID]
-	if !ok || !s.reached[stageID] {
-		return nex.SpeculativeAttempt{}, nex.ErrProtocolV3Stage
-	}
-	if rt.speculative == nil {
-		return nex.SpeculativeAttempt{}, fmt.Errorf("%w: stage %q is not speculative", nex.ErrSpeculativeAttempt, stageID)
-	}
-	return rt.speculative.SubmitAttemptReport(worker, attemptID, reportDigest, summary)
+	return withSpeculativeStage(s, stageID, true, "is not speculative", func(rt *v3StageRuntime) (nex.SpeculativeAttempt, error) {
+		return rt.speculative.SubmitAttemptReport(worker, attemptID, reportDigest, summary)
+	})
 }
 
-// CommitSpeculativeWinner commits the single winning attempt via an independent
-// decider (forbidding stage workers, rival hedgers, and fork-tainted cousins).
+// CommitSpeculativeWinner commits the single winning attempt via an independent decider.
 func (s *V3ProtocolSession) CommitSpeculativeWinner(stageID string, decider nex.Identity, attemptID, reason string, committedAt int64) (nex.SpeculativeWinnerCommitment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rt, ok := s.stages[stageID]
-	if !ok || !s.reached[stageID] {
-		return nex.SpeculativeWinnerCommitment{}, nex.ErrProtocolV3Stage
-	}
-	if rt.speculative == nil {
-		return nex.SpeculativeWinnerCommitment{}, fmt.Errorf("%w: stage %q is not speculative", nex.ErrSpeculativeAttempt, stageID)
-	}
-	win, err := rt.speculative.CommitSpeculativeWinner(decider, attemptID, reason, committedAt)
-	if err != nil {
-		return nex.SpeculativeWinnerCommitment{}, err
-	}
-	snap := rt.speculative.Snapshot()
-	for _, att := range snap.Attempts {
-		if att.AttemptID == win.AttemptID {
-			rt.workerFamily = strings.ToLower(strings.TrimSpace(att.ModelFamily))
-			break
-		}
-	}
-	if s.sodMgr != nil {
-		if err := s.sodMgr.AdmitDecider(stageID, win.DeciderID); err != nil {
+	return withSpeculativeStage(s, stageID, true, "is not speculative", func(rt *v3StageRuntime) (nex.SpeculativeWinnerCommitment, error) {
+		win, err := rt.speculative.CommitSpeculativeWinner(decider, attemptID, reason, committedAt)
+		if err != nil {
 			return nex.SpeculativeWinnerCommitment{}, err
 		}
-	}
-	return win, nil
-}
-
-// PruneSpeculativeLoser permanently prunes a losing or falsified hedging attempt
-// using a decider identity. Workers, rival hedgers, fork-tainted cousins, and
-// non-deciders are strictly forbidden fail-closed.
-func (s *V3ProtocolSession) PruneSpeculativeLoser(stageID string, decider nex.Identity, attemptID, reason string, prunedAt int64) (nex.SpeculativePruneReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rt, ok := s.stages[stageID]
-	if !ok || !s.reached[stageID] {
-		return nex.SpeculativePruneReceipt{}, nex.ErrProtocolV3Stage
-	}
-	if rt.speculative == nil {
-		return nex.SpeculativePruneReceipt{}, fmt.Errorf("%w: stage %q is not speculative", nex.ErrSpeculativeAttempt, stageID)
-	}
-	receipt, err := rt.speculative.PruneSpeculativeLoser(decider, attemptID, reason, prunedAt)
-	if err != nil {
-		return nex.SpeculativePruneReceipt{}, err
-	}
-	if s.sodMgr != nil {
-		if err := s.sodMgr.AdmitDecider(stageID, receipt.DeciderID); err != nil {
-			return nex.SpeculativePruneReceipt{}, err
-		}
-	}
-	return receipt, nil
-}
-
-// PruneRemainingSpeculativeLosers prunes all un-committed, un-pruned attempts on
-// stageID once a winner is committed (decider-only).
-func (s *V3ProtocolSession) PruneRemainingSpeculativeLosers(stageID string, decider nex.Identity, reason string, prunedAt int64) ([]nex.SpeculativePruneReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rt, ok := s.stages[stageID]
-	if !ok || !s.reached[stageID] {
-		return nil, nex.ErrProtocolV3Stage
-	}
-	if rt.speculative == nil {
-		return nil, fmt.Errorf("%w: stage %q is not speculative", nex.ErrSpeculativeAttempt, stageID)
-	}
-	snap := rt.speculative.Snapshot()
-	if snap.Winner == nil {
-		return nil, fmt.Errorf("%w: cannot prune remaining losers before winner is committed", nex.ErrSpeculativeAttempt)
-	}
-	var receipts []nex.SpeculativePruneReceipt
-	for _, att := range snap.Attempts {
-		if att.Status == nex.AttemptCommitted || att.Status == nex.AttemptPruned {
-			continue
-		}
-		rec, err := rt.speculative.PruneSpeculativeLoser(decider, att.AttemptID, reason, prunedAt)
-		if err != nil {
-			return nil, err
-		}
-		if s.sodMgr != nil {
-			if err := s.sodMgr.AdmitDecider(stageID, rec.DeciderID); err != nil {
-				return nil, err
+		for _, att := range rt.speculative.Snapshot().Attempts {
+			if att.AttemptID == win.AttemptID {
+				rt.workerFamily = strings.ToLower(strings.TrimSpace(att.ModelFamily))
+				break
 			}
 		}
-		receipts = append(receipts, rec)
+		if s.sodMgr != nil {
+			if err := s.sodMgr.AdmitDecider(stageID, win.DeciderID); err != nil {
+				return nex.SpeculativeWinnerCommitment{}, err
+			}
+		}
+		return win, nil
+	})
+}
+
+func (s *V3ProtocolSession) pruneAttemptLocked(rt *v3StageRuntime, stageID string, decider nex.Identity, attemptID, reason string, prunedAt int64) (nex.SpeculativePruneReceipt, error) {
+	receipt, err := rt.speculative.PruneSpeculativeLoser(decider, attemptID, reason, prunedAt)
+	if err == nil && s.sodMgr != nil {
+		err = s.sodMgr.AdmitDecider(stageID, receipt.DeciderID)
 	}
-	return receipts, nil
+	return receipt, err
+}
+
+// PruneSpeculativeLoser permanently prunes a losing or falsified hedging attempt (decider-only).
+func (s *V3ProtocolSession) PruneSpeculativeLoser(stageID string, decider nex.Identity, attemptID, reason string, prunedAt int64) (nex.SpeculativePruneReceipt, error) {
+	return withSpeculativeStage(s, stageID, true, "is not speculative", func(rt *v3StageRuntime) (nex.SpeculativePruneReceipt, error) {
+		return s.pruneAttemptLocked(rt, stageID, decider, attemptID, reason, prunedAt)
+	})
+}
+
+// PruneRemainingSpeculativeLosers prunes all un-committed, un-pruned attempts once a winner is committed.
+func (s *V3ProtocolSession) PruneRemainingSpeculativeLosers(stageID string, decider nex.Identity, reason string, prunedAt int64) ([]nex.SpeculativePruneReceipt, error) {
+	return withSpeculativeStage(s, stageID, true, "is not speculative", func(rt *v3StageRuntime) ([]nex.SpeculativePruneReceipt, error) {
+		snap := rt.speculative.Snapshot()
+		if snap.Winner == nil {
+			return nil, fmt.Errorf("%w: cannot prune remaining losers before winner is committed", nex.ErrSpeculativeAttempt)
+		}
+		var receipts []nex.SpeculativePruneReceipt
+		for _, att := range snap.Attempts {
+			if att.Status == nex.AttemptCommitted || att.Status == nex.AttemptPruned {
+				continue
+			}
+			rec, err := s.pruneAttemptLocked(rt, stageID, decider, att.AttemptID, reason, prunedAt)
+			if err != nil {
+				return nil, err
+			}
+			receipts = append(receipts, rec)
+		}
+		return receipts, nil
+	})
 }
 
 // SubmitStageReport signs and admits a worker's StageReport on stageID.
@@ -511,10 +451,31 @@ func (s *V3ProtocolSession) SubmitStageReport(worker nex.Identity, stageID, repo
 	return rep, nil
 }
 
-// SubmitGradedReview verifies a signed GradedReview against the stage's pinned
-// target digest, ChallengeDigest, AllowedWitnesses, and CausalSoDManager (which
-// records blocking dissents fail-closed whenever !approve || severity.IsBlocking),
-// and evaluates the stage WitnessQuorum.
+func (rt *v3StageRuntime) expectedReviewTargetLocked() (string, error) {
+	if rt.speculative != nil {
+		snap := rt.speculative.Snapshot()
+		if snap.Winner == nil {
+			return "", nex.ErrProtocolV3Review
+		}
+		return snap.Winner.ReportDigest, nil
+	}
+	if rt.report != nil {
+		return rt.report.Digest, nil
+	}
+	if len(rt.reviews) > 0 {
+		return rt.reviews[0].TargetDigest, nil
+	}
+	return "", nil
+}
+
+func (rt *v3StageRuntime) hasStageWorkerOverlap(actorID string) bool {
+	return (rt.report != nil && rt.report.WorkerID == actorID) ||
+		(rt.speculative != nil && slices.ContainsFunc(rt.speculative.Snapshot().Attempts, func(att nex.SpeculativeAttempt) bool {
+			return att.WorkerID == actorID
+		}))
+}
+
+// SubmitGradedReview verifies rev against target/challenge/witnesses/SoD and evaluates WitnessQuorum.
 func (s *V3ProtocolSession) SubmitGradedReview(rev nex.GradedReview) (nex.QuorumEvaluation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,96 +483,34 @@ func (s *V3ProtocolSession) SubmitGradedReview(rev nex.GradedReview) (nex.Quorum
 	if !ok || !s.reached[rev.StageID] {
 		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Stage
 	}
-	if rev.ProtocolID != s.spec.ProtocolID {
+	if rev.ProtocolID != s.spec.ProtocolID || rt.seenReview[rev.ReviewerID] {
 		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
 	}
-	if rt.seenReview[rev.ReviewerID] {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-	}
-	if !isHex64(rev.TargetDigest) {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-	}
-
-	var expectedTarget string
-	if rt.speculative != nil {
-		snap := rt.speculative.Snapshot()
-		if snap.Winner == nil {
-			return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-		}
-		expectedTarget = snap.Winner.ReportDigest
-	}
-	if rt.report != nil {
-		expectedTarget = rt.report.Digest
-	}
-	if expectedTarget == "" && len(rt.reviews) > 0 {
-		expectedTarget = rt.reviews[0].TargetDigest
-	}
-	if expectedTarget != "" && rev.TargetDigest != expectedTarget {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-	}
-	expectedChallenge, err := nex.ComputeReviewChallengeDigest(s.spec, rev.StageID, rev.TargetDigest)
-	if err != nil || rev.ChallengeDigest != expectedChallenge {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-	}
-	if len(rt.spec.AllowedWitnesses) > 0 && !slices.Contains(rt.spec.AllowedWitnesses, rev.ReviewerID) {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Review
-	}
-	var rPub nex.Public
-	foundPub := false
-	for _, p := range s.spec.Participants {
-		if p.ID() == rev.ReviewerID {
-			rPub = p
-			foundPub = true
-			break
-		}
-	}
-	if !foundPub {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3Signature
-	}
-	if err := nex.VerifyGradedReview(rPub, rev); err != nil {
-		return nex.QuorumEvaluation{}, err
-	}
-
-	// Check stage-local worker overlap even when sodMgr is nil.
-	if rt.report != nil && rt.report.WorkerID == rev.ReviewerID {
-		return nex.QuorumEvaluation{}, nex.ErrProtocolV3SoD
-	}
-	if rt.speculative != nil {
-		snap := rt.speculative.Snapshot()
-		for _, att := range snap.Attempts {
-			if att.WorkerID == rev.ReviewerID {
-				return nex.QuorumEvaluation{}, nex.ErrProtocolV3SoD
-			}
-		}
-	}
-
-	candidateReviews := append(slices.Clone(rt.reviews), rev)
-	policy := effectiveV3ReviewPolicy(s.spec, rt.spec)
-	var eval nex.QuorumEvaluation
-	if rt.spec.Quorum != nil {
-		eval, err = rt.spec.Quorum.EvaluateQuorumWithContext(candidateReviews, policy, rt.workerFamily)
-	} else {
-		q := nex.WitnessQuorum{RequiredM: len(candidateReviews), TotalN: len(candidateReviews)}
-		eval, err = q.EvaluateQuorumWithContext(candidateReviews, policy, rt.workerFamily)
-	}
+	expectedTarget, err := rt.expectedReviewTargetLocked()
 	if err != nil {
 		return nex.QuorumEvaluation{}, err
 	}
-
+	if err := verifyV3GradedReview(s.spec, rt.spec, participantMap(s.spec.Participants), true, expectedTarget, rev); err != nil {
+		return nex.QuorumEvaluation{}, err
+	}
+	if rt.hasStageWorkerOverlap(rev.ReviewerID) {
+		return nex.QuorumEvaluation{}, nex.ErrProtocolV3SoD
+	}
+	candidateReviews := append(slices.Clone(rt.reviews), rev)
+	eval, err := evalV3StageQuorum(rt.spec.Quorum, effectiveV3ReviewPolicy(s.spec, rt.spec), candidateReviews, rt.workerFamily)
+	if err != nil {
+		return nex.QuorumEvaluation{}, err
+	}
 	if s.sodMgr != nil {
 		if err := s.sodMgr.AdmitGradedReview(s.spec, rev); err != nil {
 			return nex.QuorumEvaluation{}, err
 		}
 	}
-
-	rt.reviews = candidateReviews
-	rt.seenReview[rev.ReviewerID] = true
-	rt.quorumStatus = eval.Status
+	rt.reviews, rt.seenReview[rev.ReviewerID], rt.quorumStatus = candidateReviews, true, eval.Status
 	return eval, nil
 }
 
-// AuthorizeRemediationTransition authorizes a cross-generation remediation
-// transition from fromStageID -> target on the underlying V3CausalSoDManager.
+// AuthorizeRemediationTransition authorizes a cross-generation remediation transition on V3CausalSoDManager.
 func (s *V3ProtocolSession) AuthorizeRemediationTransition(fromStageID string, target *nex.StageArtifactEvent, auth nex.RemediationAuthorization) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -621,8 +520,24 @@ func (s *V3ProtocolSession) AuthorizeRemediationTransition(fromStageID string, t
 	return s.sodMgr.AuthorizeRemediation(fromStageID, target, auth)
 }
 
-// TransitionStage validates transition rules, signs StageTransitionRecord,
-// enforces CausalSoDManager decider admission, and advances DAG reachability to toStage.
+func canTransitionStage(rt *v3StageRuntime, normCond nex.TransitionCondition) bool {
+	hasWinner := rt.speculative != nil && rt.speculative.Snapshot().Winner != nil
+	hasReport := rt.report != nil
+	switch normCond {
+	case nex.TransitionAlways:
+		return true
+	case nex.TransitionOnAccepted:
+		return (rt.spec.Quorum != nil && rt.quorumStatus == nex.QuorumAccepted) || (rt.spec.Quorum == nil && (hasReport || hasWinner))
+	case nex.TransitionOnRejected:
+		return rt.quorumStatus == nex.QuorumRejected
+	case nex.TransitionOnWinnerCommit:
+		return hasWinner
+	default:
+		return false
+	}
+}
+
+// TransitionStage validates transition rules, signs StageTransitionRecord, and advances reachability.
 func (s *V3ProtocolSession) TransitionStage(decider nex.Identity, fromStage, toStage string, cond nex.TransitionCondition, timestamp int64) (nex.StageTransitionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -640,53 +555,20 @@ func (s *V3ProtocolSession) TransitionStage(decider nex.Identity, fromStage, toS
 	if normCond == "" {
 		normCond = nex.TransitionOnAccepted
 	}
-	declared := false
-	for _, rule := range s.spec.Transitions {
+	declared := slices.ContainsFunc(s.spec.Transitions, func(rule nex.TransitionRule) bool {
 		rc := rule.Condition
 		if rc == "" {
 			rc = nex.TransitionOnAccepted
 		}
-		if rule.From == fromStage && rule.To == toStage && rc == normCond {
-			declared = true
-			break
-		}
-	}
+		return rule.From == fromStage && rule.To == toStage && rc == normCond
+	})
 	transKey := fromStage + "->" + toStage + ":" + string(normCond)
-	if !declared || s.seenTrans[transKey] {
+	if !declared || s.seenTrans[transKey] || !canTransitionStage(rt, normCond) {
 		return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
 	}
-
-	hasWinner := rt.speculative != nil && rt.speculative.Snapshot().Winner != nil
-	hasReport := rt.report != nil
-	switch normCond {
-	case nex.TransitionAlways:
-	case nex.TransitionOnAccepted:
-		if rt.spec.Quorum != nil {
-			if rt.quorumStatus != nex.QuorumAccepted {
-				return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
-			}
-		} else if !hasReport && !hasWinner {
-			return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
-		}
-	case nex.TransitionOnRejected:
-		if rt.quorumStatus != nex.QuorumRejected {
-			return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
-		}
-	case nex.TransitionOnWinnerCommit:
-		if !hasWinner {
-			return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
-		}
-	default:
-		return nex.StageTransitionRecord{}, nex.ErrProtocolV3Transition
-	}
-
 	tr, err := nex.SignStageTransition(decider, nex.StageTransitionRecord{
-		ProtocolID: s.spec.ProtocolID,
-		SpecDigest: s.specDigest,
-		FromStage:  fromStage,
-		ToStage:    toStage,
-		Condition:  normCond,
-		Timestamp:  timestamp,
+		ProtocolID: s.spec.ProtocolID, SpecDigest: s.specDigest,
+		FromStage: fromStage, ToStage: toStage, Condition: normCond, Timestamp: timestamp,
 	})
 	if err != nil {
 		return nex.StageTransitionRecord{}, err
@@ -699,14 +581,12 @@ func (s *V3ProtocolSession) TransitionStage(decider nex.Identity, fromStage, toS
 			return nex.StageTransitionRecord{}, err
 		}
 	}
-	s.seenTrans[transKey] = true
-	s.reached[toStage] = true
+	s.seenTrans[transKey], s.reached[toStage] = true, true
 	s.transitions = append(s.transitions, tr)
 	return tr, nil
 }
 
-// Transcript exports a detached ProtocolV3Transcript covering all reached
-// stages and recorded transitions.
+// Transcript exports a detached ProtocolV3Transcript covering reached stages and transitions.
 func (s *V3ProtocolSession) Transcript() nex.ProtocolV3Transcript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -738,19 +618,13 @@ func (s *V3ProtocolSession) Transcript() nex.ProtocolV3Transcript {
 		cp.Signature = slices.Clone(t.Signature)
 		trans[i] = cp
 	}
-	return nex.ProtocolV3Transcript{
-		ProtocolID:  s.spec.ProtocolID,
-		Stages:      stages,
-		Transitions: trans,
-	}
+	return nex.ProtocolV3Transcript{ProtocolID: s.spec.ProtocolID, Stages: stages, Transitions: trans}
 }
 
-// VerifyTranscript runs pure offline VerifyProtocolV3Transcript +
-// CausalSoDValidator.VerifyTranscriptAndProof over the current transcript.
+// VerifyTranscript runs pure offline VerifyProtocolV3Transcript + CausalSoD replay.
 func (s *V3ProtocolSession) VerifyTranscript() error {
 	s.mu.Lock()
-	spec := s.spec
-	sodMgr := s.sodMgr
+	spec, sodMgr := s.spec, s.sodMgr
 	s.mu.Unlock()
 	return VerifyV3ProtocolTranscript(spec, s.Transcript(), sodMgr)
 }
@@ -779,9 +653,7 @@ func IsWorkerActorInV3Spec(spec nex.ProtocolSpecV3, stageID, actorID string) boo
 	return false
 }
 
-// BuildV3SingleStageReviewSpec constructs and validates a single-stage
-// ProtocolSpecV3 with M-of-N WitnessQuorum, GradedReviewPolicy, and optional
-// V3CausalSoDManager enforcement.
+// BuildV3SingleStageReviewSpec constructs and validates a single-stage ProtocolSpecV3.
 func BuildV3SingleStageReviewSpec(
 	protocolID, nonce, purpose, stageID string,
 	participants []nex.Public,
@@ -797,18 +669,16 @@ func BuildV3SingleStageReviewSpec(
 		Nonce:        nonce,
 		Purpose:      purpose,
 		Participants: slices.Clone(participants),
-		Stages: []nex.StageSpec{
-			{
-				ID:               stageID,
-				Kind:             nex.StageKindReview,
-				Entry:            true,
-				Terminal:         true,
-				Quorum:           &qCopy,
-				AllowedWorkers:   slices.Clone(workers),
-				AllowedWitnesses: slices.Clone(witnesses),
-				AllowedDeciders:  slices.Clone(deciders),
-			},
-		},
+		Stages: []nex.StageSpec{{
+			ID:               stageID,
+			Kind:             nex.StageKindReview,
+			Entry:            true,
+			Terminal:         true,
+			Quorum:           &qCopy,
+			AllowedWorkers:   slices.Clone(workers),
+			AllowedWitnesses: slices.Clone(witnesses),
+			AllowedDeciders:  slices.Clone(deciders),
+		}},
 		ReviewPolicy: policy,
 	}
 	if sodMgr != nil {

@@ -16,7 +16,7 @@ import (
 const streamingIndexDirName = "streaming"
 
 // SealedStreamingReport binds a strictly verified, sealed StreamingWorkReport
-// to its content-addressed ArtifactStore reference and Merkle/chain SealedRootDigest.
+// to its ArtifactStore reference and Merkle/chain SealedRootDigest.
 type SealedStreamingReport struct {
 	TaskID           string                   `json:"task_id"`
 	Generation       uint64                   `json:"generation"`
@@ -43,63 +43,46 @@ type StreamingReportSession struct {
 	sealedRef nex.ArtifactRef
 }
 
-// NewStreamingReportSession initializes an incremental StreamingWorkReport session bound
-// to worker's Ed25519 identity, taskID, and generation, backed optionally by arts.
-func NewStreamingReportSession(arts *ArtifactStore, worker nex.Identity, taskID string, generation uint64) (*StreamingReportSession, error) {
-	pub, err := worker.Public()
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid worker identity: %v", nex.ErrStreamingSignature, err)
-	}
-	if err := pub.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: invalid worker public key: %v", nex.ErrStreamingSignature, err)
-	}
-	rep, err := nex.NewStreamingWorkReport(taskID, generation, pub.ID())
-	if err != nil {
-		return nil, err
-	}
-	ver, err := nex.NewStreamingReportVerifier(pub, taskID, generation)
-	if err != nil {
-		return nil, err
-	}
-	return &StreamingReportSession{
-		arts:      arts,
-		worker:    worker,
-		workerPub: pub,
-		taskID:    taskID,
-		gen:       generation,
-		report:    rep,
-		verifier:  ver,
-	}, nil
-}
-
-// ResumeStreamingReportSession restores an in-progress unsealed StreamingWorkReport from
-// arts's staging state (verifying every persisted checkpoint against worker before resuming).
-func ResumeStreamingReportSession(arts *ArtifactStore, worker nex.Identity, taskID string, generation uint64) (*StreamingReportSession, error) {
-	if arts == nil {
+func newStreamingSession(arts *ArtifactStore, worker nex.Identity, taskID string, generation uint64, resume bool) (*StreamingReportSession, error) {
+	if resume && arts == nil {
 		return nil, errors.New("ResumeStreamingReportSession requires non-nil ArtifactStore")
 	}
 	pub, err := worker.Public()
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid worker identity: %v", nex.ErrStreamingSignature, err)
 	}
-	rep, err := LoadInFlightStreamingReport(arts, taskID, generation, pub)
-	if err != nil {
-		return nil, err
-	}
-	if rep.Sealed {
-		return nil, nex.ErrStreamingReportSealed
+	var (
+		rep    *nex.StreamingWorkReport
+		lastTS time.Time
+	)
+	if resume {
+		rep, err = LoadInFlightStreamingReport(arts, taskID, generation, pub)
+		if err != nil {
+			return nil, err
+		}
+		if rep.Sealed {
+			return nil, nex.ErrStreamingReportSealed
+		}
+	} else {
+		if err := pub.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: invalid worker public key: %v", nex.ErrStreamingSignature, err)
+		}
+		if rep, err = nex.NewStreamingWorkReport(taskID, generation, pub.ID()); err != nil {
+			return nil, err
+		}
 	}
 	ver, err := nex.NewStreamingReportVerifier(pub, taskID, generation)
 	if err != nil {
 		return nil, err
 	}
-	var lastTS time.Time
-	for _, cp := range rep.Checkpoints {
-		if err := ver.VerifyNext(cp); err != nil {
-			return nil, err
-		}
-		if parsed, pErr := time.Parse(time.RFC3339Nano, cp.TimestampUTC); pErr == nil {
-			lastTS = parsed.UTC()
+	if resume {
+		for _, cp := range rep.Checkpoints {
+			if err := ver.VerifyNext(cp); err != nil {
+				return nil, err
+			}
+			if parsed, pErr := time.Parse(time.RFC3339Nano, cp.TimestampUTC); pErr == nil {
+				lastTS = parsed.UTC()
+			}
 		}
 	}
 	return &StreamingReportSession{
@@ -114,15 +97,23 @@ func ResumeStreamingReportSession(arts *ArtifactStore, worker nex.Identity, task
 	}, nil
 }
 
-// AppendCheckpoint appends, signs, hash-chains, incrementally verifies, and (when ArtifactStore
-// is attached) atomically checkpoints chunkBytes onto disk. Passing a zero time uses monotonic UTC now.
+// NewStreamingReportSession initializes an incremental StreamingWorkReport session.
+func NewStreamingReportSession(arts *ArtifactStore, worker nex.Identity, taskID string, generation uint64) (*StreamingReportSession, error) {
+	return newStreamingSession(arts, worker, taskID, generation, false)
+}
+
+// ResumeStreamingReportSession restores an in-progress unsealed StreamingWorkReport from arts.
+func ResumeStreamingReportSession(arts *ArtifactStore, worker nex.Identity, taskID string, generation uint64) (*StreamingReportSession, error) {
+	return newStreamingSession(arts, worker, taskID, generation, true)
+}
+
+// AppendCheckpoint appends, signs, hash-chains, verifies, and persists chunkBytes onto disk.
 func (s *StreamingReportSession) AppendCheckpoint(chunkBytes []byte, summary string, now time.Time) (nex.WorkCheckpoint, error) {
 	if s == nil {
 		return nex.WorkCheckpoint{}, nex.ErrStreamingReport
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	if s.sealed {
 		return nex.WorkCheckpoint{}, nex.ErrStreamingReportSealed
 	}
@@ -133,22 +124,17 @@ func (s *StreamingReportSession) AppendCheckpoint(chunkBytes []byte, summary str
 			ts = s.lastTS
 		}
 	}
-
-	// Stage on a shallow working copy of the verifier check: AppendCheckpoint validates
-	// monotonic clock, worker identity, and summary first; VerifyNext guards the chain.
 	cp, err := s.report.AppendCheckpoint(s.worker, chunkBytes, summary, ts)
 	if err != nil {
 		return nex.WorkCheckpoint{}, err
 	}
 	if err := s.verifier.VerifyNext(cp); err != nil {
-		// Roll back the unverified tail element fail-closed.
 		if n := len(s.report.Checkpoints); n > 0 {
 			s.report.Checkpoints = s.report.Checkpoints[:n-1]
 		}
 		return nex.WorkCheckpoint{}, err
 	}
 	s.lastTS = ts
-
 	if s.arts != nil {
 		if err := writeInFlightStreamingState(s.arts, s.report); err != nil {
 			return nex.WorkCheckpoint{}, fmt.Errorf("persist streaming checkpoint state: %w", err)
@@ -157,16 +143,13 @@ func (s *StreamingReportSession) AppendCheckpoint(chunkBytes []byte, summary str
 	return cp, nil
 }
 
-// SealSigned signs the Merkle/chain SealedRootDigest with the worker's Ed25519 key,
-// runs strict offline verification (nex.VerifyStreamingWorkReportStrict), and persists
-// the sealed report in ArtifactStore when configured.
+// SealSigned signs SealedRootDigest, runs strict offline verification, and persists to ArtifactStore.
 func (s *StreamingReportSession) SealSigned(finalSummary string) (SealedStreamingReport, error) {
 	if s == nil {
 		return SealedStreamingReport{}, nex.ErrStreamingReport
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	if s.sealed {
 		return SealedStreamingReport{}, nex.ErrStreamingReportSealed
 	}
@@ -178,7 +161,6 @@ func (s *StreamingReportSession) SealSigned(finalSummary string) (SealedStreamin
 	if err := nex.VerifyStreamingWorkReportStrict(s.workerPub, cand); err != nil {
 		return SealedStreamingReport{}, err
 	}
-
 	var ref nex.ArtifactRef
 	if s.arts != nil {
 		sealed, pErr := PersistSealedStreamingReport(s.arts, s.workerPub, cand)
@@ -190,10 +172,7 @@ func (s *StreamingReportSession) SealSigned(finalSummary string) (SealedStreamin
 	if err := s.verifier.VerifySealStrict(cand.FinalSummary, cand.SealedRootDigest, cand.SealSignature); err != nil {
 		return SealedStreamingReport{}, err
 	}
-	s.report = cand
-	s.sealed = true
-	s.sealedRef = ref
-
+	s.report, s.sealed, s.sealedRef = cand, true, ref
 	return SealedStreamingReport{
 		TaskID:           s.taskID,
 		Generation:       s.gen,
@@ -235,21 +214,18 @@ func (s *StreamingReportSession) SealedRef() (nex.ArtifactRef, bool) {
 	return s.sealedRef, s.sealed
 }
 
-// VerifyStrict verifies a detached clone of the session's report using nex.VerifyStreamingWorkReportStrict.
+// VerifyStrict verifies a detached clone of the session's report via nex.VerifyStreamingWorkReportStrict.
 func (s *StreamingReportSession) VerifyStrict() error {
 	if s == nil {
 		return nex.ErrStreamingReport
 	}
 	s.mu.Lock()
-	cp := s.report.Clone()
-	pub := s.workerPub
+	cp, pub := s.report.Clone(), s.workerPub
 	s.mu.Unlock()
 	return nex.VerifyStreamingWorkReportStrict(pub, cp)
 }
 
-// PersistSealedStreamingReport strictly verifies report with workerPub via
-// nex.VerifyStreamingWorkReportStrict, persists it in arts, and records an atomic
-// task+generation lookup index under arts/streaming/.
+// PersistSealedStreamingReport strictly verifies report, stores it in arts, and writes an index sidecar.
 func PersistSealedStreamingReport(arts *ArtifactStore, workerPub nex.Public, report *nex.StreamingWorkReport) (SealedStreamingReport, error) {
 	if arts == nil {
 		return SealedStreamingReport{}, errors.New("nil ArtifactStore")
@@ -273,23 +249,29 @@ func PersistSealedStreamingReport(arts *ArtifactStore, workerPub nex.Public, rep
 	if err != nil {
 		return SealedStreamingReport{}, err
 	}
-	if err := writeArtifactSidecarAtomic(streamingSealedIndexPath(arts, report.TaskID, report.Generation), rawIdx); err != nil {
+	if err := writeArtifactSidecarAtomic(streamingSidecarPath(arts, report.TaskID, report.Generation, ".sealed.json"), rawIdx); err != nil {
 		return SealedStreamingReport{}, fmt.Errorf("write sealed streaming index: %w", err)
 	}
 	rec.Report = report.Clone()
 	return rec, nil
 }
 
-// LoadSealedStreamingReport loads and strictly verifies a sealed StreamingWorkReport for
-// (taskID, generation) from ArtifactStore against workerPub.
-func LoadSealedStreamingReport(arts *ArtifactStore, taskID string, generation uint64, workerPub nex.Public) (SealedStreamingReport, error) {
+func validateStreamingReadArgs(arts *ArtifactStore, taskID string) error {
 	if arts == nil {
-		return SealedStreamingReport{}, errors.New("nil ArtifactStore")
+		return errors.New("nil ArtifactStore")
 	}
 	if strings.TrimSpace(taskID) == "" {
-		return SealedStreamingReport{}, nex.ErrStreamingReport
+		return nex.ErrStreamingReport
 	}
-	rawIdx, err := os.ReadFile(streamingSealedIndexPath(arts, taskID, generation))
+	return nil
+}
+
+// LoadSealedStreamingReport loads and strictly verifies a sealed StreamingWorkReport for (taskID, generation).
+func LoadSealedStreamingReport(arts *ArtifactStore, taskID string, generation uint64, workerPub nex.Public) (SealedStreamingReport, error) {
+	if err := validateStreamingReadArgs(arts, taskID); err != nil {
+		return SealedStreamingReport{}, err
+	}
+	rawIdx, err := os.ReadFile(streamingSidecarPath(arts, taskID, generation, ".sealed.json"))
 	if err != nil {
 		return SealedStreamingReport{}, err
 	}
@@ -309,38 +291,25 @@ func LoadSealedStreamingReport(arts *ArtifactStore, taskID string, generation ui
 	return rec, nil
 }
 
-// LoadInFlightStreamingReport reads an in-progress staged StreamingWorkReport from
-// ArtifactStore and verifies all recorded checkpoints via nex.VerifyStreamingWorkReport.
+// LoadInFlightStreamingReport reads and verifies an unsealed staged StreamingWorkReport from arts.
 func LoadInFlightStreamingReport(arts *ArtifactStore, taskID string, generation uint64, workerPub nex.Public) (*nex.StreamingWorkReport, error) {
-	if arts == nil {
-		return nil, errors.New("nil ArtifactStore")
+	if err := validateStreamingReadArgs(arts, taskID); err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(taskID) == "" {
-		return nil, nex.ErrStreamingReport
-	}
-	raw, err := os.ReadFile(streamingStatePath(arts, taskID, generation))
+	raw, err := os.ReadFile(streamingSidecarPath(arts, taskID, generation, ".state.json"))
 	if err != nil {
 		return nil, err
 	}
 	return decodeAndVerifyStreamingReport(raw, workerPub, false)
 }
 
-// VerifyStreamingReportStrict verifies a sealed StreamingWorkReport strictly offline via
-// nex.VerifyStreamingWorkReportStrict (requiring Sealed==true and valid SealSignature).
+// VerifyStreamingReportStrict verifies a sealed StreamingWorkReport strictly offline.
 func VerifyStreamingReportStrict(workerPub nex.Public, report *nex.StreamingWorkReport) error {
 	return nex.VerifyStreamingWorkReportStrict(workerPub, report)
 }
 
-// VerifyStreamingCheckpointsIncremental verifies an explicit sequence of WorkCheckpoints
-// and its sealed root + signature incrementally via nex.StreamingReportVerifier.
-func VerifyStreamingCheckpointsIncremental(
-	workerPub nex.Public,
-	taskID string,
-	generation uint64,
-	checkpoints []nex.WorkCheckpoint,
-	finalSummary, sealedRootDigest string,
-	sealSig []byte,
-) error {
+// VerifyStreamingCheckpointsIncremental verifies checkpoints and seal root/signature incrementally.
+func VerifyStreamingCheckpointsIncremental(workerPub nex.Public, taskID string, generation uint64, checkpoints []nex.WorkCheckpoint, finalSummary, sealedRootDigest string, sealSig []byte) error {
 	ver, err := nex.NewStreamingReportVerifier(workerPub, taskID, generation)
 	if err != nil {
 		return err
@@ -353,16 +322,9 @@ func VerifyStreamingCheckpointsIncremental(
 	return ver.VerifySealStrict(finalSummary, sealedRootDigest, sealSig)
 }
 
-func streamingKeyHash(taskID string, generation uint64) string {
-	return nex.Hash(fmt.Sprintf("streaming-report\x00%s\x00%d", taskID, generation))
-}
-
-func streamingSealedIndexPath(arts *ArtifactStore, taskID string, generation uint64) string {
-	return filepath.Join(arts.dir, streamingIndexDirName, streamingKeyHash(taskID, generation)+".sealed.json")
-}
-
-func streamingStatePath(arts *ArtifactStore, taskID string, generation uint64) string {
-	return filepath.Join(arts.dir, streamingIndexDirName, streamingKeyHash(taskID, generation)+".state.json")
+func streamingSidecarPath(arts *ArtifactStore, taskID string, generation uint64, suffix string) string {
+	key := nex.Hash(fmt.Sprintf("streaming-report\x00%s\x00%d", taskID, generation))
+	return filepath.Join(arts.dir, streamingIndexDirName, key+suffix)
 }
 
 func writeInFlightStreamingState(arts *ArtifactStore, report *nex.StreamingWorkReport) error {
@@ -373,5 +335,5 @@ func writeInFlightStreamingState(arts *ArtifactStore, report *nex.StreamingWorkR
 	if err != nil {
 		return err
 	}
-	return writeArtifactSidecarAtomic(streamingStatePath(arts, report.TaskID, report.Generation), raw)
+	return writeArtifactSidecarAtomic(streamingSidecarPath(arts, report.TaskID, report.Generation, ".state.json"), raw)
 }

@@ -60,6 +60,8 @@ type Supervisor struct {
 	pipelineGoal string
 	workspaceURI []string
 	pollInterval time.Duration
+	pollExplicit bool
+	notifyCh     chan struct{}
 	onEvent      func(Event)
 
 	mu            sync.Mutex
@@ -90,6 +92,7 @@ func NewSupervisor(
 		pipelineGoal: pipelineGoal,
 		workspaceURI: workspaceURIs,
 		pollInterval: 1200 * time.Millisecond,
+		notifyCh:     make(chan struct{}, 1),
 		onEvent:      onEvent,
 		coordTurnCh:  make(chan struct{}, 1),
 	}
@@ -99,6 +102,19 @@ func NewSupervisor(
 func (s *Supervisor) SetPollInterval(d time.Duration) {
 	if d > 0 {
 		s.pollInterval = d
+		s.pollExplicit = d != 1200*time.Millisecond
+	}
+}
+
+// NotifyActivity wakes an active interaction watchdog immediately without waiting
+// for the next adaptive backoff timer tick.
+func (s *Supervisor) NotifyActivity() {
+	if s == nil || s.notifyCh == nil {
+		return
+	}
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -400,9 +416,6 @@ func (s *Supervisor) watchInteractions(
 	handledSteps map[string]bool,
 	res *NodeExecResult,
 ) {
-	ticker := time.NewTicker(s.pollInterval)
-	defer ticker.Stop()
-
 	// Dispatch ask_question handling asynchronously with a bounded semaphore so a
 	// slow LLM-backed ask_question never blocks sibling permission/question handling.
 	askSem := make(chan struct{}, 4)
@@ -410,16 +423,17 @@ func (s *Supervisor) watchInteractions(
 	defer askWG.Wait()
 	inFlightQuestions := 0
 
-	checkOnce := func() {
+	checkOnce := func() (hadActivity bool) {
 		summaries, err := s.ls.GetAllCascadeTrajectories(ctx)
 		if err != nil {
-			return
+			return false
 		}
 		for cid, sum := range summaries {
 			if cid != req.NodeConvID && sum.ParentConversationID != req.NodeConvID && sum.RootConversationID != req.NodeConvID {
 				continue
 			}
 			for _, ws := range sum.WaitingSteps {
+				hadActivity = true
 				key := fmt.Sprintf("%s:%d", ws.ConversationID, ws.StepIndex)
 				handledMu.Lock()
 				if handledSteps[key] {
@@ -482,6 +496,7 @@ func (s *Supervisor) watchInteractions(
 							inFlightQuestions--
 							res.QuestionsAnswered++
 							handledMu.Unlock()
+							s.NotifyActivity()
 							ansJSON, _ := json.Marshal(answers)
 							s.emit(Event{
 								NodeID:         req.Node.ID,
@@ -500,18 +515,50 @@ func (s *Supervisor) watchInteractions(
 				}
 			}
 		}
+		return hadActivity
 	}
 
-	// Run one immediate check right after send, then on every tick.
-	if ctx.Err() == nil {
-		checkOnce()
+	maxPoll := s.pollInterval
+	if maxPoll <= 0 {
+		maxPoll = 1200 * time.Millisecond
+	}
+	basePoll := maxPoll
+	if !s.pollExplicit {
+		basePoll = min(150*time.Millisecond, maxPoll)
+	}
+	curPoll := basePoll
+
+	// Run one immediate check right after send, then adaptive/event-driven waits.
+	if ctx.Err() == nil && checkOnce() && !s.pollExplicit {
+		curPoll = basePoll
 	}
 	for {
+		timer := time.NewTimer(curPoll)
+		wokeByNotify := false
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-			checkOnce()
+		case <-s.notifyCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			wokeByNotify = true
+		case <-timer.C:
+		}
+		active := checkOnce()
+		if s.pollExplicit {
+			curPoll = maxPoll
+		} else if active || wokeByNotify {
+			curPoll = basePoll
+		} else if curPoll < maxPoll {
+			curPoll *= 2
+			if curPoll > maxPoll {
+				curPoll = maxPoll
+			}
 		}
 	}
 }

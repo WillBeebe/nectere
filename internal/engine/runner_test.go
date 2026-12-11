@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,31 +14,61 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
-type mockLS struct {
-	mu           sync.Mutex
-	seq          int
-	convAgents   map[string]string
-	convForked   map[string]string
-	sentMessages []lsclient.SendMessageParams
-	replies      map[string]string
-	onSend       func(lsclient.SendMessageParams)
+func engReq(t *testing.T, ok bool, msg string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(msg, args...)
+	}
 }
 
-func newMockLS() *mockLS {
+type mockLS struct {
+	mu               sync.Mutex
+	seq              int
+	models           []lsclient.ModelInfo
+	modelsErr        error
+	resolveCalls     []string
+	convAgents       map[string]string
+	convForked       map[string]string
+	sentMessages     []lsclient.SendMessageParams
+	replies          map[string]string
+	failFirstAttempt bool
+	attemptCount     int
+	force429OnSend   error
+	onSend           func(lsclient.SendMessageParams)
+}
+
+func newMockLS(models ...lsclient.ModelInfo) *mockLS {
 	return &mockLS{
+		models:     models,
 		convAgents: make(map[string]string),
 		convForked: make(map[string]string),
 		replies:    make(map[string]string),
 	}
 }
 
-func (m *mockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) { return nil, nil }
+func (m *mockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.modelsErr != nil {
+		return nil, m.modelsErr
+	}
+	return append([]lsclient.ModelInfo(nil), m.models...), nil
+}
 func (m *mockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
+	m.mu.Lock()
+	m.resolveCalls = append(m.resolveCalls, q)
+	m.mu.Unlock()
+	if cEnum, cLabel, _, _, ok := swarm.CanonicalModelSpec(q); ok {
+		return lsclient.ResolvedModel{Enum: cEnum, Label: cLabel}, nil
+	}
+	low := strings.ToLower(q)
 	switch {
-	case strings.Contains(strings.ToLower(q), "neon"):
+	case strings.Contains(low, "neon"):
 		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
-	case strings.Contains(strings.ToLower(q), "opus"):
+	case strings.Contains(low, "opus"):
 		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+	case strings.Contains(low, "lite"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite"}, nil
 	default:
 		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
 	}
@@ -56,19 +87,30 @@ func (m *mockLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) 
 func (m *mockLS) SendUserCascadeMessage(_ context.Context, p lsclient.SendMessageParams) error {
 	m.mu.Lock()
 	m.sentMessages = append(m.sentMessages, p)
-	agent := m.convAgents[p.CascadeID]
-	cb := m.onSend
-	if agent == "dag-coordinator" {
+	if m.force429OnSend != nil {
+		err := m.force429OnSend
+		m.force429OnSend = nil
+		m.mu.Unlock()
+		return err
+	}
+	agent, cb := m.convAgents[p.CascadeID], m.onSend
+	switch {
+	case agent == "dag-coordinator":
 		m.replies[p.CascadeID] = `{"verdict":"ACCEPT","assessment":"Verified"}`
 		m.mu.Unlock()
 		return nil
-	}
-	if strings.Contains(p.Prompt, "ACCORD_VOTE") {
+	case m.failFirstAttempt && m.attemptCount == 0:
+		m.attemptCount++
+		m.mu.Unlock()
+		return errors.New("simulated transient failure on attempt 0")
+	case strings.Contains(p.Prompt, "ACCORD_VOTE"):
 		m.replies[p.CascadeID] = "ACCORD_VOTE: approve\nAll claims verified."
 		m.mu.Unlock()
 		return nil
+	default:
+		m.attemptCount++
+		m.replies[p.CascadeID] = fmt.Sprintf("ok:%s on model %s", p.CascadeID, p.PlanModel)
 	}
-	m.replies[p.CascadeID] = fmt.Sprintf("Output from %s on model %s", p.CascadeID, p.PlanModel)
 	m.mu.Unlock()
 	if cb != nil {
 		cb(p)
@@ -84,11 +126,7 @@ func (m *mockLS) GetAllCascadeTrajectories(context.Context) (map[string]lsclient
 func (m *mockLS) GetCascadeTrajectory(_ context.Context, cid string) (*lsclient.TrajectorySnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return &lsclient.TrajectorySnapshot{
-		CascadeID: cid,
-		StepCount: 4,
-		LastReply: m.replies[cid],
-	}, nil
+	return &lsclient.TrajectorySnapshot{CascadeID: cid, StepCount: 4, LastReply: m.replies[cid]}, nil
 }
 func (m *mockLS) HandleAskQuestion(context.Context, string, string, uint32, []lsclient.AskQuestionEntry) error {
 	return nil
@@ -98,15 +136,51 @@ func (m *mockLS) HandlePermission(context.Context, string, string, uint32, bool,
 }
 func (m *mockLS) CancelCascadeInvocation(context.Context, string, bool) error { return nil }
 
+func (m *mockLS) countCoordinatorCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, msg := range m.sentMessages {
+		if m.convAgents[msg.CascadeID] == "dag-coordinator" {
+			n++
+		}
+	}
+	return n
+}
+
+func newTestEngineMgr(t *testing.T, ls *mockLS, withSwarm bool) (*Manager, *swarm.Manager) {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := NewManager(ls, dir)
+	engReq(t, err == nil, "NewManager: %v", err)
+	mgr.SetPollInterval(10 * time.Millisecond)
+	if !withSwarm {
+		return mgr, nil
+	}
+	sm, err := swarm.NewManager(ls, dir, dir, nil)
+	engReq(t, err == nil, "swarm.NewManager: %v", err)
+	t.Cleanup(func() { sm.Close() })
+	sm.SetTimingForTests(15*time.Millisecond, 10*time.Millisecond)
+	mgr.SetSwarmManager(sm)
+	return mgr, sm
+}
+
+func runTestYAML(t *testing.T, mgr *Manager, rawYAML string, inputs map[string]string) *RunState {
+	t.Helper()
+	plan, err := schema.ParseAndValidate([]byte(rawYAML), "")
+	engReq(t, err == nil, "ParseAndValidate: %v", err)
+	st, err := mgr.StartRun(context.Background(), plan, inputs, nil)
+	engReq(t, err == nil, "StartRun: %v", err)
+	mgr.WaitAll()
+	final, ok := mgr.GetRun(st.RunID)
+	engReq(t, ok, "GetRun missing %s", st.RunID)
+	return final
+}
+
 func TestManager_SwarmThenContinueModelSwitch(t *testing.T) {
 	ls := newMockLS()
-	mgr, err := NewManager(ls, t.TempDir())
-	if err != nil {
-		t.Fatalf("NewManager failed: %v", err)
-	}
-	mgr.SetPollInterval(10 * time.Millisecond)
-
-	raw := []byte(`
+	mgr, _ := newTestEngineMgr(t, ls, false)
+	final := runTestYAML(t, mgr, `
 version: 1
 name: neon-swarm-to-hydrogen-continue
 inputs:
@@ -124,63 +198,24 @@ nodes:
     session_from: swarm_step
     model: Gemini 4 Hydrogen (High)
     prompt: "Continue on Hydrogen using digest {{nodes.swarm_step.handoff_digest}}"
-`)
-	plan, err := schema.ParseAndValidate(raw, "")
-	if err != nil {
-		t.Fatalf("ParseAndValidate failed: %v", err)
-	}
-	st, err := mgr.StartRun(context.Background(), plan, map[string]string{"topic": "PANW AI"}, nil)
-	if err != nil {
-		t.Fatalf("StartRun failed: %v", err)
-	}
-	mgr.WaitAll()
+`, map[string]string{"topic": "PANW AI"})
 
-	final, ok := mgr.GetRun(st.RunID)
-	if !ok {
-		t.Fatalf("GetRun missing %s", st.RunID)
-	}
-	if final.Status != RunStatusCompleted {
-		t.Fatalf("expected completed, got status=%s err=%s", final.Status, final.Error)
-	}
-	n1 := final.Nodes["swarm_step"]
-	n2 := final.Nodes["continue_step"]
-	if n1.ConversationID == "" || n1.ConversationID != n2.ConversationID {
-		t.Fatalf("expected continue_step to reuse swarm_step conversation ID: n1=%q n2=%q", n1.ConversationID, n2.ConversationID)
-	}
-	if n1.HandoffDigest == "" || n2.HandoffDigest == "" {
-		t.Fatalf("expected non-empty Nexum SHA-256 handoff digests: n1=%q n2=%q", n1.HandoffDigest, n2.HandoffDigest)
-	}
-	// Verify Turn 1 defaulted swarm: true -> Nectere Nexum Swarm (Swarm=false, <nectere_nexum_swarm_mode> injected)
-	// on Neon XHigh (neon-xhigh), and Turn 2 continued SAME conv on Hydrogen High (hydrogen-high).
+	engReq(t, final.Status == RunStatusCompleted, "status=%s err=%s", final.Status, final.Error)
+	n1, n2 := final.Nodes["swarm_step"], final.Nodes["continue_step"]
+	engReq(t, n1.ConversationID != "" && n1.ConversationID == n2.ConversationID && n1.HandoffDigest != "" && n2.HandoffDigest != "", "n1=%+v n2=%+v", n1, n2)
 	var nodeMsgs []lsclient.SendMessageParams
 	for _, msg := range ls.sentMessages {
 		if msg.CascadeID == n1.ConversationID {
 			nodeMsgs = append(nodeMsgs, msg)
 		}
 	}
-	if len(nodeMsgs) != 2 {
-		t.Fatalf("expected 2 turns on %s, got %d", n1.ConversationID, len(nodeMsgs))
-	}
-	if nodeMsgs[0].PlanModel != "MODEL_GEMINI_4_NEON_XHIGH" || nodeMsgs[0].Swarm || !strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") {
-		t.Fatalf("turn 1 mismatch (expected Nectere Nexum default): %+v", nodeMsgs[0])
-	}
-	if nodeMsgs[1].PlanModel != "MODEL_GEMINI_4_HYDROGEN_HIGH" || nodeMsgs[1].Swarm {
-		t.Fatalf("turn 2 mismatch: %+v", nodeMsgs[1])
-	}
-	if !strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest) {
-		t.Fatalf("expected turn 2 prompt to contain turn 1 Nexum digest %s, got %q", n1.HandoffDigest, nodeMsgs[1].Prompt)
-	}
+	engReq(t, len(nodeMsgs) == 2 && nodeMsgs[0].PlanModel == "MODEL_GEMINI_4_NEON_XHIGH" && !nodeMsgs[0].Swarm && strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") && nodeMsgs[1].PlanModel == "MODEL_GEMINI_4_HYDROGEN_HIGH" && !nodeMsgs[1].Swarm && strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest), "nodeMsgs=%+v", nodeMsgs)
 }
 
 func TestManager_ParallelForkWithNexumAccordGateBranching(t *testing.T) {
 	ls := newMockLS()
-	mgr, err := NewManager(ls, t.TempDir())
-	if err != nil {
-		t.Fatalf("NewManager failed: %v", err)
-	}
-	mgr.SetPollInterval(10 * time.Millisecond)
-
-	raw := []byte(`
+	mgr, _ := newTestEngineMgr(t, ls, false)
+	final := runTestYAML(t, mgr, `
 version: 1
 name: fork-accord-test
 gates:
@@ -209,107 +244,59 @@ nodes:
     prompt: "Emit ACCORD_VOTE"
   - id: approved_branch
     depends_on: [rev_a, rev_b]
-    gate_dependencies:
-      - gate: review_accord
-        required_phase: decided
-        option: approve
+    gate_dependencies: [{gate: review_accord, required_phase: decided, option: approve}]
     agent: synthesizer
     model: Gemini 4 Hydrogen (High)
     prompt: "Synthesize"
   - id: revise_branch
     depends_on: [rev_a, rev_b]
-    gate_dependencies:
-      - gate: review_accord
-        required_phase: decided
-        option: revise
+    gate_dependencies: [{gate: review_accord, required_phase: decided, option: revise}]
     agent: swarm-researcher
     model: Gemini 4 Neon (XHigh)
     prompt: "Remediate"
-`)
-	plan, err := schema.ParseAndValidate(raw, "")
-	if err != nil {
-		t.Fatalf("ParseAndValidate failed: %v", err)
-	}
-	st, err := mgr.StartRun(context.Background(), plan, nil, nil)
-	if err != nil {
-		t.Fatalf("StartRun failed: %v", err)
-	}
-	mgr.WaitAll()
-
-	final, _ := mgr.GetRun(st.RunID)
-	if final.Status != RunStatusCompleted {
-		t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-	}
-	if final.Gates["review_accord"].WinningOption != "approve" {
-		t.Fatalf("expected review_accord=approve, got %+v", final.Gates["review_accord"])
-	}
-	if final.Nodes["approved_branch"].Status != NodeStatusCompleted {
-		t.Fatalf("expected approved_branch completed, got %s", final.Nodes["approved_branch"].Status)
-	}
-	if final.Nodes["revise_branch"].Status != NodeStatusSkipped {
-		t.Fatalf("expected revise_branch skipped, got %s", final.Nodes["revise_branch"].Status)
-	}
-	// Verify both forked reviewers forked from swarm_root.
+`, nil)
+	engReq(t, final.Status == RunStatusCompleted && final.Gates["review_accord"].WinningOption == "approve", "status=%s gates=%+v", final.Status, final.Gates)
+	engReq(t, final.Nodes["approved_branch"].Status == NodeStatusCompleted && final.Nodes["revise_branch"].Status == NodeStatusSkipped, "branches=%+v", final.Nodes)
 	rootConv := final.Nodes["swarm_root"].ConversationID
-	if ls.convForked[final.Nodes["rev_a"].ConversationID] != rootConv || ls.convForked[final.Nodes["rev_b"].ConversationID] != rootConv {
-		t.Fatalf("expected both reviewers to fork from %s, got map=%v", rootConv, ls.convForked)
+	engReq(t, ls.convForked[final.Nodes["rev_a"].ConversationID] == rootConv && ls.convForked[final.Nodes["rev_b"].ConversationID] == rootConv, "convForked=%v", ls.convForked)
+}
+
+func TestManager_VoiceAndUXPipelineEndToEnd(t *testing.T) {
+	mgr, _ := newTestEngineMgr(t, newMockLS(), false)
+	plan, err := schema.LoadFile("../../pipelines/voice_and_ux.yaml")
+	engReq(t, err == nil && len(plan.Warnings) == 0, "LoadFile err=%v warnings=%v", err, plan.Warnings)
+	st, err := mgr.StartRun(context.Background(), plan, map[string]string{"documents": "https://docs.google.com/document/d/EXAMPLE_DOC_ID/edit"}, nil)
+	engReq(t, err == nil, "StartRun: %v", err)
+	mgr.WaitAll()
+	final, _ := mgr.GetRun(st.RunID)
+	engReq(t, final.Status == RunStatusCompleted && final.NotifyStatus == "", "status=%s notify=%q", final.Status, final.NotifyStatus)
+	engReq(t, final.Gates["quality_gate__accord"] != nil && final.Gates["quality_gate__accord"].WinningOption == "approve", "accord=%+v", final.Gates["quality_gate__accord"])
+	engReq(t, final.Nodes["quality_gate__final_handoff"].Status == NodeStatusCompleted && final.Nodes["voice_rewrite_swarm"].SwarmMode == schema.SwarmModeNexum && final.Nodes["ux_visual_rework_swarm"].SwarmMode == schema.SwarmModeNexum, "unexpected node states")
+	for _, id := range []string{"voice_incomplete_recovery", "ux_incomplete_recovery", "quality_gate__revise_polish", "quality_gate__split_polish"} {
+		engReq(t, final.Nodes[id].Status == NodeStatusSkipped, "%s status=%s, want skipped", id, final.Nodes[id].Status)
 	}
 }
 
 func TestManager_NexumSwarmNodeSettlement(t *testing.T) {
 	ls := newMockLS()
-	dataDir := t.TempDir()
-	mgr, err := NewManager(ls, dataDir)
-	if err != nil {
-		t.Fatalf("NewManager failed: %v", err)
-	}
-	mgr.SetPollInterval(15 * time.Millisecond)
-
-	swarmMgr, err := swarm.NewManager(ls, dataDir, dataDir, nil)
-	if err != nil {
-		t.Fatalf("swarm.NewManager failed: %v", err)
-	}
-	defer swarmMgr.Close()
-	swarmMgr.SetTimingForTests(15*time.Millisecond, 10*time.Millisecond)
-	mgr.SetSwarmManager(swarmMgr)
-
-	var (
-		mu             sync.Mutex
-		sawDirective   bool
-		sawNativeSwarm bool
-		createdSwarmID string
-	)
+	mgr, swarmMgr := newTestEngineMgr(t, ls, true)
+	var mu sync.Mutex
+	var sawDir, sawNative bool
+	var createdSID string
 	ls.onSend = func(p lsclient.SendMessageParams) {
 		if !strings.Contains(p.Prompt, "<nectere_nexum_swarm_mode") {
 			return
 		}
-		mu.Lock()
-		sawDirective = true
-		sawNativeSwarm = p.Swarm
-		mu.Unlock()
-
-		snap, err := swarmMgr.InitSwarm(context.Background(), swarm.InitSwarmRequest{
-			Title:             "YAML Nexum Swarm",
-			GoalPurpose:       "Verify async settlement",
-			CoordinatorConvID: p.CascadeID,
-		})
+		snap, err := swarmMgr.InitSwarm(context.Background(), swarm.InitSwarmRequest{Title: "YAML Nexum Swarm", GoalPurpose: "Verify async settlement", CoordinatorConvID: p.CascadeID})
 		if err != nil {
-			t.Errorf("InitSwarm failed: %v", err)
+			t.Errorf("InitSwarm: %v", err)
 			return
 		}
 		mu.Lock()
-		createdSwarmID = snap.SwarmID
+		sawDir, sawNative, createdSID = true, p.Swarm, snap.SwarmID
 		mu.Unlock()
-
-		_, _ = swarmMgr.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: p.CascadeID,
-			Name:         "worker-1",
-			Role:         swarm.RoleWorker,
-			Brief:        "Run parallel task",
-		})
+		_, _ = swarmMgr.SpawnMember(context.Background(), swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: p.CascadeID, Name: "worker-1", Role: swarm.RoleWorker, Brief: "Run parallel task"})
 		_, _ = swarmMgr.MarkWait(snap.SwarmID, p.CascadeID, "mentions")
-
 		go func(sid, cid string) {
 			time.Sleep(60 * time.Millisecond)
 			ls.mu.Lock()
@@ -318,381 +305,119 @@ func TestManager_NexumSwarmNodeSettlement(t *testing.T) {
 			_, _ = swarmMgr.FinishSwarm(sid, cid, swarm.SwarmStatusCompleted)
 		}(snap.SwarmID, p.CascadeID)
 	}
-
-	plan, err := schema.ParseAndValidate([]byte(`
-version: 1
-name: nexum-swarm-settle
-nodes:
-  - id: n1
-    agent: nexum-worker
-    swarm_mode: nexum
-    prompt: "Execute via Nexum Swarm"
-`), "")
-	if err != nil {
-		t.Fatalf("ParseAndValidate failed: %v", err)
-	}
-
-	st, err := mgr.StartRun(context.Background(), plan, nil, nil)
-	if err != nil {
-		t.Fatalf("StartRun failed: %v", err)
-	}
-	mgr.WaitAll()
-
-	final, _ := mgr.GetRun(st.RunID)
-	if final.Status != RunStatusCompleted {
-		t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-	}
+	final := runTestYAML(t, mgr, "version: 1\nname: nexum-swarm-settle\nnodes:\n  - id: n1\n    agent: nexum-worker\n    swarm_mode: nexum\n    prompt: \"Execute via Nexum Swarm\"\n", nil)
 	mu.Lock()
-	gotDir, gotNative, gotSID := sawDirective, sawNativeSwarm, createdSwarmID
-	mu.Unlock()
-	if !gotDir {
-		t.Fatalf("expected <nectere_nexum_swarm_mode> directive injected into node prompt")
-	}
-	if gotNative {
-		t.Fatalf("swarm_mode=nexum must NOT attach native /swarm flag")
-	}
+	defer mu.Unlock()
+	engReq(t, final.Status == RunStatusCompleted && sawDir && !sawNative && createdSID != "", "status=%s dir=%v native=%v sid=%q", final.Status, sawDir, sawNative, createdSID)
 	n1 := final.Nodes["n1"]
-	if n1.NexumSwarmID != gotSID || gotSID == "" {
-		t.Fatalf("expected node NexumSwarmID=%q, got %q", gotSID, n1.NexumSwarmID)
-	}
-	if n1.Output != "Settled Nexum Swarm output" {
-		t.Fatalf("expected engine to wait for Nexum Swarm settlement before reading final output; got %q", n1.Output)
-	}
-}
-
-func (m *mockLS) countCoordinatorCalls() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	n := 0
-	for _, msg := range m.sentMessages {
-		if m.convAgents[msg.CascadeID] == "dag-coordinator" {
-			n++
-		}
-	}
-	return n
+	engReq(t, n1.NexumSwarmID == createdSID && n1.Output == "Settled Nexum Swarm output", "n1=%+v sid=%q", n1, createdSID)
 }
 
 func TestNexumSwarmDirective_Upgrades(t *testing.T) {
 	dir := nexumSwarmDirective("demo-pipe", "stage1", "Ship cleanly")
-	if strings.Contains(dir, "required_witnesses") {
-		t.Fatalf("directive must use witnesses, not required_witnesses: %s", dir)
-	}
-	if strings.Contains(dir, "%!") {
-		t.Fatalf("directive contains fmt formatting artifact: %s", dir)
-	}
+	engReq(t, !strings.Contains(dir, "required_witnesses") && !strings.Contains(dir, "%!"), "bad directive: %s", dir)
 	for _, want := range []string{
-		"witnesses",
-		"start_parked: true",
-		"nex_task_create(tasks=[...])",
-		`annealing_mode: "balanced"`,
-		`auto_depth_decay: true`,
-		"neon-high",
-		"hydrogen-xhigh",
-		"neon-xhigh",
-		"opus-medium",
-		"flash-lite -> flash-next -> hydrogen-high -> neon-xhigh",
-		"flash-next",
-		"flash-lite",
-		"hydrogen-medium",
-		"xhigh",
-		"<=200 lines",
+		"witnesses", "start_parked: true", "nex_task_create(tasks=[...])", `annealing_mode: "balanced"`, `auto_depth_decay: true`,
+		"neon-high", "hydrogen-xhigh", "pro-orchestrator", "opus-medium", "flash-lite -> flash-next -> hydrogen-high -> pro-next",
+		"flash-next", "flash-lite", "hydrogen-medium", "xhigh", "<=200 lines",
 	} {
-		if !strings.Contains(dir, want) {
-			t.Fatalf("nexumSwarmDirective missing %q:\n%s", want, dir)
-		}
+		engReq(t, strings.Contains(dir, want), "nexumSwarmDirective missing %q", want)
 	}
 }
 
 func TestManager_NexumGoalGateFastPathAndFallbacks(t *testing.T) {
-	runCase := func(t *testing.T, name string, yamlOverride string, forceLLM bool, setupSwarm func(t *testing.T, sm *swarm.Manager, coordConv string)) (*RunState, int) {
+	initAndAccept := func(t *testing.T, sm *swarm.Manager, coordConv string) (string, string, string) {
 		t.Helper()
-		ls := newMockLS()
-		dataDir := t.TempDir()
-		mgr, err := NewManager(ls, dataDir)
-		if err != nil {
-			t.Fatalf("NewManager failed: %v", err)
-		}
-		mgr.SetPollInterval(15 * time.Millisecond)
-		mgr.SetForceLLMGoalGate(forceLLM)
-
-		swarmMgr, err := swarm.NewManager(ls, dataDir, dataDir, nil)
-		if err != nil {
-			t.Fatalf("swarm.NewManager failed: %v", err)
-		}
-		defer swarmMgr.Close()
-		swarmMgr.SetTimingForTests(15*time.Millisecond, 10*time.Millisecond)
-		mgr.SetSwarmManager(swarmMgr)
-
-		ls.onSend = func(p lsclient.SendMessageParams) {
-			if !strings.Contains(p.Prompt, "<nectere_nexum_swarm_mode") {
-				return
-			}
-			setupSwarm(t, swarmMgr, p.CascadeID)
-			ls.mu.Lock()
-			ls.replies[p.CascadeID] = "Final Nexum stage deliverable for " + name
-			ls.mu.Unlock()
-		}
-
-		rawYAML := yamlOverride
-		if rawYAML == "" {
-			rawYAML = `
-version: 1
-name: nexum-fastpath-test
-nodes:
-  - id: n1
-    agent: nexum-worker
-    swarm_mode: nexum
-    goal: "Complete verified swarm"
-    acceptance_criteria: "All swarm tasks verified and accepted"
-    prompt: "Run Nexum swarm"
-`
-		}
-		plan, err := schema.ParseAndValidate([]byte(rawYAML), "")
-		if err != nil {
-			t.Fatalf("ParseAndValidate failed: %v", err)
-		}
-		st, err := mgr.StartRun(context.Background(), plan, nil, nil)
-		if err != nil {
-			t.Fatalf("StartRun failed: %v", err)
-		}
-		mgr.WaitAll()
-		final, ok := mgr.GetRun(st.RunID)
-		if !ok {
-			t.Fatalf("GetRun missing %s", st.RunID)
-		}
-		return final, ls.countCoordinatorCalls()
-	}
-
-	// Helper that creates a swarm with 1 worker + 1 verifier and runs task_a through
-	// full cryptographic claim -> report -> witness review -> accept.
-	initAndAcceptTask := func(t *testing.T, sm *swarm.Manager, coordConv string) (swarmID, workerConv, verifierConv string) {
-		t.Helper()
-		snap, err := sm.InitSwarm(context.Background(), swarm.InitSwarmRequest{
-			Title:             "Verified Swarm",
-			GoalPurpose:       "Test fast-path goal gate",
-			CoordinatorConvID: coordConv,
-		})
-		if err != nil {
-			t.Fatalf("InitSwarm: %v", err)
-		}
-		ver, err := sm.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: coordConv,
-			Name:         "ver-1",
-			Role:         swarm.RoleVerifier,
-			Brief:        "Independent witness verifier",
-			StartParked:  true,
-		})
-		if err != nil {
-			t.Fatalf("Spawn verifier: %v", err)
-		}
-		wrk, err := sm.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: coordConv,
-			Name:         "wrk-1",
-			Role:         swarm.RoleWorker,
-			Brief:        "Execute task_a",
-		})
-		if err != nil {
-			t.Fatalf("Spawn worker: %v", err)
-		}
-		if _, err := sm.CreateTask(swarm.CreateTaskRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: coordConv,
-			Name:         "task_a",
-			Purpose:      "Deliver verified output",
-			Witnesses:    []string{"ver-1"},
-		}); err != nil {
-			t.Fatalf("CreateTask: %v", err)
-		}
-		if _, err := sm.ClaimTask(swarm.ClaimTaskRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: wrk.ConversationID,
-			TaskName:     "task_a",
-		}); err != nil {
-			t.Fatalf("ClaimTask: %v", err)
-		}
-		if _, err := sm.ReportWork(swarm.ReportWorkRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: wrk.ConversationID,
-			TaskName:     "task_a",
-			Content:      "Verified deliverable content",
-			Summary:      "Completed task_a",
-		}); err != nil {
-			t.Fatalf("ReportWork: %v", err)
-		}
-		if _, err := sm.WitnessReview(swarm.WitnessReviewRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: ver.ConversationID,
-			TaskName:     "task_a",
-			Dissent:      false,
-			Assessment:   "Independently verified",
-		}); err != nil {
-			t.Fatalf("WitnessReview: %v", err)
-		}
-		if _, err := sm.ResolveTask(swarm.ResolveTaskRequest{
-			SwarmID:      snap.SwarmID,
-			CallerConvID: coordConv,
-			TaskName:     "task_a",
-			Outcome:      "accept",
-			Reason:       "Clean witness approval",
-		}); err != nil {
-			t.Fatalf("ResolveTask: %v", err)
-		}
+		snap, err := sm.InitSwarm(context.Background(), swarm.InitSwarmRequest{Title: "Verified Swarm", GoalPurpose: "Test fast-path goal gate", CoordinatorConvID: coordConv})
+		engReq(t, err == nil, "InitSwarm: %v", err)
+		ver, err := sm.SpawnMember(context.Background(), swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-1", Role: swarm.RoleVerifier, Brief: "Verifier", StartParked: true})
+		engReq(t, err == nil, "Spawn verifier: %v", err)
+		wrk, err := sm.SpawnMember(context.Background(), swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "wrk-1", Role: swarm.RoleWorker, Brief: "Worker"})
+		engReq(t, err == nil, "Spawn worker: %v", err)
+		_, err = sm.CreateTask(swarm.CreateTaskRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "task_a", Purpose: "Deliver", Witnesses: []string{"ver-1"}})
+		engReq(t, err == nil, "CreateTask: %v", err)
+		_, err = sm.ClaimTask(swarm.ClaimTaskRequest{SwarmID: snap.SwarmID, CallerConvID: wrk.ConversationID, TaskName: "task_a"})
+		engReq(t, err == nil, "ClaimTask: %v", err)
+		_, err = sm.ReportWork(swarm.ReportWorkRequest{SwarmID: snap.SwarmID, CallerConvID: wrk.ConversationID, TaskName: "task_a", Content: "Verified", Summary: "Done"})
+		engReq(t, err == nil, "ReportWork: %v", err)
+		_, err = sm.WitnessReview(swarm.WitnessReviewRequest{SwarmID: snap.SwarmID, CallerConvID: ver.ConversationID, TaskName: "task_a", Dissent: false, Assessment: "Verified"})
+		engReq(t, err == nil, "WitnessReview: %v", err)
+		_, err = sm.ResolveTask(swarm.ResolveTaskRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "task_a", Outcome: "accept", Reason: "Approved"})
+		engReq(t, err == nil, "ResolveTask: %v", err)
 		return snap.SwarmID, wrk.ConversationID, ver.ConversationID
 	}
-
-	t.Run("fast_path_accepts_without_cold_booting_coordinator", func(t *testing.T) {
-		final, coordCalls := runCase(t, "fast_path", "", false, func(t *testing.T, sm *swarm.Manager, coordConv string) {
-			sid, _, _ := initAndAcceptTask(t, sm, coordConv)
-			if _, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true); err != nil {
-				t.Fatalf("FinishSwarm: %v", err)
-			}
+	openShipAccord := func(t *testing.T, sm *swarm.Manager, sid, coordConv, gateID string) {
+		t.Helper()
+		_, err := sm.OpenAccord(swarm.OpenAccordRequest{
+			SwarmID: sid, CallerConvID: coordConv, GateID: gateID, Purpose: "Gate", Voters: []string{"wrk-1", "ver-1"},
+			Options: []swarm.AccordOptionSpec{{ID: "ship", Title: "Ship"}, {ID: "hold", Title: "Hold"}},
 		})
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-		}
-		if coordCalls != 0 {
-			t.Fatalf("expected 0 dag-coordinator LLM calls on cryptographic fast-path, got %d", coordCalls)
-		}
-		if final.CoordinatorConvID != "" {
-			t.Fatalf("expected no dag-coordinator conversation cold-booted, got %q", final.CoordinatorConvID)
-		}
-		if !strings.Contains(final.Nodes["n1"].Assessment, "Nexum cryptographic Goal-Gate fast-path accepted") {
-			t.Fatalf("expected fast-path assessment, got %q", final.Nodes["n1"].Assessment)
-		}
-	})
+		engReq(t, err == nil, "OpenAccord(%s): %v", gateID, err)
+	}
 
-	t.Run("fallback_when_task_incomplete", func(t *testing.T) {
-		final, coordCalls := runCase(t, "incomplete_task", "", false, func(t *testing.T, sm *swarm.Manager, coordConv string) {
-			sid, wrkConv, _ := initAndAcceptTask(t, sm, coordConv)
-			if _, err := sm.CreateTask(swarm.CreateTaskRequest{
-				SwarmID:      sid,
-				CallerConvID: coordConv,
-				Name:         "task_b",
-				Purpose:      "Second task closed incomplete",
-				Witnesses:    []string{"ver-1"},
-			}); err != nil {
-				t.Fatalf("CreateTask task_b: %v", err)
+	const fastYAML = "version: 1\nname: nexum-fastpath-test\nnodes:\n  - id: n1\n    agent: nexum-worker\n    swarm_mode: nexum\n    goal: \"Complete verified swarm\"\n    acceptance_criteria: \"All swarm tasks verified and accepted\"\n    prompt: \"Run Nexum swarm\"\n"
+	for _, tc := range []struct {
+		name     string
+		forceLLM bool
+		wantCo   int
+		wantAss  string
+		setup    func(t *testing.T, sm *swarm.Manager, coordConv string)
+	}{
+		{"fast_path_accepts_without_cold_booting_coordinator", false, 0, "Nexum cryptographic Goal-Gate fast-path accepted", func(t *testing.T, sm *swarm.Manager, coordConv string) {
+			sid, _, _ := initAndAccept(t, sm, coordConv)
+			_, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true)
+			engReq(t, err == nil, "FinishSwarm: %v", err)
+		}},
+		{"fallback_when_task_incomplete", false, 1, "", func(t *testing.T, sm *swarm.Manager, coordConv string) {
+			sid, wrkConv, _ := initAndAccept(t, sm, coordConv)
+			_, err := sm.CreateTask(swarm.CreateTaskRequest{SwarmID: sid, CallerConvID: coordConv, Name: "task_b", Purpose: "Incomplete", Witnesses: []string{"ver-1"}})
+			engReq(t, err == nil, "CreateTask b: %v", err)
+			_, err = sm.ClaimTask(swarm.ClaimTaskRequest{SwarmID: sid, CallerConvID: wrkConv, TaskName: "task_b"})
+			engReq(t, err == nil, "ClaimTask b: %v", err)
+			_, err = sm.ResolveTask(swarm.ResolveTaskRequest{SwarmID: sid, CallerConvID: coordConv, TaskName: "task_b", Outcome: "incomplete", Reason: "Timeout", PartialNote: "partial"})
+			engReq(t, err == nil, "ResolveTask b: %v", err)
+			_, err = sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true)
+			engReq(t, err == nil, "FinishSwarm: %v", err)
+		}},
+		{"fallback_when_accord_is_open", false, 1, "", func(t *testing.T, sm *swarm.Manager, coordConv string) {
+			sid, _, _ := initAndAccept(t, sm, coordConv)
+			openShipAccord(t, sm, sid, coordConv, "unresolved_gate")
+			_, err := sm.FinishSwarmWithForce(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true, true, true)
+			engReq(t, err == nil, "FinishSwarmWithForce: %v", err)
+		}},
+		{"fallback_when_force_llm_goal_gate_enabled", true, 1, "", func(t *testing.T, sm *swarm.Manager, coordConv string) {
+			sid, _, _ := initAndAccept(t, sm, coordConv)
+			_, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true)
+			engReq(t, err == nil, "FinishSwarm: %v", err)
+		}},
+		{"fast_path_accepts_with_decided_accord", false, 0, "accords=1 decided", func(t *testing.T, sm *swarm.Manager, coordConv string) {
+			sid, wrkConv, verConv := initAndAccept(t, sm, coordConv)
+			openShipAccord(t, sm, sid, coordConv, "release_gate")
+			for _, cid := range []string{wrkConv, verConv} {
+				_, err := sm.CastAccordBallot(swarm.CastBallotRequest{SwarmID: sid, CallerConvID: cid, GateID: "release_gate", OptionID: "ship", Rationale: "Verified"})
+				engReq(t, err == nil, "CastAccordBallot: %v", err)
 			}
-			if _, err := sm.ClaimTask(swarm.ClaimTaskRequest{
-				SwarmID:      sid,
-				CallerConvID: wrkConv,
-				TaskName:     "task_b",
-			}); err != nil {
-				t.Fatalf("ClaimTask task_b: %v", err)
+			_, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true)
+			engReq(t, err == nil, "FinishSwarm: %v", err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ls := newMockLS()
+			mgr, sm := newTestEngineMgr(t, ls, true)
+			mgr.SetForceLLMGoalGate(tc.forceLLM)
+			ls.onSend = func(p lsclient.SendMessageParams) {
+				if strings.Contains(p.Prompt, "<nectere_nexum_swarm_mode") {
+					tc.setup(t, sm, p.CascadeID)
+					ls.mu.Lock()
+					ls.replies[p.CascadeID] = "Final Nexum stage deliverable for " + tc.name
+					ls.mu.Unlock()
+				}
 			}
-			if _, err := sm.ResolveTask(swarm.ResolveTaskRequest{
-				SwarmID:      sid,
-				CallerConvID: coordConv,
-				TaskName:     "task_b",
-				Outcome:      "incomplete",
-				Reason:       "Timed out",
-				PartialNote:  "partial state",
-			}); err != nil {
-				t.Fatalf("ResolveTask incomplete: %v", err)
-			}
-			if _, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true); err != nil {
-				t.Fatalf("FinishSwarm: %v", err)
-			}
+			final := runTestYAML(t, mgr, fastYAML, nil)
+			coordCalls := ls.countCoordinatorCalls()
+			engReq(t, final.Status == RunStatusCompleted && coordCalls == tc.wantCo, "status=%s err=%s coordCalls=%d want=%d", final.Status, final.Error, coordCalls, tc.wantCo)
+			engReq(t, tc.wantCo != 0 || final.CoordinatorConvID == "", "expected empty CoordinatorConvID, got %q", final.CoordinatorConvID)
+			engReq(t, tc.wantAss == "" || strings.Contains(final.Nodes["n1"].Assessment, tc.wantAss), "assessment=%q want=%q", final.Nodes["n1"].Assessment, tc.wantAss)
 		})
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed via fallback judge, got %s (%s)", final.Status, final.Error)
-		}
-		if coordCalls != 1 {
-			t.Fatalf("expected fallback to dag-coordinator (1 call) when a task is incomplete, got %d", coordCalls)
-		}
-	})
-
-	t.Run("fallback_when_accord_is_open", func(t *testing.T) {
-		final, coordCalls := runCase(t, "open_accord", "", false, func(t *testing.T, sm *swarm.Manager, coordConv string) {
-			sid, _, _ := initAndAcceptTask(t, sm, coordConv)
-			if _, err := sm.OpenAccord(swarm.OpenAccordRequest{
-				SwarmID:      sid,
-				CallerConvID: coordConv,
-				GateID:       "unresolved_gate",
-				Purpose:      "Must be decided before fast-path",
-				Voters:       []string{"wrk-1", "ver-1"},
-				Options: []swarm.AccordOptionSpec{
-					{ID: "ship", Title: "Ship"},
-					{ID: "hold", Title: "Hold"},
-				},
-			}); err != nil {
-				t.Fatalf("OpenAccord: %v", err)
-			}
-			if _, err := sm.FinishSwarmWithForce(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true, true, true); err != nil {
-				t.Fatalf("FinishSwarmWithForce: %v", err)
-			}
-		})
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed via fallback judge, got %s (%s)", final.Status, final.Error)
-		}
-		if coordCalls != 1 {
-			t.Fatalf("expected fallback to dag-coordinator (1 call) when an Accord remains open, got %d", coordCalls)
-		}
-	})
-
-	t.Run("fallback_when_force_llm_goal_gate_enabled", func(t *testing.T) {
-		final, coordCalls := runCase(t, "force_llm", "", true, func(t *testing.T, sm *swarm.Manager, coordConv string) {
-			sid, _, _ := initAndAcceptTask(t, sm, coordConv)
-			if _, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true); err != nil {
-				t.Fatalf("FinishSwarm: %v", err)
-			}
-		})
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed via forced LLM judge, got %s (%s)", final.Status, final.Error)
-		}
-		if coordCalls != 1 {
-			t.Fatalf("expected fallback to dag-coordinator (1 call) when force_llm_goal_gate is enabled, got %d", coordCalls)
-		}
-	})
-
-	t.Run("fast_path_accepts_with_decided_accord", func(t *testing.T) {
-		final, coordCalls := runCase(t, "decided_accord", "", false, func(t *testing.T, sm *swarm.Manager, coordConv string) {
-			sid, wrkConv, verConv := initAndAcceptTask(t, sm, coordConv)
-			if _, err := sm.OpenAccord(swarm.OpenAccordRequest{
-				SwarmID:      sid,
-				CallerConvID: coordConv,
-				GateID:       "release_gate",
-				Purpose:      "Approve release",
-				Voters:       []string{"wrk-1", "ver-1"},
-				Options: []swarm.AccordOptionSpec{
-					{ID: "ship", Title: "Ship"},
-					{ID: "hold", Title: "Hold"},
-				},
-			}); err != nil {
-				t.Fatalf("OpenAccord: %v", err)
-			}
-			if _, err := sm.CastAccordBallot(swarm.CastBallotRequest{
-				SwarmID:      sid,
-				CallerConvID: wrkConv,
-				GateID:       "release_gate",
-				OptionID:     "ship",
-				Rationale:    "Verified",
-			}); err != nil {
-				t.Fatalf("CastAccordBallot wrk-1: %v", err)
-			}
-			if _, err := sm.CastAccordBallot(swarm.CastBallotRequest{
-				SwarmID:      sid,
-				CallerConvID: verConv,
-				GateID:       "release_gate",
-				OptionID:     "ship",
-				Rationale:    "Independently verified",
-			}); err != nil {
-				t.Fatalf("CastAccordBallot ver-1: %v", err)
-			}
-			if _, err := sm.FinishSwarmWithOptions(context.Background(), sid, coordConv, swarm.SwarmStatusCompleted, true); err != nil {
-				t.Fatalf("FinishSwarm: %v", err)
-			}
-		})
-		if final.Status != RunStatusCompleted {
-			t.Fatalf("expected completed, got %s (%s)", final.Status, final.Error)
-		}
-		if coordCalls != 0 {
-			t.Fatalf("expected 0 dag-coordinator LLM calls with all tasks accepted and accord decided, got %d", coordCalls)
-		}
-		if !strings.Contains(final.Nodes["n1"].Assessment, "accords=1 decided") {
-			t.Fatalf("expected fast-path assessment citing decided accord, got %q", final.Nodes["n1"].Assessment)
-		}
-	})
+	}
 }

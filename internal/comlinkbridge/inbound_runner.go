@@ -33,6 +33,14 @@ const (
 	// for inbound Comlink executions ("strict" < "bounded_research" < "yolo").
 	EnvInboundPolicy = "NECTERE_COMLINK_INBOUND_POLICY"
 
+	// EnvRemoteGoCache configures the explicit sticky GOCACHE directory used by
+	// remote Comlink tasks (defaults to ~/.cache/nectere-go-build/<repo_fp_short>).
+	EnvRemoteGoCache = "NECTERE_REMOTE_GOCACHE"
+	// EnvRemoteGoCacheRoot optionally overrides the parent root directory under
+	// which per-repo <repo_fp_short> sticky build caches are stored.
+	EnvRemoteGoCacheRoot       = "NECTERE_REMOTE_GOCACHE_ROOT"
+	defaultRemoteGoCacheSubdir = "nectere-go-build"
+
 	defaultInboundTaskTimeout           = 20 * time.Minute
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
 	defaultInboundShutdownCancelTimeout = 5 * time.Second
@@ -52,6 +60,15 @@ type inboundExecKey struct {
 	taskName   string
 	generation uint64
 	opKind     string
+}
+
+type inboundRunHandle struct {
+	key             inboundExecKey
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cascadeID       string
+	canceled        bool
+	cascadeCanceled bool
 }
 
 func inboundTaskTimeoutFromEnv(explicit time.Duration) time.Duration {
@@ -99,31 +116,48 @@ func (h *InboundDaemonHandler) isClosing() bool {
 	return h.execCtx != nil && h.execCtx.Err() != nil
 }
 
-func (h *InboundDaemonHandler) beginInboundExec(key inboundExecKey) (started bool, err error) {
+func (h *InboundDaemonHandler) beginInboundExec(key inboundExecKey) (handle *inboundRunHandle, started bool, err error) {
 	now := h.clock().UTC()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || (h.execCtx != nil && h.execCtx.Err() != nil) {
-		return false, errors.New("comlinkbridge: inbound daemon handler is closed")
+		return nil, false, errors.New("comlinkbridge: inbound daemon handler is closed")
 	}
 	if h.inFlightExecs[key] {
-		return false, nil
+		return nil, false, nil
 	}
 	if doneAt, ok := h.completedExecs[key]; ok {
 		if now.Sub(doneAt) <= defaultInboundDedupTTL {
-			return false, nil
+			return nil, false, nil
 		}
 		delete(h.completedExecs, key)
 	}
+	if h.activeRuns == nil {
+		h.activeRuns = make(map[inboundExecKey]*inboundRunHandle)
+	}
+	baseCtx := h.execCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(baseCtx)
+	handle = &inboundRunHandle{
+		key:    key,
+		ctx:    runCtx,
+		cancel: cancel,
+	}
 	h.inFlightExecs[key] = true
+	h.activeRuns[key] = handle
 	h.execWG.Add(1)
-	return true, nil
+	return handle, true, nil
 }
 
-func (h *InboundDaemonHandler) finishInboundExec(key inboundExecKey, recordCompleted bool) {
+func (h *InboundDaemonHandler) finishInboundExec(key inboundExecKey, handle *inboundRunHandle, recordCompleted bool) {
 	now := h.clock().UTC()
 	h.mu.Lock()
 	delete(h.inFlightExecs, key)
+	if handle != nil && h.activeRuns[key] == handle {
+		delete(h.activeRuns, key)
+	}
 	if recordCompleted && !h.closed && (h.execCtx == nil || h.execCtx.Err() == nil) {
 		if h.completedExecs == nil {
 			h.completedExecs = make(map[inboundExecKey]time.Time)
@@ -148,7 +182,60 @@ func (h *InboundDaemonHandler) finishInboundExec(key inboundExecKey, recordCompl
 		h.completedExecs[key] = now
 	}
 	h.mu.Unlock()
+	if handle != nil && handle.cancel != nil {
+		handle.cancel()
+	}
 	h.execWG.Done()
+}
+
+func (h *InboundDaemonHandler) attachRunCascade(handle *inboundRunHandle, cascadeID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || (h.execCtx != nil && h.execCtx.Err() != nil) || (handle != nil && handle.canceled) {
+		if handle != nil && strings.TrimSpace(cascadeID) != "" {
+			handle.cascadeCanceled = true
+		}
+		return false
+	}
+	if handle != nil {
+		handle.cascadeID = cascadeID
+	}
+	if strings.TrimSpace(cascadeID) != "" {
+		if h.activeCascades == nil {
+			h.activeCascades = make(map[string]struct{})
+		}
+		h.activeCascades[cascadeID] = struct{}{}
+	}
+	return true
+}
+
+func (h *InboundDaemonHandler) isRunCanceled(handle *inboundRunHandle) bool {
+	if h == nil || handle == nil {
+		return false
+	}
+	h.mu.Lock()
+	canceled := handle.canceled || h.closed
+	h.mu.Unlock()
+	if canceled {
+		return true
+	}
+	return handle.ctx != nil && handle.ctx.Err() != nil
+}
+
+func (h *InboundDaemonHandler) ensureRunCascadeCanceled(handle *inboundRunHandle, cascadeID string) {
+	if h == nil || strings.TrimSpace(cascadeID) == "" {
+		return
+	}
+	shouldCancel := false
+	h.mu.Lock()
+	if !h.closed && handle != nil && !handle.cascadeCanceled {
+		handle.cascadeCanceled = true
+		shouldCancel = true
+	}
+	h.mu.Unlock()
+	if shouldCancel {
+		cancelCascadeBounded(h.opts.LS, cascadeID)
+	}
 }
 
 func (h *InboundDaemonHandler) registerActiveCascade(cascadeID string) bool {
@@ -167,7 +254,78 @@ func (h *InboundDaemonHandler) unregisterActiveCascade(cascadeID string) {
 	h.mu.Unlock()
 }
 
+// RepoShortFingerprint returns a short filesystem-safe fingerprint token (up to
+// 16 characters) for sticky per-repo remote build cache directories.
+func RepoShortFingerprint(repoFP string) string {
+	s := strings.TrimSpace(repoFP)
+	s = strings.TrimPrefix(s, "nectere-repo-fp/v1:")
+	if s == "" {
+		return "default"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+			if b.Len() >= 16 {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
+func expandLeadingTilde(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			if p == "~" {
+				return filepath.Clean(home)
+			}
+			return filepath.Clean(filepath.Join(home, p[2:]))
+		}
+	}
+	return p
+}
+
+// ResolveRemoteGoCacheDir returns the sticky per-repo GOCACHE path for remote
+// Comlink task execution, honoring NECTERE_REMOTE_GOCACHE (with optional
+// <repo_fp_short> / {repo_fp_short} substitution) or NECTERE_REMOTE_GOCACHE_ROOT,
+// and defaulting to ~/.cache/nectere-go-build/<repo_fp_short>.
+func ResolveRemoteGoCacheDir(repoFP string) string {
+	shortFP := RepoShortFingerprint(repoFP)
+	if raw := strings.TrimSpace(os.Getenv(EnvRemoteGoCache)); raw != "" {
+		resolved := strings.ReplaceAll(raw, "{repo_fp_short}", shortFP)
+		resolved = strings.ReplaceAll(resolved, "<repo_fp_short>", shortFP)
+		return filepath.Clean(expandLeadingTilde(resolved))
+	}
+	if root := strings.TrimSpace(os.Getenv(EnvRemoteGoCacheRoot)); root != "" {
+		return filepath.Clean(filepath.Join(expandLeadingTilde(root), shortFP))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		home = os.TempDir()
+	}
+	return filepath.Clean(filepath.Join(home, ".cache", defaultRemoteGoCacheSubdir, shortFP))
+}
+
+func ensureRemoteGoCacheDir(repoFP string) string {
+	dir := ResolveRemoteGoCacheDir(repoFP)
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			log.Printf("[comlinkbridge/inbound_runner] warning: create sticky NECTERE_REMOTE_GOCACHE %q failed: %v", dir, err)
+		}
+	}
+	return dir
+}
+
 func (h *InboundDaemonHandler) registerActiveWorktree(repoDir, wtPath string) bool {
+	wtPath = strings.TrimSpace(wtPath)
+	if wtPath == "" {
+		return false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || (h.execCtx != nil && h.execCtx.Err() != nil) {
@@ -198,6 +356,43 @@ func (h *InboundDaemonHandler) removeActiveWorktree(wtPath string) {
 	}
 }
 
+func (h *InboundDaemonHandler) removeTaskWorktrees(wt *remoteTaskWorktree) {
+	if h == nil || wt == nil {
+		return
+	}
+	var keys []string
+	if wt.path != "" {
+		keys = append(keys, wt.path)
+	}
+	for _, m := range wt.mounts {
+		if m.MountDir != "" {
+			keys = append(keys, m.MountDir)
+		}
+	}
+	if wt.goWorkPath != "" {
+		keys = append(keys, wt.goWorkPath, wt.goWorkPath+".sum")
+	}
+	for _, k := range keys {
+		h.mu.Lock()
+		delete(h.activeWorktrees, k)
+		h.mu.Unlock()
+	}
+	if len(wt.mounts) > 0 {
+		CleanupAppliedMultiRepoWorktrees(&AppliedMultiRepoCodeSync{
+			WorkspaceRoot: wt.wsRoot,
+			GoWorkPath:    wt.goWorkPath,
+			Mounts:        wt.mounts,
+		})
+		return
+	}
+	if wt.path != "" {
+		cleanupRemoteWorktree(wt.repoDir, wt.path)
+	}
+	if wt.goWorkPath != "" {
+		_ = os.RemoveAll(filepath.Dir(wt.goWorkPath))
+	}
+}
+
 func cleanupRemoteWorktree(repoDir, wtPath string) {
 	wtPath = strings.TrimSpace(wtPath)
 	if wtPath == "" {
@@ -218,8 +413,12 @@ func cleanupRemoteWorktree(repoDir, wtPath string) {
 	} else {
 		_ = os.RemoveAll(wtPath)
 	}
-	// Best-effort prune of empty <dataDir>/remote-worktrees/<safeSwarm> directory.
-	_ = os.Remove(filepath.Dir(wtPath))
+	// Best-effort prune of empty <dataDir>/remote-worktrees/<safeSwarm> (and .../ws) directories.
+	parent := filepath.Dir(wtPath)
+	_ = os.Remove(parent)
+	if filepath.Base(parent) == "ws" {
+		_ = os.Remove(filepath.Dir(parent))
+	}
 }
 
 func (h *InboundDaemonHandler) kickoffRemoteChildCoordinatorAsync(childSwarmID, coordConvID, planModel, prompt, msgID string) {
@@ -251,12 +450,38 @@ func (h *InboundDaemonHandler) kickoffRemoteChildCoordinatorAsync(childSwarmID, 
 }
 
 type remoteTaskWorktree struct {
-	repoDir string
-	repoFP  string
-	path    string
-	uri     string
-	baseSHA string
-	gen     int
+	repoDir    string
+	repoFP     string
+	path       string
+	wsRoot     string
+	uri        string
+	wsURIs     []string
+	baseSHA    string
+	gen        int
+	goCacheDir string
+	goWorkPath string
+	mounts     []AppliedMultiRepoMount
+}
+
+func (w *remoteTaskWorktree) envVars() []string {
+	if w == nil {
+		return nil
+	}
+	var env []string
+	if strings.TrimSpace(w.goCacheDir) != "" {
+		env = append(env, EnvRemoteGoCache+"="+w.goCacheDir, "GOCACHE="+w.goCacheDir)
+	}
+	if strings.TrimSpace(w.goWorkPath) != "" {
+		env = append(env, "GOWORK="+w.goWorkPath)
+	}
+	return env
+}
+
+// remoteRepoBundle couples one incoming CodeSyncSpec with optional preloaded git_bundle bytes.
+type remoteRepoBundle struct {
+	Spec        CodeSyncSpec
+	BundleBytes []byte
+	PreloadErr  error
 }
 
 func resolveLocalGitRepoDir(ctx context.Context, rawDir string) (topLevel, repoFP string) {
@@ -296,12 +521,12 @@ func resolveLocalGitRepoFromURIsMatchingFP(ctx context.Context, wsURIs []string,
 	return firstDir, firstFP
 }
 
-func (h *InboundDaemonHandler) resolveInboundTaskGitRepo(ctx context.Context, op remoteOpMessage) (repoDir, repoFP string) {
+func (h *InboundDaemonHandler) resolveInboundRepoForSpec(ctx context.Context, swarmID, taskName string, cs *CodeSyncSpec, workspaceURIs []string, allowFallback bool) (repoDir, repoFP string) {
 	wantFP := ""
-	if op.CodeSync != nil {
-		wantFP = strings.TrimSpace(op.CodeSync.RepoFingerprint)
+	if cs != nil {
+		wantFP = strings.TrimSpace(cs.RepoFingerprint)
 	}
-	configured := h.resolveRepoDir(op.SwarmID, op.TaskName, "", "", op.CodeSync)
+	configured := h.resolveRepoDir(swarmID, taskName, "", "", cs)
 	var cfgDir, cfgFP string
 	if configured != "" {
 		cfgDir, cfgFP = resolveLocalGitRepoDir(ctx, configured)
@@ -310,28 +535,207 @@ func (h *InboundDaemonHandler) resolveInboundTaskGitRepo(ctx context.Context, op
 		if cfgDir != "" && cfgFP == wantFP {
 			return cfgDir, cfgFP
 		}
-		if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, op.WorkspaceURIs, wantFP); dir != "" {
+		if dir, fp := resolveLocalGitRepoFromURIsMatchingFP(ctx, workspaceURIs, wantFP); dir != "" {
 			return dir, fp
 		}
-		if swarmDir := h.resolveRepoDirForSwarm(ctx, op.SwarmID, op.TaskName, "", "", op.CodeSync); swarmDir != "" {
+		if swarmDir := h.resolveRepoDirForSwarm(ctx, swarmID, taskName, "", "", cs); swarmDir != "" {
 			if dir, fp := resolveLocalGitRepoDir(ctx, swarmDir); dir != "" && fp == wantFP {
 				return dir, fp
 			}
 		}
-		if probedDir := h.resolveRepoDirForProbe(ctx, wantFP, op.WorkspaceURIs); probedDir != "" {
+		if probedDir := h.resolveRepoDirForProbe(ctx, wantFP, workspaceURIs); probedDir != "" {
 			if dir, fp := resolveLocalGitRepoDir(ctx, probedDir); dir != "" && fp == wantFP {
 				return dir, fp
 			}
 		}
+		if !allowFallback {
+			return "", ""
+		}
 		if cfgDir != "" {
 			return cfgDir, cfgFP
 		}
-		return resolveLocalGitRepoFromURIsMatchingFP(ctx, op.WorkspaceURIs, "")
+		return resolveLocalGitRepoFromURIsMatchingFP(ctx, workspaceURIs, "")
 	}
 	if cfgDir != "" {
 		return cfgDir, cfgFP
 	}
-	return resolveLocalGitRepoFromURIsMatchingFP(ctx, op.WorkspaceURIs, "")
+	return resolveLocalGitRepoFromURIsMatchingFP(ctx, workspaceURIs, "")
+}
+
+func (h *InboundDaemonHandler) resolveInboundTaskGitRepo(ctx context.Context, op remoteOpMessage) (repoDir, repoFP string) {
+	return h.resolveInboundRepoForSpec(ctx, op.SwarmID, op.TaskName, op.CodeSync, op.WorkspaceURIs, true)
+}
+
+func collectSiblingGoReplacesFromURIs(wtPath string, wsURIs []string) map[string]string {
+	goModPath := filepath.Join(wtPath, "go.mod")
+	parsed, err := parseGoModInfo(goModPath)
+	if err != nil || len(parsed.localReplaces) == 0 {
+		return nil
+	}
+	needMods := make(map[string]struct{}, len(parsed.localReplaces))
+	for _, rep := range parsed.localReplaces {
+		if rep.oldMod != "" && rep.oldMod != parsed.modulePath {
+			needMods[rep.oldMod] = struct{}{}
+		}
+	}
+	if len(needMods) == 0 {
+		return nil
+	}
+	replaces := make(map[string]string)
+	for _, rawURI := range wsURIs {
+		localDir := workspaceURIToLocalPath(rawURI)
+		if localDir == "" {
+			continue
+		}
+		absDir, aErr := filepath.Abs(localDir)
+		if aErr != nil {
+			continue
+		}
+		absDir = filepath.Clean(absDir)
+		if absDir == filepath.Clean(wtPath) {
+			continue
+		}
+		sibMod, sErr := parseGoModInfo(filepath.Join(absDir, "go.mod"))
+		if sErr != nil || sibMod.modulePath == "" {
+			continue
+		}
+		if _, wanted := needMods[sibMod.modulePath]; wanted {
+			replaces[sibMod.modulePath] = absDir
+		}
+	}
+	if len(replaces) == 0 {
+		return nil
+	}
+	return replaces
+}
+
+func (h *InboundDaemonHandler) unpackRemoteTaskWorktrees(
+	ctx context.Context,
+	op remoteOpMessage,
+	bundles []remoteRepoBundle,
+) (*remoteTaskWorktree, error) {
+	if len(bundles) > 1 || (len(bundles) == 1 && strings.TrimSpace(bundles[0].Spec.RelMount) != "") {
+		return h.createRemoteMultiRepoWorktree(ctx, op, bundles)
+	}
+	var bundleBytes []byte
+	if len(bundles) == 1 {
+		if bundles[0].PreloadErr != nil {
+			return nil, fmt.Errorf("remote worker code_sync transfer failed: %w", bundles[0].PreloadErr)
+		}
+		bundleBytes = bundles[0].BundleBytes
+		if op.CodeSync == nil {
+			specCopy := bundles[0].Spec
+			op.CodeSync = &specCopy
+		}
+	}
+	hasIncomingCS := op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone
+	baseRepoDir, baseRepoFP := h.resolveInboundTaskGitRepo(ctx, op)
+	if baseRepoDir == "" {
+		if hasIncomingCS {
+			return nil, errors.New("remote worker task carried code_sync but no matching local git repository was found on worker host")
+		}
+		return nil, nil
+	}
+	if hasIncomingCS && strings.TrimSpace(op.CodeSync.RepoFingerprint) != "" && baseRepoFP != "" && strings.TrimSpace(op.CodeSync.RepoFingerprint) != baseRepoFP {
+		return nil, fmt.Errorf("remote worker code_sync repo fingerprint mismatch: local=%s incoming=%s", baseRepoFP, op.CodeSync.RepoFingerprint)
+	}
+	return h.createRemoteTaskWorktree(ctx, baseRepoDir, baseRepoFP, op, bundleBytes)
+}
+
+func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
+	ctx context.Context,
+	op remoteOpMessage,
+	bundles []remoteRepoBundle,
+) (*remoteTaskWorktree, error) {
+	if len(bundles) == 0 {
+		return nil, nil
+	}
+	gen := int(op.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	entries := make([]MultiRepoApplyEntry, 0, len(bundles))
+	for i, b := range bundles {
+		if b.PreloadErr != nil {
+			return nil, fmt.Errorf("multi-repo entry[%d] code_sync transfer failed: %w", i, b.PreloadErr)
+		}
+		baseRepoDir, baseRepoFP := h.resolveInboundRepoForSpec(ctx, op.SwarmID, op.TaskName, &b.Spec, op.WorkspaceURIs, false)
+		if baseRepoDir == "" {
+			return nil, fmt.Errorf("multi-repo entry[%d] (fp=%q mount=%q): no matching local git repository found on worker host",
+				i, b.Spec.RepoFingerprint, b.Spec.RelMount)
+		}
+		if wantFP := strings.TrimSpace(b.Spec.RepoFingerprint); wantFP != "" && baseRepoFP != wantFP {
+			return nil, fmt.Errorf("multi-repo entry[%d] repo fingerprint mismatch: local=%s incoming=%s", i, baseRepoFP, wantFP)
+		}
+		entries = append(entries, MultiRepoApplyEntry{
+			RelMount:       b.Spec.RelMount,
+			RepoDir:        baseRepoDir,
+			Spec:           b.Spec,
+			BundleBytes:    b.BundleBytes,
+			MaxBundleBytes: h.maxTransferBytes,
+			LocalGitRemote: h.gitRemote,
+		})
+	}
+
+	safeSwarm := sanitizeIDToken(op.SwarmID)
+	safeTask := sanitizeIDToken(op.TaskName)
+	nonce := generateRandomHex(6)
+	wsRoot := filepath.Join(h.remoteWorktreesBaseDir(), safeSwarm, fmt.Sprintf("%s-g%d-%s", safeTask, gen, nonce), "ws")
+
+	applied, err := ApplyMultiRepoCodeSync(ctx, ApplyMultiRepoCodeSyncRequest{
+		WorkspaceRoot: wsRoot,
+		SwarmID:       op.SwarmID,
+		TaskName:      op.TaskName,
+		Generation:    gen,
+		Entries:       entries,
+		WriteGoWork:   true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, m := range applied.Mounts {
+		if !h.registerActiveWorktree(m.BaseRepoDir, m.MountDir) {
+			for j := 0; j < i; j++ {
+				h.mu.Lock()
+				delete(h.activeWorktrees, applied.Mounts[j].MountDir)
+				h.mu.Unlock()
+			}
+			CleanupAppliedMultiRepoWorktrees(applied)
+			return nil, context.Canceled
+		}
+	}
+	if applied.GoWorkPath != "" {
+		_ = h.registerActiveWorktree("", applied.GoWorkPath)
+		_ = h.registerActiveWorktree("", applied.GoWorkPath+".sum")
+	}
+
+	primary := applied.Mounts[0]
+	if op.CodeSync != nil && strings.TrimSpace(op.CodeSync.RepoFingerprint) != "" {
+		for _, m := range applied.Mounts {
+			if m.RepoFP == strings.TrimSpace(op.CodeSync.RepoFingerprint) {
+				primary = m
+				break
+			}
+		}
+	}
+	wsURIs := make([]string, 0, len(applied.Mounts))
+	for _, m := range applied.Mounts {
+		wsURIs = append(wsURIs, "file://"+m.MountDir)
+	}
+	goCacheDir := ensureRemoteGoCacheDir(primary.RepoFP)
+	return &remoteTaskWorktree{
+		repoDir:    primary.BaseRepoDir,
+		repoFP:     primary.RepoFP,
+		path:       primary.MountDir,
+		wsRoot:     wsRoot,
+		uri:        "file://" + primary.MountDir,
+		wsURIs:     wsURIs,
+		baseSHA:    primary.CommitSHA,
+		gen:        gen,
+		goCacheDir: goCacheDir,
+		goWorkPath: applied.GoWorkPath,
+		mounts:     applied.Mounts,
+	}, nil
 }
 
 func (h *InboundDaemonHandler) createRemoteTaskWorktree(
@@ -414,13 +818,28 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 	if abs, aErr := filepath.Abs(wtRoot); aErr == nil {
 		absWT = filepath.Clean(abs)
 	}
+	goCacheDir := ensureRemoteGoCacheDir(baseRepoFP)
+
+	var goWorkPath string
+	if extraReplaces := collectSiblingGoReplacesFromURIs(absWT, op.WorkspaceURIs); len(extraReplaces) > 0 {
+		goWorkDir := absWT + "-gowork"
+		if res, gwErr := WriteTransientGoWork(goWorkDir, []string{absWT}, extraReplaces); gwErr == nil {
+			goWorkPath = res.GoWorkPath
+			_ = h.registerActiveWorktree("", res.GoWorkPath)
+			_ = h.registerActiveWorktree("", res.GoWorkPath+".sum")
+		}
+	}
+
 	return &remoteTaskWorktree{
-		repoDir: baseRepoDir,
-		repoFP:  baseRepoFP,
-		path:    wtRoot,
-		uri:     "file://" + absWT,
-		baseSHA: wtBaseSHA,
-		gen:     gen,
+		repoDir:    baseRepoDir,
+		repoFP:     baseRepoFP,
+		path:       wtRoot,
+		uri:        "file://" + absWT,
+		wsURIs:     []string{"file://" + absWT},
+		baseSHA:    wtBaseSHA,
+		gen:        gen,
+		goCacheDir: goCacheDir,
+		goWorkPath: goWorkPath,
 	}, nil
 }
 
@@ -482,8 +901,10 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 		}
 	}
 
+	scopedPaths := append([]string(nil), op.OwnedPaths...)
+	excludePaths := append(append([]string(nil), DefaultArtifactExcludePaths...), "go.work", "go.work.sum")
 	checkpointMsg := fmt.Sprintf("nectere: remote worker %s/%s/g%d", op.SwarmID, op.TaskName, wt.gen)
-	prepReq := PrepareCodeSyncRequest{
+	prepared, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
 		Mode:                     CodeSyncModeGitBundle,
 		RepoDir:                  wt.path,
 		SwarmID:                  op.SwarmID,
@@ -491,36 +912,23 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 		Generation:               wt.gen,
 		Direction:                CodeSyncDirectionOut,
 		PeerTips:                 peerTips,
+		ScopedPaths:              scopedPaths,
+		ExcludePaths:             excludePaths,
 		AutoCheckpoint:           true,
+		AutoCheckpointWorkspace:  len(scopedPaths) == 0,
 		CheckpointMessage:        checkpointMsg,
 		MaxBundleBytes:           h.maxTransferBytes,
 		LocalGitRemote:           h.gitRemote,
 		PeerSupportsGitRefRemote: peerSupportsGitRef,
-	}
-	prepared, err := PrepareCodeSync(ctx, prepReq)
-	if err != nil && dirty {
-		// In minimal/CI environments without global git user.name/user.email, commit
-		// the isolated worktree checkpoint with an explicit fallback identity (never
-		// modifying base repo config) and retry PrepareCodeSync.
-		if stillDirty, dErr := IsWorktreeDirty(ctx, wt.path); dErr == nil && stillDirty {
-			var cErr error
-			if uLock, lErr := lockGitCommonDir(ctx, wt.path); lErr == nil {
-				_, _ = runHardenedGit(ctx, wt.path, "add", "-A", "--", ".")
-				_, cErr = runHardenedGit(ctx, wt.path,
-					"-c", "user.name=Nectere Remote Worker",
-					"-c", "user.email=nectere-remote@localhost",
-					"commit", "--no-verify", "-m", checkpointMsg, "--")
-				uLock()
-			} else {
-				cErr = lErr
-			}
-			if cErr == nil {
-				prepared, err = PrepareCodeSync(ctx, prepReq)
-			}
-		}
-	}
+	})
 	if err != nil {
 		return nil, err
+	}
+	// If only excluded artifacts (bin/, dist/, sidecars/) or out-of-scope files were dirty
+	// and HEAD never moved past baseSHA, skip reverse sync cleanly.
+	if prepared != nil && prepared.Spec.Mode == CodeSyncModeGitBundle &&
+		prepared.Spec.CommitSHA == wt.baseSHA && prepared.Spec.TransferID == "" && len(prepared.BundleBytes) == 0 {
+		return nil, nil
 	}
 	return prepared, nil
 }
@@ -547,6 +955,106 @@ func appendCodeSyncSummaryLine(summary, swarmID, taskName string, gen int, spec 
 	return trimmed + "\n" + refLine
 }
 
+func collectInboundTaskCodeSyncSpecs(op remoteOpMessage) []CodeSyncSpec {
+	if op.CodeSync == nil && len(op.CodeSyncs) == 0 {
+		return nil
+	}
+	specs := make([]CodeSyncSpec, 0, len(op.CodeSyncs)+1)
+	addSpec := func(cand CodeSyncSpec) {
+		for i := range specs {
+			prev := &specs[i]
+			if cand == *prev {
+				return
+			}
+			sameTID := cand.TransferID != "" && cand.TransferID == prev.TransferID
+			sameRepo := cand.RepoFingerprint != "" &&
+				cand.RepoFingerprint == prev.RepoFingerprint &&
+				cand.CommitSHA == prev.CommitSHA &&
+				cand.Mode == prev.Mode
+			compatibleMount := cand.RelMount == prev.RelMount || cand.RelMount == "" || prev.RelMount == ""
+			if (sameTID || sameRepo) && compatibleMount {
+				if prev.RelMount == "" && cand.RelMount != "" {
+					prev.RelMount = cand.RelMount
+				}
+				if prev.TransferID == "" && cand.TransferID != "" {
+					prev.TransferID = cand.TransferID
+				}
+				return
+			}
+		}
+		specs = append(specs, cand)
+	}
+	if op.CodeSync != nil {
+		addSpec(*op.CodeSync)
+	}
+	for _, spec := range op.CodeSyncs {
+		addSpec(spec)
+	}
+	return specs
+}
+
+func preloadInboundTaskBundles(fed *FederationBridge, peerNumber string, op remoteOpMessage, drainOnly bool) []remoteRepoBundle {
+	specs := collectInboundTaskCodeSyncSpecs(op)
+	if len(specs) == 0 {
+		return nil
+	}
+	type cachedTransfer struct {
+		data []byte
+		err  error
+	}
+	taken := make(map[string]cachedTransfer, len(specs))
+	takeTransfer := func(tid string) ([]byte, error) {
+		if c, ok := taken[tid]; ok {
+			return c.data, c.err
+		}
+		kind, _, data, ok := fed.TakeCompletedTransfer(peerNumber, tid)
+		var err error
+		if !ok {
+			err = fmt.Errorf("missing completed git_bundle transfer %q from peer %.16s", tid, peerNumber)
+		} else if kind != "" && kind != ChunkKindGitBundle {
+			err = fmt.Errorf("transfer %q has kind %q, want %q", tid, kind, ChunkKindGitBundle)
+		}
+		taken[tid] = cachedTransfer{data: data, err: err}
+		return data, err
+	}
+
+	if drainOnly || op.ReadOnly {
+		if fed != nil {
+			for _, spec := range specs {
+				if tid := strings.TrimSpace(spec.TransferID); tid != "" {
+					if _, seen := taken[tid]; !seen {
+						_, _, _, _ = fed.TakeCompletedTransfer(peerNumber, tid)
+						taken[tid] = cachedTransfer{}
+					}
+				}
+			}
+		}
+		return nil
+	}
+
+	bundles := make([]remoteRepoBundle, 0, len(specs))
+	for _, spec := range specs {
+		var data []byte
+		var preloadErr error
+		if tid := strings.TrimSpace(spec.TransferID); tid != "" && fed != nil {
+			if spec.Mode == "" || spec.Mode == CodeSyncModeNone {
+				if _, seen := taken[tid]; !seen {
+					_, _, _, _ = fed.TakeCompletedTransfer(peerNumber, tid)
+					taken[tid] = cachedTransfer{}
+				}
+			} else {
+				data, preloadErr = takeTransfer(tid)
+			}
+		}
+		bundles = append(bundles, remoteRepoBundle{
+			Spec:        spec,
+			BundleBytes: data,
+			PreloadErr:  preloadErr,
+		})
+	}
+	return bundles
+}
+
 func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageContext, op remoteOpMessage) error {
 	key := inboundExecKey{
 		peerNumber: meta.PeerNumber,
@@ -556,42 +1064,25 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 		generation: op.Generation,
 		opKind:     OpTaskDispatch,
 	}
-	started, err := h.beginInboundExec(key)
+	handle, started, err := h.beginInboundExec(key)
 	if err != nil {
 		return err
 	}
 	if !started {
-		if op.CodeSync != nil && op.CodeSync.TransferID != "" && h.fed != nil {
-			_, _, _, _ = h.fed.TakeCompletedTransfer(meta.PeerNumber, op.CodeSync.TransferID)
-		}
+		_ = preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, true)
 		log.Printf("[comlinkbridge/inbound_runner] deduplicated task_dispatch (peer=%.16s swarm=%s member=%s task=%s gen=%d)",
 			key.peerNumber, key.swarmID, key.memberName, key.taskName, key.generation)
 		return nil
 	}
-	// Consume any incoming git_bundle transfer synchronously so it cannot be evicted
-	// while queued on execSem before executeInboundTask runs.
-	var codeSyncBundle []byte
-	var codeSyncPreloadErr error
-	if op.CodeSync != nil && op.CodeSync.TransferID != "" && h.fed != nil {
-		if op.ReadOnly || op.CodeSync.Mode == "" || op.CodeSync.Mode == CodeSyncModeNone {
-			_, _, _, _ = h.fed.TakeCompletedTransfer(meta.PeerNumber, op.CodeSync.TransferID)
-		} else {
-			kind, _, data, ok := h.fed.TakeCompletedTransfer(meta.PeerNumber, op.CodeSync.TransferID)
-			if !ok {
-				codeSyncPreloadErr = fmt.Errorf("missing completed git_bundle transfer %q from peer %.16s", op.CodeSync.TransferID, meta.PeerNumber)
-			} else if kind != "" && kind != ChunkKindGitBundle {
-				codeSyncPreloadErr = fmt.Errorf("transfer %q has kind %q, want %q", op.CodeSync.TransferID, kind, ChunkKindGitBundle)
-			} else {
-				codeSyncBundle = data
-			}
-		}
-	}
+	// Consume all incoming git_bundle transfers (primary + sibling CodeSyncs) synchronously
+	// so they cannot be evicted while queued on execSem before executeInboundTask runs.
+	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
 	go func() {
 		recordDone := false
 		defer func() {
-			h.finishInboundExec(key, recordDone)
+			h.finishInboundExec(key, handle, recordDone)
 		}()
-		recordDone = h.executeInboundTask(meta, op, codeSyncBundle, codeSyncPreloadErr)
+		recordDone = h.executeInboundTask(meta, op, bundles, handle)
 	}()
 	return nil
 }
@@ -605,7 +1096,7 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 		generation: op.Generation,
 		opKind:     OpReviewRequest,
 	}
-	started, err := h.beginInboundExec(key)
+	handle, started, err := h.beginInboundExec(key)
 	if err != nil {
 		return err
 	}
@@ -617,22 +1108,29 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 	go func() {
 		recordDone := false
 		defer func() {
-			h.finishInboundExec(key, recordDone)
+			h.finishInboundExec(key, handle, recordDone)
 		}()
-		recordDone = h.executeInboundReview(meta, op)
+		recordDone = h.executeInboundReview(meta, op, handle)
 	}()
 	return nil
 }
 
-func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op remoteOpMessage, codeSyncBundle []byte, codeSyncPreloadErr error) bool {
+func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op remoteOpMessage, bundles []remoteRepoBundle, handle *inboundRunHandle) bool {
+	baseCtx := h.execCtx
+	if handle != nil && handle.ctx != nil {
+		baseCtx = handle.ctx
+	}
 	select {
 	case h.execSem <- struct{}{}:
 		defer func() { <-h.execSem }()
-	case <-h.execCtx.Done():
+	case <-baseCtx.Done():
+		return false
+	}
+	if h.isRunCanceled(handle) {
 		return false
 	}
 
-	runCtx, cancel := context.WithTimeout(h.execCtx, h.taskTimeout)
+	runCtx, cancel := context.WithTimeout(baseCtx, h.taskTimeout)
 	defer cancel()
 
 	resolved := resolveInboundModel(runCtx, h.opts.LS, op, false)
@@ -669,40 +1167,28 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 
 	var taskWT *remoteTaskWorktree
 	if !op.ReadOnly {
-		hasIncomingCS := op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone
-		baseRepoDir, baseRepoFP := h.resolveInboundTaskGitRepo(runCtx, op)
-		if baseRepoDir != "" {
-			if codeSyncPreloadErr != nil {
-				log.Printf("[comlinkbridge/inbound_runner] worker code_sync transfer error (swarm=%s member=%s task=%s): %v",
-					op.SwarmID, memberNorm, op.TaskName, codeSyncPreloadErr)
-				sendFailure(fmt.Sprintf("remote worker code_sync transfer failed: %v", codeSyncPreloadErr), nil)
-				return true
+		wt, wtErr := h.unpackRemoteTaskWorktrees(runCtx, op, bundles)
+		if wtErr != nil {
+			if h.isClosing() || h.isRunCanceled(handle) {
+				return false
 			}
-			if hasIncomingCS && strings.TrimSpace(op.CodeSync.RepoFingerprint) != "" && baseRepoFP != "" && strings.TrimSpace(op.CodeSync.RepoFingerprint) != baseRepoFP {
-				reason := fmt.Sprintf("remote worker code_sync repo fingerprint mismatch: local=%s incoming=%s", baseRepoFP, op.CodeSync.RepoFingerprint)
-				log.Printf("[comlinkbridge/inbound_runner] %s (swarm=%s member=%s task=%s)", reason, op.SwarmID, memberNorm, op.TaskName)
-				sendFailure(reason, nil)
-				return true
-			}
-			wt, wtErr := h.createRemoteTaskWorktree(runCtx, baseRepoDir, baseRepoFP, op, codeSyncBundle)
-			if wtErr != nil {
-				if h.isClosing() {
-					return false
-				}
-				log.Printf("[comlinkbridge/inbound_runner] isolated worktree setup failed (swarm=%s member=%s task=%s): %v",
-					op.SwarmID, memberNorm, op.TaskName, wtErr)
-				sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil)
-				return true
-			}
-			taskWT = wt
-			defer h.removeActiveWorktree(taskWT.path)
-			wsURIs = []string{taskWT.uri}
-		} else if hasIncomingCS {
-			reason := "remote worker task carried code_sync but no matching local git repository was found on worker host"
-			log.Printf("[comlinkbridge/inbound_runner] %s (swarm=%s member=%s task=%s)", reason, op.SwarmID, memberNorm, op.TaskName)
-			sendFailure(reason, nil)
+			log.Printf("[comlinkbridge/inbound_runner] isolated worktree setup failed (swarm=%s member=%s task=%s): %v",
+				op.SwarmID, memberNorm, op.TaskName, wtErr)
+			sendFailure(fmt.Sprintf("remote worker isolated git worktree setup failed: %v", wtErr), nil)
 			return true
 		}
+		if wt != nil {
+			taskWT = wt
+			defer h.removeTaskWorktrees(taskWT)
+			if len(taskWT.wsURIs) > 0 {
+				wsURIs = append([]string(nil), taskWT.wsURIs...)
+			} else {
+				wsURIs = []string{taskWT.uri}
+			}
+		}
+	}
+	if h.isRunCanceled(handle) {
+		return false
 	}
 
 	cascadeID, err := h.opts.LS.StartCascade(runCtx, lsclient.StartCascadeParams{
@@ -719,7 +1205,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		Title: fmt.Sprintf("[Nectere Remote @%s] %s", memberNorm, truncateRunes(op.TaskName, 48)),
 	})
 	if err != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
 			return false
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker StartCascade failed (swarm=%s member=%s task=%s): %v",
@@ -728,13 +1214,13 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return true
 	}
 
-	if !h.registerActiveCascade(cascadeID) {
+	if !h.attachRunCascade(handle, cascadeID) {
 		cancelCascadeBounded(h.opts.LS, cascadeID)
 		return false
 	}
 	defer h.unregisterActiveCascade(cascadeID)
 
-	prompt := buildInboundWorkerPrompt(op, effectivePolicy)
+	prompt := buildInboundWorkerPromptWithWorktree(op, effectivePolicy, taskWT)
 	msgID := fmt.Sprintf("comlink-in-%s-%s-%s-g%d-task",
 		sanitizeIDToken(op.SwarmID), sanitizeIDToken(memberNorm), sanitizeIDToken(op.TaskName), op.Generation)
 	if err := h.opts.LS.SendUserCascadeMessage(runCtx, lsclient.SendMessageParams{
@@ -743,7 +1229,8 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		PlanModel:       resolved.Enum,
 		ClientMessageID: msgID,
 	}); err != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
+			h.ensureRunCascadeCanceled(handle, cascadeID)
 			return false
 		}
 		log.Printf("[comlinkbridge/inbound_runner] worker SendUserCascadeMessage failed (swarm=%s member=%s task=%s cascade=%s): %v",
@@ -754,7 +1241,8 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 
 	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
 	if waitErr != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
+			h.ensureRunCascadeCanceled(handle, cascadeID)
 			return false
 		}
 		if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -767,7 +1255,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return true
 	}
 
-	if h.isClosing() {
+	if h.isClosing() || h.isRunCanceled(handle) {
 		return false
 	}
 
@@ -799,7 +1287,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		cs, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
 		syncCancel()
 		if syncErr != nil {
-			if h.isClosing() {
+			if h.isClosing() || h.isRunCanceled(handle) {
 				return false
 			}
 			log.Printf("[comlinkbridge/inbound_runner] reverse code_sync failed (swarm=%s member=%s task=%s): %v",
@@ -813,7 +1301,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 	}
 
-	if h.fed != nil {
+	if h.fed != nil && !h.isRunCanceled(handle) {
 		reportTimeout := defaultInboundReportSendTimeout
 		if preparedCS != nil {
 			reportTimeout = defaultInboundCodeSyncSendTimeout
@@ -840,15 +1328,22 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	return true
 }
 
-func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, op remoteOpMessage) bool {
+func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, op remoteOpMessage, handle *inboundRunHandle) bool {
+	baseCtx := h.execCtx
+	if handle != nil && handle.ctx != nil {
+		baseCtx = handle.ctx
+	}
 	select {
 	case h.execSem <- struct{}{}:
 		defer func() { <-h.execSem }()
-	case <-h.execCtx.Done():
+	case <-baseCtx.Done():
+		return false
+	}
+	if h.isRunCanceled(handle) {
 		return false
 	}
 
-	runCtx, cancel := context.WithTimeout(h.execCtx, h.taskTimeout)
+	runCtx, cancel := context.WithTimeout(baseCtx, h.taskTimeout)
 	defer cancel()
 
 	resolved := resolveInboundModel(runCtx, h.opts.LS, op, true)
@@ -889,6 +1384,10 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		}
 	}
 
+	if h.isRunCanceled(handle) {
+		return false
+	}
+
 	cascadeID, err := h.opts.LS.StartCascade(runCtx, lsclient.StartCascadeParams{
 		AgentName:      agentName,
 		RequestedModel: resolved.Enum,
@@ -903,7 +1402,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		Title: fmt.Sprintf("[Nectere Remote Review @%s] %s", memberNorm, truncateRunes(op.TaskName, 44)),
 	})
 	if err != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
 			return false
 		}
 		log.Printf("[comlinkbridge/inbound_runner] verifier StartCascade failed (swarm=%s member=%s task=%s): %v",
@@ -912,7 +1411,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return true
 	}
 
-	if !h.registerActiveCascade(cascadeID) {
+	if !h.attachRunCascade(handle, cascadeID) {
 		cancelCascadeBounded(h.opts.LS, cascadeID)
 		return false
 	}
@@ -927,7 +1426,8 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		PlanModel:       resolved.Enum,
 		ClientMessageID: msgID,
 	}); err != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
+			h.ensureRunCascadeCanceled(handle, cascadeID)
 			return false
 		}
 		log.Printf("[comlinkbridge/inbound_runner] verifier SendUserCascadeMessage failed (swarm=%s member=%s task=%s cascade=%s): %v",
@@ -938,7 +1438,8 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 
 	snap, waitErr := h.driveInboundCascade(runCtx, cascadeID, effectivePolicy)
 	if waitErr != nil {
-		if h.isClosing() {
+		if h.isClosing() || h.isRunCanceled(handle) {
+			h.ensureRunCascadeCanceled(handle, cascadeID)
 			return false
 		}
 		if errors.Is(waitErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -950,7 +1451,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return true
 	}
 
-	if h.isClosing() {
+	if h.isClosing() || h.isRunCanceled(handle) {
 		return false
 	}
 
@@ -1023,45 +1524,51 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		}
 	}
 
+	var pollTick uint64
+	const childSweepEveryNTicks = 10
 	pollOnce := func(watchCtx context.Context) int {
 		if watchCtx.Err() != nil {
 			return 0
 		}
+		pollTick++
 		handled := 0
-		foundSelf := false
-		summaries, err := h.opts.LS.GetAllCascadeTrajectories(watchCtx)
-		if err == nil {
-			for cid, sum := range summaries {
-				if cid == cascadeID {
-					foundSelf = true
+		selfOK := false
+		if snap, sErr := h.opts.LS.GetCascadeTrajectory(watchCtx, cascadeID); sErr == nil && snap != nil {
+			selfOK = true
+			for _, ws := range snap.WaitingSteps {
+				if ws.ConversationID == "" {
+					ws.ConversationID = cascadeID
 				}
-				if cid != cascadeID && sum.ParentConversationID != cascadeID && sum.RootConversationID != cascadeID {
-					continue
+				if ws.TrajectoryID == "" {
+					ws.TrajectoryID = snap.TrajectoryID
 				}
-				for _, ws := range sum.WaitingSteps {
-					if ws.ConversationID == "" {
-						ws.ConversationID = cid
-					}
-					if ws.TrajectoryID == "" {
-						ws.TrajectoryID = sum.TrajectoryID
-					}
-					if handleStep(watchCtx, ws) {
-						handled++
-					}
+				if handleStep(watchCtx, ws) {
+					handled++
 				}
 			}
 		}
-		if err != nil || !foundSelf {
-			if snap, sErr := h.opts.LS.GetCascadeTrajectory(watchCtx, cascadeID); sErr == nil && snap != nil {
-				for _, ws := range snap.WaitingSteps {
-					if ws.ConversationID == "" {
-						ws.ConversationID = cascadeID
+		// Avoid hammering GetAllCascadeTrajectories on every poll tick; only scan all
+		// trajectories on GetCascadeTrajectory failure or every Nth tick to catch any
+		// spawned child subagent waiting steps.
+		if !selfOK || pollTick%childSweepEveryNTicks == 0 {
+			if summaries, err := h.opts.LS.GetAllCascadeTrajectories(watchCtx); err == nil {
+				for cid, sum := range summaries {
+					if selfOK && cid == cascadeID {
+						continue
 					}
-					if ws.TrajectoryID == "" {
-						ws.TrajectoryID = snap.TrajectoryID
+					if cid != cascadeID && sum.ParentConversationID != cascadeID && sum.RootConversationID != cascadeID {
+						continue
 					}
-					if handleStep(watchCtx, ws) {
-						handled++
+					for _, ws := range sum.WaitingSteps {
+						if ws.ConversationID == "" {
+							ws.ConversationID = cid
+						}
+						if ws.TrajectoryID == "" {
+							ws.TrajectoryID = sum.TrajectoryID
+						}
+						if handleStep(watchCtx, ws) {
+							handled++
+						}
 					}
 				}
 			}
@@ -1269,15 +1776,19 @@ func inferInboundProviderFamily(label, enum, requested string) string {
 	switch {
 	case strings.Contains(joined, "claude") ||
 		strings.Contains(joined, "opus") ||
+		strings.Contains(joined, "fable") ||
 		strings.Contains(joined, "sonnet") ||
 		strings.Contains(joined, "haiku"):
 		return "anthropic"
 	case strings.Contains(joined, "gemini") ||
+		strings.Contains(joined, "electron") ||
 		strings.Contains(joined, "neon") ||
 		strings.Contains(joined, "hydrogen") ||
 		strings.Contains(joined, "flash") ||
 		strings.Contains(joined, "carbon") ||
-		strings.Contains(joined, "argon"):
+		strings.Contains(joined, "pro-next") ||
+		strings.Contains(joined, "pro next") ||
+		strings.Contains(joined, "pro-orchestrator"):
 		return "google"
 	case strings.Contains(joined, "openai") ||
 		strings.Contains(joined, "gpt") ||
@@ -1466,6 +1977,10 @@ func collectCascadeTokenUsage(ctx context.Context, ls lsclient.API, cascadeID st
 }
 
 func buildInboundWorkerPrompt(op remoteOpMessage, effectivePolicy string) string {
+	return buildInboundWorkerPromptWithWorktree(op, effectivePolicy, nil)
+}
+
+func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy string, taskWT *remoteTaskWorktree) string {
 	var b strings.Builder
 	member := normalizeMember(op.MemberName)
 	fmt.Fprintf(&b, "You are remote Comlink worker @%s executing task %q (generation %d) for Nexum Swarm %s.\n\n",
@@ -1493,6 +2008,21 @@ func buildInboundWorkerPrompt(op remoteOpMessage, effectivePolicy string) string
 	}
 	if op.ReadOnly {
 		b.WriteString("## Mode\nThis task is READ-ONLY. Do NOT modify repository files.\n\n")
+	}
+	if taskWT != nil && (taskWT.goCacheDir != "" || taskWT.goWorkPath != "" || len(taskWT.mounts) > 0) {
+		b.WriteString("## Remote Build & Workspace Environment\n")
+		if taskWT.goCacheDir != "" {
+			fmt.Fprintf(&b, "- NECTERE_REMOTE_GOCACHE / GOCACHE: `%s` (sticky per-repo build cache; pass `GOCACHE=%s` on `go build` / `go test` commands)\n",
+				taskWT.goCacheDir, taskWT.goCacheDir)
+		}
+		if taskWT.goWorkPath != "" {
+			fmt.Fprintf(&b, "- GOWORK: `%s` (transient multi-repo `go.work`; pass `GOWORK=%s` and do NOT modify tracked `go.mod` / `go.sum`)\n",
+				taskWT.goWorkPath, taskWT.goWorkPath)
+		}
+		for _, m := range taskWT.mounts {
+			fmt.Fprintf(&b, "- Mounted Worktree `%s`: `%s`\n", m.RelMount, m.MountDir)
+		}
+		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "## Effective Permission Policy\n%s\n\n", effectivePolicy)
 	b.WriteString(`## Remote Comlink Direct-Response Protocol (MANDATORY)

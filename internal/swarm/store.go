@@ -1,10 +1,8 @@
-// Package swarm implements Nectere's live Two-Plane Nexum Swarm engine:
-// a cryptographic Commitment Plane backed by Nexum v2.3+ stores paired with
-// a linked Discussion Plane, event-driven zero-token wakeups, and Zero-HITL
-// supervision.
+// Package swarm implements Nectere's live Two-Plane Nexum Swarm engine.
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -14,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,71 +22,44 @@ import (
 )
 
 const (
-	// EnvStoreBackend selects the Nexum storage backend ("sqlite" default, "local", or "postgres").
-	EnvStoreBackend = "NECTERE_STORE_BACKEND"
-	// EnvSQLDriver optionally overrides the database/sql driver name for SQLStoreBackend.
-	EnvSQLDriver = "NECTERE_SQL_DRIVER"
-	// EnvSQLDSN optionally provides an explicit DSN for SQLStoreBackend (honored only when NECTERE_STORE_BACKEND is explicitly "sqlite" or "postgres").
-	EnvSQLDSN = "NECTERE_SQL_DSN"
-	// EnvPostgresDSN provides the primary PostgreSQL DSN when NECTERE_STORE_BACKEND=postgres (falls back to NECTERE_SQL_DSN).
-	EnvPostgresDSN = "NECTERE_POSTGRES_DSN"
-	// EnvPostgresDriver overrides the PostgreSQL database/sql driver name when NECTERE_STORE_BACKEND=postgres (defaults to "pgx", then NECTERE_SQL_DRIVER).
-	EnvPostgresDriver = "NECTERE_POSTGRES_DRIVER"
-	// EnvPostgresReadDSN optionally provides a dedicated PostgreSQL read-replica / read-only pool DSN for lock-free reads.
-	EnvPostgresReadDSN = "NECTERE_POSTGRES_READ_DSN"
-	// DefaultPostgresDriver is the default PostgreSQL database/sql driver name when NECTERE_POSTGRES_DRIVER is unset.
-	DefaultPostgresDriver = "pgx"
-
-	// EnvNexumCacheMB configures the per-swarm Nexum in-memory cache byte ceiling in MiB.
-	// Default is 256 MiB (lazy, zero pre-allocation); 0 keeps Nexum compile-time defaults; <0 disables caches.
-	EnvNexumCacheMB     = "NECTERE_NEXUM_CACHE_MB"
-	DefaultNexumCacheMB = 256
-	// EnvNexumTotalCacheMB configures the soft daemon-wide plaintext Nexum cache ceiling in MiB.
-	// Default is 1536 MiB; 0 disables global LRA rebalancing.
-	EnvNexumTotalCacheMB     = "NECTERE_NEXUM_TOTAL_CACHE_MB"
-	DefaultNexumTotalCacheMB = 1536
-
-	cacheRebalanceGrowthBytes int64 = 8 << 20
-	cacheRebalanceMinFloor    int64 = 512 << 10
-	cacheRebalanceMaxFloor    int64 = 4 << 20
-	cacheRebalanceCooldown          = 60 * time.Second
-
-	StoreBackendLocal    = "local"
-	StoreBackendSQLite   = "sqlite"
-	StoreBackendPostgres = "postgres"
-
-	// EnvSQLiteLayout selects per-root-tree shared SQLite WAL layout ("per_tree", default),
-	// mapping descendants via <childDir>/.db_owner onto the nearest existing local SQLite
-	// ancestor's nexum.db while retaining AAD-bound per-swarm Nexum namespaces, or "per_swarm"
-	// rollback to give every swarm its own nexum.db.
-	EnvSQLiteLayout      = "NECTERE_SQLITE_LAYOUT"
-	SQLiteLayoutPerSwarm = "per_swarm"
-	SQLiteLayoutPerTree  = "per_tree"
-	dbOwnerMarkerFile    = ".db_owner"
-
+	EnvStoreBackend             = "NECTERE_STORE_BACKEND"
+	EnvSQLDriver                = "NECTERE_SQL_DRIVER"
+	EnvSQLDSN                   = "NECTERE_SQL_DSN"
+	EnvPostgresDSN              = "NECTERE_POSTGRES_DSN"
+	EnvPostgresDriver           = "NECTERE_POSTGRES_DRIVER"
+	EnvPostgresReadDSN          = "NECTERE_POSTGRES_READ_DSN"
+	DefaultPostgresDriver       = "pgx"
+	EnvNexumCacheMB             = "NECTERE_NEXUM_CACHE_MB"
+	DefaultNexumCacheMB         = 256
+	EnvNexumTotalCacheMB        = "NECTERE_NEXUM_TOTAL_CACHE_MB"
+	DefaultNexumTotalCacheMB    = 1536
+	cacheRebalanceGrowthBytes   = int64(8 << 20)
+	cacheRebalanceMinFloor      = int64(512 << 10)
+	cacheRebalanceMaxFloor      = int64(4 << 20)
+	cacheRebalanceCooldown      = 60 * time.Second
+	StoreBackendLocal           = "local"
+	StoreBackendSQLite          = "sqlite"
+	StoreBackendPostgres        = "postgres"
+	EnvSQLiteLayout             = "NECTERE_SQLITE_LAYOUT"
+	SQLiteLayoutPerSwarm        = "per_swarm"
+	SQLiteLayoutPerTree         = "per_tree"
+	dbOwnerMarkerFile           = ".db_owner"
 	sqliteRootReadMaxOpenConns  = 8
 	sqliteChildReadMaxOpenConns = 2
-	sqliteRootCachePages        = -16384 // 16 MiB
-	sqliteChildCachePages       = -2048  // 2 MiB
-	sqliteMinCachePages         = -256   // 256 KiB floor per SQLite conn
+	sqliteRootCachePages        = -16384
+	sqliteChildCachePages       = -2048
+	sqliteMinCachePages         = -256
 	sqliteDefaultPageSizeBytes  = int64(4096)
 	sqliteChildConnMaxIdleTime  = 30 * time.Second
+	sqlitePageCountCacheTTL     = 60 * time.Second
 )
 
-// ErrSwarmBackendSplitBrain is returned when a swarm directory contains both a
-// legacy local encrypted store (nexum/) and a non-empty SQLite database (nexum.db).
-var ErrSwarmBackendSplitBrain = errors.New("swarm backend split-brain: both nexum/ and non-empty nexum.db exist")
+var (
+	ErrSwarmBackendSplitBrain = errors.New("swarm backend split-brain: both nexum/ and non-empty nexum.db exist")
+	SQLiteWALPragmas          = []string{"PRAGMA journal_mode=WAL;", "PRAGMA synchronous=NORMAL;", "PRAGMA busy_timeout=5000;"}
+)
 
-// SQLiteWALPragmas are applied via ExecContext on SQLite connections opened by
-// custom drivers or explicit NECTERE_SQL_DSN handles.
-var SQLiteWALPragmas = []string{
-	"PRAGMA journal_mode=WAL;",
-	"PRAGMA synchronous=NORMAL;",
-	"PRAGMA busy_timeout=5000;",
-}
-
-// NexumStores bundles the encrypted Nexum stores for a single swarm
-// (optionally including ShardedGoals when NECTERE_GOAL_STORE=sharded or enabled per-swarm).
+// NexumStores bundles the encrypted Nexum stores for a single swarm.
 type NexumStores struct {
 	Goals        *nex.GoalStore
 	ShardedGoals *nex.ShardedGoalStore
@@ -98,7 +68,6 @@ type NexumStores struct {
 	Accords      *nex.AccordStore
 }
 
-// Close releases any closable underlying store handles (such as ShardedGoals).
 func (ns *NexumStores) Close() error {
 	if ns == nil || ns.ShardedGoals == nil {
 		return nil
@@ -106,7 +75,6 @@ func (ns *NexumStores) Close() error {
 	return ns.ShardedGoals.Close()
 }
 
-// Stats aggregates Nexum Store.Stats() across all four stores in this bundle.
 func (ns *NexumStores) Stats(swarmID string) SwarmStoreStats {
 	out := SwarmStoreStats{SwarmID: swarmID}
 	if ns == nil {
@@ -124,167 +92,126 @@ func (ns *NexumStores) Stats(swarmID string) SwarmStoreStats {
 	if ns.Accords != nil {
 		out.Accords = ns.Accords.Stats()
 	}
-	out.Total = addStoreStats(out.Total, out.Goals)
-	out.Total = addStoreStats(out.Total, out.Protocols)
-	out.Total = addStoreStats(out.Total, out.Coordination)
-	out.Total = addStoreStats(out.Total, out.Accords)
+	for _, sub := range []nex.StoreStats{out.Goals, out.Protocols, out.Coordination, out.Accords} {
+		out.Total = addStoreStats(out.Total, sub)
+	}
 	out.CombinedCacheBytes = out.Total.CacheBytes
 	return out
 }
 
-// StatsWithLeaseCached aggregates Nexum plaintext cache stats plus cached SQLite
-// page-cache accounting (avoiding SQLite PRAGMA queries on every store release hot path).
-func (ns *NexumStores) StatsWithLeaseCached(swarmID string, lease *SwarmDBLease) SwarmStoreStats {
-	out := ns.Stats(swarmID)
+func loadOrInitSyncMap[K comparable, V any](m *sync.Map, k K, newFn func() *V) *V {
+	var zero K
+	if k == zero {
+		return nil
+	}
+	if v, ok := m.Load(k); ok {
+		return v.(*V)
+	}
+	actual, _ := m.LoadOrStore(k, newFn())
+	return actual.(*V)
+}
+
+func closeStoresLease(stores *NexumStores, lease *SwarmDBLease) error {
+	var firstErr error
+	if stores != nil {
+		firstErr = stores.Close()
+	}
 	if lease != nil {
-		estBytes, capBytes, openConns := lease.CachedPageCacheStats()
-		out.SQLitePageCacheBytes = estBytes
-		out.SQLiteCacheCapBytes = capBytes
-		out.SQLiteOpenConns = openConns
-		out.CombinedCacheBytes = out.Total.CacheBytes + estBytes
+		firstErr = cmp.Or(firstErr, lease.Release())
+	}
+	return firstErr
+}
+
+func closeNonNilDBs(clearSchema bool, dbs ...*sql.DB) error {
+	var firstErr error
+	var prev *sql.DB
+	for _, db := range dbs {
+		if db == nil || db == prev {
+			continue
+		}
+		prev = db
+		if clearSchema {
+			clearSQLDBSchemaCache(db)
+		}
+		firstErr = cmp.Or(firstErr, db.Close())
+	}
+	return firstErr
+}
+
+func (ns *NexumStores) statsWithLease(swarmID string, lease *SwarmDBLease, cached bool) SwarmStoreStats {
+	out := ns.Stats(swarmID)
+	if lease != nil && lease.handle != nil {
+		out.SQLitePageCacheBytes, out.SQLiteCacheCapBytes, out.SQLiteOpenConns = lease.handle.pageCacheStatsWithMode(cached)
+		out.CombinedCacheBytes = out.Total.CacheBytes + out.SQLitePageCacheBytes
 	}
 	return out
 }
-
-// StatsWithLease aggregates Nexum plaintext cache stats plus live SQLite page-cache accounting.
+func (ns *NexumStores) StatsWithLeaseCached(swarmID string, lease *SwarmDBLease) SwarmStoreStats {
+	return ns.statsWithLease(swarmID, lease, true)
+}
 func (ns *NexumStores) StatsWithLease(swarmID string, lease *SwarmDBLease) SwarmStoreStats {
-	out := ns.Stats(swarmID)
-	if lease != nil {
-		estBytes, capBytes, openConns := lease.PageCacheStats()
-		out.SQLitePageCacheBytes = estBytes
-		out.SQLiteCacheCapBytes = capBytes
-		out.SQLiteOpenConns = openConns
-		out.CombinedCacheBytes = out.Total.CacheBytes + estBytes
-	}
-	return out
+	return ns.statsWithLease(swarmID, lease, false)
 }
 
 func addStoreStats(a, b nex.StoreStats) nex.StoreStats {
 	return nex.StoreStats{
-		LockAcquisitions:    a.LockAcquisitions + b.LockAcquisitions,
-		LockWaitNanos:       a.LockWaitNanos + b.LockWaitNanos,
-		CheckpointReads:     a.CheckpointReads + b.CheckpointReads,
-		AuthDecryptOps:      a.AuthDecryptOps + b.AuthDecryptOps,
-		ReplayValidationOps: a.ReplayValidationOps + b.ReplayValidationOps,
-		CacheHits:           a.CacheHits + b.CacheHits,
-		CacheMisses:         a.CacheMisses + b.CacheMisses,
-		CacheEntries:        a.CacheEntries + b.CacheEntries,
-		CacheBytes:          a.CacheBytes + b.CacheBytes,
-		CacheEvictions:      a.CacheEvictions + b.CacheEvictions,
-		CheckpointWrites:    a.CheckpointWrites + b.CheckpointWrites,
-		DirSyncOps:          a.DirSyncOps + b.DirSyncOps,
-		DirSyncNanos:        a.DirSyncNanos + b.DirSyncNanos,
+		LockAcquisitions: a.LockAcquisitions + b.LockAcquisitions, LockWaitNanos: a.LockWaitNanos + b.LockWaitNanos,
+		CheckpointReads: a.CheckpointReads + b.CheckpointReads, AuthDecryptOps: a.AuthDecryptOps + b.AuthDecryptOps,
+		ReplayValidationOps: a.ReplayValidationOps + b.ReplayValidationOps, CacheHits: a.CacheHits + b.CacheHits,
+		CacheMisses: a.CacheMisses + b.CacheMisses, CacheEntries: a.CacheEntries + b.CacheEntries,
+		CacheBytes: a.CacheBytes + b.CacheBytes, CacheEvictions: a.CacheEvictions + b.CacheEvictions,
+		CheckpointWrites: a.CheckpointWrites + b.CheckpointWrites, DirSyncOps: a.DirSyncOps + b.DirSyncOps, DirSyncNanos: a.DirSyncNanos + b.DirSyncNanos,
 	}
 }
 
-// nexumCacheBudgetBytesFromEnv returns the configured per-swarm Nexum cache budget in bytes:
-//   - >0: pure byte-bounded ceiling (default 256 MiB)
-//   - 0:  leave Nexum compile-time defaults untouched
-//   - <0: disable caches (SetCacheLimits(-1, 0))
-func nexumCacheBudgetBytesFromEnv() int64 {
-	raw := strings.TrimSpace(os.Getenv(EnvNexumCacheMB))
-	if raw == "" {
-		return int64(DefaultNexumCacheMB) << 20
-	}
-	mb, err := strconv.ParseInt(raw, 10, 64)
+func parseEnvMiB(envVar string, defaultMiB int64, allowNegative bool) int64 {
+	mb, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(envVar)), 10, 64)
 	if err != nil {
-		return int64(DefaultNexumCacheMB) << 20
+		return defaultMiB << 20
 	}
 	if mb < 0 {
-		return -1
-	}
-	if mb == 0 {
+		if allowNegative {
+			return -1
+		}
 		return 0
 	}
 	return mb << 20
 }
-
-// nexumTotalCacheBudgetBytesFromEnv returns the soft daemon-wide Nexum cache ceiling in bytes.
-// A value <= 0 disables global LRA rebalancing.
+func nexumCacheBudgetBytesFromEnv() int64 {
+	return parseEnvMiB(EnvNexumCacheMB, DefaultNexumCacheMB, true)
+}
 func nexumTotalCacheBudgetBytesFromEnv() int64 {
-	raw := strings.TrimSpace(os.Getenv(EnvNexumTotalCacheMB))
-	if raw == "" {
-		return int64(DefaultNexumTotalCacheMB) << 20
-	}
-	mb, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		return int64(DefaultNexumTotalCacheMB) << 20
-	}
-	if mb <= 0 {
-		return 0
-	}
-	return mb << 20
+	return parseEnvMiB(EnvNexumTotalCacheMB, DefaultNexumTotalCacheMB, false)
 }
 
-// applyNexumCacheBudget applies a per-swarm byte-bounded Nexum cache split across
-// all five caches using pure byte-bounded mode (maxEntries = 0):
-//   - Protocols:             45%
-//   - Coordination (tasks):  25%
-//   - Accords:               20%
-//   - Goals:                  5%
-//   - Coordination (gates):   5%
-//
-// totalBytes == 0 leaves Nexum compile-time defaults untouched; totalBytes < 0 disables caches.
 func applyNexumCacheBudget(ns *NexumStores, totalBytes int64) {
 	if ns == nil || totalBytes == 0 {
 		return
 	}
-	if totalBytes < 0 {
-		if ns.Protocols != nil {
-			ns.Protocols.SetCacheLimits(-1, 0)
+	set := func(fn func(int, int64), pct int64) {
+		if totalBytes < 0 {
+			fn(-1, 0)
+		} else {
+			fn(0, max(int64(1), totalBytes*pct/100))
 		}
-		if ns.Coordination != nil {
-			ns.Coordination.SetCacheLimits(-1, 0)
-			ns.Coordination.SetGateCacheLimits(-1, 0)
-		}
-		if ns.Accords != nil {
-			ns.Accords.SetCacheLimits(-1, 0)
-		}
-		if ns.Goals != nil {
-			ns.Goals.SetCacheLimits(-1, 0)
-		}
-		return
 	}
-	protoBytes := max(int64(1), totalBytes*45/100)
-	coordBytes := max(int64(1), totalBytes*25/100)
-	accordBytes := max(int64(1), totalBytes*20/100)
-	goalBytes := max(int64(1), totalBytes*5/100)
-	gateBytes := max(int64(1), totalBytes*5/100)
 	if ns.Protocols != nil {
-		ns.Protocols.SetCacheLimits(0, protoBytes)
+		set(ns.Protocols.SetCacheLimits, 45)
 	}
 	if ns.Coordination != nil {
-		ns.Coordination.SetCacheLimits(0, coordBytes)
-		ns.Coordination.SetGateCacheLimits(0, gateBytes)
+		set(ns.Coordination.SetCacheLimits, 25)
+		set(ns.Coordination.SetGateCacheLimits, 5)
 	}
 	if ns.Accords != nil {
-		ns.Accords.SetCacheLimits(0, accordBytes)
+		set(ns.Accords.SetCacheLimits, 20)
 	}
 	if ns.Goals != nil {
-		ns.Goals.SetCacheLimits(0, goalBytes)
+		set(ns.Goals.SetCacheLimits, 5)
 	}
 }
 
-func applyNexumCacheBudgetFromEnv(ns *NexumStores) int64 {
-	budget := nexumCacheBudgetBytesFromEnv()
-	applyNexumCacheBudget(ns, budget)
-	return budget
-}
-
-// computeDynamicCacheFloor returns the dynamic per-swarm eviction floor from Plan §3.5:
-// floorBytes = max(512 KiB, min(4 MiB, totalCapBytes / max(active, 1))).
 func computeDynamicCacheFloor(totalCapBytes int64, activeSwarms int) int64 {
-	if activeSwarms < 1 {
-		activeSwarms = 1
-	}
-	perSwarm := totalCapBytes / int64(activeSwarms)
-	if perSwarm > cacheRebalanceMaxFloor {
-		perSwarm = cacheRebalanceMaxFloor
-	}
-	if perSwarm < cacheRebalanceMinFloor {
-		perSwarm = cacheRebalanceMinFloor
-	}
-	return perSwarm
+	return max(cacheRebalanceMinFloor, min(cacheRebalanceMaxFloor, totalCapBytes/int64(max(1, activeSwarms))))
 }
 
 func sqliteCachePagesToBytes(cachePages int, pageSize int64) int64 {
@@ -294,57 +221,33 @@ func sqliteCachePagesToBytes(cachePages int, pageSize int64) int64 {
 	if cachePages < 0 {
 		return -int64(cachePages) * 1024
 	}
-	if cachePages > 0 {
-		return int64(cachePages) * pageSize
+	return int64(max(0, cachePages)) * pageSize
+}
+
+type (
+	StoreBackend interface {
+		OpenSwarmStores(swarmID string) (*NexumStores, error)
 	}
-	return 0
-}
-
-func applySQLitePageCacheBudget(lease *SwarmDBLease, totalBytes int64) (int64, int64) {
-	if lease == nil {
-		return 0, 0
+	DepthAwareStoreBackend interface {
+		OpenSwarmStoresWithDepth(swarmID string, depth int) (*NexumStores, error)
 	}
-	return lease.ApplyPageCacheBudget(totalBytes)
-}
+	leaseAwareStoreBackend interface {
+		OpenSwarmStoresWithLease(swarmID string, depth int) (*NexumStores, *SwarmDBLease, error)
+	}
+	ShardedGoalStoreBackend interface {
+		OpenSwarmStoresWithOptions(swarmID string, depth int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error)
+	}
+	swarmDBCloser      interface{ CloseSwarmDB(swarmID string) error }
+	swarmDBOwnerBinder interface {
+		BindSwarmDBOwner(swarmID, ownerSwarmID string) error
+	}
+)
 
-// StoreBackend abstracts Nexum store opening so the default zero-CGo local
-// encrypted filesystem backend can be swapped for nex.OpenSQL*Store
-// (SQLite WAL / PostgreSQL) without changing engine semantics.
-type StoreBackend interface {
-	OpenSwarmStores(swarmID string) (*NexumStores, error)
-}
-
-// DepthAwareStoreBackend is an optional extension of StoreBackend that lets
-// callers supply swarm nesting depth (0 for root, >0 for nested child swarms)
-// so SQLite read pools and page caches are tuned appropriately.
-type DepthAwareStoreBackend interface {
-	OpenSwarmStoresWithDepth(swarmID string, depth int) (*NexumStores, error)
-}
-
-// openSwarmStoresAtDepth opens swarmID's Nexum stores using DepthAwareStoreBackend
-// when implemented, otherwise falling back to StoreBackend.OpenSwarmStores.
 func openSwarmStoresAtDepth(backend StoreBackend, swarmID string, depth int) (*NexumStores, error) {
-	if backend == nil {
-		return nil, errors.New("nil store backend")
-	}
 	if da, ok := backend.(DepthAwareStoreBackend); ok {
 		return da.OpenSwarmStoresWithDepth(swarmID, depth)
 	}
 	return backend.OpenSwarmStores(swarmID)
-}
-
-type leaseAwareStoreBackend interface {
-	OpenSwarmStoresWithLease(swarmID string, depth int) (*NexumStores, *SwarmDBLease, error)
-}
-
-// ShardedGoalStoreBackend is an optional extension of StoreBackend supporting
-// per-swarm ShardedGoalStore configuration alongside standard NexumStores.
-type ShardedGoalStoreBackend interface {
-	OpenSwarmStoresWithOptions(swarmID string, depth int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error)
-}
-
-type swarmDBCloser interface {
-	CloseSwarmDB(swarmID string) error
 }
 
 func openSwarmStoresWithLeaseAtDepth(backend StoreBackend, swarmID string, depth int) (*NexumStores, *SwarmDBLease, error) {
@@ -369,37 +272,87 @@ func openSwarmStoresWithOptionsAtDepth(backend StoreBackend, swarmID string, dep
 	if err != nil {
 		return nil, nil, err
 	}
-	useSharded, sErr := resolveShardedGoalStoreEnabled(opts)
-	if sErr != nil {
-		_ = stores.Close()
-		if lease != nil {
-			_ = lease.Release()
-		}
-		return nil, nil, sErr
-	}
-	if useSharded && stores.ShardedGoals == nil {
-		_ = stores.Close()
-		if lease != nil {
-			_ = lease.Release()
-		}
-		return nil, nil, fmt.Errorf("store backend %T does not support ShardedGoalStoreOptions", backend)
+	if useSharded, sErr := resolveShardedGoalStoreEnabled(opts); sErr != nil || (useSharded && stores.ShardedGoals == nil) {
+		_ = closeStoresLease(stores, lease)
+		return nil, nil, cmp.Or(sErr, fmt.Errorf("store backend %T does not support ShardedGoalStoreOptions", backend))
 	}
 	return stores, lease, nil
 }
 
-type swarmDBOwnerBinder interface {
-	BindSwarmDBOwner(swarmID, ownerSwarmID string) error
+type nexumStoreOpener struct {
+	root, cleanID string
+	ctx           context.Context
+	write, read   *sql.DB
+	dialect       nex.SQLDialect
+	key           []byte
 }
 
-// SQLiteLayoutFromEnv returns the configured SQLite database layout ("per_tree" default
-// to share one SQLite WAL handle per local root swarm tree, or "per_swarm" rollback).
-func SQLiteLayoutFromEnv() string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvSQLiteLayout))) {
-	case SQLiteLayoutPerSwarm:
-		return SQLiteLayoutPerSwarm
-	default:
-		return SQLiteLayoutPerTree
+func openStoreStep[T any](errp *error, stage string, fn func() (*T, error)) *T {
+	if *errp != nil {
+		return nil
 	}
+	v, err := fn()
+	if err != nil {
+		*errp = fmt.Errorf("open %s store: %w", stage, err)
+	}
+	return v
+}
+
+func (o nexumStoreOpener) open(useSharded bool, shardTarget string, shardCfg nex.ShardedGoalStoreConfig) (*NexumStores, error) {
+	var (
+		goals        *nex.GoalStore
+		protocols    *nex.ProtocolStore
+		coord        *nex.CoordinationStore
+		accords      *nex.AccordStore
+		shardedGoals *nex.ShardedGoalStore
+		err          error
+	)
+	if o.write != nil {
+		goals = openStoreStep(&err, "goal", func() (*nex.GoalStore, error) {
+			return nex.OpenSQLGoalStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":goals", o.key)
+		})
+		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolStore, error) {
+			return nex.OpenSQLProtocolStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":protocols", o.key)
+		})
+		coord = openStoreStep(&err, "coordination", func() (*nex.CoordinationStore, error) {
+			return nex.OpenSQLCoordinationStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":coordination", o.key, goals, protocols)
+		})
+		accords = openStoreStep(&err, "accord", func() (*nex.AccordStore, error) {
+			return nex.OpenSQLAccordStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":accords", o.key)
+		})
+		if useSharded {
+			shardedGoals = openStoreStep(&err, "sharded goal", func() (*nex.ShardedGoalStore, error) {
+				return nex.OpenSQLShardedGoalStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, shardTarget, o.key, shardCfg)
+			})
+		}
+	} else {
+		goals = openStoreStep(&err, "goal", func() (*nex.GoalStore, error) { return nex.OpenGoalStore(filepath.Join(o.root, "goals"), o.key) })
+		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolStore, error) {
+			return nex.OpenProtocolStore(filepath.Join(o.root, "protocols"), o.key)
+		})
+		coord = openStoreStep(&err, "coordination", func() (*nex.CoordinationStore, error) {
+			return nex.OpenCoordinationStore(filepath.Join(o.root, "coordination"), o.key, goals, protocols)
+		})
+		accords = openStoreStep(&err, "accord", func() (*nex.AccordStore, error) { return nex.OpenAccordStore(filepath.Join(o.root, "accords"), o.key) })
+		if useSharded {
+			shardedGoals = openStoreStep(&err, "sharded goal", func() (*nex.ShardedGoalStore, error) {
+				return nex.OpenLocalShardedGoalStore(shardTarget, o.key, shardCfg)
+			})
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	stores := &NexumStores{Goals: goals, ShardedGoals: shardedGoals, Protocols: protocols, Coordination: coord, Accords: accords}
+	applyNexumCacheBudget(stores, nexumCacheBudgetBytesFromEnv())
+	return stores, nil
+}
+
+func SQLiteLayoutFromEnv() string {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvSQLiteLayout)), SQLiteLayoutPerSwarm) {
+		return SQLiteLayoutPerSwarm
+	}
+	return SQLiteLayoutPerTree
 }
 
 func readDBOwnerMarker(swarmDir string) (string, error) {
@@ -418,33 +371,29 @@ func readDBOwnerMarker(swarmDir string) (string, error) {
 	return owner, nil
 }
 
-func hasExistingLocalSQLiteDB(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "nexum.db"))
-	if err != nil || info.IsDir() || info.Size() <= 0 {
-		return false
-	}
-	mode, err := resolveSwarmBackendMode(dir, StoreBackendSQLite)
-	return err == nil && mode == StoreBackendSQLite
-}
-
 func bindBackendSwarmDBOwner(backend StoreBackend, childDir, childSwarmID, parentSwarmID, rootSwarmID string) error {
-	if backend == nil || childDir == "" || childSwarmID == "" {
-		return nil
-	}
 	binder, ok := backend.(swarmDBOwnerBinder)
-	if !ok {
+	if !ok || backend == nil || childDir == "" || childSwarmID == "" {
 		return nil
 	}
-	baseDir := filepath.Dir(childDir)
-	ownerID := ""
-	if rootSwarmID != "" && rootSwarmID != childSwarmID && hasExistingLocalSQLiteDB(filepath.Join(baseDir, rootSwarmID)) {
-		ownerID = rootSwarmID
-	} else if parentSwarmID != "" && parentSwarmID != childSwarmID {
-		parentDir := filepath.Join(baseDir, parentSwarmID)
-		if pOwner, err := readDBOwnerMarker(parentDir); err == nil && pOwner != "" && pOwner != childSwarmID && hasExistingLocalSQLiteDB(filepath.Join(baseDir, pOwner)) {
-			ownerID = pOwner
-		} else if hasExistingLocalSQLiteDB(parentDir) {
-			ownerID = parentSwarmID
+	baseDir, ownerID := filepath.Dir(childDir), ""
+	var candidates []string
+	if rootSwarmID != "" && rootSwarmID != childSwarmID {
+		candidates = append(candidates, rootSwarmID)
+	}
+	if parentSwarmID != "" && parentSwarmID != childSwarmID {
+		if pOwner, err := readDBOwnerMarker(filepath.Join(baseDir, parentSwarmID)); err == nil && pOwner != "" && pOwner != childSwarmID {
+			candidates = append(candidates, pOwner)
+		}
+		candidates = append(candidates, parentSwarmID)
+	}
+	for _, cand := range candidates {
+		dir := filepath.Join(baseDir, cand)
+		if ok, err := statSwarmArtifact(dir, "nexum.db", false); err == nil && ok {
+			if mode, mErr := resolveSwarmBackendMode(dir, StoreBackendSQLite); mErr == nil && mode == StoreBackendSQLite {
+				ownerID = cand
+				break
+			}
 		}
 	}
 	if ownerID == "" {
@@ -458,75 +407,50 @@ func bindBackendSwarmDBOwner(backend StoreBackend, childDir, childSwarmID, paren
 }
 
 func closeBackendSwarmDB(backend StoreBackend, swarmID string) error {
-	if backend == nil {
-		return nil
-	}
-	if c, ok := backend.(swarmDBCloser); ok {
+	if c, ok := backend.(swarmDBCloser); ok && backend != nil {
 		return c.CloseSwarmDB(swarmID)
 	}
 	return nil
 }
 
-// resolveSwarmBackendMode is the centralized, fail-closed backend resolver shared
-// by StoreBackend and SwarmStateStore. It inspects both <swarmDir>/nexum/ and
-// non-empty <swarmDir>/nexum.db:
-//   - Any os.Stat error other than os.ErrNotExist fails closed immediately.
-//   - If both nexum/ and non-empty nexum.db exist, returns ErrSwarmBackendSplitBrain.
-//   - If nexum/ exists (and nexum.db is absent or 0 bytes), returns StoreBackendLocal.
-//   - If non-empty nexum.db exists (and nexum/ is absent), returns StoreBackendSQLite.
-//   - Otherwise returns the validated defaultMode (defaulting empty to StoreBackendLocal).
+func statSwarmArtifact(swarmDir, name string, expectDir bool) (bool, error) {
+	p := filepath.Join(swarmDir, name)
+	info, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("stat %s %q: %w", name, p, err)
+	}
+	if info.IsDir() != expectDir {
+		return false, fmt.Errorf("corrupt swarm dir %q: unexpected file/dir type for %q", swarmDir, p)
+	}
+	return expectDir || info.Size() > 0, nil
+}
+
 func resolveSwarmBackendMode(swarmDir, defaultMode string) (string, error) {
-	swarmDir = strings.TrimSpace(swarmDir)
-	if swarmDir == "" {
+	if swarmDir = strings.TrimSpace(swarmDir); swarmDir == "" {
 		return "", errors.New("resolveSwarmBackendMode: empty swarm directory")
 	}
-	normDefault := strings.ToLower(strings.TrimSpace(defaultMode))
-	switch normDefault {
-	case "":
-		normDefault = StoreBackendLocal
-	case StoreBackendLocal, StoreBackendSQLite, StoreBackendPostgres:
-	default:
+	normDefault := cmp.Or(strings.ToLower(strings.TrimSpace(defaultMode)), StoreBackendLocal)
+	if normDefault != StoreBackendLocal && normDefault != StoreBackendSQLite && normDefault != StoreBackendPostgres {
 		return "", fmt.Errorf("resolveSwarmBackendMode: unsupported default backend mode %q", defaultMode)
 	}
-
-	nexumDir := filepath.Join(swarmDir, "nexum")
-	nexumInfo, nexumErr := os.Stat(nexumDir)
-	if nexumErr != nil && !errors.Is(nexumErr, os.ErrNotExist) {
-		return "", fmt.Errorf("stat local store %q: %w", nexumDir, nexumErr)
+	hasLocal, err := statSwarmArtifact(swarmDir, "nexum", true)
+	if err != nil {
+		return "", err
 	}
-	hasLocal := false
-	if nexumErr == nil {
-		if !nexumInfo.IsDir() {
-			return "", fmt.Errorf("corrupt swarm dir %q: %q exists and is not a directory", swarmDir, nexumDir)
-		}
-		hasLocal = true
+	hasSQLite, err := statSwarmArtifact(swarmDir, "nexum.db", false)
+	if err != nil {
+		return "", err
 	}
-
-	dbPath := filepath.Join(swarmDir, "nexum.db")
-	dbInfo, dbErr := os.Stat(dbPath)
-	if dbErr != nil && !errors.Is(dbErr, os.ErrNotExist) {
-		return "", fmt.Errorf("stat sqlite store %q: %w", dbPath, dbErr)
-	}
-	hasSQLite := false
-	if dbErr == nil {
-		if dbInfo.IsDir() {
-			return "", fmt.Errorf("corrupt swarm dir %q: %q exists and is a directory", swarmDir, dbPath)
-		}
-		if dbInfo.Size() > 0 {
-			hasSQLite = true
-		}
-	}
-
 	if !hasSQLite {
 		owner, ownerErr := readDBOwnerMarker(swarmDir)
 		if ownerErr != nil {
 			return "", ownerErr
 		}
-		if owner != "" {
-			hasSQLite = true
-		}
+		hasSQLite = owner != ""
 	}
-
 	if hasLocal && hasSQLite {
 		return "", fmt.Errorf("%w: %q", ErrSwarmBackendSplitBrain, swarmDir)
 	}
@@ -539,61 +463,80 @@ func resolveSwarmBackendMode(swarmDir, defaultMode string) (string, error) {
 	return normDefault, nil
 }
 
-// DefaultStoreBackendFromEnv selects the StoreBackend based on NECTERE_STORE_BACKEND.
-//
-// Unset NECTERE_STORE_BACKEND defaults strictly fail-closed to StoreBackendSQLite
-// wrapped in autoDetectStoreBackend so legacy nexum/ directories auto-detect as
-// local, brand-new swarms use per-swarm SQLite WAL (nexum.db), and split-brain
-// directories fail closed. NECTERE_SQL_DSN is honored ONLY when NECTERE_STORE_BACKEND
-// is explicitly "sqlite" or "postgres" (never when unset or "local").
+func requireSwarmBackendMode(swarmDir, wantMode, op string) error {
+	mode, err := resolveSwarmBackendMode(swarmDir, wantMode)
+	if err != nil {
+		return err
+	}
+	if mode != wantMode {
+		return fmt.Errorf("refusing to %s in %q: existing %s backend detected", op, swarmDir, mode)
+	}
+	return nil
+}
+
+func resolveConcreteBackend(backend StoreBackend, swarmDir, swarmID string) (string, *SQLStoreBackend, *LocalEncryptedBackend, error) {
+	switch b := backend.(type) {
+	case *autoDetectStoreBackend:
+		dir := cmp.Or(swarmDir, filepath.Join(b.baseDir, swarmID))
+		mode, err := resolveSwarmBackendMode(dir, b.DefaultMode())
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if mode == StoreBackendLocal {
+			return mode, nil, b.local, nil
+		}
+		if mode != StoreBackendSQLite {
+			return "", nil, nil, fmt.Errorf("unsupported resolved backend mode %q for %q", mode, dir)
+		}
+		sb, err := b.ensureSQLiteBackend()
+		return mode, sb, nil, err
+	case *SQLStoreBackend:
+		if b.dialect == nex.SQLDialectPostgres {
+			return StoreBackendPostgres, b, nil, nil
+		}
+		if b.sharedDB == nil && swarmDir != "" {
+			if err := requireSwarmBackendMode(swarmDir, StoreBackendSQLite, "open sqlite state"); err != nil {
+				return "", nil, nil, err
+			}
+		}
+		return StoreBackendSQLite, b, nil, nil
+	case *LocalEncryptedBackend:
+		return StoreBackendLocal, nil, b, nil
+	default:
+		return StoreBackendLocal, nil, nil, nil
+	}
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func DefaultStoreBackendFromEnv(swarmsRoot string, vaultKey []byte) (StoreBackend, error) {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv(EnvStoreBackend)))
 	switch mode {
 	case StoreBackendLocal:
-		// Intentionally ignore NECTERE_SQL_DSN when NECTERE_STORE_BACKEND is "local".
-		local := NewLocalEncryptedBackend(swarmsRoot, vaultKey)
-		return newAutoDetectStoreBackend(swarmsRoot, StoreBackendLocal, local, nil, vaultKey, ""), nil
+		return newAutoDetectStoreBackend(swarmsRoot, StoreBackendLocal, NewLocalEncryptedBackend(swarmsRoot, vaultKey), nil, vaultKey, ""), nil
 	case "", StoreBackendSQLite:
-		driver := strings.TrimSpace(os.Getenv(EnvSQLDriver))
-		dsn := ""
-		// Honor NECTERE_SQL_DSN ONLY when NECTERE_STORE_BACKEND is explicitly "sqlite".
+		driver, dsn := strings.TrimSpace(os.Getenv(EnvSQLDriver)), ""
 		if mode == StoreBackendSQLite {
 			dsn = strings.TrimSpace(os.Getenv(EnvSQLDSN))
 		}
 		sqlBackend, err := NewSQLiteFileBackend(swarmsRoot, driver, dsn, vaultKey)
-		if err != nil {
-			return nil, err
+		if err != nil || dsn != "" {
+			return sqlBackend, err
 		}
-		if dsn != "" {
-			// Explicit NECTERE_SQL_DSN pins all swarms to a single shared SQLite handle;
-			// return *SQLStoreBackend directly (preserves store_sql_test.go:258).
-			return sqlBackend, nil
-		}
-		local := NewLocalEncryptedBackend(swarmsRoot, vaultKey)
-		return newAutoDetectStoreBackend(swarmsRoot, StoreBackendSQLite, local, sqlBackend, vaultKey, driver), nil
+		return newAutoDetectStoreBackend(swarmsRoot, StoreBackendSQLite, NewLocalEncryptedBackend(swarmsRoot, vaultKey), sqlBackend, vaultKey, driver), nil
 	case StoreBackendPostgres:
-		driver := strings.TrimSpace(os.Getenv(EnvPostgresDriver))
-		if driver == "" {
-			driver = strings.TrimSpace(os.Getenv(EnvSQLDriver))
+		driver := cmp.Or(firstNonEmptyEnv(EnvPostgresDriver, EnvSQLDriver), detectRegisteredDriver([]string{DefaultPostgresDriver, "postgres", "pq"}))
+		if driver == "" || !slices.Contains(sql.Drivers(), driver) {
+			return nil, fmt.Errorf("NECTERE_STORE_BACKEND=postgres driver %q unavailable (registered: %v)", driver, sql.Drivers())
 		}
-		if driver == "" {
-			if slices.Contains(sql.Drivers(), DefaultPostgresDriver) {
-				driver = DefaultPostgresDriver
-			} else {
-				driver = detectRegisteredDriver([]string{DefaultPostgresDriver, "postgres", "pq"})
-			}
-		}
-		if driver == "" {
-			return nil, fmt.Errorf("NECTERE_STORE_BACKEND=postgres requires a registered PostgreSQL database/sql driver (default %q via %s or %s; available: %v)",
-				DefaultPostgresDriver, EnvPostgresDriver, EnvSQLDriver, sql.Drivers())
-		}
-		if !slices.Contains(sql.Drivers(), driver) {
-			return nil, fmt.Errorf("NECTERE_STORE_BACKEND=postgres driver %q is not registered (available: %v)", driver, sql.Drivers())
-		}
-		dsn := strings.TrimSpace(os.Getenv(EnvPostgresDSN))
-		if dsn == "" {
-			dsn = strings.TrimSpace(os.Getenv(EnvSQLDSN))
-		}
+		dsn := firstNonEmptyEnv(EnvPostgresDSN, EnvSQLDSN)
 		if dsn == "" {
 			return nil, fmt.Errorf("NECTERE_STORE_BACKEND=postgres requires %s (or %s)", EnvPostgresDSN, EnvSQLDSN)
 		}
@@ -603,43 +546,29 @@ func DefaultStoreBackendFromEnv(swarmsRoot string, vaultKey []byte) (StoreBacken
 		}
 		var readDB *sql.DB
 		if readDSN := strings.TrimSpace(os.Getenv(EnvPostgresReadDSN)); readDSN != "" {
-			rdb, rErr := sql.Open(driver, readDSN)
-			if rErr != nil {
+			if readDB, err = sql.Open(driver, readDSN); err != nil {
 				_ = db.Close()
-				return nil, fmt.Errorf("open postgres read store (%s): %w", driver, rErr)
+				return nil, fmt.Errorf("open postgres read store (%s): %w", driver, err)
 			}
-			readDB = rdb
 		}
 		b, err := NewSQLStoreBackendWithReadDB(db, readDB, nex.SQLDialectPostgres, vaultKey)
 		if err != nil {
-			if readDB != nil {
-				_ = readDB.Close()
-			}
-			_ = db.Close()
+			_ = closeNonNilDBs(false, readDB, db)
 			return nil, err
 		}
-		b.driver = driver
-		b.dsn = dsn
-		b.ownsSharedDB = true
-		b.ownsSharedReadDB = readDB != nil
+		b.driver, b.dsn, b.ownsSharedDB, b.ownsSharedReadDB = driver, dsn, true, readDB != nil
 		return b, nil
 	default:
 		return nil, fmt.Errorf("unsupported %s=%q (want local, sqlite, or postgres)", EnvStoreBackend, mode)
 	}
 }
 
-// autoDetectStoreBackend dispatches each swarm directory to LocalEncryptedBackend or
-// SQLStoreBackend via resolveSwarmBackendMode, failing closed on split-brain or
-// stat errors while preserving legacy nexum/ directories alongside per-swarm nexum.db.
 type autoDetectStoreBackend struct {
-	baseDir     string
-	defaultMode string
-	vaultKey    []byte
-	sqlDriver   string
-	local       *LocalEncryptedBackend
-
-	mu     sync.Mutex
-	sqlite *SQLStoreBackend
+	baseDir, defaultMode, sqlDriver string
+	vaultKey                        []byte
+	local                           *LocalEncryptedBackend
+	mu                              sync.Mutex
+	sqlite                          *SQLStoreBackend
 }
 
 var (
@@ -649,25 +578,14 @@ var (
 )
 
 func newAutoDetectStoreBackend(baseDir, defaultMode string, local *LocalEncryptedBackend, sqlite *SQLStoreBackend, vaultKey []byte, sqlDriver string) *autoDetectStoreBackend {
-	return &autoDetectStoreBackend{
-		baseDir:     baseDir,
-		defaultMode: defaultMode,
-		vaultKey:    append([]byte(nil), vaultKey...),
-		sqlDriver:   strings.TrimSpace(sqlDriver),
-		local:       local,
-		sqlite:      sqlite,
-	}
+	return &autoDetectStoreBackend{baseDir: baseDir, defaultMode: defaultMode, vaultKey: slices.Clone(vaultKey), sqlDriver: strings.TrimSpace(sqlDriver), local: local, sqlite: sqlite}
 }
-
-// DefaultMode returns the backend mode used for brand-new swarm directories.
 func (b *autoDetectStoreBackend) DefaultMode() string {
 	if b == nil {
 		return StoreBackendLocal
 	}
 	return b.defaultMode
 }
-
-// SQLBackend returns the underlying *SQLStoreBackend if already initialized (may be nil).
 func (b *autoDetectStoreBackend) SQLBackend() *SQLStoreBackend {
 	if b == nil {
 		return nil
@@ -676,94 +594,57 @@ func (b *autoDetectStoreBackend) SQLBackend() *SQLStoreBackend {
 	defer b.mu.Unlock()
 	return b.sqlite
 }
-
 func (b *autoDetectStoreBackend) ensureSQLiteBackend() (*SQLStoreBackend, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sqlite != nil {
 		return b.sqlite, nil
 	}
-	// Never pass NECTERE_SQL_DSN into auto-detected per-swarm SQLite files.
 	sb, err := NewSQLiteFileBackend(b.baseDir, b.sqlDriver, "", b.vaultKey)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		b.sqlite = sb
 	}
-	b.sqlite = sb
-	return sb, nil
+	return sb, err
 }
-
-// OpenSwarmStores opens swarmID's Nexum stores at depth 0 using auto-detected storage mode.
-func (b *autoDetectStoreBackend) OpenSwarmStores(swarmID string) (*NexumStores, error) {
-	return b.OpenSwarmStoresWithDepth(swarmID, 0)
+func (b *autoDetectStoreBackend) OpenSwarmStores(id string) (*NexumStores, error) {
+	return b.OpenSwarmStoresWithDepth(id, 0)
 }
-
-// OpenSwarmStoresWithDepth opens swarmID's Nexum stores at depth using auto-detected storage mode.
-func (b *autoDetectStoreBackend) OpenSwarmStoresWithDepth(swarmID string, depth int) (*NexumStores, error) {
-	stores, lease, err := b.OpenSwarmStoresWithOptions(swarmID, depth, ShardedGoalStoreOptions{})
-	if err != nil {
-		return nil, err
-	}
+func (b *autoDetectStoreBackend) OpenSwarmStoresWithLease(id string, d int) (*NexumStores, *SwarmDBLease, error) {
+	return b.OpenSwarmStoresWithOptions(id, d, ShardedGoalStoreOptions{})
+}
+func (b *autoDetectStoreBackend) OpenSwarmStoresWithDepth(id string, d int) (*NexumStores, error) {
+	stores, lease, err := b.OpenSwarmStoresWithOptions(id, d, ShardedGoalStoreOptions{})
 	if lease != nil {
 		_ = lease.Release()
 	}
-	return stores, nil
+	return stores, err
 }
-
-// OpenSwarmStoresWithLease atomically opens swarmID's Nexum stores and returns a
-// ref-counted SwarmDBLease when SQLite-backed (nil lease when local-backed).
-func (b *autoDetectStoreBackend) OpenSwarmStoresWithLease(swarmID string, depth int) (*NexumStores, *SwarmDBLease, error) {
-	return b.OpenSwarmStoresWithOptions(swarmID, depth, ShardedGoalStoreOptions{})
-}
-
-// OpenSwarmStoresWithOptions opens swarmID's Nexum stores at depth using auto-detected
-// storage mode and optional per-swarm ShardedGoalStore configuration.
 func (b *autoDetectStoreBackend) OpenSwarmStoresWithOptions(swarmID string, depth int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error) {
-	swarmDir := filepath.Join(b.baseDir, swarmID)
-	mode, err := resolveSwarmBackendMode(swarmDir, b.defaultMode)
+	mode, sb, lb, err := resolveConcreteBackend(b, "", swarmID)
 	if err != nil {
 		return nil, nil, err
 	}
-	switch mode {
-	case StoreBackendLocal:
-		return b.local.OpenSwarmStoresWithOptions(swarmID, depth, opts)
-	case StoreBackendSQLite:
-		sb, err := b.ensureSQLiteBackend()
-		if err != nil {
-			return nil, nil, err
-		}
-		return sb.OpenSwarmStoresWithOptions(swarmID, depth, opts)
-	default:
-		return nil, nil, fmt.Errorf("autoDetectStoreBackend: unsupported resolved mode %q for %q", mode, swarmID)
+	if mode == StoreBackendLocal {
+		return lb.OpenSwarmStoresWithOptions(swarmID, depth, opts)
 	}
+	return sb.OpenSwarmStoresWithOptions(swarmID, depth, opts)
 }
-
-// AcquireSwarmDB acquires a ref-counted SQLite DB lease for swarmID if resolved to sqlite.
 func (b *autoDetectStoreBackend) AcquireSwarmDB(swarmID string, depth int) (*SwarmDBLease, error) {
-	swarmDir := filepath.Join(b.baseDir, swarmID)
-	mode, err := resolveSwarmBackendMode(swarmDir, b.defaultMode)
+	mode, sb, _, err := resolveConcreteBackend(b, "", swarmID)
 	if err != nil {
 		return nil, err
 	}
 	if mode != StoreBackendSQLite {
 		return nil, fmt.Errorf("swarm %q resolves to %s backend (no SQLite DB handle)", swarmID, mode)
 	}
-	sb, err := b.ensureSQLiteBackend()
-	if err != nil {
-		return nil, err
-	}
 	return sb.AcquireSwarmDB(swarmID, depth)
 }
-
-// AcquireExistingSwarmDB acquires a ref-counted lease on an already-open SQLite handle if present.
 func (b *autoDetectStoreBackend) AcquireExistingSwarmDB(swarmID string) (*SwarmDBLease, bool) {
-	sb := b.SQLBackend()
-	if sb == nil {
-		return nil, false
+	if sb := b.SQLBackend(); sb != nil {
+		return sb.AcquireExistingSwarmDB(swarmID)
 	}
-	return sb.AcquireExistingSwarmDB(swarmID)
+	return nil, false
 }
-
-// BindSwarmDBOwner registers a child swarm to share ownerSwarmID's SQLite WAL handle.
 func (b *autoDetectStoreBackend) BindSwarmDBOwner(swarmID, ownerSwarmID string) error {
 	sb, err := b.ensureSQLiteBackend()
 	if err != nil {
@@ -771,32 +652,19 @@ func (b *autoDetectStoreBackend) BindSwarmDBOwner(swarmID, ownerSwarmID string) 
 	}
 	return sb.BindSwarmDBOwner(swarmID, ownerSwarmID)
 }
-
-// CloseSwarmDB marks swarmID's per-swarm SQLite handle closing (no-op for local swarms).
 func (b *autoDetectStoreBackend) CloseSwarmDB(swarmID string) error {
-	sb := b.SQLBackend()
-	if sb == nil {
-		return nil
+	if sb := b.SQLBackend(); sb != nil {
+		return sb.CloseSwarmDB(swarmID)
 	}
-	return sb.CloseSwarmDB(swarmID)
+	return nil
 }
-
-// Close closes any underlying SQLStoreBackend handles.
 func (b *autoDetectStoreBackend) Close() error {
-	if b == nil {
-		return nil
-	}
-	b.mu.Lock()
-	sb := b.sqlite
-	b.mu.Unlock()
-	if sb != nil {
+	if sb := b.SQLBackend(); sb != nil {
 		return sb.Close()
 	}
 	return nil
 }
 
-// LocalEncryptedBackend persists each swarm's four Nexum stores in isolated
-// 0700 AES-256-GCM directories under baseDir/<swarmID>/nexum/.
 type LocalEncryptedBackend struct {
 	baseDir  string
 	vaultKey []byte
@@ -807,182 +675,119 @@ var (
 	_ DepthAwareStoreBackend = (*LocalEncryptedBackend)(nil)
 )
 
-// NewLocalEncryptedBackend returns a StoreBackend backed by encrypted local directories.
 func NewLocalEncryptedBackend(baseDir string, vaultKey []byte) *LocalEncryptedBackend {
-	return &LocalEncryptedBackend{
-		baseDir:  baseDir,
-		vaultKey: append([]byte(nil), vaultKey...),
-	}
+	return &LocalEncryptedBackend{baseDir: baseDir, vaultKey: slices.Clone(vaultKey)}
 }
-
-// OpenSwarmStores opens (or initializes) the isolated Nexum stores for swarmID.
-func (b *LocalEncryptedBackend) OpenSwarmStores(swarmID string) (*NexumStores, error) {
-	stores, _, err := b.OpenSwarmStoresWithOptions(swarmID, 0, ShardedGoalStoreOptions{})
-	return stores, err
+func (b *LocalEncryptedBackend) OpenSwarmStores(id string) (*NexumStores, error) {
+	s, _, err := b.OpenSwarmStoresWithOptions(id, 0, ShardedGoalStoreOptions{})
+	return s, err
 }
-
-// OpenSwarmStoresWithOptions opens (or initializes) the isolated Nexum stores for swarmID
-// and optionally opens a local AEAD ShardedGoalStore when enabled by opts or NECTERE_GOAL_STORE=sharded.
+func (b *LocalEncryptedBackend) OpenSwarmStoresWithDepth(id string, _ int) (*NexumStores, error) {
+	return b.OpenSwarmStores(id)
+}
 func (b *LocalEncryptedBackend) OpenSwarmStoresWithOptions(swarmID string, _ int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error) {
 	swarmDir := filepath.Join(b.baseDir, swarmID)
-	mode, err := resolveSwarmBackendMode(swarmDir, StoreBackendLocal)
+	if err := requireSwarmBackendMode(swarmDir, StoreBackendLocal, "open local encrypted store"); err != nil {
+		return nil, nil, err
+	}
+	useSharded, shardCfg, err := resolveShardedGoalOpts(opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	if mode != StoreBackendLocal {
-		return nil, nil, fmt.Errorf("refusing to open local encrypted store in %q: existing %s backend detected", swarmDir, mode)
-	}
-	useSharded, err := resolveShardedGoalStoreEnabled(opts)
-	if err != nil {
-		return nil, nil, err
-	}
-	var shardCfg nex.ShardedGoalStoreConfig
-	if useSharded {
-		shardCfg, err = resolveShardedGoalStoreConfig(opts.Config)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
 	root := filepath.Join(swarmDir, "nexum")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("mkdir nexum root for %q: %w", swarmID, err)
 	}
-	goals, err := nex.OpenGoalStore(filepath.Join(root, "goals"), b.vaultKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open goal store: %w", err)
-	}
-	protocols, err := nex.OpenProtocolStore(filepath.Join(root, "protocols"), b.vaultKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open protocol store: %w", err)
-	}
-	coord, err := nex.OpenCoordinationStore(filepath.Join(root, "coordination"), b.vaultKey, goals, protocols)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open coordination store: %w", err)
-	}
-	accords, err := nex.OpenAccordStore(filepath.Join(root, "accords"), b.vaultKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open accord store: %w", err)
-	}
-	var shardedGoals *nex.ShardedGoalStore
-	if useSharded {
-		shardDir := strings.TrimSpace(opts.Dir)
-		if shardDir == "" {
-			shardDir = filepath.Join(root, "sharded_goals")
-		}
-		shardedGoals, err = nex.OpenLocalShardedGoalStore(shardDir, b.vaultKey, shardCfg)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open sharded goal store: %w", err)
-		}
-	}
-	stores := &NexumStores{
-		Goals:        goals,
-		ShardedGoals: shardedGoals,
-		Protocols:    protocols,
-		Coordination: coord,
-		Accords:      accords,
-	}
-	applyNexumCacheBudgetFromEnv(stores)
-	return stores, nil, nil
+	stores, err := (nexumStoreOpener{root: root, key: b.vaultKey}).open(useSharded, cmp.Or(strings.TrimSpace(opts.Dir), filepath.Join(root, "sharded_goals")), shardCfg)
+	return stores, nil, err
 }
 
-// OpenSwarmStoresWithDepth delegates to OpenSwarmStores (local dirs are depth-invariant).
-func (b *LocalEncryptedBackend) OpenSwarmStoresWithDepth(swarmID string, _ int) (*NexumStores, error) {
-	return b.OpenSwarmStores(swarmID)
+type sqlHandleSchemaCache struct {
+	mu          sync.RWMutex
+	tableExists map[string]bool
+	tableCols   map[string]map[string]bool
 }
 
-// swarmDBHandle owns the split write/read *sql.DB pools and ref-counted lifetime
-// for one per-swarm SQLite database.
+func newSQLHandleSchemaCache() *sqlHandleSchemaCache {
+	return &sqlHandleSchemaCache{tableExists: make(map[string]bool, 8), tableCols: make(map[string]map[string]bool, 2)}
+}
+func (c *sqlHandleSchemaCache) markInitialized() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	for _, tbl := range []string{"swarm_meta", "swarm_members", "swarm_tasks", "swarm_accords", "board_entries", "blackboard_entries", "blackboard_files"} {
+		c.tableExists[tbl] = true
+	}
+	cols := make(map[string]bool, 10)
+	for _, col := range []string{"swarm_id", "name", "conv_id", "role", "state", "last_read_seq", "last_seen_seq", "fork_source_conv_id", "fork_root_conv_id", "member_json"} {
+		cols[col] = true
+	}
+	c.tableCols["swarm_members"] = cols
+	c.mu.Unlock()
+}
+
 type swarmDBHandle struct {
-	swarmID string
-	depth   int
+	swarmID, dbPath                                 string
+	depth, cachePages, defaultCachePages, inFlight  int
+	ready                                           chan struct{}
+	readyDone, pageSizeProbed, stateSchemaInit      bool
+	closing, closed                                 bool
+	writeDB, readDB                                 *sql.DB
+	cacheMu, schemaMu                               sync.Mutex
+	pageSizeBytes, lastPageCount, lastPageProbeNano int64
+	schemaCache                                     *sqlHandleSchemaCache
+}
 
-	ready     chan struct{}
-	readyDone bool
-	openErr   error
-
-	writeDB *sql.DB
-	readDB  *sql.DB // equals writeDB when using custom drivers without mode=ro split
-
-	cacheMu           sync.Mutex
-	cachePages        int
-	defaultCachePages int
-	pageSizeBytes     int64
-	lastPageCount     int64
-	lastPageProbeNano int64
-
-	schemaMu        sync.Mutex
-	stateSchemaInit bool
-
-	inFlight int
-	closing  bool
-	closed   bool
+func (h *swarmDBHandle) isLive() bool {
+	return h != nil && h.readyDone && !h.closing && !h.closed && h.writeDB != nil
+}
+func (h *swarmDBHandle) uniqueDBs() []*sql.DB {
+	if h == nil {
+		return nil
+	}
+	var dbs []*sql.DB
+	if h.writeDB != nil {
+		dbs = append(dbs, h.writeDB)
+	}
+	if h.readDB != nil && h.readDB != h.writeDB {
+		dbs = append(dbs, h.readDB)
+	}
+	return dbs
 }
 
 func (h *swarmDBHandle) openConnsCount() int {
-	if h == nil {
-		return 0
-	}
 	conns := 0
-	if h.writeDB != nil {
-		conns += h.writeDB.Stats().OpenConnections
-	}
-	if h.readDB != nil && h.readDB != h.writeDB {
-		conns += h.readDB.Stats().OpenConnections
+	for _, db := range h.uniqueDBs() {
+		conns += db.Stats().OpenConnections
 	}
 	return conns
 }
-
-const sqlitePageCountCacheTTL = 5 * time.Second
-
-func (h *swarmDBHandle) pageCacheStats() (estBytes int64, capBytes int64, openConns int) {
-	return h.pageCacheStatsWithMode(false)
+func (h *swarmDBHandle) ensureCachePagesLocked() (cachePages, defPages int) {
+	h.defaultCachePages = cmp.Or(h.defaultCachePages, sqliteCachePagesForDepth(h.depth))
+	h.cachePages = cmp.Or(h.cachePages, h.defaultCachePages)
+	return h.cachePages, h.defaultCachePages
 }
 
-func (h *swarmDBHandle) cachedPageCacheStats() (estBytes int64, capBytes int64, openConns int) {
-	return h.pageCacheStatsWithMode(true)
-}
-
-func (h *swarmDBHandle) pageCacheStatsWithMode(allowCached bool) (estBytes int64, capBytes int64, openConns int) {
-	if h == nil {
-		return 0, 0, 0
-	}
-	openConns = h.openConnsCount()
-	if openConns <= 0 {
+func (h *swarmDBHandle) pageCacheStatsWithMode(allowCached bool) (estBytes, capBytes int64, openConns int) {
+	if openConns = h.openConnsCount(); openConns <= 0 {
 		return 0, 0, 0
 	}
 	nowNano := time.Now().UnixNano()
 	h.cacheMu.Lock()
-	cachePages := h.cachePages
-	if cachePages == 0 {
-		cachePages = sqliteCachePagesForDepth(h.depth)
-		h.cachePages = cachePages
-	}
-	if h.defaultCachePages == 0 {
-		h.defaultCachePages = sqliteCachePagesForDepth(h.depth)
-	}
-	pageSize := h.pageSizeBytes
-	cachedPageCount := h.lastPageCount
-	lastProbe := h.lastPageProbeNano
+	cachePages, _ := h.ensureCachePagesLocked()
+	pageSize, probed, pageCount, lastProbe := h.pageSizeBytes, h.pageSizeProbed, h.lastPageCount, h.lastPageProbeNano
 	h.cacheMu.Unlock()
 
-	needProbe := !allowCached || cachedPageCount <= 0 || pageSize <= 0 || (nowNano-lastProbe) >= int64(sqlitePageCountCacheTTL)
-	pageCount := cachedPageCount
-	if needProbe {
-		db := h.readDB
-		if db == nil {
-			db = h.writeDB
-		}
-		if db != nil {
+	if !allowCached || pageCount <= 0 || !probed || pageSize <= 0 || (nowNano-lastProbe) >= int64(sqlitePageCountCacheTTL) {
+		if db := cmp.Or(h.readDB, h.writeDB); db != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if pageSize <= 0 {
-				var ps int64
-				if err := db.QueryRowContext(ctx, "PRAGMA page_size;").Scan(&ps); err == nil && ps > 0 {
-					pageSize = ps
-				}
+			var ps, pc int64
+			if (!probed || pageSize <= 0) && db.QueryRowContext(ctx, "PRAGMA page_size;").Scan(&ps) == nil && ps > 0 {
+				pageSize = ps
 			}
-			var pc int64
-			if err := db.QueryRowContext(ctx, "PRAGMA page_count;").Scan(&pc); err == nil && pc > 0 {
+			probed = true
+			if db.QueryRowContext(ctx, "PRAGMA page_count;").Scan(&pc) == nil && pc > 0 {
 				pageCount = pc
 			}
 			cancel()
@@ -991,187 +796,124 @@ func (h *swarmDBHandle) pageCacheStatsWithMode(allowCached bool) (estBytes int64
 			pageSize = sqliteDefaultPageSizeBytes
 		}
 		h.cacheMu.Lock()
-		h.pageSizeBytes = pageSize
+		h.pageSizeBytes, h.pageSizeProbed = pageSize, probed
 		if pageCount > 0 {
-			h.lastPageCount = pageCount
-			h.lastPageProbeNano = nowNano
+			h.lastPageCount, h.lastPageProbeNano = pageCount, nowNano
 		}
 		h.cacheMu.Unlock()
 	}
-	if pageSize <= 0 {
-		pageSize = sqliteDefaultPageSizeBytes
-	}
-
 	perConnCap := sqliteCachePagesToBytes(cachePages, pageSize)
 	capBytes = perConnCap * int64(openConns)
 	if pageCount <= 0 {
 		return 0, capBytes, openConns
 	}
-	dbBytes := pageCount * pageSize
-	perConnEst := dbBytes
+	perConnEst := pageCount * pageSize
 	if perConnCap > 0 && perConnEst > perConnCap {
 		perConnEst = perConnCap
 	}
-	estBytes = perConnEst * int64(openConns)
-	return estBytes, capBytes, openConns
+	return perConnEst * int64(openConns), capBytes, openConns
 }
 
 func (h *swarmDBHandle) applyPageCacheBudget(targetTotalBytes int64) (int64, int64) {
 	if h == nil {
 		return 0, 0
 	}
-	openConns := h.openConnsCount()
-	effConns := openConns
-	if effConns < 1 {
-		effConns = 1
-	}
+	effConns := max(1, h.openConnsCount())
 	h.cacheMu.Lock()
-	if h.defaultCachePages == 0 {
-		h.defaultCachePages = sqliteCachePagesForDepth(h.depth)
-	}
-	if h.cachePages == 0 {
-		h.cachePages = h.defaultCachePages
-	}
-	oldPages := h.cachePages
-	defPages := h.defaultCachePages
+	oldPages, defPages := h.ensureCachePagesLocked()
 	h.cacheMu.Unlock()
 
-	perConnKiB := (targetTotalBytes / int64(effConns)) / 1024
-	if perConnKiB < -int64(sqliteMinCachePages) {
-		perConnKiB = -int64(sqliteMinCachePages)
-	}
-	maxKiB := -int64(defPages)
-	if maxKiB > 0 && perConnKiB > maxKiB {
+	perConnKiB := max(-int64(sqliteMinCachePages), (targetTotalBytes/int64(effConns))/1024)
+	if maxKiB := -int64(defPages); maxKiB > 0 && perConnKiB > maxKiB {
 		perConnKiB = maxKiB
 	}
 	newPages := -int(perConnKiB)
-
-	shrinking := newPages > oldPages // e.g. -256 > -16384 means smaller cache
-	pragmaCache := fmt.Sprintf("PRAGMA cache_size = %d;", newPages)
+	shrinking, pragmaCache := newPages > oldPages, fmt.Sprintf("PRAGMA cache_size = %d;", newPages)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	for _, db := range []*sql.DB{h.writeDB, h.readDB} {
-		if db == nil || (db == h.readDB && h.readDB == h.writeDB) {
-			continue
-		}
+	for _, db := range h.uniqueDBs() {
 		_, _ = db.ExecContext(ctx, pragmaCache)
 		if shrinking {
 			_, _ = db.ExecContext(ctx, "PRAGMA shrink_memory;")
 		}
 	}
 	cancel()
-
 	h.cacheMu.Lock()
 	h.cachePages = newPages
 	h.cacheMu.Unlock()
-
-	est, capB, _ := h.pageCacheStats()
+	est, capB, _ := h.pageCacheStatsWithMode(false)
 	return est, capB
 }
 
-func (h *swarmDBHandle) defaultPageCacheCapBytes() int64 {
-	if h == nil {
-		return 0
-	}
-	openConns := h.openConnsCount()
-	if openConns <= 0 {
-		return 0
-	}
-	h.cacheMu.Lock()
-	defPages := h.defaultCachePages
-	if defPages == 0 {
-		defPages = sqliteCachePagesForDepth(h.depth)
-	}
-	ps := h.pageSizeBytes
-	h.cacheMu.Unlock()
-	return sqliteCachePagesToBytes(defPages, ps) * int64(openConns)
-}
-
-func (h *swarmDBHandle) closeDBs() error {
+func (h *swarmDBHandle) closeDBsWithMode(passiveOnly bool) error {
 	if h == nil {
 		return nil
 	}
 	var firstErr error
 	if h.readDB != nil && h.readDB != h.writeDB {
-		if err := h.readDB.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = h.readDB.Close()
 	}
+	clearSQLDBSchemaCache(h.readDB)
 	if h.writeDB != nil {
-		// Best-effort WAL truncate checkpoint after all readers detach so terminal swarms
-		// leave 0-byte WAL files and release shared-memory frames promptly.
-		ckCtx, ckCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = h.writeDB.ExecContext(ckCtx, "PRAGMA wal_checkpoint(TRUNCATE);")
-		ckCancel()
-		if err := h.writeDB.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		needCK := h.dbPath == ""
+		if !needCK {
+			if info, err := os.Stat(h.dbPath + "-wal"); err == nil && info.Size() > 0 {
+				needCK = true
+			}
 		}
+		if needCK {
+			timeout, mode := 2*time.Second, "TRUNCATE"
+			if passiveOnly {
+				timeout, mode = 500*time.Millisecond, "PASSIVE"
+			}
+			ckCtx, ckCancel := context.WithTimeout(context.Background(), timeout)
+			_, _ = h.writeDB.ExecContext(ckCtx, "PRAGMA wal_checkpoint("+mode+");")
+			ckCancel()
+		}
+		firstErr = cmp.Or(firstErr, closeNonNilDBs(true, h.writeDB))
 	}
 	return firstErr
 }
 
 // SwarmDBLease represents one ref-counted active claim on a swarm's SQLite pools.
-// While any lease is active (inFlight > 0), CloseSwarmDB defers closing the underlying
-// *sql.DB pools until the final Release() drops inFlight to 0.
 type SwarmDBLease struct {
-	backend      *SQLStoreBackend
-	handle       *swarmDBHandle
-	sharedDB     *sql.DB
-	sharedReadDB *sql.DB
-	dialect      nex.SQLDialect
-	depth        int
-	released     atomic.Bool
+	backend                *SQLStoreBackend
+	handle                 *swarmDBHandle
+	sharedDB, sharedReadDB *sql.DB
+	dialect                nex.SQLDialect
+	depth                  int
+	released               atomic.Bool
 }
 
-// Dialect returns the SQL dialect for this DB lease (defaults to SQLite).
 func (l *SwarmDBLease) Dialect() nex.SQLDialect {
-	if l == nil {
-		return nex.SQLDialectSQLite
-	}
-	if l.dialect != "" {
+	if l != nil && l.dialect != "" {
 		return l.dialect
 	}
-	if l.backend != nil && l.backend.dialect != "" {
+	if l != nil && l.backend != nil && l.backend.dialect != "" {
 		return l.backend.dialect
 	}
 	return nex.SQLDialectSQLite
 }
-
-// WriteDB returns the single-writer *sql.DB pool (MaxOpenConns(1) for SQLite).
 func (l *SwarmDBLease) WriteDB() *sql.DB {
 	if l == nil {
 		return nil
 	}
-	if l.sharedDB != nil {
-		return l.sharedDB
-	}
-	if l.handle != nil {
+	if l.handle != nil && l.sharedDB == nil {
 		return l.handle.writeDB
 	}
-	return nil
+	return l.sharedDB
 }
-
-// ReadDB returns the concurrent read-only *sql.DB pool (sharedReadDB when set,
-// per-swarm readDB for SQLite WAL, or WriteDB fallback for single-pool handles).
 func (l *SwarmDBLease) ReadDB() *sql.DB {
 	if l == nil {
 		return nil
 	}
-	if l.sharedReadDB != nil {
-		return l.sharedReadDB
-	}
-	if l.sharedDB != nil {
-		return l.sharedDB
+	if db := cmp.Or(l.sharedReadDB, l.sharedDB); db != nil {
+		return db
 	}
 	if l.handle != nil {
-		if l.handle.readDB != nil {
-			return l.handle.readDB
-		}
-		return l.handle.writeDB
+		return cmp.Or(l.handle.readDB, l.handle.writeDB)
 	}
 	return nil
 }
-
-// Depth returns the swarm nesting depth associated with this DB handle.
 func (l *SwarmDBLease) Depth() int {
 	if l == nil {
 		return 0
@@ -1182,101 +924,71 @@ func (l *SwarmDBLease) Depth() int {
 	return l.depth
 }
 
-// EnsureStateSchema lazily runs the dialect-aware SQL state/board/blackboard DDL once per DB handle.
 func (l *SwarmDBLease) EnsureStateSchema(ctx context.Context) error {
-	if l == nil {
-		return errors.New("nil swarm db lease")
-	}
-	writeDB := l.WriteDB()
-	if writeDB == nil {
+	if l == nil || l.WriteDB() == nil {
 		return errors.New("swarm db lease has nil writeDB")
 	}
-	dialect := l.Dialect()
+	writeDB, dialect := l.WriteDB(), l.Dialect()
+	if l.handle == nil && l.backend == nil {
+		return initSQLStateSchemaForDialect(ctx, writeDB, dialect)
+	}
+	mu, done := &sync.Mutex{}, new(bool)
 	if l.handle != nil {
-		l.handle.schemaMu.Lock()
-		defer l.handle.schemaMu.Unlock()
-		if l.handle.stateSchemaInit {
-			return nil
-		}
-		if err := initSQLStateSchemaForDialect(ctx, writeDB, dialect); err != nil {
-			return err
-		}
-		l.handle.stateSchemaInit = true
+		mu, done = &l.handle.schemaMu, &l.handle.stateSchemaInit
+	} else {
+		mu, done = &l.backend.sharedSchemaMu, &l.backend.sharedStateSchemaInit
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if *done {
 		return nil
 	}
-	if l.backend != nil {
-		l.backend.sharedSchemaMu.Lock()
-		defer l.backend.sharedSchemaMu.Unlock()
-		if l.backend.sharedStateSchemaInit {
-			return nil
-		}
-		if err := initSQLStateSchemaForDialect(ctx, writeDB, dialect); err != nil {
-			return err
-		}
-		l.backend.sharedStateSchemaInit = true
-		return nil
+	if err := initSQLStateSchemaForDialect(ctx, writeDB, dialect); err != nil {
+		return err
 	}
-	return initSQLStateSchemaForDialect(ctx, writeDB, dialect)
+	*done = true
+	if l.handle != nil {
+		l.handle.schemaCache = cmp.Or(l.handle.schemaCache, newSQLHandleSchemaCache())
+		l.handle.schemaCache.markInitialized()
+	}
+	return nil
 }
 
-// Release drops this ref-counted claim idempotently, closing the underlying *sql.DB
-// handles if CloseSwarmDB/Close already marked the handle closing and inFlight reached 0.
 func (l *SwarmDBLease) Release() error {
-	if l == nil || !l.released.CompareAndSwap(false, true) {
-		return nil
-	}
-	if l.sharedDB != nil || l.handle == nil || l.backend == nil {
+	if l == nil || !l.released.CompareAndSwap(false, true) || l.sharedDB != nil || l.handle == nil || l.backend == nil {
 		return nil
 	}
 	return l.backend.releaseHandle(l.handle)
 }
-
-// PageCacheStats returns estimated SQLite page-cache bytes, configured cache cap bytes,
-// and active open connections for this lease's underlying DB handle.
-func (l *SwarmDBLease) PageCacheStats() (estBytes int64, capBytes int64, openConns int) {
+func (l *SwarmDBLease) PageCacheStats() (int64, int64, int) {
 	if l == nil || l.handle == nil {
 		return 0, 0, 0
 	}
-	return l.handle.pageCacheStats()
+	return l.handle.pageCacheStatsWithMode(false)
 }
-
-// CachedPageCacheStats returns TTL-cached SQLite page-cache accounting for hot-path checks.
-func (l *SwarmDBLease) CachedPageCacheStats() (estBytes int64, capBytes int64, openConns int) {
+func (l *SwarmDBLease) CachedPageCacheStats() (int64, int64, int) {
 	if l == nil || l.handle == nil {
 		return 0, 0, 0
 	}
-	return l.handle.cachedPageCacheStats()
+	return l.handle.pageCacheStatsWithMode(true)
 }
-
-// ApplyPageCacheBudget adjusts PRAGMA cache_size (and runs PRAGMA shrink_memory when shrinking)
-// on the underlying SQLite DB handle and returns updated (estBytes, capBytes).
-func (l *SwarmDBLease) ApplyPageCacheBudget(targetTotalBytes int64) (estBytes int64, capBytes int64) {
+func (l *SwarmDBLease) ApplyPageCacheBudget(targetTotalBytes int64) (int64, int64) {
 	if l == nil || l.handle == nil {
 		return 0, 0
 	}
 	return l.handle.applyPageCacheBudget(targetTotalBytes)
 }
 
-// SQLStoreBackend persists each swarm's four Nexum stores inside a SQL database
-// via nex.OpenSQLGoalStore, nex.OpenSQLProtocolStore, nex.OpenSQLCoordinationStore,
-// and nex.OpenSQLAccordStore using distinct per-swarm namespaces and split WAL pools.
 type SQLStoreBackend struct {
-	mu               sync.Mutex
-	baseDir          string
-	driver           string
-	dsn              string
-	dialect          nex.SQLDialect
-	vaultKey         []byte
-	sharedDB         *sql.DB
-	sharedReadDB     *sql.DB
-	ownsSharedDB     bool
-	ownsSharedReadDB bool
-	closed           bool
-	handles          map[string]*swarmDBHandle // ownerSwarmID -> active split-pool handle
-	dbOwners         map[string]string         // childSwarmID -> ownerSwarmID (per_tree layout)
-
-	sharedSchemaMu        sync.Mutex
-	sharedStateSchemaInit bool
+	mu, sharedSchemaMu             sync.Mutex
+	baseDir, driver, dsn           string
+	dialect                        nex.SQLDialect
+	vaultKey                       []byte
+	sharedDB, sharedReadDB         *sql.DB
+	ownsSharedDB, ownsSharedReadDB bool
+	closed, sharedStateSchemaInit  bool
+	handles                        map[string]*swarmDBHandle
+	dbOwners                       map[string]string
 }
 
 var (
@@ -1285,16 +997,12 @@ var (
 	_ io.Closer              = (*SQLStoreBackend)(nil)
 )
 
-// Dialect returns the configured Nexum SQL dialect (sqlite or postgres).
 func (b *SQLStoreBackend) Dialect() nex.SQLDialect {
 	if b == nil || b.dialect == "" {
 		return nex.SQLDialectSQLite
 	}
 	return b.dialect
 }
-
-// SharedReadDB returns the optional shared read-only *sql.DB pool (e.g. Postgres read replica
-// or explicit SQLite WAL reader pool), or nil if not configured.
 func (b *SQLStoreBackend) SharedReadDB() *sql.DB {
 	if b == nil {
 		return nil
@@ -1304,93 +1012,93 @@ func (b *SQLStoreBackend) SharedReadDB() *sql.DB {
 	return b.sharedReadDB
 }
 
-// NewSQLStoreBackend wraps an existing *sql.DB handle using dialect (sqlite or postgres).
-// For SQLite handles, MaxOpenConns(1) and SQLiteWALPragmas are applied automatically.
+func configureSQLiteWritePool(db *sql.DB) error {
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, pragma := range SQLiteWALPragmas {
+		if _, err := db.ExecContext(ctx, pragma); err != nil {
+			return fmt.Errorf("apply SQLite pragma %q: %w", pragma, err)
+		}
+	}
+	return nil
+}
+
 func NewSQLStoreBackend(db *sql.DB, dialect nex.SQLDialect, vaultKey []byte) (*SQLStoreBackend, error) {
 	return NewSQLStoreBackendWithReadDB(db, nil, dialect, vaultKey)
 }
 
-// NewSQLStoreBackendWithReadDB wraps a primary write *sql.DB handle plus an optional
-// lock-free read-only pool readDB (e.g. SQLite WAL mode=ro pool or PostgreSQL read replica).
 func NewSQLStoreBackendWithReadDB(db, readDB *sql.DB, dialect nex.SQLDialect, vaultKey []byte) (*SQLStoreBackend, error) {
-	if db == nil {
-		return nil, errors.New("sql store backend requires non-nil *sql.DB")
+	if db == nil || len(vaultKey) != 32 {
+		return nil, errors.New("sql store backend requires non-nil *sql.DB and 32-byte AES-256 key")
 	}
-	if len(vaultKey) != 32 {
-		return nil, errors.New("sql store backend requires 32-byte AES-256 key")
-	}
-	if dialect == "" {
-		dialect = nex.SQLDialectSQLite
-	}
+	dialect = cmp.Or(dialect, nex.SQLDialectSQLite)
 	if dialect == nex.SQLDialectSQLite {
-		// SQLite per-connection PRAGMAs (busy_timeout, synchronous) only hold across the
-		// pool when pinned to a single open connection; this also prevents SQLITE_BUSY in childSQLiteTx.
-		db.SetMaxOpenConns(1)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := applySQLiteWALPragmas(ctx, db); err != nil {
+		if err := configureSQLiteWritePool(db); err != nil {
 			return nil, err
 		}
 	}
-	return &SQLStoreBackend{
-		dialect:      dialect,
-		vaultKey:     append([]byte(nil), vaultKey...),
-		sharedDB:     db,
-		sharedReadDB: readDB,
-		handles:      make(map[string]*swarmDBHandle),
-	}, nil
+	return &SQLStoreBackend{dialect: dialect, vaultKey: slices.Clone(vaultKey), sharedDB: db, sharedReadDB: readDB, handles: make(map[string]*swarmDBHandle)}, nil
 }
 
-// NewSQLiteFileBackend opens SQLite WAL databases backed by driverName (auto-detected from
-// sql.Drivers() when empty: checks "sqlite", "sqlite3", "sqlite_wal"). When dsn is empty,
-// each swarm gets an isolated 0700 directory at <baseDir>/<swarmID>/nexum.db with split
-// writeDB/readDB WAL pools.
+func openSQLPool(driver, dsn string, maxOpen, maxIdle int, idleTime, pingTimeout time.Duration) (*sql.DB, error) {
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("sql.Open(%q): %w", driver, err)
+	}
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	if idleTime > 0 {
+		db.SetConnMaxIdleTime(idleTime)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+	err = db.PingContext(ctx)
+	cancel()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func connIdleForDepth(depth int) time.Duration {
+	if depth > 0 {
+		return sqliteChildConnMaxIdleTime
+	}
+	return 0
+}
+
+func openSQLiteReadPool(driver, dbPath string, depth int, pingTimeout time.Duration) (*sql.DB, error) {
+	readDSN, err := sqliteReadURI(dbPath, depth)
+	if err != nil {
+		return nil, err
+	}
+	maxConns := sqliteRootReadMaxOpenConns
+	if depth > 0 {
+		maxConns = sqliteChildReadMaxOpenConns
+	}
+	return openSQLPool(driver, readDSN, maxConns, maxConns, connIdleForDepth(depth), pingTimeout)
+}
+
 func NewSQLiteFileBackend(baseDir, driverName, dsn string, vaultKey []byte) (*SQLStoreBackend, error) {
 	if len(vaultKey) != 32 {
 		return nil, errors.New("sqlite store backend requires 32-byte AES-256 key")
 	}
-	driver := strings.TrimSpace(driverName)
-	if driver == "" {
-		driver = detectRegisteredDriver([]string{"sqlite", "sqlite3", "sqlite_wal"})
+	driver := cmp.Or(strings.TrimSpace(driverName), detectRegisteredDriver([]string{"sqlite", "sqlite3", "sqlite_wal"}))
+	if driver == "" || !slices.Contains(sql.Drivers(), driver) {
+		return nil, fmt.Errorf("sql driver %q unavailable for %s (available: %v)", driver, EnvSQLDriver, sql.Drivers())
 	}
-	if driver == "" {
-		return nil, fmt.Errorf("NECTERE_STORE_BACKEND=sqlite requested, but no SQLite database/sql driver is registered (available drivers: %v; register a driver or set %s)", sql.Drivers(), EnvSQLDriver)
-	}
-	if !slices.Contains(sql.Drivers(), driver) {
-		return nil, fmt.Errorf("sql driver %q is not registered (available: %v)", driver, sql.Drivers())
-	}
-	b := &SQLStoreBackend{
-		baseDir:  baseDir,
-		driver:   driver,
-		dsn:      strings.TrimSpace(dsn),
-		dialect:  nex.SQLDialectSQLite,
-		vaultKey: append([]byte(nil), vaultKey...),
-		handles:  make(map[string]*swarmDBHandle),
-	}
+	b := &SQLStoreBackend{baseDir: baseDir, driver: driver, dsn: strings.TrimSpace(dsn), dialect: nex.SQLDialectSQLite, vaultKey: slices.Clone(vaultKey), handles: make(map[string]*swarmDBHandle)}
 	if b.dsn != "" {
 		db, err := b.openSQLiteDB(b.dsn)
 		if err != nil {
 			return nil, err
 		}
-		b.sharedDB = db
-		b.ownsSharedDB = true
-		// For file-backed modernc "sqlite" explicit DSNs, also open a dedicated lock-free
-		// read-only WAL pool so read-only queries bypass the single-writer connection.
+		b.sharedDB, b.ownsSharedDB = db, true
 		if b.driver == "sqlite" {
 			if dbPath := sqlitePathFromDSN(b.dsn); dbPath != "" && !strings.EqualFold(dbPath, ":memory:") {
-				if readDSN, rURIErr := sqliteReadURI(dbPath, 0); rURIErr == nil {
-					if rdb, rOpenErr := sql.Open(b.driver, readDSN); rOpenErr == nil {
-						rdb.SetMaxOpenConns(sqliteRootReadMaxOpenConns)
-						rdb.SetMaxIdleConns(sqliteRootReadMaxOpenConns)
-						rCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						if pingErr := rdb.PingContext(rCtx); pingErr == nil {
-							b.sharedReadDB = rdb
-							b.ownsSharedReadDB = true
-						} else {
-							_ = rdb.Close()
-						}
-						rCancel()
-					}
+				if rdb, rErr := openSQLiteReadPool(b.driver, dbPath, 0, 5*time.Second); rErr == nil {
+					b.sharedReadDB, b.ownsSharedReadDB = rdb, true
 				}
 			}
 		}
@@ -1408,15 +1116,6 @@ func detectRegisteredDriver(candidates []string) string {
 	return ""
 }
 
-func applySQLiteWALPragmas(ctx context.Context, db *sql.DB) error {
-	for _, pragma := range SQLiteWALPragmas {
-		if _, err := db.ExecContext(ctx, pragma); err != nil {
-			return fmt.Errorf("apply SQLite pragma %q: %w", pragma, err)
-		}
-	}
-	return nil
-}
-
 func sqliteCachePagesForDepth(depth int) int {
 	if depth > 0 {
 		return sqliteChildCachePages
@@ -1424,7 +1123,7 @@ func sqliteCachePagesForDepth(depth int) int {
 	return sqliteRootCachePages
 }
 
-func sqliteFileURI(dbPath, rawQuery string) (string, error) {
+func sqliteURIWithQuery(dbPath, rawQuery string) (string, error) {
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
 		return "", fmt.Errorf("abs sqlite path %q: %w", dbPath, err)
@@ -1433,26 +1132,13 @@ func sqliteFileURI(dbPath, rawQuery string) (string, error) {
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
 	}
-	u := &url.URL{
-		Scheme:   "file",
-		Path:     slashPath,
-		RawQuery: rawQuery,
-	}
-	return u.String(), nil
+	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: rawQuery}).String(), nil
 }
-
 func sqliteWriteURI(dbPath string, depth int) (string, error) {
-	pages := sqliteCachePagesForDepth(depth)
-	q := fmt.Sprintf("_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)", pages)
-	return sqliteFileURI(dbPath, q)
+	return sqliteURIWithQuery(dbPath, fmt.Sprintf("_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)", sqliteCachePagesForDepth(depth)))
 }
-
 func sqliteReadURI(dbPath string, depth int) (string, error) {
-	pages := sqliteCachePagesForDepth(depth)
-	// Do NOT pass journal_mode or synchronous on readDB: they mutate the DB header
-	// and fail under SQLITE_OPEN_READONLY (mode=ro).
-	q := fmt.Sprintf("mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=query_only(ON)", pages)
-	return sqliteFileURI(dbPath, q)
+	return sqliteURIWithQuery(dbPath, fmt.Sprintf("mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=query_only(ON)", sqliteCachePagesForDepth(depth)))
 }
 
 func (b *SQLStoreBackend) openSQLiteDB(dsn string) (*sql.DB, error) {
@@ -1460,11 +1146,7 @@ func (b *SQLStoreBackend) openSQLiteDB(dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sql.Open(%q, %q): %w", b.driver, dsn, err)
 	}
-	// Single writer pool prevents SQLITE_BUSY lock storms while WAL enables concurrent reads.
-	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := applySQLiteWALPragmas(ctx, db); err != nil {
+	if err := configureSQLiteWritePool(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -1472,82 +1154,36 @@ func (b *SQLStoreBackend) openSQLiteDB(dsn string) (*sql.DB, error) {
 }
 
 func (b *SQLStoreBackend) openPerSwarmPools(swarmID string, depth int) (*sql.DB, *sql.DB, error) {
-	if depth < 0 {
-		depth = 0
-	}
+	depth = max(0, depth)
 	swarmDir := filepath.Join(b.baseDir, swarmID)
-	mode, err := resolveSwarmBackendMode(swarmDir, StoreBackendSQLite)
-	if err != nil {
+	if err := requireSwarmBackendMode(swarmDir, StoreBackendSQLite, "create nexum.db"); err != nil {
 		return nil, nil, err
-	}
-	if mode != StoreBackendSQLite {
-		return nil, nil, fmt.Errorf("refusing to create nexum.db in %q: existing %s backend detected", swarmDir, mode)
 	}
 	if err := os.MkdirAll(swarmDir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("mkdir sqlite swarm dir for %q: %w", swarmID, err)
 	}
 	dbPath := filepath.Join(swarmDir, "nexum.db")
-
-	// Retain applySQLiteWALPragmas via ExecContext for custom / non-"sqlite" drivers.
 	if b.driver != "sqlite" {
 		db, err := b.openSQLiteDB(dbPath)
-		if err != nil {
-			return nil, nil, err
-		}
-		return db, db, nil
+		return db, db, err
 	}
-
 	writeDSN, err := sqliteWriteURI(dbPath, depth)
 	if err != nil {
 		return nil, nil, err
 	}
-	writeDB, err := sql.Open(b.driver, writeDSN)
+	writeDB, err := openSQLPool(b.driver, writeDSN, 1, 1, connIdleForDepth(depth), 10*time.Second)
 	if err != nil {
-		return nil, nil, fmt.Errorf("sql.Open writeDB(%q): %w", b.driver, err)
-	}
-	writeDB.SetMaxOpenConns(1)
-	writeDB.SetMaxIdleConns(1)
-	if depth > 0 {
-		writeDB.SetConnMaxIdleTime(sqliteChildConnMaxIdleTime)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	// Open and ping writeDB FIRST so the DB/WAL/-shm files are created cleanly before readDB opens mode=ro.
-	if err := writeDB.PingContext(ctx); err != nil {
-		_ = writeDB.Close()
-		return nil, nil, fmt.Errorf("ping sqlite writeDB for %q: %w", swarmID, err)
+		return nil, nil, fmt.Errorf("open sqlite writeDB for %q: %w", swarmID, err)
 	}
 	_ = os.Chmod(dbPath, 0o600)
-
-	readDSN, err := sqliteReadURI(dbPath, depth)
+	readDB, err := openSQLiteReadPool(b.driver, dbPath, depth, 10*time.Second)
 	if err != nil {
 		_ = writeDB.Close()
-		return nil, nil, err
-	}
-	readDB, err := sql.Open(b.driver, readDSN)
-	if err != nil {
-		_ = writeDB.Close()
-		return nil, nil, fmt.Errorf("sql.Open readDB(%q): %w", b.driver, err)
-	}
-	if depth > 0 {
-		readDB.SetMaxOpenConns(sqliteChildReadMaxOpenConns)
-		readDB.SetMaxIdleConns(sqliteChildReadMaxOpenConns)
-		readDB.SetConnMaxIdleTime(sqliteChildConnMaxIdleTime)
-	} else {
-		readDB.SetMaxOpenConns(sqliteRootReadMaxOpenConns)
-		readDB.SetMaxIdleConns(sqliteRootReadMaxOpenConns)
-	}
-	if err := readDB.PingContext(ctx); err != nil {
-		_ = readDB.Close()
-		_ = writeDB.Close()
-		return nil, nil, fmt.Errorf("ping sqlite readDB for %q: %w", swarmID, err)
+		return nil, nil, fmt.Errorf("open sqlite readDB for %q: %w", swarmID, err)
 	}
 	return writeDB, readDB, nil
 }
 
-// BindSwarmDBOwner binds swarmID to share ownerSwarmID's SQLite WAL database handle
-// under per_tree layout while keeping Nexum store namespaces isolated per swarmID.
 func (b *SQLStoreBackend) BindSwarmDBOwner(swarmID, ownerSwarmID string) error {
 	if b == nil || swarmID == "" || ownerSwarmID == "" || swarmID == ownerSwarmID {
 		return nil
@@ -1565,10 +1201,9 @@ func (b *SQLStoreBackend) resolveDBOwnerLocked(swarmID string, depth int) (strin
 	if b == nil || swarmID == "" || b.baseDir == "" {
 		return swarmID, depth
 	}
-	if owner, ok := b.dbOwners[swarmID]; ok && owner != "" && owner != swarmID {
+	if owner := b.dbOwners[swarmID]; owner != "" && owner != swarmID {
 		return owner, 0
 	}
-	// Preserve legacy per-swarm DB files when present alongside or without a marker.
 	childDir := filepath.Join(b.baseDir, swarmID)
 	if info, err := os.Stat(filepath.Join(childDir, "nexum.db")); err == nil && !info.IsDir() && info.Size() > 0 {
 		return swarmID, depth
@@ -1583,7 +1218,6 @@ func (b *SQLStoreBackend) resolveDBOwnerLocked(swarmID string, depth int) (strin
 	return swarmID, depth
 }
 
-// OpenHandleCount returns the number of currently open, non-closing per-swarm/per-tree SQLite handles.
 func (b *SQLStoreBackend) OpenHandleCount() int {
 	if b == nil {
 		return 0
@@ -1599,86 +1233,74 @@ func (b *SQLStoreBackend) OpenHandleCount() int {
 	return n
 }
 
-// AcquireSwarmDB acquires a ref-counted SwarmDBLease for swarmID, opening the per-swarm
-// (or owner root-tree under NECTERE_SQLITE_LAYOUT=per_tree) split writeDB/readDB pools lazily.
-// Callers MUST invoke lease.Release() when done.
+func (b *SQLStoreBackend) acquireLiveLeaseLocked(swarmID string, depth int) (*SwarmDBLease, chan struct{}, bool) {
+	if b.closed {
+		return nil, nil, false
+	}
+	if b.sharedDB != nil {
+		return &SwarmDBLease{backend: b, sharedDB: b.sharedDB, sharedReadDB: b.sharedReadDB, dialect: b.dialect, depth: depth}, nil, true
+	}
+	ownerID, _ := b.resolveDBOwnerLocked(swarmID, depth)
+	if h := b.handles[ownerID]; h != nil {
+		if !h.readyDone {
+			return nil, h.ready, false
+		}
+		if h.isLive() {
+			h.inFlight++
+			return &SwarmDBLease{backend: b, handle: h, dialect: b.dialect, depth: h.depth}, nil, true
+		}
+	}
+	return nil, nil, false
+}
+
 func (b *SQLStoreBackend) AcquireSwarmDB(swarmID string, depth int) (*SwarmDBLease, error) {
 	if b == nil {
 		return nil, errors.New("nil SQLStoreBackend")
 	}
-	if depth < 0 {
-		depth = 0
-	}
+	depth = max(0, depth)
 	for {
 		b.mu.Lock()
 		if b.closed {
 			b.mu.Unlock()
 			return nil, errors.New("sql store backend is closed")
 		}
-		if b.sharedDB != nil {
-			shared := b.sharedDB
-			sharedRead := b.sharedReadDB
-			dialect := b.dialect
+		if lease, waitCh, ok := b.acquireLiveLeaseLocked(swarmID, depth); ok {
 			b.mu.Unlock()
-			return &SwarmDBLease{backend: b, sharedDB: shared, sharedReadDB: sharedRead, dialect: dialect, depth: depth}, nil
+			return lease, nil
+		} else if waitCh != nil {
+			b.mu.Unlock()
+			<-waitCh
+			continue
 		}
 		ownerID, openDepth := b.resolveDBOwnerLocked(swarmID, depth)
-		if h, ok := b.handles[ownerID]; ok && h != nil {
-			if !h.readyDone {
-				ch := h.ready
-				b.mu.Unlock()
-				<-ch
-				continue
-			}
-			if !h.closing && !h.closed && h.writeDB != nil {
-				h.inFlight++
-				dialect := b.dialect
-				b.mu.Unlock()
-				return &SwarmDBLease{backend: b, handle: h, dialect: dialect, depth: h.depth}, nil
-			}
+		var dbPath string
+		if b.baseDir != "" && ownerID != "" {
+			dbPath = filepath.Join(b.baseDir, ownerID, "nexum.db")
 		}
-
+		pages := sqliteCachePagesForDepth(openDepth)
 		h := &swarmDBHandle{
-			swarmID:           ownerID,
-			depth:             openDepth,
-			ready:             make(chan struct{}),
-			cachePages:        sqliteCachePagesForDepth(openDepth),
-			defaultCachePages: sqliteCachePagesForDepth(openDepth),
-			pageSizeBytes:     sqliteDefaultPageSizeBytes,
+			swarmID: ownerID, depth: openDepth, dbPath: dbPath, ready: make(chan struct{}),
+			cachePages: pages, defaultCachePages: pages, pageSizeBytes: sqliteDefaultPageSizeBytes, schemaCache: newSQLHandleSchemaCache(),
 		}
 		b.handles[ownerID] = h
 		b.mu.Unlock()
 
 		writeDB, readDB, err := b.openPerSwarmPools(ownerID, openDepth)
-
 		b.mu.Lock()
-		if err != nil {
-			h.openErr = err
-			h.readyDone = true
-			h.closed = true
+		h.writeDB, h.readDB, h.readyDone = writeDB, readDB, true
+		if err != nil || b.closed {
+			h.closing, h.closed = true, true
 			if b.handles[ownerID] == h {
 				delete(b.handles, ownerID)
 			}
 			close(h.ready)
 			b.mu.Unlock()
-			return nil, err
-		}
-		h.writeDB = writeDB
-		h.readDB = readDB
-		h.readyDone = true
-		if b.closed {
-			h.closing = true
-			h.closed = true
-			if b.handles[ownerID] == h {
-				delete(b.handles, ownerID)
+			if err != nil {
+				return nil, err
 			}
-			close(h.ready)
-			b.mu.Unlock()
-			_ = h.closeDBs()
+			_ = h.closeDBsWithMode(false)
 			return nil, errors.New("sql store backend is closed")
 		}
-		// Even if CloseSwarmDB detached h while we were opening, grant this caller its
-		// ref-counted lease so h closes deterministically on lease.Release().
 		h.inFlight = 1
 		dialect := b.dialect
 		close(h.ready)
@@ -1687,54 +1309,47 @@ func (b *SQLStoreBackend) AcquireSwarmDB(swarmID string, depth int) (*SwarmDBLea
 	}
 }
 
-// AcquireExistingSwarmDB acquires a ref-counted lease on swarmID's currently open,
-// non-closing handle (or sharedDB) without opening a new DB. Used by t6a's
-// acquireSwarmStores(ls) to pin the handle backing cached ls.stores.
 func (b *SQLStoreBackend) AcquireExistingSwarmDB(swarmID string) (*SwarmDBLease, bool) {
 	if b == nil {
 		return nil, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
-		return nil, false
-	}
-	if b.sharedDB != nil {
-		return &SwarmDBLease{backend: b, sharedDB: b.sharedDB, sharedReadDB: b.sharedReadDB, dialect: b.dialect}, true
-	}
-	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
-	h, ok := b.handles[ownerID]
-	if !ok || h == nil || !h.readyDone || h.closing || h.closed || h.writeDB == nil {
-		return nil, false
-	}
-	h.inFlight++
-	return &SwarmDBLease{backend: b, handle: h, dialect: b.dialect, depth: h.depth}, true
+	lease, _, ok := b.acquireLiveLeaseLocked(swarmID, 0)
+	return lease, ok
 }
 
-func (b *SQLStoreBackend) releaseHandle(h *swarmDBHandle) error {
+func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() bool) error {
 	if b == nil || h == nil {
 		return nil
 	}
 	b.mu.Lock()
-	if h.inFlight > 0 {
-		h.inFlight--
-	}
-	shouldClose := h.closing && h.inFlight == 0 && !h.closed
+	shouldClose := onLock()
 	if shouldClose {
-		h.closed = true
 		if b.handles[h.swarmID] == h {
 			delete(b.handles, h.swarmID)
+		}
+		shouldClose = h.readyDone && h.inFlight == 0 && !h.closed
+		if shouldClose {
+			h.closed = true
 		}
 	}
 	b.mu.Unlock()
 	if shouldClose {
-		return h.closeDBs()
+		return h.closeDBsWithMode(false)
 	}
 	return nil
 }
 
-// CloseSwarmDB detaches swarmID's per-swarm DB handle and closes its *sql.DB pools
-// once inFlight reaches 0. When b.sharedDB != nil, CloseSwarmDB is a strict no-op.
+func (b *SQLStoreBackend) releaseHandle(h *swarmDBHandle) error {
+	return b.closeRetiredHandle(h, func() bool {
+		if h.inFlight > 0 {
+			h.inFlight--
+		}
+		return h.closing
+	})
+}
+
 func (b *SQLStoreBackend) CloseSwarmDB(swarmID string) error {
 	if b == nil {
 		return nil
@@ -1745,31 +1360,20 @@ func (b *SQLStoreBackend) CloseSwarmDB(swarmID string) error {
 		return nil
 	}
 	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
-	h, ok := b.handles[ownerID]
-	if !ok || h == nil {
-		b.mu.Unlock()
-		return nil
-	}
-	if ownerID != swarmID && h.inFlight > 1 {
-		// Child swarm shares its root tree's SQLite handle with at least one other active
-		// holder (typically the live root); releasing the child's lease decrements inFlight
-		// without detaching the shared handle. If h.inFlight <= 1 (e.g. lazy reopen of a
-		// terminal child after the root closed), detach so release closes & checkpoints cleanly.
-		b.mu.Unlock()
-		return nil
-	}
-	delete(b.handles, ownerID)
-	h.closing = true
-	if !h.readyDone || h.inFlight > 0 || h.closed {
-		b.mu.Unlock()
-		return nil
-	}
-	h.closed = true
+	h := b.handles[ownerID]
 	b.mu.Unlock()
-	return h.closeDBs()
+	if h == nil {
+		return nil
+	}
+	return b.closeRetiredHandle(h, func() bool {
+		if ownerID != swarmID && h.inFlight > 1 {
+			return false
+		}
+		h.closing = true
+		return true
+	})
 }
 
-// HasOpenSwarmDB reports whether swarmID currently has a resident non-closing handle.
 func (b *SQLStoreBackend) HasOpenSwarmDB(swarmID string) bool {
 	if b == nil {
 		return false
@@ -1780,134 +1384,66 @@ func (b *SQLStoreBackend) HasOpenSwarmDB(swarmID string) bool {
 		return true
 	}
 	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
-	h, ok := b.handles[ownerID]
-	return ok && h != nil && h.readyDone && !h.closing && !h.closed
+	h := b.handles[ownerID]
+	return h != nil && h.readyDone && !h.closing && !h.closed
 }
 
-// OpenSwarmStores opens the four encrypted SQL-backed Nexum stores for swarmID at depth 0
-// under isolated per-store namespaces (<swarmID>:goals, :protocols, :coordination, :accords),
-// strictly bound to writeDB.
-func (b *SQLStoreBackend) OpenSwarmStores(swarmID string) (*NexumStores, error) {
-	return b.OpenSwarmStoresWithDepth(swarmID, 0)
+func (b *SQLStoreBackend) OpenSwarmStores(id string) (*NexumStores, error) {
+	return b.OpenSwarmStoresWithDepth(id, 0)
 }
-
-// OpenSwarmStoresWithDepth opens the four encrypted SQL-backed Nexum stores for swarmID
-// using depth-tuned WAL pools, strictly bound to writeDB.
+func (b *SQLStoreBackend) OpenSwarmStoresWithLease(id string, d int) (*NexumStores, *SwarmDBLease, error) {
+	return b.OpenSwarmStoresWithOptions(id, d, ShardedGoalStoreOptions{})
+}
 func (b *SQLStoreBackend) OpenSwarmStoresWithDepth(swarmID string, depth int) (*NexumStores, error) {
 	stores, lease, err := b.OpenSwarmStoresWithLease(swarmID, depth)
-	if err != nil {
-		return nil, err
+	if lease != nil {
+		_ = lease.Release()
 	}
-	_ = lease.Release()
-	return stores, nil
+	return stores, err
 }
 
-// OpenSwarmStoresWithLease opens (or reuses) swarmID's DB handle at depth, keeps a
-// ref-counted SwarmDBLease held for the caller, and wires all four nex.OpenSQL*WithReadDB
-// stores (plus optional ShardedGoalStore) to writeDB + lock-free readDB.
-// The caller MUST invoke lease.Release() when done.
-func (b *SQLStoreBackend) OpenSwarmStoresWithLease(swarmID string, depth int) (*NexumStores, *SwarmDBLease, error) {
-	return b.OpenSwarmStoresWithOptions(swarmID, depth, ShardedGoalStoreOptions{})
-}
-
-// OpenSwarmStoresWithOptions opens (or reuses) swarmID's DB handle at depth with optional
-// per-swarm ShardedGoalStore configuration (via opts or NECTERE_GOAL_STORE=sharded).
-func (b *SQLStoreBackend) OpenSwarmStoresWithOptions(swarmID string, depth int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error) {
+func (b *SQLStoreBackend) acquireCleanDBs(swarmID string, depth int) (string, *SwarmDBLease, *sql.DB, *sql.DB, error) {
 	cleanID := sanitizeSQLNamespacePrefix(swarmID)
 	if cleanID == "" {
-		return nil, nil, fmt.Errorf("invalid swarmID %q for SQLStoreBackend", swarmID)
+		return "", nil, nil, nil, fmt.Errorf("invalid swarmID %q for SQLStoreBackend", swarmID)
 	}
-	useSharded, err := resolveShardedGoalStoreEnabled(opts)
-	if err != nil {
-		return nil, nil, err
-	}
-	var shardCfg nex.ShardedGoalStoreConfig
-	if useSharded {
-		shardCfg, err = resolveShardedGoalStoreConfig(opts.Config)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
 	lease, err := b.AcquireSwarmDB(swarmID, depth)
 	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	writeDB, readDB := lease.WriteDB(), lease.ReadDB()
+	if readDB == writeDB {
+		readDB = nil
+	}
+	return cleanID, lease, writeDB, readDB, nil
+}
+
+func (b *SQLStoreBackend) OpenSwarmStoresWithOptions(swarmID string, depth int, opts ShardedGoalStoreOptions) (*NexumStores, *SwarmDBLease, error) {
+	useSharded, shardCfg, err := resolveShardedGoalOpts(opts)
+	if err != nil {
 		return nil, nil, err
 	}
-	writeDB := lease.WriteDB()
-	readDB := lease.ReadDB()
-	var nexReadDB *sql.DB
-	if readDB != nil && readDB != writeDB {
-		nexReadDB = readDB
+	cleanID, lease, writeDB, nexReadDB, err := b.acquireCleanDBs(swarmID, depth)
+	if err != nil {
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
-	goals, err := nex.OpenSQLGoalStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cleanID+":goals", b.vaultKey)
+	stores, err := (nexumStoreOpener{cleanID: cleanID, ctx: ctx, write: writeDB, read: nexReadDB, dialect: b.dialect, key: b.vaultKey}).
+		open(useSharded, cmp.Or(strings.TrimSpace(opts.Namespace), cleanID+":sharded_goals"), shardCfg)
 	if err != nil {
 		_ = lease.Release()
-		return nil, nil, fmt.Errorf("open sql goal store: %w", err)
+		return nil, nil, fmt.Errorf("open sql %w", err)
 	}
-	protocols, err := nex.OpenSQLProtocolStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cleanID+":protocols", b.vaultKey)
-	if err != nil {
-		_ = lease.Release()
-		return nil, nil, fmt.Errorf("open sql protocol store: %w", err)
-	}
-	coord, err := nex.OpenSQLCoordinationStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cleanID+":coordination", b.vaultKey, goals, protocols)
-	if err != nil {
-		_ = lease.Release()
-		return nil, nil, fmt.Errorf("open sql coordination store: %w", err)
-	}
-	accords, err := nex.OpenSQLAccordStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cleanID+":accords", b.vaultKey)
-	if err != nil {
-		_ = lease.Release()
-		return nil, nil, fmt.Errorf("open sql accord store: %w", err)
-	}
-	var shardedGoals *nex.ShardedGoalStore
-	if useSharded {
-		ns := strings.TrimSpace(opts.Namespace)
-		if ns == "" {
-			ns = cleanID + ":sharded_goals"
-		}
-		shardedGoals, err = nex.OpenSQLShardedGoalStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, ns, b.vaultKey, shardCfg)
-		if err != nil {
-			_ = lease.Release()
-			return nil, nil, fmt.Errorf("open sql sharded goal store: %w", err)
-		}
-	}
-	stores := &NexumStores{
-		Goals:        goals,
-		ShardedGoals: shardedGoals,
-		Protocols:    protocols,
-		Coordination: coord,
-		Accords:      accords,
-	}
-	applyNexumCacheBudgetFromEnv(stores)
 	return stores, lease, nil
 }
 
-// OpenSQLContractStore opens an encrypted Nexum contract *nex.Store via
-// nex.OpenSQLStoreWithReadDB using swarmID's writeDB and optional lock-free readDB pool.
-// Callers MUST invoke lease.Release() when done.
 func (b *SQLStoreBackend) OpenSQLContractStore(ctx context.Context, swarmID, namespace string) (*nex.Store, *SwarmDBLease, error) {
-	cleanID := sanitizeSQLNamespacePrefix(swarmID)
-	if cleanID == "" {
-		return nil, nil, fmt.Errorf("invalid swarmID %q for SQLStoreBackend", swarmID)
-	}
-	cleanNS := sanitizeSQLNamespacePrefix(namespace)
-	if cleanNS == "" {
-		cleanNS = cleanID + ":contracts"
-	}
-	lease, err := b.AcquireSwarmDB(swarmID, 0)
+	cleanID, lease, writeDB, nexReadDB, err := b.acquireCleanDBs(swarmID, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	writeDB := lease.WriteDB()
-	readDB := lease.ReadDB()
-	var nexReadDB *sql.DB
-	if readDB != nil && readDB != writeDB {
-		nexReadDB = readDB
-	}
-	st, err := nex.OpenSQLStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cleanNS, b.vaultKey)
+	st, err := nex.OpenSQLStoreWithReadDB(ctx, writeDB, nexReadDB, b.dialect, cmp.Or(sanitizeSQLNamespacePrefix(namespace), cleanID+":contracts"), b.vaultKey)
 	if err != nil {
 		_ = lease.Release()
 		return nil, nil, fmt.Errorf("open sql contract store: %w", err)
@@ -1915,8 +1451,6 @@ func (b *SQLStoreBackend) OpenSQLContractStore(ctx context.Context, swarmID, nam
 	return st, lease, nil
 }
 
-// Close closes any *sql.DB handles owned by SQLStoreBackend (deferring any handle
-// with active inFlight leases until its final Release()).
 func (b *SQLStoreBackend) Close() error {
 	if b == nil {
 		return nil
@@ -1926,124 +1460,56 @@ func (b *SQLStoreBackend) Close() error {
 	var toClose []*swarmDBHandle
 	for id, h := range b.handles {
 		delete(b.handles, id)
-		if h == nil {
-			continue
-		}
-		h.closing = true
-		if h.readyDone && h.inFlight == 0 && !h.closed {
-			h.closed = true
-			toClose = append(toClose, h)
+		if h != nil {
+			h.closing = true
+			if h.readyDone && h.inFlight == 0 && !h.closed {
+				h.closed = true
+				toClose = append(toClose, h)
+			}
 		}
 	}
 	var shared, sharedRead *sql.DB
 	if b.ownsSharedDB && b.sharedDB != nil {
-		shared = b.sharedDB
-		b.sharedDB = nil
+		shared, b.sharedDB = b.sharedDB, nil
 	}
 	if b.ownsSharedReadDB && b.sharedReadDB != nil {
-		sharedRead = b.sharedReadDB
-		b.sharedReadDB = nil
+		sharedRead, b.sharedReadDB = b.sharedReadDB, nil
 	}
 	b.mu.Unlock()
 
 	var firstErr error
 	for _, h := range toClose {
-		if err := h.closeDBs(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = cmp.Or(firstErr, h.closeDBsWithMode(true))
 	}
-	if sharedRead != nil && sharedRead != shared {
-		if err := sharedRead.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if shared != nil {
-		if err := shared.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return cmp.Or(firstErr, closeNonNilDBs(true, sharedRead, shared))
 }
 
 func sanitizeSQLNamespacePrefix(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "/", "-"))
-	if len(s) > 100 {
-		s = s[:100]
+	if s = strings.TrimSpace(strings.ReplaceAll(s, "/", "-")); len(s) > 100 {
+		return s[:100]
 	}
 	return s
 }
 
 // --- Ref-counted per-swarm NexumStores & Option B3 global LRA cache rebalancer ---
 
-func (m *Manager) nowForCache() time.Time {
-	if m != nil && m.cacheClockNow != nil {
-		return m.cacheClockNow()
-	}
-	return time.Now()
-}
-
-// acquireSwarmStores returns a ref-counted handle to ls's NexumStores and optional
-// sqlStateStore without ever acquiring Manager.mu or ls.mu (leaf lock ls.storesMu only).
-// If stores are not yet hydrated or were previously released (e.g., terminal child swarm),
-// they are lazily opened outside ls.storesMu. Callers MUST invoke the returned release fn.
-func (m *Manager) acquireSwarmStores(ls *liveSwarm) (*NexumStores, *sqlStateStore, func(), error) {
-	if m == nil || ls == nil {
-		return nil, nil, nil, errors.New("acquireSwarmStores: nil manager or swarm")
-	}
-	ls.storesMu.Lock()
-	if ls.stores != nil {
-		ls.storesRefs++
-		stores := ls.stores
-		sqlSt := ls.sqlState
-		ls.storesMu.Unlock()
-		return stores, sqlSt, m.makeStoreReleaseFn(ls, stores, true), nil
-	}
-	ls.storesMu.Unlock()
-
-	// Lazy open / reopen outside all locks.
-	stores, lease, err := openSwarmStoresWithLeaseAtDepth(m.backend, ls.swarmID, ls.depth)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	capBytes := m.nexumCacheBytesPerSwarm
-	if capBytes != 0 {
-		applyNexumCacheBudget(stores, capBytes)
-	}
-
-	ls.storesMu.Lock()
-	if ls.stores != nil {
-		// Another goroutine raced and installed resident stores.
-		ls.storesRefs++
-		existing := ls.stores
-		sqlSt := ls.sqlState
-		ls.storesMu.Unlock()
-		_ = stores.Close()
-		if lease != nil {
-			_ = lease.Release()
+func (m *Manager) snapshotLiveSwarms() []*liveSwarm {
+	m.mu.RLock()
+	swarms := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil {
+			swarms = append(swarms, ls)
 		}
-		return existing, sqlSt, m.makeStoreReleaseFn(ls, existing, true), nil
 	}
-	ls.stores = stores
-	ls.storesLease = lease
-	if !ls.active.Load() {
-		// Lazily reopened terminal swarms (e.g. post-finish verify/UI reads) must release
-		// their SQLite handles as soon as in-flight store references drop back to zero.
-		ls.releaseOnIdle = true
-	}
-	if capBytes > 0 {
-		ls.storesCapBytes = capBytes
-	} else {
-		ls.storesCapBytes = 0
-	}
-	ls.storesRefs++
-	sqlSt := ls.sqlState
-	ls.storesMu.Unlock()
-	return stores, sqlSt, m.makeStoreReleaseFn(ls, stores, true), nil
+	m.mu.RUnlock()
+	return swarms
 }
 
-// tryAcquireResidentStores acquires a ref-counted handle ONLY if ls.stores is
-// already resident in memory (never reopening terminal or unhydrated swarms).
 func (m *Manager) tryAcquireResidentStores(ls *liveSwarm) (*NexumStores, *sqlStateStore, func(), bool) {
+	return m.acquireResident(ls, false)
+}
+
+func (m *Manager) acquireResident(ls *liveSwarm, triggerRebalance bool) (*NexumStores, *sqlStateStore, func(), bool) {
 	if m == nil || ls == nil {
 		return nil, nil, nil, false
 	}
@@ -2053,70 +1519,88 @@ func (m *Manager) tryAcquireResidentStores(ls *liveSwarm) (*NexumStores, *sqlSta
 		return nil, nil, nil, false
 	}
 	ls.storesRefs++
-	stores := ls.stores
+	stores, sqlSt := ls.stores, ls.sqlState
+	ls.storesMu.Unlock()
+	return stores, sqlSt, m.makeStoreReleaseFn(ls, stores, triggerRebalance), true
+}
+
+func (m *Manager) acquireSwarmStores(ls *liveSwarm) (*NexumStores, *sqlStateStore, func(), error) {
+	if m == nil || ls == nil {
+		return nil, nil, nil, errors.New("acquireSwarmStores: nil manager or swarm")
+	}
+	if stores, sqlSt, rel, ok := m.acquireResident(ls, true); ok {
+		return stores, sqlSt, rel, nil
+	}
+	stores, lease, err := openSwarmStoresWithLeaseAtDepth(m.backend, ls.swarmID, ls.depth)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if capBytes := m.nexumCacheBytesPerSwarm; capBytes != 0 {
+		applyNexumCacheBudget(stores, capBytes)
+	}
+	ls.storesMu.Lock()
+	if ls.stores != nil {
+		ls.storesRefs++
+		existing, sqlSt := ls.stores, ls.sqlState
+		ls.storesMu.Unlock()
+		_ = closeStoresLease(stores, lease)
+		return existing, sqlSt, m.makeStoreReleaseFn(ls, existing, true), nil
+	}
+	ls.stores, ls.storesLease, ls.storesCapBytes = stores, lease, max(int64(0), m.nexumCacheBytesPerSwarm)
+	if !ls.active.Load() {
+		ls.releaseOnIdle = true
+	}
+	ls.storesRefs++
 	sqlSt := ls.sqlState
 	ls.storesMu.Unlock()
-	return stores, sqlSt, m.makeStoreReleaseFn(ls, stores, false), true
+	return stores, sqlSt, m.makeStoreReleaseFn(ls, stores, true), nil
+}
+
+func closeDetachedStores(m *Manager, ls *liveSwarm, stores *NexumStores, lease *SwarmDBLease) error {
+	err := closeStoresLease(stores, lease)
+	if prev := ls.lastCheckedCacheBytes.Swap(0); prev != 0 {
+		adjustManagerCacheTotal(m, -prev)
+	}
+	return err
+}
+
+func detachResidentStoresLocked(m *Manager, ls *liveSwarm) (*NexumStores, *SwarmDBLease) {
+	lease, stores := ls.storesLease, ls.stores
+	ls.storesLease, ls.stores, ls.storesClosing, ls.storesCapBytes = nil, nil, false, 0
+	if lease != nil {
+		_ = closeBackendSwarmDB(m.backend, ls.swarmID)
+	}
+	return stores, lease
 }
 
 func (m *Manager) makeStoreReleaseFn(ls *liveSwarm, stores *NexumStores, triggerRebalance bool) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			var leaseToRelease *SwarmDBLease
 			var storesToClose *NexumStores
-			closedNow := false
-
+			var leaseToRelease *SwarmDBLease
 			ls.storesMu.Lock()
 			if ls.storesRefs > 0 {
 				ls.storesRefs--
 			}
-			if (ls.storesClosing || ls.releaseOnIdle) && ls.storesRefs == 0 {
-				leaseToRelease = ls.storesLease
-				storesToClose = ls.stores
-				ls.storesLease = nil
-				ls.stores = nil
-				ls.storesClosing = false
-				ls.storesCapBytes = 0
-				closedNow = true
-				if leaseToRelease != nil {
-					// Detach handle from SQLStoreBackend while leaseToRelease keeps
-					// h.inFlight >= 1 (zero I/O under lock; prevents racing new opens).
-					_ = closeBackendSwarmDB(m.backend, ls.swarmID)
-				}
+			closedNow := (ls.storesClosing || ls.releaseOnIdle) && ls.storesRefs == 0
+			if closedNow {
+				storesToClose, leaseToRelease = detachResidentStoresLocked(m, ls)
 			}
 			ls.storesMu.Unlock()
-
-			if storesToClose != nil {
-				_ = storesToClose.Close()
-			}
-			if leaseToRelease != nil {
-				_ = leaseToRelease.Release()
-			}
 			if closedNow {
-				ls.lastCheckedCacheBytes.Store(0)
-				return
-			}
-			if triggerRebalance {
+				_ = closeDetachedStores(m, ls, storesToClose, leaseToRelease)
+			} else if triggerRebalance {
 				m.maybeTriggerCacheRebalance(ls, stores)
 			}
 		})
 	}
 }
 
-// markSwarmStoresClosing marks ls's NexumStores for release: if no callers hold an
-// in-flight acquireSwarmStores reference, it immediately nils ls.stores, detaches the
-// SQLite handle via CloseSwarmDB, and closes the underlying *sql.DB pools outside locks.
-// If in-flight references exist, closing is deferred until the final release() drops
-// storesRefs to 0. Subsequent acquireSwarmStores calls lazily reopen and release on idle.
 func (m *Manager) markSwarmStoresClosing(ls *liveSwarm) error {
 	if m == nil || ls == nil {
 		return nil
 	}
-	var leaseToRelease *SwarmDBLease
-	var storesToClose *NexumStores
-	callCloseNoLease := false
-
 	ls.storesMu.Lock()
 	ls.releaseOnIdle = true
 	if ls.storesRefs > 0 {
@@ -2124,43 +1608,36 @@ func (m *Manager) markSwarmStoresClosing(ls *liveSwarm) error {
 		ls.storesMu.Unlock()
 		return nil
 	}
-	leaseToRelease = ls.storesLease
-	storesToClose = ls.stores
-	ls.storesLease = nil
-	ls.stores = nil
-	ls.storesClosing = false
-	ls.storesCapBytes = 0
-	if leaseToRelease != nil {
-		_ = closeBackendSwarmDB(m.backend, ls.swarmID)
-	} else {
-		callCloseNoLease = true
-	}
+	storesToClose, leaseToRelease := detachResidentStoresLocked(m, ls)
 	ls.storesMu.Unlock()
-
-	ls.lastCheckedCacheBytes.Store(0)
-	var firstErr error
-	if storesToClose != nil {
-		if err := storesToClose.Close(); err != nil {
-			firstErr = err
-		}
+	err := closeDetachedStores(m, ls, storesToClose, leaseToRelease)
+	if leaseToRelease == nil {
+		err = cmp.Or(err, closeBackendSwarmDB(m.backend, ls.swarmID))
 	}
-	if leaseToRelease != nil {
-		if err := leaseToRelease.Release(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		return firstErr
-	}
-	if callCloseNoLease {
-		if err := closeBackendSwarmDB(m.backend, ls.swarmID); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return err
 }
 
-// maybeTriggerCacheRebalance schedules an asynchronous global LRA cache rebalance
-// (debounced via atomic.Bool) whenever a swarm's cached plaintext + SQLite page-cache
-// bytes grow by at least cacheRebalanceGrowthBytes (8 MiB) since its last check.
+type managerCacheTracker struct{ approxBytes, trimmedCount atomic.Int64 }
+
+var managerCacheTrackers sync.Map // map[*Manager]*managerCacheTracker
+
+func getManagerCacheTracker(m *Manager) *managerCacheTracker {
+	return loadOrInitSyncMap(&managerCacheTrackers, m, func() *managerCacheTracker { return &managerCacheTracker{} })
+}
+
+func adjustManagerCacheTotal(m *Manager, delta int64) {
+	t := getManagerCacheTracker(m)
+	if delta == 0 || t == nil {
+		return
+	}
+	for {
+		cur := t.approxBytes.Load()
+		if t.approxBytes.CompareAndSwap(cur, max(int64(0), cur+delta)) {
+			return
+		}
+	}
+}
+
 func (m *Manager) maybeTriggerCacheRebalance(ls *liveSwarm, stores *NexumStores) {
 	if m == nil || ls == nil || stores == nil || m.nexumTotalCacheCapBytes <= 0 || m.closing.Load() {
 		return
@@ -2168,18 +1645,23 @@ func (m *Manager) maybeTriggerCacheRebalance(ls *liveSwarm, stores *NexumStores)
 	ls.storesMu.Lock()
 	lease := ls.storesLease
 	ls.storesMu.Unlock()
-	st := stores.StatsWithLeaseCached(ls.swarmID, lease)
-	curBytes := st.CombinedCacheBytes
+	curBytes := stores.StatsWithLeaseCached(ls.swarmID, lease).CombinedCacheBytes
 	prev := ls.lastCheckedCacheBytes.Load()
 	if curBytes < prev {
-		ls.lastCheckedCacheBytes.CompareAndSwap(prev, curBytes)
+		if ls.lastCheckedCacheBytes.CompareAndSwap(prev, curBytes) {
+			adjustManagerCacheTotal(m, curBytes-prev)
+		}
 		return
 	}
-	if curBytes-prev < cacheRebalanceGrowthBytes {
+	if curBytes-prev < cacheRebalanceGrowthBytes || !ls.lastCheckedCacheBytes.CompareAndSwap(prev, curBytes) {
 		return
 	}
-	if !ls.lastCheckedCacheBytes.CompareAndSwap(prev, curBytes) {
-		return
+	adjustManagerCacheTotal(m, curBytes-prev)
+	if tracker := getManagerCacheTracker(m); tracker != nil {
+		approxTotal, hasTrimmed := tracker.approxBytes.Load(), tracker.trimmedCount.Load() > 0
+		if approxTotal <= m.nexumTotalCacheCapBytes && (!hasTrimmed || approxTotal > m.nexumTotalCacheCapBytes*80/100) {
+			return
+		}
 	}
 	if !m.rebalanceInFlight.CompareAndSwap(false, true) {
 		return
@@ -2192,7 +1674,6 @@ func (m *Manager) maybeTriggerCacheRebalance(ls *liveSwarm, stores *NexumStores)
 	}()
 }
 
-// SwarmCacheStats returns Nexum plaintext + SQLite page-cache accounting for swarmID.
 func (m *Manager) SwarmCacheStats(swarmID string) SwarmStoreStats {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || ls == nil {
@@ -2209,47 +1690,151 @@ func (m *Manager) SwarmCacheStats(swarmID string) SwarmStoreStats {
 	return stores.StatsWithLease(swarmID, lease)
 }
 
-// DaemonCacheStats returns live daemon-wide Nexum plaintext cache bytes, deduplicated
-// SQLite page-cache bytes, and their combined sum across resident swarms.
-func (m *Manager) DaemonCacheStats() (nexumBytes int64, sqliteBytes int64, combinedBytes int64) {
-	if m == nil {
-		return 0, 0, 0
-	}
-	m.mu.RLock()
-	swarms := make([]*liveSwarm, 0, len(m.swarms))
-	for _, ls := range m.swarms {
-		if ls != nil {
-			swarms = append(swarms, ls)
-		}
-	}
-	m.mu.RUnlock()
+type cacheItem struct {
+	ls                             *liveSwarm
+	stores                         *NexumStores
+	lease                          *SwarmDBLease
+	handle                         *swarmDBHandle
+	release                        func()
+	swarmID                        string
+	depth                          int
+	lastAct, cur, capB, def, floor int64
+}
 
-	seenHandles := make(map[*swarmDBHandle]struct{})
+func (m *Manager) collectResidentCacheState(defaultCap int64) (entries, sqlItems []*cacheItem, nexumSum, sqliteSum int64) {
+	swarms := m.snapshotLiveSwarms()
+	entries, sqlItems = make([]*cacheItem, 0, len(swarms)), make([]*cacheItem, 0, len(swarms))
+	seenHandles := make(map[*swarmDBHandle]int, len(swarms))
 	for _, ls := range swarms {
 		stores, _, rel, ok := m.tryAcquireResidentStores(ls)
 		if !ok {
 			continue
 		}
-		nexumBytes += stores.Stats(ls.swarmID).Total.CacheBytes
 		ls.storesMu.Lock()
-		lease := ls.storesLease
+		capB, lease := cmp.Or(ls.storesCapBytes, defaultCap), ls.storesLease
 		ls.storesMu.Unlock()
+		curB, lastAct := stores.Stats(ls.swarmID).Total.CacheBytes, ls.lastActivityUnixNano.Load()
+		nexumSum += curB
+		entries = append(entries, &cacheItem{ls: ls, stores: stores, lease: lease, release: rel, swarmID: ls.swarmID, depth: ls.depth, lastAct: lastAct, cur: curB, capB: capB, def: defaultCap})
 		if lease != nil && lease.handle != nil {
-			if _, seen := seenHandles[lease.handle]; !seen {
-				seenHandles[lease.handle] = struct{}{}
-				est, _, _ := lease.PageCacheStats()
-				sqliteBytes += est
+			if idx, exists := seenHandles[lease.handle]; !exists {
+				est, capSQL, conns := lease.PageCacheStats()
+				var defSQL int64
+				if conns > 0 && defaultCap > 0 {
+					lease.handle.cacheMu.Lock()
+					_, defPages := lease.handle.ensureCachePagesLocked()
+					ps := lease.handle.pageSizeBytes
+					lease.handle.cacheMu.Unlock()
+					defSQL = sqliteCachePagesToBytes(defPages, ps) * int64(conns)
+				}
+				seenHandles[lease.handle] = len(sqlItems)
+				sqlItems = append(sqlItems, &cacheItem{
+					handle: lease.handle, swarmID: ls.swarmID, depth: ls.depth, lastAct: lastAct,
+					cur: est, capB: capSQL, def: defSQL, floor: -int64(sqliteMinCachePages) * 1024 * int64(max(1, conns)),
+				})
+				sqliteSum += est
+			} else if lastAct > sqlItems[idx].lastAct {
+				sqlItems[idx].lastAct = lastAct
 			}
 		}
-		rel()
 	}
-	return nexumBytes, sqliteBytes, nexumBytes + sqliteBytes
+	return entries, sqlItems, nexumSum, sqliteSum
 }
 
-// rebalanceNexumCaches enforces the soft daemon-wide Nexum plaintext + SQLite page-cache
-// ceiling (Option B3, Plan §3.5) with a dynamic eviction floor, LRA ordering, measured
-// post-eviction delta accounting, and 80%/60s hysteresis restoration.
-// Safe to call concurrently; never holds Manager.mu or ls.mu during eviction.
+func (m *Manager) DaemonCacheStats() (nexumBytes, sqliteBytes, combinedBytes int64) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	entries, _, nexSum, sqlSum := m.collectResidentCacheState(0)
+	for _, e := range entries {
+		e.release()
+	}
+	return nexSum, sqlSum, nexSum + sqlSum
+}
+
+func setCacheItemBudget(it *cacheItem, target int64, clamp bool, totalCap, usedSum int64) int64 {
+	if it.handle != nil {
+		newEst, newCap := it.handle.applyPageCacheBudget(target)
+		delta := max(int64(0), it.cur-newEst)
+		it.cur, it.capB = newEst, newCap
+		return delta
+	}
+	applyNexumCacheBudget(it.stores, target)
+	var delta int64
+	if clamp {
+		post := it.stores.Stats(it.swarmID).Total.CacheBytes
+		if post >= it.cur && target > it.floor && usedSum > totalCap {
+			target = it.floor
+			applyNexumCacheBudget(it.stores, target)
+			post = it.stores.Stats(it.swarmID).Total.CacheBytes
+		}
+		delta, it.cur = max(int64(0), it.cur-post), post
+	}
+	it.capB = target
+	it.ls.storesMu.Lock()
+	if it.ls.stores == it.stores {
+		it.ls.storesCapBytes = target
+	}
+	it.ls.storesMu.Unlock()
+	if clamp {
+		it.ls.lastCheckedCacheBytes.Store(it.stores.StatsWithLease(it.swarmID, it.lease).CombinedCacheBytes)
+	}
+	return delta
+}
+
+func trimCacheItems(items []*cacheItem, totalCap int64, sum *int64) bool {
+	if *sum <= totalCap || len(items) == 0 {
+		return false
+	}
+	slices.SortFunc(items, func(a, b *cacheItem) int {
+		return cmp.Or(cmp.Compare(a.lastAct, b.lastAct), cmp.Compare(b.depth, a.depth), cmp.Compare(b.cur, a.cur), cmp.Compare(a.swarmID, b.swarmID))
+	})
+	trimmed := false
+	for _, it := range items {
+		if *sum <= totalCap {
+			break
+		}
+		if it.cur <= it.floor && it.capB <= it.floor {
+			continue
+		}
+		excess := *sum - totalCap
+		target := max(it.floor, it.cur-excess)
+		if target >= it.capB {
+			target = max(it.floor, it.capB-excess)
+		}
+		if target >= it.capB && it.cur <= it.floor {
+			continue
+		}
+		*sum -= setCacheItemBudget(it, target, true, totalCap, *sum)
+		trimmed = true
+	}
+	return trimmed
+}
+
+func restoreCacheItems(items []*cacheItem, totalCap, usedSum int64) {
+	var totalDeficit int64
+	for _, it := range items {
+		if it.def > 0 && it.capB < it.def {
+			totalDeficit += it.def - it.capB
+		}
+	}
+	if headroom := totalCap - usedSum; totalDeficit > 0 && headroom > 0 {
+		for _, it := range items {
+			if it.def <= 0 || it.capB >= it.def {
+				continue
+			}
+			deficit := it.def - it.capB
+			grow := deficit
+			if headroom < totalDeficit {
+				grow = int64((float64(headroom) * float64(deficit)) / float64(totalDeficit))
+			}
+			if newCap := min(it.def, it.capB+grow); grow > 0 && newCap > it.capB {
+				setCacheItemBudget(it, newCap, false, totalCap, usedSum)
+			}
+		}
+	}
+}
+
 func (m *Manager) rebalanceNexumCaches() {
 	if m == nil || m.nexumTotalCacheCapBytes <= 0 || m.nexumCacheBytesPerSwarm < 0 {
 		return
@@ -2257,318 +1842,52 @@ func (m *Manager) rebalanceNexumCaches() {
 	m.rebalanceMu.Lock()
 	defer m.rebalanceMu.Unlock()
 
-	totalCap := m.nexumTotalCacheCapBytes
-	defaultPerSwarmCap := m.nexumCacheBytesPerSwarm
-	if defaultPerSwarmCap <= 0 {
-		defaultPerSwarmCap = int64(DefaultNexumCacheMB) << 20
-	}
-
-	m.mu.RLock()
-	swarms := make([]*liveSwarm, 0, len(m.swarms))
-	for _, ls := range m.swarms {
-		if ls != nil {
-			swarms = append(swarms, ls)
-		}
-	}
-	m.mu.RUnlock()
-
-	type cacheSnapshot struct {
-		ls       *liveSwarm
-		stores   *NexumStores
-		lease    *SwarmDBLease
-		release  func()
-		depth    int
-		lastAct  int64
-		curBytes int64
-		capBytes int64
-	}
-	type sqliteHandleSnapshot struct {
-		handle     *swarmDBHandle
-		swarmID    string
-		depth      int
-		lastAct    int64
-		estBytes   int64
-		capBytes   int64
-		defaultCap int64
-		openConns  int
-	}
-	entries := make([]cacheSnapshot, 0, len(swarms))
-	sqliteHandles := make([]sqliteHandleSnapshot, 0, len(swarms))
-	seenHandles := make(map[*swarmDBHandle]int, len(swarms))
+	totalCap, defaultCap := m.nexumTotalCacheCapBytes, cmp.Or(m.nexumCacheBytesPerSwarm, int64(DefaultNexumCacheMB)<<20)
+	entries, sqlItems, nexumSum, sqliteSum := m.collectResidentCacheState(defaultCap)
 	defer func() {
+		if m.closing.Load() {
+			managerCacheTrackers.Delete(m)
+		} else if tracker := getManagerCacheTracker(m); tracker != nil {
+			var finalCombined, trimmedCnt int64
+			for _, list := range [2][]*cacheItem{entries, sqlItems} {
+				for _, it := range list {
+					finalCombined += it.cur
+					if it.def > 0 && it.capB < it.def {
+						trimmedCnt++
+					}
+				}
+			}
+			tracker.approxBytes.Store(finalCombined)
+			tracker.trimmedCount.Store(trimmedCnt)
+		}
 		for _, e := range entries {
 			if e.release != nil {
 				e.release()
 			}
 		}
 	}()
-
-	var nexumSum int64
-	var sqliteSum int64
-	for _, ls := range swarms {
-		stores, _, rel, ok := m.tryAcquireResidentStores(ls)
-		if !ok {
-			continue
-		}
-		st := stores.Stats(ls.swarmID)
-		ls.storesMu.Lock()
-		capB := ls.storesCapBytes
-		lease := ls.storesLease
-		ls.storesMu.Unlock()
-		if capB <= 0 {
-			capB = defaultPerSwarmCap
-		}
-		curB := st.Total.CacheBytes
-		lastAct := ls.lastActivityUnixNano.Load()
-		nexumSum += curB
-		entries = append(entries, cacheSnapshot{
-			ls:       ls,
-			stores:   stores,
-			lease:    lease,
-			release:  rel,
-			depth:    ls.depth,
-			lastAct:  lastAct,
-			curBytes: curB,
-			capBytes: capB,
-		})
-		if lease != nil && lease.handle != nil {
-			if idx, exists := seenHandles[lease.handle]; !exists {
-				est, capSQL, conns := lease.PageCacheStats()
-				defSQL := lease.handle.defaultPageCacheCapBytes()
-				seenHandles[lease.handle] = len(sqliteHandles)
-				sqliteHandles = append(sqliteHandles, sqliteHandleSnapshot{
-					handle:     lease.handle,
-					swarmID:    ls.swarmID,
-					depth:      ls.depth,
-					lastAct:    lastAct,
-					estBytes:   est,
-					capBytes:   capSQL,
-					defaultCap: defSQL,
-					openConns:  conns,
-				})
-				sqliteSum += est
-			} else if lastAct > sqliteHandles[idx].lastAct {
-				// Keep the newest activity timestamp across shared per_tree handles.
-				sqliteHandles[idx].lastAct = lastAct
-			}
-		}
-	}
 	if len(entries) == 0 {
 		return
 	}
-
 	floorBytes := computeDynamicCacheFloor(totalCap, len(entries))
-	now := m.nowForCache()
-	combinedSum := nexumSum + sqliteSum
-	trimmedAny := false
-
-	// Phase 1: Reclaim SQLite page cache via PRAGMA cache_size + shrink_memory on LRA handles
-	// whenever combined Nexum + SQLite cache exceeds daemon totalCap.
-	if combinedSum > totalCap && sqliteSum > 0 && len(sqliteHandles) > 0 {
-		sort.Slice(sqliteHandles, func(i, j int) bool {
-			if sqliteHandles[i].lastAct != sqliteHandles[j].lastAct {
-				return sqliteHandles[i].lastAct < sqliteHandles[j].lastAct
-			}
-			if sqliteHandles[i].depth != sqliteHandles[j].depth {
-				return sqliteHandles[i].depth > sqliteHandles[j].depth
-			}
-			if sqliteHandles[i].estBytes != sqliteHandles[j].estBytes {
-				return sqliteHandles[i].estBytes > sqliteHandles[j].estBytes
-			}
-			return sqliteHandles[i].swarmID < sqliteHandles[j].swarmID
-		})
-		for i := range sqliteHandles {
-			if combinedSum <= totalCap {
-				break
-			}
-			sh := &sqliteHandles[i]
-			conns := sh.openConns
-			if conns < 1 {
-				conns = 1
-			}
-			sqlFloor := -int64(sqliteMinCachePages) * 1024 * int64(conns)
-			if sh.estBytes <= sqlFloor && sh.capBytes <= sqlFloor {
-				continue
-			}
-			excess := combinedSum - totalCap
-			target := sh.estBytes - excess
-			if target < sqlFloor {
-				target = sqlFloor
-			}
-			if target >= sh.capBytes && sh.capBytes > sqlFloor {
-				target = sh.capBytes - excess
-				if target < sqlFloor {
-					target = sqlFloor
-				}
-			}
-			newEst, newCap := sh.handle.applyPageCacheBudget(target)
-			delta := sh.estBytes - newEst
-			if delta > 0 {
-				sqliteSum -= delta
-				combinedSum -= delta
-			}
-			sh.estBytes = newEst
-			sh.capBytes = newCap
-			trimmedAny = true
-		}
+	for _, e := range entries {
+		e.floor = floorBytes
 	}
-
-	// Phase 2: Rebalance Nexum Go plaintext cache when nexumSum exceeds totalCap.
-	if nexumSum > totalCap {
-		// LRA ascending; ties break by deeper Depth, then larger CacheBytes, then swarmID.
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].lastAct != entries[j].lastAct {
-				return entries[i].lastAct < entries[j].lastAct
-			}
-			if entries[i].depth != entries[j].depth {
-				return entries[i].depth > entries[j].depth
-			}
-			if entries[i].curBytes != entries[j].curBytes {
-				return entries[i].curBytes > entries[j].curBytes
-			}
-			return entries[i].ls.swarmID < entries[j].ls.swarmID
-		})
-
-		for i := range entries {
-			if nexumSum <= totalCap {
-				break
-			}
-			e := &entries[i]
-			if e.curBytes <= floorBytes && e.capBytes <= floorBytes {
-				continue
-			}
-			excess := nexumSum - totalCap
-			target := e.curBytes - excess
-			if target < floorBytes {
-				target = floorBytes
-			}
-			if target >= e.capBytes {
-				target = e.capBytes - excess
-				if target < floorBytes {
-					target = floorBytes
-				}
-			}
-			if target >= e.capBytes && e.curBytes <= floorBytes {
-				continue
-			}
-
-			applyNexumCacheBudget(e.stores, target)
-			postBytes := e.stores.Stats(e.ls.swarmID).Total.CacheBytes
-			// If sub-store skew left bytes unevicted and we still have headroom above floor,
-			// tighten all the way to floorBytes on this LRA victim.
-			if postBytes >= e.curBytes && target > floorBytes && nexumSum > totalCap {
-				target = floorBytes
-				applyNexumCacheBudget(e.stores, target)
-				postBytes = e.stores.Stats(e.ls.swarmID).Total.CacheBytes
-			}
-			delta := e.curBytes - postBytes
-			if delta > 0 {
-				nexumSum -= delta
-			}
-			e.curBytes = postBytes
-			e.capBytes = target
-			e.ls.storesMu.Lock()
-			if e.ls.stores == e.stores {
-				e.ls.storesCapBytes = target
-			}
-			e.ls.storesMu.Unlock()
-			e.ls.lastCheckedCacheBytes.Store(e.stores.StatsWithLease(e.ls.swarmID, e.lease).CombinedCacheBytes)
-			trimmedAny = true
-		}
-		if trimmedAny {
-			m.lastCacheTrimAt = now
-		}
-		return
+	now, combinedSum := time.Now(), nexumSum+sqliteSum
+	if m.cacheClockNow != nil {
+		now = m.cacheClockNow()
 	}
-	if trimmedAny {
+	trimmedSQL := sqliteSum > 0 && trimCacheItems(sqlItems, totalCap, &combinedSum)
+	trimmedNex := trimCacheItems(entries, totalCap, &nexumSum)
+	if trimmedSQL || trimmedNex {
 		m.lastCacheTrimAt = now
 		return
 	}
-
-	// Hysteresis restoration: expand trimmed swarms ONLY when usage <= 80% of totalCap
-	// AND at least 60s have elapsed since the last trim, growing proportionally to headroom.
-	if nexumSum > totalCap*80/100 {
+	if nexumSum > totalCap*80/100 || (!m.lastCacheTrimAt.IsZero() && now.Sub(m.lastCacheTrimAt) < cacheRebalanceCooldown) {
 		return
 	}
-	if !m.lastCacheTrimAt.IsZero() && now.Sub(m.lastCacheTrimAt) < cacheRebalanceCooldown {
-		return
-	}
-
-	var totalDeficit int64
-	trimmedIdx := make([]int, 0, len(entries))
-	for i := range entries {
-		if entries[i].capBytes < defaultPerSwarmCap {
-			totalDeficit += defaultPerSwarmCap - entries[i].capBytes
-			trimmedIdx = append(trimmedIdx, i)
-		}
-	}
-	if len(trimmedIdx) > 0 && totalDeficit > 0 {
-		headroom := totalCap - nexumSum
-		if headroom > 0 {
-			for _, idx := range trimmedIdx {
-				e := &entries[idx]
-				deficit := defaultPerSwarmCap - e.capBytes
-				var grow int64
-				if headroom >= totalDeficit {
-					grow = deficit
-				} else {
-					grow = int64((float64(headroom) * float64(deficit)) / float64(totalDeficit))
-				}
-				if grow <= 0 {
-					continue
-				}
-				newCap := e.capBytes + grow
-				if newCap > defaultPerSwarmCap {
-					newCap = defaultPerSwarmCap
-				}
-				if newCap <= e.capBytes {
-					continue
-				}
-				applyNexumCacheBudget(e.stores, newCap)
-				e.capBytes = newCap
-				e.ls.storesMu.Lock()
-				if e.ls.stores == e.stores {
-					e.ls.storesCapBytes = newCap
-				}
-				e.ls.storesMu.Unlock()
-			}
-		}
-	}
-
-	// Proportionally restore SQLite page-cache budgets when combined usage <= 80% of totalCap.
+	restoreCacheItems(entries, totalCap, nexumSum)
 	if combinedSum <= totalCap*80/100 {
-		var sqlDeficit int64
-		trimmedSQL := make([]int, 0, len(sqliteHandles))
-		for i := range sqliteHandles {
-			if sqliteHandles[i].defaultCap > 0 && sqliteHandles[i].capBytes < sqliteHandles[i].defaultCap {
-				sqlDeficit += sqliteHandles[i].defaultCap - sqliteHandles[i].capBytes
-				trimmedSQL = append(trimmedSQL, i)
-			}
-		}
-		if len(trimmedSQL) > 0 && sqlDeficit > 0 {
-			headroom := totalCap - combinedSum
-			if headroom > 0 {
-				for _, idx := range trimmedSQL {
-					sh := &sqliteHandles[idx]
-					deficit := sh.defaultCap - sh.capBytes
-					var grow int64
-					if headroom >= sqlDeficit {
-						grow = deficit
-					} else {
-						grow = int64((float64(headroom) * float64(deficit)) / float64(sqlDeficit))
-					}
-					if grow <= 0 {
-						continue
-					}
-					newCap := sh.capBytes + grow
-					if newCap > sh.defaultCap {
-						newCap = sh.defaultCap
-					}
-					if newCap > sh.capBytes {
-						_, _ = sh.handle.applyPageCacheBudget(newCap)
-					}
-				}
-			}
-		}
+		restoreCacheItems(sqlItems, totalCap, combinedSum)
 	}
 }

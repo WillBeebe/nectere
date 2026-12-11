@@ -85,15 +85,16 @@ func isTrimmedIdentifierKey(k string) bool {
 		"target_family", "target_bucket", "preferred_role",
 		"goal_store_mode", "consensus_mode", "review_severity", "challenge_digest",
 		"causal_stage_id", "speculative_group", "speculative_attempt_id",
+		"on_skip", "workspace_dir", "workspace_key", "base_commit_sha", "tree_sha256", "pkg_closure_hash",
 		// array element containers:
-		"names", "witnesses", "witness_pool", "voters",
+		"names", "witnesses", "required_witnesses", "witness_pool", "voters",
 		"subcommittee_members", "derive_from_tasks", "evidence_tasks",
 		"require_evidence_tasks", "veto_evidence_ids", "option_ids",
 		"task_names", "digests", "outputs", "owned_paths", "read_paths",
 		"capability_tags", "subscriptions", "child_swarm_ids",
 		"extra_mandatory_roles", "files", "paths", "workspace_uris",
 		"kinds", "actions", "notify", "scoped_paths", "escalation_ladder",
-		"outcomes", "dispositions", "tasks",
+		"outcomes", "dispositions", "tasks", "superseded_by", "rewire_to",
 		"threshold_authorities", "authority_members":
 		return true
 	}
@@ -360,24 +361,32 @@ func coerceToolArgs(name string, args map[string]any, note func(string)) error {
 }
 
 func coerceObjectProps(toolName string, m map[string]any, schema map[string]any, basePath string, note func(string), issues *[]ArgSchemaIssue) {
+	coerceObjectPropsCOW(toolName, m, schema, basePath, false, note, issues)
+}
+
+// coerceObjectPropsCOW validates/coerces properties of m. When copyOnWrite is true
+// (used for nested objects), m is not cloned or mutated unless a property value
+// actually changes; when copyOnWrite is false (top-level args), m is mutated in place.
+func coerceObjectPropsCOW(toolName string, m map[string]any, schema map[string]any, basePath string, copyOnWrite bool, note func(string), issues *[]ArgSchemaIssue) (map[string]any, bool) {
 	if m == nil || schema == nil {
-		return
+		return m, false
 	}
 	props, _ := schema["properties"].(map[string]any)
 	addProps, hasAddProps := schema["additionalProperties"].(map[string]any)
 
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		if strings.HasPrefix(k, "_") {
-			continue
+	target := m
+	changedAny := false
+	preIssues := len(*issues)
+	var localNotes []string
+	recNote := note
+	if len(m) > 1 && note != nil {
+		recNote = func(s string) {
+			localNotes = append(localNotes, s)
 		}
-		val := m[k]
-		if val == nil {
+	}
+
+	for k, val := range m {
+		if strings.HasPrefix(k, "_") || val == nil {
 			continue
 		}
 		path := basePath + "." + k
@@ -392,38 +401,82 @@ func coerceObjectProps(toolName string, m map[string]any, schema map[string]any,
 			// Unknown keys are preserved for tool-level handlers (e.g. nex_wait wrong-tool check).
 			continue
 		}
-		coerced, ok := coerceValue(toolName, k, val, propSchema, path, note, issues)
-		if ok {
-			m[k] = coerced
+		if shouldOmitEmptyArrayForObjectProp(k, val, propSchema) {
+			if copyOnWrite && !changedAny {
+				cp := make(map[string]any, len(m))
+				for mk, mv := range m {
+					cp[mk] = mv
+				}
+				target = cp
+			}
+			changedAny = true
+			delete(target, k)
+			if recNote != nil {
+				recNote(path + ":empty_array->omitted")
+			}
+			continue
+		}
+		coerced, ok, valChanged := coerceValueTracked(toolName, k, val, propSchema, path, recNote, issues)
+		if ok && valChanged {
+			if copyOnWrite && !changedAny {
+				cp := make(map[string]any, len(m))
+				for mk, mv := range m {
+					cp[mk] = mv
+				}
+				target = cp
+			}
+			changedAny = true
+			target[k] = coerced
 		}
 	}
+
+	if len(localNotes) > 0 {
+		if len(localNotes) > 1 {
+			sort.Strings(localNotes)
+		}
+		for _, n := range localNotes {
+			note(n)
+		}
+	}
+	if len(*issues) > preIssues+1 {
+		added := (*issues)[preIssues:]
+		sort.Slice(added, func(i, j int) bool {
+			return added[i].Path < added[j].Path
+		})
+	}
+	return target, changedAny
 }
 
 func coerceValue(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+	v, ok, _ := coerceValueTracked(toolName, key, val, schema, path, note, issues)
+	return v, ok
+}
+
+func coerceValueTracked(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	if val == nil || schema == nil {
-		return val, true
+		return val, true, false
 	}
 	if oneOf, ok := schema["oneOf"].([]any); ok && len(oneOf) > 0 {
-		return coerceOneOf(toolName, key, val, oneOf, path, note, issues)
+		return coerceOneOfTracked(toolName, key, val, oneOf, path, note, issues)
 	}
 	typ, _ := schema["type"].(string)
 	switch typ {
 	case "string":
-		return coerceString(key, val, path, note, issues)
+		return coerceStringTracked(toolName, key, val, path, note, issues)
 	case "integer":
-		return coerceInteger(key, val, path, note, issues)
+		return coerceIntegerTracked(key, val, path, note, issues)
 	case "boolean":
-		return coerceBoolean(key, val, path, note, issues)
+		return coerceBooleanTracked(key, val, path, note, issues)
 	case "array":
-		return coerceArray(toolName, key, val, schema, path, note, issues)
+		return coerceArrayTracked(toolName, key, val, schema, path, note, issues)
 	case "object":
-		return coerceObject(toolName, key, val, schema, path, note, issues)
+		return coerceObjectTracked(toolName, key, val, schema, path, note, issues)
 	default:
-		return val, true
+		return val, true, false
 	}
 }
 
-func coerceOneOf(toolName, key string, val any, variants []any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+func coerceOneOfTracked(toolName, key string, val any, variants []any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	// If value is already a map or stringified JSON object, try object variants first.
 	preferObj := false
 	switch x := val.(type) {
@@ -434,30 +487,29 @@ func coerceOneOf(toolName, key string, val any, variants []any, path string, not
 			preferObj = true
 		}
 	}
-	var ordered []map[string]any
-	for _, raw := range variants {
-		s, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		st, _ := s["type"].(string)
-		if (preferObj && st == "object") || (!preferObj && st == "string") {
-			ordered = append([]map[string]any{s}, ordered...)
-		} else {
-			ordered = append(ordered, s)
-		}
-	}
-	for _, cand := range ordered {
-		var subIssues []ArgSchemaIssue
-		var subNotes []string
-		res, ok := coerceValue(toolName, key, val, cand, path, func(s string) {
-			subNotes = append(subNotes, s)
-		}, &subIssues)
-		if ok && len(subIssues) == 0 {
-			for _, sn := range subNotes {
-				note(sn)
+	for pass := 0; pass < 2; pass++ {
+		wantPreferred := pass == 0
+		for _, raw := range variants {
+			cand, ok := raw.(map[string]any)
+			if !ok {
+				continue
 			}
-			return res, true
+			st, _ := cand["type"].(string)
+			isPref := (preferObj && st == "object") || (!preferObj && st == "string")
+			if isPref != wantPreferred {
+				continue
+			}
+			var subIssues []ArgSchemaIssue
+			var subNotes []string
+			res, ok, changed := coerceValueTracked(toolName, key, val, cand, path, func(s string) {
+				subNotes = append(subNotes, s)
+			}, &subIssues)
+			if ok && len(subIssues) == 0 {
+				for _, sn := range subNotes {
+					note(sn)
+				}
+				return res, true, changed
+			}
 		}
 	}
 	*issues = append(*issues, ArgSchemaIssue{
@@ -466,54 +518,62 @@ func coerceOneOf(toolName, key string, val any, variants []any, path string, not
 		Got:      describeArgValue(val),
 		Hint:     fmt.Sprintf("pass a string identifier or matching object for %s", path),
 	})
-	return val, false
+	return val, false, false
 }
 
-func coerceString(key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+func coerceStringTracked(toolName, key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	isSlot := key == "slot" || strings.HasSuffix(path, ".slot")
 	switch x := val.(type) {
 	case string:
+		out := x
+		changed := false
 		if isSlot || isTrimmedIdentifierKey(key) {
-			trimmed := strings.TrimSpace(x)
-			if trimmed != x {
+			trimmed := strings.TrimSpace(out)
+			if trimmed != out {
 				note(path + ":trimmed")
-				return trimmed, true
+				out = trimmed
+				changed = true
 			}
 		}
-		return x, true
+		if canonical, aliased := aliasBoardIntentValue(toolName, key, out); aliased {
+			note(path + ":" + out + "->" + canonical)
+			return canonical, true, true
+		}
+		return out, true, changed
 	case int:
-		return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true
+		return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true, true
 	case int32:
-		return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true
+		return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true, true
 	case int64:
-		return coerceNumericToString(isSlot, x, false, 0, path, note), true
+		return coerceNumericToString(isSlot, x, false, 0, path, note), true, true
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
 			*issues = append(*issues, ArgSchemaIssue{
 				Path: path, Expected: "string", Got: "non-finite float",
 				Hint: fmt.Sprintf("pass a valid string for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
 		if x == math.Trunc(x) && x >= math.MinInt64 && x <= math.MaxInt64 {
-			return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true
+			return coerceNumericToString(isSlot, int64(x), false, 0, path, note), true, true
 		}
-		return coerceNumericToString(isSlot, 0, true, x, path, note), true
+		return coerceNumericToString(isSlot, 0, true, x, path, note), true, true
 	case json.Number:
 		if n, err := x.Int64(); err == nil {
-			return coerceNumericToString(isSlot, n, false, 0, path, note), true
+			return coerceNumericToString(isSlot, n, false, 0, path, note), true, true
 		}
 		s := strings.TrimSpace(x.String())
 		if isSlot && s == "0" {
 			note(path + ":0->output")
-			return "output", true
+			return "output", true, true
 		}
 		note(path + ":num->str")
-		return s, true
+		return s, true, true
 	case []string:
 		if len(x) == 1 {
 			note(path + ":[scalar]->scalar")
-			return coerceString(key, x[0], path, note, issues)
+			res, ok, _ := coerceStringTracked(toolName, key, x[0], path, note, issues)
+			return res, ok, ok
 		}
 		*issues = append(*issues, ArgSchemaIssue{
 			Path:     path,
@@ -521,11 +581,12 @@ func coerceString(key string, val any, path string, note func(string), issues *[
 			Got:      fmt.Sprintf("array(len=%d)", len(x)),
 			Hint:     fmt.Sprintf("pass a single string for %s instead of an array", path),
 		})
-		return val, false
+		return val, false, false
 	case []any:
 		if len(x) == 1 {
 			note(path + ":[scalar]->scalar")
-			return coerceString(key, x[0], path, note, issues)
+			res, ok, _ := coerceStringTracked(toolName, key, x[0], path, note, issues)
+			return res, ok, ok
 		}
 		*issues = append(*issues, ArgSchemaIssue{
 			Path:     path,
@@ -533,7 +594,7 @@ func coerceString(key string, val any, path string, note func(string), issues *[
 			Got:      fmt.Sprintf("array(len=%d)", len(x)),
 			Hint:     fmt.Sprintf("pass a single string for %s instead of an array", path),
 		})
-		return val, false
+		return val, false, false
 	default:
 		hint := fmt.Sprintf("pass a string value for %s", path)
 		if isSlot {
@@ -545,7 +606,7 @@ func coerceString(key string, val any, path string, note func(string), issues *[
 			Got:      describeArgValue(val),
 			Hint:     hint,
 		})
-		return val, false
+		return val, false, false
 	}
 }
 
@@ -563,14 +624,14 @@ func coerceNumericToString(isSlot bool, n int64, isFloat bool, f float64, path s
 	return strconv.FormatInt(n, 10)
 }
 
-func coerceInteger(key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+func coerceIntegerTracked(key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	switch x := val.(type) {
 	case int:
-		return x, true
+		return x, true, false
 	case int32:
-		return int(x), true
+		return int(x), true, true
 	case int64:
-		return x, true
+		return x, true, false
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) {
 			*issues = append(*issues, ArgSchemaIssue{
@@ -579,21 +640,21 @@ func coerceInteger(key string, val any, path string, note func(string), issues *
 				Got:      fmt.Sprintf("float(%v)", x),
 				Hint:     fmt.Sprintf("pass a whole integer for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
-		return int64(x), true
+		return int64(x), true, true
 	case json.Number:
 		if n, err := x.Int64(); err == nil {
-			return n, true
+			return n, true, true
 		}
 		if f, err := x.Float64(); err == nil && f == math.Trunc(f) {
-			return int64(f), true
+			return int64(f), true, true
 		}
 		*issues = append(*issues, ArgSchemaIssue{
 			Path: path, Expected: "integer", Got: fmt.Sprintf("number(%s)", x.String()),
 			Hint: fmt.Sprintf("pass a whole integer for %s", path),
 		})
-		return val, false
+		return val, false, false
 	case string:
 		trimmed := strings.TrimSpace(x)
 		n, err := strconv.ParseInt(trimmed, 10, 64)
@@ -605,14 +666,15 @@ func coerceInteger(key string, val any, path string, note func(string), issues *
 			*issues = append(*issues, ArgSchemaIssue{
 				Path: path, Expected: "integer", Got: fmt.Sprintf("string(%q)", x), Hint: hint,
 			})
-			return val, false
+			return val, false, false
 		}
 		note(path + ":str->int")
-		return n, true
+		return n, true, true
 	case []any:
 		if len(x) == 1 {
 			note(path + ":[scalar]->scalar")
-			return coerceInteger(key, x[0], path, note, issues)
+			res, ok, _ := coerceIntegerTracked(key, x[0], path, note, issues)
+			return res, ok, ok
 		}
 	}
 	*issues = append(*issues, ArgSchemaIssue{
@@ -621,21 +683,21 @@ func coerceInteger(key string, val any, path string, note func(string), issues *
 		Got:      describeArgValue(val),
 		Hint:     fmt.Sprintf("pass a whole integer for %s", path),
 	})
-	return val, false
+	return val, false, false
 }
 
-func coerceBoolean(key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+func coerceBooleanTracked(key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	switch x := val.(type) {
 	case bool:
-		return x, true
+		return x, true, false
 	case string:
 		switch strings.ToLower(strings.TrimSpace(x)) {
 		case "true", "1", "yes", "on":
 			note(path + ":str->bool")
-			return true, true
+			return true, true, true
 		case "false", "0", "no", "off":
 			note(path + ":str->bool")
-			return false, true
+			return false, true, true
 		default:
 			*issues = append(*issues, ArgSchemaIssue{
 				Path:     path,
@@ -643,32 +705,33 @@ func coerceBoolean(key string, val any, path string, note func(string), issues *
 				Got:      fmt.Sprintf("string(%q)", x),
 				Hint:     fmt.Sprintf("pass boolean true or false for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
 	case int:
 		if x == 1 || x == 0 {
 			note(path + ":num->bool")
-			return x == 1, true
+			return x == 1, true, true
 		}
 	case int64:
 		if x == 1 || x == 0 {
 			note(path + ":num->bool")
-			return x == 1, true
+			return x == 1, true, true
 		}
 	case float64:
 		if x == 1 || x == 0 {
 			note(path + ":num->bool")
-			return x == 1, true
+			return x == 1, true, true
 		}
 	case json.Number:
 		if n, err := x.Int64(); err == nil && (n == 0 || n == 1) {
 			note(path + ":num->bool")
-			return n == 1, true
+			return n == 1, true, true
 		}
 	case []any:
 		if len(x) == 1 {
 			note(path + ":[scalar]->scalar")
-			return coerceBoolean(key, x[0], path, note, issues)
+			res, ok, _ := coerceBooleanTracked(key, x[0], path, note, issues)
+			return res, ok, ok
 		}
 	}
 	*issues = append(*issues, ArgSchemaIssue{
@@ -677,20 +740,25 @@ func coerceBoolean(key string, val any, path string, note func(string), issues *
 		Got:      describeArgValue(val),
 		Hint:     fmt.Sprintf("pass boolean true or false for %s", path),
 	})
-	return val, false
+	return val, false, false
 }
 
-func coerceArray(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
+func coerceArrayTracked(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
 	items, hasItems := schema["items"].(map[string]any)
 	// depends_on and extra_mandatory_roles accept shorthand strings in addition to objects.
 	allowsStringElem := !hasItems || schemaAcceptsType(items, "string") || key == "depends_on" || key == "extra_mandatory_roles"
 	allowsObjectElem := !hasItems || schemaAcceptsType(items, "object")
 
-	var sl []any
+	var (
+		sl      []any
+		origAny []any
+		copied  = true
+	)
 	switch x := val.(type) {
 	case []any:
-		sl = make([]any, len(x))
-		copy(sl, x)
+		origAny = x
+		sl = x
+		copied = false
 	case []string:
 		sl = make([]any, len(x))
 		for i, s := range x {
@@ -705,7 +773,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 		trimmed := strings.TrimSpace(x)
 		if trimmed == "" {
 			note(path + ":empty_str->[]")
-			return []any{}, true
+			return []any{}, true, true
 		}
 		if strings.HasPrefix(trimmed, "[") {
 			if err := json.Unmarshal([]byte(trimmed), &sl); err != nil {
@@ -715,7 +783,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 					Got:      "malformed JSON array string",
 					Hint:     fmt.Sprintf("pass a valid JSON array [...] for %s (%v)", path, err),
 				})
-				return val, false
+				return val, false, false
 			}
 			note(path + ":json_str->array")
 		} else if allowsObjectElem && strings.HasPrefix(trimmed, "{") {
@@ -727,7 +795,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 					Got:      "malformed JSON object string",
 					Hint:     fmt.Sprintf("pass an array of objects [{...}] for %s (%v)", path, err),
 				})
-				return val, false
+				return val, false, false
 			}
 			sl = []any{obj}
 			note(path + ":json_obj_str->array")
@@ -741,7 +809,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 				Got:      fmt.Sprintf("string(%q)", x),
 				Hint:     fmt.Sprintf("pass a JSON array of objects [{...}] for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
 	case map[string]any:
 		if indexed, ok := tryIndexedMapToSlice(x); ok {
@@ -757,7 +825,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 				Got:      "object",
 				Hint:     fmt.Sprintf("pass a JSON array of strings [...] for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
 	case int, int32, int64, float64, json.Number, bool:
 		if allowsStringElem {
@@ -770,7 +838,7 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 				Got:      describeArgValue(val),
 				Hint:     fmt.Sprintf("pass a JSON array of objects [{...}] for %s", path),
 			})
-			return val, false
+			return val, false, false
 		}
 	default:
 		rv := reflect.ValueOf(val)
@@ -788,11 +856,14 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 			Got:      describeArgValue(val),
 			Hint:     fmt.Sprintf("pass a JSON array [...] for %s", path),
 		})
-		return val, false
+		return val, false, false
 	}
 
 	if !hasItems {
-		return sl, true
+		if !copied {
+			return origAny, true, false
+		}
+		return sl, true, true
 	}
 
 	// Build effective element schema when shorthand strings are accepted alongside objects.
@@ -812,7 +883,8 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 	}
 	for i := 0; i < len(sl); i++ {
 		elemPath := path + "." + strconv.Itoa(i)
-		if sl[i] == nil {
+		el := sl[i]
+		if el == nil {
 			*issues = append(*issues, ArgSchemaIssue{
 				Path:     elemPath,
 				Expected: describeExpectedSchema(elemSchema),
@@ -821,23 +893,49 @@ func coerceArray(toolName, key string, val any, schema map[string]any, path stri
 			})
 			continue
 		}
-		coercedEl, ok := coerceValue(toolName, itemKey, sl[i], elemSchema, elemPath, note, issues)
-		if ok {
+		coercedEl, ok, elChanged := coerceValueTracked(toolName, itemKey, el, elemSchema, elemPath, note, issues)
+		if ok && elChanged {
+			if !copied {
+				cp := make([]any, len(origAny))
+				copy(cp, origAny)
+				sl = cp
+				copied = true
+			}
 			sl[i] = coercedEl
 		}
 	}
-	return sl, true
+	if !copied {
+		return origAny, true, false
+	}
+	return sl, true, true
 }
 
-func coerceObject(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool) {
-	var m map[string]any
+func mapNeedsKeyNormalization(m map[string]any) bool {
+	for k := range m {
+		if k == "" || strings.HasPrefix(k, "_") {
+			continue
+		}
+		if strings.TrimSpace(k) != k {
+			return true
+		}
+		for i := 0; i < len(k); i++ {
+			if k[i] >= 'A' && k[i] <= 'Z' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func coerceObjectTracked(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
+	var (
+		m      map[string]any
+		copied = true
+	)
 	switch x := val.(type) {
 	case map[string]any:
-		cp := make(map[string]any, len(x))
-		for k, v := range x {
-			cp[k] = v
-		}
-		m = cp
+		m = x
+		copied = false
 	case string:
 		trimmed := strings.TrimSpace(x)
 		if strings.HasPrefix(trimmed, "{") {
@@ -848,7 +946,7 @@ func coerceObject(toolName, key string, val any, schema map[string]any, path str
 					Got:      "malformed JSON object string",
 					Hint:     fmt.Sprintf("pass a valid JSON object {...} for %s (%v)", path, err),
 				})
-				return val, false
+				return val, false, false
 			}
 			note(path + ":json_str->object")
 		} else {
@@ -858,12 +956,12 @@ func coerceObject(toolName, key string, val any, schema map[string]any, path str
 				Got:      fmt.Sprintf("string(%q)", x),
 				Hint:     objectExpectedHint(toolName, key, path, schema),
 			})
-			return val, false
+			return val, false, false
 		}
 	default:
 		rv := reflect.ValueOf(val)
 		if rv.IsValid() && rv.Kind() == reflect.Struct {
-			return val, true
+			return val, true, false
 		}
 		if rv.IsValid() && rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
 			cp := make(map[string]any, rv.Len())
@@ -880,37 +978,70 @@ func coerceObject(toolName, key string, val any, schema map[string]any, path str
 			Got:      describeArgValue(val),
 			Hint:     objectExpectedHint(toolName, key, path, schema),
 		})
-		return val, false
+		return val, false, false
 	}
 
 	// Only normalize keys on schema-structured objects; preserve user map keys
 	// (e.g. voter names in weights/voter_roles, option IDs in choices/option_guards).
 	if _, hasProps := schema["properties"].(map[string]any); hasProps {
-		normalizeMapKeysCase(m, note)
-		coerceObjectProps(toolName, m, schema, path, note, issues)
-	} else if addProps, ok := schema["additionalProperties"].(map[string]any); ok {
-		// Trim map keys and coerce map values against additionalProperties schema.
-		trimmedKeys := make([]string, 0, len(m))
-		for k := range m {
-			trimmedKeys = append(trimmedKeys, k)
+		if mapNeedsKeyNormalization(m) {
+			if !copied {
+				cp := make(map[string]any, len(m))
+				for mk, mv := range m {
+					cp[mk] = mv
+				}
+				m = cp
+				copied = true
+			}
+			normalizeMapKeysCase(m, note)
 		}
-		sort.Strings(trimmedKeys)
-		for _, k := range trimmedKeys {
-			tk := strings.TrimSpace(k)
-			v := m[k]
-			if tk != k {
+		nextM, propsChanged := coerceObjectPropsCOW(toolName, m, schema, path, !copied, note, issues)
+		if propsChanged {
+			m = nextM
+			copied = true
+		}
+	} else if addProps, ok := schema["additionalProperties"].(map[string]any); ok {
+		var keysToTrim []string
+		for k := range m {
+			if strings.TrimSpace(k) != k {
+				keysToTrim = append(keysToTrim, k)
+			}
+		}
+		if len(keysToTrim) > 0 {
+			if !copied {
+				cp := make(map[string]any, len(m))
+				for mk, mv := range m {
+					cp[mk] = mv
+				}
+				m = cp
+				copied = true
+			}
+			sort.Strings(keysToTrim)
+			for _, k := range keysToTrim {
+				tk := strings.TrimSpace(k)
+				v := m[k]
 				if _, exists := m[tk]; !exists {
 					m[tk] = v
 					note(path + "." + k + "->trimmed_key")
 				}
 				delete(m, k)
 			}
-			if coercedV, ok := coerceValue(toolName, tk, v, addProps, path+"."+tk, note, issues); ok {
+		}
+		for tk, v := range m {
+			if coercedV, ok, valChanged := coerceValueTracked(toolName, tk, v, addProps, path+"."+tk, note, issues); ok && valChanged {
+				if !copied {
+					cp := make(map[string]any, len(m))
+					for mk, mv := range m {
+						cp[mk] = mv
+					}
+					m = cp
+					copied = true
+				}
 				m[tk] = coercedV
 			}
 		}
 	}
-	return m, true
+	return m, true, copied
 }
 
 func schemaAcceptsType(schema map[string]any, want string) bool {
@@ -979,4 +1110,70 @@ func objectExpectedHint(toolName, key, path string, schema map[string]any) strin
 		return fmt.Sprintf("pass a JSON object for %s with required fields: %s", path, strings.Join(req, ", "))
 	}
 	return fmt.Sprintf("pass a JSON object {...} for %s in %s", path, toolName)
+}
+
+// shouldOmitEmptyArrayForObjectProp drops accidental empty array literals (such as
+// additional_slots: [] or "[]") on optional map-typed object properties so callers do
+// not fail schema coercion while still rejecting non-empty arrays fail-closed.
+func shouldOmitEmptyArrayForObjectProp(key string, val any, propSchema map[string]any) bool {
+	if propSchema == nil {
+		return false
+	}
+	if typ, _ := propSchema["type"].(string); typ != "object" {
+		return false
+	}
+	if key != "additional_slots" {
+		if _, hasAddProps := propSchema["additionalProperties"].(map[string]any); !hasAddProps {
+			return false
+		}
+		if _, hasProps := propSchema["properties"].(map[string]any); hasProps {
+			return false
+		}
+		if req, ok := propSchema["required"].([]string); ok && len(req) > 0 {
+			return false
+		}
+	}
+	switch x := val.(type) {
+	case []any:
+		return len(x) == 0
+	case []string:
+		return len(x) == 0
+	case []map[string]any:
+		return len(x) == 0
+	case string:
+		t := strings.TrimSpace(x)
+		return t == "" || t == "[]"
+	default:
+		rv := reflect.ValueOf(val)
+		return rv.IsValid() && rv.Kind() == reflect.Slice && rv.Len() == 0
+	}
+}
+
+// aliasBoardIntentValue maps forgiving board intent aliases onto canonical Nexum board
+// intents strictly for nex_board_post and nex_board_read (never colliding with nex_workspace).
+func aliasBoardIntentValue(toolName, key, raw string) (string, bool) {
+	if key != "intent" || (toolName != "nex_board_post" && toolName != "nex_board_read") {
+		return raw, false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw, false
+	}
+	lower := strings.ToLower(trimmed)
+	var canonical string
+	switch lower {
+	case "status":
+		canonical = "fyi"
+	case "handoff":
+		canonical = "contract"
+	case "question":
+		canonical = "request_reply"
+	case "blocker":
+		canonical = "critique"
+	case "fyi", "contract", "request_reply", "critique":
+		canonical = lower
+	default:
+		return raw, false
+	}
+	return canonical, canonical != raw
 }

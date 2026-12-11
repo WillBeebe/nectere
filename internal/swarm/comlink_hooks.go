@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 )
 
-// Standard CL-4 human-actionable escalation kinds (generalized beyond the legacy 4-kind filter).
+// Standard CL-4 human-actionable escalation kinds.
 const (
 	EscalationKindPendingPermission = "pending_permission"
 	EscalationKindPendingQuestion   = "pending_question"
@@ -22,35 +23,22 @@ const (
 	EscalationKindCustom            = "custom"
 )
 
-// IsEscalatableAttentionKind reports whether a pending AttentionEvent kind
-// represents a genuine human-actionable escalation. Routine autonomous events
-// (wake, system, info, permission_resolved, question_answered, model_escalated,
-// model_cascaded) remain strictly silent; all other non-empty pending kinds
-// (including the 4 legacy kinds, effect_quarantined, budget_threshold,
-// spec_defect, custom, and custom:* kinds) escalate cleanly.
+// IsEscalatableAttentionKind reports whether a pending AttentionEvent kind represents
+// a genuine human-actionable escalation (filtering out routine autonomous events).
 func IsEscalatableAttentionKind(kind string) bool {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "" {
-		return false
-	}
-	switch k {
-	case "wake", "system", "info",
-		"permission_resolved", "question_answered",
-		"model_escalated", "model_cascaded":
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "wake", "system", "info", "permission_resolved", "question_answered", "model_escalated", "model_cascaded":
 		return false
 	default:
 		return true
 	}
 }
 
-// EscalationEvent describes a genuine human-required blocker surfaced to an
-// optional Comlink mobile escalation bridge (generalized across pending_permission,
-// pending_question, rework_exhausted, accord_deadlocked, effect_quarantined,
-// budget_threshold, spec_defect, custom, and custom:* escalation kinds).
+// EscalationEvent describes a genuine human-required blocker surfaced to an escalation bridge.
 type EscalationEvent struct {
 	SwarmID    string `json:"swarm_id"`
 	EventID    string `json:"event_id"`
-	Kind       string `json:"kind"` // pending_permission | pending_question | rework_exhausted | accord_deadlocked | effect_quarantined | budget_threshold | spec_defect | custom
+	Kind       string `json:"kind"`
 	MemberName string `json:"member_name,omitempty"`
 	TaskName   string `json:"task_name,omitempty"`
 	GateID     string `json:"gate_id,omitempty"`
@@ -58,14 +46,12 @@ type EscalationEvent struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// EscalationNotifier receives genuine blocker events when Zero-HITL autonomous
-// supervision cannot proceed without human authorization.
+// EscalationNotifier receives genuine blocker events when Zero-HITL supervision needs human action.
 type EscalationNotifier interface {
 	NotifyEscalation(ev EscalationEvent)
 }
 
-// FederationDispatcher bridges transport="comlink" remote workers and verifiers
-// onto live E2EE Comlink circuits carrying signed Nexum ProtocolV2 agreements.
+// FederationDispatcher bridges transport="comlink" remote members onto E2EE Comlink circuits.
 type FederationDispatcher interface {
 	RegisterRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) (callID string, err error)
 	DispatchRemoteTask(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, witnessNames []string) error
@@ -73,12 +59,11 @@ type FederationDispatcher interface {
 	CloseRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) error
 }
 
-// RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without
-// introducing a reverse dependency from internal/swarm onto internal/comlinkbridge.
+// RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without a reverse dependency.
 type RemotePeerSelectionRequest struct {
 	TargetFamily  string
 	TargetBucket  string
-	PreferredRole string // e.g. "general", "worker", "verifier_farm", "edge"
+	PreferredRole string
 	RequireGitRef bool
 	MinFreeSlots  int
 	MaxStaleness  time.Duration
@@ -86,20 +71,81 @@ type RemotePeerSelectionRequest struct {
 	Now           time.Time
 }
 
-// RemotePeerSelector is an optional extension of FederationDispatcher implemented
-// by comlinkbridge.FederationBridge to expose SelectBestRemotePeer.
+// RemotePeerSelector is an optional extension of FederationDispatcher exposing SelectBestRemotePeerForTask.
 type RemotePeerSelector interface {
 	SelectBestRemotePeerForTask(req RemotePeerSelectionRequest) (peer string, ok bool)
 }
 
-// RemoteHostPicker is an optional extension of FederationDispatcher implemented
-// by comlinkbridge.FederationBridge to expose PickHostForTask.
+// RemoteHostPicker is an optional extension of FederationDispatcher exposing PickHostForTaskFamily.
 type RemoteHostPicker interface {
 	PickHostForTaskFamily(modelFamily string) (peer string, freeSlots int, ok bool)
 }
 
-// FederationPeerQuery filters and ranks live Comlink federation peers for
-// nex_federation_peers without introducing a reverse dependency on internal/comlinkbridge.
+// RemoteHostProfileRequest mirrors comlinkbridge.TaskProfile without introducing a reverse dependency.
+type RemoteHostProfileRequest struct {
+	SwarmID            string        `json:"swarm_id,omitempty"`
+	TaskName           string        `json:"task_name,omitempty"`
+	TaskKind           string        `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
+	HeavyCompute       bool          `json:"heavy_compute,omitempty"`
+	PlacementPolicy    string        `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	PreferredRole      string        `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
+	ModelFamily        string        `json:"model_family,omitempty"`
+	ModelBucket        string        `json:"model_bucket,omitempty"`
+	RepoFP             string        `json:"repo_fp,omitempty"`
+	StickyPeer         string        `json:"sticky_peer,omitempty"`
+	RequireGitRef      bool          `json:"require_git_ref,omitempty"`
+	MinFreeSlots       int           `json:"min_free_slots,omitempty"`
+	MinAvailRAMBytes   uint64        `json:"min_avail_ram_bytes,omitempty"`
+	MaxStaleness       time.Duration `json:"max_staleness,omitempty"`
+	LocalUnderPressure bool          `json:"local_under_pressure,omitempty"`
+	Now                time.Time     `json:"now,omitempty"`
+}
+
+// RemoteHostProfileSelection captures a unified ScoreHost placement outcome (local vs remote peer).
+type RemoteHostProfileSelection struct {
+	Local           bool   `json:"local"`
+	Peer            string `json:"peer,omitempty"`
+	Score           int64  `json:"score"`
+	Degraded        bool   `json:"degraded,omitempty"`
+	Reason          string `json:"reason"`
+	Switched        bool   `json:"switched,omitempty"`
+	RetainedSticky  bool   `json:"retained_sticky,omitempty"`
+	EligibleCount   int    `json:"eligible_count,omitempty"`
+	FailClosedError string `json:"fail_closed_error,omitempty"`
+}
+
+// RemoteHostProfileSelector is an optional extension of FederationDispatcher exposing
+// unified Mode A ScoreHost-based local-vs-remote host selection.
+type RemoteHostProfileSelector interface {
+	SelectHostForProfile(req RemoteHostProfileRequest) RemoteHostProfileSelection
+}
+
+// RemoteHostTaskProfileSelector is a companion optional interface for dispatchers whose
+// existing SelectHostForProfile takes package-local types (e.g. comlinkbridge.FederationBridge).
+type RemoteHostTaskProfileSelector interface {
+	SelectHostForTaskProfile(req RemoteHostProfileRequest) RemoteHostProfileSelection
+}
+
+// RemoteTaskCancelRequest identifies an in-flight remote task or witness review generation to cancel
+// on a Comlink worker host (e.g. when block_fast fast-reject supersedes a comlink:* sibling witness).
+type RemoteTaskCancelRequest struct {
+	SwarmID    string `json:"swarm_id"`
+	Peer       string `json:"peer,omitempty"`
+	MemberName string `json:"member_name"`
+	TaskName   string `json:"task_name"`
+	Generation uint64 `json:"generation"`
+	ConvID     string `json:"conv_id,omitempty"`
+	Dissenter  string `json:"dissenter,omitempty"`
+	Reason     string `json:"reason"`
+}
+
+// RemoteTaskCanceler is an optional extension of FederationDispatcher that cancels
+// in-flight remote tasks or sibling witness reviews over Comlink.
+type RemoteTaskCanceler interface {
+	CancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequest) error
+}
+
+// FederationPeerQuery filters and ranks live Comlink federation peers for nex_federation_peers.
 type FederationPeerQuery struct {
 	TargetFamily           string        `json:"target_family,omitempty"`
 	TargetBucket           string        `json:"target_bucket,omitempty"`
@@ -114,47 +160,64 @@ type FederationPeerQuery struct {
 	Limit                  int           `json:"limit,omitempty"`
 }
 
-// FederationPeerInfo describes one live Comlink peer entry combining HostCapacity,
-// verified introduction.Profile metadata, circuit state, and DualLane bulk-lane status.
+// FederationPeerInfo describes one live Comlink peer combining capacity, profile, and DualLane status.
 type FederationPeerInfo struct {
-	PeerNumber           string            `json:"peer_number"`
-	PeerShortID          string            `json:"peer_short_id"`
-	PeerPubID            string            `json:"peer_pub_id,omitempty"`
-	State                string            `json:"state"`
-	Online               bool              `json:"online"`
-	ProtoVersion         int               `json:"proto_version"`
-	HelloVerified        bool              `json:"hello_verified"`
-	Inbound              bool              `json:"inbound,omitempty"`
-	AllowedParent        bool              `json:"allowed_parent,omitempty"`
-	WorkspacePeer        bool              `json:"workspace_peer,omitempty"`
-	CallID               string            `json:"call_id,omitempty"`
-	DualLaneLocal        bool              `json:"dual_lane_local,omitempty"`
-	DualLanePeer         bool              `json:"dual_lane_peer,omitempty"`
-	DualLaneActive       bool              `json:"dual_lane_active,omitempty"`
-	BulkCallID           string            `json:"bulk_call_id,omitempty"`
-	StreamCount          int               `json:"stream_count"`
-	QueuedCount          int               `json:"queued_count,omitempty"`
-	Score                int64             `json:"score"`
-	Eligible             bool              `json:"eligible"`
-	IneligibleReason     string            `json:"ineligible_reason,omitempty"`
-	MaxLocalWorkers      int               `json:"max_local_workers,omitempty"`
-	ActiveWorkers        int               `json:"active_workers,omitempty"`
-	ActiveSwarms         int               `json:"active_swarms,omitempty"`
-	FreeSlots            int               `json:"free_slots"`
-	RoleHint             string            `json:"role_hint,omitempty"`
-	Models               []string          `json:"models,omitempty"`
-	FamilyQuotaPct       map[string]int    `json:"family_quota_pct,omitempty"`
-	BucketQuotaPct       map[string]int    `json:"bucket_quota_pct,omitempty"`
-	SupportsGitRefRemote bool              `json:"supports_git_ref_remote,omitempty"`
-	WakeP95Ms            int64             `json:"wake_p95_ms,omitempty"`
-	RTTMs                int64             `json:"rtt_ms,omitempty"`
-	CapacityUpdatedAt    time.Time         `json:"capacity_updated_at,omitempty"`
-	ProfileName          string            `json:"profile_name,omitempty"`
-	ProfileBio           string            `json:"profile_bio,omitempty"`
-	ProfileVerified      bool              `json:"profile_verified,omitempty"`
-	ProfileSelfDescribed bool              `json:"profile_self_described,omitempty"`
-	ProfileUpdatedAt     time.Time         `json:"profile_updated_at,omitempty"`
-	ProfileTags          []string          `json:"profile_tags,omitempty"`
+	PeerNumber           string         `json:"peer_number"`
+	PeerShortID          string         `json:"peer_short_id"`
+	PeerPubID            string         `json:"peer_pub_id,omitempty"`
+	State                string         `json:"state"`
+	Online               bool           `json:"online"`
+	ProtoVersion         int            `json:"proto_version"`
+	HelloVerified        bool           `json:"hello_verified"`
+	Inbound              bool           `json:"inbound,omitempty"`
+	AllowedParent        bool           `json:"allowed_parent,omitempty"`
+	WorkspacePeer        bool           `json:"workspace_peer,omitempty"`
+	CallID               string         `json:"call_id,omitempty"`
+	DualLaneLocal        bool           `json:"dual_lane_local,omitempty"`
+	DualLanePeer         bool           `json:"dual_lane_peer,omitempty"`
+	DualLaneActive       bool           `json:"dual_lane_active,omitempty"`
+	BulkCallID           string         `json:"bulk_call_id,omitempty"`
+	StreamCount          int            `json:"stream_count"`
+	QueuedCount          int            `json:"queued_count,omitempty"`
+	Score                int64          `json:"score"`
+	Eligible             bool           `json:"eligible"`
+	IneligibleReason     string         `json:"ineligible_reason,omitempty"`
+	MaxLocalWorkers      int            `json:"max_local_workers,omitempty"`
+	ActiveWorkers        int            `json:"active_workers,omitempty"`
+	ActiveSwarms         int            `json:"active_swarms,omitempty"`
+	FreeSlots            int            `json:"free_slots"`
+	RoleHint             string         `json:"role_hint,omitempty"`
+	Models               []string       `json:"models,omitempty"`
+	FamilyQuotaPct       map[string]int `json:"family_quota_pct,omitempty"`
+	BucketQuotaPct       map[string]int `json:"bucket_quota_pct,omitempty"`
+	SupportsGitRefRemote bool           `json:"supports_git_ref_remote,omitempty"`
+	WakeP95Ms            int64          `json:"wake_p95_ms,omitempty"`
+	RTTMs                int64          `json:"rtt_ms,omitempty"`
+	CapacityUpdatedAt    time.Time      `json:"capacity_updated_at,omitempty"`
+	ProfileName          string         `json:"profile_name,omitempty"`
+	ProfileBio           string         `json:"profile_bio,omitempty"`
+	ProfileVerified      bool           `json:"profile_verified,omitempty"`
+	ProfileSelfDescribed bool           `json:"profile_self_described,omitempty"`
+	ProfileUpdatedAt     time.Time      `json:"profile_updated_at,omitempty"`
+	ProfileTags          []string       `json:"profile_tags,omitempty"`
+
+	// 16 additive Mode A HostCapacity telemetry fields (mirroring comlinkbridge.HostCapacity).
+	HostLabel                 string   `json:"host_label,omitempty"`
+	AcceptsSelf               bool     `json:"accepts_self,omitempty"`
+	DualLaneReady             bool     `json:"dual_lane_ready,omitempty"`
+	CPUCores                  int      `json:"cpu_cores,omitempty"`
+	Load1mMilli               int64    `json:"load_1m_milli,omitempty"`
+	CPUIdlePct                int      `json:"cpu_idle_pct,omitempty"`
+	CPUPressureSomeAvg10Milli int64    `json:"cpu_psi_avg10_milli,omitempty"`
+	MemTotalBytes             uint64   `json:"mem_total_bytes,omitempty"`
+	MemAvailBytes             uint64   `json:"mem_avail_bytes,omitempty"`
+	SwapUsedBytes             uint64   `json:"swap_used_bytes,omitempty"`
+	DiskFreeBytes             uint64   `json:"disk_free_bytes,omitempty"`
+	InboundActive             int      `json:"inbound_active,omitempty"`
+	InboundMax                int      `json:"inbound_max,omitempty"`
+	WarmRepoFingerprints      []string `json:"warm_repo_fps,omitempty"`
+	GoCacheWarm               bool     `json:"gocache_warm,omitempty"`
+	AvailableTools            []string `json:"available_tools,omitempty"`
 }
 
 // FederationStatusSnapshot summarizes the local Comlink bridge capabilities and status.
@@ -180,22 +243,17 @@ type FederationPeersSnapshot struct {
 	Peers              []FederationPeerInfo `json:"peers"`
 }
 
-// FederationPeerDirectory is an optional extension of FederationDispatcher implemented
-// by comlinkbridge.FederationBridge to serve ranked live peers for nex_federation_peers.
+// FederationPeerDirectory serves ranked live peers for nex_federation_peers.
 type FederationPeerDirectory interface {
 	ListFederationPeersForSwarm(ctx context.Context, req FederationPeerQuery) ([]FederationPeerInfo, error)
 }
 
-// FederationBridgeStatus is an optional extension of FederationDispatcher exposing
-// daemon-wide Comlink bridge metadata (self number, DualLane, outcomes v1, max_calls).
+// FederationBridgeStatus exposes daemon-wide Comlink bridge metadata.
 type FederationBridgeStatus interface {
 	FederationStatus() FederationStatusSnapshot
 }
 
-// FederationRawHookDispatcher is an additive v2 extension implemented by
-// comlinkbridge.FederationBridge carrying json.RawMessage envelopes so Wave 1
-// compiles cleanly independent of Wave 2 nested-swarm/blackboard structs and
-// Wave 3 (t7b) can bind concrete *swarm types directly.
+// FederationRawHookDispatcher is the v2 extension carrying json.RawMessage envelopes across Wave boundaries.
 type FederationRawHookDispatcher interface {
 	DispatchChildSwarmRaw(ctx context.Context, peer string, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage) error
 	PruneChildSwarmRaw(ctx context.Context, peer string, swarmID, childSwarmID, reason string) error
@@ -204,9 +262,7 @@ type FederationRawHookDispatcher interface {
 	RequestAccordVoteRaw(ctx context.Context, peer string, swarmID, memberName, gateID string, payload json.RawMessage) error
 }
 
-// WorkspaceMeshDispatcher bridges Peer Workspace Bus gossip and signed peer
-// messages/notes onto verified Comlink v2 circuits authorized via
-// NECTERE_COMLINK_WORKSPACE_PEERS (strictly disjoint from parent delegation).
+// WorkspaceMeshDispatcher bridges Peer Workspace Bus gossip and signed events onto Comlink v2 circuits.
 type WorkspaceMeshDispatcher interface {
 	BroadcastWorkspaceAnnounce(ctx context.Context, announce RemoteWorkspaceAnnounce) error
 	BroadcastWorkspaceLeaseDelta(ctx context.Context, delta RemoteWorkspaceLeaseDelta) error
@@ -214,14 +270,14 @@ type WorkspaceMeshDispatcher interface {
 	BroadcastWorkspaceBlackboard(ctx context.Context, ev WorkspaceEvent) error
 }
 
-// SetEscalationNotifier attaches an optional mobile escalation bridge (e.g. internal/comlinkbridge).
+// SetEscalationNotifier attaches an optional mobile escalation bridge.
 func (m *Manager) SetEscalationNotifier(n EscalationNotifier) {
 	m.mu.Lock()
 	m.escalationNotifier = n
 	m.mu.Unlock()
 }
 
-// SetFederationDispatcher attaches an optional remote Comlink worker/verifier federation bridge.
+// SetFederationDispatcher attaches an optional remote Comlink federation bridge.
 func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
 	m.mu.Lock()
 	m.federationDispatcher = d
@@ -244,20 +300,17 @@ func (m *Manager) getWorkspaceMeshDispatcher() WorkspaceMeshDispatcher {
 	if m == nil {
 		return nil
 	}
-	p := m.wsMeshDispatcher.Load()
-	if p == nil {
-		return nil
+	if p := m.wsMeshDispatcher.Load(); p != nil {
+		return *p
 	}
-	return *p
+	return nil
 }
 
 const workspaceLeaseBroadcastDebounce = 150 * time.Millisecond
 
-// scheduleWorkspaceLeaseBroadcast coalesces rapid local lease/claim transitions
-// (~150ms per (wsKey, sessionID)) so task claim/report/resolve hot paths never
-// block on Comlink I/O. Never acquires Manager.mu or liveSwarm.mu.
+// scheduleWorkspaceLeaseBroadcast coalesces rapid local lease transitions (~150ms per (wsKey, sessionID)).
 func (m *Manager) scheduleWorkspaceLeaseBroadcast(wsKey, sessionID string) {
-	if m == nil || m.closing.Load() {
+	if m == nil || m.closing.Load() || m.getWorkspaceMeshDispatcher() == nil {
 		return
 	}
 	wsKey = normalizeSingleWorkspaceURI(wsKey)
@@ -265,13 +318,10 @@ func (m *Manager) scheduleWorkspaceLeaseBroadcast(wsKey, sessionID string) {
 	if wsKey == "" || sessionID == "" {
 		return
 	}
-	if m.getWorkspaceMeshDispatcher() == nil {
-		return
-	}
 	key := wsKey + "|" + sessionID
 	m.wsDebounceMu.Lock()
+	defer m.wsDebounceMu.Unlock()
 	if m.closing.Load() {
-		m.wsDebounceMu.Unlock()
 		return
 	}
 	if m.wsDebounceTimers == nil {
@@ -279,7 +329,6 @@ func (m *Manager) scheduleWorkspaceLeaseBroadcast(wsKey, sessionID string) {
 	}
 	if t, ok := m.wsDebounceTimers[key]; ok {
 		t.Reset(workspaceLeaseBroadcastDebounce)
-		m.wsDebounceMu.Unlock()
 		return
 	}
 	m.wsDebounceTimers[key] = time.AfterFunc(workspaceLeaseBroadcastDebounce, func() {
@@ -305,7 +354,6 @@ func (m *Manager) scheduleWorkspaceLeaseBroadcast(wsKey, sessionID string) {
 		defer cancel()
 		_ = disp.BroadcastWorkspaceLeaseDelta(ctx, delta)
 	})
-	m.wsDebounceMu.Unlock()
 }
 
 func (m *Manager) stopWorkspaceDebounceTimers() {
@@ -321,6 +369,9 @@ func (m *Manager) stopWorkspaceDebounceTimers() {
 }
 
 func (m *Manager) notifyEscalation(ev EscalationEvent) {
+	if m == nil {
+		return
+	}
 	m.mu.RLock()
 	n := m.escalationNotifier
 	m.mu.RUnlock()
@@ -330,6 +381,9 @@ func (m *Manager) notifyEscalation(ev EscalationEvent) {
 }
 
 func (m *Manager) getFederationDispatcher() FederationDispatcher {
+	if m == nil {
+		return nil
+	}
 	m.mu.RLock()
 	d := m.federationDispatcher
 	m.mu.RUnlock()
@@ -345,9 +399,7 @@ func (m *Manager) getFederationRawDispatcher() FederationRawHookDispatcher {
 	return rd
 }
 
-// selectAutoRemotePeer resolves the healthiest verified v2 remote Comlink peer
-// for the given member role, model family, and virtual bucket. Returns ("", false)
-// fail-closed when no federation bridge is attached or 0 eligible peers exist.
+// selectAutoRemotePeer resolves the healthiest verified v2 remote Comlink peer fail-closed.
 func (m *Manager) selectAutoRemotePeer(role, modelFamily, bucketID string, requireGitRef bool) (string, bool) {
 	if m == nil {
 		return "", false
@@ -357,20 +409,18 @@ func (m *Manager) selectAutoRemotePeer(role, modelFamily, bucketID string, requi
 		return "", false
 	}
 	prefRole := "worker"
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case RoleVerifier:
+	if strings.EqualFold(strings.TrimSpace(role), RoleVerifier) {
 		prefRole = "verifier_farm"
-	case RolePlanner:
-		prefRole = "worker"
 	}
 	if sel, ok := disp.(RemotePeerSelector); ok {
-		if peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
+		peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
 			TargetFamily:  modelFamily,
 			TargetBucket:  bucketID,
 			PreferredRole: prefRole,
 			RequireGitRef: requireGitRef,
 			MinFreeSlots:  1,
-		}); found && strings.TrimSpace(peer) != "" {
+		})
+		if found && strings.TrimSpace(peer) != "" {
 			return strings.TrimSpace(peer), true
 		}
 		return "", false
@@ -383,39 +433,227 @@ func (m *Manager) selectAutoRemotePeer(role, modelFamily, bucketID string, requi
 	return "", false
 }
 
+// selectHostForTaskProfile evaluates unified Mode A host placement (local vs remote peer)
+// via RemoteHostProfileSelector / RemoteHostTaskProfileSelector, normalizing placement policy
+// and HeavyCompute defaults from SwarmSnapshot/TaskRecord and suppressing legacy PickHostForTask
+// fallbacks whenever a profile selector is present.
+func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+	if m == nil {
+		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "swarm_manager_nil"}, errors.New("swarm manager unavailable")
+	}
+
+	rawPolicy := strings.TrimSpace(req.PlacementPolicy)
+	needTaskHeavy := !req.HeavyCompute && req.TaskName != ""
+	if req.SwarmID != "" && (rawPolicy == "" || needTaskHeavy) {
+		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
+			ls.mu.RLock()
+			if rawPolicy == "" && ls.state != nil {
+				rawPolicy = strings.TrimSpace(ls.state.PlacementPolicy)
+			}
+			if needTaskHeavy && ls.state != nil {
+				if t := lookupComlinkTaskLocked(ls, req.TaskName); t != nil {
+					req.HeavyCompute = t.HeavyCompute || InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags)
+				}
+			}
+			ls.mu.RUnlock()
+		}
+	}
+	if rawPolicy == "" {
+		rawPolicy = strings.TrimSpace(os.Getenv(EnvMeshPlacementPolicy))
+	}
+	policy := NormalizePlacementPolicy(rawPolicy)
+	req.PlacementPolicy = policy
+	if req.MinFreeSlots <= 0 {
+		req.MinFreeSlots = 1
+	}
+
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		if policy == PlacementPolicyMeshOnly {
+			errMsg := "mesh_only placement failed: Comlink federation dispatcher unavailable"
+			return RemoteHostProfileSelection{Reason: "mesh_only_no_federation_dispatcher", FailClosedError: errMsg}, errors.New(errMsg)
+		}
+		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "no_federation_dispatcher"}, nil
+	}
+
+	finishSelector := func(res RemoteHostProfileSelection) (RemoteHostProfileSelection, error) {
+		if res.FailClosedError != "" {
+			return res, errors.New(res.FailClosedError)
+		}
+		if !res.Local && strings.TrimSpace(res.Peer) == "" {
+			if policy == PlacementPolicyMeshOnly {
+				res.FailClosedError = "mesh_only placement failed: profile selector returned empty peer"
+				return res, errors.New(res.FailClosedError)
+			}
+			return RemoteHostProfileSelection{
+				Local:  true,
+				Peer:   "local",
+				Score:  res.Score,
+				Reason: nonEmpty(strings.TrimSpace(res.Reason), "selector_empty_peer_fallback_local"),
+			}, nil
+		}
+		if res.Local && strings.TrimSpace(res.Peer) == "" {
+			res.Peer = "local"
+		}
+		return res, nil
+	}
+
+	if sel, ok := disp.(RemoteHostProfileSelector); ok {
+		return finishSelector(sel.SelectHostForProfile(req))
+	}
+	if sel, ok := disp.(RemoteHostTaskProfileSelector); ok {
+		return finishSelector(sel.SelectHostForTaskProfile(req))
+	}
+
+	// Legacy fallbacks apply only when the dispatcher implements neither profile selector.
+	if policy == PlacementPolicyLocalOnly {
+		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "local_only_policy"}, nil
+	}
+	if sel, ok := disp.(RemotePeerSelector); ok {
+		peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
+			TargetFamily:  req.ModelFamily,
+			TargetBucket:  req.ModelBucket,
+			PreferredRole: req.PreferredRole,
+			RequireGitRef: req.RequireGitRef,
+			MinFreeSlots:  req.MinFreeSlots,
+			MaxStaleness:  req.MaxStaleness,
+			Now:           req.Now,
+		})
+		if found && strings.TrimSpace(peer) != "" {
+			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Reason: "legacy_remote_peer_selector"}, nil
+		}
+		if policy == PlacementPolicyMeshOnly {
+			errMsg := "mesh_only placement failed: no eligible Comlink v2 peer available"
+			return RemoteHostProfileSelection{Reason: "mesh_only_no_eligible_peer", FailClosedError: errMsg}, errors.New(errMsg)
+		}
+		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "fallback_local_no_eligible_peer"}, nil
+	}
+	if picker, ok := disp.(RemoteHostPicker); ok {
+		if peer, freeSlots, found := picker.PickHostForTaskFamily(req.ModelFamily); found && strings.TrimSpace(peer) != "" {
+			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Score: int64(freeSlots), Reason: "legacy_host_picker"}, nil
+		}
+	}
+	if policy == PlacementPolicyMeshOnly {
+		errMsg := "mesh_only placement failed: no eligible Comlink v2 peer available"
+		return RemoteHostProfileSelection{Reason: "mesh_only_no_eligible_peer", FailClosedError: errMsg}, errors.New(errMsg)
+	}
+	return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "fallback_local_no_remote_peer"}, nil
+}
+
+// cancelRemoteTask forwards a task/review cancellation to an optional RemoteTaskCanceler dispatcher.
+func (m *Manager) cancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequest) error {
+	if m == nil {
+		return errors.New("swarm manager unavailable")
+	}
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return nil
+	}
+	canceler, ok := disp.(RemoteTaskCanceler)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(req.Peer) == "" && strings.TrimSpace(req.SwarmID) != "" && strings.TrimSpace(req.MemberName) != "" {
+		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
+			ls.mu.RLock()
+			if ls.state != nil {
+				if wm := ls.state.Members[req.MemberName]; wm != nil && wm.State != MemberStateKilled {
+					req.Peer = strings.TrimSpace(wm.ComlinkPeer)
+				}
+			}
+			ls.mu.RUnlock()
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return canceler.CancelRemoteTask(ctx, req)
+}
+
 func normalizeComlinkV1Error(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrRemoteParentUnsupported) || strings.Contains(strings.ToLower(err.Error()), "protocol v1") || strings.Contains(strings.ToLower(err.Error()), "v1 peer") {
+	lower := strings.ToLower(err.Error())
+	if errors.Is(err, ErrRemoteParentUnsupported) || strings.Contains(lower, "protocol v1") || strings.Contains(lower, "v1 peer") {
 		return fmt.Errorf("%w: %v", ErrRemoteParentUnsupported, err)
 	}
 	return err
 }
 
-// PromoteBlackboardToRemoteParent sends a child blackboard entry to a remote v2
-// Comlink parent swarm, returning ErrRemoteParentUnsupported on v1 circuits.
-func (m *Manager) PromoteBlackboardToRemoteParent(ctx context.Context, peer, parentSwarmID string, entry BlackboardEntry) error {
+func dispatchComlinkRaw[Req, Resp any](
+	m *Manager,
+	ctx context.Context,
+	label string,
+	req *Req,
+	normalizeV1 bool,
+	fn func(context.Context, FederationRawHookDispatcher, json.RawMessage) (Resp, error),
+) (Resp, error) {
+	var zero Resp
 	if m == nil {
-		return errors.New("swarm manager unavailable")
+		return zero, errors.New("swarm manager unavailable")
 	}
 	rd := m.getFederationRawDispatcher()
-	if rd == nil || strings.TrimSpace(peer) == "" {
-		return ErrRemoteParentUnsupported
+	if rd == nil {
+		return zero, ErrRemoteParentUnsupported
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return fmt.Errorf("marshal blackboard entry: %w", err)
+	var raw json.RawMessage
+	if req != nil {
+		b, err := json.Marshal(*req)
+		if err != nil {
+			return zero, fmt.Errorf("marshal %s: %w", label, err)
+		}
+		raw = b
 	}
-	return normalizeComlinkV1Error(rd.PromoteBlackboardRaw(ctx, peer, parentSwarmID, raw))
+	resp, err := fn(ctx, rd, raw)
+	if normalizeV1 {
+		err = normalizeComlinkV1Error(err)
+	}
+	return resp, err
 }
 
-// RegisterRemoteDelegatedChild binds an active remote Comlink child swarm ID
-// onto parentTaskName so inbound blackboard_promote and rollup checks recognize
-// the active delegated task lease while the remote child executes.
+// PromoteBlackboardToRemoteParent sends a child blackboard entry to a remote v2 Comlink parent.
+func (m *Manager) PromoteBlackboardToRemoteParent(ctx context.Context, peer, parentSwarmID string, entry BlackboardEntry) error {
+	if m != nil && strings.TrimSpace(peer) == "" {
+		return ErrRemoteParentUnsupported
+	}
+	_, err := dispatchComlinkRaw[BlackboardEntry, struct{}](m, ctx, "blackboard entry", &entry, true, func(c context.Context, rd FederationRawHookDispatcher, raw json.RawMessage) (struct{}, error) {
+		return struct{}{}, rd.PromoteBlackboardRaw(c, peer, parentSwarmID, raw)
+	})
+	return err
+}
+
+func lookupComlinkTaskLocked(ls *liveSwarm, name string) *TaskRecord {
+	if t := ls.state.Tasks[sanitizeName(name)]; t != nil {
+		return t
+	}
+	return ls.state.Tasks[strings.TrimSpace(name)]
+}
+
+func (m *Manager) mutateComlinkDelegatedTask(parentSwarmID, parentTaskName string, fn func(*TaskRecord) (bool, error)) error {
+	ls, err := m.getLive(parentSwarmID)
+	if err != nil {
+		return err
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	t := lookupComlinkTaskLocked(ls, parentTaskName)
+	if t == nil {
+		return fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
+	}
+	changed, err := fn(t)
+	if err != nil || !changed {
+		return err
+	}
+	t.UpdatedAt = time.Now().UTC()
+	ls.dirtySet.MarkTask(t.Name)
+	return ls.flushDirtyLocked()
+}
+
+// RegisterRemoteDelegatedChild binds an active remote Comlink child swarm ID onto parentTaskName.
 func (m *Manager) RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID string) error {
 	if m == nil {
 		return errors.New("swarm manager unavailable")
@@ -424,159 +662,101 @@ func (m *Manager) RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, ch
 	if childSwarmID == "" {
 		return errors.New("child_swarm_id is required")
 	}
-	ls, err := m.getLive(parentSwarmID)
-	if err != nil {
-		return err
-	}
-	cleanTask := sanitizeName(parentTaskName)
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	t := ls.state.Tasks[cleanTask]
-	if t == nil {
-		t = ls.state.Tasks[strings.TrimSpace(parentTaskName)]
-	}
-	if t == nil {
-		return fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
-	}
-	if t.Status != TaskStatusActive {
-		return fmt.Errorf("parent task %q is not active (status=%s)", t.Name, t.Status)
-	}
-	t.DelegatedChildSwarmID = childSwarmID
-	if !slices.Contains(t.ChildSwarmIDs, childSwarmID) {
-		t.ChildSwarmIDs = append(t.ChildSwarmIDs, childSwarmID)
-	}
-	t.UpdatedAt = time.Now().UTC()
-	ls.dirtySet.MarkTask(t.Name)
-	return ls.flushDirtyLocked()
+	return m.mutateComlinkDelegatedTask(parentSwarmID, parentTaskName, func(t *TaskRecord) (bool, error) {
+		if t.Status != TaskStatusActive {
+			return false, fmt.Errorf("parent task %q is not active (status=%s)", t.Name, t.Status)
+		}
+		hasChild := slices.Contains(t.ChildSwarmIDs, childSwarmID)
+		if t.DelegatedChildSwarmID == childSwarmID && hasChild {
+			return false, nil
+		}
+		t.DelegatedChildSwarmID = childSwarmID
+		if !hasChild {
+			t.ChildSwarmIDs = append(t.ChildSwarmIDs, childSwarmID)
+		}
+		return true, nil
+	})
 }
 
 func (m *Manager) unregisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID string) {
 	if m == nil || childSwarmID == "" || parentTaskName == "" {
 		return
 	}
-	ls, err := m.getLive(parentSwarmID)
-	if err != nil {
-		return
-	}
-	cleanTask := sanitizeName(parentTaskName)
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	t := ls.state.Tasks[cleanTask]
-	if t == nil {
-		t = ls.state.Tasks[strings.TrimSpace(parentTaskName)]
-	}
-	if t == nil {
-		return
-	}
-	if t.DelegatedChildSwarmID == childSwarmID {
-		t.DelegatedChildSwarmID = ""
-	}
-	t.ChildSwarmIDs = slices.DeleteFunc(t.ChildSwarmIDs, func(id string) bool { return id == childSwarmID })
-	t.UpdatedAt = time.Now().UTC()
-	ls.dirtySet.MarkTask(t.Name)
-	_ = ls.flushDirtyLocked()
+	_ = m.mutateComlinkDelegatedTask(parentSwarmID, parentTaskName, func(t *TaskRecord) (bool, error) {
+		changed := false
+		if t.DelegatedChildSwarmID == childSwarmID {
+			t.DelegatedChildSwarmID = ""
+			changed = true
+		}
+		prevLen := len(t.ChildSwarmIDs)
+		t.ChildSwarmIDs = slices.DeleteFunc(t.ChildSwarmIDs, func(id string) bool { return id == childSwarmID })
+		if len(t.ChildSwarmIDs) != prevLen {
+			changed = true
+		}
+		return changed, nil
+	})
 }
 
-// DispatchRemoteChildSwarm dispatches a signed DelegationGrant and parent
-// contract/hazard blackboard snapshot to a v2 Comlink peer daemon. The
-// underlying FederationRawHookDispatcher records the outbound RemoteChildRecord
-// before transmitting so inbound promote/rollup ownership checks fail closed.
+// DispatchRemoteChildSwarm dispatches a signed DelegationGrant and parent blackboard seed to a v2 peer.
 func (m *Manager) DispatchRemoteChildSwarm(ctx context.Context, peer, parentSwarmID, parentTaskName, childSwarmID string, grant DelegationGrant, seed []BlackboardEntry) error {
-	if m == nil {
-		return errors.New("swarm manager unavailable")
-	}
-	rd := m.getFederationRawDispatcher()
-	if rd == nil {
-		return ErrRemoteParentUnsupported
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	grantRaw, err := json.Marshal(grant)
-	if err != nil {
-		return fmt.Errorf("marshal delegation grant: %w", err)
-	}
-	var seedRaw json.RawMessage
-	if len(seed) > 0 {
-		seedRaw, err = json.Marshal(seed)
-		if err != nil {
-			return fmt.Errorf("marshal blackboard seed: %w", err)
+	_, err := dispatchComlinkRaw[DelegationGrant, struct{}](m, ctx, "delegation grant", &grant, true, func(c context.Context, rd FederationRawHookDispatcher, grantRaw json.RawMessage) (struct{}, error) {
+		var seedRaw json.RawMessage
+		if len(seed) > 0 {
+			b, err := json.Marshal(seed)
+			if err != nil {
+				return struct{}{}, fmt.Errorf("marshal blackboard seed: %w", err)
+			}
+			seedRaw = b
 		}
-	}
-	if parentTaskName != "" {
-		if err := m.RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID); err != nil {
-			return err
+		if parentTaskName != "" {
+			if err := m.RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID); err != nil {
+				return struct{}{}, err
+			}
 		}
-	}
-	if err := normalizeComlinkV1Error(rd.DispatchChildSwarmRaw(ctx, peer, parentSwarmID, parentTaskName, childSwarmID, grantRaw, seedRaw)); err != nil {
-		if errors.Is(err, ErrRemoteParentUnsupported) {
-			m.unregisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID)
+		if err := rd.DispatchChildSwarmRaw(c, peer, parentSwarmID, parentTaskName, childSwarmID, grantRaw, seedRaw); err != nil {
+			if errors.Is(normalizeComlinkV1Error(err), ErrRemoteParentUnsupported) {
+				m.unregisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID)
+			}
+			return struct{}{}, err
 		}
-		return err
-	}
-	return nil
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // PruneRemoteChildSwarm instructs a remote v2 Comlink peer daemon to prune childSwarmID.
 func (m *Manager) PruneRemoteChildSwarm(ctx context.Context, peer, parentSwarmID, childSwarmID, reason string) error {
-	if m == nil {
-		return errors.New("swarm manager unavailable")
-	}
-	rd := m.getFederationRawDispatcher()
-	if rd == nil {
-		return ErrRemoteParentUnsupported
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return normalizeComlinkV1Error(rd.PruneChildSwarmRaw(ctx, peer, parentSwarmID, childSwarmID, reason))
+	_, err := dispatchComlinkRaw[struct{}, struct{}](m, ctx, "", nil, true, func(c context.Context, rd FederationRawHookDispatcher, _ json.RawMessage) (struct{}, error) {
+		return struct{}{}, rd.PruneChildSwarmRaw(c, peer, parentSwarmID, childSwarmID, reason)
+	})
+	return err
 }
 
-// ReturnRemoteChildRollup exports a terminal child swarm's signed ChildSwarmProofRollup
-// and gzipped RemoteChildProofArchive and streams them back to the v2 parent peer.
+// ReturnRemoteChildRollup exports a terminal child swarm's rollup + proof archive to the v2 parent peer.
 func (m *Manager) ReturnRemoteChildRollup(ctx context.Context, peer, parentSwarmID, parentTaskName, childSwarmID string) error {
-	if m == nil {
-		return errors.New("swarm manager unavailable")
-	}
-	rd := m.getFederationRawDispatcher()
-	if rd == nil {
-		return ErrRemoteParentUnsupported
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	rollupJSON, archiveGzip, _, err := m.ExportRemoteChildProofBundle(childSwarmID)
-	if err != nil {
-		return err
-	}
-	return normalizeComlinkV1Error(rd.ReturnChildRollupRaw(ctx, peer, parentSwarmID, parentTaskName, childSwarmID, rollupJSON, archiveGzip))
+	_, err := dispatchComlinkRaw[struct{}, struct{}](m, ctx, "", nil, true, func(c context.Context, rd FederationRawHookDispatcher, _ json.RawMessage) (struct{}, error) {
+		rollupJSON, archiveGzip, _, err := m.ExportRemoteChildProofBundle(childSwarmID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, rd.ReturnChildRollupRaw(c, peer, parentSwarmID, parentTaskName, childSwarmID, rollupJSON, archiveGzip)
+	})
+	return err
 }
 
 // RequestRemoteAccordVote forwards an accord vote request to a remote Comlink member.
 func (m *Manager) RequestRemoteAccordVote(ctx context.Context, peer, swarmID, memberName, gateID string, payload any) error {
-	if m == nil {
-		return errors.New("swarm manager unavailable")
-	}
-	rd := m.getFederationRawDispatcher()
-	if rd == nil {
-		return ErrRemoteParentUnsupported
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var raw json.RawMessage
+	var pPtr *any
 	if payload != nil {
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return fmt.Errorf("marshal accord vote payload: %w", err)
-		}
-		raw = b
+		pPtr = &payload
 	}
-	return rd.RequestAccordVoteRaw(ctx, peer, swarmID, memberName, gateID, raw)
+	_, err := dispatchComlinkRaw[any, struct{}](m, ctx, "accord vote payload", pPtr, false, func(c context.Context, rd FederationRawHookDispatcher, raw json.RawMessage) (struct{}, error) {
+		return struct{}{}, rd.RequestAccordVoteRaw(c, peer, swarmID, memberName, gateID, raw)
+	})
+	return err
 }
 
-// SnapshotBlackboardForRemoteChild exports parent contract and hazard blackboard entries
-// for seeding a remote Comlink child swarm during dispatch.
+// SnapshotBlackboardForRemoteChild exports parent contract and hazard entries for seeding remote children.
 func (m *Manager) SnapshotBlackboardForRemoteChild(parentSwarmID string) ([]BlackboardEntry, error) {
 	if m == nil {
 		return nil, errors.New("swarm manager unavailable")
@@ -584,32 +764,20 @@ func (m *Manager) SnapshotBlackboardForRemoteChild(parentSwarmID string) ([]Blac
 	return m.SnapshotBlackboardForChild(parentSwarmID, BlackboardKindContract, BlackboardKindHazard)
 }
 
-// ListFederationPeers returns the live ranked Comlink peer capability directory
-// combining HostCapacity, verified introduction.Profile metadata, and DualLane status.
-// Returns Configured=false with an empty peer list cleanly when Comlink is unconfigured.
+// ListFederationPeers returns the ranked Comlink peer directory snapshot (cleanly empty if unconfigured).
 func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQuery) (FederationPeersSnapshot, error) {
 	if m == nil {
 		return FederationPeersSnapshot{Peers: []FederationPeerInfo{}}, errors.New("swarm manager unavailable")
 	}
 	disp := m.getFederationDispatcher()
 	if disp == nil {
-		return FederationPeersSnapshot{
-			Configured: false,
-			Peers:      []FederationPeerInfo{},
-		}, nil
+		return FederationPeersSnapshot{Configured: false, Peers: []FederationPeerInfo{}}, nil
 	}
-	snap := FederationPeersSnapshot{
-		Configured: true,
-		Peers:      []FederationPeerInfo{},
-	}
+	snap := FederationPeersSnapshot{Configured: true, Peers: []FederationPeerInfo{}}
 	if st, ok := disp.(FederationBridgeStatus); ok {
 		info := st.FederationStatus()
-		snap.Configured = info.Configured
-		snap.SelfNumber = info.SelfNumber
-		snap.HostLabel = info.HostLabel
-		snap.DualLaneEnabled = info.DualLaneEnabled
-		snap.OutcomesNegotiated = info.OutcomesNegotiated
-		snap.MaxCalls = info.MaxCalls
+		snap.Configured, snap.SelfNumber, snap.HostLabel = info.Configured, info.SelfNumber, info.HostLabel
+		snap.DualLaneEnabled, snap.OutcomesNegotiated, snap.MaxCalls = info.DualLaneEnabled, info.OutcomesNegotiated, info.MaxCalls
 	}
 	dir, ok := disp.(FederationPeerDirectory)
 	if !ok {
@@ -625,21 +793,16 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 	if peers == nil {
 		peers = []FederationPeerInfo{}
 	}
-	eligible := 0
 	for _, p := range peers {
 		if p.Eligible {
-			eligible++
+			snap.EligibleCount++
 		}
 	}
-	snap.Count = len(peers)
-	snap.EligibleCount = eligible
-	snap.Peers = peers
+	snap.Count, snap.Peers = len(peers), peers
 	return snap, nil
 }
 
-// EmitEscalation records a pending human-actionable AttentionEvent on swarmID
-// (such as effect_quarantined, budget_threshold, spec_defect, or custom) and
-// notifies any attached EscalationNotifier.
+// EmitEscalation records a pending human-actionable AttentionEvent and notifies EscalationNotifier.
 func (m *Manager) EmitEscalation(swarmID string, ev AttentionEvent) error {
 	if m == nil {
 		return errors.New("swarm manager unavailable")

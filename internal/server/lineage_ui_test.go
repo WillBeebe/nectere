@@ -1,164 +1,44 @@
 package server
 
 import (
-	"bytes"
-	"io"
-	"io/fs"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/engine"
 )
 
 func TestServer_EmbeddedSupersededLineageUIContracts(t *testing.T) {
-	pluginRoot := t.TempDir()
-	dataDir := t.TempDir()
-	mgr, err := engine.NewManager(stubLS{}, dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := New(Config{
-		PluginRoot: pluginRoot,
-		DataDir:    dataDir,
-		Token:      "lineage-tok",
-		LS:         stubLS{},
-		Manager:    mgr,
+	h := newServerTestHarness(t, false, func(c *Config) {
+		c.Token = "lineage-tok"
+		mgr, err := engine.NewManager(c.LS, c.DataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Manager = mgr
 	})
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	ts := mustLiveServer(t, h.Handler)
 
-	fetch := func(path string) string {
-		t.Helper()
-		resp, err := http.Get(ts.URL + path)
-		if err != nil {
-			t.Fatalf("GET %s failed: %v", path, err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s status=%d, want 200", path, resp.StatusCode)
-		}
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		return string(b)
-	}
-
-	appJS := fetch("/app.js")
-	stylesCSS := fetch("/styles.css")
-
-	for _, want := range []string{
-		"computeTaskRecoveryLineage",
-		"extractTaskDeps",
-		"effectiveTaskBucket",
-		"selectAndFocusSwarmTask",
-		"g-superseded",
-		"Superseded →",
-		"Superseded — recovered by",
-		"Not blocking progress.",
-		"Bypassed — replaced by live recovery lane via",
-		"data-jump-task",
-		"info-recovery",
-		"info-bypassed",
-		"pill-superseded",
-		"pill-bypassed",
-		"is-recovery",
-		"is-bypassed",
-	} {
-		if !strings.Contains(appJS, want) {
-			t.Errorf("/app.js missing lineage UI symbol/string %q", want)
-		}
-	}
-
-	for _, want := range []string{
-		"--superseded-hue:",
-		"--superseded-fg:",
-		"--superseded-tint:",
-		"--superseded-border:",
-		`.g-node[data-bucket="superseded"]`,
-		`.g-node[data-bucket="bypassed"]`,
-		`.g-node.is-dense[data-bucket="superseded"]`,
-		`.g-node.is-dense[data-bucket="bypassed"]`,
-		".g-edge.is-recovery path",
-		".g-edge.is-bypassed path",
-		".inspector-callout.info-recovery",
-		".inspector-callout.info-bypassed",
-		".pill-superseded",
-		".pill-bypassed",
-		".flat-row.is-bypassed",
-	} {
-		if !strings.Contains(stylesCSS, want) {
-			t.Errorf("/styles.css missing lineage UI selector/token %q", want)
-		}
-	}
+	assertContainsAll(t, "/app.js", fetchLiveText(t, ts.URL, "/app.js"),
+		"computeTaskRecoveryLineage", "extractTaskDeps", "effectiveTaskBucket", "selectAndFocusSwarmTask",
+		"g-superseded", "Superseded →", "Superseded — recovered by", "Not blocking progress.",
+		"Bypassed — replaced by live recovery lane via", "data-jump-task",
+		"info-recovery", "info-bypassed", "pill-superseded", "pill-bypassed", "is-recovery", "is-bypassed",
+	)
+	assertContainsAll(t, "/styles.css", fetchLiveText(t, ts.URL, "/styles.css"),
+		"--superseded-hue:", "--superseded-fg:", "--superseded-tint:", "--superseded-border:",
+		`.g-node[data-bucket="superseded"]`, `.g-node[data-bucket="bypassed"]`,
+		`.g-node.is-dense[data-bucket="superseded"]`, `.g-node.is-dense[data-bucket="bypassed"]`,
+		".g-edge.is-recovery path", ".g-edge.is-bypassed path",
+		".inspector-callout.info-recovery", ".inspector-callout.info-bypassed",
+		".pill-superseded", ".pill-bypassed", ".flat-row.is-bypassed",
+	)
 }
 
 func TestServer_SupersededLineageJSRuntimeBehavior(t *testing.T) {
-	jsBin, jsName := findJSRuntime()
-	if jsBin == "" {
-		t.Skip("no local JS runtime (node or gjs) found on PATH")
-	}
-
-	readAsset := func(name string) []byte {
-		t.Helper()
-		b, err := fs.ReadFile(embeddedAssets, name)
-		if err != nil {
-			t.Fatalf("read embedded %s: %v", name, err)
-		}
-		return b
-	}
-
-	// Verify each modified JS module and the full /app.js bundle parse cleanly.
-	mod01 := readAsset("assets/js/01_format.js")
-	mod04 := readAsset("assets/js/04_graph.js")
-	mod05 := readAsset("assets/js/05_swarm.js")
-	fullBundle := buildAppJSBundle()
-
-	tmpDir := t.TempDir()
-	if jsName == "node" {
-		for _, pair := range []struct {
-			name string
-			data []byte
-		}{
-			{"01_format.js", mod01},
-			{"04_graph.js", mod04},
-			{"05_swarm.js", mod05},
-			{"app.js", fullBundle},
-		} {
-			p := filepath.Join(tmpDir, pair.name)
-			if err := os.WriteFile(p, pair.data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(jsBin, "--check", p)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("node --check %s failed: %v\n%s", pair.name, err, string(out))
-			}
-		}
-	}
-
-	var script bytes.Buffer
-	script.WriteString("globalThis.window = globalThis;\n")
-	script.WriteString("function assert(cond, msg) { if (!cond) { throw new Error('ASSERTION FAILED: ' + msg); } }\n")
-	// Syntax-check full concatenated bundle via Function constructor (works in both node and gjs).
-	bundleFile := filepath.Join(tmpDir, "bundle.js")
-	if err := os.WriteFile(bundleFile, fullBundle, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script.Write(mod01)
-	script.WriteByte('\n')
-	script.Write(mod04)
-	script.WriteByte('\n')
-	script.Write(mod05)
-	script.WriteByte('\n')
-	script.WriteString(`
+	runJSHarness(t, "lineage_test",
+		[]string{"assets/js/01_format.js", "assets/js/04_graph.js", "assets/js/05_swarm.js"},
+		true, "", `
 const { computeTaskRecoveryLineage, extractTaskDeps } = window.__nectere.graph;
 const { effectiveTaskBucket } = window.__nectere.swarm;
-
 assert(typeof computeTaskRecoveryLineage === 'function', 'computeTaskRecoveryLineage exported');
 assert(typeof extractTaskDeps === 'function', 'extractTaskDeps exported');
 assert(typeof effectiveTaskBucket === 'function', 'effectiveTaskBucket exported');
@@ -178,31 +58,21 @@ const wave2Swarm = {
     t13:  { name: 't13',  status: 'waiting_deps', pending_deps: [{ task_name: 't12' }] },
   },
 };
-
 const lin1 = computeTaskRecoveryLineage(wave2Swarm);
-assert(lin1.supersededBy.get('t1')?.name === 't1b', 't1 should be superseded by t1b');
+assert(lin1.supersededBy.get('t1')?.name === 't1b', 't1 superseded by t1b');
 assert(!lin1.supersededBy.has('t1b'), 't1b is not superseded');
-assert(lin1.bypassedBy.get('t7')?.supersededTask?.name === 't1', 't7 root superseded should be t1');
-assert(lin1.bypassedBy.get('t7')?.recoveryTask?.name === 't1b', 't7 recovery should be t1b');
-assert(lin1.bypassedBy.get('t12')?.supersededTask?.name === 't1', 't12 transitively bypassed by t1');
-assert(lin1.bypassedBy.get('t12')?.recoveryTask?.name === 't1b', 't12 recovery should be t1b');
-assert(lin1.bypassedBy.get('t13')?.supersededTask?.name === 't1', 't13 transitively bypassed by t1');
-assert(lin1.bypassedBy.get('t13')?.recoveryTask?.name === 't1b', 't13 recovery should be t1b');
-assert(!lin1.bypassedBy.has('t12b'), 't12b depends on live t7b/t8 and must NOT be bypassed');
+for (const k of ['t7', 't12', 't13']) {
+  assert(lin1.bypassedBy.get(k)?.supersededTask?.name === 't1', k + ' bypassed by t1');
+  assert(lin1.bypassedBy.get(k)?.recoveryTask?.name === 't1b', k + ' recovery is t1b');
+  assert(effectiveTaskBucket(wave2Swarm.tasks[k], false, lin1) === 'bypassed', k + ' bucket is bypassed');
+}
+assert(!lin1.bypassedBy.has('t12b'), 't12b live and not bypassed');
+assert(effectiveTaskBucket(wave2Swarm.tasks.t1, false, lin1) === 'superseded', 't1 bucket superseded');
+assert(effectiveTaskBucket(wave2Swarm.tasks.t1, true, lin1) === 'blocked', 'pending HITL overrides superseded');
+assert(effectiveTaskBucket(wave2Swarm.tasks.t12b, false, lin1) === 'pending', 't12b bucket pending');
+assert(Object.values(wave2Swarm.tasks).filter((t) => ['failed', 'blocked'].includes(effectiveTaskBucket(t, false, lin1))).length === 0, 'Wave-2 0 issues');
 
-assert(effectiveTaskBucket(wave2Swarm.tasks.t1, false, lin1) === 'superseded', 't1 bucket is superseded');
-assert(effectiveTaskBucket(wave2Swarm.tasks.t1, true, lin1) === 'blocked', 'pending HITL approval overrides superseded');
-assert(effectiveTaskBucket(wave2Swarm.tasks.t7, false, lin1) === 'bypassed', 't7 bucket is bypassed');
-assert(effectiveTaskBucket(wave2Swarm.tasks.t12, false, lin1) === 'bypassed', 't12 bucket is bypassed');
-assert(effectiveTaskBucket(wave2Swarm.tasks.t13, false, lin1) === 'bypassed', 't13 bucket is bypassed');
-assert(effectiveTaskBucket(wave2Swarm.tasks.t12b, false, lin1) === 'pending', 't12b bucket remains pending');
-
-const wave2Issues = Object.values(wave2Swarm.tasks).filter((t) =>
-  ['failed', 'blocked'].includes(effectiveTaskBucket(t, false, lin1))
-);
-assert(wave2Issues.length === 0, 'fully recovered Wave-2 topology must report 0 active issues, got ' + wave2Issues.length);
-
-// Scenario 2: Unrecovered incomplete task stays flagged as active issue; mixed downstream dep is NOT bypassed.
+// Scenario 2: Unrecovered incomplete stays blocked; mixed downstream dep NOT bypassed.
 const mixedSwarm = {
   tasks: {
     t1:            { name: 't1', status: 'incomplete' },
@@ -214,17 +84,12 @@ const mixedSwarm = {
   },
 };
 const lin2 = computeTaskRecoveryLineage(mixedSwarm);
-assert(lin2.supersededBy.get('t1')?.name === 't1b', 't1 superseded by active t1b via depends_on');
-assert(!lin2.supersededBy.has('t_unrec'), 'unrecovered incomplete task must NOT be superseded');
-assert(effectiveTaskBucket(mixedSwarm.tasks.t_unrec, false, lin2) === 'blocked', 'unrecovered incomplete task stays blocked issue');
-assert(!lin2.bypassedBy.has('t_after_unrec'), 'task waiting on unrecovered incomplete must NOT be bypassed');
-assert(!lin2.bypassedBy.has('t_mixed'), 'task blocked by both superseded and unrecovered tasks must NOT be bypassed');
-assert(!lin2.bypassedBy.has('t_after_mixed'), 'transitive child of mixed task must NOT be bypassed');
-
-const mixedIssues = Object.values(mixedSwarm.tasks).filter((t) =>
-  ['failed', 'blocked'].includes(effectiveTaskBucket(t, false, lin2))
-);
-assert(mixedIssues.length === 1 && mixedIssues[0].name === 't_unrec', 'only t_unrec should count as an issue');
+assert(lin2.supersededBy.get('t1')?.name === 't1b', 't1 superseded via depends_on');
+assert(!lin2.supersededBy.has('t_unrec'), 'unrecovered incomplete not superseded');
+assert(effectiveTaskBucket(mixedSwarm.tasks.t_unrec, false, lin2) === 'blocked', 't_unrec stays blocked');
+for (const k of ['t_after_unrec', 't_mixed', 't_after_mixed']) assert(!lin2.bypassedBy.has(k), k + ' must NOT be bypassed');
+const mixedIssues = Object.values(mixedSwarm.tasks).filter((t) => ['failed', 'blocked'].includes(effectiveTaskBucket(t, false, lin2)));
+assert(mixedIssues.length === 1 && mixedIssues[0].name === 't_unrec', 'only t_unrec counts as issue');
 
 // Scenario 3: Recovery preference order (accepted > reviewed > reported > active) & ignoring unclaimed/rejected.
 const prioSwarm = {
@@ -242,11 +107,11 @@ const prioSwarm = {
   },
 };
 const lin3 = computeTaskRecoveryLineage(prioSwarm);
-assert(lin3.supersededBy.get('p1')?.name === 'p1_acc', 'prefer accepted recovery over reported/active');
-assert(lin3.supersededBy.get('p2')?.name === 'p2_rev', 'prefer reviewed recovery over active');
-assert(!lin3.supersededBy.has('p3'), 'unclaimed/rejected recovery children must NOT supersede parent');
+assert(lin3.supersededBy.get('p1')?.name === 'p1_acc', 'prefer accepted recovery');
+assert(lin3.supersededBy.get('p2')?.name === 'p2_rev', 'prefer reviewed recovery');
+assert(!lin3.supersededBy.has('p3'), 'unclaimed/rejected must NOT supersede');
 
-// Scenario 4: Chained recovery (c0 incomplete -> c1 incomplete -> c2 active) + pinned_deps TaskID resolution.
+// Scenario 4: Chained recovery + pinned_deps TaskID resolution.
 const chainSwarm = {
   tasks: {
     c0: { name: 'c0', task_id: 'cid-0', status: 'incomplete' },
@@ -257,63 +122,8 @@ const chainSwarm = {
 };
 const lin4 = computeTaskRecoveryLineage(chainSwarm);
 assert(lin4.supersededBy.get('c1')?.name === 'c2', 'c1 superseded by c2');
-assert(lin4.supersededBy.get('c0')?.name === 'c2', 'c0 transitively superseded by terminal live recovery c2');
+assert(lin4.supersededBy.get('c0')?.name === 'c2', 'c0 transitively superseded by c2');
 assert(lin4.bypassedBy.get('cw')?.supersededTask?.name === 'c0', 'cw bypassed by c0');
-assert(lin4.bypassedBy.get('cw')?.recoveryTask?.name === 'c2', 'cw recovery points to c2');
+assert(lin4.bypassedBy.get('cw')?.recoveryTask?.name === 'c2', 'cw recovery is c2');
 `)
-
-	testScriptPath := filepath.Join(tmpDir, "lineage_test.js")
-	if err := os.WriteFile(testScriptPath, script.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(jsBin, testScriptPath)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s lineage JS unit test failed: %v\n%s", jsName, err, string(out))
-	}
-
-	// Also syntax-check the full concatenated /app.js bundle under gjs (when node wasn't available).
-	if jsName == "gjs" {
-		checkPath := filepath.Join(tmpDir, "check_bundle.js")
-		checkSrc := "const GLib = imports.gi.GLib;\n" +
-			"const [ok, bytes] = GLib.file_get_contents(" + quoteJSString(bundleFile) + ");\n" +
-			"if (!ok) throw new Error('failed to read bundle');\n" +
-			"const code = new TextDecoder().decode(bytes);\n" +
-			"new Function(code);\n"
-		if err := os.WriteFile(checkPath, []byte(checkSrc), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(jsBin, checkPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("gjs syntax check on concatenated /app.js bundle failed: %v\n%s", err, string(out))
-		}
-	}
-}
-
-func findJSRuntime() (string, string) {
-	for _, name := range []string{"node", "gjs"} {
-		if p, err := exec.LookPath(name); err == nil && p != "" {
-			return p, name
-		}
-	}
-	return "", ""
-}
-
-func quoteJSString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\', '"':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case '\n':
-			b.WriteString(`\n`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }

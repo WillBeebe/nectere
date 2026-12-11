@@ -5,6 +5,7 @@
 package activeconv
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -28,15 +31,9 @@ const (
 	CallerSigField       = "_caller_sig"
 	CallerExecTokenField = "_caller_exec_token"
 
-	// ExecConvIDPrefix marks synthetic conversation IDs belonging to Style #3
-	// executable agents ("exec:<swarm_id>:<member_name>") which have no local
-	// Antigravity session or active_convs hook shard on disk.
-	ExecConvIDPrefix = "exec:"
-
-	// ExecAuthEnvelopeVersion is the current schema version for ExecAuthEnvelope.
+	ExecConvIDPrefix        = "exec:"
 	ExecAuthEnvelopeVersion = 1
 
-	// Subprocess environment keys used to pass Style #3 executable auth metadata.
 	EnvExecAuthEnvelope  = "NECTERE_EXEC_AUTH_ENVELOPE"
 	EnvExecSidecarURL    = "NECTERE_SIDECAR_URL"
 	EnvExecToken         = "NECTERE_EXEC_TOKEN"
@@ -47,27 +44,17 @@ const (
 	EnvExecConvID        = "NECTERE_CONV_ID"
 	EnvExecWorkspaceRoot = "NECTERE_WORKSPACE_ROOT"
 
-	// ActiveConvsDirName is the sharded per-conversation metadata directory under baseDir.
 	ActiveConvsDirName = "active_convs"
-
-	// PreviousTokenGrace is the default grace period during which signatures
-	// created with a prior sidecar token remain accepted after a hot restart.
 	PreviousTokenGrace = 60 * time.Second
 )
 
-var shardTmpSeq atomic.Uint64
+var (
+	shardTmpSeq                atomic.Uint64
+	ErrInvalidCallerSig        = errors.New("nectere mcp: invalid caller identity signature")
+	ErrInvalidExecAuthEnvelope = errors.New("nectere execauth: invalid Style #3 executable auth envelope")
+	knownAppDataDirs           = []string{"antigravity", "antigravity", "antigravity-ide", "antigravity-cli"}
+)
 
-// ErrInvalidCallerSig is returned when an MCP tool call carries a forged or
-// mismatched HMAC caller identity stamp.
-var ErrInvalidCallerSig = errors.New("nectere mcp: invalid caller identity signature")
-
-// ErrInvalidExecAuthEnvelope is returned when a Style #3 executable auth
-// envelope is malformed, missing required member-binding fields, or targets a
-// non-loopback sidecar URL.
-var ErrInvalidExecAuthEnvelope = errors.New("nectere execauth: invalid Style #3 executable auth envelope")
-
-// SwarmMetaEntry tracks a conversation's watermark and pending-action state
-// within a single active swarm.
 type SwarmMetaEntry struct {
 	SwarmID          string `json:"swarm_id"`
 	MemberName       string `json:"member_name"`
@@ -81,11 +68,6 @@ type SwarmMetaEntry struct {
 	HasPendingAction bool   `json:"has_pending_action,omitempty"`
 }
 
-// Meta is the lightweight per-conversation record stored in
-// active_convs/<sha256>.json (and legacy active_convs.json). JSON tags remain
-// strictly backward-compatible with swarm.ActiveConvMeta while supporting
-// multi-swarm watermark gating so PreInvocation can skip HTTP POSTs on quiet
-// turns in O(1).
 type Meta struct {
 	ConversationID   string           `json:"conversation_id,omitempty"`
 	SwarmID          string           `json:"swarm_id"`
@@ -100,9 +82,6 @@ type Meta struct {
 	AnyPendingAction bool             `json:"any_pending_action,omitempty"`
 }
 
-// RuntimeInfo is written by dag-runner to PLUGIN_DATA/runtime.json (and mirrored
-// to ANTIGRAVITY_EXECUTABLE_DATA_DIR/runtime.json) so nectere-mcp, nectere-hook,
-// and dag-ctl discover the sidecar cleanly inside the sandbox boundary.
 type RuntimeInfo struct {
 	Port                   int       `json:"port"`
 	Token                  string    `json:"token"`
@@ -114,146 +93,124 @@ type RuntimeInfo struct {
 	StartedAt              time.Time `json:"started_at"`
 }
 
-// EffectiveHMACKey returns the persisted HMAC key if present, falling back to
-// the sidecar bearer Token for backward compatibility.
 func (r *RuntimeInfo) EffectiveHMACKey() string {
 	if r == nil {
 		return ""
 	}
-	if k := strings.TrimSpace(r.HMACKey); k != "" {
-		return k
-	}
-	return strings.TrimSpace(r.Token)
+	return cmp.Or(strings.TrimSpace(r.HMACKey), strings.TrimSpace(r.Token))
 }
 
-// knownAppDataDirs lists supported Antigravity appDataDir names under ~/.gemini/.
-var knownAppDataDirs = []string{
-	"antigravity",
-	"antigravity-ide",
-	"antigravity-cli",
+func addCleanUniquePath(paths []string, p string) []string {
+	if p = strings.TrimSpace(p); p == "" {
+		return paths
+	}
+	p = filepath.Clean(p)
+	if slices.Contains(paths, p) {
+		return paths
+	}
+	return append(paths, p)
+}
+
+func envDataFilePaths(filename string) []string {
+	var paths []string
+	for _, key := range []string{"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
+		if d := strings.TrimSpace(os.Getenv(key)); d != "" {
+			paths = addCleanUniquePath(paths, filepath.Join(d, filename))
+		}
+	}
+	return paths
+}
+
+func appendFallbackDataFilePaths(paths []string, filename string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return paths
+	}
+	for _, appDir := range knownAppDataDirs {
+		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", filename))
+		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", filename))
+	}
+	return paths
 }
 
 // RuntimePaths returns candidate runtime.json locations in priority order.
 func RuntimePaths() []string {
 	var paths []string
-	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		for _, ex := range paths {
-			if ex == p {
-				return
-			}
-		}
-		paths = append(paths, p)
+	for _, key := range []string{"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE"} {
+		paths = addCleanUniquePath(paths, os.Getenv(key))
 	}
-	add(os.Getenv("NECTERE_RUNTIME_FILE"))
-	if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
-		add(filepath.Join(pd, "runtime.json"))
+	for _, p := range envDataFilePaths("runtime.json") {
+		paths = addCleanUniquePath(paths, p)
 	}
-	if dd := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); dd != "" {
-		add(filepath.Join(dd, "runtime.json"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		for _, appDir := range knownAppDataDirs {
-			add(filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", "runtime.json"))
-			add(filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", "runtime.json"))
-		}
-	}
-	return paths
+	return appendFallbackDataFilePaths(paths, "runtime.json")
 }
 
 // ActiveConvsPaths returns candidate active_convs.json locations for fast-path hook checks.
 func ActiveConvsPaths() []string {
-	var paths []string
-	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		for _, ex := range paths {
-			if ex == p {
-				return
-			}
-		}
-		paths = append(paths, p)
-	}
-	if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
-		add(filepath.Join(pd, "active_convs.json"))
-	}
-	if dd := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); dd != "" {
-		add(filepath.Join(dd, "active_convs.json"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		for _, appDir := range knownAppDataDirs {
-			add(filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", "active_convs.json"))
-			add(filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", "active_convs.json"))
-		}
-	}
-	return paths
+	return appendFallbackDataFilePaths(envDataFilePaths("active_convs.json"), "active_convs.json")
 }
 
-// ActiveConvsBaseDirs returns candidate base directories containing active_convs/
-// shards (or legacy active_convs.json) in priority order.
+// ActiveConvsBaseDirs returns deduplicated candidate base directories containing
+// active_convs/ shards (or legacy active_convs.json) in priority order.
 func ActiveConvsBaseDirs() []string {
 	acPaths := ActiveConvsPaths()
 	dirs := make([]string, 0, len(acPaths))
+	var seenInfo []os.FileInfo
 	for _, p := range acPaths {
-		dirs = append(dirs, filepath.Dir(p))
+		dir := filepath.Clean(filepath.Dir(p))
+		if dir == "" || dir == "." || slices.Contains(dirs, dir) {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil {
+			if slices.ContainsFunc(seenInfo, func(ex os.FileInfo) bool { return os.SameFile(ex, info) }) {
+				continue
+			}
+			seenInfo = append(seenInfo, info)
+		}
+		dirs = append(dirs, dir)
 	}
 	return dirs
 }
 
-// IsSyntheticConvID reports whether convID is empty or a synthetic transport
-// identifier (such as "comlink:<swarmID>:<member>" or "exec:<swarmID>:<member>")
-// that has no local Antigravity session and must never be written as an active_convs shard.
 func IsSyntheticConvID(convID string) bool {
 	trimmed := strings.TrimSpace(convID)
 	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:") || strings.HasPrefix(trimmed, ExecConvIDPrefix)
 }
 
-// IsExecConvID reports whether convID is a Style #3 executable agent synthetic
-// conversation identifier ("exec:<swarm_id>:<member_name>").
 func IsExecConvID(convID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(convID), ExecConvIDPrefix)
 }
 
-// ExecConvID constructs the canonical synthetic conversation ID for a Style #3
-// executable member ("exec:<swarm_id>:<member_name>").
 func ExecConvID(swarmID, memberName string) string {
-	s := strings.TrimSpace(swarmID)
-	m := strings.TrimSpace(memberName)
+	s, m := strings.TrimSpace(swarmID), strings.TrimSpace(memberName)
 	if s == "" || m == "" {
 		return ""
 	}
 	return ExecConvIDPrefix + s + ":" + m
 }
 
-// ShardsDir returns the per-conversation active_convs shard directory under baseDir.
+func sha256JSONName(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
 func ShardsDir(baseDir string) string {
-	baseDir = strings.TrimSpace(baseDir)
-	if baseDir == "" {
+	if baseDir = strings.TrimSpace(baseDir); baseDir == "" {
 		return ""
 	}
 	return filepath.Join(baseDir, ActiveConvsDirName)
 }
 
-// ShardPath returns the deterministic SHA-256 shard file path
-// (<baseDir>/active_convs/<hex(sha256(convID))>.json), or "" if baseDir is
-// empty or convID is empty/synthetic.
 func ShardPath(baseDir, convID string) string {
 	dir := ShardsDir(baseDir)
 	if dir == "" || IsSyntheticConvID(convID) {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(convID))
-	return filepath.Join(dir, hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(dir, sha256JSONName(convID))
 }
 
 // NormalizeMeta populates ConversationID, AnyUnread, AnyPendingAction, and
-// legacy top-level fields (from the deepest active membership when Swarms is
-// non-empty).
+// legacy top-level fields from the deepest active membership when Swarms is non-empty.
 func NormalizeMeta(convID string, meta Meta) Meta {
 	meta.ConversationID = convID
 	if len(meta.Swarms) == 0 {
@@ -261,37 +218,19 @@ func NormalizeMeta(convID string, meta Meta) Meta {
 		meta.AnyPendingAction = meta.HasPendingAction
 		return meta
 	}
-
-	swarms := make([]SwarmMetaEntry, len(meta.Swarms))
-	copy(swarms, meta.Swarms)
-	meta.Swarms = swarms
-
-	best := swarms[0]
-	bestActive := isActiveMemberStatus(best.Status)
+	meta.Swarms = slices.Clone(meta.Swarms)
+	best, bestActive := meta.Swarms[0], isActiveMemberStatus(meta.Swarms[0].Status)
 	var anyUnread, anyPending bool
-	for _, entry := range swarms {
-		if entry.RelevantBoardSeq > entry.LastSeenSeq {
-			anyUnread = true
-		}
-		if entry.HasPendingAction {
-			anyPending = true
-		}
-		entryActive := isActiveMemberStatus(entry.Status)
-		if (entryActive && !bestActive) || (entryActive == bestActive && (entry.Depth > best.Depth || (entry.Depth == best.Depth && entry.SwarmID > best.SwarmID))) {
-			best = entry
-			bestActive = entryActive
+	for _, e := range meta.Swarms {
+		anyUnread = anyUnread || e.RelevantBoardSeq > e.LastSeenSeq
+		anyPending = anyPending || e.HasPendingAction
+		if active := isActiveMemberStatus(e.Status); (active && !bestActive) || (active == bestActive && (e.Depth > best.Depth || (e.Depth == best.Depth && e.SwarmID > best.SwarmID))) {
+			best, bestActive = e, active
 		}
 	}
-
-	meta.SwarmID = best.SwarmID
-	meta.MemberName = best.MemberName
-	meta.Role = best.Role
-	meta.Status = best.Status
-	meta.BoardSeq = best.BoardSeq
-	meta.LastSeenSeq = best.LastSeenSeq
-	meta.HasPendingAction = best.HasPendingAction
-	meta.AnyUnread = anyUnread
-	meta.AnyPendingAction = anyPending
+	meta.SwarmID, meta.MemberName, meta.Role, meta.Status = best.SwarmID, best.MemberName, best.Role, best.Status
+	meta.BoardSeq, meta.LastSeenSeq, meta.HasPendingAction = best.BoardSeq, best.LastSeenSeq, best.HasPendingAction
+	meta.AnyUnread, meta.AnyPendingAction = anyUnread, anyPending
 	return meta
 }
 
@@ -304,29 +243,28 @@ func isActiveMemberStatus(status string) bool {
 	}
 }
 
-func ensureShardsDir(baseDir string) (string, error) {
-	shardsDir := ShardsDir(baseDir)
-	if shardsDir == "" {
-		return "", errors.New("active_convs base dir is required")
-	}
-	info, err := os.Lstat(shardsDir)
+func checkNonSymlinkDir(dir, label string, create bool) (bool, error) {
+	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(shardsDir, 0o700); mkErr != nil {
-			return "", fmt.Errorf("create active_convs dir: %w", mkErr)
+		if !create {
+			return false, nil
 		}
-		_ = os.Chmod(shardsDir, 0o700)
-		info, err = os.Lstat(shardsDir)
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			return false, fmt.Errorf("create %s dir: %w", label, mkErr)
+		}
+		_ = os.Chmod(dir, 0o700)
+		info, err = os.Lstat(dir)
 	}
 	if err != nil {
-		return "", fmt.Errorf("stat active_convs dir: %w", err)
+		return false, fmt.Errorf("stat %s dir: %w", label, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("active_convs dir %q is a symlink", shardsDir)
+		return false, fmt.Errorf("%s dir %q is a symlink", label, dir)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("active_convs path %q is not a directory", shardsDir)
+		return false, fmt.Errorf("%s path %q is not a directory", label, dir)
 	}
-	return shardsDir, nil
+	return true, nil
 }
 
 func checkRegularNonSymlink(path string) (bool, error) {
@@ -346,77 +284,83 @@ func checkRegularNonSymlink(path string) (bool, error) {
 	return true, nil
 }
 
-// WriteConvMeta atomically writes a per-conversation shard under
-// <baseDir>/active_convs/<sha256(convID)>.json with mode 0600, skipping empty
-// or synthetic "comlink:" conversation IDs.
-func WriteConvMeta(baseDir, convID string, meta Meta) error {
-	if IsSyntheticConvID(convID) {
-		return nil
-	}
-	if _, err := ensureShardsDir(baseDir); err != nil {
-		return err
-	}
-	target := ShardPath(baseDir, convID)
-	if _, err := checkRegularNonSymlink(target); err != nil {
-		return err
-	}
-
-	normalized := NormalizeMeta(convID, meta)
-	raw, err := json.Marshal(normalized)
+// readRegularNonSymlinkFile opens and reads path with O_NOFOLLOW in a single
+// open+fstat+read sequence, avoiding extra Lstat/Stat syscalls on hot hook reads.
+func readRegularNonSymlinkFile(path, label string) ([]byte, bool, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return fmt.Errorf("marshal active_convs shard: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+			return nil, false, fmt.Errorf("%s path %q is a symlink", label, path)
+		}
+		return nil, false, fmt.Errorf("open %s %q: %w", label, path, err)
 	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, fmt.Errorf("stat %s %q: %w", label, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s path %q is not a regular file", label, path)
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s %q: %w", label, path, err)
+	}
+	return raw, true, nil
+}
 
+func readJSONShard[T any](path, label string) (T, bool, error) {
+	var zero T
+	raw, exists, err := readRegularNonSymlinkFile(path, label)
+	if err != nil || !exists {
+		return zero, false, err
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, false, fmt.Errorf("parse %s %q: %w", label, path, err)
+	}
+	return out, true, nil
+}
+
+func writeJSONAtomic(target string, payload any, label string) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", label, err)
+	}
+	return writeBytesAtomic(target, raw, label)
+}
+
+func writeBytesAtomic(target string, raw []byte, label string) error {
 	tmp := fmt.Sprintf("%s.tmp.%d.%d", target, os.Getpid(), shardTmpSeq.Add(1))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("create active_convs shard temp: %w", err)
+		return fmt.Errorf("create %s temp: %w", label, err)
 	}
-	if _, werr := f.Write(raw); werr != nil {
-		_ = f.Close()
+	_, werr := f.Write(raw)
+	if cerr := f.Close(); werr != nil || cerr != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write active_convs shard temp: %w", werr)
+		if werr != nil {
+			return fmt.Errorf("write %s temp: %w", label, werr)
+		}
+		return fmt.Errorf("close %s temp: %w", label, cerr)
 	}
-	if cerr := f.Close(); cerr != nil {
+	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("close active_convs shard temp: %w", cerr)
-	}
-	if rerr := os.Rename(tmp, target); rerr != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename active_convs shard: %w", rerr)
+		return fmt.Errorf("rename %s: %w", label, err)
 	}
 	_ = os.Chmod(target, 0o600)
 	return nil
 }
 
-// RemoveConvMeta deletes a conversation's shard file after verifying via
-// os.Lstat that neither active_convs/ nor the shard target is a symlink.
-func RemoveConvMeta(baseDir, convID string) error {
-	if IsSyntheticConvID(convID) {
-		return nil
-	}
-	shardsDir := ShardsDir(baseDir)
-	if shardsDir == "" {
-		return nil
-	}
-	dirInfo, err := os.Lstat(shardsDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("stat active_convs dir: %w", err)
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return fmt.Errorf("active_convs path %q is not a regular directory", shardsDir)
-	}
-
-	target := ShardPath(baseDir, convID)
-	exists, err := checkRegularNonSymlink(target)
-	if err != nil {
+func removeJSONShard(dir, target, label string) error {
+	if exists, err := checkNonSymlinkDir(dir, label, false); err != nil || !exists {
 		return err
 	}
-	if !exists {
-		return nil
+	if exists, err := checkRegularNonSymlink(target); err != nil || !exists {
+		return err
 	}
 	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -424,47 +368,125 @@ func RemoveConvMeta(baseDir, convID string) error {
 	return nil
 }
 
-// ReadConvMeta reads a single conversation's metadata in O(1) from
-// <baseDir>/active_convs/<sha256(convID)>.json and verifies exact
-// ConversationID equality. It falls back to legacy active_convs.json ONLY when
-// the active_convs/ directory itself returns os.ErrNotExist.
+// pruneJSONShards walks dir (skipping skipName), removing .json or .json.tmp.* entries
+// when shouldRemove returns true, while rejecting symlinks via os.Lstat.
+func pruneJSONShards(dir, label, skipName string, shouldRemove func(name, path string, isTmp bool) (bool, error)) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read %s dir: %w", label, err)
+	}
+	var firstErr error
+	recErr := func(e error) {
+		if e != nil && firstErr == nil {
+			firstErr = e
+		}
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if skipName != "" && name == skipName {
+			continue
+		}
+		isJSON, isTmp := strings.HasSuffix(name, ".json"), strings.Contains(name, ".json.tmp.")
+		if !isJSON && !isTmp {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		exists, lerr := checkRegularNonSymlink(p)
+		if lerr != nil {
+			if isJSON {
+				recErr(lerr)
+			}
+			continue
+		}
+		if !exists {
+			continue
+		}
+		rm, serr := shouldRemove(name, p, isTmp)
+		if serr != nil {
+			if isJSON {
+				recErr(serr)
+			}
+			continue
+		}
+		if rm {
+			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && isJSON {
+				recErr(rerr)
+			}
+		}
+	}
+	return firstErr
+}
+
+func reconcileJSONShards(dir, label string, keepNames map[string]struct{}, skipName string) error {
+	return pruneJSONShards(dir, label, skipName, func(name, _ string, isTmp bool) (bool, error) {
+		if isTmp {
+			return true, nil
+		}
+		_, keep := keepNames[name]
+		return !keep, nil
+	})
+}
+
+func writeCheckedJSONShard(dir, target, dirLabel, fileLabel string, payload any) error {
+	if _, err := checkNonSymlinkDir(dir, dirLabel, true); err != nil {
+		return err
+	}
+	if _, err := checkRegularNonSymlink(target); err != nil {
+		return err
+	}
+	return writeJSONAtomic(target, payload, fileLabel)
+}
+
+// WriteConvMeta atomically writes a per-conversation shard under
+// <baseDir>/active_convs/<sha256(convID)>.json with mode 0600.
+func WriteConvMeta(baseDir, convID string, meta Meta) error {
+	if IsSyntheticConvID(convID) {
+		return nil
+	}
+	dir := ShardsDir(baseDir)
+	if dir == "" {
+		return errors.New("active_convs base dir is required")
+	}
+	return writeCheckedJSONShard(dir, ShardPath(baseDir, convID), "active_convs", "active_convs shard", NormalizeMeta(convID, meta))
+}
+
+// RemoveConvMeta deletes a conversation's shard file after non-symlink verification.
+func RemoveConvMeta(baseDir, convID string) error {
+	if IsSyntheticConvID(convID) || ShardsDir(baseDir) == "" {
+		return nil
+	}
+	return removeJSONShard(ShardsDir(baseDir), ShardPath(baseDir, convID), "active_convs")
+}
+
+// ReadConvMeta reads a conversation's metadata in O(1), falling back to legacy
+// active_convs.json ONLY when active_convs/ itself does not exist.
 func ReadConvMeta(baseDir, convID string) (Meta, bool, error) {
 	if strings.TrimSpace(baseDir) == "" || IsSyntheticConvID(convID) {
 		return Meta{}, false, nil
 	}
-	shardsDir := ShardsDir(baseDir)
-	dirInfo, err := os.Lstat(shardsDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return readLegacyConvMeta(baseDir, convID)
-	}
-	if err != nil {
-		return Meta{}, false, fmt.Errorf("stat active_convs dir: %w", err)
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 {
-		return Meta{}, false, fmt.Errorf("active_convs dir %q is a symlink", shardsDir)
-	}
-	if !dirInfo.IsDir() {
-		return Meta{}, false, fmt.Errorf("active_convs path %q is not a directory", shardsDir)
-	}
-
-	target := ShardPath(baseDir, convID)
-	exists, err := checkRegularNonSymlink(target)
+	dirExists, err := checkNonSymlinkDir(ShardsDir(baseDir), "active_convs", false)
 	if err != nil {
 		return Meta{}, false, err
 	}
-	if !exists {
-		return Meta{}, false, nil
+	if !dirExists {
+		legacyPath := filepath.Join(strings.TrimSpace(baseDir), "active_convs.json")
+		idx, ok, err := readJSONShard[map[string]Meta](legacyPath, "legacy active_convs.json")
+		if err != nil || !ok {
+			return Meta{}, false, err
+		}
+		meta, found := idx[convID]
+		if !found {
+			return Meta{}, false, nil
+		}
+		if meta.ConversationID != "" && meta.ConversationID != convID {
+			return Meta{}, false, fmt.Errorf("legacy active_convs.json %q conversation_id mismatch for %q: got %q", legacyPath, convID, meta.ConversationID)
+		}
+		return meta, true, nil
 	}
-	raw, err := os.ReadFile(target)
-	if errors.Is(err, os.ErrNotExist) {
-		return Meta{}, false, nil
-	}
-	if err != nil {
-		return Meta{}, false, fmt.Errorf("read active_convs shard %q: %w", target, err)
-	}
-	var meta Meta
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return Meta{}, false, fmt.Errorf("parse active_convs shard %q: %w", target, err)
+	target := ShardPath(baseDir, convID)
+	meta, exists, err := readJSONShard[Meta](target, "active_convs shard")
+	if err != nil || !exists {
+		return Meta{}, false, err
 	}
 	if meta.ConversationID != convID {
 		return Meta{}, false, fmt.Errorf("active_convs shard %q conversation_id mismatch: got %q, want %q", target, meta.ConversationID, convID)
@@ -472,112 +494,39 @@ func ReadConvMeta(baseDir, convID string) (Meta, bool, error) {
 	return meta, true, nil
 }
 
-func readLegacyConvMeta(baseDir, convID string) (Meta, bool, error) {
-	legacyPath := filepath.Join(strings.TrimSpace(baseDir), "active_convs.json")
-	exists, err := checkRegularNonSymlink(legacyPath)
-	if err != nil {
-		return Meta{}, false, err
-	}
-	if !exists {
-		return Meta{}, false, nil
-	}
-	raw, err := os.ReadFile(legacyPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return Meta{}, false, nil
-	}
-	if err != nil {
-		return Meta{}, false, fmt.Errorf("read legacy active_convs.json %q: %w", legacyPath, err)
-	}
-	var idx map[string]Meta
-	if err := json.Unmarshal(raw, &idx); err != nil {
-		return Meta{}, false, fmt.Errorf("parse legacy active_convs.json %q: %w", legacyPath, err)
-	}
-	meta, ok := idx[convID]
-	if !ok {
-		return Meta{}, false, nil
-	}
-	if meta.ConversationID != "" && meta.ConversationID != convID {
-		return Meta{}, false, fmt.Errorf("legacy active_convs.json %q conversation_id mismatch for %q: got %q", legacyPath, convID, meta.ConversationID)
-	}
-	return meta, true, nil
-}
-
-// ReconcileShards ensures <baseDir>/active_convs/ exists (0700), prunes stale
-// orphan *.json shards not in activeConvIDs (with os.Lstat non-symlink guard),
-// and removes any legacy <baseDir>/active_convs.json.
+// ReconcileShards ensures active_convs/ exists (0700), prunes orphan *.json shards,
+// and removes any legacy active_convs.json.
 func ReconcileShards(baseDir string, activeConvIDs map[string]struct{}) error {
-	shardsDir, err := ensureShardsDir(baseDir)
-	if err != nil {
+	dir := ShardsDir(baseDir)
+	if dir == "" {
+		return errors.New("active_convs base dir is required")
+	}
+	if _, err := checkNonSymlinkDir(dir, "active_convs", true); err != nil {
 		return err
 	}
-
 	keepNames := make(map[string]struct{}, len(activeConvIDs))
 	for convID := range activeConvIDs {
-		if IsSyntheticConvID(convID) {
-			continue
-		}
-		sum := sha256.Sum256([]byte(convID))
-		keepNames[hex.EncodeToString(sum[:])+".json"] = struct{}{}
-	}
-
-	entries, err := os.ReadDir(shardsDir)
-	if err != nil {
-		return fmt.Errorf("read active_convs dir: %w", err)
-	}
-
-	var firstErr error
-	recordErr := func(e error) {
-		if e != nil && firstErr == nil {
-			firstErr = e
+		if !IsSyntheticConvID(convID) {
+			keepNames[sha256JSONName(convID)] = struct{}{}
 		}
 	}
-
-	for _, ent := range entries {
-		name := ent.Name()
-		if !strings.HasSuffix(name, ".json") {
-			if strings.Contains(name, ".json.tmp.") {
-				p := filepath.Join(shardsDir, name)
-				if exists, lerr := checkRegularNonSymlink(p); lerr == nil && exists {
-					_ = os.Remove(p)
-				}
-			}
-			continue
-		}
-		if _, keep := keepNames[name]; keep {
-			continue
-		}
-		p := filepath.Join(shardsDir, name)
-		exists, lerr := checkRegularNonSymlink(p)
-		if lerr != nil {
-			recordErr(lerr)
-			continue
-		}
-		if exists {
-			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				recordErr(rerr)
-			}
-		}
-	}
-
+	firstErr := reconcileJSONShards(dir, "active_convs", keepNames, "")
 	legacyPath := filepath.Join(strings.TrimSpace(baseDir), "active_convs.json")
-	exists, lerr := checkRegularNonSymlink(legacyPath)
-	if lerr != nil {
-		recordErr(lerr)
+	if exists, lerr := checkRegularNonSymlink(legacyPath); lerr != nil {
+		if firstErr == nil {
+			firstErr = lerr
+		}
 	} else if exists {
-		if rerr := os.Remove(legacyPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			recordErr(rerr)
+		if rerr := os.Remove(legacyPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && firstErr == nil {
+			firstErr = rerr
 		}
 	}
-
 	return firstErr
 }
 
-// DefaultSidecarDataDir returns the fallback sidecar data directory when
-// ANTIGRAVITY_EXECUTABLE_DATA_DIR is unset, preferring an existing ~/.gemini/<surface>
-// directory across Antigravity surfaces.
+// DefaultSidecarDataDir returns the fallback sidecar data directory under ~/.gemini/<surface>.
 func DefaultSidecarDataDir(home string) string {
-	home = strings.TrimSpace(home)
-	if home == "" {
+	if home = strings.TrimSpace(home); home == "" {
 		return ""
 	}
 	chosen := knownAppDataDirs[0]
@@ -590,61 +539,39 @@ func DefaultSidecarDataDir(home string) string {
 	return filepath.Join(home, ".gemini", chosen, "sidecar_data", "nectere", "dag_runner", "data")
 }
 
-// ResolveBrainDir resolves the active surface's conversation brain directory
-// (<appDataDir>/brain) from PLUGIN_DATA / ANTIGRAVITY_EXECUTABLE_DATA_DIR first,
-// falling back to an existing ~/.gemini/antigravity*/brain directory.
+// ResolveBrainDir resolves <appDataDir>/brain from plugin/data dirs or ~/.gemini/* fallback.
 func ResolveBrainDir(pluginDataDir, dataDir, home string) string {
-	for _, candidate := range []string{pluginDataDir, dataDir} {
-		if appDir := inferAppDataDir(candidate); appDir != "" {
-			return filepath.Join(appDir, "brain")
+	for _, cand := range []string{pluginDataDir, dataDir} {
+		if p := strings.TrimSpace(cand); p != "" {
+			for cur := filepath.Clean(p); ; {
+				base, parent := filepath.Base(cur), filepath.Dir(cur)
+				if parent == cur {
+					break
+				}
+				if base == "plugin_data" || base == "sidecar_data" {
+					return filepath.Join(parent, "brain")
+				}
+				cur = parent
+			}
 		}
 	}
-	home = strings.TrimSpace(home)
-	if home == "" {
+	if home = strings.TrimSpace(home); home == "" {
 		return ""
 	}
 	for _, appDir := range knownAppDataDirs {
-		p := filepath.Join(home, ".gemini", appDir, "brain")
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
+		if p := filepath.Join(home, ".gemini", appDir, "brain"); func() bool { info, err := os.Stat(p); return err == nil && info.IsDir() }() {
 			return p
 		}
 	}
 	return filepath.Join(home, ".gemini", knownAppDataDirs[0], "brain")
 }
 
-func inferAppDataDir(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	cur := filepath.Clean(p)
-	for {
-		base := filepath.Base(cur)
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return ""
-		}
-		if base == "plugin_data" || base == "sidecar_data" {
-			return parent
-		}
-		cur = parent
-	}
-}
-
-// DiscoverRuntime loads the active runtime.json.
-//   - Explicit override env var (NECTERE_RUNTIME_FILE)
-//     wins immediately if valid.
-//   - Otherwise, candidates with a live same-user PID are preferred over stale ones,
-//     choosing the newest StartedAt among live candidates so a stale file whose PID
-//     was reused never shadows a newer sidecar. When only one candidate path exists,
-//     only that single file is read.
-//   - If no candidate reports a live PID, the valid candidate with the newest
-//     StartedAt timestamp is returned.
+// DiscoverRuntime loads the active runtime.json, preferring explicit env overrides,
+// then live env dirs, then live ~/.gemini/* fallbacks, then newest StartedAt.
 func DiscoverRuntime() (*RuntimeInfo, string, error) {
-	for _, envKey := range []string{"NECTERE_RUNTIME_FILE"} {
+	for _, envKey := range []string{"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE"} {
 		if p := strings.TrimSpace(os.Getenv(envKey)); p != "" {
-			raw, err := os.ReadFile(p)
-			if err == nil {
+			if raw, err := os.ReadFile(p); err == nil {
 				var rt RuntimeInfo
 				if json.Unmarshal(raw, &rt) == nil && rt.Port > 0 {
 					return &rt, p, nil
@@ -653,49 +580,45 @@ func DiscoverRuntime() (*RuntimeInfo, string, error) {
 		}
 	}
 
-	paths := RuntimePaths()
-	var (
-		bestLive     *RuntimeInfo
-		bestLivePath string
-		bestAny      *RuntimeInfo
-		bestAnyPath  string
-		lastErr      error
-	)
-	for _, p := range paths {
+	envPaths := envDataFilePaths("runtime.json")
+	var bestLive, bestAny *RuntimeInfo
+	var bestLivePath, bestAnyPath string
+	var lastErr error
+	inspectPath := func(p string) bool {
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			lastErr = err
-			continue
+			return false
 		}
 		var rt RuntimeInfo
 		if err := json.Unmarshal(raw, &rt); err != nil || rt.Port <= 0 {
 			lastErr = fmt.Errorf("invalid runtime.json at %q", p)
-			continue
+			return false
 		}
-		// Under Linux sidecar-sandbox (CLONE_NEWPID), dag-runner observes PID 1/2
-		// inside its isolated namespace, which cannot match a same-user host PID.
-		// Treat explicitly namespaced entries alongside live host PIDs so a newer
-		// sandboxed sidecar is never shadowed by an older unsandboxed runtime.json.
-		if isLivePID(rt.PID) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
-			if len(paths) == 1 {
-				cp := rt
-				return &cp, p, nil
-			}
+		if (rt.PID > 0 && syscall.Kill(rt.PID, 0) == nil) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
 			if bestLive == nil || rt.StartedAt.After(bestLive.StartedAt) {
 				cp := rt
-				bestLive = &cp
-				bestLivePath = p
+				bestLive, bestLivePath = &cp, p
 			}
-			continue
+			return true
 		}
 		if bestAny == nil || rt.StartedAt.After(bestAny.StartedAt) {
 			cp := rt
-			bestAny = &cp
-			bestAnyPath = p
+			bestAny, bestAnyPath = &cp, p
 		}
+		return false
+	}
+
+	for _, p := range envPaths {
+		inspectPath(p)
 	}
 	if bestLive != nil {
 		return bestLive, bestLivePath, nil
+	}
+	for _, p := range appendFallbackDataFilePaths(nil, "runtime.json") {
+		if !slices.Contains(envPaths, p) && inspectPath(p) {
+			return bestLive, bestLivePath, nil
+		}
 	}
 	if bestAny != nil {
 		return bestAny, bestAnyPath, nil
@@ -706,61 +629,42 @@ func DiscoverRuntime() (*RuntimeInfo, string, error) {
 	return nil, "", fmt.Errorf("discover dag-runner runtime: %w", lastErr)
 }
 
-func isLivePID(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	// Require err == nil (same UID) so EPERM from another user's reused PID
-	// is never mistaken for our sidecar.
-	return syscall.Kill(pid, 0) == nil
-}
-
-// LoadOrCreateHMACKey loads a persisted 0600 HMAC signing secret from
-// filepath.Join(dir, "hmac.key"), or atomically creates a new 32-byte random
-// hex secret if none exists yet. Persisting this key across sidecar restarts
-// prevents in-flight MCP calls from failing with ErrInvalidCallerSig.
+// LoadOrCreateHMACKey loads or atomically creates a 0600 32-byte hex secret at dir/hmac.key.
 func LoadOrCreateHMACKey(dir string) (string, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
 		return "", errors.New("hmac key dir is required")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create hmac key dir: %w", err)
 	}
 	keyPath := filepath.Join(dir, "hmac.key")
-	if raw, err := os.ReadFile(keyPath); err == nil {
-		if k := strings.TrimSpace(string(raw)); len(k) >= 32 {
-			return k, nil
+	readKey := func() string {
+		if raw, err := os.ReadFile(keyPath); err == nil {
+			if k := strings.TrimSpace(string(raw)); len(k) >= 32 {
+				return k
+			}
 		}
+		return ""
 	}
-
+	if k := readKey(); k != "" {
+		return k, nil
+	}
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", fmt.Errorf("generate hmac key: %w", err)
 	}
 	key := hex.EncodeToString(buf[:])
-
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", keyPath, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, []byte(key+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("write hmac key temp: %w", err)
-	}
-	if err := os.Rename(tmp, keyPath); err != nil {
-		_ = os.Remove(tmp)
-		// Another process may have raced and written the key first.
-		if raw, rerr := os.ReadFile(keyPath); rerr == nil {
-			if k := strings.TrimSpace(string(raw)); len(k) >= 32 {
-				return k, nil
-			}
+	if err := writeBytesAtomic(keyPath, []byte(key+"\n"), "hmac key"); err != nil {
+		if k := readKey(); k != "" {
+			return k, nil
 		}
-		return "", fmt.Errorf("persist hmac key: %w", err)
+		return "", err
 	}
-	_ = os.Chmod(keyPath, 0o600)
 	return key, nil
 }
 
-// RotateRuntimeTokens computes the PreviousToken and 60s grace expiration for
-// a newly started sidecar given any previous RuntimeInfo on disk.
-func RotateRuntimeTokens(prev *RuntimeInfo, newToken string, now time.Time) (prevToken string, prevExpiresAt time.Time) {
+// RotateRuntimeTokens computes PreviousToken and 60s grace expiry from prior RuntimeInfo.
+func RotateRuntimeTokens(prev *RuntimeInfo, newToken string, now time.Time) (string, time.Time) {
 	if prev == nil {
 		return "", time.Time{}
 	}
@@ -774,21 +678,13 @@ func RotateRuntimeTokens(prev *RuntimeInfo, newToken string, now time.Time) (pre
 	return oldTok, now.UTC().Add(PreviousTokenGrace)
 }
 
-// SignCaller computes a domain-separated HMAC-SHA256 binding Antigravity's trusted
-// PreToolUse conversationId + stepIdx + toolName using the signing key/token.
+// SignCaller computes a domain-separated HMAC-SHA256 binding convID + stepIdx + toolName.
 func SignCaller(token, convID string, stepIdx int, toolName string) string {
 	mac := hmac.New(sha256.New, []byte(token))
-	mac.Write([]byte("nectere-caller/v1|"))
-	mac.Write([]byte(convID))
-	mac.Write([]byte("|"))
-	mac.Write([]byte(strconv.Itoa(stepIdx)))
-	mac.Write([]byte("|"))
-	mac.Write([]byte(NormalizeToolName(toolName)))
+	fmt.Fprintf(mac, "nectere-caller/v1|%s|%d|%s", convID, stepIdx, NormalizeToolName(toolName))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// NormalizeToolName strips optional Antigravity MCP prefixes (e.g. "mcp_nectere_" or
-// plugin-namespaced "mcp_nectere_nectere_").
 func NormalizeToolName(name string) string {
 	n := strings.TrimSpace(name)
 	if strings.HasPrefix(n, "mcp_") {
@@ -796,29 +692,21 @@ func NormalizeToolName(name string) string {
 			return n[idx+1:]
 		}
 	}
-	n = strings.TrimPrefix(n, "mcp_nectere_")
-	return n
+	return strings.TrimPrefix(n, "mcp_nectere_")
 }
 
-// VerifyAndStripCaller validates any _caller_* stamp in args, strips those
-// internal fields from args, and returns the authenticated conversationId.
-// If _caller_sig is present and invalid, VerifyAndStripCaller ALWAYS fails closed.
-func VerifyAndStripCaller(token, toolName string, args map[string]any) (convID string, verified bool, err error) {
+func VerifyAndStripCaller(token, toolName string, args map[string]any) (string, bool, error) {
 	return VerifyCallerWithFallback(token, "", time.Time{}, toolName, args)
 }
 
-// VerifyCallerWithFallback validates and strips _caller_* fields from args using
-// primary token first, falling back to prevToken only if prevToken is non-empty,
-// prevExpiresAt is non-zero, and the current time is before prevExpiresAt.
-// Always fails closed on forged, missing-expiry, or expired signatures.
-func VerifyCallerWithFallback(token, prevToken string, prevExpiresAt time.Time, toolName string, args map[string]any) (convID string, verified bool, err error) {
+// VerifyCallerWithFallback validates and strips _caller_* fields, failing closed on forged/expired sigs.
+func VerifyCallerWithFallback(token, prevToken string, prevExpiresAt time.Time, toolName string, args map[string]any) (string, bool, error) {
 	if args == nil {
 		return "", false, nil
 	}
 	rawConv, hasConv := args[CallerConvField]
-	rawStep, _ := args[CallerStepField]
+	rawStep := args[CallerStepField]
 	rawSig, hasSig := args[CallerSigField]
-
 	delete(args, CallerConvField)
 	delete(args, CallerStepField)
 	delete(args, CallerSigField)
@@ -828,28 +716,16 @@ func VerifyCallerWithFallback(token, prevToken string, prevExpiresAt time.Time, 
 	}
 	convStr, _ := rawConv.(string)
 	sigStr, _ := rawSig.(string)
+	if (hasConv && !hasSig) || strings.TrimSpace(convStr) == "" || strings.TrimSpace(sigStr) == "" {
+		return "", false, ErrInvalidCallerSig
+	}
 	stepIdx := intFromAny(rawStep)
-
-	if hasConv && !hasSig {
-		// Never accept an unsigned _caller_conv_id injected by an LLM!
-		return "", false, ErrInvalidCallerSig
-	}
-	if strings.TrimSpace(convStr) == "" || strings.TrimSpace(sigStr) == "" {
-		return "", false, ErrInvalidCallerSig
-	}
 	lowerSig := []byte(strings.ToLower(strings.TrimSpace(sigStr)))
-
-	if tok := strings.TrimSpace(token); tok != "" {
-		expected := SignCaller(tok, convStr, stepIdx, toolName)
-		if subtle.ConstantTimeCompare(lowerSig, []byte(expected)) == 1 {
-			return convStr, true, nil
-		}
+	check := func(secret string) bool {
+		return secret != "" && subtle.ConstantTimeCompare(lowerSig, []byte(SignCaller(secret, convStr, stepIdx, toolName))) == 1
 	}
-	if prev := strings.TrimSpace(prevToken); prev != "" && !prevExpiresAt.IsZero() && time.Now().Before(prevExpiresAt) {
-		expectedPrev := SignCaller(prev, convStr, stepIdx, toolName)
-		if subtle.ConstantTimeCompare(lowerSig, []byte(expectedPrev)) == 1 {
-			return convStr, true, nil
-		}
+	if check(strings.TrimSpace(token)) || (!prevExpiresAt.IsZero() && time.Now().Before(prevExpiresAt) && check(strings.TrimSpace(prevToken))) {
+		return convStr, true, nil
 	}
 	return "", false, ErrInvalidCallerSig
 }
@@ -875,9 +751,6 @@ func intFromAny(v any) int {
 	}
 }
 
-// ExecAuthEnvelope carries Style #3 executable agent bootstrap and member-scoped
-// authentication metadata passed via stdin init payloads or subprocess
-// environment variables without exposing the host sidecar master bearer token.
 type ExecAuthEnvelope struct {
 	Version        int       `json:"version"`
 	SidecarURL     string    `json:"sidecar_url"`
@@ -891,17 +764,11 @@ type ExecAuthEnvelope struct {
 	ExpiresAt      time.Time `json:"expires_at,omitempty"`
 }
 
-// Normalize trims string fields, fills default Version=1, and derives the
-// canonical exec:<swarm_id>:<member_name> ConversationID when omitted.
 func (e ExecAuthEnvelope) Normalize() ExecAuthEnvelope {
-	e.SidecarURL = strings.TrimRight(strings.TrimSpace(e.SidecarURL), "/")
-	e.ExecToken = strings.TrimSpace(e.ExecToken)
-	e.SwarmID = strings.TrimSpace(e.SwarmID)
-	e.MemberName = strings.TrimSpace(e.MemberName)
-	e.Role = strings.TrimSpace(e.Role)
-	e.PublicID = strings.TrimSpace(e.PublicID)
-	e.ConversationID = strings.TrimSpace(e.ConversationID)
-	e.WorkspaceRoot = strings.TrimSpace(e.WorkspaceRoot)
+	for _, p := range []*string{&e.SidecarURL, &e.ExecToken, &e.SwarmID, &e.MemberName, &e.Role, &e.PublicID, &e.ConversationID, &e.WorkspaceRoot} {
+		*p = strings.TrimSpace(*p)
+	}
+	e.SidecarURL = strings.TrimRight(e.SidecarURL, "/")
 	if e.Version == 0 {
 		e.Version = ExecAuthEnvelopeVersion
 	}
@@ -911,18 +778,13 @@ func (e ExecAuthEnvelope) Normalize() ExecAuthEnvelope {
 	return e
 }
 
-// ValidateExecAuthEnvelope checks that a Style #3 executable auth envelope is
-// well-formed, bound to a single member, and strictly scoped to a loopback
-// sidecar URL so bearer tokens cannot exfiltrate off-host.
 func ValidateExecAuthEnvelope(env ExecAuthEnvelope) error {
 	if env.Version != 0 && env.Version != ExecAuthEnvelopeVersion {
 		return fmt.Errorf("%w: unsupported version %d", ErrInvalidExecAuthEnvelope, env.Version)
 	}
 	for _, s := range []string{env.SidecarURL, env.ExecToken, env.SwarmID, env.MemberName, env.Role, env.PublicID, env.ConversationID} {
-		for _, r := range s {
-			if r < 0x20 || r == 0x7f {
-				return fmt.Errorf("%w: control character in auth envelope", ErrInvalidExecAuthEnvelope)
-			}
+		if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return fmt.Errorf("%w: control character in auth envelope", ErrInvalidExecAuthEnvelope)
 		}
 	}
 	n := env.Normalize()
@@ -935,7 +797,6 @@ func ValidateExecAuthEnvelope(env ExecAuthEnvelope) error {
 	return nil
 }
 
-// MarshalExecAuthEnvelope normalizes, validates, and serializes env as compact JSON.
 func MarshalExecAuthEnvelope(env ExecAuthEnvelope) (string, error) {
 	if err := ValidateExecAuthEnvelope(env); err != nil {
 		return "", err
@@ -947,26 +808,18 @@ func MarshalExecAuthEnvelope(env ExecAuthEnvelope) (string, error) {
 	return string(b), nil
 }
 
-// ParseExecAuthEnvelope parses a Style #3 executable auth envelope from JSON.
-// It accepts either a direct ExecAuthEnvelope JSON object or a wrapper object
-// carrying an "exec_auth" field (such as a Style #3 stdin init message).
 func ParseExecAuthEnvelope(raw []byte) (ExecAuthEnvelope, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
 		return ExecAuthEnvelope{}, fmt.Errorf("%w: empty payload", ErrInvalidExecAuthEnvelope)
 	}
+	var env ExecAuthEnvelope
 	var wrapper struct {
 		ExecAuth *ExecAuthEnvelope `json:"exec_auth"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil && wrapper.ExecAuth != nil {
-		env := *wrapper.ExecAuth
-		if err := ValidateExecAuthEnvelope(env); err != nil {
-			return ExecAuthEnvelope{}, err
-		}
-		return env.Normalize(), nil
-	}
-	var env ExecAuthEnvelope
-	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		env = *wrapper.ExecAuth
+	} else if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
 		return ExecAuthEnvelope{}, fmt.Errorf("%w: %v", ErrInvalidExecAuthEnvelope, err)
 	}
 	if err := ValidateExecAuthEnvelope(env); err != nil {
@@ -975,8 +828,6 @@ func ParseExecAuthEnvelope(raw []byte) (ExecAuthEnvelope, error) {
 	return env.Normalize(), nil
 }
 
-// ExecAuthEnvelopeToEnv serializes env into KEY=VALUE environment entries
-// suitable for passing as extra args to SanitizedSubprocessEnv.
 func ExecAuthEnvelopeToEnv(env ExecAuthEnvelope) ([]string, error) {
 	raw, err := MarshalExecAuthEnvelope(env)
 	if err != nil {
@@ -999,60 +850,32 @@ func ExecAuthEnvelopeToEnv(env ExecAuthEnvelope) ([]string, error) {
 	return out, nil
 }
 
-// ParseExecAuthEnvelopeFromEnv loads a Style #3 executable auth envelope from
-// environment variables (using os.Getenv when getenv is nil). Returns
-// (zero, false, nil) when no NC-2 exec auth env vars are present so regular
-// hook and CLI flows are unaffected.
 func ParseExecAuthEnvelopeFromEnv(getenv func(string) string) (ExecAuthEnvelope, bool, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	rawEnv := strings.TrimSpace(getenv(EnvExecAuthEnvelope))
-	sidecarURL := strings.TrimSpace(getenv(EnvExecSidecarURL))
-	execToken := strings.TrimSpace(getenv(EnvExecToken))
-	swarmID := strings.TrimSpace(getenv(EnvExecSwarmID))
-	memberName := strings.TrimSpace(getenv(EnvExecMemberName))
-	role := strings.TrimSpace(getenv(EnvExecRole))
-	publicID := strings.TrimSpace(getenv(EnvExecPublicID))
-	convID := strings.TrimSpace(getenv(EnvExecConvID))
-	wsRoot := strings.TrimSpace(getenv(EnvExecWorkspaceRoot))
-
-	// Key presence on actual NC-2 exec auth envelope/token/sidecar URL so stray
-	// metadata variables (e.g. NECTERE_SWARM_ID alone in non-exec or offline runs)
-	// do not trigger spurious exec-auth parse errors.
-	if rawEnv == "" && sidecarURL == "" && execToken == "" {
+	if rawEnv == "" && strings.TrimSpace(getenv(EnvExecSidecarURL)) == "" && strings.TrimSpace(getenv(EnvExecToken)) == "" {
 		return ExecAuthEnvelope{}, false, nil
 	}
-
 	var env ExecAuthEnvelope
 	if rawEnv != "" {
 		if err := json.Unmarshal([]byte(rawEnv), &env); err != nil {
 			return ExecAuthEnvelope{}, true, fmt.Errorf("%w: parse %s: %v", ErrInvalidExecAuthEnvelope, EnvExecAuthEnvelope, err)
 		}
 	}
-	if sidecarURL != "" {
-		env.SidecarURL = sidecarURL
-	}
-	if execToken != "" {
-		env.ExecToken = execToken
-	}
-	if swarmID != "" {
-		env.SwarmID = swarmID
-	}
-	if memberName != "" {
-		env.MemberName = memberName
-	}
-	if role != "" {
-		env.Role = role
-	}
-	if publicID != "" {
-		env.PublicID = publicID
-	}
-	if convID != "" {
-		env.ConversationID = convID
-	}
-	if wsRoot != "" {
-		env.WorkspaceRoot = wsRoot
+	for _, kv := range []struct {
+		key string
+		dst *string
+	}{
+		{EnvExecSidecarURL, &env.SidecarURL}, {EnvExecToken, &env.ExecToken},
+		{EnvExecSwarmID, &env.SwarmID}, {EnvExecMemberName, &env.MemberName},
+		{EnvExecRole, &env.Role}, {EnvExecPublicID, &env.PublicID},
+		{EnvExecConvID, &env.ConversationID}, {EnvExecWorkspaceRoot, &env.WorkspaceRoot},
+	} {
+		if v := strings.TrimSpace(getenv(kv.key)); v != "" {
+			*kv.dst = v
+		}
 	}
 	if err := ValidateExecAuthEnvelope(env); err != nil {
 		return ExecAuthEnvelope{}, true, err
@@ -1060,9 +883,6 @@ func ParseExecAuthEnvelopeFromEnv(getenv func(string) string) (ExecAuthEnvelope,
 	return env.Normalize(), true, nil
 }
 
-// ExtractAndStripExecToken removes CallerExecTokenField ("_caller_exec_token")
-// from an MCP tool arguments map and returns its trimmed string value without
-// modifying or disturbing standard hook _caller_* HMAC fields.
 func ExtractAndStripExecToken(args map[string]any) (string, bool) {
 	if args == nil {
 		return "", false

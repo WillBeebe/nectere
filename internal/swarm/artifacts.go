@@ -9,29 +9,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
-	minDigestPrefixLen = 12
-
-	// StreamingReportMediaType is the canonical MIME media type for sealed Nexum v3
-	// StreamingWorkReport payloads stored in ArtifactStore.
+	minDigestPrefixLen       = 12
 	StreamingReportMediaType = "application/vnd.nexum.streaming-report+json"
 )
 
 var artifactTmpSeq atomic.Uint64
 
-// ArtifactStore stores content-addressed task outputs and verifies SHA-256
-// commitments on every read via nex.ArtifactRef.Verify.
+// ArtifactStore stores content-addressed task outputs and verifies SHA-256 on every read.
 type ArtifactStore struct {
-	dir string
+	dir        string
+	mu         sync.RWMutex
+	loaded     bool
+	digests    []string // sorted ascending 64-char lowercase hex digests
+	dirModTime time.Time
 }
 
-// OpenArtifactStore initializes a private (0700) content-addressed artifact store.
 func OpenArtifactStore(dir string) (*ArtifactStore, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir artifact store: %w", err)
@@ -39,18 +41,10 @@ func OpenArtifactStore(dir string) (*ArtifactStore, error) {
 	return &ArtifactStore{dir: dir}, nil
 }
 
-// Put atomically writes content under its SHA-256 hex digest and returns its ArtifactRef.
 func (s *ArtifactStore) Put(content []byte, mediaType string) (nex.ArtifactRef, error) {
-	if strings.TrimSpace(mediaType) == "" {
-		mediaType = "text/markdown"
-	}
 	sum := sha256.Sum256(content)
 	digest := hex.EncodeToString(sum[:])
-	ref := nex.ArtifactRef{
-		Digest:    digest,
-		Size:      uint64(len(content)),
-		MediaType: mediaType,
-	}
+	ref := nex.ArtifactRef{Digest: digest, Size: uint64(len(content)), MediaType: nonEmpty(mediaType, "text/markdown")}
 	if err := ref.Validate(); err != nil {
 		return nex.ArtifactRef{}, fmt.Errorf("invalid artifact ref: %w", err)
 	}
@@ -58,19 +52,19 @@ func (s *ArtifactStore) Put(content []byte, mediaType string) (nex.ArtifactRef, 
 	if _, err := os.Stat(target); err == nil {
 		return ref, nil
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", target, os.Getpid(), artifactTmpSeq.Add(1))
-	if err := os.WriteFile(tmp, content, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomic(target, content, false); err != nil {
 		return nex.ArtifactRef{}, err
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return nex.ArtifactRef{}, err
+	s.mu.Lock()
+	if s.loaded {
+		if i, found := slices.BinarySearch(s.digests, digest); !found {
+			s.digests = slices.Insert(s.digests, i, digest)
+		}
 	}
+	s.mu.Unlock()
 	return ref, nil
 }
 
-// GetVerified reads artifact bytes and verifies exact length and SHA-256 digest via ref.Verify.
 func (s *ArtifactStore) GetVerified(ref nex.ArtifactRef) ([]byte, error) {
 	if err := ref.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid artifact ref: %w", err)
@@ -85,30 +79,20 @@ func (s *ArtifactStore) GetVerified(ref nex.ArtifactRef) ([]byte, error) {
 	return raw, nil
 }
 
-// ResolveDigest normalizes an exact 64-char SHA-256 hex digest or resolves a unique
-// 12..63-char hex prefix (stripping optional "sha256:" prefix) to its full 64-char digest.
 func (s *ArtifactStore) ResolveDigest(digestOrPrefix string) (string, error) {
-	norm := strings.ToLower(strings.TrimSpace(digestOrPrefix))
-	norm = strings.TrimPrefix(norm, "sha256:")
+	norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(digestOrPrefix)), "sha256:")
 	if isHex64(norm) {
 		return norm, nil
 	}
-	if !isHexPrefix(norm, minDigestPrefixLen) {
+	if !isLowerHexRange(norm, minDigestPrefixLen, 64) {
 		return "", fmt.Errorf("invalid sha256 digest or prefix %q (need full 64-char hex or >=%d-char hex prefix)", digestOrPrefix, minDigestPrefixLen)
 	}
-	entries, err := os.ReadDir(s.dir)
+	matches, err := s.findDigestMatches(norm, false)
+	if err == nil && len(matches) == 0 {
+		matches, err = s.findDigestMatches(norm, true)
+	}
 	if err != nil {
 		return "", err
-	}
-	var matches []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if isHex64(name) && strings.HasPrefix(name, norm) {
-			matches = append(matches, name)
-		}
 	}
 	switch len(matches) {
 	case 0:
@@ -120,8 +104,45 @@ func (s *ArtifactStore) ResolveDigest(digestOrPrefix string) (string, error) {
 	}
 }
 
-// GetByDigestResolved resolves an exact digest or unique 12+ char hex prefix,
-// reads the bytes, self-verifies the full SHA-256 digest, and returns (fullDigest, raw, nil).
+func (s *ArtifactStore) findDigestMatches(prefix string, forceStat bool) ([]string, error) {
+	var info os.FileInfo
+	var err error
+	if forceStat {
+		if info, err = os.Stat(s.dir); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	if !s.loaded || (forceStat && !info.ModTime().Equal(s.dirModTime)) {
+		if info == nil {
+			info, _ = os.Stat(s.dir)
+		}
+		entries, rErr := os.ReadDir(s.dir)
+		if rErr != nil {
+			s.mu.Unlock()
+			return nil, rErr
+		}
+		digests := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() && isHex64(e.Name()) {
+				digests = append(digests, e.Name())
+			}
+		}
+		slices.Sort(digests)
+		s.digests, s.loaded = digests, true
+		if info != nil {
+			s.dirModTime = info.ModTime()
+		}
+	}
+	var matches []string
+	i, _ := slices.BinarySearch(s.digests, prefix)
+	for ; i < len(s.digests) && strings.HasPrefix(s.digests[i], prefix); i++ {
+		matches = append(matches, s.digests[i])
+	}
+	s.mu.Unlock()
+	return matches, nil
+}
+
 func (s *ArtifactStore) GetByDigestResolved(digestOrPrefix string) (string, []byte, error) {
 	full, err := s.ResolveDigest(digestOrPrefix)
 	if err != nil {
@@ -131,23 +152,17 @@ func (s *ArtifactStore) GetByDigestResolved(digestOrPrefix string) (string, []by
 	if err != nil {
 		return "", nil, err
 	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != full {
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != full {
 		return "", nil, fmt.Errorf("artifact %s corrupted on disk", full)
 	}
 	return full, raw, nil
 }
 
-// GetByDigest reads and self-verifies an artifact by its 64-char hex SHA-256 digest
-// or a unique 12+ char hex prefix.
 func (s *ArtifactStore) GetByDigest(digest string) ([]byte, error) {
 	_, raw, err := s.GetByDigestResolved(digest)
 	return raw, err
 }
 
-// PutStreamingReport strictly verifies report offline via nex.VerifyStreamingWorkReportStrict
-// (requiring a sealed report with a valid Ed25519 SealSignature from workerPub) and persists
-// its canonical JSON payload in the content-addressed ArtifactStore.
 func (s *ArtifactStore) PutStreamingReport(workerPub nex.Public, report *nex.StreamingWorkReport) (nex.ArtifactRef, error) {
 	if s == nil {
 		return nex.ArtifactRef{}, errors.New("nil ArtifactStore")
@@ -165,8 +180,6 @@ func (s *ArtifactStore) PutStreamingReport(workerPub nex.Public, report *nex.Str
 	return s.Put(raw, StreamingReportMediaType)
 }
 
-// GetStreamingReport reads a sealed StreamingWorkReport by ArtifactRef, verifies its SHA-256
-// content digest, and enforces strict offline verification via nex.VerifyStreamingWorkReportStrict.
 func (s *ArtifactStore) GetStreamingReport(ref nex.ArtifactRef, workerPub nex.Public) (*nex.StreamingWorkReport, error) {
 	if s == nil {
 		return nil, errors.New("nil ArtifactStore")
@@ -178,9 +191,7 @@ func (s *ArtifactStore) GetStreamingReport(ref nex.ArtifactRef, workerPub nex.Pu
 	return decodeAndVerifyStreamingReport(raw, workerPub, true)
 }
 
-// GetStreamingReportByDigest resolves a full or >=12-char hex digest prefix, verifies its
-// SHA-256 content digest, and enforces strict offline verification via nex.VerifyStreamingWorkReportStrict.
-func (s *ArtifactStore) GetStreamingReportByDigest(digestOrPrefix string, workerPub nex.Public) (string, *nex.StreamingWorkReport, error) {
+func (s *ArtifactStore) getStreamingReportByDigest(digestOrPrefix string, workerPub nex.Public, strict bool) (string, *nex.StreamingWorkReport, error) {
 	if s == nil {
 		return "", nil, errors.New("nil ArtifactStore")
 	}
@@ -188,28 +199,15 @@ func (s *ArtifactStore) GetStreamingReportByDigest(digestOrPrefix string, worker
 	if err != nil {
 		return "", nil, err
 	}
-	rep, err := decodeAndVerifyStreamingReport(raw, workerPub, true)
-	if err != nil {
-		return "", nil, err
-	}
-	return full, rep, nil
+	rep, err := decodeAndVerifyStreamingReport(raw, workerPub, strict)
+	return full, rep, err
 }
 
-// GetStreamingReportUnsealed reads a StreamingWorkReport by digest/prefix and verifies
-// incremental or unsigned-seal integrity via nex.VerifyStreamingWorkReport.
+func (s *ArtifactStore) GetStreamingReportByDigest(digestOrPrefix string, workerPub nex.Public) (string, *nex.StreamingWorkReport, error) {
+	return s.getStreamingReportByDigest(digestOrPrefix, workerPub, true)
+}
 func (s *ArtifactStore) GetStreamingReportUnsealed(digestOrPrefix string, workerPub nex.Public) (string, *nex.StreamingWorkReport, error) {
-	if s == nil {
-		return "", nil, errors.New("nil ArtifactStore")
-	}
-	full, raw, err := s.GetByDigestResolved(digestOrPrefix)
-	if err != nil {
-		return "", nil, err
-	}
-	rep, err := decodeAndVerifyStreamingReport(raw, workerPub, false)
-	if err != nil {
-		return "", nil, err
-	}
-	return full, rep, nil
+	return s.getStreamingReportByDigest(digestOrPrefix, workerPub, false)
 }
 
 func decodeAndVerifyStreamingReport(raw []byte, workerPub nex.Public, strict bool) (*nex.StreamingWorkReport, error) {
@@ -217,55 +215,47 @@ func decodeAndVerifyStreamingReport(raw []byte, workerPub nex.Public, strict boo
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		return nil, fmt.Errorf("%w: unmarshal streaming report: %v", nex.ErrStreamingReport, err)
 	}
+	verify := nex.VerifyStreamingWorkReport
 	if strict {
-		if err := nex.VerifyStreamingWorkReportStrict(workerPub, &rep); err != nil {
-			return nil, err
-		}
-		return &rep, nil
+		verify = nex.VerifyStreamingWorkReportStrict
 	}
-	if err := nex.VerifyStreamingWorkReport(workerPub, &rep); err != nil {
+	if err := verify(workerPub, &rep); err != nil {
 		return nil, err
 	}
 	return &rep, nil
 }
 
-func writeArtifactSidecarAtomic(target string, content []byte) error {
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+func writeFileAtomic(target string, content []byte, ensureDir bool) error {
+	if ensureDir {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
 	}
 	tmp := fmt.Sprintf("%s.tmp.%d.%d", target, os.Getpid(), artifactTmpSeq.Add(1))
-	if err := os.WriteFile(tmp, content, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	err := os.WriteFile(tmp, content, 0o600)
+	if err == nil {
+		err = os.Rename(tmp, target)
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err != nil {
 		_ = os.Remove(tmp)
-		return err
 	}
-	return nil
+	return err
 }
 
-func isHex64(s string) bool {
-	if len(s) != 64 {
+func writeArtifactSidecarAtomic(target string, content []byte) error {
+	return writeFileAtomic(target, content, true)
+}
+
+func isHex64(s string) bool { return isLowerHexRange(s, 64, 64) }
+
+func isLowerHexRange(s string, minLen, maxLen int) bool {
+	if len(s) < minLen || len(s) > maxLen || len(s) == 0 {
 		return false
 	}
-	return isLowerHex(s)
-}
-
-func isHexPrefix(s string, minLen int) bool {
-	if len(s) < minLen || len(s) > 64 {
-		return false
-	}
-	return isLowerHex(s)
-}
-
-func isLowerHex(s string) bool {
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if c := s[i]; !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}
-	return len(s) > 0
+	return true
 }

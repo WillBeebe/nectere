@@ -63,8 +63,13 @@ func MaxLocalActiveFromEnv() int {
 }
 
 func (m *Manager) nowForLineage() time.Time {
-	if m != nil && m.lineageClockNow != nil {
-		return m.lineageClockNow()
+	if m != nil {
+		if fnPtr := m.lineageClockAtomic.Load(); fnPtr != nil && *fnPtr != nil {
+			return (*fnPtr)()
+		}
+		if m.lineageClockNow != nil {
+			return m.lineageClockNow()
+		}
 	}
 	return time.Now()
 }
@@ -86,14 +91,44 @@ type poolAutoScaleReq struct {
 	family      string
 }
 
+type staleWakeCancel struct {
+	swarmID    string
+	memberName string
+	seq        uint64
+}
+
 type postUnlockEffects struct {
-	convAdds    []convMembershipAdd
-	convRemoves []convMembershipRemove
-	autoScales  []poolAutoScaleReq
+	convAdds     []convMembershipAdd
+	convRemoves  []convMembershipRemove
+	autoScales   []poolAutoScaleReq
+	cancelRemote []*RemoteTaskCancelRequest
+	cancelStale  []staleWakeCancel
 }
 
 func (e *postUnlockEffects) empty() bool {
-	return e == nil || (len(e.convAdds) == 0 && len(e.convRemoves) == 0 && len(e.autoScales) == 0)
+	return e == nil || (len(e.convAdds) == 0 && len(e.convRemoves) == 0 && len(e.autoScales) == 0 && len(e.cancelRemote) == 0 && len(e.cancelStale) == 0)
+}
+
+func (ls *liveSwarm) queueSurgeryCancelEffectsLocked(swarmID string, remote *RemoteTaskCancelRequest, staleSeq uint64, staleMembers []string) {
+	if ls == nil {
+		return
+	}
+	if remote != nil {
+		cp := *remote
+		ls.pendingEffects.cancelRemote = append(ls.pendingEffects.cancelRemote, &cp)
+	}
+	if staleSeq > 0 && len(staleMembers) > 0 {
+		sid := nonEmpty(swarmID, ls.swarmID)
+		for _, mn := range staleMembers {
+			if mn != "" {
+				ls.pendingEffects.cancelStale = append(ls.pendingEffects.cancelStale, staleWakeCancel{
+					swarmID:    sid,
+					memberName: mn,
+					seq:        staleSeq,
+				})
+			}
+		}
+	}
 }
 
 func (ls *liveSwarm) queueConvMembershipAddLocked(convID string, cm ConvMembership) {
@@ -166,6 +201,16 @@ func (m *Manager) runPostUnlockEffects(eff postUnlockEffects) {
 			defer m.asyncWG.Done()
 			m.autoScalePoolVerifierAsync(req.poolSwarmID, req.family)
 		}()
+	}
+	if m.waker != nil {
+		for _, cw := range eff.cancelStale {
+			m.waker.CancelStale(cw.swarmID, cw.memberName, cw.seq)
+		}
+	}
+	for _, rr := range eff.cancelRemote {
+		if rr != nil {
+			_ = m.cancelRemoteTask(context.Background(), *rr)
+		}
 	}
 }
 
@@ -2199,19 +2244,21 @@ func (m *Manager) ensureVaultAndArtifacts(ls *liveSwarm) error {
 	if ls == nil {
 		return errors.New("nil swarm")
 	}
-	ls.mu.Lock()
+	if err := m.lockHydrated(ls); err != nil {
+		return err
+	}
 	defer ls.mu.Unlock()
 	if ls.vault == nil {
-		vault, err := OpenKeyVault(filepath.Join(ls.dir, "vault.enc"), ls.state.SwarmID, m.vaultKey)
+		vault, err := OpenKeyVault(filepath.Join(ls.dir, "vault.enc"), ls.swarmID, m.vaultKey)
 		if err != nil {
-			return fmt.Errorf("lazy open keyvault for %q: %w", ls.state.SwarmID, err)
+			return fmt.Errorf("lazy open keyvault for %q: %w", ls.swarmID, err)
 		}
 		ls.vault = vault
 	}
 	if ls.artifacts == nil {
 		arts, err := OpenArtifactStore(filepath.Join(ls.dir, "artifacts"))
 		if err != nil {
-			return fmt.Errorf("lazy open artifact store for %q: %w", ls.state.SwarmID, err)
+			return fmt.Errorf("lazy open artifact store for %q: %w", ls.swarmID, err)
 		}
 		ls.artifacts = arts
 	}
@@ -2583,34 +2630,60 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	if m == nil || poolSwarmID == "" || family == "" || m.closing.Load() {
 		return
 	}
-	if m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family) {
-		return
-	}
-	if m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted(family) {
-		return
-	}
+	localQuotaBlocked := (m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family)) ||
+		(m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted(family))
 	poolLS, err := m.getLiveShallow(poolSwarmID)
 	if err != nil || !poolLS.active.Load() || poolLS.treeTracker == nil {
 		return
 	}
+	modelAlias := "hydrogen-high"
+	if family == "anthropic" {
+		modelAlias = "opus-high"
+	}
+	poolPlacementPolicy := ""
+	poolLS.mu.RLock()
+	// Inherit the pool's existing requested model alias for this family (e.g. opus-low)
+	// and swarm PlacementPolicy before deciding host placement.
+	if poolLS.state != nil {
+		poolPlacementPolicy = poolLS.state.PlacementPolicy
+		if inherited := dominantPoolFamilyModelLocked(poolLS.state, family); inherited != "" {
+			modelAlias = inherited
+		}
+	}
+	poolLS.mu.RUnlock()
+	bucketID := ""
+	if m.bucketCtrl != nil {
+		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
+	}
+	policyForScale := m.resolveEffectivePlacementPolicy("", poolPlacementPolicy)
+	sel, selErr := m.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:            poolSwarmID,
+		TaskKind:           "verifier",
+		HeavyCompute:       false,
+		PlacementPolicy:    policyForScale,
+		PreferredRole:      "verifier_farm",
+		ModelFamily:        family,
+		ModelBucket:        bucketID,
+		LocalUnderPressure: localQuotaBlocked || m.isLocalUnderPressure(family, bucketID, RoleVerifier, poolLS.treeTracker),
+	})
+	transport := TransportLocal
+	comlinkPeer := ""
+	if selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != "" {
+		transport = TransportComlink
+		comlinkPeer = strings.TrimSpace(sel.Peer)
+	} else if localQuotaBlocked || policyForScale == PlacementPolicyMeshOnly {
+		return
+	}
+
 	ok, release, coordConv, famCount := poolLS.treeTracker.TryBeginPoolAutoScale(poolSwarmID, family, m.nowForLineage())
 	if !ok || coordConv == "" {
 		return
 	}
 	defer release()
 
-	modelAlias := "hydrogen-high"
-	if family == "anthropic" {
-		modelAlias = "opus-high"
-	}
 	prefix := autoScaleFamilyPrefix(family)
 	idx := famCount + 1
 	poolLS.mu.RLock()
-	// Inherit the pool's existing requested model alias for this family (e.g. opus-low)
-	// so auto-scaling and rotation preserve intentional quota tier pins.
-	if inherited := dominantPoolFamilyModelLocked(poolLS.state, family); inherited != "" {
-		modelAlias = inherited
-	}
 	for poolLS.state != nil && poolLS.state.Members != nil {
 		candidate := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
 		existing := poolLS.state.Members[candidate]
@@ -2621,39 +2694,31 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	}
 	poolLS.mu.RUnlock()
 	name := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
-	bucketID := ""
-	if m.bucketCtrl != nil {
-		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
-	}
-	transport := TransportLocal
-	comlinkPeer := ""
-	if peer, found := m.selectAutoRemotePeer(RoleVerifier, family, bucketID, false); found {
-		transport = TransportComlink
-		comlinkPeer = peer
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_, spawnErr := m.SpawnMember(ctx, SpawnMemberRequest{
-		SwarmID:      poolSwarmID,
-		CallerConvID: coordConv,
-		Name:         name,
-		Role:         RoleVerifier,
-		Model:        modelAlias,
-		Transport:    transport,
-		ComlinkPeer:  comlinkPeer,
-		StartParked:  true,
-		Brief:        fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
+		SwarmID:         poolSwarmID,
+		CallerConvID:    coordConv,
+		Name:            name,
+		Role:            RoleVerifier,
+		Model:           modelAlias,
+		Transport:       transport,
+		ComlinkPeer:     comlinkPeer,
+		PlacementPolicy: policyForScale,
+		StartParked:     true,
+		Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
 	})
-	if spawnErr != nil && transport == TransportComlink {
+	if spawnErr != nil && transport == TransportComlink && !localQuotaBlocked && policyForScale != PlacementPolicyMeshOnly {
 		_, _ = m.SpawnMember(ctx, SpawnMemberRequest{
-			SwarmID:      poolSwarmID,
-			CallerConvID: coordConv,
-			Name:         name,
-			Role:         RoleVerifier,
-			Model:        modelAlias,
-			Transport:    TransportLocal,
-			StartParked:  true,
-			Brief:        fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
+			SwarmID:         poolSwarmID,
+			CallerConvID:    coordConv,
+			Name:            name,
+			Role:            RoleVerifier,
+			Model:           modelAlias,
+			Transport:       TransportLocal,
+			PlacementPolicy: policyForScale,
+			StartParked:     true,
+			Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
 		})
 	}
 }
@@ -3211,6 +3276,12 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 	if req.PathLeaseMode == "" && parentLS.state.PathLeaseMode != "" {
 		pathLeaseMode = parentLS.state.PathLeaseMode
 	}
+	childPlacementPolicy := ""
+	if raw := strings.TrimSpace(req.PlacementPolicy); raw != "" {
+		childPlacementPolicy = NormalizePlacementPolicy(raw)
+	} else if raw := strings.TrimSpace(parentLS.state.PlacementPolicy); raw != "" {
+		childPlacementPolicy = NormalizePlacementPolicy(raw)
+	}
 	inheritVerifiers := true
 	if req.InheritVerifiers != nil {
 		inheritVerifiers = *req.InheritVerifiers
@@ -3393,6 +3464,7 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 		Constraints:              constraints,
 		Status:                   SwarmStatusActive,
 		PermissionPolicy:         policy,
+		PlacementPolicy:          childPlacementPolicy,
 		AutoSettle:               req.AutoSettle,
 		AutoDispatch:             autoDispatch,
 		AutoEscalate:             autoEscalate,
@@ -3576,6 +3648,7 @@ type InitRemoteChildSwarmRequest struct {
 	GoalPurpose         string            `json:"goal_purpose"`
 	Constraints         string            `json:"constraints,omitempty"`
 	PermissionPolicy    string            `json:"permission_policy,omitempty"`
+	PlacementPolicy     string            `json:"placement_policy,omitempty"`
 	AutoSettle          bool              `json:"auto_settle,omitempty"`
 	AutoDispatch        *bool             `json:"auto_dispatch,omitempty"`
 	AnnealingMode       string            `json:"annealing_mode,omitempty"`
@@ -3704,6 +3777,10 @@ func (m *Manager) InitRemoteChildSwarm(_ context.Context, req InitRemoteChildSwa
 	if budgetCopy.IdleTTLSeconds == 0 {
 		budgetCopy.IdleTTLSeconds = childPolicy.IdleTTLSeconds
 	}
+	remotePlacementPolicy := ""
+	if raw := strings.TrimSpace(req.PlacementPolicy); raw != "" {
+		remotePlacementPolicy = NormalizePlacementPolicy(raw)
+	}
 	st := &SwarmSnapshot{
 		SwarmID:             childSwarmID,
 		Title:               title,
@@ -3711,6 +3788,7 @@ func (m *Manager) InitRemoteChildSwarm(_ context.Context, req InitRemoteChildSwa
 		Constraints:         constraints,
 		Status:              SwarmStatusActive,
 		PermissionPolicy:    policy,
+		PlacementPolicy:     remotePlacementPolicy,
 		AutoSettle:          req.AutoSettle,
 		AutoDispatch:        autoDispatch,
 		AnnealingMode:       annealMode,
@@ -3899,9 +3977,7 @@ func unfinishedForCompletionLocked(st *SwarmSnapshot) (openTasks []string, openA
 		if t == nil {
 			return
 		}
-		switch t.Status {
-		case TaskStatusAccepted, TaskStatusIncomplete, TaskStatusBlocked:
-		default:
+		if !IsTaskTerminalStatus(t.Status) {
 			openTasks = append(openTasks, fmt.Sprintf("%s (%s)", nonEmpty(t.Name, tn), t.Status))
 		}
 	}
@@ -4056,31 +4132,15 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		}
 	}
 
-	// Tear down non-coordinator members respecting shared/inherited detach protection.
-	if killMembers {
-		ls.mu.RLock()
-		coordConv := ls.state.CoordinatorConvID
-		ls.mu.RUnlock()
-		_, _ = m.KillMembersBatch(ctx, KillMembersBatchRequest{
-			SwarmID:      swarmID,
-			CallerConvID: coordConv,
-			KillAll:      true,
-			Force:        false,
-		})
-	}
-
 	var now time.Time
+	var coordConv string
 	var memberConvs []string
 	var tracker *rootTreeTracker
 	var parentSwarmID string
 	acceptedTasks := 0
 
-	if status == SwarmStatusCompleted && !force && !cascade {
-		if openTasks, openAccords := m.unfinishedSubtreeForCompletion(swarmID, ls); len(openTasks) > 0 || len(openAccords) > 0 {
-			return nil, errIncompleteFinish(swarmID, openTasks, openAccords)
-		}
-	}
-
+	// Flip ls.state.Status + ls.active.Store(false) BEFORE KillMembersBatch and immediately
+	// fence pathIndex so concurrent claims/spawns cannot leave zombie [lease:write] entries.
 	ls.mu.Lock()
 	if status == SwarmStatusCompleted && !force {
 		if openTasks, openAccords := unfinishedForCompletionLocked(ls.state); len(openTasks) > 0 || len(openAccords) > 0 {
@@ -4094,6 +4154,7 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 	ls.active.Store(false)
 	ls.idxDirty.Store(true)
 	ls.state.UpdatedAt = now
+	coordConv = ls.state.CoordinatorConvID
 	for _, mem := range ls.state.Members {
 		if mem == nil {
 			continue
@@ -4107,8 +4168,17 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		}
 	}
 	for _, t := range ls.state.Tasks {
-		if t != nil && t.Status == TaskStatusAccepted {
-			acceptedTasks++
+		if t != nil {
+			if status == SwarmStatusCancelled && t.PendingReclaim != nil {
+				t.PendingReclaim = nil
+				if t.Status == TaskStatusWaitingPaths {
+					setTaskStatusLocked(t, TaskStatusCancelled, now)
+					t.UpdatedAt = now
+				}
+			}
+			if t.Status == TaskStatusAccepted {
+				acceptedTasks++
+			}
 		}
 	}
 	finishTag := fmt.Sprintf(" [SWARM %s]", strings.ToUpper(status))
@@ -4137,9 +4207,33 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 
 	var affectedSwarms []string
 	if m.pathIndex != nil {
-		affectedSwarms = m.pathIndex.ReleaseSwarm(sid)
+		affectedSwarms = m.pathIndex.FenceAndReleaseSwarm(sid)
 	}
+
+	// Tear down non-coordinator members respecting shared/inherited detach protection,
+	// propagating any worktree/teardown errors instead of swallowing them.
+	var killErr error
+	if killMembers {
+		kRes, kErr := m.KillMembersBatch(ctx, KillMembersBatchRequest{
+			SwarmID:      sid,
+			CallerConvID: coordConv,
+			KillAll:      true,
+			Force:        force,
+		})
+		if kErr != nil {
+			killErr = kErr
+		} else if kRes != nil && len(kRes.Errors) > 0 {
+			killErr = fmt.Errorf("kill members during swarm %s: %s", status, strings.Join(kRes.Errors, "; "))
+		}
+		ls.mu.RLock()
+		if ls.state != nil {
+			snap = cloneSwarmSnapshot(ls.state)
+		}
+		ls.mu.RUnlock()
+	}
+
 	m.revokeExecSwarm(sid)
+	_ = m.ResolveSwarmWorkspaceNotes(sid, status)
 	m.unregisterSwarmWorkspace(sid)
 	UnregisterBlackboardPutHook(sid)
 	if m.localActive != nil {
@@ -4160,6 +4254,9 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		// Remove terminal child swarm from byConv so parent worker/verifiers route back cleanly.
 		m.removeSwarmFromByConv(sid, memberConvs)
 	}
+	if m.wt != nil {
+		_ = m.wt.CleanupSwarmDir(sid)
+	}
 	// Release SQLite/Nexum handles on ALL terminal swarms (both root and child) so completed
 	// root swarms never permanently hold open DB FDs or uncheckpointed WAL files. Subsequent
 	// post-finish reads lazily reopen and release on idle via acquireSwarmStores.
@@ -4169,6 +4266,9 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
 	}
 	m.syncActiveConvsIndex()
+	if killErr != nil {
+		return snap, killErr
+	}
 	return snap, nil
 }
 
@@ -4335,14 +4435,13 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	tracker = node.treeTracker
 	node.mu.RUnlock()
 
-	// 3. Cancel/archive/cleanup ONLY owned (non-inherited, single-swarm) members outside node.mu!
+	// 3. Enqueue background transcript archival first so gzip.BestSpeed overlaps worktree
+	// removal and LS cancellation; never touch shared/inherited verifiers (rt2-C3).
+	var ownedMembers []memberTeardown
 	for _, mt := range members {
 		isShared := mt.inherited || m.activeMembershipCount(mt.convID) > 1
 		if isShared {
-			// Shared verifier detach protection (rt2-C3): NEVER cancel cascade, close remote,
-			// archive transcript, remove worktree, or delete active_convs shard!
 			if tracker != nil && poolSwarmID != "" && mt.role == RoleVerifier {
-				// Release any in-flight review count held on this pruned child swarm.
 				node.mu.RLock()
 				inFlightHere := 0
 				for _, t := range node.state.Tasks {
@@ -4359,7 +4458,15 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 			}
 			continue
 		}
-		_ = m.archiveMemberTranscript(sid, mt.name, mt.convID)
+		ownedMembers = append(ownedMembers, mt)
+	}
+	archChs := make([]<-chan string, 0, len(ownedMembers))
+	for _, mt := range ownedMembers {
+		if ch := m.enqueueArchiveMemberTranscript(sid, mt.name, mt.convID); ch != nil {
+			archChs = append(archChs, ch)
+		}
+	}
+	for _, mt := range ownedMembers {
 		if mt.wtInfo != nil {
 			_, _ = m.wt.Remove(ctx, mt.wtInfo.RepoRoot, mt.wtInfo.Path, mt.wtInfo.BaseCommit, true)
 		}
@@ -4435,15 +4542,22 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	_ = node.flushDirtyLocked()
 	snap := cloneSwarmSnapshot(node.state)
 	node.mu.Unlock()
+	for _, ch := range archChs {
+		<-ch
+	}
 	m.revokeExecSwarm(sid)
 
 	// 5. Release path leases, byConv entries, local/tree active slots, unique member ref-counts, and ref-counted DB!
 	var affectedSwarms []string
 	if m.pathIndex != nil {
-		affectedSwarms = m.pathIndex.ReleaseSwarm(sid)
+		affectedSwarms = m.pathIndex.FenceAndReleaseSwarm(sid)
 	}
 	m.revokeExecSwarm(sid)
+	_ = m.ResolveSwarmWorkspaceNotes(sid, SwarmStatusCancelled)
 	m.unregisterSwarmWorkspace(sid)
+	if m.wt != nil {
+		_ = m.wt.CleanupSwarmDir(sid)
+	}
 	UnregisterBlackboardPutHook(sid)
 	if m.localActive != nil {
 		m.localActive.ReleaseSwarm(sid)
@@ -4860,7 +4974,9 @@ func (m *Manager) buildChildSwarmProofRollup(
 		return nil, nil, err
 	}
 
-	childLS.mu.RLock()
+	if err := m.rlockHydrated(childLS); err != nil {
+		return nil, nil, err
+	}
 	snap := cloneSwarmSnapshot(childLS.state)
 	vault := childLS.vault
 	childArts := childLS.artifacts
@@ -5101,7 +5217,9 @@ func (m *Manager) ExportRemoteChildProofBundle(childSwarmID string) (rollupJSON 
 		return nil, nil, "", err
 	}
 
-	childLS.mu.RLock()
+	if err := m.rlockHydrated(childLS); err != nil {
+		return nil, nil, "", err
+	}
 	snap := cloneSwarmSnapshot(childLS.state)
 	vault := childLS.vault
 	childArts := childLS.artifacts
@@ -5478,7 +5596,9 @@ func (m *Manager) verifyLocalSwarmTreeNode(
 	if err := m.ensureVaultAndArtifacts(ls); err != nil {
 		return nil, err
 	}
-	ls.mu.RLock()
+	if err := m.rlockHydrated(ls); err != nil {
+		return nil, err
+	}
 	snap := cloneSwarmSnapshot(ls.state)
 	vault := ls.vault
 	arts := ls.artifacts
@@ -5996,74 +6116,42 @@ func (m *Manager) buildSwarmTreeNode(swarmID string, visited map[string]bool) (*
 	}
 	visited[swarmID] = true
 
-	ls, err := m.getLiveShallow(swarmID)
+	ls, err := m.getLiveRaw(swarmID)
 	if err != nil {
 		return nil, err
 	}
 
-	ls.mu.RLock()
-	st := ls.state
-	activeMembers := 0
-	for _, mem := range st.Members {
-		if mem != nil && mem.State != MemberStateKilled {
-			activeMembers++
-		}
-	}
-	acceptedTasks := 0
-	for _, t := range st.Tasks {
-		if t != nil && t.Status == TaskStatusAccepted {
-			acceptedTasks++
-		}
-	}
-	openAccords := 0
-	for _, ac := range st.Accords {
-		if ac != nil && ac.Phase == nex.AccordPhaseOpen {
-			openAccords++
-		}
-	}
-	pendingAtt := 0
-	for _, ev := range st.Attention {
-		if ev.Pending {
-			pendingAtt++
-		}
-	}
-	parentID := ""
-	parentTask := ""
+	var sum SwarmSummary
+	var lin *SwarmLineage
+	var budget *TreeBudget
 	var childIDs []string
-	if st.Lineage != nil {
-		parentID = st.Lineage.ParentSwarmID
-		parentTask = st.Lineage.ParentTaskName
-		childIDs = slices.Clone(st.Lineage.ChildSwarmIDs)
+	var tracker *rootTreeTracker
+
+	if lv := ls.lightView.Load(); lv != nil {
+		sum = lv.Summary
+		lin = cloneSwarmLineagePtr(lv.Lineage)
+		budget = cloneTreeBudgetPtr(lv.Budget)
+		if lv.Lineage != nil {
+			childIDs = slices.Clone(lv.Lineage.ChildSwarmIDs)
+		}
+		tracker = ls.treeTracker
+	} else {
+		if err := m.ensureSnapshotHydrated(ls); err != nil {
+			return nil, err
+		}
+		if err := m.rlockHydrated(ls); err != nil {
+			return nil, err
+		}
+		st := ls.state
+		if st.Lineage != nil {
+			childIDs = slices.Clone(st.Lineage.ChildSwarmIDs)
+		}
+		sum = buildSwarmSummaryFromState(st, ls.depth)
+		lin = cloneSwarmLineage(st.Lineage)
+		budget = cloneTreeBudget(st.Budget)
+		tracker = ls.treeTracker
+		ls.mu.RUnlock()
 	}
-	sum := SwarmSummary{
-		SwarmID:           st.SwarmID,
-		Title:             st.Title,
-		GoalPurpose:       st.GoalPurpose,
-		Status:            st.Status,
-		PermissionPolicy:  st.PermissionPolicy,
-		CoordinatorConvID: st.CoordinatorConvID,
-		NexumGoalID:       st.NexumGoalID,
-		NexumPlanHead:     st.NexumPlanHead,
-		BoardSeq:          st.BoardSeq,
-		MemberCount:       len(st.Members),
-		ActiveMembers:     activeMembers,
-		TaskCount:         len(st.Tasks),
-		AcceptedTasks:     acceptedTasks,
-		OpenAccords:       openAccords,
-		TotalAccords:      len(st.Accords),
-		PendingAttention:  pendingAtt,
-		Depth:             ls.depth,
-		ParentSwarmID:     parentID,
-		ParentTaskName:    parentTask,
-		PruneReason:       st.PruneReason,
-		PruneDisposition:  st.PruneDisposition,
-		CreatedAt:         st.CreatedAt,
-		UpdatedAt:         st.UpdatedAt,
-	}
-	lin := cloneSwarmLineage(st.Lineage)
-	budget := cloneTreeBudget(st.Budget)
-	tracker := ls.treeTracker
-	ls.mu.RUnlock()
 
 	var budgetPct float64
 	if tracker != nil {
@@ -6116,14 +6204,22 @@ func (m *Manager) buildSwarmTreeNode(swarmID string, visited map[string]bool) (*
 func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResult, error) {
 	scope := strings.TrimSpace(swarmScope)
 	if scope != "" && !strings.EqualFold(scope, "all") {
-		return m.MarkWait(scope, convID, wakeMode)
+		res, err := m.MarkWait(scope, convID, wakeMode)
+		if err == nil {
+			m.RecordMCPActivity(convID)
+		}
+		return res, err
 	}
 	activeMems := m.MembershipsForConversation(convID)
 	if len(activeMems) == 0 {
 		return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
 	}
 	if len(activeMems) == 1 {
-		return m.MarkWait(activeMems[0].SwarmID, convID, wakeMode)
+		res, err := m.MarkWait(activeMems[0].SwarmID, convID, wakeMode)
+		if err == nil {
+			m.RecordMCPActivity(convID)
+		}
+		return res, err
 	}
 
 	modeOverride := strings.ToLower(strings.TrimSpace(wakeMode))
@@ -6147,7 +6243,9 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 		if err != nil {
 			continue
 		}
-		ls.mu.Lock()
+		if err := m.lockHydrated(ls); err != nil {
+			continue
+		}
 		mem := ls.state.Members[cm.MemberName]
 		if mem == nil || mem.State == MemberStateKilled {
 			ls.mu.Unlock()
@@ -6287,6 +6385,7 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 		res.Reason = fmt.Sprintf("parked across %d active swarms (keeping delegated/active tasks %v open)", len(parkedList), mergedPending.ActiveTasks)
 		res.PendingWork = mergedPending
 	}
+	m.RecordMCPActivity(convID)
 	return res, nil
 }
 
@@ -6326,10 +6425,22 @@ func (m *Manager) isSwarmPurelyAdmissionQueuedLocked(ls *liveSwarm) bool {
 		return true
 	}
 	if hasReadyUnclaimed {
-		if m.localActive != nil && m.localActive.Count() >= m.maxLocalActive {
+		hasIdleComlinkWorker := false
+		for _, mem := range ls.state.Members {
+			if mem != nil && mem.State == MemberStateWaiting && mem.Transport == TransportComlink && IsDispatchableWorkerRole(mem.Role) {
+				hasIdleComlinkWorker = true
+				break
+			}
+		}
+		if ls.treeTracker != nil && ls.treeTracker.maxConcurrentActive > 0 && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.maxConcurrentActive {
 			return true
 		}
-		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.maxConcurrentActive {
+		if hasIdleComlinkWorker {
+			// Idle remote Comlink workers execute off-host and are not blocked by local
+			// NECTERE_MAX_LOCAL_ACTIVE or local AIMD quotaCtrl/bucketCtrl saturation.
+			return false
+		}
+		if maxLoc := m.maxLocalActiveLimit(); m.localActive != nil && maxLoc > 0 && m.localActive.Count() >= maxLoc {
 			return true
 		}
 		if m.quotaCtrl != nil && (m.quotaCtrl.HasWaiters() || m.quotaCtrl.IsFrozen("google") || m.quotaCtrl.IsFrozen("anthropic")) {
@@ -6836,7 +6947,7 @@ func (m *Manager) isLocalActiveUnderPressure() bool {
 	if m == nil || m.localActive == nil {
 		return false
 	}
-	limit := m.maxLocalActive
+	limit := m.maxLocalActiveLimit()
 	if limit <= 0 {
 		limit = DefaultMaxLocalActive
 	}
@@ -6993,6 +7104,11 @@ func (m *Manager) releaseSwarmAIMDSlots(swarmID string) {
 			delete(m.aimdTaskSlots, k)
 		}
 	}
+	for k := range m.remoteTaskSlots {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.remoteTaskSlots, k)
+		}
+	}
 	m.aimdSlotsMu.Unlock()
 	for _, slot := range slots {
 		if slot.family != "" && m.quotaCtrl != nil {
@@ -7004,11 +7120,64 @@ func (m *Manager) releaseSwarmAIMDSlots(swarmID string) {
 	}
 }
 
+func (m *Manager) recordRemotePeerTaskSlot(swarmID, taskName, peer string) {
+	if m == nil || swarmID == "" || taskName == "" {
+		return
+	}
+	cleanPeer := strings.TrimSpace(peer)
+	if cleanPeer == "" {
+		return
+	}
+	m.aimdSlotsMu.Lock()
+	if m.remoteTaskSlots == nil {
+		m.remoteTaskSlots = make(map[string]string)
+	}
+	m.remoteTaskSlots[swarmID+":"+taskName] = cleanPeer
+	m.aimdSlotsMu.Unlock()
+}
+
+func (m *Manager) releaseRemotePeerTaskSlot(swarmID, taskName string) {
+	if m == nil || swarmID == "" || taskName == "" {
+		return
+	}
+	key := swarmID + ":" + taskName
+	m.aimdSlotsMu.Lock()
+	delete(m.remoteTaskSlots, key)
+	m.aimdSlotsMu.Unlock()
+}
+
+// RemoteActiveTaskCount returns the count of active leased tasks running on remote Comlink peers
+// (filtered to peer when non-empty), tracked separately from local-host AIMD quotaCtrl slots.
+func (m *Manager) RemoteActiveTaskCount(peer string) int {
+	if m == nil {
+		return 0
+	}
+	cleanPeer := strings.TrimSpace(peer)
+	m.aimdSlotsMu.Lock()
+	defer m.aimdSlotsMu.Unlock()
+	if cleanPeer == "" {
+		return len(m.remoteTaskSlots)
+	}
+	count := 0
+	for _, p := range m.remoteTaskSlots {
+		if p == cleanPeer {
+			count++
+		}
+	}
+	return count
+}
+
 // SetLineageClockForTests overrides the lineage/TTL clock for deterministic unit tests.
 func (m *Manager) SetLineageClockForTests(fn func() time.Time) {
-	if m != nil {
-		m.lineageClockNow = fn
+	if m == nil {
+		return
 	}
+	if fn == nil {
+		m.lineageClockAtomic.Store(nil)
+		return
+	}
+	f := fn
+	m.lineageClockAtomic.Store(&f)
 }
 
 // SetMaxLocalActiveForTests overrides the per-host NECTERE_MAX_LOCAL_ACTIVE limit for tests.
@@ -7017,7 +7186,7 @@ func (m *Manager) SetMaxLocalActiveForTests(limit int) {
 		if limit > HardMaxLocalActive {
 			limit = HardMaxLocalActive
 		}
-		m.maxLocalActive = limit
+		m.maxLocalActive.Store(int64(limit))
 	}
 }
 
@@ -7286,7 +7455,9 @@ func (m *Manager) CollectTreeLineageActorsAndEdges(swarmID, stageID string) ([]n
 		if err := m.ensureVaultAndArtifacts(ls); err != nil {
 			return nil, nil, nil, err
 		}
-		ls.mu.RLock()
+		if err := m.rlockHydrated(ls); err != nil {
+			return nil, nil, nil, err
+		}
 		snap := cloneSwarmSnapshot(ls.state)
 		v := ls.vault
 		pv := ls.verifierPoolVault

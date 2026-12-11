@@ -1,0 +1,274 @@
+version: 1
+name: Voice and UX
+description: >-
+  Two-swarm Google Docs transformation pipeline backed by Nectere Nexum Swarms
+  (swarm_mode: nexum): Swarm 1 (Gemini Flash Next default + independent blocking voice/fact
+  witnesses) rewrites each document in William Beebe's authentic voice using
+  go/wbeebe-writing-guide, Swarm 2 (Gemini Flash Next default + independent PNG visual QA
+  witness) visually reworks each rewritten document (copy trimming, KPI/card
+  strips, custom diagrams/charts/photos, and multi-page PNG visual QA) modeled
+  on two visual reference docs, followed by the reusable dual-lens cross-family
+  Nexum AccordGate component (voice_ux_accord_gate.yaml), incomplete-progress
+  recovery branches, and optional Comlink terminal notifications.
+
+inputs:
+  documents:
+    type: string
+    required: true
+    description: >-
+      One or more Google Doc URLs or document IDs (comma- or newline-separated;
+      optionally include a specific tab as <doc_id>:<tab_id>)
+  output_mode:
+    type: string
+    default: new_tab
+    description: >-
+      Where to write outputs: new_tab (recommended — creates "Voice Rewrite" and
+      "Voice & UX Final" tabs inside each source doc, preserving originals and
+      comments), new_doc (standalone docs), or in_place (only when zero
+      unresolved comments exist; otherwise falls back to new_tab)
+  layout_preset:
+    type: string
+    default: auto
+    description: >-
+      Visual layout target for Stage 2: auto (picks Executive Two-Pager vs.
+      Pageless Deep-Dive per document), executive_two_pager (Doc 1 style), or
+      pageless_deep_dive (Doc 2 style)
+  audience:
+    type: string
+    default: Account & engineering leadership
+    description: >-
+      Intended audience / register calibration (e.g. "Executive customer (CPTO)",
+      "Internal account team", "Engineering teammate")
+  extra_instructions:
+    type: string
+    default: None
+    description: >-
+      Optional per-run guidance (e.g. specific photos/diagrams to include,
+      page cap, or external-sharing anonymization rules)
+  comlink_contact:
+    type: string
+    default: ""
+    description: >-
+      Optional approved Comlink contact name for completion/failure pings via
+      comlink-connect (leave empty to skip notifications)
+
+coordinator:
+  enabled: true
+  agent: dag-coordinator
+  model: Gemini Flash Next
+  max_turns_per_node: 6
+  max_question_answers: 16
+  permission_policy: yolo
+  on_budget_exhausted: incomplete
+
+defaults:
+  timeout_seconds: 2400
+  on_failure: fail_fast
+  max_concurrency: 4
+
+notify:
+  comlink_contact: "{{inputs.comlink_contact}}"
+  on_complete: true
+  on_failure: true
+
+nodes:
+  - id: voice_rewrite_swarm
+    name: Swarm 1 — Voice Rewrite (Nexum Swarm + go/wbeebe-writing-guide)
+    agent: nexum-worker
+    model: Gemini Flash Next
+    session_mode: new_session
+    swarm_mode: nexum
+    goal: >-
+      Rewrite every document in {{inputs.documents}} into William Beebe's
+      authentic voice strictly following go/wbeebe-writing-guide
+      (1vKzQykTJNZbfYr9H2kjh3JGb-JufZPy0wBzRWuXPfnY), preserving every verified
+      fact/number without inventing anything, enforcing independent blocking
+      Nexum WitnessReviews on every document, and writing each rewritten draft
+      safely according to {{inputs.output_mode}}.
+    acceptance_criteria: >-
+      Every input document has a completed Voice Rewrite tab/doc with verified
+      gdocs get-url link, independent Nexum WitnessReview approval (zero invented
+      facts, zero em dashes, double-checked arithmetic, de-corporatized/de-Claudified
+      prose), cleanly separated Notes for William, and the Nexum Swarm cleanly
+      finished with all workers killed.
+    prompt: |
+      Run a parallel multi-worker **Nectere Nexum Swarm** (via `nectere` MCP tools)
+      to rewrite one or more Google Docs in William Beebe's authentic voice using
+      **`go/wbeebe-writing-guide`**.
+
+      ## Run Inputs
+      - **Documents:** {{inputs.documents}}
+      - **Output mode:** {{inputs.output_mode}}
+      - **Audience / register:** {{inputs.audience}}
+      - **Extra instructions:** {{inputs.extra_instructions}}
+
+      ## Primary Voice Sources (Read Live First)
+      1. Initialize `gdocs` CLI if needed (`~/.gemini/config/plugins/gdocs/skills/gdocs/scripts/gdocs --version`), then always use bare `gdocs`.
+      2. Read the complete live voice & style guide:
+         - **Voice & Style Guide (`go/wbeebe-writing-guide`):** `1vKzQykTJNZbfYr9H2kjh3JGb-JufZPy0wBzRWuXPfnY`
+           (`gdocs readonly read 1vKzQykTJNZbfYr9H2kjh3JGb-JufZPy0wBzRWuXPfnY --comments=false`)
+         - **Companion Reference Voice Samples:** `1628NKm2Ode_wU-WPipLBugUxw4loa1S1rSdflbTwFrk`
+           (read the sample matching this doc's register to calibrate cadence and warmth)
+
+      ## Nexum Swarm Decomposition & Execution Protocol
+      1. **Init Swarm & Inspect Docs:** Call `nex_swarm_init(title="Voice Rewrite Swarm", goal_purpose="Rewrite docs in William Beebe's authentic voice", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true)`. Extract Doc IDs (and optional tabs) from `{{inputs.documents}}`; inspect `gdocs readonly list-tabs`, `gdocs readonly read`, and `gdocs readonly word-count`, noting any unresolved comments.
+      2. **Declare Tasks & Spawn Blocking Witnesses Before Workers:**
+         - Batch-declare `doc_N_voice` (`cost_tier: "complex"`/`"standard"`) and optional `doc_N_intake` (`cost_tier: "trivial"`, `read_only: true`, `required_agent: "micro-shard-scout"`) via `nex_task_create(tasks=[...])` with `witnesses: ["fact-math-verifier", "voice-linter"]` and `dissent_policy: "block"`.
+         - Spawn blocking witnesses **FIRST** (`start_parked: true`, or before workers in heterogeneous `nex_worker_spawn(members=[...])`):
+           * `@fact-math-verifier` (`role: "verifier"`, `agent: "synthesizer"`, `model: "Gemini Flash Next"`, `start_parked: true`, `permission_policy: "bounded_research"`): verify zero invention and exact arithmetic via `gdocs readonly ...`, then submit `nex_witness_review(task_name=..., dissent=false|true, assessment="...")`.
+           * `@voice-linter` (`role: "verifier"`, `agent: "synthesizer"`, `model: "Claude Opus 5.5 (High)"`, `start_parked: true`, `permission_policy: "bounded_research"`): audit em-dash count (`0`), corporate bloat, and Claude sing-song drift against `go/wbeebe-writing-guide`, then submit `nex_witness_review(task_name=..., dissent=false|true, assessment="...")`.
+         - Spawn optional intake `@doc-intake` (`role: "worker"`, `agent: "micro-shard-scout"`, `model: "flash-lite"`, `task_name: "doc_N_intake"`, `cost_tier: "trivial"`, `read_only: true`) for tab listing, word count, comment check, IDs, and baseline em-dash count (cascade/reserve rules per `skills/nectere/references/routing-and-cascades.md`).
+         - Spawn per-doc writers (`@doc-1-voice`, `@doc-2-voice`, ...) (`role: "worker"`, `task_name: "doc_N_voice"`, explicit `witnesses: ["fact-math-verifier", "voice-linter"]`; default `hydrogen-xhigh`, keeping `nex_work_report` `<=200 lines`). Apply full voice rewrite on AI/corporate prose or **"Editing William's own drafts"** on his rough drafts.
+         - Park via `nex_wait(wake_mode="events")`. On dissent, call `nex_task_resolve(task_name="doc_N_voice", outcome="reject", reason="...", auto_reclaim=true)`; on approval, settle via `nex_task_resolve(accept_all_reviewed=true, reason="...")`.
+      3. **Non-Negotiable Voice Guardrails (`go/wbeebe-writing-guide`):**
+         - **Zero invention:** Never fabricate facts, actions, opinions, dates, ratings, or promises; use `[FILL IN: ...]` ONLY when unactionable without it. Double-check every sum, ratio, percentage, and unit (flag discrepancies rather than guessing).
+         - **Answer first & plain English:** Lead with a 2-4 sentence `TL;DR` (or first-line answer/ask), plain headings (no colon fluff), contractions, grounded verbs (`ran` not `tested`, `projects` not `initiatives`), and stop on the last real point. **ZERO em dashes (`—`)** (use periods, commas, parentheses, or `->`). Kill AI bloat (`robust`, `comprehensive`, `seamless`, `leverage`, `alignment`) and Claude sing-song (`[Clause A], and [Clause B]`, mic-drop closers, `It isn't X. It's Y.`). Keep gaps/math/sharing notes strictly in `Notes for William`, never in publishable body copy.
+      4. **Safe Write Target (`{{inputs.output_mode}}`):** `new_tab` (create `"Voice Rewrite"` via `gdocs mutate create-tab` + `gdocs mutate batch ... --replace-all --tab <VOICE_TAB_ID>`, preserving source tabs/comments); `new_doc` (`"<Original Title> — Voice Rewrite"`); `in_place` (ONLY when zero unresolved comments exist, else fall back to `new_tab`).
+      5. **Settle & Emit Voice Rewrite Manifest:** Verify via `gdocs readonly read` and `get-url`, resolve all tasks, close via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and emit per-doc: title + source/rewrite IDs & URLs, mode + word delta, em-dash check (`0`), fact/math summary, and **`Notes for William`**.
+
+  - id: ux_visual_rework_swarm
+    name: Swarm 2 — Visual & UX Rework (Nexum Swarm, Visuals & PNG QA)
+    agent: nexum-worker
+    model: Gemini Flash Next
+    session_mode: new_session
+    depends_on:
+      - node: voice_rewrite_swarm
+        outcome: accepted
+    swarm_mode: nexum
+    goal: >-
+      Transform every Voice-Rewritten document from Stage 1 into a publication-grade,
+      visually compelling Google Doc modeled on the two visual reference examples
+      (trimming copy while preserving William's voice, adding tailored diagrams/charts/photos,
+      styled callouts/KPI strips/tables, and passing independent blocking Nexum
+      WitnessReview over full multi-page PNG visual QA).
+    acceptance_criteria: >-
+      Every rewritten document has a finished Voice & UX Final tab/doc with verified
+      gdocs get-url link, measurable copy tightening that preserves William's voice
+      and zero em dashes, cohesive Google Sans typography and layout components
+      modeled on the two example docs, meaningful crisp visuals/photos inserted with
+      captions/alt text, ALL pages exported to PNG and visually inspected via read_file
+      with independent Nexum WitnessReview approval, and the Nexum Swarm cleanly
+      finished with all workers killed.
+    prompt: |
+      Run a second dedicated multi-worker **Nectere Nexum Swarm** (via `nectere` MCP tools)
+      to rework EVERY Voice-Rewritten document from Stage 1 so it looks extraordinary — crisp
+      executive scannability, trimmed copy, cohesive typography, high-craft visuals/charts/diagrams/photos,
+      and pixel-verified page layout gated by an independent Nexum witness.
+
+      ## Run Inputs & Upstream Voice Manifest
+      - **Source documents:** {{inputs.documents}}
+      - **Output mode:** {{inputs.output_mode}}
+      - **Layout preset:** {{inputs.layout_preset}}
+      - **Audience:** {{inputs.audience}}
+      - **Extra instructions:** {{inputs.extra_instructions}}
+      - **Stage 1 Nexum handoff digest:** {{nodes.voice_rewrite_swarm.handoff_digest}}
+
+      --- STAGE 1 VOICE REWRITE MANIFEST ---
+      {{nodes.voice_rewrite_swarm.output}}
+
+      ## Visual Gold-Standard Examples (Inspect Read-Only Before Designing)
+      1. **Example 1 — Executive Two-Pager (`1eFIMmLKyKfhWuY4wEl8UK_hLzJR7uVODygf9IlG85og`, tab `t.dciazc6nqvs6`):** Tight 2-page rhythm (~34-45pt margins), blue uppercase eyebrow + `#202124` title + metadata subtitle, `#F8F9FA` Overview callout (`#1A73E8` left border), timeline & swimlane diagrams, hairline tinted two-column table, 4-column Horizon Card Strip.
+      2. **Example 2 — Pageless Deep-Dive (`1-D63I4A51uS7wM1l_xfmHV27CCrn_jgVUFjjU6QjtNw`, tab `t.0`):** Pageless `Google Sans` (`Title 22pt #202124`, `H2 14pt #174EA6`, `H3 11pt #3C4043`, `Body 9.5pt` @ `1.15`), 5-tile KPI strip (`#137333`/`#1A73E8`/`#E37400`/`#174EA6`), Blue/Amber/Green callouts, multi-panel charts with `Takeaway:` bars + italic `Figure N.` captions, `gdocs mutate auto-fit-tables`.
+
+      ## Nexum Swarm Decomposition & Craft Protocol
+      1. **Init Swarm & Choose Preset (`{{inputs.layout_preset}}`):** Call `nex_swarm_init(title="Visual & UX Rework Swarm", goal_purpose="Transform Voice Rewrite docs into publication-grade visual Google Docs", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true)`. If `auto`, pick **Executive Two-Pager (Doc 1)** for 1-3 pagers/briefs and **Pageless Deep-Dive (Doc 2)** for data-heavy guides.
+      2. **Declare Tasks & Spawn Blocking PNG QA Witness Before Workers:**
+         - Batch-declare `copy_and_layout` -> `visual_assets` -> `doc_build_and_qa` (`nex_task_create(tasks=[...])`) with `witnesses: ["png-qa-verifier"]` and `dissent_policy: "block"` on `doc_build_and_qa`.
+         - Spawn **`@png-qa-verifier`** **FIRST** (`role: "verifier"`, `agent: "synthesizer"`, `model: "Claude Opus 5.5 (High)"`, `start_parked: true`, `permission_policy: "bounded_research"`): exports/reads EVERY PNG page via `read_file`, checks layout/voice/em dashes, and casts `nex_witness_review(task_name=..., dissent=false|true, assessment="...")`.
+         - Spawn workers (`role: "worker"`, no singular witness override; `hydrogen-xhigh` for complex visual builds, `micro-shard-scout` on `flash-lite` `trivial`/`read_only` for mechanical pre/post checks, `flash-next` for `standard` edits, keeping `nex_work_report.content` `<=200 lines`; routing/reserve per `skills/nectere/references/routing-and-cascades.md`):
+           * **`@copy-trimmer`:** Cut redundant prose into KPI tiles, tables, bullets, and card strips while preserving William's Stage-1 voice, facts, and **ZERO em dashes (`—`)**.
+           * **`@visual-architect`:** Design page rhythm, eyebrow/title header, semantic Blue/Amber/Green callouts, KPI/card strips, tables, and visual slots.
+           * **`@asset-producer`:** Render 2x-3x DPI charts/diagrams in `/tmp/nectere_ux_{{run.id}}/` (Google Blue `#1A73E8`/`#174EA6`, Slate `#202124`/`#5F6368`, Green `#137333`/`#E6F4EA`, Amber `#E37400`/`#FEF7E0` + takeaway bars) or invoke `image-generator` (inspect via `read_file` first), then insert via `gdocs mutate insert-image-from-file` + `Figure N.` caption.
+           * **`@doc-builder`:** Build target tab/doc, auto-fit tables, export all PNG pages, and submit `nex_work_report(task_name="doc_build_and_qa", content=..., summary=..., outcome="completed")`.
+         - Park via `nex_wait(wake_mode="events")`; on dissent, reject via `nex_task_resolve(task_name="doc_build_and_qa", outcome="reject", reason="...", auto_reclaim=true)`.
+      3. **Safe Write Target (`{{inputs.output_mode}}`):** `new_tab` (create `"Voice & UX Final"`, `Google Sans` named styles, `gdocs mutate batch ... --replace-all --tab <UX_TAB_ID>`, visuals, `auto-fit-tables`); `new_doc` (`"<Original Title> — Voice & UX Final"`); `in_place` (ONLY if zero unresolved comments, else fall back to `"Voice & UX Final"` tab).
+      4. **Mandatory Multi-Page PNG Visual QA:** Export ALL pages (`gdocs readonly export <DOC_ID> --tab <TAB_ID> --format png --page N --output /tmp/nectere_ux_{{run.id}}/qa/<doc>_p<N>.png` until non-zero exit), inspect EVERY page via `read_file`, and fix any clipping, cramping, or orphans.
+      5. **Settle & Emit Manifest:** Verify via `gdocs readonly get-url`, resolve tasks, close via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and emit per-doc: Source/Stage-1/Stage-2 links, preset rationale, word economy + em-dash check (`0`), asset inventory, PNG QA log, and preserved `Notes for William`.
+
+  - id: quality_gate
+    name: Dual-Lens Voice & UX AccordGate
+    uses: ./components/voice_ux_accord_gate.yaml
+    depends_on:
+      - node: ux_visual_rework_swarm
+        outcome: accepted
+    with:
+      documents: "{{inputs.documents}}"
+      output_mode: "{{inputs.output_mode}}"
+      layout_preset: "{{inputs.layout_preset}}"
+      audience: "{{inputs.audience}}"
+      voice_manifest: "{{nodes.voice_rewrite_swarm.output}}"
+      ux_manifest: "{{nodes.ux_visual_rework_swarm.output}}"
+      voice_digest: "{{nodes.voice_rewrite_swarm.handoff_digest}}"
+      ux_digest: "{{nodes.ux_visual_rework_swarm.handoff_digest}}"
+
+  - id: voice_incomplete_recovery
+    name: Voice Rewrite Partial-Progress Triage
+    agent: synthesizer
+    model: Gemini 3.5 Flash Lite
+    depends_on:
+      - node: voice_rewrite_swarm
+        outcome: incomplete
+    session_mode: new_session
+    goal: >-
+      Honestly summarize partial Stage 1 Voice Rewrite progress, surface verified
+      links to any completed tabs/docs, and list exact blockers for resuming.
+    acceptance_criteria: >-
+      Clearly distinguishes finished vs. unfinished documents without inventing
+      claims, includes verified clickable Google Doc links, and lists concrete
+      next steps to complete the run.
+    prompt: |
+      Stage 1 (`voice_rewrite_swarm`) closed honestly as **INCOMPLETE**
+      (Nexum handoff digest: {{nodes.voice_rewrite_swarm.handoff_digest}}).
+
+      - Source documents: {{inputs.documents}}
+      - Output mode: {{inputs.output_mode}}
+      - Audience: {{inputs.audience}}
+
+      --- PARTIAL VOICE REWRITE OUTPUT ---
+      {{nodes.voice_rewrite_swarm.output}}
+
+      Produce a concise triage brief for William:
+      1. List every document that completed its Voice Rewrite (with verified `gdocs readonly get-url` links)
+         versus documents still incomplete or blocked.
+      2. Surface any missing facts, ambiguous source data, or access errors cleanly under
+         `**Notes for William:**` without fabricating anything.
+      3. Provide the exact `dag-ctl resume` or follow-up steps needed to finish Stage 1 and proceed to Stage 2.
+
+  - id: ux_incomplete_recovery
+    name: Visual UX Partial-Progress Triage
+    agent: synthesizer
+    model: Gemini 3.5 Flash Lite
+    depends_on:
+      - node: ux_visual_rework_swarm
+        outcome: incomplete
+    session_mode: new_session
+    goal: >-
+      Honestly summarize completed Stage 1 Voice Rewrites and partial Stage 2
+      Visual UX progress, preserving verified clickable links and listing exact
+      remaining visual/QA items.
+    acceptance_criteria: >-
+      Preserves all verified Stage 1 Voice Rewrite links alongside any completed
+      Stage 2 Voice & UX Final links, clearly identifies unfinished visuals or
+      unverified PNG pages, and gives concrete resume steps.
+    prompt: |
+      Stage 1 (`voice_rewrite_swarm`) completed cleanly, while Stage 2
+      (`ux_visual_rework_swarm`) closed honestly as **INCOMPLETE**
+      (Stage 1 digest: {{nodes.voice_rewrite_swarm.handoff_digest}},
+      Stage 2 digest: {{nodes.ux_visual_rework_swarm.handoff_digest}}).
+
+      - Source documents: {{inputs.documents}}
+      - Output mode: {{inputs.output_mode}}
+      - Layout preset: {{inputs.layout_preset}}
+
+      --- COMPLETED STAGE 1 VOICE MANIFEST ---
+      {{nodes.voice_rewrite_swarm.output}}
+
+      --- PARTIAL STAGE 2 VISUAL UX OUTPUT ---
+      {{nodes.ux_visual_rework_swarm.output}}
+
+      Produce a concise triage brief for William:
+      1. Deliver a clean links table showing every verified Stage 1 `Voice Rewrite` link
+         (ready to use immediately) and the status/link of each Stage 2 `Voice & UX Final` tab/doc.
+      2. List exact unfinished visual assets, layout tweaks, or PNG QA pages remaining.
+      3. Include `---` / `**Notes for William:**` with any carried-over `[FILL IN: ...]` items
+         and concrete instructions to resume or finish the remaining polish.

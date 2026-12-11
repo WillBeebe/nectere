@@ -1,25 +1,34 @@
-// Package notify provides an optional opt-in Comlink terminal notification hook
-// (invoking the user's installed `comlink-connect` CLI only when a pipeline
-// explicitly configures `notify.comlink_contact`).
+// Package notify provides an optional opt-in Comlink terminal notification hook.
 package notify
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
-// SendComlink delivers a concise summary to an already-approved Comlink contact
-// via `comlink-connect send --to <contact> --message-stdin`.
-// It never prints credentials, never installs anything, and never passes message
-// text on argv.
+type cachedComlinkConnect struct {
+	envBin     string
+	pluginRoot string
+	pathEnv    string
+	homeEnv    string
+	resolved   string
+	checkedAt  time.Time
+}
+
+const comlinkConnectNegativeCacheTTL = 5 * time.Second
+
+var comlinkConnectCache atomic.Pointer[cachedComlinkConnect]
+
 func SendComlink(ctx context.Context, contact, message string) error {
 	contact = strings.TrimSpace(contact)
 	if contact == "" {
@@ -29,46 +38,71 @@ func SendComlink(ctx context.Context, contact, message string) error {
 	if bin == "" {
 		return fmt.Errorf("comlink-connect binary not found on PATH or ~/.local/bin (skipping notification to %q)", contact)
 	}
-	// Enforce Comlink's 64 KiB single-packet say cap cleanly with headroom.
 	if len(message) > 60000 {
 		message = message[:60000] + "\n...[truncated]"
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-
 	cmd := exec.CommandContext(callCtx, bin, "send", "--to", contact, "--message-stdin")
-	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
-	cmd.Stdin = strings.NewReader(message)
+	cmd.Env, cmd.Stdin = activeconv.SanitizedSubprocessEnv(os.Environ(), nil), strings.NewReader(message)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			comlinkConnectCache.Store(nil)
+		}
 		return fmt.Errorf("comlink-connect send to %q failed: %w (%s)", contact, err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
 }
 
 func resolveComlinkConnect() string {
-	if explicit := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_CONNECT_BIN")); explicit != "" {
-		if info, err := os.Stat(explicit); err == nil && !info.IsDir() {
-			return explicit
+	envBin := strings.TrimSpace(os.Getenv("NECTERE_COMLINK_CONNECT_BIN"))
+	pluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))
+	pathEnv := os.Getenv("PATH")
+	homeEnv := os.Getenv("HOME")
+	now := time.Now()
+	if c := comlinkConnectCache.Load(); c != nil &&
+		c.envBin == envBin &&
+		c.pluginRoot == pluginRoot &&
+		c.pathEnv == pathEnv &&
+		c.homeEnv == homeEnv {
+		if c.resolved != "" || now.Sub(c.checkedAt) < comlinkConnectNegativeCacheTTL {
+			return c.resolved
 		}
 	}
-	if root := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); root != "" {
-		candidate := filepath.Join(root, "bin", "comlink-connect")
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+	resolved := resolveComlinkConnectUncached(envBin, pluginRoot)
+	comlinkConnectCache.Store(&cachedComlinkConnect{
+		envBin:     envBin,
+		pluginRoot: pluginRoot,
+		pathEnv:    pathEnv,
+		homeEnv:    homeEnv,
+		resolved:   resolved,
+		checkedAt:  now,
+	})
+	return resolved
+}
+
+func resolveComlinkConnectUncached(envBin, pluginRoot string) string {
+	isFile := func(p string) bool {
+		info, err := os.Stat(p)
+		return p != "" && err == nil && !info.IsDir()
+	}
+	if isFile(envBin) {
+		return envBin
+	}
+	if pluginRoot != "" {
+		if p := filepath.Join(pluginRoot, "bin", "comlink-connect"); isFile(p) {
+			return p
 		}
 	}
 	if p, err := exec.LookPath("comlink-connect"); err == nil {
 		return p
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ""
-	}
-	candidate := filepath.Join(home, ".local", "bin", "comlink-connect")
-	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-		return candidate
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if p := filepath.Join(home, ".local", "bin", "comlink-connect"); isFile(p) {
+			return p
+		}
 	}
 	return ""
 }

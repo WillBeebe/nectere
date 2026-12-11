@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,8 +20,11 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 type kvFlags map[string]string
@@ -73,6 +80,10 @@ func main() {
 		cmdSwarm(args)
 	case "workspace":
 		cmdWorkspace(args)
+	case "exec-test":
+		cmdExecTest(args)
+	case "worktree":
+		cmdWorktree(args)
 	case "context-serve":
 		cmdContextServe(args)
 	default:
@@ -107,6 +118,21 @@ Commands:
   swarm verify [--recursive] <id> [--raw] [--pretty] Verify Nexum v2+v3 proofs, CausalSoD, EpochChain & tallies
   swarm prune <child_id> [--reason R]    Prune a child swarm branch (--keep-partial=true)
   swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members, --force)
+  swarm work-report --task T (--file F|--content C) [flags]
+                                         Signed NECTERE_EXEC_TOKEN fallback for nex_work_report
+  swarm wait [--swarm ID] [--wake-mode M]
+                                         Signed NECTERE_EXEC_TOKEN fallback for nex_wait
+  swarm blackboard-put --kind K --domain D --title T (--body B|--file F)
+                                         Signed NECTERE_EXEC_TOKEN fallback for nex_blackboard_put
+  swarm board-post (--text T|--file F) [flags]
+                                         Signed NECTERE_EXEC_TOKEN fallback for nex_board_post
+  swarm witness-review --task T (--assessment A|--file F) [--dissent]
+                                         Signed NECTERE_EXEC_TOKEN fallback for nex_witness_review
+  exec-test [--workspace DIR] [--timeout S] [--bypass-cache] [--env K=V] [--json] -- <cmd...>
+                                         Run a fail-closed BuildBroker verification command (POST /api/verify/run)
+  worktree list [--json]                 List managed git worktrees (GET /api/worktrees)
+  worktree prune [--dry-run] [--force] [--max-age DUR] [--json]
+                                         Prune orphan git worktrees (POST /api/worktrees/prune)
   workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
   workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
   workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message
@@ -300,11 +326,7 @@ func cmdResume(args []string) {
 }
 
 func waitForRun(runID string, asJSON bool) {
-	for {
-		raw, err := apiRequest("GET", "/api/runs/"+runID, nil)
-		if err != nil {
-			fatalf("%v", err)
-		}
+	handleRunPayload := func(raw []byte) bool {
 		var resp struct {
 			Run struct {
 				Status string `json:"status"`
@@ -321,10 +343,129 @@ func waitForRun(runID string, asJSON bool) {
 			if st != "completed" {
 				os.Exit(1)
 			}
+			return true
+		}
+		return false
+	}
+
+	rt, err := loadRuntime()
+	if err != nil {
+		fatalf("%v", err)
+	}
+	raw, err := apiRequestWithRuntime(rt, "GET", "/api/runs/"+runID, nil)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if handleRunPayload(raw) {
+		return
+	}
+
+	backoff := 250 * time.Millisecond
+	for {
+		terminal, sseErr := waitForRunSSE(rt, runID, func() bool {
+			rawNow, err := apiRequestWithRuntime(rt, "GET", "/api/runs/"+runID, nil)
+			if err != nil {
+				return false
+			}
+			return handleRunPayload(rawNow)
+		})
+		if terminal {
 			return
 		}
-		time.Sleep(2 * time.Second)
+		if rtNow, dErr := loadRuntime(); dErr == nil && rtNow != nil {
+			rt = rtNow
+		}
+		raw, err := apiRequestWithRuntime(rt, "GET", "/api/runs/"+runID, nil)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if handleRunPayload(raw) {
+			return
+		}
+		if sseErr != nil {
+			time.Sleep(backoff)
+			if backoff < 2*time.Second {
+				backoff *= 2
+				if backoff > 2*time.Second {
+					backoff = 2 * time.Second
+				}
+			}
+		} else {
+			backoff = 250 * time.Millisecond
+		}
 	}
+}
+
+func waitForRunSSE(rt *mcp.RuntimeInfo, runID string, onOpenCheck func() bool) (bool, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sseURL := fmt.Sprintf("http://127.0.0.1:%d/api/events?run_id=%s", rt.Port, url.QueryEscape(runID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sseURL, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-Sidecar-Token", rt.Token)
+
+	resp, err := dagSSEClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("SSE HTTP %d", resp.StatusCode)
+	}
+
+	// Re-check immediately after SSE stream opens so completions between the
+	// initial GET and SSE subscribe never stall the wait.
+	if onOpenCheck != nil && onOpenCheck() {
+		return true, nil
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	var curEvent string
+	var dataBuf strings.Builder
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			if dataBuf.Len() > 0 {
+				var ev struct {
+					RunID  string `json:"run_id"`
+					Status string `json:"status"`
+				}
+				if json.Unmarshal([]byte(dataBuf.String()), &ev) == nil &&
+					(ev.RunID == "" || ev.RunID == runID) &&
+					(curEvent == "" || curEvent == "run") &&
+					(ev.Status == "completed" || ev.Status == "failed" || ev.Status == "cancelled") {
+					return false, nil
+				}
+			}
+			curEvent = ""
+			dataBuf.Reset()
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			chunk := strings.TrimPrefix(line, "data:")
+			chunk = strings.TrimPrefix(chunk, " ")
+			if dataBuf.Len() > 0 {
+				dataBuf.WriteByte('\n')
+			}
+			dataBuf.WriteString(chunk)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 func printRunPretty(raw []byte) {
@@ -380,7 +521,7 @@ func printRunPretty(raw []byte) {
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish|work-report|wait|blackboard-put|board-post|witness-review> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -591,8 +732,12 @@ func cmdSwarm(args []string) {
 			"kill_members": *killMembers,
 			"force":        *force,
 		}))
+	case "work-report", "wait", "blackboard-put", "board-post", "witness-review":
+		if err := runSwarmExecFallback(sub, rest, os.Stdout, os.Stdin); err != nil {
+			fatalf("%v", err)
+		}
 	default:
-		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish)", sub)
+		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish|work-report|wait|blackboard-put|board-post|witness-review)", sub)
 	}
 }
 
@@ -843,6 +988,26 @@ func printSwarmPretty(raw []byte) {
 	}
 }
 
+var (
+	dagHTTPTransport = &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	dagHTTPClient = &http.Client{
+		Transport: dagHTTPTransport,
+		Timeout:   180 * time.Second,
+	}
+	dagVerifyHTTPClient = &http.Client{
+		Transport: dagHTTPTransport,
+		Timeout:   16 * time.Minute,
+	}
+	dagSSEClient = &http.Client{
+		Transport: dagHTTPTransport,
+	}
+)
+
 func loadRuntime() (*mcp.RuntimeInfo, error) {
 	rt, _, err := mcp.DiscoverRuntime()
 	if err != nil {
@@ -856,6 +1021,10 @@ func apiRequest(method, path string, body any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return apiRequestWithRuntime(rt, method, path, body)
+}
+
+func apiRequestWithRuntime(rt *mcp.RuntimeInfo, method, path string, body any) ([]byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -870,8 +1039,7 @@ func apiRequest(method, path string, body any) ([]byte, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Sidecar-Token", rt.Token)
-	tr := &http.Transport{Proxy: nil}
-	resp, err := (&http.Client{Transport: tr, Timeout: 180 * time.Second}).Do(req)
+	resp, err := dagHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1321,4 +1489,694 @@ func printWorkspaceLogPretty(raw []byte) {
 		}
 		fmt.Printf("#%-3d [%-24s] %s%s — %s\n", ev.Seq, tag, route, extra, txt)
 	}
+}
+
+func cmdExecTest(args []string) {
+	exitCode, err := runExecTest(args, os.Stdout)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
+
+func cmdWorktree(args []string) {
+	if err := runWorktree(args, os.Stdout); err != nil {
+		fatalf("%v", err)
+	}
+}
+
+func resolveExecAuthConfig(explicitToken string) (baseURL, execTok, defaultSwarmID string, err error) {
+	envAuth, hasEnvAuth, envErr := activeconv.ParseExecAuthEnvelopeFromEnv(os.Getenv)
+	if hasEnvAuth && envErr == nil {
+		baseURL = strings.TrimSpace(envAuth.SidecarURL)
+		execTok = strings.TrimSpace(envAuth.ExecToken)
+		defaultSwarmID = strings.TrimSpace(envAuth.SwarmID)
+	}
+	if rawURL := strings.TrimSpace(os.Getenv(activeconv.EnvExecSidecarURL)); rawURL != "" {
+		baseURL = rawURL
+	}
+	if rawTok := strings.TrimSpace(os.Getenv(execauth.EnvExecToken)); rawTok != "" {
+		execTok = rawTok
+	}
+	if rawSwarm := strings.TrimSpace(os.Getenv(activeconv.EnvExecSwarmID)); rawSwarm != "" {
+		defaultSwarmID = rawSwarm
+	}
+	if t := strings.TrimSpace(explicitToken); t != "" {
+		execTok = t
+	}
+	if execTok == "" {
+		return "", "", defaultSwarmID, fmt.Errorf("%s environment variable (or --exec-token) is required for signed CLI fallback", execauth.EnvExecToken)
+	}
+	if baseURL != "" {
+		if !activeconv.IsLoopbackURL(baseURL) {
+			return "", "", defaultSwarmID, fmt.Errorf("refusing non-loopback %s %q", activeconv.EnvExecSidecarURL, baseURL)
+		}
+		baseURL = strings.TrimRight(baseURL, "/")
+		return baseURL, execTok, defaultSwarmID, nil
+	}
+	rt, rtErr := loadRuntime()
+	if rtErr != nil {
+		return "", "", defaultSwarmID, rtErr
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", rt.Port), execTok, defaultSwarmID, nil
+}
+
+func doAuthenticatedJSONRequest(client *http.Client, baseURL, sidecarToken, execToken, method, path string, body any) ([]byte, error) {
+	if client == nil {
+		client = dagHTTPClient
+	}
+	if !activeconv.IsLoopbackURL(baseURL) {
+		return nil, fmt.Errorf("refusing non-loopback sidecar URL %q", baseURL)
+	}
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(baseURL, "/")+path, rdr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(execToken) != "" {
+		req.Header.Set(execauth.HeaderExecToken, execToken)
+		req.Header.Set("Authorization", "Bearer "+execToken)
+	} else if strings.TrimSpace(sidecarToken) != "" {
+		req.Header.Set("X-Sidecar-Token", sidecarToken)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+func runExecTest(args []string, stdout io.Writer) (int, error) {
+	fs := flag.NewFlagSet("exec-test", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	workspace := fs.String("workspace", "", "target workspace directory (defaults to current working directory)")
+	timeoutSec := fs.Int("timeout", 0, "optional execution timeout in seconds")
+	bypassCache := fs.Bool("bypass-cache", false, "force fresh execution instead of cached ExecutionReceipt")
+	execTokenFlag := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+	asJSON := fs.Bool("json", false, "output raw JSON")
+	envFlags := make(kvFlags)
+	fs.Var(envFlags, "env", "allowlisted environment variable KEY=VALUE (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return 1, fmt.Errorf("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>: %w", err)
+	}
+	argv := fs.Args()
+	if len(argv) == 0 {
+		return 1, errors.New("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>")
+	}
+
+	wsDir := strings.TrimSpace(*workspace)
+	if wsDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			wsDir = wd
+		}
+	}
+	if strings.HasPrefix(wsDir, "file://") {
+		if u, err := url.Parse(wsDir); err == nil && u.Path != "" {
+			wsDir = u.Path
+		} else {
+			wsDir = strings.TrimPrefix(wsDir, "file://")
+		}
+	} else if wsDir != "" {
+		if abs, err := filepath.Abs(wsDir); err == nil {
+			wsDir = abs
+		}
+	}
+
+	payload := map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          argv,
+		"bypass_cache":  *bypassCache,
+	}
+	if len(envFlags) > 0 {
+		payload["env"] = map[string]string(envFlags)
+	}
+	if *timeoutSec > 0 {
+		payload["timeout_ms"] = int64(*timeoutSec) * 1000
+		payload["timeout_seconds"] = *timeoutSec
+	}
+
+	var raw []byte
+	var err error
+	hasExec := strings.TrimSpace(*execTokenFlag) != "" ||
+		strings.TrimSpace(os.Getenv(execauth.EnvExecToken)) != "" ||
+		strings.TrimSpace(os.Getenv(activeconv.EnvExecAuthEnvelope)) != ""
+	if hasExec {
+		baseURL, execTok, _, cfgErr := resolveExecAuthConfig(*execTokenFlag)
+		if cfgErr != nil {
+			return 1, cfgErr
+		}
+		raw, err = doAuthenticatedJSONRequest(dagVerifyHTTPClient, baseURL, "", execTok, http.MethodPost, "/api/verify/run", payload)
+	} else {
+		rt, rtErr := loadRuntime()
+		if rtErr != nil {
+			return 1, rtErr
+		}
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d", rt.Port)
+		raw, err = doAuthenticatedJSONRequest(dagVerifyHTTPClient, baseURL, rt.Token, "", http.MethodPost, "/api/verify/run", payload)
+	}
+	if err != nil {
+		return 1, err
+	}
+
+	var res buildbroker.RunResult
+	if uErr := json.Unmarshal(raw, &res); uErr != nil {
+		return 1, fmt.Errorf("decode /api/verify/run response: %w", uErr)
+	}
+	if *asJSON {
+		writePrettyJSON(stdout, raw)
+		return res.Receipt.ExitCode, nil
+	}
+	status := "PASS"
+	if res.Receipt.ExitCode != 0 {
+		status = fmt.Sprintf("EXIT_%d", res.Receipt.ExitCode)
+	}
+	fmt.Fprintf(stdout, "BuildBroker [%s]: %s (exit=%d, duration=%dms, cache_hit=%t, coalesced=%t, cap=%d)\n",
+		status, strings.Join(res.Receipt.CommandArgv, " "), res.Receipt.ExitCode, res.Receipt.DurationMs,
+		res.CacheHit, res.Coalesced, res.EffectiveCap)
+	fmt.Fprintf(stdout, "Receipt: runner=%s tree=%s stdout=%s sig=%s\n",
+		res.Receipt.RunnerID, shortStr(res.Receipt.TreeSHA256, 12), shortStr(res.Receipt.StdoutSHA256, 12),
+		shortStr(hex.EncodeToString(res.Receipt.Signature), 16))
+	if res.Receipt.StdoutTail != "" {
+		fmt.Fprint(stdout, res.Receipt.StdoutTail)
+		if !strings.HasSuffix(res.Receipt.StdoutTail, "\n") {
+			fmt.Fprintln(stdout)
+		}
+	}
+	return res.Receipt.ExitCode, nil
+}
+
+func runWorktree(args []string, stdout io.Writer) error {
+	if len(args) < 1 {
+		return errors.New("usage: dag-ctl worktree <list|prune> [flags]")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "list":
+		fs := flag.NewFlagSet("worktree list", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			return fmt.Errorf("usage: dag-ctl worktree list [--json]: %w", err)
+		}
+		raw, err := apiRequest(http.MethodGet, "/api/worktrees", nil)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			writePrettyJSON(stdout, raw)
+			return nil
+		}
+		printWorktreesPretty(stdout, raw)
+		return nil
+
+	case "prune":
+		fs := flag.NewFlagSet("worktree prune", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		dryRun := fs.Bool("dry-run", false, "report prunable worktrees without deleting")
+		force := fs.Bool("force", false, "force-prune dirty or unmerged orphan worktrees")
+		maxAge := fs.String("max-age", "", "optional minimum age duration (e.g. 24h, 30m)")
+		maxAgeSec := fs.Int("max-age-seconds", 0, "optional minimum age in seconds")
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			return fmt.Errorf("usage: dag-ctl worktree prune [--dry-run] [--force] [--max-age <dur>] [--json]: %w", err)
+		}
+		body := map[string]any{
+			"dry_run": *dryRun,
+			"force":   *force,
+		}
+		if s := strings.TrimSpace(*maxAge); s != "" {
+			d, pErr := time.ParseDuration(s)
+			if pErr != nil || d < 0 {
+				return fmt.Errorf("invalid --max-age %q", s)
+			}
+			body["max_age"] = s
+			body["max_age_seconds"] = int(d / time.Second)
+		} else if *maxAgeSec > 0 {
+			body["max_age_seconds"] = *maxAgeSec
+		}
+		raw, err := apiRequest(http.MethodPost, "/api/worktrees/prune", body)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			writePrettyJSON(stdout, raw)
+			return nil
+		}
+		printWorktreePrunePretty(stdout, raw, *dryRun)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown worktree subcommand %q (want list|prune)", sub)
+	}
+}
+
+func printWorktreesPretty(w io.Writer, raw []byte) {
+	var resp struct {
+		Worktrees      []worktree.WorktreeEntry `json:"worktrees"`
+		Count          int                      `json:"count"`
+		ActiveSwarmIDs []string                 `json:"active_swarm_ids"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		fmt.Fprintln(w, string(raw))
+		return
+	}
+	if len(resp.Worktrees) == 0 {
+		fmt.Fprintln(w, "No managed worktrees found.")
+		return
+	}
+	activeSet := make(map[string]bool, len(resp.ActiveSwarmIDs))
+	for _, id := range resp.ActiveSwarmIDs {
+		activeSet[id] = true
+	}
+	fmt.Fprintf(w, "Worktrees (%d):\n", len(resp.Worktrees))
+	for _, wt := range resp.Worktrees {
+		var flags []string
+		if activeSet[wt.SwarmID] {
+			flags = append(flags, "active")
+		} else if wt.Orphan {
+			flags = append(flags, "orphan")
+		}
+		if !wt.Exists {
+			flags = append(flags, "missing")
+		} else {
+			if wt.Dirty {
+				flags = append(flags, "dirty")
+			} else {
+				flags = append(flags, "clean")
+			}
+			if wt.Merged {
+				flags = append(flags, "merged")
+			} else {
+				flags = append(flags, "unmerged")
+			}
+		}
+		if wt.InspectErr != "" {
+			flags = append(flags, "err="+wt.InspectErr)
+		}
+		fmt.Fprintf(w, "- %-28s member=%-14s branch=%-28s [%s] %s\n",
+			nonEmptyStr(wt.SwarmID, "-"), nonEmptyStr(wt.MemberName, "-"), nonEmptyStr(wt.Info.Branch, "-"),
+			strings.Join(flags, ","), wt.Info.Path)
+	}
+}
+
+func printWorktreePrunePretty(w io.Writer, raw []byte, dryRun bool) {
+	var res worktree.PruneResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		fmt.Fprintln(w, string(raw))
+		return
+	}
+	mode := "Prune"
+	if dryRun {
+		mode = "Prune (dry-run)"
+	}
+	fmt.Fprintf(w, "%s: pruned=%d stale_meta=%d empty_dirs=%d skipped_active=%d skipped_recent=%d skipped_dirty=%d skipped_unmerged=%d skipped_children=%d skipped_errors=%d\n",
+		mode, len(res.Pruned), len(res.StaleMetaRemoved), len(res.EmptyDirsRemoved),
+		len(res.SkippedActive), len(res.SkippedRecent), len(res.SkippedDirty),
+		len(res.SkippedUnmerged), len(res.SkippedHasChildren), len(res.SkippedErrors))
+	for _, p := range res.Pruned {
+		fmt.Fprintf(w, "  - pruned: %s\n", p)
+	}
+	for _, p := range res.StaleMetaRemoved {
+		fmt.Fprintf(w, "  - stale_meta: %s\n", p)
+	}
+	for _, p := range res.EmptyDirsRemoved {
+		fmt.Fprintf(w, "  - empty_dir: %s\n", p)
+	}
+}
+
+func readFallbackTextArg(inline, filePath string, stdin io.Reader) (string, error) {
+	if strings.TrimSpace(filePath) != "" {
+		var raw []byte
+		var err error
+		if strings.TrimSpace(filePath) == "-" {
+			if stdin == nil {
+				return "", errors.New("stdin unavailable for --file -")
+			}
+			raw, err = io.ReadAll(io.LimitReader(stdin, 4<<20))
+		} else {
+			raw, err = os.ReadFile(filePath)
+		}
+		if err != nil {
+			return "", fmt.Errorf("read --file %q: %w", filePath, err)
+		}
+		return string(raw), nil
+	}
+	return inline, nil
+}
+
+func splitCSVFlags(vals []string) []string {
+	var out []string
+	for _, raw := range vals {
+		for _, part := range strings.Split(raw, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func runSwarmExecFallback(sub string, args []string, stdout io.Writer, stdin io.Reader) error {
+	var (
+		toolName   string
+		toolArgs   = map[string]any{}
+		execTokArg string
+		swarmArg   string
+		asJSON     bool
+	)
+
+	switch sub {
+	case "work-report":
+		fs := flag.NewFlagSet("swarm work-report", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		swarmFlag := fs.String("swarm", "", "swarm ID (defaults to NECTERE_SWARM_ID / exec token swarm)")
+		swarmIDFlag := fs.String("swarm-id", "", "alias for --swarm")
+		task := fs.String("task", "", "leased task name (required)")
+		taskName := fs.String("task-name", "", "alias for --task")
+		summary := fs.String("summary", "", "short 1-2 sentence board summary")
+		content := fs.String("content", "", "deliverable content (alternative to --file)")
+		filePath := fs.String("file", "", "path to deliverable markdown/text file ('-' for stdin)")
+		slot := fs.String("slot", "", "output slot name (default 'output')")
+		outcome := fs.String("outcome", "", "WorkOutcome: completed|attempted|failed_safely|specification_defect_reported")
+		mediaType := fs.String("media-type", "", "MIME type (default 'text/markdown')")
+		park := fs.Bool("park", false, "park cleanly via MarkWaitMulti after submitting report")
+		claimNext := fs.Bool("claim-next-ready", false, "immediately claim next ready unclaimed task")
+		taskPrefix := fs.String("task-prefix", "", "optional prefix filter when --claim-next-ready")
+		wakeMode := fs.String("wake-mode", "", "wake mode when --park: mentions|events|any")
+		autoFinish := fs.Bool("auto-finish-children", false, "auto-finish active delegated child swarms")
+		execToken := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+		jsonFlag := fs.Bool("json", false, "output raw MCP CallResult JSON")
+		if err := fs.Parse(args); err != nil {
+			return fmt.Errorf("usage: dag-ctl swarm work-report --task <name> (--file <path> | --content <text>) [--swarm <id>] [--summary <text>] [--park]: %w", err)
+		}
+		tName := nonEmptyStr(*task, *taskName)
+		if strings.TrimSpace(tName) == "" {
+			return errors.New("swarm work-report requires --task <task_name>")
+		}
+		bodyText, err := readFallbackTextArg(*content, *filePath, stdin)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(bodyText) == "" {
+			return errors.New("swarm work-report requires --file <path> or --content <text>")
+		}
+		toolName = "nex_work_report"
+		swarmArg = nonEmptyStr(*swarmFlag, *swarmIDFlag)
+		execTokArg = *execToken
+		asJSON = *jsonFlag
+		toolArgs["task_name"] = tName
+		toolArgs["content"] = bodyText
+		if s := strings.TrimSpace(*summary); s != "" {
+			toolArgs["summary"] = s
+		}
+		if s := strings.TrimSpace(*slot); s != "" {
+			toolArgs["slot"] = s
+		}
+		if s := strings.TrimSpace(*outcome); s != "" {
+			toolArgs["outcome"] = s
+		}
+		if s := strings.TrimSpace(*mediaType); s != "" {
+			toolArgs["media_type"] = s
+		}
+		if *park {
+			toolArgs["park"] = true
+		}
+		if *claimNext {
+			toolArgs["claim_next_ready"] = true
+		}
+		if s := strings.TrimSpace(*taskPrefix); s != "" {
+			toolArgs["task_prefix"] = s
+		}
+		if s := strings.TrimSpace(*wakeMode); s != "" {
+			toolArgs["wake_mode"] = s
+		}
+		if *autoFinish {
+			toolArgs["auto_finish_children"] = true
+		}
+
+	case "wait":
+		fs := flag.NewFlagSet("swarm wait", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		swarmFlag := fs.String("swarm", "", "swarm ID (defaults to NECTERE_SWARM_ID / exec token swarm)")
+		swarmIDFlag := fs.String("swarm-id", "", "alias for --swarm")
+		wakeMode := fs.String("wake-mode", "", "wake mode: mentions|events|any")
+		execToken := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+		jsonFlag := fs.Bool("json", false, "output raw MCP CallResult JSON")
+		if err := fs.Parse(args); err != nil {
+			return fmt.Errorf("usage: dag-ctl swarm wait [--swarm <id>] [--wake-mode mentions|events|any] [--json]: %w", err)
+		}
+		toolName = "nex_wait"
+		swarmArg = nonEmptyStr(*swarmFlag, *swarmIDFlag)
+		execTokArg = *execToken
+		asJSON = *jsonFlag
+		if s := strings.TrimSpace(*wakeMode); s != "" {
+			toolArgs["wake_mode"] = s
+		}
+
+	case "blackboard-put":
+		fs := flag.NewFlagSet("swarm blackboard-put", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		swarmFlag := fs.String("swarm", "", "swarm ID (defaults to NECTERE_SWARM_ID / exec token swarm)")
+		swarmIDFlag := fs.String("swarm-id", "", "alias for --swarm")
+		kind := fs.String("kind", "", "kind: finding|contract|hazard|interface_reservation (required)")
+		domain := fs.String("domain", "", "domain/module label (required)")
+		title := fs.String("title", "", "short descriptive title (required)")
+		body := fs.String("body", "", "entry body (alternative to --file)")
+		filePath := fs.String("file", "", "path to body file ('-' for stdin)")
+		id := fs.String("id", "", "optional caller-chosen unique entry ID")
+		var filesFlag strSlice
+		fs.Var(&filesFlag, "files", "affected file paths (comma-separated or repeatable)")
+		status := fs.String("status", "", "status: open|confirmed|superseded|resolved")
+		supersedes := fs.String("supersedes-id", "", "optional prior entry ID superseded")
+		evidenceRef := fs.String("evidence-ref", "", "optional supporting artifact digest or task reference")
+		promote := fs.Bool("promote-to-parent", false, "mirror into parent swarm blackboard")
+		notifyCh := fs.String("notify-channel", "", "optional scoped board channel to notify silently")
+		execToken := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+		jsonFlag := fs.Bool("json", false, "output raw MCP CallResult JSON")
+		if err := fs.Parse(args); err != nil {
+			return fmt.Errorf("usage: dag-ctl swarm blackboard-put --kind K --domain D --title T (--body B|--file F) [flags]: %w", err)
+		}
+		bodyText, err := readFallbackTextArg(*body, *filePath, stdin)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(*kind) == "" || strings.TrimSpace(*domain) == "" || strings.TrimSpace(*title) == "" || strings.TrimSpace(bodyText) == "" {
+			return errors.New("swarm blackboard-put requires --kind, --domain, --title, and --body (or --file)")
+		}
+		toolName = "nex_blackboard_put"
+		swarmArg = nonEmptyStr(*swarmFlag, *swarmIDFlag)
+		execTokArg = *execToken
+		asJSON = *jsonFlag
+		toolArgs["kind"] = strings.TrimSpace(*kind)
+		toolArgs["domain"] = strings.TrimSpace(*domain)
+		toolArgs["title"] = strings.TrimSpace(*title)
+		toolArgs["body"] = bodyText
+		if s := strings.TrimSpace(*id); s != "" {
+			toolArgs["id"] = s
+		}
+		if fl := splitCSVFlags(filesFlag); len(fl) > 0 {
+			toolArgs["files"] = fl
+		}
+		if s := strings.TrimSpace(*status); s != "" {
+			toolArgs["status"] = s
+		}
+		if s := strings.TrimSpace(*supersedes); s != "" {
+			toolArgs["supersedes_id"] = s
+		}
+		if s := strings.TrimSpace(*evidenceRef); s != "" {
+			toolArgs["evidence_ref"] = s
+		}
+		if *promote {
+			toolArgs["promote_to_parent"] = true
+		}
+		if s := strings.TrimSpace(*notifyCh); s != "" {
+			toolArgs["notify_channel"] = s
+		}
+
+	case "board-post":
+		fs := flag.NewFlagSet("swarm board-post", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		swarmFlag := fs.String("swarm", "", "swarm ID (defaults to NECTERE_SWARM_ID / exec token swarm)")
+		swarmIDFlag := fs.String("swarm-id", "", "alias for --swarm")
+		text := fs.String("text", "", "message content (alternative to --file)")
+		filePath := fs.String("file", "", "path to message file ('-' for stdin)")
+		task := fs.String("task", "", "optional linked task name")
+		accord := fs.String("accord", "", "optional linked Accord gate_id")
+		channel := fs.String("channel", "", "optional scoped channel name")
+		threadID := fs.String("thread-id", "", "optional thread slug")
+		intent := fs.String("intent", "", "intent: fyi|contract|request_reply|critique (or aliases status|handoff|question|blocker)")
+		ttlHops := fs.Int("ttl-hops", -1, "optional hop budget 0..6")
+		silent := fs.Bool("silent", false, "post passively without waking parked members")
+		var notifyFlag strSlice
+		fs.Var(&notifyFlag, "notify", "explicit member names to wake (comma-separated or repeatable)")
+		execToken := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+		jsonFlag := fs.Bool("json", false, "output raw MCP CallResult JSON")
+		if err := fs.Parse(args); err != nil {
+			return fmt.Errorf("usage: dag-ctl swarm board-post (--text T|--file F) [--swarm ID] [--channel C] [--intent I] [--silent]: %w", err)
+		}
+		msgText, err := readFallbackTextArg(*text, *filePath, stdin)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(msgText) == "" {
+			return errors.New("swarm board-post requires --text or --file")
+		}
+		toolName = "nex_board_post"
+		swarmArg = nonEmptyStr(*swarmFlag, *swarmIDFlag)
+		execTokArg = *execToken
+		asJSON = *jsonFlag
+		toolArgs["text"] = msgText
+		if s := strings.TrimSpace(*task); s != "" {
+			toolArgs["task_name"] = s
+		}
+		if s := strings.TrimSpace(*accord); s != "" {
+			toolArgs["accord_gate_id"] = s
+		}
+		if s := strings.TrimSpace(*channel); s != "" {
+			toolArgs["channel"] = s
+		}
+		if s := strings.TrimSpace(*threadID); s != "" {
+			toolArgs["thread_id"] = s
+		}
+		if s := strings.TrimSpace(*intent); s != "" {
+			toolArgs["intent"] = s
+		}
+		if *ttlHops >= 0 {
+			toolArgs["ttl_hops"] = *ttlHops
+		}
+		if *silent {
+			toolArgs["silent"] = true
+		}
+		if nf := splitCSVFlags(notifyFlag); len(nf) > 0 {
+			toolArgs["notify"] = nf
+		}
+
+	case "witness-review":
+		fs := flag.NewFlagSet("swarm witness-review", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		swarmFlag := fs.String("swarm", "", "swarm ID (defaults to NECTERE_SWARM_ID / exec token swarm)")
+		swarmIDFlag := fs.String("swarm-id", "", "alias for --swarm")
+		task := fs.String("task", "", "reported task name (required)")
+		taskName := fs.String("task-name", "", "alias for --task")
+		dissent := fs.Bool("dissent", false, "true to dissent (block accept), false to approve")
+		assessment := fs.String("assessment", "", "verification assessment text (alternative to --file)")
+		filePath := fs.String("file", "", "path to assessment file ('-' for stdin)")
+		challenge := fs.String("challenge-assessment", "", "optional 1-turn challenge assessment")
+		severity := fs.String("severity", "", "optional Nexum v3 severity: advisory|minor|major|critical|blocking")
+		score := fs.Float64("score", -1, "optional Nexum v3 confidence/quality score [0.0..1.0]")
+		park := fs.Bool("park", false, "park cleanly via MarkWaitMulti after review")
+		wakeMode := fs.String("wake-mode", "", "wake mode when --park: mentions|events|any")
+		execToken := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
+		jsonFlag := fs.Bool("json", false, "output raw MCP CallResult JSON")
+		if err := fs.Parse(args); err != nil {
+			return fmt.Errorf("usage: dag-ctl swarm witness-review --task <name> (--assessment <text>|--file <path>) [--dissent] [--park]: %w", err)
+		}
+		tName := nonEmptyStr(*task, *taskName)
+		if strings.TrimSpace(tName) == "" {
+			return errors.New("swarm witness-review requires --task <task_name>")
+		}
+		assessText, err := readFallbackTextArg(*assessment, *filePath, stdin)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(assessText) == "" {
+			return errors.New("swarm witness-review requires --assessment or --file")
+		}
+		toolName = "nex_witness_review"
+		swarmArg = nonEmptyStr(*swarmFlag, *swarmIDFlag)
+		execTokArg = *execToken
+		asJSON = *jsonFlag
+		toolArgs["task_name"] = tName
+		toolArgs["dissent"] = *dissent
+		toolArgs["assessment"] = assessText
+		if s := strings.TrimSpace(*challenge); s != "" {
+			toolArgs["challenge_assessment"] = s
+		}
+		if s := strings.TrimSpace(*severity); s != "" {
+			toolArgs["review_severity"] = s
+		}
+		if *score >= 0 {
+			toolArgs["review_score"] = *score
+		}
+		if *park {
+			toolArgs["park"] = true
+		}
+		if s := strings.TrimSpace(*wakeMode); s != "" {
+			toolArgs["wake_mode"] = s
+		}
+
+	default:
+		return fmt.Errorf("unsupported fallback subcommand %q", sub)
+	}
+
+	baseURL, execTok, defaultSwarmID, err := resolveExecAuthConfig(execTokArg)
+	if err != nil {
+		return err
+	}
+	if sid := nonEmptyStr(swarmArg, defaultSwarmID); sid != "" {
+		toolArgs["swarm_id"] = sid
+	}
+	raw, err := doAuthenticatedJSONRequest(dagHTTPClient, baseURL, "", execTok, http.MethodPost, "/api/mcp/call", map[string]any{
+		"name":      toolName,
+		"arguments": toolArgs,
+	})
+	if err != nil {
+		return err
+	}
+	var callRes mcp.CallResult
+	if uErr := json.Unmarshal(raw, &callRes); uErr != nil {
+		return fmt.Errorf("decode /api/mcp/call response: %w", uErr)
+	}
+	if asJSON {
+		writePrettyJSON(stdout, raw)
+	} else {
+		txt := firstMCPTextBlock(callRes)
+		if txt != "" {
+			fmt.Fprintln(stdout, txt)
+		} else {
+			writePrettyJSON(stdout, raw)
+		}
+	}
+	if callRes.IsError {
+		msg := firstMCPTextBlock(callRes)
+		if msg == "" {
+			msg = toolName + " failed"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func firstMCPTextBlock(res mcp.CallResult) string {
+	for _, c := range res.Content {
+		if t := strings.TrimSpace(c.Text); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func writePrettyJSON(w io.Writer, raw []byte) {
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, raw, "", "  ") == nil {
+		fmt.Fprintln(w, pretty.String())
+		return
+	}
+	fmt.Fprintln(w, string(raw))
 }

@@ -1,10 +1,11 @@
 package execagents
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"net/url"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,11 +14,10 @@ import (
 
 const defaultStallThresholdSeconds = 300
 
-// LivenessTaskNode is the minimal deterministic projection of a swarm task
-// needed to build the wait-for graph in O(V+E).
+// LivenessTaskNode is the deterministic projection of a swarm task.
 type LivenessTaskNode struct {
 	Name              string   `json:"name"`
-	Status            string   `json:"status"` // pending | ready | waiting_gate | waiting_paths | claimed | reported | accepted | rejected | incomplete | blocked
+	Status            string   `json:"status"`
 	Assignee          string   `json:"assignee,omitempty"`
 	RequiredWitnesses []string `json:"required_witnesses,omitempty"`
 	ReviewedWitnesses []string `json:"reviewed_witnesses,omitempty"`
@@ -29,26 +29,26 @@ type LivenessTaskNode struct {
 	UpdatedAtUTC      string   `json:"updated_at_utc,omitempty"`
 }
 
-// LivenessMemberNode is the minimal deterministic projection of a swarm member.
+// LivenessMemberNode is the deterministic projection of a swarm member.
 type LivenessMemberNode struct {
 	Name          string `json:"name"`
 	Role          string `json:"role,omitempty"`
-	State         string `json:"state"` // working | waiting | killed
+	State         string `json:"state"`
 	WaitingOnTask string `json:"waiting_on_task,omitempty"`
 	LastActiveUTC string `json:"last_active_utc,omitempty"`
 }
 
-// LivenessAccordNode is the minimal deterministic projection of an open/terminal Accord.
+// LivenessAccordNode is the deterministic projection of an Accord.
 type LivenessAccordNode struct {
-	GateID           string   `json:"gate_id"`
-	Phase            string   `json:"phase"` // open | decided | deadlocked | expired
-	Voters           []string `json:"voters,omitempty"`
-	VotedMembers     []string `json:"voted_members,omitempty"`
-	EvidenceTasks    []string `json:"evidence_tasks,omitempty"`
-	UpdatedAtUTC     string   `json:"updated_at_utc,omitempty"`
+	GateID        string   `json:"gate_id"`
+	Phase         string   `json:"phase"`
+	Voters        []string `json:"voters,omitempty"`
+	VotedMembers  []string `json:"voted_members,omitempty"`
+	EvidenceTasks []string `json:"evidence_tasks,omitempty"`
+	UpdatedAtUTC  string   `json:"updated_at_utc,omitempty"`
 }
 
-// WaitEdge allows callers to pass explicit additional directed wait-for edges (From -> To).
+// WaitEdge allows explicit directed wait-for edges (From -> To).
 type WaitEdge struct {
 	From   string `json:"from"`
 	To     string `json:"to"`
@@ -76,16 +76,16 @@ type WaitCycle struct {
 
 // StallFinding reports one deterministic orphan/stall/livelock hazard.
 type StallFinding struct {
-	Kind          string   `json:"kind"` // orphan_assignee | orphan_witness | stalled_task | stalled_member | stalled_accord | blocked_by_stall
+	Kind          string   `json:"kind"`
 	Node          string   `json:"node"`
 	Detail        string   `json:"detail"`
 	StalledSec    int64    `json:"stalled_seconds,omitempty"`
 	ImpactedNodes []string `json:"impacted_nodes,omitempty"`
 }
 
-// HealingAction recommends one concrete non-destructive recovery action.
+// HealingAction recommends one non-destructive recovery action.
 type HealingAction struct {
-	Kind   string `json:"kind"` // break_cycle | reclaim_task | reassign_witness | wake_member | resolve_accord | escalate_coordinator
+	Kind   string `json:"kind"`
 	Target string `json:"target"`
 	Reason string `json:"reason"`
 }
@@ -102,515 +102,252 @@ type LivenessReport struct {
 	AdvisoryPosted     bool            `json:"advisory_posted,omitempty"`
 }
 
-// LivenessDetectorEngine implements Core-20 Agent "liveness-deadlock-healer" /
-// "liveness-detector": an O(V+E) Tarjan SCC cycle and stall/orphan detector.
-type LivenessDetectorEngine struct {
-	now func() time.Time
-}
+// LivenessDetectorEngine implements Core-20 Agent "liveness-detector".
+type LivenessDetectorEngine struct{ now func() time.Time }
 
 // NewLivenessDetectorEngine creates a deterministic O(V+E) wait-for detector.
 func NewLivenessDetectorEngine() *LivenessDetectorEngine {
-	return &LivenessDetectorEngine{
-		now: func() time.Time { return time.Now().UTC() },
-	}
+	return &LivenessDetectorEngine{now: func() time.Time { return time.Now().UTC() }}
 }
 
 func (e *LivenessDetectorEngine) Name() string { return "liveness-detector" }
-
 func (e *LivenessDetectorEngine) Capabilities() []string {
 	return []string{"waitfor_graph", "tarjan_scc_cycles", "orphan_detection", "stall_detection", "healing_recommendations"}
 }
 
 func (e *LivenessDetectorEngine) HandleTurn(ctx context.Context, client SidecarClient, auth activeconv.ExecAuthEnvelope, req TurnRequest) (TurnResponse, error) {
-	var in LivenessInput
-	if err := decodePayloadOrPrompt(req, &in); err != nil {
-		return TurnResponse{Action: "error", Summary: "invalid liveness-detector payload"}, fmt.Errorf("liveness-detector: parse payload: %w", err)
+	in, now, errResp, err := parseTurnAndNow(req, "liveness-detector", e.now, func(p *LivenessInput) string { return p.NowUTC })
+	if err != nil {
+		return errResp, err
 	}
 	swarmID := firstNonEmpty(in.SwarmID, req.SwarmID, auth.SwarmID, "default")
-
 	if in.FetchFromSidecar && client != nil && swarmID != "default" {
 		if err := e.fetchSwarmProjection(ctx, client, swarmID, &in); err != nil {
 			return TurnResponse{Action: "error", Summary: "failed to fetch swarm snapshot"}, err
 		}
 	}
-
-	now := e.now().UTC()
-	if ts := strings.TrimSpace(in.NowUTC); ts != "" {
-		parsed, err := time.Parse(time.RFC3339, ts)
-		if err != nil {
-			return TurnResponse{Action: "error", Summary: "invalid now_utc"}, fmt.Errorf("liveness-detector: invalid now_utc: %w", err)
-		}
-		now = parsed.UTC()
+	rep, mcpCalls := AnalyzeWaitForGraph(swarmID, in, now), 0
+	if in.EmitAdvisory && !rep.Healthy && swarmID != "default" {
+		lines := append(mapSlice(rep.Cycles, func(c WaitCycle) string { return "CYCLE: " + strings.Join(c.Nodes, " -> ") }),
+			mapSlice(rep.Stalls, func(s StallFinding) string { return fmt.Sprintf("STALL[%s] %s: %s", s.Kind, s.Node, s.Detail) })...)
+		rep.AdvisoryPosted = tryPostAdvisory(ctx, client, swarmID, "hazard", "liveness",
+			fmt.Sprintf("Liveness hazard: %d cycle(s), %d stall(s)", len(rep.Cycles), len(rep.Stalls)), strings.Join(lines, "\n"), "hazards", &mcpCalls)
 	}
-
-	rep := AnalyzeWaitForGraph(swarmID, in, now)
-	mcpCalls := 0
-
-	if in.EmitAdvisory && !rep.Healthy && client != nil && swarmID != "default" {
-		var lines []string
-		for _, c := range rep.Cycles {
-			lines = append(lines, "CYCLE: "+strings.Join(c.Nodes, " -> "))
-		}
-		for _, s := range rep.Stalls {
-			lines = append(lines, fmt.Sprintf("STALL[%s] %s: %s", s.Kind, s.Node, s.Detail))
-		}
-		_, err := client.CallMCP(ctx, "nex_blackboard_put", map[string]any{
-			"swarm_id":       swarmID,
-			"kind":           "hazard",
-			"domain":         "liveness",
-			"title":          fmt.Sprintf("Liveness hazard: %d cycle(s), %d stall(s)", len(rep.Cycles), len(rep.Stalls)),
-			"body":           strings.Join(lines, "\n"),
-			"notify_channel": "hazards",
-		})
-		if err == nil {
-			mcpCalls++
-			rep.AdvisoryPosted = true
-		}
-	}
-
 	action := "healthy"
 	if !rep.Healthy {
-		if len(rep.Cycles) > 0 {
+		if action = "stall_detected"; len(rep.Cycles) > 0 {
 			action = "deadlock_detected"
-		} else {
-			action = "stall_detected"
 		}
 	}
-	summary := fmt.Sprintf("liveness-detector %s on %s: V=%d E=%d cycles=%d stalls=%d actions=%d",
-		action, swarmID, rep.NodeCount, rep.EdgeCount, len(rep.Cycles), len(rep.Stalls), len(rep.RecommendedActions))
 	return TurnResponse{
-		Action:   action,
-		Summary:  summary,
-		Data:     rep,
-		MCPCalls: mcpCalls,
+		Action: action, Data: rep, MCPCalls: mcpCalls,
+		Summary: fmt.Sprintf("liveness-detector %s on %s: V=%d E=%d cycles=%d stalls=%d actions=%d",
+			action, swarmID, rep.NodeCount, rep.EdgeCount, len(rep.Cycles), len(rep.Stalls), len(rep.RecommendedActions)),
 	}, nil
 }
 
-type graphEdge struct {
-	to     string
-	reason string
-}
+type graphEdge struct{ to, reason string }
 
-// AnalyzeWaitForGraph constructs the wait-for graph and executes O(V+E) Tarjan
-// SCC cycle detection, orphan/stall analysis, and reverse-BFS impact propagation.
+// AnalyzeWaitForGraph constructs the wait-for graph and executes O(V+E) Tarjan SCC + reverse-BFS.
 func AnalyzeWaitForGraph(swarmID string, in LivenessInput, now time.Time) LivenessReport {
-	stallThreshold := in.StallThresholdSeconds
-	if stallThreshold <= 0 {
-		stallThreshold = defaultStallThresholdSeconds
-	}
-	stallDur := time.Duration(stallThreshold) * time.Second
-
-	adj := make(map[string][]graphEdge)
-	rev := make(map[string][]string)
-	nodes := make(map[string]struct{})
-	edgeCount := 0
-
-	addNode := func(id string) {
-		if id != "" {
-			nodes[id] = struct{}{}
-		}
-	}
+	stallThresh := posOr(in.StallThresholdSeconds, defaultStallThresholdSeconds)
+	stallDur := time.Duration(stallThresh) * time.Second
+	adj, rev, nodes, edgeCount := make(map[string][]graphEdge), make(map[string][]string), make(map[string]struct{}), 0
 	addEdge := func(from, to, reason string) {
-		if from == "" || to == "" {
-			return
+		if from != "" && to != "" {
+			nodes[from], nodes[to] = struct{}{}, struct{}{}
+			adj[from], rev[to] = append(adj[from], graphEdge{to, reason}), append(rev[to], from)
+			edgeCount++
 		}
-		addNode(from)
-		addNode(to)
-		adj[from] = append(adj[from], graphEdge{to: to, reason: reason})
-		rev[to] = append(rev[to], from)
-		edgeCount++
 	}
-
 	membersByName := make(map[string]LivenessMemberNode, len(in.Members))
 	for _, m := range in.Members {
-		name := strings.TrimSpace(m.Name)
-		if name == "" {
-			continue
-		}
-		membersByName[name] = m
-		mNode := "member:" + name
-		addNode(mNode)
-		if wt := strings.TrimSpace(m.WaitingOnTask); wt != "" {
-			addEdge(mNode, "task:"+wt, "member_waiting")
+		if name := strings.TrimSpace(m.Name); name != "" {
+			membersByName[name], nodes["member:"+name] = m, struct{}{}
+			if wt := strings.TrimSpace(m.WaitingOnTask); wt != "" {
+				addEdge("member:"+name, "task:"+wt, "member_waiting")
+			}
 		}
 	}
-
-	tasksByName := make(map[string]LivenessTaskNode, len(in.Tasks))
-	activePathHolders := make(map[string][]string) // normalized path -> active holder task names
+	tasksByName, activeHolders := make(map[string]LivenessTaskNode, len(in.Tasks)), make(map[string][]string)
 	for _, t := range in.Tasks {
-		name := strings.TrimSpace(t.Name)
-		if name == "" {
-			continue
-		}
-		tasksByName[name] = t
-		if isActivePathHolderStatus(t.Status) {
-			for _, p := range t.OwnedPaths {
-				if clean := strings.TrimSpace(p); clean != "" {
-					activePathHolders[clean] = append(activePathHolders[clean], name)
+		if name := strings.TrimSpace(t.Name); name != "" {
+			tasksByName[name] = t
+			if hasFoldStatus(t.Status, "claimed", "active", "reported", "reviewed") {
+				for _, p := range t.OwnedPaths {
+					if c := strings.TrimSpace(p); c != "" {
+						activeHolders[c] = append(activeHolders[c], name)
+					}
 				}
+			}
+		}
+	}
+	isOpenTask := func(s string) bool {
+		return !hasFoldStatus(s, "accepted", "rejected", "incomplete", "cancelled", "pruned")
+	}
+	addDeps := func(from, prefix, reason string, items []string, onlyOpenTasks bool) {
+		for _, item := range items {
+			if c := strings.TrimSpace(item); c != "" {
+				if onlyOpenTasks {
+					if dt, ok := tasksByName[c]; ok && !isOpenTask(dt.Status) {
+						continue
+					}
+				}
+				addEdge(from, prefix+c, reason)
 			}
 		}
 	}
 
 	var stalls []StallFinding
 	var actions []HealingAction
-	stallRootNodes := make(map[string][]int) // node -> indices in stalls
+	stallRoots := make(map[string][]int)
+	addStall := func(kind, node, detail string, sec int64, actKind, actTarget, actReason string) {
+		stallRoots[node] = append(stallRoots[node], len(stalls))
+		stalls = append(stalls, StallFinding{Kind: kind, Node: node, Detail: detail, StalledSec: sec})
+		actions = append(actions, HealingAction{actKind, actTarget, actReason})
+	}
 
 	for _, t := range in.Tasks {
 		name := strings.TrimSpace(t.Name)
-		if name == "" || isTerminalTaskStatus(t.Status) {
+		if name == "" || !isOpenTask(t.Status) {
 			continue
 		}
 		tNode := "task:" + name
-		addNode(tNode)
-
-		for _, dep := range t.PendingDepTasks {
-			if d := strings.TrimSpace(dep); d != "" {
-				if dt, ok := tasksByName[d]; !ok || !isTerminalTaskStatus(dt.Status) {
-					addEdge(tNode, "task:"+d, "task_dep")
-				}
-			}
-		}
-		for _, g := range t.GateDepIDs {
-			if gid := strings.TrimSpace(g); gid != "" {
-				addEdge(tNode, "accord:"+gid, "gate_dep")
-			}
-		}
-		for _, blocker := range t.BlockedByTasks {
-			if b := strings.TrimSpace(blocker); b != "" {
-				addEdge(tNode, "task:"+b, "path_lease")
-			}
-		}
+		nodes[tNode] = struct{}{}
+		addDeps(tNode, "task:", "task_dep", t.PendingDepTasks, true)
+		addDeps(tNode, "accord:", "gate_dep", t.GateDepIDs, false)
+		addDeps(tNode, "task:", "path_lease", t.BlockedByTasks, false)
+		addDeps(tNode, "swarm:", "child_swarm", t.ChildSwarmIDs, false)
 		if strings.EqualFold(t.Status, "waiting_paths") && len(t.BlockedByTasks) == 0 {
 			for _, p := range t.OwnedPaths {
-				for _, holder := range activePathHolders[strings.TrimSpace(p)] {
+				for _, holder := range activeHolders[strings.TrimSpace(p)] {
 					if holder != name {
 						addEdge(tNode, "task:"+holder, "path_lease")
 					}
 				}
 			}
 		}
-		for _, csid := range t.ChildSwarmIDs {
-			if c := strings.TrimSpace(csid); c != "" {
-				addEdge(tNode, "swarm:"+c, "child_swarm")
+		if a := strings.TrimSpace(t.Assignee); a != "" && hasFoldStatus(t.Status, "claimed", "active") {
+			addEdge(tNode, "member:"+a, "assigned_worker")
+			if isKilledOrAbsent(membersByName, a) {
+				addStall("orphan_assignee", tNode, fmt.Sprintf("active task %q assigned to missing/killed member @%s", name, a), 0, "reclaim_task", name, fmt.Sprintf("assignee @%s is killed or absent", a))
 			}
 		}
-
-		// Active/claimed task waiting on assignee.
-		if strings.EqualFold(t.Status, "claimed") || strings.EqualFold(t.Status, "active") {
-			if assignee := strings.TrimSpace(t.Assignee); assignee != "" {
-				addEdge(tNode, "member:"+assignee, "assigned_worker")
-				m, exists := membersByName[assignee]
-				if !exists || strings.EqualFold(m.State, "killed") {
-					idx := len(stalls)
-					stalls = append(stalls, StallFinding{
-						Kind:   "orphan_assignee",
-						Node:   tNode,
-						Detail: fmt.Sprintf("active task %q assigned to missing/killed member @%s", name, assignee),
-					})
-					stallRootNodes[tNode] = append(stallRootNodes[tNode], idx)
-					actions = append(actions, HealingAction{
-						Kind:   "reclaim_task",
-						Target: name,
-						Reason: fmt.Sprintf("assignee @%s is killed or absent", assignee),
-					})
-				}
-			}
-		}
-
-		// Reported task waiting on unreviewed required witnesses.
 		if strings.EqualFold(t.Status, "reported") {
-			reviewed := make(map[string]bool, len(t.ReviewedWitnesses))
-			for _, w := range t.ReviewedWitnesses {
-				reviewed[strings.TrimSpace(w)] = true
-			}
+			reviewed := toTrimmedSet(t.ReviewedWitnesses)
 			for _, w := range t.RequiredWitnesses {
-				wn := strings.TrimSpace(w)
-				if wn == "" || reviewed[wn] {
-					continue
-				}
-				addEdge(tNode, "member:"+wn, "pending_witness")
-				m, exists := membersByName[wn]
-				if !exists || strings.EqualFold(m.State, "killed") {
-					idx := len(stalls)
-					stalls = append(stalls, StallFinding{
-						Kind:   "orphan_witness",
-						Node:   tNode,
-						Detail: fmt.Sprintf("reported task %q blocked on missing/killed witness @%s", name, wn),
-					})
-					stallRootNodes[tNode] = append(stallRootNodes[tNode], idx)
-					actions = append(actions, HealingAction{
-						Kind:   "reassign_witness",
-						Target: name,
-						Reason: fmt.Sprintf("required witness @%s is killed or absent", wn),
-					})
-				}
-			}
-		}
-
-		// Time-based stall detection on non-terminal tasks.
-		if ts := strings.TrimSpace(t.UpdatedAtUTC); ts != "" {
-			if upd, err := time.Parse(time.RFC3339, ts); err == nil {
-				if idle := now.Sub(upd); idle >= stallDur {
-					if len(stallRootNodes[tNode]) == 0 {
-						idx := len(stalls)
-						stalls = append(stalls, StallFinding{
-							Kind:       "stalled_task",
-							Node:       tNode,
-							Detail:     fmt.Sprintf("task %q in status %q idle for %ds (>=%ds)", name, t.Status, int64(idle.Seconds()), stallThreshold),
-							StalledSec: int64(idle.Seconds()),
-						})
-						stallRootNodes[tNode] = append(stallRootNodes[tNode], idx)
-						actions = append(actions, HealingAction{
-							Kind:   "wake_member",
-							Target: firstNonEmpty(t.Assignee, name),
-							Reason: fmt.Sprintf("task %q stalled for %ds", name, int64(idle.Seconds())),
-						})
+				if wn := strings.TrimSpace(w); wn != "" && !reviewed[wn] {
+					addEdge(tNode, "member:"+wn, "pending_witness")
+					if isKilledOrAbsent(membersByName, wn) {
+						addStall("orphan_witness", tNode, fmt.Sprintf("reported task %q blocked on missing/killed witness @%s", name, wn), 0, "reassign_witness", name, fmt.Sprintf("required witness @%s is killed or absent", wn))
 					}
 				}
 			}
 		}
+		if sec, stalled := idleSince(t.UpdatedAtUTC, now, stallDur); stalled && len(stallRoots[tNode]) == 0 {
+			addStall("stalled_task", tNode, fmt.Sprintf("task %q in status %q idle for %ds (>=%ds)", name, t.Status, sec, stallThresh), sec, "wake_member", firstNonEmpty(t.Assignee, name), fmt.Sprintf("task %q stalled for %ds", name, sec))
+		}
 	}
 
-	// Open Accords waiting on evidence tasks and voters.
 	for _, ac := range in.Accords {
 		gid := strings.TrimSpace(ac.GateID)
 		if gid == "" || !strings.EqualFold(ac.Phase, "open") {
 			continue
 		}
 		aNode := "accord:" + gid
-		addNode(aNode)
-		for _, et := range ac.EvidenceTasks {
-			if eName := strings.TrimSpace(et); eName != "" {
-				if t, ok := tasksByName[eName]; !ok || !isTerminalTaskStatus(t.Status) {
-					addEdge(aNode, "task:"+eName, "accord_evidence")
-				}
-			}
-		}
-		voted := make(map[string]bool, len(ac.VotedMembers))
-		for _, v := range ac.VotedMembers {
-			voted[strings.TrimSpace(v)] = true
-		}
-		livePendingVoters := 0
-		killedPendingVoters := 0
+		nodes[aNode] = struct{}{}
+		addDeps(aNode, "task:", "accord_evidence", ac.EvidenceTasks, true)
+		voted, livePending, killedPending := toTrimmedSet(ac.VotedMembers), 0, 0
 		for _, v := range ac.Voters {
-			vn := strings.TrimSpace(v)
-			if vn == "" || voted[vn] {
-				continue
-			}
-			addEdge(aNode, "member:"+vn, "accord_voter")
-			if m, ok := membersByName[vn]; !ok || strings.EqualFold(m.State, "killed") {
-				killedPendingVoters++
-			} else {
-				livePendingVoters++
-			}
-		}
-		if killedPendingVoters > 0 && livePendingVoters == 0 {
-			idx := len(stalls)
-			stalls = append(stalls, StallFinding{
-				Kind:   "stalled_accord",
-				Node:   aNode,
-				Detail: fmt.Sprintf("open accord %q has %d remaining voter(s), all killed/absent", gid, killedPendingVoters),
-			})
-			stallRootNodes[aNode] = append(stallRootNodes[aNode], idx)
-			actions = append(actions, HealingAction{
-				Kind:   "resolve_accord",
-				Target: gid,
-				Reason: "no live remaining voters on open Accord",
-			})
-		} else if ts := strings.TrimSpace(ac.UpdatedAtUTC); ts != "" {
-			if upd, err := time.Parse(time.RFC3339, ts); err == nil {
-				if idle := now.Sub(upd); idle >= stallDur {
-					idx := len(stalls)
-					stalls = append(stalls, StallFinding{
-						Kind:       "stalled_accord",
-						Node:       aNode,
-						Detail:     fmt.Sprintf("open accord %q idle for %ds (>=%ds)", gid, int64(idle.Seconds()), stallThreshold),
-						StalledSec: int64(idle.Seconds()),
-					})
-					stallRootNodes[aNode] = append(stallRootNodes[aNode], idx)
-					actions = append(actions, HealingAction{
-						Kind:   "resolve_accord",
-						Target: gid,
-						Reason: fmt.Sprintf("open Accord stalled for %ds", int64(idle.Seconds())),
-					})
+			if vn := strings.TrimSpace(v); vn != "" && !voted[vn] {
+				addEdge(aNode, "member:"+vn, "accord_voter")
+				if isKilledOrAbsent(membersByName, vn) {
+					killedPending++
+				} else {
+					livePending++
 				}
 			}
+		}
+		if killedPending > 0 && livePending == 0 {
+			addStall("stalled_accord", aNode, fmt.Sprintf("open accord %q has %d remaining voter(s), all killed/absent", gid, killedPending), 0, "resolve_accord", gid, "no live remaining voters on open Accord")
+		} else if sec, stalled := idleSince(ac.UpdatedAtUTC, now, stallDur); stalled {
+			addStall("stalled_accord", aNode, fmt.Sprintf("open accord %q idle for %ds (>=%ds)", gid, sec, stallThresh), sec, "resolve_accord", gid, fmt.Sprintf("open Accord stalled for %ds", sec))
 		}
 	}
 
-	// Explicit wait edges (added before member stall checks so explicit incoming waits count).
 	for _, ex := range in.ExplicitEdges {
 		addEdge(strings.TrimSpace(ex.From), strings.TrimSpace(ex.To), firstNonEmpty(ex.Reason, "explicit"))
 	}
-
-	// Member inactivity stall checks (only for non-killed members that have incoming waits).
 	for _, m := range in.Members {
-		name := strings.TrimSpace(m.Name)
-		if name == "" || strings.EqualFold(m.State, "killed") {
-			continue
-		}
-		mNode := "member:" + name
-		if len(rev[mNode]) == 0 {
-			continue
-		}
-		if ts := strings.TrimSpace(m.LastActiveUTC); ts != "" {
-			if la, err := time.Parse(time.RFC3339, ts); err == nil {
-				if idle := now.Sub(la); idle >= stallDur {
-					idx := len(stalls)
-					stalls = append(stalls, StallFinding{
-						Kind:       "stalled_member",
-						Node:       mNode,
-						Detail:     fmt.Sprintf("member @%s (%s) blocking %d waiter(s) idle for %ds", name, m.State, len(rev[mNode]), int64(idle.Seconds())),
-						StalledSec: int64(idle.Seconds()),
-					})
-					stallRootNodes[mNode] = append(stallRootNodes[mNode], idx)
-					actions = append(actions, HealingAction{
-						Kind:   "wake_member",
-						Target: name,
-						Reason: fmt.Sprintf("member @%s idle for %ds while blocking dependents", name, int64(idle.Seconds())),
-					})
-				}
+		if name := strings.TrimSpace(m.Name); name != "" && !strings.EqualFold(m.State, "killed") && len(rev["member:"+name]) > 0 {
+			if sec, stalled := idleSince(m.LastActiveUTC, now, stallDur); stalled {
+				mNode := "member:" + name
+				addStall("stalled_member", mNode, fmt.Sprintf("member @%s (%s) blocking %d waiter(s) idle for %ds", name, m.State, len(rev[mNode]), sec), sec, "wake_member", name, fmt.Sprintf("member @%s idle for %ds while blocking dependents", name, sec))
 			}
 		}
 	}
 
-	// Sort node list and adjacency lists for 100% deterministic Tarjan SCC traversal.
-	sortedNodes := make([]string, 0, len(nodes))
-	for n := range nodes {
-		sortedNodes = append(sortedNodes, n)
-	}
-	sort.Strings(sortedNodes)
+	sortedNodes := slices.Sorted(maps.Keys(nodes))
 	for _, n := range sortedNodes {
-		edges := adj[n]
-		sort.Slice(edges, func(i, j int) bool {
-			if edges[i].to != edges[j].to {
-				return edges[i].to < edges[j].to
-			}
-			return edges[i].reason < edges[j].reason
-		})
-		adj[n] = edges
+		slices.SortFunc(adj[n], func(a, b graphEdge) int { return cmp.Or(cmp.Compare(a.to, b.to), cmp.Compare(a.reason, b.reason)) })
 	}
-
-	// O(V+E) Tarjan's Strongly Connected Components to find all wait-for cycles.
 	cycles := findCyclesTarjan(sortedNodes, adj)
 	for _, c := range cycles {
-		actions = append(actions, HealingAction{
-			Kind:   "break_cycle",
-			Target: c.Nodes[0],
-			Reason: fmt.Sprintf("wait-for deadlock cycle detected: %s", strings.Join(c.Nodes, " -> ")),
-		})
+		actions = append(actions, HealingAction{"break_cycle", c.Nodes[0], "wait-for deadlock cycle detected: " + strings.Join(c.Nodes, " -> ")})
 	}
-
-	// O(V+E) reverse-BFS propagation to identify all nodes transitively blocked by each stall root.
-	for rootNode, indices := range stallRootNodes {
-		impacted := reverseBFS(rootNode, rev)
-		if len(impacted) > 0 {
-			for _, stallIdx := range indices {
-				stalls[stallIdx].ImpactedNodes = impacted
+	for rootNode, idxs := range stallRoots {
+		if impacted := reverseBFS(rootNode, rev); len(impacted) > 0 {
+			for _, idx := range idxs {
+				stalls[idx].ImpactedNodes = impacted
 			}
 		}
 	}
-
-	sort.Slice(stalls, func(i, j int) bool {
-		if stalls[i].Node != stalls[j].Node {
-			return stalls[i].Node < stalls[j].Node
-		}
-		return stalls[i].Kind < stalls[j].Kind
+	slices.SortFunc(stalls, func(a, b StallFinding) int { return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Kind, b.Kind)) })
+	slices.SortFunc(actions, func(a, b HealingAction) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Target, b.Target))
 	})
-	sort.Slice(actions, func(i, j int) bool {
-		if actions[i].Kind != actions[j].Kind {
-			return actions[i].Kind < actions[j].Kind
-		}
-		return actions[i].Target < actions[j].Target
-	})
-
-	return LivenessReport{
-		SwarmID:            swarmID,
-		Healthy:            len(cycles) == 0 && len(stalls) == 0,
-		NodeCount:          len(sortedNodes),
-		EdgeCount:          edgeCount,
-		Cycles:             cycles,
-		Stalls:             stalls,
-		RecommendedActions: actions,
-	}
+	return LivenessReport{SwarmID: swarmID, Healthy: len(cycles) == 0 && len(stalls) == 0, NodeCount: len(sortedNodes), EdgeCount: edgeCount, Cycles: cycles, Stalls: stalls, RecommendedActions: actions}
 }
 
-// findCyclesTarjan runs iterative/recursive Tarjan SCC in O(V+E) and returns
-// every cycle (SCC of size >= 2 or self-loop u -> u) in deterministic order.
 func findCyclesTarjan(sortedNodes []string, adj map[string][]graphEdge) []WaitCycle {
 	index := 0
-	indices := make(map[string]int, len(sortedNodes))
-	lowlink := make(map[string]int, len(sortedNodes))
-	onStack := make(map[string]bool, len(sortedNodes))
+	indices, lowlink, onStack := make(map[string]int, len(sortedNodes)), make(map[string]int, len(sortedNodes)), make(map[string]bool, len(sortedNodes))
 	var stack []string
-	var sccs [][]string
-
-	var strongConnect func(v string)
-	strongConnect = func(v string) {
-		index++
-		indices[v] = index
-		lowlink[v] = index
-		stack = append(stack, v)
-		onStack[v] = true
-
-		for _, e := range adj[v] {
-			w := e.to
-			if indices[w] == 0 {
-				strongConnect(w)
-				if lowlink[w] < lowlink[v] {
-					lowlink[v] = lowlink[w]
-				}
-			} else if onStack[w] {
-				if indices[w] < lowlink[v] {
-					lowlink[v] = indices[w]
-				}
-			}
-		}
-
-		if lowlink[v] == indices[v] {
-			var comp []string
-			for {
-				w := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				onStack[w] = false
-				comp = append(comp, w)
-				if w == v {
-					break
-				}
-			}
-			sccs = append(sccs, comp)
-		}
-	}
-
-	for _, n := range sortedNodes {
-		if indices[n] == 0 {
-			strongConnect(n)
-		}
-	}
-
 	var cycles []WaitCycle
-	for _, comp := range sccs {
+	var visit func(string)
+	visit = func(v string) {
+		index++
+		indices[v], lowlink[v], onStack[v], stack = index, index, true, append(stack, v)
+		for _, e := range adj[v] {
+			if indices[e.to] == 0 {
+				visit(e.to)
+				lowlink[v] = min(lowlink[v], lowlink[e.to])
+			} else if onStack[e.to] {
+				lowlink[v] = min(lowlink[v], indices[e.to])
+			}
+		}
+		if lowlink[v] != indices[v] {
+			return
+		}
+		var comp []string
+		for {
+			w := stack[len(stack)-1]
+			stack, onStack[w], comp = stack[:len(stack)-1], false, append(comp, w)
+			if w == v {
+				break
+			}
+		}
 		if len(comp) == 1 {
-			// Check for self-loop u -> u.
-			u := comp[0]
-			for _, e := range adj[u] {
-				if e.to == u {
-					cycles = append(cycles, WaitCycle{
-						Nodes:   []string{u, u},
-						Reasons: []string{e.reason},
-					})
+			for _, e := range adj[comp[0]] {
+				if e.to == comp[0] {
+					cycles = append(cycles, WaitCycle{Nodes: []string{comp[0], comp[0]}, Reasons: []string{e.reason}})
 					break
 				}
 			}
-			continue
+			return
 		}
-		sort.Strings(comp)
-		compSet := make(map[string]bool, len(comp))
-		for _, n := range comp {
-			compSet[n] = true
-		}
-		reasonSet := make(map[string]struct{})
+		slices.Sort(comp)
+		compSet, reasonSet := toTrimmedSet(comp), make(map[string]struct{})
 		for _, u := range comp {
 			for _, e := range adj[u] {
 				if compSet[e.to] && e.reason != "" {
@@ -618,151 +355,84 @@ func findCyclesTarjan(sortedNodes []string, adj map[string][]graphEdge) []WaitCy
 				}
 			}
 		}
-		reasons := make([]string, 0, len(reasonSet))
-		for r := range reasonSet {
-			reasons = append(reasons, r)
-		}
-		sort.Strings(reasons)
-		cycles = append(cycles, WaitCycle{
-			Nodes:   comp,
-			Reasons: reasons,
-		})
+		cycles = append(cycles, WaitCycle{Nodes: comp, Reasons: slices.Sorted(maps.Keys(reasonSet))})
 	}
-
-	sort.Slice(cycles, func(i, j int) bool {
-		return cycles[i].Nodes[0] < cycles[j].Nodes[0]
-	})
+	for _, n := range sortedNodes {
+		if indices[n] == 0 {
+			visit(n)
+		}
+	}
+	slices.SortFunc(cycles, func(a, b WaitCycle) int { return cmp.Compare(a.Nodes[0], b.Nodes[0]) })
 	return cycles
 }
 
 func reverseBFS(start string, rev map[string][]string) []string {
 	visited := map[string]bool{start: true}
-	queue := []string{start}
 	var impacted []string
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, prev := range rev[cur] {
+	for q := []string{start}; len(q) > 0; q = q[1:] {
+		for _, prev := range rev[q[0]] {
 			if !visited[prev] {
-				visited[prev] = true
-				impacted = append(impacted, prev)
-				queue = append(queue, prev)
+				visited[prev], impacted, q = true, append(impacted, prev), append(q, prev)
 			}
 		}
 	}
-	sort.Strings(impacted)
+	slices.Sort(impacted)
 	return impacted
 }
 
 func (e *LivenessDetectorEngine) fetchSwarmProjection(ctx context.Context, client SidecarClient, swarmID string, in *LivenessInput) error {
-	var resp struct {
-		Swarm struct {
-			Tasks map[string]struct {
-				Name              string   `json:"name"`
-				Status            string   `json:"status"`
-				Assignee          string   `json:"assignee"`
-				RequiredWitnesses []string `json:"required_witnesses"`
-				OwnedPaths        []string `json:"owned_paths"`
-				ChildSwarmIDs     []string `json:"child_swarm_ids"`
-				PendingDeps       []struct {
-					TaskName string `json:"task_name"`
-				} `json:"pending_deps"`
-				GateDeps []struct {
-					GateID string `json:"gate_id"`
-				} `json:"gate_deps"`
-				Reviews []struct {
-					Witness string `json:"witness"`
-				} `json:"reviews"`
-				UpdatedAt time.Time `json:"updated_at"`
-			} `json:"tasks"`
-			Members map[string]struct {
-				Name         string    `json:"name"`
-				Role         string    `json:"role"`
-				State        string    `json:"state"`
-				LastActiveAt time.Time `json:"last_active_at"`
-			} `json:"members"`
-			Accords map[string]struct {
-				GateID        string   `json:"gate_id"`
-				Phase         string   `json:"phase"`
-				Voters        []string `json:"voters"`
-				EvidenceTasks []string `json:"evidence_tasks"`
-				Ballots       []struct {
-					Voter string `json:"voter"`
-				} `json:"ballots"`
-				UpdatedAt time.Time `json:"updated_at"`
-			} `json:"accords"`
-		} `json:"swarm"`
-	}
-	if err := client.GetJSON(ctx, "/api/swarms/"+url.PathEscape(swarmID), &resp); err != nil {
+	resp, err := fetchSwarmState(ctx, client, swarmID)
+	if err != nil {
 		return err
 	}
-	snap := resp.Swarm
-	for _, t := range snap.Tasks {
-		tn := LivenessTaskNode{
-			Name:              t.Name,
-			Status:            t.Status,
-			Assignee:          t.Assignee,
-			RequiredWitnesses: t.RequiredWitnesses,
-			OwnedPaths:        t.OwnedPaths,
-			ChildSwarmIDs:     t.ChildSwarmIDs,
-		}
-		for _, d := range t.PendingDeps {
-			tn.PendingDepTasks = append(tn.PendingDepTasks, d.TaskName)
-		}
-		for _, g := range t.GateDeps {
-			tn.GateDepIDs = append(tn.GateDepIDs, g.GateID)
-		}
-		for _, r := range t.Reviews {
-			tn.ReviewedWitnesses = append(tn.ReviewedWitnesses, r.Witness)
-		}
-		if !t.UpdatedAt.IsZero() {
-			tn.UpdatedAtUTC = t.UpdatedAt.UTC().Format(time.RFC3339)
-		}
-		in.Tasks = append(in.Tasks, tn)
+	for _, t := range resp.Swarm.Tasks {
+		in.Tasks = append(in.Tasks, LivenessTaskNode{
+			Name: t.Name, Status: t.Status, Assignee: t.Assignee, RequiredWitnesses: t.RequiredWitnesses, OwnedPaths: t.OwnedPaths, ChildSwarmIDs: t.ChildSwarmIDs,
+			UpdatedAtUTC: fmtNonZeroUTC(t.UpdatedAt), PendingDepTasks: mapSlice(t.PendingDeps, func(d scDep) string { return d.TaskName }),
+			GateDepIDs: mapSlice(t.GateDeps, func(g scGate) string { return g.GateID }), ReviewedWitnesses: mapSlice(t.Reviews, func(r scReview) string { return r.Witness }),
+		})
 	}
-	for _, m := range snap.Members {
-		mn := LivenessMemberNode{
-			Name:  m.Name,
-			Role:  m.Role,
-			State: m.State,
-		}
-		if !m.LastActiveAt.IsZero() {
-			mn.LastActiveUTC = m.LastActiveAt.UTC().Format(time.RFC3339)
-		}
-		in.Members = append(in.Members, mn)
+	for _, m := range resp.Swarm.Members {
+		in.Members = append(in.Members, LivenessMemberNode{Name: m.Name, Role: m.Role, State: m.State, LastActiveUTC: fmtNonZeroUTC(m.LastActiveAt)})
 	}
-	for _, ac := range snap.Accords {
-		an := LivenessAccordNode{
-			GateID:        ac.GateID,
-			Phase:         ac.Phase,
-			Voters:        ac.Voters,
-			EvidenceTasks: ac.EvidenceTasks,
-		}
-		for _, b := range ac.Ballots {
-			an.VotedMembers = append(an.VotedMembers, b.Voter)
-		}
-		if !ac.UpdatedAt.IsZero() {
-			an.UpdatedAtUTC = ac.UpdatedAt.UTC().Format(time.RFC3339)
-		}
-		in.Accords = append(in.Accords, an)
+	for _, ac := range resp.Swarm.Accords {
+		in.Accords = append(in.Accords, LivenessAccordNode{
+			GateID: ac.GateID, Phase: ac.Phase, Voters: ac.Voters, EvidenceTasks: ac.EvidenceTasks, UpdatedAtUTC: fmtNonZeroUTC(ac.UpdatedAt),
+			VotedMembers: mapSlice(ac.Ballots, func(b scBallot) string { return b.Voter }),
+		})
 	}
 	return nil
 }
 
-func isTerminalTaskStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "accepted", "rejected", "incomplete", "cancelled", "pruned":
-		return true
-	default:
-		return false
-	}
+func isKilledOrAbsent(members map[string]LivenessMemberNode, name string) bool {
+	m, ok := members[name]
+	return !ok || strings.EqualFold(m.State, "killed")
 }
 
-func isActivePathHolderStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "claimed", "active", "reported", "reviewed":
-		return true
-	default:
-		return false
+func hasFoldStatus(status string, targets ...string) bool {
+	return slices.Contains(targets, strings.ToLower(strings.TrimSpace(status)))
+}
+
+func toTrimmedSet(items []string) map[string]bool {
+	out := make(map[string]bool, len(items))
+	for _, it := range items {
+		if s := strings.TrimSpace(it); s != "" {
+			out[s] = true
+		}
 	}
+	return out
+}
+
+func idleSince(ts string, now time.Time, thresh time.Duration) (int64, bool) {
+	if upd, ok := parseRFC3339UTC(ts); ok && now.Sub(upd) >= thresh {
+		return int64(now.Sub(upd).Seconds()), true
+	}
+	return 0, false
+}
+
+func fmtNonZeroUTC(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }

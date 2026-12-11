@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,23 +95,39 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 	if allowedParents == "" {
 		allowedParents = strings.TrimSpace(os.Getenv(EnvAllowedParents))
 	}
+	allowedWorkers := cfg.AllowedWorkers
+	if allowedWorkers == "" {
+		allowedWorkers = strings.TrimSpace(os.Getenv(EnvAllowedWorkers))
+	}
+	allowedRootPubsRaw := cfg.AllowedRootPubs
+	if allowedRootPubsRaw == "" {
+		allowedRootPubsRaw = strings.TrimSpace(os.Getenv(EnvAllowedRootPubs))
+	}
+	allowedRootPubs, err := ParseAllowedRootPubs(allowedRootPubsRaw)
+	if err != nil {
+		client.Close()
+		cancel()
+		return nil, fmt.Errorf("invalid %s: %w", EnvAllowedRootPubs, err)
+	}
 	workspacePeers := cfg.WorkspacePeers
 	if workspacePeers == "" {
 		workspacePeers = strings.TrimSpace(os.Getenv(EnvWorkspacePeers))
 	}
 	hostLabel := strings.TrimSpace(cfg.HostLabel)
 	if hostLabel == "" {
-		hostLabel = defaultHostLabel()
+		hostLabel = DefaultHostLabel()
 	}
 
 	fed := NewFederationBridgeWithOptions(client, swarms, FederationOptions{
-		DataDir:           dataDir,
-		SelfNumber:        num,
-		AllowedParentsRaw: allowedParents,
-		WorkspacePeersRaw: workspacePeers,
-		HostLabel:         hostLabel,
-		MaxCalls:          mc,
-		MaxTransferBytes:  int64(cfg.MaxTransferMB) << 20,
+		DataDir:                 dataDir,
+		SelfNumber:              num,
+		AllowedParentsRaw:       allowedParents,
+		AllowedWorkersRaw:       allowedWorkers,
+		WorkspacePeersRaw:       workspacePeers,
+		HostLabel:               hostLabel,
+		MaxCalls:                mc,
+		MaxTransferBytes:        int64(cfg.MaxTransferMB) << 20,
+		AutoCheckpointWorkspace: cfg.AutoCheckpointWorkspace || parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
 	})
 
 	esc := NewEscalationBridge(client, swarms, cfg.OwnerContact)
@@ -150,15 +167,17 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
 		if dh, dhErr := AttachInboundDaemonHandler(b, swarms, InboundDaemonOptions{
-			DataDir:          dataDir,
-			DefaultGitDir:    strings.TrimSpace(os.Getenv(EnvComlinkDefaultGitDir)),
-			GitRemote:        cfg.GitRemote,
-			LS:               swarms.LS(),
-			PermissionPolicy: strings.TrimSpace(os.Getenv(EnvInboundPolicy)),
+			DataDir:                  dataDir,
+			DefaultGitDir:            strings.TrimSpace(os.Getenv(EnvComlinkDefaultGitDir)),
+			GitRemote:                cfg.GitRemote,
+			LS:                       swarms.LS(),
+			PermissionPolicy:         strings.TrimSpace(os.Getenv(EnvInboundPolicy)),
+			AllowedRootAuthorityPubs: allowedRootPubs,
 		}); dhErr == nil {
 			b.DaemonHandler = dh
 		}
 	}
+	publishStartupProfile(ctx, b.Federation, b.DaemonHandler, hostLabel)
 	b.Federation.StartBackground(ctx)
 	b.Federation.TriggerRedialAll()
 	b.startWorkerPool()
@@ -166,13 +185,56 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 	return b, nil
 }
 
+func publishStartupProfile(ctx context.Context, fed *FederationBridge, dh *InboundDaemonHandler, hostLabel string) {
+	if fed == nil {
+		return
+	}
+	roleHint := strings.TrimSpace(os.Getenv(EnvHostRoleHint))
+	if roleHint == "" {
+		roleHint = "general"
+	}
+	cores := maxInt(runtime.NumCPU(), 1)
+	goCacheWarm := false
+	if dh != nil {
+		capInfo := dh.LocalCapacity()
+		if capInfo.CPUCores > 0 {
+			cores = capInfo.CPUCores
+		}
+		if strings.TrimSpace(capInfo.RoleHint) != "" {
+			roleHint = strings.TrimSpace(capInfo.RoleHint)
+		}
+		goCacheWarm = capInfo.GoCacheWarm
+	}
+	tagList := fmt.Sprintf("nexum-%s,cores:%d", NexumProtocolVersion, cores)
+	if goCacheWarm {
+		tagList += ",gocache"
+	}
+	if fed.dualLane {
+		tagList += ",duallane"
+	}
+	profile := IntroductionProfile{
+		Name: hostLabel,
+		Bio:  fmt.Sprintf("role=%s;tags=%s", roleHint, tagList),
+	}
+	if !profile.Valid() {
+		profile = IntroductionProfile{Name: hostLabel, Bio: fmt.Sprintf("role=%s", roleHint)}
+	}
+	profCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := fed.PublishLocalProfile(profCtx, profile); err != nil {
+		log.Printf("[comlinkbridge] warning: PublishLocalProfile failed (non-fatal): %v", err)
+	}
+}
+
 // StartWithClient wires an already-connected Client (e.g. from ConnectPipes in tests).
 // When events is nil, Bridge reads directly from client's internal 2-tier mutex ring.
 func StartWithClient(parent context.Context, client *Client, events chan Event, ownerContact string, swarms *swarm.Manager) *Bridge {
 	return StartWithClientOptions(parent, client, events, ownerContact, swarms, FederationOptions{
-		AllowedParentsRaw: strings.TrimSpace(os.Getenv(EnvAllowedParents)),
-		WorkspacePeersRaw: strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
-		HostLabel:         defaultHostLabel(),
+		AllowedParentsRaw:       strings.TrimSpace(os.Getenv(EnvAllowedParents)),
+		AllowedWorkersRaw:       strings.TrimSpace(os.Getenv(EnvAllowedWorkers)),
+		WorkspacePeersRaw:       strings.TrimSpace(os.Getenv(EnvWorkspacePeers)),
+		HostLabel:               DefaultHostLabel(),
+		AutoCheckpointWorkspace: parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
 	})
 }
 
@@ -217,6 +279,14 @@ func (b *Bridge) SelectBestRemotePeer(req PeerSelectionRequest) (string, bool) {
 		return "", false
 	}
 	return b.Federation.SelectBestRemotePeer(req)
+}
+
+// SelectHostForProfile delegates to b.Federation.SelectHostForProfile safely.
+func (b *Bridge) SelectHostForProfile(profile TaskProfile) ScoreHostResult {
+	if b == nil || b.Federation == nil {
+		return ScoreHost(HostCandidate{PeerID: "local", IsLocal: true}, nil, profile)
+	}
+	return b.Federation.SelectHostForProfile(profile)
 }
 
 // SelectBestRemotePeerForTask implements swarm.RemotePeerSelector safely.

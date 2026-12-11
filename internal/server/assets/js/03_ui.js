@@ -107,9 +107,23 @@
       reason === 'stale_capacity' ||
       reason === 'hello_unverified' ||
       reason === 'no_circuit' ||
+      reason === 'inbound_unallowlisted' ||
+      reason === 'workspace_only_peer' ||
+      reason === 'peer_rejects_self' ||
       reason.startsWith('circuit_') ||
       reason.startsWith('proto_')
     );
+  }
+
+  function formatBytesCompact(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return '0B';
+    const gib = 1024 * 1024 * 1024;
+    const mib = 1024 * 1024;
+    if (n >= 10 * gib) return `${Math.round(n / gib)}G`;
+    if (n >= gib) return `${(n / gib).toFixed(1)}G`;
+    if (n >= mib) return `${Math.round(n / mib)}M`;
+    return `${Math.round(n / 1024)}K`;
   }
 
   function formatPeerDisplayName(p) {
@@ -136,7 +150,8 @@
     const eligibleCount = Number(snap?.eligible_count ?? peers.filter((p) => p && p.eligible).length);
     const degradedPeers = peers.filter(isPeerDegraded);
     const hasAuthError = isCredentialErrorText(errText) || peers.some(isPeerAuthError);
-    const hasOfflineOrDegraded = configured && ((totalCount > 0 && onlineCount < totalCount) || degradedPeers.length > 0);
+    const hasIneligibleOnline = configured && onlineCount > 0 && eligibleCount < onlineCount;
+    const hasOfflineOrDegraded = configured && ((totalCount > 0 && onlineCount < totalCount) || degradedPeers.length > 0 || hasIneligibleOnline);
     const dualLaneEnabled = Boolean(snap?.dual_lane_enabled);
     const outcomesNegotiated = Boolean(snap?.outcomes_negotiated);
     const gitRefPeers = peers.filter((p) => Boolean(p && (p.supports_git_ref_remote || p.git_ref))).length;
@@ -153,6 +168,7 @@
       degradedPeers,
       errText,
       hasAuthError,
+      hasIneligibleOnline,
       hasOfflineOrDegraded,
       dualLaneEnabled,
       outcomesNegotiated,
@@ -253,11 +269,13 @@
 
     popCredBtn?.classList.toggle('hidden', !mesh.needsCredRefresh);
 
+    const meshPolicy = effectiveMeshPlacementPolicy(getMeshPlacementPolicy());
     const sig = JSON.stringify({
       configured: mesh.configured,
       hasAuthError: mesh.hasAuthError,
       authExpired,
       errText: mesh.errText,
+      eligibleCount: mesh.eligibleCount,
       onlineCount: mesh.onlineCount,
       totalCount: mesh.totalCount,
       dualLaneEnabled: mesh.dualLaneEnabled,
@@ -265,6 +283,7 @@
       gitRefPeers: mesh.gitRefPeers,
       hostLabel: mesh.snap?.host_label || '',
       selfNumber: mesh.snap?.self_number || '',
+      meshPolicy,
       peers: mesh.peers,
     });
     if (sig === lastMeshRenderSig) return;
@@ -287,14 +306,16 @@
       return;
     }
 
+    ensureMeshPrefsLoaded();
+
     const isErr = mesh.hasAuthError || (mesh.totalCount > 0 && mesh.onlineCount === 0);
     const badgeTone = isErr ? 'is-err' : (mesh.degraded ? 'is-warn' : 'is-ok');
     if (badge) {
       badge.textContent = mesh.totalCount > 0
-        ? `Mesh ${mesh.onlineCount}/${mesh.totalCount}`
+        ? `Mesh ${mesh.eligibleCount}/${mesh.totalCount}`
         : (mesh.hasAuthError ? 'Mesh auth' : 'Mesh 0/0');
       badge.className = `mesh-badge tnum ${badgeTone}`;
-      badge.title = `Comlink v2 mesh: ${mesh.onlineCount}/${mesh.totalCount} online${mesh.dualLaneEnabled ? ' · dual_lane' : ''}${mesh.gitRefSupported ? ' · git_ref' : ''}`;
+      badge.title = `Comlink v2 mesh: ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)${mesh.dualLaneEnabled ? ' · dual_lane' : ''}${mesh.gitRefSupported ? ' · git_ref' : ''} · policy=${meshPolicy}`;
     }
 
     if (section) section.classList.remove('hidden');
@@ -312,7 +333,7 @@
         <div class="mesh-summary-head">
           <span class="mesh-summary-title">
             <span class="status-dot ${dotTone}" aria-hidden="true"></span>
-            <span>Mesh: <strong class="tnum">${esc(mesh.onlineCount)}/${esc(mesh.totalCount)}</strong> online</span>
+            <span>Mesh: <strong class="tnum">${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)}</strong> eligible <span class="muted-text">(${esc(mesh.onlineCount)} online)</span></span>
           </span>
           ${selfHost ? `<span class="pill mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
         </div>
@@ -321,7 +342,17 @@
           <span class="pill ${mesh.dualLaneEnabled ? 'pill-ok' : ''} mono">dual_lane: ${esc(dualLaneLabel)}</span>
           ${mesh.outcomesNegotiated ? '<span class="pill mono">outcomes v1</span>' : ''}
         </div>
+        <div class="mesh-summary-caps tnum" data-mesh-policy-row>
+          <label class="menu-prefs-label" for="mesh-placement-policy-select">Policy</label>
+          <select id="mesh-placement-policy-select" class="peers-select" data-pref-mesh-policy aria-label="Mesh placement policy">
+            <option value="auto_resource"${meshPolicy === 'auto_resource' ? ' selected' : ''}>auto_resource</option>
+            <option value="prefer_mesh"${meshPolicy === 'prefer_mesh' ? ' selected' : ''}>prefer_mesh</option>
+            <option value="local_only"${meshPolicy === 'local_only' ? ' selected' : ''}>local_only</option>
+            <option value="mesh_only"${meshPolicy === 'mesh_only' ? ' selected' : ''}>mesh_only</option>
+          </select>
+        </div>
       `;
+      bindMeshPolicySelectElement(summaryEl.querySelector?.('[data-pref-mesh-policy]') || qs('mesh-placement-policy-select'));
     }
 
     if (alertEl) {
@@ -330,7 +361,7 @@
         alertEl.className = `mesh-alert ${isErr ? 'err' : 'warn'}`;
         alertEl.textContent = mesh.hasAuthError
           ? (detail ? `Auth/credential issue (${detail}) — refresh credentials.` : 'Auth/credential issue on Comlink mesh — refresh credentials.')
-          : (detail ? `Degraded peers (${detail}) — refresh credentials if gcert/FIDO2 or SSH expired.` : 'Comlink peers offline — refresh credentials if gcert/FIDO2 or SSH expired.');
+          : (detail ? `Degraded peers (${detail}) — refresh credentials if gcert/FIDO2 or SSH expired.` : 'Comlink peers degraded or offline — refresh credentials if gcert/FIDO2 or SSH expired.');
       } else {
         alertEl.className = 'mesh-alert hidden';
         alertEl.textContent = '';
@@ -355,8 +386,14 @@
           const slotsLabel = maxWorkers > 0 ? `${freeSlots}/${maxWorkers} slots` : `${freeSlots} free`;
           const rttMs = Number(p.rtt_ms || 0);
           const rttLabel = rttMs > 0 ? `${rttMs}ms RTT` : 'RTT —';
+          const cpuCores = Number(p.cpu_cores ?? p.capacity?.cpu_cores ?? 0);
+          const cpuIdleRaw = p.cpu_idle_pct ?? p.capacity?.cpu_idle_pct;
+          const memAvail = Number(p.mem_avail_bytes ?? p.capacity?.mem_avail_bytes ?? 0);
+          const swapUsedRaw = p.swap_used_bytes ?? p.capacity?.swap_used_bytes;
           const hasGitRef = Boolean(p.supports_git_ref_remote || p.git_ref);
-          const hasDualLane = Boolean(p.dual_lane_active || p.dual_lane_peer);
+          const dualLaneActive = Boolean(p.dual_lane_active);
+          const dualLaneReady = Boolean(!dualLaneActive && (p.dual_lane_ready || (p.dual_lane_local && p.dual_lane_peer) || p.dual_lane_peer));
+          const ineligibleReason = String(p.ineligible_reason || '').trim();
           const stateReason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
           const stateLabel = online && !peerDegraded ? 'online' : (stateReason || 'offline');
           const rowClass = peerAuthErr
@@ -367,9 +404,24 @@
             p.peer_number ? `Peer: ${p.peer_number}` : '',
             `State: ${p.state || (online ? 'online' : 'offline')}`,
             `Role: ${role}`,
-            p.ineligible_reason ? `Reason: ${p.ineligible_reason}` : '',
+            ineligibleReason ? `Reason: ${ineligibleReason}` : '',
             p.profile_bio ? `Bio: ${p.profile_bio}` : '',
           ].filter(Boolean);
+          const osPills = [
+            cpuCores > 0 ? `<span class="pill">${esc(cpuCores)}c</span>` : '',
+            (cpuIdleRaw !== undefined && cpuIdleRaw !== null && (cpuCores > 0 || online))
+              ? `<span class="pill ${Number(cpuIdleRaw) < 15 ? 'pill-warn' : ''}">idle ${esc(Number(cpuIdleRaw))}%</span>`
+              : '',
+            memAvail > 0
+              ? `<span class="pill ${memAvail < (4 * 1024 * 1024 * 1024) ? 'pill-warn' : ''}">RAM ${esc(formatBytesCompact(memAvail))}</span>`
+              : '',
+            (swapUsedRaw !== undefined && swapUsedRaw !== null && (Number(swapUsedRaw) > 0 || memAvail > 0))
+              ? `<span class="pill ${Number(swapUsedRaw) > (1024 * 1024 * 1024) ? 'pill-warn' : ''}">swap ${esc(formatBytesCompact(swapUsedRaw))}</span>`
+              : '',
+          ].filter(Boolean).join('');
+          const dualBadge = dualLaneActive
+            ? '<span class="pill pill-ok mono">dual_lane:active</span>'
+            : (dualLaneReady ? '<span class="pill pill-info mono">dual_lane:ready</span>' : '');
           return `
             <div class="${rowClass}" title="${esc(titleParts.join(' · '))}">
               <div class="mesh-peer-top">
@@ -384,9 +436,11 @@
                 <span class="pill">${esc(role)}</span>
                 <span class="pill">${esc(slotsLabel)}</span>
                 <span class="pill">${esc(rttLabel)}</span>
+                ${osPills}
                 <span class="pill ${hasGitRef ? 'pill-ok' : ''} mono">${hasGitRef ? 'git_ref' : 'no git_ref'}</span>
-                ${hasDualLane ? '<span class="pill pill-info mono">dual_lane</span>' : ''}
+                ${dualBadge}
               </div>
+              ${ineligibleReason ? `<div class="mesh-peer-meta"><span class="pill pill-warn mono">ineligible: ${esc(ineligibleReason)}</span></div>` : ''}
             </div>
           `;
         }).join('');
@@ -406,7 +460,7 @@
 
     const st = N.state;
     const mesh = computeFederationSummary();
-    const meshSuffix = mesh.configured ? ` · Mesh ${mesh.onlineCount}/${mesh.totalCount} online` : '';
+    const meshSuffix = mesh.configured ? ` · Mesh ${mesh.eligibleCount}/${mesh.totalCount} eligible (${mesh.onlineCount} online)` : '';
 
     if (authExpired) {
       btn.className = 'freshness-btn is-err';
@@ -439,7 +493,7 @@
     if (st.lastSyncAt) {
       btn.className = mesh.hasAuthError
         ? 'freshness-btn is-err'
-        : (mesh.degraded ? 'freshness-btn is-warn' : 'freshness-btn');
+        : (mesh.degraded ? 'freshness-btn is-warn' : 'freshness-btn is-ok');
       dot.className = 'status-dot ok';
       lbl.textContent = st.streamMode === 'sse' ? 'Live' : N.fmt.formatRelativeAge(st.lastSyncAt);
       btn.title = (st.streamMode === 'sse'
@@ -458,10 +512,9 @@
   function syncSheetBodyPadding() {
     const app = document.querySelector('.app');
     if (!app) return;
-    const swOpen = qs('tab-swarm')?.classList.contains('active') && !qs('sw-inspector-panel')?.classList.contains('hidden');
-    const dagOpen = qs('tab-run')?.classList.contains('active') && !qs('dag-inspector-panel')?.classList.contains('hidden');
+    const swOpen = !qs('sw-inspector-panel')?.classList.contains('hidden');
     const isNarrow = window.innerWidth < 900;
-    app.classList.toggle('has-sheet', Boolean(isNarrow && (swOpen || dagOpen)));
+    app.classList.toggle('has-sheet', Boolean(isNarrow && swOpen));
   }
 
   function clampPopover(panel) {
@@ -480,10 +533,6 @@
     { btn: 'btn-swarm-switcher', panel: 'swarm-switcher-popover' },
     { btn: 'btn-swarm-more', panel: 'swarm-more-menu' },
     { btn: 'btn-sw-tokens', panel: 'sw-tokens-popover' },
-    { btn: 'btn-dag-runs-toggle', panel: 'dag-runs-popover' },
-    { btn: 'btn-dag-more', panel: 'dag-more-menu' },
-    { btn: 'btn-dag-tokens', panel: 'dag-tokens-popover' },
-    { btn: 'btn-pipeline-picker', panel: 'pipeline-picker-popover' },
   ];
 
   function hasOpenPopover() {
@@ -654,12 +703,38 @@
   }
 
   const MODEL_ICON_PACK_KEY = 'nectere.modelIconPack';
+  const MESH_PLACEMENT_POLICY_KEY = 'nectere.meshPlacementPolicy';
+  const GRAPH_ORIENTATION_KEY = 'nectere.graphOrientation';
+  const PROGRESS_STYLE_KEY = 'nectere.progressStyle';
   const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
+  const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
+  const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
   let prefsEpoch = 0;
+  let meshPrefEpoch = 0;
+  let meshPrefsLoaded = false;
+  let meshPrefsInFlight = false;
+
+  function normalizeGraphOrientation(orient) {
+    return String(orient || '').trim().toUpperCase() === 'LR' ? 'LR' : 'TD';
+  }
+
+  function normalizeProgressStyle(style) {
+    const clean = String(style || '').trim().toLowerCase();
+    return VALID_PROGRESS_STYLES.has(clean) ? clean : 'breakout';
+  }
 
   function normalizeModelIconPack(pack) {
     const clean = String(pack || '').trim().toLowerCase();
     return VALID_MODEL_ICON_PACKS.has(clean) ? clean : 'elements';
+  }
+
+  function normalizeMeshPlacementPolicy(policy) {
+    const clean = String(policy || '').trim().toLowerCase();
+    return VALID_MESH_PLACEMENT_POLICIES.has(clean) ? clean : '';
+  }
+
+  function effectiveMeshPlacementPolicy(policy) {
+    return normalizeMeshPlacementPolicy(policy) || 'auto_resource';
   }
 
   function readLocalModelIconPack() {
@@ -671,18 +746,83 @@
     }
   }
 
+  function readLocalMeshPlacementPolicy() {
+    try {
+      const raw = root.localStorage?.getItem(MESH_PLACEMENT_POLICY_KEY);
+      return normalizeMeshPlacementPolicy(raw);
+    } catch (_) {
+      return '';
+    }
+  }
+
   function writeLocalModelIconPack(pack) {
     try {
       root.localStorage?.setItem(MODEL_ICON_PACK_KEY, pack);
     } catch (_) {}
   }
 
+  function writeLocalMeshPlacementPolicy(policy) {
+    try {
+      root.localStorage?.setItem(MESH_PLACEMENT_POLICY_KEY, policy || '');
+    } catch (_) {}
+  }
+
+  function readLocalGraphOrientation() {
+    try {
+      const raw = root.localStorage?.getItem(GRAPH_ORIENTATION_KEY);
+      return normalizeGraphOrientation(raw);
+    } catch (_) {
+      return 'TD';
+    }
+  }
+
+  function writeLocalGraphOrientation(orient) {
+    try {
+      root.localStorage?.setItem(GRAPH_ORIENTATION_KEY, normalizeGraphOrientation(orient));
+    } catch (_) {}
+  }
+
+  function readLocalProgressStyle() {
+    try {
+      const raw = root.localStorage?.getItem(PROGRESS_STYLE_KEY);
+      return normalizeProgressStyle(raw);
+    } catch (_) {
+      return 'breakout';
+    }
+  }
+
+  function writeLocalProgressStyle(style) {
+    try {
+      root.localStorage?.setItem(PROGRESS_STYLE_KEY, normalizeProgressStyle(style));
+    } catch (_) {}
+  }
+
   function ensureUiPrefs() {
     if (!N.state) N.state = {};
     if (!N.state.uiPrefs || typeof N.state.uiPrefs !== 'object') {
-      N.state.uiPrefs = { modelIconPack: readLocalModelIconPack() };
+      N.state.uiPrefs = {
+        modelIconPack: readLocalModelIconPack(),
+        meshPlacementPolicy: readLocalMeshPlacementPolicy(),
+        graphOrientation: readLocalGraphOrientation(),
+        progressStyle: readLocalProgressStyle(),
+      };
     } else {
       N.state.uiPrefs.modelIconPack = normalizeModelIconPack(N.state.uiPrefs.modelIconPack);
+      if (N.state.uiPrefs.meshPlacementPolicy === undefined) {
+        N.state.uiPrefs.meshPlacementPolicy = readLocalMeshPlacementPolicy();
+      } else {
+        N.state.uiPrefs.meshPlacementPolicy = normalizeMeshPlacementPolicy(N.state.uiPrefs.meshPlacementPolicy);
+      }
+      if (N.state.uiPrefs.graphOrientation === undefined) {
+        N.state.uiPrefs.graphOrientation = readLocalGraphOrientation();
+      } else {
+        N.state.uiPrefs.graphOrientation = normalizeGraphOrientation(N.state.uiPrefs.graphOrientation);
+      }
+      if (N.state.uiPrefs.progressStyle === undefined) {
+        N.state.uiPrefs.progressStyle = readLocalProgressStyle();
+      } else {
+        N.state.uiPrefs.progressStyle = normalizeProgressStyle(N.state.uiPrefs.progressStyle);
+      }
     }
     return N.state.uiPrefs;
   }
@@ -691,12 +831,50 @@
     return ensureUiPrefs().modelIconPack;
   }
 
+  function getGraphOrientation() {
+    return ensureUiPrefs().graphOrientation;
+  }
+
+  function getProgressStyle() {
+    return ensureUiPrefs().progressStyle;
+  }
+
+  function syncProgressStyleButtons(style) {
+    const activeStyle = normalizeProgressStyle(style);
+    document.querySelectorAll('[data-pref-progress-style]').forEach((btn) => {
+      const active = btn.dataset.prefProgressStyle === activeStyle;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function getMeshPlacementPolicy() {
+    return normalizeMeshPlacementPolicy(ensureUiPrefs().meshPlacementPolicy);
+  }
+
   function syncModelIconPackButtons(pack) {
     const activePack = normalizeModelIconPack(pack);
     document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
       const active = btn.dataset.prefIconPack === activePack;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function syncMeshPlacementPolicyControls(policy) {
+    const effective = effectiveMeshPlacementPolicy(policy);
+    const selById = qs('mesh-placement-policy-select');
+    if (selById && selById.value !== effective) {
+      selById.value = effective;
+    }
+    document.querySelectorAll('[data-pref-mesh-policy]').forEach((el) => {
+      if (el.tagName === 'SELECT') {
+        if (el.value !== effective) el.value = effective;
+      } else if (el.dataset) {
+        const active = el.dataset.prefMeshPolicy === effective;
+        el.classList.toggle('active', active);
+        el.setAttribute('aria-pressed', String(active));
+      }
     });
   }
 
@@ -717,7 +895,6 @@
 
     if (!opts.fromServer || next !== prev) {
       N.swarm?.onPrefsChanged?.();
-      N.dag?.onPrefsChanged?.();
     }
     if (opts.persist !== false && N.api?.savePrefs) {
       Promise.resolve(N.api.savePrefs({ model_icon_pack: next })).catch(() => {});
@@ -725,8 +902,125 @@
     return next;
   }
 
+  function setGraphOrientation(orient, opts = {}) {
+    const next = normalizeGraphOrientation(orient);
+    const prefs = ensureUiPrefs();
+    const prev = normalizeGraphOrientation(prefs.graphOrientation);
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+    }
+    prefs.graphOrientation = next;
+    writeLocalGraphOrientation(next);
+    document.querySelectorAll('[data-ov-orient]').forEach((btn) => {
+      const on = btn.dataset.ovOrient === next;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    if (!opts.fromServer || next !== prev) {
+      N.swarm?.onPrefsChanged?.();
+    }
+    if (opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ graph_orientation: next })).catch(() => {});
+    }
+    return next;
+  }
+
+  function setProgressStyle(style, opts = {}) {
+    const next = normalizeProgressStyle(style);
+    const prefs = ensureUiPrefs();
+    const prev = normalizeProgressStyle(prefs.progressStyle);
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+    }
+    prefs.progressStyle = next;
+    writeLocalProgressStyle(next);
+    syncProgressStyleButtons(next);
+    if (!opts.fromServer || next !== prev) {
+      N.swarm?.onPrefsChanged?.();
+    }
+    if (opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ progress_style: next })).catch(() => {});
+    }
+    return next;
+  }
+
+  function setMeshPlacementPolicy(policy, opts = {}) {
+    const cleanRaw = String(policy ?? '').trim().toLowerCase();
+    const next = cleanRaw === '' ? '' : normalizeMeshPlacementPolicy(cleanRaw);
+    if (cleanRaw !== '' && !next) return getMeshPlacementPolicy();
+    const prefs = ensureUiPrefs();
+    const prev = normalizeMeshPlacementPolicy(prefs.meshPlacementPolicy);
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+      meshPrefEpoch += 1;
+    }
+    prefs.meshPlacementPolicy = next;
+    writeLocalMeshPlacementPolicy(next);
+    syncMeshPlacementPolicyControls(next);
+    if (next !== prev) {
+      lastMeshRenderSig = '';
+      renderFederationMesh();
+      updateFreshnessUI();
+    }
+    if (opts.persist !== false) {
+      const epochAtSave = meshPrefEpoch;
+      const req = N.api?.savePrefs
+        ? N.api.savePrefs({ mesh_placement_policy: next })
+        : (N.api?.fetch ? N.api.fetch('/api/prefs', { method: 'POST', body: JSON.stringify({ mesh_placement_policy: next }) }) : null);
+      if (req) {
+        Promise.resolve(req)
+          .then((saved) => {
+            if (!saved || typeof saved !== 'object' || meshPrefEpoch !== epochAtSave) return;
+            const serverPolicy = normalizeMeshPlacementPolicy(saved.mesh_placement_policy ?? saved.meshPlacementPolicy ?? '');
+            if (serverPolicy !== next) {
+              setMeshPlacementPolicy(serverPolicy, { persist: false, fromServer: true });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    return next;
+  }
+
+  function ensureMeshPrefsLoaded(force = false) {
+    if (meshPrefsInFlight || (meshPrefsLoaded && !force)) return;
+    const loader = N.api?.getPrefs || (N.api?.fetch ? () => N.api.fetch('/api/prefs', { method: 'GET' }) : null);
+    if (!loader) return;
+    meshPrefsInFlight = true;
+    const epochAtStart = meshPrefEpoch;
+    Promise.resolve(loader())
+      .then((data) => {
+        meshPrefsLoaded = true;
+        if (!data || typeof data !== 'object' || meshPrefEpoch !== epochAtStart) return;
+        const raw = data.mesh_placement_policy ?? data.meshPlacementPolicy;
+        if (raw !== undefined) {
+          setMeshPlacementPolicy(raw, { persist: false, fromServer: true });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        meshPrefsInFlight = false;
+      });
+  }
+
+  function bindMeshPolicySelectElement(el) {
+    if (!el) return;
+    const effective = effectiveMeshPlacementPolicy(getMeshPlacementPolicy());
+    if (el.value !== effective) el.value = effective;
+    if (el.dataset && el.dataset.prefBound === '1') return;
+    if (el.dataset) el.dataset.prefBound = '1';
+    el.addEventListener?.('click', (e) => e.stopPropagation?.());
+    el.addEventListener?.('change', (e) => {
+      e.stopPropagation?.();
+      setMeshPlacementPolicy(e.target?.value ?? el.value);
+    });
+  }
+
   function bindPrefsControls() {
     syncModelIconPackButtons(getModelIconPack());
+    syncProgressStyleButtons(getProgressStyle());
+    syncMeshPlacementPolicyControls(getMeshPlacementPolicy());
+    ensureMeshPrefsLoaded();
     document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
       if (btn.dataset.prefBound === '1') return;
       btn.dataset.prefBound = '1';
@@ -735,14 +1029,49 @@
         setModelIconPack(btn.dataset.prefIconPack);
       });
     });
+    document.querySelectorAll('[data-pref-progress-style]').forEach((btn) => {
+      if (btn.dataset.prefBound === '1') return;
+      btn.dataset.prefBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setProgressStyle(btn.dataset.prefProgressStyle);
+      });
+    });
+    document.querySelectorAll('[data-pref-mesh-policy]').forEach((el) => {
+      if (el.tagName === 'SELECT') {
+        bindMeshPolicySelectElement(el);
+        return;
+      }
+      if (el.dataset.prefBound === '1') return;
+      el.dataset.prefBound = '1';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setMeshPlacementPolicy(el.dataset.prefMeshPolicy);
+      });
+    });
   }
 
   N.ui = {
     normalizeModelIconPack,
+    normalizeMeshPlacementPolicy,
+    normalizeGraphOrientation,
+    normalizeProgressStyle,
+    effectiveMeshPlacementPolicy,
     readLocalModelIconPack,
+    readLocalMeshPlacementPolicy,
+    readLocalGraphOrientation,
+    readLocalProgressStyle,
     getModelIconPack,
+    getMeshPlacementPolicy,
+    getGraphOrientation,
+    getProgressStyle,
     setModelIconPack,
+    setMeshPlacementPolicy,
+    setGraphOrientation,
+    setProgressStyle,
     syncModelIconPackButtons,
+    syncProgressStyleButtons,
+    syncMeshPlacementPolicyControls,
     bindPrefsControls,
     getPrefsEpoch,
     showToast,
@@ -751,7 +1080,12 @@
     setOutage,
     syncConnectionBanner,
     renderFederationMesh,
+    computeFederationSummary,
+    formatPeerDisplayName,
+    formatBytesCompact,
     isCredentialErrorText,
+    isPeerDegraded,
+    isPeerAuthError,
     updateFreshnessUI,
     syncSheetBodyPadding,
     clampPopover,

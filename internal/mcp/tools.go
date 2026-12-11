@@ -9,7 +9,7 @@ type ToolDef struct {
 	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
-// ToolDefinitions returns all 27 Nectere Nexum Swarm MCP tools.
+// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools.
 func ToolDefinitions() []ToolDef {
 	obj := func(props map[string]any, required ...string) map[string]any {
 		s := map[string]any{
@@ -22,6 +22,9 @@ func ToolDefinitions() []ToolDef {
 		return s
 	}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+	enumStr := func(desc string, values ...string) map[string]any {
+		return map[string]any{"type": "string", "enum": values, "description": desc}
+	}
 	boolP := func(desc string) map[string]any { return map[string]any{"type": "boolean", "description": desc} }
 	intP := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
 	numP := func(desc string) map[string]any { return map[string]any{"type": "number", "description": desc} }
@@ -86,6 +89,40 @@ func ToolDefinitions() []ToolDef {
 		"note":          str("Optional short hint explaining why this reference is relevant"),
 	})
 
+	depItem := obj(map[string]any{
+		"task_name": str("Upstream task name"),
+		"input":     str("Optional input slot label"),
+		"outcome":   str("Required outcome: accepted (default), incomplete, or rejected"),
+		"slot":      str("Artifact slot name (default 'output')"),
+		"on_skip":   str("Optional soft-dependency handling: '' (strict, default) or 'continue' (unlock if upstream is skipped, cancelled, superseded, or bypassed)"),
+	}, "task_name")
+
+	gateDepItem := obj(map[string]any{
+		"gate_id":        str("Accord gate_id"),
+		"required_phase": str("decided (default), deadlocked, or expired"),
+		"option_id":      str("Required winning option_id when required_phase=decided"),
+	}, "gate_id")
+
+	taskBatchItem := obj(map[string]any{
+		"name":                str("Unique task slug"),
+		"purpose":             str("Concrete task objective"),
+		"acceptance_criteria": str("Explicit verification criteria"),
+		"cost_tier":           str("Optional complexity/cost tier (auto-classified when omitted: read_only/recon/explore/audit -> trivial, test/doc/fmt/config/chore -> standard, unclassified untagged -> flash-next on auto): trivial (flash-lite / Electron; quota fallback: flash-next; balanced R1 anneal eligible) | standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low) | complex (40k Flash Trust: hydrogen-xhigh narrow <6 / flash-next wide >=6, annealing down to flash-next) | critical (pro-next, offloading <=50% to flash-next/40k Flash Trust with pro-orchestrator fallback)"),
+		"required_agent":      str("Optional required agent archetype restricting auto-dispatch, next_ready claims, and steals to matching members"),
+		"reserve_for_agent":   str("Alias for required_agent"),
+		"capability_tags":     strArr("Optional required capability tags matched against worker capabilities"),
+		"owned_paths":         strArr("Optional exclusive shared-filesystem path leases (files or dir/** globs)"),
+		"read_paths":          strArr("Optional shared-filesystem read-only path leases"),
+		"read_only":           boolP("Explicitly allow empty owned_paths on workspace=inherit child tasks"),
+		"heavy_compute":       boolP("Mark this task as CPU/RAM/disk-intensive (builds, race tests, benchmarks, fuzz, cross-compiles) for ScoreHost Mode A remote offloading (auto-inferred when omitted)"),
+		"outputs":             strArr("Output slot names (supports multi-slot contribution outputs)"),
+		"witnesses":           strArr("Required independent witness member names"),
+		"dissent_policy":      str("block_fast (default when >=2 witnesses), block, or record"),
+		"depends_on":          map[string]any{"type": "array", "items": depItem},
+		"context_refs":        map[string]any{"type": "array", "items": contextRefItem},
+		"gate_dependencies":   map[string]any{"type": "array", "items": gateDepItem},
+	}, "name", "purpose")
+
 	taskNameOrItemSchema := map[string]any{
 		"type":        "array",
 		"description": "Batch mode: list of task names OR {task_name, swarm_id?, slot?} objects to read and SHA-256 verify in one call",
@@ -121,11 +158,12 @@ func ToolDefinitions() []ToolDef {
 		"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
 		"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
 		"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
-		"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Gemini 4 Flash Lite when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Flash router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'neon-xhigh', 'neon-xhigh'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware 40k Flash Trust hydrogen-xhigh for narrow <6 workers / flash-next for wide >=6 workers, critical -> neon-xhigh, load-spreading across 40k Flash Trust; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / hydrogen-xhigh (critical))"),
+		"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Electron/Gluon when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Flash router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'pro-next', 'pro-orchestrator'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware 40k Flash Trust hydrogen-xhigh for narrow <6 workers / flash-next for wide >=6 workers, critical -> pro-next, load-spreading across 40k Flash Trust; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / hydrogen-xhigh (critical))"),
 		"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced (default when swarm annealing_mode=balanced), or aggressive"),
 		"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 		"transport":            str("Execution transport: local (default Antigravity conversation), comlink (remote federated agent over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent with member-scoped execauth token), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 		"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+		"placement_policy":     enumStr("Optional per-member mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 		"fork_from":            str("Optional existing member name whose conversation history to fork"),
 		"permission_policy":    str("Optional per-member override: yolo, bounded_research, or strict"),
 		"brief":                str("Concrete assignment brief and definition of done"),
@@ -157,12 +195,13 @@ func ToolDefinitions() []ToolDef {
 				"goal_purpose":                 str("Overarching swarm objective committed into Nexum GoalSpec"),
 				"constraints":                  str("Optional explicit constraints committed by hash into GoalSpec"),
 				"permission_policy":            str("Default worker permission policy: yolo (default), bounded_research, or strict"),
+				"placement_policy":             enumStr("Swarm-wide mesh placement policy: auto_resource (default: keep light work local when idle and offload HeavyCompute/degraded hosts), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 				"auto_settle":                  boolP("Enable autonomous engine-level Nexum settlement on unanimous witness approval and automatic gen+1 rework on blocking dissent (up to max_auto_rework), eliminating coordinator round-trips"),
 				"auto_dispatch":                boolP("Automatically claim and wake idle parked workers/integrators when downstream tasks unlock (defaults true when auto_settle=true)"),
-				"auto_escalate":                boolP("Automatically re-heat annealed workers (including balanced R1 read_only/trivial lanes and complex workers annealed down to flash-next) or promote a worker one rung up escalation_ladder (default: flash-lite -> flash-next -> hydrogen-high / hydrogen-xhigh -> neon-xhigh; standard spills to hydrogen-medium/neon-low via Op A, flash-lite <=5% spills to flash-next, and neon-xhigh <=50% / WTU offload prefer flash-next/40k Flash Trust while neon-xhigh serves  congestion/disabled fallback) on blocking witness dissent or active-lease IDLE stall (defaults true whenever auto_settle=true)"),
-				"escalation_ladder":            strArr("Custom ordered model escalation ladder (defaults to ['flash-lite', 'flash-next', 'hydrogen-high', 'neon-xhigh'] when auto_escalate=true)"),
+				"auto_escalate":                boolP("Automatically re-heat annealed workers (including balanced R1 read_only/trivial lanes and complex workers annealed down to flash-next) or promote a worker one rung up escalation_ladder (default: flash-lite -> flash-next -> hydrogen-high / hydrogen-xhigh -> pro-next; standard spills to hydrogen-medium/neon-low via Op A, flash-lite <=5% spills to flash-next, and pro-next <=50% / WTU offload prefer flash-next/40k Flash Trust while pro-orchestrator serves M260 congestion/disabled fallback) on blocking witness dissent or active-lease IDLE stall (defaults true whenever auto_settle=true)"),
+				"escalation_ladder":            strArr("Custom ordered model escalation ladder (defaults to ['flash-lite', 'flash-next', 'hydrogen-high', 'pro-next'] when auto_escalate=true)"),
 				"max_auto_rework":              intP("Maximum automatic gen+1 rework cycles on blocking witness dissent when auto_settle=true before escalating to @coordinator (default 2)"),
-				"annealing_mode":               str("Top-down Reversible Intelligence Annealing mode: balanced (default when auto_settle=true; steps workers down at safe dispatch/claim boundaries after contracts/tasks/steps (6 for read_only/trivial, 12 default)/WTU context, allowing R1 flash-lite annealing on read_only/trivial tasks while preserving a Rank-2 warm-lease floor for writable standard+ work and symmetrically re-heating on escalation), aggressive (allows Gemini 4 Flash Lite R1 lite floor broadly & 48k WTU offload), or off"),
+				"annealing_mode":               str("Top-down Reversible Intelligence Annealing mode: balanced (default when auto_settle=true; steps workers down at safe dispatch/claim boundaries after contracts/tasks/steps (6 for read_only/trivial, 12 default)/WTU context, allowing R1 flash-lite annealing on read_only/trivial tasks while preserving a Rank-2 warm-lease floor for writable standard+ work and symmetrically re-heating on escalation), aggressive (allows Electron/Gluon R1 lite floor broadly & 48k WTU offload), or off"),
 				"auto_depth_decay":             boolP("Enable automatic Spatial Depth Decay on nested child swarms (defaults true when auto_settle=true and annealing_mode != 'off'; sets child MaxCostTierRank = max(2, parentRank-1) at depth <= 2, Rank 2 at depth >= 3, and Rank 1 when read_only=true or parent task is read_only+trivial)"),
 				"wtu_offload_ctx_tokens":       intP("Estimated context token threshold above which WTU-metered Neon workers soft-offload to call-metered 40k Flash Trust (default 80000; 48000 in aggressive mode)"),
 				"default_witness_strategy":     str("Swarm-wide default witness strategy when tasks omit explicit witnesses: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
@@ -174,7 +213,7 @@ func ToolDefinitions() []ToolDef {
 				"workspace_uris":               strArr("Optional workspace file:// URIs (defaults to current workspace)"),
 				"parent_swarm_id":              str("Optional parent swarm ID when sprouting a nested child swarm"),
 				"parent_task_name":             str("Optional parent task name whose active lease authorizes this nested child swarm"),
-				"read_only":                    boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite / Gemini 4 Flash Lite) and read-only auto-routing favors trivial/lite capacity"),
+				"read_only":                    boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite / Electron) and read-only auto-routing favors trivial/lite capacity"),
 				"budget_share":                 intP("Optional child TreeBudget share in basis points (0..10000; default 0 = draw from shared root pool)"),
 				"inherit_verifiers":            boolP("For nested child swarms: lazily attach ancestor verifier pool on demand (default true)"),
 				"idle_ttl_seconds":             intP("Inactivity TTL in seconds before reaping idle child swarm (default 900; paused while admission-queued)"),
@@ -209,7 +248,7 @@ func ToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_swarm_status",
-			Description: "Inspect the live Nexum Swarm roster, models, active TaskLeases, ready tasks (CoordinationStore.ReadyTasks), DiscoverSwarmGoal reclaimable/dependency/gate mismatch diagnostics, open Accords, and Zero-HITL attention log. ONLY call from a conversation that started or is actively enrolled in a Nexum Swarm (never call for unrelated sibling swarms shown in <nectere_workspace>).",
+			Description: "Inspect the live Nexum Swarm roster, models, active TaskLeases, ready tasks (CoordinationStore.ReadyTasks), unified effective_stats & orphan_hints, DiscoverSwarmGoal reclaimable/dependency/gate mismatch diagnostics, open Accords, and Zero-HITL attention log. ONLY call from a conversation that started or is actively enrolled in a Nexum Swarm (never call for unrelated sibling swarms shown in <nectere_workspace>).",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad": true,
 				"ui": map[string]any{
@@ -227,7 +266,7 @@ func ToolDefinitions() []ToolDef {
 				"swarm_id":             str("Optional swarm ID (inferred from conversation)"),
 				"name":                 str("Lowercase worker name or base prefix when n>1 or tasks[] is set (required unless members[] or pools[] is provided)"),
 				"members":              map[string]any{"type": "array", "description": "Heterogeneous batch spawn list (max 512): enrolls verifiers first (default start_parked=true), then boots workers/planners concurrently", "items": memberSpecItem},
-				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, start_parked, allow_spillover, workspace, subscriptions[])"},
+				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])"},
 				"n":                    intP("Optional homogeneous worker count (spawns <name>-1..<name>-N concurrently, max 512; also accepts count alias)"),
 				"tasks":                strArr("Optional list of task names to shard across <name>-1..<name>-K (each claims one task atomically, max 512)"),
 				"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -235,11 +274,12 @@ func ToolDefinitions() []ToolDef {
 				"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
 				"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
 				"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
-				"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Gemini 4 Flash Lite when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Flash router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'neon-xhigh', 'neon-xhigh'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware 40k Flash Trust hydrogen-xhigh for narrow <6 workers / flash-next for wide >=6 workers, critical -> neon-xhigh, load-spreading across 40k Flash Trust; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / hydrogen-xhigh (critical))"),
+				"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Electron/Gluon when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Flash router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'pro-next', 'pro-orchestrator'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware 40k Flash Trust hydrogen-xhigh for narrow <6 workers / flash-next for wide >=6 workers, critical -> pro-next, load-spreading across 40k Flash Trust; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / hydrogen-xhigh (critical))"),
 				"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced, or aggressive (defaults to swarm annealing_mode)"),
 				"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 				"transport":            str("Execution transport: local (default), comlink (remote federated worker/verifier over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 				"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+				"placement_policy":     enumStr("Mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only (fail closed when 0 eligible peers)", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 				"fork_from":            str("Optional existing member name whose conversation history to fork"),
 				"permission_policy":    str("Optional override: yolo, bounded_research, or strict"),
 				"brief":                str("Concrete assignment brief and definition of done (required unless members[] is provided)"),
@@ -291,25 +331,21 @@ func ToolDefinitions() []ToolDef {
 				"name":                str("Unique task slug (required for single-task mode)"),
 				"purpose":             str("Concrete task objective (required for single-task mode)"),
 				"acceptance_criteria": str("Explicit verification criteria enforced by witness"),
-				"cost_tier":           str("Optional complexity/cost routing tier (auto-classified when omitted: read_only or recon/explore/audit/inventory/summary/extract/lint -> trivial; test/doc/fmt/config/chore without complex signals -> standard; unclassified untagged -> auto routes to flash-next): trivial (flash-lite / Gemini 4 Flash Lite; quota fallback: flash-next; balanced R1 anneal eligible), standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low), complex (40k Flash Trust: hydrogen-xhigh narrow <6 / flash-next wide >=6, annealing down to flash-next; neon-high/xhigh reserved for explicit pins or re-heat), or critical (neon-xhigh, offloading <=50% to flash-next/40k Flash Trust with neon-xhigh fallback)"),
+				"cost_tier":           str("Optional complexity/cost routing tier (auto-classified when omitted: read_only or recon/explore/audit/inventory/summary/extract/lint -> trivial; test/doc/fmt/config/chore without complex signals -> standard; unclassified untagged -> auto routes to flash-next): trivial (flash-lite / Electron; quota fallback: flash-next; balanced R1 anneal eligible), standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low), complex (40k Flash Trust: hydrogen-xhigh narrow <6 / flash-next wide >=6, annealing down to flash-next; neon-high/xhigh reserved for explicit pins or re-heat), or critical (pro-next, offloading <=50% to flash-next/40k Flash Trust with pro-orchestrator fallback)"),
 				"required_agent":      str("Optional required agent archetype (e.g. 'security-auditor', 'go-specialist'); restricts auto-dispatch, next_ready claims, and MarkWait steals to matching members"),
 				"reserve_for_agent":   str("Alias for required_agent"),
 				"capability_tags":     strArr("Optional required capability tags that an assigned worker must advertise"),
 				"owned_paths":         strArr("Optional exclusive shared-filesystem path leases (files or dir/** globs) preventing concurrent edits on the same file when parallel workers/integrators share workspace=inherit"),
 				"read_paths":          strArr("Optional shared-filesystem read-only path leases (compatible with review_pin and other concurrent readers)"),
 				"read_only":           boolP("Explicitly allow empty owned_paths on workspace=inherit child tasks"),
+				"heavy_compute":       boolP("Mark this task as CPU/RAM/disk-intensive (builds, race tests, benchmarks, fuzz, cross-compiles) for ScoreHost Mode A remote offloading (auto-inferred via InferHeavyCompute when omitted)"),
 				"outputs":             strArr("Output slot names (default ['output']; declare multiple slots like ['output', 'test_patch'] for contribution sub-slots)"),
 				"witnesses":           strArr("Required independent witness member names (e.g. ['verifier'])"),
 				"dissent_policy":      str("Witness dissent behavior: block_fast (default when >=2 witnesses), block (default when <2 witnesses), or record"),
 				"depends_on": map[string]any{
 					"type":        "array",
-					"description": "Upstream task dependencies pinned by exact SHA-256 TaskHandoff digest (accepts shorthand task-name strings like 't0_01' or objects)",
-					"items": obj(map[string]any{
-						"task_name": str("Upstream task name"),
-						"input":     str("Optional input slot label"),
-						"outcome":   str("Required outcome: accepted (default), incomplete, or rejected"),
-						"slot":      str("Artifact slot name (default 'output')"),
-					}, "task_name"),
+					"description": "Upstream task dependencies pinned by exact SHA-256 TaskHandoff digest (accepts shorthand task-name strings like 't0_01' or objects with optional on_skip='continue')",
+					"items":       depItem,
 				},
 				"context_refs": map[string]any{
 					"type":        "array",
@@ -319,33 +355,12 @@ func ToolDefinitions() []ToolDef {
 				"gate_dependencies": map[string]any{
 					"type":        "array",
 					"description": "AccordGate dependencies unlocking this task on a terminal Accord outcome",
-					"items": obj(map[string]any{
-						"gate_id":        str("Accord gate_id"),
-						"required_phase": str("decided (default), deadlocked, or expired"),
-						"option_id":      str("Required winning option_id when required_phase=decided"),
-					}, "gate_id"),
+					"items":       gateDepItem,
 				},
 				"tasks": map[string]any{
 					"type":        "array",
-					"description": "Optional batch list of tasks (each with name, purpose, acceptance_criteria, cost_tier, owned_paths, read_paths, read_only, outputs, witnesses, depends_on, context_refs, gate_dependencies, dissent_policy) anchored upfront via PlannedDependencies in <=256-task Nexum PlanRevisions",
-					"items": obj(map[string]any{
-						"name":                str("Unique task slug"),
-						"purpose":             str("Concrete task objective"),
-						"acceptance_criteria": str("Explicit verification criteria"),
-						"cost_tier":           str("Optional complexity/cost tier (auto-classified when omitted: read_only/recon/explore/audit -> trivial, test/doc/fmt/config/chore -> standard, unclassified untagged -> flash-next on auto): trivial (flash-lite / Gemini 4 Flash Lite; quota fallback: flash-next; balanced R1 anneal eligible) | standard (flash-next primary; Op A spillover: hydrogen-medium / neon-low) | complex (40k Flash Trust: hydrogen-xhigh narrow <6 / flash-next wide >=6, annealing down to flash-next) | critical (neon-xhigh, offloading <=50% to flash-next/40k Flash Trust with neon-xhigh fallback)"),
-						"required_agent":      str("Optional required agent archetype restricting auto-dispatch, next_ready claims, and steals to matching members"),
-						"reserve_for_agent":   str("Alias for required_agent"),
-						"capability_tags":     strArr("Optional required capability tags matched against worker capabilities"),
-						"owned_paths":         strArr("Optional exclusive shared-filesystem path leases (files or dir/** globs)"),
-						"read_paths":          strArr("Optional shared-filesystem read-only path leases"),
-						"read_only":           boolP("Explicitly allow empty owned_paths on workspace=inherit child tasks"),
-						"outputs":             strArr("Output slot names (supports multi-slot contribution outputs)"),
-						"witnesses":           strArr("Required independent witness member names"),
-						"dissent_policy":      str("block_fast (default when >=2 witnesses), block, or record"),
-						"depends_on":          map[string]any{"type": "array"},
-						"context_refs":        map[string]any{"type": "array", "items": contextRefItem},
-						"gate_dependencies":   map[string]any{"type": "array"},
-					}, "name", "purpose"),
+					"description": "Optional batch list of tasks (each with name, purpose, acceptance_criteria, cost_tier, heavy_compute, owned_paths, read_paths, read_only, outputs, witnesses, depends_on, context_refs, gate_dependencies, dissent_policy) anchored upfront via PlannedDependencies in <=256-task Nexum PlanRevisions",
+					"items":       taskBatchItem,
 				},
 			}),
 		},
@@ -456,11 +471,13 @@ func ToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_task_resolve",
-			Description: "Finalize one or a batch (tasks[] or accept_all_reviewed=true) of reviewed tasks as accept, reject, breach, or incomplete (verifying TaskHandoff offline). Supports NX-1 ReturnManifest disposition (continue | retry | renegotiate | refuse) and successor_specs[] SHA-256 ProtocolSpec IDs, plus atomic auto_reclaim=true (with optional reassign_to) or wake_assignee=true on reject.",
+			Description: "Finalize one or a batch (tasks[] or accept_all_reviewed=true) of tasks as accept, reject, breach, incomplete, skip, cancel, or supersede (verifying TaskHandoff or signing TaskLifecycleReceipt offline). Supports superseded_by[] replacement lineage, cascade=true downstream dead-branch auto-bypass, NX-1 ReturnManifest disposition (continue | retry | renegotiate | refuse) and successor_specs[] SHA-256 ProtocolSpec IDs, plus atomic auto_reclaim=true (with optional reassign_to) or wake_assignee=true on reject.",
 			InputSchema: obj(map[string]any{
 				"swarm_id":            str("Optional swarm ID"),
 				"task_name":           str("Task name to finalize (required for single-task mode)"),
-				"outcome":             str("accept | reject | breach | incomplete (required for single-task mode)"),
+				"outcome":             str("accept | reject | breach | incomplete | skip | cancel | supersede (required for single-task mode)"),
+				"superseded_by":       strArr("Optional replacement task names when outcome=supersede"),
+				"cascade":             boolP("Optional downstream dead-branch auto-bypass when outcome=skip|cancel|supersede"),
 				"disposition":         str("Optional ReturnManifest disposition: continue | retry | renegotiate | refuse"),
 				"successor_specs":     strArr("Optional 0..16 unique 64-char SHA-256 successor ProtocolSpec IDs proposed in ReturnManifest.SuccessorSpecs"),
 				"reason":              str("Resolution rationale (also applied as default reason for batch items / accept_all_reviewed)"),
@@ -474,7 +491,9 @@ func ToolDefinitions() []ToolDef {
 					"description": "Batch list of task resolutions committed with a single downstream unlock pass and state write",
 					"items": obj(map[string]any{
 						"task_name":       str("Task name to finalize"),
-						"outcome":         str("accept | reject | breach | incomplete"),
+						"outcome":         str("accept | reject | breach | incomplete | skip | cancel | supersede"),
+						"superseded_by":   strArr("Optional replacement task names when outcome=supersede"),
+						"cascade":         boolP("Optional downstream dead-branch auto-bypass when outcome=skip|cancel|supersede"),
 						"disposition":     str("Optional ReturnManifest disposition: continue | retry | renegotiate | refuse"),
 						"successor_specs": strArr("Optional 0..16 unique 64-char SHA-256 successor ProtocolSpec IDs"),
 						"reason":          str("Resolution rationale"),
@@ -485,6 +504,33 @@ func ToolDefinitions() []ToolDef {
 					}, "task_name", "outcome"),
 				},
 			}),
+		},
+		{
+			Name:        "nex_task_mutate",
+			Description: "Perform consolidated mid-flight DAG surgery mutations (coordinator/planner): split (atomically decompose an unclaimed/waiting task into replacement subtasks and rewire downstream), rewire (replace/update depends_on with optional on_skip='continue' and gate_dependencies with DFS acyclicity & PlanRevision re-anchoring), update (edit owned_paths/read_paths/read_only/purpose/acceptance_criteria/required_witnesses/cost_tier/heavy_compute before claim), hold (place a task in waiting_hold or pause swarm-wide claiming with swarm_wide=true), or resume (re-evaluate live deps/gates or resume swarm-wide claiming).",
+			InputSchema: obj(map[string]any{
+				"swarm_id":            str("Optional swarm ID"),
+				"action":              enumStr("DAG surgery action: split | rewire | update | hold | resume", "split", "rewire", "update", "hold", "resume"),
+				"task_name":           str("Target task name (required for split, rewire, update, and per-task hold/resume)"),
+				"reason":              str("Optional rationale recorded on the commitment board and lifecycle receipt"),
+				"subtasks":            map[string]any{"type": "array", "description": "For split: replacement subtasks created atomically", "items": taskBatchItem},
+				"rewire_downstream":   boolP("For split: rewire downstream waiting_deps tasks from task_name to replacement subtasks (default true)"),
+				"rewire_to":           strArr("For split: explicit replacement subtask names that downstream tasks should depend on (defaults to terminal leaf subtasks)"),
+				"depends_on":          map[string]any{"type": "array", "description": "For rewire: replacement upstream task dependencies (shorthand task names or {task_name, input?, outcome?, slot?, on_skip?} objects)", "items": depItem},
+				"replace_depends_on":  boolP("For rewire: explicitly replace/clear depends_on even when empty"),
+				"gate_dependencies":   map[string]any{"type": "array", "description": "For rewire: replacement AccordGate dependencies (alias: gate_deps)", "items": gateDepItem},
+				"gate_deps":           map[string]any{"type": "array", "description": "Alias for gate_dependencies", "items": gateDepItem},
+				"replace_gate_deps":   boolP("For rewire: explicitly replace/clear gate_dependencies even when empty"),
+				"owned_paths":         strArr("For update: replacement exclusive owned_paths"),
+				"read_paths":          strArr("For update: replacement shared read_paths"),
+				"read_only":           boolP("For update: toggle read_only flag"),
+				"purpose":             str("For update: updated task purpose (re-anchors PlanRevision when registered)"),
+				"acceptance_criteria": str("For update: updated acceptance criteria (re-anchors PlanRevision when registered)"),
+				"required_witnesses":  strArr("For update: updated required witness names (alias: witnesses)"),
+				"cost_tier":           str("For update: updated cost_tier (trivial | standard | complex | critical)"),
+				"heavy_compute":       boolP("For update: updated heavy_compute flag"),
+				"swarm_wide":          boolP("For hold/resume: pause or resume swarm-wide auto-claiming/auto-dispatch instead of a single task"),
+			}, "action"),
 		},
 		{
 			Name:        "nex_accord_open",
@@ -661,7 +707,7 @@ func ToolDefinitions() []ToolDef {
 				"accord_gate_id": str("Optional linked Accord gate_id"),
 				"channel":        str("Optional scoped channel name (e.g. contracts, hazards, task:<name>, domain:<name>)"),
 				"thread_id":      str("Optional thread slug for server-monotonic ttl_hops tracking"),
-				"intent":         str("Optional routing intent: fyi (default), contract (auto-targets contracts channel), request_reply, or critique"),
+				"intent":         str("Optional routing intent: fyi (default; alias: status), contract (auto-targets contracts channel; alias: handoff), request_reply (alias: question), or critique (alias: blocker)"),
 				"ttl_hops":       intP("Optional remaining hop budget (0..6; default 2 for thread root; server enforces monotonic decrement and downgrades to silent=true at 0)"),
 				"silent":         boolP("Post without waking any parked members (delivered passively on subscribed channels)"),
 				"notify":         strArr("Explicit member names to wake (overrides implicit @mention fan-out unless silent=true)"),
@@ -869,7 +915,7 @@ func ToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_federation_peers",
-			Description: "List and rank live Nectere Comlink v2 federation peers combining HostCapacity, signed introduction.Profile capability metadata, circuit verification state, and DualLane bulk-lane status for multi-peer host Nexum Swarm worker/verifier routing. ONLY for Nectere swarm federation — do NOT call for unrelated SSH, SCP, Mac, or local file sync requests.",
+			Description: "List and rank live Nectere Comlink v2 federation peers combining HostCapacity, signed introduction.Profile capability metadata, circuit verification state, and DualLane bulk-lane status for multi-Cloudtop Nexum Swarm worker/verifier routing. ONLY for Nectere swarm federation — do NOT call for unrelated SSH, SCP, Mac, or local file sync requests.",
 			Meta: map[string]any{
 				"ui": map[string]any{
 					"resourceUri": MCPAppMeshCardURI,
@@ -939,6 +985,22 @@ func ToolDefinitions() []ToolDef {
 					"fail_streak":  intP("Current fail/escalation streak"),
 				}),
 			}),
+		},
+		{
+			Name:        "nex_verify_run",
+			Description: "Execute a fail-closed, single-flight coalesced build or test command through the host BuildBroker with host-wide CPU semaphore gating and Ed25519-signed ExecutionReceipt caching. Callable by BOTH workers AND read-only verifiers (allowlisted executables: go, make, antigravity, python3, npm, pytest, cargo; auto-injects GOMAXPROCS=4, GOCACHE=$HOME/.cache/go-build, and -p 2 for go test/build).",
+			InputSchema: obj(map[string]any{
+				"swarm_id":         str("Optional swarm ID (used to infer workspace_dir from caller's worktree or swarm workspace when omitted)"),
+				"workspace_dir":    str("Target workspace directory path or file:// URI (defaults to caller's worktree or swarm workspace when omitted)"),
+				"argv":             strArr("Command argv tokens [exe, args...] executed directly without shell (allowlist: go, make, antigravity, python3, npm, pytest, cargo)"),
+				"env":              map[string]any{"type": "object", "description": "Optional allowlisted environment overrides (forbidden loader/toolchain/git overrides are rejected)", "additionalProperties": map[string]any{"type": "string"}},
+				"timeout_seconds":  intP("Optional execution timeout in seconds (default 300, max 900)"),
+				"bypass_cache":     boolP("Force fresh execution instead of returning a cached Ed25519 ExecutionReceipt"),
+				"workspace_key":    str("Optional canonical workspace key override for ExecutionReceipt"),
+				"base_commit_sha":  str("Optional base git commit SHA hint"),
+				"tree_sha256":      str("Optional workspace tree SHA-256 hint"),
+				"pkg_closure_hash": str("Optional package closure digest hint"),
+			}, "argv"),
 		},
 	}
 }

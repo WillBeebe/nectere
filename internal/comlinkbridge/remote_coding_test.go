@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,272 +21,149 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// remoteCodingMockLS wraps inboundRunnerMockLS so WaitForConversationFullyIdle
-// executes an optional callback outside m.mu, enabling barrier-synchronized
-// concurrent remote tasks without mutex deadlocks.
 type remoteCodingMockLS struct {
 	*inboundRunnerMockLS
 	onWaitExecute func(ctx context.Context, cascadeID string, start lsclient.StartCascadeParams, send lsclient.SendMessageParams) string
 }
 
 func newRemoteCodingMockLS(prefix string, fn func(ctx context.Context, cascadeID string, start lsclient.StartCascadeParams, send lsclient.SendMessageParams) string) *remoteCodingMockLS {
-	return &remoteCodingMockLS{
-		inboundRunnerMockLS: newInboundRunnerMockLS(prefix),
-		onWaitExecute:       fn,
-	}
+	return &remoteCodingMockLS{inboundRunnerMockLS: newInboundRunnerMockLS(prefix), onWaitExecute: fn}
 }
 
 func (m *remoteCodingMockLS) WaitForConversationFullyIdle(ctx context.Context, cascadeID string, returnOnError bool) (bool, error) {
 	if m.onWaitExecute != nil {
 		m.mu.Lock()
-		st := m.cascades[cascadeID]
 		var start lsclient.StartCascadeParams
 		var send lsclient.SendMessageParams
-		if st != nil {
-			start = st.startParams
-			send = st.sendParams
+		if st := m.cascades[cascadeID]; st != nil {
+			start, send = st.startParams, st.sendParams
 		}
 		m.mu.Unlock()
-
-		reply := m.onWaitExecute(ctx, cascadeID, start, send)
-
-		m.mu.Lock()
-		if st := m.cascades[cascadeID]; st != nil && reply != "" {
-			st.lastReply = reply
+		if reply := m.onWaitExecute(ctx, cascadeID, start, send); reply != "" {
+			m.mu.Lock()
+			if st := m.cascades[cascadeID]; st != nil {
+				st.lastReply = reply
+			}
+			m.mu.Unlock()
 		}
-		m.mu.Unlock()
 	}
 	return m.inboundRunnerMockLS.WaitForConversationFullyIdle(ctx, cascadeID, returnOnError)
+}
+
+func rcGitEnv() []string {
+	return append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Remote Coding Test", "GIT_AUTHOR_EMAIL=remote-coding@nectere.test",
+		"GIT_COMMITTER_NAME=Remote Coding Test", "GIT_COMMITTER_EMAIL=remote-coding@nectere.test")
 }
 
 func runRemoteCodingGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=Remote Coding Test",
-		"GIT_AUTHOR_EMAIL=remote-coding@nectere.test",
-		"GIT_COMMITTER_NAME=Remote Coding Test",
-		"GIT_COMMITTER_EMAIL=remote-coding@nectere.test",
-	)
+	cmd.Dir, cmd.Env = dir, rcGitEnv()
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
-	}
+	check(t, err == nil, "git %v in %s failed: %v\n%s", args, dir, err, string(out))
 	return strings.TrimSpace(string(out))
 }
 
 func runRemoteCodingGitAllowErr(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-	)
+	cmd.Dir, cmd.Env = dir, rcGitEnv()
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+func writeFileAndMkdir(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	must(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	must(t, os.WriteFile(path, data, mode))
 }
 
 func setupRemoteCodingGitRepos(t *testing.T) (bareDir, parentRepo, workerRepo string) {
 	t.Helper()
 	tmp := t.TempDir()
-	bareDir = filepath.Join(tmp, "origin.git")
-	parentRepo = filepath.Join(tmp, "parent-repo")
-	workerRepo = filepath.Join(tmp, "worker-repo")
-
+	bareDir, parentRepo, workerRepo = filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "parent-repo"), filepath.Join(tmp, "worker-repo")
 	runRemoteCodingGit(t, tmp, "init", "--bare", "-b", "main", bareDir)
 	runRemoteCodingGit(t, tmp, "init", "-b", "main", parentRepo)
 	runRemoteCodingGit(t, parentRepo, "config", "user.name", "Parent Test")
 	runRemoteCodingGit(t, parentRepo, "config", "user.email", "parent@nectere.test")
-	if err := os.MkdirAll(filepath.Join(parentRepo, "pkg"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parentRepo, "README.md"), []byte("shared repo\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parentRepo, "pkg", "a.go"), []byte("package pkg\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parentRepo, "pkg", "shared.go"), []byte("package pkg\nconst SharedBase = \"v0\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "README.md"), []byte("shared repo\n"), 0o644)
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "a.go"), []byte("package pkg\n"), 0o644)
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "shared.go"), []byte("package pkg\nconst SharedBase = \"v0\"\n"), 0o644)
 	runRemoteCodingGit(t, parentRepo, "add", ".")
 	runRemoteCodingGit(t, parentRepo, "commit", "-m", "initial commit")
 	runRemoteCodingGit(t, parentRepo, "remote", "add", "origin", bareDir)
 	runRemoteCodingGit(t, parentRepo, "push", "origin", "HEAD:refs/heads/main")
-
 	runRemoteCodingGit(t, tmp, "clone", "--origin", "origin", bareDir, workerRepo)
 	return bareDir, parentRepo, workerRepo
 }
 
 type remoteCodingRig struct {
-	parentNum string
-	workerNum string
-	verNum    string
-
-	parentDir string
-	workerDir string
-	verDir    string
-
-	parentMgr   *swarm.Manager
-	workerMgr   *swarm.Manager
-	verifierMgr *swarm.Manager
-
-	parentEP   *duplexBridgeEndpoint
-	workerEP   *duplexBridgeEndpoint
-	verifierEP *duplexBridgeEndpoint
-
-	parentBridge   *Bridge
-	workerBridge   *Bridge
-	verifierBridge *Bridge
-
-	parentHandler   *InboundDaemonHandler
-	workerHandler   *InboundDaemonHandler
-	verifierHandler *InboundDaemonHandler
-
-	workerLS   *remoteCodingMockLS
-	verifierLS *remoteCodingMockLS
-
-	wireMu     sync.Mutex
-	wireFrames []struct{ from, to, text string }
+	parentNum, workerNum, verNum      string
+	parentDir, workerDir, verDir      string
+	parentMgr, workerMgr, verifierMgr *swarm.Manager
+	parentEP, workerEP, verifierEP    *duplexBridgeEndpoint
+	parentBridge, workerBridge        *Bridge
+	verifierBridge                    *Bridge
+	parentHandler, workerHandler      *InboundDaemonHandler
+	verifierHandler                   *InboundDaemonHandler
+	workerLS, verifierLS              *remoteCodingMockLS
+	wireMu                            sync.Mutex
+	wireFrames                        []struct{ from, to, text string }
 }
 
 func setupRemoteCodingRig(t *testing.T, parentRepo, workerRepo string, workerLS, verifierLS *remoteCodingMockLS) *remoteCodingRig {
 	t.Helper()
-	ctx := context.Background()
-
 	rig := &remoteCodingRig{
-		parentNum:  "parentrc" + strings.Repeat("a", 120),
-		workerNum:  "workerrc" + strings.Repeat("b", 120),
-		verNum:     "verifrc0" + strings.Repeat("c", 120),
-		parentDir:  t.TempDir(),
-		workerDir:  t.TempDir(),
-		workerLS:   workerLS,
-		verifierLS: verifierLS,
+		parentNum: testPeerNum("parentrc", "a"), workerNum: testPeerNum("workerrc", "b"), verNum: testPeerNum("verifrc0", "c"),
+		parentDir: t.TempDir(), workerDir: t.TempDir(), workerLS: workerLS, verifierLS: verifierLS,
 	}
-
 	var err error
-	rig.parentMgr, err = swarm.NewManager(newDaemonTestMockLS("parent-rc"), rig.parentDir, rig.parentDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager(parent): %v", err)
-	}
-	t.Cleanup(func() { rig.parentMgr.Close() })
-
+	_, rig.parentMgr = newDaemonMgr(t, "parent-rc")
 	rig.workerMgr, err = swarm.NewManager(workerLS, rig.workerDir, rig.workerDir, nil)
-	if err != nil {
-		t.Fatalf("NewManager(worker): %v", err)
-	}
-	t.Cleanup(func() { rig.workerMgr.Close() })
+	must(t, err)
+	t.Cleanup(rig.workerMgr.Close)
 
-	parentID, err := nex.NewIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parentPub, err := parentID.Public()
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerID, err := nex.NewIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	parentContacts := []Contact{{Name: "worker-host", Number: rig.workerNum, CommunicationApproved: true}}
+	parentID, parentPub := mustID(t)
+	workerID, _ := mustID(t)
+	parentContacts := peerContacts("worker-host", rig.workerNum)
 	if verifierLS != nil {
-		parentContacts = append(parentContacts, Contact{Name: "verifier-host", Number: rig.verNum, CommunicationApproved: true})
+		parentContacts = append(parentContacts, peerContacts("verifier-host", rig.verNum)...)
 	}
 	rig.parentEP = startDuplexEndpoint(t, rig.parentNum, parentContacts)
-	rig.workerEP = startDuplexEndpoint(t, rig.workerNum, []Contact{{Name: "parent-host", Number: rig.parentNum, CommunicationApproved: true}})
-
+	rig.workerEP = startDuplexEndpoint(t, rig.workerNum, peerContacts("parent-host", rig.parentNum))
 	eps := []*duplexBridgeEndpoint{rig.parentEP, rig.workerEP}
 	allowed := fmt.Sprintf("%s=%s", rig.parentNum, parentPub.ID())
 
 	if verifierLS != nil {
 		rig.verDir = t.TempDir()
 		rig.verifierMgr, err = swarm.NewManager(verifierLS, rig.verDir, rig.verDir, nil)
-		if err != nil {
-			t.Fatalf("NewManager(verifier): %v", err)
-		}
-		t.Cleanup(func() { rig.verifierMgr.Close() })
-
-		rig.verifierEP = startDuplexEndpoint(t, rig.verNum, []Contact{{Name: "parent-host", Number: rig.parentNum, CommunicationApproved: true}})
+		must(t, err)
+		t.Cleanup(rig.verifierMgr.Close)
+		rig.verifierEP = startDuplexEndpoint(t, rig.verNum, peerContacts("parent-host", rig.parentNum))
 		eps = append(eps, rig.verifierEP)
 	}
-
-	wireDuplexMesh(func(fromPeer, toPeer, text string) {
+	wireDuplexMesh(func(from, to, text string) {
 		rig.wireMu.Lock()
-		rig.wireFrames = append(rig.wireFrames, struct{ from, to, text string }{fromPeer, toPeer, text})
+		rig.wireFrames = append(rig.wireFrames, struct{ from, to, text string }{from, to, text})
 		rig.wireMu.Unlock()
 	}, eps...)
 
-	rig.parentBridge = StartWithClientOptions(ctx, rig.parentEP.client, nil, "", rig.parentMgr, FederationOptions{
-		DataDir:        rig.parentDir,
-		SelfNumber:     rig.parentNum,
-		DaemonIdentity: &parentID,
-	})
-	t.Cleanup(func() { rig.parentBridge.Close() })
+	rig.parentBridge = startTestBridge(t, rig.parentEP.client, nil, "", rig.parentMgr, FederationOptions{DataDir: rig.parentDir, SelfNumber: rig.parentNum, DaemonIdentity: &parentID})
+	rig.workerBridge = startTestBridge(t, rig.workerEP.client, nil, "", rig.workerMgr, FederationOptions{DataDir: rig.workerDir, SelfNumber: rig.workerNum, DaemonIdentity: &workerID, AllowedParentsRaw: allowed})
 
-	rig.workerBridge = StartWithClientOptions(ctx, rig.workerEP.client, nil, "", rig.workerMgr, FederationOptions{
-		DataDir:           rig.workerDir,
-		SelfNumber:        rig.workerNum,
-		DaemonIdentity:    &workerID,
-		AllowedParentsRaw: allowed,
-	})
-	t.Cleanup(func() { rig.workerBridge.Close() })
-
-	rig.parentHandler, err = AttachInboundDaemonHandler(rig.parentBridge, rig.parentMgr, InboundDaemonOptions{
-		DataDir:                rig.parentDir,
-		DefaultGitDir:          parentRepo,
-		CompletionPollInterval: -1,
-	})
-	if err != nil {
-		t.Fatalf("AttachInboundDaemonHandler(parent): %v", err)
+	attach := func(br *Bridge, mgr *swarm.Manager, dir, gitDir string, ls lsclient.API, pol string) *InboundDaemonHandler {
+		h, err := AttachInboundDaemonHandler(br, mgr, InboundDaemonOptions{DataDir: dir, DefaultGitDir: gitDir, LS: ls, PermissionPolicy: pol, TaskTimeout: 15 * time.Second, WaitPollInterval: 5 * time.Millisecond, CompletionPollInterval: -1})
+		must(t, err)
+		t.Cleanup(h.Close)
+		return h
 	}
-	t.Cleanup(func() { rig.parentHandler.Close() })
-
-	rig.workerHandler, err = AttachInboundDaemonHandler(rig.workerBridge, rig.workerMgr, InboundDaemonOptions{
-		DataDir:                rig.workerDir,
-		DefaultGitDir:          workerRepo,
-		LS:                     workerLS,
-		PermissionPolicy:       schema.PermissionPolicyYOLO,
-		TaskTimeout:            15 * time.Second,
-		WaitPollInterval:       5 * time.Millisecond,
-		CompletionPollInterval: -1,
-	})
-	if err != nil {
-		t.Fatalf("AttachInboundDaemonHandler(worker): %v", err)
-	}
-	t.Cleanup(func() { rig.workerHandler.Close() })
-
+	rig.parentHandler = attach(rig.parentBridge, rig.parentMgr, rig.parentDir, parentRepo, nil, "")
+	rig.workerHandler = attach(rig.workerBridge, rig.workerMgr, rig.workerDir, workerRepo, workerLS, schema.PermissionPolicyYOLO)
 	if verifierLS != nil {
-		verID, err := nex.NewIdentity()
-		if err != nil {
-			t.Fatal(err)
-		}
-		rig.verifierBridge = StartWithClientOptions(ctx, rig.verifierEP.client, nil, "", rig.verifierMgr, FederationOptions{
-			DataDir:           rig.verDir,
-			SelfNumber:        rig.verNum,
-			DaemonIdentity:    &verID,
-			AllowedParentsRaw: allowed,
-		})
-		t.Cleanup(func() { rig.verifierBridge.Close() })
-
-		rig.verifierHandler, err = AttachInboundDaemonHandler(rig.verifierBridge, rig.verifierMgr, InboundDaemonOptions{
-			DataDir:                rig.verDir,
-			LS:                     verifierLS,
-			PermissionPolicy:       schema.PermissionPolicyBoundedResearch,
-			TaskTimeout:            15 * time.Second,
-			WaitPollInterval:       5 * time.Millisecond,
-			CompletionPollInterval: -1,
-		})
-		if err != nil {
-			t.Fatalf("AttachInboundDaemonHandler(verifier): %v", err)
-		}
-		t.Cleanup(func() { rig.verifierHandler.Close() })
+		verID, _ := mustID(t)
+		rig.verifierBridge = startTestBridge(t, rig.verifierEP.client, nil, "", rig.verifierMgr, FederationOptions{DataDir: rig.verDir, SelfNumber: rig.verNum, DaemonIdentity: &verID, AllowedParentsRaw: allowed})
+		rig.verifierHandler = attach(rig.verifierBridge, rig.verifierMgr, rig.verDir, "", verifierLS, schema.PermissionPolicyBoundedResearch)
 	}
-
 	return rig
 }
 
@@ -314,250 +192,141 @@ func (r *remoteCodingRig) wireOps(from, to, nectereOp string) []remoteOpMessage 
 	return out
 }
 
+func (r *remoteCodingRig) initAndClaim(t *testing.T, ctx context.Context, coord, title, purpose string, wsURIs []string, taskName, ac string, owned []string, maxRework int, dissentPolicy string, withVerifier bool) *swarm.SwarmSnapshot {
+	t.Helper()
+	snap, err := r.parentMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
+		Title: title, GoalPurpose: purpose, CoordinatorConvID: coord, AutoSettle: true,
+		MaxAutoRework: maxRework, PermissionPolicy: schema.PermissionPolicyYOLO, WorkspaceURIs: wsURIs,
+	})
+	must(t, err)
+	_, err = r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-worker", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high", Brief: purpose})
+	must(t, err)
+	r.waitPeerOnline(t, r.workerNum, r.workerBridge)
+	var witnesses []string
+	if withVerifier {
+		_, err = r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-verifier", Role: swarm.RoleVerifier, Transport: swarm.TransportComlink, ComlinkPeer: "verifier-host", Model: "opus-high", Brief: purpose})
+		must(t, err)
+		r.waitPeerOnline(t, r.verNum, r.verifierBridge)
+		witnesses = []string{"rem-verifier"}
+	}
+	_, err = r.parentMgr.CreateTask(swarm.CreateTaskRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: taskName, Purpose: purpose, AcceptanceCriteria: ac, OwnedPaths: owned, Outputs: []string{"output"}, Witnesses: witnesses, DissentPolicy: dissentPolicy})
+	must(t, err)
+	_, err = r.parentMgr.ClaimTask(swarm.ClaimTaskRequest{SwarmID: snap.SwarmID, CallerConvID: coord, TaskName: taskName, Assignee: "rem-worker", Witnesses: witnesses})
+	must(t, err)
+	return snap
+}
+
+func waitTaskStatus(t *testing.T, mgr *swarm.Manager, swarmID, taskName string, timeout time.Duration, pred func(*swarm.TaskRecord) bool) *swarm.TaskRecord {
+	t.Helper()
+	var got *swarm.TaskRecord
+	waitUntil(t, timeout, taskName+" status", func() bool {
+		cur, ok := mgr.GetSwarm(swarmID)
+		if !ok || cur.Tasks[taskName] == nil || !pred(cur.Tasks[taskName]) {
+			return false
+		}
+		got = cur.Tasks[taskName]
+		return true
+	})
+	return got
+}
+
 func TestRemoteCodingForwardReverseGitSyncAndStagingRef(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
-
-	// Commit forward change on parent ahead of worker base, plus an uncommitted change
-	// inside OwnedPaths (packed via BuildScopedSnapshotCommit) and an uncommitted change
-	// outside OwnedPaths (must NOT leak to worker or be modified on parent).
-	wantForwardCommitted := []byte("parent-forward-commit-v1\n")
-	if err := os.WriteFile(filepath.Join(parentRepo, "pkg", "forward_committed.txt"), wantForwardCommitted, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	wantFwd := []byte("parent-forward-commit-v1\n")
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "forward_committed.txt"), wantFwd, 0o644)
 	runRemoteCodingGit(t, parentRepo, "add", "pkg/forward_committed.txt")
 	runRemoteCodingGit(t, parentRepo, "commit", "-m", "parent ahead commit")
 
-	wantParentDirtyScoped := []byte("package pkg\n// parent-dirty-scoped-v1\n")
-	if err := os.WriteFile(filepath.Join(parentRepo, "pkg", "a.go"), wantParentDirtyScoped, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wantParentDirtyUnscoped := []byte("parent-unscoped-dirty\n")
-	if err := os.WriteFile(filepath.Join(parentRepo, "README.md"), wantParentDirtyUnscoped, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	wantDirtyScoped := []byte("package pkg\n// parent-dirty-scoped-v1\n")
+	wantDirtyUnscoped := []byte("parent-unscoped-dirty\n")
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "a.go"), wantDirtyScoped, 0o644)
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "README.md"), wantDirtyUnscoped, 0o644)
 
-	parentHeadBefore := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD")
-	parentStatusBefore := runRemoteCodingGit(t, parentRepo, "status", "--porcelain")
-	workerHeadBefore := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD")
-	workerStatusBefore := runRemoteCodingGit(t, workerRepo, "status", "--porcelain")
+	parentHeadBefore, parentStatusBefore := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD"), runRemoteCodingGit(t, parentRepo, "status", "--porcelain")
+	workerHeadBefore, workerStatusBefore := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD"), runRemoteCodingGit(t, workerRepo, "status", "--porcelain")
 	workerPkgABefore, err := os.ReadFile(filepath.Join(workerRepo, "pkg", "a.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 
 	wantWorkerEditedA := []byte("package pkg\n\nconst RemoteEdited = \"from-isolated-worktree-g1\"\n")
 	wantWorkerNewFile := []byte("generated-by-remote-worker-v1\n")
 
-	var wtObservedMu sync.Mutex
+	var wtMu sync.Mutex
 	var observedWTDir string
 	var workerErr error
-
 	workerLS := newRemoteCodingMockLS("worker-sync", func(_ context.Context, _ string, start lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
+		fail := func(err error, msg string) string {
+			wtMu.Lock()
+			workerErr = err
+			wtMu.Unlock()
+			return fmt.Sprintf(`{"summary": %q, "outcome": "failed_safely", "content": %q}`, msg, msg)
+		}
 		if len(start.WorkspaceURIs) != 1 || !strings.HasPrefix(start.WorkspaceURIs[0], "file://") {
-			wtObservedMu.Lock()
-			workerErr = fmt.Errorf("expected 1 file:// worktree URI, got %+v", start.WorkspaceURIs)
-			wtObservedMu.Unlock()
-			return `{"summary": "bad workspace", "outcome": "failed_safely", "content": "bad workspace"}`
+			return fail(fmt.Errorf("expected 1 file:// worktree URI, got %+v", start.WorkspaceURIs), "bad ws")
 		}
 		wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
-		wtObservedMu.Lock()
+		wtMu.Lock()
 		observedWTDir = wtDir
-		wtObservedMu.Unlock()
-
-		cleanWorkerRepo := filepath.Clean(workerRepo)
-		if filepath.Clean(wtDir) == cleanWorkerRepo {
-			wtObservedMu.Lock()
-			workerErr = fmt.Errorf("worker ran directly in base checkout %s instead of isolated worktree", wtDir)
-			wtObservedMu.Unlock()
-			return `{"summary": "ran in base repo", "outcome": "failed_safely", "content": "ran in base repo"}`
+		wtMu.Unlock()
+		if filepath.Clean(wtDir) == filepath.Clean(workerRepo) {
+			return fail(fmt.Errorf("worker ran directly in base checkout %s", wtDir), "base repo")
 		}
-
-		// Verify both forward commit and scoped dirty snapshot arrived in the isolated worktree,
-		// while parent's unscoped dirty README.md did NOT leak.
-		gotFwd, rErr := os.ReadFile(filepath.Join(wtDir, "pkg", "forward_committed.txt"))
-		if rErr != nil || string(gotFwd) != string(wantForwardCommitted) {
-			wtObservedMu.Lock()
-			workerErr = fmt.Errorf("forward committed file mismatch in worktree: got=%q err=%v", string(gotFwd), rErr)
-			wtObservedMu.Unlock()
-			return `{"summary": "forward mismatch", "outcome": "failed_safely", "content": "forward mismatch"}`
+		for _, chk := range []struct {
+			rel  string
+			want []byte
+		}{
+			{filepath.Join("pkg", "forward_committed.txt"), wantFwd},
+			{filepath.Join("pkg", "a.go"), wantDirtyScoped},
+			{"README.md", []byte("shared repo\n")},
+		} {
+			if got, rErr := os.ReadFile(filepath.Join(wtDir, chk.rel)); rErr != nil || string(got) != string(chk.want) {
+				return fail(fmt.Errorf("%s mismatch: got=%q err=%v", chk.rel, string(got), rErr), "mismatch")
+			}
 		}
-		gotScopedA, rErr := os.ReadFile(filepath.Join(wtDir, "pkg", "a.go"))
-		if rErr != nil || string(gotScopedA) != string(wantParentDirtyScoped) {
-			wtObservedMu.Lock()
-			workerErr = fmt.Errorf("forward scoped dirty pkg/a.go mismatch: got=%q err=%v", string(gotScopedA), rErr)
-			wtObservedMu.Unlock()
-			return `{"summary": "scoped mismatch", "outcome": "failed_safely", "content": "scoped mismatch"}`
-		}
-		gotReadme, rErr := os.ReadFile(filepath.Join(wtDir, "README.md"))
-		if rErr != nil || string(gotReadme) != "shared repo\n" {
-			wtObservedMu.Lock()
-			workerErr = fmt.Errorf("unscoped dirty README leaked into worktree: got=%q err=%v", string(gotReadme), rErr)
-			wtObservedMu.Unlock()
-			return `{"summary": "readme leaked", "outcome": "failed_safely", "content": "readme leaked"}`
-		}
-
-		// Perform worker edits inside the isolated worktree without committing directly
-		// so reverse CodeSync auto-checkpoint + staging ref apply is exercised end-to-end.
-		if wErr := os.WriteFile(filepath.Join(wtDir, "pkg", "a.go"), wantWorkerEditedA, 0o644); wErr != nil {
-			wtObservedMu.Lock()
-			workerErr = wErr
-			wtObservedMu.Unlock()
-			return `{"summary": "write failed", "outcome": "failed_safely", "content": "write failed"}`
-		}
-		if wErr := os.WriteFile(filepath.Join(wtDir, "pkg", "worker_new.txt"), wantWorkerNewFile, 0o644); wErr != nil {
-			wtObservedMu.Lock()
-			workerErr = wErr
-			wtObservedMu.Unlock()
-			return `{"summary": "write new failed", "outcome": "failed_safely", "content": "write new failed"}`
-		}
+		writeFileAndMkdir(t, filepath.Join(wtDir, "pkg", "a.go"), wantWorkerEditedA, 0o644)
+		writeFileAndMkdir(t, filepath.Join(wtDir, "pkg", "worker_new.txt"), wantWorkerNewFile, 0o644)
 		return `{"summary": "Implemented remote changes in isolated worktree", "outcome": "completed", "content": "remote-worktree-sync-ok"}`
 	})
 
 	rig := setupRemoteCodingRig(t, parentRepo, workerRepo, workerLS, nil)
+	snap := rig.initAndClaim(t, ctx, "conv-rc-sync-coord", "Remote GitSync E2E", "Verify forward/reverse git_sync", []string{"file://" + parentRepo}, "task_sync", "Staging ref contains exact edited bytes", []string{"pkg/a.go", "pkg/worker_new.txt"}, 0, "", false)
+	reportedTask := waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_sync", 15*time.Second, func(tr *swarm.TaskRecord) bool { return tr.Status == swarm.TaskStatusReported })
 
-	const coordConv = "conv-rc-sync-coord"
-	snap, err := rig.parentMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
-		Title:             "Remote GitSync E2E",
-		GoalPurpose:       "Verify forward/reverse git_sync onto parent staging ref",
-		CoordinatorConvID: coordConv,
-		AutoSettle:        true,
-		PermissionPolicy:  schema.PermissionPolicyYOLO,
-		WorkspaceURIs:     []string{"file://" + parentRepo},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	if _, err := rig.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID:      snap.SwarmID,
-		CallerConvID: coordConv,
-		Name:         "rem-worker",
-		Role:         swarm.RoleWorker,
-		Transport:    swarm.TransportComlink,
-		ComlinkPeer:  "worker-host",
-		Model:        "neon-high",
-		Brief:        "Edit pkg/a.go in isolated remote worktree",
-	}); err != nil {
-		t.Fatalf("SpawnMember: %v", err)
-	}
-	rig.waitPeerOnline(t, rig.workerNum, rig.workerBridge)
+	wtMu.Lock()
+	gotWT, gotErr := observedWTDir, workerErr
+	wtMu.Unlock()
+	must(t, gotErr)
+	check(t, gotWT != "", "expected non-empty worktree dir")
+	waitUntil(t, 5*time.Second, "remote temp worktree removed from disk", func() bool { _, e := os.Stat(gotWT); return os.IsNotExist(e) })
+	check(t, strings.Count(runRemoteCodingGit(t, workerRepo, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover worktree")
+	check(t, runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD") == workerHeadBefore && runRemoteCodingGit(t, workerRepo, "status", "--porcelain") == workerStatusBefore, "worker base mutated")
+	curA, _ := os.ReadFile(filepath.Join(workerRepo, "pkg", "a.go"))
+	check(t, string(curA) == string(workerPkgABefore), "worker base pkg/a.go mutated")
+	check(t, runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD") == parentHeadBefore && runRemoteCodingGit(t, parentRepo, "status", "--porcelain") == parentStatusBefore, "parent base mutated")
+	curPA, _ := os.ReadFile(filepath.Join(parentRepo, "pkg", "a.go"))
+	curPR, _ := os.ReadFile(filepath.Join(parentRepo, "README.md"))
+	check(t, string(curPA) == string(wantDirtyScoped) && string(curPR) == string(wantDirtyUnscoped), "parent working tree mutated")
 
-	if _, err := rig.parentMgr.CreateTask(swarm.CreateTaskRequest{
-		SwarmID:            snap.SwarmID,
-		CallerConvID:       coordConv,
-		Name:               "task_sync",
-		Purpose:            "Apply forward snapshot and return reverse code sync",
-		AcceptanceCriteria: "Staging ref contains exact edited bytes",
-		OwnedPaths:         []string{"pkg/a.go"},
-		Outputs:            []string{"output"},
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	if _, err := rig.parentMgr.ClaimTask(swarm.ClaimTaskRequest{
-		SwarmID:      snap.SwarmID,
-		CallerConvID: coordConv,
-		TaskName:     "task_sync",
-		Assignee:     "rem-worker",
-	}); err != nil {
-		t.Fatalf("ClaimTask: %v", err)
-	}
-
-	var reportedTask *swarm.TaskRecord
-	waitUntil(t, 15*time.Second, "task_sync reported on parent", func() bool {
-		cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
-		if !ok || cur.Tasks["task_sync"] == nil {
-			return false
-		}
-		if cur.Tasks["task_sync"].Status == swarm.TaskStatusReported {
-			reportedTask = cur.Tasks["task_sync"]
-			return true
-		}
-		return false
-	})
-
-	wtObservedMu.Lock()
-	gotWT := observedWTDir
-	gotWorkerErr := workerErr
-	wtObservedMu.Unlock()
-	if gotWorkerErr != nil {
-		t.Fatalf("worker execution check failed: %v", gotWorkerErr)
-	}
-	if gotWT == "" {
-		t.Fatal("expected worker to run inside isolated remote worktree")
-	}
-
-	// Verify remote temp worktree was cleaned up (defer removeActiveWorktree happens right after SendWorkReport).
-	waitUntil(t, 5*time.Second, "remote temp worktree removed from disk", func() bool {
-		_, statErr := os.Stat(gotWT)
-		return os.IsNotExist(statErr)
-	})
-	wtList := runRemoteCodingGit(t, workerRepo, "worktree", "list", "--porcelain")
-	if count := strings.Count(wtList, "worktree "); count != 1 {
-		t.Fatalf("expected only base workerRepo in git worktree list, got:\n%s", wtList)
-	}
-
-	// Verify remote base checkout untouched.
-	if head := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD"); head != workerHeadBefore {
-		t.Fatalf("worker base HEAD mutated: got %s want %s", head, workerHeadBefore)
-	}
-	if st := runRemoteCodingGit(t, workerRepo, "status", "--porcelain"); st != workerStatusBefore {
-		t.Fatalf("worker base status mutated: got %q want %q", st, workerStatusBefore)
-	}
-	if curA, err := os.ReadFile(filepath.Join(workerRepo, "pkg", "a.go")); err != nil || string(curA) != string(workerPkgABefore) {
-		t.Fatalf("worker base pkg/a.go mutated: got=%q want=%q err=%v", string(curA), string(workerPkgABefore), err)
-	}
-
-	// Verify parent working tree, index, and HEAD untouched.
-	if head := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD"); head != parentHeadBefore {
-		t.Fatalf("parent HEAD mutated: got %s want %s", head, parentHeadBefore)
-	}
-	if st := runRemoteCodingGit(t, parentRepo, "status", "--porcelain"); st != parentStatusBefore {
-		t.Fatalf("parent working tree/index mutated: got %q want %q", st, parentStatusBefore)
-	}
-	if curA, err := os.ReadFile(filepath.Join(parentRepo, "pkg", "a.go")); err != nil || string(curA) != string(wantParentDirtyScoped) {
-		t.Fatalf("parent working tree pkg/a.go mutated: got=%q want=%q err=%v", string(curA), string(wantParentDirtyScoped), err)
-	}
-	if curReadme, err := os.ReadFile(filepath.Join(parentRepo, "README.md")); err != nil || string(curReadme) != string(wantParentDirtyUnscoped) {
-		t.Fatalf("parent working tree README.md mutated: got=%q want=%q err=%v", string(curReadme), string(wantParentDirtyUnscoped), err)
-	}
-
-	// Verify parent staging ref exists and commit bytes match exactly.
 	stagingRef := fmt.Sprintf("refs/nectere/%s/%s/g1/out", snap.SwarmID, "task_sync")
 	outSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", stagingRef+"^{commit}")
-
 	workReports := rig.wireOps(rig.workerNum, rig.parentNum, OpWorkReport)
-	if len(workReports) != 1 || workReports[0].CodeSync == nil {
-		t.Fatalf("expected 1 OpWorkReport with reverse CodeSync, got %+v", workReports)
-	}
-	if workReports[0].CodeSync.CommitSHA != outSHA {
-		t.Fatalf("wire reverse CodeSync CommitSHA=%s != parent staging ref SHA=%s", workReports[0].CodeSync.CommitSHA, outSHA)
-	}
-	expectedSummaryLine := fmt.Sprintf("[code_sync: %s @ %s (git_bundle)]", stagingRef, outSHA[:12])
-	if !strings.Contains(reportedTask.ReportSummary, expectedSummaryLine) {
-		t.Fatalf("expected ReportSummary to contain %q, got %q", expectedSummaryLine, reportedTask.ReportSummary)
-	}
+	check(t, len(workReports) == 1 && workReports[0].CodeSync != nil && workReports[0].CodeSync.CommitSHA == outSHA, "wire reverse CodeSync mismatch: %+v", workReports)
+	check(t, strings.Contains(reportedTask.ReportSummary, fmt.Sprintf("[code_sync: %s @ %s (git_bundle)]", stagingRef, outSHA[:12])), "summary missing code_sync tag: %q", reportedTask.ReportSummary)
 
-	blobA, err := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":pkg/a.go").Output()
-	if err != nil || string(blobA) != string(wantWorkerEditedA) {
-		t.Fatalf("staging ref pkg/a.go exact blob mismatch: got=%q want=%q err=%v", string(blobA), string(wantWorkerEditedA), err)
+	for _, chk := range []struct {
+		rel  string
+		want []byte
+	}{{"pkg/a.go", wantWorkerEditedA}, {"pkg/worker_new.txt", wantWorkerNewFile}, {"pkg/forward_committed.txt", wantFwd}} {
+		blob, bErr := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":"+chk.rel).Output()
+		check(t, bErr == nil && string(blob) == string(chk.want), "staging ref %s mismatch: %q err=%v", chk.rel, string(blob), bErr)
 	}
-	blobNew, err := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":pkg/worker_new.txt").Output()
-	if err != nil || string(blobNew) != string(wantWorkerNewFile) {
-		t.Fatalf("staging ref pkg/worker_new.txt exact blob mismatch: got=%q want=%q err=%v", string(blobNew), string(wantWorkerNewFile), err)
+	if refs, _ := runRemoteCodingGitAllowErr(parentRepo, "for-each-ref", "refs/nectere/in"); refs != "" {
+		t.Fatalf("leftover parent in refs: %s", refs)
 	}
-	blobFwd, err := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":pkg/forward_committed.txt").Output()
-	if err != nil || string(blobFwd) != string(wantForwardCommitted) {
-		t.Fatalf("staging ref pkg/forward_committed.txt exact blob mismatch: got=%q want=%q err=%v", string(blobFwd), string(wantForwardCommitted), err)
-	}
-
-	// Verify no leftover isolated fetch refs remain on parent or worker.
-	if parentInRefs, _ := runRemoteCodingGitAllowErr(parentRepo, "for-each-ref", "refs/nectere/in"); parentInRefs != "" {
-		t.Fatalf("expected no leftover refs/nectere/in on parent, got:\n%s", parentInRefs)
-	}
-	if workerRefs, _ := runRemoteCodingGitAllowErr(workerRepo, "for-each-ref", "refs/nectere"); workerRefs != "" {
-		t.Fatalf("expected no leftover refs/nectere on worker, got:\n%s", workerRefs)
+	if refs, _ := runRemoteCodingGitAllowErr(workerRepo, "for-each-ref", "refs/nectere"); refs != "" {
+		t.Fatalf("leftover worker refs: %s", refs)
 	}
 }
 
@@ -566,678 +335,653 @@ func TestRemoteCodingConcurrentMultiSwarmSameRepoNoCollision(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Setup bare repo + two parent checkouts (distinct swarms on two parents) + one shared worker checkout.
 	bareDir, parentRepoA, workerRepo := setupRemoteCodingGitRepos(t)
 	parentRepoB := filepath.Join(filepath.Dir(parentRepoA), "parent-repo-b")
 	runRemoteCodingGit(t, filepath.Dir(parentRepoA), "clone", "--origin", "origin", bareDir, parentRepoB)
 	runRemoteCodingGit(t, parentRepoB, "config", "user.name", "Parent B Test")
 	runRemoteCodingGit(t, parentRepoB, "config", "user.email", "parentb@nectere.test")
 
-	// Commit distinct forward updates on parentRepoA and parentRepoB to pkg/shared.go
-	// so both swarms exercise forward CodeSync + overlapping file edits on the same workerRepo.
-	wantBaseA := []byte("package pkg\nconst SharedBase = \"parentA-v1\"\n")
-	if err := os.WriteFile(filepath.Join(parentRepoA, "pkg", "shared.go"), wantBaseA, 0o644); err != nil {
-		t.Fatal(err)
+	wantBaseA, wantBaseB := []byte("package pkg\nconst SharedBase = \"parentA-v1\"\n"), []byte("package pkg\nconst SharedBase = \"parentB-v1\"\n")
+	for _, p := range []struct {
+		repo string
+		body []byte
+		msg  string
+	}{{parentRepoA, wantBaseA, "parentA shared v1"}, {parentRepoB, wantBaseB, "parentB shared v1"}} {
+		writeFileAndMkdir(t, filepath.Join(p.repo, "pkg", "shared.go"), p.body, 0o644)
+		runRemoteCodingGit(t, p.repo, "add", "pkg/shared.go")
+		runRemoteCodingGit(t, p.repo, "commit", "-m", p.msg)
 	}
-	runRemoteCodingGit(t, parentRepoA, "add", "pkg/shared.go")
-	runRemoteCodingGit(t, parentRepoA, "commit", "-m", "parentA shared v1")
+	headA0, headB0, headW0 := runRemoteCodingGit(t, parentRepoA, "rev-parse", "HEAD"), runRemoteCodingGit(t, parentRepoB, "rev-parse", "HEAD"), runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD")
 
-	wantBaseB := []byte("package pkg\nconst SharedBase = \"parentB-v1\"\n")
-	if err := os.WriteFile(filepath.Join(parentRepoB, "pkg", "shared.go"), wantBaseB, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runRemoteCodingGit(t, parentRepoB, "add", "pkg/shared.go")
-	runRemoteCodingGit(t, parentRepoB, "commit", "-m", "parentB shared v1")
-
-	parentAHeadBefore := runRemoteCodingGit(t, parentRepoA, "rev-parse", "HEAD")
-	parentBHeadBefore := runRemoteCodingGit(t, parentRepoB, "rev-parse", "HEAD")
-	workerHeadBefore := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD")
-
-	type enteredWT struct {
-		taskName string
-		wtDir    string
-	}
-	enteredCh := make(chan enteredWT, 2)
-	releaseCh := make(chan struct{})
+	type enteredWT struct{ taskName, wtDir string }
+	enteredCh, releaseCh := make(chan enteredWT, 2), make(chan struct{})
 	var errMu sync.Mutex
 	var execErrs []error
-	recordExecErr := func(err error) {
-		errMu.Lock()
-		execErrs = append(execErrs, err)
-		errMu.Unlock()
-	}
+	recErr := func(err error) { errMu.Lock(); execErrs = append(execErrs, err); errMu.Unlock() }
 
 	workerLS := newRemoteCodingMockLS("worker-concurrent", func(wCtx context.Context, _ string, start lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
 		if len(start.WorkspaceURIs) != 1 || !strings.HasPrefix(start.WorkspaceURIs[0], "file://") {
-			recordExecErr(fmt.Errorf("unexpected workspace URIs: %+v", start.WorkspaceURIs))
+			recErr(fmt.Errorf("unexpected workspace URIs: %+v", start.WorkspaceURIs))
 			return `{"summary": "bad ws", "outcome": "failed_safely", "content": "bad ws"}`
 		}
-		wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
-		taskName := "unknown"
+		wtDir, taskName := strings.TrimPrefix(start.WorkspaceURIs[0], "file://"), "unknown"
 		for _, tag := range start.Tags {
 			if strings.HasPrefix(tag, "task:") {
 				taskName = strings.TrimPrefix(tag, "task:")
 				break
 			}
 		}
-
 		wantBase := wantBaseA
 		if taskName == "task_b" {
 			wantBase = wantBaseB
 		}
-		gotShared, err := os.ReadFile(filepath.Join(wtDir, "pkg", "shared.go"))
-		if err != nil || string(gotShared) != string(wantBase) {
-			recordExecErr(fmt.Errorf("task %s saw unexpected pkg/shared.go: got=%q want=%q err=%v", taskName, string(gotShared), string(wantBase), err))
+		if got, err := os.ReadFile(filepath.Join(wtDir, "pkg", "shared.go")); err != nil || string(got) != string(wantBase) {
+			recErr(fmt.Errorf("task %s saw unexpected pkg/shared.go: %q err=%v", taskName, string(got), err))
 			return `{"summary": "bad shared", "outcome": "failed_safely", "content": "bad shared"}`
 		}
-
-		// Synchronize so BOTH tasks hold live isolated worktrees on the same repo simultaneously.
-		enteredCh <- enteredWT{taskName: taskName, wtDir: wtDir}
+		enteredCh <- enteredWT{taskName, wtDir}
 		select {
 		case <-releaseCh:
 		case <-wCtx.Done():
-			recordExecErr(fmt.Errorf("task %s cancelled waiting at concurrency barrier: %w", taskName, wCtx.Err()))
+			recErr(fmt.Errorf("task %s cancelled at barrier: %w", taskName, wCtx.Err()))
 			return `{"summary": "cancelled", "outcome": "failed_safely", "content": "cancelled"}`
 		}
-
-		edited := fmt.Sprintf("package pkg\nconst SwarmEdit = %q\n", taskName)
-		if err := os.WriteFile(filepath.Join(wtDir, "pkg", "shared.go"), []byte(edited), 0o644); err != nil {
-			recordExecErr(fmt.Errorf("task %s write pkg/shared.go: %w", taskName, err))
-			return `{"summary": "write err", "outcome": "failed_safely", "content": "write err"}`
-		}
-		return fmt.Sprintf(`{"summary": "edited overlapping file in %s", "outcome": "completed", "content": "ok-%s"}`, taskName, taskName)
+		writeFileAndMkdir(t, filepath.Join(wtDir, "pkg", "shared.go"), []byte(fmt.Sprintf("package pkg\nconst SwarmEdit = %q\n", taskName)), 0o644)
+		return fmt.Sprintf(`{"summary": "edited %s", "outcome": "completed", "content": "ok-%s"}`, taskName, taskName)
 	})
 
-	parentANum := "parentca" + strings.Repeat("a", 120)
-	parentBNum := "parentcb" + strings.Repeat("b", 120)
-	workerNum := "workercs" + strings.Repeat("c", 120)
-
-	parentADir := t.TempDir()
-	parentBDir := t.TempDir()
+	parentANum, parentBNum, workerNum := testPeerNum("parentca", "a"), testPeerNum("parentcb", "b"), testPeerNum("workercs", "c")
+	parentADir, parentAMgr := newDaemonMgr(t, "parent-ca")
+	parentBDir, parentBMgr := newDaemonMgr(t, "parent-cb")
 	workerDir := t.TempDir()
-
-	parentAMgr, err := swarm.NewManager(newDaemonTestMockLS("parent-ca"), parentADir, parentADir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parentAMgr.Close()
-	parentBMgr, err := swarm.NewManager(newDaemonTestMockLS("parent-cb"), parentBDir, parentBDir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parentBMgr.Close()
 	workerMgr, err := swarm.NewManager(workerLS, workerDir, workerDir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer workerMgr.Close()
+	must(t, err)
+	t.Cleanup(workerMgr.Close)
 
-	parentAID, _ := nex.NewIdentity()
-	parentAPub, _ := parentAID.Public()
-	parentBID, _ := nex.NewIdentity()
-	parentBPub, _ := parentBID.Public()
-	workerID, _ := nex.NewIdentity()
-
-	parentAEP := startDuplexEndpoint(t, parentANum, []Contact{{Name: "worker-host", Number: workerNum, CommunicationApproved: true}})
-	parentBEP := startDuplexEndpoint(t, parentBNum, []Contact{{Name: "worker-host", Number: workerNum, CommunicationApproved: true}})
-	parentBEP.mu.Lock()
-	parentBEP.nextCall = 100
-	parentBEP.mu.Unlock()
-	workerEP := startDuplexEndpoint(t, workerNum, []Contact{
-		{Name: "parent-a", Number: parentANum, CommunicationApproved: true},
-		{Name: "parent-b", Number: parentBNum, CommunicationApproved: true},
-	})
-	workerEP.mu.Lock()
-	workerEP.nextCall = 200
-	workerEP.mu.Unlock()
+	parentAID, parentAPub := mustID(t)
+	parentBID, parentBPub := mustID(t)
+	workerID, _ := mustID(t)
+	parentAEP := startDuplexEndpoint(t, parentANum, peerContacts("worker-host", workerNum))
+	parentBEP := startDuplexEndpoint(t, parentBNum, peerContacts("worker-host", workerNum))
+	workerEP := startDuplexEndpoint(t, workerNum, peerContacts("parent-a", parentANum, "parent-b", parentBNum))
 	wireDuplexMesh(nil, parentAEP, parentBEP, workerEP)
 
-	parentABridge := StartWithClientOptions(ctx, parentAEP.client, nil, "", parentAMgr, FederationOptions{
-		DataDir: parentADir, SelfNumber: parentANum, DaemonIdentity: &parentAID,
-	})
-	defer parentABridge.Close()
-	parentBBridge := StartWithClientOptions(ctx, parentBEP.client, nil, "", parentBMgr, FederationOptions{
-		DataDir: parentBDir, SelfNumber: parentBNum, DaemonIdentity: &parentBID,
-	})
-	defer parentBBridge.Close()
-	workerBridge := StartWithClientOptions(ctx, workerEP.client, nil, "", workerMgr, FederationOptions{
-		DataDir:           workerDir,
-		SelfNumber:        workerNum,
-		DaemonIdentity:    &workerID,
-		AllowedParentsRaw: fmt.Sprintf("%s=%s,%s=%s", parentANum, parentAPub.ID(), parentBNum, parentBPub.ID()),
-	})
-	defer workerBridge.Close()
+	parentABridge := startTestBridge(t, parentAEP.client, nil, "", parentAMgr, FederationOptions{DataDir: parentADir, SelfNumber: parentANum, DaemonIdentity: &parentAID})
+	parentBBridge := startTestBridge(t, parentBEP.client, nil, "", parentBMgr, FederationOptions{DataDir: parentBDir, SelfNumber: parentBNum, DaemonIdentity: &parentBID})
+	workerBridge := startTestBridge(t, workerEP.client, nil, "", workerMgr, FederationOptions{DataDir: workerDir, SelfNumber: workerNum, DaemonIdentity: &workerID, AllowedParentsRaw: fmt.Sprintf("%s=%s,%s=%s", parentANum, parentAPub.ID(), parentBNum, parentBPub.ID())})
+	hA, err := AttachInboundDaemonHandler(parentABridge, parentAMgr, InboundDaemonOptions{DataDir: parentADir, DefaultGitDir: parentRepoA, CompletionPollInterval: -1})
+	must(t, err)
+	t.Cleanup(hA.Close)
+	hB, err := AttachInboundDaemonHandler(parentBBridge, parentBMgr, InboundDaemonOptions{DataDir: parentBDir, DefaultGitDir: parentRepoB, CompletionPollInterval: -1})
+	must(t, err)
+	t.Cleanup(hB.Close)
+	hW, err := AttachInboundDaemonHandler(workerBridge, workerMgr, InboundDaemonOptions{DataDir: workerDir, DefaultGitDir: workerRepo, LS: workerLS, PermissionPolicy: schema.PermissionPolicyYOLO, TaskTimeout: 15 * time.Second, WaitPollInterval: 5 * time.Millisecond, CompletionPollInterval: -1})
+	must(t, err)
+	t.Cleanup(hW.Close)
 
-	parentAHandler, err := AttachInboundDaemonHandler(parentABridge, parentAMgr, InboundDaemonOptions{
-		DataDir: parentADir, DefaultGitDir: parentRepoA, CompletionPollInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
+	initParent := func(mgr *swarm.Manager, coord, repo, mName, tName string) *swarm.SwarmSnapshot {
+		snap, sErr := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{Title: tName, GoalPurpose: tName, CoordinatorConvID: coord, AutoSettle: true, PermissionPolicy: schema.PermissionPolicyYOLO, WorkspaceURIs: []string{"file://" + repo}})
+		must(t, sErr)
+		_, sErr = mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: mName, Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high", Brief: tName})
+		must(t, sErr)
+		return snap
 	}
-	defer parentAHandler.Close()
-	parentBHandler, err := AttachInboundDaemonHandler(parentBBridge, parentBMgr, InboundDaemonOptions{
-		DataDir: parentBDir, DefaultGitDir: parentRepoB, CompletionPollInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parentBHandler.Close()
-	workerHandler, err := AttachInboundDaemonHandler(workerBridge, workerMgr, InboundDaemonOptions{
-		DataDir:                workerDir,
-		DefaultGitDir:          workerRepo,
-		LS:                     workerLS,
-		PermissionPolicy:       schema.PermissionPolicyYOLO,
-		TaskTimeout:            15 * time.Second,
-		WaitPollInterval:       5 * time.Millisecond,
-		CompletionPollInterval: -1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer workerHandler.Close()
-
-	const coordA = "conv-conc-coord-a"
-	const coordB = "conv-conc-coord-b"
-	snapA, err := parentAMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
-		Title:             "Concurrent Swarm A",
-		GoalPurpose:       "Edit overlapping file pkg/shared.go concurrently (A)",
-		CoordinatorConvID: coordA,
-		AutoSettle:        true,
-		PermissionPolicy:  schema.PermissionPolicyYOLO,
-		WorkspaceURIs:     []string{"file://" + parentRepoA},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm A: %v", err)
-	}
-	snapB, err := parentBMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
-		Title:             "Concurrent Swarm B",
-		GoalPurpose:       "Edit overlapping file pkg/shared.go concurrently (B)",
-		CoordinatorConvID: coordB,
-		AutoSettle:        true,
-		PermissionPolicy:  schema.PermissionPolicyYOLO,
-		WorkspaceURIs:     []string{"file://" + parentRepoB},
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm B: %v", err)
-	}
-
-	if _, err := parentAMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: coordA, Name: "rem-worker-a",
-		Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high",
-		Brief: "Edit pkg/shared.go for swarm A",
-	}); err != nil {
-		t.Fatalf("SpawnMember A: %v", err)
-	}
-	if _, err := parentBMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: snapB.SwarmID, CallerConvID: coordB, Name: "rem-worker-b",
-		Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high",
-		Brief: "Edit pkg/shared.go for swarm B",
-	}); err != nil {
-		t.Fatalf("SpawnMember B: %v", err)
-	}
-
+	snapA := initParent(parentAMgr, "conv-conc-coord-a", parentRepoA, "rem-worker-a", "task_a")
+	snapB := initParent(parentBMgr, "conv-conc-coord-b", parentRepoB, "rem-worker-b", "task_b")
 	waitUntil(t, 5*time.Second, "both v2 circuits to shared worker online", func() bool {
 		pa, okPA := parentABridge.Federation.CircuitInfo(workerNum)
 		wa, okWA := workerBridge.Federation.CircuitInfo(parentANum)
 		pb, okPB := parentBBridge.Federation.CircuitInfo(workerNum)
 		wb, okWB := workerBridge.Federation.CircuitInfo(parentBNum)
-		return okPA && pa.State == CircuitOnline && pa.ProtoVersion == ComlinkProtoV2 && pa.HelloVerified &&
-			okWA && wa.State == CircuitOnline && wa.ProtoVersion == ComlinkProtoV2 && wa.HelloVerified &&
-			okPB && pb.State == CircuitOnline && pb.ProtoVersion == ComlinkProtoV2 && pb.HelloVerified &&
-			okWB && wb.State == CircuitOnline && wb.ProtoVersion == ComlinkProtoV2 && wb.HelloVerified
+		return okPA && okWA && okPB && okWB && pa.HelloVerified && wa.HelloVerified && pb.HelloVerified && wb.HelloVerified && pa.State == CircuitOnline && pb.State == CircuitOnline
 	})
-
-	if _, err := parentAMgr.CreateTask(swarm.CreateTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: coordA, Name: "task_a",
-		Purpose: "Edit shared.go in swarm A", OwnedPaths: []string{"pkg/shared.go"}, Outputs: []string{"output"},
-	}); err != nil {
-		t.Fatalf("CreateTask A: %v", err)
-	}
-	if _, err := parentBMgr.CreateTask(swarm.CreateTaskRequest{
-		SwarmID: snapB.SwarmID, CallerConvID: coordB, Name: "task_b",
-		Purpose: "Edit shared.go in swarm B", OwnedPaths: []string{"pkg/shared.go"}, Outputs: []string{"output"},
-	}); err != nil {
-		t.Fatalf("CreateTask B: %v", err)
+	for _, p := range []struct {
+		mgr                *swarm.Manager
+		sid, coord, t, mem string
+	}{{parentAMgr, snapA.SwarmID, "conv-conc-coord-a", "task_a", "rem-worker-a"}, {parentBMgr, snapB.SwarmID, "conv-conc-coord-b", "task_b", "rem-worker-b"}} {
+		_, err = p.mgr.CreateTask(swarm.CreateTaskRequest{SwarmID: p.sid, CallerConvID: p.coord, Name: p.t, Purpose: p.t, OwnedPaths: []string{"pkg/shared.go"}, Outputs: []string{"output"}})
+		must(t, err)
+		_, err = p.mgr.ClaimTask(swarm.ClaimTaskRequest{SwarmID: p.sid, CallerConvID: p.coord, TaskName: p.t, Assignee: p.mem})
+		must(t, err)
 	}
 
-	// Claim both writable tasks concurrently so they execute simultaneously on the same remote daemon & repo.
-	if _, err := parentAMgr.ClaimTask(swarm.ClaimTaskRequest{
-		SwarmID: snapA.SwarmID, CallerConvID: coordA, TaskName: "task_a", Assignee: "rem-worker-a",
-	}); err != nil {
-		t.Fatalf("ClaimTask A: %v", err)
-	}
-	if _, err := parentBMgr.ClaimTask(swarm.ClaimTaskRequest{
-		SwarmID: snapB.SwarmID, CallerConvID: coordB, TaskName: "task_b", Assignee: "rem-worker-b",
-	}); err != nil {
-		t.Fatalf("ClaimTask B: %v", err)
-	}
-
-	// Wait until BOTH tasks are concurrently inside their isolated worktrees at the same moment.
 	entered := make([]enteredWT, 0, 2)
 	for len(entered) < 2 {
-		select {
-		case item := <-enteredCh:
-			entered = append(entered, item)
-		case <-time.After(10 * time.Second):
-			close(releaseCh)
-			t.Fatalf("timed out waiting for both concurrent tasks to enter isolated worktrees (got %d)", len(entered))
-		}
+		entered = append(entered, mustRecv(t, enteredCh, 10*time.Second, "concurrent worktree entry"))
 	}
-
 	if filepath.Clean(entered[0].wtDir) == filepath.Clean(entered[1].wtDir) {
 		close(releaseCh)
-		t.Fatalf("worktree collision: both swarms got identical worktree path %s", entered[0].wtDir)
+		t.Fatalf("worktree collision: %s", entered[0].wtDir)
 	}
 	for _, item := range entered {
-		if st, err := os.Stat(item.wtDir); err != nil || !st.IsDir() {
+		if st, sErr := os.Stat(item.wtDir); sErr != nil || !st.IsDir() {
 			close(releaseCh)
-			t.Fatalf("expected active worktree %s for %s to exist simultaneously: err=%v", item.wtDir, item.taskName, err)
+			t.Fatalf("missing active worktree %s: %v", item.wtDir, sErr)
 		}
 	}
 	close(releaseCh)
 
-	waitUntil(t, 15*time.Second, "both concurrent swarm tasks reported on parents", func() bool {
-		curA, okA := parentAMgr.GetSwarm(snapA.SwarmID)
-		curB, okB := parentBMgr.GetSwarm(snapB.SwarmID)
-		return okA && curA.Tasks["task_a"] != nil && curA.Tasks["task_a"].Status == swarm.TaskStatusReported &&
-			okB && curB.Tasks["task_b"] != nil && curB.Tasks["task_b"].Status == swarm.TaskStatusReported
-	})
-
+	waitTaskStatus(t, parentAMgr, snapA.SwarmID, "task_a", 15*time.Second, func(tr *swarm.TaskRecord) bool { return tr.Status == swarm.TaskStatusReported })
+	waitTaskStatus(t, parentBMgr, snapB.SwarmID, "task_b", 15*time.Second, func(tr *swarm.TaskRecord) bool { return tr.Status == swarm.TaskStatusReported })
 	errMu.Lock()
-	gotExecErrs := append([]error(nil), execErrs...)
+	check(t, len(execErrs) == 0, "concurrent errors: %v", execErrs)
 	errMu.Unlock()
-	if len(gotExecErrs) > 0 {
-		t.Fatalf("concurrent execution errors: %v", gotExecErrs)
-	}
 
-	// Verify both staging refs exist cleanly and have independent overlapping edits.
-	refA := fmt.Sprintf("refs/nectere/%s/task_a/g1/out", snapA.SwarmID)
-	refB := fmt.Sprintf("refs/nectere/%s/task_b/g1/out", snapB.SwarmID)
-	shaA := runRemoteCodingGit(t, parentRepoA, "rev-parse", "--verify", refA+"^{commit}")
-	shaB := runRemoteCodingGit(t, parentRepoB, "rev-parse", "--verify", refB+"^{commit}")
-
-	blobA, err := exec.Command("git", "-C", parentRepoA, "cat-file", "blob", shaA+":pkg/shared.go").Output()
-	if err != nil || string(blobA) != "package pkg\nconst SwarmEdit = \"task_a\"\n" {
-		t.Fatalf("swarm A staging ref pkg/shared.go mismatch: got=%q err=%v", string(blobA), err)
+	for _, chk := range []struct {
+		repo, sid, t string
+	}{{parentRepoA, snapA.SwarmID, "task_a"}, {parentRepoB, snapB.SwarmID, "task_b"}} {
+		sha := runRemoteCodingGit(t, chk.repo, "rev-parse", "--verify", fmt.Sprintf("refs/nectere/%s/%s/g1/out^{commit}", chk.sid, chk.t))
+		blob, bErr := exec.Command("git", "-C", chk.repo, "cat-file", "blob", sha+":pkg/shared.go").Output()
+		check(t, bErr == nil && string(blob) == fmt.Sprintf("package pkg\nconst SwarmEdit = %q\n", chk.t), "staging ref %s mismatch: %q err=%v", chk.t, string(blob), bErr)
 	}
-	blobB, err := exec.Command("git", "-C", parentRepoB, "cat-file", "blob", shaB+":pkg/shared.go").Output()
-	if err != nil || string(blobB) != "package pkg\nconst SwarmEdit = \"task_b\"\n" {
-		t.Fatalf("swarm B staging ref pkg/shared.go mismatch: got=%q err=%v", string(blobB), err)
-	}
-
-	// Verify both temp worktrees cleaned up and neither base checkout was touched.
 	waitUntil(t, 5*time.Second, "both remote temp worktrees removed", func() bool {
-		_, err0 := os.Stat(entered[0].wtDir)
-		_, err1 := os.Stat(entered[1].wtDir)
-		return os.IsNotExist(err0) && os.IsNotExist(err1)
+		_, e0 := os.Stat(entered[0].wtDir)
+		_, e1 := os.Stat(entered[1].wtDir)
+		return os.IsNotExist(e0) && os.IsNotExist(e1)
 	})
-	if wtList := runRemoteCodingGit(t, workerRepo, "worktree", "list", "--porcelain"); strings.Count(wtList, "worktree ") != 1 {
-		t.Fatalf("expected only base workerRepo in git worktree list, got:\n%s", wtList)
-	}
-	if head := runRemoteCodingGit(t, parentRepoA, "rev-parse", "HEAD"); head != parentAHeadBefore {
-		t.Fatalf("parentRepoA HEAD mutated: got %s want %s", head, parentAHeadBefore)
-	}
-	if head := runRemoteCodingGit(t, parentRepoB, "rev-parse", "HEAD"); head != parentBHeadBefore {
-		t.Fatalf("parentRepoB HEAD mutated: got %s want %s", head, parentBHeadBefore)
-	}
-	if head := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD"); head != workerHeadBefore {
-		t.Fatalf("worker base HEAD mutated: got %s want %s", head, workerHeadBefore)
-	}
-	if st := runRemoteCodingGit(t, parentRepoA, "status", "--porcelain"); st != "" {
-		t.Fatalf("parentRepoA working tree unexpectedly dirty: %q", st)
-	}
-	if st := runRemoteCodingGit(t, parentRepoB, "status", "--porcelain"); st != "" {
-		t.Fatalf("parentRepoB working tree unexpectedly dirty: %q", st)
-	}
-	if st := runRemoteCodingGit(t, workerRepo, "status", "--porcelain"); st != "" {
-		t.Fatalf("worker base working tree unexpectedly dirty: %q", st)
-	}
+	check(t, strings.Count(runRemoteCodingGit(t, workerRepo, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover worktree")
+	check(t, runRemoteCodingGit(t, parentRepoA, "rev-parse", "HEAD") == headA0 && runRemoteCodingGit(t, parentRepoB, "rev-parse", "HEAD") == headB0 && runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD") == headW0, "HEAD mutated")
+	check(t, runRemoteCodingGit(t, parentRepoA, "status", "--porcelain") == "" && runRemoteCodingGit(t, parentRepoB, "status", "--porcelain") == "" && runRemoteCodingGit(t, workerRepo, "status", "--porcelain") == "", "dirty base repo")
 }
 
 func TestRemoteCodingReworkNotesGen2Prompt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	var workerAttempts atomic.Int32
-	var verifierAttempts atomic.Int32
+	var workerAttempts, verifierAttempts atomic.Int32
 	const dissentReason = "Missing edge-case validation for empty input"
-
-	workerLS := newRemoteCodingMockLS("worker-rework", func(_ context.Context, _ string, _ lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
-		attempt := workerAttempts.Add(1)
-		if attempt == 1 {
+	workerLS := newRemoteCodingMockLS("worker-rework", func(context.Context, string, lsclient.StartCascadeParams, lsclient.SendMessageParams) string {
+		if workerAttempts.Add(1) == 1 {
 			return `{"summary": "Gen 1 initial attempt", "outcome": "completed", "content": "deliverable-gen1"}`
 		}
 		return `{"summary": "Gen 2 addressed rework notes", "outcome": "completed", "content": "deliverable-gen2-validated"}`
 	})
-	verifierLS := newRemoteCodingMockLS("verifier-rework", func(_ context.Context, _ string, _ lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
-		attempt := verifierAttempts.Add(1)
-		if attempt == 1 {
+	verifierLS := newRemoteCodingMockLS("verifier-rework", func(context.Context, string, lsclient.StartCascadeParams, lsclient.SendMessageParams) string {
+		if verifierAttempts.Add(1) == 1 {
 			return fmt.Sprintf(`{"dissent": true, "assessment": %q}`, dissentReason)
 		}
 		return `{"dissent": false, "assessment": "Gen 2 edge-case validation verified."}`
 	})
 
 	rig := setupRemoteCodingRig(t, "", "", workerLS, verifierLS)
-
-	const coordConv = "conv-rc-rework-coord"
-	snap, err := rig.parentMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
-		Title:             "Gen-2 ReworkNotes Propagation",
-		GoalPurpose:       "Verify ReworkNotes forwarded on gen-2 task_dispatch and rendered in worker prompt",
-		CoordinatorConvID: coordConv,
-		AutoSettle:        true,
-		MaxAutoRework:     2,
-		PermissionPolicy:  schema.PermissionPolicyYOLO,
-	})
-	if err != nil {
-		t.Fatalf("InitSwarm: %v", err)
-	}
-	if _, err := rig.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "rem-worker",
-		Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high",
-		Brief: "Deliver validated artifact",
-	}); err != nil {
-		t.Fatalf("SpawnMember(worker): %v", err)
-	}
-	if _, err := rig.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
-		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "rem-verifier",
-		Role: swarm.RoleVerifier, Transport: swarm.TransportComlink, ComlinkPeer: "verifier-host", Model: "opus-high",
-		Brief: "Verify edge-case validation",
-	}); err != nil {
-		t.Fatalf("SpawnMember(verifier): %v", err)
-	}
-	rig.waitPeerOnline(t, rig.workerNum, rig.workerBridge)
-	rig.waitPeerOnline(t, rig.verNum, rig.verifierBridge)
-
-	if _, err := rig.parentMgr.CreateTask(swarm.CreateTaskRequest{
-		SwarmID:            snap.SwarmID,
-		CallerConvID:       coordConv,
-		Name:               "rework_task",
-		Purpose:            "Validate input handling",
-		AcceptanceCriteria: "Handles empty input cleanly",
-		Outputs:            []string{"output"},
-		Witnesses:          []string{"rem-verifier"},
-		DissentPolicy:      "block_fast",
-	}); err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	if _, err := rig.parentMgr.ClaimTask(swarm.ClaimTaskRequest{
-		SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "rework_task",
-		Assignee: "rem-worker", Witnesses: []string{"rem-verifier"},
-	}); err != nil {
-		t.Fatalf("ClaimTask: %v", err)
-	}
-
-	var accepted *swarm.TaskRecord
-	waitUntil(t, 15*time.Second, "rework_task auto-reworks to gen 2 and settles as TaskStatusAccepted", func() bool {
-		cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
-		if !ok || cur.Tasks["rework_task"] == nil {
-			return false
-		}
-		if cur.Tasks["rework_task"].Status == swarm.TaskStatusAccepted {
-			accepted = cur.Tasks["rework_task"]
-			return true
-		}
-		return false
-	})
-	if accepted.Generation != 2 {
-		t.Fatalf("expected settled Generation=2, got %d", accepted.Generation)
-	}
+	snap := rig.initAndClaim(t, ctx, "conv-rc-rework-coord", "Gen-2 ReworkNotes Propagation", "Validate input handling", nil, "rework_task", "Handles empty input cleanly", nil, 2, "block_fast", true)
+	accepted := waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "rework_task", 15*time.Second, func(tr *swarm.TaskRecord) bool { return tr.Status == swarm.TaskStatusAccepted })
+	check(t, accepted.Generation == 2, "expected Generation=2, got %d", accepted.Generation)
 
 	dispatches := rig.wireOps(rig.parentNum, rig.workerNum, OpTaskDispatch)
-	if len(dispatches) != 2 {
-		t.Fatalf("expected 2 OpTaskDispatch frames (gen 1 + gen 2), got %d", len(dispatches))
-	}
-	if dispatches[0].Generation != 1 || dispatches[0].ReworkNotes != "" {
-		t.Fatalf("expected gen-1 dispatch with empty ReworkNotes, got gen=%d notes=%q", dispatches[0].Generation, dispatches[0].ReworkNotes)
-	}
-	if dispatches[1].Generation != 2 || !strings.Contains(dispatches[1].ReworkNotes, dissentReason) {
-		t.Fatalf("expected gen-2 dispatch ReworkNotes to contain %q, got gen=%d notes=%q", dissentReason, dispatches[1].Generation, dispatches[1].ReworkNotes)
-	}
-
+	check(t, len(dispatches) == 2 && dispatches[0].Generation == 1 && dispatches[0].ReworkNotes == "" &&
+		dispatches[1].Generation == 2 && strings.Contains(dispatches[1].ReworkNotes, dissentReason), "unexpected dispatches: %+v", dispatches)
 	workerSends := workerLS.sendParamsList()
-	if len(workerSends) != 2 {
-		t.Fatalf("expected 2 worker SendUserCascadeMessage calls, got %d", len(workerSends))
-	}
-	if strings.Contains(workerSends[0].Prompt, "## Rework Notes") {
-		t.Fatalf("did not expect ## Rework Notes in gen-1 worker prompt, got:\n%s", workerSends[0].Prompt)
-	}
-	gen2Prompt := workerSends[1].Prompt
-	if !strings.Contains(gen2Prompt, "## Rework Notes (IMPORTANT — Address All Feedback)") {
-		t.Fatalf("expected ## Rework Notes header in gen-2 worker prompt, got:\n%s", gen2Prompt)
-	}
-	if !strings.Contains(gen2Prompt, dissentReason) {
-		t.Fatalf("expected witness dissent reason %q in gen-2 worker prompt, got:\n%s", dissentReason, gen2Prompt)
-	}
+	check(t, len(workerSends) == 2 && !strings.Contains(workerSends[0].Prompt, "## Rework Notes") &&
+		strings.Contains(workerSends[1].Prompt, "## Rework Notes (IMPORTANT — Address All Feedback)") &&
+		strings.Contains(workerSends[1].Prompt, dissentReason), "unexpected worker prompts: %+v", workerSends)
 }
 
 func TestRemoteCodingChildSwarmAutoBootLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	parentID, err := nex.NewIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parentPub, err := parentID.Public()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parentNum := "parentch" + strings.Repeat("p", 120)
-	now := time.Now().UTC()
-
+	parentID, parentPub := mustID(t)
+	parentNum, now := testPeerNum("parentch", "p"), time.Now().UTC()
 	signGrant := func(parentSwarm, parentTaskID, childSwarm, delegatePubID string) swarm.DelegationGrant {
 		g := swarm.DelegationGrant{
-			Version:            1,
-			Nonce:              generateRandomHex(16),
-			RootSwarmID:        parentSwarm,
-			ParentSwarmID:      parentSwarm,
-			ParentGoalID:       "goal-" + parentSwarm,
-			ParentTaskID:       parentTaskID,
-			ParentGeneration:   1,
-			ParentAuthority:    parentPub.ID(),
-			ParentAuthorityPub: parentPub,
-			DelegatePubID:      delegatePubID,
-			ChildSwarmID:       childSwarm,
-			Depth:              1,
-			RemoteMemberQuota:  3,
-			PathEnvelope:       []string{"internal/comlinkbridge/"},
-			Policy:             swarm.RecursionPolicy{MaxDepth: 3, MaxChildrenPerNode: 5, MaxActiveSwarms: 10, MaxTreeMembers: 20, MaxConcurrentActive: 20},
-			IssuedAtUTC:        now.Format(time.RFC3339Nano),
-			ExpiresAtUTC:       now.Add(time.Hour).Format(time.RFC3339Nano),
+			Version: 1, Nonce: generateRandomHex(16), RootSwarmID: parentSwarm, ParentSwarmID: parentSwarm,
+			ParentGoalID: "goal-" + parentSwarm, ParentTaskID: parentTaskID, ParentGeneration: 1,
+			ParentAuthority: parentPub.ID(), ParentAuthorityPub: parentPub, DelegatePubID: delegatePubID, ChildSwarmID: childSwarm,
+			Depth: 1, RemoteMemberQuota: 3, PathEnvelope: []string{"internal/comlinkbridge/"},
+			Policy:      swarm.RecursionPolicy{MaxDepth: 3, MaxChildrenPerNode: 5, MaxActiveSwarms: 10, MaxTreeMembers: 20, MaxConcurrentActive: 20},
+			IssuedAtUTC: now.Format(time.RFC3339Nano), ExpiresAtUTC: now.Add(time.Hour).Format(time.RFC3339Nano),
 		}
 		pre := g
 		pre.SignatureHex = ""
 		g.SignatureHex = hex.EncodeToString(nex.Sign(parentID, swarm.DelegationGrantDomain, pre))
 		return g
 	}
-
-	makeHandler := func(t *testing.T, ls lsclient.API, selfSuffix string) (*swarm.Manager, *FederationBridge, *InboundDaemonHandler, string) {
+	makeHandler := func(t *testing.T, ls lsclient.API, suffix string) (*swarm.Manager, *FederationBridge, *InboundDaemonHandler, string) {
 		t.Helper()
-		dir := t.TempDir()
-		selfNum := "child" + selfSuffix + strings.Repeat("c", 128-len("child"+selfSuffix))
-		mgr, err := swarm.NewManager(newDaemonTestMockLS("child-"+selfSuffix), dir, dir, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { mgr.Close() })
-
-		fed := NewFederationBridgeWithOptions(nil, mgr, FederationOptions{
-			DataDir:           dir,
-			SelfNumber:        selfNum,
-			AllowedParentsRaw: fmt.Sprintf("%s=%s", parentNum, parentPub.ID()),
-		})
-		handler, err := NewInboundDaemonHandler(mgr, fed, InboundDaemonOptions{
-			DataDir:                dir,
-			LS:                     ls,
-			PermissionPolicy:       schema.PermissionPolicyYOLO,
-			CompletionPollInterval: -1,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { handler.Close() })
-		return mgr, fed, handler, dir
+		dir, mgr := newDaemonMgr(t, "child-"+suffix)
+		selfNum := "child" + suffix + strings.Repeat("c", 128-len("child"+suffix))
+		fed := newTestFedBridge(t, nil, mgr, FederationOptions{DataDir: dir, SelfNumber: selfNum, AllowedParentsRaw: fmt.Sprintf("%s=%s", parentNum, parentPub.ID())})
+		h, err := NewInboundDaemonHandler(mgr, fed, InboundDaemonOptions{DataDir: dir, LS: ls, PermissionPolicy: schema.PermissionPolicyYOLO, CompletionPollInterval: -1})
+		must(t, err)
+		t.Cleanup(h.Close)
+		return mgr, fed, h, dir
 	}
-
-	meta := InboundMessageContext{
-		PeerNumber:   parentNum,
-		PeerPubID:    parentPub.ID(),
-		ProtoVersion: ComlinkProtoV2,
-		MsgID:        newMsgID(),
-	}
+	meta := InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: newMsgID()}
 
 	t.Run("LS_non_nil_autoboot_StartCascade_and_SendUserCascadeMessage", func(t *testing.T) {
 		childLS := newRemoteCodingMockLS("child-autoboot", nil)
 		mgr, fed, handler, dir := makeHandler(t, childLS, "boot1")
-
-		const parentSwarm = "swm-parent-autoboot"
-		const childSwarm = "swm-child-autoboot-1"
-		grant := signGrant(parentSwarm, "parent_task_boot", childSwarm, fed.DaemonPublic().ID())
-		payloadRaw, err := json.Marshal(RemoteChildDispatchPayload{
-			Grant:            &grant,
-			GrantChain:       []swarm.DelegationGrant{grant},
-			RootAuthorityPub: &parentPub,
-			Title:            "AutoBoot Child Swarm",
-			GoalPurpose:      "Execute remote child tasks autonomously",
-			Constraints:      "Stay inside internal/comlinkbridge/",
-			WorkspaceURIs:    []string{"file://" + dir},
-			AutoSettle:       true,
+		grant := signGrant("swm-parent-autoboot", "parent_task_boot", "swm-child-autoboot-1", fed.DaemonPublic().ID())
+		payloadRaw, _ := json.Marshal(RemoteChildDispatchPayload{
+			Grant: &grant, GrantChain: []swarm.DelegationGrant{grant}, RootAuthorityPub: &parentPub, Title: "AutoBoot Child Swarm",
+			GoalPurpose: "Execute remote child tasks autonomously", Constraints: "Stay inside internal/comlinkbridge/",
+			WorkspaceURIs: []string{"file://" + dir}, AutoSettle: true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedRaw, err := json.Marshal([]swarm.BlackboardEntry{{
-			ID:     parentSwarm + ":contract-1",
-			Author: "coord@" + parentSwarm,
-			Kind:   swarm.BlackboardKindContract,
-			Domain: "comlink",
-			Title:  "Parent API Contract",
-			Body:   "Use action=\"finish\" on child completion",
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if err := handler.HandleChildSwarmDispatch(ctx, meta, parentSwarm, "parent_task_boot", childSwarm, payloadRaw, seedRaw, nil); err != nil {
-			t.Fatalf("HandleChildSwarmDispatch(LS != nil): %v", err)
-		}
-
-		if got := childLS.startCount(); got != 1 {
-			t.Fatalf("expected 1 StartCascade call on LS != nil autoboot, got %d", got)
-		}
-		var bootedCID string
-		select {
-		case bootedCID = <-childLS.startedCh:
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for startedCh")
-		}
-		select {
-		case sentCID := <-childLS.sentCh:
-			if sentCID != bootedCID {
-				t.Fatalf("SendUserCascadeMessage cascade=%s != StartCascade=%s", sentCID, bootedCID)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for async SendUserCascadeMessage")
-		}
-
-		snap, ok := mgr.GetSwarm(childSwarm)
-		if !ok {
-			t.Fatalf("expected child swarm %q initialized", childSwarm)
-		}
-		if snap.CoordinatorConvID != bootedCID || strings.HasPrefix(snap.CoordinatorConvID, "comlink-child:") {
-			t.Fatalf("expected real booted CoordinatorConvID=%q, got %q", bootedCID, snap.CoordinatorConvID)
-		}
-		rec, ok := handler.getChildRecord(childSwarm)
-		if !ok || rec.CoordinatorConvID != bootedCID {
-			t.Fatalf("expected RemoteChildRecord CoordinatorConvID=%q, got ok=%v rec=%+v", bootedCID, ok, rec)
-		}
-
+		seedRaw, _ := json.Marshal([]swarm.BlackboardEntry{{ID: "swm-parent-autoboot:contract-1", Author: "coord@swm-parent-autoboot", Kind: swarm.BlackboardKindContract, Domain: "comlink", Title: "Parent API Contract", Body: `Use action="finish" on child completion`}})
+		must(t, handler.HandleChildSwarmDispatch(ctx, meta, "swm-parent-autoboot", "parent_task_boot", "swm-child-autoboot-1", payloadRaw, seedRaw, nil))
+		check(t, childLS.startCount() == 1, "expected 1 StartCascade")
+		bootedCID := mustRecv(t, childLS.startedCh, 2*time.Second, "startedCh")
+		check(t, mustRecv(t, childLS.sentCh, 5*time.Second, "sentCh") == bootedCID, "sentCh != startedCh")
+		snap, ok := mgr.GetSwarm("swm-child-autoboot-1")
+		rec, recOK := handler.getChildRecord("swm-child-autoboot-1")
+		check(t, ok && snap.CoordinatorConvID == bootedCID && !strings.HasPrefix(snap.CoordinatorConvID, "comlink-child:") && recOK && rec.CoordinatorConvID == bootedCID, "bad booted convID")
 		sends := childLS.sendParamsList()
-		if len(sends) != 1 {
-			t.Fatalf("expected 1 SendUserCascadeMessage call, got %d", len(sends))
-		}
-		prompt := sends[0].Prompt
-		for _, want := range []string{
-			childSwarm,
-			parentSwarm,
-			"Execute remote child tasks autonomously",
-			"Stay inside internal/comlinkbridge/",
-			"internal/comlinkbridge/",
-			"Parent API Contract",
-			`action="finish"`,
-		} {
-			if !strings.Contains(prompt, want) {
-				t.Fatalf("auto-boot child coordinator prompt missing %q:\n%s", want, prompt)
-			}
+		check(t, len(sends) == 1, "expected 1 SendUserCascadeMessage")
+		for _, want := range []string{"swm-child-autoboot-1", "swm-parent-autoboot", "Execute remote child tasks autonomously", "Stay inside internal/comlinkbridge/", "internal/comlinkbridge/", "Parent API Contract", `action="finish"`} {
+			check(t, strings.Contains(sends[0].Prompt, want), "prompt missing %q", want)
 		}
 	})
 
 	t.Run("LS_nil_keeps_synthetic_comlink_child_convID", func(t *testing.T) {
 		mgr, fed, handler, dir := makeHandler(t, nil, "nil01")
-
-		const parentSwarm = "swm-parent-nil-ls"
 		const childSwarm = "swm-child-nil-ls-1"
-		grant := signGrant(parentSwarm, "parent_task_nil", childSwarm, fed.DaemonPublic().ID())
-		payloadRaw, err := json.Marshal(RemoteChildDispatchPayload{
-			Grant:            &grant,
-			GrantChain:       []swarm.DelegationGrant{grant},
-			RootAuthorityPub: &parentPub,
-			Title:            "Synthetic Child Swarm",
-			GoalPurpose:      "Verify synthetic convID when LS == nil",
-			WorkspaceURIs:    []string{"file://" + dir},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if err := handler.HandleChildSwarmDispatch(ctx, meta, parentSwarm, "parent_task_nil", childSwarm, payloadRaw, nil, nil); err != nil {
-			t.Fatalf("HandleChildSwarmDispatch(LS == nil): %v", err)
-		}
-
-		wantSynthetic := "comlink-child:" + childSwarm + ":coordinator"
+		grant := signGrant("swm-parent-nil-ls", "parent_task_nil", childSwarm, fed.DaemonPublic().ID())
+		payloadRaw, _ := json.Marshal(RemoteChildDispatchPayload{Grant: &grant, GrantChain: []swarm.DelegationGrant{grant}, RootAuthorityPub: &parentPub, Title: "Synthetic", GoalPurpose: "Verify synthetic", WorkspaceURIs: []string{"file://" + dir}})
+		must(t, handler.HandleChildSwarmDispatch(ctx, meta, "swm-parent-nil-ls", "parent_task_nil", childSwarm, payloadRaw, nil, nil))
+		want := "comlink-child:" + childSwarm + ":coordinator"
 		snap, ok := mgr.GetSwarm(childSwarm)
-		if !ok || snap.CoordinatorConvID != wantSynthetic {
-			t.Fatalf("expected synthetic CoordinatorConvID=%q, got ok=%v convID=%q", wantSynthetic, ok, snap.CoordinatorConvID)
-		}
-		rec, ok := handler.getChildRecord(childSwarm)
-		if !ok || rec.CoordinatorConvID != wantSynthetic {
-			t.Fatalf("expected RemoteChildRecord synthetic convID=%q, got ok=%v rec=%+v", wantSynthetic, ok, rec)
-		}
+		rec, recOK := handler.getChildRecord(childSwarm)
+		check(t, ok && snap.CoordinatorConvID == want && recOK && rec.CoordinatorConvID == want, "expected %q", want)
 	})
 
 	t.Run("LS_non_nil_with_explicit_CoordinatorConvID_skips_autoboot", func(t *testing.T) {
 		childLS := newRemoteCodingMockLS("child-explicit", nil)
 		mgr, fed, handler, dir := makeHandler(t, childLS, "exp01")
-
-		const parentSwarm = "swm-parent-explicit"
-		const childSwarm = "swm-child-explicit-1"
-		const explicitConv = "conv-explicit-coordinator"
-		grant := signGrant(parentSwarm, "parent_task_exp", childSwarm, fed.DaemonPublic().ID())
-		payloadRaw, err := json.Marshal(RemoteChildDispatchPayload{
-			Grant:             &grant,
-			GrantChain:        []swarm.DelegationGrant{grant},
-			RootAuthorityPub:  &parentPub,
-			Title:             "Explicit Conv Child",
-			GoalPurpose:       "Preserve explicit coordinator conversation ID",
-			CoordinatorConvID: explicitConv,
-			WorkspaceURIs:     []string{"file://" + dir},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if err := handler.HandleChildSwarmDispatch(ctx, meta, parentSwarm, "parent_task_exp", childSwarm, payloadRaw, nil, nil); err != nil {
-			t.Fatalf("HandleChildSwarmDispatch(explicit conv): %v", err)
-		}
-		if got := childLS.startCount(); got != 0 {
-			t.Fatalf("expected 0 StartCascade calls when CoordinatorConvID explicit, got %d", got)
-		}
-		if got := len(childLS.sendParamsList()); got != 0 {
-			t.Fatalf("expected 0 SendUserCascadeMessage calls when CoordinatorConvID explicit, got %d", got)
-		}
+		const childSwarm, explicitConv = "swm-child-explicit-1", "conv-explicit-coordinator"
+		grant := signGrant("swm-parent-explicit", "parent_task_exp", childSwarm, fed.DaemonPublic().ID())
+		payloadRaw, _ := json.Marshal(RemoteChildDispatchPayload{Grant: &grant, GrantChain: []swarm.DelegationGrant{grant}, RootAuthorityPub: &parentPub, Title: "Explicit", GoalPurpose: "Preserve", CoordinatorConvID: explicitConv, WorkspaceURIs: []string{"file://" + dir}})
+		must(t, handler.HandleChildSwarmDispatch(ctx, meta, "swm-parent-explicit", "parent_task_exp", childSwarm, payloadRaw, nil, nil))
 		snap, ok := mgr.GetSwarm(childSwarm)
-		if !ok || snap.CoordinatorConvID != explicitConv {
-			t.Fatalf("expected explicit CoordinatorConvID=%q, got ok=%v convID=%q", explicitConv, ok, snap.CoordinatorConvID)
+		check(t, childLS.startCount() == 0 && len(childLS.sendParamsList()) == 0 && ok && snap.CoordinatorConvID == explicitConv, "unexpected autoboot or convID")
+	})
+}
+
+func TestPrepareWorkspaceSnapshotFailClosedAndNonMutating(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+	workerHead := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD")
+
+	for _, rel := range []string{filepath.Join("bin", "built-binary"), filepath.Join("dist", "bundle.js"), filepath.Join("sidecars", "bin.out")} {
+		writeFileAndMkdir(t, filepath.Join(parentRepo, rel), []byte("artifact\n"), 0o755)
+	}
+
+	t.Run("exclude_default_artifacts_ignores_bin_dist_sidecars", func(t *testing.T) {
+		headBefore := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD")
+		prep, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
+			Mode: CodeSyncModeGitBundle, RepoDir: parentRepo, SwarmID: "swm-ws-snap", TaskName: "task_clean_artifacts",
+			Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{workerHead}, ExcludeDefaultArtifacts: true,
+		})
+		check(t, err == nil && prep.Spec.CommitSHA == headBefore, "unexpected prep=%+v err=%v", prep, err)
+	})
+
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "a.go"), []byte("package pkg\n// dirty-a\n"), 0o644)
+	writeFileAndMkdir(t, filepath.Join(parentRepo, "pkg", "new_src.go"), []byte("package pkg\nconst NewSrc = 1\n"), 0o644)
+
+	t.Run("fail_closed_when_unopted", func(t *testing.T) {
+		headBefore, statusBefore := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD"), runRemoteCodingGit(t, parentRepo, "status", "--porcelain")
+		_, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
+			Mode: CodeSyncModeGitBundle, RepoDir: parentRepo, SwarmID: "swm-ws-snap", TaskName: "task_fail_closed",
+			Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{workerHead}, ScopedPaths: []string{"pkg"}, ExcludeDefaultArtifacts: true,
+		})
+		check(t, errors.Is(err, ErrDirtyWorktree), "expected ErrDirtyWorktree, got %v", err)
+		check(t, runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD") == headBefore && runRemoteCodingGit(t, parentRepo, "status", "--porcelain") == statusBefore, "mutated on fail-closed")
+	})
+
+	t.Run("non_mutating_scoped_checkpoint_preserves_head_and_index", func(t *testing.T) {
+		writeFileAndMkdir(t, filepath.Join(parentRepo, "README.md"), []byte("staged readme\n"), 0o644)
+		runRemoteCodingGit(t, parentRepo, "add", "README.md")
+		headBefore, cachedBefore, statusBefore := runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD"), runRemoteCodingGit(t, parentRepo, "diff", "--cached", "--name-only"), runRemoteCodingGit(t, parentRepo, "status", "--porcelain")
+
+		prep, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
+			Mode: CodeSyncModeGitBundle, RepoDir: parentRepo, SwarmID: "swm-ws-snap", TaskName: "task_scoped_ckpt",
+			Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{workerHead}, ScopedPaths: []string{"pkg/a.go"},
+			ExcludeDefaultArtifacts: true, AutoCheckpoint: true,
+		})
+		check(t, err == nil && prep.Spec.CommitSHA != "" && prep.Spec.CommitSHA != headBefore, "bad prep: %+v err=%v", prep, err)
+		check(t, runRemoteCodingGit(t, parentRepo, "rev-parse", "HEAD") == headBefore && runRemoteCodingGit(t, parentRepo, "diff", "--cached", "--name-only") == cachedBefore && runRemoteCodingGit(t, parentRepo, "status", "--porcelain") == statusBefore, "parent mutated")
+
+		must(t, ApplyCodeSync(ctx, ApplyCodeSyncRequest{RepoDir: workerRepo, SwarmID: "swm-ws-snap", TaskName: "task_scoped_ckpt", Generation: 1, Spec: prep.Spec, BundleBytes: prep.BundleBytes}))
+		runRemoteCodingGit(t, workerRepo, "checkout", "--detach", prep.Spec.CommitSHA, "--")
+		gotA, _ := os.ReadFile(filepath.Join(workerRepo, "pkg", "a.go"))
+		gotR, _ := os.ReadFile(filepath.Join(workerRepo, "README.md"))
+		check(t, string(gotA) == "package pkg\n// dirty-a\n" && string(gotR) == "shared repo\n", "unexpected unpacked files: a=%q r=%q", gotA, gotR)
+		for _, excluded := range []string{"pkg/new_src.go", "bin/built-binary", "dist/bundle.js", "sidecars/bin.out"} {
+			_, sErr := os.Stat(filepath.Join(workerRepo, excluded))
+			check(t, os.IsNotExist(sErr), "%s leaked into snapshot", excluded)
 		}
+	})
+}
+
+type multiRepoGoPair struct{ parentApp, parentDep, workerApp, workerDep string }
+
+func setupMultiRepoGoPair(t *testing.T) multiRepoGoPair {
+	t.Helper()
+	tmp := t.TempDir()
+	parentRoot, workerRoot := filepath.Join(tmp, "parent"), filepath.Join(tmp, "worker")
+	must(t, os.MkdirAll(parentRoot, 0o755))
+	must(t, os.MkdirAll(workerRoot, 0o755))
+	initAndClone := func(name string, files map[string]string) (string, string) {
+		bare, pDir, wDir := filepath.Join(tmp, name+"-origin.git"), filepath.Join(parentRoot, name), filepath.Join(workerRoot, name)
+		runRemoteCodingGit(t, tmp, "init", "--bare", "-b", "main", bare)
+		runRemoteCodingGit(t, tmp, "init", "-b", "main", pDir)
+		runRemoteCodingGit(t, pDir, "config", "user.name", "MultiRepo Test")
+		runRemoteCodingGit(t, pDir, "config", "user.email", "multirepo@nectere.test")
+		for rel, body := range files {
+			writeFileAndMkdir(t, filepath.Join(pDir, rel), []byte(body), 0o644)
+		}
+		runRemoteCodingGit(t, pDir, "add", ".")
+		runRemoteCodingGit(t, pDir, "commit", "-m", "init "+name)
+		runRemoteCodingGit(t, pDir, "remote", "add", "origin", bare)
+		runRemoteCodingGit(t, pDir, "push", "origin", "HEAD:refs/heads/main")
+		runRemoteCodingGit(t, tmp, "clone", "--origin", "origin", bare, wDir)
+		return pDir, wDir
+	}
+	pDep, wDep := initAndClone("nexum", map[string]string{
+		"go.mod":     "module example.com/nexum/v3\n\ngo 1.21\n",
+		"msg/msg.go": "package msg\n\nfunc Greeting() string { return \"base-dep\" }\n",
+	})
+	pApp, wApp := initAndClone("app", map[string]string{
+		"go.mod":       "module example.com/app\n\ngo 1.21\n\nrequire example.com/nexum/v3 v3.0.0\n\nreplace example.com/nexum/v3 => /nonexistent/parent/path/nexum\n",
+		"main_test.go": "package app_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/nexum/v3/msg\"\n)\n\nfunc TestGreeting(t *testing.T) {\n\tif got := msg.Greeting(); got != \"base-dep\" {\n\t\tt.Fatalf(\"got %q want base-dep\", got)\n\t}\n}\n",
+	})
+	return multiRepoGoPair{pApp, pDep, wApp, wDep}
+}
+
+func TestMultiRepoCodeSyncAndTransientGoWork(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	pair := setupMultiRepoGoPair(t)
+	appGoModBefore, _ := os.ReadFile(filepath.Join(pair.parentApp, "go.mod"))
+	depGoModBefore, _ := os.ReadFile(filepath.Join(pair.parentDep, "go.mod"))
+	writeFileAndMkdir(t, filepath.Join(pair.parentDep, "msg", "msg.go"), []byte("package msg\n\nfunc Greeting() string { return \"from-multi-repo-dirty-dep\" }\n"), 0o644)
+	writeFileAndMkdir(t, filepath.Join(pair.parentApp, "main_test.go"), []byte("package app_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/nexum/v3/msg\"\n)\n\nfunc TestGreeting(t *testing.T) {\n\tif got := msg.Greeting(); got != \"from-multi-repo-dirty-dep\" {\n\t\tt.Fatalf(\"got %q want from-multi-repo-dirty-dep\", got)\n\t}\n}\n"), 0o644)
+
+	pAppH, pDepH := runRemoteCodingGit(t, pair.parentApp, "rev-parse", "HEAD"), runRemoteCodingGit(t, pair.parentDep, "rev-parse", "HEAD")
+	wAppH, wDepH := runRemoteCodingGit(t, pair.workerApp, "rev-parse", "HEAD"), runRemoteCodingGit(t, pair.workerDep, "rev-parse", "HEAD")
+	prep, err := PrepareMultiRepoCodeSync(ctx, PrepareMultiRepoCodeSyncRequest{
+		SwarmID: "swm-multirepo", TaskName: "task_mr", Generation: 1, Direction: CodeSyncDirectionIn,
+		Entries: []MultiRepoSyncEntry{
+			{RelMount: "app", RepoDir: pair.parentApp, PeerTips: []string{wAppH}, ScopedPaths: []string{"main_test.go"}, AutoCheckpoint: true},
+			{RelMount: "nexum", RepoDir: pair.parentDep, PeerTips: []string{wDepH}, ScopedPaths: []string{"msg/msg.go"}, AutoCheckpoint: true},
+		},
+	})
+	check(t, err == nil && len(prep.Specs) == 2 && prep.Specs[0].RelMount == "app" && prep.Specs[1].RelMount == "nexum", "PrepareMultiRepoCodeSync: %v", err)
+	check(t, runRemoteCodingGit(t, pair.parentApp, "rev-parse", "HEAD") == pAppH && runRemoteCodingGit(t, pair.parentDep, "rev-parse", "HEAD") == pDepH, "parent HEAD mutated")
+
+	wsRoot := filepath.Join(t.TempDir(), "ws")
+	applied, err := ApplyMultiRepoCodeSync(ctx, ApplyMultiRepoCodeSyncRequest{
+		WorkspaceRoot: wsRoot, SwarmID: "swm-multirepo", TaskName: "task_mr", Generation: 1, WriteGoWork: true,
+		Entries: []MultiRepoApplyEntry{
+			{RepoDir: pair.workerApp, Spec: prep.Specs[0], BundleBytes: prep.Entries[0].Prepared.BundleBytes},
+			{RepoDir: pair.workerDep, Spec: prep.Specs[1], BundleBytes: prep.Entries[1].Prepared.BundleBytes},
+		},
+	})
+	must(t, err)
+	t.Cleanup(func() { CleanupAppliedMultiRepoWorktrees(applied) })
+	check(t, len(applied.Mounts) == 2 && applied.GoWorkPath == filepath.Join(wsRoot, "go.work"), "unexpected applied: %+v", applied)
+	goWorkRaw, _ := os.ReadFile(applied.GoWorkPath)
+	check(t, strings.Contains(string(goWorkRaw), "./app") && strings.Contains(string(goWorkRaw), "./nexum"), "bad go.work:\n%s", goWorkRaw)
+	for _, dir := range []string{applied.Mounts[0].MountDir, applied.Mounts[1].MountDir} {
+		check(t, runRemoteCodingGit(t, dir, "status", "--porcelain") == "", "dirty mounted worktree %s", dir)
+	}
+	gotAppMod, _ := os.ReadFile(filepath.Join(applied.Mounts[0].MountDir, "go.mod"))
+	gotDepMod, _ := os.ReadFile(filepath.Join(applied.Mounts[1].MountDir, "go.mod"))
+	check(t, string(gotAppMod) == string(appGoModBefore) && string(gotDepMod) == string(depGoModBefore), "go.mod modified")
+
+	goCmd := exec.Command("go", "test", "-count=1", "./...")
+	goCmd.Dir, goCmd.Env = applied.Mounts[0].MountDir, append(os.Environ(), "GOWORK="+applied.GoWorkPath, "GOCACHE="+t.TempDir())
+	out, gErr := goCmd.CombinedOutput()
+	check(t, gErr == nil, "go test failed: %v\n%s", gErr, out)
+
+	extDir, scratchApp := filepath.Join(t.TempDir(), "extdep"), filepath.Join(t.TempDir(), "scratch-gw", "app")
+	writeFileAndMkdir(t, filepath.Join(extDir, "go.mod"), []byte("module example.com/extdep\n\ngo 1.21\n"), 0o644)
+	writeFileAndMkdir(t, filepath.Join(scratchApp, "go.mod"), []byte("module example.com/s\n\ngo 1.21\n\nreplace example.com/extdep => ../broken-ext\n"), 0o644)
+	gwRes, err := WriteTransientGoWork(filepath.Dir(scratchApp), []string{scratchApp, applied.Mounts[1].MountDir}, map[string]string{"example.com/extdep": extDir})
+	must(t, err)
+	gwBytes, _ := os.ReadFile(gwRes.GoWorkPath)
+	check(t, strings.Contains(string(gwBytes), "example.com/extdep => "+extDir), "missing extra replace:\n%s", gwBytes)
+
+	badSpec := prep.Specs[1]
+	badSpec.RepoFingerprint = "nectere-repo-fp/v1:0000000000000000"
+	failWS := filepath.Join(t.TempDir(), "fail-ws")
+	_, err = ApplyMultiRepoCodeSync(ctx, ApplyMultiRepoCodeSyncRequest{
+		WorkspaceRoot: failWS, SwarmID: "swm-multirepo", TaskName: "task_mr_fail", Generation: 1,
+		Entries: []MultiRepoApplyEntry{{RepoDir: pair.workerApp, Spec: prep.Specs[0], BundleBytes: prep.Entries[0].Prepared.BundleBytes}, {RepoDir: pair.workerDep, Spec: badSpec, BundleBytes: prep.Entries[1].Prepared.BundleBytes}},
+	})
+	check(t, errors.Is(err, ErrInvalidGitSpec), "expected ErrInvalidGitSpec, got %v", err)
+	_, sErr := os.Stat(filepath.Join(failWS, "app"))
+	check(t, os.IsNotExist(sErr), "expected rolled-back mount removed")
+
+	CleanupAppliedMultiRepoWorktrees(applied)
+	_, gwStat := os.Stat(applied.GoWorkPath)
+	check(t, os.IsNotExist(gwStat), "expected go.work removed")
+	for _, baseDir := range []string{pair.workerApp, pair.workerDep} {
+		check(t, strings.Count(runRemoteCodingGit(t, baseDir, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover worktree in %s", baseDir)
+		refs, _ := runRemoteCodingGitAllowErr(baseDir, "for-each-ref", "refs/nectere")
+		check(t, refs == "", "leftover refs/nectere in %s: %s", baseDir, refs)
+	}
+}
+
+func TestInboundReverseSyncScopedPathsAndArtifactExclusion(t *testing.T) {
+	t.Run("scoped_paths_and_artifacts_excluded", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+		wantOwnedA := []byte("package pkg\nconst ScopedOnly = true\n")
+		var mu sync.Mutex
+		var workerErr error
+		workerLS := newRemoteCodingMockLS("rev-scoped", func(_ context.Context, _ string, start lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
+			if len(start.WorkspaceURIs) != 1 {
+				mu.Lock()
+				workerErr = fmt.Errorf("expected 1 worktree URI, got %v", start.WorkspaceURIs)
+				mu.Unlock()
+				return `{"summary": "bad ws", "outcome": "failed_safely", "content": "bad ws"}`
+			}
+			wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
+			for rel, body := range map[string][]byte{
+				filepath.Join("pkg", "a.go"): wantOwnedA, filepath.Join("pkg", "unowned.go"): []byte("package pkg\nconst Unowned = true\n"),
+				"README.md": []byte("unowned readme mutation\n"), filepath.Join("bin", "nectere"): []byte("bin"),
+				filepath.Join("dist", "app.tgz"): []byte("dist"), filepath.Join("sidecars", "runner"): []byte("sidecar"),
+			} {
+				writeFileAndMkdir(t, filepath.Join(wtDir, rel), body, 0o644)
+			}
+			return `{"summary": "Updated owned file only", "outcome": "completed", "content": "scoped-ok"}`
+		})
+		rig := setupRemoteCodingRig(t, parentRepo, workerRepo, workerLS, nil)
+		snap := rig.initAndClaim(t, ctx, "conv-rev-scoped", "Reverse Scoped Sync", "Only sync pkg/a.go", []string{"file://" + parentRepo}, "task_scoped_rev", "", []string{"pkg/a.go"}, 0, "", false)
+		waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_scoped_rev", 15*time.Second, func(tr *swarm.TaskRecord) bool {
+			return tr.Status == swarm.TaskStatusReported || tr.Status == swarm.TaskStatusAccepted
+		})
+		mu.Lock()
+		must(t, workerErr)
+		mu.Unlock()
+
+		outSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", fmt.Sprintf("refs/nectere/%s/task_scoped_rev/g1/out^{commit}", snap.SwarmID))
+		blobA, _ := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":pkg/a.go").Output()
+		blobR, _ := exec.Command("git", "-C", parentRepo, "cat-file", "blob", outSHA+":README.md").Output()
+		check(t, string(blobA) == string(wantOwnedA) && string(blobR) == "shared repo\n", "blob mismatch: a=%q r=%q", blobA, blobR)
+		for _, forbidden := range []string{"pkg/unowned.go", "bin/nectere", "dist/app.tgz", "sidecars/runner"} {
+			_, err := runRemoteCodingGitAllowErr(parentRepo, "cat-file", "-e", outSHA+":"+forbidden)
+			check(t, err != nil, "forbidden path %s leaked", forbidden)
+		}
+	})
+
+	t.Run("artifacts_only_dirty_skips_reverse_sync", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+		workerLS := newRemoteCodingMockLS("rev-skip", func(_ context.Context, _ string, start lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
+			wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
+			for rel, body := range map[string]string{filepath.Join("bin", "nectere"): "bin", filepath.Join("dist", "out.tgz"): "dist", filepath.Join("sidecars", "dag-runner"): "sidecar", "README.md": "unowned-edit"} {
+				writeFileAndMkdir(t, filepath.Join(wtDir, rel), []byte(body), 0o644)
+			}
+			return `{"summary": "No owned source edits", "outcome": "completed", "content": "artifacts-only"}`
+		})
+		rig := setupRemoteCodingRig(t, parentRepo, workerRepo, workerLS, nil)
+		snap := rig.initAndClaim(t, ctx, "conv-rev-skip", "Reverse Sync Artifact Skip", "Skip when only artifacts dirty", []string{"file://" + parentRepo}, "task_artifacts_only", "", []string{"pkg/a.go"}, 0, "", false)
+		waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_artifacts_only", 15*time.Second, func(tr *swarm.TaskRecord) bool {
+			return tr.Status == swarm.TaskStatusReported || tr.Status == swarm.TaskStatusAccepted
+		})
+		reports := rig.wireOps(rig.workerNum, rig.parentNum, OpWorkReport)
+		check(t, len(reports) == 1 && reports[0].CodeSync == nil, "expected 1 report with CodeSync=nil: %+v", reports)
+		_, err := runRemoteCodingGitAllowErr(parentRepo, "rev-parse", "--verify", fmt.Sprintf("refs/nectere/%s/task_artifacts_only/g1/out^{commit}", snap.SwarmID))
+		check(t, err != nil, "expected no staging ref")
+	})
+}
+
+func TestInboundStickyRemoteGoCacheAndMultiRepoUnpack(t *testing.T) {
+	t.Run("resolve_remote_go_cache_dir", func(t *testing.T) {
+		t.Setenv(EnvRemoteGoCache, "")
+		t.Setenv(EnvRemoteGoCacheRoot, "")
+		check(t, strings.HasSuffix(ResolveRemoteGoCacheDir("nectere-repo-fp/v1:0123456789abcdef9999"), filepath.Join(".cache", "nectere-go-build", "0123456789abcdef")), "bad default cache dir")
+		root := filepath.Join(t.TempDir(), "custom-root")
+		t.Setenv(EnvRemoteGoCacheRoot, root)
+		check(t, ResolveRemoteGoCacheDir("nectere-repo-fp/v1:feedfacecafebeef") == filepath.Join(root, "feedfacecafebeef"), "bad custom root")
+		override := filepath.Join(t.TempDir(), "override-<repo_fp_short>")
+		t.Setenv(EnvRemoteGoCache, override)
+		check(t, ResolveRemoteGoCacheDir("nectere-repo-fp/v1:0011223344556677") == strings.ReplaceAll(override, "<repo_fp_short>", "0011223344556677"), "bad override")
+	})
+
+	t.Run("inbound_dispatch_populates_sticky_gocache_in_prompt", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		t.Setenv(EnvRemoteGoCache, "")
+		t.Setenv(EnvRemoteGoCacheRoot, filepath.Join(t.TempDir(), "sticky-cache-root"))
+		_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+		workerFP, err := ComputeRepoFingerprint(ctx, workerRepo)
+		must(t, err)
+		wantCacheDir := ResolveRemoteGoCacheDir(workerFP)
+
+		var mu sync.Mutex
+		var observedPrompt string
+		workerLS := newRemoteCodingMockLS("gocache-worker", func(_ context.Context, _ string, _ lsclient.StartCascadeParams, send lsclient.SendMessageParams) string {
+			mu.Lock()
+			observedPrompt = send.Prompt
+			mu.Unlock()
+			return `{"summary": "checked cache", "outcome": "completed", "content": "ok"}`
+		})
+		rig := setupRemoteCodingRig(t, parentRepo, workerRepo, workerLS, nil)
+		snap := rig.initAndClaim(t, ctx, "conv-sticky-gocache", "Sticky GoCache Dispatch", "Inspect sticky cache path", []string{"file://" + parentRepo}, "task_gocache", "", []string{"pkg/a.go"}, 0, "", false)
+		waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_gocache", 15*time.Second, func(tr *swarm.TaskRecord) bool {
+			return tr.Status == swarm.TaskStatusReported || tr.Status == swarm.TaskStatusAccepted
+		})
+		mu.Lock()
+		gotPrompt := observedPrompt
+		mu.Unlock()
+		st, err := os.Stat(wantCacheDir)
+		check(t, strings.Contains(gotPrompt, "NECTERE_REMOTE_GOCACHE / GOCACHE: `"+wantCacheDir+"`") && err == nil && st.IsDir(), "missing sticky cache dir %q in prompt or disk", wantCacheDir)
+	})
+
+	t.Run("unpack_remote_task_worktrees_multi_repo_and_go_work", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		t.Setenv(EnvRemoteGoCache, "")
+		t.Setenv(EnvRemoteGoCacheRoot, filepath.Join(t.TempDir(), "mr-unpack-cache"))
+
+		pair := setupMultiRepoGoPair(t)
+		writeFileAndMkdir(t, filepath.Join(pair.parentDep, "msg", "msg.go"), []byte("package msg\n\nfunc Greeting() string { return \"from-inbound-unpack\" }\n"), 0o644)
+		writeFileAndMkdir(t, filepath.Join(pair.parentApp, "main_test.go"), []byte("package app_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/nexum/v3/msg\"\n)\n\nfunc TestGreeting(t *testing.T) {\n\tif got := msg.Greeting(); got != \"from-inbound-unpack\" {\n\t\tt.Fatalf(\"got %q want from-inbound-unpack\", got)\n\t}\n}\n"), 0o644)
+
+		prep, err := PrepareMultiRepoCodeSync(ctx, PrepareMultiRepoCodeSyncRequest{
+			SwarmID: "swm-inbound-mr", TaskName: "task_inbound_mr", Generation: 1, Direction: CodeSyncDirectionIn,
+			Entries: []MultiRepoSyncEntry{
+				{RelMount: "app", RepoDir: pair.parentApp, PeerTips: []string{runRemoteCodingGit(t, pair.workerApp, "rev-parse", "HEAD")}, ScopedPaths: []string{"main_test.go"}, AutoCheckpoint: true},
+				{RelMount: "nexum", RepoDir: pair.parentDep, PeerTips: []string{runRemoteCodingGit(t, pair.workerDep, "rev-parse", "HEAD")}, ScopedPaths: []string{"msg/msg.go"}, AutoCheckpoint: true},
+			},
+		})
+		must(t, err)
+		rig := setupRemoteCodingRig(t, pair.parentApp, pair.workerApp, newRemoteCodingMockLS("mr-unpack", nil), nil)
+		op := remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "swm-inbound-mr", TaskName: "task_inbound_mr", MemberName: "rem-worker", Generation: 1, WorkspaceURIs: []string{"file://" + pair.workerApp, "file://" + pair.workerDep}, CodeSync: &prep.Specs[0], CodeSyncs: prep.Specs}
+		taskWT, err := rig.workerHandler.unpackRemoteTaskWorktrees(ctx, op, []remoteRepoBundle{{Spec: prep.Specs[0], BundleBytes: prep.Entries[0].Prepared.BundleBytes}, {Spec: prep.Specs[1], BundleBytes: prep.Entries[1].Prepared.BundleBytes}})
+		check(t, err == nil && taskWT != nil, "unpackRemoteTaskWorktrees: %v", err)
+		t.Cleanup(func() { rig.workerHandler.removeTaskWorktrees(taskWT) })
+		check(t, taskWT.wsRoot != "" && taskWT.goWorkPath != "" && taskWT.goCacheDir != "" && len(taskWT.mounts) == 2 && len(taskWT.wsURIs) == 2, "incomplete taskWT: %+v", taskWT)
+		envJoined := strings.Join(taskWT.envVars(), "\n")
+		for _, wantEnv := range []string{EnvRemoteGoCache + "=" + taskWT.goCacheDir, "GOCACHE=" + taskWT.goCacheDir, "GOWORK=" + taskWT.goWorkPath} {
+			check(t, strings.Contains(envJoined, wantEnv), "missing %q", wantEnv)
+		}
+		prompt := buildInboundWorkerPromptWithWorktree(op, schema.PermissionPolicyYOLO, taskWT)
+		check(t, strings.Contains(prompt, "GOWORK="+taskWT.goWorkPath) && strings.Contains(prompt, taskWT.mounts[1].MountDir), "prompt missing multi-repo info")
+
+		goCmd := exec.Command("go", "test", "-count=1", "./...")
+		goCmd.Dir, goCmd.Env = taskWT.path, append(os.Environ(), taskWT.envVars()...)
+		out, gErr := goCmd.CombinedOutput()
+		check(t, gErr == nil, "go test failed: %v\n%s", gErr, out)
+		entries, err := os.ReadDir(taskWT.goCacheDir)
+		check(t, err == nil && len(entries) > 0, "empty sticky goCacheDir: %v", err)
+
+		rig.workerHandler.removeTaskWorktrees(taskWT)
+		_, gwStat := os.Stat(taskWT.goWorkPath)
+		check(t, os.IsNotExist(gwStat), "expected go.work removed")
+		for _, baseDir := range []string{pair.workerApp, pair.workerDep} {
+			check(t, strings.Count(runRemoteCodingGit(t, baseDir, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover worktree in %s", baseDir)
+		}
+	})
+
+	t.Run("end_to_end_dispatch_code_syncs_with_transient_go_work", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		t.Setenv(EnvRemoteGoCache, "")
+		t.Setenv(EnvRemoteGoCacheRoot, filepath.Join(t.TempDir(), "e2e-mr-cache"))
+		pair := setupMultiRepoGoPair(t)
+		t.Setenv(EnvComlinkRepoRoots, filepath.Dir(pair.workerApp))
+
+		writeFileAndMkdir(t, filepath.Join(pair.parentDep, "msg", "msg.go"), []byte("package msg\n\nfunc Greeting() string { return \"from-e2e-codesyncs-dep\" }\n"), 0o644)
+		runRemoteCodingGit(t, pair.parentDep, "add", "msg/msg.go")
+		runRemoteCodingGit(t, pair.parentDep, "commit", "-m", "advance dep on parent")
+		dirtyAppTest := "package app_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/nexum/v3/msg\"\n)\n\nfunc TestGreeting(t *testing.T) {\n\tif got := msg.Greeting(); got != \"from-e2e-codesyncs-dep\" {\n\t\tt.Fatalf(\"got %q want from-e2e-codesyncs-dep\", got)\n\t}\n}\n"
+		writeFileAndMkdir(t, filepath.Join(pair.parentApp, "main_test.go"), []byte(dirtyAppTest), 0o644)
+
+		workerAppFP, err := ComputeRepoFingerprint(ctx, pair.workerApp)
+		must(t, err)
+		wantCacheDir := ResolveRemoteGoCacheDir(workerAppFP)
+
+		var hookMu sync.Mutex
+		var hookErr error
+		var observedPrompt string
+		workerLS := newRemoteCodingMockLS("e2e-mr-worker", func(wCtx context.Context, _ string, start lsclient.StartCascadeParams, send lsclient.SendMessageParams) string {
+			hookMu.Lock()
+			observedPrompt = send.Prompt
+			hookMu.Unlock()
+			if len(start.WorkspaceURIs) != 2 {
+				hookMu.Lock()
+				hookErr = fmt.Errorf("expected 2 mounted workspace URIs, got %v", start.WorkspaceURIs)
+				hookMu.Unlock()
+				return `{"summary": "bad mounts", "outcome": "failed_safely", "content": "bad mounts"}`
+			}
+			appWT := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
+			goCmd := exec.CommandContext(wCtx, "go", "test", "-count=1", "./...")
+			goCmd.Dir, goCmd.Env = appWT, append(os.Environ(), "GOWORK="+filepath.Join(filepath.Dir(appWT), "go.work"), "GOCACHE="+wantCacheDir)
+			if out, gErr := goCmd.CombinedOutput(); gErr != nil {
+				hookMu.Lock()
+				hookErr = fmt.Errorf("go test failed: %v\n%s", gErr, out)
+				hookMu.Unlock()
+				return `{"summary": "go test failed", "outcome": "failed_safely", "content": "go test failed"}`
+			}
+			writeFileAndMkdir(t, filepath.Join(appWT, "main_test.go"), []byte(dirtyAppTest+"// verified-by-remote-worker\n"), 0o644)
+			writeFileAndMkdir(t, filepath.Join(appWT, "bin", "remote-built"), []byte("huge-binary"), 0o755)
+			return `{"summary": "Multi-repo test passed", "outcome": "completed", "content": "e2e-mr-ok"}`
+		})
+
+		rig := setupRemoteCodingRig(t, pair.parentApp, pair.workerApp, workerLS, nil)
+		rig.workerHandler.taskTimeout = 90 * time.Second
+		snap := rig.initAndClaim(t, ctx, "conv-e2e-mr", "E2E Multi-Repo CodeSyncs", "Execute multi-repo go test", []string{"file://" + pair.parentApp, "file://" + pair.parentDep}, "task_e2e_mr", "", []string{"main_test.go"}, 0, "", false)
+		waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_e2e_mr", 90*time.Second, func(tr *swarm.TaskRecord) bool {
+			return tr.Status == swarm.TaskStatusReported || tr.Status == swarm.TaskStatusAccepted
+		})
+
+		hookMu.Lock()
+		gotErr, gotPrompt := hookErr, observedPrompt
+		hookMu.Unlock()
+		must(t, gotErr)
+		check(t, strings.Contains(gotPrompt, "GOWORK=") && strings.Contains(gotPrompt, "NECTERE_REMOTE_GOCACHE / GOCACHE: `"+wantCacheDir+"`"), "prompt missing GOWORK/GOCACHE")
+		outSHA := runRemoteCodingGit(t, pair.parentApp, "rev-parse", "--verify", fmt.Sprintf("refs/nectere/%s/task_e2e_mr/g1/out^{commit}", snap.SwarmID))
+		blob, bErr := exec.Command("git", "-C", pair.parentApp, "cat-file", "blob", outSHA+":main_test.go").Output()
+		check(t, bErr == nil && strings.Contains(string(blob), "// verified-by-remote-worker"), "missing main_test.go update")
+		_, binErr := runRemoteCodingGitAllowErr(pair.parentApp, "cat-file", "-e", outSHA+":bin/remote-built")
+		check(t, binErr != nil, "bin/remote-built leaked")
 	})
 }

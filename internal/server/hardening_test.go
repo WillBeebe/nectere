@@ -2,29 +2,22 @@ package server
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
 func TestAuthFailsClosedWhenTokenUnset(t *testing.T) {
-	srv := New(Config{
-		PluginRoot: t.TempDir(),
-		DataDir:    t.TempDir(),
-		Token:      "",
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	h := newServerTestHarness(t, false, func(c *Config) { c.Token = ""; c.LS = nil })
+	rec := h.doRec(http.MethodGet, "/api/health", nil, "")
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/health with empty configured token = %d, want 401 (fail closed)", rec.Code)
 	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
-	}
-	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
-		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", got)
+	for hdr, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":          "no-store",
+	} {
+		if got := rec.Header().Get(hdr); got != want {
+			t.Errorf("%s = %q, want %q", hdr, got, want)
+		}
 	}
 }

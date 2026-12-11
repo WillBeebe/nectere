@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,30 +15,12 @@ import (
 
 func makeFullCascadeTestCatalog(now time.Time) []lsclient.ModelInfo {
 	r10 := now.Add(10 * time.Hour).UTC().Format(time.RFC3339)
-	return []lsclient.ModelInfo{
-		{Label: "Gemini 4 Flash Lite", ModelEnum: "MODEL_TEST_FLASH_LITE", BucketID: "bucket-lite", QuotaUnit: "calls", QuotaCapacity: 100000, QuotaKnown: true, QuotaPct: 95, ResetTime: r10},
-		{Label: "Gemini 4 Hydrogen (Low)", ModelEnum: "MODEL_TEST_HYDROGEN_LOW", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: r10},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MED", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: r10},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_TEST_HYDROGEN_HIGH", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: r10},
-		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_TEST_HYDROGEN_XHIGH", BucketID: "bucket-hydrogen", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 85, ResetTime: r10},
-		{Label: "Gemini 4 Neon (Low)", ModelEnum: "MODEL_TEST_NEON_LOW", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 60, ResetTime: r10},
-		{Label: "Gemini 4 Neon (Medium)", ModelEnum: "MODEL_TEST_NEON_MED", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 60, ResetTime: r10},
-		{Label: "Gemini 4 Neon (High)", ModelEnum: "MODEL_TEST_NEON_HIGH", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 60, ResetTime: r10},
-		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: "MODEL_TEST_NEON_XHIGH", BucketID: "bucket-neon-wtu", QuotaUnit: "WTU", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 60, ResetTime: r10},
-		{Label: "Gemini 4 Argon (High)", ModelEnum: "MODEL_TEST_ARGON_HIGH", BucketID: "bucket-argon", QuotaUnit: "calls", QuotaCapacity: 20000, QuotaKnown: true, QuotaPct: 80, ResetTime: r10},
-		{Label: "Gemini 4 Carbon (Low)", ModelEnum: "MODEL_TEST_CARBON_LOW", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: r10},
-		{Label: "Gemini 4 Carbon (Medium)", ModelEnum: "MODEL_TEST_CARBON_MED", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: r10},
-		{Label: "Gemini 4 Carbon (High)", ModelEnum: "MODEL_TEST_CARBON_HIGH", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: r10},
-		{Label: "Gemini 4 Carbon (XHigh)", ModelEnum: "MODEL_TEST_CARBON_XHIGH", BucketID: "bucket-carbon", QuotaUnit: "calls", QuotaCapacity: 15000, QuotaKnown: true, QuotaPct: 75, ResetTime: r10},
-		{Label: "Claude Opus 5.5 (Low)", ModelEnum: "MODEL_TEST_OPUS_LOW", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Opus 5.5 (Medium)", ModelEnum: "MODEL_TEST_OPUS_MED", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_TEST_OPUS_HIGH", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Opus 5.5 (Max)", ModelEnum: "MODEL_TEST_OPUS_MAX", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Sonnet 5.5 (Low)", ModelEnum: "MODEL_TEST_SONNET_LOW", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Sonnet 5.5 (Medium)", ModelEnum: "MODEL_TEST_SONNET_MED", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Sonnet 5.5 (High)", ModelEnum: "MODEL_TEST_SONNET_HIGH", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
-		{Label: "Claude Sonnet 5.5 (Max)", ModelEnum: "MODEL_TEST_SONNET_MAX", BucketID: "bucket-anthropic-wtu", QuotaUnit: "WTU", QuotaCapacity: 100000000, QuotaKnown: true, QuotaPct: 50, ResetTime: r10},
+	dq := map[string]float64{"gemini-2.5-flash-lite": 95, BucketGeminiFlashNext: 100, BucketGeminiFlash: 85, "gemini-next-v2": 70, "gemini-google-teamfood-wtu-v2": 60, "3p-wtu-daily": 50}
+	out := make([]lsclient.ModelInfo, 0, len(canonicalModelSpecs))
+	for _, s := range canonicalModelSpecs {
+		out = append(out, lsclient.ModelInfo{Label: s.label, ModelEnum: mp(s.code), BucketID: s.bucketID, QuotaKnown: true, QuotaPct: dq[s.bucketID], ResetTime: r10})
 	}
+	return out
 }
 
 func setBucketQuota(models []lsclient.ModelInfo, bucketID string, pct float64, resetAt time.Time) {
@@ -47,8 +30,7 @@ func setBucketQuota(models []lsclient.ModelInfo, bucketID string, pct float64, r
 	}
 	for i := range models {
 		if models[i].BucketID == bucketID {
-			models[i].QuotaKnown = true
-			models[i].QuotaPct = pct
+			models[i].QuotaKnown, models[i].QuotaPct = true, pct
 			if rs != "" {
 				models[i].ResetTime = rs
 			}
@@ -57,300 +39,237 @@ func setBucketQuota(models []lsclient.ModelInfo, bucketID string, pct float64, r
 }
 
 func disableEnums(models []lsclient.ModelInfo, enums ...string) {
-	set := make(map[string]bool, len(enums))
-	for _, e := range enums {
-		set[e] = true
-	}
 	for i := range models {
-		if set[models[i].ModelEnum] {
+		if slices.Contains(enums, models[i].ModelEnum) {
 			models[i].Disabled = true
 		}
 	}
 }
 
-func TestCostCatalogAutoEnrollAndCheckpoints(t *testing.T) {
-	catalogChecks := []struct {
-		alias    string
-		wantFam  string
-		wantRank int
-		wantCP   string
+func makeCatalogWith(now time.Time, quotas map[string]float64, disabled ...string) []lsclient.ModelInfo {
+	m := makeFullCascadeTestCatalog(now)
+	reset := now.Add(10 * time.Hour)
+	for b, pct := range quotas {
+		setBucketQuota(m, b, pct, reset)
+	}
+	disableEnums(m, disabled...)
+	return m
+}
+
+func newBucketCtrlAt(now time.Time, models []lsclient.ModelInfo) *BucketQuotaController {
+	bc := NewBucketQuotaController(64)
+	bc.nowFn = func() time.Time { return now }
+	if len(models) > 0 {
+		bc.UpdateFromModels(models)
+	}
+	return bc
+}
+
+func mustCascade(t *testing.T, name string, models []lsclient.ModelInfo, req CascadeRequest, wantEnum, wantOp string) CascadeDecision {
+	t.Helper()
+	dec, err := ResolveModelWithCascadeFromModels(models, req)
+	if err != nil {
+		t.Fatalf("%s: unexpected err: %v", name, err)
+	}
+	if (wantEnum != "" && dec.Resolved.Enum != wantEnum) || (wantOp != "" && dec.Operator != wantOp) {
+		t.Fatalf("%s: got (enum=%q op=%q), want (enum=%q op=%q) dec=%+v", name, dec.Resolved.Enum, dec.Operator, wantEnum, wantOp, dec)
+	}
+	return dec
+}
+
+func cascAuto(tier string, width int, now time.Time) CascadeRequest {
+	return CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: tier, WorkerWidth: width, Now: now}
+}
+
+func cascSpill(model, role string, now time.Time) CascadeRequest {
+	return CascadeRequest{Requested: model, Role: role, AllowSpillover: true, Now: now}
+}
+
+func cascWarm(req, curCode string, switchAgo time.Duration, switches int, now time.Time) CascadeRequest {
+	r := CascadeRequest{Requested: req, Role: RoleWorker, WarmLease: true, CurrentEnum: mp(curCode), HorizontalSwitches: switches, Now: now}
+	if switchAgo > 0 {
+		r.LastSwitchAt = now.Add(-switchAgo)
+	}
+	if req == "auto" || strings.HasPrefix(req, "auto:") {
+		r.Requested, r.IsAuto, r.CostTier = "auto", true, strings.TrimPrefix(req, "auto:")
+		if req == "auto" {
+			r.CostTier = CostTierStandard
+		}
+	} else {
+		r.AllowSpillover = true
+	}
+	return r
+}
+
+type poolRow struct {
+	code, pool, bucket string
+	deg                float64
+	is3p               bool
+	weights            map[string]float64
+}
+
+func w1(k string, v float64) map[string]float64 { return map[string]float64{k: v} }
+
+func mkCong(stale bool, rows ...poolRow) CongestionSnapshot {
+	byEnum := make(map[string]PoolCongestion, len(rows))
+	for _, r := range rows {
+		byEnum[mp(r.code)] = PoolCongestion{ServingPool: r.pool, Bucket: r.bucket, DegradedArmShare: r.deg, Is3P: r.is3p, ArmWeights: r.weights}
+	}
+	return CongestionSnapshot{Available: true, Stale: stale, ByEnum: byEnum}
+}
+
+func TestCostCatalogAutoEnrollAndWeights(t *testing.T) {
+	for _, tc := range []struct {
+		alias, wantCode, wantFam, wantCP string
+		wantRank                         int
+		wantWeight                       float64
 	}{
-		{"flash-lite", "google", 1, "flash-lite"},
-		{"lite", "google", 1, "flash-lite"},
-		{"hydrogen-low", "google", 2, "hydrogen"},
-		{"hydrogen-medium", "google", 2, "hydrogen"},
-		{"neon-low", "google", 2, "neon"},
-		{"carbon-low", "google", 2, "carbon"},
-		{"opus-low", "anthropic", 2, "opus-5.5"},
-		{"sonnet-low", "anthropic", 2, "sonnet-5.5"},
-		{"hydrogen-high", "google", 3, "hydrogen"},
-		{"neon-medium", "google", 3, "neon"},
-		{"neon-high", "google", 3, "neon"},
-		{"argon-high", "google", 3, "argon"},
-		{"carbon-medium", "google", 3, "carbon"},
-		{"carbon-high", "google", 3, "carbon"},
-		{"opus-medium", "anthropic", 3, "opus-5.5"},
-		{"sonnet-medium", "anthropic", 3, "sonnet-5.5"},
-		{"sonnet-high", "anthropic", 3, "sonnet-5.5"},
-		{"hydrogen-xhigh", "google", 4, "hydrogen"},
-		{"neon-xhigh", "google", 4, "neon"},
-		{"carbon-xhigh", "google", 4, "carbon"},
-		{"opus-high", "anthropic", 4, "opus-5.5"},
-		{"opus-max", "anthropic", 4, "opus-5.5"},
-		{"sonnet-max", "anthropic", 4, "sonnet-5.5"},
-	}
-	for _, tc := range catalogChecks {
+		{"pro-orchestrator", "M415", "google", "pro-next", 4, 1.0}, {"fable-5.1-low", "M385", "anthropic", "fable-5.1", 2, 2.5},
+		{"fable-5.1-medium", "M386", "anthropic", "fable-5.1", 3, 2.5}, {"fable-5.1-high", "M383", "anthropic", "fable-5.1", 3, 2.5},
+		{"fable-5.1-max", "M387", "anthropic", "fable-5.1", 4, 2.5}, {"fable-high", "M502", "anthropic", "fable-5.2", 3, 2.0},
+		{"opus-high", "M370", "anthropic", "opus-5.5", 4, 1.0}, {"flash-lite", "M198", "google", "flash-lite", 1, 1.0},
+		{"flash-next", "M381", "google", "hydrogen", 2, 1.0}, {"hydrogen-high", "M483", "google", "hydrogen", 3, 1.0},
+		{"neon-xhigh", "M684", "google", "neon", 4, 1.0},
+	} {
 		enum, label, fam, rank, ok := CanonicalModelSpec(tc.alias)
-		if !ok || enum != "" || fam != tc.wantFam || rank != tc.wantRank || label == "" {
-			t.Fatalf("CanonicalModelSpec(%q) = (%q,%q,%q,%d,%v), want empty enum, fam=%q rank=%d ok=true",
-				tc.alias, enum, label, fam, rank, ok, tc.wantFam, tc.wantRank)
-		}
-		if gotRank := InferModelCostRank(label, enum, tc.alias); gotRank != tc.wantRank {
-			t.Fatalf("InferModelCostRank(%q) = %d, want %d", tc.alias, gotRank, tc.wantRank)
-		}
-		if gotCP := InferModelCheckpoint(label, enum, tc.alias); gotCP != tc.wantCP {
-			t.Fatalf("InferModelCheckpoint(%q) = %q, want %q", tc.alias, gotCP, tc.wantCP)
+		if !ok || enum != mp(tc.wantCode) || fam != tc.wantFam || rank != tc.wantRank || InferModelCostRank(label, enum, tc.alias) != tc.wantRank || InferModelCheckpoint(label, enum, tc.alias) != tc.wantCP || ModelWTUWeight(label, enum, tc.alias) != tc.wantWeight {
+			t.Fatalf("spec mismatch for %q: (%q,%q,%d,%v)", tc.alias, enum, fam, rank, ok)
 		}
 	}
-
-	// AutoEnrollModel for Google, Anthropic, OpenAI, and unknown models.
-	gptLow := AutoEnrollModel(lsclient.ModelInfo{Label: "GPT-5 (Low)", ModelEnum: "MODEL_TEST_GPT5_LOW"})
-	if gptLow.family != "openai" || gptLow.rank != 2 {
-		t.Fatalf("AutoEnrollModel(GPT-5 Low) = %+v, want openai rank 2", gptLow)
+	for _, tc := range []struct {
+		lbl, enum, fam string
+		rank           int
+	}{
+		{"Gemini Electron (High)", mp("M991"), "google", 1}, {"GPT-5 (Low)", mp("M992"), "openai", 2},
+		{"o3-codex (Max)", mp("M993"), "openai", 4}, {"Mystery Alpha", mp("M994"), "other", 3},
+	} {
+		if got := AutoEnrollModel(lsclient.ModelInfo{Label: tc.lbl, ModelEnum: tc.enum}); got.family != tc.fam || got.rank != tc.rank {
+			t.Fatalf("AutoEnrollModel(%q) = %+v, want (%q,%d)", tc.lbl, got, tc.fam, tc.rank)
+		}
 	}
-	codexMax := AutoEnrollModel(lsclient.ModelInfo{Label: "o3-codex (Max)", ModelEnum: "MODEL_TEST_O3_CODEX"})
-	if codexMax.family != "openai" || codexMax.rank != 4 {
-		t.Fatalf("AutoEnrollModel(o3-codex Max) = %+v, want openai rank 4", codexMax)
+	if cp := InferModelCheckpoint("Mystery Alpha", mp("M994"), ""); cp != "other" {
+		t.Fatalf("InferModelCheckpoint(Mystery) = %q", cp)
 	}
-	o4Med := AutoEnrollModel(lsclient.ModelInfo{Label: "o4-mini (Medium)", ModelEnum: "MODEL_TEST_O4_MINI"})
-	if o4Med.family != "openai" || o4Med.rank != 3 {
-		t.Fatalf("AutoEnrollModel(o4-mini) = %+v, want openai rank 3", o4Med)
-	}
-	other := AutoEnrollModel(lsclient.ModelInfo{Label: "Mystery Alpha", ModelEnum: "MODEL_TEST_MYSTERY"})
-	if other.family != "other" || other.rank != 3 || other.checkpoint != "other" {
-		t.Fatalf("AutoEnrollModel(Mystery) = %+v, want other rank 3", other)
-	}
-
-	// VerifierReservePct env parsing & clamping.
-	t.Setenv(EnvVerifierReservePct, "")
-	if got := VerifierReservePct(); got != DefaultVerifierReservePct {
-		t.Fatalf("empty env: got %v, want %v", got, DefaultVerifierReservePct)
-	}
-	t.Setenv(EnvVerifierReservePct, "bogus")
-	if got := VerifierReservePct(); got != DefaultVerifierReservePct {
-		t.Fatalf("invalid env: got %v, want %v", got, DefaultVerifierReservePct)
-	}
-	t.Setenv(EnvVerifierReservePct, "-10")
-	if got := VerifierReservePct(); got != 0 {
-		t.Fatalf("negative clamp: got %v, want 0", got)
-	}
-	t.Setenv(EnvVerifierReservePct, "120")
-	if got := VerifierReservePct(); got != 100 {
-		t.Fatalf("high clamp: got %v, want 100", got)
-	}
-	t.Setenv(EnvVerifierReservePct, "35")
-	if got := VerifierReservePct(); got != 35 {
-		t.Fatalf("valid env: got %v, want 35", got)
+	for _, tc := range []struct {
+		env  string
+		want float64
+	}{{"", DefaultVerifierReservePct}, {"bogus", DefaultVerifierReservePct}, {"-10", 0}, {"120", 100}, {"35", 35}} {
+		t.Setenv(EnvVerifierReservePct, tc.env)
+		if got := VerifierReservePct(); got != tc.want {
+			t.Fatalf("VerifierReservePct(%q) = %v, want %v", tc.env, got, tc.want)
+		}
 	}
 }
 
 func TestBucketResolverThreeTierAndUntouched100Isolation(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 20, 0, 0, 0, time.UTC)
-
 	models := []lsclient.ModelInfo{
-		// Tier 1: Authoritative LS RPC BucketID with unit inferred from "wtu" when QuotaUnit omitted.
-		{Label: "Gemini 4 Neon (High)", ModelEnum: "MODEL_TEST_NEON_HIGH", BucketID: "bucket-neon-wtu", QuotaWindow: "20h", QuotaCapacity: 50000000, QuotaKnown: true, QuotaPct: 42.0},
-		// Tier 2: Partially consumed (<100%) without BucketID, within +/-1s anchor -> deterministic cluster.
-		{Label: "Gemini Future A", ModelEnum: "MODEL_TEST_FUTURE_A", QuotaKnown: true, QuotaPct: 73.124, ResetTime: t0.Add(1 * time.Second).Format(time.RFC3339)},
-		{Label: "Gemini Future B", ModelEnum: "MODEL_TEST_FUTURE_B", QuotaKnown: true, QuotaPct: 73.121, ResetTime: t0.Format(time.RFC3339)},
-		// Tier 2: >1s away -> distinct cluster.
-		{Label: "Gemini Future C", ModelEnum: "MODEL_TEST_FUTURE_C", QuotaKnown: true, QuotaPct: 73.121, ResetTime: t0.Add(5 * time.Second).Format(time.RFC3339)},
-		// Tier 3: Untouched 100% models with identical ResetTime MUST NEVER cluster!
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_TEST_HYDROGEN_MED", QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
-		{Label: "Gemini 4 Carbon (High)", ModelEnum: "MODEL_TEST_CARBON_HIGH", QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
-		{Label: "GPT-5 (High)", ModelEnum: "MODEL_TEST_GPT5_HIGH", QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
-		// Tier 3: QuotaKnown=false model -> isolated unmapped bucket.
-		{Label: "Custom Model Z", ModelEnum: "MODEL_TEST_CUSTOM_Z", QuotaKnown: false, QuotaPct: 0},
+		{Label: "Gemini 4 Neon (High)", ModelEnum: mp("M685"), BucketID: "gemini-google-teamfood-wtu-v2", QuotaKnown: true, QuotaPct: 42.0},
+		{Label: "Gemini Future A", ModelEnum: "MODEL_FUTURE_A", QuotaKnown: true, QuotaPct: 73.124, ResetTime: t0.Add(time.Second).Format(time.RFC3339)},
+		{Label: "Gemini Future B", ModelEnum: "MODEL_FUTURE_B", QuotaKnown: true, QuotaPct: 73.121, ResetTime: t0.Format(time.RFC3339)},
+		{Label: "Gemini Future C", ModelEnum: "MODEL_FUTURE_C", QuotaKnown: true, QuotaPct: 73.121, ResetTime: t0.Add(5 * time.Second).Format(time.RFC3339)},
+		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: mp("M484"), QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
+		{Label: "Gemini Flash Next", ModelEnum: mp("M381"), QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
+		{Label: "Gemini Electron (High)", ModelEnum: "MODEL_ELECTRON_1", QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
+		{Label: "GPT-5 (High)", ModelEnum: "MODEL_GPT5_1", QuotaKnown: true, QuotaPct: 100.0, ResetTime: t0.Format(time.RFC3339)},
+		{Label: "Custom Model Z", ModelEnum: "MODEL_CUSTOM_Z", QuotaKnown: false},
 	}
-
 	got := ResolveVirtualBuckets(models)
-
-	// Tier 1 check.
-	neon := got["MODEL_TEST_NEON_HIGH"]
-	if neon.BucketID != "bucket-neon-wtu" || neon.Unit != "WTU" || neon.Window != "20h" || neon.Capacity != 50000000 || neon.IsStaticHint {
-		t.Fatalf("Tier 1 mismatch: %+v", neon)
+	if m685 := got[mp("M685")]; m685.BucketID != "gemini-google-teamfood-wtu-v2" || m685.Unit != "WTU" || m685.Capacity != 50000000 || m685.IsStaticHint {
+		t.Fatalf("Tier 1 M685 mismatch: %+v", m685)
 	}
-
-	// Tier 2 deterministic clustering check (+/-1s merges A and B, separates C).
-	fa, fb, fc := got["MODEL_TEST_FUTURE_A"], got["MODEL_TEST_FUTURE_B"], got["MODEL_TEST_FUTURE_C"]
-	if !strings.HasPrefix(fa.BucketID, "cluster:google:") || fa.BucketID != fb.BucketID || fa.IsStaticHint {
-		t.Fatalf("expected Tier 2 +/-1s merge for Future A & B, got A=%+v B=%+v", fa, fb)
+	fa, fb, fc := got["MODEL_FUTURE_A"], got["MODEL_FUTURE_B"], got["MODEL_FUTURE_C"]
+	if fa.BucketID == "" || fa.BucketID != fb.BucketID || fa.IsStaticHint || fc.BucketID == fa.BucketID {
+		t.Fatalf("Tier 2 clustering mismatch: A=%+v B=%+v C=%+v", fa, fb, fc)
 	}
-	if fc.BucketID == fa.BucketID {
-		t.Fatalf("expected Tier 2 >1s separation for Future C, got same %q", fc.BucketID)
+	rev := slices.Clone(models)
+	slices.Reverse(rev)
+	if gotRev := ResolveVirtualBuckets(rev); gotRev["MODEL_FUTURE_A"].BucketID != fa.BucketID || gotRev["MODEL_FUTURE_B"].BucketID != fb.BucketID {
+		t.Fatalf("Tier 2 clustering not order-independent")
 	}
-
-	// Reversed input order must yield identical Tier 2 BucketIDs.
-	rev := make([]lsclient.ModelInfo, len(models))
-	for i := range models {
-		rev[len(models)-1-i] = models[i]
-	}
-	gotRev := ResolveVirtualBuckets(rev)
-	if gotRev["MODEL_TEST_FUTURE_A"].BucketID != fa.BucketID || gotRev["MODEL_TEST_FUTURE_B"].BucketID != fb.BucketID {
-		t.Fatalf("Tier 2 clustering not order-independent: fwd=%q rev=%q", fa.BucketID, gotRev["MODEL_TEST_FUTURE_A"].BucketID)
-	}
-
-	// Tier 3 untouched 100% & !QuotaKnown isolation check (zero static hints!).
-	hMed, cHigh, gpt5, cust := got["MODEL_TEST_HYDROGEN_MED"], got["MODEL_TEST_CARBON_HIGH"], got["MODEL_TEST_GPT5_HIGH"], got["MODEL_TEST_CUSTOM_Z"]
-	if hMed.BucketID != "unmapped:google:MODEL_TEST_HYDROGEN_MED" || hMed.IsStaticHint {
-		t.Fatalf("expected isolated unmapped google bucket for Hydrogen Med, got %+v", hMed)
-	}
-	if cHigh.BucketID != "unmapped:google:MODEL_TEST_CARBON_HIGH" || cHigh.BucketID == hMed.BucketID {
-		t.Fatalf("untouched 100%% models must never cluster: H=%+v C=%+v", hMed, cHigh)
-	}
-	if gpt5.BucketID != "unmapped:openai:MODEL_TEST_GPT5_HIGH" {
-		t.Fatalf("expected isolated unmapped openai bucket, got %+v", gpt5)
-	}
-	if cust.BucketID != "unmapped:other:MODEL_TEST_CUSTOM_Z" {
-		t.Fatalf("expected isolated unmapped other bucket, got %+v", cust)
+	for enum, want := range map[string]struct {
+		bid  string
+		hint bool
+	}{
+		mp("M484"): {"gemini-2.5-flash", true}, mp("M381"): {"gemini-flash-next", true},
+		"MODEL_ELECTRON_1": {"unmapped:google:MODEL_ELECTRON_1", false}, "MODEL_GPT5_1": {"unmapped:openai:MODEL_GPT5_1", false}, "MODEL_CUSTOM_Z": {"unmapped:other:MODEL_CUSTOM_Z", false},
+	} {
+		if g := got[enum]; g.BucketID != want.bid || g.IsStaticHint != want.hint {
+			t.Fatalf("%s = %+v, want bid=%q hint=%v", enum, g, want.bid, want.hint)
+		}
 	}
 }
 
 func TestBucketQuotaControllerReserveAIMDAndExpiry(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	bc := NewBucketQuotaController(64)
+	bc := newBucketCtrlAt(now, nil)
 	bc.nowFn = func() time.Time { return now }
-
 	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-neon-wtu", 0.0, now.Add(30*time.Second))
-	setBucketQuota(models, "bucket-anthropic-wtu", 25.0, now.Add(20*time.Second))
+	setBucketQuota(models, "gemini-google-teamfood-wtu-v2", 0.0, now.Add(30*time.Second))
+	setBucketQuota(models, "3p-wtu-daily", 25.0, now.Add(20*time.Second))
 	bc.UpdateFromModels(models)
 
-	// 1. Per-bucket isolation: Neon frozen while Hydrogen healthy.
-	if !bc.IsBucketFrozen("bucket-neon-wtu") {
-		t.Fatalf("expected bucket-neon-wtu frozen at 0%%")
+	if !bc.IsBucketFrozen("gemini-google-teamfood-wtu-v2") || bc.IsBucketFrozen("gemini-2.5-flash") || bc.IsFamilyExhausted("google") || bc.BucketForModel("neon-xhigh", "") != "gemini-google-teamfood-wtu-v2" {
+		t.Fatal("unexpected bucket/family freeze or BucketForModel state")
 	}
-	if bc.IsBucketFrozen("bucket-hydrogen") {
-		t.Fatalf("expected bucket-hydrogen NOT frozen at 85%%")
+	if !bc.IsVerifierReserveActive("3p-wtu-daily") || bc.TryAcquireForRole("3p-wtu-daily", RoleWorker) || !bc.TryAcquireForRole("3p-wtu-daily", RoleVerifier) {
+		t.Fatal("single-bucket verifier reserve gate mismatch")
 	}
-	if bc.IsFamilyExhausted("google") {
-		t.Fatalf("expected google family NOT exhausted when bucket-hydrogen is 85%%")
+	bc.ReleaseBucket("3p-wtu-daily", false)
+	if !bc.IsFamilyFrozenForRole("anthropic", RoleWorker) || bc.IsFamilyFrozenForRole("anthropic", RoleVerifier) || bc.IsFamilyExhausted("anthropic") {
+		t.Fatal("unexpected anthropic role freeze state")
 	}
-	if got := bc.BucketForModel("neon-xhigh", ""); got != "bucket-neon-wtu" {
-		t.Fatalf("BucketForModel(neon-xhigh) = %q, want bucket-neon-wtu", got)
-	}
-
-	// 2. Single-bucket 40% verifier reserve on bucket-anthropic-wtu: blocks workers, allows verifiers.
-	if !bc.IsVerifierReserveActive("bucket-anthropic-wtu") {
-		t.Fatalf("expected verifier reserve active on single-bucket Anthropic at 25%% <= 40%%")
-	}
-	if bc.TryAcquireForRole("bucket-anthropic-wtu", RoleWorker) {
-		t.Fatalf("worker must be blocked when verifier reserve is active")
-	}
-	if !bc.TryAcquireForRole("bucket-anthropic-wtu", RoleVerifier) {
-		t.Fatalf("verifier must be allowed down to 2%% freeze floor")
-	}
-	bc.ReleaseBucket("bucket-anthropic-wtu", false)
-	if !bc.IsFamilyFrozenForRole("anthropic", RoleWorker) {
-		t.Fatalf("expected IsFamilyFrozenForRole(anthropic, worker)=true under 40%% reserve")
-	}
-	if bc.IsFamilyFrozenForRole("anthropic", RoleVerifier) {
-		t.Fatalf("expected IsFamilyFrozenForRole(anthropic, verifier)=false at 25%%")
-	}
-	if bc.IsFamilyExhausted("anthropic") {
-		t.Fatalf("expected IsFamilyExhausted(anthropic)=false at 25%%")
-	}
-
-	// Verify BucketStatus JSON tags.
-	st, ok := bc.Status("bucket-anthropic-wtu")
+	st, ok := bc.Status("3p-wtu-daily")
 	if !ok || !st.VerifierReserveActive || st.VerifierReservePct != 40.0 || st.Unit != "WTU" {
-		t.Fatalf("unexpected Anthropic bucket status: ok=%v %+v", ok, st)
+		t.Fatalf("3p-wtu-daily status: ok=%v %+v", ok, st)
 	}
-	raw, err := json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw, _ := json.Marshal(st)
 	for _, key := range []string{`"bucket_id"`, `"family"`, `"unit"`, `"capacity"`, `"quota_pct"`, `"quota_known"`, `"in_flight"`, `"window"`, `"frozen"`, `"disabled_all"`, `"verifier_reserve_pct"`, `"verifier_reserve_active"`} {
 		if !strings.Contains(string(raw), key) {
-			t.Fatalf("BucketStatus JSON missing key %s: %s", key, string(raw))
+			t.Fatalf("BucketStatus JSON missing %s", key)
 		}
 	}
-
-	// 3. Adding a 2nd live Anthropic bucket clears single-bucket verifier reserve automatically.
-	twoAnth := append(append([]lsclient.ModelInfo(nil), models...), lsclient.ModelInfo{
-		Label: "Claude Extra (High)", ModelEnum: "MODEL_TEST_CLAUDE_EXTRA", BucketID: "bucket-anthropic-secondary", QuotaKnown: true, QuotaPct: 90,
-	})
+	twoAnth := append(slices.Clone(models), lsclient.ModelInfo{Label: "Claude Dropdown Extra", ModelEnum: "MODEL_CLAUDE_DROPDOWN", BucketID: "claude-dropdown", QuotaKnown: true, QuotaPct: 90})
 	bc.UpdateFromModels(twoAnth)
-	if bc.IsVerifierReserveActive("bucket-anthropic-wtu") {
-		t.Fatalf("expected verifier reserve inactive when Anthropic has 2 live enabled buckets")
+	if bc.IsVerifierReserveActive("3p-wtu-daily") || !bc.TryAcquireForRole("3p-wtu-daily", RoleWorker) {
+		t.Fatal("2nd anthropic bucket should disable verifier reserve")
 	}
-	if !bc.TryAcquireForRole("bucket-anthropic-wtu", RoleWorker) {
-		t.Fatalf("worker should acquire bucket-anthropic-wtu when 2 live Anthropic buckets exist")
-	}
-	bc.ReleaseBucket("bucket-anthropic-wtu", false)
+	bc.ReleaseBucket("3p-wtu-daily", false)
 
-	// Restore single-bucket Anthropic at 1.5% (hard freeze) -> blocks verifier too, then reset expiry unfreezes.
-	setBucketQuota(models, "bucket-anthropic-wtu", 1.5, now.Add(20*time.Second))
+	setBucketQuota(models, "3p-wtu-daily", 1.5, now.Add(20*time.Second))
 	bc.UpdateFromModels(models)
-	if !bc.IsBucketFrozen("bucket-anthropic-wtu") || !bc.IsBucketDegradedQuota("bucket-anthropic-wtu") {
-		t.Fatalf("expected bucket-anthropic-wtu frozen & degraded at 1.5%%")
+	if !bc.IsBucketFrozen("3p-wtu-daily") || !bc.IsBucketDegradedQuota("3p-wtu-daily") || bc.TryAcquireForRole("3p-wtu-daily", RoleVerifier) || !bc.IsFamilyExhausted("anthropic") || bc.ResetAt("3p-wtu-daily").IsZero() {
+		t.Fatal("unexpected hard freeze state at 1.5%")
 	}
-	if bc.TryAcquireForRole("bucket-anthropic-wtu", RoleVerifier) {
-		t.Fatalf("verifier must be blocked when bucket <= 2%%")
-	}
-	if !bc.IsFamilyExhausted("anthropic") {
-		t.Fatalf("expected anthropic family exhausted at 1.5%%")
-	}
-	if bc.ResetAt("bucket-anthropic-wtu").IsZero() {
-		t.Fatalf("expected non-zero ResetAt before expiry")
-	}
-
-	// Advance clock past ResetAt -> both freeze AND verifier reserve clear.
 	now = now.Add(25 * time.Second)
-	if bc.IsBucketFrozen("bucket-anthropic-wtu") || bc.IsVerifierReserveActive("bucket-anthropic-wtu") {
-		t.Fatalf("expected reset expiry to clear freeze and verifier reserve")
+	if bc.IsBucketFrozen("3p-wtu-daily") || bc.IsVerifierReserveActive("3p-wtu-daily") || !bc.TryAcquireForRole("3p-wtu-daily", RoleWorker) {
+		t.Fatal("expected reset expiry to clear freeze and reserve")
 	}
-	if !bc.TryAcquireForRole("bucket-anthropic-wtu", RoleWorker) {
-		t.Fatalf("expected worker acquire to succeed after reset expiry")
-	}
-	bc.ReleaseBucket("bucket-anthropic-wtu", false)
-
-	// 4. Rolling 60s 429 tracking, deferred waiters, and concurrent -race access.
-	if n := bc.RecordBucket429("bucket-hydrogen"); n != 1 {
-		t.Fatalf("first 429 count = %d, want 1", n)
-	}
-	if n := bc.RecordBucket429("bucket-hydrogen"); n != 2 {
-		t.Fatalf("second 429 count = %d, want 2", n)
-	}
-	if got := bc.Recent429Count("bucket-hydrogen"); got != 2 {
-		t.Fatalf("Recent429Count = %d, want 2", got)
+	bc.ReleaseBucket("3p-wtu-daily", false)
+	if bc.RecordBucket429("gemini-2.5-flash") != 1 || bc.RecordBucket429("gemini-2.5-flash") != 2 || bc.Recent429Count("gemini-2.5-flash") != 2 {
+		t.Fatal("rolling 429 count mismatch")
 	}
 	now = now.Add(61 * time.Second)
-	if got := bc.Recent429Count("bucket-hydrogen"); got != 0 {
-		t.Fatalf("expected 429 window to expire after 61s, got %d", got)
+	if bc.Recent429Count("gemini-2.5-flash") != 0 {
+		t.Fatal("expected 429 window expiry after 61s")
 	}
-
-	bc.MarkDeferredBucket("bucket-hydrogen")
+	bc.MarkDeferredBucket("gemini-2.5-flash")
 	if !bc.HasWaiters() {
-		t.Fatalf("expected HasWaiters=true")
+		t.Fatal("expected HasWaiters=true")
 	}
-	bc.ClearDeferredBucket("bucket-hydrogen")
-	if bc.HasWaiters() {
-		t.Fatalf("expected HasWaiters=false")
+	bc.ClearDeferredBucket("gemini-2.5-flash")
+	if bc.HasWaiters() || len(bc.ModelsSnapshot()) != len(models) || len(bc.AllStatuses()) == 0 {
+		t.Fatal("unexpected waiters/snapshot state")
 	}
-	if len(bc.ModelsSnapshot()) != len(models) || len(bc.AllStatuses()) == 0 {
-		t.Fatalf("expected populated ModelsSnapshot and AllStatuses")
-	}
-
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 20; j++ {
-				if bc.TryAcquireForRole("bucket-hydrogen", RoleWorker) {
-					bc.ReleaseBucket("bucket-hydrogen", j%5 == 0)
+			for j := range 20 {
+				if bc.TryAcquireForRole("gemini-2.5-flash", RoleWorker) {
+					bc.ReleaseBucket("gemini-2.5-flash", j%5 == 0)
 				}
 				_ = bc.AllStatuses()
 				_ = bc.ModelsSnapshot()
@@ -363,657 +282,244 @@ func TestBucketQuotaControllerReserveAIMDAndExpiry(t *testing.T) {
 func TestCascadeExplicitPinBypassAnd3PWarning(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-lite", 0.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-anthropic-wtu", 20.0, now.Add(10*time.Hour))
-
-	// Explicit lite pins bypass cascade when AllowSpillover=false even at 0%.
-	for _, pin := range []string{"gemini-4-flash-lite", "MODEL_TEST_FLASH_LITE"} {
-		dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-			Requested: pin, Role: RoleWorker, AllowSpillover: false, Now: now,
-		})
-		if err != nil {
-			t.Fatalf("pin %q error: %v", pin, err)
-		}
-		if dec.Resolved.Enum != "MODEL_TEST_FLASH_LITE" || dec.Operator != "pinned" || dec.Cascaded {
-			t.Fatalf("expected explicit pin %q to bypass cascade, got %+v", pin, dec)
+	models := makeCatalogWith(now, map[string]float64{"gemini-2.5-flash-lite": 0, BucketGeminiFlashNext: 0, "3p-wtu-daily": 20})
+	for _, tc := range []struct {
+		req, code string
+		warn      bool
+	}{
+		{"gemini-3.5-flash-lite", "M198", false}, {"flash-3.5-lite", "M198", false}, {mp("M198"), "M198", false},
+		{"opus-high", "M370", true}, {"flash-next", "M381", false}, {"gemini-flash-next", "M381", false}, {mp("M381"), "M381", false},
+	} {
+		dec := mustCascade(t, tc.req, models, CascadeRequest{Requested: tc.req, Role: RoleWorker, Now: now}, mp(tc.code), "pinned")
+		if dec.Cascaded || (tc.warn && dec.Warning == "") {
+			t.Fatalf("%s: cascaded=%v warn=%q", tc.req, dec.Cascaded, dec.Warning)
 		}
 	}
-
-	// Explicit worker pin targeting Anthropic <= 40% bypasses cascade AND emits verifier-reserve warning.
-	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleWorker, AllowSpillover: false, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
+	if IsLiteCascadeQuery("flash-next") || IsLiteCascadeQuery(mp("M381")) {
+		t.Fatal("explicit flash-next/M381 must have IsLiteCascadeQuery=false")
 	}
-	if dec.Resolved.Enum != "MODEL_TEST_OPUS_HIGH" || dec.Operator != "pinned" || dec.Warning == "" {
-		t.Fatalf("expected pinned opus-high with verifier-reserve warning, got %+v", dec)
-	}
-
-	// Logical flash-lite (IsLiteCascadeQuery==true) cascades at <=5% to hydrogen-low.
-	decLite, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "flash-lite", Role: RoleWorker, AllowSpillover: false, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decLite.Resolved.Enum != "MODEL_TEST_HYDROGEN_LOW" || decLite.Operator != "op_a" || !decLite.Cascaded {
-		t.Fatalf("expected logical flash-lite at 0%% to Op A spill to hydrogen-low, got %+v", decLite)
-	}
-
-	// Trivial with AllowWTUForTrivial spills to neon-low when both lite and hydrogen are frozen.
-	setBucketQuota(models, "bucket-hydrogen", 1.0, now.Add(10*time.Hour))
-	decWTU, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "flash-lite", Role: RoleWorker, AllowWTUForTrivial: true, Now: now,
-	})
-	if err != nil || decWTU.Resolved.Enum != "MODEL_TEST_NEON_LOW" || decWTU.Operator != "op_a" {
-		t.Fatalf("expected AllowWTUForTrivial spillover to neon-low, got %+v err=%v", decWTU, err)
+	if decLite := mustCascade(t, "logical-flash-lite", makeCatalogWith(now, map[string]float64{"gemini-2.5-flash-lite": 0}), CascadeRequest{Requested: "flash-lite", Role: RoleWorker, Now: now}, mp("M381"), "op_a"); !decLite.Cascaded {
+		t.Fatal("expected Cascaded=true for logical flash-lite")
 	}
 }
 
 func TestCascadeOpAAnd3PWorkerOverflowOnly(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-
-	// 1. Standard worker: hydrogen-medium -> neon-low -> carbon-low -> [3p-overflow: opus-low (>40%)].
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-hydrogen", 1.0, now.Add(10*time.Hour))
-	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_NEON_LOW" || dec.Operator != "op_a" {
-		t.Fatalf("standard hydrogen frozen -> neon-low: got %+v err=%v", dec, err)
-	}
-
-	setBucketQuota(models, "bucket-neon-wtu", 1.0, now.Add(10*time.Hour))
-	dec, err = ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_CARBON_LOW" || dec.Operator != "op_a" {
-		t.Fatalf("standard hydrogen+neon frozen -> carbon-low: got %+v err=%v", dec, err)
-	}
-
-	// All 3 Google buckets frozen, Anthropic=35% (<=40%) -> MUST NOT enter Anthropic!
-	setBucketQuota(models, "bucket-carbon", 1.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-anthropic-wtu", 35.0, now.Add(10*time.Hour))
-	dec, err = ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dec.Family == "anthropic" {
-		t.Fatalf("worker must NEVER enter Anthropic at 35%% <= 40%% verifier reserve, got %+v", dec)
-	}
-
-	// All 3 Google buckets frozen, Anthropic=60% (>40%) -> enters 3p-overflow opus-low!
-	setBucketQuota(models, "bucket-anthropic-wtu", 60.0, now.Add(10*time.Hour))
-	dec, err = ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_OPUS_LOW" || dec.Operator != "op_a" {
-		t.Fatalf("expected 3p-overflow opus-low when all Google buckets frozen and Anthropic=60%%, got %+v err=%v", dec, err)
-	}
-
-	// 2. Strictly 1 rung per bucketId: if hydrogen-medium and neon-low share a frozen bucket, Op A jumps to carbon-low!
-	shared := makeFullCascadeTestCatalog(now)
-	for i := range shared {
-		if shared[i].ModelEnum == "MODEL_TEST_NEON_LOW" {
-			shared[i].BucketID = "bucket-hydrogen"
+	for _, tc := range []struct {
+		name, role, tier, wantCode, wantOp string
+		quotas                             map[string]float64
+		noAnth                             bool
+	}{
+		{"m381_frozen_to_m484", RoleWorker, CostTierStandard, "M484", "op_a", map[string]float64{BucketGeminiFlashNext: 1}, false},
+		{"m381_m484_frozen_to_m687", RoleWorker, CostTierStandard, "M687", "op_a", map[string]float64{BucketGeminiFlashNext: 1, BucketGeminiFlash: 1}, false},
+		{"all_google_frozen_3p_35_blocked", RoleWorker, CostTierStandard, "", "", map[string]float64{BucketGeminiFlashNext: 1, BucketGeminiFlash: 1, "gemini-google-teamfood-wtu-v2": 1, "3p-wtu-daily": 35}, true},
+		{"all_google_frozen_3p_60_overflow", RoleWorker, CostTierStandard, "M369", "op_a", map[string]float64{BucketGeminiFlashNext: 1, BucketGeminiFlash: 1, "gemini-google-teamfood-wtu-v2": 1, "3p-wtu-daily": 60}, false},
+		{"orchestrator_default_m415", "orchestrator", "", "M415", "primary", nil, false},
+	} {
+		wantE := ""
+		if tc.wantCode != "" {
+			wantE = mp(tc.wantCode)
+		}
+		dec := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), CascadeRequest{Requested: "auto", IsAuto: true, Role: tc.role, CostTier: tc.tier, Now: now}, wantE, tc.wantOp)
+		if tc.noAnth && dec.Family == "anthropic" {
+			t.Fatalf("%s: worker illegally entered anthropic: %+v", tc.name, dec)
 		}
 	}
-	setBucketQuota(shared, "bucket-hydrogen", 1.0, now.Add(10*time.Hour))
-	dec, err = ResolveModelWithCascadeFromModels(shared, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_CARBON_LOW" {
-		t.Fatalf("expected strictly 1 rung per bucketId to skip neon-low and pick carbon-low, got %+v err=%v", dec, err)
+	shared := makeFullCascadeTestCatalog(now)
+	for i := range shared {
+		if shared[i].ModelEnum == mp("M484") {
+			shared[i].BucketID = BucketGeminiFlashNext
+		}
 	}
+	setBucketQuota(shared, BucketGeminiFlashNext, 1.0, now.Add(10*time.Hour))
+	mustCascade(t, "1_rung_per_bucket", shared, cascAuto(CostTierStandard, 0, now), mp("M687"), "op_a")
 
-	// 3. >= 2 recent 429s triggers Op A horizontal spillover even with healthy quota.
 	healthy := makeFullCascadeTestCatalog(now)
-	bc := NewBucketQuotaController(64)
-	bc.nowFn = func() time.Time { return now }
-	bc.UpdateFromModels(healthy)
-	bc.RecordBucket429("bucket-hydrogen")
-	bc.RecordBucket429("bucket-hydrogen")
-	dec, err = ResolveModelWithCascadeFromModels(healthy, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Buckets: bc, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_NEON_LOW" || dec.Operator != "op_a" {
-		t.Fatalf("expected >=2 recent 429s to trigger Op A spillover to neon-low, got %+v err=%v", dec, err)
-	}
-
-	// 4. Critical/orchestrator defaults to neon-xhigh and spills to carbon-xhigh -> hydrogen-xhigh -> argon-high.
-	crit := makeFullCascadeTestCatalog(now)
-	setBucketQuota(crit, "bucket-neon-wtu", 1.0, now.Add(10*time.Hour))
-	decOrch, err := ResolveModelWithCascadeFromModels(crit, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: "orchestrator", Now: now,
-	})
-	if err != nil || decOrch.Resolved.Enum != "MODEL_TEST_CARBON_XHIGH" || decOrch.Operator != "op_a" {
-		t.Fatalf("expected orchestrator Op A neon-xhigh -> carbon-xhigh, got %+v err=%v", decOrch, err)
-	}
+	bc := newBucketCtrlAt(now, healthy)
+	bc.RecordBucket429(BucketGeminiFlashNext)
+	bc.RecordBucket429(BucketGeminiFlashNext)
+	mustCascade(t, "2x429_op_a", healthy, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Buckets: bc, Now: now}, mp("M484"), "op_a")
 }
 
 func TestCascade3PExhaustedGoogleFallbackAndStrictCrossFamily(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	exhModels := makeCatalogWith(now, map[string]float64{"3p-wtu-daily": 1.0})
 
-	// 1. 3P worker (AllowSpillover=true) at 1% -> equivalent-rank Google fallback (R3).
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-anthropic-wtu", 1.0, now.Add(4*time.Hour))
-	decW, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-medium", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
+	decW := mustCascade(t, "worker_r3_fallback", exhModels, cascSpill("opus-medium", RoleWorker, now), "", "3p_google_fallback")
+	if !decW.FallbackFrom3P || !decW.Cascaded || decW.Family != "google" || InferModelCostRank(decW.Resolved.Label, decW.Resolved.Enum, decW.Alias) != 3 {
+		t.Fatalf("worker_r3_fallback unexpected: %+v", decW)
 	}
-	if !decW.FallbackFrom3P || !decW.Cascaded || decW.Operator != "3p_google_fallback" || decW.Family != "google" {
-		t.Fatalf("expected 3p-worker Google fallback, got %+v", decW)
+	mustCascade(t, "worker_r2_fallback", exhModels, cascSpill("opus-low", RoleWorker, now), mp("M381"), "3p_google_fallback")
+	if decV1 := mustCascade(t, "ver_avoid_hydro", exhModels, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"hydrogen"}, Now: now}, "", "3p_google_fallback"); !decV1.FallbackFrom3P || decV1.Family != "google" || decV1.Checkpoint == "hydrogen" {
+		t.Fatalf("ver_avoid_hydro unexpected: %+v", decV1)
 	}
-	if gotRank := InferModelCostRank(decW.Resolved.Label, decW.Resolved.Enum, decW.Alias); gotRank != 3 {
-		t.Fatalf("expected equivalent R3 Google fallback for opus-medium, got rank=%d (%+v)", gotRank, decW)
+	cong := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, nil}, poolRow{"M415", "cobalt-c", "degraded", 0.693, false, nil}, poolRow{"M684", "cobalt-c", "degraded", 1.0, false, nil}, poolRow{"M674", "hydrogen-l", "fast", 0, false, nil})
+	if decV2 := mustCascade(t, "ver_avoid_neon_degraded", exhModels, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"neon"}, Congestion: cong, Now: now}, mp("M674"), "3p_google_fallback"); !decV2.FallbackFrom3P {
+		t.Fatal("expected FallbackFrom3P=true")
 	}
-
-	// 2. Anthropic verifier (R4 opus-high) at 1%, AvoidCheckpoints=["hydrogen"] -> non-hydrogen R4 Google fallback.
-	decV1, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"hydrogen"}, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !decV1.FallbackFrom3P || decV1.Operator != "3p_google_fallback" || decV1.Family != "google" || decV1.Checkpoint == "hydrogen" {
-		t.Fatalf("expected non-hydrogen R4 Google fallback for verifier, got %+v", decV1)
-	}
-
-	// 3. Anthropic verifier at 1%, AvoidCheckpoints=["neon"] with carbon degraded -> picks hydrogen-xhigh!
-	cong := CongestionSnapshot{
-		Available: true,
-		ByEnum: map[string]PoolCongestion{
-			"MODEL_TEST_NEON_XHIGH":     {ServingPool: "pool-a", Bucket: "degraded", DegradedArmShare: 1.0},
-			"MODEL_TEST_CARBON_XHIGH":   {ServingPool: "pool-b", Bucket: "degraded", DegradedArmShare: 0.8},
-			"MODEL_TEST_HYDROGEN_XHIGH": {ServingPool: "pool-c", Bucket: "fast", DegradedArmShare: 0.0},
-		},
-	}
-	decV2, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"neon"}, Congestion: cong, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decV2.Resolved.Enum != "MODEL_TEST_HYDROGEN_XHIGH" || !decV2.FallbackFrom3P || decV2.Operator != "3p_google_fallback" {
-		t.Fatalf("expected hydrogen-xhigh fallback avoiding neon + degraded carbon, got %+v", decV2)
-	}
-
-	// 4. RequireStrictCrossFamily=true on exhausted verifier -> returns ErrStrictCrossFamilyExhausted.
-	_, err = ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, RequireStrictCrossFamily: true, Now: now,
-	})
-	if !errors.Is(err, ErrStrictCrossFamilyExhausted) {
+	if _, err := ResolveModelWithCascadeFromModels(exhModels, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, RequireStrictCrossFamily: true, Now: now}); !errors.Is(err, ErrStrictCrossFamilyExhausted) {
 		t.Fatalf("expected ErrStrictCrossFamilyExhausted, got %v", err)
 	}
-
-	// 5. Auto-restore once Anthropic recovers above 2% (e.g. 25%, fine for verifier).
-	setBucketQuota(models, "bucket-anthropic-wtu", 25.0, now.Add(20*time.Hour))
-	decRestored, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decRestored.Resolved.Enum != "MODEL_TEST_OPUS_HIGH" || decRestored.FallbackFrom3P || decRestored.Cascaded {
-		t.Fatalf("expected verifier auto-restore to opus-high at 25%%, got %+v", decRestored)
+	if decRest := mustCascade(t, "ver_auto_restore", makeCatalogWith(now, map[string]float64{"3p-wtu-daily": 25.0}), cascSpill("opus-high", RoleVerifier, now), mp("M370"), "primary"); decRest.FallbackFrom3P || decRest.Cascaded {
+		t.Fatalf("expected clean restore: %+v", decRest)
 	}
 }
 
-func TestCascadeOpBWTUSoftThrottleAndCallBucketSkip(t *testing.T) {
+func TestCascadeOpBWTUSoftThrottleAndNoUpweight(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	models := makeFullCascadeTestCatalog(now)
-
-	// 1. Neon WTU in (2%, 15%] -> Op B downshifts neon-xhigh -> neon-high.
-	setBucketQuota(models, "bucket-neon-wtu", 10.0, now.Add(5*time.Hour))
-	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_NEON_HIGH" || dec.Operator != "op_b" || !dec.Cascaded {
-		t.Fatalf("expected Op B neon-xhigh->neon-high at 10%% WTU, got %+v err=%v", dec, err)
+	if d := mustCascade(t, "neon_soft_offload", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10}), cascSpill("neon-xhigh", RoleWorker, now), "", "wtu_soft_offload"); !d.Cascaded || (d.Resolved.Enum != mp("M381") && d.Resolved.Enum != mp("M674")) {
+		t.Fatalf("neon_soft_offload unexpected: %+v", d)
 	}
-
-	// 2. Call bucket at 10% (bucket-hydrogen) MUST NOT trigger Op B!
-	callModels := makeFullCascadeTestCatalog(now)
-	setBucketQuota(callModels, "bucket-hydrogen", 10.0, now.Add(10*time.Hour))
-	setBucketQuota(callModels, "bucket-neon-wtu", 10.0, now.Add(10*time.Hour))
-	setBucketQuota(callModels, "bucket-argon", 10.0, now.Add(10*time.Hour))
-	setBucketQuota(callModels, "bucket-carbon", 10.0, now.Add(10*time.Hour))
-	decCall, err := ResolveModelWithCascadeFromModels(callModels, CascadeRequest{
-		Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decCall.Operator == "op_b" {
-		t.Fatalf("call bucket must NEVER trigger Op B, got %+v err=%v", decCall, err)
+	mustCascade(t, "neon_op_b", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10, BucketGeminiFlash: 1, BucketGeminiFlashNext: 1}), cascSpill("neon-xhigh", RoleWorker, now), mp("M685"), "op_b")
+	if d := mustCascade(t, "call_no_op_b", makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 10, BucketGeminiFlashNext: 10, "gemini-google-teamfood-wtu-v2": 10}), cascSpill("hydrogen-high", RoleWorker, now), "", ""); d.Operator == "op_b" {
+		t.Fatalf("call bucket triggered op_b: %+v", d)
 	}
-
-	// 3. Anthropic WTU at 10% for verifier: steps down within same canonical model (opus-high -> opus-medium, sonnet-max -> sonnet-high).
-	setBucketQuota(models, "bucket-anthropic-wtu", 10.0, now.Add(5*time.Hour))
-	decOpus, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decOpus.Resolved.Enum != "MODEL_TEST_OPUS_MED" || decOpus.Operator != "op_b" {
-		t.Fatalf("expected Op B opus-high->opus-medium at 10%%, got %+v err=%v", decOpus, err)
+	tpModels := makeCatalogWith(now, map[string]float64{"3p-wtu-daily": 10})
+	if d := mustCascade(t, "fable_downweights_opus", tpModels, cascSpill("fable-high", RoleVerifier, now), "", "op_b"); d.Checkpoint != "opus-5.5" {
+		t.Fatalf("expected opus-5.5, got %+v", d)
 	}
-	decSonnet, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "sonnet-max", Role: RoleVerifier, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decSonnet.Resolved.Enum != "MODEL_TEST_SONNET_HIGH" || decSonnet.Operator != "op_b" {
-		t.Fatalf("expected Op B sonnet-max->sonnet-high at 10%%, got %+v err=%v", decSonnet, err)
+	mustCascade(t, "opus_high_downshifts", tpModels, cascSpill("opus-high", RoleVerifier, now), mp("M367"), "op_b")
+	if d := mustCascade(t, "opus_low_no_upweight", tpModels, cascSpill("opus-low", RoleVerifier, now), "", ""); d.Checkpoint != "opus-5.5" || ModelWTUWeight(d.Resolved.Label, d.Resolved.Enum, "") > 1.0 {
+		t.Fatalf("Op B must never up-weight Opus->Fable: %+v", d)
 	}
 }
 
-func TestCascadeOpDDisabledAndCrossModelOutage(t *testing.T) {
+func TestCascadeOpDDisabledAndFullOpusOutage(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	single := makeCatalogWith(now, nil, mp("M260"), mp("M370"))
+	mustCascade(t, "opd_m260_m415", single, cascSpill("pro-next", RoleWorker, now), mp("M415"), "op_d")
+	mustCascade(t, "opd_m370_m367", single, cascSpill("opus-high", RoleVerifier, now), mp("M367"), "op_d")
 
-	// 1. Single variant disabled: neon-xhigh -> neon-high, opus-high -> opus-medium.
-	models := makeFullCascadeTestCatalog(now)
-	disableEnums(models, "MODEL_TEST_NEON_XHIGH", "MODEL_TEST_OPUS_HIGH")
-
-	decNeon, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decNeon.Resolved.Enum != "MODEL_TEST_NEON_HIGH" || decNeon.Operator != "op_d" {
-		t.Fatalf("expected Op D neon-xhigh->neon-high, got %+v err=%v", decNeon, err)
+	outage := makeCatalogWith(now, map[string]float64{"3p-wtu-daily": 25}, mp("M369"), mp("M367"), mp("M370"), mp("M371"))
+	if d := mustCascade(t, "opus_outage_fable52", outage, cascSpill("opus-high", RoleVerifier, now), "", "op_d"); d.Checkpoint != "fable-5.2" {
+		t.Fatalf("expected fable-5.2, got %+v", d)
 	}
-	decOpus, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decOpus.Resolved.Enum != "MODEL_TEST_OPUS_MED" || decOpus.Operator != "op_d" {
-		t.Fatalf("expected Op D opus-high->opus-medium, got %+v err=%v", decOpus, err)
+	if d := mustCascade(t, "opus_outage_worker_google", outage, cascSpill("opus-high", RoleWorker, now), "", ""); !d.FallbackFrom3P || d.Family != "google" {
+		t.Fatalf("expected worker Google fallback: %+v", d)
 	}
-
-	// 2. Full Opus outage (all Opus disabled) with Anthropic=25% (>2%):
-	//    verifier falls back to Sonnet (op_d); worker blocked by 40% reserve falls back to Google!
-	outage := makeFullCascadeTestCatalog(now)
-	setBucketQuota(outage, "bucket-anthropic-wtu", 25.0, now.Add(10*time.Hour))
-	disableEnums(outage, "MODEL_TEST_OPUS_LOW", "MODEL_TEST_OPUS_MED", "MODEL_TEST_OPUS_HIGH", "MODEL_TEST_OPUS_MAX")
-
-	decSonnet, err := ResolveModelWithCascadeFromModels(outage, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decSonnet.Checkpoint != "sonnet-5.5" || decSonnet.Operator != "op_d" {
-		t.Fatalf("expected full Opus outage verifier -> Sonnet (op_d), got %+v err=%v", decSonnet, err)
+	disableEnums(outage, mp("M500"), mp("M501"), mp("M502"), mp("M503"), mp("M504"))
+	if d := mustCascade(t, "opus_outage_fable51", outage, cascSpill("opus-high", RoleVerifier, now), "", "op_d"); d.Checkpoint != "fable-5.1" {
+		t.Fatalf("expected fable-5.1, got %+v", d)
 	}
-
-	decWorkerReserve, err := ResolveModelWithCascadeFromModels(outage, CascadeRequest{
-		Requested: "opus-high", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil || !decWorkerReserve.FallbackFrom3P || decWorkerReserve.Family != "google" {
-		t.Fatalf("expected worker during full Opus outage at 25%% <= 40%% to fallback to Google, got %+v err=%v", decWorkerReserve, err)
-	}
-
-	// 3. Disable all Sonnet too (ALL 3P disabled) -> automatic 3P-to-Google fallback!
-	disableEnums(outage, "MODEL_TEST_SONNET_LOW", "MODEL_TEST_SONNET_MED", "MODEL_TEST_SONNET_HIGH", "MODEL_TEST_SONNET_MAX")
-	decAll3P, err := ResolveModelWithCascadeFromModels(outage, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"hydrogen"}, Now: now,
-	})
-	if err != nil || !decAll3P.FallbackFrom3P || decAll3P.Operator != "3p_google_fallback" || decAll3P.Checkpoint == "hydrogen" {
-		t.Fatalf("expected ALL 3P disabled -> checkpoint-diverse Google fallback, got %+v err=%v", decAll3P, err)
+	disableEnums(outage, mp("M385"), mp("M386"), mp("M383"), mp("M387"))
+	if d := mustCascade(t, "all_3p_disabled_google", outage, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, AvoidCheckpoints: []string{"hydrogen"}, Now: now}, "", "3p_google_fallback"); !d.FallbackFrom3P || d.Checkpoint == "hydrogen" {
+		t.Fatalf("expected non-hydrogen Google fallback: %+v", d)
 	}
 }
 
 func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	models := makeFullCascadeTestCatalog(now)
-
-	// 1. hydrogen-high degraded on pool-alpha; neon-medium shares pool-alpha (overlap=1.0 -> rejected);
-	//    argon-high has DegradedArmShare=0.65 (>=0.50 -> rejected); carbon-medium is clean on pool-gamma -> picked!
-	cong := CongestionSnapshot{
-		Available: true,
-		ByEnum: map[string]PoolCongestion{
-			"MODEL_TEST_HYDROGEN_HIGH": {ServingPool: "pool-alpha", Bucket: "degraded", DegradedArmShare: 1.0, ArmWeights: map[string]float64{"pool-alpha": 1.0}},
-			"MODEL_TEST_NEON_MED":      {ServingPool: "pool-alpha", Bucket: "fast", DegradedArmShare: 0.0, ArmWeights: map[string]float64{"pool-alpha": 1.0}},
-			"MODEL_TEST_ARGON_HIGH":    {ServingPool: "pool-beta", Bucket: "degraded", DegradedArmShare: 0.65, ArmWeights: map[string]float64{"pool-beta": 0.65, "pool-gamma": 0.35}},
-			"MODEL_TEST_CARBON_MED":    {ServingPool: "pool-gamma", Bucket: "fast", DegradedArmShare: 0.0, ArmWeights: map[string]float64{"pool-gamma": 1.0}},
-		},
+	w := func(k string, v float64) map[string]float64 { return map[string]float64{k: v} }
+	congHydro := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l", 1)}, poolRow{"M381", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)}, poolRow{"M686", "cobalt-c", "fast", 0, false, w("cobalt-c", 1)})
+	if ov := congHydro.PoolOverlap(mp("M483"), "", mp("M381"), ""); ov != 1.0 {
+		t.Fatalf("M483/M381 overlap = %v, want 1.0", ov)
 	}
-	if ov := cong.PoolOverlap("MODEL_TEST_HYDROGEN_HIGH", "", "MODEL_TEST_NEON_MED", ""); ov != 1.0 {
-		t.Fatalf("expected overlap=1.0, got %v", ov)
-	}
-	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, Congestion: cong, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_CARBON_MED" || dec.Operator != "op_c" {
-		t.Fatalf("expected Op C to skip overlap & degraded arms and reroute to carbon-medium, got %+v err=%v", dec, err)
-	}
-
-	// 2. Target bucket <= 15% is rejected for Op C.
-	lowTarget := makeFullCascadeTestCatalog(now)
-	setBucketQuota(lowTarget, "bucket-carbon", 12.0, now.Add(10*time.Hour))
-	decLow, err := ResolveModelWithCascadeFromModels(lowTarget, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, Congestion: cong, Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decLow.Resolved.Enum == "MODEL_TEST_CARBON_MED" {
-		t.Fatalf("Op C must reject target bucket <=15%%, got %+v", decLow)
-	}
-
-	// 3. Stale congestion fails open (no Op C!).
-	staleCong := cong
+	congCobalt := mkCong(false,
+		poolRow{"M684", "cobalt-c", "degraded", 1, false, w("cobalt-c", 1)},
+		poolRow{"M415", "cobalt-c", "degraded", 0.693, false, map[string]float64{"cobalt-c": 0.693, "hydrogen-l": 0.307}},
+		poolRow{"M260", "cobalt-c", "degraded", 0.59, false, map[string]float64{"cobalt-c": 0.59, "gallium-f": 0.41}},
+		poolRow{"M674", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)},
+	)
+	staleCong := congCobalt
 	staleCong.Stale = true
-	decStale, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: staleCong, Now: now,
-	})
-	if err != nil || decStale.Operator == "op_c" {
-		t.Fatalf("stale congestion must fail open (no Op C), got %+v err=%v", decStale, err)
-	}
+	congOpus := mkCong(false, poolRow{"M370", "3p:opus-5.5", "degraded", 1, true, w("3p:opus-5.5", 1)}, poolRow{"M502", "3p:fable-5.2", "fast", 0, true, w("3p:fable-5.2", 1)})
 
-	// 4. Anthropic Op C reroutes degraded opus-high to distinct clean sonnet-high.
-	congAnth := CongestionSnapshot{
-		Available: true,
-		ByEnum: map[string]PoolCongestion{
-			"MODEL_TEST_OPUS_HIGH":   {ServingPool: "pool-opus", Bucket: "degraded", Is3P: true, DegradedArmShare: 1.0, ArmWeights: map[string]float64{"pool-opus": 1.0}},
-			"MODEL_TEST_SONNET_HIGH": {ServingPool: "pool-sonnet", Bucket: "fast", Is3P: true, DegradedArmShare: 0.0, ArmWeights: map[string]float64{"pool-sonnet": 1.0}},
-		},
-	}
-	decAnth, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congAnth, Now: now,
-	})
-	if err != nil || decAnth.Resolved.Enum != "MODEL_TEST_SONNET_HIGH" || decAnth.Operator != "op_c" {
-		t.Fatalf("expected Op C opus-high -> sonnet-high, got %+v err=%v", decAnth, err)
+	for _, tc := range []struct {
+		name, code, wantOp, notOp string
+		quotas                    map[string]float64
+		req                       CascadeRequest
+	}{
+		{"reject_hydro_overlap", "M686", "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, Congestion: congHydro, Now: now}},
+		{"skip_m415_m260_pick_m674", "M674", "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, WorkerWidth: 3, Congestion: congCobalt, Now: now}},
+		{"stale_fails_open", "", "", "op_c", nil, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Congestion: staleCong, Now: now}},
+		{"opus_upweight_3p_60", "M502", "op_c", "", map[string]float64{"3p-wtu-daily": 60}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
+		{"opus_no_upweight_3p_30", "M370", "", "op_c", map[string]float64{"3p-wtu-daily": 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
+	} {
+		wantE := ""
+		if tc.code != "" {
+			wantE = mp(tc.code)
+		}
+		if d := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, wantE, tc.wantOp); tc.notOp != "" && d.Operator == tc.notOp {
+			t.Fatalf("%s: unexpected operator %q", tc.name, d.Operator)
+		}
 	}
 }
 
 func TestCascadeHeadroomTTRScoring(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-
-	// 1. Primary comfortably healthy (80%) -> rank-0 primary (hydrogen-medium) stays selected.
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-hydrogen", 80.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-neon-wtu", 100.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-carbon", 100.0, now.Add(10*time.Hour))
-	decHealthy, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decHealthy.Resolved.Enum != "MODEL_TEST_HYDROGEN_MED" || decHealthy.Cascaded {
-		t.Fatalf("expected healthy primary hydrogen-medium to stay selected, got %+v err=%v", decHealthy, err)
-	}
-
-	// 2. Explicit-capacity TTR urgency: primary drains to 18% (10h reset) while peer resets in 1h (100%) -> promotes neon-low!
-	setBucketQuota(models, "bucket-hydrogen", 18.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-neon-wtu", 100.0, now.Add(1*time.Hour))
-	decPromote, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decPromote.Resolved.Enum != "MODEL_TEST_NEON_LOW" || decPromote.Operator != "score" || !decPromote.Cascaded {
-		t.Fatalf("expected Headroom x TTR scoring to promote fast-resetting neon-low as hydrogen drains to 18%%, got %+v err=%v", decPromote, err)
-	}
-
-	// 3. Capacity-optional scoring: zero QuotaCapacity still compares quota headroom cleanly on equal reset windows.
-	capOpt := makeFullCascadeTestCatalog(now)
-	for i := range capOpt {
-		capOpt[i].QuotaCapacity = 0
-	}
-	setBucketQuota(capOpt, "bucket-hydrogen", 18.0, now.Add(10*time.Hour))
-	setBucketQuota(capOpt, "bucket-neon-wtu", 100.0, now.Add(10*time.Hour))
-	decCapOpt, err := ResolveModelWithCascadeFromModels(capOpt, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decCapOpt.Resolved.Enum != "MODEL_TEST_NEON_LOW" || decCapOpt.Operator != "score" {
-		t.Fatalf("expected capacity-optional scoring to promote neon-low, got %+v err=%v", decCapOpt, err)
-	}
-
-	// 4. Reserve factor cushions a small explicit-capacity bucket (5k at 6% -> ~25 tasks -> reserveFactor=0 -> promotes abundant peer!).
-	smallCap := makeFullCascadeTestCatalog(now)
-	for i := range smallCap {
-		if smallCap[i].BucketID == "bucket-hydrogen" {
-			smallCap[i].QuotaCapacity = 5000
-		}
-	}
-	setBucketQuota(smallCap, "bucket-hydrogen", 6.0, now.Add(10*time.Hour))
-	setBucketQuota(smallCap, "bucket-neon-wtu", 90.0, now.Add(10*time.Hour))
-	decReserve, err := ResolveModelWithCascadeFromModels(smallCap, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decReserve.Resolved.Enum == "MODEL_TEST_HYDROGEN_MED" || decReserve.Operator != "score" || decReserve.Family != "google" {
-		t.Fatalf("expected reserveFactor to cushion small 5k bucket at 6%% and promote a healthy Google peer, got %+v err=%v", decReserve, err)
+	for _, tc := range []struct {
+		name, tier, code, op string
+		quotas               map[string]float64
+		disabled             []string
+	}{
+		{"healthy_primary_90_vs_100", CostTierStandard, "M381", "primary", map[string]float64{BucketGeminiFlashNext: 90, BucketGeminiFlash: 100}, nil},
+		{"peer_spread_80_vs_100", CostTierStandard, "M484", "score", map[string]float64{BucketGeminiFlashNext: 80, BucketGeminiFlash: 100}, nil},
+		{"drain_18_promotes_m484", CostTierStandard, "M484", "score", map[string]float64{BucketGeminiFlashNext: 18, BucketGeminiFlash: 100}, nil},
+		{"crit_6_offloads_m381", CostTierCritical, "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 6, BucketGeminiFlash: 90, BucketGeminiFlashNext: 100}, nil},
+		{"crit_6_skewed_offloads_m674", CostTierCritical, "M674", "orchestrator_offload", map[string]float64{"gemini-next-v2": 6, BucketGeminiFlash: 100, BucketGeminiFlashNext: 25}, nil},
+		{"crit_6_ft_disabled_promotes_m684", CostTierCritical, "M684", "score", map[string]float64{"gemini-next-v2": 6, BucketGeminiFlash: 90, BucketGeminiFlashNext: 100}, []string{mp("M415"), mp("M674"), mp("M381")}},
+	} {
+		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas, tc.disabled...), cascAuto(tc.tier, 0, now), mp(tc.code), tc.op)
 	}
 }
 
 func TestCascadeMidLeaseStickinessAndBypass(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-hydrogen", 18.0, now.Add(10*time.Hour))
-	setBucketQuota(models, "bucket-neon-wtu", 100.0, now.Add(1*time.Hour))
-
-	// 1. Cooldown < 90s blocks soft score switch on warm lease.
-	decCool, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_HYDROGEN_MED", LastSwitchAt: now.Add(-30 * time.Second), Now: now,
-	})
-	if err != nil || decCool.Resolved.Enum != "MODEL_TEST_HYDROGEN_MED" || decCool.Operator != "sticky_keep" {
-		t.Fatalf("expected <90s cooldown to keep hydrogen-medium, got %+v err=%v", decCool, err)
+	for _, tc := range []struct {
+		name, code, op string
+		quotas         map[string]float64
+		req            CascadeRequest
+		fb             bool
+	}{
+		{"cooldown_lt_90s", mp("M381"), "sticky_keep", map[string]float64{BucketGeminiFlashNext: 18, BucketGeminiFlash: 100}, cascWarm("auto", "M381", 30*time.Second, 0, now), false},
+		{"switch_cap_blocks", mp("M381"), "sticky_keep", map[string]float64{BucketGeminiFlashNext: 18, BucketGeminiFlash: 100}, cascWarm("auto", "M381", 5*time.Minute, MaxHorizontalSwitchesPerLease, now), false},
+		{"hard_freeze_bypasses", mp("M484"), "op_a", map[string]float64{BucketGeminiFlashNext: 1.5, BucketGeminiFlash: 100}, cascWarm("auto", "M381", 5*time.Second, MaxHorizontalSwitchesPerLease, now), false},
+		{"warm_3p_25_keeps", mp("M370"), "sticky_keep", map[string]float64{"3p-wtu-daily": 25}, cascWarm("opus-high", "M370", 0, 0, now), false},
+		{"warm_3p_1_bypasses", "", "3p_google_fallback", map[string]float64{"3p-wtu-daily": 1}, cascWarm("opus-high", "M370", 5*time.Second, MaxHorizontalSwitchesPerLease, now), true},
+	} {
+		if d := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, tc.code, tc.op); tc.fb && !d.FallbackFrom3P {
+			t.Fatalf("%s: expected FallbackFrom3P=true", tc.name)
+		}
 	}
-
-	// 2. MaxHorizontalSwitchesPerLease (2) blocks soft switch even after cooldown.
-	decCap, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_HYDROGEN_MED", LastSwitchAt: now.Add(-5 * time.Minute),
-		HorizontalSwitches: MaxHorizontalSwitchesPerLease, Now: now,
-	})
-	if err != nil || decCap.Resolved.Enum != "MODEL_TEST_HYDROGEN_MED" || decCap.Operator != "sticky_keep" {
-		t.Fatalf("expected switch cap to keep hydrogen-medium, got %+v err=%v", decCap, err)
-	}
-
-	// 3. Hard freeze (<=2%) BYPASSES both cooldown and switch cap!
-	setBucketQuota(models, "bucket-hydrogen", 1.5, now.Add(10*time.Hour))
-	decBypass, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_HYDROGEN_MED", LastSwitchAt: now.Add(-5 * time.Second),
-		HorizontalSwitches: MaxHorizontalSwitchesPerLease, Now: now,
-	})
-	if err != nil || decBypass.Resolved.Enum != "MODEL_TEST_NEON_LOW" || decBypass.Operator != "op_a" {
-		t.Fatalf("expected hard freeze <=2%% to bypass stickiness and switch to neon-low, got %+v err=%v", decBypass, err)
-	}
-
-	// 4. >=2 recent 429s BYPASSES stickiness too!
-	setBucketQuota(models, "bucket-hydrogen", 80.0, now.Add(10*time.Hour))
-	bc := NewBucketQuotaController(64)
-	bc.nowFn = func() time.Time { return now }
-	bc.UpdateFromModels(models)
-	bc.RecordBucket429("bucket-hydrogen")
-	bc.RecordBucket429("bucket-hydrogen")
-	dec429, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_HYDROGEN_MED", LastSwitchAt: now.Add(-5 * time.Second),
-		HorizontalSwitches: MaxHorizontalSwitchesPerLease, Buckets: bc, Now: now,
-	})
-	if err != nil || dec429.Resolved.Enum != "MODEL_TEST_NEON_LOW" || dec429.Operator != "op_a" {
-		t.Fatalf("expected >=2 429s to bypass stickiness, got %+v err=%v", dec429, err)
-	}
-
-	// 5. Warm 3P worker lease crossing <=40% (at 25%) finishes active lease; at <=2% bypasses to Google fallback.
-	models3P := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models3P, "bucket-anthropic-wtu", 25.0, now.Add(10*time.Hour))
-	decWarm3P, err := ResolveModelWithCascadeFromModels(models3P, CascadeRequest{
-		Requested: "opus-high", Role: RoleWorker, AllowSpillover: true,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_OPUS_HIGH", Now: now,
-	})
-	if err != nil || decWarm3P.Resolved.Enum != "MODEL_TEST_OPUS_HIGH" || decWarm3P.Operator != "sticky_keep" {
-		t.Fatalf("expected warm 3P worker lease at 25%% to finish active lease, got %+v err=%v", decWarm3P, err)
-	}
-	setBucketQuota(models3P, "bucket-anthropic-wtu", 1.0, now.Add(10*time.Hour))
-	decHard3P, err := ResolveModelWithCascadeFromModels(models3P, CascadeRequest{
-		Requested: "opus-high", Role: RoleWorker, AllowSpillover: true,
-		WarmLease: true, CurrentEnum: "MODEL_TEST_OPUS_HIGH", LastSwitchAt: now.Add(-5 * time.Second),
-		HorizontalSwitches: MaxHorizontalSwitchesPerLease, Now: now,
-	})
-	if err != nil || !decHard3P.FallbackFrom3P || decHard3P.Operator != "3p_google_fallback" {
-		t.Fatalf("expected warm 3P worker lease at 1%% to bypass stickiness to Google fallback, got %+v err=%v", decHard3P, err)
-	}
+	models429 := makeCatalogWith(now, map[string]float64{BucketGeminiFlashNext: 80, BucketGeminiFlash: 100})
+	bc := newBucketCtrlAt(now, models429)
+	bc.RecordBucket429(BucketGeminiFlashNext)
+	bc.RecordBucket429(BucketGeminiFlashNext)
+	r429 := cascWarm("auto", "M381", 5*time.Second, MaxHorizontalSwitchesPerLease, now)
+	r429.Buckets = bc
+	mustCascade(t, "2x429_bypasses_stickiness", models429, r429, mp("M484"), "op_a")
 }
 
 func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	newTestBuckets := func(m []lsclient.ModelInfo) *BucketQuotaController {
-		bc := NewBucketQuotaController(64)
-		bc.nowFn = func() time.Time { return now }
-		bc.UpdateFromModels(m)
-		return bc
-	}
-	models := makeFullCascadeTestCatalog(now)
-
-	// 1. MaxRank cap prevents climbing above R2.
-	alias, enum, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 2, Models: models, Buckets: newTestBuckets(models),
-	})
-	if ok {
-		t.Fatalf("expected MaxRank=2 to cap escalation from R2 hydrogen-medium, got alias=%q enum=%q", alias, enum)
-	}
-
-	// 2. Skips disabled/frozen/degraded rungs when healthy same-rank peer exists.
-	skipModels := makeFullCascadeTestCatalog(now)
-	disableEnums(skipModels, "MODEL_TEST_HYDROGEN_HIGH")
-	alias, enum, _, fam, _, fb3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: skipModels, Buckets: newTestBuckets(skipModels),
-	})
-	if !ok || enum != "MODEL_TEST_NEON_HIGH" || fam != "google" || fb3P {
-		t.Fatalf("expected R2->R3 skipping disabled hydrogen-high to pick neon-high, got alias=%q enum=%q fam=%q fb=%v ok=%v", alias, enum, fam, fb3P, ok)
-	}
-
-	// 3. Worker 3P overflow-only: enters opus-medium ONLY if all Google R3 unavailable AND Anthropic > 40%!
-	ovModels := makeFullCascadeTestCatalog(now)
-	setBucketQuota(ovModels, "bucket-hydrogen", 1.0, now.Add(10*time.Hour))
-	setBucketQuota(ovModels, "bucket-neon-wtu", 1.0, now.Add(10*time.Hour))
-	setBucketQuota(ovModels, "bucket-carbon", 1.0, now.Add(10*time.Hour))
-	setBucketQuota(ovModels, "bucket-argon", 1.0, now.Add(10*time.Hour))
-	setBucketQuota(ovModels, "bucket-anthropic-wtu", 30.0, now.Add(10*time.Hour))
-	_, enumNoOv, _, famNoOv, _, _, okNoOv := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels, Buckets: newTestBuckets(ovModels),
-	})
-	if okNoOv && famNoOv == "anthropic" {
-		t.Fatalf("worker escalation must NOT enter 3P at 30%% <= 40%%, got %q", enumNoOv)
-	}
-	setBucketQuota(ovModels, "bucket-anthropic-wtu", 60.0, now.Add(10*time.Hour))
-	aliasOv, enumOv, _, famOv, _, _, okOv := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_HYDROGEN_MED", Role: RoleWorker, MaxRank: 3, Models: ovModels, Buckets: newTestBuckets(ovModels),
-	})
-	if !okOv || enumOv != "MODEL_TEST_OPUS_MED" || famOv != "anthropic" {
-		t.Fatalf("expected 3P overflow opus-medium at 60%% when all Google R3 frozen, got alias=%q enum=%q fam=%q ok=%v", aliasOv, enumOv, famOv, okOv)
-	}
-
-	// 4. Exhausted Anthropic verifier cascades to equivalent-rank checkpoint-diverse Google rung.
-	exModels := makeFullCascadeTestCatalog(now)
-	setBucketQuota(exModels, "bucket-anthropic-wtu", 1.0, now.Add(10*time.Hour))
-	exBuckets := newTestBuckets(exModels)
-	aliasV, enumV, _, famV, _, fbV, okV := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, AvoidCheckpoints: []string{"hydrogen"}, Models: exModels, Buckets: exBuckets,
-	})
-	if !okV || !fbV || famV != "google" || InferModelCheckpoint("", enumV, aliasV) == "hydrogen" {
-		t.Fatalf("expected exhausted Anthropic verifier -> non-hydrogen R4 Google fallback, got alias=%q enum=%q fam=%q fb=%v ok=%v", aliasV, enumV, famV, fbV, okV)
-	}
-
-	// Strict cross-family rejects Google fallback on exhausted Anthropic verifier.
-	_, _, _, _, _, _, okStrict := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_OPUS_HIGH", Role: RoleVerifier, RequireStrictCrossFamily: true, Models: exModels, Buckets: exBuckets,
-	})
-	if okStrict {
-		t.Fatalf("expected RequireStrictCrossFamily=true to refuse Google fallback when 3P exhausted")
-	}
-}
-
-func TestEscalationAnthropicVerifierNoDowngradeFromRank4Sonnet(t *testing.T) {
-	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-anthropic-wtu", 60.0, now.Add(10*time.Hour))
-	bc := NewBucketQuotaController(64)
-	bc.nowFn = func() time.Time { return now }
-	bc.UpdateFromModels(models)
-
-	// Rank-4 non-Opus Anthropic model (sonnet-max) MUST NOT downgrade to R2 opus-low.
-	alias, enum, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_MAX", Role: RoleVerifier, Models: models, Buckets: bc,
-	})
-	if ok {
-		t.Fatalf("expected no downgrade from R4 sonnet-max verifier, got alias=%q enum=%q fam=%q", alias, enum, fam)
-	}
-
-	// Lower-rank Sonnet verifiers still escalate strictly upward on anthLadder.
-	alias2, enum2, _, _, _, _, ok2 := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_LOW", Role: RoleVerifier, Models: models, Buckets: bc, // R2 -> R3 opus-medium
-	})
-	if !ok2 || enum2 != "MODEL_TEST_OPUS_MED" {
-		t.Fatalf("expected R2 sonnet-low verifier to escalate to opus-medium, got alias=%q enum=%q ok=%v", alias2, enum2, ok2)
-	}
-	alias3, enum3, _, _, _, _, ok3 := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "MODEL_TEST_SONNET_HIGH", Role: RoleVerifier, Models: models, Buckets: bc, // R3 -> R4 opus-high
-	})
-	if !ok3 || enum3 != "MODEL_TEST_OPUS_HIGH" {
-		t.Fatalf("expected R3 sonnet-high verifier to escalate to opus-high, got alias=%q enum=%q ok=%v", alias3, enum3, ok3)
-	}
-}
-
-func TestCascadeExpiredResetClearsFreezeThrottleAndReserve(t *testing.T) {
-	t.Setenv(EnvVerifierReservePct, "40")
-	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	pastReset := now.Add(-5 * time.Second)
-
-	// 1. Expired trivial Flash Lite at 0% (resetTime <= now) must stay on primary flash-lite.
-	models := makeFullCascadeTestCatalog(now)
-	setBucketQuota(models, "bucket-lite", 0.0, pastReset)
-	decLite, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "flash-lite", Role: RoleWorker, Now: now,
-	})
-	if err != nil || decLite.Resolved.Enum != "MODEL_TEST_FLASH_LITE" || decLite.Operator != "primary" || decLite.Cascaded {
-		t.Fatalf("expected expired flash-lite reset to stay on primary, got %+v err=%v", decLite, err)
-	}
-
-	// 2. Expired hard-frozen standard bucket (1.0%, past reset) must NOT trigger Op A spillover.
-	setBucketQuota(models, "bucket-hydrogen", 1.0, pastReset)
-	decStd, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decStd.Resolved.Enum != "MODEL_TEST_HYDROGEN_MED" || decStd.Operator != "primary" || decStd.Cascaded {
-		t.Fatalf("expected expired bucket-hydrogen reset to stay on primary hydrogen-medium, got %+v err=%v", decStd, err)
-	}
-
-	// 3. Expired WTU bucket at 10% (in 2%..15%, past reset) must NOT trigger Op B soft throttle.
-	setBucketQuota(models, "bucket-neon-wtu", 10.0, pastReset)
-	decWTU, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Now: now,
-	})
-	if err != nil || decWTU.Resolved.Enum != "MODEL_TEST_NEON_XHIGH" || decWTU.Operator != "primary" || decWTU.Cascaded {
-		t.Fatalf("expected expired Neon WTU reset to skip Op B and stay on neon-xhigh, got %+v err=%v", decWTU, err)
-	}
-
-	// 4. Expired Op C target bucket (10% stale quota, past reset) is admitted cleanly.
-	cong := CongestionSnapshot{
-		Available: true,
-		ByEnum: map[string]PoolCongestion{
-			"MODEL_TEST_HYDROGEN_HIGH": {ServingPool: "pool-h", Bucket: "degraded", DegradedArmShare: 1.0, ArmWeights: map[string]float64{"pool-h": 1.0}},
-			"MODEL_TEST_NEON_MED":      {ServingPool: "pool-n", Bucket: "fast", DegradedArmShare: 0.0, ArmWeights: map[string]float64{"pool-n": 1.0}},
-		},
-	}
-	decOpC, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: cong, Now: now,
-	})
-	if err != nil || decOpC.Resolved.Enum != "MODEL_TEST_NEON_MED" || decOpC.Operator != "op_c" {
-		t.Fatalf("expected expired Neon bucket (past reset) admitted as Op C target neon-medium, got %+v err=%v", decOpC, err)
-	}
-
-	// 5. Expired Anthropic bucket (1.0% stale quota, past reset) unfreezes worker 3P overflow when all Google rungs are frozen.
-	futureReset := now.Add(5 * time.Hour)
-	setBucketQuota(models, "bucket-hydrogen", 1.0, futureReset)
-	setBucketQuota(models, "bucket-neon-wtu", 1.0, futureReset)
-	setBucketQuota(models, "bucket-carbon", 1.0, futureReset)
-	setBucketQuota(models, "bucket-anthropic-wtu", 1.0, pastReset)
-	decOv, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now,
-	})
-	if err != nil || decOv.Resolved.Enum != "MODEL_TEST_OPUS_LOW" || decOv.Operator != "op_a" {
-		t.Fatalf("expected expired Anthropic bucket reset to unblock overflow opus-low, got %+v err=%v", decOv, err)
+	for _, tc := range []struct {
+		name, curCode, role, wantCode, wantFam string
+		maxRank                                int
+		strict, wantOK, wantFB, noHydro        bool
+		avoid, disabled                        []string
+		quotas                                 map[string]float64
+	}{
+		{"r1_to_r2_m381", "M198", RoleWorker, "M381", "google", 2, false, true, false, false, nil, nil, nil},
+		{"max_rank_2_cap", "M381", RoleWorker, "", "", 2, false, false, false, false, nil, nil, nil},
+		{"skip_disabled_m483", "M381", RoleWorker, "M685", "google", 3, false, true, false, false, nil, []string{mp("M483")}, nil},
+		{"worker_no_3p_at_30", "M381", RoleWorker, "", "", 3, false, false, false, false, nil, nil, map[string]float64{BucketGeminiFlash: 1, "gemini-google-teamfood-wtu-v2": 1, "3p-wtu-daily": 30}},
+		{"worker_3p_overflow_at_60", "M381", RoleWorker, "M367", "anthropic", 3, false, true, false, false, nil, nil, map[string]float64{BucketGeminiFlash: 1, "gemini-google-teamfood-wtu-v2": 1, "3p-wtu-daily": 60}},
+		{"exhausted_ver_google_fallback", "M370", RoleVerifier, "", "google", 0, false, true, true, true, []string{"hydrogen"}, nil, map[string]float64{"3p-wtu-daily": 1}},
+		{"strict_cross_family_refuses", "M370", RoleVerifier, "", "", 0, true, false, false, false, nil, nil, map[string]float64{"3p-wtu-daily": 1}},
+	} {
+		m := makeCatalogWith(now, tc.quotas, tc.disabled...)
+		alias, enum, _, fam, _, fb, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+			CurrentEnum: mp(tc.curCode), Role: tc.role, MaxRank: tc.maxRank, RequireStrictCrossFamily: tc.strict,
+			AvoidCheckpoints: tc.avoid, Models: m, Buckets: newBucketCtrlAt(now, m),
+		})
+		if ok != tc.wantOK || (tc.wantCode != "" && enum != mp(tc.wantCode)) || (tc.wantFam != "" && fam != tc.wantFam) || fb != tc.wantFB || (tc.noHydro && InferModelCheckpoint("", enum, alias) == "hydrogen") {
+			t.Fatalf("%s: got alias=%q enum=%q fam=%q fb=%v ok=%v", tc.name, alias, enum, fam, fb, ok)
+		}
 	}
 }
 
@@ -1021,86 +527,261 @@ func TestEnrichedModelInfoJSONAndMetadataForAPI(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	models := []lsclient.ModelInfo{
-		{
-			Label:      "Claude Opus 5.5 (High)",
-			ModelEnum:  "MODEL_TEST_OPUS_HIGH",
-			QuotaUnit:  "WTU",
-			QuotaKnown: true,
-			QuotaPct:   25.0,
-			ResetTime:  now.Add(6 * time.Hour).Format(time.RFC3339),
-			// Intentionally omit BucketID to verify Tier 2 resolution populates bucket_id cleanly without shadowing!
-		},
-		{
-			Label:         "Gemini 4 Neon (XHigh)",
-			ModelEnum:     "MODEL_TEST_NEON_XHIGH",
-			BucketID:      "bucket-neon-wtu",
-			QuotaUnit:     "WTU",
-			QuotaCapacity: 50000000,
-			QuotaKnown:    true,
-			QuotaPct:      1.5,
-			ResetTime:     now.Add(2 * time.Hour).Format(time.RFC3339),
-		},
+		{Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370"), QuotaKnown: true, QuotaPct: 25, ResetTime: now.Add(6 * time.Hour).Format(time.RFC3339)},
+		{Label: "Gemini 4 Neon (XHigh)", ModelEnum: mp("M684"), BucketID: "gemini-google-teamfood-wtu-v2", QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(2 * time.Hour).Format(time.RFC3339)},
 	}
-
-	bc := NewBucketQuotaController(64)
-	bc.nowFn = func() time.Time { return now }
-	bc.UpdateFromModels(models)
-
-	snap := CongestionSnapshot{
-		Available: true,
-		Stale:     false,
-		ByEnum: map[string]PoolCongestion{
-			"MODEL_TEST_NEON_XHIGH": {
-				ServingPool:      "pool-neon",
-				Bucket:           "degraded",
-				DegradedArmShare: 1.0,
-			},
-		},
-	}
-
-	enriched := ModelMetadataForAPI(models, bc, snap)
+	bc := newBucketCtrlAt(now, models)
+	enriched := ModelMetadataForAPI(models, bc, mkCong(false, poolRow{"M684", "cobalt-c", "degraded", 1, false, nil}))
 	if len(enriched) != 2 {
-		t.Fatalf("expected 2 enriched models, got %d", len(enriched))
+		t.Fatalf("len(enriched) = %d, want 2", len(enriched))
 	}
-
-	// Verify Opus (verifier_reserve_active=true, bucket_id populated & unshadowed in JSON).
-	raw0, err := json.Marshal(enriched[0])
-	if err != nil {
-		t.Fatal(err)
+	for idx, want := range []map[string]any{
+		{"family": "anthropic", "checkpoint": "opus-5.5", "unit": "WTU", "verifier_reserve_active": true},
+		{"bucket_id": "gemini-google-teamfood-wtu-v2", "frozen": true, "serving_pool": "cobalt-c", "congestion_bucket": "degraded", "degraded_arm_share": float64(1), "cost_rank": float64(4)},
+	} {
+		raw, _ := json.Marshal(enriched[idx])
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if bid, _ := m["bucket_id"].(string); bid == "" {
+			t.Fatalf("missing bucket_id in %s", raw)
+		}
+		for k, v := range want {
+			if m[k] != v {
+				t.Fatalf("idx=%d key %q = %#v, want %#v", idx, k, m[k], v)
+			}
+		}
 	}
-	var m0 map[string]any
-	if err := json.Unmarshal(raw0, &m0); err != nil {
-		t.Fatal(err)
-	}
-	if bid, _ := m0["bucket_id"].(string); !strings.HasPrefix(bid, "cluster:anthropic:") {
-		t.Fatalf("expected Tier 2 cluster bucket_id in marshaled JSON (no shadowing!), got %s", string(raw0))
-	}
-	if m0["family"] != "anthropic" || m0["checkpoint"] != "opus-5.5" || m0["unit"] != "WTU" || m0["verifier_reserve_active"] != true {
-		t.Fatalf("unexpected Opus enriched JSON: %s", string(raw0))
-	}
-
-	// Verify Neon (frozen=true, serving_pool=pool-neon, congestion_bucket=degraded, degraded_arm_share=1).
-	raw1, err := json.Marshal(enriched[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m1 map[string]any
-	if err := json.Unmarshal(raw1, &m1); err != nil {
-		t.Fatal(err)
-	}
-	if m1["bucket_id"] != "bucket-neon-wtu" || m1["frozen"] != true ||
-		m1["serving_pool"] != "pool-neon" || m1["congestion_bucket"] != "degraded" ||
-		m1["degraded_arm_share"] != float64(1) || m1["cost_rank"] != float64(4) {
-		t.Fatalf("unexpected Neon enriched JSON: %s", string(raw1))
-	}
-
-	// Also test ResolveModelWithCascade via fake LS client.
 	ls := newFakeSwarmLS()
 	ls.setModels(makeFullCascadeTestCatalog(now))
-	dec, err := ResolveModelWithCascade(context.Background(), ls, CascadeRequest{
-		Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Buckets: bc, Now: now,
-	})
-	if err != nil || dec.Resolved.Enum != "MODEL_TEST_HYDROGEN_MED" {
-		t.Fatalf("ResolveModelWithCascade via fake LS failed: dec=%+v err=%v", dec, err)
+	if dec, err := ResolveModelWithCascade(context.Background(), ls, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Buckets: bc, Now: now}); err != nil || dec.Resolved.Enum != mp("M381") {
+		t.Fatalf("ResolveModelWithCascade = %+v err=%v", dec, err)
 	}
+}
+
+func TestEscalationAnthropicVerifierNoDowngradeFromRank4Fable(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	models := makeCatalogWith(now, map[string]float64{"3p-wtu-daily": 60})
+	bc := newBucketCtrlAt(now, models)
+	for _, tc := range []struct {
+		cur, want string
+		wantOK    bool
+	}{{"M503", "", false}, {"M504", "", false}, {"M387", "", false}, {"M500", mp("M367"), true}, {"M502", mp("M370"), true}} {
+		_, enum, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{CurrentEnum: mp(tc.cur), Role: RoleVerifier, Models: models, Buckets: bc})
+		if ok != tc.wantOK || enum != tc.want {
+			t.Fatalf("%s: got enum=%q ok=%v, want enum=%q ok=%v", tc.cur, enum, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestCascadeExpiredResetClearsFreezeThrottleAndReserve(t *testing.T) {
+	t.Setenv(EnvVerifierReservePct, "40")
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	past, future := now.Add(-5*time.Second), now.Add(5*time.Hour)
+	models := makeFullCascadeTestCatalog(now)
+	setBucketQuota(models, "gemini-2.5-flash-lite", 0, past)
+	setBucketQuota(models, BucketGeminiFlashNext, 1, past)
+	setBucketQuota(models, "gemini-google-teamfood-wtu-v2", 10, past)
+	mustCascade(t, "expired_lite", models, CascadeRequest{Requested: "flash-lite", Role: RoleWorker, Now: now}, mp("M198"), "primary")
+	mustCascade(t, "expired_std", models, cascAuto(CostTierStandard, 0, now), mp("M381"), "primary")
+	mustCascade(t, "expired_wtu", models, cascSpill("neon-xhigh", RoleWorker, now), mp("M684"), "primary")
+
+	w := func(k string) map[string]float64 { return w1(k, 1) }
+	cong := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l")}, poolRow{"M686", "cobalt-c", "fast", 0, false, w("cobalt-c")})
+	mustCascade(t, "expired_opc", models, CascadeRequest{Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: cong, Now: now}, mp("M686"), "op_c")
+	for _, b := range []string{BucketGeminiFlash, BucketGeminiFlashNext, "gemini-google-teamfood-wtu-v2"} {
+		setBucketQuota(models, b, 1, future)
+	}
+	setBucketQuota(models, "3p-wtu-daily", 1, past)
+	mustCascade(t, "expired_3p_overflow", models, cascAuto(CostTierStandard, 0, now), mp("M369"), "op_a")
+}
+
+func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	if DefaultFlashTrustPeerPenalty != 0.15 {
+		t.Fatalf("DefaultFlashTrustPeerPenalty = %v, want 0.15", DefaultFlashTrustPeerPenalty)
+	}
+	for bid, want := range map[string]bool{
+		BucketGeminiFlash: true, BucketGeminiFlashNext: true, "  GEMINI-2.5-FLASH  ": true,
+		"": false, "gemini-2.5-flash-lite": false, "gemini-next-v2": false, "gemini-google-teamfood-wtu-v2": false, "3p-wtu-daily": false,
+	} {
+		if isFlashTrustBucket(bid) != want {
+			t.Fatalf("isFlashTrustBucket(%q) = %v", bid, !want)
+		}
+	}
+
+	ftSkew := makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 80, BucketGeminiFlashNext: 100})
+	mustCascade(t, "complex_wide_spread", ftSkew, cascAuto(CostTierComplex, 8, now), mp("M381"), "score")
+	mustCascade(t, "gver_m483_spread", ftSkew, cascSpill("hydrogen-high", RoleVerifier, now), mp("M381"), "score")
+	mustCascade(t, "gver_m674_spread", ftSkew, cascSpill("hydrogen-xhigh", RoleVerifier, now), mp("M381"), "score")
+
+	m674Models := makeCatalogWith(now, map[string]float64{BucketGeminiFlashNext: 1}, mp("M483"), mp("M484"), mp("M724"))
+	mustCascade(t, "gver_m381_frozen_m674", m674Models, cascSpill("flash-next", RoleVerifier, now), mp("M674"), "op_a")
+	mustCascade(t, "wide_m381_frozen_m674", m674Models, cascAuto(CostTierComplex, 8, now), mp("M674"), "")
+
+	congM415 := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, w1("cobalt-c", 0.59)}, poolRow{"M415", "cobalt-c", "degraded", 0.69, false, w1("cobalt-c", 0.69)}, poolRow{"M674", "hydrogen-l", "fast", 0, false, w1("hydrogen-l", 1)}, poolRow{"M684", "cobalt-c", "degraded", 1, false, w1("cobalt-c", 1)})
+	congM674 := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, w1("cobalt-c", 0.59)}, poolRow{"M674", "hydrogen-l", "degraded", 0.80, false, w1("hydrogen-l", 1)}, poolRow{"M381", "flash-n", "fast", 0, false, w1("flash-n", 1)})
+
+	for _, tc := range []struct {
+		name, code, op string
+		quotas         map[string]float64
+		req            CascadeRequest
+	}{
+		{"crit_60_stays_primary", "M260", "primary", map[string]float64{"gemini-next-v2": 60, BucketGeminiFlash: 100}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_50_auto_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_50_spill_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascSpill("pro-next", RoleWorker, now)},
+		{"crit_50_skewed_m674", "M674", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 100, BucketGeminiFlashNext: 25}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_30_pinned", "M260", "pinned", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "pro-next", Role: RoleWorker, Now: now}},
+		{"crit_30_warm_cool", "M260", "sticky_keep", map[string]float64{"gemini-next-v2": 30}, cascWarm("auto:critical", "M260", 30*time.Second, 0, now)},
+		{"crit_30_warm_ready", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, cascWarm("auto:critical", "M260", 120*time.Second, 0, now)},
+		{"crit_30_cong_m415", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
+		{"crit_30_cong_m674", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM674, Now: now}},
+		{"crit_70_cong_opc_m674", "M674", "op_c", map[string]float64{"gemini-next-v2": 70}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
+		{"crit_1_5_freeze_m674", "M674", "op_a", map[string]float64{"gemini-next-v2": 1.5}, cascAuto(CostTierCritical, 0, now)},
+	} {
+		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, mp(tc.code), tc.op)
+	}
+}
+
+func TestFlashTrustM674WorkerSpreadsToM381BeforeNeonWTU(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, code, op string
+		quotas         map[string]float64
+	}{
+		{"m674_90_primary", "M674", "primary", map[string]float64{BucketGeminiFlash: 90, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_80_spread_m381", "M381", "score", map[string]float64{BucketGeminiFlash: 80, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_1_op_a_m381", "M381", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"both_ft_frozen_m684", "M684", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiFlashNext: 1, "gemini-google-teamfood-wtu-v2": 100}},
+	} {
+		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), cascSpill("hydrogen-xhigh", RoleWorker, now), mp(tc.code), tc.op)
+	}
+}
+
+func TestWTUSoftOffload_TeamfoodAndContextGate(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		env  string
+		want float64
+	}{{"", DefaultTeamfoodSoftOffloadPct}, {"bad-float", DefaultTeamfoodSoftOffloadPct}, {"-5", 0}, {"125", 100}, {"45", 45}} {
+		t.Setenv(EnvTeamfoodSoftOffloadPct, tc.env)
+		if got := TeamfoodSoftOffloadPct(); got != tc.want {
+			t.Fatalf("TeamfoodSoftOffloadPct(%q) = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name, code, op string
+		quotas         map[string]float64
+		req            CascadeRequest
+	}{
+		{"above_46_40k_primary", "M684", "primary", map[string]float64{"gemini-google-teamfood-wtu-v2": 46, BucketGeminiFlash: 85, BucketGeminiFlashNext: 90}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: 40000, Now: now}},
+		{"quota_45_offload_m381", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 45, BucketGeminiFlash: 85, BucketGeminiFlashNext: 90}, cascSpill("neon-xhigh", RoleWorker, now)},
+		{"quota_45_skewed_m674", "M674", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 45, BucketGeminiFlash: 95, BucketGeminiFlashNext: 40}, cascAuto("", 3, now)},
+		{"ctx_80k_offload_m381", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 95, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: DefaultWTUOffloadCtxTokens, Now: now}},
+		{"warm_cooldown_holds", "M684", "sticky_keep", map[string]float64{"gemini-google-teamfood-wtu-v2": 30, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 30*time.Second, 0, now)},
+		{"warm_post_cooldown_offloads", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 30, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 120*time.Second, 0, now)},
+		{"hard_freeze_bypasses", "M674", "op_a", map[string]float64{"gemini-google-teamfood-wtu-v2": 1.5, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 10*time.Second, 0, now)},
+	} {
+		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, mp(tc.code), tc.op)
+	}
+}
+
+func TestAnnealing_SelectNextAnnealRungAndHardWarmFloor(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	if DefaultWTUOffloadCtxTokens != 80000 || AggressiveWTUOffloadCtxTokens != 48000 || DefaultAnnealStepThreshold != 12 {
+		t.Fatal("unexpected annealing threshold constants")
+	}
+	for in, want := range map[string]string{"": "", "off": AnnealingModeOff, "DISABLED": AnnealingModeOff, "Balanced": AnnealingModeBalanced, "aggressive": AnnealingModeAggressive, "unknown": ""} {
+		if got := NormalizeAnnealingMode(in); got != want {
+			t.Fatalf("NormalizeAnnealingMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+	models := makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 85, BucketGeminiFlashNext: 90})
+	bc := newBucketCtrlAt(now, models)
+	skewed := makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 100, BucketGeminiFlashNext: 25})
+	bcSkew := newBucketCtrlAt(now, skewed)
+	withElectron := append(slices.Clone(models), lsclient.ModelInfo{Label: "Gemini Electron (High)", ModelEnum: "MODEL_ELECTRON_NEXT", QuotaKnown: true, QuotaPct: 90})
+	ann := func(cur, role, qc string, warm, lite bool, step, maxStep int, cat []lsclient.ModelInfo, ctrl *BucketQuotaController) AnnealingRequest {
+		return AnnealingRequest{CurrentEnum: mp(cur), InitialModel: "pro-next", Role: role, QuotaClass: qc, WarmLease: warm, AllowLiteFloor: lite, AnnealStep: step, MaxAnnealSteps: maxStep, Models: cat, Buckets: ctrl}
+	}
+	for _, tc := range []struct {
+		name, wantEnum, wantAl string
+		req                    AnnealingRequest
+		wantOK                 bool
+	}{
+		{"ver_m370", "", "", ann("M370", RoleVerifier, "", false, false, 0, 0, models, bc), false},
+		{"ver_qc", "", "", ann("M367", RoleWorker, QuotaClassVerifier, false, false, 0, 0, models, bc), false},
+		{"ver_google", "", "", ann("M483", RoleVerifier, "", false, false, 0, 0, models, bc), false},
+		{"zero_token", "", "", ann("M381", RoleHealer, QuotaClassZeroToken, false, false, 0, 0, models, bc), false},
+		{"max_steps", "", "", ann("M684", RoleWorker, "", false, false, 2, 2, models, bc), false},
+		{"r4_m260", mp("M381"), "flash-next", ann("M260", RoleWorker, "", true, false, 0, 0, models, bc), true},
+		{"r4_m415", mp("M381"), "flash-next", ann("M415", RoleWorker, "", true, false, 0, 0, models, bc), true},
+		{"r4_m684", mp("M381"), "flash-next", ann("M684", RoleWorker, "", true, false, 0, 0, models, bc), true},
+		{"r4_skewed", mp("M674"), "hydrogen-xhigh", ann("M684", RoleWorker, "", true, false, 0, 0, skewed, bcSkew), true},
+		{"r3_m685", mp("M381"), "flash-next", ann("M685", RoleWorker, "", true, false, 1, 0, models, bc), true},
+		{"r3_m686", mp("M381"), "flash-next", ann("M686", RoleWorker, "", true, false, 1, 0, models, bc), true},
+		{"r3_m483", mp("M381"), "flash-next", ann("M483", RoleWorker, "", true, false, 1, 0, models, bc), true},
+		{"m674_r2", mp("M381"), "flash-next", ann("M674", RoleWorker, "", true, false, 1, 0, models, bc), true},
+		{"m674_skewed", mp("M484"), "hydrogen-medium", ann("M674", RoleWorker, "", true, false, 1, 0, skewed, bcSkew), true},
+		{"warm_m381_no_lite", "", "", ann("M381", RoleWorker, "", true, false, 0, 0, models, bc), false},
+		{"warm_m381_no_m198", "", "", ann("M381", RoleWorker, "", true, true, 0, 0, models, bc), false},
+		{"warm_m484_no_lite", "", "", ann("M484", RoleWorker, "", true, false, 0, 0, models, bc), false},
+		{"warm_m484_no_m198", "", "", ann("M484", RoleWorker, "", true, true, 0, 0, models, bc), false},
+		{"cold_m198", mp("M198"), "", ann("M381", RoleWorker, "", false, true, 0, 0, models, bc), true},
+		{"warm_electron", "MODEL_ELECTRON_NEXT", "", ann("M381", RoleWorker, "", true, true, 0, 0, withElectron, bc), true},
+	} {
+		al, en, _, _, _, ok := SelectNextAnnealRung(tc.req)
+		if ok != tc.wantOK || (tc.wantEnum != "" && en != tc.wantEnum) || (tc.wantAl != "" && al != tc.wantAl) {
+			t.Fatalf("%s: got al=%q en=%q ok=%v, want al=%q en=%q ok=%v", tc.name, al, en, ok, tc.wantAl, tc.wantEnum, tc.wantOK)
+		}
+	}
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range 25 {
+				if _, _, _, _, _, ok := SelectNextAnnealRung(AnnealingRequest{CurrentEnum: mp("M684"), Role: RoleWorker, WarmLease: true, Models: models, Buckets: bc}); !ok {
+					t.Errorf("goroutine %d anneal failed", id)
+				}
+				if _, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, Buckets: bc, Now: now}); err != nil {
+					t.Errorf("goroutine %d cascade failed: %v", id, err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestAsymmetricResetWindow_FlashNextNotStarved(t *testing.T) {
+	now := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	if DefaultUrgencyHorizonHours != 6.0 {
+		t.Fatalf("DefaultUrgencyHorizonHours = %v, want 6.0", DefaultUrgencyHorizonHours)
+	}
+	models := makeFullCascadeTestCatalog(now)
+	setBucketQuota(models, BucketGeminiFlashNext, 97, now.Add(17*time.Hour+48*time.Minute))
+	setBucketQuota(models, BucketGeminiFlash, 76, now.Add(9*time.Hour))
+	setBucketQuota(models, "gemini-google-teamfood-wtu-v2", 30, now.Add(5*time.Hour))
+	setBucketQuota(models, "gemini-next-v2", 30, now.Add(5*time.Hour))
+	for _, tc := range []struct {
+		name, op string
+		req      CascadeRequest
+	}{
+		{"std_primary", "primary", cascAuto(CostTierStandard, 0, now)},
+		{"wide_score", "score", CascadeRequest{Requested: "hydrogen-high", Role: RoleWorker, WorkerWidth: 8, AllowSpillover: true, Now: now}},
+		{"m674_score", "score", cascSpill("hydrogen-xhigh", RoleWorker, now)},
+		{"gver_score", "score", cascSpill("hydrogen-high", RoleVerifier, now)},
+		{"wtu_offload", "wtu_soft_offload", cascSpill("neon-xhigh", RoleWorker, now)},
+		{"orch_offload", "orchestrator_offload", cascAuto(CostTierCritical, 0, now)},
+	} {
+		mustCascade(t, tc.name, models, tc.req, mp("M381"), tc.op)
+	}
+	if al, en, _, _, _, ok := SelectNextAnnealRung(AnnealingRequest{CurrentEnum: mp("M684"), Role: RoleWorker, WarmLease: true, Models: models, Buckets: newBucketCtrlAt(now, models)}); !ok || en != mp("M381") || al != "flash-next" {
+		t.Fatalf("anneal M684: al=%q en=%q ok=%v", al, en, ok)
+	}
+	guard := makeFullCascadeTestCatalog(now)
+	setBucketQuota(guard, BucketGeminiFlashNext, 97, now.Add(17*time.Hour+48*time.Minute))
+	setBucketQuota(guard, BucketGeminiFlash, 76, now.Add(1*time.Hour))
+	mustCascade(t, "downward_steal_guard", guard, cascAuto(CostTierStandard, 0, now), mp("M381"), "primary")
 }

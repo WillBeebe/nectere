@@ -4,6 +4,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -33,8 +35,15 @@ const (
 // ErrResourceNotFound indicates a requested MCP resource URI is unknown.
 var ErrResourceNotFound = errors.New("resource not found")
 
-//go:embed assets/swarm-card.html assets/mesh-card.html assets/proof-card.html
+//go:embed assets/swarm-card.html assets/mesh-card.html assets/proof-card.html assets/base.css assets/base.js
 var mcpAppAssetsFS embed.FS
+
+const (
+	mcpAppBaseCSSPath   = "assets/base.css"
+	mcpAppBaseJSPath    = "assets/base.js"
+	mcpAppBaseCSSMarker = "/* __NECTERE_BASE_CSS__ */"
+	mcpAppBaseJSMarker  = "/* __NECTERE_BASE_JS__ */"
+)
 
 // ResourceDef matches the MCP 2025-03-26 resources/list Resource entry with
 // SEP-1865 _meta.ui preferences.
@@ -69,14 +78,14 @@ var mcpAppSpecs = []mcpAppSpec{
 		URI:         MCPAppSwarmCardURI,
 		Name:        "nectere-swarm-card",
 		Title:       "Nectere Swarm Card",
-		Description: "Inline Nexum Swarm status card displaying progress, tasks, remote peer host hosts, witnesses, Accords, and attention alerts.",
+		Description: "Inline Nexum Swarm status card displaying progress, tasks, remote Cloudtop hosts, witnesses, Accords, and attention alerts.",
 		AssetPath:   "assets/swarm-card.html",
 	},
 	{
 		URI:         MCPAppMeshCardURI,
 		Name:        "nectere-mesh-card",
 		Title:       "Nectere Mesh Card",
-		Description: "Inline Comlink v2 federation peer directory card showing peer host peers, capacity slots, latency, git_ref, DualLane, and outcomes_v1 status.",
+		Description: "Inline Comlink v2 federation peer directory card showing Cloudtop peers, capacity slots, latency, git_ref, DualLane, and outcomes_v1 status.",
 		AssetPath:   "assets/mesh-card.html",
 	},
 	{
@@ -112,29 +121,89 @@ func MCPAppResourceDefinitions() []ResourceDef {
 	return out
 }
 
-// ReadMCPAppResource loads an embedded single-file SEP-1865 HTML resource by URI.
+func liveMCPAssetsDir() string {
+	if strings.TrimSpace(os.Getenv("NECTERE_LIVE_ASSETS")) == "0" {
+		return ""
+	}
+	if envDir := strings.TrimSpace(os.Getenv("NECTERE_LIVE_MCP_ASSETS_DIR")); envDir != "" {
+		if st, err := os.Stat(filepath.Join(envDir, "swarm-card.html")); err == nil && !st.IsDir() {
+			return envDir
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return ""
+	}
+	if realExe, err := filepath.EvalSymlinks(exe); err == nil && realExe != "" {
+		exe = realExe
+	}
+	cand := filepath.Join(filepath.Dir(exe), "..", "internal", "mcp", "assets")
+	if st, err := os.Stat(filepath.Join(cand, "swarm-card.html")); err == nil && !st.IsDir() {
+		return cand
+	}
+	return ""
+}
+
+func readMCPAsset(assetPath string) ([]byte, error) {
+	if liveDir := liveMCPAssetsDir(); liveDir != "" {
+		rel := strings.TrimPrefix(assetPath, "assets/")
+		if b, err := os.ReadFile(filepath.Join(liveDir, rel)); err == nil && len(b) > 0 {
+			return b, nil
+		}
+	}
+	return mcpAppAssetsFS.ReadFile(assetPath)
+}
+
+// ReadMCPAppResource loads a single-file SEP-1865 HTML resource by URI (live-reloading from disk when available).
 func ReadMCPAppResource(uri string) (ResourceContent, error) {
 	clean := strings.TrimSpace(uri)
 	for _, spec := range mcpAppSpecs {
 		if spec.URI != clean {
 			continue
 		}
-		raw, err := mcpAppAssetsFS.ReadFile(spec.AssetPath)
+		raw, err := readMCPAsset(spec.AssetPath)
 		if err != nil {
 			return ResourceContent{}, fmt.Errorf("read embedded resource %q: %w", spec.URI, err)
 		}
-		if len(raw) == 0 {
-			return ResourceContent{}, fmt.Errorf("embedded resource %q is empty", spec.URI)
-		}
-		if len(raw) > MCPAppMaxHTMLBytes {
-			return ResourceContent{}, fmt.Errorf("embedded resource %q exceeds %d bytes (%d)", spec.URI, MCPAppMaxHTMLBytes, len(raw))
+		composed, err := composeMCPAppHTML(spec.URI, raw)
+		if err != nil {
+			return ResourceContent{}, err
 		}
 		return ResourceContent{
 			URI:      spec.URI,
 			MimeType: MCPAppMimeType,
-			Text:     string(raw),
+			Text:     string(composed),
 			Meta:     defaultMCPAppMeta(),
 		}, nil
 	}
 	return ResourceContent{}, fmt.Errorf("%w: %s", ErrResourceNotFound, clean)
+}
+
+// composeMCPAppHTML injects optional shared base.css / base.js markers and
+// validates size limits on the composed single-file output. Files without markers
+// are returned verbatim before size checks.
+func composeMCPAppHTML(uri string, raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("embedded resource %q is empty", uri)
+	}
+	text := string(raw)
+	if strings.Contains(text, mcpAppBaseCSSMarker) {
+		cssBytes, err := readMCPAsset(mcpAppBaseCSSPath)
+		if err != nil || len(cssBytes) == 0 {
+			return nil, fmt.Errorf("read embedded base CSS %q for %q: %w", mcpAppBaseCSSPath, uri, err)
+		}
+		text = strings.ReplaceAll(text, mcpAppBaseCSSMarker, string(cssBytes))
+	}
+	if strings.Contains(text, mcpAppBaseJSMarker) {
+		jsBytes, err := readMCPAsset(mcpAppBaseJSPath)
+		if err != nil || len(jsBytes) == 0 {
+			return nil, fmt.Errorf("read embedded base JS %q for %q: %w", mcpAppBaseJSPath, uri, err)
+		}
+		text = strings.ReplaceAll(text, mcpAppBaseJSMarker, string(jsBytes))
+	}
+	out := []byte(text)
+	if len(out) > MCPAppMaxHTMLBytes {
+		return nil, fmt.Errorf("embedded resource %q exceeds %d bytes (%d)", uri, MCPAppMaxHTMLBytes, len(out))
+	}
+	return out, nil
 }

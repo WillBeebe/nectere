@@ -3,9 +3,11 @@ package execagents
 import (
 	"bytes"
 	"compress/gzip"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +17,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -31,11 +35,11 @@ const (
 // TaskHandoffVerifyInput wraps one finalized Nexum TaskHandoff with independent
 // task/result pins and optional artifact raw bytes (base64) for SHA-256 checking.
 type TaskHandoffVerifyInput struct {
-	Name                 string            `json:"name,omitempty"`
-	Handoff              nex.TaskHandoff   `json:"handoff"`
-	ExpectedTaskID       string            `json:"expected_task_id"`
-	ExpectedResultHash   string            `json:"expected_result_hash"`
-	ArtifactBytesBase64  map[string]string `json:"artifact_bytes_base64,omitempty"` // slot or digest -> base64 raw bytes
+	Name                string            `json:"name,omitempty"`
+	Handoff             nex.TaskHandoff   `json:"handoff"`
+	ExpectedTaskID      string            `json:"expected_task_id"`
+	ExpectedResultHash  string            `json:"expected_result_hash"`
+	ArtifactBytesBase64 map[string]string `json:"artifact_bytes_base64,omitempty"` // slot or digest -> base64 raw bytes
 }
 
 // AccordBundleVerifyInput wraps one terminal Nexum AccordBundle with expected
@@ -112,11 +116,11 @@ type ChildSwarmProofRollup struct {
 
 // ChildRollupVerifyInput carries one ChildSwarmProofRollup + child coordinator Ed25519 public key.
 type ChildRollupVerifyInput struct {
-	Name                               string                `json:"name,omitempty"`
-	Rollup                             ChildSwarmProofRollup `json:"rollup"`
-	ChildCoordinatorPub                nex.Public            `json:"child_coordinator_pub"`
-	DescendantWorkersArtifactGzipB64   string                `json:"descendant_workers_artifact_gzip_base64,omitempty"`
-	AncestorWitnessPubIDs              []string              `json:"ancestor_witness_pub_ids,omitempty"`
+	Name                             string                `json:"name,omitempty"`
+	Rollup                           ChildSwarmProofRollup `json:"rollup"`
+	ChildCoordinatorPub              nex.Public            `json:"child_coordinator_pub"`
+	DescendantWorkersArtifactGzipB64 string                `json:"descendant_workers_artifact_gzip_base64,omitempty"`
+	AncestorWitnessPubIDs            []string              `json:"ancestor_witness_pub_ids,omitempty"`
 }
 
 // ReleasedRationaleRecord mirrors swarm.ReleasedRationale.
@@ -326,73 +330,156 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 		}
 	}
 
-	// 1. Parallel offline verification of TaskHandoffs via nex.VerifyTaskHandoffs.
-	if len(payload.TaskHandoffs) > 0 {
-		items := VerifyTaskHandoffInputs(payload.TaskHandoffs, payload.Workers)
-		for _, it := range items {
-			record(it)
-		}
+	workers := payload.Workers
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	if workers > 64 {
+		workers = 64
+	}
+	if workers < 1 {
+		workers = 1
 	}
 
-	// 2. Offline verification of AccordBundles (Ed25519 + Paillier CDS94/GMR ZKP) via nex.VerifyAccordBundle.
+	taskItems := make([]ProofCheckItem, len(payload.TaskHandoffs))
+	accordItems := make([]ProofCheckItem, len(payload.AccordBundles))
+	rollupItems := make([]ProofCheckItem, len(payload.ChildRollups))
+	rationaleItems := make([]ProofCheckItem, len(payload.ReleasedRationales))
+	causalItems := make([]ProofCheckItem, len(payload.CausalSoDBundles))
+	tpSealedItems := make([]ProofCheckItem, len(payload.TwoPhaseSealedAccords))
+	tpThreshItems := make([]ProofCheckItem, len(payload.TwoPhaseThresholdAccords))
+	streamItems := make([]ProofCheckItem, len(payload.StreamingWorkReports))
+	pv3Items := make([]ProofCheckItem, len(payload.ProtocolV3Transcripts))
+	epochItems := make([]ProofCheckItem, len(payload.EpochChains))
+
+	jobs := make([]func(), 0,
+		len(payload.AccordBundles)+
+			len(payload.ChildRollups)+
+			len(payload.ReleasedRationales)+
+			len(payload.CausalSoDBundles)+
+			len(payload.TwoPhaseSealedAccords)+
+			len(payload.TwoPhaseThresholdAccords)+
+			len(payload.StreamingWorkReports)+
+			len(payload.ProtocolV3Transcripts)+
+			len(payload.EpochChains),
+	)
+
+	// 2. Offline verification of AccordBundles (Ed25519 + Paillier CDS94/GMR ZKP).
 	for idx, ab := range payload.AccordBundles {
+		idx, ab := idx, ab
 		name := firstNonEmpty(ab.Name, fmt.Sprintf("accord_%d", idx+1))
-		item := VerifyAccordBundleInput(name, ab)
-		record(item)
+		jobs = append(jobs, func() {
+			accordItems[idx] = VerifyAccordBundleInput(name, ab)
+		})
 	}
 
 	// 3. Offline verification of ChildSwarmProofRollups (v1/v2 + Ed25519 domain + cross-tree witness disjointness).
 	for idx, cr := range payload.ChildRollups {
+		idx, cr := idx, cr
 		name := firstNonEmpty(cr.Name, cr.Rollup.ChildSwarmID, fmt.Sprintf("rollup_%d", idx+1))
-		item := VerifyChildRollupInput(name, cr)
-		record(item)
+		jobs = append(jobs, func() {
+			rollupItems[idx] = VerifyChildRollupInput(name, cr)
+		})
 	}
 
 	// 4. Offline verification of ReleasedRationales (salted domain hash + anonymity invariants).
 	for idx, rr := range payload.ReleasedRationales {
+		idx, rr := idx, rr
 		name := firstNonEmpty(rr.Name, rr.GateID, fmt.Sprintf("rationales_%d", idx+1))
-		item := VerifyReleasedRationalesInput(name, rr)
-		record(item)
+		jobs = append(jobs, func() {
+			rationaleItems[idx] = VerifyReleasedRationalesInput(name, rr)
+		})
 	}
 
 	// 5. Offline verification of Nexum v3 CausalSoDProofBundles.
 	for idx, cs := range payload.CausalSoDBundles {
+		idx, cs := idx, cs
 		name := firstNonEmpty(cs.Name, fmt.Sprintf("causal_sod_%d", idx+1))
-		record(VerifyCausalSoDInput(name, cs))
+		jobs = append(jobs, func() {
+			causalItems[idx] = VerifyCausalSoDInput(name, cs)
+		})
 	}
 
 	// 6. Offline verification of Nexum v3 TwoPhaseSealedAccordBundles.
 	for idx, tp := range payload.TwoPhaseSealedAccords {
+		idx, tp := idx, tp
 		name := firstNonEmpty(tp.Name, tp.ExpectedAccordID, tp.Bundle.Spec.AccordID, fmt.Sprintf("two_phase_sealed_%d", idx+1))
-		record(VerifyTwoPhaseSealedAccordInput(name, tp))
+		jobs = append(jobs, func() {
+			tpSealedItems[idx] = VerifyTwoPhaseSealedAccordInput(name, tp)
+		})
 	}
 
 	// 7. Offline verification of Nexum v3 TwoPhaseThresholdAccordBundles.
 	for idx, tt := range payload.TwoPhaseThresholdAccords {
+		idx, tt := idx, tt
 		name := firstNonEmpty(tt.Name, tt.ExpectedAccordID, tt.Bundle.Accord.Spec.AccordID, fmt.Sprintf("two_phase_threshold_%d", idx+1))
-		record(VerifyTwoPhaseThresholdAccordInput(name, tt))
+		jobs = append(jobs, func() {
+			tpThreshItems[idx] = VerifyTwoPhaseThresholdAccordInput(name, tt)
+		})
 	}
 
 	// 8. Offline verification of Nexum v3 StreamingWorkReports.
 	for idx, sr := range payload.StreamingWorkReports {
+		idx, sr := idx, sr
 		taskID := ""
 		if sr.Report != nil {
 			taskID = sr.Report.TaskID
 		}
 		name := firstNonEmpty(sr.Name, sr.ExpectedTaskID, taskID, fmt.Sprintf("streaming_report_%d", idx+1))
-		record(VerifyStreamingWorkReportInput(name, sr))
+		jobs = append(jobs, func() {
+			streamItems[idx] = VerifyStreamingWorkReportInput(name, sr)
+		})
 	}
 
 	// 9. Offline verification of Nexum v3 ProtocolV3Transcripts (+ CausalSoDValidator).
 	for idx, pt := range payload.ProtocolV3Transcripts {
+		idx, pt := idx, pt
 		name := firstNonEmpty(pt.Name, pt.ExpectedProtocolID, pt.Spec.ProtocolID, pt.Transcript.ProtocolID, fmt.Sprintf("protocol_v3_%d", idx+1))
-		record(VerifyProtocolV3TranscriptInput(name, pt))
+		jobs = append(jobs, func() {
+			pv3Items[idx] = VerifyProtocolV3TranscriptInput(name, pt)
+		})
 	}
 
 	// 10. Offline verification of Nexum v3 EpochCommit chains / QuorumCertificates / ReplicatedCheckpoints.
 	for idx, ec := range payload.EpochChains {
+		idx, ec := idx, ec
 		name := firstNonEmpty(ec.Name, ec.ExpectedClusterID, fmt.Sprintf("epoch_chain_%d", idx+1))
-		record(VerifyEpochChainInput(name, ec))
+		jobs = append(jobs, func() {
+			epochItems[idx] = VerifyEpochChainInput(name, ec)
+		})
+	}
+
+	// Execute Step 1 (TaskHandoffs) and Steps 2-10 concurrently via bounded workers.
+	var stepWG sync.WaitGroup
+	if len(payload.TaskHandoffs) > 0 {
+		stepWG.Add(1)
+		go func() {
+			defer stepWG.Done()
+			taskItems = VerifyTaskHandoffInputs(payload.TaskHandoffs, workers)
+		}()
+	}
+	if len(jobs) > 0 {
+		runParallelJobs(len(jobs), workers, func(i int) {
+			jobs[i]()
+		})
+	}
+	stepWG.Wait()
+
+	for _, items := range [][]ProofCheckItem{
+		taskItems,
+		accordItems,
+		rollupItems,
+		rationaleItems,
+		causalItems,
+		tpSealedItems,
+		tpThreshItems,
+		streamItems,
+		pv3Items,
+		epochItems,
+	} {
+		for _, it := range items {
+			record(it)
+		}
 	}
 
 	// 11. Optional sidecar swarm verify delegation (if verify_swarm_id requested).
@@ -489,8 +576,143 @@ func ComputeSealedRationaleHash(salt32Hex, text string) string {
 	})
 }
 
+const (
+	verifierProofCacheMaxEntries = 2048
+	verifierProofCacheMaxBytes   = 32 << 20
+)
+
+type verifierCacheItem struct {
+	key  string
+	val  any
+	cost int64
+}
+
+type verifierProofCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int64
+	curBytes   int64
+	ll         *list.List
+	items      map[string]*list.Element
+}
+
+var defaultVerifierProofCache = &verifierProofCache{
+	maxEntries: verifierProofCacheMaxEntries,
+	maxBytes:   verifierProofCacheMaxBytes,
+	ll:         list.New(),
+	items:      make(map[string]*list.Element, 256),
+}
+
+func (c *verifierProofCache) get(key string) (any, bool) {
+	if c == nil || key == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		c.ll.MoveToFront(elem)
+		return elem.Value.(*verifierCacheItem).val, true
+	}
+	return nil, false
+}
+
+func (c *verifierProofCache) put(key string, val any, cost int64) {
+	if c == nil || key == "" {
+		return
+	}
+	if cost <= 0 {
+		cost = 64
+	}
+	if cost > c.maxBytes/4 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		it := elem.Value.(*verifierCacheItem)
+		c.curBytes -= it.cost
+		it.val = val
+		it.cost = cost
+		c.curBytes += cost
+		c.ll.MoveToFront(elem)
+	} else {
+		elem := c.ll.PushFront(&verifierCacheItem{key: key, val: val, cost: cost})
+		c.items[key] = elem
+		c.curBytes += cost
+	}
+	for (c.maxEntries > 0 && len(c.items) > c.maxEntries) || (c.maxBytes > 0 && c.curBytes > c.maxBytes) {
+		back := c.ll.Back()
+		if back == nil {
+			break
+		}
+		it := back.Value.(*verifierCacheItem)
+		c.ll.Remove(back)
+		delete(c.items, it.key)
+		c.curBytes -= it.cost
+	}
+}
+
+func verifierCacheKey(domain string, parts ...[]byte) string {
+	h := sha256.New()
+	var lenBuf [8]byte
+	writePart := func(p []byte) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(p)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(p)
+	}
+	writePart([]byte(domain))
+	for _, p := range parts {
+		writePart(p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func verifierCanonicalDigest(v any) (string, int64, bool) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", 0, false
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), int64(len(raw)), true
+}
+
+func runParallelJobs(n, workers int, fn func(int)) {
+	if n <= 0 {
+		return
+	}
+	if n == 1 || workers <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	if workers > n {
+		workers = n
+	}
+	if workers > 64 {
+		workers = 64
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				fn(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // VerifyTaskHandoffInputs verifies a batch of Nexum TaskHandoffs in parallel via
-// nex.VerifyTaskHandoffs, falling back to per-item diagnostics on any failure.
+// nex.VerifyTaskHandoffs (cached per handoff SHA-256 + expected IDs), falling back
+// to parallel per-item diagnostics on any failure.
 func VerifyTaskHandoffInputs(inputs []TaskHandoffVerifyInput, workers int) []ProofCheckItem {
 	n := len(inputs)
 	if n == 0 {
@@ -499,41 +721,103 @@ func VerifyTaskHandoffInputs(inputs []TaskHandoffVerifyInput, workers int) []Pro
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)
 	}
-	handoffs := make([]nex.TaskHandoff, n)
-	taskIDs := make([]string, n)
-	resultHashes := make([]string, n)
-	for i, in := range inputs {
-		handoffs[i] = in.Handoff
-		taskIDs[i] = in.ExpectedTaskID
-		resultHashes[i] = in.ExpectedResultHash
+	if workers > 64 {
+		workers = 64
+	}
+	if workers < 1 {
+		workers = 1
 	}
 
-	batchResults, batchErr := nex.VerifyTaskHandoffs(handoffs, taskIDs, resultHashes, workers)
-	out := make([]ProofCheckItem, n)
-	for i, in := range inputs {
-		name := firstNonEmpty(in.Name, in.ExpectedTaskID, fmt.Sprintf("handoff_%d", i+1))
-		item := ProofCheckItem{Kind: "task_handoff", Name: name}
-		var res nex.TaskResult
-		if batchErr == nil {
-			res = batchResults[i]
-		} else {
-			var err error
-			res, err = nex.VerifyTaskHandoff(handoffs[i], taskIDs[i], resultHashes[i])
-			if err != nil {
-				item.Error = err.Error()
-				out[i] = item
-				continue
+	keys := make([]string, n)
+	sizes := make([]int64, n)
+	runParallelJobs(n, workers, func(i int) {
+		if d, sz, ok := verifierCanonicalDigest(inputs[i].Handoff); ok {
+			keys[i] = verifierCacheKey("pv_task_handoff/v1", []byte(d), []byte(inputs[i].ExpectedTaskID), []byte(inputs[i].ExpectedResultHash))
+			sizes[i] = sz
+		}
+	})
+
+	results := make([]nex.TaskResult, n)
+	var missIdx []int
+	for i := range n {
+		if keys[i] != "" {
+			if raw, ok := defaultVerifierProofCache.get(keys[i]); ok {
+				if cachedRes, ok := raw.(nex.TaskResult); ok {
+					cachedRes.Artifacts = slices.Clone(cachedRes.Artifacts)
+					results[i] = cachedRes
+					continue
+				}
 			}
 		}
+		missIdx = append(missIdx, i)
+	}
+
+	missErrs := make(map[int]error)
+	if len(missIdx) > 0 {
+		missH := make([]nex.TaskHandoff, len(missIdx))
+		missIDs := make([]string, len(missIdx))
+		missHashes := make([]string, len(missIdx))
+		for j, idx := range missIdx {
+			missH[j] = inputs[idx].Handoff
+			missIDs[j] = inputs[idx].ExpectedTaskID
+			missHashes[j] = inputs[idx].ExpectedResultHash
+		}
+		batchResults, batchErr := nex.VerifyTaskHandoffs(missH, missIDs, missHashes, workers)
+		if batchErr == nil {
+			for j, idx := range missIdx {
+				results[idx] = batchResults[j]
+				if keys[idx] != "" {
+					stored := batchResults[j]
+					stored.Artifacts = slices.Clone(stored.Artifacts)
+					defaultVerifierProofCache.put(keys[idx], stored, sizes[idx]+256)
+				}
+			}
+		} else {
+			perErrs := make([]error, len(missIdx))
+			perRes := make([]nex.TaskResult, len(missIdx))
+			runParallelJobs(len(missIdx), workers, func(j int) {
+				res, err := nex.VerifyTaskHandoff(missH[j], missIDs[j], missHashes[j])
+				if err != nil {
+					perErrs[j] = err
+					return
+				}
+				perRes[j] = res
+			})
+			for j, idx := range missIdx {
+				if perErrs[j] != nil {
+					missErrs[idx] = perErrs[j]
+					continue
+				}
+				results[idx] = perRes[j]
+				if keys[idx] != "" {
+					stored := perRes[j]
+					stored.Artifacts = slices.Clone(stored.Artifacts)
+					defaultVerifierProofCache.put(keys[idx], stored, sizes[idx]+256)
+				}
+			}
+		}
+	}
+
+	out := make([]ProofCheckItem, n)
+	runParallelJobs(n, workers, func(i int) {
+		in := inputs[i]
+		name := firstNonEmpty(in.Name, in.ExpectedTaskID, fmt.Sprintf("handoff_%d", i+1))
+		item := ProofCheckItem{Kind: "task_handoff", Name: name}
+		if err := missErrs[i]; err != nil {
+			item.Error = err.Error()
+			out[i] = item
+			return
+		}
+		res := results[i]
 		if err := verifyOptionalArtifactBytes(res.Artifacts, in.ArtifactBytesBase64); err != nil {
 			item.Error = err.Error()
 			out[i] = item
-			continue
+			return
 		}
 		item.Verified = true
 		item.Detail = fmt.Sprintf("outcome=%s artifacts=%d", res.Outcome, len(res.Artifacts))
 		out[i] = item
-	}
+	})
 	return out
 }
 
@@ -574,17 +858,37 @@ func verifyOptionalArtifactBytes(artifacts []nex.TaskArtifact, supplied map[stri
 // VerifyAccordBundleInput verifies one Nexum AccordBundle offline via nex.VerifyAccordBundle.
 func VerifyAccordBundleInput(name string, in AccordBundleVerifyInput) ProofCheckItem {
 	item := ProofCheckItem{Kind: "accord_bundle", Name: name}
-	view, err := nex.VerifyAccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead)
-	if err != nil {
-		item.Error = err.Error()
-		return item
+	var phase nex.AccordPhase
+	var verified bool
+	var cacheKey string
+	var cacheCost int64
+	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
+		cacheKey = verifierCacheKey("pv_accord_bundle/v1", []byte(d), []byte(in.ExpectedAccordID), []byte(in.ExpectedHead))
+		cacheCost = sz + 256
+		if raw, hit := defaultVerifierProofCache.get(cacheKey); hit {
+			if p, ok := raw.(nex.AccordPhase); ok {
+				phase = p
+				verified = true
+			}
+		}
+	}
+	if !verified {
+		view, err := nex.VerifyAccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead)
+		if err != nil {
+			item.Error = err.Error()
+			return item
+		}
+		phase = view.Phase
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, phase, cacheCost)
+		}
 	}
 	if wantPolicy := strings.TrimSpace(in.ExpectedPolicyHash); wantPolicy != "" && in.Bundle.Spec.PolicyHash != wantPolicy {
 		item.Error = fmt.Sprintf("policy_hash mismatch: got %s want %s", in.Bundle.Spec.PolicyHash, wantPolicy)
 		return item
 	}
 	item.Verified = true
-	item.Detail = fmt.Sprintf("phase=%s sealed=%v", view.Phase, in.Bundle.Spec.Rules.BallotPrivacy == nex.BallotPrivacySealedPaillier)
+	item.Detail = fmt.Sprintf("phase=%s sealed=%v", phase, in.Bundle.Spec.Rules.BallotPrivacy == nex.BallotPrivacySealedPaillier)
 	return item
 }
 
@@ -809,9 +1113,22 @@ func VerifyCausalSoDInput(name string, in CausalSoDVerifyInput) ProofCheckItem {
 		item.Error = fmt.Sprintf("stage count %d < min_stages %d", len(in.Bundle.Stages), in.MinStages)
 		return item
 	}
-	if err := nex.VerifyCausalSoDProof(in.Bundle); err != nil {
-		item.Error = err.Error()
-		return item
+	var cacheKey string
+	var cacheCost int64
+	cached := false
+	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
+		cacheKey = verifierCacheKey("pv_causal_sod/v1", []byte(d))
+		cacheCost = sz + 128
+		_, cached = defaultVerifierProofCache.get(cacheKey)
+	}
+	if !cached {
+		if err := nex.VerifyCausalSoDProof(in.Bundle); err != nil {
+			item.Error = err.Error()
+			return item
+		}
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
+		}
 	}
 	item.Verified = true
 	item.Detail = fmt.Sprintf("actors=%d stages=%d edges=%d", len(in.Bundle.Actors), len(in.Bundle.Stages), len(in.Bundle.Edges))
@@ -848,9 +1165,22 @@ func verifyTwoPhaseCommonPins(
 // VerifyTwoPhaseSealedAccordInput checks a Nexum v3 TwoPhaseSealedAccordBundle offline.
 func VerifyTwoPhaseSealedAccordInput(name string, in TwoPhaseSealedAccordVerifyInput) ProofCheckItem {
 	item := ProofCheckItem{Kind: "two_phase_sealed_accord", Name: name}
-	if err := nex.VerifyTwoPhaseSealedAccord(in.Bundle); err != nil {
-		item.Error = err.Error()
-		return item
+	var cacheKey string
+	var cacheCost int64
+	cached := false
+	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
+		cacheKey = verifierCacheKey("pv_v3_two_phase_sealed/v1", []byte(d), []byte(in.Bundle.Spec.AccordID))
+		cacheCost = sz + 128
+		_, cached = defaultVerifierProofCache.get(cacheKey)
+	}
+	if !cached {
+		if err := nex.VerifyTwoPhaseSealedAccord(in.Bundle); err != nil {
+			item.Error = err.Error()
+			return item
+		}
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
+		}
 	}
 	if _, err := verifyTwoPhaseCommonPins(
 		in.Bundle.Spec,
@@ -896,14 +1226,47 @@ func VerifyTwoPhaseThresholdAccordInput(name string, in TwoPhaseThresholdAccordV
 			item.Error = err.Error()
 			return item
 		}
-		if err := nex.VerifyAnchoredTwoPhaseThresholdAccord(authSet, in.Bundle, *in.AnchoredCheckpoint); err != nil {
-			item.Error = err.Error()
-			return item
+		var cacheKey string
+		var cacheCost int64
+		cached := false
+		d1, s1, ok1 := verifierCanonicalDigest(authSet)
+		d2, s2, ok2 := verifierCanonicalDigest(in.Bundle)
+		d3, s3, ok3 := verifierCanonicalDigest(in.AnchoredCheckpoint)
+		if ok1 && ok2 && ok3 {
+			cacheKey = verifierCacheKey("pv_v3_anchored_threshold/v1",
+				[]byte(d1), []byte(d2), []byte(d3),
+				[]byte(in.AnchoredCheckpoint.Commit.ClusterID),
+				[]byte(fmt.Sprintf("%d:%s", in.AnchoredCheckpoint.Commit.Height, in.AnchoredCheckpoint.Commit.StateRoot)),
+			)
+			cacheCost = s1 + s2 + s3 + 128
+			_, cached = defaultVerifierProofCache.get(cacheKey)
+		}
+		if !cached {
+			if err := nex.VerifyAnchoredTwoPhaseThresholdAccord(authSet, in.Bundle, *in.AnchoredCheckpoint); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+			if cacheKey != "" {
+				defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
+			}
 		}
 	} else {
-		if err := nex.VerifyTwoPhaseThresholdAccord(in.Bundle); err != nil {
-			item.Error = err.Error()
-			return item
+		var cacheKey string
+		var cacheCost int64
+		cached := false
+		if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
+			cacheKey = verifierCacheKey("pv_v3_threshold/v1", []byte(d), []byte(in.Bundle.Accord.Spec.AccordID))
+			cacheCost = sz + 128
+			_, cached = defaultVerifierProofCache.get(cacheKey)
+		}
+		if !cached {
+			if err := nex.VerifyTwoPhaseThresholdAccord(in.Bundle); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+			if cacheKey != "" {
+				defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
+			}
 		}
 	}
 	if _, err := verifyTwoPhaseCommonPins(
@@ -963,25 +1326,69 @@ func VerifyStreamingWorkReportInput(name string, in StreamingWorkReportVerifyInp
 		return item
 	}
 
+	var authSet nex.AuthoritySet
 	if in.AnchoredCheckpoint != nil {
-		authSet, err := resolveVerifierAuthoritySet(in.AuthoritySet, in.AuthorityMembers)
+		var err error
+		authSet, err = resolveVerifierAuthoritySet(in.AuthoritySet, in.AuthorityMembers)
 		if err != nil {
 			item.Error = err.Error()
 			return item
 		}
-		if err := nex.VerifyAnchoredStreamingWorkReport(authSet, in.WorkerPub, in.Report, *in.AnchoredCheckpoint); err != nil {
-			item.Error = err.Error()
-			return item
+	}
+	var cacheKey string
+	var cacheCost int64
+	cached := false
+	if dRep, s1, ok1 := verifierCanonicalDigest(in.Report); ok1 {
+		var dAuth, dCP string
+		var s2, s3 int64
+		okAnch := true
+		if in.AnchoredCheckpoint != nil {
+			dAuth, s2, okAnch = verifierCanonicalDigest(authSet)
+			if okAnch {
+				dCP, s3, okAnch = verifierCanonicalDigest(in.AnchoredCheckpoint)
+			}
 		}
-	} else if in.Strict {
-		if err := nex.VerifyStreamingWorkReportStrict(in.WorkerPub, in.Report); err != nil {
-			item.Error = err.Error()
-			return item
+		if okAnch {
+			strictB := byte('0')
+			if in.Strict {
+				strictB = '1'
+			}
+			var genBuf [8]byte
+			binary.LittleEndian.PutUint64(genBuf[:], in.Report.Generation)
+			cacheKey = verifierCacheKey("pv_streaming_report/v1",
+				[]byte(in.Report.SealedRootDigest),
+				in.Report.SealSignature,
+				[]byte(in.Report.TaskID),
+				genBuf[:],
+				[]byte(in.WorkerPub.ID()),
+				[]byte{strictB},
+				[]byte(dRep),
+				[]byte(dAuth),
+				[]byte(dCP),
+			)
+			cacheCost = s1 + s2 + s3 + 128
+			_, cached = defaultVerifierProofCache.get(cacheKey)
 		}
-	} else {
-		if err := nex.VerifyStreamingWorkReport(in.WorkerPub, in.Report); err != nil {
-			item.Error = err.Error()
-			return item
+	}
+	if !cached {
+		if in.AnchoredCheckpoint != nil {
+			if err := nex.VerifyAnchoredStreamingWorkReport(authSet, in.WorkerPub, in.Report, *in.AnchoredCheckpoint); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		} else if in.Strict {
+			if err := nex.VerifyStreamingWorkReportStrict(in.WorkerPub, in.Report); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		} else {
+			if err := nex.VerifyStreamingWorkReport(in.WorkerPub, in.Report); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		}
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
 		}
 	}
 
@@ -1046,25 +1453,79 @@ func VerifyProtocolV3TranscriptInput(name string, in ProtocolV3TranscriptVerifyI
 		hasCausalSoD = true
 	}
 
+	var authSet nex.AuthoritySet
 	if in.AnchoredCheckpoint != nil {
-		authSet, err := resolveVerifierAuthoritySet(in.AuthoritySet, in.AuthorityMembers)
+		var err error
+		authSet, err = resolveVerifierAuthoritySet(in.AuthoritySet, in.AuthorityMembers)
 		if err != nil {
 			item.Error = err.Error()
 			return item
 		}
-		if err := nex.VerifyAnchoredProtocolV3Transcript(authSet, spec, in.Transcript, *in.AnchoredCheckpoint); err != nil {
-			item.Error = err.Error()
-			return item
+	}
+	var cacheKey string
+	var cacheCost int64
+	cached := false
+	sodBundle := in.CausalSoD
+	okValidator := true
+	if sodBundle == nil && spec.SoDValidator != nil {
+		if cv, ok := spec.SoDValidator.(*nex.CausalSoDValidator); ok && cv != nil && cv.Graph() != nil {
+			if exported, expErr := cv.Graph().ExportProofBundle(); expErr == nil {
+				sodBundle = &exported
+			} else {
+				okValidator = false
+			}
+		} else {
+			okValidator = false
 		}
-	} else if cv, ok := spec.SoDValidator.(*nex.CausalSoDValidator); ok {
-		if err := cv.VerifyTranscriptAndProof(spec, in.Transcript); err != nil {
-			item.Error = err.Error()
-			return item
+	}
+	if okValidator {
+		dSpec, s1, ok1 := verifierCanonicalDigest(spec)
+		dTr, s2, ok2 := verifierCanonicalDigest(in.Transcript)
+		dSoD, s3, ok3 := verifierCanonicalDigest(sodBundle)
+		if ok1 && ok2 && ok3 {
+			var dAuth, dCP string
+			var s4, s5 int64
+			okAnch := true
+			if in.AnchoredCheckpoint != nil {
+				dAuth, s4, okAnch = verifierCanonicalDigest(authSet)
+				if okAnch {
+					dCP, s5, okAnch = verifierCanonicalDigest(in.AnchoredCheckpoint)
+				}
+			}
+			if okAnch {
+				cacheKey = verifierCacheKey("pv_protocol_v3_transcript/v1",
+					[]byte(spec.ProtocolID),
+					[]byte(in.Transcript.ProtocolID),
+					[]byte(dSpec),
+					[]byte(dTr),
+					[]byte(dSoD),
+					[]byte(dAuth),
+					[]byte(dCP),
+				)
+				cacheCost = s1 + s2 + s3 + s4 + s5 + 128
+				_, cached = defaultVerifierProofCache.get(cacheKey)
+			}
 		}
-	} else {
-		if err := nex.VerifyProtocolV3Transcript(spec, in.Transcript); err != nil {
-			item.Error = err.Error()
-			return item
+	}
+	if !cached {
+		if in.AnchoredCheckpoint != nil {
+			if err := nex.VerifyAnchoredProtocolV3Transcript(authSet, spec, in.Transcript, *in.AnchoredCheckpoint); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		} else if cv, ok := spec.SoDValidator.(*nex.CausalSoDValidator); ok {
+			if err := cv.VerifyTranscriptAndProof(spec, in.Transcript); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		} else {
+			if err := nex.VerifyProtocolV3Transcript(spec, in.Transcript); err != nil {
+				item.Error = err.Error()
+				return item
+			}
+		}
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
 		}
 	}
 
@@ -1088,11 +1549,35 @@ func VerifyEpochChainInput(name string, in EpochChainVerifyInput) ProofCheckItem
 		return item
 	}
 
+	var cacheKey string
+	var cacheCost int64
+	cached := false
+	dAuth, s1, ok1 := verifierCanonicalDigest(authSet)
+	dQC, s2, ok2 := verifierCanonicalDigest(in.QuorumCert)
+	dCM, s3, ok3 := verifierCanonicalDigest(in.Commits)
+	dCP, s4, ok4 := verifierCanonicalDigest(in.Checkpoints)
+	if ok1 && ok2 && ok3 && ok4 {
+		var hBuf [8]byte
+		binary.LittleEndian.PutUint64(hBuf[:], in.StartHeight)
+		cacheKey = verifierCacheKey("pv_epoch_chain/v1",
+			[]byte(dAuth),
+			[]byte(dQC),
+			[]byte(dCM),
+			[]byte(dCP),
+			[]byte(in.AnchorPrevHash),
+			hBuf[:],
+		)
+		cacheCost = s1 + s2 + s3 + s4 + 128
+		_, cached = defaultVerifierProofCache.get(cacheKey)
+	}
+
 	tailStateRoot := ""
 	if in.QuorumCert != nil {
-		if err := nex.VerifyQuorumCertificate(authSet, *in.QuorumCert); err != nil {
-			item.Error = err.Error()
-			return item
+		if !cached {
+			if err := nex.VerifyQuorumCertificate(authSet, *in.QuorumCert); err != nil {
+				item.Error = err.Error()
+				return item
+			}
 		}
 		if in.ExpectedClusterID != "" && in.QuorumCert.ClusterID != in.ExpectedClusterID {
 			item.Error = fmt.Sprintf("quorum_cert cluster_id mismatch: got %q want %q", in.QuorumCert.ClusterID, in.ExpectedClusterID)
@@ -1102,15 +1587,17 @@ func VerifyEpochChainInput(name string, in EpochChainVerifyInput) ProofCheckItem
 	}
 
 	if len(in.Commits) > 0 {
-		if in.AnchorPrevHash != "" || in.StartHeight > 0 {
-			if err := nex.VerifyEpochSubchain(authSet, in.AnchorPrevHash, in.StartHeight, in.Commits); err != nil {
-				item.Error = err.Error()
-				return item
-			}
-		} else {
-			if err := nex.VerifyEpochChain(authSet, in.Commits); err != nil {
-				item.Error = err.Error()
-				return item
+		if !cached {
+			if in.AnchorPrevHash != "" || in.StartHeight > 0 {
+				if err := nex.VerifyEpochSubchain(authSet, in.AnchorPrevHash, in.StartHeight, in.Commits); err != nil {
+					item.Error = err.Error()
+					return item
+				}
+			} else {
+				if err := nex.VerifyEpochChain(authSet, in.Commits); err != nil {
+					item.Error = err.Error()
+					return item
+				}
 			}
 		}
 		for i, c := range in.Commits {
@@ -1123,9 +1610,11 @@ func VerifyEpochChainInput(name string, in EpochChainVerifyInput) ProofCheckItem
 	}
 
 	if len(in.Checkpoints) > 0 {
-		if err := nex.VerifyReplicatedCheckpoints(authSet, in.Checkpoints); err != nil {
-			item.Error = err.Error()
-			return item
+		if !cached {
+			if err := nex.VerifyReplicatedCheckpoints(authSet, in.Checkpoints); err != nil {
+				item.Error = err.Error()
+				return item
+			}
 		}
 		for i, cp := range in.Checkpoints {
 			if in.ExpectedClusterID != "" && cp.Commit.ClusterID != in.ExpectedClusterID {
@@ -1134,6 +1623,9 @@ func VerifyEpochChainInput(name string, in EpochChainVerifyInput) ProofCheckItem
 			}
 		}
 		tailStateRoot = in.Checkpoints[len(in.Checkpoints)-1].Commit.StateRoot
+	}
+	if !cached && cacheKey != "" {
+		defaultVerifierProofCache.put(cacheKey, struct{}{}, cacheCost)
 	}
 
 	if in.ExpectedStateRoot != "" && tailStateRoot != in.ExpectedStateRoot {

@@ -1,16 +1,5 @@
 // Package execagents implements the NC-2 Style #3 zero-LLM-token interactive
-// executable agent runtime (stdin/stdout NDJSON init/turn loop + loopback
-// authenticated MCP/HTTP client) and all 8 Core-20 deterministic engines:
-// Wave 1 (5):
-//   - zero-token-gate-witness (gate-witness)
-//   - crypto-proof-verifier (proof-verifier)
-//   - throughput-pacer-daemon (pacer)
-//   - tree-budget-treasurer (budget-treasurer)
-//   - liveness-deadlock-healer (liveness-detector)
-// Wave 2 (3):
-//   - binding-actuation-executor (nectere-actuator)
-//   - comlink-mesh-broker (nectere-mesh-broker)
-//   - comlink-event-sentinel (nectere-event-sentinel)
+// executable agent runtime and all 8 Core-20 deterministic engines.
 package execagents
 
 import (
@@ -20,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +22,7 @@ import (
 
 const (
 	defaultHTTPTimeout    = 30 * time.Second
-	maxSidecarResponseLen = 16 << 20 // 16 MiB cap on loopback sidecar responses
+	maxSidecarResponseLen = 16 << 20
 )
 
 // MCPContentBlock mirrors mcp.ContentBlock without importing internal/mcp or internal/swarm.
@@ -49,19 +40,17 @@ type MCPCallResult struct {
 
 // FirstText returns the first non-empty text block in the MCP result.
 func (r *MCPCallResult) FirstText() string {
-	if r == nil {
-		return ""
-	}
-	for _, b := range r.Content {
-		if t := strings.TrimSpace(b.Text); t != "" {
-			return t
+	if r != nil {
+		for _, b := range r.Content {
+			if t := strings.TrimSpace(b.Text); t != "" {
+				return t
+			}
 		}
 	}
 	return ""
 }
 
-// SidecarClient defines the loopback authenticated interface used by Style #3
-// executable engines to invoke Nectere MCP tools and read-only sidecar APIs.
+// SidecarClient defines the loopback authenticated interface used by Style #3 engines.
 type SidecarClient interface {
 	CallMCP(ctx context.Context, toolName string, args map[string]any) (*MCPCallResult, error)
 	GetJSON(ctx context.Context, path string, out any) error
@@ -69,107 +58,70 @@ type SidecarClient interface {
 	UpdateToken(token string)
 }
 
-// HTTPClient is a strictly loopback-only HTTP client authenticating with an
-// NC-2 member-scoped execauth bearer token.
+// HTTPClient is a strictly loopback-only HTTP client authenticating with an NC-2 execauth bearer token.
 type HTTPClient struct {
 	baseURL    string
 	httpClient *http.Client
-
-	mu    sync.RWMutex
-	token string
+	mu         sync.RWMutex
+	token      string
 }
 
-// NewHTTPClient creates a loopback-only authenticated sidecar client from an
-// activeconv.ExecAuthEnvelope. Rejects any non-loopback sidecar_url so tokens
-// can never leak off-host.
+// NewHTTPClient creates a loopback-only authenticated sidecar client, rejecting non-loopback URLs.
 func NewHTTPClient(env activeconv.ExecAuthEnvelope) (*HTTPClient, error) {
 	if err := activeconv.ValidateExecAuthEnvelope(env); err != nil {
 		return nil, err
 	}
-	n := env.Normalize()
-	var tr *http.Transport
+	n, tr := env.Normalize(), &http.Transport{}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		tr = base.Clone()
-	} else {
-		tr = &http.Transport{}
 	}
-	// Strictly loopback sidecar calls must never traverse HTTP_PROXY/HTTPS_PROXY.
-	tr.Proxy = nil
-	tr.MaxIdleConns = 16
-	tr.MaxIdleConnsPerHost = 16
-	tr.IdleConnTimeout = 60 * time.Second
-
+	// Loopback sidecar calls must never traverse HTTP_PROXY/HTTPS_PROXY.
+	tr.Proxy, tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.IdleConnTimeout = nil, 16, 16, 60*time.Second
 	return &HTTPClient{
-		baseURL: n.SidecarURL,
-		token:   n.ExecToken,
+		baseURL: n.SidecarURL, token: n.ExecToken,
 		httpClient: &http.Client{
-			Transport: tr,
-			Timeout:   defaultHTTPTimeout,
-			// Never follow redirects: Go only strips Authorization/Cookie cross-host,
-			// so following 307/308 redirects could leak X-Nectere-Exec-Token or the
-			// _caller_exec_token JSON body to another host.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Transport: tr, Timeout: defaultHTTPTimeout,
+			// Never follow redirects so X-Nectere-Exec-Token / body cannot leak off-host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
 }
 
-// UpdateToken atomically replaces the member-scoped exec bearer token (e.g. on rotation).
+// UpdateToken atomically replaces the member-scoped exec bearer token.
 func (c *HTTPClient) UpdateToken(token string) {
-	if c == nil {
-		return
+	if tok := strings.TrimSpace(token); c != nil && tok != "" {
+		c.mu.Lock()
+		c.token = tok
+		c.mu.Unlock()
 	}
-	tok := strings.TrimSpace(token)
-	if tok == "" {
-		return
-	}
-	c.mu.Lock()
-	c.token = tok
-	c.mu.Unlock()
 }
 
 func (c *HTTPClient) currentToken() string {
 	c.mu.RLock()
-	tok := c.token
-	c.mu.RUnlock()
-	return tok
+	defer c.mu.RUnlock()
+	return c.token
 }
 
-// CallMCP invokes POST /api/mcp/call on the local Nectere sidecar using the
-// NC-2 member-scoped exec token (in headers and _caller_exec_token arg).
+// CallMCP invokes POST /api/mcp/call on the local Nectere sidecar.
 func (c *HTTPClient) CallMCP(ctx context.Context, toolName string, args map[string]any) (*MCPCallResult, error) {
-	if c == nil {
-		return nil, errors.New("execagents: nil sidecar client")
-	}
 	name := activeconv.NormalizeToolName(toolName)
 	if name == "" {
 		return nil, errors.New("execagents: tool name is required")
 	}
-	tok := c.currentToken()
-	if tok == "" {
-		return nil, errors.New("execagents: missing exec auth token")
+	if c == nil {
+		return nil, errors.New("execagents: nil sidecar client")
 	}
-	// Copy args so we never mutate caller maps and always strip/overwrite _caller_exec_token.
-	argCopy := make(map[string]any, len(args)+1)
-	for k, v := range args {
-		argCopy[k] = v
+	argCopy := maps.Clone(args)
+	if argCopy == nil {
+		argCopy = make(map[string]any, 1)
 	}
-	argCopy[activeconv.CallerExecTokenField] = tok
-
+	argCopy[activeconv.CallerExecTokenField] = c.currentToken()
 	var res MCPCallResult
-	if err := c.PostJSON(ctx, "/api/mcp/call", map[string]any{
-		"name":      name,
-		"arguments": argCopy,
-	}, &res); err != nil {
+	if err := c.PostJSON(ctx, "/api/mcp/call", map[string]any{"name": name, "arguments": argCopy}, &res); err != nil {
 		return nil, err
 	}
 	if res.IsError {
-		msg := res.FirstText()
-		if msg == "" {
-			msg = "unknown MCP error"
-		}
-		return &res, fmt.Errorf("mcp %s error: %s", name, msg)
+		return &res, fmt.Errorf("mcp %s error: %s", name, firstNonEmpty(res.FirstText(), "unknown MCP error"))
 	}
 	return &res, nil
 }
@@ -180,11 +132,11 @@ func (c *HTTPClient) GetJSON(ctx context.Context, path string, out any) error {
 }
 
 // PostJSON executes an authenticated POST JSON request against path on the loopback sidecar.
-func (c *HTTPClient) PostJSON(ctx context.Context, path string, body any, out any) error {
+func (c *HTTPClient) PostJSON(ctx context.Context, path string, body, out any) error {
 	return c.doJSON(ctx, http.MethodPost, path, body, out)
 }
 
-func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body any, out any) error {
+func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body, out any) error {
 	if c == nil {
 		return errors.New("execagents: nil sidecar client")
 	}
@@ -198,8 +150,6 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body any, 
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	fullURL := c.baseURL + path
-
 	var reqBody io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -208,18 +158,16 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body any, 
 		}
 		reqBody = bytes.NewReader(raw)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
 	if err != nil {
 		return fmt.Errorf("execagents: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set(execauth.HeaderExecToken, tok)
+	req.Header.Set("Authorization", "Bearer "+tok)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set(execauth.HeaderExecToken, tok)
-	req.Header.Set("Authorization", "Bearer "+tok)
-
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("execagents: %s %s: %w", method, path, err)
@@ -234,11 +182,7 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body any, 
 		return fmt.Errorf("execagents: response from %s exceeds %d byte cap", path, maxSidecarResponseLen)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(string(rawResp))
-		if len(snippet) > 256 {
-			snippet = snippet[:256] + "..."
-		}
-		return fmt.Errorf("execagents: %s %s returned HTTP %d: %s", method, path, resp.StatusCode, snippet)
+		return fmt.Errorf("execagents: %s %s returned HTTP %d: %s", method, path, resp.StatusCode, truncateString(strings.TrimSpace(string(rawResp)), 259))
 	}
 	if out != nil && len(bytes.TrimSpace(rawResp)) > 0 {
 		if err := json.Unmarshal(rawResp, out); err != nil {
@@ -246,4 +190,86 @@ func (c *HTTPClient) doJSON(ctx context.Context, method, path string, body any, 
 		}
 	}
 	return nil
+}
+
+type (
+	scDep struct {
+		TaskName string `json:"task_name"`
+	}
+	scGate struct {
+		GateID string `json:"gate_id"`
+	}
+	scReview struct {
+		Witness string `json:"witness"`
+	}
+	scBallot struct {
+		Voter string `json:"voter"`
+	}
+)
+
+type sidecarSwarmResp struct {
+	Swarm struct {
+		Budget *TreeBudgetSnapshot `json:"budget"`
+		Tasks  map[string]struct {
+			Name, Status, Assignee string
+			RequiredWitnesses      []string   `json:"required_witnesses"`
+			OwnedPaths             []string   `json:"owned_paths"`
+			ChildSwarmIDs          []string   `json:"child_swarm_ids"`
+			PendingDeps            []scDep    `json:"pending_deps"`
+			GateDeps               []scGate   `json:"gate_deps"`
+			Reviews                []scReview `json:"reviews"`
+			UpdatedAt              time.Time  `json:"updated_at"`
+		} `json:"tasks"`
+		Members map[string]struct {
+			Name, Role, State string
+			LastActiveAt      time.Time `json:"last_active_at"`
+		} `json:"members"`
+		Accords map[string]struct {
+			GateID        string `json:"gate_id"`
+			Phase         string
+			Voters        []string
+			EvidenceTasks []string   `json:"evidence_tasks"`
+			Ballots       []scBallot `json:"ballots"`
+			UpdatedAt     time.Time  `json:"updated_at"`
+		} `json:"accords"`
+	} `json:"swarm"`
+	ReadyTasks []string `json:"ready_tasks"`
+}
+
+func fetchSwarmState(ctx context.Context, client SidecarClient, swarmID string) (sidecarSwarmResp, error) {
+	var resp sidecarSwarmResp
+	return resp, client.GetJSON(ctx, "/api/swarms/"+url.PathEscape(swarmID), &resp)
+}
+
+func setIfNonEmpty(m map[string]any, k, v string) {
+	if v != "" {
+		m[k] = v
+	}
+}
+
+func postBlackboardAdvisory(ctx context.Context, client SidecarClient, swarmID, kind, domain, title, body, notifyChannel string) (*MCPCallResult, error) {
+	if client == nil || swarmID == "" {
+		return nil, errors.New("execagents: client and swarm_id required for blackboard advisory")
+	}
+	args := map[string]any{"swarm_id": swarmID, "kind": kind, "domain": domain, "title": title, "body": body}
+	setIfNonEmpty(args, "notify_channel", notifyChannel)
+	return client.CallMCP(ctx, "nex_blackboard_put", args)
+}
+
+func tryPostAdvisory(ctx context.Context, client SidecarClient, swarmID, kind, domain, title, body, notifyChannel string, mcpCalls *int) bool {
+	if _, err := postBlackboardAdvisory(ctx, client, swarmID, kind, domain, title, body, notifyChannel); err == nil {
+		*mcpCalls++
+		return true
+	}
+	return false
+}
+
+func postWitnessReview(ctx context.Context, client SidecarClient, swarmID, taskName string, dissent bool, assessment string, park bool) error {
+	args := map[string]any{"task_name": taskName, "dissent": dissent, "assessment": assessment}
+	setIfNonEmpty(args, "swarm_id", swarmID)
+	if park {
+		args["park"] = true
+	}
+	_, err := client.CallMCP(ctx, "nex_witness_review", args)
+	return err
 }

@@ -704,9 +704,9 @@ func TestSwitchModel_RecursionMaxCostTierRank(t *testing.T) {
 	live.state.Recursion = &RecursionPolicy{MaxCostTierRank: 2}
 	live.mu.Unlock()
 
-	// Rank 3/4 (neon-xhigh) MUST be rejected.
-	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "neon-xhigh"); err == nil {
-		t.Fatal("expected SwitchModel to neon-xhigh rejected when Recursion.MaxCostTierRank=2")
+	// Rank 3/4 (pro-next) MUST be rejected.
+	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "pro-next"); err == nil {
+		t.Fatal("expected SwitchModel to pro-next rejected when Recursion.MaxCostTierRank=2")
 	}
 	// Rank 2 (flash-next) MUST succeed.
 	if _, err := mgr.SwitchModel(ctx, sid, coordConv, "w1", "flash-next"); err != nil {

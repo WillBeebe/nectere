@@ -11,6 +11,7 @@ import (
 )
 
 func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3", "w1")
 
@@ -293,6 +294,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 }
 
 func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "w1", "w2", "v1", "v2")
 

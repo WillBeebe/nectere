@@ -3,7 +3,6 @@ package swarm
 import (
 	"context"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,12 +16,14 @@ import (
 )
 
 const (
-	defaultWakeDebounce = 200 * time.Millisecond
-	urgentWakeDebounce  = 50 * time.Millisecond
-	fanInWakeDebounce   = 800 * time.Millisecond
-	wakeTrajCacheTTL    = 50 * time.Millisecond
-	maxWakeStepProbes   = 4096
-	wakeStepProbeTTL    = 15 * time.Minute
+	defaultWakeDebounce       = 200 * time.Millisecond
+	urgentWakeDebounce        = 10 * time.Millisecond
+	maxCoalesceDeadline       = 150 * time.Millisecond
+	urgentMaxCoalesceDeadline = 25 * time.Millisecond
+	fanInWakeDebounce         = 800 * time.Millisecond
+	wakeTrajCacheTTL          = 50 * time.Millisecond
+	maxWakeStepProbes         = 4096
+	wakeStepProbeTTL          = 15 * time.Minute
 )
 
 // Closed-vocabulary WakeMetrics dispatch outcomes, retry reasons, and deferral reasons.
@@ -48,12 +49,12 @@ type wakeStepProbe struct {
 }
 
 var defaultRunningRetryBackoffs = []time.Duration{
-	500 * time.Millisecond,
-	1 * time.Second,
-	2 * time.Second,
-	4 * time.Second,
-	8 * time.Second,
-	15 * time.Second,
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	600 * time.Millisecond,
+	1200 * time.Millisecond,
+	2500 * time.Millisecond,
+	5000 * time.Millisecond,
 }
 
 var mentionRe = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})`)
@@ -87,6 +88,11 @@ type wakeRequest struct {
 	fanIn        bool
 	commitment   bool
 	debounce     time.Duration
+	cancelRemote bool
+	taskName     string
+	generation   uint64
+	dissenter    string
+	peer         string
 }
 
 type wakeTarget struct {
@@ -102,6 +108,8 @@ type wakeTarget struct {
 	urgentPeer    bool
 	fanIn         bool
 	retryCount    int
+	firstQueuedAt time.Time
+	urgentSince   time.Time
 }
 
 // wakeRouter coalesces rapid bursts of Nexum events / @mentions and wakes
@@ -123,10 +131,11 @@ type wakeRouter struct {
 	onRateLimit    func(swarmID, memberName, modelEnum string)
 	isWaiting      func(swarmID, memberName string) bool
 	kickoffPrefix  func(swarmID, memberName string) string
-	steeringPrefix   func(swarmID, memberName string) string
-	swarmPrefix      func(swarmID, convID string) string
-	resolvePlanModel func(ctx context.Context, swarmID, memberName, currentEnum string) string
-	closed           bool
+	steeringPrefix func(swarmID, memberName string) string
+	swarmPrefix    func(swarmID, convID string) string
+	remoteCanceler RemoteTaskCanceler
+	cancelRemoteFn func(ctx context.Context, req RemoteTaskCancelRequest) error
+	closed         bool
 	wg             sync.WaitGroup
 
 	sem         chan struct{}
@@ -217,21 +226,34 @@ func (w *wakeRouter) SetSteeringPrefixCallback(fn func(swarmID, memberName strin
 	w.mu.Unlock()
 }
 
-func (w *wakeRouter) SetModelResolverCallback(fn func(ctx context.Context, swarmID, memberName, currentEnum string) string) {
-	if w == nil {
-		return
-	}
-	w.mu.Lock()
-	w.resolvePlanModel = fn
-	w.mu.Unlock()
-}
-
 func (w *wakeRouter) SetRateLimitCallback(fn func(swarmID, memberName, modelEnum string)) {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
 	w.onRateLimit = fn
+	w.mu.Unlock()
+}
+
+// SetRemoteCanceler configures an optional RemoteTaskCanceler used when cancel or
+// supersede wake notifications target synthetic "comlink:*" conversations.
+func (w *wakeRouter) SetRemoteCanceler(canceler RemoteTaskCanceler) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.remoteCanceler = canceler
+	w.mu.Unlock()
+}
+
+// SetCancelRemoteCallback configures the Manager hook (typically m.cancelRemoteTask)
+// used when cancel or supersede wake notifications target synthetic "comlink:*" conversations.
+func (w *wakeRouter) SetCancelRemoteCallback(fn func(ctx context.Context, req RemoteTaskCancelRequest) error) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.cancelRemoteFn = fn
 	w.mu.Unlock()
 }
 
@@ -384,8 +406,163 @@ func (w *wakeRouter) resolveDebounceLocked(req wakeRequest) time.Duration {
 	return w.debounce
 }
 
+var (
+	quotedWakeTaskRe  = regexp.MustCompile(`(?i)\btask\s+["'` + "`" + `']([a-zA-Z0-9._:-]+)["'` + "`" + `']`)
+	wakeDissenterByRe = regexp.MustCompile(`(?i)(?:superseded_by:|by\s+)@([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
+	wakeGenRe         = regexp.MustCompile(`(?i)\bgen(?:eration)?[=\s]+(\d+)\b`)
+)
+
+func isComlinkConvID(convID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(convID), "comlink:")
+}
+
+func isRemoteCancelNotification(req wakeRequest) bool {
+	if req.cancelRemote {
+		return true
+	}
+	lowReason := strings.ToLower(strings.TrimSpace(req.reason))
+	lowPrompt := strings.ToLower(strings.TrimSpace(req.actionPrompt))
+	// Casual @member board chat mentions must not abort in-flight remote tasks.
+	isBoardChat := strings.HasPrefix(lowReason, "@") && strings.Contains(lowReason, " posted #")
+	if isBoardChat && !req.commitment {
+		return false
+	}
+	// Auto-reclaim assignments and child-swarm-pruned parent wakeups are forward work, not cancellations.
+	if strings.Contains(lowReason, "->reclaimed") || strings.Contains(lowReason, "reclaimed (") || strings.Contains(lowReason, "child swarm ") {
+		return false
+	}
+	for _, tok := range []string{"cancel", "supersed", "revok", "abort"} {
+		if strings.Contains(lowReason, tok) {
+			return true
+		}
+	}
+	for _, tok := range []string{"nectere supersede", "is superseded", "was fast-rejected", "task canceled", "task cancelled", "lease revoked"} {
+		if strings.Contains(lowPrompt, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildRemoteCancelRequestFromWake(req wakeRequest) RemoteTaskCancelRequest {
+	convID := strings.TrimSpace(req.convID)
+	swarmID := strings.TrimSpace(req.swarmID)
+	memberName := strings.TrimSpace(req.memberName)
+	if (swarmID == "" || memberName == "") && strings.HasPrefix(convID, "comlink:") {
+		parts := strings.SplitN(strings.TrimPrefix(convID, "comlink:"), ":", 2)
+		if len(parts) == 2 {
+			if swarmID == "" {
+				swarmID = strings.TrimSpace(parts[0])
+			}
+			if memberName == "" {
+				memberName = strings.TrimSpace(parts[1])
+			}
+		}
+	}
+	taskName := strings.TrimSpace(req.taskName)
+	if taskName == "" {
+		if m := quotedWakeTaskRe.FindStringSubmatch(req.reason); len(m) >= 2 {
+			taskName = strings.TrimSpace(m[1])
+		} else if m := quotedWakeTaskRe.FindStringSubmatch(req.actionPrompt); len(m) >= 2 {
+			taskName = strings.TrimSpace(m[1])
+		}
+	}
+	dissenter := strings.TrimSpace(req.dissenter)
+	if dissenter == "" {
+		if m := wakeDissenterByRe.FindStringSubmatch(req.reason); len(m) >= 2 {
+			dissenter = strings.TrimSpace(m[1])
+		} else if m := wakeDissenterByRe.FindStringSubmatch(req.actionPrompt); len(m) >= 2 {
+			dissenter = strings.TrimSpace(m[1])
+		}
+	}
+	gen := req.generation
+	if gen == 0 {
+		for _, text := range []string{req.reason, req.actionPrompt} {
+			if m := wakeGenRe.FindStringSubmatch(text); len(m) >= 2 {
+				var parsed uint64
+				if _, err := fmt.Sscanf(m[1], "%d", &parsed); err == nil && parsed > 0 {
+					gen = parsed
+					break
+				}
+			}
+		}
+	}
+	reason := strings.TrimSpace(req.reason)
+	if reason == "" {
+		reason = "wake_remote_cancel"
+	}
+	return RemoteTaskCancelRequest{
+		SwarmID:    swarmID,
+		Peer:       strings.TrimSpace(req.peer),
+		MemberName: memberName,
+		TaskName:   taskName,
+		Generation: gen,
+		ConvID:     convID,
+		Dissenter:  dissenter,
+		Reason:     reason,
+	}
+}
+
+func (w *wakeRouter) dispatchRemoteCancel(req wakeRequest) {
+	if w == nil {
+		return
+	}
+	cancelReq := buildRemoteCancelRequestFromWake(req)
+	key := cancelReq.SwarmID + ":" + cancelReq.MemberName
+
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	if timer, exists := w.timers[key]; exists {
+		timer.Stop()
+		delete(w.timers, key)
+	}
+	delete(w.pending, key)
+	canceler := w.remoteCanceler
+	cancelFn := w.cancelRemoteFn
+	if canceler == nil && cancelFn == nil {
+		w.mu.Unlock()
+		return
+	}
+	w.wg.Add(1)
+	w.mu.Unlock()
+
+	go func() {
+		defer w.wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		if canceler != nil {
+			err = canceler.CancelRemoteTask(ctx, cancelReq)
+		} else if cancelFn != nil {
+			err = cancelFn(ctx, cancelReq)
+		}
+		if err != nil {
+			w.wakeMetrics().ObserveDispatch(wakeOutcomeSendError)
+		} else {
+			w.wakeMetrics().ObserveDispatch(wakeOutcomeCanceledStale)
+		}
+	}()
+}
+
 func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
-	if w == nil || w.ls == nil || activeconv.IsSyntheticConvID(req.convID) {
+	if w == nil {
+		return
+	}
+	convID := strings.TrimSpace(req.convID)
+	if convID == "" || activeconv.IsExecConvID(convID) {
+		return
+	}
+	if isComlinkConvID(convID) {
+		if isRemoteCancelNotification(req) {
+			req.convID = convID
+			w.dispatchRemoteCancel(req)
+		}
+		return
+	}
+	if w.ls == nil {
 		return
 	}
 	key := req.swarmID + ":" + req.memberName
@@ -395,24 +572,34 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 		return
 	}
 
+	now := time.Now()
 	delay := w.resolveDebounceLocked(req)
 	coalesced := false
 	t, ok := w.pending[key]
 	if !ok {
+		var urgentSince time.Time
+		if req.urgent {
+			urgentSince = now
+		}
 		t = &wakeTarget{
-			swarmID:    req.swarmID,
-			memberName: req.memberName,
-			convID:     req.convID,
-			modelEnum:  req.modelEnum,
-			latestSeq:  req.seq,
-			commitment: req.commitment,
-			urgent:     req.urgent,
-			urgentPeer: req.urgentPeer,
-			fanIn:      req.fanIn,
+			swarmID:       req.swarmID,
+			memberName:    req.memberName,
+			convID:        req.convID,
+			modelEnum:     req.modelEnum,
+			latestSeq:     req.seq,
+			commitment:    req.commitment,
+			urgent:        req.urgent,
+			urgentPeer:    req.urgentPeer,
+			fanIn:         req.fanIn,
+			firstQueuedAt: now,
+			urgentSince:   urgentSince,
 		}
 		w.pending[key] = t
 	} else {
 		coalesced = true
+		if t.firstQueuedAt.IsZero() {
+			t.firstQueuedAt = now
+		}
 		if req.seq > t.latestSeq {
 			t.latestSeq = req.seq
 		}
@@ -426,6 +613,9 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 			t.urgentPeer = true
 		}
 		if req.urgent {
+			if !t.urgent && t.urgentSince.IsZero() {
+				t.urgentSince = now
+			}
 			t.urgent = true
 			t.fanIn = false
 		} else if req.fanIn && !t.urgent {
@@ -440,6 +630,9 @@ func (w *wakeRouter) ScheduleEvent(req wakeRequest) {
 		} else if t.fanIn {
 			delay = w.fanInDebounce
 		}
+	}
+	if req.debounce == 0 {
+		delay = w.clampCoalesceDelayLocked(t, delay, now)
 	}
 	if req.reason != "" && !slices.Contains(t.reasons, req.reason) {
 		t.reasons = append(t.reasons, req.reason)
@@ -503,13 +696,13 @@ func (w *wakeRouter) cachedSummaries(ctx context.Context, bypassCache bool) (map
 			return nil, err
 		}
 		fetchedAt := time.Now()
-		cached := maps.Clone(summaries)
+		// lsclient already returns a fresh map per RPC and cached callers are read-only.
 		w.trajMu.Lock()
-		w.trajCache = cached
+		w.trajCache = summaries
 		w.trajAt = fetchedAt
 		w.trajMu.Unlock()
-		w.observeTrajectoriesAt(cached, fetchedAt)
-		return cached, nil
+		w.observeTrajectoriesAt(summaries, fetchedAt)
+		return summaries, nil
 	})
 	if err != nil {
 		return nil, err
@@ -602,6 +795,58 @@ func (w *wakeRouter) observeTrajectoriesAt(summaries map[string]lsclient.Traject
 	}
 }
 
+func (w *wakeRouter) clampCoalesceDelayLocked(t *wakeTarget, delay time.Duration, now time.Time) time.Duration {
+	if t == nil {
+		return delay
+	}
+	var deadline time.Time
+	switch {
+	case t.urgent:
+		if w.urgentDebounce > urgentMaxCoalesceDeadline {
+			return delay
+		}
+		start := t.urgentSince
+		if start.IsZero() {
+			start = t.firstQueuedAt
+		}
+		if !start.IsZero() {
+			deadline = start.Add(urgentMaxCoalesceDeadline)
+		}
+		if !t.firstQueuedAt.IsZero() {
+			normCap := t.firstQueuedAt.Add(maxCoalesceDeadline)
+			if deadline.IsZero() || normCap.Before(deadline) {
+				deadline = normCap
+			}
+		}
+	case t.fanIn:
+		if !t.firstQueuedAt.IsZero() {
+			maxWin := w.fanInDebounce
+			if maxWin <= 0 {
+				maxWin = fanInWakeDebounce
+			}
+			deadline = t.firstQueuedAt.Add(maxWin)
+		}
+	default:
+		if w.debounce > defaultWakeDebounce {
+			return delay
+		}
+		if !t.firstQueuedAt.IsZero() {
+			deadline = t.firstQueuedAt.Add(maxCoalesceDeadline)
+		}
+	}
+	if deadline.IsZero() {
+		return delay
+	}
+	rem := deadline.Sub(now)
+	if rem < 0 {
+		rem = 0
+	}
+	if rem < delay {
+		return rem
+	}
+	return delay
+}
+
 func (w *wakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Duration) {
 	w.mu.Lock()
 	if w.closed {
@@ -667,7 +912,6 @@ func (w *wakeRouter) flush(key string) {
 	kickoffPrefix := w.kickoffPrefix
 	steeringPrefix := w.steeringPrefix
 	swarmPrefixFn := w.swarmPrefix
-	resolveModelFn := w.resolvePlanModel
 	backoffs := slices.Clone(w.retryBackoffs)
 	w.wg.Add(1)
 	w.mu.Unlock()
@@ -767,14 +1011,10 @@ func (w *wakeRouter) flush(key string) {
 	if target.retryCount > 0 {
 		msgID = fmt.Sprintf("%s-r%d", msgID, target.retryCount)
 	}
-	planModel := target.modelEnum
-	if resolveModelFn != nil {
-		planModel = resolveModelFn(ctx, target.swarmID, target.memberName, planModel)
-	}
 	if err := w.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
 		CascadeID:       target.convID,
 		Prompt:          prompt,
-		PlanModel:       planModel,
+		PlanModel:       target.modelEnum,
 		ClientMessageID: msgID,
 	}); err == nil {
 		w.recordWakeDelivered(target.convID, time.Now(), baseStepCount, hasBase)
@@ -785,7 +1025,7 @@ func (w *wakeRouter) flush(key string) {
 	} else {
 		if lsclient.IsRateLimitErr(err) {
 			if onRateLimit != nil {
-				onRateLimit(target.swarmID, target.memberName, planModel)
+				onRateLimit(target.swarmID, target.memberName, target.modelEnum)
 			}
 			m.ObserveDeferral(wakeReasonRateLimit)
 			m.ObserveDispatch(wakeOutcomeRateLimited)

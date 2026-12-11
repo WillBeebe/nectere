@@ -1,10 +1,11 @@
-// Package server implements the loopback-only HTTP server and embedded Web UI
-// for the nectere (Nectere) Antigravity Sidecar.
 package server
 
 import (
 	"bytes"
+	"cmp"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -14,20 +15,24 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 var slowRPCLatencyThreshold = 500 * time.Millisecond
@@ -36,27 +41,20 @@ var slowRPCLatencyThreshold = 500 * time.Millisecond
 var embeddedAssets embed.FS
 
 var appJSModules = []string{
-	"assets/js/01_format.js",
-	"assets/js/02_api.js",
-	"assets/js/03_ui.js",
-	"assets/js/04_graph.js",
-	"assets/js/05_swarm.js",
-	"assets/js/06_dag.js",
-	"assets/js/07_boot.js",
+	"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js",
+	"assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js",
 }
 
 // Config configures the Sidecar HTTP server.
 type Config struct {
-	PluginRoot             string
-	DataDir                string
-	Token                  string
-	HMACKey                string
-	PreviousToken          string
-	PreviousTokenExpiresAt time.Time
-	LS                     lsclient.API
-	Manager                *engine.Manager
-	Swarms                 *swarm.Manager
-	MCP                    *mcp.Executor
+	PluginRoot, DataDir, Token, HMACKey, PreviousToken string
+	PreviousTokenExpiresAt                             time.Time
+	LS                                                 lsclient.API
+	Manager                                            *engine.Manager
+	Swarms                                             *swarm.Manager
+	MCP                                                *mcp.Executor
+	BuildBroker                                        *buildbroker.Broker
+	Worktrees                                          *worktree.Manager
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -64,1266 +62,38 @@ type PipelineSummary struct {
 	ID          string                `json:"id"`
 	Name        string                `json:"name"`
 	Description string                `json:"description,omitempty"`
-	Source      string                `json:"source"` // "builtin" | "user"
+	Source      string                `json:"source"`
 	Path        string                `json:"path"`
 	YAML        string                `json:"yaml"`
 	Plan        *schema.ValidatedPlan `json:"plan,omitempty"`
 	ParseError  string                `json:"parse_error,omitempty"`
 }
 
-// Server serves the Nectere UI and authenticated JSON API.
-type Server struct {
-	cfg               Config
-	mux               *http.ServeMux
-	started           time.Time
-	events            *eventHub
-	appJSBundle       []byte
-	usageMu           sync.Mutex
-	usageCache        map[string]cachedUsage
-	agentsMu          sync.RWMutex
-	agentsCacheDir    string
-	agentsCacheMod    time.Time
-	agentsCacheHasMod bool
-	agentsCacheLoaded bool
-	agentsCache       []swarm.AgentDescriptor
-	convMetaOnce      sync.Once
-	convMeta          *convMetaCache
-	hookUIOnce        sync.Once
-	hookUICache       *hookUICache
-	prefsMu           sync.RWMutex
-	memPrefs          mcp.UIPrefs
-	hasMemPref        bool
-}
-
-// New constructs a Server wired to Config.
-func New(cfg Config) *Server {
-	if cfg.MCP != nil {
-		if cfg.MCP.DataDir == "" && cfg.DataDir != "" {
-			cfg.MCP.DataDir = cfg.DataDir
-		}
-		if cfg.MCP.Token == "" && cfg.Token != "" {
-			cfg.MCP.Token = cfg.Token
-		}
-		if cfg.MCP.HMACKey == "" && cfg.HMACKey != "" {
-			cfg.MCP.HMACKey = cfg.HMACKey
-		}
-		if cfg.MCP.PreviousToken == "" && cfg.PreviousToken != "" {
-			cfg.MCP.PreviousToken = cfg.PreviousToken
-			cfg.MCP.PreviousTokenExpiresAt = cfg.PreviousTokenExpiresAt
-		}
-	}
-	s := &Server{
-		cfg:         cfg,
-		mux:         http.NewServeMux(),
-		started:     time.Now().UTC(),
-		events:      newEventHub(),
-		appJSBundle: buildAppJSBundle(),
-	}
-	if cfg.Swarms != nil {
-		cfg.Swarms.SetChangeListener(s.events.PublishSwarm)
-		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
-			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
-		}
-	}
-	if cfg.Manager != nil {
-		cfg.Manager.SetChangeListener(s.events.PublishRun)
-	}
-	s.routes()
-	return s
-}
-
-func buildAppJSBundle() []byte {
-	var buf bytes.Buffer
-	for _, name := range appJSModules {
-		b, err := fs.ReadFile(embeddedAssets, name)
-		if err != nil {
-			log.Printf("[nectere/error] missing embedded asset %s: %v", name, err)
-			continue
-		}
-		buf.WriteString("\n/* --- ")
-		buf.WriteString(filepath.Base(name))
-		buf.WriteString(" --- */\n")
-		buf.Write(b)
-		if len(b) == 0 || b[len(b)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
-	}
-	return buf.Bytes()
-}
-
-// Close gracefully terminates all active SSE subscribers and rejects new streams.
-func (s *Server) Close() {
-	if s != nil && s.events != nil {
-		s.events.Close()
-	}
-}
-
-// Handler returns the HTTP handler wrapped with defensive baseline response
-// headers (leaving framing permitted for host AuxPane/Sidebar embedding).
-func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		s.mux.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) routes() {
-	// Embedded static UI assets (unauthenticated GET, matching Sidecar SDK convention).
-	s.mux.HandleFunc("GET /", s.serveAsset("assets/index.html", "text/html; charset=utf-8"))
-	s.mux.HandleFunc("GET /app.js", s.serveAppJS)
-	s.mux.HandleFunc("GET /styles.css", s.serveAsset("assets/styles.css", "text/css; charset=utf-8"))
-	s.mux.HandleFunc("GET /preload.js", s.serveAsset("assets/preload.js", "application/javascript; charset=utf-8"))
-
-	// Authenticated live SSE hint stream (with automatic client polling fallback).
-	s.mux.HandleFunc("GET /api/events", s.auth(s.handleEvents))
-
-	// Sidecar SDK preload.js agent companion bridge backed directly by lsclient.
-	s.mux.HandleFunc("POST /_sidecar/send-message", s.auth(s.handleSidecarSendMessage))
-	s.mux.HandleFunc("POST /_sidecar/new-conversation", s.auth(s.handleSidecarNewConversation))
-	s.mux.HandleFunc("POST /_sidecar/get-conversation-metadata", s.auth(s.handleSidecarConvMetadata))
-
-	// Authenticated JSON API endpoints (constant-time token check).
-	s.mux.HandleFunc("GET /api/health", s.auth(s.handleHealth))
-	s.mux.HandleFunc("GET /api/prefs", s.auth(s.handleGetPrefs))
-	s.mux.HandleFunc("POST /api/prefs", s.auth(s.handleSavePrefs))
-	s.mux.HandleFunc("GET /api/telemetry", s.auth(s.handleTelemetry))
-	s.mux.HandleFunc("GET /api/models", s.auth(s.handleModels))
-	s.mux.HandleFunc("GET /api/agents", s.auth(s.handleAgents))
-	s.mux.HandleFunc("GET /api/pipelines", s.auth(s.handleListPipelines))
-	s.mux.HandleFunc("POST /api/pipelines/validate", s.auth(s.handleValidatePipeline))
-	s.mux.HandleFunc("POST /api/pipelines/save", s.auth(s.handleSavePipeline))
-	s.mux.HandleFunc("GET /api/runs", s.auth(s.handleListRuns))
-	s.mux.HandleFunc("POST /api/runs", s.auth(s.handleStartRun))
-	s.mux.HandleFunc("GET /api/runs/{id}", s.auth(s.handleGetRun))
-	s.mux.HandleFunc("GET /api/runs/{id}/usage", s.auth(s.handleRunUsage))
-	s.mux.HandleFunc("POST /api/runs/{id}/cancel", s.auth(s.handleCancelRun))
-	s.mux.HandleFunc("POST /api/runs/{id}/resume", s.auth(s.handleResumeRun))
-
-	// Interactive Nexum Swarm API.
-	s.mux.HandleFunc("GET /api/swarms", s.auth(s.handleListSwarms))
-	s.mux.HandleFunc("GET /api/conversations/{convId}/swarm", s.auth(s.handleSwarmByConversation))
-	s.mux.HandleFunc("GET /api/swarms/{id}", s.auth(s.handleGetSwarm))
-	s.mux.HandleFunc("GET /api/swarms/{id}/tree", s.auth(s.handleSwarmTree))
-	s.mux.HandleFunc("GET /api/swarms/{id}/usage", s.auth(s.handleSwarmUsage))
-	s.mux.HandleFunc("GET /api/swarms/{id}/stats", s.auth(s.handleSwarmStats))
-	s.mux.HandleFunc("GET /api/swarms/{id}/telemetry", s.auth(s.handleSwarmTelemetry))
-	s.mux.HandleFunc("GET /api/swarms/{id}/discovery", s.auth(s.handleSwarmDiscovery))
-	s.mux.HandleFunc("GET /api/swarms/{id}/waitfor", s.auth(s.handleSwarmWaitFor))
-	s.mux.HandleFunc("GET /api/swarms/{id}/board", s.auth(s.handleGetSwarmBoard))
-	s.mux.HandleFunc("GET /api/swarms/{id}/blackboard", s.auth(s.handleSwarmBlackboard))
-	s.mux.HandleFunc("POST /api/swarms/{id}/verify", s.auth(s.handleVerifySwarm))
-	s.mux.HandleFunc("POST /api/swarms/{id}/prune", s.auth(s.handlePruneSwarm))
-	s.mux.HandleFunc("POST /api/swarms/{id}/members/{name}/kill", s.auth(s.handleKillSwarmMember))
-	s.mux.HandleFunc("POST /api/swarms/{id}/members/{name}/model", s.auth(s.handleSwitchSwarmModel))
-	s.mux.HandleFunc("POST /api/swarms/{id}/finish", s.auth(s.handleFinishSwarm))
-	s.mux.HandleFunc("POST /api/swarms/{id}/attention/{eventId}", s.auth(s.handleResolveAttention))
-
-	// Peer Workspace Bus API.
-	s.mux.HandleFunc("GET /api/workspaces", s.auth(s.handleListWorkspaces))
-	s.mux.HandleFunc("GET /api/workspaces/events", s.auth(s.handleWorkspaceEvents))
-	s.mux.HandleFunc("POST /api/workspaces/message", s.auth(s.handleWorkspaceMessage))
-
-	// MCP stdio bridge & Antigravity lifecycle hook endpoints.
-	s.mux.HandleFunc("POST /api/mcp/call", s.auth(s.handleMCPCall))
-	s.mux.HandleFunc("POST /api/hooks/session-start", s.auth(s.handleHookSessionStart))
-	s.mux.HandleFunc("POST /api/hooks/pre-invocation", s.auth(s.handleHookPreInvocation))
-	s.mux.HandleFunc("POST /api/hooks/post-tool-use", s.auth(s.handleHookPostToolUse))
-	s.mux.HandleFunc("POST /api/hooks/stop", s.auth(s.handleHookStop))
-}
-
-func (s *Server) serveAsset(name, contentType string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if name == "assets/index.html" && r.URL.Path != "/" && r.URL.Path != "/index.html" {
-			http.NotFound(w, r)
-			return
-		}
-		b, err := fs.ReadFile(embeddedAssets, name)
-		if err != nil {
-			http.Error(w, "asset missing: "+name, http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(b)
-	}
-}
-
-func (s *Server) serveAppJS(w http.ResponseWriter, _ *http.Request) {
-	if len(s.appJSBundle) == 0 {
-		http.Error(w, "asset missing: app.js", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(s.appJSBundle)
-}
-
-func (s *Server) handleSidecarSendMessage(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.LS == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "language server unavailable"})
-		return
-	}
-	var req struct {
-		ConversationID string `json:"conversationId"`
-		Message        string `json:"message"`
-		Model          string `json:"model"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
-		return
-	}
-	convID := strings.TrimSpace(req.ConversationID)
-	msg := strings.TrimSpace(req.Message)
-	if convID == "" || msg == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "conversationId and message are required"})
-		return
-	}
-	if err := s.cfg.LS.SendUserCascadeMessage(r.Context(), lsclient.SendMessageParams{
-		CascadeID: convID,
-		Prompt:    msg,
-		PlanModel: strings.TrimSpace(req.Model),
-	}); err != nil {
-		log.Printf("[nectere/error] sidecar_send_message conv=%s err=%v", convID, err)
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not deliver message to conversation"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": convID})
-}
-
-func (s *Server) handleSidecarNewConversation(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.LS == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "language server unavailable"})
-		return
-	}
-	var req struct {
-		Message       string   `json:"message"`
-		Title         string   `json:"title"`
-		Model         string   `json:"model"`
-		WorkspaceURIs []string `json:"workspaceUris"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
-		return
-	}
-	msg := strings.TrimSpace(req.Message)
-	if msg == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message is required"})
-		return
-	}
-	convID, err := s.cfg.LS.StartCascade(r.Context(), lsclient.StartCascadeParams{
-		Title:          strings.TrimSpace(req.Title),
-		RequestedModel: strings.TrimSpace(req.Model),
-		WorkspaceURIs:  req.WorkspaceURIs,
-	})
-	if err != nil {
-		log.Printf("[nectere/error] sidecar_new_conversation start err=%v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not start conversation"})
-		return
-	}
-	if err := s.cfg.LS.SendUserCascadeMessage(r.Context(), lsclient.SendMessageParams{
-		CascadeID: convID,
-		Prompt:    msg,
-		PlanModel: strings.TrimSpace(req.Model),
-	}); err != nil {
-		log.Printf("[nectere/error] sidecar_new_conversation send conv=%s err=%v", convID, err)
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "conversation started but prompt delivery failed", "conversationId": convID})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": convID, "cascadeId": convID})
-}
-
-func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.LS == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "language server unavailable"})
-		return
-	}
-	var req struct {
-		ConversationID string `json:"conversationId"`
-		SummaryOnly    bool   `json:"summaryOnly"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
-		return
-	}
-	convID := strings.TrimSpace(req.ConversationID)
-	if convID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "conversationId is required"})
-		return
-	}
-	summaryOnly := req.SummaryOnly || isSummaryOnlyRequest(r)
-	res, err := s.getConvMetadata(r.Context(), convID, summaryOnly)
-	if err != nil {
-		log.Printf("[nectere/error] sidecar_conv_metadata conv=%s err=%v", convID, err)
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not load conversation metadata"})
-		return
-	}
-	resp := map[string]any{
-		"conversationId": convID,
-		"trajectory":     res.Snapshot,
-	}
-	if res.SummaryOnly {
-		resp["summaryOnly"] = true
-	}
-	if res.Truncated {
-		resp["truncated"] = true
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter {
-	return r.ResponseWriter
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (s *Server) isTokenValid(got string) bool {
-	if s.cfg.Token == "" {
-		// Fail closed if the server was misconfigured without a token.
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) == 1 {
-		return true
-	}
-	if s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() && time.Now().Before(s.cfg.PreviousTokenExpiresAt) {
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.PreviousToken)) == 1 {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("X-Sidecar-Token")
-		if got == "" {
-			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-				got = strings.TrimSpace(authz[7:])
-			}
-		}
-		if got == "" {
-			got = r.URL.Query().Get("token")
-		}
-		if !s.isTokenValid(got) {
-			if execReq, handled, status, msg := s.authenticateExecRequest(r); handled {
-				if status != 0 {
-					log.Printf("[nectere/error] exec_auth_rejected method=%s path=%s status=%d", r.Method, r.URL.Path, status)
-					writeJSON(w, status, map[string]any{"error": msg})
-					return
-				}
-				r = execReq
-			} else {
-				log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-				return
-			}
-		}
-		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next(rec, r)
-		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.URL.Path != "/api/events" {
-			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d",
-				r.Method, r.URL.Path, rec.status, dur.Milliseconds())
-		}
-	}
-}
-
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	totalRuns := 0
-	active := 0
-	if s.cfg.Manager != nil {
-		runs := s.cfg.Manager.ListRuns()
-		totalRuns = len(runs)
-		for _, run := range runs {
-			if run.Status == engine.RunStatusRunning {
-				active++
-			}
-		}
-	}
-	lsOK := false
-	modelCount := 0
-	if s.cfg.LS != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		if models, err := s.cfg.LS.GetModels(ctx); err == nil {
-			lsOK = true
-			modelCount = len(models)
-		}
-	}
-	var swarmCounts swarm.SwarmCounts
-	var storeStats swarm.SwarmStoreStats
-	if s.cfg.Swarms != nil {
-		swarmCounts = s.cfg.Swarms.SwarmCounts()
-		storeStats = s.cfg.Swarms.AggregateStoreStats()
-	}
-	activeSSE := 0
-	if s.events != nil {
-		activeSSE = s.events.ActiveCount()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 "ok",
-		"uptime_seconds":         int(time.Since(s.started).Seconds()),
-		"ls_connected":           lsOK,
-		"model_count":            modelCount,
-		"active_runs":            active,
-		"total_runs":             totalRuns,
-		"active_swarms":          swarmCounts.Active,
-		"total_swarms":           swarmCounts.Total,
-		"active_sse_subscribers": activeSSE,
-		"swarm_counts":           swarmCounts,
-		"store_stats":            storeStats,
-		"plugin_root":            s.cfg.PluginRoot,
-		"data_dir":               s.cfg.DataDir,
-	})
-}
-
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.LS == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "language server client unavailable"})
-		return
-	}
-	if s.cfg.Swarms != nil {
-		enriched, err := s.cfg.Swarms.EnrichedModels(r.Context())
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
-		return
-	}
-	models, err := s.cfg.LS.GetModels(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-		return
-	}
-	enriched := swarm.ModelMetadataForAPI(models, nil, swarm.DefaultCongestionLoader().Snapshot())
-	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
-}
-
-func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	refresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
-	var agents []swarm.AgentDescriptor
-
-	// Prefer the already-loaded in-memory AgentRegistry on Swarm Manager to avoid
-	// per-request filesystem scans of all 38+ agent manifests on every GET /api/agents.
-	if s.cfg.Swarms != nil {
-		if refresh {
-			if strings.TrimSpace(s.cfg.PluginRoot) != "" {
-				_ = s.cfg.Swarms.LoadAgentRegistry(s.cfg.PluginRoot)
-			} else if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
-				_ = reg.Reload()
-			}
-		}
-		if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
-			if list := reg.List(); len(list) > 0 {
-				writeJSON(w, http.StatusOK, map[string]any{"agents": list})
-				return
-			}
-		}
-	}
-
-	// Fallback for standalone Server instances (Swarms == nil or empty registry):
-	// cache LoadAgentRegistry keyed by agentsDir + directory ModTime, bypassing on refresh=true.
-	agentsDir := ""
-	if strings.TrimSpace(s.cfg.PluginRoot) != "" {
-		agentsDir = filepath.Join(s.cfg.PluginRoot, "agents")
-	}
-	var modTime time.Time
-	hasMod := false
-	if agentsDir != "" {
-		if fi, err := os.Stat(agentsDir); err == nil && fi.IsDir() {
-			modTime = fi.ModTime()
-			hasMod = true
-		}
-	}
-
-	if !refresh {
-		s.agentsMu.RLock()
-		if s.agentsCacheLoaded && s.agentsCacheDir == agentsDir && s.agentsCacheHasMod == hasMod && (!hasMod || s.agentsCacheMod.Equal(modTime)) {
-			agents = s.agentsCache
-			s.agentsMu.RUnlock()
-			writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
-			return
-		}
-		s.agentsMu.RUnlock()
-	}
-
-	if agentsDir != "" {
-		if reg, err := swarm.LoadAgentRegistry(agentsDir); err == nil {
-			agents = reg.List()
-		}
-	}
-	if len(agents) == 0 && s.cfg.Swarms != nil {
-		if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
-			agents = reg.List()
-		}
-	}
-	if agents == nil {
-		agents = []swarm.AgentDescriptor{}
-	}
-
-	s.agentsMu.Lock()
-	s.agentsCacheDir = agentsDir
-	s.agentsCacheMod = modTime
-	s.agentsCacheHasMod = hasMod
-	s.agentsCacheLoaded = true
-	s.agentsCache = agents
-	s.agentsMu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
-}
-
-func (s *Server) listPipelineSummaries() []PipelineSummary {
-	byID := make(map[string]PipelineSummary)
-	scanDir := func(dir, source string) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			ext := strings.ToLower(filepath.Ext(e.Name()))
-			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-				continue
-			}
-			fullPath := filepath.Join(dir, e.Name())
-			raw, err := os.ReadFile(fullPath)
-			if err != nil {
-				continue
-			}
-			id := strings.TrimSuffix(e.Name(), ext)
-			sum := PipelineSummary{
-				ID:     id,
-				Name:   id,
-				Source: source,
-				Path:   fullPath,
-				YAML:   string(raw),
-			}
-			plan, err := schema.ParseAndValidate(raw, fullPath)
-			if err != nil {
-				sum.ParseError = err.Error()
-			} else {
-				sum.Name = plan.Pipeline.Name
-				sum.Description = plan.Pipeline.Description
-				sum.Plan = plan
-			}
-			byID[id] = sum
-		}
-	}
-	// Built-in pipelines first; user-saved pipelines in DataDir override matching IDs.
-	scanDir(filepath.Join(s.cfg.PluginRoot, "pipelines"), "builtin")
-	scanDir(filepath.Join(s.cfg.DataDir, "pipelines"), "user")
-
-	out := make([]PipelineSummary, 0, len(byID))
-	for _, v := range byID {
-		out = append(out, v)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-func (s *Server) handleListPipelines(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"pipelines": s.listPipelineSummaries()})
-}
-
-func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		YAML       string `json:"yaml"`
-		SourcePath string `json:"source_path"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	sourcePath := req.SourcePath
-	if sourcePath == "" {
-		sourcePath = filepath.Join(s.cfg.PluginRoot, "pipelines", "inline.yaml")
-	}
-	plan, err := schema.ParseAndValidate([]byte(req.YAML), sourcePath)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": err.Error()})
-		return
-	}
-	// Also validate model resolution against live LS if available.
-	warnings := append([]string(nil), plan.Warnings...)
-	if s.cfg.LS != nil {
-		for _, n := range plan.Pipeline.Nodes {
-			if n.Model == "" {
-				continue
-			}
-			res, mErr := s.cfg.LS.ResolveModel(r.Context(), n.Model)
-			if mErr != nil {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"valid": false,
-					"error": fmt.Sprintf("node %q: %v", n.ID, mErr),
-				})
-				return
-			}
-			if res.Warning != "" {
-				warnings = append(warnings, fmt.Sprintf("node %q: %s", n.ID, res.Warning))
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"valid":    true,
-		"plan":     plan,
-		"warnings": warnings,
-	})
-}
-
-func (s *Server) handleSavePipeline(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID   string `json:"id"`
-		YAML string `json:"yaml"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	id := sanitizeFileID(req.ID)
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pipeline id is required"})
-		return
-	}
-	userDir := filepath.Join(s.cfg.DataDir, "pipelines")
-	if err := os.MkdirAll(userDir, 0o700); err != nil {
-		logIfDiskError("save_pipeline_mkdir", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	target := filepath.Join(userDir, id+".yaml")
-	// Allow relative `uses: ./components/...` to resolve from PluginRoot/pipelines if not present in userDir.
-	baseHint := filepath.Join(s.cfg.PluginRoot, "pipelines", id+".yaml")
-	plan, err := schema.ParseAndValidate([]byte(req.YAML), baseHint)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := os.WriteFile(target, []byte(req.YAML), 0o600); err != nil {
-		logIfDiskError("save_pipeline_write", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"saved": true,
-		"id":    id,
-		"path":  target,
-		"plan":  plan,
-	})
-}
-
-func (s *Server) handleListRuns(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"runs": s.cfg.Manager.ListRuns()})
-}
-
-func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		PipelineID    string            `json:"pipeline_id"`
-		PipelinePath  string            `json:"pipeline_path"`
-		YAML          string            `json:"yaml"`
-		Inputs        map[string]string `json:"inputs"`
-		WorkspaceURIs []string          `json:"workspace_uris"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	var plan *schema.ValidatedPlan
-	var err error
-	switch {
-	case strings.TrimSpace(req.YAML) != "":
-		baseHint := filepath.Join(s.cfg.PluginRoot, "pipelines", "inline.yaml")
-		plan, err = schema.ParseAndValidate([]byte(req.YAML), baseHint)
-	case strings.TrimSpace(req.PipelinePath) != "":
-		plan, err = schema.LoadFile(req.PipelinePath)
-	case strings.TrimSpace(req.PipelineID) != "":
-		for _, sum := range s.listPipelineSummaries() {
-			if sum.ID == req.PipelineID || sum.Name == req.PipelineID {
-				if sum.ParseError != "" {
-					err = fmt.Errorf("pipeline %q has parse error: %s", sum.ID, sum.ParseError)
-				} else {
-					plan = sum.Plan
-				}
-				break
-			}
-		}
-		if plan == nil && err == nil {
-			err = fmt.Errorf("pipeline %q not found", req.PipelineID)
-		}
-	default:
-		err = fmt.Errorf("provide one of pipeline_id, pipeline_path, or yaml")
-	}
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	st, err := s.cfg.Manager.StartRun(r.Context(), plan, req.Inputs, req.WorkspaceURIs)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"run": st})
-}
-
-func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	st, ok := s.cfg.Manager.GetRun(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "run not found"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": st})
-}
-
-func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.cfg.Manager.CancelRun(id); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
-		return
-	}
-	st, _ := s.cfg.Manager.GetRun(id)
-	writeJSON(w, http.StatusOK, map[string]any{"run": st})
-}
-
-func (s *Server) handleResumeRun(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	st, err := s.cfg.Manager.ResumeRun(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"run": st})
-}
-
-func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"swarms": []swarm.SwarmSummary{}})
-		return
-	}
-	if q := r.URL.Query().Get("full"); q == "1" || strings.EqualFold(q, "true") {
-		writeJSON(w, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarms()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarmSummaries()})
-}
-
-func (s *Server) handleSwarmStats(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	stats, err := s.cfg.Swarms.SwarmStoreStats(id)
-	if err != nil {
-		logIfDiskError("swarm_store_stats", err)
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
-		return
-	}
-	resp := map[string]any{
-		"swarm_id":    id,
-		"store_stats": stats,
-	}
-	if disc, discErr := s.cfg.Swarms.DiscoverSwarmGoal(id); discErr == nil {
-		resp["discovery"] = disc
-	} else {
-		logIfDiskError("discover_swarm_goal", discErr)
-		resp["discovery_error"] = discErr.Error()
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleSwarmDiscovery(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	disc, err := s.cfg.Swarms.DiscoverSwarmGoal(id)
-	if err != nil {
-		logIfDiskError("discover_swarm_goal", err)
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, disc)
-}
-
-func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	convID := r.PathValue("convId")
-	snap, member, ok := s.cfg.Swarms.ResolveByConversation(convID)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no swarm linked to conversation"})
-		return
-	}
-	ready, _ := s.cfg.Swarms.ReadyTasks(snap.SwarmID)
-	memberships := s.cfg.Swarms.MembershipsForConversation(convID)
-	if len(memberships) == 0 {
-		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"swarm":       snap,
-		"member":      member,
-		"ready_tasks": ready,
-		"memberships": memberships,
-	})
-}
-
-func (s *Server) handleSwarmTree(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	tree, err := s.cfg.Swarms.BuildSwarmTreeSummary(id)
-	if err != nil {
-		logIfDiskError("swarm_tree", err)
-		writeJSON(w, statusForSwarmErr(err, http.StatusNotFound), map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, tree)
-}
-
-func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
-	}
-	ready, _ := s.cfg.Swarms.ReadyTasks(id)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"swarm":       snap,
-		"ready_tasks": ready,
-	})
-}
-
-func (s *Server) handleGetSwarmBoard(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	q := r.URL.Query()
-	var since uint64
-	if rawSince := q.Get("since"); rawSince != "" {
-		if n, err := strconv.ParseUint(rawSince, 10, 64); err == nil {
-			since = n
-		}
-	}
-	limit := 200
-	if rawLim := q.Get("limit"); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
-			limit = n
-		}
-	}
-	tail := q.Get("tail") == "1" || strings.EqualFold(q.Get("tail"), "true")
-	unreadFalse := false
-	var kinds []string
-	if k := strings.TrimSpace(q.Get("kind")); k != "" {
-		kinds = []string{k}
-	}
-	res, err := s.cfg.Swarms.ReadBoardWithOptions(swarm.ReadBoardOptions{
-		SwarmID:          id,
-		SinceSeq:         since,
-		SinceSeqExplicit: true,
-		UnreadOnly:       &unreadFalse,
-		Tail:             &tail,
-		Author:           q.Get("author"),
-		TaskName:         q.Get("task"),
-		AccordGateID:     q.Get("accord"),
-		Channel:          q.Get("channel"),
-		ThreadID:         q.Get("thread_id"),
-		Intent:           q.Get("intent"),
-		Kinds:            kinds,
-		Format:           "full",
-		Limit:            limit,
-	})
-	if err != nil {
-		writeJSON(w, statusForSwarmErr(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleSwarmBlackboard(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	q := r.URL.Query()
-	req := swarm.QueryBlackboardRequest{
-		SwarmID:    id,
-		Kind:       q.Get("kind"),
-		Domain:     q.Get("domain"),
-		Status:     q.Get("status"),
-		FilePrefix: q.Get("file"),
-	}
-	if req.FilePrefix == "" {
-		req.FilePrefix = q.Get("file_prefix")
-	}
-	if rawSince := strings.TrimSpace(q.Get("since_seq")); rawSince != "" {
-		if n, err := strconv.ParseUint(rawSince, 10, 64); err == nil {
-			req.SinceSeq = n
-		}
-	}
-	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
-			req.Limit = n
-		}
-	}
-	if rawAnc := strings.TrimSpace(q.Get("include_ancestors")); rawAnc != "" {
-		b := rawAnc == "1" || strings.EqualFold(rawAnc, "true")
-		req.IncludeAncestors = &b
-	}
-	entries, err := s.cfg.Swarms.QueryBlackboard(req)
-	if err != nil {
-		logIfDiskError("swarm_blackboard", err)
-		writeJSON(w, statusForSwarmErr(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
-		return
-	}
-	if entries == nil {
-		entries = []swarm.BlackboardEntry{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"swarm_id": id,
-		"entries":  entries,
-	})
-}
-
-func (s *Server) handleVerifySwarm(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	var req struct {
-		Raw       bool `json:"raw"`
-		Recursive bool `json:"recursive"`
-	}
-	_ = decodeJSON(r, &req)
-	var (
-		rep *swarm.SwarmProofReport
-		err error
-	)
-	rep, err = s.cfg.Swarms.VerifySwarmWithV3(id, req.Raw, req.Recursive)
-	if err != nil {
-		writeJSON(w, statusForSwarmErr(err, http.StatusNotFound), map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
-}
-
-func (s *Server) handlePruneSwarm(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
-	}
-	var req struct {
-		CallerConvID string `json:"caller_conv_id"`
-		Reason       string `json:"reason"`
-		KeepPartial  *bool  `json:"keep_partial"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	callerConv := strings.TrimSpace(req.CallerConvID)
-	if callerConv == "" {
-		callerConv = snap.CoordinatorConvID
-	}
-	keepPartial := true
-	if req.KeepPartial != nil {
-		keepPartial = *req.KeepPartial
-	}
-	out, err := s.cfg.Swarms.PruneChildSwarm(r.Context(), callerConv, id, req.Reason, keepPartial)
-	if err != nil {
-		logIfDiskError("prune_swarm", err)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"swarm": out})
-}
-
-func (s *Server) handleSwarmWaitFor(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	stallThreshold := swarm.DefaultWaitForStallThreshold
-	if raw := strings.TrimSpace(r.URL.Query().Get("stall_seconds")); raw != "" {
-		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
-			stallThreshold = time.Duration(sec) * time.Second
-		}
-	}
-	rep, err := s.cfg.Swarms.WaitForGraph(id, stallThreshold)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, rep)
-}
-
-func (s *Server) handleKillSwarmMember(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	name := r.PathValue("name")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
-	}
-	var req struct {
-		Force bool `json:"force"`
-	}
-	_ = decodeJSON(r, &req)
-	res, err := s.cfg.Swarms.KillMember(r.Context(), id, snap.CoordinatorConvID, name, req.Force)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleSwitchSwarmModel(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	name := r.PathValue("name")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
-	}
-	var req struct {
-		Model string `json:"model"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	mem, err := s.cfg.Swarms.SwitchModel(r.Context(), id, snap.CoordinatorConvID, name, req.Model)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"member": mem})
-}
-
-func (s *Server) handleFinishSwarm(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	snap, ok := s.cfg.Swarms.GetSwarm(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "swarm not found"})
-		return
-	}
-	var req struct {
-		Status      string `json:"status"`
-		KillMembers bool   `json:"kill_members"`
-		Force       bool   `json:"force"`
-	}
-	_ = decodeJSON(r, &req)
-	out, err := s.cfg.Swarms.FinishSwarmWithForce(r.Context(), id, snap.CoordinatorConvID, req.Status, req.KillMembers, true, req.Force)
-	if err != nil {
-		logIfDiskError("finish_swarm", err)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"swarm": out})
-}
-
-func (s *Server) handleResolveAttention(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	id := r.PathValue("id")
-	eventID := r.PathValue("eventId")
-	var req struct {
-		Allow   bool                            `json:"allow"`
-		Answer  string                          `json:"answer"`
-		Answers []swarm.AttentionQuestionAnswer `json:"answers,omitempty"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	var err error
-	if req.Answers != nil {
-		err = s.cfg.Swarms.ResolvePendingAttentionAnswers(r.Context(), id, eventID, req.Answers)
-	} else {
-		err = s.cfg.Swarms.ResolvePendingAttention(r.Context(), id, eventID, req.Allow, req.Answer)
-	}
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	snap, _ := s.cfg.Swarms.GetSwarm(id)
-	writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "swarm": snap})
-}
-
-func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.MCP == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "MCP executor unavailable"})
-		return
-	}
-	var req struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	boundArgs, bindErr := bindExecTokenToMCPArgs(r, req.Arguments)
-	if bindErr != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": bindErr})
-		return
-	}
-	req.Arguments = boundArgs
-	start := time.Now()
-	res := s.cfg.MCP.Execute(r.Context(), req.Name, req.Arguments)
-	dur := time.Since(start)
-	if res.IsError {
-		errMsg := firstMCPText(res)
-		if isHMACRejectionText(errMsg) {
-			log.Printf("[nectere/error] hmac_rejected tool=%s duration_ms=%d error=%q", req.Name, dur.Milliseconds(), errMsg)
-		} else if isDiskErrorText(errMsg) {
-			log.Printf("[nectere/error] disk_error tool=%s duration_ms=%d error=%q", req.Name, dur.Milliseconds(), errMsg)
-		} else {
-			log.Printf("[nectere/error] mcp_error tool=%s duration_ms=%d error=%q", req.Name, dur.Milliseconds(), errMsg)
-		}
-	}
-	if dur > slowRPCLatencyThreshold {
-		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", req.Name, res.IsError, dur.Milliseconds())
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
-	wsKey := strings.TrimSpace(r.URL.Query().Get("ws"))
-	if wsKey == "" {
-		wsKey = strings.TrimSpace(r.URL.Query().Get("ws_key"))
-	}
-	if s.cfg.Swarms == nil {
-		if wsKey != "" {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{}})
-		return
-	}
-	if wsKey != "" {
-		rep, err := s.cfg.Swarms.WorkspaceStatus(r.Context(), swarm.WorkspaceStatusRequest{WSKey: wsKey})
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{rep}})
-		return
-	}
-	workspaces, err := s.cfg.Swarms.ListActiveWorkspaces(r.Context())
-	if err != nil {
-		logIfDiskError("list_workspaces", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if workspaces == nil {
-		workspaces = []*swarm.WorkspaceStatusReport{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"workspaces": workspaces})
-}
-
-func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	q := r.URL.Query()
-	wsKey := strings.TrimSpace(q.Get("ws"))
-	if wsKey == "" {
-		wsKey = strings.TrimSpace(q.Get("ws_key"))
-	}
-	var sinceSeq uint64
-	rawSince := strings.TrimSpace(q.Get("since_seq"))
-	if rawSince == "" {
-		rawSince = strings.TrimSpace(q.Get("since"))
-	}
-	if rawSince != "" {
-		n, err := strconv.ParseUint(rawSince, 10, 64)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since_seq"})
-			return
-		}
-		sinceSeq = n
-	}
-	var limit int
-	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
-		n, err := strconv.Atoi(rawLim)
-		if err != nil || n <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid limit"})
-			return
-		}
-		limit = n
-	}
-	res, err := s.cfg.Swarms.WorkspaceRead(swarm.WorkspaceReadRequest{
-		WSKey:    wsKey,
-		SinceSeq: sinceSeq,
-		Kind:     strings.TrimSpace(q.Get("kind")),
-		Path:     strings.TrimSpace(q.Get("path")),
-		From:     strings.TrimSpace(q.Get("from")),
-		Limit:    limit,
-	})
-	if err != nil {
-		logIfDiskError("workspace_events", err)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	if res.Events == nil {
-		res.Events = []swarm.WorkspaceEvent{}
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleWorkspaceMessage(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "swarm manager unavailable"})
-		return
-	}
-	var req struct {
+type (
+	cachedStaticAsset struct {
+		raw, gz           []byte
+		etag, contentType string
+	}
+	hookSessionReq struct {
+		ConversationID     string   `json:"conversationId"`
+		RootConversationID string   `json:"rootConversationId"`
+		WorkspacePaths     []string `json:"workspacePaths"`
+	}
+	hookPreInvReq struct {
+		hookSessionReq
+		InvocationNum int `json:"invocationNum"`
+	}
+	hookPostToolReq struct {
+		hookSessionReq
+		StepIdx  int    `json:"stepIdx"`
+		Result   string `json:"result"`
+		Error    string `json:"error"`
+		ToolCall *struct {
+			ID, Name string
+			Args     map[string]any
+		} `json:"toolCall"`
+	}
+	wsMsgReq struct {
 		WSKey         string                      `json:"ws_key"`
 		WS            string                      `json:"ws"`
 		WorkspaceURIs []string                    `json:"workspace_uris"`
@@ -1341,119 +111,1642 @@ func (s *Server) handleWorkspaceMessage(w http.ResponseWriter, r *http.Request) 
 		CommitSHA     string                      `json:"commit_sha"`
 		ArtifactRef   *swarm.WorkspaceArtifactRef `json:"artifact_ref"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	pruneSwarmReq struct {
+		CallerConvID string `json:"caller_conv_id"`
+		Reason       string `json:"reason"`
+		KeepPartial  *bool  `json:"keep_partial"`
+	}
+	finishSwarmReq struct {
+		Status      string `json:"status"`
+		KillMembers bool   `json:"kill_members"`
+		Force       bool   `json:"force"`
+	}
+	resolveAttnReq struct {
+		Allow   bool                            `json:"allow"`
+		Answer  string                          `json:"answer"`
+		Answers []swarm.AttentionQuestionAnswer `json:"answers,omitempty"`
+	}
+	startRunReq struct {
+		PipelineID    string            `json:"pipeline_id"`
+		PipelinePath  string            `json:"pipeline_path"`
+		YAML          string            `json:"yaml"`
+		Inputs        map[string]string `json:"inputs"`
+		WorkspaceURIs []string          `json:"workspace_uris"`
+	}
+	verifyRunReq struct {
+		WorkspaceDir   string            `json:"workspace_dir"`
+		WorkspaceKey   string            `json:"workspace_key"`
+		BaseCommitSHA  string            `json:"base_commit_sha"`
+		TreeSHA256     string            `json:"tree_sha256"`
+		PkgClosureHash string            `json:"pkg_closure_hash"`
+		Argv           []string          `json:"argv"`
+		Env            map[string]string `json:"env"`
+		TimeoutSec     int               `json:"timeout_sec"`
+		TimeoutSeconds int               `json:"timeout_seconds"`
+		TimeoutMS      int64             `json:"timeout_ms"`
+		ForceRefresh   bool              `json:"force_refresh"`
+		BypassCache    bool              `json:"bypass_cache"`
+	}
+	pruneWorktreesReq struct {
+		DryRun        bool    `json:"dry_run"`
+		Force         bool    `json:"force"`
+		MaxAgeSeconds int64   `json:"max_age_seconds"`
+		MaxAgeHours   float64 `json:"max_age_hours"`
+		MaxAge        string  `json:"max_age"`
+	}
+	skipTaskReq struct {
+		Reason       string   `json:"reason"`
+		Cascade      bool     `json:"cascade"`
+		SupersededBy []string `json:"superseded_by"`
+	}
+	cancelTaskReq struct {
+		Reason  string `json:"reason"`
+		Cascade bool   `json:"cascade"`
+	}
+	holdTaskReq struct {
+		Reason string `json:"reason"`
+	}
+	archiveSwarmReq struct {
+		Archived *bool `json:"archived"`
+	}
+	statusRecorder struct {
+		http.ResponseWriter
+		status int
+	}
+	// Server serves the Nectere UI and authenticated JSON API.
+	Server struct {
+		cfg               Config
+		mux               *http.ServeMux
+		started           time.Time
+		events            *eventHub
+		appJSBundle       []byte
+		staticAssets      map[string]cachedStaticAsset
+		usageMu           sync.Mutex
+		usageCache        map[string]cachedUsage
+		agentsMu          sync.RWMutex
+		agentsCacheDir    string
+		agentsCacheMod    time.Time
+		agentsCacheHasMod bool
+		agentsCacheLoaded bool
+		agentsCache       []swarm.AgentDescriptor
+		pipelinesMu       sync.RWMutex
+		pipelinesSig      string
+		pipelinesGen      uint64
+		pipelinesCached   bool
+		pipelinesCache    []PipelineSummary
+		convMetaOnce      sync.Once
+		convMeta          *convMetaCache
+		hookUIOnce        sync.Once
+		hookUICache       *hookUICache
+		prefsMu           sync.RWMutex
+		memPrefs          mcp.UIPrefs
+		hasMemPref        bool
+		buildBroker       atomic.Pointer[buildbroker.Broker]
+		wtMu              sync.Mutex
+		worktrees         *worktree.Manager
+		ownedWorktrees    *worktree.Manager
+	}
+)
+
+// New constructs a Server wired to Config.
+func New(cfg Config) *Server {
+	if m := cfg.MCP; m != nil {
+		m.DataDir, m.Token, m.HMACKey = cmp.Or(m.DataDir, cfg.DataDir), cmp.Or(m.Token, cfg.Token), cmp.Or(m.HMACKey, cfg.HMACKey)
+		if m.PreviousToken == "" && cfg.PreviousToken != "" {
+			m.PreviousToken, m.PreviousTokenExpiresAt = cfg.PreviousToken, cfg.PreviousTokenExpiresAt
+		}
+	}
+	appJS := buildAppJSBundle()
+	s := &Server{
+		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
+		events: newEventHub(), appJSBundle: appJS, staticAssets: buildStaticAssets(appJS),
+		worktrees: cfg.Worktrees,
+	}
+	if cfg.BuildBroker != nil {
+		s.buildBroker.Store(cfg.BuildBroker)
+	}
+	if cfg.Swarms != nil {
+		cfg.Swarms.SetChangeListener(s.events.PublishSwarm)
+		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
+			_ = cfg.Swarms.LoadAgentRegistry(cfg.PluginRoot)
+		}
+	}
+	if cfg.Manager != nil {
+		cfg.Manager.SetChangeListener(s.events.PublishRun)
+	}
+	s.routes()
+	return s
+}
+
+// SetBuildBroker wires or replaces the Phase 0B single-flight BuildBroker used
+// by POST /api/verify/run. Passing nil disables brokered verification fail-closed (503).
+func (s *Server) SetBuildBroker(b *buildbroker.Broker) {
+	if s == nil {
 		return
 	}
-	wsKey := strings.TrimSpace(req.WSKey)
-	if wsKey == "" {
-		wsKey = strings.TrimSpace(req.WS)
+	s.buildBroker.Store(b)
+}
+
+// SetWorktreeManager wires an explicit worktree.Manager for GET /api/worktrees
+// and POST /api/worktrees/prune. When unset, Server falls back to SwarmManager
+// or a lazily initialized manager rooted at filepath.Join(cfg.DataDir, "worktrees").
+func (s *Server) SetWorktreeManager(wm *worktree.Manager) {
+	if s == nil {
+		return
 	}
-	ev, err := s.cfg.Swarms.WorkspaceMessage(swarm.WorkspaceMessageRequest{
-		WSKey:         wsKey,
-		WorkspaceURIs: req.WorkspaceURIs,
-		FromLabel:     sanitizeWorkspaceLabel(req.FromLabel),
-		To:            req.To,
-		ToMember:      req.ToMember,
-		Intent:        req.Intent,
-		Paths:         req.Paths,
-		Text:          req.Text,
-		ThreadID:      req.ThreadID,
-		TTLHops:       req.TTLHops,
-		Silent:        req.Silent,
-		Wake:          req.Wake,
-		Branch:        req.Branch,
-		CommitSHA:     req.CommitSHA,
-		ArtifactRef:   req.ArtifactRef,
+	s.wtMu.Lock()
+	s.worktrees = wm
+	s.wtMu.Unlock()
+}
+
+func buildAppJSBundle() []byte {
+	var buf bytes.Buffer
+	for _, name := range appJSModules {
+		b, err := fs.ReadFile(embeddedAssets, name)
+		if err != nil {
+			log.Printf("[nectere/error] missing embedded asset %s: %v", name, err)
+			continue
+		}
+		fmt.Fprintf(&buf, "\n/* --- %s --- */\n", filepath.Base(name))
+		buf.Write(b)
+		if len(b) == 0 || b[len(b)-1] != '\n' {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes()
+}
+
+// Close gracefully terminates all active SSE subscribers and rejects new streams.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	if s.events != nil {
+		s.events.Close()
+	}
+	s.wtMu.Lock()
+	owned := s.ownedWorktrees
+	s.ownedWorktrees = nil
+	s.wtMu.Unlock()
+	if owned != nil {
+		_ = owned.Close()
+	}
+}
+
+// Handler returns the HTTP handler wrapped with defensive baseline response headers.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) swarmTarget(w http.ResponseWriter, r *http.Request, needSnap bool) (*swarm.Manager, *swarm.SwarmSnapshot, bool) {
+	if needSnap {
+		return s.requireSwarm(w, r.PathValue("id"))
+	}
+	swarms, ok := s.requireSwarms(w)
+	return swarms, nil, ok
+}
+
+func swarmGetHandler(s *Server, needSnap bool, diskOp string, errStatus int, fn func(*swarm.Manager, *swarm.SwarmSnapshot, *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		swarms, snap, ok := s.swarmTarget(w, r, needSnap)
+		if !ok {
+			return
+		}
+		res, err := fn(swarms, snap, r)
+		if err != nil {
+			logIfDiskError(diskOp, err)
+			writeErr(w, statusForSwarmErr(err, errStatus), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp string, fn func(context.Context, *swarm.Manager, *swarm.SwarmSnapshot, *http.Request, Req) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		swarms, snap, ok := s.swarmTarget(w, r, needSnap)
+		if !ok {
+			return
+		}
+		var req Req
+		if err := decodeJSON(r, &req); err != nil && strictJSON {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		res, err := fn(r.Context(), swarms, snap, r, req)
+		if err != nil {
+			logIfDiskError(diskOp, err)
+			writeErr(w, statusForSwarmErr(err, http.StatusBadRequest), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func hookHandler[Req any](s *Server, fn func(*swarm.Manager, Req) map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out := map[string]any{}
+		if s.cfg.Swarms != nil {
+			var req Req
+			_ = decodeJSON(r, &req)
+			if res := fn(s.cfg.Swarms, req); len(res) > 0 {
+				out = res
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+func wrapField(key string, v any, err error) (any, error) { return map[string]any{key: v}, err }
+
+func (s *Server) runHandler(okCode int, fn func(context.Context, *engine.Manager, string) (*engine.RunState, int, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st, errCode, err := fn(r.Context(), s.cfg.Manager, r.PathValue("id"))
+		if err != nil {
+			writeErr(w, errCode, err.Error())
+			return
+		}
+		writeJSON(w, okCode, map[string]any{"run": st})
+	}
+}
+
+func (s *Server) routes() {
+	for _, st := range [][3]string{
+		{"GET /", "assets/index.html", "text/html; charset=utf-8"},
+		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
+		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
+		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
+	} {
+		s.mux.HandleFunc(st[0], s.serveStatic(st[1], st[2]))
+	}
+	jsonOK := func(key string, fn func() any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{key: fn()}) }
+	}
+	for _, rt := range []struct {
+		pat string
+		fn  http.HandlerFunc
+	}{
+		{"GET /api/events", s.handleEvents},
+		{"POST /_sidecar/send-message", s.handleSidecarSendMessage},
+		{"POST /_sidecar/new-conversation", s.handleSidecarNewConversation},
+		{"POST /_sidecar/get-conversation-metadata", s.handleSidecarConvMetadata},
+		{"GET /api/health", s.handleHealth},
+		{"GET /api/prefs", s.handleGetPrefs},
+		{"POST /api/prefs", s.handleSavePrefs},
+		{"GET /api/telemetry", s.handleTelemetry},
+		{"GET /api/models", s.handleModels},
+		{"GET /api/agents", s.handleAgents},
+		{"GET /api/pipelines", jsonOK("pipelines", func() any { return s.listPipelineSummaries() })},
+		{"POST /api/pipelines/validate", s.handleValidatePipeline},
+		{"POST /api/pipelines/save", s.handleSavePipeline},
+		{"GET /api/runs", jsonOK("runs", func() any { return s.cfg.Manager.ListRuns() })},
+		{"POST /api/runs", s.handleStartRun},
+		{"GET /api/runs/{id}", s.runHandler(http.StatusOK, func(_ context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
+			if st, ok := m.GetRun(id); ok {
+				return st, http.StatusOK, nil
+			}
+			return nil, http.StatusNotFound, errors.New("run not found")
+		})},
+		{"GET /api/runs/{id}/usage", s.handleRunUsage},
+		{"POST /api/runs/{id}/cancel", s.runHandler(http.StatusOK, func(_ context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
+			if err := m.CancelRun(id); err != nil {
+				return nil, http.StatusNotFound, err
+			}
+			st, _ := m.GetRun(id)
+			return st, http.StatusOK, nil
+		})},
+		{"POST /api/runs/{id}/resume", s.runHandler(http.StatusAccepted, func(ctx context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
+			st, err := m.ResumeRun(ctx, id)
+			return st, http.StatusBadRequest, err
+		})},
+		{"GET /api/swarms", s.handleListSwarms},
+		{"GET /api/conversations/{convId}/swarm", s.handleSwarmByConversation},
+		{"GET /api/swarms/{id}", swarmGetHandler(s, true, "", http.StatusNotFound, func(m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request) (any, error) {
+			ready, _ := m.ReadyTasks(snap.SwarmID)
+			return map[string]any{
+				"swarm":           snap,
+				"ready_tasks":     ready,
+				"effective_stats": swarm.ComputeEffectiveTaskStats(snap),
+				"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+			}, nil
+		})},
+		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
+			return m.BuildSwarmTreeSummary(r.PathValue("id"))
+		})},
+		{"GET /api/swarms/{id}/usage", s.handleSwarmUsage},
+		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
+		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
+		{"GET /api/swarms/{id}/discovery", swarmGetHandler(s, false, "discover_swarm_goal", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
+			return m.DiscoverSwarmGoal(r.PathValue("id"))
+		})},
+		{"GET /api/swarms/{id}/waitfor", swarmGetHandler(s, false, "", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
+			th := swarm.DefaultWaitForStallThreshold
+			if sec, ok := parseOptPosInt(r.URL.Query().Get("stall_seconds")); ok {
+				th = time.Duration(sec) * time.Second
+			}
+			return m.WaitForGraph(r.PathValue("id"), th)
+		})},
+		{"GET /api/swarms/{id}/board", swarmGetHandler(s, false, "", http.StatusBadRequest, s.querySwarmBoard)},
+		{"GET /api/swarms/{id}/blackboard", swarmGetHandler(s, false, "swarm_blackboard", http.StatusBadRequest, s.querySwarmBlackboard)},
+		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
+			return m.VerifySwarmWithV3(r.PathValue("id"), req.Raw, req.Recursive)
+		})},
+		{"POST /api/swarms/{id}/prune", swarmPostHandler(s, true, true, "prune_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req pruneSwarmReq) (any, error) {
+			out, err := m.PruneChildSwarm(ctx, firstNonEmpty(req.CallerConvID, snap.CoordinatorConvID), snap.SwarmID, req.Reason, req.KeepPartial == nil || *req.KeepPartial)
+			return wrapField("swarm", out, err)
+		})},
+		{"POST /api/swarms/{id}/members/{name}/kill", swarmPostHandler(s, true, false, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Force bool }) (any, error) {
+			return m.KillMember(ctx, snap.SwarmID, snap.CoordinatorConvID, r.PathValue("name"), req.Force)
+		})},
+		{"POST /api/swarms/{id}/members/{name}/model", swarmPostHandler(s, true, true, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Model string }) (any, error) {
+			mem, err := m.SwitchModel(ctx, snap.SwarmID, snap.CoordinatorConvID, r.PathValue("name"), req.Model)
+			return wrapField("member", mem, err)
+		})},
+		{"POST /api/swarms/{id}/finish", swarmPostHandler(s, true, false, "finish_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req finishSwarmReq) (any, error) {
+			out, err := m.FinishSwarmWithForce(ctx, snap.SwarmID, snap.CoordinatorConvID, req.Status, req.KillMembers, true, req.Force)
+			return wrapField("swarm", out, err)
+		})},
+		{"POST /api/swarms/{id}/tasks/{name}/skip", swarmPostHandler(s, true, true, "skip_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req skipTaskReq) (any, error) {
+			task, err := m.SkipTask(swarm.SkipTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: snap.CoordinatorConvID, TaskName: r.PathValue("name"),
+				Reason: req.Reason, SupersededBy: req.SupersededBy, Cascade: req.Cascade,
+			})
+			if err != nil {
+				return nil, err
+			}
+			action := "task_skipped"
+			if task.Status == swarm.TaskStatusSuperseded {
+				action = "task_superseded"
+			}
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, action), nil
+		})},
+		{"POST /api/swarms/{id}/tasks/{name}/cancel", swarmPostHandler(s, true, true, "cancel_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req cancelTaskReq) (any, error) {
+			task, err := m.CancelTask(swarm.CancelTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: snap.CoordinatorConvID, TaskName: r.PathValue("name"),
+				Reason: req.Reason, Cascade: req.Cascade,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_cancelled"), nil
+		})},
+		{"POST /api/swarms/{id}/tasks/{name}/hold", swarmPostHandler(s, true, true, "hold_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req holdTaskReq) (any, error) {
+			task, err := m.HoldTask(swarm.HoldTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: snap.CoordinatorConvID, TaskName: r.PathValue("name"),
+				Reason: req.Reason,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_held"), nil
+		})},
+		{"POST /api/swarms/{id}/tasks/{name}/resume", swarmPostHandler(s, true, true, "resume_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req holdTaskReq) (any, error) {
+			task, err := m.ResumeTask(swarm.HoldTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: snap.CoordinatorConvID, TaskName: r.PathValue("name"),
+				Reason: req.Reason,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_resumed"), nil
+		})},
+		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req archiveSwarmReq) (any, error) {
+			archived := req.Archived == nil || *req.Archived
+			sum, err := m.SetSwarmArchived(snap.SwarmID, archived)
+			if err != nil {
+				return nil, err
+			}
+			updated, _ := m.GetSwarm(snap.SwarmID)
+			s.broadcastSwarmImmediate(snap.SwarmID, updated, "swarm_archived")
+			return map[string]any{
+				"summary":         sum,
+				"archived":        sum.Archived,
+				"swarm":           updated,
+				"effective_stats": swarm.ComputeEffectiveTaskStats(updated),
+			}, nil
+		})},
+		{"POST /api/verify/run", s.handleVerifyRun},
+		{"GET /api/worktrees", s.handleListWorktrees},
+		{"POST /api/worktrees/prune", s.handlePruneWorktrees},
+		{"POST /api/swarms/{id}/attention/{eventId}", swarmPostHandler(s, false, true, "", func(ctx context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req resolveAttnReq) (any, error) {
+			id, eventID, err := r.PathValue("id"), r.PathValue("eventId"), error(nil)
+			if req.Answers != nil {
+				err = m.ResolvePendingAttentionAnswers(ctx, id, eventID, req.Answers)
+			} else {
+				err = m.ResolvePendingAttention(ctx, id, eventID, req.Allow, req.Answer)
+			}
+			if err != nil {
+				return nil, err
+			}
+			snap, _ := m.GetSwarm(id)
+			return map[string]any{"resolved": true, "swarm": snap}, nil
+		})},
+		{"GET /api/workspaces", s.handleListWorkspaces},
+		{"GET /api/workspaces/events", s.handleWorkspaceEvents},
+		{"POST /api/workspaces/message", swarmPostHandler(s, false, true, "workspace_message", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, _ *http.Request, req wsMsgReq) (any, error) {
+			return m.WorkspaceMessage(swarm.WorkspaceMessageRequest{
+				WSKey: firstNonEmpty(req.WSKey, req.WS), WorkspaceURIs: req.WorkspaceURIs, FromLabel: sanitizeWorkspaceLabel(req.FromLabel),
+				To: req.To, ToMember: req.ToMember, Intent: req.Intent, Paths: req.Paths, Text: req.Text,
+				ThreadID: req.ThreadID, TTLHops: req.TTLHops, Silent: req.Silent, Wake: req.Wake,
+				Branch: req.Branch, CommitSHA: req.CommitSHA, ArtifactRef: req.ArtifactRef,
+			})
+		})},
+		{"POST /api/mcp/call", s.handleMCPCall},
+		{"POST /api/hooks/session-start", hookHandler(s, func(m *swarm.Manager, req hookSessionReq) map[string]any {
+			return injectStepsMap(buildHookInjectSteps(m.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths), nil))
+		})},
+		{"POST /api/hooks/pre-invocation", hookHandler(s, func(m *swarm.Manager, req hookPreInvReq) map[string]any {
+			return injectStepsMap(buildHookInjectSteps(m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum), s.buildPreInvocationUISteps(req.ConversationID)))
+		})},
+		{"POST /api/hooks/post-tool-use", s.handleHookPostToolUse},
+		{"POST /api/hooks/stop", hookHandler(s, func(m *swarm.Manager, req struct {
+			ConversationID string `json:"conversationId"`
+		}) map[string]any {
+			if block, reason := m.CheckStopGuard(req.ConversationID); block {
+				return map[string]any{"decision": "continue", "reason": reason}
+			}
+			return nil
+		})},
+	} {
+		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
+	}
+}
+
+func injectStepsMap(steps []hookInjectedStep) map[string]any {
+	if len(steps) == 0 {
+		return nil
+	}
+	return map[string]any{"injectSteps": steps}
+}
+
+func buildStaticAsset(raw []byte, ct string) cachedStaticAsset {
+	sum := sha256.Sum256(raw)
+	var gzBuf bytes.Buffer
+	var gz []byte
+	if gw, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression); err == nil {
+		if _, werr := gw.Write(raw); werr == nil && gw.Close() == nil && gzBuf.Len() < len(raw) {
+			gz = gzBuf.Bytes()
+		}
+	}
+	return cachedStaticAsset{raw: raw, gz: gz, etag: fmt.Sprintf(`"%x"`, sum[:16]), contentType: ct}
+}
+
+func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
+	assets := make(map[string]cachedStaticAsset, 4)
+	for _, spec := range [][2]string{
+		{"assets/index.html", "text/html; charset=utf-8"},
+		{"assets/styles.css", "text/css; charset=utf-8"},
+		{"assets/preload.js", "application/javascript; charset=utf-8"},
+	} {
+		if raw, err := fs.ReadFile(embeddedAssets, spec[0]); err == nil {
+			assets[spec[0]] = buildStaticAsset(raw, spec[1])
+		}
+	}
+	if len(appJS) > 0 {
+		assets["app.js"] = buildStaticAsset(appJS, "application/javascript; charset=utf-8")
+	}
+	return assets
+}
+
+func acceptsGzip(hdr string) bool {
+	if !strings.Contains(strings.ToLower(hdr), "gzip") {
+		return false
+	}
+	for _, part := range strings.Split(hdr, ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		for _, p := range strings.Split(params, ";") {
+			if k, v, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f <= 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func serveCachedStaticAsset(w http.ResponseWriter, r *http.Request, asset cachedStaticAsset) {
+	w.Header().Set("Content-Type", asset.contentType)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", asset.etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if r != nil && asset.etag != "" {
+		if inm := r.Header.Get("If-None-Match"); inm != "" && slices.ContainsFunc(strings.Split(inm, ","), func(p string) bool {
+			c := strings.TrimPrefix(strings.TrimSpace(p), "W/")
+			return c == "*" || c == asset.etag
+		}) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	body := asset.raw
+	if r != nil && len(asset.gz) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		body = asset.gz
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = w.Write(body)
+}
+
+func (s *Server) liveAssetsDir() string {
+	if strings.TrimSpace(os.Getenv("NECTERE_LIVE_ASSETS")) == "0" {
+		return ""
+	}
+	if envDir := strings.TrimSpace(os.Getenv("NECTERE_LIVE_ASSETS_DIR")); envDir != "" {
+		if st, err := os.Stat(filepath.Join(envDir, "index.html")); err == nil && !st.IsDir() {
+			return envDir
+		}
+	}
+	if s.cfg.PluginRoot != "" {
+		cand := filepath.Join(s.cfg.PluginRoot, "internal", "server", "assets")
+		if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func buildAppJSFromDir(assetsDir string) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, name := range appJSModules {
+		rel := strings.TrimPrefix(name, "assets/")
+		b, err := os.ReadFile(filepath.Join(assetsDir, rel))
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&buf, "\n/* --- %s --- */\n", filepath.Base(name))
+		buf.Write(b)
+		if len(b) == 0 || b[len(b)-1] != '\n' {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func (s *Server) serveStatic(name, ct string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if name == "assets/index.html" && r.URL.Path != "/" && r.URL.Path != "/index.html" {
+			http.NotFound(w, r)
+			return
+		}
+		if liveDir := s.liveAssetsDir(); liveDir != "" {
+			var (
+				raw []byte
+				err error
+			)
+			if name == "app.js" {
+				raw, err = buildAppJSFromDir(liveDir)
+			} else {
+				raw, err = os.ReadFile(filepath.Join(liveDir, strings.TrimPrefix(name, "assets/")))
+			}
+			if err == nil && len(raw) > 0 {
+				serveCachedStaticAsset(w, r, buildStaticAsset(raw, ct))
+				return
+			}
+		}
+		if asset, ok := s.staticAssets[name]; ok {
+			serveCachedStaticAsset(w, r, asset)
+			return
+		}
+		if raw, err := fs.ReadFile(embeddedAssets, name); err == nil && len(raw) > 0 {
+			serveCachedStaticAsset(w, r, buildStaticAsset(raw, ct))
+			return
+		}
+		http.Error(w, "asset missing: "+name, http.StatusNotFound)
+	}
+}
+
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, s := range vals {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func parseOptPosInt(raw string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	return n, err == nil && n > 0
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, dst any, badMsg string) bool {
+	if err := decodeJSON(r, dst); err != nil {
+		writeErr(w, http.StatusBadRequest, firstNonEmpty(badMsg, err.Error()))
+		return false
+	}
+	return true
+}
+
+func (s *Server) requireSwarms(w http.ResponseWriter) (*swarm.Manager, bool) {
+	if s.cfg.Swarms == nil {
+		writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
+		return nil, false
+	}
+	return s.cfg.Swarms, true
+}
+
+func (s *Server) requireSwarm(w http.ResponseWriter, id string) (*swarm.Manager, *swarm.SwarmSnapshot, bool) {
+	swarms, ok := s.requireSwarms(w)
+	if !ok {
+		return nil, nil, false
+	}
+	snap, ok := swarms.GetSwarm(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return nil, nil, false
+	}
+	return swarms, snap, true
+}
+
+func queryFirst(q url.Values, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(q.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func queryBool(q url.Values, keys ...string) bool {
+	v := queryFirst(q, keys...)
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+
+func decodeSidecarBody(s *Server, w http.ResponseWriter, r *http.Request, dst any) (lsclient.API, bool) {
+	if s.cfg.LS == nil {
+		writeErr(w, http.StatusServiceUnavailable, "language server unavailable")
+		return nil, false
+	}
+	return s.cfg.LS, s.decodeBody(w, r, dst, "invalid request body")
+}
+
+func (s *Server) handleSidecarSendMessage(w http.ResponseWriter, r *http.Request) {
+	var req struct{ ConversationID, Message, Model string }
+	ls, ok := decodeSidecarBody(s, w, r, &req)
+	if !ok {
+		return
+	}
+	convID, msg := strings.TrimSpace(req.ConversationID), strings.TrimSpace(req.Message)
+	if convID == "" || msg == "" {
+		writeErr(w, http.StatusBadRequest, "conversationId and message are required")
+		return
+	}
+	if err := ls.SendUserCascadeMessage(r.Context(), lsclient.SendMessageParams{CascadeID: convID, Prompt: msg, PlanModel: strings.TrimSpace(req.Model)}); err != nil {
+		log.Printf("[nectere/error] sidecar_send_message conv=%s err=%v", convID, err)
+		writeErr(w, http.StatusBadGateway, "could not deliver message to conversation")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": convID})
+}
+
+func (s *Server) handleSidecarNewConversation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message, Title, Model string
+		WorkspaceURIs         []string `json:"workspaceUris"`
+	}
+	ls, ok := decodeSidecarBody(s, w, r, &req)
+	if !ok {
+		return
+	}
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		writeErr(w, http.StatusBadRequest, "message is required")
+		return
+	}
+	convID, err := ls.StartCascade(r.Context(), lsclient.StartCascadeParams{
+		Title: strings.TrimSpace(req.Title), RequestedModel: strings.TrimSpace(req.Model), WorkspaceURIs: req.WorkspaceURIs,
 	})
 	if err != nil {
-		logIfDiskError("workspace_message", err)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		log.Printf("[nectere/error] sidecar_new_conversation start err=%v", err)
+		writeErr(w, http.StatusBadGateway, "could not start conversation")
 		return
 	}
-	writeJSON(w, http.StatusOK, ev)
+	if err := ls.SendUserCascadeMessage(r.Context(), lsclient.SendMessageParams{CascadeID: convID, Prompt: msg, PlanModel: strings.TrimSpace(req.Model)}); err != nil {
+		log.Printf("[nectere/error] sidecar_new_conversation send conv=%s err=%v", convID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "conversation started but prompt delivery failed", "conversationId": convID})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": convID, "cascadeId": convID})
 }
 
-func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
+func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ConversationID     string   `json:"conversationId"`
-		RootConversationID string   `json:"rootConversationId"`
-		WorkspacePaths     []string `json:"workspacePaths"`
+		ConversationID string `json:"conversationId"`
+		SummaryOnly    bool   `json:"summaryOnly"`
 	}
-	_ = decodeJSON(r, &req)
-	msg := s.cfg.Swarms.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths)
-	steps := buildHookInjectSteps(msg, nil)
-	if len(steps) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{})
+	if _, ok := decodeSidecarBody(s, w, r, &req); !ok {
 		return
+	}
+	convID := strings.TrimSpace(req.ConversationID)
+	if convID == "" {
+		writeErr(w, http.StatusBadRequest, "conversationId is required")
+		return
+	}
+	res, err := s.getConvMetadata(r.Context(), convID, req.SummaryOnly || isSummaryOnlyRequest(r))
+	if err != nil {
+		log.Printf("[nectere/error] sidecar_conv_metadata conv=%s err=%v", convID, err)
+		writeErr(w, http.StatusBadGateway, "could not load conversation metadata")
+		return
+	}
+	resp := map[string]any{"conversationId": convID, "trajectory": res.Snapshot}
+	if res.SummaryOnly {
+		resp["summaryOnly"] = true
+	}
+	if res.Truncated {
+		resp["truncated"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+func (r *statusRecorder) WriteHeader(code int)        { r.status = code; r.ResponseWriter.WriteHeader(code) }
+
+func (s *Server) isTokenValid(got string) bool {
+	if s.cfg.Token == "" {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) == 1 {
+		return true
+	}
+	return s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() &&
+		time.Now().Before(s.cfg.PreviousTokenExpiresAt) &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.PreviousToken)) == 1
+}
+
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("X-Sidecar-Token")
+		if got == "" {
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+				got = strings.TrimSpace(authz[7:])
+			}
+		}
+		if got == "" {
+			got = r.URL.Query().Get("token")
+		}
+		if !s.isTokenValid(got) {
+			execReq, handled, status, msg := s.authenticateExecRequest(r)
+			if !handled {
+				log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
+				writeErr(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if status != 0 {
+				log.Printf("[nectere/error] exec_auth_rejected method=%s path=%s status=%d", r.Method, r.URL.Path, status)
+				writeErr(w, status, msg)
+				return
+			}
+			r = execReq
+		}
+		start, rec := time.Now(), &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, r)
+		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.URL.Path != "/api/events" {
+			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.status, dur.Milliseconds())
+		}
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	totalRuns, active := 0, 0
+	if s.cfg.Manager != nil {
+		runs := s.cfg.Manager.ListRuns()
+		totalRuns = len(runs)
+		for _, run := range runs {
+			if run.Status == engine.RunStatusRunning {
+				active++
+			}
+		}
+	}
+	lsOK, modelCount := false, 0
+	if s.cfg.LS != nil {
+		if sp, ok := s.cfg.LS.(interface{ CachedModelStatus() (int, bool) }); ok {
+			modelCount, lsOK = sp.CachedModelStatus()
+		} else {
+			ctx, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+			defer cancel()
+			if models, err := s.cfg.LS.GetModels(ctx); err == nil {
+				lsOK, modelCount = true, len(models)
+			}
+		}
+	}
+	var swarmCounts swarm.SwarmCounts
+	var storeStats swarm.SwarmStoreStats
+	if s.cfg.Swarms != nil {
+		swarmCounts, storeStats = s.cfg.Swarms.SwarmCounts(), s.cfg.Swarms.AggregateStoreStats()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"injectSteps": steps,
+		"status": "ok", "uptime_seconds": int(time.Since(s.started).Seconds()),
+		"ls_connected": lsOK, "model_count": modelCount, "active_runs": active, "total_runs": totalRuns,
+		"active_swarms": swarmCounts.Active, "total_swarms": swarmCounts.Total,
+		"active_sse_subscribers": s.events.ActiveCount(), "swarm_counts": swarmCounts, "store_stats": storeStats,
+		"plugin_root": s.cfg.PluginRoot, "data_dir": s.cfg.DataDir,
 	})
 }
 
-func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.LS == nil {
+		writeErr(w, http.StatusServiceUnavailable, "language server client unavailable")
+		return
+	}
+	var enriched []swarm.EnrichedModelInfo
+	var err error
+	if s.cfg.Swarms != nil {
+		enriched, err = s.cfg.Swarms.EnrichedModels(r.Context())
+	} else if models, mErr := s.cfg.LS.GetModels(r.Context()); mErr != nil {
+		err = mErr
+	} else {
+		enriched = swarm.ModelMetadataForAPI(models, nil, swarm.DefaultCongestionLoader().Snapshot())
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
+}
+
+func (s *Server) registryAgents() []swarm.AgentDescriptor {
+	if s.cfg.Swarms != nil {
+		if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
+			return reg.List()
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+	refresh := queryBool(r.URL.Query(), "refresh")
+	if s.cfg.Swarms != nil {
+		if refresh {
+			if strings.TrimSpace(s.cfg.PluginRoot) != "" {
+				_ = s.cfg.Swarms.LoadAgentRegistry(s.cfg.PluginRoot)
+			} else if reg := s.cfg.Swarms.AgentRegistry(); reg != nil {
+				_ = reg.Reload()
+			}
+		}
+		if list := s.registryAgents(); len(list) > 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"agents": list})
+			return
+		}
+	}
+	var agentsDir string
+	if strings.TrimSpace(s.cfg.PluginRoot) != "" {
+		agentsDir = filepath.Join(s.cfg.PluginRoot, "agents")
+	}
+	var modTime time.Time
+	var hasMod bool
+	if agentsDir != "" {
+		if fi, err := os.Stat(agentsDir); err == nil && fi.IsDir() {
+			modTime, hasMod = fi.ModTime(), true
+		}
+	}
+	if !refresh {
+		s.agentsMu.RLock()
+		hit := s.agentsCacheLoaded && s.agentsCacheDir == agentsDir && s.agentsCacheHasMod == hasMod && (!hasMod || s.agentsCacheMod.Equal(modTime))
+		cached := s.agentsCache
+		s.agentsMu.RUnlock()
+		if hit {
+			writeJSON(w, http.StatusOK, map[string]any{"agents": cached})
+			return
+		}
+	}
+	var agents []swarm.AgentDescriptor
+	if agentsDir != "" {
+		if reg, err := swarm.LoadAgentRegistry(agentsDir); err == nil {
+			agents = reg.List()
+		}
+	}
+	if len(agents) == 0 {
+		agents = s.registryAgents()
+	}
+	agents = nonNilSlice(agents)
+	s.agentsMu.Lock()
+	s.agentsCacheDir, s.agentsCacheMod, s.agentsCacheHasMod, s.agentsCacheLoaded, s.agentsCache = agentsDir, modTime, hasMod, true, agents
+	s.agentsMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func pipelineFileExt(e fs.DirEntry) (string, bool) {
+	if e.IsDir() {
+		return "", false
+	}
+	ext := strings.ToLower(filepath.Ext(e.Name()))
+	return ext, ext == ".yaml" || ext == ".yml" || ext == ".json"
+}
+
+func (s *Server) pipelineSources() []struct{ dir, label string } {
+	return []struct{ dir, label string }{
+		{filepath.Join(s.cfg.PluginRoot, "pipelines"), "builtin"},
+		{filepath.Join(s.cfg.DataDir, "pipelines"), "user"},
+	}
+}
+
+func (s *Server) inlinePipelinePath(name string) string {
+	return filepath.Join(s.cfg.PluginRoot, "pipelines", name)
+}
+
+func (s *Server) pipelinesDirSignature() string {
+	var sb strings.Builder
+	for _, src := range s.pipelineSources() {
+		sb.WriteString(src.dir + "=")
+		fi, err := os.Stat(src.dir)
+		if err != nil {
+			sb.WriteString("missing;")
+			continue
+		}
+		sb.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+		if compFI, err := os.Stat(filepath.Join(src.dir, "components")); err == nil {
+			fmt.Fprintf(&sb, "|comp:%d", compFI.ModTime().UnixNano())
+		}
+		if entries, err := os.ReadDir(src.dir); err == nil {
+			for _, e := range entries {
+				if _, ok := pipelineFileExt(e); ok {
+					sb.WriteByte('|')
+					sb.WriteString(e.Name())
+					if info, ierr := e.Info(); ierr == nil {
+						fmt.Fprintf(&sb, ":%d:%d", info.Size(), info.ModTime().UnixNano())
+					}
+				}
+			}
+		}
+		sb.WriteByte(';')
+	}
+	return sb.String()
+}
+
+func (s *Server) listPipelineSummaries() []PipelineSummary {
+	sig := s.pipelinesDirSignature()
+	s.pipelinesMu.RLock()
+	if s.pipelinesCached && s.pipelinesSig == sig {
+		cached := slices.Clone(s.pipelinesCache)
+		s.pipelinesMu.RUnlock()
+		return cached
+	}
+	startGen := s.pipelinesGen
+	s.pipelinesMu.RUnlock()
+
+	byID := make(map[string]PipelineSummary)
+	for _, src := range s.pipelineSources() {
+		entries, err := os.ReadDir(src.dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			ext, ok := pipelineFileExt(e)
+			if !ok {
+				continue
+			}
+			fullPath := filepath.Join(src.dir, e.Name())
+			raw, err := os.ReadFile(fullPath)
+			if err != nil {
+				continue
+			}
+			id := strings.TrimSuffix(e.Name(), ext)
+			sum := PipelineSummary{ID: id, Name: id, Source: src.label, Path: fullPath, YAML: string(raw)}
+			if plan, err := schema.ParseAndValidate(raw, fullPath); err != nil {
+				sum.ParseError = err.Error()
+			} else {
+				sum.Name, sum.Description, sum.Plan = plan.Pipeline.Name, plan.Pipeline.Description, plan
+			}
+			byID[id] = sum
+		}
+	}
+	out := make([]PipelineSummary, 0, len(byID))
+	for _, v := range byID {
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b PipelineSummary) int { return cmp.Compare(a.ID, b.ID) })
+
+	s.pipelinesMu.Lock()
+	if s.pipelinesGen == startGen {
+		s.pipelinesSig, s.pipelinesCache, s.pipelinesCached = sig, out, true
+	}
+	s.pipelinesMu.Unlock()
+	return slices.Clone(out)
+}
+
+func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		YAML       string `json:"yaml"`
+		SourcePath string `json:"source_path"`
+	}
+	if !s.decodeBody(w, r, &req, "") {
+		return
+	}
+	plan, err := schema.ParseAndValidate([]byte(req.YAML), firstNonEmpty(req.SourcePath, s.inlinePipelinePath("inline.yaml")))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": err.Error()})
+		return
+	}
+	warnings := slices.Clone(plan.Warnings)
+	if s.cfg.LS != nil {
+		for _, n := range plan.Pipeline.Nodes {
+			if n.Model == "" {
+				continue
+			}
+			res, mErr := s.cfg.LS.ResolveModel(r.Context(), n.Model)
+			if mErr != nil {
+				writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": fmt.Sprintf("node %q: %v", n.ID, mErr)})
+				return
+			}
+			if res.Warning != "" {
+				warnings = append(warnings, fmt.Sprintf("node %q: %s", n.ID, res.Warning))
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"valid": true, "plan": plan, "warnings": warnings})
+}
+
+func (s *Server) handleSavePipeline(w http.ResponseWriter, r *http.Request) {
+	var req struct{ ID, YAML string }
+	if !s.decodeBody(w, r, &req, "") {
+		return
+	}
+	id := sanitizeFileID(req.ID)
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, "pipeline id is required")
+		return
+	}
+	userDir := filepath.Join(s.cfg.DataDir, "pipelines")
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		logIfDiskError("save_pipeline_mkdir", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	target := filepath.Join(userDir, id+".yaml")
+	plan, err := schema.ParseAndValidate([]byte(req.YAML), s.inlinePipelinePath(id+".yaml"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := os.WriteFile(target, []byte(req.YAML), 0o600); err != nil {
+		logIfDiskError("save_pipeline_write", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.pipelinesMu.Lock()
+	s.pipelinesGen++
+	s.pipelinesCached, s.pipelinesSig = false, ""
+	s.pipelinesMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "id": id, "path": target, "plan": plan})
+}
+
+func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
+	var req startRunReq
+	if !s.decodeBody(w, r, &req, "") {
+		return
+	}
+	var plan *schema.ValidatedPlan
+	var err error
+	switch {
+	case strings.TrimSpace(req.YAML) != "":
+		plan, err = schema.ParseAndValidate([]byte(req.YAML), s.inlinePipelinePath("inline.yaml"))
+	case strings.TrimSpace(req.PipelinePath) != "":
+		plan, err = schema.LoadFile(req.PipelinePath)
+	case strings.TrimSpace(req.PipelineID) != "":
+		for _, sum := range s.listPipelineSummaries() {
+			if sum.ID == req.PipelineID || sum.Name == req.PipelineID {
+				if sum.ParseError != "" {
+					err = fmt.Errorf("pipeline %q has parse error: %s", sum.ID, sum.ParseError)
+				} else {
+					plan = sum.Plan
+				}
+				break
+			}
+		}
+		if plan == nil && err == nil {
+			err = fmt.Errorf("pipeline %q not found", req.PipelineID)
+		}
+	default:
+		err = errors.New("provide one of pipeline_id, pipeline_path, or yaml")
+	}
+	if err == nil {
+		if st, runErr := s.cfg.Manager.StartRun(r.Context(), plan, req.Inputs, req.WorkspaceURIs); runErr == nil {
+			writeJSON(w, http.StatusAccepted, map[string]any{"run": st})
+			return
+		} else {
+			err = runErr
+		}
+	}
+	writeErr(w, http.StatusBadRequest, err.Error())
+}
+
+type swarmListSummary struct {
+	swarm.SwarmSummary
+	EffectiveTaskCount int      `json:"effective_task_count"`
+	SkippedTasks       int      `json:"skipped_tasks"`
+	ActiveTasks        int      `json:"active_tasks"`
+	BlockedTasks       int      `json:"blocked_tasks"`
+	FailedTasks        int      `json:"failed_tasks"`
+	IssueCount         int      `json:"issue_count"`
+	Archived           bool     `json:"archived"`
+	Paused             bool     `json:"paused"`
+	TaskBuckets        []string `json:"task_buckets,omitempty"`
+}
+
+func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapshot, action string) {
+	if s == nil || s.events == nil || swarmID == "" {
+		return
+	}
+	var boardSeq uint64
+	if snap != nil {
+		boardSeq = snap.BoardSeq
+	}
+	key := "swarm:" + swarmID
+	payload := map[string]any{"swarm_id": swarmID, "board_seq": boardSeq}
+	if action != "" {
+		payload["action"] = action
+		key += ":" + action
+	}
+	s.events.publishJSON(key, "swarm", payload, swarmID, boardSeq, true)
+}
+
+func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string) map[string]any {
+	updated, _ := m.GetSwarm(swarmID)
+	ready, _ := m.ReadyTasks(swarmID)
+	s.broadcastSwarmImmediate(swarmID, updated, action)
+	return map[string]any{
+		"task":            task,
+		"swarm":           updated,
+		"ready_tasks":     ready,
+		"effective_stats": swarm.ComputeEffectiveTaskStats(updated),
+		"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(updated)),
+	}
+}
+
+func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusOK, map[string]any{})
+		writeJSON(w, http.StatusOK, map[string]any{"swarms": []swarmListSummary{}})
+		return
+	}
+	if queryBool(r.URL.Query(), "full") {
+		writeJSON(w, http.StatusOK, map[string]any{"swarms": s.cfg.Swarms.ListSwarms()})
+		return
+	}
+	raw := s.cfg.Swarms.ListSwarmSummaries()
+	out := make([]swarmListSummary, 0, len(raw))
+	for _, sum := range raw {
+		item := swarmListSummary{
+			SwarmSummary:       sum,
+			EffectiveTaskCount: sum.EffectiveTaskCount,
+			SkippedTasks:       sum.SkippedTasks,
+			ActiveTasks:        sum.ActiveTasks,
+			BlockedTasks:       sum.BlockedTasks,
+			FailedTasks:        sum.FailedTasks,
+			IssueCount:         sum.IssueCount,
+			Archived:           sum.Archived,
+			Paused:             sum.Paused,
+		}
+		if sum.TaskCount > 0 || sum.PendingAttention > 0 || sum.TotalAccords > 0 {
+			if snap, ok := s.cfg.Swarms.GetSwarm(sum.SwarmID); ok {
+				eff := swarm.ComputeEffectiveTaskStats(snap)
+				item.AcceptedTasks = eff.Accepted
+				item.EffectiveTaskCount = eff.EffectiveTotal
+				item.SkippedTasks = eff.Skipped
+				item.ActiveTasks = eff.Active
+				item.BlockedTasks = eff.Blocked
+				item.FailedTasks = eff.Failed
+				item.IssueCount = eff.IssueCount
+				item.Archived = snap.Archived
+				item.Paused = snap.Paused
+				item.TaskBuckets = eff.TaskBuckets
+			}
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"swarms": out})
+}
+
+func (s *Server) handleSwarmStats(w http.ResponseWriter, r *http.Request) {
+	swarms, ok := s.requireSwarms(w)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	stats, err := swarms.SwarmStoreStats(id)
+	if err != nil {
+		logIfDiskError("swarm_store_stats", err)
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	resp := map[string]any{"swarm_id": id, "store_stats": stats}
+	if disc, discErr := swarms.DiscoverSwarmGoal(id); discErr == nil {
+		resp["discovery"] = disc
+	} else {
+		logIfDiskError("discover_swarm_goal", discErr)
+		resp["discovery_error"] = discErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Swarms == nil {
+		writeErr(w, http.StatusNotFound, "swarm manager unavailable")
+		return
+	}
+	convID := r.PathValue("convId")
+	snap, member, ok := s.cfg.Swarms.ResolveByConversation(convID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no swarm linked to conversation")
+		return
+	}
+	ready, _ := s.cfg.Swarms.ReadyTasks(snap.SwarmID)
+	memberships := s.cfg.Swarms.MembershipsForConversation(convID)
+	if len(memberships) == 0 {
+		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"swarm":           snap,
+		"member":          member,
+		"ready_tasks":     ready,
+		"memberships":     memberships,
+		"effective_stats": swarm.ComputeEffectiveTaskStats(snap),
+		"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+	})
+}
+
+func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
+	broker := s.buildBroker.Load()
+	if broker == nil {
+		writeErr(w, http.StatusServiceUnavailable, "build broker unavailable")
+		return
+	}
+	if r.Body == nil {
+		writeErr(w, http.StatusBadRequest, "request body is required")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		writeErr(w, http.StatusBadRequest, "request body is required")
+		return
+	}
+	var req verifyRunReq
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	var direct buildbroker.RunRequest
+	_ = json.Unmarshal(raw, &direct)
+
+	if req.TimeoutSec < 0 || req.TimeoutSeconds < 0 || req.TimeoutMS < 0 || direct.Timeout < 0 {
+		writeErr(w, http.StatusBadRequest, "timeout must be non-negative")
+		return
+	}
+	var timeout time.Duration
+	switch {
+	case req.TimeoutSec > 0:
+		timeout = time.Duration(req.TimeoutSec) * time.Second
+	case req.TimeoutSeconds > 0:
+		timeout = time.Duration(req.TimeoutSeconds) * time.Second
+	case req.TimeoutMS > 0:
+		timeout = time.Duration(req.TimeoutMS) * time.Millisecond
+	case direct.Timeout > 0:
+		timeout = direct.Timeout
+	}
+
+	argv := req.Argv
+	if len(argv) == 0 {
+		argv = direct.Argv
+	}
+	env := req.Env
+	if len(env) == 0 {
+		env = direct.Env
+	}
+
+	if ec, ok := execContextFromRequest(r); ok && s.cfg.Swarms != nil && ec.Claims.ConversationID != "" {
+		s.cfg.Swarms.RecordMCPActivity(ec.Claims.ConversationID)
+	}
+
+	runReq := buildbroker.RunRequest{
+		WorkspaceDir:   firstNonEmpty(req.WorkspaceDir, direct.WorkspaceDir),
+		WorkspaceKey:   firstNonEmpty(req.WorkspaceKey, direct.WorkspaceKey),
+		BaseCommitSHA:  firstNonEmpty(req.BaseCommitSHA, direct.BaseCommitSHA),
+		TreeSHA256:     firstNonEmpty(req.TreeSHA256, direct.TreeSHA256),
+		PkgClosureHash: firstNonEmpty(req.PkgClosureHash, direct.PkgClosureHash),
+		Argv:           argv,
+		Env:            env,
+		Timeout:        timeout,
+		BypassCache:    req.ForceRefresh || req.BypassCache || direct.BypassCache,
+	}
+	res, err := broker.Run(r.Context(), runReq)
+	if err != nil {
+		writeErr(w, statusForBuildBrokerErr(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func statusForBuildBrokerErr(err error) int {
+	switch {
+	case err == nil:
+		return http.StatusOK
+	case errors.Is(err, buildbroker.ErrBrokerClosed):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, buildbroker.ErrInvalidCommand),
+		errors.Is(err, buildbroker.ErrForbiddenFlag),
+		errors.Is(err, buildbroker.ErrPathTraversal),
+		errors.Is(err, buildbroker.ErrForbiddenEnv):
+		return http.StatusBadRequest
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout
+	case errors.Is(err, context.Canceled):
+		return http.StatusRequestTimeout
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func (s *Server) resolveWorktreeManager() (*worktree.Manager, error) {
+	if s == nil {
+		return nil, errors.New("server unavailable")
+	}
+	s.wtMu.Lock()
+	defer s.wtMu.Unlock()
+	if s.worktrees != nil {
+		return s.worktrees, nil
+	}
+	if s.cfg.Swarms != nil {
+		if provider, ok := any(s.cfg.Swarms).(interface{ WorktreeManager() *worktree.Manager }); ok {
+			if wm := provider.WorktreeManager(); wm != nil {
+				return wm, nil
+			}
+		}
+	}
+	if s.ownedWorktrees != nil {
+		return s.ownedWorktrees, nil
+	}
+	if s.cfg.Swarms == nil {
+		return nil, errors.New("swarm manager unavailable")
+	}
+	baseRoot := strings.TrimSpace(s.cfg.DataDir)
+	if baseRoot == "" {
+		return nil, errors.New("worktree manager unavailable")
+	}
+	wm := worktree.NewManager(filepath.Join(baseRoot, "worktrees"))
+	s.ownedWorktrees = wm
+	return wm, nil
+}
+
+func (s *Server) activeSwarmIDs() map[string]bool {
+	active := make(map[string]bool)
+	if s == nil || s.cfg.Swarms == nil {
+		return active
+	}
+	for _, sum := range s.cfg.Swarms.ListSwarmSummaries() {
+		if sum.Status == swarm.SwarmStatusActive && strings.TrimSpace(sum.SwarmID) != "" {
+			active[sum.SwarmID] = true
+		}
+	}
+	return active
+}
+
+func (s *Server) handleListWorktrees(w http.ResponseWriter, r *http.Request) {
+	wm, err := s.resolveWorktreeManager()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	entries, err := wm.ListWorktrees(r.Context())
+	if err != nil {
+		logIfDiskError("list_worktrees", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	activeSet := s.activeSwarmIDs()
+	activeIDs := make([]string, 0, len(activeSet))
+	for id := range activeSet {
+		activeIDs = append(activeIDs, id)
+	}
+	slices.Sort(activeIDs)
+	out := nonNilSlice(entries)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"worktrees":        out,
+		"count":            len(out),
+		"active_swarm_ids": activeIDs,
+	})
+}
+
+func (s *Server) handlePruneWorktrees(w http.ResponseWriter, r *http.Request) {
+	wm, err := s.resolveWorktreeManager()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	var req pruneWorktreesReq
+	if !s.decodeBody(w, r, &req, "") {
+		return
+	}
+	if req.MaxAgeSeconds < 0 || req.MaxAgeHours < 0 || req.MaxAgeHours > 876000 {
+		writeErr(w, http.StatusBadRequest, "max_age out of valid range")
+		return
+	}
+	var maxAge time.Duration
+	if raw := strings.TrimSpace(req.MaxAge); raw != "" {
+		d, pErr := time.ParseDuration(raw)
+		if pErr != nil || d < 0 {
+			writeErr(w, http.StatusBadRequest, "invalid max_age duration")
+			return
+		}
+		maxAge = d
+	} else if req.MaxAgeSeconds > 0 {
+		maxAge = time.Duration(req.MaxAgeSeconds) * time.Second
+	} else if req.MaxAgeHours > 0 {
+		maxAge = time.Duration(req.MaxAgeHours * float64(time.Hour))
+	}
+	res, err := wm.PruneOrphanWorktreesWithOptions(r.Context(), s.activeSwarmIDs(), maxAge, worktree.PruneOptions{
+		DryRun: req.DryRun,
+		Force:  req.Force,
+	})
+	if err != nil {
+		logIfDiskError("prune_worktrees", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) querySwarmBoard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
+	q := r.URL.Query()
+	since, _ := strconv.ParseUint(strings.TrimSpace(q.Get("since")), 10, 64)
+	limit := 200
+	if n, ok := parseOptPosInt(q.Get("limit")); ok {
+		limit = n
+	}
+	tail, unreadFalse := queryBool(q, "tail"), false
+	var kinds []string
+	if k := strings.TrimSpace(q.Get("kind")); k != "" {
+		kinds = []string{k}
+	}
+	return m.ReadBoardWithOptions(swarm.ReadBoardOptions{
+		SwarmID: r.PathValue("id"), SinceSeq: since, SinceSeqExplicit: true,
+		UnreadOnly: &unreadFalse, Tail: &tail,
+		Author: q.Get("author"), TaskName: q.Get("task"), AccordGateID: q.Get("accord"),
+		Channel: q.Get("channel"), ThreadID: q.Get("thread_id"), Intent: q.Get("intent"),
+		Kinds: kinds, Format: "full", Limit: limit,
+	})
+}
+
+func (s *Server) querySwarmBlackboard(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
+	id, q := r.PathValue("id"), r.URL.Query()
+	req := swarm.QueryBlackboardRequest{SwarmID: id, Kind: q.Get("kind"), Domain: q.Get("domain"), Status: q.Get("status"), FilePrefix: queryFirst(q, "file", "file_prefix")}
+	req.SinceSeq, _ = strconv.ParseUint(strings.TrimSpace(q.Get("since_seq")), 10, 64)
+	if n, ok := parseOptPosInt(q.Get("limit")); ok {
+		req.Limit = n
+	}
+	if strings.TrimSpace(q.Get("include_ancestors")) != "" {
+		b := queryBool(q, "include_ancestors")
+		req.IncludeAncestors = &b
+	}
+	entries, err := m.QueryBlackboard(req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"swarm_id": id, "entries": nonNilSlice(entries)}, nil
+}
+
+func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.MCP == nil {
+		writeErr(w, http.StatusServiceUnavailable, "MCP executor unavailable")
 		return
 	}
 	var req struct {
-		ConversationID     string   `json:"conversationId"`
-		RootConversationID string   `json:"rootConversationId"`
-		WorkspacePaths     []string `json:"workspacePaths"`
-		InvocationNum      int      `json:"invocationNum"`
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
 	}
-	_ = decodeJSON(r, &req)
-	msg := s.cfg.Swarms.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum)
-	uiSteps := s.buildPreInvocationUISteps(req.ConversationID)
-	steps := buildHookInjectSteps(msg, uiSteps)
-	if len(steps) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{})
+	if !s.decodeBody(w, r, &req, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"injectSteps": steps,
+	boundArgs, bindErr := bindExecTokenToMCPArgs(r, req.Arguments)
+	if bindErr != "" {
+		writeErr(w, http.StatusForbidden, bindErr)
+		return
+	}
+	start := time.Now()
+	res := s.cfg.MCP.Execute(r.Context(), req.Name, boundArgs)
+	dur := time.Since(start)
+	if res.IsError {
+		errMsg, kind := firstMCPText(res), "mcp_error"
+		if isHMACRejectionText(errMsg) {
+			kind = "hmac_rejected"
+		} else if isDiskErrorText(errMsg) {
+			kind = "disk_error"
+		}
+		log.Printf("[nectere/error] %s tool=%s duration_ms=%d error=%q", kind, req.Name, dur.Milliseconds(), errMsg)
+	}
+	if dur > slowRPCLatencyThreshold {
+		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", req.Name, res.IsError, dur.Milliseconds())
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
+	wsKey := queryFirst(r.URL.Query(), "ws", "ws_key")
+	if s.cfg.Swarms == nil {
+		if wsKey != "" {
+			writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{}})
+		return
+	}
+	if wsKey != "" {
+		rep, err := s.cfg.Swarms.WorkspaceStatus(r.Context(), swarm.WorkspaceStatusRequest{WSKey: wsKey})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"workspaces": []*swarm.WorkspaceStatusReport{rep}})
+		return
+	}
+	workspaces, err := s.cfg.Swarms.ListActiveWorkspaces(r.Context())
+	if err != nil {
+		logIfDiskError("list_workspaces", err)
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": nonNilSlice(workspaces)})
+}
+
+func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
+	swarms, ok := s.requireSwarms(w)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	var sinceSeq uint64
+	if raw := queryFirst(q, "since_seq", "since"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid since_seq")
+			return
+		}
+		sinceSeq = n
+	}
+	var limit int
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, ok := parseOptPosInt(raw)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "invalid limit")
+			return
+		}
+		limit = n
+	}
+	res, err := swarms.WorkspaceRead(swarm.WorkspaceReadRequest{
+		WSKey: queryFirst(q, "ws", "ws_key"), SinceSeq: sinceSeq,
+		Kind: strings.TrimSpace(q.Get("kind")), Path: strings.TrimSpace(q.Get("path")),
+		From: strings.TrimSpace(q.Get("from")), Limit: limit,
 	})
+	if err != nil {
+		logIfDiskError("workspace_events", err)
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res.Events = nonNilSlice(res.Events)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
+	var req hookPostToolReq
+	editedPath := ""
+	if s.cfg.Swarms != nil && decodeJSON(r, &req) == nil && req.ToolCall != nil && strings.TrimSpace(req.Error) == "" {
+		for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
+			if v, ok := req.ToolCall.Args[key].(string); ok {
+				if editedPath = strings.TrimSpace(v); editedPath != "" {
+					break
+				}
+			}
+		}
 	}
-	var req struct {
-		ConversationID     string   `json:"conversationId"`
-		RootConversationID string   `json:"rootConversationId"`
-		WorkspacePaths     []string `json:"workspacePaths"`
-		StepIdx            int      `json:"stepIdx"`
-		Result             string   `json:"result"`
-		Error              string   `json:"error"`
-		ToolCall           *struct {
-			ID   string         `json:"id"`
-			Name string         `json:"name"`
-			Args map[string]any `json:"args"`
-		} `json:"toolCall"`
-	}
-	if err := decodeJSON(r, &req); err != nil || req.ToolCall == nil || strings.TrimSpace(req.Error) != "" {
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	editedPath := extractHookEditedPath(req.ToolCall.Args)
 	if editedPath == "" {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	adv, err := s.cfg.Swarms.RecordFileEdit(swarm.FileEditHookRequest{
-		ConversationID:     req.ConversationID,
-		RootConversationID: req.RootConversationID,
-		WorkspacePaths:     req.WorkspacePaths,
-		ToolName:           req.ToolCall.Name,
-		EditedPath:         editedPath,
-		StepIdx:            req.StepIdx,
+		ConversationID: req.ConversationID, RootConversationID: req.RootConversationID,
+		WorkspacePaths: req.WorkspacePaths, ToolName: req.ToolCall.Name, EditedPath: editedPath, StepIdx: req.StepIdx,
 	})
 	if err != nil || adv == nil || strings.TrimSpace(adv.AdvisoryText) == "" {
 		writeJSON(w, http.StatusOK, map[string]any{})
@@ -1463,67 +1756,38 @@ func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Result) != "" {
 		combined = strings.TrimRight(req.Result, "\r\n") + "\n\n" + adv.AdvisoryText
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"overwriteResult": combined,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"overwriteResult": combined})
 }
 
 func sanitizeWorkspaceLabel(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(raw) {
+	s := strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
-			continue
+			return -1
 		}
-		b.WriteRune(r)
-		if b.Len() >= 48 {
-			break
-		}
+		return r
+	}, strings.TrimSpace(raw))
+	if len(s) > 48 {
+		s = s[:48]
 	}
-	lbl := strings.TrimSpace(b.String())
-	if lbl == "" {
-		return "ui"
-	}
-	return lbl
+	return firstNonEmpty(s, "ui")
 }
 
-func extractHookEditedPath(args map[string]any) string {
-	for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
-		if v, ok := args[key].(string); ok {
-			if trimmed := strings.TrimSpace(v); trimmed != "" {
-				return trimmed
-			}
+func sanitizeFileID(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
 		}
-	}
-	return ""
-}
-
-func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	var req struct {
-		ConversationID string `json:"conversationId"`
-	}
-	_ = decodeJSON(r, &req)
-	block, reason := s.cfg.Swarms.CheckStopGuard(req.ConversationID)
-	if !block {
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"decision": "continue",
-		"reason":   reason,
-	})
+		return -1
+	}, strings.TrimSpace(s))
 }
 
 func decodeJSON(r *http.Request, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if r == nil || r.Body == nil {
 		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return err
 	}
 	return json.Unmarshal(raw, dst)
 }
@@ -1533,16 +1797,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func sanitizeFileID(s string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(s) {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func firstMCPText(res mcp.CallResult) string {
@@ -1557,30 +1811,22 @@ func firstMCPText(res mcp.CallResult) string {
 	return ""
 }
 
-func isHMACRejectionText(msg string) bool {
+func containsAnyFold(msg string, substrs ...string) bool {
 	lo := strings.ToLower(msg)
-	return strings.Contains(lo, "caller identity verification failed") ||
-		strings.Contains(lo, "invalid caller identity signature") ||
-		strings.Contains(lo, "unverified caller identity") ||
-		strings.Contains(lo, "exec token verification failed") ||
-		strings.Contains(lo, "exec token binding failed") ||
-		strings.Contains(lo, "exec token scope mismatch")
+	return slices.ContainsFunc(substrs, func(s string) bool { return strings.Contains(lo, s) })
+}
+
+func isHMACRejectionText(msg string) bool {
+	return containsAnyFold(msg, "caller identity verification failed", "invalid caller identity signature",
+		"unverified caller identity", "exec token verification failed", "exec token binding failed", "exec token scope mismatch")
 }
 
 func isDiskErrorText(msg string) bool {
-	lo := strings.ToLower(msg)
-	return strings.Contains(lo, "no space left on device") ||
-		strings.Contains(lo, "enospc") ||
-		strings.Contains(lo, "disk quota exceeded") ||
-		strings.Contains(lo, "read-only file system") ||
-		strings.Contains(lo, "input/output error")
+	return containsAnyFold(msg, "no space left on device", "enospc", "disk quota exceeded", "read-only file system", "input/output error")
 }
 
 func logIfDiskError(op string, err error) {
-	if err == nil {
-		return
-	}
-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EIO) || isDiskErrorText(err.Error()) {
+	if op != "" && err != nil && (errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EIO) || isDiskErrorText(err.Error())) {
 		log.Printf("[nectere/error] disk_error op=%s error=%q", op, err.Error())
 	}
 }
@@ -1589,8 +1835,7 @@ func statusForSwarmErr(err error, fallback int) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	lo := strings.ToLower(err.Error())
-	if strings.Contains(lo, "not found") || strings.Contains(lo, "unknown swarm") {
+	if containsAnyFold(err.Error(), "not found", "unknown swarm") {
 		return http.StatusNotFound
 	}
 	return fallback

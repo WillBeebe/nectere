@@ -207,12 +207,12 @@ type flightCall[T any] struct {
 }
 
 // flightGroup deduplicates concurrent identical read RPCs with zero external dependencies.
-type flightGroup[T any] struct {
+type FlightGroup[T any] struct {
 	mu    sync.Mutex
 	calls map[string]*flightCall[T]
 }
 
-func (g *flightGroup[T]) do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
+func (g *FlightGroup[T]) Do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -285,9 +285,9 @@ type Client struct {
 	writeRetryDelays  []time.Duration
 	enrichmentTimeout time.Duration
 
-	trajFlight   flightGroup[map[string]TrajectorySummary]
-	modelsFlight flightGroup[[]ModelInfo]
-	slashFlight  flightGroup[*SlashCommandInfo]
+	trajFlight   FlightGroup[map[string]TrajectorySummary]
+	modelsFlight FlightGroup[[]ModelInfo]
+	slashFlight  FlightGroup[*SlashCommandInfo]
 }
 
 // NewFromEnv builds a Client from ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN.
@@ -728,7 +728,7 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 	}
 	c.mu.Unlock()
 
-	res, err := c.modelsFlight.do(ctx, "models", func(fctx context.Context) ([]ModelInfo, error) {
+	res, err := c.modelsFlight.Do(ctx, "models", func(fctx context.Context) ([]ModelInfo, error) {
 		c.mu.Lock()
 		if len(c.cachedModels) > 0 && time.Since(c.modelsFetched) < 60*time.Second {
 			out := append([]ModelInfo(nil), c.cachedModels...)
@@ -1395,7 +1395,7 @@ func (c *Client) GetSlashCommand(ctx context.Context, cascadeID, name string) (*
 	}
 	c.mu.Unlock()
 
-	res, err := c.slashFlight.do(ctx, key, func(fctx context.Context) (*SlashCommandInfo, error) {
+	res, err := c.slashFlight.Do(ctx, key, func(fctx context.Context) (*SlashCommandInfo, error) {
 		c.mu.Lock()
 		if hit, ok := c.slashCache[key]; ok {
 			cp := *hit
@@ -1635,7 +1635,7 @@ func (c *Client) GetAllCascadeTrajectories(ctx context.Context) (map[string]Traj
 	}
 	c.trajMu.Unlock()
 
-	res, err := c.trajFlight.do(ctx, "all", func(fctx context.Context) (map[string]TrajectorySummary, error) {
+	res, err := c.trajFlight.Do(ctx, "all", func(fctx context.Context) (map[string]TrajectorySummary, error) {
 		c.trajMu.Lock()
 		ttl := c.effectiveTrajTTLLocked()
 		if c.cachedTrajs != nil && time.Since(c.trajsFetched) < ttl {
@@ -1655,7 +1655,7 @@ func (c *Client) GetAllCascadeTrajectories(ctx context.Context) (map[string]Traj
 // GetAllCascadeTrajectoriesFresh bypasses the cached TTL to fetch fresh summaries
 // while still coalescing concurrent fresh requests via singleflight.
 func (c *Client) GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[string]TrajectorySummary, error) {
-	res, err := c.trajFlight.do(ctx, "fresh", func(fctx context.Context) (map[string]TrajectorySummary, error) {
+	res, err := c.trajFlight.Do(ctx, "fresh", func(fctx context.Context) (map[string]TrajectorySummary, error) {
 		return c.fetchAllCascadeTrajectories(fctx)
 	})
 	if err != nil {

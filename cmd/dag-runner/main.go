@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/execauth"
@@ -28,6 +29,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 func main() {
@@ -125,27 +127,35 @@ func main() {
 	if regErr := swarmMgr.LoadAgentRegistry(pluginRoot); regErr != nil {
 		log.Printf("[dag-runner] warning: load agent registry from %q failed: %v", pluginRoot, regErr)
 	}
-	var comlinkBridge *comlinkbridge.Bridge
-	if cbCfg, enabled := comlinkbridge.ConfigFromEnv(); enabled {
-		cb, cbErr := comlinkbridge.Start(context.Background(), cbCfg, swarmMgr)
-		if cbErr != nil {
-			log.Printf("[dag-runner] warning: comlink bridge unavailable (%v); continuing without Comlink federation/escalation", cbErr)
-		} else {
-			comlinkBridge = cb
-			gitRefRemote := strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkGitRemote))
-			log.Printf("[dag-runner] comlink_bridge connected number=%.16s... max_calls=%d owner_escalation=%v git_ref_remote=%q",
-				cb.Number, cb.MaxCalls, cbCfg.OwnerContact != "", gitRefRemote)
-		}
+	wirePlacementPolicyProvider(swarmMgr, dataDir)
+	wtMgr := worktree.NewManager(filepath.Join(pluginDataDir, "worktrees"))
+	bootHygieneCtx, bootHygieneCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	runDaemonBootHygiene(bootHygieneCtx, dataDir, pluginDataDir, wtMgr, swarmMgr, comlinkbridge.DefaultStaleChunkDirMaxAge, 24*time.Hour)
+	bootHygieneCancel()
+
+	lc := newComlinkLifecycle()
+	defer lc.cancel()
+
+	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
+	if brokerErr != nil {
+		log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
 	}
+
 	var closeOnce sync.Once
 	shutdownSwarms := func(reason string) {
 		closeOnce.Do(func() {
 			t0 := time.Now()
-			if comlinkBridge != nil {
-				comlinkBridge.Close()
-			}
-			swarmMgr.FlushDirty()
-			swarmMgr.Close()
+			lc.finishBoot()
+			lc.shutdownWith(func() {
+				if broker != nil {
+					_ = broker.Close()
+				}
+				if wtMgr != nil {
+					_ = wtMgr.Close()
+				}
+				swarmMgr.FlushDirty()
+				swarmMgr.Close()
+			})
 			log.Printf("[dag-runner] swarm_shutdown reason=%s flush_close_ms=%d", reason, time.Since(t0).Milliseconds())
 		})
 	}
@@ -165,7 +175,9 @@ func main() {
 
 	mcpExec := &mcp.Executor{
 		Swarms:                 swarmMgr,
+		BuildBroker:            broker,
 		LS:                     ls,
+		DataDir:                dataDir,
 		Token:                  token,
 		HMACKey:                hmacKey,
 		PreviousToken:          prevToken,
@@ -185,6 +197,10 @@ func main() {
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
 	})
+	if broker != nil {
+		srv.SetBuildBroker(broker)
+	}
+	srv.SetWorktreeManager(wtMgr)
 
 	// Bind strictly to 127.0.0.1 loopback (Antigravity Sidecar security invariant).
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
@@ -212,6 +228,13 @@ func main() {
 	if filepath.Clean(pluginDataDir) != filepath.Clean(dataDir) {
 		writeRuntimeFile(filepath.Join(dataDir, "runtime.json"), rtBytes)
 	}
+
+	// Pre-warm 3072-bit Paillier keys and boot Comlink asynchronously AFTER
+	// net.Listen / SetSidecarURL / writeRuntimeFile so the sidecar serves HTTP immediately
+	// while keeping Comlink fail-closed until connected.
+	go swarm.WarmPaillierKeyPool()
+	cbCfg, cbEnabled := comlinkbridge.ConfigFromEnv()
+	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start)
 
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -275,6 +298,140 @@ func main() {
 	}
 	initiateShutdown("server_closed", 5*time.Second)
 	<-shutdownDone
+}
+
+func wirePlacementPolicyProvider(swarmMgr *swarm.Manager, dataDir string) {
+	if swarmMgr == nil {
+		return
+	}
+	swarmMgr.SetPlacementPolicyProvider(func() string {
+		return mcp.LoadUIPrefs(dataDir).EffectiveMeshPlacementPolicy()
+	})
+}
+
+func newModeAHostCapacityProvider(dataDir string, lc *comlinkLifecycle) buildbroker.HostCapacityProvider {
+	collector := comlinkbridge.NewHostMetricsCollector(comlinkbridge.HostMetricsOptions{
+		DiskPath:               dataDir,
+		DisableDefaultRepoScan: true,
+		GoEnvFn:                func(context.Context) (string, string, string) { return "", "", "" },
+	})
+	return func(ctx context.Context) (buildbroker.HostCapacity, error) {
+		if lc != nil {
+			if capInfo, ok := lc.localCapacity(); ok && capInfo.CPUCores > 0 {
+				return buildbroker.HostCapacity{
+					CPUCores:      capInfo.CPUCores,
+					LoadAvg1m:     float64(capInfo.Load1mMilli) / 1000.0,
+					FreeRAMBytes:  capInfo.MemAvailBytes,
+					TotalRAMBytes: capInfo.MemTotalBytes,
+				}, nil
+			}
+		}
+		snap := collector.Collect(ctx)
+		return buildbroker.HostCapacity{
+			CPUCores:      snap.CPUCores,
+			LoadAvg1m:     float64(snap.Load1mMilli) / 1000.0,
+			FreeRAMBytes:  snap.MemAvailBytes,
+			TotalRAMBytes: snap.MemTotalBytes,
+		}, nil
+	}
+}
+
+func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider) (*buildbroker.Broker, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create buildbroker dataDir: %w", err)
+	}
+	privKey, _, err := buildbroker.LoadOrCreateSigningKey(filepath.Join(dataDir, "build_broker_ed25519.key"))
+	if err != nil {
+		return nil, fmt.Errorf("load/create buildbroker signing key: %w", err)
+	}
+	maxConc := 0
+	if raw := strings.TrimSpace(os.Getenv("NECTERE_BUILD_BROKER_MAX_CONCURRENT")); raw != "" {
+		if n, pErr := strconv.Atoi(raw); pErr == nil && n > 0 {
+			maxConc = n
+		}
+	}
+	return buildbroker.NewBroker(buildbroker.Config{
+		RunnerID:             comlinkbridge.DefaultHostLabel(),
+		SigningKey:           privKey,
+		MaxConcurrent:        maxConc,
+		CacheDBPath:          filepath.Join(dataDir, "build_broker_receipts.db"),
+		HostCapacityProvider: hostCap,
+	})
+}
+
+func collectActiveSwarmIDs(swarmMgr *swarm.Manager) map[string]bool {
+	active := make(map[string]bool)
+	if swarmMgr == nil {
+		return active
+	}
+	for _, sum := range swarmMgr.ListSwarmSummaries() {
+		if sum.Status == swarm.SwarmStatusActive && strings.TrimSpace(sum.SwarmID) != "" {
+			active[sum.SwarmID] = true
+		}
+	}
+	return active
+}
+
+func runDaemonBootHygiene(
+	ctx context.Context,
+	dataDir, pluginDataDir string,
+	wtMgr *worktree.Manager,
+	swarmMgr *swarm.Manager,
+	chunkMaxAge, wtMaxAge time.Duration,
+) (int, *worktree.PruneResult) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if chunkMaxAge <= 0 {
+		chunkMaxAge = comlinkbridge.DefaultStaleChunkDirMaxAge
+	}
+	if wtMaxAge <= 0 {
+		wtMaxAge = 24 * time.Hour
+	}
+
+	sweepDirs := []string{""}
+	seen := map[string]struct{}{filepath.Clean(os.TempDir()): {}}
+	for _, dir := range []string{dataDir, pluginDataDir} {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		clean := filepath.Clean(dir)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		sweepDirs = append(sweepDirs, clean)
+	}
+	totalChunks := 0
+	for _, dir := range sweepDirs {
+		n, err := comlinkbridge.SweepStaleChunkDirs(dir, chunkMaxAge)
+		totalChunks += n
+		if err != nil {
+			log.Printf("[dag-runner] warning: boot chunk sweep dir=%q err=%v", dir, err)
+		}
+	}
+
+	var wtRes *worktree.PruneResult
+	if wtMgr != nil {
+		var wtErr error
+		wtRes, wtErr = wtMgr.PruneOrphanWorktrees(ctx, collectActiveSwarmIDs(swarmMgr), wtMaxAge)
+		if wtErr != nil {
+			log.Printf("[dag-runner] warning: boot orphan worktree gc err=%v", wtErr)
+		}
+	}
+
+	wtPruned, wtMeta, wtEmpty := 0, 0, 0
+	if wtRes != nil {
+		wtPruned = len(wtRes.Pruned)
+		wtMeta = len(wtRes.StaleMetaRemoved)
+		wtEmpty = len(wtRes.EmptyDirsRemoved)
+	}
+	if totalChunks > 0 || wtPruned > 0 || wtMeta > 0 || wtEmpty > 0 {
+		log.Printf("[dag-runner] boot_hygiene swept_chunk_dirs=%d pruned_worktrees=%d stale_meta=%d empty_swarm_dirs=%d",
+			totalChunks, wtPruned, wtMeta, wtEmpty)
+	}
+	return totalChunks, wtRes
 }
 
 func readPreviousRuntime(pluginDataDir, dataDir string) *mcp.RuntimeInfo {
@@ -416,6 +573,125 @@ func nectereEnvCandidatePaths(pluginDataDir, dataDir string) []string {
 		add(filepath.Join(home, ".config", "antigravity", "hub.env"))
 	}
 	return paths
+}
+
+type comlinkLifecycle struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	bridge   *comlinkbridge.Bridge
+	closed   bool
+	bootOnce sync.Once
+	bootDone chan struct{}
+}
+
+func newComlinkLifecycle() *comlinkLifecycle {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &comlinkLifecycle{
+		ctx:      ctx,
+		cancel:   cancel,
+		bootDone: make(chan struct{}),
+	}
+}
+
+func (l *comlinkLifecycle) finishBoot() {
+	l.bootOnce.Do(func() {
+		close(l.bootDone)
+	})
+}
+
+func (l *comlinkLifecycle) startAsync(
+	enabled bool,
+	cfg comlinkbridge.Config,
+	swarmMgr *swarm.Manager,
+	starter func(context.Context, comlinkbridge.Config, *swarm.Manager) (*comlinkbridge.Bridge, error),
+) {
+	if !enabled || starter == nil {
+		l.finishBoot()
+		return
+	}
+	l.mu.Lock()
+	if l.closed || l.ctx.Err() != nil {
+		l.mu.Unlock()
+		l.finishBoot()
+		return
+	}
+	l.mu.Unlock()
+
+	go func() {
+		defer l.finishBoot()
+		cb, cbErr := starter(l.ctx, cfg, swarmMgr)
+		if cbErr != nil {
+			if l.ctx.Err() == nil {
+				log.Printf("[dag-runner] warning: comlink bridge unavailable (%v); continuing without Comlink federation/escalation", cbErr)
+			}
+			return
+		}
+		l.mu.Lock()
+		if l.closed || l.ctx.Err() != nil {
+			l.mu.Unlock()
+			if cb != nil {
+				cb.Close()
+			}
+			return
+		}
+		l.bridge = cb
+		l.mu.Unlock()
+		if cb != nil {
+			gitRefRemote := strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkGitRemote))
+			log.Printf("[dag-runner] comlink_bridge connected number=%.16s... max_calls=%d owner_escalation=%v git_ref_remote=%q",
+				cb.Number, cb.MaxCalls, cfg.OwnerContact != "", gitRefRemote)
+		}
+	}()
+}
+
+func (l *comlinkLifecycle) localCapacity() (comlinkbridge.HostCapacity, bool) {
+	if l == nil {
+		return comlinkbridge.HostCapacity{}, false
+	}
+	l.mu.Lock()
+	var dh *comlinkbridge.InboundDaemonHandler
+	if !l.closed && l.bridge != nil {
+		dh = l.bridge.DaemonHandler
+	}
+	l.mu.Unlock()
+	if dh == nil {
+		return comlinkbridge.HostCapacity{}, false
+	}
+	return dh.LocalCapacity(), true
+}
+
+func (l *comlinkLifecycle) closeBridge() {
+	l.cancel()
+	<-l.bootDone
+	l.mu.Lock()
+	l.closed = true
+	cb := l.bridge
+	l.bridge = nil
+	l.mu.Unlock()
+	if cb != nil {
+		cb.Close()
+	}
+}
+
+func (l *comlinkLifecycle) shutdownWith(swarmFlushAndClose func()) {
+	l.cancel()
+	shutdownParallel(l.closeBridge, swarmFlushAndClose)
+}
+
+func shutdownParallel(fns ...func()) {
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(run func()) {
+			defer wg.Done()
+			run()
+		}(fn)
+	}
+	wg.Wait()
 }
 
 func isSafeNectereEnvKey(k string) bool {

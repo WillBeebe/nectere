@@ -1,13 +1,14 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,16 +18,8 @@ import (
 )
 
 const (
-	// EnvGoalStore selects the Nexum goal store mode:
-	// unset/"default"/"standard"/"v2" keeps v2 GoalStore behavior;
-	// "sharded"/"v3" also opens Nexum v3 ShardedGoalStore.
-	EnvGoalStore = "NECTERE_GOAL_STORE"
-
-	// EnvGoalStoreShards optionally overrides ShardedGoalStoreConfig.ShardCount (1..1024;
-	// 0 or unset uses nex.DefaultShardCount=64).
-	EnvGoalStoreShards = "NECTERE_GOAL_STORE_SHARDS"
-
-	// EnvGoalStoreMaxShardBytes optionally overrides ShardedGoalStoreConfig.MaxShardBytes.
+	EnvGoalStore              = "NECTERE_GOAL_STORE"
+	EnvGoalStoreShards        = "NECTERE_GOAL_STORE_SHARDS"
 	EnvGoalStoreMaxShardBytes = "NECTERE_GOAL_STORE_MAX_SHARD_BYTES"
 
 	GoalStoreDefault = "default"
@@ -35,28 +28,15 @@ const (
 
 // ShardedGoalStoreOptions configures per-swarm or standalone ShardedGoalStore opening.
 type ShardedGoalStoreOptions struct {
-	// Mode optionally selects "default" (v2) or "sharded" (v3); empty defers to NECTERE_GOAL_STORE.
-	Mode string `json:"mode,omitempty"`
-	// Enabled explicitly enables or disables ShardedGoalStore when non-nil (overrides Mode and env).
-	Enabled *bool `json:"enabled,omitempty"`
-	// Backend selects "auto" (default), "sql", "local", or "memory" for standalone OpenShardedGoalStore.
-	Backend string `json:"backend,omitempty"`
-	// Dir sets the encrypted directory for OpenLocalShardedGoalStore.
-	Dir string `json:"dir,omitempty"`
-	// Namespace sets the isolated SQL namespace for OpenSQLShardedGoalStoreWithReadDB.
-	Namespace string `json:"namespace,omitempty"`
-	// SQLDialect, WriteDB, and ReadDB configure OpenSQLShardedGoalStoreWithReadDB when Backend=="sql".
-	SQLDialect nex.SQLDialect `json:"dialect,omitempty"`
-	WriteDB    *sql.DB        `json:"-"`
-	ReadDB     *sql.DB        `json:"-"`
-	// Key is the 32-byte AES-256-GCM key required for local and SQL backends.
-	Key []byte `json:"-"`
-	// Config passes ShardCount, MaxShardBytes, and DisableSync to Nexum.
-	Config nex.ShardedGoalStoreConfig `json:"config,omitempty"`
+	Mode, Backend, Dir, Namespace string
+	Enabled                       *bool
+	SQLDialect                    nex.SQLDialect
+	WriteDB, ReadDB               *sql.DB `json:"-"`
+	Key                           []byte  `json:"-"`
+	Config                        nex.ShardedGoalStoreConfig
 }
 
-// ShardedStoreStats aggregates ShardedGoalStore shard distribution, task lifecycle counts,
-// bounded payload telemetry, Go runtime heap metrics, and Nexum/SQLite cache stats.
+// ShardedStoreStats aggregates ShardedGoalStore shard distribution, task counts, heap metrics, and cache stats.
 type ShardedStoreStats struct {
 	SwarmID         string                    `json:"swarm_id,omitempty"`
 	Enabled         bool                      `json:"enabled"`
@@ -88,7 +68,6 @@ type ShardedStoreStats struct {
 	Raw             nex.ShardedGoalStoreStats `json:"-"`
 }
 
-// NormalizeGoalStoreMode normalizes raw goal-store selector values and fails closed on unknown modes.
 func NormalizeGoalStoreMode(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", GoalStoreDefault, "standard", "v2", "legacy":
@@ -100,60 +79,60 @@ func NormalizeGoalStoreMode(raw string) (string, error) {
 	}
 }
 
-// GoalStoreModeFromEnv reads and validates NECTERE_GOAL_STORE (defaulting to GoalStoreDefault).
-func GoalStoreModeFromEnv() (string, error) {
-	return NormalizeGoalStoreMode(os.Getenv(EnvGoalStore))
-}
+func GoalStoreModeFromEnv() (string, error) { return NormalizeGoalStoreMode(os.Getenv(EnvGoalStore)) }
 
 func resolveShardedGoalStoreEnabled(opts ShardedGoalStoreOptions) (bool, error) {
 	if opts.Enabled != nil {
 		return *opts.Enabled, nil
 	}
-	if strings.TrimSpace(opts.Mode) != "" {
-		mode, err := NormalizeGoalStoreMode(opts.Mode)
-		if err != nil {
-			return false, err
-		}
-		return mode == GoalStoreSharded, nil
-	}
-	mode, err := GoalStoreModeFromEnv()
-	if err != nil {
-		return false, err
-	}
-	return mode == GoalStoreSharded, nil
+	mode, err := NormalizeGoalStoreMode(nonEmpty(opts.Mode, os.Getenv(EnvGoalStore)))
+	return mode == GoalStoreSharded, err
 }
 
 func resolveShardedGoalStoreConfig(cfg nex.ShardedGoalStoreConfig) (nex.ShardedGoalStoreConfig, error) {
 	out := cfg
-	if out.ShardCount == 0 {
-		if raw := strings.TrimSpace(os.Getenv(EnvGoalStoreShards)); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nex.ShardedGoalStoreConfig{}, fmt.Errorf("invalid %s=%q: %w", EnvGoalStoreShards, raw, err)
+	for _, b := range []struct {
+		env, label string
+		dst        *int
+		lo, hi     int
+	}{
+		{EnvGoalStoreShards, "shard count", &out.ShardCount, nex.MinShardCount, nex.MaxShardCount},
+		{EnvGoalStoreMaxShardBytes, "max shard bytes", &out.MaxShardBytes, nex.MinAllowedShardBytes, nex.MaxAllowedShardBytes},
+	} {
+		if *b.dst == 0 {
+			if raw := strings.TrimSpace(os.Getenv(b.env)); raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil {
+					return nex.ShardedGoalStoreConfig{}, fmt.Errorf("invalid %s=%q: %w", b.env, raw, err)
+				}
+				*b.dst = n
 			}
-			out.ShardCount = n
 		}
-	}
-	if out.MaxShardBytes == 0 {
-		if raw := strings.TrimSpace(os.Getenv(EnvGoalStoreMaxShardBytes)); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nex.ShardedGoalStoreConfig{}, fmt.Errorf("invalid %s=%q: %w", EnvGoalStoreMaxShardBytes, raw, err)
-			}
-			out.MaxShardBytes = n
+		if *b.dst != 0 && (*b.dst < b.lo || *b.dst > b.hi) {
+			return nex.ShardedGoalStoreConfig{}, fmt.Errorf("%w: %s %d outside [%d,%d]", nex.ErrInvalidShardConfig, b.label, *b.dst, b.lo, b.hi)
 		}
-	}
-	if out.ShardCount != 0 && (out.ShardCount < nex.MinShardCount || out.ShardCount > nex.MaxShardCount) {
-		return nex.ShardedGoalStoreConfig{}, fmt.Errorf("%w: shard count %d outside [%d,%d]", nex.ErrInvalidShardConfig, out.ShardCount, nex.MinShardCount, nex.MaxShardCount)
-	}
-	if out.MaxShardBytes != 0 && (out.MaxShardBytes < nex.MinAllowedShardBytes || out.MaxShardBytes > nex.MaxAllowedShardBytes) {
-		return nex.ShardedGoalStoreConfig{}, fmt.Errorf("%w: max shard bytes %d outside [%d,%d]", nex.ErrInvalidShardConfig, out.MaxShardBytes, nex.MinAllowedShardBytes, nex.MaxAllowedShardBytes)
 	}
 	return out, nil
 }
 
-// ShardedGoalStore wraps *nex.ShardedGoalStore with Nectere lifecycle, lease management,
-// TaskSpec batch adaptation, and heap/cache telemetry.
+func resolveShardedGoalOpts(opts ShardedGoalStoreOptions) (bool, nex.ShardedGoalStoreConfig, error) {
+	useSharded, err := resolveShardedGoalStoreEnabled(opts)
+	if err != nil || !useSharded {
+		return false, nex.ShardedGoalStoreConfig{}, err
+	}
+	cfg, err := resolveShardedGoalStoreConfig(opts.Config)
+	return true, cfg, err
+}
+
+func openSQLShardedStore(writeDB, readDB *sql.DB, dialect nex.SQLDialect, ns string, key []byte, cfg nex.ShardedGoalStoreConfig) (*nex.ShardedGoalStore, error) {
+	if readDB == writeDB {
+		readDB = nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return nex.OpenSQLShardedGoalStoreWithReadDB(ctx, writeDB, readDB, cmp.Or(dialect, nex.SQLDialectSQLite), ns, key, cfg)
+}
+
 type ShardedGoalStore struct {
 	mu      sync.RWMutex
 	raw     *nex.ShardedGoalStore
@@ -162,190 +141,104 @@ type ShardedGoalStore struct {
 	closed  bool
 }
 
-// WrapShardedGoalStore wraps an existing *nex.ShardedGoalStore without owning any DB lease.
 func WrapShardedGoalStore(raw *nex.ShardedGoalStore, backendName string) *ShardedGoalStore {
 	if raw == nil {
 		return nil
 	}
-	if strings.TrimSpace(backendName) == "" {
-		backendName = "custom"
-	}
-	return &ShardedGoalStore{
-		raw:     raw,
-		backend: backendName,
-	}
+	return &ShardedGoalStore{raw: raw, backend: nonEmpty(strings.TrimSpace(backendName), "custom")}
 }
 
-// OpenShardedGoalStore opens a standalone ShardedGoalStore over SQL (WriteDB/ReadDB),
-// encrypted local directory, or memory according to opts.
 func OpenShardedGoalStore(opts ShardedGoalStoreOptions) (*ShardedGoalStore, error) {
 	cfg, err := resolveShardedGoalStoreConfig(opts.Config)
 	if err != nil {
 		return nil, err
 	}
-	backendKind := strings.ToLower(strings.TrimSpace(opts.Backend))
-	if backendKind == "" || backendKind == "auto" {
-		switch {
-		case opts.WriteDB != nil:
-			backendKind = "sql"
-		case strings.TrimSpace(opts.Dir) != "":
-			backendKind = "local"
-		default:
-			backendKind = "memory"
+	kind := strings.ToLower(strings.TrimSpace(opts.Backend))
+	if kind == "" || kind == "auto" {
+		if opts.WriteDB != nil {
+			kind = "sql"
+		} else if strings.TrimSpace(opts.Dir) != "" {
+			kind = "local"
+		} else {
+			kind = "memory"
 		}
 	}
-
-	switch backendKind {
-	case "memory":
+	if kind == "memory" {
 		raw, err := nex.OpenMemoryShardedGoalStore(cfg)
-		if err != nil {
-			return nil, err
-		}
-		return &ShardedGoalStore{raw: raw, backend: "memory"}, nil
-
-	case "local":
+		return &ShardedGoalStore{raw: raw, backend: "memory"}, err
+	}
+	if (kind != "local" && kind != "sql") || len(opts.Key) != 32 {
+		return nil, fmt.Errorf("%w: invalid backend %q or missing 32-byte Key", nex.ErrInvalidShardConfig, opts.Backend)
+	}
+	if kind == "local" {
 		if strings.TrimSpace(opts.Dir) == "" {
 			return nil, fmt.Errorf("%w: local ShardedGoalStore requires non-empty Dir", nex.ErrInvalidShardConfig)
 		}
-		if len(opts.Key) != 32 {
-			return nil, fmt.Errorf("%w: local ShardedGoalStore requires 32-byte Key", nex.ErrInvalidShardConfig)
-		}
 		raw, err := nex.OpenLocalShardedGoalStore(opts.Dir, opts.Key, cfg)
-		if err != nil {
-			return nil, err
-		}
-		return &ShardedGoalStore{raw: raw, backend: "local"}, nil
-
-	case "sql":
-		if opts.WriteDB == nil {
-			return nil, fmt.Errorf("%w: sql ShardedGoalStore requires non-nil WriteDB", nex.ErrInvalidShardConfig)
-		}
-		if len(opts.Key) != 32 {
-			return nil, fmt.Errorf("%w: sql ShardedGoalStore requires 32-byte Key", nex.ErrInvalidShardConfig)
-		}
-		dialect := opts.SQLDialect
-		if dialect == "" {
-			dialect = nex.SQLDialectSQLite
-		}
-		ns := strings.TrimSpace(opts.Namespace)
-		if ns == "" {
-			ns = "nectere:sharded_goals"
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		raw, err := nex.OpenSQLShardedGoalStoreWithReadDB(ctx, opts.WriteDB, opts.ReadDB, dialect, ns, opts.Key, cfg)
-		if err != nil {
-			return nil, err
-		}
-		return &ShardedGoalStore{raw: raw, backend: "sql:" + string(dialect)}, nil
-
-	default:
-		return nil, fmt.Errorf("%w: unsupported ShardedGoalStore backend %q", nex.ErrInvalidShardConfig, opts.Backend)
+		return &ShardedGoalStore{raw: raw, backend: "local"}, err
 	}
+	if opts.WriteDB == nil {
+		return nil, fmt.Errorf("%w: sql ShardedGoalStore requires non-nil WriteDB", nex.ErrInvalidShardConfig)
+	}
+	dialect := cmp.Or(opts.SQLDialect, nex.SQLDialectSQLite)
+	raw, err := openSQLShardedStore(opts.WriteDB, opts.ReadDB, dialect, nonEmpty(strings.TrimSpace(opts.Namespace), "nectere:sharded_goals"), opts.Key, cfg)
+	return &ShardedGoalStore{raw: raw, backend: "sql:" + string(dialect)}, err
 }
 
-// OpenSwarmShardedGoalStore opens a per-swarm ShardedGoalStore using the swarm's StoreBackend
-// (SQLite/Postgres via OpenSQLShardedGoalStoreWithReadDB, or local AEAD via OpenLocalShardedGoalStore).
 func OpenSwarmShardedGoalStore(swarmID, swarmDir string, backend StoreBackend, vaultKey []byte, opts ShardedGoalStoreOptions) (*ShardedGoalStore, error) {
-	cfg, err := resolveShardedGoalStoreConfig(opts.Config)
-	if err != nil {
-		return nil, err
-	}
 	if strings.TrimSpace(swarmID) == "" {
 		return nil, errors.New("OpenSwarmShardedGoalStore: empty swarmID")
 	}
-
-	// Respect explicit non-auto backend overrides cleanly.
-	switch strings.ToLower(strings.TrimSpace(opts.Backend)) {
-	case "memory":
-		return OpenShardedGoalStore(ShardedGoalStoreOptions{Backend: "memory", Config: cfg})
-	case "local":
-		dir := opts.Dir
-		if strings.TrimSpace(dir) == "" {
-			dir = filepath.Join(swarmDir, "nexum", "sharded_goals")
+	openLocal := func(base string, key []byte) (*ShardedGoalStore, error) {
+		dir := strings.TrimSpace(opts.Dir)
+		if dir == "" {
+			dir = filepath.Join(cmp.Or(base, swarmDir), "nexum", "sharded_goals")
+			if base != "" {
+				dir = filepath.Join(base, swarmID, "nexum", "sharded_goals")
+			}
 		}
-		key := opts.Key
 		if len(key) == 0 {
 			key = vaultKey
 		}
-		return OpenShardedGoalStore(ShardedGoalStoreOptions{Backend: "local", Dir: dir, Key: key, Config: cfg})
+		return OpenShardedGoalStore(ShardedGoalStoreOptions{Backend: "local", Dir: dir, Key: key, Config: opts.Config})
 	}
-
-	// Resolve SQL vs Local through the live StoreBackend when available.
-	if ab, ok := backend.(*autoDetectStoreBackend); ok && ab != nil {
-		mode, mErr := resolveSwarmBackendMode(filepath.Join(ab.baseDir, swarmID), ab.defaultMode)
-		if mErr != nil {
-			return nil, mErr
-		}
-		if mode == StoreBackendLocal {
-			dir := opts.Dir
-			if strings.TrimSpace(dir) == "" {
-				dir = filepath.Join(ab.baseDir, swarmID, "nexum", "sharded_goals")
-			}
-			return OpenShardedGoalStore(ShardedGoalStoreOptions{Backend: "local", Dir: dir, Key: ab.vaultKey, Config: cfg})
-		}
-		sb, sErr := ab.ensureSQLiteBackend()
-		if sErr != nil {
-			return nil, sErr
-		}
-		backend = sb
+	switch strings.ToLower(strings.TrimSpace(opts.Backend)) {
+	case "memory":
+		return OpenShardedGoalStore(ShardedGoalStoreOptions{Backend: "memory", Config: opts.Config})
+	case "local":
+		return openLocal("", opts.Key)
 	}
-
-	if sb, ok := backend.(*SQLStoreBackend); ok && sb != nil {
+	_, sb, lb, err := resolveConcreteBackend(backend, "", swarmID)
+	if err != nil {
+		return nil, err
+	}
+	if sb != nil {
 		cleanID := sanitizeSQLNamespacePrefix(swarmID)
 		if cleanID == "" {
 			return nil, fmt.Errorf("invalid swarmID %q for SQL ShardedGoalStore", swarmID)
+		}
+		cfg, cfgErr := resolveShardedGoalStoreConfig(opts.Config)
+		if cfgErr != nil {
+			return nil, cfgErr
 		}
 		lease, lErr := sb.AcquireSwarmDB(swarmID, 0)
 		if lErr != nil {
 			return nil, lErr
 		}
-		writeDB := lease.WriteDB()
-		readDB := lease.ReadDB()
-		var nexReadDB *sql.DB
-		if readDB != nil && readDB != writeDB {
-			nexReadDB = readDB
-		}
-		ns := strings.TrimSpace(opts.Namespace)
-		if ns == "" {
-			ns = cleanID + ":sharded_goals"
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		raw, oErr := nex.OpenSQLShardedGoalStoreWithReadDB(ctx, writeDB, nexReadDB, sb.dialect, ns, sb.vaultKey, cfg)
+		raw, oErr := openSQLShardedStore(lease.WriteDB(), lease.ReadDB(), sb.dialect, nonEmpty(strings.TrimSpace(opts.Namespace), cleanID+":sharded_goals"), sb.vaultKey, cfg)
 		if oErr != nil {
 			_ = lease.Release()
 			return nil, oErr
 		}
-		return &ShardedGoalStore{
-			raw:     raw,
-			backend: "sql:" + string(sb.dialect),
-			lease:   lease,
-		}, nil
+		return &ShardedGoalStore{raw: raw, backend: "sql:" + string(sb.dialect), lease: lease}, nil
 	}
-
-	if lb, ok := backend.(*LocalEncryptedBackend); ok && lb != nil {
-		dir := opts.Dir
-		if strings.TrimSpace(dir) == "" {
-			dir = filepath.Join(lb.baseDir, swarmID, "nexum", "sharded_goals")
-		}
-		return OpenShardedGoalStore(ShardedGoalStoreOptions{
-			Backend: "local",
-			Dir:     dir,
-			Key:     lb.vaultKey,
-			Config:  cfg,
-		})
+	if lb != nil {
+		return openLocal(lb.baseDir, lb.vaultKey)
 	}
-
 	if strings.TrimSpace(swarmDir) == "" || len(vaultKey) != 32 {
 		return nil, fmt.Errorf("%w: cannot open ShardedGoalStore for swarm %q without StoreBackend or swarmDir+vaultKey", nex.ErrInvalidShardConfig, swarmID)
 	}
-	return OpenShardedGoalStore(ShardedGoalStoreOptions{
-		Backend: "local",
-		Dir:     filepath.Join(swarmDir, "nexum", "sharded_goals"),
-		Key:     vaultKey,
-		Config:  cfg,
-	})
+	return openLocal("", vaultKey)
 }
 
 func (s *ShardedGoalStore) activeRaw() (*nex.ShardedGoalStore, error) {
@@ -359,21 +252,33 @@ func (s *ShardedGoalStore) activeRaw() (*nex.ShardedGoalStore, error) {
 	}
 	return s.raw, nil
 }
-
-// Raw returns the underlying *nex.ShardedGoalStore (or nil if closed).
-func (s *ShardedGoalStore) Raw() *nex.ShardedGoalStore {
-	if s == nil {
-		return nil
+func withRawErr1[A any](s *ShardedGoalStore, fn func(*nex.ShardedGoalStore, A) error, a A) error {
+	raw, err := s.activeRaw()
+	if err != nil {
+		return err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed {
-		return nil
+	return fn(raw, a)
+}
+func withRaw1[A, R any](s *ShardedGoalStore, fn func(*nex.ShardedGoalStore, A) (R, error), a A) (R, error) {
+	raw, err := s.activeRaw()
+	if err != nil {
+		var zero R
+		return zero, err
 	}
-	return s.raw
+	return fn(raw, a)
+}
+func withRawVal[R any](s *ShardedGoalStore, fn func(*nex.ShardedGoalStore) R) R {
+	raw, err := s.activeRaw()
+	if err != nil {
+		var zero R
+		return zero
+	}
+	return fn(raw)
 }
 
-// Backend returns the backend label ("memory", "local", "sql:sqlite", "sql:postgres", etc.).
+func (s *ShardedGoalStore) Raw() *nex.ShardedGoalStore {
+	return withRawVal(s, func(r *nex.ShardedGoalStore) *nex.ShardedGoalStore { return r })
+}
 func (s *ShardedGoalStore) Backend() string {
 	if s == nil {
 		return ""
@@ -382,31 +287,15 @@ func (s *ShardedGoalStore) Backend() string {
 	defer s.mu.RUnlock()
 	return s.backend
 }
-
-// PutTask inserts a single ShardedTask into its deterministic shard.
-func (s *ShardedGoalStore) PutTask(task nex.ShardedTask) error {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return err
-	}
-	return raw.PutTask(task)
+func (s *ShardedGoalStore) PutTask(t nex.ShardedTask) error {
+	return withRawErr1(s, (*nex.ShardedGoalStore).PutTask, t)
 }
-
-// PutSpec adapts spec via nex.ShardedTaskFromSpec and inserts it into its shard.
 func (s *ShardedGoalStore) PutSpec(spec nex.TaskSpec) error {
 	return s.PutTask(nex.ShardedTaskFromSpec(spec))
 }
-
-// PutTasksBatch atomically appends a batch of ShardedTasks across their SHA-256 shards.
-func (s *ShardedGoalStore) PutTasksBatch(tasks []nex.ShardedTask) error {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return err
-	}
-	return raw.PutTasksBatch(tasks)
+func (s *ShardedGoalStore) PutTasksBatch(t []nex.ShardedTask) error {
+	return withRawErr1(s, (*nex.ShardedGoalStore).PutTasksBatch, t)
 }
-
-// PutSpecsBatch adapts all TaskSpecs via nex.ShardedTaskFromSpec and atomically appends them.
 func (s *ShardedGoalStore) PutSpecsBatch(specs []nex.TaskSpec) error {
 	if len(specs) == 0 {
 		return nil
@@ -417,8 +306,6 @@ func (s *ShardedGoalStore) PutSpecsBatch(specs []nex.TaskSpec) error {
 	}
 	return s.PutTasksBatch(tasks)
 }
-
-// ReadyDequeue pops one ready task in O(1) amortized time and persists its dequeued marker.
 func (s *ShardedGoalStore) ReadyDequeue() (nex.ShardedTask, bool, error) {
 	raw, err := s.activeRaw()
 	if err != nil {
@@ -426,17 +313,9 @@ func (s *ShardedGoalStore) ReadyDequeue() (nex.ShardedTask, bool, error) {
 	}
 	return raw.ReadyDequeue()
 }
-
-// ReadyBatch pops up to n ready tasks in O(1) amortized time per task across touched shards.
 func (s *ShardedGoalStore) ReadyBatch(n int) ([]nex.ShardedTask, error) {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return nil, err
-	}
-	return raw.ReadyBatch(n)
+	return withRaw1(s, (*nex.ShardedGoalStore).ReadyBatch, n)
 }
-
-// CompleteTask completes taskID with outcome and resultDigest and returns newly unlocked task IDs.
 func (s *ShardedGoalStore) CompleteTask(taskID string, outcome nex.TaskOutcome, resultDigest string) ([]string, error) {
 	raw, err := s.activeRaw()
 	if err != nil {
@@ -444,53 +323,21 @@ func (s *ShardedGoalStore) CompleteTask(taskID string, outcome nex.TaskOutcome, 
 	}
 	return raw.CompleteTask(taskID, outcome, resultDigest)
 }
-
-// CompleteTasksBatch atomically completes a batch of tasks across touched shards and propagates readiness.
-func (s *ShardedGoalStore) CompleteTasksBatch(completions []nex.ShardedTaskCompletion) ([]string, error) {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return nil, err
-	}
-	return raw.CompleteTasksBatch(completions)
+func (s *ShardedGoalStore) CompleteTasksBatch(c []nex.ShardedTaskCompletion) ([]string, error) {
+	return withRaw1(s, (*nex.ShardedGoalStore).CompleteTasksBatch, c)
 }
-
-// GetTask returns a detached copy of taskID in O(1).
-func (s *ShardedGoalStore) GetTask(taskID string) (nex.ShardedTask, error) {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return nex.ShardedTask{}, err
-	}
-	return raw.GetTask(taskID)
+func (s *ShardedGoalStore) GetTask(id string) (nex.ShardedTask, error) {
+	return withRaw1(s, (*nex.ShardedGoalStore).GetTask, id)
 }
-
-// ReadShard cold-reads all tasks stored in shard (using lock-free readDB on SQL backends).
-func (s *ShardedGoalStore) ReadShard(shard int) ([]nex.ShardedTask, error) {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return nil, err
-	}
-	return raw.ReadShard(shard)
+func (s *ShardedGoalStore) ReadShard(sh int) ([]nex.ShardedTask, error) {
+	return withRaw1(s, (*nex.ShardedGoalStore).ReadShard, sh)
 }
-
-// ReadyCount returns the exact count of ready tasks in O(1).
-func (s *ShardedGoalStore) ReadyCount() int {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return 0
-	}
-	return raw.ReadyCount()
+func (s *ShardedGoalStore) ReadyCount() int { return withRawVal(s, (*nex.ShardedGoalStore).ReadyCount) }
+func (s *ShardedGoalStore) TaskCount() int  { return withRawVal(s, (*nex.ShardedGoalStore).TaskCount) }
+func (s *ShardedGoalStore) ShardCount() int { return withRawVal(s, (*nex.ShardedGoalStore).ShardCount) }
+func (s *ShardedGoalStore) CompactShard(sh int) error {
+	return withRawErr1(s, (*nex.ShardedGoalStore).CompactShard, sh)
 }
-
-// TaskCount returns the total number of tasks in O(1).
-func (s *ShardedGoalStore) TaskCount() int {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return 0
-	}
-	return raw.TaskCount()
-}
-
-// InDegree returns the current unsatisfied dependency count for taskID in O(1).
 func (s *ShardedGoalStore) InDegree(taskID string) (int, bool) {
 	raw, err := s.activeRaw()
 	if err != nil {
@@ -498,35 +345,9 @@ func (s *ShardedGoalStore) InDegree(taskID string) (int, bool) {
 	}
 	return raw.InDegree(taskID)
 }
-
-// ShardCount returns the configured shard count.
-func (s *ShardedGoalStore) ShardCount() int {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return 0
-	}
-	return raw.ShardCount()
+func (s *ShardedGoalStore) ShardForTask(id string) int {
+	return withRawVal(s, func(r *nex.ShardedGoalStore) int { return r.ShardForTask(id) })
 }
-
-// ShardForTask returns the deterministic SHA-256 shard index for taskID.
-func (s *ShardedGoalStore) ShardForTask(taskID string) int {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return 0
-	}
-	return raw.ShardForTask(taskID)
-}
-
-// CompactShard compacts one shard's append-only log into a bounded snapshot.
-func (s *ShardedGoalStore) CompactShard(shard int) error {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return err
-	}
-	return raw.CompactShard(shard)
-}
-
-// CompactAll compacts all shards in parallel.
 func (s *ShardedGoalStore) CompactAll() error {
 	raw, err := s.activeRaw()
 	if err != nil {
@@ -534,33 +355,19 @@ func (s *ShardedGoalStore) CompactAll() error {
 	}
 	return raw.CompactAll()
 }
-
-// SetReadDB configures an optional lock-free read-only SQL pool on SQL-backed stores.
 func (s *ShardedGoalStore) SetReadDB(readDB *sql.DB) {
-	raw, err := s.activeRaw()
-	if err != nil {
-		return
+	if raw, err := s.activeRaw(); err == nil {
+		raw.SetReadDB(readDB)
 	}
-	raw.SetReadDB(readDB)
 }
-
-// Reopen opens a fresh cold ShardedGoalStore instance backed by the same storage.
 func (s *ShardedGoalStore) Reopen() (*ShardedGoalStore, error) {
 	raw, err := s.activeRaw()
 	if err != nil {
 		return nil, err
 	}
 	reopened, err := raw.Reopen()
-	if err != nil {
-		return nil, err
-	}
-	return &ShardedGoalStore{
-		raw:     reopened,
-		backend: s.Backend(),
-	}, nil
+	return &ShardedGoalStore{raw: reopened, backend: s.Backend()}, err
 }
-
-// Close closes the underlying ShardedGoalStore and releases any owned SwarmDBLease.
 func (s *ShardedGoalStore) Close() error {
 	if s == nil {
 		return nil
@@ -571,120 +378,70 @@ func (s *ShardedGoalStore) Close() error {
 		return nil
 	}
 	s.closed = true
-	raw := s.raw
-	lease := s.lease
+	raw, lease := s.raw, s.lease
 	s.lease = nil
 	s.mu.Unlock()
-
 	var firstErr error
 	if raw != nil {
 		firstErr = raw.Close()
 	}
 	if lease != nil {
-		if lErr := lease.Release(); lErr != nil && firstErr == nil {
-			firstErr = lErr
-		}
+		firstErr = cmp.Or(firstErr, lease.Release())
 	}
 	return firstErr
 }
 
-// Stats returns ShardedStoreStats including shard sizes, task counts, and Go heap/cache metrics.
 func (s *ShardedGoalStore) Stats(swarmID string) ShardedStoreStats {
 	return s.StatsWithStores(swarmID, nil, nil)
 }
 
-// StatsWithStores returns ShardedStoreStats enriched with NexumStores cache and SQLite page-cache stats.
 func (s *ShardedGoalStore) StatsWithStores(swarmID string, stores *NexumStores, lease *SwarmDBLease) ShardedStoreStats {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-
-	out := ShardedStoreStats{
-		SwarmID:        swarmID,
-		HeapAllocBytes: ms.HeapAlloc,
-		HeapInuseBytes: ms.HeapInuse,
-		HeapSysBytes:   ms.HeapSys,
-		HeapObjects:    ms.HeapObjects,
+	var heapAlloc, unusedB, freeB, releasedB, heapObjs uint64
+	samples := [5]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/unused:bytes"}, {Name: "/memory/classes/heap/free:bytes"}, {Name: "/memory/classes/heap/released:bytes"}, {Name: "/gc/heap/objects:objects"}}
+	metrics.Read(samples[:])
+	for i, dst := range [5]*uint64{&heapAlloc, &unusedB, &freeB, &releasedB, &heapObjs} {
+		if samples[i].Value.Kind() == metrics.KindUint64 {
+			*dst = samples[i].Value.Uint64()
+		}
 	}
-
+	out := ShardedStoreStats{SwarmID: swarmID, HeapAllocBytes: heapAlloc, HeapInuseBytes: heapAlloc + unusedB, HeapSysBytes: heapAlloc + unusedB + freeB + releasedB, HeapObjects: heapObjs}
 	var raw *nex.ShardedGoalStore
 	var backendName string
 	if s != nil {
 		s.mu.RLock()
 		if !s.closed {
-			raw = s.raw
-			backendName = s.backend
-			if lease == nil {
-				lease = s.lease
-			}
+			raw, backendName, lease = s.raw, s.backend, cmp.Or(lease, s.lease)
 		}
 		s.mu.RUnlock()
 	} else if stores != nil {
 		raw = stores.ShardedGoals
 	}
-
 	if raw != nil {
 		st := raw.Stats()
-		out.Enabled = true
-		out.Backend = backendName
-		out.ShardCount = st.ShardCount
-		out.MaxShardBytes = st.MaxShardBytes
-		out.TotalShardBytes = st.TotalShardBytes
-		out.AvgShardBytes = st.AvgShardBytes
-		out.TotalTasks = st.TotalTasks
-		out.PendingTasks = st.PendingTasks
-		out.ReadyTasks = st.ReadyTasks
-		out.DequeuedTasks = st.DequeuedTasks
-		out.CompletedTasks = st.CompletedTasks
-		out.LogAppends = st.LogAppends
-		out.Compactions = st.Compactions
-		out.ReadOps = st.ReadOps
-		out.WriteOps = st.WriteOps
-		out.PerShardTasks = st.PerShardTasks
-		out.PerShardBytes = st.PerShardBytes
-		out.CacheBytes = st.TotalShardBytes
-		out.CacheEntries = int64(st.TotalTasks)
-		out.Raw = st
+		out.Enabled, out.Backend, out.Raw = true, backendName, st
+		out.ShardCount, out.MaxShardBytes, out.TotalShardBytes, out.AvgShardBytes = st.ShardCount, st.MaxShardBytes, st.TotalShardBytes, st.AvgShardBytes
+		out.TotalTasks, out.PendingTasks, out.ReadyTasks, out.DequeuedTasks, out.CompletedTasks = st.TotalTasks, st.PendingTasks, st.ReadyTasks, st.DequeuedTasks, st.CompletedTasks
+		out.LogAppends, out.Compactions, out.ReadOps, out.WriteOps = st.LogAppends, st.Compactions, st.ReadOps, st.WriteOps
+		out.PerShardTasks, out.PerShardBytes, out.CacheBytes, out.CacheEntries = st.PerShardTasks, st.PerShardBytes, st.TotalShardBytes, int64(st.TotalTasks)
 	}
-
 	if stores != nil {
 		stStats := stores.StatsWithLeaseCached(swarmID, lease)
-		out.StoreCacheBytes = stStats.Total.CacheBytes
-		out.CacheBytes += stStats.Total.CacheBytes
-		out.CacheEntries += stStats.Total.CacheEntries
-		out.SQLitePageBytes = stStats.SQLitePageCacheBytes
-		out.SQLiteCapBytes = stStats.SQLiteCacheCapBytes
+		out.StoreCacheBytes, out.CacheBytes, out.CacheEntries = stStats.Total.CacheBytes, out.CacheBytes+stStats.Total.CacheBytes, out.CacheEntries+stStats.Total.CacheEntries
+		out.SQLitePageBytes, out.SQLiteCapBytes = stStats.SQLitePageCacheBytes, stStats.SQLiteCacheCapBytes
 	} else if lease != nil {
-		estBytes, capBytes, _ := lease.CachedPageCacheStats()
-		out.SQLitePageBytes = estBytes
-		out.SQLiteCapBytes = capBytes
+		out.SQLitePageBytes, out.SQLiteCapBytes, _ = lease.CachedPageCacheStats()
 	}
 	return out
 }
 
-// ShardedStats returns ShardedStoreStats for this NexumStores bundle.
 func (ns *NexumStores) ShardedStats(swarmID string) ShardedStoreStats {
-	if ns == nil || ns.ShardedGoals == nil {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		st := ShardedStoreStats{
-			SwarmID:        swarmID,
-			HeapAllocBytes: ms.HeapAlloc,
-			HeapInuseBytes: ms.HeapInuse,
-			HeapSysBytes:   ms.HeapSys,
-			HeapObjects:    ms.HeapObjects,
-		}
-		if ns != nil {
-			s := ns.Stats(swarmID)
-			st.StoreCacheBytes = s.Total.CacheBytes
-			st.CacheBytes = s.Total.CacheBytes
-			st.CacheEntries = s.Total.CacheEntries
-		}
-		return st
+	var wrapped *ShardedGoalStore
+	if ns != nil && ns.ShardedGoals != nil {
+		wrapped = WrapShardedGoalStore(ns.ShardedGoals, "attached")
 	}
-	return WrapShardedGoalStore(ns.ShardedGoals, "attached").StatsWithStores(swarmID, ns, nil)
+	return wrapped.StatsWithStores(swarmID, ns, nil)
 }
 
-// SwarmShardedStats returns ShardedStoreStats for swarmID (including resident Nexum and SQLite cache telemetry).
 func (m *Manager) SwarmShardedStats(swarmID string) (ShardedStoreStats, error) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
@@ -695,33 +452,12 @@ func (m *Manager) SwarmShardedStats(swarmID string) (ShardedStoreStats, error) {
 		return ShardedStoreStats{}, err
 	}
 	defer releaseStores()
-
 	ls.storesMu.Lock()
 	lease := ls.storesLease
 	ls.storesMu.Unlock()
-
-	if stores.ShardedGoals == nil {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		s := stores.StatsWithLeaseCached(swarmID, lease)
-		return ShardedStoreStats{
-			SwarmID:         swarmID,
-			Enabled:         false,
-			HeapAllocBytes:  ms.HeapAlloc,
-			HeapInuseBytes:  ms.HeapInuse,
-			HeapSysBytes:    ms.HeapSys,
-			HeapObjects:     ms.HeapObjects,
-			StoreCacheBytes: s.Total.CacheBytes,
-			CacheBytes:      s.Total.CacheBytes,
-			CacheEntries:    s.Total.CacheEntries,
-			SQLitePageBytes: s.SQLitePageCacheBytes,
-			SQLiteCapBytes:  s.SQLiteCacheCapBytes,
-		}, nil
-	}
 	return WrapShardedGoalStore(stores.ShardedGoals, "swarm").StatsWithStores(swarmID, stores, lease), nil
 }
 
-// OpenSwarmShardedGoalStore opens a ShardedGoalStore bound to swarmID's Manager backend and vault key.
 func (m *Manager) OpenSwarmShardedGoalStore(swarmID string, opts ShardedGoalStoreOptions) (*ShardedGoalStore, error) {
 	if m == nil {
 		return nil, errors.New("OpenSwarmShardedGoalStore: nil manager")

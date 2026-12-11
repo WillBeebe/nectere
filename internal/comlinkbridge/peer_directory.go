@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -440,7 +442,7 @@ func (f *FederationBridge) UpsertWhoisResult(res WhoisResult) error {
 }
 
 func (f *FederationBridge) storePeerProfileRecord(peerNumber string, rec *peerProfileRecord) error {
-	f.mu.Lock()
+	f.mu.lockInternal()
 	if f.peerProfiles == nil {
 		f.peerProfiles = make(map[string]*peerProfileRecord)
 	}
@@ -455,11 +457,254 @@ func (f *FederationBridge) storePeerProfileRecord(peerNumber string, rec *peerPr
 	}
 	cb := f.hooks.OnPeerProfile
 	snap := clonePeerProfileSnapshot(f.peerProfiles[peerNumber])
-	f.mu.Unlock()
+	f.publishPeerDirSnapshotLocked()
+	f.mu.unlockInternal()
 	if cb != nil && (snap.Profile.Name != "" || snap.Profile.Bio != "") {
 		cb(context.Background(), peerNumber, snap.Profile, snap.Verified)
 	}
 	return nil
+}
+
+// peerDirCircuitEntry is an immutable, pre-cloned directory + routing view for one peer.
+// Stored inside peerDirectorySnapshot and published via atomic.Pointer for lock-free reads.
+type peerDirCircuitEntry struct {
+	peerNumber          string
+	peerShortID         string
+	hasCircuit          bool
+	hasProfile          bool
+	peerPubID           string
+	state               CircuitState
+	online              bool
+	protoVersion        int
+	helloVerified       bool
+	inbound             bool
+	callID              string
+	dualLanePeer        bool
+	dualLaneActive      bool
+	bulkCallID          string
+	streamCount         int
+	queuedCount         int
+	allowedParent       bool
+	allowedWorker       bool
+	workspacePeer       bool
+	allowedOutbound     bool
+	acceptsSelfKnown    bool
+	acceptsSelf         bool
+	supportsAgreementV3 bool
+	baseCapacity        HostCapacity
+	reservations        []virtualSlotReservation
+	profile             PeerProfileSnapshot
+
+	// Pre-scored baseline for default zero-filter queries (valid when no reservations apply
+	// and baseCapacity.UpdatedAt is within query MaxStaleness).
+	defaultScored   bool
+	defaultEligible bool
+	defaultReason   string
+	defaultScore    int64
+}
+
+// peerDirectorySnapshot is an immutable snapshot of FederationBridge peer directory and
+// host routing metadata, read lock-free via atomic.Pointer without contending on f.mu.
+type peerDirectorySnapshot struct {
+	muGen         uint64
+	closed        bool
+	selfNumber    string
+	hostLabel     string
+	dualLane      bool
+	maxCalls      int
+	localCapFn    func() HostCapacity
+	client        *Client
+	entries       []peerDirCircuitEntry
+	profilesByID  map[string]PeerProfileSnapshot
+	onlineWSPeers int
+}
+
+func clonePeerProfileValue(p PeerProfileSnapshot) PeerProfileSnapshot {
+	p.OwnerPubKey = bytes.Clone(p.OwnerPubKey)
+	p.Tags = slices.Clone(p.Tags)
+	return p
+}
+
+func effectiveCapacityForEntry(ent *peerDirCircuitEntry, now time.Time) HostCapacity {
+	capInfo := ent.baseCapacity
+	if ent.acceptsSelfKnown {
+		capInfo.AcceptsSelf = ent.acceptsSelf
+	}
+	if len(ent.reservations) == 0 {
+		return capInfo
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	activeReserved := 0
+	for _, res := range ent.reservations {
+		if !now.Before(res.ExpiresAt) {
+			continue
+		}
+		if !capInfo.UpdatedAt.IsZero() && capInfo.UpdatedAt.After(res.CreatedAt) {
+			continue
+		}
+		activeReserved++
+	}
+	if activeReserved > 0 {
+		if capInfo.FreeSlots > activeReserved {
+			capInfo.FreeSlots -= activeReserved
+		} else {
+			capInfo.FreeSlots = 0
+		}
+		capInfo.ActiveWorkers += activeReserved
+	}
+	return capInfo
+}
+
+func (f *FederationBridge) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySnapshot {
+	snap := &peerDirectorySnapshot{
+		muGen:      muGen,
+		closed:     f.closed,
+		selfNumber: f.selfNumber,
+		hostLabel:  f.hostLabel,
+		dualLane:   f.isDualLaneEnabledLocked(),
+		maxCalls:   f.maxCalls,
+		localCapFn: f.localCapacityFn,
+		client:     f.client,
+	}
+	if len(f.peerProfiles) > 0 {
+		snap.profilesByID = make(map[string]PeerProfileSnapshot, len(f.peerProfiles))
+		for pn, rec := range f.peerProfiles {
+			if rec != nil {
+				snap.profilesByID[pn] = clonePeerProfileSnapshot(rec)
+			}
+		}
+	}
+	if f.closed {
+		return snap
+	}
+
+	seenPeers := make(map[string]struct{}, len(f.circuits)+len(f.peerProfiles)+len(f.allowedParents)+len(f.allowedWorkers)+len(f.workspacePeers))
+	for p := range f.circuits {
+		seenPeers[p] = struct{}{}
+	}
+	for p := range f.peerProfiles {
+		seenPeers[p] = struct{}{}
+	}
+	for p := range f.allowedParents {
+		seenPeers[p] = struct{}{}
+	}
+	for p := range f.allowedWorkers {
+		seenPeers[p] = struct{}{}
+	}
+	for p := range f.workspacePeers {
+		seenPeers[p] = struct{}{}
+	}
+
+	peerNums := make([]string, 0, len(seenPeers))
+	for p := range seenPeers {
+		if f.selfNumber != "" && p == f.selfNumber {
+			continue
+		}
+		peerNums = append(peerNums, p)
+	}
+	sort.Strings(peerNums)
+
+	now := time.Now().UTC()
+	entries := make([]peerDirCircuitEntry, 0, len(peerNums))
+	for _, peerNum := range peerNums {
+		c := f.circuits[peerNum]
+		prof, hasProf := snap.profilesByID[peerNum]
+		_, allowedParent := f.allowedParents[peerNum]
+		_, allowedWorker := f.allowedWorkers[peerNum]
+		isWS := f.isWorkspacePeerLocked(peerNum)
+
+		ent := peerDirCircuitEntry{
+			peerNumber:    peerNum,
+			peerShortID:   peerShortID(peerNum),
+			hasCircuit:    c != nil,
+			hasProfile:    hasProf,
+			allowedParent: allowedParent,
+			allowedWorker: allowedWorker,
+			workspacePeer: isWS,
+			profile:       prof,
+		}
+		if c != nil {
+			ent.peerPubID = c.peerPubID
+			ent.state = c.state
+			ent.online = c.state == CircuitOnline
+			ent.protoVersion = c.protoVersion
+			ent.helloVerified = c.helloVerified
+			ent.inbound = c.inbound
+			ent.callID = c.callID
+			ent.dualLanePeer = c.peerDualLane
+			ent.dualLaneActive = c.bulkCallID != "" && c.state == CircuitOnline
+			ent.bulkCallID = c.bulkCallID
+			ent.streamCount = len(c.streams)
+			ent.queuedCount = len(c.queuedOutbound)
+			ent.allowedOutbound = f.isPeerAllowedForOutboundLocked(peerNum, c)
+			ent.acceptsSelfKnown = c.peerAcceptsSelfKnown
+			ent.acceptsSelf = c.peerAcceptsSelf
+			ent.supportsAgreementV3 = c.capacity.AgreementProtocol == ComlinkAgreementV3 || c.peerAgreementProtocol == ComlinkAgreementV3
+			ent.baseCapacity = cloneHostCapacity(c.capacity)
+			if resMap := f.slotReservations[peerNum]; len(resMap) > 0 {
+				resList := make([]virtualSlotReservation, 0, len(resMap))
+				for _, res := range resMap {
+					if !ent.baseCapacity.UpdatedAt.IsZero() && ent.baseCapacity.UpdatedAt.After(res.CreatedAt) {
+						continue
+					}
+					resList = append(resList, res)
+				}
+				ent.reservations = resList
+			}
+			if isWS && c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.helloVerified && c.callID != "" {
+				snap.onlineWSPeers++
+			}
+		} else {
+			ent.state = CircuitState("directory")
+			if hasProf {
+				ent.online = prof.Online
+			}
+		}
+
+		// Pre-score entry for default zero-filter ListFederationPeers fast path.
+		if len(ent.reservations) == 0 {
+			elig, reason, sc := evaluateEntryEligibility(&ent, 0, 90*time.Second, "", "", "", false, now)
+			ent.defaultScored = true
+			ent.defaultEligible = elig
+			ent.defaultReason = reason
+			ent.defaultScore = sc
+		}
+		entries = append(entries, ent)
+	}
+	snap.entries = entries
+	return snap
+}
+
+func (f *FederationBridge) publishPeerDirSnapshotLocked() {
+	if f == nil {
+		return
+	}
+	snap := f.buildPeerDirSnapshotLocked(f.mu.gen.Load())
+	f.peerDirSnap.Store(snap)
+	f.mu.publishedInHold = true
+}
+
+func (f *FederationBridge) loadPeerDirSnapshot() *peerDirectorySnapshot {
+	if f == nil {
+		return nil
+	}
+	snap := f.peerDirSnap.Load()
+	curGen := f.mu.gen.Load()
+	if snap != nil && snap.muGen == curGen {
+		return snap
+	}
+	f.mu.lockInternal()
+	gen := f.mu.gen.Load()
+	if cur := f.peerDirSnap.Load(); cur != nil && cur.muGen == gen {
+		f.mu.unlockInternal()
+		return cur
+	}
+	built := f.buildPeerDirSnapshotLocked(gen)
+	f.peerDirSnap.Store(built)
+	f.mu.unlockInternal()
+	return built
 }
 
 // PeerProfile returns a snapshot of peerNumber's cached introduction.Profile directory entry.
@@ -467,13 +712,15 @@ func (f *FederationBridge) PeerProfile(peerNumber string) (PeerProfileSnapshot, 
 	if f == nil {
 		return PeerProfileSnapshot{}, false
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	rec := f.peerProfiles[strings.TrimSpace(peerNumber)]
-	if rec == nil {
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || len(snap.profilesByID) == 0 {
 		return PeerProfileSnapshot{}, false
 	}
-	return clonePeerProfileSnapshot(rec), true
+	rec, ok := snap.profilesByID[strings.TrimSpace(peerNumber)]
+	if !ok {
+		return PeerProfileSnapshot{}, false
+	}
+	return clonePeerProfileValue(rec), true
 }
 
 // PublishLocalProfile publishes this host's public introduction.Profile via update_profile.
@@ -481,9 +728,11 @@ func (f *FederationBridge) PublishLocalProfile(ctx context.Context, profile Intr
 	if f == nil {
 		return IntroductionProfile{}, errors.New("comlinkbridge: federation bridge unavailable")
 	}
-	f.mu.Lock()
-	cl := f.client
-	f.mu.Unlock()
+	snap := f.loadPeerDirSnapshot()
+	var cl *Client
+	if snap != nil {
+		cl = snap.client
+	}
 	if cl == nil {
 		return IntroductionProfile{}, errors.New("comlinkbridge: handset client unavailable")
 	}
@@ -500,9 +749,11 @@ func (f *FederationBridge) RefreshPeerProfile(ctx context.Context, peerNumber st
 	if !numberBase36Regex.MatchString(peerNumber) {
 		return WhoisResult{}, errors.New("comlinkbridge: invalid peer number")
 	}
-	f.mu.Lock()
-	cl := f.client
-	f.mu.Unlock()
+	snap := f.loadPeerDirSnapshot()
+	var cl *Client
+	if snap != nil {
+		cl = snap.client
+	}
 	if cl == nil {
 		return WhoisResult{}, errors.New("comlinkbridge: handset client unavailable")
 	}
@@ -519,13 +770,15 @@ func (f *FederationBridge) FederationStatus() swarm.FederationStatusSnapshot {
 	if f == nil {
 		return swarm.FederationStatusSnapshot{Configured: false}
 	}
-	f.mu.Lock()
-	cl := f.client
-	selfNum := f.selfNumber
-	hostLabel := f.hostLabel
-	dualLane := f.dualLane
-	maxCalls := f.maxCalls
-	f.mu.Unlock()
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil {
+		return swarm.FederationStatusSnapshot{Configured: false}
+	}
+	cl := snap.client
+	selfNum := snap.selfNumber
+	hostLabel := snap.hostLabel
+	dualLane := snap.dualLane
+	maxCalls := snap.maxCalls
 	if selfNum == "" && cl != nil {
 		selfNum = cl.SelfNumber()
 	}
@@ -587,100 +840,99 @@ func (f *FederationBridge) ListFederationPeers(ctx context.Context, req swarm.Fe
 	targetBucket := strings.TrimSpace(req.TargetBucket)
 	prefRole := strings.ToLower(strings.TrimSpace(req.PreferredRole))
 	now := time.Now()
-
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || snap.closed {
 		return []swarm.FederationPeerInfo{}, nil
 	}
-	seenPeers := make(map[string]struct{}, len(f.circuits)+len(f.peerProfiles)+len(f.allowedParents))
-	for p := range f.circuits {
-		seenPeers[p] = struct{}{}
-	}
-	for p := range f.peerProfiles {
-		seenPeers[p] = struct{}{}
-	}
-	if req.IncludeOffline {
-		for p := range f.allowedParents {
-			seenPeers[p] = struct{}{}
-		}
-		for p := range f.workspacePeers {
-			seenPeers[p] = struct{}{}
-		}
-	}
 
-	out := make([]swarm.FederationPeerInfo, 0, len(seenPeers))
-	for peerNum := range seenPeers {
-		if f.selfNumber != "" && peerNum == f.selfNumber {
+	usePreScored := minFree == 0 && targetFamily == "" && targetBucket == "" && prefRole == "" && !req.RequireGitRef
+	out := make([]swarm.FederationPeerInfo, 0, len(snap.entries))
+	for i := range snap.entries {
+		ent := &snap.entries[i]
+		if !req.IncludeOffline && !ent.hasCircuit && !ent.hasProfile {
 			continue
 		}
-		c := f.circuits[peerNum]
-		prof := f.peerProfiles[peerNum]
-		_, allowedParent := f.allowedParents[peerNum]
-		isWS := f.isWorkspacePeerLocked(peerNum)
 
 		info := swarm.FederationPeerInfo{
-			PeerNumber:    peerNum,
-			PeerShortID:   peerShortID(peerNum),
-			AllowedParent: allowedParent,
-			WorkspacePeer: isWS,
-			DualLaneLocal: f.dualLane,
+			PeerNumber:    ent.peerNumber,
+			PeerShortID:   ent.peerShortID,
+			AllowedParent: ent.allowedParent,
+			WorkspacePeer: ent.workspacePeer,
+			DualLaneLocal: snap.dualLane,
 		}
-		if c != nil {
-			capInfo := cloneHostCapacity(c.capacity)
-			info.PeerPubID = c.peerPubID
-			info.State = string(c.state)
-			info.Online = c.state == CircuitOnline
-			info.ProtoVersion = c.protoVersion
-			info.HelloVerified = c.helloVerified
-			info.Inbound = c.inbound
-			info.CallID = c.callID
-			info.DualLanePeer = c.peerDualLane
-			info.DualLaneActive = c.bulkCallID != "" && c.state == CircuitOnline
-			info.BulkCallID = c.bulkCallID
-			info.StreamCount = len(c.streams)
-			info.QueuedCount = len(c.queuedOutbound)
+		var capInfo HostCapacity
+		if ent.hasCircuit {
+			capInfo = effectiveCapacityForEntry(ent, now)
+			info.PeerPubID = ent.peerPubID
+			info.State = string(ent.state)
+			info.Online = ent.online
+			info.ProtoVersion = ent.protoVersion
+			info.HelloVerified = ent.helloVerified
+			info.Inbound = ent.inbound
+			info.CallID = ent.callID
+			info.DualLanePeer = ent.dualLanePeer
+			info.DualLaneActive = ent.dualLaneActive
+			info.BulkCallID = ent.bulkCallID
+			info.StreamCount = ent.streamCount
+			info.QueuedCount = ent.queuedCount
 			info.MaxLocalWorkers = capInfo.MaxLocalWorkers
 			info.ActiveWorkers = capInfo.ActiveWorkers
 			info.ActiveSwarms = capInfo.ActiveSwarms
 			info.FreeSlots = capInfo.FreeSlots
 			info.RoleHint = capInfo.RoleHint
-			info.Models = capInfo.Models
-			info.FamilyQuotaPct = capInfo.FamilyQuotaPct
-			info.BucketQuotaPct = capInfo.BucketQuotaPct
+			info.Models = slices.Clone(capInfo.Models)
+			info.FamilyQuotaPct = maps.Clone(capInfo.FamilyQuotaPct)
+			info.BucketQuotaPct = maps.Clone(capInfo.BucketQuotaPct)
 			info.SupportsGitRefRemote = capInfo.SupportsGitRefRemote
 			info.WakeP95Ms = capInfo.WakeP95Ms
 			info.RTTMs = capInfo.RTTMs
 			info.CapacityUpdatedAt = capInfo.UpdatedAt
+			acceptsSelf := capInfo.AcceptsSelf
+			if ent.acceptsSelfKnown {
+				acceptsSelf = ent.acceptsSelf
+			}
+			info.HostLabel = strings.TrimSpace(capInfo.HostLabel)
+			info.AcceptsSelf = acceptsSelf
+			info.DualLaneReady = capInfo.DualLaneReady || ent.dualLanePeer || ent.dualLaneActive
+			info.CPUCores = capInfo.CPUCores
+			info.Load1mMilli = capInfo.Load1mMilli
+			info.CPUIdlePct = capInfo.CPUIdlePct
+			info.CPUPressureSomeAvg10Milli = capInfo.CPUPressureSomeAvg10Milli
+			info.MemTotalBytes = capInfo.MemTotalBytes
+			info.MemAvailBytes = capInfo.MemAvailBytes
+			info.SwapUsedBytes = capInfo.SwapUsedBytes
+			info.DiskFreeBytes = capInfo.DiskFreeBytes
+			info.InboundActive = capInfo.InboundActive
+			info.InboundMax = capInfo.InboundMax
+			info.WarmRepoFingerprints = slices.Clone(capInfo.WarmRepoFingerprints)
+			info.GoCacheWarm = capInfo.GoCacheWarm
+			info.AvailableTools = slices.Clone(capInfo.AvailableTools)
 		} else {
 			info.State = "directory"
-			if prof != nil {
-				info.Online = prof.Online
+			if ent.hasProfile {
+				info.Online = ent.profile.Online
 			}
 		}
 
-		if prof != nil {
-			info.ProfileName = prof.Profile.Name
-			info.ProfileBio = prof.Profile.Bio
-			info.ProfileVerified = prof.Verified
-			info.ProfileSelfDescribed = prof.SelfDescribed
-			info.ProfileUpdatedAt = prof.UpdatedAt
-			info.ProfileTags = ParseProfileTags(prof.Profile.Bio)
+		if ent.hasProfile {
+			info.ProfileName = ent.profile.Profile.Name
+			info.ProfileBio = ent.profile.Profile.Bio
+			info.ProfileVerified = ent.profile.Verified
+			info.ProfileSelfDescribed = ent.profile.SelfDescribed
+			info.ProfileUpdatedAt = ent.profile.UpdatedAt
+			info.ProfileTags = slices.Clone(ent.profile.Tags)
+			if info.HostLabel == "" {
+				info.HostLabel = strings.TrimSpace(info.ProfileName)
+			}
 		}
-
-		// Evaluate routing eligibility & score aligned with SelectBestRemotePeer.
-		eligible, reason, score := evaluatePeerEligibility(c, allowedParent, isWS, minFree, maxStale, targetFamily, targetBucket, prefRole, req.RequireGitRef, now)
-		info.Eligible = eligible
-		info.IneligibleReason = reason
-		info.Score = score
 
 		if req.RequireOnline && !info.Online {
 			continue
 		}
-		if !req.IncludeOffline && !info.Online && c != nil && c.state == CircuitClosed {
+		if !req.IncludeOffline && !info.Online && ent.hasCircuit && ent.state == CircuitClosed {
 			continue
 		}
-		if !req.IncludeOffline && c == nil && !info.Online {
+		if !req.IncludeOffline && !ent.hasCircuit && !info.Online {
 			continue
 		}
 		if req.RequireVerifiedProfile && !info.ProfileVerified {
@@ -692,9 +944,25 @@ func (f *FederationBridge) ListFederationPeers(ctx context.Context, req swarm.Fe
 		if minFree > 0 && info.FreeSlots < minFree {
 			continue
 		}
+
+		// Evaluate routing eligibility & score aligned with SelectBestRemotePeer / ScoreHost.
+		// Reuse pre-scored values on standard default queries when staleness matches.
+		var eligible bool
+		var reason string
+		var score int64
+		if usePreScored && ent.defaultScored && len(ent.reservations) == 0 &&
+			(!ent.hasCircuit || !ent.defaultEligible || (!capInfo.UpdatedAt.IsZero() && now.Sub(capInfo.UpdatedAt) <= maxStale)) &&
+			(!ent.hasCircuit || ent.defaultEligible || ent.defaultReason != "stale_capacity" || capInfo.UpdatedAt.IsZero() || now.Sub(capInfo.UpdatedAt) > maxStale) {
+			eligible, reason, score = ent.defaultEligible, ent.defaultReason, ent.defaultScore
+		} else {
+			eligible, reason, score = evaluateEntryEligibility(ent, minFree, maxStale, targetFamily, targetBucket, prefRole, req.RequireGitRef, now)
+		}
+		info.Eligible = eligible
+		info.IneligibleReason = reason
+		info.Score = score
+
 		out = append(out, info)
 	}
-	f.mu.Unlock()
 
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Eligible != out[j].Eligible {
@@ -717,121 +985,77 @@ func (f *FederationBridge) ListFederationPeers(ctx context.Context, req swarm.Fe
 	return out, nil
 }
 
-func evaluatePeerEligibility(
-	c *hostCircuit,
-	allowedParent, isWorkspacePeer bool,
+func evaluateEntryEligibility(
+	ent *peerDirCircuitEntry,
 	minFree int,
 	maxStale time.Duration,
 	targetFamily, targetBucket, prefRole string,
 	requireGitRef bool,
 	now time.Time,
 ) (eligible bool, reason string, score int64) {
-	if c == nil {
+	if ent == nil || !ent.hasCircuit {
 		return false, "no_circuit", 0
 	}
-	if c.state != CircuitOnline {
-		return false, "circuit_" + string(c.state), 0
+	if ent.state != CircuitOnline {
+		return false, "circuit_" + string(ent.state), 0
 	}
-	if c.protoVersion != ComlinkProtoV2 {
-		return false, fmt.Sprintf("proto_v%d", c.protoVersion), 0
+	if ent.protoVersion != ComlinkProtoV2 {
+		return false, fmt.Sprintf("proto_v%d", ent.protoVersion), 0
 	}
-	if !c.helloVerified {
+	if !ent.helloVerified {
 		return false, "hello_unverified", 0
 	}
-	if c.inbound && !allowedParent {
+	if ent.inbound && !ent.allowedParent && !ent.allowedWorker {
 		return false, "inbound_unallowlisted", 0
 	}
-	if !c.inbound && isWorkspacePeer && !allowedParent && len(c.streams) == 0 {
+	if !ent.inbound && ent.workspacePeer && !ent.allowedParent && !ent.allowedWorker && ent.streamCount == 0 {
 		return false, "workspace_only_peer", 0
 	}
-	capInfo := c.capacity
-	reqMinFree := minFree
-	if reqMinFree <= 0 {
-		reqMinFree = 1
+	if !ent.allowedOutbound {
+		return false, "unallowlisted_worker", 0
 	}
-	if capInfo.FreeSlots < reqMinFree {
-		return false, "insufficient_free_slots", 0
+	capInfo := effectiveCapacityForEntry(ent, now)
+	cand := HostCandidate{
+		PeerID:           ent.peerNumber,
+		IsLocal:          false,
+		Capacity:         capInfo,
+		Online:           true,
+		ProtoVersion:     ent.protoVersion,
+		HelloVerified:    ent.helloVerified,
+		Allowed:          true,
+		AcceptsSelfKnown: ent.acceptsSelfKnown,
 	}
-	if requireGitRef && !capInfo.SupportsGitRefRemote {
-		return false, "missing_git_ref_remote", 0
+	res := scoreHostCandidates(HostCandidate{}, false, []HostCandidate{cand}, TaskProfile{
+		PlacementPolicy: PlacementPolicyMeshOnly,
+		PreferredRole:   prefRole,
+		ModelFamily:     targetFamily,
+		ModelBucket:     targetBucket,
+		RequireGitRef:   requireGitRef,
+		MinFreeSlots:    minFree,
+		MaxStaleness:    maxStale,
+		Now:             now,
+	})
+	if res.Winner != nil {
+		return true, "", res.Winner.Score
 	}
-	if !capInfo.UpdatedAt.IsZero() && now.Sub(capInfo.UpdatedAt) > maxStale {
-		return false, "stale_capacity", 0
+	if len(res.Rejected) > 0 {
+		return false, res.Rejected[0].Reason, 0
 	}
-	if targetFamily != "" && capInfo.FamilyQuotaPct != nil {
-		if pct, ok := lookupQuotaPct(capInfo.FamilyQuotaPct, targetFamily); ok && pct <= 0 {
-			return false, "family_quota_exhausted", 0
-		}
-	}
-	if targetBucket != "" && capInfo.BucketQuotaPct != nil {
-		if pct, ok := lookupQuotaPct(capInfo.BucketQuotaPct, targetBucket); ok && pct <= 2 {
-			return false, "bucket_quota_exhausted", 0
-		}
-	}
-
-	slots := capInfo.FreeSlots
-	if slots > 64 {
-		slots = 64
-	}
-	score = int64(slots) * 6
-	if targetBucket != "" && capInfo.BucketQuotaPct != nil {
-		if pct, ok := lookupQuotaPct(capInfo.BucketQuotaPct, targetBucket); ok {
-			score += int64(pct) * 3
-		}
-	}
-	if targetFamily != "" && capInfo.FamilyQuotaPct != nil {
-		if pct, ok := lookupQuotaPct(capInfo.FamilyQuotaPct, targetFamily); ok {
-			score += int64(pct) * 2
-		}
-	}
-	role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
-	if prefRole != "" && role == prefRole {
-		score += 300
-	} else if role == "edge" && prefRole != "edge" {
-		score -= 200
-	}
-	if capInfo.SupportsGitRefRemote {
-		score += 50
-	}
-	if capInfo.WakeP95Ms > 0 {
-		pen := capInfo.WakeP95Ms / 50
-		if pen > 250 {
-			pen = 250
-		}
-		score -= pen
-	}
-	if capInfo.RTTMs > 0 {
-		pen := capInfo.RTTMs / 2
-		if pen > 200 {
-			pen = 200
-		}
-		score -= pen
-	}
-	return true, "", score
+	return false, "ineligible", 0
 }
 
 func (f *FederationBridge) refreshKnownPeerProfiles(ctx context.Context) {
-	f.mu.Lock()
-	cl := f.client
-	if cl == nil || f.closed {
-		f.mu.Unlock()
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || snap.client == nil || snap.closed {
 		return
 	}
-	peers := make([]string, 0, len(f.circuits)+len(f.allowedParents))
-	seen := make(map[string]struct{})
-	for p := range f.circuits {
-		if p != f.selfNumber && numberBase36Regex.MatchString(p) {
-			seen[p] = struct{}{}
-			peers = append(peers, p)
+	peers := make([]string, 0, len(snap.entries))
+	for i := range snap.entries {
+		ent := &snap.entries[i]
+		if (ent.hasCircuit || ent.allowedParent) && numberBase36Regex.MatchString(ent.peerNumber) {
+			peers = append(peers, ent.peerNumber)
 		}
 	}
-	for p := range f.allowedParents {
-		if _, ok := seen[p]; !ok && p != f.selfNumber && numberBase36Regex.MatchString(p) {
-			seen[p] = struct{}{}
-			peers = append(peers, p)
-		}
-	}
-	f.mu.Unlock()
 	if len(peers) == 0 {
 		return
 	}

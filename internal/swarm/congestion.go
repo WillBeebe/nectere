@@ -2,23 +2,34 @@ package swarm
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	EnvCongestionPickerPath   = "NECTERE_CONGESTION_PICKER_PATH"
-	MaxCongestionPickerBytes  = 262144
-	CongestionStaleDuration   = 15 * time.Minute
-	DegradedArmShareThreshold = 0.50
-	PoolOverlapThreshold      = 0.50
+	DefaultCongestionROPath    = "/google/data/ro/teams/antigravity-model-congestion/picker.json"
+	DefaultCongestionRWPath    = "/google/data/rw/teams/antigravity-model-congestion/picker.json"
+	EnvCongestionPickerPath    = "NECTERE_CONGESTION_PICKER_PATH"
+	MaxCongestionPickerBytes   = 262144
+	CongestionStaleDuration    = 15 * time.Minute
+	CongestionSWRCacheTTL      = 30 * time.Second
+	CongestionNegativeCooldown = 60 * time.Second
+	DegradedArmShareThreshold  = 0.50
+	PoolOverlapThreshold       = 0.50
+
+	recipeLaunchPrepSuffix = "-approved-launch-prep-only"
+	fuseCongestionPrefix   = "/google/data/"
 )
 
 // PoolCongestion holds normalized fleet congestion metrics and serving-pool
@@ -40,7 +51,6 @@ type PoolCongestion struct {
 }
 
 // CongestionSnapshot represents a parsed picker.json fleet congestion snapshot.
-// When Available is false or Stale is true, callers must fail open.
 type CongestionSnapshot struct {
 	Available   bool
 	Stale       bool
@@ -52,42 +62,69 @@ type CongestionSnapshot struct {
 }
 
 type cachedPickerEntry struct {
-	mtimeNS int64
-	size    int64
-	valid   bool
-	snap    CongestionSnapshot
+	mtimeNS, size int64
+	valid         bool
+	snap          CongestionSnapshot
 }
 
-// CongestionLoader reads and caches an opt-in congestion picker JSON file with
-// optional primary -> fallback freshness selection and fail-open behavior on
-// missing, invalid, oversized, or stale snapshots.
+// CongestionLoader reads and caches picker.json with ro -> rw freshness fallback
+// and fail-open behavior on missing, invalid, oversized, or stale snapshots.
 type CongestionLoader struct {
-	primaryPath  string
-	fallbackPath string
-	nowFn        func() time.Time
+	roPath, rwPath      string
+	nowFn               func() time.Time
+	swrTTL, negCooldown time.Duration
+	asyncSWR            bool
 
-	mu    sync.Mutex
-	cache map[string]cachedPickerEntry
+	mu           sync.Mutex
+	cache        map[string]cachedPickerEntry
+	negMissUntil map[string]time.Time
+	hasSnapCache bool
+	cachedSnapAt time.Time
+	cachedSnap   CongestionSnapshot
+	refreshing   atomic.Bool
 }
 
-// NewCongestionLoader creates a CongestionLoader reading from primaryPath with
-// optional fallbackPath freshness selection. Both paths are optional; when empty,
-// they are skipped without filesystem access.
-func NewCongestionLoader(primaryPath, fallbackPath string) *CongestionLoader {
-	return &CongestionLoader{
-		primaryPath:  strings.TrimSpace(primaryPath),
-		fallbackPath: strings.TrimSpace(fallbackPath),
-		nowFn:        time.Now,
-		cache:        make(map[string]cachedPickerEntry),
+var (
+	defaultCongestionOnce   sync.Once
+	defaultCongestionShared *CongestionLoader
+	nonFiniteTokens         = [][]byte{[]byte("-Infinity"), []byte("+Infinity"), []byte("Infinity"), []byte("NaN")}
+)
+
+func isFUSECongestionPath(p string) bool {
+	return strings.HasPrefix(strings.TrimSpace(p), fuseCongestionPrefix)
+}
+
+func NewCongestionLoader(roPath, rwPath string) *CongestionLoader {
+	ro, rw := strings.TrimSpace(roPath), strings.TrimSpace(rwPath)
+	l := &CongestionLoader{
+		roPath: ro, rwPath: rw, nowFn: time.Now,
+		cache: make(map[string]cachedPickerEntry), negMissUntil: make(map[string]time.Time),
 	}
+	if isFUSECongestionPath(ro) || isFUSECongestionPath(rw) {
+		l.swrTTL, l.negCooldown, l.asyncSWR = CongestionSWRCacheTTL, CongestionNegativeCooldown, true
+	}
+	return l
 }
 
-// DefaultCongestionLoader creates an opt-in CongestionLoader honoring
-// NECTERE_CONGESTION_PICKER_PATH. When unset or empty, Snapshot() fails open
-// with Available: false and zero filesystem syscalls.
 func DefaultCongestionLoader() *CongestionLoader {
-	path := strings.TrimSpace(os.Getenv(EnvCongestionPickerPath))
-	return NewCongestionLoader(path, "")
+	if override := strings.TrimSpace(os.Getenv(EnvCongestionPickerPath)); override != "" {
+		l := NewCongestionLoader(override, "")
+		l.SetSWRCache(CongestionSWRCacheTTL, CongestionNegativeCooldown, true)
+		return l
+	}
+	defaultCongestionOnce.Do(func() {
+		defaultCongestionShared = NewCongestionLoader(DefaultCongestionROPath, DefaultCongestionRWPath)
+	})
+	return defaultCongestionShared
+}
+
+func (l *CongestionLoader) SetSWRCache(swrTTL, negCooldown time.Duration, asyncSWR bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.swrTTL, l.negCooldown, l.asyncSWR = swrTTL, negCooldown, asyncSWR
+	l.mu.Unlock()
 }
 
 func (l *CongestionLoader) now() time.Time {
@@ -100,71 +137,116 @@ func (l *CongestionLoader) now() time.Time {
 	return time.Now()
 }
 
-// Snapshot returns the freshest valid fleet congestion snapshot, or fails open
-// (Available: false on unset paths or missing/invalid/oversized files;
-// Available: true, Stale: true without populated pools when older than
-// CongestionStaleDuration).
 func (l *CongestionLoader) Snapshot() CongestionSnapshot {
-	if l == nil || (l.primaryPath == "" && l.fallbackPath == "") {
-		return CongestionSnapshot{Available: false}
+	if l == nil {
+		return CongestionSnapshot{}
 	}
 	now := l.now()
-
-	var primarySnap CongestionSnapshot
-	var primaryOK bool
-	if l.primaryPath != "" {
-		primarySnap, primaryOK = l.loadPath(l.primaryPath)
-		if primaryOK && now.Sub(primarySnap.GeneratedAt) <= CongestionStaleDuration {
-			return primarySnap
+	l.mu.Lock()
+	if (l.swrTTL > 0 || l.negCooldown > 0) && l.hasSnapCache {
+		age, cached, ttl, neg, async := now.Sub(l.cachedSnapAt), l.cachedSnap, l.swrTTL, l.negCooldown, l.asyncSWR
+		if cached.Available && ttl > 0 && age >= 0 && age < ttl {
+			l.mu.Unlock()
+			return finalizeCongestionSnapshot(cached, now)
+		}
+		if !cached.Available && neg > 0 && age >= 0 && age < neg {
+			l.mu.Unlock()
+			return CongestionSnapshot{}
+		}
+		if async {
+			l.mu.Unlock()
+			l.triggerAsyncRefresh()
+			if cached.Available {
+				return finalizeCongestionSnapshot(cached, now)
+			}
+			return CongestionSnapshot{}
 		}
 	}
+	l.mu.Unlock()
+	return finalizeCongestionSnapshot(l.refreshAndStore(now), now)
+}
 
-	var fallbackSnap CongestionSnapshot
-	var fallbackOK bool
-	if l.fallbackPath != "" && l.fallbackPath != l.primaryPath {
-		fallbackSnap, fallbackOK = l.loadPath(l.fallbackPath)
+func (l *CongestionLoader) triggerAsyncRefresh() {
+	if !l.refreshing.CompareAndSwap(false, true) {
+		return
 	}
+	go func() {
+		defer l.refreshing.Store(false)
+		l.refreshAndStore(l.now())
+	}()
+}
 
+func (l *CongestionLoader) refreshAndStore(now time.Time) CongestionSnapshot {
+	var roSnap, rwSnap CongestionSnapshot
+	var roOK, rwOK bool
+	if l.roPath != "" {
+		roSnap, roOK = l.loadPathAt(l.roPath, now)
+		if roOK && now.Sub(roSnap.GeneratedAt) <= CongestionStaleDuration {
+			l.storeTopSnapshot(roSnap, now)
+			return roSnap
+		}
+	}
+	if l.rwPath != "" && l.rwPath != l.roPath {
+		rwSnap, rwOK = l.loadPathAt(l.rwPath, now)
+	}
 	var best CongestionSnapshot
 	switch {
-	case primaryOK && fallbackOK:
-		if fallbackSnap.GeneratedAt.After(primarySnap.GeneratedAt) {
-			best = fallbackSnap
-		} else {
-			best = primarySnap
-		}
-	case primaryOK:
-		best = primarySnap
-	case fallbackOK:
-		best = fallbackSnap
-	default:
-		return CongestionSnapshot{Available: false}
+	case roOK && rwOK && rwSnap.GeneratedAt.After(roSnap.GeneratedAt):
+		best = rwSnap
+	case roOK:
+		best = roSnap
+	case rwOK:
+		best = rwSnap
 	}
+	l.storeTopSnapshot(best, now)
+	return best
+}
 
+func (l *CongestionLoader) storeTopSnapshot(snap CongestionSnapshot, now time.Time) {
+	l.mu.Lock()
+	if l.swrTTL > 0 || l.negCooldown > 0 {
+		l.cachedSnap, l.cachedSnapAt, l.hasSnapCache = snap, now, true
+	}
+	l.mu.Unlock()
+}
+
+func finalizeCongestionSnapshot(best CongestionSnapshot, now time.Time) CongestionSnapshot {
+	if !best.Available {
+		return CongestionSnapshot{}
+	}
 	if now.Sub(best.GeneratedAt) > CongestionStaleDuration {
-		return CongestionSnapshot{
-			Available:   true,
-			Stale:       true,
-			SourcePath:  best.SourcePath,
-			GeneratedAt: best.GeneratedAt,
-		}
+		return CongestionSnapshot{Available: true, Stale: true, SourcePath: best.SourcePath, GeneratedAt: best.GeneratedAt}
 	}
 	return best
 }
 
-func (l *CongestionLoader) loadPath(path string) (CongestionSnapshot, bool) {
+func (l *CongestionLoader) loadPathAt(path string, now time.Time) (CongestionSnapshot, bool) {
+	l.mu.Lock()
+	if l.negCooldown > 0 {
+		if until, ok := l.negMissUntil[path]; ok && !now.Before(until.Add(-l.negCooldown)) && now.Before(until) {
+			l.mu.Unlock()
+			return CongestionSnapshot{}, false
+		}
+	}
+	l.mu.Unlock()
+
 	st, err := os.Stat(path)
 	if err != nil || st.IsDir() {
 		l.mu.Lock()
 		delete(l.cache, path)
+		if l.negCooldown > 0 {
+			if l.negMissUntil == nil {
+				l.negMissUntil = make(map[string]time.Time)
+			}
+			l.negMissUntil[path] = now.Add(l.negCooldown)
+		}
 		l.mu.Unlock()
 		return CongestionSnapshot{}, false
 	}
 
-	mtimeNS := st.ModTime().UnixNano()
-	size := st.Size()
-
+	mtimeNS, size := st.ModTime().UnixNano(), st.Size()
 	l.mu.Lock()
+	delete(l.negMissUntil, path)
 	if entry, ok := l.cache[path]; ok && entry.mtimeNS == mtimeNS && entry.size == size {
 		l.mu.Unlock()
 		return entry.snap, entry.valid
@@ -175,7 +257,6 @@ func (l *CongestionLoader) loadPath(path string) (CongestionSnapshot, bool) {
 		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
 		return CongestionSnapshot{}, false
 	}
-
 	f, err := os.Open(path)
 	if err != nil {
 		l.mu.Lock()
@@ -186,20 +267,17 @@ func (l *CongestionLoader) loadPath(path string) (CongestionSnapshot, bool) {
 	defer f.Close()
 
 	if fst, err := f.Stat(); err == nil {
-		mtimeNS = fst.ModTime().UnixNano()
-		size = fst.Size()
+		mtimeNS, size = fst.ModTime().UnixNano(), fst.Size()
 		if size > MaxCongestionPickerBytes {
 			l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
 			return CongestionSnapshot{}, false
 		}
 	}
-
 	raw, err := io.ReadAll(io.LimitReader(f, MaxCongestionPickerBytes+1))
 	if err != nil || len(raw) > MaxCongestionPickerBytes {
 		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
 		return CongestionSnapshot{}, false
 	}
-
 	snap, ok := parseCongestionPicker(path, raw)
 	l.storeCache(path, mtimeNS, size, snap, ok)
 	return snap, ok
@@ -207,12 +285,7 @@ func (l *CongestionLoader) loadPath(path string) (CongestionSnapshot, bool) {
 
 func (l *CongestionLoader) storeCache(path string, mtimeNS, size int64, snap CongestionSnapshot, valid bool) {
 	l.mu.Lock()
-	l.cache[path] = cachedPickerEntry{
-		mtimeNS: mtimeNS,
-		size:    size,
-		valid:   valid,
-		snap:    snap,
-	}
+	l.cache[path] = cachedPickerEntry{mtimeNS: mtimeNS, size: size, valid: valid, snap: snap}
 	l.mu.Unlock()
 }
 
@@ -255,47 +328,44 @@ type rawArm struct {
 	Share      *float64 `json:"share"`
 }
 
+func buildPoolCongestion(displayName, servingPool string, rp rawPool, deg float64, weights map[string]float64) PoolCongestion {
+	return PoolCongestion{
+		Name: displayName, ServingPool: servingPool, Bucket: strings.TrimSpace(rp.Bucket), RerollMode: strings.TrimSpace(rp.RerollMode),
+		Is3P: rp.Is3P, IsComposite: rp.IsComposite,
+		WaitMeanS: sanitizeFloatPtr(rp.WaitMeanS), TurnMeanS: sanitizeFloatPtr(rp.TurnMeanS),
+		StallPct: sanitizeFloatPtr(rp.StallPct), ErrPct: sanitizeFloatPtr(rp.ErrPct), EffPct: sanitizeFloatPtr(rp.EffPct),
+		DegradedArmShare: deg, ArmWeights: weights,
+	}
+}
+
 func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
-	clean := sanitizeJSONNonFinite(raw)
 	var doc rawPickerFile
-	if err := json.Unmarshal(clean, &doc); err != nil {
+	if err := json.Unmarshal(sanitizeJSONNonFinite(raw), &doc); err != nil {
 		return CongestionSnapshot{}, false
 	}
 	genAt, ok := parseUnixSeconds(doc.GeneratedAt)
 	if !ok {
 		return CongestionSnapshot{}, false
 	}
+	poolKeys := slices.Sorted(maps.Keys(doc.Pools))
 
-	poolKeys := make([]string, 0, len(doc.Pools))
-	for k := range doc.Pools {
-		poolKeys = append(poolKeys, k)
-	}
-	sort.Strings(poolKeys)
-
-	// Build union-find connected components across non-composite pools' shared_pool_models.
-	uf := newUnionFind()
+	uf := unionFind{}
 	for _, key := range poolKeys {
 		rp := doc.Pools[key]
 		if rp.IsComposite {
 			continue
 		}
-		normSelf := normalizePoolName(firstNonEmpty(rp.Name, key))
+		normSelf := normalizePoolName(cmp.Or(strings.TrimSpace(rp.Name), strings.TrimSpace(key)))
 		uf.add(normSelf)
 		for _, peer := range rp.SharedPoolModels {
-			normPeer := normalizePoolName(peer)
-			if normPeer == "" {
-				continue
-			}
-			uf.union(normSelf, normPeer)
+			uf.union(normSelf, normalizePoolName(peer))
 		}
 	}
-
-	compMin := make(map[string]string)
-	compSize := make(map[string]int)
-	for node := range uf.parent {
+	compMin, compSize := make(map[string]string), make(map[string]int)
+	for node := range uf {
 		root := uf.find(node)
 		compSize[root]++
-		if cur, exists := compMin[root]; !exists || node < cur {
+		if cur, ok := compMin[root]; !ok || node < cur {
 			compMin[root] = node
 		}
 	}
@@ -304,102 +374,62 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 	nonCompByNorm := make(map[string]PoolCongestion, len(poolKeys))
 	allByNorm := make(map[string]PoolCongestion, len(poolKeys))
 
-	// First pass: resolve all non-composite pools.
 	for _, key := range poolKeys {
 		rp := doc.Pools[key]
 		if rp.IsComposite {
 			continue
 		}
-		displayName := firstNonEmpty(rp.Name, key)
+		displayName := cmp.Or(strings.TrimSpace(rp.Name), strings.TrimSpace(key))
 		normSelf := normalizePoolName(displayName)
 		root := uf.find(normSelf)
-
-		var servingPool string
+		servingPool := cmp.Or(normalizeRecipe(rp.RecipeUsed), normSelf)
 		if compSize[root] > 1 {
 			servingPool = compMin[root]
-		} else if recipe := normalizeRecipe(rp.RecipeUsed); recipe != "" {
-			servingPool = recipe
-		} else {
-			servingPool = normSelf
 		}
-
-		degraded := 0.0
+		deg := 0.0
 		if isDegradedStatus(rp.Bucket, rp.RerollMode) {
-			degraded = 1.0
+			deg = 1.0
 		}
-
-		pc := PoolCongestion{
-			Name:             displayName,
-			ServingPool:      servingPool,
-			Bucket:           strings.TrimSpace(rp.Bucket),
-			RerollMode:       strings.TrimSpace(rp.RerollMode),
-			Is3P:             rp.Is3P,
-			IsComposite:      false,
-			WaitMeanS:        sanitizeFloatPtr(rp.WaitMeanS),
-			TurnMeanS:        sanitizeFloatPtr(rp.TurnMeanS),
-			StallPct:         sanitizeFloatPtr(rp.StallPct),
-			ErrPct:           sanitizeFloatPtr(rp.ErrPct),
-			EffPct:           sanitizeFloatPtr(rp.EffPct),
-			DegradedArmShare: degraded,
-			ArmWeights:       map[string]float64{servingPool: 1.0},
-		}
-		pools[key] = pc
-		nonCompByNorm[normSelf] = pc
-		allByNorm[normSelf] = pc
-		if normKey := normalizePoolName(key); normKey != "" {
-			nonCompByNorm[normKey] = pc
-			allByNorm[normKey] = pc
+		pc := buildPoolCongestion(displayName, servingPool, rp, deg, map[string]float64{servingPool: 1.0})
+		pools[key], nonCompByNorm[normSelf], allByNorm[normSelf] = pc, pc, pc
+		if nk := normalizePoolName(key); nk != "" {
+			nonCompByNorm[nk], allByNorm[nk] = pc, pc
 		}
 	}
 
-	// Second pass: resolve composite pools using arm weights and canonical serving pools.
 	for _, key := range poolKeys {
 		rp := doc.Pools[key]
 		if !rp.IsComposite {
 			continue
 		}
-		displayName := firstNonEmpty(rp.Name, key)
+		displayName := cmp.Or(strings.TrimSpace(rp.Name), strings.TrimSpace(key))
 		normSelf := normalizePoolName(displayName)
-
-		armWeights, degradedShare := resolveCompositeArms(rp.Arms, nonCompByNorm, uf, compMin, compSize)
+		armWeights, deg := resolveCompositeArms(rp.Arms, nonCompByNorm, uf, compMin, compSize)
 		servingPool := dominantPool(armWeights, normSelf)
 		if len(armWeights) == 0 {
 			armWeights = map[string]float64{servingPool: 1.0}
 			if isDegradedStatus(rp.Bucket, rp.RerollMode) {
-				degradedShare = 1.0
+				deg = 1.0
 			}
 		}
-
-		pc := PoolCongestion{
-			Name:             displayName,
-			ServingPool:      servingPool,
-			Bucket:           strings.TrimSpace(rp.Bucket),
-			RerollMode:       strings.TrimSpace(rp.RerollMode),
-			Is3P:             rp.Is3P,
-			IsComposite:      true,
-			WaitMeanS:        sanitizeFloatPtr(rp.WaitMeanS),
-			TurnMeanS:        sanitizeFloatPtr(rp.TurnMeanS),
-			StallPct:         sanitizeFloatPtr(rp.StallPct),
-			ErrPct:           sanitizeFloatPtr(rp.ErrPct),
-			EffPct:           sanitizeFloatPtr(rp.EffPct),
-			DegradedArmShare: degradedShare,
-			ArmWeights:       armWeights,
-		}
-		pools[key] = pc
-		allByNorm[normSelf] = pc
-		if normKey := normalizePoolName(key); normKey != "" {
-			allByNorm[normKey] = pc
+		pc := buildPoolCongestion(displayName, servingPool, rp, deg, armWeights)
+		pools[key], allByNorm[normSelf] = pc, pc
+		if nk := normalizePoolName(key); nk != "" {
+			allByNorm[nk] = pc
 		}
 	}
 
-	// Deterministic enum_short winner ordering when multiple pools share an enum_short.
-	enumOrder := make([]string, len(poolKeys))
-	copy(enumOrder, poolKeys)
+	enumOrder := slices.Clone(poolKeys)
 	sort.Slice(enumOrder, func(i, j int) bool {
 		ki, kj := enumOrder[i], enumOrder[j]
 		pi, pj := doc.Pools[ki], doc.Pools[kj]
 		if pi.IsSubArm != pj.IsSubArm {
 			return !pi.IsSubArm
+		}
+		ni := strings.HasPrefix(normalizePoolName(cmp.Or(strings.TrimSpace(pi.Name), strings.TrimSpace(ki))), "gemini next:")
+		nj := strings.HasPrefix(normalizePoolName(cmp.Or(strings.TrimSpace(pj.Name), strings.TrimSpace(kj))), "gemini next:")
+		if ni != nj {
+			return !ni
 		}
 		if len(ki) != len(kj) {
 			return len(ki) < len(kj)
@@ -407,53 +437,48 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		return ki < kj
 	})
 
-	byEnum := make(map[string]PoolCongestion, len(poolKeys))
+	byEnum := make(map[string]PoolCongestion, len(poolKeys)*2)
+	putEnum := func(k string, pc PoolCongestion) {
+		if k != "" {
+			if _, ok := byEnum[k]; !ok {
+				byEnum[k] = pc
+			}
+		}
+	}
 	for _, key := range enumOrder {
-		rp := doc.Pools[key]
-		shortUpper := strings.ToUpper(strings.TrimSpace(rp.EnumShort))
+		shortUpper := strings.ToUpper(strings.TrimSpace(doc.Pools[key].EnumShort))
 		if shortUpper == "" {
 			continue
 		}
-		if _, exists := byEnum[shortUpper]; !exists {
-			byEnum[shortUpper] = pools[key]
+		pc := pools[key]
+		putEnum(shortUpper, pc)
+		if short, ok := strings.CutPrefix(shortUpper, "MODEL_PLACEHOLDER_"); ok {
+			putEnum(short, pc)
+		} else if strings.HasPrefix(shortUpper, "M") {
+			putEnum("MODEL_PLACEHOLDER_"+shortUpper, pc)
 		}
 	}
 
-	// Build ByLabel with precedence: direct pool names > dropdown_label_map > raw_model_map.
 	byLabel := make(map[string]PoolCongestion, len(poolKeys)+len(doc.DropdownLabelMap)+len(doc.RawModelMap))
 	for _, key := range poolKeys {
 		pc := pools[key]
-		if lk := normalizePoolName(key); lk != "" {
-			byLabel[lk] = pc
-		}
-		if ln := normalizePoolName(pc.Name); ln != "" {
-			byLabel[ln] = pc
+		for _, rawK := range []string{key, pc.Name} {
+			if lk := normalizePoolName(rawK); lk != "" {
+				byLabel[lk] = pc
+			}
 		}
 	}
 	registerLabelMap(byLabel, doc.DropdownLabelMap, allByNorm)
 	registerLabelMap(byLabel, doc.RawModelMap, allByNorm)
 
 	return CongestionSnapshot{
-		Available:   true,
-		Stale:       false,
-		SourcePath:  path,
-		GeneratedAt: genAt,
-		Pools:       pools,
-		ByEnum:      byEnum,
-		ByLabel:     byLabel,
+		Available: true, SourcePath: path, GeneratedAt: genAt,
+		Pools: pools, ByEnum: byEnum, ByLabel: byLabel,
 	}, true
 }
 
 func registerLabelMap(dst map[string]PoolCongestion, src map[string]string, byNormName map[string]PoolCongestion) {
-	if len(src) == 0 {
-		return
-	}
-	keys := make([]string, 0, len(src))
-	for k := range src {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(src)) {
 		nk := normalizePoolName(k)
 		if nk == "" {
 			continue
@@ -461,124 +486,80 @@ func registerLabelMap(dst map[string]PoolCongestion, src map[string]string, byNo
 		if _, exists := dst[nk]; exists {
 			continue
 		}
-		target := normalizePoolName(src[k])
-		if pc, ok := byNormName[target]; ok {
+		if pc, ok := byNormName[normalizePoolName(src[k])]; ok {
 			dst[nk] = pc
 		}
 	}
 }
 
-func resolveCompositeArms(
-	arms []rawArm,
-	byNormName map[string]PoolCongestion,
-	uf *unionFind,
-	compMin map[string]string,
-	compSize map[string]int,
-) (map[string]float64, float64) {
-	if len(arms) == 0 {
-		return nil, 0
-	}
+func resolveCompositeArms(arms []rawArm, byNormName map[string]PoolCongestion, uf unionFind, compMin map[string]string, compSize map[string]int) (map[string]float64, float64) {
 	type weightedArm struct {
 		servingPool string
 		weight      float64
 		degraded    bool
 	}
-	parsed := make([]weightedArm, 0, len(arms))
-	totalWeight := 0.0
+	parsed, totalWeight := make([]weightedArm, 0, len(arms)), 0.0
 	for _, a := range arms {
 		w := armRawWeight(a)
-		if w <= 0 {
-			continue
-		}
 		sp := resolveArmServingPool(a, byNormName, uf, compMin, compSize)
-		if sp == "" {
+		if w <= 0 || sp == "" {
 			continue
 		}
 		totalWeight += w
-		parsed = append(parsed, weightedArm{
-			servingPool: sp,
-			weight:      w,
-			degraded:    isDegradedStatus(a.Bucket, a.RerollMode),
-		})
+		parsed = append(parsed, weightedArm{servingPool: sp, weight: w, degraded: isDegradedStatus(a.Bucket, a.RerollMode)})
 	}
 	if totalWeight <= 0 || len(parsed) == 0 {
 		return nil, 0
 	}
-	weights := make(map[string]float64, len(parsed))
-	degradedShare := 0.0
+	weights, deg := make(map[string]float64, len(parsed)), 0.0
 	for _, a := range parsed {
 		nw := a.weight / totalWeight
 		weights[a.servingPool] += nw
 		if a.degraded {
-			degradedShare += nw
+			deg += nw
 		}
 	}
-	if degradedShare > 1.0 {
-		degradedShare = 1.0
-	}
-	return weights, degradedShare
+	return weights, min(deg, 1.0)
 }
 
 func armRawWeight(a rawArm) float64 {
 	for _, p := range []*float64{a.SharePct, a.Weight, a.Share} {
-		if p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p > 0 {
+		if isPosFinite(p) {
 			return *p
 		}
 	}
 	return 0
 }
 
-func resolveArmServingPool(
-	a rawArm,
-	byNormName map[string]PoolCongestion,
-	uf *unionFind,
-	compMin map[string]string,
-	compSize map[string]int,
-) string {
+func resolveArmServingPool(a rawArm, byNormName map[string]PoolCongestion, uf unionFind, compMin map[string]string, compSize map[string]int) string {
 	normPool := normalizePoolName(a.Pool)
-	normName := normalizePoolName(firstNonEmpty(a.Name, a.Arm, a.TargetPool, a.ShortName))
-	if normPool != "" {
-		if pc, ok := byNormName[normPool]; ok {
-			return pc.ServingPool
-		}
+	normName := normalizePoolName(cmp.Or(strings.TrimSpace(a.Name), strings.TrimSpace(a.Arm), strings.TrimSpace(a.TargetPool), strings.TrimSpace(a.ShortName)))
+	if pc, ok := byNormName[normPool]; normPool != "" && ok {
+		return pc.ServingPool
 	}
 	if normName != "" {
 		if pc, ok := byNormName[normName]; ok {
 			return pc.ServingPool
 		}
-		if _, inUF := uf.parent[normName]; inUF {
-			root := uf.find(normName)
-			if compSize[root] > 1 {
+		if _, inUF := uf[normName]; inUF {
+			if root := uf.find(normName); compSize[root] > 1 {
 				return compMin[root]
 			}
 		}
 	}
-	if normPool != "" {
-		return normPool
-	}
-	return normName
+	return cmp.Or(normPool, normName)
 }
 
 func dominantPool(weights map[string]float64, fallback string) string {
-	if len(weights) == 0 {
-		return fallback
-	}
-	bestName := ""
-	bestW := -1.0
+	bestName, bestW := "", -1.0
 	for name, w := range weights {
 		if w > bestW || (w == bestW && (bestName == "" || name < bestName)) {
-			bestName = name
-			bestW = w
+			bestName, bestW = name, w
 		}
 	}
-	if bestName == "" {
-		return fallback
-	}
-	return bestName
+	return cmp.Or(bestName, fallback)
 }
 
-// Lookup looks up fleet congestion state by enum (or short enum) and/or label.
-// Returns _, false whenever the snapshot is unavailable, stale, or unknown.
 func (s CongestionSnapshot) Lookup(enumOrShort, label string) (PoolCongestion, bool) {
 	if !s.Available || s.Stale {
 		return PoolCongestion{}, false
@@ -587,6 +568,18 @@ func (s CongestionSnapshot) Lookup(enumOrShort, label string) (PoolCongestion, b
 		eu := strings.ToUpper(rawEnum)
 		if p, ok := s.ByEnum[eu]; ok {
 			return p, true
+		}
+		if short, ok := strings.CutPrefix(eu, "MODEL_PLACEHOLDER_"); ok && short != "" {
+			if p, ok := s.ByEnum[short]; ok {
+				return p, true
+			}
+			if p, ok := s.ByLabel[strings.ToLower(short)]; ok {
+				return p, true
+			}
+		} else if strings.HasPrefix(eu, "M") {
+			if p, ok := s.ByEnum["MODEL_PLACEHOLDER_"+eu]; ok {
+				return p, true
+			}
 		}
 		if p, ok := s.ByLabel[strings.ToLower(rawEnum)]; ok {
 			return p, true
@@ -600,15 +593,11 @@ func (s CongestionSnapshot) Lookup(enumOrShort, label string) (PoolCongestion, b
 	return PoolCongestion{}, false
 }
 
-// IsDegraded returns true when the resolved pool's degraded arm share meets or
-// exceeds DegradedArmShareThreshold (0.50). Fails open (false) if unavailable or stale.
 func (s CongestionSnapshot) IsDegraded(enumOrShort, label string) bool {
 	p, ok := s.Lookup(enumOrShort, label)
 	return ok && p.DegradedArmShare >= DegradedArmShareThreshold
 }
 
-// PoolOverlap returns the serving-pool overlap sum(min(wA[k], wB[k])) between
-// two models, or 0 if the snapshot is unavailable, stale, or either model is unknown.
 func (s CongestionSnapshot) PoolOverlap(enumA, labelA, enumB, labelB string) float64 {
 	pA, okA := s.Lookup(enumA, labelA)
 	pB, okB := s.Lookup(enumB, labelB)
@@ -617,41 +606,24 @@ func (s CongestionSnapshot) PoolOverlap(enumA, labelA, enumB, labelB string) flo
 	}
 	overlap := 0.0
 	for pool, wA := range pA.ArmWeights {
-		if wA <= 0 {
-			continue
-		}
-		if wB, ok := pB.ArmWeights[pool]; ok && wB > 0 {
-			overlap += math.Min(wA, wB)
+		if wB := pB.ArmWeights[pool]; wA > 0 && wB > 0 {
+			overlap += min(wA, wB)
 		}
 	}
-	if overlap > 1.0 {
-		overlap = 1.0
-	}
-	return overlap
+	return min(overlap, 1.0)
 }
 
-// Penalty computes a bounded routing penalty from degraded arm share, error rate,
-// and (for 3P models only) turn latency tie-break. Fails open (0) when
-// unavailable, stale, or unknown; handles nil WaitMeanS/StallPct safely.
 func (s CongestionSnapshot) Penalty(enumOrShort, label string) float64 {
 	p, ok := s.Lookup(enumOrShort, label)
 	if !ok {
 		return 0
 	}
 	penalty := p.DegradedArmShare * 1.5
-	if p.ErrPct != nil && !math.IsNaN(*p.ErrPct) && !math.IsInf(*p.ErrPct, 0) && *p.ErrPct > 0 {
-		errPenalty := *p.ErrPct / 100.0
-		if errPenalty > 1.0 {
-			errPenalty = 1.0
-		}
-		penalty += errPenalty
+	if isPosFinite(p.ErrPct) {
+		penalty += min(*p.ErrPct/100.0, 1.0)
 	}
-	if p.Is3P && p.TurnMeanS != nil && !math.IsNaN(*p.TurnMeanS) && !math.IsInf(*p.TurnMeanS, 0) && *p.TurnMeanS > 0 {
-		turnTieBreak := *p.TurnMeanS / 100.0
-		if turnTieBreak > 0.25 {
-			turnTieBreak = 0.25
-		}
-		penalty += turnTieBreak
+	if p.Is3P && isPosFinite(p.TurnMeanS) {
+		penalty += min(*p.TurnMeanS/100.0, 0.25)
 	}
 	return penalty
 }
@@ -660,19 +632,19 @@ func (s CongestionSnapshot) Penalty(enumOrShort, label string) float64 {
 // tokens outside double-quoted JSON strings with null.
 func sanitizeJSONNonFinite(raw []byte) []byte {
 	var out []byte
-	inString := false
-	escaped := false
+	inString, escaped := false, false
 	for i := 0; i < len(raw); {
 		b := raw[i]
 		if inString {
 			if out != nil {
 				out = append(out, b)
 			}
-			if escaped {
+			switch {
+			case escaped:
 				escaped = false
-			} else if b == '\\' {
+			case b == '\\':
 				escaped = true
-			} else if b == '"' {
+			case b == '"':
 				inString = false
 			}
 			i++
@@ -680,21 +652,13 @@ func sanitizeJSONNonFinite(raw []byte) []byte {
 		}
 		if b == '"' {
 			inString = true
-			if out != nil {
-				out = append(out, b)
-			}
-			i++
-			continue
-		}
-		if (b == 'N' || b == 'I' || b == '-' || b == '+') && (i == 0 || isJSONValuePrefix(raw[i-1])) {
-			matched := matchNonFiniteToken(raw, i)
-			if matched != "" {
+		} else if (b == 'N' || b == 'I' || b == '-' || b == '+') && (i == 0 || strings.IndexByte(" \t\r\n:[,", raw[i-1]) >= 0) {
+			if n := matchNonFiniteToken(raw, i); n > 0 {
 				if out == nil {
-					out = make([]byte, i, len(raw))
-					copy(out, raw[:i])
+					out = append(make([]byte, 0, len(raw)), raw[:i]...)
 				}
 				out = append(out, "null"...)
-				i += len(matched)
+				i += n
 				continue
 			}
 		}
@@ -709,34 +673,14 @@ func sanitizeJSONNonFinite(raw []byte) []byte {
 	return out
 }
 
-var nonFiniteTokens = []string{"-Infinity", "+Infinity", "Infinity", "NaN"}
-
-func matchNonFiniteToken(raw []byte, pos int) string {
+func matchNonFiniteToken(raw []byte, pos int) int {
 	for _, tok := range nonFiniteTokens {
 		end := pos + len(tok)
-		if end <= len(raw) && bytes.Equal(raw[pos:end], []byte(tok)) && (end == len(raw) || isJSONValueSuffix(raw[end])) {
-			return tok
+		if end <= len(raw) && bytes.Equal(raw[pos:end], tok) && (end == len(raw) || strings.IndexByte(" \t\r\n,]}", raw[end]) >= 0) {
+			return len(tok)
 		}
 	}
-	return ""
-}
-
-func isJSONValuePrefix(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', ':', '[', ',':
-		return true
-	default:
-		return false
-	}
-}
-
-func isJSONValueSuffix(b byte) bool {
-	switch b {
-	case ' ', '\t', '\r', '\n', ',', ']', '}':
-		return true
-	default:
-		return false
-	}
+	return 0
 }
 
 func parseUnixSeconds(raw json.RawMessage) (time.Time, bool) {
@@ -757,25 +701,19 @@ func parseUnixSeconds(raw json.RawMessage) (time.Time, bool) {
 	sec := math.Floor(f)
 	nsec := math.Round((f - sec) * 1e9)
 	if nsec >= 1e9 {
-		sec++
-		nsec -= 1e9
+		sec, nsec = sec+1, nsec-1e9
 	}
 	return time.Unix(int64(sec), int64(nsec)).UTC(), true
 }
 
-func normalizePoolName(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
-}
-
+func normalizePoolName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 func normalizeRecipe(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	return strings.TrimSuffix(normalizePoolName(s), recipeLaunchPrepSuffix)
 }
-
 func isDegradedStatus(bucket, rerollMode string) bool {
-	return strings.EqualFold(strings.TrimSpace(bucket), "degraded") ||
-		strings.EqualFold(strings.TrimSpace(rerollMode), "switch")
+	return strings.EqualFold(strings.TrimSpace(bucket), "degraded") || strings.EqualFold(strings.TrimSpace(rerollMode), "switch")
 }
-
+func isPosFinite(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p > 0 }
 func sanitizeFloatPtr(p *float64) *float64 {
 	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
 		return nil
@@ -784,44 +722,26 @@ func sanitizeFloatPtr(p *float64) *float64 {
 	return &v
 }
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
+type unionFind map[string]string
+
+func (u unionFind) add(x string) {
+	if x != "" {
+		if _, ok := u[x]; !ok {
+			u[x] = x
 		}
 	}
-	return ""
 }
-
-type unionFind struct {
-	parent map[string]string
-}
-
-func newUnionFind() *unionFind {
-	return &unionFind{parent: make(map[string]string)}
-}
-
-func (u *unionFind) add(x string) {
-	if x == "" {
-		return
-	}
-	if _, ok := u.parent[x]; !ok {
-		u.parent[x] = x
-	}
-}
-
-func (u *unionFind) find(x string) string {
-	p, ok := u.parent[x]
+func (u unionFind) find(x string) string {
+	p, ok := u[x]
 	if !ok {
 		return x
 	}
 	if p != x {
-		u.parent[x] = u.find(p)
+		u[x] = u.find(p)
 	}
-	return u.parent[x]
+	return u[x]
 }
-
-func (u *unionFind) union(a, b string) {
+func (u unionFind) union(a, b string) {
 	if a == "" || b == "" {
 		return
 	}
@@ -834,5 +754,5 @@ func (u *unionFind) union(a, b string) {
 	if rb < ra {
 		ra, rb = rb, ra
 	}
-	u.parent[rb] = ra
+	u[rb] = ra
 }

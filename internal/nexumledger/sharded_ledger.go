@@ -1,19 +1,17 @@
 package nexumledger
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"os"
-	"runtime"
+	"runtime/metrics"
 	"strings"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
-	// EnvGoalStore selects the goal store mode ("default" v2 GoalStore, or "sharded" Nexum v3 ShardedGoalStore).
-	EnvGoalStore = "NECTERE_GOAL_STORE"
-
+	EnvGoalStore     = "NECTERE_GOAL_STORE"
 	GoalStoreDefault = "default"
 	GoalStoreSharded = "sharded"
 )
@@ -59,50 +57,53 @@ func normalizeGoalStoreMode(raw string) (string, error) {
 	}
 }
 
-func resolveLedgerGoalStoreMode(opts RunLedgerOptions) (string, error) {
-	if strings.TrimSpace(opts.GoalStoreMode) != "" {
-		return normalizeGoalStoreMode(opts.GoalStoreMode)
-	}
-	if opts.ShardedStore != nil || opts.UseMemorySharded {
-		return GoalStoreSharded, nil
-	}
-	return normalizeGoalStoreMode(os.Getenv(EnvGoalStore))
-}
-
-// OpenRunLedgerWithOptions opens a RunLedger with explicit Nexum v3 ShardedGoalStore options
-// while preserving full compatibility with v2 GoalStore, ProtocolStore, CoordinationStore, and AccordStore.
 func OpenRunLedgerWithOptions(baseDir, runID, purpose, constraints, completionPolicy string, key []byte, opts RunLedgerOptions) (*RunLedger, error) {
 	return openRunLedgerCore(baseDir, runID, purpose, constraints, completionPolicy, key, opts)
 }
 
-// GoalStoreMode returns the active goal store mode ("default" or "sharded").
-func (l *RunLedger) GoalStoreMode() string {
-	if l == nil || l.goalStoreMode == "" {
-		return GoalStoreDefault
-	}
-	return l.goalStoreMode
-}
-
-// ShardedGoalStore returns the attached Nexum v3 ShardedGoalStore, or nil when running in v2 default mode.
-func (l *RunLedger) ShardedGoalStore() *nex.ShardedGoalStore {
+func (l *RunLedger) requireSharded(mustExist bool) (*nex.ShardedGoalStore, error) {
 	if l == nil {
-		return nil
+		if mustExist {
+			return nil, errors.New("nil RunLedger")
+		}
+		return nil, nil
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.shardedGoals
+	sg := l.shardedGoals
+	l.mu.Unlock()
+	if sg == nil && mustExist {
+		return nil, errors.New("RunLedger ShardedGoalStore is not enabled")
+	}
+	return sg, nil
 }
 
-// Close releases any owned ShardedGoalStore resources.
+func withSharded1[A, R any](l *RunLedger, fn func(*nex.ShardedGoalStore, A) (R, error), a A) (R, error) {
+	sg, err := l.requireSharded(true)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	return fn(sg, a)
+}
+
+func (l *RunLedger) GoalStoreMode() string {
+	if l == nil {
+		return GoalStoreDefault
+	}
+	return cmp.Or(l.goalStoreMode, GoalStoreDefault)
+}
+func (l *RunLedger) ShardedGoalStore() *nex.ShardedGoalStore {
+	sg, _ := l.requireSharded(false)
+	return sg
+}
+
 func (l *RunLedger) Close() error {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	sg := l.shardedGoals
-	owns := l.ownsShardedGoals
-	l.shardedGoals = nil
-	l.ownsShardedGoals = false
+	sg, owns := l.shardedGoals, l.ownsShardedGoals
+	l.shardedGoals, l.ownsShardedGoals = nil, false
 	l.mu.Unlock()
 	if owns && sg != nil {
 		return sg.Close()
@@ -110,20 +111,10 @@ func (l *RunLedger) Close() error {
 	return nil
 }
 
-// RegisterShardedTasksBatch adapts specs via nex.ShardedTaskFromSpec and atomically
-// appends them into the RunLedger's ShardedGoalStore.
 func (l *RunLedger) RegisterShardedTasksBatch(specs []nex.TaskSpec) error {
-	if l == nil {
-		return errors.New("nil RunLedger")
-	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	l.mu.Unlock()
-	if sg == nil {
-		return errors.New("RunLedger ShardedGoalStore is not enabled")
-	}
-	if len(specs) == 0 {
-		return nil
+	sg, err := l.requireSharded(true)
+	if err != nil || len(specs) == 0 {
+		return err
 	}
 	tasks := make([]nex.ShardedTask, len(specs))
 	for i, sp := range specs {
@@ -132,60 +123,26 @@ func (l *RunLedger) RegisterShardedTasksBatch(specs []nex.TaskSpec) error {
 	return sg.PutTasksBatch(tasks)
 }
 
-// PutShardedTasksBatch atomically appends a batch of ShardedTasks into the RunLedger's ShardedGoalStore.
 func (l *RunLedger) PutShardedTasksBatch(tasks []nex.ShardedTask) error {
-	if l == nil {
-		return errors.New("nil RunLedger")
-	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	l.mu.Unlock()
-	if sg == nil {
-		return errors.New("RunLedger ShardedGoalStore is not enabled")
-	}
-	return sg.PutTasksBatch(tasks)
+	_, err := withSharded1(l, func(sg *nex.ShardedGoalStore, t []nex.ShardedTask) (struct{}, error) {
+		return struct{}{}, sg.PutTasksBatch(t)
+	}, tasks)
+	return err
 }
 
-// ReadyDequeue pops one ready task in O(1) amortized time from the RunLedger's ShardedGoalStore.
 func (l *RunLedger) ReadyDequeue() (nex.ShardedTask, bool, error) {
-	if l == nil {
-		return nex.ShardedTask{}, false, errors.New("nil RunLedger")
-	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	l.mu.Unlock()
-	if sg == nil {
-		return nex.ShardedTask{}, false, errors.New("RunLedger ShardedGoalStore is not enabled")
+	sg, err := l.requireSharded(true)
+	if err != nil {
+		return nex.ShardedTask{}, false, err
 	}
 	return sg.ReadyDequeue()
 }
 
-// ReadyBatch pops up to n ready tasks in O(1) amortized time per task from ShardedGoalStore.
 func (l *RunLedger) ReadyBatch(n int) ([]nex.ShardedTask, error) {
-	if l == nil {
-		return nil, errors.New("nil RunLedger")
-	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	l.mu.Unlock()
-	if sg == nil {
-		return nil, errors.New("RunLedger ShardedGoalStore is not enabled")
-	}
-	return sg.ReadyBatch(n)
+	return withSharded1(l, (*nex.ShardedGoalStore).ReadyBatch, n)
 }
-
-// CompleteShardedTasksBatch atomically completes a batch of tasks in ShardedGoalStore.
-func (l *RunLedger) CompleteShardedTasksBatch(completions []nex.ShardedTaskCompletion) ([]string, error) {
-	if l == nil {
-		return nil, errors.New("nil RunLedger")
-	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	l.mu.Unlock()
-	if sg == nil {
-		return nil, errors.New("RunLedger ShardedGoalStore is not enabled")
-	}
-	return sg.CompleteTasksBatch(completions)
+func (l *RunLedger) CompleteShardedTasksBatch(c []nex.ShardedTaskCompletion) ([]string, error) {
+	return withSharded1(l, (*nex.ShardedGoalStore).CompleteTasksBatch, c)
 }
 
 // ShardedStats returns ShardedLedgerStats when ShardedGoalStore is enabled (plus live heap stats).
@@ -193,49 +150,28 @@ func (l *RunLedger) ShardedStats() (ShardedLedgerStats, bool) {
 	if l == nil {
 		return ShardedLedgerStats{}, false
 	}
-	l.mu.Lock()
-	sg := l.shardedGoals
-	mode := l.goalStoreMode
-	l.mu.Unlock()
-
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-
+	sg, _ := l.requireSharded(false)
+	var allocB, unusedB, objs uint64
+	samples := [3]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/unused:bytes"}, {Name: "/gc/heap/objects:objects"}}
+	metrics.Read(samples[:])
+	for i, dst := range [3]*uint64{&allocB, &unusedB, &objs} {
+		if samples[i].Value.Kind() == metrics.KindUint64 {
+			*dst = samples[i].Value.Uint64()
+		}
+	}
+	out := ShardedLedgerStats{GoalStoreMode: nonEmpty(l.goalStoreMode, GoalStoreDefault), HeapAllocBytes: allocB, HeapInuseBytes: allocB + unusedB, HeapObjects: objs}
 	if sg == nil {
-		return ShardedLedgerStats{
-			Enabled:        false,
-			GoalStoreMode:  nonEmpty(mode, GoalStoreDefault),
-			HeapAllocBytes: ms.HeapAlloc,
-			HeapInuseBytes: ms.HeapInuse,
-			HeapObjects:    ms.HeapObjects,
-		}, false
+		return out, false
 	}
 	st := sg.Stats()
-	var goalCacheBytes int64
-	var goalCacheEntries int64
+	var gBytes, gEntries int64
 	if l.goals != nil {
 		gs := l.goals.Stats()
-		goalCacheBytes = gs.CacheBytes
-		goalCacheEntries = gs.CacheEntries
+		gBytes, gEntries = gs.CacheBytes, gs.CacheEntries
 	}
-	return ShardedLedgerStats{
-		Enabled:         true,
-		GoalStoreMode:   GoalStoreSharded,
-		ShardCount:      st.ShardCount,
-		MaxShardBytes:   st.MaxShardBytes,
-		TotalShardBytes: st.TotalShardBytes,
-		AvgShardBytes:   st.AvgShardBytes,
-		TotalTasks:      st.TotalTasks,
-		PendingTasks:    st.PendingTasks,
-		ReadyTasks:      st.ReadyTasks,
-		DequeuedTasks:   st.DequeuedTasks,
-		CompletedTasks:  st.CompletedTasks,
-		LogAppends:      st.LogAppends,
-		Compactions:     st.Compactions,
-		HeapAllocBytes:  ms.HeapAlloc,
-		HeapInuseBytes:  ms.HeapInuse,
-		HeapObjects:     ms.HeapObjects,
-		CacheBytes:      st.TotalShardBytes + goalCacheBytes,
-		CacheEntries:    int64(st.TotalTasks) + goalCacheEntries,
-	}, true
+	out.Enabled, out.GoalStoreMode = true, GoalStoreSharded
+	out.ShardCount, out.MaxShardBytes, out.TotalShardBytes, out.AvgShardBytes = st.ShardCount, st.MaxShardBytes, st.TotalShardBytes, st.AvgShardBytes
+	out.TotalTasks, out.PendingTasks, out.ReadyTasks, out.DequeuedTasks, out.CompletedTasks = st.TotalTasks, st.PendingTasks, st.ReadyTasks, st.DequeuedTasks, st.CompletedTasks
+	out.LogAppends, out.Compactions, out.CacheBytes, out.CacheEntries = st.LogAppends, st.Compactions, st.TotalShardBytes+gBytes, int64(st.TotalTasks)+gEntries
+	return out, true
 }

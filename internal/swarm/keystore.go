@@ -51,7 +51,24 @@ type KeyVault struct {
 	path    string
 	aad     []byte
 	key     []byte
+	gcm     cipher.AEAD
 	payload vaultPayload
+}
+
+func (kv *KeyVault) ensureGCMLocked() (cipher.AEAD, error) {
+	if kv.gcm != nil {
+		return kv.gcm, nil
+	}
+	block, err := aes.NewCipher(kv.key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	kv.gcm = gcm
+	return gcm, nil
 }
 
 // OpenKeyVault loads an existing encrypted vault or creates an empty one.
@@ -75,6 +92,9 @@ func OpenKeyVault(path, swarmID string, key []byte) (*KeyVault, error) {
 			SealedRationales: make(map[string]map[string]VaultSealedRationale),
 		},
 	}
+	if _, err := kv.ensureGCMLocked(); err != nil {
+		return nil, err
+	}
 
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -90,11 +110,7 @@ func OpenKeyVault(path, swarmID string, key []byte) (*KeyVault, error) {
 }
 
 func (kv *KeyVault) decryptLocked(raw []byte) error {
-	block, err := aes.NewCipher(kv.key)
-	if err != nil {
-		return err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := kv.ensureGCMLocked()
 	if err != nil {
 		return err
 	}
@@ -137,11 +153,7 @@ func (kv *KeyVault) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	block, err := aes.NewCipher(kv.key)
-	if err != nil {
-		return err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := kv.ensureGCMLocked()
 	if err != nil {
 		return err
 	}
@@ -345,7 +357,15 @@ func (kv *KeyVault) SignAccordCommand(member string, cmd nex.AccordCommand) ([]b
 
 // PutSealedRationale vaults a voter's salted sealed_paillier Accord rationale
 // under AES-256-GCM encryption at rest (persisted strictly post-Transact).
+// PutSealedRationale atomically vaults a voter's salted sealed rationale entry.
 func (kv *KeyVault) PutSealedRationale(accordID, voter, salt, rationaleHash, plaintext string) error {
+	return kv.PutSealedBallotSecrets(accordID, voter, salt, rationaleHash, plaintext, nil)
+}
+
+// PutSealedBallotSecrets atomically vaults both dissent randomness openings
+// (when openings is non-empty) and the voter's salted sealed rationale in a
+// single AES-GCM encryption and atomic vault.enc write.
+func (kv *KeyVault) PutSealedBallotSecrets(accordID, voter, salt, rationaleHash, plaintext string, openings map[string][]byte) error {
 	if kv == nil {
 		return errors.New("nil keyvault")
 	}
@@ -371,6 +391,40 @@ func (kv *KeyVault) PutSealedRationale(accordID, voter, salt, rationaleHash, pla
 		RationaleHash: rationaleHash,
 		Plaintext:     plaintext,
 	}
+
+	var (
+		createdOpenAccord bool
+		createdOpenVoter  bool
+		prevOpen          map[string][]byte
+		hadOpen           map[string]bool
+	)
+	if len(openings) > 0 {
+		if kv.payload.DissentOpenings == nil {
+			kv.payload.DissentOpenings = make(map[string]map[string]map[string][]byte)
+		}
+		byOpenVoter := kv.payload.DissentOpenings[accordID]
+		if byOpenVoter == nil {
+			byOpenVoter = make(map[string]map[string][]byte)
+			kv.payload.DissentOpenings[accordID] = byOpenVoter
+			createdOpenAccord = true
+		}
+		voterOpen := byOpenVoter[voter]
+		if voterOpen == nil {
+			voterOpen = make(map[string][]byte, len(openings))
+			byOpenVoter[voter] = voterOpen
+			createdOpenVoter = true
+		}
+		prevOpen = make(map[string][]byte, len(openings))
+		hadOpen = make(map[string]bool, len(openings))
+		for optID, rnd := range openings {
+			if existing, ok := voterOpen[optID]; ok {
+				prevOpen[optID] = existing
+				hadOpen[optID] = true
+			}
+			voterOpen[optID] = slices.Clone(rnd)
+		}
+	}
+
 	if err := kv.persistLocked(); err != nil {
 		if hadPrev {
 			byVoter[voter] = prev
@@ -378,6 +432,25 @@ func (kv *KeyVault) PutSealedRationale(accordID, voter, salt, rationaleHash, pla
 			delete(byVoter, voter)
 			if createdAccordMap && len(byVoter) == 0 {
 				delete(kv.payload.SealedRationales, accordID)
+			}
+		}
+		if len(openings) > 0 {
+			if byOpenVoter := kv.payload.DissentOpenings[accordID]; byOpenVoter != nil {
+				if voterOpen := byOpenVoter[voter]; voterOpen != nil {
+					for optID := range openings {
+						if hadOpen[optID] {
+							voterOpen[optID] = prevOpen[optID]
+						} else {
+							delete(voterOpen, optID)
+						}
+					}
+					if createdOpenVoter && len(voterOpen) == 0 {
+						delete(byOpenVoter, voter)
+					}
+				}
+				if createdOpenAccord && len(byOpenVoter) == 0 {
+					delete(kv.payload.DissentOpenings, accordID)
+				}
 			}
 		}
 		return err

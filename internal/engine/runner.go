@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -130,6 +131,10 @@ type Manager struct {
 	cancels            map[string]context.CancelFunc
 	wg                 sync.WaitGroup
 	onChange           atomic.Pointer[func(runID, status string)]
+	pendingPersist     map[string]*RunState
+	pendingOrder       []string
+	persistActive      bool
+	persistWG          sync.WaitGroup
 	fallbackBucketCtrl *swarm.BucketQuotaController
 	fallbackCongestion *swarm.CongestionLoader
 }
@@ -160,12 +165,13 @@ func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{
-		ls:           ls,
-		dataDir:      dataDir,
-		vaultKey:     key,
-		pollInterval: 1200 * time.Millisecond,
-		runs:         make(map[string]*RunState),
-		cancels:      make(map[string]context.CancelFunc),
+		ls:             ls,
+		dataDir:        dataDir,
+		vaultKey:       key,
+		pollInterval:   1200 * time.Millisecond,
+		runs:           make(map[string]*RunState),
+		cancels:        make(map[string]context.CancelFunc),
+		pendingPersist: make(map[string]*RunState),
 	}
 	m.loadExistingRuns()
 	return m, nil
@@ -194,8 +200,21 @@ func (m *Manager) SetForceLLMGoalGate(force bool) {
 	m.forceLLMGoalGate = force
 }
 
-// WaitAll blocks until all active background DAG run goroutines exit (for graceful shutdown/tests).
-func (m *Manager) WaitAll() { m.wg.Wait() }
+// WaitAll blocks until all active background DAG run goroutines and pending
+// snapshot writes exit (for graceful shutdown/tests).
+func (m *Manager) WaitAll() {
+	m.wg.Wait()
+	m.persistWG.Wait()
+}
+
+// FlushPersist blocks until any asynchronously queued run snapshot writes have
+// finished flushing to disk.
+func (m *Manager) FlushPersist() {
+	if m == nil {
+		return
+	}
+	m.persistWG.Wait()
+}
 
 func (m *Manager) loadExistingRuns() {
 	entries, err := os.ReadDir(filepath.Join(m.dataDir, "runs"))
@@ -264,21 +283,73 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	now := time.Now().UTC()
 
 	effectivePlan := plan
-	if plan.Pipeline.Coordinator.IsEnabled() || strings.TrimSpace(plan.Pipeline.Coordinator.Model) != "" {
+	var coordErr error
+	var coordEnum string
+	needCoord := plan.Pipeline.Coordinator.IsEnabled() || strings.TrimSpace(plan.Pipeline.Coordinator.Model) != ""
+
+	type nodeModelResolveResult struct {
+		res  lsclient.ResolvedModel
+		note string
+		err  error
+	}
+	nodeResults := make([]nodeModelResolveResult, len(plan.Pipeline.Nodes))
+	var resolveWG sync.WaitGroup
+	resolveSem := make(chan struct{}, 8)
+
+	if needCoord {
 		coordReq := nonEmpty(plan.Pipeline.Coordinator.Model, schema.DefaultCoordinatorModel)
-		coordRes, _, err := m.resolveModelWithCascade(ctx, coordReq, swarm.RoleCoordinator, 0, "", "")
-		if err != nil {
-			return nil, fmt.Errorf("coordinator model resolution failed: %w", err)
+		resolveWG.Add(1)
+		go func() {
+			defer resolveWG.Done()
+			select {
+			case resolveSem <- struct{}{}:
+				defer func() { <-resolveSem }()
+			case <-ctx.Done():
+				coordErr = ctx.Err()
+				return
+			}
+			coordRes, _, err := m.resolveModelWithCascade(ctx, coordReq, swarm.RoleCoordinator, 0, "", "")
+			if err != nil {
+				coordErr = err
+				return
+			}
+			coordEnum = coordRes.Enum
+		}()
+	}
+
+	for i, n := range plan.Pipeline.Nodes {
+		if strings.TrimSpace(n.Model) == "" {
+			continue
 		}
-		if coordRes.Enum != "" && coordRes.Enum != plan.Pipeline.Coordinator.Model {
-			cloned := *plan
-			cloned.Pipeline.Coordinator.Model = coordRes.Enum
-			effectivePlan = &cloned
-		}
+		idx := i
+		nodeSpec := n
+		resolveWG.Add(1)
+		go func() {
+			defer resolveWG.Done()
+			select {
+			case resolveSem <- struct{}{}:
+				defer func() { <-resolveSem }()
+			case <-ctx.Done():
+				nodeResults[idx].err = ctx.Err()
+				return
+			}
+			res, note, err := m.resolveModelWithCascadeQuota(ctx, nodeSpec.Model, m.roleForNode(nodeSpec), m.quotaClassForNode(nodeSpec), 0, "", "")
+			nodeResults[idx] = nodeModelResolveResult{res: res, note: note, err: err}
+		}()
+	}
+	resolveWG.Wait()
+
+	if coordErr != nil {
+		return nil, fmt.Errorf("coordinator model resolution failed: %w", coordErr)
+	}
+	if coordEnum != "" && coordEnum != plan.Pipeline.Coordinator.Model {
+		cloned := *plan
+		cloned.Pipeline.Coordinator.Model = coordEnum
+		effectivePlan = &cloned
 	}
 
 	nodes := make(map[string]*NodeRunState, len(effectivePlan.Pipeline.Nodes))
-	for _, n := range effectivePlan.Pipeline.Nodes {
+	for i, n := range effectivePlan.Pipeline.Nodes {
 		ns := &NodeRunState{
 			ID:             n.ID,
 			Name:           n.Name,
@@ -291,13 +362,13 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 			Status:         NodeStatusPending,
 		}
 		if strings.TrimSpace(n.Model) != "" {
-			res, note, err := m.resolveModelWithCascadeQuota(ctx, n.Model, m.roleForNode(n), m.quotaClassForNode(n), 0, "", "")
-			if err != nil {
-				return nil, fmt.Errorf("node %q model resolution failed: %w", n.ID, err)
+			r := nodeResults[i]
+			if r.err != nil {
+				return nil, fmt.Errorf("node %q model resolution failed: %w", n.ID, r.err)
 			}
-			ns.ModelEnum = res.Enum
-			ns.ModelLabel = res.Label
-			ns.ModelWarning = joinModelNotes(res.Warning, note)
+			ns.ModelEnum = r.res.Enum
+			ns.ModelLabel = r.res.Label
+			ns.ModelWarning = joinModelNotes(r.res.Warning, r.note)
 		}
 		nodes[n.ID] = ns
 	}
@@ -682,6 +753,7 @@ func (m *Manager) finishRun(runID, status, errMsg string) {
 			m.mu.Unlock()
 		}
 	}
+	m.FlushPersist()
 }
 
 func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) string {
@@ -1190,6 +1262,53 @@ func (m *Manager) buildTemplateContextLocked(st *RunState, inputs map[string]str
 }
 
 func (m *Manager) persistLocked(st *RunState) {
+	if st == nil {
+		return
+	}
+	if fn := m.onChange.Load(); fn != nil && *fn != nil {
+		(*fn)(st.RunID, st.Status)
+	}
+	if m.dataDir == "" {
+		return
+	}
+	snap := cloneRunState(st)
+	if m.pendingPersist == nil {
+		m.pendingPersist = make(map[string]*RunState)
+	}
+	if _, exists := m.pendingPersist[st.RunID]; !exists {
+		m.pendingOrder = append(m.pendingOrder, st.RunID)
+	}
+	m.pendingPersist[st.RunID] = snap
+	if !m.persistActive {
+		m.persistActive = true
+		m.persistWG.Add(1)
+		go m.runPersistWorker()
+	}
+}
+
+func (m *Manager) runPersistWorker() {
+	defer m.persistWG.Done()
+	for {
+		m.mu.Lock()
+		if len(m.pendingOrder) == 0 {
+			m.persistActive = false
+			m.pendingOrder = m.pendingOrder[:0]
+			m.mu.Unlock()
+			return
+		}
+		runID := m.pendingOrder[0]
+		m.pendingOrder[0] = ""
+		m.pendingOrder = m.pendingOrder[1:]
+		snap := m.pendingPersist[runID]
+		delete(m.pendingPersist, runID)
+		m.mu.Unlock()
+		if snap != nil {
+			m.writeRunSnapshot(snap)
+		}
+	}
+}
+
+func (m *Manager) writeRunSnapshot(st *RunState) {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return
@@ -1200,9 +1319,6 @@ func (m *Manager) persistLocked(st *RunState) {
 		return
 	}
 	_ = os.Rename(tmp, target)
-	if fn := m.onChange.Load(); fn != nil && *fn != nil {
-		(*fn)(st.RunID, st.Status)
-	}
 }
 
 var (
@@ -1265,10 +1381,70 @@ func formatRunSummary(st *RunState) string {
 	return b.String()
 }
 
+func cloneTimePtr(tp *time.Time) *time.Time {
+	if tp == nil {
+		return nil
+	}
+	t := *tp
+	return &t
+}
+
+func cloneNodeRunState(n *NodeRunState) *NodeRunState {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	cp.StartedAt = cloneTimePtr(n.StartedAt)
+	cp.FinishedAt = cloneTimePtr(n.FinishedAt)
+	if n.Finalized != nil {
+		f := *n.Finalized
+		f.HandoffJSON = slices.Clone(n.Finalized.HandoffJSON)
+		f.Result.Artifacts = slices.Clone(n.Finalized.Result.Artifacts)
+		cp.Finalized = &f
+	}
+	return &cp
+}
+
+func cloneGateRunState(g *GateRunState) *GateRunState {
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	cp.Votes = slices.Clone(g.Votes)
+	if g.Resolution != nil {
+		res := *g.Resolution
+		cp.Resolution = &res
+	}
+	return &cp
+}
+
 func cloneRunState(st *RunState) *RunState {
-	raw, _ := json.Marshal(st)
-	var cp RunState
-	_ = json.Unmarshal(raw, &cp)
+	if st == nil {
+		return nil
+	}
+	cp := *st
+	cp.FinishedAt = cloneTimePtr(st.FinishedAt)
+	cp.Inputs = maps.Clone(st.Inputs)
+	cp.WorkspaceURIs = slices.Clone(st.WorkspaceURIs)
+	cp.Events = slices.Clone(st.Events)
+	if st.Layers != nil {
+		cp.Layers = make([][]string, len(st.Layers))
+		for i, layer := range st.Layers {
+			cp.Layers[i] = slices.Clone(layer)
+		}
+	}
+	if st.Nodes != nil {
+		cp.Nodes = make(map[string]*NodeRunState, len(st.Nodes))
+		for k, v := range st.Nodes {
+			cp.Nodes[k] = cloneNodeRunState(v)
+		}
+	}
+	if st.Gates != nil {
+		cp.Gates = make(map[string]*GateRunState, len(st.Gates))
+		for k, v := range st.Gates {
+			cp.Gates[k] = cloneGateRunState(v)
+		}
+	}
 	return &cp
 }
 
@@ -1291,7 +1467,7 @@ Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_n
 1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`annealing_mode: \"balanced\"`"+`, `+"`auto_depth_decay: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
 2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call following the 4-stage tapered pattern (Warm Recon -> Crystallize -> Execute -> Cross-Family Verify; using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
 3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash-next`"+` for trivial/standard/complex/general or `+"`hydrogen-xhigh`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
-   - 40k Flash Trust & cost-optimal ladder (`+"`flash-lite -> flash-next -> hydrogen-high -> neon-xhigh`"+`, with `+"`flash-next`"+` and `+"`hydrogen-*`"+` actively load-spreading across combined call buckets via `+"`DefaultFlashTrustPeerPenalty = 0.15`"+`, `+"`flash-next`"+` serving as primary `+"`standard`"+`, untagged, wide `+"`complex`"+` (`+"`>=6`"+`), and `+"`flash-lite <= 5%%`"+` spillover router, spilling `+"`standard`"+` to `+"`hydrogen-medium`"+`/`+"`neon-low`"+` via Op A): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to Gemini 4 Flash Lite when exposed; reusing `+"`nexum-worker`"+` with `+"`model=\"flash-lite\"`"+`), `+"`standard`"+` / untagged -> `+"`flash-next`"+` (Op A spillover: `+"`hydrogen-medium`"+`), `+"`complex`"+` -> call-metered `+"`hydrogen-xhigh`"+` (narrow <6) or `+"`flash-next`"+` (wide >=6, annealing down to `+"`flash-next`"+`), reserving WTU-metered `+"`neon-high`"+`/`+"`neon-xhigh`"+` for explicit pins, narrow critical lanes, or re-heat via WTU soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash-next`"+`), `+"`critical`"+` -> `+"`neon-xhigh`"+` (offloading to `+"`flash-next`"+` / `+"`hydrogen-xhigh`"+` when `+"`neon-xhigh <= 50%%`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`neon-xhigh`"+`.
+   - 40k Flash Trust & cost-optimal ladder (`+"`flash-lite -> flash-next -> hydrogen-high -> pro-next`"+`, with `+"`flash-next`"+` (`+"`M381`"+`) and `+"`hydrogen-*`"+` actively load-spreading across 40k combined calls via `+"`DefaultFlashTrustPeerPenalty = 0.15`"+`, `+"`flash-next`"+` serving as primary `+"`standard`"+`, untagged, wide `+"`complex`"+` (`+"`>=6`"+`), and `+"`flash-lite <= 5%%`"+` spillover router, spilling `+"`standard`"+` to `+"`hydrogen-medium`"+`/`+"`neon-low`"+` via Op A): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to Electron/Gluon when exposed; reusing `+"`nexum-worker`"+` with `+"`model=\"flash-lite\"`"+`), `+"`standard`"+` / untagged -> `+"`flash-next`"+` (`+"`M381`"+`; Op A spillover: `+"`hydrogen-medium`"+`), `+"`complex`"+` -> call-metered `+"`hydrogen-xhigh`"+` (`+"`M674`"+`, narrow <6) or `+"`flash-next`"+` (`+"`M381`"+`, wide >=6, annealing down to `+"`flash-next`"+`), reserving WTU-metered `+"`neon-high`"+`/`+"`neon-xhigh`"+` for explicit pins, narrow critical lanes, or Thermostat re-heat via WTU soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash-next`"+` / `+"`M674`"+`), `+"`critical`"+` -> `+"`pro-next`"+` / `+"`pro-orchestrator`"+` (`+"`M415`"+` offload to `+"`flash-next`"+` / `+"`M674`"+` when `+"`pro-next <= 50%%`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-next`"+` / `+"`pro-orchestrator`"+`.
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
 5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
@@ -1311,7 +1487,8 @@ func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, c
 	}
 
 	var lastSwarmID string
-	idleTicks := 0
+	baseWait := min(poll, 150*time.Millisecond)
+	curWait := baseWait
 	for {
 		// O(1) zero-clone lookup of the swarm linked to convID.
 		sid, ok := sm.SwarmIDForConversation(convID)
@@ -1320,6 +1497,7 @@ func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, c
 		}
 		if sid != lastSwarmID {
 			lastSwarmID = sid
+			curWait = baseWait
 			m.mu.Lock()
 			if st, exists := m.runs[runID]; exists {
 				if ns := st.Nodes[nodeID]; ns != nil && ns.NexumSwarmID != lastSwarmID {
@@ -1343,8 +1521,9 @@ func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, c
 			return lastSwarmID, nil
 		}
 
-		// Check SwarmSettled first (zero-clone); only inspect coordinator wait state
-		// when all workers are already idle/killed.
+		// Check SwarmSettled first (zero-clone); when settled and coordinator is
+		// no longer waiting on the board, verify LS idle state once rather than
+		// paying a blind multi-tick sleep.
 		if sm.SwarmSettled(sid) {
 			coordWaiting := false
 			if snap, exists := sm.GetSwarm(sid); exists && snap != nil {
@@ -1353,21 +1532,39 @@ func (m *Manager) waitForNexumSwarmSettled(ctx context.Context, runID, nodeID, c
 				}
 			}
 			if !coordWaiting {
-				idleTicks++
-				if idleTicks >= 2 {
-					return lastSwarmID, nil
+				if _, err := m.ls.WaitForConversationFullyIdle(ctx, convID, true); err != nil {
+					return lastSwarmID, err
 				}
-			} else {
-				idleTicks = 0
+				if sidNow, okNow := sm.SwarmIDForConversation(convID); !okNow || sidNow == "" {
+					return lastSwarmID, nil
+				} else if stNow, foundNow := swarmStatusByID(sm, sidNow); !foundNow || stNow != swarm.SwarmStatusActive {
+					return lastSwarmID, nil
+				} else if sm.SwarmSettled(sidNow) {
+					coordNowWaiting := false
+					if snapNow, existsNow := sm.GetSwarm(sidNow); existsNow && snapNow != nil {
+						if cmNow, okNow := snapNow.Members[swarm.RoleCoordinator]; okNow && cmNow != nil && cmNow.State == swarm.MemberStateWaiting {
+							coordNowWaiting = true
+						}
+					}
+					if !coordNowWaiting {
+						return lastSwarmID, nil
+					}
+				}
 			}
-		} else {
-			idleTicks = 0
 		}
 
+		timer := time.NewTimer(curWait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return lastSwarmID, ctx.Err()
-		case <-time.After(poll):
+		case <-timer.C:
+		}
+		if curWait < poll {
+			curWait *= 2
+			if curWait > poll {
+				curWait = poll
+			}
 		}
 		if _, err := m.ls.WaitForConversationFullyIdle(ctx, convID, true); err != nil {
 			return lastSwarmID, err
@@ -1890,12 +2087,16 @@ func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *s
 		return strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlash) ||
 			strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlashNext)
 	}
-	switch strings.ToLower(q) {
-	case "flash-next", "flash", "gemini-flash-next", "hydrogen-low", "hydrogen-medium", "hydrogen-high", "hydrogen-xhigh":
-		return true
-	}
 	if enum, _, _, _, ok := swarm.CanonicalModelSpec(q); ok {
-		if bc != nil && isFlashBucket(bc.BucketForModel(enum, q)) {
+		switch strings.ToUpper(enum) {
+		case "MODEL_GEMINI_FLASH_NEXT",
+			"MODEL_GEMINI_4_HYDROGEN_LOW",
+			"MODEL_GEMINI_4_HYDROGEN_MEDIUM",
+			"MODEL_GEMINI_4_HYDROGEN_HIGH",
+			"MODEL_GEMINI_4_HYDROGEN_XHIGH":
+			return true
+		}
+		if bc != nil && isFlashBucket(bc.BucketForModel(enum, "")) {
 			return true
 		}
 	}
@@ -1957,7 +2158,7 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 			return true
 		}
 		switch swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q) {
-		case "opus-5.5", "sonnet-5.2", "sonnet-5.1":
+		case "opus-5.5", "fable-5.2", "fable-5.1":
 			return true
 		}
 		return false
@@ -1981,12 +2182,12 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		}
 	}
 	switch swarm.InferModelCheckpoint("", "", q) {
-	case "opus-5.5", "sonnet-5.2", "sonnet-5.1":
+	case "opus-5.5", "fable-5.2", "fable-5.1":
 		return true
 	}
 	return strings.Contains(qLow, "claude") ||
 		strings.Contains(qLow, "opus") ||
-		strings.Contains(qLow, "sonnet") ||
+		strings.Contains(qLow, "fable") ||
 		strings.Contains(qLow, "sonnet") ||
 		strings.Contains(qLow, "haiku")
 }

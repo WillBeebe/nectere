@@ -16,7 +16,29 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 	mem := s.memPrefs
 	s.prefsMu.RUnlock()
 	if hasMem {
-		return mcp.UIPrefs{ModelIconPack: mcp.NormalizeModelIconPack(mem.ModelIconPack)}
+		def := mcp.DefaultUIPrefs()
+		pack := def.ModelIconPack
+		if strings.TrimSpace(mem.ModelIconPack) != "" {
+			pack = mcp.NormalizeModelIconPack(mem.ModelIconPack)
+		}
+		policy := def.MeshPlacementPolicy
+		if memPolicy := mcp.NormalizeMeshPlacementPolicy(mem.MeshPlacementPolicy); memPolicy != "" {
+			policy = memPolicy
+		}
+		orient := def.GraphOrientation
+		if strings.TrimSpace(mem.GraphOrientation) != "" {
+			orient = mcp.NormalizeGraphOrientation(mem.GraphOrientation)
+		}
+		progStyle := def.ProgressStyle
+		if strings.TrimSpace(mem.ProgressStyle) != "" {
+			progStyle = mcp.NormalizeProgressStyle(mem.ProgressStyle)
+		}
+		return mcp.UIPrefs{
+			ModelIconPack:       pack,
+			MeshPlacementPolicy: policy,
+			GraphOrientation:    orient,
+			ProgressStyle:       progStyle,
+		}
 	}
 	return mcp.DefaultUIPrefs()
 }
@@ -25,25 +47,71 @@ func (s *Server) handleGetPrefs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.currentUIPrefs())
 }
 
+type uiPrefsUpdateRequest struct {
+	ModelIconPack       *string `json:"model_icon_pack"`
+	MeshPlacementPolicy *string `json:"mesh_placement_policy"`
+	GraphOrientation    *string `json:"graph_orientation"`
+	ProgressStyle       *string `json:"progress_style"`
+}
+
 func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
-	var req mcp.UIPrefs
+	var req uiPrefsUpdateRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
-	rawPack := strings.TrimSpace(req.ModelIconPack)
-	if rawPack != "" && !mcp.IsValidModelIconPack(rawPack) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "invalid model_icon_pack: must be elements, physics, or text",
-		})
-		return
+	var rawPack string
+	if req.ModelIconPack != nil {
+		rawPack = strings.TrimSpace(*req.ModelIconPack)
+		if rawPack != "" && !mcp.IsValidModelIconPack(rawPack) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid model_icon_pack: must be elements, physics, or text",
+			})
+			return
+		}
+	}
+	if req.MeshPlacementPolicy != nil {
+		rawPolicy := strings.TrimSpace(*req.MeshPlacementPolicy)
+		if !mcp.IsValidMeshPlacementPolicy(rawPolicy) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid mesh_placement_policy: must be auto_resource, prefer_mesh, local_only, mesh_only, or empty",
+			})
+			return
+		}
+	}
+	var rawOrient string
+	if req.GraphOrientation != nil {
+		rawOrient = strings.TrimSpace(*req.GraphOrientation)
+		if rawOrient != "" && !mcp.IsValidGraphOrientation(rawOrient) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid graph_orientation: must be TD or LR",
+			})
+			return
+		}
+	}
+	var rawProgStyle string
+	if req.ProgressStyle != nil {
+		rawProgStyle = strings.TrimSpace(*req.ProgressStyle)
+		if rawProgStyle != "" && !mcp.IsValidProgressStyle(rawProgStyle) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid progress_style: must be studio, breakout, pulse, equalizer, hatch, or charge",
+			})
+			return
+		}
 	}
 
-	var prefs mcp.UIPrefs
-	if rawPack == "" {
-		prefs = s.currentUIPrefs()
-	} else {
-		prefs = mcp.UIPrefs{ModelIconPack: mcp.NormalizeModelIconPack(rawPack)}
+	prefs := s.currentUIPrefs()
+	if rawPack != "" {
+		prefs.ModelIconPack = mcp.NormalizeModelIconPack(rawPack)
+	}
+	if req.MeshPlacementPolicy != nil {
+		prefs.MeshPlacementPolicy = mcp.NormalizeMeshPlacementPolicy(*req.MeshPlacementPolicy)
+	}
+	if rawOrient != "" {
+		prefs.GraphOrientation = mcp.NormalizeGraphOrientation(rawOrient)
+	}
+	if rawProgStyle != "" {
+		prefs.ProgressStyle = mcp.NormalizeProgressStyle(rawProgStyle)
 	}
 
 	if strings.TrimSpace(s.cfg.DataDir) != "" {

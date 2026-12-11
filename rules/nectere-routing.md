@@ -4,7 +4,7 @@ description: >-
   Route multi-agent work through Nectere (/nectere / nex_*) only when parallelism,
   cross-host federation, dirty-repo coordination, or independent verification pays off.
   Skip Nectere for 1-2 file edits, sequential steps, or a single subagent; use Nectere
-  for 3+ parallel tracks, cross-host Comlink execution, dirty multi-session repo
+  for 3+ parallel tracks, cross-Cloudtop Comlink execution, dirty multi-session repo
   contention via nex_workspace, or independent verifier-gated / Accord / tournament work.
   Cap <=6-task swarms at <=4 archetypes.
 ---
@@ -20,8 +20,8 @@ Apply this decision ladder before spawning a Nectere Nexum Swarm (`nex_swarm_ini
 - **Low remaining budget** (`<25%`) or already at `depth >= max_depth`.
 
 ## 2. When to Use Nectere (`/nectere` / `nex_*`)
-- **3+ parallel tracks:** Disjoint modules, shards, or files that can execute concurrently at `t=0` (`cost_tier: "trivial"` -> `micro-shard-scout`, `"standard"` or wide `"complex"` (`>=6`) -> `flash-next`, narrow `"complex"` (`<6`) -> `hydrogen-xhigh`, `"critical"` -> `neon-xhigh` offloading `<=50%` to `flash-next`/`hydrogen-xhigh`).
-- **Cross-host Comlink execution:** Remote builds, tests, or `verifier_farm` offloading across verified Comlink v2 peers (`transport: "auto"`, `comlink_peer: "auto"`).
+- **3+ parallel tracks:** Disjoint modules, shards, or files that can execute concurrently at `t=0` (`cost_tier: "trivial"` -> `micro-shard-scout`, `"standard"` or wide `"complex"` (`>=6`) -> `flash-next`, narrow `"complex"` (`<6`) -> `hydrogen-xhigh`, `"critical"` -> `pro-next` offloading `<=50%` to `flash-next`/`hydrogen-xhigh`).
+- **Cross-Cloudtop Comlink execution:** Remote builds, tests, or `verifier_farm` offloading across verified Comlink v2 peers (`transport: "auto"`, `comlink_peer: "auto"`).
 - **Dirty multi-session repo contention:** Active sibling sessions or concurrent edits on the same checkout — coordinate through `nex_workspace` (`status`, `claim`, `note`, `message`, `read`) and never revert peer-owned dirty paths or run `git add -A`.
 - **Independent verifier-gated, Accord, or tournament work:** High-stakes changes requiring `workers ∩ witnesses = ∅`, `cross_family` blocking reviews (`block_fast`), Public or Paillier Sealed Accords (`nex_accord_open`), or competing hypothesis races (`prune`).
 

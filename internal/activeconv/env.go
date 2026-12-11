@@ -8,7 +8,7 @@ import (
 
 // BinaryVersion is the default release version reported by --version (used by
 // release smoke tests) and may be overridden at link time via -ldflags.
-var BinaryVersion = "1.0.0"
+var BinaryVersion = "1.2.0"
 
 // sensitiveSubprocessEnvKeys lists host and sidecar authentication/control
 // environment variables that must never leak into spawned child subprocesses
@@ -19,7 +19,8 @@ var sensitiveSubprocessEnvKeys = map[string]struct{}{
 	"ANTIGRAVITY_SIDECAR_UI_TOKEN": {},
 	"ANTIGRAVITY_CSRF_TOKEN":       {},
 	"ANTIGRAVITY_LS_ADDRESS":       {},
-	"NECTERE_RUNTIME_FILE":         {},
+	"NECTERE_RUNTIME_FILE":  {},
+	"ANTIGRAVITY_DAG_RUNTIME_FILE":      {},
 }
 
 // SanitizedSubprocessEnv returns a copy of base with host/sidecar secret

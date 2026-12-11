@@ -14,45 +14,33 @@ const (
 	maxDBSizeSlots   = 4096
 )
 
-var (
-	defaultOnce sync.Once
-	defaultInst *Metrics
-)
+var defaultOnce sync.Once
+var defaultInst *Metrics
 
-// Default returns the process-wide default Metrics instance.
 func Default() *Metrics {
-	defaultOnce.Do(func() {
-		defaultInst = New()
-	})
+	defaultOnce.Do(func() { defaultInst = New() })
 	return defaultInst
 }
 
-// Metrics aggregates all Phase 1 local telemetry collectors and the Phase 2
-// event sink seam.
 type Metrics struct {
 	MCP      *MCPMetrics
 	Wake     *WakeMetrics
 	Watchdog *WatchdogMetrics
 	Nexum    *NexumMetrics
 	Comlink  *ComlinkMetrics
-
-	sinkMu sync.RWMutex
-	sink   Sink
+	sinkMu   sync.RWMutex
+	sink     Sink
 }
 
-// New constructs an isolated Metrics instance with all 5 collectors and NopSink.
 func New() *Metrics {
 	return &Metrics{
-		MCP:      newMCPMetrics(),
-		Wake:     newWakeMetrics(),
-		Watchdog: &WatchdogMetrics{},
-		Nexum:    newNexumMetrics(),
-		Comlink:  newComlinkMetrics(),
-		sink:     NopSink{},
+		MCP: &MCPMetrics{}, Wake: &WakeMetrics{}, Watchdog: &WatchdogMetrics{},
+		Nexum: &NexumMetrics{}, Comlink: &ComlinkMetrics{}, sink: NopSink{},
 	}
 }
 
-// SetSink configures the Phase 2 event sink. Passing nil resets to NopSink.
+func active[T any](p *T) bool { return p != nil && !IsDisabled() }
+
 func (m *Metrics) SetSink(s Sink) {
 	if m == nil {
 		return
@@ -65,46 +53,32 @@ func (m *Metrics) SetSink(s Sink) {
 	m.sinkMu.Unlock()
 }
 
-// Sink returns the active Phase 2 event sink (NopSink if nil).
 func (m *Metrics) Sink() Sink {
-	if m == nil {
-		return NopSink{}
+	if m != nil {
+		m.sinkMu.RLock()
+		defer m.sinkMu.RUnlock()
+		if m.sink != nil {
+			return m.sink
+		}
 	}
-	m.sinkMu.RLock()
-	s := m.sink
-	m.sinkMu.RUnlock()
-	if s == nil {
-		return NopSink{}
-	}
-	return s
+	return NopSink{}
 }
 
-// Emit sanitizes and forwards a Phase 2 event to the configured Sink.
 func (m *Metrics) Emit(ev Event) {
-	if m == nil || IsDisabled() {
+	if !active(m) {
 		return
 	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	ev.Component = SanitizeOrOther(ev.Component)
-	ev.Action = SanitizeOrOther(ev.Action)
-	if strings.TrimSpace(ev.Outcome) != "" {
+	ev.Component, ev.Action = SanitizeOrOther(ev.Component), SanitizeOrOther(ev.Action)
+	if ev.Outcome = strings.TrimSpace(ev.Outcome); ev.Outcome != "" {
 		ev.Outcome = SanitizeOrOther(ev.Outcome)
-	} else {
-		ev.Outcome = ""
 	}
-	if ev.DurationMs < 0 {
-		ev.DurationMs = 0
-	}
-	if ev.Bytes < 0 {
-		ev.Bytes = 0
-	}
-	ev.Extra = SanitizeExtra(ev.Extra)
+	ev.DurationMs, ev.Bytes, ev.Extra = max(ev.DurationMs, 0), max(ev.Bytes, 0), SanitizeExtra(ev.Extra)
 	m.Sink().Emit(ev)
 }
 
-// Snapshot is an immutable, JSON-serializable snapshot of all collectors.
 type Snapshot struct {
 	CollectedAt time.Time        `json:"collected_at"`
 	Disabled    bool             `json:"disabled"`
@@ -115,98 +89,72 @@ type Snapshot struct {
 	Comlink     ComlinkSnapshot  `json:"comlink"`
 }
 
-// Snapshot returns a point-in-time snapshot of all collectors. Safe on nil receiver.
 func (m *Metrics) Snapshot() Snapshot {
 	if m == nil {
 		return Snapshot{}
 	}
-	return Snapshot{
-		CollectedAt: time.Now().UTC(),
-		Disabled:    IsDisabled(),
-		MCP:         m.MCP.Snapshot(),
-		Wake:        m.Wake.Snapshot(),
-		Watchdog:    m.Watchdog.Snapshot(),
-		Nexum:       m.Nexum.Snapshot(),
-		Comlink:     m.Comlink.Snapshot(),
-	}
+	return Snapshot{time.Now().UTC(), IsDisabled(), m.MCP.Snapshot(), m.Wake.Snapshot(), m.Watchdog.Snapshot(), m.Nexum.Snapshot(), m.Comlink.Snapshot()}
 }
 
-// counterMap is a bounded, leaf-locked map of atomic counters keyed by sanitized tokens.
-type counterMap struct {
-	mu      sync.RWMutex
-	maxKeys int
-	items   map[string]*atomic.Uint64
+type cappedMap[V any] struct {
+	mu    sync.RWMutex
+	items map[string]V
 }
 
-func newCounterMap(maxKeys int) *counterMap {
-	return &counterMap{
-		maxKeys: maxKeys,
-		items:   make(map[string]*atomic.Uint64),
-	}
-}
-
-func (c *counterMap) add(key string, delta uint64) {
-	if c == nil || delta == 0 {
-		return
-	}
-	tok := SanitizeOrOther(key)
-
+func (c *cappedMap[V]) getOrCreate(key string, maxKeys int, fallback string, init func() V) V {
 	c.mu.RLock()
-	ctr := c.items[tok]
+	v, ok := c.items[key]
 	c.mu.RUnlock()
-	if ctr != nil {
-		ctr.Add(delta)
-		return
+	if ok {
+		return v
 	}
-
 	c.mu.Lock()
-	if ctr = c.items[tok]; ctr == nil {
-		if len(c.items) >= c.maxKeys {
-			tok = otherToken
-			if ctr = c.items[tok]; ctr == nil {
-				ctr = &atomic.Uint64{}
-				c.items[tok] = ctr
-			}
-		} else {
-			ctr = &atomic.Uint64{}
-			c.items[tok] = ctr
-		}
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = make(map[string]V)
 	}
-	c.mu.Unlock()
-	ctr.Add(delta)
+	if _, exists := c.items[key]; !exists && maxKeys > 0 && len(c.items) >= maxKeys && fallback != "" {
+		key = fallback
+	}
+	if v, ok = c.items[key]; ok {
+		return v
+	}
+	v = init()
+	c.items[key] = v
+	return v
 }
 
-func (c *counterMap) snapshot() map[string]uint64 {
-	if c == nil {
-		return nil
-	}
+func snapshotCapped[V, S any](c *cappedMap[V], conv func(V) (S, bool)) map[string]S {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	out := make(map[string]uint64, len(c.items))
+	out := make(map[string]S, len(c.items))
 	for k, v := range c.items {
-		if n := v.Load(); n > 0 {
-			out[k] = n
+		if s, keep := conv(v); keep {
+			out[k] = s
 		}
 	}
 	return out
 }
 
-// --- 1. MCP Collector ---
-
-type mcpToolEntry struct {
-	calls   atomic.Uint64
-	errors  atomic.Uint64
-	latency DurationHist
+func addCounter(c *cappedMap[*atomic.Uint64], key string, maxKeys int, delta uint64) {
+	if delta > 0 {
+		c.getOrCreate(SanitizeOrOther(key), maxKeys, otherToken, func() *atomic.Uint64 { return &atomic.Uint64{} }).Add(delta)
+	}
 }
 
-// MCPToolSnapshot is a point-in-time snapshot for a single MCP tool.
+func snapshotCounters(c *cappedMap[*atomic.Uint64]) map[string]uint64 {
+	return snapshotCapped(c, func(v *atomic.Uint64) (uint64, bool) { n := v.Load(); return n, n > 0 })
+}
+
+type mcpToolEntry struct {
+	calls, errors atomic.Uint64
+	latency       DurationHist
+}
 type MCPToolSnapshot struct {
 	Calls   uint64               `json:"calls"`
 	Errors  uint64               `json:"errors"`
 	Latency DurationHistSnapshot `json:"latency"`
 }
-
-// MCPSnapshot is a point-in-time snapshot of MCPMetrics.
 type MCPSnapshot struct {
 	TotalCalls   uint64                     `json:"total_calls"`
 	TotalErrors  uint64                     `json:"total_errors"`
@@ -214,119 +162,46 @@ type MCPSnapshot struct {
 	ByTool       map[string]MCPToolSnapshot `json:"by_tool"`
 	ErrorClasses map[string]uint64          `json:"error_classes"`
 }
-
-// MCPMetrics tracks per-tool MCP call latency and normalized error classes.
 type MCPMetrics struct {
-	totalCalls  atomic.Uint64
-	totalErrors atomic.Uint64
-	latency     DurationHist
-	errClasses  *counterMap
-
-	mu     sync.RWMutex
-	byTool map[string]*mcpToolEntry
+	totalCalls, totalErrors atomic.Uint64
+	latency                 DurationHist
+	errClasses              cappedMap[*atomic.Uint64]
+	byTool                  cappedMap[*mcpToolEntry]
 }
 
-func newMCPMetrics() *MCPMetrics {
-	return &MCPMetrics{
-		errClasses: newCounterMap(maxReasonEntries),
-		byTool:     make(map[string]*mcpToolEntry),
-	}
-}
-
-// ObserveCall records an MCP tool invocation using ClassifyMCPError(err).
-// Safe on nil receiver.
 func (m *MCPMetrics) ObserveCall(tool string, d time.Duration, err error) {
-	if m == nil || IsDisabled() {
-		return
-	}
 	m.ObserveCallClass(tool, d, ClassifyMCPError(err))
 }
 
-// ObserveCallClass records an MCP tool invocation with an explicit error class.
-// Empty or "none" error classes are treated as non-errors. Safe on nil receiver.
 func (m *MCPMetrics) ObserveCallClass(tool string, d time.Duration, errClass string) {
-	if m == nil || IsDisabled() {
+	if !active(m) {
 		return
 	}
-	normTool := SanitizeOrOther(tool)
-	trimmedErr := strings.TrimSpace(errClass)
-	isErr := false
-	normErr := "none"
-	if trimmedErr != "" && !strings.EqualFold(trimmedErr, "none") {
-		normErr = SanitizeOrOther(trimmedErr)
-		isErr = normErr != "none"
-	}
-
 	m.totalCalls.Add(1)
 	m.latency.Observe(d)
-	if isErr {
+	e := m.byTool.getOrCreate(SanitizeOrOther(tool), maxToolEntries, otherToken, func() *mcpToolEntry { return &mcpToolEntry{} })
+	e.calls.Add(1)
+	e.latency.Observe(d)
+	if norm := SanitizeOrOther(errClass); strings.TrimSpace(errClass) != "" && !strings.EqualFold(strings.TrimSpace(errClass), "none") && norm != "none" {
 		m.totalErrors.Add(1)
-		m.errClasses.add(normErr, 1)
+		e.errors.Add(1)
+		addCounter(&m.errClasses, norm, maxReasonEntries, 1)
 	}
-
-	entry := m.getOrCreateTool(normTool)
-	entry.calls.Add(1)
-	if isErr {
-		entry.errors.Add(1)
-	}
-	entry.latency.Observe(d)
 }
 
-func (m *MCPMetrics) getOrCreateTool(normTool string) *mcpToolEntry {
-	m.mu.RLock()
-	entry := m.byTool[normTool]
-	m.mu.RUnlock()
-	if entry != nil {
-		return entry
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.byTool == nil {
-		m.byTool = make(map[string]*mcpToolEntry)
-	}
-	if entry = m.byTool[normTool]; entry != nil {
-		return entry
-	}
-	if len(m.byTool) >= maxToolEntries {
-		normTool = otherToken
-		if entry = m.byTool[normTool]; entry != nil {
-			return entry
-		}
-	}
-	entry = &mcpToolEntry{}
-	m.byTool[normTool] = entry
-	return entry
-}
-
-// Snapshot returns a point-in-time copy of MCPMetrics. Safe on nil receiver.
 func (m *MCPMetrics) Snapshot() MCPSnapshot {
 	if m == nil {
 		return MCPSnapshot{}
 	}
-	m.mu.RLock()
-	byTool := make(map[string]MCPToolSnapshot, len(m.byTool))
-	for k, v := range m.byTool {
-		byTool[k] = MCPToolSnapshot{
-			Calls:   v.calls.Load(),
-			Errors:  v.errors.Load(),
-			Latency: v.latency.Snapshot(),
-		}
-	}
-	m.mu.RUnlock()
-
 	return MCPSnapshot{
-		TotalCalls:   m.totalCalls.Load(),
-		TotalErrors:  m.totalErrors.Load(),
-		Latency:      m.latency.Snapshot(),
-		ByTool:       byTool,
-		ErrorClasses: m.errClasses.snapshot(),
+		m.totalCalls.Load(), m.totalErrors.Load(), m.latency.Snapshot(),
+		snapshotCapped(&m.byTool, func(v *mcpToolEntry) (MCPToolSnapshot, bool) {
+			return MCPToolSnapshot{v.calls.Load(), v.errors.Load(), v.latency.Snapshot()}, true
+		}),
+		snapshotCounters(&m.errClasses),
 	}
 }
 
-// --- 2. WakeRouter Collector ---
-
-// WakeSnapshot is a point-in-time snapshot of WakeMetrics.
 type WakeSnapshot struct {
 	CoalescedTotal   uint64               `json:"coalesced_total"`
 	RetriesTotal     uint64               `json:"retries_total"`
@@ -336,164 +211,73 @@ type WakeSnapshot struct {
 	DeferralReasons  map[string]uint64    `json:"deferral_reasons"`
 	DispatchOutcomes map[string]uint64    `json:"dispatch_outcomes"`
 }
-
-// WakeMetrics tracks WakeRouter burst coalescing, retries, deferrals, and
-// wake-to-step latency.
 type WakeMetrics struct {
-	coalescedTotal   atomic.Uint64
-	retriesTotal     atomic.Uint64
-	deferralsTotal   atomic.Uint64
-	wakeToStep       DurationHist
-	retryReasons     *counterMap
-	deferralReasons  *counterMap
-	dispatchOutcomes *counterMap
+	counters   [3]atomic.Uint64             // 0=coalesced 1=retries 2=deferrals
+	maps       [4]cappedMap[*atomic.Uint64] // 1=retry 2=deferral 3=dispatch
+	wakeToStep DurationHist
 }
 
-func newWakeMetrics() *WakeMetrics {
-	return &WakeMetrics{
-		retryReasons:     newCounterMap(maxReasonEntries),
-		deferralReasons:  newCounterMap(maxReasonEntries),
-		dispatchOutcomes: newCounterMap(maxReasonEntries),
-	}
-}
-
-// ObserveCoalesced records n coalesced wake events. Safe on nil receiver.
 func (w *WakeMetrics) ObserveCoalesced(n uint64) {
-	if w == nil || IsDisabled() || n == 0 {
-		return
+	if active(w) && n > 0 {
+		w.counters[0].Add(n)
 	}
-	w.coalescedTotal.Add(n)
 }
-
-// ObserveRetry records a wake retry with a sanitized reason. Safe on nil receiver.
-func (w *WakeMetrics) ObserveRetry(reason string) {
-	if w == nil || IsDisabled() {
-		return
+func (w *WakeMetrics) incReason(idx int, reason string) {
+	if active(w) {
+		if idx < len(w.counters) {
+			w.counters[idx].Add(1)
+		}
+		addCounter(&w.maps[idx], reason, maxReasonEntries, 1)
 	}
-	w.retriesTotal.Add(1)
-	w.retryReasons.add(reason, 1)
 }
-
-// ObserveDeferral records a wake deferral with a sanitized reason. Safe on nil receiver.
-func (w *WakeMetrics) ObserveDeferral(reason string) {
-	if w == nil || IsDisabled() {
-		return
-	}
-	w.deferralsTotal.Add(1)
-	w.deferralReasons.add(reason, 1)
-}
-
-// ObserveWakeToStep records latency from wake delivery to step execution. Safe on nil receiver.
+func (w *WakeMetrics) ObserveRetry(reason string)     { w.incReason(1, reason) }
+func (w *WakeMetrics) ObserveDeferral(reason string)  { w.incReason(2, reason) }
+func (w *WakeMetrics) ObserveDispatch(outcome string) { w.incReason(3, outcome) }
 func (w *WakeMetrics) ObserveWakeToStep(d time.Duration) {
-	if w == nil || IsDisabled() {
-		return
+	if active(w) {
+		w.wakeToStep.Observe(d)
 	}
-	w.wakeToStep.Observe(d)
 }
-
-// ObserveDispatch records a wake dispatch outcome. Safe on nil receiver.
-func (w *WakeMetrics) ObserveDispatch(outcome string) {
-	if w == nil || IsDisabled() {
-		return
-	}
-	w.dispatchOutcomes.add(outcome, 1)
-}
-
-// Snapshot returns a point-in-time copy of WakeMetrics. Safe on nil receiver.
 func (w *WakeMetrics) Snapshot() WakeSnapshot {
 	if w == nil {
 		return WakeSnapshot{}
 	}
-	return WakeSnapshot{
-		CoalescedTotal:   w.coalescedTotal.Load(),
-		RetriesTotal:     w.retriesTotal.Load(),
-		DeferralsTotal:   w.deferralsTotal.Load(),
-		WakeToStep:       w.wakeToStep.Snapshot(),
-		RetryReasons:     w.retryReasons.snapshot(),
-		DeferralReasons:  w.deferralReasons.snapshot(),
-		DispatchOutcomes: w.dispatchOutcomes.snapshot(),
-	}
+	return WakeSnapshot{w.counters[0].Load(), w.counters[1].Load(), w.counters[2].Load(), w.wakeToStep.Snapshot(), snapshotCounters(&w.maps[1]), snapshotCounters(&w.maps[2]), snapshotCounters(&w.maps[3])}
 }
 
-// --- 3. SwarmWatchdog Collector ---
-
-// WatchdogSnapshot is a point-in-time snapshot of WatchdogMetrics.
 type WatchdogSnapshot struct {
-	WitnessRewokes    uint64               `json:"witness_rewokes"`
-	WitnessEscalations uint64              `json:"witness_escalations"`
-	ActiveRecoveries  uint64               `json:"active_recoveries"`
-	ActiveEscalations uint64               `json:"active_escalations"`
-	TickLatency       DurationHistSnapshot `json:"tick_latency"`
+	WitnessRewokes     uint64               `json:"witness_rewokes"`
+	WitnessEscalations uint64               `json:"witness_escalations"`
+	ActiveRecoveries   uint64               `json:"active_recoveries"`
+	ActiveEscalations  uint64               `json:"active_escalations"`
+	TickLatency        DurationHistSnapshot `json:"tick_latency"`
 }
-
-// WatchdogMetrics tracks SwarmWatchdog witness stall rewokes/escalations and
-// active-lease recoveries/escalations.
 type WatchdogMetrics struct {
-	witnessRewokes     atomic.Uint64
-	witnessEscalations atomic.Uint64
-	activeRecoveries   atomic.Uint64
-	activeEscalations  atomic.Uint64
-	tickLatency        DurationHist
+	counters    [4]atomic.Uint64 // 0=rewokes 1=witnessEsc 2=activeRec 3=activeEsc
+	tickLatency DurationHist
 }
 
-// ObserveWitnessRewoke increments witness stall rewoke count. Safe on nil receiver.
-func (w *WatchdogMetrics) ObserveWitnessRewoke() {
-	if w == nil || IsDisabled() {
-		return
+func (w *WatchdogMetrics) inc(idx int) {
+	if active(w) {
+		w.counters[idx].Add(1)
 	}
-	w.witnessRewokes.Add(1)
 }
-
-// ObserveWitnessEscalation increments witness stall escalation count. Safe on nil receiver.
-func (w *WatchdogMetrics) ObserveWitnessEscalation() {
-	if w == nil || IsDisabled() {
-		return
-	}
-	w.witnessEscalations.Add(1)
-}
-
-// ObserveActiveRecovery increments active-lease recovery count. Safe on nil receiver.
-func (w *WatchdogMetrics) ObserveActiveRecovery() {
-	if w == nil || IsDisabled() {
-		return
-	}
-	w.activeRecoveries.Add(1)
-}
-
-// ObserveActiveEscalation increments active-lease escalation count. Safe on nil receiver.
-func (w *WatchdogMetrics) ObserveActiveEscalation() {
-	if w == nil || IsDisabled() {
-		return
-	}
-	w.activeEscalations.Add(1)
-}
-
-// ObserveTick records a watchdog tick duration. Safe on nil receiver.
+func (w *WatchdogMetrics) ObserveWitnessRewoke()     { w.inc(0) }
+func (w *WatchdogMetrics) ObserveWitnessEscalation() { w.inc(1) }
+func (w *WatchdogMetrics) ObserveActiveRecovery()    { w.inc(2) }
+func (w *WatchdogMetrics) ObserveActiveEscalation()  { w.inc(3) }
 func (w *WatchdogMetrics) ObserveTick(d time.Duration) {
-	if w == nil || IsDisabled() {
-		return
+	if active(w) {
+		w.tickLatency.Observe(d)
 	}
-	w.tickLatency.Observe(d)
 }
-
-// Snapshot returns a point-in-time copy of WatchdogMetrics. Safe on nil receiver.
 func (w *WatchdogMetrics) Snapshot() WatchdogSnapshot {
 	if w == nil {
 		return WatchdogSnapshot{}
 	}
-	return WatchdogSnapshot{
-		WitnessRewokes:     w.witnessRewokes.Load(),
-		WitnessEscalations: w.witnessEscalations.Load(),
-		ActiveRecoveries:   w.activeRecoveries.Load(),
-		ActiveEscalations:  w.activeEscalations.Load(),
-		TickLatency:        w.tickLatency.Snapshot(),
-	}
+	return WatchdogSnapshot{w.counters[0].Load(), w.counters[1].Load(), w.counters[2].Load(), w.counters[3].Load(), w.tickLatency.Snapshot()}
 }
 
-// --- 4. Nexum Ops Collector ---
-
-// NexumSnapshot is a point-in-time snapshot of NexumMetrics.
-// Note: DBSizeBuckets aggregates slot counts by bucket without exposing slotKeys.
 type NexumSnapshot struct {
 	PaillierKeygen    DurationHistSnapshot `json:"paillier_keygen"`
 	PaillierEncrypt   DurationHistSnapshot `json:"paillier_encrypt"`
@@ -503,133 +287,61 @@ type NexumSnapshot struct {
 	WALFlush          DurationHistSnapshot `json:"wal_flush"`
 	DBSizeBuckets     map[string]uint64    `json:"db_size_buckets"`
 }
-
-// NexumMetrics tracks Paillier crypto timings, VerifySwarmProofs duration,
-// SQLite WAL flush latency, and SQLite DB size buckets.
 type NexumMetrics struct {
-	paillierKeygen    DurationHist
-	paillierEncrypt   DurationHist
-	paillierProve     DurationHist
-	paillierTally     DurationHist
-	verifySwarmProofs DurationHist
-	walFlush          DurationHist
-
-	dbMu    sync.RWMutex
-	dbSlots map[string]string
+	hists   [6]DurationHist // 0=keygen 1=encrypt 2=prove 3=tally 4=verify 5=wal
+	dbSlots cappedMap[string]
 }
 
-func newNexumMetrics() *NexumMetrics {
-	return &NexumMetrics{
-		dbSlots: make(map[string]string),
+func (n *NexumMetrics) obs(idx int, d time.Duration) {
+	if active(n) {
+		n.hists[idx].Observe(d)
 	}
 }
+func (n *NexumMetrics) ObservePaillierKeygen(d time.Duration)    { n.obs(0, d) }
+func (n *NexumMetrics) ObservePaillierEncrypt(d time.Duration)   { n.obs(1, d) }
+func (n *NexumMetrics) ObservePaillierProve(d time.Duration)     { n.obs(2, d) }
+func (n *NexumMetrics) ObservePaillierTally(d time.Duration)     { n.obs(3, d) }
+func (n *NexumMetrics) ObserveVerifySwarmProofs(d time.Duration) { n.obs(4, d) }
+func (n *NexumMetrics) ObserveWALFlush(d time.Duration)          { n.obs(5, d) }
 
-// ObservePaillierKeygen records Paillier keygen duration. Safe on nil receiver.
-func (n *NexumMetrics) ObservePaillierKeygen(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.paillierKeygen.Observe(d)
-}
-
-// ObservePaillierEncrypt records Paillier encrypt duration. Safe on nil receiver.
-func (n *NexumMetrics) ObservePaillierEncrypt(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.paillierEncrypt.Observe(d)
-}
-
-// ObservePaillierProve records Paillier proof generation duration. Safe on nil receiver.
-func (n *NexumMetrics) ObservePaillierProve(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.paillierProve.Observe(d)
-}
-
-// ObservePaillierTally records Paillier tally duration. Safe on nil receiver.
-func (n *NexumMetrics) ObservePaillierTally(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.paillierTally.Observe(d)
-}
-
-// ObserveVerifySwarmProofs records VerifySwarmProofs duration. Safe on nil receiver.
-func (n *NexumMetrics) ObserveVerifySwarmProofs(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.verifySwarmProofs.Observe(d)
-}
-
-// ObserveWALFlush records SQLite WAL flush latency. Safe on nil receiver.
-func (n *NexumMetrics) ObserveWALFlush(d time.Duration) {
-	if n == nil || IsDisabled() {
-		return
-	}
-	n.walFlush.Observe(d)
-}
-
-// ObserveDBSize records the latest DB size bucket for slotKey, capped at 4096
-// distinct slots. slotKey is never exported in Snapshot or JSON. Safe on nil receiver.
 func (n *NexumMetrics) ObserveDBSize(slotKey string, bytes int64) {
-	if n == nil || IsDisabled() {
+	if !active(n) {
 		return
 	}
 	if slotKey == "" {
 		slotKey = "_default"
 	}
-	bucket := DBSizeBucket(bytes)
-
-	n.dbMu.Lock()
-	if n.dbSlots == nil {
-		n.dbSlots = make(map[string]string)
+	n.dbSlots.mu.Lock()
+	defer n.dbSlots.mu.Unlock()
+	if n.dbSlots.items == nil {
+		n.dbSlots.items = make(map[string]string)
 	}
-	if _, exists := n.dbSlots[slotKey]; exists || len(n.dbSlots) < maxDBSizeSlots {
-		n.dbSlots[slotKey] = bucket
+	if _, exists := n.dbSlots.items[slotKey]; exists || len(n.dbSlots.items) < maxDBSizeSlots {
+		n.dbSlots.items[slotKey] = DBSizeBucket(bytes)
 	}
-	n.dbMu.Unlock()
 }
 
-// Snapshot returns a point-in-time copy of NexumMetrics. Safe on nil receiver.
 func (n *NexumMetrics) Snapshot() NexumSnapshot {
 	if n == nil {
 		return NexumSnapshot{}
 	}
-	n.dbMu.RLock()
 	buckets := make(map[string]uint64)
-	for _, b := range n.dbSlots {
+	n.dbSlots.mu.RLock()
+	for _, b := range n.dbSlots.items {
 		buckets[b]++
 	}
-	n.dbMu.RUnlock()
-
-	return NexumSnapshot{
-		PaillierKeygen:    n.paillierKeygen.Snapshot(),
-		PaillierEncrypt:   n.paillierEncrypt.Snapshot(),
-		PaillierProve:     n.paillierProve.Snapshot(),
-		PaillierTally:     n.paillierTally.Snapshot(),
-		VerifySwarmProofs: n.verifySwarmProofs.Snapshot(),
-		WALFlush:          n.walFlush.Snapshot(),
-		DBSizeBuckets:     buckets,
-	}
+	n.dbSlots.mu.RUnlock()
+	return NexumSnapshot{n.hists[0].Snapshot(), n.hists[1].Snapshot(), n.hists[2].Snapshot(), n.hists[3].Snapshot(), n.hists[4].Snapshot(), n.hists[5].Snapshot(), buckets}
 }
-
-// --- 5. Comlink Bridge Collector ---
 
 type comlinkOpEntry struct {
 	count atomic.Uint64
 	bytes ByteHist
 }
-
-// ComlinkOpSnapshot is a point-in-time snapshot for a single nectere_op.
 type ComlinkOpSnapshot struct {
 	Count uint64           `json:"count"`
 	Bytes ByteHistSnapshot `json:"bytes"`
 }
-
-// ComlinkSnapshot is a point-in-time snapshot of ComlinkMetrics.
 type ComlinkSnapshot struct {
 	Reconnects         uint64                       `json:"reconnects"`
 	Redials            uint64                       `json:"redials"`
@@ -642,163 +354,61 @@ type ComlinkSnapshot struct {
 	BackpressureEvents uint64                       `json:"backpressure_events"`
 	SentinelErrors     map[string]uint64            `json:"sentinel_errors"`
 }
-
-// ComlinkMetrics tracks Comlink bridge reconnects/redials, disconnect reasons,
-// chunk transfers/resumes, per-nectere_op frame counts/sizes, ring drops,
-// backpressure, and sentinel error classes.
 type ComlinkMetrics struct {
-	reconnects         atomic.Uint64
-	redials            atomic.Uint64
-	disconnectReasons  *counterMap
-	chunkTransfers     DurationHist
-	chunkBytes         ByteHist
-	chunkResumes       atomic.Uint64
-	ringDropsByTier    *counterMap
-	backpressureEvents atomic.Uint64
-	sentinelErrors     *counterMap
-
-	opMu       sync.RWMutex
-	framesByOp map[string]*comlinkOpEntry
+	counters       [4]atomic.Uint64             // 0=reconnects 1=redials 2=chunkResumes 3=backpressure
+	maps           [3]cappedMap[*atomic.Uint64] // 0=disconnect 1=ringDrop 2=sentinel
+	chunkTransfers DurationHist
+	chunkBytes     ByteHist
+	framesByOp     cappedMap[*comlinkOpEntry]
 }
 
-func newComlinkMetrics() *ComlinkMetrics {
-	return &ComlinkMetrics{
-		disconnectReasons: newCounterMap(maxReasonEntries),
-		ringDropsByTier:   newCounterMap(maxReasonEntries),
-		sentinelErrors:    newCounterMap(maxReasonEntries),
-		framesByOp:        make(map[string]*comlinkOpEntry),
+func (c *ComlinkMetrics) inc(idx int) {
+	if active(c) {
+		c.counters[idx].Add(1)
 	}
 }
-
-// ObserveReconnect increments the reconnect counter. Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveReconnect() {
-	if c == nil || IsDisabled() {
-		return
+func (c *ComlinkMetrics) addMap(idx int, key string, delta uint64) {
+	if active(c) {
+		addCounter(&c.maps[idx], key, maxReasonEntries, delta)
 	}
-	c.reconnects.Add(1)
 }
-
-// ObserveRedial increments the redial counter and records the sanitized reason.
-// Safe on nil receiver.
+func (c *ComlinkMetrics) ObserveReconnect()                  { c.inc(0) }
+func (c *ComlinkMetrics) ObserveBackpressure()               { c.inc(3) }
+func (c *ComlinkMetrics) ObserveDisconnect(r string)         { c.addMap(0, r, 1) }
+func (c *ComlinkMetrics) ObserveRingDrop(t string, n uint64) { c.addMap(1, t, n) }
+func (c *ComlinkMetrics) ObserveSentinelError(e string)      { c.addMap(2, e, 1) }
 func (c *ComlinkMetrics) ObserveRedial(reason string) {
-	if c == nil || IsDisabled() {
-		return
-	}
-	c.redials.Add(1)
+	c.inc(1)
 	if strings.TrimSpace(reason) != "" {
-		c.disconnectReasons.add(reason, 1)
+		c.addMap(0, reason, 1)
 	}
 }
-
-// ObserveDisconnect records a sanitized disconnect reason. Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveDisconnect(reason string) {
-	if c == nil || IsDisabled() {
-		return
-	}
-	c.disconnectReasons.add(reason, 1)
-}
-
-// ObserveChunkTransfer records chunk transfer duration, byte size, and whether
-// it resumed after redial. Safe on nil receiver.
 func (c *ComlinkMetrics) ObserveChunkTransfer(d time.Duration, bytes int64, resumed bool) {
-	if c == nil || IsDisabled() {
-		return
-	}
-	c.chunkTransfers.Observe(d)
-	c.chunkBytes.Observe(bytes)
-	if resumed {
-		c.chunkResumes.Add(1)
-	}
-}
-
-// ObserveFrame records a frame for a sanitized nectere_op and its byte size.
-// Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveFrame(nectereOp string, bytes int64) {
-	if c == nil || IsDisabled() {
-		return
-	}
-	op := SanitizeOrOther(nectereOp)
-	entry := c.getOrCreateOp(op)
-	entry.count.Add(1)
-	entry.bytes.Observe(bytes)
-}
-
-func (c *ComlinkMetrics) getOrCreateOp(op string) *comlinkOpEntry {
-	c.opMu.RLock()
-	entry := c.framesByOp[op]
-	c.opMu.RUnlock()
-	if entry != nil {
-		return entry
-	}
-
-	c.opMu.Lock()
-	defer c.opMu.Unlock()
-	if c.framesByOp == nil {
-		c.framesByOp = make(map[string]*comlinkOpEntry)
-	}
-	if entry = c.framesByOp[op]; entry != nil {
-		return entry
-	}
-	if len(c.framesByOp) >= maxOpEntries {
-		op = otherToken
-		if entry = c.framesByOp[op]; entry != nil {
-			return entry
+	if active(c) {
+		c.chunkTransfers.Observe(d)
+		c.chunkBytes.Observe(bytes)
+		if resumed {
+			c.counters[2].Add(1)
 		}
 	}
-	entry = &comlinkOpEntry{}
-	c.framesByOp[op] = entry
-	return entry
 }
-
-// ObserveRingDrop records dropped frames for a sanitized ring tier. Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveRingDrop(tier string, count uint64) {
-	if c == nil || IsDisabled() || count == 0 {
-		return
+func (c *ComlinkMetrics) ObserveFrame(nectereOp string, bytes int64) {
+	if active(c) {
+		entry := c.framesByOp.getOrCreate(SanitizeOrOther(nectereOp), maxOpEntries, otherToken, func() *comlinkOpEntry { return &comlinkOpEntry{} })
+		entry.count.Add(1)
+		entry.bytes.Observe(bytes)
 	}
-	c.ringDropsByTier.add(tier, count)
 }
-
-// ObserveBackpressure increments backpressure event count. Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveBackpressure() {
-	if c == nil || IsDisabled() {
-		return
-	}
-	c.backpressureEvents.Add(1)
-}
-
-// ObserveSentinelError records a sanitized sentinel error class. Safe on nil receiver.
-func (c *ComlinkMetrics) ObserveSentinelError(errClass string) {
-	if c == nil || IsDisabled() {
-		return
-	}
-	c.sentinelErrors.add(errClass, 1)
-}
-
-// Snapshot returns a point-in-time copy of ComlinkMetrics. Safe on nil receiver.
 func (c *ComlinkMetrics) Snapshot() ComlinkSnapshot {
 	if c == nil {
 		return ComlinkSnapshot{}
 	}
-	c.opMu.RLock()
-	framesByOp := make(map[string]ComlinkOpSnapshot, len(c.framesByOp))
-	for k, v := range c.framesByOp {
-		framesByOp[k] = ComlinkOpSnapshot{
-			Count: v.count.Load(),
-			Bytes: v.bytes.Snapshot(),
-		}
-	}
-	c.opMu.RUnlock()
-
 	return ComlinkSnapshot{
-		Reconnects:         c.reconnects.Load(),
-		Redials:            c.redials.Load(),
-		DisconnectReasons:  c.disconnectReasons.snapshot(),
-		ChunkTransfers:     c.chunkTransfers.Snapshot(),
-		ChunkBytes:         c.chunkBytes.Snapshot(),
-		ChunkResumes:       c.chunkResumes.Load(),
-		FramesByOp:         framesByOp,
-		RingDropsByTier:    c.ringDropsByTier.snapshot(),
-		BackpressureEvents: c.backpressureEvents.Load(),
-		SentinelErrors:     c.sentinelErrors.snapshot(),
+		c.counters[0].Load(), c.counters[1].Load(), snapshotCounters(&c.maps[0]),
+		c.chunkTransfers.Snapshot(), c.chunkBytes.Snapshot(), c.counters[2].Load(),
+		snapshotCapped(&c.framesByOp, func(v *comlinkOpEntry) (ComlinkOpSnapshot, bool) {
+			return ComlinkOpSnapshot{v.count.Load(), v.bytes.Snapshot()}, true
+		}),
+		snapshotCounters(&c.maps[1]), c.counters[3].Load(), snapshotCounters(&c.maps[2]),
 	}
 }

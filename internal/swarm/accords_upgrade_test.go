@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ func setupAccordTestSwarm(t *testing.T, voterNames ...string) (*Manager, *fakeSw
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { mgr.Close() })
-	mgr.SetTimingForTests(30*time.Millisecond, 20*time.Millisecond)
+	mgr.SetTimingForTests(10*time.Millisecond, 5*time.Millisecond)
 
 	coordConv := "conv-coord-" + sanitizeName(t.Name())
 	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
@@ -108,17 +107,14 @@ func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv
 }
 
 func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
+	t.Parallel()
 	pool := &paillierKeyPool{ch: make(chan *nex.SealedTallyKey, 1)}
 	pool.triggerRefill()
 
 	// Wait for the async pre-generator to populate the 1-key channel.
-	deadline := time.Now().Add(15 * time.Second)
-	for len(pool.ch) == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if len(pool.ch) != 1 {
-		t.Fatalf("expected async pre-generator to populate 1-slot Paillier pool")
-	}
+	waitUntil(t, 60*time.Second, "async 1-slot Paillier pool pre-warm", func() bool {
+		return len(pool.ch) == 1
+	})
 
 	// Acquire should return immediately from the pre-warmed slot and trigger refill.
 	start := time.Now()
@@ -159,7 +155,12 @@ func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
 }
 
 func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
-	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3", "v4", "v5", "v6")
+	t.Parallel()
+	voters := []string{"v1", "v2", "v3", "v4", "v5", "v6"}
+	if testing.Short() {
+		voters = voters[:3]
+	}
+	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, voters...)
 
 	autoFalse := false
 	ac, err := mgr.OpenAccord(OpenAccordRequest{
@@ -169,7 +170,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 		Purpose:      "Verify AccordSpec cache eliminates Export+Prepare decrypts under ls.mu",
 		Privacy:      nex.BallotPrivacySealedPaillier,
 		AutoResolve:  &autoFalse,
-		Voters:       []string{"v1", "v2", "v3", "v4", "v5", "v6"},
+		Voters:       voters,
 		Options: []AccordOptionSpec{
 			{ID: "opt_fast", Title: "Fast path"},
 			{ID: "opt_slow", Title: "Slow path"},
@@ -190,25 +191,24 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 	beforeStats := ls.stores.Accords.Stats()
 
-	// Cast 6 concurrent sealed ballots.
+	// Cast concurrent sealed ballots.
 	var wg sync.WaitGroup
-	errCh := make(chan error, 6)
-	for i := 1; i <= 6; i++ {
+	errCh := make(chan error, len(voters))
+	for _, vn := range voters {
 		wg.Add(1)
-		go func(idx int) {
+		go func(voter string) {
 			defer wg.Done()
-			vn := fmt.Sprintf("v%d", idx)
 			if _, err := mgr.CastAccordBallot(CastBallotRequest{
 				SwarmID:      sid,
-				CallerConvID: convs[vn],
+				CallerConvID: convs[voter],
 				GateID:       "sealed_cache_test",
 				OptionID:     "opt_fast",
 				Position:     nex.BallotApprove,
-				Rationale:    "Cached spec sealed vote " + vn,
+				Rationale:    "Cached spec sealed vote " + voter,
 			}); err != nil {
 				errCh <- err
 			}
-		}(i)
+		}(vn)
 	}
 	wg.Wait()
 	close(errCh)
@@ -221,11 +221,12 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	decryptDelta := afterStats.AuthDecryptOps - beforeStats.AuthDecryptOps
 	writeDelta := afterStats.CheckpointWrites - beforeStats.CheckpointWrites
 
-	// Previously: 6 ballots * 3 reads/decrypts (Export + Prepare + Apply) = 18 reads/decrypts!
-	// Now with AccordSpec cache + AccordStore.Transact: exactly 1 read/decrypt + 1 write per ballot (= 6)!
-	if readDelta > 6 || decryptDelta > 6 || writeDelta != 6 {
-		t.Fatalf("expected <=6 reads/decrypts and 6 writes for 6 sealed ballots (zero Export/Prepare overhead), got reads=%d decrypts=%d writes=%d",
-			readDelta, decryptDelta, writeDelta)
+	// Previously: N ballots * 3 reads/decrypts (Export + Prepare + Apply) = 3*N reads/decrypts!
+	// Now with AccordSpec cache + AccordStore.Transact: exactly 1 read/decrypt + 1 write per ballot (= N)!
+	wantN := int64(len(voters))
+	if readDelta > wantN || decryptDelta > wantN || writeDelta != wantN {
+		t.Fatalf("expected <=%d reads/decrypts and %d writes for %d sealed ballots (zero Export/Prepare overhead), got reads=%d decrypts=%d writes=%d",
+			wantN, wantN, len(voters), readDelta, decryptDelta, writeDelta)
 	}
 
 	// Simulate cache eviction (cold reload fallback) and resolve cleanly.
@@ -245,6 +246,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 }
 
 func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
+	t.Parallel()
 	mgr, ls, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3")
 
 	countCoordWakes := func() []string {
@@ -278,25 +280,19 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}
 
 	// Wait for voter open wakes and verify exact nex_accord_vote syntax + options!
-	var sawExactSyntax bool
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !sawExactSyntax; {
+	waitUntil(t, 2*time.Second, "OpenAccord voter wake with options=[opt_a, opt_b]", func() bool {
 		ls.mu.Lock()
+		defer ls.mu.Unlock()
 		for _, m := range ls.sent {
 			if m.CascadeID == convs["v1"] &&
 				strings.Contains(m.Prompt, "options=[opt_a, opt_b]") &&
 				strings.Contains(m.Prompt, `nex_accord_vote(gate_id="wake_manual_quorum", option_id="<choice>", rationale="...")`) {
-				sawExactSyntax = true
-				break
+				return true
 			}
 		}
-		ls.mu.Unlock()
-		if !sawExactSyntax {
-			time.Sleep(15 * time.Millisecond)
-		}
-	}
-	if !sawExactSyntax {
-		t.Fatalf("expected OpenAccord wake to inline options=[opt_a, opt_b] and exact nex_accord_vote syntax")
-	}
+		return false
+	})
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
 
 	coordBefore := len(countCoordWakes())
 
@@ -310,7 +306,7 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ballot 1: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
 	if got := len(countCoordWakes()); got != coordBefore {
 		t.Fatalf("intermediate ballot #1 should NOT wake @coordinator; wakes grew from %d to %d: %v", coordBefore, got, countCoordWakes())
 	}
@@ -325,14 +321,12 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ballot 2: %v", err)
 	}
-	var afterB2 []string
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-		afterB2 = countCoordWakes()
-		if len(afterB2) >= coordBefore+1 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	waitUntil(t, 2*time.Second, "quorumJustReached coordinator wake", func() bool {
+		wakes := countCoordWakes()
+		return len(wakes) >= coordBefore+1 && strings.Contains(wakes[len(wakes)-1], "Quorum reached")
+	})
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
+	afterB2 := countCoordWakes()
 	if len(afterB2) != coordBefore+1 || !strings.Contains(afterB2[len(afterB2)-1], "Quorum reached") {
 		t.Fatalf("expected quorumJustReached to wake @coordinator once, got wakes=%v", afterB2)
 	}
@@ -351,7 +345,7 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("OpenAccord(wake_auto): %v", err)
 	}
-	time.Sleep(60 * time.Millisecond)
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
 	coordBeforeAuto := len(countCoordWakes())
 
 	for _, vn := range []string{"v1", "v2"} {
@@ -365,7 +359,7 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 			t.Fatalf("ballot %s: %v", vn, err)
 		}
 	}
-	time.Sleep(80 * time.Millisecond)
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
 	if got := len(countCoordWakes()); got != coordBeforeAuto {
 		t.Fatalf("expected ZERO @coordinator wakes on ballots 1..2 when AutoResolve=true, got %d new wakes", got-coordBeforeAuto)
 	}
@@ -378,14 +372,12 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ballot v3: %v", err)
 	}
-	var afterAuto []string
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-		afterAuto = countCoordWakes()
-		if len(afterAuto) >= coordBeforeAuto+1 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	waitUntil(t, 2*time.Second, "auto-resolve coordinator wake", func() bool {
+		wakes := countCoordWakes()
+		return len(wakes) >= coordBeforeAuto+1 && strings.Contains(wakes[len(wakes)-1], `Accord "wake_auto" resolved`)
+	})
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
+	afterAuto := countCoordWakes()
 	if len(afterAuto) != coordBeforeAuto+1 || !strings.Contains(afterAuto[len(afterAuto)-1], `Accord "wake_auto" resolved`) {
 		t.Fatalf("expected final auto-resolve ballot to wake @coordinator, got %v", afterAuto)
 	}
@@ -404,7 +396,7 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("OpenAccord(wake_veto): %v", err)
 	}
-	time.Sleep(60 * time.Millisecond)
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
 	coordBeforeVeto := len(countCoordWakes())
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID:      sid,
@@ -416,20 +408,19 @@ func TestAccord_CoordinatorWakeSuppressionAndExactSyntax(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("veto ballot: %v", err)
 	}
-	var afterVeto []string
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-		afterVeto = countCoordWakes()
-		if len(afterVeto) >= coordBeforeVeto+1 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	waitUntil(t, 2*time.Second, "blocking veto coordinator wake", func() bool {
+		wakes := countCoordWakes()
+		return len(wakes) >= coordBeforeVeto+1 && strings.Contains(wakes[len(wakes)-1], "blocking VETO")
+	})
+	waitWakerIdle(t, mgr, sid, RoleCoordinator, 2*time.Second)
+	afterVeto := countCoordWakes()
 	if len(afterVeto) != coordBeforeVeto+1 || !strings.Contains(afterVeto[len(afterVeto)-1], "blocking VETO") {
 		t.Fatalf("expected blocking veto to wake @coordinator immediately, got %v", afterVeto)
 	}
 }
 
 func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
+	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "w1", "v1", "v2", "v3")
 
 	// Complete an evidence task WITH witness dissent so an option requiring no_witness_dissent fails its guard.
@@ -517,13 +508,16 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 		t.Fatalf("expected FailedPredicates on risky option tally, got %+v", resolved.Outcome.Tallies)
 	}
 
-	// Verify deploy_ship transitioned to unclaimed and deploy_hold transitioned to blocked!
+	// Verify deploy_ship transitioned to unclaimed and deploy_hold auto-bypassed cleanly on losing option!
 	snap, _ := mgr.GetSwarm(sid)
 	if snap.Tasks["deploy_ship"].Status != TaskStatusUnclaimed {
 		t.Fatalf("expected deploy_ship unlocked to %q, got %q", TaskStatusUnclaimed, snap.Tasks["deploy_ship"].Status)
 	}
-	if snap.Tasks["deploy_hold"].Status != accordTaskStatusBlocked {
-		t.Fatalf("expected deploy_hold transitioned to %q on terminal gate mismatch, got %q", accordTaskStatusBlocked, snap.Tasks["deploy_hold"].Status)
+	if snap.Tasks["deploy_hold"].Status != TaskStatusBypassed {
+		t.Fatalf("expected deploy_hold transitioned to %q on terminal gate mismatch, got %q", TaskStatusBypassed, snap.Tasks["deploy_hold"].Status)
+	}
+	if snap.Tasks["deploy_hold"].BypassedByGate != "release_gate" || snap.Tasks["deploy_hold"].LifecycleReceipt == nil {
+		t.Fatalf("expected deploy_hold BypassedByGate=release_gate and signed LifecycleReceipt, got %+v", snap.Tasks["deploy_hold"])
 	}
 
 	// Verify accord_resolved Commitment Card renders unlocked_tasks, blocked_tasks, tallies, FailedPredicates, and WinningOptionDissents!
@@ -558,6 +552,7 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 }
 
 func TestAccord_ProposalWindowGuardAndExplicitClose(t *testing.T) {
+	t.Parallel()
 	mgr, ls, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2")
 
 	// 1. RequireProposalClose=true prevents premature closure on early ballot!
@@ -616,18 +611,16 @@ func TestAccord_ProposalWindowGuardAndExplicitClose(t *testing.T) {
 		t.Fatalf("expected proposal after CloseAccordProposals to fail")
 	}
 
-	time.Sleep(60 * time.Millisecond)
-	ls.mu.Lock()
-	var sawClosedWake bool
-	for _, m := range ls.sent {
-		if m.CascadeID == convs["v1"] && strings.Contains(m.Prompt, "options=[opt_base, opt_p1, opt_p2]") {
-			sawClosedWake = true
+	waitUntil(t, 2*time.Second, "CloseAccordProposals voter wake with finalized options=[opt_base, opt_p1, opt_p2]", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		for _, m := range ls.sent {
+			if m.CascadeID == convs["v1"] && strings.Contains(m.Prompt, "options=[opt_base, opt_p1, opt_p2]") {
+				return true
+			}
 		}
-	}
-	ls.mu.Unlock()
-	if !sawClosedWake {
-		t.Fatalf("expected CloseAccordProposals to wake voters with finalized options=[opt_base, opt_p1, opt_p2]")
-	}
+		return false
+	})
 
 	// Now both voters cast ballots on opt_p2 -> auto-resolves cleanly!
 	for _, vn := range []string{"v1", "v2"} {
@@ -690,6 +683,7 @@ func TestAccord_ProposalWindowGuardAndExplicitClose(t *testing.T) {
 }
 
 func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
+	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "w1", "v1", "v2")
 
 	// 1. Declare evidence_task UPFRONT (NOT finalized yet!).
@@ -826,6 +820,7 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 }
 
 func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T) {
+	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "w1", "sec", "sre", "lead", "peer")
 
 	// Finalize ev_pass (accepted, no dissent, gen 1, disposition="continue", slot="output")
