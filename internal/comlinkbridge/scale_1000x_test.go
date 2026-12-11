@@ -266,6 +266,10 @@ func TestDualLaneControlOverBulkAndGitRefPromotion(t *testing.T) {
 	runTestGit(t, work, "remote", "add", "corp", "corp-auth://user/test/repo")
 	prepSSO, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: "t_sso_bundle", Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{baseSHA}, LocalGitRemote: "corp", PeerSupportsGitRefRemote: true})
 	check(t, err == nil && prepSSO.Spec.Mode == CodeSyncModeGitBundle && len(prepSSO.BundleBytes) > 8*1024, "sso remote should keep E2EE git_bundle under MaxBundleBytes: prep=%+v err=%v", prepSSO, err)
+	// Ad-hoc local repos without the configured LocalGitRemote (e.g., git init with no origin)
+	// must stay on E2EE git_bundle rather than failing with "remote origin is not configured".
+	prepNoRemote, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: "t_missing_remote", Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{baseSHA}, LocalGitRemote: "no_such_remote", PeerSupportsGitRefRemote: true})
+	check(t, err == nil && prepNoRemote.Spec.Mode == CodeSyncModeGitBundle && len(prepNoRemote.BundleBytes) > 8*1024, "unconfigured remote should keep E2EE git_bundle: prep=%+v err=%v", prepNoRemote, err)
 }
 
 func TestSelectBestRemotePeerCapacityScoring(t *testing.T) {

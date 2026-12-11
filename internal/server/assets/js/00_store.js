@@ -13,6 +13,17 @@
   const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
   const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
   const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
+  const GRAPH_BG_THEME_ALIASES = Object.freeze({
+    kr: 'krypton', krypton: 'krypton',
+    h: 'hydrogen', hydrogen: 'hydrogen',
+    ne: 'neon', neon: 'neon',
+    ti: 'titanium', titanium: 'titanium',
+    ar: 'argon', argon: 'argon',
+    off: 'off', static: 'off', none: 'off',
+  });
+  const MIN_PLASMA_BRIGHTNESS = 20;
+  const MAX_PLASMA_BRIGHTNESS = 200;
+  const DEFAULT_PLASMA_BRIGHTNESS = 100;
   const VALID_BOARD_KINDS = new Set(['all', 'commitment', 'chat']);
   const VALID_BB_KINDS = new Set(['', 'contract', 'hazard', 'finding', 'interface_reservation']);
   const VALID_SWITCHER_FILTERS = new Set(['all', 'issues', 'done', 'archived']);
@@ -51,7 +62,7 @@
     error: '',
     expandedIndices: EMPTY_ARR,
   });
-  const ZERO_SUBTAB_COUNTS = Object.freeze({ board: 0, members: 0, blackboard: 0 });
+  const ZERO_SUBTAB_COUNTS = Object.freeze({ board: 0, members: 0, proofs: 0, blackboard: 0 });
 
   function hasOwn(obj, key) {
     return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
@@ -100,6 +111,19 @@
   function normalizeProgressStyle(style) {
     const clean = String(style || '').trim().toLowerCase();
     return VALID_PROGRESS_STYLES.has(clean) ? clean : 'breakout';
+  }
+
+  function normalizeGraphBgTheme(theme) {
+    const clean = String(theme || '').trim().toLowerCase();
+    return GRAPH_BG_THEME_ALIASES[clean] || 'krypton';
+  }
+
+  function normalizePlasmaBrightness(val) {
+    if (val === null || val === undefined || val === '') return DEFAULT_PLASMA_BRIGHTNESS;
+    const raw = typeof val === 'string' ? val.trim().replace(/%$/, '') : val;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return DEFAULT_PLASMA_BRIGHTNESS;
+    return Math.max(MIN_PLASMA_BRIGHTNESS, Math.min(MAX_PLASMA_BRIGHTNESS, Math.round(n)));
   }
 
   function shallowEqual(a, b) {
@@ -394,8 +418,12 @@
         meshPlacementPolicy: normalizeMeshPlacementPolicy(safeStorageGet('nectere.meshPlacementPolicy')),
         graphOrientation: normalizeGraphOrientation(safeStorageGet('nectere.graphOrientation')),
         progressStyle: normalizeProgressStyle(safeStorageGet('nectere.progressStyle')),
+        graphBgTheme: normalizeGraphBgTheme(safeStorageGet('nectere.graphBgTheme')),
+        plasmaBrightness: normalizePlasmaBrightness(safeStorageGet('nectere.plasmaBrightness')),
         epoch: 0,
         meshEpoch: 0,
+        brightnessEpoch: 0,
+        bgEpoch: 0,
         loaded: false,
       },
       ui: {
@@ -1302,6 +1330,8 @@
     const rawPolicy = payload.meshPlacementPolicy ?? payload.mesh_placement_policy;
     const rawOrient = payload.graphOrientation ?? payload.graph_orientation;
     const rawProg = payload.progressStyle ?? payload.progress_style;
+    const rawBg = payload.graphBgTheme ?? payload.graph_bg_theme;
+    const rawBrightness = payload.plasmaBrightness ?? payload.plasma_brightness;
 
     const nextPack = rawPack !== undefined ? normalizeModelIconPack(rawPack) : state.modelIconPack;
     let nextPolicy = state.meshPlacementPolicy;
@@ -1315,9 +1345,13 @@
     }
     const nextOrient = rawOrient !== undefined ? normalizeGraphOrientation(rawOrient) : state.graphOrientation;
     const nextProg = rawProg !== undefined ? normalizeProgressStyle(rawProg) : state.progressStyle;
+    const nextBg = rawBg !== undefined ? normalizeGraphBgTheme(rawBg) : state.graphBgTheme;
+    const nextBrightness = rawBrightness !== undefined ? normalizePlasmaBrightness(rawBrightness) : state.plasmaBrightness;
 
     const nextEpoch = !fromServer ? state.epoch + 1 : state.epoch;
     const nextMeshEpoch = (!fromServer && rawPolicy !== undefined) ? state.meshEpoch + 1 : state.meshEpoch;
+    const nextBrightnessEpoch = (!fromServer && rawBrightness !== undefined) ? state.brightnessEpoch + 1 : state.brightnessEpoch;
+    const nextBgEpoch = (!fromServer && rawBg !== undefined) ? state.bgEpoch + 1 : state.bgEpoch;
     const nextLoaded = fromServer ? true : state.loaded;
 
     if (
@@ -1325,8 +1359,12 @@
       nextPolicy === state.meshPlacementPolicy &&
       nextOrient === state.graphOrientation &&
       nextProg === state.progressStyle &&
+      nextBg === state.graphBgTheme &&
+      nextBrightness === state.plasmaBrightness &&
       nextEpoch === state.epoch &&
       nextMeshEpoch === state.meshEpoch &&
+      nextBrightnessEpoch === state.brightnessEpoch &&
+      nextBgEpoch === state.bgEpoch &&
       nextLoaded === state.loaded
     ) {
       return state;
@@ -1336,8 +1374,12 @@
       meshPlacementPolicy: nextPolicy,
       graphOrientation: nextOrient,
       progressStyle: nextProg,
+      graphBgTheme: nextBg,
+      plasmaBrightness: nextBrightness,
       epoch: nextEpoch,
       meshEpoch: nextMeshEpoch,
+      brightnessEpoch: nextBrightnessEpoch,
+      bgEpoch: nextBgEpoch,
       loaded: nextLoaded,
     };
   }
@@ -1753,7 +1795,45 @@
     return (rootId && state.treeByRoot?.[rootId]?.tree) || null;
   };
 
-  function computeSubtabCounts(sid, sw, summary, boardState, bbState) {
+  const OMITTED_PROOF_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed']);
+
+  function computeProofsCount(sw, summary, proofState) {
+    const rep = proofState?.report;
+    if (rep && typeof rep === 'object') {
+      return Math.max(
+        0,
+        Number(rep.total_checked || 0),
+        Array.isArray(rep.items) ? rep.items.length : 0
+      );
+    }
+    if (sw && typeof sw === 'object') {
+      let count = 0;
+      const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
+      const taskKeys = Array.isArray(sw.task_order) && sw.task_order.length ? sw.task_order : Object.keys(tasksMap);
+      for (const tn of taskKeys) {
+        const t = tasksMap[tn];
+        if (!t || typeof t !== 'object') continue;
+        if (t.result != null) count += 1;
+        const st = String(t.status || '').toLowerCase();
+        if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) count += 1;
+        if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) count += 1;
+      }
+      const accordsMap = sw.accords && typeof sw.accords === 'object' ? sw.accords : {};
+      const accordKeys = Array.isArray(sw.accord_order) && sw.accord_order.length ? sw.accord_order : Object.keys(accordsMap);
+      for (const gid of accordKeys) {
+        const ac = accordsMap[gid];
+        if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
+      }
+      if (sw.nexum_goal_id && sw.nexum_plan_head) count += 1;
+      return count;
+    }
+    if (summary && summary.proof_count !== null && summary.proof_count !== undefined && Number.isFinite(Number(summary.proof_count))) {
+      return Math.max(0, Number(summary.proof_count));
+    }
+    return Math.max(0, Number(summary?.accepted_tasks || 0));
+  }
+
+  function computeSubtabCounts(sid, sw, summary, boardState, bbState, proofState) {
     if (!sid) return ZERO_SUBTAB_COUNTS;
     const board = Math.max(
       Number(sw?.board_seq || 0),
@@ -1764,6 +1844,7 @@
     const members = (sw?.members && typeof sw.members === 'object')
       ? Object.keys(sw.members).length
       : Math.max(0, Number(summary?.member_count || 0));
+    const proofs = computeProofsCount(sw, summary, proofState);
 
     let blackboard = 0;
     if (bbState && (bbState.loaded === true || (Array.isArray(bbState.entries) && bbState.entries.length > 0))) {
@@ -1773,7 +1854,7 @@
     } else if (summary && summary.blackboard_count !== null && summary.blackboard_count !== undefined && Number.isFinite(Number(summary.blackboard_count))) {
       blackboard = Math.max(0, Number(summary.blackboard_count));
     }
-    return { board, members, blackboard };
+    return { board, members, proofs, blackboard };
   }
 
   const selectSubtabCountsMemo = createSelector(
@@ -1784,11 +1865,19 @@
       selectSummaryById,
       (state) => state.boardBySwarm,
       (state) => state.blackboardBySwarm,
+      (state) => state.proofsBySwarm,
     ],
-    (sid, activeSwarm, activeById, summaryById, boardBySwarm, blackboardBySwarm) => {
+    (sid, activeSwarm, activeById, summaryById, boardBySwarm, blackboardBySwarm, proofsBySwarm) => {
       if (!sid) return ZERO_SUBTAB_COUNTS;
       const sw = (activeSwarm?.swarm_id === sid ? activeSwarm : activeById?.[sid]) || null;
-      return computeSubtabCounts(sid, sw, summaryById?.[sid] || null, boardBySwarm?.[sid] || null, blackboardBySwarm?.[sid] || null);
+      return computeSubtabCounts(
+        sid,
+        sw,
+        summaryById?.[sid] || null,
+        boardBySwarm?.[sid] || null,
+        blackboardBySwarm?.[sid] || null,
+        proofsBySwarm?.[sid] || null
+      );
     }
   );
 
@@ -1802,7 +1891,8 @@
       sw,
       state.swarms?.summaryById?.[sid] || null,
       state.boardBySwarm?.[sid] || null,
-      state.blackboardBySwarm?.[sid] || null
+      state.blackboardBySwarm?.[sid] || null,
+      state.proofsBySwarm?.[sid] || null
     );
   }
 
@@ -2087,7 +2177,7 @@
       },
     });
 
-    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle'];
+    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'plasmaBrightness'];
     const uiPrefsProxy = new Proxy({}, {
       get(_, prop) {
         if (typeof prop === 'symbol') return undefined;

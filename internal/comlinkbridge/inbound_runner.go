@@ -880,7 +880,7 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 		peerTips = append(peerTips, sha)
 	}
 	if h.fed != nil && wt.repoFP != "" && strings.TrimSpace(meta.PeerNumber) != "" {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
 		probedTips, probeErr := h.fed.ProbeRepoHeadsWithURIs(probeCtx, meta.PeerNumber, wt.repoFP, op.WorkspaceURIs)
 		probeCancel()
 		if probeErr == nil {

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -2605,6 +2607,14 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		*sp.dst = sp.norm(trimmed)
 		applied = true
 	}
+	if rawBr, exists := patch["plasma_brightness"]; exists && rawBr != nil {
+		brVal, ok := parseInlineBrightness(rawBr)
+		if !ok || !IsValidPlasmaBrightness(brVal) {
+			return UIPrefs{}, fmt.Errorf("invalid set_ui_prefs.plasma_brightness %v: must be integer between %d and %d", rawBr, MinPlasmaBrightness, MaxPlasmaBrightness)
+		}
+		merged.PlasmaBrightness = NormalizePlasmaBrightness(brVal)
+		applied = true
+	}
 
 	if !applied {
 		return merged, nil
@@ -2613,6 +2623,38 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		return UIPrefs{}, err
 	}
 	return LoadUIPrefs(e.DataDir), nil
+}
+
+func parseInlineBrightness(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	case string:
+		s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "%"))
+		if s == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
 }
 
 func formatGuardStatusesBrief(guards []nex.OptionGuardStatus) string {

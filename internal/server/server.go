@@ -1348,21 +1348,7 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 			IssueCount:         sum.IssueCount,
 			Archived:           sum.Archived,
 			Paused:             sum.Paused,
-		}
-		if sum.TaskCount > 0 || sum.PendingAttention > 0 || sum.TotalAccords > 0 {
-			if snap, ok := s.cfg.Swarms.GetSwarm(sum.SwarmID); ok {
-				eff := swarm.ComputeEffectiveTaskStats(snap)
-				item.AcceptedTasks = eff.Accepted
-				item.EffectiveTaskCount = eff.EffectiveTotal
-				item.SkippedTasks = eff.Skipped
-				item.ActiveTasks = eff.Active
-				item.BlockedTasks = eff.Blocked
-				item.FailedTasks = eff.Failed
-				item.IssueCount = eff.IssueCount
-				item.Archived = snap.Archived
-				item.Paused = snap.Paused
-				item.TaskBuckets = eff.TaskBuckets
-			}
+			TaskBuckets:        sum.TaskBuckets,
 		}
 		if sum.Status == swarm.SwarmStatusActive && !item.Archived {
 			item.BlackboardCount = s.swarmBlackboardCount(s.cfg.Swarms, sum.SwarmID)

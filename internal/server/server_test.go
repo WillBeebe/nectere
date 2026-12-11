@@ -1458,7 +1458,8 @@ const tabSw = ensureEl('tab-swarm');
 tabSw.classList.add('active');
 for (const id of [
   'subtab-overview', 'subtab-board', 'subtab-members', 'subtab-proofs', 'subtab-blackboard',
-  'subtab-board-badge', 'subtab-members-badge', 'subtab-blackboard-badge',
+  'subtab-board-badge', 'subtab-members-badge', 'subtab-proofs-badge', 'subtab-blackboard-badge',
+  'sw-ov-right-pill', 'btn-sw-contextual',
   'swarm-loading', 'swarm-empty', 'swarm-workspace', 'swarm-hero-header', 'swarm-hero-actions',
   'swarm-detached-bar', 'swarm-blockers', 'swarm-details-drawer', 'swarm-lineage-bar', 'swarm-breadcrumb',
   'swarm-v3-badges', 'swarm-title', 'btn-swarm-switcher', 'swarm-switcher-text', 'swarm-switcher-popover',
@@ -1538,6 +1539,15 @@ assert(N.selectors.selectActiveBoard(stRestored).kind === 'all' && N.selectors.s
 assert(N.selectors.selectActiveBlackboard(stRestored).entries.length === 3, 'swm-a blackboard entries preserved (3)');
 assert(N.selectors.selectActiveBlackboard(stRestored).kind === '' && N.selectors.selectActiveBlackboard(stRestored).filterText === '', 'swm-a blackboard filters isolated from swm-b');
 assert(byId['subtab-blackboard-badge'].textContent === '3', 'swm-a blackboard badge restored to 3');
+
+// (c2) Proofs badge updates reactively via Redux store (PROOFS_LOADED + swarm switch) and completed swarms omit floating "Verify proofs" button.
+N.store.dispatch(N.actions.proofsLoaded('swm-a', { all_verified: true, total_checked: 4, items: [{}, {}, {}, {}] }));
+assert(byId['subtab-proofs-badge'].textContent === '4', 'swm-a proofs badge updated reactively to 4, got ' + byId['subtab-proofs-badge'].textContent);
+N.store.dispatch(N.actions.swarmDetailLoaded({
+  swarm_id: 'swm-a', status: 'completed', title: 'Alpha Done', board_seq: 2,
+  nexum_goal_id: 'g-a', nexum_plan_head: 'p-a', members: { coordinator: {} }, tasks: {}, accords: {},
+}, []));
+assert(byId['btn-sw-contextual'].textContent !== 'Verify proofs' && byId['sw-ov-right-pill'].classList.contains('hidden'), 'completed swarm must not render floating Verify proofs button');
 
 // (d) Two identical meshLoaded dispatches trigger only 1 mesh summary render.
 const sumEl = byId['freshness-mesh-summary'];

@@ -999,6 +999,7 @@ func buildSwarmSummaryFromState(st *SwarmSnapshot, depth int) SwarmSummary {
 		BlockedTasks:       eff.Blocked,
 		FailedTasks:        eff.Failed,
 		IssueCount:         eff.IssueCount,
+		TaskBuckets:        slices.Clone(eff.TaskBuckets),
 		CreatedAt:          st.CreatedAt,
 		UpdatedAt:          st.UpdatedAt,
 	}
@@ -7820,18 +7821,52 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 					taskCp := cloneTask(rec)
 					witsCp := slices.Clone(witnessNames)
 					sid := ls.state.SwarmID
+					coordConv := ls.state.CoordinatorConvID
 					notes := reworkNotes
 					go func() {
-						dCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-						defer cancel()
+						const maxAttempts = 3
 						var err error
-						if rdisp, ok := disp.(RemoteTaskReworkDispatcher); ok {
-							err = rdisp.DispatchRemoteTaskWithNotes(dCtx, sid, memCp, taskCp, witsCp, notes)
-						} else {
-							err = disp.DispatchRemoteTask(dCtx, sid, memCp, taskCp, witsCp)
+						for attempt := 1; attempt <= maxAttempts; attempt++ {
+							if attempt > 1 {
+								// Verify task is still active on this exact generation/assignee before retrying.
+								ls.mu.RLock()
+								curTask := ls.state.Tasks[taskCp.Name]
+								stillActive := curTask != nil && curTask.Status == TaskStatusActive &&
+									curTask.Generation == taskCp.Generation && curTask.Assignee == memCp.Name
+								ls.mu.RUnlock()
+								if !stillActive {
+									return
+								}
+							}
+							dCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+							if rdisp, ok := disp.(RemoteTaskReworkDispatcher); ok {
+								err = rdisp.DispatchRemoteTaskWithNotes(dCtx, sid, memCp, taskCp, witsCp, notes)
+							} else {
+								err = disp.DispatchRemoteTask(dCtx, sid, memCp, taskCp, witsCp)
+							}
+							cancel()
+							if err == nil {
+								return
+							}
+							log.Printf("[swarm] DispatchRemoteTask attempt %d/%d (swarm=%s member=%s task=%s gen=%d): %v",
+								attempt, maxAttempts, sid, memCp.Name, taskCp.Name, taskCp.Generation, err)
+							if attempt < maxAttempts {
+								time.Sleep(time.Duration(attempt*attempt) * time.Second)
+							}
 						}
-						if err != nil {
-							log.Printf("[swarm] DispatchRemoteTask(swarm=%s member=%s task=%s): %v", sid, memCp.Name, taskCp.Name, err)
+						if err != nil && coordConv != "" {
+							// Surface dispatch exhaustion visibly so a failed remote dispatch never silently
+							// wedges an active task until the remote watchdog timeout expires.
+							_, _ = ls.mgr.PostBoard(PostBoardRequest{
+								SwarmID:      sid,
+								CallerConvID: coordConv,
+								TaskName:     taskCp.Name,
+								Channel:      "hazards",
+								Intent:       "request_reply",
+								Notify:       []string{RoleCoordinator},
+								Text: fmt.Sprintf("@coordinator Remote dispatch failed after %d attempts for task %q (gen=%d, assignee=@%s): %v. Re-assign or resolve via nex_task_resolve.",
+									maxAttempts, taskCp.Name, taskCp.Generation, memCp.Name, err),
+							})
 						}
 					}()
 				}
@@ -8976,22 +9011,63 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		m.waker.ScheduleEvent(wk)
 	}
 	if len(remoteReviews) > 0 {
-		if disp := m.getFederationDispatcher(); disp != nil {
-			rawBytes := []byte(req.Content)
-			for _, rm := range remoteReviews {
-				memCp := rm
-				go func() {
-					dCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-					defer cancel()
-					if err := disp.DispatchRemoteReview(dCtx, swarmID, memCp, cp, artRef.Digest, rawBytes); err != nil {
-						log.Printf("[swarm] DispatchRemoteReview(swarm=%s member=%s task=%s): %v", swarmID, memCp.Name, cp.Name, err)
-					}
-				}()
-			}
-		}
+		m.dispatchRemoteReviewsAsync(ls, swarmID, cp, artRef.Digest, []byte(req.Content), remoteReviews)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
+}
+
+// dispatchRemoteReviewsAsync delivers OpReviewRequest (including E2EE git_bundle CodeSync)
+// to each remote Comlink witness with a 2m per-attempt deadline and 3x backoff retry so
+// 30+ simultaneous task completions never silently drop a witness review.
+func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, taskCp *TaskRecord, artDigest string, rawBytes []byte, remoteReviews []*MemberRecord) {
+	if m == nil || taskCp == nil || len(remoteReviews) == 0 {
+		return
+	}
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return
+	}
+	for _, rm := range remoteReviews {
+		if rm == nil {
+			continue
+		}
+		memCp := rm
+		go func() {
+			const maxAttempts = 3
+			var err error
+			for attempt := 1; attempt <= maxAttempts; attempt++ {
+				if attempt > 1 && ls != nil {
+					ls.mu.RLock()
+					cur := ls.state.Tasks[taskCp.Name]
+					stillNeeded := cur != nil && cur.Status == TaskStatusReported && cur.Generation == taskCp.Generation
+					if stillNeeded {
+						for _, rev := range cur.Reviews {
+							if normalizeMemberName(rev.Witness) == normalizeMemberName(memCp.Name) {
+								stillNeeded = false
+								break
+							}
+						}
+					}
+					ls.mu.RUnlock()
+					if !stillNeeded {
+						return
+					}
+				}
+				dCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				err = disp.DispatchRemoteReview(dCtx, swarmID, memCp, taskCp, artDigest, rawBytes)
+				cancel()
+				if err == nil {
+					return
+				}
+				log.Printf("[swarm] DispatchRemoteReview attempt %d/%d (swarm=%s member=%s task=%s gen=%d): %v",
+					attempt, maxAttempts, swarmID, memCp.Name, taskCp.Name, taskCp.Generation, err)
+				if attempt < maxAttempts {
+					time.Sleep(time.Duration(attempt*attempt) * time.Second)
+				}
+			}
+		}()
+	}
 }
 
 // stageContributionSubSlot stores a declared non-primary output slot content-addressed while

@@ -769,9 +769,10 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	}
 
 	// Default mode: "git_bundle"
+	canFallbackGitRef := canUseGitRef && ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote) == nil
 	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
-		if errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canUseGitRef {
+		if errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
 			return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
 		}
 		return nil, baseErr
@@ -818,7 +819,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	gitRefThreshold := GitRefThresholdBytesFromEnv()
 	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
 	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
-	if !req.DisableGitRefFallback && canUseGitRef && promoteToGitRef {
+	if !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
 		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 	}
 	if info.Size() > maxBytes {

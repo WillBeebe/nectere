@@ -1079,3 +1079,72 @@ func TestRemoteReview_CodeSyncUnpacksSubmittedCommitForVerifier(t *testing.T) {
 	check(t, strings.Count(runRemoteCodingGit(t, verifierRepo, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover verifier worktree")
 	check(t, runRemoteCodingGit(t, verifierRepo, "rev-parse", "HEAD") == verHeadBefore && runRemoteCodingGit(t, verifierRepo, "status", "--porcelain") == verStatusBefore, "verifier base repo mutated")
 }
+
+func TestRemoteWorktreesBaseDir_EscapesGeminiProtectionBoundary(t *testing.T) {
+	t.Setenv(EnvRemoteWorktreesDir, "")
+	hProd := &InboundDaemonHandler{
+		opts: InboundDaemonOptions{
+			DataDir: "/usr/local/google/home/user/.gemini/antigravity/sidecar_data/nectere/dag_runner/data",
+		},
+	}
+	gotProd := hProd.remoteWorktreesBaseDir()
+	check(t, !strings.Contains(filepath.ToSlash(gotProd), "/.gemini/"), "prod remote worktrees must escape /.gemini/ boundary, got %q", gotProd)
+	check(t, strings.HasPrefix(gotProd, os.TempDir()), "expected prod remote worktrees under TempDir, got %q", gotProd)
+
+	tmpData := t.TempDir()
+	hTest := &InboundDaemonHandler{opts: InboundDaemonOptions{DataDir: tmpData}}
+	check(t, hTest.remoteWorktreesBaseDir() == filepath.Join(tmpData, "remote-worktrees"), "non-protected DataDir should stay local: %q", hTest.remoteWorktreesBaseDir())
+
+	override := filepath.Join(tmpData, "custom-wt")
+	t.Setenv(EnvRemoteWorktreesDir, override)
+	check(t, hProd.remoteWorktreesBaseDir() == override, "env override mismatch: %q", hProd.remoteWorktreesBaseDir())
+}
+
+func TestProbeRepoHeadsWithURIs_SingleFlightAndTTLCache(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	_, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+	rig := setupRemoteCodingRig(t, parentRepo, workerRepo, newRemoteCodingMockLS("probe-sf", nil), nil)
+	_, err := rig.parentBridge.Federation.RegisterRemoteMember(ctx, "swm-sf", &swarm.MemberRecord{
+		Name: "w-sf", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host",
+	})
+	must(t, err)
+	rig.waitPeerOnline(t, rig.workerNum, rig.workerBridge)
+
+	fp, err := ComputeRepoFingerprint(ctx, parentRepo)
+	must(t, err)
+	wantHead := runRemoteCodingGit(t, workerRepo, "rev-parse", "HEAD")
+
+	// Launch 10 concurrent probes for the same (peer, fp) — must coalesce into 1 wire OpRepoSyncProbe.
+	const N = 10
+	var wg sync.WaitGroup
+	errs := make(chan error, N)
+	for range N {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tips, pErr := rig.parentBridge.Federation.ProbeRepoHeadsWithURIs(ctx, rig.workerNum, fp, []string{"file://" + parentRepo})
+			if pErr != nil {
+				errs <- pErr
+				return
+			}
+			if len(tips) == 0 || tips[0] != wantHead {
+				errs <- fmt.Errorf("unexpected tips=%v want[0]=%s", tips, wantHead)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for pErr := range errs {
+		t.Fatal(pErr)
+	}
+	probesAfterBurst := len(rig.wireOps(rig.parentNum, rig.workerNum, OpRepoSyncProbe))
+	check(t, probesAfterBurst == 1, "expected 1 coalesced repo_sync_probe for %d concurrent callers, got %d", N, probesAfterBurst)
+
+	// Immediate follow-up within TTL must serve directly from cache with 0 additional wire RPCs.
+	tips2, err := rig.parentBridge.Federation.ProbeRepoHeadsWithURIs(ctx, rig.workerNum, fp, []string{"file://" + parentRepo})
+	must(t, err)
+	check(t, len(tips2) > 0 && tips2[0] == wantHead, "cached tips mismatch: %v", tips2)
+	check(t, len(rig.wireOps(rig.parentNum, rig.workerNum, OpRepoSyncProbe)) == 1, "expected TTL cache hit without new wire probe")
+}

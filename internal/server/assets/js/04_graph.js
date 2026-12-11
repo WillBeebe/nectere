@@ -1024,8 +1024,30 @@
     ctx.restore();
   }
 
-  function drawGyroElement(ctx, s, spec, t, isLight) {
-    const { c1, c2, core, coreHex } = spec;
+  function getPlasmaBrightnessFactor() {
+    const raw = N.ui?.getPlasmaBrightness?.();
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return Math.max(0.2, Math.min(2.0, n / 100));
+  }
+
+  function liftPlasmaRgb(rgb, b) {
+    if (b <= 1) return rgb;
+    const lift = (b - 1) * 0.36;
+    return [
+      Math.min(255, Math.round(rgb[0] + (255 - rgb[0]) * lift)),
+      Math.min(255, Math.round(rgb[1] + (255 - rgb[1]) * lift)),
+      Math.min(255, Math.round(rgb[2] + (255 - rgb[2]) * lift)),
+    ];
+  }
+
+  function drawGyroElement(ctx, s, spec, t, isLight, brightArg) {
+    const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
+    const hi = Math.max(0, b - 1);
+    const c1 = liftPlasmaRgb(spec.c1, b);
+    const c2 = liftPlasmaRgb(spec.c2, b);
+    const { core, coreHex } = spec;
+    const haloBoost = b <= 1 ? (0.72 + 0.28 * b) : (1 + hi * 0.32);
     const [cx, cy, pad, rad] = [s / 2, s / 2, s * 0.035, s * 0.20];
 
     ctx.save();
@@ -1033,13 +1055,13 @@
     ctx.fillStyle = isLight ? '#0f131d' : '#090c14';
     ctx.fill();
     const bgGrad = ctx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
-    bgGrad.addColorStop(0, rgbA(c1, 0.17));
-    bgGrad.addColorStop(0.68, rgbA(c2, 0.05));
+    bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
+    bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
     bgGrad.addColorStop(1, rgbA(c1, 0));
     ctx.fillStyle = bgGrad;
     ctx.fill();
-    ctx.lineWidth = Math.max(1.15, s * 0.025);
-    ctx.strokeStyle = rgbA(c1, 0.68);
+    ctx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
+    ctx.strokeStyle = rgbA(c1, 0.68 * b);
     ctx.stroke();
     ctx.restore();
 
@@ -1106,7 +1128,7 @@
       ctx.beginPath();
       ctx.moveTo(seg.x1, seg.y1);
       ctx.lineTo(seg.x2, seg.y2);
-      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.16 : 0.07) * seg.lum);
+      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.16 : 0.07) * seg.lum * b);
       ctx.lineWidth = seg.lw * 0.85;
       ctx.stroke();
     }
@@ -1116,23 +1138,41 @@
       ctx.beginPath();
       ctx.moveTo(tr.x1, tr.y1);
       ctx.lineTo(tr.x2, tr.y2);
-      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.36 * tr.lum * (0.4 + depth * 0.6));
+      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.36 * tr.lum * (0.4 + depth * 0.6) * b);
       ctx.lineWidth = Math.max(0.55, tr.lw * (0.6 + depth * 0.4));
       ctx.stroke();
     }
     ctx.restore();
 
-    particles.sort((a, b) => a.z - b.z);
+    const pAlphaMul = Math.min(1.45, b);
+    particles.sort((a, bPt) => a.z - bPt.z);
     for (const pt of particles) {
       if (pt.z >= 0) break;
       const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.64 + depth * 0.52), pt.col, core, coreHex, pt.lum * (0.24 + depth * 0.52), 2.0);
+      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.64 + depth * 0.52), pt.col, core, coreHex, pt.lum * (0.24 + depth * 0.52) * pAlphaMul, 2.0 * haloBoost);
     }
 
+    ctx.save();
+    if (b < 1) ctx.globalAlpha = 0.28 + 0.72 * b;
+    if (hi > 0.01) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const bloomR = s * (0.34 + hi * 0.12);
+      const bloom = ctx.createRadialGradient(cx, cy, 0, cx, cy, bloomR);
+      bloom.addColorStop(0, rgbA(core, hi * 0.44));
+      bloom.addColorStop(0.45, rgbA(c1, hi * 0.32));
+      bloom.addColorStop(1, rgbA(c1, 0));
+      ctx.fillStyle = bloom;
+      ctx.beginPath();
+      ctx.arc(cx, cy, bloomR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     if (spec.coreType === 'nova') drawGyroNova(ctx, cx, cy, s, c1, c2, core, coreHex, t);
     else if (spec.coreType === 'bolt') drawGyroBolt(ctx, cx, cy, s, c1, c2, core, coreHex);
     else if (spec.coreType === 'starburst') drawGyroStarburst(ctx, cx, cy, s, c1, c2, core, coreHex, t);
     else drawGyroNucleus(ctx, cx, cy, Math.max(2.2, s * (spec.z >= 36 ? 0.072 : 0.070)), c1, core, coreHex);
+    ctx.restore();
 
     ctx.save();
     ctx.lineCap = 'round';
@@ -1140,7 +1180,7 @@
       ctx.beginPath();
       ctx.moveTo(seg.x1, seg.y1);
       ctx.lineTo(seg.x2, seg.y2);
-      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.34 : 0.15) * seg.lum);
+      ctx.strokeStyle = rgbA(seg.col, (seg.outer ? 0.34 : 0.15) * seg.lum * b);
       ctx.lineWidth = seg.lw * 1.1;
       ctx.stroke();
     }
@@ -1150,7 +1190,7 @@
       ctx.beginPath();
       ctx.moveTo(tr.x1, tr.y1);
       ctx.lineTo(tr.x2, tr.y2);
-      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.64 * tr.lum * (0.5 + depth * 0.5));
+      ctx.strokeStyle = rgbA(tr.col, (1 - tr.f) * 0.64 * tr.lum * (0.5 + depth * 0.5) * b);
       ctx.lineWidth = Math.max(0.65, tr.lw * (0.75 + depth * 0.45));
       ctx.stroke();
     }
@@ -1159,7 +1199,7 @@
     for (const pt of particles) {
       if (pt.z < 0) continue;
       const depth = (pt.z / Math.max(1, pt.maxR) + 1) * 0.5;
-      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.70 + depth * 0.56), pt.col, core, coreHex, pt.lum * (0.52 + depth * 0.48), 2.35 + depth * 0.85);
+      drawGyroElectron(ctx, pt.x, pt.y, pt.baseDot * (0.70 + depth * 0.56), pt.col, core, coreHex, pt.lum * (0.52 + depth * 0.48) * pAlphaMul, (2.35 + depth * 0.85) * haloBoost);
     }
   }
 
@@ -1179,11 +1219,52 @@
     typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 
+  const GYRO_SESSION_SALT = Math.floor(Math.random() * 0x7fffffff);
   const gyroItems = new Map();
   let gyroRaf = 0;
   let gyroSimTime = 1.4;
   let gyroLastTs = 0;
   let gyroInTick = false;
+
+  function gyroHash32(str, salt) {
+    let h = (2166136261 ^ salt) >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+
+  function resolveGyroVariance(cv, seedHint) {
+    if (cv && cv._gyroVar) return cv._gyroVar;
+    const rawSeed = String(
+      seedHint
+      || cv?.getAttribute?.('data-gyro-seed')
+      || cv?.closest?.('[data-key]')?.getAttribute?.('data-key')
+      || cv?.closest?.('[data-member]')?.getAttribute?.('data-member')
+      || ''
+    ).trim();
+    let v;
+    if (rawSeed) {
+      const h1 = gyroHash32(rawSeed, GYRO_SESSION_SALT);
+      const h2 = gyroHash32(`${rawSeed}#spd`, GYRO_SESSION_SALT ^ 0x5bd1e995);
+      v = {
+        tOffset: (h1 / 0x100000000) * 90,
+        speedMul: 0.84 + (h2 / 0x100000000) * 0.34,
+      };
+    } else {
+      v = {
+        tOffset: Math.random() * 90,
+        speedMul: 0.84 + Math.random() * 0.34,
+      };
+    }
+    if (cv) cv._gyroVar = v;
+    return v;
+  }
 
   function gyroPrune() {
     const now = Date.now();
@@ -1216,6 +1297,7 @@
       if (gyroLastTs) gyroSimTime += Math.min(0.05, Math.max(0, (ts - gyroLastTs) / 1000));
       gyroLastTs = ts;
       const light = isLightMode();
+      const bright = getPlasmaBrightnessFactor();
       const wall = Date.now();
       for (const [cv, item] of gyroItems.entries()) {
         if (cv.isConnected) item.seenConnected = true;
@@ -1225,7 +1307,7 @@
         } else continue;
         if (typeof cv.closest === 'function' && cv.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden')) continue;
         item.ctx.clearRect(0, 0, item.size, item.size);
-        drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime, light);
+        drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
       }
     } finally {
       gyroInTick = false;
@@ -1235,7 +1317,7 @@
     }
   }
 
-  function registerGyroCanvas(cv, elKey, size) {
+  function registerGyroCanvas(cv, elKey, size, seedHint) {
     if (!HAS_CANVAS || !cv || typeof cv.getContext !== 'function') return;
     const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
     const dpr = Math.min(Math.max(root.devicePixelRatio || 1, 2), 2.5);
@@ -1246,10 +1328,18 @@
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const spec = resolveGyroSpec(elKey);
-    const item = { cv, ctx, size: s, spec, seenConnected: Boolean(cv.isConnected), createdAt: Date.now() };
+    const prev = gyroItems.get(cv);
+    const variance = prev ? { tOffset: prev.tOffset, speedMul: prev.speedMul } : resolveGyroVariance(cv, seedHint);
+    const item = {
+      cv, ctx, size: s, spec,
+      tOffset: variance.tOffset,
+      speedMul: variance.speedMul,
+      seenConnected: Boolean(cv.isConnected),
+      createdAt: Date.now(),
+    };
     gyroItems.set(cv, item);
     ctx.clearRect(0, 0, s, s);
-    drawGyroElement(ctx, s, spec, gyroSimTime, isLightMode());
+    drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode());
     gyroSchedule();
   }
 
@@ -1283,10 +1373,22 @@
       }
     });
   }
-  N.gyro = { registerCanvas: registerGyroCanvas, scan: scanGyroCanvases, prune: gyroPrune, drawElement: drawGyroElement };
+  function redrawAllGyroCanvases() {
+    if (!HAS_CANVAS || !gyroItems.size) return;
+    const light = isLightMode();
+    const bright = getPlasmaBrightnessFactor();
+    for (const [cv, item] of gyroItems.entries()) {
+      if (!cv.isConnected) continue;
+      item.ctx.clearRect(0, 0, item.size, item.size);
+      drawGyroElement(item.ctx, item.size, item.spec, gyroSimTime * item.speedMul + item.tOffset, light, bright);
+    }
+  }
+
+  N.gyro = { registerCanvas: registerGyroCanvas, scan: scanGyroCanvases, prune: gyroPrune, redrawAll: redrawAllGyroCanvases, drawElement: drawGyroElement };
   function populateModelBadge(host, badge, opts = {}) {
     if (!host) return { w: 0, h: 0 };
     clearEl(host);
+    host.classList?.remove('is-gyro');
     if (!badge || (!badge.fullLabel && !badge.text)) {
       host.removeAttribute('data-model-tone');
       showEl(host, false);
@@ -1334,16 +1436,19 @@
       const foSize = (maxH && maxH < 24) ? maxH : 24;
       const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
       [rawW, rawH] = [foSize, foSize];
+      host.classList?.add('is-gyro');
       const fo = svgEl('foreignObject', { class: 'gyro-fo', x: 0, y: 0, width: foSize, height: foSize });
       const cv = document.createElement('canvas');
       cv.className = 'gyro-atom-canvas';
       cv.setAttribute('data-gyro-el', gyroKey);
       cv.setAttribute('data-gyro-size', String(foSize));
+      const seed = opts.seed || badge.seed || host.closest?.('[data-key]')?.getAttribute?.('data-key') || '';
+      if (seed) cv.setAttribute('data-gyro-seed', seed);
       cv.style.width = `${foSize}px`;
       cv.style.height = `${foSize}px`;
       fo.appendChild(cv);
       elems.push(fo);
-      registerGyroCanvas(cv, gyroKey, foSize);
+      registerGyroCanvas(cv, gyroKey, foSize, seed);
     } else if (kind === 'pro-next') {
       add('polygon', { class: `${pfx}bg`, points: OCT_PTS });
       if (isPhys) [-35, 35].forEach((a) => ell(8.4, 3.6, a));
@@ -2171,6 +2276,7 @@
     uniform float uTime;
     uniform float uLight;
     uniform float uCalm;
+    uniform float uBrightness;
     uniform vec3 uBaseBg;
     uniform vec3 uAccent;
     uniform vec3 uOkHue;
@@ -2376,6 +2482,8 @@
       float f = max(atl.g, 0.02);
 
       // Elemental plasma spectrum grading (exact ELEMENT_PLASMA primary, secondary & hot-core lines)
+      float br = clamp(uBrightness, 0.2, 2.0);
+      float brHi = max(0.0, br - 1.0);
       vec3 hollowCol;
       vec3 midCol;
       vec3 crestCol;
@@ -2386,13 +2494,13 @@
         midCol = mix(uBaseBg, mix(uPriCol, uSecCol, 0.14), 0.56);
         crestCol = mix(uPriCol, uSecCol, 0.26 + 0.18 * sunPool);
         glintCol = mix(uSecCol, uCoreCol, 0.58);
-        sceneMix = 0.76;
+        sceneMix = br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi);
       } else {
         hollowCol = mix(uBaseBg, uPriCol, 0.06);
         midCol = mix(uPriCol * 0.78, uSecCol * 0.72, 0.16);
         crestCol = mix(uPriCol * 0.62, uSecCol * 0.58, 0.28);
         glintCol = mix(uPriCol, uSecCol, 0.52);
-        sceneMix = 0.45;
+        sceneMix = clamp(0.45 * br, 0.09, 0.92);
       }
 
       // Blend hollow -> mid -> crest -> anisotropic plasma glint
@@ -2420,11 +2528,13 @@
         ink = mix(ink, mix(vec3(luma(ink)), uCoreCol, 0.45), 0.28 * shoulder);
         float lg = luma(ink);
         float b = f < 0.99 ? clamp((target - f * lg) / ((1.0 - f) * l), 0.0, 1.15) : 0.0;
-        vec3 rawCell = m > 0.5 ? ink : mix(uBaseBg, c * b, 0.60);
+        vec3 litInk = ink * mix(1.0, 1.48, brHi);
+        litInk = mix(litInk, mix(vec3(luma(litInk)), uCoreCol, 0.55), 0.22 * brHi * shoulder);
+        vec3 rawCell = m > 0.5 ? litInk : mix(uBaseBg, c * b * mix(1.0, 1.42, brHi), mix(0.60, 0.88, brHi));
         col = mix(uBaseBg, rawCell, sceneMix);
       } else {
-        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45));
-        vec3 strokeInk = mix(uBaseBg, c, clamp(0.46 + 0.54 * fieldV, 0.0, 1.0));
+        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45) * mix(1.0, 1.25, brHi));
+        vec3 strokeInk = mix(uBaseBg, c, clamp((0.46 + 0.54 * fieldV) * mix(1.0, 1.25, brHi), 0.0, 1.0));
         vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
         col = mix(uBaseBg, rawCell, sceneMix);
       }
@@ -2474,7 +2584,8 @@
   function createLivingAsciiGrid(viewport, svg) {
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
-      emitPulse() {}, resize() {}, setTheme() {}, getTheme: () => 'off', destroy() {},
+      emitPulse() {}, resize() {}, setTheme() {}, getTheme: () => 'off',
+      setBrightness() {}, getBrightness: () => 100, destroy() {},
     };
     if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
     const surface = viewport.parentElement;
@@ -2517,6 +2628,8 @@
     let tgtPri = [...initSpec[0]];
     let tgtSec = [...initSpec[1]];
     let tgtCore = [...initSpec[2]];
+    let curBright = getPlasmaBrightnessFactor();
+    let tgtBright = curBright;
 
     // Live synced state
     let originX = 0;
@@ -2586,7 +2699,7 @@
           prog, buf, tex, aPos,
           uAtlas: u('uAtlas'), uRes: u('uRes'), uOrigin: u('uOrigin'), uWind: u('uWind'),
           uDpr: u('uDpr'), uZoom: u('uZoom'), uTime: u('uTime'),
-          uLight: u('uLight'), uCalm: u('uCalm'), uBaseBg: u('uBaseBg'), uAccent: u('uAccent'),
+          uLight: u('uLight'), uCalm: u('uCalm'), uBrightness: u('uBrightness'), uBaseBg: u('uBaseBg'), uAccent: u('uAccent'),
           uOkHue: u('uOkHue'), uPriCol: u('uPriCol'), uSecCol: u('uSecCol'), uCoreCol: u('uCoreCol'),
           uMouse: u('uMouse'), uMouseEnergy: u('uMouseEnergy'), uPulse: u('uPulse'), uNodes: u('uNodes'),
         };
@@ -2690,6 +2803,7 @@
       gl.uniform1f(glState.uTime, simTime);
       gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
       gl.uniform1f(glState.uCalm, calmCur);
+      gl.uniform1f(glState.uBrightness, curBright);
       gl.uniform3fv(glState.uBaseBg, themeCache.baseBg);
       gl.uniform3fv(glState.uAccent, themeCache.accent);
       gl.uniform3fv(glState.uOkHue, themeCache.okHue);
@@ -2736,10 +2850,12 @@
           const dx = Math.cos(ang) * len;
           const dy = Math.sin(ang) * len;
           const mixS = Math.min(1, v * 0.55);
-          const cr = Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * (light ? 0.72 : 1)) * 255);
-          const cg = Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * (light ? 0.72 : 1)) * 255);
-          const cb = Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * (light ? 0.72 : 1)) * 255);
-          const alpha = (light ? (0.14 + 0.32 * v) : (0.18 + 0.46 * v)).toFixed(2);
+          const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
+          const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
+          const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
+          const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * (light ? 0.72 : 1) * brGain) * 255));
+          const baseAlpha = light ? (0.14 + 0.32 * v) : (0.18 + 0.46 * v);
+          const alpha = Math.max(0.03, Math.min(1, baseAlpha * curBright)).toFixed(2);
           ctx2d.strokeStyle = `rgba(${cr},${cg},${cb},${alpha})`;
           ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
           ctx2d.beginPath();
@@ -2778,6 +2894,7 @@
         curSec[i] += (tgtSec[i] - curSec[i]) * colLerp;
         curCore[i] += (tgtCore[i] - curCore[i]) * colLerp;
       }
+      curBright += (tgtBright - curBright) * Math.min(1, dt * 14);
       mouseEnergy = Math.max(0, mouseEnergy - dt * 1.35);
       mouseVx *= Math.pow(0.08, dt);
       mouseVy *= Math.pow(0.08, dt);
@@ -2808,6 +2925,7 @@
           curSec[i] = tgtSec[i];
           curCore[i] = tgtCore[i];
         }
+        curBright = tgtBright;
         drawFrame();
         return;
       }
@@ -2829,6 +2947,7 @@
       surface.setAttribute('data-living-grid', theme);
       canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
       syncSettingsButtons(theme);
+      N.ui?.setPlasmaSliderHue?.(theme);
       const spec = resolveElementSpectrum(theme);
       if (spec) {
         tgtPri = [...spec[0]];
@@ -2870,6 +2989,9 @@
         drawFrame();
         schedule();
       }
+      if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
+        N.store.dispatch(N.actions.prefsUpdated({ graphBgTheme: next }, { fromServer: false }));
+      }
       if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
         Promise.resolve(N.api.savePrefs({ graph_bg_theme: next })).catch(() => {});
       }
@@ -2877,6 +2999,18 @@
         try { bc.postMessage({ graph_bg_theme: next }); } catch (_) {}
       }
       return next;
+    }
+
+    function setBrightness(pct, opts = {}) {
+      const n = Number(pct);
+      const next = Number.isFinite(n) && n > 0 ? Math.max(0.2, Math.min(2.0, n / 100)) : 1;
+      tgtBright = next;
+      if (opts.instant || prefersReducedMotion()) curBright = next;
+      if (theme !== 'off') {
+        drawFrame();
+        schedule();
+      }
+      return Math.round(next * 100);
     }
 
     function bindSettingsControls() {
@@ -3029,6 +3163,8 @@
       resize,
       setTheme,
       getTheme: () => theme,
+      setBrightness,
+      getBrightness: () => Math.round(tgtBright * 100),
       hydrateFromServerPrefs,
       destroy() {
         destroyed = true;

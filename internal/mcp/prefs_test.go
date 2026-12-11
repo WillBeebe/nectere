@@ -152,3 +152,48 @@ func TestUIPrefs_GraphBgThemeValidationNormalizeAndPersistence(t *testing.T) {
 		t.Fatalf("LoadUIPrefs after save = %+v, want neon + physics", loaded)
 	}
 }
+
+func TestUIPrefs_PlasmaBrightnessValidationNormalizeAndPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		in   int
+		want bool
+	}{
+		{-10, false}, {0, false}, {19, false}, {20, true}, {100, true}, {200, true}, {201, false},
+	} {
+		if got := IsValidPlasmaBrightness(tc.in); got != tc.want {
+			t.Fatalf("IsValidPlasmaBrightness(%d) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ in, want int }{
+		{-5, DefaultPlasmaBrightness}, {0, DefaultPlasmaBrightness},
+		{10, MinPlasmaBrightness}, {20, 20}, {135, 135}, {200, 200}, {260, MaxPlasmaBrightness},
+	} {
+		if got := NormalizePlasmaBrightness(tc.in); got != tc.want {
+			t.Fatalf("NormalizePlasmaBrightness(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		env  string
+		want int
+	}{
+		{"", DefaultPlasmaBrightness}, {"bogus", DefaultPlasmaBrightness},
+		{"155", 155}, {" 65% ", 65}, {"10", MinPlasmaBrightness}, {"999", MaxPlasmaBrightness},
+	} {
+		if got := ParsePlasmaBrightnessEnv(tc.env); got != tc.want {
+			t.Fatalf("ParsePlasmaBrightnessEnv(%q) = %d, want %d", tc.env, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	t.Setenv(EnvPlasmaBrightness, "145%")
+	if got := LoadUIPrefs(dir).PlasmaBrightness; got != 145 {
+		t.Fatalf("LoadUIPrefs env fallback = %d, want 145", got)
+	}
+	if err := SaveUIPrefs(dir, UIPrefs{ModelIconPack: ModelIconPackPhysics, GraphBgTheme: GraphBgThemeNeon, PlasmaBrightness: 175}); err != nil {
+		t.Fatalf("SaveUIPrefs: %v", err)
+	}
+	loaded := LoadUIPrefs(dir)
+	if loaded.PlasmaBrightness != 175 || loaded.GraphBgTheme != GraphBgThemeNeon {
+		t.Fatalf("LoadUIPrefs after save = %+v, want plasma_brightness=175 + neon", loaded)
+	}
+}

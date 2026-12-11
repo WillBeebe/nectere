@@ -235,6 +235,8 @@
       if (rawOrient && N.ui.setGraphOrientation) N.ui.setGraphOrientation(rawOrient, { persist: false, fromServer: true });
       const rawProg = d?.progress_style ?? d?.progressStyle;
       if (rawProg && N.ui.setProgressStyle) N.ui.setProgressStyle(rawProg, { persist: false, fromServer: true });
+      const rawBright = d?.plasma_brightness ?? d?.plasmaBrightness;
+      if (rawBright !== undefined && N.ui.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
     } catch (_) {}
   }
   function syncNow(forceUsage = false) {
@@ -385,6 +387,10 @@
           if (rawOrient && N.ui?.setGraphOrientation) N.ui.setGraphOrientation(rawOrient, { persist: false, fromServer: true });
           const rawProg = payload?.progress_style ?? payload?.progressStyle;
           if (rawProg && N.ui?.setProgressStyle) N.ui.setProgressStyle(rawProg, { persist: false, fromServer: true });
+          const rawBright = payload?.plasma_brightness ?? payload?.plasmaBrightness;
+          if (rawBright !== undefined && N.ui?.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
+          const rawBg = payload?.graph_bg_theme ?? payload?.graphBgTheme;
+          if (rawBg && N.livingGrid?.setTheme) N.livingGrid.setTheme(rawBg, { persist: false, fromServer: true, broadcast: false });
         }
         return;
       }

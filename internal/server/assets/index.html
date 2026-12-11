@@ -125,6 +125,15 @@
                       <button type="button" class="seg-btn" data-pref-graph-bg="off" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="off" aria-hidden="true"></span>Off</button>
                     </div>
                   </div>
+                  <div class="menu-prefs-group" role="group" aria-label="Elemental brightness">
+                    <div class="menu-prefs-head">
+                      <label class="menu-prefs-label" for="pref-plasma-brightness">Brightness</label>
+                      <button id="pref-plasma-brightness-reset" type="button" class="prefs-slider-value tnum" title="Reset brightness to 100%" aria-label="Reset brightness to 100%">100%</button>
+                    </div>
+                    <div class="prefs-slider-wrap">
+                      <input id="pref-plasma-brightness" type="range" class="prefs-slider" min="20" max="200" step="5" value="100" data-pref-plasma-brightness aria-label="Elemental brightness" aria-valuemin="20" aria-valuemax="200" aria-valuenow="100">
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -150,7 +159,7 @@
                 <button id="subtab-btn-overview" type="button" class="subtab active" role="tab" aria-selected="true" aria-controls="subtab-overview" data-subtab="overview" tabindex="0">Overview</button>
                 <button id="subtab-btn-board" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-board" data-subtab="board" tabindex="-1">Board <span id="subtab-board-badge" class="count-tag tnum">0</span></button>
                 <button id="subtab-btn-members" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-members" data-subtab="members" tabindex="-1">Members <span id="subtab-members-badge" class="count-tag tnum">0</span></button>
-                <button id="subtab-btn-proofs" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-proofs" data-subtab="proofs" tabindex="-1">Proofs</button>
+                <button id="subtab-btn-proofs" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-proofs" data-subtab="proofs" tabindex="-1">Proofs <span id="subtab-proofs-badge" class="count-tag tnum">0</span></button>
                 <button id="subtab-btn-blackboard" type="button" class="subtab" role="tab" aria-selected="false" aria-controls="subtab-blackboard" data-subtab="blackboard" tabindex="-1">Blackboard <span id="subtab-blackboard-badge" class="count-tag tnum">0</span></button>
               </nav>
               <div class="summary-meta board-metrics tnum" aria-label="Swarm progress metrics">

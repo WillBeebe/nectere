@@ -19,13 +19,14 @@ import (
 const (
 	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with quota spillover to flash-next)
 	// for fast, ultra-low-cost ask_question interception.
-	defaultWatchdogSupervisorModel  = "flash-lite"
-	defaultWitnessStallTimeout      = 45 * time.Second
-	defaultWitnessEscalateTimeout   = 90 * time.Second
-	defaultActiveStallTimeout       = 35 * time.Second
-	defaultRemoteActiveTimeout      = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultRemoteDialingGracePeriod = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
-	defaultWatchdogPeriodicTick     = 10 * time.Second
+	defaultWatchdogSupervisorModel      = "flash-lite"
+	defaultWitnessStallTimeout          = 45 * time.Second
+	defaultWitnessEscalateTimeout       = 90 * time.Second
+	defaultRemoteWitnessEscalateTimeout = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
+	defaultActiveStallTimeout           = 35 * time.Second
+	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
+	defaultRemoteDialingGracePeriod     = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultWatchdogPeriodicTick         = 10 * time.Second
 )
 
 func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
@@ -39,14 +40,15 @@ func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string
 // (with horizontal quota spillover or vertical escalation up the cost ladder), and enforcing a 90s
 // witness liveness fallback for reported tasks.
 type swarmWatchdog struct {
-	mgr                    *Manager
-	ls                     lsclient.API
-	pollInterval           time.Duration
-	witnessStallTimeout    time.Duration
-	witnessEscalateTimeout time.Duration
-	activeStallTimeout     time.Duration
-	remoteActiveTimeout    time.Duration
-	periodicInterval       time.Duration
+	mgr                          *Manager
+	ls                           lsclient.API
+	pollInterval                 time.Duration
+	witnessStallTimeout          time.Duration
+	witnessEscalateTimeout       time.Duration
+	remoteWitnessEscalateTimeout time.Duration
+	activeStallTimeout           time.Duration
+	remoteActiveTimeout          time.Duration
+	periodicInterval             time.Duration
 
 	mu                sync.Mutex
 	handledSteps      map[string]bool
@@ -83,29 +85,30 @@ func newSwarmWatchdog(mgr *Manager, ls lsclient.API, pollInterval time.Duration)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &swarmWatchdog{
-		mgr:                    mgr,
-		ls:                     ls,
-		pollInterval:           pollInterval,
-		witnessStallTimeout:    defaultWitnessStallTimeout,
-		witnessEscalateTimeout: defaultWitnessEscalateTimeout,
-		activeStallTimeout:     defaultActiveStallTimeout,
-		remoteActiveTimeout:    defaultRemoteActiveTimeout,
-		periodicInterval:       defaultWatchdogPeriodicTick,
-		handledSteps:           make(map[string]bool),
-		lastStepCount:          make(map[string]uint32),
-		witnessRewoken:         make(map[string]time.Time),
-		witnessEscalated:       make(map[string]bool),
-		activeRecovered:        make(map[string]time.Time),
-		activeEscalated:        make(map[string]bool),
-		peerDialingSince:       make(map[string]time.Time),
-		reconcileCooldown:      make(map[string]time.Time),
-		coordConvs:             make(map[string]string),
-		swarmLocks:             make(map[string]*sync.Mutex),
-		sem:                    make(chan struct{}, 64),
-		stopCtx:                ctx,
-		stopCancel:             cancel,
-		stopCh:                 make(chan struct{}),
-		doneCh:                 make(chan struct{}),
+		mgr:                          mgr,
+		ls:                           ls,
+		pollInterval:                 pollInterval,
+		witnessStallTimeout:          defaultWitnessStallTimeout,
+		witnessEscalateTimeout:       defaultWitnessEscalateTimeout,
+		remoteWitnessEscalateTimeout: defaultRemoteWitnessEscalateTimeout,
+		activeStallTimeout:           defaultActiveStallTimeout,
+		remoteActiveTimeout:          defaultRemoteActiveTimeout,
+		periodicInterval:             defaultWatchdogPeriodicTick,
+		handledSteps:                 make(map[string]bool),
+		lastStepCount:                make(map[string]uint32),
+		witnessRewoken:               make(map[string]time.Time),
+		witnessEscalated:             make(map[string]bool),
+		activeRecovered:              make(map[string]time.Time),
+		activeEscalated:              make(map[string]bool),
+		peerDialingSince:             make(map[string]time.Time),
+		reconcileCooldown:            make(map[string]time.Time),
+		coordConvs:                   make(map[string]string),
+		swarmLocks:                   make(map[string]*sync.Mutex),
+		sem:                          make(chan struct{}, 64),
+		stopCtx:                      ctx,
+		stopCancel:                   cancel,
+		stopCh:                       make(chan struct{}),
+		doneCh:                       make(chan struct{}),
 	}
 }
 
@@ -295,6 +298,10 @@ func (w *swarmWatchdog) tick() bool {
 	escalateTimeout := w.witnessEscalateTimeout
 	if escalateTimeout <= 0 {
 		escalateTimeout = stallTimeout
+	}
+	remoteWitnessEscalateTimeout := w.remoteWitnessEscalateTimeout
+	if remoteWitnessEscalateTimeout <= 0 {
+		remoteWitnessEscalateTimeout = defaultRemoteWitnessEscalateTimeout
 	}
 	activeTimeout := w.activeStallTimeout
 	remoteActiveTimeout := w.remoteActiveTimeout
@@ -540,9 +547,11 @@ func (w *swarmWatchdog) tick() bool {
 		})
 	}
 
-	// 3. 90s witness liveness fallback for reported tasks: if a required witness is
+	// 3. Witness liveness fallback for reported tasks: if a required witness is
 	//    killed/unavailable or stays IDLE past stallTimeout, re-wake idle witness once
 	//    and escalate to @coordinator if killed or still unresponsive.
+	//    Compute peerOnlineByID once for both remote witnesses and remote active workers.
+	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(stalledActive, stalledReviews, now)
 	activeStallKeys := make(map[string]bool)
 	for _, sr := range stalledReviews {
 		for _, uw := range sr.unreviewedWitnesses {
@@ -587,6 +596,18 @@ func (w *swarmWatchdog) tick() bool {
 				continue
 			}
 
+			effectiveEscalateTimeout := escalateTimeout
+			var witnessPeer string
+			if isComlink {
+				_, witnessPeer, _, _, _ = w.lookupStalledComlinkTarget(sr.swarmID, uw.name, sr.taskName, uw.convID, now)
+				if escalateTimeout >= defaultWitnessEscalateTimeout && remoteWitnessEscalateTimeout > effectiveEscalateTimeout {
+					peerOnline, peerKnown := peerOnlineByID[witnessPeer]
+					if witnessPeer == "" || !peerKnown || peerOnline {
+						effectiveEscalateTimeout = remoteWitnessEscalateTimeout
+					}
+				}
+			}
+
 			w.mu.Lock()
 			rewokeAt, alreadyRewoken := w.witnessRewoken[key]
 			alreadyEscalated := w.witnessEscalated[key]
@@ -602,12 +623,13 @@ func (w *swarmWatchdog) tick() bool {
 				})
 				continue
 			}
-			if !alreadyEscalated && now.Sub(rewokeAt) >= escalateTimeout {
+			if !alreadyEscalated && now.Sub(rewokeAt) >= effectiveEscalateTimeout {
 				w.witnessEscalated[key] = true
 				w.mu.Unlock()
 				if isComlink {
 					w.cancelRemoteTaskAsync(RemoteTaskCancelRequest{
 						SwarmID:    sr.swarmID,
+						Peer:       witnessPeer,
 						MemberName: uw.name,
 						TaskName:   sr.taskName,
 						Generation: sr.generation,
@@ -644,7 +666,6 @@ func (w *swarmWatchdog) tick() bool {
 	for k := range allActiveLeaseKeys {
 		activeLeaseKeys[k] = true
 	}
-	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(stalledActive, now)
 	for _, sa := range stalledActive {
 		key := watchdogActiveTaskKey(sa.swarmID, sa.taskName, sa.generation, sa.assignee)
 		activeLeaseKeys[key] = true
@@ -878,8 +899,8 @@ func (w *swarmWatchdog) recoverStalledActiveAsync(sa stalledActiveTask) {
 	}()
 }
 
-func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActiveTask, now time.Time) map[string]bool {
-	if w == nil || w.mgr == nil || len(stalledActive) == 0 {
+func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActiveTask, stalledReviews []stalledReviewTask, now time.Time) map[string]bool {
+	if w == nil || w.mgr == nil || (len(stalledActive) == 0 && len(stalledReviews) == 0) {
 		return nil
 	}
 	hasLiveComlink := false
@@ -887,6 +908,19 @@ func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActi
 		if !sa.assigneeKilled && isComlinkConvID(sa.assigneeConvID) {
 			hasLiveComlink = true
 			break
+		}
+	}
+	if !hasLiveComlink {
+		for _, sr := range stalledReviews {
+			for _, uw := range sr.unreviewedWitnesses {
+				if !uw.killed && isComlinkConvID(uw.convID) {
+					hasLiveComlink = true
+					break
+				}
+			}
+			if hasLiveComlink {
+				break
+			}
 		}
 	}
 	if !hasLiveComlink {

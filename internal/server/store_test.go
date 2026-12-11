@@ -109,14 +109,17 @@ step(actions.treeLoaded('sw-1', { summary: { swarm_id: 'sw-1' }, children: [] },
 step(actions.workspaceUrisSet(['/repo/a']), ['workspace']);
 step(actions.meshLoaded({ configured: true, count: 2, eligible_count: 2, peers: [] }, '', 1234), ['mesh']);
 step(actions.healthLoaded({ ls_connected: true, model_count: 5 }), ['health']);
-step(actions.prefsUpdated({ model_icon_pack: 'physics', mesh_placement_policy: 'prefer_mesh', graph_orientation: 'LR', progress_style: 'pulse' }), ['prefs']);
+step(actions.prefsUpdated({ model_icon_pack: 'physics', mesh_placement_policy: 'prefer_mesh', graph_orientation: 'LR', progress_style: 'pulse', graph_bg_theme: 'neon', plasma_brightness: 165 }), ['prefs']);
 assert(s.getState().prefs.modelIconPack === 'physics', 'snake_case model_icon_pack normalized');
 assert(s.getState().prefs.meshPlacementPolicy === 'prefer_mesh', 'snake_case mesh_placement_policy normalized');
 assert(s.getState().prefs.graphOrientation === 'LR', 'snake_case graph_orientation normalized');
 assert(s.getState().prefs.progressStyle === 'pulse', 'snake_case progress_style normalized');
+assert(s.getState().prefs.graphBgTheme === 'neon', 'snake_case graph_bg_theme normalized');
+assert(s.getState().prefs.plasmaBrightness === 165, 'snake_case plasma_brightness normalized');
 
-step(actions.prefsSseEvent({ mesh_placement_policy: '' }), ['prefs']);
+step(actions.prefsSseEvent({ mesh_placement_policy: '', plasma_brightness: '45%' }), ['prefs']);
 assert(s.getState().prefs.meshPlacementPolicy === '', 'empty mesh_placement_policy allowed');
+assert(s.getState().prefs.plasmaBrightness === 45, 'SSE plasma_brightness percentage normalized');
 assert(selectors.selectEffectiveMeshPlacementPolicy(s.getState()) === 'auto_resource', 'empty policy falls back to auto_resource');
 
 step(actions.uiUpdated({ overviewMode: 'list' }), ['ui']);
@@ -286,8 +289,8 @@ const { createStore, actions, selectors } = window.__nectere;
 const { selectSubtabCounts } = selectors;
 const s = createStore();
 
-// 0. Nothing selected -> { board: 0, members: 0, blackboard: 0 }
-assert(JSON.stringify(selectSubtabCounts(s.getState())) === '{"board":0,"members":0,"blackboard":0}', 'empty counts');
+// 0. Nothing selected -> { board: 0, members: 0, proofs: 0, blackboard: 0 }
+assert(JSON.stringify(selectSubtabCounts(s.getState())) === '{"board":0,"members":0,"proofs":0,"blackboard":0}', 'empty counts');
 
 // 1. Summary fallback: summaryById[sid].blackboard_count
 s.dispatch(actions.swarmsLoaded([{
@@ -338,14 +341,31 @@ const manual = {
 c = selectSubtabCounts(manual);
 assert(c.blackboard === 0, 'loaded empty blackboard returns 0 instead of stale count/summary, got ' + c.blackboard);
 
-// 5. Active swarm detail + board delta update board and members counts
+// 5. Active swarm detail + board delta update board, members, and proofs counts
 s.dispatch(actions.swarmDetailLoaded({
   swarm_id: 'sw-p', status: 'active', board_seq: 12,
+  nexum_goal_id: 'goal-p', nexum_plan_head: 'head-p',
   members: { coordinator: {}, w1: {}, v1: {} },
+  task_order: ['t1', 't2', 't3'],
+  tasks: {
+    t1: { name: 't1', status: 'accepted', result: { head: 'h1', outcome: 'accepted' } },
+    t2: { name: 't2', status: 'skipped', lifecycle_receipt: { task_id: 't2', to_status: 'skipped' } },
+    t3: { name: 't3', status: 'in_progress' },
+  },
+  accord_order: ['g1', 'g2'],
+  accords: {
+    g1: { gate_id: 'g1', phase: 'resolved' },
+    g2: { gate_id: 'g2', phase: 'open' },
+  },
 }));
 s.dispatch(actions.boardDeltaAppended('sw-p', [{ seq: 15, text: 'latest' }], 15));
 c = selectSubtabCounts(s.getState());
-assert(c.board === 15 && c.members === 3, 'board and members reflect live snapshot + board delta');
+assert(c.board === 15 && c.members === 3 && c.proofs === 4, 'board, members, and pre-verify proofs (1 result + 1 lifecycle + 1 accord + 1 goal_plan = 4), got ' + JSON.stringify(c));
+
+// 5b. Verified PROOFS_LOADED report overrides snapshot estimate authoritatively
+s.dispatch(actions.proofsLoaded('sw-p', { all_verified: true, total_checked: 6, items: [{}, {}, {}, {}, {}, {}] }));
+c = selectSubtabCounts(s.getState());
+assert(c.proofs === 6, 'PROOFS_LOADED total_checked overrides snapshot proofs count, got ' + c.proofs);
 
 // 6. Terminal swarm detail blackboard_count survives subsequent list poll returning 0
 s.dispatch(actions.swarmsLoaded([{

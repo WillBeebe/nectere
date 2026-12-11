@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,15 @@ const (
 	// EnvGraphBgTheme specifies the fallback graph background theme when ui_prefs.json is absent.
 	EnvGraphBgTheme = "NECTERE_GRAPH_BG_THEME"
 
+	// DefaultPlasmaBrightness is the calibrated 100% elemental plasma brightness level.
+	DefaultPlasmaBrightness = 100
+	// MinPlasmaBrightness is the minimum elemental plasma brightness percentage.
+	MinPlasmaBrightness = 20
+	// MaxPlasmaBrightness is the maximum elemental plasma brightness percentage.
+	MaxPlasmaBrightness = 200
+	// EnvPlasmaBrightness specifies the fallback elemental brightness percentage (20..200) when ui_prefs.json is absent.
+	EnvPlasmaBrightness = "NECTERE_PLASMA_BRIGHTNESS"
+
 	uiPrefsFileName = "ui_prefs.json"
 )
 
@@ -85,6 +95,7 @@ type UIPrefs struct {
 	GraphOrientation    string `json:"graph_orientation,omitempty"`
 	ProgressStyle       string `json:"progress_style,omitempty"`
 	GraphBgTheme        string `json:"graph_bg_theme,omitempty"`
+	PlasmaBrightness    int    `json:"plasma_brightness,omitempty"`
 }
 
 var (
@@ -125,7 +136,42 @@ func DefaultUIPrefs() UIPrefs {
 		GraphOrientation:    NormalizeGraphOrientation(os.Getenv(EnvGraphOrientation)),
 		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
 		GraphBgTheme:        NormalizeGraphBgTheme(os.Getenv(EnvGraphBgTheme)),
+		PlasmaBrightness:    ParsePlasmaBrightnessEnv(os.Getenv(EnvPlasmaBrightness)),
 	}
+}
+
+// IsValidPlasmaBrightness reports whether v is within the supported 20..200 percentage range.
+func IsValidPlasmaBrightness(v int) bool {
+	return v >= MinPlasmaBrightness && v <= MaxPlasmaBrightness
+}
+
+// NormalizePlasmaBrightness clamps v to [MinPlasmaBrightness, MaxPlasmaBrightness],
+// falling back to DefaultPlasmaBrightness (100) when unset (<= 0).
+func NormalizePlasmaBrightness(v int) int {
+	if v <= 0 {
+		return DefaultPlasmaBrightness
+	}
+	if v < MinPlasmaBrightness {
+		return MinPlasmaBrightness
+	}
+	if v > MaxPlasmaBrightness {
+		return MaxPlasmaBrightness
+	}
+	return v
+}
+
+// ParsePlasmaBrightnessEnv parses an environment variable string (e.g. "135" or "135%")
+// into a normalized plasma brightness percentage, falling back to DefaultPlasmaBrightness (100).
+func ParsePlasmaBrightnessEnv(raw string) int {
+	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "%"))
+	if s == "" {
+		return DefaultPlasmaBrightness
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return DefaultPlasmaBrightness
+	}
+	return NormalizePlasmaBrightness(n)
 }
 
 // IsValidGraphBgTheme reports whether raw matches one of the supported elemental graph background themes
@@ -299,12 +345,17 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if strings.TrimSpace(disk.GraphBgTheme) != "" {
 		graphBg = NormalizeGraphBgTheme(disk.GraphBgTheme)
 	}
+	brightness := def.PlasmaBrightness
+	if disk.PlasmaBrightness > 0 {
+		brightness = NormalizePlasmaBrightness(disk.PlasmaBrightness)
+	}
 	return UIPrefs{
 		ModelIconPack:       pack,
 		MeshPlacementPolicy: policy,
 		GraphOrientation:    orient,
 		ProgressStyle:       progStyle,
 		GraphBgTheme:        graphBg,
+		PlasmaBrightness:    brightness,
 	}
 }
 
@@ -325,6 +376,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		GraphOrientation:    NormalizeGraphOrientation(prefs.GraphOrientation),
 		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
 		GraphBgTheme:        NormalizeGraphBgTheme(prefs.GraphBgTheme),
+		PlasmaBrightness:    NormalizePlasmaBrightness(prefs.PlasmaBrightness),
 	}
 	payload, err := json.MarshalIndent(norm, "", "  ")
 	if err != nil {

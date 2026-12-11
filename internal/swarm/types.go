@@ -901,6 +901,7 @@ type SwarmSummary struct {
 	BlockedTasks       int       `json:"blocked_tasks,omitempty"`
 	FailedTasks        int       `json:"failed_tasks,omitempty"`
 	IssueCount         int       `json:"issue_count,omitempty"`
+	TaskBuckets        []string  `json:"task_buckets,omitempty"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }

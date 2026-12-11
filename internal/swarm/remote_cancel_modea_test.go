@@ -420,6 +420,61 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		prompt := h.ls.waitSentContains(t, f.coordConv, "WITNESS LIVENESS ESCALATION", 2*time.Second)
 		wantContains(t, prompt, vRemote.Name, "coordinator witness escalation prompt")
 	})
+
+	t.Run("OnlineComlinkWitnessGetsRemoteGraceInsteadOf135sCancel", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 11, 4, 2, 0, 0, time.UTC)
+		h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+		f := h.initSwarm("conv-wd-rc-wit-online", "Watchdog Comlink Witness Grace", "Keep healthy online remote verifier alive past 135s")
+		fed := &cl1ProfileSelectFed{
+			dirPeers: []FederationPeerInfo{{PeerNumber: "peer-wit-online", State: "online", Online: true}},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		wLocal := f.spawn("w-local-2", RoleWorker, "")
+		vRemote := f.spawn("v-remote-wit-online", RoleVerifier, "", func(r *SpawnMemberRequest) {
+			r.Transport = TransportComlink
+			r.ComlinkPeer = "peer-wit-online"
+			r.StartParked = true
+		})
+		f.task("t_wit_online", "Remote review queued on busy hub", func(r *CreateTaskRequest) { r.Witnesses = []string{vRemote.Name} })
+		f.claim("t_wit_online", wLocal.Name)
+		f.report("w-local-2", "t_wit_online", "ready for hub review")
+
+		old := t0.Add(-50 * time.Second)
+		ls := f.live()
+		ls.mu.Lock()
+		ls.state.Tasks["t_wit_online"].ReportedAt = &old
+		ls.state.Tasks["t_wit_online"].UpdatedAt = old
+		ls.mu.Unlock()
+
+		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
+		defer wd.Stop()
+		wd.SetWitnessStallTimeout(defaultWitnessStallTimeout)
+		wd.SetWitnessEscalateTimeout(defaultWitnessEscalateTimeout)
+		wd.SetActiveStallTimeout(10 * time.Second)
+
+		// Tick #1 past 45s: rewoke recorded, 0 cancels.
+		wd.tick()
+		wd.wg.Wait()
+
+		// At +5m (well past 135s!): online peer must NOT be cancelled or escalated yet.
+		h.advance(5 * time.Minute)
+		wd.tick()
+		wd.wg.Wait()
+		fed.mu.Lock()
+		wantEq(t, len(fed.cancels), 0, "online remote witness must not cancel at 5m (<10m remote grace)")
+		fed.mu.Unlock()
+
+		// Past 10m remote witness grace (+6m more = 11m after rewoke): cancels and escalates cleanly.
+		h.advance(6 * time.Minute)
+		wd.tick()
+		wd.wg.Wait()
+		fed.mu.Lock()
+		gotCancels := slices.Clone(fed.cancels)
+		fed.mu.Unlock()
+		wantEq(t, len(gotCancels), 1, "expected 1 CancelRemoteTask after 10m remote witness grace")
+		wantEq(t, gotCancels[0].Reason, "watchdog_witness_stall_timeout", "cancel reason")
+	})
 }
 
 func TestRemoteCancelModeA_WatchdogExpiredChildSwarmAndHasActiveChildGuard(t *testing.T) {

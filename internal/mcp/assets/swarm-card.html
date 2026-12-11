@@ -46,6 +46,8 @@
   .node-model-bg{fill:var(--c-bg2);stroke:var(--c-bd1);stroke-width:1}
   .node-model-text{fill:var(--c-fg2);font-family:var(--c-mono);font-size:12px;font-weight:500}
   .node-model-pill[data-model-tone]{--model-fill:color-mix(in srgb,var(--model-hue,var(--fb-text-secondary)) 16%,var(--c-bg1));--model-stroke:color-mix(in srgb,var(--model-hue,var(--fb-text-secondary)) 56%,var(--c-bd1));--model-ink:color-mix(in srgb,var(--model-hue,var(--fb-text-secondary)) 68%,var(--c-fg1));--model-accent:color-mix(in srgb,var(--model-hue,var(--fb-text-secondary)) 78%,var(--c-fg1));color:var(--model-ink)}
+  .node-model-pill[data-model-tone]:not(.is-gyro){filter:brightness(var(--pb-b,1)) saturate(var(--pb-s,1)) drop-shadow(0 0 var(--pb-gb,0px) color-mix(in srgb,var(--model-hue,transparent) var(--pb-gm,0%),transparent))}
+  .node-model-pill.is-gyro[data-model-tone]{filter:drop-shadow(0 0 var(--pb-gb,0px) color-mix(in srgb,var(--model-hue,transparent) var(--pb-gm,0%),transparent))}
   [data-model-tone="h"]{--model-hue:#f43f5e}[data-model-tone="he"]{--model-hue:#fbbf24}[data-model-tone="li"]{--model-hue:#e11d48}[data-model-tone="b"]{--model-hue:#22c55e}[data-model-tone="c"]{--model-hue:#2dd4bf}[data-model-tone="ne"]{--model-hue:#ff5722}[data-model-tone="si"]{--model-hue:#93c5fd}[data-model-tone="ar"]{--model-hue:#a855f7}[data-model-tone="ti"]{--model-hue:#60a5fa}[data-model-tone="ga"]{--model-hue:#8b5cf6}[data-model-tone="kr"]{--model-hue:#34d399}[data-model-tone="xe"]{--model-hue:#818cf8}[data-model-tone="el"]{--model-hue:#06b6d4}[data-model-tone="pro"]{--model-hue:#f59e0b}[data-model-tone="flash"]{--model-hue:#fb923c}[data-model-tone="lite"]{--model-hue:#14b8a6}[data-model-tone="3p"]{--model-hue:#e07a5f}
   .gyro-fo,.gyro-atom-canvas{pointer-events:none}.gyro-fo{overflow:visible}.gyro-atom-canvas{display:block;width:100%;height:100%;border-radius:5px}
   .node-model-pill[data-model-tone] .node-model-bg{fill:var(--model-fill);stroke:var(--model-stroke)}
@@ -88,11 +90,9 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   let viewMode = "TD", userToggledViewMode = false, viewWriteSeq = 0, graphOpen = true;
   let selectedKey = "", hoveredKey = "", activeModel = null;
-  let modelIconPack = "elements";
-  let progressStyle = "breakout";
-  let lastVpWidth = 0, isSyncing = false, liveTimer = null;
-  let myCardGen = 0, latestCardGen = 0, isSuperseded = false;
-  let appHost = null;
+  let modelIconPack = "elements", progressStyle = "breakout", plasmaBr = 1;
+  let lastVpWidth=0,isSyncing=false,liveTimer=null,myCardGen=0,latestCardGen=0,isSuperseded=false,appHost=null;
+  const applyBright=(v)=>{const n=Number(v);plasmaBr=Number.isFinite(n)&&n>0?Math.max(.2,Math.min(2,Math.round(n)/100)):1;const d=document.documentElement&&document.documentElement.style;if(!d)return;const b=plasmaBr,hi=Math.max(0,b-1);d.setProperty("--pb-b",(b<=1?.45+.55*b:1+hi*.48).toFixed(3));d.setProperty("--pb-s",(b<=1?.25+.75*b:1+hi*.65).toFixed(3));d.setProperty("--pb-gb",hi>.01?(hi*7.5).toFixed(2)+"px":"0px");d.setProperty("--pb-gm",hi>.01?Math.round(hi*58)+"%":"0%");};
 
   const normalizeIconPack = (raw) => {
     const v = String(raw || "").trim().toLowerCase();
@@ -119,24 +119,26 @@
   }
   const gProj=(r,th,tX,tZ)=>{const x0=r*Math.cos(th),y0=r*Math.sin(th),y1=y0*Math.cos(tX);return[x0*Math.cos(tZ)-y1*Math.sin(tZ),x0*Math.sin(tZ)+y1*Math.cos(tZ),y0*Math.sin(tX)];};
   function drawGyroElement(ctx,s,sp,t,lt){
-    const{c1,c2,co,coH,pl}=sp,cx=s/2,pad=s*.035,isD=sp.z>=36,bR=[],fR=[],pts=[],trs=[];
+    const b=plasmaBr,hi=Math.max(0,b-1),ltC=(c)=>hi?c.map((v)=>Math.min(255,Math.round(v+(255-v)*hi*.36))):c,c1=ltC(sp.c1),c2=ltC(sp.c2),{co,coH,pl}=sp,cx=s/2,pad=s*.035,isD=sp.z>=36,bR=[],fR=[],pts=[],trs=[],hB=b<=1?.72+.28*b:1+hi*.32,pAM=Math.min(1.45,b);
     const fillArc=(x,y,r,st)=>{ctx.fillStyle=st;ctx.beginPath();ctx.arc(x,y,r,0,6.2832);ctx.fill();};
     const rg=(x0,y0,r0,x1,y1,r1,st)=>{const g=ctx.createRadialGradient(x0,y0,r0,x1,y1,r1);for(const[o,c]of st)g.addColorStop(o,c);return g;};
     ctx.save();ctx.beginPath();if(ctx.roundRect)ctx.roundRect(pad,pad,s-pad*2,s-pad*2,s*.2);else ctx.rect(pad,pad,s-pad*2,s-pad*2);
     ctx.fillStyle=lt?"#0f131d":"#090c14";ctx.fill();
-    ctx.fillStyle=rg(cx,cx,s*.04,cx,cx,s*.54,[[0,rA(c1,.17)],[.68,rA(c2,.05)],[1,rA(c1,0)]]);ctx.fill();
-    ctx.lineWidth=Math.max(1.15,s*.025);ctx.strokeStyle=rA(c1,.68);ctx.stroke();ctx.restore();
+    ctx.fillStyle=rg(cx,cx,s*.04,cx,cx,s*.54,[[0,rA(c1,.17*b)],[.68,rA(c2,.05*b)],[1,rA(c1,0)]]);ctx.fill();
+    ctx.lineWidth=Math.max(1.15,s*.025)*(1+hi*.14);ctx.strokeStyle=rA(c1,.68*b);ctx.stroke();ctx.restore();
     for(let pi=0;pi<pl.length;pi++){
       const[rF,cnt,tX,tZ0,spd,pr,lum,out]=pl[pi],r=s*rF,tz=tZ0+t*pr,col=out?c1:c2;
-      if(lum>=.45){const rp=[],lw=Math.max(.55,s*(out?.012:isD?.006:.008));for(let k=0;k<=28;k++)rp.push(gProj(r,2*Math.PI*k/28,tX,tz));for(let k=0;k<28;k++){const a=rp[k],b=rp[k+1];((a[2]+b[2])*.5<0?bR:fR).push([cx+a[0],cx+a[1],cx+b[0],cx+b[1],col,lw,lum,out]);}}
+      if(lum>=.45){const rp=[],lw=Math.max(.55,s*(out?.012:isD?.006:.008));for(let k=0;k<=28;k++)rp.push(gProj(r,2*Math.PI*k/28,tX,tz));for(let k=0;k<28;k++){const a=rp[k],e=rp[k+1];((a[2]+e[2])*.5<0?bR:fR).push([cx+a[0],cx+a[1],cx+e[0],cx+e[1],col,lw,lum,out]);}}
       const bDot=Math.max(.85,s*(out?(cnt<=2?.036:.026):(sp.z>=50?.0125:sp.z>=30?.0145:sp.z>15?.017:.022))),tSp=Math.min(.56,Math.PI*.82/Math.max(cnt,1.5)),dir=spd>=0?1:-1;
       for(let e=0;e<cnt;e++){const th=2*Math.PI*e/cnt+t*spd+pi*1.17,q=gProj(r,th,tX,tz);pts.push([cx+q[0],cx+q[1],q[2],r,bDot,col,lum]);if(lum>=.65)for(let ts=0;ts<3;ts++){const f0=ts/3,p0=gProj(r,th-dir*tSp*f0,tX,tz),p1=gProj(r,th-dir*tSp*(ts+1)/3,tX,tz);trs.push([cx+p0[0],cx+p0[1],cx+p1[0],cx+p1[1],(p0[2]+p1[2])*.5,r,f0,col,lum,bDot*(1.35-f0*.98)]);}}
     }
-    const pDot=(x,y,r,col,a,gm)=>{ctx.save();ctx.globalAlpha=Math.max(.05,Math.min(1,a));fillArc(x,y,r*gm,rg(x,y,0,x,y,r*gm,[[0,rA(co,.96)],[.38,rA(col,.72)],[1,rA(col,0)]]));fillArc(x,y,r,coH);ctx.restore();};
-    const pSeg=(arr,fr)=>{ctx.save();ctx.lineCap="round";for(const g of arr){ctx.beginPath();ctx.moveTo(g[0],g[1]);ctx.lineTo(g[2],g[3]);ctx.strokeStyle=rA(g[4],(fr?(g[7]?.34:.15):(g[7]?.16:.07))*g[6]);ctx.lineWidth=g[5]*(fr?1.1:.85);ctx.stroke();}for(const tr of trs){if(fr?tr[4]<0:tr[4]>=0)continue;const d=(tr[4]/Math.max(1,tr[5])+1)*.5;ctx.beginPath();ctx.moveTo(tr[0],tr[1]);ctx.lineTo(tr[2],tr[3]);ctx.strokeStyle=rA(tr[7],(1-tr[6])*(fr?.64:.36)*tr[8]*((fr?.5:.4)+d*(fr?.5:.6)));ctx.lineWidth=Math.max(fr?.65:.55,tr[9]*((fr?.75:.6)+d*(fr?.45:.4)));ctx.stroke();}ctx.restore();};
-    pSeg(bR,false);pts.sort((a,b)=>a[2]-b[2]);
+    const pDot=(x,y,r,col,a,gm)=>{ctx.save();ctx.globalAlpha=Math.max(.05,Math.min(1,a*pAM));fillArc(x,y,r*gm*hB,rg(x,y,0,x,y,r*gm*hB,[[0,rA(co,.96)],[.38,rA(col,.72)],[1,rA(col,0)]]));fillArc(x,y,r,coH);ctx.restore();};
+    const pSeg=(arr,fr)=>{ctx.save();ctx.lineCap="round";for(const g of arr){ctx.beginPath();ctx.moveTo(g[0],g[1]);ctx.lineTo(g[2],g[3]);ctx.strokeStyle=rA(g[4],(fr?(g[7]?.34:.15):(g[7]?.16:.07))*g[6]*b);ctx.lineWidth=g[5]*(fr?1.1:.85);ctx.stroke();}for(const tr of trs){if(fr?tr[4]<0:tr[4]>=0)continue;const d=(tr[4]/Math.max(1,tr[5])+1)*.5;ctx.beginPath();ctx.moveTo(tr[0],tr[1]);ctx.lineTo(tr[2],tr[3]);ctx.strokeStyle=rA(tr[7],(1-tr[6])*(fr?.64:.36)*tr[8]*((fr?.5:.4)+d*(fr?.5:.6))*b);ctx.lineWidth=Math.max(fr?.65:.55,tr[9]*((fr?.75:.6)+d*(fr?.45:.4)));ctx.stroke();}ctx.restore();};
+    pSeg(bR,false);pts.sort((a,e)=>a[2]-e[2]);
     for(const p of pts){if(p[2]>=0)break;const d=(p[2]/Math.max(1,p[3])+1)*.5;pDot(p[0],p[1],p[4]*(.64+d*.52),p[5],p[6]*(.24+d*.52),2);}
     ctx.save();
+    if(b<1)ctx.globalAlpha=.28+.72*b;
+    if(hi>.01){ctx.save();ctx.globalCompositeOperation="lighter";const br=s*(.34+hi*.12);fillArc(cx,cx,br,rg(cx,cx,0,cx,cx,br,[[0,rA(co,hi*.44)],[.45,rA(c1,hi*.32)],[1,rA(c1,0)]]));ctx.restore();}
     if(sp.ct==="n"){
       const r=s*(.21+.012*Math.sin(t*2.4)),d=r*.27*Math.SQRT1_2;
       fillArc(cx,cx,r*2.15,rg(cx,cx,0,cx,cx,r*2.15,[[0,rA(co,.94)],[.35,rA(c2,.56)],[.7,rA(c1,.22)],[1,rA(c1,0)]]));
@@ -164,21 +166,23 @@
     for(const p of pts){if(p[2]<0)continue;const d=(p[2]/Math.max(1,p[3])+1)*.5;pDot(p[0],p[1],p[4]*(.7+d*.56),p[5],p[6]*(.52+d*.48),2.35+d*.85);}
   }
   const HAS_CANVAS=(()=>{try{const c=document.createElement("canvas");return Boolean(c&&typeof c.getContext==="function"&&c.getContext("2d"));}catch(_){return false;}})();
-  const gyroMap=new Map();let gyroRaf=0,gyroT=1.4,gyroLast=0,gyroBusy=false;
+  const GYRO_SALT=Math.floor(Math.random()*0x7fffffff),gyroMap=new Map();let gyroRaf=0,gyroT=1.4,gyroLast=0,gyroBusy=false;
+  const gHash=(s,k)=>{let h=(2166136261^k)>>>0;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619)>>>0;h=Math.imul(h^(h>>>16),0x85ebca6b)>>>0;return((h^(h>>>13))>>>0)/0x100000000;};
+  const gVar=(seed)=>seed?{to:gHash(seed,GYRO_SALT)*90,sm:.84+gHash(seed+"#s",GYRO_SALT^0x5bd1e995)*.34}:{to:Math.random()*90,sm:.84+Math.random()*.34};
   const isLightTheme=()=>document.documentElement.getAttribute("data-theme")==="light";
   const isReducedMotion=()=>typeof window.matchMedia==="function"&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const gyroStop=()=>{if(gyroRaf&&typeof cancelAnimationFrame==="function"){cancelAnimationFrame(gyroRaf);gyroRaf=0;}};
   function gyroTick(now){
     gyroRaf=0;if(gyroBusy||!HAS_CANVAS)return;gyroBusy=true;
-    try{const ts=typeof now==="number"?now:Date.now();if(gyroLast)gyroT+=Math.min(.05,Math.max(0,(ts-gyroLast)/1000));gyroLast=ts;const lt=isLightTheme(),w=Date.now();for(const[cv,it]of gyroMap.entries()){if(cv.isConnected)it.seen=true;else if(it.seen||w-it.at>1200){gyroMap.delete(cv);continue;}else continue;it.ctx.clearRect(0,0,it.s,it.s);drawGyroElement(it.ctx,it.s,it.sp,gyroT,lt);}}finally{gyroBusy=false;}
+    try{const ts=typeof now==="number"?now:Date.now();if(gyroLast)gyroT+=Math.min(.05,Math.max(0,(ts-gyroLast)/1000));gyroLast=ts;const lt=isLightTheme(),w=Date.now();for(const[cv,it]of gyroMap.entries()){if(cv.isConnected)it.seen=true;else if(it.seen||w-it.at>1200){gyroMap.delete(cv);continue;}else continue;it.ctx.clearRect(0,0,it.s,it.s);drawGyroElement(it.ctx,it.s,it.sp,gyroT*it.sm+it.to,lt);}}finally{gyroBusy=false;}
     if(gyroMap.size&&!document.hidden&&!isReducedMotion()&&typeof requestAnimationFrame==="function")gyroRaf=requestAnimationFrame(gyroTick);
   }
-  function regGyro(cv,elKey,s){
+  function regGyro(cv,elKey,s,seed){
     if(!HAS_CANVAS||!cv||typeof cv.getContext!=="function")return;
     const dpr=Math.min(Math.max(window.devicePixelRatio||1,2),2.5);cv.width=cv.height=Math.round(s*dpr);
     const ctx=cv.getContext("2d");if(!ctx)return;ctx.setTransform(dpr,0,0,dpr,0,0);
-    const sp=getGyroSpec(elKey);gyroMap.set(cv,{ctx,s,sp,seen:Boolean(cv.isConnected),at:Date.now()});
-    drawGyroElement(ctx,s,sp,gyroT,isLightTheme());
+    const sp=getGyroSpec(elKey),v=gVar(seed||"");gyroMap.set(cv,{ctx,s,sp,to:v.to,sm:v.sm,seen:Boolean(cv.isConnected),at:Date.now()});
+    drawGyroElement(ctx,s,sp,gyroT*v.sm+v.to,isLightTheme());
     if(!gyroRaf&&!document.hidden&&!isReducedMotion()&&typeof requestAnimationFrame==="function"){gyroLast=typeof performance!=="undefined"?performance.now():Date.now();gyroRaf=requestAnimationFrame(gyroTick);}
   }
 
@@ -248,7 +252,7 @@
   function bitmapNumPath(n,sx,sy,s){const str=String(n==null?"":n).trim();if(!str)return"";let d="",cx=sx;for(const ch of str){const rows=NUM_GLYPHS_3X5[ch];if(!rows)continue;for(let r=0;r<5;r++)for(let c=0;c<3;c++)if(rows[r]&(1<<(2-c)))d+="M"+(cx+c*s).toFixed(2)+","+(sy+r*s).toFixed(2)+"h"+s+"v"+s+"h-"+s+"z";cx+=4*s;}return d;}
   function novaPath(cx,cy,r,p){const d=(r*p*Math.SQRT1_2).toFixed(2),a=(cx+ +d).toFixed(2),b=(cx- +d).toFixed(2),c=(cy+ +d).toFixed(2),e=(cy- +d).toFixed(2);return["M",cx,cy-r,"L",a,e,"L",cx+r,cy,"L",a,c,"L",cx,cy+r,"L",b,c,"L",cx-r,cy,"L",b,e,"Z"].join(" ");}
   function boltPath(x,y,w,h){const p=(fx,fy)=>(x+fx*w).toFixed(2)+","+(y+fy*h).toFixed(2);return"M"+p(.58,0)+" L"+p(0,.56)+" L"+p(.45,.56)+" L"+p(.36,1)+" L"+p(1,.42)+" L"+p(.54,.42)+"Z";}
-  function renderModelBadgeSVG(badge){
+  function renderModelBadgeSVG(badge,seed){
     if(!badge||!badge.fullLabel)return null;
     const g=svgEl("g",{class:"node-model-pill","data-model-tone":badge.tone||"3p"});
     const add=(t,a,x)=>{const el=svgEl(t,a);if(x!==undefined)el.textContent=x;return g.appendChild(el);};
@@ -266,8 +270,9 @@
     if(isPhys&&HAS_CANVAS){
       const gk=(badge.key==="flash-next"&&badge.tone==="lite")?"flash-lite":(badge.key||"ti");
       const fo=svgEl("foreignObject",{class:"gyro-fo",x:0,y:0,width:24,height:24}),cv=document.createElement("canvas");
+      g.classList.add("is-gyro");
       cv.className="gyro-atom-canvas";cv.setAttribute("data-gyro-el",gk);cv.style.cssText="width:24px;height:24px;";
-      fo.appendChild(cv);g.appendChild(fo);regGyro(cv,gk,24);return{g,w:24,h:24};
+      fo.appendChild(cv);g.appendChild(fo);regGyro(cv,gk,24,seed);return{g,w:24,h:24};
     }
     if(badge.kind==="pro-next"){
       add("polygon",{class:"node-model-bg",points:"7,1.1 17,1.1 22.9,7 22.9,17 17,22.9 7,22.9 1.1,17 1.1,7"});
@@ -414,62 +419,31 @@
         const subText=t.assignee?("@"+t.assignee):(isGhost?ghostBadge:formatStatusWord(t.status,hasD,readySet.has(name),t.assignee));
         addNode({key:"task:"+name,kind:"task",id:name,shape:"rect",title:humanizeTaskTitle(rawName),rawName,subtitle:subText,bucket,isGhost,ghostKey,ghostBadge,isHeld,pips:buildWitnessPips(t),hostTag:compactHostLabel(mem,t),genTag:genNum>1?"g"+genNum:"",isRetry:genNum>1,childSwarm:t.delegated_child_swarm_id||"",raw:t,member:mem});
       }
-      for (const gid of accordOrder) {
-        const ac = accordsMap[gid]; if (!ac) continue;
-        const bucket = accordBucket(ac);
-        const ballots = Array.isArray(ac.ballots) ? ac.ballots.length : 0, voters = Array.isArray(ac.voters) ? ac.voters.length : 0;
-        const win = (ac.outcome && ac.outcome.winning_option_id) || (ac.gate_resolution && ac.gate_resolution.winning_option_id) || "";
-        addNode({
-          key: "accord:" + gid, kind: "accord", id: gid, shape: "hex", accordType: ac.privacy === "sealed_paillier" ? "sealed" : "public",
-          title: ac.gate_id || gid, subtitle: win ? ("Winner: " + win) : (ballots + "/" + voters + " ballots"),
-          bucket, pips: [], hostTag: "", genTag: "", isRetry: false, childSwarm: "", raw: ac, member: null
-        });
+      for(const gid of accordOrder){
+        const ac=accordsMap[gid];if(!ac)continue;
+        const ballots=Array.isArray(ac.ballots)?ac.ballots.length:0,voters=Array.isArray(ac.voters)?ac.voters.length:0,win=(ac.outcome&&ac.outcome.winning_option_id)||(ac.gate_resolution&&ac.gate_resolution.winning_option_id)||"";
+        addNode({key:"accord:"+gid,kind:"accord",id:gid,shape:"hex",accordType:ac.privacy==="sealed_paillier"?"sealed":"public",title:ac.gate_id||gid,subtitle:win?("Winner: "+win):(ballots+"/"+voters+" ballots"),bucket:accordBucket(ac),pips:[],hostTag:"",genTag:"",isRetry:false,childSwarm:"",raw:ac,member:null});
       }
-      for (const gid of accordOrder) {
-        const ac = accordsMap[gid];
-        if (!ac || !nodeByKey.has("accord:" + gid)) continue;
-        for (const evTask of (ac.evidence_tasks || [])) {
-          const fromKey = "task:" + evTask;
-          if (nodeByKey.has(fromKey)) edges.push({ key: fromKey + "->accord:" + gid + ":ev", from: fromKey, to: "accord:" + gid, kind: "evidence", label: "evidence" });
-        }
+      for(const gid of accordOrder){
+        const ac=accordsMap[gid];if(!ac||!nodeByKey.has("accord:"+gid))continue;
+        for(const evTask of (ac.evidence_tasks||[])){const fk="task:"+evTask;if(nodeByKey.has(fk))edges.push({key:fk+"->accord:"+gid+":ev",from:fk,to:"accord:"+gid,kind:"evidence",label:"evidence"});}
       }
-      for (const name of taskOrder) {
-        const t = tasksMap[name], toKey = "task:" + name;
-        if (!t || !nodeByKey.has(toKey)) continue;
-        for (const dep of extractTaskDeps(t, taskById)) {
-          const fromKey = "task:" + dep.name;
-          if (fromKey !== toKey && nodeByKey.has(fromKey)) {
-            const isBranch = Boolean(dep.outcome && dep.outcome !== "accepted");
-            edges.push({ key: fromKey + "->" + toKey + ":dep", from: fromKey, to: toKey, kind: isBranch ? "branch" : "handoff", label: isBranch ? dep.outcome : "" });
-          }
-        }
-        for (const gd of (t.gate_deps || [])) {
-          if (gd && gd.gate_id && nodeByKey.has("accord:" + gd.gate_id)) {
-            edges.push({ key: "accord:" + gd.gate_id + "->" + toKey + ":gate", from: "accord:" + gd.gate_id, to: toKey, kind: "gate", label: gd.option_id || "gate" });
-          }
-        }
+      for(const name of taskOrder){
+        const t=tasksMap[name],tk="task:"+name;if(!t||!nodeByKey.has(tk))continue;
+        for(const dep of extractTaskDeps(t,taskById)){const fk="task:"+dep.name;if(fk!==tk&&nodeByKey.has(fk)){const isB=Boolean(dep.outcome&&dep.outcome!=="accepted");edges.push({key:fk+"->"+tk+":dep",from:fk,to:tk,kind:isB?"branch":"handoff",label:isB?dep.outcome:""});}}
+        for(const gd of (t.gate_deps||[]))if(gd&&gd.gate_id&&nodeByKey.has("accord:"+gd.gate_id))edges.push({key:"accord:"+gd.gate_id+"->"+tk+":gate",from:"accord:"+gd.gate_id,to:tk,kind:"gate",label:gd.option_id||"gate"});
       }
-    } else {
-      const memberList = Object.values(members).filter(Boolean);
-      const coord = memberList.find((m) => m.role === "coordinator") || { name: "coordinator", role: "coordinator", state: snap.status || "active" };
-      const coordKey = "member:" + (coord.name || "coordinator");
-      addNode({
-        key: coordKey, kind: "coordinator", id: coord.name || "coordinator", shape: "rect", title: "@" + (coord.name || "coordinator"),
-        subtitle: "coordinator · " + (snap.status || "active"), bucket: snap.status === "completed" ? "done" : "running",
-        pips: [], hostTag: "", genTag: "", isRetry: false, childSwarm: "", raw: coord, member: coord
-      });
-      for (const m of memberList) {
-        if (!m || m.name === coord.name) continue;
-        const mKey = "member:" + m.name;
-        addNode({
-          key: mKey, kind: "member", id: m.name, shape: "rect", title: "@" + m.name, subtitle: (m.role || "worker") + " · " + (m.state || "waiting"),
-          bucket: m.state === "working" ? "running" : (m.state === "killed" ? "failed" : "blocked"),
-          pips: [], hostTag: compactHostLabel(m, null), genTag: "", isRetry: false, childSwarm: "", raw: m, member: m
-        });
-        edges.push({ key: coordKey + "->" + mKey, from: coordKey, to: mKey, kind: "member", label: m.role === "verifier" ? "witness" : "" });
+    }else{
+      const mList=Object.values(members).filter(Boolean),coord=mList.find((m)=>m.role==="coordinator")||{name:"coordinator",role:"coordinator",state:snap.status||"active"},cKey="member:"+(coord.name||"coordinator");
+      addNode({key:cKey,kind:"coordinator",id:coord.name||"coordinator",shape:"rect",title:"@"+(coord.name||"coordinator"),subtitle:"coordinator · "+(snap.status||"active"),bucket:snap.status==="completed"?"done":"running",pips:[],hostTag:"",genTag:"",isRetry:false,childSwarm:"",raw:coord,member:coord});
+      for(const m of mList){
+        if(!m||m.name===coord.name)continue;
+        const mKey="member:"+m.name;
+        addNode({key:mKey,kind:"member",id:m.name,shape:"rect",title:"@"+m.name,subtitle:(m.role||"worker")+" · "+(m.state||"waiting"),bucket:m.state==="working"?"running":(m.state==="killed"?"failed":"blocked"),pips:[],hostTag:compactHostLabel(m,null),genTag:"",isRetry:false,childSwarm:"",raw:m,member:m});
+        edges.push({key:cKey+"->"+mKey,from:cKey,to:mKey,kind:"member",label:m.role==="verifier"?"witness":""});
       }
     }
-    return { nodes, edges, nodeByKey, snap, norm };
+    return{nodes,edges,nodeByKey,snap,norm};
   }
 
   function computeLayers(nodes,edges){
@@ -522,48 +496,25 @@
     svg.querySelectorAll("[data-edge-lbl-key]").forEach((el)=>el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeEdges.has(el.getAttribute("data-edge-lbl-key")||""))));
   }
 
-  function renderSVGInto(viewportEl, model) {
-    const prevSl = viewportEl.scrollLeft || 0, prevSt = viewportEl.scrollTop || 0;
-    gyroMap.clear(); gyroStop();
-    viewportEl.innerHTML = "";
-    if (!model || model.nodes.length === 0) {
-      viewportEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--c-fg2);font-size:12px;">No tasks or members in this swarm.</div>';
-      return;
-    }
-    const availW = Math.max(340, (viewportEl.clientWidth || window.innerWidth || 620) - 12);
-    lastVpWidth = Math.round(viewportEl.clientWidth || window.innerWidth || 0);
-    const orientation = viewMode === "LR" ? "LR" : "TD", lay = layoutGraph(model.nodes, model.edges, orientation, availW);
-    const svg = svgEl("svg", {
-      class: "graph-svg", width: Math.max(1, Math.ceil(lay.width)), height: Math.max(1, Math.ceil(lay.height)),
-      viewBox: "0 0 " + lay.width + " " + lay.height, role: "img", "aria-label": "Nectere Swarm Dependency Graph (" + orientation + ")"
-    });
-    const defs = svgEl("defs"), marker = svgEl("marker", { id: "nectere-arrow", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 6, markerHeight: 6, orient: "auto", markerUnits: "userSpaceOnUse" });
-    marker.appendChild(svgEl("path", { d: "M 0.5 1 L 7.2 4 L 0.5 7 z", fill: "var(--color-text-secondary, var(--fb-text-secondary))" }));
-    defs.appendChild(marker); svg.appendChild(defs);
-    const edgesLayer = svgEl("g"), nodesLayer = svgEl("g"), labelsLayer = svgEl("g");
-    svg.append(edgesLayer, nodesLayer, labelsLayer);
-
-    for (const e of model.edges) {
-      const src = lay.pos.get(e.from), dst = lay.pos.get(e.to);
-      if (!src || !dst) continue;
-      let dStr, lx, ly;
-      if (orientation === "LR") {
-        const x1 = src.x + src.w, y1 = src.y + src.h / 2, x2 = dst.x - 1, y2 = dst.y + dst.h / 2, dx = Math.max(18, (x2 - x1) * 0.5);
-        dStr = "M " + x1 + " " + y1 + " C " + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
-        lx = (x1 + x2) / 2; ly = (y1 + y2) / 2 - 6;
-      } else {
-        const x1 = src.x + src.w / 2, y1 = src.y + src.h, x2 = dst.x + dst.w / 2, y2 = dst.y - 1, dy = Math.max(14, Math.abs(y2 - y1) * 0.48);
-        dStr = "M " + x1 + " " + y1 + " C " + x1 + " " + (y1 + dy) + ", " + x2 + " " + (y2 - dy) + ", " + x2 + " " + y2;
-        lx = (x1 + x2) / 2; ly = (y1 + y2) / 2;
-      }
-      const cls = "g-edge" + (/^(?:gate|evidence|branch|member)$/.test(e.kind) ? " is-" + e.kind : "");
-      edgesLayer.appendChild(svgEl("path", { class: cls, "data-edge-key": e.key, d: dStr, "marker-end": "url(#nectere-arrow)" }));
-      if (e.label) {
-        const lbl = trimText(e.label, 14), bw = Math.max(36, lbl.length * 7.2 + 10);
-        const lg = svgEl("g", { class: "g-edge-lbl", "data-edge-lbl-key": e.key, transform: "translate(" + Math.round(lx - bw / 2) + "," + Math.round(ly - 9) + ")" });
-        lg.append(svgEl("rect", { class: "g-edge-lbl-bg", width: bw, height: 18, rx: 4 }), svgEl("text", { class: "g-edge-lbl-txt", x: bw / 2, y: 13, "text-anchor": "middle" }, lbl));
-        labelsLayer.appendChild(lg);
-      }
+  function renderSVGInto(vpEl,model){
+    const prevSl=vpEl.scrollLeft||0,prevSt=vpEl.scrollTop||0;
+    gyroMap.clear();gyroStop();vpEl.innerHTML="";
+    if(!model||!model.nodes.length){vpEl.innerHTML='<div style="padding:20px;text-align:center;color:var(--c-fg2);font-size:12px;">No tasks or members in this swarm.</div>';return;}
+    const availW=Math.max(340,(vpEl.clientWidth||window.innerWidth||620)-12);
+    lastVpWidth=Math.round(vpEl.clientWidth||window.innerWidth||0);
+    const ori=viewMode==="LR"?"LR":"TD",lay=layoutGraph(model.nodes,model.edges,ori,availW);
+    const svg=svgEl("svg",{class:"graph-svg",width:Math.max(1,Math.ceil(lay.width)),height:Math.max(1,Math.ceil(lay.height)),viewBox:"0 0 "+lay.width+" "+lay.height,role:"img","aria-label":"Nectere Swarm Dependency Graph ("+ori+")"});
+    const defs=svgEl("defs"),mk=svgEl("marker",{id:"nectere-arrow",viewBox:"0 0 8 8",refX:7,refY:4,markerWidth:6,markerHeight:6,orient:"auto",markerUnits:"userSpaceOnUse"});
+    mk.appendChild(svgEl("path",{d:"M 0.5 1 L 7.2 4 L 0.5 7 z",fill:"var(--color-text-secondary, var(--fb-text-secondary))"}));
+    defs.appendChild(mk);svg.appendChild(defs);
+    const eL=svgEl("g"),nL=svgEl("g"),lL=svgEl("g");svg.append(eL,nL,lL);
+    for(const e of model.edges){
+      const s=lay.pos.get(e.from),d=lay.pos.get(e.to);if(!s||!d)continue;
+      let dS,lx,ly;
+      if(ori==="LR"){const x1=s.x+s.w,y1=s.y+s.h/2,x2=d.x-1,y2=d.y+d.h/2,dx=Math.max(18,(x2-x1)*.5);dS="M "+x1+" "+y1+" C "+(x1+dx)+" "+y1+", "+(x2-dx)+" "+y2+", "+x2+" "+y2;lx=(x1+x2)/2;ly=(y1+y2)/2-6;}
+      else{const x1=s.x+s.w/2,y1=s.y+s.h,x2=d.x+d.w/2,y2=d.y-1,dy=Math.max(14,Math.abs(y2-y1)*.48);dS="M "+x1+" "+y1+" C "+x1+" "+(y1+dy)+", "+x2+" "+(y2-dy)+", "+x2+" "+y2;lx=(x1+x2)/2;ly=(y1+y2)/2;}
+      eL.appendChild(svgEl("path",{class:"g-edge"+(/^(?:gate|evidence|branch|member)$/.test(e.kind)?" is-"+e.kind:""),"data-edge-key":e.key,d:dS,"marker-end":"url(#nectere-arrow)"}));
+      if(e.label){const lbl=trimText(e.label,14),bw=Math.max(36,lbl.length*7.2+10),lg=svgEl("g",{class:"g-edge-lbl","data-edge-lbl-key":e.key,transform:"translate("+Math.round(lx-bw/2)+","+Math.round(ly-9)+")"});lg.append(svgEl("rect",{class:"g-edge-lbl-bg",width:bw,height:18,rx:4}),svgEl("text",{class:"g-edge-lbl-txt",x:bw/2,y:13,"text-anchor":"middle"},lbl));lL.appendChild(lg);}
     }
 
     for(const n of model.nodes){
@@ -585,63 +536,20 @@
         g.append(svgEl("rect",{class:"node-badge-bg"+bCls,x:tx,y:33,width:tagW,height:17,rx:4}),svgEl("text",{class:"node-badge-txt"+bCls,x:tx+tagW/2,y:45,"text-anchor":"middle"},rightTag));
         reservedBotRight+=tagW+6;
       }
-      if (n.shape === "rect") {
-        const rendered = renderModelBadgeSVG(resolveModelBadge(n.member || n.raw, modelIconPack));
-        if (rendered) {
-          rendered.g.setAttribute("transform", "translate(" + (box.w - reservedBotRight - rendered.w) + "," + Math.max(28, Math.round(box.h - 4 - rendered.h)) + ")");
-          g.appendChild(rendered.g);
-          reservedBotRight += rendered.w + 6;
-        }
-      }
-      g.appendChild(svgEl("text", { class: "node-sub", x: leftPad + 2, y: 45 }, trimText(n.subtitle, Math.max(5, Math.floor(Math.max(36, box.w - (leftPad + 2) - reservedBotRight) / 6.7)))));
-
-      g.addEventListener("mouseenter", () => { if (hoveredKey !== n.key) { hoveredKey = n.key; applyGraphHighlights(svg, model); } });
-      g.addEventListener("mouseleave", () => { if (hoveredKey === n.key) { hoveredKey = ""; applyGraphHighlights(svg, model); } });
-      const activate = () => { selectedKey = selectedKey === n.key ? "" : n.key; updateSelectionInPlace(); };
-      g.addEventListener("click", activate);
-      g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); activate(); } });
-      nodesLayer.appendChild(g);
+      if(n.shape==="rect"){const rd=renderModelBadgeSVG(resolveModelBadge(n.member||n.raw,modelIconPack),n.key);if(rd){rd.g.setAttribute("transform","translate("+(box.w-reservedBotRight-rd.w)+","+Math.max(28,Math.round(box.h-4-rd.h))+")");g.appendChild(rd.g);reservedBotRight+=rd.w+6;}}
+      g.appendChild(svgEl("text",{class:"node-sub",x:leftPad+2,y:45},trimText(n.subtitle,Math.max(5,Math.floor(Math.max(36,box.w-(leftPad+2)-reservedBotRight)/6.7)))));
+      g.addEventListener("mouseenter",()=>{if(hoveredKey!==n.key){hoveredKey=n.key;applyGraphHighlights(svg,model);}});
+      g.addEventListener("mouseleave",()=>{if(hoveredKey===n.key){hoveredKey="";applyGraphHighlights(svg,model);}});
+      const act=()=>{selectedKey=selectedKey===n.key?"":n.key;updateSelectionInPlace();};
+      g.addEventListener("click",act);g.addEventListener("keydown",(ev)=>{if(ev.key==="Enter"||ev.key===" "){ev.preventDefault();act();}});
+      nL.appendChild(g);
     }
-    viewportEl.appendChild(svg);
-    viewportEl.scrollLeft = prevSl; viewportEl.scrollTop = prevSt;
-    applyGraphHighlights(svg, model);
+    vpEl.appendChild(svg);vpEl.scrollLeft=prevSl;vpEl.scrollTop=prevSt;applyGraphHighlights(svg,model);
   }
-
-  function bindInspectorActions() {
-    const box = $("graph-inspector");
-    if (!box) return;
-    const clearBtn = box.querySelector('[data-act="clear-select"]'), attachNodeBtn = box.querySelector('[data-act="attach-node"]');
-    if (clearBtn) clearBtn.addEventListener("click", () => { selectedKey = ""; updateSelectionInPlace(); });
-    if (attachNodeBtn) attachNodeBtn.addEventListener("click", () => appHost.attachContext(buildContextPayload(selectedKey)));
-  }
-
-  function updateSelectionInPlace() {
-    const vpEl = $("graph-viewport"), svgElNode = vpEl && vpEl.querySelector("svg.graph-svg"), box = $("graph-inspector");
-    appHost.contentEl.querySelectorAll("[data-step-key]").forEach((s) => s.classList.toggle("is-selected", s.getAttribute("data-step-key") === selectedKey));
-    if (svgElNode && activeModel) applyGraphHighlights(svgElNode, activeModel);
-    if (box && activeModel) { box.innerHTML = renderInspectorHTML(activeModel); bindInspectorActions(); appHost.scheduleSizeReport(); }
-    else renderResult(appHost.getLastToolResult());
-  }
-
-  function syncAutoRefresh(isActive) {
-    if (isActive && !liveTimer) {
-      liveTimer = setInterval(() => {
-        if (document.visibilityState !== "hidden" && appHost && !appHost.isRefreshing()) appHost.refresh();
-      }, 8000);
-    } else if (!isActive && liveTimer) {
-      clearInterval(liveTimer);
-      liveTimer = null;
-    }
-  }
-
-  function updateLiveIndicator() {
-    const btn = appHost && appHost.contentEl.querySelector('[data-act="live-refresh"]');
-    if (!btn) return;
-    const isAct = btn.getAttribute("data-active") === "true";
-    const isSup = isSuperseded || btn.getAttribute("data-superseded") === "true";
-    btn.disabled = isSyncing;
-    btn.innerHTML = '<span class="live-dot ' + (isSyncing ? "is-syncing" : (isAct && !isSup ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSup ? "Superseded" : (isAct ? "Live" : "Synced")));
-  }
+  function bindInspectorActions(){const b=$("graph-inspector");if(!b)return;const c=b.querySelector('[data-act="clear-select"]'),a=b.querySelector('[data-act="attach-node"]');if(c)c.addEventListener("click",()=>{selectedKey="";updateSelectionInPlace();});if(a)a.addEventListener("click",()=>appHost.attachContext(buildContextPayload(selectedKey)));}
+  function updateSelectionInPlace(){const vp=$("graph-viewport"),s=vp&&vp.querySelector("svg.graph-svg"),b=$("graph-inspector");appHost.contentEl.querySelectorAll("[data-step-key]").forEach((e)=>e.classList.toggle("is-selected",e.getAttribute("data-step-key")===selectedKey));if(s&&activeModel)applyGraphHighlights(s,activeModel);if(b&&activeModel){b.innerHTML=renderInspectorHTML(activeModel);bindInspectorActions();appHost.scheduleSizeReport();}else renderResult(appHost.getLastToolResult());}
+  function syncAutoRefresh(on){if(on&&!liveTimer){liveTimer=setInterval(()=>{if(document.visibilityState!=="hidden"&&appHost&&!appHost.isRefreshing())appHost.refresh();},8000);}else if(!on&&liveTimer){clearInterval(liveTimer);liveTimer=null;}}
+  function updateLiveIndicator(){const b=appHost&&appHost.contentEl.querySelector('[data-act="live-refresh"]');if(!b)return;const a=b.getAttribute("data-active")==="true",u=isSuperseded||b.getAttribute("data-superseded")==="true";b.disabled=isSyncing;b.innerHTML='<span class="live-dot '+(isSyncing?"is-syncing":(a&&!u?"is-live":""))+'"></span>'+(isSyncing?"Syncing…":(u?"Superseded":(a?"Live":"Synced")));}
 
   function renderInspectorHTML(model){
     if(!selectedKey||!model||!model.nodeByKey.has(selectedKey))return"";
@@ -666,52 +574,23 @@
     return html+"</div>";
   }
 
-  function renderLoading(args) {
-    const label = (args && (args.title || args.swarm_id)) ? String(args.title || args.swarm_id) : "Loading swarm graph…";
-    appHost.contentEl.innerHTML = '<div class="swarm-card"><div class="sc-header"><div class="hdr-title">' + esc(label) + '</div><div class="meta-row"><span class="pill pill-info">Fetching live Nexum Swarm…</span></div></div></div>';
-    appHost.scheduleSizeReport();
-  }
-
-  function renderResult(result) {
-    if (!result) return;
-    const textFallback = extractTextFallback(result), sc = result.structuredContent;
-    const metaObj = result._meta && typeof result._meta === "object" ? result._meta : {};
-    const scObj = sc && typeof sc === "object" ? sc : {};
-    if (!myCardGen) {
-      const g = Number(metaObj.card_gen) || Number(scObj.card_gen);
-      if (Number.isFinite(g) && g > 0) myCardGen = g;
+  function renderLoading(args){const l=(args&&(args.title||args.swarm_id))?String(args.title||args.swarm_id):"Loading swarm graph…";appHost.contentEl.innerHTML='<div class="swarm-card"><div class="sc-header"><div class="hdr-title">'+esc(l)+'</div><div class="meta-row"><span class="pill pill-info">Fetching live Nexum Swarm…</span></div></div></div>';appHost.scheduleSizeReport();}
+  function renderResult(result){
+    if(!result)return;
+    const textFallback=extractTextFallback(result),sc=result.structuredContent,mO=result._meta&&typeof result._meta==="object"?result._meta:{},sO=sc&&typeof sc==="object"?sc:{};
+    if(!myCardGen){const g=Number(mO.card_gen)||Number(sO.card_gen);if(Number.isFinite(g)&&g>0)myCardGen=g;}
+    for(const v of[Number(mO.latest_card_gen),Number(sO.latest_card_gen)])if(Number.isFinite(v)&&v>latestCardGen)latestCardGen=v;
+    if(myCardGen>0&&latestCardGen>myCardGen){if(!isSuperseded)graphOpen=false;isSuperseded=true;syncAutoRefresh(false);}
+    const prefs=extractUIPrefs(result)||(sc&&typeof sc==="object"?sc.ui_prefs:null);
+    if(prefs&&typeof prefs==="object"){
+      const sp=normalizeIconPack(prefs.model_icon_pack);if(sp)modelIconPack=sp;
+      if(!userToggledViewMode&&prefs.graph_orientation){const so=String(prefs.graph_orientation).trim().toUpperCase();if(so==="TD"||so==="LR")viewMode=so;}
+      if(prefs.progress_style)progressStyle=normalizeProgressStyle(prefs.progress_style);
+      if(prefs.plasma_brightness!==undefined)applyBright(prefs.plasma_brightness);
     }
-    for (const v of [Number(metaObj.latest_card_gen), Number(scObj.latest_card_gen)]) {
-      if (Number.isFinite(v) && v > latestCardGen) latestCardGen = v;
-    }
-    if (myCardGen > 0 && latestCardGen > myCardGen) {
-      if (!isSuperseded) graphOpen = false;
-      isSuperseded = true;
-      syncAutoRefresh(false);
-    }
-    const prefs = extractUIPrefs(result) || (sc && typeof sc === "object" ? sc.ui_prefs : null);
-    if (prefs && typeof prefs === "object") {
-      const serverPack = normalizeIconPack(prefs.model_icon_pack);
-      if (serverPack) modelIconPack = serverPack;
-      if (!userToggledViewMode && prefs.graph_orientation) {
-        const serverOrient = String(prefs.graph_orientation).trim().toUpperCase();
-        if (serverOrient === "TD" || serverOrient === "LR") viewMode = serverOrient;
-      }
-      if (prefs.progress_style) {
-        progressStyle = normalizeProgressStyle(prefs.progress_style);
-      }
-    }
-    const norm = normalizeSwarmPayload(sc);
-    if (result.isError && !norm) {
-      syncAutoRefresh(false);
-      appHost.contentEl.innerHTML = '<div class="alert-box err"><strong>Tool Error</strong><div>' + esc(textFallback || "Unknown swarm tool error") + "</div></div>";
-      return appHost.scheduleSizeReport();
-    }
-    if (!norm) {
-      syncAutoRefresh(false);
-      appHost.contentEl.innerHTML = textFallback ? '<pre class="text-fallback">' + esc(textFallback) + "</pre>" : '<div class="swarm-card"><div class="sc-header"><div class="meta-row">No structured swarm payload returned.</div></div></div>';
-      return appHost.scheduleSizeReport();
-    }
+    const norm=normalizeSwarmPayload(sc);
+    if(result.isError&&!norm){syncAutoRefresh(false);appHost.contentEl.innerHTML='<div class="alert-box err"><strong>Tool Error</strong><div>'+esc(textFallback||"Unknown swarm tool error")+"</div></div>";return appHost.scheduleSizeReport();}
+    if(!norm){syncAutoRefresh(false);appHost.contentEl.innerHTML=textFallback?'<pre class="text-fallback">'+esc(textFallback)+"</pre>":'<div class="swarm-card"><div class="sc-header"><div class="meta-row">No structured swarm payload returned.</div></div></div>';return appHost.scheduleSizeReport();}
 
     const snap=norm.snap||{},members=snap.members&&typeof snap.members==="object"?snap.members:{},st=computeEffectiveStats(norm),stepItems=st.stepItems;
     const pct=st.effectiveTotal>0?Math.round((st.accepted/st.effectiveTotal)*100):(snap.status==="completed"?100:0);
@@ -752,38 +631,13 @@
     }
     html += "</section>";
 
-    appHost.contentEl.innerHTML = html;
-    appHost.contentEl.querySelectorAll('[data-act="toggle-fold"]').forEach((b) => b.addEventListener("click", () => { graphOpen = !graphOpen; renderResult(appHost.getLastToolResult()); }));
-    const openBtn = appHost.contentEl.querySelector('[data-act="open-board"]');
-    if (openBtn) openBtn.addEventListener("click", () => appHost.openBoard());
-    const liveBtn = appHost.contentEl.querySelector('[data-act="live-refresh"]');
-    if (liveBtn) liveBtn.addEventListener("click", () => appHost.refresh());
-    appHost.contentEl.querySelectorAll("[data-step-key]").forEach((b) => b.addEventListener("click", () => {
-      const k = b.getAttribute("data-step-key") || "";
-      selectedKey = selectedKey === k ? "" : k;
-      if (!graphOpen && selectedKey) { graphOpen = true; renderResult(appHost.getLastToolResult()); }
-      else updateSelectionInPlace();
-    }));
-    appHost.contentEl.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => {
-      const m = b.getAttribute("data-view");
-      if (!m || m === viewMode) return;
-      userToggledViewMode = true;
-      viewMode = m;
-      const seq = ++viewWriteSeq;
-      renderResult(appHost.getLastToolResult());
-      appHost.persistUIPrefs({ graph_orientation: viewMode }).then((res) => {
-        if (seq === viewWriteSeq && res && !res.isError) {
-          userToggledViewMode = false;
-          renderResult(res);
-        }
-      });
-    }));
-    if (graphOpen) {
-      bindInspectorActions();
-      const vp = $("graph-viewport"); if (vp) renderSVGInto(vp, activeModel);
-    } else {
-      gyroMap.clear(); gyroStop();
-    }
+    appHost.contentEl.innerHTML=html;
+    appHost.contentEl.querySelectorAll('[data-act="toggle-fold"]').forEach((b)=>b.addEventListener("click",()=>{graphOpen=!graphOpen;renderResult(appHost.getLastToolResult());}));
+    const ob=appHost.contentEl.querySelector('[data-act="open-board"]'),lb=appHost.contentEl.querySelector('[data-act="live-refresh"]');
+    if(ob)ob.addEventListener("click",()=>appHost.openBoard());if(lb)lb.addEventListener("click",()=>appHost.refresh());
+    appHost.contentEl.querySelectorAll("[data-step-key]").forEach((b)=>b.addEventListener("click",()=>{const k=b.getAttribute("data-step-key")||"";selectedKey=selectedKey===k?"":k;if(!graphOpen&&selectedKey){graphOpen=true;renderResult(appHost.getLastToolResult());}else updateSelectionInPlace();}));
+    appHost.contentEl.querySelectorAll("[data-view]").forEach((b)=>b.addEventListener("click",()=>{const m=b.getAttribute("data-view");if(!m||m===viewMode)return;userToggledViewMode=true;viewMode=m;const seq=++viewWriteSeq;renderResult(appHost.getLastToolResult());appHost.persistUIPrefs({graph_orientation:viewMode}).then((r)=>{if(seq===viewWriteSeq&&r&&!r.isError){userToggledViewMode=false;renderResult(r);}});}));
+    if(graphOpen){bindInspectorActions();const vp=$("graph-viewport");if(vp)renderSVGInto(vp,activeModel);}else{gyroMap.clear();gyroStop();}
     appHost.scheduleSizeReport();
   }
 

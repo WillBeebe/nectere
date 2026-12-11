@@ -38,11 +38,11 @@ func TestPrefs_EndpointsAuthValidationAndPersistence(t *testing.T) {
 	if code != http.StatusOK || hdr.Get("Cache-Control") != "no-store" || hdr.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("GET /api/prefs status=%d hdr=%+v body=%s", code, hdr, raw)
 	}
-	if code := h.recJSON(t, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.ModelIconPack != mcp.ModelIconPackElements {
+	if code := h.recJSON(t, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.ModelIconPack != mcp.ModelIconPackElements || got.PlasmaBrightness != mcp.DefaultPlasmaBrightness {
 		t.Fatalf("default GET /api/prefs = %+v (code=%d)", got, code)
 	}
 
-	for _, bad := range []string{`{"model_icon_pack":"retro-bogus"}`, `{bad-json`} {
+	for _, bad := range []string{`{"model_icon_pack":"retro-bogus"}`, `{"plasma_brightness":10}`, `{"plasma_brightness":250}`, `{bad-json`} {
 		if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", bad); code != http.StatusBadRequest {
 			t.Fatalf("POST %s got %d (%s), want 400", bad, code, body)
 		}
@@ -52,8 +52,8 @@ func TestPrefs_EndpointsAuthValidationAndPersistence(t *testing.T) {
 		t.Fatalf("ui_prefs.json should not exist after rejected POST, stat err=%v", err)
 	}
 
-	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics"}`, &got); code != http.StatusOK || got.ModelIconPack != mcp.ModelIconPackPhysics {
-		t.Fatalf("POST physics failed: status=%d got=%+v", code, got)
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics","plasma_brightness":160}`, &got); code != http.StatusOK || got.ModelIconPack != mcp.ModelIconPackPhysics || got.PlasmaBrightness != 160 {
+		t.Fatalf("POST physics+brightness failed: status=%d got=%+v", code, got)
 	}
 	if info, err := os.Stat(prefsFile); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("ui_prefs.json stat err=%v mode=%v, want 0600", err, info)
@@ -66,7 +66,7 @@ func TestPrefs_EndpointsAuthValidationAndPersistence(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	srv2.Handler().ServeHTTP(rec2, req2)
 	var got2 mcp.UIPrefs
-	if rec2.Code != http.StatusOK || json.Unmarshal(rec2.Body.Bytes(), &got2) != nil || got2.ModelIconPack != mcp.ModelIconPackPhysics {
+	if rec2.Code != http.StatusOK || json.Unmarshal(rec2.Body.Bytes(), &got2) != nil || got2.ModelIconPack != mcp.ModelIconPackPhysics || got2.PlasmaBrightness != 160 {
 		t.Fatalf("fresh server GET /api/prefs status=%d got=%+v body=%s", rec2.Code, got2, rec2.Body.String())
 	}
 
@@ -248,6 +248,7 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		"graph_orientation":     "LR",
 		"progress_style":        "studio",
 		"mesh_placement_policy": "prefer_mesh",
+		"plasma_brightness":     145,
 	}); code != http.StatusOK {
 		t.Fatalf("POST /api/prefs status=%d body=%s", code, body)
 	}
@@ -261,7 +262,8 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 			t.Fatalf("%s unmarshal prefs: %v (data=%s)", label, err, data)
 		}
 		if got.ModelIconPack != mcp.ModelIconPackPhysics || got.GraphOrientation != mcp.GraphOrientationLR ||
-			got.ProgressStyle != mcp.ProgressStyleStudio || got.MeshPlacementPolicy != mcp.MeshPlacementPreferMesh {
+			got.ProgressStyle != mcp.ProgressStyleStudio || got.MeshPlacementPolicy != mcp.MeshPlacementPreferMesh ||
+			got.PlasmaBrightness != 145 {
 			t.Fatalf("%s unexpected prefs payload: %+v", label, got)
 		}
 	}

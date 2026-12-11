@@ -632,7 +632,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		}()
 	}
 
-	commit := func() (*TaskRecord, []wakeRequest, error) {
+	commit := func() (*TaskRecord, []wakeRequest, []*MemberRecord, string, []byte, error) {
 		ls.mu.Lock()
 		defer func() { ls.releaseTaskOpLocked(taskName, p.opTok, p.opOwned); ls.mu.Unlock() }()
 		if ioErr != nil {
@@ -650,11 +650,11 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				ls.dirtySet.MarkTask(taskName)
 				_ = ls.flushDirtyLocked()
 			}
-			return nil, nil, ioErr
+			return nil, nil, nil, "", nil, ioErr
 		}
 		rec := ls.state.Tasks[taskName]
 		if rec == nil || rec.Generation != p.oldGen || rec.ProtocolHead != p.oldHead || rec.Status != p.oldStatus {
-			return nil, nil, fmt.Errorf("task %q state changed concurrently during swap_stalled_witness", taskName)
+			return nil, nil, nil, "", nil, fmt.Errorf("task %q state changed concurrently during swap_stalled_witness", taskName)
 		}
 		applySwapGenLeaseLocked(rec, p, &newLease, reportHead, p.newH+2)
 		rec.ReportHash, rec.ReportedAt = nex.Hash(newReport), &p.now
@@ -682,10 +682,18 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		_ = ls.flushDirtyLocked()
 
 		var wakes []wakeRequest
+		var remoteReviews []*MemberRecord
 		primaryDigest, _, _ := primaryTaskArtifact(rec)
 		for _, wn := range p.newWitnessList {
 			wm := ls.state.Members[wn]
-			if wm == nil || wm.State == MemberStateKilled || wm.Transport == TransportComlink || wm.Transport == TransportExec || activeconv.IsSyntheticConvID(wm.ConversationID) {
+			if wm == nil || wm.State == MemberStateKilled {
+				continue
+			}
+			if wm.Transport == TransportComlink {
+				remoteReviews = append(remoteReviews, cloneMember(wm))
+				continue
+			}
+			if wm.Transport == TransportExec || activeconv.IsSyntheticConvID(wm.ConversationID) {
 				continue
 			}
 			wakes = append(wakes, wakeRequest{
@@ -696,14 +704,23 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				urgent: true, commitment: true,
 			})
 		}
-		return cloneTask(rec), wakes, nil
+		var artBytes []byte
+		if len(remoteReviews) > 0 && primaryDigest != "" && ls.artifacts != nil {
+			if data, rErr := ls.artifacts.GetByDigest(primaryDigest); rErr == nil {
+				artBytes = data
+			}
+		}
+		return cloneTask(rec), wakes, remoteReviews, primaryDigest, artBytes, nil
 	}
-	cp, wakes, err := commit()
+	cp, wakes, remoteReviews, primaryDigest, artBytes, err := commit()
 	if err != nil {
 		return nil, err
 	}
 	for _, wk := range wakes {
 		m.waker.ScheduleEvent(wk)
+	}
+	if len(remoteReviews) > 0 {
+		m.dispatchRemoteReviewsAsync(ls, p.swarmID, cp, primaryDigest, artBytes, remoteReviews)
 	}
 	m.syncActiveConvsIndex()
 	return &SwapStalledWitnessResult{

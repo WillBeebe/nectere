@@ -722,6 +722,18 @@
   const MESH_PLACEMENT_POLICY_KEY = 'nectere.meshPlacementPolicy';
   const GRAPH_ORIENTATION_KEY = 'nectere.graphOrientation';
   const PROGRESS_STYLE_KEY = 'nectere.progressStyle';
+  const PLASMA_BRIGHTNESS_KEY = 'nectere.plasmaBrightness';
+  const MIN_PLASMA_BRIGHTNESS = 20;
+  const MAX_PLASMA_BRIGHTNESS = 200;
+  const DEFAULT_PLASMA_BRIGHTNESS = 100;
+  const GRAPH_BG_SLIDER_HUES = Object.freeze({
+    krypton: '#34d399',
+    hydrogen: '#f43f5e',
+    neon: '#ff5722',
+    titanium: '#60a5fa',
+    argon: '#a855f7',
+    off: '',
+  });
   const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
   const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
   const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
@@ -729,6 +741,56 @@
   let meshPrefEpoch = 0;
   let meshPrefsLoaded = false;
   let meshPrefsInFlight = false;
+  let brightnessSaveTimer = null;
+
+  function normalizePlasmaBrightness(val) {
+    if (val === null || val === undefined || val === '') return DEFAULT_PLASMA_BRIGHTNESS;
+    const raw = typeof val === 'string' ? val.trim().replace(/%$/, '') : val;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return DEFAULT_PLASMA_BRIGHTNESS;
+    return Math.max(MIN_PLASMA_BRIGHTNESS, Math.min(MAX_PLASMA_BRIGHTNESS, Math.round(n)));
+  }
+
+  function readLocalPlasmaBrightness() {
+    try {
+      const raw = root.localStorage?.getItem(PLASMA_BRIGHTNESS_KEY);
+      return normalizePlasmaBrightness(raw);
+    } catch (_) {
+      return DEFAULT_PLASMA_BRIGHTNESS;
+    }
+  }
+
+  function writeLocalPlasmaBrightness(val) {
+    try {
+      root.localStorage?.setItem(PLASMA_BRIGHTNESS_KEY, String(normalizePlasmaBrightness(val)));
+    } catch (_) {}
+  }
+
+  function applyPlasmaBrightnessDOM(val) {
+    const pct = normalizePlasmaBrightness(val);
+    const b = pct / 100;
+    const docEl = document.documentElement;
+    if (!docEl || !docEl.style) return;
+    const badgeBright = b <= 1 ? (0.45 + 0.55 * b) : (1 + (b - 1) * 0.48);
+    const badgeSat = b <= 1 ? (0.25 + 0.75 * b) : (1 + (b - 1) * 0.65);
+    const hi = Math.max(0, b - 1);
+    const glowBlur = hi > 0.01 ? `${(hi * 7.5).toFixed(2)}px` : '0px';
+    const glowMix = hi > 0.01 ? `${Math.round(hi * 58)}%` : '0%';
+    docEl.style.setProperty('--plasma-brightness', b.toFixed(3));
+    docEl.style.setProperty('--plasma-badge-bright', badgeBright.toFixed(3));
+    docEl.style.setProperty('--plasma-badge-sat', badgeSat.toFixed(3));
+    docEl.style.setProperty('--plasma-glow-blur', glowBlur);
+    docEl.style.setProperty('--plasma-glow-mix', glowMix);
+  }
+
+  function setPlasmaSliderHue(themeId) {
+    const docEl = document.documentElement;
+    if (!docEl || !docEl.style) return;
+    const clean = String(themeId || '').trim().toLowerCase();
+    const hue = GRAPH_BG_SLIDER_HUES[clean] || '';
+    if (hue) docEl.style.setProperty('--plasma-slider-hue', hue);
+    else docEl.style.removeProperty('--plasma-slider-hue');
+  }
 
   function normalizeGraphOrientation(orient) {
     return String(orient || '').trim().toUpperCase() === 'LR' ? 'LR' : 'TD';
@@ -822,6 +884,7 @@
         meshPlacementPolicy: readLocalMeshPlacementPolicy(),
         graphOrientation: readLocalGraphOrientation(),
         progressStyle: readLocalProgressStyle(),
+        plasmaBrightness: readLocalPlasmaBrightness(),
       };
     } else {
       N.state.uiPrefs.modelIconPack = normalizeModelIconPack(N.state.uiPrefs.modelIconPack);
@@ -840,6 +903,11 @@
       } else {
         N.state.uiPrefs.progressStyle = normalizeProgressStyle(N.state.uiPrefs.progressStyle);
       }
+      if (N.state.uiPrefs.plasmaBrightness === undefined) {
+        N.state.uiPrefs.plasmaBrightness = readLocalPlasmaBrightness();
+      } else {
+        N.state.uiPrefs.plasmaBrightness = normalizePlasmaBrightness(N.state.uiPrefs.plasmaBrightness);
+      }
     }
     return N.state.uiPrefs;
   }
@@ -854,6 +922,29 @@
 
   function getProgressStyle() {
     return ensureUiPrefs().progressStyle;
+  }
+
+  function getPlasmaBrightness() {
+    return normalizePlasmaBrightness(ensureUiPrefs().plasmaBrightness);
+  }
+
+  function syncPlasmaBrightnessControls(val) {
+    const pct = normalizePlasmaBrightness(val);
+    const ratio = ((pct - MIN_PLASMA_BRIGHTNESS) / (MAX_PLASMA_BRIGHTNESS - MIN_PLASMA_BRIGHTNESS)) * 100;
+    const slider = qs('pref-plasma-brightness');
+    if (slider) {
+      if (String(slider.value) !== String(pct)) slider.value = String(pct);
+      slider.setAttribute('aria-valuenow', String(pct));
+      slider.style?.setProperty('--slider-pct', `${ratio.toFixed(2)}%`);
+    }
+    const resetBtn = qs('pref-plasma-brightness-reset');
+    if (resetBtn) {
+      resetBtn.textContent = `${pct}%`;
+      resetBtn.classList.toggle('is-custom', pct !== DEFAULT_PLASMA_BRIGHTNESS);
+      resetBtn.setAttribute('aria-label', pct === DEFAULT_PLASMA_BRIGHTNESS
+        ? 'Brightness 100%'
+        : `Brightness ${pct}%, click to reset to 100%`);
+    }
   }
 
   function syncGraphOrientationButtons(orient) {
@@ -1000,6 +1091,47 @@
     return next;
   }
 
+  function setPlasmaBrightness(val, opts = {}) {
+    const next = normalizePlasmaBrightness(val);
+    const persistBrightness = () => {
+      if (brightnessSaveTimer) {
+        clearTimeout(brightnessSaveTimer);
+        brightnessSaveTimer = null;
+      }
+      if (opts.fromServer || opts.persist === false || !N.api?.savePrefs) return;
+      if (opts.debounce) {
+        brightnessSaveTimer = setTimeout(() => {
+          brightnessSaveTimer = null;
+          Promise.resolve(N.api.savePrefs({ plasma_brightness: getPlasmaBrightness() })).catch(() => {});
+        }, 160);
+      } else {
+        Promise.resolve(N.api.savePrefs({ plasma_brightness: next })).catch(() => {});
+      }
+    };
+    if (N.store && N.actions?.prefsUpdated) {
+      N.store.dispatch(N.actions.prefsUpdated(
+        { plasmaBrightness: next },
+        { fromServer: Boolean(opts.fromServer), expectedEpoch: opts.expectedEpoch }
+      ));
+      applyPlasmaBrightnessDOM(N.store.getState().prefs.plasmaBrightness);
+      syncPlasmaBrightnessControls(N.store.getState().prefs.plasmaBrightness);
+      N.livingGrid?.setBrightness?.(N.store.getState().prefs.plasmaBrightness, { instant: Boolean(opts.instant || opts.debounce) });
+      N.gyro?.redrawAll?.();
+      persistBrightness();
+      return N.store.getState().prefs.plasmaBrightness;
+    }
+    const prefs = ensureUiPrefs();
+    if (!opts.fromServer) prefsEpoch += 1;
+    prefs.plasmaBrightness = next;
+    writeLocalPlasmaBrightness(next);
+    applyPlasmaBrightnessDOM(next);
+    syncPlasmaBrightnessControls(next);
+    N.livingGrid?.setBrightness?.(next, { instant: Boolean(opts.instant || opts.debounce) });
+    N.gyro?.redrawAll?.();
+    persistBrightness();
+    return next;
+  }
+
   function setMeshPlacementPolicy(policy, opts = {}) {
     const cleanRaw = String(policy ?? '').trim().toLowerCase();
     const next = cleanRaw === '' ? '' : normalizeMeshPlacementPolicy(cleanRaw);
@@ -1141,6 +1273,8 @@
         const orientChanged = nextPrefs.graphOrientation !== prevPrefs?.graphOrientation;
         const styleChanged = nextPrefs.progressStyle !== prevPrefs?.progressStyle;
         const policyChanged = nextPrefs.meshPlacementPolicy !== prevPrefs?.meshPlacementPolicy;
+        const bgChanged = nextPrefs.graphBgTheme !== prevPrefs?.graphBgTheme;
+        const brightnessChanged = nextPrefs.plasmaBrightness !== prevPrefs?.plasmaBrightness;
         if (packChanged) {
           writeLocalModelIconPack(nextPrefs.modelIconPack);
           syncModelIconPackButtons(nextPrefs.modelIconPack);
@@ -1157,8 +1291,25 @@
           writeLocalMeshPlacementPolicy(nextPrefs.meshPlacementPolicy);
           syncMeshPlacementPolicyControls(nextPrefs.meshPlacementPolicy);
         }
-        const userNonMeshEdit = nextPrefs.epoch !== prevPrefs?.epoch && nextPrefs.meshEpoch === prevPrefs?.meshEpoch;
-        if (packChanged || orientChanged || styleChanged || userNonMeshEdit) {
+        if (bgChanged && nextPrefs.graphBgTheme) {
+          setPlasmaSliderHue(nextPrefs.graphBgTheme);
+          N.livingGrid?.setTheme?.(nextPrefs.graphBgTheme, { persist: false, fromServer: true, broadcast: false });
+        }
+        if (brightnessChanged) {
+          writeLocalPlasmaBrightness(nextPrefs.plasmaBrightness);
+          applyPlasmaBrightnessDOM(nextPrefs.plasmaBrightness);
+          syncPlasmaBrightnessControls(nextPrefs.plasmaBrightness);
+          N.livingGrid?.setBrightness?.(nextPrefs.plasmaBrightness);
+          N.gyro?.redrawAll?.();
+        }
+        const onlySilentPrefEdit =
+          !packChanged && !orientChanged && !styleChanged && (
+            nextPrefs.meshEpoch !== prevPrefs?.meshEpoch ||
+            nextPrefs.brightnessEpoch !== prevPrefs?.brightnessEpoch ||
+            nextPrefs.bgEpoch !== prevPrefs?.bgEpoch
+          );
+        const userVisualLayoutEdit = nextPrefs.epoch !== prevPrefs?.epoch && !onlySilentPrefEdit;
+        if (packChanged || orientChanged || styleChanged || userVisualLayoutEdit) {
           N.swarm?.onPrefsChanged?.();
         }
       },
@@ -1172,7 +1323,33 @@
     syncGraphOrientationButtons(getGraphOrientation());
     syncProgressStyleButtons(getProgressStyle());
     syncMeshPlacementPolicyControls(getMeshPlacementPolicy());
+    const initBrightness = getPlasmaBrightness();
+    applyPlasmaBrightnessDOM(initBrightness);
+    syncPlasmaBrightnessControls(initBrightness);
+    setPlasmaSliderHue(N.store ? N.store.getState().prefs.graphBgTheme : N.livingGrid?.getTheme?.());
     ensureMeshPrefsLoaded();
+    const brightnessInput = qs('pref-plasma-brightness');
+    if (brightnessInput && brightnessInput.dataset.prefBound !== '1') {
+      brightnessInput.dataset.prefBound = '1';
+      brightnessInput.addEventListener('click', (e) => e.stopPropagation());
+      brightnessInput.addEventListener('pointerdown', (e) => e.stopPropagation());
+      brightnessInput.addEventListener('input', (e) => {
+        e.stopPropagation();
+        setPlasmaBrightness(e.target?.value ?? brightnessInput.value, { debounce: true, instant: true });
+      });
+      brightnessInput.addEventListener('change', (e) => {
+        e.stopPropagation();
+        setPlasmaBrightness(e.target?.value ?? brightnessInput.value, { debounce: false, instant: true });
+      });
+    }
+    const brightnessReset = qs('pref-plasma-brightness-reset');
+    if (brightnessReset && brightnessReset.dataset.prefBound !== '1') {
+      brightnessReset.dataset.prefBound = '1';
+      brightnessReset.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setPlasmaBrightness(DEFAULT_PLASMA_BRIGHTNESS, { debounce: false, instant: true });
+      });
+    }
     document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
       if (btn.dataset.prefBound === '1') return;
       btn.dataset.prefBound = '1';
@@ -1203,28 +1380,38 @@
     });
   }
 
+  // Seed elemental plasma CSS brightness immediately to avoid flash before hydration
+  applyPlasmaBrightnessDOM(readLocalPlasmaBrightness());
+
   N.ui = {
     normalizeModelIconPack,
     normalizeMeshPlacementPolicy,
     normalizeGraphOrientation,
     normalizeProgressStyle,
+    normalizePlasmaBrightness,
     effectiveMeshPlacementPolicy,
     readLocalModelIconPack,
     readLocalMeshPlacementPolicy,
     readLocalGraphOrientation,
     readLocalProgressStyle,
+    readLocalPlasmaBrightness,
     getModelIconPack,
     getMeshPlacementPolicy,
     getGraphOrientation,
     getProgressStyle,
+    getPlasmaBrightness,
     setModelIconPack,
     setMeshPlacementPolicy,
     setGraphOrientation,
     setProgressStyle,
+    setPlasmaBrightness,
+    setPlasmaSliderHue,
+    applyPlasmaBrightnessDOM,
     syncModelIconPackButtons,
     syncGraphOrientationButtons,
     syncProgressStyleButtons,
     syncMeshPlacementPolicyControls,
+    syncPlasmaBrightnessControls,
     bindPrefsControls,
     bindStoreSubscriptions,
     getPrefsEpoch,

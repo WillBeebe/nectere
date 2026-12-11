@@ -937,6 +937,9 @@ type FederationBridge struct {
 	completedXfers    map[string]*completedTransferEntry
 	pendingXferOps    map[string][]pendingTransferOp
 	repoProbes        map[string]chan []string                     // probeID -> tips channel
+	repoProbeCache    map[string]repoProbeCacheEntry               // peerNumber+"\x00"+repoFP -> cached tips
+	repoProbeFlight   map[string]*repoProbeFlightEntry             // peerNumber+"\x00"+repoFP -> active single-flight probe
+	repoProbeCacheTTL time.Duration                                // default 10s; <=0 disables TTL cache (single-flight still active)
 	lastSentWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
 	lastPeerWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
 	localWSAnnounces  map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
@@ -1151,6 +1154,9 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		completedXfers:            make(map[string]*completedTransferEntry),
 		pendingXferOps:            make(map[string][]pendingTransferOp),
 		repoProbes:                make(map[string]chan []string),
+		repoProbeCache:            make(map[string]repoProbeCacheEntry),
+		repoProbeFlight:           make(map[string]*repoProbeFlightEntry),
+		repoProbeCacheTTL:         defaultRepoProbeCacheTTL,
 		lastSentWSDigest:          make(map[string]map[string]string),
 		lastPeerWSDigest:          make(map[string]map[string]string),
 		localWSAnnounces:          make(map[string]swarm.RemoteWorkspaceAnnounce),
@@ -2611,7 +2617,7 @@ func (f *FederationBridge) prepareTaskForwardCodeSync(
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
 	for _, repo := range repos {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
 		peerTips, probeErr := f.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
 		probeCancel()
 		if probeErr != nil {
@@ -2891,6 +2897,16 @@ func (f *FederationBridge) prepareReviewForwardCodeSync(
 				hasTarget = true
 			}
 		}
+		// If swap_stalled_witness rolled task generation forward (g1 -> g2) without a new
+		// worker run, fall back to the newest prior landed worker out ref (g<gen-1>..g1).
+		for prevGen := gen - 1; !hasTarget && prevGen >= 1; prevGen-- {
+			if prevRef, rErr := BuildDisjointRefName(swarmID, task.Name, prevGen, CodeSyncDirectionOut); rErr == nil && prevRef != "" {
+				if _, shaErr := resolveCommitSHA(ctx, repo.dir, prevRef); shaErr == nil {
+					prepReq.TargetRev = prevRef
+					hasTarget = true
+				}
+			}
+		}
 		if !hasTarget && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
 			// Local-worker deliverable (no remote reverse code_sync ref): ephemerally snapshot
 			// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
@@ -2902,7 +2918,7 @@ func (f *FederationBridge) prepareReviewForwardCodeSync(
 			continue
 		}
 
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
 		peerTips, probeErr := f.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
 		probeCancel()
 		if probeErr != nil {
@@ -4341,13 +4357,32 @@ func (f *FederationBridge) ProbeRepoHeads(ctx context.Context, peerNumber, repoF
 	return f.ProbeRepoHeadsWithURIs(ctx, peerNumber, repoFingerprint, nil)
 }
 
+const (
+	defaultRepoProbeCacheTTL    = 10 * time.Second
+	defaultRepoSyncProbeTimeout = 15 * time.Second
+)
+
+type repoProbeCacheEntry struct {
+	tips      []string
+	fetchedAt time.Time
+}
+
+type repoProbeFlightEntry struct {
+	done chan struct{}
+	tips []string
+	err  error
+}
+
 // ProbeRepoHeadsWithURIs sends an on-demand repo_sync_probe carrying optional
 // workspace URI hints (capped at maxProbeWorkspaceURIs) so idle remote workers
 // with no active local swarms can locate the matching repository strictly by
-// repoFingerprint.
+// repoFingerprint. Concurrent probes for the same (peerNumber, repoFingerprint)
+// coalesce via single-flight and reuse non-empty tips for repoProbeCacheTTL (10s)
+// so 30+ parallel dispatches never stampede the peer's control lane or git locks.
 func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error) {
-	probeID := "probe-" + generateRandomHex(8)
-	ch := make(chan []string, 1)
+	cacheKey := peerNumber + "\x00" + strings.TrimSpace(repoFingerprint)
+	var flight *repoProbeFlightEntry
+	var isLeader bool
 
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
@@ -4355,16 +4390,41 @@ func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumbe
 		f.mu.Unlock()
 		return nil, fmt.Errorf("comlink peer %.16s not online for repo_sync_probe", peerNumber)
 	}
+	ttl := f.repoProbeCacheTTL
+	if ttl > 0 && repoFingerprint != "" {
+		if ent, ok := f.repoProbeCache[cacheKey]; ok && len(ent.tips) > 0 && time.Since(ent.fetchedAt) < ttl {
+			cached := append([]string(nil), ent.tips...)
+			f.mu.Unlock()
+			return cached, nil
+		}
+	}
+	if repoFingerprint != "" {
+		if f.repoProbeFlight == nil {
+			f.repoProbeFlight = make(map[string]*repoProbeFlightEntry)
+		}
+		if existing := f.repoProbeFlight[cacheKey]; existing != nil {
+			flight = existing
+		} else {
+			flight = &repoProbeFlightEntry{done: make(chan struct{})}
+			f.repoProbeFlight[cacheKey] = flight
+			isLeader = true
+		}
+	}
 	callID := c.callID
 	client := f.client
-	f.repoProbes[probeID] = ch
 	f.mu.Unlock()
 
-	defer func() {
-		f.mu.Lock()
-		delete(f.repoProbes, probeID)
-		f.mu.Unlock()
-	}()
+	if !isLeader && flight != nil {
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				return nil, flight.err
+			}
+			return append([]string(nil), flight.tips...), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 
 	var uriHints []string
 	for _, raw := range workspaceURIs {
@@ -4377,6 +4437,40 @@ func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumbe
 			break
 		}
 	}
+
+	probeID := "probe-" + generateRandomHex(8)
+	ch := make(chan []string, 1)
+	f.mu.Lock()
+	f.repoProbes[probeID] = ch
+	f.mu.Unlock()
+
+	finishFlight := func(tips []string, err error) ([]string, error) {
+		f.mu.Lock()
+		delete(f.repoProbes, probeID)
+		if err == nil && len(tips) > 0 && repoFingerprint != "" && f.repoProbeCacheTTL > 0 {
+			if f.repoProbeCache == nil {
+				f.repoProbeCache = make(map[string]repoProbeCacheEntry)
+			}
+			f.repoProbeCache[cacheKey] = repoProbeCacheEntry{
+				tips:      append([]string(nil), tips...),
+				fetchedAt: time.Now(),
+			}
+		}
+		if isLeader && flight != nil {
+			flight.tips = append([]string(nil), tips...)
+			flight.err = err
+			if f.repoProbeFlight[cacheKey] == flight {
+				delete(f.repoProbeFlight, cacheKey)
+			}
+			close(flight.done)
+		}
+		f.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return append([]string(nil), tips...), nil
+	}
+
 	msg := remoteOpMessage{
 		NectereOp:       OpRepoSyncProbe,
 		ProtoVersion:    ComlinkProtoV2,
@@ -4387,17 +4481,17 @@ func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumbe
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
-		return nil, err
+		return finishFlight(nil, err)
 	}
 	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
-		return nil, err
+		return finishFlight(nil, err)
 	}
 
 	select {
 	case tips := <-ch:
-		return tips, nil
+		return finishFlight(tips, nil)
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return finishFlight(nil, ctx.Err())
 	}
 }
 

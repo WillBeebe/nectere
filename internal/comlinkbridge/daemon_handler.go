@@ -3134,13 +3134,31 @@ func (h *InboundDaemonHandler) resolveRepoDirForSwarm(ctx context.Context, swarm
 	return ""
 }
 
+const EnvRemoteWorktreesDir = "NECTERE_REMOTE_WORKTREES_DIR"
+
+// isProtectedAgentConfigPath reports whether dir lies inside a ~/.gemini/ agent
+// configuration subtree where Antigravity's hardcoded system protection boundary
+// denies read_file/edit_file access for LLM workers and read-only verifiers.
+func isProtectedAgentConfigPath(dir string) bool {
+	slashed := filepath.ToSlash(filepath.Clean(dir))
+	return strings.Contains(slashed, "/.gemini/") || strings.HasSuffix(slashed, "/.gemini")
+}
+
 func (h *InboundDaemonHandler) remoteWorktreesBaseDir() string {
+	if envDir := strings.TrimSpace(os.Getenv(EnvRemoteWorktreesDir)); envDir != "" {
+		return filepath.Clean(envDir)
+	}
 	dataDir := strings.TrimSpace(h.opts.DataDir)
 	if dataDir == "" && h.fed != nil && strings.TrimSpace(h.fed.statePath) != "" {
 		dataDir = filepath.Dir(h.fed.statePath)
 	}
-	if dataDir == "" {
-		dataDir = filepath.Join(os.TempDir(), "nectere")
+	// Production DataDir lives under ~/.gemini/antigravity/sidecar_data/... which trips
+	// Antigravity's hardcoded system protection boundary on read_file for read-only
+	// remote verifiers. Place production remote worktrees under an isolated
+	// owner-only directory in os.TempDir() outside ~/.gemini/ (preserving
+	// non-protected custom/test temp DataDirs unchanged).
+	if dataDir == "" || isProtectedAgentConfigPath(dataDir) {
+		return filepath.Join(os.TempDir(), fmt.Sprintf("nectere-remote-worktrees-%d", os.Getuid()))
 	}
 	return filepath.Join(dataDir, "remote-worktrees")
 }

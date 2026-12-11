@@ -37,12 +37,17 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 		if strings.TrimSpace(mem.GraphBgTheme) != "" {
 			graphBg = mcp.NormalizeGraphBgTheme(mem.GraphBgTheme)
 		}
+		brightness := def.PlasmaBrightness
+		if mem.PlasmaBrightness > 0 {
+			brightness = mcp.NormalizePlasmaBrightness(mem.PlasmaBrightness)
+		}
 		return mcp.UIPrefs{
 			ModelIconPack:       pack,
 			MeshPlacementPolicy: policy,
 			GraphOrientation:    orient,
 			ProgressStyle:       progStyle,
 			GraphBgTheme:        graphBg,
+			PlasmaBrightness:    brightness,
 		}
 	}
 	return mcp.DefaultUIPrefs()
@@ -58,6 +63,7 @@ type uiPrefsUpdateRequest struct {
 	GraphOrientation    *string `json:"graph_orientation"`
 	ProgressStyle       *string `json:"progress_style"`
 	GraphBgTheme        *string `json:"graph_bg_theme"`
+	PlasmaBrightness    *int    `json:"plasma_brightness"`
 }
 
 func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +121,14 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.PlasmaBrightness != nil {
+		if !mcp.IsValidPlasmaBrightness(*req.PlasmaBrightness) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid plasma_brightness: must be between 20 and 200",
+			})
+			return
+		}
+	}
 
 	prefs := s.currentUIPrefs()
 	if rawPack != "" {
@@ -131,6 +145,9 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if rawGraphBg != "" {
 		prefs.GraphBgTheme = mcp.NormalizeGraphBgTheme(rawGraphBg)
+	}
+	if req.PlasmaBrightness != nil {
+		prefs.PlasmaBrightness = mcp.NormalizePlasmaBrightness(*req.PlasmaBrightness)
 	}
 
 	if strings.TrimSpace(s.cfg.DataDir) != "" {
