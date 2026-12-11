@@ -3766,7 +3766,8 @@ func filterHookEventsForAudience(events []WorkspaceEvent, prevSeq uint64, preInv
 			continue
 		}
 		// Audience filter for non-coordinator workers: suppress irrelevant coordinator/other-member chatter.
-		if !prof.isCoordinator {
+		// Solo conversations (not enrolled in any swarm) are top-level sessions and receive workspace broadcasts.
+		if !prof.isCoordinator && len(prof.callerSwarms) > 0 {
 			toMem := normalizeMemberName(ev.ToMember)
 			toMe := toMem != "" && prof.callerMemberNames[toMem]
 			overlaps := len(ev.Paths) > 0 && eventPathsOverlapCaller(ev.Paths, prof.callerScopePaths)

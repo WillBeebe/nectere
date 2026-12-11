@@ -41,7 +41,7 @@ var slowRPCLatencyThreshold = 500 * time.Millisecond
 var embeddedAssets embed.FS
 
 var appJSModules = []string{
-	"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js",
+	"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js",
 	"assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js",
 }
 
@@ -380,6 +380,7 @@ func (s *Server) routes() {
 		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
 		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
 		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
+		{"GET /logo.svg", "assets/logo.svg", "image/svg+xml"},
 	} {
 		s.mux.HandleFunc(st[0], s.serveStatic(st[1], st[2]))
 	}
@@ -428,10 +429,11 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}", swarmGetHandler(s, true, "", http.StatusNotFound, func(m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request) (any, error) {
 			ready, _ := m.ReadyTasks(snap.SwarmID)
 			return map[string]any{
-				"swarm":           snap,
-				"ready_tasks":     ready,
-				"effective_stats": swarm.ComputeEffectiveTaskStats(snap),
-				"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+				"swarm":            snap,
+				"ready_tasks":      ready,
+				"effective_stats":  swarm.ComputeEffectiveTaskStats(snap),
+				"orphan_hints":     nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+				"blackboard_count": s.swarmBlackboardCount(m, snap.SwarmID),
 			}, nil
 		})},
 		{"GET /api/swarms/{id}/tree", swarmGetHandler(s, false, "swarm_tree", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
@@ -601,6 +603,7 @@ func buildStaticAssets(appJS []byte) map[string]cachedStaticAsset {
 		{"assets/index.html", "text/html; charset=utf-8"},
 		{"assets/styles.css", "text/css; charset=utf-8"},
 		{"assets/preload.js", "application/javascript; charset=utf-8"},
+		{"assets/logo.svg", "image/svg+xml"},
 	} {
 		if raw, err := fs.ReadFile(embeddedAssets, spec[0]); err == nil {
 			assets[spec[0]] = buildStaticAsset(raw, spec[1])
@@ -1258,9 +1261,39 @@ type swarmListSummary struct {
 	BlockedTasks       int      `json:"blocked_tasks"`
 	FailedTasks        int      `json:"failed_tasks"`
 	IssueCount         int      `json:"issue_count"`
+	BlackboardCount    int      `json:"blackboard_count"`
 	Archived           bool     `json:"archived"`
 	Paused             bool     `json:"paused"`
 	TaskBuckets        []string `json:"task_buckets,omitempty"`
+}
+
+func (s *Server) swarmBlackboardCount(m *swarm.Manager, swarmID string) int {
+	if m == nil || strings.TrimSpace(swarmID) == "" {
+		return 0
+	}
+	entries, err := m.QueryBlackboard(swarm.QueryBlackboardRequest{SwarmID: swarmID})
+	if err != nil {
+		logIfDiskError("swarm_blackboard_count", err)
+		return 0
+	}
+	return len(entries)
+}
+
+func extractBlackboardEntry(sc any) (*swarm.BlackboardEntry, bool) {
+	switch v := sc.(type) {
+	case *swarm.BlackboardEntry:
+		if v != nil {
+			return v, true
+		}
+	case swarm.BlackboardEntry:
+		cp := v
+		return &cp, true
+	case map[string]any:
+		if raw, ok := v["entry"]; ok {
+			return extractBlackboardEntry(raw)
+		}
+	}
+	return nil, false
 }
 
 func (s *Server) broadcastSwarmImmediate(swarmID string, snap *swarm.SwarmSnapshot, action string) {
@@ -1331,6 +1364,9 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 				item.TaskBuckets = eff.TaskBuckets
 			}
 		}
+		if sum.Status == swarm.SwarmStatusActive && !item.Archived {
+			item.BlackboardCount = s.swarmBlackboardCount(s.cfg.Swarms, sum.SwarmID)
+		}
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"swarms": out})
@@ -1375,12 +1411,13 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 		memberships = s.cfg.Swarms.AllMembershipsForConversation(convID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"swarm":           snap,
-		"member":          member,
-		"ready_tasks":     ready,
-		"memberships":     memberships,
-		"effective_stats": swarm.ComputeEffectiveTaskStats(snap),
-		"orphan_hints":    nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+		"swarm":            snap,
+		"member":           member,
+		"ready_tasks":      ready,
+		"memberships":      memberships,
+		"effective_stats":  swarm.ComputeEffectiveTaskStats(snap),
+		"orphan_hints":     nonNilSlice(swarm.DetectOrphanTaskHints(snap)),
+		"blackboard_count": s.swarmBlackboardCount(s.cfg.Swarms, snap.SwarmID),
 	})
 }
 
@@ -1658,6 +1695,35 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 	}
 	if dur > slowRPCLatencyThreshold {
 		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", req.Name, res.IsError, dur.Milliseconds())
+	}
+	if !res.IsError && s.events != nil {
+		if boundArgs["set_ui_prefs"] != nil {
+			prefs := s.currentUIPrefs()
+			if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {
+				prefs = p
+			} else if p, ok := res.Meta["ui_prefs"].(*mcp.UIPrefs); ok && p != nil {
+				prefs = *p
+			}
+			s.events.PublishPrefs(prefs)
+		}
+		if mcp.NormalizeToolName(req.Name) == "nex_blackboard_put" {
+			entry, hasEntry := extractBlackboardEntry(res.StructuredContent)
+			swarmID := ""
+			if hasEntry {
+				swarmID = strings.TrimSpace(entry.SwarmID)
+			}
+			if swarmID == "" {
+				swarmID, _ = boundArgs["swarm_id"].(string)
+				swarmID = strings.TrimSpace(swarmID)
+			}
+			if swarmID != "" {
+				var evEntry any
+				if hasEntry {
+					evEntry = entry
+				}
+				s.events.PublishBlackboard(swarmID, s.swarmBlackboardCount(s.cfg.Swarms, swarmID), evEntry)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }

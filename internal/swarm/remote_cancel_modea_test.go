@@ -330,15 +330,15 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		mid := telemetry.Default().Watchdog.Snapshot()
 		wantEq(t, mid.ActiveEscalations-before.ActiveEscalations, uint64(2), "ActiveEscalations delta after tick 1")
 
-		// Case B: advance +24m (total 26m > default 25m remoteActiveTimeout) -> wExpired cancels + escalates.
-		h.advance(24 * time.Minute)
+		// Case B: advance +39m (total 41m > default 40m remoteActiveTimeout) -> wExpired cancels + escalates.
+		h.advance(39 * time.Minute)
 		wd.tick()
 		wd.wg.Wait()
 
 		fed.mu.Lock()
 		gotAll := slices.Clone(fed.cancels)
 		fed.mu.Unlock()
-		wantTrue(t, len(gotAll) == 3, "expected 3rd cancel after 25m remoteActiveTimeout: %+v", gotAll)
+		wantTrue(t, len(gotAll) == 3, "expected 3rd cancel after 40m remoteActiveTimeout: %+v", gotAll)
 		rcExp := gotAll[2]
 		wantTrue(t, rcExp.SwarmID == f.id && rcExp.Peer == "peer-online-2" && rcExp.MemberName == wExpired.Name &&
 			rcExp.TaskName == "t_act_expired" && rcExp.ConvID == wExpired.ConversationID &&

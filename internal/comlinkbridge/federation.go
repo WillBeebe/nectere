@@ -314,10 +314,13 @@ type hostCircuit struct {
 	callID                string
 	bulkCallID            string // optional secondary lane dedicated to OpArtifactChunk / OpArtifactAck when DualLane is enabled
 	bulkInbound           bool   // true when bulkCallID was accepted from an inbound ring
+	bulkAnswered          bool   // true once bulkCallID has been answered (inbound Answer() or outbound "answer" event)
 	bulkConfirmed         bool   // true once bulk traffic (OpArtifactChunk / OpArtifactAck) arrived on bulkCallID
 	bulkDialing           bool
 	bulkDialDone          chan struct{}
-	bulkDropAt            time.Time // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
+	bulkAnswerCh          chan struct{} // closed when outbound bulkCallID receives "answer" or is cleared
+	earlyBulkAnswerCallID string        // records early "answer" callID arriving before EnsureDualLaneBulkCall binds bulkCallID
+	bulkDropAt            time.Time     // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
 	dialing               bool
 	dialDone              chan struct{}
 	peerHelloSeen         bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
@@ -2848,6 +2851,102 @@ func (f *FederationBridge) openProtocolAgreement(ctx context.Context, client *Cl
 	}
 }
 
+func (f *FederationBridge) prepareReviewForwardCodeSync(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, error) {
+	if f == nil || task == nil {
+		return nil, "", nil, nil, nil
+	}
+	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	if repoErr != nil || len(repos) == 0 {
+		return nil, "", nil, nil, repoErr
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	outRef, _ := BuildDisjointRefName(swarmID, task.Name, gen, CodeSyncDirectionOut)
+
+	var specs []CodeSyncSpec
+	var shaMap map[string]string
+	for _, repo := range repos {
+		prepReq := PrepareCodeSyncRequest{
+			Mode:                     CodeSyncModeGitBundle,
+			RepoDir:                  repo.dir,
+			SwarmID:                  swarmID,
+			TaskName:                 task.Name,
+			Generation:               gen,
+			Direction:                CodeSyncDirectionIn,
+			MaxBundleBytes:           f.maxTransferBytes,
+			PeerSupportsGitRefRemote: peerSupportsGitRef,
+		}
+		hasTarget := false
+		if outRef != "" {
+			if _, shaErr := resolveCommitSHA(ctx, repo.dir, outRef); shaErr == nil {
+				prepReq.TargetRev = outRef
+				hasTarget = true
+			}
+		}
+		if !hasTarget && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
+			// Local-worker deliverable (no remote reverse code_sync ref): ephemerally snapshot
+			// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
+			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+			prepReq.AutoCheckpoint = true
+			hasTarget = true
+		}
+		if !hasTarget {
+			continue
+		}
+
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		peerTips, probeErr := f.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+		probeCancel()
+		if probeErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
+		}
+		prepReq.PeerTips = peerTips
+
+		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+		if prepErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+		}
+		if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+			continue
+		}
+		specCopy := prepared.Spec
+		if specCopy.RepoFingerprint == "" {
+			specCopy.RepoFingerprint = repo.fp
+		}
+		if len(prepared.BundleBytes) > 0 {
+			xferID, totalSHA, sErr := f.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
+			if sErr != nil {
+				return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+			}
+			specCopy.TransferID = xferID
+			if totalSHA != "" {
+				if shaMap == nil {
+					shaMap = make(map[string]string, len(repos))
+				}
+				shaMap[xferID] = totalSHA
+			}
+		}
+		specs = append(specs, specCopy)
+	}
+	if len(specs) == 0 {
+		return nil, "", nil, nil, nil
+	}
+	primary := specs[0]
+	var primarySHA string
+	if primary.TransferID != "" && shaMap != nil {
+		primarySHA = shaMap[primary.TransferID]
+	}
+	return &primary, primarySHA, specs, shaMap, nil
+}
+
 // DispatchRemoteReview delivers a reported task digest and full artifact bytes to a
 // remote transport="comlink" verifier via SayFrame (zero 32,000 B truncation; automatically
 // switches to 40 KiB SHA-256 chunked transfer whenever the marshaled JSON frame exceeds 56,000 B).
@@ -2882,6 +2981,7 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 	if protoVer == 0 {
 		protoVer = ComlinkProtoV2
 	}
+	peerSupportsGitRef := c.capacity.SupportsGitRefRemote
 	f.mu.Unlock()
 
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
@@ -2892,6 +2992,18 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 	permPolicy := mem.PermissionPolicy
 	if permPolicy == "" {
 		permPolicy = swarmPermPolicy
+	}
+
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	var codeSyncs []CodeSyncSpec
+	var codeSyncSHAs map[string]string
+	if canSendNow && protoVer == ComlinkProtoV2 {
+		var csErr error
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, csErr = f.prepareReviewForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+		if csErr != nil {
+			log.Printf("[comlinkbridge/federation] review_request code_sync skipped (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+		}
 	}
 
 	op := remoteOpMessage{
@@ -2920,6 +3032,10 @@ func (f *FederationBridge) DispatchRemoteReview(ctx context.Context, swarmID str
 		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
 		ReadPaths:          append([]string(nil), task.ReadPaths...),
 		ReadOnly:           task.ReadOnly,
+		CodeSync:           codeSyncSpec,
+		CodeSyncSHA256:     codeSyncSHA,
+		CodeSyncs:          codeSyncs,
+		CodeSyncSHA256s:    codeSyncSHAs,
 	}
 	payload, err := json.Marshal(op)
 	if err != nil {
@@ -3337,8 +3453,10 @@ func (f *FederationBridge) SendTransfer(ctx context.Context, peerNumber, swarmID
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
 	callID := ""
+	ctrlCallID := ""
 	canSendNow := false
 	if c != nil {
+		ctrlCallID = c.callID
 		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
 		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
 	}
@@ -3397,6 +3515,20 @@ func (f *FederationBridge) SendTransfer(ctx context.Context, peerNumber, swarmID
 			return "", "", err
 		}
 		if err := f.sendFrameOrQueue(ctx, peerNumber, callID, msg, raw); err != nil {
+			if callID != "" && ctrlCallID != "" && callID != ctrlCallID &&
+				(strings.Contains(strings.ToLower(err.Error()), "not answered") || strings.Contains(strings.ToLower(err.Error()), "not_submitted")) {
+				log.Printf("[comlinkbridge/federation] dual-lane bulk send failed on %s (%v); failing open to control lane %s for peer %.16s", callID, err, ctrlCallID, peerNumber)
+				f.mu.Lock()
+				if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == callID {
+					cur.bulkAnswered = false
+				}
+				f.mu.Unlock()
+				callID = ctrlCallID
+				if retryErr := f.sendFrameOrQueue(ctx, peerNumber, callID, msg, raw); retryErr != nil {
+					return "", "", retryErr
+				}
+				continue
+			}
 			return "", "", err
 		}
 	}
@@ -3838,9 +3970,22 @@ func (f *FederationBridge) BindBulkCall(peerNumber, bulkCallID string) error {
 	defer f.mu.unlockInternal()
 	err := f.bindBulkCallLocked(peerNumber, bulkCallID)
 	if err == nil {
+		if bulkCallID != "" {
+			if c := f.circuits[peerNumber]; c != nil && c.bulkCallID == bulkCallID {
+				c.bulkAnswered = true
+				closeBulkAnswerChLocked(c)
+			}
+		}
 		f.publishPeerDirSnapshotLocked()
 	}
 	return err
+}
+
+func closeBulkAnswerChLocked(c *hostCircuit) {
+	if c != nil && c.bulkAnswerCh != nil {
+		close(c.bulkAnswerCh)
+		c.bulkAnswerCh = nil
+	}
 }
 
 func (f *FederationBridge) bindBulkCallLocked(peerNumber, bulkCallID string) error {
@@ -3859,12 +4004,16 @@ func (f *FederationBridge) bindBulkCallLocked(peerNumber, bulkCallID string) err
 	if c.bulkCallID != "" && c.bulkCallID != bulkCallID {
 		delete(f.callToPeer, c.bulkCallID)
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 	}
 	if bulkCallID == c.callID {
 		c.bulkCallID = ""
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 		return nil
 	}
 	c.bulkCallID = bulkCallID
@@ -3873,7 +4022,9 @@ func (f *FederationBridge) bindBulkCallLocked(peerNumber, bulkCallID string) err
 		c.bulkDropAt = time.Time{}
 	} else {
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 	}
 	return nil
 }
@@ -3947,6 +4098,9 @@ func (f *FederationBridge) EnsureDualLaneBulkCall(ctx context.Context, peerNumbe
 			return ctrlCallID, nil
 		}
 		c.bulkDialing = true
+		c.earlyBulkAnswerCallID = ""
+		closeBulkAnswerChLocked(c)
+		c.bulkAnswerCh = make(chan struct{})
 		doneCh := make(chan struct{})
 		c.bulkDialDone = doneCh
 		f.mu.Unlock()
@@ -4062,6 +4216,16 @@ func (f *FederationBridge) EnsureDualLaneBulkCall(ctx context.Context, peerNumbe
 		if cur.bulkCallID != "" {
 			cur.bulkInbound = false
 			cur.bulkConfirmed = false
+			if cur.earlyBulkAnswerCallID == cur.bulkCallID {
+				cur.bulkAnswered = true
+				cur.earlyBulkAnswerCallID = ""
+				closeBulkAnswerChLocked(cur)
+			} else {
+				cur.bulkAnswered = false
+				if cur.bulkAnswerCh == nil {
+					cur.bulkAnswerCh = make(chan struct{})
+				}
+			}
 		}
 		bound := cur.bulkCallID
 		if bound == "" {
@@ -4077,7 +4241,7 @@ func (f *FederationBridge) circuitCallForOpLocked(c *hostCircuit, op string) str
 	if c == nil {
 		return ""
 	}
-	if f.isDualLaneEnabledLocked() && c.bulkCallID != "" && (op == OpArtifactChunk || op == OpArtifactAck) {
+	if f.isDualLaneEnabledLocked() && c.bulkCallID != "" && c.bulkAnswered && (op == OpArtifactChunk || op == OpArtifactAck) {
 		return c.bulkCallID
 	}
 	return c.callID
@@ -4085,12 +4249,16 @@ func (f *FederationBridge) circuitCallForOpLocked(c *hostCircuit, op string) str
 
 // ensureDualLaneForTransfer automatically dials and binds a secondary bulk lane
 // on verified v2 DualLane-capable circuits before sending OpArtifactChunk traffic,
-// applying a brief cooldown if the bulk lane previously dropped or failed to dial.
+// briefly waiting for the peer's answer event (and failing open to the answered
+// control lane if the bulk lane has not answered yet).
 func (f *FederationBridge) ensureDualLaneForTransfer(ctx context.Context, peerNumber string) {
 	if f == nil || peerNumber == "" {
 		return
 	}
-	const bulkAutoCooldown = 5 * time.Second
+	const (
+		bulkAutoCooldown = 5 * time.Second
+		bulkAnswerWait   = 1500 * time.Millisecond
+	)
 	f.mu.Lock()
 	c := f.circuits[peerNumber]
 	needBulkEnsure := c != nil && c.answered && c.state == CircuitOnline &&
@@ -4099,15 +4267,30 @@ func (f *FederationBridge) ensureDualLaneForTransfer(ctx context.Context, peerNu
 		!(c.peerHelloSeen && !c.peerDualLane) &&
 		(c.bulkDropAt.IsZero() || time.Since(c.bulkDropAt) >= bulkAutoCooldown)
 	f.mu.Unlock()
-	if !needBulkEnsure {
-		return
+	if needBulkEnsure {
+		_, _ = f.EnsureDualLaneBulkCall(ctx, peerNumber)
+		f.mu.Lock()
+		if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == "" && f.isDualLaneEnabledLocked() {
+			cur.bulkDropAt = time.Now()
+		}
+		f.mu.Unlock()
 	}
-	_, _ = f.EnsureDualLaneBulkCall(ctx, peerNumber)
 	f.mu.Lock()
-	if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == "" && f.isDualLaneEnabledLocked() {
-		cur.bulkDropAt = time.Now()
+	var waitCh chan struct{}
+	if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID != "" && !cur.bulkAnswered && cur.bulkAnswerCh != nil {
+		waitCh = cur.bulkAnswerCh
 	}
 	f.mu.Unlock()
+	if waitCh == nil {
+		return
+	}
+	timer := time.NewTimer(bulkAnswerWait)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 func (f *FederationBridge) flushQueuedItems(ctx context.Context, client *Client, peerNum, callID string, items []queuedOutbound) {
@@ -4123,7 +4306,7 @@ func (f *FederationBridge) flushQueuedItems(ctx context.Context, client *Client,
 	bulkCallID := ""
 	f.mu.Lock()
 	if f.isDualLaneEnabledLocked() {
-		if c := f.circuits[peerNum]; c != nil {
+		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered {
 			bulkCallID = c.bulkCallID
 		}
 	}
@@ -4322,7 +4505,9 @@ func (f *FederationBridge) CloseRemoteMember(ctx context.Context, swarmID string
 					delete(f.callToPeer, c.bulkCallID)
 					c.bulkCallID = ""
 					c.bulkInbound = false
+					c.bulkAnswered = false
 					c.bulkConfirmed = false
+					closeBulkAnswerChLocked(c)
 				}
 				delete(f.circuits, peerNum)
 			}
@@ -4487,7 +4672,9 @@ func (f *FederationBridge) handleRing(ctx context.Context, ev Event) bool {
 			return true
 		}
 		c.bulkInbound = true
+		c.bulkAnswered = true
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 		c.lastActivity = now
 		f.mu.Unlock()
 		if replacedBulkCallID != "" {
@@ -4603,6 +4790,8 @@ func (f *FederationBridge) handleAnswer(ctx context.Context, ev Event) bool {
 		// before EnsureDualLaneBulkCall finishes binding c.bulkCallID.
 		if cand := f.circuits[ev.From]; cand != nil && cand.bulkDialing &&
 			cand.state == CircuitOnline && cand.callID != "" && cand.callID != ev.Call {
+			cand.earlyBulkAnswerCallID = ev.Call
+			closeBulkAnswerChLocked(cand)
 			f.mu.Unlock()
 			return true
 		}
@@ -4628,6 +4817,9 @@ func (f *FederationBridge) handleAnswer(ctx context.Context, ev Event) bool {
 	}
 	// Secondary DualLane bulk call answer must NOT reset primary circuit handshake state.
 	if c.bulkCallID != "" && ev.Call == c.bulkCallID {
+		c.bulkAnswered = true
+		c.earlyBulkAnswerCallID = ""
+		closeBulkAnswerChLocked(c)
 		f.mu.Unlock()
 		return true
 	}
@@ -4735,7 +4927,9 @@ func (f *FederationBridge) onHelloTimeout(peerNum, expectedCallID string) {
 		delete(f.callToPeer, c.bulkCallID)
 		c.bulkCallID = ""
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 	}
 	c.protoVersion = ComlinkProtoV1
 	c.state = CircuitOnline
@@ -4936,7 +5130,9 @@ func (f *FederationBridge) handleSay(ctx context.Context, ev Event) bool {
 	if cur := f.circuits[peerNum]; cur != nil {
 		cur.lastActivity = time.Now().UTC()
 		if isBulkLane && cur.bulkCallID == ev.Call {
+			cur.bulkAnswered = true
 			cur.bulkConfirmed = true
+			closeBulkAnswerChLocked(cur)
 		}
 	}
 	f.mu.unlockInternal()
@@ -5957,7 +6153,7 @@ func (f *FederationBridge) handleInboundParentOp(ctx context.Context, peerNum, c
 		f.mu.Unlock()
 		return
 	}
-	if op.NectereOp == OpChildSwarmDispatch || op.NectereOp == OpTaskDispatch {
+	if op.NectereOp == OpChildSwarmDispatch || op.NectereOp == OpTaskDispatch || op.NectereOp == OpReviewRequest {
 		for _, csReq := range collectInboundCodeSyncTransfers(op) {
 			xferKey := scopedTransferKey(peerNum, csReq.transferID)
 			csXfer, ok := f.completedXfers[xferKey]
@@ -6239,7 +6435,9 @@ func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
 	if c.bulkCallID != "" && ev.Call == c.bulkCallID {
 		c.bulkCallID = ""
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 		c.bulkDropAt = time.Now()
 		f.mu.Unlock()
 		return true
@@ -6248,7 +6446,9 @@ func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
 		delete(f.callToPeer, c.bulkCallID)
 		c.bulkCallID = ""
 		c.bulkInbound = false
+		c.bulkAnswered = false
 		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
 	}
 	if c.helloTimer != nil {
 		c.helloTimer.Stop()
@@ -8292,8 +8492,9 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 			}
 		}
 
+		legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
 		if isZeroTokenModeB {
-			if !h.IsLocal || len(capInfo.AvailableTools) > 0 {
+			if (!h.IsLocal && !(legacyPreModeARemote && taskKind == TaskKindBuildTest)) || len(capInfo.AvailableTools) > 0 {
 				if !hasModeBTool(capInfo.AvailableTools, taskKind) {
 					reject("missing_mode_b_tool")
 					continue
@@ -8444,6 +8645,9 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 		if policy == PlacementPolicyMeshOnly {
 			errMsg = "mesh_only placement failed: no eligible Comlink v2 peer available"
 		}
+		if summary := summarizeRejectedHosts(rejected); summary != "" {
+			errMsg += " (" + summary + ")"
+		}
 		return ScoreHostResult{
 			Rejected:        rejected,
 			FailClosedError: errMsg,
@@ -8493,6 +8697,30 @@ func hasModeBTool(tools []string, taskKind string) bool {
 		return slices.Contains(tools, "gate_witness") || hasCmdExec
 	}
 	return hasCmdExec
+}
+
+func summarizeRejectedHosts(rejected []RejectedHostCandidate) string {
+	if len(rejected) == 0 {
+		return ""
+	}
+	counts := make(map[string]int, len(rejected))
+	for _, r := range rejected {
+		reason := strings.TrimSpace(r.Reason)
+		if reason == "" {
+			reason = "unknown"
+		}
+		counts[reason]++
+	}
+	reasons := make([]string, 0, len(counts))
+	for reason := range counts {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	parts := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		parts = append(parts, fmt.Sprintf("%s=%d", reason, counts[reason]))
+	}
+	return fmt.Sprintf("rejected %d: %s", len(rejected), strings.Join(parts, ", "))
 }
 
 func extractHostQuotaPct(m map[string]int, explicitKey string) (int, bool) {

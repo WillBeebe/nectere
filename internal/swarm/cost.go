@@ -33,10 +33,19 @@ const (
 	EnvVerifierReservePct                 = "NECTERE_VERIFIER_RESERVE_PCT"
 	BucketGeminiFlash                     = "gemini-2.5-flash"
 	BucketGeminiFlashNext                 = "gemini-flash-next"
+	BucketGeminiProNext                   = "gemini-next-v2"
+	BucketGeminiTeamfood                  = "gemini-google-teamfood-wtu-v2"
 	DefaultFlashTrustPeerPenalty          = 0.15
+	DefaultNextLeadMarginPct              = 10.0
+	EnvNextLeadMarginPct                  = "NECTERE_NEXT_LEAD_MARGIN_PCT"
+	DefaultNextToSecondaryPenalty         = 0.40
+	DefaultSecondaryToNextBonus           = 0.40
+	DefaultProToFlashNextPenalty          = 0.75
+	DefaultFlashNextToProPenalty          = 0.45
+	DefaultSecondaryScoreFloorPct         = 10.0
 	DefaultTeamfoodSoftOffloadPct         = 45.0
 	EnvTeamfoodSoftOffloadPct             = "NECTERE_TEAMFOOD_SOFT_OFFLOAD_PCT"
-	DefaultCriticalOrchestratorOffloadPct = 50.0
+	DefaultCriticalOrchestratorOffloadPct = 10.0
 
 	AnnealingModeOff              = "off"
 	AnnealingModeBalanced         = "balanced"
@@ -55,7 +64,7 @@ const (
 	DefaultEstCallsPerTask     = 12.0
 	DefaultMinReserveTasks     = 25.0
 	DefaultUrgencyCap          = 6.5
-	DefaultUrgencyHorizonHours = 6.0
+	DefaultUrgencyHorizonHours = 20.0
 
 	bucketRecent429Window     = 60 * time.Second
 	aimdMinWindow             = 2
@@ -94,10 +103,23 @@ func VerifierReservePct() float64 {
 func TeamfoodSoftOffloadPct() float64 {
 	return parseEnvPct(EnvTeamfoodSoftOffloadPct, DefaultTeamfoodSoftOffloadPct)
 }
+func NextLeadMarginPct() float64 {
+	return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct)
+}
 
 func isFlashTrustBucket(bid string) bool {
 	b := strings.ToLower(strings.TrimSpace(bid))
 	return b == BucketGeminiFlash || b == BucketGeminiFlashNext
+}
+
+func isNextModelBucket(bid string) bool {
+	b := strings.ToLower(strings.TrimSpace(bid))
+	return b == BucketGeminiProNext || b == BucketGeminiFlashNext
+}
+
+func isSecondaryGoogleBucket(bid string) bool {
+	b := strings.ToLower(strings.TrimSpace(bid))
+	return b == BucketGeminiFlash || b == BucketGeminiTeamfood
 }
 
 // NormalizeAnnealingMode maps friendly annealing mode tokens to canonical constants.
@@ -736,6 +758,8 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 	switch {
 	case isLiteOrElectronModel(m) || rank == 1:
 		return "trivial · primary lite"
+	case containsAny(low, "m260", "pro-next", "pro next"):
+		return "complex/critical · primary pro next"
 	case containsAny(low, "m381", "flash-next", "flash next"):
 		return "standard · primary flash"
 	case containsAny(low, "m674", "hydrogen-xhigh", "hydrogen (xhigh)"):
@@ -1870,7 +1894,7 @@ var (
 	googleVerifierByRank = map[int][]string{
 		2: {mp("M381"), mp("M484"), mp("M687")},
 		3: {mp("M483"), mp("M685")},
-		4: {mp("M674"), mp("M415"), mp("M260"), mp("M684")},
+		4: {mp("M260"), mp("M415"), mp("M674"), mp("M684")},
 	}
 	anthOverflowByRank = map[int][]string{2: {mp("M369")}, 3: {mp("M367")}, 4: {mp("M370"), mp("M371")}}
 	fablePeersByRank   = map[int][]string{
@@ -2014,17 +2038,17 @@ func prependRung(primEnum string, rungs []cascadeRung) []cascadeRung {
 
 var cascadeProfileSpecs = map[string]cascadeProfileSpec{
 	"google-verifier": {
-		defaultPrimary: "M483",
-		opACodes:       []string{"M483", "M381", "M674", "M415", "M685"},
-		opCCodes:       []string{"M415", "M260", "M685", "M674"},
+		defaultPrimary: "M381",
+		opACodes:       []string{"M381", "M260", "M415", "M483", "M674", "M685"},
+		opCCodes:       []string{"M260", "M415", "M674", "M685"},
 		scoreEligible:  true,
 	},
 	"anthropic-verifier": {defaultPrimary: "M370", isAnthropic: true},
 	"3p-worker":          {defaultPrimary: "M370", isAnthropic: true},
 	"critical": {
 		defaultPrimary: "M260",
-		opACodes:       []string{"M674", "M381", "M684", "!M370"},
-		opCCodes:       []string{"M674", "M381", "M684", "M260", "M415", "!M370", "!M503", "!M504", "!M387"},
+		opACodes:       []string{"M381", "M674", "M684", "!M370"},
+		opCCodes:       []string{"M381", "M674", "M684", "M260", "M415", "!M370", "!M503", "!M504", "!M387"},
 		scoreEligible:  true,
 	},
 	"standard": {
@@ -2034,15 +2058,15 @@ var cascadeProfileSpecs = map[string]cascadeProfileSpec{
 		scoreEligible:  true,
 	},
 	"complex-wide": {
-		defaultPrimary: "M483",
-		opACodes:       []string{"M483", "M381", "M674", "M686", "!M367"},
-		opCCodes:       []string{"M686", "M483", "M381", "!M367", "!M501", "!M386"},
+		defaultPrimary: "M381",
+		opACodes:       []string{"M381", "M260", "M483", "M674", "M686", "!M367"},
+		opCCodes:       []string{"M260", "M686", "M381", "M483", "!M367", "!M501", "!M386"},
 		scoreEligible:  true,
 	},
 	"complex-deep": {
-		defaultPrimary: "M684",
-		opACodes:       []string{"M684", "M674", "M381", "M260", "!M370"},
-		opCCodes:       []string{"M674", "M260", "M415", "!M370", "!M502", "!M503"},
+		defaultPrimary: "M260",
+		opACodes:       []string{"M260", "M381", "M674", "M684", "!M370"},
+		opCCodes:       []string{"M381", "M674", "M260", "M415", "!M370", "!M502", "!M503"},
 		scoreEligible:  true,
 	},
 }
@@ -2088,7 +2112,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		profileName = "anthropic-verifier"
 	case reqFam == "anthropic":
 		profileName = "3p-worker"
-	case orchestrator || (isAuto && effectiveTier == CostTierCritical) || slices.Contains([]string{mp("M260"), mp("M415"), mp("M674")}, reqEnum):
+	case orchestrator || (isAuto && effectiveTier == CostTierCritical) || slices.Contains([]string{mp("M260"), mp("M415")}, reqEnum):
 		profileName = "critical"
 	case (isAuto && effectiveTier == CostTierStandard) || slices.Contains([]string{mp("M484"), mp("M724"), mp("M381"), mp("M687")}, reqEnum):
 		profileName = "standard"
@@ -2122,7 +2146,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 				}
 			}
 		}
-	} else if profileName != "critical" || prim != mp("M674") {
+	} else {
 		opA = prependRung(prim, opA)
 	}
 	return cascadeProfile{name: profileName, primaryEnum: prim, primaryAlias: canonicalAliasForEnum(prim), hardFloorPct: DefaultHardQuotaFloorPct, opARungs: opA, opCRungs: makeRungs(spec.opCCodes), scoreEligible: spec.scoreEligible}
@@ -2148,31 +2172,45 @@ func fullBucketTasks(e *cascadeEvalContext, m lsclient.ModelInfo, req CascadeReq
 }
 
 func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, primFullTasks float64, primBid string) float64 {
+	_ = primFullTasks
 	bv := e.bucketOfModel(m)
-	burnUrgency, isWTU, candBid, candFullTasks := 0.0, false, "", fullBucketTasks(e, m, req)
+	burnUrgency, isWTU, candBid := 0.0, false, ""
 	if bv != nil {
 		candBid, isWTU = bv.meta.BucketID, strings.EqualFold(bv.meta.Unit, "WTU")
 		pct := 100.0
 		if bv.quotaKnown {
 			pct = bv.quotaPct
 		}
-		remainingTasks, hours := (pct/100.0)*candFullTasks, DefaultUrgencyHorizonHours
+		// Next buckets (Pro Next, Flash Next) target 0% (hard floor 2%);
+		// Secondary Google buckets (Hydrogen, Neon) preserve a ~10% residual lead buffer behind Next.
+		effPct := pct
+		if isSecondaryGoogleBucket(candBid) {
+			effPct = max(0.0, pct-NextLeadMarginPct())
+		}
+		hours := DefaultUrgencyHorizonHours
 		if !bv.resetAt.IsZero() {
 			hours = max(0.25, min(DefaultUrgencyHorizonHours, bv.resetAt.Sub(e.now).Hours()))
 		}
-		burnUrgency = min(DefaultUrgencyCap, math.Log1p(remainingTasks/hours)) * max(0.0, min(1.0, (remainingTasks-DefaultMinReserveTasks)/DefaultMinReserveTasks))
+		pacePctPerHr := effPct / hours
+		reserveRamp := max(0.0, min(1.0, (pct-DefaultHardQuotaFloorPct)/10.0))
+		burnUrgency = min(DefaultUrgencyCap, math.Log1p(pacePctPerHr*4.0)) * reserveRamp
 	}
 	tierFitPenalty := 0.0
-	if rungIdx == 1 {
-		tierFitPenalty = 0.95
-		if isFlashTrustBucket(primBid) && isFlashTrustBucket(candBid) && !strings.EqualFold(primBid, candBid) {
-			tierFitPenalty = DefaultFlashTrustPeerPenalty
+	if rungIdx > 0 {
+		primNext := isNextModelBucket(primBid)
+		candNext := isNextModelBucket(candBid)
+		switch {
+		case primNext && !candNext:
+			tierFitPenalty = DefaultNextToSecondaryPenalty + float64(rungIdx-1)*0.25
+		case !primNext && candNext:
+			tierFitPenalty = -DefaultSecondaryToNextBonus + float64(rungIdx-1)*0.10
+		case strings.EqualFold(primBid, BucketGeminiProNext) && strings.EqualFold(candBid, BucketGeminiFlashNext):
+			tierFitPenalty = DefaultProToFlashNextPenalty
+		case strings.EqualFold(primBid, BucketGeminiFlashNext) && strings.EqualFold(candBid, BucketGeminiProNext):
+			tierFitPenalty = DefaultFlashNextToProPenalty
+		default:
+			tierFitPenalty = 0.40 + float64(rungIdx-1)*0.30
 		}
-	} else if rungIdx >= 2 {
-		tierFitPenalty = 1.60 + float64(rungIdx-2)*0.45
-	}
-	if rungIdx > 0 && primFullTasks > 0 && candFullTasks > primFullTasks {
-		tierFitPenalty += math.Log(candFullTasks / primFullTasks)
 	}
 	wtuPenalty := 0.0
 	if isWTU {
@@ -2183,7 +2221,7 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 			wtuPenalty += 0.40 * min(1.5, float64(req.EstCtxTokens)/128000.0)
 		}
 		if rungIdx > 0 {
-			wtuPenalty += 0.15
+			wtuPenalty += 0.20
 		}
 	}
 	return burnUrgency - tierFitPenalty - wtuPenalty - e.cong.Penalty(m.ModelEnum, m.Label)
@@ -2405,6 +2443,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	}
 
 	ftPair := []cascadeRung{{enum: mp("M381"), alias: "flash-next"}, {enum: mp("M674"), alias: "hydrogen-xhigh"}}
+	wtuOffloadPair := []cascadeRung{{enum: mp("M381"), alias: "flash-next"}, {enum: mp("M260"), alias: "pro-next"}, {enum: mp("M674"), alias: "hydrogen-xhigh"}}
 	if !primHardUnavailable && !primModel.Disabled && primBV != nil {
 		isNeonTeamfood := strings.Contains(strings.ToLower(primBV.meta.BucketID), "teamfood") ||
 			(InferModelCheckpoint(primModel.Label, primModel.ModelEnum, profile.primaryAlias) == "neon" && strings.EqualFold(primBV.meta.Unit, "WTU"))
@@ -2414,11 +2453,11 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if quotaLow {
 				reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, TeamfoodSoftOffloadPct())
 			}
-			if best, alias, ok := selectBestFlashTrustPair(eval, req, ftPair, true); ok {
+			if best, alias, ok := selectBestFlashTrustPair(eval, req, wtuOffloadPair, true); ok {
 				return stickDecision(eval, req, profile, best, alias, "wtu_soft_offload", true, false, fmt.Sprintf("WTU soft-offload (%s) -> %s (%s)", reason, best.Label, alias)), nil
 			}
 		}
-		if profile.name == "critical" && strings.EqualFold(profile.primaryEnum, mp("M260")) &&
+		if (profile.name == "critical" || profile.name == "complex-deep") && strings.EqualFold(profile.primaryEnum, mp("M260")) &&
 			!primBV.expired && primBV.quotaKnown && primBV.quotaPct > profile.hardFloorPct && primBV.quotaPct <= DefaultCriticalOrchestratorOffloadPct {
 			if best, alias, ok := selectBestFlashTrustPair(eval, req, ftPair, true); ok {
 				return stickDecision(eval, req, profile, best, alias, "orchestrator_offload", true, false,
@@ -2463,8 +2502,9 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		primFull := fullBucketTasks(eval, primModel, req)
 		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull, primBV.meta.BucketID)
 		visited, sameBucketSkipped := map[string]bool{primBV.meta.BucketID: true}, 0
-		primExpSoon := !primBV.resetAt.IsZero() && primBV.resetAt.Sub(eval.now).Hours() < DefaultUrgencyHorizonHours
 		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
+		primIsNext := isNextModelBucket(primBV.meta.BucketID)
+		leadMargin := NextLeadMarginPct()
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
 			cand, ok := eval.modelByEnum(rung.enum)
@@ -2476,9 +2516,29 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				continue
 			}
 			visited[candBV.meta.BucketID] = true
-			if !strings.EqualFold(candBV.meta.Family, "google") || !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, true, false) ||
-				req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) ||
-				(isFlashTrustBucket(primBV.meta.BucketID) && isFlashTrustBucket(candBV.meta.BucketID) && !primExpSoon && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct) {
+			if !strings.EqualFold(candBV.meta.Family, "google") || req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) {
+				continue
+			}
+			candIsNext := isNextModelBucket(candBV.meta.BucketID)
+			candIsSec := isSecondaryGoogleBucket(candBV.meta.BucketID)
+			// Next buckets accept promoted traffic all the way down to the 2% hard floor;
+			// Secondary buckets (Hydrogen, Neon) preserve their ~10% lead buffer during Step-7 pacing.
+			candFloor, candRequireSoft := DefaultHardQuotaFloorPct, true
+			if candIsNext {
+				candRequireSoft = false
+			} else if candIsSec {
+				candFloor, candRequireSoft = DefaultSecondaryScoreFloorPct, false
+			}
+			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false) {
+				continue
+			}
+			// Guard 1: Never let a Secondary bucket (Hydrogen/Neon) steal off a healthy Next bucket
+			// unless Secondary has strictly more remaining quota than Next + NextLeadMarginPct (~10%).
+			if primIsNext && candIsSec && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct+leadMargin {
+				continue
+			}
+			// Guard 2: Do not downgrade healthy Pro Next onto Flash Next when Pro Next has >= Flash Next %.
+			if strings.EqualFold(primBV.meta.BucketID, BucketGeminiProNext) && strings.EqualFold(candBV.meta.BucketID, BucketGeminiFlashNext) && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
 				continue
 			}
 			if s := scoreCascadeCandidate(eval, cand, max(1, idx-sameBucketSkipped), req, primFull, primBV.meta.BucketID); s > bestScore {
@@ -2765,10 +2825,25 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 	bestAlias, bestScore, found := "", -1e9, false
 	for _, r := range pair {
 		m, ok := eval.modelByEnum(r.enum)
-		if !ok || m.Disabled || !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, requireAboveSoft, false) || req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
+		if !ok || m.Disabled || req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
 			continue
 		}
-		if score := scoreCascadeCandidate(eval, m, 0, req, primFull, primBid); !found || score > bestScore {
+		candFloor, candSoft := DefaultHardQuotaFloorPct, requireAboveSoft
+		if bv := eval.bucketOfModel(m); requireAboveSoft && bv != nil {
+			if isNextModelBucket(bv.meta.BucketID) {
+				candSoft = false
+			} else if isSecondaryGoogleBucket(bv.meta.BucketID) {
+				candFloor, candSoft = DefaultSecondaryScoreFloorPct, false
+			}
+		}
+		if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, candFloor, candSoft, false) {
+			continue
+		}
+		score := scoreCascadeCandidate(eval, m, 0, req, primFull, primBid)
+		if bv := eval.bucketOfModel(m); bv != nil && isNextModelBucket(bv.meta.BucketID) {
+			score += DefaultSecondaryToNextBonus
+		}
+		if !found || score > bestScore {
 			best, bestAlias, bestScore, found = m, r.alias, score, true
 		}
 	}

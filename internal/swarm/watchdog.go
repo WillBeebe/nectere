@@ -19,12 +19,13 @@ import (
 const (
 	// defaultWatchdogSupervisorModel uses dynamic Flash Lite (with quota spillover to flash-next)
 	// for fast, ultra-low-cost ask_question interception.
-	defaultWatchdogSupervisorModel = "flash-lite"
-	defaultWitnessStallTimeout     = 45 * time.Second
-	defaultWitnessEscalateTimeout  = 90 * time.Second
-	defaultActiveStallTimeout      = 35 * time.Second
-	defaultRemoteActiveTimeout     = 25 * time.Minute // > inbound_runner.go's 20m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultWatchdogPeriodicTick    = 10 * time.Second
+	defaultWatchdogSupervisorModel  = "flash-lite"
+	defaultWitnessStallTimeout      = 45 * time.Second
+	defaultWitnessEscalateTimeout   = 90 * time.Second
+	defaultActiveStallTimeout       = 35 * time.Second
+	defaultRemoteActiveTimeout      = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
+	defaultRemoteDialingGracePeriod = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultWatchdogPeriodicTick     = 10 * time.Second
 )
 
 func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
@@ -54,6 +55,7 @@ type swarmWatchdog struct {
 	witnessEscalated  map[string]bool
 	activeRecovered   map[string]time.Time
 	activeEscalated   map[string]bool
+	peerDialingSince  map[string]time.Time
 	reconcileCooldown map[string]time.Time
 	lastPeriodicAt    time.Time
 	coordConvs        map[string]string      // swarmID -> dag-coordinator conversation ID
@@ -95,6 +97,7 @@ func newSwarmWatchdog(mgr *Manager, ls lsclient.API, pollInterval time.Duration)
 		witnessEscalated:       make(map[string]bool),
 		activeRecovered:        make(map[string]time.Time),
 		activeEscalated:        make(map[string]bool),
+		peerDialingSince:       make(map[string]time.Time),
 		reconcileCooldown:      make(map[string]time.Time),
 		coordConvs:             make(map[string]string),
 		swarmLocks:             make(map[string]*sync.Mutex),
@@ -641,7 +644,7 @@ func (w *swarmWatchdog) tick() bool {
 	for k := range allActiveLeaseKeys {
 		activeLeaseKeys[k] = true
 	}
-	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(stalledActive)
+	peerOnlineByID := w.snapshotComlinkPeerOnlineMap(stalledActive, now)
 	for _, sa := range stalledActive {
 		key := watchdogActiveTaskKey(sa.swarmID, sa.taskName, sa.generation, sa.assignee)
 		activeLeaseKeys[key] = true
@@ -875,7 +878,7 @@ func (w *swarmWatchdog) recoverStalledActiveAsync(sa stalledActiveTask) {
 	}()
 }
 
-func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActiveTask) map[string]bool {
+func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActiveTask, now time.Time) map[string]bool {
 	if w == nil || w.mgr == nil || len(stalledActive) == 0 {
 		return nil
 	}
@@ -898,6 +901,13 @@ func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActi
 		return nil
 	}
 	out := make(map[string]bool, len(snap.Peers))
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	w.mu.Lock()
+	if w.peerDialingSince == nil {
+		w.peerDialingSince = make(map[string]time.Time)
+	}
 	for _, p := range snap.Peers {
 		peerNum := strings.TrimSpace(p.PeerNumber)
 		if peerNum == "" {
@@ -905,8 +915,30 @@ func (w *swarmWatchdog) snapshotComlinkPeerOnlineMap(stalledActive []stalledActi
 		}
 		state := strings.ToLower(strings.TrimSpace(p.State))
 		online := p.Online && state != "offline" && state != "disconnected" && state != "closed"
-		out[peerNum] = online
+		if online {
+			delete(w.peerDialingSince, peerNum)
+			out[peerNum] = true
+			continue
+		}
+		// Transient Comlink E2EE redials (dialing/reconnecting/connecting) get a 45s
+		// grace window so a brief circuit blip never cancels a healthy remote worker.
+		if state == "dialing" || state == "reconnecting" || state == "connecting" {
+			firstSeen, ok := w.peerDialingSince[peerNum]
+			if !ok {
+				w.peerDialingSince[peerNum] = now
+				out[peerNum] = true
+				continue
+			}
+			if now.Sub(firstSeen) < defaultRemoteDialingGracePeriod {
+				out[peerNum] = true
+				continue
+			}
+		} else {
+			delete(w.peerDialingSince, peerNum)
+		}
+		out[peerNum] = false
 	}
+	w.mu.Unlock()
 	return out
 }
 

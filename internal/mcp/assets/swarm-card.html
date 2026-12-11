@@ -58,6 +58,14 @@
   .inspector{border-top:1px solid var(--c-bd2);background:color-mix(in srgb,var(--c-bg3) 72%,var(--c-bg2));padding:8px 14px;display:flex;flex-direction:column;gap:5px;font-size:12px}
   .inspector-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
   .inspector-purpose{color:var(--c-fg2);word-break:break-word}
+  .live-btn.is-superseded{opacity:.72;border-style:dashed;color:var(--c-fg3)}.live-btn.is-superseded:hover:not(:disabled){opacity:1;border-color:var(--c-bd1)}
+  .g-node.is-ghost{opacity:0.58}.g-node.is-ghost:is(:hover,.is-selected){opacity:.86}.g-node.is-ghost.is-dimmed{opacity:.22}
+  .g-node.is-ghost .node-bg,.node-badge-bg.is-ghost{fill:var(--c-bg1);stroke:var(--c-bd1);stroke-dasharray:4 3}
+  .g-node.is-ghost .node-accent{fill:var(--c-fg3);opacity:.55}.g-node.is-ghost .node-title{fill:var(--c-fg2);text-decoration:line-through}
+  .g-node.is-ghost .node-sub,.node-badge-txt.is-ghost{fill:var(--c-fg3)}.pill-ghost{border-style:dashed;color:var(--c-fg3);background:var(--c-bg1)}
+  .g-node[data-bucket="held"] .node-accent,.node-pause{fill:var(--c-warn)}
+  .g-node[data-bucket="held"] .node-bg{stroke:var(--color-border-warning,var(--fb-warn-bd));stroke-dasharray:3 2}
+  .step-bar .step-seg.is-held{background:color-mix(in srgb,#f59e0b 32%,var(--c-bg1));border:1px dashed #f59e0b}
 </style>
 </head>
 <body>
@@ -83,6 +91,7 @@
   let modelIconPack = "elements";
   let progressStyle = "breakout";
   let lastVpWidth = 0, isSyncing = false, liveTimer = null;
+  let myCardGen = 0, latestCardGen = 0, isSuperseded = false;
   let appHost = null;
 
   const normalizeIconPack = (raw) => {
@@ -305,113 +314,79 @@
     add("text",{class:"node-model-symbol",x:13.6,y:17.8,"text-anchor":"middle"},badge.symbol||"E");return{g,w:26,h:24};
   }
 
-  const TONE_MAP = {
-    completed: "pill-ok", accepted: "pill-ok", decided: "pill-ok",
-    active: "pill-info", reported: "pill-info", reviewed: "pill-info", open: "pill-info", working: "pill-info",
-    rejected: "pill-err", breached: "pill-err", deadlocked: "pill-err", cancelled: "pill-err", pruned: "pill-err", killed: "pill-err",
-    waiting_deps: "pill-warn", waiting_gate: "pill-warn", waiting_paths: "pill-warn", blocked: "pill-warn", incomplete: "pill-warn", expired: "pill-warn", waiting: "pill-warn"
-  };
-  const STATUS_WORDS = { accepted: "Accepted", active: "Active", reported: "In Review", reviewed: "Reviewed", waiting_deps: "Waiting deps", waiting_gate: "Waiting gate", waiting_paths: "Waiting paths", rejected: "Rejected", incomplete: "Incomplete", breached: "Breached" };
-  const statusTone = (s) => TONE_MAP[String(s || "").toLowerCase()] || "";
-
-  function taskBucket(task, hasDissent) {
-    const s = String(task && task.status || "").toLowerCase();
-    if (s === "accepted") return "done";
-    if (/^(?:skipped|superseded|bypassed)$/.test(s)) return "skipped";
-    if (hasDissent || /^(?:rejected|breached|cancelled|pruned)$/.test(s)) return "failed";
-    if (s === "active") return "running";
-    if (s === "reported" || s === "reviewed") return "review";
-    if (/^(?:waiting_deps|waiting_gate|waiting_paths|blocked|incomplete)$/.test(s)) return "blocked";
-    return "pending";
+  const GHOST_RE=/^(?:skipped|cancelled|superseded|bypassed)$/;
+  const statusTone=(s)=>{const k=String(s||"").toLowerCase();return/^(?:completed|accepted|decided)$/.test(k)?"pill-ok":/^(?:active|reported|reviewed|open|working)$/.test(k)?"pill-info":/^(?:rejected|breached|deadlocked|pruned|killed)$/.test(k)?"pill-err":GHOST_RE.test(k)?"pill-ghost":/^(?:waiting_deps|waiting_gate|waiting_paths|waiting_hold|blocked|incomplete|expired|waiting)$/.test(k)?"pill-warn":"";};
+  const statusLabel=(s)=>{const k=String(s||"").toLowerCase();return k==="waiting_hold"?"On hold":(k==="reported"?"In Review":(k?k[0].toUpperCase()+k.slice(1).replace(/_/g," "):"Pending"));};
+  const isGhostStatus=(st,eb)=>{const e=String(eb||"").toLowerCase();return e?GHOST_RE.test(e):GHOST_RE.test(String(st||"").toLowerCase());};
+  function taskBucket(task,hasDissent,eb){
+    const s=String(task&&task.status||"").toLowerCase(),e=String(eb||"").toLowerCase();
+    if(isGhostStatus(s,e))return"skipped";
+    if(s==="accepted"||e==="ok")return"done";
+    if(hasDissent||e==="failed"||/^(?:rejected|breached|pruned)$/.test(s))return"failed";
+    if(s==="waiting_hold"&&e!=="blocked")return"held";
+    if(s==="active")return"running";
+    if(s==="reported"||s==="reviewed")return"review";
+    if(e==="blocked"||/^(?:waiting_deps|waiting_gate|waiting_paths|blocked|incomplete)$/.test(s))return"blocked";
+    return"pending";
   }
-  const accordBucket = (ac) => {
-    const p = String(ac && ac.phase || "").toLowerCase();
-    return (p === "decided" || p === "resolved") ? "done" : (/^(?:deadlocked|vetoed|cancelled)$/.test(p) ? "failed" : (p === "open" ? "running" : "blocked"));
-  };
-  function formatStatusWord(status, hasDissent, isReady, assignee) {
-    const s = String(status || "").toLowerCase();
-    if (hasDissent && (s === "reported" || s === "reviewed")) return "Dissent";
-    if (!assignee && isReady) return "Ready";
-    return STATUS_WORDS[s] || (s ? s.replace(/_/g, " ") : "Pending");
+  const accordBucket=(ac)=>{const p=String(ac&&ac.phase||"").toLowerCase();return(p==="decided"||p==="resolved")?"done":(/^(?:deadlocked|vetoed|cancelled)$/.test(p)?"failed":(p==="open"?"running":"blocked"));};
+  const formatStatusWord=(st,hasD,isR,asg)=>{const s=String(st||"").toLowerCase();return(hasD&&(s==="reported"||s==="reviewed"))?"Dissent":(s==="waiting_hold"?"On hold":((!asg&&isR)?"Ready":statusLabel(s)));};
+  function formatTokens(n){const v=Number(n)||0;return v>=1e6?(v/1e6).toFixed(v>=1e7?1:2).replace(/\.0+$/,"")+"M tok":(v>=1e3?Math.round(v/1e3)+"k tok":v+" tok");}
+  function formatElapsed(snap){
+    if(!snap||!snap.created_at)return"";
+    const start=Date.parse(snap.created_at);if(!Number.isFinite(start))return"";
+    const end=String(snap.status||"").toLowerCase()==="active"?Date.now():(Date.parse(snap.updated_at||"")||Date.now());
+    const sec=Math.max(0,Math.floor((end-start)/1000)),h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60),s=sec%60;
+    return h>0?h+"h "+m+"m":(m>0?m+"m "+s+"s":s+"s");
   }
-
-  function formatTokens(n) {
-    const v = Number(n) || 0;
-    if (v >= 1e6) return (v / 1e6).toFixed(v >= 1e7 ? 1 : 2).replace(/\.0+$/, "") + "M tok";
-    if (v >= 1e3) return Math.round(v / 1e3) + "k tok";
-    return v + " tok";
-  }
-
-  function formatElapsed(snap) {
-    if (!snap || !snap.created_at) return "";
-    const start = Date.parse(snap.created_at);
-    if (!Number.isFinite(start)) return "";
-    const isAct = String(snap.status || "").toLowerCase() === "active";
-    const end = isAct ? Date.now() : (Date.parse(snap.updated_at || "") || Date.now());
-    const sec = Math.max(0, Math.floor((end - start) / 1000));
-    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-    if (h > 0) return h + "h " + m + "m";
-    if (m > 0) return m + "m " + s + "s";
-    return s + "s";
-  }
-
-  function normalizeSwarmPayload(sc) {
-    if (!sc || typeof sc !== "object") return null;
-    if (sc.swarm && typeof sc.swarm === "object") {
-      const d = sc.discovery || {};
-      const pick = (a, b) => Array.isArray(a) ? a : (Array.isArray(b) ? b : []);
-      const peers = Array.isArray(sc.workspace_peers) ? sc.workspace_peers.length : 0;
-      return {
-        snap: sc.swarm, readyTasks: Array.isArray(sc.ready_tasks) ? sc.ready_tasks : [], discovery: sc.discovery || null,
-        totalTokens: Number(sc.total_tokens) || 0, peerSwarms: peers,
-        reclaimable: pick(sc.reclaimable_tasks, d.reclaimable), depsMismatch: pick(sc.dependencies_mismatch, d.dependencies_mismatch), gatesMismatch: pick(sc.gates_mismatch, d.gates_mismatch)
-      };
+  function normalizeSwarmPayload(sc){
+    if(!sc||typeof sc!=="object")return null;
+    if(sc.swarm&&typeof sc.swarm==="object"){
+      const d=sc.discovery||{},pick=(a,b)=>Array.isArray(a)?a:(Array.isArray(b)?b:[]);
+      const es=(sc.effective_stats&&typeof sc.effective_stats==="object")?sc.effective_stats:(sc.swarm.effective_stats&&typeof sc.swarm.effective_stats==="object"?sc.swarm.effective_stats:null);
+      return{snap:sc.swarm,readyTasks:Array.isArray(sc.ready_tasks)?sc.ready_tasks:[],discovery:sc.discovery||null,effStats:es,totalTokens:Number(sc.total_tokens)||0,peerSwarms:Array.isArray(sc.workspace_peers)?sc.workspace_peers.length:0,reclaimable:pick(sc.reclaimable_tasks,d.reclaimable),depsMismatch:pick(sc.dependencies_mismatch,d.dependencies_mismatch),gatesMismatch:pick(sc.gates_mismatch,d.gates_mismatch)};
     }
-    return (sc.swarm_id || sc.tasks || sc.members) ? { snap: sc, readyTasks: [], discovery: null, totalTokens: 0, peerSwarms: 0, reclaimable: [], depsMismatch: [], gatesMismatch: [] } : null;
+    return(sc.swarm_id||sc.tasks||sc.members)?{snap:sc,readyTasks:[],discovery:null,effStats:sc.effective_stats&&typeof sc.effective_stats==="object"?sc.effective_stats:null,totalTokens:0,peerSwarms:0,reclaimable:[],depsMismatch:[],gatesMismatch:[]}:null;
   }
-
-  function currentSwarmID(res, inp) {
-    const tr = res !== undefined ? res : (appHost && appHost.getLastToolResult());
-    const ti = inp !== undefined ? inp : (appHost && appHost.getLastToolInput());
-    const norm = normalizeSwarmPayload(tr && tr.structuredContent);
-    return (norm && norm.snap && norm.snap.swarm_id) || (ti && ti.swarm_id) || "";
-  }
-
-  function extractTaskDeps(task, taskById) {
-    const out = [], seen = new Map();
-    const record = (rawName, rawOutcome) => {
-      const name = String(rawName || "").trim(), outcome = String(rawOutcome || "").trim().toLowerCase();
-      if (!name) return;
-      if (seen.has(name)) { const ex = seen.get(name); if (!ex.outcome && outcome) ex.outcome = outcome; return; }
-      const item = { name, outcome }; seen.set(name, item); out.push(item);
-    };
-    for (const d of (task && task.pending_deps) || []) if (d) record(d.task_name || d.name || d.input, d.outcome);
-    for (const d of (task && task.depends_on) || []) if (d) typeof d === "string" ? record(d, "") : record(d.task_name || d.name || d.input, d.outcome);
-    for (const d of (task && task.pinned_deps) || []) {
-      if (!d) continue;
-      const idMatch = (d.TaskID && taskById.get(d.TaskID)) || (d.task_id && taskById.get(d.task_id)) || "";
-      record(idMatch || d.task_name || d.Input || d.input, d.Outcome || d.outcome);
+  function computeEffectiveStats(norm){
+    const snap=norm.snap||{},tm=snap.tasks&&typeof snap.tasks==="object"?snap.tasks:{},ord=orderedKeys(tm,snap.task_order);
+    const eff=norm.effStats&&typeof norm.effStats==="object"?norm.effStats:null,allB=eff&&eff.all_task_buckets&&typeof eff.all_task_buckets==="object"?eff.all_task_buckets:null;
+    let lAcc=0,lAct=0,lBlk=0,lFail=0,lIss=0,lHeld=0,lSkip=0,lEff=0,firstOwner="";
+    const stepItems=[];
+    for(const name of ord){
+      const t=tm[name],s=String(t&&t.status||"").toLowerCase(),eb=allB&&allB[name]?String(allB[name]).toLowerCase():"";
+      const b=taskBucket(t,(Array.isArray(t&&t.reviews)?t.reviews:[]).some((r)=>r&&r.dissent),eb);
+      if(b==="skipped"){lSkip++;continue;}
+      lEff++;
+      if(b==="done")lAcc++;
+      else if(b==="running"||b==="review"){lAct++;if(!firstOwner&&t&&t.assignee)firstOwner=t.assignee;}
+      else if(b==="held")lHeld++;
+      else if(b==="blocked"){lBlk++;if(s==="blocked"||s==="incomplete"||eb==="blocked")lIss++;}
+      else if(b==="failed"){lFail++;lIss++;}
+      const stCls=b==="done"?"is-done":(b==="running"||b==="review"?"is-running":(b==="held"?"is-held":(b==="blocked"?"is-blocked":(b==="failed"?"is-failed":""))));
+      const k="task:"+name;
+      stepItems.push({cls:stCls,key:k,selected:selectedKey===k,title:(humanizeTaskTitle(name)||name)+(t&&t.assignee?" · @"+t.assignee:"")+" ("+(b==="held"?"On hold":(t&&t.status||"pending"))+")"});
     }
+    const num=(v,fb)=>(typeof v==="number"&&Number.isFinite(v)&&v>=0)?Math.floor(v):fb;
+    const rawSkip=eff?(eff.skipped!=null?eff.skipped:eff.ghost_count):null;
+    return{taskOrder:ord,accepted:eff?num(eff.accepted,lAcc):lAcc,effectiveTotal:eff?num(eff.effective_total,lEff):lEff,active:eff?num(eff.active,lAct):lAct,skipped:eff?num(rawSkip,lSkip):lSkip,failed:eff?num(eff.failed,lFail):lFail,blocked:eff?num(eff.blocked,lBlk):lBlk,issueCount:eff?num(eff.issue_count,lIss):lIss,held:eff?num(eff.held,lHeld):lHeld,firstOwner,stepItems};
+  }
+  function currentSwarmID(res,inp){const tr=res!==undefined?res:(appHost&&appHost.getLastToolResult()),ti=inp!==undefined?inp:(appHost&&appHost.getLastToolInput()),norm=normalizeSwarmPayload(tr&&tr.structuredContent);return(norm&&norm.snap&&norm.snap.swarm_id)||(ti&&ti.swarm_id)||"";}
+  function extractTaskDeps(task,taskById){
+    const out=[],seen=new Map(),rec=(rn,ro)=>{const n=String(rn||"").trim(),o=String(ro||"").trim().toLowerCase();if(!n)return;if(seen.has(n)){const ex=seen.get(n);if(!ex.outcome&&o)ex.outcome=o;return;}const it={name:n,outcome:o};seen.set(n,it);out.push(it);};
+    for(const d of(task&&task.pending_deps)||[])if(d)rec(d.task_name||d.name||d.input,d.outcome);
+    for(const d of(task&&task.depends_on)||[])if(d)typeof d==="string"?rec(d,""):rec(d.task_name||d.name||d.input,d.outcome);
+    for(const d of(task&&task.pinned_deps)||[])if(d)rec((d.TaskID&&taskById.get(d.TaskID))||(d.task_id&&taskById.get(d.task_id))||d.task_name||d.Input||d.input,d.Outcome||d.outcome);
     return out;
   }
-
-  function buildWitnessPips(task) {
-    const byName = new Map();
-    for (const r of (Array.isArray(task && task.reviews) ? task.reviews : [])) if (r && r.witness) byName.set(r.witness, r.dissent ? "dissent" : "approved");
-    const pips = [], seen = new Set();
-    for (const w of (Array.isArray(task && task.required_witnesses) ? task.required_witnesses : [])) {
-      if (w && !seen.has(w)) { seen.add(w); pips.push({ name: w, state: byName.get(w) || "pending" }); }
-    }
-    for (const [w, st] of byName.entries()) if (!seen.has(w)) { seen.add(w); pips.push({ name: w, state: st }); }
+  function buildWitnessPips(task){
+    const byName=new Map(),pips=[],seen=new Set();
+    for(const r of(Array.isArray(task&&task.reviews)?task.reviews:[]))if(r&&r.witness)byName.set(r.witness,r.dissent?"dissent":"approved");
+    for(const w of(Array.isArray(task&&task.required_witnesses)?task.required_witnesses:[]))if(w&&!seen.has(w)){seen.add(w);pips.push({name:w,state:byName.get(w)||"pending"});}
+    for(const[w,st]of byName.entries())if(!seen.has(w)){seen.add(w);pips.push({name:w,state:st});}
     return pips;
   }
-
-  function compactHostLabel(member, task) {
-    const hl = (member && member.host_label) || "";
-    const peer = (member && member.comlink_peer) || (task && task.comlink_peer) || "";
-    const transport = (member && member.transport) || (task && task.transport) || "";
-    return hl || (peer ? shortHex(peer, 10) : (transport === "comlink" ? "comlink" : ""));
-  }
+  const compactHostLabel=(m,t)=>(m&&m.host_label)||(((m&&m.comlink_peer)||(t&&t.comlink_peer))?shortHex((m&&m.comlink_peer)||(t&&t.comlink_peer),10):(((m&&m.transport)||(t&&t.transport))==="comlink"?"comlink":""));
 
   const orderedKeys = (mapObj, orderArr) => (Array.isArray(orderArr) && orderArr.length > 0) ? orderArr.filter((k) => mapObj[k]) : Object.keys(mapObj);
 
@@ -429,20 +404,15 @@
     const nodes = [], edges = [], nodeByKey = new Map();
     const addNode = (n) => { nodes.push(n); nodeByKey.set(n.key, n); };
 
-    if (taskOrder.length > 0 || accordOrder.length > 0) {
-      for (const name of taskOrder) {
-        const t = tasksMap[name]; if (!t) continue;
-        const hasDissent = (Array.isArray(t.reviews) ? t.reviews : []).some((r) => r && r.dissent);
-        const bucket = taskBucket(t, hasDissent);
-        const mem = t.assignee && members[t.assignee] ? members[t.assignee] : null;
-        const genNum = t.generation || 0;
-        const subText = t.assignee ? ("@" + t.assignee) : formatStatusWord(t.status, hasDissent, readySet.has(name), t.assignee);
-        const rawName = t.name || name;
-        addNode({
-          key: "task:" + name, kind: "task", id: name, shape: "rect", title: humanizeTaskTitle(rawName), rawName, subtitle: subText,
-          bucket, pips: buildWitnessPips(t), hostTag: compactHostLabel(mem, t), genTag: genNum > 1 ? "g" + genNum : "",
-          isRetry: genNum > 1, childSwarm: t.delegated_child_swarm_id || "", raw: t, member: mem
-        });
+    if(taskOrder.length>0||accordOrder.length>0){
+      const allB=norm.effStats&&norm.effStats.all_task_buckets&&typeof norm.effStats.all_task_buckets==="object"?norm.effStats.all_task_buckets:null;
+      for(const name of taskOrder){
+        const t=tasksMap[name];if(!t)continue;
+        const hasD=(Array.isArray(t.reviews)?t.reviews:[]).some((r)=>r&&r.dissent),eb=allB&&allB[name]?String(allB[name]).toLowerCase():"",st=String(t.status||"").toLowerCase();
+        const bucket=taskBucket(t,hasD,eb),isGhost=bucket==="skipped",isHeld=bucket==="held",ghostKey=isGhost?(GHOST_RE.test(eb)?eb:st):"",ghostBadge=isGhost?statusLabel(ghostKey):"";
+        const mem=t.assignee&&members[t.assignee]?members[t.assignee]:null,genNum=t.generation||0,rawName=t.name||name;
+        const subText=t.assignee?("@"+t.assignee):(isGhost?ghostBadge:formatStatusWord(t.status,hasD,readySet.has(name),t.assignee));
+        addNode({key:"task:"+name,kind:"task",id:name,shape:"rect",title:humanizeTaskTitle(rawName),rawName,subtitle:subText,bucket,isGhost,ghostKey,ghostBadge,isHeld,pips:buildWitnessPips(t),hostTag:compactHostLabel(mem,t),genTag:genNum>1?"g"+genNum:"",isRetry:genNum>1,childSwarm:t.delegated_child_swarm_id||"",raw:t,member:mem});
       }
       for (const gid of accordOrder) {
         const ac = accordsMap[gid]; if (!ac) continue;
@@ -502,111 +472,54 @@
     return { nodes, edges, nodeByKey, snap, norm };
   }
 
-  function computeLayers(nodes, edges) {
-    const byKey = new Map(nodes.map((n) => [n.key, n])), parents = new Map(nodes.map((n) => [n.key, []]));
-    for (const e of edges) if (byKey.has(e.from) && byKey.has(e.to) && e.from !== e.to) {
-      const list = parents.get(e.to); if (!list.includes(e.from)) list.push(e.from);
-    }
-    const memo = new Map();
-    const depthOf = (key, seen) => {
-      if (memo.has(key)) return memo.get(key);
-      if (seen.has(key)) return 0;
-      seen.add(key);
-      let d = 0;
-      for (const p of (parents.get(key) || [])) d = Math.max(d, depthOf(p, seen) + 1);
-      seen.delete(key); memo.set(key, d);
-      return d;
-    };
-    const byDepth = new Map(); let maxD = 0;
-    for (const n of nodes) {
-      const d = depthOf(n.key, new Set());
-      if (d > maxD) maxD = d;
-      if (!byDepth.has(d)) byDepth.set(d, []);
-      byDepth.get(d).push(n);
-    }
-    const layers = [];
-    for (let d = 0; d <= maxD; d++) if (byDepth.has(d)) layers.push(byDepth.get(d));
+  function computeLayers(nodes,edges){
+    const byK=new Map(nodes.map((n)=>[n.key,n])),par=new Map(nodes.map((n)=>[n.key,[]])),memo=new Map(),byD=new Map(),layers=[];
+    for(const e of edges)if(byK.has(e.from)&&byK.has(e.to)&&e.from!==e.to){const l=par.get(e.to);if(!l.includes(e.from))l.push(e.from);}
+    const depthOf=(k,seen)=>{if(memo.has(k))return memo.get(k);if(seen.has(k))return 0;seen.add(k);let d=0;for(const p of par.get(k)||[])d=Math.max(d,depthOf(p,seen)+1);seen.delete(k);memo.set(k,d);return d;};
+    let maxD=0;
+    for(const n of nodes){const d=depthOf(n.key,new Set());if(d>maxD)maxD=d;if(!byD.has(d))byD.set(d,[]);byD.get(d).push(n);}
+    for(let d=0;d<=maxD;d++)if(byD.has(d))layers.push(byD.get(d));
     return layers;
   }
-
-  function layoutGraph(nodes, edges, orientation, availW) {
-    const layers = computeLayers(nodes, edges), pos = new Map();
-    if (nodes.length === 0) return { pos, width: 320, height: 120 };
-    const padX = 16, padY = 16, nodeH = 58;
-    if (orientation === "LR") {
-      const colW = 198, gapX = 44, gapY = 12;
-      const maxColH = Math.max(...layers.map((l) => l.length * nodeH + Math.max(0, l.length - 1) * gapY));
-      let curX = padX;
-      for (const layer of layers) {
-        const colH = layer.length * nodeH + Math.max(0, layer.length - 1) * gapY;
-        let curY = padY + Math.floor((maxColH - colH) / 2);
-        for (const n of layer) { pos.set(n.key, { x: curX, y: curY, w: colW, h: nodeH }); curY += nodeH + gapY; }
-        curX += colW + gapX;
+  function layoutGraph(nodes,edges,orient,availW){
+    const layers=computeLayers(nodes,edges),pos=new Map();if(!nodes.length)return{pos,width:320,height:120};
+    const padX=16,padY=16,nodeH=58;
+    if(orient==="LR"){
+      const colW=198,gapX=44,gapY=12,maxH=Math.max(...layers.map((l)=>l.length*nodeH+Math.max(0,l.length-1)*gapY));
+      let cx=padX;
+      for(const l of layers){let cy=padY+Math.floor((maxH-(l.length*nodeH+Math.max(0,l.length-1)*gapY))/2);for(const n of l){pos.set(n.key,{x:cx,y:cy,w:colW,h:nodeH});cy+=nodeH+gapY;}cx+=colW+gapX;}
+      return{pos,width:Math.max(320,cx-gapX+padX),height:Math.max(120,maxH+padY*2)};
+    }
+    const W=Math.max(320,Math.floor(availW||620)),gapX=12,gapY=34,subGap=12,maxR=W<420?1:W<620?2:W<860?3:4;
+    let cy=padY;
+    for(let li=0;li<layers.length;li++){
+      const l=layers[li],rows=[];for(let i=0;i<l.length;i+=maxR)rows.push(l.slice(i,i+maxR));
+      for(let ri=0;ri<rows.length;ri++){
+        const r=rows[ri],m=r.length,nw=Math.min(m===1?Math.min(280,W-padX*2):210,Math.max(174,Math.floor((W-padX*2-gapX*(m-1))/m)));
+        let cx=Math.max(padX,Math.floor((W-(m*nw+(m-1)*gapX))/2));
+        for(const n of r){pos.set(n.key,{x:cx,y:cy,w:nw,h:nodeH});cx+=nw+gapX;}
+        cy+=nodeH+(ri<rows.length-1?subGap:0);
       }
-      return { pos, width: Math.max(320, curX - gapX + padX), height: Math.max(120, maxColH + padY * 2) };
+      if(li<layers.length-1)cy+=gapY;
     }
-    const W = Math.max(320, Math.floor(availW || 620)), gapX = 12, gapY = 34, subRowGap = 12;
-    const maxPerRow = W < 420 ? 1 : W < 620 ? 2 : W < 860 ? 3 : 4;
-    let curY = padY;
-    for (let li = 0; li < layers.length; li++) {
-      const layer = layers[li], rows = [];
-      for (let i = 0; i < layer.length; i += maxPerRow) rows.push(layer.slice(i, i + maxPerRow));
-      for (let ri = 0; ri < rows.length; ri++) {
-        const row = rows[ri], m = row.length;
-        const capW = m === 1 ? Math.min(280, W - padX * 2) : 210;
-        const nw = Math.min(capW, Math.max(174, Math.floor((W - padX * 2 - gapX * (m - 1)) / m)));
-        let curX = Math.max(padX, Math.floor((W - (m * nw + (m - 1) * gapX)) / 2));
-        for (const n of row) { pos.set(n.key, { x: curX, y: curY, w: nw, h: nodeH }); curX += nw + gapX; }
-        curY += nodeH + (ri < rows.length - 1 ? subRowGap : 0);
-      }
-      if (li < layers.length - 1) curY += gapY;
-    }
-    let minX = Infinity, maxX = 0;
-    for (const p of pos.values()) { if (p.x < minX) minX = p.x; if (p.x + p.w > maxX) maxX = p.x + p.w; }
-    if (Number.isFinite(minX) && minX > padX) { const s = minX - padX; for (const p of pos.values()) p.x -= s; maxX -= s; }
-    return { pos, width: Math.max(320, maxX + padX), height: Math.max(120, curY + padY) };
+    let minX=Infinity,maxX=0;for(const p of pos.values()){if(p.x<minX)minX=p.x;if(p.x+p.w>maxX)maxX=p.x+p.w;}
+    if(Number.isFinite(minX)&&minX>padX){const s=minX-padX;for(const p of pos.values())p.x-=s;maxX-=s;}
+    return{pos,width:Math.max(320,maxX+padX),height:Math.max(120,cy+padY)};
   }
-
-  function collectChain(anchorKey, edges) {
-    const activeNodes = new Set([anchorKey]), activeEdges = new Set(), up = new Map(), down = new Map();
-    for (const e of edges) {
-      if (!up.has(e.to)) up.set(e.to, []); if (!down.has(e.from)) down.set(e.from, []);
-      up.get(e.to).push(e); down.get(e.from).push(e);
-    }
-    for (const [adj, field] of [[up, "from"], [down, "to"]]) {
-      const q = [anchorKey], seen = new Set([anchorKey]);
-      while (q.length > 0) for (const e of (adj.get(q.shift()) || [])) {
-        activeEdges.add(e.key); activeNodes.add(e[field]);
-        if (!seen.has(e[field])) { seen.add(e[field]); q.push(e[field]); }
-      }
-    }
-    return { activeNodes, activeEdges };
+  function collectChain(anchorKey,edges){
+    const activeNodes=new Set([anchorKey]),activeEdges=new Set(),up=new Map(),down=new Map();
+    for(const e of edges){if(!up.has(e.to))up.set(e.to,[]);if(!down.has(e.from))down.set(e.from,[]);up.get(e.to).push(e);down.get(e.from).push(e);}
+    for(const[adj,f]of[[up,"from"],[down,"to"]]){const q=[anchorKey],seen=new Set([anchorKey]);while(q.length)for(const e of adj.get(q.shift())||[]){activeEdges.add(e.key);activeNodes.add(e[f]);if(!seen.has(e[f])){seen.add(e[f]);q.push(e[f]);}}}
+    return{activeNodes,activeEdges};
   }
-
-  const hexPoints = (w, h) => "11,0 " + (w - 11) + ",0 " + w + "," + (h / 2) + " " + (w - 11) + "," + h + " 11," + h + " 0," + (h / 2);
-
-  function svgEl(tag, attrs, txt) {
-    const el = document.createElementNS(SVG_NS, tag);
-    if (attrs) for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) el.setAttribute(k, String(v));
-    if (txt !== undefined) el.textContent = txt;
-    return el;
-  }
-
-  function applyGraphHighlights(svg, model) {
-    if (!svg || !model) return;
-    const anchor = (hoveredKey && model.nodeByKey.has(hoveredKey)) ? hoveredKey : ((selectedKey && model.nodeByKey.has(selectedKey)) ? selectedKey : "");
-    const chain = anchor ? collectChain(anchor, model.edges) : null;
-    svg.querySelectorAll("[data-key]").forEach((el) => {
-      const k = el.getAttribute("data-key") || "";
-      el.classList.toggle("is-selected", k === selectedKey);
-      el.classList.toggle("is-dimmed", Boolean(chain && !chain.activeNodes.has(k)));
-    });
-    svg.querySelectorAll("[data-edge-key]").forEach((el) => {
-      const k = el.getAttribute("data-edge-key") || "";
-      el.classList.toggle("is-highlighted", Boolean(chain && chain.activeEdges.has(k)));
-      el.classList.toggle("is-dimmed", Boolean(chain && !chain.activeEdges.has(k)));
-    });
-    svg.querySelectorAll("[data-edge-lbl-key]").forEach((el) => el.classList.toggle("is-dimmed", Boolean(chain && !chain.activeEdges.has(el.getAttribute("data-edge-lbl-key") || ""))));
+  const hexPoints=(w,h)=>"11,0 "+(w-11)+",0 "+w+","+(h/2)+" "+(w-11)+","+h+" 11,"+h+" 0,"+(h/2);
+  function svgEl(tag,attrs,txt){const el=document.createElementNS(SVG_NS,tag);if(attrs)for(const[k,v]of Object.entries(attrs))if(v!==undefined&&v!==null)el.setAttribute(k,String(v));if(txt!==undefined)el.textContent=txt;return el;}
+  function applyGraphHighlights(svg,model){
+    if(!svg||!model)return;
+    const anchor=(hoveredKey&&model.nodeByKey.has(hoveredKey))?hoveredKey:((selectedKey&&model.nodeByKey.has(selectedKey))?selectedKey:""),chain=anchor?collectChain(anchor,model.edges):null;
+    svg.querySelectorAll("[data-key]").forEach((el)=>{const k=el.getAttribute("data-key")||"";el.classList.toggle("is-selected",k===selectedKey);el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeNodes.has(k)));});
+    svg.querySelectorAll("[data-edge-key]").forEach((el)=>{const k=el.getAttribute("data-edge-key")||"";el.classList.toggle("is-highlighted",Boolean(chain&&chain.activeEdges.has(k)));el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeEdges.has(k)));});
+    svg.querySelectorAll("[data-edge-lbl-key]").forEach((el)=>el.classList.toggle("is-dimmed",Boolean(chain&&!chain.activeEdges.has(el.getAttribute("data-edge-lbl-key")||""))));
   }
 
   function renderSVGInto(viewportEl, model) {
@@ -653,29 +566,24 @@
       }
     }
 
-    for (const n of model.nodes) {
-      const box = lay.pos.get(n.key); if (!box) continue;
-      const g = svgEl("g", { class: "g-node", role: "button", tabindex: "0", "data-key": n.key, "data-kind": n.kind, "data-bucket": n.bucket, "data-accord": n.accordType || "", transform: "translate(" + box.x + "," + box.y + ")", "aria-label": n.title + " — " + n.subtitle });
-      g.appendChild(svgEl("title", {}, (n.rawName || n.title) + " — " + n.subtitle + (n.hostTag ? " (" + n.hostTag + ")" : "")));
-      if (n.shape === "hex") g.appendChild(svgEl("polygon", { class: "node-bg", points: hexPoints(box.w, box.h) }));
-      else g.append(svgEl("rect", { class: "node-bg", width: box.w, height: box.h, rx: 8 }), svgEl("rect", { class: "node-accent", x: 0, y: 0, width: 3.5, height: box.h, rx: 2 }));
-
-      const leftPad = n.shape === "hex" ? 16 : 12;
-      const showDot = n.bucket === "running" || n.bucket === "review" || n.bucket === "failed" || n.bucket === "blocked";
-      if (showDot) g.appendChild(svgEl("circle", { class: "node-dot", cx: leftPad + 3, cy: 19, r: 3.2 }));
-      const titleX = showDot ? leftPad + 11 : leftPad;
-      const reservedTopRight = n.shape === "hex" ? 16 : 10;
-      g.appendChild(svgEl("text", { class: "node-title", x: titleX, y: 23 }, trimText(n.title, Math.max(10, Math.floor(Math.max(70, box.w - titleX - reservedTopRight) / 6.9)))));
-
-      let reservedBotRight = n.shape === "hex" ? 14 : 8;
-      const rightTag = n.hostTag ? ("☁ " + trimText(n.hostTag, 8)) : (n.isRetry ? n.genTag : (n.childSwarm ? "↳ sub" : ""));
-      if (rightTag) {
-        const tagW = Math.min(78, Math.max(30, Math.round(rightTag.length * 6.8 + 10))), tx = box.w - reservedBotRight - tagW, warn = n.isRetry && !n.hostTag ? " is-warn" : "";
-        g.append(
-          svgEl("rect", { class: "node-badge-bg" + warn, x: tx, y: 33, width: tagW, height: 17, rx: 4 }),
-          svgEl("text", { class: "node-badge-txt" + warn, x: tx + tagW / 2, y: 45, "text-anchor": "middle" }, rightTag)
-        );
-        reservedBotRight += tagW + 6;
+    for(const n of model.nodes){
+      const box=lay.pos.get(n.key);if(!box)continue;
+      const lblSub=n.isGhost?n.ghostBadge:(n.isHeld?"On hold":n.subtitle);
+      const g=svgEl("g",{class:"g-node"+(n.isGhost?" is-ghost":(n.isHeld?" is-held":"")),role:"button",tabindex:"0","data-key":n.key,"data-kind":n.kind,"data-bucket":n.bucket,"data-status":n.ghostKey||(n.isHeld?"waiting_hold":""),"data-ghost":n.isGhost?"true":"","data-accord":n.accordType||"",transform:"translate("+box.x+","+box.y+")","aria-label":n.title+" — "+lblSub});
+      g.appendChild(svgEl("title",{},(n.rawName||n.title)+" — "+lblSub+(n.hostTag?" ("+n.hostTag+")":"")));
+      if(n.shape==="hex")g.appendChild(svgEl("polygon",{class:"node-bg",points:hexPoints(box.w,box.h)}));
+      else g.append(svgEl("rect",{class:"node-bg",width:box.w,height:box.h,rx:8}),svgEl("rect",{class:"node-accent",x:0,y:0,width:3.5,height:box.h,rx:2}));
+      const leftPad=n.shape==="hex"?16:12,showDot=n.bucket==="running"||n.bucket==="review"||n.bucket==="failed"||n.bucket==="blocked";
+      if(n.isHeld)g.appendChild(svgEl("path",{class:"node-pause",d:"M"+leftPad+",14.5h2.4v8.5H"+leftPad+"zM"+(leftPad+4.2)+",14.5h2.4v8.5h-2.4z"}));
+      else if(showDot)g.appendChild(svgEl("circle",{class:"node-dot",cx:leftPad+3,cy:19,r:3.2}));
+      const titleX=(showDot||n.isHeld)?leftPad+11:leftPad,reservedTopRight=n.shape==="hex"?16:10;
+      g.appendChild(svgEl("text",{class:"node-title",x:titleX,y:23},trimText(n.title,Math.max(10,Math.floor(Math.max(70,box.w-titleX-reservedTopRight)/6.9)))));
+      let reservedBotRight=n.shape==="hex"?14:8;
+      const rightTag=n.isGhost?n.ghostBadge:(n.isHeld?"⏸ On hold":(n.hostTag?("☁ "+trimText(n.hostTag,8)):(n.isRetry?n.genTag:(n.childSwarm?"↳ sub":""))));
+      if(rightTag){
+        const tagW=Math.min(84,Math.max(30,Math.round(rightTag.length*6.8+10))),tx=box.w-reservedBotRight-tagW,bCls=n.isGhost?" is-ghost":((n.isHeld||(n.isRetry&&!n.hostTag))?" is-warn":"");
+        g.append(svgEl("rect",{class:"node-badge-bg"+bCls,x:tx,y:33,width:tagW,height:17,rx:4}),svgEl("text",{class:"node-badge-txt"+bCls,x:tx+tagW/2,y:45,"text-anchor":"middle"},rightTag));
+        reservedBotRight+=tagW+6;
       }
       if (n.shape === "rect") {
         const rendered = renderModelBadgeSVG(resolveModelBadge(n.member || n.raw, modelIconPack));
@@ -730,33 +638,32 @@
     const btn = appHost && appHost.contentEl.querySelector('[data-act="live-refresh"]');
     if (!btn) return;
     const isAct = btn.getAttribute("data-active") === "true";
+    const isSup = isSuperseded || btn.getAttribute("data-superseded") === "true";
     btn.disabled = isSyncing;
-    btn.innerHTML = '<span class="live-dot ' + (isSyncing ? "is-syncing" : (isAct ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isAct ? "Live" : "Synced"));
+    btn.innerHTML = '<span class="live-dot ' + (isSyncing ? "is-syncing" : (isAct && !isSup ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSup ? "Superseded" : (isAct ? "Live" : "Synced")));
   }
 
-  function renderInspectorHTML(model) {
-    if (!selectedKey || !model || !model.nodeByKey.has(selectedKey)) return "";
-    const n = model.nodeByKey.get(selectedKey), canAttach = appHost && appHost.canAttach();
-    let html = '<div class="inspector"><div class="inspector-top"><div class="meta-row"><strong class="mono">' + esc(n.rawName || n.title) + "</strong>";
-    if (n.kind === "task" && n.raw) {
-      html += pillHTML(n.raw.status, statusTone(n.raw.status));
-      if (n.raw.assignee) html += pillHTML("@" + n.raw.assignee);
-      const tb = resolveModelBadge(n.member || n.raw, modelIconPack); if (tb.fullLabel) html += pillHTML(tb.fullLabel);
-      if (n.hostTag) html += pillHTML("Cloudtop: " + n.hostTag, "pill-info");
-      if (n.pips && n.pips.length > 0) {
-        html += '<span class="meta-row" title="Witness reviews">' + n.pips.map((p) => '<span class="wit-pip" data-verdict="' + esc(p.state) + '" title="@' + esc(p.name) + ": " + esc(p.state) + '"></span>').join("") + "</span>";
-      }
-    } else if (n.kind === "accord" && n.raw) {
-      html += pillHTML(n.raw.privacy || "public", n.accordType === "sealed" ? "pill-sealed" : "") + pillHTML(n.raw.phase || "open", statusTone(n.raw.phase));
-    } else if (n.raw) {
-      html += pillHTML(n.raw.state || "active", statusTone(n.raw.state));
-      const mb = resolveModelBadge(n.member || n.raw, modelIconPack); if (mb.fullLabel) html += pillHTML(mb.fullLabel);
-      if (n.hostTag) html += pillHTML("Cloudtop: " + n.hostTag, "pill-info");
+  function renderInspectorHTML(model){
+    if(!selectedKey||!model||!model.nodeByKey.has(selectedKey))return"";
+    const n=model.nodeByKey.get(selectedKey),canAttach=appHost&&appHost.canAttach();
+    let html='<div class="inspector"><div class="inspector-top"><div class="meta-row"><strong class="mono">'+esc(n.rawName||n.title)+"</strong>";
+    if(n.kind==="task"&&n.raw){
+      html+=n.isGhost?pillHTML(n.ghostBadge,"pill-ghost"):(n.isHeld?pillHTML("⏸ On hold","pill-warn"):pillHTML(n.raw.status,statusTone(n.raw.status)));
+      if(n.raw.assignee)html+=pillHTML("@"+n.raw.assignee);
+      const tb=resolveModelBadge(n.member||n.raw,modelIconPack);if(tb.fullLabel)html+=pillHTML(tb.fullLabel);
+      if(n.hostTag)html+=pillHTML("Cloudtop: "+n.hostTag,"pill-info");
+      if(n.pips&&n.pips.length>0)html+='<span class="meta-row" title="Witness reviews">'+n.pips.map((p)=>'<span class="wit-pip" data-verdict="'+esc(p.state)+'" title="@'+esc(p.name)+": "+esc(p.state)+'"></span>').join("")+"</span>";
+    }else if(n.kind==="accord"&&n.raw){
+      html+=pillHTML(n.raw.privacy||"public",n.accordType==="sealed"?"pill-sealed":"")+pillHTML(n.raw.phase||"open",statusTone(n.raw.phase));
+    }else if(n.raw){
+      html+=pillHTML(n.raw.state||"active",statusTone(n.raw.state));
+      const mb=resolveModelBadge(n.member||n.raw,modelIconPack);if(mb.fullLabel)html+=pillHTML(mb.fullLabel);
+      if(n.hostTag)html+=pillHTML("Cloudtop: "+n.hostTag,"pill-info");
     }
-    html += '</div><div class="btn-group">' + (canAttach ? '<button type="button" class="mini-btn" data-act="attach-node" title="Attach this node to your chat prompt for steering">Attach node</button>' : "") + '<button type="button" class="mini-btn ghost-btn" data-act="clear-select" aria-label="Close">✕</button></div></div>';
-    if (n.raw && n.raw.purpose) html += '<div class="inspector-purpose">' + esc(trimText(n.raw.purpose, 200)) + "</div>";
-    if (n.kind === "task" && n.raw && n.raw.report_summary) html += '<div class="inspector-purpose"><strong>Report:</strong> ' + esc(trimText(n.raw.report_summary, 180)) + "</div>";
-    return html + "</div>";
+    html+='</div><div class="btn-group">'+(canAttach?'<button type="button" class="mini-btn" data-act="attach-node" title="Attach this node to your chat prompt for steering">Attach node</button>':"")+'<button type="button" class="mini-btn ghost-btn" data-act="clear-select" aria-label="Close">✕</button></div></div>';
+    if(n.raw&&n.raw.purpose)html+='<div class="inspector-purpose">'+esc(trimText(n.raw.purpose,200))+"</div>";
+    if(n.kind==="task"&&n.raw&&n.raw.report_summary)html+='<div class="inspector-purpose"><strong>Report:</strong> '+esc(trimText(n.raw.report_summary,180))+"</div>";
+    return html+"</div>";
   }
 
   function renderLoading(args) {
@@ -768,6 +675,20 @@
   function renderResult(result) {
     if (!result) return;
     const textFallback = extractTextFallback(result), sc = result.structuredContent;
+    const metaObj = result._meta && typeof result._meta === "object" ? result._meta : {};
+    const scObj = sc && typeof sc === "object" ? sc : {};
+    if (!myCardGen) {
+      const g = Number(metaObj.card_gen) || Number(scObj.card_gen);
+      if (Number.isFinite(g) && g > 0) myCardGen = g;
+    }
+    for (const v of [Number(metaObj.latest_card_gen), Number(scObj.latest_card_gen)]) {
+      if (Number.isFinite(v) && v > latestCardGen) latestCardGen = v;
+    }
+    if (myCardGen > 0 && latestCardGen > myCardGen) {
+      if (!isSuperseded) graphOpen = false;
+      isSuperseded = true;
+      syncAutoRefresh(false);
+    }
     const prefs = extractUIPrefs(result) || (sc && typeof sc === "object" ? sc.ui_prefs : null);
     if (prefs && typeof prefs === "object") {
       const serverPack = normalizeIconPack(prefs.model_icon_pack);
@@ -792,56 +713,26 @@
       return appHost.scheduleSizeReport();
     }
 
-    const snap = norm.snap || {}, members = snap.members && typeof snap.members === "object" ? snap.members : {};
-    const tasksMap = snap.tasks && typeof snap.tasks === "object" ? snap.tasks : {}, accordsMap = snap.accords && typeof snap.accords === "object" ? snap.accords : {};
-    const taskOrder = orderedKeys(tasksMap, snap.task_order);
-    let acceptedCount = 0, activeCount = 0, blockedCount = 0, failedCount = 0, firstActiveOwner = "";
-    const stepItems = [];
-    for (const name of taskOrder) {
-      const t = tasksMap[name], s = t && t.status;
-      const hasDissent = (Array.isArray(t && t.reviews) ? t.reviews : []).some((r) => r && r.dissent);
-      const b = taskBucket(t, hasDissent);
-      if (s === "accepted") acceptedCount++;
-      else if (s === "active" || s === "reported" || s === "reviewed") {
-        activeCount++;
-        if (!firstActiveOwner && t.assignee) firstActiveOwner = t.assignee;
-      } else if (b === "blocked") blockedCount++;
-      else if (b === "failed") failedCount++;
-      const stCls = b === "done" ? "is-done" : (b === "running" || b === "review" ? "is-running" : (b === "blocked" ? "is-blocked" : (b === "failed" ? "is-failed" : (b === "skipped" ? "is-skipped" : ""))));
-      const k = "task:" + name;
-      stepItems.push({
-        cls: stCls,
-        key: k,
-        selected: selectedKey === k,
-        title: (humanizeTaskTitle(name) || name) + (t && t.assignee ? " · @" + t.assignee : "") + " (" + (t && t.status || "pending") + ")"
-      });
+    const snap=norm.snap||{},members=snap.members&&typeof snap.members==="object"?snap.members:{},st=computeEffectiveStats(norm),stepItems=st.stepItems;
+    const pct=st.effectiveTotal>0?Math.round((st.accepted/st.effectiveTotal)*100):(snap.status==="completed"?100:0);
+    const totalAgents=Object.keys(members).length,elapsed=formatElapsed(snap),isSwarmActive=String(snap.status||"active").toLowerCase()==="active",liveActive=isSwarmActive&&!isSuperseded;
+    syncAutoRefresh(liveActive);activeModel=buildGraphModel(norm);if(selectedKey&&!activeModel.nodeByKey.has(selectedKey))selectedKey="";
+    const segBtn=(attr,val,cur,label)=>'<button type="button" class="seg-btn'+(cur===val?" is-active":"")+'" '+attr+'="'+val+'" aria-pressed="'+(cur===val)+'">'+label+"</button>";
+    const progTxt=st.skipped>0?(st.accepted+"/"+st.effectiveTotal+" · "+st.skipped+" skipped"):(st.accepted+"/"+st.effectiveTotal+" accepted");
+    const metrics=['<span class="m-ok">'+progTxt+"</span>",'<span class="m-active">'+st.active+" active</span>"];
+    if(st.held>0)metrics.push('<span class="m-warn">⏸ '+st.held+" On hold</span>");
+    if(st.issueCount>0)metrics.push('<span class="'+(st.failed>0?"m-err":"m-warn")+'">'+st.issueCount+(st.issueCount===1?" issue":" issues")+"</span>");
+    if(elapsed)metrics.push("<span>"+esc(elapsed)+"</span>");
+    if(norm.totalTokens>0)metrics.push("<span>"+esc(formatTokens(norm.totalTokens))+"</span>");
+    metrics.push("<span>"+totalAgents+(totalAgents===1?" agent":" agents")+"</span>");
+    if(norm.peerSwarms>0)metrics.push("<span>"+norm.peerSwarms+(norm.peerSwarms===1?" peer":" peers")+"</span>");
+    if(stepItems.length===0){
+      const tb=norm.effStats&&Array.isArray(norm.effStats.task_buckets)?norm.effStats.task_buckets:[];
+      if(tb.length>0)for(const bk of tb)stepItems.push({cls:bk==="ok"?"is-done":(bk==="running"?"is-running":(bk==="blocked"?"is-blocked":(bk==="failed"?"is-failed":"")))});
+      else stepItems.push({cls:pct===100?"is-done":(isSwarmActive&&st.skipped===0?"is-running":"")});
     }
-    const totalTasks = taskOrder.length, pct = totalTasks > 0 ? Math.round((acceptedCount / totalTasks) * 100) : (snap.status === "completed" ? 100 : 0);
-    const totalAgents = Object.keys(members).length;
-    const elapsed = formatElapsed(snap);
-    const isSwarmActive = String(snap.status || "active").toLowerCase() === "active";
-    syncAutoRefresh(isSwarmActive);
-
-    activeModel = buildGraphModel(norm);
-    if (selectedKey && !activeModel.nodeByKey.has(selectedKey)) selectedKey = "";
-
-    const segBtn = (attr, val, cur, label) => '<button type="button" class="seg-btn' + (cur === val ? " is-active" : "") + '" ' + attr + '="' + val + '" aria-pressed="' + (cur === val) + '">' + label + "</button>";
-    const metrics = ['<span class="m-ok">' + acceptedCount + "/" + totalTasks + " accepted</span>"];
-    metrics.push('<span class="m-active">' + activeCount + " active</span>");
-    if (elapsed) metrics.push("<span>" + esc(elapsed) + "</span>");
-    if (norm.totalTokens > 0) metrics.push("<span>" + esc(formatTokens(norm.totalTokens)) + "</span>");
-    metrics.push("<span>" + totalAgents + (totalAgents === 1 ? " agent" : " agents") + "</span>");
-    if (norm.peerSwarms > 0) metrics.push("<span>" + norm.peerSwarms + (norm.peerSwarms === 1 ? " peer" : " peers") + "</span>");
-
-    if (stepItems.length === 0) {
-      stepItems.push({ cls: pct === 100 ? "is-done" : (isSwarmActive ? "is-running" : "") });
-    }
-    const stepHTML = renderSkinBarHTML(stepItems, progressStyle, { pct });
-    const ringColor = failedCount > 0 ? "#ef4444" : (blockedCount > 0 ? "#f59e0b" : (pct >= 100 ? "#22c55e" : "#4f8cff"));
-
-    const statusChip = firstActiveOwner
-      ? pillHTML("@" + firstActiveOwner, "pill-info mono")
-      : pillHTML(snap.status || "active", statusTone(snap.status));
+    const stepHTML=renderSkinBarHTML(stepItems,progressStyle,{pct}),ringColor=st.failed>0?"#ef4444":((st.blocked>0||st.issueCount>0)?"#f59e0b":(pct>=100?"#22c55e":"#4f8cff"));
+    const statusChip=(st.firstOwner?pillHTML("@"+st.firstOwner,"pill-info mono"):pillHTML(snap.status||"active",statusTone(snap.status)))+(snap.paused?pillHTML("⏸ On hold","pill-warn"):"");
 
     let html = (result.isError && textFallback ? '<div class="alert-box err"><strong>Error</strong><div>' + esc(textFallback) + "</div></div>" : "");
     html += '<section class="swarm-card" data-icon-pack="' + esc(modelIconPack) + '"><header class="sc-header"><div class="sc-header-top"><div class="sc-header-left">' +
@@ -849,8 +740,8 @@
       '<div class="sc-title-block"><div class="sc-title-row"><h1 class="hdr-title">' + esc(snap.title || snap.swarm_id || "Nexum Swarm") + "</h1>" + statusChip + "</div>" +
       '<div class="h-metrics tnum">' + metrics.join("") + "</div></div></div>" +
       '<div class="sc-header-actions">' +
-      '<button type="button" class="live-btn" data-act="live-refresh" data-active="' + isSwarmActive + '" title="Auto-refreshing · Click to refresh now">' +
-      '<span class="live-dot ' + (isSyncing ? "is-syncing" : (isSwarmActive ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSwarmActive ? "Live" : "Synced")) + "</button>" +
+      '<button type="button" class="live-btn' + (isSuperseded ? " is-superseded" : "") + '" data-act="live-refresh" data-active="' + liveActive + '" data-superseded="' + isSuperseded + '" title="' + (isSuperseded ? "Superseded by newer card · Click to refresh manually" : "Auto-refreshing · Click to refresh now") + '">' +
+      '<span class="live-dot ' + (isSyncing ? "is-syncing" : (liveActive ? "is-live" : "")) + '"></span>' + (isSyncing ? "Syncing…" : (isSuperseded ? "Superseded" : (liveActive ? "Live" : "Synced"))) + "</button>" +
       '<button type="button" class="ghost-btn" data-act="toggle-fold" aria-expanded="' + graphOpen + '">' + (graphOpen ? "Hide" : "Graph ▾") + "</button>" +
       '<button type="button" class="primary" data-act="open-board" aria-label="Open Nectere Board">Open</button></div></div>' + stepHTML + "</header>";
 
@@ -896,54 +787,36 @@
     appHost.scheduleSizeReport();
   }
 
-  function buildContextPayload(focusKey) {
-    const res = appHost.getLastToolResult();
-    const norm = normalizeSwarmPayload(res && res.structuredContent);
-    if (!norm) return { label: "Nectere Swarm", text: extractTextFallback(res) || "Nectere Swarm context" };
-    const snap = norm.snap || {}, hdr = "Swarm: " + (snap.title || snap.swarm_id || "Nexum Swarm") + " (" + (snap.swarm_id || "unknown") + ")";
-    if (focusKey && activeModel && activeModel.nodeByKey.has(focusKey)) {
-      const n = activeModel.nodeByKey.get(focusKey), lines = [hdr, "Node: " + n.title + " (" + n.kind + ") — " + n.subtitle];
-      if (n.raw && n.raw.purpose) lines.push("Purpose: " + n.raw.purpose);
-      if (n.pips && n.pips.length > 0) lines.push("Witnesses: " + n.pips.map((p) => "@" + p.name + ":" + p.state).join(", "));
-      if (n.raw && n.raw.report_summary) lines.push("Report: " + n.raw.report_summary);
-      return { label: "Node: " + trimText(n.title, 26), text: lines.join("\n") };
+  function buildContextPayload(focusKey){
+    const res=appHost.getLastToolResult(),norm=normalizeSwarmPayload(res&&res.structuredContent);
+    if(!norm)return{label:"Nectere Swarm",text:extractTextFallback(res)||"Nectere Swarm context"};
+    const snap=norm.snap||{},hdr="Swarm: "+(snap.title||snap.swarm_id||"Nexum Swarm")+" ("+(snap.swarm_id||"unknown")+")";
+    if(focusKey&&activeModel&&activeModel.nodeByKey.has(focusKey)){
+      const n=activeModel.nodeByKey.get(focusKey),lines=[hdr,"Node: "+n.title+" ("+n.kind+") — "+n.subtitle];
+      if(n.raw&&n.raw.purpose)lines.push("Purpose: "+n.raw.purpose);
+      if(n.pips&&n.pips.length>0)lines.push("Witnesses: "+n.pips.map((p)=>"@"+p.name+":"+p.state).join(", "));
+      if(n.raw&&n.raw.report_summary)lines.push("Report: "+n.raw.report_summary);
+      return{label:"Node: "+trimText(n.title,26),text:lines.join("\n")};
     }
-    const tasksMap = snap.tasks || {}, taskOrder = orderedKeys(tasksMap, snap.task_order), members = snap.members || {};
-    const accepted = taskOrder.filter((n) => tasksMap[n] && tasksMap[n].status === "accepted").length;
-    const lines = [hdr, "Status: " + (snap.status || "active") + " | Progress: " + accepted + "/" + taskOrder.length + " accepted"];
-    for (const n of taskOrder.slice(0, 20)) {
-      const t = tasksMap[n]; if (!t) continue;
-      const m = t.assignee && members[t.assignee] ? members[t.assignee] : null;
-      const peer = m && m.comlink_peer ? " cloudtop=" + m.comlink_peer : "";
-      lines.push("- " + n + ": " + t.status + (t.assignee ? " (@" + t.assignee + peer + ")" : "") + " witnesses=" + (Array.isArray(t.reviews) ? t.reviews.length : 0) + "/" + (Array.isArray(t.required_witnesses) ? t.required_witnesses.length : 0));
+    const tasksMap=snap.tasks||{},members=snap.members||{},st=computeEffectiveStats(norm);
+    const prog=st.skipped>0?(st.accepted+"/"+st.effectiveTotal+" · "+st.skipped+" skipped"):(st.accepted+"/"+st.effectiveTotal+" accepted");
+    const lines=[hdr,"Status: "+(snap.status||"active")+(snap.paused?" (On hold)":"")+" | Progress: "+prog];
+    for(const n of st.taskOrder.slice(0,20)){
+      const t=tasksMap[n];if(!t)continue;
+      const m=t.assignee&&members[t.assignee]?members[t.assignee]:null,peer=m&&m.comlink_peer?" cloudtop="+m.comlink_peer:"";
+      lines.push("- "+n+": "+t.status+(t.assignee?" (@"+t.assignee+peer+")":"")+" witnesses="+(Array.isArray(t.reviews)?t.reviews.length:0)+"/"+(Array.isArray(t.required_witnesses)?t.required_witnesses.length:0));
     }
-    return { label: "Swarm: " + (snap.title ? shortHex(snap.title, 28) : (snap.swarm_id || "Swarm")) + " (" + accepted + "/" + taskOrder.length + ")", text: lines.join("\n") };
+    return{label:"Swarm: "+(snap.title?shortHex(snap.title,28):(snap.swarm_id||"Swarm"))+" ("+st.accepted+"/"+st.effectiveTotal+")",text:lines.join("\n")};
   }
 
-  appHost = mountMCPApp({
-    appName: "nectere-swarm-card",
-    appVersion: "1.1.0",
-    refreshTool: "nex_swarm_status",
-    getBoardURI: (res, inp) => {
-      const sid = currentSwarmID(res, inp);
-      return sid ? AUX_PANE_URI + "&swarm=" + encodeURIComponent(sid) : AUX_PANE_URI;
-    },
-    getRefreshArgs: (res, inp) => {
-      const sid = currentSwarmID(res, inp);
-      return sid ? { swarm_id: sid } : {};
-    },
-    buildContextPayload,
-    onRenderLoading: renderLoading,
-    onRenderResult: renderResult,
-    onPrefsResult: () => {},
-    onRefreshState: (busy) => { isSyncing = Boolean(busy); updateLiveIndicator(); },
-    onTeardown: () => { syncAutoRefresh(false); gyroMap.clear(); gyroStop(); },
-    onResize: (res) => {
-      if (res && graphOpen && activeModel) {
-        const vpEl = $("graph-viewport"), nextW = vpEl ? Math.round(vpEl.clientWidth || window.innerWidth || 0) : 0;
-        if (vpEl && nextW > 0 && nextW !== lastVpWidth) renderSVGInto(vpEl, activeModel);
-      }
-    }
+  appHost=mountMCPApp({
+    appName:"nectere-swarm-card",appVersion:"1.1.0",refreshTool:"nex_swarm_status",
+    getBoardURI:(res,inp)=>{const sid=currentSwarmID(res,inp);return sid?AUX_PANE_URI+"&swarm="+encodeURIComponent(sid):AUX_PANE_URI;},
+    getRefreshArgs:(res,inp)=>{const sid=currentSwarmID(res,inp);return sid?{swarm_id:sid}:{};},
+    buildContextPayload,onRenderLoading:renderLoading,onRenderResult:renderResult,onPrefsResult:()=>{},
+    onRefreshState:(busy)=>{isSyncing=Boolean(busy);updateLiveIndicator();},
+    onTeardown:()=>{syncAutoRefresh(false);gyroMap.clear();gyroStop();},
+    onResize:(res)=>{if(res&&graphOpen&&activeModel){const vpEl=$("graph-viewport"),nextW=vpEl?Math.round(vpEl.clientWidth||window.innerWidth||0):0;if(vpEl&&nextW>0&&nextW!==lastVpWidth)renderSVGInto(vpEl,activeModel);}}
   });
 })();
 </script>

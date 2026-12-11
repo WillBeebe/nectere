@@ -35,7 +35,7 @@ func TestServer_EmbeddedSupersededLineageUIContracts(t *testing.T) {
 
 func TestServer_SupersededLineageJSRuntimeBehavior(t *testing.T) {
 	runJSHarness(t, "lineage_test",
-		[]string{"assets/js/01_format.js", "assets/js/04_graph.js", "assets/js/05_swarm.js"},
+		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/04_graph.js", "assets/js/05_swarm.js"},
 		true, "", `
 const { computeTaskRecoveryLineage, extractTaskDeps } = window.__nectere.graph;
 const { effectiveTaskBucket } = window.__nectere.swarm;

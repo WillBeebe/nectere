@@ -372,7 +372,8 @@ func TestCascadeOpBWTUSoftThrottleAndNoUpweight(t *testing.T) {
 	if d := mustCascade(t, "neon_soft_offload", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10}), cascSpill("neon-xhigh", RoleWorker, now), "", "wtu_soft_offload"); !d.Cascaded || (d.Resolved.Enum != mp("M381") && d.Resolved.Enum != mp("M674")) {
 		t.Fatalf("neon_soft_offload unexpected: %+v", d)
 	}
-	mustCascade(t, "neon_op_b", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10, BucketGeminiFlash: 1, BucketGeminiFlashNext: 1}), cascSpill("neon-xhigh", RoleWorker, now), mp("M685"), "op_b")
+	mustCascade(t, "neon_soft_offload_pro_next", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10, BucketGeminiFlash: 1, BucketGeminiFlashNext: 1}), cascSpill("neon-xhigh", RoleWorker, now), mp("M260"), "wtu_soft_offload")
+	mustCascade(t, "neon_op_b", makeCatalogWith(now, map[string]float64{"gemini-google-teamfood-wtu-v2": 10, BucketGeminiFlash: 1, BucketGeminiFlashNext: 1, BucketGeminiProNext: 1}), cascSpill("neon-xhigh", RoleWorker, now), mp("M685"), "op_b")
 	if d := mustCascade(t, "call_no_op_b", makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 10, BucketGeminiFlashNext: 10, "gemini-google-teamfood-wtu-v2": 10}), cascSpill("hydrogen-high", RoleWorker, now), "", ""); d.Operator == "op_b" {
 		t.Fatalf("call bucket triggered op_b: %+v", d)
 	}
@@ -414,7 +415,7 @@ func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	w := func(k string, v float64) map[string]float64 { return map[string]float64{k: v} }
-	congHydro := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l", 1)}, poolRow{"M381", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)}, poolRow{"M686", "cobalt-c", "fast", 0, false, w("cobalt-c", 1)})
+	congHydro := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l", 1)}, poolRow{"M381", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)}, poolRow{"M260", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)}, poolRow{"M686", "cobalt-c", "fast", 0, false, w("cobalt-c", 1)})
 	if ov := congHydro.PoolOverlap(mp("M483"), "", mp("M381"), ""); ov != 1.0 {
 		t.Fatalf("M483/M381 overlap = %v, want 1.0", ov)
 	}
@@ -422,6 +423,7 @@ func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 		poolRow{"M684", "cobalt-c", "degraded", 1, false, w("cobalt-c", 1)},
 		poolRow{"M415", "cobalt-c", "degraded", 0.693, false, map[string]float64{"cobalt-c": 0.693, "hydrogen-l": 0.307}},
 		poolRow{"M260", "cobalt-c", "degraded", 0.59, false, map[string]float64{"cobalt-c": 0.59, "gallium-f": 0.41}},
+		poolRow{"M381", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)},
 		poolRow{"M674", "hydrogen-l", "fast", 0, false, w("hydrogen-l", 1)},
 	)
 	staleCong := congCobalt
@@ -433,8 +435,8 @@ func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 		quotas                    map[string]float64
 		req                       CascadeRequest
 	}{
-		{"reject_hydro_overlap", "M686", "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, Congestion: congHydro, Now: now}},
-		{"skip_m415_m260_pick_m674", "M674", "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, WorkerWidth: 3, Congestion: congCobalt, Now: now}},
+		{"reject_hydro_overlap", "M686", "op_c", "", nil, CascadeRequest{Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: congHydro, Now: now}},
+		{"skip_m415_m260_pick_m381_next", "M381", "op_c", "", nil, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, WorkerWidth: 3, Congestion: congCobalt, Now: now}},
 		{"stale_fails_open", "", "", "op_c", nil, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Congestion: staleCong, Now: now}},
 		{"opus_upweight_3p_60", "M502", "op_c", "", map[string]float64{"3p-wtu-daily": 60}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
 		{"opus_no_upweight_3p_30", "M370", "", "op_c", map[string]float64{"3p-wtu-daily": 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
@@ -457,7 +459,10 @@ func TestCascadeHeadroomTTRScoring(t *testing.T) {
 		disabled             []string
 	}{
 		{"healthy_primary_90_vs_100", CostTierStandard, "M381", "primary", map[string]float64{BucketGeminiFlashNext: 90, BucketGeminiFlash: 100}, nil},
-		{"peer_spread_80_vs_100", CostTierStandard, "M484", "score", map[string]float64{BucketGeminiFlashNext: 80, BucketGeminiFlash: 100}, nil},
+		{"next_holds_at_80_vs_100", CostTierStandard, "M381", "primary", map[string]float64{BucketGeminiFlashNext: 80, BucketGeminiFlash: 100}, nil},
+		{"next_paces_sec_at_35_vs_100", CostTierStandard, "M484", "score", map[string]float64{BucketGeminiFlashNext: 35, BucketGeminiFlash: 100}, nil},
+		{"next_reclaims_at_12_vs_20", CostTierStandard, "M381", "primary", map[string]float64{BucketGeminiFlashNext: 12, BucketGeminiFlash: 20, BucketGeminiTeamfood: 20}, nil},
+		{"next_paces_neon_at_12_vs_60", CostTierStandard, "M687", "score", map[string]float64{BucketGeminiFlashNext: 12, BucketGeminiFlash: 20, BucketGeminiTeamfood: 60}, nil},
 		{"drain_18_promotes_m484", CostTierStandard, "M484", "score", map[string]float64{BucketGeminiFlashNext: 18, BucketGeminiFlash: 100}, nil},
 		{"crit_6_offloads_m381", CostTierCritical, "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 6, BucketGeminiFlash: 90, BucketGeminiFlashNext: 100}, nil},
 		{"crit_6_skewed_offloads_m674", CostTierCritical, "M674", "orchestrator_offload", map[string]float64{"gemini-next-v2": 6, BucketGeminiFlash: 100, BucketGeminiFlashNext: 25}, nil},
@@ -588,8 +593,8 @@ func TestCascadeExpiredResetClearsFreezeThrottleAndReserve(t *testing.T) {
 	mustCascade(t, "expired_wtu", models, cascSpill("neon-xhigh", RoleWorker, now), mp("M684"), "primary")
 
 	w := func(k string) map[string]float64 { return w1(k, 1) }
-	cong := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l")}, poolRow{"M686", "cobalt-c", "fast", 0, false, w("cobalt-c")})
-	mustCascade(t, "expired_opc", models, CascadeRequest{Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: cong, Now: now}, mp("M686"), "op_c")
+	cong := mkCong(false, poolRow{"M483", "hydrogen-l", "degraded", 1, false, w("hydrogen-l")}, poolRow{"M260", "cobalt-c", "fast", 0, false, w("cobalt-c")})
+	mustCascade(t, "expired_opc", models, CascadeRequest{Requested: "hydrogen-high", Role: RoleWorker, AllowSpillover: true, Congestion: cong, Now: now}, mp("M260"), "op_c")
 	for _, b := range []string{BucketGeminiFlash, BucketGeminiFlashNext, "gemini-google-teamfood-wtu-v2"} {
 		setBucketQuota(models, b, 1, future)
 	}
@@ -612,15 +617,15 @@ func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
 	}
 
 	ftSkew := makeCatalogWith(now, map[string]float64{BucketGeminiFlash: 80, BucketGeminiFlashNext: 100})
-	mustCascade(t, "complex_wide_spread", ftSkew, cascAuto(CostTierComplex, 8, now), mp("M381"), "score")
+	mustCascade(t, "complex_wide_primary_m381", ftSkew, cascAuto(CostTierComplex, 8, now), mp("M381"), "primary")
 	mustCascade(t, "gver_m483_spread", ftSkew, cascSpill("hydrogen-high", RoleVerifier, now), mp("M381"), "score")
 	mustCascade(t, "gver_m674_spread", ftSkew, cascSpill("hydrogen-xhigh", RoleVerifier, now), mp("M381"), "score")
 
-	m674Models := makeCatalogWith(now, map[string]float64{BucketGeminiFlashNext: 1}, mp("M483"), mp("M484"), mp("M724"))
+	m674Models := makeCatalogWith(now, map[string]float64{BucketGeminiFlashNext: 1, BucketGeminiProNext: 1}, mp("M483"), mp("M484"), mp("M724"))
 	mustCascade(t, "gver_m381_frozen_m674", m674Models, cascSpill("flash-next", RoleVerifier, now), mp("M674"), "op_a")
 	mustCascade(t, "wide_m381_frozen_m674", m674Models, cascAuto(CostTierComplex, 8, now), mp("M674"), "")
 
-	congM415 := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, w1("cobalt-c", 0.59)}, poolRow{"M415", "cobalt-c", "degraded", 0.69, false, w1("cobalt-c", 0.69)}, poolRow{"M674", "hydrogen-l", "fast", 0, false, w1("hydrogen-l", 1)}, poolRow{"M684", "cobalt-c", "degraded", 1, false, w1("cobalt-c", 1)})
+	congM415 := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, w1("cobalt-c", 0.59)}, poolRow{"M415", "cobalt-c", "degraded", 0.69, false, w1("cobalt-c", 0.69)}, poolRow{"M381", "hydrogen-l", "fast", 0, false, w1("hydrogen-l", 1)}, poolRow{"M674", "hydrogen-l", "fast", 0, false, w1("hydrogen-l", 1)}, poolRow{"M684", "cobalt-c", "degraded", 1, false, w1("cobalt-c", 1)})
 	congM674 := mkCong(false, poolRow{"M260", "cobalt-c", "degraded", 0.59, false, w1("cobalt-c", 0.59)}, poolRow{"M674", "hydrogen-l", "degraded", 0.80, false, w1("hydrogen-l", 1)}, poolRow{"M381", "flash-n", "fast", 0, false, w1("flash-n", 1)})
 
 	for _, tc := range []struct {
@@ -629,16 +634,17 @@ func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
 		req            CascadeRequest
 	}{
 		{"crit_60_stays_primary", "M260", "primary", map[string]float64{"gemini-next-v2": 60, BucketGeminiFlash: 100}, cascAuto(CostTierCritical, 0, now)},
-		{"crit_50_auto_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascAuto(CostTierCritical, 0, now)},
-		{"crit_50_spill_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascSpill("pro-next", RoleWorker, now)},
-		{"crit_50_skewed_m674", "M674", "orchestrator_offload", map[string]float64{"gemini-next-v2": 50, BucketGeminiFlash: 100, BucketGeminiFlashNext: 25}, cascAuto(CostTierCritical, 0, now)},
-		{"crit_30_pinned", "M260", "pinned", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "pro-next", Role: RoleWorker, Now: now}},
-		{"crit_30_warm_cool", "M260", "sticky_keep", map[string]float64{"gemini-next-v2": 30}, cascWarm("auto:critical", "M260", 30*time.Second, 0, now)},
-		{"crit_30_warm_ready", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, cascWarm("auto:critical", "M260", 120*time.Second, 0, now)},
-		{"crit_30_cong_m415", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
-		{"crit_30_cong_m674", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 30}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM674, Now: now}},
-		{"crit_70_cong_opc_m674", "M674", "op_c", map[string]float64{"gemini-next-v2": 70}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
-		{"crit_1_5_freeze_m674", "M674", "op_a", map[string]float64{"gemini-next-v2": 1.5}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_30_stays_primary_no_50_cliff", "M260", "primary", map[string]float64{"gemini-next-v2": 30, BucketGeminiFlash: 40, BucketGeminiFlashNext: 40}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_10_auto_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 10, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_10_spill_offload", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 10, BucketGeminiFlash: 85, BucketGeminiFlashNext: 100}, cascSpill("pro-next", RoleWorker, now)},
+		{"crit_10_skewed_m674", "M674", "orchestrator_offload", map[string]float64{"gemini-next-v2": 10, BucketGeminiFlash: 100, BucketGeminiFlashNext: 25}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_8_pinned", "M260", "pinned", map[string]float64{"gemini-next-v2": 8}, CascadeRequest{Requested: "pro-next", Role: RoleWorker, Now: now}},
+		{"crit_8_warm_cool", "M260", "sticky_keep", map[string]float64{"gemini-next-v2": 8}, cascWarm("auto:critical", "M260", 30*time.Second, 0, now)},
+		{"crit_8_warm_ready", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 8}, cascWarm("auto:critical", "M260", 120*time.Second, 0, now)},
+		{"crit_8_cong_m415", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 8}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
+		{"crit_8_cong_m674", "M381", "orchestrator_offload", map[string]float64{"gemini-next-v2": 8}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM674, Now: now}},
+		{"crit_70_cong_opc_m381", "M381", "op_c", map[string]float64{"gemini-next-v2": 70}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congM415, Now: now}},
+		{"crit_1_5_freeze_m381", "M381", "op_a", map[string]float64{"gemini-next-v2": 1.5}, cascAuto(CostTierCritical, 0, now)},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, mp(tc.code), tc.op)
 	}
@@ -650,10 +656,12 @@ func TestFlashTrustM674WorkerSpreadsToM381BeforeNeonWTU(t *testing.T) {
 		name, code, op string
 		quotas         map[string]float64
 	}{
-		{"m674_90_primary", "M674", "primary", map[string]float64{BucketGeminiFlash: 90, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_90_promotes_m381_when_next_full", "M381", "score", map[string]float64{BucketGeminiFlash: 90, BucketGeminiFlashNext: 100, BucketGeminiProNext: 70, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_90_holds_when_next_ahead", "M674", "primary", map[string]float64{BucketGeminiFlash: 90, BucketGeminiFlashNext: 50, BucketGeminiProNext: 50, "gemini-google-teamfood-wtu-v2": 90}},
 		{"m674_80_spread_m381", "M381", "score", map[string]float64{BucketGeminiFlash: 80, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
-		{"m674_1_op_a_m381", "M381", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
-		{"both_ft_frozen_m684", "M684", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiFlashNext: 1, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_1_op_a_m260_next_first", "M260", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiProNext: 80, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"m674_pro_frozen_op_a_m381", "M381", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiProNext: 1, BucketGeminiFlashNext: 100, "gemini-google-teamfood-wtu-v2": 100}},
+		{"all_call_frozen_m684", "M684", "op_a", map[string]float64{BucketGeminiFlash: 1, BucketGeminiProNext: 1, BucketGeminiFlashNext: 1, "gemini-google-teamfood-wtu-v2": 100}},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), cascSpill("hydrogen-xhigh", RoleWorker, now), mp(tc.code), tc.op)
 	}
@@ -675,13 +683,14 @@ func TestWTUSoftOffload_TeamfoodAndContextGate(t *testing.T) {
 		quotas         map[string]float64
 		req            CascadeRequest
 	}{
-		{"above_46_40k_primary", "M684", "primary", map[string]float64{"gemini-google-teamfood-wtu-v2": 46, BucketGeminiFlash: 85, BucketGeminiFlashNext: 90}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: 40000, Now: now}},
+		{"above_46_promotes_next_when_next_healthy", "M381", "score", map[string]float64{"gemini-google-teamfood-wtu-v2": 46, BucketGeminiFlash: 85, BucketGeminiFlashNext: 90}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: 40000, Now: now}},
+		{"above_46_40k_primary_when_next_ahead", "M684", "primary", map[string]float64{"gemini-google-teamfood-wtu-v2": 80, BucketGeminiProNext: 25, BucketGeminiFlashNext: 25, BucketGeminiFlash: 40}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: 40000, Now: now}},
 		{"quota_45_offload_m381", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 45, BucketGeminiFlash: 85, BucketGeminiFlashNext: 90}, cascSpill("neon-xhigh", RoleWorker, now)},
-		{"quota_45_skewed_m674", "M674", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 45, BucketGeminiFlash: 95, BucketGeminiFlashNext: 40}, cascAuto("", 3, now)},
+		{"quota_45_skewed_m674", "M674", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 45, BucketGeminiProNext: 20, BucketGeminiFlash: 95, BucketGeminiFlashNext: 40}, cascSpill("neon-xhigh", RoleWorker, now)},
 		{"ctx_80k_offload_m381", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 95, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: DefaultWTUOffloadCtxTokens, Now: now}},
 		{"warm_cooldown_holds", "M684", "sticky_keep", map[string]float64{"gemini-google-teamfood-wtu-v2": 30, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 30*time.Second, 0, now)},
 		{"warm_post_cooldown_offloads", "M381", "wtu_soft_offload", map[string]float64{"gemini-google-teamfood-wtu-v2": 30, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 120*time.Second, 0, now)},
-		{"hard_freeze_bypasses", "M674", "op_a", map[string]float64{"gemini-google-teamfood-wtu-v2": 1.5, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 10*time.Second, 0, now)},
+		{"hard_freeze_bypasses_next_first", "M260", "op_a", map[string]float64{"gemini-google-teamfood-wtu-v2": 1.5, BucketGeminiProNext: 70, BucketGeminiFlash: 90, BucketGeminiFlashNext: 95}, cascWarm("neon-xhigh", "M684", 10*time.Second, 0, now)},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, mp(tc.code), tc.op)
 	}
@@ -756,14 +765,14 @@ func TestAnnealing_SelectNextAnnealRungAndHardWarmFloor(t *testing.T) {
 
 func TestAsymmetricResetWindow_FlashNextNotStarved(t *testing.T) {
 	now := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
-	if DefaultUrgencyHorizonHours != 6.0 {
-		t.Fatalf("DefaultUrgencyHorizonHours = %v, want 6.0", DefaultUrgencyHorizonHours)
+	if DefaultUrgencyHorizonHours != 20.0 {
+		t.Fatalf("DefaultUrgencyHorizonHours = %v, want 20.0", DefaultUrgencyHorizonHours)
 	}
 	models := makeFullCascadeTestCatalog(now)
 	setBucketQuota(models, BucketGeminiFlashNext, 97, now.Add(17*time.Hour+48*time.Minute))
 	setBucketQuota(models, BucketGeminiFlash, 76, now.Add(9*time.Hour))
 	setBucketQuota(models, "gemini-google-teamfood-wtu-v2", 30, now.Add(5*time.Hour))
-	setBucketQuota(models, "gemini-next-v2", 30, now.Add(5*time.Hour))
+	setBucketQuota(models, "gemini-next-v2", 8, now.Add(5*time.Hour))
 	for _, tc := range []struct {
 		name, op string
 		req      CascadeRequest
@@ -780,8 +789,127 @@ func TestAsymmetricResetWindow_FlashNextNotStarved(t *testing.T) {
 	if al, en, _, _, _, ok := SelectNextAnnealRung(AnnealingRequest{CurrentEnum: mp("M684"), Role: RoleWorker, WarmLease: true, Models: models, Buckets: newBucketCtrlAt(now, models)}); !ok || en != mp("M381") || al != "flash-next" {
 		t.Fatalf("anneal M684: al=%q en=%q ok=%v", al, en, ok)
 	}
+	// Guard case 1 (Dec 10 02Z): Hydrogen expiring in 1h at 76% must NOT steal from Flash Next at 97%.
 	guard := makeFullCascadeTestCatalog(now)
 	setBucketQuota(guard, BucketGeminiFlashNext, 97, now.Add(17*time.Hour+48*time.Minute))
 	setBucketQuota(guard, BucketGeminiFlash, 76, now.Add(1*time.Hour))
 	mustCascade(t, "downward_steal_guard", guard, cascAuto(CostTierStandard, 0, now), mp("M381"), "primary")
+
+	// Guard case 2 (Dec 11 08Z real ledger snapshot): Hydrogen just reset to 97.5% (19h TTR) while
+	// Flash Next is at 77.6% (7.8h TTR). Full 20h TTR normalization must NOT hijack Flash Next or Pro Next!
+	dec11 := makeFullCascadeTestCatalog(now)
+	setBucketQuota(dec11, BucketGeminiProNext, 95.9, now.Add(18*time.Hour+54*time.Minute))
+	setBucketQuota(dec11, BucketGeminiFlashNext, 77.6, now.Add(7*time.Hour+48*time.Minute))
+	setBucketQuota(dec11, BucketGeminiFlash, 97.5, now.Add(19*time.Hour))
+	setBucketQuota(dec11, BucketGeminiTeamfood, 41.7, now.Add(5*time.Hour+12*time.Minute))
+	mustCascade(t, "dec11_08z_std_stays_m381", dec11, cascAuto(CostTierStandard, 0, now), mp("M381"), "primary")
+	mustCascade(t, "dec11_08z_wide_stays_m381", dec11, cascAuto(CostTierComplex, 8, now), mp("M381"), "primary")
+	mustCascade(t, "dec11_08z_gver_stays_m381", dec11, cascSpill("flash-next", RoleVerifier, now), mp("M381"), "primary")
+	mustCascade(t, "dec11_08z_deep_stays_m260", dec11, cascAuto(CostTierComplex, 3, now), mp("M260"), "primary")
+	mustCascade(t, "dec11_08z_crit_stays_m260", dec11, cascAuto(CostTierCritical, 0, now), mp("M260"), "primary")
+}
+
+func TestNextFirstBurndownExhaustsNextWithSecondaryResidual(t *testing.T) {
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	caps := map[string]float64{
+		BucketGeminiProNext:   5000.0,
+		BucketGeminiFlashNext: 20000.0,
+		BucketGeminiFlash:     20000.0,
+		BucketGeminiTeamfood:  50_000_000.0,
+	}
+	rem := map[string]float64{
+		BucketGeminiProNext:   5000.0,
+		BucketGeminiFlashNext: 20000.0,
+		BucketGeminiFlash:     20000.0,
+		BucketGeminiTeamfood:  50_000_000.0,
+	}
+	pctOf := func(bid string) float64 {
+		return 100.0 * max(0.0, rem[bid]) / caps[bid]
+	}
+	resetAt := now.Add(20 * time.Hour)
+	models := makeFullCascadeTestCatalog(now)
+
+	totalTasks := 2200
+	dt := (20 * time.Hour) / time.Duration(totalTasks)
+	var hitBothNext bool
+	var hydroAtExh, neonAtExh float64
+
+	for i := range totalTasks {
+		curNow := now.Add(time.Duration(i) * dt)
+		// Realistic mild external burn (user direct chat Pro Next + Neon).
+		rem[BucketGeminiTeamfood] = max(0.0, rem[BucketGeminiTeamfood]-300_000.0*(20.0/float64(totalTasks)))
+		rem[BucketGeminiProNext] = max(0.0, rem[BucketGeminiProNext]-25.0*(20.0/float64(totalTasks)))
+
+		for bid := range caps {
+			setBucketQuota(models, bid, pctOf(bid), resetAt)
+		}
+
+		var wReq, vReq CascadeRequest
+		var calls, wtu float64
+		r := i % 100
+		switch {
+		case r < 2:
+			wReq = CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, WorkerWidth: 2, EstCtxTokens: 45000, Now: curNow}
+			vReq = CascadeRequest{Requested: "pro-next", Role: RoleVerifier, AllowSpillover: true, Now: curNow}
+			calls, wtu = 25, 700_000
+		case r < 37:
+			wReq = CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 3, EstCtxTokens: 45000, Now: curNow}
+			vReq = CascadeRequest{Requested: "flash-next", Role: RoleVerifier, AllowSpillover: true, Now: curNow}
+			calls, wtu = 22, 600_000
+		case r < 57:
+			wReq = CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, EstCtxTokens: 40000, Now: curNow}
+			vReq = CascadeRequest{Requested: "flash-next", Role: RoleVerifier, AllowSpillover: true, Now: curNow}
+			calls, wtu = 16, 450_000
+		case r < 97:
+			wReq = CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, WorkerWidth: 4, EstCtxTokens: 30000, Now: curNow}
+			vReq = CascadeRequest{Requested: "flash-next", Role: RoleVerifier, AllowSpillover: true, Now: curNow}
+			calls, wtu = 12, 300_000
+		default:
+			continue
+		}
+
+		decW, err := ResolveModelWithCascadeFromModels(models, wReq)
+		if err != nil {
+			t.Fatalf("task %d worker cascade error: %v", i, err)
+		}
+		if _, tracked := rem[decW.BucketID]; tracked {
+			debit := calls
+			if decW.BucketID == BucketGeminiTeamfood {
+				debit = wtu
+			}
+			rem[decW.BucketID] = max(0.0, rem[decW.BucketID]-debit)
+		}
+
+		for bid := range caps {
+			setBucketQuota(models, bid, pctOf(bid), resetAt)
+		}
+		decV, err := ResolveModelWithCascadeFromModels(models, vReq)
+		if err != nil {
+			t.Fatalf("task %d verifier cascade error: %v", i, err)
+		}
+		if _, tracked := rem[decV.BucketID]; tracked {
+			debit := 6.0
+			if decV.BucketID == BucketGeminiTeamfood {
+				debit = 180_000
+			}
+			rem[decV.BucketID] = max(0.0, rem[decV.BucketID]-debit)
+		}
+
+		if !hitBothNext && pctOf(BucketGeminiProNext) <= 2.5 && pctOf(BucketGeminiFlashNext) <= 2.5 {
+			hitBothNext = true
+			hydroAtExh = pctOf(BucketGeminiFlash)
+			neonAtExh = pctOf(BucketGeminiTeamfood)
+		}
+	}
+
+	if !hitBothNext {
+		t.Fatalf("expected BOTH Pro Next (%.1f%%) and Flash Next (%.1f%%) to exhaust <=2.5%%; hydro=%.1f%% neon=%.1f%%",
+			pctOf(BucketGeminiProNext), pctOf(BucketGeminiFlashNext), pctOf(BucketGeminiFlash), pctOf(BucketGeminiTeamfood))
+	}
+	if hydroAtExh < 5.0 || hydroAtExh > 20.0 {
+		t.Fatalf("expected Hydrogen residual in [5%%, 20%%] (~10%%) when Next exhausted, got %.1f%%", hydroAtExh)
+	}
+	if neonAtExh < 5.0 || neonAtExh > 22.0 {
+		t.Fatalf("expected Neon residual in [5%%, 22%%] (~10%%) when Next exhausted, got %.1f%%", neonAtExh)
+	}
 }

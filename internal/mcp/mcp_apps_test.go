@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -29,7 +30,6 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	}
 	wantUI := map[string]string{
 		"nex_swarm_init":       MCPAppSwarmCardURI,
-		"nex_swarm_status":     MCPAppSwarmCardURI,
 		"nex_federation_peers": MCPAppMeshCardURI,
 		"nex_proof_export":     MCPAppProofCardURI,
 	}
@@ -96,6 +96,9 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 			t.Fatalf("tool %s _meta.ui.resourceUri = %q, want %q", name, gotUI[name], wantURI)
 		}
 	}
+	if _, hasStatusUI := gotUI["nex_swarm_status"]; hasStatusUI || !gotEager["nex_swarm_status"] {
+		t.Fatalf("nex_swarm_status must remain eager without _meta.ui.resourceUri (gotEager=%v, gotUI=%v)", gotEager["nex_swarm_status"], gotUI["nex_swarm_status"])
+	}
 }
 
 func TestMCPAppResources_ListReadAndContentContracts(t *testing.T) {
@@ -130,6 +133,17 @@ func TestMCPAppResources_ListReadAndContentContracts(t *testing.T) {
 				"persistUIPrefs",
 				"set_ui_prefs",
 				"Breakout",
+				"effective_stats",
+				"effective_total",
+				"ghost_count",
+				"issue_count",
+				"is-ghost",
+				"opacity:0.58",
+				"text-decoration:line-through",
+				"stroke-dasharray",
+				"waiting_hold",
+				"On hold",
+				"node-pause",
 			},
 		},
 		MCPAppMeshCardURI: {
@@ -197,6 +211,9 @@ func TestMCPAppResources_ListReadAndContentContracts(t *testing.T) {
 		}
 		if externalRefRe.MatchString(content.Text) {
 			t.Fatalf("resource %s contains external network/CDN reference violating default CSP", r.URI)
+		}
+		if strings.Contains(content.Text, "--vscode-") {
+			t.Fatalf("resource %s contains forbidden --vscode-* CSS variable", r.URI)
 		}
 
 		for _, m := range fontSizeRe.FindAllStringSubmatch(content.Text, -1) {
@@ -528,7 +545,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 			"graph_orientation": "LR",
 		},
 	})
-	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse}
+	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton}
 	assertMetaPrefs(res1, want1)
 	if sc, ok := res1.StructuredContent.(map[string]any); !ok || sc["ui_prefs"] != want1 {
 		t.Fatalf("nex_swarm_status ui_prefs = %#v, want %#v", res1.StructuredContent, want1)
@@ -538,18 +555,18 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	res2 := h.Exec.Execute(context.Background(), "nex_federation_peers", map[string]any{
 		"set_ui_prefs": map[string]any{"mesh_placement_policy": "mesh_only"},
 	})
-	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse}
+	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton}
 	assertMetaPrefs(res2, want2)
 	if snapSC, ok := res2.StructuredContent.(swarm.FederationPeersSnapshot); !ok || !snapSC.Configured || snapSC.Count != 1 {
 		t.Fatalf("nex_federation_peers StructuredContent = %T (%+v), want swarm.FederationPeersSnapshot", res2.StructuredContent, res2.StructuredContent)
 	}
 
-	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack.
+	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme.
 	res3 := h.Exec.Execute(context.Background(), "nex_proof_export", map[string]any{
 		"swarm_id":     sid,
-		"set_ui_prefs": map[string]any{"model_icon_pack": "text"},
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen"},
 	})
-	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse}
+	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen}
 	assertMetaPrefs(res3, want3)
 	if bundleSC, ok := res3.StructuredContent.(*swarm.ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
 		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
@@ -831,5 +848,556 @@ for (const tok of [
   assert(html.includes(tok), "proof-card HTML missing " + tok + " in: " + html);
 }
 assert(!html.includes('<footer class="actions">'), "proof-card must not render footer.actions");
+`)
+}
+
+func TestSwarmCard_MonotonicCardGenAndReadOnlyStatus(t *testing.T) {
+	h := newMCPTestHarnessWithLS(t, nil, true)
+	exec := h.Exec
+
+	// Direct tracker invariants: per-(conv, swarm) isolation + fallback to swarm_id when conv_id empty.
+	if got := exec.latestCardGen("conv-a", "swm-1"); got != 0 {
+		t.Fatalf("initial latestCardGen = %d, want 0", got)
+	}
+	for want := uint64(1); want <= 3; want++ {
+		if got := exec.nextCardGen("conv-a", "swm-1"); got != want {
+			t.Fatalf("nextCardGen #%d = %d, want %d", want, got, want)
+		}
+	}
+	if got := exec.latestCardGen("conv-a", "swm-1"); got != 3 {
+		t.Fatalf("latestCardGen after 3 increments = %d, want 3", got)
+	}
+	if got := exec.latestCardGen("conv-b", "swm-1"); got != 0 {
+		t.Fatalf("different conv latestCardGen = %d, want 0", got)
+	}
+	if got := exec.latestCardGen("conv-a", "swm-2"); got != 0 {
+		t.Fatalf("different swarm latestCardGen = %d, want 0", got)
+	}
+	if got := exec.nextCardGen("", "swm-fallback"); got != 1 {
+		t.Fatalf("empty conv fallback nextCardGen = %d, want 1", got)
+	}
+	if got := exec.nextCardGen("   ", "swm-fallback"); got != 2 {
+		t.Fatalf("whitespace conv fallback nextCardGen = %d, want 2", got)
+	}
+	if got := exec.latestCardGen("", "swm-fallback"); got != 2 {
+		t.Fatalf("empty conv fallback latestCardGen = %d, want 2", got)
+	}
+
+	// Concurrent safety under parallel nextCardGen + latestCardGen calls.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = exec.nextCardGen("conv-conc", "swm-conc")
+			_ = exec.latestCardGen("conv-conc", "swm-conc")
+		}()
+	}
+	wg.Wait()
+	if got := exec.latestCardGen("conv-conc", "swm-conc"); got != 16 {
+		t.Fatalf("concurrent latestCardGen = %d, want 16", got)
+	}
+
+	// End-to-end nex_swarm_init + nex_swarm_status behavior.
+	coordConv := "conv-card-coord"
+	initRes := h.mustCall(t, coordConv, "nex_swarm_init", map[string]any{
+		"title":        "Card Gen Test",
+		"goal_purpose": "Verify monotonic card_gen and read-only status",
+	})
+	snap, ok := initRes.StructuredContent.(*swarm.SwarmSnapshot)
+	if !ok || snap == nil {
+		t.Fatalf("nex_swarm_init StructuredContent = %T, want *swarm.SwarmSnapshot", initRes.StructuredContent)
+	}
+	if initRes.Meta == nil || initRes.Meta["card_gen"] != uint64(1) || initRes.Meta["latest_card_gen"] != uint64(1) {
+		t.Fatalf("nex_swarm_init _meta = %#v, want card_gen=1 latest_card_gen=1", initRes.Meta)
+	}
+	wireInit, err := json.Marshal(initRes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initJSON map[string]any
+	if err := json.Unmarshal(wireInit, &initJSON); err != nil {
+		t.Fatal(err)
+	}
+	metaInit, _ := initJSON["_meta"].(map[string]any)
+	if metaInit["card_gen"] != float64(1) || metaInit["latest_card_gen"] != float64(1) {
+		t.Fatalf("wire _meta = %#v, want card_gen=1 latest_card_gen=1", metaInit)
+	}
+
+	// Repeated nex_swarm_status calls (both verified caller and unverified inline card refresh)
+	// must NOT increment card_gen and must stamp latest_card_gen on both _meta and structuredContent.
+	for i := 0; i < 3; i++ {
+		stCoord := h.mustCall(t, coordConv, "nex_swarm_status", map[string]any{"swarm_id": snap.SwarmID})
+		if stCoord.Meta["latest_card_gen"] != uint64(1) {
+			t.Fatalf("verified status #%d _meta.latest_card_gen = %#v, want 1", i, stCoord.Meta["latest_card_gen"])
+		}
+		if sc, ok := stCoord.StructuredContent.(map[string]any); !ok || sc["latest_card_gen"] != uint64(1) {
+			t.Fatalf("verified status #%d structuredContent.latest_card_gen = %#v, want 1", i, stCoord.StructuredContent)
+		}
+
+		stApp := exec.Execute(context.Background(), "nex_swarm_status", map[string]any{"swarm_id": snap.SwarmID})
+		if stApp.IsError || stApp.Meta["latest_card_gen"] != uint64(1) {
+			t.Fatalf("unverified app status #%d = %+v, want latest_card_gen=1", i, stApp)
+		}
+		if sc, ok := stApp.StructuredContent.(map[string]any); !ok || sc["latest_card_gen"] != uint64(1) {
+			t.Fatalf("unverified app status #%d structuredContent.latest_card_gen = %#v, want 1", i, stApp.StructuredContent)
+		}
+	}
+	if got := exec.latestCardGen(coordConv, snap.SwarmID); got != 1 {
+		t.Fatalf("latestCardGen incremented unexpectedly by nex_swarm_status: got %d, want 1", got)
+	}
+
+	// Different verified conversation sees 0 (per-(conversation_id, swarm_id) isolation).
+	stOther := h.mustCall(t, "conv-other", "nex_swarm_status", map[string]any{"swarm_id": snap.SwarmID})
+	if stOther.Meta["latest_card_gen"] != uint64(0) {
+		t.Fatalf("other conv _meta.latest_card_gen = %#v, want 0", stOther.Meta["latest_card_gen"])
+	}
+
+	// Superseding generation bumps latest_card_gen reported by nex_swarm_status.
+	if next := exec.nextCardGen(coordConv, snap.SwarmID); next != 2 {
+		t.Fatalf("bumped card_gen = %d, want 2", next)
+	}
+	stAfter := exec.Execute(context.Background(), "nex_swarm_status", map[string]any{"swarm_id": snap.SwarmID})
+	if stAfter.IsError || stAfter.Meta["latest_card_gen"] != uint64(2) {
+		t.Fatalf("status after bump _meta = %#v, want latest_card_gen=2", stAfter.Meta)
+	}
+	if scAfter, ok := stAfter.StructuredContent.(map[string]any); !ok || scAfter["latest_card_gen"] != uint64(2) {
+		t.Fatalf("status after bump structuredContent.latest_card_gen = %#v, want 2", stAfter.StructuredContent)
+	}
+}
+
+func TestSwarmCard_SupersededRuntimeJS(t *testing.T) {
+	swarmRes, err := ReadMCPAppResource(MCPAppSwarmCardURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(swarmRes.Text) >= MCPAppMaxHTMLBytes {
+		t.Fatalf("composed swarm-card.html size %d >= %d", len(swarmRes.Text), MCPAppMaxHTMLBytes)
+	}
+	sStart, sEnd := strings.LastIndex(swarmRes.Text, "<script>"), strings.LastIndex(swarmRes.Text, "</script>")
+	if sStart < 0 || sEnd <= sStart {
+		t.Fatal("swarm-card.html missing script")
+	}
+	swarmJS := swarmRes.Text[sStart+len("<script>") : sEnd]
+
+	runJS := func(body string) {
+		t.Helper()
+		runGJSTestScript(t, `
+const assert = (c, m) => { if (!c) throw new Error("ASSERT: " + m); };
+globalThis.window = globalThis;
+const posted = [];
+window.parent = { postMessage: (msg) => posted.push(msg) };
+window.ResizeObserver = undefined;
+globalThis.setTimeout = () => 1;
+globalThis.clearTimeout = () => {};
+let nextTid = 10;
+const activeIntervals = new Set();
+const clearedIntervals = [];
+globalThis.setInterval = () => { const id = ++nextTid; activeIntervals.add(id); return id; };
+globalThis.clearInterval = (id) => { clearedIntervals.push(id); activeIntervals.delete(id); };
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+const mkEl = (id) => ({
+  id, value: "", textContent: "", innerHTML: "", hidden: false, disabled: false, style: {},
+  setAttribute: () => {}, getAttribute: () => null, addEventListener: () => {},
+  getBoundingClientRect: () => ({ height: 320 }),
+  querySelector: () => null, querySelectorAll: () => [],
+});
+const elMap = { content: mkEl("content"), app: mkEl("app") };
+const clickHooks = {};
+elMap.content.querySelector = (sel) => {
+  const btn = mkEl(sel);
+  btn.addEventListener = (_ev, fn) => { clickHooks[sel] = fn; };
+  return btn;
+};
+elMap.content.querySelectorAll = (sel) => {
+  if (sel === '[data-act="toggle-fold"]') {
+    const b = mkEl("fold");
+    b.addEventListener = (_ev, fn) => { clickHooks["toggle-fold"] = fn; };
+    return [b];
+  }
+  return [];
+};
+globalThis.document = {
+  documentElement: { style: {}, clientWidth: 640, getBoundingClientRect: () => ({ height: 320 }) },
+  body: { scrollHeight: 320 },
+  head: { appendChild: () => {} },
+  visibilityState: "visible",
+  getElementById: (id) => elMap[id] || null,
+  createElement: () => mkEl("dyn"),
+};
+let msgHandler = null;
+window.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; };
+`+swarmJS+"\n"+body)
+	}
+
+	swarmPayload := `swarm: {
+  swarm_id: "swm-sup-1",
+  title: "Supersede Test Swarm",
+  status: "active",
+  task_order: ["t1_work"],
+  tasks: { t1_work: { name: "t1_work", status: "active", assignee: "w1" } },
+  members: { w1: { name: "w1", role: "worker", model_label: "Gemini Flash Next" } },
+}, ready_tasks: []`
+
+	// Scenario 1: _meta.card_gen=1 on initial result -> Live + polling -> latest_card_gen=2 -> auto-fold + stop polling + Superseded pill.
+	runJS(`
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      _meta: { card_gen: 1, latest_card_gen: 1 },
+      structuredContent: { ` + swarmPayload + ` }
+    }
+  }
+});
+assert(activeIntervals.size === 1, "expected 1 active polling interval after init");
+assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "initial card should be expanded");
+assert(elMap.content.innerHTML.includes('>Live<'), "initial active card should show Live");
+
+// Same generation refresh stays Live and expanded.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      _meta: { latest_card_gen: 1 },
+      structuredContent: { latest_card_gen: 1, ` + swarmPayload + ` }
+    }
+  }
+});
+assert(activeIntervals.size === 1, "expected polling to continue while latest_card_gen == myCardGen");
+assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "same-gen card should stay expanded");
+assert(elMap.content.innerHTML.includes('>Live<'), "same-gen card should stay Live");
+
+// Superseded by card_gen=2 -> stops polling, auto-folds, shows Superseded instead of Live.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      _meta: { latest_card_gen: 2 },
+      structuredContent: { latest_card_gen: 2, ` + swarmPayload + ` }
+    }
+  }
+});
+assert(activeIntervals.size === 0 && clearedIntervals.length === 1, "superseded card must stop auto-refresh interval");
+const supHTML = elMap.content.innerHTML;
+assert(!supHTML.includes('id="graph-viewport"'), "superseded card must auto-fold graph");
+assert(supHTML.includes('aria-expanded="false"'), "superseded card fold aria-expanded=false");
+assert(supHTML.includes('is-superseded') && supHTML.includes('data-superseded="true"'), "superseded class/attr missing");
+assert(supHTML.includes('>Superseded<') && !supHTML.includes('>Live<'), "expected Superseded pill instead of Live in: " + supHTML);
+assert(supHTML.includes('data-active="false"'), "live-btn data-active must be false when superseded");
+
+// Manual expand and manual refresh remain functional without restarting auto-refresh polling.
+clickHooks["toggle-fold"]();
+assert(elMap.content.innerHTML.includes('id="graph-viewport"'), "user can still manually re-expand superseded card");
+assert(elMap.content.innerHTML.includes('>Superseded<'), "manually re-expanded card stays Superseded");
+assert(activeIntervals.size === 0, "manual re-expand must not restart polling");
+
+posted.length = 0;
+clickHooks['[data-act="live-refresh"]']();
+const calls = posted.filter((m) => m.method === "tools/call");
+assert(calls.length === 1 && calls[0].params.name === "nex_swarm_status", "clicking Superseded still triggers manual refresh");
+assert(activeIntervals.size === 0, "manual refresh must not restart polling");
+`)
+
+	// Scenario 2: structuredContent.card_gen fallback when _meta.card_gen is omitted.
+	runJS(`
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { card_gen: 1, latest_card_gen: 1, ` + swarmPayload + ` }
+    }
+  }
+});
+assert(activeIntervals.size === 1 && elMap.content.innerHTML.includes('>Live<'), "structuredContent.card_gen fallback starts Live");
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { latest_card_gen: 3, ` + swarmPayload + ` }
+    }
+  }
+});
+assert(activeIntervals.size === 0, "structuredContent.latest_card_gen > myCardGen stops polling");
+assert(!elMap.content.innerHTML.includes('id="graph-viewport"'), "structuredContent.latest_card_gen > myCardGen auto-folds");
+assert(elMap.content.innerHTML.includes('>Superseded<'), "structuredContent fallback renders Superseded");
+`)
+}
+func TestSwarmCard_EffectiveStatsGhostAndHoldRuntimeJS(t *testing.T) {
+	swarmRes, err := ReadMCPAppResource(MCPAppSwarmCardURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(swarmRes.Text) >= MCPAppMaxHTMLBytes {
+		t.Fatalf("composed swarm-card.html size %d >= MCPAppMaxHTMLBytes %d", len(swarmRes.Text), MCPAppMaxHTMLBytes)
+	}
+	if strings.Contains(swarmRes.Text, "--vscode-") {
+		t.Fatalf("swarm-card.html must not contain --vscode-* CSS variables")
+	}
+	for _, cssTok := range []string{
+		".g-node.is-ghost{opacity:0.58}",
+		"stroke-dasharray:4 3",
+		"text-decoration:line-through",
+		".pill-ghost",
+		`.g-node[data-bucket="held"]`,
+		".node-pause",
+		".step-seg.is-held",
+	} {
+		if !strings.Contains(swarmRes.Text, cssTok) {
+			t.Errorf("swarm-card.html missing ghost/hold CSS contract %q", cssTok)
+		}
+	}
+
+	sStart, sEnd := strings.LastIndex(swarmRes.Text, "<script>"), strings.LastIndex(swarmRes.Text, "</script>")
+	if sStart < 0 || sEnd <= sStart {
+		t.Fatal("swarm-card.html missing script")
+	}
+	swarmJS := swarmRes.Text[sStart+len("<script>") : sEnd]
+
+	runGJSTestScript(t, `
+const assert = (c, m) => { if (!c) throw new Error("ASSERT: " + m); };
+globalThis.window = globalThis;
+const posted = [];
+window.parent = { postMessage: (msg) => posted.push(msg) };
+window.ResizeObserver = undefined;
+window.innerWidth = 720;
+globalThis.setTimeout = () => 1;
+globalThis.clearTimeout = () => {};
+globalThis.setInterval = () => 1;
+globalThis.clearInterval = () => {};
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+
+const mkNode = (tag) => {
+  const attrs = {}, children = [], listeners = {};
+  const clsSet = new Set();
+  const node = {
+    tagName: tag, attrs, children, listeners, textContent: "", innerHTML: "",
+    clientWidth: 680, scrollLeft: 0, scrollTop: 0, style: {},
+    setAttribute(k, v) {
+      attrs[k] = String(v);
+      if (k === "class") { clsSet.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => clsSet.add(c)); }
+    },
+    getAttribute(k) { return k in attrs ? attrs[k] : null; },
+    classList: {
+      toggle(c, on) { if (on) clsSet.add(c); else clsSet.delete(c); attrs.class = [...clsSet].join(" "); },
+      contains(c) { return clsSet.has(c); }
+    },
+    appendChild(ch) { children.push(ch); return ch; },
+    append(...chs) { chs.forEach((c) => children.push(c)); },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    getBoundingClientRect: () => ({ height: 320 }),
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        if (!n || !n.children) return;
+        for (const ch of n.children) {
+          if (sel === "[data-key]" && ch.getAttribute("data-key") !== null) out.push(ch);
+          else if (sel === "[data-edge-key]" && ch.getAttribute("data-edge-key") !== null) out.push(ch);
+          else if (sel === "[data-edge-lbl-key]" && ch.getAttribute("data-edge-lbl-key") !== null) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(node);
+      return out;
+    },
+  };
+  return node;
+};
+const findAll = (root, pred, out = []) => {
+  if (!root) return out;
+  if (pred(root)) out.push(root);
+  for (const ch of (root.children || [])) findAll(ch, pred, out);
+  return out;
+};
+const elMap = {
+  content: mkNode("div"),
+  app: mkNode("main"),
+  "graph-viewport": mkNode("div"),
+  "graph-inspector": mkNode("div"),
+};
+globalThis.document = {
+  documentElement: { style: {}, clientWidth: 720, getBoundingClientRect: () => ({ height: 320 }) },
+  body: { scrollHeight: 320 },
+  head: { appendChild: () => {} },
+  visibilityState: "visible",
+  getElementById: (id) => elMap[id] || null,
+  createElement: (tag) => mkNode(tag),
+  createElementNS: (_ns, tag) => mkNode(tag),
+};
+let msgHandler = null;
+window.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; };
+`+swarmJS+`
+// 1. effective_stats consumption: 8/10 · 3 skipped, issue_count, waiting_hold, ghost segments omitted.
+const tasks13 = {};
+const order13 = [];
+for (let i = 1; i <= 8; i++) {
+  const k = "t_done_" + i; order13.push(k);
+  tasks13[k] = { name: k, status: "accepted", assignee: "w1" };
+}
+order13.push("t_run", "t_hold", "t_skip", "t_cancel", "t_super");
+tasks13.t_run = { name: "t_run", status: "active", assignee: "w2" };
+tasks13.t_hold = { name: "t_hold", status: "waiting_hold" };
+tasks13.t_skip = { name: "t_skip", status: "skipped" };
+tasks13.t_cancel = { name: "t_cancel", status: "cancelled" };
+tasks13.t_super = { name: "t_super", status: "superseded" };
+
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        swarm: {
+          swarm_id: "swm-eff-1",
+          title: "DAG Surgery Swarm",
+          status: "active",
+          task_order: order13,
+          tasks: tasks13,
+          members: { w1: { name: "w1", role: "worker" }, w2: { name: "w2", role: "worker" } },
+        },
+        ready_tasks: [],
+        effective_stats: {
+          total_tasks: 13, effective_total: 10, accepted: 8, active: 1, pending: 1, held: 1,
+          blocked: 0, failed: 0, skipped: 3, issue_count: 1,
+          all_task_buckets: {
+            t_done_1: "ok", t_done_2: "ok", t_done_3: "ok", t_done_4: "ok",
+            t_done_5: "ok", t_done_6: "ok", t_done_7: "ok", t_done_8: "ok",
+            t_run: "running", t_hold: "pending", t_skip: "skipped", t_cancel: "cancelled", t_super: "superseded"
+          }
+        }
+      }
+    }
+  }
+});
+const h1 = elMap.content.innerHTML;
+assert(h1.includes("8/10 · 3 skipped"), "expected '8/10 · 3 skipped' metric in: " + h1);
+assert(h1.includes('aria-valuenow="80"'), "expected 80% progress (8/10) not 62% (8/13) in: " + h1);
+assert(h1.includes("⏸ 1 On hold"), "expected '⏸ 1 On hold' metric in: " + h1);
+assert(h1.includes("1 issue"), "expected '1 issue' metric from issue_count in: " + h1);
+const segKeys1 = [...h1.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
+assert(segKeys1.length === 10, "expected 10 effective step segments (omitting 3 ghosts), got " + segKeys1.length);
+for (const g of ["task:t_skip", "task:t_cancel", "task:t_super"]) {
+  assert(!segKeys1.includes(g), "ghost segment must be omitted from progress bar: " + g);
+}
+assert(h1.includes('step-seg is-held') && h1.includes('(On hold)'), "expected held segment with On hold title");
+
+// 2. All 4 ghost statuses (skipped/cancelled/superseded/bypassed including lineage overrides) + ghost_count alias + SVG nodes & inspector.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        swarm: {
+          swarm_id: "swm-eff-2",
+          title: "Ghost & Hold Parity <img src=x>",
+          status: "active",
+          task_order: ["t_ok", "t_hold", "t_skip", "t_cancel", "t_super_lin", "t_byp_lin"],
+          tasks: {
+            t_ok: { name: "t_ok", status: "accepted", assignee: "w1" },
+            t_hold: { name: "t_hold", status: "waiting_hold", purpose: "Paused for operator review" },
+            t_skip: { name: "t_skip", status: "skipped" },
+            t_cancel: { name: "t_cancel", status: "cancelled" },
+            t_super_lin: { name: "t_super_lin", status: "incomplete" },
+            t_byp_lin: { name: "t_byp_lin", status: "waiting_deps" },
+          },
+          members: { w1: { name: "w1", role: "worker" } },
+        },
+        ready_tasks: [],
+        effective_stats: {
+          effective_total: 2, accepted: 1, ghost_count: 4, issue_count: 0,
+          all_task_buckets: {
+            t_ok: "ok", t_hold: "pending",
+            t_skip: "skipped", t_cancel: "cancelled", t_super_lin: "superseded", t_byp_lin: "bypassed"
+          }
+        }
+      }
+    }
+  }
+});
+const h2 = elMap.content.innerHTML;
+assert(h2.includes("1/2 · 4 skipped"), "expected ghost_count alias '1/2 · 4 skipped' in: " + h2);
+assert(h2.includes('aria-valuenow="50"'), "expected 50% progress in: " + h2);
+assert(!h2.includes("<img src=x>") && h2.includes("&lt;img src=x&gt;"), "dynamic title must be HTML-escaped");
+const segKeys2 = [...h2.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
+assert(segKeys2.length === 2, "expected 2 effective segments (omitting all 4 ghosts), got " + segKeys2.length);
+
+// Verify rendered SVG nodes for all 4 ghost statuses and waiting_hold pause indicator.
+const svgNodes = findAll(elMap["graph-viewport"], (n) => n.tagName === "g" && n.getAttribute("data-key"));
+const byKey = new Map(svgNodes.map((n) => [n.getAttribute("data-key"), n]));
+for (const [k, st, badge] of [
+  ["task:t_skip", "skipped", "Skipped"],
+  ["task:t_cancel", "cancelled", "Cancelled"],
+  ["task:t_super_lin", "superseded", "Superseded"],
+  ["task:t_byp_lin", "bypassed", "Bypassed"],
+]) {
+  const g = byKey.get(k);
+  assert(g, "missing SVG node " + k);
+  assert(g.classList.contains("is-ghost"), k + " missing is-ghost class");
+  assert(g.getAttribute("data-ghost") === "true", k + " missing data-ghost=true");
+  assert(g.getAttribute("data-status") === st, k + " data-status=" + g.getAttribute("data-status") + " want " + st);
+  const badgeTxt = findAll(g, (c) => c.tagName === "text" && (c.getAttribute("class") || "").includes("node-badge-txt"));
+  assert(badgeTxt.length === 1 && badgeTxt[0].textContent === badge, k + " badge=" + (badgeTxt[0] && badgeTxt[0].textContent) + " want " + badge);
+}
+const gHold = byKey.get("task:t_hold");
+assert(gHold && gHold.classList.contains("is-held") && gHold.getAttribute("data-bucket") === "held" && gHold.getAttribute("data-status") === "waiting_hold", "waiting_hold SVG node attrs missing");
+assert(findAll(gHold, (c) => c.tagName === "path" && c.getAttribute("class") === "node-pause").length === 1, "waiting_hold missing SVG pause bars (.node-pause)");
+const holdBadge = findAll(gHold, (c) => c.tagName === "text" && (c.getAttribute("class") || "").includes("node-badge-txt"));
+assert(holdBadge.length === 1 && holdBadge[0].textContent === "⏸ On hold", "waiting_hold badge must show '⏸ On hold'");
+
+// Clicking ghost & waiting_hold nodes updates inspector with clear badges.
+(byKey.get("task:t_byp_lin").listeners.click || [])[0]();
+assert(elMap["graph-inspector"].innerHTML.includes("pill-ghost") && elMap["graph-inspector"].innerHTML.includes("Bypassed"), "ghost inspector pill missing");
+(gHold.listeners.click || [])[0]();
+assert(elMap["graph-inspector"].innerHTML.includes("pill-warn") && elMap["graph-inspector"].innerHTML.includes("⏸ On hold"), "waiting_hold inspector pill missing");
+
+// 3. Clean local fallback when effective_stats is omitted + swarm-wide paused indicator.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        swarm_id: "swm-local-fb",
+        title: "Local Fallback Swarm",
+        status: "active",
+        paused: true,
+        task_order: ["a1", "a2", "r1", "h1", "g1", "g2", "g3", "g4"],
+        tasks: {
+          a1: { name: "a1", status: "accepted" },
+          a2: { name: "a2", status: "accepted" },
+          r1: { name: "r1", status: "active", assignee: "w1" },
+          h1: { name: "h1", status: "waiting_hold" },
+          g1: { name: "g1", status: "skipped" },
+          g2: { name: "g2", status: "cancelled" },
+          g3: { name: "g3", status: "superseded" },
+          g4: { name: "g4", status: "bypassed" },
+        },
+        members: { w1: { name: "w1", role: "worker" } },
+      }
+    }
+  }
+});
+const h3 = elMap.content.innerHTML;
+assert(h3.includes("2/4 · 4 skipped"), "local fallback expected '2/4 · 4 skipped' in: " + h3);
+assert(h3.includes('aria-valuenow="50"'), "local fallback expected 50% in: " + h3);
+assert(h3.includes("⏸ On hold"), "swarm-wide paused should show '⏸ On hold' pill");
+assert(h3.includes("⏸ 1 On hold"), "local fallback should count held task");
+const segKeys3 = [...h3.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
+assert(segKeys3.length === 4, "local fallback must omit all 4 ghost segments, got " + segKeys3.length);
 `)
 }

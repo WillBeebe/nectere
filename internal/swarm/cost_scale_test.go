@@ -260,9 +260,9 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 		want        string
 	}{
 		{RoleWorker, "trivial", 2, 0, "flash-lite"}, {RoleWorker, "standard", 2, 0, "flash-next"}, {RoleWorker, "critical", 2, 0, "pro-next"},
-		{RoleWorker, "complex", 3, 0, "hydrogen-xhigh"}, {RoleWorker, "complex", 6, 0, "flash-next"}, {RoleWorker, "", 3, 0, "flash-next"}, {RoleWorker, "", 6, 0, "flash-next"},
+		{RoleWorker, "complex", 3, 0, "pro-next"}, {RoleWorker, "complex", 6, 0, "flash-next"}, {RoleWorker, "", 3, 0, "flash-next"}, {RoleWorker, "", 6, 0, "flash-next"},
 		{RoleVerifier, "trivial", 2, 0, "opus-low"}, {RoleVerifier, "trivial", 2, 1, "flash-next"}, {RoleVerifier, "standard", 2, 0, "opus-low"}, {RoleVerifier, "standard", 2, 1, "flash-next"},
-		{RoleVerifier, "complex", 2, 0, "opus-medium"}, {RoleVerifier, "complex", 2, 1, "flash-next"}, {RoleVerifier, "critical", 2, 0, "opus-high"}, {RoleVerifier, "critical", 2, 1, "hydrogen-xhigh"},
+		{RoleVerifier, "complex", 2, 0, "opus-medium"}, {RoleVerifier, "complex", 2, 1, "flash-next"}, {RoleVerifier, "critical", 2, 0, "opus-high"}, {RoleVerifier, "critical", 2, 1, "pro-next"},
 		{RoleVerifier, "", 2, 0, "opus-high"}, {RoleVerifier, "", 2, 1, "flash-next"},
 	} {
 		wantEq(t, resolveAutoModel(tc.role, tc.width, tc.slot, tc.tier), tc.want, tc.role+":"+tc.tier)

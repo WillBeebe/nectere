@@ -120,7 +120,7 @@ func freezeFamilyForTest(t *testing.T, ls *testFakeLS, mgr *Manager, family stri
 		{ModelEnum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: googlePct},
 		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: googlePct},
 		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: anthPct},
-		{ModelEnum: "MODEL_PUBLIC_M26", Label: "Claude Opus 4.6", QuotaKnown: true, QuotaPct: anthPct},
+		{ModelEnum: "MODEL_GEMINI_PRO_LEGACY", Label: "Claude Opus 4.6", QuotaKnown: true, QuotaPct: anthPct},
 	}
 	if ls != nil {
 		ls.setModels(models)
@@ -1038,7 +1038,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 	// Configure fake LS models so pool verifier spawning finds both families cleanly.
 	h.ls.setModels([]lsclient.ModelInfo{
 		{ModelEnum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 100},
-		{ModelEnum: "MODEL_PUBLIC_M26", Label: "Claude Opus 4.6", QuotaKnown: true, QuotaPct: 100},
+		{ModelEnum: "MODEL_GEMINI_PRO_LEGACY", Label: "Claude Opus 4.6", QuotaKnown: true, QuotaPct: 100},
 	})
 
 	fed := &modeATaskProfileFed{

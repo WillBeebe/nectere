@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
@@ -52,6 +53,7 @@ type (
 		mu                                sync.Mutex
 		subs                              map[*sseSub]struct{}
 		nextID                            uint64
+		nextBBSeq                         atomic.Uint64
 		maxSubs                           int
 		coalesce, ping, ttl, writeTimeout time.Duration
 		closed                            bool
@@ -127,8 +129,14 @@ func (s *sseSub) matches(ev sseEvent) bool {
 	if !s.filtered {
 		return true
 	}
+	if ev.Event == "prefs" {
+		return true
+	}
 	if ev.Event == "run" {
 		return matchSet(s.filter.runIDs, ev.Target)
+	}
+	if ev.Event == "blackboard" {
+		return matchSet(s.filter.swarmIDs, ev.Target)
 	}
 	if ev.Event != "swarm" {
 		return false
@@ -315,6 +323,32 @@ func (h *eventHub) PublishRun(runID, status string) {
 		h.publishJSON("run:"+runID, "run", map[string]any{"run_id": runID, "status": status}, runID, 0,
 			status == "completed" || status == "failed" || status == "cancelled")
 	}
+}
+
+// PublishPrefs broadcasts an immediate UI preferences update to all SSE subscribers,
+// bypassing per-swarm, workspace, and run stream filters.
+func (h *eventHub) PublishPrefs(prefs any) {
+	if h == nil || prefs == nil {
+		return
+	}
+	h.publishJSON("prefs", "prefs", prefs, "", 0, true)
+}
+
+// PublishBlackboard emits an immediate typed blackboard update event matched by swarm_id filter.
+func (h *eventHub) PublishBlackboard(swarmID string, count int, entry any) {
+	swarmID = strings.TrimSpace(swarmID)
+	if h == nil || swarmID == "" {
+		return
+	}
+	seq := h.nextBBSeq.Add(1)
+	payload := map[string]any{
+		"swarm_id":         swarmID,
+		"blackboard_count": count,
+	}
+	if entry != nil {
+		payload["entry"] = entry
+	}
+	h.publishJSON(fmt.Sprintf("blackboard:%s:%020d", swarmID, seq), "blackboard", payload, swarmID, 0, true)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

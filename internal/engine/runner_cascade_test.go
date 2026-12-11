@@ -71,8 +71,8 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 
 	for _, tc := range []struct{ req, role, want string }{
 		{"auto:trivial", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"}, {"auto:standard", swarm.RoleWorker, "MODEL_GEMINI_FLASH_NEXT"},
-		{"auto:complex", swarm.RoleWorker, "MODEL_GEMINI_4_HYDROGEN_HIGH"}, {"auto:critical", swarm.RoleWorker, "MODEL_GEMINI_PRO_NEXT"},
-		{"auto", swarm.RoleWorker, "MODEL_GEMINI_4_NEON_XHIGH"}, {"auto", swarm.RoleVerifier, "MODEL_CLAUDE_OPUS_5_5_HIGH"},
+		{"auto:complex", swarm.RoleWorker, "MODEL_GEMINI_FLASH_NEXT"}, {"auto:critical", swarm.RoleWorker, "MODEL_GEMINI_PRO_NEXT"},
+		{"auto", swarm.RoleWorker, "MODEL_GEMINI_PRO_NEXT"}, {"auto", swarm.RoleVerifier, "MODEL_CLAUDE_OPUS_5_5_HIGH"},
 		{"flash-lite", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"},
 	} {
 		res, _, err := mgr.resolveModelWithCascade(ctx, tc.req, tc.role, 0, "", "")
@@ -191,11 +191,11 @@ func TestRunnerCascade_FlashTrustPeerSpread_ProOrchestratorOffload_And_ElectronA
 		engReq(t, err == nil && res.Enum == "MODEL_PLACEHOLDER_E400", "req=%q got %+v err=%v", req, res, err)
 	}
 
-	mgrOrch, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{"gemini-next-v2": 40.0})...), false)
+	mgrOrch, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{"gemini-next-v2": 8.0})...), false)
 	resCrit, noteCrit, err := mgrOrch.resolveModelWithCascade(context.Background(), "auto:critical", swarm.RoleWorker, 0, "", "")
 	engReq(t, err == nil && (resCrit.Enum == "MODEL_GEMINI_4_HYDROGEN_XHIGH" || resCrit.Enum == "MODEL_GEMINI_FLASH_NEXT"), "crit=%+v note=%q err=%v", resCrit, noteCrit, err)
 
 	mgrWTU, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{"gemini-google-teamfood-wtu-v2": 35.0, "gemini-2.5-flash": 55.0, "gemini-flash-next": 96.0})...), false)
 	resWTU, _, err := mgrWTU.resolveModelWithCascade(context.Background(), "auto", swarm.RoleWorker, 0, "", "")
-	engReq(t, err == nil && (resWTU.Enum == "MODEL_GEMINI_4_HYDROGEN_XHIGH" || resWTU.Enum == "MODEL_GEMINI_FLASH_NEXT"), "wtu=%+v err=%v", resWTU, err)
+	engReq(t, err == nil && (resWTU.Enum == "MODEL_GEMINI_PRO_NEXT" || resWTU.Enum == "MODEL_GEMINI_FLASH_NEXT" || resWTU.Enum == "MODEL_GEMINI_4_HYDROGEN_XHIGH"), "wtu=%+v err=%v", resWTU, err)
 }

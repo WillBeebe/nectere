@@ -59,6 +59,22 @@ const (
 	// EnvProgressStyle specifies the fallback progress bar style when ui_prefs.json is absent.
 	EnvProgressStyle = "NECTERE_PROGRESS_STYLE"
 
+	// GraphBgThemeKrypton renders the living ASCII graph background in Krypton emerald-mint plasma (default).
+	GraphBgThemeKrypton = "krypton"
+	// GraphBgThemeHydrogen renders the living ASCII graph background in Hydrogen Balmer rose-crimson plasma.
+	GraphBgThemeHydrogen = "hydrogen"
+	// GraphBgThemeNeon renders the living ASCII graph background in Neon electric vermilion-amber plasma.
+	GraphBgThemeNeon = "neon"
+	// GraphBgThemeTitanium renders the living ASCII graph background in Titanium sapphire-cobalt plasma.
+	GraphBgThemeTitanium = "titanium"
+	// GraphBgThemeArgon renders the living ASCII graph background in Argon amethyst-indigo plasma.
+	GraphBgThemeArgon = "argon"
+	// GraphBgThemeOff disables the living ASCII flow field and restores the static 20px CSS grid.
+	GraphBgThemeOff = "off"
+
+	// EnvGraphBgTheme specifies the fallback graph background theme when ui_prefs.json is absent.
+	EnvGraphBgTheme = "NECTERE_GRAPH_BG_THEME"
+
 	uiPrefsFileName = "ui_prefs.json"
 )
 
@@ -68,6 +84,7 @@ type UIPrefs struct {
 	MeshPlacementPolicy string `json:"mesh_placement_policy,omitempty"`
 	GraphOrientation    string `json:"graph_orientation,omitempty"`
 	ProgressStyle       string `json:"progress_style,omitempty"`
+	GraphBgTheme        string `json:"graph_bg_theme,omitempty"`
 }
 
 var (
@@ -107,6 +124,42 @@ func DefaultUIPrefs() UIPrefs {
 		MeshPlacementPolicy: NormalizeMeshPlacementPolicy(os.Getenv(EnvMeshPlacementPolicy)),
 		GraphOrientation:    NormalizeGraphOrientation(os.Getenv(EnvGraphOrientation)),
 		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
+		GraphBgTheme:        NormalizeGraphBgTheme(os.Getenv(EnvGraphBgTheme)),
+	}
+}
+
+// IsValidGraphBgTheme reports whether raw matches one of the supported elemental graph background themes
+// (krypton, hydrogen, neon, titanium, argon, off — or their element-symbol aliases kr, h, ne, ti, ar, static, none).
+func IsValidGraphBgTheme(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgThemeKrypton, "kr",
+		GraphBgThemeHydrogen, "h",
+		GraphBgThemeNeon, "ne",
+		GraphBgThemeTitanium, "ti",
+		GraphBgThemeArgon, "ar",
+		GraphBgThemeOff, "static", "none":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeGraphBgTheme canonicalizes raw into a supported elemental graph background theme,
+// defaulting to "krypton" when empty or unrecognized.
+func NormalizeGraphBgTheme(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgThemeHydrogen, "h":
+		return GraphBgThemeHydrogen
+	case GraphBgThemeNeon, "ne":
+		return GraphBgThemeNeon
+	case GraphBgThemeTitanium, "ti":
+		return GraphBgThemeTitanium
+	case GraphBgThemeArgon, "ar":
+		return GraphBgThemeArgon
+	case GraphBgThemeOff, "static", "none":
+		return GraphBgThemeOff
+	default:
+		return GraphBgThemeKrypton
 	}
 }
 
@@ -242,11 +295,16 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if strings.TrimSpace(disk.ProgressStyle) != "" {
 		progStyle = NormalizeProgressStyle(disk.ProgressStyle)
 	}
+	graphBg := def.GraphBgTheme
+	if strings.TrimSpace(disk.GraphBgTheme) != "" {
+		graphBg = NormalizeGraphBgTheme(disk.GraphBgTheme)
+	}
 	return UIPrefs{
 		ModelIconPack:       pack,
 		MeshPlacementPolicy: policy,
 		GraphOrientation:    orient,
 		ProgressStyle:       progStyle,
+		GraphBgTheme:        graphBg,
 	}
 }
 
@@ -266,6 +324,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		MeshPlacementPolicy: NormalizeMeshPlacementPolicy(prefs.MeshPlacementPolicy),
 		GraphOrientation:    NormalizeGraphOrientation(prefs.GraphOrientation),
 		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
+		GraphBgTheme:        NormalizeGraphBgTheme(prefs.GraphBgTheme),
 	}
 	payload, err := json.MarshalIndent(norm, "", "  ")
 	if err != nil {

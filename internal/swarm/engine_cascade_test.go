@@ -239,12 +239,15 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 
 func TestCascadeEngine_WTUSoftOffloadAndProOrchestratorDispatch(t *testing.T) {
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{"gemini-flash-next": 95, "gemini-next-v2": 40, "gemini-google-teamfood-wtu-v2": 40, "3p-wtu-daily": 80}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{"gemini-flash-next": 95, "gemini-next-v2": 8, "gemini-google-teamfood-wtu-v2": 40, "3p-wtu-daily": 80}))
 	enriched, err := h.mgr.EnrichedModels(h.ctx)
 	noErr(t, err, "EnrichedModels")
 	i := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == mp("M674") })
 	wantTrue(t, i >= 0, "M674 not found in EnrichedModels")
 	wantEq(t, enriched[i].RoleTag, "complex/critical · call-metered flash trust", "M674 RoleTag")
+	j := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == mp("M260") })
+	wantTrue(t, j >= 0, "M260 not found in EnrichedModels")
+	wantEq(t, enriched[j].RoleTag, "complex/critical · primary pro next", "M260 RoleTag")
 	if decWTU, err := ResolveModelWithCascade(h.ctx, h.ls, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Buckets: h.mgr.BucketController()}); err != nil || decWTU.Operator != "wtu_soft_offload" || decWTU.BucketID != BucketGeminiFlashNext {
 		t.Fatalf("wtu_soft_offload = %+v err=%v", decWTU, err)
 	}

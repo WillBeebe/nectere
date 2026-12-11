@@ -1,6 +1,9 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { trim, glyphIdForBucket, sentenceCase } = N.fmt;
+  const { trim, glyphIdForBucket, sentenceCase, formatStatusLabel, isGhostTaskStatus } = N.fmt;
+  const isGhostBucket = (b) => (typeof isGhostTaskStatus === 'function'
+    ? isGhostTaskStatus(b)
+    : ['skipped', 'cancelled', 'superseded', 'bypassed'].includes(String(b || '').trim().toLowerCase()));
   const setAttrs = N.dom?.setAttrs || ((el, attrs) => {
     for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, String(v));
     return el;
@@ -21,7 +24,12 @@
   const showEl = (el, on) => {
     if (el) el.style.display = on ? '' : 'none';
   };
-  const glyphIdForNode = (b, o = {}) => (b === 'superseded' ? 'g-superseded' : b === 'bypassed' ? 'g-skipped' : glyphIdForBucket(b, o));
+  const glyphIdForNode = (b, o = {}) => (
+    b === 'superseded' ? 'g-superseded'
+    : b === 'bypassed' ? 'g-skipped'
+    : (b === 'waiting_hold' || b === 'hold') ? 'g-hold'
+    : glyphIdForBucket(b, o)
+  );
   const isHotBucket = (b) => b === 'running' || b === 'blocked' || b === 'failed';
   const tx = (x, y) => `translate(${x},${y})`;
   const mkPill = (p, cls, tipTxt, w, h, rx, tCls, txX, txY, extra = {}) => {
@@ -32,27 +40,29 @@
   function extractTaskDeps(task, taskById) {
     const out = [];
     const byName = new Map();
-    const record = (rawName, rawOutcome) => {
+    const record = (rawName, rawOutcome, rawOnSkip) => {
       const name = String(rawName || '').trim();
       const outcome = String(rawOutcome || '').trim().toLowerCase();
+      const onSkip = String(rawOnSkip || '').trim().toLowerCase();
       if (!name) return;
       const ex = byName.get(name);
       if (ex) {
         if (!ex.outcome && outcome) ex.outcome = outcome;
+        if (!ex.onSkip && onSkip) ex.onSkip = onSkip;
         return;
       }
-      const entry = { name, outcome };
+      const entry = { name, outcome, onSkip };
       byName.set(name, entry);
       out.push(entry);
     };
-    for (const d of (task?.pending_deps || [])) if (d) record(d.task_name || d.name || d.input, d.outcome);
+    for (const d of (task?.pending_deps || [])) if (d) record(d.task_name || d.name || d.input, d.outcome, d.on_skip || d.onSkip || d.OnSkip);
     for (const d of (task?.depends_on || [])) {
-      if (d) typeof d === 'string' ? record(d, '') : record(d.task_name || d.name || d.input, d.outcome);
+      if (d) typeof d === 'string' ? record(d, '', '') : record(d.task_name || d.name || d.input, d.outcome, d.on_skip || d.onSkip || d.OnSkip);
     }
     for (const d of (task?.pinned_deps || [])) {
       if (!d) continue;
       const ref = (d.TaskID && taskById?.get(d.TaskID)) || (d.task_id && taskById?.get(d.task_id));
-      record(ref || d.task_name || d.Input || d.input, d.Outcome || d.outcome);
+      record(ref || d.task_name || d.Input || d.input, d.Outcome || d.outcome, '');
     }
     return out;
   }
@@ -78,17 +88,71 @@
 
   function computeTaskRecoveryLineage(input) {
     const tasks = normalizeTaskList(input);
-    const [supersededBy, bypassedBy] = [new Map(), new Map()];
-    if (!tasks.length) return { supersededBy, bypassedBy };
+    const [supersededBy, bypassedBy, supersededByAll] = [new Map(), new Map(), new Map()];
+    const explicitSup = new Set();
+    if (!tasks.length) return { supersededBy, bypassedBy, supersededByAll, explicitSuperseded: explicitSup };
     const [byName, byId, depsByTask] = [new Map(), new Map(), new Map()];
     for (const t of tasks) {
       byName.set(t.name, t);
       if (t.task_id) byId.set(t.task_id, t.name);
     }
     for (const t of tasks) depsByTask.set(t.name, extractTaskDeps(t, byId));
-    const statusOf = (t) => String(t?.status || '').toLowerCase();
+    const statusOf = (t) => String(t?.status || '').trim().toLowerCase();
     const rankOf = (t) => RECOVERY_STATUS_RANK[statusOf(t)] || 0;
     const isInc = (t) => statusOf(t) === 'incomplete';
+    const cleanName = (raw) => String(raw || '').trim();
+    const getSupList = (t) => {
+      const raw = t?.superseded_by ?? t?.lifecycle_receipt?.superseded_by;
+      if (Array.isArray(raw)) return raw;
+      return typeof raw === 'string' && raw.trim() ? [raw] : [];
+    };
+    // Pass 0: explicit DAG surgery links (superseded_by, superseded_from, explicit bypassed).
+    for (const t of tasks) {
+      const rawList = getSupList(t);
+      if (rawList.length) {
+        let [best, bestRank] = [null, -1];
+        const allResolved = [];
+        const seenCand = new Set();
+        for (const rawCand of rawList) {
+          const candName = cleanName(rawCand);
+          if (!candName || candName === t.name || seenCand.has(candName)) continue;
+          seenCand.add(candName);
+          const candTask = byName.get(candName) || { name: candName, status: '' };
+          allResolved.push(candTask);
+          const r = byName.has(candName) ? rankOf(candTask) : -1;
+          if (!best || r > bestRank) {
+            best = candTask;
+            bestRank = r;
+          }
+        }
+        if (best) {
+          supersededBy.set(t.name, best);
+          supersededByAll.set(t.name, allResolved);
+          explicitSup.add(t.name);
+        }
+      }
+      if (statusOf(t) === 'bypassed') {
+        const bypTaskName = cleanName(t.bypassed_by_task || t.lifecycle_receipt?.bypassed_by_task);
+        const bypGate = cleanName(t.bypassed_by_gate || t.lifecycle_receipt?.bypassed_by_gate);
+        const upTask = bypTaskName ? (byName.get(bypTaskName) || { name: bypTaskName, status: '' }) : null;
+        bypassedBy.set(t.name, {
+          supersededTask: upTask,
+          recoveryTask: null,
+          viaTask: upTask,
+          bypassedByTask: bypTaskName,
+          bypassedByGate: bypGate,
+          explicit: true,
+        });
+      }
+    }
+    for (const t of tasks) {
+      const src = cleanName(t.superseded_from);
+      if (src && src !== t.name && !supersededBy.has(src) && byName.has(src)) {
+        supersededBy.set(src, t);
+        supersededByAll.set(src, [t]);
+        explicitSup.add(src);
+      }
+    }
     const consider = (pName, cand) => {
       const [r, prev] = [rankOf(cand), supersededBy.get(pName)];
       if (r <= 0 || (prev && r <= rankOf(prev))) return false;
@@ -104,23 +168,45 @@
     fixpoint(() => {
       let ch = false;
       for (const t of tasks) {
-        const term = isInc(t) ? supersededBy.get(t.name) : null;
-        if (term) for (const d of depsByTask.get(t.name)) {
+        const st = statusOf(t);
+        const term = (st === 'incomplete' || st === 'superseded' || explicitSup.has(t.name)) ? supersededBy.get(t.name) : null;
+        if (!term) continue;
+        const deeper = supersededBy.get(term.name);
+        if (deeper && deeper.name !== t.name && deeper.name !== term.name && rankOf(deeper) > rankOf(term)) {
+          supersededBy.set(t.name, deeper);
+          ch = true;
+          continue;
+        }
+        if (st === 'incomplete') for (const d of depsByTask.get(t.name)) {
           if (d.outcome === 'incomplete' && d.name !== t.name && d.name !== term.name && isInc(byName.get(d.name)) && consider(d.name, term)) ch = true;
         }
       }
       return ch;
     });
-    const isAcc = (d) => !d.outcome || d.outcome === 'accepted';
+    for (const info of bypassedBy.values()) {
+      if (info.explicit && info.bypassedByTask && !info.recoveryTask) {
+        const rec = supersededBy.get(info.bypassedByTask);
+        if (rec) info.recoveryTask = rec;
+      }
+    }
+    const isHardAcc = (d) => (!d.outcome || d.outcome === 'accepted') && d.onSkip !== 'continue';
     const unrec = new Set();
     fixpoint(() => {
       let ch = false;
       for (const t of tasks) {
         if (unrec.has(t.name) || statusOf(t) !== 'waiting_deps') continue;
-        const dead = depsByTask.get(t.name).filter(isAcc).some((d) => {
+        const dead = depsByTask.get(t.name).filter(isHardAcc).some((d) => {
+          if (unrec.has(d.name)) return true;
           const up = byName.get(d.name);
+          if (!up) return false;
           const st = statusOf(up);
-          return unrec.has(d.name) || Boolean(up && (st === 'rejected' || (st === 'incomplete' && !supersededBy.has(up.name))));
+          const upHasSup = supersededBy.has(up.name);
+          return st === 'rejected'
+            || (st === 'incomplete' && !upHasSup)
+            || st === 'skipped'
+            || st === 'cancelled'
+            || (st === 'superseded' && (!upHasSup || explicitSup.has(up.name)))
+            || st === 'bypassed';
         });
         if (!dead) continue;
         unrec.add(t.name);
@@ -133,12 +219,12 @@
       for (const t of tasks) {
         if (bypassedBy.has(t.name) || unrec.has(t.name) || statusOf(t) !== 'waiting_deps') continue;
         let best = null;
-        for (const d of depsByTask.get(t.name).filter(isAcc)) {
+        for (const d of depsByTask.get(t.name).filter(isHardAcc)) {
           const prev = bypassedBy.get(d.name);
           const supTask = byName.get(d.name);
           const recTask = supersededBy.get(d.name);
           const cand = (supTask && recTask) ? { supersededTask: supTask, recoveryTask: recTask, viaTask: supTask }
-            : prev ? { supersededTask: prev.supersededTask, recoveryTask: prev.recoveryTask, viaTask: supTask || prev.viaTask } : null;
+            : (prev && prev.recoveryTask) ? { supersededTask: prev.supersededTask, recoveryTask: prev.recoveryTask, viaTask: supTask || prev.viaTask } : null;
           if (cand && (!best || rankOf(cand.recoveryTask) > rankOf(best.recoveryTask))) best = cand;
         }
         if (!best) continue;
@@ -147,7 +233,7 @@
       }
       return ch;
     });
-    return { supersededBy, bypassedBy };
+    return { supersededBy, bypassedBy, supersededByAll, explicitSuperseded: explicitSup };
   }
 
   function buildAdj(nodes, edges) {
@@ -242,7 +328,7 @@
     const sigOf = (n) => `${depths.get(n.key) || 0}|${n.kind}|`
       + `${inM.get(n.key).slice().sort().join(',')}|${outM.get(n.key).slice().sort().join(',')}`;
     for (const n of nodes) {
-      if (n.shape !== 'rect' || n.dock) continue;
+      if (n.shape !== 'rect' || n.dock || isGhostBucket(n.bucket) || n.bucket === 'waiting_hold') continue;
       const s = sigOf(n);
       (groups.get(s) || groups.set(s, []).get(s)).push(n);
     }
@@ -557,6 +643,13 @@
     if (glyphId === 'g-superseded') {
       const st = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.45, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
       return addSpecs(host, [['path', { ...st, d: 'M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2' }], ['path', { ...st, d: 'M7.1 5.8L9.5 8L7.1 10.2' }]]);
+    }
+    if (glyphId === 'g-hold' || glyphId === 'g-pause') {
+      return addSpecs(host, [
+        ['circle', { cx: 6, cy: 6, r: 4.3, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.25, opacity: 0.55 }],
+        ['line', { x1: 4.6, y1: 4.1, x2: 4.6, y2: 7.9, stroke: 'currentColor', 'stroke-width': 1.45, 'stroke-linecap': 'round' }],
+        ['line', { x1: 7.4, y1: 4.1, x2: 7.4, y2: 7.9, stroke: 'currentColor', 'stroke-width': 1.45, 'stroke-linecap': 'round' }],
+      ]);
     }
     addSvg(host, 'use', { width: 12, height: 12, href: `#${glyphId}` });
   }
@@ -1411,6 +1504,8 @@
         { role: 'button', tabindex: '-1', 'data-subswarm-id': '' });
       setAttrs(sb.bg, { class: 'subswarm-badge-bg' });
       Object.assign(refs, { subBadgeEl: sb.g, subBadgeBg: sb.bg, subBadgeTxt: sb.txt });
+      const sp = mkPill(g, 'node-status-pill', '', 64, 18, 9, 'node-status-text', 7, 13);
+      Object.assign(refs, { statusPillEl: sp.g, statusTip: sp.tip, statusBg: sp.bg, statusTxt: sp.txt });
     }
     g._refs = refs;
     return g;
@@ -1504,7 +1599,9 @@
 
   const DOCK_GLYPH_COLORS = {
     running: 'var(--info-fg)', waiting: 'var(--info-fg)', ok: 'var(--ok-fg)',
-    blocked: 'var(--warn-fg)', failed: 'var(--err-fg)', superseded: 'var(--superseded-fg, var(--ink-muted))',
+    waiting_hold: 'var(--ink-muted)', blocked: 'var(--warn-fg)', failed: 'var(--err-fg)',
+    superseded: 'var(--superseded-fg, var(--ink-muted))',
+    skipped: 'var(--ink-muted)', cancelled: 'var(--ink-muted)', bypassed: 'var(--ink-muted)',
   };
   const branchMetaStr = (br, sep = ' · ') => `${br.title || br.swarmId} (${br.depthLabel || ''}) — ${br.statLabel || ''}`
     + `${br.tokenLabel ? `${sep}${br.tokenLabel} tok` : ''}`
@@ -1644,9 +1741,13 @@
   function renderDockTaskCard(g, br, t, tx, bodyY) {
     const rawName = String(t.name || t.title || '').trim();
     const displayTitle = humanizeTaskTitle(t.title || t.name || '');
+    const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
+    const dockHold = t.bucket === 'waiting_hold' || String(t.status || '').trim().toLowerCase() === 'waiting_hold';
     const tg = addSvg(g, 'g', {
-      class: 'dock-task is-dense', role: 'button', tabindex: '-1',
-      'data-bucket': t.bucket || 'ok', 'data-subswarm-id': br.swarmId,
+      class: `dock-task is-dense${dockGhost ? ' is-ghost' : ''}${dockHold ? ' is-hold' : ''}`, role: 'button', tabindex: '-1',
+      'data-bucket': dockHold ? 'waiting_hold' : (t.bucket || 'ok'),
+      'data-ghost': dockGhost ? 'true' : 'false',
+      'data-subswarm-id': br.swarmId,
       ...(rawName ? { 'data-task-name': rawName } : {}),
       transform: `translate(${tx},${bodyY})`,
     });
@@ -1672,7 +1773,7 @@
     const gHost = addSvg(tg, 'g', {
       class: 'dock-task-glyph', transform: 'translate(10,9)', style: `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`,
     });
-    populateGlyphHost(gHost, glyphIdForNode(t.bucket));
+    populateGlyphHost(gHost, glyphIdForNode(dockHold ? 'waiting_hold' : t.bucket));
     let mRes = 9;
     const badge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
     if (badge && (badge.fullLabel || badge.text)) {
@@ -1687,7 +1788,8 @@
       trim(displayTitle, Math.max(7, Math.floor((DOCK.TASK_W - 26 - mRes) / 7.0))));
     const pipHost = addSvg(tg, 'g', { class: 'node-wit-pips', style: 'display:none' });
     const pipsRes = populateWitnessPips(pipHost, t.witnessPips || [], DOCK.TASK_W - 10, 31);
-    addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, trim(t.subtitle || '', Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))));
+    const dockSub = t.subtitle || (dockHold ? 'On hold' : (dockGhost && formatStatusLabel ? formatStatusLabel(t.bucket || t.status) : ''));
+    addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, trim(dockSub, Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))));
     addSvg(tg, 'line', { class: 'dock-task-line', x1: 10, y1: 44, x2: DOCK.TASK_W - 10, y2: 44 });
     const metaCh = (t.durationLabel ? t.durationLabel.length + 3 : 0) + (t.genLabel ? t.genLabel.length : 0);
     const dLeft = Math.max(5, Math.floor((DOCK.TASK_W - 24 - metaCh * 6.5) / 7.0));
@@ -1868,6 +1970,1082 @@
     document.head.appendChild(s);
   }
 
+  /* ==================== LIVING ASCII FLOW-FIELD GRAPH GRID ==================== */
+  const LA_CELL_W = 5;
+  const LA_CELL_H = 7;
+  const LA_BINS = 8;
+  const LA_RAMP = ' .:-+=o*#@';
+  const LA_FONT5X7 = {
+    ' ': ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+    '.': ['.....', '.....', '.....', '.....', '.....', '..#..', '.....'],
+    ':': ['.....', '.....', '..#..', '.....', '.....', '..#..', '.....'],
+    '-': ['.....', '.....', '.....', '.###.', '.....', '.....', '.....'],
+    '+': ['.....', '.....', '..#..', '.###.', '..#..', '.....', '.....'],
+    '=': ['.....', '.....', '.###.', '.....', '.###.', '.....', '.....'],
+    'o': ['.....', '.....', '..##.', '.#..#', '.#..#', '..##.', '.....'],
+    '*': ['.....', '..#..', '#.#.#', '.###.', '#.#.#', '..#..', '.....'],
+    '#': ['.....', '.#.#.', '#####', '.#.#.', '#####', '.#.#.', '.....'],
+    '@': ['..##.', '.#..#', '.#.##', '.#.##', '.#...', '..###', '.....'],
+  };
+  const LA_WEIGHTS = [[1.55, 3], [3.4, 6], [3.5, 10], [3.6, 14]];
+  const LA_THEMES = {
+    krypton:  { id: 'krypton',  elKey: 'kr', label: 'Krypton',  colors: ['#34d399', '#c084fc', '#f0fdf4'] },
+    hydrogen: { id: 'hydrogen', elKey: 'h',  label: 'Hydrogen', colors: ['#f43f5e', '#38bdf8', '#ffe4e6'] },
+    neon:     { id: 'neon',     elKey: 'ne', label: 'Neon',     colors: ['#ff5722', '#ff9800', '#fff3c4'] },
+    titanium: { id: 'titanium', elKey: 'ti', label: 'Titanium', colors: ['#60a5fa', '#38bdf8', '#f8fafc'] },
+    argon:    { id: 'argon',    elKey: 'ar', label: 'Argon',    colors: ['#a855f7', '#6366f1', '#f3e8ff'] },
+    off:      { id: 'off',      elKey: '',   label: 'Off',      colors: null },
+  };
+  const LA_THEME_ALIASES = {
+    kr: 'krypton', krypton: 'krypton',
+    h: 'hydrogen', hydrogen: 'hydrogen',
+    ne: 'neon', neon: 'neon',
+    ti: 'titanium', titanium: 'titanium',
+    ar: 'argon', argon: 'argon',
+    off: 'off', static: 'off', none: 'off',
+  };
+  const LA_STORAGE_KEY = 'nectere.graphBgTheme';
+  const LA_CHANNEL_NAME = 'nectere-graph-bg-theme';
+  let cachedLivingAtlas = null;
+
+  function normalizeGraphBgTheme(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    return LA_THEME_ALIASES[clean] || 'krypton';
+  }
+
+  function resolveElementSpectrum(themeId) {
+    const entry = LA_THEMES[normalizeGraphBgTheme(themeId)] || LA_THEMES.krypton;
+    if (!entry.colors) return null;
+    const live = entry.elKey && N.fmt?.ELEMENT_PLASMA?.[entry.elKey]?.colors;
+    const cols = Array.isArray(live) && live.length >= 3 ? live : entry.colors;
+    return [
+      parseCssRgb(cols[0], [0.204, 0.827, 0.6]),
+      parseCssRgb(cols[1], [0.753, 0.518, 0.988]),
+      parseCssRgb(cols[2], [0.941, 0.992, 0.957]),
+    ];
+  }
+
+  function laStrokeGlyph(theta, halfLen, halfThick) {
+    const rows = [];
+    const dx = Math.cos(theta);
+    const dy = Math.sin(theta);
+    const cx = 1.5;
+    const cy = 3.5;
+    for (let y = 0; y < LA_CELL_H; y++) {
+      let row = '';
+      for (let x = 0; x < LA_CELL_W; x++) {
+        if (x === LA_CELL_W - 1 || y === 0) {
+          row += '.';
+          continue;
+        }
+        let hit = 0;
+        for (let sy = 0; sy < 4; sy++) {
+          const py = y + (sy + 0.5) * 0.25 - cy;
+          for (let sx = 0; sx < 4; sx++) {
+            const px = x + (sx + 0.5) * 0.25 - cx;
+            const along = px * dx + py * dy;
+            const across = Math.abs(-px * dy + py * dx);
+            if (across <= halfThick && Math.abs(along) <= halfLen) hit++;
+          }
+        }
+        row += hit >= 5 ? '#' : '.';
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function laLitCount(rows) {
+    let n = 0;
+    for (let y = 0; y < rows.length; y++) {
+      const r = rows[y];
+      for (let x = 0; x < r.length; x++) if (r.charCodeAt(x) === 35) n++;
+    }
+    return n;
+  }
+
+  function laFitStroke(theta, halfLen, target) {
+    let best = null;
+    let bestCost = Infinity;
+    for (let hl = 1.0; hl <= 4.3; hl += 0.25) {
+      const maxHt = hl * 0.52;
+      for (let ht = 0.2; ht <= maxHt; ht += 0.08) {
+        const g = laStrokeGlyph(theta, hl, ht);
+        const cost = Math.abs(laLitCount(g) - target) * 10 + Math.abs(hl - halfLen) + ht * 0.12;
+        if (cost < bestCost) {
+          best = g;
+          bestCost = cost;
+          if (cost < 0.25) return best;
+        }
+      }
+    }
+    return best || laStrokeGlyph(theta, halfLen, 0.55);
+  }
+
+  function getLivingAsciiAtlas() {
+    if (cachedLivingAtlas) return cachedLivingAtlas;
+    const glyphs = [];
+    for (let i = 0; i < LA_RAMP.length; i++) {
+      glyphs.push(LA_FONT5X7[LA_RAMP[i]].slice().reverse());
+    }
+    for (let w = 0; w < LA_WEIGHTS.length; w++) {
+      for (let b = 0; b < LA_BINS; b++) {
+        glyphs.push(laFitStroke((b / LA_BINS) * Math.PI, LA_WEIGHTS[w][0], LA_WEIGHTS[w][1]));
+      }
+    }
+    const count = glyphs.length;
+    const width = LA_CELL_W * count;
+    const data = new Uint8Array(width * LA_CELL_H * 4);
+    const covers = new Float32Array(count);
+    for (let gi = 0; gi < count; gi++) {
+      const g = glyphs[gi];
+      const cov = Math.max(0.02, laLitCount(g) / (LA_CELL_W * LA_CELL_H));
+      covers[gi] = cov;
+      const covByte = Math.max(1, Math.min(255, Math.round(cov * 255)));
+      for (let y = 0; y < LA_CELL_H; y++) {
+        const row = g[y];
+        for (let x = 0; x < LA_CELL_W; x++) {
+          const o = (y * width + gi * LA_CELL_W + x) * 4;
+          const lit = row.charCodeAt(x) === 35 ? 255 : 0;
+          data[o] = lit;
+          data[o + 1] = covByte;
+          data[o + 2] = 0;
+          data[o + 3] = 255;
+        }
+      }
+    }
+    cachedLivingAtlas = { data, width, height: LA_CELL_H, count, strokes: LA_RAMP.length, glyphs, covers };
+    return cachedLivingAtlas;
+  }
+
+  function parseCssRgb(str, fallback) {
+    if (!str || typeof str !== 'string') return fallback;
+    const s = str.trim();
+    if (s.startsWith('#')) {
+      const hex = s.slice(1);
+      if (hex.length === 3) {
+        return [parseInt(hex[0] + hex[0], 16) / 255, parseInt(hex[1] + hex[1], 16) / 255, parseInt(hex[2] + hex[2], 16) / 255];
+      }
+      if (hex.length >= 6) {
+        return [parseInt(hex.slice(0, 2), 16) / 255, parseInt(hex.slice(2, 4), 16) / 255, parseInt(hex.slice(4, 6), 16) / 255];
+      }
+    }
+    const m = s.match(/rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)/i);
+    if (m) return [Number(m[1]) / 255, Number(m[2]) / 255, Number(m[3]) / 255];
+    return fallback;
+  }
+
+  function resolveThemeRgb(el, varName, fallback) {
+    try {
+      if (typeof root.getComputedStyle !== 'function' || !el) return fallback;
+      const probe = el._laProbe || (() => {
+        const d = document.createElement('span');
+        d.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none;';
+        el.appendChild(d);
+        el._laProbe = d;
+        return d;
+      })();
+      probe.style.color = `var(${varName})`;
+      const col = root.getComputedStyle(probe).color;
+      return parseCssRgb(col, fallback);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  const LA_VERT_SRC = `
+    attribute vec2 aPos;
+    void main() {
+      gl_Position = vec4(aPos, 0.0, 1.0);
+    }
+  `;
+
+  const LA_FRAG_SRC = `
+    precision highp float;
+    uniform sampler2D uAtlas;
+    uniform vec2 uRes;
+    uniform vec2 uOrigin;
+    uniform vec2 uWind;
+    uniform float uDpr;
+    uniform float uZoom;
+    uniform float uTime;
+    uniform float uLight;
+    uniform float uCalm;
+    uniform vec3 uBaseBg;
+    uniform vec3 uAccent;
+    uniform vec3 uOkHue;
+    uniform vec3 uPriCol;
+    uniform vec3 uSecCol;
+    uniform vec3 uCoreCol;
+    uniform vec4 uMouse;
+    uniform float uMouseEnergy;
+    uniform vec4 uPulse;
+    uniform vec4 uNodes[12];
+
+    const float PI = 3.14159265359;
+    const float TAU = 6.28318530718;
+
+    float hash(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+
+    float vnoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+        u.y
+      );
+    }
+
+    float fbm(vec2 p) {
+      float s = 0.0;
+      float a = 0.5;
+      for (int i = 0; i < 4; i++) {
+        s += a * vnoise(p);
+        p = p * 2.02 + vec2(17.1, 31.7);
+        a *= 0.5;
+      }
+      return s / 0.9375;
+    }
+
+    float luma(vec3 c) {
+      return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    }
+
+    void main() {
+      // Top-down CSS coordinates for crisp cell locking to graph viewport
+      vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+      float z = clamp(uZoom, 0.65, 2.0);
+      // Crisp 5x7 pitch that zooms smoothly with the graph (revealing strokes up close)
+      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
+      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
+
+      // Anchor cell grid to graph world origin so panning moves the meadow 1:1
+      vec2 originPx = uOrigin * uDpr;
+      vec2 relPx = fragTopPx - originPx;
+      vec2 cellId = floor(relPx / cellPx);
+      vec2 localTop = fract(relPx / cellPx);
+      // Flip Y inside cell so atlas row 0 is bottom (matching living-ascii theta convention)
+      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
+
+      vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
+      vec2 screenCss = cellCenterPx / max(uDpr, 1.0);
+      vec2 worldCss = (screenCss - uOrigin) / z;
+
+      // Isotropic wave coordinate (~460px macro scale)
+      vec2 q = worldCss / 460.0;
+      vec2 perpW = vec2(-uWind.y, uWind.x);
+      vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
+
+      // School-of-fish wind physics (living-ascii inspired)
+      float speed = mix(0.20, 0.135, uCalm);
+      float t = uTime * speed;
+      float sub = fbm(rq * 2.05 - vec2(t * 1.42, 0.0)) * 2.0 - 1.0;
+      float lean = 0.28 * sin(t * 2.2) + 0.10 * sin(t * 4.5 + 1.3);
+      float gustWave = 0.5 + 0.5 * sin(TAU * 1.38 * rq.x - t * 6.4 + sub * 1.55);
+      float gustTex = 0.44 + 0.92 * fbm(rq * 3.35 - vec2(t * 2.25, -t * 0.25));
+      float gust = smoothstep(0.22, 0.88, gustWave * gustTex);
+
+      float wave = sin(TAU * (1.22 * rq.x + 0.34 * rq.y) - t * 6.0 + 2.25 * sub);
+      float bend = clamp((0.60 * wave + 0.40 * sub + lean) * (0.96 + 0.62 * gust), -1.42, 1.42);
+      float windAng = atan(uWind.y, uWind.x);
+      float heading = windAng + bend;
+
+      // Interactive pointer breeze wake
+      vec2 dM = screenCss - uMouse.xy;
+      float distM = length(dM);
+      float mInf = uMouseEnergy * exp(-distM * distM / (148.0 * 148.0));
+      float velMag = length(uMouse.zw);
+      if (mInf > 0.01) {
+        vec2 pushDir = velMag > 0.25 ? normalize(uMouse.zw) : (distM > 1.0 ? normalize(dM) : uWind);
+        float pushAng = atan(pushDir.y, pushDir.x);
+        float da = mod(pushAng - heading + PI, TAU) - PI;
+        heading += da * clamp(mInf * 0.88, 0.0, 0.88);
+        gust = clamp(gust + mInf * 0.62, 0.0, 1.0);
+      }
+
+      // Concentric node click/hover wind ripple
+      float pulseBoost = 0.0;
+      if (uPulse.w > 0.01) {
+        vec2 dP = screenCss - uPulse.xy;
+        float distP = length(dP);
+        float ring = exp(-pow((distP - uPulse.z) / 46.0, 2.0)) * uPulse.w;
+        vec2 radDir = distP > 1.0 ? dP / distP : uWind;
+        float radAng = atan(radDir.y, radDir.x);
+        float da = mod(radAng - heading + PI, TAU) - PI;
+        heading += da * ring * 0.78;
+        pulseBoost = ring * 0.72;
+      }
+
+      // Live DAG node field emitters
+      float nodeEnergy = 0.0;
+      vec3 nodeTint = vec3(0.0);
+      float nodeTintW = 0.0;
+      for (int i = 0; i < 12; i++) {
+        vec4 nd = uNodes[i];
+        if (nd.z <= 0.5) continue;
+        vec2 dv = screenCss - nd.xy;
+        float d2 = dot(dv, dv);
+        float r2 = nd.z * nd.z;
+        float fall = exp(-d2 / max(r2, 1.0));
+        if (fall < 0.025) continue;
+        float kind = nd.w;
+        if (kind > 1.5) {
+          float distN = sqrt(d2);
+          heading += sin(uTime * 2.4 - distN * 0.036) * 0.44 * fall;
+          nodeEnergy += fall * (0.36 + 0.18 * sin(uTime * 2.9 + float(i)));
+          nodeTint += uSecCol * fall;
+          nodeTintW += fall;
+        } else if (kind > 0.5) {
+          nodeEnergy += fall * 0.14;
+          nodeTint += uOkHue * fall * 0.65;
+          nodeTintW += fall * 0.45;
+        } else if (kind < -1.5) {
+          heading += sin(uTime * 4.0 + float(i)) * 0.28 * fall;
+          nodeEnergy += fall * 0.30;
+          nodeTint += vec3(0.94, 0.27, 0.27) * fall;
+          nodeTintW += fall * 0.85;
+        } else if (kind < -0.5) {
+          heading += sin(uTime * 2.6 + float(i)) * 0.22 * fall;
+          nodeEnergy += fall * 0.22;
+          nodeTint += vec3(0.96, 0.62, 0.04) * fall;
+          nodeTintW += fall * 0.75;
+        }
+      }
+
+      // Anisotropic fibrous ridges & tufts (billowing meadow clumps rather than uniform noise)
+      vec2 dir = vec2(cos(heading), sin(heading));
+      vec2 nrm = vec2(-dir.y, dir.x);
+      vec2 advQ = q - uWind * (0.095 * gust + 0.042 * wave) - dir * (0.055 * gust);
+      float clumpMacro = fbm(vec2(rq.x * 1.55 - t * 0.34, rq.y * 2.75 + sub * 0.38));
+      vec2 fiberUv = vec2(dot(advQ, dir) * 1.65, dot(advQ, nrm) * 5.6);
+      float tuftMicro = fbm(fiberUv + vec2(sub * 0.85, -t * 0.52));
+      float terrain = smoothstep(0.16, 0.88, mix(clumpMacro, tuftMicro, 0.54));
+
+      // Drifting sun pools + anisotropic school-of-fish glint
+      float sunAz = 2.25 + 0.68 * sin(t * 1.1) + 0.16 * sin(t * 2.2 + 1.3);
+      float sunEl = 0.78 + 0.22 * sin(t * 1.1 + 2.1);
+      vec3 sunDir = normalize(vec3(cos(sunAz), sin(sunAz), sunEl));
+      float sunPool = smoothstep(0.26, 0.76, fbm(rq * 1.28 + vec2(0.0, 5.1) - vec2(t * 0.62, 0.0)));
+      vec3 T = normalize(vec3(dir, 0.54));
+      vec3 H = normalize(sunDir + vec3(0.0, 0.0, 1.0));
+      float th = dot(T, H);
+      float glint = pow(sqrt(max(0.0, 1.0 - th * th)), 20.0) * (0.32 + 0.68 * sunPool) * (0.32 + 0.68 * gust);
+
+      // Architectural 20px graph grid harmonic
+      vec2 gMod = abs(mod(worldCss + 10.0, 20.0) - 10.0);
+      float onLine = 1.0 - smoothstep(0.9, 3.4, min(gMod.x, gMod.y));
+      float onCross = (1.0 - smoothstep(1.2, 4.0, gMod.x)) * (1.0 - smoothstep(1.2, 4.0, gMod.y));
+      float gridCalm = 1.0 - 0.68 * clamp(gust + mInf + pulseBoost, 0.0, 1.0);
+      float gridSignal = (onLine * 0.10 + onCross * 0.18) * gridCalm;
+
+      // Combined field intensity [0..1]
+      float fieldV = clamp(
+        terrain * (0.48 + 0.52 * sunPool)
+        + gust * 0.22
+        + glint * 0.52
+        + pulseBoost * 0.34
+        + nodeEnergy * 0.24
+        + mInf * 0.22
+        + gridSignal * 0.75,
+        0.0, 1.0
+      );
+
+      // Quantize strand heading into 8 stroke angles (flip Y for bottom-up atlas theta)
+      float theta = mod(atan(-dir.y, dir.x), PI);
+      float bin = mod(floor(theta / (PI / 8.0) + 0.5), 8.0);
+
+      // Coherence: directional strokes on billowing waves, density ramp in deep calm hollows / grid knots
+      float conf = clamp(0.32 + 0.45 * terrain + 0.35 * gust + 0.30 * mInf + 0.25 * pulseBoost - onCross * gridCalm * 0.42, 0.0, 1.0);
+      float idx;
+      if (conf > 0.34 && fieldV > 0.08) {
+        float wIdx = fieldV < 0.26 ? 0.0 : fieldV < 0.50 ? 1.0 : fieldV < 0.74 ? 2.0 : 3.0;
+        idx = 10.0 + wIdx * 8.0 + bin;
+      } else {
+        idx = clamp(floor(pow(fieldV, 1.15) * 10.0), 0.0, 9.0);
+      }
+
+      // Single atlas lookup: R = crisp 5x7 stroke mask, G = exact pixel coverage fraction
+      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
+      float m = atl.r;
+      float f = max(atl.g, 0.02);
+
+      // Elemental plasma spectrum grading (exact ELEMENT_PLASMA primary, secondary & hot-core lines)
+      vec3 hollowCol;
+      vec3 midCol;
+      vec3 crestCol;
+      vec3 glintCol;
+      float sceneMix;
+      if (uLight < 0.5) {
+        hollowCol = mix(uBaseBg, uPriCol * 0.20, 0.46);
+        midCol = mix(uBaseBg, mix(uPriCol, uSecCol, 0.14), 0.56);
+        crestCol = mix(uPriCol, uSecCol, 0.26 + 0.18 * sunPool);
+        glintCol = mix(uSecCol, uCoreCol, 0.58);
+        sceneMix = 0.76;
+      } else {
+        hollowCol = mix(uBaseBg, uPriCol, 0.06);
+        midCol = mix(uPriCol * 0.78, uSecCol * 0.72, 0.16);
+        crestCol = mix(uPriCol * 0.62, uSecCol * 0.58, 0.28);
+        glintCol = mix(uPriCol, uSecCol, 0.52);
+        sceneMix = 0.45;
+      }
+
+      // Blend hollow -> mid -> crest -> anisotropic plasma glint
+      vec3 c = mix(hollowCol, midCol, smoothstep(0.05, 0.54, fieldV));
+      c = mix(c, crestCol, smoothstep(0.46, 0.92, fieldV));
+      c = mix(c, glintCol, clamp(glint * 0.74 + pulseBoost * 0.32 + mInf * 0.22, 0.0, 0.80));
+
+      // Subtle live DAG node energy harmony around active/alert cards
+      if (nodeTintW > 0.02) {
+        vec3 nCol = nodeTint / max(nodeTintW, 0.001);
+        c = mix(c, mix(c, nCol, 0.58), clamp(nodeTintW * 0.28, 0.0, 0.28));
+      }
+
+      // Authentic living-ascii per-cell ink vs backdrop glow solve (equalized across angles via coverage f)
+      vec3 col;
+      if (uLight < 0.5) {
+        float l = max(luma(c), 0.001);
+        float mx = max(c.r, max(c.g, c.b));
+        vec3 hue = c / max(mx, 0.001);
+        float target = l * (0.76 + 0.22 * smoothstep(0.14, 0.74, l));
+        float boost = mix(2.05, 1.32, smoothstep(0.18, 0.72, l));
+        float gv = min(min(0.96, mx * boost), target / max(f * max(luma(hue), 0.02), 0.02));
+        vec3 ink = hue * gv;
+        float shoulder = smoothstep(0.72, 1.0, gv);
+        ink = mix(ink, mix(vec3(luma(ink)), uCoreCol, 0.45), 0.28 * shoulder);
+        float lg = luma(ink);
+        float b = f < 0.99 ? clamp((target - f * lg) / ((1.0 - f) * l), 0.0, 1.15) : 0.0;
+        vec3 rawCell = m > 0.5 ? ink : mix(uBaseBg, c * b, 0.60);
+        col = mix(uBaseBg, rawCell, sceneMix);
+      } else {
+        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45));
+        vec3 strokeInk = mix(uBaseBg, c, clamp(0.46 + 0.54 * fieldV, 0.0, 1.0));
+        vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
+        col = mix(uBaseBg, rawCell, sceneMix);
+      }
+
+      // Soft architectural vignette around the graph viewport frame
+      vec2 vg = (fragTopPx / max(uRes, vec2(1.0)) - 0.5) * vec2(1.12, 0.92);
+      float vig = pow(clamp(dot(vg, vg) * 2.1, 0.0, 1.0), 1.6);
+      col = mix(col, uBaseBg, vig * (uLight < 0.5 ? 0.42 : 0.26));
+
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+  `;
+
+  function compileGlShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      gl.deleteShader(sh);
+      return null;
+    }
+    return sh;
+  }
+
+  function createGlProgram(gl, vsSrc, fsSrc) {
+    const vs = compileGlShader(gl, gl.VERTEX_SHADER, vsSrc);
+    const fs = compileGlShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return null;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return null;
+    }
+    return prog;
+  }
+
+  function createLivingAsciiGrid(viewport, svg) {
+    const noop = {
+      syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
+      emitPulse() {}, resize() {}, setTheme() {}, getTheme: () => 'off', destroy() {},
+    };
+    if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
+    const surface = viewport.parentElement;
+    if (typeof surface.insertBefore !== 'function' || typeof surface.getBoundingClientRect !== 'function') return noop;
+
+    // Seed fast zero-flash paint hint from localStorage; authoritative Antigravity/AGY ui_prefs.json loads via /api/prefs
+    let theme = 'krypton';
+    let userSetEpoch = 0;
+    try {
+      const saved = root.localStorage?.getItem(LA_STORAGE_KEY);
+      if (saved && LA_THEME_ALIASES[String(saved).trim().toLowerCase()]) {
+        theme = normalizeGraphBgTheme(saved);
+      }
+    } catch (_) {}
+
+    // Create backing canvas positioned cleanly beneath viewport SVG (no graph toolbar controls; settings-only)
+    const canvas = document.createElement('canvas');
+    canvas.className = 'living-grid-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    surface.insertBefore(canvas, surface.firstChild);
+
+    const atlas = getLivingAsciiAtlas();
+    let gl = null;
+    let glState = null;
+    let ctx2d = null;
+    let destroyed = false;
+    let rafId = 0;
+    let simTime = 4.2;
+    let lastTs = 0;
+    let last2dTs = 0;
+    let cssW = 0;
+    let cssH = 0;
+    let dpr = 1;
+
+    // Smoothly cross-fading elemental plasma spectrum uniforms
+    const initSpec = resolveElementSpectrum(theme === 'off' ? 'krypton' : theme);
+    const curPri = [...initSpec[0]];
+    const curSec = [...initSpec[1]];
+    const curCore = [...initSpec[2]];
+    let tgtPri = [...initSpec[0]];
+    let tgtSec = [...initSpec[1]];
+    let tgtCore = [...initSpec[2]];
+
+    // Live synced state
+    let originX = 0;
+    let originY = 52;
+    let zoom = 1;
+    let targetWindAng = 0.62;
+    let curWindAng = 0.62;
+    let calmTarget = 0.35;
+    let calmCur = 0.35;
+    let mouseX = -9999;
+    let mouseY = -9999;
+    let mouseVx = 0;
+    let mouseVy = 0;
+    let mouseEnergy = 0;
+    let pulseX = 0;
+    let pulseY = 0;
+    let pulseR = 0;
+    let pulseStrength = 0;
+    const nodeUniform = new Float32Array(12 * 4);
+    let activeGraphData = { nodes: [], pos: null };
+
+    // Theme cache
+    let themeCache = {
+      light: false,
+      baseBg: [0.082, 0.094, 0.125],
+      accent: [0.31, 0.55, 1.0],
+      okHue: [0.133, 0.773, 0.369],
+    };
+
+    function refreshTheme() {
+      const light = isLightMode();
+      themeCache = {
+        light,
+        baseBg: resolveThemeRgb(surface, '--surface-content', light ? [0.965, 0.969, 0.976] : [0.082, 0.094, 0.125]),
+        accent: resolveThemeRgb(surface, '--accent-primary', light ? [0.102, 0.451, 0.91] : [0.31, 0.55, 1.0]),
+        okHue: resolveThemeRgb(surface, '--stripe-ok', [0.133, 0.773, 0.369]),
+      };
+    }
+
+    function initWebGL() {
+      try {
+        const opts = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power', preserveDrawingBuffer: false };
+        const ctx = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
+        if (!ctx) return false;
+        const prog = createGlProgram(ctx, LA_VERT_SRC, LA_FRAG_SRC);
+        if (!prog) return false;
+        const buf = ctx.createBuffer();
+        ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+        ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), ctx.STATIC_DRAW);
+        const aPos = ctx.getAttribLocation(prog, 'aPos');
+        ctx.enableVertexAttribArray(aPos);
+        ctx.vertexAttribPointer(aPos, 2, ctx.FLOAT, false, 0, 0);
+
+        const tex = ctx.createTexture();
+        ctx.activeTexture(ctx.TEXTURE0);
+        ctx.bindTexture(ctx.TEXTURE_2D, tex);
+        ctx.pixelStorei(ctx.UNPACK_ALIGNMENT, 1);
+        ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.NEAREST);
+        ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.NEAREST);
+        ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+        ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+        ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, atlas.width, atlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, atlas.data);
+
+        const u = (name) => ctx.getUniformLocation(prog, name);
+        gl = ctx;
+        glState = {
+          prog, buf, tex, aPos,
+          uAtlas: u('uAtlas'), uRes: u('uRes'), uOrigin: u('uOrigin'), uWind: u('uWind'),
+          uDpr: u('uDpr'), uZoom: u('uZoom'), uTime: u('uTime'),
+          uLight: u('uLight'), uCalm: u('uCalm'), uBaseBg: u('uBaseBg'), uAccent: u('uAccent'),
+          uOkHue: u('uOkHue'), uPriCol: u('uPriCol'), uSecCol: u('uSecCol'), uCoreCol: u('uCoreCol'),
+          uMouse: u('uMouse'), uMouseEnergy: u('uMouseEnergy'), uPulse: u('uPulse'), uNodes: u('uNodes'),
+        };
+        return true;
+      } catch (_) {
+        gl = null;
+        glState = null;
+        return false;
+      }
+    }
+
+    function initCanvas2D() {
+      if (gl) return false;
+      try {
+        ctx2d = canvas.getContext('2d');
+        return Boolean(ctx2d);
+      } catch (_) {
+        ctx2d = null;
+        return false;
+      }
+    }
+
+    const hasRenderer = initWebGL() || initCanvas2D();
+
+    function syncOriginAndNodes() {
+      const sr = surface.getBoundingClientRect();
+      if (svg && typeof svg.getBoundingClientRect === 'function' && !svg.classList.contains('hidden')) {
+        const vr = svg.getBoundingClientRect();
+        originX = vr.left - sr.left;
+        originY = vr.top - sr.top;
+      } else {
+        originX = -viewport.scrollLeft;
+        originY = 52 - viewport.scrollTop;
+      }
+      nodeUniform.fill(0);
+      const { nodes, pos } = activeGraphData;
+      if (!nodes || !nodes.length || !pos) return;
+      const prio = { running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 };
+      const ranked = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const b = pos.get(n.key);
+        if (!b) continue;
+        const p = prio[n.bucket] || 0;
+        if (p <= 0) continue;
+        const cx = originX + (b.x + b.w * 0.5) * zoom;
+        const cy = originY + (b.y + b.h * 0.5) * zoom;
+        if (cx < -220 || cy < -220 || cx > (cssW || 1200) + 220 || cy > (cssH || 900) + 220) continue;
+        ranked.push({ p, n, cx, cy, rad: Math.max(90, Math.min(185, Math.max(b.w, b.h) * 0.82 * zoom)) });
+      }
+      ranked.sort((a, b) => b.p - a.p);
+      const count = Math.min(12, ranked.length);
+      for (let i = 0; i < count; i++) {
+        const r = ranked[i];
+        const k = r.n.bucket === 'running' ? 2.0 : r.n.bucket === 'ok' ? 1.0 : r.n.bucket === 'failed' ? -2.0 : -1.0;
+        nodeUniform[i * 4] = r.cx;
+        nodeUniform[i * 4 + 1] = r.cy;
+        nodeUniform[i * 4 + 2] = r.rad;
+        nodeUniform[i * 4 + 3] = k;
+      }
+    }
+
+    function resize() {
+      if (destroyed) return;
+      const r = surface.getBoundingClientRect();
+      const w = Math.floor(r.width || surface.clientWidth || 0);
+      const h = Math.floor(r.height || surface.clientHeight || 0);
+      if (w < 8 || h < 8) return;
+      const nextDpr = Math.min(root.devicePixelRatio || 1, 2);
+      const pw = Math.max(1, Math.round(w * nextDpr));
+      const ph = Math.max(1, Math.round(h * nextDpr));
+      if (w !== cssW || h !== cssH || nextDpr !== dpr || canvas.width !== pw || canvas.height !== ph) {
+        cssW = w;
+        cssH = h;
+        dpr = nextDpr;
+        canvas.width = pw;
+        canvas.height = ph;
+        if (gl) gl.viewport(0, 0, pw, ph);
+      }
+      syncOriginAndNodes();
+      if (theme !== 'off') drawFrame();
+    }
+
+    function isSurfaceVisible() {
+      if (destroyed || theme === 'off' || !hasRenderer || document.hidden || !canvas.isConnected) return false;
+      if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden')) return false;
+      return cssW > 8 && cssH > 8;
+    }
+
+    function drawWebGL() {
+      if (!gl || !glState || theme === 'off') return;
+      gl.useProgram(glState.prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+      gl.uniform1i(glState.uAtlas, 0);
+      gl.uniform2f(glState.uRes, canvas.width, canvas.height);
+      gl.uniform2f(glState.uOrigin, originX, originY);
+      gl.uniform2f(glState.uWind, Math.cos(curWindAng), Math.sin(curWindAng));
+      gl.uniform1f(glState.uDpr, dpr);
+      gl.uniform1f(glState.uZoom, zoom);
+      gl.uniform1f(glState.uTime, simTime);
+      gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
+      gl.uniform1f(glState.uCalm, calmCur);
+      gl.uniform3fv(glState.uBaseBg, themeCache.baseBg);
+      gl.uniform3fv(glState.uAccent, themeCache.accent);
+      gl.uniform3fv(glState.uOkHue, themeCache.okHue);
+      gl.uniform3fv(glState.uPriCol, curPri);
+      gl.uniform3fv(glState.uSecCol, curSec);
+      gl.uniform3fv(glState.uCoreCol, curCore);
+      gl.uniform4f(glState.uMouse, mouseX, mouseY, mouseVx, mouseVy);
+      gl.uniform1f(glState.uMouseEnergy, mouseEnergy);
+      gl.uniform4f(glState.uPulse, pulseX, pulseY, pulseR, pulseStrength);
+      gl.uniform4fv(glState.uNodes, nodeUniform);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    function drawCanvas2D() {
+      if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off') return;
+      const [br, bg, bb] = themeCache.baseBg;
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx2d.fillStyle = `rgb(${Math.round(br * 255)},${Math.round(bg * 255)},${Math.round(bb * 255)})`;
+      ctx2d.fillRect(0, 0, cssW, cssH);
+      const stepX = Math.max(9, Math.round(11 * zoom));
+      const stepY = Math.max(12, Math.round(15 * zoom));
+      const wx = Math.cos(curWindAng);
+      const wy = Math.sin(curWindAng);
+      const t = simTime * 0.18;
+      const light = themeCache.light;
+      ctx2d.lineCap = 'round';
+      for (let y = (originY % stepY) - stepY; y < cssH + stepY; y += stepY) {
+        for (let x = (originX % stepX) - stepX; x < cssW + stepX; x += stepX) {
+          const qx = (x - originX) / (440 * zoom);
+          const qy = (y - originY) / (440 * zoom);
+          const rqx = qx * wx + qy * wy;
+          const rqy = -qx * wy + qy * wx;
+          const sub = Math.sin(rqx * 6.2 - t * 2.1) * Math.cos(rqy * 5.4 + t * 0.9);
+          const wave = Math.sin(6.283 * (1.2 * rqx + 0.32 * rqy) - t * 6.0 + 1.8 * sub);
+          const gust = 0.5 + 0.5 * Math.sin(6.283 * 1.4 * rqx - t * 6.4 + sub);
+          let ang = curWindAng + (0.6 * wave + 0.35 * sub) * (0.9 + 0.5 * gust);
+          const dxm = x - mouseX;
+          const dym = y - mouseY;
+          const dm = Math.hypot(dxm, dym);
+          const mInf = mouseEnergy * Math.exp(-(dm * dm) / (145 * 145));
+          if (mInf > 0.02) ang += mInf * 0.85;
+          const v = Math.max(0.08, Math.min(1, 0.35 + 0.42 * (0.5 + 0.5 * wave) + 0.25 * gust + 0.3 * mInf));
+          const len = (2.2 + v * 3.6) * zoom;
+          const dx = Math.cos(ang) * len;
+          const dy = Math.sin(ang) * len;
+          const mixS = Math.min(1, v * 0.55);
+          const cr = Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * (light ? 0.72 : 1)) * 255);
+          const cg = Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * (light ? 0.72 : 1)) * 255);
+          const cb = Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * (light ? 0.72 : 1)) * 255);
+          const alpha = (light ? (0.14 + 0.32 * v) : (0.18 + 0.46 * v)).toFixed(2);
+          ctx2d.strokeStyle = `rgba(${cr},${cg},${cb},${alpha})`;
+          ctx2d.lineWidth = Math.max(1, (0.9 + v * 1.1) * zoom);
+          ctx2d.beginPath();
+          ctx2d.moveTo(x - dx, y - dy);
+          ctx2d.lineTo(x + dx, y + dy);
+          ctx2d.stroke();
+        }
+      }
+    }
+
+    function drawFrame() {
+      if (destroyed || theme === 'off' || !hasRenderer || cssW < 8 || cssH < 8) return;
+      if (gl) drawWebGL();
+      else if (ctx2d) drawCanvas2D();
+    }
+
+    function stopLoop() {
+      if (rafId && typeof root.cancelAnimationFrame === 'function') {
+        root.cancelAnimationFrame(rafId);
+      }
+      rafId = 0;
+    }
+
+    function tick(now) {
+      rafId = 0;
+      if (!isSurfaceVisible()) return;
+      const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
+      lastTs = ts;
+      simTime += dt;
+      curWindAng += (targetWindAng - curWindAng) * Math.min(1, dt * 2.4);
+      calmCur += (calmTarget - calmCur) * Math.min(1, dt * 1.8);
+      const colLerp = Math.min(1, dt * 5.8);
+      for (let i = 0; i < 3; i++) {
+        curPri[i] += (tgtPri[i] - curPri[i]) * colLerp;
+        curSec[i] += (tgtSec[i] - curSec[i]) * colLerp;
+        curCore[i] += (tgtCore[i] - curCore[i]) * colLerp;
+      }
+      mouseEnergy = Math.max(0, mouseEnergy - dt * 1.35);
+      mouseVx *= Math.pow(0.08, dt);
+      mouseVy *= Math.pow(0.08, dt);
+      if (pulseStrength > 0.005) {
+        pulseR += dt * 360;
+        pulseStrength = Math.max(0, pulseStrength - dt * 0.92);
+      } else {
+        pulseStrength = 0;
+      }
+      if (!gl) {
+        if (ts - last2dTs >= 40) {
+          last2dTs = ts;
+          drawCanvas2D();
+        }
+      } else {
+        drawWebGL();
+      }
+      if (!prefersReducedMotion() && isSurfaceVisible() && typeof root.requestAnimationFrame === 'function') {
+        rafId = root.requestAnimationFrame(tick);
+      }
+    }
+
+    function schedule() {
+      if (rafId || !isSurfaceVisible()) return;
+      if (prefersReducedMotion()) {
+        for (let i = 0; i < 3; i++) {
+          curPri[i] = tgtPri[i];
+          curSec[i] = tgtSec[i];
+          curCore[i] = tgtCore[i];
+        }
+        drawFrame();
+        return;
+      }
+      if (typeof root.requestAnimationFrame !== 'function') return;
+      lastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      rafId = root.requestAnimationFrame(tick);
+    }
+
+    function syncSettingsButtons(activeTheme) {
+      if (typeof document.querySelectorAll !== 'function') return;
+      document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
+        const isOn = normalizeGraphBgTheme(btn.getAttribute('data-pref-graph-bg')) === activeTheme;
+        btn.classList.toggle('active', isOn);
+        btn.setAttribute('aria-pressed', String(isOn));
+      });
+    }
+
+    function applyThemeVisuals(instant = false) {
+      surface.setAttribute('data-living-grid', theme);
+      canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
+      syncSettingsButtons(theme);
+      const spec = resolveElementSpectrum(theme);
+      if (spec) {
+        tgtPri = [...spec[0]];
+        tgtSec = [...spec[1]];
+        tgtCore = [...spec[2]];
+        if (instant || prefersReducedMotion()) {
+          for (let i = 0; i < 3; i++) {
+            curPri[i] = tgtPri[i];
+            curSec[i] = tgtSec[i];
+            curCore[i] = tgtCore[i];
+          }
+        }
+      }
+    }
+
+    let bc = null;
+    try {
+      if (typeof root.BroadcastChannel === 'function') {
+        bc = new root.BroadcastChannel(LA_CHANNEL_NAME);
+        bc.onmessage = (ev) => {
+          const incoming = ev?.data?.graph_bg_theme;
+          if (incoming) setTheme(incoming, { persist: false, fromServer: true, broadcast: false });
+        };
+      }
+    } catch (_) {}
+
+    function setTheme(nextTheme, opts = {}) {
+      const next = normalizeGraphBgTheme(nextTheme);
+      const wasOff = theme === 'off';
+      if (!opts.fromServer) userSetEpoch += 1;
+      theme = next;
+      try { root.localStorage?.setItem(LA_STORAGE_KEY, next); } catch (_) {}
+      applyThemeVisuals(Boolean(opts.instant || wasOff));
+      if (theme === 'off') {
+        stopLoop();
+      } else {
+        refreshTheme();
+        resize();
+        drawFrame();
+        schedule();
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ graph_bg_theme: next })).catch(() => {});
+      }
+      if (opts.broadcast !== false && bc) {
+        try { bc.postMessage({ graph_bg_theme: next }); } catch (_) {}
+      }
+      return next;
+    }
+
+    function bindSettingsControls() {
+      if (typeof document.querySelectorAll !== 'function') return;
+      document.querySelectorAll('[data-pref-graph-bg]').forEach((btn) => {
+        if (btn.dataset.prefGraphBgBound === '1') return;
+        btn.dataset.prefGraphBgBound = '1';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setTheme(btn.getAttribute('data-pref-graph-bg'), { persist: true });
+        });
+      });
+      syncSettingsButtons(theme);
+    }
+
+    function hydrateFromServerPrefs(instant = false) {
+      if (!N.api?.getPrefs) return;
+      const epochAtReq = userSetEpoch;
+      Promise.resolve(N.api.getPrefs())
+        .then((d) => {
+          if (destroyed || epochAtReq !== userSetEpoch || !d || typeof d !== 'object') return;
+          const raw = d.graph_bg_theme ?? d.graphBgTheme;
+          if (raw && LA_THEME_ALIASES[String(raw).trim().toLowerCase()]) {
+            setTheme(raw, { persist: false, fromServer: true, broadcast: false, instant });
+          }
+        })
+        .catch(() => {});
+    }
+
+    // Handle WebGL context loss/restore cleanly
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      stopLoop();
+      gl = null;
+      glState = null;
+      if (initCanvas2D()) schedule();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      ctx2d = null;
+      if (initWebGL()) {
+        resize();
+        schedule();
+      }
+    });
+
+    // Observe surface resizes, theme mutations, and tab visibility
+    let ro = null;
+    if (typeof root.ResizeObserver === 'function') {
+      ro = new root.ResizeObserver(() => {
+        resize();
+        schedule();
+      });
+      ro.observe(surface);
+    }
+    let mo = null;
+    if (typeof root.MutationObserver === 'function' && document.documentElement) {
+      mo = new root.MutationObserver(() => {
+        refreshTheme();
+        if (theme !== 'off') drawFrame();
+      });
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+    }
+    const onVis = () => {
+      if (document.hidden) stopLoop();
+      else {
+        refreshTheme();
+        resize();
+        schedule();
+        hydrateFromServerPrefs(false);
+      }
+    };
+    const onFocus = () => {
+      if (!document.hidden) hydrateFromServerPrefs(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (typeof root.addEventListener === 'function') root.addEventListener('focus', onFocus);
+
+    let subtabMo = null;
+    const subtabPanel = typeof surface.closest === 'function' ? surface.closest('.subtab-panel') : null;
+    if (subtabPanel && typeof root.MutationObserver === 'function') {
+      subtabMo = new root.MutationObserver(() => {
+        if (subtabPanel.classList.contains('active')) {
+          resize();
+          schedule();
+        } else {
+          stopLoop();
+        }
+      });
+      subtabMo.observe(subtabPanel, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    refreshTheme();
+    bindSettingsControls();
+    applyThemeVisuals(true);
+    resize();
+    schedule();
+    hydrateFromServerPrefs(true);
+
+    const api = {
+      syncGraph({ orientation: orient, zoom: z, nodes, pos }) {
+        zoom = Math.max(0.65, Math.min(2.0, Number(z) || 1));
+        targetWindAng = orient === 'LR' ? 0.24 : 0.62;
+        activeGraphData = { nodes: nodes || [], pos: pos || null };
+        const hasRunning = Boolean(nodes && nodes.some((n) => n.bucket === 'running'));
+        const allDone = Boolean(nodes && nodes.length > 0 && nodes.every((n) => n.bucket === 'ok' || isGhostBucket(n.bucket)));
+        calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
+        syncOriginAndNodes();
+        if (theme !== 'off') {
+          if (cssW < 8 || cssH < 8) resize();
+          drawFrame();
+          schedule();
+        }
+      },
+      syncViewport(nextZoom) {
+        if (typeof nextZoom === 'number' && nextZoom > 0) zoom = nextZoom;
+        syncOriginAndNodes();
+        if (theme !== 'off' && prefersReducedMotion()) drawFrame();
+      },
+      onPointerMove(clientX, clientY) {
+        if (theme === 'off' || !hasRenderer) return;
+        const sr = surface.getBoundingClientRect();
+        const nx = clientX - sr.left;
+        const ny = clientY - sr.top;
+        if (mouseX > -5000) {
+          mouseVx = Math.max(-28, Math.min(28, (nx - mouseX) * 0.55 + mouseVx * 0.45));
+          mouseVy = Math.max(-28, Math.min(28, (ny - mouseY) * 0.55 + mouseVy * 0.45));
+        }
+        mouseX = nx;
+        mouseY = ny;
+        mouseEnergy = Math.min(1.0, mouseEnergy + 0.36);
+        schedule();
+      },
+      onPointerLeave() {
+        mouseEnergy *= 0.4;
+      },
+      emitPulse(clientOrBoxX, clientOrBoxY, strength = 0.85, isSurfaceCoords = false) {
+        if (theme === 'off' || !hasRenderer) return;
+        if (isSurfaceCoords) {
+          pulseX = clientOrBoxX;
+          pulseY = clientOrBoxY;
+        } else {
+          const sr = surface.getBoundingClientRect();
+          pulseX = clientOrBoxX - sr.left;
+          pulseY = clientOrBoxY - sr.top;
+        }
+        pulseR = 12;
+        pulseStrength = Math.min(1.0, Math.max(0.2, strength));
+        schedule();
+      },
+      resize,
+      setTheme,
+      getTheme: () => theme,
+      hydrateFromServerPrefs,
+      destroy() {
+        destroyed = true;
+        stopLoop();
+        ro?.disconnect();
+        mo?.disconnect();
+        subtabMo?.disconnect();
+        try { bc?.close(); } catch (_) {}
+        document.removeEventListener('visibilitychange', onVis);
+        if (typeof root.removeEventListener === 'function') root.removeEventListener('focus', onFocus);
+        canvas.remove();
+      },
+    };
+    N.livingGrid = api;
+    return api;
+  }
+
   function createGraphController({
     svg, viewport, emptyEl, controlsEl, legendEl, prefix, onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone,
   }) {
@@ -1903,11 +3081,13 @@
     const vpGroup = addSvg(svg, 'g', { class: 'g-viewport' });
     const [edgesLayer, docksLayer, nodesLayer, labelsLayer] = ['g-edges', 'g-docks', 'g-nodes', 'g-edge-labels']
       .map((c) => addSvg(vpGroup, 'g', { class: c }));
+    const livingGrid = createLivingAsciiGrid(viewport, svg);
 
     const setScroll = (l, t) => {
       syncingScroll = true;
       viewport.scrollLeft = Math.max(0, Math.round(l));
       viewport.scrollTop = Math.max(0, Math.round(t));
+      livingGrid.syncViewport(vp.k);
       requestAnimationFrame(() => { syncingScroll = false; });
     };
     const surfaceSize = () => {
@@ -1930,6 +3110,7 @@
       setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
       vpGroup.setAttribute('transform', `scale(${vp.k.toFixed(3)})`);
       syncPannable();
+      livingGrid.syncViewport(vp.k);
     };
     const resetViewport = () => {
       vp.k = 1;
@@ -2037,7 +3218,14 @@
         if (!el) continue;
         const prev = prevBuckets.get(node.key);
         const refs = el._refs;
-        el.setAttribute('data-bucket', node.bucket);
+        const rawStatus = String(node.status || '').trim().toLowerCase();
+        const isGhost = node.shape !== 'cluster' && (isGhostBucket(node.bucket) || isGhostBucket(rawStatus));
+        const isHold = node.shape !== 'cluster' && (node.bucket === 'waiting_hold' || rawStatus === 'waiting_hold');
+        const effectiveBucket = isHold ? 'waiting_hold' : node.bucket;
+        el.setAttribute('data-bucket', effectiveBucket);
+        el.classList.toggle('is-ghost', isGhost);
+        el.classList.toggle('is-hold', isHold);
+        el.setAttribute('data-ghost', isGhost ? 'true' : 'false');
         if (node.accordType) el.setAttribute('data-accord', node.accordType);
         else el.removeAttribute('data-accord');
         el.setAttribute('aria-label', node.shape === 'cluster'
@@ -2099,6 +3287,34 @@
           }
         }
         const pipsReserved = refs.witPipsEl ? populateWitnessPips(refs.witPipsEl, node.witnessPips || [], refs.boxW - 10, 34) : 0;
+        let subRightReserve = pipsReserved;
+        if (refs.statusPillEl) {
+          const pillBucket = isHold ? 'waiting_hold' : (isGhostBucket(node.bucket) ? node.bucket : (isGhostBucket(rawStatus) ? rawStatus : ''));
+          const pillLabel = node.statusPillLabel
+            || (isHold ? 'On hold'
+              : pillBucket ? (formatStatusLabel ? formatStatusLabel(pillBucket) : sentenceCase(pillBucket))
+              : '');
+          if (pillLabel) {
+            const pillTxt = trim(pillLabel, 12);
+            const pillW = Math.min(Math.max(46, Math.round(pillTxt.length * 6.7 + 14)), Math.max(48, refs.boxW - 44));
+            const placeRow2 = Boolean(subBadgeReserve || modelRightReserve);
+            const pillX = placeRow2
+              ? Math.max(28, refs.boxW - pillW - (pipsReserved ? pipsReserved + 6 : 8))
+              : Math.max(28, refs.boxW - pillW - 8);
+            const pillY = placeRow2 ? 25 : 6;
+            refs.statusPillEl.setAttribute('transform', `translate(${pillX},${pillY})`);
+            refs.statusPillEl.setAttribute('data-status-bucket', pillBucket || effectiveBucket || '');
+            refs.statusBg.setAttribute('width', String(pillW));
+            if (refs.statusTxt.textContent !== pillTxt) refs.statusTxt.textContent = pillTxt;
+            if (refs.statusTip) refs.statusTip.textContent = pillTxt;
+            showEl(refs.statusPillEl, true);
+            if (placeRow2) subRightReserve = (pipsReserved ? pipsReserved + 6 : 0) + pillW + 8;
+            else reservedRight = Math.max(reservedRight, pillW + 10);
+          } else {
+            refs.statusPillEl.removeAttribute('data-status-bucket');
+            showEl(refs.statusPillEl, false);
+          }
+        }
         if (refs.footerTokEl) {
           const t = node.tokenLabel || (node.hostTag ? '' : '—');
           if (refs.footerTokEl.textContent !== t) refs.footerTokEl.textContent = t;
@@ -2121,10 +3337,11 @@
           populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
         }
         const nextTitle = trim(node.title, Math.max(8, Math.floor(Math.max(36, refs.textW - reservedRight) / 7.2)));
-        const nextSub = trim(node.subtitle, Math.max(10, Math.floor((refs.textW - pipsReserved) / 6.7)));
+        const rawSub = node.subtitle || (isHold ? 'On hold' : '');
+        const nextSub = trim(rawSub, Math.max(8, Math.floor(Math.max(36, refs.textW - subRightReserve) / 6.7)));
         if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
         if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
-        const nextGlyph = glyphIdForNode(node.bucket, { cluster: node.shape === 'cluster', sealed: node.accordType === 'sealed' });
+        const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: node.shape === 'cluster', sealed: node.accordType === 'sealed' });
         if (refs.glyphId !== nextGlyph) {
           refs.glyphId = nextGlyph;
           populateGlyphHost(refs.glyphHost, nextGlyph);
@@ -2154,8 +3371,14 @@
         const feeding = Boolean(dst?.bucket === 'running' && src && ['ok', 'waiting', 'running'].includes(src.bucket));
         const issue = !feeding && dst?.bucket === 'failed';
         const blocked = !feeding && !issue && dst?.bucket === 'blocked';
-        const recovery = !feeding && !issue && !blocked && src?.bucket === 'superseded' && edge.isBranchCondition && edge.label === 'incomplete';
-        const bypassed = !feeding && !issue && !blocked && !recovery && Boolean(dst?.bucket === 'bypassed' || src?.bucket === 'bypassed');
+        const recovery = !feeding && !issue && !blocked && (
+          (src?.bucket === 'superseded' && edge.isBranchCondition && edge.label === 'incomplete')
+          || edge.kind === 'superseded' || Boolean(edge.isRecovery)
+        );
+        const bypassed = !feeding && !issue && !blocked && !recovery && Boolean(
+          dst?.bucket === 'bypassed' || src?.bucket === 'bypassed'
+          || isGhostBucket(dst?.bucket) || isGhostBucket(src?.bucket)
+        );
         [['is-feeding', feeding], ['is-issue', issue], ['is-blocked', blocked],
           ['is-recovery', recovery], ['is-bypassed', bypassed]].forEach(([c, on]) => el.classList.toggle(c, on));
       }
@@ -2295,6 +3518,7 @@
       if (legendEl) {
         legendEl.innerHTML = legendItems.map((it) => `<div class="leg-item">${it.swatch}<span>${N.fmt.esc(it.label)}</span></div>`).join('');
       }
+      livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
       renderControls();
     }
     function update(model, opts = {}) {
@@ -2331,6 +3555,7 @@
     let drag = null;
     let suppressClick = false;
     viewport.addEventListener('scroll', () => {
+      livingGrid.syncViewport(vp.k);
       if (syncingScroll || drag?.moved) return;
       const scrolled = viewport.scrollLeft > 2 || viewport.scrollTop > 2;
       if (scrolled && !vp.userControlled) {
@@ -2350,6 +3575,7 @@
       drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, sl: viewport.scrollLeft, st: viewport.scrollTop, moved: false };
     });
     viewport.addEventListener('pointermove', (e) => {
+      livingGrid.onPointerMove(e.clientX, e.clientY);
       if (!drag || e.pointerId !== drag.id) return;
       const [dx, dy] = [e.clientX - drag.sx, e.clientY - drag.sy];
       if (!drag.moved && Math.hypot(dx, dy) > 5) {
@@ -2374,6 +3600,7 @@
     };
     viewport.addEventListener('pointerup', endDrag);
     viewport.addEventListener('pointercancel', endDrag);
+    viewport.addEventListener('pointerleave', () => livingGrid.onPointerLeave());
     const zoomAt = (nextK, cx, cy) => {
       if (nextK === vp.k) return;
       const wx = (viewport.scrollLeft + cx - svgOffsetLeft()) / vp.k;
@@ -2443,6 +3670,7 @@
       }
       const key = e.target.closest('[data-node-key]')?.getAttribute('data-node-key');
       if (!key) return;
+      livingGrid.emitPulse(e.clientX, e.clientY, 0.92, false);
       focusedKey = key;
       syncRovingTabindex();
       activateNode(findNode(key), e.shiftKey);
@@ -2474,6 +3702,10 @@
         hoveredDockEl = dockEls.get(k) || dockG || null;
         hoveredNodeEl?.setAttribute('data-hover', 'true');
         hoveredDockEl?.setAttribute('data-hover', 'true');
+        if (hoveredNodeEl && typeof hoveredNodeEl.getBoundingClientRect === 'function') {
+          const nr = hoveredNodeEl.getBoundingClientRect();
+          if (nr.width > 0) livingGrid.emitPulse(nr.left + nr.width * 0.5, nr.top + nr.height * 0.5, 0.42, false);
+        }
       } else if (edgeG) {
         hoveredEdgeEl = edgeG;
         hoveredEdgeLabelEl = edgeG._refs?.lblGroup || null;
@@ -2537,6 +3769,7 @@
         syncRovingTabindex();
       },
       resize() {
+        livingGrid.resize();
         if (!rawModel) return;
         const { w, h } = surfaceSize();
         if (w <= 10 || h <= 10) return;

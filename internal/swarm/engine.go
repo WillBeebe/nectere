@@ -2999,10 +2999,9 @@ func inferModelFamily(label, enum, requested string) string {
 }
 
 // resolveAutoModel applies task-tier and width-aware automatic model tiering when model=="auto":
-//   - verifiers: alternate opus-high (Anthropic) and hydrogen-high (Google) for balanced dual-family coverage
-//   - workers/planners: honor explicit/inferred taskCostTier (trivial->flash-lite, standard->flash-next,
-//     critical->pro-next, complex->hydrogen-high if width>=6 else neon-high); when unset, fall back to
-//     width-aware tiering (hydrogen-high for wide >=6 workers, neon-xhigh for narrow deep <=5 workers).
+//   - verifiers: alternate opus-{low,medium,high} (Anthropic) and flash-next / pro-next (Google) for balanced dual-family coverage
+//   - workers/planners: favor call-metered Next models first (trivial->flash-lite, standard/untagged->flash-next,
+//     critical->pro-next, complex->flash-next if width>=6 else pro-next), spilling to Hydrogen/Neon with a ~10% lead buffer.
 func resolveAutoModel(role string, effectiveWorkerWidth, verifierSlot int, taskCostTier string) string {
 	return resolveAutoModelWithLatency(role, effectiveWorkerWidth, verifierSlot, 0, taskCostTier, nil)
 }
@@ -3035,7 +3034,7 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 			googleAlias = "flash-next"
 		case CostTierCritical:
 			opusAlias = "opus-high"
-			googleAlias = "hydrogen-xhigh"
+			googleAlias = "pro-next"
 		}
 		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
 			return googleAlias
@@ -3074,7 +3073,7 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 		if effectiveWorkerWidth >= 6 {
 			return "flash-next"
 		}
-		return "hydrogen-xhigh"
+		return "pro-next"
 	default:
 		// Default untagged auto workers to flash-next regardless of swarm width.
 		return "flash-next"
@@ -12403,6 +12402,20 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 		ls.mu.Unlock()
 		return nil, errors.New("only @coordinator may resolve or close tasks")
 	}
+	var cancelRemote *RemoteTaskCancelRequest
+	if existing := ls.state.Tasks[strings.TrimSpace(req.TaskName)]; existing != nil && existing.Status == TaskStatusActive && existing.Assignee != "" {
+		if am := ls.state.Members[existing.Assignee]; am != nil && am.Transport == TransportComlink && am.ComlinkPeer != "" {
+			cancelRemote = &RemoteTaskCancelRequest{
+				SwarmID:    ls.state.SwarmID,
+				Peer:       am.ComlinkPeer,
+				MemberName: am.Name,
+				TaskName:   existing.Name,
+				Generation: existing.Generation,
+				ConvID:     am.ConversationID,
+				Reason:     "coordinator_resolve_" + strings.ToLower(strings.TrimSpace(req.Outcome)),
+			}
+		}
+	}
 	cp, _, wakes, affectedSwarms, err := ls.resolveTaskLocked(caller, req, false, false, false, 0)
 	shouldPostDispatch := err == nil && ls.state.AutoDispatch && cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed || cp.Status == TaskStatusSkipped || cp.Status == TaskStatusSuperseded || cp.Status == TaskStatusCancelled)
 	eff := ls.takePostUnlockEffectsLocked()
@@ -12410,6 +12423,13 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 	m.runPostUnlockEffects(eff)
 	if err != nil {
 		return nil, err
+	}
+	if cancelRemote != nil && cp != nil && cp.Status != TaskStatusActive {
+		go func(cr RemoteTaskCancelRequest) {
+			cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cCancel()
+			_ = m.cancelRemoteTask(cCtx, cr)
+		}(*cancelRemote)
 	}
 	if shouldPostDispatch {
 		m.runPostSettlementAutoDispatch(ls)

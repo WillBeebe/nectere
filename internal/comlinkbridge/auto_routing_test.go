@@ -312,6 +312,22 @@ func TestAutoRouting_DualLaneAutoBindAndFailOpen(t *testing.T) {
 		check(t, okB && best == peerNum && okP && picked == peerNum, "Bridge wrappers failed")
 	})
 
+	t.Run("UnansweredBulkCallFailsOpenToControlLaneWithoutError", func(t *testing.T) {
+		t.Setenv(EnvComlinkDualLane, "true")
+		client, events, srv := startFakeHandset(t, selfNum, nil)
+		bridge := startTestBridge(t, client, events, "", nil, FederationOptions{SelfNumber: selfNum})
+		ctrlCall := strings.Repeat("5", 64)
+		seedAutoRoutingCircuit(bridge.Federation, peerNum, ctrlCall, HostCapacity{FreeSlots: 48, RoleHint: "worker", UpdatedAt: time.Now().UTC()})
+		// Dial bulk call WITHOUT delivering an "answer" event; SendTransfer must fail open to answered ctrlCall.
+		bulkCall, err := bridge.EnsureDualLaneBulkCall(context.Background(), peerNum)
+		check(t, err == nil && bulkCall != "" && bulkCall != ctrlCall, "EnsureDualLaneBulkCall = (%q,%v)", bulkCall, err)
+		sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _, err = bridge.Federation.SendTransfer(sendCtx, peerNum, "swm-unans", "w1", "t1", ChunkKindGitBundle, []byte("small-bundle"))
+		must(t, err)
+		check(t, (<-srv.sayCh).Call == ctrlCall, "unanswered bulk call must fail open to ctrlCall")
+	})
+
 	t.Run("BulkDialErrorFailsOpenToControlLaneSafely", func(t *testing.T) {
 		t.Setenv(EnvComlinkDualLane, "true")
 		var failDial atomic.Bool
@@ -790,6 +806,13 @@ func TestAutoRouting_SendTransferAutoBindsDualLaneAndFallsBack(t *testing.T) {
 		fed.mu.Lock()
 		fed.circuits[peerNum].peerHelloSeen, fed.circuits[peerNum].peerDualLane = true, true
 		fed.mu.Unlock()
+		go func() {
+			select {
+			case d := <-srv.dialCh:
+				fed.HandleEvent(ctx, Event{Type: "answer", Call: d.Call, From: peerNum})
+			case <-ctx.Done():
+			}
+		}()
 		payload := make([]byte, ChunkRawBytes+128)
 		_, _ = rand.Read(payload)
 		_, _, err := fed.SendTransfer(ctx, peerNum, "swm-auto-bulk", "w1", "t1", ChunkKindArtifact, payload)
@@ -905,9 +928,35 @@ func TestScoreHost_DemandSaturatedMathAndPolicies(t *testing.T) {
 		busy.Capacity = cloneHostCapacity(remoteHeavyCap)
 		busy.Capacity.InboundActive, busy.Capacity.InboundMax = 8, 8
 		resMO := ScoreHost(localCand, []HostCandidate{noCmd, busy}, TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, TaskKind: TaskKindBuildTest, HeavyCompute: true, Now: now})
-		check(t, resMO.Winner == nil && resMO.FailClosedError != "", "mesh_only: %+v", resMO)
+		check(t, resMO.Winner == nil && resMO.FailClosedError != "" && strings.Contains(resMO.FailClosedError, "missing_mode_b_tool=1") && strings.Contains(resMO.FailClosedError, "inbound_exec_sem_full=1"), "mesh_only: %+v", resMO)
 		resGW := ScoreHost(localCand, []HostCandidate{noCmd}, TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, TaskKind: TaskKindGateWitness, Now: now})
 		check(t, resGW.Winner != nil && resGW.Winner.PeerID == noCmd.PeerID, "gate_witness: %+v", resGW)
+
+		// Mixed-version rolling-upgrade compatibility: a verified v2 legacy pre-Mode-A peer
+		// (empty AvailableTools, CPUCores=0, AcceptsSelfKnown=false) remains eligible for
+		// HeavyCompute/TaskKindBuildTest under mesh_only so LLM workers don't brick mid-rollout,
+		// while upgraded Mode A peers outscore it and TaskKindGateWitness still fails closed.
+		legacyPeer := HostCandidate{
+			PeerID:        syntheticPeerNumber(122),
+			Online:        true,
+			ProtoVersion:  ComlinkProtoV2,
+			HelloVerified: true,
+			Allowed:       true,
+			Capacity: HostCapacity{
+				MaxLocalWorkers:      64,
+				FreeSlots:            64,
+				RoleHint:             "worker",
+				SupportsGitRefRemote: true,
+				DualLaneReady:        true,
+				UpdatedAt:            now,
+			},
+		}
+		resLegacyBT := ScoreHost(localCand, []HostCandidate{legacyPeer}, TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, TaskKind: TaskKindBuildTest, HeavyCompute: true, Now: now})
+		check(t, resLegacyBT.Winner != nil && resLegacyBT.Winner.PeerID == legacyPeer.PeerID, "legacy build_test mesh_only: %+v", resLegacyBT)
+		resMixed := ScoreHost(localCand, []HostCandidate{legacyPeer, remoteCand}, TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, TaskKind: TaskKindBuildTest, HeavyCompute: true, Now: now})
+		check(t, resMixed.Winner != nil && resMixed.Winner.PeerID == remoteCand.PeerID, "upgraded Mode A peer should outscore legacy peer: %+v", resMixed)
+		resLegacyGW := ScoreHost(localCand, []HostCandidate{legacyPeer}, TaskProfile{PlacementPolicy: PlacementPolicyMeshOnly, TaskKind: TaskKindGateWitness, Now: now})
+		check(t, resLegacyGW.Winner == nil && strings.Contains(resLegacyGW.FailClosedError, "missing_mode_b_tool=1"), "legacy gate_witness must fail closed: %+v", resLegacyGW)
 	})
 }
 
@@ -1167,7 +1216,17 @@ func TestSelectHostForTask_AndFederationPeerDirectory(t *testing.T) {
 	dh, err := NewInboundDaemonHandler(mgr, bridge.Federation, InboundDaemonOptions{DataDir: dir, CompletionPollInterval: -1})
 	must(t, err)
 	defer dh.Close()
-	check(t, dh.LocalCapacity().AcceptsSelf, "expected AcceptsSelf=true")
+	baseCap := dh.LocalCapacity()
+	check(t, baseCap.AcceptsSelf && baseCap.ActiveWorkers == 0 && baseCap.FreeSlots == baseCap.MaxLocalWorkers, "unexpected base cap: %+v", baseCap)
+	dh.mu.Lock()
+	dh.inFlightExecs[inboundExecKey{opKind: "task", swarmID: "swm-p", taskName: "t1", memberName: "w1", generation: 1}] = true
+	dh.inFlightExecs[inboundExecKey{opKind: "review", swarmID: "swm-p", taskName: "t1", memberName: "v1", generation: 1}] = true
+	dh.mu.Unlock()
+	busyCap := dh.LocalCapacity()
+	check(t, busyCap.ActiveWorkers == 2 && busyCap.InboundActive == 2 && busyCap.FreeSlots == baseCap.MaxLocalWorkers-2, "inbound execs must decrement FreeSlots: %+v", busyCap)
+	dh.mu.Lock()
+	clear(dh.inFlightExecs)
+	dh.mu.Unlock()
 
 	var rollupHookCalled atomic.Bool
 	bridge.Federation.mu.Lock()

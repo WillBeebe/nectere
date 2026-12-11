@@ -16,8 +16,14 @@
 
   // Only labels that differ from sentenceCase(...) need explicit overrides.
   const STATUS_OVERRIDES = {
-    waiting_deps: 'Waiting', waiting_gate: 'Waiting on gate',
+    waiting_deps: 'Waiting', waiting_gate: 'Waiting on gate', waiting_hold: 'On hold',
     reported: 'In review', cancelling: 'Stopping', killed: 'Removed',
+    skipped: 'Skipped', cancelled: 'Cancelled', superseded: 'Superseded', bypassed: 'Bypassed',
+  };
+  const GHOST_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed']);
+  const isGhostTaskStatus = (status) => {
+    const raw = (status && typeof status === 'object') ? status.status : status;
+    return GHOST_TASK_STATUSES.has(String(raw || '').trim().toLowerCase());
   };
   const ACTION_OVERRIDES = {
     accord_proposed: 'Option proposed', accord_voted: 'Vote cast', accord_sealed_voted: 'Sealed vote',
@@ -130,9 +136,14 @@
   };
   const BUCKET_STYLES = {
     running: ['g-running', 'tone-info', 'pill-info'], ok: ['g-ok', 'tone-ok', 'pill-ok'],
-    waiting: ['g-waiting', 'tone-info', 'pill-info'], blocked: ['g-warn', 'tone-warn', 'pill-warn'],
-    failed: ['g-err', 'tone-err', 'pill-err'], skipped: ['g-skipped', 'tone-muted', ''],
-    cancelled: ['g-cancelled', 'tone-muted', ''], pending: ['g-pending', 'tone-muted', ''],
+    waiting: ['g-waiting', 'tone-info', 'pill-info'],
+    waiting_hold: ['g-hold', 'tone-muted', 'pill-hold'], hold: ['g-hold', 'tone-muted', 'pill-hold'],
+    blocked: ['g-warn', 'tone-warn', 'pill-warn'], failed: ['g-err', 'tone-err', 'pill-err'],
+    skipped: ['g-skipped', 'tone-muted', 'pill-skipped'],
+    cancelled: ['g-cancelled', 'tone-muted', 'pill-cancelled'],
+    superseded: ['g-superseded', 'tone-superseded', 'pill-superseded'],
+    bypassed: ['g-skipped', 'tone-muted', 'pill-bypassed'],
+    pending: ['g-pending', 'tone-muted', ''],
   };
 
   const normTokens = (s) => String(s || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
@@ -309,11 +320,16 @@
 
   function taskBucket(task, hasPendingAttn) {
     if (!task) return 'pending';
-    const st = String(task.status || '').toLowerCase();
+    const st = String(task.status || '').trim().toLowerCase();
     if (st === 'rejected' || st === 'breached' || ((st === 'reported' || st === 'reviewed') && hasBlockingDissent(task))) return 'failed';
-    if (st === 'skipped' || st === 'cancelled' || st === 'pruned' || st === 'superseded' || st === 'bypassed') return 'skipped';
-    if (st === 'blocked' || st === 'incomplete' || hasPendingAttn) return 'blocked';
+    if (hasPendingAttn) return 'blocked';
+    if (st === 'skipped') return 'skipped';
+    if (st === 'cancelled' || st === 'pruned') return 'cancelled';
+    if (st === 'superseded') return 'superseded';
+    if (st === 'bypassed') return 'bypassed';
+    if (st === 'blocked' || st === 'incomplete') return 'blocked';
     if (st === 'active') return 'running';
+    if (st === 'waiting_hold') return 'waiting_hold';
     if (st === 'reported' || st === 'reviewed' || st === 'waiting_gate') return 'waiting';
     return st === 'accepted' ? 'ok' : 'pending';
   }
@@ -331,13 +347,20 @@
   const glyphIdForBucket = (b, opts) => bucketPick(b, 0, opts);
   const toneForBucket = (b, opts) => bucketPick(b, 1, opts);
   const pillClassForBucket = (b, opts) => bucketPick(b, 2, opts);
-  // Inline SVG for running glyph so arc rotation & prefers-reduced-motion bypass <use> shadow-DOM limits.
+  // Inline SVG for running/superseded/hold glyphs so animations & bespoke DAG surgery icons bypass <use> limits.
   function glyphHtml(glyphId, toneClass = 'tone-muted', size = 12) {
     const inner = glyphId === 'g-running'
       ? '<circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.24"/>' +
         '<path class="glyph-spinner-arc" d="M6 1.9A4.1 4.1 0 1 1 2.2 7.5" fill="none" stroke="currentColor" ' +
         'stroke-width="1.6" stroke-linecap="round"/>' +
         '<circle class="glyph-spinner-static" cx="6" cy="6" r="1.8" fill="currentColor"/>'
+      : glyphId === 'g-superseded'
+      ? '<path d="M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="M7.1 5.8L9.5 8L7.1 10.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>'
+      : (glyphId === 'g-hold' || glyphId === 'g-pause')
+      ? '<circle cx="6" cy="6" r="4.3" fill="none" stroke="currentColor" stroke-width="1.25" opacity="0.55"/>' +
+        '<line x1="4.6" y1="4.1" x2="4.6" y2="7.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>' +
+        '<line x1="7.4" y1="4.1" x2="7.4" y2="7.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>'
       : `<use href="#${esc(glyphId)}"/>`;
     return `<svg class="glyph ${toneClass}" width="${size}" height="${size}" ` +
       `viewBox="0 0 12 12" aria-hidden="true">${inner}</svg>`;
@@ -372,7 +395,7 @@
       `<div class="muted-text tnum" style="margin-bottom:${rows.length ? 8 : 0}px;">${meta}</div>${tableHtml}`;
   }
 
-  N.fmt = { qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel, formatShortTime, formatDateTime,
+  N.fmt = { qs, trim, esc, sentenceCase, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
     formatDurationMs, elapsedBetween, formatRelativeAge, formatTokens, shortModelLabel, ELEMENT_MODEL_MAP,
     ELEMENT_PLASMA, compactModelTag, resolveModelBadge, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
     formatModelTooltip, findModelInfo, resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,

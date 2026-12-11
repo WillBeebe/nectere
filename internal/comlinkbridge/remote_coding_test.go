@@ -985,3 +985,97 @@ func TestInboundStickyRemoteGoCacheAndMultiRepoUnpack(t *testing.T) {
 		check(t, binErr != nil, "bin/remote-built leaked")
 	})
 }
+
+func TestRemoteReview_CodeSyncUnpacksSubmittedCommitForVerifier(t *testing.T) {
+	t.Setenv(swarm.EnvMaxLocalActive, "4")
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	bareDir, parentRepo, workerRepo := setupRemoteCodingGitRepos(t)
+	verifierRepo := filepath.Join(filepath.Dir(workerRepo), "verifier-repo")
+	runRemoteCodingGit(t, filepath.Dir(workerRepo), "clone", "--origin", "origin", bareDir, verifierRepo)
+
+	verHeadBefore := runRemoteCodingGit(t, verifierRepo, "rev-parse", "HEAD")
+	verStatusBefore := runRemoteCodingGit(t, verifierRepo, "status", "--porcelain")
+
+	wantEditedA := []byte("package pkg\n\nconst VerifiedByRemoteWitness = \"bug9-fixed-v1\"\n")
+	wantNewFile := []byte("package pkg\n\nfunc WitnessReadable() bool { return true }\n")
+
+	workerLS := newRemoteCodingMockLS("bug9-worker", func(_ context.Context, _ string, start lsclient.StartCascadeParams, _ lsclient.SendMessageParams) string {
+		wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
+		writeFileAndMkdir(t, filepath.Join(wtDir, "pkg", "a.go"), wantEditedA, 0o644)
+		writeFileAndMkdir(t, filepath.Join(wtDir, "pkg", "witness_target.go"), wantNewFile, 0o644)
+		return `{"summary": "Implemented Bug #9 deliverable", "outcome": "completed", "content": "Modified pkg/a.go and added pkg/witness_target.go."}`
+	})
+
+	var verMu sync.Mutex
+	var observedVerWT string
+	var observedPrompt string
+	var verErr error
+	verifierLS := newRemoteCodingMockLS("bug9-verifier", func(_ context.Context, _ string, start lsclient.StartCascadeParams, send lsclient.SendMessageParams) string {
+		fail := func(err error) string {
+			verMu.Lock()
+			verErr = err
+			verMu.Unlock()
+			return fmt.Sprintf(`{"dissent": true, "assessment": %q}`, err.Error())
+		}
+		if len(start.WorkspaceURIs) != 1 || !strings.HasPrefix(start.WorkspaceURIs[0], "file://") {
+			return fail(fmt.Errorf("expected 1 file:// review worktree URI, got %+v", start.WorkspaceURIs))
+		}
+		wtDir := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
+		verMu.Lock()
+		observedVerWT = wtDir
+		observedPrompt = send.Prompt
+		verMu.Unlock()
+		if filepath.Clean(wtDir) == filepath.Clean(verifierRepo) {
+			return fail(fmt.Errorf("verifier ran directly in base checkout %s instead of isolated worktree", wtDir))
+		}
+		gotA, err := os.ReadFile(filepath.Join(wtDir, "pkg", "a.go"))
+		if err != nil || string(gotA) != string(wantEditedA) {
+			return fail(fmt.Errorf("verifier pkg/a.go mismatch: got=%q err=%v", string(gotA), err))
+		}
+		gotNew, err := os.ReadFile(filepath.Join(wtDir, "pkg", "witness_target.go"))
+		if err != nil || string(gotNew) != string(wantNewFile) {
+			return fail(fmt.Errorf("verifier pkg/witness_target.go mismatch: got=%q err=%v", string(gotNew), err))
+		}
+		return `{"dissent": false, "assessment": "Verified exact worker commit in isolated read-only worktree."}`
+	})
+
+	rig := setupRemoteCodingRig(t, parentRepo, workerRepo, workerLS, verifierLS)
+	rig.verifierHandler.opts.DefaultGitDir = verifierRepo
+
+	snap := rig.initAndClaim(
+		t, ctx, "conv-bug9-coord", "Bug9 Remote Verifier CodeSync",
+		"Verify remote verifier receives exact worker commit in read-only worktree",
+		[]string{"file://" + parentRepo},
+		"task_bug9_review",
+		"pkg/a.go and pkg/witness_target.go match submitted worker commit",
+		[]string{"pkg/a.go", "pkg/witness_target.go"},
+		0, "block", true,
+	)
+
+	waitTaskStatus(t, rig.parentMgr, snap.SwarmID, "task_bug9_review", 30*time.Second, func(tr *swarm.TaskRecord) bool {
+		return tr.Status == swarm.TaskStatusAccepted
+	})
+
+	verMu.Lock()
+	gotVerWT, gotPrompt, gotVerErr := observedVerWT, observedPrompt, verErr
+	verMu.Unlock()
+	must(t, gotVerErr)
+	check(t, gotVerWT != "", "expected non-empty verifier worktree dir")
+	check(t, strings.Contains(gotPrompt, "## Deliverable Git Worktree (Read-Only Inspection)"), "review prompt missing worktree section")
+
+	outRef := fmt.Sprintf("refs/nectere/%s/task_bug9_review/g1/out", snap.SwarmID)
+	outSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", outRef+"^{commit}")
+	check(t, strings.Contains(gotPrompt, outSHA), "review prompt missing submitted commit SHA %s", outSHA)
+
+	revOps := rig.wireOps(rig.parentNum, rig.verNum, OpReviewRequest)
+	check(t, len(revOps) == 1 && revOps[0].CodeSync != nil && revOps[0].CodeSync.CommitSHA == outSHA, "wire OpReviewRequest missing CodeSync for %s: %+v", outSHA, revOps)
+
+	waitUntil(t, 5*time.Second, "verifier temp worktree removed from disk", func() bool {
+		_, e := os.Stat(gotVerWT)
+		return os.IsNotExist(e)
+	})
+	check(t, strings.Count(runRemoteCodingGit(t, verifierRepo, "worktree", "list", "--porcelain"), "worktree ") == 1, "leftover verifier worktree")
+	check(t, runRemoteCodingGit(t, verifierRepo, "rev-parse", "HEAD") == verHeadBefore && runRemoteCodingGit(t, verifierRepo, "status", "--porcelain") == verStatusBefore, "verifier base repo mutated")
+}

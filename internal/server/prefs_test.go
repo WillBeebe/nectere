@@ -1,14 +1,19 @@
 package server
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 func TestPrefs_EndpointsAuthValidationAndPersistence(t *testing.T) {
@@ -131,5 +136,471 @@ func TestPrefs_ServerNewWiresMCPDataDir(t *testing.T) {
 	}
 	if prefs, ok := stMap["ui_prefs"].(mcp.UIPrefs); !ok || prefs.ModelIconPack != mcp.ModelIconPackPhysics {
 		t.Fatalf("wired nex_swarm_status ui_prefs = %#v, want physics", stMap["ui_prefs"])
+	}
+}
+
+func openSSEStreamQuery(t *testing.T, client *http.Client, baseURL, token, rawQuery string, timeout time.Duration) *sseTestClient {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/events"+rawQuery, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("new sse request %s: %v", rawQuery, err)
+	}
+	req.Header.Set("X-Sidecar-Token", token)
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/events%s: %v", rawQuery, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		cancel()
+		t.Fatalf("GET /api/events%s status=%d", rawQuery, resp.StatusCode)
+	}
+	br := bufio.NewReader(resp.Body)
+	if line, err := br.ReadString('\n'); err != nil || !strings.HasPrefix(line, ": connected") {
+		resp.Body.Close()
+		cancel()
+		t.Fatalf("expected : connected on %s, got %q err=%v", rawQuery, line, err)
+	}
+	if _, err := br.ReadString('\n'); err != nil {
+		resp.Body.Close()
+		cancel()
+		t.Fatalf("expected blank line after connected on %s, err=%v", rawQuery, err)
+	}
+	return &sseTestClient{resp: resp, br: br, cancel: cancel}
+}
+
+func readSSEEventWithin(t *testing.T, sub *sseTestClient, label string, timeout time.Duration) (string, string) {
+	t.Helper()
+	type sseRes struct {
+		ev, data string
+		err      error
+	}
+	ch := make(chan sseRes, 1)
+	go func() {
+		ev, data, err := readSSEEvent(t, sub.br)
+		ch <- sseRes{ev: ev, data: data, err: err}
+	}()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("%s readSSEEvent failed: %v", label, res.err)
+		}
+		return res.ev, res.data
+	case <-time.After(timeout):
+		sub.close()
+		t.Fatalf("%s timed out after %v waiting for SSE event", label, timeout)
+		return "", ""
+	}
+}
+
+func callSignedMCPHTTP(t *testing.T, h *serverTestHarness, baseURL, convID string, step int, tool string, args map[string]any) mcp.CallResult {
+	t.Helper()
+	cp := make(map[string]any, len(args)+3)
+	for k, v := range args {
+		cp[k] = v
+	}
+	cp[mcp.CallerConvField] = convID
+	cp[mcp.CallerStepField] = step
+	cp[mcp.CallerSigField] = mcp.SignCaller(h.Token, convID, step, tool)
+	var res mcp.CallResult
+	code := h.liveJSON(t, baseURL, http.MethodPost, "/api/mcp/call", map[string]any{
+		"name":      tool,
+		"arguments": cp,
+	}, &res)
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/mcp/call (%s) status=%d", tool, code)
+	}
+	return res
+}
+
+func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
+	t.Setenv(mcp.EnvModelIcons, "")
+	t.Setenv(mcp.EnvGraphOrientation, "")
+	t.Setenv(mcp.EnvProgressStyle, "")
+	t.Setenv(mcp.EnvMeshPlacementPolicy, "")
+
+	const tok = "prefs-sse-tok"
+	exec := &mcp.Executor{LS: &tkStubLS{}}
+	h := newServerTestHarness(t, true, func(c *Config) { c.Token = tok; c.MCP = exec })
+	h.Srv.events.mu.Lock()
+	h.Srv.events.coalesce = 2 * time.Second
+	h.Srv.events.ping = 30 * time.Second
+	h.Srv.events.mu.Unlock()
+	ts := mustLiveServer(t, h.Handler)
+
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "Prefs SSE Swarm",
+		GoalPurpose:       "Verify global prefs SSE broadcast",
+		CoordinatorConvID: "conv-prefs-coord",
+	})
+
+	subAll := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "", 5*time.Second)
+	defer subAll.close()
+	subFiltered := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id=sw-unrelated&ws=/tmp/other&include_new=1", 5*time.Second)
+	defer subFiltered.close()
+
+	// 1. POST /api/prefs broadcasts event="prefs" globally (bypassing swarm_id/ws filters) and immediately.
+	if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", map[string]any{
+		"model_icon_pack":       "physics",
+		"graph_orientation":     "LR",
+		"progress_style":        "studio",
+		"mesh_placement_policy": "prefer_mesh",
+	}); code != http.StatusOK {
+		t.Fatalf("POST /api/prefs status=%d body=%s", code, body)
+	}
+	for label, sub := range map[string]*sseTestClient{"subAll": subAll, "subFiltered": subFiltered} {
+		ev, data := readSSEEventWithin(t, sub, label+"/save", 500*time.Millisecond)
+		if ev != "prefs" {
+			t.Fatalf("%s event=%q, want prefs (data=%s)", label, ev, data)
+		}
+		var got mcp.UIPrefs
+		if err := json.Unmarshal([]byte(data), &got); err != nil {
+			t.Fatalf("%s unmarshal prefs: %v (data=%s)", label, err, data)
+		}
+		if got.ModelIconPack != mcp.ModelIconPackPhysics || got.GraphOrientation != mcp.GraphOrientationLR ||
+			got.ProgressStyle != mcp.ProgressStyleStudio || got.MeshPlacementPolicy != mcp.MeshPlacementPreferMesh {
+			t.Fatalf("%s unexpected prefs payload: %+v", label, got)
+		}
+	}
+
+	// 2. Rejected POST /api/prefs and failed set_ui_prefs must NOT publish SSE prefs events.
+	if code, _, _ := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"bogus"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid POST /api/prefs status=%d, want 400", code)
+	}
+	errMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 1, "nex_swarm_status", map[string]any{
+		"swarm_id":     snap.SwarmID,
+		"set_ui_prefs": map[string]any{"model_icon_pack": "invalid_pack"},
+	})
+	if !errMCP.IsError {
+		t.Fatalf("expected invalid set_ui_prefs MCP call to fail, got %+v", errMCP)
+	}
+
+	// 3. Successful MCP call with set_ui_prefs publishes updated event="prefs" globally (no skipped failure event).
+	okMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 2, "nex_swarm_status", map[string]any{
+		"swarm_id":     snap.SwarmID,
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "progress_style": "equalizer"},
+	})
+	if okMCP.IsError {
+		t.Fatalf("valid set_ui_prefs MCP call failed: %+v", okMCP)
+	}
+	for label, sub := range map[string]*sseTestClient{"subAll": subAll, "subFiltered": subFiltered} {
+		ev, data := readSSEEventWithin(t, sub, label+"/mcp", 500*time.Millisecond)
+		if ev != "prefs" {
+			t.Fatalf("%s event=%q, want prefs (data=%s)", label, ev, data)
+		}
+		var got mcp.UIPrefs
+		if err := json.Unmarshal([]byte(data), &got); err != nil {
+			t.Fatalf("%s unmarshal mcp prefs: %v", label, err)
+		}
+		if got.ModelIconPack != mcp.ModelIconPackText || got.ProgressStyle != mcp.ProgressStyleEqualizer {
+			t.Fatalf("%s unexpected mcp prefs payload: %+v", label, got)
+		}
+	}
+
+	// 4. In-memory POST /api/prefs (DataDir="") also broadcasts event="prefs".
+	hMem := newServerTestHarness(t, false, func(c *Config) { c.DataDir = ""; c.Token = "mem-sse-tok"; c.LS = nil })
+	hMem.Srv.events.mu.Lock()
+	hMem.Srv.events.coalesce = 2 * time.Second
+	hMem.Srv.events.ping = 30 * time.Second
+	hMem.Srv.events.mu.Unlock()
+	tsMem := mustLiveServer(t, hMem.Handler)
+	subMem := openSSEStreamQuery(t, tsMem.Client(), tsMem.URL, "mem-sse-tok", "?swarm_id=sw-only", 5*time.Second)
+	defer subMem.close()
+	if code, _, body := hMem.doLive(t, tsMem.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics"}`); code != http.StatusOK {
+		t.Fatalf("in-memory POST /api/prefs status=%d body=%s", code, body)
+	}
+	ev, data := readSSEEventWithin(t, subMem, "subMem", 500*time.Millisecond)
+	var memGot mcp.UIPrefs
+	if ev != "prefs" || json.Unmarshal([]byte(data), &memGot) != nil || memGot.ModelIconPack != mcp.ModelIconPackPhysics {
+		t.Fatalf("in-memory prefs SSE mismatch: ev=%q data=%s", ev, data)
+	}
+}
+
+func TestSSE_PublishBlackboardImmediateAndFiltered(t *testing.T) {
+	const tok = "bb-sse-tok"
+	exec := &mcp.Executor{LS: &tkStubLS{}}
+	h := newServerTestHarness(t, true, func(c *Config) { c.Token = tok; c.MCP = exec })
+	// Keep coalesce large to prove PublishBlackboard bypasses coalescing and delivers immediately.
+	h.Srv.events.mu.Lock()
+	h.Srv.events.coalesce = 2 * time.Second
+	h.Srv.events.ping = 30 * time.Second
+	h.Srv.events.mu.Unlock()
+	ts := mustLiveServer(t, h.Handler)
+
+	s1 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "BB SSE One",
+		GoalPurpose:       "Verify blackboard SSE",
+		CoordinatorConvID: "conv-bb-1",
+	})
+	s2 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "BB SSE Two",
+		GoalPurpose:       "Verify blackboard SSE isolation",
+		CoordinatorConvID: "conv-bb-2",
+	})
+
+	subAll := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "", 5*time.Second)
+	defer subAll.close()
+	subS1 := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id="+s1.SwarmID+"&ws=/tmp/ws-alpha&include_new=1", 5*time.Second)
+	defer subS1.close()
+	subS2 := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id="+s2.SwarmID, 5*time.Second)
+	defer subS2.close()
+
+	type bbEventPayload struct {
+		SwarmID         string                `json:"swarm_id"`
+		BlackboardCount int                   `json:"blackboard_count"`
+		Entry           swarm.BlackboardEntry `json:"entry"`
+	}
+
+	// 1. Successful nex_blackboard_put on s1 delivers immediate blackboard event to subAll and subS1.
+	put1 := callSignedMCPHTTP(t, h, ts.URL, "conv-bb-1", 1, "nex_blackboard_put", map[string]any{
+		"swarm_id": s1.SwarmID,
+		"kind":     "contract",
+		"domain":   "sse",
+		"title":    "Typed SSE contract",
+		"body":     "Exact payload schema",
+	})
+	if put1.IsError {
+		t.Fatalf("nex_blackboard_put #1 failed: %+v", put1)
+	}
+	for label, sub := range map[string]*sseTestClient{"subAll": subAll, "subS1": subS1} {
+		ev, data := readSSEEventWithin(t, sub, label+"/bb1", 500*time.Millisecond)
+		var got bbEventPayload
+		if ev != "blackboard" || json.Unmarshal([]byte(data), &got) != nil {
+			t.Fatalf("%s bb1 decode failed: ev=%q data=%s", label, ev, data)
+		}
+		if got.SwarmID != s1.SwarmID || got.BlackboardCount != 1 || got.Entry.Title != "Typed SSE contract" || got.Entry.Kind != "contract" {
+			t.Fatalf("%s bb1 payload mismatch: %+v", label, got)
+		}
+	}
+
+	// 2. Failed nex_blackboard_put (empty title) must NOT emit any event.
+	badPut := callSignedMCPHTTP(t, h, ts.URL, "conv-bb-1", 2, "nex_blackboard_put", map[string]any{
+		"swarm_id": s1.SwarmID,
+		"kind":     "contract",
+		"domain":   "sse",
+		"title":    "",
+		"body":     "missing title",
+	})
+	if !badPut.IsError {
+		t.Fatalf("expected invalid nex_blackboard_put to fail, got %+v", badPut)
+	}
+
+	// 3. Rapid consecutive PublishBlackboard calls on same swarm must both arrive in order without clobbering.
+	h.Srv.events.PublishBlackboard(s1.SwarmID, 2, map[string]any{"id": "rapid-1", "title": "First"})
+	h.Srv.events.PublishBlackboard(s1.SwarmID, 3, map[string]any{"id": "rapid-2", "title": "Second"})
+	for _, want := range []struct {
+		count int
+		id    string
+	}{
+		{2, "rapid-1"},
+		{3, "rapid-2"},
+	} {
+		for label, sub := range map[string]*sseTestClient{"subAll": subAll, "subS1": subS1} {
+			ev, data := readSSEEventWithin(t, sub, label+"/"+want.id, 500*time.Millisecond)
+			var got bbEventPayload
+			if ev != "blackboard" || json.Unmarshal([]byte(data), &got) != nil {
+				t.Fatalf("%s %s decode failed: ev=%q data=%s", label, want.id, ev, data)
+			}
+			if got.SwarmID != s1.SwarmID || got.BlackboardCount != want.count || got.Entry.ID != want.id {
+				t.Fatalf("%s %s mismatch: %+v", label, want.id, got)
+			}
+		}
+	}
+
+	// 4. Put on s2: subS2's VERY FIRST event must be s2's entry (proving s1 events never leaked to subS2).
+	put2 := callSignedMCPHTTP(t, h, ts.URL, "conv-bb-2", 1, "nex_blackboard_put", map[string]any{
+		"swarm_id": s2.SwarmID,
+		"kind":     "finding",
+		"domain":   "sse",
+		"title":    "Swarm 2 finding",
+		"body":     "Isolated to s2",
+	})
+	if put2.IsError {
+		t.Fatalf("nex_blackboard_put s2 failed: %+v", put2)
+	}
+	ev2, data2 := readSSEEventWithin(t, subS2, "subS2", 500*time.Millisecond)
+	var got2 bbEventPayload
+	if ev2 != "blackboard" || json.Unmarshal([]byte(data2), &got2) != nil {
+		t.Fatalf("subS2 decode failed: ev=%q data=%s", ev2, data2)
+	}
+	if got2.SwarmID != s2.SwarmID || got2.BlackboardCount != 1 || got2.Entry.Title != "Swarm 2 finding" {
+		t.Fatalf("subS2 mismatch: %+v", got2)
+	}
+}
+
+func TestBlackboardCount_ListDetailAndConversationEndpoints(t *testing.T) {
+	ctx := context.Background()
+	h := newServerTestHarness(t, true, func(c *Config) { c.LS, c.Token = &stubLS{}, "bb-cnt-tok" })
+	ts := mustLiveServer(t, h.Handler)
+
+	// Active root swarm with 2 blackboard entries.
+	sActive := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Active Root", GoalPurpose: "Count test", CoordinatorConvID: "conv-cnt-root",
+	})
+	w1 := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{
+		SwarmID: sActive.SwarmID, CallerConvID: "conv-cnt-root", Name: "w1", Role: swarm.RoleWorker, Brief: "Child coord",
+	})
+	_, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: sActive.SwarmID, CallerConvID: "conv-cnt-root", Name: "t_sub", Purpose: "Child work",
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID: sActive.SwarmID, CallerConvID: w1.ConversationID, TaskName: "t_sub",
+	})
+	srvMust(t, err)
+	for i, title := range []string{"Root contract", "Root hazard"} {
+		_, err = h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+			SwarmID: sActive.SwarmID, CallerConvID: "conv-cnt-root",
+			Kind: swarm.BlackboardKindContract, Domain: "api", Title: title, Body: "body " + string(rune('a'+i)),
+		})
+		srvMust(t, err)
+	}
+
+	// Active child swarm with 1 own entry -> QueryBlackboard includes 2 inherited ancestor entries = 3.
+	sChild := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Active Child", GoalPurpose: "Child count test", CoordinatorConvID: w1.ConversationID,
+		ParentSwarmID: sActive.SwarmID, ParentTaskName: "t_sub",
+	})
+	_, err = h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID: sChild.SwarmID, CallerConvID: w1.ConversationID,
+		Kind: swarm.BlackboardKindFinding, Domain: "sub", Title: "Child finding", Body: "child body",
+	})
+	srvMust(t, err)
+
+	// Active empty swarm with 0 entries.
+	sEmpty := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Active Empty", GoalPurpose: "Zero count test", CoordinatorConvID: "conv-cnt-empty",
+	})
+
+	// Archived swarm with 1 entry.
+	sArchived := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Archived Swarm", GoalPurpose: "Archived count test", CoordinatorConvID: "conv-cnt-arch",
+	})
+	_, err = h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID: sArchived.SwarmID, CallerConvID: "conv-cnt-arch",
+		Kind: swarm.BlackboardKindFinding, Domain: "hist", Title: "Archived finding", Body: "arch body",
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.SetSwarmArchived(sArchived.SwarmID, true)
+	srvMust(t, err)
+
+	// Completed swarm with 1 entry.
+	sDone := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Completed Swarm", GoalPurpose: "Completed count test", CoordinatorConvID: "conv-cnt-done",
+	})
+	_, err = h.Swarms.PutBlackboardEntry(ctx, swarm.PutBlackboardRequest{
+		SwarmID: sDone.SwarmID, CallerConvID: "conv-cnt-done",
+		Kind: swarm.BlackboardKindFinding, Domain: "hist", Title: "Completed finding", Body: "done body",
+	})
+	srvMust(t, err)
+	_, err = h.Swarms.FinishSwarm(sDone.SwarmID, "conv-cnt-done", swarm.SwarmStatusCompleted)
+	srvMust(t, err)
+
+	// 1. GET /api/swarms: active non-archived swarms populate blackboard_count via QueryBlackboard;
+	// archived/terminal swarms skip QueryBlackboard (0) while keeping explicit JSON key.
+	var listResp struct {
+		Swarms []map[string]any `json:"swarms"`
+	}
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/swarms", nil, &listResp)
+	wantListCounts := map[string]int{
+		sActive.SwarmID:   2,
+		sChild.SwarmID:    3,
+		sEmpty.SwarmID:    0,
+		sArchived.SwarmID: 0,
+		sDone.SwarmID:     0,
+	}
+	seenList := make(map[string]int, len(listResp.Swarms))
+	for _, rawItem := range listResp.Swarms {
+		id, _ := rawItem["swarm_id"].(string)
+		val, hasKey := rawItem["blackboard_count"]
+		if !hasKey {
+			t.Fatalf("GET /api/swarms summary for %s missing blackboard_count key: %+v", id, rawItem)
+		}
+		cntFloat, ok := val.(float64)
+		if !ok {
+			t.Fatalf("GET /api/swarms summary %s blackboard_count type=%T, want JSON number", id, val)
+		}
+		seenList[id] = int(cntFloat)
+	}
+	for id, want := range wantListCounts {
+		if got, ok := seenList[id]; !ok || got != want {
+			t.Fatalf("GET /api/swarms[%s] blackboard_count = %d (present=%v), want %d", id, got, ok, want)
+		}
+	}
+
+	// 2. GET /api/swarms/{id} and GET /api/conversations/{convId}/swarm compute blackboard_count for ALL swarms.
+	cases := []struct {
+		id, convID string
+		wantCount  int
+	}{
+		{sActive.SwarmID, "conv-cnt-root", 2},
+		{sChild.SwarmID, w1.ConversationID, 3},
+		{sEmpty.SwarmID, "conv-cnt-empty", 0},
+		{sArchived.SwarmID, "conv-cnt-arch", 1},
+		{sDone.SwarmID, "conv-cnt-done", 1},
+	}
+	for _, tc := range cases {
+		var detail map[string]any
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/swarms/"+tc.id, nil, &detail)
+		val, hasKey := detail["blackboard_count"]
+		if !hasKey {
+			t.Fatalf("GET /api/swarms/%s missing blackboard_count", tc.id)
+		}
+		if cnt, ok := val.(float64); !ok || int(cnt) != tc.wantCount {
+			t.Fatalf("GET /api/swarms/%s blackboard_count = %#v, want %d", tc.id, val, tc.wantCount)
+		}
+
+		var byConv map[string]any
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/conversations/"+tc.convID+"/swarm", nil, &byConv)
+		cVal, cHasKey := byConv["blackboard_count"]
+		if !cHasKey {
+			t.Fatalf("GET /api/conversations/%s/swarm missing blackboard_count", tc.convID)
+		}
+		if cnt, ok := cVal.(float64); !ok || int(cnt) != tc.wantCount {
+			t.Fatalf("GET /api/conversations/%s/swarm blackboard_count = %#v, want %d", tc.convID, cVal, tc.wantCount)
+		}
+	}
+}
+
+func TestPrefs_GraphBgThemeEndpointPersistenceAndValidation(t *testing.T) {
+	t.Setenv(mcp.EnvGraphBgTheme, "")
+	h := newServerTestHarness(t, false, func(c *Config) { c.Token = "bg-prefs-tok"; c.LS = nil })
+	ts := mustLiveServer(t, h.Handler)
+
+	var got mcp.UIPrefs
+	if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.GraphBgTheme != mcp.GraphBgThemeKrypton {
+		t.Fatalf("default GET /api/prefs = %+v (code=%d), want krypton", got, code)
+	}
+	if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"plutonium"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid graph_bg_theme POST status=%d (%s), want 400", code, body)
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"hydrogen", mcp.GraphBgThemeHydrogen},
+		{"NE", mcp.GraphBgThemeNeon},
+		{"titanium", mcp.GraphBgThemeTitanium},
+		{"ar", mcp.GraphBgThemeArgon},
+		{"off", mcp.GraphBgThemeOff},
+		{"kr", mcp.GraphBgThemeKrypton},
+	} {
+		if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"`+tc.in+`"}`, &got); code != http.StatusOK || got.GraphBgTheme != tc.want {
+			t.Fatalf("POST graph_bg_theme=%q status=%d got=%+v want=%q", tc.in, code, got, tc.want)
+		}
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"hydrogen"}`, &got); code != http.StatusOK {
+		t.Fatalf("POST hydrogen failed: %d", code)
+	}
+	// Verify disk persistence across a fresh Server instance (Antigravity/AGY ui_prefs.json)
+	srv2 := New(Config{DataDir: h.DataDir, Token: h.Token})
+	defer srv2.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/prefs", nil)
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	rec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(rec, req)
+	var got2 mcp.UIPrefs
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got2) != nil || got2.GraphBgTheme != mcp.GraphBgThemeHydrogen {
+		t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, got2, rec.Body.String())
 	}
 }

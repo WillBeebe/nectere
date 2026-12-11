@@ -111,3 +111,44 @@ func TestUIPrefs_NexSwarmStatusIncludesPrefs(t *testing.T) {
 		t.Fatalf("nex_swarm_status ui_prefs after save: %+v", stRes2)
 	}
 }
+
+func TestUIPrefs_GraphBgThemeValidationNormalizeAndPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"", false}, {"bogus", false}, {"meadow", false}, {"flow", false},
+		{"krypton", true}, {"kr", true}, {"hydrogen", true}, {"H", true},
+		{"neon", true}, {"NE", true}, {"titanium", true}, {"ti", true},
+		{"argon", true}, {"ar", true}, {"off", true}, {"static", true}, {"none", true},
+	} {
+		if got := IsValidGraphBgTheme(tc.in); got != tc.want {
+			t.Fatalf("IsValidGraphBgTheme(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"", GraphBgThemeKrypton}, {"unknown", GraphBgThemeKrypton}, {"kr", GraphBgThemeKrypton},
+		{"H", GraphBgThemeHydrogen}, {"hydrogen", GraphBgThemeHydrogen},
+		{"ne", GraphBgThemeNeon}, {"Neon", GraphBgThemeNeon},
+		{"ti", GraphBgThemeTitanium}, {"titanium", GraphBgThemeTitanium},
+		{"ar", GraphBgThemeArgon}, {"argon", GraphBgThemeArgon},
+		{"off", GraphBgThemeOff}, {"static", GraphBgThemeOff}, {"none", GraphBgThemeOff},
+	} {
+		if got := NormalizeGraphBgTheme(tc.in); got != tc.want {
+			t.Fatalf("NormalizeGraphBgTheme(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	t.Setenv(EnvGraphBgTheme, "hydrogen")
+	if got := LoadUIPrefs(dir).GraphBgTheme; got != GraphBgThemeHydrogen {
+		t.Fatalf("LoadUIPrefs env fallback = %q, want hydrogen", got)
+	}
+	if err := SaveUIPrefs(dir, UIPrefs{ModelIconPack: ModelIconPackPhysics, GraphBgTheme: "NE"}); err != nil {
+		t.Fatalf("SaveUIPrefs: %v", err)
+	}
+	loaded := LoadUIPrefs(dir)
+	if loaded.GraphBgTheme != GraphBgThemeNeon || loaded.ModelIconPack != ModelIconPackPhysics {
+		t.Fatalf("LoadUIPrefs after save = %+v, want neon + physics", loaded)
+	}
+}

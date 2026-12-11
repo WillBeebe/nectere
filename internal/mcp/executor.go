@@ -139,6 +139,51 @@ type Executor struct {
 	fallbackKey     string
 	fallbackPrev    string
 	fallbackPrevExp time.Time
+
+	cardGenMu sync.Mutex
+	cardGens  map[string]uint64
+}
+
+func cardGenKey(convID, swarmID string) string {
+	c := strings.TrimSpace(convID)
+	s := strings.TrimSpace(swarmID)
+	if c == "" {
+		return s
+	}
+	if s == "" {
+		return c + "\x00"
+	}
+	return c + "\x00" + s
+}
+
+func (e *Executor) nextCardGen(convID, swarmID string) uint64 {
+	if e == nil {
+		return 0
+	}
+	key := cardGenKey(convID, swarmID)
+	if key == "" {
+		return 0
+	}
+	e.cardGenMu.Lock()
+	defer e.cardGenMu.Unlock()
+	if e.cardGens == nil {
+		e.cardGens = make(map[string]uint64)
+	}
+	e.cardGens[key]++
+	return e.cardGens[key]
+}
+
+func (e *Executor) latestCardGen(convID, swarmID string) uint64 {
+	if e == nil {
+		return 0
+	}
+	key := cardGenKey(convID, swarmID)
+	if key == "" {
+		return 0
+	}
+	e.cardGenMu.Lock()
+	defer e.cardGenMu.Unlock()
+	return e.cardGens[key]
 }
 
 // execIssuer returns the fail-closed NC-2 execauth.Issuer for verifying Style #3
@@ -352,14 +397,30 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	var meta map[string]any
 	var structuredExtra map[string]any
 	switch name {
+	case "nex_swarm_init":
+		var initConvID, initSwarmID string
+		if snap, ok := data.(*swarm.SwarmSnapshot); ok && snap != nil {
+			initSwarmID = snap.SwarmID
+			initConvID = nonEmpty(callerConvID, snap.CoordinatorConvID)
+		}
+		gen := e.nextCardGen(initConvID, initSwarmID)
+		meta = map[string]any{
+			"ui_prefs":        LoadUIPrefs(e.DataDir),
+			"card_gen":        gen,
+			"latest_card_gen": gen,
+		}
 	case "nex_swarm_status", "nex_federation_peers", "nex_proof_export":
 		prefs := LoadUIPrefs(e.DataDir)
+		meta = map[string]any{"ui_prefs": prefs}
 		if m, ok := data.(map[string]any); ok {
 			if p, ok := m["ui_prefs"].(UIPrefs); ok {
 				prefs = p
+				meta["ui_prefs"] = prefs
+			}
+			if lg, ok := m["latest_card_gen"]; ok {
+				meta["latest_card_gen"] = lg
 			}
 		}
-		meta = map[string]any{"ui_prefs": prefs}
 		if name == "nex_federation_peers" && e.Swarms != nil {
 			if effPolicy := strings.TrimSpace(e.Swarms.DefaultPlacementPolicy()); effPolicy != "" {
 				structuredExtra = map[string]any{"mesh_placement_policy": effPolicy}
@@ -525,12 +586,17 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 				disc = d
 			}
 		}
+		latestCardGen := e.latestCardGen(callerConvID, snap.SwarmID)
+		if latestCardGen == 0 && strings.TrimSpace(callerConvID) == "" && strings.TrimSpace(snap.CoordinatorConvID) != "" {
+			latestCardGen = e.latestCardGen(snap.CoordinatorConvID, snap.SwarmID)
+		}
 		out := map[string]any{
 			"swarm":           snap,
 			"ready_tasks":     ready,
 			"effective_stats": effStats,
 			"orphan_hints":    orphanHints,
 			"ui_prefs":        uiPrefs,
+			"latest_card_gen": latestCardGen,
 		}
 		if totalTokens := e.swarmTotalTokens(snap); totalTokens > 0 {
 			out["total_tokens"] = totalTokens
@@ -2517,6 +2583,7 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		{"model_icon_pack", "must be elements, physics, or text", false, IsValidModelIconPack, NormalizeModelIconPack, &merged.ModelIconPack},
 		{"graph_orientation", "must be TD or LR", false, IsValidGraphOrientation, NormalizeGraphOrientation, &merged.GraphOrientation},
 		{"progress_style", "must be studio, breakout, pulse, equalizer, hatch, or charge", false, IsValidProgressStyle, NormalizeProgressStyle, &merged.ProgressStyle},
+		{"graph_bg_theme", "must be krypton, hydrogen, neon, titanium, argon, or off", false, IsValidGraphBgTheme, NormalizeGraphBgTheme, &merged.GraphBgTheme},
 		{"mesh_placement_policy", "must be auto_resource, prefer_mesh, local_only, mesh_only, or empty", true, IsValidMeshPlacementPolicy, NormalizeMeshPlacementPolicy, &merged.MeshPlacementPolicy},
 	}
 	for _, sp := range specs {

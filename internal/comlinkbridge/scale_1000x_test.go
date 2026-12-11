@@ -261,6 +261,11 @@ func TestDualLaneControlOverBulkAndGitRefPromotion(t *testing.T) {
 		prep, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: tc.task, Generation: 1, Direction: CodeSyncDirectionOut, PeerTips: []string{baseSHA}, LocalGitRemote: "origin", PeerSupportsGitRefRemote: true})
 		check(t, err == nil && prep.Spec.Mode == tc.want, "%s mode=%q want=%q err=%v", tc.task, prep.Spec.Mode, tc.want, err)
 	}
+	// Interactive CorpSSO remotes (corp-auth://) must stay on E2EE git_bundle up to MaxBundleBytes
+	// so headless remote workers without active gcert never fail fetching disjoint refs.
+	runTestGit(t, work, "remote", "add", "corp", "corp-auth://user/test/repo")
+	prepSSO, err := PrepareCodeSync(context.Background(), PrepareCodeSyncRequest{RepoDir: work, SwarmID: "swm-sync-1", TaskName: "t_sso_bundle", Generation: 1, Direction: CodeSyncDirectionIn, PeerTips: []string{baseSHA}, LocalGitRemote: "corp", PeerSupportsGitRefRemote: true})
+	check(t, err == nil && prepSSO.Spec.Mode == CodeSyncModeGitBundle && len(prepSSO.BundleBytes) > 8*1024, "sso remote should keep E2EE git_bundle under MaxBundleBytes: prep=%+v err=%v", prepSSO, err)
 }
 
 func TestSelectBestRemotePeerCapacityScoring(t *testing.T) {

@@ -588,7 +588,7 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	ls := &tkMCPStubLS{models: []lsclient.ModelInfo{
 		{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: "MODEL_GEMINI_FLASH_LITE", QuotaPct: 92, AliasHints: []string{"flash-lite"}},
 		{Label: "Gemini 4 Flash (Next)", ModelEnum: "MODEL_GEMINI_FLASH_NEXT", QuotaPct: 80, AliasHints: []string{"flash-next"}},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
+		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM_ALT", QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
 		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_XHIGH", QuotaPct: 88, AliasHints: []string{"hydrogen-xhigh"}},
 	}}
 	h, coordConv := newMCPTestHarnessWithLS(t, ls, false), "conv-lite-coord"

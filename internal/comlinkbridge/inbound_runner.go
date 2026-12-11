@@ -41,11 +41,12 @@ const (
 	EnvRemoteGoCacheRoot       = "NECTERE_REMOTE_GOCACHE_ROOT"
 	defaultRemoteGoCacheSubdir = "nectere-go-build"
 
-	defaultInboundTaskTimeout           = 20 * time.Minute
+	defaultInboundTaskTimeout           = 35 * time.Minute
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
 	defaultInboundShutdownCancelTimeout = 5 * time.Second
 	defaultInboundReportSendTimeout     = 30 * time.Second
 	defaultInboundCodeSyncSendTimeout   = 2 * time.Minute
+	defaultInboundReportMaxAttempts     = 3
 	defaultInboundDedupTTL              = 15 * time.Minute
 	maxInboundCompletedDedup            = 4096
 	maxReviewAssessmentRunes            = 16000
@@ -1018,7 +1019,7 @@ func preloadInboundTaskBundles(fed *FederationBridge, peerNumber string, op remo
 		return data, err
 	}
 
-	if drainOnly || op.ReadOnly {
+	if drainOnly || (op.ReadOnly && op.NectereOp != OpReviewRequest) {
 		if fed != nil {
 			for _, spec := range specs {
 				if tid := strings.TrimSpace(spec.TransferID); tid != "" {
@@ -1101,16 +1102,20 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 		return err
 	}
 	if !started {
+		_ = preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, true)
 		log.Printf("[comlinkbridge/inbound_runner] deduplicated review_request (peer=%.16s swarm=%s member=%s task=%s gen=%d)",
 			key.peerNumber, key.swarmID, key.memberName, key.taskName, key.generation)
 		return nil
 	}
+	// Consume all incoming git_bundle transfers synchronously so they cannot be
+	// evicted while queued on execSem before executeInboundReview runs.
+	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
 	go func() {
 		recordDone := false
 		defer func() {
 			h.finishInboundExec(key, handle, recordDone)
 		}()
-		recordDone = h.executeInboundReview(meta, op, handle)
+		recordDone = h.executeInboundReview(meta, op, bundles, handle)
 	}()
 	return nil
 }
@@ -1306,9 +1311,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		if preparedCS != nil {
 			reportTimeout = defaultInboundCodeSyncSendTimeout
 		}
-		sendCtx, sendCancel := context.WithTimeout(h.execCtx, reportTimeout)
-		defer sendCancel()
-		if err := h.fed.SendWorkReport(sendCtx, meta.PeerNumber, WorkReportRequest{
+		req := WorkReportRequest{
 			SwarmID:     op.SwarmID,
 			MemberName:  op.MemberName,
 			TaskName:    op.TaskName,
@@ -1320,15 +1323,36 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			Attestation: att,
 			TokenUsage:  tokenUsage,
 			CodeSync:    preparedCS,
-		}); err != nil {
-			log.Printf("[comlinkbridge/inbound_runner] SendWorkReport(swarm=%s member=%s task=%s): %v",
-				op.SwarmID, memberNorm, op.TaskName, err)
+		}
+		var lastSendErr error
+		for attempt := 1; attempt <= defaultInboundReportMaxAttempts; attempt++ {
+			if h.isClosing() || h.isRunCanceled(handle) {
+				break
+			}
+			sendCtx, sendCancel := context.WithTimeout(h.execCtx, reportTimeout)
+			lastSendErr = h.fed.SendWorkReport(sendCtx, meta.PeerNumber, req)
+			sendCancel()
+			if lastSendErr == nil || errors.Is(lastSendErr, context.Canceled) || strings.Contains(lastSendErr.Error(), "no comlink circuit") {
+				break
+			}
+			log.Printf("[comlinkbridge/inbound_runner] SendWorkReport attempt %d/%d failed (swarm=%s member=%s task=%s): %v",
+				attempt, defaultInboundReportMaxAttempts, op.SwarmID, memberNorm, op.TaskName, lastSendErr)
+			if attempt < defaultInboundReportMaxAttempts {
+				backoff := time.Duration(attempt*attempt) * 2 * time.Second
+				timer := time.NewTimer(backoff)
+				select {
+				case <-timer.C:
+				case <-h.execCtx.Done():
+					timer.Stop()
+					return false
+				}
+			}
 		}
 	}
 	return true
 }
 
-func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, op remoteOpMessage, handle *inboundRunHandle) bool {
+func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, op remoteOpMessage, bundles []remoteRepoBundle, handle *inboundRunHandle) bool {
 	baseCtx := h.execCtx
 	if handle != nil && handle.ctx != nil {
 		baseCtx = handle.ctx
@@ -1369,23 +1393,65 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 			}
 		}
 		assessment = truncateRunes(assessment, maxReviewAssessmentRunes)
-		sendCtx, sendCancel := context.WithTimeout(h.execCtx, defaultInboundReportSendTimeout)
-		defer sendCancel()
-		if err := h.fed.SendWitnessReview(sendCtx, meta.PeerNumber, WitnessReviewRequest{
+		reviewReq := WitnessReviewRequest{
 			SwarmID:     op.SwarmID,
 			MemberName:  op.MemberName,
 			TaskName:    op.TaskName,
 			Dissent:     dissent,
 			Assessment:  assessment,
 			Attestation: att,
-		}); err != nil {
-			log.Printf("[comlinkbridge/inbound_runner] SendWitnessReview(swarm=%s member=%s task=%s): %v",
-				op.SwarmID, memberNorm, op.TaskName, err)
+		}
+		for attempt := 1; attempt <= defaultInboundReportMaxAttempts; attempt++ {
+			if h.isClosing() {
+				break
+			}
+			sendCtx, sendCancel := context.WithTimeout(h.execCtx, defaultInboundReportSendTimeout)
+			err := h.fed.SendWitnessReview(sendCtx, meta.PeerNumber, reviewReq)
+			sendCancel()
+			if err == nil || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "no comlink circuit") {
+				break
+			}
+			log.Printf("[comlinkbridge/inbound_runner] SendWitnessReview attempt %d/%d failed (swarm=%s member=%s task=%s): %v",
+				attempt, defaultInboundReportMaxAttempts, op.SwarmID, memberNorm, op.TaskName, err)
+			if attempt < defaultInboundReportMaxAttempts {
+				backoff := time.Duration(attempt*attempt) * 2 * time.Second
+				timer := time.NewTimer(backoff)
+				select {
+				case <-timer.C:
+				case <-h.execCtx.Done():
+					timer.Stop()
+					return
+				}
+			}
 		}
 	}
 
 	if h.isRunCanceled(handle) {
 		return false
+	}
+
+	var reviewWT *remoteTaskWorktree
+	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
+	if hasIncomingCS {
+		wt, wtErr := h.unpackRemoteTaskWorktrees(runCtx, op, bundles)
+		if wtErr != nil {
+			if h.isClosing() || h.isRunCanceled(handle) {
+				return false
+			}
+			log.Printf("[comlinkbridge/inbound_runner] verifier code_sync unpack failed (swarm=%s member=%s task=%s): %v",
+				op.SwarmID, memberNorm, op.TaskName, wtErr)
+			sendReview(true, fmt.Sprintf("fail-closed dissent: remote verifier code_sync worktree unpack failed: %v", wtErr))
+			return true
+		}
+		if wt != nil {
+			reviewWT = wt
+			defer h.removeTaskWorktrees(reviewWT)
+			if len(reviewWT.wsURIs) > 0 {
+				wsURIs = reviewWT.wsURIs
+			} else if reviewWT.uri != "" {
+				wsURIs = []string{reviewWT.uri}
+			}
+		}
 	}
 
 	cascadeID, err := h.opts.LS.StartCascade(runCtx, lsclient.StartCascadeParams{
@@ -1417,7 +1483,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 	}
 	defer h.unregisterActiveCascade(cascadeID)
 
-	prompt := buildInboundReviewPrompt(op, effectivePolicy)
+	prompt := buildInboundReviewPrompt(op, effectivePolicy, reviewWT)
 	msgID := fmt.Sprintf("comlink-in-%s-%s-%s-g%d-review",
 		sanitizeIDToken(op.SwarmID), sanitizeIDToken(memberNorm), sanitizeIDToken(op.TaskName), op.Generation)
 	if err := h.opts.LS.SendUserCascadeMessage(runCtx, lsclient.SendMessageParams{
@@ -2036,7 +2102,7 @@ func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy st
 	return b.String()
 }
 
-func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string) string {
+func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string, reviewWT *remoteTaskWorktree) string {
 	var b strings.Builder
 	member := normalizeMember(op.MemberName)
 	fmt.Fprintf(&b, "You are independent read-only remote Comlink witness @%s reviewing task %q (generation %d, assignee @%s) for Nexum Swarm %s.\n\n",
@@ -2063,6 +2129,30 @@ func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string) string
 		fmt.Fprintf(&b, "## Task Read Paths\n%s\n\n", strings.Join(op.ReadPaths, ", "))
 	}
 	fmt.Fprintf(&b, "## Effective Permission Policy\n%s (strictly read-only)\n\n", effectivePolicy)
+	if reviewWT != nil {
+		b.WriteString("## Deliverable Git Worktree (Read-Only Inspection)\n")
+		b.WriteString("The worker's exact submitted git commit has been unpacked into an isolated read-only worktree for direct inspection:\n")
+		if reviewWT.path != "" {
+			fmt.Fprintf(&b, "- Worktree Path: `%s`\n", reviewWT.path)
+		}
+		if reviewWT.baseSHA != "" {
+			fmt.Fprintf(&b, "- Submitted Commit SHA (`HEAD`): `%s`\n", reviewWT.baseSHA)
+		}
+		if op.CodeSync != nil && strings.TrimSpace(op.CodeSync.BaseSHA) != "" {
+			fmt.Fprintf(&b, "- Base Commit SHA: `%s` (inspect changes with `git diff %s..HEAD` or `git show --stat HEAD`)\n",
+				strings.TrimSpace(op.CodeSync.BaseSHA), strings.TrimSpace(op.CodeSync.BaseSHA))
+		}
+		if reviewWT.goCacheDir != "" {
+			fmt.Fprintf(&b, "- GOCACHE: `%s`\n", reviewWT.goCacheDir)
+		}
+		if reviewWT.goWorkPath != "" {
+			fmt.Fprintf(&b, "- GOWORK: `%s`\n", reviewWT.goWorkPath)
+		}
+		for _, m := range reviewWT.mounts {
+			fmt.Fprintf(&b, "- Mounted Worktree `%s`: `%s`\n", m.RelMount, m.MountDir)
+		}
+		b.WriteString("- Inspect the files and git diff directly inside this worktree (read-only) to independently verify every acceptance criterion.\n\n")
+	}
 	b.WriteString("## Full Deliverable Content\n")
 	if op.ArtifactPreview != "" {
 		b.WriteString(op.ArtifactPreview)

@@ -100,7 +100,7 @@
     };
     return isHigh ? exec() : scheduleBg(exec, callerSignal);
   }
-  const postJson = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
+  const postJson = (path, body = {}) => (N.api?.fetch || api)(path, { method: 'POST', body: JSON.stringify(body) });
   function openConversation(convId) {
     if (!convId) return;
     if (window.sidecar?.ui?.toggleConversation) {
@@ -123,7 +123,7 @@
     if (!clean || /[*?[\]{}]/.test(clean)) return '';
     if (clean.startsWith('file://')) return clean;
     if (clean.startsWith('/')) return `file://${clean}`;
-    const base = workspaceUris?.[0] || N.state?.workspaceUris?.[0] || '';
+    const base = workspaceUris?.[0] || N.store?.getState?.().workspace?.uris?.[0] || N.state?.workspaceUris?.[0] || '';
     if (!base) return '';
     const trimmed = base.replace(/\/+$/, '');
     return `${trimmed.startsWith('file://') ? trimmed : `file://${trimmed}`}/${clean.replace(/^\.\/+/, '')}`;
@@ -141,7 +141,7 @@
       }
       const created = window.sidecar?.agent?.startConversation
         ? await window.sidecar.agent.startConversation(cleanPrompt, title)
-        : await postJson('/_sidecar/new-conversation', { message: cleanPrompt, title, workspaceUris: N.state?.workspaceUris || [] });
+        : await postJson('/_sidecar/new-conversation', { message: cleanPrompt, title, workspaceUris: N.store?.getState?.().workspace?.uris || N.state?.workspaceUris || [] });
       const newId = created?.conversationId || created?.cascadeId || '';
       if (newId) openConversation(newId);
       N.ui?.showToast('Started conversation in chat.', { variant: 'ok', durationMs: 2800 });
@@ -203,7 +203,7 @@
         ? raw.split(',') : (Array.isArray(raw.swarmIds) ? raw.swarmIds : String(raw.swarmId || '').split(','));
       const ids = Array.from(new Set(rawList.map((v) => String(v || '').trim()).filter(Boolean))).sort();
       if (ids.length > 64) return { query: '', key: '*' };
-      const rawWs = typeof raw === 'object' ? String(raw.ws || '').trim() : '';
+      const rawWs = typeof raw === 'object' ? String(raw.ws ?? raw.rawWs ?? '').trim() : '';
       const ws = rawWs === '*' ? '*' : normalizeWorkspaceKey(rawWs);
       if (!ids.length && !ws) return { query: '', key: '*' };
       const query = [
@@ -292,24 +292,34 @@
         flushGap();
         localReader = st.reader = resp.body.getReader();
         const decoder = new TextDecoder();
+        let decodeStream = true;
+        const decodeChunk = (v) => {
+          if (!decodeStream) return decoder.decode(v);
+          try { return decoder.decode(v, { stream: true }); }
+          catch (_) { decodeStream = false; return decoder.decode(v); }
+        };
         let [buf, breakStream] = ['', false];
         while (isLive() && st.leader && st.ac === ac && !breakStream) {
           const { value, done } = await localReader.read();
           if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const frames = buf.split('\n\n');
+          buf += decodeChunk(value);
+          const frames = buf.split(/\r?\n\r?\n/);
           buf = frames.pop() || '';
           for (const frame of frames) {
-            if (!frame || frame.startsWith(':')) continue;
+            if (!frame) continue;
             let eventName = 'message';
             const dataLines = [];
-            for (const line of frame.split('\n')) {
+            for (const line of frame.split(/\r?\n/)) {
+              if (!line || line.startsWith(':')) continue;
               if (line.startsWith('event:')) eventName = line.slice(6).trim();
               else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
             }
             if (!dataLines.length) continue;
             let payload = {};
-            try { payload = JSON.parse(dataLines.join('\n')); } catch (_) {}
+            try {
+              const parsed = JSON.parse(dataLines.join('\n'));
+              if (parsed && typeof parsed === 'object') payload = parsed;
+            } catch (_) {}
             if (eventName === 'evicted' || eventName === 'recycle') {
               customReconnectMs = eventName === 'evicted'
                 ? 15000 + Math.floor(Math.random() * 5000) : 300 + Math.floor(Math.random() * 400);
@@ -373,6 +383,7 @@
       event: (msg) => {
         if (st.leader || st.paused || document.hidden) return;
         st.lastSeen = Date.now();
+        if (!msg?.eventName) return;
         onEvent(msg.eventName, msg.payload || {});
       },
       status: (msg) => {
@@ -652,6 +663,24 @@
     getSwarmTree: (id) => api(`/api/swarms/${encodeURIComponent(id)}/tree`),
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),
     verifySwarm: (id, { raw = false, recursive = false } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/verify`, { raw, recursive }),
+    skipTask: (swarmId, taskName, body = {}) => {
+      const payload = { ...(body || {}) };
+      if (payload.superseded_by === undefined && payload.supersededBy !== undefined) {
+        payload.superseded_by = payload.supersededBy;
+        delete payload.supersededBy;
+      }
+      return postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/skip`, payload);
+    },
+    cancelTask: (swarmId, taskName, body = {}) =>
+      postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/cancel`, body || {}),
+    holdTask: (swarmId, taskName, body = {}) =>
+      postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/hold`, body || {}),
+    resumeTask: (swarmId, taskName, body = {}) =>
+      postJson(`/api/swarms/${encodeURIComponent(swarmId)}/tasks/${encodeURIComponent(taskName)}/resume`, body || {}),
+    archiveSwarm: (swarmId, body = {}) => {
+      const payload = typeof body === 'boolean' ? { archived: body } : { ...(body || {}) };
+      return postJson(`/api/swarms/${encodeURIComponent(swarmId)}/archive`, payload);
+    },
     getSwarmBlackboard: (id, o = {}) => api(`/api/swarms/${encodeURIComponent(id)}/blackboard${buildQS([
       ['kind', o.kind], ['domain', o.domain], ['status', o.status], ['file', o.file], ['since_seq', o.sinceSeq],
       ['limit', o.limit], ['include_ancestors', typeof o.includeAncestors === 'boolean' ? String(o.includeAncestors) : ''],
@@ -677,6 +706,10 @@
       if (p.progress_style === undefined && p.progressStyle !== undefined) {
         p.progress_style = p.progressStyle;
         delete p.progressStyle;
+      }
+      if (p.mesh_placement_policy === undefined && p.meshPlacementPolicy !== undefined) {
+        p.mesh_placement_policy = p.meshPlacementPolicy;
+        delete p.meshPlacementPolicy;
       }
       return postJson('/api/prefs', p);
     },

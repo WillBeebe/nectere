@@ -1466,9 +1466,14 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	var extraDirs []string
 	activeSwarms := 0
 	activeWorkers := 0
+	inboundActive := 0
 	var allConvs []string
 	if h != nil {
 		h.mu.Lock()
+		inboundActive = len(h.inFlightExecs)
+		if n := len(h.activeRuns); n > inboundActive {
+			inboundActive = n
+		}
 		for fp, dir := range h.repoDirCache {
 			if strings.TrimSpace(fp) != "" {
 				knownFPs = append(knownFPs, fp)
@@ -1478,11 +1483,15 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 			}
 		}
 		h.mu.Unlock()
+		if n := len(h.execSem); n > inboundActive {
+			inboundActive = n
+		}
 		if defaultDir := strings.TrimSpace(h.opts.DefaultGitDir); defaultDir != "" {
 			extraDirs = append(extraDirs, defaultDir)
 		}
 		var activeDirs []string
 		activeSwarms, activeWorkers, allConvs, activeDirs = h.collectActiveSwarmStats()
+		activeWorkers += inboundActive
 		if len(activeDirs) > 0 {
 			extraDirs = append(extraDirs, activeDirs...)
 		}
@@ -1503,9 +1512,15 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		}).CollectFast(nil)
 	}
 
+	freeSlots := maxLocal - activeWorkers
+	if freeSlots < 0 {
+		freeSlots = 0
+	}
 	capInfo := HostCapacity{
 		MaxLocalWorkers:           maxLocal,
-		FreeSlots:                 maxLocal,
+		ActiveSwarms:              activeSwarms,
+		ActiveWorkers:             activeWorkers,
+		FreeSlots:                 freeSlots,
 		RSSBytes:                  rssBytes,
 		WakeP95Ms:                 estimateDurationHistP95Ms(telemetry.Default().Wake.Snapshot().WakeToStep),
 		RoleHint:                  strings.TrimSpace(os.Getenv(EnvHostRoleHint)),
@@ -1520,7 +1535,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		MemAvailBytes:             metricsSnap.MemAvailBytes,
 		SwapUsedBytes:             metricsSnap.SwapUsedBytes,
 		DiskFreeBytes:             metricsSnap.DiskFreeBytes,
-		InboundActive:             len(h.execSem),
+		InboundActive:             inboundActive,
 		InboundMax:                cap(h.execSem),
 		WarmRepoFingerprints:      metricsSnap.WarmRepoFingerprints,
 		GoCacheWarm:               metricsSnap.GoCacheWarm,

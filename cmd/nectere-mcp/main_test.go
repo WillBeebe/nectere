@@ -350,7 +350,7 @@ func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
 	for _, reqName := range []string{"nex_swarm_status", "nex_work_report", "nex_board_read", "nex_wait"} {
 		mcpReq(t, eager[reqName], "missing tool %s", reqName)
 	}
-	mcpReq(t, uiTools["nex_swarm_init"] == mcp.MCPAppSwarmCardURI && uiTools["nex_swarm_status"] == mcp.MCPAppSwarmCardURI &&
+	mcpReq(t, uiTools["nex_swarm_init"] == mcp.MCPAppSwarmCardURI && uiTools["nex_swarm_status"] == "" &&
 		uiTools["nex_federation_peers"] == mcp.MCPAppMeshCardURI && uiTools["nex_proof_export"] == mcp.MCPAppProofCardURI, "uiTools=%v", uiTools)
 
 	resListRaw, _ := json.Marshal(rpcResultMap(t, resps["3"])["resources"])

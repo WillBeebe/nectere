@@ -1,11 +1,13 @@
 GOCACHE ?= $(HOME)/.cache/go-build
 PLUGIN_LINK := $(HOME)/.gemini/config/plugins/nectere
 DARWIN_ARCH ?= arm64
+TARGET_OS ?= darwin
+TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
-DARWIN_STAGE := $(DIST_DIR)/staging/nectere
-DARWIN_TARBALL := $(DIST_DIR)/nectere-darwin-$(DARWIN_ARCH).tar.gz
+DIST_STAGE := $(DIST_DIR)/staging/nectere
+DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
-.PHONY: all build test test-race tidy install dist-darwin-arm64 dist-darwin clean
+.PHONY: all build test test-race tidy install dist dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -39,25 +41,28 @@ install: build
 	@echo "Installed symlink: $(PLUGIN_LINK) -> $(CURDIR)"
 
 dist-darwin-arm64:
-	$(MAKE) dist-darwin DARWIN_ARCH=arm64
+	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=arm64
 
 dist-darwin:
-	rm -rf $(DARWIN_STAGE) $(DARWIN_TARBALL)
-	mkdir -p $(DARWIN_STAGE)/sidecars/dag_runner $(DARWIN_STAGE)/bin $(DARWIN_STAGE)/agents
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -o $(DARWIN_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -o $(DARWIN_STAGE)/bin/dag-ctl ./cmd/dag-ctl
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -o $(DARWIN_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-hook ./cmd/nectere-hook
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(DARWIN_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DARWIN_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
-	chmod +x $(DARWIN_STAGE)/sidecars/dag_runner/dag-runner $(DARWIN_STAGE)/bin/dag-ctl $(DARWIN_STAGE)/bin/nectere-mcp $(DARWIN_STAGE)/bin/nectere-hook $(DARWIN_STAGE)/bin/nectere-gate-witness $(DARWIN_STAGE)/bin/nectere-proof-verifier $(DARWIN_STAGE)/bin/nectere-pacer $(DARWIN_STAGE)/bin/nectere-budget-treasurer $(DARWIN_STAGE)/bin/nectere-liveness-detector $(DARWIN_STAGE)/bin/nectere-actuator $(DARWIN_STAGE)/bin/nectere-mesh-broker $(DARWIN_STAGE)/bin/nectere-event-sentinel
-	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DARWIN_STAGE)/
+	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=$(DARWIN_ARCH)
+
+dist:
+	rm -rf $(DIST_STAGE) $(DIST_TARBALL)
+	mkdir -p $(DIST_STAGE)/sidecars/dag_runner $(DIST_STAGE)/bin $(DIST_STAGE)/agents
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-gate-witness $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-pacer $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel
+	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
 		'with open(sys.argv[1], "r", encoding="utf-8") as f:' \
@@ -73,27 +78,27 @@ dist-darwin:
 		'with open(sys.argv[2], "w", encoding="utf-8") as f:' \
 		'    json.dump(data, f, indent=2, ensure_ascii=False)' \
 		'    f.write("\n")' \
-		| python3 - sidecars/dag_runner/sidecar.json $(DARWIN_STAGE)/sidecars/dag_runner/sidecar.json
-	cp -R assets rules skills pipelines $(DARWIN_STAGE)/
+		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
+	cp -R assets rules skills pipelines $(DIST_STAGE)/
 	for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
 		name=$$(basename "$$d"); \
 		for f in agent.json config.yaml; do \
 			if [ -f "$$d/$$f" ]; then \
-				mkdir -p "$(DARWIN_STAGE)/agents/$$name"; \
-				cp "$$d/$$f" "$(DARWIN_STAGE)/agents/$$name/$$f"; \
+				mkdir -p "$(DIST_STAGE)/agents/$$name"; \
+				cp "$$d/$$f" "$(DIST_STAGE)/agents/$$name/$$f"; \
 			fi; \
 		done; \
 		if [ -f "agents_portable/$$name/agent.md" ]; then \
-			mkdir -p "$(DARWIN_STAGE)/agents/$$name"; \
-			cp "agents_portable/$$name/agent.md" "$(DARWIN_STAGE)/agents/$$name/agent.md"; \
+			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
+			cp "agents_portable/$$name/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
 		elif [ -f "$$d/agent.md" ]; then \
-			mkdir -p "$(DARWIN_STAGE)/agents/$$name"; \
-			cp "$$d/agent.md" "$(DARWIN_STAGE)/agents/$$name/agent.md"; \
+			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
+			cp "$$d/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
 		fi; \
 	done
-	tar -czf $(DARWIN_TARBALL) -C $(DIST_DIR)/staging nectere
-	@echo "Packaged macOS ($(DARWIN_ARCH)) Antigravity plugin bundle: $(DARWIN_TARBALL)"
+	tar -czf $(DIST_TARBALL) -C $(DIST_DIR)/staging nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
 	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel $(DIST_DIR)

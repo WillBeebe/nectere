@@ -53,7 +53,7 @@ func TestHistogramsSanitizeAndErrors(t *testing.T) {
 	for _, inv := range []string{
 		"", "   ", "550e8400-e29b-41d4-a716-446655440000", "prefix-550e8400-e29b-41d4-a716-446655440000", "15551234567",
 		"peer_15551234567_closed", "dc0f4a0b0e5c9f5d", "0123456789abcdef01234567", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-		"/usr/local/google/home/user/secret", `C:\Users\wbeebe\file.db`, "../etc/passwd", "wbeebe@google.com",
+		"/home/user/secret", `C:\Users\wbeebe\file.db`, "../etc/passwd", "wbeebe@google.com",
 		"swm-20261207-170332-f416f076", "task:swm-20261207-170332-f416f076", "has spaces", strings.Repeat("a", 65),
 	} {
 		tok, ok := SanitizeToken(inv)

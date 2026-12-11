@@ -1,7 +1,7 @@
 {
   "name": "nectere",
   "displayName": "Nectere",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "category": "agents",
   "description": "Nectere v1.2.0 — interactive Nexum v3.1.0 Swarm & composable multi-agent DAG plugin for Antigravity: 38 specialist agents, 29 MCP tools, 12 binaries, Mode A Mesh-First Comlink v3 routing, Phase 0B single-flight Build & Test Broker with signed ExecutionReceipts, Phase 0C kernel triage & orphan worktree GC, mid-flight DAG Surgery (skip/cancel/supersede/hold/resume/bypass with signed TaskLifecycleReceipts), Native Antigravity Tiers 1-4 (SEP-1865 MCP Apps ui:// inline cards, @nectere context provider, model-decision routing, AuxPane hooks & Element Icons UI), ShardedGoalStore / SQLite WAL / PostgreSQL, Two-Plane Swarm Board with scoped channels & typed blackboard, signed TaskLeases, hash-chained StreamingWorkReports, CausalSoDGraph blocking WitnessReviews, Public, 3072-bit Paillier Sealed, TwoPhaseSealed & (t,n)-Threshold Paillier Accords, Raft/HotStuff BFT EpochCommits, multi-bucket quota/congestion cascades, disjoint dirty git worktree merges, and Zero-HITL Coordinator supervision.",
   "author": {

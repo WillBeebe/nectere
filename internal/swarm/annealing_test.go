@@ -101,7 +101,7 @@ func TestResolveAutoModel_TierMatchedVerifiersAndNarrowWorkers(t *testing.T) {
 		{RoleVerifier, QuotaClassVerifier, CostTierTrivial, 2, 1, false, "flash-next"},
 		{RoleVerifier, QuotaClassVerifier, CostTierStandard, 2, 1, false, "flash-next"},
 		{RoleVerifier, QuotaClassVerifier, CostTierComplex, 2, 1, false, "flash-next"},
-		{RoleVerifier, QuotaClassVerifier, CostTierCritical, 2, 1, false, "hydrogen-xhigh"},
+		{RoleVerifier, QuotaClassVerifier, CostTierCritical, 2, 1, false, "pro-next"},
 		{RoleVerifier, QuotaClassVerifier, "", 2, 1, false, "flash-next"},
 		{RoleVerifier, QuotaClassVerifier, CostTierTrivial, 2, 0, false, "opus-low"},
 		{RoleVerifier, QuotaClassVerifier, CostTierStandard, 2, 0, false, "opus-low"},
@@ -111,13 +111,13 @@ func TestResolveAutoModel_TierMatchedVerifiersAndNarrowWorkers(t *testing.T) {
 		{RoleWorker, QuotaClassWorker, CostTierTrivial, 2, 0, false, "flash-lite"},
 		{RoleWorker, QuotaClassWorker, CostTierStandard, 2, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, CostTierCritical, 8, 0, false, "pro-next"},
-		{RoleWorker, QuotaClassWorker, CostTierComplex, 2, 0, false, "hydrogen-xhigh"},
-		{RoleWorker, QuotaClassWorker, CostTierComplex, 5, 0, false, "hydrogen-xhigh"},
+		{RoleWorker, QuotaClassWorker, CostTierComplex, 2, 0, false, "pro-next"},
+		{RoleWorker, QuotaClassWorker, CostTierComplex, 5, 0, false, "pro-next"},
 		{RoleWorker, QuotaClassWorker, CostTierComplex, 6, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, CostTierComplex, 10, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, "", 1, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, "", 6, 0, false, "flash-next"},
-		{RoleWorker, QuotaClassComplex, "", 3, 0, false, "hydrogen-xhigh"},
+		{RoleWorker, QuotaClassComplex, "", 3, 0, false, "pro-next"},
 		{RoleWorker, QuotaClassComplex, "", 6, 0, false, "flash-next"},
 		{RoleWorker, QuotaClassWorker, "", 2, 0, true, "flash-lite"},
 		{RoleVerifier, QuotaClassVerifier, "", 2, 1, true, "flash-next"},
@@ -195,11 +195,11 @@ func TestSpatialAutoDepthDecayAndGrantEnforcement(t *testing.T) {
 func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 	t.Run("ContractPosted_TasksCompleted_ClaimNextReady", func(t *testing.T) {
 		h, als := newAnnealHarness(t)
-		f := h.initSwarm("conv-thermo-1", "Thermo", "Triggers", func(r *InitSwarmRequest) { r.AutoSettle = true })
+		f := h.initSwarm("conv-thermo-1", "Thermo", "Triggers", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDispatch = true, boolPtr(false) })
 		ls := f.live()
 		w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
 		w2 := spawnParked(f, "w2", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
-		spawnParked(f, "wpin", RoleWorker, "hydrogen-xhigh")
+		spawnParked(f, "wpin", RoleWorker, "hydrogen-xhigh", func(r *SpawnMemberRequest) { r.TaskPrefix = "pin_only_" })
 		spawnParked(f, "ver1", RoleVerifier, "auto")
 		for _, bb := range []struct{ who, kind, title string }{{"w1", BlackboardKindContract, "v1 schema"}, {"w2", BlackboardKindInterfaceReservation, "lock iface"}, {"ver1", BlackboardKindContract, "verifier note"}} {
 			noErr(t, drop(h.mgr.PutBlackboardEntry(h.ctx, PutBlackboardRequest{SwarmID: f.id, CallerConvID: f.conv(bb.who), Kind: bb.kind, Domain: "api", Title: bb.title, Body: "b"})), "PutBlackboardEntry")
@@ -228,6 +228,9 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		f.claim("t_c2", "w2", func(r *ClaimTaskRequest) { r.Witnesses = []string{"ver1"} })
 		f.report("w2", "t_c2", "ok", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		wantEq(t, f.state().Members["w2"].TasksCompleted, 1, "w2.TasksCompleted")
+		ls.mu.Lock()
+		ls.state.AutoDispatch = true
+		ls.mu.Unlock()
 		f.task("t_c3", "next", func(r *CreateTaskRequest) {
 			r.CostTier, r.DependsOn, r.OwnedPaths = CostTierStandard, []PendingTaskDep{{TaskName: "t_c2", Outcome: nex.TaskAccepted}}, []string{"c/**"}
 		})
@@ -240,6 +243,9 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		if sDisp := f.state(); sDisp.Members["w2"].AnnealStep < 1 || msgs[len(msgs)-1].PlanModel != sDisp.Members["w2"].ModelEnum {
 			t.Fatalf("autoDispatch anneal/PlanModel mismatch: mem=%+v plan=%q", sDisp.Members["w2"], msgs[len(msgs)-1].PlanModel)
 		}
+		ls.mu.Lock()
+		ls.state.AutoDispatch = false
+		ls.mu.Unlock()
 		f.report("w1", "t_c1", "partial", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkAttempted, "" })
 		wantEq(t, f.state().Members["w1"].TasksCompleted, 0, "WorkAttempted must not increment TasksCompleted")
 
@@ -254,7 +260,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 
 	t.Run("StepAnnealEligible_WatchdogNonInterruptive", func(t *testing.T) {
 		h, als := newAnnealHarness(t)
-		f := h.initSwarm("conv-step-coord", "Steps", "Step triggers", func(r *InitSwarmRequest) { r.AutoSettle = true })
+		f := h.initSwarm("conv-step-coord", "Steps", "Step triggers", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDispatch = true, boolPtr(false) })
 		w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
 		wro := spawnParked(f, "wro", RoleWorker, "auto")
 		v1 := spawnParked(f, "v1", RoleVerifier, "auto")
@@ -288,6 +294,14 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 
 	t.Run("WTUContextOffload_Balanced80kAndAggressive48k", func(t *testing.T) {
 		h, als := newAnnealHarness(t)
+		// Keep Next buckets well ahead of Neon so neon-xhigh starts on Neon at spawn,
+		// then verify Thermostat WTU context offload fires at >=80k (balanced) and >=48k (aggressive).
+		als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{
+			BucketGeminiTeamfood:  80,
+			BucketGeminiProNext:   25,
+			BucketGeminiFlashNext: 25,
+			BucketGeminiFlash:     40,
+		}))
 		fBal := h.initSwarm("c-bal", "WTUBal", "80k", func(r *InitSwarmRequest) { r.AutoSettle = true })
 		wBal := spawnParked(fBal, "wbal", RoleWorker, "neon-xhigh", func(r *SpawnMemberRequest) { r.AllowSpillover = true })
 		lsBal := fBal.live()
@@ -329,7 +343,7 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 	}
 	als.locked(func() {
 		als.models = append(als.models, lsclient.ModelInfo{Label: "Gemini 4 Electron", ModelEnum: mp("M700"), BucketID: "gemini-electron-lite", QuotaKnown: true, QuotaPct: 95, AliasHints: []string{"electron"}, ResetTime: time.Now().UTC().Add(8 * time.Hour).Format(time.RFC3339)})
-		for _, k := range []string{"electron", "gemini 4 electron", "MODEL_PUBLIC_M700"} {
+		for _, k := range []string{"electron", "gemini 4 electron", "model_gemini_next_alt"} {
 			als.extraResolve[k] = lsclient.ResolvedModel{Enum: mp("M700"), Label: "Gemini 4 Electron"}
 		}
 		if h.mgr.bucketCtrl != nil {
@@ -352,7 +366,7 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 
 func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
 	h, _ := newAnnealHarness(t)
-	f := h.initSwarm("conv-reheat", "Reheat", "Symmetric reheat", func(r *InitSwarmRequest) { r.AutoSettle = true })
+	f := h.initSwarm("conv-reheat", "Reheat", "Symmetric reheat", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDispatch = true, boolPtr(false) })
 	ls := f.live()
 	w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
 	spawnParked(f, "v1", RoleVerifier, "auto")

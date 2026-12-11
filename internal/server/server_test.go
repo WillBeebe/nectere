@@ -265,6 +265,11 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 			t.Errorf("app.js missing module %q", mod)
 		}
 	}
+	if hasEmbeddedStore() {
+		assertContainsAll(t, "app.js", appJS,
+			"/* --- 00_store.js --- */", "N.store", "createStore", "subscribe", "dispatch",
+		)
+	}
 	assertContainsAll(t, "app.js", appJS,
 		"r.dissent", "r.assessment", "data-hop-conv", "parseAttentionQuestions", "__ANTIGRAVITY_SIDECAR_SEARCH__",
 		"initialSwarmId", "initialSubTab", "initialTaskName", "requestCredentialRefresh", "createGraphController",
@@ -278,6 +283,10 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"ELEMENT_MODEL_MAP", "ELEMENT_PLASMA", "drawGyroElement", "gyro-atom-canvas", "resolveModelBadge", "populateModelBadge", "setModelIconPack", "getPrefs", "savePrefs", "/api/prefs",
 		"syncFreshnessPlacement", "resolveSwitcherTaskBuckets", "summarizeSwarmSwitcher", "renderSwarmSwitcherList", "memberModelBadgeHtml",
 		"stripeClassForBucket", "hMetricsHtml", "humanizeTaskTitle", "setProgressStyle", "data-switcher-filter",
+		"computeEffectiveProgress", "isGhostStatus", "apiSkipTask", "apiCancelTask", "apiHoldTask", "apiResumeTask", "apiArchiveSwarm",
+		"Skip task", "Also bypass downstream", "Skip as superseded", "Cancel &amp; release leases",
+		"sw-orphan-hint-banner", "Signed receipt", "Superseded by", "Bypassed by",
+		"data-cancel-stack", "data-archive-swarm", "Archived (",
 	)
 	assertUnauth(t, h, ts.URL, http.MethodGet, "/api/prefs", nil)
 	for _, step := range [][3]string{
@@ -371,7 +380,7 @@ func TestServer_SummariesStatsDiscoveryFinishKillAndStructuredLogs(t *testing.T)
 	srvMust(t, err)
 	ts := mustLiveServer(t, h.Handler)
 
-	liveCheck(t, h, ts.URL, http.MethodGet, "/api/health", nil, http.StatusOK, `"active_swarms":1`, `"total_swarms":1`, `"checkpoint_writes"`)
+	liveCheck(t, h, ts.URL, http.MethodGet, "/api/health", nil, http.StatusOK, `"active_swarms":1`, `"total_swarms":1`, `"store_stats"`, `"CheckpointWrites"`)
 	var listResp struct {
 		Swarms []swarm.SwarmSummary `json:"swarms"`
 	}
@@ -661,7 +670,7 @@ Object.assign(N.api, { createEventStream: () => ({ start: noop, stop: noop, paus
 		t.Run(tc[0], func(t *testing.T) {
 			prelude := jsDOMShim + "\nwindow.__ANTIGRAVITY_SIDECAR_SEARCH__ = " + strconv.Quote(tc[1]) + ";\nwindow.location = { search: '', href: 'http://127.0.0.1:46599/' };\nwindow.sidecar = { conversationId: 'conv-chat-1' };\nwindow.addEventListener = () => {};\n" + auxMocks
 			body := "runPromise(Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => {\n" + tc[2] + "\n}));\n"
-			runJSHarness(t, "aux_"+tc[0], []string{"assets/js/01_format.js", "assets/js/02_api.js", "js:" + auxBindings, "assets/js/05_swarm.js", "assets/js/07_boot.js"}, false, prelude, body)
+			runJSHarness(t, "aux_"+tc[0], withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "js:"+auxBindings, "assets/js/05_swarm.js", "assets/js/07_boot.js"), false, prelude, body)
 		})
 	}
 }
@@ -833,8 +842,8 @@ for (const skin of ['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge
   assert(swHtml.includes('run-picker-item') && swHtml.includes('is-err') && swHtml.includes('active'), 'switcher card classes');
   assert(swHtml.includes('width="20" height="20"'), 'switcher 20px radial progress rings');
   assert(swHtml.includes('board-step-bar is-mini style-' + skin), 'switcher renders skin ' + skin);
-  assert(swHtml.includes('is-failed') && swHtml.includes('is-issue') && swHtml.includes('is-skipped'), 'switcher renders failed, blocked & skipped segments for ' + skin);
-  if (skin === 'equalizer') assert(swHtml.includes('is-skipped"><span class="ps-eq-p3"'), 'completed/paused equalizer bars still render stacked eq bars');
+  assert(swHtml.includes('is-failed') && swHtml.includes('is-issue') && !swHtml.includes('is-skipped'), 'switcher renders failed & blocked segments and omits ghost skipped segments for ' + skin);
+  if (skin === 'equalizer') assert(swHtml.includes('is-ok"><span class="ps-eq-p3"'), 'completed/paused equalizer bars still render stacked eq bars');
   assert(swHtml.includes('pill-err') && swHtml.includes('1 fail') && swHtml.includes('#ef4444'), 'switcher error ring & pill');
   assert(swHtml.includes('pill-warn') && swHtml.includes('1 block') && swHtml.includes('#f59e0b'), 'switcher warn ring & pill');
   assert(swHtml.includes('pill-ok') && swHtml.includes('100%'), 'switcher done pill');
@@ -902,6 +911,656 @@ assert(domIds['sw-detail-title'].textContent === 'Build Core API' && domIds['sw-
 assert(domIds['sw-detail-hmetrics'].innerHTML.includes('@w1') && domIds['sw-detail-body'].innerHTML.includes('t1_build_core_api'), 'inspector hairline metrics & raw task ID');
 `
 	runJSHarness(t, "board_chrome_and_subtabs",
-		[]string{"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"},
+		withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"),
+		true, prelude, body)
+}
+
+func hasEmbeddedStore() bool {
+	_, err := embeddedAssets.ReadFile("assets/js/00_store.js")
+	return err == nil
+}
+
+func withOptionalStore(assets ...string) []string {
+	if hasEmbeddedStore() {
+		return append([]string{"assets/js/00_store.js"}, assets...)
+	}
+	return assets
+}
+
+func TestBoardChromeAndSubtabs_JSRuntimeBehavior_DagSurgery(t *testing.T) {
+	prelude := jsDOMShim + `
+const store = new Map();
+globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+globalThis.location = { search: '', href: 'http://127.0.0.1:46599/', pathname: '/' };
+globalThis.window.__ANTIGRAVITY_SIDECAR_SEARCH__ = '';
+globalThis.addEventListener = () => {};
+globalThis.innerWidth = 1100;
+const parseAttrs = (raw) => {
+  const attrs = {};
+  const re = /([a-zA-Z0-9_:-]+)(?:="([^"]*)")?/g;
+  let m;
+  while ((m = re.exec(raw || '')) !== null) {
+    attrs[m[1]] = m[2] !== undefined ? m[2].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'") : '';
+  }
+  return attrs;
+};
+const toCamel = (k) => k.replace(/^data-/, '').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+const makeVNode = (tag, rawAttrs, owner) => {
+  const attrs = parseAttrs(rawAttrs);
+  const el = makeEl(attrs.id || '', attrs.class || '');
+  el.tagName = String(tag || 'DIV').toUpperCase();
+  el.checked = Object.prototype.hasOwnProperty.call(attrs, 'checked');
+  el.disabled = Object.prototype.hasOwnProperty.call(attrs, 'disabled');
+  el.attrs = attrs;
+  el.dataset = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('data-')) el.dataset[toCamel(k)] = v;
+  }
+  el._listeners = {};
+  el.addEventListener = (ev, fn) => { (el._listeners[ev] = el._listeners[ev] || []).push(fn); };
+  el.click = () => {
+    const ev = { type: 'click', target: el, stopPropagation() {}, preventDefault() {} };
+    for (const fn of (el._listeners.click || [])) fn(ev);
+    if (owner && typeof owner.onclick === 'function') owner.onclick(ev);
+  };
+  el.closest = (sel) => (matchSel(el, sel) ? el : null);
+  return el;
+};
+const matchSel = (el, sel) => {
+  if (!el || !sel) return false;
+  for (const part of String(sel).split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (part.startsWith('#') && el.id === part.slice(1)) return true;
+    if (part.startsWith('.') && el.classList.contains(part.slice(1))) return true;
+    const am = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+    if (am) {
+      const k = am[1];
+      if (Object.prototype.hasOwnProperty.call(el.attrs || {}, k) && (am[2] === undefined || el.attrs[k] === am[2])) return true;
+    }
+  }
+  return false;
+};
+const makeInteractiveEl = (id, cls) => {
+  const el = makeEl(id, cls);
+  el.children = [];
+  el.parentNode = null;
+  el.firstChild = null;
+  el.firstElementChild = null;
+  el.removeChild = (c) => {
+    const i = el.children.indexOf(c);
+    if (i >= 0) el.children.splice(i, 1);
+    if (c && c.parentNode === el) c.parentNode = null;
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  el.appendChild = (c) => {
+    if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
+    if (c && !el.children.includes(c)) el.children.push(c);
+    if (c) c.parentNode = el;
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  el.insertBefore = (c, ref) => {
+    if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
+    const idx = ref ? el.children.indexOf(ref) : -1;
+    if (idx >= 0) el.children.splice(idx, 0, c);
+    else el.children.push(c);
+    if (c) c.parentNode = el;
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  let html = '';
+  let vnodes = [];
+  const parseNodes = (src) => {
+    const out = [];
+    const re = /<([a-zA-Z0-9]+)(\s[^>]*)?>/g;
+    let m;
+    while ((m = re.exec(src || '')) !== null) out.push(makeVNode(m[1], m[2] || '', el));
+    return out;
+  };
+  Object.defineProperty(el, 'innerHTML', {
+    configurable: true,
+    get: () => html,
+    set: (v) => { html = String(v || ''); vnodes = parseNodes(html); },
+  });
+  el.querySelectorAll = (sel) => vnodes.filter((n) => matchSel(n, sel));
+  el.querySelector = (sel) => el.querySelectorAll(sel)[0] || null;
+  return el;
+};
+const domIds = {};
+const getOrMake = (id) => (domIds[id] ||= makeInteractiveEl(id, ''));
+for (const [id, cls] of [
+  ['tab-swarm', 'tab-panel active'], ['subtab-overview', 'subtab-panel active'],
+  ['swarm-hero-header', 'topic-header'], ['swarm-workspace', 'board-surface'],
+  ['swarm-status-glyph', 'glyph-slot'], ['sw-summary-text', 'summary-text'], ['sw-step-bar', 'board-step-bar'],
+  ['swarm-switcher-popover', 'popover runs-popover'], ['swarm-switcher-bar', 'switcher-triage-bar'], ['swarm-switcher-list', 'runs-list'],
+  ['sw-ov-list-view', 'flat-list hidden'], ['sw-ov-graph-view', 'graph-surface'],
+  ['sw-inspector-panel', 'inspector-surface hidden'], ['sw-inspector-head', 'inspector-head'],
+  ['sw-detail-title', 'inspector-title'], ['sw-detail-status-pill', 'pill hidden'],
+  ['sw-detail-hmetrics', 'h-metrics tnum hidden'], ['sw-detail-body', 'inspector-body'],
+]) domIds[id] = makeInteractiveEl(id, cls);
+globalThis.document = {
+  hidden: false, hasFocus: () => true, activeElement: null,
+  getElementById: (id) => getOrMake(id),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: (tag) => makeInteractiveEl(tag, ''),
+};
+`
+	body := `
+const N = window.__nectere;
+const noop = () => {};
+const toasts = [];
+let lastGraphPayload = null;
+const focusedKeys = [];
+N.state = {
+  models: [], workspaceUris: [], swarmsLoaded: true, swarms: [], selectedSwarmId: 'swm-dag',
+  chatSwarmId: null, autoFollowConv: false, overviewMode: 'graph', selectedSwarmItem: null,
+  activeSwarm: null, activeSwarmReady: [], activeEffectiveStats: null, activeOrphanHints: [],
+  switcherFilter: 'all', swarmUsage: null, swarmUsageCache: new Map(),
+};
+N.ui = {
+  getProgressStyle: () => 'breakout', getModelIconPack: () => 'elements', getGraphOrientation: () => 'TD',
+  setOutage: noop, showToast: (msg, opts) => toasts.push({ msg, opts }), syncSheetBodyPadding: noop,
+  closeAllPopovers: noop,
+};
+N.graph = {
+  createGraphController: () => ({
+    update: (payload) => { lastGraphPayload = payload; },
+    resize: noop,
+    focusNode: (k) => focusedKeys.push(k),
+    setSelectedKey: noop,
+    getOrientation: () => 'TD',
+  }),
+  computeTaskRecoveryLineage: () => ({ supersededBy: new Map(), bypassedBy: new Map() }),
+  extractTaskDeps: () => [],
+};
+
+// Track both direct N.api.* calls and N.api.postJson fallback calls.
+const apiCalls = [];
+const postCalls = [];
+N.api.postJson = (url, body) => {
+  postCalls.push({ url, body });
+  if (String(url).endsWith('/archive')) return Promise.resolve({ archived: Boolean(body?.archived) });
+  return Promise.resolve({ swarm: N.state.activeSwarm, ready_tasks: [], effective_stats: N.state.activeEffectiveStats, orphan_hints: N.state.activeOrphanHints });
+};
+N.api.fetch = () => Promise.resolve({ swarms: N.state.swarms || [], entries: [], workspaces: [], events: [] });
+const surgeryResp = () => ({ swarm: N.state.activeSwarm, ready_tasks: [], effective_stats: N.state.activeEffectiveStats, orphan_hints: N.state.activeOrphanHints });
+const installDirectApi = () => {
+  N.api.skipTask = (id, name, body) => { apiCalls.push({ fn: 'skipTask', id, name, body }); return Promise.resolve(surgeryResp()); };
+  N.api.cancelTask = (id, name, body) => { apiCalls.push({ fn: 'cancelTask', id, name, body }); return Promise.resolve(surgeryResp()); };
+  N.api.holdTask = (id, name, body) => { apiCalls.push({ fn: 'holdTask', id, name, body }); return Promise.resolve(surgeryResp()); };
+  N.api.resumeTask = (id, name, body) => { apiCalls.push({ fn: 'resumeTask', id, name, body }); return Promise.resolve(surgeryResp()); };
+  N.api.archiveSwarm = (id, archived) => { apiCalls.push({ fn: 'archiveSwarm', id, archived }); return Promise.resolve({ archived }); };
+};
+const removeDirectApi = () => {
+  delete N.api.skipTask;
+  delete N.api.cancelTask;
+  delete N.api.holdTask;
+  delete N.api.resumeTask;
+  delete N.api.archiveSwarm;
+};
+
+// Build a 13-task swarm: 8 accepted + 2 active (10 effective) + 3 ghost tasks (skipped, cancelled, superseded).
+const tasks13 = {};
+const order13 = [];
+for (let i = 1; i <= 8; i++) {
+  const n = 't_acc_' + i;
+  order13.push(n);
+  tasks13[n] = { name: n, status: 'accepted', assignee: 'w1', generation: 1, owned_paths: ['pkg/a.go'] };
+}
+order13.push('t_act_9', 't_act_10', 't_ghost_skip', 't_ghost_cancel', 't_ghost_sup');
+tasks13.t_act_9 = { name: 't_act_9', status: 'active', assignee: 'w1', generation: 1 };
+tasks13.t_act_10 = { name: 't_act_10', status: 'reported', assignee: 'w2', generation: 1 };
+tasks13.t_ghost_skip = {
+  name: 't_ghost_skip', status: 'skipped', resolution_reason: 'redundant <img src=x onerror=alert(1)>',
+  lifecycle_receipt: {
+    version: 1, from_status: 'unclaimed', to_status: 'skipped', actor: 'coord"<script>',
+    authority_pub_id: 'auth-pub-1234', signature: 'deadbeef00112233445566778899aabb',
+  },
+};
+tasks13.t_ghost_cancel = { name: 't_ghost_cancel', status: 'cancelled', resolution_reason: 'lease released' };
+tasks13.t_ghost_sup = {
+  name: 't_ghost_sup', status: 'superseded', superseded_by: ['t_acc_1'],
+  lifecycle_receipt: {
+    version: 1, from_status: 'waiting_deps', to_status: 'superseded', actor: 'coordinator',
+    authority_pub_id: 'auth-pub-5678', signature: 'cafebabe11223344556677889900ffaa',
+  },
+};
+
+const sw = {
+  swarm_id: 'swm-dag', title: 'Wave 3 Parity', status: 'active',
+  task_order: order13, tasks: tasks13,
+  members: {
+    w1: { name: 'w1', role: 'worker', state: 'working', conversation_id: 'conv-w1' },
+    w2: { name: 'w2', role: 'worker', state: 'waiting', conversation_id: 'conv-w2' },
+  },
+  accords: { gate_rel: { gate_id: 'gate_rel', phase: 'decided', voters: ['v1'], options: [{ id: 'go', title: 'Go' }] } },
+  attention: [],
+};
+N.state.activeSwarm = sw;
+
+// 1. Unified effective_stats progress parity: 8/10 · 3 skipped, hero ring 80%, #sw-step-bar omits 3 ghosts.
+N.state.activeEffectiveStats = {
+  total_tasks: 13, effective_total: 10, accepted: 8, active: 2, pending: 0,
+  blocked: 0, failed: 0, skipped: 3, issue_count: 0,
+  task_buckets: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'running', 'running'],
+};
+N.swarm.renderChrome();
+N.swarm.renderSubTab('overview');
+assert(domIds['sw-summary-text'].innerHTML.includes('8/10 · 3 skipped'), 'metrics row renders 8/10 · 3 skipped, got: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['sw-summary-text'].innerHTML.includes('80%'), 'metrics row renders 80%');
+assert(domIds['swarm-status-glyph'].innerHTML.includes('80% (8/10 · 3 skipped)'), 'hero ring title uses effective_stats');
+const stepBtns = domIds['sw-step-bar'].querySelectorAll('[data-step-task]');
+assert(stepBtns.length === 10, 'step bar omits 3 ghost tasks (expected 10 segments, got ' + stepBtns.length + ')');
+assert(!domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'step bar contains zero ghost segments');
+assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '80', 'step bar aria-valuenow=80');
+
+// 1b. Clean local fallback when effective_stats is omitted.
+N.state.activeEffectiveStats = null;
+N.swarm.renderChrome();
+assert(domIds['sw-summary-text'].innerHTML.includes('8/10 · 3 skipped'), 'local fallback renders 8/10 · 3 skipped');
+assert(domIds['sw-step-bar'].querySelectorAll('[data-step-task]').length === 10, 'local fallback omits 3 ghost segments');
+
+// 1c. 100% green completion cleanly when all 10 effective tasks accepted and 3 ghosts remain.
+tasks13.t_act_9.status = 'accepted';
+tasks13.t_act_10.status = 'accepted';
+N.swarm.renderChrome();
+assert(domIds['sw-summary-text'].innerHTML.includes('10/10 · 3 skipped') && domIds['sw-summary-text'].innerHTML.includes('100%'), '100% effective completion text');
+assert(domIds['swarm-status-glyph'].innerHTML.includes('#22c55e'), 'hero ring turns 100% green (#22c55e)');
+assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '100', 'step bar reaches 100%');
+assert(domIds['sw-step-bar'].querySelectorAll('.is-ok').length === 10 && !domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'all 10 step segments green with 0 ghost segments');
+tasks13.t_act_9.status = 'active';
+tasks13.t_act_10.status = 'reported';
+
+// 2. Ghost node rendering in graph + list + N.fmt.isGhostTaskStatus override check.
+tasks13.t_ghost_byp = {
+  name: 't_ghost_byp', status: 'bypassed', bypassed_by_task: 't_ghost_skip', bypassed_by_gate: 'gate_rel',
+  lifecycle_receipt: { version: 1, from_status: 'waiting_deps', to_status: 'bypassed', actor: 'coordinator', signature: '1122334455667788' },
+};
+tasks13.t_unclaimed = { name: 't_unclaimed', status: 'unclaimed', owned_paths: ['pkg/a.go'] };
+tasks13.t_held = { name: 't_held', status: 'waiting_hold', hold_reason: 'wait for <img src=x onerror=alert(1)>' };
+order13.push('t_ghost_byp', 't_unclaimed', 't_held');
+N.swarm.renderSubTab('overview');
+const byKey = Object.fromEntries((lastGraphPayload?.nodes || []).map((n) => [n.id, n]));
+assert(byKey.t_ghost_skip?.bucket === 'skipped' && byKey.t_ghost_skip?.isGhost === true, 'graph renders skipped ghost node');
+assert(byKey.t_ghost_cancel?.bucket === 'cancelled' && byKey.t_ghost_cancel?.isGhost === true, 'graph renders cancelled ghost node');
+assert(byKey.t_ghost_sup?.bucket === 'superseded' && byKey.t_ghost_sup?.subtitle.includes('Superseded → t_acc_1'), 'graph renders superseded ghost node');
+assert(byKey.t_ghost_byp?.bucket === 'bypassed' && byKey.t_ghost_byp?.subtitle.includes('Bypassed · gate_rel'), 'graph renders bypassed ghost node');
+assert(byKey.t_held?.subtitle === 'Held', 'graph renders Held subtitle');
+let customGhostCalled = 0;
+N.fmt.isGhostTaskStatus = (s) => { customGhostCalled += 1; return ['skipped', 'cancelled', 'superseded', 'bypassed'].includes(String(s || '').toLowerCase()); };
+assert(N.swarm.isGhostStatus('superseded') === true && customGhostCalled >= 1, 'isGhostStatus delegates to N.fmt.isGhostTaskStatus');
+delete N.fmt.isGhostTaskStatus;
+assert(N.swarm.isGhostStatus('bypassed') === true && N.swarm.isGhostStatus('active') === false, 'isGhostStatus local fallback works');
+
+// 3. Slide-Out Inspector: orphan_hints banner, Skip/Cascade/Hold/Resume, two-step Cancel, Ghost links & receipt, XSS hygiene.
+const runAsync = (fn) => {
+  const p = fn();
+  p.catch((e) => { if (typeof process !== 'undefined') { console.error(e); process.exit(1); } });
+  runPromise(p);
+};
+runAsync(async () => {
+  installDirectApi();
+  N.state.activeOrphanHints = [{
+    task_name: 't_unclaimed', status: 'unclaimed',
+    covered_by_tasks: ['t_acc_1'], covered_paths: ['pkg/<img src=x>.go'],
+  }];
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_unclaimed' };
+  N.swarm.renderDetailInspector();
+  const bodyEl = domIds['sw-detail-body'];
+  assert(bodyEl.innerHTML.includes('sw-orphan-hint-banner') && bodyEl.innerHTML.includes('Skip as superseded'), 'orphan_hints banner rendered');
+  assert(!bodyEl.innerHTML.includes('<img src=x>') && bodyEl.innerHTML.includes('&lt;img src=x&gt;'), 'orphan covered_paths strictly escaped');
+  assert(bodyEl.innerHTML.includes('Skip task') && bodyEl.innerHTML.includes('Also bypass downstream') && bodyEl.innerHTML.includes('Hold'), 'Skip + Cascade + Hold controls rendered');
+
+  // One-click Skip as superseded (direct N.api.skipTask)
+  bodyEl.querySelector('#btn-sw-skip-superseded').click();
+  await Promise.resolve();
+  assert(apiCalls.at(-1)?.fn === 'skipTask' && apiCalls.at(-1)?.name === 't_unclaimed' && apiCalls.at(-1)?.body?.superseded_by?.[0] === 't_acc_1', 'Skip as superseded calls N.api.skipTask with superseded_by');
+
+  // Skip task with Also bypass downstream checked + postJson fallback
+  removeDirectApi();
+  bodyEl.querySelector('#chk-sw-task-cascade').checked = true;
+  bodyEl.querySelector('#btn-sw-task-skip').click();
+  await Promise.resolve();
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_unclaimed/skip' && postCalls.at(-1)?.body?.cascade === true, 'Skip task falls back to postJson with cascade=true');
+
+  // Hold task (direct N.api.holdTask)
+  installDirectApi();
+  bodyEl.querySelector('#btn-sw-task-hold').click();
+  await Promise.resolve();
+  assert(apiCalls.at(-1)?.fn === 'holdTask' && apiCalls.at(-1)?.name === 't_unclaimed', 'Hold calls N.api.holdTask');
+
+  // Held task shows Resume + escaped hold_reason
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_held' };
+  N.swarm.renderDetailInspector();
+  assert(bodyEl.innerHTML.includes('Resume') && !bodyEl.innerHTML.includes('id="btn-sw-task-hold"'), 'Held task shows Resume instead of Hold');
+  assert(!bodyEl.innerHTML.includes('<img src=x onerror=alert(1)>') && bodyEl.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'), 'hold_reason strictly escaped');
+  bodyEl.querySelector('#btn-sw-task-resume').click();
+  await Promise.resolve();
+  assert(apiCalls.at(-1)?.fn === 'resumeTask' && apiCalls.at(-1)?.name === 't_held', 'Resume calls N.api.resumeTask');
+
+  // Active task shows Cancel task with inline two-step confirm ("Cancel & release leases")
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_act_9' };
+  N.swarm.renderDetailInspector();
+  assert(bodyEl.innerHTML.includes('Cancel task') && bodyEl.innerHTML.includes('Cancel &amp; release leases'), 'Active task renders two-step Cancel controls');
+  const cancelConfirmBox = bodyEl.querySelector('#sw-task-cancel-confirm');
+  assert(cancelConfirmBox.classList.contains('hidden'), 'two-step cancel confirm starts hidden');
+  const callsBeforeArm = apiCalls.length;
+  bodyEl.querySelector('#btn-sw-task-cancel').click();
+  assert(!cancelConfirmBox.classList.contains('hidden') && apiCalls.length === callsBeforeArm, 'first Cancel click reveals inline confirm without firing API');
+  bodyEl.querySelector('#btn-sw-task-cancel-confirm').click();
+  await Promise.resolve();
+  assert(apiCalls.at(-1)?.fn === 'cancelTask' && apiCalls.at(-1)?.name === 't_act_9', 'Cancel & release leases calls N.api.cancelTask');
+
+  // Reported task also gets Cancel task & postJson fallback
+  removeDirectApi();
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_act_10' };
+  N.swarm.renderDetailInspector();
+  bodyEl.querySelector('#btn-sw-task-cancel').click();
+  bodyEl.querySelector('#btn-sw-task-cancel-confirm').click();
+  await Promise.resolve();
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-dag/tasks/t_act_10/cancel', 'Cancel task falls back to postJson');
+
+  // Terminal ghost tasks: Superseded by / Bypassed by links + signed receipt + strict XSS escaping
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_ghost_sup' };
+  N.swarm.renderDetailInspector();
+  assert(bodyEl.innerHTML.includes('Superseded by') && bodyEl.innerHTML.includes('data-jump-task="t_acc_1"'), 'Superseded by jump link rendered');
+  assert(bodyEl.innerHTML.includes('Signed receipt') && bodyEl.innerHTML.includes('cafe…ffaa'), 'Signed receipt status & hex edge rendered');
+  assert(!bodyEl.innerHTML.includes('id="btn-sw-task-skip"') && !bodyEl.innerHTML.includes('id="btn-sw-task-cancel"'), 'no surgery buttons on terminal ghost task');
+
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_ghost_byp' };
+  N.swarm.renderDetailInspector();
+  assert(bodyEl.innerHTML.includes('Bypassed by') && bodyEl.innerHTML.includes('data-jump-task="t_ghost_skip"') && bodyEl.innerHTML.includes('data-jump-accord="gate_rel"'), 'Bypassed by task & accord links rendered');
+  assert(bodyEl.innerHTML.includes('Signed receipt'), 'Bypassed task shows signed receipt');
+
+  N.state.selectedSwarmItem = { kind: 'task', id: 't_ghost_skip' };
+  N.swarm.renderDetailInspector();
+  assert(!bodyEl.innerHTML.includes('<img src=x onerror=alert(1)>') && !bodyEl.innerHTML.includes('<script>'), 'ghost reason & receipt actor strictly escaped');
+
+  // 4. Mission Sheet dropdown: effective counts, ×N cancelled folding, hover Archive button + Archived (N) chip
+  installDirectApi();
+  N.state.swarms = [
+    {
+      swarm_id: 'swm-dag', title: 'Wave 3 Parity', status: 'active', updated_at: '2026-12-11T10:10:00Z',
+      task_count: 13, effective_task_count: 10, accepted_tasks: 8, skipped_tasks: 3, active_tasks: 2,
+      blocked_tasks: 0, failed_tasks: 0, issue_count: 0, member_count: 2,
+      task_buckets: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'running', 'running'],
+    },
+    { swarm_id: 'swm-c3', title: 'Wave 3 Rollout <bad>', status: 'cancelled', updated_at: '2026-12-11T09:03:00Z', task_count: 2, effective_task_count: 0, skipped_tasks: 2, member_count: 1 },
+    { swarm_id: 'swm-c2', title: 'Wave 3 Rollout <bad>', status: 'cancelled', updated_at: '2026-12-11T09:02:00Z', task_count: 2, effective_task_count: 0, skipped_tasks: 2, member_count: 1 },
+    { swarm_id: 'swm-c1', title: 'Wave 3 Rollout <bad>', status: 'cancelled', updated_at: '2026-12-11T09:01:00Z', task_count: 2, effective_task_count: 0, skipped_tasks: 2, member_count: 1 },
+    { swarm_id: 'swm-done', title: 'Clean Release', status: 'completed', updated_at: '2026-12-11T08:00:00Z', task_count: 4, effective_task_count: 3, accepted_tasks: 3, skipped_tasks: 1, issue_count: 0, member_count: 2, task_buckets: ['ok', 'ok', 'ok'] },
+    { swarm_id: 'swm-arch', title: 'Old Archived Run', status: 'completed', archived: true, updated_at: '2026-12-11T07:00:00Z', task_count: 2, effective_task_count: 2, accepted_tasks: 2, member_count: 1 },
+  ];
+  N.state.switcherFilter = 'all';
+  N.swarm.renderSwitcherList();
+  const barEl = domIds['swarm-switcher-bar'];
+  const listEl = domIds['swarm-switcher-list'];
+  assert(barEl.innerHTML.includes('All 5') && barEl.innerHTML.includes('Issues 0') && barEl.innerHTML.includes('Done 1') && barEl.innerHTML.includes('Archived (1)'), 'switcher triage bar shows Archived (1) and excludes archived from All');
+  assert(listEl.innerHTML.includes('8/10 · 3 skipped') && listEl.innerHTML.includes('80%'), 'switcher card shows effective_task_count 8/10 · 3 skipped');
+  assert(!listEl.innerHTML.includes('Old Archived Run'), 'archived swarm hidden from All filter');
+  assert(!listEl.innerHTML.includes('<bad>') && listEl.innerHTML.includes('&lt;bad&gt;'), 'folded cancel title strictly escaped');
+  assert(listEl.innerHTML.includes('×3 cancelled') && !listEl.innerHTML.includes('data-switch-swarm="swm-c2"'), '3 consecutive same-title cancelled runs folded into ×3 cancelled stack pill');
+
+  // Click ×3 cancelled stack pill to expand -> reveals swm-c1/c2/c3; click again to fold
+  listEl.querySelector('[data-cancel-stack]').click();
+  assert(listEl.innerHTML.includes('data-switch-swarm="swm-c1"') && listEl.innerHTML.includes('data-switch-swarm="swm-c2"') && listEl.innerHTML.includes('data-switch-swarm="swm-c3"'), 'clicking ×3 cancelled stack expands all 3 runs');
+  listEl.querySelector('[data-cancel-stack]').click();
+  assert(!listEl.innerHTML.includes('data-switch-swarm="swm-c2"'), 'second click folds ×3 cancelled stack back');
+
+  const flushTicks = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+  // Hover Archive button calls N.api.archiveSwarm and moves swarm to Archived (2)
+  const archBtn = listEl.querySelector('[data-archive-swarm="swm-done"]');
+  assert(Boolean(archBtn), 'Archive button rendered on switcher card');
+  archBtn.click();
+  await flushTicks();
+  assert(apiCalls.at(-1)?.fn === 'archiveSwarm' && apiCalls.at(-1)?.id === 'swm-done' && apiCalls.at(-1)?.archived === true, 'Archive button calls N.api.archiveSwarm(id, true)');
+  assert(barEl.innerHTML.includes('Archived (2)') && !listEl.innerHTML.includes('Clean Release'), 'archiving updates Archived (2) chip and hides card from All');
+
+  // Switch to Archived (2) chip and verify Unarchive fallback to postJson
+  barEl.querySelector('[data-switcher-filter="archived"]').click();
+  assert(listEl.innerHTML.includes('Old Archived Run') && listEl.innerHTML.includes('Clean Release') && listEl.innerHTML.includes('Unarchive'), 'Archived chip displays archived swarms with Unarchive action');
+  removeDirectApi();
+  listEl.querySelector('[data-archive-swarm="swm-done"]').click();
+  await flushTicks();
+  assert(postCalls.at(-1)?.url === '/api/swarms/swm-done/archive' && postCalls.at(-1)?.body?.archived === false, 'Unarchive falls back to postJson({ archived: false })');
+  assert(barEl.innerHTML.includes('Archived (1)'), 'Unarchiving decrements Archived (1)');
+});
+`
+	runJSHarness(t, "board_dag_surgery",
+		withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"),
+		true, prelude, body)
+}
+
+func TestStore_ReactiveSSERuntimeIntegration(t *testing.T) {
+	if !hasEmbeddedStore() {
+		t.Skip("assets/js/00_store.js not embedded in this build")
+	}
+	prelude := `
+globalThis.URLSearchParams ??= function (raw) {
+  this._map = {};
+  String(raw || '').replace(/^\?/, '').split('&').filter(Boolean).forEach((kv) => {
+    const i = kv.indexOf('='), k = i >= 0 ? kv.slice(0, i) : kv, v = i >= 0 ? kv.slice(i + 1) : '';
+    if (k) this._map[decodeURIComponent(k)] = decodeURIComponent(v);
+  });
+  this.get = (k) => (Object.prototype.hasOwnProperty.call(this._map, k) ? this._map[k] : null);
+  this.set = (k, v) => { this._map[k] = String(v); };
+  this.toString = () => Object.keys(this._map).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(this._map[k])).join('&');
+};
+globalThis.AbortController ??= class {
+  constructor() { this.signal = { aborted: false, addEventListener() {}, removeEventListener() {} }; }
+  abort() { this.signal.aborted = true; }
+};
+const byIdMap = (globalThis.__domById = {});
+function mkClassList() {
+  const s = new Set();
+  return {
+    add: (...c) => c.forEach((x) => x && s.add(x)),
+    remove: (...c) => c.forEach((x) => s.delete(x)),
+    toggle: (c, f) => { if (f === undefined) { if (s.has(c)) { s.delete(c); return false; } s.add(c); return true; } if (f) s.add(c); else s.delete(c); return Boolean(f); },
+    contains: (c) => s.has(c),
+  };
+}
+function ensureEl(id, tag = 'div') {
+  if (id && byIdMap[id]) return byIdMap[id];
+  const ls = {};
+  const el = {
+    id: id || '', tagName: tag.toUpperCase(), dataset: {}, style: {}, value: '', disabled: false, open: false,
+    scrollTop: 0, scrollHeight: 100, clientHeight: 100, children: [], parentNode: null, title: '',
+    innerHTML: '', textContent: '', classList: mkClassList(),
+    setAttribute(k, v) { el['attr_' + k] = String(v); },
+    getAttribute(k) { return el['attr_' + k] ?? null; },
+    removeAttribute(k) { delete el['attr_' + k]; },
+    addEventListener(ev, fn) { (ls[ev] = ls[ev] || []).push(fn); },
+    click() { for (const fn of (ls.click || [])) fn({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }); },
+    appendChild(c) { el.children.push(c); c.parentNode = el; return c; },
+    removeChild(c) { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); },
+    insertBefore(c) { el.children.push(c); c.parentNode = el; return c; },
+    contains(o) { return o === el; }, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
+    getBoundingClientRect() { return { width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600 }; },
+    getBBox() { return { x: 0, y: 0, width: 120, height: 40 }; },
+    focus() {}, scrollIntoView() {},
+  };
+  if (id) byIdMap[id] = el;
+  return el;
+}
+globalThis.ensureEl = ensureEl;
+globalThis.document = {
+  activeElement: null, body: ensureEl('body'), hidden: false,
+  addEventListener() {}, removeEventListener() {},
+  getElementById: (id) => byIdMap[id] || null,
+  querySelector: (s) => (s.startsWith('#') ? byIdMap[s.slice(1)] || null : null),
+  querySelectorAll: () => [],
+  createElement: (tag) => ensureEl('', tag),
+  createElementNS: (_ns, tag) => ensureEl('', tag),
+};
+globalThis.localStorage ??= (() => { const m = {}; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = String(v); } }; })();
+globalThis.requestAnimationFrame ??= (fn) => { try { fn(); } catch (_) {} return 1; };
+globalThis.setInterval ??= () => 1;
+globalThis.clearInterval ??= () => {};
+globalThis.CSS ??= { escape: (x) => String(x) };
+globalThis.addEventListener ??= () => {};
+const mockSwarms = {
+  'swm-a': {
+    swarm: {
+      swarm_id: 'swm-a', title: 'Swarm Alpha', status: 'active', board_seq: 2, updated_at: '2026-12-11T19:00:00Z',
+      task_order: ['ta1'],
+      tasks: { ta1: { name: 'ta1', status: 'active', assignee: 'alice' } },
+      members: { coordinator: { name: 'coordinator', role: 'coordinator', state: 'working' }, alice: { name: 'alice', role: 'worker', state: 'working', model_label: 'Gemini 4' } },
+      accord_order: [], accords: {}, attention: [],
+    },
+    ready_tasks: [],
+    blackboard_count: 1,
+    board: [{ seq: 1, kind: 'chat', author: 'alice', channel: 'dev', text: 'alpha-1' }, { seq: 2, kind: 'commitment', action: 'work_reported', author: 'alice', task_name: 'ta1', text: 'alpha-2' }],
+    bb: [{ swarm_id: 'swm-a', id: 'bb-a1', seq: 1, kind: 'contract', domain: 'sse', title: 'Alpha Contract', body: 'ok', author: 'alice', status: 'open', entry_sha256: 'aa11' }],
+  },
+  'swm-b': {
+    swarm: {
+      swarm_id: 'swm-b', title: 'Swarm Beta', status: 'active', board_seq: 1, updated_at: '2026-12-11T19:00:00Z',
+      task_order: ['tb1'],
+      tasks: { tb1: { name: 'tb1', status: 'accepted', assignee: 'bob' } },
+      members: { coordinator: { name: 'coordinator', role: 'coordinator', state: 'waiting' }, bob: { name: 'bob', role: 'worker', state: 'waiting', model_label: 'Flash Next' } },
+      accord_order: [], accords: {}, attention: [],
+    },
+    ready_tasks: [],
+    blackboard_count: 1,
+    board: [{ seq: 1, kind: 'chat', author: 'bob', channel: 'ops', text: 'beta-1' }],
+    bb: [{ swarm_id: 'swm-b', id: 'bb-b1', seq: 1, kind: 'hazard', domain: 'db', title: 'Beta Hazard', body: 'warn', author: 'bob', status: 'open', entry_sha256: 'bb22' }],
+  },
+};
+const resp = (obj) => Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(obj), json: async () => obj });
+globalThis.fetch = (url) => {
+  const u = String(url);
+  if (u === '/api/swarms') return resp({ swarms: [
+    { swarm_id: 'swm-a', title: 'Swarm Alpha', status: 'active', board_seq: 2, task_count: 1, accepted_tasks: 0, member_count: 2, blackboard_count: 1 },
+    { swarm_id: 'swm-b', title: 'Swarm Beta', status: 'active', board_seq: 1, task_count: 1, accepted_tasks: 1, member_count: 2, blackboard_count: 1 },
+  ] });
+  if (u.includes('/conversations/') && u.endsWith('/swarm')) return resp({ swarm: mockSwarms['swm-a'].swarm, ready_tasks: [], blackboard_count: 1 });
+  if (/\/api\/swarms\/(swm-[ab])$/.test(u)) return resp({ swarm: mockSwarms[RegExp.$1].swarm, ready_tasks: [], blackboard_count: mockSwarms[RegExp.$1].blackboard_count });
+  if (/\/api\/swarms\/(swm-[ab])\/board/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].board, head_seq: mockSwarms[RegExp.$1].swarm.board_seq });
+  if (/\/api\/swarms\/(swm-[ab])\/blackboard/.test(u)) return resp({ entries: mockSwarms[RegExp.$1].bb });
+  if (/\/api\/swarms\/(swm-[ab])\/usage/.test(u)) return resp({ total: { input_tokens: 100 }, breakdown: [] });
+  if (u.startsWith('/api/workspaces')) return resp({ workspaces: [] });
+  if (u === '/api/models') return resp({ models: [{ model_enum: 'MODEL_GEMINI_FLASH_NEXT', label: 'Flash Next', symbol: 'Fl' }] });
+  if (u === '/api/prefs') return resp({});
+  return resp({});
+};
+globalThis.window.location = { search: '?view=aux&swarm=swm-a', hash: '', pathname: '/' };
+`
+	body := `
+const loop = imports.gi.GLib.MainLoop.new(null, false);
+let runErr = null;
+(async () => {
+const N = window.__nectere;
+const byId = globalThis.__domById;
+const tabSw = ensureEl('tab-swarm');
+tabSw.classList.add('active');
+for (const id of [
+  'subtab-overview', 'subtab-board', 'subtab-members', 'subtab-proofs', 'subtab-blackboard',
+  'subtab-board-badge', 'subtab-members-badge', 'subtab-blackboard-badge',
+  'swarm-loading', 'swarm-empty', 'swarm-workspace', 'swarm-hero-header', 'swarm-hero-actions',
+  'swarm-detached-bar', 'swarm-blockers', 'swarm-details-drawer', 'swarm-lineage-bar', 'swarm-breadcrumb',
+  'swarm-v3-badges', 'swarm-title', 'btn-swarm-switcher', 'swarm-switcher-text', 'swarm-switcher-popover',
+  'swarm-switcher-bar', 'swarm-switcher-list', 'swarm-status-glyph', 'menu-swarm-finish',
+  'btn-swarm-peek-coord', 'btn-prune-branch', 'menu-swarm-prune', 'menu-swarm-details',
+  'sw-summary-text', 'sw-summary-elapsed', 'sw-summary-agents', 'sw-summary-peers', 'sw-step-bar',
+  'sw-ov-goal', 'sw-ov-goal-wide', 'sw-ov-goal-expanded', 'sw-ov-graph-view', 'sw-ov-list-view',
+  'sw-workspace-split', 'sw-inspector-panel', 'sw-inspector-head', 'sw-detail-title',
+  'sw-detail-status-pill', 'sw-detail-hmetrics', 'sw-detail-body', 'btn-sw-inspector-chat', 'btn-sw-inspector-close',
+  'board-feed', 'board-facet-bar', 'board-channel-pills', 'board-thread-pills', 'board-members-datalist',
+  'board-filter-text', 'board-window-bar', 'board-window-info', 'btn-board-show-all', 'btn-board-jump-latest',
+  'members-list', 'members-toolbar', 'mem-filter-text',
+  'proofs-bar', 'proofs-summary-text', 'btn-run-verify', 'btn-verify-tree', 'proofs-list', 'proofs-v3-strip',
+  'blackboard-list', 'btn-bb-ancestors', 'bb-filter-text', 'btn-sw-tokens', 'sw-tokens-popover',
+  'freshness-anchor', 'app-topbar', 'connection-banner', 'connection-banner-text',
+  'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-alert', 'freshness-mesh-peers',
+  'freshness-popover', 'btn-popover-refresh-creds', 'outage-banner', 'outage-text', 'last-sync-text',
+  'swarm-svg', 'swarm-graph-box', 'swarm-graph-empty',
+]) ensureEl(id);
+byId['subtab-overview'].classList.add('active');
+byId['swarm-switcher-popover'].classList.add('hidden');
+byId['swarm-hero-header'].parentNode = ensureEl('root-parent');
+
+N.ui.bindStoreSubscriptions?.();
+N.swarm.bindEvents();
+await N.swarm.refresh();
+await N.swarm.refreshBlackboard(false);
+await new Promise((r) => setTimeout(r, 15));
+
+// (a) Blackboard SSE/entry updates #subtab-blackboard-badge without clicking the tab, and updates #blackboard-list when visible.
+assert(byId['subtab-blackboard-badge'].textContent === '1', 'initial bb badge 1, got ' + byId['subtab-blackboard-badge'].textContent);
+N.store.dispatch(N.actions.blackboardSseEvent({
+  swarm_id: 'swm-a',
+  blackboard_count: 2,
+  entry: { swarm_id: 'swm-a', id: 'bb-a2', seq: 2, kind: 'finding', domain: 'sse', title: 'Alpha Live Finding', body: 'ok', author: 'alice', status: 'open', entry_sha256: 'aa22' },
+}));
+assert(byId['subtab-blackboard-badge'].textContent === '2', 'bb badge updated reactively to 2 without clicking tab, got ' + byId['subtab-blackboard-badge'].textContent);
+byId['subtab-overview'].classList.remove('active');
+byId['subtab-blackboard'].classList.add('active');
+N.switchSubTab('blackboard');
+assert(byId['blackboard-list'].innerHTML.includes('Alpha Live Finding'), 'visible #blackboard-list includes reactive SSE entry');
+// Keep subtab-blackboard visible and dispatch a SECOND SSE event with NO switchSubTab/renderSubTab call to prove pure store-subscriber list updates:
+N.store.dispatch(N.actions.blackboardSseEvent({
+  swarm_id: 'swm-a',
+  blackboard_count: 3,
+  entry: { swarm_id: 'swm-a', id: 'bb-a3', seq: 3, kind: 'contract', domain: 'sse', title: 'Alpha Live Finding 2', body: 'ok', author: 'alice', status: 'open', entry_sha256: 'aa33' },
+}));
+assert(byId['subtab-blackboard-badge'].textContent === '3', 'bb badge updated reactively to 3 on second SSE event, got ' + byId['subtab-blackboard-badge'].textContent);
+assert(byId['blackboard-list'].innerHTML.includes('Alpha Live Finding 2'), '#blackboard-list updated reactively via store subscription without switchSubTab/renderSubTab');
+
+// (b) Prefs SSE/action updates progress skin & icon pack across hero + switcher.
+byId['subtab-blackboard'].classList.remove('active');
+byId['subtab-overview'].classList.add('active');
+N.switchSubTab('overview');
+byId['swarm-switcher-popover'].classList.remove('hidden');
+N.swarm.renderSwitcherList();
+N.store.dispatch(N.actions.prefsUpdated({ model_icon_pack: 'text', progress_style: 'equalizer' }, { fromServer: true }));
+assert(byId['sw-step-bar'].className.includes('style-equalizer') && byId['sw-step-bar'].dataset.progressStyle === 'equalizer', 'hero step bar updated progress style to equalizer');
+assert(byId['swarm-switcher-list'].innerHTML.includes('style-equalizer'), 'switcher updated progress style to equalizer');
+assert(N.ui.getModelIconPack() === 'text', 'icon pack updated to text');
+byId['swarm-switcher-popover'].classList.add('hidden');
+
+// (c) SWARM_SELECTED switches Swarm A -> Swarm B -> Swarm A preserving cached per-swarm blackboard/board slices with zero bleed.
+N.store.dispatch(N.actions.swarmSelected('swm-b'));
+await N.swarm.refresh();
+await N.swarm.refreshBlackboard(false);
+await new Promise((r) => setTimeout(r, 15));
+N.store.dispatch(N.actions.boardFilterChanged('swm-b', { kind: 'commitment', filterText: 'beta-only' }));
+N.store.dispatch(N.actions.blackboardFilterChanged('swm-b', { kind: 'hazard', filterText: 'hazard-only' }));
+assert(N.selectors.selectActiveSwarm(N.store.getState())?.swarm_id === 'swm-b', 'swm-b active');
+
+N.store.dispatch(N.actions.swarmSelected('swm-a'));
+const stRestored = N.store.getState();
+assert(N.selectors.selectActiveSwarm(stRestored)?.swarm_id === 'swm-a', 'swm-a active immediately on SWARM_SELECTED');
+assert(N.selectors.selectActiveBoard(stRestored).entries.length === 2, 'swm-a board entries preserved (2)');
+assert(N.selectors.selectActiveBoard(stRestored).kind === 'all' && N.selectors.selectActiveBoard(stRestored).filterText === '', 'swm-a board filters isolated from swm-b');
+assert(N.selectors.selectActiveBlackboard(stRestored).entries.length === 3, 'swm-a blackboard entries preserved (3)');
+assert(N.selectors.selectActiveBlackboard(stRestored).kind === '' && N.selectors.selectActiveBlackboard(stRestored).filterText === '', 'swm-a blackboard filters isolated from swm-b');
+assert(byId['subtab-blackboard-badge'].textContent === '3', 'swm-a blackboard badge restored to 3');
+
+// (d) Two identical meshLoaded dispatches trigger only 1 mesh summary render.
+const sumEl = byId['freshness-mesh-summary'];
+let sumWrites = 0;
+let sumHtml = sumEl.innerHTML || '';
+Object.defineProperty(sumEl, 'innerHTML', {
+  configurable: true,
+  get: () => sumHtml,
+  set: (v) => { sumWrites += 1; sumHtml = String(v); },
+});
+const snap = {
+  configured: true, count: 1, online_count: 1, eligible_count: 1,
+  peers: [{ peer_number: 'p1', host_label: 'h1', state: 'online', free_slots: 2, max_local_workers: 4, rtt_ms: 10 }],
+};
+N.store.dispatch(N.actions.meshLoaded(JSON.parse(JSON.stringify(snap)), '', 1000));
+assert(sumWrites === 1, 'first meshLoaded rendered summary once, got ' + sumWrites);
+N.store.dispatch(N.actions.meshLoaded(JSON.parse(JSON.stringify(snap)), '', 2000));
+assert(sumWrites === 1, 'second identical meshLoaded triggered zero extra renders, got ' + sumWrites);
+})().catch((e) => { runErr = e; }).finally(() => loop.quit());
+loop.run();
+if (runErr) throw runErr;
+`
+	runJSHarness(t, "store_reactive_sse_integ",
+		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js"},
 		true, prelude, body)
 }

@@ -264,6 +264,7 @@ type PrepareCodeSyncRequest struct {
 	Generation               int
 	Direction                string // "in" (dispatch) | "out" (return)
 	PeerTips                 []string
+	TargetRev                string   // optional: explicit git rev/ref/SHA to bundle (e.g., refs/nectere/.../out); skips dirty checks and leaves HEAD/.git/index untouched
 	ScopedPaths              []string // optional: check/snapshot only these repo-relative paths without mutating HEAD or .git/index
 	ExcludePaths             []string // optional: repo-relative prefixes excluded from dirty checks and snapshots (e.g. bin/, dist/, sidecars/)
 	AutoCheckpoint           bool
@@ -459,6 +460,22 @@ func ValidateConfiguredGitRemote(ctx context.Context, repoDir, remote string) er
 	return nil
 }
 
+// isInteractiveAuthGitRemote reports whether remote uses an interactive CorpSSO
+// transport (corp-auth://) that commonly fails on headless remote worker hosts without
+// an active gcert session. For such remotes, PrepareCodeSync keeps transfers on
+// E2EE Comlink git_bundle up to maxBytes rather than promoting at the small
+// DefaultGitRefThresholdKB (256 KB) threshold.
+func isInteractiveAuthGitRemote(ctx context.Context, repoDir, remote string) bool {
+	if ValidateGitRemoteName(remote) != nil {
+		return false
+	}
+	remoteURL, err := runHardenedGit(ctx, repoDir, "remote", "get-url", "--", remote)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(remoteURL)), "corp-auth://")
+}
+
 // ComputeRepoFingerprint computes a stable SHA-256 fingerprint from the repository's
 // root commits by delegating to worktree.RepoIdentity so local and Comlink peers
 // compute identical "nectere-repo-fp/v1:" fingerprints.
@@ -534,8 +551,16 @@ func resolveCommitSHA(ctx context.Context, repoDir, rev string) (string, error) 
 // call (at most 2 git subprocesses instead of up to 32).
 // Returns ErrNoCommonGitBase if none of peerTips share history with HEAD.
 func FindCommonBase(ctx context.Context, repoDir string, peerTips []string) (string, error) {
+	return findCommonBaseForRev(ctx, repoDir, "HEAD", peerTips)
+}
+
+func findCommonBaseForRev(ctx context.Context, repoDir, targetRev string, peerTips []string) (string, error) {
 	if len(peerTips) == 0 {
 		return "", ErrNoCommonGitBase
+	}
+	targetRev = strings.TrimSpace(targetRev)
+	if targetRev == "" {
+		targetRev = "HEAD"
 	}
 	limit := len(peerTips)
 	if capTips := MaxRepoSyncTipsFromEnv(); limit > capTips {
@@ -586,7 +611,7 @@ func FindCommonBase(ctx context.Context, repoDir string, peerTips []string) (str
 	}
 
 	mergeArgs := make([]string, 0, 3+len(present))
-	mergeArgs = append(mergeArgs, "merge-base", "--", "HEAD")
+	mergeArgs = append(mergeArgs, "merge-base", "--", targetRev)
 	mergeArgs = append(mergeArgs, present...)
 	baseOut, err := runHardenedGit(ctx, repoDir, mergeArgs...)
 	if err != nil {
@@ -653,7 +678,12 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	if exErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, exErr)
 	}
-	if len(req.ScopedPaths) > 0 || req.NonMutatingCheckpoint {
+	if targetRev := strings.TrimSpace(req.TargetRev); targetRev != "" {
+		headSHA, err = resolveCommitSHA(ctx, req.RepoDir, targetRev)
+		if err != nil {
+			return nil, fmt.Errorf("resolve target_rev %q: %w", targetRev, err)
+		}
+	} else if len(req.ScopedPaths) > 0 || req.NonMutatingCheckpoint {
 		isExplicitScope := len(req.ScopedPaths) > 0
 		cleanScoped := []string{"."}
 		if isExplicitScope {
@@ -734,12 +764,12 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		if !canUseGitRef {
 			return nil, ErrGitRefRemoteDisabled
 		}
-		commonBase, _ := FindCommonBase(ctx, req.RepoDir, req.PeerTips)
+		commonBase, _ := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 	}
 
 	// Default mode: "git_bundle"
-	commonBase, baseErr := FindCommonBase(ctx, req.RepoDir, req.PeerTips)
+	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
 		if errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canUseGitRef {
 			return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
@@ -786,7 +816,9 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		return nil, err
 	}
 	gitRefThreshold := GitRefThresholdBytesFromEnv()
-	if !req.DisableGitRefFallback && canUseGitRef && (info.Size() > gitRefThreshold || info.Size() > maxBytes) {
+	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
+	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
+	if !req.DisableGitRefFallback && canUseGitRef && promoteToGitRef {
 		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
 	}
 	if info.Size() > maxBytes {

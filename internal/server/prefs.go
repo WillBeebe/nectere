@@ -33,11 +33,16 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 		if strings.TrimSpace(mem.ProgressStyle) != "" {
 			progStyle = mcp.NormalizeProgressStyle(mem.ProgressStyle)
 		}
+		graphBg := def.GraphBgTheme
+		if strings.TrimSpace(mem.GraphBgTheme) != "" {
+			graphBg = mcp.NormalizeGraphBgTheme(mem.GraphBgTheme)
+		}
 		return mcp.UIPrefs{
 			ModelIconPack:       pack,
 			MeshPlacementPolicy: policy,
 			GraphOrientation:    orient,
 			ProgressStyle:       progStyle,
+			GraphBgTheme:        graphBg,
 		}
 	}
 	return mcp.DefaultUIPrefs()
@@ -52,6 +57,7 @@ type uiPrefsUpdateRequest struct {
 	MeshPlacementPolicy *string `json:"mesh_placement_policy"`
 	GraphOrientation    *string `json:"graph_orientation"`
 	ProgressStyle       *string `json:"progress_style"`
+	GraphBgTheme        *string `json:"graph_bg_theme"`
 }
 
 func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +105,16 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var rawGraphBg string
+	if req.GraphBgTheme != nil {
+		rawGraphBg = strings.TrimSpace(*req.GraphBgTheme)
+		if rawGraphBg != "" && !mcp.IsValidGraphBgTheme(rawGraphBg) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid graph_bg_theme: must be krypton, hydrogen, neon, titanium, argon, or off",
+			})
+			return
+		}
+	}
 
 	prefs := s.currentUIPrefs()
 	if rawPack != "" {
@@ -112,6 +128,9 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if rawProgStyle != "" {
 		prefs.ProgressStyle = mcp.NormalizeProgressStyle(rawProgStyle)
+	}
+	if rawGraphBg != "" {
+		prefs.GraphBgTheme = mcp.NormalizeGraphBgTheme(rawGraphBg)
 	}
 
 	if strings.TrimSpace(s.cfg.DataDir) != "" {
@@ -127,5 +146,8 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 		s.prefsMu.Unlock()
 	}
 
+	if s.events != nil {
+		s.events.PublishPrefs(prefs)
+	}
 	writeJSON(w, http.StatusOK, prefs)
 }
