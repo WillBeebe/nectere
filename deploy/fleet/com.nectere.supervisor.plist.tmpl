@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Nectere Fleet Supervisor — macOS launchd user agent template
+
+  Render with Go text/template and install to:
+    ~/Library/LaunchAgents/{{.Label}}.plist
+
+  IMPORTANT: launchd does NOT expand $HOME, ~, %h, %H, or ${VAR} in plist keys.
+  Render SupervisorBin, PluginRoot, DataDir, ReleasesDir, FallbackRunner,
+  LogDir, and HostLabel as concrete absolute paths / hostname before installing.
+
+  Lifecycle commands:
+    plutil -lint ~/Library/LaunchAgents/{{.Label}}.plist
+    launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/{{.Label}}.plist
+    launchctl kill SIGHUP "gui/$(id -u)/{{.Label}}"
+    launchctl bootout "gui/$(id -u)/{{.Label}}"
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{.Label}}</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{.SupervisorBin}}</string>
+    <string>--host</string>
+    <string>{{.Host}}</string>
+    <string>--plugin-root</string>
+    <string>{{.PluginRoot}}</string>
+    <string>--data-dir</string>
+    <string>{{.DataDir}}</string>
+    <string>--releases-dir</string>
+    <string>{{.ReleasesDir}}</string>
+    <string>--drain-timeout</string>
+    <string>{{.DrainTimeout}}</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>{{.PluginRoot}}</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NECTERE_HOST</key>
+    <string>{{.Host}}</string>
+    <key>PLUGIN_ROOT</key>
+    <string>{{.PluginRoot}}</string>
+    <key>NECTERE_DATA_DIR</key>
+    <string>{{.DataDir}}</string>
+    <key>NECTERE_RELEASES_DIR</key>
+    <string>{{.ReleasesDir}}</string>
+    <key>NECTERE_DAG_RUNNER</key>
+    <string>{{.FallbackRunner}}</string>
+    <key>NECTERE_RELEASE_CHANNEL</key>
+    <string>{{.Channel}}</string>
+    <key>NECTERE_RELEASE_SOURCES</key>
+    <string>{{.ReleaseSources}}</string>
+    <key>NECTERE_RELEASE_ROOT_PUBS</key>
+    <string>{{.ReleaseRootPubs}}</string>
+    <key>NECTERE_ROLLOUT_MODE</key>
+    <string>{{.RolloutMode}}</string>
+    <key>NECTERE_DRAIN_TIMEOUT</key>
+    <string>{{.DrainTimeout}}</string>
+    <key>NECTERE_SUP_STARTUP_TIMEOUT</key>
+    <string>{{.StartupTimeout}}</string>
+    <key>NECTERE_SUP_MIN_STABLE</key>
+    <string>{{.MinStable}}</string>
+    <key>NECTERE_RELEASE_POLL_INTERVAL</key>
+    <string>{{.PollInterval}}</string>
+    <key>NECTERE_SUP_MAX_RESTARTS</key>
+    <string>{{.MaxRestarts}}</string>
+    <key>NECTERE_SUP_RESTART_WINDOW</key>
+    <string>{{.RestartWindow}}</string>
+    <key>NECTERE_HOST_LABEL</key>
+    <string>{{.HostLabel}}</string>
+    <key>NECTERE_HOST_ROLE</key>
+    <string>{{.HostRole}}</string>
+    <key>ANTIGRAVITY_SIDECAR_WEB_PORT</key>
+    <string>{{.WebPort}}</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>{{.ThrottleInterval}}</integer>
+
+  <!-- 180s drain grace + 30s shutdown buffer before launchd sends SIGKILL -->
+  <key>ExitTimeOut</key>
+  <integer>210</integer>
+
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>{{.LogDir}}/nectere-sup.stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{.LogDir}}/nectere-sup.stderr.log</string>
+</dict>
+</plist>
