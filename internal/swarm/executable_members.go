@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/execruntime"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
 )
@@ -66,15 +67,15 @@ func (m *Manager) resumeExecutableReviews(ctx context.Context) error {
 			return err
 		}
 		ls.mu.RLock()
-		if !ls.active.Load() || ls.state == nil {
+		if !ls.active.Load() || !ls.aggregate.Hydrated() {
 			ls.mu.RUnlock()
 			continue
 		}
-		task := ls.state.Tasks[r.TaskName]
+		task := ls.aggregate.Task(r.TaskName)
 		var pending []*MemberRecord
 		if task != nil && task.Status == TaskStatusReported && task.Generation == r.ExpectedGeneration {
 			for _, name := range task.RequiredWitnesses {
-				mem := ls.state.Members[name]
+				mem := ls.aggregate.Member(name)
 				if mem == nil || mem.Transport != TransportExec || mem.State == MemberStateKilled || mem.Agent != "zero-token-gate-witness" {
 					continue
 				}
@@ -165,10 +166,10 @@ func (m *Manager) executableForMember(ctx context.Context, sid string, mem *Memb
 	dir := ""
 	if mem.Worktree != nil {
 		dir = mem.Worktree.Path
-	} else if len(ls.state.WorkspaceURIs) > 0 {
-		dir = ls.state.WorkspaceURIs[0]
+	} else if len(ls.aggregate.WorkspaceURIs()) > 0 {
+		dir = ls.aggregate.WorkspaceURIs()[0]
 	}
-	active := ls.state.Status == SwarmStatusActive
+	active := ls.aggregate.Status() == SwarmStatusActive
 	ls.mu.RUnlock()
 	if !active {
 		return nil, errors.New("executable swarm is closed")
@@ -182,7 +183,7 @@ func (m *Manager) executableForMember(ctx context.Context, sid string, mem *Memb
 	if err != nil {
 		return nil, err
 	}
-	env, err := m.rotateExecTokenForEnrollment(sid, mem.Name, time.Hour, mem.CreatedAt)
+	env, err := m.rotateExecTokenForEnrollment(sid, mem.Name, time.Hour, lifecycle.ObserveEnrollment(mem))
 	if err == nil {
 		_, err = proc.Exchange(ctx, execagents.IncomingMessage{Type: "init", ExecAuth: &env}, "init_ack")
 	}
@@ -237,7 +238,7 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 		}
 		ls.mu.RLock()
 		defer ls.mu.RUnlock()
-		cur := ls.state.Tasks[task.Name]
+		cur := ls.aggregate.Task(task.Name)
 		if cur != nil && cur.ReportHash == task.ReportHash && cur.Generation == task.Generation {
 			for _, review := range cur.Reviews {
 				if review.Witness == mem.Name && review.WitnessID == mem.PublicID && review.ReceiptHash != "" {
@@ -255,8 +256,8 @@ func (m *Manager) executableCredential(sid string, mem *MemberRecord) (activecon
 		return activeconv.ExecAuthEnvelope{}, err
 	}
 	ls.mu.RLock()
-	current := ls.state.Members[mem.Name]
-	if ls.state.Status != SwarmStatusActive || current == nil || current.State == MemberStateKilled || !current.CreatedAt.Equal(mem.CreatedAt) {
+	current := ls.aggregate.Member(mem.Name)
+	if ls.aggregate.Status() != SwarmStatusActive || current == nil || current.State == MemberStateKilled || !lifecycle.ObserveEnrollment(mem).Matches(current) {
 		ls.mu.RUnlock()
 		return activeconv.ExecAuthEnvelope{}, errors.New("executable enrollment changed")
 	}
@@ -266,7 +267,7 @@ func (m *Manager) executableCredential(sid string, mem *MemberRecord) (activecon
 		return activeconv.ExecAuthEnvelope{}, errors.New("member credential unavailable")
 	}
 	if time.Until(env.ExpiresAt) < time.Minute {
-		env, err = m.rotateExecTokenForEnrollment(sid, mem.Name, time.Hour, mem.CreatedAt)
+		env, err = m.rotateExecTokenForEnrollment(sid, mem.Name, time.Hour, lifecycle.ObserveEnrollment(mem))
 		if err != nil {
 			return activeconv.ExecAuthEnvelope{}, err
 		}
@@ -282,8 +283,8 @@ func (m *Manager) deliverExecutableWake(ctx context.Context, o *swarmruntime.Wak
 		return false, err
 	}
 	ls.mu.RLock()
-	current := ls.state.Members[o.MemberName]
-	if ls.state.Status != SwarmStatusActive || current == nil || current.State == MemberStateKilled || current.ConversationID != o.ConversationID || current.LastWokenSeq >= o.Seq {
+	current := ls.aggregate.Member(o.MemberName)
+	if ls.aggregate.Status() != SwarmStatusActive || current == nil || current.State == MemberStateKilled || current.ConversationID != o.ConversationID || current.LastWokenSeq >= o.Seq {
 		ls.mu.RUnlock()
 		return false, nil
 	}

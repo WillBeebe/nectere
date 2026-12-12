@@ -87,7 +87,7 @@ func disallowedImport(pkg, imp string) string {
 	if imp == repositoryModule+"/internal/swarm" {
 		return "lower packages cannot depend on the compatibility facade"
 	}
-	pure := pkg == "swarm/views" || pkg == "swarm/placement" || pkg == "swarm/model" || pkg == "swarm/reviewpolicy" || pkg == "swarm/lifecycle" || pkg == "swarm/state" || strings.HasSuffix(pkg, "/model")
+	pure := pkg == "swarm/collaboration/boardpolicy" || pkg == "swarm/views" || pkg == "swarm/placement" || pkg == "swarm/model" || pkg == "swarm/reviewpolicy" || pkg == "swarm/lifecycle" || pkg == "swarm/state" || strings.HasSuffix(pkg, "/model")
 	if pure && (imp == "os" || strings.HasPrefix(imp, "os/") || imp == "database/sql" || strings.HasPrefix(imp, "database/sql/") || imp == "net" || strings.HasPrefix(imp, "net/")) {
 		return "value/policy/contract packages cannot perform infrastructure I/O"
 	}
@@ -103,8 +103,12 @@ func disallowedImport(pkg, imp string) string {
 		allowed = false
 	case pkg == "swarm/reviewpolicy":
 		allowed = dep == "swarm/model"
+	case pkg == "swarm/collaboration/boardpolicy":
+		allowed = dep == "swarm/model"
+	case pkg == "swarm/views/progress":
+		allowed = dep == "swarm/model"
 	case pkg == "swarm/lifecycle":
-		allowed = dep == "swarm/model" || dep == "swarm/reviewpolicy" || dep == "swarm/state"
+		allowed = dep == "swarm/views/progress" || dep == "swarm/collaboration/boardpolicy" || dep == "swarm/model" || dep == "swarm/reviewpolicy" || dep == "swarm/state"
 	case strings.HasPrefix(pkg, "swarm/runtime/host"):
 		allowed = dep == "lsclient"
 	case pkg == "swarm/runtime":
@@ -112,9 +116,9 @@ func disallowedImport(pkg, imp string) string {
 	case pkg == "swarm/commitment" || strings.HasPrefix(pkg, "swarm/commitment/"):
 		allowed = dep == "swarm/model" || dep == "swarm/lifecycle" || dep == "swarm/state" || strings.HasPrefix(dep, "swarm/state/") || dep == "telemetry" || strings.HasPrefix(dep, "swarm/commitment/") || dep == "swarm/lineage" || dep == "swarm/reviewpolicy"
 	case pkg == "swarm/views":
-		allowed = dep == "swarm/model" || dep == "swarm/lifecycle" || dep == "swarm/workspace" || dep == "swarm/collaboration" || dep == "swarm/reviewpolicy"
+		allowed = dep == "swarm/views/progress" || dep == "swarm/model" || dep == "swarm/lifecycle" || dep == "swarm/workspace" || dep == "swarm/collaboration" || dep == "swarm/reviewpolicy"
 	case pkg == "swarm/collaboration":
-		allowed = dep == "swarm/model" || dep == "swarm/state" || dep == "swarm/state/flatfile" || dep == "swarm/reviewpolicy"
+		allowed = dep == "swarm/views/progress" || dep == "swarm/collaboration/boardpolicy" || dep == "swarm/model" || dep == "swarm/state" || dep == "swarm/state/flatfile" || dep == "swarm/reviewpolicy"
 	case pkg == "swarm/placement":
 		allowed = dep == "swarm/model"
 	case pkg == "swarm/resources" || strings.HasPrefix(pkg, "swarm/resources/"):

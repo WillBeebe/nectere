@@ -23,6 +23,7 @@ type childCreation struct {
 	rec       state.OperationRecord
 	payload   []byte
 	attempted bool
+	token     uint64
 }
 
 func (c *childCreation) advance(phase, stage string) error {
@@ -108,7 +109,7 @@ func (m *Manager) initNestedChildSwarm(ctx context.Context, req InitSwarmRequest
 		return nil, err
 	}
 	parent.mu.Lock()
-	p, err := lineage.PrepareParent(parent.state, parentID, lineage.ChildParentRequest{CoordinatorConvID: req.CoordinatorConvID, ParentTaskName: req.ParentTaskName})
+	p, err := lineage.PrepareParent(parent.snapshotLocked(), parentID, lineage.ChildParentRequest{CoordinatorConvID: req.CoordinatorConvID, ParentTaskName: req.ParentTaskName})
 	if err != nil {
 		parent.mu.Unlock()
 		return nil, err
@@ -144,7 +145,7 @@ func (m *Manager) initNestedChildSwarm(ctx context.Context, req InitSwarmRequest
 		root = parentID
 	}
 	now := time.Now().UTC()
-	c := childCreation{store: m.operationJournal, payload: payload, rec: state.OperationRecord{
+	c := childCreation{store: m.operationJournal, token: token, payload: payload, rec: state.OperationRecord{
 		FormatVersion: state.OperationFormatVersion, Revision: 1, Kind: childCreateKind, OperationID: id,
 		Phase: state.OperationIntended, RootSwarmID: root, SwarmID: parentID, ChildSwarmID: childID, TaskName: p.Task.Name,
 		Actor: p.Worker.Name, FenceOwner: p.Worker.PublicID, ExpectedGeneration: p.Task.Generation, ExpectedProtocolHead: p.Task.ProtocolHead, ExpectedStatus: p.Task.Status,
@@ -211,27 +212,32 @@ func (m *Manager) reconcileChildrenOnStartup() error {
 		}
 		child, exists := m.GetSwarm(rec.ChildSwarmID)
 		parent.mu.Lock()
-		task := parent.state.Tasks[rec.TaskName]
+		task := parent.aggregate.Task(rec.TaskName)
 		attached := task != nil && slices.Contains(task.ChildSwarmIDs, rec.ChildSwarmID)
 		version := lifecycle.TaskVersion{Generation: rec.ExpectedGeneration, ProtocolHead: rec.ExpectedProtocolHead, Status: rec.ExpectedStatus}
 		c := childCreation{store: m.operationJournal, rec: rec}
 		if exists && task != nil && rec.Phase != state.OperationQuarantined && c.verifyStagedGrant(child) == nil {
 			grant := child.Lineage.DelegationGrant
 			pub, ok, err := parent.vault.PublicKey(RoleCoordinator)
-			if err == nil && ok && grant.RootSwarmID == rec.RootSwarmID && grant.ParentGoalID == parent.state.NexumGoalID && grant.ParentSwarmID == rec.SwarmID && grant.ChildSwarmID == rec.ChildSwarmID &&
+			if err == nil && ok && grant.RootSwarmID == rec.RootSwarmID && grant.ParentGoalID == parent.aggregate.NexumGoalID() && grant.ParentSwarmID == rec.SwarmID && grant.ChildSwarmID == rec.ChildSwarmID &&
 				grant.ParentTaskID == task.TaskID && grant.ParentGeneration == rec.ExpectedGeneration && grant.DelegatePubID == rec.FenceOwner &&
 				child.NexumGoalID != "" && child.Lineage.DelegationGrantHash == DelegationGrantHash(*grant) &&
 				VerifyDelegationGrant(grant, &pub, rec.CreatedAt) == nil {
 				if !attached {
-					res, err := lineage.AttachChild(parent.state, lineage.ChildAttachment{ParentTaskName: rec.TaskName,
+					res, err := lineage.AttachChild(parent.snapshotLocked(), lineage.ChildAttachment{ParentTaskName: rec.TaskName,
 						ParentTaskID: grant.ParentTaskID, ParentWorker: rec.Actor, RootSwarmID: rec.RootSwarmID,
 						ChildSwarmID: rec.ChildSwarmID, Version: version, Grant: *grant, Now: rec.CreatedAt})
 					if err != nil {
 						parent.mu.Unlock()
 						return fmt.Errorf("recover child %s parent attachment: %w", rec.OperationID, err)
 					}
-					parent.state.Lineage = res.Lineage
-					*task = *res.Task
+					_, err = parent.aggregate.AttachChildTask(rec.TaskName, 0, lifecycle.ChildTaskAttachment{Expected: version,
+						TaskID: grant.ParentTaskID, Worker: rec.Actor, ChildSwarmID: rec.ChildSwarmID, Grant: *grant, Now: rec.CreatedAt})
+					if err != nil {
+						parent.mu.Unlock()
+						return err
+					}
+					parent.aggregate.InstallChildLineage(res.Lineage)
 				}
 				entry := childSproutedEntry(child.SwarmID, child.Lineage.Depth, rec.TaskName, rec.Actor, child.NexumGoalID, child.Lineage.DelegationGrantHash)
 				op := &taskJournal{journal: m.operationJournal, record: rec}

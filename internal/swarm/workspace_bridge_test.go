@@ -15,15 +15,15 @@ func TestWorkspaceActivityRejectsReplacedMemberObservation(t *testing.T) {
 	ls := f.live()
 	now := time.Now().UTC().Add(time.Hour)
 	ls.mu.Lock()
-	mem := ls.state.Members[RoleCoordinator]
+	mem := ls.aggregate.Member(RoleCoordinator)
 	prior := mem.LastActiveAt
-	mem.PublicID = "replacement-public-id"
+	mutateMemberForTest(ls, RoleCoordinator, func(m *MemberRecord) { m.PublicID = "replacement-public-id" })
 	ls.mu.Unlock()
 	if b.TouchMember(f.id, RoleCoordinator, observed.ConversationID, observed.PublicID, now) {
 		t.Fatal("accepted observation from replaced public identity")
 	}
 	ls.mu.RLock()
-	got := ls.state.Members[RoleCoordinator].LastActiveAt
+	got := ls.aggregate.Member(RoleCoordinator).LastActiveAt
 	ls.mu.RUnlock()
 	if !got.Equal(prior) {
 		t.Fatal("stale activity advanced replacement timestamp")

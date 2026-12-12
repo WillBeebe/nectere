@@ -808,7 +808,7 @@ func TestWitnessReview_EmptyDissentPolicyBlocksAutoSettle(t *testing.T) {
 
 	live := f.live()
 	live.mu.Lock()
-	live.state.Tasks["t_legacy"].DissentPolicy = ""
+	mutateTaskForTest(live, "t_legacy", func(task *TaskRecord) { task.DissentPolicy = "" })
 	live.mu.Unlock()
 
 	f.report(w.ConversationID, "t_legacy", "deliverable")
@@ -884,19 +884,19 @@ func TestVerifySwarmProofs_DetectsTamperedGoalPlan(t *testing.T) {
 		rep.Items[0].Kind == "task_handoff" && rep.Items[len(rep.Items)-1].Kind == "goal_plan" && rep.Items[len(rep.Items)-1].Verified, "rep=%+v", rep)
 
 	live := f.live()
-	swapStr := func(name string, ptr *string, val string) {
+	swapMeta := func(name string, mutate func(*SwarmSnapshot)) {
 		live.mu.Lock()
-		orig := *ptr
-		*ptr = val
+		original := live.aggregate.Metadata()
+		mutateMetadataForTest(live, mutate)
 		live.mu.Unlock()
-		badRep, bErr := h.mgr.VerifySwarmProofs(f.id, false)
-		wantTrue(t, bErr == nil && !badRep.AllVerified && !badRep.GoalPlanVerified, "%s badRep=%+v err=%v", name, badRep, bErr)
+		bad, err := h.mgr.VerifySwarmProofs(f.id, false)
+		wantTrue(t, err == nil && !bad.AllVerified && !bad.GoalPlanVerified, "%s passed: %+v", name, bad)
 		live.mu.Lock()
-		*ptr = orig
+		live.aggregate.RestoreMetadata(original)
 		live.mu.Unlock()
 	}
-	swapStr("TamperPlanHead", &live.state.NexumPlanHead, strings.Repeat("0", len(live.state.NexumPlanHead)))
-	swapStr("EmptyGoalID", &live.state.NexumGoalID, "")
+	swapMeta("TamperPlanHead", func(st *SwarmSnapshot) { st.NexumPlanHead = strings.Repeat("0", len(st.NexumPlanHead)) })
+	swapMeta("EmptyGoalID", func(st *SwarmSnapshot) { st.NexumGoalID = "" })
 	live.mu.Lock()
 	original, order := live.aggregate.Accords().Snapshot(), live.aggregate.Accords().Order()
 	forged := live.aggregate.Accords().Snapshot()
@@ -908,7 +908,15 @@ func TestVerifySwarmProofs_DetectsTamperedGoalPlan(t *testing.T) {
 	live.mu.Lock()
 	live.aggregate.Accords().Restore(original, order)
 	live.mu.Unlock()
-	swapStr("ForgedPlannerPub", &live.state.Members[RoleCoordinator].PublicID, "forged-pub")
+	live.mu.Lock()
+	originalMember := live.aggregate.Member(RoleCoordinator)
+	mutateMemberForTest(live, RoleCoordinator, func(m *MemberRecord) { m.PublicID = "forged-pub" })
+	live.mu.Unlock()
+	badRep, bErr := h.mgr.VerifySwarmProofs(f.id, false)
+	wantTrue(t, bErr == nil && !badRep.AllVerified && !badRep.GoalPlanVerified, "ForgedPlannerPub badRep=%+v err=%v", badRep, bErr)
+	live.mu.Lock()
+	mutateMemberForTest(live, RoleCoordinator, func(m *MemberRecord) { *m = *originalMember })
+	live.mu.Unlock()
 }
 
 func TestLateSpawnedWorkerCursorStartsAtHead(t *testing.T) {
@@ -979,8 +987,8 @@ func TestKillMembersBatch_SingularPluralWording(t *testing.T) {
 			if inherited {
 				live := f.live()
 				live.mu.Lock()
-				if m := live.state.Members[name]; m != nil {
-					m.Inherited = true
+				if m := live.aggregate.Member(name); m != nil {
+					mutateMemberForTest(live, name, func(m *MemberRecord) { m.Inherited = true })
 				}
 				live.mu.Unlock()
 			}
@@ -1056,7 +1064,7 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 
 	live := f.live()
 	live.mu.Lock()
-	pw, _ := live.collectPendingWorkLocked(live.state.Members["v1"])
+	pw, _ := live.collectPendingWorkLocked(live.aggregate.Member("v1"))
 	live.mu.Unlock()
 	wantTrue(t, len(pw.PendingReviews) == 1 && strings.Contains(pw.PendingReviews[0].AcceptanceCriteria, "CRITERIA_TAIL_MARKER"), "pw=%+v", pw.PendingReviews)
 	wantContains(t, h.mgr.BuildPreInvocationDelta(v1.ConversationID), "CRITERIA_TAIL_MARKER", "BuildPreInvocationDelta")

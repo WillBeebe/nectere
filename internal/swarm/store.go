@@ -99,10 +99,14 @@ func sqliteWriteURI(p string, d int) (string, error)   { return backend.SQLiteWr
 // resident handle, lease, borrower count and cache decision after adoption.
 func (m *Manager) registerSwarmResidency(ls *liveSwarm, stores *NexumStores, lease *SwarmDBLease, active bool) error {
 	opts := ls.shardedOpts
-	if opts.Mode == "" && ls.state != nil {
-		opts.Mode = ls.state.GoalStoreMode
+	if opts.Mode == "" && ls.aggregate.Hydrated() {
+		opts.Mode = ls.aggregate.GoalStoreMode()
 	}
-	ls.residency = m.storeRegistry.Register(backend.ResidencyDescriptor{SwarmID: ls.swarmID, Depth: ls.depth, Options: opts}, !active, &ls.lastActivityUnixNano)
+	residency, err := m.storeRegistry.Register(backend.ResidencyDescriptor{SwarmID: ls.swarmID, Depth: ls.depth, Options: opts}, !active, &ls.lastActivityUnixNano)
+	if err != nil {
+		return err
+	}
+	ls.residency = residency
 	if stores != nil {
 		return ls.residency.Adopt(stores, lease)
 	}

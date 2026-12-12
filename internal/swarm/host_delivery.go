@@ -29,16 +29,16 @@ func (m *Manager) journalHostWake(ctx context.Context, o swarmruntime.WakeObserv
 		return err
 	}
 	ls.mu.RLock()
-	mem := ls.state.Members[o.MemberName]
-	if ls.state.Status != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled || mem.ConversationID != o.ConversationID {
+	mem := ls.aggregate.Member(o.MemberName)
+	if ls.aggregate.Status() != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled || mem.ConversationID != o.ConversationID {
 		ls.mu.RUnlock()
 		return errors.New("host wake enrollment changed")
 	}
 	enrolled := mem.CreatedAt
 	o.Enrollment = enrolled
 	rootID := ls.swarmID
-	if ls.state.Lineage != nil && ls.state.Lineage.RootSwarmID != "" {
-		rootID = ls.state.Lineage.RootSwarmID
+	if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+		rootID = ls.aggregate.Lineage().RootSwarmID
 	}
 	ls.mu.RUnlock()
 	j := m.operationJournal
@@ -86,8 +86,8 @@ func (m *Manager) sendRecordedHostWake(ctx context.Context, rec state.OperationR
 		return o, err
 	}
 	ls.mu.RLock()
-	mem := ls.state.Members[rec.Actor]
-	valid := ls.state.Status == SwarmStatusActive && mem != nil && mem.State != MemberStateKilled && p.Enrollment.Equal(mem.CreatedAt) && mem.ConversationID == o.ConversationID
+	mem := ls.aggregate.Member(rec.Actor)
+	valid := ls.aggregate.Status() == SwarmStatusActive && mem != nil && mem.State != MemberStateKilled && p.Enrollment.Equal(mem.CreatedAt) && mem.ConversationID == o.ConversationID
 	read := valid && o.Seq != 0 && mem.LastReadSeq >= o.Seq
 	ls.mu.RUnlock()
 	if !valid {
@@ -151,7 +151,7 @@ func (m *Manager) resumeHostWakes(ctx context.Context) error {
 			}
 			if ls, err := m.getLiveShallow(rec.SwarmID); err == nil {
 				ls.mu.RLock()
-				mem := ls.state.Members[rec.Actor]
+				mem := ls.aggregate.Member(rec.Actor)
 				skip := mem == nil || mem.State == MemberStateKilled || mem.ConversationID != rec.FenceOwner || (rec.Phase == state.OperationConfirmed && mem.LastWokenSeq >= rec.ExpectedGeneration)
 				ls.mu.RUnlock()
 				if skip {

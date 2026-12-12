@@ -33,12 +33,12 @@ func TestBlackboardAnnealHookRejectsPriorEnrollment(t *testing.T) {
 				// BlackboardStore.Put invokes the registered annealing hook.
 				live.mu.Lock()
 				defer live.mu.Unlock()
-				replacement := cloneMember(live.state.Members[worker.Name])
+				replacement := cloneMember(live.aggregate.Member(worker.Name))
 				replacement.ConversationID = "replacement-conversation"
 				replacement.CreatedAt = entry.CreatedAt.Add(time.Nanosecond)
 				replacement.ContractPosted = false
 				replacementTime = replacement.CreatedAt
-				live.state.Members[worker.Name] = replacement
+				mutateMemberForTest(live, worker.Name, func(member *MemberRecord) { *member = *replacement })
 			}}
 			bb, err := NewBlackboardStore(f.id, persistence)
 			noErr(t, err, "create blackboard")

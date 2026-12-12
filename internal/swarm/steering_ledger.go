@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"slices"
 	"strings"
 	"time"
@@ -121,25 +122,18 @@ func (m *Manager) syncBudgetSnapshotTargets(rootID, fromScope, toScope string, s
 			continue
 		}
 		tls.mu.Lock()
-		// Root-ledger operations serialize independently of these projections.
-		// A delayed receipt must not roll a target's installed budget backward.
-		if tls.state != nil && tls.state.Budget != nil && snap.Seq < tls.state.Budget.LedgerSeq {
-			tls.mu.Unlock()
-			continue
-		}
-		if tls.state != nil {
-			if tls.state.Budget == nil {
-				tls.state.Budget = &TreeBudget{}
-			}
-			tls.state.Budget.LedgerSeq, tls.state.Budget.LedgerReceiptHead, tls.state.Budget.LedgerStateRoot = snap.Seq, receiptHeadHex, stateRootHex
+		if tls.aggregate.Hydrated() {
+			receipt := lifecycle.BudgetReceipt{Seq: snap.Seq, Head: receiptHeadHex, StateRoot: stateRootHex}
 			if targetID == rootID {
-				tls.state.Budget.AllocatedTokens = childTotal
+				receipt.Allocated = &childTotal
 			} else if acct, ok := snap.Scopes[targetID]; ok {
-				tls.state.Budget.OptionalCapTokens, tls.state.Budget.AllocatedTokens = acct.Available+acct.Reserved+acct.Spent, acct.Available
+				cap := acct.Available + acct.Reserved + acct.Spent
+				receipt.Allocated, receipt.Cap = &acct.Available, &cap
 			}
-			tls.state.UpdatedAt = now
-			tls.dirtySet.MarkMeta()
-			_ = tls.flushDirtyLocked()
+			if tls.aggregate.RecordBudgetReceipt(receipt, now) {
+				tls.dirtySet.MarkMeta()
+				_ = tls.flushDirtyLocked()
+			}
 		}
 		tls.mu.Unlock()
 	}
@@ -166,8 +160,8 @@ func (m *Manager) BudgetTransfer(req BudgetTransferRequest) (*BudgetTransferResu
 	}
 	ls.mu.RLock()
 	rootID, tracker := ls.swarmID, ls.treeTracker
-	if ls.state != nil && ls.state.Lineage != nil && ls.state.Lineage.RootSwarmID != "" {
-		rootID = ls.state.Lineage.RootSwarmID
+	if ls.aggregate.Hydrated() && ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+		rootID = ls.aggregate.Lineage().RootSwarmID
 	}
 	ls.mu.RUnlock()
 	if tracker == nil {
@@ -288,8 +282,8 @@ func (m *Manager) resolveAuthorizedBudgetAnchor(ls *liveSwarm, tracker *rootTree
 		}
 		ancLS.mu.RLock()
 		var matchedName, matchedRole string
-		if ancLS.state != nil {
-			for _, mem := range ancLS.state.Members {
+		if ancLS.aggregate.Hydrated() {
+			for _, mem := range ancLS.aggregate.Members() {
 				if mem != nil && mem.State != MemberStateKilled && mem.ConversationID == convID && canOperateBudgetTransfer(mem.Role) {
 					matchedName, matchedRole = mem.Name, mem.Role
 					break
@@ -309,7 +303,7 @@ func (m *Manager) resolveBudgetCaller(swarmID, callerConvID string) (*liveSwarm,
 	if err == nil {
 		ls.mu.RLock()
 		role := ""
-		if mem := ls.state.Members[member]; mem != nil {
+		if mem := ls.aggregate.Member(member); mem != nil {
 			role = mem.Role
 		}
 		ls.mu.RUnlock()
@@ -367,7 +361,7 @@ func clonePersistedSteerDirectives(in []PersistedSteerDirective) []PersistedStee
 func canIssueSteerDirective(role string) bool { return collaboration.CanIssueSteerDirective(role) }
 
 func (ls *liveSwarm) collectSteerAuthoritiesLocked() []nex.SteerAuthority {
-	if ls == nil || ls.state == nil || ls.vault == nil {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.vault == nil {
 		return nil
 	}
 	var out []nex.SteerAuthority
@@ -381,7 +375,7 @@ func (ls *liveSwarm) collectSteerAuthoritiesLocked() []nex.SteerAuthority {
 		}
 	}
 	add(RoleCoordinator)
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem != nil && mem.State != MemberStateKilled && canIssueSteerDirective(mem.Role) {
 			add(name)
 		}
@@ -394,11 +388,11 @@ func buildMemberAgentProfile(mem *MemberRecord, override *AgentProfileInput) nex
 }
 
 func fingerprintSteerAuthoritiesLocked(ls *liveSwarm) (out [32]byte) {
-	if ls == nil || ls.state == nil || ls.vault == nil {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.vault == nil {
 		return out
 	}
 	var names []string
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem != nil && mem.State != MemberStateKilled && canIssueSteerDirective(mem.Role) {
 			names = append(names, name)
 		}
@@ -411,7 +405,7 @@ func fingerprintSteerAuthoritiesLocked(ls *liveSwarm) (out [32]byte) {
 	}
 	for _, name := range names {
 		fields = append(fields, name)
-		fields = append(fields, ls.state.Members[name].Role)
+		fields = append(fields, ls.aggregate.Member(name).Role)
 		if pub, ok, err := ls.vault.PublicKey(name); err == nil && ok {
 			fields = append(fields, pub.ID())
 		} else {
@@ -430,14 +424,14 @@ func verifySteerDirectives(dirs []PersistedSteerDirective, authorities []nex.Ste
 var sharedSteeringComposer = collaboration.NewSteeringComposer()
 
 func (ls *liveSwarm) composeVerifiedStackReadOnlyLocked(l0Text, l0Hash string, profile nex.AgentProfile) (string, []ComposedSteerLayer, string) {
-	if ls == nil || ls.state == nil {
+	if ls == nil || !ls.aggregate.Hydrated() {
 		return "", nil, ""
 	}
-	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.state.Height, Epoch: ls.state.SteeringEpoch, Directives: ls.state.SteeringDirectives, Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
+	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.aggregate.Height(), Epoch: ls.aggregate.SteeringEpoch(), Directives: ls.aggregate.SteeringDirectives(), Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
 }
 
-func (_manager *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
-	prepared, err := collaboration.PrepareSteer(req, action, callerName, callerRole, ls.state.SteeringEpoch, ls.state.SteeringDirectives)
+func (m *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
+	prepared, err := collaboration.PrepareSteer(req, action, callerName, callerRole, ls.aggregate.SteeringEpoch(), ls.aggregate.SteeringDirectives())
 	if err != nil {
 		return nil, err
 	}
@@ -445,8 +439,11 @@ func (_manager *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest,
 	if err != nil {
 		return nil, err
 	}
-	applied, err := collaboration.ApplySteer(ls.state, prepared, signed, ls.collectSteerAuthoritiesLocked(), callerName, now)
+	applied, err := collaboration.ApplySteer(ls.aggregate.Metadata(), prepared, signed, ls.collectSteerAuthoritiesLocked(), callerName, now)
 	if err != nil {
+		return nil, err
+	}
+	if err := ls.aggregate.AppendVerifiedDirective(prepared.ExpectedEpoch, *applied); err != nil {
 		return nil, err
 	}
 	persisted := *applied
@@ -458,7 +455,7 @@ func (_manager *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest,
 	} else if r := strings.TrimSpace(req.Reason); r != "" {
 		boardText += " — " + r
 	}
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind: BoardKindCommitment, Action: "steer_" + action, Author: callerName, Digest: payloadSHA, Text: boardText,
 		Meta: map[string]string{"directive_id": dirID, "layer": fmt.Sprintf("%d", layer), "epoch": fmt.Sprintf("%d", nextEpoch)},
 	})
@@ -474,7 +471,7 @@ func (ls *liveSwarm) buildComposedSteerResultLocked(l0Text, l0Hash string, profi
 	profile.Tags = slices.Clone(profile.Tags)
 	return &SteerResult{
 		Action: "compose", SwarmID: ls.swarmID, ConstitutionalL0Hash: l0Hash, ConstitutionalL0: l0Text,
-		SteeringEpoch: ls.state.SteeringEpoch, Profile: &profile, Layers: layers, EffectiveContextHash: effHash, RenderedContext: rendered,
+		SteeringEpoch: ls.aggregate.SteeringEpoch(), Profile: &profile, Layers: layers, EffectiveContextHash: effHash, RenderedContext: rendered,
 	}
 }
 
@@ -496,10 +493,10 @@ func (m *Manager) Steer(req SteerRequest) (*SteerResult, error) {
 	now := m.nowForLineage().UTC()
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.state.ConstitutionalL0Hash == "" || ls.state.ConstitutionalL0 == "" {
-		ls.state.ConstitutionalL0, ls.state.ConstitutionalL0Hash = buildConstitutionalL0(ls.state.SwarmID, ls.state.GoalPurpose, ls.state.Constraints, ls.state.ConstitutionalL0)
+	if ls.aggregate.ConstitutionalL0Hash() == "" || ls.aggregate.ConstitutionalL0() == "" {
+		ls.aggregate.InitializeConstitution(buildConstitutionalL0(ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), ls.aggregate.Constraints(), ls.aggregate.ConstitutionalL0()))
 	}
-	l0Text, l0Hash := ls.state.ConstitutionalL0, ls.state.ConstitutionalL0Hash
+	l0Text, l0Hash := ls.aggregate.ConstitutionalL0(), ls.aggregate.ConstitutionalL0Hash()
 
 	switch action {
 	case "set", "revoke":
@@ -511,10 +508,10 @@ func (m *Manager) Steer(req SteerRequest) (*SteerResult, error) {
 			}
 			return ""
 		}())
-		return ls.buildComposedSteerResultLocked(l0Text, l0Hash, buildMemberAgentProfile(ls.state.Members[targetName], req.Profile)), nil
+		return ls.buildComposedSteerResultLocked(l0Text, l0Hash, buildMemberAgentProfile(ls.aggregate.Member(targetName), req.Profile)), nil
 	default:
-		entries := make([]SteerDirectiveStatusEntry, 0, len(ls.state.SteeringDirectives))
-		verifySteerDirectives(ls.state.SteeringDirectives, ls.collectSteerAuthoritiesLocked(), ls.state.Height, func(p PersistedSteerDirective, vErr error) {
+		entries := make([]SteerDirectiveStatusEntry, 0, len(ls.aggregate.SteeringDirectives()))
+		verifySteerDirectives(ls.aggregate.SteeringDirectives(), ls.collectSteerAuthoritiesLocked(), ls.aggregate.Height(), func(p PersistedSteerDirective, vErr error) {
 			d := p.Signed.Directive
 			item := SteerDirectiveStatusEntry{
 				DirectiveID: d.DirectiveID, Epoch: d.Epoch, Layer: d.Layer, Op: d.Op, Priority: d.Priority,
@@ -528,7 +525,7 @@ func (m *Manager) Steer(req SteerRequest) (*SteerResult, error) {
 		})
 		return &SteerResult{
 			Action: "list", SwarmID: ls.swarmID, ConstitutionalL0Hash: l0Hash,
-			ConstitutionalL0: l0Text, SteeringEpoch: ls.state.SteeringEpoch, Directives: entries,
+			ConstitutionalL0: l0Text, SteeringEpoch: ls.aggregate.SteeringEpoch(), Directives: entries,
 		}, nil
 	}
 }
@@ -540,16 +537,16 @@ func (m *Manager) ComposeMemberContextStack(swarmID, memberName string) (*SteerR
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if ls.state == nil {
+	if !ls.aggregate.Hydrated() {
 		return nil, fmt.Errorf("swarm %q has nil state", swarmID)
 	}
-	mem := ls.state.Members[normalizeMemberName(memberName)]
+	mem := ls.aggregate.Member(normalizeMemberName(memberName))
 	if mem == nil {
 		return nil, fmt.Errorf("member @%s not found in swarm %q", memberName, swarmID)
 	}
-	l0Text, l0Hash := ls.state.ConstitutionalL0, ls.state.ConstitutionalL0Hash
+	l0Text, l0Hash := ls.aggregate.ConstitutionalL0(), ls.aggregate.ConstitutionalL0Hash()
 	if l0Hash == "" {
-		l0Text, l0Hash = buildConstitutionalL0(ls.state.SwarmID, ls.state.GoalPurpose, ls.state.Constraints, l0Text)
+		l0Text, l0Hash = buildConstitutionalL0(ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), ls.aggregate.Constraints(), l0Text)
 	}
 	return ls.buildComposedSteerResultLocked(l0Text, l0Hash, buildMemberAgentProfile(mem, nil)), nil
 }
@@ -560,7 +557,7 @@ func (m *Manager) buildMemberSteeringWakeContext(swarmID, memberName string) str
 		return ""
 	}
 	ls.mu.RLock()
-	hasDirectives := ls.state != nil && len(ls.state.SteeringDirectives) > 0
+	hasDirectives := ls.aggregate.Hydrated() && len(ls.aggregate.SteeringDirectives()) > 0
 	ls.mu.RUnlock()
 	if !hasDirectives {
 		return ""
@@ -599,8 +596,8 @@ func buildTaskSubLeaseForClaim(st *SwarmSnapshot, rec *TaskRecord) (*nex.ParentL
 	return lineage.BuildTaskSubLeaseForClaim(st, rec)
 }
 
-func (_manager *Manager) isPrefixTaskStealableLocked(ls *liveSwarm, t *TaskRecord, now time.Time) bool {
-	if ls == nil || ls.state == nil || t == nil || ls.state.AllowPrefixStealAfterSec <= 0 {
+func (m *Manager) isPrefixTaskStealableLocked(ls *liveSwarm, t *TaskRecord, now time.Time) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || t == nil || ls.aggregate.AllowPrefixStealAfterSec() <= 0 {
 		return false
 	}
 	readySince := t.CreatedAt
@@ -614,9 +611,9 @@ func (_manager *Manager) isPrefixTaskStealableLocked(ls *liveSwarm, t *TaskRecor
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
-		if _manager != nil {
-			now = _manager.nowForLineage().UTC()
+		if m != nil {
+			now = m.nowForLineage().UTC()
 		}
 	}
-	return now.Sub(readySince) >= time.Duration(ls.state.AllowPrefixStealAfterSec)*time.Second
+	return now.Sub(readySince) >= time.Duration(ls.aggregate.AllowPrefixStealAfterSec())*time.Second
 }

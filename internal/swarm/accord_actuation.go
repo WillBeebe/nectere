@@ -544,7 +544,7 @@ func (ls *liveSwarm) resolveEvidenceProtocolsLocked(
 		protoID := strings.ToLower(strings.TrimSpace(ep.ProtocolID))
 		taskName := sanitizeName(ep.TaskName)
 		if protoID == "" && taskName != "" {
-			tRec, exists := ls.state.Tasks[taskName]
+			tRec, exists := ls.aggregate.LookupTask(taskName)
 			if !exists || tRec == nil {
 				return nil, nil, nil, nil, fmt.Errorf("evidence protocol task %q not found", ep.TaskName)
 			}
@@ -665,7 +665,7 @@ func (ls *liveSwarm) findEvidenceProtocolSlotLocked(rec *AccordRecord, rawKey st
 // attestProtocolBundleEvidenceOffLock attests a finalized ProtocolBundle onto an open
 // Accord whose EvidenceProtocolBundle slot was declared upfront, keeping stores.Accords.Transact
 // and quorum AutoResolve off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gateID, slotKey string) (bool, error) {
+func (m *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gateID, slotKey string) (bool, error) {
 	gID := sanitizeName(gateID)
 	ls.mu.RLock()
 	rec, ok := ls.aggregate.Accords().Lookup(gID)
@@ -762,9 +762,9 @@ func (_manager *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gate
 	cur.UpdatedAt = now
 	cur.GuardStatuses = guards
 	ls.aggregate.Accords().RecordEvidence(gID, cur.Head, cur.Height, cur.GuardStatuses, now)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_evidence_attested",
 		Author:       RoleCoordinator,
@@ -804,7 +804,7 @@ func (_manager *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gate
 			allEvidenceReady = !hasPendingDeferredEvidence(spec, txView)
 		}
 		if allEvidenceReady {
-			if err := _manager.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
+			if err := m.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
 				return true, err
 			}
 		}
@@ -1007,7 +1007,7 @@ func VerifyAndAuthorizeAccordBinding(
 // and creates authorized v2 protocols completely off ls.mu, acquiring ls.mu only briefly
 // to commit Task/Disposition state and append the commitment card.
 // Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
+func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 	gateID string,
 	recSnapshot AccordRecord,
 	stores *NexumStores,
@@ -1128,7 +1128,7 @@ func (_manager *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 
 	ls.aggregate.Accords().RecordActuation(gID, *res, now)
 	rec.UpdatedAt = now
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkAccord(rec.GateID)
 	ls.dirtySet.MarkMeta()
 
@@ -1148,7 +1148,7 @@ func (_manager *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 	if res.AppliedDisposition != "" {
 		meta["disposition"] = res.AppliedDisposition
 	}
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_binding_actuated",
 		Author:       RoleCoordinator,
@@ -1174,8 +1174,8 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 ) error {
 	taskID := taskSpec.ID()
 	// Idempotent: if a task with this exact TaskID is already present, report it cleanly.
-	for _, existingName := range ls.state.TaskOrder {
-		if existing := ls.state.Tasks[existingName]; existing != nil && existing.TaskID == taskID {
+	for _, existingName := range ls.aggregate.TaskOrder() {
+		if existing := ls.aggregate.Task(existingName); existing != nil && existing.TaskID == taskID {
 			res.CreatedTaskName = existing.Name
 			res.CreatedTaskID = taskID
 			res.Actuated = true
@@ -1184,8 +1184,8 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 		}
 	}
 
-	if taskSpec.GoalID != ls.state.NexumGoalID {
-		return fmt.Errorf("%w: bound task goal_id %s does not match swarm goal_id %s", nex.ErrAccordBinding, taskSpec.GoalID, ls.state.NexumGoalID)
+	if taskSpec.GoalID != ls.aggregate.NexumGoalID() {
+		return fmt.Errorf("%w: bound task goal_id %s does not match swarm goal_id %s", nex.ErrAccordBinding, taskSpec.GoalID, ls.aggregate.NexumGoalID())
 	}
 
 	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
@@ -1194,10 +1194,10 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 	}
 
 	// Anchor verbatim taskSpec into GoalStore unless already present in GoalPlan.
-	if _, loadErr := stores.Goals.Task(ls.state.NexumGoalID, taskID); loadErr != nil {
+	if _, loadErr := stores.Goals.Task(ls.aggregate.NexumGoalID(), taskID); loadErr != nil {
 		rev := nex.PlanRevision{
-			GoalID:    ls.state.NexumGoalID,
-			Head:      ls.state.NexumPlanHead,
+			GoalID:    ls.aggregate.NexumGoalID(),
+			Head:      ls.aggregate.NexumPlanHead(),
 			Planner:   coordPub.ID(),
 			RequestID: sanitizeName(fmt.Sprintf("actuate-task-%s-%s", rec.GateID, res.WinningOptionID)),
 			Tasks:     []nex.TaskSpec{taskSpec},
@@ -1206,7 +1206,7 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 		if applyErr != nil {
 			return fmt.Errorf("GoalStore.Apply(actuate BindingTaskSpec): %w", applyErr)
 		}
-		ls.state.NexumPlanHead = newHead
+		ls.aggregate.InstallPlanHead(newHead)
 	}
 
 	// Derive a deterministic, collision-free TaskRecord name.
@@ -1215,7 +1215,7 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 		baseName = sanitizeName(fmt.Sprintf("actuated-%s-%s", rec.GateID, res.WinningOptionID))
 	}
 	taskName := baseName
-	for suffix := 2; ls.state.Tasks[taskName] != nil; suffix++ {
+	for suffix := 2; ls.aggregate.Task(taskName) != nil; suffix++ {
 		taskName = sanitizeName(fmt.Sprintf("%s-%d", baseName, suffix))
 	}
 
@@ -1265,11 +1265,9 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 		}
 	}
 	initTaskPhaseLocked(newTask, initialStatus, now)
-	if ls.state.Tasks == nil {
-		ls.state.Tasks = make(map[string]*TaskRecord)
+	if err := ls.aggregate.DeclareTasks([]*TaskRecord{newTask}); err != nil {
+		return err
 	}
-	ls.state.Tasks[taskName] = newTask
-	ls.state.TaskOrder = append(ls.state.TaskOrder, taskName)
 	ls.dirtySet.MarkTask(taskName)
 
 	res.CreatedTaskName = taskName
@@ -1284,49 +1282,19 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 // onto live swarm state and attention records. Caller must hold ls.mu.
 func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActuationResult, now time.Time) error {
 	disp := strings.ToLower(strings.TrimSpace(res.Disposition))
-	if disp == "refuse" {
-		// Reserve the complete mutation set before changing any task. A claim may
-		// still look unclaimed while its signed protocol operation runs off-lock.
-		// All reservations and projections remain within this same ls.mu scope.
-		reserved := make(map[string]uint64)
-		defer func() {
-			for name, token := range reserved {
-				ls.releaseTaskOpLocked(name, token, true)
-			}
-		}()
-		for _, name := range rec.EvidenceTasks {
-			task := ls.state.Tasks[name]
-			if task == nil || (task.Status != TaskStatusUnclaimed && task.Status != TaskStatusWaitingDeps && task.Status != TaskStatusWaitingGate) || reserved[name] != 0 {
-				continue
-			}
-			token, _, err := ls.acquireTaskOpLocked(name, 0)
-			if err != nil {
-				return fmt.Errorf("accord %q refusal deferred: %w", rec.GateID, err)
-			}
-			reserved[name] = token
-		}
-	}
-	res.AppliedDisposition = disp
-	res.Actuated = true
 
 	switch disp {
 	case "refuse":
-		// Block any still-unclaimed/waiting evidence tasks bound to this Accord.
-		for _, tn := range rec.EvidenceTasks {
-			t := ls.state.Tasks[tn]
-			if t == nil {
-				continue
-			}
-			if t.Status == TaskStatusUnclaimed || t.Status == TaskStatusWaitingDeps || t.Status == TaskStatusWaitingGate {
-				setTaskStatusLocked(t, TaskStatusBlocked, now)
-				t.ResolutionDisposition = "refuse"
-				t.ResolutionReason = fmt.Sprintf("refused by decided Accord %q (option=%s)", rec.GateID, res.WinningOptionID)
-				t.UpdatedAt = now
-				ls.dirtySet.MarkTask(tn)
-				res.AffectedTasks = append(res.AffectedTasks, tn)
-			}
+		affected, err := ls.aggregate.RefuseGateEvidence(rec.EvidenceTasks, rec.GateID, res.WinningOptionID, now)
+		if err != nil {
+			return err
 		}
-		evID := fmt.Sprintf("accord-refused-%s-%d", rec.GateID, ls.state.BoardSeq+1)
+		for _, name := range affected {
+			ls.dirtySet.MarkTask(name)
+		}
+		res.AffectedTasks = append(res.AffectedTasks, affected...)
+
+		evID := fmt.Sprintf("accord-refused-%s-%d", rec.GateID, ls.aggregate.BoardSeq()+1)
 		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
@@ -1340,7 +1308,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 		res.Summary = fmt.Sprintf("Actuated disposition=refuse from decided Accord %q (option=%q, blocked_tasks=%d)", rec.GateID, res.WinningOptionID, len(res.AffectedTasks))
 
 	case "renegotiate":
-		evID := fmt.Sprintf("accord-renegotiate-%s-%d", rec.GateID, ls.state.BoardSeq+1)
+		evID := fmt.Sprintf("accord-renegotiate-%s-%d", rec.GateID, ls.aggregate.BoardSeq()+1)
 		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
@@ -1354,7 +1322,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 		res.Summary = fmt.Sprintf("Actuated disposition=renegotiate from decided Accord %q (option=%q, commitment=%.12s)", rec.GateID, res.WinningOptionID, res.WinningCommitment)
 
 	case "hold":
-		evID := fmt.Sprintf("accord-hold-%s-%d", rec.GateID, ls.state.BoardSeq+1)
+		evID := fmt.Sprintf("accord-hold-%s-%d", rec.GateID, ls.aggregate.BoardSeq()+1)
 		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
@@ -1375,6 +1343,8 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 				disp, rec.GateID, res.WinningOptionID, res.WinningCommitment)
 		}
 	}
+	res.AppliedDisposition = disp
+	res.Actuated = true
 	return nil
 }
 
@@ -1399,7 +1369,10 @@ func (m *Manager) ActuateAccordBinding(
 		return nil, errors.New("gate_id is required")
 	}
 
-	releaseOperation := ls.lockAccordOperation(gID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	stores, _, releaseStores, err := ls.residency.Acquire()
@@ -1444,7 +1417,7 @@ func (m *Manager) ActuateAccordBinding(
 
 func (ls *liveSwarm) findSpecDefectRenegotiatorsLocked() []string {
 	var out []string
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem == nil || mem.State == MemberStateKilled || name == RoleCoordinator {
 			continue
 		}
@@ -1465,7 +1438,7 @@ func (ls *liveSwarm) findSpecDefectRenegotiatorsLocked() []string {
 // AutoSettle accept/rework/escalation loops so @coordinator or spec-defect-renegotiator
 // can resolve with disposition="renegotiate"|"refuse" and optional successor_specs[].
 // Caller must hold ls.mu.
-func (_manager *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
+func (m *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 	rec *TaskRecord,
 	caller, verdictLabel, assessment string,
 	entrySeq uint64,
@@ -1496,9 +1469,9 @@ func (_manager *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 			Pending:    true,
 		})
 
-		if _manager != nil {
-			_manager.notifyEscalation(EscalationEvent{
-				SwarmID:    ls.state.SwarmID,
+		if m != nil {
+			m.notifyEscalation(EscalationEvent{
+				SwarmID:    ls.aggregate.SwarmID(),
 				EventID:    evID,
 				Kind:       "spec_defect_renegotiate",
 				MemberName: rec.Assignee,
@@ -1509,7 +1482,7 @@ func (_manager *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 		}
 	}
 
-	routedEntry, _ := _manager.appendBoardLocked(ls, BoardEntry{
+	routedEntry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "spec_defect_routed",
 		Author:   RoleCoordinator,
@@ -1534,19 +1507,19 @@ func (_manager *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 	}
 
 	actionHint := fmt.Sprintf("- SPEC DEFECT RENEGOTIATION on %q (gen=%d, report_outcome=%s, witness @%s %s): %s -> bypassed blind AutoSettle rework. Resolve via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`).",
-		taskName, rec.Generation, nex.WorkSpecDefect, caller, verdictLabel, truncateText(assessment, 180), ls.state.SwarmID, taskName)
+		taskName, rec.Generation, nex.WorkSpecDefect, caller, verdictLabel, truncateText(assessment, 180), ls.aggregate.SwarmID(), taskName)
 
 	var wakes []wakeRequest
 	for _, target := range mentions {
 		if target == caller {
 			continue
 		}
-		mem := ls.state.Members[target]
+		mem := ls.aggregate.Member(target)
 		if mem == nil || mem.State == MemberStateKilled || mem.ConversationID == "" {
 			continue
 		}
 		wakes = append(wakes, wakeRequest{
-			swarmID:      ls.state.SwarmID,
+			swarmID:      ls.aggregate.SwarmID(),
 			memberName:   target,
 			convID:       mem.ConversationID,
 			modelEnum:    mem.ModelEnum,
@@ -2042,10 +2015,10 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 					continue
 				}
 				cls.mu.RLock()
-				isDirectChild := cls.state != nil && cls.state.Lineage != nil && cls.state.Lineage.ParentSwarmID == swarmID
+				isDirectChild := cls.aggregate.Hydrated() && cls.aggregate.Lineage() != nil && cls.aggregate.Lineage().ParentSwarmID == swarmID
 				pTask := ""
 				if isDirectChild {
-					pTask = cls.state.Lineage.ParentTaskName
+					pTask = cls.aggregate.Lineage().ParentTaskName
 				}
 				cls.mu.RUnlock()
 				if isDirectChild {

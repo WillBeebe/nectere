@@ -214,10 +214,10 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		old := t0.Add(-10 * time.Minute)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Tasks["t_long_build"].UpdatedAt = old
-		ls.state.Tasks["t_long_unlisted"].UpdatedAt = old
-		ls.state.Members[wOnline.Name].LastActiveAt = old
-		ls.state.Members[wUnlisted.Name].LastActiveAt = old
+		mutateTaskForTest(ls, "t_long_build", func(task *TaskRecord) { task.UpdatedAt = old })
+		mutateTaskForTest(ls, "t_long_unlisted", func(task *TaskRecord) { task.UpdatedAt = old })
+		mutateMemberForTest(ls, wOnline.Name, func(member *MemberRecord) { member.LastActiveAt = old })
+		mutateMemberForTest(ls, wUnlisted.Name, func(member *MemberRecord) { member.LastActiveAt = old })
 		ls.mu.Unlock()
 
 		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
@@ -287,15 +287,15 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		old2m := t0.Add(-2 * time.Minute)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Tasks["t_act_offline"].UpdatedAt = old2m
-		ls.state.Tasks["t_act_expired"].UpdatedAt = old2m
-		ls.state.Tasks["t_act_killed"].UpdatedAt = old2m
-		ls.state.Tasks["t_act_exec"].UpdatedAt = old2m
-		ls.state.Members[wOffline.Name].LastActiveAt = old2m
-		ls.state.Members[wExpired.Name].LastActiveAt = old2m
-		ls.state.Members[wKilled.Name].LastActiveAt = old2m
-		ls.state.Members[wKilled.Name].State = MemberStateKilled
-		ls.state.Members[wExec.Name].LastActiveAt = old2m
+		mutateTaskForTest(ls, "t_act_offline", func(task *TaskRecord) { task.UpdatedAt = old2m })
+		mutateTaskForTest(ls, "t_act_expired", func(task *TaskRecord) { task.UpdatedAt = old2m })
+		mutateTaskForTest(ls, "t_act_killed", func(task *TaskRecord) { task.UpdatedAt = old2m })
+		mutateTaskForTest(ls, "t_act_exec", func(task *TaskRecord) { task.UpdatedAt = old2m })
+		mutateMemberForTest(ls, wOffline.Name, func(member *MemberRecord) { member.LastActiveAt = old2m })
+		mutateMemberForTest(ls, wExpired.Name, func(member *MemberRecord) { member.LastActiveAt = old2m })
+		mutateMemberForTest(ls, wKilled.Name, func(member *MemberRecord) { member.LastActiveAt = old2m })
+		mutateMemberForTest(ls, wKilled.Name, func(member *MemberRecord) { member.State = MemberStateKilled })
+		mutateMemberForTest(ls, wExec.Name, func(member *MemberRecord) { member.LastActiveAt = old2m })
 		ls.mu.Unlock()
 
 		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
@@ -378,8 +378,8 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		old := t0.Add(-2 * time.Minute)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Tasks["t_wit_remote"].ReportedAt = &old
-		ls.state.Tasks["t_wit_remote"].UpdatedAt = old
+		mutateTaskForTest(ls, "t_wit_remote", func(task *TaskRecord) { task.ReportedAt = &old })
+		mutateTaskForTest(ls, "t_wit_remote", func(task *TaskRecord) { task.UpdatedAt = old })
 		ls.mu.Unlock()
 
 		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
@@ -443,8 +443,8 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		old := t0.Add(-50 * time.Second)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Tasks["t_wit_online"].ReportedAt = &old
-		ls.state.Tasks["t_wit_online"].UpdatedAt = old
+		mutateTaskForTest(ls, "t_wit_online", func(task *TaskRecord) { task.ReportedAt = &old })
+		mutateTaskForTest(ls, "t_wit_online", func(task *TaskRecord) { task.UpdatedAt = old })
 		ls.mu.Unlock()
 
 		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)

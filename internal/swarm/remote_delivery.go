@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 )
 
@@ -16,14 +17,14 @@ func (m *Manager) dispatchRemote(ls *liveSwarm, task *TaskRecord, mem *MemberRec
 		valid := func() bool {
 			ls.mu.RLock()
 			defer ls.mu.RUnlock()
-			if ls.state == nil || ls.state.Status != SwarmStatusActive {
+			if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 				return false
 			}
-			coord = ls.state.CoordinatorConvID
-			enrolled := ls.state.Members[mem.Name]
-			cur := ls.state.Tasks[task.Name]
+			coord = ls.aggregate.CoordinatorConvID()
+			enrolled := ls.aggregate.Member(mem.Name)
+			cur := ls.aggregate.Task(task.Name)
 			if cur == nil || cur.Generation != task.Generation || enrolled == nil ||
-				!enrolled.CreatedAt.Equal(mem.CreatedAt) || enrolled.State == MemberStateKilled {
+				!lifecycle.ObserveEnrollment(mem).Matches(enrolled) || enrolled.State == MemberStateKilled {
 				return false
 			}
 			if review {

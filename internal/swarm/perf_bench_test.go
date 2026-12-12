@@ -112,7 +112,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 			t.Fatalf("getLiveRaw(%s): %v", sid, gErr)
 		}
 		live.mu.RLock()
-		if live.state != nil {
+		if live.aggregate.Hydrated() {
 			hydratedTerminal++
 		}
 		live.mu.RUnlock()
@@ -133,7 +133,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 		for _, sid := range histIDs {
 			live, _ := mgr2.getLiveRaw(sid)
 			live.mu.RLock()
-			if live.state != nil {
+			if live.aggregate.Hydrated() {
 				n++
 			}
 			live.mu.RUnlock()
@@ -144,7 +144,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 		live, _ := mgr2.getLiveRaw(sid)
 		live.mu.RLock()
 		defer live.mu.RUnlock()
-		return live.state != nil
+		return live.aggregate.Hydrated()
 	}
 	if hydratedAfterAll := countHydrated(); hydratedAfterAll != maxHistoricalSnapshotLRU {
 		t.Fatalf("expected exactly %d hydrated terminal snapshots in bounded LRU, got %d", maxHistoricalSnapshotLRU, hydratedAfterAll)
@@ -955,7 +955,7 @@ func TestPerf_HasV3Artifacts_ConcurrentRaceWithWrites(t *testing.T) {
 		t.Fatalf("getLiveShallow: %v", err)
 	}
 	live.mu.Lock()
-	live.state.Tasks["task_v3_race_00"].ProtocolVersion = ProtocolVersionV3
+	mutateTaskForTest(live, "task_v3_race_00", func(task *TaskRecord) { task.ProtocolVersion = ProtocolVersionV3 })
 	live.mu.Unlock()
 	if !mgr.HasV3Artifacts(sid) {
 		t.Fatalf("expected HasV3Artifacts=true after setting task ProtocolVersionV3")

@@ -41,14 +41,14 @@ type journaledReview struct {
 	saved      savedReview
 }
 
-func (_manager *Manager) beginJournaledReviewLocked(ls *liveSwarm, checkpoint reviewCheckpoint) (*journaledReview, error) {
-	if _manager == nil || _manager.operationJournal == nil {
+func (m *Manager) beginJournaledReviewLocked(ls *liveSwarm, checkpoint reviewCheckpoint) (*journaledReview, error) {
+	if m == nil || m.operationJournal == nil {
 		return nil, nil
 	}
 	if err := ls.persistDurableProjectionLocked(); err != nil {
 		return nil, err
 	}
-	journal := _manager.operationJournal
+	journal := m.operationJournal
 	raw, err := json.Marshal(checkpoint)
 	if err != nil {
 		return nil, err
@@ -59,8 +59,8 @@ func (_manager *Manager) beginJournaledReviewLocked(ls *liveSwarm, checkpoint re
 	}
 	opID := "review:" + state.OperationDigest([]byte(ls.swarmID+":"+checkpoint.Commit.ProtocolID+":"+checkpoint.Commit.Caller+":"+hash))
 	now, rootID := time.Now().UTC(), ls.swarmID
-	if ls.state.Lineage != nil && ls.state.Lineage.RootSwarmID != "" {
-		rootID = ls.state.Lineage.RootSwarmID
+	if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+		rootID = ls.aggregate.Lineage().RootSwarmID
 	}
 	op := &journaledReview{journal: journal, checkpoint: checkpoint, record: state.OperationRecord{
 		FormatVersion: state.OperationFormatVersion, OperationID: opID, Revision: 1, Kind: reviewOperationKind, Phase: state.OperationIntended,
@@ -148,11 +148,11 @@ func (m *Manager) reconcileReviewOperationsOnStartup() error {
 			continue
 		}
 		ls := m.swarms[record.SwarmID]
-		if ls == nil || ls.state == nil {
+		if ls == nil || !ls.aggregate.Hydrated() {
 			return fmt.Errorf("review operation %s belongs to unhydrated swarm", record.OperationID)
 		}
 		if record.Phase == state.OperationConfirmed {
-			task := ls.state.Tasks[record.TaskName]
+			task := ls.aggregate.Task(record.TaskName)
 			if task == nil || task.Generation < record.ExpectedGeneration {
 				return fmt.Errorf("confirmed review %s projection missing", record.OperationID)
 			}
@@ -204,7 +204,7 @@ func (m *Manager) reconcileReviewOperationsOnStartup() error {
 }
 
 func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumStores, op *journaledReview) error {
-	cp, task := op.checkpoint, ls.state.Tasks[op.record.TaskName]
+	cp, task := op.checkpoint, ls.aggregate.Task(op.record.TaskName)
 	token, owned, err := ls.aggregate.AcquireTaskOperation(op.record.TaskName, 0)
 	if err != nil {
 		return err
@@ -213,7 +213,7 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 	if err := ls.aggregate.HoldTaskOperation(op.record.TaskName, token, op.record.OperationID); err != nil {
 		return err
 	}
-	if task == nil || task.Generation != cp.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || task.ReportHash != cp.Commit.ReportHash || !cp.Member.MatchesEnrollment(ls.state.Members[cp.Member.Name]) {
+	if task == nil || task.Generation != cp.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || task.ReportHash != cp.Commit.ReportHash || !cp.Member.MatchesEnrollment(ls.aggregate.Member(cp.Member.Name)) {
 		return ls.retainReviewLocked(op, token, errors.New("review recovery task/member generation changed"))
 	}
 	if op.record.Phase == state.OperationQuarantined {
@@ -257,27 +257,26 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 			return ls.retainReviewLocked(op, token, errors.New("review projection conflicts with receipt"))
 		}
 	} else {
-		result, err := lifecycle.ApplyReview(task, lifecycle.ReviewTransition{Expected: cp.Expected, Commit: commit, Receipt: receipt,
-			Record: op.saved.Record, V3Blocking: op.saved.V3Blocking, Now: op.saved.ProjectedAt, Automatic: ls.state.AutoSettle, MaxRework: ls.state.MaxAutoRework})
+		result, err := ls.aggregate.CommitReview(task.Name, token, lifecycle.ReviewTransition{Expected: cp.Expected, Commit: commit, Receipt: receipt,
+			Record: op.saved.Record, V3Blocking: op.saved.V3Blocking, Now: op.saved.ProjectedAt, Automatic: ls.aggregate.AutoSettle(), MaxRework: ls.aggregate.MaxAutoRework()})
 		if err != nil {
 			return ls.retainReviewLocked(op, token, err)
 		}
-		*task = *result.Task
-		member := ls.state.Members[cp.Member.Name]
-		member.ReviewsCompleted++
-		member.LastActiveAt = maxTime(member.LastActiveAt, op.saved.ProjectedAt)
-		if member.ReviewsCompleted >= VerifierRotationThreshold {
-			member.NeedsRotation = true
+		task = result.Task
+		member := ls.aggregate.Member(cp.Member.Name)
+		member, err = ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), VerifierRotationThreshold, maxTime(member.LastActiveAt, op.saved.ProjectedAt))
+		if err != nil {
+			return ls.retainReviewLocked(op, token, err)
 		}
 		if ls.treeTracker != nil {
 			poolID := ls.swarmID
-			if member.Inherited && ls.state.Lineage != nil && ls.state.Lineage.VerifierPoolSwarmID != "" {
-				poolID = ls.state.Lineage.VerifierPoolSwarmID
+			if member.Inherited && ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().VerifierPoolSwarmID != "" {
+				poolID = ls.aggregate.Lineage().VerifierPoolSwarmID
 			}
 			ls.treeTracker.IncrementPoolVerifierCompleted(poolID, cp.Member.Name)
 		}
 	}
-	ls.state.UpdatedAt = maxTime(ls.state.UpdatedAt, op.saved.ProjectedAt)
+	ls.aggregate.Touch(maxTime(ls.aggregate.UpdatedAt(), op.saved.ProjectedAt))
 	entries, err := ls.ensureStateStoreLocked().QueryBoard(BoardPageQuery{TaskName: task.Name, Action: "witness_reviewed"})
 	if err != nil {
 		return ls.retainReviewLocked(op, token, err)
@@ -286,7 +285,7 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 	for _, entry := range entries {
 		if entry.Meta["operation_id"] == op.record.OperationID {
 			found = true
-			ls.state.BoardSeq = max(ls.state.BoardSeq, entry.Seq)
+			ls.aggregate.ObserveBoardSequence(entry.Seq)
 			ls.advanceRelevantBoardSeqLocked(entry)
 		}
 	}

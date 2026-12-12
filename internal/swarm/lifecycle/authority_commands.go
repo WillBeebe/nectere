@@ -48,3 +48,14 @@ func ApplyTaskAnchor(st *model.SwarmSnapshot, cmd TaskAnchorCommand) TaskAnchorR
 	}
 	return result
 }
+
+// ObserveTaskAnchor installs a monotonic annotation only on the exact attempt
+// that supplied the authority evidence. It does not change protocol lifecycle.
+func (a *Aggregate) ObserveTaskAnchor(cmd TaskAnchorCommand) bool {
+	current := a.tasks[cmd.TaskName]
+	if current == nil || !cmd.Observed.Version.Matches(current) || current.TaskID != cmd.Observed.TaskID || current.ProtocolID != cmd.Observed.ProtocolID || cmd.Status.Height <= current.EpochHeight {
+		return false
+	}
+	current.EpochHeight = cmd.Status.Height
+	return true
+}

@@ -114,10 +114,10 @@ func (op *journaledClaim) unknown(cause error) error {
 	return fmt.Errorf("%w (%s): %w", ErrClaimOutcomeUnknown, op.record.OperationID, errors.Join(cause, err))
 }
 
-func (_manager *Manager) retainClaimLocked(ls *liveSwarm, op *journaledClaim, token uint64, allocation *resources.ExecutionReservation, cause error) error {
+func (m *Manager) retainClaimLocked(ls *liveSwarm, op *journaledClaim, token uint64, allocation *resources.ExecutionReservation, cause error) error {
 	holdErr := ls.aggregate.HoldTaskOperation(op.record.TaskName, token, op.record.OperationID)
-	if _manager != nil {
-		_manager.taskResources.SetExecution(resources.Scope{SwarmID: ls.swarmID, TaskName: op.record.TaskName,
+	if m != nil {
+		m.taskResources.SetExecution(resources.Scope{SwarmID: ls.swarmID, TaskName: op.record.TaskName,
 			Generation: op.record.ExpectedGeneration + 1, Operation: token}, allocation)
 	}
 	return errors.Join(op.unknown(cause), holdErr)
@@ -152,7 +152,7 @@ func (ls *liveSwarm) persistDurableProjectionLocked() error {
 	if !ok {
 		return errors.New("operation requires durable snapshots")
 	}
-	if err := writer.SaveSnapshotDurably(ls.projectionSnapshotLocked()); err != nil {
+	if err := writer.SaveSnapshotDurably(ls.snapshotLocked()); err != nil {
 		return err
 	}
 	ls.taskMutationSeq.Add(1)
@@ -179,7 +179,7 @@ func (m *Manager) reconcileClaimOperationsOnStartup() error {
 			continue
 		}
 		ls := m.swarms[record.SwarmID]
-		if ls == nil || ls.state == nil || !ls.active.Load() {
+		if ls == nil || !ls.aggregate.Hydrated() || !ls.active.Load() {
 			return fmt.Errorf("pending claim %s belongs to inactive/unhydrated swarm", record.OperationID)
 		}
 		raw, err := m.operationJournal.ReadPayload(record.SwarmID, record.PayloadHash)
@@ -192,7 +192,7 @@ func (m *Manager) reconcileClaimOperationsOnStartup() error {
 		}
 		if checkpoint.Version != 1 || checkpoint.Commit.TaskName != record.TaskName || checkpoint.Caller != record.Actor ||
 			checkpoint.Commit.Expected.Generation != record.ExpectedGeneration || checkpoint.Commit.Expected.ProtocolHead != record.ExpectedProtocolHead ||
-			checkpoint.Commit.Expected.Status != record.ExpectedStatus || checkpoint.Commit.GoalID != ls.state.NexumGoalID ||
+			checkpoint.Commit.Expected.Status != record.ExpectedStatus || checkpoint.Commit.GoalID != ls.aggregate.NexumGoalID() ||
 			checkpoint.Member.Name == "" || checkpoint.Member.PublicID != checkpoint.Commit.Worker.ID() {
 			return fmt.Errorf("claim checkpoint scope mismatch for %s", record.OperationID)
 		}
@@ -213,7 +213,7 @@ func (m *Manager) reconcileClaimOperationsOnStartup() error {
 }
 
 func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
-	cp, task := op.checkpoint, ls.state.Tasks[op.record.TaskName]
+	cp, task := op.checkpoint, ls.aggregate.Task(op.record.TaskName)
 	token, owned, err := ls.aggregate.AcquireTaskOperation(op.record.TaskName, 0)
 	if err != nil {
 		return err
@@ -241,13 +241,13 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 		scope := resources.Scope{SwarmID: ls.swarmID, TaskName: task.Name, Generation: cp.Commit.Expected.Generation + 1, Operation: token}
 		m.taskResources.SetExecution(scope, resources.RestoreExecution(scope, cp.Member.ConversationID, root, host, m.maxLocalActiveLimit()))
 		if m.pathIndex != nil && !cp.BypassLocalPaths {
-			m.pathIndex.RestoreTaskLease(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(task, cp.Member.Name), TaskStatusActive, ls.state.PathLeaseMode)
+			m.pathIndex.RestoreTaskLease(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(task, cp.Member.Name), TaskStatusActive, ls.aggregate.PathLeaseMode())
 		}
 	}
 	if op.record.Phase == state.OperationQuarantined || len(op.record.LastVerifiedReceipt) == 0 {
 		return op.unknown(errors.New("no verified committed receipt; automatic claim replay is disabled"))
 	}
-	if task == nil || task.TaskID != cp.Commit.TaskID || !cp.Member.MatchesEnrollment(ls.state.Members[cp.Member.Name]) || op.saved.ProjectedAt.IsZero() {
+	if task == nil || task.TaskID != cp.Commit.TaskID || !cp.Member.MatchesEnrollment(ls.aggregate.Member(cp.Member.Name)) || op.saved.ProjectedAt.IsZero() {
 		return op.unknown(errors.New("claim recovery task/member identity changed"))
 	}
 	stores, _, releaseStores, err := ls.residency.Acquire()
@@ -259,24 +259,27 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 		return op.unknown(err)
 	}
 	if !alreadyProjected {
-		result, err := lifecycle.ApplyClaim(task, lifecycle.ClaimTransition{Expected: cp.Commit.Expected, Assignee: cp.Member.Name,
+		result, err := ls.aggregate.CommitClaim(task.Name, token, lifecycle.ClaimTransition{Expected: cp.Commit.Expected, Assignee: cp.Member.Name,
 			Witnesses: cp.Witnesses, DissentPolicy: cp.Commit.DissentPolicy, Height: cp.Commit.Height, WorkBy: cp.Commit.WorkBy,
 			ReturnBy: cp.Commit.ReturnBy, Receipt: op.saved.Receipt, Now: op.saved.ProjectedAt})
 		if err != nil {
 			return op.unknown(err)
 		}
-		*task = *result.Task
+		task = result.Task
 	}
-	ls.state.Height = max(ls.state.Height, cp.Commit.Height+1)
-	ls.state.UpdatedAt = maxTime(ls.state.UpdatedAt, op.saved.ProjectedAt)
+	ls.aggregate.AdvanceCommitmentHeight(max(ls.aggregate.Height(), cp.Commit.Height+1))
+	ls.aggregate.Touch(maxTime(ls.aggregate.UpdatedAt(), op.saved.ProjectedAt))
 	ls.syncTaskSubscriptionsOnClaimLocked(task, cp.Member.Name, cp.Witnesses)
 	ls.dirtySet.MarkMeta()
 	ls.dirtySet.MarkTask(task.Name)
-	member := ls.state.Members[cp.Member.Name]
+	member := ls.aggregate.Member(cp.Member.Name)
 	if member.Transport == TransportComlink {
-		setMemberStateLocked(ls.state, member, MemberStateWorking, op.saved.ProjectedAt)
-		member.WaitingExplicit = false
-		member.LastActiveAt = maxTime(member.LastActiveAt, op.saved.ProjectedAt)
+		lastActive := maxTime(member.LastActiveAt, op.saved.ProjectedAt)
+		member, err = ls.aggregate.RecordClaimActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), op.saved.ProjectedAt)
+		if err != nil {
+			return op.unknown(err)
+		}
+		member, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(member), lastActive)
 		ls.dirtySet.MarkMember(member.Name)
 		m.recordRemotePeerTaskSlot(ls.swarmID, task.Name, member.ComlinkPeer)
 	}
@@ -298,7 +301,7 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 		if entry.Meta["operation_id"] == op.record.OperationID {
 			found = true
 			claimSeq = entry.Seq
-			ls.state.BoardSeq = max(ls.state.BoardSeq, entry.Seq)
+			ls.aggregate.ObserveBoardSequence(entry.Seq)
 			ls.advanceRelevantBoardSeqLocked(entry)
 		}
 	}
@@ -313,7 +316,7 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 		// The normal watchdog reconciles this cursor after startup admission opens.
 		// Recovery does not call a host or enqueue a wake while other operations
 		// still need their durable fences reconstructed.
-		lifecycle.ApplyWakeDeferred(ls.state, lifecycle.WakeDeferredCommand{Member: cp.Member, Seq: claimSeq})
+		ls.aggregate.ApplyWakeDeferred(lifecycle.WakeDeferredCommand{Member: cp.Member, Seq: claimSeq})
 		ls.dirtySet.MarkMember(cp.Member.Name)
 	}
 	if err := ls.finishJournaledClaimLocked(op, err); err != nil {

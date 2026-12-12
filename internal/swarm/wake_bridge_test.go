@@ -15,7 +15,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 	h.mgr.waker.Stop()
 	live := f.live()
 	live.mu.Lock()
-	replacement := cloneMember(live.state.Members[old.Name])
+	replacement := cloneMember(live.aggregate.Member(old.Name))
 	replacement.ConversationID = "replacement-conversation"
 	replacement.State = MemberStateWaiting
 	replacement.WaitingExplicit = true
@@ -23,7 +23,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 	replacement.LastWokenSeq = 3
 	replacement.LastActiveAt = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	replacement.KickoffDelivered = false
-	live.state.Members[old.Name] = replacement
+	mutateMemberForTest(live, old.Name, func(member *MemberRecord) { *member = *replacement })
 	before := cloneMember(replacement)
 	beforeAttention := len(live.aggregate.Attention())
 	live.mu.Unlock()
@@ -35,7 +35,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 		bridge.Apply(h.ctx, swarmruntime.WatchCommand{Kind: kind, SwarmID: f.id, Member: old.Name, Conversation: old.ConversationID, StepCount: 999, PermissionResolved: true, QuestionResolved: true, Attention: AttentionEvent{MemberName: old.Name, ConversationID: "old-subagent", Kind: "pending_permission", Pending: true}})
 	}
 	live.mu.RLock()
-	after := cloneMember(live.state.Members[old.Name])
+	after := cloneMember(live.aggregate.Member(old.Name))
 	attention := len(live.aggregate.Attention())
 	live.mu.RUnlock()
 	if !reflect.DeepEqual(before, after) || attention != beforeAttention {
@@ -43,7 +43,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 	}
 	h.mgr.onWakeObservation(swarmruntime.WakeObservation{Kind: swarmruntime.WakeDelivered, SwarmID: f.id, MemberName: old.Name, ConversationID: replacement.ConversationID, Seq: 44, Reason: "current session"})
 	live.mu.RLock()
-	after = cloneMember(live.state.Members[old.Name])
+	after = cloneMember(live.aggregate.Member(old.Name))
 	live.mu.RUnlock()
 	if after.WaitingExplicit || after.PendingWakeSeq != 0 || after.LastWokenSeq != 44 || !after.KickoffDelivered || after.State != MemberStateWorking {
 		t.Fatalf("matching wake not applied: %+v", after)
@@ -73,7 +73,7 @@ func TestPendingWakeReconciliationRejectsStaleObservation(t *testing.T) {
 			defer waker.Stop()
 			live := f.live()
 			live.mu.Lock()
-			mem := live.state.Members[worker.Name]
+			mem := live.aggregate.Member(worker.Name)
 			mem.PendingWakeSeq, mem.LastReadSeq, mem.LastWokenSeq = 44, 3, 3
 			pw := pendingWakeMember{swarmID: f.id, memberName: worker.Name, convID: worker.ConversationID, pendingWakeSeq: 44}
 			switch mode {
@@ -86,6 +86,7 @@ func TestPendingWakeReconciliationRejectsStaleObservation(t *testing.T) {
 			case "woken":
 				mem.LastWokenSeq = 44
 			}
+			mutateMemberForTest(live, worker.Name, func(m *MemberRecord) { *m = *mem })
 			live.mu.Unlock()
 			h.mgr.reconcilePendingWake(pw)
 			if got := waker.Pending(f.id, worker.Name); got != (mode == "matching") {

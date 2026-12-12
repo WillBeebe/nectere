@@ -38,8 +38,8 @@ func (m *Manager) beginTaskJournalLocked(ls *liveSwarm, kind, actor, task string
 	}
 	id := kind + ":" + state.OperationDigest([]byte(ls.swarmID+":"+task+":"+actor+":"+hash))
 	now, root := time.Now().UTC(), ls.swarmID
-	if ls.state.Lineage != nil && ls.state.Lineage.RootSwarmID != "" {
-		root = ls.state.Lineage.RootSwarmID
+	if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
+		root = ls.aggregate.Lineage().RootSwarmID
 	}
 	op := &taskJournal{journal: m.operationJournal, record: state.OperationRecord{
 		FormatVersion: state.OperationFormatVersion, OperationID: id, Revision: 1, Kind: kind, Phase: state.OperationIntended,
@@ -122,7 +122,7 @@ func (m *Manager) ensureTaskJournalBoardLocked(ls *liveSwarm, op *taskJournal, e
 	}
 	for _, existing := range entries {
 		if existing.Meta["operation_id"] == op.record.OperationID {
-			ls.state.BoardSeq = max(ls.state.BoardSeq, existing.Seq)
+			ls.aggregate.ObserveBoardSequence(existing.Seq)
 			ls.advanceRelevantBoardSeqLocked(existing)
 			return nil
 		}

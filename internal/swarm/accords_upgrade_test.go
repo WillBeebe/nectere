@@ -473,8 +473,8 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 	// Explicitly simulate waiting_gate status (as set by Phase 1 engine.go) on both tasks.
 	live, _ := mgr.getLive(sid)
 	live.mu.Lock()
-	live.state.Tasks["deploy_ship"].Status = accordTaskStatusWaitingGate
-	live.state.Tasks["deploy_hold"].Status = accordTaskStatusWaitingGate
+	mutateTaskForTest(live, "deploy_ship", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
+	mutateTaskForTest(live, "deploy_hold", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
 	live.mu.Unlock()
 
 	// v1 and v2 approve ship; v3 dissents on ship (minority dissent!).
@@ -735,7 +735,7 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 	}
 	live, _ := mgr.getLive(sid)
 	live.mu.Lock()
-	live.state.Tasks["downstream_task"].Status = accordTaskStatusWaitingGate
+	mutateTaskForTest(live, "downstream_task", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
 	live.mu.Unlock()
 
 	// 4. Voters cast all ballots on upfront_manual BEFORE evidence_task finishes!
@@ -846,7 +846,7 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 	_, coordPub, _, _ := live.vault.Identity(RoleCoordinator)
 	_, w1Pub, _, _ := live.vault.Identity("w1")
 	_, secPub, _, _ := live.vault.Identity("sec")
-	goalID := live.state.NexumGoalID
+	goalID := live.aggregate.NexumGoalID()
 	live.mu.Unlock()
 
 	boundProtoSpec := &nex.ProtocolSpec{

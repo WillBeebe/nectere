@@ -27,6 +27,7 @@ func (m *Manager) closeFailedStartup() {
 		UnregisterBlackboardPutHook(ls.swarmID)
 		_ = ls.residency.MarkClosing()
 	}
+	_ = m.storeRegistry.Close()
 	m.closeEffectOutboxes()
 	if closer, ok := m.backend.(io.Closer); ok {
 		_ = closer.Close()

@@ -93,8 +93,10 @@ func TestMemberTeardownSerializesDuplicateKillAndRespawn(t *testing.T) {
 			f.spawn("worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
 			live := f.live()
 			live.mu.Lock()
-			live.state.Members["worker"].Worktree = &worktree.Info{Path: "/old/member", RepoRoot: "/old/repo"}
-			live.state.Members["worker"].ExecTokenGeneration = 40
+			mutateMemberForTest(live, "worker", func(member *MemberRecord) {
+				member.Worktree = &worktree.Info{Path: "/old/member", RepoRoot: "/old/repo"}
+			})
+			mutateMemberForTest(live, "worker", func(member *MemberRecord) { member.ExecTokenGeneration = 40 })
 			live.mu.Unlock()
 			oldEnv, err := h.mgr.RotateExecToken(f.id, "worker", time.Hour)
 			noErr(t, err, "persist prior generation")
@@ -164,7 +166,9 @@ func TestMemberTeardownRejectsDelayedOutcomeForReplacementIdentity(t *testing.T)
 			original := f.spawn("worker", RoleVerifier, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
 			live := f.live()
 			live.mu.Lock()
-			live.state.Members["worker"].Worktree = &worktree.Info{Path: "/old/member", RepoRoot: "/old/repo"}
+			mutateMemberForTest(live, "worker", func(member *MemberRecord) {
+				member.Worktree = &worktree.Info{Path: "/old/member", RepoRoot: "/old/repo"}
+			})
 			live.mu.Unlock()
 			gate := installGatedMemberRemoval(t, h)
 			done := launchMemberTeardown(h, f, mode)
@@ -172,11 +176,11 @@ func TestMemberTeardownRejectsDelayedOutcomeForReplacementIdentity(t *testing.T)
 			// Simulate a replacement installed by another aggregate publisher. Even with
 			// the same synthetic conversation and vault key, this is a different member.
 			live.mu.Lock()
-			replacement := cloneMember(live.state.Members["worker"])
-			replacement.CreatedAt = replacement.CreatedAt.Add(time.Second)
-			replacement.Worktree = nil
-			live.state.Members["worker"] = replacement
-			seq := live.state.BoardSeq
+			replacement := mutateMemberForTest(live, "worker", func(member *MemberRecord) {
+				member.CreatedAt = member.CreatedAt.Add(time.Second)
+				member.Worktree = nil
+			})
+			seq := live.aggregate.BoardSeq()
 			live.mu.Unlock()
 			env, err := h.mgr.RotateExecToken(f.id, "worker", time.Hour)
 			noErr(t, err, "replacement token rotation")
@@ -192,9 +196,9 @@ func TestMemberTeardownRejectsDelayedOutcomeForReplacementIdentity(t *testing.T)
 				}
 			}
 			live.mu.RLock()
-			current := live.state.Members["worker"]
-			same := current == replacement && current.State != MemberStateKilled
-			afterSeq, held := live.state.BoardSeq, live.aggregate.EnrollmentReservations()
+			current := live.aggregate.Member("worker")
+			same := current.CreatedAt.Equal(replacement.CreatedAt) && current.ConversationID == replacement.ConversationID && current.PublicID == replacement.PublicID && current.Worktree == nil && current.State != MemberStateKilled
+			afterSeq, held := live.aggregate.BoardSeq(), live.aggregate.EnrollmentReservations()
 			live.mu.RUnlock()
 			if !same || afterSeq != seq || held != 0 {
 				t.Fatal("delayed kill changed replacement, board, or reservation")

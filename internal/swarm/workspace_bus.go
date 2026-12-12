@@ -67,7 +67,7 @@ func (m *Manager) formatPathConflictErrorLocked(ls *liveSwarm, conflict *pathCon
 	if conflict == nil {
 		return nil
 	}
-	if conflict.SwarmID != "" && ls != nil && ls.state != nil && conflict.SwarmID != ls.state.SwarmID {
+	if conflict.SwarmID != "" && ls != nil && ls.aggregate.Hydrated() && conflict.SwarmID != ls.aggregate.SwarmID() {
 		titlePart := ""
 		if m != nil && m.wsBus != nil {
 			if t := m.wsBus.SwarmTitle(conflict.SwarmID); t != "" {
@@ -174,11 +174,11 @@ func (b workspaceBridge) DeliverSwarm(sid string, ev WorkspaceEvent, wsKey strin
 	}
 	var wk *wakeRequest
 	ls.mu.Lock()
-	if ls.state.Status == SwarmStatusActive {
+	if ls.aggregate.Status() == SwarmStatusActive {
 		targetMemName := cmp.Or(normalizeMemberName(ev.ToMember), RoleCoordinator)
-		targetMem := ls.state.Members[targetMemName]
+		targetMem := ls.aggregate.Member(targetMemName)
 		if targetMem == nil || targetMem.State == MemberStateKilled {
-			targetMemName, targetMem = RoleCoordinator, ls.state.Members[RoleCoordinator]
+			targetMemName, targetMem = RoleCoordinator, ls.aggregate.Member(RoleCoordinator)
 		}
 		meta := map[string]string{
 			"from_session": ev.FromSession, "from_host": hostTag, "ws_key": wsKey, "intent": ev.Intent,

@@ -166,14 +166,14 @@ func TestClaimJournalDoesNotReplayReceiptlessDispatch(t *testing.T) {
 	f := newClaimJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	task, member := ls.state.Tasks["task"], ls.state.Members["worker"]
+	task, member := ls.aggregate.Task("task"), ls.aggregate.Member("worker")
 	pub, ok, err := ls.vault.PublicKey("worker")
 	if err != nil || !ok {
 		t.Fatalf("worker identity: %v", err)
 	}
 	cp := claimCheckpoint{Version: 1, Caller: RoleCoordinator,
 		Member: lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID},
-		Commit: lifecycle.ClaimCommit{TaskName: task.Name, TaskID: task.TaskID, GoalID: ls.state.NexumGoalID, Expected: lifecycle.VersionOf(task), Worker: pub}}
+		Commit: lifecycle.ClaimCommit{TaskName: task.Name, TaskID: task.TaskID, GoalID: ls.aggregate.NexumGoalID(), Expected: lifecycle.VersionOf(task), Worker: pub}}
 	ls.mu.Unlock()
 	_, err = beginJournaledClaim(f.mgr.operationJournal, f.id, f.id, cp)
 	noErr(t, err, "checkpoint dispatched claim without receipt")
@@ -203,7 +203,7 @@ func TestClaimJournalWorkStealingRetainsQuotaOnUnknown(t *testing.T) {
 			live := f.live()
 			live.mu.Lock()
 			live.stateStore = claimProjectionFault{SwarmStateStore: live.ensureStateStoreLocked(), board: true}
-			live.state.AutoDispatch = dispatch
+			mutateMetadataForTest(live, func(st *SwarmSnapshot) { st.AutoDispatch = dispatch })
 			live.mu.Unlock()
 			inFlight := func() int {
 				n := 0
@@ -243,10 +243,11 @@ func TestClaimJournalMarkWaitPropagatesUnknown(t *testing.T) {
 	live := f.live()
 	live.mu.Lock()
 	live.stateStore = claimProjectionFault{SwarmStateStore: live.ensureStateStoreLocked(), board: true}
-	live.state.AutoDispatch = true
-	member := live.state.Members["worker"]
-	member.LastReadSeq, member.LastSeenPromptSeq = live.state.BoardSeq, live.state.BoardSeq
+	mutateMetadataForTest(live, func(st *SwarmSnapshot) { st.AutoDispatch = true })
+	member := live.aggregate.Member("worker")
+	member.LastReadSeq, member.LastSeenPromptSeq = live.aggregate.BoardSeq(), live.aggregate.BoardSeq()
 	member.WaitingExplicit = false
+	mutateMemberForTest(live, "worker", func(m *MemberRecord) { *m = *member })
 	live.mu.Unlock()
 	_, err := f.mgr.MarkWait(f.id, f.conv("worker"), WakeModeMentions)
 	if !errors.Is(err, ErrClaimOutcomeUnknown) {

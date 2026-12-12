@@ -53,3 +53,17 @@ func (a *Aggregate) MarkTaskAwaitingDependencies(name string, expected TaskVersi
 	SetTaskStatus(rec, model.TaskStatusWaitingDeps, now)
 	return model.CloneTask(rec), nil
 }
+
+func (a *Aggregate) RefreshTaskReadiness(name string, expected TaskVersion, token uint64, pinned []nex.TaskDependency, depsReady, gatesReady, gateMismatch bool, now time.Time) (*model.TaskRecord, bool, error) {
+	rec, err := a.requireTaskVersion(name, expected, token)
+	if err != nil {
+		return nil, false, err
+	}
+	next, changed := ApplyReadiness(rec, pinned, depsReady, gatesReady, gateMismatch, now)
+	if changed {
+		a.tasks[name] = next
+	} else {
+		next = rec
+	}
+	return model.CloneTask(next), changed, nil
+}

@@ -48,7 +48,10 @@ func TestRebalanceNexumCaches_HysteresisAndDynamicFloor(t *testing.T) {
 	mkSwarmWithCache := func(label string, depth int, actTime time.Time, goalCount int) *Residency {
 		activity := new(atomic.Int64)
 		activity.Store(actTime.UnixNano())
-		live := mgr.Register(ResidencyDescriptor{SwarmID: label, Depth: depth}, false, activity)
+		live, err := mgr.Register(ResidencyDescriptor{SwarmID: label, Depth: depth}, false, activity)
+		if err != nil {
+			t.Fatal(err)
+		}
 		stores, _, rel, err := live.Acquire()
 		if err != nil {
 			t.Fatal(err)

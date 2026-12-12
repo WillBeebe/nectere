@@ -11,10 +11,11 @@ type taskAnchorObservation = lifecycle.TaskAnchorObservation
 // lock. The authority log already committed; this is a versioned projection,
 // not another task lifecycle transition or a second authority owner.
 func (ls *liveSwarm) applyTaskAnchorProjectionLocked(name string, observed taskAnchorObservation, st *V3AuthorityClusterStatus) bool {
-	if ls == nil || ls.state == nil || st == nil {
+	if ls == nil || !ls.aggregate.Hydrated() || st == nil {
 		return false
 	}
-	result := lifecycle.ApplyTaskAnchor(ls.state, lifecycle.TaskAnchorCommand{TaskName: name, Observed: observed, Status: lifecycle.EpochStatusCommand{Height: st.Height, HeadHash: st.HeadHash, StateRoot: st.StateRoot}})
+	cmd := lifecycle.TaskAnchorCommand{TaskName: name, Observed: observed, Status: lifecycle.EpochStatusCommand{Height: st.Height, HeadHash: st.HeadHash, StateRoot: st.StateRoot}}
+	result := lifecycle.TaskAnchorResult{MetaChanged: ls.aggregate.RecordEpoch(cmd.Status), TaskChanged: ls.aggregate.ObserveTaskAnchor(cmd)}
 	if result.MetaChanged {
 		ls.dirtySet.MarkMeta()
 	}

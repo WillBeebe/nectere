@@ -348,7 +348,7 @@ func TestAutoFederation_SelectHostForProfileDelegationAndPrecedence(t *testing.T
 		})
 		ls0 := f.live()
 		ls0.mu.Lock()
-		ls0.state.PlacementPolicy = PlacementPolicyPreferMesh
+		mutateMetadataForTest(ls0, func(st *SwarmSnapshot){ st.PlacementPolicy = PlacementPolicyPreferMesh })
 		ls0.mu.Unlock()
 
 		adapterFed := &cl1TaskProfileAdapterFed{

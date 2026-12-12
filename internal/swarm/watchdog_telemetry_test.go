@@ -282,9 +282,9 @@ func TestWatchdogTelemetry_ReconcilePermissionAndQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.state.Members["wwake"].PendingWakeSeq = 5
-	live.state.Members["wwake"].LastReadSeq = 2
-	live.state.Members["wwake"].LastWokenSeq = 2
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.PendingWakeSeq = 5 })
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.LastReadSeq = 2 })
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.LastWokenSeq = 2 })
 	live.mu.Unlock()
 
 	ls.mu.Lock()

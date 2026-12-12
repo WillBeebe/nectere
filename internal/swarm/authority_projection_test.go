@@ -7,13 +7,14 @@ import (
 )
 
 func TestEpochProjectionRejectsOutOfOrderAuthorityStatus(t *testing.T) {
-	live := &liveSwarm{state: &SwarmSnapshot{}}
+	live := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{})
+
 	live.mu.Lock()
 	live.applyEpochStatusLocked(&V3AuthorityClusterStatus{Height: 12, HeadHash: "head12", StateRoot: "root12"})
 	live.applyEpochStatusLocked(&V3AuthorityClusterStatus{Height: 7, HeadHash: "head7", StateRoot: "root7"})
 	live.mu.Unlock()
-	if live.state.EpochHeight != 12 || live.state.EpochHead != "head12" || live.state.StateRoot != "root12" {
-		t.Fatalf("late status produced a mixed authority projection: %+v", live.state)
+	if live.aggregate.EpochHeight() != 12 || live.aggregate.EpochHead() != "head12" || live.aggregate.StateRoot() != "root12" {
+		t.Fatalf("late status produced a mixed authority projection: %+v", live.snapshotLocked())
 	}
 }
 
@@ -35,24 +36,26 @@ func TestTaskAnchorProjectionRejectsReplacedAttempt(t *testing.T) {
 			case "status":
 				current.Status = TaskStatusCancelled
 			}
-			live := &liveSwarm{state: &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": current}}}
+			live := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": current}})
+
 			live.mu.Lock()
 			live.applyTaskAnchorProjectionLocked("task", observed, &V3AuthorityClusterStatus{Height: 8, HeadHash: "epoch8", StateRoot: "root8"})
 			live.mu.Unlock()
-			if current.EpochHeight != 0 {
+			if live.aggregate.Task("task").EpochHeight != 0 {
 				t.Fatal("historical anchor annotated a changed task")
 			}
-			if live.state.EpochHeight != 8 {
+			if live.aggregate.EpochHeight() != 8 {
 				t.Fatal("valid global authority observation was lost")
 			}
 		})
 	}
-	live := &liveSwarm{state: &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": cloneTask(original)}}}
+	live := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": cloneTask(original)}})
+
 	live.mu.Lock()
 	live.applyTaskAnchorProjectionLocked("task", observed, &V3AuthorityClusterStatus{Height: 8, HeadHash: "epoch8", StateRoot: "root8"})
 	live.applyTaskAnchorProjectionLocked("task", observed, &V3AuthorityClusterStatus{Height: 6, HeadHash: "epoch6", StateRoot: "root6"})
 	live.mu.Unlock()
-	if live.state.Tasks["task"].EpochHeight != 8 || live.state.EpochHeight != 8 || live.state.EpochHead != "epoch8" || live.state.StateRoot != "root8" {
+	if live.aggregate.Task("task").EpochHeight != 8 || live.aggregate.EpochHeight() != 8 || live.aggregate.EpochHead() != "epoch8" || live.aggregate.StateRoot() != "root8" {
 		t.Fatal("out-of-order anchor projection regressed task/global authority state")
 	}
 }

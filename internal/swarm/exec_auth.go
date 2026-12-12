@@ -11,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
 
 const defaultExecSidecarURL = "http://127.0.0.1:0"
@@ -169,9 +170,9 @@ func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID
 
 // RotateExecToken revokes prior tokens for (swarmID, memberName) and mints generation+1.
 func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration) (activeconv.ExecAuthEnvelope, error) {
-	return m.rotateExecTokenForEnrollment(swarmID, memberName, ttl, time.Time{})
+	return m.rotateExecTokenForEnrollment(swarmID, memberName, ttl, lifecycle.EnrollmentObservation{})
 }
-func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl time.Duration, enrolled time.Time) (activeconv.ExecAuthEnvelope, error) {
+func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl time.Duration, enrolled lifecycle.EnrollmentObservation) (activeconv.ExecAuthEnvelope, error) {
 	if m == nil {
 		return activeconv.ExecAuthEnvelope{}, errors.New("swarm manager unavailable")
 	}
@@ -182,11 +183,11 @@ func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl t
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	mem := ls.state.Members[name]
-	if ls.state.Status != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled {
+	mem := ls.aggregate.Member(name)
+	if ls.aggregate.Status() != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled {
 		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s is not active in swarm %q", name, swarmID)
 	}
-	if !enrolled.IsZero() && !mem.CreatedAt.Equal(enrolled) {
+	if enrolled.Name != "" && !enrolled.Matches(mem) {
 		return activeconv.ExecAuthEnvelope{}, errors.New("executable enrollment changed")
 	}
 	if mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) {
@@ -202,8 +203,8 @@ func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl t
 	wsRoot := ""
 	if mem.Worktree != nil && mem.Worktree.Path != "" {
 		wsRoot = mem.Worktree.Path
-	} else if len(ls.state.WorkspaceURIs) > 0 {
-		wsRoot = strings.TrimPrefix(ls.state.WorkspaceURIs[0], "file://")
+	} else if len(ls.aggregate.WorkspaceURIs()) > 0 {
+		wsRoot = strings.TrimPrefix(ls.aggregate.WorkspaceURIs()[0], "file://")
 	}
 	// Minting is local cryptography and in-memory issuer/cache mutation. Keep the
 	// aggregate lock through it: validating only after RotateMember would already
@@ -213,10 +214,13 @@ func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl t
 	if err != nil {
 		return activeconv.ExecAuthEnvelope{}, err
 	}
-	exp := env.ExpiresAt
-	mem.ExecTokenID = claims.TokenID
-	mem.ExecTokenExpiresAt = &exp
-	mem.ExecTokenGeneration = claims.Generation
+	if _, err := ls.aggregate.InstallExecCredential(lifecycle.ExecCredentialInstallation{
+		Expected: lifecycle.ObserveEnrollment(mem), PreviousGeneration: mem.ExecTokenGeneration,
+		TokenID: claims.TokenID, Generation: claims.Generation, ExpiresAt: env.ExpiresAt,
+	}); err != nil {
+		m.revokeExecMember(swarmID, name)
+		return activeconv.ExecAuthEnvelope{}, err
+	}
 	ls.dirtySet.MarkMember(name)
 	if err := ls.flushDirtyLocked(); err != nil {
 		m.revokeExecMember(swarmID, name)
@@ -277,17 +281,17 @@ func (m *Manager) VerifyExecMemberBinding(claims execauth.Claims) (*MemberRecord
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if ls.state == nil || ls.state.Status != SwarmStatusActive {
+	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 		return nil, fmt.Errorf("execauth: swarm %q is not active", claims.SwarmID)
 	}
-	mem := ls.state.Members[claims.MemberName]
+	mem := ls.aggregate.Member(claims.MemberName)
 	if mem == nil {
 		return nil, fmt.Errorf("execauth: member @%s not enrolled in swarm %q", claims.MemberName, claims.SwarmID)
 	}
 	if mem.State == MemberStateKilled {
 		return nil, fmt.Errorf("execauth: member @%s in swarm %q is killed", claims.MemberName, claims.SwarmID)
 	}
-	if err := execauth.VerifyScope(claims, ls.state.SwarmID, mem.Name, mem.Role, mem.PublicID); err != nil {
+	if err := execauth.VerifyScope(claims, ls.aggregate.SwarmID(), mem.Name, mem.Role, mem.PublicID); err != nil {
 		return nil, err
 	}
 	if mem.ExecTokenGeneration > 0 && claims.Generation < mem.ExecTokenGeneration {
@@ -296,7 +300,7 @@ func (m *Manager) VerifyExecMemberBinding(claims execauth.Claims) (*MemberRecord
 	}
 	wantConv := mem.ConversationID
 	if wantConv == "" {
-		wantConv = activeconv.ExecConvID(ls.state.SwarmID, mem.Name)
+		wantConv = activeconv.ExecConvID(ls.aggregate.SwarmID(), mem.Name)
 	}
 	if strings.TrimSpace(claims.ConversationID) == "" || subtle.ConstantTimeCompare([]byte(claims.ConversationID), []byte(wantConv)) != 1 {
 		return nil, fmt.Errorf("%w: conv_id mismatch", execauth.ErrScopeMismatch)

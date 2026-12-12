@@ -19,8 +19,8 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 			f := newReportJournalFixture(t)
 			ls := f.live()
 			ls.mu.Lock()
-			task := cloneTask(ls.state.Tasks["task"])
-			member := cloneMember(ls.state.Members["worker"])
+			task := cloneTask(ls.aggregate.Task("task"))
+			member := cloneMember(ls.aggregate.Member("worker"))
 			pub, ok, err := ls.vault.PublicKey("worker")
 			ls.mu.Unlock()
 			if err != nil || !ok {
@@ -47,7 +47,7 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 			}
 			if mode == "stale_generation" {
 				ls.mu.Lock()
-				ls.state.Tasks["task"].Generation++
+				mutateTaskForTest(ls, "task", func(task *TaskRecord) { task.Generation++ })
 				err = ls.persistDurableProjectionLocked()
 				ls.mu.Unlock()
 				noErr(t, err, "persist successor fence")

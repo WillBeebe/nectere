@@ -143,7 +143,7 @@ func TestReviewJournalRecoversCommittedEventWithoutReceiptCheckpoint(t *testing.
 	f := newReviewJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	task, member := ls.state.Tasks["task"], ls.state.Members["witness"]
+	task, member := ls.aggregate.Task("task"), ls.aggregate.Member("witness")
 	witnessVault := ls.memberVaultLocked("witness")
 	pub, ok, err := witnessVault.PublicKey("witness")
 	if err != nil || !ok {

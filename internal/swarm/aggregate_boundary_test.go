@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestLiveSwarmDoesNotRetainManager(t *testing.T) {
+func TestLiveSwarmRetainsOnlyScopedOwners(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "engine.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -27,8 +27,8 @@ func TestLiveSwarmDoesNotRetainManager(t *testing.T) {
 		}
 		for _, field := range st.Fields.List {
 			ast.Inspect(field.Type, func(node ast.Node) bool {
-				if ident, ok := node.(*ast.Ident); ok && ident.Name == "Manager" {
-					t.Error("aggregate retains broad Manager capability; orchestration must receive the aggregate explicitly")
+				if ident, ok := node.(*ast.Ident); ok && (ident.Name == "Manager" || ident.Name == "SwarmSnapshot") {
+					t.Errorf("liveSwarm retains %s, which bypasses its scoped owners", ident.Name)
 				}
 				return true
 			})
@@ -46,7 +46,7 @@ func TestRecordsOwnedOnlyByAggregate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range files {
-		if !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") || file.Name() == "aggregate_projection.go" {
+		if !strings.HasSuffix(file.Name(), ".go") || strings.HasSuffix(file.Name(), "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), file.Name(), nil, 0)
@@ -55,7 +55,7 @@ func TestRecordsOwnedOnlyByAggregate(t *testing.T) {
 		}
 		ast.Inspect(f, func(node ast.Node) bool {
 			selector, ok := node.(*ast.SelectorExpr)
-			if !ok || (selector.Sel.Name != "Attention" && selector.Sel.Name != "Accords" && selector.Sel.Name != "AccordOrder") {
+			if !ok || (selector.Sel.Name != "Attention" && selector.Sel.Name != "Accords" && selector.Sel.Name != "AccordOrder" && selector.Sel.Name != "Tasks" && selector.Sel.Name != "TaskOrder" && selector.Sel.Name != "Members") {
 				return true
 			}
 			if owner, ok := selector.X.(*ast.SelectorExpr); ok && owner.Sel.Name == "state" {

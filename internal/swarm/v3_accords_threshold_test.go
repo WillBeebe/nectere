@@ -73,9 +73,9 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 		t.Fatal("v3 identity missing")
 	}
 	ls.mu.RLock()
-	tRec := ls.state.Tasks["t_ev_v3"]
+	tRec := ls.aggregate.Task("t_ev_v3")
 	claimReq, claimSig, hasClaim := ls.vault.Claim(tRec.ProtocolID)
-	goalID := ls.state.NexumGoalID
+	goalID := ls.aggregate.NexumGoalID()
 	taskID := tRec.TaskID
 	ls.mu.RUnlock()
 	if !hasClaim {

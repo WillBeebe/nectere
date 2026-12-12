@@ -43,8 +43,8 @@ func TestWatchdogRecoveryRejectsStaleSnapshotAfterHostIO(t *testing.T) {
 			f.claim("task", "worker")
 			live := f.live()
 			live.mu.Lock()
-			live.state.Members[worker.Name].State = MemberStateWorking
-			live.state.Members[worker.Name].WaitingExplicit = false
+			mutateMemberForTest(live, worker.Name, func(member *MemberRecord) { member.State = MemberStateWorking })
+			mutateMemberForTest(live, worker.Name, func(member *MemberRecord) { member.WaitingExplicit = false })
 			live.mu.Unlock()
 			snap := f.state()
 			task := snap.Tasks["task"]
@@ -59,16 +59,16 @@ func TestWatchdogRecoveryRejectsStaleSnapshotAfterHostIO(t *testing.T) {
 				called = true
 				switch mode {
 				case "generation":
-					live.state.Tasks["task"].Generation++
+					mutateTaskForTest(live, "task", func(task *TaskRecord) { task.Generation++ })
 				case "assignee":
-					live.state.Tasks["task"].Assignee = "replacement"
+					mutateTaskForTest(live, "task", func(task *TaskRecord) { task.Assignee = "replacement" })
 				case "terminal":
-					live.state.Tasks["task"].Status = TaskStatusAccepted
+					mutateTaskForTest(live, "task", func(task *TaskRecord) { task.Status = TaskStatusAccepted })
 				case "conversation":
-					live.state.Members[worker.Name].ConversationID = "replacement-conversation"
+					mutateMemberForTest(live, worker.Name, func(member *MemberRecord) { member.ConversationID = "replacement-conversation" })
 				}
-				before = cloneMember(live.state.Members[worker.Name])
-				boardSeq = live.state.BoardSeq
+				before = cloneMember(live.aggregate.Member(worker.Name))
+				boardSeq = live.aggregate.BoardSeq()
 			}
 			api.hookMu.Unlock()
 			h.mgr.recoverStalledActiveTask(observed)
@@ -76,8 +76,8 @@ func TestWatchdogRecoveryRejectsStaleSnapshotAfterHostIO(t *testing.T) {
 				t.Fatal("test did not cross host I/O seam")
 			}
 			live.mu.RLock()
-			after := cloneMember(live.state.Members[worker.Name])
-			afterSeq := live.state.BoardSeq
+			after := cloneMember(live.aggregate.Member(worker.Name))
+			afterSeq := live.aggregate.BoardSeq()
 			live.mu.RUnlock()
 			if mode == "matching" {
 				if after.EscalationRung <= before.EscalationRung {

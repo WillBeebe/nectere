@@ -16,8 +16,8 @@ func (m *Manager) reservePruneParent(node *liveSwarm) (*pruneParentReservation, 
 	node.mu.RLock()
 	var parentID, taskName, taskID string
 	var generation uint64
-	if node.state != nil && node.state.Lineage != nil {
-		lin := node.state.Lineage
+	if node.aggregate.Hydrated() && node.aggregate.Lineage() != nil {
+		lin := node.aggregate.Lineage()
 		parentID, taskName, taskID, generation = lin.ParentSwarmID, lin.ParentTaskName, lin.ParentTaskID, lin.ParentGeneration
 	}
 	node.mu.RUnlock()
@@ -30,10 +30,10 @@ func (m *Manager) reservePruneParent(node *liveSwarm) (*pruneParentReservation, 
 	}
 	parent.mu.Lock()
 	defer parent.mu.Unlock()
-	if parent.state == nil || parent.state.Status != SwarmStatusActive {
+	if !parent.aggregate.Hydrated() || parent.aggregate.Status() != SwarmStatusActive {
 		return nil, nil
 	}
-	task := parent.state.Tasks[taskName]
+	task := parent.aggregate.Task(taskName)
 	if task == nil || task.TaskID != taskID || task.Generation != generation {
 		return nil, nil
 	}
@@ -54,9 +54,9 @@ func (r *pruneParentReservation) release() {
 }
 
 func (r *pruneParentReservation) matchesLocked() bool {
-	if r == nil || r.parent.state == nil || r.parent.state.Status != SwarmStatusActive || r.parent.aggregate.TaskOperationToken(r.taskName) != r.token {
+	if r == nil || !r.parent.aggregate.Hydrated() || r.parent.aggregate.Status() != SwarmStatusActive || r.parent.aggregate.TaskOperationToken(r.taskName) != r.token {
 		return false
 	}
-	task := r.parent.state.Tasks[r.taskName]
+	task := r.parent.aggregate.Task(r.taskName)
 	return r.version.Matches(task) && task.TaskID == r.taskID
 }

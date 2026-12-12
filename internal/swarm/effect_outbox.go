@@ -1080,9 +1080,9 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 	ns := normalizeEffectNamespace(namespace)
 	ls.mu.RLock()
 	var member *MemberRecord
-	coord := ls.state != nil && (ls.state.CoordinatorConvID == callerConvID || (ls.state.Lineage != nil && slices.Contains(ls.state.Lineage.LineageConvIDs, callerConvID)))
-	if !coord && ls.state != nil {
-		for _, mem := range ls.state.Members {
+	coord := ls.aggregate.Hydrated() && (ls.aggregate.CoordinatorConvID() == callerConvID || (ls.aggregate.Lineage() != nil && slices.Contains(ls.aggregate.Lineage().LineageConvIDs, callerConvID)))
+	if !coord && ls.aggregate.Hydrated() {
+		for _, mem := range ls.aggregate.Members() {
 			if mem != nil && mem.ConversationID == callerConvID {
 				member = cloneMember(mem)
 				break
@@ -1123,7 +1123,7 @@ func validateEnqueueAccordRef(ls *liveSwarm, req EnqueueExternalEffectRequest) (
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if ls.state == nil {
+	if !ls.aggregate.Hydrated() {
 		err = errors.New("Accord state unavailable")
 		return
 	}

@@ -37,7 +37,7 @@ func TestLifecycleReceipts_SignVerifyTamperRejection(t *testing.T) {
 	noErr(t, err, "getLive")
 
 	ls.mu.Lock()
-	rec := ls.state.Tasks["t1"]
+	rec := ls.aggregate.Task("t1")
 	now := time.Now().UTC()
 	validSkipped, err := ls.signLifecycleReceiptLocked(RoleCoordinator, rec, TaskStatusUnclaimed, TaskStatusSkipped, "operator skip", "", "", now)
 	trusted := ls.trustedLifecycleAuthoritiesLocked()
@@ -370,7 +370,7 @@ func TestDagSurgery_SkipSupersedeAndSoftDeps(t *testing.T) {
 	lsCheck, err := h.mgr.getLive(f.id)
 	noErr(t, err, "getLive soft check")
 	lsCheck.mu.RLock()
-	pinnedSoft, readySoft, _, softSkippedFlag, sErr := lsCheck.resolveDepsWithOnSkipLocked(lsCheck.state.Tasks["t_soft_down"])
+	pinnedSoft, readySoft, _, softSkippedFlag, sErr := lsCheck.resolveDepsWithOnSkipLocked(lsCheck.aggregate.Task("t_soft_down"))
 	storesSoft, _, relSoft, stErr := lsCheck.residency.Acquire()
 	lsCheck.mu.RUnlock()
 	noErr(t, sErr, "resolveDepsWithOnSkipLocked(t_soft_down)")
@@ -445,8 +445,7 @@ func TestDagSurgery_CancelTask_LocalRemoteAndPathLeaseDrain(t *testing.T) {
 	lsA, err := h.mgr.getLive(fA.id)
 	noErr(t, err, "getLive A")
 	lsA.mu.Lock()
-	lsA.state.Members["w_remote"].Transport = TransportComlink
-	lsA.state.Members["w_remote"].ComlinkPeer = "peer-remote-worker"
+	editMemberFixtureLocked(lsA, "w_remote", func(m *MemberRecord) { m.Transport = TransportComlink; m.ComlinkPeer = "peer-remote-worker" })
 	lsA.mu.Unlock()
 
 	fA.spawn("wit_a", RoleVerifier, "opus-high", parked)
@@ -856,8 +855,8 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 	preMidDeps := slices.Clone(stBeforeGoalErr.Tasks["t_mid"].PendingDeps)
 
 	ls.mu.Lock()
-	savedPlanHead := ls.state.NexumPlanHead
-	ls.state.NexumPlanHead = "corrupted-stale-head"
+	savedPlanHead := ls.aggregate.NexumPlanHead()
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = "corrupted-stale-head" })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.SplitTask(SplitTaskRequest{
@@ -919,7 +918,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	// Restore NexumPlanHead and verify RewireTask -> SkipTask soft-dep failure rollback too!
 	ls.mu.Lock()
-	ls.state.NexumPlanHead = savedPlanHead
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = savedPlanHead })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.RewireTask(RewireTaskRequest{
@@ -931,8 +930,8 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 	noErr(t, err, "RewireTask after head restored")
 
 	ls.mu.Lock()
-	savedAfterRewire := ls.state.NexumPlanHead
-	ls.state.NexumPlanHead = "corrupted-head-on-soft-skip"
+	savedAfterRewire := ls.aggregate.NexumPlanHead()
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = "corrupted-head-on-soft-skip" })
 	ls.mu.Unlock()
 	preSoftSkipBoard := f.state().BoardSeq
 
@@ -953,7 +952,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	// Restore valid head -> retries succeed and VerifySwarmProofs passes cleanly!
 	ls.mu.Lock()
-	ls.state.NexumPlanHead = savedAfterRewire
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = savedAfterRewire })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.CancelTask(CancelTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_active", Reason: "clean cancel"})

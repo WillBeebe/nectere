@@ -327,7 +327,7 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 	wantTrue(t, models[0] == "opus-high" && models[1] == "opus-high" && models[2] == "flash-next", "2:1 ratio=%v", models)
 
 	ls1.mu.Lock()
-	ls1.state.Members[va.Name].ReviewsCompleted = VerifierRotationThreshold - 1
+	mutateMemberForTest(ls1, va.Name, func(member *MemberRecord) { member.ReviewsCompleted = VerifierRotationThreshold - 1 })
 	ls1.mu.Unlock()
 	s1.task("c2", "c2", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"x/2.go"} })
 	s1.claim("c2", "cw1")
@@ -402,10 +402,12 @@ func TestMultiSwarmMarkWaitAndStopGuard(t *testing.T) {
 		sub := h.initSwarm(fmt.Sprintf("conv-cap-coord-%d", i), fmt.Sprintf("Cap Root %d", i), "Cap test")
 		lsSub, _ := h.mgr.getLiveShallow(sub.id)
 		lsSub.mu.Lock()
-		lsSub.state.Members[va.Name] = &MemberRecord{
+		members := lsSub.aggregate.Members()
+		members[va.Name] = &MemberRecord{
 			Name: va.Name, Role: RoleVerifier, ConversationID: va.ConversationID, PublicID: va.PublicID,
 			State: MemberStateWaiting, Inherited: true,
 		}
+		lsSub.aggregate.RestoreMembers(members)
 		_, _ = h.mgr.appendBoardLocked(lsSub, BoardEntry{Kind: BoardKindChat, Action: "post", Author: RoleCoordinator, Mentions: []string{va.Name}, Text: "@ver-opus ping"})
 		lsSub.mu.Unlock()
 		h.mgr.addConvMembership(va.ConversationID, ConvMembership{SwarmID: sub.id, MemberName: va.Name, Role: RoleVerifier, Depth: 1})
@@ -431,10 +433,10 @@ func TestWatchdogSkipsDelegatedActiveTask(t *testing.T) {
 	ls0 := s0.live()
 	old := time.Now().UTC().Add(-2 * time.Minute)
 	ls0.mu.Lock()
-	ls0.state.Tasks["t_deleg"].UpdatedAt = old
-	ls0.state.Tasks["t_plain"].UpdatedAt = old
-	ls0.state.Members["w1"].LastActiveAt = old
-	ls0.state.Members["w2"].LastActiveAt = old
+	mutateTaskForTest(ls0, "t_deleg", func(task *TaskRecord) { task.UpdatedAt = old })
+	mutateTaskForTest(ls0, "t_plain", func(task *TaskRecord) { task.UpdatedAt = old })
+	mutateMemberForTest(ls0, "w1", func(member *MemberRecord) { member.LastActiveAt = old })
+	mutateMemberForTest(ls0, "w2", func(member *MemberRecord) { member.LastActiveAt = old })
 	ls0.mu.Unlock()
 
 	_, _, _, stalledActive := h.mgr.collectWatchdogState(45*time.Second, 30*time.Second)
@@ -940,8 +942,10 @@ func TestReportWorkRejectsUnrelatedChildSwarmID(t *testing.T) {
 	forgedRef, err := ls0.artifacts.Put(forgedRaw, "application/json")
 	noErr(t, err, "Put forged rollup")
 	ls0.mu.Lock()
-	ls0.state.Tasks["t1"].ChildSwarmIDs = []string{forgedCID}
-	ls0.state.Tasks["t1"].Artifacts["child_rollup:"+forgedCID] = forgedRef
+	mutateTaskForTest(ls0, "t1", func(task *TaskRecord) {
+		task.ChildSwarmIDs = []string{forgedCID}
+		task.Artifacts["child_rollup:"+forgedCID] = forgedRef
+	})
 	ls0.mu.Unlock()
 
 	_, err = h.mgr.ReportWork(ReportWorkRequest{SwarmID: s0.id, CallerConvID: w1.ConversationID, TaskName: "t1", Content: "forged"})
@@ -968,7 +972,7 @@ func TestLineageHardeningGlobEnvelopeRootKeyAndDepth1Grant(t *testing.T) {
 	s0.claim("t_raw_glob", "w2")
 	ls0 := s0.live()
 	ls0.mu.Lock()
-	ls0.state.Tasks["t_raw_glob"].OwnedPaths = []string{"mod/sub/*_test.go"}
+	mutateTaskForTest(ls0, "t_raw_glob", func(task *TaskRecord) { task.OwnedPaths = []string{"mod/sub/*_test.go"} })
 	ls0.mu.Unlock()
 
 	_, err := h.mgr.InitSwarm(h.ctx, InitSwarmRequest{
@@ -1068,11 +1072,11 @@ func TestVerifySwarmTreePrunedUnclaimedChildRollup(t *testing.T) {
 	wantErr(t, verifyRollupGoalPlanCoverage(plan1, &ChildSwarmProofRollup{ChildStatus: SwarmStatusCompleted}))
 
 	ls1.mu.Lock()
-	ls1.state.Status = SwarmStatusCompleted
+	mutateMetadataForTest(ls1, func(st *SwarmSnapshot) { st.Status = SwarmStatusCompleted })
 	ls1.mu.Unlock()
 	mismatchRep, err := h.mgr.VerifySwarmTree(s0.id, false)
 	ls1.mu.Lock()
-	ls1.state.Status = SwarmStatusPruned
+	mutateMetadataForTest(ls1, func(st *SwarmSnapshot) { st.Status = SwarmStatusPruned })
 	ls1.mu.Unlock()
 	wantTrue(t, err != nil || !mismatchRep.AllVerified, "expected fail closed on ChildStatus != snap.Status")
 }

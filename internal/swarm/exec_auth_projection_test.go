@@ -9,6 +9,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
 
 func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
@@ -19,7 +20,7 @@ func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
 	live := f.live()
 	live.mu.Lock()
 	// A fresh issuer must honor the generation saved by an earlier process.
-	live.state.Members["exec-worker"].ExecTokenGeneration = 40
+	editMemberFixtureLocked(live, "exec-worker", func(m *MemberRecord) { m.ExecTokenGeneration = 40 })
 	live.mu.Unlock()
 
 	entered, resume := make(chan struct{}), make(chan struct{})
@@ -90,9 +91,7 @@ func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
 	// Replacement is allowed after the operation boundary. Its new rotation
 	// must bind only the new identity, and no late cleanup may revoke it.
 	live.mu.Lock()
-	replacement := cloneMember(live.state.Members["exec-worker"])
-	replacement.PublicID = "replacement-public-id"
-	live.state.Members["exec-worker"] = replacement
+	replacement := editMemberFixtureLocked(live, "exec-worker", func(m *MemberRecord) { m.PublicID = "replacement-public-id" })
 	live.mu.Unlock()
 	newIdentity, err := h.mgr.RotateExecToken(f.id, "exec-worker", time.Hour)
 	noErr(t, err, "rotate replacement identity")
@@ -103,4 +102,23 @@ func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
 	if newClaims.PublicID != replacement.PublicID || newClaims.Generation != 43 {
 		t.Fatal("replacement received stale identity or generation")
 	}
+}
+
+func TestRotateExecTokenRejectsOldEnrollmentBeforeMint(t *testing.T) {
+	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	f := h.initSwarm("coord-exec-stale-enrollment", "token identity", "reject stale identity before issuer mutation")
+	mem := f.spawn("exec-worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
+	before, ok := h.mgr.ExecAuthEnvelope(f.id, mem.Name)
+	wantTrue(t, ok, "initial token")
+	observed := lifecycle.ObserveEnrollment(mem)
+	live := f.live()
+	live.mu.Lock()
+	editMemberFixtureLocked(live, mem.Name, func(current *MemberRecord) { current.PublicID = "new-public-key" })
+	live.mu.Unlock()
+	_, err := h.mgr.rotateExecTokenForEnrollment(f.id, mem.Name, time.Hour, observed)
+	wantErr(t, err)
+	after, ok := h.mgr.ExecAuthEnvelope(f.id, mem.Name)
+	wantTrue(t, ok && after.ExecToken == before.ExecToken, "rejected stale rotation changed issuer cache")
+	_, err = h.mgr.ExecAuthIssuer().Verify(before.ExecToken)
+	noErr(t, err, "rejected stale rotation revoked prior credential")
 }

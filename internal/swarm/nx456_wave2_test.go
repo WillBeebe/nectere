@@ -528,7 +528,7 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.state.SteeringDirectives[0].Content = "TAMPERED PAYLOAD"
+	live.aggregate.SteeringDirectives()[0].Content = "TAMPERED PAYLOAD"
 	live.mu.Unlock()
 
 	listRes, err := mgr.Steer(SteerRequest{SwarmID: sid, CallerConvID: coordConv, Action: "list"})
@@ -790,8 +790,8 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 	}
 	// Mutate OwnedPaths on t_bad_path directly to exercise BOTH swarm path_envelope AND NX-5 SubLease fail-closed checks.
 	s1Live.mu.Lock()
-	s1Live.state.Tasks["t_bad_path"].OwnedPaths = []string{"internal/other/escape.go"}
-	_, _, subPathErr := buildTaskSubLeaseForClaim(s1Live.state, s1Live.state.Tasks["t_bad_path"])
+	mutateTaskForTest(s1Live, "t_bad_path", func(task *TaskRecord) { task.OwnedPaths = []string{"internal/other/escape.go"} })
+	_, _, subPathErr := buildTaskSubLeaseForClaim(s1Live.snapshotLocked(), s1Live.aggregate.Task("t_bad_path"))
 	s1Live.mu.Unlock()
 	if subPathErr == nil || !errors.Is(subPathErr, nex.ErrSubLease) {
 		t.Fatalf("expected ErrSubLease from buildTaskSubLeaseForClaim on path escape, got %v", subPathErr)
@@ -1516,21 +1516,21 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	}
 	live.mu.Lock()
 	tReady := baseTime
-	live.state.Tasks["lane_a_stale"].FirstReadyAt = &tReady
-	live.state.Tasks["lane_a_stale2"].FirstReadyAt = &tReady
-	live.state.Members["w-gen"].State = MemberStateWaiting
-	live.state.Members["w-b"].State = MemberStateWaiting
+	mutateTaskForTest(live, "lane_a_stale", func(task *TaskRecord) { task.FirstReadyAt = &tReady })
+	mutateTaskForTest(live, "lane_a_stale2", func(task *TaskRecord) { task.FirstReadyAt = &tReady })
+	mutateMemberForTest(live, "w-gen", func(member *MemberRecord) { member.State = MemberStateWaiting })
+	mutateMemberForTest(live, "w-b", func(member *MemberRecord) { member.State = MemberStateWaiting })
 	live.mu.Unlock()
 	_ = wA
 
 	// 1. At baseTime + 10s (< 30s): prefix pool is protected — neither generalist nor lane_b can steal!
 	clockNano.Store(baseTime.Add(10 * time.Second).UnixNano())
 	live.mu.Lock()
-	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.aggregate.Member("w-gen")); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected w-gen NOT to steal lane_a_stale at +10s (<30s), got %s", got.Name)
 	}
-	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-b"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.aggregate.Member("w-b")); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected w-b NOT to steal lane_a_stale at +10s (<30s), got %s", got.Name)
 	}
@@ -1549,7 +1549,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	clockNano.Store(baseTime.Add(35 * time.Second).UnixNano())
 
 	live.mu.Lock()
-	candGen := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"])
+	candGen := mgr.findAutoDispatchTaskForWorkerLocked(live, live.aggregate.Member("w-gen"))
 	live.mu.Unlock()
 	if candGen == nil || candGen.Name != "lane_a_stale" {
 		t.Fatalf("expected findAutoDispatchTaskForWorkerLocked(w-gen) to find lane_a_stale at +35s, got %+v", candGen)
@@ -1558,10 +1558,10 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	// autoDispatchUnlockedLocked dispatches lane_a_stale to idle generalist w-gen (and lane_a_stale2 to w-b)!
 	live.mu.Lock()
 	_ = mgr.autoDispatchUnlockedLocked(live, false)
-	t1Assignee := live.state.Tasks["lane_a_stale"].Assignee
-	t2Assignee := live.state.Tasks["lane_a_stale2"].Assignee
-	wbState := live.state.Members["w-b"].State
-	t2Status := live.state.Tasks["lane_a_stale2"].Status
+	t1Assignee := live.aggregate.Task("lane_a_stale").Assignee
+	t2Assignee := live.aggregate.Task("lane_a_stale2").Assignee
+	wbState := live.aggregate.Member("w-b").State
+	t2Status := live.aggregate.Task("lane_a_stale2").Status
 	live.mu.Unlock()
 	if t1Assignee != "w-gen" {
 		t.Fatalf("expected autoDispatchUnlockedLocked to dispatch stale lane_a_stale to generalist w-gen first, got %q", t1Assignee)
@@ -1577,7 +1577,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.state.Tasks["lane_a_stale3"].FirstReadyAt = &tReady
+	mutateTaskForTest(live, "lane_a_stale3", func(task *TaskRecord) { task.FirstReadyAt = &tReady })
 	live.mu.Unlock()
 
 	cnrSteal, err := mgr.ClaimNextReady(ClaimTaskRequest{
@@ -1594,10 +1594,10 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.state.AllowPrefixStealAfterSec = 0
-	live.state.Tasks["lane_a_protected"].FirstReadyAt = &tReady
+	mutateMetadataForTest(live, func(st *SwarmSnapshot) { st.AllowPrefixStealAfterSec = 0 })
+	mutateTaskForTest(live, "lane_a_protected", func(task *TaskRecord) { task.FirstReadyAt = &tReady })
 	clockNano.Store(baseTime.Add(10 * time.Hour).UnixNano())
-	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.aggregate.Member("w-gen")); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected disabled AllowPrefixStealAfterSec=0 NEVER to steal, got %s", got.Name)
 	}

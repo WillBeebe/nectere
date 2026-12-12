@@ -348,14 +348,14 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	age := func(taskName, workerName, childID string) {
 		lsParent, _ := h.mgr.getLiveShallow(root.id)
 		lsParent.mu.Lock()
-		lsParent.state.Tasks[taskName].UpdatedAt = old
-		lsParent.state.Members[workerName].LastActiveAt = old
+		mutateTaskForTest(lsParent, taskName, func(task *TaskRecord) { task.UpdatedAt = old })
+		mutateMemberForTest(lsParent, workerName, func(member *MemberRecord) { member.LastActiveAt = old })
 		lsParent.mu.Unlock()
 		if lsChild, err := h.mgr.getLiveShallow(childID); err == nil && lsChild != nil {
 			lsChild.mu.Lock()
-			lsChild.state.UpdatedAt = old
-			if cm := lsChild.state.Members[RoleCoordinator]; cm != nil {
-				cm.LastActiveAt = old
+			mutateMetadataForTest(lsChild, func(st *SwarmSnapshot) { st.UpdatedAt = old })
+			if cm := lsChild.aggregate.Member(RoleCoordinator); cm != nil {
+				mutateMemberForTest(lsChild, RoleCoordinator, func(m *MemberRecord) { m.LastActiveAt = old })
 			}
 			lsChild.mu.Unlock()
 		}
@@ -388,7 +388,7 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	lsRoot, err := h.mgr.getLiveShallow(root.id)
 	noErr(t, err, "lsRoot")
 	lsRoot.mu.Lock()
-	lsRoot.state.Tasks["t_remote"].DelegatedChildSwarmID = "swm-remote-child-active-only"
+	mutateTaskForTest(lsRoot, "t_remote", func(task *TaskRecord) { task.DelegatedChildSwarmID = "swm-remote-child-active-only" })
 	lsRoot.treeTracker.RegisterSwarm("swm-remote-child-active-only", root.id, nil, true, old)
 	lsRoot.mu.Unlock()
 	h.ls.setStatus(wRemote.ConversationID, "CASCADE_RUN_STATUS_IDLE")

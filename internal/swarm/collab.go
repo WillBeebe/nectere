@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
 	"log"
 	"slices"
 	"strings"
@@ -60,11 +61,11 @@ func defaultMemberSubscriptions(extra ...string) []string {
 func normalizeSubscriptions(in []string) []string { return collaboration.NormalizeSubscriptions(in) }
 
 func (ls *liveSwarm) memberSubscribedLocked(mem *MemberRecord, channel string) bool {
-	return collaboration.MemberSubscribed(mem, channel)
+	return boardpolicy.MemberSubscribed(mem, channel)
 }
 
 func (ls *liveSwarm) addMemberSubscriptionsLocked(mem *MemberRecord, channels ...string) bool {
-	changed := collaboration.AddSubscriptions(mem, channels...)
+	changed := ls.aggregate.AddSubscriptions(mem.Name, channels...)
 	if changed {
 		ls.dirtySet.MarkMember(mem.Name)
 	}
@@ -79,7 +80,7 @@ func (ls *liveSwarm) syncTaskSubscriptionsOnClaimLocked(rec *TaskRecord, assigne
 	if ls == nil {
 		return
 	}
-	for _, name := range collaboration.SyncTaskSubscriptions(ls.state, rec, assignee, witnesses) {
+	for _, name := range ls.aggregate.SyncClaimSubscriptions(rec, assignee, witnesses) {
 		ls.dirtySet.MarkMember(name)
 	}
 }
@@ -88,7 +89,7 @@ func (ls *liveSwarm) pruneTaskSubscriptionsLocked(taskName string) {
 	if ls == nil {
 		return
 	}
-	for _, name := range collaboration.PruneTaskSubscriptions(ls.state, taskName) {
+	for _, name := range ls.aggregate.PruneTaskSubscriptions(taskName) {
 		ls.dirtySet.MarkMember(name)
 	}
 }
@@ -101,25 +102,25 @@ func (m *Manager) SubscribeChannels(swarmID, callerConvID string, channels []str
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	mem := ls.state.Members[caller]
+	mem := ls.aggregate.Member(caller)
 	if mem == nil || mem.State == MemberStateKilled {
 		return nil, fmt.Errorf("member @%s is not active", caller)
 	}
 	if ls.addMemberSubscriptionsLocked(mem, channels...) {
 		_ = ls.flushDirtyLocked()
 	}
-	return cloneMember(mem), nil
+	return ls.aggregate.Member(caller), nil
 }
 
 func (ls *liveSwarm) isEntryRelevantLocked(mem *MemberRecord, e BoardEntry) bool {
-	return collaboration.EntryRelevant(ls.state, mem, e, ls.aggregate.Accords().Voters(e.AccordGateID))
+	return ls.aggregate.RelevantToMember(mem, e)
 }
 
 func (ls *liveSwarm) advanceRelevantBoardSeqLocked(e BoardEntry) bool {
 	if ls == nil {
 		return false
 	}
-	changed := collaboration.AdvanceRelevantBoardSeq(ls.state, e, ls.aggregate.Accords().Voters(e.AccordGateID))
+	changed := ls.aggregate.AdvanceRelevantBoardSeq(e)
 	for _, name := range changed {
 		ls.dirtySet.MarkMember(name)
 	}
@@ -182,14 +183,14 @@ func (ls *liveSwarm) resolveThreadTTLLocked(threadID string, reqTTL *int, explic
 	return d.ResolveThreadTTL(threadID, reqTTL, explicitSilent, intent, prev, exists)
 }
 
-func (_manager *Manager) allowPeerWakeLocked(ls *liveSwarm, sender, recipient string, now time.Time) bool {
+func (m *Manager) allowPeerWakeLocked(ls *liveSwarm, sender, recipient string, now time.Time) bool {
 	capCount, window := defaultPeerWakeCap, defaultPeerWakeWindow
-	if _manager != nil {
-		if _manager.peerWakeCap > 0 {
-			capCount = _manager.peerWakeCap
+	if m != nil {
+		if m.peerWakeCap > 0 {
+			capCount = m.peerWakeCap
 		}
-		if _manager.peerWakeWindow > 0 {
-			window = _manager.peerWakeWindow
+		if m.peerWakeWindow > 0 {
+			window = m.peerWakeWindow
 		}
 	}
 	return ls.discussionLocked().AllowPeerWake(sender, recipient, now, capCount, window)
@@ -222,14 +223,14 @@ type ResolvedContextRef struct {
 }
 
 func (ls *liveSwarm) resolveContextRefsLocked(rec *TaskRecord) []ResolvedContextRef {
-	if ls == nil || ls.state == nil || rec == nil || len(rec.ContextRefs) == 0 {
+	if ls == nil || !ls.aggregate.Hydrated() || rec == nil || len(rec.ContextRefs) == 0 {
 		return nil
 	}
 	out := make([]ResolvedContextRef, 0, len(rec.ContextRefs))
 	for _, cr := range rec.ContextRefs {
 		item := ResolvedContextRef{TaskName: cr.TaskName, Slot: cr.Slot, BlackboardID: cr.BlackboardID, Note: cr.Note}
 		if cr.TaskName != "" {
-			if up := ls.state.Tasks[cr.TaskName]; up != nil {
+			if up := ls.aggregate.Task(cr.TaskName); up != nil {
 				item.Status = up.Status
 				var dig, slot string
 				var ok bool
@@ -295,7 +296,7 @@ func (m *Manager) ResolveTaskContextRefs(swarmID, taskName string) ([]ResolvedCo
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	rec := ls.state.Tasks[sanitizeName(taskName)]
+	rec := ls.aggregate.Task(sanitizeName(taskName))
 	if rec == nil {
 		return nil, fmt.Errorf("task %q not found", taskName)
 	}
@@ -316,13 +317,13 @@ func (m *Manager) memberHasOtherInFlightWork(convID, excludeSwarmID, excludeTask
 			continue
 		}
 		ls.mu.RLock()
-		busy := ls.state.Status == SwarmStatusActive &&
-			ls.state.Members[cm.MemberName] != nil && ls.state.Members[cm.MemberName].State != MemberStateKilled &&
-			slices.ContainsFunc(ls.state.TaskOrder, func(tn string) bool {
+		busy := ls.aggregate.Status() == SwarmStatusActive &&
+			ls.aggregate.Member(cm.MemberName) != nil && ls.aggregate.Member(cm.MemberName).State != MemberStateKilled &&
+			slices.ContainsFunc(ls.aggregate.TaskOrder(), func(tn string) bool {
 				if cm.SwarmID == excludeSwarmID && tn == excludeTaskName {
 					return false
 				}
-				t := ls.state.Tasks[tn]
+				t := ls.aggregate.Task(tn)
 				if t == nil {
 					return false
 				}
@@ -479,10 +480,7 @@ func (m *Manager) SetRemoteParentPeer(swarmID, peer string) error {
 		return err
 	}
 	ls.mu.Lock()
-	if ls.state.Lineage == nil {
-		ls.state.Lineage = &SwarmLineage{RootSwarmID: ls.state.SwarmID, Depth: ls.depth}
-	}
-	ls.state.Lineage.RemoteParentPeer = strings.TrimSpace(peer)
+	ls.aggregate.SetRemoteParent(strings.TrimSpace(peer), ls.depth)
 	ls.dirtySet.MarkMeta()
 	err = ls.flushDirtyLocked()
 	ls.mu.Unlock()
@@ -502,17 +500,17 @@ func normalizeBlackboardKindStatus(kind, status string) (string, string, error) 
 }
 
 func hasActiveChildLeaseLocked(parentLS *liveSwarm, childSwarmID, parentTaskName string) bool {
-	if parentLS.state.Status != SwarmStatusActive {
+	if parentLS.aggregate.Status() != SwarmStatusActive {
 		return false
 	}
 	matches := func(pt *TaskRecord) bool {
 		return pt != nil && pt.Status == TaskStatusActive &&
 			(pt.DelegatedChildSwarmID == childSwarmID || slices.Contains(pt.ChildSwarmIDs, childSwarmID))
 	}
-	if parentTaskName != "" && matches(parentLS.state.Tasks[parentTaskName]) {
+	if parentTaskName != "" && matches(parentLS.aggregate.Task(parentTaskName)) {
 		return true
 	}
-	for _, pt := range parentLS.state.Tasks {
+	for _, pt := range parentLS.aggregate.Tasks() {
 		if matches(pt) {
 			return true
 		}
@@ -566,10 +564,10 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 	}
 
 	ls.mu.RLock()
-	swarmID, depth, tracker := ls.state.SwarmID, ls.depth, ls.treeTracker
+	swarmID, depth, tracker := ls.aggregate.SwarmID(), ls.depth, ls.treeTracker
 	var parentSwarmID, parentTaskName, remoteParentPeer string
-	if ls.state.Lineage != nil {
-		parentSwarmID, parentTaskName, remoteParentPeer = ls.state.Lineage.ParentSwarmID, ls.state.Lineage.ParentTaskName, ls.state.Lineage.RemoteParentPeer
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID, parentTaskName, remoteParentPeer = ls.aggregate.Lineage().ParentSwarmID, ls.aggregate.Lineage().ParentTaskName, ls.aggregate.Lineage().RemoteParentPeer
 	}
 	ls.mu.RUnlock()
 
@@ -696,12 +694,12 @@ func (m *Manager) QueryBlackboard(req QueryBlackboardRequest) ([]BlackboardEntry
 	ls.mu.RLock()
 	depth := ls.depth
 	parentSwarmID := ""
-	if ls.state.Lineage != nil {
-		parentSwarmID = ls.state.Lineage.ParentSwarmID
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID = ls.aggregate.Lineage().ParentSwarmID
 	}
-	wsURIs := slices.Clone(ls.state.WorkspaceURIs)
+	wsURIs := slices.Clone(ls.aggregate.WorkspaceURIs())
 	var seeded []BlackboardEntry
-	for _, e := range ls.state.SeededBlackboard {
+	for _, e := range ls.aggregate.SeededBlackboard() {
 		seeded = append(seeded, cloneBlackboardEntry(e))
 	}
 	ls.mu.RUnlock()
@@ -739,8 +737,8 @@ func (m *Manager) collectBlackboardLayers(swarmID, parentSwarmID string, ownBB *
 			ancestorSwarms = append(ancestorSwarms, ancLS)
 			ancLS.mu.RLock()
 			curParent = ""
-			if ancLS.state.Lineage != nil {
-				curParent = ancLS.state.Lineage.ParentSwarmID
+			if ancLS.aggregate.Lineage() != nil {
+				curParent = ancLS.aggregate.Lineage().ParentSwarmID
 			}
 			ancLS.mu.RUnlock()
 		}
@@ -820,8 +818,7 @@ func (m *Manager) SeedBlackboardSnapshot(swarmID string, entries []BlackboardEnt
 		cloned = append(cloned, cp)
 	}
 	ls.mu.Lock()
-	ls.state.SeededBlackboard = cloned
-	ls.state.UpdatedAt = m.nowForLineage().UTC()
+	ls.aggregate.SeedBlackboard(cloned, m.nowForLineage().UTC())
 	ls.dirtySet.MarkMeta()
 	err = ls.flushDirtyLocked()
 	ls.mu.Unlock()
@@ -899,9 +896,9 @@ func (m *Manager) TaskArtifactDigestWithDiagnostic(swarmID, taskName, slot strin
 	}
 	defer ls.mu.Unlock()
 
-	t := ls.state.Tasks[cleanTask]
+	t := ls.aggregate.Task(cleanTask)
 	if t == nil {
-		t = ls.state.Tasks[strings.TrimSpace(taskName)]
+		t = ls.aggregate.Task(strings.TrimSpace(taskName))
 	}
 	if t == nil {
 		return "", "", fmt.Errorf("no reported artifact found for task %q in swarm %q (task_status=not_found)", taskName, swarmID)

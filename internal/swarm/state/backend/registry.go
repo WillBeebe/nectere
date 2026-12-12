@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,7 @@ type Registry struct {
 
 // Residency is a narrow store handle. Its descriptor is immutable after
 // registration. Activity is a read-only monotonic clock projection supplied by
-// RootResources; it conveys no access to mutable swarm records.
+// the aggregate; it conveys no access to mutable swarm records.
 type Residency struct {
 	registry                     *Registry
 	swarmID                      string
@@ -80,15 +81,24 @@ func cloneResidencyOptions(opts ShardedGoalStoreOptions) ShardedGoalStoreOptions
 	}
 	return opts
 }
-func (r *Registry) Register(desc ResidencyDescriptor, idle bool, activity *atomic.Int64) *Residency {
+func (r *Registry) Register(desc ResidencyDescriptor, idle bool, activity *atomic.Int64) (*Residency, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closing.Load() {
+		return nil, ErrRegistryClosed
+	}
+	if desc.SwarmID == "" {
+		return nil, errors.New("empty residency swarm ID")
+	}
 	if existing := r.entries[desc.SwarmID]; existing != nil {
-		return existing
+		if existing.depth != desc.Depth || !reflect.DeepEqual(existing.options, desc.Options) || existing.activity != activity {
+			return nil, fmt.Errorf("store residency descriptor changed for %q", desc.SwarmID)
+		}
+		return existing, nil
 	}
 	e := &Residency{registry: r, swarmID: desc.SwarmID, depth: desc.Depth, options: cloneResidencyOptions(desc.Options), activity: activity, releaseOnIdle: idle}
 	r.entries[desc.SwarmID] = e
-	return e
+	return e, nil
 }
 func (r *Registry) PerSwarmCacheBytes() int64 { return r.nexumCacheBytesPerSwarm.Load() }
 func (r *Registry) SetCachePolicy(perSwarm, total int64, clock func() time.Time) {
@@ -99,11 +109,6 @@ func (r *Registry) SetCachePolicy(perSwarm, total int64, clock func() time.Time)
 	if clock != nil {
 		r.cacheClockNow = clock
 	}
-}
-func (r *Registry) SetLastCacheTrim(at time.Time) {
-	r.rebalanceMu.Lock()
-	r.lastCacheTrimAt = at
-	r.rebalanceMu.Unlock()
 }
 func (r *Registry) snapshotResidencies() []*Residency {
 	r.mu.Lock()

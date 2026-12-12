@@ -80,10 +80,10 @@ func (b workspaceBridge) TouchMember(swarm, member, expectedConversationID, expe
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.state == nil || ls.state.Status != SwarmStatusActive || !ls.active.Load() {
+	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || !ls.active.Load() {
 		return false
 	}
-	return lifecycle.ApplyMemberActivity(ls.state, lifecycle.MemberActivityCommand{Member: lifecycle.MemberIdentity{Name: member, ConversationID: expectedConversationID, PublicID: expectedPublicID}, Now: now})
+	return ls.aggregate.ApplyMemberActivity(lifecycle.MemberActivityCommand{Member: lifecycle.MemberIdentity{Name: member, ConversationID: expectedConversationID, PublicID: expectedPublicID}, Now: now})
 }
 
 func (b workspaceBridge) DeliverSolo(w workspace.WakeIntent) {

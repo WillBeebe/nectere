@@ -1,0 +1,200 @@
+// Package boardpolicy computes channel subscriptions and board relevance from domain records.
+package boardpolicy
+
+import (
+	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"slices"
+	"strings"
+)
+
+const (
+	DefaultChannelContracts = "contracts"
+	DefaultChannelHazards   = "hazards"
+)
+
+func NormalizeChannelName(raw string) string {
+	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "#")
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == ':' || r == '.' || r == '/' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-:/")
+	if len(out) > 96 {
+		return out[:96]
+	}
+	return out
+}
+
+func EntryChannel(e model.BoardEntry) string {
+	if ch := NormalizeChannelName(e.Channel); ch != "" {
+		return ch
+	}
+	return NormalizeChannelName(e.Meta["channel"])
+}
+
+func IsSilentEntry(e model.BoardEntry) bool { return e.Meta != nil && e.Meta["silent"] == "true" }
+
+func DefaultMemberSubscriptions(extra ...string) []string {
+	return NormalizeSubscriptions(append([]string{DefaultChannelContracts, DefaultChannelHazards}, extra...))
+}
+
+func NormalizeSubscriptions(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		if norm := NormalizeChannelName(s); norm != "" {
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+	}
+	return out
+}
+
+func IsTerminalTaskStatus(status string) bool {
+	return status == model.TaskStatusAccepted || status == model.TaskStatusIncomplete || status == model.TaskStatusBlocked
+}
+
+func TaskRefsName(t *model.TaskRecord, target string) bool {
+	return slices.ContainsFunc(t.PendingDeps, func(d model.PendingTaskDep) bool { return d.TaskName == target }) ||
+		slices.ContainsFunc(t.ContextRefs, func(c model.ContextRef) bool { return c.TaskName == target })
+}
+func MemberSubscribed(mem *model.MemberRecord, ch string) bool {
+	if mem == nil {
+		return false
+	}
+	ch = NormalizeChannelName(ch)
+	return ch != "" && (ch == DefaultChannelContracts || ch == DefaultChannelHazards || slices.ContainsFunc(mem.Subscriptions, func(s string) bool { return NormalizeChannelName(s) == ch }))
+}
+
+// AddSubscriptions applies a command while the caller holds the aggregate lock.
+func AddSubscriptions(mem *model.MemberRecord, channels ...string) bool {
+	if mem == nil {
+		return false
+	}
+	norm := NormalizeSubscriptions(append(append([]string{DefaultChannelContracts, DefaultChannelHazards}, mem.Subscriptions...), channels...))
+	if slices.Equal(mem.Subscriptions, norm) {
+		return false
+	}
+	mem.Subscriptions = norm
+	return true
+}
+
+func SyncTaskSubscriptions(st *model.SwarmSnapshot, rec *model.TaskRecord, assignee string, witnesses []string) (changed []string) {
+	if rec == nil || st == nil {
+		return
+	}
+	taskCh, witnessCh := "task:"+rec.Name, "witness:"+rec.Name
+	if am := st.Members[assignee]; am != nil && am.State != model.MemberStateKilled {
+		chs := []string{taskCh}
+		for _, dep := range rec.PendingDeps {
+			if dep.TaskName != "" {
+				chs = append(chs, "task:"+dep.TaskName)
+			}
+		}
+		for _, cr := range rec.ContextRefs {
+			if cr.TaskName != "" {
+				chs = append(chs, "task:"+cr.TaskName)
+			}
+		}
+		if AddSubscriptions(am, chs...) {
+			changed = append(changed, am.Name)
+		}
+	}
+	for _, wn := range witnesses {
+		if wm := st.Members[wn]; wm != nil && wm.State != model.MemberStateKilled {
+			if AddSubscriptions(wm, taskCh, witnessCh) {
+				changed = append(changed, wm.Name)
+			}
+		}
+	}
+
+	return
+}
+func PruneTaskSubscriptions(st *model.SwarmSnapshot, taskName string) (changed []string) {
+	if st == nil || taskName == "" {
+		return
+	}
+	taskCh, witnessCh := "task:"+taskName, "witness:"+taskName
+	stillTask, stillWit := make(map[string]bool), make(map[string]bool)
+	for _, t := range st.Tasks {
+		if t == nil || IsTerminalTaskStatus(t.Status) {
+			continue
+		}
+		if t.Name == taskName {
+			if t.Assignee != "" {
+				stillTask[t.Assignee] = true
+			}
+			for _, wn := range t.RequiredWitnesses {
+				stillTask[wn], stillWit[wn] = true, true
+			}
+		} else if TaskRefsName(t, taskName) && t.Assignee != "" {
+			stillTask[t.Assignee] = true
+		}
+	}
+	for _, mem := range st.Members {
+		if mem == nil || len(mem.Subscriptions) == 0 {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(mem.Subscriptions), func(sub string) bool {
+			norm := NormalizeChannelName(sub)
+			return (norm == taskCh && !stillTask[mem.Name]) || (norm == witnessCh && !stillWit[mem.Name])
+		})
+		if len(kept) != len(mem.Subscriptions) {
+			mem.Subscriptions = kept
+			changed = append(changed, mem.Name)
+		}
+	}
+
+	return
+}
+func EntryRelevant(st *model.SwarmSnapshot, mem *model.MemberRecord, e model.BoardEntry, gateVoters []string) bool {
+	if mem == nil || mem.State == model.MemberStateKilled || e.Author == mem.Name {
+		return false
+	}
+	ch := EntryChannel(e)
+	if IsSilentEntry(e) {
+		return ch != "" && MemberSubscribed(mem, ch)
+	}
+	if mem.Name == model.RoleCoordinator || slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all") ||
+		(ch != "" && MemberSubscribed(mem, ch)) {
+		return true
+	}
+	if e.TaskName != "" {
+		if t := st.Tasks[e.TaskName]; t != nil && (t.Assignee == mem.Name || slices.Contains(t.RequiredWitnesses, mem.Name)) {
+			return true
+		}
+		for _, t := range st.Tasks {
+			if t != nil && !IsTerminalTaskStatus(t.Status) &&
+				(t.Assignee == mem.Name || slices.Contains(t.RequiredWitnesses, mem.Name)) && TaskRefsName(t, e.TaskName) {
+				return true
+			}
+		}
+	}
+	return e.AccordGateID != "" && slices.Contains(gateVoters, mem.Name)
+}
+func AdvanceRelevantBoardSeq(st *model.SwarmSnapshot, e model.BoardEntry, gateVoters []string) (changed []string) {
+	if st == nil || e.Seq == 0 {
+		return
+	}
+
+	for _, mem := range st.Members {
+		if mem != nil && mem.State != model.MemberStateKilled && EntryRelevant(st, mem, e, gateVoters) && e.Seq > mem.RelevantBoardSeq {
+			mem.RelevantBoardSeq = e.Seq
+			changed = append(changed, mem.Name)
+
+		}
+	}
+	return
+}

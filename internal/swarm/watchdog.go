@@ -220,7 +220,7 @@ func (m *Manager) hasActiveChildSwarmsForWatchdog() bool {
 	m.mu.RUnlock()
 	for _, ls := range active {
 		ls.mu.RLock()
-		isChild := ls.depth > 0 && ls.state != nil && ls.state.Status == SwarmStatusActive
+		isChild := ls.depth > 0 && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive
 		ls.mu.RUnlock()
 		if isChild {
 			return true
@@ -240,9 +240,9 @@ func (w watchdogBridge) lookupStalledComlinkTarget(swarmID, memberName, taskName
 		return convID, "", 0, false, isComlink
 	}
 	ls.mu.RLock()
-	if ls.state != nil {
+	if ls.aggregate.Hydrated() {
 		var lastAct time.Time
-		if mem := ls.state.Members[memberName]; mem != nil {
+		if mem := ls.aggregate.Member(memberName); mem != nil {
 			if convID == "" {
 				convID = strings.TrimSpace(mem.ConversationID)
 			}
@@ -254,7 +254,7 @@ func (w watchdogBridge) lookupStalledComlinkTarget(swarmID, memberName, taskName
 			}
 		}
 		if taskName != "" {
-			if t := ls.state.Tasks[taskName]; t != nil && t.UpdatedAt.After(lastAct) {
+			if t := ls.aggregate.Task(taskName); t != nil && t.UpdatedAt.After(lastAct) {
 				lastAct = t.UpdatedAt
 			}
 		}
@@ -278,13 +278,13 @@ func (w watchdogBridge) prunedChildRemoteTasks(prunedIDs []string) []RemoteTaskC
 			continue
 		}
 		ls.mu.RLock()
-		if ls.state != nil {
-			reason := strings.TrimSpace(ls.state.PruneReason)
+		if ls.aggregate.Hydrated() {
+			reason := strings.TrimSpace(ls.aggregate.PruneReason())
 			if reason == "" {
 				reason = "ttl_expired"
 			}
 			fullReason := "child_swarm_" + reason
-			for _, t := range ls.state.Tasks {
+			for _, t := range ls.aggregate.Tasks() {
 				if t == nil {
 					continue
 				}
@@ -292,7 +292,7 @@ func (w watchdogBridge) prunedChildRemoteTasks(prunedIDs []string) []RemoteTaskC
 				activeAtPrune := t.Status == TaskStatusActive || (prunedIncomplete && t.ReportedAt == nil)
 				reportedAtPrune := t.Status == TaskStatusReported || t.Status == TaskStatusReviewed || (prunedIncomplete && t.ReportedAt != nil)
 				if activeAtPrune {
-					if am := ls.state.Members[t.Assignee]; am != nil && isComlinkConvID(am.ConversationID) {
+					if am := ls.aggregate.Member(t.Assignee); am != nil && isComlinkConvID(am.ConversationID) {
 						reqs = append(reqs, RemoteTaskCancelRequest{
 							SwarmID:    sid,
 							Peer:       strings.TrimSpace(am.ComlinkPeer),
@@ -316,7 +316,7 @@ func (w watchdogBridge) prunedChildRemoteTasks(prunedIDs []string) []RemoteTaskC
 						if alreadyReviewed {
 							continue
 						}
-						if wm := ls.state.Members[wn]; wm != nil && isComlinkConvID(wm.ConversationID) {
+						if wm := ls.aggregate.Member(wn); wm != nil && isComlinkConvID(wm.ConversationID) {
 							reqs = append(reqs, RemoteTaskCancelRequest{
 								SwarmID:    sid,
 								Peer:       strings.TrimSpace(wm.ComlinkPeer),

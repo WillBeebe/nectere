@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -32,8 +33,20 @@ const (
 	accordPromotionHashDomain = "nectere/accord-promote/v1"
 )
 
-func (ls *liveSwarm) lockAccordOperation(gateID string) func() {
-	return v3.DefaultAccordSupport().Acquire(ls.swarmID, gateID)
+// Pin under the aggregate lock before waiting for the per-gate protocol lock.
+// Waiting operations also retain residency; neither lock is held while taking
+// the other. This prevents terminal LRU eviction during off-lock commitment I/O.
+func (m *Manager) lockAccordOperation(ls *liveSwarm, gateID string) (func(), error) {
+	if err := m.lockHydrated(ls); err != nil {
+		return nil, err
+	}
+	lease := ls.aggregate.ReserveAccordOperation()
+	ls.mu.Unlock()
+	releaseProtocol := v3.DefaultAccordSupport().Acquire(ls.swarmID, gateID)
+	var once sync.Once
+	return func() {
+		once.Do(func() { releaseProtocol(); ls.mu.Lock(); ls.aggregate.ReleaseAccordOperation(lease); ls.mu.Unlock() })
+	}, nil
 }
 
 func (ls *liveSwarm) persistAccordDirtyLocked(gateID string) error {
@@ -173,7 +186,7 @@ func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string)
 }
 
 func (m *Manager) loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.AccordSpec, error) {
-	key := accordCacheKey(ls.state.SwarmID, accordID)
+	key := accordCacheKey(ls.aggregate.SwarmID(), accordID)
 	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
 		return cached, nil
 	}
@@ -335,7 +348,10 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		}()
 	}
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	stores, _, releaseStores, sErr := ls.residency.Acquire()
@@ -362,7 +378,7 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		ls.mu.Unlock()
 		return nil, inErr
 	}
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	ls.mu.Unlock()
 	evidenceSlots := inputs.evidenceSlots
 	normEvidenceTasks := inputs.normEvidenceTasks
@@ -600,14 +616,14 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		}
 	}
 	planRev := nex.PlanRevision{
-		GoalID:    ls.state.NexumGoalID,
-		Head:      ls.state.NexumPlanHead,
+		GoalID:    ls.aggregate.NexumGoalID(),
+		Head:      ls.aggregate.NexumPlanHead(),
 		Planner:   coordPub.ID(),
 		RequestID: sanitizeName("add-gate-" + gateID),
 		Gates: []nex.AccordGate{
 			{
 				ID:             gateID,
-				GoalID:         ls.state.NexumGoalID,
+				GoalID:         ls.aggregate.NexumGoalID(),
 				AccordID:       accordID,
 				Purpose:        spec.Purpose,
 				AllowedOptions: allowedOpts,
@@ -619,7 +635,7 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("register AccordGate %q on GoalPlan: %w", gateID, err)
 	}
-	ls.state.NexumPlanHead = newPlanHead
+	ls.aggregate.InstallPlanHead(newPlanHead)
 
 	autoResolve := true
 	if req.AutoResolve != nil {
@@ -665,7 +681,7 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	proposalGuarded := ls.applyAccordProposalPolicyLocked(rec, req, len(normOpts), now)
 	if err := ls.aggregate.Accords().Open(rec); err != nil {
@@ -814,7 +830,7 @@ func resolveAccordQuorumDefaults(
 
 // resolveAccordInputsLocked validates and resolves evidence slots, voters, options,
 // guards, bindings, and mandatory roles for both v2 and v3 Accords. Caller must hold ls.mu.
-func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
+func (m *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 	stores *NexumStores,
 	gateID string,
 	coordPub nex.Public,
@@ -833,7 +849,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			continue
 		}
 		seenEvidence[tn] = true
-		tRec, exists := ls.state.Tasks[tn]
+		tRec, exists := ls.aggregate.LookupTask(tn)
 		if !exists {
 			return nil, fmt.Errorf("evidence task %q not found", tn)
 		}
@@ -850,7 +866,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			out.evidenceSlots = append(out.evidenceSlots, nex.EvidenceSlot{
 				ID:                 tn,
 				Kind:               nex.EvidenceTaskHandoff,
-				GoalID:             ls.state.NexumGoalID,
+				GoalID:             ls.aggregate.NexumGoalID(),
 				TaskID:             tRec.TaskID,
 				ExpectedAuthority:  coordPub.ID(),
 				ExpectedResultHash: nex.Hash(*tRec.Result),
@@ -860,7 +876,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			out.attestHandoffs = append(out.attestHandoffs, attestedHandoffItem{slotID: tn, handoff: ho})
 		} else {
 			if !tRec.PlanRegistered || tRec.TaskID == "" {
-				_ = _manager.tryRegisterTaskInPlanLocked(ls, tRec)
+				_ = m.tryRegisterTaskInPlanLocked(ls, tRec)
 			}
 			if tRec.TaskID == "" {
 				return nil, fmt.Errorf("deferred evidence task %q is not yet anchored in GoalPlan (blocked on upstream dependencies)", tn)
@@ -868,7 +884,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			out.evidenceSlots = append(out.evidenceSlots, nex.EvidenceSlot{
 				ID:                 tn,
 				Kind:               nex.EvidenceTaskHandoff,
-				GoalID:             ls.state.NexumGoalID,
+				GoalID:             ls.aggregate.NexumGoalID(),
 				TaskID:             tRec.TaskID,
 				ExpectedAuthority:  coordPub.ID(),
 				ExpectedResultHash: "",
@@ -905,7 +921,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 		if slices.Contains(out.normVoters, vn) {
 			return nil
 		}
-		mem, exists := ls.state.Members[vn]
+		mem, exists := ls.aggregate.LookupMember(vn)
 		if !exists || mem.State == MemberStateKilled {
 			return fmt.Errorf("voter @%s is not an active swarm member", vn)
 		}
@@ -964,7 +980,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 		if tn == "" || slices.Contains(out.normDeriveTasks, tn) {
 			continue
 		}
-		tRec, exists := ls.state.Tasks[tn]
+		tRec, exists := ls.aggregate.LookupTask(tn)
 		if !exists || tRec == nil {
 			return nil, fmt.Errorf("derive_from_tasks task %q not found", rawTN)
 		}
@@ -987,7 +1003,7 @@ func (_manager *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			if vn == "" || vn == RoleCoordinator || slices.Contains(out.normVoters, vn) {
 				continue
 			}
-			mem, ok := ls.state.Members[vn]
+			mem, ok := ls.aggregate.LookupMember(vn)
 			if !ok || mem == nil || mem.State == MemberStateKilled {
 				continue
 			}
@@ -1094,7 +1110,7 @@ func (ls *liveSwarm) applyAccordProposalPolicyLocked(rec *AccordRecord, req Open
 		ThresholdT:             rec.ThresholdT,
 		ThresholdN:             rec.ThresholdN,
 	}
-	v3.DefaultAccordSupport().StoreProposal(accordCacheKey(ls.state.SwarmID, rec.AccordID), v3.ProposalPolicy{
+	v3.DefaultAccordSupport().StoreProposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID), v3.ProposalPolicy{
 		RequireClose:   requireClose,
 		MinProposals:   req.MinProposals,
 		Deadline:       deadline,
@@ -1106,7 +1122,7 @@ func (ls *liveSwarm) applyAccordProposalPolicyLocked(rec *AccordRecord, req Open
 func (ls *liveSwarm) collectAccordWakeTargetsLocked(voters []string) []accordWakeTarget {
 	var wakes []accordWakeTarget
 	for _, vn := range voters {
-		if vm := ls.state.Members[vn]; vm != nil && vm.State != MemberStateKilled {
+		if vm := ls.aggregate.Member(vn); vm != nil && vm.State != MemberStateKilled {
 			wakes = append(wakes, accordWakeTarget{vn, vm.ConversationID, vm.ModelEnum})
 		}
 	}
@@ -1139,7 +1155,7 @@ func (ls *liveSwarm) resolveV3ThresholdAuthoritiesNamedLocked(raw []string, vote
 			if mn == RoleCoordinator {
 				_, pub, ok, err = ls.vault.Identity(RoleCoordinator)
 			} else {
-				mem := ls.state.Members[mn]
+				mem := ls.aggregate.Member(mn)
 				if mem == nil || mem.State == MemberStateKilled {
 					return nil, nil, fmt.Errorf("threshold authority @%s is not an active swarm member", mn)
 				}
@@ -1200,8 +1216,8 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		ls.mu.Unlock()
 		return nil, inErr
 	}
-	swarmID := ls.state.SwarmID
-	goalID := ls.state.NexumGoalID
+	swarmID := ls.aggregate.SwarmID()
+	goalID := ls.aggregate.NexumGoalID()
 	_, _, minAppCount, minAppW, ballotMode, tieBreak := resolveAccordQuorumDefaults(req, len(inputs.normVoters), inputs.totalWeight, nex.TieBreakDeadlock)
 
 	thresholdEnabled := privacy == BallotPrivacyThresholdPaillier || req.ThresholdEnabled || req.Threshold >= 2 || len(req.ThresholdAuthorities) >= 2 || req.ThresholdPublicBundle != nil
@@ -1339,7 +1355,10 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		v3Req.Threshold = pubBundle.Threshold
 	}
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	v3Mgr := m.V3Accords()
@@ -1393,7 +1412,7 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 	}
 	planRev := nex.PlanRevision{
 		GoalID:    goalID,
-		Head:      ls.state.NexumPlanHead,
+		Head:      ls.aggregate.NexumPlanHead(),
 		Planner:   coordPub.ID(),
 		RequestID: sanitizeName("add-gate-" + gateID),
 		Gates: []nex.AccordGate{
@@ -1411,7 +1430,7 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("register AccordGate %q on GoalPlan: %w", gateID, gErr)
 	}
-	ls.state.NexumPlanHead = newPlanHead
+	ls.aggregate.InstallPlanHead(newPlanHead)
 
 	autoResolve := true
 	if req.AutoResolve != nil {
@@ -1501,7 +1520,7 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	proposalGuarded := ls.applyAccordProposalPolicyLocked(rec, req, len(normOpts), now)
 	if err := ls.aggregate.Accords().Open(rec); err != nil {
@@ -1607,7 +1626,10 @@ func (m *Manager) AttestAccordEvidence(swarmID, callerConvID, gateID, taskName s
 		return nil, errors.New("gate_id and task_name are required")
 	}
 
-	releaseOperation := ls.lockAccordOperation(gID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	ls.mu.RLock()
@@ -1710,12 +1732,12 @@ func (m *Manager) AttestAccordEvidence(swarmID, callerConvID, gateID, taskName s
 // matching taskName, then releases ls.mu so AccordStore.Transact and optional quorum
 // AutoResolve execute under per-accord mutexes without stalling unrelated swarm ops.
 // Caller MUST hold ls.mu on entry; ls.mu is held on return.
-func (_manager *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskName string) ([]string, error) {
+func (m *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskName string) ([]string, error) {
 	tn := sanitizeName(taskName)
 	if tn == "" {
 		return nil, nil
 	}
-	tRec := ls.state.Tasks[tn]
+	tRec := ls.aggregate.Task(tn)
 	taskProtoID := ""
 	if tRec != nil {
 		taskProtoID = strings.ToLower(strings.TrimSpace(tRec.ProtocolID))
@@ -1762,7 +1784,10 @@ func (_manager *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskN
 	var attestedGates []string
 	var firstErr error
 	for _, tg := range targets {
-		releaseOperation := ls.lockAccordOperation(tg.gateID)
+		releaseOperation, operationErr := m.lockAccordOperation(ls, tg.gateID)
+		if operationErr != nil {
+			return attestedGates, operationErr
+		}
 		gateAttested := false
 		for _, sl := range tg.slots {
 			ls.mu.RLock()
@@ -1780,10 +1805,10 @@ func (_manager *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskN
 				var wakes []accordWakeTarget
 				var wakeSeq uint64
 				var wakeReason string
-				applied, wakes, wakeSeq, wakeReason, err = _manager.attestV3AccordEvidenceOffLock(ls, tg.gateID, sl.slotKey)
-				if len(wakes) > 0 && _manager != nil {
+				applied, wakes, wakeSeq, wakeReason, err = m.attestV3AccordEvidenceOffLock(ls, tg.gateID, sl.slotKey)
+				if len(wakes) > 0 && m != nil {
 					swarmID := ls.swarmID
-					waker := _manager.waker
+					waker := m.waker
 					go func() {
 						for _, wp := range wakes {
 							waker.Schedule(swarmID, wp.name, wp.conv, wp.model, wakeSeq, wakeReason)
@@ -1791,9 +1816,9 @@ func (_manager *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskN
 					}()
 				}
 			} else if sl.isTask {
-				applied, err = _manager.attestAccordEvidenceOffLock(ls, tg.gateID, sl.slotKey)
+				applied, err = m.attestAccordEvidenceOffLock(ls, tg.gateID, sl.slotKey)
 			} else {
-				applied, err = _manager.attestProtocolBundleEvidenceOffLock(ls, tg.gateID, sl.slotKey)
+				applied, err = m.attestProtocolBundleEvidenceOffLock(ls, tg.gateID, sl.slotKey)
 			}
 			if err != nil {
 				if firstErr == nil {
@@ -1817,7 +1842,7 @@ func (_manager *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskN
 // attestAccordEvidenceOffLock attests a single finalized task onto an open Accord via
 // AccordStore.Transact completely off ls.mu, then updates state & runs AutoResolve off ls.mu.
 // Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) attestAccordEvidenceOffLock(ls *liveSwarm, gateID, taskName string) (bool, error) {
+func (m *Manager) attestAccordEvidenceOffLock(ls *liveSwarm, gateID, taskName string) (bool, error) {
 	gID := sanitizeName(gateID)
 	tn := sanitizeName(taskName)
 
@@ -1836,7 +1861,7 @@ func (_manager *Manager) attestAccordEvidenceOffLock(ls *liveSwarm, gateID, task
 		ls.mu.RUnlock()
 		return false, fmt.Errorf("task %q is not a declared evidence slot on accord %q", tn, rec.GateID)
 	}
-	tRec, exists := ls.state.Tasks[tn]
+	tRec, exists := ls.aggregate.LookupTask(tn)
 	if !exists || tRec.Result == nil {
 		ls.mu.RUnlock()
 		return false, fmt.Errorf("evidence task %q is not finalized yet", tn)
@@ -1916,8 +1941,8 @@ func (_manager *Manager) attestAccordEvidenceOffLock(ls *liveSwarm, gateID, task
 	cur.UpdatedAt = now
 	cur.GuardStatuses = guards
 	ls.aggregate.Accords().RecordEvidence(gID, cur.Head, cur.Height, cur.GuardStatuses, now)
-	ls.state.UpdatedAt = now
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	ls.aggregate.Touch(now)
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_evidence_attested",
 		Author:       RoleCoordinator,
@@ -1951,7 +1976,7 @@ func (_manager *Manager) attestAccordEvidenceOffLock(ls *liveSwarm, gateID, task
 			allEvidenceReady = !hasPendingDeferredEvidence(spec, txView)
 		}
 		if allEvidenceReady {
-			if err := _manager.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
+			if err := m.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
 				return true, err
 			}
 		}
@@ -1978,7 +2003,10 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	}
 	gateID := sanitizeName(req.GateID)
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	ls.mu.Lock()
@@ -1991,7 +2019,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("@%s is not an authorized proposer/voter on accord %q", caller, gateID)
 	}
-	if callerRec := ls.state.Members[caller]; callerRec == nil || callerRec.State == MemberStateKilled {
+	if callerRec := ls.aggregate.Member(caller); callerRec == nil || callerRec.State == MemberStateKilled {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("proposer @%s is not an active swarm member", caller)
 	}
@@ -2027,7 +2055,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 	}
-	if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(ls.state.SwarmID, rec.AccordID)); ok {
+	if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID)); ok {
 		if pol.Closed {
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
@@ -2045,7 +2073,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("proposer @%s identity missing", caller)
 		}
-		swarmID := ls.state.SwarmID
+		swarmID := ls.aggregate.SwarmID()
 		ls.mu.Unlock()
 
 		v3Rec, prop, pErr := m.V3Accords().ProposeOption(swarmID, gateID, vID, opt, 0)
@@ -2068,7 +2096,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		cur.GuardStatuses = v3GuardStatusesFromFacts(v3Rec.Options, v3Rec.AttestedEvidence)
 		cur.UpdatedAt = now
 		ls.aggregate.Accords().Propose(gateID, cleanSpec, cur.FreezePhase, cur.Head, cur.Height, cur.GuardStatuses, now)
-		ls.state.UpdatedAt = now
+		ls.aggregate.Touch(now)
 		_, _ = m.appendBoardLocked(ls, BoardEntry{
 			Kind:         BoardKindCommitment,
 			Action:       "accord_proposed",
@@ -2118,7 +2146,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	cur.GuardStatuses = guards
 	cur.UpdatedAt = now
 	ls.aggregate.Accords().Propose(gateID, cleanSpec, cur.FreezePhase, cur.Head, cur.Height, cur.GuardStatuses, now)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_proposed",
@@ -2154,7 +2182,10 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 	}
 	gateID := sanitizeName(req.GateID)
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	ls.mu.Lock()
@@ -2181,7 +2212,7 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 			ls.mu.Unlock()
 			return nil, errors.New("coordinator identity missing")
 		}
-		swarmID := ls.state.SwarmID
+		swarmID := ls.aggregate.SwarmID()
 		ls.mu.Unlock()
 		v3Rec, freeze, fErr := m.V3Accords().FreezeProposals(swarmID, gateID, coordID, 0)
 		ls.mu.Lock()
@@ -2213,14 +2244,14 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 			FreezeCommitmentDigest: rec.FreezeCommitmentDigest,
 		}
 	}
-	v3.DefaultAccordSupport().CloseProposal(accordCacheKey(ls.state.SwarmID, rec.AccordID))
+	v3.DefaultAccordSupport().CloseProposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID))
 	if rec.Height < rec.ProposalByHeight {
 		rec.Height = rec.ProposalByHeight
 	}
 	now := time.Now().UTC()
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().CloseProposals(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	var optNames []string
 	for _, o := range rec.Options {
@@ -2242,11 +2273,11 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 	})
 	_ = ls.persistAccordDirtyLocked(gateID)
 	cp := cloneAccord(rec)
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	type wakePair struct{ name, conv, model string }
 	var wakes []wakePair
 	for _, vn := range rec.Voters {
-		if vm := ls.state.Members[vn]; vm != nil && vm.State != MemberStateKilled {
+		if vm := ls.aggregate.Member(vn); vm != nil && vm.State != MemberStateKilled {
 			wakes = append(wakes, wakePair{vn, vm.ConversationID, vm.ModelEnum})
 		}
 	}
@@ -2312,7 +2343,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	}
 
 	// Guard against premature ProposalByHeight closure on AllowProposals Accords.
-	if err := checkProposalWindowBeforeVoteLocked(ls.state.SwarmID, rec); err != nil {
+	if err := checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), rec); err != nil {
 		ls.mu.Unlock()
 		return nil, err
 	}
@@ -2428,7 +2459,10 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 
 	// Acquire per-accord opLock AFTER parallelizable CDS94 encryption so concurrent voters
 	// on the same Accord encrypt simultaneously without serializing on opLock or ls.mu.
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	ls.mu.RLock()
@@ -2726,7 +2760,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordBallots(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	_ = ls.persistAccordDirtyLocked(gateID)
 
 	curPartCount, curPartWeight := countAccordParticipation(rec)
@@ -2737,13 +2771,13 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	shouldAutoResolve := allVoted && rec.AutoResolve && allEvidenceAttested && rec.Phase == nex.AccordPhaseOpen
 
 	cp := cloneAccord(rec)
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	var coordConv, coordModel string
-	if coordMem := ls.state.Members[RoleCoordinator]; coordMem != nil && coordMem.State != MemberStateKilled {
+	if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled {
 		coordConv = coordMem.ConversationID
 		coordModel = coordMem.ModelEnum
 	}
-	seq := ls.state.BoardSeq
+	seq := ls.aggregate.BoardSeq()
 	castBlockingVeto := vetoApplied && spec.Rules.Veto.Mode == nex.VetoBlocking
 	ls.mu.Unlock()
 
@@ -2762,7 +2796,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		if cur := ls.aggregate.Accords().Record(gateID); cur != nil {
 			cp = cloneAccord(cur)
 		}
-		seq = ls.state.BoardSeq
+		seq = ls.aggregate.BoardSeq()
 		ls.mu.RUnlock()
 	}
 
@@ -2946,7 +2980,10 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 	}
 	gateID := sanitizeName(req.GateID)
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	ls.mu.RLock()
@@ -2974,7 +3011,7 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 // resolveAccordOffLock completes Homomorphic/Public Accord resolution, GoalStore
 // persistence, and bound actuation off ls.mu. Caller must hold accordOpLock(gateID)
 // and MUST NOT hold ls.mu.
-func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) error {
+func (m *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason string) error {
 	gID := sanitizeName(gateID)
 	ls.mu.RLock()
 	rec, ok := ls.aggregate.Accords().Lookup(gID)
@@ -2988,14 +3025,14 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 	}
 	if IsV3AccordPrivacy(rec.Privacy) {
 		ls.mu.RUnlock()
-		return _manager.resolveV3AccordOffLock(ls, gID, reason)
+		return m.resolveV3AccordOffLock(ls, gID, reason)
 	}
 	accordID := rec.AccordID
 	privacy := rec.Privacy
 	voteByHeight := rec.VoteByHeight
 	height := rec.Height
 	resolveByHeight := rec.ResolveByHeight
-	goalID := ls.state.NexumGoalID
+	goalID := ls.aggregate.NexumGoalID()
 	ls.mu.RUnlock()
 
 	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
@@ -3106,13 +3143,13 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordRationales(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	// Scan tasks with GateDeps matching rec.GateID: unlock satisfied tasks to unclaimed,
 	// mark terminal gate mismatches blocked, then auto-bypass dead Accord branches with
 	// signed TaskLifecycleReceipts so losing tasks do not linger as waiting_gate/blocked.
-	unlockedTasks, blockedTasks := _manager.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
-	bypassedTasks, bypassCompleteWake := _manager.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
+	unlockedTasks, blockedTasks := m.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
+	bypassedTasks, bypassCompleteWake := m.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
 
 	var (
 		needActuate    bool
@@ -3120,7 +3157,7 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 		fencedActuated bool
 		actuationErr   error
 		recSnapshot    AccordRecord
-		actSwarmID     = ls.state.SwarmID
+		actSwarmID     = ls.aggregate.SwarmID()
 		actGateID      = rec.GateID
 		actAccordID    = rec.AccordID
 		actHead        = rec.Head
@@ -3133,7 +3170,7 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 		if cp := cloneAccord(rec); cp != nil {
 			recSnapshot = *cp
 		}
-		if _manager != nil && _manager.effects != nil && rec.Outcome != nil && rec.Outcome.WinningBinding != nil {
+		if m != nil && m.effects != nil && rec.Outcome != nil && rec.Outcome.WinningBinding != nil {
 			hasEffects = true
 			clonedOutcome := cloneAccordOutcome(rec.Outcome)
 			actWinOpt = clonedOutcome.WinningOptionID
@@ -3145,7 +3182,7 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 		ls.mu.Unlock()
 		if hasEffects {
 			var innerErr error
-			_, fenceErr := _manager.ActuateAccordBindingFenced(context.Background(), AccordBindingActuationRequest{
+			_, fenceErr := m.ActuateAccordBindingFenced(context.Background(), AccordBindingActuationRequest{
 				SwarmID:           actSwarmID,
 				GateID:            actGateID,
 				AccordID:          actAccordID,
@@ -3163,14 +3200,14 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 					}
 				}
 				ls.mu.RUnlock()
-				_, aErr := _manager.actuateDecidedAccordOffLock(ls, actGateID, curSnap, stores, bundle, &verifiedView, head, now)
+				_, aErr := m.actuateDecidedAccordOffLock(ls, actGateID, curSnap, stores, bundle, &verifiedView, head, now)
 				if aErr != nil {
 					innerErr = aErr
 					return fmt.Errorf("%w: %v", adapter.ErrEffectRejected, aErr)
 				}
-				_manager.effects.mu.Lock()
-				defaultFn := _manager.effects.accordActHandler
-				_manager.effects.mu.Unlock()
+				m.effects.mu.Lock()
+				defaultFn := m.effects.accordActHandler
+				m.effects.mu.Unlock()
 				if defaultFn != nil {
 					return defaultFn(fnCtx, act)
 				}
@@ -3183,7 +3220,7 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 				actuationErr = fenceErr
 			}
 		} else {
-			_, actuationErr = _manager.actuateDecidedAccordOffLock(ls, actGateID, recSnapshot, stores, bundle, &verifiedView, head, now)
+			_, actuationErr = m.actuateDecidedAccordOffLock(ls, actGateID, recSnapshot, stores, bundle, &verifiedView, head, now)
 		}
 		ls.mu.Lock()
 		cur, exists := ls.aggregate.Accords().Lookup(gID)
@@ -3201,7 +3238,7 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 	if len(bypassedTasks) > 0 {
 		meta["bypassed_tasks"] = strings.Join(bypassedTasks, ",")
 	}
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_resolved",
 		Author:       RoleCoordinator,
@@ -3212,12 +3249,12 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 		Head:         head,
 		Meta:         meta,
 	})
-	_manager.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
+	m.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
 	_ = ls.persistAccordDirtyLocked(rec.GateID)
 
-	shouldActuateOnResolve := !fencedActuated && rec.Phase == nex.AccordPhaseDecided && rec.Outcome != nil && rec.Outcome.WinningBinding != nil && _manager != nil
+	shouldActuateOnResolve := !fencedActuated && rec.Phase == nex.AccordPhaseDecided && rec.Outcome != nil && rec.Outcome.WinningBinding != nil && m != nil
 	if shouldActuateOnResolve {
-		actSwarmID = ls.state.SwarmID
+		actSwarmID = ls.aggregate.SwarmID()
 		actGateID = rec.GateID
 		actAccordID = rec.AccordID
 		actHead = rec.Head
@@ -3228,14 +3265,14 @@ func (_manager *Manager) resolveAccordOffLock(ls *liveSwarm, gateID, reason stri
 	}
 	ls.mu.Unlock()
 
-	if len(bypassedTasks) > 0 && _manager != nil {
-		_manager.DrainWaitingPathsForSwarms([]string{ls.swarmID})
-		if bypassCompleteWake != nil && _manager.waker != nil {
-			_manager.waker.ScheduleEvent(*bypassCompleteWake)
+	if len(bypassedTasks) > 0 && m != nil {
+		m.DrainWaitingPathsForSwarms([]string{ls.swarmID})
+		if bypassCompleteWake != nil && m.waker != nil {
+			m.waker.ScheduleEvent(*bypassCompleteWake)
 		}
 	}
 	if shouldActuateOnResolve {
-		_manager.actuateResolvedAccordOnResolve(actSwarmID, actGateID, actAccordID, actHead, actWinOpt, actWinCommit, actBinding)
+		m.actuateResolvedAccordOnResolve(actSwarmID, actGateID, actAccordID, actHead, actWinOpt, actWinCommit, actBinding)
 	}
 	if actuationErr != nil {
 		return fmt.Errorf("auto_actuate_binding on Accord %q: %w", actGateID, actuationErr)
@@ -3253,11 +3290,11 @@ func (ls *liveSwarm) accordActorNamesLocked(voters []string) map[string]string {
 	return actorNames
 }
 
-func (_manager *Manager) recordAccordDeadlockAttentionLocked(ls *liveSwarm, rec *AccordRecord, gateRes nex.GateResolution, summary string, now time.Time) {
-	if rec == nil || rec.Phase != nex.AccordPhaseDeadlocked || _manager == nil {
+func (m *Manager) recordAccordDeadlockAttentionLocked(ls *liveSwarm, rec *AccordRecord, gateRes nex.GateResolution, summary string, now time.Time) {
+	if rec == nil || rec.Phase != nex.AccordPhaseDeadlocked || m == nil {
 		return
 	}
-	evID := fmt.Sprintf("accord-deadlock-%s-%d", rec.GateID, ls.state.BoardSeq)
+	evID := fmt.Sprintf("accord-deadlock-%s-%d", rec.GateID, ls.aggregate.BoardSeq())
 	ls.aggregate.AppendAttention(AttentionEvent{
 		ID:        evID,
 		Timestamp: now,
@@ -3268,8 +3305,8 @@ func (_manager *Manager) recordAccordDeadlockAttentionLocked(ls *liveSwarm, rec 
 		Pending:   true,
 	})
 
-	_manager.notifyEscalation(EscalationEvent{
-		SwarmID: ls.state.SwarmID,
+	m.notifyEscalation(EscalationEvent{
+		SwarmID: ls.aggregate.SwarmID(),
 		EventID: evID,
 		Kind:    "accord_deadlocked",
 		GateID:  rec.GateID,
@@ -3281,26 +3318,25 @@ func (_manager *Manager) recordAccordDeadlockAttentionLocked(ls *liveSwarm, rec 
 // reconcileGateDependentTasksLocked evaluates every waiting_gate / unclaimed task that
 // depends on resolvedGateID, transitioning newly satisfied tasks to unclaimed and
 // terminally mismatched tasks to blocked. Caller must hold ls.mu.
-func (_manager *Manager) reconcileGateDependentTasksLocked(ls *liveSwarm, resolvedGateID string, now time.Time) (unlocked []string, blocked []string) {
-	for _, name := range ls.state.TaskOrder {
+func (m *Manager) reconcileGateDependentTasksLocked(ls *liveSwarm, resolvedGateID string, now time.Time) (unlocked []string, blocked []string) {
+	for _, name := range ls.aggregate.TaskOrder() {
 		// A lifecycle command owns its detached task until its commitment has
 		// returned. Do not replace that projection or register a competing plan.
 		if ls.aggregate.TaskOperationToken(name) != 0 {
 			continue
 		}
-		task := ls.state.Tasks[name]
+		task := ls.aggregate.Task(name)
 		decision := ls.aggregate.Accords().EvaluateTask(task, resolvedGateID)
 		if decision == lifecycle.GateUnchanged {
 			continue
 		}
 		if decision == lifecycle.GateReady && !task.PlanRegistered {
-			_ = _manager.tryRegisterTaskInPlanLocked(ls, task)
+			_ = m.tryRegisterTaskInPlanLocked(ls, task)
 		}
-		next, err := lifecycle.ApplyGateTask(task, lifecycle.VersionOf(task), decision, now)
-		if err != nil || next == nil {
+		decision, err := ls.aggregate.ReconcileGateTask(name, resolvedGateID, now)
+		if err != nil || decision == lifecycle.GateUnchanged {
 			continue
 		}
-		*task = *next
 		ls.dirtySet.MarkTask(task.Name)
 		if decision == lifecycle.GateReady {
 			unlocked = append(unlocked, task.Name)
@@ -3544,7 +3580,7 @@ func (ls *liveSwarm) releaseSealedRationalesFromCommitmentsLocked(rec *AccordRec
 
 // attestV3AccordEvidenceOffLock attests deferred TaskHandoff or ProtocolBundle
 // evidence onto a v3 Accord off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, rawSlotKey string) (bool, []accordWakeTarget, uint64, string, error) {
+func (m *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, rawSlotKey string) (bool, []accordWakeTarget, uint64, string, error) {
 	gID := sanitizeName(gateID)
 	tn := sanitizeName(rawSlotKey)
 
@@ -3560,7 +3596,7 @@ func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, ra
 		ls.mu.RUnlock()
 		return false, nil, 0, "", fmt.Errorf("accord %q is already %s", recGateID, phase)
 	}
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	recGateID := rec.GateID
 	h := rec.Height
 	totalEvidenceSlots := len(rec.EvidenceTasks) + len(rec.EvidenceProtocols)
@@ -3573,7 +3609,7 @@ func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, ra
 		isProtoSlot bool
 	)
 	if isTaskSlot {
-		if tRec, exists := ls.state.Tasks[tn]; exists && tRec.Result != nil {
+		if tRec, exists := ls.aggregate.LookupTask(tn); exists && tRec.Result != nil {
 			hasTaskRes = true
 			taskProtoID = tRec.ProtocolID
 			taskOutcome = tRec.Outcome
@@ -3632,7 +3668,7 @@ func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, ra
 		summary = fmt.Sprintf("Attested deferred verified ProtocolBundle %q onto Accord %q", ep.ID, recGateID)
 	}
 
-	v3Mgr := _manager.V3Accords()
+	v3Mgr := m.V3Accords()
 	curV3, vErr := v3Mgr.Record(swarmID, recGateID)
 	if vErr != nil {
 		return false, nil, 0, "", vErr
@@ -3665,8 +3701,8 @@ func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, ra
 	cur.UpdatedAt = now
 	cur.GuardStatuses = v3GuardStatusesFromFacts(v3Rec.Options, v3Rec.AttestedEvidence)
 	ls.aggregate.Accords().RecordEvidence(gID, cur.Head, cur.Height, cur.GuardStatuses, now)
-	ls.state.UpdatedAt = now
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	ls.aggregate.Touch(now)
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_evidence_attested",
 		Author:       RoleCoordinator,
@@ -3682,7 +3718,7 @@ func (_manager *Manager) attestV3AccordEvidenceOffLock(ls *liveSwarm, gateID, ra
 	_ = ls.persistAccordDirtyLocked(cur.GateID)
 	ls.mu.Unlock()
 
-	_, authWakes, wakeSeq, wakeReason, err := _manager.handleV3CompletionAfterEventOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested")
+	_, authWakes, wakeSeq, wakeReason, err := m.handleV3CompletionAfterEventOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested")
 	if err != nil {
 		return true, nil, 0, "", err
 	}
@@ -3694,7 +3730,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("v3 %s Accords do not support blocking vetoes (vote dissent instead)", rec.Privacy)
 	}
-	if err := checkProposalWindowBeforeVoteLocked(ls.state.SwarmID, rec); err != nil {
+	if err := checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), rec); err != nil {
 		ls.mu.Unlock()
 		return nil, err
 	}
@@ -3731,7 +3767,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 	rationaleHash := ComputeSealedRationaleHash(rationaleSalt, rationale)
 
 	prevPartCount, prevPartWeight := countAccordParticipation(rec)
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	accordID := rec.AccordID
 	minAppCount, _, _, _, _, _ := resolveAccordQuorumDefaults(OpenAccordRequest{
 		Quorum:                 uint64(len(rec.Voters)),
@@ -3799,7 +3835,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 	rec.Head = rcpt
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordBallots(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_ballot_sealed",
@@ -3821,11 +3857,11 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 
 	cp := cloneAccord(rec)
 	var coordConv, coordModel string
-	if coordMem := ls.state.Members[RoleCoordinator]; coordMem != nil && coordMem.State != MemberStateKilled {
+	if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled {
 		coordConv = coordMem.ConversationID
 		coordModel = coordMem.ModelEnum
 	}
-	seq := ls.state.BoardSeq
+	seq := ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 
 	var (
@@ -3836,14 +3872,17 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 		authWakeReason   string
 	)
 	if shouldHandleCompletion {
-		releaseOperation := ls.lockAccordOperation(gateID)
+		releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+		if operationErr != nil {
+			return nil, operationErr
+		}
 		awaitingPartials, authWakes, authWakeSeq, authWakeReason, autoErr = m.handleV3CompletionAfterEventOffLock(ls, gateID, "automatic resolution once all voters cast ballots")
 		releaseOperation()
 		ls.mu.RLock()
 		if cur := ls.aggregate.Accords().Record(gateID); cur != nil {
 			cp = cloneAccord(cur)
 		}
-		seq = ls.state.BoardSeq
+		seq = ls.aggregate.BoardSeq()
 		ls.mu.RUnlock()
 	}
 
@@ -3875,7 +3914,7 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 
 // resolveV3AccordOffLock completes v3 single-authority or threshold Accord tallying
 // and state transition off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string) error {
+func (m *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string) error {
 	gID := sanitizeName(gateID)
 	coordID, _, ok, err := ls.vault.Identity(RoleCoordinator)
 	if err != nil || !ok {
@@ -3891,8 +3930,8 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 		ls.mu.RUnlock()
 		return nil
 	}
-	swarmID := ls.state.SwarmID
-	goalID := ls.state.NexumGoalID
+	swarmID := ls.aggregate.SwarmID()
+	goalID := ls.aggregate.NexumGoalID()
 	accordID := rec.AccordID
 	recGateID := rec.GateID
 	resolveH := max(rec.VoteByHeight, rec.Height)
@@ -3901,7 +3940,7 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 	}
 	ls.mu.RUnlock()
 
-	v3Mgr := _manager.V3Accords()
+	v3Mgr := m.V3Accords()
 	v3Rec, vErr := v3Mgr.Record(swarmID, recGateID)
 	if vErr != nil {
 		return vErr
@@ -3926,7 +3965,7 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 		if err != nil {
 			return fmt.Errorf("finalize threshold tally: %w", err)
 		}
-		_manager.wipeLocalAuthorityCustodians(swarmID, recGateID)
+		m.wipeLocalAuthorityCustodians(swarmID, recGateID)
 		baseBundle = thBundle.Accord
 		if thBundle.ThresholdTally != nil {
 			tallies = thBundle.ThresholdTally.OptionTallies
@@ -4004,10 +4043,10 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 	ls.releaseSealedRationalesFromCommitmentsLocked(rec, partCount, committedByActor)
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordRationales(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
-	unlockedTasks, blockedTasks := _manager.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
-	bypassedTasks, bypassCompleteWake := _manager.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
+	unlockedTasks, blockedTasks := m.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
+	bypassedTasks, bypassCompleteWake := m.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
 	summary, meta := formatAccordResolvedCard(rec, gateRes, unlockedTasks, blockedTasks, ls.accordActorNamesLocked(rec.Voters))
 	if len(bypassedTasks) > 0 {
 		meta["bypassed_tasks"] = strings.Join(bypassedTasks, ",")
@@ -4018,7 +4057,7 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 		meta["custody_mode"] = v3Rec.CustodyMode
 		meta["zero_single_host_custody"] = fmt.Sprintf("%t", v3Rec.ZeroSingleHostCustody)
 	}
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_resolved",
 		Author:       RoleCoordinator,
@@ -4029,13 +4068,13 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 		Head:         finalHead,
 		Meta:         meta,
 	})
-	_manager.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
+	m.recordAccordDeadlockAttentionLocked(ls, rec, gateRes, summary, now)
 	_ = ls.persistAccordDirtyLocked(rec.GateID)
 	ls.mu.Unlock()
-	if len(bypassedTasks) > 0 && _manager != nil {
-		_manager.DrainWaitingPathsForSwarms([]string{ls.swarmID})
-		if bypassCompleteWake != nil && _manager.waker != nil {
-			_manager.waker.ScheduleEvent(*bypassCompleteWake)
+	if len(bypassedTasks) > 0 && m != nil {
+		m.DrainWaitingPathsForSwarms([]string{ls.swarmID})
+		if bypassCompleteWake != nil && m.waker != nil {
+			m.waker.ScheduleEvent(*bypassCompleteWake)
 		}
 	}
 	return nil
@@ -4045,19 +4084,19 @@ func (_manager *Manager) resolveV3AccordOffLock(ls *liveSwarm, gateID, _ string)
 // reconcileGateDependentTasksLocked so tasks gated on a losing Accord option or
 // mismatched terminal phase transition cleanly into terminal TaskStatusBypassed
 // (with BypassedByGate and signed TaskLifecycleReceipt) plus downstream cascade.
-func (_manager *Manager) bypassAccordDeadBranchesLocked(ls *liveSwarm, rec *AccordRecord, _ []string, now time.Time) ([]string, *wakeRequest) {
-	if ls == nil || ls.state == nil || rec == nil || rec.Phase == nex.AccordPhaseOpen {
+func (m *Manager) bypassAccordDeadBranchesLocked(ls *liveSwarm, rec *AccordRecord, _ []string, now time.Time) ([]string, *wakeRequest) {
+	if ls == nil || !ls.aggregate.Hydrated() || rec == nil || rec.Phase == nex.AccordPhaseOpen {
 		return nil, nil
 	}
 	reason := fmt.Sprintf("accord %q resolved -> %s", rec.GateID, rec.Phase)
 	if rec.Outcome != nil && rec.Outcome.WinningOptionID != "" {
 		reason = fmt.Sprintf("accord %q resolved -> %s (winner=%q)", rec.GateID, rec.Phase, rec.Outcome.WinningOptionID)
 	}
-	byp, bErr := _manager.autoBypassDeadBranchesErrLocked(ls, RoleCoordinator, reason, now, true)
+	byp, bErr := m.autoBypassDeadBranchesErrLocked(ls, RoleCoordinator, reason, now, true)
 	if bErr != nil || len(byp) == 0 {
 		return nil, nil
 	}
-	if ls.state.AutoSettle && allTasksTerminalWithSurgeryLocked(ls) && !ls.hasOpenAccordsLocked() {
+	if ls.aggregate.AutoSettle() && allTasksTerminalWithSurgeryLocked(ls) && !ls.hasOpenAccordsLocked() {
 		wakes := ls.appendSwarmCompleteWakeIfDoneLocked(nil, byp[len(byp)-1])
 		if len(wakes) > 0 {
 			return byp, &wakes[0]
@@ -4071,7 +4110,7 @@ func (ls *liveSwarm) collectV3AuthorityTargetsLocked(authorities []nex.Threshold
 	if coordPub, ok, err := ls.vault.PublicKey(RoleCoordinator); err == nil && ok {
 		actorToMember[coordPub.ID()] = RoleCoordinator
 	}
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem == nil || mem.State == MemberStateKilled {
 			continue
 		}
@@ -4089,7 +4128,7 @@ func (ls *liveSwarm) collectV3AuthorityTargetsLocked(authorities []nex.Threshold
 		}
 		seen[mn] = true
 		names = append(names, mn)
-		if mem := ls.state.Members[mn]; mem != nil && mem.State != MemberStateKilled {
+		if mem := ls.aggregate.Member(mn); mem != nil && mem.State != MemberStateKilled {
 			wakes = append(wakes, accordWakeTarget{mn, mem.ConversationID, mem.ModelEnum})
 		}
 	}
@@ -4099,11 +4138,11 @@ func (ls *liveSwarm) collectV3AuthorityTargetsLocked(authorities []nex.Threshold
 // handleV3CompletionAfterEventOffLock checks quorum/evidence completion for a v3 Accord
 // and runs PrepareThresholdSnapshot or resolveAccordOffLock completely off ls.mu.
 // Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (_manager *Manager) handleV3CompletionAfterEventOffLock(ls *liveSwarm, gateID, autoReason string) (awaitingPartials bool, authWakes []accordWakeTarget, wakeSeq uint64, wakeReason string, err error) {
+func (m *Manager) handleV3CompletionAfterEventOffLock(ls *liveSwarm, gateID, autoReason string) (awaitingPartials bool, authWakes []accordWakeTarget, wakeSeq uint64, wakeReason string, err error) {
 	gID := sanitizeName(gateID)
 	ls.mu.RLock()
 	rec := ls.aggregate.Accords().Record(gID)
-	if rec == nil || rec.Phase != nex.AccordPhaseOpen || !rec.AutoResolve || _manager == nil {
+	if rec == nil || rec.Phase != nex.AccordPhaseOpen || !rec.AutoResolve || m == nil {
 		ls.mu.RUnlock()
 		return false, nil, 0, "", nil
 	}
@@ -4115,20 +4154,20 @@ func (_manager *Manager) handleV3CompletionAfterEventOffLock(ls *liveSwarm, gate
 		ls.mu.RUnlock()
 		return false, nil, 0, "", nil
 	}
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	recGateID := rec.GateID
 	recSnap := *cloneAccord(rec)
 	ls.mu.RUnlock()
 
-	v3Rec, vErr := _manager.V3Accords().Record(swarmID, recGateID)
+	v3Rec, vErr := m.V3Accords().Record(swarmID, recGateID)
 	if vErr != nil || v3Rec.Phase != nex.TwoPhaseSealedVoting || v3HasPendingDeferredEvidence(&recSnap, v3Rec) {
 		return false, nil, 0, "", nil
 	}
 	if !v3Rec.ThresholdEnabled || v3Rec.PartialCount >= v3Rec.Threshold {
-		return false, nil, 0, "", _manager.resolveAccordOffLock(ls, recGateID, autoReason)
+		return false, nil, 0, "", m.resolveAccordOffLock(ls, recGateID, autoReason)
 	}
 
-	snap, sErr := _manager.V3Accords().PrepareThresholdSnapshot(swarmID, recGateID)
+	snap, sErr := m.V3Accords().PrepareThresholdSnapshot(swarmID, recGateID)
 	if sErr != nil {
 		return true, nil, 0, "", sErr
 	}
@@ -4142,9 +4181,9 @@ func (_manager *Manager) handleV3CompletionAfterEventOffLock(ls *liveSwarm, gate
 	now := time.Now().UTC()
 	cur.UpdatedAt = now
 	ls.aggregate.Accords().RecordThresholdActivity(cur.GateID, now)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	authNames, wakes, _ := ls.collectV3AuthorityTargetsLocked(v3Rec.ThresholdAuthorities)
-	entry, _ := _manager.appendBoardLocked(ls, BoardEntry{
+	entry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_threshold_awaiting_partials",
 		Author:       RoleCoordinator,
@@ -4192,7 +4231,7 @@ func (m *Manager) PrepareAccordThresholdSnapshot(req PrepareThresholdSnapshotReq
 		return nex.TwoPhaseThresholdSnapshot{}, errors.New("gate_id is required")
 	}
 	ls.mu.Lock()
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	rec, ok := ls.aggregate.Accords().Lookup(gateID)
 	if !ok {
 		ls.mu.Unlock()
@@ -4238,7 +4277,7 @@ func (m *Manager) SubmitAccordThresholdPartial(req SubmitThresholdPartialRequest
 	}
 
 	ls.mu.RLock()
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	rec, ok := ls.aggregate.Accords().Lookup(gateID)
 	if !ok {
 		ls.mu.RUnlock()
@@ -4255,7 +4294,10 @@ func (m *Manager) SubmitAccordThresholdPartial(req SubmitThresholdPartialRequest
 	}
 	ls.mu.RUnlock()
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 	return m.submitAccordThresholdPartialAndMaybeResolve(ls, swarmID, gateID, caller, req.Partial)
 }
@@ -4275,7 +4317,7 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 	}
 
 	ls.mu.RLock()
-	swarmID := ls.state.SwarmID
+	swarmID := ls.aggregate.SwarmID()
 	rec, ok := ls.aggregate.Accords().Lookup(gateID)
 	if !ok {
 		ls.mu.RUnlock()
@@ -4298,7 +4340,7 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 	if caller == RoleCoordinator {
 		callerID, _, hasID, idErr = ls.vault.Identity(RoleCoordinator)
 	} else {
-		mem := ls.state.Members[caller]
+		mem := ls.aggregate.Member(caller)
 		if mem == nil || mem.State == MemberStateKilled {
 			ls.mu.RUnlock()
 			return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("threshold authority @%s is not an active swarm member", caller)
@@ -4337,7 +4379,10 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, pErr
 	}
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, nex.TwoPhaseThresholdPartialDecryption{}, operationErr
+	}
 	updated, subErr := m.submitAccordThresholdPartialAndMaybeResolve(ls, swarmID, gateID, caller, partial)
 	releaseOperation()
 	if subErr != nil {
@@ -4376,7 +4421,7 @@ func (m *Manager) submitAccordThresholdPartialAndMaybeResolve(
 	now := time.Now().UTC()
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordThresholdActivity(rec.GateID, now)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	rcpt := nex.Hash(partial)
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
@@ -4408,11 +4453,11 @@ func (m *Manager) submitAccordThresholdPartialAndMaybeResolve(
 	_ = ls.persistAccordDirtyLocked(gateID)
 	cp := cloneAccord(rec)
 	var coordConv, coordModel string
-	if coordMem := ls.state.Members[RoleCoordinator]; coordMem != nil && coordMem.State != MemberStateKilled {
+	if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled {
 		coordConv = coordMem.ConversationID
 		coordModel = coordMem.ModelEnum
 	}
-	seq := ls.state.BoardSeq
+	seq := ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 
 	var resolveErr error
@@ -4422,7 +4467,7 @@ func (m *Manager) submitAccordThresholdPartialAndMaybeResolve(
 		if cur := ls.aggregate.Accords().Record(gateID); cur != nil {
 			cp = cloneAccord(cur)
 		}
-		seq = ls.state.BoardSeq
+		seq = ls.aggregate.BoardSeq()
 		ls.mu.RUnlock()
 	}
 
@@ -4487,9 +4532,9 @@ func v3HasPendingDeferredEvidence(rec *AccordRecord, v3Rec *V3AccordRecord) bool
 	return false
 }
 
-func (_manager *Manager) expireV3AccordLocked(ls *liveSwarm, rec *AccordRecord) (*AccordRecord, []string, *wakeRequest) {
-	if _manager != nil {
-		_manager.wipeLocalAuthorityCustodians(ls.state.SwarmID, rec.GateID)
+func (m *Manager) expireV3AccordLocked(ls *liveSwarm, rec *AccordRecord) (*AccordRecord, []string, *wakeRequest) {
+	if m != nil {
+		m.wipeLocalAuthorityCustodians(ls.aggregate.SwarmID(), rec.GateID)
 	}
 	now := time.Now().UTC()
 	head := nonEmpty(rec.Head, rec.AccordID)
@@ -4501,7 +4546,7 @@ func (_manager *Manager) expireV3AccordLocked(ls *liveSwarm, rec *AccordRecord) 
 		ResolvedAtHeight: rec.Height,
 	}
 	gateRes := nex.GateResolution{
-		GoalID:           ls.state.NexumGoalID,
+		GoalID:           ls.aggregate.NexumGoalID(),
 		GateID:           rec.GateID,
 		AccordID:         rec.AccordID,
 		Head:             head,
@@ -4516,15 +4561,15 @@ func (_manager *Manager) expireV3AccordLocked(ls *liveSwarm, rec *AccordRecord) 
 	rec.RationaleReleaseSuppressedReason = fmt.Sprintf("suppressed: accord phase is %s (requires decided or deadlocked)", rec.Phase)
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().Expire(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
-	unlockedTasks, blockedTasks := _manager.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
-	bypassedTasks, bypassWake := _manager.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
+	unlockedTasks, blockedTasks := m.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
+	bypassedTasks, bypassWake := m.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
 	summary, meta := formatAccordResolvedCard(rec, gateRes, unlockedTasks, blockedTasks, ls.accordActorNamesLocked(rec.Voters))
 	if len(bypassedTasks) > 0 {
 		meta["bypassed_tasks"] = strings.Join(bypassedTasks, ",")
 	}
-	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_resolved",
 		Author:       RoleCoordinator,
@@ -4551,7 +4596,10 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 	}
 	gateID := sanitizeName(req.GateID)
 
-	releaseOperation := ls.lockAccordOperation(gateID)
+	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
+	if operationErr != nil {
+		return nil, operationErr
+	}
 	defer releaseOperation()
 
 	stores, _, releaseStores, sErr := ls.residency.Acquire()
@@ -4587,7 +4635,7 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 		expireH = rec.Height
 	}
 	accordID := rec.AccordID
-	goalID := ls.state.NexumGoalID
+	goalID := ls.aggregate.NexumGoalID()
 	ls.mu.Unlock()
 
 	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
@@ -4643,7 +4691,7 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().Expire(rec)
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	unlockedTasks, blockedTasks := m.reconcileGateDependentTasksLocked(ls, rec.GateID, now)
 	bypassedTasks, bypassWake := m.bypassAccordDeadBranchesLocked(ls, rec, blockedTasks, now)
@@ -4797,7 +4845,7 @@ func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string,
 		if vn == "" || vn == RoleCoordinator || slices.Contains(activeSrcVoters, vn) {
 			continue
 		}
-		if mem := ls.state.Members[vn]; mem != nil && mem.State != MemberStateKilled {
+		if mem := ls.aggregate.Member(vn); mem != nil && mem.State != MemberStateKilled {
 			activeSrcVoters = append(activeSrcVoters, vn)
 			if len(activeSrcVoters) >= maxAccordVoters {
 				break
@@ -5631,7 +5679,7 @@ func (ls *liveSwarm) normalizeOptionBindingLocked(
 		}
 		ts := *custom.TaskSpec
 		if ts.GoalID == "" {
-			ts.GoalID = ls.state.NexumGoalID
+			ts.GoalID = ls.aggregate.NexumGoalID()
 		}
 		if len(ts.Authority.Signing) == 0 && len(ts.Authority.Encryption) == 0 {
 			ts.Authority = coordPub

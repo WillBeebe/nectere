@@ -53,11 +53,11 @@ func (m *Manager) reconcileReportOperationsOnStartup() error {
 			continue
 		}
 		ls := m.swarms[record.SwarmID]
-		if ls == nil || ls.state == nil {
+		if ls == nil || !ls.aggregate.Hydrated() {
 			return fmt.Errorf("report operation %s belongs to unhydrated swarm", record.OperationID)
 		}
 		if record.Phase == state.OperationConfirmed {
-			task := ls.state.Tasks[record.TaskName]
+			task := ls.aggregate.Task(record.TaskName)
 			if task == nil || task.Generation < record.ExpectedGeneration || (task.Generation == record.ExpectedGeneration && task.ReportHash == "") {
 				return fmt.Errorf("confirmed report %s projection missing", record.OperationID)
 			}
@@ -106,8 +106,8 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 		return err
 	}
 	retain := func(err error) error { return ls.retainTaskJournalLocked(op, token, ErrReportOutcomeUnknown, err) }
-	task := ls.state.Tasks[op.record.TaskName]
-	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Member.MatchesEnrollment(ls.state.Members[cp.Member.Name]) {
+	task := ls.aggregate.Task(op.record.TaskName)
+	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Member.MatchesEnrollment(ls.aggregate.Member(cp.Member.Name)) {
 		return retain(errors.New("report recovery task/member generation changed"))
 	}
 	if op.record.Phase == state.OperationQuarantined {
@@ -147,30 +147,27 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 			return retain(errors.New("report projection conflicts with receipt"))
 		}
 	} else {
-		transition, err := lifecycle.ApplyReport(task, saved.Transition)
+		transition, err := ls.aggregate.CommitReport(task.Name, token, saved.Transition)
 		if err != nil {
 			return retain(err)
 		}
-		*task = *transition.Task
+		task = transition.Task
 		if cp.Streaming != nil {
 			ls.recordV3StreamingReport(task.Name, cp.Streaming.Report)
 		}
-		member := ls.state.Members[cp.Member.Name]
-		member.LastActiveAt = maxTime(member.LastActiveAt, saved.Transition.Now)
-		if cp.Commit.Outcome == nex.WorkCompleted {
-			member.TasksCompleted++
+		member := ls.aggregate.Member(cp.Member.Name)
+		_, _, err = ls.aggregate.RecordReportActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), saved.Transition.Now)
+		if err != nil {
+			return retain(err)
 		}
-		if member.Transport == TransportComlink && member.State == MemberStateWorking && !ls.memberHasActiveTaskLeaseLocked(member.Name, task.Name) {
-			setMemberStateLocked(ls.state, member, MemberStateWaiting, saved.Transition.Now)
-			member.WaitingExplicit = true
-		}
+		_, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(member), maxTime(member.LastActiveAt, saved.Transition.Now))
 	}
-	ls.state.UpdatedAt = maxTime(ls.state.UpdatedAt, saved.Transition.Now)
+	ls.aggregate.Touch(maxTime(ls.aggregate.UpdatedAt(), saved.Transition.Now))
 	m.taskResources.ReleaseExecution(ls.swarmID, task.Name, task.Generation)
 	m.releaseAIMDTaskSlot(ls.swarmID, task.Name, task.Generation, false)
 	m.releaseRemotePeerTaskSlot(ls.swarmID, task.Name)
-	if !memberBypassesLocalPathIndex(ls.state.Members[cp.Member.Name]) && m.pathIndex != nil {
-		mode, _ := NormalizePathLeaseMode(ls.state.PathLeaseMode)
+	if !memberBypassesLocalPathIndex(ls.aggregate.Member(cp.Member.Name)) && m.pathIndex != nil {
+		mode, _ := NormalizePathLeaseMode(ls.aggregate.PathLeaseMode())
 		switch mode {
 		case PathLeaseModeDowngradeToReadOnReport:
 			m.pathIndex.DowngradeWriteToReviewPin(ls.swarmID, task.Name)

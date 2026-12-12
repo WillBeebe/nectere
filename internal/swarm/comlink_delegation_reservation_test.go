@@ -19,8 +19,8 @@ func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
 	live := f.live()
 	live.mu.Lock()
 	token, owned, err := live.acquireTaskOpLocked("task", 0)
-	before := cloneTask(live.state.Tasks["task"])
-	boardSeq := live.state.BoardSeq
+	before := cloneTask(live.aggregate.Task("task"))
+	boardSeq := live.aggregate.BoardSeq()
 	live.mu.Unlock()
 	noErr(t, err, "reserve parent task")
 	release := func() {
@@ -30,14 +30,6 @@ func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
 	}
 	t.Cleanup(release)
 
-	called := false
-	err = h.mgr.mutateComlinkDelegatedTask(f.id, "task", func(*TaskRecord) (bool, error) {
-		called = true
-		return true, nil
-	})
-	if err == nil || !strings.Contains(err.Error(), "another operation already in progress") || called {
-		t.Fatalf("reserved mutation reached callback: called=%v err=%v", called, err)
-	}
 	if err := h.mgr.RegisterRemoteDelegatedChild(f.id, "task", "new-child"); err == nil || !strings.Contains(err.Error(), "another operation already in progress") {
 		t.Fatalf("reserved registration succeeded: %v", err)
 	}
@@ -45,7 +37,7 @@ func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
 	// child membership already observed by an in-flight report or resolution.
 	h.mgr.unregisterRemoteDelegatedChild(f.id, "task", "existing-child")
 	live.mu.RLock()
-	unchanged := reflect.DeepEqual(before, live.state.Tasks["task"]) && boardSeq == live.state.BoardSeq
+	unchanged := reflect.DeepEqual(before, live.aggregate.Task("task")) && boardSeq == live.aggregate.BoardSeq()
 	live.mu.RUnlock()
 	if !unchanged {
 		t.Fatal("rejected child registration/removal changed task or board")

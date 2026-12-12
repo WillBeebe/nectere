@@ -16,25 +16,28 @@ func TestMemberCommandsFenceIdentityAndOwnQuestionValues(t *testing.T) {
 	stale := identity
 	stale.ConversationID = "old"
 	var aggregate Aggregate
-	before := model.CloneSwarmSnapshot(st)
-	if aggregate.ApplyWakeDelivered(st, WakeDeliveredCommand{Member: stale, Seq: 8, Now: now}) || ApplyWakeDeferred(st, WakeDeferredCommand{Member: stale, Seq: 9}) {
+	aggregate.RestoreMetadata(st)
+	aggregate.RestoreMembers(st.Members)
+	before := aggregate.Members()
+	if aggregate.ApplyWakeDelivered(WakeDeliveredCommand{Member: stale, Seq: 8, Now: now}) || aggregate.ApplyWakeDeferred(WakeDeferredCommand{Member: stale, Seq: 9}) {
 		t.Fatal("old conversation accepted")
 	}
-	if _, ok := aggregate.ApplyWorkerResolution(st, WorkerResolutionCommand{Member: stale, Permission: true, Now: now}); ok {
+	if _, ok := aggregate.ApplyWorkerResolution(WorkerResolutionCommand{Member: stale, Permission: true, Now: now}); ok {
 		t.Fatal("old permission completion accepted")
 	}
-	if !reflect.DeepEqual(before, st) {
+	if !reflect.DeepEqual(before, aggregate.Members()) {
 		t.Fatal("stale command mutated snapshot")
 	}
-	if !aggregate.ApplyWakeDelivered(st, WakeDeliveredCommand{Member: identity, Seq: 8, Now: now, Reason: "delivery"}) {
+	if !aggregate.ApplyWakeDelivered(WakeDeliveredCommand{Member: identity, Seq: 8, Now: now, Reason: "delivery"}) {
 		t.Fatal("current delivery rejected")
 	}
-	mem := st.Members["worker"]
+	mem := aggregate.Member("worker")
 	if mem.State != model.MemberStateWorking || mem.WaitingExplicit || mem.PendingWakeSeq != 0 || !mem.KickoffDelivered || mem.LastWokenSeq != 8 {
 		t.Fatalf("delivery transition=%+v", mem)
 	}
 	event := model.AttentionEvent{Questions: []lsmodel.AskQuestionEntry{{Question: "select", Options: []lsmodel.AskQuestionOption{{ID: "a", Text: "A"}}, SelectedOptionIDs: []string{"a"}}}}
-	result, ok := aggregate.ApplyWorkerResolution(st, WorkerResolutionCommand{Member: identity, Permission: true, Question: true, Event: event, Now: now})
+	result, ok := aggregate.ApplyWorkerResolution(WorkerResolutionCommand{Member: identity, Permission: true, Question: true, Event: event, Now: now})
+	mem = aggregate.Member("worker")
 	if !ok || mem.PermissionsSolved != 1 || mem.QuestionsAnswered != 1 {
 		t.Fatal("current resolution not applied")
 	}

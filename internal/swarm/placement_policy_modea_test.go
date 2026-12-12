@@ -1175,7 +1175,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 	}
 	rootLS.mu.RLock()
 	pwID, pwPub, pwOK, pwErr := rootLS.vault.Identity(pw.Name)
-	pTask1 := rootLS.state.Tasks["p_task_1"]
+	pTask1 := rootLS.aggregate.Task("p_task_1")
 	remoteGrant, _, signErr := signDelegationGrant(rootLS.vault, RoleCoordinator, DelegationGrant{
 		Version:           1,
 		RootSwarmID:       parentSnap.SwarmID,

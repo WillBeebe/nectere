@@ -17,17 +17,17 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 		}
 		ls.mu.Lock()
 		defer ls.mu.Unlock()
-		mem := ls.state.Members[o.MemberName]
-		if mem == nil || mem.State == MemberStateKilled || !o.Enrollment.Equal(mem.CreatedAt) || ls.state.Status != SwarmStatusActive {
+		mem := ls.aggregate.Member(o.MemberName)
+		if mem == nil || mem.State == MemberStateKilled || !o.Enrollment.Equal(mem.CreatedAt) || ls.aggregate.Status() != SwarmStatusActive {
 			return
 		}
 		id := lifecycle.MemberIdentity{Name: o.MemberName, ConversationID: o.ConversationID}
 		var changed bool
 		switch o.Kind {
 		case swarmruntime.WakeDelivered:
-			changed = ls.aggregate.ApplyWakeDelivered(ls.state, lifecycle.WakeDeliveredCommand{Member: id, Seq: o.Seq, Reason: o.Reason, Now: time.Now().UTC()})
+			changed = ls.aggregate.ApplyWakeDelivered(lifecycle.WakeDeliveredCommand{Member: id, Seq: o.Seq, Reason: o.Reason, Now: time.Now().UTC()})
 		case swarmruntime.WakeDeferred:
-			changed = lifecycle.ApplyWakeDeferred(ls.state, lifecycle.WakeDeferredCommand{Member: id, Seq: o.Seq})
+			changed = ls.aggregate.ApplyWakeDeferred(lifecycle.WakeDeferredCommand{Member: id, Seq: o.Seq})
 		}
 		if changed {
 			m.markDirtyLocked(ls)

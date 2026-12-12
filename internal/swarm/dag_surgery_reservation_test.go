@@ -120,8 +120,8 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			live.mu.RLock()
-			before := cloneTask(live.state.Tasks["task"])
-			boardSeq := live.state.BoardSeq
+			before := cloneTask(live.aggregate.Task("task"))
+			boardSeq := live.aggregate.BoardSeq()
 			live.mu.RUnlock()
 			type surgeryAttempt struct {
 				name string
@@ -175,8 +175,8 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 				}
 			}
 			live.mu.RLock()
-			after := cloneTask(live.state.Tasks["task"])
-			afterSeq := live.state.BoardSeq
+			after := cloneTask(live.aggregate.Task("task"))
+			afterSeq := live.aggregate.BoardSeq()
 			live.mu.RUnlock()
 			if !reflect.DeepEqual(before, after) || afterSeq != boardSeq {
 				t.Fatalf("rejected surgery mutated task or board: before=%+v after=%+v seq=%d/%d", before, after, boardSeq, afterSeq)

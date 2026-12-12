@@ -1,0 +1,277 @@
+package lifecycle
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// SurgeryCheckpoint is an owner-bound rollback point. It exposes no mutable
+// records. Surgery holds the aggregate lock through all plan/signing operations;
+// committed plan chunks survive rollback while uncommitted edits are restored.
+type SurgeryCheckpoint struct {
+	owner  *Aggregate
+	used   bool
+	tasks  map[string]*model.TaskRecord
+	order  []string
+	tokens map[string]uint64
+}
+
+func (a *Aggregate) BeginSurgery() *SurgeryCheckpoint {
+	cp := &SurgeryCheckpoint{owner: a, tasks: cloneTasks(a.tasks), order: slices.Clone(a.taskOrder), tokens: make(map[string]uint64, len(a.tasks))}
+	for name := range a.tasks {
+		cp.tokens[name] = a.operations.Token(name)
+	}
+	return cp
+}
+func (a *Aggregate) RollbackSurgery(cp *SurgeryCheckpoint, committed []string) error {
+	if cp == nil || cp.owner != a || cp.used {
+		return fmt.Errorf("surgery checkpoint belongs to another aggregate")
+	}
+	for name, current := range a.tasks {
+		prior := cp.tasks[name]
+		if current != nil && ((prior != nil && (current.Generation != prior.Generation || current.ProtocolHead != prior.ProtocolHead)) || (prior == nil && (current.Generation != 0 || current.ProtocolHead != ""))) {
+			return fmt.Errorf("task %q commitment changed after surgery checkpoint", name)
+		}
+		if a.operations.Token(name) != cp.tokens[name] {
+			return fmt.Errorf("surgery reservation changed for %q", name)
+		}
+	}
+	keep := make(map[string]*model.TaskRecord, len(committed))
+	for _, name := range committed {
+		r := a.tasks[name]
+		if r == nil || !r.PlanRegistered {
+			return fmt.Errorf("task %q has no committed plan", name)
+		}
+		keep[name] = model.CloneTask(r)
+	}
+	restored := cloneTasks(cp.tasks)
+	if restored == nil {
+		restored = make(map[string]*model.TaskRecord)
+	}
+	order := slices.Clone(cp.order)
+	for _, name := range a.taskOrder {
+		if r, ok := keep[name]; ok {
+			restored[name] = r
+			if !slices.Contains(order, name) {
+				order = append(order, name)
+			}
+		}
+	}
+	a.tasks, a.taskOrder = restored, order
+	cp.used = true
+	return nil
+}
+func surgeryEditable(r *model.TaskRecord) bool {
+	if r == nil || r.Lease != nil {
+		return false
+	}
+	switch r.Status {
+	case model.TaskStatusUnclaimed, model.TaskStatusWaitingDeps, model.TaskStatusWaitingGate, model.TaskStatusWaitingPaths, model.TaskStatusWaitingHold:
+		return true
+	}
+	return false
+}
+
+// CompleteSurgeryTask applies only a signed lifecycle transition. Authority and
+// signature verification belong to the commitment adapter; identity, status,
+// reservation and receipt/transition binding are enforced again by the owner.
+func (a *Aggregate) CompleteSurgeryTask(name string, expected TaskVersion, receipt *model.TaskLifecycleReceipt) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(name, expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	if receipt == nil || receipt.TaskName != name || receipt.TaskID != r.TaskID || receipt.FromStatus != r.Status || receipt.Signature == "" || receipt.Timestamp.IsZero() {
+		return nil, fmt.Errorf("lifecycle receipt does not bind task %q", name)
+	}
+	switch receipt.ToStatus {
+	case model.TaskStatusSkipped, model.TaskStatusSuperseded:
+		if !surgeryEditable(r) {
+			return nil, fmt.Errorf("task %q is not editable", name)
+		}
+	case model.TaskStatusBypassed:
+		if r.Status != model.TaskStatusWaitingDeps && r.Status != model.TaskStatusWaitingGate && r.Status != model.TaskStatusBlocked {
+			return nil, fmt.Errorf("task %q cannot be bypassed", name)
+		}
+	case model.TaskStatusCancelled:
+		if IsTaskTerminalStatus(r.Status) {
+			return nil, fmt.Errorf("task %q is already terminal", name)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported surgery transition %q", receipt.ToStatus)
+	}
+	if receipt.ToStatus == model.TaskStatusCancelled {
+		r.Lease = nil
+	}
+	r.PendingReclaim = nil
+	r.HoldReason = ""
+	r.PreHoldStatus = ""
+	if receipt.ToStatus == model.TaskStatusSkipped || receipt.ToStatus == model.TaskStatusSuperseded {
+		r.SupersededBy = slices.Clone(receipt.SupersededBy)
+	}
+	if receipt.ToStatus == model.TaskStatusBypassed {
+		r.BypassedByTask = receipt.BypassedByTask
+		r.BypassedByGate = receipt.BypassedByGate
+	}
+	SetTaskStatus(r, receipt.ToStatus, receipt.Timestamp)
+	r.ResolutionOutcome = receipt.ToStatus
+	r.ResolutionReason = receipt.Reason
+	r.UpdatedAt = receipt.Timestamp
+	r.LifecycleReceipt = model.CloneTaskLifecycleReceiptPtr(receipt)
+	return model.CloneTask(r), nil
+}
+func (a *Aggregate) RewireSurgeryTask(name string, expected TaskVersion, deps []model.PendingTaskDep, gates []model.TaskGateDepSpec, now time.Time) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(name, expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !surgeryEditable(r) {
+		return nil, fmt.Errorf("task %q is not editable", name)
+	}
+	r.PendingDeps = slices.Clone(deps)
+	r.GateDeps = slices.Clone(gates)
+	r.UpdatedAt = now
+	return model.CloneTask(r), nil
+}
+
+type SurgeryTaskEdit struct {
+	Purpose, AcceptanceCriteria              string
+	OwnedPaths, ReadPaths, RequiredWitnesses []string
+	ReadOnly, HeavyCompute                   bool
+	CostTier                                 string
+	Now                                      time.Time
+}
+
+func (a *Aggregate) EditSurgeryTask(name string, expected TaskVersion, in SurgeryTaskEdit) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(name, expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !surgeryEditable(r) || in.Purpose == "" || in.AcceptanceCriteria == "" {
+		return nil, fmt.Errorf("invalid surgery edit for %q", name)
+	}
+	r.Purpose = in.Purpose
+	r.AcceptanceCriteria = in.AcceptanceCriteria
+	r.OwnedPaths = slices.Clone(in.OwnedPaths)
+	r.ReadPaths = slices.Clone(in.ReadPaths)
+	r.RequiredWitnesses = slices.Clone(in.RequiredWitnesses)
+	r.ReadOnly = in.ReadOnly
+	r.HeavyCompute = in.HeavyCompute
+	r.CostTier = in.CostTier
+	r.UpdatedAt = in.Now
+	return model.CloneTask(r), nil
+}
+func (a *Aggregate) HoldSurgeryTask(name string, expected TaskVersion, reason string, now time.Time) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(name, expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !surgeryEditable(r) {
+		return nil, fmt.Errorf("task %q cannot be held", name)
+	}
+	if r.Status != model.TaskStatusWaitingHold {
+		r.PreHoldStatus = r.Status
+	}
+	r.HoldReason = reason
+	SetTaskStatus(r, model.TaskStatusWaitingHold, now)
+	r.UpdatedAt = now
+	return model.CloneTask(r), nil
+}
+func (a *Aggregate) ResumeSurgeryTask(name string, expected TaskVersion, now time.Time) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(name, expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != model.TaskStatusWaitingHold {
+		return nil, fmt.Errorf("task %q is not held", name)
+	}
+	r.HoldReason = ""
+	r.PreHoldStatus = ""
+	SetTaskStatus(r, model.TaskStatusWaitingDeps, now)
+	r.UpdatedAt = now
+	return model.CloneTask(r), nil
+}
+func (a *Aggregate) DeclareSplitTasks(parent string, expected TaskVersion, tasks []*model.TaskRecord) error {
+	r, err := a.requireTaskVersion(parent, expected, 0)
+	if err != nil {
+		return err
+	}
+	if !surgeryEditable(r) {
+		return fmt.Errorf("parent %q is not editable", parent)
+	}
+	for _, r := range tasks {
+		if r == nil || r.SupersededFrom != parent || r.PlanRegistered || r.TaskID != "" || r.Status != model.TaskStatusWaitingDeps {
+			return fmt.Errorf("invalid split declaration")
+		}
+	}
+	oldOrder := slices.Clone(a.taskOrder)
+	if err := a.DeclareTasks(tasks); err != nil {
+		return err
+	}
+	order := make([]string, 0, len(a.taskOrder))
+	inserted := false
+	for _, name := range oldOrder {
+		order = append(order, name)
+		if name == parent {
+			for _, r := range tasks {
+				order = append(order, r.Name)
+			}
+			inserted = true
+		}
+	}
+	if !inserted {
+		for _, r := range tasks {
+			order = append(order, r.Name)
+		}
+	}
+	a.taskOrder = order
+	return nil
+}
+func (a *Aggregate) ReanchorSurgeryTask(in TaskPlanRegistration, priorTaskID string, revision int) (*model.TaskRecord, error) {
+	r, err := a.requireTaskVersion(in.Name, in.Expected, 0)
+	if err != nil {
+		return nil, err
+	}
+	expectedRevision := r.SpecRevision
+	if r.PlanRegistered {
+		expectedRevision++
+		if priorTaskID != r.TaskID {
+			return nil, fmt.Errorf("prior task ID changed for %q", in.Name)
+		}
+	} else if priorTaskID != "" {
+		return nil, fmt.Errorf("unregistered task has prior ID")
+	}
+	if revision != expectedRevision || in.TaskID == "" || in.Now.IsZero() {
+		return nil, fmt.Errorf("invalid plan revision for %q", in.Name)
+	}
+	if priorTaskID != "" && !slices.Contains(r.PriorTaskIDs, priorTaskID) {
+		r.PriorTaskIDs = append(r.PriorTaskIDs, priorTaskID)
+	}
+	r.SpecRevision = revision
+	r.TaskID = in.TaskID
+	r.PlanRegistered = true
+	next, changed := ApplyReadiness(r, in.Pinned, !in.Planned, in.GatesReady, in.GateMismatch, in.Now)
+	if !changed {
+		next = model.CloneTask(r)
+	}
+	next.UpdatedAt = in.Now
+	a.tasks[in.Name] = next
+	return model.CloneTask(next), nil
+}
+
+// ResolveSurgeryDependencies resolves a detached input against owner state.
+func (a *Aggregate) ResolveSurgeryDependencies(rec *model.TaskRecord) ([]nex.TaskDependency, bool, string, bool, error) {
+	return ResolveDependencies(a.tasks, rec)
+}
+
+func (a *Aggregate) RefreshSurgeryReadiness(name string, expected TaskVersion, pinned []nex.TaskDependency, depsReady, gatesReady, mismatch bool, now time.Time) (*model.TaskRecord, bool, error) {
+	next, changed, err := a.RefreshTaskReadiness(name, expected, 0, pinned, depsReady, gatesReady, mismatch, now)
+	if err != nil || !changed {
+		return next, changed, err
+	}
+	a.tasks[name].UpdatedAt = now
+	return model.CloneTask(a.tasks[name]), true, nil
+}

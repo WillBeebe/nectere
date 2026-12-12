@@ -92,8 +92,10 @@ func TestRecipientRoutedDeltaAndRelevantBoardSeq(t *testing.T) {
 		lsSw := sub.live()
 		lsSw.mu.Lock()
 		oldConv := vMem.ConversationID
-		lsSw.state.Members["ver-shared"].ConversationID = sharedVerConv
-		lsSw.state.Members["ver-shared"].LastSeenPromptSeq = lsSw.state.BoardSeq
+		mutateMemberForTest(lsSw, "ver-shared", func(member *MemberRecord) {
+			member.ConversationID = sharedVerConv
+			member.LastSeenPromptSeq = lsSw.aggregate.BoardSeq()
+		})
 		lsSw.mu.Unlock()
 		f.mgr.removeConvMembership(oldConv, sub.id)
 		f.mgr.addConvMembership(sharedVerConv, ConvMembership{SwarmID: sub.id, MemberName: "ver-shared", Role: RoleVerifier, Depth: i})

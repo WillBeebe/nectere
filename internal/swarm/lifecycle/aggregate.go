@@ -12,6 +12,10 @@ import (
 // The enclosing swarm lock serializes commands and projection reads during the
 // incremental transfer. It exposes detached values, never its mutable records.
 type Aggregate struct {
+	accordOperations map[*AccordOperationLease]struct{}
+	nextAccordOperation uint64
+	members     map[string]*model.MemberRecord
+	meta        *model.SwarmSnapshot
 	tasks       map[string]*model.TaskRecord
 	taskOrder   []string
 	accords     AccordRecords

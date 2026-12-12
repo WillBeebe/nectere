@@ -34,7 +34,7 @@ func TestNC4_BoardCacheLRU512_And_IndexedSQLRouting_StorageAmp(t *testing.T) {
 
 	live := f.live()
 	live.mu.RLock()
-	cacheLen, headSeq := len(live.boardCache), live.state.BoardSeq
+	cacheLen, headSeq := len(live.boardCache), live.aggregate.BoardSeq()
 	var cacheFirst, cacheLast uint64
 	if cacheLen > 0 {
 		cacheFirst, cacheLast = live.boardCache[0].Seq, live.boardCache[cacheLen-1].Seq
@@ -138,10 +138,12 @@ func parkWaitingPathsTask(t *testing.T, mgr *Manager, sid, taskName, reason stri
 	ls, err := mgr.getLiveShallow(sid)
 	noErr(t, err, "getLiveShallow "+sid)
 	ls.mu.Lock()
-	ls.state.Tasks[taskName].Status = TaskStatusWaitingPaths
-	ls.state.Tasks[taskName].PendingReclaim = &PendingReclaimSpec{
-		Caller: RoleCoordinator, Assignee: "w1", Reason: reason, QueuedAt: time.Now().UTC(),
-	}
+	mutateTaskForTest(ls, taskName, func(task *TaskRecord) { task.Status = TaskStatusWaitingPaths })
+	mutateTaskForTest(ls, taskName, func(task *TaskRecord) {
+		task.PendingReclaim = &PendingReclaimSpec{
+			Caller: RoleCoordinator, Assignee: "w1", Reason: reason, QueuedAt: time.Now().UTC(),
+		}
+	})
 	ls.dirtySet.MarkAll()
 	_ = ls.flushDirtyLocked()
 	ls.mu.Unlock()

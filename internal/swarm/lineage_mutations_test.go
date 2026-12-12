@@ -37,7 +37,7 @@ func TestPruneReservesParentBeforeDescendantTeardown(t *testing.T) {
 	noErr(t, err, "retry prune")
 	parent.mu.RLock()
 	remaining := parent.aggregate.TaskOperationToken("t1")
-	delegated := parent.state.Tasks["t1"].DelegatedChildSwarmID
+	delegated := parent.aggregate.Task("t1").DelegatedChildSwarmID
 	parent.mu.RUnlock()
 	if remaining != 0 || delegated != "" {
 		t.Fatalf("prune did not publish and release: token=%d delegated=%q", remaining, delegated)
@@ -49,17 +49,15 @@ func TestPruneStaleChildDoesNotChangeSuccessorDelegation(t *testing.T) {
 	child := root.sprout("w1", "t1", "Old child")
 	parent := root.live()
 	parent.mu.Lock()
-	task := parent.state.Tasks["t1"]
-	task.Generation++
-	task.DelegatedChildSwarmID = "successor"
-	updated, seq := task.UpdatedAt, parent.state.BoardSeq
+	task := mutateTaskForTest(parent, "t1", func(task *TaskRecord) { task.Generation++; task.DelegatedChildSwarmID = "successor" })
+	updated, seq := task.UpdatedAt, parent.aggregate.BoardSeq()
 	parent.mu.Unlock()
 	_, err := h.mgr.PruneChildSwarm(h.ctx, root.coordConv, child.id, "stale child", false)
 	noErr(t, err, "prune old child")
 	parent.mu.RLock()
 	defer parent.mu.RUnlock()
-	task = parent.state.Tasks["t1"]
-	if task.DelegatedChildSwarmID != "successor" || !task.UpdatedAt.Equal(updated) || parent.state.BoardSeq != seq {
+	task = parent.aggregate.Task("t1")
+	if task.DelegatedChildSwarmID != "successor" || !task.UpdatedAt.Equal(updated) || parent.aggregate.BoardSeq() != seq {
 		t.Fatal("stale child prune changed successor task or notification")
 	}
 }
@@ -84,7 +82,9 @@ func TestMergeChildWorktreeRejectsReplacedMetadata(t *testing.T) {
 			f.spawn("worker", RoleWorker, "")
 			ls := f.live()
 			ls.mu.Lock()
-			ls.state.Members["worker"].Worktree = &worktree.Info{Path: "/test/child", RepoRoot: "/test/repo", ParentWorktree: "/test/parent", Branch: "old"}
+			mutateMemberForTest(ls, "worker", func(member *MemberRecord) {
+				member.Worktree = &worktree.Info{Path: "/test/child", RepoRoot: "/test/repo", ParentWorktree: "/test/parent", Branch: "old"}
+			})
 			ls.mu.Unlock()
 			started, release := make(chan struct{}), make(chan struct{})
 			h.mgr.waker.Stop()
@@ -100,9 +100,9 @@ func TestMergeChildWorktreeRejectsReplacedMetadata(t *testing.T) {
 			}
 			ls.mu.Lock()
 			if change == "member" {
-				ls.state.Members["worker"].PublicID = "replacement"
+				mutateMemberForTest(ls, "worker", func(member *MemberRecord) { member.PublicID = "replacement" })
 			} else {
-				ls.state.Members["worker"].Worktree.Branch = "replacement"
+				mutateMemberForTest(ls, "worker", func(member *MemberRecord) { member.Worktree.Branch = "replacement" })
 			}
 			ls.mu.Unlock()
 			close(release)
@@ -115,7 +115,7 @@ func TestMergeChildWorktreeRejectsReplacedMetadata(t *testing.T) {
 				t.Fatal("merge did not finish")
 			}
 			ls.mu.RLock()
-			mem := ls.state.Members["worker"]
+			mem := ls.aggregate.Member("worker")
 			if mem.Worktree.MergedCommit != "" {
 				t.Fatal("stale result installed")
 			}

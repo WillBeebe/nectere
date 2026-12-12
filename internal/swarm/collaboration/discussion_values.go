@@ -2,6 +2,7 @@ package collaboration
 
 import (
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,25 +10,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
-func NormalizeChannelName(raw string) string {
-	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "#")
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == ':' || r == '.' || r == '/' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-:/")
-	if len(out) > 96 {
-		return out[:96]
-	}
-	return out
-}
+func NormalizeChannelName(raw string) string { return boardpolicy.NormalizeChannelName(raw) }
 
 func NormalizeThreadID(raw string) string { return model.SanitizeName(raw) }
 
@@ -55,9 +38,7 @@ func EntryMetaField(direct, metaKey string, meta map[string]string, norm func(st
 	return norm(meta[metaKey])
 }
 
-func EntryChannel(e BoardEntry) string {
-	return EntryMetaField(e.Channel, "channel", e.Meta, NormalizeChannelName)
-}
+func EntryChannel(e BoardEntry) string { return boardpolicy.EntryChannel(e) }
 
 func EntryThreadID(e BoardEntry) string {
 	return EntryMetaField(e.ThreadID, "thread_id", e.Meta, NormalizeThreadID)
@@ -82,37 +63,17 @@ func EntryTTLHops(e BoardEntry) (int, bool) {
 	return 0, false
 }
 
-func IsSilentEntry(e BoardEntry) bool { return e.Meta != nil && e.Meta["silent"] == "true" }
+func IsSilentEntry(e BoardEntry) bool { return boardpolicy.IsSilentEntry(e) }
 
 func DefaultMemberSubscriptions(extra ...string) []string {
-	return NormalizeSubscriptions(append([]string{DefaultChannelContracts, DefaultChannelHazards}, extra...))
+	return boardpolicy.DefaultMemberSubscriptions(extra...)
 }
 
-func NormalizeSubscriptions(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	var out []string
-	seen := make(map[string]struct{}, len(in))
-	for _, s := range in {
-		if norm := NormalizeChannelName(s); norm != "" {
-			if _, dup := seen[norm]; !dup {
-				seen[norm] = struct{}{}
-				out = append(out, norm)
-			}
-		}
-	}
-	return out
-}
+func NormalizeSubscriptions(in []string) []string { return boardpolicy.NormalizeSubscriptions(in) }
 
-func IsTerminalTaskStatus(status string) bool {
-	return status == TaskStatusAccepted || status == TaskStatusIncomplete || status == TaskStatusBlocked
-}
+func IsTerminalTaskStatus(status string) bool { return boardpolicy.IsTerminalTaskStatus(status) }
 
-func TaskRefsName(t *TaskRecord, target string) bool {
-	return slices.ContainsFunc(t.PendingDeps, func(d PendingTaskDep) bool { return d.TaskName == target }) ||
-		slices.ContainsFunc(t.ContextRefs, func(c ContextRef) bool { return c.TaskName == target })
-}
+func TaskRefsName(t *TaskRecord, target string) bool { return boardpolicy.TaskRefsName(t, target) }
 
 func ClampTTLHops(v int) int { return min(maxThreadTTLHops, max(0, v)) }
 

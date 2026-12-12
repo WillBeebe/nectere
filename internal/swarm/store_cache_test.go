@@ -535,7 +535,7 @@ func TestSwitchModel_RecursionMaxCostTierRank(t *testing.T) {
 
 	live, _ := mgr.getLiveShallow(sid)
 	live.mu.Lock()
-	live.state.Recursion = &RecursionPolicy{MaxCostTierRank: 2}
+	mutateMetadataForTest(live, func(st *SwarmSnapshot){ st.Recursion = &RecursionPolicy{MaxCostTierRank: 2} })
 	live.mu.Unlock()
 
 	// Rank 3/4 (pro-next) MUST be rejected.

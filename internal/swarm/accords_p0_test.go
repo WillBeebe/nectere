@@ -97,7 +97,7 @@ func TestBB22b_CoordinatorParksCleanlyWithOpenAccordsWhenAllTasksTerminal(t *tes
 		t.Fatalf("getLive: %v", err)
 	}
 	ls.mu.Lock()
-	ls.state.AutoSettle = true
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoSettle = true })
 	ls.mu.Unlock()
 
 	// Open an Accord AFTER all tasks are already terminal.

@@ -77,11 +77,11 @@ func TestBB21_ForkRootConvIDPersistenceSQLiteMigrationAndSoD(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	ls.state.Members[vClean.Name].ForkRootConvID = "injected-fork-root"
+	mutateMemberForTest(ls, vClean.Name, func(member *MemberRecord) { member.ForkRootConvID = "injected-fork-root" })
 	ls.mu.Unlock()
 	wantErr(t, drop(mgr.WitnessReview(WitnessReviewRequest{SwarmID: f.id, CallerConvID: vClean.ConversationID, TaskName: "t_fork_att", Assessment: "Fail"})), "independence")
 	ls.mu.Lock()
-	ls.state.Members[vClean.Name].ForkRootConvID = ""
+	mutateMemberForTest(ls, vClean.Name, func(member *MemberRecord) { member.ForkRootConvID = "" })
 	ls.mu.Unlock()
 
 	f.review("v-clean", "t_fork_att", false, "Clean")

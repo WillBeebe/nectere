@@ -36,7 +36,7 @@ func TestRoleHealer_AttenuationAndWitnessBan(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.RLock()
-	disjoint := ls.isCrossTreeWitnessDisjointLocked(healer.Name, healer.PublicID, healer.ConversationID, ls.state.Members[w1.Name])
+	disjoint := ls.isCrossTreeWitnessDisjointLocked(healer.Name, healer.PublicID, healer.ConversationID, ls.aggregate.Member(w1.Name))
 	ls.mu.RUnlock()
 	wantTrue(t, !disjoint, "expected isCrossTreeWitnessDisjointLocked to reject RoleHealer")
 }
@@ -62,8 +62,8 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	ls.state.Members[vFallback.Name].FallbackFrom3P = true
-	ls.state.Members[vForked.Name].ForkRootConvID = w1.ConversationID
+	mutateMemberForTest(ls, vFallback.Name, func(member *MemberRecord) { member.FallbackFrom3P = true })
+	mutateMemberForTest(ls, vForked.Name, func(member *MemberRecord) { member.ForkRootConvID = w1.ConversationID })
 	ls.mu.Unlock()
 
 	f.task("t_swap", "Cross-family verified deliverable", func(r *CreateTaskRequest) {
@@ -163,16 +163,16 @@ func TestHealer_BreakReviewPinLivelock_KernelGuardsAndDrain(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	wtRec := ls.state.Tasks["t_waiter"]
-	acquired, conflict, _, pErr := h.mgr.pathIndex.ReclaimOrQueueWrite(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(wtRec, w2.Name))
+	wtRec := ls.aggregate.Task("t_waiter")
+	acquired, conflict, _, pErr := h.mgr.pathIndex.ReclaimOrQueueWrite(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(wtRec, w2.Name))
 	if pErr != nil || acquired || conflict == nil {
 		ls.mu.Unlock()
 		t.Fatalf("expected t_waiter blocked by review_pin, got acq=%v conf=%+v err=%v", acquired, conflict, pErr)
 	}
-	setTaskStatusLocked(wtRec, TaskStatusWaitingPaths, t0)
-	wtRec.PendingReclaim = &PendingReclaimSpec{
-		Caller: RoleCoordinator, Assignee: w2.Name, Witnesses: []string{v1.Name}, Reason: "waiting on shared/core.go", QueuedAt: t0,
-	}
+	mutateTaskForTest(ls, "t_waiter", func(wtRec *TaskRecord) {
+		setTaskStatusLocked(wtRec, TaskStatusWaitingPaths, t0)
+		wtRec.PendingReclaim = &PendingReclaimSpec{Caller: RoleCoordinator, Assignee: w2.Name, Witnesses: []string{v1.Name}, Reason: "waiting on shared/core.go", QueuedAt: t0}
+	})
 	ls.mu.Unlock()
 
 	res, err := h.mgr.BreakReviewPinLivelock(h.ctx, BreakReviewPinLivelockRequest{

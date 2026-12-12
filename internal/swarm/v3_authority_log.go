@@ -93,7 +93,7 @@ func CollectSwarmAuthorityPublics(m *Manager, swarmID string, memberNames []stri
 			return nil, fmt.Errorf("invalid or duplicate authority member %q", raw)
 		}
 		seen[name] = true
-		mem := ls.state.Members[name]
+		mem := ls.aggregate.Member(name)
 		if mem == nil || mem.State == MemberStateKilled {
 			return nil, fmt.Errorf("authority member @%s is not active", name)
 		}

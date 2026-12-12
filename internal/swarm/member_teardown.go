@@ -7,25 +7,24 @@ import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 type memberTeardownReservation struct {
 	ls       *liveSwarm
 	lease    *lifecycle.EnrollmentLease
-	original *MemberRecord
 	observed *MemberRecord
 }
 
 func (ls *liveSwarm) reserveMemberTeardownLocked(name string) (*memberTeardownReservation, error) {
-	member := ls.state.Members[name]
+	member := ls.aggregate.Member(name)
 	lease, err := ls.aggregate.ReserveEnrollment(name, member)
 	if err != nil {
 		return nil, err
 	}
-	return &memberTeardownReservation{ls: ls, lease: lease, original: member, observed: cloneMember(member)}, nil
+	return &memberTeardownReservation{ls: ls, lease: lease, observed: member}, nil
 }
 
 func (r *memberTeardownReservation) matchesLocked() bool {
-	if r == nil || r.ls.state == nil {
+	if r == nil || !r.ls.aggregate.Hydrated() {
 		return false
 	}
-	member := r.ls.state.Members[r.observed.Name]
-	return member == r.original && r.ls.aggregate.MatchesEnrollment(r.lease, member)
+	member := r.ls.aggregate.Member(r.observed.Name)
+	return r.ls.aggregate.MatchesEnrollment(r.lease, member)
 }
 
 func (r *memberTeardownReservation) release() {

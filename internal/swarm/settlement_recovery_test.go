@@ -118,8 +118,8 @@ func settlementCheckpointForTest(t *testing.T, f *swarmFixture, outcome string, 
 	ls := f.live()
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	task := ls.state.Tasks["task"]
-	actor, worker := ls.state.Members[RoleCoordinator], ls.state.Members["worker"]
+	task := ls.aggregate.Task("task")
+	actor, worker := ls.aggregate.Member(RoleCoordinator), ls.aggregate.Member("worker")
 	digest, _, _ := primaryTaskArtifact(task)
 	cp := settlementCheckpoint{Version: 1, Actor: lifecycle.MemberIdentity{Name: actor.Name, ConversationID: actor.ConversationID, PublicID: actor.PublicID}, Worker: lifecycle.MemberIdentity{Name: worker.Name, ConversationID: worker.ConversationID, PublicID: worker.PublicID}, AutoReclaim: autoReclaim, ReclaimAssignee: "worker", ReclaimWitnesses: []string{"witness"}, Commit: lifecycle.ResolveCommit{
 		TaskName: task.Name, TaskID: task.TaskID, ProtocolID: task.ProtocolID, Scope: task.Scope, Expected: lifecycle.VersionOf(task), Lease: *cloneNexTaskLease(task.Lease), CoordinatorID: actor.PublicID, WorkerID: worker.PublicID, ResolverID: actor.PublicID, ResolverGrant: "owner", Outcome: outcome, Disposition: "continue", Reason: "verified settlement", PrimaryDigest: digest, ReportHash: task.ReportHash, AttemptHeight: task.AttemptHeight, ReturnByHeight: task.ReturnByHeight, Outputs: slices.Clone(task.Outputs), FailureOutputs: slices.Clone(task.FailureOutputs), Artifacts: cloneTask(task).Artifacts}}
@@ -165,7 +165,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	f := newSettlementJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	ls.state.Paused = true
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.Paused = true })
 	ls.stateStore = settlementProjectionFault{SwarmStateStore: ls.ensureStateStoreLocked(), snapshot: true}
 	ls.mu.Unlock()
 	_, err := f.mgr.ResolveTask(ResolveTaskRequest{SwarmID: f.id, CallerConvID: f.conv(RoleCoordinator), TaskName: "task", Outcome: "reject", Reason: "revise", AutoReclaim: true})
@@ -182,7 +182,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	}
 	ls = f.live()
 	ls.mu.Lock()
-	ls.state.Paused = false
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.Paused = false })
 	ls.mu.Unlock()
 	f.mgr.DrainWaitingPathsForSwarms([]string{f.id})
 	task = f.state().Tasks["task"]
@@ -222,7 +222,7 @@ func TestReviewJournalPropagatesUnknownAutomaticSettlement(t *testing.T) {
 	f := newReviewJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	ls.state.AutoSettle = true
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoSettle = true })
 	ls.stateStore = settlementProjectionFault{SwarmStateStore: ls.ensureStateStoreLocked(), snapshot: true}
 	ls.mu.Unlock()
 	_, err := f.mgr.WitnessReview(WitnessReviewRequest{SwarmID: f.id, CallerConvID: f.conv("witness"), TaskName: "task", Assessment: "verified output"})

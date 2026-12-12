@@ -65,7 +65,7 @@ func (m *Manager) reconcileSettlementOperationsOnStartup() error {
 			continue
 		}
 		ls := m.swarms[record.SwarmID]
-		if ls == nil || ls.state == nil {
+		if ls == nil || !ls.aggregate.Hydrated() {
 			return fmt.Errorf("settlement operation %s belongs to unhydrated swarm", record.OperationID)
 		}
 		raw, err := m.operationJournal.ReadPayload(record.SwarmID, record.PayloadHash)
@@ -80,13 +80,13 @@ func (m *Manager) reconcileSettlementOperationsOnStartup() error {
 			return fmt.Errorf("settlement checkpoint binding mismatch for %s", record.OperationID)
 		}
 		if record.Phase == state.OperationConfirmed {
-			task := ls.state.Tasks[record.TaskName]
+			task := ls.aggregate.Task(record.TaskName)
 			if task == nil || task.Generation < record.ExpectedGeneration || (task.Generation == record.ExpectedGeneration && task.ResultHash == "") {
 				return fmt.Errorf("confirmed settlement %s projection missing", record.OperationID)
 			}
 			if task.Generation == record.ExpectedGeneration && task.PendingReclaim != nil && task.Status == TaskStatusRejected {
 				ls.mu.Lock()
-				err = m.queueRecoveredReworkLocked(ls, task)
+				err = m.queueRecoveredReworkLocked(ls, task, 0)
 				ls.mu.Unlock()
 				if err != nil {
 					return err
@@ -125,8 +125,8 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 		return err
 	}
 	retain := func(err error) error { return ls.retainTaskJournalLocked(op, token, ErrSettlementOutcomeUnknown, err) }
-	task := ls.state.Tasks[op.record.TaskName]
-	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Actor.MatchesEnrollment(ls.state.Members[cp.Actor.Name]) || !cp.Worker.MatchesEnrollment(ls.state.Members[cp.Worker.Name]) {
+	task := ls.aggregate.Task(op.record.TaskName)
+	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Actor.MatchesEnrollment(ls.aggregate.Member(cp.Actor.Name)) || !cp.Worker.MatchesEnrollment(ls.aggregate.Member(cp.Worker.Name)) {
 		return retain(errors.New("settlement recovery task/member generation changed"))
 	}
 	if op.record.Phase == state.OperationQuarantined {
@@ -153,32 +153,38 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 			return retain(errors.New("settlement projection conflicts with receipt"))
 		}
 	} else {
-		result, err := lifecycle.ApplyResolve(task, lifecycle.ResolveTransition{Expected: cp.Commit.Expected, Receipt: receipt, Outcome: cp.Commit.Outcome, Disposition: cp.Commit.Disposition, Reason: cp.Commit.Reason, SuccessorSpecs: cp.Commit.SuccessorSpecs, Now: saved.ProjectedAt})
+		result, err := ls.aggregate.CommitResolve(task.Name, token, lifecycle.ResolveTransition{Expected: cp.Commit.Expected, Receipt: receipt, Outcome: cp.Commit.Outcome, Disposition: cp.Commit.Disposition, Reason: cp.Commit.Reason, SuccessorSpecs: cp.Commit.SuccessorSpecs, Now: saved.ProjectedAt})
 		if err != nil {
 			return retain(err)
 		}
-		*task = *result.Task
-		task.PendingReclaim = settlementPendingReclaim(cp, saved.ProjectedAt)
-		if ls.treeTracker != nil && ls.state.Lineage != nil && ls.state.Lineage.VerifierPoolSwarmID != "" {
+		task = result.Task
+		task, err = ls.aggregate.RecordReclaimIntent(task.Name, lifecycle.VersionOf(task), token, settlementPendingReclaim(cp, saved.ProjectedAt))
+		if err != nil {
+			return retain(err)
+		}
+		if ls.treeTracker != nil && ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().VerifierPoolSwarmID != "" {
 			for _, witness := range task.RequiredWitnesses {
 				if !slices.ContainsFunc(task.Reviews, func(r ReviewRecord) bool { return r.Witness == witness }) {
-					ls.treeTracker.AdjustPoolVerifierInFlight(ls.state.Lineage.VerifierPoolSwarmID, witness, -1)
+					ls.treeTracker.AdjustPoolVerifierInFlight(ls.aggregate.Lineage().VerifierPoolSwarmID, witness, -1)
 				}
 			}
 		}
 	}
-	if cp.Commit.Outcome != "incomplete" && receipt.FinalizeHeight >= ls.state.Height {
-		ls.state.Height = receipt.FinalizeHeight + 1
+	if cp.Commit.Outcome != "incomplete" && receipt.FinalizeHeight >= ls.aggregate.Height() {
+		ls.aggregate.AdvanceCommitmentHeight(receipt.FinalizeHeight + 1)
 	}
-	ls.state.UpdatedAt = maxTime(ls.state.UpdatedAt, saved.ProjectedAt)
+	ls.aggregate.Touch(maxTime(ls.aggregate.UpdatedAt(), saved.ProjectedAt))
 	ls.aggregate.ResolveTaskAttention(task.Name)
 	if cp.Commit.Outcome == "accept" {
-		if member := ls.state.Members[cp.Worker.Name]; member != nil && member.AnnealBlockedGen > 0 && ls.activeMemberTaskGenLocked(member.Name, "") == 0 {
-			member.AnnealBlockedGen = 0
+		if member := ls.aggregate.Member(cp.Worker.Name); member != nil && member.AnnealBlockedGen > 0 && ls.activeMemberTaskGenLocked(member.Name, "") == 0 {
+			_, _ = ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(member), 0)
 		}
 	}
 	if cp.Commit.Outcome != "reject" || (!cp.AutoReclaim && (cp.Commit.Disposition == "renegotiate" || cp.Commit.Disposition == "refuse")) {
-		task.PriorSplitCalibration, task.PriorSplitApprovers, task.PriorSplitGeneration = "", nil, 0
+		task, err = ls.aggregate.ClearTaskCalibration(task.Name, lifecycle.VersionOf(task), token)
+		if err != nil {
+			return retain(err)
+		}
 		ls.pruneTaskSubscriptionsLocked(task.Name)
 	}
 	m.taskResources.ReleaseExecution(ls.swarmID, task.Name, task.Generation)
@@ -195,20 +201,24 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	if err = ls.aggregate.CompleteTaskOperationHold(task.Name, token, op.record.OperationID); err != nil {
 		return err
 	}
-	return m.queueRecoveredReworkLocked(ls, task)
+	return m.queueRecoveredReworkLocked(ls, task, token)
 }
 
 // A durable pending reclaim separates settlement from the next signed claim.
 // Startup restores the existing reclaim queue; its normal claim reservation and
 // journal then own the successor attempt, so settlement is never submitted twice.
-func (m *Manager) queueRecoveredReworkLocked(ls *liveSwarm, task *TaskRecord) error {
+func (m *Manager) queueRecoveredReworkLocked(ls *liveSwarm, task *TaskRecord, token uint64) error {
 	if task.Status != TaskStatusRejected || task.PendingReclaim == nil {
 		return nil
 	}
 	pending := task.PendingReclaim
-	*task = *lifecycle.QueueRework(task, pending.Caller, pending.Assignee, pending.Witnesses, pending.Reason, pending.QueuedAt)
-	if m.pathIndex != nil && !memberBypassesLocalPathIndex(ls.state.Members[pending.Assignee]) && (len(task.OwnedPaths) > 0 || len(task.ReadPaths) > 0) {
-		m.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(task, pending.Assignee))
+	updated, err := ls.aggregate.QueueTaskRework(task.Name, lifecycle.VersionOf(task), token, pending.Caller, pending.Assignee, pending.Witnesses, pending.Reason, pending.QueuedAt)
+	if err != nil {
+		return err
+	}
+	task = updated
+	if m.pathIndex != nil && !memberBypassesLocalPathIndex(ls.aggregate.Member(pending.Assignee)) && (len(task.OwnedPaths) > 0 || len(task.ReadPaths) > 0) {
+		m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(task, pending.Assignee))
 	}
 	return ls.persistDurableProjectionLocked()
 }

@@ -53,12 +53,12 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		ls := f.live()
 		ls.mu.Lock()
 		for _, mn := range []string{"wparked", "widle"} {
-			if m := ls.state.Members[mn]; m != nil {
-				m.LastActiveAt = past
+			if m := ls.aggregate.Member(mn); m != nil {
+				mutateMemberForTest(ls, mn, func(m *MemberRecord) { m.LastActiveAt = past })
 			}
 		}
-		ls.state.Tasks["t_parked"].UpdatedAt = past
-		ls.state.Tasks["t_idle"].UpdatedAt = past
+		mutateTaskForTest(ls, "t_parked", func(task *TaskRecord) { task.UpdatedAt = past })
+		mutateTaskForTest(ls, "t_idle", func(task *TaskRecord) { task.UpdatedAt = past })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "wparked", wParked.ConversationID)
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "widle", wIdle.ConversationID)
@@ -107,8 +107,8 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		past := time.Now().UTC().Add(-10 * time.Second)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Members["w1"].LastActiveAt = past
-		ls.state.Tasks["t_esc"].UpdatedAt = past
+		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
+		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = past })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
@@ -152,8 +152,8 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		// Even if worker falls idle again past timeout, coordinator must NOT be spammed a 2nd time for gen=1.
 		time.Sleep(60 * time.Millisecond)
 		ls.mu.Lock()
-		ls.state.Members["w1"].LastActiveAt = time.Now().UTC().Add(-10 * time.Second)
-		ls.state.Tasks["t_esc"].UpdatedAt = time.Now().UTC().Add(-10 * time.Second)
+		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = time.Now().UTC().Add(-10 * time.Second) })
+		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = time.Now().UTC().Add(-10 * time.Second) })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		wd.tick()
@@ -190,8 +190,8 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		backdate := func() {
 			ls := f.live()
 			ls.mu.Lock()
-			ls.state.Members["w1"].LastActiveAt = past
-			ls.state.Tasks["t_atom"].UpdatedAt = past
+			mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
+			mutateTaskForTest(ls, "t_atom", func(task *TaskRecord) { task.UpdatedAt = past })
 			ls.mu.Unlock()
 			clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		}
