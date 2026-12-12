@@ -5,10 +5,12 @@ package comlinkbridge
 // before enabling the new durable workflow format.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,7 +38,12 @@ type FederationDurabilityState struct {
 	Operations    []RemoteOperationRecord      `json:"operations,omitempty"`
 }
 
-func federationCapabilities() state.BinaryCapabilities { return state.ReaderCapabilities() }
+func federationCapabilities() state.BinaryCapabilities {
+	if os.Getenv(backend.EnvOperationJournal) == "1" {
+		return backend.WriterCapabilities()
+	}
+	return state.ReaderCapabilities()
+}
 
 func validateFederationDurability(s FederationDurabilityState, writable bool) error {
 	if s.Compatibility == nil {
@@ -158,4 +165,58 @@ func (f *PeerSessions) InitializationError() error {
 		return errors.New("comlinkbridge: federation unavailable")
 	}
 	return f.persistence.initializationError()
+}
+
+// PreflightFederationState validates both federation backends without creating
+// or migrating either. Writable startup also verifies the configured rollback
+// guard; read-only inspection accepts supported records without enabling writes.
+func PreflightFederationState(ctx context.Context, dir string, writable bool) error {
+	if writable {
+		if _, err := backend.ConfiguredJournal(ctx, dir); err != nil {
+			return err
+		}
+	}
+	snapshots, err := ReadFederationDurability(dir)
+	if err != nil {
+		return err
+	}
+	for _, snapshot := range snapshots {
+		if err := validateFederationDurability(snapshot, writable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkFederationBackendAuthority(dir, selected string) error {
+	if dir == "" || federationStoreBackendFromEnv(selected) != FederationStoreJSON {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, FederationDBFilename)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	snapshots, err := ReadFederationDurability(dir)
+	if err != nil {
+		return err
+	}
+	// The reader always appends SQLite last. New-format SQLite is authoritative;
+	// an older JSON fallback snapshot cannot be selected to forget its nonces.
+	if len(snapshots) > 0 && snapshots[len(snapshots)-1].Compatibility != nil {
+		return errors.New("comlinkbridge: durable SQLite authority cannot be switched to JSON without a verified migration")
+	}
+	return nil
+}
+func hasFederationDurability(dir string) bool {
+	snapshots, err := ReadFederationDurability(dir)
+	if err != nil {
+		return true
+	}
+	for _, snapshot := range snapshots {
+		if snapshot.Compatibility != nil {
+			return true
+		}
+	}
+	return false
 }

@@ -1970,10 +1970,27 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 // runner (OnInboundTaskDispatch == nil && !isNilLS(h.opts.LS)), any attached
 // CodeSyncSpec is deferred into the task's isolated detached git worktree so the
 // remote host's base checkout is never modified.
-func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) (retErr error) {
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	attempt, complete, err := h.admitInboundAction(meta, op)
+	if err != nil {
+		return err
+	}
+	if complete {
+		return nil
+	}
+	if attempt != nil {
+		defer func() {
+			if retErr != nil {
+				retErr = attempt.failed(retErr)
+			} else {
+				retErr = attempt.accepted()
+			}
+		}()
+	}
+
 	if h.opts.OnInboundTaskDispatch != nil {
 		if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
 			repoDir := h.resolveRepoDirForSwarm(ctx, op.SwarmID, op.TaskName, "", "", op.CodeSync)
@@ -2072,10 +2089,27 @@ func (h *InboundDaemonHandler) HandleWorkReportCodeSync(
 }
 
 // HandleReviewRequest processes an inbound review_request frame fail-closed.
-func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+func (h *InboundDaemonHandler) HandleReviewRequest(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) (retErr error) {
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	attempt, complete, err := h.admitInboundAction(meta, op)
+	if err != nil {
+		return err
+	}
+	if complete {
+		return nil
+	}
+	if attempt != nil {
+		defer func() {
+			if retErr != nil {
+				retErr = attempt.failed(retErr)
+			} else {
+				retErr = attempt.accepted()
+			}
+		}()
+	}
+
 	if h.opts.OnInboundReviewRequest != nil {
 		return h.opts.OnInboundReviewRequest(ctx, meta, op)
 	}
@@ -2173,7 +2207,7 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	swarmID, parentTaskName, childSwarmID string,
 	grantRaw, blackboardSeedRaw json.RawMessage,
 	codeSync *CodeSyncSpec,
-) error {
+) (retErr error) {
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
@@ -2204,6 +2238,9 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		return fmt.Errorf("comlinkbridge: invalid remote_member_quota %d", grant.RemoteMemberQuota)
 	}
 
+	if h.completedChildDelivery(meta, grant, parentTaskName, grantRaw, blackboardSeedRaw, codeSync) {
+		return nil
+	}
 	now := h.clock().UTC()
 	var expAt time.Time
 	if grant.ExpiresAtUTC != "" {
@@ -2244,20 +2281,34 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	if prev, hasRec := h.getChildRecord(childSwarmID); hasRec && (prev.Direction != "inbound" || prev.ParentPeerNumber != meta.PeerNumber) {
 		return fmt.Errorf("comlinkbridge: child swarm %q already registered with conflicting ownership (direction=%s peer=%.16s)", childSwarmID, prev.Direction, nonEmptyString(prev.ParentPeerNumber, prev.ChildPeerNumber))
 	}
-	nonceKey := grant.RootSwarmID + ":" + grant.ParentSwarmID + ":" + grant.Nonce
-	if h.checkAndRecordNonce(nonceKey, expAt, now) {
-		return fmt.Errorf("comlinkbridge: replayed delegation grant nonce %q", grant.Nonce)
-	}
-
 	seedEntries, err := parseBlackboardSeedRaw(blackboardSeedRaw)
 	if err != nil {
 		return err
 	}
-
+	attempt, complete, err := h.admitChild(meta, grant, parentTaskName, grantRaw, blackboardSeedRaw, codeSync, expAt, now)
+	if err != nil {
+		return err
+	}
+	if complete {
+		return nil
+	}
+	if attempt != nil {
+		defer attempt.release()
+		defer func() {
+			if retErr != nil {
+				retErr = attempt.failed(retErr)
+			}
+		}()
+	} else {
+		nonceKey := grant.RootSwarmID + ":" + grant.ParentSwarmID + ":" + grant.Nonce
+		if h.checkAndRecordNonce(nonceKey, expAt, now) {
+			return fmt.Errorf("comlinkbridge: replayed delegation grant nonce %q", grant.Nonce)
+		}
+	}
 	repoDir := h.resolveRepoDir(swarmID, parentTaskName, childSwarmID, payload.RepoDir, codeSync)
 	csMode := CodeSyncModeNone
 	csBaseSHA := ""
-	if codeSync != nil && codeSync.Mode != "" && codeSync.Mode != CodeSyncModeNone {
+	if (attempt == nil || !attempt.resume) && codeSync != nil && codeSync.Mode != "" && codeSync.Mode != CodeSyncModeNone {
 		gen := int(grant.ParentGeneration)
 		if gen <= 0 {
 			gen = 1
@@ -2270,6 +2321,12 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	}
 
 	coordConvID := strings.TrimSpace(payload.CoordinatorConvID)
+	if attempt != nil && attempt.record.CoordinatorConvID != "" {
+		coordConvID = attempt.record.CoordinatorConvID
+	}
+	if attempt != nil && attempt.resume && coordConvID == "" {
+		return errors.New("existing child lacks recorded coordinator identity")
+	}
 	autoBootCoord := false
 	var resolvedCoordModel lsclient.ResolvedModel
 	var coordWorkspaces []string
@@ -2308,6 +2365,9 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 			coordConvID = "comlink-child:" + childSwarmID + ":coordinator"
 		}
 	}
+	if err := attempt.checkpoint("coordinator_known", coordConvID); err != nil {
+		return err
+	}
 	var coordIdentity *nex.Identity
 	if h.opts.ChildCoordinatorIdentityFn != nil {
 		coordIdentity = h.opts.ChildCoordinatorIdentityFn(grant)
@@ -2330,29 +2390,37 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	if autoBootCoord && len(coordWorkspaces) > 0 {
 		initWorkspaces = coordWorkspaces
 	}
-	_, err = h.swarms.InitRemoteChildSwarm(ctx, swarm.InitRemoteChildSwarmRequest{
-		Grant:               grant,
-		GrantChain:          payload.GrantChain,
-		RootAuthorityPub:    rootPub,
-		ParentTaskName:      parentTaskName,
-		Title:               payload.Title,
-		GoalPurpose:         goalPurpose,
-		Constraints:         payload.Constraints,
-		PermissionPolicy:    permPolicy,
-		AutoSettle:          payload.AutoSettle,
-		AutoDispatch:        payload.AutoDispatch,
-		WorkspaceURIs:       initWorkspaces,
-		CoordinatorConvID:   coordConvID,
-		CoordinatorIdentity: coordIdentity,
-		AncestorWitnessIDs:  payload.AncestorWitnessIDs,
-	})
-	if err != nil {
-		if autoBootCoord {
-			cancelCascadeBounded(h.opts.LS, coordConvID)
+	if attempt == nil || !attempt.resume {
+		if err := attempt.checkpoint("child_init_attempted", coordConvID); err != nil {
+			return err
 		}
+		_, err = h.swarms.InitRemoteChildSwarm(ctx, swarm.InitRemoteChildSwarmRequest{
+			Grant:               grant,
+			GrantChain:          payload.GrantChain,
+			RootAuthorityPub:    rootPub,
+			ParentTaskName:      parentTaskName,
+			Title:               payload.Title,
+			GoalPurpose:         goalPurpose,
+			Constraints:         payload.Constraints,
+			PermissionPolicy:    permPolicy,
+			AutoSettle:          payload.AutoSettle,
+			AutoDispatch:        payload.AutoDispatch,
+			WorkspaceURIs:       initWorkspaces,
+			CoordinatorConvID:   coordConvID,
+			CoordinatorIdentity: coordIdentity,
+			AncestorWitnessIDs:  payload.AncestorWitnessIDs,
+		})
+		if err != nil {
+			if autoBootCoord {
+				cancelCascadeBounded(h.opts.LS, coordConvID)
+			}
+			return err
+		}
+
+	}
+	if err := attempt.checkpoint("child_initialized", coordConvID); err != nil {
 		return err
 	}
-
 	if err := h.swarms.SetRemoteParentPeer(childSwarmID, meta.PeerNumber); err != nil {
 		if autoBootCoord {
 			cancelCascadeBounded(h.opts.LS, coordConvID)
@@ -2385,6 +2453,12 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		CodeSyncBaseSHA:     csBaseSHA,
 		CreatedAt:           now,
 	})
+	if attempt != nil {
+		rec, _ := h.getChildRecord(childSwarmID)
+		if err := attempt.finish(rec); err != nil {
+			return err
+		}
+	}
 	if autoBootCoord {
 		prompt := buildRemoteChildCoordinatorPrompt(
 			childSwarmID, swarmID, parentTaskName, payload.Title, goalPurpose, payload.Constraints, permPolicy, grant, seedEntries,

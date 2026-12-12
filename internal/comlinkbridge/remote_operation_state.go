@@ -1,6 +1,7 @@
 package comlinkbridge
 
 import (
+	"github.com/WillBeebe/nectere/internal/swarm"
 	"log"
 	"time"
 )
@@ -139,11 +140,14 @@ type remoteCircuitLiveness struct {
 	disconnectedAt, lastActivity time.Time
 }
 
-func (o *RemoteOperations) expireDispatches(now time.Time, timeout time.Duration, circuits map[string]remoteCircuitLiveness) []RemoteDispatchRecord {
+func (o *RemoteOperations) expireDispatches(now time.Time, timeout time.Duration, circuits map[string]remoteCircuitLiveness, held ...map[string]bool) []RemoteDispatchRecord {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var out []RemoteDispatchRecord
 	for key, r := range o.activeDispatches {
+		if len(held) > 0 && held[0][key] {
+			continue
+		}
 		c, ok := circuits[r.PeerNumber]
 		if ok && c.state == CircuitOnline {
 			continue
@@ -172,21 +176,31 @@ func (o *RemoteOperations) submitWorkReport(swarmID, member, task, content strin
 		return true
 	}
 	var err error
+	var receipt *swarm.TaskRecord
 	if submitter, ok := o.swarms.(remoteWorkReportGenSubmitter); ok && expectedGen > 0 {
-		_, err = submitter.SubmitRemoteWorkReportForGeneration(swarmID, member, task, content, op.Summary, op.Slot, op.Outcome, op.Attestation, expectedGen)
+		receipt, err = submitter.SubmitRemoteWorkReportForGeneration(swarmID, member, task, content, op.Summary, op.Slot, op.Outcome, op.Attestation, expectedGen)
 	} else {
-		_, err = o.swarms.SubmitRemoteWorkReport(swarmID, member, task, content, op.Summary, op.Slot, op.Outcome, op.Attestation)
+		receipt, err = o.swarms.SubmitRemoteWorkReport(swarmID, member, task, content, op.Summary, op.Slot, op.Outcome, op.Attestation)
 	}
 	if err != nil {
 		log.Printf("[comlinkbridge/federation] SubmitRemoteWorkReport(%s/%s): %v", member, task, err)
 		return false
 	}
+	if receipt != nil {
+		if err := o.acknowledgeRemoteTask(swarmID, member, task, receipt.Generation, receipt); err != nil {
+			return false
+		}
+	}
 	return true
 }
 func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remoteOpMessage) {
 	if o.swarms != nil {
-		if _, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, op.Assessment, op.Attestation); err != nil {
+		if receipt, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, op.Assessment, op.Attestation); err != nil {
 			log.Printf("[comlinkbridge/federation] SubmitRemoteWitnessReview(%s/%s): %v", member, op.TaskName, err)
+		} else if receipt != nil {
+			if err := o.acknowledgeRemoteTask(swarmID, member, op.TaskName, receipt.Generation, receipt); err != nil {
+				log.Printf("[comlinkbridge/federation] witness receipt journal: %v", err)
+			}
 		}
 	}
 }

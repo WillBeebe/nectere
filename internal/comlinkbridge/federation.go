@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"log"
@@ -363,6 +364,7 @@ type remoteOpMessage struct {
 	NectereOp    string                    `json:"nectere_op"`
 	ProtoVersion int                       `json:"nectere_proto,omitempty"`
 	MsgID        string                    `json:"msg_id,omitempty"`
+	OperationID  string                    `json:"operation_id,omitempty"`
 	SwarmID      string                    `json:"swarm_id,omitempty"`
 	MemberName   string                    `json:"member_name,omitempty"`
 	TaskName     string                    `json:"task_name,omitempty"`
@@ -930,7 +932,17 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 // allowlist, timeout, and hook configuration.
 func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
 	dir := strings.TrimSpace(opts.DataDir)
-	startupErr := checkFederationWritableCompatibility(dir)
+	permit, startupErr := statebackend.ConfiguredJournal(context.Background(), dir)
+	if startupErr == nil {
+		startupErr = checkFederationWritableCompatibility(dir)
+	}
+	if startupErr == nil {
+		startupErr = checkFederationBackendAuthority(dir, opts.StoreBackend)
+	}
+	var journalLock *os.File
+	if startupErr == nil && permit != nil {
+		journalLock, startupErr = openRemoteJournalLock(dir)
+	}
 	helloTimeout := opts.HelloTimeout
 	if helloTimeout <= 0 {
 		helloTimeout = DefaultHelloTimeout
@@ -1016,6 +1028,9 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	if dir != "" && startupErr == nil {
 		statePath = filepath.Join(dir, FederationStateFilename)
 		store = openFederationStoreIfSQLite(dir, statePath, storeBackend)
+		if store == nil && federationStoreBackendFromEnv(storeBackend) == FederationStoreSQLite && hasFederationDurability(dir) {
+			startupErr = errors.New("durable federation store unavailable; refusing JSON fallback")
+		}
 	}
 	var id nex.Identity
 	var pub nex.Public
@@ -1045,6 +1060,8 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	}
 
 	persistence := newFederationPersistence(statePath, storeBackend, store)
+	persistence.journalPermit.Store(permit)
+	persistence.journalLock = journalLock
 	if startupErr != nil {
 		persistence.failInitialization(startupErr)
 	}
@@ -1101,6 +1118,13 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		if err := f.LoadState(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			persistence.failInitialization(err)
 			log.Printf("[comlinkbridge/federation] blocked loading persisted state %q: %v", statePath, err)
+		}
+	}
+	if startupErr == nil && persistence.journalPermit.Load() != nil {
+		if err := persistence.recoverRemoteJournal(); err != nil {
+			persistence.failInitialization(err)
+		} else if err := f.ReconcileRemoteCompletions(); err != nil {
+			persistence.failInitialization(err)
 		}
 	}
 	f.mu.lockInternal()
@@ -1597,7 +1621,12 @@ func writePrivateJSONFile(path string, v any) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("rename state file failed: %w", err)
 	}
-	return nil
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func writeFederationStateJSON(path string, snap persistedFederationState) error {

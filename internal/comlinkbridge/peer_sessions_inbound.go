@@ -1613,6 +1613,8 @@ func (f *PeerSessions) handleChildRollupReturn(ctx context.Context, peerNum, cal
 	if hook != nil {
 		if err := hook(ctx, meta, op.SwarmID, op.ParentTaskName, op.ChildSwarmID, op.RollupRaw, archiveBytes, op.CodeSync); err != nil {
 			log.Printf("[comlinkbridge/federation] OnChildRollupReturn(%s): %v", op.ChildSwarmID, err)
+		} else if err := f.operations.acknowledgeRemoteChild(peerNum, op.SwarmID, op.ChildSwarmID, op.RollupRaw); err != nil {
+			log.Printf("[comlinkbridge/federation] child receipt journal: %v", err)
 		}
 	}
 }

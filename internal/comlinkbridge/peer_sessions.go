@@ -686,7 +686,7 @@ func (f *PeerSessions) lookupRemoteCancelPeerLocked(swarmID, normMem, taskName s
 // CancelRemoteTask implements swarm.RemoteTaskCanceler by transmitting OpTaskCancel
 // over the resolved remote peer's active control call (returning nil as a clean no-op
 // when the peer, circuit, or control call is unavailable).
-func (f *PeerSessions) CancelRemoteTask(ctx context.Context, req swarm.RemoteTaskCancelRequest) error {
+func (f *PeerSessions) CancelRemoteTask(ctx context.Context, req swarm.RemoteTaskCancelRequest) (retErr error) {
 	if f == nil {
 		return nil
 	}
@@ -709,6 +709,11 @@ func (f *PeerSessions) CancelRemoteTask(ctx context.Context, req swarm.RemoteTas
 		}
 	}
 
+	if f.HasUnresolvedRemoteOperation(swarmID, normMem, taskName, req.Generation) {
+		defer func() {
+			retErr = unknownRemote(swarmID+"/"+taskName, errors.Join(retErr, errors.New("cancellation is not verified remote completion")))
+		}()
+	}
 	rawPeer := strings.TrimSpace(req.Peer)
 	var peerNum string
 
@@ -768,11 +773,11 @@ func (f *PeerSessions) CancelRemoteTask(ctx context.Context, req swarm.RemoteTas
 		Dissenter:    strings.TrimSpace(req.Dissenter),
 		Reason:       strings.TrimSpace(req.Reason),
 	}
-	payload, err := json.Marshal(op)
+	op, payload, err := f.prepareDurableOutbound(peerNum, op)
 	if err != nil {
 		return err
 	}
-	return client.SayFrame(ctx, callID, string(payload))
+	return f.sendFrameOrQueue(ctx, peerNum, callID, op, payload)
 }
 
 // CloseRemoteMember detaches a single virtual (swarmID, memberName) stream from its hostCircuit,
@@ -782,6 +787,9 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 		return nil
 	}
 	normMem := normalizeMember(mem.Name)
+	if f.HasUnresolvedRemoteOperation(swarmID, normMem, "", 0) {
+		return unknownRemote(swarmID+"/"+normMem, errors.New("remote member has unreconciled operations"))
+	}
 	sk := streamKey{SwarmID: swarmID, MemberName: normMem}
 	mk := memberKey(swarmID, mem.Name)
 
@@ -1285,6 +1293,16 @@ func (f *PeerSessions) ReapExpiredRemoteLeases(now time.Time) []RemoteDispatchRe
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// Do not infer domain failure from a disconnected transport once an operation
+	// has crossed the durable attempt boundary. Its allocation remains reserved.
+	held := make(map[string]bool)
+	if f.persistence.journalEnabled() {
+		for _, r := range f.RemoteOperationsSnapshot() {
+			if r.Direction == "outbound" && remoteOperationUnresolved(r) {
+				held[dispatchKey(r.SwarmID, r.TaskName, r.MemberName)] = true
+			}
+		}
+	}
 	f.mu.Lock()
 	circuits := make(map[string]remoteCircuitLiveness, len(f.circuits))
 	for peer, c := range f.circuits {
@@ -1292,7 +1310,7 @@ func (f *PeerSessions) ReapExpiredRemoteLeases(now time.Time) []RemoteDispatchRe
 			circuits[peer] = remoteCircuitLiveness{c.state, c.disconnectedAt, c.lastActivity}
 		}
 	}
-	expired := f.operations.expireDispatches(now, f.remoteLeaseTimeout, circuits)
+	expired := f.operations.expireDispatches(now, f.remoteLeaseTimeout, circuits, held)
 	hook := f.hooks.OnLeaseExpired
 	var snap persistedFederationState
 	var seq uint64

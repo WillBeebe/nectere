@@ -112,7 +112,7 @@ func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now tim
 		f.slotReservations[peerNum] = m
 	}
 	for k, res := range m {
-		if !now.Before(res.ExpiresAt) {
+		if !now.Before(res.ExpiresAt) && !f.persistence.retainedRemoteSlots(peerNum)[k] {
 			delete(m, k)
 		}
 	}
@@ -131,11 +131,15 @@ func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) Ho
 		now = time.Now().UTC()
 	}
 	m := f.slotReservations[c.peerNumber]
-	if len(m) == 0 {
+	retained := f.persistence.retainedRemoteSlots(c.peerNumber)
+	if len(m) == 0 && len(retained) == 0 {
 		return capInfo
 	}
-	activeReserved := 0
+	activeReserved := len(retained)
 	for k, res := range m {
+		if retained[k] {
+			continue
+		}
 		if !now.Before(res.ExpiresAt) {
 			delete(m, k)
 			continue

@@ -90,6 +90,11 @@ func (f *PeerSessions) returnRoute(ctx context.Context, peer string, includeCapa
 }
 
 func (f *PeerSessions) deliverOperation(ctx context.Context, route operationRoute, op remoteOpMessage, payload []byte, agreement map[string]any) error {
+	var err error
+	op, payload, err = f.prepareDurableOutbound(route.peerNumber, op)
+	if err != nil {
+		return err
+	}
 	if !route.canSendNow {
 		return f.enqueueOutboundItem(route.peerNumber, queuedOutbound{MsgID: op.MsgID, Op: op.NectereOp, SwarmID: op.SwarmID, MemberName: op.MemberName, TaskName: op.TaskName, FrameJSON: string(payload), AgreementArgs: agreement})
 	}

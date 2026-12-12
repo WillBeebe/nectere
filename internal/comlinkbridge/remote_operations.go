@@ -27,6 +27,7 @@ type RemoteOperations struct {
 	activeDispatches        map[string]*RemoteDispatchRecord
 	remoteChildren          map[string]*RemoteChildRecord
 	seenGrantNonces         map[string]SeenGrantNonce
+	childRunning            map[string]bool
 }
 
 func newRemoteOperations(swarms SwarmFederationAPI, persistence *federationPersistence) *RemoteOperations {
@@ -41,6 +42,9 @@ func (f *RemoteOperations) CheckAndRecordGrantNonce(nonceKey string, expiresAt, 
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	if f.persistence.journalEnabled() {
+		return f.recordDurableNonce(nonceKey, expiresAt, now) != nil
 	}
 	f.mu.Lock()
 	useDirect := f.persistence.hasSQL()
@@ -59,19 +63,8 @@ func (f *RemoteOperations) CheckAndRecordGrantNonce(nonceKey string, expiresAt, 
 	}
 	var evictedKey string
 	if len(f.seenGrantNonces) >= DefaultMsgIDCacheMax {
-		// Evict oldest entry to keep persisted state bounded.
-		var oldestKey string
-		var oldestTime time.Time
-		for k, rec := range f.seenGrantNonces {
-			if oldestKey == "" || rec.SeenAt.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = rec.SeenAt
-			}
-		}
-		if oldestKey != "" {
-			delete(f.seenGrantNonces, oldestKey)
-			evictedKey = oldestKey
-		}
+		f.mu.Unlock()
+		return true
 	}
 	gn := SeenGrantNonce{
 		Key:       nonceKey,

@@ -245,7 +245,7 @@ func (f *PeerSessions) sendV2RawOp(ctx context.Context, peer string, op remoteOp
 	if op.ProtoVersion == 0 {
 		op.ProtoVersion = ComlinkProtoV2
 	}
-	raw, err := json.Marshal(op)
+	op, raw, err := f.prepareDurableOutbound(peerNum, op)
 	if err != nil {
 		return err
 	}
@@ -282,9 +282,12 @@ func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID str
 	if client == nil || callID == "" {
 		return f.enqueueOutboundItem(peerNum, item)
 	}
-	err := client.SayFrame(ctx, callID, string(raw))
+	err := f.sendDurableFrame(ctx, client, callID, op, raw)
 	if err != nil {
 		if errors.Is(err, ErrFrameTooLarge) {
+			return err
+		}
+		if errors.Is(err, ErrRemoteOutcomeUnknown) {
 			return err
 		}
 		// Transient transport error: queue for replay after redial.
@@ -295,6 +298,26 @@ func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID str
 }
 
 func (f *PeerSessions) enqueueOutboundItem(peerNum string, item queuedOutbound) error {
+	var err error
+	item, err = f.durableQueuedItem(peerNum, item)
+	if err != nil {
+		return err
+	}
+	if f.persistence.journalEnabled() && durableRemoteKind(item.Op) {
+		var op remoteOpMessage
+		if err := json.Unmarshal([]byte(item.FrameJSON), &op); err != nil {
+			return err
+		}
+		if r, ok := f.persistence.getOperation(op.OperationID); ok {
+			if r.Phase == "confirmed" || acceptedRemote(r) {
+				return nil
+			}
+			if r.Phase != "intended" {
+				return unknownRemote(r.OperationID, errors.New(r.Reason))
+			}
+		}
+	}
+
 	f.mu.Lock()
 	c := f.circuits[peerNum]
 	if c == nil {
@@ -306,6 +329,10 @@ func (f *PeerSessions) enqueueOutboundItem(peerNum string, item queuedOutbound) 
 	}
 	nonEph, eph := 0, 0
 	for _, q := range c.queuedOutbound {
+		if item.MsgID != "" && q.MsgID == item.MsgID {
+			f.mu.Unlock()
+			return nil
+		}
 		if q.Ephemeral || q.Op == OpArtifactChunk {
 			eph++
 		} else {
@@ -320,6 +347,9 @@ func (f *PeerSessions) enqueueOutboundItem(peerNum string, item queuedOutbound) 
 		}
 	} else if nonEph >= MaxQueuedOutboundPerCircuit {
 		f.mu.Unlock()
+		if err := f.quarantineUnsent(item.FrameJSON, "control queue capacity rejected before attempt"); err != nil {
+			return unknownRemote("queue-rejection", err)
+		}
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrOutboundQueueFull)
 		return fmt.Errorf("%w: control queue cap %d reached for peer %.16s", ErrOutboundQueueFull, MaxQueuedOutboundPerCircuit, peerNum)
 	}
@@ -739,7 +769,12 @@ func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, pee
 		if q.Op == OpTaskDispatch && len(q.AgreementArgs) > 0 {
 			f.openProtocolAgreement(ctx, client, peerNum, callID, q.TaskName, q.AgreementArgs)
 		}
-		if err := client.SayFrame(ctx, targetCall, q.FrameJSON); err != nil {
+		var op remoteOpMessage
+		_ = json.Unmarshal([]byte(q.FrameJSON), &op)
+		if err := f.sendDurableFrame(ctx, client, targetCall, op, []byte(q.FrameJSON)); err != nil {
+			if errors.Is(err, ErrRemoteOutcomeUnknown) {
+				continue
+			}
 			if q.Op == OpArtifactChunk {
 				chunkFailed = true
 			}

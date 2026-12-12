@@ -1,8 +1,11 @@
 package comlinkbridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"log"
 	"os"
 	"path/filepath"
@@ -26,11 +29,17 @@ type federationInitializationFailure struct{ err error }
 // metadata for both session and operation projections. Its lock is always
 // outermost: persistence -> sessions -> operations. Mutators never enter it
 // while holding a state lock. This preserves the existing point/full ordering;
-// it does not introduce a durable operation journal or new retry policy.
+// journal writes use the same owner and transaction as nonce admission.
 type federationPersistence struct {
 	initializationFailure                                     atomic.Pointer[federationInitializationFailure]
 	mu                                                        sync.Mutex
 	source                                                    federationSnapshotSource
+	journalPermit                                             atomic.Pointer[statebackend.JournalPermit]
+	remoteSlots                                               atomic.Pointer[remoteSlotView]
+	journalLock                                               *os.File
+	journalMetadata                                           *state.CompatibilityMetadata
+	operations                                                map[string]RemoteOperationRecord
+	journalNonces                                             map[string]SeenGrantNonce
 	store                                                     federationStore
 	backend                                                   string
 	config                                                    atomic.Pointer[federationPersistenceConfig]
@@ -56,7 +65,7 @@ func (p *federationPersistence) failInitialization(err error) {
 }
 
 func newFederationPersistence(path, backend string, store federationStore) *federationPersistence {
-	p := &federationPersistence{store: store, backend: backend, childPersistSeq: make(map[string]uint64), noncePersistSeq: make(map[string]uint64)}
+	p := &federationPersistence{operations: make(map[string]RemoteOperationRecord), journalNonces: make(map[string]SeenGrantNonce), store: store, backend: backend, childPersistSeq: make(map[string]uint64), noncePersistSeq: make(map[string]uint64)}
 	p.config.Store(&federationPersistenceConfig{path, store != nil})
 	return p
 }
@@ -87,6 +96,7 @@ func (p *federationPersistence) persistFallbackJSONLocked() {
 	if seq == 0 {
 		return
 	}
+	snap = p.journalSnapshotLocked(snap)
 	if err := writeFederationStateJSON(path, snap); err != nil {
 		log.Printf("[comlinkbridge/federation] %v", err)
 		return
@@ -94,7 +104,14 @@ func (p *federationPersistence) persistFallbackJSONLocked() {
 	p.recordFullSnapshotLocked(seq)
 }
 func (p *federationPersistence) setStateDir(dir string) error {
+	permit, err := statebackend.ConfiguredJournal(context.Background(), dir)
+	if err != nil {
+		return err
+	}
 	if err := checkFederationWritableCompatibility(dir); err != nil {
+		return err
+	}
+	if err := checkFederationBackendAuthority(dir, p.backend); err != nil {
 		return err
 	}
 	dir = filepath.Clean(dir)
@@ -104,10 +121,29 @@ func (p *federationPersistence) setStateDir(dir string) error {
 	if p.closed.Load() {
 		return nil
 	}
+	if len(p.operations) > 0 && path != p.statePath() {
+		return fmt.Errorf("cannot relocate federation authority with retained durable operations")
+	}
+	if permit != nil && (p.journalLock == nil || path != p.statePath()) {
+		file, err := openRemoteJournalLock(dir)
+		if err != nil {
+			return err
+		}
+		closeRemoteJournalLock(p.journalLock)
+		p.journalLock = file
+	}
+	p.journalPermit.Store(permit)
+	clear(p.operations)
+	clear(p.journalNonces)
 	if p.store != nil {
 		_ = p.store.Close()
 	}
 	p.store = openFederationStoreIfSQLite(dir, path, p.backend)
+	if p.store == nil && federationStoreBackendFromEnv(p.backend) == FederationStoreSQLite && hasFederationDurability(dir) {
+		err := fmt.Errorf("durable federation store unavailable; refusing JSON fallback")
+		p.failInitialization(err)
+		return err
+	}
 	p.lastPersistedSeq, p.lastFullSnapshotSeq, p.maxPointPersistSeq = 0, 0, 0
 	clear(p.childPersistSeq)
 	clear(p.noncePersistSeq)
@@ -119,7 +155,11 @@ func (p *federationPersistence) loadSnapshot() (persistedFederationState, error)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.store != nil {
-		return p.store.LoadAll()
+		snap, err := p.store.LoadAll()
+		if err == nil {
+			err = p.restoreJournalLocked(snap)
+		}
+		return snap, err
 	}
 	var snap persistedFederationState
 	path := p.config.Load().statePath
@@ -133,6 +173,9 @@ func (p *federationPersistence) loadSnapshot() (persistedFederationState, error)
 	if err = json.Unmarshal(raw, &snap); err != nil {
 		return snap, fmt.Errorf("decode %s: %w", path, err)
 	}
+	if err := p.restoreJournalLocked(snap); err != nil {
+		return snap, err
+	}
 	return snap, nil
 }
 func (p *federationPersistence) Close() {
@@ -145,6 +188,8 @@ func (p *federationPersistence) Close() {
 		_ = p.store.Close()
 		p.store = nil
 	}
+	closeRemoteJournalLock(p.journalLock)
+	p.journalLock = nil
 }
 
 // Persistence ordering invariant (lock order: persistence -> sessions -> operations):
@@ -152,7 +197,7 @@ func (p *federationPersistence) Close() {
 // concurrent writes are never dropped while stale same-key ops cannot overwrite newer state.
 // Full snapshots skip when seq <= lastFullSnapshotSeq, and rebuild through the snapshot port if seq < maxPointPersistSeq.
 func (f *federationPersistence) persistSnapshot(snap persistedFederationState, seq uint64) {
-	if seq == 0 {
+	if seq == 0 || f.initializationError() != nil || f.closed.Load() {
 		return
 	}
 	f.mu.Lock()
@@ -167,6 +212,7 @@ func (f *federationPersistence) persistSnapshot(snap persistedFederationState, s
 				return
 			}
 		}
+		snap = f.journalSnapshotLocked(snap)
 		if err := f.store.SaveSnapshot(snap); err != nil {
 			log.Printf("[comlinkbridge/federation] persist sqlite snapshot failed: %v", err)
 			return
@@ -178,6 +224,7 @@ func (f *federationPersistence) persistSnapshot(snap persistedFederationState, s
 	if path == "" {
 		return
 	}
+	snap = f.journalSnapshotLocked(snap)
 	if err := writeFederationStateJSON(path, snap); err != nil {
 		log.Printf("[comlinkbridge/federation] %v", err)
 		return

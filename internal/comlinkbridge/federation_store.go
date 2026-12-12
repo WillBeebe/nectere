@@ -434,7 +434,13 @@ func (s *sqlFederationStore) LoadAll() (persistedFederationState, error) {
 			snap.SeenGrantNonces = append(snap.SeenGrantNonces, gn)
 			s.nonces[key] = nonceFingerprint(gn)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		return loadRemoteJournalSQL(db, &snap)
 	})
 	return snap, err
 }
@@ -490,10 +496,15 @@ func (s *sqlFederationStore) SaveSnapshot(snap persistedFederationState) error {
 			len(dDisp.upserts) + len(dDisp.deletes) +
 			len(dChild.upserts) + len(dChild.deletes) +
 			len(dNonce.upserts) + len(dNonce.deletes)
-		if totalChanges == 0 {
+		if totalChanges == 0 && snap.Compatibility == nil {
 			return nil
 		}
 
+		if snap.Compatibility != nil {
+			if _, err := db.Exec("PRAGMA synchronous=FULL"); err != nil {
+				return err
+			}
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
@@ -503,6 +514,9 @@ func (s *sqlFederationStore) SaveSnapshot(snap persistedFederationState) error {
 				_ = tx.Rollback()
 			}
 		}()
+		if err := saveRemoteJournalTx(tx, snap); err != nil {
+			return err
+		}
 		if err := applyFedTableDelta(tx, s.stmtUpsertCircuit, s.stmtDeleteCircuit, dCirc); err != nil {
 			return err
 		}

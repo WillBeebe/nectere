@@ -1,6 +1,7 @@
 package comlinkbridge
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -117,6 +118,31 @@ func (f *PeerSessions) LoadState() error {
 			f.memberToPeer[memberKey(st.SwarmID, norm)] = pc.PeerNumber
 		}
 		f.circuits[pc.PeerNumber] = c
+	}
+	if f.persistence.journalEnabled() {
+		for _, r := range snap.Operations {
+			if r.Direction != "outbound" || r.Phase != "intended" || missingDurableTransfer(r) {
+				continue
+			}
+			c := f.circuits[r.PeerNumber]
+			if c == nil {
+				continue
+			}
+			var op remoteOpMessage
+			if err := json.Unmarshal(r.Frame, &op); err != nil {
+				return err
+			}
+			found := false
+			for _, q := range c.queuedOutbound {
+				if q.MsgID == op.MsgID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				c.queuedOutbound = append(c.queuedOutbound, queuedOutbound{MsgID: op.MsgID, Op: op.NectereOp, SwarmID: op.SwarmID, MemberName: op.MemberName, TaskName: op.TaskName, FrameJSON: string(r.Frame), EnqueuedAt: r.CreatedAt})
+			}
+		}
 	}
 	f.operations.restore(snap)
 	return nil
