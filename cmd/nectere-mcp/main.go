@@ -86,7 +86,7 @@ type mcpBridge struct {
 	retryBase       time.Duration
 	probeTimeout    time.Duration
 
-	rtMu      sync.RWMutex
+	rtMu      sync.Mutex
 	cachedRT  *mcp.RuntimeInfo
 	probeMu   sync.RWMutex
 	lastProbe *ComlinkProbeStatus
@@ -174,7 +174,7 @@ func (b *mcpBridge) ProbeComlink(ctx context.Context) ComlinkProbeStatus {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rt, err := b.getRuntime(false)
+	rt, err := b.getRuntime()
 	if err != nil {
 		st.Error = err.Error()
 		b.storeProbeStatus(st)
@@ -257,22 +257,19 @@ func (b *mcpBridge) LastComlinkProbe() *ComlinkProbeStatus {
 	return &cp
 }
 
-func (b *mcpBridge) getRuntime(forceRefresh bool) (*mcp.RuntimeInfo, error) {
-	if !forceRefresh {
-		b.rtMu.RLock()
-		rt := b.cachedRT
-		b.rtMu.RUnlock()
-		if rt != nil {
-			return rt, nil
-		}
+// A caller either reuses the cached endpoint or discovers it once for the
+// concurrent group. HTTP forwarding proceeds after releasing the cache lock.
+func (b *mcpBridge) getRuntime() (*mcp.RuntimeInfo, error) {
+	b.rtMu.Lock()
+	defer b.rtMu.Unlock()
+	if b.cachedRT != nil {
+		return b.cachedRT, nil
 	}
 	rt, _, err := b.discover()
 	if err != nil {
 		return nil, err
 	}
-	b.rtMu.Lock()
 	b.cachedRT = rt
-	b.rtMu.Unlock()
 	return rt, nil
 }
 
@@ -519,17 +516,14 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	}
 
 	var lastErr error
-	forceRefresh := false
 	// Brief retry loop handles transient sidecar hot-restarts cleanly.
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * retryBase)
 		}
-		rt, err := b.getRuntime(forceRefresh)
-		forceRefresh = false
+		rt, err := b.getRuntime()
 		if err != nil {
 			lastErr = err
-			forceRefresh = true
 			continue
 		}
 		url := fmt.Sprintf("http://127.0.0.1:%d/api/mcp/call", rt.Port)
@@ -545,7 +539,6 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		if err != nil {
 			lastErr = err
 			b.invalidateRuntime(rt)
-			forceRefresh = true
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -553,14 +546,12 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 			b.invalidateRuntime(rt)
-			forceRefresh = true
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 			if resp.StatusCode >= 500 {
 				b.invalidateRuntime(rt)
-				forceRefresh = true
 			}
 			continue
 		}
