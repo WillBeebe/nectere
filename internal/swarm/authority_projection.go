@@ -5,10 +5,7 @@ import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 // taskAnchorObservation binds an off-lock authority anchor to the task that
 // supplied its evidence. A valid historical checkpoint remains a valid result
 // when the live task moves on; it must not annotate the replacement attempt.
-type taskAnchorObservation struct {
-	Version            lifecycle.TaskVersion
-	TaskID, ProtocolID string
-}
+type taskAnchorObservation = lifecycle.TaskAnchorObservation
 
 // applyTaskAnchorProjectionLocked installs observations under the sole aggregate
 // lock. The authority log already committed; this is a versioned projection,
@@ -17,16 +14,12 @@ func (ls *liveSwarm) applyTaskAnchorProjectionLocked(name string, observed taskA
 	if ls == nil || ls.state == nil || st == nil {
 		return false
 	}
-	changed := false
-	if st.Height >= ls.state.EpochHeight {
-		ls.applyEpochStatusLocked(st)
+	result := lifecycle.ApplyTaskAnchor(ls.state, lifecycle.TaskAnchorCommand{TaskName: name, Observed: observed, Status: lifecycle.EpochStatusCommand{Height: st.Height, HeadHash: st.HeadHash, StateRoot: st.StateRoot}})
+	if result.MetaChanged {
 		ls.dirtySet.MarkMeta()
-		changed = true
 	}
-	if current := ls.state.Tasks[name]; current != nil && observed.Version.Matches(current) && current.TaskID == observed.TaskID && current.ProtocolID == observed.ProtocolID && st.Height > current.EpochHeight {
-		current.EpochHeight = st.Height
+	if result.TaskChanged {
 		ls.dirtySet.MarkTask(name)
-		changed = true
 	}
-	return changed
+	return result.MetaChanged || result.TaskChanged
 }

@@ -39,6 +39,46 @@ func (r *claimTestRecorder) PutClaim(_ string, request nex.ClaimRequest, signatu
 	*r.trace = append(*r.trace, "record-claim")
 	return r.fail
 }
+
+func (r *claimTestRecorder) Claim(protocolID string) (nex.ClaimRequest, []byte, bool) {
+	return r.request, append([]byte(nil), r.signature...), r.calls > 0 && r.request.ProtocolID == protocolID
+}
+
+func TestClaimRecoveryReceiptRequiresBoundSignedProtocol(t *testing.T) {
+	adapter, command, recorder, _ := claimFixture(t)
+	receipt, err := adapter.CommitClaim(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyClaimReceipt(adapter.Stores, recorder, command, receipt); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutation := range []struct {
+		name   string
+		change func(*lifecycle.ClaimCommit, *lifecycle.ClaimReceipt)
+	}{
+		{"generation", func(c *lifecycle.ClaimCommit, _ *lifecycle.ClaimReceipt) { c.Expected.Generation++ }},
+		{"head", func(_ *lifecycle.ClaimCommit, r *lifecycle.ClaimReceipt) { r.ProtocolHead = nex.Hash("unrelated") }},
+		{"worker", func(_ *lifecycle.ClaimCommit, r *lifecycle.ClaimReceipt) { r.Lease.WorkerID = command.Coordinator.ID() }},
+		{"witnesses", func(c *lifecycle.ClaimCommit, _ *lifecycle.ClaimReceipt) {
+			c.RequiredWitnessIDs = []string{command.Worker.ID()}
+		}},
+		{"height", func(c *lifecycle.ClaimCommit, _ *lifecycle.ClaimReceipt) { c.Height++ }},
+		{"deadline", func(c *lifecycle.ClaimCommit, _ *lifecycle.ClaimReceipt) { c.WorkBy++ }},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			cp, r := command, receipt
+			mutation.change(&cp, &r)
+			if err := VerifyClaimReceipt(adapter.Stores, recorder, cp, r); err == nil {
+				t.Fatal("unbound receipt accepted")
+			}
+		})
+	}
+	recorder.signature[0] ^= 1
+	if err := VerifyClaimReceipt(adapter.Stores, recorder, command, receipt); err == nil {
+		t.Fatal("invalid signed proof accepted")
+	}
+}
 func claimFixture(t *testing.T) (ClaimAdapter, lifecycle.ClaimCommit, *claimTestRecorder, *[]string) {
 	t.Helper()
 	trace := []string{}

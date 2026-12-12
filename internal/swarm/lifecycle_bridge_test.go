@@ -34,14 +34,14 @@ func TestStageContributionRejectsPreflightGenerationChangeBeforeWriting(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 0 || !reflect.DeepEqual(rec, beforeTask) || !reflect.DeepEqual(mem, beforeMember) || ls.state.BoardSeq != 0 || len(ls.boardCache) != 0 || len(ls.inFlightOps) != 0 || ls.dirty.Load() || !ls.state.UpdatedAt.Equal(prior) {
+	if len(files) != 0 || !reflect.DeepEqual(rec, beforeTask) || !reflect.DeepEqual(mem, beforeMember) || ls.state.BoardSeq != 0 || len(ls.boardCache) != 0 || ls.aggregate.TaskOperationCount() != 0 || ls.dirty.Load() || !ls.state.UpdatedAt.Equal(prior) {
 		t.Fatal("rejected stale contribution wrote artifacts, task/member/board state, or left an operation reservation")
 	}
 	got, err := mgr.stageContributionSubSlot(ls, "worker", "task", "secondary", req, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != TaskStatusActive || got.Generation != 2 || got.Artifacts["secondary"].Digest == "" || got.ReportHash != "" || got.ReportedAt != nil || ls.state.BoardSeq != 1 || !mem.LastActiveAt.Equal(now) || len(ls.inFlightOps) != 0 {
+	if got.Status != TaskStatusActive || got.Generation != 2 || got.Artifacts["secondary"].Digest == "" || got.ReportHash != "" || got.ReportedAt != nil || ls.state.BoardSeq != 1 || !mem.LastActiveAt.Equal(now) || ls.aggregate.TaskOperationCount() != 0 {
 		t.Fatalf("same-generation contribution did not remain staged: %+v", got)
 	}
 	stored, err := arts.GetVerified(got.Artifacts["secondary"])

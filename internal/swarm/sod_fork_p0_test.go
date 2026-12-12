@@ -165,14 +165,14 @@ func TestP07_RequiredAgentAndCapabilityTagsPreventTaskHijack(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	wakes := ls.autoDispatchUnlockedLocked(false)
+	wakes := f.mgr.autoDispatchUnlockedLocked(ls, false)
 	ls.mu.Unlock()
 	wantTrue(t, len(wakes) == 0 && f.state().Tasks["t_ebpf_only"].Status == TaskStatusUnclaimed, "expected autoDispatch not to assign t_ebpf_only to generalist")
 	ebpfW := f.spawn("ebpf-1", RoleWorker, "", func(r *SpawnMemberRequest) {
 		r.Agent, r.CapabilityTags, r.StartParked = "nexum-worker", []string{"ebpf"}, true
 	})
 	ls.mu.Lock()
-	wakes2 := ls.autoDispatchUnlockedLocked(false)
+	wakes2 := f.mgr.autoDispatchUnlockedLocked(ls, false)
 	ls.mu.Unlock()
 	wantTrue(t, len(wakes2) == 1 && f.state().Tasks["t_ebpf_only"].Assignee == ebpfW.Name, "expected autoDispatch assign t_ebpf_only to @%s, got wakes=%d", ebpfW.Name, len(wakes2))
 }

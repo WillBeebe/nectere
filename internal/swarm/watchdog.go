@@ -185,7 +185,7 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		return swarmruntime.WatchResult{RemoteCancels: b.prunedChildRemoteTasks(m.CheckChildSwarmTTLs(ctx, c.Now))}
 	case swarmruntime.PeriodicMaintenance:
 		m.pollTreeBudgets(ctx)
-		m.rebalanceNexumCaches()
+		m.storeRegistry.Rebalance()
 		m.triggerDeferredDispatches(ctx)
 		m.reapWorkspaceBus(c.Now)
 	}

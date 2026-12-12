@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -62,18 +63,33 @@ func AuthorizeJournal(ctx context.Context, guardPath, expectedSHA256 string) (*J
 		f.Close()
 		return nil, fmt.Errorf("%w: rollback guard must be an executable regular file not writable by group/others", ErrJournalDisabled)
 	}
+	// Probe the exact bytes we hash in an empty data directory. Older releases
+	// may treat an unrecognized command-line flag as a normal daemon startup.
+	defer f.Close()
+	dir, err := os.MkdirTemp("", "nectere-guard-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	probePath := filepath.Join(dir, "guard")
+	dst, err := os.OpenFile(probePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		return nil, err
+	}
 	hash := sha256.New()
-	_, copyErr := io.Copy(hash, f)
-	closeErr := f.Close()
-	if err := errors.Join(copyErr, closeErr); err != nil {
-		return nil, fmt.Errorf("%w: hash rollback guard: %v", ErrJournalDisabled, err)
+	_, copyErr := io.Copy(io.MultiWriter(dst, hash), f)
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		return nil, fmt.Errorf("%w: stage rollback guard: %v", ErrJournalDisabled, err)
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(expectedSHA256) {
 		return nil, fmt.Errorf("%w: rollback guard digest mismatch", ErrJournalDisabled)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, guardPath, "--state-compatibility")
+	cmd := exec.CommandContext(probeCtx, probePath, "--state-compatibility")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "PLUGIN_ROOT=" + dir, "PLUGIN_DATA=" + dir, "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + dir}
+	cmd.WaitDelay = time.Second
 	var output bytes.Buffer
 	cmd.Stdout = &boundedJournalOutput{buffer: &output, remaining: 64 << 10}
 	if err := cmd.Run(); err != nil {

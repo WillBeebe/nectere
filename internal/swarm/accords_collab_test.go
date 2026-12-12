@@ -107,7 +107,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	}
 
 	// Verify 32-byte salted commitments inside RecordedSealedBallot.RationaleHash (no unsalted preimage match!).
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}

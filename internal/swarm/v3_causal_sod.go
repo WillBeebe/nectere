@@ -21,7 +21,7 @@ func (m *Manager) NewV3CausalSoDManager(swarmID string, policies ...nex.CausalSo
 		return nil, err
 	}
 	ls.mu.RLock()
-	snap := cloneSwarmSnapshot(ls.state)
+	snap := ls.snapshotLocked()
 	ls.mu.RUnlock()
 
 	mgr := NewV3CausalSoDManager(policies...)

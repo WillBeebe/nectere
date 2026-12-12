@@ -66,7 +66,7 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 				f.report("worker", "task", "immutable report")
 			}
 			live := f.live()
-			stores, _, releaseStores, err := h.mgr.acquireSwarmStores(live)
+			stores, _, releaseStores, err := live.residency.Acquire()
 			noErr(t, err, "acquire fixture stores")
 			defer releaseStores()
 			planBefore, err := stores.Goals.View(f.state().NexumGoalID)
@@ -103,7 +103,7 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				live.mu.RLock()
-				reserved := live.inFlightOps["task"] != 0
+				reserved := live.aggregate.TaskOperationToken("task") != 0
 				live.mu.RUnlock()
 				if reserved {
 					break
@@ -224,11 +224,11 @@ func TestDAGSurgeryFencesDownstreamClosureBeforePlanRevision(t *testing.T) {
 	live := f.live()
 	live.mu.Lock()
 	tok, owned, err := live.acquireTaskOpLocked("grandchild", 0)
-	before := cloneSwarmSnapshot(live.state)
+	before := live.snapshotLocked()
 	live.mu.Unlock()
 	noErr(t, err, "reserve downstream")
 	defer func() { live.mu.Lock(); live.releaseTaskOpLocked("grandchild", tok, owned); live.mu.Unlock() }()
-	stores, _, release, err := h.mgr.acquireSwarmStores(live)
+	stores, _, release, err := live.residency.Acquire()
 	noErr(t, err, "acquire stores")
 	defer release()
 	planBefore, err := stores.Goals.View(before.NexumGoalID)
@@ -238,7 +238,7 @@ func TestDAGSurgeryFencesDownstreamClosureBeforePlanRevision(t *testing.T) {
 		t.Fatalf("did not fence transitive dependent: %v", err)
 	}
 	live.mu.RLock()
-	after := cloneSwarmSnapshot(live.state)
+	after := live.snapshotLocked()
 	live.mu.RUnlock()
 	if !reflect.DeepEqual(before.Tasks, after.Tasks) || before.NexumPlanHead != after.NexumPlanHead || before.BoardSeq != after.BoardSeq {
 		t.Fatal("rejected closure edit changed state")

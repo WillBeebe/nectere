@@ -135,7 +135,7 @@ func TestWakeFakeClockCoalescingRetryAndOrdering(t *testing.T) {
 	if len(h.sent) != 1 || len(delivered) != 1 || delivered[0] != 2 {
 		t.Fatalf("sent=%v delivered=%v", h.sent, delivered)
 	}
-	if h.sent[0].ClientMessageID != "nectere-wake-s-m-2-r1" || h.fresh != 1 {
+	if h.sent[0].ClientMessageID != "nectere-wake-s-m-2" || h.fresh != 1 {
 		t.Fatalf("retry provenance=%+v fresh=%d", h.sent[0], h.fresh)
 	}
 	if w.Pending("s", "m") {

@@ -1127,9 +1127,9 @@ func validateEnqueueAccordRef(ls *liveSwarm, req EnqueueExternalEffectRequest) (
 		err = errors.New("Accord state unavailable")
 		return
 	}
-	arec := ls.state.Accords[gateID]
+	arec := ls.aggregate.Accords().Record(gateID)
 	if gateID == "" && accordID != "" {
-		for _, cand := range ls.state.Accords {
+		for _, cand := range ls.aggregate.Accords().Snapshot() {
 			if cand != nil && cand.AccordID == accordID {
 				arec, gateID = cand, cand.GateID
 				break

@@ -212,6 +212,7 @@ func ToolDefinitions() []ToolDef {
 				"path_lease_mode":              str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
 				"workspace_uris":               strArr("Optional workspace file:// URIs (defaults to current workspace)"),
 				"parent_swarm_id":              str("Optional parent swarm ID when sprouting a nested child swarm"),
+				"child_request_id":             str("Optional stable ID for a nested child creation when operation journaling is enabled. Reuse it with the original request after a lost acknowledgement."),
 				"parent_task_name":             str("Optional parent task name whose active lease authorizes this nested child swarm"),
 				"read_only":                    boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite / Electron) and read-only auto-routing favors trivial/lite capacity"),
 				"budget_share":                 intP("Optional child TreeBudget share in basis points (0..10000; default 0 = draw from shared root pool)"),
@@ -439,6 +440,7 @@ func ToolDefinitions() []ToolDef {
 			Description: "Sign one or a batch (reviews[], optionally spanning multiple swarm_ids) of independent Nexum WitnessReviews on reported tasks. Setting dissent=true under dissent_policy=block|block_fast cryptographically prevents @coordinator from accepting without remediation. Supports 1-turn challenge_assessment and compound park=true (via MarkWaitMulti).",
 			InputSchema: obj(map[string]any{
 				"swarm_id":             str("Optional swarm ID"),
+				"expected_report_hash": str("Review only this signed report"),
 				"task_name":            str("Reported task name to witness-review (required for single-review mode)"),
 				"dissent":              boolP("true to dissent (blocks accept under dissent_policy=block|block_fast), false to approve"),
 				"assessment":           str("Evidence-cited verification assessment (hashed into WitnessReview; required for single-review mode)"),

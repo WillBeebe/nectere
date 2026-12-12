@@ -167,7 +167,7 @@ func PruneTaskSubscriptions(st *model.SwarmSnapshot, taskName string) (changed [
 
 	return
 }
-func EntryRelevant(st *model.SwarmSnapshot, mem *model.MemberRecord, e model.BoardEntry) bool {
+func EntryRelevant(st *model.SwarmSnapshot, mem *model.MemberRecord, e model.BoardEntry, gateVoters []string) bool {
 	if mem == nil || mem.State == model.MemberStateKilled || e.Author == mem.Name {
 		return false
 	}
@@ -190,16 +190,15 @@ func EntryRelevant(st *model.SwarmSnapshot, mem *model.MemberRecord, e model.Boa
 			}
 		}
 	}
-	ac := st.Accords[e.AccordGateID]
-	return e.AccordGateID != "" && ac != nil && slices.Contains(ac.Voters, mem.Name)
+	return e.AccordGateID != "" && slices.Contains(gateVoters, mem.Name)
 }
-func AdvanceRelevantBoardSeq(st *model.SwarmSnapshot, e model.BoardEntry) (changed []string) {
+func AdvanceRelevantBoardSeq(st *model.SwarmSnapshot, e model.BoardEntry, gateVoters []string) (changed []string) {
 	if st == nil || e.Seq == 0 {
 		return
 	}
 
 	for _, mem := range st.Members {
-		if mem != nil && mem.State != model.MemberStateKilled && EntryRelevant(st, mem, e) && e.Seq > mem.RelevantBoardSeq {
+		if mem != nil && mem.State != model.MemberStateKilled && EntryRelevant(st, mem, e, gateVoters) && e.Seq > mem.RelevantBoardSeq {
 			mem.RelevantBoardSeq = e.Seq
 			changed = append(changed, mem.Name)
 

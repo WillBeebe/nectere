@@ -485,7 +485,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 	var closedOldGen, claimedNewGen bool
 	var ioErr error
 
-	stores, _, releaseStores, sErr := m.acquireSwarmStores(ls)
+	stores, _, releaseStores, sErr := ls.residency.Acquire()
 	if sErr != nil {
 		ioErr = fmt.Errorf("acquire swarm stores for witness swap %q: %w", taskName, sErr)
 	} else {
@@ -668,7 +668,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		ls.syncTaskSubscriptionsOnClaimLocked(rec, p.assignee, p.newWitnessList)
 		ls.dirtySet.MarkMeta()
 		ls.dirtySet.MarkTask(taskName)
-		entry, _ := ls.appendBoardLocked(BoardEntry{
+		entry, _ := m.appendBoardLocked(ls, BoardEntry{
 			Kind: BoardKindCommitment, Action: "healer_swap_stalled_witness", Author: caller, Mentions: p.newWitnessList,
 			TaskName: taskName, Channel: "task:" + taskName, ReceiptHash: signedReceipt.ReceiptHash, Head: reportHead,
 			Text: fmt.Sprintf("Healer @%s swapped stalled witness @%s (%ds > 90s) -> @%s on task %q (gen %d -> %d): %s", caller, stalledWitness, p.stalledSec, p.replacementName, taskName, p.oldGen, p.nextGen, reason),
@@ -841,7 +841,7 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 		}
 		ls.dirtySet.MarkMeta()
 		ls.dirtySet.MarkTask(taskName)
-		_, _ = ls.appendBoardLocked(BoardEntry{
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
 			Kind: BoardKindCommitment, Action: "healer_break_review_pin_livelock", Author: caller,
 			TaskName: taskName, Channel: "task:" + taskName, ReceiptHash: signedReceipt.ReceiptHash,
 			Text: fmt.Sprintf("Healer @%s dropped contested review_pin on task %q (paths=%s, unblocked=%s): %s", caller, taskName, strings.Join(droppedPaths, ","), nonEmpty(strings.Join(blockedWriters, ","), "none"), reason),

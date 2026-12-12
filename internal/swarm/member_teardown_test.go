@@ -122,7 +122,7 @@ func TestMemberTeardownSerializesDuplicateKillAndRespawn(t *testing.T) {
 				t.Fatalf("batch errors: %v", out.batch.Errors)
 			}
 			live.mu.RLock()
-			remaining := len(live.memberTeardowns)
+			remaining := live.aggregate.EnrollmentReservations()
 			live.mu.RUnlock()
 			if remaining != 0 {
 				t.Fatal("teardown reservation leaked")
@@ -194,7 +194,7 @@ func TestMemberTeardownRejectsDelayedOutcomeForReplacementIdentity(t *testing.T)
 			live.mu.RLock()
 			current := live.state.Members["worker"]
 			same := current == replacement && current.State != MemberStateKilled
-			afterSeq, held := live.state.BoardSeq, len(live.memberTeardowns)
+			afterSeq, held := live.state.BoardSeq, live.aggregate.EnrollmentReservations()
 			live.mu.RUnlock()
 			if !same || afterSeq != seq || held != 0 {
 				t.Fatal("delayed kill changed replacement, board, or reservation")

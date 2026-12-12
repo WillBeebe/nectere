@@ -603,15 +603,17 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 		t.Fatalf("getLive: %v", err)
 	}
 	live.mu.Lock()
-	live.state.AccordOrder = append(live.state.AccordOrder, "g_tamper_thresh")
-	live.state.Accords["g_tamper_thresh"] = &AccordRecord{
+	err = live.aggregate.Accords().Open(&AccordRecord{
 		GateID:     "g_tamper_thresh",
 		AccordID:   "acc-tamper-thresh",
 		Privacy:    BallotPrivacyThresholdPaillier,
 		ThresholdT: 2,
 		Phase:      nex.AccordPhaseDecided,
-	}
+	})
 	live.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	v3Mgr.InstallThresholdBundleForTesting(sid, "g_tamper_thresh", "acc-tamper-thresh", 2, nex.TwoPhaseThresholdAccordBundle{})
 
 	tamperedThreshRes, err := mgr.ExportSwarmProofsWithV3(V3ExportProofsRequest{
@@ -729,7 +731,7 @@ func TestPerf_ConcurrentLRUEvictionRaceWithReadBoardEnsureHydrated(t *testing.T)
 		}
 	}
 
-	// Group 1 (fixtures[0..25]): keep ls.stores == nil so recordHistoricalLRUHit continually
+	// Group 1 (fixtures[0..25]): keep !ls.residency.Snapshot().Resident so recordHistoricalLRUHit continually
 	// evicts ls.state = nil while ReadBoardWithOptions (including RLock->Lock cursor upgrades),
 	// TaskArtifactDigest, SwarmSettled, and GetSwarm race concurrently.
 	boardSwarms := fixtures[:26]

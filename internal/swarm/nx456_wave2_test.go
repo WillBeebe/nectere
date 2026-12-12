@@ -697,7 +697,7 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores, _, rel, err := mgr.acquireSwarmStores(s1Live)
+	stores, _, rel, err := s1Live.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 
 	// Verify kernel CoordinationStore.Claim rejects widened PathPrefixes, widened MaxBudgetUnits, and lineage SoD breach fail-closed with ErrSubLease!
 	coordID, _, _, _ := s1Live.vault.Identity(RoleCoordinator)
-	stores2, _, rel2, err := mgr.acquireSwarmStores(s1Live)
+	stores2, _, rel2, err := s1Live.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1310,9 +1310,11 @@ func TestNX6_PostgresDialectStoreAndConcurrentSQLiteReadDB(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ls.storesMu.Lock()
-		lease := ls.storesLease
-		ls.storesMu.Unlock()
+		_, lease, releaseLease, err := ls.residency.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer releaseLease()
 		if lease == nil || lease.WriteDB() == nil || lease.ReadDB() == nil || lease.WriteDB() == lease.ReadDB() {
 			t.Fatalf("expected distinct SQLite WAL writeDB and readDB pools, lease=%+v", lease)
 		}
@@ -1395,7 +1397,7 @@ func TestNX6_PostgresDialectStoreAndConcurrentSQLiteReadDB(t *testing.T) {
 						errCh <- fmt.Errorf("reader %d ReadBoard: %w", id, bErr)
 						return
 					}
-					stores, _, rel, aErr := mgr.acquireSwarmStores(ls)
+					stores, _, rel, aErr := ls.residency.Acquire()
 					if aErr != nil {
 						errCh <- fmt.Errorf("reader %d acquireSwarmStores: %w", id, aErr)
 						return
@@ -1524,11 +1526,11 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	// 1. At baseTime + 10s (< 30s): prefix pool is protected — neither generalist nor lane_b can steal!
 	clockNano.Store(baseTime.Add(10 * time.Second).UnixNano())
 	live.mu.Lock()
-	if got := live.findAutoDispatchTaskForWorkerLocked(live.state.Members["w-gen"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"]); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected w-gen NOT to steal lane_a_stale at +10s (<30s), got %s", got.Name)
 	}
-	if got := live.findAutoDispatchTaskForWorkerLocked(live.state.Members["w-b"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-b"]); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected w-b NOT to steal lane_a_stale at +10s (<30s), got %s", got.Name)
 	}
@@ -1547,7 +1549,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	clockNano.Store(baseTime.Add(35 * time.Second).UnixNano())
 
 	live.mu.Lock()
-	candGen := live.findAutoDispatchTaskForWorkerLocked(live.state.Members["w-gen"])
+	candGen := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"])
 	live.mu.Unlock()
 	if candGen == nil || candGen.Name != "lane_a_stale" {
 		t.Fatalf("expected findAutoDispatchTaskForWorkerLocked(w-gen) to find lane_a_stale at +35s, got %+v", candGen)
@@ -1555,7 +1557,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 
 	// autoDispatchUnlockedLocked dispatches lane_a_stale to idle generalist w-gen (and lane_a_stale2 to w-b)!
 	live.mu.Lock()
-	_ = live.autoDispatchUnlockedLocked(false)
+	_ = mgr.autoDispatchUnlockedLocked(live, false)
 	t1Assignee := live.state.Tasks["lane_a_stale"].Assignee
 	t2Assignee := live.state.Tasks["lane_a_stale2"].Assignee
 	wbState := live.state.Members["w-b"].State
@@ -1595,7 +1597,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	live.state.AllowPrefixStealAfterSec = 0
 	live.state.Tasks["lane_a_protected"].FirstReadyAt = &tReady
 	clockNano.Store(baseTime.Add(10 * time.Hour).UnixNano())
-	if got := live.findAutoDispatchTaskForWorkerLocked(live.state.Members["w-gen"]); got != nil {
+	if got := mgr.findAutoDispatchTaskForWorkerLocked(live, live.state.Members["w-gen"]); got != nil {
 		live.mu.Unlock()
 		t.Fatalf("expected disabled AllowPrefixStealAfterSec=0 NEVER to steal, got %s", got.Name)
 	}

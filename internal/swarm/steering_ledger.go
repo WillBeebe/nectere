@@ -232,7 +232,7 @@ func (m *Manager) BudgetTransfer(req BudgetTransferRequest) (*BudgetTransferResu
 			reasonSuffix = " — " + r
 		}
 		authLS.mu.Lock()
-		_, _ = authLS.appendBoardLocked(BoardEntry{
+		_, _ = m.appendBoardLocked(authLS, BoardEntry{
 			Kind: BoardKindCommitment, Action: "budget_" + action, Author: authName, ReceiptHash: rs.Hash, Head: rs.StateRoot,
 			Text: fmt.Sprintf("ChargeLedger %s %d tokens: %s -> %s (seq=%d, child_grants=%d/%d, conservation=ok)%s",
 				action, rs.Amount, rs.FromScope, rs.ToScope, rs.Seq, childTotal, snap.RootMax, reasonSuffix),
@@ -436,7 +436,7 @@ func (ls *liveSwarm) composeVerifiedStackReadOnlyLocked(l0Text, l0Hash string, p
 	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.state.Height, Epoch: ls.state.SteeringEpoch, Directives: ls.state.SteeringDirectives, Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
 }
 
-func (ls *liveSwarm) applySignedSteerLocked(req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
+func (_manager *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
 	prepared, err := collaboration.PrepareSteer(req, action, callerName, callerRole, ls.state.SteeringEpoch, ls.state.SteeringDirectives)
 	if err != nil {
 		return nil, err
@@ -458,7 +458,7 @@ func (ls *liveSwarm) applySignedSteerLocked(req SteerRequest, action, callerName
 	} else if r := strings.TrimSpace(req.Reason); r != "" {
 		boardText += " — " + r
 	}
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
 		Kind: BoardKindCommitment, Action: "steer_" + action, Author: callerName, Digest: payloadSHA, Text: boardText,
 		Meta: map[string]string{"directive_id": dirID, "layer": fmt.Sprintf("%d", layer), "epoch": fmt.Sprintf("%d", nextEpoch)},
 	})
@@ -503,7 +503,7 @@ func (m *Manager) Steer(req SteerRequest) (*SteerResult, error) {
 
 	switch action {
 	case "set", "revoke":
-		return ls.applySignedSteerLocked(req, action, callerName, callerRole, l0Hash, now)
+		return m.applySignedSteerLocked(ls, req, action, callerName, callerRole, l0Hash, now)
 	case "compose":
 		targetName := cmp.Or(normalizeMemberName(req.Member), func() string {
 			if req.Profile == nil {
@@ -599,7 +599,7 @@ func buildTaskSubLeaseForClaim(st *SwarmSnapshot, rec *TaskRecord) (*nex.ParentL
 	return lineage.BuildTaskSubLeaseForClaim(st, rec)
 }
 
-func (ls *liveSwarm) isPrefixTaskStealableLocked(t *TaskRecord, now time.Time) bool {
+func (_manager *Manager) isPrefixTaskStealableLocked(ls *liveSwarm, t *TaskRecord, now time.Time) bool {
 	if ls == nil || ls.state == nil || t == nil || ls.state.AllowPrefixStealAfterSec <= 0 {
 		return false
 	}
@@ -614,8 +614,8 @@ func (ls *liveSwarm) isPrefixTaskStealableLocked(t *TaskRecord, now time.Time) b
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
-		if ls.mgr != nil {
-			now = ls.mgr.nowForLineage().UTC()
+		if _manager != nil {
+			now = _manager.nowForLineage().UTC()
 		}
 	}
 	return now.Sub(readySince) >= time.Duration(ls.state.AllowPrefixStealAfterSec)*time.Second

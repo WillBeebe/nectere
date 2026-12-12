@@ -81,7 +81,7 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 	if !hasClaim {
 		t.Fatal("missing claim for t_ev_v3")
 	}
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}

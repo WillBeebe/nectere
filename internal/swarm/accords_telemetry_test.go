@@ -38,7 +38,7 @@ func TestAccordsTelemetryGateTaskTransitions(t *testing.T) {
 		},
 	}
 
-	unlocked, blocked := ls.reconcileGateDependentTasksLocked("g1", tUnlock)
+	unlocked, blocked := (*Manager)(nil).reconcileGateDependentTasksLocked(ls, "g1", tUnlock)
 	if len(unlocked) != 1 || unlocked[0] != "t_gate_ok" {
 		t.Fatalf("expected [t_gate_ok] unlocked, got %v", unlocked)
 	}

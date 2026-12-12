@@ -25,7 +25,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 	replacement.KickoffDelivered = false
 	live.state.Members[old.Name] = replacement
 	before := cloneMember(replacement)
-	beforeAttention := len(live.state.Attention)
+	beforeAttention := len(live.aggregate.Attention())
 	live.mu.Unlock()
 	for _, kind := range []swarmruntime.WakeObservationKind{swarmruntime.WakeDelivered, swarmruntime.WakeDeferred, swarmruntime.WakeRateLimited} {
 		h.mgr.onWakeObservation(swarmruntime.WakeObservation{Kind: kind, SwarmID: f.id, MemberName: old.Name, ConversationID: old.ConversationID, ModelEnum: old.ModelEnum, Seq: 100, Reason: "late old session"})
@@ -36,7 +36,7 @@ func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
 	}
 	live.mu.RLock()
 	after := cloneMember(live.state.Members[old.Name])
-	attention := len(live.state.Attention)
+	attention := len(live.aggregate.Attention())
 	live.mu.RUnlock()
 	if !reflect.DeepEqual(before, after) || attention != beforeAttention {
 		t.Fatalf("late observation mutated replacement: before=%+v after=%+v attention=%d/%d", before, after, beforeAttention, attention)

@@ -96,10 +96,10 @@ type RunLedger struct {
 
 // LoadOrCreateVaultKey loads or creates a 32-byte AES-256-GCM vault key at keyPath (mode 0600).
 func LoadOrCreateVaultKey(keyPath string) ([]byte, error) {
-	if raw, err := os.ReadFile(keyPath); err == nil {
-		return decodeVaultKey(raw)
+	if key, err := ReadVaultKey(keyPath); err == nil {
+		return key, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read vault key: %w", err)
+		return nil, err
 	}
 	dir := filepath.Dir(keyPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -149,6 +149,15 @@ func LoadOrCreateVaultKey(keyPath string) ([]byte, error) {
 		return nil, fmt.Errorf("sync vault key directory: %w", err)
 	}
 	return key, nil
+}
+
+// ReadVaultKey opens an existing key for read-only diagnostics.
+func ReadVaultKey(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read vault key: %w", err)
+	}
+	return decodeVaultKey(raw)
 }
 
 func decodeVaultKey(raw []byte) ([]byte, error) {

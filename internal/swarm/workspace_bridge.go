@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/workspace"
 	"time"
@@ -38,7 +39,7 @@ func (b workspaceBridge) Swarm(id string) (*workspace.SwarmView, error) {
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	return &workspace.SwarmView{ID: ls.swarmID, Depth: ls.depth, Active: ls.active.Load(), State: model.CloneSwarmSnapshot(ls.state)}, nil
+	return &workspace.SwarmView{ID: ls.swarmID, Depth: ls.depth, Active: ls.active.Load(), State: ls.snapshotLocked()}, nil
 }
 func (b workspaceBridge) Swarms() []*workspace.SwarmView {
 	b.manager.mu.RLock()
@@ -82,14 +83,7 @@ func (b workspaceBridge) TouchMember(swarm, member, expectedConversationID, expe
 	if ls.state == nil || ls.state.Status != SwarmStatusActive || !ls.active.Load() {
 		return false
 	}
-	mem := ls.state.Members[member]
-	if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != expectedConversationID || mem.PublicID != expectedPublicID {
-		return false
-	}
-	if now.After(mem.LastActiveAt) {
-		mem.LastActiveAt = now
-	}
-	return true
+	return lifecycle.ApplyMemberActivity(ls.state, lifecycle.MemberActivityCommand{Member: lifecycle.MemberIdentity{Name: member, ConversationID: expectedConversationID, PublicID: expectedPublicID}, Now: now})
 }
 
 func (b workspaceBridge) DeliverSolo(w workspace.WakeIntent) {

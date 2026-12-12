@@ -29,18 +29,18 @@ func TestAccordRefusalReservesWholeTaskMutationSet(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "another operation already in progress") {
 		t.Fatalf("reserved task did not defer refusal: %v", err)
 	}
-	if !reflect.DeepEqual(firstBefore, ls.state.Tasks["first"]) || !reflect.DeepEqual(busyBefore, ls.state.Tasks["busy"]) || len(ls.state.Attention) != 0 || res.Actuated || res.AppliedDisposition != "" || len(res.AffectedTasks) != 0 {
+	if !reflect.DeepEqual(firstBefore, ls.state.Tasks["first"]) || !reflect.DeepEqual(busyBefore, ls.state.Tasks["busy"]) || len(ls.aggregate.Attention()) != 0 || res.Actuated || res.AppliedDisposition != "" || len(res.AffectedTasks) != 0 {
 		t.Fatalf("refusal partially applied before all reservations succeeded: result=%+v state=%+v", res, ls.state)
 	}
-	if len(ls.inFlightOps) != 1 || ls.inFlightOps["busy"] != token {
-		t.Fatalf("refusal leaked a reservation or stole the existing one: %v", ls.inFlightOps)
+	if ls.aggregate.TaskOperationCount() != 1 || ls.aggregate.TaskOperationToken("busy") != token {
+		t.Fatalf("refusal leaked a reservation or stole the existing one: %v", ls.aggregate)
 	}
 	ls.releaseTaskOpLocked("busy", token, owned)
 	if err := ls.actuateDispositionLocked(rec, res, now); err != nil {
 		t.Fatal(err)
 	}
-	if !res.Actuated || !reflect.DeepEqual(res.AffectedTasks, []string{"first", "busy"}) || len(ls.state.Attention) != 1 || len(ls.inFlightOps) != 0 {
-		t.Fatalf("retry did not apply once and release all reservations: result=%+v reservations=%v", res, ls.inFlightOps)
+	if !res.Actuated || !reflect.DeepEqual(res.AffectedTasks, []string{"first", "busy"}) || len(ls.aggregate.Attention()) != 1 || ls.aggregate.TaskOperationCount() != 0 {
+		t.Fatalf("retry did not apply once and release all reservations: result=%+v reservations=%v", res, ls.aggregate)
 	}
 	if ls.state.Tasks["first"].Status != TaskStatusBlocked || ls.state.Tasks["busy"].ResolutionDisposition != "refuse" || ls.state.Tasks["active"].Status != TaskStatusActive {
 		t.Fatal("refusal retry changed the wrong task set")
@@ -58,12 +58,12 @@ func TestAccordGateReconciliationPreservesReservedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := cloneTask(task)
-	unlocked, blocked := ls.reconcileGateDependentTasksLocked("gate", now)
-	if !reflect.DeepEqual(before, task) || len(unlocked) != 0 || len(blocked) != 0 || ls.inFlightOps["task"] != token {
+	unlocked, blocked := (*Manager)(nil).reconcileGateDependentTasksLocked(ls, "gate", now)
+	if !reflect.DeepEqual(before, task) || len(unlocked) != 0 || len(blocked) != 0 || ls.aggregate.TaskOperationToken("task") != token {
 		t.Fatal("gate reconciliation crossed the existing task reservation")
 	}
 	ls.releaseTaskOpLocked("task", token, owned)
-	unlocked, blocked = ls.reconcileGateDependentTasksLocked("gate", now)
+	unlocked, blocked = (*Manager)(nil).reconcileGateDependentTasksLocked(ls, "gate", now)
 	if task.Status != TaskStatusUnclaimed || !reflect.DeepEqual(unlocked, []string{"task"}) || len(blocked) != 0 {
 		t.Fatalf("unreserved gate reconciliation did not unlock task: status=%s unlocked=%v blocked=%v", task.Status, unlocked, blocked)
 	}

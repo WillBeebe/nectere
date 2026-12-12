@@ -257,7 +257,7 @@ func TestExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts(t *testing.T) 
 
 	ls, err := h.mgr.getLive(f.id)
 	noErr(t, err, "getLive")
-	stores, _, releaseStores, err := h.mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	noErr(t, err, "acquireSwarmStores")
 	ls.mu.RLock()
 	externalTrusted, authErr := resolveSwarmTrustedLifecycleAuthorities(stores, ls.state, ls.trustedLifecycleAuthoritiesLocked())

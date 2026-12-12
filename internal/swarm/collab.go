@@ -112,14 +112,14 @@ func (m *Manager) SubscribeChannels(swarmID, callerConvID string, channels []str
 }
 
 func (ls *liveSwarm) isEntryRelevantLocked(mem *MemberRecord, e BoardEntry) bool {
-	return collaboration.EntryRelevant(ls.state, mem, e)
+	return collaboration.EntryRelevant(ls.state, mem, e, ls.aggregate.Accords().Voters(e.AccordGateID))
 }
 
 func (ls *liveSwarm) advanceRelevantBoardSeqLocked(e BoardEntry) bool {
 	if ls == nil {
 		return false
 	}
-	changed := collaboration.AdvanceRelevantBoardSeq(ls.state, e)
+	changed := collaboration.AdvanceRelevantBoardSeq(ls.state, e, ls.aggregate.Accords().Voters(e.AccordGateID))
 	for _, name := range changed {
 		ls.dirtySet.MarkMember(name)
 	}
@@ -182,14 +182,14 @@ func (ls *liveSwarm) resolveThreadTTLLocked(threadID string, reqTTL *int, explic
 	return d.ResolveThreadTTL(threadID, reqTTL, explicitSilent, intent, prev, exists)
 }
 
-func (ls *liveSwarm) allowPeerWakeLocked(sender, recipient string, now time.Time) bool {
+func (_manager *Manager) allowPeerWakeLocked(ls *liveSwarm, sender, recipient string, now time.Time) bool {
 	capCount, window := defaultPeerWakeCap, defaultPeerWakeWindow
-	if ls.mgr != nil {
-		if ls.mgr.peerWakeCap > 0 {
-			capCount = ls.mgr.peerWakeCap
+	if _manager != nil {
+		if _manager.peerWakeCap > 0 {
+			capCount = _manager.peerWakeCap
 		}
-		if ls.mgr.peerWakeWindow > 0 {
-			window = ls.mgr.peerWakeWindow
+		if _manager.peerWakeWindow > 0 {
+			window = _manager.peerWakeWindow
 		}
 	}
 	return ls.discussionLocked().AllowPeerWake(sender, recipient, now, capCount, window)
@@ -617,7 +617,7 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 
 func (m *Manager) postBlackboardNotify(ls *liveSwarm, caller, notifyCh string, stored BlackboardEntry) {
 	ls.mu.Lock()
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind: BoardKindChat, Action: "blackboard_put", Author: caller, Channel: notifyCh, Intent: BoardIntentContract,
 		Text:   fmt.Sprintf("[bb:%s %s/%s] %s", stored.ID, stored.Kind, nonEmpty(stored.Domain, "general"), stored.Title),
 		Digest: stored.EntrySHA256,

@@ -54,7 +54,7 @@ func (r *pruneParentReservation) release() {
 }
 
 func (r *pruneParentReservation) matchesLocked() bool {
-	if r == nil || r.parent.state == nil || r.parent.state.Status != SwarmStatusActive || r.parent.inFlightOps[r.taskName] != r.token {
+	if r == nil || r.parent.state == nil || r.parent.state.Status != SwarmStatusActive || r.parent.aggregate.TaskOperationToken(r.taskName) != r.token {
 		return false
 	}
 	task := r.parent.state.Tasks[r.taskName]

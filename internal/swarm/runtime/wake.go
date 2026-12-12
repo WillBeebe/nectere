@@ -139,6 +139,8 @@ type WakeRouter struct {
 	kickoffPrefix  func(swarmID, memberName string) string
 	steeringPrefix func(swarmID, memberName string) string
 	swarmPrefix    func(swarmID, convID string) string
+	execWake       func(context.Context, *WakeObservation) (bool, error)
+	hostDelivery   func(context.Context, WakeObservation, lsclient.SendMessageParams) error
 	remoteCanceler RemoteTaskCanceler
 	cancelRemoteFn func(ctx context.Context, req RemoteTaskCancelRequest) error
 	closed         bool
@@ -566,7 +568,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		return
 	}
 	convID := strings.TrimSpace(req.ConvID)
-	if convID == "" || activeconv.IsExecConvID(convID) {
+	if convID == "" {
 		return
 	}
 	if IsComlinkConvID(convID) {
@@ -576,12 +578,12 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		}
 		return
 	}
-	if w.ls == nil {
+	if w.ls == nil && !activeconv.IsExecConvID(convID) {
 		return
 	}
 	key := req.SwarmID + ":" + req.MemberName
 	w.mu.Lock()
-	if w.closed {
+	if w.closed || (activeconv.IsExecConvID(convID) && w.execWake == nil) {
 		w.mu.Unlock()
 		return
 	}
@@ -924,11 +926,13 @@ func (w *WakeRouter) flush(key string) {
 	target := w.pending[key]
 	delete(w.pending, key)
 	delete(w.timers, key)
-	if target == nil || w.ls == nil {
+	if target == nil || (w.ls == nil && !activeconv.IsExecConvID(target.convID)) {
 		w.mu.Unlock()
 		return
 	}
 	observer := w.observer
+	hostDelivery := w.hostDelivery
+	execWake := w.execWake
 	onWake := w.onWake
 	onDeferred := w.onWakeDeferred
 	onRateLimit := w.onRateLimit
@@ -960,6 +964,27 @@ func (w *WakeRouter) flush(key string) {
 		reasonSummary = fmt.Sprintf("new board activity through #%d", target.latestSeq)
 	}
 
+	if activeconv.IsExecConvID(target.convID) {
+		if execWake == nil {
+			return
+		}
+		o := target.observation(WakeDelivered, reasonSummary)
+		handled, err := execWake(ctx, &o)
+		if !handled {
+			return
+		}
+		if err != nil {
+			w.wakeMetrics().ObserveDispatch(wakeOutcomeSendError)
+			o.Kind = WakeDeferred
+			o.Reason = err.Error()
+		} else {
+			w.wakeMetrics().ObserveDispatch(wakeOutcomeDelivered)
+		}
+		if observer != nil {
+			observer(o)
+		}
+		return
+	}
 	m := w.wakeMetrics()
 	var (
 		baseStepCount uint32
@@ -1019,18 +1044,23 @@ func (w *WakeRouter) flush(key string) {
 	prompt := PrepareWakePrompt(target.swarmID, target.latestSeq, reasonSummary, target.actionPrompts, prefixes)
 
 	msgID := fmt.Sprintf("nectere-wake-%s-%s-%d", target.swarmID, target.memberName, target.latestSeq)
-	if target.retryCount > 0 {
-		msgID = fmt.Sprintf("%s-r%d", msgID, target.retryCount)
-	}
+	// A cached retry or watchdog replay of this board sequence is the same host message.
 	if ctx.Err() != nil {
 		return
 	}
-	if err := w.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+	params := lsclient.SendMessageParams{
 		CascadeID:       target.convID,
 		Prompt:          prompt,
 		PlanModel:       target.modelEnum,
 		ClientMessageID: msgID,
-	}); err == nil {
+	}
+	var err error
+	if hostDelivery != nil {
+		err = hostDelivery(ctx, target.observation(WakeDelivered, reasonSummary), params)
+	} else {
+		err = w.ls.SendUserCascadeMessage(ctx, params)
+	}
+	if err == nil {
 		w.recordWakeDelivered(target.convID, w.clock.Now(), baseStepCount, hasBase)
 		m.ObserveDispatch(wakeOutcomeDelivered)
 		if observer != nil {
@@ -1080,6 +1110,18 @@ func (w *WakeRouter) CachedSummaries(ctx context.Context, fresh bool) (map[strin
 // SetObserver replaces legacy notifications with an identity-bound observation.
 // It is invoked without the queue lock; the facade checks ConversationID under
 // its aggregate lock before accepting any member or quota mutation.
+func (w *WakeRouter) SetExecutableWake(fn func(context.Context, *WakeObservation) (bool, error)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.execWake = fn
+}
+
+func (w *WakeRouter) SetHostDelivery(send func(context.Context, WakeObservation, lsclient.SendMessageParams) error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hostDelivery = send
+}
+
 func (w *WakeRouter) SetObserver(fn func(WakeObservation)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

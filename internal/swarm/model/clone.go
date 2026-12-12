@@ -358,6 +358,9 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 	cp.TaskOrder = slices.Clone(st.TaskOrder)
 	cp.AccordOrder = slices.Clone(st.AccordOrder)
 	cp.Attention = slices.Clone(st.Attention)
+	for i := range cp.Attention {
+		cp.Attention[i] = CloneAttentionEvent(cp.Attention[i])
+	}
 	if len(st.SeededBlackboard) > 0 {
 		cp.SeededBlackboard = make([]BlackboardEntry, len(st.SeededBlackboard))
 		for i := range st.SeededBlackboard {
@@ -385,6 +388,16 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 		}
 	}
 	return &cp
+}
+
+// CloneAttentionEvent detaches nested question options and selected answers.
+func CloneAttentionEvent(event AttentionEvent) AttentionEvent {
+	event.Questions = slices.Clone(event.Questions)
+	for i := range event.Questions {
+		event.Questions[i].Options = slices.Clone(event.Questions[i].Options)
+		event.Questions[i].SelectedOptionIDs = slices.Clone(event.Questions[i].SelectedOptionIDs)
+	}
+	return event
 }
 
 // CloneSwarmLineagePtr preserves the detached-copy behavior of the public swarm view.

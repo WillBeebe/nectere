@@ -585,14 +585,14 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 	lsHist, err := mgr2.getLiveShallow(f.id)
 	noErr(t, err, "getLiveShallow")
 	lsHist.mu.Lock()
-	wantTrue(t, lsHist.stores == nil && lsHist.vault == nil && lsHist.artifacts == nil, "expected lazy boot without stores/vault/artifacts")
+	wantTrue(t, !lsHist.residency.Snapshot().Resident && lsHist.vault == nil && lsHist.artifacts == nil, "expected lazy boot without stores/vault/artifacts")
 	lsHist.mu.Unlock()
 
 	_, _ = mgr2.GetSwarm(f.id)
 	_ = mgr2.ListSwarmSummaries()
 	_, _ = mgr2.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, Limit: 10})
 	lsHist.mu.Lock()
-	wantTrue(t, lsHist.stores == nil && lsHist.vault == nil, "read-only helpers must not hydrate historical stores")
+	wantTrue(t, !lsHist.residency.Snapshot().Resident && lsHist.vault == nil, "read-only helpers must not hydrate historical stores")
 	lsHist.mu.Unlock()
 
 	proofs := f.bind(mgr2).verifyProofs(false)
@@ -897,7 +897,17 @@ func TestVerifySwarmProofs_DetectsTamperedGoalPlan(t *testing.T) {
 	}
 	swapStr("TamperPlanHead", &live.state.NexumPlanHead, strings.Repeat("0", len(live.state.NexumPlanHead)))
 	swapStr("EmptyGoalID", &live.state.NexumGoalID, "")
-	swapStr("ForgedAccordID", &live.state.Accords["g_anchor"].AccordID, "forged-accord-id")
+	live.mu.Lock()
+	original, order := live.aggregate.Accords().Snapshot(), live.aggregate.Accords().Order()
+	forged := live.aggregate.Accords().Snapshot()
+	forged["g_anchor"].AccordID = "forged-accord-id"
+	live.aggregate.Accords().Restore(forged, order)
+	live.mu.Unlock()
+	forgedProof, err := h.mgr.VerifySwarmProofs(f.id, false)
+	wantTrue(t, err == nil && !forgedProof.AllVerified && !forgedProof.GoalPlanVerified, "forged Accord passed verification: %+v", forgedProof)
+	live.mu.Lock()
+	live.aggregate.Accords().Restore(original, order)
+	live.mu.Unlock()
 	swapStr("ForgedPlannerPub", &live.state.Members[RoleCoordinator].PublicID, "forged-pub")
 }
 

@@ -1,0 +1,172 @@
+package swarm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/internal/swarm/state"
+)
+
+const hostWakeKind = "host_wake_v1"
+
+// Keep the original bytes and recipient for idempotent host retries. A successful
+// RPC confirms message acceptance. Task completion requires its own commitment.
+type hostWakePayload struct {
+	Message     lsclient.SendMessageParams
+	Observation swarmruntime.WakeObservation
+	Enrollment  time.Time
+}
+
+func (m *Manager) journalHostWake(ctx context.Context, o swarmruntime.WakeObservation, msg lsclient.SendMessageParams) error {
+	ls, err := m.getLive(o.SwarmID)
+	if err != nil {
+		return err
+	}
+	ls.mu.RLock()
+	mem := ls.state.Members[o.MemberName]
+	if ls.state.Status != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled || mem.ConversationID != o.ConversationID {
+		ls.mu.RUnlock()
+		return errors.New("host wake enrollment changed")
+	}
+	enrolled := mem.CreatedAt
+	o.Enrollment = enrolled
+	rootID := ls.swarmID
+	if ls.state.Lineage != nil && ls.state.Lineage.RootSwarmID != "" {
+		rootID = ls.state.Lineage.RootSwarmID
+	}
+	ls.mu.RUnlock()
+	j := m.operationJournal
+	id := hostWakeKind + "/" + msg.ClientMessageID + "/" + enrolled.UTC().Format(time.RFC3339Nano)
+	rec, err := j.Get(o.SwarmID, id)
+	if errors.Is(err, os.ErrNotExist) {
+		payload, err := json.Marshal(hostWakePayload{Message: msg, Observation: o, Enrollment: enrolled})
+		if err != nil {
+			return err
+		}
+		hash, err := j.PutPayload(o.SwarmID, payload)
+		if err != nil {
+			return err
+		}
+		rec, err = j.Begin(state.OperationRecord{FormatVersion: state.OperationFormatVersion, OperationID: id, Revision: 1, Kind: hostWakeKind, Phase: state.OperationIntended, Actor: o.MemberName, FenceOwner: o.ConversationID, RootSwarmID: rootID, SwarmID: o.SwarmID, ExpectedGeneration: o.Seq, PayloadHash: hash, CreatedAt: enrolled, UpdatedAt: time.Now().UTC()})
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	_, err = m.sendRecordedHostWake(ctx, rec)
+	return err
+}
+
+func (m *Manager) sendRecordedHostWake(ctx context.Context, rec state.OperationRecord) (swarmruntime.WakeObservation, error) {
+	var p hostWakePayload
+	j := m.operationJournal
+	raw, err := j.ReadPayload(rec.SwarmID, rec.PayloadHash)
+	if err != nil {
+		return p.Observation, err
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p.Observation, err
+	}
+	o := p.Observation
+	if o.ConversationID != rec.FenceOwner || o.Seq != rec.ExpectedGeneration || o.SwarmID != rec.SwarmID || o.MemberName != rec.Actor || p.Message.CascadeID != o.ConversationID || p.Message.ClientMessageID == "" {
+		return o, errors.New("host wake record does not match its original recipient")
+	}
+	if rec.Phase == state.OperationQuarantined {
+		return o, errors.New("host wake quarantined")
+	}
+	ls, err := m.getLiveShallow(rec.SwarmID)
+	if err != nil {
+		return o, err
+	}
+	ls.mu.RLock()
+	mem := ls.state.Members[rec.Actor]
+	valid := ls.state.Status == SwarmStatusActive && mem != nil && mem.State != MemberStateKilled && p.Enrollment.Equal(mem.CreatedAt) && mem.ConversationID == o.ConversationID
+	read := valid && o.Seq != 0 && mem.LastReadSeq >= o.Seq
+	ls.mu.RUnlock()
+	if !valid {
+		return o, errors.New("host wake enrollment expired")
+	}
+	if rec.Phase == state.OperationConfirmed {
+		return o, nil
+	}
+	advance := func(phase string) error {
+		rec.Revision++
+		rec.Phase = phase
+		rec.UpdatedAt = time.Now().UTC()
+		_, err := j.Advance(rec, rec.Revision-1)
+		return err
+	}
+	if rec.Phase == state.OperationIntended {
+		if err := advance(state.OperationDispatching); err != nil {
+			return o, err
+		}
+	}
+	outcome := "accepted"
+	if read {
+		outcome = "read"
+	} else {
+		if err := m.hostRuntime.SendUserCascadeMessage(ctx, p.Message); err != nil {
+			rec.Reason = err.Error()
+			return o, errors.Join(err, advance(state.OperationUnknown))
+		}
+	}
+	receipt, err := json.Marshal(struct{ MessageID, Outcome string }{p.Message.ClientMessageID, outcome})
+	if err != nil {
+		return o, err
+	}
+	rec.Reason = ""
+	rec.CompletedStages = []string{outcome}
+	rec.LastVerifiedReceipt, rec.ReceiptHash = receipt, state.OperationDigest(receipt)
+	return o, advance(state.OperationConfirmed)
+}
+
+// At restart the host can safely accept the original clientMessageId again.
+// Restore the observation too if an earlier acknowledgement preceded a crash.
+func (m *Manager) resumeHostWakes(ctx context.Context) error {
+	if m.operationJournal == nil || m.ls == nil {
+		return nil
+	}
+	var errs []error
+	for _, summary := range m.ListSwarmSummaries() {
+		if summary.Status != SwarmStatusActive {
+			continue
+		}
+		records, err := m.operationJournal.List(summary.SwarmID)
+		if err != nil {
+			return err
+		}
+		for _, rec := range records {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if rec.Kind != hostWakeKind || rec.Phase == state.OperationQuarantined {
+				continue
+			}
+			if ls, err := m.getLiveShallow(rec.SwarmID); err == nil {
+				ls.mu.RLock()
+				mem := ls.state.Members[rec.Actor]
+				skip := mem == nil || mem.State == MemberStateKilled || mem.ConversationID != rec.FenceOwner || (rec.Phase == state.OperationConfirmed && mem.LastWokenSeq >= rec.ExpectedGeneration)
+				ls.mu.RUnlock()
+				if skip {
+					continue
+				}
+			}
+			deadline, cancel := context.WithTimeout(ctx, 20*time.Second)
+			o, err := m.sendRecordedHostWake(deadline, rec)
+			cancel()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", rec.OperationID, err))
+				continue
+			}
+			m.onWakeObservation(o)
+		}
+	}
+	return errors.Join(errs...)
+}

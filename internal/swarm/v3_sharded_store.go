@@ -320,14 +320,11 @@ func (m *Manager) SwarmShardedStats(swarmID string) (ShardedStoreStats, error) {
 	if err != nil {
 		return ShardedStoreStats{}, err
 	}
-	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
+	stores, lease, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		return ShardedStoreStats{}, err
 	}
 	defer releaseStores()
-	ls.storesMu.Lock()
-	lease := ls.storesLease
-	ls.storesMu.Unlock()
 	return WrapShardedGoalStore(stores.ShardedGoals, "swarm").StatsWithStores(swarmID, stores, lease), nil
 }
 

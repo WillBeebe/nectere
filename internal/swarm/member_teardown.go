@@ -1,47 +1,37 @@
 package swarm
 
-import "fmt"
+import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 
-// memberTeardownReservation protects a name/path until all observed-identity
-// cleanup completes. Replacements cannot publish while this reservation exists.
+// The reservation carries a detached copy for external cleanup. Before applying
+// its result we recheck both the held enrollment and the live record identity.
 type memberTeardownReservation struct {
 	ls       *liveSwarm
-	name     string
+	lease    *lifecycle.EnrollmentLease
 	original *MemberRecord
 	observed *MemberRecord
 }
 
 func (ls *liveSwarm) reserveMemberTeardownLocked(name string) (*memberTeardownReservation, error) {
-	if ls.memberTeardowns[name] != nil {
-		return nil, fmt.Errorf("member @%s teardown already in progress", name)
-	}
 	member := ls.state.Members[name]
-	if member == nil {
-		return nil, fmt.Errorf("member @%s not found", name)
+	lease, err := ls.aggregate.ReserveEnrollment(name, member)
+	if err != nil {
+		return nil, err
 	}
-	if ls.memberTeardowns == nil {
-		ls.memberTeardowns = make(map[string]*memberTeardownReservation)
-	}
-	r := &memberTeardownReservation{ls: ls, name: name, original: member, observed: cloneMember(member)}
-	ls.memberTeardowns[name] = r
-	return r, nil
+	return &memberTeardownReservation{ls: ls, lease: lease, original: member, observed: cloneMember(member)}, nil
 }
 
 func (r *memberTeardownReservation) matchesLocked() bool {
-	if r == nil || r.ls.state == nil || r.ls.memberTeardowns[r.name] != r {
+	if r == nil || r.ls.state == nil {
 		return false
 	}
-	member := r.ls.state.Members[r.name]
-	return member == r.original && member.ConversationID == r.observed.ConversationID && member.PublicID == r.observed.PublicID && member.CreatedAt.Equal(r.observed.CreatedAt)
+	member := r.ls.state.Members[r.observed.Name]
+	return member == r.original && r.ls.aggregate.MatchesEnrollment(r.lease, member)
 }
 
 func (r *memberTeardownReservation) release() {
-	if r == nil {
-		return
+	if r != nil {
+		r.ls.mu.Lock()
+		r.ls.aggregate.ReleaseEnrollment(r.lease)
+		r.ls.mu.Unlock()
 	}
-	r.ls.mu.Lock()
-	if r.ls.memberTeardowns[r.name] == r {
-		delete(r.ls.memberTeardowns, r.name)
-	}
-	r.ls.mu.Unlock()
 }

@@ -47,7 +47,7 @@ func TestLifecycleReceipts_SignVerifyTamperRejection(t *testing.T) {
 
 	// Also verify CollectTrustedLifecycleAuthorities using GoalPlan.Spec.Planners offline.
 	ls.mu.RLock()
-	stores, _, rel, sErr := h.mgr.acquireSwarmStores(ls)
+	stores, _, rel, sErr := ls.residency.Acquire()
 	ls.mu.RUnlock()
 	noErr(t, sErr, "acquireSwarmStores")
 	plan, pErr := stores.Goals.View(f.state().NexumGoalID)
@@ -371,7 +371,7 @@ func TestDagSurgery_SkipSupersedeAndSoftDeps(t *testing.T) {
 	noErr(t, err, "getLive soft check")
 	lsCheck.mu.RLock()
 	pinnedSoft, readySoft, _, softSkippedFlag, sErr := lsCheck.resolveDepsWithOnSkipLocked(lsCheck.state.Tasks["t_soft_down"])
-	storesSoft, _, relSoft, stErr := h.mgr.acquireSwarmStores(lsCheck)
+	storesSoft, _, relSoft, stErr := lsCheck.residency.Acquire()
 	lsCheck.mu.RUnlock()
 	noErr(t, sErr, "resolveDepsWithOnSkipLocked(t_soft_down)")
 	noErr(t, stErr, "acquireSwarmStores")
@@ -732,7 +732,7 @@ func TestDagSurgery_HoldResume_Pause_Archive_AndAutoBypassAccord(t *testing.T) {
 	ls, err := h.mgr.getLive(f.id)
 	noErr(t, err, "getLive")
 	ls.mu.Lock()
-	byp := ls.autoBypassDeadBranchesLocked(RoleCoordinator, "accord decided opt_a", time.Now().UTC())
+	byp := h.mgr.autoBypassDeadBranchesLocked(ls, RoleCoordinator, "accord decided opt_a", time.Now().UTC())
 	ls.mu.Unlock()
 	wantTrue(t, len(byp) == 0, "expected second autoBypassDeadBranchesLocked call idempotent, got %v", byp)
 

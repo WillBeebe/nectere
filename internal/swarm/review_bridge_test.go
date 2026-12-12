@@ -36,7 +36,7 @@ func TestWitnessChallengeRespectsTaskReservation(t *testing.T) {
 		t.Fatalf("rejected challenge mutated task: before=%+v after=%+v", before, after)
 	}
 	live.mu.Lock()
-	held := live.inFlightOps["split"]
+	held := live.aggregate.TaskOperationToken("split")
 	live.releaseTaskOpLocked("split", token, owned)
 	live.mu.Unlock()
 	if held != token {
@@ -49,7 +49,7 @@ func TestWitnessChallengeRespectsTaskReservation(t *testing.T) {
 		t.Fatalf("challenge amendment changed protocol or lost exchange: %+v", after)
 	}
 	live.mu.Lock()
-	held = live.inFlightOps["split"]
+	held = live.aggregate.TaskOperationToken("split")
 	live.mu.Unlock()
 	if held != 0 {
 		t.Fatalf("completed challenge leaked its reservation: %d", held)

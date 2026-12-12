@@ -29,14 +29,22 @@ import (
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--inspect-operations" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: dag-runner --inspect-operations DATA_DIR")
+		}
+		if err := inspectOperations(os.Args[2], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--state-compatibility" {
-		if err := json.NewEncoder(os.Stdout).Encode(state.ReaderCapabilities()); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(statebackend.WriterCapabilities()); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -44,6 +52,9 @@ func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
+	}
+	if len(os.Args) != 1 {
+		log.Fatal("usage: dag-runner [--version | --state-compatibility | --inspect-operations DATA_DIR]")
 	}
 	bootStart := time.Now()
 
@@ -80,19 +91,19 @@ func main() {
 			dataDir = activeconv.DefaultSidecarDataDir(home)
 		}
 	}
-	if err := statebackend.Preflight(dataDir, state.ReaderCapabilities(), true); err != nil {
-		log.Fatalf("swarm data compatibility: %v", err)
+	if pluginDataDir == "" {
+		pluginDataDir = dataDir
+	}
+	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
+	if err := comlinkbridge.PreflightFederationState(context.Background(), dataDir, true); err != nil {
+		log.Fatalf("sidecar data compatibility: %v", err)
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
 	}
-	if pluginDataDir == "" {
-		pluginDataDir = dataDir
-	}
 	if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
 		log.Fatalf("create pluginDataDir %q: %v", pluginDataDir, err)
 	}
-	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
 
 	// Load or create persisted 0600 HMAC key so binary restarts never invalidate
 	// in-flight PreToolUse caller signatures.
@@ -224,6 +235,10 @@ func main() {
 	actualPort := ln.Addr().(*net.TCPAddr).Port
 	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
 
+	if err := swarmMgr.EnableExecutableRuntime(pluginRoot); err != nil {
+		log.Fatalf("[dag-runner] executable process runtime unavailable: %v", err)
+	}
+
 	rt := mcp.RuntimeInfo{
 		Port:                   actualPort,
 		Token:                  token,
@@ -352,9 +367,6 @@ func newModeAHostCapacityProvider(dataDir string, lc *comlinkLifecycle) buildbro
 }
 
 func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider) (*buildbroker.Broker, error) {
-	if err := statebackend.Preflight(dataDir, state.ReaderCapabilities(), true); err != nil {
-		log.Fatalf("swarm data compatibility: %v", err)
-	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create buildbroker dataDir: %w", err)
 	}

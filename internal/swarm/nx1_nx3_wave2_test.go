@@ -212,7 +212,7 @@ func TestAccordActuation_BindingTaskSpec_AndTamperReject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLiveShallow: %v", err)
 	}
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 	}
 
 	// Confirm the Protocol actually exists inside ProtocolStore!
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify AllowSuccessors: true is wired on nex.ProtocolSpec!
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -622,7 +622,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify ReturnManifest in ProtocolStore actually carries Disposition="renegotiate" and SuccessorSpecs!
-	stores, _, releaseStores, err = mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -684,7 +684,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify both successor protocols were durably created in ProtocolStore!
-	stores, _, releaseStores, err = mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}

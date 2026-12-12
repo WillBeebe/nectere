@@ -93,7 +93,10 @@ func TestSwarm_UpfrontPlannedDependencies10Layer85TasksSingleRevision(t *testing
 	}
 
 	ls := f.live()
-	planBefore, err := ls.stores.Goals.View(f.snap.NexumGoalID)
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	noErr(t, err, "acquire stores")
+	defer releaseStores()
+	planBefore, err := stores.Goals.View(f.snap.NexumGoalID)
 	noErr(t, err, "Goals.View before")
 	wantEq(t, len(planBefore.Revisions), 1, "PlanRevisions before")
 
@@ -110,7 +113,7 @@ func TestSwarm_UpfrontPlannedDependencies10Layer85TasksSingleRevision(t *testing
 		}
 	}
 
-	planAfter, err := ls.stores.Goals.View(f.snap.NexumGoalID)
+	planAfter, err := stores.Goals.View(f.snap.NexumGoalID)
 	noErr(t, err, "Goals.View after")
 	wantEq(t, len(planAfter.Revisions), 1, "PlanRevisions after")
 

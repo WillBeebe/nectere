@@ -69,8 +69,8 @@ func (m *Manager) formatPathConflictErrorLocked(ls *liveSwarm, conflict *pathCon
 	}
 	if conflict.SwarmID != "" && ls != nil && ls.state != nil && conflict.SwarmID != ls.state.SwarmID {
 		titlePart := ""
-		if ls.mgr != nil && ls.mgr.wsBus != nil {
-			if t := ls.mgr.wsBus.SwarmTitle(conflict.SwarmID); t != "" {
+		if m != nil && m.wsBus != nil {
+			if t := m.wsBus.SwarmTitle(conflict.SwarmID); t != "" {
 				titlePart = fmt.Sprintf(" %q", t)
 			}
 		}
@@ -191,14 +191,14 @@ func (b workspaceBridge) DeliverSwarm(sid string, ev WorkspaceEvent, wsKey strin
 				channel = "hazards"
 			}
 		}
-		entry, _ := ls.appendBoardLocked(BoardEntry{
+		entry, _ := b.manager.appendBoardLocked(ls, BoardEntry{
 			Kind: BoardKindSystem, Action: "workspace_peer_message", Author: "peer:" + ev.FromSession,
 			Mentions: []string{targetMemName}, Channel: channel, Intent: ev.Intent, ThreadID: ev.ThreadID,
 			Text: fmt.Sprintf("[workspace-peer %s (%s) intent=%s]%s %s", ev.FromSession, hostTag, intentLabel, pathNote, truncateText(ev.Body, 2000)),
 			Meta: meta,
 		})
 		_ = ls.flushDirtyLocked()
-		if !ev.Silent && targetMem != nil && targetMem.ConversationID != "" && ls.allowPeerWakeLocked("peer:"+wakeSenderKey, targetMemName, now) {
+		if !ev.Silent && targetMem != nil && targetMem.ConversationID != "" && b.manager.allowPeerWakeLocked(ls, "peer:"+wakeSenderKey, targetMemName, now) {
 			wk = &wakeRequest{
 				swarmID: sid, memberName: targetMemName, convID: targetMem.ConversationID, modelEnum: targetMem.ModelEnum, seq: entry.Seq,
 				reason: wakeReason, urgentPeer: ev.Intent == "request_reply" || ev.Intent == "lease_request",

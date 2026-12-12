@@ -169,6 +169,9 @@ func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID
 
 // RotateExecToken revokes prior tokens for (swarmID, memberName) and mints generation+1.
 func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration) (activeconv.ExecAuthEnvelope, error) {
+	return m.rotateExecTokenForEnrollment(swarmID, memberName, ttl, time.Time{})
+}
+func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl time.Duration, enrolled time.Time) (activeconv.ExecAuthEnvelope, error) {
 	if m == nil {
 		return activeconv.ExecAuthEnvelope{}, errors.New("swarm manager unavailable")
 	}
@@ -180,8 +183,11 @@ func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	mem := ls.state.Members[name]
-	if mem == nil || mem.State == MemberStateKilled {
+	if ls.state.Status != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled {
 		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s is not active in swarm %q", name, swarmID)
+	}
+	if !enrolled.IsZero() && !mem.CreatedAt.Equal(enrolled) {
+		return activeconv.ExecAuthEnvelope{}, errors.New("executable enrollment changed")
 	}
 	if mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) {
 		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s in swarm %q is not a Style #3 executable member", name, swarmID)
@@ -212,7 +218,10 @@ func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration)
 	mem.ExecTokenExpiresAt = &exp
 	mem.ExecTokenGeneration = claims.Generation
 	ls.dirtySet.MarkMember(name)
-	_ = ls.flushDirtyLocked()
+	if err := ls.flushDirtyLocked(); err != nil {
+		m.revokeExecMember(swarmID, name)
+		return activeconv.ExecAuthEnvelope{}, err
+	}
 	return env, nil
 }
 
@@ -236,6 +245,9 @@ func (m *Manager) revokeExecMember(swarmID, memberName string) {
 func (m *Manager) revokeExecSwarm(swarmID string) {
 	if m == nil || strings.TrimSpace(swarmID) == "" {
 		return
+	}
+	if pool := m.execProcesses.Load(); pool != nil {
+		pool.StopSwarm(swarmID)
 	}
 	prefix := strings.TrimSpace(swarmID) + "\x00"
 	m.execAuthMu.Lock()

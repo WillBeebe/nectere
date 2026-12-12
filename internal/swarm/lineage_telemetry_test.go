@@ -402,7 +402,7 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 	}
 	advance(300 * time.Millisecond)
 	ls1.mu.Lock()
-	attached := ls1.attachLazyPoolVerifiersLocked(cw1.Name, ls1.state.Members[cw1.Name], ClaimTaskRequest{WitnessCount: 1})
+	attached := mgr.attachLazyPoolVerifiersLocked(ls1, cw1.Name, ls1.state.Members[cw1.Name], ClaimTaskRequest{WitnessCount: 1})
 	rmAfterAttach := *ls1.state.RuntimeMetrics
 	ls1.mu.Unlock()
 	if len(attached) != 1 {

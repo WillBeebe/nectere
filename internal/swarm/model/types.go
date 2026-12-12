@@ -505,6 +505,8 @@ type AttentionQuestionAnswer struct {
 	Skipped           bool     `json:"skipped,omitempty"`
 }
 
+type AttentionQuestion = lsclient.AskQuestionEntry
+
 type AttentionEvent struct {
 	ID             string                      `json:"id"`
 	Timestamp      time.Time                   `json:"timestamp"`

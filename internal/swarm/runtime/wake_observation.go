@@ -1,5 +1,7 @@
 package runtime
 
+import "time"
+
 type WakeObservationKind uint8
 
 const (
@@ -9,6 +11,7 @@ const (
 )
 
 type WakeObservation struct {
+	Enrollment                                     time.Time
 	Kind                                           WakeObservationKind
 	SwarmID, MemberName, ConversationID, ModelEnum string
 	Seq                                            uint64

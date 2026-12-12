@@ -514,7 +514,7 @@ func (m *Manager) EvaluateAccordGuards(swarmID, gateID string) ([]nex.OptionGuar
 		return nil, errors.New("gate_id is required")
 	}
 	ls.mu.RLock()
-	rec, ok := ls.state.Accords[gID]
+	rec, ok := ls.aggregate.Accords().Lookup(gID)
 	if !ok || rec == nil {
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("accord %q not found", gID)
@@ -523,7 +523,7 @@ func (m *Manager) EvaluateAccordGuards(swarmID, gateID string) ([]nex.OptionGuar
 	head := rec.Head
 	ls.mu.RUnlock()
 
-	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		return nil, fmt.Errorf("acquire swarm stores for EvaluateAccordGuards(%q): %w", gID, err)
 	}
@@ -665,10 +665,10 @@ func (ls *liveSwarm) findEvidenceProtocolSlotLocked(rec *AccordRecord, rawKey st
 // attestProtocolBundleEvidenceOffLock attests a finalized ProtocolBundle onto an open
 // Accord whose EvidenceProtocolBundle slot was declared upfront, keeping stores.Accords.Transact
 // and quorum AutoResolve off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string) (bool, error) {
+func (_manager *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gateID, slotKey string) (bool, error) {
 	gID := sanitizeName(gateID)
 	ls.mu.RLock()
-	rec, ok := ls.state.Accords[gID]
+	rec, ok := ls.aggregate.Accords().Lookup(gID)
 	if !ok || rec == nil {
 		ls.mu.RUnlock()
 		return false, fmt.Errorf("accord %q not found", gID)
@@ -688,7 +688,7 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string)
 	if !found {
 		return false, fmt.Errorf("protocol evidence slot %q is not declared on accord %q", slotKey, gID)
 	}
-	stores, _, releaseStores, err := ls.mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		return false, fmt.Errorf("acquire swarm stores for protocol attest %q: %w", ep.ID, err)
 	}
@@ -749,7 +749,7 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string)
 	guards := evaluateOptionGuardsFromView(txView)
 
 	ls.mu.Lock()
-	cur := ls.state.Accords[gID]
+	cur := ls.aggregate.Accords().Record(gID)
 	if cur == nil {
 		ls.mu.Unlock()
 		return true, fmt.Errorf("accord %q disappeared during protocol attest", gID)
@@ -761,9 +761,10 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string)
 	}
 	cur.UpdatedAt = now
 	cur.GuardStatuses = guards
+	ls.aggregate.Accords().RecordEvidence(gID, cur.Head, cur.Height, cur.GuardStatuses, now)
 	ls.state.UpdatedAt = now
 
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_evidence_attested",
 		Author:       RoleCoordinator,
@@ -803,7 +804,7 @@ func (ls *liveSwarm) attestProtocolBundleEvidenceOffLock(gateID, slotKey string)
 			allEvidenceReady = !hasPendingDeferredEvidence(spec, txView)
 		}
 		if allEvidenceReady {
-			if err := ls.resolveAccordOffLock(gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
+			if err := _manager.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
 				return true, err
 			}
 		}
@@ -1006,7 +1007,7 @@ func VerifyAndAuthorizeAccordBinding(
 // and creates authorized v2 protocols completely off ls.mu, acquiring ls.mu only briefly
 // to commit Task/Disposition state and append the commitment card.
 // Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
-func (ls *liveSwarm) actuateDecidedAccordOffLock(
+func (_manager *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 	gateID string,
 	recSnapshot AccordRecord,
 	stores *NexumStores,
@@ -1082,7 +1083,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 	}
 
 	ls.mu.Lock()
-	rec := ls.state.Accords[gID]
+	rec := ls.aggregate.Accords().Record(gID)
 	if rec == nil {
 		ls.mu.Unlock()
 		if err != nil {
@@ -1095,7 +1096,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 		if res.Error == "" {
 			res.Error = err.Error()
 		}
-		rec.ActuatedResults = append(rec.ActuatedResults, *res)
+		ls.aggregate.Accords().RecordActuation(gID, *res, time.Time{})
 		ls.dirtySet.MarkAccord(rec.GateID)
 		ls.dirtySet.MarkMeta()
 		ls.mu.Unlock()
@@ -1107,7 +1108,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 		if actErr := ls.actuateTaskSpecLocked(rec, stores, cloneNexTaskSpec(*view.Outcome.WinningBinding.TaskSpec), res, now); actErr != nil {
 			res.Actuated = false
 			res.Error = actErr.Error()
-			rec.ActuatedResults = append(rec.ActuatedResults, *res)
+			ls.aggregate.Accords().RecordActuation(gID, *res, time.Time{})
 			ls.dirtySet.MarkAccord(rec.GateID)
 			ls.dirtySet.MarkMeta()
 			ls.mu.Unlock()
@@ -1117,7 +1118,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 		if actErr := ls.actuateDispositionLocked(rec, res, now); actErr != nil {
 			res.Actuated = false
 			res.Error = actErr.Error()
-			rec.ActuatedResults = append(rec.ActuatedResults, *res)
+			ls.aggregate.Accords().RecordActuation(gID, *res, time.Time{})
 			ls.dirtySet.MarkAccord(rec.GateID)
 			ls.dirtySet.MarkMeta()
 			ls.mu.Unlock()
@@ -1125,7 +1126,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 		}
 	}
 
-	rec.ActuatedResults = append(rec.ActuatedResults, *res)
+	ls.aggregate.Accords().RecordActuation(gID, *res, now)
 	rec.UpdatedAt = now
 	ls.state.UpdatedAt = now
 	ls.dirtySet.MarkAccord(rec.GateID)
@@ -1147,7 +1148,7 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 	if res.AppliedDisposition != "" {
 		meta["disposition"] = res.AppliedDisposition
 	}
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = _manager.appendBoardLocked(ls, BoardEntry{
 		Kind:         BoardKindCommitment,
 		Action:       "accord_binding_actuated",
 		Author:       RoleCoordinator,
@@ -1326,7 +1327,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			}
 		}
 		evID := fmt.Sprintf("accord-refused-%s-%d", rec.GateID, ls.state.BoardSeq+1)
-		ls.state.Attention = append(ls.state.Attention, AttentionEvent{
+		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
@@ -1335,14 +1336,12 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			Detail:    fmt.Sprintf("Winning commitment %s authorized refusal; affected_tasks=%v", shortStr(res.WinningCommitment, 16), res.AffectedTasks),
 			Pending:   true,
 		})
-		if len(ls.state.Attention) > maxAttentionEvents {
-			ls.state.Attention = ls.state.Attention[len(ls.state.Attention)-maxAttentionEvents:]
-		}
+
 		res.Summary = fmt.Sprintf("Actuated disposition=refuse from decided Accord %q (option=%q, blocked_tasks=%d)", rec.GateID, res.WinningOptionID, len(res.AffectedTasks))
 
 	case "renegotiate":
 		evID := fmt.Sprintf("accord-renegotiate-%s-%d", rec.GateID, ls.state.BoardSeq+1)
-		ls.state.Attention = append(ls.state.Attention, AttentionEvent{
+		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
@@ -1351,14 +1350,12 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			Detail:    fmt.Sprintf("Winning commitment %s authorized renegotiation; coordinate revised successor specs via @coordinator / spec-defect-renegotiator.", shortStr(res.WinningCommitment, 16)),
 			Pending:   true,
 		})
-		if len(ls.state.Attention) > maxAttentionEvents {
-			ls.state.Attention = ls.state.Attention[len(ls.state.Attention)-maxAttentionEvents:]
-		}
+
 		res.Summary = fmt.Sprintf("Actuated disposition=renegotiate from decided Accord %q (option=%q, commitment=%.12s)", rec.GateID, res.WinningOptionID, res.WinningCommitment)
 
 	case "hold":
 		evID := fmt.Sprintf("accord-hold-%s-%d", rec.GateID, ls.state.BoardSeq+1)
-		ls.state.Attention = append(ls.state.Attention, AttentionEvent{
+		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:        evID,
 			Timestamp: now,
 			GateID:    rec.GateID,
@@ -1366,9 +1363,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 			Summary:   fmt.Sprintf("Accord %q actuated disposition=hold (option=%s)", rec.GateID, res.WinningOptionID),
 			Pending:   true,
 		})
-		if len(ls.state.Attention) > maxAttentionEvents {
-			ls.state.Attention = ls.state.Attention[len(ls.state.Attention)-maxAttentionEvents:]
-		}
+
 		res.Summary = fmt.Sprintf("Actuated disposition=hold from decided Accord %q (option=%q)", rec.GateID, res.WinningOptionID)
 
 	default:
@@ -1407,14 +1402,14 @@ func (m *Manager) ActuateAccordBinding(
 	releaseOperation := ls.lockAccordOperation(gID)
 	defer releaseOperation()
 
-	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		return nil, fmt.Errorf("acquire swarm stores for ActuateAccordBinding(%q): %w", gID, err)
 	}
 	defer releaseStores()
 
 	ls.mu.Lock()
-	rec, ok := ls.state.Accords[gID]
+	rec, ok := ls.aggregate.Accords().Lookup(gID)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("accord %q not found", gID)
@@ -1426,15 +1421,16 @@ func (m *Manager) ActuateAccordBinding(
 	prevSucc := rec.SuccessorSpecs
 	if len(successors) > 0 {
 		rec.SuccessorSpecs = cloneProtocolSpecs(successors)
+		ls.aggregate.Accords().SetSuccessors(gID, successors)
 	}
 	recSnapshot := cloneAccord(rec)
 	ls.mu.Unlock()
 
-	res, actErr := ls.actuateDecidedAccordOffLock(gID, *recSnapshot, stores, bundle, nil, head, time.Now().UTC())
+	res, actErr := m.actuateDecidedAccordOffLock(ls, gID, *recSnapshot, stores, bundle, nil, head, time.Now().UTC())
 	if actErr != nil && len(successors) > 0 {
 		ls.mu.Lock()
-		if cur := ls.state.Accords[gID]; cur != nil {
-			cur.SuccessorSpecs = prevSucc
+		if cur := ls.aggregate.Accords().Record(gID); cur != nil {
+			ls.aggregate.Accords().SetSuccessors(gID, prevSucc)
 		}
 		ls.mu.Unlock()
 	}
@@ -1469,7 +1465,7 @@ func (ls *liveSwarm) findSpecDefectRenegotiatorsLocked() []string {
 // AutoSettle accept/rework/escalation loops so @coordinator or spec-defect-renegotiator
 // can resolve with disposition="renegotiate"|"refuse" and optional successor_specs[].
 // Caller must hold ls.mu.
-func (ls *liveSwarm) routeWorkSpecDefectLocked(
+func (_manager *Manager) routeWorkSpecDefectLocked(ls *liveSwarm,
 	rec *TaskRecord,
 	caller, verdictLabel, assessment string,
 	entrySeq uint64,
@@ -1487,15 +1483,9 @@ func (ls *liveSwarm) routeWorkSpecDefectLocked(
 	detail := fmt.Sprintf("Report summary: %s | Witness @%s assessment: %s",
 		truncateText(rec.ReportSummary, 200), caller, truncateText(assessment, 240))
 
-	alreadyPending := false
-	for i := range ls.state.Attention {
-		if ls.state.Attention[i].ID == evID && ls.state.Attention[i].Pending {
-			alreadyPending = true
-			break
-		}
-	}
+	_, alreadyPending := ls.aggregate.PendingAttention(evID)
 	if !alreadyPending {
-		ls.state.Attention = append(ls.state.Attention, AttentionEvent{
+		ls.aggregate.AppendAttention(AttentionEvent{
 			ID:         evID,
 			Timestamp:  now,
 			MemberName: rec.Assignee,
@@ -1505,11 +1495,9 @@ func (ls *liveSwarm) routeWorkSpecDefectLocked(
 			Detail:     detail,
 			Pending:    true,
 		})
-		if len(ls.state.Attention) > maxAttentionEvents {
-			ls.state.Attention = ls.state.Attention[len(ls.state.Attention)-maxAttentionEvents:]
-		}
-		if ls.mgr != nil {
-			ls.mgr.notifyEscalation(EscalationEvent{
+
+		if _manager != nil {
+			_manager.notifyEscalation(EscalationEvent{
 				SwarmID:    ls.state.SwarmID,
 				EventID:    evID,
 				Kind:       "spec_defect_renegotiate",
@@ -1521,7 +1509,7 @@ func (ls *liveSwarm) routeWorkSpecDefectLocked(
 		}
 	}
 
-	routedEntry, _ := ls.appendBoardLocked(BoardEntry{
+	routedEntry, _ := _manager.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "spec_defect_routed",
 		Author:   RoleCoordinator,
@@ -1642,14 +1630,14 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 	if err := m.ensureVaultAndArtifacts(ls); err != nil {
 		return nil, err
 	}
-	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		return nil, fmt.Errorf("acquire swarm stores for ExportSwarmProofs(%s): %w", swarmID, err)
 	}
 	defer releaseStores()
 
 	ls.mu.RLock()
-	snap := cloneSwarmSnapshot(ls.state)
+	snap := ls.snapshotLocked()
 	vault := ls.vault
 	arts := ls.artifacts
 	vaultTrusted := ls.trustedLifecycleAuthoritiesLocked()

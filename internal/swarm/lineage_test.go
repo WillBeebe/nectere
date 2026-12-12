@@ -55,9 +55,7 @@ func TestFinishSwarm_AllowsAncestorCoordinator(t *testing.T) {
 	for _, cid := range []string{s1.id, s2.id} {
 		ls, err := h.mgr.getLiveShallow(cid)
 		noErr(t, err, "getLiveShallow", cid)
-		ls.storesMu.Lock()
-		isNil := ls.stores == nil
-		ls.storesMu.Unlock()
+		isNil := !ls.residency.Snapshot().Resident
 		wantTrue(t, isNil, "expected terminal child swarm %s stores to be closed (nil)", cid)
 	}
 }
@@ -195,7 +193,7 @@ func TestDelegationGrant(t *testing.T) {
 
 	ls1, err := h.mgr.getLiveShallow(s1.id)
 	noErr(t, err, "getLiveShallow s1")
-	stores1, _, rel1, err := h.mgr.acquireSwarmStores(ls1)
+	stores1, _, rel1, err := ls1.residency.Acquire()
 	noErr(t, err, "acquireSwarmStores s1")
 	defer rel1()
 	plan1, err := stores1.Goals.View(s1.snap.NexumGoalID)
@@ -408,7 +406,7 @@ func TestMultiSwarmMarkWaitAndStopGuard(t *testing.T) {
 			Name: va.Name, Role: RoleVerifier, ConversationID: va.ConversationID, PublicID: va.PublicID,
 			State: MemberStateWaiting, Inherited: true,
 		}
-		_, _ = lsSub.appendBoardLocked(BoardEntry{Kind: BoardKindChat, Action: "post", Author: RoleCoordinator, Mentions: []string{va.Name}, Text: "@ver-opus ping"})
+		_, _ = h.mgr.appendBoardLocked(lsSub, BoardEntry{Kind: BoardKindChat, Action: "post", Author: RoleCoordinator, Mentions: []string{va.Name}, Text: "@ver-opus ping"})
 		lsSub.mu.Unlock()
 		h.mgr.addConvMembership(va.ConversationID, ConvMembership{SwarmID: sub.id, MemberName: va.Name, Role: RoleVerifier, Depth: 1})
 	}
@@ -662,22 +660,17 @@ func TestPruneChildSwarmCascadesAndDrainsRefcount(t *testing.T) {
 	s2.claim("g1", "gw1")
 
 	ls1 := s1.live()
-	pinnedStores, _, releasePinned, err := h.mgr.acquireSwarmStores(ls1)
+	pinnedStores, _, releasePinned, err := ls1.residency.Acquire()
 	wantTrue(t, err == nil && pinnedStores != nil, "acquireSwarmStores: %v", err)
 
 	prunedSnap, err := h.mgr.PruneChildSwarm(h.ctx, s0.coordConv, s1.id, "cancelled_by_root", true)
 	noErr(t, err, "PruneChildSwarm")
 	wantTrue(t, prunedSnap.Status == SwarmStatusPruned && prunedSnap.PruneReason == "cancelled_by_root", "pruned=%+v", prunedSnap)
-
-	ls1.storesMu.Lock()
-	stillOpen := ls1.stores != nil && ls1.storesClosing && ls1.storesRefs == 1
-	ls1.storesMu.Unlock()
+	stillOpen := ls1.residency.Snapshot().Resident && ls1.residency.Snapshot().Closing && ls1.residency.Snapshot().Borrowers == 1
 	wantTrue(t, stillOpen, "ls1.stores should stay open while ref pinned")
 
 	releasePinned()
-	ls1.storesMu.Lock()
-	closedAfter := ls1.stores == nil && ls1.storesRefs == 0
-	ls1.storesMu.Unlock()
+	closedAfter := !ls1.residency.Snapshot().Resident && ls1.residency.Snapshot().Borrowers == 0
 	wantTrue(t, closedAfter, "ls1.stores should close after release")
 
 	s2Snap := s2.state()
@@ -691,9 +684,7 @@ func TestPruneChildSwarmCascadesAndDrainsRefcount(t *testing.T) {
 	waitFor(t, time.Second, "w1 wake after child prune", func() bool { return len(h.ls.sentFor(w1.ConversationID)) > 0 })
 	pr1 := s1.verifyProofs(false)
 	wantTrue(t, pr1.AllVerified, "VerifySwarmProofs on pruned S1: %+v", pr1)
-	ls1.storesMu.Lock()
-	reclosed := ls1.stores == nil && ls1.storesRefs == 0
-	ls1.storesMu.Unlock()
+	reclosed := !ls1.residency.Snapshot().Resident && ls1.residency.Snapshot().Borrowers == 0
 	wantTrue(t, reclosed, "expected S1 stores re-closed after VerifySwarmProofs")
 }
 
@@ -1069,7 +1060,7 @@ func TestVerifySwarmTreePrunedUnclaimedChildRollup(t *testing.T) {
 	wantTrue(t, rep.AllVerified && rep.GoalPlanVerified && rep.DelegationVerified, "VerifySwarmTree(pruned): %+v", rep)
 
 	ls1 := s1.live()
-	stores1, _, release1, err := h.mgr.acquireSwarmStores(ls1)
+	stores1, _, release1, err := ls1.residency.Acquire()
 	noErr(t, err, "acquireSwarmStores s1")
 	plan1, err := stores1.Goals.View(s1.snap.NexumGoalID)
 	release1()

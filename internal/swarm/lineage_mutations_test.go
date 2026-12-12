@@ -28,7 +28,7 @@ func TestPruneReservesParentBeforeDescendantTeardown(t *testing.T) {
 		t.Fatal("busy parent was detected after descendant teardown")
 	}
 	parent.mu.Lock()
-	if parent.inFlightOps["t1"] != token {
+	if parent.aggregate.TaskOperationToken("t1") != token {
 		t.Fatal("failed prune released another operation")
 	}
 	parent.releaseTaskOpLocked("t1", token, owned)
@@ -36,7 +36,7 @@ func TestPruneReservesParentBeforeDescendantTeardown(t *testing.T) {
 	_, err = h.mgr.PruneChildSwarm(h.ctx, root.coordConv, child.id, "test", true)
 	noErr(t, err, "retry prune")
 	parent.mu.RLock()
-	remaining := parent.inFlightOps["t1"]
+	remaining := parent.aggregate.TaskOperationToken("t1")
 	delegated := parent.state.Tasks["t1"].DelegatedChildSwarmID
 	parent.mu.RUnlock()
 	if remaining != 0 || delegated != "" {

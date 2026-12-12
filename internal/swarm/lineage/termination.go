@@ -1,8 +1,6 @@
 package lineage
 
 import (
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
@@ -51,13 +49,6 @@ func ApplyFinish(st *model.SwarmSnapshot, status string, now time.Time) FinishRe
 			}
 		}
 	}
-	finishTag := fmt.Sprintf(" [SWARM %s]", strings.ToUpper(status))
-	for i := range st.Attention {
-		if st.Attention[i].Pending {
-			st.Attention[i].Pending = false
-			st.Attention[i].Summary += finishTag
-		}
-	}
 	if st.Lineage != nil {
 		parentSwarmID = st.Lineage.ParentSwarmID
 	}
@@ -92,12 +83,6 @@ func ApplyPrune(st *model.SwarmSnapshot, reason, disposition string, now time.Ti
 			t.PendingReclaim = nil
 			lifecycle.SetTaskStatus(t, model.TaskStatusIncomplete, now)
 			t.UpdatedAt = now
-		}
-	}
-	for i := range st.Attention {
-		if st.Attention[i].Pending {
-			st.Attention[i].Pending = false
-			st.Attention[i].Summary += " [SWARM PRUNED]"
 		}
 	}
 	return disposition

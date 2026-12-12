@@ -81,16 +81,20 @@ dist:
 		'    json.dump(data, f, indent=2, ensure_ascii=False)' \
 		'    f.write("\n")' \
 		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
+	mkdir -p $(DIST_STAGE)/docs
+	cp docs/first-swarm.md $(DIST_STAGE)/docs/
 	cp -R assets rules skills pipelines $(DIST_STAGE)/
 	set -e; for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
 		name=$$(basename "$$d"); \
-		for f in agent.json config.yaml; do \
-			if [ -f "$$d/$$f" ]; then \
-				mkdir -p "$(DIST_STAGE)/agents/$$name"; \
-				cp "$$d/$$f" "$(DIST_STAGE)/agents/$$name/$$f"; \
-			fi; \
-		done; \
+		if [ -f "$$d/agent.json" ]; then \
+			mkdir -p "$(DIST_STAGE)/sidecars/dag_runner/executable-agents/$$name"; \
+			cp "$$d/agent.json" "$(DIST_STAGE)/sidecars/dag_runner/executable-agents/$$name/agent.json"; \
+		fi; \
+		if [ -f "$$d/config.yaml" ]; then \
+			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
+			cp "$$d/config.yaml" "$(DIST_STAGE)/agents/$$name/config.yaml"; \
+		fi; \
 		if [ -f "agents_portable/$$name/agent.md" ]; then \
 			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
 			cp "agents_portable/$$name/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
@@ -104,3 +108,14 @@ dist:
 
 clean:
 	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec $(DIST_DIR)
+
+
+.PHONY: validate smoke-package
+
+validate: dist
+	agy plugin validate --strict $(DIST_STAGE)
+
+smoke-package: validate
+	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
+	$(DIST_STAGE)/bin/dag-ctl --version
+	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitnessReview$$'

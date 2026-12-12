@@ -2,6 +2,12 @@
 
 A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v3.0.2](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
 
+## Your first swarm
+
+Have one worker report a small text artifact and a separate executable witness check its SHA-256 digest. You will see a signed review, then an accepted handoff. The walkthrough also covers an incorrect artifact, a pending review, and a sidecar restart. [Run your first swarm](docs/first-swarm.md)
+
+From a native source checkout, run the same packaged review with `make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"`.
+
 ## Core Architecture: The Two-Plane Board
 
 1. **Commitment Plane (Embedded Nexum v3.0.2):**
@@ -72,7 +78,7 @@ git clone https://github.com/WillBeebe/nectere.git
 cd nectere
 make test-race
 make install    # builds all 12 binaries & symlinks ~/.gemini/config/plugins/nectere
-make validate   # runs: agy plugin validate --strict .
+make validate   # validates the public distribution with the Antigravity CLI
 ```
 
 Enable **Nectere** (`nectere`) in Antigravity under **Customizations -> Installed -> Plugins**, then type `/nectere` or `/dag list` in chat (or open **Nectere** in the Sidebar / AuxPane toolbar).

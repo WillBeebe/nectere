@@ -382,8 +382,8 @@ func TestNC4_GzipTranscripts_And_SQLitePageCacheAccounting(t *testing.T) {
 	wantEq(t, st.CombinedCacheBytes, st.Total.CacheBytes+st.SQLitePageCacheBytes, "CombinedCacheBytes")
 	_, sqlBefore, combBefore := h.mgr.DaemonCacheStats()
 	wantTrue(t, sqlBefore > 0 && combBefore > 0, "DaemonCacheStats sql=%d comb=%d", sqlBefore, combBefore)
-	h.mgr.nexumTotalCacheCapBytes = st.Total.CacheBytes + (st.SQLitePageCacheBytes / 4)
-	h.mgr.rebalanceNexumCaches()
+	h.mgr.storeRegistry.SetCachePolicy(h.mgr.storeRegistry.PerSwarmCacheBytes(), st.Total.CacheBytes+(st.SQLitePageCacheBytes/4), nil)
+	h.mgr.storeRegistry.Rebalance()
 	stAfter := h.mgr.SwarmCacheStats(f.id)
 	wantTrue(t, stAfter.SQLiteCacheCapBytes < st.SQLiteCacheCapBytes, "expected trim: %d -> %d", st.SQLiteCacheCapBytes, stAfter.SQLiteCacheCapBytes)
 }

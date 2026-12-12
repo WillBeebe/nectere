@@ -190,7 +190,12 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLive: %v", err)
 	}
-	beforeStats := ls.stores.Accords.Stats()
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseStores()
+	beforeStats := stores.Accords.Stats()
 
 	// Cast concurrent sealed ballots.
 	var wg sync.WaitGroup
@@ -217,7 +222,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 		t.Fatalf("concurrent CastAccordBallot error: %v", err)
 	}
 
-	afterStats := ls.stores.Accords.Stats()
+	afterStats := stores.Accords.Stats()
 	readDelta := afterStats.CheckpointReads - beforeStats.CheckpointReads
 	decryptDelta := afterStats.AuthDecryptOps - beforeStats.AuthDecryptOps
 	writeDelta := afterStats.CheckpointWrites - beforeStats.CheckpointWrites
@@ -792,7 +797,7 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 
 	// 7. Re-invoking attestDeferredAccordsForTaskLocked is idempotent (already attested on both Accords).
 	live.mu.Lock()
-	attestedGates, err := live.attestDeferredAccordsForTaskLocked("evidence_task")
+	attestedGates, err := mgr.attestDeferredAccordsForTaskLocked(live, "evidence_task")
 	if err == nil {
 		_ = live.persistStateLocked()
 	}

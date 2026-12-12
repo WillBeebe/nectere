@@ -52,7 +52,7 @@ func (m *Manager) RemoteCompletionReceipt(swarmID, memberName, taskName string, 
 	if err != nil {
 		return nil, err
 	}
-	stores, _, release, err := m.acquireSwarmStores(ls)
+	stores, _, release, err := ls.residency.Acquire()
 	if err != nil {
 		return nil, err
 	}
