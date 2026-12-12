@@ -895,9 +895,10 @@ func BenchmarkPerf_FederationSQLite_PointUpsertAndPrepared(b *testing.B) {
 
 	seedNoncesFast := func(b *testing.B, st *sqlFederationStore, keys []string) {
 		b.Helper()
-		expStr := formatFedTime(now.Add(-time.Minute))
+		expTime := now.Add(-time.Minute)
+		expStr := formatFedTime(expTime)
 		seenStr := formatFedTime(now)
-		fp := expStr + "|" + seenStr
+		nd := makeNonceDigest(expTime, now)
 		err := st.withOpenDB(func(db *sql.DB) error {
 			tx, err := db.Begin()
 			if err != nil {
@@ -916,7 +917,7 @@ func BenchmarkPerf_FederationSQLite_PointUpsertAndPrepared(b *testing.B) {
 				return err
 			}
 			for _, k := range keys {
-				st.nonces[k] = fp
+				st.nonces[k] = nd
 			}
 			return nil
 		})

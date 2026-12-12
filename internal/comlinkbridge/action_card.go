@@ -163,10 +163,23 @@ func unwrapWireCard(text, prefix, schema string, maxBytes int, dst any) (matched
 		body, prefixed = strings.TrimPrefix(text, prefix), true
 	} else {
 		trimmed := strings.TrimSpace(text)
+		if !strings.HasPrefix(trimmed, "{") {
+			return false, nil
+		}
+		// Bound JSON unmarshaling BEFORE parsing untrusted oversized frames (Bug #18).
+		if len(trimmed) > maxBytes {
+			// Check only a bounded prefix for schema match so oversized action cards still
+			// return matched=true + invalid payload size while large non-card frames incur O(1) cost.
+			head := trimmed[:min(len(trimmed), maxBytes)]
+			if strings.Contains(head, `"schema"`) && strings.Contains(head, schema) {
+				return true, fmt.Errorf("%s: invalid payload size %d", strings.TrimPrefix(schema, "comlink."), len(trimmed))
+			}
+			return false, nil
+		}
 		var probe struct {
 			Schema string `json:"schema"`
 		}
-		if !strings.HasPrefix(trimmed, "{") || json.Unmarshal([]byte(trimmed), &probe) != nil || probe.Schema != schema {
+		if json.Unmarshal([]byte(trimmed), &probe) != nil || probe.Schema != schema {
 			return false, nil
 		}
 		body = trimmed

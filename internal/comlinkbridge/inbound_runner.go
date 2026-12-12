@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -62,6 +64,744 @@ type inboundExecKey struct {
 	taskName   string
 	generation uint64
 	opKind     string
+}
+
+// inboundMemberLockKey serializes concurrent inbound task/review executions for the
+// same logical member BEFORE acquiring h.execSem so one member cannot burn >1 host slot.
+type inboundMemberLockKey struct {
+	peerNumber string
+	swarmID    string
+	memberName string
+}
+
+type inboundMemberLockEntry struct {
+	sem  chan struct{} // cap 1 mutex channel supporting context cancellation
+	refs int           // guarded by h.memberLocksMu (holder + queued waiters)
+}
+
+func (h *InboundDaemonHandler) acquireMemberLock(ctx context.Context, peerNumber, swarmID, memberName string) (func(), bool) {
+	if h == nil {
+		return func() {}, true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, false
+	}
+	key := inboundMemberLockKey{
+		peerNumber: strings.TrimSpace(peerNumber),
+		swarmID:    strings.TrimSpace(swarmID),
+		memberName: normalizeMember(memberName),
+	}
+
+	h.memberLocksMu.Lock()
+	if h.memberLocks == nil {
+		h.memberLocks = make(map[inboundMemberLockKey]*inboundMemberLockEntry)
+	}
+	ent := h.memberLocks[key]
+	if ent == nil {
+		ent = &inboundMemberLockEntry{sem: make(chan struct{}, 1)}
+		h.memberLocks[key] = ent
+	}
+	ent.refs++
+	h.memberLocksMu.Unlock()
+
+	decrementRef := func() {
+		h.memberLocksMu.Lock()
+		ent.refs--
+		if ent.refs == 0 && h.memberLocks[key] == ent {
+			delete(h.memberLocks, key)
+		}
+		h.memberLocksMu.Unlock()
+	}
+
+	if ctx == nil {
+		ent.sem <- struct{}{}
+	} else {
+		select {
+		case ent.sem <- struct{}{}:
+		case <-ctx.Done():
+			decrementRef()
+			return nil, false
+		}
+	}
+
+	var releaseOnce sync.Once
+	return func() {
+		releaseOnce.Do(func() {
+			<-ent.sem
+			decrementRef()
+		})
+	}, true
+}
+
+const (
+	defaultROCacheMaxPerRepo = 8
+	defaultROCacheIdleTTL    = 30 * time.Minute
+)
+
+type roWorktreeKey struct {
+	repoFP    string
+	commitSHA string
+}
+
+type roWorktreeEntry struct {
+	key        roWorktreeKey
+	repoDir    string
+	dir        string
+	readyPath  string
+	refCount   int
+	lastUsedAt time.Time
+}
+
+type roWorktreeFlight struct {
+	done chan struct{}
+	dir  string
+	err  error
+}
+
+type roWorktreeCacheStats struct {
+	Hits          int64
+	Misses        int64
+	Evictions     int64
+	CachedEntries int
+	ActiveRefs    int
+}
+
+// roWorktreeCache maintains shared, immutable, refcounted detached git worktrees under
+// <rootDir>/<repoFP>-<sha12> so 64+ concurrent read-only remote workers and reviews on
+// the same host share a single checkout in <1ms with zero extra disk/overlayfs overhead.
+type roWorktreeCache struct {
+	rootDir    string
+	maxPerRepo int
+	idleTTL    time.Duration
+
+	mu       sync.Mutex
+	entries  map[roWorktreeKey]*roWorktreeEntry
+	inFlight map[roWorktreeKey]*roWorktreeFlight
+	closed   bool
+
+	hits      atomic.Int64
+	misses    atomic.Int64
+	evictions atomic.Int64
+}
+
+func newROWorktreeCache(rootDir string) *roWorktreeCache {
+	return &roWorktreeCache{
+		rootDir:    filepath.Clean(strings.TrimSpace(rootDir)),
+		maxPerRepo: defaultROCacheMaxPerRepo,
+		idleTTL:    defaultROCacheIdleTTL,
+		entries:    make(map[roWorktreeKey]*roWorktreeEntry),
+		inFlight:   make(map[roWorktreeKey]*roWorktreeFlight),
+	}
+}
+
+func (c *roWorktreeCache) Stats() roWorktreeCacheStats {
+	if c == nil {
+		return roWorktreeCacheStats{}
+	}
+	c.mu.Lock()
+	cached := len(c.entries)
+	refs := 0
+	for _, ent := range c.entries {
+		refs += ent.refCount
+	}
+	c.mu.Unlock()
+	return roWorktreeCacheStats{
+		Hits:          c.hits.Load(),
+		Misses:        c.misses.Load(),
+		Evictions:     c.evictions.Load(),
+		CachedEntries: cached,
+		ActiveRefs:    refs,
+	}
+}
+
+func roCacheDirName(repoFP, commitSHA string, fullSHA bool) string {
+	shortFP := RepoShortFingerprint(repoFP)
+	shaTok := strings.TrimSpace(commitSHA)
+	if !fullSHA && len(shaTok) > 12 {
+		shaTok = shaTok[:12]
+	}
+	return fmt.Sprintf("%s-%s", shortFP, shaTok)
+}
+
+// chmodReadOnlyTree strips all write bits across root (files -> 0444 preserving +x as 0555,
+// dirs -> 0555 bottom-up) so shared ro-cache checkouts are kernel-enforced read-only.
+func chmodReadOnlyTree(root string) error {
+	var dirs []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		mode := (info.Mode().Perm() &^ 0o222) | 0o444
+		return os.Chmod(p, mode)
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if chErr := os.Chmod(dirs[i], 0o555); chErr != nil {
+			return chErr
+		}
+	}
+	return nil
+}
+
+// chmodWritableTree restores owner write/traverse permissions top-down across root
+// before removing a read-only worktree checkout.
+func chmodWritableTree(root string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	_ = os.Chmod(root, 0o700)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			_ = os.Chmod(p, 0o700)
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+			return nil
+		}
+		_ = os.Chmod(p, 0o600)
+		return nil
+	})
+}
+
+// isROWorktreeClean verifies that dir is checked out at wantSHA and has a completely
+// clean working tree (zero modified, staged, or untracked files).
+func isROWorktreeClean(ctx context.Context, dir, wantSHA string) bool {
+	gotSHA, err := resolveCommitSHA(ctx, dir, "HEAD")
+	if err != nil || gotSHA != wantSHA {
+		return false
+	}
+	out, err := runHardenedGit(ctx, dir, "status", "--porcelain", "--untracked-files=all", "--ignored")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(out) == ""
+}
+
+func (c *roWorktreeCache) Acquire(ctx context.Context, baseRepoDir, repoFP, commitSHA string) (string, func(), error) {
+	if c == nil || c.rootDir == "" {
+		return "", nil, errors.New("comlinkbridge: ro-cache is not initialized")
+	}
+	commitSHA = strings.TrimSpace(commitSHA)
+	if err := ValidateGitSHA(commitSHA); err != nil {
+		return "", nil, err
+	}
+	baseRepoDir = filepath.Clean(strings.TrimSpace(baseRepoDir))
+	key := roWorktreeKey{repoFP: strings.TrimSpace(repoFP), commitSHA: commitSHA}
+
+	for {
+		var (
+			idleVerifyEnt *roWorktreeEntry
+			targetDir     string
+			readyPath     string
+			fl            *roWorktreeFlight
+		)
+
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return "", nil, context.Canceled
+		}
+		if existingFl, ok := c.inFlight[key]; ok {
+			c.mu.Unlock()
+			select {
+			case <-existingFl.done:
+				if existingFl.err != nil {
+					if ctx.Err() != nil {
+						return "", nil, ctx.Err()
+					}
+					return "", nil, existingFl.err
+				}
+				continue
+			case <-ctx.Done():
+				return "", nil, ctx.Err()
+			}
+		}
+		if ent, ok := c.entries[key]; ok {
+			if st, statErr := os.Stat(ent.dir); statErr == nil && st.IsDir() {
+				if ent.refCount > 0 {
+					// Active read-only holders already verified clean & chmod a-w: <1ms fast-path hit.
+					ent.refCount++
+					ent.lastUsedAt = time.Now().UTC()
+					c.hits.Add(1)
+					dir := ent.dir
+					c.mu.Unlock()
+					return dir, c.makeRelease(key), nil
+				}
+				// Idle entry (refCount == 0): promote into single-flight verification outside c.mu
+				// so git status cleanliness check & dirty-tree eviction never race concurrent callers.
+				delete(c.entries, key)
+				idleVerifyEnt = ent
+				targetDir = ent.dir
+				readyPath = ent.readyPath
+				fl = &roWorktreeFlight{done: make(chan struct{})}
+				c.inFlight[key] = fl
+				c.mu.Unlock()
+			} else {
+				delete(c.entries, key)
+			}
+		}
+
+		if fl == nil {
+			dirName := roCacheDirName(repoFP, commitSHA, false)
+			targetDir = filepath.Join(c.rootDir, dirName)
+			readyPath = filepath.Join(c.rootDir, "."+dirName+".ready")
+
+			// Check if another cached entry already occupies the 12-char short name (prefix collision guard).
+			collision := false
+			for k, e := range c.entries {
+				if k != key && e.dir == targetDir {
+					collision = true
+					break
+				}
+			}
+			if collision {
+				dirName = roCacheDirName(repoFP, commitSHA, true)
+				targetDir = filepath.Join(c.rootDir, dirName)
+				readyPath = filepath.Join(c.rootDir, "."+dirName+".ready")
+			}
+
+			fl = &roWorktreeFlight{done: make(chan struct{})}
+			c.inFlight[key] = fl
+			c.mu.Unlock()
+		}
+
+		// Verify cleanliness on idle hit (refCount == 0) AND on disk adoption.
+		// Any dirty working tree or permission drift is treated as a miss -> evict & rebuild.
+		adopted := false
+		if idleVerifyEnt != nil {
+			if isROWorktreeClean(ctx, targetDir, commitSHA) && chmodReadOnlyTree(targetDir) == nil {
+				adopted = true
+			} else {
+				c.evictions.Add(1)
+			}
+		} else if st, statErr := os.Stat(targetDir); statErr == nil && st.IsDir() {
+			if _, readyErr := os.Stat(readyPath); readyErr == nil {
+				if isROWorktreeClean(ctx, targetDir, commitSHA) && chmodReadOnlyTree(targetDir) == nil {
+					adopted = true
+				}
+			}
+		}
+
+		var buildErr error
+		if !adopted {
+			c.misses.Add(1)
+			unlock, lErr := lockGitCommonDir(ctx, baseRepoDir)
+			if lErr != nil {
+				buildErr = fmt.Errorf("lock remote repo git dir for ro-cache: %w", lErr)
+			} else {
+				if err := os.MkdirAll(c.rootDir, 0o700); err != nil {
+					buildErr = err
+				} else {
+					_ = os.Remove(readyPath)
+					if _, statErr := os.Stat(targetDir); statErr == nil {
+						chmodWritableTree(targetDir)
+						_, _ = runHardenedGit(ctx, baseRepoDir, "worktree", "remove", "--force", "--", targetDir)
+						_ = os.RemoveAll(targetDir)
+						_, _ = runHardenedGit(ctx, baseRepoDir, "worktree", "prune")
+					}
+					if _, err := runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", targetDir, commitSHA); err != nil {
+						chmodWritableTree(targetDir)
+						_ = os.RemoveAll(targetDir)
+						buildErr = fmt.Errorf("create shared ro-cache worktree: %w", err)
+					}
+				}
+				unlock()
+			}
+			if buildErr == nil {
+				resolvedHead, err := resolveCommitSHA(ctx, targetDir, "HEAD")
+				if err != nil || resolvedHead != commitSHA {
+					cleanupRemoteWorktree(baseRepoDir, targetDir)
+					buildErr = fmt.Errorf("verify shared ro-cache HEAD=%s (want %s): %v", resolvedHead, commitSHA, err)
+				} else if chErr := chmodReadOnlyTree(targetDir); chErr != nil {
+					cleanupRemoteWorktree(baseRepoDir, targetDir)
+					buildErr = fmt.Errorf("chmod shared ro-cache read-only: %w", chErr)
+				} else {
+					_ = os.WriteFile(readyPath, []byte(commitSHA+"\n"), 0o600)
+				}
+			}
+		} else {
+			c.hits.Add(1)
+		}
+
+		var evictList []*roWorktreeEntry
+		var cleanupAborted bool
+		c.mu.Lock()
+		fl.dir = targetDir
+		fl.err = buildErr
+		delete(c.inFlight, key)
+		if buildErr == nil {
+			if c.closed {
+				cleanupAborted = true
+				fl.err = context.Canceled
+				buildErr = context.Canceled
+			} else {
+				c.entries[key] = &roWorktreeEntry{
+					key:        key,
+					repoDir:    baseRepoDir,
+					dir:        targetDir,
+					readyPath:  readyPath,
+					refCount:   1,
+					lastUsedAt: time.Now().UTC(),
+				}
+				evictList = c.collectEvictionsLocked(key.repoFP)
+			}
+		}
+		close(fl.done)
+		c.mu.Unlock()
+
+		for _, ev := range evictList {
+			_ = os.Remove(ev.readyPath)
+			cleanupRemoteWorktree(ev.repoDir, ev.dir)
+		}
+		if cleanupAborted {
+			_ = os.Remove(readyPath)
+			cleanupRemoteWorktree(baseRepoDir, targetDir)
+			return "", nil, context.Canceled
+		}
+		if buildErr != nil {
+			return "", nil, buildErr
+		}
+		return targetDir, c.makeRelease(key), nil
+	}
+}
+
+func (c *roWorktreeCache) makeRelease(key roWorktreeKey) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			if ent, ok := c.entries[key]; ok {
+				if ent.refCount > 0 {
+					ent.refCount--
+				}
+				ent.lastUsedAt = time.Now().UTC()
+			}
+			evictList := c.collectEvictionsLocked(key.repoFP)
+			c.mu.Unlock()
+			for _, ev := range evictList {
+				_ = os.Remove(ev.readyPath)
+				cleanupRemoteWorktree(ev.repoDir, ev.dir)
+			}
+		})
+	}
+}
+
+func (c *roWorktreeCache) collectEvictionsLocked(repoFP string) []*roWorktreeEntry {
+	now := time.Now().UTC()
+	var evicted []*roWorktreeEntry
+	var repoIdle []*roWorktreeEntry
+	repoCount := 0
+	for k, ent := range c.entries {
+		if ent.refCount == 0 && c.idleTTL > 0 && now.Sub(ent.lastUsedAt) > c.idleTTL {
+			delete(c.entries, k)
+			evicted = append(evicted, ent)
+			c.evictions.Add(1)
+			continue
+		}
+		if k.repoFP == repoFP {
+			repoCount++
+			if ent.refCount == 0 {
+				repoIdle = append(repoIdle, ent)
+			}
+		}
+	}
+	for repoCount > c.maxPerRepo && len(repoIdle) > 0 {
+		oldestIdx := 0
+		for i := 1; i < len(repoIdle); i++ {
+			if repoIdle[i].lastUsedAt.Before(repoIdle[oldestIdx].lastUsedAt) {
+				oldestIdx = i
+			}
+		}
+		victim := repoIdle[oldestIdx]
+		repoIdle = append(repoIdle[:oldestIdx], repoIdle[oldestIdx+1:]...)
+		delete(c.entries, victim.key)
+		evicted = append(evicted, victim)
+		repoCount--
+		c.evictions.Add(1)
+	}
+	return evicted
+}
+
+func (c *roWorktreeCache) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	all := make([]*roWorktreeEntry, 0, len(c.entries))
+	for k, ent := range c.entries {
+		all = append(all, ent)
+		delete(c.entries, k)
+	}
+	rootDir := c.rootDir
+	c.mu.Unlock()
+	for _, ent := range all {
+		_ = os.Remove(ent.readyPath)
+		cleanupRemoteWorktree(ent.repoDir, ent.dir)
+	}
+	if rootDir != "" {
+		_ = os.Remove(rootDir)
+	}
+}
+
+type inboundCommitImport struct {
+	done chan struct{}
+	err  error
+}
+
+func (h *InboundDaemonHandler) broadcastCommitImportDone() {
+	h.commitImportMu.Lock()
+	if h.commitImportCh != nil {
+		close(h.commitImportCh)
+		h.commitImportCh = nil
+	}
+	h.commitImportMu.Unlock()
+}
+
+func (h *InboundDaemonHandler) commitImportWaitCh() <-chan struct{} {
+	h.commitImportMu.Lock()
+	if h.commitImportCh == nil {
+		h.commitImportCh = make(chan struct{})
+	}
+	ch := h.commitImportCh
+	h.commitImportMu.Unlock()
+	return ch
+}
+
+// kickoffPreloadedBundleImports eagerly imports any preloaded git_bundle bytes into the local
+// base repository under single-flight BEFORE tasks/reviews queue on memberLocks or execSem,
+// so concurrent TransferID="" fast-path tasks/reviews for the same commit never race unbundle.
+func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage, bundles []remoteRepoBundle) {
+	if h == nil || len(bundles) == 0 {
+		return
+	}
+	gen := int(op.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	for _, b := range bundles {
+		if b.PreloadErr != nil || len(b.BundleBytes) == 0 {
+			continue
+		}
+		sha := strings.TrimSpace(b.Spec.CommitSHA)
+		if ValidateGitSHA(sha) != nil {
+			continue
+		}
+		key := roWorktreeKey{repoFP: strings.TrimSpace(b.Spec.RepoFingerprint), commitSHA: sha}
+
+		h.commitImportMu.Lock()
+		if h.commitImports == nil {
+			h.commitImports = make(map[roWorktreeKey]*inboundCommitImport)
+		}
+		if _, active := h.commitImports[key]; active {
+			h.commitImportMu.Unlock()
+			continue
+		}
+		imp := &inboundCommitImport{done: make(chan struct{})}
+		h.commitImports[key] = imp
+		h.commitImportMu.Unlock()
+
+		specCopy := b.Spec
+		bundleCopy := b.BundleBytes
+		wsURIs := append([]string(nil), op.WorkspaceURIs...)
+		swarmID, taskName := op.SwarmID, op.TaskName
+
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			h.commitImportMu.Lock()
+			if h.commitImports[key] == imp {
+				imp.err = context.Canceled
+				delete(h.commitImports, key)
+				close(imp.done)
+			}
+			h.commitImportMu.Unlock()
+			h.broadcastCommitImportDone()
+			continue
+		}
+		parentCtx := h.execCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		h.execWG.Add(1)
+		h.mu.Unlock()
+
+		go func() {
+			defer h.execWG.Done()
+			var err error
+			baseDir, baseFP := h.resolveInboundRepoForSpec(parentCtx, swarmID, taskName, &specCopy, wsURIs, true)
+			if baseDir == "" {
+				err = errors.New("no matching local git repository for eager code_sync import")
+			} else if key.repoFP != "" && baseFP != "" && key.repoFP != baseFP {
+				err = fmt.Errorf("repo fingerprint mismatch: local=%s incoming=%s", baseFP, key.repoFP)
+			} else {
+				err = ApplyCodeSync(parentCtx, ApplyCodeSyncRequest{
+					RepoDir:        baseDir,
+					SwarmID:        swarmID,
+					TaskName:       taskName,
+					Generation:     gen,
+					Spec:           specCopy,
+					BundleBytes:    bundleCopy,
+					MaxBundleBytes: h.maxTransferBytes,
+					LocalGitRemote: h.gitRemote,
+				})
+				if err == nil {
+					if isoRef, rErr := buildIsolatedBundleFetchRef(swarmID, taskName, gen); rErr == nil && isoRef != "" {
+						if uLock, lErr := lockGitCommonDir(parentCtx, baseDir); lErr == nil {
+							_, _ = runHardenedGit(parentCtx, baseDir, "update-ref", "-d", "--", isoRef)
+							uLock()
+						}
+					}
+				}
+			}
+			h.commitImportMu.Lock()
+			imp.err = err
+			if h.commitImports[key] == imp {
+				delete(h.commitImports, key)
+			}
+			close(imp.done)
+			h.commitImportMu.Unlock()
+			h.broadcastCommitImportDone()
+		}()
+	}
+}
+
+func (h *InboundDaemonHandler) waitActiveCommitImport(ctx context.Context, repoFP, commitSHA string) (waited bool, err error) {
+	if h == nil {
+		return false, nil
+	}
+	key := roWorktreeKey{repoFP: strings.TrimSpace(repoFP), commitSHA: strings.TrimSpace(commitSHA)}
+	h.commitImportMu.Lock()
+	imp := h.commitImports[key]
+	if imp == nil && key.repoFP != "" {
+		// Also check empty-repoFP fallback key.
+		imp = h.commitImports[roWorktreeKey{commitSHA: key.commitSHA}]
+	}
+	h.commitImportMu.Unlock()
+	if imp == nil {
+		return false, nil
+	}
+	select {
+	case <-imp.done:
+		return true, imp.err
+	case <-ctx.Done():
+		return true, ctx.Err()
+	}
+}
+
+func (h *InboundDaemonHandler) ensureInboundCommitReady(
+	ctx context.Context,
+	baseRepoDir, baseRepoFP string,
+	op remoteOpMessage,
+	gen int,
+	spec CodeSyncSpec,
+	bundleBytes []byte,
+) error {
+	commitSHA := strings.TrimSpace(spec.CommitSHA)
+	if err := ValidateGitSHA(commitSHA); err != nil {
+		return fmt.Errorf("invalid incoming code_sync commit_sha: %w", err)
+	}
+	keyFP := strings.TrimSpace(spec.RepoFingerprint)
+	if keyFP == "" {
+		keyFP = strings.TrimSpace(baseRepoFP)
+	}
+
+	// If an eager background import is already running for this (repoFP, commitSHA), wait for it.
+	if waited, impErr := h.waitActiveCommitImport(ctx, keyFP, commitSHA); waited {
+		if impErr == nil {
+			if got, err := resolveCommitSHA(ctx, baseRepoDir, commitSHA); err == nil && got == commitSHA {
+				return nil
+			}
+		} else if len(bundleBytes) == 0 && spec.TransferID == "" {
+			return fmt.Errorf("apply incoming code_sync into base repo: %w", impErr)
+		}
+	}
+
+	// Fast-path: commit already exists in base repo ODB!
+	if len(bundleBytes) == 0 && spec.TransferID == "" && spec.Mode == CodeSyncModeGitBundle {
+		if got, err := resolveCommitSHA(ctx, baseRepoDir, commitSHA); err == nil && got == commitSHA {
+			return nil
+		}
+		// Under concurrent single-flight O(1) commit sync (or dual-lane bulk vs control ordering),
+		// leader op1's bundle may still be reassembling/importing a few ms behind op2 (TransferID=="").
+		if h != nil && h.fed != nil {
+			deadline := time.Now().Add(10 * time.Second)
+			graceUntil := time.Now().Add(250 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if waited, _ := h.waitActiveCommitImport(ctx, keyFP, commitSHA); waited {
+					if got, err := resolveCommitSHA(ctx, baseRepoDir, commitSHA); err == nil && got == commitSHA {
+						return nil
+					}
+				}
+				if got, err := resolveCommitSHA(ctx, baseRepoDir, commitSHA); err == nil && got == commitSHA {
+					return nil
+				}
+				pending := h.fed.hasPendingInboundCommitSync(keyFP, commitSHA)
+				if !pending && time.Now().After(graceUntil) {
+					break
+				}
+				waitCh := h.commitImportWaitCh()
+				timer := time.NewTimer(25 * time.Millisecond)
+				select {
+				case <-waitCh:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				case <-timer.C:
+				case <-ctx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					return ctx.Err()
+				}
+			}
+		}
+	}
+
+	if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
+		RepoDir:        baseRepoDir,
+		SwarmID:        op.SwarmID,
+		TaskName:       op.TaskName,
+		Generation:     gen,
+		Spec:           spec,
+		BundleBytes:    bundleBytes,
+		TargetBranch:   "",
+		MaxBundleBytes: h.maxTransferBytes,
+		LocalGitRemote: h.gitRemote,
+	}); err != nil {
+		return fmt.Errorf("apply incoming code_sync into base repo: %w", err)
+	}
+	if isoRef, rErr := buildIsolatedBundleFetchRef(op.SwarmID, op.TaskName, gen); rErr == nil && isoRef != "" {
+		if uLock, lErr := lockGitCommonDir(ctx, baseRepoDir); lErr == nil {
+			_, _ = runHardenedGit(ctx, baseRepoDir, "update-ref", "-d", "--", isoRef)
+			uLock()
+		}
+	}
+	h.broadcastCommitImportDone()
+	return nil
 }
 
 type inboundRunHandle struct {
@@ -366,6 +1106,19 @@ func (h *InboundDaemonHandler) removeTaskWorktrees(wt *remoteTaskWorktree) {
 	if h == nil || wt == nil {
 		return
 	}
+	if wt.readOnly {
+		if wt.goWorkPath != "" {
+			h.mu.Lock()
+			delete(h.activeWorktrees, wt.goWorkPath)
+			delete(h.activeWorktrees, wt.goWorkPath+".sum")
+			h.mu.Unlock()
+			_ = os.RemoveAll(filepath.Dir(wt.goWorkPath))
+		}
+		if wt.releaseRO != nil {
+			wt.releaseRO()
+		}
+		return
+	}
 	var keys []string
 	if wt.path != "" {
 		keys = append(keys, wt.path)
@@ -449,6 +1202,7 @@ func cleanupRemoteWorktree(repoDir, wtPath string) {
 	if wtPath == "" {
 		return
 	}
+	chmodWritableTree(wtPath)
 	cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -514,6 +1268,8 @@ type remoteTaskWorktree struct {
 	backend        string
 	overlaySlotDir string
 	releaseBase    func()
+	readOnly       bool
+	releaseRO      func()
 	mounts         []AppliedMultiRepoMount
 }
 
@@ -663,11 +1419,157 @@ func collectSiblingGoReplacesFromURIs(wtPath string, wsURIs []string) map[string
 	return replaces
 }
 
+func (h *InboundDaemonHandler) acquireSharedROWorktrees(
+	ctx context.Context,
+	op remoteOpMessage,
+	bundles []remoteRepoBundle,
+) (*remoteTaskWorktree, error) {
+	gen := int(op.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	roCache := h.getROWorktreeCache()
+	if roCache == nil {
+		return nil, errors.New("comlinkbridge: ro-cache unavailable")
+	}
+
+	// Normalize bundle list (include op.CodeSync if bundles was not populated).
+	workBundles := bundles
+	if len(workBundles) == 0 && op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
+		workBundles = []remoteRepoBundle{{Spec: *op.CodeSync}}
+	}
+	if len(workBundles) == 0 {
+		return nil, nil
+	}
+
+	var (
+		releases []func()
+		mounts   []AppliedMultiRepoMount
+		wsURIs   []string
+	)
+	releaseAll := func() {
+		for _, fn := range releases {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+
+	multi := len(workBundles) > 1 || (len(workBundles) == 1 && strings.TrimSpace(workBundles[0].Spec.RelMount) != "")
+	for i, b := range workBundles {
+		if b.PreloadErr != nil {
+			releaseAll()
+			return nil, fmt.Errorf("remote read-only code_sync transfer failed: %w", b.PreloadErr)
+		}
+		if b.Spec.Mode == "" || b.Spec.Mode == CodeSyncModeNone {
+			continue
+		}
+		baseRepoDir, baseRepoFP := h.resolveInboundRepoForSpec(ctx, op.SwarmID, op.TaskName, &b.Spec, op.WorkspaceURIs, !multi)
+		if baseRepoDir == "" {
+			releaseAll()
+			return nil, fmt.Errorf("remote read-only code_sync entry[%d] (fp=%q): no matching local git repository found on worker host", i, b.Spec.RepoFingerprint)
+		}
+		if wantFP := strings.TrimSpace(b.Spec.RepoFingerprint); wantFP != "" && baseRepoFP != "" && baseRepoFP != wantFP {
+			releaseAll()
+			return nil, fmt.Errorf("remote read-only code_sync repo fingerprint mismatch: local=%s incoming=%s", baseRepoFP, wantFP)
+		}
+		if err := h.ensureInboundCommitReady(ctx, baseRepoDir, baseRepoFP, op, gen, b.Spec, b.BundleBytes); err != nil {
+			releaseAll()
+			return nil, err
+		}
+		roDir, rel, err := roCache.Acquire(ctx, baseRepoDir, baseRepoFP, b.Spec.CommitSHA)
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		releases = append(releases, rel)
+		absRO := roDir
+		if abs, aErr := filepath.Abs(roDir); aErr == nil {
+			absRO = filepath.Clean(abs)
+		}
+		wsURIs = append(wsURIs, "file://"+absRO)
+		relMount := strings.TrimSpace(b.Spec.RelMount)
+		if relMount == "" {
+			relMount = filepath.Base(baseRepoDir)
+		}
+		mounts = append(mounts, AppliedMultiRepoMount{
+			RelMount:    relMount,
+			BaseRepoDir: baseRepoDir,
+			MountDir:    absRO,
+			RepoFP:      baseRepoFP,
+			CommitSHA:   b.Spec.CommitSHA,
+			Worktree:    true,
+			Backend:     "ro-cache",
+		})
+	}
+	if len(mounts) == 0 {
+		releaseAll()
+		return nil, nil
+	}
+
+	primary := mounts[0]
+	if op.CodeSync != nil && strings.TrimSpace(op.CodeSync.RepoFingerprint) != "" {
+		for _, m := range mounts {
+			if m.RepoFP == strings.TrimSpace(op.CodeSync.RepoFingerprint) {
+				primary = m
+				break
+			}
+		}
+	}
+	goCacheDir := ensureRemoteGoCacheDir(primary.RepoFP)
+
+	var goWorkPath string
+	var goModDirs []string
+	for _, m := range mounts {
+		if st, err := os.Stat(filepath.Join(m.MountDir, "go.mod")); err == nil && !st.IsDir() {
+			goModDirs = append(goModDirs, m.MountDir)
+		}
+	}
+	extraReplaces := collectSiblingGoReplacesFromURIs(primary.MountDir, op.WorkspaceURIs)
+	if len(goModDirs) >= 2 || len(extraReplaces) > 0 {
+		safeSwarm := sanitizeIDToken(op.SwarmID)
+		safeTask := sanitizeIDToken(op.TaskName)
+		goWorkDir := filepath.Join(h.remoteWorktreesBaseDir(), safeSwarm, fmt.Sprintf("%s-g%d-%s-ro-gowork", safeTask, gen, generateRandomHex(6)))
+		if res, gwErr := WriteTransientGoWork(goWorkDir, goModDirs, extraReplaces); gwErr == nil {
+			goWorkPath = res.GoWorkPath
+			_ = h.registerActiveWorktree("", res.GoWorkPath)
+			_ = h.registerActiveWorktree("", res.GoWorkPath+".sum")
+		}
+	}
+
+	var combinedOnce sync.Once
+	combinedRelease := func() {
+		combinedOnce.Do(releaseAll)
+	}
+	wt := &remoteTaskWorktree{
+		repoDir:    primary.BaseRepoDir,
+		repoFP:     primary.RepoFP,
+		path:       primary.MountDir,
+		uri:        "file://" + primary.MountDir,
+		wsURIs:     wsURIs,
+		baseSHA:    primary.CommitSHA,
+		gen:        gen,
+		goCacheDir: goCacheDir,
+		goWorkPath: goWorkPath,
+		backend:    "ro-cache",
+		readOnly:   true,
+		releaseRO:  combinedRelease,
+	}
+	if multi {
+		wt.mounts = mounts
+	}
+	return wt, nil
+}
+
 func (h *InboundDaemonHandler) unpackRemoteTaskWorktrees(
 	ctx context.Context,
 	op remoteOpMessage,
 	bundles []remoteRepoBundle,
 ) (*remoteTaskWorktree, error) {
+	hasIncoming := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
+	if op.ReadOnly && hasIncoming {
+		return h.acquireSharedROWorktrees(ctx, op, bundles)
+	}
 	if len(bundles) > 1 || (len(bundles) == 1 && strings.TrimSpace(bundles[0].Spec.RelMount) != "") {
 		return h.createRemoteMultiRepoWorktree(ctx, op, bundles)
 	}
@@ -819,21 +1721,8 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 	targetSHA := ""
 	var isoRefToClean string
 	if hasIncomingCS {
-		if err := ValidateGitSHA(op.CodeSync.CommitSHA); err != nil {
-			return nil, fmt.Errorf("invalid incoming code_sync commit_sha: %w", err)
-		}
-		if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
-			RepoDir:        baseRepoDir,
-			SwarmID:        op.SwarmID,
-			TaskName:       op.TaskName,
-			Generation:     gen,
-			Spec:           *op.CodeSync,
-			BundleBytes:    codeSyncBundle,
-			TargetBranch:   "",
-			MaxBundleBytes: h.maxTransferBytes,
-			LocalGitRemote: h.gitRemote,
-		}); err != nil {
-			return nil, fmt.Errorf("apply incoming code_sync into base repo: %w", err)
+		if err := h.ensureInboundCommitReady(ctx, baseRepoDir, baseRepoFP, op, gen, *op.CodeSync, codeSyncBundle); err != nil {
+			return nil, err
 		}
 		targetSHA = op.CodeSync.CommitSHA
 		if isoRef, rErr := buildIsolatedBundleFetchRef(op.SwarmID, op.TaskName, gen); rErr == nil {
@@ -1140,7 +2029,7 @@ func preloadInboundTaskBundles(fed *FederationBridge, peerNumber string, op remo
 		return data, err
 	}
 
-	if drainOnly || (op.ReadOnly && op.NectereOp != OpReviewRequest) {
+	if drainOnly {
 		if fed != nil {
 			for _, spec := range specs {
 				if tid := strings.TrimSpace(spec.TransferID); tid != "" {
@@ -1199,6 +2088,7 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 	// Consume all incoming git_bundle transfers (primary + sibling CodeSyncs) synchronously
 	// so they cannot be evicted while queued on execSem before executeInboundTask runs.
 	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
+	h.kickoffPreloadedBundleImports(op, bundles)
 	go func() {
 		recordDone := false
 		defer func() {
@@ -1231,6 +2121,7 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 	// Consume all incoming git_bundle transfers synchronously so they cannot be
 	// evicted while queued on execSem before executeInboundReview runs.
 	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
+	h.kickoffPreloadedBundleImports(op, bundles)
 	go func() {
 		recordDone := false
 		defer func() {
@@ -1246,6 +2137,11 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	if handle != nil && handle.ctx != nil {
 		baseCtx = handle.ctx
 	}
+	releaseMember, ok := h.acquireMemberLock(baseCtx, meta.PeerNumber, op.SwarmID, op.MemberName)
+	if !ok {
+		return false
+	}
+	defer releaseMember()
 	select {
 	case h.execSem <- struct{}{}:
 		defer func() { <-h.execSem }()
@@ -1292,7 +2188,8 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	}
 
 	var taskWT *remoteTaskWorktree
-	if !op.ReadOnly {
+	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
+	if !op.ReadOnly || hasIncomingCS {
 		wt, wtErr := h.unpackRemoteTaskWorktrees(runCtx, op, bundles)
 		if wtErr != nil {
 			if h.isClosing() || h.isRunCanceled(handle) {
@@ -1305,7 +2202,11 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 		if wt != nil {
 			taskWT = wt
-			defer h.removeTaskWorktrees(taskWT)
+			defer func() {
+				if taskWT != nil {
+					h.removeTaskWorktrees(taskWT)
+				}
+			}()
 			if len(taskWT.wsURIs) > 0 {
 				wsURIs = append([]string(nil), taskWT.wsURIs...)
 			} else {
@@ -1408,7 +2309,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	}
 
 	var preparedCS *PreparedCodeSync
-	if taskWT != nil && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted) {
+	if !op.ReadOnly && taskWT != nil && !taskWT.readOnly && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted) {
 		syncCtx, syncCancel := context.WithTimeout(h.execCtx, defaultInboundCodeSyncSendTimeout)
 		cs, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
 		syncCancel()
@@ -1425,6 +2326,13 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			preparedCS = cs
 			summary = appendCodeSyncSummaryLine(summary, op.SwarmID, op.TaskName, taskWT.gen, cs.Spec)
 		}
+	}
+
+	// Release read-only ro-cache ref BEFORE emitting OpWorkReport so any immediate
+	// follow-up review on the same host observes refCount==0 and runs git status verification.
+	if taskWT != nil && taskWT.readOnly {
+		h.removeTaskWorktrees(taskWT)
+		taskWT = nil
 	}
 
 	if h.fed != nil && !h.isRunCanceled(handle) {
@@ -1478,6 +2386,11 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 	if handle != nil && handle.ctx != nil {
 		baseCtx = handle.ctx
 	}
+	releaseMember, ok := h.acquireMemberLock(baseCtx, meta.PeerNumber, op.SwarmID, op.MemberName)
+	if !ok {
+		return false
+	}
+	defer releaseMember()
 	select {
 	case h.execSem <- struct{}{}:
 		defer func() { <-h.execSem }()
@@ -2196,8 +3109,11 @@ func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy st
 	if op.ReadOnly {
 		b.WriteString("## Mode\nThis task is READ-ONLY. Do NOT modify repository files.\n\n")
 	}
-	if taskWT != nil && (taskWT.goCacheDir != "" || taskWT.goWorkPath != "" || len(taskWT.mounts) > 0) {
+	if taskWT != nil && (taskWT.goCacheDir != "" || taskWT.goWorkPath != "" || len(taskWT.mounts) > 0 || taskWT.readOnly) {
 		b.WriteString("## Remote Build & Workspace Environment\n")
+		if taskWT.readOnly && taskWT.path != "" {
+			fmt.Fprintf(&b, "- Read-Only Checkout Path: `%s` (commit `%s`)\n", taskWT.path, taskWT.baseSHA)
+		}
 		if taskWT.goCacheDir != "" {
 			fmt.Fprintf(&b, "- NECTERE_REMOTE_GOCACHE / GOCACHE: `%s` (sticky per-repo build cache; pass `GOCACHE=%s` on `go build` / `go test` commands)\n",
 				taskWT.goCacheDir, taskWT.goCacheDir)
@@ -2384,37 +3300,172 @@ func parseWorkerOutcome(raw string) (nex.WorkOutcome, bool) {
 	}
 }
 
-// parseWorkerReportReply parses an optional top-level JSON envelope {summary, outcome, content}
-// (raw or single fenced ```json block) and falls back cleanly to plain LastReply.
-func parseWorkerReportReply(lastReply string) (content, summary string, outcome nex.WorkOutcome) {
-	trimmed := strings.TrimSpace(lastReply)
-	candidate := ""
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		candidate = trimmed
-	} else if m := fencedJSONBlockRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-		candidate = strings.TrimSpace(m[1])
-	}
-	if candidate != "" {
-		var env workerReportEnvelope
-		if err := json.Unmarshal([]byte(candidate), &env); err == nil {
-			outVal, validOut := parseWorkerOutcome(env.Outcome)
-			envContent := strings.TrimSpace(env.Content)
-			envSummary := strings.TrimSpace(env.Summary)
-			if envContent != "" || (envSummary != "" && validOut && env.Outcome != "") {
-				if !validOut {
-					outVal = nex.WorkCompleted
-				}
-				if envContent == "" {
-					envContent = trimmed
-				}
-				if envSummary == "" {
-					envSummary = firstLineSummary(envContent, 240)
-				}
-				return envContent, envSummary, outVal
+var workerSummaryFieldRe = regexp.MustCompile(`"summary"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+// escapeControlCharsInJSONStrings escapes raw literal newlines, carriage returns, and tabs
+// inside JSON string literals so multiline JSON envelopes emitted by smaller LLMs parse cleanly.
+func escapeControlCharsInJSONStrings(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 32)
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !inString {
+			if ch == '"' {
+				inString = true
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if escaped {
+			escaped = false
+			b.WriteByte(ch)
+			continue
+		}
+		switch ch {
+		case '\\':
+			escaped = true
+			b.WriteByte(ch)
+		case '"':
+			inString = false
+			b.WriteByte(ch)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if ch < 0x20 {
+				fmt.Fprintf(&b, `\u%04x`, ch)
+			} else {
+				b.WriteByte(ch)
 			}
 		}
 	}
-	return trimmed, firstLineSummary(trimmed, 240), nex.WorkCompleted
+	return b.String()
+}
+
+func isStructuralNoiseLine(line string) bool {
+	if line == "" {
+		return true
+	}
+	if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+		return true
+	}
+	switch line {
+	case "{", "}", "[", "]", "},", "],", "---", "===", "***":
+		return true
+	}
+	return false
+}
+
+func cleanWorkerFallbackSummary(s string, maxRunes int) string {
+	// If a broken/truncated JSON envelope still has an intact "summary": "..." field, recover it.
+	if m := workerSummaryFieldRe.FindStringSubmatch(s); len(m) >= 2 {
+		var recovered string
+		if err := json.Unmarshal([]byte(m[1]), &recovered); err == nil {
+			recovered = strings.TrimSpace(recovered)
+			if recovered != "" {
+				return truncateRunes(recovered, maxRunes)
+			}
+		}
+	}
+	for _, rawLine := range strings.Split(s, "\n") {
+		l := strings.TrimSpace(rawLine)
+		if isStructuralNoiseLine(l) {
+			continue
+		}
+		return truncateRunes(l, maxRunes)
+	}
+	return firstLineSummary(s, maxRunes)
+}
+
+func tryParseWorkerReportEnvelope(cand, fullTrimmed string) (content, summary string, outcome nex.WorkOutcome, ok bool) {
+	cand = strings.TrimSpace(cand)
+	if !strings.HasPrefix(cand, "{") || !strings.HasSuffix(cand, "}") {
+		return "", "", "", false
+	}
+	var env workerReportEnvelope
+	if err := json.Unmarshal([]byte(cand), &env); err != nil {
+		fixed := escapeControlCharsInJSONStrings(cand)
+		if fixed == cand || json.Unmarshal([]byte(fixed), &env) != nil {
+			return "", "", "", false
+		}
+	}
+	outVal, validOut := parseWorkerOutcome(env.Outcome)
+	envContent := strings.TrimSpace(env.Content)
+	envSummary := strings.TrimSpace(env.Summary)
+	if envContent == "" && !(envSummary != "" && validOut && env.Outcome != "") {
+		return "", "", "", false
+	}
+	if !validOut {
+		outVal = nex.WorkCompleted
+	}
+	if envContent == "" {
+		envContent = fullTrimmed
+	}
+	if envSummary == "" {
+		envSummary = cleanWorkerFallbackSummary(envContent, 240)
+	}
+	return envContent, envSummary, outVal, true
+}
+
+// parseWorkerReportReply parses an optional top-level JSON envelope {summary, outcome, content}
+// (raw, multiline, fenced ```json block, or prefixed/suffixed by prose) and falls back cleanly
+// without ever yielding bare structural punctuation like "{" or "```json" as the summary.
+func parseWorkerReportReply(lastReply string) (content, summary string, outcome nex.WorkOutcome) {
+	trimmed := strings.TrimSpace(lastReply)
+	if trimmed == "" {
+		return "", "", nex.WorkCompleted
+	}
+
+	// 1. Standalone JSON object fast path.
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		if c, s, o, ok := tryParseWorkerReportEnvelope(trimmed, trimmed); ok {
+			return c, s, o
+		}
+	}
+
+	// 2. Standalone fenced ```json block fast path.
+	if m := fencedJSONBlockRe.FindStringSubmatch(trimmed); len(m) >= 2 {
+		if c, s, o, ok := tryParseWorkerReportEnvelope(m[1], trimmed); ok {
+			return c, s, o
+		}
+	}
+
+	// 3. Prefixed/suffixed fenced JSON blocks (check last-to-first so final report block wins).
+	if fenceMatches := anyFencedBlockRe.FindAllStringSubmatch(trimmed, -1); len(fenceMatches) > 0 {
+		for i := len(fenceMatches) - 1; i >= 0; i-- {
+			lang := strings.TrimSpace(fenceMatches[i][1])
+			body := strings.TrimSpace(fenceMatches[i][2])
+			if strings.EqualFold(lang, "json") || (lang == "" && strings.HasPrefix(body, "{")) {
+				if c, s, o, ok := tryParseWorkerReportEnvelope(body, trimmed); ok {
+					return c, s, o
+				}
+			}
+		}
+	}
+
+	// 4. Inline JSON objects embedded in prose (prefixed or suffixed text).
+	inlineObjs := extractInlineJSONObjects(trimmed)
+	for i := len(inlineObjs) - 1; i >= 0; i-- {
+		if c, s, o, ok := tryParseWorkerReportEnvelope(inlineObjs[i], trimmed); ok {
+			return c, s, o
+		}
+	}
+
+	// 5. Outermost '{'..'}' span (catches prefixed/fenced multiline JSON with raw control chars).
+	if start := strings.IndexByte(trimmed, '{'); start >= 0 {
+		if end := strings.LastIndexByte(trimmed, '}'); end > start {
+			if c, s, o, ok := tryParseWorkerReportEnvelope(trimmed[start:end+1], trimmed); ok {
+				return c, s, o
+			}
+		}
+	}
+
+	return trimmed, cleanWorkerFallbackSummary(trimmed, 240), nex.WorkCompleted
 }
 
 type reviewVerdictEnvelope struct {
