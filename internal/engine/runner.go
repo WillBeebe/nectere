@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/coordinator"
+	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/notify"
@@ -51,6 +53,9 @@ type NodeRunState struct {
 	ID                string                     `json:"id"`
 	Name              string                     `json:"name"`
 	Agent             string                     `json:"agent"`
+	LeaseWorker       string                     `json:"lease_worker,omitempty"`
+	WorkerGrantDigest string                     `json:"worker_grant_digest,omitempty"`
+	WorkerReceipt     *nexumledger.FinalizedNode `json:"worker_receipt,omitempty"` // original handoff retained across resume
 	SessionMode       string                     `json:"session_mode"`
 	SessionFrom       string                     `json:"session_from,omitempty"`
 	Swarm             bool                       `json:"swarm"`
@@ -124,11 +129,13 @@ type Manager struct {
 	vaultKey         []byte
 	pollInterval     time.Duration
 	forceLLMGoalGate bool
+	runWorker        func(context.Context, leaseworker.Spec, string, time.Time) (string, error)
 
 	mu                 sync.Mutex
 	coordFallbackMu    sync.Mutex
 	runs               map[string]*RunState
 	cancels            map[string]context.CancelFunc
+	shuttingDown       bool
 	wg                 sync.WaitGroup
 	onChange           atomic.Pointer[func(runID, status string)]
 	pendingPersist     map[string]*RunState
@@ -166,6 +173,7 @@ func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
 	}
 	m := &Manager{
 		ls:             ls,
+		runWorker:      leaseworker.Run,
 		dataDir:        dataDir,
 		vaultKey:       key,
 		pollInterval:   1200 * time.Millisecond,
@@ -214,6 +222,28 @@ func (m *Manager) FlushPersist() {
 		return
 	}
 	m.persistWG.Wait()
+}
+
+// Shutdown closes run admission, revokes active work, and waits for workers
+// to finish their process-tree cleanup before the sidecar exits.
+func (m *Manager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	m.shuttingDown = true
+	for _, cancel := range m.cancels {
+		cancel()
+	}
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.WaitAll()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (m *Manager) loadExistingRuns() {
@@ -283,9 +313,13 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	now := time.Now().UTC()
 
 	effectivePlan := plan
+	requiresLS := slices.ContainsFunc(plan.Pipeline.Nodes, func(n schema.NodeSpec) bool { return n.LeaseWorker == "" })
+	if requiresLS && m.ls == nil {
+		return nil, fmt.Errorf("pipeline %q includes agent nodes and requires a language server client", plan.Pipeline.Name)
+	}
 	var coordErr error
 	var coordEnum string
-	needCoord := plan.Pipeline.Coordinator.IsEnabled() || strings.TrimSpace(plan.Pipeline.Coordinator.Model) != ""
+	needCoord := requiresLS && (plan.Pipeline.Coordinator.IsEnabled() || strings.TrimSpace(plan.Pipeline.Coordinator.Model) != "")
 
 	type nodeModelResolveResult struct {
 		res  lsclient.ResolvedModel
@@ -354,6 +388,7 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 			ID:             n.ID,
 			Name:           n.Name,
 			Agent:          n.Agent,
+			LeaseWorker:    n.LeaseWorker,
 			SessionMode:    n.SessionMode,
 			SessionFrom:    n.SessionFrom,
 			Swarm:          n.Swarm,
@@ -393,14 +428,18 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	}
 
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return nil, errors.New("DAG manager is shutting down")
+	}
 	m.runs[runID] = st
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
 	m.persistLocked(st)
 	snap := cloneRunState(st)
+	m.wg.Add(1)
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.executeRun(runCtx, effectivePlan, runID)
@@ -412,12 +451,16 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 // preserving completed upstream outputs, conversation IDs, and Nexum digests.
 func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error) {
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return nil, errors.New("DAG manager is shutting down")
+	}
 	st, ok := m.runs[runID]
 	if !ok {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q not found", runID)
 	}
-	if st.Status == RunStatusRunning {
+	if st.Status == RunStatusRunning || st.Status == RunStatusCancelling {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q is already running", runID)
 	}
@@ -425,6 +468,14 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 	if err != nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("revalidate stored pipeline: %w", err)
+	}
+	if m.ls == nil {
+		for _, node := range plan.Pipeline.Nodes {
+			if node.LeaseWorker == "" && st.Nodes[node.ID].Status != NodeStatusCompleted {
+				m.mu.Unlock()
+				return nil, fmt.Errorf("resuming agent node %q requires a language server client", node.ID)
+			}
+		}
 	}
 	st.Status = RunStatusRunning
 	st.Error = ""
@@ -436,21 +487,27 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 			n.Error = ""
 			n.Outcome = ""
 			n.FinishedAt = nil
+			if n.LeaseWorker != "" {
+				n.Finalized, n.WorkerReceipt = nil, nil
+				n.WorkerGrantDigest, n.NexumHead, n.HandoffDigest = "", "", ""
+				n.NexumTaskID, n.NexumProtocolID = "", ""
+				n.Output, n.Assessment = "", ""
+				n.Attempts = 0
+			}
 		}
 	}
-	for _, g := range st.Gates {
-		if g.Status != "resolved" {
-			g.Status = "pending"
-			g.Error = ""
-		}
+	for id := range st.Gates {
+		// Each resumed run opens a new goal namespace. Replay its resolutions
+		// with the reanchored voters before claiming tasks gated on that goal.
+		st.Gates[id] = &GateRunState{ID: id, Status: "pending"}
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
 	m.persistLocked(st)
 	snap := cloneRunState(st)
+	m.wg.Add(1)
 	m.mu.Unlock()
 
-	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.executeRun(runCtx, plan, runID)
@@ -492,12 +549,6 @@ func (m *Manager) CancelRun(runID string) error {
 }
 
 func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, runID string) {
-	defer func() {
-		m.mu.Lock()
-		delete(m.cancels, runID)
-		m.mu.Unlock()
-	}()
-
 	m.mu.Lock()
 	st := m.runs[runID]
 	inputs := st.Inputs
@@ -508,7 +559,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 	ledgerRunKey := runID
 	if st.NexumGoalID != "" {
 		// On resume, open a fresh ledger namespace so immutable PlanRevisions don't collide on nonces.
-		ledgerRunKey = runID + "-resume-" + fmt.Sprintf("%d", time.Now().Unix())
+		ledgerRunKey = runID + "-resume-" + newRunID()
 	}
 	ledger, err := nexumledger.OpenRunLedger(
 		filepath.Join(m.dataDir, "nexum"),
@@ -530,7 +581,14 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 	m.mu.Unlock()
 
 	// Re-anchor already-completed upstream nodes on Resume so downstream TaskDependency pins stay valid.
-	m.rehydrateCompletedIntoLedger(runID, plan, ledger)
+	if err := m.rehydrateCompletedIntoLedger(ctx, runID, plan, ledger); err != nil {
+		if ctx.Err() != nil {
+			m.finishRun(runID, RunStatusCancelled, ctx.Err().Error())
+		} else {
+			m.finishRun(runID, RunStatusFailed, fmt.Sprintf("verify checkpoint: %v", err))
+		}
+		return
+	}
 
 	sup := coordinator.NewSupervisor(
 		m.ls,
@@ -725,6 +783,7 @@ func (m *Manager) finishRun(runID, status, errMsg string) {
 	m.mu.Lock()
 	st := m.runs[runID]
 	st.Status = status
+	delete(m.cancels, runID)
 	st.Error = errMsg
 	st.FinishedAt = &now
 	st.UpdatedAt = now
@@ -768,7 +827,8 @@ func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) st
 		case NodeStatusSkipped, NodeStatusCancelled:
 			return "impossible"
 		case NodeStatusFailed:
-			if dep.Outcome != schema.OutcomeAny {
+			matchesWorkerReceipt := up.LeaseWorker != "" && up.Finalized != nil && dep.Outcome == up.Outcome
+			if dep.Outcome != schema.OutcomeAny && !matchesWorkerReceipt {
 				return "impossible"
 			}
 		case NodeStatusCompleted:
@@ -801,73 +861,78 @@ func (m *Manager) evaluateReadinessLocked(st *RunState, spec schema.NodeSpec) st
 func (m *Manager) tryResolveGates(runID string, plan *schema.ValidatedPlan, ledger *nexumledger.RunLedger) bool {
 	resolvedAny := false
 	for _, g := range plan.Pipeline.Gates {
-		m.mu.Lock()
-		st := m.runs[runID]
-		gs := st.Gates[g.ID]
-		if gs == nil || gs.Status != "pending" {
-			m.mu.Unlock()
-			continue
-		}
-		allDone := true
-		anyFailed := false
-		voterOutputs := make(map[string]string, len(g.Voters))
-		for _, vID := range g.Voters {
-			vn := st.Nodes[vID]
-			if vn == nil || vn.Status == NodeStatusPending || vn.Status == NodeStatusRunning {
-				allDone = false
-				break
-			}
-			if vn.Status != NodeStatusCompleted {
-				anyFailed = true
-			}
-			voterOutputs[vID] = vn.Output
-		}
-		m.mu.Unlock()
-
-		if !allDone {
-			continue
-		}
-		if anyFailed {
-			m.mu.Lock()
-			gs.Status = "failed"
-			gs.Error = "one or more voter nodes did not complete"
-			m.persistLocked(st)
-			m.mu.Unlock()
+		if m.tryResolveGate(runID, g, ledger) {
 			resolvedAny = true
-			continue
 		}
-
-		votes := make([]nexumledger.AccordVote, 0, len(g.Voters))
-		for _, vID := range g.Voters {
-			opt, vetoOpt := extractAccordVote(voterOutputs[vID], g.Options)
-			votes = append(votes, nexumledger.AccordVote{
-				VoterNodeID: vID,
-				OptionID:    opt,
-				VetoOption:  vetoOpt,
-				Rationale:   fmt.Sprintf("voter %s output vote=%s", vID, opt),
-			})
-		}
-
-		res, err := ledger.ResolveAccordGate(g, votes)
-		m.mu.Lock()
-		if err != nil {
-			gs.Status = "failed"
-			gs.Error = err.Error()
-		} else {
-			gs.Status = "resolved"
-			gs.Phase = string(res.Phase)
-			gs.WinningOption = res.WinningOptionID
-			gs.AccordID = res.AccordID
-			gs.OutcomeHash = res.OutcomeHash
-			gs.Votes = votes
-			gs.Resolution = res
-			st.NexumPlanHead = ledger.PlanHead()
-		}
-		m.persistLocked(st)
-		m.mu.Unlock()
-		resolvedAny = true
 	}
 	return resolvedAny
+}
+
+func (m *Manager) tryResolveGate(runID string, g schema.GateSpec, ledger *nexumledger.RunLedger) bool {
+	m.mu.Lock()
+	st := m.runs[runID]
+	gs := st.Gates[g.ID]
+	if gs == nil || gs.Status != "pending" {
+		m.mu.Unlock()
+		return false
+	}
+	allDone := true
+	anyFailed := false
+	voterOutputs := make(map[string]string, len(g.Voters))
+	for _, vID := range g.Voters {
+		vn := st.Nodes[vID]
+		if vn == nil || vn.Status == NodeStatusPending || vn.Status == NodeStatusRunning {
+			allDone = false
+			break
+		}
+		if vn.Status != NodeStatusCompleted {
+			anyFailed = true
+		}
+		voterOutputs[vID] = vn.Output
+	}
+	m.mu.Unlock()
+
+	if !allDone {
+		return false
+	}
+	if anyFailed {
+		m.mu.Lock()
+		gs.Status = "failed"
+		gs.Error = "one or more voter nodes did not complete"
+		m.persistLocked(st)
+		m.mu.Unlock()
+		return true
+	}
+
+	votes := make([]nexumledger.AccordVote, 0, len(g.Voters))
+	for _, vID := range g.Voters {
+		opt, vetoOpt := extractAccordVote(voterOutputs[vID], g.Options)
+		votes = append(votes, nexumledger.AccordVote{
+			VoterNodeID: vID,
+			OptionID:    opt,
+			VetoOption:  vetoOpt,
+			Rationale:   fmt.Sprintf("voter %s output vote=%s", vID, opt),
+		})
+	}
+
+	res, err := ledger.ResolveAccordGate(g, votes)
+	m.mu.Lock()
+	if err != nil {
+		gs.Status = "failed"
+		gs.Error = err.Error()
+	} else {
+		gs.Status = "resolved"
+		gs.Phase = string(res.Phase)
+		gs.WinningOption = res.WinningOptionID
+		gs.AccordID = res.AccordID
+		gs.OutcomeHash = res.OutcomeHash
+		gs.Votes = votes
+		gs.Resolution = res
+		st.NexumPlanHead = ledger.PlanHead()
+	}
+	m.persistLocked(st)
+	m.mu.Unlock()
+	return true
 }
 
 func (m *Manager) runSingleNode(
@@ -892,6 +957,15 @@ func (m *Manager) runSingleNode(
 	var upstreamInputs []nex.NamedArtifact
 	for _, dep := range node.DependsOn {
 		up := st.Nodes[dep.Node]
+		if node.LeaseWorker != "" && (up == nil || up.Finalized == nil) {
+			err := fmt.Errorf("worker dependency %q has no finalized handoff", dep.Node)
+			ns.Status, ns.Error = NodeStatusFailed, err.Error()
+			now := time.Now().UTC()
+			ns.FinishedAt = &now
+			m.persistLocked(st)
+			m.mu.Unlock()
+			return err
+		}
 		if up != nil && up.Finalized != nil {
 			verifiedArt, err := nexumledger.VerifyUpstreamInput(*up.Finalized, dep.Node, up.Output)
 			if err != nil {
@@ -936,6 +1010,12 @@ func (m *Manager) runSingleNode(
 	renderedPrompt := schema.RenderTemplate(node.Prompt, tmplCtx)
 	renderedGoal := schema.RenderTemplate(nonEmpty(node.Goal, node.Name), tmplCtx)
 	renderedAcceptance := schema.RenderTemplate(nonEmpty(node.AcceptanceCriteria, "Satisfy prompt thoroughly"), tmplCtx)
+
+	if node.LeaseWorker != "" {
+		return m.runLeaseWorkerNode(ctx, runID, node, wsURIs, ledger, renderedGoal,
+			schema.RenderTemplate(nonEmpty(node.AcceptanceCriteria, "Worker exits successfully within its grant"), tmplCtx),
+			pinnedDeps, nexGateDeps, upstreamInputs)
+	}
 
 	isNexumSwarm := node.SwarmMode == schema.SwarmModeNexum
 	if isNexumSwarm {
@@ -1181,7 +1261,7 @@ func (m *Manager) runSingleNode(
 	return lastErr
 }
 
-func (m *Manager) rehydrateCompletedIntoLedger(runID string, plan *schema.ValidatedPlan, ledger *nexumledger.RunLedger) {
+func (m *Manager) rehydrateCompletedIntoLedger(ctx context.Context, runID string, plan *schema.ValidatedPlan, ledger *nexumledger.RunLedger) error {
 	m.mu.Lock()
 	st := m.runs[runID]
 	completedNodes := make([]schema.NodeSpec, 0)
@@ -1196,6 +1276,10 @@ func (m *Manager) rehydrateCompletedIntoLedger(runID string, plan *schema.Valida
 		m.mu.Lock()
 		ns := st.Nodes[node.ID]
 		out := ns.Output
+		original, grant := ns.WorkerReceipt, ns.WorkerGrantDigest
+		if original == nil {
+			original = ns.Finalized
+		}
 		outcome := nex.TaskOutcome(ns.Outcome)
 		if outcome == "" {
 			outcome = nex.TaskAccepted
@@ -1221,15 +1305,56 @@ func (m *Manager) rehydrateCompletedIntoLedger(runID string, plan *schema.Valida
 		}
 		m.mu.Unlock()
 
-		attempt, err := ledger.RegisterAndClaimTask(node.ID, nonEmpty(node.Goal, node.Name), nonEmpty(node.AcceptanceCriteria, "resumed checkpoint"), pinned, nil, 0)
-		if err != nil {
-			continue
-		}
-		fin, err := ledger.CompleteAttempt(attempt, outcome, out, "rehydrated from checkpoint", upstreamArts)
-		if err != nil {
-			continue
+		var fin *nexumledger.FinalizedNode
+		var err error
+		purpose, acceptance := nonEmpty(node.Goal, node.Name), nonEmpty(node.AcceptanceCriteria, "resumed checkpoint")
+		if node.LeaseWorker != "" {
+			spec, workspace, err := m.resolveWorker(node.LeaseWorker, st.WorkspaceURIs)
+			if err != nil {
+				return err
+			}
+			if spec.Digest(workspace) != grant {
+				return fmt.Errorf("worker grant for checkpoint %q differs from its configured profile", node.ID)
+			}
+			if original == nil || original.NodeID != node.ID || original.Outcome != outcome || grant == "" {
+				return fmt.Errorf("missing or inconsistent lease worker receipt for %q", node.ID)
+			}
+			if err := nexumledger.VerifyWorkerHandoff(*original, grant, out); err != nil {
+				return fmt.Errorf("invalid worker receipt for %q: %w", node.ID, err)
+			}
+			// The historical handoff includes its original input and gate pins.
+			// A fresh namespace imports that receipt; retrying an upstream node
+			// in this run must never replace the inputs it actually consumed.
+			receiptHash := sha256.Sum256(original.HandoffJSON)
+			purpose = fmt.Sprintf("Import verified worker handoff %x for node %s", receiptHash, node.ID)
+			attempt, err := ledger.RegisterAndClaimWorkerTask(node.ID, purpose, "Verify signed source receipt and artifact digest", nil, nil, 0, grant, 30*time.Second)
+			if err != nil {
+				return err
+			}
+			fin, err = ledger.CompleteWorkerAttempt(ctx, attempt, grant, outcome, out, purpose, nil)
+			if err != nil {
+				return err
+			}
+		} else {
+			var attempt *nexumledger.ActiveAttempt
+			var gateDeps []nex.TaskGateDependency
+			for _, gd := range node.GateDependencies {
+				m.tryResolveGate(runID, plan.GatesByID[gd.Gate], ledger)
+				gateDeps = append(gateDeps, nex.TaskGateDependency{GateID: gd.Gate, RequiredPhase: nex.AccordPhase(gd.RequiredPhase), OptionID: gd.Option})
+			}
+			attempt, err = ledger.RegisterAndClaimTask(node.ID, purpose, acceptance, pinned, gateDeps, 0)
+			if err != nil {
+				continue
+			}
+			fin, err = ledger.CompleteAttempt(attempt, outcome, out, "rehydrated from checkpoint", upstreamArts)
+			if err != nil {
+				continue
+			}
 		}
 		m.mu.Lock()
+		if node.LeaseWorker != "" {
+			ns.WorkerReceipt = original
+		}
 		ns.Finalized = fin
 		ns.NexumTaskID = fin.TaskID
 		ns.NexumProtocolID = fin.ProtocolID
@@ -1237,6 +1362,7 @@ func (m *Manager) rehydrateCompletedIntoLedger(runID string, plan *schema.Valida
 		ns.HandoffDigest = fin.Digest
 		m.mu.Unlock()
 	}
+	return nil
 }
 
 func (m *Manager) buildTemplateContextLocked(st *RunState, inputs map[string]string) schema.NodeTemplateContext {
@@ -1396,12 +1522,18 @@ func cloneNodeRunState(n *NodeRunState) *NodeRunState {
 	cp := *n
 	cp.StartedAt = cloneTimePtr(n.StartedAt)
 	cp.FinishedAt = cloneTimePtr(n.FinishedAt)
-	if n.Finalized != nil {
-		f := *n.Finalized
-		f.HandoffJSON = slices.Clone(n.Finalized.HandoffJSON)
-		f.Result.Artifacts = slices.Clone(n.Finalized.Result.Artifacts)
-		cp.Finalized = &f
+	cp.Finalized = cloneFinalizedNode(n.Finalized)
+	cp.WorkerReceipt = cloneFinalizedNode(n.WorkerReceipt)
+	return &cp
+}
+
+func cloneFinalizedNode(node *nexumledger.FinalizedNode) *nexumledger.FinalizedNode {
+	if node == nil {
+		return nil
 	}
+	cp := *node
+	cp.HandoffJSON = slices.Clone(node.HandoffJSON)
+	cp.Result.Artifacts = slices.Clone(node.Result.Artifacts)
 	return &cp
 }
 

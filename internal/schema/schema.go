@@ -133,6 +133,7 @@ type NodeSpec struct {
 	DependsOn          DependencyList       `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
 	GateDependencies   []GateDependencySpec `yaml:"gate_dependencies,omitempty" json:"gate_dependencies,omitempty"`
 	Agent              string               `yaml:"agent,omitempty" json:"agent,omitempty"`
+	LeaseWorker        string               `yaml:"lease_worker,omitempty" json:"lease_worker,omitempty"`
 	Model              string               `yaml:"model,omitempty" json:"model,omitempty"`
 	SessionMode        string               `yaml:"session_mode,omitempty" json:"session_mode,omitempty"`
 	SessionFrom        string               `yaml:"session_from,omitempty" json:"session_from,omitempty"`
@@ -149,6 +150,27 @@ type NodeSpec struct {
 	Condition          string               `yaml:"condition,omitempty" json:"condition,omitempty"`
 	Uses               string               `yaml:"uses,omitempty" json:"uses,omitempty"`
 	With               map[string]string    `yaml:"with,omitempty" json:"with,omitempty"`
+}
+
+func (n *NodeSpec) UnmarshalYAML(value *yaml.Node) error {
+	type plainNode NodeSpec
+	var parsed plainNode
+	if err := value.Decode(&parsed); err != nil {
+		return err
+	}
+	if parsed.LeaseWorker != "" && value.Kind == yaml.MappingNode {
+		for i := 0; i < len(value.Content); i += 2 {
+			key := value.Content[i].Value
+			switch key {
+			case "id", "name", "depends_on", "gate_dependencies", "lease_worker", "goal",
+				"acceptance_criteria", "condition", "on_failure", "timeout_seconds", "max_retries", "session_mode":
+			default:
+				return fmt.Errorf("node %q: field %q is unsupported for a lease_worker", parsed.ID, key)
+			}
+		}
+	}
+	*n = NodeSpec(parsed)
+	return nil
 }
 
 type ValidatedPlan struct {
@@ -278,6 +300,9 @@ func expandSubDAGs(p Pipeline, baseDir string, includeStack []string) (Pipeline,
 			expandedNodes = append(expandedNodes, n)
 			continue
 		}
+		if n.LeaseWorker != "" {
+			return Pipeline{}, fmt.Errorf("node %q cannot combine uses and lease_worker", n.ID)
+		}
 		nodes, gates, sink, err := expandUsesNode(n, baseDir, includeStack)
 		if err != nil {
 			return Pipeline{}, err
@@ -403,13 +428,15 @@ func applyDefaults(p *Pipeline) {
 		n := &p.Nodes[i]
 		defaultStr(&n.Name, n.ID)
 		defaultStr(&n.SessionMode, SessionModeNew)
-		if n.SessionMode == SessionModeNew {
+		if n.LeaseWorker == "" && n.SessionMode == SessionModeNew {
 			defaultStr(&n.Agent, "default")
 		}
 		defaultInt(&n.TimeoutSeconds, p.Defaults.TimeoutSeconds)
 		defaultStr(&n.OnFailure, p.Defaults.OnFailure)
 		defaultInt(&n.MaxRetries, p.Defaults.MaxRetries)
-		defaultStr(&n.PermissionPolicy, p.Coordinator.PermissionPolicy)
+		if n.LeaseWorker == "" {
+			defaultStr(&n.PermissionPolicy, p.Coordinator.PermissionPolicy)
+		}
 		n.SwarmMode = strings.ToLower(strings.TrimSpace(n.SwarmMode))
 		if n.SwarmMode == "" && n.Swarm {
 			n.SwarmMode = SwarmModeNexum
@@ -454,13 +481,22 @@ func Validate(p Pipeline) (*ValidatedPlan, error) {
 		if err := firstErr(
 			checkRule(validIDRe.MatchString(n.ID), "invalid node id %q (must match %s)", n.ID, validIDRe.String()),
 			checkRule(!dup, "duplicate node id %q", n.ID),
-			checkRule(strings.TrimSpace(n.Prompt) != "", "node %q must specify a non-empty prompt", n.ID),
+			checkRule(n.LeaseWorker != "" || strings.TrimSpace(n.Prompt) != "", "node %q must specify a non-empty prompt", n.ID),
 			checkRule(slices.Contains(validSessions, n.SessionMode), "node %q has invalid session_mode %q", n.ID, n.SessionMode),
 			checkRule(n.SessionMode == SessionModeNew || strings.TrimSpace(n.SessionFrom) != "", "node %q uses session_mode=%q and must set session_from", n.ID, n.SessionMode),
-			checkRule(slices.Contains(validPolicies, n.PermissionPolicy), "node %q has invalid permission_policy %q", n.ID, n.PermissionPolicy),
+			checkRule((n.LeaseWorker != "" && n.PermissionPolicy == "") || slices.Contains(validPolicies, n.PermissionPolicy), "node %q has invalid permission_policy %q", n.ID, n.PermissionPolicy),
 			checkRule(slices.Contains(validSwarm, n.SwarmMode), "node %q has invalid swarm_mode %q (want native or nexum)", n.ID, n.SwarmMode),
 		); err != nil {
 			return nil, err
+		}
+		if n.LeaseWorker != "" {
+			if !validIDRe.MatchString(n.LeaseWorker) {
+				return nil, fmt.Errorf("node %q has invalid lease_worker profile name %q", n.ID, n.LeaseWorker)
+			}
+			if n.Agent != "" || n.Model != "" || n.Prompt != "" || n.SessionMode != SessionModeNew || n.SessionFrom != "" ||
+				n.Swarm || n.SwarmMode != "" || n.PermissionPolicy != "" || n.Uses != "" {
+				return nil, fmt.Errorf("node %q cannot combine lease_worker with agent, prompt, model, conversation, swarm, permission_policy or uses settings", n.ID)
+			}
 		}
 		nodesByID[n.ID] = n
 	}
@@ -518,8 +554,14 @@ func Validate(p Pipeline) (*ValidatedPlan, error) {
 				addEdge(v, n.ID)
 			}
 		}
-		if _, ok := nodesByID[n.SessionFrom]; n.SessionFrom != "" && !ok {
-			return nil, fmt.Errorf("node %q session_from references unknown node %q", n.ID, n.SessionFrom)
+		if n.SessionFrom != "" {
+			source, ok := nodesByID[n.SessionFrom]
+			if !ok {
+				return nil, fmt.Errorf("node %q session_from references unknown node %q", n.ID, n.SessionFrom)
+			}
+			if source.LeaseWorker != "" {
+				return nil, fmt.Errorf("node %q session_from references lease_worker %q, which has no conversation", n.ID, n.SessionFrom)
+			}
 		}
 	}
 

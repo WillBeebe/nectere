@@ -231,7 +231,7 @@ func cmdRun(args []string) {
 	for _, w := range workspaces {
 		if !strings.HasPrefix(w, "file://") {
 			if abs, err := filepath.Abs(w); err == nil {
-				w = "file://" + abs
+				w = (&url.URL{Scheme: "file", Path: abs}).String()
 			}
 		}
 		wsURIs = append(wsURIs, w)

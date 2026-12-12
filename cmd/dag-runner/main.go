@@ -97,9 +97,12 @@ func main() {
 	prevToken, prevExpiresAt := mcp.RotateRuntimeTokens(prevRT, token, now)
 	restarted := prevRT != nil && prevRT.PID > 0
 
-	ls, err := lsclient.NewFromEnv()
+	var ls lsclient.API
+	client, err := lsclient.NewFromEnv()
 	if err != nil {
 		log.Printf("[dag-runner] warning: %v (starting in degraded offline mode)", err)
+	} else {
+		ls = client
 	}
 
 	mgr, err := engine.NewManager(ls, dataDir)
@@ -256,6 +259,9 @@ func main() {
 			srv.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
+			if err := mgr.Shutdown(ctx); err != nil {
+				log.Printf("[dag-runner] DAG shutdown: %v", err)
+			}
 			_ = httpSrv.Shutdown(ctx)
 			shutdownSwarms(reason)
 		})
@@ -291,9 +297,7 @@ func main() {
 	log.Printf("[dag-runner] listening on http://127.0.0.1:%d boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
 		actualPort, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-		closeWatcher()
-		srv.Close()
-		shutdownSwarms("serve_error")
+		initiateShutdown("serve_error", 5*time.Second)
 		log.Fatalf("serve failed: %v", err)
 	}
 	initiateShutdown("server_closed", 5*time.Second)

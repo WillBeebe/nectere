@@ -1,0 +1,255 @@
+//go:build linux
+
+package leaseworker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	serviceArg = "--nectere-internal-lease-service"
+	maxTasks   = 64
+	maxRequest = 1 << 20
+	maxOutput  = 64 << 10
+)
+
+// The same installed binary runs as the transient service's main process.
+// An inherited Unix socket carries the request and a pinned coordinator pidfd.
+type serviceRequest struct {
+	Spec     Spec
+	Deadline time.Time
+	Unit     string
+}
+
+func init() {
+	if len(os.Args) == 2 && os.Args[1] == serviceArg {
+		if err := serveWorker(); err != nil {
+			fmt.Fprintln(os.Stderr, "lease worker:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
+
+// Run starts a confined process tree on the local Linux user service manager.
+func Run(ctx context.Context, spec Spec, workspace string, deadline time.Time) (string, error) {
+	if err := spec.Validate(); err != nil {
+		return "", err
+	}
+	if workspace != spec.Workspace || !filepath.IsAbs(workspace) || workspace != filepath.Clean(workspace) {
+		return "", errors.New("worker workspace must match the approved canonical path")
+	}
+	if os.Geteuid() == 0 {
+		return "", errors.New("lease workers require an unprivileged service account")
+	}
+	limit := time.Now().Add(time.Duration(spec.TimeoutSeconds) * time.Second)
+	if limit.Before(deadline) {
+		deadline = limit
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	deadline, _ = ctx.Deadline()
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(executable, "%$") {
+		return "", errors.New("launcher path contains a systemd expansion character")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	unit := "nectere-lease-" + hex.EncodeToString(nonce[:]) + ".service"
+	req, err := json.Marshal(serviceRequest{spec, deadline, unit})
+	if err != nil || len(req) >= maxRequest {
+		return "", errors.New("invalid or oversized lease worker specification")
+	}
+	input, keepalive, err := coordinatorSocket()
+	if err != nil {
+		return "", err
+	}
+	defer input.Close()
+	defer keepalive.Close()
+
+	args := []string{
+		"--user", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--unit=" + unit,
+		"-p", fmt.Sprintf("RuntimeMaxSec=%dus", max(1, time.Until(deadline).Microseconds())),
+		"-p", "KillMode=control-group", "-p", "KillSignal=SIGKILL", "-p", "TimeoutStopSec=1s",
+		"-p", fmt.Sprintf("MemoryMax=%d", spec.MemoryBytes), "-p", "MemorySwapMax=0",
+		"-p", fmt.Sprintf("CPUQuota=%d%%", spec.CPUPercent), "-p", fmt.Sprintf("TasksMax=%d", maxTasks),
+		"-p", "OOMPolicy=kill", "-p", "NoNewPrivileges=yes", "-p", "LimitCORE=0",
+		"-p", "RestrictRealtime=yes", "-p", "SystemCallArchitectures=native",
+		"-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
+		"-p", "SystemCallFilter=~@keyring bpf perf_event_open io_uring_setup",
+		"--", executable, serviceArg,
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", args...)
+	cmd.Stdin = input
+	output, diagnostic := &boundedOutput{}, &boundedOutput{}
+	cmd.Stdout, cmd.Stderr = output, diagnostic
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Cancel = func() error {
+		_ = keepalive.Close()
+		stopCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		defer stop()
+		if err := exec.CommandContext(stopCtx, "/usr/bin/systemctl", "--user", "stop", unit).Run(); err != nil {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start lease worker service: %w", err)
+	}
+	_ = input.Close()
+	_, writeErr := keepalive.Write(append(req, '\n'))
+	err = cmd.Wait()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("lease worker service: %w%s", err, diagnostic.summary())
+	}
+	if writeErr != nil {
+		return "", writeErr
+	}
+	result := output.String()
+	if !utf8.ValidString(result) {
+		return "", errors.New("worker stdout must contain UTF-8 text")
+	}
+	return result, nil
+}
+
+type boundedOutput struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	n := min(len(p), maxOutput-b.buf.Len())
+	_, _ = b.buf.Write(p[:n])
+	b.truncated = b.truncated || n < len(p)
+	return len(p), nil
+}
+
+func (b *boundedOutput) String() string {
+	if b.truncated {
+		prefix := b.buf.Bytes()
+		for i := max(0, len(prefix)-utf8.UTFMax+1); i < len(prefix); i++ {
+			if utf8.RuneStart(prefix[i]) && !utf8.FullRune(prefix[i:]) {
+				prefix = prefix[:i]
+				break
+			}
+		}
+		return string(prefix) + "\n[output truncated]"
+	}
+	return b.buf.String()
+}
+
+func (b *boundedOutput) summary() string {
+	s := strings.TrimSpace(b.buf.String())
+	if s == "" {
+		return ""
+	}
+	if len(s) > 1024 {
+		s = s[:1024] + "..."
+	}
+	return ": " + strconv.QuoteToASCII(s)
+}
+
+func serveWorker() error {
+	if os.Geteuid() == 0 {
+		return errors.New("refusing a privileged worker service")
+	}
+	socket := int(os.Stdin.Fd())
+	pidfd, err := receiveCoordinator(socket)
+	if err != nil {
+		return fmt.Errorf("receive coordinator process handle: %w", err)
+	}
+	defer unix.Close(pidfd)
+	reader := bufio.NewReaderSize(os.Stdin, maxRequest)
+	line, err := reader.ReadSlice('\n')
+	if err != nil {
+		return fmt.Errorf("read lease service request: %w", err)
+	}
+	var req serviceRequest
+	if err := json.Unmarshal(line, &req); err != nil {
+		return err
+	}
+	if err := req.Spec.Validate(); err != nil {
+		return err
+	}
+	if err := verifyCgroup(req); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), req.Deadline)
+	defer cancel()
+	stopWatch, err := watchCoordinator(socket, pidfd, cancel)
+	if err != nil {
+		return err
+	}
+	defer stopWatch()
+	worker := make(chan error, 1)
+	go func() { worker <- runSandbox(ctx, req.Spec) }()
+	select {
+	case err := <-worker:
+		return err
+	case <-ctx.Done():
+		// Exit the service's main process immediately. systemd owns the
+		// whole cgroup and kills it even if an orphan still owns a pipe.
+		return ctx.Err()
+	}
+}
+
+// The system manager can silently ignore unavailable controllers. Verify the
+// kernel's effective local limits inside the unit before allowing any work.
+func verifyCgroup(req serviceRequest) error {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return err
+	}
+	path := strings.TrimPrefix(strings.TrimSpace(string(data)), "0::")
+	if !filepath.IsAbs(path) || filepath.Base(path) != req.Unit || !strings.HasPrefix(req.Unit, "nectere-lease-") {
+		return errors.New("lease worker requires its own cgroup v2 systemd service")
+	}
+	dir := filepath.Join("/sys/fs/cgroup", path)
+	for name, limit := range map[string]int64{"memory.max": req.Spec.MemoryBytes, "memory.swap.max": 0, "pids.max": maxTasks} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		value, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+		if err != nil || value < 0 || value > limit {
+			return fmt.Errorf("unavailable or insufficient cgroup limit %s", name)
+		}
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "cpu.max"))
+	if err != nil {
+		return err
+	}
+	var quota, period int64
+	if n, _ := fmt.Fscan(strings.NewReader(string(data)), &quota, &period); n != 2 ||
+		quota <= 0 || period <= 0 || quota*100 > int64(req.Spec.CPUPercent)*period {
+		return errors.New("unavailable or insufficient cgroup CPU quota")
+	}
+	return nil
+}

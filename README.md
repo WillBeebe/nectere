@@ -77,6 +77,41 @@ make validate   # runs: agy plugin validate --strict .
 
 Enable **Nectere** (`nectere`) in Antigravity under **Customizations -> Installed -> Plugins**, then type `/nectere` or `/dag list` in chat (or open **Nectere** in the Sidebar / AuxPane toolbar).
 
+## Linux lease-backed workers
+
+A DAG node can run a local executable under a Nexum task lease. The operator chooses the command and permissions in a JSON profile. Anyone authorized to submit DAGs to that runner can invoke a configured profile. Worker-only pipelines run without an Antigravity language server.
+
+On the Linux host, set `NECTERE_WORKER_PROFILES` in the **dag-runner** environment to the absolute path of a trusted JSON file. Keep that file, the runner installation, and Nectere's data directories outside the workspace. For example, this profile grants ten minutes, one CPU's worth of time, and 2 GiB of RAM to the command and all its children together.
+
+```json
+{
+  "parser": {
+    "workspace": "/srv/parser-project",
+    "command": ["/bin/sh", "-ec", "echo ready > src/parser/status.txt && cat src/parser/status.txt"],
+    "write_dirs": ["src/parser"],
+    "memory_bytes": 2147483648,
+    "cpu_percent": 100,
+    "timeout_seconds": 600
+  }
+}
+```
+
+Create `/srv/parser-project/src/parser` in the operator-provisioned workspace. Use its canonical absolute path in the profile. Save this pipeline as `parser.yaml` and submit it to the running sidecar with `dag-ctl run ./parser.yaml --workspace /srv/parser-project --wait --json`.
+
+```yaml
+version: 1
+name: parser-check
+nodes:
+  - id: parser
+    lease_worker: parser
+```
+
+The command starts in `/workspace`, where it can read the workspace and write inside the listed subdirectories. An empty `write_dirs` list gives read-only workspace access. The sandbox supplies system binaries and libraries, a private `/tmp`, and isolated process and network namespaces. It blocks socket creation. Command arguments are literal, and a DAG may shorten the profile timeout. Provision each workspace as a dedicated working tree with trusted contents and no concurrent host writers. The launcher locks overlapping worker roots, rejects nested mounts and special files, and rejects multiply linked files in writable directories.
+
+The signed claim binds the grant to a worker, generation, and deadline. Cancellation, lease loss, or expiry stops the process tree. The service monitors the coordinator through a Linux process handle so a sidecar crash also stops the worker. Successful exit cleans up background children. The worker publishes UTF-8 stdout under its current lease, retaining up to 64 KiB plus a truncation marker. Write binary artifacts to a granted directory. Workspace changes remain on disk after failure or cancellation, so commands that enable retries should tolerate partial previous writes.
+
+Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd user manager and session bus, delegated cgroup v2 CPU, memory and PID controllers, and working unprivileged user namespaces. The launcher uses `/usr/bin/systemd-run` and a seccomp-enabled `/usr/bin/bwrap` with `--bind-fd`, `--ro-bind-fd`, and `--disable-userns`. It verifies the installed cgroup limits before running the command. To exercise the actual Linux isolation, lifecycle, and offline sidecar checks on a provisioned host, run `NECTERE_TEST_LEASE_WORKER=1 go test -count=1 ./internal/leaseworker ./cmd/dag-runner`.
+
 ## Opt-In Comlink Federation & Notifications
 
 Comlink v3 mesh federation and terminal notifications (`notify.comlink_contact` in DAGs or `NECTERE_COMLINK_*` environment variables) are **dormant unless explicitly configured**. Default `sidecars/dag_runner/sidecar.json` ships with `"sandbox": {}` and zero outbound network egress.

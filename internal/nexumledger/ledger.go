@@ -3,6 +3,7 @@ package nexumledger
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -49,20 +51,23 @@ type ActiveAttempt struct {
 	Claim       nex.ClaimRequest
 	ClaimSig    []byte
 	ClaimHeight uint64
+	// WorkerDeadline is the per-attempt wall cutoff committed in the worker role grant.
+	WorkerDeadline time.Time
 }
 
 // FinalizedNode records a verified, cryptographically signed node completion.
 type FinalizedNode struct {
-	NodeID      string          `json:"node_id"`
-	TaskID      string          `json:"task_id"`
-	ProtocolID  string          `json:"protocol_id"`
-	Head        string          `json:"head"`
-	Outcome     nex.TaskOutcome `json:"outcome"`
-	Slot        string          `json:"slot"`
-	Digest      string          `json:"digest"`
-	Size        uint64          `json:"size"`
-	Result      nex.TaskResult  `json:"result"`
-	HandoffJSON []byte          `json:"handoff_json"`
+	NodeID         string          `json:"node_id"`
+	TaskID         string          `json:"task_id"`
+	ProtocolID     string          `json:"protocol_id"`
+	Head           string          `json:"head"`
+	Outcome        nex.TaskOutcome `json:"outcome"`
+	Slot           string          `json:"slot"`
+	Digest         string          `json:"digest"`
+	Size           uint64          `json:"size"`
+	Result         nex.TaskResult  `json:"result"`
+	HandoffJSON    []byte          `json:"handoff_json"`
+	WorkerDeadline time.Time       `json:"worker_deadline,omitzero"`
 }
 
 // AccordVote captures one reviewer node's extracted vote (and optional veto) for a Nexum AccordGate.
@@ -206,6 +211,21 @@ func newProtocolStep(protoID, scope string, who actor, grantID, action, reqID st
 
 // RegisterAndClaimTask appends a signed PlanRevision, claims a TaskLease, and commits ProtocolV2.
 func (l *RunLedger) RegisterAndClaimTask(nodeID, purpose, acceptance string, deps []PinnedDep, gateDeps []nex.TaskGateDependency, attemptNum uint64) (*ActiveAttempt, error) {
+	return l.registerAndClaimTask(nodeID, purpose, acceptance, deps, gateDeps, attemptNum, "", 0)
+}
+
+// RegisterAndClaimWorkerTask binds the grant digest to both the signed plan and the attempt protocol.
+func (l *RunLedger) RegisterAndClaimWorkerTask(nodeID, purpose, acceptance string, deps []PinnedDep, gateDeps []nex.TaskGateDependency, attemptNum uint64, grantDigest string, ttl time.Duration) (*ActiveAttempt, error) {
+	if err := validateGrantDigest(grantDigest); err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		return nil, errors.New("worker lease duration must be positive")
+	}
+	return l.registerAndClaimTask(nodeID, purpose, acceptance, deps, gateDeps, attemptNum, grantDigest, ttl)
+}
+
+func (l *RunLedger) registerAndClaimTask(nodeID, purpose, acceptance string, deps []PinnedDep, gateDeps []nex.TaskGateDependency, attemptNum uint64, grantDigest string, ttl time.Duration) (*ActiveAttempt, error) {
 	purpose = nonEmpty(purpose, "Execute DAG node "+nodeID)
 	acceptance = nonEmpty(acceptance, "Satisfy node prompt and coordinator review")
 	nexDeps := make([]nex.TaskDependency, len(deps))
@@ -216,6 +236,10 @@ func (l *RunLedger) RegisterAndClaimTask(nodeID, purpose, acceptance string, dep
 		GoalID: l.goalID, Nonce: sanitizeName(nodeID), Purpose: truncateText(purpose, 240), Scope: "dag/" + sanitizeName(nodeID), Authority: l.planner.public,
 		SpecificationHash: nex.Hash(purpose), AcceptanceHash: nex.Hash(acceptance), FailurePolicyHash: nex.Hash("Preserve partial evidence and close honestly as incomplete or rejected"),
 		Outputs: []string{"output"}, FailureOutputs: []string{"partial"}, Dependencies: nexDeps, GateDependencies: gateDeps,
+	}
+	if grantDigest != "" {
+		taskSpec.Scope = workerScope + sanitizeName(nodeID)
+		taskSpec.SpecificationHash = grantDigest
 	}
 	worker, err := newActor()
 	if err != nil {
@@ -242,8 +266,16 @@ func (l *RunLedger) RegisterAndClaimTask(nodeID, purpose, acceptance string, dep
 	l.mu.Unlock()
 
 	gen := attemptNum + 1
+	var workerDeadline time.Time
+	if grantDigest != "" {
+		workerDeadline = time.Now().Add(ttl)
+	}
 	grant := func(id string, who actor, perms ...nex.ProtocolPermission) nex.RoleGrant {
-		return nex.RoleGrant{ID: id, Actor: who.public.ID(), Label: id, Scope: taskSpec.Scope, Permissions: perms, ExpiresAtHeight: h + 80, LimitsHash: nex.Hash(taskSpec.Scope + ":" + id), EvidenceObligation: taskSpec.AcceptanceHash}
+		limitsHash := nex.Hash(taskSpec.Scope + ":" + id)
+		if id == "worker" && !workerDeadline.IsZero() {
+			limitsHash = workerLimitsHash(grantDigest, workerDeadline)
+		}
+		return nex.RoleGrant{ID: id, Actor: who.public.ID(), Label: id, Scope: taskSpec.Scope, Permissions: perms, ExpiresAtHeight: h + 80, LimitsHash: limitsHash, EvidenceObligation: taskSpec.AcceptanceHash}
 	}
 	pSpec := nex.ProtocolSpec{
 		Version: nex.ProtocolVersionV2, TaskID: taskSpec.ID(), Generation: gen, Nonce: sanitizeName(fmt.Sprintf("%s-g%d", nodeID, gen)),
@@ -272,24 +304,113 @@ func (l *RunLedger) RegisterAndClaimTask(nodeID, purpose, acceptance string, dep
 	); err != nil {
 		return nil, fmt.Errorf("nexum admit+commit %q: %w", nodeID, err)
 	}
-	return &ActiveAttempt{NodeID: nodeID, Task: taskSpec, Lease: lease, Spec: pSpec, Worker: worker, Claim: claimReq, ClaimSig: claimSig, ClaimHeight: h}, nil
+	return &ActiveAttempt{NodeID: nodeID, Task: taskSpec, Lease: lease, Spec: pSpec, Worker: worker, Claim: claimReq, ClaimSig: claimSig, ClaimHeight: h, WorkerDeadline: workerDeadline}, nil
 }
 
 // CompleteAttempt hashes outputContent into a NamedArtifact, runs review/resolution, and exports TaskHandoff.
 func (l *RunLedger) CompleteAttempt(attempt *ActiveAttempt, outcome nex.TaskOutcome, outputContent, witnessAssessment string, upstreamInputs []nex.NamedArtifact) (*FinalizedNode, error) {
+	if attempt == nil || attempt.Task.ID() != attempt.Lease.TaskID {
+		return nil, nex.ErrTaskStale
+	}
+	if strings.HasPrefix(attempt.Task.Scope, workerScope) && outcome != nex.TaskRejected {
+		return nil, errors.New("worker outcome requires checked worker completion")
+	}
+	// A failed worker may be rejected after its wall-clock deadline.
+	return l.completeAttempt(nil, attempt, attempt.Task.SpecificationHash, outcome, outputContent, witnessAssessment, upstreamInputs)
+}
+
+// CompleteWorkerAttempt publishes work only under a current, matching signed lease.
+func (l *RunLedger) CompleteWorkerAttempt(ctx context.Context, attempt *ActiveAttempt, grantDigest string, outcome nex.TaskOutcome, outputContent, witnessAssessment string, upstreamInputs []nex.NamedArtifact) (*FinalizedNode, error) {
+	if ctx == nil {
+		return nil, errors.New("worker completion requires a context")
+	}
+	if attempt == nil || !strings.HasPrefix(attempt.Task.Scope, workerScope) {
+		return nil, nex.ErrTaskStale
+	}
+	return l.completeAttempt(ctx, attempt, grantDigest, outcome, outputContent, witnessAssessment, upstreamInputs)
+}
+
+func (l *RunLedger) completeAttempt(ctx context.Context, attempt *ActiveAttempt, grantDigest string, outcome nex.TaskOutcome, outputContent, witnessAssessment string, upstreamInputs []nex.NamedArtifact) (*FinalizedNode, error) {
 	if outcome != nex.TaskIncomplete && outcome != nex.TaskAccepted && outcome != nex.TaskRejected {
 		return nil, fmt.Errorf("unsupported outcome %q", outcome)
 	}
-	returnSlot, resOutcome, disposition := "output", "accept", "continue"
+	returnSlot := "output"
 	if outcome == nex.TaskRejected {
-		returnSlot, resOutcome, disposition = "partial", "reject", "retry"
+		returnSlot = "partial"
 	}
 	sum := sha256.Sum256([]byte(outputContent))
 	digestHex := hex.EncodeToString(sum[:])
 	named := nex.NamedArtifact{Name: "output", Ref: nex.ArtifactRef{Digest: digestHex, Size: uint64(len(outputContent)), MediaType: "text/markdown"}}
-	workH, finalizeH := attempt.ClaimHeight+1, attempt.ClaimHeight+1
+	result, err := l.finalizeAttempt(ctx, attempt, grantDigest, outcome, named, returnSlot, witnessAssessment, upstreamInputs)
+	if err != nil {
+		return nil, err
+	}
+
+	if sg, _ := l.requireSharded(false); sg != nil {
+		st, gErr := sg.GetTask(attempt.Task.ID())
+		if gErr != nil && !errors.Is(gErr, nex.ErrNotFound) {
+			return nil, fmt.Errorf("nexum sharded get %q: %w", attempt.NodeID, gErr)
+		}
+		if gErr == nil && st.State != nex.ShardedTaskCompleted {
+			if _, cErr := sg.CompleteTask(attempt.Task.ID(), result.Outcome, digestHex); cErr != nil {
+				return nil, fmt.Errorf("nexum sharded complete %q: %w", attempt.NodeID, cErr)
+			}
+		}
+	}
+	handoff, err := l.tasks.ExportHandoffRaw(attempt.Claim, attempt.ClaimSig)
+	if err != nil {
+		return nil, fmt.Errorf("nexum export handoff %q: %w", attempt.NodeID, err)
+	}
+	wireHandoff, err := json.Marshal(handoff)
+	if err != nil {
+		return nil, err
+	}
+	fin := FinalizedNode{
+		NodeID: attempt.NodeID, TaskID: attempt.Task.ID(), ProtocolID: attempt.Lease.ProtocolID, Head: result.Head,
+		Outcome: result.Outcome, Slot: returnSlot, Digest: digestHex, Size: uint64(len(outputContent)), Result: result, HandoffJSON: wireHandoff, WorkerDeadline: attempt.WorkerDeadline.UTC(),
+	}
+	l.mu.Lock()
+	l.finalized[attempt.NodeID] = fin
+	l.mu.Unlock()
+	return &fin, nil
+}
+
+// finalizeAttempt holds the logical height stable through publication of a worker
+// result. Ordinary DAG protocol transactions retain their concurrent execution.
+func (l *RunLedger) finalizeAttempt(ctx context.Context, attempt *ActiveAttempt, grantDigest string, outcome nex.TaskOutcome, named nex.NamedArtifact, returnSlot, witnessAssessment string, upstreamInputs []nex.NamedArtifact) (nex.TaskResult, error) {
+	worker := strings.HasPrefix(attempt.Task.Scope, workerScope)
+	workH := attempt.ClaimHeight + 1
+	if worker {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if err := l.checkWorkerAuthorityLocked(attempt, grantDigest); err != nil {
+			return nex.TaskResult{}, err
+		}
+		if ctx != nil {
+			if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
+				return nex.TaskResult{}, err
+			}
+		}
+		workH = l.height
+	}
+	finalizeH := workH
+	digestHex := named.Ref.Digest
+	resOutcome, disposition := "accept", "continue"
+	if outcome == nex.TaskRejected {
+		resOutcome, disposition = "reject", "retry"
+	}
+
 	step := func(who actor, grantID, action string, h uint64, fill func(nex.ProtocolView, *nex.ProtocolCommand)) nex.ProtocolStep {
-		return newProtocolStep(attempt.Lease.ProtocolID, attempt.Spec.Scope, who, grantID, action, action+"-"+attempt.NodeID, h, fill)
+		build := newProtocolStep(attempt.Lease.ProtocolID, attempt.Spec.Scope, who, grantID, action, action+"-"+attempt.NodeID, h, fill)
+		if ctx == nil {
+			return build
+		}
+		return func(v nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
+			if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
+				return nex.ProtocolCommand{}, nil, false, err
+			}
+			return build(v)
+		}
 	}
 	report := nex.WorkReport{
 		Outcome: nex.WorkCompleted, Stage: "complete-" + sanitizeName(attempt.NodeID), ReasonHash: nex.Hash(attempt.Spec.Purpose), Evidence: []string{digestHex},
@@ -300,7 +421,7 @@ func (l *RunLedger) CompleteAttempt(attempt *ActiveAttempt, outcome nex.TaskOutc
 	var err error
 	if outcome == nex.TaskIncomplete {
 		if _, err = l.attempts.Transact(attempt.Lease.ProtocolID, workH, reportStep); err != nil {
-			return nil, fmt.Errorf("nexum report %q: %w", attempt.NodeID, err)
+			return nex.TaskResult{}, fmt.Errorf("nexum report %q: %w", attempt.NodeID, err)
 		}
 		finalizeH = attempt.Spec.ReturnByHeight
 		finalView, err = l.attempts.Transact(attempt.Lease.ProtocolID, finalizeH,
@@ -325,40 +446,33 @@ func (l *RunLedger) CompleteAttempt(attempt *ActiveAttempt, outcome nex.TaskOutc
 		)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("nexum complete attempt %q: %w", attempt.NodeID, err)
+		return nex.TaskResult{}, fmt.Errorf("nexum complete attempt %q: %w", attempt.NodeID, err)
+	}
+	if ctx != nil {
+		if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
+			return nex.TaskResult{}, err
+		}
 	}
 	result, err := l.tasks.Finalize(attempt.Lease, finalView.Head, finalizeH)
 	if err != nil {
-		return nil, fmt.Errorf("nexum finalize %q: %w", attempt.NodeID, err)
+		return nex.TaskResult{}, fmt.Errorf("nexum finalize %q: %w", attempt.NodeID, err)
 	}
-	if sg, _ := l.requireSharded(false); sg != nil {
-		st, gErr := sg.GetTask(attempt.Task.ID())
-		if gErr != nil && !errors.Is(gErr, nex.ErrNotFound) {
-			return nil, fmt.Errorf("nexum sharded get %q: %w", attempt.NodeID, gErr)
-		}
-		if gErr == nil && st.State != nex.ShardedTaskCompleted {
-			if _, cErr := sg.CompleteTask(attempt.Task.ID(), result.Outcome, digestHex); cErr != nil {
-				return nil, fmt.Errorf("nexum sharded complete %q: %w", attempt.NodeID, cErr)
-			}
-		}
+	if !worker {
+		l.mu.Lock()
+		defer l.mu.Unlock()
 	}
-	handoff, err := l.tasks.ExportHandoffRaw(attempt.Claim, attempt.ClaimSig)
-	if err != nil {
-		return nil, fmt.Errorf("nexum export handoff %q: %w", attempt.NodeID, err)
-	}
-	wireHandoff, err := json.Marshal(handoff)
-	if err != nil {
-		return nil, err
-	}
-	fin := FinalizedNode{
-		NodeID: attempt.NodeID, TaskID: attempt.Task.ID(), ProtocolID: attempt.Lease.ProtocolID, Head: result.Head,
-		Outcome: result.Outcome, Slot: returnSlot, Digest: digestHex, Size: uint64(len(outputContent)), Result: result, HandoffJSON: wireHandoff,
-	}
-	l.mu.Lock()
 	l.height = max(l.height, finalizeH+1)
-	l.finalized[attempt.NodeID] = fin
-	l.mu.Unlock()
-	return &fin, nil
+	return result, nil
+}
+
+func checkWorkerDeadline(ctx context.Context, deadline time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // VerifyUpstreamInput verifies a finalized upstream TaskHandoff offline and builds a NamedArtifact.
@@ -367,6 +481,10 @@ func VerifyUpstreamInput(fin FinalizedNode, inputName, rawContent string) (nex.N
 	if err := json.Unmarshal(fin.HandoffJSON, &handoff); err != nil {
 		return nex.NamedArtifact{}, fmt.Errorf("unmarshal handoff for %q: %w", fin.NodeID, err)
 	}
+	return verifyUpstreamArtifact(handoff, fin, inputName, rawContent)
+}
+
+func verifyUpstreamArtifact(handoff nex.TaskHandoff, fin FinalizedNode, inputName, rawContent string) (nex.NamedArtifact, error) {
 	res, err := nex.VerifyTaskHandoff(handoff, fin.TaskID, nex.Hash(fin.Result))
 	if err != nil {
 		return nex.NamedArtifact{}, fmt.Errorf("verify handoff for %q: %w", fin.NodeID, err)
