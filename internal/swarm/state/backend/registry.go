@@ -287,8 +287,37 @@ func (e *Residency) ReleaseIdleDB() error {
 	}
 	e.storesMu.Lock()
 	defer e.storesMu.Unlock()
+	return e.releaseIdleDBLocked()
+}
+
+// AcquireProjectionLease binds temporary SQL operations to this residency's
+// release policy without borrowing or initializing the Nexum stores themselves.
+func (e *Residency) AcquireProjectionLease(provider DBProvider, swarmID string, depth int) (*SwarmDBLease, error) {
+	if e == nil || e.swarmID != swarmID {
+		return nil, errors.New("projection lease residency does not match swarm")
+	}
+	lease, err := provider.AcquireSwarmDB(swarmID, depth)
+	if err != nil {
+		return nil, err
+	}
+	lease.projectionResidency = e
+	return lease, nil
+}
+
+func (e *Residency) releaseProjectionLease(lease *SwarmDBLease) error {
+	e.storesMu.Lock()
+	defer e.storesMu.Unlock()
+	retireIfIdle := e.releaseOnIdle && e.stores == nil && e.storesRefs == 0
+	// Release and idle retirement inspect this exact physical pool under one
+	// backend lock; a concurrent reopen cannot redirect cleanup to a new pool.
+	return lease.backend.releaseHandleWithPolicy(lease.handle, retireIfIdle)
+}
+
+func (e *Residency) releaseIdleDBLocked() error {
 	if e.stores == nil && e.storesRefs == 0 {
-		return CloseSwarmDB(e.registry.backend, e.swarmID)
+		if closer, ok := e.registry.backend.(interface{ CloseIdleSwarmDB(string) error }); ok {
+			return closer.CloseIdleSwarmDB(e.swarmID)
+		}
 	}
 	return nil
 }

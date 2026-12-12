@@ -54,6 +54,7 @@ func queryJSONList[T any](ctx context.Context, q sqlQuerier, query string, args 
 
 type Store struct {
 	provider                    backend.DBProvider
+	residency                   atomic.Pointer[backend.Residency]
 	swarmID, dbPath             string
 	depth                       int
 	obsWrites                   atomic.Uint64
@@ -77,9 +78,21 @@ func New(provider backend.DBProvider, swarmID string, depth int, dbPath string) 
 
 func (s *Store) BackendMode() string { return backend.StoreBackendSQLite }
 
+// BindResidency installs the optional lease lifetime owner at composition time.
+// Standalone adapters retain their existing cached-pool behavior when unbound.
+func (s *Store) BindResidency(residency *backend.Residency) error {
+	if residency == nil || (!s.residency.CompareAndSwap(nil, residency) && s.residency.Load() != residency) {
+		return errors.New("SQL projection residency is nil or already bound")
+	}
+	return nil
+}
+
 func (s *Store) AcquireLease() (*backend.SwarmDBLease, error) {
 	if s == nil || s.provider == nil || s.swarmID == "" {
 		return nil, errors.New("sqlStateStore has nil provider or empty swarmID")
+	}
+	if residency := s.residency.Load(); residency != nil {
+		return residency.AcquireProjectionLease(s.provider, s.swarmID, s.depth)
 	}
 	return s.provider.AcquireSwarmDB(s.swarmID, s.depth)
 }

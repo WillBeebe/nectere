@@ -107,6 +107,11 @@ func (m *Manager) registerSwarmResidency(ls *liveSwarm, stores *NexumStores, lea
 		return err
 	}
 	ls.residency = residency
+	if ls.sqlState != nil {
+		if err := ls.sqlState.BindResidency(residency); err != nil {
+			return err
+		}
+	}
 	if stores != nil {
 		return ls.residency.Adopt(stores, lease)
 	}

@@ -659,6 +659,12 @@ func (b *AutoDetectStoreBackend) CloseSwarmDB(swarmID string) error {
 	}
 	return nil
 }
+func (b *AutoDetectStoreBackend) CloseIdleSwarmDB(swarmID string) error {
+	if sb := b.SQLBackend(); sb != nil {
+		return sb.CloseIdleSwarmDB(swarmID)
+	}
+	return nil
+}
 func (b *AutoDetectStoreBackend) Close() error {
 	if sb := b.SQLBackend(); sb != nil {
 		return sb.Close()
@@ -879,6 +885,7 @@ func (h *swarmDBHandle) closeDBsWithMode(passiveOnly bool) error {
 type SwarmDBLease struct {
 	backend                *SQLStoreBackend
 	handle                 *swarmDBHandle
+	projectionResidency    *Residency
 	sharedDB, sharedReadDB *sql.DB
 	dialect                nex.SQLDialect
 	depth                  int
@@ -958,6 +965,9 @@ func (l *SwarmDBLease) EnsureStateSchema(ctx context.Context) error {
 func (l *SwarmDBLease) Release() error {
 	if l == nil || !l.released.CompareAndSwap(false, true) || l.sharedDB != nil || l.handle == nil || l.backend == nil {
 		return nil
+	}
+	if l.projectionResidency != nil {
+		return l.projectionResidency.releaseProjectionLease(l)
 	}
 	return l.backend.releaseHandle(l.handle)
 }
@@ -1343,9 +1353,16 @@ func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() boo
 }
 
 func (b *SQLStoreBackend) releaseHandle(h *swarmDBHandle) error {
+	return b.releaseHandleWithPolicy(h, false)
+}
+
+func (b *SQLStoreBackend) releaseHandleWithPolicy(h *swarmDBHandle, retireIfIdle bool) error {
 	return b.closeRetiredHandle(h, func() bool {
 		if h.inFlight > 0 {
 			h.inFlight--
+		}
+		if retireIfIdle && h.inFlight == 0 {
+			h.closing = true
 		}
 		return h.closing
 	})
@@ -1368,6 +1385,33 @@ func (b *SQLStoreBackend) CloseSwarmDB(swarmID string) error {
 	}
 	return b.closeRetiredHandle(h, func() bool {
 		if ownerID != swarmID && h.inFlight > 1 {
+			return false
+		}
+		h.closing = true
+		return true
+	})
+}
+
+// CloseIdleSwarmDB releases a pool opened by a temporary projection operation.
+// Unlike CloseSwarmDB it must not retire any existing borrower: a terminal child
+// can share its physical pool with a still-resident root or another child.
+func (b *SQLStoreBackend) CloseIdleSwarmDB(swarmID string) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	if b.sharedDB != nil {
+		b.mu.Unlock()
+		return nil
+	}
+	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
+	h := b.handles[ownerID]
+	b.mu.Unlock()
+	if h == nil {
+		return nil
+	}
+	return b.closeRetiredHandle(h, func() bool {
+		if !h.readyDone || h.inFlight != 0 {
 			return false
 		}
 		h.closing = true
