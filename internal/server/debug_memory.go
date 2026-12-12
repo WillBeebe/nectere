@@ -89,12 +89,12 @@ func (s *Server) collectRuntimeMemorySnapshot() RuntimeMemorySnapshot {
 	}
 
 	var caches ServerCacheMetrics
-	if s.convMeta != nil {
-		s.convMeta.mu.Lock()
-		caches.ConvMetaEntries = len(s.convMeta.entries)
-		caches.ConvMetaBytes = s.convMeta.totalBytes
-		caches.ConvMetaMaxBytes = s.convMeta.maxBytes
-		s.convMeta.mu.Unlock()
+	if cm := s.convMeta.Load(); cm != nil {
+		cm.mu.Lock()
+		caches.ConvMetaEntries = len(cm.entries)
+		caches.ConvMetaBytes = cm.totalBytes
+		caches.ConvMetaMaxBytes = cm.maxBytes
+		cm.mu.Unlock()
 	} else {
 		caches.ConvMetaMaxBytes = maxConvMetaCacheBytes
 	}
