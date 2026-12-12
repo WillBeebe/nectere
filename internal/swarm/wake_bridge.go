@@ -1,9 +1,10 @@
 package swarm
 
 import (
+	"time"
+
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"time"
 )
 
 func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
@@ -11,11 +12,10 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 		return
 	}
 	if !o.Enrollment.IsZero() {
-		ls, err := m.getLive(o.SwarmID)
-		if err != nil {
+		ls, err := m.getLiveShallow(o.SwarmID)
+		if err != nil || m.lockHydrated(ls) != nil {
 			return
 		}
-		ls.mu.Lock()
 		defer ls.mu.Unlock()
 		mem := ls.aggregate.Member(o.MemberName)
 		if mem == nil || mem.State == MemberStateKilled || !o.Enrollment.Equal(mem.CreatedAt) || ls.aggregate.Status() != SwarmStatusActive {

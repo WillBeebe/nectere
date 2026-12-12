@@ -35,7 +35,7 @@ type WakeDeliveredCommand struct {
 // ApplyWakeDelivered is a bounded state command. The current aggregate owner
 // invokes it under its lock; the command retains no record or runtime handle.
 func (a *Aggregate) ApplyWakeDelivered(cmd WakeDeliveredCommand) bool {
-	if a.meta == nil || cmd.Now.IsZero() {
+	if a.meta == nil || a.meta.Status != model.SwarmStatusActive || cmd.Now.IsZero() {
 		return false
 	}
 	mem := a.members[cmd.Member.Name]
@@ -67,7 +67,7 @@ type WakeDeferredCommand struct {
 }
 
 func (a *Aggregate) ApplyWakeDeferred(cmd WakeDeferredCommand) bool {
-	if a.meta == nil {
+	if a.meta == nil || a.meta.Status != model.SwarmStatusActive {
 		return false
 	}
 	mem := a.members[cmd.Member.Name]

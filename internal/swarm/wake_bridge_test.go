@@ -95,3 +95,45 @@ func TestPendingWakeReconciliationRejectsStaleObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeObservationAfterFinishDoesNotReopenStores(t *testing.T) {
+	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvSQLiteLayout, SQLiteLayoutPerTree)
+	for _, status := range []string{SwarmStatusCompleted, SwarmStatusCancelled} {
+		t.Run(status, func(t *testing.T) {
+			h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			f := h.initSwarm("coord", "terminal wake", "preserve finished projection")
+			live := f.live()
+			f.finish(status, true)
+			live.mu.RLock()
+			before := live.snapshotLocked()
+			coordinator := live.aggregate.Member(RoleCoordinator)
+			live.mu.RUnlock()
+			if coordinator == nil || coordinator.State == MemberStateKilled {
+				t.Fatal("test requires retained coordinator enrollment")
+			}
+			if got := h.sqlBackend().OpenHandleCount(); got != 0 {
+				t.Fatalf("handles before late wake=%d, want 0", got)
+			}
+			for _, enrollmentBound := range []bool{false, true} {
+				for _, kind := range []swarmruntime.WakeObservationKind{swarmruntime.WakeDelivered, swarmruntime.WakeDeferred} {
+					observation := swarmruntime.WakeObservation{Kind: kind, SwarmID: f.id, MemberName: RoleCoordinator, ConversationID: coordinator.ConversationID, Seq: before.BoardSeq + 100, Reason: "late completion wake"}
+					if enrollmentBound {
+						observation.Enrollment = coordinator.CreatedAt
+					}
+					h.mgr.onWakeObservation(observation)
+					live.mu.RLock()
+					after, dirty := live.snapshotLocked(), live.dirty.Load()
+					live.mu.RUnlock()
+					if dirty || !reflect.DeepEqual(before, after) {
+						t.Fatalf("late wake kind=%v enrollmentBound=%v mutated finished swarm (dirty=%v)", kind, enrollmentBound, dirty)
+					}
+					h.mgr.FlushDirty()
+					if got := h.sqlBackend().OpenHandleCount(); got != 0 {
+						t.Fatalf("late wake kind=%v enrollmentBound=%v left %d handles", kind, enrollmentBound, got)
+					}
+				}
+			}
+		})
+	}
+}

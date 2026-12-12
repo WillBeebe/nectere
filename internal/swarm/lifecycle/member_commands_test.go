@@ -52,3 +52,34 @@ func TestMemberCommandsFenceIdentityAndOwnQuestionValues(t *testing.T) {
 		t.Fatal("attention command or snapshot retains mutable question aliases")
 	}
 }
+
+func TestWakeCommandsPreserveTerminalSwarm(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	for _, status := range []string{model.SwarmStatusActive, model.SwarmStatusCompleted, model.SwarmStatusCancelled} {
+		for _, kind := range []string{"delivered", "deferred"} {
+			t.Run(status+"/"+kind, func(t *testing.T) {
+				var aggregate Aggregate
+				aggregate.Restore(&model.SwarmSnapshot{
+					Status: status,
+					Members: map[string]*model.MemberRecord{
+						model.RoleCoordinator: {Name: model.RoleCoordinator, ConversationID: "coordinator", State: model.MemberStateWaiting, WaitingExplicit: true, LastReadSeq: 2, LastWokenSeq: 3, CreatedAt: now.Add(-time.Hour)},
+					},
+				})
+				before := aggregate.Snapshot()
+				identity := MemberIdentity{Name: model.RoleCoordinator, ConversationID: "coordinator"}
+				var applied bool
+				if kind == "delivered" {
+					applied = aggregate.ApplyWakeDelivered(WakeDeliveredCommand{Member: identity, Seq: 8, Reason: "completion wake", Now: now})
+				} else {
+					applied = aggregate.ApplyWakeDeferred(WakeDeferredCommand{Member: identity, Seq: 8})
+				}
+				if applied != (status == model.SwarmStatusActive) {
+					t.Fatalf("wake applied=%v for %s swarm", applied, status)
+				}
+				if status != model.SwarmStatusActive && !reflect.DeepEqual(before, aggregate.Snapshot()) {
+					t.Fatal("late wake mutated terminal member, attention, or metadata")
+				}
+			})
+		}
+	}
+}
