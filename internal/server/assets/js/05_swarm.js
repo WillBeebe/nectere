@@ -448,6 +448,10 @@
     ].filter(Boolean)));
     const bypTask = String(t?.bypassed_by_task || byp?.supersededTask?.name || '').trim();
     const bypGate = String(t?.bypassed_by_gate || '').trim();
+    // An explicit DAG-surgery bypass has recoveryTask=null (and supersededTask=null when only
+    // a gate is named), so renderers must read these names instead of dereferencing byp.
+    const bypRec = byp?.recoveryTask?.name || '';
+    const bypSup = byp?.supersededTask?.name || '';
     const isGhost = !hasAttn && (isGhostStatus(st) || isGhostStatus(bucket));
     const readyList = opts.readyList || [];
     const primarySup = sup?.name || supTargets[0] || '';
@@ -461,7 +465,7 @@
       : (hasBlockingDissent(t) && ['reported', 'reviewed'].includes(st)) ? 'Dissent'
       : (!t.assignee && readyList.includes(t.name)) ? 'Ready'
       : formatStatusLabel(t.status);
-    return { bucket, sup, byp, supTargets, bypTask, bypGate, isGhost, stWord };
+    return { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord };
   }
 
   function computeEffectiveProgress(sw, effectiveStatsArg = null) {
@@ -2845,7 +2849,7 @@
     for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
     let hasSubSwarmDock = false;
     for (const t of tasks) {
-      const { bucket, sup, byp, supTargets, bypTask, bypGate, isGhost, stWord } = describeTaskLineage(
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord } = describeTaskLineage(
         t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { readyList: v.activeSwarmReady }
       );
       const tel = taskTelemetry(t, sw.status, t.assignee ? (sw.members?.[t.assignee] || null) : null);
@@ -2879,7 +2883,7 @@
           + (t.assignee ? `\nOriginal assignee: @${t.assignee}` : '')
         : (bucket === 'superseded' && supTargets.length)
           ? `\nSuperseded by ${supTargets.join(', ')}; not blocking progress.`
-        : byp ? `\nReplaced by live recovery lane via ${byp.recoveryTask.name} (supersedes ${byp.supersededTask.name}).`
+        : bypRec ? `\nReplaced by live recovery lane via ${bypRec}${bypSup ? ` (supersedes ${bypSup})` : ''}.`
         : (bucket === 'bypassed' && (bypGate || bypTask))
           ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.`
         : '';
@@ -2959,15 +2963,15 @@
       });
     };
     const taskHtml = tasks.map((t) => {
-      const { bucket, sup, byp, supTargets, bypTask, bypGate, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
       const tHost = compactHostTag(t.assignee ? sw.members?.[t.assignee] : null);
       const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote host (Comlink)')}` : '';
       const pTip = sup ? `Superseded — recovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()})`
         : (bucket === 'superseded' && supTargets.length) ? `Superseded by ${supTargets.join(', ')}`
-        : byp ? `Bypassed — replaced by live recovery lane via ${byp.recoveryTask.name}`
+        : bypRec ? `Bypassed — replaced by live recovery lane via ${bypRec}`
         : (bucket === 'bypassed' && (bypGate || bypTask)) ? `Bypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}` : '';
       const revN = (t.reviews || []).length;
-      const sub = byp ? `Replaced via ${byp.recoveryTask.name}`
+      const sub = bypRec ? `Replaced via ${bypRec}`
         : (bucket === 'superseded' && supTargets.length) ? `Superseded by ${supTargets.join(', ')}`
         : (bucket === 'bypassed' && (bypGate || bypTask)) ? `Bypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}`
         : `${t.assignee ? `@${t.assignee}` : 'Unclaimed'}${(t.generation || 1) > 1 ? ` · attempt ${t.generation}` : ''}`
@@ -3066,7 +3070,7 @@
       }
       const pendingSet = pendingMembersSet(sw);
       const stLower = String(t.status || '').toLowerCase();
-      const { bucket, sup, byp, supTargets, bypTask, bypGate, isGhost, stWord } = describeTaskLineage(
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord } = describeTaskLineage(
         t, Boolean(t.assignee && pendingSet.has(t.assignee)), computeSwarmLineage(sw)
       );
       const am = t.assignee ? (sw.members?.[t.assignee] || null) : null;
@@ -3088,11 +3092,11 @@
         ? btnHtml('btn-link', `data-jump-accord="${esc(gid)}" title="${esc(gid)}"`, `Accord ${esc(gid)}`)
         : `<strong class="mono">Accord ${esc(gid)}</strong>`);
       let calloutHtml = '';
-      if (sup || byp) {
-        const jumpId = sup ? sup.name : byp.recoveryTask.name;
+      if (sup || bypRec) {
+        const jumpId = sup ? sup.name : bypRec;
         const msg = sup
           ? `Superseded — recovered by <strong>${esc(humanizeTaskTitle(sup.name))}</strong> (${esc(formatStatusLabel(sup.status).toLowerCase())}). Not blocking progress.`
-          : `Bypassed — replaced by live lane via <strong>${esc(humanizeTaskTitle(byp.recoveryTask.name))}</strong> (supersedes ${esc(byp.supersededTask.name)}).`;
+          : `Bypassed — replaced by live lane via <strong>${esc(humanizeTaskTitle(bypRec))}</strong>${bypSup ? ` (supersedes ${esc(bypSup)})` : ''}.`;
         calloutHtml = tag('div', `inspector-callout ${sup ? 'info-recovery' : 'info-bypassed'}`,
           tag('span', 'inspector-callout-msg', msg)
           + tag('div', 'inspector-callout-actions', btnHtml('btn-secondary btn-sm', `data-jump-task="${esc(jumpId)}" title="${esc(jumpId)}"`, `Open ${esc(humanizeTaskTitle(jumpId))}`)));
@@ -3202,7 +3206,7 @@
       if (bypTask || bypGate || byp) {
         const bypEls = [];
         if (bypTask) bypEls.push(renderTaskJumpLink(bypTask));
-        if (byp?.recoveryTask?.name && byp.recoveryTask.name !== bypTask) bypEls.push(renderTaskJumpLink(byp.recoveryTask.name));
+        if (bypRec && bypRec !== bypTask) bypEls.push(renderTaskJumpLink(bypRec));
         if (bypGate) bypEls.push(renderAccordJumpLink(bypGate));
         if (bypEls.length) ghostLinksRows.push(['Bypassed by', bypEls.join(' · ')]);
       }
@@ -3221,7 +3225,7 @@
       }
       const extraPrim = [
         sup ? ['Recovered by', `${sup.name} (${formatStatusLabel(sup.status).toLowerCase()})`]
-          : byp ? ['Replaced via', `${byp.recoveryTask.name} (supersedes ${byp.supersededTask.name})`] : null,
+          : bypRec ? ['Replaced via', `${bypRec}${bypSup ? ` (supersedes ${bypSup})` : ''}`] : null,
         isHeld && t.hold_reason && ['Hold reason', t.hold_reason],
         t.purpose && ['Purpose', t.purpose],
         t.acceptance_criteria && ['Acceptance', t.acceptance_criteria],
