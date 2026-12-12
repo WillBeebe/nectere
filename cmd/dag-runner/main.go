@@ -35,6 +35,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--state-compatibility" {
+		if err := json.NewEncoder(os.Stdout).Encode(state.ReaderCapabilities()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
