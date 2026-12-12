@@ -39,6 +39,8 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
+	"github.com/WillBeebe/nectere/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -558,6 +560,9 @@ func (m *Manager) notifyChange(swarmID string, boardSeq uint64) {
 // pluginDataDir may equal dataDir; sharded active_convs/<sha256>.json files are written there for fast-path hooks.
 // When backend is nil, DefaultStoreBackendFromEnv selects sqlite (default), local, or postgres via NECTERE_STORE_BACKEND.
 func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBackend) (*Manager, error) {
+	if err := statebackend.Preflight(dataDir, state.ReaderCapabilities(), true); err != nil {
+		return nil, err
+	}
 	if pluginDataDir == "" {
 		pluginDataDir = dataDir
 	}

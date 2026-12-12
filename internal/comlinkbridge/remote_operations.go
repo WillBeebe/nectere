@@ -36,7 +36,7 @@ func newRemoteOperations(swarms SwarmFederationAPI, persistence *federationPersi
 // CheckAndRecordGrantNonce checks if nonceKey was previously accepted (anti-replay)
 // and atomically records and persists it in daemon-wide federation storage.
 func (f *RemoteOperations) CheckAndRecordGrantNonce(nonceKey string, expiresAt, now time.Time) bool {
-	if f == nil || nonceKey == "" {
+	if f == nil || nonceKey == "" || f.persistence.initializationError() != nil {
 		return true
 	}
 	if now.IsZero() {

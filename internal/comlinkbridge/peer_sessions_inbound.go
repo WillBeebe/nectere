@@ -14,6 +14,9 @@ import (
 
 // HandleEvent processes live Comlink events belonging to federated hostCircuits.
 func (f *PeerSessions) HandleEvent(ctx context.Context, ev Event) bool {
+	if f.InitializationError() != nil {
+		return false
+	}
 	if f == nil {
 		return false
 	}

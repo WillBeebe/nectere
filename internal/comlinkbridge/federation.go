@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/state"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"log"
@@ -826,13 +827,15 @@ type SeenGrantNonce struct {
 }
 
 type persistedFederationState struct {
-	Version          int                    `json:"version"`
-	DaemonPubID      string                 `json:"daemon_pub_id,omitempty"`
-	UpdatedAt        time.Time              `json:"updated_at"`
-	Circuits         []persistedCircuit     `json:"circuits,omitempty"`
-	ActiveDispatches []RemoteDispatchRecord `json:"active_dispatches,omitempty"`
-	RemoteChildren   []RemoteChildRecord    `json:"remote_children,omitempty"`
-	SeenGrantNonces  []SeenGrantNonce       `json:"seen_grant_nonces,omitempty"`
+	Compatibility    *state.CompatibilityMetadata `json:"compatibility,omitempty"`
+	Operations       []RemoteOperationRecord      `json:"operations,omitempty"`
+	Version          int                          `json:"version"`
+	DaemonPubID      string                       `json:"daemon_pub_id,omitempty"`
+	UpdatedAt        time.Time                    `json:"updated_at"`
+	Circuits         []persistedCircuit           `json:"circuits,omitempty"`
+	ActiveDispatches []RemoteDispatchRecord       `json:"active_dispatches,omitempty"`
+	RemoteChildren   []RemoteChildRecord          `json:"remote_children,omitempty"`
+	SeenGrantNonces  []SeenGrantNonce             `json:"seen_grant_nonces,omitempty"`
 }
 
 // trackingMutex wraps sync.Mutex and increments gen on external Unlock() calls that
@@ -926,6 +929,8 @@ func NewFederationBridge(client *Client, swarms SwarmFederationAPI) *FederationB
 // NewFederationBridgeWithOptions builds a FederationBridge with explicit persistence,
 // allowlist, timeout, and hook configuration.
 func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
+	dir := strings.TrimSpace(opts.DataDir)
+	startupErr := checkFederationWritableCompatibility(dir)
 	helloTimeout := opts.HelloTimeout
 	if helloTimeout <= 0 {
 		helloTimeout = DefaultHelloTimeout
@@ -1008,8 +1013,7 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	statePath := ""
 	storeBackend := strings.TrimSpace(opts.StoreBackend)
 	var store federationStore
-	dir := strings.TrimSpace(opts.DataDir)
-	if dir != "" {
+	if dir != "" && startupErr == nil {
 		statePath = filepath.Join(dir, FederationStateFilename)
 		store = openFederationStoreIfSQLite(dir, statePath, storeBackend)
 	}
@@ -1019,7 +1023,11 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		id = *opts.DaemonIdentity
 		pub, _ = id.Public()
 	} else {
-		id, pub = loadOrCreateDaemonIdentity(dir)
+		identityDir := dir
+		if startupErr != nil {
+			identityDir = ""
+		}
+		id, pub = loadOrCreateDaemonIdentity(identityDir)
 	}
 	dualLane := opts.DualLane || comlinkDualLaneFromEnv()
 	autoCheckpointWS := opts.AutoCheckpointWorkspace || parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace))
@@ -1037,6 +1045,9 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	}
 
 	persistence := newFederationPersistence(statePath, storeBackend, store)
+	if startupErr != nil {
+		persistence.failInitialization(startupErr)
+	}
 	f := &PeerSessions{
 		daemonID:                  id,
 		daemonPub:                 pub,
@@ -1086,9 +1097,10 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	f.operations.autoCheckpointWorkspace = autoCheckpointWS
 	persistence.source = f
 	f.hasAllowedParents.Store(len(allowed) > 0)
-	if statePath != "" {
+	if statePath != "" && startupErr == nil {
 		if err := f.LoadState(); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("[comlinkbridge/federation] warning: load persisted state %q: %v", statePath, err)
+			persistence.failInitialization(err)
+			log.Printf("[comlinkbridge/federation] blocked loading persisted state %q: %v", statePath, err)
 		}
 	}
 	f.mu.lockInternal()

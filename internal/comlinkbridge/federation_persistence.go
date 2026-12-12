@@ -20,6 +20,7 @@ type federationPersistenceConfig struct {
 	statePath string
 	hasSQL    bool
 }
+type federationInitializationFailure struct{ err error }
 
 // federationPersistence is the single owner of the backing store and ordering
 // metadata for both session and operation projections. Its lock is always
@@ -27,6 +28,7 @@ type federationPersistenceConfig struct {
 // while holding a state lock. This preserves the existing point/full ordering;
 // it does not introduce a durable operation journal or new retry policy.
 type federationPersistence struct {
+	initializationFailure                                     atomic.Pointer[federationInitializationFailure]
 	mu                                                        sync.Mutex
 	source                                                    federationSnapshotSource
 	store                                                     federationStore
@@ -38,6 +40,21 @@ type federationPersistence struct {
 	childPersistSeq, noncePersistSeq                          map[string]uint64
 }
 
+func (p *federationPersistence) initializationError() error {
+	if p == nil {
+		return fmt.Errorf("comlinkbridge: persistence unavailable")
+	}
+	if failure := p.initializationFailure.Load(); failure != nil {
+		return failure.err
+	}
+	return nil
+}
+func (p *federationPersistence) failInitialization(err error) {
+	if err != nil {
+		p.initializationFailure.Store(&federationInitializationFailure{err})
+	}
+}
+
 func newFederationPersistence(path, backend string, store federationStore) *federationPersistence {
 	p := &federationPersistence{store: store, backend: backend, childPersistSeq: make(map[string]uint64), noncePersistSeq: make(map[string]uint64)}
 	p.config.Store(&federationPersistenceConfig{path, store != nil})
@@ -45,10 +62,10 @@ func newFederationPersistence(path, backend string, store federationStore) *fede
 }
 func (p *federationPersistence) nextRevision() uint64 { return p.revision.Add(1) }
 func (p *federationPersistence) hasSQL() bool {
-	return p != nil && !p.closed.Load() && p.config.Load().hasSQL
+	return p != nil && p.initializationError() == nil && !p.closed.Load() && p.config.Load().hasSQL
 }
 func (p *federationPersistence) enabled() bool {
-	return p != nil && !p.closed.Load() && (p.config.Load().hasSQL || p.config.Load().statePath != "")
+	return p != nil && p.initializationError() == nil && !p.closed.Load() && (p.config.Load().hasSQL || p.config.Load().statePath != "")
 }
 func (p *federationPersistence) statePath() string { return p.config.Load().statePath }
 func (p *federationPersistence) persistFreshSnapshot() {
@@ -77,6 +94,9 @@ func (p *federationPersistence) persistFallbackJSONLocked() {
 	p.recordFullSnapshotLocked(seq)
 }
 func (p *federationPersistence) setStateDir(dir string) error {
+	if err := checkFederationWritableCompatibility(dir); err != nil {
+		return err
+	}
 	dir = filepath.Clean(dir)
 	path := filepath.Join(dir, FederationStateFilename)
 	p.mu.Lock()
@@ -92,6 +112,7 @@ func (p *federationPersistence) setStateDir(dir string) error {
 	clear(p.childPersistSeq)
 	clear(p.noncePersistSeq)
 	p.config.Store(&federationPersistenceConfig{path, p.store != nil})
+	p.initializationFailure.Store(nil)
 	return nil
 }
 func (p *federationPersistence) loadSnapshot() (persistedFederationState, error) {

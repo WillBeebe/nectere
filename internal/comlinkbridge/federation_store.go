@@ -142,6 +142,9 @@ func newSQLFederationStore(dbPath, legacyJSONPath string) (*sqlFederationStore, 
 	if strings.TrimSpace(dbPath) == "" {
 		return nil, errors.New("comlinkbridge: federation sqlite db path is required")
 	}
+	if err := checkFederationWritableCompatibility(filepath.Dir(dbPath)); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir federation db dir: %w", err)
 	}

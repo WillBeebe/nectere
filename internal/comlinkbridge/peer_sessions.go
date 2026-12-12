@@ -99,7 +99,7 @@ func (f *PeerSessions) daemonIdentity() nex.Identity { return f.daemonID }
 // IsAllowedParent verifies fail-closed that peerNumber is in NECTERE_COMLINK_ALLOWED_PARENTS
 // and satisfies any configured Ed25519 key pin on its active verified circuit.
 func (f *PeerSessions) IsAllowedParent(peerNumber, peerPubID string) bool {
-	if f == nil || !numberBase36Regex.MatchString(peerNumber) {
+	if f == nil || f.InitializationError() != nil || !numberBase36Regex.MatchString(peerNumber) {
 		return false
 	}
 	f.mu.Lock()
@@ -256,6 +256,9 @@ func (f *PeerSessions) SwapClient(client *Client) {
 // StartBackground launches the periodic 15s host_heartbeat, remoteLeaseTimeout reaper,
 // and chunk TTL sweeper goroutine.
 func (f *PeerSessions) StartBackground(parent context.Context) {
+	if f.InitializationError() != nil {
+		return
+	}
 	f.mu.Lock()
 	if f.bgCancel != nil {
 		f.mu.Unlock()
@@ -408,6 +411,9 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 func (f *PeerSessions) RegisterRemoteMember(ctx context.Context, swarmID string, mem *swarm.MemberRecord) (string, error) {
 	if f == nil {
 		return "", errors.New("comlink federation bridge unavailable")
+	}
+	if err := f.InitializationError(); err != nil {
+		return "", err
 	}
 	f.mu.Lock()
 	client := f.client

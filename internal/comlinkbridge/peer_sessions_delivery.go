@@ -21,6 +21,9 @@ type operationRoute struct {
 }
 
 func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, review bool) (operationRoute, error) {
+	if err := f.InitializationError(); err != nil {
+		return operationRoute{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	peerNum := f.memberToPeer[memberKey(swarmID, mem.Name)]

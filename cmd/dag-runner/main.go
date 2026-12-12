@@ -29,6 +29,8 @@ import (
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -71,6 +73,9 @@ func main() {
 			home, _ := os.UserHomeDir()
 			dataDir = activeconv.DefaultSidecarDataDir(home)
 		}
+	}
+	if err := statebackend.Preflight(dataDir, state.ReaderCapabilities(), true); err != nil {
+		log.Fatalf("swarm data compatibility: %v", err)
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
@@ -341,6 +346,9 @@ func newModeAHostCapacityProvider(dataDir string, lc *comlinkLifecycle) buildbro
 }
 
 func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider) (*buildbroker.Broker, error) {
+	if err := statebackend.Preflight(dataDir, state.ReaderCapabilities(), true); err != nil {
+		log.Fatalf("swarm data compatibility: %v", err)
+	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create buildbroker dataDir: %w", err)
 	}

@@ -189,6 +189,9 @@ func (f *PeerSessions) SendRawOp(ctx context.Context, peer string, op remoteOpMe
 }
 
 func (f *PeerSessions) resolvePeerCircuit(ctx context.Context, peer string) (string, int, error) {
+	if err := f.InitializationError(); err != nil {
+		return "", 0, err
+	}
 	f.mu.Lock()
 	client := f.client
 	c := f.circuits[peer]
