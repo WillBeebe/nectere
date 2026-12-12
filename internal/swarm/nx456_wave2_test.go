@@ -528,7 +528,9 @@ func TestNX4_SteeringConstitutionalLockComposeRevokeAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.aggregate.SteeringDirectives()[0].Content = "TAMPERED PAYLOAD"
+	mutateMetadataForTest(live, func(snapshot *SwarmSnapshot) {
+		snapshot.SteeringDirectives[0].Content = "TAMPERED PAYLOAD"
+	})
 	live.mu.Unlock()
 
 	listRes, err := mgr.Steer(SteerRequest{SwarmID: sid, CallerConvID: coordConv, Action: "list"})

@@ -1734,7 +1734,7 @@ func (m *Manager) AttestAccordEvidence(swarmID, callerConvID, gateID, taskName s
 // Caller MUST hold ls.mu on entry; ls.mu is held on return.
 func (m *Manager) attestDeferredAccordsForTaskLocked(ls *liveSwarm, taskName string) ([]string, error) {
 	tn := sanitizeName(taskName)
-	if tn == "" {
+	if tn == "" || !ls.aggregate.Accords().HasOpen() {
 		return nil, nil
 	}
 	tRec := ls.aggregate.Task(tn)
