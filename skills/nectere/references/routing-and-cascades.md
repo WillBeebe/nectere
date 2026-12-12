@@ -63,6 +63,18 @@ Delegate atomic read-only `<=3`-file / single-check `trivial` shards (`cost_tier
 - **Hard `40%` worker reserve (`NECTERE_VERIFIER_RESERVE_PCT`, default `40`):** Workers treat `anthropic-3p` as `overflow-only` above `40%` (blocked `<= 40%`), preserving Anthropic quota for tier-matched `cross_family` verifiers (`opus-low` / `opus-medium` / `opus-high` + `flash-next` / `pro` / `pro-next`; `sonnet` only for Opus congestion or outage).
 - **Automatic 3P-exhausted fallback (`<= 2%` or all 3P `Disabled`):** Both workers and verifiers cascade to an equivalent-rank Google model (`pro-next` / `pro-max` / `pro`), with verifiers preferring a checkpoint distinct from the task's worker so `workers ∩ (reviewers ∪ deciders) = ∅` stays intact. Parked fallback verifiers auto-restore once `anthropic-3p > 2%`. Set `require_strict_cross_family: true` on `nex_swarm_init` to block instead.
 
+## Cursor Multi-Vendor Routing (`HostCursor`, `ModelProfile: "cursor"`)
+
+When running under the Cursor IDE/CLI host driver (`NECTERE_HOST=cursor` or Cursor environment markers; see `docs/CURSOR_DRIVER.md`), Nectere advertises `ModelProfile: "cursor"` and `CrossFamilyNative: true` and routes `model: "auto"` across Cursor's multi-vendor catalog via `DefaultCursorEscalationLadder`:
+
+1. **Stage 1 Warm Recon (`trivial`):** `composer-2-fast` (`micro-shard-scout` / `context-compactor-reducer` emit `model: fast`, `readonly: true` in `cursor/agents/*.md`) for atomic `<=3`-file read-only shards and single checks.
+2. **Stage 2 Standard Execution (`standard` & untagged non-read-only):** `gemini-3-flash` (`model: inherit` in `cursor/agents/*.md`).
+3. **Stage 3 Complex Build & Synthesis (`complex`):** `claude-4.6-sonnet` (`annealing_mode: "balanced"` and `auto_depth_decay: true` step child swarms down cleanly at `depth >= 3`).
+4. **Stage 4 Critical & Native Cross-Family Verification (`critical` / verifiers):** `claude-4.6-opus-max` for critical workers; independent verifiers span distinct concrete model families (`google`, `anthropic`, `openai`, `composer`).
+
+- **Profile-Gated Catalog Isolation (`IsCursorModelCatalog`):** Catalog detection checks `ModelProfile == "cursor"` so Cursor enterprise policies restricted to `gpt-*` or `"auto"` never misclassify as OpenAI Codex.
+- **Concrete Cross-Family Pairing:** Virtual `"auto"` is excluded from `cross_family` witness pairing so Cursor's `"auto"` router never satisfies cross-family independence without a distinct concrete family. When enterprise policies restrict local vendor diversity, `require_strict_cross_family: true` routes witnesses onto verified Comlink v3 `verifier_farm` peers (`PreferredHostKind` / `RequiredHostKind`).
+
 ## Single-Call Task Declaration & Multi-Pool Spawn Example
 
 ```json

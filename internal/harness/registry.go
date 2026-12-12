@@ -26,6 +26,8 @@ func normalizeBuiltinHost(s string) (string, bool) {
 		return HostAntigravity, true
 	case HostCodex, "openai-codex":
 		return HostCodex, true
+	case HostCursor, "cursor-cli", "cursor-agent":
+		return HostCursor, true
 	default:
 		return s, false
 	}
@@ -51,8 +53,8 @@ func normalizeHostLocked(raw string) string {
 }
 
 // NormalizeHost canonicalizes a host name or known alias ("agy" -> "antigravity",
-// "openai-codex" -> "codex", "default" -> "auto", plus any alias registered via
-// RegisterAlias).
+// "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor", "default" -> "auto",
+// plus any alias registered via RegisterAlias).
 func NormalizeHost(raw string) string {
 	registryMu.RLock()
 	canonical := normalizeHostLocked(raw)
@@ -124,7 +126,7 @@ func Registered() []string {
 	return out
 }
 
-// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", or custom host)
+// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", or custom host)
 // against NECTERE_HOST and runtime environment indicators, defaulting to HostAntigravity.
 func ResolveHost(explicit string) string {
 	return resolveHostWithLookup(explicit, os.LookupEnv)
@@ -161,6 +163,19 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 		"CODEX_HOME",
 	) {
 		return HostCodex
+	}
+	if hasAnyEnv(lookup,
+		"CURSOR_AGENT",
+		"CURSOR_CLI",
+		"CURSOR_TRACE_ID",
+		"CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS",
+		"CURSOR_API_KEY",
+	) {
+		return HostCursor
+	}
+	if tp, ok := lookup("TERM_PROGRAM"); ok && strings.EqualFold(strings.TrimSpace(tp), "cursor") {
+		return HostCursor
 	}
 	return HostAntigravity
 }

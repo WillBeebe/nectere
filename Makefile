@@ -7,7 +7,7 @@ DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
-DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz)
+DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz)
 
 .PHONY: all build test test-race tidy install dist dist-all dist-darwin-arm64 dist-darwin clean
 
@@ -53,7 +53,7 @@ dist-darwin:
 dist-all:
 	rm -f "$(DIST_DIR)/SHA256SUMS"
 	set -e; for platform in $(DIST_PLATFORMS); do \
-		$(MAKE) dist dist-codex TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) dist dist-codex dist-cursor TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 	done
 	cd "$(DIST_DIR)" && \
 		if command -v sha256sum >/dev/null 2>&1; then \
@@ -163,6 +163,49 @@ install-codex:
 	rm -rf $(CODEX_PLUGIN_LINK)
 	cp -RP $(CODEX_DIST_STAGE) $(CODEX_PLUGIN_LINK)
 	@echo "Installed Codex plugin bundle: $(CODEX_PLUGIN_LINK)"
+
+CURSOR_PLUGIN_LINK ?= $(if $(CURSOR_CONFIG_DIR),$(CURSOR_CONFIG_DIR)/plugins/local/cursor-nectere,$(HOME)/.cursor/plugins/local/cursor-nectere)
+CURSOR_DIST_STAGE := $(DIST_DIR)/staging/cursor-nectere
+CURSOR_DIST_TARBALL := $(DIST_DIR)/cursor-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+
+.PHONY: cursor-agents cursor-check dist-cursor install-cursor
+
+cursor-agents:
+	GOCACHE=$(GOCACHE) go run ./cmd/cursor-gen
+
+cursor-check:
+	GOCACHE=$(GOCACHE) go run ./cmd/cursor-gen -check
+
+dist-cursor: cursor-agents
+	rm -rf $(CURSOR_DIST_STAGE) $(CURSOR_DIST_TARBALL)
+	mkdir -p $(CURSOR_DIST_STAGE)/bin
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CURSOR_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
+	chmod +x $(CURSOR_DIST_STAGE)/bin/*
+	cp cursor/.mcp.json .runtime_version README.md $(CURSOR_DIST_STAGE)/
+	cp -R cursor/.cursor-plugin cursor/hooks cursor/rules cursor/skills cursor/agents cursor/assets $(CURSOR_DIST_STAGE)/
+	mkdir -p $(CURSOR_DIST_STAGE)/docs
+	cp docs/first-swarm.md docs/CURSOR_DRIVER.md $(CURSOR_DIST_STAGE)/docs/
+	COPYFILE_DISABLE=1 tar -czf $(CURSOR_DIST_TARBALL) -C $(DIST_DIR)/staging cursor-nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Cursor plugin bundle: $(CURSOR_DIST_TARBALL)"
+
+install-cursor:
+	$(MAKE) dist-cursor TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
+	mkdir -p $(dir $(CURSOR_PLUGIN_LINK))
+	rm -rf $(CURSOR_PLUGIN_LINK)
+	cp -RP $(CURSOR_DIST_STAGE) $(CURSOR_PLUGIN_LINK)
+	@echo "Installed Cursor plugin bundle: $(CURSOR_PLUGIN_LINK)"
 
 .PHONY: validate smoke-package overlay-dev
 

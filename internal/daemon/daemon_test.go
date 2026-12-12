@@ -139,12 +139,14 @@ func runTestDaemonHelper() int {
 func clearHostEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"NECTERE_HOST", "NECTERE_DATA_DIR", "PLUGIN_DATA",
+		"NECTERE_HOST", "NECTERE_DATA_DIR", "PLUGIN_DATA", "PLUGIN_ROOT",
 		"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "ANTIGRAVITY_LS_ADDRESS",
 		"ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_SIDECAR_UI_TOKEN",
 		"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
 		"CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SANDBOX",
 		"CODEX_APP_SERVER_URL", "CODEX_CI", "CODEX_MANAGED_BY_NPM",
+		"CURSOR_AGENT", "CURSOR_CLI", "CURSOR_TRACE_ID", "CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS", "CURSOR_API_KEY", "CURSOR_PLUGIN_ROOT", "TERM_PROGRAM",
 	} {
 		t.Setenv(k, "")
 	}
@@ -649,5 +651,176 @@ func TestEnsureRunning_StaleRuntimeCrashAndSIGKILLFallback(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(staleEnvDir, "runtime.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected stale candidate runtime.json pruned, stat err=%v", err)
+	}
+}
+
+func TestResolveHostAndDataDir_Cursor(t *testing.T) {
+	clearHostEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	for _, alias := range []string{"cursor", "cursor-cli", "cursor-agent", "CURSOR"} {
+		if got := ResolveHost(alias); got != HostCursor {
+			t.Fatalf("ResolveHost(%q) = %q, want %q", alias, got, HostCursor)
+		}
+	}
+
+	// Bare TERM_PROGRAM=vscode must NOT resolve to cursor.
+	t.Setenv("TERM_PROGRAM", "vscode")
+	if got := ResolveHost("auto"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(auto) with TERM_PROGRAM=vscode = %q, want %q", got, HostAntigravity)
+	}
+	t.Setenv("TERM_PROGRAM", "cursor")
+	if got := ResolveHost("auto"); got != HostCursor {
+		t.Fatalf("ResolveHost(auto) with TERM_PROGRAM=cursor = %q, want %q", got, HostCursor)
+	}
+
+	// Cursor env vars resolve to HostCursor, while Codex and Antigravity outrank Cursor in auto mode.
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("CURSOR_AGENT", "1")
+	if got := ResolveHost("auto"); got != HostCursor {
+		t.Fatalf("ResolveHost(auto) with CURSOR_AGENT = %q, want %q", got, HostCursor)
+	}
+	wantCursorDefault := filepath.Join(home, ".cursor", "plugin_data", "cursor-nectere")
+	if got := ResolveDataDir(Options{Host: HostCursor}); got != wantCursorDefault {
+		t.Fatalf("ResolveDataDir(cursor) = %q, want %q", got, wantCursorDefault)
+	}
+
+	// RegisterHostAlias seam works with HostCursor and custom default data dir.
+	customCursorAliasDir := filepath.Join(t.TempDir(), "cursor-enterprise-data")
+	registerHostAliasForTest(t, "cursor-enterprise", HostCursor, customCursorAliasDir)
+	if got := ResolveHost("cursor-enterprise"); got != HostCursor {
+		t.Fatalf("ResolveHost(cursor-enterprise) = %q, want %q", got, HostCursor)
+	}
+	if got := ResolveDataDir(Options{Host: "cursor-enterprise"}); got != customCursorAliasDir {
+		t.Fatalf("ResolveDataDir(cursor-enterprise) = %q, want %q", got, customCursorAliasDir)
+	}
+
+	cursorCfg := filepath.Join(t.TempDir(), "cursor-config")
+	t.Setenv("CURSOR_CONFIG_DIR", cursorCfg)
+	wantCursorCfg := filepath.Join(cursorCfg, "plugin_data", "cursor-nectere")
+	if got := ResolveDataDir(Options{Host: HostCursor}); got != wantCursorCfg {
+		t.Fatalf("ResolveDataDir(cursor with CURSOR_CONFIG_DIR) = %q, want %q", got, wantCursorCfg)
+	}
+
+	// Precedence: explicit > NECTERE_HOST > Antigravity > Codex > Cursor.
+	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex"))
+	if got := ResolveHost("auto"); got != HostCodex {
+		t.Fatalf("ResolveHost(auto) with CODEX_HOME+CURSOR_AGENT = %q, want %q", got, HostCodex)
+	}
+	t.Setenv("NECTERE_HOST", "cursor")
+	if got := ResolveHost("auto"); got != HostCursor {
+		t.Fatalf("ResolveHost(auto) with NECTERE_HOST=cursor = %q, want %q", got, HostCursor)
+	}
+
+	// Plugin root marker detection for .cursor-plugin/plugin.json and CURSOR_PLUGIN_ROOT.
+	cursorPlugin := filepath.Join(t.TempDir(), "cursor-bundle")
+	if err := os.MkdirAll(filepath.Join(cursorPlugin, ".cursor-plugin"), 0o755); err != nil {
+		t.Fatalf("mkdir .cursor-plugin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cursorPlugin, ".cursor-plugin", "plugin.json"), []byte(`{"name":"cursor-nectere"}`), 0o644); err != nil {
+		t.Fatalf("write cursor plugin.json: %v", err)
+	}
+	if !hasPluginMarker(cursorPlugin) {
+		t.Fatalf("expected hasPluginMarker(%q) = true", cursorPlugin)
+	}
+	if got := inferPluginRoot(filepath.Join(cursorPlugin, "bin", "dag-runner")); got != cursorPlugin {
+		t.Fatalf("inferPluginRoot(cursor bin) = %q, want %q", got, cursorPlugin)
+	}
+	t.Setenv("CURSOR_PLUGIN_ROOT", cursorPlugin)
+	if got := inferPluginRoot(""); got != cursorPlugin {
+		t.Fatalf("inferPluginRoot with CURSOR_PLUGIN_ROOT = %q, want %q", got, cursorPlugin)
+	}
+
+	// Candidate isolation: explicit HostAntigravity skips Cursor runtime paths, and HostCursor only searches Cursor/NECTERE_DATA_DIR paths.
+	agyCfg, err := resolveConfig(Options{Host: HostAntigravity})
+	if err != nil {
+		t.Fatalf("resolveConfig(antigravity): %v", err)
+	}
+	for _, cand := range agyCfg.runtimeCandidates {
+		if strings.Contains(cand, "cursor-nectere") {
+			t.Fatalf("HostAntigravity runtime candidates leaked cursor path: %q", cand)
+		}
+	}
+	cursorResCfg, err := resolveConfig(Options{Host: HostCursor})
+	if err != nil {
+		t.Fatalf("resolveConfig(cursor): %v", err)
+	}
+	if len(cursorResCfg.runtimeCandidates) == 0 || !strings.Contains(cursorResCfg.runtimeCandidates[0], "cursor-nectere") {
+		t.Fatalf("unexpected HostCursor runtimeCandidates: %v", cursorResCfg.runtimeCandidates)
+	}
+}
+
+func TestEnsureRunning_Cursor_SanitizedEnvAndHostMismatch(t *testing.T) {
+	clearHostEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dataDir := t.TempDir()
+	envDump := filepath.Join(t.TempDir(), "cursor-child.env")
+	t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "secret-master-ui")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "secret-csrf")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
+	t.Setenv("CURSOR_CONFIG_DIR", filepath.Join(t.TempDir(), "cursor-cfg"))
+
+	opts := Options{
+		Host:           HostCursor,
+		DataDir:        dataDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    3 * time.Second,
+		HealthTimeout:  500 * time.Millisecond,
+		ExtraEnv: []string{
+			"NECTERE_DAEMON_TEST_HELPER=1",
+			"NECTERE_TEST_ENV_DUMP_FILE=" + envDump,
+		},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), opts)
+	})
+
+	ctx := context.Background()
+	rt, started, err := EnsureRunning(ctx, opts)
+	if err != nil || !started {
+		t.Fatalf("EnsureRunning(cursor): started=%v err=%v", started, err)
+	}
+	if rt.Host != HostCursor || rt.PID <= 0 || rt.Port <= 0 {
+		t.Fatalf("unexpected cursor RuntimeInfo: %+v", rt)
+	}
+
+	envBytes, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatalf("read cursor env dump: %v", err)
+	}
+	envStr := string(envBytes)
+	for _, forbidden := range []string{"ANTIGRAVITY_SIDECAR_UI_TOKEN=", "ANTIGRAVITY_CSRF_TOKEN=", "ANTIGRAVITY_LS_ADDRESS="} {
+		if strings.Contains(envStr, forbidden) {
+			t.Fatalf("cursor daemon inherited forbidden env %q", forbidden)
+		}
+	}
+	if !strings.Contains(envStr, "NECTERE_HOST=cursor") || !strings.Contains(envStr, "CURSOR_CONFIG_DIR=") {
+		t.Fatalf("cursor daemon missing expected env entries: %s", envStr)
+	}
+
+	// Host mismatch in same explicit DataDir must fail loudly for codex and antigravity.
+	for _, wrongHost := range []string{HostCodex, HostAntigravity} {
+		if _, _, err := EnsureRunning(ctx, Options{
+			Host:       wrongHost,
+			DataDir:    dataDir,
+			RunnerPath: exe,
+		}); err == nil {
+			t.Fatalf("expected host mismatch error when starting %s in active cursor DataDir", wrongHost)
+		}
+	}
+
+	st, err := Status(ctx, opts)
+	if err != nil || !st.Running || !st.Healthy || st.Host != HostCursor {
+		t.Fatalf("unexpected cursor Status: st=%+v err=%v", st, err)
+	}
+
+	stopped, err := Stop(ctx, opts)
+	if err != nil || !stopped {
+		t.Fatalf("Stop(cursor): stopped=%v err=%v", stopped, err)
 	}
 }

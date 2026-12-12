@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +78,13 @@ func clearHostEnv(t *testing.T) {
 		"CODEX_CI",
 		"CODEX_MANAGED_BY_NPM",
 		"CODEX_HOME",
+		"CURSOR_AGENT",
+		"CURSOR_CLI",
+		"CURSOR_TRACE_ID",
+		"CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS",
+		"CURSOR_API_KEY",
+		"TERM_PROGRAM",
 	} {
 		t.Setenv(k, "")
 	}
@@ -91,6 +101,9 @@ func TestNormalizeHost(t *testing.T) {
 		"AGY":           HostAntigravity,
 		"codex":         HostCodex,
 		"OpenAI-Codex":  HostCodex,
+		"cursor":        HostCursor,
+		"Cursor-CLI":    HostCursor,
+		"cursor-agent":  HostCursor,
 		" CustomHost ":  "customhost",
 	}
 	for in, want := range cases {
@@ -217,6 +230,58 @@ func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 	// Explicit requested host overrides NECTERE_HOST.
 	if got := ResolveHost("antigravity"); got != HostAntigravity {
 		t.Fatalf("ResolveHost(antigravity) = %q, want %q", got, HostAntigravity)
+	}
+	if got := ResolveHost("cursor-agent"); got != HostCursor {
+		t.Fatalf("ResolveHost(cursor-agent) = %q, want %q", got, HostCursor)
+	}
+}
+
+func TestResolveHost_CursorPrecedenceAndVSCodeExclusion(t *testing.T) {
+	// Bare TERM_PROGRAM=vscode must not trigger Cursor detection.
+	clearHostEnv(t)
+	t.Setenv("TERM_PROGRAM", "vscode")
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost with TERM_PROGRAM=vscode = %q, want %q", got, HostAntigravity)
+	}
+
+	// TERM_PROGRAM=cursor triggers HostCursor.
+	t.Setenv("TERM_PROGRAM", "Cursor")
+	if got := ResolveHost(HostAuto); got != HostCursor {
+		t.Fatalf("ResolveHost with TERM_PROGRAM=Cursor = %q, want %q", got, HostCursor)
+	}
+
+	// Each Cursor env marker detects HostCursor cleanly.
+	for _, k := range []string{
+		"CURSOR_AGENT",
+		"CURSOR_CLI",
+		"CURSOR_TRACE_ID",
+		"CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS",
+		"CURSOR_API_KEY",
+	} {
+		clearHostEnv(t)
+		t.Setenv(k, "val")
+		if got := ResolveHost(""); got != HostCursor {
+			t.Fatalf("ResolveHost with %s = %q, want %q", k, got, HostCursor)
+		}
+	}
+
+	// Precedence: Antigravity > Codex > Cursor.
+	clearHostEnv(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	t.Setenv("CODEX_THREAD_ID", "thr-1")
+	if got := ResolveHost(HostAuto); got != HostCodex {
+		t.Fatalf("ResolveHost(Codex+Cursor) = %q, want %q", got, HostCodex)
+	}
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost(Antigravity+Codex+Cursor) = %q, want %q", got, HostAntigravity)
+	}
+
+	// RegisterAlias seam works with HostCursor as canonical target too.
+	registerAliasForTest(t, "cursor-enterprise", HostCursor)
+	if got := NormalizeHost("CURSOR-ENTERPRISE"); got != HostCursor {
+		t.Fatalf("NormalizeHost(cursor-enterprise) = %q, want %q", got, HostCursor)
 	}
 }
 
@@ -368,12 +433,13 @@ func TestParseTranscriptJSONL(t *testing.T) {
 		fmt.Sprintf(`{"type":"response_item","timestamp":"2026-12-12T01:00:02Z","payload":{"id":"msg-3","type":"message","role":"assistant","content":[{"type":"output_text","text":%q}]}}`, longText),
 		`{"type":"function_call","call_id":"call_9","name":"bash","status":"completed","output":"ok"}`,
 		`{"step":5,"type":"CORTEX_STEP_TYPE_ERROR_MESSAGE","errorMessage":{"error":{"userErrorMessage":"boom"}}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"cursor jsonl reply"}]}}`,
 		`not valid json line`,
 	}, "\n") + "\n"
 
 	items := ParseTranscriptJSONL([]byte(raw))
-	if len(items) != 6 {
-		t.Fatalf("len(items) = %d, want 6", len(items))
+	if len(items) != 7 {
+		t.Fatalf("len(items) = %d, want 7", len(items))
 	}
 	if items[0].ID != "step-1" || items[0].Role != "user" || items[0].Text != "hello world" || items[0].Status != "DONE" || items[0].Timestamp != "2026-12-12T01:00:00Z" {
 		t.Fatalf("item[0] = %+v", items[0])
@@ -390,7 +456,159 @@ func TestParseTranscriptJSONL(t *testing.T) {
 	if items[4].Role != "system" || items[4].Text != "boom" {
 		t.Fatalf("item[4] = %+v", items[4])
 	}
-	if items[5].Kind != "raw" || items[5].Text != "not valid json line" {
+	if items[5].Role != "assistant" || items[5].Text != "cursor jsonl reply" {
 		t.Fatalf("item[5] = %+v", items[5])
+	}
+	if items[6].Kind != "raw" || items[6].Text != "not valid json line" {
+		t.Fatalf("item[6] = %+v", items[6])
+	}
+}
+
+func TestReadTranscriptTailFile_ReverseScanAndBoundedRing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+	var b strings.Builder
+	// Exceed 64 KiB chunk boundary so reverse tail-scan crosses multiple chunks.
+	pad := strings.Repeat("x", 10*1024)
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&b, `{"step":%d,"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","plannerResponse":{"response":"msg-%02d-%s"}}`+"\n", i, i, pad)
+	}
+	b.WriteString("\n  \n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tail, err := ReadTranscriptTailFile(f, info.Size(), 128<<20, 3)
+	if err != nil {
+		t.Fatalf("ReadTranscriptTailFile: %v", err)
+	}
+	if len(tail) != 3 {
+		t.Fatalf("len(tail) = %d, want 3", len(tail))
+	}
+	for idx, wantID := range []string{"step-10", "step-11", "step-12"} {
+		if tail[idx].ID != wantID {
+			t.Fatalf("tail[%d].ID = %q, want %q", idx, tail[idx].ID, wantID)
+		}
+	}
+
+	ring := ParseTranscriptReader(strings.NewReader(b.String()), 128<<20, 3)
+	if len(ring) != 3 || ring[0].ID != "step-10" || ring[2].ID != "step-12" {
+		t.Fatalf("ParseTranscriptReader ring = %+v", ring)
+	}
+}
+
+func TestReadTranscriptTailFile_LongSingleLineLinearAllocs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "long_line.jsonl")
+
+	const payloadLen = 4 << 20 // 4 MiB single line (~64 chunks of 64 KiB)
+	payload := strings.Repeat("a", payloadLen)
+	line := `{"step":42,"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","plannerResponse":{"response":"` + payload + `"}}` + "\n"
+	if err := os.WriteFile(path, []byte("{\"step\":1,\"text\":\"prefix\"}\n"+line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm up once, then measure TotalAlloc delta for reading the 4 MiB line.
+	// Quadratic O(L^2/64KiB) allocates ~135+ MiB for L=4 MiB; O(L) allocates < 40 MiB.
+	if _, err := ReadTranscriptTailFile(f, info.Size(), 128<<20, 1); err != nil {
+		t.Fatalf("warmup ReadTranscriptTailFile: %v", err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := ReadTranscriptTailFile(f, info.Size(), 128<<20, 1)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("ReadTranscriptTailFile: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "step-42" || len(got[0].Text) != payloadLen {
+		t.Fatalf("unexpected tail item: len=%d id=%q textLen=%d", len(got), got[0].ID, len(got[0].Text))
+	}
+	allocBytes := after.TotalAlloc - before.TotalAlloc
+	const maxLinearBytes = 40 << 20 // 10x payloadLen ceiling (quadratic is ~135 MiB+)
+	if allocBytes > maxLinearBytes {
+		t.Fatalf("ReadTranscriptTailFile allocated %d bytes for %d-byte single line (want <= %d bytes O(L))", allocBytes, payloadLen, maxLinearBytes)
+	}
+}
+
+func TestReadTranscriptTailFile_RawLineIDStableAcrossAppends(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "raw_lines.jsonl")
+	initial := "raw-line-0\nraw-line-1\nraw-line-2\nraw-line-3\n"
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	readTail := func(limit int) []TranscriptItem {
+		t.Helper()
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := ReadTranscriptTailFile(f, info.Size(), 128<<20, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+
+	// Partial tail scan (limit=2 out of 4) uses stable byte-offset IDs.
+	t1 := readTail(2)
+	if len(t1) != 2 || t1[0].Text != "raw-line-2" || t1[1].Text != "raw-line-3" {
+		t.Fatalf("t1 = %+v", t1)
+	}
+	idLine3Before := t1[1].ID
+	if !strings.HasPrefix(idLine3Before, "line-off-") {
+		t.Fatalf("expected byte-offset raw ID on partial tail scan, got %q", idLine3Before)
+	}
+
+	// Append a new line and re-read tail(2); raw-line-3's ID must remain unchanged.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("raw-line-4\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	t2 := readTail(2)
+	if len(t2) != 2 || t2[0].Text != "raw-line-3" || t2[1].Text != "raw-line-4" {
+		t.Fatalf("t2 = %+v", t2)
+	}
+	if t2[0].ID != idLine3Before {
+		t.Fatalf("raw-line-3 ID shifted across append: before=%q after=%q", idLine3Before, t2[0].ID)
+	}
+
+	// Full scan from BOF (limit >= total lines) preserves 0-based "line-<i>" IDs.
+	full := readTail(10)
+	if len(full) != 5 || full[0].ID != "line-0" || full[4].ID != "line-4" {
+		t.Fatalf("full BOF scan raw IDs mismatch: %+v", full)
 	}
 }

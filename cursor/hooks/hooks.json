@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "hooks": {
+    "afterFileEdit": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor afterFileEdit",
+        "timeout": 3
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor beforeMCPExecution",
+        "matcher": ".*nectere.*|.*nex_.*",
+        "timeout": 5
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor beforeSubmitPrompt",
+        "timeout": 5
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor postToolUse",
+        "matcher": "Write|Edit|StrReplace|MultiEdit|Delete|Shell|Bash|apply_patch|MCP:.*|.*nectere.*|.*nex_.*",
+        "timeout": 3
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor postToolUseFailure",
+        "matcher": "MCP:.*|.*nectere.*|.*nex_.*",
+        "timeout": 3
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor preToolUse",
+        "timeout": 5
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor sessionStart",
+        "timeout": 5
+      }
+    ],
+    "stop": [
+      {
+        "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor stop",
+        "timeout": 5
+      }
+    ]
+  }
+}
