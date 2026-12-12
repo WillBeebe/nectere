@@ -155,8 +155,8 @@ func TestResolveHostAndDataDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	if got := ResolveHost(""); got != HostJetski {
-		t.Fatalf("ResolveHost('') = %q, want %q", got, HostJetski)
+	if got := ResolveHost(""); got != HostAntigravity {
+		t.Fatalf("ResolveHost('') = %q, want %q", got, HostAntigravity)
 	}
 	if got := ResolveHost("codex"); got != HostCodex {
 		t.Fatalf("ResolveHost('codex') = %q, want %q", got, HostCodex)
@@ -185,8 +185,8 @@ func TestResolveHostAndDataDir(t *testing.T) {
 	}
 
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:4444")
-	if got := ResolveHost("auto"); got != HostJetski {
-		t.Fatalf("ResolveHost('auto') with Jetski LS = %q, want %q", got, HostJetski)
+	if got := ResolveHost("auto"); got != HostAntigravity {
+		t.Fatalf("ResolveHost('auto') with Antigravity LS = %q, want %q", got, HostAntigravity)
 	}
 
 	if _, err := resolveConfig(Options{Host: "unknown-host"}); err == nil {
@@ -304,11 +304,11 @@ func TestEnsureRunning_Status_Stop_And_Setsid_LogRedirection(t *testing.T) {
 
 	// Host mismatch in same explicit DataDir must fail loudly.
 	if _, _, err := EnsureRunning(ctx, Options{
-		Host:       HostJetski,
+		Host:       HostAntigravity,
 		DataDir:    dataDir,
 		RunnerPath: exe,
 	}); err == nil {
-		t.Fatal("expected host mismatch error when starting jetski in active codex DataDir")
+		t.Fatal("expected host mismatch error when starting antigravity in active codex DataDir")
 	}
 
 	stopped, err := Stop(ctx, opts)

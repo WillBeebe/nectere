@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
@@ -72,7 +73,7 @@ func (m *mockCodexDriverLS) GetTranscript(_ context.Context, convID string) (*mo
 	return nil, errors.New("thread not found: " + convID)
 }
 
-func TestDriverAndTranscriptRoutes_FallbackJetski(t *testing.T) {
+func TestDriverAndTranscriptRoutes_FallbackAntigravity(t *testing.T) {
 	trajErr := false
 	ls := &convMetaMockLS{
 		getTraj: func(_ context.Context, cid string) (*lsclient.TrajectorySnapshot, error) {
@@ -112,7 +113,7 @@ func TestDriverAndTranscriptRoutes_FallbackJetski(t *testing.T) {
 	})
 	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
 		Title:             "Transcript Fallback Swarm",
-		GoalPurpose:       "Verify Jetski fallback transcript route",
+		GoalPurpose:       "Verify Antigravity fallback transcript route",
 		CoordinatorConvID: "conv-fb-coord",
 	})
 	ts := mustLiveServer(t, h.Handler)
@@ -122,13 +123,13 @@ func TestDriverAndTranscriptRoutes_FallbackJetski(t *testing.T) {
 
 	var dm driverMeta
 	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/driver", nil, &dm)
-	if dm.Name != "jetski" || !dm.Connected || !dm.Capabilities.SupportsAuxPane || !dm.Capabilities.SupportsStreamableHTTPMCP {
+	if dm.Name != activeconv.AntigravityHostID || dm.DisplayName != "Antigravity" || dm.Capabilities.ModelProfile != activeconv.AntigravityHostID || !dm.Connected || !dm.Capabilities.SupportsAuxPane || !dm.Capabilities.SupportsStreamableHTTPMCP {
 		t.Fatalf("unexpected fallback driver meta: %+v", dm)
 	}
 
 	var tr transcriptPayload
 	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/conv-fb-coord", nil, &tr)
-	if tr.ConversationID != "conv-fb-coord" || tr.Driver != "jetski" || !strings.Contains(tr.Title, "@coordinator") || len(tr.Items) != 3 {
+	if tr.ConversationID != "conv-fb-coord" || tr.Driver != activeconv.AntigravityHostID || !strings.Contains(tr.Title, "@coordinator") || len(tr.Items) != 3 {
 		t.Fatalf("unexpected fallback transcript: %+v", tr)
 	}
 	if tr.Items[0].Status != "waiting" || tr.Items[1].Text != "Patched mcp_http.go cleanly." || tr.Items[2].Role != "system" {
@@ -152,15 +153,15 @@ func TestDriverAndTranscriptRoutes_FallbackJetski(t *testing.T) {
 	}
 	liveCheck(t, h, ts.URL, http.MethodGet, "/api/transcripts/conv-missing", nil, http.StatusNotFound)
 
-	// Nil LS returns offline jetski driver and 503 on transcript fetch.
+	// Nil LS returns offline antigravity driver and 503 on transcript fetch.
 	nilSrv := New(Config{PluginRoot: h.PluginRoot, DataDir: h.DataDir, Token: h.Token, LS: nil})
 	defer nilSrv.Close()
 	nilSrv.RegisterDriverAndMCPRoutes(nilSrv.mux)
 	nilTS := mustLiveServer(t, nilSrv.Handler())
 	var offMeta driverMeta
 	mustLiveOK(t, h, nilTS.URL, http.MethodGet, "/api/driver", nil, &offMeta)
-	if offMeta.Name != "jetski" || offMeta.Connected {
-		t.Fatalf("expected offline jetski meta, got %+v", offMeta)
+	if offMeta.Name != activeconv.AntigravityHostID || offMeta.Connected {
+		t.Fatalf("expected offline antigravity meta, got %+v", offMeta)
 	}
 	liveCheck(t, h, nilTS.URL, http.MethodGet, "/api/transcripts/conv-1", nil, http.StatusServiceUnavailable)
 	_ = snap
@@ -235,7 +236,7 @@ func TestDriverAndTranscriptRoutes_StructuralDriverProvider(t *testing.T) {
 	assertContainsAll(t, "driver json", string(rawMeta), `"supports_aux_pane":false`, `"supports_streamable_http_mcp":true`, `"supports_transcript_read":true`, `"model_profile":"codex"`)
 }
 
-func TestTranscriptViewerJS_StandaloneBrowserAndJetskiHost(t *testing.T) {
+func TestTranscriptViewerJS_StandaloneBrowserAndAntigravityHost(t *testing.T) {
 	prelude := jsDOMShim + `
 const domById = {};
 const appendedStyles = [];
@@ -323,11 +324,11 @@ globalThis.fetch = (url, opts) => {
       json: async () => ({
         conversation_id: 'thr-codex-9',
         driver: 'codex',
-        title: 'Worker <script>alert(1)</script> /home/alice/repo/a.go',
+        title: 'Worker <script>alert(1)</script> /home/user/repo/a.go',
         status: 'running',
         updated_at: '2026-12-12T02:45:00Z',
         items: [
-          { id: '1', role: 'user', kind: 'userMessage', text: 'Check /home/alice/repo/secret.go' },
+          { id: '1', role: 'user', kind: 'userMessage', text: 'Check /home/user/repo/secret.go' },
           { id: '2', role: 'tool', kind: 'mcpToolCall', tool_name: 'nex_work_report', status: 'completed', text: '<b>ok</b>' },
         ],
       }),
@@ -352,11 +353,11 @@ runPromise((async () => {
   assert(dlg && dlg.open === true, 'standalone openConversation opened transcript dialog');
   assert(appendedStyles.length === 1 && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.\d+)?px/i.test(appendedStyles[0].textContent), 'injected styles respect >=12px font size');
   assert(domById['tx-viewer-title'].textContent.includes('<script>alert(1)</script>') === true, 'textContent safely stores title (got: ' + domById['tx-viewer-title'].textContent + ', body: ' + domById['tx-viewer-body'].innerHTML + ')');
-  assert(domById['tx-viewer-pills'].innerHTML.includes('codex') && domById['tx-viewer-pills'].innerHTML.includes('running'), 'pills render driver and status');
+  assert(domById['tx-viewer-pills'].innerHTML.includes('OpenAI Codex') && domById['tx-viewer-pills'].innerHTML.includes('running'), 'pills render the driver display name and status');
   const bodyMarkup = domById['tx-viewer-body'].innerHTML;
   assert(bodyMarkup.includes('nex_work_report'), 'transcript body renders tool_name');
   assert(!bodyMarkup.includes('<b>ok</b>') && bodyMarkup.includes('&lt;b&gt;ok&lt;/b&gt;'), 'transcript body HTML-escapes item text');
-  assert(!bodyMarkup.includes('/home/alice/repo/secret.go') && bodyMarkup.includes('secret.go'), 'transcript body redacts local home path');
+  assert(!bodyMarkup.includes('/home/user/repo/secret.go') && bodyMarkup.includes('secret.go'), 'transcript body redacts local home path');
 
   // Copy button writes formatted transcript to clipboard.
   domById['btn-tx-copy'].dispatchClick();
@@ -367,10 +368,10 @@ runPromise((async () => {
   domById['btn-tx-close'].dispatchClick();
   assert(dlg.open === false && clearedTimers.length >= 1, 'closing transcript viewer clears timer');
 
-  // 2. Inside Jetski host (window.sidecar.ui.toggleConversation present): delegates natively unless forceViewer=true.
+  // 2. Inside Antigravity host (window.sidecar.ui.toggleConversation present): delegates natively unless forceViewer=true.
   window.sidecar = { ui: { toggleConversation: (cid, opts) => hostToggleCalls.push({ cid, opts }) } };
-  N.api.openConversation('conv-jetski-1');
-  assert(hostToggleCalls.length === 1 && hostToggleCalls[0].cid === 'conv-jetski-1' && dlg.open === false, 'Jetski host delegates to toggleConversation');
+  N.api.openConversation('conv-antigravity-1');
+  assert(hostToggleCalls.length === 1 && hostToggleCalls[0].cid === 'conv-antigravity-1' && dlg.open === false, 'Antigravity host delegates to toggleConversation');
 
   N.api.openConversation('thr-codex-9', { forceViewer: true });
   for (let i = 0; i < 8; i += 1) await Promise.resolve();

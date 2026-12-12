@@ -228,7 +228,10 @@
     const copyBtn = document.getElementById('btn-tx-copy');
 
     const convId = tr?.conversation_id || txState.convId;
-    const driverName = tr?.driver || txState.driver?.name || 'driver';
+    const driver = txState.driver;
+    const driverName = tr?.driver && tr.driver !== driver?.name
+      ? tr.driver
+      : driver?.display_name || driver?.name || 'driver';
     const titleText = tr?.title ? safeRedact(tr.title) : safeRedact(convId);
     if (titleEl) {
       titleEl.textContent = titleText || 'Conversation Transcript';

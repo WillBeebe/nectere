@@ -1,6 +1,6 @@
 # Nectere Multi-Host Driver Architecture & OpenAI Codex Plugin Guide
 
-Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across both **Antigravity / Jetski** (`HostJetski`) and **OpenAI Codex CLI / Desktop** (`HostCodex`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, a standalone browser dashboard and transcript viewer, dual-format lifecycle hooks (`cmd/nectere-hook`), host-aware model/tier routing, cross-family / Comlink federation interop, and an **Agent Plugins 1.0.0** bundle under `codex/`.
+Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across both **Antigravity** (`HostAntigravity`) and **OpenAI Codex CLI / Desktop** (`HostCodex`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, a standalone browser dashboard and transcript viewer, dual-format lifecycle hooks (`cmd/nectere-hook`), host-aware model/tier routing, cross-family / Comlink federation interop, and an **Agent Plugins 1.0.0** bundle under `codex/`.
 
 ---
 
@@ -15,9 +15,9 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
   - `Config` configures `Host`, `PluginRoot`, `DataDir`, `AgentsDir`, `CodexBin`, `ApprovalPolicy`, `MCPURL`, `CodexArgs`, `ExtraEnv`, `AgentPromptResolver`, `LSClient`, and `AuthToken`.
 - **Host Resolution (`internal/harness/registry.go`):**
   - `Register(name, factory)`, `Registered()`, `ResolveHost(explicit)`, and `Open(ctx, cfg)`.
-  - `NormalizeHost` maps `"antigravity"` / `"agy"` -> `"jetski"` (`HostJetski`), `"openai-codex"` -> `"codex"` (`HostCodex`), and `""` / `"default"` -> `"auto"` (`HostAuto`).
-  - `ResolveHost` checks explicit overrides, then `NECTERE_HOST`, then Jetski environment markers (`ANTIGRAVITY_*`, `JETSKI_*`), then Codex environment markers (`CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CODEX_APP_SERVER_URL`, `CODEX_CI`, `CODEX_MANAGED_BY_NPM`, `CODEX_HOME`), defaulting to `jetski`.
-- **Antigravity / Jetski Driver (`internal/harness/jetski`):**
+  - `NormalizeHost` maps `"antigravity"` / `"agy"` to the stable `HostAntigravity` wire ID, `"openai-codex"` -> `"codex"` (`HostCodex`), and `""` / `"default"` -> `"auto"` (`HostAuto`).
+  - `ResolveHost` checks explicit overrides, then `NECTERE_HOST`, then Antigravity environment markers (such as `ANTIGRAVITY_LS_ADDRESS`), then Codex environment markers (`CODEX_THREAD_ID`, `CODEX_SANDBOX`, `CODEX_APP_SERVER_URL`, `CODEX_CI`, `CODEX_MANAGED_BY_NPM`, `CODEX_HOME`), defaulting to Antigravity.
+- **Antigravity Driver (`internal/harness/antigravity`):**
   - Wraps `*lsclient.Client` (nil-safe degraded offline mode) and preserves optional Language Server interfaces (`TokenUsageProvider`, `FreshTrajectoriesProvider`, `ModelsCacheInvalidator`, `RateLimitHookSetter`, `ModelStatusProvider`).
 
 ---
@@ -45,14 +45,14 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 - **Lifecycle API (`internal/daemon`):** `EnsureRunning(ctx, opts)`, `Status(ctx, opts)`, `Stop(ctx, opts)`, `DashboardURL(rt, swarmID)`, `ResolveHost(explicit)`, `ResolveDataDir(opts)`.
 - **CLI Commands (`cmd/dag-ctl/daemon.go`):**
   ```bash
-  dag-ctl daemon start  [--host auto|jetski|codex] [--data-dir DIR] [--port N] [--timeout 15s] [--json]
-  dag-ctl daemon ensure [--host auto|jetski|codex] [--json]   # alias for start
-  dag-ctl daemon status [--host auto|jetski|codex] [--swarm ID] [--json]
-  dag-ctl daemon stop   [--host auto|jetski|codex] [--timeout 5s] [--json]
-  dag-ctl daemon url    [--host auto|jetski|codex] [--ensure] [--swarm ID] [--json]
+  dag-ctl daemon start  [--host auto|antigravity|codex] [--data-dir DIR] [--port N] [--timeout 15s] [--json]
+  dag-ctl daemon ensure [--host auto|antigravity|codex] [--json]   # alias for start
+  dag-ctl daemon status [--host auto|antigravity|codex] [--swarm ID] [--json]
+  dag-ctl daemon stop   [--host auto|antigravity|codex] [--timeout 5s] [--json]
+  dag-ctl daemon url    [--host auto|antigravity|codex] [--ensure] [--swarm ID] [--json]
   ```
 - **Data & Runtime Discovery (`internal/activeconv/meta.go`):**
-  - `RuntimeInfo` records `Host string` (`"codex"` or `"jetski"`) alongside `Port`, `Token`, `HMACKey`, and `PID`.
+  - `RuntimeInfo` records `Host string` (the stable driver ID) alongside `Port`, `Token`, `HMACKey`, and `PID`.
   - Codex state defaults to `DefaultCodexDataDir(home)` (`~/.codex/plugin_data/codex-nectere`) or `$CODEX_HOME/plugin_data/codex-nectere`, overridden by `NECTERE_DATA_DIR`, `NECTERE_RUNTIME_FILE`, or `ANTIGRAVITY_DAG_RUNTIME_FILE`.
   - When `codex/.mcp.json` launches `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1`, `nectere-mcp` automatically ensures the daemon is running before bridging tool calls.
 
@@ -69,16 +69,16 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 
 ### Dual-Format Lifecycle Hooks (`cmd/nectere-hook/codex.go`)
 ```bash
-./bin/nectere-hook [--format=auto|jetski|codex] <session-start|user-prompt-submit|pre-invocation|pre-tool-use|post-tool-use|stop>
+./bin/nectere-hook [--format=auto|antigravity|codex] <session-start|user-prompt-submit|pre-invocation|pre-tool-use|post-tool-use|stop>
 ```
-- `--format=auto` (default, or `NECTERE_HOOK_FORMAT`) inspects JSON stdin for Codex snake_case keys (`session_id`, `hook_event_name`, `tool_name`, `tool_input`, `tool_use_id`, `tool_response`, `transcript_path`, `stop_hook_active`, `cwd`) vs. Jetski camelCase keys.
+- `--format=auto` (default, or `NECTERE_HOOK_FORMAT`) inspects JSON stdin for Codex snake_case keys (`session_id`, `hook_event_name`, `tool_name`, `tool_input`, `tool_use_id`, `tool_response`, `transcript_path`, `stop_hook_active`, `cwd`) vs. Antigravity camelCase keys.
 - Codex mode always exits `0`: `{}` on `<5ms` O(1) fast-path skip, `hookSpecificOutput` (`additionalContext` on `SessionStart`/`UserPromptSubmit`/`PostToolUse`; `permissionDecision: "allow"` + `updatedInput` merging `tool_input` + `_caller_*` on `PreToolUse`), and `{"decision": "block", "reason": "..."}` on `Stop` when leases or unvoted Accords remain open.
 
 ---
 
 ## 5. Driver Inspection & Browser Transcript Viewer
 
-- **`GET /api/driver` (`internal/server/transcript_routes.go`):** Returns JSON matching `harness.Meta` (active driver name, connection state, and `Capabilities` via `DriverMeta()` with `jetski` fallback).
+- **`GET /api/driver` (`internal/server/transcript_routes.go`):** Returns JSON matching `harness.Meta` (active driver name, connection state, and `Capabilities` via `DriverMeta()` with Antigravity metadata as the fallback).
 - **`GET /api/transcripts/{conv_id}` (`?limit=N`):** Returns normalized `harness.Transcript` entries (`conversation_id`, `driver`, `title`, `status`, `items[]`) via `TranscriptProvider.GetTranscript` or `GetCascadeTrajectory` / `GetAllCascadeTrajectories` fallback.
 - **Standalone Browser Dashboard (`dag-ctl daemon url`):**
   - URL format: `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`.
@@ -93,9 +93,9 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 - **Tier & Checkpoint Mapping:** `DefaultCodexEscalationLadder` (`gpt-5.1-codex-mini`, `gpt-5.2-codex`, `gpt-5.3-codex`, `gpt-5.4`), `InferCodexModelRank`, `InferCodexCheckpoint`, and `CodexModelRoleTag` map `trivial` / `standard` / `complex` / `critical` tiers onto Codex models, matching `codex/agents/*.toml` `model_reasoning_effort` (`low`, `medium`, `high`, `xhigh`) and `sandbox_mode` (`read-only` vs. `workspace-write`).
 
 ### Cross-Family Verification & Comlink v3 Mesh Interop
-- **True Cross-Family via Comlink v3 (`comlink-agreement-v3`):** When a Codex coordinator connects to Comlink mesh peers (`nex_federation_peers`, `comlink_peer: "auto"`), `default_witness_strategy: "cross_family"` dispatches independent `verifier_farm` reviews across Jetski/Antigravity (Google/Anthropic) peers while keeping `workers ∩ (reviewers ∪ deciders) = ∅`, `CausalSoDGraph` fork-taint closure, and `ExecutionAttestation` (`provider_family`, `model_id`, `cost_tier`) intact.
+- **True Cross-Family via Comlink v3 (`comlink-agreement-v3`):** When a Codex coordinator connects to Comlink mesh peers (`nex_federation_peers`, `comlink_peer: "auto"`), `default_witness_strategy: "cross_family"` dispatches independent `verifier_farm` reviews across Antigravity (Google/Anthropic) peers while keeping `workers ∩ (reviewers ∪ deciders) = ∅`, `CausalSoDGraph` fork-taint closure, and `ExecutionAttestation` (`provider_family`, `model_id`, `cost_tier`) intact.
 - **Standalone Codex Distinct-Checkpoint Fallback:** When running Codex standalone without external Anthropic/Google peers (`3p` unavailable), `InferCodexCheckpoint` selects a verifier checkpoint distinct from the task's worker model (e.g. `gpt-5.3-codex` / `o3` vs. `gpt-5.2-codex` / `gpt-5.4`) unless `require_strict_cross_family: true` is set on `nex_swarm_init` (which fails closed until a cross-family Comlink peer is online).
-- **Mixed-Host Peer Workspace Bus (`nex_workspace`):** Codex and Jetski sessions operating on the same repository (or symmetric remote checkouts matched by `repo_fingerprint`) coordinate soft claims, dirty files, and handoffs through `nex_workspace`.
+- **Mixed-Host Peer Workspace Bus (`nex_workspace`):** Codex and Antigravity sessions operating on the same repository (or symmetric remote checkouts matched by `repo_fingerprint`) coordinate soft claims, dirty files, and handoffs through `nex_workspace`.
 
 ---
 

@@ -224,3 +224,18 @@ func TestDaemonCLI_LifecycleAndFlags(t *testing.T) {
 		t.Fatalf("expected stopped=false on idempotent stop, got err=%v out=%s", err, stopAgainBuf.String())
 	}
 }
+
+func TestDaemonStatusUsesPublicHostNameAndStableJSONID(t *testing.T) {
+	args := []string{"status", "--host", daemon.HostAntigravity, "--data-dir", t.TempDir()}
+	var plain, raw bytes.Buffer
+	if err := runDaemon(args, &plain); err != nil || !strings.Contains(plain.String(), "host=antigravity,") {
+		t.Fatalf("daemon status: %q, %v", plain.String(), err)
+	}
+	if err := runDaemon(append(args, "--json"), &raw); err != nil {
+		t.Fatal(err)
+	}
+	var report daemon.StatusReport
+	if err := json.Unmarshal(raw.Bytes(), &report); err != nil || report.Host != daemon.HostAntigravity {
+		t.Fatalf("daemon status JSON: %s, %v", raw.Bytes(), err)
+	}
+}

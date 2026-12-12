@@ -1,8 +1,8 @@
-// Package jetski implements the Antigravity/Jetski host Driver for
+// Package antigravity implements the Antigravity host Driver for
 // internal/harness by wrapping *lsclient.Client safely (including nil offline
 // mode), forwarding all optional lsclient interfaces, and self-registering
-// "jetski" at package init time.
-package jetski
+// under harness.HostAntigravity at package init time.
+package antigravity
 
 import (
 	"bytes"
@@ -29,10 +29,10 @@ const (
 
 var (
 	// ErrOffline is returned when an RPC method is invoked on an offline
-	// Jetski driver (nil *lsclient.Client or nil *Driver).
-	ErrOffline = fmt.Errorf("jetski: %w", harness.ErrOffline)
+	// Antigravity driver (nil *lsclient.Client or nil *Driver).
+	ErrOffline = fmt.Errorf("antigravity: %w", harness.ErrOffline)
 	// ErrClosed is returned when a method is invoked after Driver.Close.
-	ErrClosed = fmt.Errorf("jetski: %w", harness.ErrClosed)
+	ErrClosed = fmt.Errorf("antigravity: %w", harness.ErrClosed)
 )
 
 // Compile-time assertions guaranteeing full Driver, TranscriptProvider,
@@ -49,13 +49,13 @@ var (
 )
 
 func init() {
-	harness.Register(harness.HostJetski, Open)
+	harness.Register(harness.HostAntigravity, Open)
 }
 
-// Option customizes a Jetski Driver constructed via New.
+// Option customizes a Antigravity Driver constructed via New.
 type Option func(*Driver)
 
-// WithBrainDir overrides the Antigravity/Jetski brain directory used by
+// WithBrainDir overrides the Antigravity brain directory used by
 // GetTranscript.
 func WithBrainDir(dir string) Option {
 	return func(d *Driver) {
@@ -104,7 +104,7 @@ type Driver struct {
 	closed        atomic.Bool
 }
 
-// New constructs a Jetski Driver wrapping client. Passing a nil *lsclient.Client
+// New constructs a Antigravity Driver wrapping client. Passing a nil *lsclient.Client
 // creates a safe degraded offline driver whose RPC methods return ErrOffline.
 func New(client *lsclient.Client, opts ...Option) *Driver {
 	d := &Driver{client: client}
@@ -116,7 +116,7 @@ func New(client *lsclient.Client, opts ...Option) *Driver {
 	return d
 }
 
-// Open constructs a Jetski Driver from cfg, resolving *lsclient.Client from
+// Open constructs a Antigravity Driver from cfg, resolving *lsclient.Client from
 // cfg.LSClient, cfg.Options, cfg.Endpoint+cfg.AuthToken, or
 // ANTIGRAVITY_LS_ADDRESS+ANTIGRAVITY_CSRF_TOKEN. When credentials are absent and
 // cfg.RequireOnline is false, Open returns a nil-wrapped degraded offline driver.
@@ -165,7 +165,7 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	}
 
 	if (addr != "" || csrf != "") || cfg.RequireOnline {
-		return nil, errors.New("jetski: ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN (or Config.LSClient) must both be set")
+		return nil, errors.New("antigravity: ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN (or Config.LSClient) must both be set")
 	}
 
 	return New(nil, opts...), nil
@@ -179,11 +179,11 @@ func (d *Driver) Client() *lsclient.Client {
 	return d.client
 }
 
-// DriverMeta returns runtime metadata and supported capabilities for the Jetski driver.
+// DriverMeta returns runtime metadata and supported capabilities for the Antigravity driver.
 func (d *Driver) DriverMeta() harness.Meta {
 	meta := harness.Meta{
-		Name:        harness.HostJetski,
-		DisplayName: "Antigravity / Jetski",
+		Name:        harness.HostAntigravity,
+		DisplayName: "Antigravity",
 		Connected:   false,
 		Capabilities: harness.Capabilities{
 			SupportsAuxPane:           true,
@@ -192,7 +192,7 @@ func (d *Driver) DriverMeta() harness.Meta {
 			SupportsThreadFork:        true,
 			SupportsTranscriptRead:    true,
 			CrossFamilyNative:         true,
-			ModelProfile:              harness.HostJetski,
+			ModelProfile:              harness.HostAntigravity,
 		},
 	}
 	if d == nil {
@@ -387,10 +387,10 @@ func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*har
 	}
 	convID := strings.TrimSpace(conversationID)
 	if convID == "" {
-		return nil, errors.New("jetski: conversation_id is required")
+		return nil, errors.New("antigravity: conversation_id is required")
 	}
 	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") {
-		return nil, fmt.Errorf("jetski: invalid conversation_id %q", conversationID)
+		return nil, fmt.Errorf("antigravity: invalid conversation_id %q", conversationID)
 	}
 
 	brainDir := d.effectiveBrainDir()
@@ -400,20 +400,20 @@ func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*har
 		info, err := os.Lstat(src)
 		if err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("jetski: refusing symlink transcript %q", src)
+				return nil, fmt.Errorf("antigravity: refusing symlink transcript %q", src)
 			}
 			if !info.Mode().IsRegular() {
-				return nil, fmt.Errorf("jetski: transcript %q is not a regular file", src)
+				return nil, fmt.Errorf("antigravity: transcript %q is not a regular file", src)
 			}
 			f, openErr := os.Open(src)
 			if openErr != nil {
-				return nil, fmt.Errorf("jetski: open transcript for %q: %w", convID, openErr)
+				return nil, fmt.Errorf("antigravity: open transcript for %q: %w", convID, openErr)
 			}
 			defer func() { _ = f.Close() }()
 
 			raw, readErr := io.ReadAll(io.LimitReader(f, maxTranscriptBytes+1))
 			if readErr != nil {
-				return nil, fmt.Errorf("jetski: read transcript for %q: %w", convID, readErr)
+				return nil, fmt.Errorf("antigravity: read transcript for %q: %w", convID, readErr)
 			}
 			if len(raw) > maxTranscriptBytes {
 				raw = raw[:maxTranscriptBytes]
@@ -427,15 +427,15 @@ func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*har
 			}
 			return &harness.Transcript{
 				ConversationID: convID,
-				Driver:         harness.HostJetski,
+				Driver:         harness.HostAntigravity,
 				Status:         "recorded",
 				UpdatedAt:      info.ModTime().UTC().Format(time.RFC3339),
 				Items:          items,
 			}, nil
 		}
-		fileErr = fmt.Errorf("jetski: read transcript for %q: %w", convID, err)
+		fileErr = fmt.Errorf("antigravity: read transcript for %q: %w", convID, err)
 	} else {
-		fileErr = fmt.Errorf("jetski: brain directory unavailable for conversation %q", convID)
+		fileErr = fmt.Errorf("antigravity: brain directory unavailable for conversation %q", convID)
 	}
 
 	if d.client != nil && (brainDir == "" || errors.Is(fileErr, os.ErrNotExist)) {
@@ -476,7 +476,7 @@ func transcriptFromSnapshot(convID string, snap *lsclient.TrajectorySnapshot) *h
 	}
 	return &harness.Transcript{
 		ConversationID: convID,
-		Driver:         harness.HostJetski,
+		Driver:         harness.HostAntigravity,
 		Status:         snap.Status,
 		Items:          items,
 	}

@@ -20,7 +20,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).
 - **Zero-HITL default:** `permission_policy: "yolo"` with user prompts routed via a read-only `dag-coordinator` watchdog (or opt into `"bounded_research"` / `"strict"`).
 
-> **Do NOT invoke host's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.
+> **Do NOT bypass Nexum with ad-hoc subagent loops** during a `/nectere` session. Use only `nex_*` MCP tools.
 > Repo references: `docs/CODEX_DRIVER.md` · `codex/AGENTS.md` · `skills/nectere/references/{routing-and-cascades,workspace-bus-and-accords,specialist-agents-and-scale}.md` · `docs/NEXUM_V3_SUMMARY.md`.
 
 ---
@@ -137,7 +137,7 @@ Use a real Nexum Accord for architecture choices, quality gates, or disputed tra
 
 ## Peer Workspace Bus & Cross-Session Etiquette
 
-Concurrent sessions sharing a repo (sibling swarms, linked worktrees, solo host chats, and **Comlink v2** peers) coordinate via `nex_workspace` (`status`, `join`, `claim`, `release`, `note`, `message`, `read`, `leave`; details in `skills/nectere/references/workspace-bus-and-accords.md`).
+Concurrent sessions sharing a repo (sibling swarms, linked worktrees, solo sessions, and **Comlink v2** peers) coordinate via `nex_workspace` (`status`, `join`, `claim`, `release`, `note`, `message`, `read`, `leave`; details in `skills/nectere/references/workspace-bus-and-accords.md`).
 
 - **Do not touch peer-owned dirty paths:** Never abort solely because the repo is dirty, and never revert peer files, run `git add -A`, or run `git checkout -- .` when `<nectere_workspace>` peers are active.
 - **Cross-session helpers:** `nex_blackboard_query(include_workspace_peers=true)`, `nex_worker_spawn(scoped_paths=[...], include_dirty_paths=true)`, and `nex_worker_manage(action="merge_child", allow_disjoint_dirty=true)`.

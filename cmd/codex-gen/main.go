@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"gopkg.in/yaml.v3"
 )
 
@@ -85,7 +86,7 @@ type agentSpec struct {
 	QuotaClass              string
 	DefaultPermissionPolicy string
 	CapabilityTags          []string
-	JetskiModel             string
+	AntigravityModel        string
 	Tools                   []string
 	HasMutatingTool         bool
 	IsExecutable            bool
@@ -157,12 +158,15 @@ type codexHookCommand struct {
 	Timeout int    `json:"timeout"`
 }
 
+const modelPlaceholderPrefix = "MODEL_PLACEHOLDER_"
+
 var (
-	rePlaceholderModel = regexp.MustCompile(`\bMODEL_PLACEHOLDER_M\d+\b`)
-	reShortModelCode   = regexp.MustCompile(`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`)
-	reFableVersioned   = regexp.MustCompile(`\bfable-5\.[12]-[a-z0-9*]+\b`)
-	reOpusOutage       = regexp.MustCompile(`\bopus-5\.5-[a-z0-9*]+\b`)
-	reAnyJetskiModel   = regexp.MustCompile(`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`)
+	reLegacyHostName      = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(activeconv.AntigravityHostID))
+	rePlaceholderModel    = regexp.MustCompile(`\b` + modelPlaceholderPrefix + `M\d+\b`)
+	reShortModelCode      = regexp.MustCompile(`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`)
+	reFableVersioned      = regexp.MustCompile(`\bfable-5\.[12]-[a-z0-9*]+\b`)
+	reOpusOutage          = regexp.MustCompile(`\bopus-5\.5-[a-z0-9*]+\b`)
+	reAnyAntigravityModel = regexp.MustCompile(`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`)
 )
 
 func main() {
@@ -590,7 +594,7 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if err := yaml.Unmarshal(rawYAML, &cy); err != nil {
 			return agentSpec{}, fmt.Errorf("parse agents/%s/%s: %w", slug, cfgRel, err)
 		}
-		spec.JetskiModel = strings.TrimSpace(cy.AgentConfig.Model)
+		spec.AntigravityModel = strings.TrimSpace(cy.AgentConfig.Model)
 		for _, t := range cy.AgentConfig.MixinConfig.Tools {
 			tn := strings.TrimSpace(t.Name)
 			if tn == "" {
@@ -704,15 +708,17 @@ func codexReasoningEffort(spec agentSpec) string {
 	if spec.IsExecutable || spec.QuotaClass == "zero_token" || spec.Name == "micro-shard-scout" {
 		return "low"
 	}
-	switch spec.JetskiModel {
-	case "MODEL_PLACEHOLDER_M198":
-		return "low"
-	case "MODEL_PLACEHOLDER_M381", "MODEL_PLACEHOLDER_M484":
-		return "medium"
-	case "MODEL_PLACEHOLDER_M260", "MODEL_PLACEHOLDER_M483":
-		return "high"
-	case "MODEL_PLACEHOLDER_M674", "MODEL_PLACEHOLDER_M684", "MODEL_PLACEHOLDER_M370":
-		return "xhigh"
+	if code, ok := strings.CutPrefix(spec.AntigravityModel, modelPlaceholderPrefix); ok {
+		switch code {
+		case "M198":
+			return "low"
+		case "M381", "M484":
+			return "medium"
+		case "M260", "M483":
+			return "high"
+		case "M674", "M684", "M370":
+			return "xhigh"
+		}
 	}
 	switch strings.ToLower(spec.QuotaClass) {
 	case "trivial":
@@ -737,12 +743,11 @@ func codexReasoningEffort(spec agentSpec) string {
 func rewriteDescriptionForCodex(desc string) string {
 	r := strings.NewReplacer(
 		"pinned by default to Gemini Pro Next (M260)", "configured for Codex complex/critical execution (high reasoning effort)",
-		"pinned by default to Gemini Pro Next (MODEL_PLACEHOLDER_M260)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro Next ("+modelPlaceholderPrefix+"M260)", "configured for Codex complex/critical execution (high reasoning effort)",
 		"pinned by default to Gemini Flash Next", "configured for Codex standard verification (medium reasoning effort)",
 		"pinned to Gemini Flash Next (M381)", "configured for Codex standard execution (medium reasoning effort)",
 		"(M381, bounded_research)", "(codex standard tier, bounded_research)",
 		"(RolePlanner advisory Accord blueprint compiler, M260 Pro Next)", "(RolePlanner advisory Accord blueprint compiler, complex tier)",
-		"Jetski", "host",
 	)
 	out := r.Replace(desc)
 	out = rewriteModelAndToolTokens(out)
@@ -750,7 +755,7 @@ func rewriteDescriptionForCodex(desc string) string {
 }
 
 func translatePromptForCodex(agentName, text string) string {
-	// Replace dense coordinator/researcher Jetski-bucket routing paragraphs with
+	// Replace dense coordinator/researcher Antigravity-bucket routing paragraphs with
 	// Codex-native tier routing before generic token rewrites.
 	if agentName == "dag-coordinator" {
 		if idx := strings.Index(text, "   Apply `BucketQuotaController`"); idx >= 0 {
@@ -773,19 +778,27 @@ func translatePromptForCodex(agentName, text string) string {
 	return strings.TrimSpace(out)
 }
 
+func normalizeSourceHost(text string) string {
+	return reLegacyHostName.ReplaceAllStringFunc(text, func(name string) string {
+		if name == activeconv.AntigravityHostID {
+			return "antigravity"
+		}
+		return "Antigravity"
+	})
+}
+
 func rewriteModelAndToolTokens(text string) string {
-	// 1. Exact phrase and Jetski-specific tool/harness rewrites.
+	// 1. Exact phrase and Antigravity-specific tool/harness rewrites.
 	phraseReplacer := strings.NewReplacer(
-		"`~/.gemini/jetski/mcp/*.json` schemas", "MCP schema files",
-		"`~/.gemini/jetski/mcp/*.json`", "MCP schema files",
-		"~/.gemini/jetski/mcp/*.json", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/*.json` schemas", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/*.json`", "MCP schema files",
+		"~/.gemini/antigravity/mcp/*.json", "MCP schema files",
 		"nectere", "nectere",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
-		"solo Jetski chats", "solo sessions",
-		"Jetski CLI", "host CLI",
+		"solo Antigravity chats", "solo sessions",
+		"Antigravity CLI", "host CLI",
 		"Antigravity Hub", "browser dashboard",
-		"Jetski", "host",
 		"Antigravity", "host",
 		"AuxPane", "browser dashboard",
 		"Language Server", "host driver",
@@ -854,20 +867,20 @@ func rewriteModelAndToolTokens(text string) string {
 		"`opus-medium` (`M367`)", "cross-family `medium` verifier",
 		"`opus-high` (`M370`)", "cross-family `high` verifier",
 	)
-	out := phraseReplacer.Replace(text)
+	out := phraseReplacer.Replace(normalizeSourceHost(text))
 
 	// 2. Placeholder tokens (MODEL_PLACEHOLDER_Mxxx).
 	out = rePlaceholderModel.ReplaceAllStringFunc(out, func(tok string) string {
-		switch tok {
-		case "MODEL_PLACEHOLDER_M198":
+		switch strings.TrimPrefix(tok, modelPlaceholderPrefix) {
+		case "M198":
 			return "gpt-5.1-codex-mini"
-		case "MODEL_PLACEHOLDER_M381", "MODEL_PLACEHOLDER_M484", "MODEL_PLACEHOLDER_M687":
+		case "M381", "M484", "M687":
 			return "gpt-5.2-codex"
-		case "MODEL_PLACEHOLDER_M260", "MODEL_PLACEHOLDER_M415", "MODEL_PLACEHOLDER_M684", "MODEL_PLACEHOLDER_M685":
+		case "M260", "M415", "M684", "M685":
 			return "gpt-5.4"
-		case "MODEL_PLACEHOLDER_M483", "MODEL_PLACEHOLDER_M674", "MODEL_PLACEHOLDER_M686":
+		case "M483", "M674", "M686":
 			return "gpt-5.3-codex"
-		case "MODEL_PLACEHOLDER_M367", "MODEL_PLACEHOLDER_M369", "MODEL_PLACEHOLDER_M370":
+		case "M367", "M369", "M370":
 			return "cross-family verifier"
 		default:
 			return "codex-tier-model"
@@ -892,10 +905,10 @@ func rewriteModelAndToolTokens(text string) string {
 		}
 	})
 
-	// 4. Remaining Jetski bucket / tier aliases.
+	// 4. Remaining Antigravity bucket / tier aliases.
 	out = reFableVersioned.ReplaceAllString(out, "cross-family fallback verifier")
 	out = reOpusOutage.ReplaceAllString(out, "cross-family primary verifier")
-	out = reAnyJetskiModel.ReplaceAllStringFunc(out, func(tok string) string {
+	out = reAnyAntigravityModel.ReplaceAllStringFunc(out, func(tok string) string {
 		switch tok {
 		case "flash-lite", "hydrogen-low":
 			return "gpt-5.1-codex-mini"
@@ -1153,7 +1166,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	b.WriteString("  - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.\n")
 	b.WriteString("  - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.\n")
 	b.WriteString("- **Self-Managed Daemon (`dag-ctl daemon`):**\n")
-	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|jetski] [--json]` (`ensure` is accepted as an alias for `start`).\n")
+	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
 	b.WriteString("  - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.\n")
 	b.WriteString("- **Standalone Browser Dashboard & Transcript Viewer:**\n")
 	b.WriteString("  - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).\n")
@@ -1192,7 +1205,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 }
 
 func adaptSkillForCodex(raw string) string {
-	fm, body := splitYAMLFrontmatter(raw)
+	fm, body := splitYAMLFrontmatter(normalizeSourceHost(raw))
 	fm = strings.ReplaceAll(fm, "live AuxPane visualization", "standalone browser dashboard & transcript visualization")
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 
@@ -1209,7 +1222,7 @@ func adaptSkillForCodex(raw string) string {
 			"waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).",
 		},
 		{
-			"> **Do NOT invoke Jetski's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.",
+			"> **Do NOT invoke Antigravity's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.",
 			"> **Do NOT bypass Nexum with ad-hoc subagent loops** during a `/nectere` session. Use only `nex_*` MCP tools.",
 		},
 		{
@@ -1254,7 +1267,7 @@ func adaptSkillForCodex(raw string) string {
 		body = strings.ReplaceAll(body, r.old, r.new)
 	}
 
-	// Replace Step 2.4 Jetski-specific quota-bucket narrative with Codex CLI/Desktop tier routing.
+	// Replace Step 2.4 Antigravity-specific quota-bucket narrative with Codex CLI/Desktop tier routing.
 	const step24Start = "### 4. Multi-Bucket Cascade, Next-First Pacing & Reversible Annealing (`model: \"auto\"`)"
 	const step25Start = "### 5. Output-Size Budget (`<=200 lines`)"
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {

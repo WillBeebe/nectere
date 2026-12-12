@@ -44,6 +44,9 @@ const (
 	EnvExecConvID        = "NECTERE_CONV_ID"
 	EnvExecWorkspaceRoot = "NECTERE_WORKSPACE_ROOT"
 
+	// AntigravityHostID is the persisted host ID and the historical data directory name.
+	AntigravityHostID = "jetski"
+
 	ActiveConvsDirName = "active_convs"
 	PreviousTokenGrace = 60 * time.Second
 )
@@ -52,7 +55,7 @@ var (
 	shardTmpSeq                atomic.Uint64
 	ErrInvalidCallerSig        = errors.New("nectere mcp: invalid caller identity signature")
 	ErrInvalidExecAuthEnvelope = errors.New("nectere execauth: invalid Style #3 executable auth envelope")
-	knownAppDataDirs           = []string{"antigravity", "antigravity", "antigravity-ide", "antigravity-cli"}
+	knownAppDataDirs           = []string{"antigravity", AntigravityHostID, "antigravity-ide", "antigravity-cli"}
 )
 
 type SwarmMetaEntry struct {

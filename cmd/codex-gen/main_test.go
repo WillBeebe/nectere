@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"gopkg.in/yaml.v3"
 )
 
@@ -23,6 +24,17 @@ func testRepoRoot(t *testing.T) string {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 	return root
+}
+
+func TestLegacyHostManifestTranslation(t *testing.T) {
+	schemaPath := "~/.gemini/" + activeconv.AntigravityHostID + "/mcp/*.json"
+	model := modelPlaceholderPrefix + "M684"
+	if got := rewriteModelAndToolTokens(schemaPath + " " + model); got != "MCP schema files gpt-5.4" {
+		t.Errorf("unexpected translated prompt %q", got)
+	}
+	if got := codexReasoningEffort(agentSpec{AntigravityModel: model}); got != "xhigh" {
+		t.Errorf("unexpected reasoning effort %q", got)
+	}
 }
 
 func TestGenerateCodexBundle_DeterministicAndCheckMode(t *testing.T) {
@@ -233,11 +245,11 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	}
 	for _, forbidden := range []string{"sidecar://", "(references/", "(../../docs/", "AuxPane", "MODEL_PLACEHOLDER_"} {
 		if strings.Contains(string(skillRaw), forbidden) {
-			t.Fatalf("codex SKILL.md must not contain Jetski-only or broken link %q", forbidden)
+			t.Fatalf("codex SKILL.md must not contain Antigravity-only or broken link %q", forbidden)
 		}
 	}
-	if leaks := findJetskiLeaks(string(skillRaw)); len(leaks) > 0 {
-		t.Fatalf("codex SKILL.md leaked Jetski tool/model references: %v", leaks)
+	if leaks := findAntigravityLeaks(string(skillRaw)); len(leaks) > 0 {
+		t.Fatalf("codex SKILL.md leaked Antigravity tool/model references: %v", leaks)
 	}
 }
 
@@ -355,8 +367,8 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 		if !validSandboxes[kv["sandbox_mode"]] {
 			t.Fatalf("%s invalid sandbox_mode=%q", path, kv["sandbox_mode"])
 		}
-		if leaks := findJetskiLeaks(kv["description"] + "\n" + kv["developer_instructions"]); len(leaks) > 0 {
-			t.Fatalf("%s leaked Jetski tool/model references: %v", path, leaks)
+		if leaks := findAntigravityLeaks(kv["description"] + "\n" + kv["developer_instructions"]); len(leaks) > 0 {
+			t.Fatalf("%s leaked Antigravity tool/model references: %v", path, leaks)
 		}
 		parsed[slug] = kv
 	}
@@ -433,18 +445,18 @@ func TestConcurrentGenerateRace(t *testing.T) {
 	}
 }
 
-var jetskiLeakPattern = regexp.MustCompile(strings.Join([]string{
+var antigravityLeakPattern = regexp.MustCompile(strings.Join([]string{
 	`\bMODEL_PLACEHOLDER_\w+`,
 	`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`,
 	`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`,
 	`\b(?:read_file|write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|search_web|skill_search|send_message|invoke_subagent|define_subagent|manage_subagents|ask_question|update_focus|update_steps|manage_task|call_mcp_tool|swarm_manage)\b`,
-	`jetski[-_]nectere`,
-	`\.gemini/jetski`,
+	regexp.QuoteMeta(activeconv.AntigravityHostID) + `[-_]nectere`,
+	`\.gemini/` + regexp.QuoteMeta(activeconv.AntigravityHostID),
 	`sidecar://`,
 }, `|`))
 
-func findJetskiLeaks(text string) []string {
-	matches := jetskiLeakPattern.FindAllString(text, -1)
+func findAntigravityLeaks(text string) []string {
+	matches := antigravityLeakPattern.FindAllString(text, -1)
 	if len(matches) == 0 {
 		return nil
 	}

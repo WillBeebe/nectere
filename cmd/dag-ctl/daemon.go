@@ -33,19 +33,26 @@ func cmdDaemon(args []string) {
 	}
 }
 
+func daemonHostName(id string) string {
+	if id == daemon.HostAntigravity {
+		return "antigravity"
+	}
+	return id
+}
+
 func runDaemon(args []string, stdout io.Writer) error {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
 	sub, flagArgs := splitSwarmArgs(args, daemonValueFlags)
 	if sub == "" {
-		return errors.New("usage: dag-ctl daemon <start|status|stop|url> [--host auto|jetski|codex] [--json]")
+		return errors.New("usage: dag-ctl daemon <start|status|stop|url> [--host auto|antigravity|codex] [--json]")
 	}
 	sub = strings.ToLower(strings.TrimSpace(sub))
 
 	fs := flag.NewFlagSet("daemon "+sub, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	hostFlag := fs.String("host", "", "target host profile (auto|jetski|codex)")
+	hostFlag := fs.String("host", "", "target host profile (auto|antigravity|codex)")
 	dataDirFlag := fs.String("data-dir", "", "override daemon data directory")
 	pluginRootFlag := fs.String("plugin-root", "", "override plugin root directory")
 	runnerFlag := fs.String("runner", "", "override dag-runner binary path")
@@ -60,7 +67,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "output JSON")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		return fmt.Errorf("usage: dag-ctl daemon %s [--host auto|jetski|codex] [--json]: %w", sub, err)
+		return fmt.Errorf("usage: dag-ctl daemon %s [--host auto|antigravity|codex] [--json]: %w", sub, err)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments for daemon %s: %s", sub, strings.Join(fs.Args(), " "))
@@ -112,7 +119,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 			return nil
 		}
 		fmt.Fprintf(stdout, "Nectere daemon ready (started=%t, host=%s, pid=%d, port=%d)\n",
-			started, resolvedHost, rt.PID, rt.Port)
+			started, daemonHostName(resolvedHost), rt.PID, rt.Port)
 		if dashURL != "" {
 			fmt.Fprintf(stdout, "Dashboard: %s\n", dashURL)
 		}
@@ -139,7 +146,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 		}
 		if rep.Running {
 			fmt.Fprintf(stdout, "Nectere daemon: running (healthy=%t, host=%s, pid=%d, port=%d)\n",
-				rep.Healthy, rep.Host, rep.PID, rep.Port)
+				rep.Healthy, daemonHostName(rep.Host), rep.PID, rep.Port)
 			if rep.DataDir != "" {
 				fmt.Fprintf(stdout, "DataDir:   %s\n", rep.DataDir)
 			}
@@ -154,7 +161,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 			}
 			return nil
 		}
-		fmt.Fprintf(stdout, "Nectere daemon: stopped (host=%s, data_dir=%s)\n", rep.Host, rep.DataDir)
+		fmt.Fprintf(stdout, "Nectere daemon: stopped (host=%s, data_dir=%s)\n", daemonHostName(rep.Host), rep.DataDir)
 		if rep.Error != "" {
 			fmt.Fprintf(stdout, "Note:      %s\n", rep.Error)
 		}
@@ -214,7 +221,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 				return err
 			}
 			if !rep.Running || rep.Runtime == nil {
-				return fmt.Errorf("nectere daemon is not running (run \"dag-ctl daemon start --host %s\")", rep.Host)
+				return fmt.Errorf("nectere daemon is not running (run \"dag-ctl daemon start --host %s\")", daemonHostName(rep.Host))
 			}
 			dashURL = daemon.DashboardURL(rep.Runtime, swarmID)
 			port = rep.Port

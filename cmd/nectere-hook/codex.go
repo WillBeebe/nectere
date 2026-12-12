@@ -10,33 +10,33 @@ import (
 )
 
 const (
-	hookFormatAuto   = "auto"
-	hookFormatJetski = "jetski"
-	hookFormatCodex  = "codex"
+	hookFormatAuto        = "auto"
+	hookFormatAntigravity = activeconv.AntigravityHostID
+	hookFormatCodex       = "codex"
 )
 
 type codexHookInput struct {
-	SessionID            string         `json:"session_id"`
-	ThreadID             string         `json:"thread_id,omitempty"`
-	ConversationID       string         `json:"conversation_id,omitempty"`
-	RootConversationID   string         `json:"root_conversation_id,omitempty"`
-	RootSessionID        string         `json:"root_session_id,omitempty"`
-	ParentConversationID string         `json:"parent_conversation_id,omitempty"`
-	ParentSessionID      string         `json:"parent_session_id,omitempty"`
-	CWD                  string         `json:"cwd,omitempty"`
-	WorkspacePaths       []string       `json:"workspace_paths,omitempty"`
-	TranscriptPath       string         `json:"transcript_path,omitempty"`
-	HookEventName        string         `json:"hook_event_name,omitempty"`
-	Model                string         `json:"model,omitempty"`
-	TurnID               string         `json:"turn_id,omitempty"`
-	StepIdx              int            `json:"step_idx,omitempty"`
-	InvocationNum        int            `json:"invocation_num,omitempty"`
-	PermissionMode       string         `json:"permission_mode,omitempty"`
-	Prompt               string         `json:"prompt,omitempty"`
-	StopHookActive       bool           `json:"stop_hook_active,omitempty"`
-	ContinuationActive   bool           `json:"continuation_active,omitempty"`
-	TerminationReason    string         `json:"termination_reason,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
+	SessionID            string   `json:"session_id"`
+	ThreadID             string   `json:"thread_id,omitempty"`
+	ConversationID       string   `json:"conversation_id,omitempty"`
+	RootConversationID   string   `json:"root_conversation_id,omitempty"`
+	RootSessionID        string   `json:"root_session_id,omitempty"`
+	ParentConversationID string   `json:"parent_conversation_id,omitempty"`
+	ParentSessionID      string   `json:"parent_session_id,omitempty"`
+	CWD                  string   `json:"cwd,omitempty"`
+	WorkspacePaths       []string `json:"workspace_paths,omitempty"`
+	TranscriptPath       string   `json:"transcript_path,omitempty"`
+	HookEventName        string   `json:"hook_event_name,omitempty"`
+	Model                string   `json:"model,omitempty"`
+	TurnID               string   `json:"turn_id,omitempty"`
+	StepIdx              int      `json:"step_idx,omitempty"`
+	InvocationNum        int      `json:"invocation_num,omitempty"`
+	PermissionMode       string   `json:"permission_mode,omitempty"`
+	Prompt               string   `json:"prompt,omitempty"`
+	StopHookActive       bool     `json:"stop_hook_active,omitempty"`
+	ContinuationActive   bool     `json:"continuation_active,omitempty"`
+	TerminationReason    string   `json:"termination_reason,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
 	ToolName             string   `json:"tool_name,omitempty"`
 	ToolUseID            string   `json:"tool_use_id,omitempty"`
 	ToolInput            any      `json:"tool_input,omitempty"`
@@ -93,8 +93,8 @@ func normalizeHookFormat(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case hookFormatAuto:
 		return hookFormatAuto
-	case hookFormatJetski:
-		return hookFormatJetski
+	case hookFormatAntigravity, "antigravity":
+		return hookFormatAntigravity
 	case hookFormatCodex:
 		return hookFormatCodex
 	default:
@@ -140,7 +140,7 @@ var (
 		"turn_id", "step_idx", "invocation_num", "permission_mode", "prompt",
 		"continuation_active", "termination_reason",
 	)
-	jetskiCamelKeys = []string{
+	antigravityCamelKeys = []string{
 		"conversationId", "rootConversationId", "parentConversationId",
 		"workspacePaths", "stepIdx", "invocationNum", "hookEventName",
 		"terminationReason", "continuationActive", "toolCall",
@@ -148,12 +148,12 @@ var (
 )
 
 func detectHookFormat(requestedFormat string, raw []byte) string {
-	if requestedFormat == hookFormatCodex || requestedFormat == hookFormatJetski {
+	if requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
 		return requestedFormat
 	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil || len(keys) == 0 {
-		return hookFormatJetski
+		return hookFormatAntigravity
 	}
 	hasKey := func(list []string) bool {
 		for _, k := range list {
@@ -164,21 +164,21 @@ func detectHookFormat(requestedFormat string, raw []byte) string {
 		return false
 	}
 	hasCodexStrong := hasKey(codexStrongKeys)
-	hasJetskiCamel := hasKey(jetskiCamelKeys)
+	hasAntigravityCamel := hasKey(antigravityCamelKeys)
 	hasCodexExec := hasKey([]string{"session_id", "tool_name", "tool_input", "tool_use_id", "tool_response", "stop_hook_active"})
-	if hasJetskiCamel && !hasCodexExec {
-		return hookFormatJetski
+	if hasAntigravityCamel && !hasCodexExec {
+		return hookFormatAntigravity
 	}
 	if hasCodexStrong {
 		return hookFormatCodex
 	}
-	if hasJetskiCamel {
-		return hookFormatJetski
+	if hasAntigravityCamel {
+		return hookFormatAntigravity
 	}
 	if hasKey(codexAnyKeys) {
 		return hookFormatCodex
 	}
-	return hookFormatJetski
+	return hookFormatAntigravity
 }
 
 func firstNonEmptyStr(vals ...string) string {
@@ -500,12 +500,12 @@ func handleHookWithFormat(format, event string, raw []byte) map[string]any {
 	return out
 }
 
-func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string, jetskiOut map[string]any) map[string]any {
+func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string, antigravityOut map[string]any) map[string]any {
 	switch event {
 	case "pre-tool-use":
-		return formatCodexPreToolUse(in, jetskiOut)
+		return formatCodexPreToolUse(in, antigravityOut)
 	case "session-start":
-		ctxText := extractHookAdditionalContext(jetskiOut)
+		ctxText := extractHookAdditionalContext(antigravityOut)
 		if ctxText == "" {
 			return map[string]any{}
 		}
@@ -516,7 +516,7 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "pre-invocation":
-		ctxText := extractHookAdditionalContext(jetskiOut)
+		ctxText := extractHookAdditionalContext(antigravityOut)
 		if ctxText == "" {
 			return map[string]any{}
 		}
@@ -531,7 +531,7 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "post-tool-use":
-		adv := extractPostToolAdvisory(rawResult, jetskiOut)
+		adv := extractPostToolAdvisory(rawResult, antigravityOut)
 		if adv == "" {
 			return map[string]any{}
 		}
@@ -542,10 +542,10 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 			},
 		}
 	case "stop":
-		decision, _ := jetskiOut["decision"].(string)
+		decision, _ := antigravityOut["decision"].(string)
 		if decision == "continue" || decision == "block" {
 			out := map[string]any{"decision": "block"}
-			if reason, _ := jetskiOut["reason"].(string); strings.TrimSpace(reason) != "" {
+			if reason, _ := antigravityOut["reason"].(string); strings.TrimSpace(reason) != "" {
 				out["reason"] = reason
 			}
 			return out
@@ -556,19 +556,19 @@ func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string
 	}
 }
 
-func formatCodexPreToolUse(in hookInput, jetskiOut map[string]any) map[string]any {
+func formatCodexPreToolUse(in hookInput, antigravityOut map[string]any) map[string]any {
 	decision := "allow"
-	if d, _ := jetskiOut["decision"].(string); d == "deny" {
+	if d, _ := antigravityOut["decision"].(string); d == "deny" {
 		decision = "deny"
 	}
 	hso := map[string]any{
 		"hookEventName":      "PreToolUse",
 		"permissionDecision": decision,
 	}
-	if reason, _ := jetskiOut["reason"].(string); strings.TrimSpace(reason) != "" {
+	if reason, _ := antigravityOut["reason"].(string); strings.TrimSpace(reason) != "" {
 		hso["permissionDecisionReason"] = reason
 	}
-	if ow, ok := jetskiOut["overwrite"].(map[string]any); ok && len(ow) > 0 && in.ToolCall != nil {
+	if ow, ok := antigravityOut["overwrite"].(map[string]any); ok && len(ow) > 0 && in.ToolCall != nil {
 		updated := make(map[string]any, len(in.ToolCall.Args)+len(ow))
 		for k, v := range in.ToolCall.Args {
 			updated[k] = v

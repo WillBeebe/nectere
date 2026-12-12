@@ -67,9 +67,9 @@ func TestNormalizeHost(t *testing.T) {
 		"  ":            HostAuto,
 		"AUTO":          HostAuto,
 		"default":       HostAuto,
-		"jetski":        HostJetski,
-		" Antigravity ": HostJetski,
-		"AGY":           HostJetski,
+		HostAntigravity: HostAntigravity,
+		" Antigravity ": HostAntigravity,
+		"AGY":           HostAntigravity,
 		"codex":         HostCodex,
 		"OpenAI-Codex":  HostCodex,
 		" CustomHost ":  "customhost",
@@ -87,11 +87,11 @@ func TestNormalizeHost(t *testing.T) {
 func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 	clearHostEnv(t)
 
-	if got := ResolveHost(""); got != HostJetski {
-		t.Fatalf("default ResolveHost(\"\") = %q, want %q", got, HostJetski)
+	if got := ResolveHost(""); got != HostAntigravity {
+		t.Fatalf("default ResolveHost(\"\") = %q, want %q", got, HostAntigravity)
 	}
-	if got := ResolveHost(HostAuto); got != HostJetski {
-		t.Fatalf("default ResolveHost(auto) = %q, want %q", got, HostJetski)
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("default ResolveHost(auto) = %q, want %q", got, HostAntigravity)
 	}
 
 	t.Setenv("CODEX_THREAD_ID", "thread-123")
@@ -99,10 +99,10 @@ func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 		t.Fatalf("ResolveHost with CODEX_THREAD_ID = %q, want %q", got, HostCodex)
 	}
 
-	// Jetski LS env takes precedence over ambient CODEX_* env in auto mode.
+	// Antigravity LS env takes precedence over ambient CODEX_* env in auto mode.
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
-	if got := ResolveHost(HostAuto); got != HostJetski {
-		t.Fatalf("ResolveHost with both Jetski and Codex env = %q, want %q", got, HostJetski)
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost with both Antigravity and Codex env = %q, want %q", got, HostAntigravity)
 	}
 
 	// NECTERE_HOST overrides auto-detection.
@@ -112,8 +112,8 @@ func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 	}
 
 	// Explicit requested host overrides NECTERE_HOST.
-	if got := ResolveHost("antigravity"); got != HostJetski {
-		t.Fatalf("ResolveHost(antigravity) = %q, want %q", got, HostJetski)
+	if got := ResolveHost("antigravity"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(antigravity) = %q, want %q", got, HostAntigravity)
 	}
 }
 
@@ -214,8 +214,8 @@ func TestRegistry_RegisterPanicsRegisteredAndOpen(t *testing.T) {
 	_ = drv2.Close()
 
 	// LSClient overrides ambient Codex env when Host is auto and NECTERE_HOST is unset.
-	registerForTest(t, HostJetski, func(_ context.Context, _ Config) (Driver, error) {
-		return &stubDriver{meta: Meta{Name: HostJetski, Connected: true}}, nil
+	registerForTest(t, HostAntigravity, func(_ context.Context, _ Config) (Driver, error) {
+		return &stubDriver{meta: Meta{Name: HostAntigravity, Connected: true}}, nil
 	})
 	lsDrv, err := Open(context.Background(), Config{
 		Host:     HostAuto,
@@ -225,8 +225,8 @@ func TestRegistry_RegisterPanicsRegisteredAndOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open with LSClient err = %v", err)
 	}
-	if lsDrv.DriverMeta().Name != HostJetski {
-		t.Fatalf("expected %s when LSClient is provided, got %q", HostJetski, lsDrv.DriverMeta().Name)
+	if lsDrv.DriverMeta().Name != HostAntigravity {
+		t.Fatalf("expected %s when LSClient is provided, got %q", HostAntigravity, lsDrv.DriverMeta().Name)
 	}
 }
 

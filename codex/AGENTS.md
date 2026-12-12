@@ -14,7 +14,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
   - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.
   - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.
 - **Self-Managed Daemon (`dag-ctl daemon`):**
-  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|jetski] [--json]` (`ensure` is accepted as an alias for `start`).
+  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).
   - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.
 - **Standalone Browser Dashboard & Transcript Viewer:**
   - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).

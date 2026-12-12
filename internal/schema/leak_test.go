@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 var (
@@ -40,10 +42,14 @@ func normalizeLineForHygieneScan(line string) string {
 }
 
 func isAllowedWireLine(rel, rawLine string) bool {
-	if rel != "internal/lsclient/client.go" {
-		return false
+	line := strings.Join(strings.Fields(rawLine), " ")
+	switch rel {
+	case "internal/lsclient/client.go":
+		return line == `productServicePrefix = "/jetski.product.v1.ConversationService/"`
+	case "internal/activeconv/meta.go":
+		return line == `AntigravityHostID = "jetski"`
 	}
-	return strings.Join(strings.Fields(rawLine), " ") == `productServicePrefix = "/jetski.product.v1.ConversationService/"`
+	return false
 }
 
 func isAllowedExampleHomePath(rel, line string) bool {
@@ -96,7 +102,7 @@ func scanContentForPublicHygiene(rel, content string) []string {
 // TestNoInternalLeaks enforces baseline public-repository hygiene: no local
 // go.mod replace directives, no hardcoded placeholder model enum constants, no
 // hardcoded workstation home paths or sso:// URIs, and no legacy product brand
-// references outside the single allowlisted Connect RPC wire path constant.
+// references outside the exact Connect RPC path and persisted host ID constants.
 func TestNoInternalLeaks(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -159,6 +165,8 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"docs/guide.md", `path := "/Users/alice/repos/nectere"`},
 		{"docs/guide.md", `path := "\/home\/alice\/repos\/nectere"`},
 		{"internal/lsclient/client.go", `const other = "/jetski.product.v1.ConversationService/"`},
+		{"internal/activeconv/other.go", `AntigravityHostID = "jetski"`},
+		{"internal/activeconv/meta.go", `DisplayName = "jetski"`},
 		{"internal/lsclient/other.go", `productServicePrefix = "/jetski.product.v1.ConversationService/"`},
 		{"go.mod", `replace github.com/WillBeebe/nexum/v2 => ../nexum`},
 		{"go.mod", `replace (`},
@@ -176,6 +184,7 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"go.mod", `module github.com/WillBeebe/nectere`},
 		{"go.mod", `// replace comment is ignored`},
 		{"internal/lsclient/client.go", "\tproductServicePrefix = \"/jetski.product.v1.ConversationService/\""},
+		{"internal/activeconv/meta.go", `AntigravityHostID = "jetski"`},
 		{"internal/foo_test.go", `dir := "/home/user/project"`},
 		{"README.md", `Apache-2.0 open-source plugin for Antigravity by WillBeebe.`},
 	}
@@ -183,5 +192,12 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		if got := scanContentForPublicHygiene(tc.rel, tc.line); len(got) != 0 {
 			t.Errorf("unexpected hygiene match for %s line %q: %v", tc.rel, tc.line, got)
 		}
+	}
+}
+
+func TestPersistedAntigravityHostID(t *testing.T) {
+	// Older runtime files, daemon clients and plugin directories use this exact ID.
+	if got := activeconv.AntigravityHostID; got != "jetski" {
+		t.Errorf("Antigravity host ID changed to %q", got)
 	}
 }

@@ -1,6 +1,6 @@
 // Package daemon provides flock-guarded, self-managed lifecycle management
 // (EnsureRunning, Status, Stop, DashboardURL) for the Nectere dag-runner daemon
-// across Jetski and standalone Codex CLI/Desktop hosts.
+// across Antigravity and standalone Codex CLI/Desktop hosts.
 package daemon
 
 import (
@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	HostAuto   = "auto"
-	HostJetski = "jetski"
-	HostCodex  = "codex"
+	HostAuto        = "auto"
+	HostAntigravity = activeconv.AntigravityHostID
+	HostCodex       = "codex"
 
 	DefaultStartupTimeout = 15 * time.Second
 	DefaultStopTimeout    = 5 * time.Second
@@ -104,25 +104,25 @@ func normalizeExplicitHost(raw string) (string, error) {
 			return HostAuto, nil
 		}
 		return h, nil
-	case HostJetski, "antigravity", "agy":
-		return HostJetski, nil
+	case HostAntigravity, "antigravity", "agy":
+		return HostAntigravity, nil
 	case HostCodex, "openai-codex":
 		return HostCodex, nil
 	default:
-		return "", fmt.Errorf("unsupported host %q (want auto|jetski|codex)", raw)
+		return "", fmt.Errorf("unsupported host %q (want auto|antigravity|codex)", raw)
 	}
 }
 
 // ResolveHost resolves the target host profile from explicit input, NECTERE_HOST,
-// or host environment markers, defaulting to jetski for backward compatibility.
+// or host environment markers, defaulting to antigravity for backward compatibility.
 func ResolveHost(explicit string) string {
 	cand := strings.ToLower(strings.TrimSpace(explicit))
 	if cand == "" || cand == HostAuto || cand == "default" {
 		cand = strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_HOST")))
 	}
 	switch cand {
-	case HostJetski, "antigravity", "agy":
-		return HostJetski
+	case HostAntigravity, "antigravity", "agy":
+		return HostAntigravity
 	case HostCodex, "openai-codex":
 		return HostCodex
 	}
@@ -135,7 +135,7 @@ func ResolveHost(explicit string) string {
 		"ANTIGRAVITY_DAG_RUNTIME_FILE",
 	} {
 		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostJetski
+			return HostAntigravity
 		}
 	}
 	for _, k := range []string{
@@ -150,7 +150,7 @@ func ResolveHost(explicit string) string {
 			return HostCodex
 		}
 	}
-	return HostJetski
+	return HostAntigravity
 }
 
 // ResolveDataDir resolves the daemon data directory for opts without mutating disk state.
@@ -267,8 +267,8 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 		dataDir = filepath.Clean(os.Getenv("NECTERE_DATA_DIR"))
 	case explicitHost == HostCodex:
 		dataDir = defaultHostDataDir(HostCodex)
-	case explicitHost == HostJetski:
-		dataDir = defaultHostDataDir(HostJetski)
+	case explicitHost == HostAntigravity:
+		dataDir = defaultHostDataDir(HostAntigravity)
 	default:
 		dataDir = defaultHostDataDir(host)
 	}
@@ -320,7 +320,7 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
 				}
 			}
-		case HostJetski:
+		case HostAntigravity:
 			home, _ := os.UserHomeDir()
 			codexDefault := ""
 			if home != "" {
@@ -461,7 +461,7 @@ func hostCompatible(cfg resolvedConfig, rt *activeconv.RuntimeInfo) bool {
 	if rt == nil || rt.Host == "" {
 		return true
 	}
-	if cfg.explicitHost != HostJetski && cfg.explicitHost != HostCodex {
+	if cfg.explicitHost != HostAntigravity && cfg.explicitHost != HostCodex {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(rt.Host), cfg.host)
@@ -575,8 +575,8 @@ func buildDaemonEnv(cfg resolvedConfig) []string {
 	} else {
 		// Never let stale runtime file overrides trap the spawned daemon's own path.
 		drop := map[string]struct{}{
-			"NECTERE_RUNTIME_FILE": {},
-			"ANTIGRAVITY_DAG_RUNTIME_FILE":     {},
+			"NECTERE_RUNTIME_FILE":         {},
+			"ANTIGRAVITY_DAG_RUNTIME_FILE": {},
 		}
 		filtered := make([]string, 0, len(base))
 		for _, kv := range base {

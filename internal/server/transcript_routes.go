@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
@@ -50,10 +51,10 @@ type transcriptPayload struct {
 	Items          []transcriptItem `json:"items"`
 }
 
-func defaultJetskiDriverMeta(connected bool) driverMeta {
+func defaultAntigravityDriverMeta(connected bool) driverMeta {
 	return driverMeta{
-		Name:        "jetski",
-		DisplayName: "Antigravity / Jetski",
+		Name:        activeconv.AntigravityHostID,
+		DisplayName: "Antigravity",
 		Connected:   connected,
 		Capabilities: driverCapabilities{
 			SupportsAuxPane:           true,
@@ -62,7 +63,7 @@ func defaultJetskiDriverMeta(connected bool) driverMeta {
 			SupportsThreadFork:        true,
 			SupportsTranscriptRead:    true,
 			CrossFamilyNative:         true,
-			ModelProfile:              "jetski",
+			ModelProfile:              activeconv.AntigravityHostID,
 		},
 	}
 }
@@ -83,18 +84,18 @@ func (s *Server) probeLSConnected(ctx context.Context) bool {
 
 // resolveDriverMeta uses structural reflection on s.cfg.LS for DriverMeta()
 // without introducing a compile-time dependency on internal/harness, falling
-// back to Jetski metadata when DriverMeta() is absent.
+// back to Antigravity metadata when DriverMeta() is absent.
 func (s *Server) resolveDriverMeta(ctx context.Context) driverMeta {
 	if s == nil || s.cfg.LS == nil {
-		return defaultJetskiDriverMeta(false)
+		return defaultAntigravityDriverMeta(false)
 	}
 	if meta, ok := reflectDriverMeta(s.cfg.LS); ok {
 		if strings.TrimSpace(meta.Name) == "" {
-			meta.Name = "jetski"
+			meta.Name = activeconv.AntigravityHostID
 		}
 		return meta
 	}
-	return defaultJetskiDriverMeta(s.probeLSConnected(ctx))
+	return defaultAntigravityDriverMeta(s.probeLSConnected(ctx))
 }
 
 func (s *Server) handleGetDriver(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +123,7 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta := s.resolveDriverMeta(r.Context())
-	driverName := firstNonEmpty(meta.Name, "jetski")
+	driverName := firstNonEmpty(meta.Name, activeconv.AntigravityHostID)
 
 	if tr, hasMethod, err := reflectGetTranscript(r.Context(), s.cfg.LS, convID); hasMethod {
 		if err == nil && tr != nil {

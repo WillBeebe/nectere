@@ -27,11 +27,11 @@ func TestShouldAutoStartDaemonEnv(t *testing.T) {
 	}{
 		{"unset_both", "", "", false},
 		{"explicit_auto_daemon_1", "1", "", true},
-		{"explicit_auto_daemon_true", "true", "jetski", true},
+		{"explicit_auto_daemon_true", "true", "antigravity", true},
 		{"host_codex", "", "codex", true},
 		{"host_openai_codex", "", "openai-codex", true},
 		{"explicit_disable_overrides_codex", "0", "codex", false},
-		{"host_jetski", "", "jetski", false},
+		{"host_antigravity", "", "antigravity", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -26,7 +26,7 @@ func TestRuntimeAndActiveConvsPathsIncludeAntigravity(t *testing.T) {
 		{"RuntimePaths", "runtime.json", RuntimePaths()},
 		{"ActiveConvsPaths", "active_convs.json", ActiveConvsPaths()},
 	} {
-		for _, appDir := range []string{"antigravity", "antigravity", "antigravity-ide", "antigravity-cli"} {
+		for _, appDir := range []string{"antigravity", AntigravityHostID, "antigravity-ide", "antigravity-cli"} {
 			for _, sub := range [][]string{{"plugin_data", "nectere", tc.file}, {"sidecar_data", "nectere", "dag_runner", "data", tc.file}} {
 				want := filepath.Join(append([]string{home, ".gemini", appDir}, sub...)...)
 				acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
@@ -43,6 +43,12 @@ func TestResolveBrainDirAndDefaultSidecarDataDir(t *testing.T) {
 	} {
 		acReq(t, ResolveBrainDir(tc.plugin, tc.data, home) == tc.want, "ResolveBrainDir(%q,%q) != %q", tc.plugin, tc.data, tc.want)
 	}
+	legacyRoot := filepath.Join(home, ".gemini", AntigravityHostID)
+	legacyBrain := filepath.Join(legacyRoot, "brain")
+	acReq(t, os.MkdirAll(legacyBrain, 0o700) == nil, "mkdir legacy brain")
+	acReq(t, ResolveBrainDir("", "", home) == legacyBrain, "discover existing legacy brain")
+	acReq(t, DefaultSidecarDataDir(home) == filepath.Join(legacyRoot, "sidecar_data", "nectere", "dag_runner", "data"), "discover existing legacy data")
+
 	agyBrain := filepath.Join(home, ".gemini", "antigravity", "brain")
 	acReq(t, os.MkdirAll(agyBrain, 0o700) == nil, "mkdir brain")
 	acReq(t, ResolveBrainDir("", "", home) == agyBrain, "ResolveBrainDir fallback")

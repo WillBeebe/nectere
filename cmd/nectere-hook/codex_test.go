@@ -23,7 +23,8 @@ func TestParseHookCLIAndDetectFormat(t *testing.T) {
 		{[]string{"--format=codex", "user-prompt-submit"}, hookFormatCodex, "pre-invocation", false},
 		{[]string{"--format=codex", "pre-model-request"}, hookFormatCodex, "pre-invocation", false},
 		{[]string{"--format", "codex", "PreToolUse"}, hookFormatCodex, "pre-tool-use", false},
-		{[]string{"post-tool-use", "-format=jetski"}, hookFormatJetski, "post-tool-use", false},
+		{[]string{"post-tool-use", "-format=antigravity"}, hookFormatAntigravity, "post-tool-use", false},
+		{[]string{"post-tool-use", "-format=" + activeconv.AntigravityHostID}, hookFormatAntigravity, "post-tool-use", false},
 		{[]string{"--format=codex"}, hookFormatCodex, "", false},
 		{[]string{"--version"}, hookFormatAuto, "", true},
 	} {
@@ -41,9 +42,9 @@ func TestParseHookCLIAndDetectFormat(t *testing.T) {
 	}{
 		{`{"session_id":"s1","cwd":"/ws","hook_event_name":"SessionStart"}`, hookFormatCodex},
 		{`{"tool_name":"Bash","tool_input":{"command":"ls"}}`, hookFormatCodex},
-		{`{"conversationId":"c1","workspacePaths":["/ws"]}`, hookFormatJetski},
-		{`{"conversationId":"c1","cwd":"/ws","transcript_path":"/tmp/t.jsonl","toolCall":{"name":"nex_work_report","args":{}}}`, hookFormatJetski},
-		{`{}`, hookFormatJetski},
+		{`{"conversationId":"c1","workspacePaths":["/ws"]}`, hookFormatAntigravity},
+		{`{"conversationId":"c1","cwd":"/ws","transcript_path":"/tmp/t.jsonl","toolCall":{"name":"nex_work_report","args":{}}}`, hookFormatAntigravity},
+		{`{}`, hookFormatAntigravity},
 	} {
 		got := detectHookFormat(hookFormatAuto, []byte(tc.raw))
 		hookReq(t, got == tc.want, "detectHookFormat(%s) = %q, want %q", tc.raw, got, tc.want)
@@ -221,9 +222,9 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 	hookReq(t, rawApply["hookSpecificOutput"].(map[string]any)["additionalContext"] == "Peer @w2 claimed internal/foo.go", "rawApply=%v", rawApply)
 
 	for _, tc := range []struct {
-		name      string
-		payload   string
-		wantHit   bool
+		name    string
+		payload string
+		wantHit bool
 	}{
 		{"write_file", `{"session_id":"codex-enrolled","cwd":"` + ws + `","tool_name":"write_file","tool_input":{"file_path":"pkg/w.go"}}`, true},
 		{"edit_file", `{"session_id":"codex-enrolled","cwd":"` + ws + `","tool_name":"edit_file","tool_input":{"path":"pkg/e.go"}}`, true},
@@ -240,10 +241,10 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 		}
 	}
 
-	// Ensure Jetski camelCase format remains completely intact under auto-detection.
-	jetskiPort, jetskiHits, _ := startHookListener(t, `{"decision":"continue","reason":"keep working"}`)
-	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: jetskiPort, Token: "tok", PID: os.Getpid()})
+	// Ensure Antigravity camelCase format remains completely intact under auto-detection.
+	antigravityPort, antigravityHits, _ := startHookListener(t, `{"decision":"continue","reason":"keep working"}`)
+	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: antigravityPort, Token: "tok", PID: os.Getpid()})
 	jStop := handleHookWithFormat(hookFormatAuto, "stop", []byte(`{"conversationId":"codex-enrolled","terminationReason":"NO_TOOL_CALL"}`))
-	hookReq(t, jetskiHits.Load() == 1 && jStop["decision"] == "continue" && jStop["reason"] == "keep working", "jetski regression: %v", jStop)
+	hookReq(t, antigravityHits.Load() == 1 && jStop["decision"] == "continue" && jStop["reason"] == "keep working", "antigravity regression: %v", jStop)
 	_ = filepath.Base(lastPath.Load().(string))
 }

@@ -71,7 +71,7 @@ func TestIsCodexModelIDAndCatalog(t *testing.T) {
 		}
 	}
 	for _, non := range []string{
-		"", "MODEL_PLACEHOLDER_M381", "MODEL_PLACEHOLDER_M992",
+		"", mp("M381"), mp("M992"),
 		"Gemini Flash Next", "Claude Opus 5.5 (High)", "flash-lite",
 		"flash-next", "pro-next", "opus-high", "Mystery Alpha", "hello3",
 	} {

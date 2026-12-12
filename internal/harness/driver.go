@@ -1,6 +1,6 @@
 // Package harness defines the host-agnostic runtime driver registry,
 // capabilities metadata, transcript abstraction, and Driver interface used by
-// Nectere across Antigravity/Jetski and external CLI hosts (such as Codex).
+// Nectere across Antigravity and external CLI hosts (such as Codex).
 package harness
 
 import (
@@ -14,18 +14,19 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
 const (
-	// HostJetski identifies the local Antigravity/Jetski Language Server host driver.
-	HostJetski = "jetski"
+	// HostAntigravity is the stable wire ID for the Antigravity Language Server host driver.
+	HostAntigravity = activeconv.AntigravityHostID
 	// HostCodex identifies the OpenAI Codex host driver.
 	HostCodex = "codex"
 	// HostAuto enables automatic host detection from NECTERE_HOST and runtime env.
 	HostAuto = "auto"
 
-	// EnvHost overrides the active host driver ("jetski", "codex", or "auto").
+	// EnvHost overrides the active host driver ("antigravity", "codex", or "auto").
 	EnvHost = "NECTERE_HOST"
 )
 

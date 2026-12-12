@@ -17,14 +17,13 @@ var (
 	factories  = make(map[string]Factory)
 )
 
-// NormalizeHost canonicalizes a host name or known alias ("antigravity" -> "jetski",
-// "openai-codex" -> "codex", "default" -> "auto").
+// NormalizeHost maps public host names and aliases to stable driver IDs.
 func NormalizeHost(raw string) string {
 	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "", HostAuto, "default":
 		return HostAuto
-	case HostJetski, "antigravity", "agy":
-		return HostJetski
+	case HostAntigravity, "antigravity", "agy":
+		return HostAntigravity
 	case HostCodex, "openai-codex":
 		return HostCodex
 	default:
@@ -59,8 +58,8 @@ func Registered() []string {
 	return out
 }
 
-// ResolveHost resolves explicit ("", "auto", "jetski", "codex", or custom host)
-// against NECTERE_HOST and runtime environment indicators, defaulting to HostJetski.
+// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", or custom host)
+// against NECTERE_HOST and runtime environment indicators, defaulting to HostAntigravity.
 func ResolveHost(explicit string) string {
 	return resolveHostWithLookup(explicit, os.LookupEnv)
 }
@@ -85,7 +84,7 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 		"NECTERE_RUNTIME_FILE",
 		"ANTIGRAVITY_DAG_RUNTIME_FILE",
 	) {
-		return HostJetski
+		return HostAntigravity
 	}
 	if hasAnyEnv(lookup,
 		"CODEX_THREAD_ID",
@@ -97,7 +96,7 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 	) {
 		return HostCodex
 	}
-	return HostJetski
+	return HostAntigravity
 }
 
 func hasAnyEnv(lookup func(string) (string, bool), keys ...string) bool {
@@ -121,7 +120,7 @@ func Open(ctx context.Context, cfg Config) (Driver, error) {
 	host := resolveHostWithLookup(cfg.Host, cfg.LookupEnv)
 	if NormalizeHost(cfg.Host) == HostAuto && cfg.LSClient != nil {
 		if envRaw, ok := cfg.LookupEnv(EnvHost); !ok || NormalizeHost(envRaw) == HostAuto {
-			host = HostJetski
+			host = HostAntigravity
 		}
 	}
 

@@ -656,6 +656,6 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	}
 	return mcp.CallResult{
 		IsError: true,
-		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Jetski Hub.", lastErr)}},
+		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity Hub.", lastErr)}},
 	}
 }

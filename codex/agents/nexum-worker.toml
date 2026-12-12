@@ -60,7 +60,7 @@ witness review, and verifiable Accords over the `nectere_nectere` MCP server.
 
 ## Peer Workspace Bus & Cross-Session Etiquette
 
-Nectere coordinates concurrent sessions in the same repository (sibling `/nectere` swarms, linked local worktrees, solo host chats, and symmetric cross-host **Comlink v2** peers matched by `repo_fingerprint`) via the **Peer Workspace Bus**.
+Nectere coordinates concurrent sessions in the same repository (sibling `/nectere` swarms, linked local worktrees, solo sessions, and symmetric cross-host **Comlink v2** peers matched by `repo_fingerprint`) via the **Peer Workspace Bus**.
 
 ### 1. Peer Discovery & `nex_workspace` (8 Actions)
 - **Check sibling peers:** `nex_swarm_init` and `nex_swarm_status` append an `Active Workspace Peers` footer when peers are active, and `SessionStart` / `PreInvocation` hooks inject compact `<nectere_workspace>` context.

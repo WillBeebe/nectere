@@ -28,8 +28,8 @@ import (
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/harness/antigravity"
 	_ "github.com/WillBeebe/nectere/internal/harness/codex"
-	"github.com/WillBeebe/nectere/internal/harness/jetski"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -52,7 +52,7 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	opts := runnerOptions{Host: harness.HostAuto}
 	fs := flag.NewFlagSet("dag-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|jetski|codex)")
+	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|antigravity|codex)")
 	fs.BoolVar(&opts.Daemon, "daemon", false, "run in self-managed daemon mode")
 	if err := fs.Parse(args); err != nil {
 		return opts, false, err
@@ -62,11 +62,11 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
-	case harness.HostAuto, harness.HostJetski, harness.HostCodex:
+	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex:
 		opts.Host = norm
 		return opts, false, nil
 	default:
-		return opts, false, fmt.Errorf("unsupported --host %q (want auto|jetski|codex)", opts.Host)
+		return opts, false, fmt.Errorf("unsupported --host %q (want auto|antigravity|codex)", opts.Host)
 	}
 }
 
@@ -232,7 +232,7 @@ func main() {
 		},
 	}
 	if host == harness.HostCodex {
-		// Spawned Codex threads use this bearer for sidecar MCP. Jetski reads
+		// Spawned Codex threads use this bearer for sidecar MCP. Antigravity reads
 		// its language-server CSRF token from ANTIGRAVITY_CSRF_TOKEN.
 		driverCfg.AuthToken = token
 	}
@@ -463,7 +463,7 @@ func openRuntimeDriver(ctx context.Context, cfg harness.Config) harness.Driver {
 // Unconfigured Antigravity supports local swarm membership with offline IDs.
 // The HTTP server still uses the driver for metadata and file-backed transcripts.
 func executionClient(drv harness.Driver) lsclient.API {
-	if jet, ok := drv.(*jetski.Driver); ok && jet.Client() == nil {
+	if ag, ok := drv.(*antigravity.Driver); ok && ag.Client() == nil {
 		return nil
 	}
 	return drv
@@ -579,7 +579,7 @@ type offlineDriver struct {
 
 func newOfflineDriver(host string) *offlineDriver {
 	if strings.TrimSpace(host) == "" {
-		host = harness.HostJetski
+		host = harness.HostAntigravity
 	}
 	return &offlineDriver{host: host}
 }

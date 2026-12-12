@@ -1,4 +1,4 @@
-package jetski
+package antigravity
 
 import (
 	"context"
@@ -18,25 +18,25 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
-func TestInitRegistersJetskiAndOpenVariants(t *testing.T) {
-	if !slices.Contains(harness.Registered(), harness.HostJetski) {
-		t.Fatalf("harness.Registered() = %v missing %q", harness.Registered(), harness.HostJetski)
+func TestInitRegistersAntigravityAndOpenVariants(t *testing.T) {
+	if !slices.Contains(harness.Registered(), harness.HostAntigravity) {
+		t.Fatalf("harness.Registered() = %v missing %q", harness.Registered(), harness.HostAntigravity)
 	}
 	for _, k := range []string{harness.EnvHost, "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"} {
 		t.Setenv(k, "")
 	}
 
 	// Default unconfigured open yields degraded offline driver safely.
-	offDrv, err := harness.Open(context.Background(), harness.Config{Host: harness.HostJetski})
+	offDrv, err := harness.Open(context.Background(), harness.Config{Host: harness.HostAntigravity})
 	if err != nil {
 		t.Fatalf("offline Open err = %v", err)
 	}
 	meta := offDrv.DriverMeta()
-	if meta.Name != harness.HostJetski || meta.Connected {
+	if meta.Name != harness.HostAntigravity || meta.DisplayName != "Antigravity" || meta.Connected {
 		t.Fatalf("offline meta mismatch: %+v", meta)
 	}
-	if !meta.Capabilities.SupportsAuxPane || !meta.Capabilities.SupportsProactiveQuota || meta.Capabilities.SupportsStreamableHTTPMCP || !meta.Capabilities.SupportsThreadFork || !meta.Capabilities.SupportsTranscriptRead || !meta.Capabilities.CrossFamilyNative || meta.Capabilities.ModelProfile != harness.HostJetski {
-		t.Fatalf("unexpected Jetski capabilities: %+v", meta.Capabilities)
+	if !meta.Capabilities.SupportsAuxPane || !meta.Capabilities.SupportsProactiveQuota || meta.Capabilities.SupportsStreamableHTTPMCP || !meta.Capabilities.SupportsThreadFork || !meta.Capabilities.SupportsTranscriptRead || !meta.Capabilities.CrossFamilyNative || meta.Capabilities.ModelProfile != harness.HostAntigravity {
+		t.Fatalf("unexpected Antigravity capabilities: %+v", meta.Capabilities)
 	}
 	_ = offDrv.Close()
 
@@ -119,9 +119,9 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 		case "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"clientModelConfigs": []map[string]any{
-					{"label": "Gemini 4 Neon (High)", "modelOrAlias": map[string]any{"model": "MODEL_PLACEHOLDER_M685"}},
+					{"label": "Gemini 4 Neon (High)", "modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"}},
 				},
-				"defaultOverrideModelConfig": map[string]any{"modelOrAlias": map[string]any{"model": "MODEL_PLACEHOLDER_M685"}},
+				"defaultOverrideModelConfig": map[string]any{"modelOrAlias": map[string]any{"model": "MODEL_TEST_TIER_NEON_HIGH"}},
 			})
 		case "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
 			"/exa.language_server_pb.LanguageServerService/GetAvailableModels":
@@ -166,7 +166,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 	}
 
 	models, err := drv.GetModels(ctx)
-	if err != nil || len(models) != 1 || models[0].ModelEnum != "MODEL_PLACEHOLDER_M685" {
+	if err != nil || len(models) != 1 || models[0].ModelEnum != "MODEL_TEST_TIER_NEON_HIGH" {
 		t.Fatalf("GetModels = %+v err=%v", models, err)
 	}
 	if cnt, ok := drv.CachedModelStatus(); !ok || cnt != 1 {
@@ -175,7 +175,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 	drv.InvalidateModelsCache()
 
 	resolved, err := drv.ResolveModel(ctx, "neon-high")
-	if err != nil || resolved.Enum != "MODEL_PLACEHOLDER_M685" {
+	if err != nil || resolved.Enum != "MODEL_TEST_TIER_NEON_HIGH" {
 		t.Fatalf("ResolveModel = %+v err=%v", resolved, err)
 	}
 
@@ -223,7 +223,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 
 	// Fallback live GetTranscript when transcript.jsonl is absent on disk.
 	liveTr, err := drv.GetTranscript(ctx, cid)
-	if err != nil || liveTr.Driver != harness.HostJetski || liveTr.Status != "CASCADE_RUN_STATUS_IDLE" || len(liveTr.Items) != 1 || liveTr.Items[0].Text != "all good" {
+	if err != nil || liveTr.Driver != harness.HostAntigravity || liveTr.Status != "CASCADE_RUN_STATUS_IDLE" || len(liveTr.Items) != 1 || liveTr.Items[0].Text != "all good" {
 		t.Fatalf("live GetTranscript fallback = %+v err=%v", liveTr, err)
 	}
 
@@ -261,7 +261,7 @@ func TestDriver_NilAndOfflineSafety(t *testing.T) {
 			if d.Client() != nil {
 				t.Fatal("expected nil Client()")
 			}
-			if meta := d.DriverMeta(); meta.Name != harness.HostJetski || meta.Connected {
+			if meta := d.DriverMeta(); meta.Name != harness.HostAntigravity || meta.Connected {
 				t.Fatalf("offline meta = %+v", meta)
 			}
 			if cnt, conn := d.CachedModelStatus(); cnt != 0 || conn {
@@ -332,7 +332,7 @@ func TestDriver_GetTranscriptFileSecurityAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTranscript err = %v", err)
 	}
-	if tr.ConversationID != convID || tr.Driver != harness.HostJetski || tr.Status != "recorded" || strings.TrimSpace(tr.UpdatedAt) == "" {
+	if tr.ConversationID != convID || tr.Driver != harness.HostAntigravity || tr.Status != "recorded" || strings.TrimSpace(tr.UpdatedAt) == "" {
 		t.Fatalf("Transcript header mismatch: %+v", tr)
 	}
 	if len(tr.Items) != 2 || tr.Items[0].Text != "ship it" || tr.Items[1].Text != "shipped" {
