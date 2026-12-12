@@ -150,13 +150,35 @@ func clearHostEnv(t *testing.T) {
 	}
 }
 
+func registerHostAliasForTest(t *testing.T, alias, canonical, defaultDataDir string) {
+	t.Helper()
+	key := strings.ToLower(strings.TrimSpace(alias))
+	hostAliasMu.Lock()
+	prev, hadPrev := hostAliases[key]
+	hostAliasMu.Unlock()
+
+	RegisterHostAlias(alias, canonical, defaultDataDir)
+	t.Cleanup(func() {
+		hostAliasMu.Lock()
+		if hadPrev {
+			hostAliases[key] = prev
+		} else {
+			delete(hostAliases, key)
+		}
+		hostAliasMu.Unlock()
+	})
+}
+
 func TestResolveHostAndDataDir(t *testing.T) {
 	clearHostEnv(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	if got := ResolveHost(""); got != HostJetski {
-		t.Fatalf("ResolveHost('') = %q, want %q", got, HostJetski)
+	if got := ResolveHost(""); got != HostAntigravity {
+		t.Fatalf("ResolveHost('') = %q, want %q", got, HostAntigravity)
+	}
+	if got := ResolveHost("agy"); got != HostAntigravity {
+		t.Fatalf("ResolveHost('agy') = %q, want %q", got, HostAntigravity)
 	}
 	if got := ResolveHost("codex"); got != HostCodex {
 		t.Fatalf("ResolveHost('codex') = %q, want %q", got, HostCodex)
@@ -185,13 +207,118 @@ func TestResolveHostAndDataDir(t *testing.T) {
 	}
 
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:4444")
-	if got := ResolveHost("auto"); got != HostJetski {
-		t.Fatalf("ResolveHost('auto') with Jetski LS = %q, want %q", got, HostJetski)
+	if got := ResolveHost("auto"); got != HostAntigravity {
+		t.Fatalf("ResolveHost('auto') with Antigravity LS = %q, want %q", got, HostAntigravity)
 	}
 
 	if _, err := resolveConfig(Options{Host: "unknown-host"}); err == nil {
 		t.Fatal("expected error for unsupported host")
 	}
+}
+
+func TestRegisterHostAlias_ResolveDataDirGuardsAndLifecycle(t *testing.T) {
+	clearHostEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	assertPanics("empty alias", func() { RegisterHostAlias("", HostAntigravity, "") })
+	assertPanics("auto alias", func() { RegisterHostAlias(HostAuto, HostAntigravity, "") })
+	assertPanics("default alias", func() { RegisterHostAlias("default", HostAntigravity, "") })
+	assertPanics("empty canonical", func() { RegisterHostAlias("priv-empty", "", "") })
+	assertPanics("auto canonical", func() { RegisterHostAlias("priv-auto", HostAuto, "") })
+	assertPanics("rebind builtin", func() { RegisterHostAlias(HostAntigravity, HostCodex, "") })
+
+	customAbsDir := filepath.Join(t.TempDir(), "overlay-data")
+	registerHostAliasForTest(t, " Private-Host ", HostAntigravity, customAbsDir)
+	registerHostAliasForTest(t, "overlay-home", "agy", "~/custom-overlay-data")
+	registerHostAliasForTest(t, "overlay-default-dir", HostAntigravity, "")
+	registerHostAliasForTest(t, "cycle-a", "cycle-b", "")
+	assertPanics("cyclic host alias", func() { RegisterHostAlias("cycle-b", "cycle-a", "") })
+
+	if got := NormalizeHost("PRIVATE-HOST"); got != HostAntigravity {
+		t.Fatalf("NormalizeHost(PRIVATE-HOST) = %q, want %q", got, HostAntigravity)
+	}
+	if got := ResolveHost("private-host"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(private-host) = %q, want %q", got, HostAntigravity)
+	}
+	if got := ResolveDataDir(Options{Host: "private-host"}); got != customAbsDir {
+		t.Fatalf("ResolveDataDir(private-host) = %q, want %q", got, customAbsDir)
+	}
+
+	// Home-relative defaultDataDir expands lazily against HOME.
+	wantHomeDir := filepath.Join(home, "custom-overlay-data")
+	if got := ResolveDataDir(Options{Host: "overlay-home"}); got != wantHomeDir {
+		t.Fatalf("ResolveDataDir(overlay-home) = %q, want %q", got, wantHomeDir)
+	}
+
+	// Empty defaultDataDir falls back to canonical Antigravity data dir.
+	wantCanonicalDir := activeconv.DefaultSidecarDataDir(home)
+	if got := ResolveDataDir(Options{Host: "overlay-default-dir"}); got != wantCanonicalDir {
+		t.Fatalf("ResolveDataDir(overlay-default-dir) = %q, want %q", got, wantCanonicalDir)
+	}
+	// Canonical host itself keeps its standard default data dir.
+	if got := ResolveDataDir(Options{Host: HostAntigravity}); got != wantCanonicalDir {
+		t.Fatalf("ResolveDataDir(antigravity) = %q, want %q", got, wantCanonicalDir)
+	}
+
+	// NECTERE_HOST resolves through the registered alias and picks up its defaultDataDir.
+	t.Setenv("NECTERE_HOST", "private-host")
+	if got := ResolveHost(""); got != HostAntigravity {
+		t.Fatalf("ResolveHost('') with NECTERE_HOST=private-host = %q, want %q", got, HostAntigravity)
+	}
+	if got := ResolveDataDir(Options{}); got != customAbsDir {
+		t.Fatalf("ResolveDataDir({}) with NECTERE_HOST=private-host = %q, want %q", got, customAbsDir)
+	}
+
+	// Explicit Options.DataDir overrides alias defaultDataDir.
+	explicitDir := filepath.Join(t.TempDir(), "explicit-data")
+	if got := ResolveDataDir(Options{Host: "private-host", DataDir: explicitDir}); got != explicitDir {
+		t.Fatalf("ResolveDataDir(explicit DataDir) = %q, want %q", got, explicitDir)
+	}
+
+	// hostCompatible accepts canonical host or alias resolving to the same canonical host.
+	cfg, err := resolveConfig(Options{Host: "private-host"})
+	if err != nil {
+		t.Fatalf("resolveConfig(private-host): %v", err)
+	}
+	if !hostCompatible(cfg, &activeconv.RuntimeInfo{Host: HostAntigravity}) {
+		t.Fatal("expected canonical antigravity runtime to be compatible with private-host")
+	}
+	if !hostCompatible(cfg, &activeconv.RuntimeInfo{Host: "private-host"}) {
+		t.Fatal("expected private-host runtime to be compatible with private-host")
+	}
+	if hostCompatible(cfg, &activeconv.RuntimeInfo{Host: HostCodex}) {
+		t.Fatal("expected codex runtime to be incompatible with private-host")
+	}
+
+	// Concurrency safety under -race.
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range 20 {
+				if got := ResolveHost("private-host"); got != HostAntigravity {
+					t.Errorf("worker %d ResolveHost = %q", id, got)
+					return
+				}
+				if got := ResolveDataDir(Options{Host: "private-host"}); got != customAbsDir {
+					t.Errorf("worker %d ResolveDataDir = %q", id, got)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
 func TestDashboardURL(t *testing.T) {
@@ -304,11 +431,11 @@ func TestEnsureRunning_Status_Stop_And_Setsid_LogRedirection(t *testing.T) {
 
 	// Host mismatch in same explicit DataDir must fail loudly.
 	if _, _, err := EnsureRunning(ctx, Options{
-		Host:       HostJetski,
+		Host:       HostAntigravity,
 		DataDir:    dataDir,
 		RunnerPath: exe,
 	}); err == nil {
-		t.Fatal("expected host mismatch error when starting jetski in active codex DataDir")
+		t.Fatal("expected host mismatch error when starting antigravity in active codex DataDir")
 	}
 
 	stopped, err := Stop(ctx, opts)

@@ -10,7 +10,7 @@ func TestWitnessChallengeRespectsTaskReservation(t *testing.T) {
 	f := newCollabFix(t, false, 2)
 	f.spawn("worker", RoleWorker, "flash-lite")
 	witness := f.spawn("first", RoleVerifier, "opus-high")
-	f.spawn("second", RoleVerifier, "hydrogen-high")
+	f.spawn("second", RoleVerifier, "pro")
 	f.task("split", "review reservation", func(r *CreateTaskRequest) { r.Witnesses = []string{"first", "second"} })
 	f.claim("split", "worker")
 	f.report("worker", "split", "work to review")

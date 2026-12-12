@@ -199,7 +199,7 @@ func (r *remoteCodingRig) initAndClaim(t *testing.T, ctx context.Context, coord,
 		MaxAutoRework: maxRework, PermissionPolicy: schema.PermissionPolicyYOLO, WorkspaceURIs: wsURIs,
 	})
 	must(t, err)
-	_, err = r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-worker", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high", Brief: purpose})
+	_, err = r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-worker", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "pro-next", Brief: purpose})
 	must(t, err)
 	r.waitPeerOnline(t, r.workerNum, r.workerBridge)
 	var witnesses []string
@@ -422,7 +422,7 @@ func TestRemoteCodingConcurrentMultiSwarmSameRepoNoCollision(t *testing.T) {
 	initParent := func(mgr *swarm.Manager, coord, repo, mName, tName string) *swarm.SwarmSnapshot {
 		snap, sErr := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{Title: tName, GoalPurpose: tName, CoordinatorConvID: coord, AutoSettle: true, PermissionPolicy: schema.PermissionPolicyYOLO, WorkspaceURIs: []string{"file://" + repo}})
 		must(t, sErr)
-		_, sErr = mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: mName, Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high", Brief: tName})
+		_, sErr = mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: mName, Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "pro-next", Brief: tName})
 		must(t, sErr)
 		return snap
 	}
@@ -1089,7 +1089,7 @@ func TestRemoteWorktreesBaseDir_EscapesGeminiProtectionBoundary(t *testing.T) {
 	t.Setenv(EnvRemoteWorktreesDir, "")
 	hProd := &InboundDaemonHandler{
 		opts: InboundDaemonOptions{
-			DataDir: "/usr/local/google/home/user/.gemini/antigravity/sidecar_data/nectere/dag_runner/data",
+			DataDir: "/home/user/.gemini/antigravity/sidecar_data/nectere/dag_runner/data",
 		},
 	}
 	gotProd := hProd.remoteWorktreesBaseDir()

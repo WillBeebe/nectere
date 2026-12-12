@@ -210,24 +210,25 @@ func isFlashTrustModelQuery(query string, models []lsclient.ModelInfo, bc *Bucke
 	if q == "" {
 		return false
 	}
-	if enum, _, _, _, ok := CanonicalModelSpec(q); ok {
-		if bid, ok := staticEnumBucketHints[strings.ToUpper(enum)]; ok && isFlashTrustBucket(bid) {
+	prof := currentCompiledProfile()
+	if e, ok := prof.lookup(q); ok {
+		if e.bucketID != "" && prof.isFlashTrustBucket(e.bucketID) {
 			return true
 		}
-		if bc != nil && isFlashTrustBucket(bc.BucketForModel(enum, "")) {
+		if bc != nil && prof.isFlashTrustBucket(bc.BucketForModel(e.enum, "")) {
 			return true
 		}
 	}
 	checkModel := func(mdl lsclient.ModelInfo) bool {
 		bid := mdl.BucketID
 		if bid == "" {
-			if hbid, ok := staticEnumBucketHints[strings.ToUpper(strings.TrimSpace(mdl.ModelEnum))]; ok {
+			if hbid := prof.bucketIDForModelInfo(mdl); hbid != "" {
 				bid = hbid
 			} else if bc != nil {
 				bid = bc.BucketForModel(mdl.ModelEnum, mdl.Label)
 			}
 		}
-		return isFlashTrustBucket(bid)
+		return prof.isFlashTrustBucket(bid)
 	}
 	for _, mdl := range models {
 		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {

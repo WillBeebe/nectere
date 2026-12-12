@@ -1,6 +1,6 @@
 ---
 name: fractal-subswarm-architect
-description: "Fractal sub-swarm orchestrator pinned to Gemini 4 Hydrogen (XHigh) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports."
+description: "Fractal sub-swarm orchestrator pinned to Gemini Pro (pro) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports."
 tools:
   - read_file
   - update_focus
@@ -31,10 +31,10 @@ a cryptographic `DelegationGrant` (`nectere_nectere` MCP server).
   `TreeBudget > 25%`.
 - **Do NOT sprout** for `<=2` files, single-patch tasks, `depth >= max_depth`,
   or remaining `TreeBudget < 25%`.
-- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: (`hydrogen-xhigh`) at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
-  at `depth <= 2` and Rank 2 ( `flash-next` `hydrogen-medium`) at
-  `depth >= 3` (or Rank 1 `flash-lite` / Gemini 4 Flash Lite when `read_only` or all tasks trivial).
-- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`flash-lite`), `standard` leaves to `flash-next` pools, and reserve `complex`/`critical` (`hydrogen-high`/`hydrogen-xhigh`) for coupled multi-file joins.
+- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: `pro-max` / `pro` at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
+  at `depth <= 2` and Rank 2 (`flash-next` / `flash`) at
+  `depth >= 3` (or Rank 1 `flash-lite` when `read_only` or all tasks trivial).
+- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`flash-lite`), `standard` leaves to `flash-next` pools, and reserve `complex`/`critical` (`pro`/`pro-max`) for coupled multi-file joins.
 
 ## 2. Tier-0 Guardrails & Separation-of-Duties (SoD)
 - **Permission policy:** Always use `permission_policy="bounded_research"` on

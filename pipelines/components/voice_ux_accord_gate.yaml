@@ -3,7 +3,7 @@ name: voice-ux-accord-gate-component
 description: >-
   Reusable cross-family quality gate sub-DAG for document transformations:
   parallel Voice Fidelity Audit (Gemini Flash Next) and Visual & UX Craft
-  Audit (Claude Opus 5.5 High) -> Nexum AccordGate (approve vs revise,
+  Audit (Claude Opus High) -> Nexum AccordGate (approve vs revise,
   allow_veto: true) -> unlocks either Approved Executive Delivery or targeted
   Voice & UX Remediation Polish (covering both unanimous revise and split/veto
   deadlock outcomes).
@@ -96,9 +96,9 @@ nodes:
       Line 1 MUST be `ACCORD_VOTE: approve` or `ACCORD_VOTE: revise`; on Critical defects emit line 2 `ACCORD_VETO: approve`. Follow with `## Per-Document Voice Audit` table, `## Critical & Major Findings`, and `## Required Fixes`.
 
   - id: ux_audit
-    name: Visual & UX Craft Audit (Claude Opus 5.5 High)
+    name: Visual & UX Craft Audit (Claude Opus High)
     agent: synthesizer
-    model: Claude Opus 5.5 (High)
+    model: Claude Opus (High)
     session_mode: new_session
     permission_policy: bounded_research
     goal: >-
@@ -135,7 +135,7 @@ nodes:
   - id: final_handoff
     name: Approved Executive Delivery
     agent: synthesizer
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     depends_on: [voice_audit, ux_audit]
     gate_dependencies:
       - gate: accord
@@ -152,7 +152,7 @@ nodes:
       visuals added; includes a clearly separated Notes for William section.
     prompt: |
       Both cross-family reviewers (`voice_audit` on Gemini Flash Next and `ux_audit` on
-      Claude Opus 5.5 High) approved the Voice and UX run via Nexum AccordGate.
+      Claude Opus High) approved the Voice and UX run via Nexum AccordGate.
 
       - Source documents: {{inputs.documents}}
       - Output mode: {{inputs.output_mode}}
@@ -224,7 +224,7 @@ nodes:
       {{nodes.ux_audit.output}}
 
       ## Nexum Swarm Remediation Protocol
-      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare tasks (`nex_task_create` with `micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` on `flash-next`, `complex` only for multi-page rebuilds, `witnesses: ["png-verifier"]`, `dissent_policy: "block"`), and spawn `@check-scout` (`micro-shard-scout`, `flash-lite`), `@voice-fixer`/`@visual-fixer` (`flash-next`), and `@png-verifier` (`synthesizer`, `Claude Opus 5.5 (Medium)`, `bounded_research`).
+      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare tasks (`nex_task_create` with `micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` on `flash-next`, `complex` only for multi-page rebuilds, `witnesses: ["png-verifier"]`, `dissent_policy: "block"`), and spawn `@check-scout` (`micro-shard-scout`, `flash-lite`), `@voice-fixer`/`@visual-fixer` (`flash-next`), and `@png-verifier` (`synthesizer`, `Claude Opus (Medium)`, `bounded_research`).
       2. Fix every blocking Voice and Visual UX defect without clobbering original tabs/comments; have `@png-verifier` re-export ALL modified PNG pages (`gdocs readonly export ... --format png --page N --output /tmp/nectere_remediate_{{run.id}}/...`), inspect via `read_file`, and cast `nex_witness_review`.
       3. Park via `nex_wait`, resolve via `nex_task_resolve`, close via `nex_worker_manage(action="kill")` + `finish`, and emit **Deliverables Table** (`gdocs readonly get-url`), **Fixes Applied**, and `---` / `**Notes for William:**`.
 
@@ -272,6 +272,6 @@ nodes:
       {{nodes.ux_audit.output}}
 
       ## Surgical Nexum Swarm Remediation Protocol
-      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare targeted tasks (`micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` for fixer, `witnesses: ["regression-verifier"]`, `dissent_policy: "block"`), and spawn `@scout` (`micro-shard-scout`, `flash-lite`), scoped fixer (`flash-next`), and `@regression-verifier` (`synthesizer`, `Claude Opus 5.5 (Low)`, `bounded_research`).
+      1. Init `nex_swarm_init(annealing_mode="balanced", auto_depth_decay=true)`, declare targeted tasks (`micro-shard-scout` `trivial`/`read_only` for em-dash/link checks, `standard` for fixer, `witnesses: ["regression-verifier"]`, `dissent_policy: "block"`), and spawn `@scout` (`micro-shard-scout`, `flash-lite`), scoped fixer (`flash-next`), and `@regression-verifier` (`synthesizer`, `Claude Opus (Low)`, `bounded_research`).
       2. Fix EVERY Critical/Major defect flagged by the dissenting auditor while protecting the already-approved dimension (zero em dashes or corporate bloat; intact tables/callouts).
       3. Have `@regression-verifier` re-export ALL modified PNG pages (`gdocs readonly export ... --format png --page N`), inspect via `read_file`, and cast `nex_witness_review`. Resolve via `nex_task_resolve`, close via `nex_worker_manage(action="kill")` + `finish`, and emit **Deliverables Table** (`gdocs readonly get-url`), **Fixes Applied**, and `---` / `**Notes for William:**`.

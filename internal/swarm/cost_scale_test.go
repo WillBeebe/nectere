@@ -12,11 +12,12 @@ import (
 )
 
 func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
 	snap := h.initSwarm("conv-cost-coord", "Cost Ladder", "Cost routing & escalation", func(r *InitSwarmRequest) {
 		r.AutoSettle, r.AutoDispatch, r.MaxAutoRework, r.DefaultWitnessStrategy, r.DefaultWitnessCount = true, boolPtr(true), 3, "cross_family", 2
 	})
-	wantTrue(t, snap.snap.AutoEscalate && strings.Join(snap.snap.EscalationLadder, ",") == "flash-lite,flash-next,hydrogen-high,pro-next", "InitSwarm ladder mismatch: %+v", snap.snap)
+	wantTrue(t, snap.snap.AutoEscalate && strings.Join(snap.snap.EscalationLadder, ",") == "flash-lite,flash-next,alpha-high,pro-next", "InitSwarm ladder mismatch: %+v", snap.snap)
 	if optOut := h.initSwarm("conv-optout", "OptOut", "OptOut", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoEscalate = true, boolPtr(false) }); optOut.snap.AutoEscalate {
 		t.Fatalf("explicit auto_escalate=false failed: %+v", optOut.snap)
 	}
@@ -29,7 +30,7 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 		SpawnMemberRequest{Name: "vg-1", Role: RoleVerifier, Model: "flash-next", Brief: "v", StartParked: true},
 		SpawnMemberRequest{Name: "w-lite", Role: RoleWorker, Model: "flash-lite", Brief: "w", StartParked: true},
 		SpawnMemberRequest{Name: "w-next", Role: RoleWorker, Model: "flash-next", Brief: "w", StartParked: true},
-		SpawnMemberRequest{Name: "w-hydro", Role: RoleWorker, Model: "hydrogen-high", Brief: "w", StartParked: true},
+		SpawnMemberRequest{Name: "w-alpha", Role: RoleWorker, Model: "alpha-high", Brief: "w", StartParked: true},
 		SpawnMemberRequest{Name: "w-pro", Role: RoleWorker, Model: "pro-next", Brief: "w", StartParked: true},
 	)
 	snap.tasks(
@@ -42,7 +43,7 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 	for _, step := range []struct {
 		wantGen   uint64
 		wantAlias string
-	}{{2, "flash-next"}, {3, "hydrogen-high"}, {4, "pro-next"}} {
+	}{{2, "flash-next"}, {3, "alpha-high"}, {4, "pro-next"}} {
 		snap.report("w-lite", "s0_triv", "try", func(r *ReportWorkRequest) { r.Summary = "try" })
 		snap.review("vo-1", "s0_triv", true, "fix")
 		r := snap.review("vg-1", "s0_triv", false, "ok")
@@ -50,7 +51,7 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 		wantEq(t, snap.state().Members["w-lite"].ModelRequested, step.wantAlias, "w-lite escalated")
 	}
 	for _, leg := range []struct{ w, done, next, wantAss string }{
-		{"w-lite", "s0_triv", "s1_std", "w-next"}, {"w-next", "s1_std", "s2_cplx", "w-hydro"}, {"w-hydro", "s2_cplx", "s3_crit", "w-pro"}, {"w-pro", "s3_crit", "", ""},
+		{"w-lite", "s0_triv", "s1_std", "w-next"}, {"w-next", "s1_std", "s2_cplx", "w-alpha"}, {"w-alpha", "s2_cplx", "s3_crit", "w-pro"}, {"w-pro", "s3_crit", "", ""},
 	} {
 		snap.report(leg.w, leg.done, "ok", func(r *ReportWorkRequest) { r.Summary = "ok" })
 		snap.review("vo-1", leg.done, false, "ok")
@@ -64,6 +65,7 @@ func TestCostOptimalRoutingAndAutoEscalationLadder(t *testing.T) {
 }
 
 func TestCrossFamilyWitnessRotatingBalance(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t, withNoLS())
 	f := h.initSwarm("conv-rot-coord", "Rotating Balance", "Balanced witness rotation", func(r *InitSwarmRequest) {
 		r.AutoSettle, r.DefaultWitnessStrategy, r.DefaultWitnessCount = true, "cross_family", 2
@@ -92,6 +94,7 @@ func TestCrossFamilyWitnessRotatingBalance(t *testing.T) {
 }
 
 func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
 	h.mgr.SetActiveStallTimeoutForTests(40 * time.Millisecond)
 	f := h.initSwarm("conv-act-coord", "Active Lease Recovery", "Recover IDLE flash-lite", func(r *InitSwarmRequest) {
@@ -109,7 +112,7 @@ func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 			return false
 		}
 		return slices.ContainsFunc(h.ls.sentFor(wMem.ConversationID), func(msg lsclient.SendMessageParams) bool {
-			return msg.PlanModel == mp("M381") && strings.Contains(msg.Prompt, "ACTIVE LEASE RECOVERY")
+			return msg.PlanModel == synthCodeFlashNext && strings.Contains(msg.Prompt, "ACTIVE LEASE RECOVERY")
 		})
 	})
 	expectSysEntry(t, f, "model_escalated", func(e BoardEntry) bool {
@@ -118,11 +121,12 @@ func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 }
 
 func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	now := time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC)
 	qc := NewFamilyQuotaController(64)
 	qc.SetClockForTests(func() time.Time { return now })
 	wantTrue(t, qc.Window("google") == 16 && qc.Window("anthropic") == 16 && NewFamilyQuotaController(6).Window("google") == 3 && NewFamilyQuotaController(2).Window("google") == 2, "initWindow bounds mismatch")
-	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini 4 Neon (High)", ModelEnum: mp("M685")}, {Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370")}})
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh}})
 	wantTrue(t, !qc.IsFrozen("google") && !qc.IsFrozen("anthropic") && qc.Window("google") == 16 && qc.Window("anthropic") == 16, "QuotaKnown=false must never freeze or shrink AIMD window")
 	qc.Record429("google")
 	wantEq(t, qc.Window("google"), 9, "first 429")
@@ -139,9 +143,9 @@ func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 	}
 	wantEq(t, qc.Window("google"), 6, "additive increase")
 	now = now.Add(3 * time.Second)
-	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini 4 Neon (High)", ModelEnum: mp("M685"), QuotaKnown: true, QuotaPct: 12}, {Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370"), QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 12}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
 	wantTrue(t, qc.Window("google") == 3 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "unexpected low-quota / freeze state")
-	for _, sc := range []struct{ cur, want string }{{"opus-high", "pro-next"}, {"opus-medium", "hydrogen-high"}, {"opus-low", "flash-next"}, {"hydrogen-high", ""}} {
+	for _, sc := range []struct{ cur, want string }{{"opus-high", "pro-next"}, {"opus-medium", "alpha-high"}, {"opus-low", "flash-next"}, {"alpha-high", ""}} {
 		wantEq(t, SpilloverModel(sc.cur, "", qc), sc.want, sc.cur)
 	}
 	qc.MarkDeferred("anthropic")
@@ -151,9 +155,9 @@ func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 	now = now.Add(11 * time.Second)
 	wantTrue(t, !qc.IsFrozen("anthropic") && qc.TryAcquire("anthropic"), "expected anthropic unfreeze after ResetTime")
 	qc.Release("anthropic", false)
-	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370"), Disabled: true}})
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, Disabled: true}})
 	wantTrue(t, qc.IsFrozen("anthropic"), "Disabled should freeze anthropic")
-	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini 4 Neon (High)", ModelEnum: mp("M685"), Disabled: true}})
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, Disabled: true}})
 	wantEq(t, SpilloverModel("opus-high", "", qc), "", "both frozen")
 	for tier, want := range map[string]uint64{"trivial": 1, "tier1": 1, "standard": 2, "tier2": 2, "complex": 4, "tier3": 4, "critical": 8, "tier4": 8} {
 		wantEq(t, CostTierWeight(tier), want, tier)
@@ -167,7 +171,8 @@ func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 		"LatencyTracker EMA/2:1/Score check failed")
 }
 
-func TestSelectHighestLiteModel_ThinkingOrderAndElectronPromotion(t *testing.T) {
+func TestSelectHighestLiteModel_ThinkingOrderAndNextGenPromotion(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	tiers := []lsclient.ModelInfo{
 		{Label: "Gemini 3.5 Flash Lite (Low)", ModelEnum: "M_LOW", QuotaKnown: true, QuotaPct: 100},
 		{Label: "Gemini 3.5 Flash Lite (Medium)", ModelEnum: "M_MED", QuotaKnown: true, QuotaPct: 100},
@@ -187,18 +192,19 @@ func TestSelectHighestLiteModel_ThinkingOrderAndElectronPromotion(t *testing.T) 
 		{Label: "Gemini Flash Lite (Highest)", ModelEnum: "M_UNVER", QuotaKnown: true, QuotaPct: 100},
 		{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: "M_35", QuotaKnown: true, QuotaPct: 100},
 		{Label: "Gemini 4 Flash Lite (Low)", ModelEnum: "M_40", QuotaKnown: true, QuotaPct: 100},
-		{Label: "Anthropic Electron (Highest)", ModelEnum: "M_NON_GEMINI", QuotaKnown: true, QuotaPct: 100},
+		{Label: "Anthropic Nova-Lite (Highest)", ModelEnum: "M_NON_GEMINI", QuotaKnown: true, QuotaPct: 100},
 	}
 	best, ok = SelectHighestLiteModel(gens, 5.0)
 	wantTrue(t, ok && best.ModelEnum == "M_40", "expected Gemini 4 Flash Lite, got %+v", best)
-	gens = append(gens, lsclient.ModelInfo{Label: "Gemini Electron (Low)", ModelEnum: "M_ELEC", QuotaKnown: true, QuotaPct: 25})
+	gens = append(gens, lsclient.ModelInfo{Label: "Gemini Nova-Lite (Low)", ModelEnum: "M_NOVA", QuotaKnown: true, QuotaPct: 25})
 	best, ok = SelectHighestLiteModel(gens, 5.0)
-	wantTrue(t, ok && best.ModelEnum == "M_ELEC", "expected Electron promotion, got %+v", best)
+	wantTrue(t, ok && best.ModelEnum == "M_NOVA", "expected next-gen lite promotion, got %+v", best)
 	best, ok = SelectHighestLiteModel([]lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite (High)", ModelEnum: "M_EXHAUST", QuotaKnown: true, QuotaPct: 5}, {Label: "Gemini 3.5 Flash Lite", ModelEnum: "M_UNKNOWN"}}, 5.0)
 	wantTrue(t, ok && best.ModelEnum == "M_UNKNOWN", "expected QuotaKnown=false selected, got %+v", best)
 }
 
 func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		env  string
@@ -209,39 +215,40 @@ func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
 	}
 	ls := newFakeSwarmLS()
 	for _, tc := range []struct {
-		name, wantCode, wantAl, wantNoteSub string
+		name, wantEnum, wantAl, wantNoteSub string
 		wantEmptyNote                       bool
 		models                              []lsclient.ModelInfo
 	}{
-		{"above_floor", "M198", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 45), mkInfo("Gemini Flash Next", "M381", 90)}},
-		{"at_floor_spill", "M381", "flash-next", "", false, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 5), mkInfo("Gemini Flash Next", "M381", 80), mkInfo("Gemini 4 Hydrogen (Medium)", "M484", 95)}},
-		{"double_deplete", "M484", "hydrogen-medium", "", false, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 2), mkInfo("Gemini Flash Next", "M381", 4), mkInfo("Gemini 4 Hydrogen (Medium)", "M484", 75)}},
-		{"disabled_lite", "M381", "flash-next", "disabled", false, []lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite", ModelEnum: mp("M198"), Disabled: true}, mkInfo("Gemini Flash Next", "M381", 60)}},
-		{"quota_unknown_safe", "M198", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", -1), mkInfo("Gemini Flash Next", "M381", 100)}},
-		{"no_lite_catalog", "MODEL_GEMINI_FLASH_LITE", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 4 Hydrogen (High)", "M483", 100)}},
+		{"above_floor", synthCodeLite, "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 45), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90)}},
+		{"at_floor_spill", synthCodeFlashNext, "flash-next", "", false, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 5), mkInfo("Gemini Flash Next", synthCodeFlashNext, 80), mkInfo("Gemini Alpha (Medium)", synthCodeAlphaMed, 95)}},
+		{"double_deplete", synthCodeAlphaMed, "alpha-medium", "", false, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 2), mkInfo("Gemini Flash Next", synthCodeFlashNext, 4), mkInfo("Gemini Alpha (Medium)", synthCodeAlphaMed, 75)}},
+		{"disabled_lite", synthCodeFlashNext, "flash-next", "disabled", false, []lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite", ModelEnum: synthCodeLite, Disabled: true}, mkInfo("Gemini Flash Next", synthCodeFlashNext, 60)}},
+		{"quota_unknown_safe", synthCodeLite, "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, -1), mkInfo("Gemini Flash Next", synthCodeFlashNext, 100)}},
+		{"no_lite_catalog", synthCodeLite, "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini Alpha (High)", synthCodeAlphaHigh, 100)}},
 	} {
 		ls.setModels(tc.models)
 		res, al, note, err := ResolveLiteWithCascade(ctx, ls, "flash-lite")
-		wantTrue(t, err == nil && res.Enum == mp(tc.wantCode) && al == tc.wantAl && (!tc.wantEmptyNote || note == "") && (tc.wantEmptyNote || note != "") && (tc.wantNoteSub == "" || strings.Contains(strings.ToLower(note), tc.wantNoteSub)), "%s: got res=%+v al=%q note=%q err=%v", tc.name, res, al, note, err)
+		wantTrue(t, err == nil && res.Enum == tc.wantEnum && al == tc.wantAl && (!tc.wantEmptyNote || note == "") && (tc.wantEmptyNote || note != "") && (tc.wantNoteSub == "" || strings.Contains(strings.ToLower(note), tc.wantNoteSub)), "%s: got res=%+v al=%q note=%q err=%v", tc.name, res, al, note, err)
 	}
 	for _, q := range []string{"flash-lite", "flash-lite-highest", "flash-lite-high", "lite", "  LITE  "} {
 		wantTrue(t, IsLiteCascadeQuery(q), "IsLiteCascadeQuery(%q) = false", q)
 	}
-	for _, pin := range []string{"gemini-3.5-flash-lite", "flash-3.5-lite", mp("M198"), "flash-next", mp("M381")} {
+	for _, pin := range []string{"gemini-3.5-flash-lite", "flash-3.5-lite", synthCodeLite, "flash-next", synthCodeFlashNext} {
 		wantTrue(t, !IsLiteCascadeQuery(pin), "IsLiteCascadeQuery(%q) = true", pin)
 	}
 	h := newCascadeHarness(t)
-	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 0), mkInfo("Gemini Flash Next", "M381", 80)})
+	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 80)})
 	f := h.initSwarm("c-pin", "Pin", "Pin")
 	pinned := spawnParked(f, "w-pin", RoleWorker, "gemini-3.5-flash-lite")
 	cascaded := spawnParked(f, "w-casc", RoleWorker, "flash-lite")
-	wantTrue(t, pinned.ModelEnum == mp("M198") && pinned.ModelRequested == "gemini-3.5-flash-lite" && cascaded.ModelEnum == mp("M381") && cascaded.ModelRequested == "flash-next", "unexpected pin/cascade: pinned=%+v casc=%+v", pinned, cascaded)
+	wantTrue(t, pinned.ModelEnum == synthCodeLite && pinned.ModelRequested == "gemini-3.5-flash-lite" && cascaded.ModelEnum == synthCodeFlashNext && cascaded.ModelRequested == "flash-next", "unexpected pin/cascade: pinned=%+v casc=%+v", pinned, cascaded)
 	expectSysEntry(t, f, "model_cascaded", func(e BoardEntry) bool { return strings.Contains(e.Text, "@w-casc") }, "expected BoardKindSystem model_cascaded for @w-casc")
 }
 
-func TestSpilloverWorkerDissentJumpsToHydrogenHigh(t *testing.T) {
+func TestSpilloverWorkerDissentJumpsToComplexTier(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 0), mkInfo("Gemini Flash Next", "M381", 90), mkInfo("Gemini 4 Hydrogen (Medium)", "M484", 90), mkInfo("Gemini 4 Hydrogen (High)", "M483", 90)})
+	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90), mkInfo("Gemini Alpha (Medium)", synthCodeAlphaMed, 90), mkInfo("Gemini Alpha (High)", synthCodeAlphaHigh, 90)})
 	f := h.initSwarm("c-sp", "SpillDissent", "SpillDissent", func(r *InitSwarmRequest) {
 		r.AutoSettle, r.AutoEscalate, r.MaxAutoRework = true, boolPtr(true), 2
 		// This test claims explicitly; automatic dispatch would race that
@@ -249,18 +256,19 @@ func TestSpilloverWorkerDissentJumpsToHydrogenHigh(t *testing.T) {
 		r.AutoDispatch = boolPtr(false)
 	})
 	w := spawnParked(f, "w-spill", RoleWorker, "flash-lite")
-	wantTrue(t, w.ModelRequested == "flash-next" && w.ModelEnum == mp("M381") && w.EscalationRung == 0, "unexpected spillover worker: %+v", w)
+	wantTrue(t, w.ModelRequested == "flash-next" && w.ModelEnum == synthCodeFlashNext && w.EscalationRung == 0, "unexpected spillover worker: %+v", w)
 	spawnParked(f, "v1", RoleVerifier, "opus-high")
 	f.task("t_sp", "Test", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
 	f.claim("t_sp", "w-spill", func(r *ClaimTaskRequest) { r.Witnesses = []string{"v1"} })
 	f.report("w-spill", "t_sp", "bad", func(r *ReportWorkRequest) { r.Summary = "bad" })
 	f.review("v1", "t_sp", true, "defect")
-	if cur := f.state(); cur.Members["w-spill"].ModelRequested != "hydrogen-high" || cur.Members["w-spill"].ModelEnum != mp("M483") || cur.Members["w-spill"].EscalationRung != 1 {
-		t.Fatalf("expected jump to hydrogen-high rung 1, got %+v", cur.Members["w-spill"])
+	if cur := f.state(); cur.Members["w-spill"].ModelRequested != "alpha-high" || cur.Members["w-spill"].ModelEnum != synthCodeAlphaHigh || cur.Members["w-spill"].EscalationRung != 1 {
+		t.Fatalf("expected jump to alpha-high rung 1, got %+v", cur.Members["w-spill"])
 	}
 }
 
 func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	for _, tc := range []struct {
 		role, tier  string
 		width, slot int
@@ -275,7 +283,7 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 		wantEq(t, resolveAutoModel(tc.role, tc.width, tc.slot, tc.tier), tc.want, tc.role+":"+tc.tier)
 	}
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{BucketGeminiFlash: 95}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketAlpha: 95}))
 	f := h.initSwarm("c-auto", "AutoTier", "AutoTier")
 	f.tasks(
 		CreateTaskRequest{Name: "scout_a", Purpose: "A", CostTier: "trivial"}, CreateTaskRequest{Name: "scout_b", Purpose: "B", CostTier: "trivial"},
@@ -295,13 +303,14 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 }
 
 func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	for _, tc := range []struct {
 		name, wantAction             string
 		depleteQuota, noEscRungCheck bool
 	}{{"quota_cascade", "model_cascaded", true, true}, {"capability_escalation", "model_escalated", false, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
-			h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 80), mkInfo("Gemini Flash Next", "M381", 90)})
+			h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 80), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90)})
 			h.mgr.SetActiveStallTimeoutForTests(150 * time.Millisecond)
 			f := h.initSwarm("c-sq", tc.name, tc.name, func(r *InitSwarmRequest) {
 				r.AutoSettle, r.AutoEscalate = true, boolPtr(true)
@@ -312,16 +321,16 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 			f.task("t_sq", "Work")
 			f.claim("t_sq", "fl")
 			if tc.depleteQuota {
-				h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 0), mkInfo("Gemini Flash Next", "M381", 90)})
+				h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90)})
 			}
 			h.ls.setStatus(w.ConversationID, "CASCADE_RUN_STATUS_IDLE")
 			waitFor(t, 3*time.Second, tc.name+" recovery", func() bool {
 				cur := f.state()
 				mem := cur.Members["fl"]
 				if !tc.noEscRungCheck {
-					return mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == mp("M381"))
+					return mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == synthCodeFlashNext)
 				}
-				if mem.ModelRequested == "flash-next" && mem.ModelEnum == mp("M381") {
+				if mem.ModelRequested == "flash-next" && mem.ModelEnum == synthCodeFlashNext {
 					wantEq(t, mem.EscalationRung, 0, "quota cascade EscalationRung")
 					return slices.ContainsFunc(cur.Attention, func(ev AttentionEvent) bool {
 						return ev.Kind == "model_cascaded" && ev.MemberName == "fl"
@@ -345,6 +354,7 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 }
 
 func TestLiteHelpers_SuggestRoleTagNormalizeFamily(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	for _, pfx := range []string{"scout_", "explore_", "inv_", "inventory_", "sum_", "summary_", "extract_", "lint_", "index_", "map_", "triage_", "catalog_"} {
 		if !SuggestLiteCostTier(pfx+"task", "some purpose") {
 			t.Fatalf("SuggestLiteCostTier(%q) = false", pfx+"task")
@@ -357,15 +367,15 @@ func TestLiteHelpers_SuggestRoleTagNormalizeFamily(t *testing.T) {
 		m    lsclient.ModelInfo
 		want string
 	}{
-		{lsclient.ModelInfo{Label: "Gemini 3.5 Flash Lite", ModelEnum: mp("M198")}, "trivial · primary lite"},
-		{lsclient.ModelInfo{Label: "Gemini Electron (High)", ModelEnum: mp("M999")}, "trivial · primary lite"},
-		{lsclient.ModelInfo{Label: "Google Gluon (Medium)", ModelEnum: "MODEL_GLUON_1"}, "trivial · primary lite"},
-		{lsclient.ModelInfo{Label: "Gemini Flash Next", ModelEnum: mp("M381")}, "standard · primary flash"},
-		{lsclient.ModelInfo{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: mp("M484")}, "standard"},
-		{lsclient.ModelInfo{Label: "Gemini 4 Hydrogen (High)", ModelEnum: mp("M483")}, "complex"},
-		{lsclient.ModelInfo{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: mp("M674")}, "complex/critical · call-metered flash trust"},
-		{lsclient.ModelInfo{Label: "hydrogen-xhigh"}, "complex/critical · call-metered flash trust"},
-		{lsclient.ModelInfo{Label: "Gemini Pro Next", ModelEnum: mp("M260")}, "complex/critical · primary pro next"},
+		{lsclient.ModelInfo{Label: "Gemini 3.5 Flash Lite", ModelEnum: synthCodeLite}, "trivial · primary lite"},
+		{lsclient.ModelInfo{Label: "Gemini Nova-Lite (High)", ModelEnum: "MODEL_NOVA_1"}, "trivial · primary lite"},
+		{lsclient.ModelInfo{Label: "Google Pulse-Lite (Medium)", ModelEnum: "MODEL_PULSE_1"}, "trivial · primary lite"},
+		{lsclient.ModelInfo{Label: "Gemini Flash Next", ModelEnum: synthCodeFlashNext}, "standard · primary flash"},
+		{lsclient.ModelInfo{Label: "Gemini Alpha (Medium)", ModelEnum: synthCodeAlphaMed}, "standard"},
+		{lsclient.ModelInfo{Label: "Gemini Alpha (High)", ModelEnum: synthCodeAlphaHigh}, "complex"},
+		{lsclient.ModelInfo{Label: "Gemini Alpha (XHigh)", ModelEnum: synthCodeAlphaXHigh}, "complex/critical · call-metered flash trust"},
+		{lsclient.ModelInfo{Label: "alpha-xhigh"}, "complex/critical · call-metered flash trust"},
+		{lsclient.ModelInfo{Label: "Gemini Pro Next", ModelEnum: synthCodeProNext}, "complex/critical · primary pro next"},
 	} {
 		if got := ModelRoleTag(tc.m); got != tc.want {
 			t.Fatalf("ModelRoleTag(%+v) = %q, want %q", tc.m, got, tc.want)
@@ -376,40 +386,41 @@ func TestLiteHelpers_SuggestRoleTagNormalizeFamily(t *testing.T) {
 			t.Fatalf("NormalizeCostTier(%q) = %q", alias, got)
 		}
 	}
-	if ModelForCostTier(CostTierStandard) != "flash-next" || inferModelFamily("Gemini Electron (High)", mp("M999"), "") != "google" {
+	if ModelForCostTier(CostTierStandard) != "flash-next" || inferModelFamily("Gemini Nova-Lite (High)", "MODEL_NOVA_1", "") != "google" {
 		t.Fatal("ModelForCostTier/inferModelFamily check failed")
 	}
 }
 
-func TestNextGenLite_ElectronGluonAutoPromotion(t *testing.T) {
-	for _, token := range []string{"electron", "gluon", "4.0-flash-lite", "4-flash-lite"} {
+func TestNextGenLite_MatcherAutoPromotion(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	for _, token := range []string{"nova-lite", "pulse-lite", "4.0-flash-lite", "4-flash-lite"} {
 		if InferModelCostRank("", "", token) != 1 || !IsNextGenLiteModel(lsclient.ModelInfo{Label: "Gemini Next", ModelEnum: "MODEL_" + strings.ToUpper(token), AliasHints: []string{token}}) {
 			t.Fatalf("next-gen lite check failed for %q", token)
 		}
 	}
-	for _, nonNG := range []lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite", ModelEnum: mp("M198")}, {Label: "Gemini Flash Next", ModelEnum: mp("M381")}, {Label: "Anthropic Electron (Highest)", ModelEnum: "M_NON_GEMINI"}} {
+	for _, nonNG := range []lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite", ModelEnum: synthCodeLite}, {Label: "Gemini Flash Next", ModelEnum: synthCodeFlashNext}, {Label: "Anthropic Nova-Lite (Highest)", ModelEnum: "M_NON_GEMINI"}} {
 		if IsNextGenLiteModel(nonNG) {
 			t.Fatalf("IsNextGenLiteModel(%+v) = true", nonNG)
 		}
 	}
-	m198Highest := lsclient.ModelInfo{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: mp("M198"), QuotaKnown: true, QuotaPct: 100}
+	baseHighest := lsclient.ModelInfo{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: synthCodeLite, QuotaKnown: true, QuotaPct: 100}
 	for _, cand := range []lsclient.ModelInfo{
-		{Label: "Gemini Electron (Low)", ModelEnum: "MODEL_ELECTRON_1", QuotaKnown: true, QuotaPct: 20},
-		{Label: "Google Gluon (Low)", ModelEnum: "MODEL_GLUON_1", QuotaKnown: true, QuotaPct: 20},
+		{Label: "Gemini Nova-Lite (Low)", ModelEnum: "MODEL_NOVA_1", QuotaKnown: true, QuotaPct: 20},
+		{Label: "Google Pulse-Lite (Low)", ModelEnum: "MODEL_PULSE_1", QuotaKnown: true, QuotaPct: 20},
 		{Label: "Gemini 4.0 Flash Lite (Low)", ModelEnum: "MODEL_4_0_FL", AliasHints: []string{"4.0-flash-lite"}, QuotaKnown: true, QuotaPct: 20},
 		{Label: "Flash Lite Next", ModelEnum: "4-flash-lite", QuotaKnown: true, QuotaPct: 20},
 	} {
-		if best, ok := SelectHighestLiteModel([]lsclient.ModelInfo{m198Highest, cand}, 5.0); !ok || best.ModelEnum != cand.ModelEnum {
-			t.Fatalf("expected %s to outrank M198 Highest, got %+v", cand.ModelEnum, best)
+		if best, ok := SelectHighestLiteModel([]lsclient.ModelInfo{baseHighest, cand}, 5.0); !ok || best.ModelEnum != cand.ModelEnum {
+			t.Fatalf("expected %s to outrank base Flash Lite Highest, got %+v", cand.ModelEnum, best)
 		}
 	}
-	if bestFB, okFB := SelectHighestLiteModel([]lsclient.ModelInfo{m198Highest, {Label: "Gemini Electron (Highest)", ModelEnum: "MODEL_ELECTRON_DIS", Disabled: true, QuotaKnown: true, QuotaPct: 100}, {Label: "Google Gluon (Highest)", ModelEnum: "MODEL_GLUON_LOW", QuotaKnown: true, QuotaPct: 3}}, 5.0); !okFB || bestFB.ModelEnum != mp("M198") {
-		t.Fatalf("expected fallback to M198, got %+v", bestFB)
+	if bestFB, okFB := SelectHighestLiteModel([]lsclient.ModelInfo{baseHighest, {Label: "Gemini Nova-Lite (Highest)", ModelEnum: "MODEL_NOVA_DIS", Disabled: true, QuotaKnown: true, QuotaPct: 100}, {Label: "Google Pulse-Lite (Highest)", ModelEnum: "MODEL_PULSE_LOW", QuotaKnown: true, QuotaPct: 3}}, 5.0); !okFB || bestFB.ModelEnum != synthCodeLite {
+		t.Fatalf("expected fallback to %s, got %+v", synthCodeLite, bestFB)
 	}
 	ls := newFakeSwarmLS()
-	ls.setModels([]lsclient.ModelInfo{m198Highest, {Label: "Google Gluon (Medium)", ModelEnum: "MODEL_GLUON_LIVE", QuotaKnown: true, QuotaPct: 85}})
-	if res, al, note, err := ResolveLiteWithCascade(context.Background(), ls, "flash-lite"); err != nil || res.Enum != "MODEL_GLUON_LIVE" || al != "flash-lite" || note != "" {
-		t.Fatalf("ResolveLiteWithCascade Gluon: res=%+v al=%q note=%q err=%v", res, al, note, err)
+	ls.setModels([]lsclient.ModelInfo{baseHighest, {Label: "Google Pulse-Lite (Medium)", ModelEnum: "MODEL_PULSE_LIVE", QuotaKnown: true, QuotaPct: 85}})
+	if res, al, note, err := ResolveLiteWithCascade(context.Background(), ls, "flash-lite"); err != nil || res.Enum != "MODEL_PULSE_LIVE" || al != "flash-lite" || note != "" {
+		t.Fatalf("ResolveLiteWithCascade Pulse-Lite: res=%+v al=%q note=%q err=%v", res, al, note, err)
 	}
 }
 

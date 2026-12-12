@@ -7,45 +7,23 @@ import (
 func InferModelFamily(label, enum, requested string) string {
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	switch {
-	case strings.Contains(joined, "claude") ||
+	case strings.Contains(joined, "anthropic") ||
+		strings.Contains(joined, "claude") ||
 		strings.Contains(joined, "opus") ||
-		strings.Contains(joined, "fable") ||
 		strings.Contains(joined, "sonnet") ||
-		strings.Contains(joined, "haiku") ||
-		strings.Contains(joined, "m370") ||
-		strings.Contains(joined, "m371") ||
-		strings.Contains(joined, "m367") ||
-		strings.Contains(joined, "m369") ||
-		strings.Contains(joined, "m500") ||
-		strings.Contains(joined, "m501") ||
-		strings.Contains(joined, "m502") ||
-		strings.Contains(joined, "m503") ||
-		strings.Contains(joined, "m504") ||
-		strings.Contains(joined, "m383") ||
-		strings.Contains(joined, "m385") ||
-		strings.Contains(joined, "m386") ||
-		strings.Contains(joined, "m387"):
+		strings.Contains(joined, "haiku"):
 		return "anthropic"
 	case strings.Contains(joined, "gemini") ||
-		strings.Contains(joined, "electron") ||
-		strings.Contains(joined, "neon") ||
-		strings.Contains(joined, "hydrogen") ||
+		strings.Contains(joined, "google") ||
 		strings.Contains(joined, "flash") ||
-		strings.Contains(joined, "carbon") ||
 		strings.Contains(joined, "pro-next") ||
 		strings.Contains(joined, "pro next") ||
-		strings.Contains(joined, "m260") ||
-		strings.Contains(joined, "m381") ||
-		strings.Contains(joined, "m415") ||
-		strings.Contains(joined, "m684") ||
-		strings.Contains(joined, "m685") ||
-		strings.Contains(joined, "m686") ||
-		strings.Contains(joined, "m687") ||
-		strings.Contains(joined, "m483") ||
-		strings.Contains(joined, "m484") ||
-		strings.Contains(joined, "m674") ||
-		strings.Contains(joined, "m724") ||
-		strings.Contains(joined, "m198"):
+		strings.Contains(joined, "pro-max") ||
+		strings.Contains(joined, "pro max") ||
+		strings.Contains(joined, "pro-high") ||
+		strings.Contains(joined, "pro high") ||
+		strings.Contains(joined, "pro-orchestrator") ||
+		strings.Contains(joined, "pro orchestrator"):
 		return "google"
 	case strings.Contains(joined, "openai") ||
 		strings.Contains(joined, "gpt") ||

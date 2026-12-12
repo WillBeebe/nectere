@@ -802,7 +802,7 @@ func (m *Manager) Close() {
 // SetTimingForTests overrides watchdog poll interval and wake debounce for fast hermetic tests.
 func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	if strings.TrimSpace(os.Getenv(EnvCongestionPickerPath)) == "" {
-		// Insulate hermetic tests from live host /google/data/.../picker.json congestion shifts.
+		// Insulate hermetic tests from live host congestion picker shifts.
 		m.congestion.Store(nil)
 	}
 	if m.waker != nil && wakeDebounce > 0 {

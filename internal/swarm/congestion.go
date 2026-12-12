@@ -15,12 +15,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 const (
-	DefaultCongestionROPath    = "/google/data/ro/teams/antigravity-model-congestion/picker.json"
-	DefaultCongestionRWPath    = "/google/data/rw/teams/antigravity-model-congestion/picker.json"
-	EnvCongestionPickerPath    = "NECTERE_CONGESTION_PICKER_PATH"
+	EnvCongestionPickerPath    = modelprofile.EnvCongestionPickerPath
+	EnvCongestionROPath        = modelprofile.EnvCongestionROPath
+	EnvCongestionRWPath        = modelprofile.EnvCongestionRWPath
+	EnvCongestionAsyncSWR      = modelprofile.EnvCongestionAsyncSWR
 	MaxCongestionPickerBytes   = 262144
 	CongestionStaleDuration    = 15 * time.Minute
 	CongestionSWRCacheTTL      = 30 * time.Second
@@ -29,7 +32,6 @@ const (
 	PoolOverlapThreshold       = 0.50
 
 	recipeLaunchPrepSuffix = "-approved-launch-prep-only"
-	fuseCongestionPrefix   = "/google/data/"
 )
 
 // PoolCongestion holds normalized fleet congestion metrics and serving-pool
@@ -84,37 +86,103 @@ type CongestionLoader struct {
 	refreshing   atomic.Bool
 }
 
+type congestionConfigKey struct {
+	roPath, rwPath string
+	asyncSWR       bool
+}
+
 var (
-	defaultCongestionOnce   sync.Once
+	defaultCongestionMu     sync.Mutex
+	defaultCongestionKey    congestionConfigKey
 	defaultCongestionShared *CongestionLoader
 	nonFiniteTokens         = [][]byte{[]byte("-Infinity"), []byte("+Infinity"), []byte("Infinity"), []byte("NaN")}
 )
 
-func isFUSECongestionPath(p string) bool {
-	return strings.HasPrefix(strings.TrimSpace(p), fuseCongestionPrefix)
+func parsePickerPathEnv(raw string) (roPath, rwPath string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	if ro, rw, ok := strings.Cut(trimmed, ":"); ok {
+		return strings.TrimSpace(ro), strings.TrimSpace(rw)
+	}
+	return trimmed, ""
+}
+
+func parseCongestionEnvBool(key string) (val, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func NewCongestionLoader(roPath, rwPath string) *CongestionLoader {
 	ro, rw := strings.TrimSpace(roPath), strings.TrimSpace(rwPath)
-	l := &CongestionLoader{
+	return &CongestionLoader{
 		roPath: ro, rwPath: rw, nowFn: time.Now,
 		cache: make(map[string]cachedPickerEntry), negMissUntil: make(map[string]time.Time),
 	}
-	if isFUSECongestionPath(ro) || isFUSECongestionPath(rw) {
-		l.swrTTL, l.negCooldown, l.asyncSWR = CongestionSWRCacheTTL, CongestionNegativeCooldown, true
-	}
-	return l
 }
 
+// DefaultCongestionLoader resolves the congestion picker loader in strict order:
+//  1. NECTERE_CONGESTION_PICKER_PATH (single path or "ro:rw")
+//  2. NECTERE_CONGESTION_RO_PATH / NECTERE_CONGESTION_RW_PATH
+//  3. modelprofile.Active() (CongestionROPath, CongestionRWPath, CongestionAsyncSWR)
+//
+// When no paths are configured, it returns a fail-open disabled loader.
 func DefaultCongestionLoader() *CongestionLoader {
+	envAsync, hasEnvAsync := parseCongestionEnvBool(EnvCongestionAsyncSWR)
 	if override := strings.TrimSpace(os.Getenv(EnvCongestionPickerPath)); override != "" {
-		l := NewCongestionLoader(override, "")
-		l.SetSWRCache(CongestionSWRCacheTTL, CongestionNegativeCooldown, true)
+		ro, rw := parsePickerPathEnv(override)
+		l := NewCongestionLoader(ro, rw)
+		asyncSWR := true
+		if hasEnvAsync {
+			asyncSWR = envAsync
+		}
+		if asyncSWR && (ro != "" || rw != "") {
+			l.SetSWRCache(CongestionSWRCacheTTL, CongestionNegativeCooldown, true)
+		}
 		return l
 	}
-	defaultCongestionOnce.Do(func() {
-		defaultCongestionShared = NewCongestionLoader(DefaultCongestionROPath, DefaultCongestionRWPath)
-	})
+
+	envRO := strings.TrimSpace(os.Getenv(EnvCongestionROPath))
+	envRW := strings.TrimSpace(os.Getenv(EnvCongestionRWPath))
+	if envRO != "" || envRW != "" {
+		l := NewCongestionLoader(envRO, envRW)
+		asyncSWR := modelprofile.Active().CongestionAsyncSWR
+		if hasEnvAsync {
+			asyncSWR = envAsync
+		}
+		if asyncSWR {
+			l.SetSWRCache(CongestionSWRCacheTTL, CongestionNegativeCooldown, true)
+		}
+		return l
+	}
+
+	ro, rw, asyncSWR := modelprofile.Active().CongestionPaths()
+	if hasEnvAsync {
+		asyncSWR = envAsync
+	}
+	if ro == "" && rw == "" {
+		asyncSWR = false
+	}
+	key := congestionConfigKey{roPath: ro, rwPath: rw, asyncSWR: asyncSWR}
+
+	defaultCongestionMu.Lock()
+	defer defaultCongestionMu.Unlock()
+	if defaultCongestionShared != nil && defaultCongestionKey == key {
+		return defaultCongestionShared
+	}
+	l := NewCongestionLoader(ro, rw)
+	if asyncSWR {
+		l.SetSWRCache(CongestionSWRCacheTTL, CongestionNegativeCooldown, true)
+	}
+	defaultCongestionKey = key
+	defaultCongestionShared = l
 	return defaultCongestionShared
 }
 
@@ -138,7 +206,7 @@ func (l *CongestionLoader) now() time.Time {
 }
 
 func (l *CongestionLoader) Snapshot() CongestionSnapshot {
-	if l == nil {
+	if l == nil || (l.roPath == "" && l.rwPath == "") {
 		return CongestionSnapshot{}
 	}
 	now := l.now()

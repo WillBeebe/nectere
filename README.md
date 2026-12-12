@@ -47,17 +47,17 @@ From a native source checkout, run the same packaged review with `make smoke-pac
 
 Nectere queries the active Language Server model catalog dynamically at runtime (`nex_worker_manage(action="models")` / `dag-ctl models`) and supports `model: "auto"` width-aware tiering plus reversible intelligence annealing (`annealing_mode: "balanced"|"aggressive"|"off"`):
 
-- **Configurable escalation ladder:** `['flash-lite', 'hydrogen-medium', 'hydrogen-high', 'neon-xhigh']` (with `flash-next` supported whenever present in the live catalog).
-- **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `hydrogen-low` -> `hydrogen-medium` -> `hydrogen-high` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
-- **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `hydrogen-high` (Google) via `default_witness_strategy: "cross_family"`.
+- **Configurable escalation ladder:** `['flash-lite', 'flash', 'pro', 'pro-max']` (declaratively configured via `ModelProfile` / `NECTERE_MODEL_PROFILE_FILE`, with `flash-next` and `pro-next` supported whenever present in the live catalog).
+- **Horizontal quota-exhaustion fallback:** `flash-lite` spills to `flash` -> `pro` -> `pro-max` when Flash Lite remaining quota drops to or below `NECTERE_LITE_QUOTA_FLOOR_PCT` (default `5%`).
+- **Dual-family adversarial verifiers:** `opus-high` (Anthropic) + `pro` / `pro-next` (Google) via `default_witness_strategy: "cross_family"`.
 
 ## Starter Pipelines (`pipelines/`)
 
 - **`nexum_swarm_sealed_accord.yaml`**: Interactive Nectere Nexum Swarm (`swarm_mode: nexum`) with dual-family witnesses, 3072-bit Paillier Sealed Accord, and `synthesizer` executive brief.
 - **`specialist_tier0_swarm.yaml`**: Wave-0 specialist swarm showcasing `micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `sealed-veto-councilor`, and Stage-1 -> Stage-2 Accord promotion.
-- **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini 4 Neon (XHigh)`.
+- **`swarm_then_continue.yaml`**: `swarm-researcher` Nexum Swarm -> `continue_session` (`executive_synthesis`) on `Gemini Pro Max`.
 - **`research_audit_synthesize.yaml`**: `swarm-researcher` Nexum Swarm -> composable `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor` -> `synthesizer`) with `incomplete` recovery branch.
-- **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini 4 Hydrogen (High)` & `Claude Opus 5.5 (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
+- **`swarm_fork_accord.yaml`**: Nectere Nexum Swarm -> parallel `fork_session` audits (`Gemini Pro` & `Claude Opus (High)`) -> Nexum `AccordGate` consensus vote -> synthesis or targeted remediation.
 
 ## Quick Start
 

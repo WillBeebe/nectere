@@ -124,11 +124,11 @@ func TestMeshBrokerEngine_ScoringFiltersTieBreakFallbackAndMCP(t *testing.T) {
 
 	tiedPeer := func(num, role string, slots int) MeshPeerSnapshot {
 		return peer(num, func(p *MeshPeerSnapshot) {
-			p.FreeSlots, p.RoleHint, p.BucketQuotaPct, p.FamilyQuotaPct, p.WakeP95Ms, p.RTTMs = slots, role, map[string]int{"hydrogen": 80}, map[string]int{"google": 90}, 500, 20
+			p.FreeSlots, p.RoleHint, p.BucketQuotaPct, p.FamilyQuotaPct, p.WakeP95Ms, p.RTTMs = slots, role, map[string]int{"google-flash": 80}, map[string]int{"google": 90}, 500, 20
 		})
 	}
 	tied := ScoreComlinkPeers(MeshBrokerInput{
-		TargetFamily: "google", TargetBucket: "hydrogen", PreferredRole: "verifier_farm",
+		TargetFamily: "google", TargetBucket: "google-flash", PreferredRole: "verifier_farm",
 		Peers: []MeshPeerSnapshot{tiedPeer("peer-z", "verifier_farm", 10), tiedPeer("peer-a", "verifier_farm", 10), tiedPeer("peer-edge", "edge", 16)},
 	}, now)
 	check(t, !tied.FallbackLocal && tied.SelectedPeer == "peer-a" && tied.EligibleCount == 3, "tied: %+v", tied)
@@ -152,11 +152,11 @@ func TestMeshBrokerEngine_ScoringFiltersTieBreakFallbackAndMCP(t *testing.T) {
 	peers := make([]MeshPeerSnapshot, 200)
 	for i := range peers {
 		peers[i] = peer(fmt.Sprintf("peer-%03d", i), func(p *MeshPeerSnapshot) {
-			p.FreeSlots, p.RoleHint, p.BucketQuotaPct = (i%16)+1, "worker", map[string]int{"hydrogen": 50 + (i % 40)}
+			p.FreeSlots, p.RoleHint, p.BucketQuotaPct = (i%16)+1, "worker", map[string]int{"google-flash": 50 + (i % 40)}
 		})
 	}
 	t0 := time.Now()
-	fast := ScoreComlinkPeers(MeshBrokerInput{TargetBucket: "hydrogen", PreferredRole: "worker", Peers: peers}, now)
+	fast := ScoreComlinkPeers(MeshBrokerInput{TargetBucket: "google-flash", PreferredRole: "worker", Peers: peers}, now)
 	check(t, !fast.FallbackLocal && fast.SelectedPeer != "" && time.Since(t0) <= 150*time.Millisecond, "200-peer scoring: %+v", fast)
 }
 

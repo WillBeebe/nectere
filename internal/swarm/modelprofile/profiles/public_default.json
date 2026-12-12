@@ -1,0 +1,419 @@
+{
+  "name": "public-default",
+  "host_brand": "antigravity",
+  "host_aliases": {
+    "agy": "antigravity"
+  },
+  "default_escalation_ladder": [
+    "flash-lite",
+    "flash",
+    "pro",
+    "pro-max"
+  ],
+  "tier_defaults": {
+    "trivial": "flash-lite",
+    "standard": "flash",
+    "complex": "pro",
+    "critical": "pro-max"
+  },
+  "lite_matchers": [
+    "flash-lite",
+    "flash lite",
+    "4.0-flash-lite",
+    "4-flash-lite",
+    "4.0 flash lite",
+    "4 flash lite"
+  ],
+  "next_gen_lite_matchers": [
+    "4.0-flash-lite",
+    "4-flash-lite",
+    "4.0 flash lite",
+    "4 flash lite"
+  ],
+  "mcp_server_name": "nectere_nectere",
+  "mcp_schema_dir": "~/.gemini/antigravity/mcp/nectere_nectere",
+  "models": [
+    {
+      "code": "flash-lite",
+      "alias": "flash-lite",
+      "aliases": [
+        "lite",
+        "flash-lite-high",
+        "flash-lite-highest",
+        "gemini-flash-lite"
+      ],
+      "label": "Gemini Flash Lite",
+      "family": "google",
+      "checkpoint": "flash-lite",
+      "rank": 1,
+      "bucket_id": "google-flash-lite",
+      "op_a": [
+        "flash-lite",
+        "flash"
+      ],
+      "op_c": [
+        "flash"
+      ]
+    },
+    {
+      "code": "flash",
+      "alias": "flash",
+      "aliases": [
+        "flash-next",
+        "gemini-flash",
+        "gemini-flash-next"
+      ],
+      "label": "Gemini Flash",
+      "family": "google",
+      "checkpoint": "flash",
+      "rank": 2,
+      "bucket_id": "google-flash",
+      "op_a": [
+        "flash",
+        "pro",
+        "!opus-low"
+      ],
+      "op_c": [
+        "pro",
+        "!opus-low"
+      ],
+      "op_d": [
+        "pro"
+      ]
+    },
+    {
+      "code": "pro",
+      "alias": "pro",
+      "aliases": [
+        "pro-high",
+        "gemini-pro",
+        "gemini-pro-high"
+      ],
+      "label": "Gemini Pro",
+      "family": "google",
+      "checkpoint": "pro",
+      "rank": 3,
+      "bucket_id": "google-pro",
+      "op_a": [
+        "pro",
+        "flash",
+        "pro-max",
+        "!opus-medium"
+      ],
+      "op_b": [
+        "flash"
+      ],
+      "op_c": [
+        "pro-max",
+        "flash",
+        "!opus-medium"
+      ],
+      "op_d": [
+        "pro-max",
+        "flash"
+      ]
+    },
+    {
+      "code": "pro-max",
+      "alias": "pro-max",
+      "aliases": [
+        "pro-next",
+        "gemini-pro-max",
+        "gemini-pro-next"
+      ],
+      "label": "Gemini Pro Max",
+      "family": "google",
+      "checkpoint": "pro",
+      "rank": 4,
+      "bucket_id": "google-pro",
+      "op_a": [
+        "pro-max",
+        "pro",
+        "flash",
+        "!opus-high"
+      ],
+      "op_b": [
+        "pro",
+        "flash"
+      ],
+      "op_c": [
+        "pro",
+        "flash",
+        "!opus-high"
+      ],
+      "op_d": [
+        "pro"
+      ]
+    },
+    {
+      "code": "opus-low",
+      "alias": "opus-low",
+      "aliases": [
+        "claude-opus-low"
+      ],
+      "label": "Claude Opus (Low)",
+      "family": "anthropic",
+      "checkpoint": "opus",
+      "rank": 2,
+      "bucket_id": "anthropic-3p",
+      "op_c": [
+        "sonnet"
+      ],
+      "op_d": [
+        "opus-medium",
+        "sonnet"
+      ],
+      "outage_fallbacks": [
+        "sonnet"
+      ]
+    },
+    {
+      "code": "opus-medium",
+      "alias": "opus-medium",
+      "aliases": [
+        "claude-opus-medium"
+      ],
+      "label": "Claude Opus (Medium)",
+      "family": "anthropic",
+      "checkpoint": "opus",
+      "rank": 3,
+      "bucket_id": "anthropic-3p",
+      "op_b": [
+        "opus-low"
+      ],
+      "op_c": [
+        "sonnet"
+      ],
+      "op_d": [
+        "opus-low",
+        "opus-high"
+      ],
+      "outage_fallbacks": [
+        "sonnet"
+      ]
+    },
+    {
+      "code": "opus-high",
+      "alias": "opus-high",
+      "aliases": [
+        "opus",
+        "claude-opus",
+        "claude-opus-high"
+      ],
+      "label": "Claude Opus (High)",
+      "family": "anthropic",
+      "checkpoint": "opus",
+      "rank": 4,
+      "bucket_id": "anthropic-3p",
+      "op_b": [
+        "opus-medium",
+        "opus-low"
+      ],
+      "op_c": [
+        "sonnet"
+      ],
+      "op_d": [
+        "opus-medium",
+        "opus-low"
+      ],
+      "outage_fallbacks": [
+        "sonnet"
+      ]
+    },
+    {
+      "code": "opus-max",
+      "alias": "opus-max",
+      "aliases": [
+        "claude-opus-max"
+      ],
+      "label": "Claude Opus (Max)",
+      "family": "anthropic",
+      "checkpoint": "opus",
+      "rank": 4,
+      "bucket_id": "anthropic-3p",
+      "op_b": [
+        "opus-high",
+        "opus-medium",
+        "opus-low"
+      ],
+      "op_c": [
+        "sonnet"
+      ],
+      "op_d": [
+        "opus-high",
+        "opus-medium"
+      ],
+      "outage_fallbacks": [
+        "sonnet"
+      ]
+    },
+    {
+      "code": "sonnet",
+      "alias": "sonnet",
+      "aliases": [
+        "claude-sonnet"
+      ],
+      "label": "Claude Sonnet",
+      "family": "anthropic",
+      "checkpoint": "sonnet",
+      "rank": 3,
+      "bucket_id": "anthropic-3p",
+      "op_b": [
+        "opus-low"
+      ],
+      "op_c": [
+        "opus-medium",
+        "opus-low"
+      ],
+      "op_d": [
+        "opus-medium",
+        "opus-low"
+      ]
+    },
+    {
+      "code": "codex",
+      "alias": "codex",
+      "aliases": [
+        "openai-codex"
+      ],
+      "label": "OpenAI Codex",
+      "family": "openai",
+      "checkpoint": "codex",
+      "rank": 3,
+      "bucket_id": "openai-codex"
+    }
+  ],
+  "buckets": [
+    {
+      "bucket_id": "google-flash-lite",
+      "family": "google",
+      "unit": "calls",
+      "window": "20h",
+      "capacity": 100000,
+      "roles": [
+        "lite"
+      ]
+    },
+    {
+      "bucket_id": "google-flash",
+      "family": "google",
+      "unit": "calls",
+      "window": "20h",
+      "capacity": 20000,
+      "role": "flash_trust",
+      "roles": [
+        "flash_trust",
+        "next"
+      ]
+    },
+    {
+      "bucket_id": "google-pro",
+      "family": "google",
+      "unit": "calls",
+      "window": "20h",
+      "capacity": 5000,
+      "role": "next",
+      "roles": [
+        "next"
+      ]
+    },
+    {
+      "bucket_id": "anthropic-3p",
+      "family": "anthropic",
+      "unit": "WTU",
+      "window": "20h",
+      "capacity": 100000000,
+      "roles": [
+        "3p_reserve"
+      ]
+    },
+    {
+      "bucket_id": "openai-codex",
+      "family": "openai",
+      "unit": "calls",
+      "window": "20h",
+      "capacity": 20000
+    }
+  ],
+  "cascade_profiles": {
+    "google-verifier": {
+      "default_primary": "flash",
+      "op_a": [
+        "flash",
+        "pro",
+        "pro-max"
+      ],
+      "op_c": [
+        "pro",
+        "pro-max"
+      ],
+      "score_eligible": true
+    },
+    "anthropic-verifier": {
+      "default_primary": "opus-high",
+      "is_anthropic": true
+    },
+    "3p-worker": {
+      "default_primary": "opus-high",
+      "is_anthropic": true
+    },
+    "critical": {
+      "default_primary": "pro-max",
+      "op_a": [
+        "pro-max",
+        "pro",
+        "flash",
+        "!opus-high"
+      ],
+      "op_c": [
+        "pro",
+        "flash",
+        "!opus-high"
+      ],
+      "score_eligible": true
+    },
+    "standard": {
+      "default_primary": "flash",
+      "op_a": [
+        "flash",
+        "pro",
+        "!opus-low"
+      ],
+      "op_c": [
+        "pro",
+        "!opus-low"
+      ],
+      "score_eligible": true
+    },
+    "complex-wide": {
+      "default_primary": "flash",
+      "op_a": [
+        "flash",
+        "pro",
+        "pro-max",
+        "!opus-medium"
+      ],
+      "op_c": [
+        "pro",
+        "flash",
+        "!opus-medium"
+      ],
+      "score_eligible": true
+    },
+    "complex-deep": {
+      "default_primary": "pro",
+      "op_a": [
+        "pro",
+        "pro-max",
+        "flash",
+        "!opus-high"
+      ],
+      "op_c": [
+        "pro-max",
+        "flash",
+        "!opus-high"
+      ],
+      "score_eligible": true
+    }
+  }
+}

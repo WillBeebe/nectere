@@ -243,7 +243,7 @@ func ParseWhoisResult(expectedNumber string, raw json.RawMessage) (WhoisResult, 
 }
 
 // ParseProfileTags extracts advisory normalized tags from an introduction.Profile bio
-// (e.g. "role=verifier_farm;tags=gpu,go;models=gemini-4" or "#gpu").
+// (e.g. "role=verifier_farm;tags=gpu,go;models=gemini-pro" or "#gpu").
 // Strictly advisory metadata; never trusted for authorization.
 func ParseProfileTags(bio string) []string {
 	bio = strings.TrimSpace(bio)

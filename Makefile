@@ -164,7 +164,7 @@ install-codex:
 	cp -RP $(CODEX_DIST_STAGE) $(CODEX_PLUGIN_LINK)
 	@echo "Installed Codex plugin bundle: $(CODEX_PLUGIN_LINK)"
 
-.PHONY: validate smoke-package
+.PHONY: validate smoke-package overlay-dev
 
 validate: dist
 	agy plugin validate --strict $(DIST_STAGE)
@@ -173,3 +173,18 @@ smoke-package: validate
 	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
 	$(DIST_STAGE)/bin/dag-ctl --version
 	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$$'
+
+OVERLAY_BINS := dag-ctl nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec
+
+overlay-dev: build
+	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }
+	@test -f "$(OVERLAY_DIR)/overlay/profile.json" || { echo "ERROR: missing profile: $(OVERLAY_DIR)/overlay/profile.json" >&2; exit 1; }
+	mkdir -p "$(OVERLAY_DIR)/bin" "$(OVERLAY_DIR)/sidecars/dag_runner" "$(OVERLAY_DIR)/agents"
+	GOCACHE=$(GOCACHE) go run ./cmd/plugin-gen --target=overlay --profile="$(OVERLAY_DIR)/overlay/profile.json" --out="$(OVERLAY_DIR)/agents"
+	cp sidecars/dag_runner/dag-runner "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner"
+	chmod +x "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner"
+	set -e; for b in $(OVERLAY_BINS); do \
+		cp "bin/$$b" "$(OVERLAY_DIR)/bin/$$b"; \
+		chmod +x "$(OVERLAY_DIR)/bin/$$b"; \
+	done
+	@echo "Staged overlay agents and binaries into $(OVERLAY_DIR)"

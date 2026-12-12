@@ -1,0 +1,330 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func testRepoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	return root
+}
+
+func writeSyntheticProfile(t *testing.T) string {
+	t.Helper()
+	profileJSON := `{
+  "name": "acme-overlay",
+  "host_brand": "acme",
+  "mcp_server_name": "acme-nectere_nectere",
+  "mcp_schema_dir": "~/.config/acme/mcp/acme-nectere_nectere",
+  "prompt_mixins": [
+    "org_identity",
+    "org_user_context",
+    "org_workspace_rules"
+  ],
+  "extra_builtin_tools": [
+    "org_doc_search",
+    "org_skill_lookup"
+  ],
+  "tier_defaults": {
+    "trivial": "acme-lite",
+    "standard": "acme-std",
+    "complex": "acme-pro",
+    "critical": "acme-max"
+  },
+  "agent_model_overrides": {
+    "nexum-worker": "MODEL_ACME_PRO_CUSTOM",
+    "micro-shard-scout": "MODEL_ACME_LITE_CUSTOM"
+  },
+  "models": [
+    {"code": "MODEL_ACME_LITE", "alias": "acme-lite", "label": "Acme Lite", "family": "acme", "rank": 1},
+    {"code": "MODEL_ACME_STD", "alias": "acme-std", "label": "Acme Standard", "family": "acme", "rank": 2},
+    {"code": "MODEL_ACME_PRO", "alias": "acme-pro", "label": "Acme Pro", "family": "acme", "rank": 3},
+    {"code": "MODEL_ACME_MAX", "alias": "acme-max", "label": "Acme Max", "family": "acme", "rank": 4}
+  ]
+}
+`
+	path := filepath.Join(t.TempDir(), "profile.json")
+	if err := os.WriteFile(path, []byte(profileJSON), 0o644); err != nil {
+		t.Fatalf("write synthetic profile: %v", err)
+	}
+	return path
+}
+
+func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
+	root := testRepoRoot(t)
+	profilePath := writeSyntheticProfile(t)
+
+	files, err := Generate(Config{
+		Target:      TargetOverlay,
+		ProfilePath: profilePath,
+		RepoRoot:    root,
+	})
+	if err != nil {
+		t.Fatalf("Generate(overlay): %v", err)
+	}
+
+	// Expect 31 LLM agents * 2 files (agent.json + config.yaml) + 7 Style #3 exec agents * 1 file = 69 files.
+	if len(files) < 60 {
+		t.Fatalf("expected >=60 overlay files, got %d", len(files))
+	}
+
+	// 1. Validate nexum-worker (main agent with explicit agent_model_overrides, mixins, extra_builtin_tools, MCP rewrite).
+	workerJSONRaw, ok := files["nexum-worker/agent.json"]
+	if !ok {
+		t.Fatalf("missing nexum-worker/agent.json")
+	}
+	var workerManifest legacyAgentManifest
+	if err := json.Unmarshal(workerJSONRaw, &workerManifest); err != nil {
+		t.Fatalf("parse nexum-worker/agent.json: %v", err)
+	}
+	if workerManifest.Name != "nexum-worker" || !workerManifest.MainAgent || !workerManifest.Subagent ||
+		workerManifest.ConfigPath.RelativePathToConfig != "config.yaml" {
+		t.Fatalf("unexpected nexum-worker manifest: %+v", workerManifest)
+	}
+
+	workerYAMLRaw, ok := files["nexum-worker/config.yaml"]
+	if !ok {
+		t.Fatalf("missing nexum-worker/config.yaml")
+	}
+	var workerCfg legacyAgentConfigYAML
+	if err := yaml.Unmarshal(workerYAMLRaw, &workerCfg); err != nil {
+		t.Fatalf("parse nexum-worker/config.yaml: %v", err)
+	}
+	if workerCfg.AgentConfig.Model != "MODEL_ACME_PRO_CUSTOM" {
+		t.Fatalf("nexum-worker model = %q, want MODEL_ACME_PRO_CUSTOM", workerCfg.AgentConfig.Model)
+	}
+
+	// Verify preamble mixins injected before custom prompt section, and MCP server/schema rewritten.
+	var preamble []string
+	var customBody string
+	seenCustom := false
+	for _, ps := range workerCfg.AgentConfig.MixinConfig.PromptSections {
+		if ps.Custom != nil {
+			seenCustom = true
+			customBody = ps.Custom.Content
+			if ps.Custom.Title != "Nexum Swarm Worker Protocol" {
+				t.Fatalf("nexum-worker custom title = %q", ps.Custom.Title)
+			}
+			continue
+		}
+		if !seenCustom {
+			preamble = append(preamble, ps.BuiltinName)
+		}
+	}
+	if !slices.Equal(preamble, []string{"org_identity", "org_user_context", "org_workspace_rules"}) {
+		t.Fatalf("nexum-worker preamble mixins = %v, want all 3 profile mixins", preamble)
+	}
+	if !strings.Contains(customBody, "acme-nectere_nectere") {
+		t.Fatalf("nexum-worker prompt did not rewrite mcp_server_name")
+	}
+	if strings.Contains(customBody, "acme-acme-nectere_nectere") {
+		t.Fatalf("nexum-worker prompt double-rewrote mcp_server_name")
+	}
+	if !strings.Contains(customBody, "~/.config/acme/mcp/acme-nectere_nectere/*.json") {
+		t.Fatalf("nexum-worker prompt did not rewrite mcp_schema_dir: %s", customBody[:min(400, len(customBody))])
+	}
+
+	var toolNames []string
+	for _, tl := range workerCfg.AgentConfig.MixinConfig.Tools {
+		toolNames = append(toolNames, tl.Name)
+	}
+	for _, wantTool := range []string{"read_file", "write_file", "edit_file", "org_doc_search", "org_skill_lookup"} {
+		if !slices.Contains(toolNames, wantTool) {
+			t.Fatalf("nexum-worker tools missing %q (got %v)", wantTool, toolNames)
+		}
+	}
+	if workerCfg.AgentConfig.CascadeConfig == nil ||
+		workerCfg.AgentConfig.CascadeConfig.PlannerConfig.ToolConfig.RunCommand.AutoCommandConfig.AutoExecutionPolicy != "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER" {
+		t.Fatalf("nexum-worker missing eager cascade_config: %+v", workerCfg.AgentConfig.CascadeConfig)
+	}
+
+	// 2. Validate micro-shard-scout (stripped read-only hidden subagent: single preamble mixin, no extra_builtin_tools, override model).
+	scoutYAMLRaw, ok := files["micro-shard-scout/config.yaml"]
+	if !ok {
+		t.Fatalf("missing micro-shard-scout/config.yaml")
+	}
+	var scoutCfg legacyAgentConfigYAML
+	if err := yaml.Unmarshal(scoutYAMLRaw, &scoutCfg); err != nil {
+		t.Fatalf("parse micro-shard-scout/config.yaml: %v", err)
+	}
+	if scoutCfg.AgentConfig.Model != "MODEL_ACME_LITE_CUSTOM" {
+		t.Fatalf("micro-shard-scout model = %q, want MODEL_ACME_LITE_CUSTOM", scoutCfg.AgentConfig.Model)
+	}
+	if len(scoutCfg.AgentConfig.MixinConfig.PromptSections) < 2 ||
+		scoutCfg.AgentConfig.MixinConfig.PromptSections[0].BuiltinName != "org_identity" ||
+		scoutCfg.AgentConfig.MixinConfig.PromptSections[1].Custom == nil {
+		t.Fatalf("micro-shard-scout expected single preamble mixin before custom section, got %+v", scoutCfg.AgentConfig.MixinConfig.PromptSections)
+	}
+	for _, tl := range scoutCfg.AgentConfig.MixinConfig.Tools {
+		if tl.Name == "org_doc_search" || tl.Name == "write_file" {
+			t.Fatalf("stripped subagent micro-shard-scout must not receive %q", tl.Name)
+		}
+	}
+
+	// 3. Validate tier_defaults resolution via profile.Models code lookup on an agent without agent_model_overrides.
+	coordYAMLRaw, ok := files["dag-coordinator/config.yaml"]
+	if !ok {
+		t.Fatalf("missing dag-coordinator/config.yaml")
+	}
+	var coordCfg legacyAgentConfigYAML
+	if err := yaml.Unmarshal(coordYAMLRaw, &coordCfg); err != nil {
+		t.Fatalf("parse dag-coordinator/config.yaml: %v", err)
+	}
+	if coordCfg.AgentConfig.Model != "MODEL_ACME_STD" {
+		t.Fatalf("dag-coordinator model = %q, want tier_defaults standard code MODEL_ACME_STD", coordCfg.AgentConfig.Model)
+	}
+
+	// 4. Validate Style #3 executable agent copied cleanly without config.yaml.
+	execRaw, ok := files["zero-token-gate-witness/agent.json"]
+	if !ok {
+		t.Fatalf("missing Style #3 zero-token-gate-witness/agent.json")
+	}
+	if _, hasYAML := files["zero-token-gate-witness/config.yaml"]; hasYAML {
+		t.Fatalf("Style #3 exec agent must not emit config.yaml")
+	}
+	if !bytes.Contains(execRaw, []byte(`"command_spec"`)) {
+		t.Fatalf("zero-token-gate-witness/agent.json missing command_spec")
+	}
+
+	// 5. WriteDir + CheckDir round-trip & drift detection.
+	outDir := filepath.Join(t.TempDir(), "overlay-agents")
+	if err := WriteDir(outDir, files); err != nil {
+		t.Fatalf("WriteDir: %v", err)
+	}
+	if err := CheckDir(outDir, files); err != nil {
+		t.Fatalf("CheckDir after WriteDir: %v", err)
+	}
+	drifted := filepath.Join(outDir, "nexum-worker", "agent.json")
+	if err := os.WriteFile(drifted, append(slices.Clone(workerJSONRaw), '\n'), 0o644); err != nil {
+		t.Fatalf("drift file: %v", err)
+	}
+	if err := CheckDir(outDir, files); err == nil || !strings.Contains(err.Error(), "drift nexum-worker/agent.json") {
+		t.Fatalf("expected drift detection on nexum-worker/agent.json, got: %v", err)
+	}
+}
+
+func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
+	root := testRepoRoot(t)
+
+	for _, target := range []string{TargetAntigravity, TargetCodex, TargetCursor} {
+		t.Run(target, func(t *testing.T) {
+			files, err := Generate(Config{
+				Target:   target,
+				RepoRoot: root,
+			})
+			if err != nil {
+				t.Fatalf("Generate(%s): %v", target, err)
+			}
+			if len(files) < 35 {
+				t.Fatalf("Generate(%s) produced too few files: %d", target, len(files))
+			}
+
+			// Determinism check.
+			again, err := Generate(Config{
+				Target:   target,
+				RepoRoot: root,
+			})
+			if err != nil {
+				t.Fatalf("second Generate(%s): %v", target, err)
+			}
+			if len(files) != len(again) {
+				t.Fatalf("non-deterministic file count for %s: %d vs %d", target, len(files), len(again))
+			}
+			for k, want := range files {
+				if !bytes.Equal(want, again[k]) {
+					t.Fatalf("non-deterministic output for %s:%s", target, k)
+				}
+			}
+
+			outDir := filepath.Join(t.TempDir(), target)
+			if err := WriteDir(outDir, files); err != nil {
+				t.Fatalf("WriteDir(%s): %v", target, err)
+			}
+			if err := CheckDir(outDir, files); err != nil {
+				t.Fatalf("CheckDir(%s): %v", target, err)
+			}
+
+			switch target {
+			case TargetAntigravity:
+				for _, want := range []string{"plugin.json", "agents/nexum-worker/agent.md", "agents/zero-token-gate-witness/agent.json", "sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json", "rules/nectere-routing.md", "skills/nectere/SKILL.md"} {
+					if _, ok := files[want]; !ok {
+						t.Fatalf("antigravity bundle missing %s", want)
+					}
+				}
+			case TargetCodex:
+				for _, want := range []string{"plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md", "agents/nexum-worker.toml", "agents/zero-token-gate-witness/agent.json"} {
+					if _, ok := files[want]; !ok {
+						t.Fatalf("codex bundle missing %s", want)
+					}
+				}
+			case TargetCursor:
+				for _, want := range []string{"plugin.json", ".cursor/mcp.json", ".cursor/rules/nectere-routing.mdc", ".cursor/rules/nectere-playbook.mdc", ".cursor/agents/nexum-worker.md", "agents/zero-token-gate-witness/agent.json"} {
+					if _, ok := files[want]; !ok {
+						t.Fatalf("cursor bundle missing %s", want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGenerate_RejectsInvalidTarget(t *testing.T) {
+	root := testRepoRoot(t)
+	if _, err := Generate(Config{Target: "unknown-host", RepoRoot: root}); err == nil {
+		t.Fatalf("expected error for unsupported target")
+	}
+}
+
+func TestConcurrentGenerateRace(t *testing.T) {
+	root := testRepoRoot(t)
+	profilePath := writeSyntheticProfile(t)
+	targets := []string{TargetAntigravity, TargetCodex, TargetCursor, TargetOverlay}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(targets)*2)
+	for _, target := range targets {
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(tgt string) {
+				defer wg.Done()
+				cfg := Config{Target: tgt, RepoRoot: root}
+				if tgt == TargetOverlay {
+					cfg.ProfilePath = profilePath
+				}
+				files, err := Generate(cfg)
+				if err != nil {
+					errs <- err
+					return
+				}
+				out := filepath.Join(t.TempDir(), tgt)
+				if err := WriteDir(out, files); err != nil {
+					errs <- err
+					return
+				}
+				if err := CheckDir(out, files); err != nil {
+					errs <- err
+				}
+			}(target)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent generate error: %v", err)
+		}
+	}
+}

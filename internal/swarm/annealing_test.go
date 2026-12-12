@@ -34,8 +34,9 @@ func (a *annealLS) GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[stri
 
 func newAnnealHarness(t *testing.T) (*testHarness, *annealLS) {
 	t.Helper()
+	withSyntheticMultiBucketProfile(t)
 	als := &annealLS{testFakeLS: newTestFakeLS(), extraResolve: make(map[string]lsclient.ResolvedModel)}
-	als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{BucketGeminiFlash: 95}))
+	als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{synthBucketAlpha: 95}))
 	mgr := newCascadeMgr(t, als)
 	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
 	return &testHarness{t: t, ctx: context.Background(), ls: als.testFakeLS, mgr: mgr}, als
@@ -79,13 +80,13 @@ func TestAnnealingConfigDefaultsAndCloneMember(t *testing.T) {
 			wantTrue(t, s.AnnealingMode == tc.wantMode && s.AutoDepthDecay == tc.wantDecay && s.WTUOffloadCtxTokens == tc.wantWTU, "%s: got (%q,%v,%d)", tc.name, s.AnnealingMode, s.AutoDepthDecay, s.WTUOffloadCtxTokens)
 		}
 	}
-	orig := &MemberRecord{Name: "w-clone", Role: RoleWorker, AllowSpillover: true, AnnealingMode: AnnealingModeBalanced, InitialModel: mp("M674"), AnnealStep: 2, AnnealedFrom: mp("M483"), AnnealBlockedGen: 3, TasksCompleted: 4, ContractPosted: true, StepAnnealEligible: true, ExplicitModelPin: true}
+	orig := &MemberRecord{Name: "w-clone", Role: RoleWorker, AllowSpillover: true, AnnealingMode: AnnealingModeBalanced, InitialModel: synthCodeAlphaXHigh, AnnealStep: 2, AnnealedFrom: synthCodeAlphaHigh, AnnealBlockedGen: 3, TasksCompleted: 4, ContractPosted: true, StepAnnealEligible: true, ExplicitModelPin: true}
 	if cp := cloneMember(orig); cp == nil || cp == orig || !cp.AllowSpillover || cp.AnnealingMode != orig.AnnealingMode || cp.InitialModel != orig.InitialModel || cp.AnnealStep != 2 || cp.AnnealedFrom != orig.AnnealedFrom || cp.AnnealBlockedGen != 3 || cp.TasksCompleted != 4 || !cp.ContractPosted || !cp.StepAnnealEligible || !cp.ExplicitModelPin {
 		t.Fatalf("cloneMember did not preserve annealing fields: %+v", cp)
 	}
 	f := h.initSwarm("conv-pin", "Pin", "Pin", func(r *InitSwarmRequest) { r.AutoSettle = true })
 	wAuto := spawnParked(f, "w-auto", RoleWorker, "auto")
-	wPin := spawnParked(f, "w-pin", RoleWorker, "hydrogen-high")
+	wPin := spawnParked(f, "w-pin", RoleWorker, "alpha-high")
 	wantTrue(t, !wAuto.ExplicitModelPin && wAuto.InitialModel != "" && wPin.ExplicitModelPin, "ExplicitModelPin mismatch: auto=(%v,%q) pin=%v", wAuto.ExplicitModelPin, wAuto.InitialModel, wPin.ExplicitModelPin)
 }
 
@@ -133,7 +134,7 @@ func TestResolveAutoModel_TierMatchedVerifiersAndNarrowWorkers(t *testing.T) {
 		resolveAutoModelWithQuotaClass(RoleVerifier, QuotaClassVerifier, 2, 2, 3, CostTierComplex, h.mgr.latencyTracker) == "flash-next",
 		"PreferTwoToOneAnthropic(3) slot routing mismatch")
 	fExh := h.initSwarm("conv-3p-exh", "3P Exhausted", "3P fallback", func(r *InitSwarmRequest) { r.AutoSettle = true })
-	als.locked(func() { setBucketQuota(als.models, "3p-wtu-daily", 1.0, time.Now().Add(time.Hour)) })
+	als.locked(func() { setBucketQuota(als.models, synthBucket3P, 1.0, time.Now().Add(time.Hour)) })
 	if vExh := spawnParked(fExh, "vexh", RoleVerifier, "auto"); vExh.ModelFamily == "anthropic" || strings.Contains(strings.ToLower(vExh.ModelLabel), "opus") {
 		t.Errorf("expected 3P exhausted fallback to Google, got %+v", vExh)
 	}
@@ -173,11 +174,11 @@ func TestSpatialAutoDepthDecayAndGrantEnforcement(t *testing.T) {
 	}
 	w1 := spawnParked(f1, "w1", RoleWorker, "auto")
 	wantTrue(t, InferModelCostRank(w1.ModelLabel, w1.ModelEnum, w1.ModelRequested) <= 3, "d1 auto worker rank > 3")
-	f2, _ := sproutChild(f1, "w1p", "auto", "hydrogen-high", "t1", "p/sub/**", "D2", false, nil)
+	f2, _ := sproutChild(f1, "w1p", "auto", "alpha-high", "t1", "p/sub/**", "D2", false, nil)
 	w2 := spawnParked(f2, "w2", RoleWorker, "auto")
 	f3, _ := sproutChild(f2, "w2p", "auto", "flash-next", "t2", "p/sub/leaf/**", "D3", false, nil)
-	fRO, _ := sproutChild(f0, "wro", "hydrogen-high", "", "t_ro", "docs/**", "RO", true, nil)
-	fOv, _ := sproutChild(f0, "wov", "hydrogen-high", "", "t_ov", "ov/**", "Override", false, &RecursionPolicy{MaxDepth: 5, MaxCostTierRank: 4})
+	fRO, _ := sproutChild(f0, "wro", "alpha-high", "", "t_ro", "docs/**", "RO", true, nil)
+	fOv, _ := sproutChild(f0, "wov", "alpha-high", "", "t_ov", "ov/**", "Override", false, &RecursionPolicy{MaxDepth: 5, MaxCostTierRank: 4})
 	for name, tc := range map[string]struct {
 		s    *SwarmSnapshot
 		want int
@@ -199,7 +200,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		ls := f.live()
 		w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
 		w2 := spawnParked(f, "w2", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
-		spawnParked(f, "wpin", RoleWorker, "hydrogen-xhigh", func(r *SpawnMemberRequest) { r.TaskPrefix = "pin_only_" })
+		spawnParked(f, "wpin", RoleWorker, "alpha-xhigh", func(r *SpawnMemberRequest) { r.TaskPrefix = "pin_only_" })
 		spawnParked(f, "ver1", RoleVerifier, "auto")
 		for _, bb := range []struct{ who, kind, title string }{{"w1", BlackboardKindContract, "v1 schema"}, {"w2", BlackboardKindInterfaceReservation, "lock iface"}, {"ver1", BlackboardKindContract, "verifier note"}} {
 			noErr(t, drop(h.mgr.PutBlackboardEntry(h.ctx, PutBlackboardRequest{SwarmID: f.id, CallerConvID: f.conv(bb.who), Kind: bb.kind, Domain: "api", Title: bb.title, Body: "b"})), "PutBlackboardEntry")
@@ -229,7 +230,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		f.report("w2", "t_c2", "ok", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		wantEq(t, f.state().Members["w2"].TasksCompleted, 1, "w2.TasksCompleted")
 		ls.mu.Lock()
-		mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoDispatch = true })
+		mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.AutoDispatch = true })
 		ls.mu.Unlock()
 		f.task("t_c3", "next", func(r *CreateTaskRequest) {
 			r.CostTier, r.DependsOn, r.OwnedPaths = CostTierStandard, []PendingTaskDep{{TaskName: "t_c2", Outcome: nex.TaskAccepted}}, []string{"c/**"}
@@ -244,7 +245,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 			t.Fatalf("autoDispatch anneal/PlanModel mismatch: mem=%+v plan=%q", sDisp.Members["w2"], msgs[len(msgs)-1].PlanModel)
 		}
 		ls.mu.Lock()
-		mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoDispatch = false })
+		mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.AutoDispatch = false })
 		ls.mu.Unlock()
 		f.report("w1", "t_c1", "partial", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkAttempted, "" })
 		wantEq(t, f.state().Members["w1"].TasksCompleted, 0, "WorkAttempted must not increment TasksCompleted")
@@ -289,21 +290,21 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		}
 		pastCooldown(ls, "wro")
 		okRO, trigRO, wroA := mustTryAnneal(h.mgr, ls, "wro", "", "step_boundary")
-		wantTrue(t, okRO && wroA.ModelEnum == mp("M198"), "wro R2->R1 M198 failed: ok=%v trig=%q mem=%+v", okRO, trigRO, wroA)
+		wantTrue(t, okRO && wroA.ModelEnum == synthCodeLite, "wro R2->R1 lite failed: ok=%v trig=%q mem=%+v", okRO, trigRO, wroA)
 	})
 
 	t.Run("WTUContextOffload_Balanced80kAndAggressive48k", func(t *testing.T) {
 		h, als := newAnnealHarness(t)
-		// Keep Next buckets well ahead of Neon so neon-xhigh starts on Neon at spawn,
+		// Keep Next buckets well ahead of Beta WTU so beta-xhigh starts on Beta WTU at spawn,
 		// then verify Thermostat WTU context offload fires at >=80k (balanced) and >=48k (aggressive).
 		als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{
-			BucketGeminiTeamfood:  80,
-			BucketGeminiProNext:   25,
-			BucketGeminiFlashNext: 25,
-			BucketGeminiFlash:     40,
+			synthBucketBetaWTU:   80,
+			synthBucketProNext:   25,
+			synthBucketFlashNext: 25,
+			synthBucketAlpha:     40,
 		}))
 		fBal := h.initSwarm("c-bal", "WTUBal", "80k", func(r *InitSwarmRequest) { r.AutoSettle = true })
-		wBal := spawnParked(fBal, "wbal", RoleWorker, "neon-xhigh", func(r *SpawnMemberRequest) { r.AllowSpillover = true })
+		wBal := spawnParked(fBal, "wbal", RoleWorker, "beta-xhigh", func(r *SpawnMemberRequest) { r.AllowSpillover = true })
 		lsBal := fBal.live()
 		pastCooldown(lsBal, "wbal")
 		h.mgr.UsageTracker().ApplyMonotonicUsage(wBal.ConversationID, lsclient.TokenUsage{InputTokens: 79000})
@@ -317,7 +318,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		wantTrue(t, movedHigh && wA.ModelEnum != wBal.ModelEnum && wA.AnnealStep >= 1, "expected WTU offload at 85k: moved=%v mem=%+v", movedHigh, wA)
 
 		fAgg := h.initSwarm("c-agg", "WTUAgg", "48k", func(r *InitSwarmRequest) { r.AnnealingMode = AnnealingModeAggressive })
-		wAgg := spawnParked(fAgg, "wagg", RoleWorker, "neon-xhigh", func(r *SpawnMemberRequest) { r.AllowSpillover = true })
+		wAgg := spawnParked(fAgg, "wagg", RoleWorker, "beta-xhigh", func(r *SpawnMemberRequest) { r.AllowSpillover = true })
 		lsAgg := fAgg.live()
 		pastCooldown(lsAgg, "wagg")
 		h.mgr.UsageTracker().ApplyMonotonicUsage(wAgg.ConversationID, lsclient.TokenUsage{InputTokens: 50000})
@@ -328,7 +329,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 
 func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 	h, als := newAnnealHarness(t)
-	for _, tc := range []struct{ name, coord, mode, prefix string }{{"balanced_floor", "conv-floor", "", "code_"}, {"agg_no_elec", "conv-agg-noelec", AnnealingModeAggressive, ""}} {
+	for _, tc := range []struct{ name, coord, mode, prefix string }{{"balanced_floor", "conv-floor", "", "code_"}, {"agg_no_next_lite", "conv-agg-nonext", AnnealingModeAggressive, ""}} {
 		f := h.initSwarm(tc.coord, tc.name, tc.name, func(r *InitSwarmRequest) { r.AutoSettle, r.AnnealingMode = true, tc.mode })
 		spawnParked(f, "w", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.TaskPrefix = tc.prefix })
 		ls := f.live()
@@ -338,19 +339,19 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 		for step := range 5 {
 			pastCooldown(ls, "w")
 			_, _, cur := mustTryAnneal(h.mgr, ls, "w", "", "floor_step")
-			wantTrue(t, cur.ModelEnum != mp("M198") && InferModelCostRank(cur.ModelLabel, cur.ModelEnum, cur.ModelRequested) >= 2, "%s step %d dropped below rank-2 floor: %+v", tc.name, step, cur)
+			wantTrue(t, cur.ModelEnum != synthCodeLite && InferModelCostRank(cur.ModelLabel, cur.ModelEnum, cur.ModelRequested) >= 2, "%s step %d dropped below rank-2 floor: %+v", tc.name, step, cur)
 		}
 	}
 	als.locked(func() {
-		als.models = append(als.models, lsclient.ModelInfo{Label: "Gemini 4 Electron", ModelEnum: mp("M700"), BucketID: "gemini-electron-lite", QuotaKnown: true, QuotaPct: 95, AliasHints: []string{"electron"}, ResetTime: time.Now().UTC().Add(8 * time.Hour).Format(time.RFC3339)})
-		for _, k := range []string{"electron", "gemini 4 electron", "model_gemini_next_alt"} {
-			als.extraResolve[k] = lsclient.ResolvedModel{Enum: mp("M700"), Label: "Gemini 4 Electron"}
+		als.models = append(als.models, lsclient.ModelInfo{Label: "Gemini 4 Nova-Lite", ModelEnum: "MODEL_SYNTH_NOVA_LITE", BucketID: "synth-nova-lite", QuotaKnown: true, QuotaPct: 95, AliasHints: []string{"nova-lite"}, ResetTime: time.Now().UTC().Add(8 * time.Hour).Format(time.RFC3339)})
+		for _, k := range []string{"nova-lite", "gemini 4 nova-lite", "model_gemini_next_alt"} {
+			als.extraResolve[k] = lsclient.ResolvedModel{Enum: "MODEL_SYNTH_NOVA_LITE", Label: "Gemini 4 Nova-Lite"}
 		}
 		if h.mgr.bucketCtrl != nil {
 			h.mgr.bucketCtrl.UpdateFromModels(slices.Clone(als.models))
 		}
 	})
-	fAgg := h.initSwarm("conv-elec", "AggElec", "Electron step", func(r *InitSwarmRequest) { r.AnnealingMode = AnnealingModeAggressive })
+	fAgg := h.initSwarm("conv-nova", "AggNova", "Next-gen lite step", func(r *InitSwarmRequest) { r.AnnealingMode = AnnealingModeAggressive })
 	spawnParked(fAgg, "wno", RoleWorker, "auto")
 	lsAgg := fAgg.live()
 	lsAgg.mu.Lock()
@@ -358,10 +359,10 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 	lsAgg.mu.Unlock()
 	for range 4 {
 		pastCooldown(lsAgg, "wno")
-		_, _, cur := mustTryAnneal(h.mgr, lsAgg, "wno", "", "with_elec_step")
-		wantTrue(t, cur.ModelEnum != mp("M198"), "warm worker dropped to M198 instead of Electron")
+		_, _, cur := mustTryAnneal(h.mgr, lsAgg, "wno", "", "with_next_lite_step")
+		wantTrue(t, cur.ModelEnum != synthCodeLite, "warm worker dropped to base lite instead of next-gen lite")
 	}
-	wantEq(t, fAgg.state().Members["wno"].ModelEnum, mp("M700"), "aggressive Electron step")
+	wantEq(t, fAgg.state().Members["wno"].ModelEnum, "MODEL_SYNTH_NOVA_LITE", "aggressive next-gen lite step")
 }
 
 func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
@@ -458,6 +459,6 @@ func TestAnnealingConcurrentBlackboardAndDispatchRace(t *testing.T) {
 	finalSnap := f.state()
 	for _, w := range workers {
 		mem := finalSnap.Members[w.Name]
-		wantTrue(t, mem != nil && mem.ContractPosted && mem.ModelEnum != mp("M198"), "unexpected concurrent state for %s: %+v", w.Name, mem)
+		wantTrue(t, mem != nil && mem.ContractPosted && mem.ModelEnum != synthCodeLite, "unexpected concurrent state for %s: %+v", w.Name, mem)
 	}
 }

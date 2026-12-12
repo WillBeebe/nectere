@@ -2566,10 +2566,12 @@
     const meta = resolveModelMeta(view().models, member.model_enum, member.model_label, member.bucket_id);
     for (const c of [member.model_label, meta?.label, member.model_requested, member.model, member.resolved_model]) {
       const [s, lo] = [String(c || '').trim(), String(c || '').trim().toLowerCase()];
-      if (s && !['default', 'default model', 'agent default', 'unknown'].includes(lo) && !lo.startsWith('model_placeholder_')) return s;
+      if (s && !['default', 'default model', 'agent default', 'unknown'].includes(lo) && !lo.startsWith('model_')) return s;
     }
+    const badge = resolveModelBadge(member, view().models);
+    if (badge?.fullLabel) return badge.fullLabel;
     const re = String(member.model_enum || '').trim();
-    return (re && !re.toLowerCase().startsWith('model_placeholder_')) ? re : '';
+    return (re && !re.toLowerCase().startsWith('model_')) ? re : '';
   }
 
   function compactHostTag(member) {
@@ -2577,7 +2579,9 @@
     const raw = String(member.comlink_peer || '').trim();
     if (!raw) return 'comlink';
     if (/^[a-z0-9]{48,}$/i.test(raw)) return `${raw.slice(0, 8)}…${raw.slice(-4)}`;
-    const clean = raw.replace(/\.(?:c\.googlers|corp\.google)\.com$/i, '');
+    const hostPart = raw.replace(/:\d+$/, '');
+    const isIP = /^\d+(?:\.\d+){3}$/.test(hostPart) || hostPart.includes(':');
+    const clean = (!isIP && hostPart.includes('.')) ? (hostPart.split('.')[0] || raw) : raw;
     return clean.length > 16 ? trim(clean, 16) : clean;
   }
 
@@ -2891,7 +2895,7 @@
     const taskHtml = tasks.map((t) => {
       const { bucket, sup, byp, supTargets, bypTask, bypGate, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
       const tHost = compactHostTag(t.assignee ? sw.members?.[t.assignee] : null);
-      const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote Cloudtop (Comlink)')}` : '';
+      const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote host (Comlink)')}` : '';
       const pTip = sup ? `Superseded — recovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()})`
         : (bucket === 'superseded' && supTargets.length) ? `Superseded by ${supTargets.join(', ')}`
         : byp ? `Bypassed — replaced by live recovery lane via ${byp.recoveryTask.name}`

@@ -17,10 +17,10 @@ import (
 func fullCascadeTestCatalog(threePPct float64, threePDisabled bool) []lsclient.ModelInfo {
 	now := time.Now()
 	models := makeCatalogWith(now, map[string]float64{
-		"gemini-flash-next": 95, "gemini-next-v2": 60, "gemini-google-teamfood-wtu-v2": 70, "3p-wtu-daily": threePPct,
+		synthBucketFlashNext: 95, synthBucketProNext: 60, synthBucketBetaWTU: 70, synthBucket3P: threePPct,
 	})
 	for i := range models {
-		if models[i].BucketID == "3p-wtu-daily" {
+		if models[i].BucketID == synthBucket3P {
 			models[i].Disabled = threePDisabled
 		}
 	}
@@ -87,8 +87,8 @@ func newCascadeHarness(t *testing.T, opts ...harnessOpt) *testHarness {
 	return h
 }
 
-func mkInfo(label, code string, quotaPct float64) lsclient.ModelInfo {
-	return lsclient.ModelInfo{Label: label, ModelEnum: mp(code), QuotaKnown: quotaPct >= 0, QuotaPct: quotaPct}
+func mkInfo(label, enum string, quotaPct float64) lsclient.ModelInfo {
+	return lsclient.ModelInfo{Label: label, ModelEnum: enum, QuotaKnown: quotaPct >= 0, QuotaPct: quotaPct}
 }
 
 func spawnParked(f *swarmFixture, name, role, model string, mod ...func(*SpawnMemberRequest)) *MemberRecord {
@@ -105,6 +105,7 @@ func expectSysEntry(t *testing.T, f *swarmFixture, action string, match func(Boa
 }
 
 func TestCascadeEngine_3PExhaustedVerifierFallbackAndAutoRestore(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
 	h.ls.setModels(fullCascadeTestCatalog(1.5, false))
 
@@ -116,9 +117,9 @@ func TestCascadeEngine_3PExhaustedVerifierFallbackAndAutoRestore(t *testing.T) {
 	f := h.initSwarm("conv-coord-3p", "3P Fallback & Restore", "3P->Google fallback and auto-restore", func(r *InitSwarmRequest) {
 		r.DefaultWitnessStrategy, r.DefaultWitnessCount = "cross_family", 2
 	})
-	spawnParked(f, "w-hydro", RoleWorker, "hydrogen-high")
+	spawnParked(f, "w-alpha", RoleWorker, "alpha-high")
 	vOpus := spawnParked(f, "ver-opus", RoleVerifier, "opus-high")
-	if vOpus.ModelFamily != "google" || !vOpus.FallbackFrom3P || vOpus.OriginalModel != "opus-high" || InferModelCheckpoint(vOpus.ModelLabel, vOpus.ModelEnum, vOpus.ModelRequested) == "hydrogen" || vOpus.BucketID == "" {
+	if vOpus.ModelFamily != "google" || !vOpus.FallbackFrom3P || vOpus.OriginalModel != "opus-high" || InferModelCheckpoint(vOpus.ModelLabel, vOpus.ModelEnum, vOpus.ModelRequested) == "alpha" || vOpus.BucketID == "" {
 		t.Fatalf("unexpected 3P-exhausted ver-opus fallback: %+v", vOpus)
 	}
 	if vGoogle := spawnParked(f, "ver-google", RoleVerifier, "auto"); vGoogle.ModelFamily != "google" {
@@ -128,8 +129,8 @@ func TestCascadeEngine_3PExhaustedVerifierFallbackAndAutoRestore(t *testing.T) {
 
 	h.ls.setModels(fullCascadeTestCatalog(50.0, false))
 	h.mgr.triggerDeferredDispatches(h.ctx)
-	if r := f.state().Members["ver-opus"]; r == nil || r.FallbackFrom3P || r.ModelFamily != "anthropic" || r.ModelEnum != mp("M370") || r.BucketID != "3p-wtu-daily" || r.LastModelSwitchAt.IsZero() {
-		t.Fatalf("expected ver-opus auto-restored to opus-high (M370), got %+v", r)
+	if r := f.state().Members["ver-opus"]; r == nil || r.FallbackFrom3P || r.ModelFamily != "anthropic" || r.ModelEnum != synthCodeOpusHigh || r.BucketID != synthBucket3P || r.LastModelSwitchAt.IsZero() {
+		t.Fatalf("expected ver-opus auto-restored to opus-high, got %+v", r)
 	}
 	expectSysEntry(t, f, "model_switched", func(e BoardEntry) bool {
 		return e.Meta["silent"] == "true" && strings.Contains(e.Text, "Auto-restored @ver-opus")
@@ -137,6 +138,7 @@ func TestCascadeEngine_3PExhaustedVerifierFallbackAndAutoRestore(t *testing.T) {
 }
 
 func TestCascadeEngine_RequireStrictCrossFamilyPreventsSilentFallback(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
 	h.ls.setModels(fullCascadeTestCatalog(1.0, false))
 
@@ -147,8 +149,8 @@ func TestCascadeEngine_RequireStrictCrossFamilyPreventsSilentFallback(t *testing
 	if _, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{SwarmID: f.id, CallerConvID: f.coordConv, Name: "ver-strict", Role: RoleVerifier, Model: "opus-high", StartParked: true, Brief: "Strict"}); !errors.Is(err, ErrStrictCrossFamilyExhausted) {
 		t.Fatalf("expected ErrStrictCrossFamilyExhausted, got %v", err)
 	}
-	spawnParked(f, "ver-g", RoleVerifier, "hydrogen-high")
-	spawnParked(f, "w1", RoleWorker, "hydrogen-high")
+	spawnParked(f, "ver-g", RoleVerifier, "alpha-high")
+	spawnParked(f, "w1", RoleWorker, "alpha-high")
 	f.task("t_strict", "Strict")
 	if _, err := h.mgr.ClaimTask(ClaimTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_strict", Assignee: "w1"}); err == nil {
 		t.Fatal("expected ClaimTask to fail under RequireStrictCrossFamily without healthy Anthropic verifier")
@@ -156,12 +158,13 @@ func TestCascadeEngine_RequireStrictCrossFamilyPreventsSilentFallback(t *testing
 }
 
 func TestCascadeEngine_WorkerDoesNotSpillInto3PVerifierReserve(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{"gemini-2.5-flash-lite": 1, "gemini-flash-next": 1, "gemini-2.5-flash": 1, "gemini-next-v2": 1, "gemini-google-teamfood-wtu-v2": 1, "3p-wtu-daily": 20}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketLite: 1, synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketProNext: 1, synthBucketBetaWTU: 1, synthBucket3P: 20}))
 
 	f := h.initSwarm("conv-coord-res", "3P Reserve Guard", "Protect 40% verifier reserve", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(true) })
-	if w := spawnParked(f, "w-res", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) { r.AllowSpillover = true }); w.ModelFamily == "anthropic" || w.BucketID == "3p-wtu-daily" {
-		t.Fatalf("worker must not spill into 3p-wtu-daily at 20%%: %+v", w)
+	if w := spawnParked(f, "w-res", RoleWorker, "alpha-high", func(r *SpawnMemberRequest) { r.AllowSpillover = true }); w.ModelFamily == "anthropic" || w.BucketID == synthBucket3P {
+		t.Fatalf("worker must not spill into %s at 20%%: %+v", synthBucket3P, w)
 	}
 	f.task("t_res", "Deferred")
 	h.mgr.triggerDeferredDispatches(h.ctx)
@@ -169,12 +172,13 @@ func TestCascadeEngine_WorkerDoesNotSpillInto3PVerifierReserve(t *testing.T) {
 	if cur.Tasks["t_res"].Status != TaskStatusUnclaimed || cur.Members["w-res"].ModelFamily == "anthropic" {
 		t.Fatalf("expected t_res deferred and worker off 3p: task=%+v mem=%+v", cur.Tasks["t_res"], cur.Members["w-res"])
 	}
-	if st, ok := h.mgr.BucketController().Status("3p-wtu-daily"); !ok || !st.VerifierReserveActive || st.InFlight != 0 {
-		t.Fatalf("expected 3p-wtu-daily VerifierReserveActive=true, InFlight=0; got ok=%v st=%+v", ok, st)
+	if st, ok := h.mgr.BucketController().Status(synthBucket3P); !ok || !st.VerifierReserveActive || st.InFlight != 0 {
+		t.Fatalf("expected %s VerifierReserveActive=true, InFlight=0; got ok=%v st=%+v", synthBucket3P, ok, st)
 	}
 }
 
 func TestCascadeEngine_ClaimNextReadyEnforcesCostTierRank(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
 	h.ls.setModels(fullCascadeTestCatalog(80.0, false))
 	f := h.initSwarm("conv-coord-rank", "Rank Guard", "Enforce rank")
@@ -193,8 +197,9 @@ func TestCascadeEngine_ClaimNextReadyEnforcesCostTierRank(t *testing.T) {
 }
 
 func TestCascadeEngine_EscalateMemberRespectsMaxRankAndSkipsFrozenRung(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{"gemini-flash-next": 1, "gemini-2.5-flash": 1, "gemini-google-teamfood-wtu-v2": 80, "gemini-next-v2": 80}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketBetaWTU: 80, synthBucketProNext: 80}))
 	f := h.initSwarm("conv-coord-esc", "Escalation Cap", "Skip frozen rung", func(r *InitSwarmRequest) {
 		r.AutoEscalate, r.Recursion = boolPtr(true), &RecursionPolicy{MaxCostTierRank: 2}
 	})
@@ -205,53 +210,55 @@ func TestCascadeEngine_EscalateMemberRespectsMaxRankAndSkipsFrozenRung(t *testin
 	memAfter1 := cloneMember(live.aggregate.Member(w.Name))
 	_, ok2 := f.mgr.escalateMemberLocked(live, w.Name, "max rank cap")
 	live.mu.Unlock()
-	if !ok1 || memAfter1.ModelEnum != mp("M687") || ok2 {
-		t.Fatalf("expected step1->M687 & step2 blocked: ok1=%v lbl=%q enum=%q ok2=%v", ok1, lbl1, memAfter1.ModelEnum, ok2)
+	if !ok1 || memAfter1.ModelEnum != synthCodeBetaLow || ok2 {
+		t.Fatalf("expected step1->%s & step2 blocked: ok1=%v lbl=%q enum=%q ok2=%v", synthCodeBetaLow, ok1, lbl1, memAfter1.ModelEnum, ok2)
 	}
 }
 
 func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	rlLS := newRateLimitFakeLS(makeReal429Error(t))
 	rlLS.setModels(fullCascadeTestCatalog(80.0, false))
 	mgr := newCascadeMgr(t, rlLS)
 	mgr.SetTimingForTests(50*time.Millisecond, 10*time.Millisecond)
 	h := &testHarness{t: t, ctx: context.Background(), ls: rlLS.testFakeLS, mgr: mgr}
 	f := h.initSwarm("conv-coord-429", "429 AIMD", "429 plumbing and spillover", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
-	w := spawnParked(f, "w-429", RoleWorker, "hydrogen-high")
-	wantEq(t, w.BucketID, "gemini-2.5-flash", "BucketID")
+	w := spawnParked(f, "w-429", RoleWorker, "alpha-high")
+	wantEq(t, w.BucketID, synthBucketAlpha, "BucketID")
 	f.task("t_429", "429")
 	if cr, err := mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: w.ConversationID}); err != nil || !cr.Claimed {
 		t.Fatalf("ClaimNextReady: cr=%+v err=%v", cr, err)
 	}
-	stBefore, ok := mgr.BucketController().Status("gemini-2.5-flash")
+	stBefore, ok := mgr.BucketController().Status(synthBucketAlpha)
 	wantTrue(t, ok && stBefore.InFlight == 1, "expected InFlight=1, got ok=%v st=%+v", ok, stBefore)
 	rlLS.failSendWith429(w.ConversationID, 2)
 	mgr.waker.ScheduleEvent(wakeRequest{swarmID: f.id, memberName: w.Name, convID: w.ConversationID, modelEnum: w.ModelEnum, seq: 100, reason: "429 wake #1", urgent: true, commitment: true})
-	waitFor(t, 2*time.Second, "Recent429Count >= 1", func() bool { return mgr.BucketController().Recent429Count("gemini-2.5-flash") >= 1 })
+	waitFor(t, 2*time.Second, "Recent429Count >= 1", func() bool { return mgr.BucketController().Recent429Count(synthBucketAlpha) >= 1 })
 	mgr.handleMemberRateLimit(f.id, w.Name, w.ModelEnum)
-	wantTrue(t, mgr.BucketController().Recent429Count("gemini-2.5-flash") >= 2, "Recent429Count want >= 2")
-	wantTrue(t, f.state().Members[w.Name].BucketID != "gemini-2.5-flash", "expected >=2 429s to trigger horizontal spillover off gemini-2.5-flash")
+	wantTrue(t, mgr.BucketController().Recent429Count(synthBucketAlpha) >= 2, "Recent429Count want >= 2")
+	wantTrue(t, f.state().Members[w.Name].BucketID != synthBucketAlpha, "expected >=2 429s to trigger horizontal spillover off %s", synthBucketAlpha)
 	f.report(w.Name, "t_429", "done")
-	if stAfter, ok := mgr.BucketController().Status("gemini-2.5-flash"); !ok || stAfter.InFlight != 0 || stAfter.Window >= stBefore.Window {
+	if stAfter, ok := mgr.BucketController().Status(synthBucketAlpha); !ok || stAfter.InFlight != 0 || stAfter.Window >= stBefore.Window {
 		t.Fatalf("expected InFlight=0 and decreased window (<%d), got ok=%v st=%+v", stBefore.Window, ok, stAfter)
 	}
 }
 
 func TestCascadeEngine_WTUSoftOffloadAndProOrchestratorDispatch(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{"gemini-flash-next": 95, "gemini-next-v2": 8, "gemini-google-teamfood-wtu-v2": 40, "3p-wtu-daily": 80}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 95, synthBucketProNext: 8, synthBucketBetaWTU: 40, synthBucket3P: 80}))
 	enriched, err := h.mgr.EnrichedModels(h.ctx)
 	noErr(t, err, "EnrichedModels")
-	i := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == mp("M674") })
-	wantTrue(t, i >= 0, "M674 not found in EnrichedModels")
-	wantEq(t, enriched[i].RoleTag, "complex/critical · call-metered flash trust", "M674 RoleTag")
-	j := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == mp("M260") })
-	wantTrue(t, j >= 0, "M260 not found in EnrichedModels")
-	wantEq(t, enriched[j].RoleTag, "complex/critical · primary pro next", "M260 RoleTag")
-	if decWTU, err := ResolveModelWithCascade(h.ctx, h.ls, CascadeRequest{Requested: "neon-xhigh", Role: RoleWorker, AllowSpillover: true, Buckets: h.mgr.BucketController()}); err != nil || decWTU.Operator != "wtu_soft_offload" || decWTU.BucketID != BucketGeminiFlashNext {
+	i := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == synthCodeAlphaXHigh })
+	wantTrue(t, i >= 0, "alpha-xhigh not found in EnrichedModels")
+	wantEq(t, enriched[i].RoleTag, "complex/critical · call-metered flash trust", "alpha-xhigh RoleTag")
+	j := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == synthCodeProNext })
+	wantTrue(t, j >= 0, "pro-next not found in EnrichedModels")
+	wantEq(t, enriched[j].RoleTag, "complex/critical · primary pro next", "pro-next RoleTag")
+	if decWTU, err := ResolveModelWithCascade(h.ctx, h.ls, CascadeRequest{Requested: "beta-xhigh", Role: RoleWorker, AllowSpillover: true, Buckets: h.mgr.BucketController()}); err != nil || decWTU.Operator != "wtu_soft_offload" || decWTU.BucketID != synthBucketFlashNext {
 		t.Fatalf("wtu_soft_offload = %+v err=%v", decWTU, err)
 	}
-	if decOrch, err := ResolveModelWithCascade(h.ctx, h.ls, CascadeRequest{Requested: "pro-next", Role: RoleWorker, AllowSpillover: true, Buckets: h.mgr.BucketController()}); err != nil || decOrch.Operator != "orchestrator_offload" || (decOrch.Resolved.Enum != mp("M674") && decOrch.Resolved.Enum != mp("M381")) {
+	if decOrch, err := ResolveModelWithCascade(h.ctx, h.ls, CascadeRequest{Requested: "pro-next", Role: RoleWorker, AllowSpillover: true, Buckets: h.mgr.BucketController()}); err != nil || decOrch.Operator != "orchestrator_offload" || (decOrch.Resolved.Enum != synthCodeAlphaXHigh && decOrch.Resolved.Enum != synthCodeFlashNext) {
 		t.Fatalf("orchestrator_offload = %+v err=%v", decOrch, err)
 	}
 }

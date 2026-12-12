@@ -292,11 +292,28 @@ func isWTUMemberModel(mem *MemberRecord) bool {
 	if mem == nil {
 		return false
 	}
-	bidLow := strings.ToLower(strings.TrimSpace(mem.BucketID))
-	if strings.Contains(bidLow, "wtu") || strings.Contains(bidLow, "teamfood") {
+	bid := strings.TrimSpace(mem.BucketID)
+	if strings.Contains(strings.ToLower(bid), "wtu") {
 		return true
 	}
-	return InferModelCheckpoint(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested) == "neon"
+	prof := currentCompiledProfile()
+	if bid != "" {
+		if prof.isWTUOffloadBucket(bid) {
+			return true
+		}
+		if b, ok := prof.bucketSpecByLow[strings.ToLower(bid)]; ok && strings.EqualFold(b.Unit, "WTU") {
+			return true
+		}
+	}
+	if entry, ok := prof.lookupAny(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel); ok && entry.bucketID != "" {
+		if prof.isWTUOffloadBucket(entry.bucketID) {
+			return true
+		}
+		if b, ok2 := prof.bucketSpecByLow[strings.ToLower(entry.bucketID)]; ok2 && strings.EqualFold(b.Unit, "WTU") {
+			return true
+		}
+	}
+	return false
 }
 
 func memberAnnealTaskContextLocked(ls *liveSwarm, mem *MemberRecord, taskName string) (readOnly bool, costTier string) {
@@ -718,7 +735,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
 	}
 	var customLadder []string
-	if len(ls.aggregate.EscalationLadder()) > 0 && !slices.Equal(ls.aggregate.EscalationLadder(), DefaultEscalationLadder) {
+	if len(ls.aggregate.EscalationLadder()) > 0 && !isDefaultEscalationLadder(ls.aggregate.EscalationLadder()) {
 		customLadder = ls.aggregate.EscalationLadder()
 	}
 
@@ -973,7 +990,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 func annealMinRank(costTier string) int {
 	minRank := CostTierRank(costTier)
 	if minRank == 3 {
-		// Relax complex task anneal floor from 3 to 2 so eligible complex workers can anneal to flash-next (M381).
+		// Relax complex task anneal floor from 3 to 2 so eligible complex workers can anneal to the standard flash tier.
 		return 2
 	}
 	return minRank

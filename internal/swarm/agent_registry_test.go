@@ -82,7 +82,7 @@ func TestLoadAgentRegistry_AllFieldsAndPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	for path, body := range map[string]string{
 		"custom-broker/agent.md":     "---\nname: custom-broker\ndescription: From markdown\nmainAgent: false\nsubagent: true\nmodel: MODEL_GEMINI_FLASH_LITE\nquota_class: trivial\ncapability_tags:\n  - md_tag\ndomain_roles:\n  - md_domain\nkickoff_template: MD kickoff\ndefault_role: worker\ndefault_permission_policy: yolo\ntools:\n  - read_file\n---\nBody\n",
-		"custom-broker/config.yaml":  "agent_config:\n  model: MODEL_GEMINI_4_HYDROGEN_MEDIUM\n  quota_class: standard\n  capability_tags: [yaml_tag]\n  domain_roles: [security]\n  kickoff_template: YAML kickoff\n  default_role: operator\n  default_permission_policy: bounded_research\n  mixin_config:\n    tools:\n      - {name: read_file, builtin: true}\n      - {name: update_focus, builtin: true}\n",
+		"custom-broker/config.yaml":  "agent_config:\n  model: MODEL_GEMINI_FLASH_NEXT\n  quota_class: standard\n  capability_tags: [yaml_tag]\n  domain_roles: [security]\n  kickoff_template: YAML kickoff\n  default_role: operator\n  default_permission_policy: bounded_research\n  mixin_config:\n    tools:\n      - {name: read_file, builtin: true}\n      - {name: update_focus, builtin: true}\n",
 		"custom-broker/agent.json":   `{"name":"custom-broker","description":"From agent.json","main_agent":false,"subagent":true,"provider_name":"nectere","quota_class":"complex","capability_tags":["json_tag"],"domain_roles":["arbiter"],"kickoff_template":"JSON kickoff wins","default_role":"broker","default_permission_policy":"strict","configPath":{"relativePathToConfig":"config.yaml"}}`,
 		"zero-token-gate/agent.json": `{"name":"zero-token-gate","description":"Zero-token","main_agent":false,"subagent":true,"default_role":"verifier","command_spec":{"command":"nectere-gate-witness","args":["--mode","ndjson"],"env":{"GATE_STRICT":"1"},"protocol":"ndjson","timeout_seconds":30}}`,
 		"portable-scout/agent.md":    "---\nname: portable-scout\ndescription: Portable\nmainAgent: false\nsubagent: true\nquotaClass: trivial\ndefaultRole: worker\ntools:\n  - read_file\n---\n",
@@ -96,7 +96,7 @@ func TestLoadAgentRegistry_AllFieldsAndPrecedence(t *testing.T) {
 
 	cb, ok := reg.Get("custom-broker")
 	wantTrue(t, ok && cb.Description == "From agent.json" && cb.ProviderName == "nectere" &&
-		cb.Model == "MODEL_GEMINI_4_HYDROGEN_MEDIUM" && cb.QuotaClass == QuotaClassComplex &&
+		cb.Model == "MODEL_GEMINI_FLASH_NEXT" && cb.QuotaClass == QuotaClassComplex &&
 		cb.DefaultRole == RoleBroker && cb.DefaultPermissionPolicy == schema.PermissionPolicyStrict &&
 		cb.KickoffTemplate == "JSON kickoff wins" && cb.ReadOnly && cb.Style == "subagent", "unexpected custom-broker: ok=%v %+v", ok, cb)
 	for _, tag := range []string{"md_tag", "yaml_tag", "json_tag"} {

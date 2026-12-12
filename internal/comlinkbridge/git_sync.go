@@ -460,9 +460,9 @@ func ValidateConfiguredGitRemote(ctx context.Context, repoDir, remote string) er
 	return nil
 }
 
-// isInteractiveAuthGitRemote reports whether remote uses an interactive CorpSSO
+// isInteractiveAuthGitRemote reports whether remote uses an interactive auth
 // transport (corp-auth://) that commonly fails on headless remote worker hosts without
-// an active gcert session. For such remotes, PrepareCodeSync keeps transfers on
+// an active interactive auth session. For such remotes, PrepareCodeSync keeps transfers on
 // E2EE Comlink git_bundle up to maxBytes rather than promoting at the small
 // DefaultGitRefThresholdKB (256 KB) threshold.
 func isInteractiveAuthGitRemote(ctx context.Context, repoDir, remote string) bool {

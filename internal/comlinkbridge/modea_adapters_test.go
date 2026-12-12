@@ -42,7 +42,7 @@ func TestModeAAdapters_ListFederationPeers_All16FieldsAndHostLabelFallback(t *te
 
 	now := time.Now().UTC()
 	fullCap := HostCapacity{
-		HostLabel:                 "cloudtop-64c",
+		HostLabel:                 "workstation-64c",
 		AcceptsSelf:               true,
 		DualLaneReady:             true,
 		CPUCores:                  64,
@@ -123,7 +123,7 @@ func TestModeAAdapters_ListFederationPeers_All16FieldsAndHostLabelFallback(t *te
 
 	gotFull, ok := byPeer[fullPeer]
 	check(t, ok, "missing fullPeer in ListFederationPeers")
-	check(t, gotFull.HostLabel == "cloudtop-64c", "HostLabel=%q", gotFull.HostLabel)
+	check(t, gotFull.HostLabel == "workstation-64c", "HostLabel=%q", gotFull.HostLabel)
 	check(t, gotFull.AcceptsSelf, "expected AcceptsSelf=true")
 	check(t, gotFull.DualLaneReady, "expected DualLaneReady=true")
 	check(t, gotFull.CPUCores == 64, "CPUCores=%d", gotFull.CPUCores)
@@ -545,7 +545,7 @@ func TestModeAAdapters_SelectHostForTaskProfile(t *testing.T) {
 			CallerConvID: coordConv,
 			Name:         "w-same-swarm",
 			Role:         swarm.RoleWorker,
-			Model:        "hydrogen-high",
+			Model:        "flash-next",
 			Transport:    swarm.TransportAuto,
 			Brief:        "remote worker",
 		})

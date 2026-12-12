@@ -135,12 +135,10 @@ func shouldAutoStartDaemon() bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
-	case daemon.HostCodex, "openai-codex":
-		return true
-	default:
-		return false
+	if raw := strings.TrimSpace(os.Getenv(envNectereHost)); raw != "" {
+		return daemon.NormalizeHost(raw) == daemon.HostCodex
 	}
+	return false
 }
 
 func (b *mcpBridge) autoDaemonEnabled() bool {
@@ -656,6 +654,6 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	}
 	return mcp.CallResult{
 		IsError: true,
-		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Jetski Hub.", lastErr)}},
+		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity Hub.", lastErr)}},
 	}
 }

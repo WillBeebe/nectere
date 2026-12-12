@@ -77,7 +77,7 @@ func TestCL1_SpawnAutoPeerSelectionAndFallbacks(t *testing.T) {
 		fed := &cl1AutoSelectFed{selectedPeer: "peer-v2-worker-best", selectedOK: true}
 		f.mgr.SetFederationDispatcher(fed)
 
-		w1 := f.spawn("w-auto-1", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) {
+		w1 := f.spawn("w-auto-1", RoleWorker, "pro", func(r *SpawnMemberRequest) {
 			r.Transport, r.ComlinkPeer = TransportComlink, "auto"
 		})
 		wantTrue(t, w1.Transport == TransportComlink && w1.ComlinkPeer == "peer-v2-worker-best" && w1.ComlinkCallID != "" && len(f.ls.started) == 0, "unexpected w1: %+v started=%d", w1, len(f.ls.started))
@@ -89,8 +89,8 @@ func TestCL1_SpawnAutoPeerSelectionAndFallbacks(t *testing.T) {
 			name, role, model, transport, peer, wantPeer string
 		}{
 			{"v-auto-1", RoleVerifier, "opus-high", TransportComlink, "", "peer-v2-ver-farm"},
-			{"w-auto-2", RoleWorker, "hydrogen-high", TransportAuto, "", "peer-v2-ver-farm"},
-			{"w-auto-3", RoleWorker, "hydrogen-high", "", "auto", "peer-v2-ver-farm"},
+			{"w-auto-2", RoleWorker, "pro", TransportAuto, "", "peer-v2-ver-farm"},
+			{"w-auto-3", RoleWorker, "pro", "", "auto", "peer-v2-ver-farm"},
 			{"w-explicit", RoleWorker, "", TransportAuto, "peer-explicit-1", "peer-explicit-1"},
 		} {
 			m := f.spawn(tc.name, tc.role, tc.model, func(r *SpawnMemberRequest) {
@@ -109,20 +109,20 @@ func TestCL1_SpawnAutoPeerSelectionAndFallbacks(t *testing.T) {
 	t.Run("FailClosedLocalFallbackWhenAutoFindsZeroPeers_AndErrorWhenComlinkForced", func(t *testing.T) {
 		f := newTestHarness(t).initSwarm("conv-cl1-fallback", "CL1 Fallback", "Verify fallback")
 		wantErr(t, drop(f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{SwarmID: f.id, CallerConvID: f.coordConv, Name: "w-forced-nil", Role: RoleWorker, Transport: TransportComlink, Brief: "fail"})), "comlink")
-		lf1 := f.spawn("w-auto-nil-fed", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) { r.Transport = TransportAuto })
+		lf1 := f.spawn("w-auto-nil-fed", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport = TransportAuto })
 		_, startedOK := f.ls.started[lf1.ConversationID]
 		wantTrue(t, startedOK && lf1.Transport == TransportLocal && lf1.ComlinkPeer == "", "unexpected local fallback 1: %+v", lf1)
 
 		fed := &cl1AutoSelectFed{cl1BaseFed: cl1BaseFed{pickerPeer: "stale-or-v1-peer", pickerSlots: 10, pickerOK: true}}
 		f.mgr.SetFederationDispatcher(fed)
 		wantErr(t, drop(f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{SwarmID: f.id, CallerConvID: f.coordConv, Name: "w-forced-0peers", Role: RoleWorker, Transport: TransportComlink, ComlinkPeer: "auto", Brief: "fail"})), "verified v2 comlink peer")
-		lf2 := f.spawn("w-auto-0peers", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) { r.Transport, r.ComlinkPeer = TransportAuto, "auto" })
+		lf2 := f.spawn("w-auto-0peers", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport, r.ComlinkPeer = TransportAuto, "auto" })
 		wantTrue(t, lf2.Transport == TransportLocal && lf2.ComlinkPeer == "", "unexpected local fallback 2: %+v", lf2)
 
 		fed.mu.Lock()
 		fed.selectedPeer, fed.selectedOK, fed.registerErr = "peer-flaky", true, errors.New("dial timeout")
 		fed.mu.Unlock()
-		lf3 := f.spawn("w-auto-dial-err", RoleWorker, "hydrogen-high", func(r *SpawnMemberRequest) { r.Transport = TransportAuto })
+		lf3 := f.spawn("w-auto-dial-err", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport = TransportAuto })
 		wantTrue(t, lf3.Transport == TransportLocal && lf3.ComlinkPeer == "", "unexpected local fallback 3: %+v", lf3)
 	})
 
@@ -131,13 +131,13 @@ func TestCL1_SpawnAutoPeerSelectionAndFallbacks(t *testing.T) {
 		f.mgr.SetFederationDispatcher(&cl1PickerOnlyFed{cl1BaseFed{pickerPeer: "peer-picked-1", pickerSlots: 16, pickerOK: true}})
 
 		batchMems, err := f.mgr.SpawnMemberBatch(f.h.ctx, SpawnMemberBatchRequest{
-			SwarmID: f.id, CallerConvID: f.coordConv, Name: "bw", N: 2, Role: RoleWorker, Model: "hydrogen-high", Transport: TransportAuto, ComlinkPeer: "auto", Brief: "batch",
+			SwarmID: f.id, CallerConvID: f.coordConv, Name: "bw", N: 2, Role: RoleWorker, Model: "pro", Transport: TransportAuto, ComlinkPeer: "auto", Brief: "batch",
 		})
 		noErr(t, err, "SpawnMemberBatch")
 		wantEq(t, len(batchMems), 2, "batch len")
 		mixedMems := f.spawnMixed(nil,
 			SpawnMemberRequest{Name: "mix-ver", Role: RoleVerifier, Model: "opus-high", Transport: TransportAuto, Brief: "ver"},
-			SpawnMemberRequest{Name: "mix-wrk", Role: RoleWorker, Model: "hydrogen-high", Transport: TransportComlink, ComlinkPeer: "auto", Brief: "wrk"},
+			SpawnMemberRequest{Name: "mix-wrk", Role: RoleWorker, Model: "pro", Transport: TransportComlink, ComlinkPeer: "auto", Brief: "wrk"},
 		)
 		wantEq(t, len(mixedMems), 2, "mixed len")
 		for _, m := range append(batchMems, mixedMems...) {
@@ -150,8 +150,8 @@ func TestCL1_AutoScalePoolVerifierToVerifierFarm(t *testing.T) {
 	t.Run("SaturatedLocalPoolAutoScalesParkedCrossFamilyVerifierToRemoteVerifierFarm", func(t *testing.T) {
 		ls := newTestFakeLS()
 		ls.setModels([]lsclient.ModelInfo{
-			{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", QuotaKnown: true, QuotaPct: 90},
-			{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", QuotaKnown: true, QuotaPct: 90},
+			{Label: "Claude Opus (High)", ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", QuotaKnown: true, QuotaPct: 90},
+			{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO", QuotaKnown: true, QuotaPct: 90},
 		})
 		f := newTestHarness(t, withLS(ls)).initSwarm("conv-cl1-vf-root", "Verifier Farm Root", "AutoScale to verifier_farm", func(r *InitSwarmRequest) {
 			r.DefaultWitnessStrategy, r.DefaultWitnessCount = "cross_family", 2
@@ -160,7 +160,7 @@ func TestCL1_AutoScalePoolVerifierToVerifierFarm(t *testing.T) {
 		f.mgr.SetFederationDispatcher(fed)
 
 		f.spawn("ver-a", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) { r.StartParked = true })
-		f.spawn("ver-g", RoleVerifier, "hydrogen-high", func(r *SpawnMemberRequest) { r.StartParked = true })
+		f.spawn("ver-g", RoleVerifier, "pro", func(r *SpawnMemberRequest) { r.StartParked = true })
 		startedBefore := len(ls.started)
 
 		ls0 := f.live()
@@ -255,7 +255,7 @@ func TestFederationPeerInfo_16HostCapacityFieldsJSONParity(t *testing.T) {
 		Score:                     1324,
 		FreeSlots:                 64,
 		CapacityUpdatedAt:         now,
-		HostLabel:                 "cloudtop-64c",
+		HostLabel:                 "workstation-64c",
 		AcceptsSelf:               true,
 		DualLaneReady:             true,
 		CPUCores:                  64,
@@ -348,7 +348,7 @@ func TestAutoFederation_SelectHostForProfileDelegationAndPrecedence(t *testing.T
 		})
 		ls0 := f.live()
 		ls0.mu.Lock()
-		mutateMetadataForTest(ls0, func(st *SwarmSnapshot){ st.PlacementPolicy = PlacementPolicyPreferMesh })
+		mutateMetadataForTest(ls0, func(st *SwarmSnapshot) { st.PlacementPolicy = PlacementPolicyPreferMesh })
 		ls0.mu.Unlock()
 
 		adapterFed := &cl1TaskProfileAdapterFed{

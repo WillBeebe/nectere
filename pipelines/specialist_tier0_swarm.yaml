@@ -78,22 +78,22 @@ nodes:
       ## Tier-0 Safety & Small-Swarm Floor (`<=4` Archetypes on `<=6` Tasks)
       1. **Policy & SoD:** Init `nex_swarm_init(title="Wave 0 Specialist Swarm", goal_purpose=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)` (never `strict` in Tier-0 Zero-HITL). Keep witness assignment `@coordinator`-only; never set `require_proposal_close: true`; use `auto_resolve: false` on `ballot_mode: "approval"`.
       2. **Specialist Thresholds (`<=4` archetypes when `{{inputs.swarm_size_hint}} == "small"` or `<=6` tasks):**
-         - `micro-shard-scout` (`flash-lite` `M198`/Electron): atomic `<=3`-file `trivial` recon (`<=80` lines + `metrics_json`).
+         - `micro-shard-scout` (`flash-lite`): atomic `<=3`-file `trivial` recon (`<=80` lines + `metrics_json`).
          - `batch-fast-witness` (`flash-next` + `opus-low`, `start_parked: true`): when `>=4` shards/queue; batch `1-8` tasks (`max_bytes=16384`), rotate `>10` reviews.
          - `context-compactor-reducer` (`flash-lite` / `flash-next`): ONLY when `len(depends_on) > 8` or `>32 KiB` (`<=80` lines + `index_json`/`contradictions`, `promote_to_parent=true` ONLY if `depth > 0`).
          - `split-verdict-mediator` (`pro-next`, `start_parked: true`): wakes only on witness splits / `rework_exhausted`.
-         - `sealed-veto-councilor` (`opus-high` + `hydrogen-high`, `start_parked: true`): Stage-2 `sealed_paillier` only (no `nex_board_post`).
+         - `sealed-veto-councilor` (`opus-high` + `pro`, `start_parked: true`): Stage-2 `sealed_paillier` only (no `nex_board_post`).
 
       ## Execution Playbook
       1. **Batch-Declare Read-Only Tasks** (`nex_task_create(tasks=[...])`, explicit `witnesses: ["bw-flash", "bw-opus"]`):
          - `r0_shard_1..N`: `read_only: true`, `cost_tier: "trivial"`, `required_agent: "micro-shard-scout"`, `dissent_policy: "block_fast"`.
          - `r1_compact_evidence` *(only if `>8` shards / `>32 KiB`)*: `depends_on: [...]`, `read_only: true`, `cost_tier: "standard"`, `dissent_policy: "block_fast"`.
          - `r2_tradeoff_analysis`: `depends_on: [...]`, `read_only: true`, `cost_tier: "standard"`, `dissent_policy: "block_fast"`.
-      2. **Spawn Parked Witnesses/Mediator/Councilors First, Then Workers** via `nex_worker_spawn(members=[...])`: `@bw-flash` (`batch-fast-witness`, `flash-next`), `@bw-opus` (`batch-fast-witness`, `opus-low`), `@mediator` (`split-verdict-mediator`, `pro-next`), `@councilor-opus-1` / `@councilor-hydro-1` / `@councilor-opus-2` (`sealed-veto-councilor`), `@scout-1..N` (`micro-shard-scout`, `flash-lite`, `task_prefix: "r0_"`), `@reducer-1` (`context-compactor-reducer`, `flash-next`).
+      2. **Spawn Parked Witnesses/Mediator/Councilors First, Then Workers** via `nex_worker_spawn(members=[...])`: `@bw-flash` (`batch-fast-witness`, `flash-next`), `@bw-opus` (`batch-fast-witness`, `opus-low`), `@mediator` (`split-verdict-mediator`, `pro-next`), `@councilor-opus-1` / `@councilor-pro-1` / `@councilor-opus-2` (`sealed-veto-councilor`), `@scout-1..N` (`micro-shard-scout`, `flash-lite`, `task_prefix: "r0_"`), `@reducer-1` (`context-compactor-reducer`, `flash-next`).
       3. **Park & Settle:** Call `nex_wait(wake_mode="events")` until `auto_settle` completes.
       4. **Stage-1 Public -> Stage-2 Sealed Paillier Accord:**
          - **Stage 1 (`public`):** `nex_accord_open(gate_id="stage1_public_slate", purpose="Screen candidate options for {{inputs.topic}}", privacy="public", ballot_mode="single_choice", allow_proposals=false, auto_resolve=true, evidence_tasks=["r2_tradeoff_analysis"], derive_from_tasks=["r2_tradeoff_analysis"], tie_break="lexicographic_id", options=[...])` with `require_evidence_tasks`, `require_accepted`, `require_no_witness_dissent` from `{{inputs.options}}`.
-         - **Stage 2 (`sealed_paillier`):** `nex_accord_promote(source_gate_id="stage1_public_slate", target_gate_id="stage2_sealed_decision", carry_guards=true, evidence_tasks=["r2_tradeoff_analysis"], privacy="sealed_paillier", reveal_rationale_authors=false, allow_veto=true, quorum=3, voters=["councilor-opus-1", "councilor-hydro-1", "councilor-opus-2"])`. Each councilor reads `nex_artifact_read(max_bytes=32768)` and votes via `nex_accord_vote(..., park=true)` keeping `veto_reason` separate from sealed `rationale`; park via `nex_wait(wake_mode="events")` and resolve via `nex_accord_resolve` if needed.
+         - **Stage 2 (`sealed_paillier`):** `nex_accord_promote(source_gate_id="stage1_public_slate", target_gate_id="stage2_sealed_decision", carry_guards=true, evidence_tasks=["r2_tradeoff_analysis"], privacy="sealed_paillier", reveal_rationale_authors=false, allow_veto=true, quorum=3, voters=["councilor-opus-1", "councilor-pro-1", "councilor-opus-2"])`. Each councilor reads `nex_artifact_read(max_bytes=32768)` and votes via `nex_accord_vote(..., park=true)` keeping `veto_reason` separate from sealed `rationale`; park via `nex_wait(wake_mode="events")` and resolve via `nex_accord_resolve` if needed.
       5. **Close Cleanly:** Call `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` and emit verified handoff digests, Stage-1/Stage-2 Accord outcomes/hashes, and preserved dissents/vetoes.
 
   - id: executive_synthesis
@@ -128,7 +128,7 @@ nodes:
   - id: incomplete_recovery
     name: Partial-Evidence Triage Brief
     agent: synthesizer
-    model: Gemini 3.5 Flash Lite
+    model: Gemini Flash Lite
     permission_policy: bounded_research
     depends_on:
       - node: wave0_specialist_swarm

@@ -100,12 +100,12 @@
   };
 
   // Real Plasma [z, shells, c1, c2, core, coreType?] + exact 3D gyroscopic precession engine
-  const EL_PLASMA={h:[1,[1],"#f43f5e","#38bdf8","#ffe4e6"],he:[2,[2],"#fbbf24","#fb923c","#fef3c7"],li:[3,[2,1],"#e11d48","#fb7185","#ffe4e6"],b:[5,[2,3],"#22c55e","#4ade80","#dcfce7"],c:[6,[2,4],"#2dd4bf","#38bdf8","#ccfbf1"],ne:[10,[2,8],"#ff5722","#ff9800","#fff3c4"],si:[14,[2,8,4],"#93c5fd","#818cf8","#eff6ff"],ar:[18,[2,8,8],"#a855f7","#6366f1","#f3e8ff"],ti:[22,[2,8,10,2],"#60a5fa","#38bdf8","#f8fafc"],ga:[31,[2,8,18,3],"#8b5cf6","#c084fc","#ede9fe"],kr:[36,[2,8,18,8],"#34d399","#c084fc","#f0fdf4"],xe:[54,[2,8,18,18,8],"#818cf8","#38bdf8","#eef2ff"],"pro-next":[4,[4],"#f59e0b","#fde047","#fffbeb","n"],"flash-next":[5,[5],"#fb923c","#fde047","#fffbeb","b"],"flash-lite":[4,[4],"#14b8a6","#5eead4","#f0fdfa","b"],"3p":[6,[6],"#e07a5f","#f4a261","#fff5eb","s"],electron:[1,[1],"#06b6d4","#38bdf8","#ecfeff"],gluon:[3,[3],"#10b981","#38bdf8","#ecfdf5"]};
+  const EL_PLASMA={h:[1,[1],"#f43f5e","#38bdf8","#ffe4e6"],he:[2,[2],"#fbbf24","#fb923c","#fef3c7"],li:[3,[2,1],"#e11d48","#fb7185","#ffe4e6"],b:[5,[2,3],"#22c55e","#4ade80","#dcfce7"],c:[6,[2,4],"#2dd4bf","#38bdf8","#ccfbf1"],ne:[10,[2,8],"#ff5722","#ff9800","#fff3c4"],si:[14,[2,8,4],"#93c5fd","#818cf8","#eff6ff"],ar:[18,[2,8,8],"#a855f7","#6366f1","#f3e8ff"],ti:[22,[2,8,10,2],"#60a5fa","#38bdf8","#f8fafc"],ga:[31,[2,8,18,3],"#8b5cf6","#c084fc","#ede9fe"],kr:[36,[2,8,18,8],"#34d399","#c084fc","#f0fdf4"],xe:[54,[2,8,18,18,8],"#818cf8","#38bdf8","#eef2ff"],"pro-next":[4,[4],"#f59e0b","#fde047","#fffbeb","n"],"flash-next":[5,[5],"#fb923c","#fde047","#fffbeb","b"],"flash-lite":[4,[4],"#14b8a6","#5eead4","#f0fdfa","b"],"3p":[6,[6],"#e07a5f","#f4a261","#fff5eb","s"]};
   const ELEMENT_MODEL_MAP=Object.freeze(Object.assign(
     Object.fromEntries(Object.entries(EL_PLASMA).filter(([k])=>/^[a-z]{1,2}$/.test(k)).map(([k,p])=>[k,{key:k,tone:k,symbol:k[0].toUpperCase()+k.slice(1),atomicNum:p[0]}])),
-    {electron:{key:"electron",tone:"el",symbol:"e-",atomicNum:""},gluon:{key:"gluon",tone:"el",symbol:"g",atomicNum:""},"flash-lite":{key:"flash-next",tone:"lite",symbol:"⚡",atomicNum:""},"pro-next":{key:"pro-next",tone:"pro",symbol:"✦",atomicNum:""},"pro-orchestrator":{key:"pro-next",tone:"pro",symbol:"✦",atomicNum:""},"flash-next":{key:"flash-next",tone:"flash",symbol:"⚡",atomicNum:""}}
+    {"flash-lite":{key:"flash-next",tone:"lite",symbol:"⚡",atomicNum:""},"pro-next":{key:"pro-next",tone:"pro",symbol:"✦",atomicNum:""},"pro-max":{key:"pro-next",tone:"pro",symbol:"✦",atomicNum:""},"pro":{key:"pro-next",tone:"pro",symbol:"✦",atomicNum:""},"flash-next":{key:"flash-next",tone:"flash",symbol:"⚡",atomicNum:""},"flash":{key:"flash-next",tone:"flash",symbol:"⚡",atomicNum:""}}
   ));
-  const GYRO_SH={h:[[.35,1,.98,-.52,2.35,.22,1,1]],ne:[[.175,2,1.1,.2,3.1,-.18,.6,0],[.365,8,.92,-.68,1.55,.14,1,1]],ti:[[.12,2,1.05,0,3.6,-.2,.38,0],[.205,8,.88,.55,2.35,.12,.5,0],[.305,10,.96,-.45,1.65,-.1,.76,0],[.395,2,.78,.28,1.15,.16,1,1]],kr:[[.11,2,1.08,.1,3.8,-.22,.3,0],[.19,8,.92,.4,2.5,.14,.42,0],[.295,18,.96,0,1.65,-.1,.68,0],[.395,8,.84,-.58,1.15,.13,1,1]],xe:[[.095,2,1.06,.15,4.1,-.24,.24,0],[.16,8,.9,.35,2.8,.15,.32,0],[.235,18,.98,.2,2,-.12,.46,0],[.32,18,.92,.72,-1.45,.09,.7,0],[.405,8,.82,-.42,1.05,-.11,1,1]],"pro-next":[[.37,4,.94,-.78,2.2,.16,1,1]],"flash-next":[[.27,2,1.04,.42,-3.2,-.22,.68,0],[.38,3,.86,-.46,4.4,.28,1,1]],"flash-lite":[[.27,2,1.02,.4,-3,-.2,.68,0],[.38,2,.86,-.46,4.1,.25,1,1]],"3p":[[.365,6,.9,-.52,1.75,.14,1,1]],electron:[[.24,1,1.06,.65,-2.4,-.2,.55,0],[.35,1,.96,-.5,3.4,.24,1,1]],gluon:[[.34,1,.94,0,2.6,.16,1,1],[.34,1,.94,1.05,-2.6,-.16,.92,0],[.34,1,.94,2.09,2.6,.16,1,1]]};
+  const GYRO_SH={h:[[.35,1,.98,-.52,2.35,.22,1,1]],ne:[[.175,2,1.1,.2,3.1,-.18,.6,0],[.365,8,.92,-.68,1.55,.14,1,1]],ti:[[.12,2,1.05,0,3.6,-.2,.38,0],[.205,8,.88,.55,2.35,.12,.5,0],[.305,10,.96,-.45,1.65,-.1,.76,0],[.395,2,.78,.28,1.15,.16,1,1]],kr:[[.11,2,1.08,.1,3.8,-.22,.3,0],[.19,8,.92,.4,2.5,.14,.42,0],[.295,18,.96,0,1.65,-.1,.68,0],[.395,8,.84,-.58,1.15,.13,1,1]],xe:[[.095,2,1.06,.15,4.1,-.24,.24,0],[.16,8,.9,.35,2.8,.15,.32,0],[.235,18,.98,.2,2,-.12,.46,0],[.32,18,.92,.72,-1.45,.09,.7,0],[.405,8,.82,-.42,1.05,-.11,1,1]],"pro-next":[[.37,4,.94,-.78,2.2,.16,1,1]],"flash-next":[[.27,2,1.04,.42,-3.2,-.22,.68,0],[.38,3,.86,-.46,4.4,.28,1,1]],"flash-lite":[[.27,2,1.02,.4,-3,-.2,.68,0],[.38,2,.86,-.46,4.1,.25,1,1]],"3p":[[.365,6,.9,-.52,1.75,.14,1,1]]};
   const hRgb=(x)=>[parseInt(x.slice(1,3),16)||96,parseInt(x.slice(3,5),16)||165,parseInt(x.slice(5,7),16)||250];
   const rA=(c,a)=>"rgba("+c[0]+","+c[1]+","+c[2]+","+Math.max(0,Math.min(1,a)).toFixed(3)+")";
   const gyroSpecs=new Map();
@@ -187,12 +187,25 @@
   }
 
   if(HAS_CANVAS&&typeof document.addEventListener==="function")document.addEventListener("visibilitychange",()=>{if(document.hidden)gyroStop();else if(gyroMap.size&&!gyroRaf&&!isReducedMotion()&&typeof requestAnimationFrame==="function"){gyroLast=typeof performance!=="undefined"?performance.now():Date.now();gyroRaf=requestAnimationFrame(gyroTick);}});
-  const PLACEHOLDER_MODEL_LABELS={M198:"Gemini 3.5 Flash Lite",M381:"Gemini Flash Next",M260:"Gemini Pro Next",M415:"Gemini Pro Orchestrator"};
-  for(const[fam,sp]of[["Gemini 4 Hydrogen","M483:High,M484:Medium,M674:XHigh,M724:Low"],["Gemini 4 Neon","M684:XHigh,M685:High,M686:Medium,M687:Low"],["Claude Opus 5.5","M367:Medium,M369:Low,M370:High,M371:Max"],["Claude Fable 5.2","M500:Low,M501:Medium,M502:High,M503:XHigh,M504:Max"],["Claude Fable 5.1","M383:High,M385:Low,M386:Medium,M387:Max"]])sp.split(",").forEach((p)=>{const[c,t]=p.split(":");PLACEHOLDER_MODEL_LABELS[c]=fam+" ("+t+")";});
-
-  function placeholderLabel(raw) {
-    const m = String(raw || "").trim().toUpperCase().match(/^MODEL_PLACEHOLDER_(M\d+)$/);
-    return m ? (PLACEHOLDER_MODEL_LABELS[m[1]] || "") : "";
+  const TIER_TOKEN_RE = /^(?:low|medium|med|high|xhigh|max|highest)$/i;
+  const ACRONYM_TOKENS = new Set(["gpt", "ai", "v2", "v3"]);
+  function humanizeModelEnum(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) return "";
+    const words = clean.replace(/^model_/i, "").replace(/[_-]+/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return "";
+    const last = words.length > 1 ? words[words.length - 1].toLowerCase() : "";
+    const hasTier = TIER_TOKEN_RE.test(last);
+    const body = (hasTier ? words.slice(0, -1) : words).map((w) => {
+      const lo = w.toLowerCase();
+      if (ACRONYM_TOKENS.has(lo)) return lo.toUpperCase();
+      if (/^\d+(?:\.\d+)?$/.test(w)) return w;
+      return lo.charAt(0).toUpperCase() + lo.slice(1);
+    });
+    if (!body.length) return clean;
+    if (!hasTier) return body.join(" ");
+    const tierLabel = last === "xhigh" ? "XHigh" : last === "med" ? "Medium" : last.charAt(0).toUpperCase() + last.slice(1);
+    return body.join(" ") + " (" + tierLabel + ")";
   }
   const isDefaultModelText = (s) => /^(?:|default|default model|agent default|unknown)$/.test(String(s || "").trim().toLowerCase());
 
@@ -201,51 +214,79 @@
     if (typeof modelObj === "string") {
       const raw = modelObj.trim();
       if (isDefaultModelText(raw)) return { fullLabel: "", enumHint: "" };
-      return /^model_placeholder_/i.test(raw) ? { fullLabel: placeholderLabel(raw) || raw, enumHint: raw } : { fullLabel: raw, enumHint: "" };
+      return /^model_/i.test(raw) ? { fullLabel: humanizeModelEnum(raw) || raw, enumHint: raw } : { fullLabel: raw, enumHint: "" };
     }
     const enumHint = String(modelObj.model_enum || "").trim();
     for (const c of [modelObj.model_label, modelObj.label, modelObj.model_requested, modelObj.model, modelObj.resolved_model]) {
       const s = String(c || "").trim();
-      if (!isDefaultModelText(s) && !/^model_placeholder_/i.test(s)) return { fullLabel: s, enumHint };
+      if (!isDefaultModelText(s) && !/^model_/i.test(s)) return { fullLabel: s, enumHint };
     }
-    if (enumHint && !/^model_placeholder_/i.test(enumHint)) return { fullLabel: enumHint, enumHint };
-    return enumHint ? { fullLabel: placeholderLabel(enumHint), enumHint } : { fullLabel: "", enumHint: "" };
+    const rawEnum = enumHint || String(modelObj.model_label || modelObj.label || modelObj.model_requested || modelObj.model || modelObj.resolved_model || "").trim();
+    return rawEnum ? { fullLabel: humanizeModelEnum(rawEnum) || rawEnum, enumHint } : { fullLabel: "", enumHint: "" };
   }
 
+  const COMPACT_TAG_RULES = [
+    [/\b(?:flash\s*)?lite\b/, "lite"], [/\bflash\b/, "flash"], [/\bpro\s*max\b/, "pro-max"],
+    [/\bpro\b/, "pro"], [/\bopus\b/, "opus"], [/\bsonnet\b/, "sonnet"], [/\bhaiku\b/, "haiku"], [/\bcodex\b/, "codex"],
+  ];
   function compactModelTag(modelObj) {
     const { fullLabel } = resolveModelLabelAndEnum(modelObj);
     if (!fullLabel) return "";
     const norm = fullLabel.toLowerCase().replace(/[_-]+/g, " ");
-    for (const [re, tag] of [[/\bopus\b/, "opus"], [/\bhydrogen\b|\bhydro\b/, "hydro"], [/\bneon\b/, "neon"], [/\b(?:flash\s*)?lite\b/, "lite"], [/\bflash\b/, "flash"], [/\bfable\b/, "fable"], [/\bpro\b/, "pro"]]) {
+    for (const [re, tag] of COMPACT_TAG_RULES) {
       if (re.test(norm)) return tag;
     }
-    const short = fullLabel.replace(/^Gemini\s+(?:4\s+)?|^Claude\s+/i, "").replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
+    const short = fullLabel.replace(/^(?:Gemini|Claude|Anthropic|OpenAI)\s+(?:\d+(?:\.\d+)?\s+)?/i, "").replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
     return (!short || short.toLowerCase() === "default") ? "" : (short.length > 7 ? trimText(short, 7) : short);
   }
 
-  const ELEMENT_MATCHERS = [
-    [/\belectron\b/, "electron"], [/\bgluon\b/, "gluon"], [/\bflash\s*lite\b|\blite\b|\bm198\b/, "flash-lite"],
-    [/\bpro\s*orchestrator\b|\bm415\b/, "pro-orchestrator"], [/\bpro\s*next\b|\bpro\b|\bm260\b/, "pro-next"],
-    [/\bflash\s*next\b|\bflash\b|\bm381\b/, "flash-next"], [/\bhydrogen\b|\bhydro\b|\bm(?:483|484|674|724)\b/, "h"],
-    [/\bneon\b|\bm(?:684|685|686|687)\b/, "ne"], [/\bcarbon\b/, "c"], [/\bargon\b/, "ar"], [/\bhelium\b/, "he"],
-    [/\blithium\b/, "li"], [/\bboron\b/, "b"], [/\bsilicon\b/, "si"], [/\btitanium\b/, "ti"], [/\bgallium\b/, "ga"],
-    [/\bkrypton\b/, "kr"], [/\bxenon\b/, "xe"]
+  const TIER_MATCH_RULES = [
+    [/\b(?:flash\s*)?lite\b|\btrivial\b/, "flash-lite"],
+    [/\bpro\s*(?:max|next|high|ultra)?\b|\bcritical\b/, "pro-next"],
+    [/\bflash(?:\s*(?:next|high|standard))?\b|\bstandard\b/, "flash-next"],
   ];
-
-  const threeSpec=(s)=>({key:"3p",tone:"3p",symbol:/\bopus\b|\bm3(?:67|69|70|71)\b/.test(s)?"Op":/\bfable\b|\bm(?:383|385|386|387|50[0-4])\b/.test(s)?"Fa":/\bsonnet\b/.test(s)?"So":/\bhaiku\b/.test(s)?"Ha":/\bclaude\b|\banthropic\b/.test(s)?"Cl":/\bgpt\b|\bcodex\b|\bopenai\b|\bo[134]\b/.test(s)?"GP":"3P",atomicNum:""});
-  function matchElementModelEntry(fullLabel,enumHint){
-    const norm=String(fullLabel||"").toLowerCase().replace(/[_-]+/g," ").trim(),hay=(norm+" "+String(enumHint||"").toLowerCase().replace(/[_-]+/g," ").trim()).trim();
-    if(!hay)return null;
-    if(/\b(?:claude|opus|fable|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)|\bm(?:367|369|370|371|383|385|386|387|500|501|502|503|504)\b/.test(hay))return threeSpec(hay);
-    for(const[re,id]of ELEMENT_MATCHERS)if(re.test(hay))return ELEMENT_MODEL_MAP[id];
-    const stem=norm.replace(/\s*\([^)]*\)\s*/g," ").replace(/\b(?:low|medium|med|high|xhigh|max|highest|gemini)\b/g," ").replace(/\b\d+(?:\.\d+)?\b/g," ").replace(/\s+/g," ").trim();
-    return(ELEMENT_MODEL_MAP[stem]&&ELEMENT_MODEL_MAP[stem].atomicNum)?ELEMENT_MODEL_MAP[stem]:threeSpec(hay);
+  const THIRD_PARTY_SYMBOLS = [
+    [/\bopus\b/, "Op"], [/\bsonnet\b/, "So"], [/\bhaiku\b/, "Ha"], [/\bclaude\b|\banthropic\b/, "Cl"],
+    [/\bcodex\b/, "Cx"], [/\bgpt\b|\bopenai\b|\bo[134](?:-|\b)/, "GP"], [/\bllama\b/, "Ll"],
+    [/\bmistral\b/, "Mi"], [/\bqwen\b/, "Qw"], [/\bdeepseek\b/, "DS"], [/\bgrok\b/, "Gk"],
+  ];
+  const PALETTE_KEYS = ["ti", "kr", "ar", "xe", "c", "b", "si", "ga", "he", "li", "h", "ne"];
+  const stemOfLabel = (norm) => norm.replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\b(?:low|medium|med|high|xhigh|max|highest|gemini|claude|anthropic|openai|google|model)\b/g, " ")
+    .replace(/\b\d+(?:\.\d+)?\b/g, " ").replace(/\s+/g, " ").trim();
+  function deriveModelSymbol(stem) {
+    const parts = String(stem || "").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "3P";
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    const w = parts[0];
+    return w.length >= 2 ? w[0].toUpperCase() + w[1].toLowerCase() : w.toUpperCase();
+  }
+  function hashPaletteKey(stem) {
+    let h = 2166136261;
+    for (let i = 0; i < stem.length; i++) h = Math.imul(h ^ stem.charCodeAt(i), 16777619) >>> 0;
+    return PALETTE_KEYS[h % PALETTE_KEYS.length];
+  }
+  const threeSpec = (s) => {
+    for (const [re, sym] of THIRD_PARTY_SYMBOLS) if (re.test(s)) return { key: "3p", tone: "3p", symbol: sym, atomicNum: "" };
+    return { key: "3p", tone: "3p", symbol: "3P", atomicNum: "" };
+  };
+  function matchElementModelEntry(fullLabel, enumHint) {
+    const norm = String(fullLabel || "").toLowerCase().replace(/[_-]+/g, " ").trim();
+    const hay = (norm + " " + String(enumHint || "").toLowerCase().replace(/[_-]+/g, " ").trim()).trim();
+    if (!hay) return null;
+    if (/\b(?:claude|opus|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) return threeSpec(hay);
+    for (const [re, id] of TIER_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
+    const stem = stemOfLabel(norm);
+    if (!stem) return ELEMENT_MODEL_MAP["pro-next"];
+    if (ELEMENT_MODEL_MAP[stem] && ELEMENT_MODEL_MAP[stem].atomicNum) return ELEMENT_MODEL_MAP[stem];
+    const pKey = hashPaletteKey(stem);
+    return { key: pKey, tone: pKey, symbol: deriveModelSymbol(stem), atomicNum: "" };
   }
   function resolveModelBadge(modelObj,pack){
     const resolvedPack=normalizeIconPack(pack)||modelIconPack||"elements",{fullLabel,enumHint}=resolveModelLabelAndEnum(modelObj);
     if(!fullLabel)return{sig:resolvedPack+":::",pack:resolvedPack,kind:"pill",key:"",tone:"",symbol:"",atomicNum:"",text:"",fullLabel:""};
     const spec=matchElementModelEntry(fullLabel,enumHint)||threeSpec(fullLabel.toLowerCase()),key=spec.key||"3p",tone=spec.tone||"3p",text=compactModelTag(fullLabel)||trimText(fullLabel,7);
-    const kind=(resolvedPack==="text"||!key)?"pill":((key==="pro-next"||key==="flash-next"||key==="3p")?key:((key==="electron"||key==="gluon")?"particle":"element"));
+    const kind=(resolvedPack==="text"||!key)?"pill":((key==="pro-next"||key==="flash-next"||key==="3p")?key:"element");
     return{sig:resolvedPack+":"+key+":"+tone+":"+text,pack:resolvedPack,kind,key,tone,symbol:spec.symbol||"",atomicNum:spec.atomicNum===undefined?"":spec.atomicNum,text,fullLabel};
   }
   const NUM_GLYPHS_3X5={0:[7,5,5,5,7],1:[2,6,2,2,7],2:[7,1,7,4,7],3:[7,1,7,1,7],4:[5,5,7,1,1],5:[7,4,7,1,7],6:[7,4,7,5,7],7:[7,1,1,1,1],8:[7,5,7,5,7],9:[7,5,7,1,7]};
@@ -290,13 +331,6 @@
       add("line",{class:"node-model-orbit",x1:5,y1:8,x2:9.4,y2:8,"stroke-width":1.35,"stroke-linecap":"round",opacity:.62});
       add("line",{class:"node-model-orbit",x1:3.8,y1:12.5,x2:8.4,y2:12.5,"stroke-width":1.35,"stroke-linecap":"round",opacity:.45});
       add("path",{class:"node-model-glyph",d:boltPath(10.6,3.6,10.2,14.8)});return{g,w:29,h:22};
-    }
-    if(badge.kind==="particle"){
-      add("circle",{class:"node-model-bg",cx:12,cy:12,r:10.8});
-      if(isPhys)ell(9.5,4,-28);else add("circle",{class:"node-model-sheen",cx:12,cy:12,r:9,opacity:.24});
-      if(badge.key==="electron"){add("text",{class:"node-model-symbol",x:isPhys?10.4:10.2,y:isPhys?16.2:16.4,"text-anchor":"middle"},"e");add("line",{class:"node-model-stroke",x1:14.2,y1:8.8,x2:18,y2:8.8,"stroke-width":1.6});}
-      else add("text",{class:"node-model-symbol",x:12,y:15.8,"text-anchor":"middle"},"g");
-      return{g,w:24,h:24};
     }
     if(badge.kind==="3p"){
       if(isPhys){
@@ -672,6 +706,7 @@
     onTeardown:()=>{syncAutoRefresh(false);gyroMap.clear();gyroStop();},
     onResize:(res)=>{if(res&&graphOpen&&activeModel){const vpEl=$("graph-viewport"),nextW=vpEl?Math.round(vpEl.clientWidth||window.innerWidth||0):0;if(vpEl&&nextW>0&&nextW!==lastVpWidth)renderSVGInto(vpEl,activeModel);}}
   });
+  window.__nectereCard={resolveModelBadge,compactModelTag,humanizeModelEnum};
 })();
 </script>
 </body>

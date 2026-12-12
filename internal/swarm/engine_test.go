@@ -21,8 +21,8 @@ func TestSwarm_TwoPlaneLifecycleIndependenceAndDissent(t *testing.T) {
 	f := h.initSwarm("conv-coord-main", "Cache Architecture Swarm", "Design and verify caching layer", func(r *InitSwarmRequest) {
 		r.PermissionPolicy = schema.PermissionPolicyYOLO
 	})
-	coder := f.spawn("coder", RoleWorker, "neon-xhigh", func(r *SpawnMemberRequest) { r.Brief = "Implement caching design doc" })
-	verifier := f.spawn("verifier", RoleVerifier, "hydrogen-high", func(r *SpawnMemberRequest) { r.Brief = "Audit @coder's deliverable independently" })
+	coder := f.spawn("coder", RoleWorker, "pro-max", func(r *SpawnMemberRequest) { r.Brief = "Implement caching design doc" })
+	verifier := f.spawn("verifier", RoleVerifier, "pro", func(r *SpawnMemberRequest) { r.Brief = "Audit @coder's deliverable independently" })
 
 	t1 := f.task("t1_design", "Draft cache specification", func(r *CreateTaskRequest) {
 		r.AcceptanceCriteria = "Includes eviction policy and memory bounds"
@@ -72,19 +72,19 @@ func TestSwarm_TwoPlaneLifecycleIndependenceAndDissent(t *testing.T) {
 func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	h := newTestHarness(t)
 	f := h.initSwarm("conv-coord-sealed", "Cross-Model Sealed Consensus", "Select rollout strategy via sealed Paillier ballots")
-	vH := f.spawn("hydrogen-rev", RoleVerifier, "hydrogen-high")
+	vH := f.spawn("google-rev", RoleVerifier, "pro")
 	vO := f.spawn("opus-rev", RoleVerifier, "opus-high")
 
-	f.task("safety_check", "Check rollout safety", func(r *CreateTaskRequest) { r.Witnesses = []string{"hydrogen-rev"} })
+	f.task("safety_check", "Check rollout safety", func(r *CreateTaskRequest) { r.Witnesses = []string{"google-rev"} })
 	f.spawn("bench", RoleWorker, "", func(r *SpawnMemberRequest) {
 		r.Brief = "Run safety check"
 		r.TaskName = "safety_check"
-		r.Witness = "hydrogen-rev"
+		r.Witness = "google-rev"
 	})
 	f.complete("safety_check", "bench", vH.ConversationID, "Canary safe; full rollout needs soak.")
 
 	autoFalse := false
-	ac := f.openAccord("rollout_gate", "Choose safe rollout strategy without anchoring bias", []string{"hydrogen-rev", "opus-rev"}, []AccordOptionSpec{
+	ac := f.openAccord("rollout_gate", "Choose safe rollout strategy without anchoring bias", []string{"google-rev", "opus-rev"}, []AccordOptionSpec{
 		{ID: "full_rollout", Title: "100% Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true, RequireNoWitnessDissent: true},
 		{ID: "canary", Title: "5% Canary Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true},
 	}, func(r *OpenAccordRequest) {
@@ -828,8 +828,8 @@ func TestSwitchModel_EnforcesRankAndWitnessFamily(t *testing.T) {
 	wantEq(t, live.maxCostTierRankLocked(), 0, "default maxCostTierRankLocked")
 	live.mu.Unlock()
 
-	w := f.spawn("w1", RoleWorker, "hydrogen-high")
-	vGoog := f.spawn("v_goog", RoleVerifier, "hydrogen-high")
+	w := f.spawn("w1", RoleWorker, "pro")
+	vGoog := f.spawn("v_goog", RoleVerifier, "pro")
 	f.task("t_fam", "Dual family test", func(r *CreateTaskRequest) { r.Witnesses = []string{"v_goog"} })
 	f.selfClaim("t_fam", w.Name, func(r *ClaimTaskRequest) { r.Witnesses = []string{"v_goog"} })
 	var err error
@@ -841,7 +841,7 @@ func TestSwitchModel_EnforcesRankAndWitnessFamily(t *testing.T) {
 	mem, err = h.mgr.SwitchModel(h.ctx, f.id, f.coordConv, "v_goog", "opus")
 	wantTrue(t, err == nil && mem.ModelFamily == "anthropic", "coord switch err=%v", err)
 	f.resolve("t_fam", "incomplete", "done testing")
-	mem, err = h.mgr.SwitchModel(h.ctx, f.id, vGoog.ConversationID, "v_goog", "hydrogen-high")
+	mem, err = h.mgr.SwitchModel(h.ctx, f.id, vGoog.ConversationID, "v_goog", "pro")
 	wantTrue(t, err == nil && mem.ModelFamily == "google", "terminal switch err=%v", err)
 }
 
@@ -974,7 +974,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	answers3 := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
 	wantTrue(t, len(answers3) == 1 && answers3[0].WriteInResponse == "Coordinator JSON retry", "answers3=%+v", answers3)
 	sent = h.ls.sentFor(supConv)
-	wantTrue(t, len(sent) == 4 && sent[2].PlanModel == "MODEL_GEMINI_FLASH_LITE" && sent[3].PlanModel == "MODEL_GEMINI_4_HYDROGEN_HIGH",
+	wantTrue(t, len(sent) == 4 && sent[2].PlanModel == "MODEL_GEMINI_FLASH_LITE" && sent[3].PlanModel == "MODEL_GEMINI_PRO",
 		"turn3/4 sent=%+v (%s)", sent, schema.DefaultCoordinatorModel)
 }
 

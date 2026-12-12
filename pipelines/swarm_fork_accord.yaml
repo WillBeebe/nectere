@@ -3,8 +3,8 @@ name: swarm-fork-accord
 description: >-
   Demonstrates Nectere Nexum Swarm discovery + parallel fork_session branching
   + Nexum AccordGate consensus: Nectere swarm research -> parallel forks on
-  Hydrogen High and Claude Opus 5.5 High -> Nexum AccordGate vote (approve vs
-  revise) -> conditionally unlocks either Pro Next executive synthesis or a
+  Gemini Pro and Claude Opus High -> Nexum AccordGate vote (approve vs
+  revise) -> conditionally unlocks either Pro Max executive synthesis or a
   targeted Nectere remediation swarm.
 
 inputs:
@@ -27,10 +27,10 @@ coordinator:
 gates:
   - id: review_accord
     purpose: Cross-family consensus gate on whether the swarm brief is decision-ready
-    voters: [hydrogen_review, opus_review]
+    voters: [pro_review, opus_review]
     options: [approve, revise]
     weights:
-      hydrogen_review: 1
+      pro_review: 1
       opus_review: 1
     allow_veto: true
     quorum: 2
@@ -47,14 +47,14 @@ nodes:
     prompt: |
       Run a Nectere Nexum Swarm research pass (`nex_*` MCP tools, never native
       `swarm`) on: {{inputs.topic}}.
-      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`, batch-declare cost-tiered tasks via `nex_task_create(tasks=[...])` (`micro-shard-scout` on `flash-lite`/Electron for `<=3`-file `trivial` shards; `flash-next` `M381` for `standard`/wide `complex`; 40k Flash Trust `M674`/`M483` + Reversible Annealing for narrow `complex`; `pro-next` `M260` for `critical` with `pro-orchestrator` `M415` reserved for Op C/D fallback, honoring `40%` `3p-wtu-daily` reserve + Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`), spawn tier-matched cross-family verifiers first (`opus-low`/`opus-medium`/`opus-high` + `flash-next`/`hydrogen-xhigh`, `start_parked: true`) then specialist workers, settle cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and write the complete research brief.
+      Use `nex_swarm_init(auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)`, batch-declare cost-tiered tasks via `nex_task_create(tasks=[...])` (`micro-shard-scout` on `flash-lite` for `<=3`-file `trivial` shards; `flash-next` for `standard`/wide `complex`; `pro` + Reversible Annealing for narrow `complex`; `pro-max` / `pro-next` for `critical`, honoring `40%` `anthropic-3p` reserve + Op A/B/C/D cascades in `skills/nectere/references/routing-and-cascades.md`), spawn tier-matched cross-family verifiers first (`opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, `start_parked: true`) then specialist workers, settle cleanly via `nex_worker_manage(action="finish", status="completed", kill_members=true)`, and write the complete research brief.
 
-  - id: hydrogen_review
-    name: Hydrogen High Fork Audit
+  - id: pro_review
+    name: Gemini Pro Fork Audit
     depends_on: [swarm_research]
     session_mode: fork_session
     session_from: swarm_research
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     goal: Critically review the forked swarm session and cast a structured Accord vote.
     acceptance_criteria: >-
       Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
@@ -66,11 +66,11 @@ nodes:
       Follow with concise evidence-cited justification.
 
   - id: opus_review
-    name: Claude Opus 5.5 High Fork Audit
+    name: Claude Opus High Fork Audit
     depends_on: [swarm_research]
     session_mode: fork_session
     session_from: swarm_research
-    model: Claude Opus 5.5 (High)
+    model: Claude Opus (High)
     goal: Independent cross-family review of the forked swarm session with structured Accord vote.
     acceptance_criteria: >-
       Must include ACCORD_VOTE approve or revise with evidence-backed rationale.
@@ -87,7 +87,7 @@ nodes:
     name: Executive Deliverable (Pro Next Approved Path)
     agent: synthesizer
     model: Gemini Pro Next
-    depends_on: [swarm_research, hydrogen_review, opus_review]
+    depends_on: [swarm_research, pro_review, opus_review]
     gate_dependencies:
       - gate: review_accord
         required_phase: decided
@@ -101,8 +101,8 @@ nodes:
       --- SWARM BRIEF ---
       {{nodes.swarm_research.output}}
 
-      --- HYDROGEN REVIEW ---
-      {{nodes.hydrogen_review.output}}
+      --- GEMINI PRO REVIEW ---
+      {{nodes.pro_review.output}}
 
       --- OPUS REVIEW ---
       {{nodes.opus_review.output}}
@@ -111,7 +111,7 @@ nodes:
 
   - id: remediation_pass
     name: Targeted Nectere Remediation (Revise / Deadlock Path)
-    depends_on: [swarm_research, hydrogen_review, opus_review]
+    depends_on: [swarm_research, pro_review, opus_review]
     gate_dependencies:
       - gate: review_accord
         required_phase: decided
@@ -121,14 +121,14 @@ nodes:
     model: Gemini Pro Next
     swarm_mode: nexum
     goal: Close the specific gaps flagged by the cross-family reviewers.
-    acceptance_criteria: Directly resolves every blocking finding from Hydrogen and Opus reviews.
+    acceptance_criteria: Directly resolves every blocking finding from Gemini Pro and Opus reviews.
     prompt: |
       The cross-family AccordGate (`review_accord`) voted `revise`.
       Address these exact findings using targeted Nectere Nexum Swarm follow-up
       workers (`nex_*` MCP tools, `auto_settle=true`, `auto_escalate=true`):
 
-      --- HYDROGEN REVIEW ---
-      {{nodes.hydrogen_review.output}}
+      --- GEMINI PRO REVIEW ---
+      {{nodes.pro_review.output}}
 
       --- OPUS REVIEW ---
       {{nodes.opus_review.output}}

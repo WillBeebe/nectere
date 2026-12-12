@@ -772,7 +772,7 @@ msgHandler({
           status: "active",
           task_order: ["t1_audit_locks"],
           tasks: { t1_audit_locks: { name: "t1_audit_locks", status: "active", assignee: "w1" } },
-          members: { w1: { name: "w1", role: "worker", model_label: "Gemini 4 Hydrogen (XHigh)" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "Gemini Pro Max" } },
         },
         ready_tasks: []
       }
@@ -791,6 +791,18 @@ clickHooks['view:TD']();
 const calls = posted.filter((m) => m.method === "tools/call");
 assert(calls.length === 1, "expected 1 persist tools/call message, got " + calls.length);
 assert(calls[0].params.arguments.set_ui_prefs.graph_orientation === "TD", "persisted graph_orientation=TD");
+const card = window.__nectereCard;
+const bLite = card.resolveModelBadge("Gemini Flash Lite", "elements");
+assert(bLite.kind === "flash-next" && bLite.tone === "lite" && bLite.text === "lite", "swarm-card flash-lite badge");
+const bPro = card.resolveModelBadge("Gemini Pro Max", "elements");
+assert(bPro.kind === "pro-next" && bPro.tone === "pro" && bPro.text === "pro-max", "swarm-card pro-max badge");
+const bOpus = card.resolveModelBadge("Claude Opus (High)", "elements");
+assert(bOpus.kind === "3p" && bOpus.tone === "3p" && bOpus.symbol === "Op", "swarm-card opus badge");
+const bCustomHi = card.resolveModelBadge("Aurora (XHigh)", "elements");
+const bCustomLo = card.resolveModelBadge("Aurora (Low)", "elements");
+assert(bCustomHi.kind === "element" && bCustomHi.symbol === "Au" && bCustomHi.tone === bCustomLo.tone, "swarm-card custom family deterministic badge");
+const bEnum = card.resolveModelBadge({ model_enum: "MODEL_CUSTOM_ENGINE_HIGH" }, "elements");
+assert(bEnum.fullLabel === "Custom Engine (High)" && bEnum.symbol === "CE", "swarm-card humanized enum fallback");
 `)
 
 	runGJSTestScript(t, `

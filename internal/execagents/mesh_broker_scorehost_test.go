@@ -25,7 +25,7 @@ func makeModeALocalIdle(now time.Time) MeshPeerSnapshot {
 
 func mkRemotePeer(now time.Time, peerNum string, mut func(*MeshPeerSnapshot)) MeshPeerSnapshot {
 	p := MeshPeerSnapshot{
-		PeerNum: peerNum, HostLabel: "cloudtop-64c", State: "online", ProtoVersion: 2, HelloVerified: true,
+		PeerNum: peerNum, HostLabel: "workstation-64c", State: "online", ProtoVersion: 2, HelloVerified: true,
 		AcceptsSelfKnown: true, AcceptsSelf: true, AllowedWorker: boolPtr(true),
 		MaxLocalWorkers: 64, FreeSlots: 64, CPUCores: 64, Load1mMilli: 500, CPUIdlePct: 95,
 		MemTotalBytes: 128 << 30, MemAvailBytes: 96 << 30, DiskFreeBytes: 500 << 30, InboundActive: 1, InboundMax: 8,

@@ -20,25 +20,42 @@ var DefaultCodexEscalationLadder = []string{
 }
 
 func hasNonCodexModelMarker(s string) bool {
-	low := strings.ToLower(strings.TrimSpace(s))
+	return hasNonCodexModelMarkerWithProfile(s, nil)
+}
+
+func hasNonCodexModelMarkerWithProfile(s string, prof *compiledProfile) bool {
+	trimmed := strings.TrimSpace(s)
+	low := strings.ToLower(trimmed)
 	if low == "" {
 		return false
 	}
-	return strings.Contains(strings.ToUpper(s), "MODEL_PLACEHOLDER_") ||
-		containsAny(low,
-			"gemini", "claude", "opus", "fable", "sonnet", "haiku",
-			"electron", "gluon", "hydrogen", "neon", "carbon",
-			"flash-lite", "flash lite", "flash-next", "flash next",
-			"pro-next", "pro next", "pro-orchestrator",
-		)
+	if strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return true
+	}
+	if containsAny(low,
+		"gemini", "claude", "opus", "sonnet", "haiku",
+		"flash-lite", "flash lite", "flash-next", "flash next",
+		"pro-next", "pro next", "pro-max", "pro max", "pro-high", "pro high",
+		"pro-orchestrator", "pro orchestrator",
+	) {
+		return true
+	}
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
+	return prof.hasNonOpenAIMarker(low)
 }
 
 // IsCodexModelID reports whether s identifies an OpenAI / Codex model slug
-// (e.g. gpt-*, o3*, o4*, codex-*) without Antigravity MODEL_PLACEHOLDER_* or
+// (e.g. gpt-*, o3*, o4*, codex-*) without Antigravity MODEL_* or
 // Google/Anthropic markers.
 func IsCodexModelID(s string) bool {
+	return isCodexModelIDWithProfile(s, nil)
+}
+
+func isCodexModelIDWithProfile(s string, prof *compiledProfile) bool {
 	trimmed := strings.TrimSpace(s)
-	if trimmed == "" || hasNonCodexModelMarker(trimmed) {
+	if trimmed == "" || hasNonCodexModelMarkerWithProfile(trimmed, prof) {
 		return false
 	}
 	low := strings.ToLower(trimmed)
@@ -54,24 +71,31 @@ func IsCodexModelID(s string) bool {
 }
 
 // IsCodexModelCatalog reports whether models represents a Codex/OpenAI catalog
-// (containing gpt-*, o3*, o4*, codex-* models with zero MODEL_PLACEHOLDER_* or
+// (containing gpt-*, o3*, o4*, codex-* models with zero MODEL_* or
 // Google/Anthropic catalog entries).
 func IsCodexModelCatalog(models []lsclient.ModelInfo) bool {
+	return isCodexModelCatalogWithProfile(models, nil)
+}
+
+func isCodexModelCatalogWithProfile(models []lsclient.ModelInfo, prof *compiledProfile) bool {
 	if len(models) == 0 {
 		return false
 	}
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
 	hasCodex := false
 	for _, m := range models {
-		if hasNonCodexModelMarker(m.ModelEnum) || hasNonCodexModelMarker(m.Label) {
+		if hasNonCodexModelMarkerWithProfile(m.ModelEnum, prof) || hasNonCodexModelMarkerWithProfile(m.Label, prof) {
 			return false
 		}
 		for _, hint := range m.AliasHints {
-			if hasNonCodexModelMarker(hint) {
+			if hasNonCodexModelMarkerWithProfile(hint, prof) {
 				return false
 			}
 		}
-		if IsCodexModelID(m.ModelEnum) || IsCodexModelID(m.Label) ||
-			slices.ContainsFunc(m.AliasHints, IsCodexModelID) {
+		if isCodexModelIDWithProfile(m.ModelEnum, prof) || isCodexModelIDWithProfile(m.Label, prof) ||
+			slices.ContainsFunc(m.AliasHints, func(h string) bool { return isCodexModelIDWithProfile(h, prof) }) {
 			hasCodex = true
 		}
 	}
@@ -80,7 +104,7 @@ func IsCodexModelCatalog(models []lsclient.ModelInfo) bool {
 
 // InferCodexModelRank maps an OpenAI/Codex model label/enum/query to a 1..4 cost rank.
 func InferCodexModelRank(label, enum, requested string) (int, bool) {
-	if strings.Contains(strings.ToUpper(enum), "MODEL_PLACEHOLDER_") {
+	if strings.Contains(strings.ToUpper(enum), "MODEL_") {
 		return 0, false
 	}
 	if !IsCodexModelID(label) && !IsCodexModelID(enum) && !IsCodexModelID(requested) {
@@ -151,7 +175,7 @@ func InferCodexCheckpoint(label, enum, requested string) string {
 
 // CodexModelRoleTag returns a concise cost/role tag for Codex catalog models.
 func CodexModelRoleTag(m lsclient.ModelInfo) (string, bool) {
-	if strings.Contains(strings.ToUpper(m.ModelEnum), "MODEL_PLACEHOLDER_") {
+	if strings.Contains(strings.ToUpper(m.ModelEnum), "MODEL_") {
 		return "", false
 	}
 	if !IsCodexModelID(m.ModelEnum) && !IsCodexModelID(m.Label) {
@@ -443,7 +467,7 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 }
 
 func nextCodexOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
-	if len(ladder) == 0 || slices.Equal(ladder, DefaultEscalationLadder) {
+	if isDefaultEscalationLadder(ladder) {
 		ladder = DefaultCodexEscalationLadder
 	}
 	curRank := InferModelCostRank(currentLabel, currentEnum, currentRequested)

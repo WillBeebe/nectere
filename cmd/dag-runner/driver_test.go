@@ -139,8 +139,11 @@ func TestParseRunnerFlags(t *testing.T) {
 	opts, ver, err := parseRunnerFlags([]string{"--host=codex", "--daemon"})
 	drReq(t, err == nil && !ver && opts.Host == harness.HostCodex && opts.Daemon, "opts=%+v ver=%t err=%v", opts, ver, err)
 
-	opts, ver, err = parseRunnerFlags([]string{"--host", "jetski"})
-	drReq(t, err == nil && !ver && opts.Host == harness.HostJetski && !opts.Daemon, "opts=%+v ver=%t err=%v", opts, ver, err)
+	opts, ver, err = parseRunnerFlags([]string{"--host", "antigravity"})
+	drReq(t, err == nil && !ver && opts.Host == harness.HostAntigravity && !opts.Daemon, "opts=%+v ver=%t err=%v", opts, ver, err)
+
+	opts, ver, err = parseRunnerFlags([]string{"--host", "agy"})
+	drReq(t, err == nil && !ver && opts.Host == harness.HostAntigravity && !opts.Daemon, "agy opts=%+v ver=%t err=%v", opts, ver, err)
 
 	opts, ver, err = parseRunnerFlags(nil)
 	drReq(t, err == nil && !ver && opts.Host == harness.HostAuto, "default opts=%+v err=%v", opts, err)
@@ -152,7 +155,7 @@ func TestParseRunnerFlags(t *testing.T) {
 	drReq(t, err != nil && strings.Contains(err.Error(), "unsupported --host"), "expected invalid host error, got %v", err)
 }
 
-func TestResolveRunnerPaths_CodexAndJetski(t *testing.T) {
+func TestResolveRunnerPaths_CodexAndAntigravity(t *testing.T) {
 	tmp := t.TempDir()
 	pluginRoot := filepath.Join(tmp, "plugin")
 	drReq(t, os.MkdirAll(filepath.Join(pluginRoot, "codex", "agents"), 0o755) == nil, "mkdir codex/agents")
@@ -179,23 +182,23 @@ func TestResolveRunnerPaths_CodexAndJetski(t *testing.T) {
 	sidecarExe := filepath.Join(pluginRoot, "sidecars", "dag_runner", "dag-runner")
 	home := filepath.Join(tmp, "home")
 	t.Setenv("HOME", home)
-	prJ, ddJ, _, adJ := resolveRunnerPaths(harness.HostJetski, sidecarExe)
-	drReq(t, prJ == pluginRoot, "jetski pluginRoot=%q want %q", prJ, pluginRoot)
-	drReq(t, ddJ == activeconv.DefaultSidecarDataDir(home), "jetski dataDir=%q want %q", ddJ, activeconv.DefaultSidecarDataDir(home))
-	drReq(t, adJ == filepath.Join(pluginRoot, "agents"), "jetski agentsDir=%q", adJ)
+	prA, ddA, _, adA := resolveRunnerPaths(harness.HostAntigravity, sidecarExe)
+	drReq(t, prA == pluginRoot, "antigravity pluginRoot=%q want %q", prA, pluginRoot)
+	drReq(t, ddA == activeconv.DefaultSidecarDataDir(home), "antigravity dataDir=%q want %q", ddA, activeconv.DefaultSidecarDataDir(home))
+	drReq(t, adA == filepath.Join(pluginRoot, "agents"), "antigravity agentsDir=%q", adA)
 }
 
-func TestOpenRuntimeDriver_JetskiCodexOfflineAndServerRoutes(t *testing.T) {
-	// 1. Registered drivers include both jetski and codex via blank imports.
+func TestOpenRuntimeDriver_AntigravityCodexOfflineAndServerRoutes(t *testing.T) {
+	// 1. Registered drivers include both antigravity and codex via blank imports.
 	reg := harness.Registered()
-	drReq(t, slices.Contains(reg, harness.HostJetski) && slices.Contains(reg, harness.HostCodex), "registered=%v", reg)
+	drReq(t, slices.Contains(reg, harness.HostAntigravity) && slices.Contains(reg, harness.HostCodex), "registered=%v", reg)
 
-	// 2. Jetski degraded offline open + clean close.
+	// 2. Antigravity degraded offline open + clean close.
 	unsetTestEnvs(t, "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "NECTERE_HOST")
-	jDrv := openRuntimeDriver(context.Background(), harness.Config{Host: harness.HostJetski})
-	drReq(t, jDrv != nil && jDrv.DriverMeta().Name == harness.HostJetski && !jDrv.DriverMeta().Connected, "jetski meta=%+v", jDrv.DriverMeta())
-	drReq(t, executionClient(jDrv) == nil, "unconfigured Jetski must allow local offline enrollment")
-	drReq(t, jDrv.Close() == nil, "jetski Close")
+	aDrv := openRuntimeDriver(context.Background(), harness.Config{Host: harness.HostAntigravity})
+	drReq(t, aDrv != nil && aDrv.DriverMeta().Name == harness.HostAntigravity && !aDrv.DriverMeta().Connected, "antigravity meta=%+v", aDrv.DriverMeta())
+	drReq(t, executionClient(aDrv) == nil, "unconfigured Antigravity must allow local offline enrollment")
+	drReq(t, aDrv.Close() == nil, "antigravity Close")
 
 	// 3. Codex offline fallback when codex binary is missing.
 	offDrv := openRuntimeDriver(context.Background(), harness.Config{

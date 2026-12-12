@@ -63,14 +63,16 @@ func (m *mockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedMod
 	}
 	low := strings.ToLower(q)
 	switch {
-	case strings.Contains(low, "neon"):
-		return lsclient.ResolvedModel{Enum: testModelEnum("M684"), Label: "Gemini 4 Neon (XHigh)"}, nil
+	case strings.Contains(low, "pro-max"), strings.Contains(low, "pro max"), strings.Contains(low, "pro-next"), strings.Contains(low, "pro next"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO_MAX", Label: "Gemini Pro Max"}, nil
 	case strings.Contains(low, "opus"):
-		return lsclient.ResolvedModel{Enum: testModelEnum("M370"), Label: "Claude Opus 5.5 (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)"}, nil
 	case strings.Contains(low, "lite"):
-		return lsclient.ResolvedModel{Enum: testModelEnum("M198"), Label: "Gemini 3.5 Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini Flash Lite"}, nil
+	case strings.Contains(low, "flash"):
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH", Label: "Gemini Flash"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: testModelEnum("M483"), Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO", Label: "Gemini Pro"}, nil
 	}
 }
 func (m *mockLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
@@ -183,22 +185,22 @@ func TestManager_SwarmThenContinueModelSwitch(t *testing.T) {
 	mgr, _ := newTestEngineMgr(t, ls, false)
 	final := runTestYAML(t, mgr, `
 version: 1
-name: neon-swarm-to-hydrogen-continue
+name: pro-max-swarm-to-pro-continue
 inputs:
   topic:
     required: true
 nodes:
   - id: swarm_step
     agent: swarm-researcher
-    model: Gemini 4 Neon (XHigh)
+    model: Gemini Pro Max
     swarm: true
     prompt: "Swarm research on {{inputs.topic}}"
   - id: continue_step
     depends_on: [swarm_step]
     session_mode: continue_session
     session_from: swarm_step
-    model: Gemini 4 Hydrogen (High)
-    prompt: "Continue on Hydrogen using digest {{nodes.swarm_step.handoff_digest}}"
+    model: Gemini Pro
+    prompt: "Continue on Pro using digest {{nodes.swarm_step.handoff_digest}}"
 `, map[string]string{"topic": "PANW AI"})
 
 	engReq(t, final.Status == RunStatusCompleted, "status=%s err=%s", final.Status, final.Error)
@@ -210,7 +212,7 @@ nodes:
 			nodeMsgs = append(nodeMsgs, msg)
 		}
 	}
-	engReq(t, len(nodeMsgs) == 2 && nodeMsgs[0].PlanModel == testModelEnum("M684") && !nodeMsgs[0].Swarm && strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") && nodeMsgs[1].PlanModel == testModelEnum("M483") && !nodeMsgs[1].Swarm && strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest), "nodeMsgs=%+v", nodeMsgs)
+	engReq(t, len(nodeMsgs) == 2 && nodeMsgs[0].PlanModel == n1.ModelEnum && nodeMsgs[1].PlanModel == n2.ModelEnum && n1.ModelEnum != "" && n2.ModelEnum != "" && n1.ModelEnum != n2.ModelEnum && !nodeMsgs[0].Swarm && strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") && !nodeMsgs[1].Swarm && strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest), "nodeMsgs=%+v", nodeMsgs)
 }
 
 func TestManager_ParallelForkWithNexumAccordGateBranching(t *testing.T) {
@@ -228,32 +230,32 @@ gates:
 nodes:
   - id: swarm_root
     agent: swarm-researcher
-    model: Gemini 4 Neon (XHigh)
+    model: Gemini Pro Max
     swarm: true
     prompt: "Initial swarm"
   - id: rev_a
     depends_on: [swarm_root]
     session_mode: fork_session
     session_from: swarm_root
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     prompt: "Emit ACCORD_VOTE"
   - id: rev_b
     depends_on: [swarm_root]
     session_mode: fork_session
     session_from: swarm_root
-    model: Claude Opus 5.5 (High)
+    model: Claude Opus (High)
     prompt: "Emit ACCORD_VOTE"
   - id: approved_branch
     depends_on: [rev_a, rev_b]
     gate_dependencies: [{gate: review_accord, required_phase: decided, option: approve}]
     agent: synthesizer
-    model: Gemini 4 Hydrogen (High)
+    model: Gemini Pro
     prompt: "Synthesize"
   - id: revise_branch
     depends_on: [rev_a, rev_b]
     gate_dependencies: [{gate: review_accord, required_phase: decided, option: revise}]
     agent: swarm-researcher
-    model: Gemini 4 Neon (XHigh)
+    model: Gemini Pro Max
     prompt: "Remediate"
 `, nil)
 	engReq(t, final.Status == RunStatusCompleted && final.Gates["review_accord"].WinningOption == "approve", "status=%s gates=%+v", final.Status, final.Gates)
@@ -319,8 +321,8 @@ func TestNexumSwarmDirective_Upgrades(t *testing.T) {
 	engReq(t, !strings.Contains(dir, "required_witnesses") && !strings.Contains(dir, "%!"), "bad directive: %s", dir)
 	for _, want := range []string{
 		"witnesses", "start_parked: true", "nex_task_create(tasks=[...])", `annealing_mode: "balanced"`, `auto_depth_decay: true`,
-		"neon-high", "hydrogen-xhigh", "pro-orchestrator", "opus-medium", "flash-lite -> flash-next -> hydrogen-high -> pro-next",
-		"flash-next", "flash-lite", "hydrogen-medium", "xhigh", "<=200 lines",
+		"pro", "pro-max", "opus-medium", "flash-lite -> flash -> pro -> pro-max",
+		"flash", "flash-lite", "<=200 lines",
 	} {
 		engReq(t, strings.Contains(dir, want), "nexumSwarmDirective missing %q", want)
 	}

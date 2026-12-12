@@ -237,13 +237,13 @@ func (m *w2MockLS) setConvState(cid string, inTok, outTok int64, steps uint32, c
 	m.usage[cid] = lsclient.TokenUsage{InputTokens: inTok, OutputTokens: outTok, ModelCalls: calls}
 }
 func (*w2MockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
-	return []lsclient.ModelInfo{{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM", IsDefault: true, QuotaPct: 92, QuotaKnown: true}, {Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", QuotaPct: 88, QuotaKnown: true}}, nil
+	return []lsclient.ModelInfo{{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO", IsDefault: true, QuotaPct: 92, QuotaKnown: true}, {Label: "Claude Opus (High)", ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", QuotaPct: 88, QuotaKnown: true}}, nil
 }
 func (*w2MockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
 	if strings.Contains(strings.ToLower(q), "opus") {
-		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)"}, nil
 	}
-	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM", Label: "Gemini 4 Hydrogen (XHigh)"}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO", Label: "Gemini Pro"}, nil
 }
 func (m *w2MockLS) StartCascade(_ context.Context, _ lsclient.StartCascadeParams) (string, error) {
 	m.mu.Lock()

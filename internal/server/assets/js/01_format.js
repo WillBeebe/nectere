@@ -69,22 +69,9 @@
     return num >= 1_000 ? `${(num / 1_000).toFixed(num >= 100_000 ? 0 : 1)}k` : String(num);
   }
   const shortModelLabel = (label) => String(label || 'Default')
-    .replace(/^Gemini\s+(?:4\s+)?/i, '').replace(/^Claude\s+/i, '').trim();
+    .replace(/^(?:Gemini|Claude|Anthropic|OpenAI)\s+(?:\d+(?:\.\d+)?\s+)?/i, '').trim();
 
-  // [id, tone, symbol, atomicNum, name, matcherRegex?, keyOverride?]
-  const MODEL_SPECS = [
-    ['h', 'h', 'H', 1, 'Hydrogen', /\bhydrogen\b|\bhydro\b|\bm(?:483|484|674|724)\b/],
-    ['he', 'he', 'He', 2, 'Helium'], ['li', 'li', 'Li', 3, 'Lithium'], ['b', 'b', 'B', 5, 'Boron'],
-    ['c', 'c', 'C', 6, 'Carbon'], ['ne', 'ne', 'Ne', 10, 'Neon', /\bneon\b|\bm68[4-7]\b/],
-    ['si', 'si', 'Si', 14, 'Silicon'], ['ar', 'ar', 'Ar', 18, 'Argon'], ['ti', 'ti', 'Ti', 22, 'Titanium'],
-    ['ga', 'ga', 'Ga', 31, 'Gallium'], ['kr', 'kr', 'Kr', 36, 'Krypton'], ['xe', 'xe', 'Xe', 54, 'Xenon'],
-    ['electron', 'el', 'e-', '', 'Electron', /\belectron\b/], ['gluon', 'el', 'g', '', 'Gluon', /\bgluon\b/],
-    ['flash-lite', 'lite', '⚡', '', 'Flash Lite', /\bflash\s*lite\b|\blite\b|\bm198\b/, 'flash-next'],
-    ['pro-next', 'pro', '✦', '', 'Pro Next', /\bpro\s*next\b|\bpro\b|\bm260\b/],
-    ['pro-orchestrator', 'pro', '✦', '', 'Pro Orchestrator', /\bpro\s*orchestrator\b|\bm415\b/, 'pro-next'],
-    ['flash-next', 'flash', '⚡', '', 'Flash Next', /\bflash\s*next\b|\bflash\b|\bm381\b/],
-  ];
-  // Real Plasma optical emission spectra [primary, secondary, hotCore] + exact electron shells.
+  // Real Plasma optical emission spectra [primary, secondary, hotCore] + orbital shells.
   const ELEMENT_PLASMA = Object.freeze({
     h:  Object.freeze({ z: 1,  shells: [1],                colors: ['#f43f5e', '#38bdf8', '#ffe4e6'] }),
     he: Object.freeze({ z: 2,  shells: [2],                colors: ['#fbbf24', '#fb923c', '#fef3c7'] }),
@@ -102,38 +89,57 @@
     'flash-next': Object.freeze({ z: 5, shells: [5], core: 'bolt',      colors: ['#fb923c', '#fde047', '#fffbeb'] }),
     'flash-lite': Object.freeze({ z: 4, shells: [4], core: 'bolt',      colors: ['#14b8a6', '#5eead4', '#f0fdfa'] }),
     '3p':         Object.freeze({ z: 6, shells: [6], core: 'starburst', colors: ['#e07a5f', '#f4a261', '#fff5eb'] }),
-    electron:     Object.freeze({ z: 1, shells: [1], core: 'nucleus',   colors: ['#06b6d4', '#38bdf8', '#ecfeff'] }),
-    gluon:        Object.freeze({ z: 3, shells: [3], core: 'nucleus',   colors: ['#10b981', '#38bdf8', '#ecfdf5'] }),
   });
-  const MODEL_MATCHERS = [12, 13, 14, 16, 15, 17, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
-    const [id, , , , name, re] = MODEL_SPECS[i];
-    return [re || new RegExp(`\\b${name.toLowerCase()}\\b`), id];
-  });
-  const ELEMENT_MODEL_MAP = Object.freeze(Object.fromEntries(MODEL_SPECS.map(
-    ([id, tone, symbol, atomicNum, name, , key]) => [id, Object.freeze({ key: key || id, tone, symbol, atomicNum, name })]
-  )));
-  const PLACEHOLDER_MODEL_LABELS = {
-    M198: 'Gemini 3.5 Flash Lite', M381: 'Gemini Flash Next',
-    M260: 'Gemini Pro Next', M415: 'Gemini Pro Orchestrator',
-  };
-  for (const [family, spec] of [
-    ['Gemini 4 Hydrogen', 'M483:High,M484:Medium,M674:XHigh,M724:Low'],
-    ['Gemini 4 Neon', 'M684:XHigh,M685:High,M686:Medium,M687:Low'],
-    ['Claude Opus 5.5', 'M367:Medium,M369:Low,M370:High,M371:Max'],
-    ['Claude Fable 5.2', 'M500:Low,M501:Medium,M502:High,M503:XHigh,M504:Max'],
-    ['Claude Fable 5.1', 'M383:High,M385:Low,M386:Medium,M387:Max'],
-  ]) spec.split(',').forEach((p) => { const [c, t] = p.split(':'); PLACEHOLDER_MODEL_LABELS[c] = `${family} (${t})`; });
-  const phLabel = (e) => PLACEHOLDER_MODEL_LABELS[String(e || '').toUpperCase().replace(/^MODEL_PLACEHOLDER_/, '')] || '';
+  const ELEMENT_MODEL_MAP = Object.freeze(Object.assign(
+    Object.fromEntries(
+      Object.entries(ELEMENT_PLASMA)
+        .filter(([k]) => /^[a-z]{1,2}$/.test(k))
+        .map(([k, p]) => [k, Object.freeze({ key: k, tone: k, symbol: k[0].toUpperCase() + k.slice(1), atomicNum: p.z })])
+    ),
+    {
+      'flash-lite': Object.freeze({ key: 'flash-next', tone: 'lite',  symbol: '⚡', atomicNum: '' }),
+      'flash-next': Object.freeze({ key: 'flash-next', tone: 'flash', symbol: '⚡', atomicNum: '' }),
+      flash:        Object.freeze({ key: 'flash-next', tone: 'flash', symbol: '⚡', atomicNum: '' }),
+      'pro-next':   Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
+      'pro-max':    Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
+      pro:          Object.freeze({ key: 'pro-next',   tone: 'pro',   symbol: '✦', atomicNum: '' }),
+    }
+  ));
+  const TIER_TOKEN_RE = /^(?:low|medium|med|high|xhigh|max|highest)$/i;
+  const ACRONYM_TOKENS = new Set(['gpt', 'ai', 'v2', 'v3']);
+  function humanizeModelEnum(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    const words = clean.replace(/^model_/i, '').replace(/[_-]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return '';
+    const last = words.length > 1 ? words[words.length - 1].toLowerCase() : '';
+    const hasTier = TIER_TOKEN_RE.test(last);
+    const body = (hasTier ? words.slice(0, -1) : words).map((w) => {
+      const lo = w.toLowerCase();
+      if (ACRONYM_TOKENS.has(lo)) return lo.toUpperCase();
+      if (/^\d+(?:\.\d+)?$/.test(w)) return w;
+      return lo.charAt(0).toUpperCase() + lo.slice(1);
+    });
+    if (!body.length) return clean;
+    if (!hasTier) return body.join(' ');
+    const tierLabel = last === 'xhigh' ? 'XHigh' : last === 'med' ? 'Medium' : last.charAt(0).toUpperCase() + last.slice(1);
+    return `${body.join(' ')} (${tierLabel})`;
+  }
   const COMPACT_TAG_RULES = [
-    [/\bopus\b/, 'opus'], [/\bhydrogen\b|\bhydro\b/, 'hydro'], [/\bneon\b/, 'neon'],
-    [/\b(?:flash\s*)?lite\b/, 'lite'], [/\bflash\b/, 'flash'], [/\bfable\b/, 'fable'], [/\bpro\b/, 'pro'],
+    [/\b(?:flash\s*)?lite\b/, 'lite'], [/\bflash\b/, 'flash'], [/\bpro\s*max\b/, 'pro-max'],
+    [/\bpro\b/, 'pro'], [/\bopus\b/, 'opus'], [/\bsonnet\b/, 'sonnet'], [/\bhaiku\b/, 'haiku'], [/\bcodex\b/, 'codex'],
   ];
-  const BUCKET_LABELS = {
-    'gemini-2.5-flash-lite': 'flash-lite', 'gemini-flash-next': 'flash-next', 'gemini-2.5-flash': 'flash',
-    'gemini-next-v2': 'pro-next', 'gemini-google-teamfood-wtu-v2': 'neon-wtu', '3p-wtu-daily': '3p-wtu',
-    'gemini-closed-teamfood-wtu': 'closed-wtu', 'gemini-teamfood': 'teamfood',
-    'claude-dropdown': 'claude', 'shared-dynamic': 'shared',
-  };
+  const TIER_MATCH_RULES = [
+    [/\b(?:flash\s*)?lite\b|\btrivial\b/, 'flash-lite'],
+    [/\bpro\s*(?:max|next|high|ultra)?\b|\bcritical\b/, 'pro-next'],
+    [/\bflash(?:\s*(?:next|high|standard))?\b|\bstandard\b/, 'flash-next'],
+  ];
+  const THIRD_PARTY_SYMBOLS = [
+    [/\bopus\b/, 'Op'], [/\bsonnet\b/, 'So'], [/\bhaiku\b/, 'Ha'], [/\bclaude\b|\banthropic\b/, 'Cl'],
+    [/\bcodex\b/, 'Cx'], [/\bgpt\b|\bopenai\b|\bo[134](?:-|\b)/, 'GP'], [/\bllama\b/, 'Ll'],
+    [/\bmistral\b/, 'Mi'], [/\bqwen\b/, 'Qw'], [/\bdeepseek\b/, 'DS'], [/\bgrok\b/, 'Gk'],
+  ];
+  const PALETTE_KEYS = ['ti', 'kr', 'ar', 'xe', 'c', 'b', 'si', 'ga', 'he', 'li', 'h', 'ne'];
   const BUCKET_STYLES = {
     running: ['g-running', 'tone-info', 'pill-info'], ok: ['g-ok', 'tone-ok', 'pill-ok'],
     waiting: ['g-waiting', 'tone-info', 'pill-info'],
@@ -150,40 +156,52 @@
   const isDefaultModelText = (s) => /^(?:|default(?: model)?|agent default|unknown)$/i.test(String(s || '').trim());
   const threePill = (hay) => {
     const s = String(hay || '');
-    const sym = /\bopus\b|\bm3(?:67|69|70|71)\b/.test(s) ? 'Op'
-      : /\bfable\b|\bm(?:383|385|386|387|50[0-4])\b/.test(s) ? 'Fa'
-      : /\bsonnet\b/.test(s) ? 'So'
-      : /\bhaiku\b/.test(s) ? 'Ha'
-      : /\bclaude\b|\banthropic\b/.test(s) ? 'Cl'
-      : /\bgpt\b|\bcodex\b|\bopenai\b|\bo[134]\b/.test(s) ? 'GP'
-      : '3P';
-    return { key: '3p', tone: '3p', symbol: sym, atomicNum: '' };
+    for (const [re, sym] of THIRD_PARTY_SYMBOLS) {
+      if (re.test(s)) return { key: '3p', tone: '3p', symbol: sym, atomicNum: '' };
+    }
+    return { key: '3p', tone: '3p', symbol: '3P', atomicNum: '' };
   };
+  const stemOfLabel = (norm) => norm.replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\b(?:low|medium|med|high|xhigh|max|highest|gemini|claude|anthropic|openai|google|model)\b/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?\b/g, ' ').replace(/\s+/g, ' ').trim();
+  function deriveModelSymbol(stem) {
+    const parts = String(stem || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '3P';
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    const w = parts[0];
+    return w.length >= 2 ? w[0].toUpperCase() + w[1].toLowerCase() : w.toUpperCase();
+  }
+  function hashPaletteKey(stem) {
+    let h = 2166136261;
+    for (let i = 0; i < stem.length; i += 1) h = Math.imul(h ^ stem.charCodeAt(i), 16777619) >>> 0;
+    return PALETTE_KEYS[h % PALETTE_KEYS.length];
+  }
   const modelListOf = (models) => (Array.isArray(models) ? models : N.state?.models);
-  function resolveModelInput(modelDisplay, models, phFallback) {
+  function resolveModelInput(modelDisplay, models) {
     const modelList = modelListOf(models);
     if (modelDisplay && typeof modelDisplay === 'object') {
       const enumHint = String(modelDisplay.model_enum || '').trim();
       const meta = resolveModelMeta(modelList, enumHint, modelDisplay.model_label || modelDisplay.label, modelDisplay.bucket_id);
-      const hit = [modelDisplay.model_label, modelDisplay.label, meta?.label,
-        modelDisplay.model_requested, modelDisplay.model, modelDisplay.resolved_model]
-        .map((c) => String(c || '').trim())
-        .find((s) => !isDefaultModelText(s) && !s.toLowerCase().startsWith('model_placeholder_'));
-      const fullLabel = hit || (/^model_placeholder_/i.test(enumHint) ? phLabel(enumHint) : enumHint);
+      const candidates = [modelDisplay.model_label, modelDisplay.label, meta?.label,
+        modelDisplay.model_requested, modelDisplay.model, modelDisplay.resolved_model];
+      const hit = candidates.map((c) => String(c || '').trim())
+        .find((s) => !isDefaultModelText(s) && !/^model_/i.test(s));
+      const rawEnum = enumHint || candidates.map((c) => String(c || '').trim()).find((s) => /^model_/i.test(s)) || '';
+      const fullLabel = hit || (rawEnum ? (humanizeModelEnum(rawEnum) || rawEnum) : '');
       return { fullLabel, enumHint };
     }
     const raw = String(modelDisplay || '').trim();
     if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '' };
-    const isPh = /^model_placeholder_/i.test(raw);
-    const meta = resolveModelMeta(modelList, isPh ? raw : '', isPh ? '' : raw);
-    const enumHint = isPh ? raw : String(meta?.model_enum || '').trim();
-    const fallback = isPh ? (phFallback ? (phLabel(raw) || raw) : '') : raw;
+    const isEnum = /^model_/i.test(raw);
+    const meta = resolveModelMeta(modelList, isEnum ? raw : '', isEnum ? '' : raw);
+    const enumHint = isEnum ? raw : String(meta?.model_enum || '').trim();
+    const fallback = isEnum ? (humanizeModelEnum(raw) || raw) : raw;
     return { fullLabel: (meta?.label && !isDefaultModelText(meta.label)) ? meta.label : fallback, enumHint };
   }
   function compactModelTag(model, models) {
     const modelList = modelListOf(models);
-    const raw = (model && typeof model === 'object') || /^model_placeholder_/i.test(String(model || '').trim())
-      ? resolveModelInput(model, modelList, false).fullLabel : String(model || '').trim();
+    const raw = (model && typeof model === 'object') || /^model_/i.test(String(model || '').trim())
+      ? resolveModelInput(model, modelList).fullLabel : String(model || '').trim();
     if (isDefaultModelText(raw)) return '';
     const norm = normTokens(raw);
     for (const [re, tag] of COMPACT_TAG_RULES) if (re.test(norm)) return tag;
@@ -194,21 +212,21 @@
     const norm = normTokens(fullLabel);
     const hay = `${norm} ${normTokens(enumHint)}`.trim();
     if (!hay) return null;
-    if (/\b(?:claude|opus|fable|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b/.test(hay) ||
-        /\b(?:o1|o3|o4)(?:-|\b)/.test(hay) || /\bm(?:367|369|370|371|383|385|386|387|500|501|502|503|504)\b/.test(hay)) {
+    if (/\b(?:claude|opus|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) {
       return threePill(hay);
     }
-    for (const [re, id] of MODEL_MATCHERS) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
-    const stem = norm.replace(/\s*\([^)]*\)\s*/g, ' ')
-      .replace(/\b(?:low|medium|med|high|xhigh|max|highest|gemini)\b/g, ' ')
-      .replace(/\b\d+(?:\.\d+)?\b/g, ' ').replace(/\s+/g, ' ').trim();
-    return ELEMENT_MODEL_MAP[stem]?.atomicNum ? ELEMENT_MODEL_MAP[stem] : threePill(hay);
+    for (const [re, id] of TIER_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
+    const stem = stemOfLabel(norm);
+    if (!stem) return ELEMENT_MODEL_MAP['pro-next'];
+    if (ELEMENT_MODEL_MAP[stem]?.atomicNum) return ELEMENT_MODEL_MAP[stem];
+    const pKey = hashPaletteKey(stem);
+    return { key: pKey, tone: pKey, symbol: deriveModelSymbol(stem), atomicNum: '' };
   }
   function resolveModelBadge(modelDisplay, models, pack) {
     const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'elements').trim().toLowerCase();
     const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'elements';
     const modelList = modelListOf(models);
-    const { fullLabel, enumHint } = resolveModelInput(modelDisplay, modelList, true);
+    const { fullLabel, enumHint } = resolveModelInput(modelDisplay, modelList);
     const spec = fullLabel
       ? (matchElementModelEntry(fullLabel, enumHint) || threePill(fullLabel))
       : { key: '', tone: '', symbol: '', atomicNum: '' };
@@ -216,8 +234,7 @@
     const tone = spec.tone ?? (fullLabel ? '3p' : '');
     const text = fullLabel ? (compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7)) : '';
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
-      : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key
-      : (key === 'electron' || key === 'gluon') ? 'particle' : 'element';
+      : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
     return { sig: `${resolvedPack}:${key}:${tone}:${text}`, pack: resolvedPack, kind, key, tone,
       symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
   }
@@ -226,12 +243,15 @@
     const raw = String(bucketId || '').trim();
     if (!raw) return '';
     const lower = raw.toLowerCase();
-    if (BUCKET_LABELS[lower]) return BUCKET_LABELS[lower];
     if (lower.startsWith('unmapped:')) {
       const segs = raw.split(':').filter(Boolean);
       return segs.length > 1 ? segs[segs.length - 1] : 'unmapped';
     }
-    return lower.startsWith('cluster:') ? 'cluster' : raw;
+    if (lower.startsWith('cluster:')) return 'cluster';
+    const cleaned = lower
+      .replace(/^(?:google|gemini|anthropic|openai)-/, '')
+      .replace(/-(?:daily|dropdown|dynamic|v\d+)$/g, '');
+    return cleaned || lower;
   }
   function hasKnownQuota(m) {
     if (!m || typeof m !== 'object' || m.quota_known === false) return false;
@@ -311,8 +331,8 @@
   // Strip local filesystem prefixes and stack frames before rendering errors in UI chrome.
   const redactPaths = (text) => String(text || '').split('\n').filter((l) => !/^\s+(at\s+|\S+\.go:\d+)/.test(l)).join('\n')
     .replace(/file:\/\/\/[^\s'",)]+/g, shortWorkspaceName)
-    .replace(/(?:\/usr\/local\/google\/home|\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, tailRedact)
-    .replace(/\/google\/src\/cloud\/[^\s'",):]+/g, tailRedact).trim();
+    .replace(/(?:(?:\/[a-zA-Z0-9._-]+)*\/home|\/Users)\/[^/\s'",)]+(?:\/[^\s'",):]+)*/g, tailRedact)
+    .replace(/\/[a-zA-Z0-9._-]+\/src\/cloud\/[^\s'",):]+/g, tailRedact).trim();
   const highlightMentions = (t) => t.replace(/(^|\s)(@[a-zA-Z0-9_-]+)/g, '$1<span class="mention">$2</span>');
   const hasBlockingDissent = (task) => (task?.reviews || []).some((r) => (
     typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent'

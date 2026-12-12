@@ -122,8 +122,8 @@ func freezeFamilyForTest(t *testing.T, ls *testFakeLS, mgr *Manager, family stri
 	}
 	models := []lsclient.ModelInfo{
 		{ModelEnum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: googlePct},
-		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: googlePct},
-		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: anthPct},
+		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: googlePct},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: anthPct},
 		{ModelEnum: "MODEL_GEMINI_PRO_LEGACY", Label: "Claude Opus 4.6", QuotaKnown: true, QuotaPct: anthPct},
 	}
 	if ls != nil {
@@ -250,7 +250,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID: "conv-coord-dyn",
 		Name:         "w0",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Read doc",
 	})
 	if err != nil {
@@ -271,7 +271,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID: "conv-coord-dyn",
 		Name:         "w1-env",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Read doc",
 	}); err != nil {
 		t.Fatalf("SpawnMember(w1-env): %v", err)
@@ -288,7 +288,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID: "conv-coord-dyn",
 		Name:         "w2-prov",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Read doc",
 	})
 	if err != nil {
@@ -317,7 +317,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID: "conv-coord-pinned",
 		Name:         "w3-swarm",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Read doc",
 	})
 	if err != nil {
@@ -337,7 +337,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID:    "conv-coord-pinned",
 		Name:            "w4-spawn",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Read doc",
 	})
@@ -361,7 +361,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID:    "conv-coord-pinned",
 		Name:            "w-explicit-local",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		Transport:       TransportLocal,
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Force local",
@@ -395,7 +395,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID:    "conv-coord-pinned",
 		Name:            "w-pinned-peer",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		Transport:       TransportComlink,
 		ComlinkPeer:     "peer-explicit-custom",
 		PlacementPolicy: PlacementPolicyLocalOnly,
@@ -418,7 +418,7 @@ func TestPlacementPolicyModeA_PrecedenceHierarchyAndTransportOverrides(t *testin
 		CallerConvID:    "conv-coord-pinned",
 		Name:            "w-comlink-auto",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		Transport:       TransportComlink,
 		ComlinkPeer:     "auto",
 		PlacementPolicy: PlacementPolicyLocalOnly,
@@ -455,7 +455,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID: "conv-coord-nil",
 		Name:         "w-nil-default",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Run go test -race ./...",
 	})
 	if err != nil {
@@ -469,7 +469,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID:    "conv-coord-nil",
 		Name:            "w-nil-mesh-only",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Should fail closed",
 	})
@@ -553,7 +553,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID: "conv-coord-auto",
 		Name:         "w-light",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		TaskName:     tLight.Name,
 		Brief:        "Edit typo",
 	})
@@ -574,7 +574,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID: "conv-coord-auto",
 		Name:         "w-heavy",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		TaskName:     tHeavy.Name,
 		Brief:        "Execute suite",
 	})
@@ -596,7 +596,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID: "conv-coord-auto",
 		Name:         "w-override-false",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		TaskName:     tOverrideFalse.Name,
 		Brief:        "Summarize go test failure notes",
 	})
@@ -621,7 +621,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID: "conv-coord-auto",
 		Name:         "w-degraded-offload",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Brief:        "Light markdown change",
 	})
 	if err != nil {
@@ -645,7 +645,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID:    "conv-coord-auto",
 		Name:            "w-reg-fallback",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyPreferMesh,
 		Brief:           "Should fall back local on reg error",
 	})
@@ -661,7 +661,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID:    "conv-coord-auto",
 		Name:            "w-mesh-only-reg-err",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Must fail closed",
 	})
@@ -681,7 +681,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID:    "conv-coord-auto",
 		Name:            "w-mesh-only-local-sel",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Must fail closed when 0 peers qualify",
 	})
@@ -708,7 +708,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		Name:            "bw",
 		N:               2,
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		PlacementPolicy: PlacementPolicyPreferMesh,
 		Brief:           "Batch placement test",
 	})
@@ -736,7 +736,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 			{
 				Name:            "mix-wrk",
 				Role:            RoleWorker,
-				Model:           "hydrogen-high",
+				Model:           "pro",
 				PlacementPolicy: PlacementPolicyPreferMesh,
 				Brief:           "Remote worker",
 			},
@@ -783,7 +783,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 			{
 				Name:     "mix-override-false",
 				Role:     RoleWorker,
-				Model:    "hydrogen-high",
+				Model:    "pro",
 				TaskName: tMixedOverrideFalse.Name,
 				Brief:    "Run go test triage",
 			},
@@ -816,7 +816,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 		CallerConvID:    "conv-coord-auto",
 		Name:            "w-mesh-override-false",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		TaskName:        tMeshOverrideFalse.Name,
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		Brief:           "Run go test triage remotely",
@@ -879,7 +879,7 @@ func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testin
 		Name:         "w-loc-1",
 		Role:         RoleWorker,
 		Transport:    TransportLocal,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		TaskName:     "t_hold",
 		Witness:      "ver-1",
 		Brief:        "Local holder",
@@ -895,7 +895,7 @@ func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testin
 		Name:         "w-loc-2",
 		Role:         RoleWorker,
 		Transport:    TransportLocal,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		StartParked:  true,
 		Brief:        "Local blocked",
 	}); err != nil {
@@ -921,7 +921,7 @@ func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testin
 		Role:         RoleWorker,
 		Transport:    TransportComlink,
 		ComlinkPeer:  "peer-1",
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		StartParked:  true,
 		Brief:        "Remote comlink worker",
 	})
@@ -1091,7 +1091,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 		Name:         "w-parent",
 		Role:         RoleWorker,
 		Transport:    TransportLocal,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		StartParked:  true,
 		Brief:        "Parent worker",
 	})
@@ -1137,7 +1137,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 		Name:         "w-parent-2",
 		Role:         RoleWorker,
 		Transport:    TransportLocal,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		StartParked:  true,
 		Brief:        "Parent worker 2",
 	})
@@ -1272,6 +1272,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 }
 
 func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
 	now := time.Now().UTC()
 	resetAnthropic := now.Add(4 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
 	resetGoogle := now.Add(5 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
@@ -1279,10 +1280,10 @@ func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) 
 	bc := NewBucketQuotaController(8)
 	// Simulate a Language Server that omits explicit BucketID (triggering Tier-2 cluster:... keys).
 	bc.UpdateFromModels([]lsclient.ModelInfo{
-		{ModelEnum: mp("M369"), Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 51.08, ResetTime: resetAnthropic},
-		{ModelEnum: mp("M381"), Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 90.87, ResetTime: resetGoogle},
-		{ModelEnum: mp("M483"), Label: "Hydrogen High", QuotaKnown: true, QuotaPct: 74.20, ResetTime: resetGoogle},
-		{ModelEnum: mp("M260"), Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 35.80, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeOpusLow, Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 51.08, ResetTime: resetAnthropic},
+		{ModelEnum: synthCodeFlashNext, Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 90.87, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeAlphaHigh, Label: "Gemini Alpha (High)", QuotaKnown: true, QuotaPct: 74.20, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeProNext, Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 35.80, ResetTime: resetGoogle},
 	})
 
 	// Local BucketForModel preserves Tier-2 cluster key, while CanonicalBucketForModel
@@ -1290,31 +1291,31 @@ func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) 
 	if raw := bc.BucketForModel("opus-low", ""); !strings.HasPrefix(raw, "cluster:anthropic:") {
 		t.Fatalf("expected Tier-2 cluster key for opus-low, got %q", raw)
 	}
-	if canon := bc.CanonicalBucketForModel("opus-low", ""); canon != "3p-wtu-daily" {
-		t.Fatalf("CanonicalBucketForModel(opus-low) = %q, want 3p-wtu-daily", canon)
+	if canon := bc.CanonicalBucketForModel("opus-low", ""); canon != synthBucket3P {
+		t.Fatalf("CanonicalBucketForModel(opus-low) = %q, want %s", canon, synthBucket3P)
 	}
-	if canon := bc.CanonicalBucketForModel("flash-next", ""); canon != BucketGeminiFlashNext {
-		t.Fatalf("CanonicalBucketForModel(flash-next) = %q, want %q", canon, BucketGeminiFlashNext)
+	if canon := bc.CanonicalBucketForModel("flash-next", ""); canon != synthBucketFlashNext {
+		t.Fatalf("CanonicalBucketForModel(flash-next) = %q, want %q", canon, synthBucketFlashNext)
 	}
-	if canon := bc.CanonicalBucketForModel("hydrogen-high", ""); canon != BucketGeminiFlash {
-		t.Fatalf("CanonicalBucketForModel(hydrogen-high) = %q, want %q", canon, BucketGeminiFlash)
+	if canon := bc.CanonicalBucketForModel("alpha-high", ""); canon != synthBucketAlpha {
+		t.Fatalf("CanonicalBucketForModel(alpha-high) = %q, want %q", canon, synthBucketAlpha)
 	}
-	if canon := bc.CanonicalBucketForModel("pro-next", ""); canon != "gemini-next-v2" {
-		t.Fatalf("CanonicalBucketForModel(pro-next) = %q, want gemini-next-v2", canon)
+	if canon := bc.CanonicalBucketForModel("pro-next", ""); canon != synthBucketProNext {
+		t.Fatalf("CanonicalBucketForModel(pro-next) = %q, want %s", canon, synthBucketProNext)
 	}
 
 	buckets, fam := bc.AdvertisedBucketQuotas()
-	if buckets["3p-wtu-daily"] != 51 {
-		t.Fatalf("AdvertisedBucketQuotas[3p-wtu-daily] = %d, want 51 (map=%v)", buckets["3p-wtu-daily"], buckets)
+	if buckets[synthBucket3P] != 51 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 51 (map=%v)", synthBucket3P, buckets[synthBucket3P], buckets)
 	}
-	if buckets[BucketGeminiFlashNext] != 91 {
-		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 91 (map=%v)", BucketGeminiFlashNext, buckets[BucketGeminiFlashNext], buckets)
+	if buckets[synthBucketFlashNext] != 91 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 91 (map=%v)", synthBucketFlashNext, buckets[synthBucketFlashNext], buckets)
 	}
-	if buckets[BucketGeminiFlash] != 74 {
-		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 74 (map=%v)", BucketGeminiFlash, buckets[BucketGeminiFlash], buckets)
+	if buckets[synthBucketAlpha] != 74 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 74 (map=%v)", synthBucketAlpha, buckets[synthBucketAlpha], buckets)
 	}
-	if buckets["gemini-next-v2"] != 36 {
-		t.Fatalf("AdvertisedBucketQuotas[gemini-next-v2] = %d, want 36 (map=%v)", buckets["gemini-next-v2"], buckets)
+	if buckets[synthBucketProNext] != 36 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 36 (map=%v)", synthBucketProNext, buckets[synthBucketProNext], buckets)
 	}
 	if fam["anthropic"] != 51 || fam["google"] != 91 {
 		t.Fatalf("AdvertisedBucketQuotas fam = %v, want anthropic=51 google=91", fam)
@@ -1324,20 +1325,20 @@ func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) 
 	// stale non-live cluster keys from the earlier refresh MUST NOT leak into advertised quotas
 	// or inflate famPct with stale high values.
 	bc.UpdateFromModels([]lsclient.ModelInfo{
-		{ModelEnum: mp("M369"), Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 1.50, ResetTime: resetAnthropic},
-		{ModelEnum: mp("M381"), Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 12.00, ResetTime: resetGoogle},
-		{ModelEnum: mp("M483"), Label: "Hydrogen High", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
-		{ModelEnum: mp("M260"), Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeOpusLow, Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 1.50, ResetTime: resetAnthropic},
+		{ModelEnum: synthCodeFlashNext, Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 12.00, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeAlphaHigh, Label: "Gemini Alpha (High)", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
+		{ModelEnum: synthCodeProNext, Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
 	})
 	buckets2, fam2 := bc.AdvertisedBucketQuotas()
-	if buckets2["3p-wtu-daily"] != 0 {
-		t.Fatalf("frozen 3p-wtu-daily should advertise 0, got %d (map=%v)", buckets2["3p-wtu-daily"], buckets2)
+	if buckets2[synthBucket3P] != 0 {
+		t.Fatalf("frozen %s should advertise 0, got %d (map=%v)", synthBucket3P, buckets2[synthBucket3P], buckets2)
 	}
-	if buckets2[BucketGeminiFlash] != 0 || buckets2["gemini-next-v2"] != 0 {
-		t.Fatalf("frozen google buckets should advertise 0, got flash=%d next=%d (map=%v)", buckets2[BucketGeminiFlash], buckets2["gemini-next-v2"], buckets2)
+	if buckets2[synthBucketAlpha] != 0 || buckets2[synthBucketProNext] != 0 {
+		t.Fatalf("frozen google buckets should advertise 0, got alpha=%d next=%d (map=%v)", buckets2[synthBucketAlpha], buckets2[synthBucketProNext], buckets2)
 	}
-	if buckets2[BucketGeminiFlashNext] != 12 {
-		t.Fatalf("updated %s should advertise 12, got %d (map=%v)", BucketGeminiFlashNext, buckets2[BucketGeminiFlashNext], buckets2)
+	if buckets2[synthBucketFlashNext] != 12 {
+		t.Fatalf("updated %s should advertise 12, got %d (map=%v)", synthBucketFlashNext, buckets2[synthBucketFlashNext], buckets2)
 	}
 	if fam2["anthropic"] != 0 || fam2["google"] != 12 {
 		t.Fatalf("stale cluster keys inflated famPct: got %v, want anthropic=0 google=12", fam2)
@@ -1394,7 +1395,7 @@ func TestComlinkSpawnWorktree_SkipsUnusedLocalWorktreeButCreatesOnLocalFallback(
 		CallerConvID: "conv-coord-wt",
 		Name:         "w-remote",
 		Role:         RoleWorker,
-		Model:        "hydrogen-high",
+		Model:        "pro",
 		Transport:    TransportComlink,
 		ComlinkPeer:  "peer-heavy-1",
 		Workspace:    WorkspaceWorktree,
@@ -1426,7 +1427,7 @@ func TestComlinkSpawnWorktree_SkipsUnusedLocalWorktreeButCreatesOnLocalFallback(
 		CallerConvID:    "conv-coord-wt",
 		Name:            "w-local-fb",
 		Role:            RoleWorker,
-		Model:           "hydrogen-high",
+		Model:           "pro",
 		Transport:       TransportAuto,
 		PlacementPolicy: PlacementPolicyPreferMesh,
 		Workspace:       WorkspaceWorktree,

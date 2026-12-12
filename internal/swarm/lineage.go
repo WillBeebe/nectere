@@ -1325,7 +1325,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	if err != nil || !poolLS.active.Load() || poolLS.treeTracker == nil {
 		return
 	}
-	modelAlias := "hydrogen-high"
+	modelAlias := nonEmpty(ModelForCostTier(CostTierComplex), "pro")
 	if family == "anthropic" {
 		modelAlias = "opus-high"
 	}
@@ -2007,7 +2007,7 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 		autoEscalate = true
 	}
 	if autoEscalate && len(escalationLadder) == 0 {
-		escalationLadder = slices.Clone(DefaultEscalationLadder)
+		escalationLadder = ActiveEscalationLadder()
 	}
 	maxAutoRework := req.MaxAutoRework
 	if req.AutoSettle && maxAutoRework <= 0 {

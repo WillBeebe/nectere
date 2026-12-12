@@ -99,8 +99,8 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t, withTiming(15*time.Millisecond, 10*time.Millisecond))
 	catNow := time.Now()
-	cat := makeFullCascadeTestCatalog(catNow)
-	setBucketQuota(cat, BucketGeminiFlash, 95.0, catNow.Add(10*time.Hour))
+	cat := makePublicDefaultTestCatalog(catNow)
+	setBucketQuota(cat, "google-flash", 95.0, catNow.Add(10*time.Hour))
 	h.ls.setModels(cat)
 
 	f := h.initSwarm("coord-xfam", "Cross-Family & Auto-Tier Test",
@@ -128,9 +128,10 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 	for _, tc := range []struct{ n, fam string }{{"v1", "anthropic"}, {"v2", "google"}, {"v3", "anthropic"}, {"v4", "google"}} {
 		wantEq(t, st.Members[tc.n].ModelFamily, tc.fam, tc.n+" family")
 	}
+	stdAlias := ModelForCostTier(CostTierStandard)
 	loads := map[string]int{}
 	for i := 1; i <= 6; i++ {
-		wantEq(t, st.Members[fmt.Sprintf("w%d", i)].ModelRequested, "flash-next", "wide worker")
+		wantEq(t, st.Members[fmt.Sprintf("w%d", i)].ModelRequested, stdAlias, "wide worker")
 		wits := st.Tasks[fmt.Sprintf("t%d", i)].RequiredWitnesses
 		wantEq(t, len(wits), 2, "2 witnesses")
 		fams := map[string]bool{}
@@ -150,7 +151,7 @@ func TestCrossFamilyWitnessSelectionAndAutoModelTiering(t *testing.T) {
 	})
 	noErr(t, err, "SpawnMemberBatch")
 	for _, m := range narrow {
-		wantEq(t, m.ModelRequested, "flash-next", "narrow worker "+m.Name)
+		wantEq(t, m.ModelRequested, stdAlias, "narrow worker "+m.Name)
 	}
 }
 

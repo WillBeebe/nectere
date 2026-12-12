@@ -51,12 +51,12 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 		return f.spawn(name, role, model, func(r *SpawnMemberRequest) { r.StartParked = role == RoleVerifier })
 	}
 	healer := spawn("healer-1", RoleHealer, "")
-	w1 := spawn("w1", RoleWorker, "neon-high")
-	planner := spawn("plan-1", RolePlanner, "hydrogen-high")
+	w1 := spawn("w1", RoleWorker, "pro")
+	planner := spawn("plan-1", RolePlanner, "pro")
 	vAnth1 := spawn("ver-anth-1", RoleVerifier, "opus-high")
 	vAnth2 := spawn("ver-anth-2", RoleVerifier, "opus-high")
-	vGoog1 := spawn("ver-goog-1", RoleVerifier, "hydrogen-high")
-	vGoog2 := spawn("ver-goog-2", RoleVerifier, "hydrogen-high")
+	vGoog1 := spawn("ver-goog-1", RoleVerifier, "pro")
+	vGoog2 := spawn("ver-goog-2", RoleVerifier, "pro")
 	vFallback := spawn("ver-fallback", RoleVerifier, "opus-high")
 	vForked := spawn("ver-forked", RoleVerifier, "opus-high")
 
@@ -201,8 +201,8 @@ func TestHealer_SwapStalledWitness_RefusesWhenDissentRecorded(t *testing.T) {
 	healer := f.spawn("h1", RoleHealer, "")
 	w1 := f.spawn("w1", RoleWorker, "")
 	v1 := f.spawn("v1", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) { r.StartParked = true })
-	v2 := f.spawn("v2", RoleVerifier, "hydrogen-high", func(r *SpawnMemberRequest) { r.StartParked = true })
-	v3 := f.spawn("v3", RoleVerifier, "hydrogen-high", func(r *SpawnMemberRequest) { r.StartParked = true })
+	v2 := f.spawn("v2", RoleVerifier, "pro", func(r *SpawnMemberRequest) { r.StartParked = true })
+	v3 := f.spawn("v3", RoleVerifier, "pro", func(r *SpawnMemberRequest) { r.StartParked = true })
 
 	f.task("t_dissent", "Explicit block policy task", func(r *CreateTaskRequest) {
 		r.Witnesses = []string{v1.Name, v2.Name}

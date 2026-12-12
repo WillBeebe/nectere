@@ -19,7 +19,7 @@ func TestSwarm_BlockFastEarlyAutoEscalateWithoutWaitingForSiblingWitness(t *test
 
 	f.spawn("w1", RoleWorker, "flash-lite")
 	f.spawn("v1", RoleVerifier, "opus-high")
-	f.spawn("v2", RoleVerifier, "hydrogen-high")
+	f.spawn("v2", RoleVerifier, "pro")
 	f.task("dual_task", "Dual-witness critical task", func(r *CreateTaskRequest) {
 		r.Witnesses = []string{"v1", "v2"}
 	})
@@ -28,14 +28,15 @@ func TestSwarm_BlockFastEarlyAutoEscalateWithoutWaitingForSiblingWitness(t *test
 	})
 	wantEq(t, claimed.DissentPolicy, "block_fast", "block_fast upgrade")
 
-	// Gen 1: only v1 dissents (v2 never reviews gen 1) -> immediate gen 2 + escalation to flash-next.
+	// Gen 1: only v1 dissents (v2 never reviews gen 1) -> immediate gen 2 + escalation to standard flash.
 	f.report("w1", "dual_task", "buggy gen1 output")
 	rev := f.review("v1", "dual_task", true, "Found critical defect on line 1")
 	wantTrue(t, rev.Generation == 2 && rev.Status == TaskStatusActive,
 		"expected immediate auto-reclaim to gen 2 active without waiting for v2, got gen=%d status=%s", rev.Generation, rev.Status)
 	w1 := f.state().Members["w1"]
-	wantTrue(t, w1.EscalationRung == 1 && w1.ModelRequested == "flash-next",
-		"expected w1 escalated to rung 1 / flash-next, got rung=%d model=%s", w1.EscalationRung, w1.ModelRequested)
+	wantStd := ModelForCostTier(CostTierStandard)
+	wantTrue(t, w1.EscalationRung == 1 && w1.ModelRequested == wantStd,
+		"expected w1 escalated to rung 1 / %s, got rung=%d model=%s", wantStd, w1.EscalationRung, w1.ModelRequested)
 
 	// Gen 2: accept must still require BOTH v1 and v2.
 	f.report("w1", "dual_task", "fixed gen2 output")
@@ -58,7 +59,7 @@ func TestSwarm_UpfrontPlannedDependencies10Layer85TasksSingleRevision(t *testing
 		func(r *InitSwarmRequest) { r.AutoSettle = true })
 
 	f.spawn("w1", RoleWorker, "flash-lite")
-	f.spawn("v1", RoleVerifier, "hydrogen-high")
+	f.spawn("v1", RoleVerifier, "pro")
 
 	widths := []int{16, 14, 12, 10, 8, 7, 6, 5, 4, 3}
 	var reqs []CreateTaskRequest

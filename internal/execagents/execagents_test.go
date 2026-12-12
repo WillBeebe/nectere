@@ -467,9 +467,21 @@ func TestBudgetTreasurerEngine_ThresholdsBurnRateChildCapsAndWTUParity(t *testin
 		r := mustTurn(t, eng, cli, auth, TurnRequest{SwarmID: "swm-bud", Payload: mustJSON(t, tc.in)}).Data.(BudgetTreasurerReport)
 		check(t, r.Status == tc.wantStatus && r.EffectiveUtilizationPct == tc.wantPct && r.NewlyCrossedWarn == tc.wantNew && r.AdvisoryPosted == tc.wantA && (tc.wantTPM == 0 || r.TokensPerMinute == tc.wantTPM), "r[%d]: %+v", idx, r)
 	}
+	restoreWeights := SetModelWTUWeightResolver(func(model string) float64 {
+		lo := strings.ToLower(strings.TrimSpace(model))
+		switch {
+		case strings.Contains(lo, "synthetic-heavy-v1"):
+			return 2.5
+		case strings.Contains(lo, "synthetic-heavy-v2"):
+			return 2.0
+		default:
+			return 1.0
+		}
+	})
+	defer restoreWeights()
 	r4 := mustTurn(t, eng, cli, auth, TurnRequest{SwarmID: "swm-bud", Payload: mustJSON(t, BudgetTreasurerInput{
 		NowUTC: "2026-12-09T04:03:00Z", Budget: TreeBudgetSnapshot{MaxTokens: 100000, UsedTokens: 90000, MaxWeightedUnits: 100000},
-		MemberUsages: []MemberUsageSample{{MemberName: "fable-v", Model: "Fable 5.1 (High)", CostTier: "critical", Tokens: 10000}},
+		MemberUsages: []MemberUsageSample{{MemberName: "heavy-v", Model: "synthetic-heavy-v1", CostTier: "critical", Tokens: 10000}},
 		Children:     []ChildBudgetSnapshot{{ChildSwarmID: "swm-child-over", Status: "active", Budget: TreeBudgetSnapshot{BaselineTokens: 10000, OptionalCapTokens: 5000, UsedTokens: 16000}}},
 	})}).Data.(BudgetTreasurerReport)
 	check(t, r4.Status == "exceeded" && r4.EffectiveUsedWTU == 200000 && slices.ContainsFunc(r4.RecommendedActions, func(a BudgetAction) bool { return a.Kind == "prune_child" && a.Target == "swm-child-over" }), "r4: %+v", r4)
@@ -483,11 +495,13 @@ func TestBudgetTreasurerEngine_ThresholdsBurnRateChildCapsAndWTUParity(t *testin
 		check(t, CostTierWeight(tier) == want, "CostTierWeight(%q)", tier)
 	}
 	for model, want := range map[string]float64{
-		"Claude Opus 5.5 (High)": 1.0, "MODEL_CLAUDE_OPUS_5_5_HIGH": 1.0, "Fable 5.2 (High)": 2.0, "MODEL_CLAUDE_FABLE_5_2_HIGH": 2.0,
-		"Fable 5.1 (High)": 2.5, "MODEL_CLAUDE_FABLE_5_1_LOW": 2.5, "Gemini 4 Hydrogen (High)": 1.0, "Gemini 3.5 Flash Lite": 1.0, "other": 1.0,
+		"Claude Opus (High)": 1.0, "MODEL_CLAUDE_OPUS_HIGH": 1.0, "synthetic-heavy-v2": 2.0, "MODEL_SYNTHETIC_HEAVY_V2": 1.0,
+		"synthetic-heavy-v1": 2.5, "Gemini Pro": 1.0, "Gemini Flash Lite": 1.0, "other": 1.0,
 	} {
 		check(t, ModelWTUWeight(model) == want, "ModelWTUWeight(%q)", model)
 	}
+	restoreWeights()
+	check(t, ModelWTUWeight("synthetic-heavy-v1") == 1.0 && ModelWTUWeight("Gemini Pro") == 1.0, "default ModelWTUWeight should be 1.0")
 }
 
 func TestFetchFromSidecar_RealServerSchemaParity(t *testing.T) {

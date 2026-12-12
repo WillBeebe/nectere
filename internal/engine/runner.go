@@ -1629,8 +1629,8 @@ func nexumSwarmDirective(pipelineName, nodeID, goal string) string {
 Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_nectere`"+` MCP server tools (`+"`nex_*`"+`). Do NOT call Antigravity's built-in `+"`swarm`"+` tool.
 1. Initialize the Nexum Swarm via `+"`nex_swarm_init`"+` (`+"`title`"+`=%q, `+"`goal_purpose`"+`=%q, `+"`permission_policy: \"yolo\"`"+`, `+"`auto_settle: true`"+`, `+"`auto_dispatch: true`"+`, `+"`auto_escalate: true`"+`, `+"`annealing_mode: \"balanced\"`"+`, `+"`auto_depth_decay: true`"+`, `+"`default_witness_strategy: \"cross_family\"`"+`, `+"`default_witness_count: 2`"+`).
 2. Batch-declare the task DAG in one `+"`nex_task_create(tasks=[...])`"+` call following the 4-stage tapered pattern (Warm Recon -> Crystallize -> Execute -> Cross-Family Verify; using `+"`depends_on`"+`, `+"`owned_paths`"+` for shared-filesystem safety, `+"`cost_tier`"+` in `+"`trivial|standard|complex|critical`"+` — carve out fast recon, inventory, extraction, summary, and mechanical shards as `+"`cost_tier=\"trivial\"`"+`, optional explicit `+"`witnesses`"+`, and `+"`acceptance_criteria`"+`).
-3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash-next`"+` for trivial/standard/complex/general or `+"`pro-next`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
-   - Next-First call-metered routing & cost-optimal ladder (`+"`flash-lite -> flash-next -> hydrogen-high -> pro-next`"+`, draining call-metered `+"`pro-next`"+` (`+"`M260`"+`, 5k) and `+"`flash-next`"+` (`+"`M381`"+`, 20k) first while pacing secondary `+"`hydrogen-*`"+` (20k) and WTU `+"`neon-*`"+` (50M WTU) with a `+"`~10%%`"+` residual lead margin via `+"`DefaultNextLeadMarginPct = 10.0`"+` across the full 20h TTR horizon): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to Electron/Gluon when exposed; spills to `+"`flash-next`"+` at `+"`<= 5%%`"+`), `+"`standard`"+` / untagged -> `+"`flash-next`"+` (`+"`M381`"+`; Op A spillover: `+"`hydrogen-medium`"+`), `+"`complex`"+` -> call-metered `+"`pro-next`"+` (`+"`M260`"+`, narrow <6) or `+"`flash-next`"+` (`+"`M381`"+`, wide >=6, annealing down to `+"`flash-next`"+`), reserving WTU-metered `+"`neon-high`"+`/`+"`neon-xhigh`"+` for explicit pins or deep secondary pacing via WTU soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash-next`"+` / `+"`pro-next`"+` / `+"`hydrogen-xhigh`"+` `+"`M674`"+`), `+"`critical`"+` -> `+"`pro-next`"+` (`+"`M260`"+`, offloading to `+"`flash-next`"+` / `+"`hydrogen-xhigh`"+` only when `+"`pro-next <= 10%%`"+`, reserving `+"`pro-orchestrator`"+` `+"`M415`"+` for Op C/D fallback). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-next`"+` / `+"`pro-orchestrator`"+`.
+3. Spawn tier-matched independent cross-family read-only verifiers FIRST (`+"`role: \"verifier\"`"+`, `+"`start_parked: true`"+`: Anthropic `+"`opus-low`"+` for trivial/standard, `+"`opus-medium`"+` for complex, `+"`opus-high`"+` for critical; paired with Google `+"`flash`"+` for trivial/standard/complex/general or `+"`pro-max`"+` for critical) and scoped `+"`role: \"worker\"`"+` teammates via `+"`nex_worker_spawn`"+` (use `+"`workspace: \"worktree\"`"+` when multiple workers edit overlapping files in a git repo, or `+"`owned_paths`"+` on `+"`workspace: \"inherit\"`"+` when edits are disjoint).
+   - Quota-aware routing & cost-optimal ladder (`+"`flash-lite -> flash -> pro -> pro-max`"+`, pacing primary call-metered buckets first with a `+"`~10%%`"+` residual lead margin via `+"`DefaultNextLeadMarginPct = 10.0`"+` across the full 20h TTR horizon): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to next-gen Flash Lite when exposed; spills to `+"`flash`"+` at `+"`<= 5%%`"+`), `+"`standard`"+` / untagged -> `+"`flash`"+` (Op A spillover: `+"`pro`"+`), `+"`complex`"+` -> `+"`pro`"+` (narrow <6) or `+"`flash`"+` (wide >=6, annealing down to `+"`flash`"+`), reserving WTU-metered tiers for explicit pins or soft-offload (`+"`<= 45%%`"+` / `+"`>= 80k`"+` ctx -> `+"`flash`"+` / `+"`pro`"+`), `+"`critical`"+` -> `+"`pro-max`"+` (offloading to `+"`pro`"+` / `+"`flash`"+` when primary quota `+"`<= 10%%`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-max`"+`.
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
 5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
@@ -2220,21 +2220,10 @@ func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *s
 		return false
 	}
 	isFlashBucket := func(bid string) bool {
-		return strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlash) ||
-			strings.EqualFold(strings.TrimSpace(bid), swarm.BucketGeminiFlashNext)
-	}
-	if enum, _, _, _, ok := swarm.CanonicalModelSpec(q); ok {
-		switch strings.ToUpper(enum) {
-		case "MODEL_GEMINI_FLASH_NEXT",
-			"MODEL_GEMINI_4_HYDROGEN_LOW",
-			"MODEL_GEMINI_4_HYDROGEN_MEDIUM",
-			"MODEL_GEMINI_4_HYDROGEN_HIGH",
-			"MODEL_GEMINI_4_HYDROGEN_XHIGH":
-			return true
-		}
-		if bc != nil && isFlashBucket(bc.BucketForModel(enum, "")) {
-			return true
-		}
+		b := strings.TrimSpace(bid)
+		return strings.EqualFold(b, swarm.BucketGeminiFlash) ||
+			strings.EqualFold(b, swarm.BucketGeminiFlashNext) ||
+			strings.EqualFold(b, "google-flash")
 	}
 	var buckets map[string]swarm.BucketMeta
 	ensureBuckets := func() map[string]swarm.BucketMeta {
@@ -2242,6 +2231,18 @@ func isFlashTrustModelQuery(requested string, models []lsclient.ModelInfo, bc *s
 			buckets = swarm.ResolveVirtualBuckets(models)
 		}
 		return buckets
+	}
+	if enum, label, _, _, ok := swarm.CanonicalModelSpec(q); ok {
+		switch strings.ToUpper(enum) {
+		case "MODEL_GEMINI_FLASH", "MODEL_GEMINI_FLASH_NEXT":
+			return true
+		}
+		if bc != nil && isFlashBucket(bc.BucketForModel(enum, label)) {
+			return true
+		}
+		if meta, ok := ensureBuckets()[strings.TrimSpace(enum)]; ok && isFlashBucket(meta.BucketID) {
+			return true
+		}
 	}
 	checkModel := func(mdl lsclient.ModelInfo) bool {
 		if isFlashBucket(mdl.BucketID) {
@@ -2293,11 +2294,14 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && strings.EqualFold(meta.Family, "anthropic") {
 			return true
 		}
-		switch swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q) {
-		case "opus-5.5", "fable-5.2", "fable-5.1":
+		if _, _, fam, _, ok := swarm.CanonicalModelSpec(mdl.ModelEnum); ok && strings.EqualFold(fam, "anthropic") {
 			return true
 		}
-		return false
+		cp := strings.ToLower(swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q))
+		return strings.Contains(cp, "opus") ||
+			strings.Contains(cp, "sonnet") ||
+			strings.Contains(cp, "claude") ||
+			strings.Contains(cp, "haiku")
 	}
 	for _, mdl := range models {
 		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {
@@ -2317,13 +2321,12 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 			return checkModel(mdl)
 		}
 	}
-	switch swarm.InferModelCheckpoint("", "", q) {
-	case "opus-5.5", "fable-5.2", "fable-5.1":
+	cp := strings.ToLower(swarm.InferModelCheckpoint("", "", q))
+	if strings.Contains(cp, "opus") || strings.Contains(cp, "sonnet") || strings.Contains(cp, "claude") || strings.Contains(cp, "haiku") {
 		return true
 	}
 	return strings.Contains(qLow, "claude") ||
 		strings.Contains(qLow, "opus") ||
-		strings.Contains(qLow, "fable") ||
 		strings.Contains(qLow, "sonnet") ||
 		strings.Contains(qLow, "haiku")
 }
@@ -2391,7 +2394,7 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 		if swarm.UsesVerifierReserve(quotaClass, role) {
 			return "opus-high"
 		}
-		return "flash-next"
+		return "flash"
 	}
 
 	bc, cong := m.cascadeControllers()

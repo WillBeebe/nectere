@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1938,9 +1939,9 @@ func resolveInboundModel(ctx context.Context, ls lsclient.API, op remoteOpMessag
 				}
 			}
 		}
-		defaultAlias := "neon-high"
+		defaultAlias := "pro"
 		if isVerifier {
-			defaultAlias = "hydrogen-high"
+			defaultAlias = "flash"
 		}
 		if res, err := ls.ResolveModel(ctx, defaultAlias); err == nil && (strings.TrimSpace(res.Enum) != "" || strings.TrimSpace(res.Label) != "") {
 			return res
@@ -1962,19 +1963,19 @@ func inferInboundProviderFamily(label, enum, requested string) string {
 	switch {
 	case strings.Contains(joined, "claude") ||
 		strings.Contains(joined, "opus") ||
-		strings.Contains(joined, "fable") ||
 		strings.Contains(joined, "sonnet") ||
 		strings.Contains(joined, "haiku"):
 		return "anthropic"
 	case strings.Contains(joined, "gemini") ||
-		strings.Contains(joined, "electron") ||
-		strings.Contains(joined, "neon") ||
-		strings.Contains(joined, "hydrogen") ||
 		strings.Contains(joined, "flash") ||
-		strings.Contains(joined, "carbon") ||
+		strings.Contains(joined, "pro-max") ||
+		strings.Contains(joined, "pro max") ||
+		strings.Contains(joined, "pro-high") ||
+		strings.Contains(joined, "pro high") ||
 		strings.Contains(joined, "pro-next") ||
 		strings.Contains(joined, "pro next") ||
-		strings.Contains(joined, "pro-orchestrator"):
+		strings.Contains(joined, "pro-orchestrator") ||
+		slices.Contains(strings.Fields(joined), "pro"):
 		return "google"
 	case strings.Contains(joined, "openai") ||
 		strings.Contains(joined, "gpt") ||

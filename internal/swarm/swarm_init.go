@@ -210,7 +210,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		autoEscalate = true
 	}
 	if autoEscalate && len(escalationLadder) == 0 {
-		escalationLadder = slices.Clone(DefaultEscalationLadder)
+		escalationLadder = ActiveEscalationLadder()
 	}
 	maxAutoRework := req.MaxAutoRework
 	if req.AutoSettle && maxAutoRework <= 0 {

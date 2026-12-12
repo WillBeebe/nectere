@@ -231,13 +231,13 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if len(bodyStr) == 0 || len(bodyStr) > 23500 {
 		t.Fatalf("codex SKILL.md body length %d out of bounds", len(bodyStr))
 	}
-	for _, forbidden := range []string{"sidecar://", "(references/", "(../../docs/", "AuxPane", "MODEL_PLACEHOLDER_"} {
+	for _, forbidden := range []string{"sidecar://", "(references/", "(../../docs/", "AuxPane", "nectere_nectere"} {
 		if strings.Contains(string(skillRaw), forbidden) {
-			t.Fatalf("codex SKILL.md must not contain Jetski-only or broken link %q", forbidden)
+			t.Fatalf("codex SKILL.md must not contain host-only or broken link %q", forbidden)
 		}
 	}
-	if leaks := findJetskiLeaks(string(skillRaw)); len(leaks) > 0 {
-		t.Fatalf("codex SKILL.md leaked Jetski tool/model references: %v", leaks)
+	if leaks := findHostLeaks(string(skillRaw)); len(leaks) > 0 {
+		t.Fatalf("codex SKILL.md leaked host tool/model references: %v", leaks)
 	}
 }
 
@@ -355,8 +355,8 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 		if !validSandboxes[kv["sandbox_mode"]] {
 			t.Fatalf("%s invalid sandbox_mode=%q", path, kv["sandbox_mode"])
 		}
-		if leaks := findJetskiLeaks(kv["description"] + "\n" + kv["developer_instructions"]); len(leaks) > 0 {
-			t.Fatalf("%s leaked Jetski tool/model references: %v", path, leaks)
+		if leaks := findHostLeaks(kv["description"] + "\n" + kv["developer_instructions"]); len(leaks) > 0 {
+			t.Fatalf("%s leaked host tool/model references: %v", path, leaks)
 		}
 		parsed[slug] = kv
 	}
@@ -433,18 +433,16 @@ func TestConcurrentGenerateRace(t *testing.T) {
 	}
 }
 
-var jetskiLeakPattern = regexp.MustCompile(strings.Join([]string{
-	`\bMODEL_PLACEHOLDER_\w+`,
-	`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`,
-	`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`,
+var hostLeakPattern = regexp.MustCompile(strings.Join([]string{
+	`\b(?:flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|google-flash-lite|google-flash|google-pro)\b`,
 	`\b(?:read_file|write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|search_web|skill_search|send_message|invoke_subagent|define_subagent|manage_subagents|ask_question|update_focus|update_steps|manage_task|call_mcp_tool|swarm_manage)\b`,
-	`jetski[-_]nectere`,
-	`\.gemini/jetski`,
+	`nectere_nectere`,
+	`\.gemini/antigravity`,
 	`sidecar://`,
 }, `|`))
 
-func findJetskiLeaks(text string) []string {
-	matches := jetskiLeakPattern.FindAllString(text, -1)
+func findHostLeaks(text string) []string {
+	matches := hostLeakPattern.FindAllString(text, -1)
 	if len(matches) == 0 {
 		return nil
 	}

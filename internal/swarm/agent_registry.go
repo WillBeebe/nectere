@@ -535,21 +535,36 @@ func InferQuotaClassForAgent(d AgentDescriptor) string {
 	if d.CommandSpec != nil && d.CommandSpec.EffectiveCommand() != "" {
 		return QuotaClassZeroToken
 	}
+	modelTrim := strings.TrimSpace(d.Model)
 	if d.DefaultRole == RoleVerifier {
-		if strings.EqualFold(d.Model, "MODEL_GEMINI_FLASH_LITE") {
+		if modelTrim != "" && InferModelCostRank(modelTrim, modelTrim, modelTrim) == 1 {
 			return QuotaClassTrivial
 		}
 		return QuotaClassVerifier
 	}
-	switch strings.ToUpper(strings.TrimSpace(d.Model)) {
-	case "MODEL_GEMINI_FLASH_LITE":
-		return QuotaClassTrivial
-	case "MODEL_GEMINI_4_HYDROGEN_MEDIUM", "MODEL_GEMINI_FLASH_NEXT", "MODEL_GEMINI_4_HYDROGEN_LOW", "MODEL_GEMINI_4_NEON_LOW":
-		return QuotaClassStandard
-	case "MODEL_GEMINI_PRO_NEXT", "MODEL_GEMINI_PRO_ORCHESTRATOR", "MODEL_GEMINI_4_NEON_XHIGH":
-		return QuotaClassCritical
-	case "MODEL_GEMINI_4_HYDROGEN_XHIGH", "MODEL_GEMINI_4_HYDROGEN_HIGH", "MODEL_GEMINI_4_NEON_HIGH", "MODEL_GEMINI_4_NEON_MEDIUM":
-		return QuotaClassComplex
+	if modelTrim != "" {
+		if _, _, _, rank, ok := CanonicalModelSpec(modelTrim); ok {
+			switch rank {
+			case 1:
+				return QuotaClassTrivial
+			case 2:
+				return QuotaClassStandard
+			case 3:
+				return QuotaClassComplex
+			case 4:
+				return QuotaClassCritical
+			}
+		}
+		switch strings.ToUpper(modelTrim) {
+		case "MODEL_GEMINI_FLASH_LITE":
+			return QuotaClassTrivial
+		case "MODEL_GEMINI_FLASH", "MODEL_GEMINI_FLASH_NEXT":
+			return QuotaClassStandard
+		case "MODEL_GEMINI_PRO", "MODEL_GEMINI_PRO_HIGH":
+			return QuotaClassComplex
+		case "MODEL_GEMINI_PRO_MAX", "MODEL_GEMINI_PRO_NEXT", "MODEL_GEMINI_PRO_ORCHESTRATOR":
+			return QuotaClassCritical
+		}
 	}
 	switch d.DefaultRole {
 	case RoleBroker, RoleHealer, RoleOperator, RoleActuator:

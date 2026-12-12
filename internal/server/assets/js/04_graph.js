@@ -789,15 +789,6 @@
       { rFrac: 0.365, count: 3, tiltX: 0.90, tiltZ: -0.52,               speed: 1.75,  prec: 0.14,  lum: 1.0, outer: true },
       { rFrac: 0.365, count: 3, tiltX: 0.90, tiltZ: -0.52 + Math.PI / 2, speed: -1.75, prec: -0.14, lum: 1.0, outer: true },
     ],
-    electron: [
-      { rFrac: 0.24, count: 1, tiltX: 1.06, tiltZ: 0.65,  speed: -2.4, prec: -0.20, lum: 0.55, outer: false },
-      { rFrac: 0.35, count: 1, tiltX: 0.96, tiltZ: -0.50, speed: 3.4,  prec: 0.24,  lum: 1.0,  outer: true },
-    ],
-    gluon: [
-      { rFrac: 0.34, count: 1, tiltX: 0.94, tiltZ: 0,                  speed: 2.6,  prec: 0.16,  lum: 1.0,  outer: true },
-      { rFrac: 0.34, count: 1, tiltX: 0.94, tiltZ: Math.PI / 3,        speed: -2.6, prec: -0.16, lum: 0.92, outer: false },
-      { rFrac: 0.34, count: 1, tiltX: 0.94, tiltZ: (2 * Math.PI) / 3,  speed: 2.6,  prec: 0.16,  lum: 1.0,  outer: true },
-    ],
   };
 
   function buildGyroPlanes(shells) {
@@ -1415,14 +1406,6 @@
         fill: 'none', 'stroke-width': 1.65, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', style: VEC_STYLE,
       }));
     };
-    const particleSym = (ex, ey, gx) => {
-      if (badge.key !== 'electron') return drawSym('g', gx, 15.8);
-      drawSym('e', ex, ey);
-      add('line', {
-        class: `${pfx}orbit`, x1: 14.2, y1: 8.8, x2: 18.0, y2: 8.8,
-        'stroke-width': 1.6, 'stroke-linecap': 'round', style: VEC_STYLE,
-      });
-    };
     let [rawW, rawH] = [24, 24];
     const isPhys = badge.pack === 'physics';
     const kind = (opts.pillMode || badge.kind === 'pill') ? 'pill' : badge.kind;
@@ -1467,11 +1450,6 @@
         }));
         add('path', { class: `${pfx}glyph`, d: boltPath(10.6, 3.6, 10.2, 14.8) });
       }
-    } else if (kind === 'particle') {
-      add('circle', { class: `${pfx}bg`, cx: 12, cy: 12, r: 10.8 });
-      if (isPhys) ell(9.5, 4.0, -28);
-      else add('circle', { class: `${pfx}sheen`, cx: 12, cy: 12, r: 9.0, opacity: 0.24 });
-      particleSym(isPhys ? 10.4 : 10.2, isPhys ? 16.2 : 16.4, 12);
     } else if (kind === '3p') {
       if (isPhys) {
         add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });

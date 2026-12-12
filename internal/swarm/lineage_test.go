@@ -247,7 +247,7 @@ func TestInheritedVerifierNotKilledOnChildFinish(t *testing.T) {
 	h := newFastHarness(t, withFed())
 	s0 := h.initSwarm("conv-detach-root", "Detach Root", "Detach test")
 	va := s0.spawn("ver-local", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) { r.StartParked = true })
-	vr := s0.spawn("ver-remote", RoleVerifier, "hydrogen-high", func(r *SpawnMemberRequest) {
+	vr := s0.spawn("ver-remote", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
 		r.Transport = TransportComlink
 		r.ComlinkPeer = "peer-1"
 		r.StartParked = true
@@ -324,7 +324,8 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 		resolveAutoModelWithLatency(RoleVerifier, 4, 1, 3, "", h.mgr.LatencyTracker()),
 		resolveAutoModelWithLatency(RoleVerifier, 4, 2, 3, "", h.mgr.LatencyTracker()),
 	}
-	wantTrue(t, models[0] == "opus-high" && models[1] == "opus-high" && models[2] == "flash-next", "2:1 ratio=%v", models)
+	wantStdGoogle := ModelForCostTier(CostTierStandard)
+	wantTrue(t, models[0] == "opus-high" && models[1] == "opus-high" && models[2] == wantStdGoogle, "2:1 ratio=%v (want google=%q)", models, wantStdGoogle)
 
 	ls1.mu.Lock()
 	mutateMemberForTest(ls1, va.Name, func(member *MemberRecord) { member.ReviewsCompleted = VerifierRotationThreshold - 1 })
@@ -338,8 +339,8 @@ func TestLazyVerifierPoolAndAutoScale(t *testing.T) {
 		"NeedsRotation=%+v", s1Snap.Members[va.Name])
 
 	h.mgr.QuotaController().UpdateFromModels([]lsclient.ModelInfo{
-		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
-		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 90.0},
+		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: 90.0},
 	})
 	ls0 := s0.live()
 	ls0.treeTracker.AdjustPoolVerifierInFlight(s0.id, va.Name, 6)
@@ -818,9 +819,9 @@ func TestLocalActiveCapSeparateFromTreeCap(t *testing.T) {
 		r.Recursion = &RecursionPolicy{MaxTreeMembers: 100, MaxConcurrentActive: 100}
 	})
 	s0.spawnDualVerifiers()
-	s0.spawn("w1", RoleWorker, "hydrogen-high")
-	s0.spawn("w2", RoleWorker, "hydrogen-high")
-	w3 := s0.spawn("w3", RoleWorker, "hydrogen-high", parked)
+	s0.spawn("w1", RoleWorker, "pro")
+	s0.spawn("w2", RoleWorker, "pro")
+	w3 := s0.spawn("w3", RoleWorker, "pro", parked)
 	s0.spawn("w-comlink", RoleWorker, "", func(r *SpawnMemberRequest) {
 		r.Transport = TransportComlink
 		r.ComlinkPeer = "peer-cap"
@@ -837,8 +838,8 @@ func TestLocalActiveCapSeparateFromTreeCap(t *testing.T) {
 	s0.claim("t4", "w-comlink")
 
 	frozenModels := []lsclient.ModelInfo{
-		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
-		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 95.0},
+		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: 1.0, Disabled: true},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: 95.0},
 	}
 	h.ls.setModels(frozenModels)
 	h.mgr.QuotaController().UpdateFromModels(frozenModels)

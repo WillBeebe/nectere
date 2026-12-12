@@ -53,7 +53,7 @@ func TestMultiTreeFederationAnnounceCap200Swarms(t *testing.T) {
 		})
 	}
 	raw, err := fitWorkspaceAnnounceFrame(swarm.RemoteWorkspaceAnnounce{
-		HostLabel:       "cloudtop-1",
+		HostLabel:       "workstation-1",
 		RepoFingerprint: "79c9b2bdbeab425ae217db91",
 		Branch:          "main",
 		Sessions:        sessions,

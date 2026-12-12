@@ -40,6 +40,25 @@ func registerForTest(t *testing.T, host string, fn Factory) {
 	})
 }
 
+func registerAliasForTest(t *testing.T, alias, canonical string) {
+	t.Helper()
+	key := strings.ToLower(strings.TrimSpace(alias))
+	registryMu.Lock()
+	prev, hadPrev := aliases[key]
+	registryMu.Unlock()
+
+	RegisterAlias(alias, canonical)
+	t.Cleanup(func() {
+		registryMu.Lock()
+		if hadPrev {
+			aliases[key] = prev
+		} else {
+			delete(aliases, key)
+		}
+		registryMu.Unlock()
+	})
+}
+
 func clearHostEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
@@ -67,9 +86,9 @@ func TestNormalizeHost(t *testing.T) {
 		"  ":            HostAuto,
 		"AUTO":          HostAuto,
 		"default":       HostAuto,
-		"jetski":        HostJetski,
-		" Antigravity ": HostJetski,
-		"AGY":           HostJetski,
+		"antigravity":   HostAntigravity,
+		" Antigravity ": HostAntigravity,
+		"AGY":           HostAntigravity,
 		"codex":         HostCodex,
 		"OpenAI-Codex":  HostCodex,
 		" CustomHost ":  "customhost",
@@ -84,14 +103,98 @@ func TestNormalizeHost(t *testing.T) {
 	}
 }
 
+func TestRegisterAlias_NormalizeResolveOpenAndGuards(t *testing.T) {
+	clearHostEnv(t)
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	assertPanics("empty alias", func() { RegisterAlias("", HostAntigravity) })
+	assertPanics("auto alias", func() { RegisterAlias(HostAuto, HostAntigravity) })
+	assertPanics("default alias", func() { RegisterAlias("default", HostAntigravity) })
+	assertPanics("empty canonical", func() { RegisterAlias("overlay-empty", "") })
+	assertPanics("auto canonical", func() { RegisterAlias("overlay-auto", HostAuto) })
+	assertPanics("default canonical", func() { RegisterAlias("overlay-def", "default") })
+	assertPanics("rebind builtin", func() { RegisterAlias(HostAntigravity, HostCodex) })
+
+	// Idempotent built-in alias re-registration is allowed without panicking.
+	RegisterAlias("agy", HostAntigravity)
+
+	// Custom overlay alias resolves via NormalizeHost, ResolveHost, NECTERE_HOST, and Open.
+	registerAliasForTest(t, " Private-Host ", HostAntigravity)
+	registerAliasForTest(t, "overlay-short", "agy")
+	registerAliasForTest(t, "chained-a", "chained-b")
+	registerAliasForTest(t, "chained-b", HostCodex)
+
+	if got := NormalizeHost("PRIVATE-HOST"); got != HostAntigravity {
+		t.Fatalf("NormalizeHost(PRIVATE-HOST) = %q, want %q", got, HostAntigravity)
+	}
+	if got := NormalizeHost("overlay-short"); got != HostAntigravity {
+		t.Fatalf("NormalizeHost(overlay-short) = %q, want %q", got, HostAntigravity)
+	}
+	if got := NormalizeHost("chained-a"); got != HostCodex {
+		t.Fatalf("NormalizeHost(chained-a) = %q, want %q", got, HostCodex)
+	}
+	if got := ResolveHost("private-host"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(private-host) = %q, want %q", got, HostAntigravity)
+	}
+	t.Setenv(EnvHost, "chained-a")
+	if got := ResolveHost(""); got != HostCodex {
+		t.Fatalf("ResolveHost via NECTERE_HOST=chained-a = %q, want %q", got, HostCodex)
+	}
+
+	// Cycle protection panics cleanly.
+	registerAliasForTest(t, "cycle-a", "cycle-b")
+	assertPanics("cyclic alias", func() { RegisterAlias("cycle-b", "cycle-a") })
+
+	// Open resolves registered alias to registered canonical factory.
+	registerForTest(t, HostAntigravity, func(_ context.Context, _ Config) (Driver, error) {
+		return &stubDriver{meta: Meta{Name: HostAntigravity, Connected: true}}, nil
+	})
+	drv, err := Open(context.Background(), Config{Host: "private-host"})
+	if err != nil {
+		t.Fatalf("Open(private-host) err = %v", err)
+	}
+	if drv.DriverMeta().Name != HostAntigravity {
+		t.Fatalf("Open(private-host) meta.Name = %q, want %q", drv.DriverMeta().Name, HostAntigravity)
+	}
+	_ = drv.Close()
+
+	// Concurrency safety under -race.
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range 20 {
+				if got := NormalizeHost("private-host"); got != HostAntigravity {
+					t.Errorf("worker %d NormalizeHost = %q", id, got)
+					return
+				}
+				if got := NormalizeHost("chained-a"); got != HostCodex {
+					t.Errorf("worker %d chained NormalizeHost = %q", id, got)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 	clearHostEnv(t)
 
-	if got := ResolveHost(""); got != HostJetski {
-		t.Fatalf("default ResolveHost(\"\") = %q, want %q", got, HostJetski)
+	if got := ResolveHost(""); got != HostAntigravity {
+		t.Fatalf("default ResolveHost(\"\") = %q, want %q", got, HostAntigravity)
 	}
-	if got := ResolveHost(HostAuto); got != HostJetski {
-		t.Fatalf("default ResolveHost(auto) = %q, want %q", got, HostJetski)
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("default ResolveHost(auto) = %q, want %q", got, HostAntigravity)
 	}
 
 	t.Setenv("CODEX_THREAD_ID", "thread-123")
@@ -99,10 +202,10 @@ func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 		t.Fatalf("ResolveHost with CODEX_THREAD_ID = %q, want %q", got, HostCodex)
 	}
 
-	// Jetski LS env takes precedence over ambient CODEX_* env in auto mode.
+	// Antigravity LS env takes precedence over ambient CODEX_* env in auto mode.
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
-	if got := ResolveHost(HostAuto); got != HostJetski {
-		t.Fatalf("ResolveHost with both Jetski and Codex env = %q, want %q", got, HostJetski)
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost with both Antigravity and Codex env = %q, want %q", got, HostAntigravity)
 	}
 
 	// NECTERE_HOST overrides auto-detection.
@@ -112,8 +215,8 @@ func TestResolveHost_PrecedenceAndEnvDetection(t *testing.T) {
 	}
 
 	// Explicit requested host overrides NECTERE_HOST.
-	if got := ResolveHost("antigravity"); got != HostJetski {
-		t.Fatalf("ResolveHost(antigravity) = %q, want %q", got, HostJetski)
+	if got := ResolveHost("antigravity"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(antigravity) = %q, want %q", got, HostAntigravity)
 	}
 }
 
@@ -214,8 +317,8 @@ func TestRegistry_RegisterPanicsRegisteredAndOpen(t *testing.T) {
 	_ = drv2.Close()
 
 	// LSClient overrides ambient Codex env when Host is auto and NECTERE_HOST is unset.
-	registerForTest(t, HostJetski, func(_ context.Context, _ Config) (Driver, error) {
-		return &stubDriver{meta: Meta{Name: HostJetski, Connected: true}}, nil
+	registerForTest(t, HostAntigravity, func(_ context.Context, _ Config) (Driver, error) {
+		return &stubDriver{meta: Meta{Name: HostAntigravity, Connected: true}}, nil
 	})
 	lsDrv, err := Open(context.Background(), Config{
 		Host:     HostAuto,
@@ -225,8 +328,8 @@ func TestRegistry_RegisterPanicsRegisteredAndOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open with LSClient err = %v", err)
 	}
-	if lsDrv.DriverMeta().Name != HostJetski {
-		t.Fatalf("expected %s when LSClient is provided, got %q", HostJetski, lsDrv.DriverMeta().Name)
+	if lsDrv.DriverMeta().Name != HostAntigravity {
+		t.Fatalf("expected %s when LSClient is provided, got %q", HostAntigravity, lsDrv.DriverMeta().Name)
 	}
 }
 

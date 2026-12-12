@@ -1,6 +1,6 @@
 // Package daemon provides flock-guarded, self-managed lifecycle management
 // (EnsureRunning, Status, Stop, DashboardURL) for the Nectere dag-runner daemon
-// across Jetski and standalone Codex CLI/Desktop hosts.
+// across Antigravity and standalone Codex CLI/Desktop hosts.
 package daemon
 
 import (
@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,13 +26,23 @@ import (
 )
 
 const (
-	HostAuto   = "auto"
-	HostJetski = "jetski"
-	HostCodex  = "codex"
+	HostAuto        = "auto"
+	HostAntigravity = "antigravity"
+	HostCodex       = "codex"
 
 	DefaultStartupTimeout = 15 * time.Second
 	DefaultStopTimeout    = 5 * time.Second
 	DefaultHealthTimeout  = 1 * time.Second
+)
+
+type hostAliasEntry struct {
+	canonical      string
+	defaultDataDir string
+}
+
+var (
+	hostAliasMu sync.RWMutex
+	hostAliases = make(map[string]hostAliasEntry)
 )
 
 var loopbackClient = &http.Client{
@@ -97,34 +108,147 @@ type resolvedConfig struct {
 	runtimeCandidates []string
 }
 
-func normalizeExplicitHost(raw string) (string, error) {
-	switch h := strings.ToLower(strings.TrimSpace(raw)); h {
+func normalizeBuiltinHost(s string) (string, bool) {
+	switch s {
 	case "", HostAuto, "default":
-		if h == "default" {
-			return HostAuto, nil
-		}
-		return h, nil
-	case HostJetski, "antigravity", "agy":
-		return HostJetski, nil
+		return HostAuto, true
+	case HostAntigravity, "agy":
+		return HostAntigravity, true
 	case HostCodex, "openai-codex":
-		return HostCodex, nil
+		return HostCodex, true
 	default:
-		return "", fmt.Errorf("unsupported host %q (want auto|jetski|codex)", raw)
+		return s, false
 	}
 }
 
+func lookupHostLocked(raw string) (canonical string, defaultDataDir string, known bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == HostAuto || s == "default" {
+		return HostAuto, "", true
+	}
+	if entry, ok := hostAliases[s]; ok {
+		dataDir := entry.defaultDataDir
+		cur := entry.canonical
+		for i := 0; i < len(hostAliases); i++ {
+			if b, isBuiltin := normalizeBuiltinHost(cur); isBuiltin {
+				return b, dataDir, true
+			}
+			next, exists := hostAliases[cur]
+			if !exists || next.canonical == "" || next.canonical == cur {
+				break
+			}
+			if dataDir == "" && next.defaultDataDir != "" {
+				dataDir = next.defaultDataDir
+			}
+			cur = next.canonical
+		}
+		if b, isBuiltin := normalizeBuiltinHost(cur); isBuiltin {
+			return b, dataDir, true
+		}
+		return cur, dataDir, true
+	}
+	if b, ok := normalizeBuiltinHost(s); ok {
+		return b, "", true
+	}
+	for _, entry := range hostAliases {
+		if entry.canonical == s {
+			return s, "", true
+		}
+	}
+	return s, "", false
+}
+
+func lookupHostAlias(raw string) (canonical string, defaultDataDir string, known bool) {
+	hostAliasMu.RLock()
+	canonical, defaultDataDir, known = lookupHostLocked(raw)
+	hostAliasMu.RUnlock()
+	return canonical, defaultDataDir, known
+}
+
+// RegisterHostAlias registers a case-insensitive host alias mapping to canonical
+// (for example, registering a private host brand alias to HostAntigravity) along
+// with an optional defaultDataDir used when no explicit data-dir override is set.
+// Registering an empty/"auto"/"default" alias or canonical host, rebinding a
+// built-in canonical host to a different target, or creating an alias cycle panics.
+func RegisterHostAlias(alias, canonical, defaultDataDir string) {
+	key := strings.ToLower(strings.TrimSpace(alias))
+	if key == "" || key == HostAuto || key == "default" {
+		panic("daemon: RegisterHostAlias alias must not be empty or \"auto\"")
+	}
+	rawCanonical := strings.ToLower(strings.TrimSpace(canonical))
+	if rawCanonical == "" {
+		panic("daemon: RegisterHostAlias canonical host must not be empty")
+	}
+	trimmedDir := strings.TrimSpace(defaultDataDir)
+
+	hostAliasMu.Lock()
+	defer hostAliasMu.Unlock()
+
+	target, _, _ := lookupHostLocked(rawCanonical)
+	if target == HostAuto {
+		panic("daemon: RegisterHostAlias canonical host must not be \"auto\"")
+	}
+	if builtin, ok := normalizeBuiltinHost(key); ok {
+		if builtin != target {
+			panic(fmt.Sprintf("daemon: RegisterHostAlias cannot rebind built-in host %q to %q", alias, canonical))
+		}
+		if trimmedDir != "" {
+			hostAliases[key] = hostAliasEntry{canonical: builtin, defaultDataDir: trimmedDir}
+		}
+		return
+	}
+	if rawCanonical == key {
+		if trimmedDir == "" {
+			delete(hostAliases, key)
+			return
+		}
+		hostAliases[key] = hostAliasEntry{canonical: key, defaultDataDir: trimmedDir}
+		return
+	}
+	if target == key {
+		panic(fmt.Sprintf("daemon: RegisterHostAlias(%q, %q) would create an alias cycle", alias, canonical))
+	}
+	hostAliases[key] = hostAliasEntry{canonical: target, defaultDataDir: trimmedDir}
+}
+
+// NormalizeHost canonicalizes a host name or registered alias ("agy" -> "antigravity",
+// "openai-codex" -> "codex", "default" -> "auto").
+func NormalizeHost(raw string) string {
+	canonical, _, _ := lookupHostAlias(raw)
+	return canonical
+}
+
+func normalizeExplicitHost(raw string) (string, string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch trimmed {
+	case "":
+		return "", "", nil
+	case HostAuto, "default":
+		return HostAuto, "", nil
+	}
+	canonical, dataDir, known := lookupHostAlias(trimmed)
+	if !known {
+		return "", "", fmt.Errorf("unsupported host %q (want auto|antigravity|codex)", raw)
+	}
+	return canonical, dataDir, nil
+}
+
 // ResolveHost resolves the target host profile from explicit input, NECTERE_HOST,
-// or host environment markers, defaulting to jetski for backward compatibility.
+// or host environment markers, defaulting to antigravity for backward compatibility.
 func ResolveHost(explicit string) string {
+	host, _ := resolveHostWithAliasDataDir(explicit)
+	return host
+}
+
+func resolveHostWithAliasDataDir(explicit string) (string, string) {
 	cand := strings.ToLower(strings.TrimSpace(explicit))
 	if cand == "" || cand == HostAuto || cand == "default" {
 		cand = strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_HOST")))
 	}
-	switch cand {
-	case HostJetski, "antigravity", "agy":
-		return HostJetski
-	case HostCodex, "openai-codex":
-		return HostCodex
+	if cand != "" && cand != HostAuto && cand != "default" {
+		if canonical, dataDir, known := lookupHostAlias(cand); known {
+			return canonical, dataDir
+		}
 	}
 	for _, k := range []string{
 		"ANTIGRAVITY_LS_ADDRESS",
@@ -135,7 +259,7 @@ func ResolveHost(explicit string) string {
 		"ANTIGRAVITY_DAG_RUNTIME_FILE",
 	} {
 		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostJetski
+			return HostAntigravity, ""
 		}
 	}
 	for _, k := range []string{
@@ -147,10 +271,10 @@ func ResolveHost(explicit string) string {
 		"CODEX_HOME",
 	} {
 		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostCodex
+			return HostCodex, ""
 		}
 	}
-	return HostJetski
+	return HostAntigravity, ""
 }
 
 // ResolveDataDir resolves the daemon data directory for opts without mutating disk state.
@@ -205,11 +329,52 @@ func hasPluginMarker(dir string) bool {
 	return false
 }
 
-func defaultHostDataDir(host string) string {
+func expandDefaultDataDir(raw string) string {
+	d := strings.TrimSpace(raw)
+	if d == "" {
+		return ""
+	}
+	if d == "~" || strings.HasPrefix(d, "~/") || strings.HasPrefix(d, "~\\") {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			if d == "~" {
+				return filepath.Clean(home)
+			}
+			return filepath.Clean(filepath.Join(home, d[2:]))
+		}
+	}
+	return filepath.Clean(d)
+}
+
+func registeredAliasDataDirs(targetHost string) []string {
+	hostAliasMu.RLock()
+	keys := make([]string, 0, len(hostAliases))
+	for k := range hostAliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var dirs []string
+	for _, k := range keys {
+		canonical, rawDir, _ := lookupHostLocked(k)
+		if rawDir == "" {
+			continue
+		}
+		if targetHost != "" && canonical != targetHost {
+			continue
+		}
+		dirs = appendUniquePath(dirs, expandDefaultDataDir(rawDir))
+	}
+	hostAliasMu.RUnlock()
+	return dirs
+}
+
+func defaultHostDataDir(host, aliasDataDir string) string {
 	home, _ := os.UserHomeDir()
 	if host == HostCodex {
 		if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
 			return filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
+		}
+		if d := expandDefaultDataDir(aliasDataDir); d != "" {
+			return d
 		}
 		if d := activeconv.DefaultCodexDataDir(home); d != "" {
 			return d
@@ -221,6 +386,9 @@ func defaultHostDataDir(host string) string {
 	}
 	if d := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); d != "" {
 		return filepath.Clean(d)
+	}
+	if d := expandDefaultDataDir(aliasDataDir); d != "" {
+		return d
 	}
 	if d := activeconv.DefaultSidecarDataDir(home); d != "" {
 		return d
@@ -241,11 +409,15 @@ func appendUniquePath(dst []string, p string) []string {
 }
 
 func resolveConfig(opts Options) (resolvedConfig, error) {
-	explicitHost, err := normalizeExplicitHost(opts.Host)
+	explicitHost, explicitAliasDir, err := normalizeExplicitHost(opts.Host)
 	if err != nil {
 		return resolvedConfig{}, err
 	}
-	host := ResolveHost(explicitHost)
+	host, resolvedAliasDir := resolveHostWithAliasDataDir(opts.Host)
+	aliasDataDir := explicitAliasDir
+	if aliasDataDir == "" {
+		aliasDataDir = resolvedAliasDir
+	}
 	explicitScope := strings.TrimSpace(opts.DataDir) != "" ||
 		strings.TrimSpace(opts.RuntimeFile) != "" ||
 		strings.TrimSpace(opts.PluginDataDir) != ""
@@ -266,11 +438,11 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 	case strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")) != "":
 		dataDir = filepath.Clean(os.Getenv("NECTERE_DATA_DIR"))
 	case explicitHost == HostCodex:
-		dataDir = defaultHostDataDir(HostCodex)
-	case explicitHost == HostJetski:
-		dataDir = defaultHostDataDir(HostJetski)
+		dataDir = defaultHostDataDir(HostCodex, aliasDataDir)
+	case explicitHost == HostAntigravity:
+		dataDir = defaultHostDataDir(HostAntigravity, aliasDataDir)
 	default:
-		dataDir = defaultHostDataDir(host)
+		dataDir = defaultHostDataDir(host, aliasDataDir)
 	}
 
 	pluginDataDir := strings.TrimSpace(opts.PluginDataDir)
@@ -320,7 +492,7 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
 				}
 			}
-		case HostJetski:
+		case HostAntigravity:
 			home, _ := os.UserHomeDir()
 			codexDefault := ""
 			if home != "" {
@@ -330,6 +502,9 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 			if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
 				codexHomePath = filepath.Clean(filepath.Join(ch, "plugin_data", "codex-nectere", "runtime.json"))
 			}
+			for _, d := range registeredAliasDataDirs(HostAntigravity) {
+				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
+			}
 			for _, p := range activeconv.RuntimePaths() {
 				cp := filepath.Clean(p)
 				if cp == codexDefault || cp == codexHomePath {
@@ -338,6 +513,9 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 				candidates = appendUniquePath(candidates, cp)
 			}
 		default:
+			for _, d := range registeredAliasDataDirs("") {
+				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
+			}
 			for _, p := range activeconv.RuntimePaths() {
 				candidates = appendUniquePath(candidates, p)
 			}
@@ -461,10 +639,11 @@ func hostCompatible(cfg resolvedConfig, rt *activeconv.RuntimeInfo) bool {
 	if rt == nil || rt.Host == "" {
 		return true
 	}
-	if cfg.explicitHost != HostJetski && cfg.explicitHost != HostCodex {
+	if cfg.explicitHost == "" || cfg.explicitHost == HostAuto {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(rt.Host), cfg.host)
+	rtHost := NormalizeHost(rt.Host)
+	return strings.EqualFold(rtHost, cfg.host)
 }
 
 func findHealthyRuntime(ctx context.Context, cfg resolvedConfig) (rt *activeconv.RuntimeInfo, rtPath string, health map[string]any, err error) {

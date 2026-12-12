@@ -163,7 +163,7 @@ func TestHostMultiplexedFederation(t *testing.T) {
 	})
 	fed := bridge.Federation
 
-	cid1 := bringOnlineV2(t, fed, srv, "sw-1", "w1", "host-b", hostBNum, selfNum, hostBID, &HostCapacity{MaxLocalWorkers: 64, ActiveWorkers: 4, FreeSlots: 60, FamilyQuotaPct: map[string]int{"google": 92, "anthropic": 85}, Models: []string{"neon-xhigh", "opus-high"}, TokenUsage: map[string]uint64{"google": 42000}, SupportsGitRefRemote: true})
+	cid1 := bringOnlineV2(t, fed, srv, "sw-1", "w1", "host-b", hostBNum, selfNum, hostBID, &HostCapacity{MaxLocalWorkers: 64, ActiveWorkers: 4, FreeSlots: 60, FamilyQuotaPct: map[string]int{"google": 92, "anthropic": 85}, Models: []string{"pro-max", "opus-high"}, TokenUsage: map[string]uint64{"google": 42000}, SupportsGitRefRemote: true})
 	waitCondition(t, 2*time.Second, "host-b capacity", func() bool { return gotUsage.Load() == 42000 })
 	infoB, okB := fed.CircuitInfo(hostBNum)
 	check(t, okB && infoB.PeerPubID == hostBPub.ID(), "unexpected host-b info: %+v", infoB)

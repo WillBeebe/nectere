@@ -655,7 +655,7 @@ func TestDagSurgery_HoldResume_Pause_Archive_AndAutoBypassAccord(t *testing.T) {
 	})
 	w := f.spawn("w1", RoleWorker, "flash-next", parked)
 	v := f.spawn("wit1", RoleVerifier, "opus-high", parked)
-	v2 := f.spawn("wit2", RoleVerifier, "hydrogen-high", parked)
+	v2 := f.spawn("wit2", RoleVerifier, "pro", parked)
 
 	f.task("t_up", "Upstream", func(r *CreateTaskRequest) { r.Witnesses = []string{"wit1"} })
 	f.task("t_held", "Downstream initially waiting_deps", func(r *CreateTaskRequest) {
@@ -856,7 +856,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	ls.mu.Lock()
 	savedPlanHead := ls.aggregate.NexumPlanHead()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = "corrupted-stale-head" })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.NexumPlanHead = "corrupted-stale-head" })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.SplitTask(SplitTaskRequest{
@@ -918,7 +918,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	// Restore NexumPlanHead and verify RewireTask -> SkipTask soft-dep failure rollback too!
 	ls.mu.Lock()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = savedPlanHead })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.NexumPlanHead = savedPlanHead })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.RewireTask(RewireTaskRequest{
@@ -931,7 +931,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	ls.mu.Lock()
 	savedAfterRewire := ls.aggregate.NexumPlanHead()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = "corrupted-head-on-soft-skip" })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.NexumPlanHead = "corrupted-head-on-soft-skip" })
 	ls.mu.Unlock()
 	preSoftSkipBoard := f.state().BoardSeq
 
@@ -952,7 +952,7 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 
 	// Restore valid head -> retries succeed and VerifySwarmProofs passes cleanly!
 	ls.mu.Lock()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.NexumPlanHead = savedAfterRewire })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.NexumPlanHead = savedAfterRewire })
 	ls.mu.Unlock()
 
 	_, err = h.mgr.CancelTask(CancelTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_active", Reason: "clean cancel"})

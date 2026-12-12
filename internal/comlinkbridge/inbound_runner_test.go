@@ -127,7 +127,7 @@ func newInboundRunnerMockLS(prefix string) *inboundRunnerMockLS {
 }
 
 func (m *inboundRunnerMockLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
-	return []lsclient.ModelInfo{{Label: "Neon High", ModelEnum: "MODEL_NEON_HIGH", IsDefault: true}, {Label: "Opus High", ModelEnum: "MODEL_OPUS_HIGH"}}, nil
+	return []lsclient.ModelInfo{{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO", IsDefault: true}, {Label: "Claude Opus (High)", ModelEnum: "MODEL_CLAUDE_OPUS_HIGH"}}, nil
 }
 func (m *inboundRunnerMockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
 	if cEnum, cLabel, _, _, ok := swarm.CanonicalModelSpec(q); ok {
@@ -405,7 +405,7 @@ func (r *threePeerTestRig) initAndClaimE2E(t *testing.T, ctx context.Context, co
 	}
 	snap, err := r.parentMgr.InitSwarm(ctx, req)
 	must(t, err)
-	rw, err := r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-worker", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "neon-high", Brief: purpose})
+	rw, err := r.parentMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "rem-worker", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: "worker-host", Model: "pro-next", Brief: purpose})
 	check(t, err == nil && rw.Transport == swarm.TransportComlink, "SpawnMember(rem-worker): %+v err=%v", rw, err)
 	var witnesses []string
 	if withVerifier {

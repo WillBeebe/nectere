@@ -10,7 +10,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
+
+func testPlaceholderEnum(code string) string {
+	return "MODEL_PLACEHOLDER_" + code
+}
 
 func writeCongFile(t *testing.T, path, body string, mtime ...time.Time) os.FileInfo {
 	t.Helper()
@@ -86,29 +92,29 @@ func TestCongestionSanitizeNonFiniteJSON(t *testing.T) {
 func TestCongestionCacheHitAndInvalidation(t *testing.T) {
 	roPath := filepath.Join(t.TempDir(), "picker.json")
 	now := time.Unix(1796656500, 0).UTC()
-	p1 := congDoc(now.Add(-2*time.Minute).Unix(), nil, map[string]any{"Pool A": mkCongPool("Pool A", "M100", "fast", "healthy", nil, "")})
+	p1 := congDoc(now.Add(-2*time.Minute).Unix(), nil, map[string]any{"Pool A": mkCongPool("Pool A", "M10", "fast", "healthy", nil, "")})
 	st1 := writeCongFile(t, roPath, p1)
 	loader := newSnapLoader(roPath, "", &now)
-	if s := loader.Snapshot(); !s.Available || s.Stale || s.IsDegraded("M100", "") {
+	if s := loader.Snapshot(); !s.Available || s.Stale || s.IsDegraded("M10", "") {
 		t.Fatalf("initial snapshot unexpected: %+v", s)
 	}
-	pSame := congDoc(now.Add(-2*time.Minute).Unix(), nil, map[string]any{"Pool A": mkCongPool("Pool A", "M100", "degraded", "fast", nil, "")})
+	pSame := congDoc(now.Add(-2*time.Minute).Unix(), nil, map[string]any{"Pool A": mkCongPool("Pool A", "M10", "degraded", "fast", nil, "")})
 	if len(pSame) < len(p1) {
 		pSame += strings.Repeat(" ", len(p1)-len(pSame))
 	} else {
 		pSame = strings.Replace(pSame, " ", "", len(pSame)-len(p1))
 	}
 	writeCongFile(t, roPath, pSame, st1.ModTime())
-	wantTrue(t, !loader.Snapshot().IsDegraded("M100", ""), "expected cache hit with unchanged (mtime, size)")
+	wantTrue(t, !loader.Snapshot().IsDegraded("M10", ""), "expected cache hit with unchanged (mtime, size)")
 	nextMtime := st1.ModTime().Add(2 * time.Second)
 	noErr(t, os.Chtimes(roPath, nextMtime, nextMtime), "Chtimes")
-	wantTrue(t, loader.Snapshot().IsDegraded("M100", ""), "expected cache invalidation on mtime bump")
+	wantTrue(t, loader.Snapshot().IsDegraded("M10", ""), "expected cache invalidation on mtime bump")
 	writeCongFile(t, roPath, p1+"   ", nextMtime)
-	wantTrue(t, !loader.Snapshot().IsDegraded("M100", ""), "expected cache invalidation on size change")
+	wantTrue(t, !loader.Snapshot().IsDegraded("M10", ""), "expected cache invalidation on size change")
 	now = now.Add(20 * time.Minute)
 	if snapStale := loader.Snapshot(); !snapStale.Available || !snapStale.Stale || len(snapStale.Pools) != 0 {
 		t.Fatalf("expected stale fail-open, got %+v", snapStale)
-	} else if _, ok := snapStale.Lookup("M100", ""); ok {
+	} else if _, ok := snapStale.Lookup("M10", ""); ok {
 		t.Fatalf("expected Lookup false when stale")
 	}
 	var wg sync.WaitGroup
@@ -123,11 +129,11 @@ func TestCongestionRORWFreshestFallbackAndStale(t *testing.T) {
 	roPath, rwPath := filepath.Join(dir, "ro.json"), filepath.Join(dir, "rw.json")
 	now := time.Unix(1796656500, 0).UTC()
 	loader := newSnapLoader(roPath, rwPath, &now)
-	if s := loader.Snapshot(); s.Available || s.Stale || s.Penalty("M483", "") != 0 || s.IsDegraded("M483", "") || s.PoolOverlap("M483", "", "M483", "") != 0 {
+	if s := loader.Snapshot(); s.Available || s.Stale || s.Penalty("M20", "") != 0 || s.IsDegraded("M20", "") || s.PoolOverlap("M20", "", "M20", "") != 0 {
 		t.Fatalf("missing files should fail open: %+v", s)
 	}
 	mk := func(age time.Duration, frac float64, bucket, mode string) string {
-		return congDoc(float64(now.Add(-age).Unix())+frac, nil, map[string]any{"P": mkCongPool("P", "M200", bucket, mode, nil, "")})
+		return congDoc(float64(now.Add(-age).Unix())+frac, nil, map[string]any{"P": mkCongPool("P", "M20", bucket, mode, nil, "")})
 	}
 	for _, tc := range []struct {
 		name, ro, rw, wantSrc               string
@@ -148,13 +154,13 @@ func TestCongestionRORWFreshestFallbackAndStale(t *testing.T) {
 				writeCongFile(t, rwPath, tc.rw)
 			}
 			s := loader.Snapshot()
-			if s.Available != tc.wantAvail || s.Stale != tc.wantStale || (tc.wantSrc != "" && s.SourcePath != tc.wantSrc) || s.IsDegraded(mp("M200"), "") != tc.wantDeg {
+			if s.Available != tc.wantAvail || s.Stale != tc.wantStale || (tc.wantSrc != "" && s.SourcePath != tc.wantSrc) || s.IsDegraded(testPlaceholderEnum("M20"), "") != tc.wantDeg {
 				t.Fatalf("got %+v", s)
 			}
 			if tc.wantNano >= 0 && s.GeneratedAt.Nanosecond() != tc.wantNano {
 				t.Fatalf("GeneratedAt.Nanosecond = %d, want %d", s.GeneratedAt.Nanosecond(), tc.wantNano)
 			}
-			if tc.wantStale && (len(s.Pools) != 0 || len(s.ByEnum) != 0 || len(s.ByLabel) != 0 || s.Penalty("M200", "") != 0 || s.PoolOverlap("M200", "", "M200", "") != 0) {
+			if tc.wantStale && (len(s.Pools) != 0 || len(s.ByEnum) != 0 || len(s.ByLabel) != 0 || s.Penalty("M20", "") != 0 || s.PoolOverlap("M20", "", "M20", "") != 0) {
 				t.Fatalf("stale snapshot must fail open cleanly: %+v", s)
 			}
 		})
@@ -164,7 +170,7 @@ func TestCongestionRORWFreshestFallbackAndStale(t *testing.T) {
 func TestCongestionOversizedFailOpen(t *testing.T) {
 	roPath := filepath.Join(t.TempDir(), "picker.json")
 	now := time.Unix(1796656500, 0).UTC()
-	base := congDoc(now.Unix(), nil, map[string]any{"Pool": mkCongPool("Pool", "M198", "fast", "healthy", nil, "")})
+	base := congDoc(now.Unix(), nil, map[string]any{"Pool": mkCongPool("Pool", "M11", "fast", "healthy", nil, "")})
 	exact := base + strings.Repeat(" ", MaxCongestionPickerBytes-len(base))
 	loader := newSnapLoader(roPath, "", &now)
 	writeCongFile(t, roPath, exact)
@@ -181,59 +187,68 @@ func TestCongestionServingPoolEquivalenceAndRecipeStrip(t *testing.T) {
 	roPath := filepath.Join(t.TempDir(), "picker.json")
 	now := time.Unix(1796656500, 0).UTC()
 	writeCongFile(t, roPath, congDoc(now.Unix(), nil, map[string]any{
-		"Zebra Pool":          mkCongPool("Zebra Pool", "M101", "fast", "healthy", []string{"", "Zebra Pool", "Middle Pool"}, "models/zebra"),
-		"Middle Pool":         mkCongPool("Middle Pool", "M102", "fast", "healthy", []string{"Middle Pool", "Alpha Pool", "  "}, "models/middle"),
-		"Alpha Pool":          mkCongPool("Alpha Pool", "M103", "degraded", "healthy", []string{"Alpha Pool"}, "models/alpha"),
-		"Gallium Launch Prep": mkCongPool("Gallium Launch Prep", "M231", "fast", "healthy", []string{"Gallium Launch Prep"}, "models/gemini-v5s-gallium-f-antigravity-approved-launch-prep-only"),
-		"Gallium Prod":        mkCongPool("Gallium Prod", "M232", "fast", "healthy", []string{}, "models/gemini-v5s-gallium-f-antigravity"),
-		"Plain Pool":          mkCongPool("Plain Pool", "M233", "slow", "switch", []string{""}, ""),
+		"Zebra Pool":       mkCongPool("Zebra Pool", "M31", "fast", "healthy", []string{"", "Zebra Pool", "Middle Pool"}, "models/zebra"),
+		"Middle Pool":      mkCongPool("Middle Pool", "M32", "fast", "healthy", []string{"Middle Pool", "Alpha Pool", "  "}, "models/middle"),
+		"Alpha Pool":       mkCongPool("Alpha Pool", "M33", "degraded", "healthy", []string{"Alpha Pool"}, "models/alpha"),
+		"Beta Launch Prep": mkCongPool("Beta Launch Prep", "M34", "fast", "healthy", []string{"Beta Launch Prep"}, "models/pool-beta-antigravity-approved-launch-prep-only"),
+		"Beta Prod":        mkCongPool("Beta Prod", "M35", "fast", "healthy", []string{}, "models/pool-beta-antigravity"),
+		"Plain Pool":       mkCongPool("Plain Pool", "M36", "slow", "switch", []string{""}, ""),
 	}))
 	snap := newSnapLoader(roPath, "", &now).Snapshot()
 	wantTrue(t, snap.Available, "expected snapshot available")
-	for _, enum := range []string{"M101", "M102", "M103"} {
+	for _, enum := range []string{"M31", "M32", "M33"} {
 		if p, ok := snap.Lookup(enum, ""); !ok || p.ServingPool != "alpha pool" {
 			t.Fatalf("%s = %+v (ok=%v), want alpha pool", enum, p, ok)
 		}
 	}
-	if snap.PoolOverlap("M101", "", "M103", "") != 1.0 || !snap.IsDegraded("M103", "") || snap.IsDegraded("M101", "") || snap.PoolOverlap(mp("M231"), "", mp("M232"), "") != 1.0 {
+	if snap.PoolOverlap("M31", "", "M33", "") != 1.0 || !snap.IsDegraded("M33", "") || snap.IsDegraded("M31", "") || snap.PoolOverlap(testPlaceholderEnum("M34"), "", testPlaceholderEnum("M35"), "") != 1.0 {
 		t.Fatalf("unexpected equivalence/overlap states")
 	}
-	if p231, ok := snap.Lookup("M231", ""); !ok || p231.ServingPool != "models/gemini-v5s-gallium-f-antigravity" {
-		t.Fatalf("M231 ServingPool = %+v", p231)
+	if p34, ok := snap.Lookup("M34", ""); !ok || p34.ServingPool != "models/pool-beta-antigravity" {
+		t.Fatalf("M34 ServingPool = %+v", p34)
 	}
-	if p233, ok := snap.Lookup("M233", ""); !ok || p233.ServingPool != "plain pool" || p233.DegradedArmShare != 1.0 {
-		t.Fatalf("M233 = %+v", p233)
+	if p36, ok := snap.Lookup("M36", ""); !ok || p36.ServingPool != "plain pool" || p36.DegradedArmShare != 1.0 {
+		t.Fatalf("M36 = %+v", p36)
 	}
 }
 
 func TestCongestionCompositeArmsAndOverlap(t *testing.T) {
 	roPath := filepath.Join(t.TempDir(), "picker.json")
 	now := time.Unix(1796656500, 0).UTC()
-	co, hy := []string{"Gemini 4 Neon", "Gemini Next: Math Discovery (Cobalt-C 1P)"}, []string{"Gemini 4 Hydrogen", "Gemini Next: Gemini Flash Next (Hydrogen-L 1P)", "Gemini Next: Gemini 4 Hydrogen (Hydrogen-L 1P)"}
+	proShared := []string{"Gemini Pro", "Gemini Next: Pro Discovery (Pool-A 1P)"}
+	flashShared := []string{"Gemini Flash", "Gemini Next: Gemini Flash (Pool-B 1P)", "Gemini Next: Gemini Flash Alt (Pool-B 1P)"}
 	writeCongFile(t, roPath, congDoc(now.Unix(), map[string]any{
-		"dropdown_label_map": map[string]string{"auto": "Gemini Pro Next", "gemini 4 neon (xhigh)": "Gemini 4 Neon", "gemini 4 hydrogen (xhigh)": "Gemini 4 Hydrogen"},
-		"raw_model_map":      map[string]string{"auto": "Gemini Next: Math Discovery (Cobalt-C 1P)"},
+		"dropdown_label_map": map[string]string{
+			"auto":                "Gemini Pro Max",
+			"gemini pro (max)":    "Gemini Pro",
+			"gemini flash (high)": "Gemini Flash",
+		},
+		"raw_model_map": map[string]string{"auto": "Gemini Next: Pro Discovery (Pool-A 1P)"},
 	}, map[string]any{
-		"Gemini 4 Neon": mkCongPool("Gemini 4 Neon", "M685", "degraded", "switch", co, "models/gemini-v5s-cobalt-c-antigravity"),
-		"Gemini Next: Math Discovery (Cobalt-C 1P)":      mkCongPool("Gemini Next: Math Discovery (Cobalt-C 1P)", "M236", "fast", "healthy", co, "models/gemini-v5s-cobalt-c-antigravity-approved-launch-prep-only"),
-		"Gemini 4 Hydrogen":                              mkCongPool("Gemini 4 Hydrogen", "M483", "fast", "healthy", hy, "models/gemini-v5s-hydrogen-l-antigravity"),
-		"Gemini Next: Gemini 4 Hydrogen (Hydrogen-L 1P)": mkCongPool("Gemini Next: Gemini 4 Hydrogen (Hydrogen-L 1P)", "M483", "fast", "healthy", hy, "models/gemini-v5s-hydrogen-l-antigravity"),
-		"Gemini Next: Gemini Flash Next (Hydrogen-L 1P)": mkCongPool("Gemini Next: Gemini Flash Next (Hydrogen-L 1P)", "M239", "fast", "healthy", hy, "models/gemini-v5s-hydrogen-l-antigravity-approved-launch-prep-only"),
-		"Gemini Flash Next":                              mkCompPool("Gemini Flash Next", "M381", mkArm("Gemini Next: Gemini 4 Hydrogen (Hydrogen-L 1P)", "fast", "", 70, 0), mkArm("Gemini Next: Gemini Flash Next (Hydrogen-L 1P)", "fast", "", 30, 0)),
-		"Orchestrator":                                   mkCompPool("Orchestrator", "M415", mkArm("Gemini 4 Neon", "degraded", "", 70, 0), mkArm("Gemini 4 Hydrogen", "fast", "", 30, 0)),
-		"Gemini Pro Next":                                mkCompPool("Gemini Pro Next", "auto", mkArm("Gemini Next: Math Discovery (Cobalt-C 1P)", "degraded", "", 0, 0.60), mkArm("Unlisted Fallback Pool", "fast", "custom-pool", 0, 0.40)),
+		"Gemini Pro":                                mkCongPool("Gemini Pro", "M41", "degraded", "switch", proShared, "models/pool-pro-a"),
+		"Gemini Next: Pro Discovery (Pool-A 1P)":    mkCongPool("Gemini Next: Pro Discovery (Pool-A 1P)", "M42", "fast", "healthy", proShared, "models/pool-pro-a-approved-launch-prep-only"),
+		"Gemini Flash":                              mkCongPool("Gemini Flash", "M43", "fast", "healthy", flashShared, "models/pool-flash-b"),
+		"Gemini Next: Gemini Flash (Pool-B 1P)":     mkCongPool("Gemini Next: Gemini Flash (Pool-B 1P)", "M43", "fast", "healthy", flashShared, "models/pool-flash-b"),
+		"Gemini Next: Gemini Flash Alt (Pool-B 1P)": mkCongPool("Gemini Next: Gemini Flash Alt (Pool-B 1P)", "M44", "fast", "healthy", flashShared, "models/pool-flash-b-approved-launch-prep-only"),
+		"Gemini Flash Composite":                    mkCompPool("Gemini Flash Composite", "M45", mkArm("Gemini Next: Gemini Flash (Pool-B 1P)", "fast", "", 70, 0), mkArm("Gemini Next: Gemini Flash Alt (Pool-B 1P)", "fast", "", 30, 0)),
+		"Pro Router":                                mkCompPool("Pro Router", "M46", mkArm("Gemini Pro", "degraded", "", 70, 0), mkArm("Gemini Flash", "fast", "", 30, 0)),
+		"Gemini Pro Max":                            mkCompPool("Gemini Pro Max", "auto", mkArm("Gemini Next: Pro Discovery (Pool-A 1P)", "degraded", "", 0, 0.60), mkArm("Unlisted Fallback Pool", "fast", "custom-pool", 0, 0.40)),
 	}))
 	snap := newSnapLoader(roPath, "", &now).Snapshot()
-	if p483, ok := snap.Lookup(mp("M483"), ""); !snap.Available || !ok || p483.Name != "Gemini 4 Hydrogen" {
-		t.Fatalf("M483 = %+v (ok=%v)", p483, ok)
+	if p43, ok := snap.Lookup(testPlaceholderEnum("M43"), ""); !snap.Available || !ok || p43.Name != "Gemini Flash" {
+		t.Fatalf("M43 = %+v (ok=%v)", p43, ok)
 	}
-	if p381, ok := snap.Lookup(mp("M381"), ""); !ok || p381.DegradedArmShare != 0 || math.Abs(p381.ArmWeights["gemini 4 hydrogen"]-1.0) > 1e-9 || !snap.IsDegraded(mp("M415"), "") {
-		t.Fatalf("M381/M415 unexpected: %+v", p381)
+	if p45, ok := snap.Lookup(testPlaceholderEnum("M45"), ""); !ok || p45.DegradedArmShare != 0 || math.Abs(p45.ArmWeights["gemini flash"]-1.0) > 1e-9 || !snap.IsDegraded(testPlaceholderEnum("M46"), "") {
+		t.Fatalf("M45/M46 unexpected: %+v", p45)
 	}
 	for _, ov := range []struct {
 		a, al, b, bl string
 		want         float64
-	}{{mp("M381"), "", mp("M483"), "", 1.0}, {mp("M415"), "", mp("M684"), "Gemini 4 Neon (XHigh)", 0.70}, {mp("M415"), "", mp("M674"), "Gemini 4 Hydrogen (XHigh)", 0.30}} {
+	}{
+		{testPlaceholderEnum("M45"), "", testPlaceholderEnum("M43"), "", 1.0},
+		{testPlaceholderEnum("M46"), "", testPlaceholderEnum("M47"), "Gemini Pro (Max)", 0.70},
+		{testPlaceholderEnum("M46"), "", testPlaceholderEnum("M48"), "Gemini Flash (High)", 0.30},
+	} {
 		if got := snap.PoolOverlap(ov.a, ov.al, ov.b, ov.bl); math.Abs(got-ov.want) > 1e-9 {
 			t.Fatalf("PoolOverlap(%s, %s) = %v, want %v", ov.a, ov.b, got, ov.want)
 		}
@@ -250,34 +265,119 @@ func TestCongestion3PNullSafeAndPenalty(t *testing.T) {
 	roPath := filepath.Join(t.TempDir(), "picker.json")
 	now := time.Unix(1796656500, 0).UTC()
 	payload := fmt.Sprintf(`{"generated_at":%d,"pools":{
-		"Claude Opus 5.5":{"name":"Claude Opus 5.5","enum_short":"M370","is_3p":true,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":null,"stall_pct":NaN,"turn_mean_s":6.60,"err_pct":0.0,"eff_pct":91.6},
-		"Claude Fable Slow":{"name":"Claude Fable Slow","enum_short":"M502","is_3p":true,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":null,"stall_pct":null,"turn_mean_s":60.0,"err_pct":10.0},
-		"Gemini 4 Hydrogen":{"name":"Gemini 4 Hydrogen","enum_short":"M483","is_3p":false,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":0.58,"stall_pct":9.3,"turn_mean_s":4.63,"err_pct":200.0},
-		"Gemini 4 Neon":{"name":"Gemini 4 Neon","enum_short":"M685","is_3p":false,"bucket":"degraded","reroll_mode":"switch","wait_mean_s":2.3,"stall_pct":35.0,"turn_mean_s":13.5,"err_pct":5.0}
+		"Claude Opus":{"name":"Claude Opus","enum_short":"M51","is_3p":true,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":null,"stall_pct":NaN,"turn_mean_s":6.60,"err_pct":0.0,"eff_pct":91.6},
+		"Claude Sonnet Slow":{"name":"Claude Sonnet Slow","enum_short":"M52","is_3p":true,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":null,"stall_pct":null,"turn_mean_s":60.0,"err_pct":10.0},
+		"Gemini Flash":{"name":"Gemini Flash","enum_short":"M53","is_3p":false,"bucket":"fast","reroll_mode":"healthy","wait_mean_s":0.58,"stall_pct":9.3,"turn_mean_s":4.63,"err_pct":200.0},
+		"Gemini Pro":{"name":"Gemini Pro","enum_short":"M54","is_3p":false,"bucket":"degraded","reroll_mode":"switch","wait_mean_s":2.3,"stall_pct":35.0,"turn_mean_s":13.5,"err_pct":5.0}
 	}}`, now.Unix())
 	writeCongFile(t, roPath, payload)
 	snap := newSnapLoader(roPath, "", &now).Snapshot()
-	if opus, ok := snap.Lookup(mp("M370"), ""); !snap.Available || !ok || opus.WaitMeanS != nil || opus.StallPct != nil || snap.IsDegraded("M370", "") || opus.DegradedArmShare != 0 {
-		t.Fatalf("M370 3P null/NaN handling unexpected: %+v", opus)
+	if opus, ok := snap.Lookup(testPlaceholderEnum("M51"), ""); !snap.Available || !ok || opus.WaitMeanS != nil || opus.StallPct != nil || snap.IsDegraded("M51", "") || opus.DegradedArmShare != 0 {
+		t.Fatalf("M51 3P null/NaN handling unexpected: %+v", opus)
 	}
 	for _, tc := range []struct {
 		enum string
 		want float64
-	}{{"M370", 0.066}, {"M502", 0.35}, {"M483", 1.0}, {"M685", 1.55}} {
+	}{{"M51", 0.066}, {"M52", 0.35}, {"M53", 1.0}, {"M54", 1.55}} {
 		if got := snap.Penalty(tc.enum, ""); math.Abs(got-tc.want) > 1e-9 {
 			t.Fatalf("Penalty(%s) = %v, want %v", tc.enum, got, tc.want)
 		}
 	}
 }
 
-func TestCongestionDefaultLoaderEnvOverride(t *testing.T) {
-	custom := filepath.Join(t.TempDir(), "custom.json")
-	t.Setenv(EnvCongestionPickerPath, custom)
-	if l := DefaultCongestionLoader(); l.roPath != custom || l.rwPath != "" {
-		t.Fatalf("env override: got ro=%q rw=%q", l.roPath, l.rwPath)
+func TestDefaultCongestionLoaderResolutionPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	singlePath := filepath.Join(dir, "single.json")
+	roPath := filepath.Join(dir, "ro.json")
+	rwPath := filepath.Join(dir, "rw.json")
+	profRO := filepath.Join(dir, "prof-ro.json")
+	profRW := filepath.Join(dir, "prof-rw.json")
+
+	clearCongEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv(EnvCongestionPickerPath, "")
+		t.Setenv(EnvCongestionROPath, "")
+		t.Setenv(EnvCongestionRWPath, "")
+		t.Setenv(EnvCongestionAsyncSWR, "")
 	}
-	t.Setenv(EnvCongestionPickerPath, "")
-	if l := DefaultCongestionLoader(); l.roPath != DefaultCongestionROPath || l.rwPath != DefaultCongestionRWPath {
-		t.Fatalf("default paths: got ro=%q rw=%q", l.roPath, l.rwPath)
-	}
+
+	t.Run("public_default_disabled_fail_open", func(t *testing.T) {
+		clearCongEnv(t)
+		restore := modelprofile.SetActiveForTest(modelprofile.PublicDefault())
+		defer restore()
+
+		l := DefaultCongestionLoader()
+		if l.roPath != "" || l.rwPath != "" || l.asyncSWR {
+			t.Fatalf("expected disabled loader from public default, got ro=%q rw=%q asyncSWR=%v", l.roPath, l.rwPath, l.asyncSWR)
+		}
+		if s := l.Snapshot(); s.Available || s.Stale {
+			t.Fatalf("disabled loader should fail open: %+v", s)
+		}
+	})
+
+	t.Run("modelprofile_active_fallback_and_async_swr", func(t *testing.T) {
+		clearCongEnv(t)
+		now := time.Now().UTC()
+		writeCongFile(t, profRO, congDoc(now.Unix(), nil, map[string]any{
+			"Gemini Flash": mkCongPool("Gemini Flash", "flash", "degraded", "switch", nil, ""),
+		}))
+		restore := modelprofile.SetActiveForTest(modelprofile.Profile{
+			Name:               "overlay-test",
+			CongestionROPath:   profRO,
+			CongestionRWPath:   profRW,
+			CongestionAsyncSWR: true,
+		})
+		defer restore()
+
+		l := DefaultCongestionLoader()
+		if l.roPath != profRO || l.rwPath != profRW || !l.asyncSWR {
+			t.Fatalf("profile fallback: got ro=%q rw=%q asyncSWR=%v", l.roPath, l.rwPath, l.asyncSWR)
+		}
+		if s := l.Snapshot(); !s.Available || !s.IsDegraded("flash", "") {
+			t.Fatalf("profile-backed snapshot unexpected: %+v", s)
+		}
+
+		// Env async SWR override disables async SWR even when profile sets true.
+		t.Setenv(EnvCongestionAsyncSWR, "false")
+		lSync := DefaultCongestionLoader()
+		if lSync.roPath != profRO || lSync.rwPath != profRW || lSync.asyncSWR {
+			t.Fatalf("asyncSWR=false override: got ro=%q rw=%q asyncSWR=%v", lSync.roPath, lSync.rwPath, lSync.asyncSWR)
+		}
+	})
+
+	t.Run("ro_rw_env_overrides_profile", func(t *testing.T) {
+		clearCongEnv(t)
+		restore := modelprofile.SetActiveForTest(modelprofile.Profile{
+			Name:               "overlay-test",
+			CongestionROPath:   profRO,
+			CongestionRWPath:   profRW,
+			CongestionAsyncSWR: false,
+		})
+		defer restore()
+
+		t.Setenv(EnvCongestionROPath, roPath)
+		t.Setenv(EnvCongestionRWPath, rwPath)
+		t.Setenv(EnvCongestionAsyncSWR, "true")
+		l := DefaultCongestionLoader()
+		if l.roPath != roPath || l.rwPath != rwPath || !l.asyncSWR {
+			t.Fatalf("ro/rw env override: got ro=%q rw=%q asyncSWR=%v", l.roPath, l.rwPath, l.asyncSWR)
+		}
+	})
+
+	t.Run("picker_path_single_and_ro_rw_pair_override_all", func(t *testing.T) {
+		clearCongEnv(t)
+		t.Setenv(EnvCongestionROPath, profRO)
+		t.Setenv(EnvCongestionRWPath, profRW)
+
+		t.Setenv(EnvCongestionPickerPath, singlePath)
+		if l := DefaultCongestionLoader(); l.roPath != singlePath || l.rwPath != "" || !l.asyncSWR {
+			t.Fatalf("picker single override: got ro=%q rw=%q asyncSWR=%v", l.roPath, l.rwPath, l.asyncSWR)
+		}
+
+		t.Setenv(EnvCongestionPickerPath, roPath+":"+rwPath)
+		t.Setenv(EnvCongestionAsyncSWR, "0")
+		if l := DefaultCongestionLoader(); l.roPath != roPath || l.rwPath != rwPath || l.asyncSWR {
+			t.Fatalf("picker ro:rw override: got ro=%q rw=%q asyncSWR=%v", l.roPath, l.rwPath, l.asyncSWR)
+		}
+	})
 }

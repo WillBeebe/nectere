@@ -615,50 +615,62 @@ func (c *Client) postJSON(ctx context.Context, hc *http.Client, path string, req
 // publicLabelAliases maps friendly public short names and slugs to canonical
 // public display labels resolved dynamically against the live Antigravity catalog.
 var publicLabelAliases = map[string]string{
-	"carbon-xhigh":             "Gemini 4 Carbon (XHigh)",
-	"gemini-4-carbon-xhigh":    "Gemini 4 Carbon (XHigh)",
-	"carbon-high":              "Gemini 4 Carbon (High)",
-	"gemini-4-carbon-high":     "Gemini 4 Carbon (High)",
-	"carbon-medium":            "Gemini 4 Carbon (Medium)",
-	"gemini-4-carbon-medium":   "Gemini 4 Carbon (Medium)",
-	"carbon-low":               "Gemini 4 Carbon (Low)",
-	"gemini-4-carbon-low":      "Gemini 4 Carbon (Low)",
-	"neon-xhigh":               "Gemini 4 Neon (XHigh)",
-	"gemini-4-neon-xhigh":      "Gemini 4 Neon (XHigh)",
-	"neon-high":                "Gemini 4 Neon (High)",
-	"gemini-4-neon-high":       "Gemini 4 Neon (High)",
-	"neon-medium":              "Gemini 4 Neon (Medium)",
-	"gemini-4-neon-medium":     "Gemini 4 Neon (Medium)",
-	"neon-low":                 "Gemini 4 Neon (Low)",
-	"gemini-4-neon-low":        "Gemini 4 Neon (Low)",
-	"hydrogen-xhigh":           "Gemini 4 Hydrogen (XHigh)",
-	"gemini-4-hydrogen-xhigh":  "Gemini 4 Hydrogen (XHigh)",
-	"hydrogen-high":            "Gemini 4 Hydrogen (High)",
-	"gemini-4-hydrogen-high":   "Gemini 4 Hydrogen (High)",
-	"hydrogen-medium":          "Gemini 4 Hydrogen (Medium)",
-	"gemini-4-hydrogen-medium": "Gemini 4 Hydrogen (Medium)",
-	"hydrogen-low":             "Gemini 4 Hydrogen (Low)",
-	"gemini-4-hydrogen-low":    "Gemini 4 Hydrogen (Low)",
-	"opus-max":                 "Claude Opus 5.5 (Max)",
-	"opus-5.5-max":             "Claude Opus 5.5 (Max)",
-	"opus-high":                "Claude Opus 5.5 (High)",
-	"opus-5.5-high":            "Claude Opus 5.5 (High)",
-	"opus-medium":              "Claude Opus 5.5 (Medium)",
-	"opus-5.5-medium":          "Claude Opus 5.5 (Medium)",
-	"opus-low":                 "Claude Opus 5.5 (Low)",
-	"opus-5.5-low":             "Claude Opus 5.5 (Low)",
-	"sonnet-max":               "Claude Sonnet 5.5 (Max)",
-	"sonnet-5.5-max":           "Claude Sonnet 5.5 (Max)",
-	"sonnet-high":              "Claude Sonnet 5.5 (High)",
-	"sonnet-5.5-high":          "Claude Sonnet 5.5 (High)",
-	"sonnet-medium":            "Claude Sonnet 5.5 (Medium)",
-	"sonnet-5.5-medium":        "Claude Sonnet 5.5 (Medium)",
-	"sonnet-low":               "Claude Sonnet 5.5 (Low)",
-	"sonnet-5.5-low":           "Claude Sonnet 5.5 (Low)",
-	"flash-next":               "Gemini Flash Next",
-	"gemini-flash-next":        "Gemini Flash Next",
-	"flash-lite":               "Gemini Flash Lite",
-	"lite":                     "Gemini Flash Lite",
+	"pro-max":              "Gemini Pro Max",
+	"gemini-pro-max":       "Gemini Pro Max",
+	"pro-next":             "Gemini Pro Max",
+	"gemini-pro-next":      "Gemini Pro Max",
+	"pro":                  "Gemini Pro",
+	"gemini-pro":           "Gemini Pro",
+	"pro-high":             "Gemini Pro",
+	"gemini-pro-high":      "Gemini Pro",
+	"flash-next":           "Gemini Flash",
+	"gemini-flash-next":    "Gemini Flash",
+	"flash":                "Gemini Flash",
+	"gemini-flash":         "Gemini Flash",
+	"flash-lite":           "Gemini Flash Lite",
+	"gemini-flash-lite":    "Gemini Flash Lite",
+	"lite":                 "Gemini Flash Lite",
+	"opus-max":             "Claude Opus (Max)",
+	"claude-opus-max":      "Claude Opus (Max)",
+	"opus-high":            "Claude Opus (High)",
+	"claude-opus-high":     "Claude Opus (High)",
+	"opus-medium":          "Claude Opus (Medium)",
+	"claude-opus-medium":   "Claude Opus (Medium)",
+	"opus-low":             "Claude Opus (Low)",
+	"claude-opus-low":      "Claude Opus (Low)",
+	"sonnet-max":           "Claude Sonnet (Max)",
+	"claude-sonnet-max":    "Claude Sonnet (Max)",
+	"sonnet-high":          "Claude Sonnet (High)",
+	"claude-sonnet-high":   "Claude Sonnet (High)",
+	"sonnet-medium":        "Claude Sonnet (Medium)",
+	"claude-sonnet-medium": "Claude Sonnet (Medium)",
+	"sonnet-low":           "Claude Sonnet (Low)",
+	"claude-sonnet-low":    "Claude Sonnet (Low)",
+	"sonnet":               "Claude Sonnet",
+	"claude-sonnet":        "Claude Sonnet",
+}
+
+// variantQualifierTokens distinguish sibling model tiers so a base alias
+// (e.g., "flash" -> "Gemini Flash" or "pro" -> "Gemini Pro") does not
+// falsely token-match a distinct tier variant (e.g., "Gemini Flash Lite" or
+// "Gemini Pro Max").
+var variantQualifierTokens = []string{"lite", "next", "max", "orchestrator"}
+
+func aliasTargetMatchesLabel(label, targetLabel string) bool {
+	if strings.EqualFold(label, targetLabel) {
+		return true
+	}
+	if !allTokensMatch(label, targetLabel) {
+		return false
+	}
+	lTokens := normalizeModelTokens(label)
+	tTokens := normalizeModelTokens(targetLabel)
+	for _, q := range variantQualifierTokens {
+		if slices.Contains(lTokens, q) && !slices.Contains(tTokens, q) {
+			return false
+		}
+	}
+	return true
 }
 
 var modelTokenReplacer = strings.NewReplacer(
@@ -778,7 +790,7 @@ func (c *Client) GetModels(ctx context.Context) ([]ModelInfo, error) {
 			}
 			var hints []string
 			for alias, targetLabel := range publicLabelAliases {
-				if strings.EqualFold(m.Label, targetLabel) || (!m.Disabled && allTokensMatch(m.Label, targetLabel)) {
+				if strings.EqualFold(m.Label, targetLabel) || (!m.Disabled && aliasTargetMatchesLabel(m.Label, targetLabel)) {
 					hints = append(hints, alias)
 				}
 			}
@@ -1365,7 +1377,15 @@ func (c *Client) ResolveModel(ctx context.Context, query string) (ResolvedModel,
 			if m.Disabled {
 				continue
 			}
-			if allTokensMatch(m.Label, targetLabel) {
+			if aliasTargetMatchesLabel(m.Label, targetLabel) {
+				return ResolvedModel{Enum: m.ModelEnum, Label: m.Label}, nil
+			}
+		}
+		for _, m := range models {
+			if m.Disabled {
+				continue
+			}
+			if aliasTargetMatchesLabel(m.Label, low) {
 				return ResolvedModel{Enum: m.ModelEnum, Label: m.Label}, nil
 			}
 		}

@@ -14,7 +14,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
   - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.
   - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.
 - **Self-Managed Daemon (`dag-ctl daemon`):**
-  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|jetski] [--json]` (`ensure` is accepted as an alias for `start`).
+  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).
   - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.
 - **Standalone Browser Dashboard & Transcript Viewer:**
   - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).
@@ -33,37 +33,37 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
 
 | Agent | Default Role | Effort | Sandbox | Artifact |
 | --- | --- | --- | --- | --- |
-| `accord-stage-architect` | `` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
-| `batch-fast-witness` | `` | `medium` | `read-only` | `agents/batch-fast-witness.toml` |
-| `breach-incomplete-salvager` | `` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
-| `capability-auction-dispatcher` | `` | `medium` | `read-only` | `agents/capability-auction-dispatcher.toml` |
-| `comlink-remote-executor` | `` | `medium` | `workspace-write` | `agents/comlink-remote-executor.toml` |
-| `constitutional-invariant-guardian` | `` | `medium` | `read-only` | `agents/constitutional-invariant-guardian.toml` |
-| `context-compactor-reducer` | `` | `medium` | `read-only` | `agents/context-compactor-reducer.toml` |
-| `cross-repo-conductor` | `` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
-| `dag-coordinator` | `` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
-| `emergent-knowledge-crystallizer` | `` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
-| `external-ci-incident-responder` | `` | `medium` | `workspace-write` | `agents/external-ci-incident-responder.toml` |
-| `federated-verifier-guild` | `` | `medium` | `read-only` | `agents/federated-verifier-guild.toml` |
-| `fractal-subswarm-architect` | `` | `high` | `read-only` | `agents/fractal-subswarm-architect.toml` |
-| `hypothesis-tournament-director` | `` | `high` | `read-only` | `agents/hypothesis-tournament-director.toml` |
-| `kv-prefix-primer` | `` | `medium` | `read-only` | `agents/kv-prefix-primer.toml` |
-| `liveness-deadlock-healer` | `` | `medium` | `read-only` | `agents/liveness-deadlock-healer.toml` |
-| `micro-shard-scout` | `` | `low` | `read-only` | `agents/micro-shard-scout.toml` |
-| `mobile-accord-concierge` | `` | `medium` | `read-only` | `agents/mobile-accord-concierge.toml` |
-| `nexum-verifier` | `` | `medium` | `read-only` | `agents/nexum-verifier.toml` |
-| `nexum-worker` | `` | `high` | `workspace-write` | `agents/nexum-worker.toml` |
-| `red-team-auditor` | `` | `high` | `read-only` | `agents/red-team-auditor.toml` |
-| `sandbox-hw-executor` | `` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
-| `sealed-veto-councilor` | `` | `medium` | `read-only` | `agents/sealed-veto-councilor.toml` |
-| `spec-defect-renegotiator` | `` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
-| `speculative-hedge-racer` | `` | `medium` | `workspace-write` | `agents/speculative-hedge-racer.toml` |
-| `split-verdict-mediator` | `` | `medium` | `read-only` | `agents/split-verdict-mediator.toml` |
-| `swarm-researcher` | `` | `high` | `workspace-write` | `agents/swarm-researcher.toml` |
-| `synthesizer` | `` | `high` | `workspace-write` | `agents/synthesizer.toml` |
-| `topology-dag-refactorer` | `` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
-| `workspace-conflict-arbiter` | `` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
-| `worktree-merge-train` | `` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
+| `accord-stage-architect` | `planner` | `high` | `read-only` | `agents/accord-stage-architect.toml` |
+| `batch-fast-witness` | `verifier` | `medium` | `read-only` | `agents/batch-fast-witness.toml` |
+| `breach-incomplete-salvager` | `worker` | `medium` | `read-only` | `agents/breach-incomplete-salvager.toml` |
+| `capability-auction-dispatcher` | `worker` | `medium` | `read-only` | `agents/capability-auction-dispatcher.toml` |
+| `comlink-remote-executor` | `worker` | `medium` | `workspace-write` | `agents/comlink-remote-executor.toml` |
+| `constitutional-invariant-guardian` | `worker` | `medium` | `read-only` | `agents/constitutional-invariant-guardian.toml` |
+| `context-compactor-reducer` | `worker` | `medium` | `read-only` | `agents/context-compactor-reducer.toml` |
+| `cross-repo-conductor` | `worker` | `high` | `read-only` | `agents/cross-repo-conductor.toml` |
+| `dag-coordinator` | `coordinator` | `medium` | `read-only` | `agents/dag-coordinator.toml` |
+| `emergent-knowledge-crystallizer` | `worker` | `medium` | `read-only` | `agents/emergent-knowledge-crystallizer.toml` |
+| `external-ci-incident-responder` | `worker` | `medium` | `workspace-write` | `agents/external-ci-incident-responder.toml` |
+| `federated-verifier-guild` | `verifier` | `medium` | `read-only` | `agents/federated-verifier-guild.toml` |
+| `fractal-subswarm-architect` | `worker` | `high` | `read-only` | `agents/fractal-subswarm-architect.toml` |
+| `hypothesis-tournament-director` | `worker` | `high` | `read-only` | `agents/hypothesis-tournament-director.toml` |
+| `kv-prefix-primer` | `worker` | `medium` | `read-only` | `agents/kv-prefix-primer.toml` |
+| `liveness-deadlock-healer` | `healer` | `medium` | `read-only` | `agents/liveness-deadlock-healer.toml` |
+| `micro-shard-scout` | `worker` | `low` | `read-only` | `agents/micro-shard-scout.toml` |
+| `mobile-accord-concierge` | `worker` | `medium` | `read-only` | `agents/mobile-accord-concierge.toml` |
+| `nexum-verifier` | `verifier` | `medium` | `read-only` | `agents/nexum-verifier.toml` |
+| `nexum-worker` | `worker` | `high` | `workspace-write` | `agents/nexum-worker.toml` |
+| `red-team-auditor` | `verifier` | `high` | `read-only` | `agents/red-team-auditor.toml` |
+| `sandbox-hw-executor` | `worker` | `medium` | `workspace-write` | `agents/sandbox-hw-executor.toml` |
+| `sealed-veto-councilor` | `verifier` | `medium` | `read-only` | `agents/sealed-veto-councilor.toml` |
+| `spec-defect-renegotiator` | `worker` | `medium` | `read-only` | `agents/spec-defect-renegotiator.toml` |
+| `speculative-hedge-racer` | `worker` | `medium` | `workspace-write` | `agents/speculative-hedge-racer.toml` |
+| `split-verdict-mediator` | `verifier` | `medium` | `read-only` | `agents/split-verdict-mediator.toml` |
+| `swarm-researcher` | `worker` | `high` | `workspace-write` | `agents/swarm-researcher.toml` |
+| `synthesizer` | `worker` | `high` | `workspace-write` | `agents/synthesizer.toml` |
+| `topology-dag-refactorer` | `worker` | `medium` | `read-only` | `agents/topology-dag-refactorer.toml` |
+| `workspace-conflict-arbiter` | `worker` | `medium` | `read-only` | `agents/workspace-conflict-arbiter.toml` |
+| `worktree-merge-train` | `worker` | `medium` | `workspace-write` | `agents/worktree-merge-train.toml` |
 
 ## Bundled Zero-Token Style #3 Exec Manifests (`codex/agents/*/agent.json`, 7 Total)
 

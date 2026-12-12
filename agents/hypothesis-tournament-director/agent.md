@@ -1,6 +1,6 @@
 ---
 name: hypothesis-tournament-director
-description: "Competitive hypothesis-racing director pinned to Gemini 4 Hydrogen High (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards."
+description: "Competitive hypothesis-racing director pinned to Gemini Pro (pro-high) (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards."
 tools:
   - read_file
   - update_focus

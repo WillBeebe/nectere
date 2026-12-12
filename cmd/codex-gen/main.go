@@ -85,7 +85,7 @@ type agentSpec struct {
 	QuotaClass              string
 	DefaultPermissionPolicy string
 	CapabilityTags          []string
-	JetskiModel             string
+	ConfiguredModel         string
 	Tools                   []string
 	HasMutatingTool         bool
 	IsExecutable            bool
@@ -158,11 +158,7 @@ type codexHookCommand struct {
 }
 
 var (
-	rePlaceholderModel = regexp.MustCompile(`\bMODEL_PLACEHOLDER_M\d+\b`)
-	reShortModelCode   = regexp.MustCompile(`\bM(?:198|260|367|369|370|381|383|385|386|387|415|483|484|674|684|685|686|687)\b`)
-	reFableVersioned   = regexp.MustCompile(`\bfable-5\.[12]-[a-z0-9*]+\b`)
-	reOpusOutage       = regexp.MustCompile(`\bopus-5\.5-[a-z0-9*]+\b`)
-	reAnyJetskiModel   = regexp.MustCompile(`\b(?:flash-lite|flash-next|hydrogen-(?:low|medium|high|xhigh)|neon-(?:low|medium|high|xhigh)|pro-next|pro-orchestrator|opus-(?:low|medium|high|max)|fable-(?:high|xhigh)|3p-wtu-daily)\b`)
+	rePublicGoogleModel = regexp.MustCompile(`\b(?:flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|google-flash-lite|google-flash|google-pro)\b`)
 )
 
 func main() {
@@ -542,6 +538,9 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 				spec.HasMutatingTool = true
 			}
 		}
+		if spec.DefaultRole == "" {
+			spec.DefaultRole = inferDefaultRole(spec)
+		}
 		body = strings.TrimSpace(body)
 		if body != "" {
 			spec.Instructions = translatePromptForCodex(name, body)
@@ -590,7 +589,7 @@ func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
 		if err := yaml.Unmarshal(rawYAML, &cy); err != nil {
 			return agentSpec{}, fmt.Errorf("parse agents/%s/%s: %w", slug, cfgRel, err)
 		}
-		spec.JetskiModel = strings.TrimSpace(cy.AgentConfig.Model)
+		spec.ConfiguredModel = strings.TrimSpace(cy.AgentConfig.Model)
 		for _, t := range cy.AgentConfig.MixinConfig.Tools {
 			tn := strings.TrimSpace(t.Name)
 			if tn == "" {
@@ -704,14 +703,14 @@ func codexReasoningEffort(spec agentSpec) string {
 	if spec.IsExecutable || spec.QuotaClass == "zero_token" || spec.Name == "micro-shard-scout" {
 		return "low"
 	}
-	switch spec.JetskiModel {
-	case "MODEL_PLACEHOLDER_M198":
+	switch strings.ToLower(strings.TrimSpace(spec.ConfiguredModel)) {
+	case "flash-lite":
 		return "low"
-	case "MODEL_PLACEHOLDER_M381", "MODEL_PLACEHOLDER_M484":
+	case "flash", "flash-next":
 		return "medium"
-	case "MODEL_PLACEHOLDER_M260", "MODEL_PLACEHOLDER_M483":
+	case "pro", "pro-high", "opus-medium":
 		return "high"
-	case "MODEL_PLACEHOLDER_M674", "MODEL_PLACEHOLDER_M684", "MODEL_PLACEHOLDER_M370":
+	case "pro-max", "pro-next", "opus-high", "opus-max":
 		return "xhigh"
 	}
 	switch strings.ToLower(spec.QuotaClass) {
@@ -736,13 +735,16 @@ func codexReasoningEffort(spec agentSpec) string {
 
 func rewriteDescriptionForCodex(desc string) string {
 	r := strings.NewReplacer(
-		"pinned by default to Gemini Pro Next (M260)", "configured for Codex complex/critical execution (high reasoning effort)",
-		"pinned by default to Gemini Pro Next (MODEL_PLACEHOLDER_M260)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro (pro)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro Max", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned by default to Gemini Pro Next", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned to Gemini Pro (pro-high)", "configured for Codex complex/critical execution (high reasoning effort)",
+		"pinned to Gemini Pro (pro)", "configured for Codex complex/critical execution (high reasoning effort)",
 		"pinned by default to Gemini Flash Next", "configured for Codex standard verification (medium reasoning effort)",
-		"pinned to Gemini Flash Next (M381)", "configured for Codex standard execution (medium reasoning effort)",
-		"(M381, bounded_research)", "(codex standard tier, bounded_research)",
-		"(RolePlanner advisory Accord blueprint compiler, M260 Pro Next)", "(RolePlanner advisory Accord blueprint compiler, complex tier)",
-		"Jetski", "host",
+		"pinned to Gemini Flash Next", "configured for Codex standard execution (medium reasoning effort)",
+		"pinned by default to Gemini Flash", "configured for Codex standard verification (medium reasoning effort)",
+		"pinned to Gemini Flash", "configured for Codex standard execution (medium reasoning effort)",
+		"Antigravity", "host",
 	)
 	out := r.Replace(desc)
 	out = rewriteModelAndToolTokens(out)
@@ -750,21 +752,31 @@ func rewriteDescriptionForCodex(desc string) string {
 }
 
 func translatePromptForCodex(agentName, text string) string {
-	// Replace dense coordinator/researcher Jetski-bucket routing paragraphs with
+	// Replace dense coordinator/researcher multi-bucket routing paragraphs with
 	// Codex-native tier routing before generic token rewrites.
 	if agentName == "dag-coordinator" {
-		if idx := strings.Index(text, "   Apply `BucketQuotaController`"); idx >= 0 {
-			text = strings.TrimRight(text[:idx], "\n") + "\n" +
-				"   Apply `host_models.go` Codex tier routing (`annealing_mode: \"balanced\"`, `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial` leaves to `micro-shard-scout` (`gpt-5.1-codex-mini`, `low` effort); `standard` shards to `gpt-5.2-codex` (`medium` effort); `complex` shards to `gpt-5.3-codex` (`high` effort); and `critical` bottlenecks to `gpt-5.4` (`xhigh` effort). Enforce cross-family / distinct-checkpoint witness separation (`DefaultCodexEscalationLadder`, `RequireStrictCrossFamily`, Comlink `verifier_farm` when configured); see `docs/CODEX_DRIVER.md` and `skills/nectere/references/routing-and-cascades.md`."
+		for _, marker := range []string{
+			"   dynamic model tiering per task across the configured `ModelProfile`",
+			"   Apply `BucketQuotaController`",
+		} {
+			if idx := strings.Index(text, marker); idx >= 0 {
+				text = strings.TrimRight(text[:idx], "\n") + "\n" +
+					"   Apply `host_models.go` Codex tier routing (`annealing_mode: \"balanced\"`, `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial` leaves to `micro-shard-scout` (`gpt-5.1-codex-mini`, `low` effort); `standard` shards to `gpt-5.2-codex` (`medium` effort); `complex` shards to `gpt-5.3-codex` (`high` effort); and `critical` bottlenecks to `gpt-5.4` (`xhigh` effort). Enforce cross-family / distinct-checkpoint witness separation (`DefaultCodexEscalationLadder`, `RequireStrictCrossFamily`, Comlink `verifier_farm` when configured); see `docs/CODEX_DRIVER.md` and `skills/nectere/references/routing-and-cascades.md`."
+				break
+			}
 		}
 	}
 	if agentName == "swarm-researcher" {
-		const startMarker = "   - Batch-declare orthogonal"
-		const endMarker = "\n2. **Primary-Source Rigor:**"
-		if sIdx := strings.Index(text, startMarker); sIdx >= 0 {
-			if eIdx := strings.Index(text[sIdx:], endMarker); eIdx >= 0 {
-				replacement := "   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family or distinct-checkpoint read-only verifiers FIRST (`start_parked: true`), then cost-tiered Codex workers (`micro-shard-scout` on `gpt-5.1-codex-mini` (`low` effort) for `<=3`-file `trivial` recon; `gpt-5.2-codex` (`medium` effort) for `standard`; `gpt-5.3-codex` (`high`/`xhigh` effort) for `complex`; `gpt-5.4` (`high`/`xhigh` effort) for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` routing (`docs/CODEX_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`."
-				text = text[:sIdx] + replacement + text[sIdx+eIdx:]
+		for _, pair := range [][2]string{
+			{"   - Split the research objective into orthogonal 2-5 minute worker tasks", "\n2. **Primary-Source Rigor**:"},
+			{"   - Batch-declare orthogonal", "\n2. **Primary-Source Rigor:**"},
+		} {
+			if sIdx := strings.Index(text, pair[0]); sIdx >= 0 {
+				if eIdx := strings.Index(text[sIdx:], pair[1]); eIdx >= 0 {
+					replacement := "   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family or distinct-checkpoint read-only verifiers FIRST (`start_parked: true`), then cost-tiered Codex workers (`micro-shard-scout` on `gpt-5.1-codex-mini` (`low` effort) for `<=3`-file `trivial` recon; `gpt-5.2-codex` (`medium` effort) for `standard`; `gpt-5.3-codex` (`high`/`xhigh` effort) for `complex`; `gpt-5.4` (`high`/`xhigh` effort) for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` routing (`docs/CODEX_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`."
+					text = text[:sIdx] + replacement + text[sIdx+eIdx:]
+					break
+				}
 			}
 		}
 	}
@@ -774,18 +786,23 @@ func translatePromptForCodex(agentName, text string) string {
 }
 
 func rewriteModelAndToolTokens(text string) string {
-	// 1. Exact phrase and Jetski-specific tool/harness rewrites.
+	// 1. Exact phrase and host-specific tool/harness rewrites.
 	phraseReplacer := strings.NewReplacer(
-		"`~/.gemini/jetski/mcp/*.json` schemas", "MCP schema files",
-		"`~/.gemini/jetski/mcp/*.json`", "MCP schema files",
-		"~/.gemini/jetski/mcp/*.json", "MCP schema files",
-		"nectere", "nectere",
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json` schema files", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json` schemas", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/nectere_nectere/*.json`", "MCP schema files",
+		"~/.gemini/antigravity/mcp/nectere_nectere/*.json", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/*.json` schemas", "MCP schema files",
+		"`~/.gemini/antigravity/mcp/*.json`", "MCP schema files",
+		"~/.gemini/antigravity/mcp/*.json", "MCP schema files",
+		"`ServerName=\"nectere_nectere\"`", "`nectere` MCP",
+		"ServerName=\"nectere_nectere\"", "nectere MCP",
+		"`nectere_nectere`", "`nectere`",
+		"nectere_nectere", "nectere",
 		"`call_mcp_tool`", "the `nectere` MCP tools (`nex_*`)",
 		"call_mcp_tool", "nectere MCP tools",
-		"solo Jetski chats", "solo sessions",
-		"Jetski CLI", "host CLI",
+		"solo Antigravity chats", "solo sessions",
 		"Antigravity Hub", "browser dashboard",
-		"Jetski", "host",
 		"Antigravity", "host",
 		"AuxPane", "browser dashboard",
 		"Language Server", "host driver",
@@ -826,88 +843,34 @@ func rewriteModelAndToolTokens(text string) string {
 		"manage_subagents", "subagent management",
 		"send_message", "agent messaging",
 		"manage_task", "task management",
-		// Specific compound model strings before generic regex passes.
-		"Electron/Gluon", "Codex mini",
-		"40k Flash Trust", "Codex complex tier",
+		// Generic routing & public model label rewrites for Codex bundles.
 		"BucketQuotaController", "host_models.go",
-		"`M198` / `flash-lite`", "`gpt-5.1-codex-mini` (`low` effort)",
-		"`flash-lite` `M198`", "`gpt-5.1-codex-mini` (`low` effort)",
-		"`micro-shard-scout` (`M198`)", "`micro-shard-scout` (`gpt-5.1-codex-mini`)",
-		"`micro-shard-scout` `M198`", "`micro-shard-scout` (`gpt-5.1-codex-mini`)",
-		"`flash-next` (`M381`)", "`gpt-5.2-codex` (`medium` effort)",
-		"`flash-next` `M381`", "`gpt-5.2-codex` (`medium` effort)",
-		"`pro-next` (`M260`)", "`gpt-5.4` (`high` effort)",
-		"`pro-next` `M260`", "`gpt-5.4` (`high` effort)",
-		"`hydrogen-high` (`M483`)", "`gpt-5.3-codex` (`high` effort)",
-		"`hydrogen-high` `M483`", "`gpt-5.3-codex` (`high` effort)",
-		"`hydrogen-medium` (`M484`)", "`gpt-5.2-codex` (`medium` effort)",
-		"`hydrogen-medium` `M484`", "`gpt-5.2-codex` (`medium` effort)",
-		"`hydrogen-xhigh` (`M674`)", "`gpt-5.3-codex` (`xhigh` effort)",
-		"`hydrogen-xhigh` `M674`", "`gpt-5.3-codex` (`xhigh` effort)",
-		"`pro-orchestrator` (`M415`)", "`gpt-5.4` (`high` effort)",
-		"`pro-orchestrator` `M415`", "`gpt-5.4` (`high` effort)",
-		"`neon-xhigh` (`M684`)", "`gpt-5.4` (`xhigh` effort)",
-		"`neon-high` (`M685`)", "`gpt-5.4` (`high` effort)",
-		"`neon-medium` (`M686`)", "`gpt-5.3-codex` (`medium` effort)",
-		"`neon-low` (`M687`)", "`gpt-5.2-codex` (`low` effort)",
-		"`opus-low` (`M369`)", "cross-family `low` verifier",
-		"`opus-medium` (`M367`)", "cross-family `medium` verifier",
-		"`opus-high` (`M370`)", "cross-family `high` verifier",
+		"`pro`/`pro-max`", "`gpt-5.3-codex`/`gpt-5.4`",
+		"`pro-max` / `pro`", "`gpt-5.4` / `gpt-5.3-codex`",
+		"`flash-next` / `flash`", "`gpt-5.2-codex`",
+		"Gemini Flash Lite", "gpt-5.1-codex-mini",
+		"Gemini Flash Next", "gpt-5.2-codex",
+		"Gemini Flash", "gpt-5.2-codex",
+		"Gemini Pro Max", "gpt-5.4",
+		"Gemini Pro Next", "gpt-5.4",
+		"Gemini Pro", "gpt-5.3-codex",
 	)
 	out := phraseReplacer.Replace(text)
 
-	// 2. Placeholder tokens (MODEL_PLACEHOLDER_Mxxx).
-	out = rePlaceholderModel.ReplaceAllStringFunc(out, func(tok string) string {
+	// 2. Remaining public Google/Anthropic tier aliases -> Codex tier models.
+	out = rePublicGoogleModel.ReplaceAllStringFunc(out, func(tok string) string {
 		switch tok {
-		case "MODEL_PLACEHOLDER_M198":
+		case "flash-lite", "google-flash-lite":
 			return "gpt-5.1-codex-mini"
-		case "MODEL_PLACEHOLDER_M381", "MODEL_PLACEHOLDER_M484", "MODEL_PLACEHOLDER_M687":
+		case "flash-next", "google-flash":
 			return "gpt-5.2-codex"
-		case "MODEL_PLACEHOLDER_M260", "MODEL_PLACEHOLDER_M415", "MODEL_PLACEHOLDER_M684", "MODEL_PLACEHOLDER_M685":
-			return "gpt-5.4"
-		case "MODEL_PLACEHOLDER_M483", "MODEL_PLACEHOLDER_M674", "MODEL_PLACEHOLDER_M686":
+		case "pro-high", "google-pro":
 			return "gpt-5.3-codex"
-		case "MODEL_PLACEHOLDER_M367", "MODEL_PLACEHOLDER_M369", "MODEL_PLACEHOLDER_M370":
-			return "cross-family verifier"
-		default:
-			return "codex-tier-model"
-		}
-	})
-
-	// 3. Remaining short Mxxx model codes.
-	out = reShortModelCode.ReplaceAllStringFunc(out, func(tok string) string {
-		switch tok {
-		case "M198":
-			return "gpt-5.1-codex-mini"
-		case "M381", "M484", "M687":
-			return "gpt-5.2-codex"
-		case "M483", "M674", "M686":
-			return "gpt-5.3-codex"
-		case "M260", "M415", "M684", "M685":
+		case "pro-next", "pro-max":
 			return "gpt-5.4"
-		case "M367", "M369", "M370", "M383", "M385", "M386", "M387":
+		case "opus-low", "opus-medium", "opus-high", "opus-max":
 			return "cross-family verifier"
-		default:
-			return "codex-tier-model"
-		}
-	})
-
-	// 4. Remaining Jetski bucket / tier aliases.
-	out = reFableVersioned.ReplaceAllString(out, "cross-family fallback verifier")
-	out = reOpusOutage.ReplaceAllString(out, "cross-family primary verifier")
-	out = reAnyJetskiModel.ReplaceAllStringFunc(out, func(tok string) string {
-		switch tok {
-		case "flash-lite", "hydrogen-low":
-			return "gpt-5.1-codex-mini"
-		case "flash-next", "hydrogen-medium", "neon-low":
-			return "gpt-5.2-codex"
-		case "hydrogen-high", "hydrogen-xhigh", "neon-medium":
-			return "gpt-5.3-codex"
-		case "pro-next", "pro-orchestrator", "neon-high", "neon-xhigh":
-			return "gpt-5.4"
-		case "opus-low", "opus-medium", "opus-high", "opus-max", "fable-high", "fable-xhigh":
-			return "cross-family verifier"
-		case "3p-wtu-daily":
+		case "anthropic-3p":
 			return "cross-family verifier quota"
 		default:
 			return tok
@@ -1153,7 +1116,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	b.WriteString("  - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.\n")
 	b.WriteString("  - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.\n")
 	b.WriteString("- **Self-Managed Daemon (`dag-ctl daemon`):**\n")
-	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|jetski] [--json]` (`ensure` is accepted as an alias for `start`).\n")
+	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
 	b.WriteString("  - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.\n")
 	b.WriteString("- **Standalone Browser Dashboard & Transcript Viewer:**\n")
 	b.WriteString("  - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).\n")
@@ -1201,6 +1164,10 @@ func adaptSkillForCodex(raw string) string {
 		new string
 	}{
 		{
+			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
+			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+		},
+		{
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools**):",
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
@@ -1209,7 +1176,7 @@ func adaptSkillForCodex(raw string) string {
 			"waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).",
 		},
 		{
-			"> **Do NOT invoke Jetski's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.",
+			"> **Do NOT invoke Antigravity's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.",
 			"> **Do NOT bypass Nexum with ad-hoc subagent loops** during a `/nectere` session. Use only `nex_*` MCP tools.",
 		},
 		{
@@ -1254,7 +1221,7 @@ func adaptSkillForCodex(raw string) string {
 		body = strings.ReplaceAll(body, r.old, r.new)
 	}
 
-	// Replace Step 2.4 Jetski-specific quota-bucket narrative with Codex CLI/Desktop tier routing.
+	// Replace Step 2.4 Antigravity quota-bucket narrative with Codex CLI/Desktop tier routing.
 	const step24Start = "### 4. Multi-Bucket Cascade, Next-First Pacing & Reversible Annealing (`model: \"auto\"`)"
 	const step25Start = "### 5. Output-Size Budget (`<=200 lines`)"
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {

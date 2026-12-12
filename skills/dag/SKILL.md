@@ -13,10 +13,10 @@ Orchestrate composable DAGs of first-class Antigravity agents (`swarm-researcher
 `red-team-auditor`, `synthesizer`, `dag-coordinator`, `nexum-worker`,
 `nexum-verifier`) with **zero human in the loop**, embedded **Nectere Nexum
 Swarms** (`swarm_mode: nexum`, now the default whenever `swarm: true`),
-cost-optimal model tiering (`flash-lite` -> `flash-next` -> `hydrogen-high` /
-`hydrogen-xhigh` -> `pro-next` / `pro-orchestrator` `M415`, with `BucketQuotaController`
-40k Flash Trust load-spreading, WTU soft-offload, tier-matched verifiers,
-Reversible Annealing, 6-bucket Op A/B/C/D cascades, and automatic 3P-exhausted
+cost-optimal model tiering (`flash-lite` -> `flash` / `flash-next` -> `pro` /
+`pro-high` -> `pro-max` / `pro-next`, with declarative `ModelProfile` +
+`BucketQuotaController` load-spreading, WTU soft-offload, tier-matched verifiers,
+Reversible Annealing, multi-bucket Op A/B/C/D cascades, and automatic 3P-exhausted
 Google fallback), per-step model switching (`continue_session` / `fork_session` /
 `new_session`), and encrypted Nexum v2.3.1 `TaskHandoff` / `AccordGate` ledgers.
 
@@ -50,22 +50,22 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
 
 1. **`nexum_swarm_sealed_accord`**: Interactive **Nectere Nexum Swarm**
    (`swarm_mode: nexum`, `auto_settle`, `auto_escalate`, `micro-shard-scout`
-   `trivial` + `flash-next` `standard`/wide `complex` + `hydrogen-xhigh` narrow `complex` workers,
+   `trivial` + `flash-next` `standard`/wide `complex` + `pro` narrow `complex` workers,
    tier-matched dual-family witnesses) culminating in a **Paillier Sealed
    Accord** (CDS94 ballots + GMR homomorphic tally) -> `synthesizer`
-   (`Gemini Pro Next`) brief.
+   (`Gemini Pro Max`) brief.
 2. **`swarm_then_continue`**: `swarm-researcher` running a Nectere Nexum Swarm
-   (`swarm_mode: nexum`, `Gemini Flash Next`) -> continues the **exact
-   same session** (`continue_session`) on **Gemini Pro Next** to red-team and
+   (`swarm_mode: nexum`, `Gemini Flash`) -> continues the **exact
+   same session** (`continue_session`) on **Gemini Pro Max** to red-team and
    synthesize the final brief.
 3. **`research_audit_synthesize`**: `swarm-researcher` (`swarm_mode: nexum`,
-   `Gemini Flash Next`) -> composable
+   `Gemini Flash`) -> composable
    `uses: ./components/audit_and_synthesize.yaml` sub-DAG (`red-team-auditor`
-   read-only on Hydrogen High -> `synthesizer` on Hydrogen High) + automatic
-   `incomplete` recovery branch (`Gemini 3.5 Flash Lite`).
-4. **`swarm_fork_accord`**: Nectere Nexum Swarm research (`Gemini Flash Next`) -> parallel `fork_session` into **Gemini 4 Hydrogen (High)** and
-   **Claude Opus 5.5 (High)** -> Nexum `AccordGate` consensus vote (`approve`
-   vs `revise`) -> unlocks **Gemini Pro Next** executive synthesis or targeted
+   read-only on Gemini Pro -> `synthesizer` on Gemini Pro) + automatic
+   `incomplete` recovery branch (`Gemini Flash Lite`).
+4. **`swarm_fork_accord`**: Nectere Nexum Swarm research (`Gemini Flash`) -> parallel `fork_session` into **Gemini Pro** and
+   **Claude Opus (High)** -> Nexum `AccordGate` consensus vote (`approve`
+   vs `revise`) -> unlocks **Gemini Pro Max** executive synthesis or targeted
    Nectere remediation.
 5. **`voice_and_ux`** (**Voice and UX**): Two-swarm Google Docs transformation
    pipeline backed by **Nectere Nexum Swarms** (`swarm_mode: nexum` for
@@ -73,12 +73,12 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
    for mechanical `trivial` checks) -> composable
    `./components/voice_ux_accord_gate.yaml` cross-family AccordGate (`flash-next`
    polish nodes `revise_polish` / `split_polish`) + incomplete-progress fallback
-   branches (`Gemini 3.5 Flash Lite`) + optional `comlink_contact` notification.
+   branches (`Gemini Flash Lite`) + optional `comlink_contact` notification.
 6. **`specialist_tier0_swarm`**: Read-only `bounded_research` Wave-0 specialist
    swarm (`micro-shard-scout`, tier-matched `batch-fast-witness` starting with
    `flash-next` + `opus-low` for `trivial`/`standard`, `context-compactor-reducer`,
    `split-verdict-mediator`, `sealed-veto-councilor`) -> Stage-1 public ->
-   Stage-2 sealed Paillier Accord -> `synthesizer` (`Gemini Pro Next`).
+   Stage-2 sealed Paillier Accord -> `synthesizer` (`Gemini Pro Max`).
 
 ## Composing a New Pipeline (`/dag compose`)
 
@@ -106,14 +106,14 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
 ## Best Practices for `swarm_mode: nexum` Nodes
 
 - **Multi-Bucket Cascade, Next-First Pacing & Annealing (`skills/nectere/references/routing-and-cascades.md`):**
-  Initialize with `auto_settle: true`, `auto_dispatch: true`, `auto_escalate: true`, `annealing_mode: "balanced"`, `auto_depth_decay: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`. Tag tasks with `cost_tier`: route atomic `<=3`-file read-only `trivial` shards to `micro-shard-scout` (`flash-lite`, auto-promoting to Electron/Gluon), `standard` / wide `complex` (`>=6`) / Google verifiers to `flash-next`, narrow `complex` (`<6`) and `critical` bottlenecks to `pro-next` (offloading `<=10%` to `flash-next` / `hydrogen-xhigh` `MODEL_GEMINI_4_HYDROGEN_XHIGH`; `pro-orchestrator` `M415` reserved for Op C/D fallback) while pacing secondary `hydrogen-*` and WTU `neon-high` (`MODEL_GEMINI_4_NEON_HIGH`) / `neon-xhigh` ~10% behind Next (`<=45%` / `>=80k` ctx WTU offload). `BucketQuotaController` coordinates all 6 buckets, Op A/B/C/D cascades (never swap Opus `1x` -> Fable `2x`/`2.5x` for quota relief), the `40%` `3p-wtu-daily` reserve, and automatic 3P-exhausted Google fallback; `auto_escalate: true` re-heats annealed workers or promotes vertically on blocking witness dissents (`auto_reclaim`) and stalls.
+  Initialize with `auto_settle: true`, `auto_dispatch: true`, `auto_escalate: true`, `annealing_mode: "balanced"`, `auto_depth_decay: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`. Tag tasks with `cost_tier`: route atomic `<=3`-file read-only `trivial` shards to `micro-shard-scout` (`flash-lite`), `standard` / wide `complex` (`>=6`) / Google verifiers to `flash` / `flash-next`, narrow `complex` (`<6`) to `pro` / `pro-high`, and `critical` bottlenecks to `pro-max` / `pro-next` (offloading to `flash-next` / `pro` when primary quota drops below configured headroom thresholds). `BucketQuotaController` coordinates all configured `ModelProfile` buckets, Op A/B/C/D cascades (never swap `opus` -> higher-weight `sonnet` for quota relief), the `40%` `anthropic-3p` reserve, and automatic 3P-exhausted Google fallback; `auto_escalate: true` re-heats annealed workers or promotes vertically on blocking witness dissents (`auto_reclaim`) and stalls.
 - **Tier-Matched Dual-Family Verifiers & Batch Primitives:** Declare tasks in one batch via
   `nex_task_create(tasks=[...])` with explicit `cost_tier` (`"trivial"` |
   `"standard"` | `"complex"` | `"critical"`, plus `read_only: true` and
   `required_agent: "micro-shard-scout"` on atomic recon/check leaves; accepts
   shorthand string `depends_on` like `["t0_01"]` as well as full dependency
   objects). Spawn tier-matched cross-family verifiers **first** with `start_parked: true` (`>=1` Anthropic `opus-low`/`opus-medium`/`opus-high`
-  + `>=1` Google `flash-next`/`hydrogen-high`/`hydrogen-xhigh`).
+  + `>=1` Google `flash-next`/`pro`/`pro-next`).
 - **Work-Stealing, Output Budgets & Clean Closeout:** Target 2-5 minute
   orthogonal shards (`nex_task_claim(next_ready=true)` or `auto_dispatch: true`
   with `cost_tier` routing), keep `nex_work_report.content` within `<=200 lines`

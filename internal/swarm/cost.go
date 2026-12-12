@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 )
 
@@ -32,10 +33,8 @@ const (
 	DefaultVerifierReservePct             = 40.0
 	DefaultUpWeight3PFloorPct             = 40.0
 	EnvVerifierReservePct                 = "NECTERE_VERIFIER_RESERVE_PCT"
-	BucketGeminiFlash                     = "gemini-2.5-flash"
-	BucketGeminiFlashNext                 = "gemini-flash-next"
-	BucketGeminiProNext                   = "gemini-next-v2"
-	BucketGeminiTeamfood                  = "gemini-google-teamfood-wtu-v2"
+	BucketGeminiFlash                     = "google-flash"
+	BucketGeminiFlashNext                 = "google-flash"
 	DefaultFlashTrustPeerPenalty          = 0.15
 	DefaultNextLeadMarginPct              = 10.0
 	EnvNextLeadMarginPct                  = "NECTERE_NEXT_LEAD_MARGIN_PCT"
@@ -44,8 +43,8 @@ const (
 	DefaultProToFlashNextPenalty          = 0.75
 	DefaultFlashNextToProPenalty          = 0.45
 	DefaultSecondaryScoreFloorPct         = 10.0
-	DefaultTeamfoodSoftOffloadPct         = 45.0
-	EnvTeamfoodSoftOffloadPct             = "NECTERE_TEAMFOOD_SOFT_OFFLOAD_PCT"
+	DefaultWTUSoftOffloadPct              = 45.0
+	EnvWTUSoftOffloadPct                  = "NECTERE_WTU_SOFT_OFFLOAD_PCT"
 	DefaultCriticalOrchestratorOffloadPct = 10.0
 
 	AnnealingModeOff              = "off"
@@ -81,9 +80,21 @@ const (
 // for a verifier and 3P quota is exhausted (<=2%) or all 3P variants are disabled.
 var ErrStrictCrossFamilyExhausted = errors.New("strict cross-family verification required but 3P quota is exhausted or disabled")
 
-// DefaultEscalationLadder defines the default cost-optimal progression from the
-// cheapest fast model up to Gemini Pro Next ("the big one").
-var DefaultEscalationLadder = []string{"flash-lite", "flash-next", "hydrogen-high", "pro-next"}
+// DefaultEscalationLadder defines the default public cost-optimal progression from
+// the cheapest fast model up to the flagship tier.
+var DefaultEscalationLadder = modelprofile.PublicDefault().EscalationLadder()
+
+// ActiveEscalationLadder returns the active ModelProfile's escalation ladder.
+func ActiveEscalationLadder() []string {
+	return modelprofile.Active().EscalationLadder()
+}
+
+func isDefaultEscalationLadder(ladder []string) bool {
+	if len(ladder) == 0 {
+		return true
+	}
+	return slices.Equal(ladder, ActiveEscalationLadder()) || slices.Equal(ladder, DefaultEscalationLadder)
+}
 
 func parseEnvPct(envKey string, defaultPct float64) float64 {
 	raw := strings.TrimSpace(os.Getenv(envKey))
@@ -101,26 +112,17 @@ func LiteQuotaFloorPct() float64 { return parseEnvPct(EnvLiteQuotaFloorPct, Defa
 func VerifierReservePct() float64 {
 	return parseEnvPct(EnvVerifierReservePct, DefaultVerifierReservePct)
 }
-func TeamfoodSoftOffloadPct() float64 {
-	return parseEnvPct(EnvTeamfoodSoftOffloadPct, DefaultTeamfoodSoftOffloadPct)
-}
-func NextLeadMarginPct() float64 {
-	return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct)
+func WTUSoftOffloadPct() float64 { return parseEnvPct(EnvWTUSoftOffloadPct, DefaultWTUSoftOffloadPct) }
+func NextLeadMarginPct() float64 { return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct) }
+
+// IsFlashTrustBucket reports whether bid carries the "flash_trust" bucket role
+// in the active ModelProfile.
+func IsFlashTrustBucket(bid string) bool {
+	return currentCompiledProfile().isFlashTrustBucket(bid)
 }
 
 func isFlashTrustBucket(bid string) bool {
-	b := strings.ToLower(strings.TrimSpace(bid))
-	return b == BucketGeminiFlash || b == BucketGeminiFlashNext
-}
-
-func isNextModelBucket(bid string) bool {
-	b := strings.ToLower(strings.TrimSpace(bid))
-	return b == BucketGeminiProNext || b == BucketGeminiFlashNext
-}
-
-func isSecondaryGoogleBucket(bid string) bool {
-	b := strings.ToLower(strings.TrimSpace(bid))
-	return b == BucketGeminiFlash || b == BucketGeminiTeamfood
+	return currentCompiledProfile().isFlashTrustBucket(bid)
 }
 
 // NormalizeAnnealingMode maps friendly annealing mode tokens to canonical constants.
@@ -138,7 +140,7 @@ func NormalizeAnnealingMode(s string) string {
 }
 
 // IsLiteCascadeQuery returns true ONLY for logical Flash Lite aliases that
-// participate in dynamic highest-thinking/Electron selection and quota spillover.
+// participate in dynamic highest-thinking/next-gen lite selection and quota spillover.
 func IsLiteCascadeQuery(q string) bool {
 	return slices.Contains([]string{"flash-lite", "flash-lite-highest", "flash-lite-high", "lite"}, strings.ToLower(strings.TrimSpace(q)))
 }
@@ -149,14 +151,26 @@ var (
 	costTierMeta     = map[string]struct {
 		rank   int
 		weight uint64
-		model  string
 	}{
-		CostTierTrivial:  {1, 1, "flash-lite"},
-		CostTierStandard: {2, 2, "flash-next"},
-		CostTierComplex:  {3, 4, "hydrogen-high"},
-		CostTierCritical: {4, 8, "pro-next"},
+		CostTierTrivial:  {1, 1},
+		CostTierStandard: {2, 2},
+		CostTierComplex:  {3, 4},
+		CostTierCritical: {4, 8},
 	}
 )
+
+func init() {
+	for tier, words := range map[string]string{
+		CostTierTrivial:  "trivial cheap low lite mechanical t0 tier1 explore exploratory scout summary summarize extract triage fast simple boilerplate lint",
+		CostTierStandard: "standard medium normal med t1 tier2",
+		CostTierComplex:  "complex high hard t2 tier3",
+		CostTierCritical: "critical big pro max top frontier t3 tier4",
+	} {
+		for _, w := range strings.Fields(words) {
+			costTierAliasMap[w] = tier
+		}
+	}
+}
 
 // NormalizeCostTier maps friendly tier aliases to canonical cost tiers.
 func NormalizeCostTier(s string) string {
@@ -183,150 +197,960 @@ func CostTierFromRank(rank int) string {
 	return costTierOrder[max(1, min(4, rank))-1]
 }
 
-func ModelForCostTier(tier string) string { return costTierMeta[NormalizeCostTier(tier)].model }
+// ModelForCostTier returns the active ModelProfile's default model alias for tier.
+func ModelForCostTier(tier string) string {
+	norm := NormalizeCostTier(tier)
+	if norm == "" {
+		return ""
+	}
+	if m := modelprofile.Active().ModelForTier(norm); m != "" {
+		return m
+	}
+	return modelprofile.PublicDefault().ModelForTier(norm)
+}
 
 // ============================================================================
-// Canonical Model Registry (compiled once in init())
+// Declarative ModelProfile Compilation (driven dynamically by modelprofile.Active)
 // ============================================================================
 
 type modelCatalogEntry struct {
-	enum   string
-	label  string
-	family string
-	rank   int
-}
-
-type modelSpec struct {
-	code       string   // e.g. "M381" -> "MODEL_GEMINI_FLASH_NEXT"
-	alias      string   // canonical primary alias
-	aliases    []string // extra catalog aliases
+	enum       string
+	alias      string
 	label      string
 	family     string
 	checkpoint string
 	rank       int
 	bucketID   string
-	opD        []string // short enum codes for Op D substitutes
-	opB        []string // short enum codes for Op B soft throttle
-	congPeers  []string // short enum codes for Anthropic Op C congestion peers
-	outageFB   []string // short enum codes for full Opus outage fallbacks
+	wtuWeight  float64
 }
 
-func mp(code string) string {
-	if strings.HasPrefix(code, "MODEL_") {
-		return code
+type anthVerifierStep struct {
+	enum  string
+	alias string
+	rank  int
+	think int
+	order int
+}
+
+type compiledProfile struct {
+	raw                      modelprofile.Profile
+	models                   []modelprofile.ModelSpec
+	catalogByQuery           map[string]modelCatalogEntry
+	entryByUpperEnum         map[string]modelCatalogEntry
+	canonicalAliasByEnum     map[string]string
+	enumBucketHints          map[string]string
+	bucketHints              map[string]BucketMeta
+	bucketSpecByLow          map[string]modelprofile.BucketSpec
+	checkpointWTUWeight      map[string]float64
+	opAMap                   map[string][]cascadeRung
+	opBChainMap              map[string][]string
+	opCMap                   map[string][]cascadeRung
+	opDSubMap                map[string][]string
+	outageFBMap              map[string][]string
+	liteMatchers             []string
+	nextGenLiteMatchers      []string
+	nonGoogleMarkers         []string
+	nonOpenAIMarkers         []string
+	googleByRank             map[int][]string
+	anthPrimaryByRank        map[int][]string
+	anthPeerByRank           map[int][]string
+	anthVerifierLadder       []anthVerifierStep
+	primaryAnthCheckpoint    string
+	flashTrustRungs          []cascadeRung
+	wtuOffloadRungs          []cascadeRung
+	r2FlashTrustRungs        []cascadeRung
+	r2SecondaryFallbackRungs []cascadeRung
+	liteSpilloverCandidates  []modelCatalogEntry
+	orchestratorEnums        map[string]bool
+	defaultLiteModel         modelprofile.ModelSpec
+	hasDefaultLiteModel      bool
+}
+
+var ambiguousSubTokens = map[string]bool{
+	"pro": true, "max": true, "min": true, "low": true, "med": true, "medium": true,
+	"high": true, "xhigh": true, "mini": true, "nano": true, "spark": true, "other": true,
+}
+
+func specEnum(s modelprofile.ModelSpec) string {
+	if c := strings.TrimSpace(s.Code); c != "" {
+		return c
 	}
-	return "MODEL_PLACEHOLDER_" + code
+	return strings.TrimSpace(s.Alias)
 }
 
-func expandCodes(codes []string) []string {
-	if len(codes) == 0 {
+func specAlias(s modelprofile.ModelSpec) string {
+	if a := strings.TrimSpace(s.Alias); a != "" {
+		return a
+	}
+	return strings.TrimSpace(s.Code)
+}
+
+var (
+	compiledProfileMu  sync.RWMutex
+	compiledProfileCur *compiledProfile
+)
+
+func currentCompiledProfile() *compiledProfile {
+	p := modelprofile.Active()
+	compiledProfileMu.RLock()
+	cached := compiledProfileCur
+	compiledProfileMu.RUnlock()
+	if cached != nil && profilesEqual(cached.raw, p) {
+		return cached
+	}
+	fresh := compileProfile(p)
+	compiledProfileMu.Lock()
+	compiledProfileCur = fresh
+	compiledProfileMu.Unlock()
+	return fresh
+}
+
+func profilesEqual(a, b modelprofile.Profile) bool {
+	if a.Name != b.Name ||
+		a.HostBrand != b.HostBrand ||
+		a.CongestionROPath != b.CongestionROPath ||
+		a.CongestionRWPath != b.CongestionRWPath ||
+		a.CongestionAsyncSWR != b.CongestionAsyncSWR ||
+		len(a.Models) != len(b.Models) ||
+		len(a.Buckets) != len(b.Buckets) ||
+		len(a.CascadeProfiles) != len(b.CascadeProfiles) ||
+		!slices.Equal(a.DefaultEscalationLadder, b.DefaultEscalationLadder) ||
+		!slices.Equal(a.LiteMatchers, b.LiteMatchers) ||
+		!slices.Equal(a.NextGenLiteMatchers, b.NextGenLiteMatchers) ||
+		!stringMapsEqual(a.TierDefaults, b.TierDefaults) {
+		return false
+	}
+	for i := range a.Models {
+		ma, mb := a.Models[i], b.Models[i]
+		if ma.Code != mb.Code || ma.Alias != mb.Alias || ma.Label != mb.Label ||
+			ma.Family != mb.Family || ma.Checkpoint != mb.Checkpoint ||
+			ma.Rank != mb.Rank || ma.BucketID != mb.BucketID || ma.WTUWeight != mb.WTUWeight ||
+			!slices.Equal(ma.Aliases, mb.Aliases) ||
+			!slices.Equal(ma.OpA, mb.OpA) || !slices.Equal(ma.OpB, mb.OpB) ||
+			!slices.Equal(ma.OpC, mb.OpC) || !slices.Equal(ma.OpD, mb.OpD) ||
+			!slices.Equal(ma.OutageFallbacks, mb.OutageFallbacks) {
+			return false
+		}
+	}
+	for i := range a.Buckets {
+		ba, bb := a.Buckets[i], b.Buckets[i]
+		if ba.BucketID != bb.BucketID || ba.Family != bb.Family || ba.Unit != bb.Unit ||
+			ba.Window != bb.Window || ba.Capacity != bb.Capacity || ba.Role != bb.Role ||
+			!slices.Equal(ba.Roles, bb.Roles) {
+			return false
+		}
+	}
+	for k, ca := range a.CascadeProfiles {
+		cb, ok := b.CascadeProfiles[k]
+		if !ok || ca.DefaultPrimary != cb.DefaultPrimary || ca.IsAnthropic != cb.IsAnthropic ||
+			ca.ScoreEligible != cb.ScoreEligible ||
+			!slices.Equal(ca.OpA, cb.OpA) || !slices.Equal(ca.OpC, cb.OpC) {
+			return false
+		}
+	}
+	return true
+}
+
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func compileProfile(p modelprofile.Profile) *compiledProfile {
+	cp := &compiledProfile{
+		raw:                  p,
+		models:               p.Models,
+		catalogByQuery:       make(map[string]modelCatalogEntry, len(p.Models)*4),
+		entryByUpperEnum:     make(map[string]modelCatalogEntry, len(p.Models)),
+		canonicalAliasByEnum: make(map[string]string, len(p.Models)),
+		enumBucketHints:      make(map[string]string, len(p.Models)),
+		bucketHints:          make(map[string]BucketMeta, len(p.Buckets)),
+		bucketSpecByLow:      make(map[string]modelprofile.BucketSpec, len(p.Buckets)),
+		checkpointWTUWeight:  make(map[string]float64, len(p.Models)),
+		opAMap:               make(map[string][]cascadeRung, len(p.Models)),
+		opBChainMap:          make(map[string][]string, len(p.Models)),
+		opCMap:               make(map[string][]cascadeRung, len(p.Models)),
+		opDSubMap:            make(map[string][]string, len(p.Models)),
+		outageFBMap:          make(map[string][]string, len(p.Models)),
+		googleByRank:         make(map[int][]string),
+		anthPrimaryByRank:    make(map[int][]string),
+		anthPeerByRank:       make(map[int][]string),
+		orchestratorEnums:    make(map[string]bool),
+	}
+
+	for _, b := range p.Buckets {
+		bid := strings.TrimSpace(b.BucketID)
+		if bid == "" {
+			continue
+		}
+		cp.bucketSpecByLow[strings.ToLower(bid)] = b
+		cp.bucketHints[bid] = BucketMeta{
+			BucketID:     bid,
+			Family:       strings.ToLower(strings.TrimSpace(b.Family)),
+			Unit:         strings.TrimSpace(b.Unit),
+			Window:       strings.TrimSpace(b.Window),
+			Capacity:     b.Capacity,
+			IsStaticHint: true,
+		}
+	}
+
+	for _, lm := range p.LiteMatchers {
+		if low := strings.ToLower(strings.TrimSpace(lm)); low != "" {
+			cp.liteMatchers = append(cp.liteMatchers, low)
+		}
+	}
+	if len(cp.liteMatchers) == 0 {
+		for _, lm := range modelprofile.PublicDefault().LiteMatchers {
+			if low := strings.ToLower(strings.TrimSpace(lm)); low != "" {
+				cp.liteMatchers = append(cp.liteMatchers, low)
+			}
+		}
+	}
+	for _, ng := range p.NextGenLiteMatchers {
+		if low := strings.ToLower(strings.TrimSpace(ng)); low != "" {
+			cp.nextGenLiteMatchers = append(cp.nextGenLiteMatchers, low)
+		}
+	}
+
+	nonGoogleSeen := make(map[string]bool)
+	addNonGoogle := func(tok string) {
+		low := strings.ToLower(strings.TrimSpace(tok))
+		if len(low) >= 4 && !ambiguousSubTokens[low] && !nonGoogleSeen[low] {
+			nonGoogleSeen[low] = true
+			cp.nonGoogleMarkers = append(cp.nonGoogleMarkers, low)
+		}
+	}
+	nonOpenAISeen := make(map[string]bool)
+	addNonOpenAI := func(tok string) {
+		low := strings.ToLower(strings.TrimSpace(tok))
+		if len(low) >= 4 && !ambiguousSubTokens[low] && !nonOpenAISeen[low] {
+			nonOpenAISeen[low] = true
+			cp.nonOpenAIMarkers = append(cp.nonOpenAIMarkers, low)
+		}
+	}
+	for _, lm := range cp.liteMatchers {
+		addNonOpenAI(lm)
+	}
+	for _, ng := range cp.nextGenLiteMatchers {
+		addNonOpenAI(ng)
+	}
+
+	// Pass 1: register model specs and primary indices.
+	for _, s := range p.Models {
+		enum := specEnum(s)
+		if enum == "" {
+			continue
+		}
+		alias := specAlias(s)
+		fam := strings.ToLower(strings.TrimSpace(s.Family))
+		ckpt := strings.ToLower(strings.TrimSpace(s.Checkpoint))
+		label := nonEmpty(strings.TrimSpace(s.Label), alias)
+		weight := s.WTUWeight
+		if weight <= 0 {
+			weight = 1.0
+		}
+		entry := modelCatalogEntry{
+			enum:       enum,
+			alias:      alias,
+			label:      label,
+			family:     fam,
+			checkpoint: ckpt,
+			rank:       s.Rank,
+			bucketID:   strings.TrimSpace(s.BucketID),
+			wtuWeight:  weight,
+		}
+		upperEnum := strings.ToUpper(enum)
+		cp.entryByUpperEnum[upperEnum] = entry
+		cp.canonicalAliasByEnum[upperEnum] = alias
+		if entry.bucketID != "" {
+			cp.enumBucketHints[upperEnum] = entry.bucketID
+		}
+		for _, key := range []string{alias, enum, label} {
+			if k := strings.ToLower(strings.TrimSpace(key)); k != "" {
+				cp.catalogByQuery[k] = entry
+			}
+		}
+		for _, a := range s.Aliases {
+			if k := strings.ToLower(strings.TrimSpace(a)); k != "" {
+				cp.catalogByQuery[k] = entry
+			}
+		}
+		if ckpt != "" && s.WTUWeight > 0 {
+			if _, exists := cp.checkpointWTUWeight[ckpt]; !exists {
+				cp.checkpointWTUWeight[ckpt] = s.WTUWeight
+			}
+		}
+		if strings.Contains(strings.ToLower(alias+" "+label+" "+enum), "orchestrator") {
+			cp.orchestratorEnums[upperEnum] = true
+		}
+		if fam == "google" && (s.Rank == 1 || cp.isLiteBucket(entry.bucketID)) && !cp.hasDefaultLiteModel {
+			cp.defaultLiteModel = s
+			cp.hasDefaultLiteModel = true
+		}
+		if fam != "" && fam != "google" {
+			addNonGoogle(ckpt)
+			addNonGoogle(alias)
+		}
+		if fam != "" && fam != "openai" {
+			addNonOpenAI(ckpt)
+		}
+	}
+
+	// Pass 2: resolve Op A/B/C/D and outage fallback chains.
+	for _, s := range p.Models {
+		upperEnum := strings.ToUpper(specEnum(s))
+		if upperEnum == "" {
+			continue
+		}
+		if len(s.OpA) > 0 {
+			cp.opAMap[upperEnum] = cp.makeRungs(s.OpA)
+		}
+		if len(s.OpB) > 0 {
+			cp.opBChainMap[upperEnum] = cp.resolveRefEnums(s.OpB)
+		}
+		if len(s.OpC) > 0 {
+			cp.opCMap[upperEnum] = cp.makeRungs(s.OpC)
+		}
+		if len(s.OpD) > 0 {
+			cp.opDSubMap[upperEnum] = cp.resolveRefEnums(s.OpD)
+		}
+		if len(s.OutageFallbacks) > 0 {
+			cp.outageFBMap[upperEnum] = cp.resolveRefEnums(s.OutageFallbacks)
+		}
+	}
+
+	// Determine primary Anthropic checkpoint from cascade profiles or model order.
+	for _, profName := range []string{"anthropic-verifier", "3p-worker"} {
+		if spec, ok := p.CascadeProfiles[profName]; ok && spec.DefaultPrimary != "" {
+			if ms, _, found := p.ResolveModelRef(spec.DefaultPrimary); found && ms.Checkpoint != "" {
+				cp.primaryAnthCheckpoint = strings.ToLower(strings.TrimSpace(ms.Checkpoint))
+				break
+			}
+		}
+	}
+	if cp.primaryAnthCheckpoint == "" {
+		for _, s := range p.Models {
+			if strings.EqualFold(s.Family, "anthropic") && s.Checkpoint != "" {
+				cp.primaryAnthCheckpoint = strings.ToLower(strings.TrimSpace(s.Checkpoint))
+				break
+			}
+		}
+	}
+
+	// Build rank-indexed Google and Anthropic pools dynamically.
+	type rankedGoogle struct {
+		enum      string
+		alias     string
+		bucketID  string
+		classPri  int // 0=next non-WTU, 1=secondary call-metered, 2=WTU
+		isOrch    int
+		think     int
+		order     int
+		rank      int
+		isWTU     bool
+		isNext    bool
+		isFT      bool
+		isProNext bool
+		entry     modelCatalogEntry
+	}
+	var allGoogle []rankedGoogle
+	type rankedPeer struct {
+		enum   string
+		rank   int
+		weight float64
+		order  int
+	}
+	var anthPeers []rankedPeer
+
+	for idx, s := range p.Models {
+		enum := specEnum(s)
+		if enum == "" {
+			continue
+		}
+		upperEnum := strings.ToUpper(enum)
+		entry := cp.entryByUpperEnum[upperEnum]
+		switch entry.family {
+		case "google":
+			isWTU := cp.isBucketWTU(entry.bucketID)
+			isNext := cp.isNextModelBucket(entry.bucketID)
+			isFT := cp.isFlashTrustBucket(entry.bucketID)
+			isProNext := cp.isProNextBucket(entry.bucketID)
+			classPri := 1
+			switch {
+			case isNext && !isWTU:
+				classPri = 0
+			case isWTU:
+				classPri = 2
+			}
+			isOrch := 0
+			if cp.orchestratorEnums[upperEnum] {
+				isOrch = 1
+			}
+			allGoogle = append(allGoogle, rankedGoogle{
+				enum: enum, alias: entry.alias, bucketID: entry.bucketID,
+				classPri: classPri, isOrch: isOrch, think: liteThinkingScore(entry.label),
+				order: idx, rank: entry.rank, isWTU: isWTU, isNext: isNext, isFT: isFT,
+				isProNext: isProNext, entry: entry,
+			})
+		case "anthropic":
+			isPrimary := (cp.primaryAnthCheckpoint != "" && strings.EqualFold(entry.checkpoint, cp.primaryAnthCheckpoint)) ||
+				(cp.primaryAnthCheckpoint == "" && entry.wtuWeight <= 1.0)
+			if isPrimary {
+				cp.anthPrimaryByRank[entry.rank] = append(cp.anthPrimaryByRank[entry.rank], enum)
+				cp.anthVerifierLadder = append(cp.anthVerifierLadder, anthVerifierStep{
+					enum: enum, alias: entry.alias, rank: entry.rank,
+					think: liteThinkingScore(entry.label), order: idx,
+				})
+			} else {
+				anthPeers = append(anthPeers, rankedPeer{enum: enum, rank: entry.rank, weight: entry.wtuWeight, order: idx})
+			}
+		}
+	}
+
+	// Sort Google pools per rank: Next non-WTU first (non-orch before orch),
+	// then call-metered secondary (higher thinking first), then WTU (higher thinking first).
+	slices.SortFunc(allGoogle, func(a, b rankedGoogle) int {
+		return cmp.Or(
+			cmp.Compare(a.rank, b.rank),
+			cmp.Compare(a.classPri, b.classPri),
+			cmp.Compare(a.isOrch, b.isOrch),
+			cmp.Compare(b.think, a.think),
+			cmp.Compare(a.order, b.order),
+		)
+	})
+	for _, g := range allGoogle {
+		cp.googleByRank[g.rank] = append(cp.googleByRank[g.rank], g.enum)
+	}
+
+	// Sort Anthropic verifier ladder ascending by rank -> thinking score -> order.
+	slices.SortFunc(cp.anthVerifierLadder, func(a, b anthVerifierStep) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.think, b.think), cmp.Compare(a.order, b.order))
+	})
+	slices.SortFunc(anthPeers, func(a, b rankedPeer) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.weight, b.weight), cmp.Compare(a.order, b.order))
+	})
+	for _, peer := range anthPeers {
+		cp.anthPeerByRank[peer.rank] = append(cp.anthPeerByRank[peer.rank], peer.enum)
+	}
+
+	// Build call-metered Flash Trust rungs (best highest-rank model per flash_trust bucket, Next first).
+	bestByFTBucket := make(map[string]rankedGoogle)
+	bestR2ByFTBucket := make(map[string]rankedGoogle)
+	bestByOffloadBucket := make(map[string]rankedGoogle)
+	for _, g := range allGoogle {
+		if g.isWTU || g.rank <= 1 {
+			continue
+		}
+		bLow := strings.ToLower(g.bucketID)
+		if g.isFT {
+			prev, ok := bestByFTBucket[bLow]
+			if !ok || cmp.Or(cmp.Compare(g.rank, prev.rank), cmp.Compare(g.think, prev.think), cmp.Compare(prev.isOrch, g.isOrch)) > 0 {
+				bestByFTBucket[bLow] = g
+			}
+			if g.rank == 2 {
+				prev2, ok2 := bestR2ByFTBucket[bLow]
+				if !ok2 || cmp.Or(cmp.Compare(g.think, prev2.think), cmp.Compare(prev2.order, g.order)) > 0 {
+					bestR2ByFTBucket[bLow] = g
+				}
+			}
+		}
+		if g.isFT || g.isNext {
+			prev, ok := bestByOffloadBucket[bLow]
+			if !ok || cmp.Or(cmp.Compare(prev.isOrch, g.isOrch), cmp.Compare(g.rank, prev.rank), cmp.Compare(g.think, prev.think)) > 0 {
+				bestByOffloadBucket[bLow] = g
+			}
+		}
+	}
+
+	var ftReps []rankedGoogle
+	for _, g := range bestByFTBucket {
+		ftReps = append(ftReps, g)
+	}
+	slices.SortFunc(ftReps, func(a, b rankedGoogle) int {
+		return cmp.Or(boolInt(b.isNext)-boolInt(a.isNext), cmp.Compare(a.order, b.order))
+	})
+	for _, g := range ftReps {
+		cp.flashTrustRungs = append(cp.flashTrustRungs, cascadeRung{enum: g.enum, alias: g.alias})
+	}
+
+	var r2Reps []rankedGoogle
+	for _, g := range bestR2ByFTBucket {
+		r2Reps = append(r2Reps, g)
+	}
+	slices.SortFunc(r2Reps, func(a, b rankedGoogle) int {
+		return cmp.Or(boolInt(b.isNext)-boolInt(a.isNext), cmp.Compare(a.order, b.order))
+	})
+	for _, g := range r2Reps {
+		r := cascadeRung{enum: g.enum, alias: g.alias}
+		cp.r2FlashTrustRungs = append(cp.r2FlashTrustRungs, r)
+		if !g.isNext {
+			cp.r2SecondaryFallbackRungs = append(cp.r2SecondaryFallbackRungs, r)
+		}
+	}
+
+	var offloadReps []rankedGoogle
+	for _, g := range bestByOffloadBucket {
+		offloadReps = append(offloadReps, g)
+	}
+	offloadClass := func(g rankedGoogle) int {
+		switch {
+		case g.isNext && g.isFT:
+			return 0 // flash-next first
+		case g.isNext:
+			return 1 // pro-next second
+		default:
+			return 2 // secondary flash-trust third
+		}
+	}
+	slices.SortFunc(offloadReps, func(a, b rankedGoogle) int {
+		return cmp.Or(cmp.Compare(offloadClass(a), offloadClass(b)), cmp.Compare(a.order, b.order))
+	})
+	for _, g := range offloadReps {
+		cp.wtuOffloadRungs = append(cp.wtuOffloadRungs, cascadeRung{enum: g.enum, alias: g.alias})
+	}
+
+	// Build lite spillover candidates (call-metered R2 next -> R2 secondary -> lite op_c -> call-metered R3).
+	seenSpill := make(map[string]bool)
+	addSpill := func(enum string) {
+		u := strings.ToUpper(strings.TrimSpace(enum))
+		if u == "" || seenSpill[u] {
+			return
+		}
+		if e, ok := cp.entryByUpperEnum[u]; ok && e.rank > 1 && !cp.isBucketWTU(e.bucketID) {
+			seenSpill[u] = true
+			cp.liteSpilloverCandidates = append(cp.liteSpilloverCandidates, e)
+		}
+	}
+	for _, g := range allGoogle {
+		if g.rank == 2 && !g.isWTU {
+			addSpill(g.enum)
+		}
+	}
+	if cp.hasDefaultLiteModel {
+		for _, r := range cp.opCMap[strings.ToUpper(specEnum(cp.defaultLiteModel))] {
+			addSpill(r.enum)
+		}
+	}
+	for _, g := range allGoogle {
+		if g.rank == 3 && !g.isWTU {
+			addSpill(g.enum)
+		}
+	}
+
+	return cp
+}
+
+func (cp *compiledProfile) bucketSpec(bid string) (modelprofile.BucketSpec, bool) {
+	b, ok := cp.bucketSpecByLow[strings.ToLower(strings.TrimSpace(bid))]
+	return b, ok
+}
+
+func (cp *compiledProfile) bucketMetaForID(bid string) (BucketMeta, bool) {
+	if b, ok := cp.bucketSpec(bid); ok {
+		return BucketMeta{
+			BucketID:     b.BucketID,
+			Family:       strings.ToLower(strings.TrimSpace(b.Family)),
+			Unit:         strings.TrimSpace(b.Unit),
+			Window:       strings.TrimSpace(b.Window),
+			Capacity:     b.Capacity,
+			IsStaticHint: true,
+		}, true
+	}
+	return BucketMeta{}, false
+}
+
+func (cp *compiledProfile) isBucketWTU(bid string) bool {
+	if b, ok := cp.bucketSpec(bid); ok && b.Unit != "" {
+		return strings.EqualFold(b.Unit, "WTU")
+	}
+	return strings.Contains(strings.ToLower(strings.TrimSpace(bid)), "wtu")
+}
+
+func (cp *compiledProfile) isFlashTrustBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("flash_trust")
+}
+
+func (cp *compiledProfile) isNextModelBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("next")
+}
+
+func (cp *compiledProfile) isSecondaryGoogleBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("secondary")
+}
+
+func (cp *compiledProfile) isWTUOffloadBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("wtu_offload")
+}
+
+func (cp *compiledProfile) isLiteBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("lite")
+}
+
+func (cp *compiledProfile) isProNextBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("next") && !b.HasRole("flash_trust")
+}
+
+func (cp *compiledProfile) isFlashNextBucket(bid string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole("next") && b.HasRole("flash_trust")
+}
+
+func (cp *compiledProfile) isOrchestratorModel(enum string) bool {
+	return cp.orchestratorEnums[strings.ToUpper(strings.TrimSpace(enum))]
+}
+
+func (cp *compiledProfile) findOrchestratorEnum() string {
+	for _, s := range cp.models {
+		enum := specEnum(s)
+		if cp.orchestratorEnums[strings.ToUpper(enum)] {
+			return enum
+		}
+	}
+	return ""
+}
+
+func (cp *compiledProfile) defaultLiteSpec() (enum, label, alias string) {
+	if cp.hasDefaultLiteModel {
+		s := cp.defaultLiteModel
+		return specEnum(s), nonEmpty(s.Label, "Gemini Flash Lite"), nonEmpty(specAlias(s), "flash-lite")
+	}
+	return "flash-lite", "Gemini Flash Lite", "flash-lite"
+}
+
+func (cp *compiledProfile) modelForTier(tier string) string {
+	if m := cp.raw.ModelForTier(tier); m != "" {
+		return m
+	}
+	return modelprofile.PublicDefault().ModelForTier(tier)
+}
+
+func (cp *compiledProfile) cascadeProfileSpec(name string) modelprofile.CascadeProfileSpec {
+	if spec, ok := cp.raw.CascadeProfiles[name]; ok {
+		return spec
+	}
+	if spec, ok := modelprofile.PublicDefault().CascadeProfiles[name]; ok {
+		return spec
+	}
+	return modelprofile.CascadeProfileSpec{}
+}
+
+func (cp *compiledProfile) cascadePrimaryAlias(profileName string) string {
+	spec := cp.cascadeProfileSpec(profileName)
+	if spec.DefaultPrimary == "" {
+		return ""
+	}
+	if ms, _, ok := cp.raw.ResolveModelRef(spec.DefaultPrimary); ok {
+		return specAlias(ms)
+	}
+	return strings.TrimSpace(spec.DefaultPrimary)
+}
+
+func (cp *compiledProfile) resolveRefEnum(ref string) string {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "!"))
+	if trimmed == "" {
+		return ""
+	}
+	if ms, _, ok := cp.raw.ResolveModelRef(trimmed); ok {
+		return specEnum(ms)
+	}
+	return trimmed
+}
+
+func (cp *compiledProfile) resolveRefEnums(refs []string) []string {
+	if len(refs) == 0 {
 		return nil
 	}
-	out := make([]string, len(codes))
-	for i, c := range codes {
-		out[i] = mp(c)
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if en := cp.resolveRefEnum(r); en != "" {
+			out = append(out, en)
+		}
 	}
 	return out
 }
 
-var canonicalModelSpecs = []modelSpec{
-	{code: "M198", alias: "flash-lite", aliases: []string{"lite", "flash-lite-high", "flash-lite-highest", "gemini-3.5-flash-lite", "flash-3.5-lite"}, label: "Gemini 3.5 Flash Lite", family: "google", checkpoint: "flash-lite", rank: 1, bucketID: "gemini-2.5-flash-lite"},
-	{code: "M381", alias: "flash-next", aliases: []string{"gemini-flash-next"}, label: "Gemini Flash Next", family: "google", checkpoint: "hydrogen", rank: 2, bucketID: BucketGeminiFlashNext},
-	{code: "M724", alias: "hydrogen-low", label: "Gemini 4 Hydrogen (Low)", family: "google", checkpoint: "hydrogen", rank: 2, bucketID: BucketGeminiFlash, opD: []string{"M484", "M483"}},
-	{code: "M484", alias: "hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", family: "google", checkpoint: "hydrogen", rank: 2, bucketID: BucketGeminiFlash, opD: []string{"M483", "M724"}},
-	{code: "M483", alias: "hydrogen-high", label: "Gemini 4 Hydrogen (High)", family: "google", checkpoint: "hydrogen", rank: 3, bucketID: BucketGeminiFlash, opD: []string{"M484", "M674", "M724"}},
-	{code: "M674", alias: "hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", family: "google", checkpoint: "hydrogen", rank: 4, bucketID: BucketGeminiFlash, opD: []string{"M483", "M484"}},
-	{code: "M687", alias: "neon-low", label: "Gemini 4 Neon (Low)", family: "google", checkpoint: "neon", rank: 2, bucketID: "gemini-google-teamfood-wtu-v2", opD: []string{"M686", "M685"}},
-	{code: "M686", alias: "neon-medium", label: "Gemini 4 Neon (Medium)", family: "google", checkpoint: "neon", rank: 3, bucketID: "gemini-google-teamfood-wtu-v2", opD: []string{"M687", "M685"}, opB: []string{"M687"}},
-	{code: "M685", alias: "neon-high", label: "Gemini 4 Neon (High)", family: "google", checkpoint: "neon", rank: 3, bucketID: "gemini-google-teamfood-wtu-v2", opD: []string{"M686", "M687", "M684"}, opB: []string{"M686", "M687"}},
-	{code: "M684", alias: "neon-xhigh", label: "Gemini 4 Neon (XHigh)", family: "google", checkpoint: "neon", rank: 4, bucketID: "gemini-google-teamfood-wtu-v2", opD: []string{"M685", "M686", "M687"}, opB: []string{"M685", "M686", "M687"}},
-	{code: "M260", alias: "pro-next", aliases: []string{"gemini-pro-next"}, label: "Gemini Pro Next", family: "google", checkpoint: "pro-next", rank: 4, bucketID: "gemini-next-v2", opD: []string{"M415"}},
-	{code: "M415", alias: "pro-orchestrator", aliases: []string{"gemini-pro-orchestrator"}, label: "Gemini Pro Orchestrator", family: "google", checkpoint: "pro-next", rank: 4, bucketID: "gemini-next-v2", opD: []string{"M260"}},
-	{code: "M369", alias: "opus-low", aliases: []string{"opus-5.5-low"}, label: "Claude Opus 5.5 (Low)", family: "anthropic", checkpoint: "opus-5.5", rank: 2, bucketID: "3p-wtu-daily", opD: []string{"M367", "M370"}, congPeers: []string{"M500", "M385"}, outageFB: []string{"M500", "M501", "M502", "M385", "M386", "M383"}},
-	{code: "M367", alias: "opus-medium", aliases: []string{"opus-5.5-medium"}, label: "Claude Opus 5.5 (Medium)", family: "anthropic", checkpoint: "opus-5.5", rank: 3, bucketID: "3p-wtu-daily", opD: []string{"M369", "M370"}, opB: []string{"M369"}, congPeers: []string{"M501", "M386"}, outageFB: []string{"M501", "M500", "M502", "M386", "M385", "M383"}},
-	{code: "M370", alias: "opus-high", aliases: []string{"opus-5.5-high"}, label: "Claude Opus 5.5 (High)", family: "anthropic", checkpoint: "opus-5.5", rank: 4, bucketID: "3p-wtu-daily", opD: []string{"M367", "M369"}, opB: []string{"M367", "M369"}, congPeers: []string{"M502", "M383"}, outageFB: []string{"M502", "M501", "M500", "M503", "M504", "M383", "M386", "M385", "M387"}},
-	{code: "M371", alias: "opus-max", aliases: []string{"opus-5.5-max"}, label: "Claude Opus 5.5 (Max)", family: "anthropic", checkpoint: "opus-5.5", rank: 4, bucketID: "3p-wtu-daily", opD: []string{"M370", "M367", "M369"}, opB: []string{"M370", "M367", "M369"}, congPeers: []string{"M503", "M504", "M387"}, outageFB: []string{"M502", "M501", "M500", "M503", "M504", "M383", "M386", "M385", "M387"}},
-	{code: "M500", alias: "fable-low", aliases: []string{"fable-5.2-low"}, label: "Claude Fable 5.2 (Low)", family: "anthropic", checkpoint: "fable-5.2", rank: 2, bucketID: "3p-wtu-daily", opD: []string{"M369", "M501", "M502"}, opB: []string{"M369", "M367"}},
-	{code: "M501", alias: "fable-medium", aliases: []string{"fable-5.2-medium"}, label: "Claude Fable 5.2 (Medium)", family: "anthropic", checkpoint: "fable-5.2", rank: 3, bucketID: "3p-wtu-daily", opD: []string{"M500", "M367", "M369"}, opB: []string{"M367", "M369", "M370"}},
-	{code: "M502", alias: "fable-high", aliases: []string{"fable-5.2-high"}, label: "Claude Fable 5.2 (High)", family: "anthropic", checkpoint: "fable-5.2", rank: 3, bucketID: "3p-wtu-daily", opD: []string{"M501", "M500", "M370", "M367"}, opB: []string{"M367", "M369", "M370"}},
-	{code: "M503", alias: "fable-xhigh", aliases: []string{"fable-5.2-xhigh"}, label: "Claude Fable 5.2 (XHigh)", family: "anthropic", checkpoint: "fable-5.2", rank: 4, bucketID: "3p-wtu-daily", opD: []string{"M502", "M501", "M500", "M370"}, opB: []string{"M370", "M367", "M369"}},
-	{code: "M504", alias: "fable-max", aliases: []string{"fable-5.2-max"}, label: "Claude Fable 5.2 (Max)", family: "anthropic", checkpoint: "fable-5.2", rank: 4, bucketID: "3p-wtu-daily", opD: []string{"M503", "M502", "M501", "M500", "M371", "M370"}, opB: []string{"M370", "M367", "M369"}},
-	{code: "M385", alias: "fable-5.1-low", label: "Claude Fable 5.1 (Low)", family: "anthropic", checkpoint: "fable-5.1", rank: 2, bucketID: "3p-wtu-daily", opD: []string{"M500", "M369", "M386", "M383"}, opB: []string{"M369", "M367"}},
-	{code: "M386", alias: "fable-5.1-medium", label: "Claude Fable 5.1 (Medium)", family: "anthropic", checkpoint: "fable-5.1", rank: 3, bucketID: "3p-wtu-daily", opD: []string{"M385", "M501", "M500", "M367", "M369"}, opB: []string{"M367", "M369", "M370"}},
-	{code: "M383", alias: "fable-5.1-high", label: "Claude Fable 5.1 (High)", family: "anthropic", checkpoint: "fable-5.1", rank: 3, bucketID: "3p-wtu-daily", opD: []string{"M386", "M385", "M502", "M501", "M370", "M367"}, opB: []string{"M367", "M369", "M370"}},
-	{code: "M387", alias: "fable-5.1-max", label: "Claude Fable 5.1 (Max)", family: "anthropic", checkpoint: "fable-5.1", rank: 4, bucketID: "3p-wtu-daily", opD: []string{"M383", "M386", "M385", "M503", "M502", "M370"}, opB: []string{"M370", "M367", "M369"}},
-}
-
-var staticBucketHints = map[string]BucketMeta{
-	"gemini-2.5-flash-lite":         {BucketID: "gemini-2.5-flash-lite", Family: "google", Unit: "calls", Window: "20h", Capacity: 100000, IsStaticHint: true},
-	BucketGeminiFlashNext:           {BucketID: BucketGeminiFlashNext, Family: "google", Unit: "calls", Window: "20h", Capacity: 20000, IsStaticHint: true},
-	BucketGeminiFlash:               {BucketID: BucketGeminiFlash, Family: "google", Unit: "calls", Window: "20h", Capacity: 20000, IsStaticHint: true},
-	"gemini-next-v2":                {BucketID: "gemini-next-v2", Family: "google", Unit: "calls", Window: "20h", Capacity: 5000, IsStaticHint: true},
-	"gemini-google-teamfood-wtu-v2": {BucketID: "gemini-google-teamfood-wtu-v2", Family: "google", Unit: "WTU", Window: "20h", Capacity: 50000000, IsStaticHint: true},
-	"3p-wtu-daily":                  {BucketID: "3p-wtu-daily", Family: "anthropic", Unit: "WTU", Window: "20h", Capacity: 100000000, IsStaticHint: true},
-}
-
-var (
-	ladderCatalog         = map[string]modelCatalogEntry{}
-	staticEnumBucketHints = map[string]string{}
-	canonicalAliasByEnum  = map[string]string{}
-	opDSubMap             = map[string][]string{}
-	opBChainMap           = map[string][]string{}
-	congPeerMap           = map[string][]cascadeRung{}
-	opusOutageMap         = map[string][]string{}
-)
-
-func init() {
-	for tier, words := range map[string]string{
-		CostTierTrivial:  "trivial cheap low lite mechanical t0 tier1 explore exploratory scout summary summarize extract triage fast simple boilerplate lint",
-		CostTierStandard: "standard medium normal med t1 tier2",
-		CostTierComplex:  "complex high hard t2 tier3",
-		CostTierCritical: "critical big pro max top frontier t3 tier4",
-	} {
-		for _, w := range strings.Fields(words) {
-			costTierAliasMap[w] = tier
-		}
+func (cp *compiledProfile) makeRungs(refs []string) []cascadeRung {
+	if len(refs) == 0 {
+		return nil
 	}
-
-	for _, s := range canonicalModelSpecs {
-		enum := mp(s.code)
-		entry := modelCatalogEntry{enum: enum, label: s.label, family: s.family, rank: s.rank}
-		ladderCatalog[strings.ToLower(s.alias)] = entry
-		ladderCatalog[strings.ToLower(enum)] = entry
-		ladderCatalog[strings.ToLower(s.label)] = entry
-		for _, a := range s.aliases {
-			ladderCatalog[strings.ToLower(a)] = entry
-		}
-		staticEnumBucketHints[enum] = s.bucketID
-		canonicalAliasByEnum[enum] = s.alias
-		if len(s.opD) > 0 {
-			opDSubMap[enum] = expandCodes(s.opD)
-		}
-		if len(s.opB) > 0 {
-			opBChainMap[enum] = expandCodes(s.opB)
-		}
-		if len(s.congPeers) > 0 {
-			rungs := make([]cascadeRung, len(s.congPeers))
-			for i, pc := range s.congPeers {
-				pe := mp(pc)
-				rungs[i] = cascadeRung{enum: pe, alias: canonicalAliasByEnum[pe]}
-			}
-			congPeerMap[enum] = rungs
-		}
-		if len(s.outageFB) > 0 {
-			opusOutageMap[enum] = expandCodes(s.outageFB)
-		}
-	}
-	// Resolve congPeerMap aliases now that canonicalAliasByEnum is fully populated.
-	for _, s := range canonicalModelSpecs {
-		if len(s.congPeers) == 0 {
+	out := make([]cascadeRung, 0, len(refs))
+	for _, ref := range refs {
+		trimmed := strings.TrimSpace(ref)
+		if trimmed == "" {
 			continue
 		}
-		enum := mp(s.code)
-		for i := range congPeerMap[enum] {
-			congPeerMap[enum][i].alias = canonicalAliasByEnum[congPeerMap[enum][i].enum]
+		ms, ov, ok := cp.raw.ResolveModelRef(trimmed)
+		if ok {
+			en := specEnum(ms)
+			out = append(out, cascadeRung{enum: en, alias: specAlias(ms), overflowOnly: ov})
+			continue
+		}
+		rawEn := strings.TrimSpace(strings.TrimPrefix(trimmed, "!"))
+		if rawEn != "" {
+			out = append(out, cascadeRung{enum: rawEn, alias: cp.canonicalAliasForEnum(rawEn), overflowOnly: strings.HasPrefix(trimmed, "!")})
 		}
 	}
+	return out
+}
+
+func (cp *compiledProfile) lookup(q string) (modelCatalogEntry, bool) {
+	e, ok := cp.catalogByQuery[strings.ToLower(strings.TrimSpace(q))]
+	return e, ok
+}
+
+func (cp *compiledProfile) lookupAny(queries ...string) (modelCatalogEntry, bool) {
+	for _, q := range queries {
+		if e, ok := cp.lookup(q); ok {
+			return e, true
+		}
+	}
+	return modelCatalogEntry{}, false
+}
+
+func (cp *compiledProfile) lookupModelInfo(m lsclient.ModelInfo) (modelCatalogEntry, bool) {
+	if e, ok := cp.lookupAny(m.ModelEnum, m.Label); ok {
+		return e, true
+	}
+	for _, h := range m.AliasHints {
+		if e, ok := cp.lookup(h); ok {
+			return e, true
+		}
+	}
+	return modelCatalogEntry{}, false
+}
+
+func (cp *compiledProfile) bucketIDForModelInfo(m lsclient.ModelInfo) string {
+	if bid, ok := cp.enumBucketHints[strings.ToUpper(strings.TrimSpace(m.ModelEnum))]; ok && bid != "" {
+		return bid
+	}
+	if e, ok := cp.lookupModelInfo(m); ok && e.bucketID != "" {
+		return e.bucketID
+	}
+	return ""
+}
+
+func (cp *compiledProfile) canonicalAliasForEnum(enum string) string {
+	if a, ok := cp.canonicalAliasByEnum[strings.ToUpper(strings.TrimSpace(enum))]; ok && a != "" {
+		return a
+	}
+	if e, ok := cp.lookup(enum); ok && e.alias != "" {
+		return e.alias
+	}
+	return strings.TrimSpace(enum)
+}
+
+func (cp *compiledProfile) canonicalAliasForModel(m lsclient.ModelInfo) string {
+	if a, ok := cp.canonicalAliasByEnum[strings.ToUpper(strings.TrimSpace(m.ModelEnum))]; ok && a != "" {
+		return a
+	}
+	if e, ok := cp.lookupModelInfo(m); ok && e.alias != "" {
+		return e.alias
+	}
+	return strings.TrimSpace(m.ModelEnum)
+}
+
+func (cp *compiledProfile) hasExplicitNonGoogleMarker(joined string) bool {
+	if containsAny(joined, "anthropic", "claude", "opus", "sonnet", "haiku", "openai", "gpt", "codex", "o1-", "o3-", "o4-") {
+		return true
+	}
+	return len(cp.nonGoogleMarkers) > 0 && containsAny(joined, cp.nonGoogleMarkers...)
+}
+
+func (cp *compiledProfile) hasNonOpenAIMarker(low string) bool {
+	if e, ok := cp.lookup(low); ok && e.family != "" && e.family != "openai" {
+		return true
+	}
+	return len(cp.nonOpenAIMarkers) > 0 && containsAny(low, cp.nonOpenAIMarkers...)
+}
+
+func (cp *compiledProfile) inferFamily(label, enum, requested string) string {
+	if e, ok := cp.lookupAny(enum, requested, label); ok && e.family != "" {
+		return e.family
+	}
+	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	if joined == "" {
+		return ""
+	}
+	if !cp.hasExplicitNonGoogleMarker(joined) && (containsAny(joined, cp.liteMatchers...) || containsAny(joined, cp.nextGenLiteMatchers...)) {
+		return "google"
+	}
+	bestLen, bestFam := 0, ""
+	for _, s := range cp.models {
+		fam := strings.ToLower(strings.TrimSpace(s.Family))
+		if fam == "" {
+			continue
+		}
+		for _, tok := range []string{s.Code, s.Alias, s.Checkpoint} {
+			low := strings.ToLower(strings.TrimSpace(tok))
+			if len(low) >= 4 && !ambiguousSubTokens[low] && strings.Contains(joined, low) && len(low) > bestLen {
+				bestLen, bestFam = len(low), fam
+			}
+		}
+	}
+	return bestFam
+}
+
+func (cp *compiledProfile) isNextGenLiteModel(m lsclient.ModelInfo) bool {
+	joined := modelSearchText(m, true)
+	return joined != "" && !cp.hasExplicitNonGoogleMarker(joined) &&
+		len(cp.nextGenLiteMatchers) > 0 && containsAny(joined, cp.nextGenLiteMatchers...)
+}
+
+func (cp *compiledProfile) isLiteModel(m lsclient.ModelInfo) bool {
+	if cp.isNextGenLiteModel(m) {
+		return true
+	}
+	joined := modelSearchText(m, false)
+	if cp.hasExplicitNonGoogleMarker(joined) {
+		return false
+	}
+	if len(cp.liteMatchers) > 0 && (containsAny(strings.ToLower(strings.TrimSpace(m.Label)), cp.liteMatchers...) || containsAny(joined, cp.liteMatchers...)) {
+		return true
+	}
+	if e, ok := cp.lookupModelInfo(m); ok && e.family == "google" && (e.rank == 1 || cp.isLiteBucket(e.bucketID)) {
+		return true
+	}
+	return false
+}
+
+func (cp *compiledProfile) liteFamilyGen(m lsclient.ModelInfo) int {
+	low := modelSearchText(m, true)
+	for _, ng := range cp.nextGenLiteMatchers {
+		if !containsAny(ng, "flash-lite", "flash lite") && strings.Contains(low, ng) {
+			return 1000
+		}
+	}
+	if match := geminiVersionRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(m.Label))); len(match) >= 2 {
+		if major, err := strconv.Atoi(match[1]); err == nil {
+			minor := 0
+			if len(match) >= 3 && match[2] != "" {
+				minor, _ = strconv.Atoi(match[2])
+			}
+			return major*100 + minor*10
+		}
+	}
+	if len(cp.nextGenLiteMatchers) > 0 && containsAny(low, cp.nextGenLiteMatchers...) {
+		return 400
+	}
+	return 300
+}
+
+func (cp *compiledProfile) inferCostRank(label, enum, requested string) int {
+	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	if combined == "" {
+		return 3
+	}
+	if isLiteralLiteToken(label, enum, requested) {
+		return 1
+	}
+	if e, ok := cp.lookupAny(enum, requested, label); ok && e.rank > 0 {
+		return e.rank
+	}
+	if rank, ok := InferCodexModelRank(label, enum, requested); ok {
+		return rank
+	}
+	if !cp.hasExplicitNonGoogleMarker(combined) &&
+		(containsAny(combined, cp.liteMatchers...) || containsAny(combined, cp.nextGenLiteMatchers...)) {
+		return 1
+	}
+	// Check longer profile aliases/labels/codes embedded in combined text.
+	bestLen, bestRank := 0, 0
+	for _, s := range cp.models {
+		if s.Rank <= 0 || strings.EqualFold(s.Family, "openai") {
+			continue
+		}
+		for _, tok := range []string{s.Code, s.Label, s.Alias} {
+			low := strings.ToLower(strings.TrimSpace(tok))
+			if len(low) >= 4 && !ambiguousSubTokens[low] && strings.Contains(combined, low) && len(low) > bestLen {
+				bestLen, bestRank = len(low), s.Rank
+			}
+		}
+	}
+	if bestRank > 0 {
+		return bestRank
+	}
+	for _, r := range publicRankRules {
+		if containsAny(combined, r.subs...) {
+			return r.rank
+		}
+	}
+	has := tokenizeModelText(combined)
+	switch {
+	case has["max"] || has["xhigh"]:
+		return 4
+	case has["low"]:
+		return 2
+	case has["flash"] && !has["pro"] && !has["high"]:
+		return 2
+	}
+	return 3
+}
+
+func (cp *compiledProfile) inferCheckpoint(label, enum, requested string) string {
+	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	if joined == "" {
+		return "other"
+	}
+	if isLiteralLiteToken(label, enum, requested) {
+		return "flash-lite"
+	}
+	if e, ok := cp.lookupAny(enum, requested, label); ok && e.checkpoint != "" {
+		return e.checkpoint
+	}
+	if ckpt := InferCodexCheckpoint(label, enum, requested); ckpt != "" {
+		return ckpt
+	}
+	if !cp.hasExplicitNonGoogleMarker(joined) &&
+		(containsAny(joined, cp.liteMatchers...) || containsAny(joined, cp.nextGenLiteMatchers...)) {
+		return "flash-lite"
+	}
+	bestLen, bestCP := 0, ""
+	for _, s := range cp.models {
+		ckpt := strings.ToLower(strings.TrimSpace(s.Checkpoint))
+		if ckpt == "" || strings.EqualFold(s.Family, "openai") {
+			continue
+		}
+		for _, tok := range []string{s.Code, s.Label, s.Alias, ckpt} {
+			low := strings.ToLower(strings.TrimSpace(tok))
+			if len(low) >= 4 && !ambiguousSubTokens[low] && strings.Contains(joined, low) && len(low) > bestLen {
+				bestLen, bestCP = len(low), ckpt
+			}
+		}
+	}
+	if bestCP != "" {
+		return bestCP
+	}
+	for _, r := range publicCheckpointRules {
+		if containsAny(joined, r.subs...) {
+			return r.name
+		}
+	}
+	return "other"
+}
+
+func (cp *compiledProfile) modelWTUWeight(label, enum, requested string) float64 {
+	if e, ok := cp.lookupAny(enum, requested, label); ok && e.wtuWeight > 0 {
+		return e.wtuWeight
+	}
+	if ckpt := cp.inferCheckpoint(label, enum, requested); ckpt != "" && ckpt != "other" {
+		if w, ok := cp.checkpointWTUWeight[ckpt]; ok && w > 0 {
+			return w
+		}
+	}
+	return 1.0
 }
 
 func wordSet(words string) map[string]bool {
@@ -388,47 +1212,45 @@ func resolveModelOrInfer(q string) (enum, label, fam string, rank int, known boo
 	return r, r, inferModelFamily(r, r, r), InferModelCostRank(r, r, r), false
 }
 
-var rankRules = []struct {
+var publicRankRules = []struct {
 	rank int
 	subs []string
 }{
-	{1, []string{"m198", "flash-lite", "flash lite", "electron", "gluon", "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite"}},
-	{2, []string{"m484", "hydrogen-medium", "hydrogen (medium)", "m381", "flash-next", "flash next", "m724", "hydrogen-low", "hydrogen (low)", "m687", "neon-low", "neon (low)", "m369", "opus-low", "opus 5.5 (low)", "m500", "fable-low", "fable 5.2 (low)", "m385", "fable-5.1-low", "fable 5.1 (low)"}},
-	{4, []string{"m260", "pro-next", "pro next", "m415", "pro-orchestrator", "pro orchestrator", "m684", "neon-xhigh", "neon (xhigh)", "m674", "hydrogen-xhigh", "hydrogen (xhigh)", "m370", "m371", "opus-high", "opus-max", "m503", "m504", "fable-xhigh", "fable-max", "m387", "fable-5.1-max", "fable 5.1 (max)"}},
+	{1, []string{"flash-lite", "flash lite", "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite"}},
+	{4, []string{"pro-max", "pro max", "pro-next", "pro next", "pro-orchestrator", "pro orchestrator", "opus-high", "opus-max", "opus (high)", "opus (max)"}},
+	{2, []string{"flash-next", "flash next", "opus-low", "opus (low)"}},
 }
 
 // InferModelCostRank maps a member's model enum, label, or alias to a 1..4 cost rank.
-// Unspecified models default to rank 3 (nexum-worker agent default is Neon High).
+// Unspecified models default to rank 3.
 func InferModelCostRank(label, enum, requested string) int {
-	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	if combined == "" {
-		return 3
-	}
-	if isLiteralLiteToken(label, enum, requested) {
-		return 1
-	}
-	for _, r := range rankRules {
-		if containsAny(combined, r.subs...) {
-			return r.rank
-		}
-	}
-	if rank, ok := InferCodexModelRank(label, enum, requested); ok {
-		return rank
-	}
-	return 3
+	return currentCompiledProfile().inferCostRank(label, enum, requested)
 }
 
 // AutoEnrollModel infers catalog metadata (family and cost rank) for any live model.
 func AutoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
+	return currentCompiledProfile().autoEnrollModel(m)
+}
+
+func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 	enum, label := strings.TrimSpace(m.ModelEnum), strings.TrimSpace(m.Label)
-	for _, q := range []string{enum, label} {
-		if cEnum, cLabel, cFam, cRank, ok := CanonicalModelSpec(q); ok {
-			return modelCatalogEntry{enum: nonEmpty(enum, cEnum), label: nonEmpty(label, cLabel), family: cFam, rank: cRank}
+	if !isCodexModelIDWithProfile(enum, cp) && !isCodexModelIDWithProfile(label, cp) {
+		if e, ok := cp.lookupModelInfo(m); ok {
+			return modelCatalogEntry{
+				enum:       nonEmpty(enum, e.enum),
+				alias:      e.alias,
+				label:      nonEmpty(label, e.label),
+				family:     e.family,
+				checkpoint: e.checkpoint,
+				rank:       e.rank,
+				bucketID:   e.bucketID,
+				wtuWeight:  e.wtuWeight,
+			}
 		}
 	}
 	joined := modelSearchText(m, true)
-	family := inferModelFamily(label, enum, "")
-	if (IsCodexModelID(enum) || IsCodexModelID(label) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other" {
+	family := inferModelFamilyWithProfile(label, enum, "", cp)
+	if (isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other" {
 		family = "openai"
 	}
 	rank := 3
@@ -437,89 +1259,63 @@ func AutoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 	} else {
 		has := tokenizeModelText(joined)
 		switch {
-		case isLiteOrElectronModel(m) || containsAny(joined, "lite", "electron"):
+		case cp.isLiteModel(m) || containsAny(joined, "lite"):
 			rank = 1
 		case has["max"] || has["xhigh"]:
 			rank = 4
 		case has["low"]:
 			rank = 2
 		case !has["medium"] && !has["med"] && !has["high"]:
-			rank = InferModelCostRank(label, enum, "")
+			rank = cp.inferCostRank(label, enum, "")
 		}
 	}
 	return modelCatalogEntry{enum: enum, label: label, family: family, rank: rank}
 }
 
-var checkpointRules = []struct {
+var publicCheckpointRules = []struct {
 	name string
 	subs []string
 }{
-	{"flash-lite", []string{"m198", "flash-lite", "flash lite", "electron", "gluon"}},
-	{"pro-next", []string{"m260", "m415", "pro-next", "pro next", "pro-orchestrator", "pro orchestrator"}},
-	{"hydrogen", []string{"m724", "m484", "m483", "m674", "m381", "hydrogen", "flash-next", "flash next"}},
-	{"neon", []string{"m687", "m686", "m685", "m684", "neon", "carbon"}},
-	{"opus-5.5", []string{"m369", "m367", "m370", "m371", "opus"}},
-	{"fable-5.1", []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable_5_1", "fable 5.1"}},
-	{"fable-5.2", []string{"m500", "m501", "m502", "m503", "m504", "fable"}},
+	{"flash-lite", []string{"flash-lite", "flash lite"}},
+	{"pro", []string{"pro-max", "pro max", "pro-next", "pro next", "pro-high", "pro high", "pro-orchestrator", "pro orchestrator"}},
+	{"flash", []string{"flash-next", "flash next", "flash"}},
+	{"opus", []string{"opus"}},
+	{"sonnet", []string{"sonnet"}},
+	{"haiku", []string{"haiku"}},
 }
 
 // InferModelCheckpoint returns the canonical underlying model checkpoint name.
 func InferModelCheckpoint(label, enum, requested string) string {
-	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	if joined == "" {
-		return "other"
-	}
-	if isLiteralLiteToken(label, enum, requested) {
-		return "flash-lite"
-	}
-	for _, r := range checkpointRules {
-		if containsAny(joined, r.subs...) {
-			return r.name
-		}
-	}
-	if cp := InferCodexCheckpoint(label, enum, requested); cp != "" {
-		return cp
-	}
-	return "other"
+	return currentCompiledProfile().inferCheckpoint(label, enum, requested)
 }
 
-// ModelWTUWeight returns the per-token WTU burn multiplier:
-// opus-5.5 = 1.0, fable-5.2 = 2.0, fable-5.1 = 2.5, default = 1.0.
+// ModelWTUWeight returns the per-token WTU burn multiplier declared by the
+// active ModelProfile (default 1.0).
 func ModelWTUWeight(label, enum, requested string) float64 {
-	switch InferModelCheckpoint(label, enum, requested) {
-	case "fable-5.2":
-		return 2.0
-	case "fable-5.1":
-		return 2.5
-	default:
-		return 1.0
-	}
+	return currentCompiledProfile().modelWTUWeight(label, enum, requested)
 }
 
-// CanonicalModelSpec resolves a known ladder alias, enum, or label offline.
+// CanonicalModelSpec resolves a known ladder alias, enum, or label offline from
+// the active ModelProfile.
 func CanonicalModelSpec(query string) (enum, label, family string, rank int, ok bool) {
-	if e, found := ladderCatalog[strings.ToLower(strings.TrimSpace(query))]; found {
+	if e, found := currentCompiledProfile().lookup(query); found {
 		return e.enum, e.label, e.family, e.rank, true
 	}
 	return "", "", "", 0, false
 }
 
 func canonicalAliasForEnum(enum string) string {
-	if a, ok := canonicalAliasByEnum[strings.ToUpper(strings.TrimSpace(enum))]; ok {
-		return a
-	}
-	return strings.TrimSpace(enum)
+	return currentCompiledProfile().canonicalAliasForEnum(enum)
 }
 
 // NextEscalationTarget returns the next higher model rung on ladder above the
-// member's current model, up to the top rung (default: pro-next).
+// member's current model, up to the top rung.
 func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
-	if IsCodexModelID(nonEmpty(currentEnum, nonEmpty(currentLabel, currentRequested))) &&
-		(len(ladder) == 0 || slices.Equal(ladder, DefaultEscalationLadder)) {
+	if IsCodexModelID(nonEmpty(currentEnum, nonEmpty(currentLabel, currentRequested))) && isDefaultEscalationLadder(ladder) {
 		return nextCodexOfflineLadderTarget(currentEnum, currentLabel, currentRequested, ladder)
 	}
 	if len(ladder) == 0 {
-		ladder = DefaultEscalationLadder
+		ladder = ActiveEscalationLadder()
 	}
 	curRank, curEnum := InferModelCostRank(currentLabel, currentEnum, currentRequested), strings.TrimSpace(currentEnum)
 	for i, rung := range ladder {
@@ -547,47 +1343,14 @@ func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, la
 
 var geminiVersionRe = regexp.MustCompile(`(?i)\bgemini[\s-]+(\d+)(?:\.(\d+))?\b`)
 
-func hasExplicitNonGoogleMarker(joined string) bool {
-	return containsAny(joined, "anthropic", "claude", "opus", "fable", "sonnet", "haiku", "openai", "gpt", "codex", "o1-", "o3-", "o4-")
-}
-
 // IsNextGenLiteModel reports whether m represents a next-generation Google lite
-// model (Electron, Gluon, or Gemini 4.x Flash Lite) eligible for automatic
-// promotion over Gemini 3.5 Flash Lite (M198).
+// model declared in the active ModelProfile's NextGenLiteMatchers.
 func IsNextGenLiteModel(m lsclient.ModelInfo) bool {
-	joined := modelSearchText(m, true)
-	return joined != "" && !hasExplicitNonGoogleMarker(joined) &&
-		containsAny(joined, "electron", "gluon", "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite")
+	return currentCompiledProfile().isNextGenLiteModel(m)
 }
 
-func isLiteOrElectronModel(m lsclient.ModelInfo) bool {
-	if IsNextGenLiteModel(m) {
-		return true
-	}
-	joined := modelSearchText(m, false)
-	return !hasExplicitNonGoogleMarker(joined) &&
-		(containsAny(strings.ToLower(strings.TrimSpace(m.Label)), "flash lite", "flash-lite") ||
-			strings.EqualFold(strings.TrimSpace(m.ModelEnum), mp("M198")))
-}
-
-func liteFamilyGen(m lsclient.ModelInfo) int {
-	low := modelSearchText(m, true)
-	if containsAny(low, "electron", "gluon") {
-		return 1000
-	}
-	if match := geminiVersionRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(m.Label))); len(match) >= 2 {
-		if major, err := strconv.Atoi(match[1]); err == nil {
-			minor := 0
-			if len(match) >= 3 && match[2] != "" {
-				minor, _ = strconv.Atoi(match[2])
-			}
-			return major*100 + minor*10
-		}
-	}
-	if containsAny(low, "4.0-flash-lite", "4-flash-lite", "4.0 flash lite", "4 flash lite") {
-		return 400
-	}
-	return 300
+func isLiteModel(m lsclient.ModelInfo) bool {
+	return currentCompiledProfile().isLiteModel(m)
 }
 
 var liteThinkRanks = []struct {
@@ -608,15 +1371,16 @@ func liteThinkingScore(label string) int {
 // SelectHighestLiteModel picks the highest-ranked enabled Gemini Flash Lite or
 // next-gen lite model with headroom (!QuotaKnown || QuotaPct > floorPct).
 func SelectHighestLiteModel(models []lsclient.ModelInfo, floorPct float64) (lsclient.ModelInfo, bool) {
+	prof := currentCompiledProfile()
 	var best lsclient.ModelInfo
 	var bestNG, found bool
 	var bestGen, bestThink int
 	var bestQ float64
 	for _, m := range models {
-		if m.Disabled || !isLiteOrElectronModel(m) || (m.QuotaKnown && m.QuotaPct <= floorPct) {
+		if m.Disabled || !prof.isLiteModel(m) || (m.QuotaKnown && m.QuotaPct <= floorPct) {
 			continue
 		}
-		ng, gen, think, q := IsNextGenLiteModel(m), liteFamilyGen(m), liteThinkingScore(m.Label), m.QuotaPct
+		ng, gen, think, q := prof.isNextGenLiteModel(m), prof.liteFamilyGen(m), liteThinkingScore(m.Label), m.QuotaPct
 		c := cmp.Or(boolInt(ng)-boolInt(bestNG), cmp.Compare(gen, bestGen), cmp.Compare(think, bestThink), cmp.Compare(q, bestQ))
 		if !found || c > 0 {
 			best, bestNG, bestGen, bestThink, bestQ, found = m, ng, gen, think, q, true
@@ -635,9 +1399,10 @@ func boolInt(b bool) int {
 // ResolveLiteWithCascade resolves a logical Flash Lite request against the live
 // Language Server model catalog, auto-promoting next-gen lite or cascading horizontally.
 func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested string) (lsclient.ResolvedModel, string, string, error) {
-	_ = requested
+	prof := currentCompiledProfile()
+	liteEnum, liteLabel, liteAlias := prof.defaultLiteSpec()
 	if ls == nil {
-		return lsclient.ResolvedModel{Enum: mp("M198"), Label: "Gemini 3.5 Flash Lite"}, "flash-lite", "", nil
+		return lsclient.ResolvedModel{Enum: liteEnum, Label: liteLabel}, liteAlias, "", nil
 	}
 	models, err := ls.GetModels(ctx)
 	if err == nil && IsCodexModelCatalog(models) {
@@ -653,7 +1418,7 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 	maxLiteQuota := -1.0
 	if err == nil {
 		for _, m := range models {
-			if !isLiteOrElectronModel(m) {
+			if !prof.isLiteModel(m) {
 				continue
 			}
 			hasLiteCatalog = true
@@ -666,12 +1431,12 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 		}
 	}
 	if err != nil || !hasLiteCatalog {
-		res, rErr := ls.ResolveModel(ctx, "flash-lite")
-		return res, "flash-lite", "", rErr
+		res, rErr := ls.ResolveModel(ctx, liteAlias)
+		return res, liteAlias, "", rErr
 	}
 	floorPct := LiteQuotaFloorPct()
 	if best, ok := SelectHighestLiteModel(models, floorPct); ok {
-		return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, "flash-lite", "", nil
+		return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, liteAlias, "", nil
 	}
 	liteReason := "no eligible Flash Lite model with quota headroom"
 	if !anyLiteEnabled {
@@ -679,16 +1444,14 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 	} else if anyLiteQuotaKnown {
 		liteReason = fmt.Sprintf("Flash Lite quota %.0f%% <= %.0f%% floor", maxLiteQuota, floorPct)
 	}
-	for _, cand := range []struct{ alias, enum, sub string }{
-		{"flash-next", mp("M381"), "flash next"},
-		{"hydrogen-medium", mp("M484"), "hydrogen (medium)"},
-		{"hydrogen-high", mp("M483"), "hydrogen (high)"},
-	} {
+	for _, cand := range prof.liteSpilloverCandidates {
 		var picked lsclient.ModelInfo
 		var ok bool
+		labelLow := strings.ToLower(strings.TrimSpace(cand.label))
 		for _, m := range models {
 			if !m.Disabled && (!m.QuotaKnown || m.QuotaPct > floorPct) &&
-				(strings.EqualFold(strings.TrimSpace(m.ModelEnum), cand.enum) || strings.Contains(strings.ToLower(m.Label), cand.sub)) &&
+				(strings.EqualFold(strings.TrimSpace(m.ModelEnum), cand.enum) ||
+					(labelLow != "" && strings.Contains(strings.ToLower(m.Label), labelLow))) &&
 				(!ok || m.QuotaPct > picked.QuotaPct) {
 				picked, ok = m, true
 			}
@@ -698,11 +1461,12 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 				fmt.Sprintf("Flash Lite quota spillover (%s) -> %s (%s)", liteReason, picked.Label, cand.alias), nil
 		}
 	}
-	res, rErr := ls.ResolveModel(ctx, "hydrogen-high")
+	fallbackAlias := nonEmpty(prof.modelForTier(CostTierComplex), prof.modelForTier(CostTierStandard))
+	res, rErr := ls.ResolveModel(ctx, fallbackAlias)
 	if rErr != nil {
-		return res, "hydrogen-high", "", rErr
+		return res, fallbackAlias, "", rErr
 	}
-	return res, "hydrogen-high", fmt.Sprintf("Flash Lite quota spillover (%s; flash-next/hydrogen-medium unavailable) -> %s (hydrogen-high)", liteReason, res.Label), nil
+	return res, fallbackAlias, fmt.Sprintf("Flash Lite quota spillover (%s; standard tier unavailable) -> %s (%s)", liteReason, res.Label, fallbackAlias), nil
 }
 
 // ============================================================================
@@ -781,15 +1545,21 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 	if tag, ok := CodexModelRoleTag(m); ok {
 		return tag
 	}
-	low, rank := modelSearchText(m, false), InferModelCostRank(m.Label, m.ModelEnum, "")
+	prof := currentCompiledProfile()
+	low := modelSearchText(m, false)
+	rank := prof.inferCostRank(m.Label, m.ModelEnum, "")
+	entry, known := prof.lookupModelInfo(m)
+	bid := nonEmpty(strings.TrimSpace(m.BucketID), entry.bucketID)
 	switch {
-	case isLiteOrElectronModel(m) || rank == 1:
+	case prof.isLiteModel(m) || rank == 1:
 		return "trivial · primary lite"
-	case containsAny(low, "m260", "pro-next", "pro next"):
+	case (known && rank == 4 && prof.isProNextBucket(bid) && !prof.isOrchestratorModel(entry.enum)) ||
+		containsAny(low, "pro-next", "pro next", "pro-max", "pro max"):
 		return "complex/critical · primary pro next"
-	case containsAny(low, "m381", "flash-next", "flash next"):
+	case (known && rank == 2 && prof.isFlashNextBucket(bid)) ||
+		containsAny(low, "flash-next", "flash next"):
 		return "standard · primary flash"
-	case containsAny(low, "m674", "hydrogen-xhigh", "hydrogen (xhigh)"):
+	case known && rank == 4 && prof.isFlashTrustBucket(bid) && !prof.isNextModelBucket(bid):
 		return "complex/critical · call-metered flash trust"
 	default:
 		return CostTierFromRank(rank)
@@ -979,8 +1749,12 @@ func resolveMetaWithHint(m lsclient.ModelInfo, bid, fam string, hint BucketMeta,
 }
 
 // ResolveVirtualBuckets resolves every model in models (keyed by ModelEnum)
-// through the 3-tier hybrid virtual bucket pipeline.
+// through the 3-tier hybrid virtual bucket pipeline using active ModelProfile hints.
 func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
+	return resolveVirtualBucketsWithProfile(models, currentCompiledProfile())
+}
+
+func resolveVirtualBucketsWithProfile(models []lsclient.ModelInfo, prof *compiledProfile) map[string]BucketMeta {
 	out := make(map[string]BucketMeta, len(models))
 	type tier2Item struct {
 		model      lsclient.ModelInfo
@@ -996,10 +1770,10 @@ func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
 		if enum == "" {
 			continue
 		}
-		fam := AutoEnrollModel(m).family
+		fam := prof.autoEnrollModel(m).family
 		if bid := strings.TrimSpace(m.BucketID); bid != "" {
 			meta := BucketMeta{BucketID: bid, Family: fam, Unit: strings.TrimSpace(m.QuotaUnit), Window: strings.TrimSpace(m.QuotaWindow), Capacity: float64(m.QuotaCapacity)}
-			if hint, ok := staticBucketHints[bid]; ok {
+			if hint, ok := prof.bucketMetaForID(bid); ok {
 				applyHintDefaults(&meta, hint)
 			}
 			meta.Unit = nonEmpty(meta.Unit, inferUnitFromBucketID(bid))
@@ -1027,11 +1801,13 @@ func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
 		var hintConflict bool
 		for _, item := range tier2[i:j] {
 			overrideMetaFromModel(&meta, item.model, "")
-			if h, ok := staticBucketHints[staticEnumBucketHints[strings.ToUpper(item.enum)]]; ok {
-				if hintUnit == "" {
-					hintUnit, hintCap, hintWin = h.Unit, h.Capacity, h.Window
-				} else if hintUnit != h.Unit {
-					hintConflict = true
+			if hbid := prof.bucketIDForModelInfo(item.model); hbid != "" {
+				if h, ok := prof.bucketMetaForID(hbid); ok {
+					if hintUnit == "" {
+						hintUnit, hintCap, hintWin = h.Unit, h.Capacity, h.Window
+					} else if hintUnit != h.Unit {
+						hintConflict = true
+					}
 				}
 			}
 		}
@@ -1048,9 +1824,13 @@ func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
 	}
 
 	for _, m := range tier3 {
-		enum, fam := strings.TrimSpace(m.ModelEnum), AutoEnrollModel(m).family
-		if hbid, ok := staticEnumBucketHints[strings.ToUpper(enum)]; ok {
-			out[enum] = resolveMetaWithHint(m, staticBucketHints[hbid].BucketID, fam, staticBucketHints[hbid], true)
+		enum, fam := strings.TrimSpace(m.ModelEnum), prof.autoEnrollModel(m).family
+		if hbid := prof.bucketIDForModelInfo(m); hbid != "" {
+			hint, ok := prof.bucketMetaForID(hbid)
+			if !ok {
+				hint = BucketMeta{BucketID: hbid, Family: fam, Unit: inferUnitFromBucketID(hbid), IsStaticHint: true}
+			}
+			out[enum] = resolveMetaWithHint(m, hint.BucketID, fam, hint, true)
 			continue
 		}
 		out[enum] = resolveMetaWithHint(m, fmt.Sprintf("unmapped:%s:%s", fam, enum), fam, BucketMeta{Unit: "calls"}, false)
@@ -1064,7 +1844,8 @@ type BucketStatus = resources.BucketStatus
 type BucketQuotaController struct{ *resources.BucketAdmission }
 
 func NewBucketQuotaController(maxLocal int) *BucketQuotaController {
-	return &BucketQuotaController{resources.NewBucketAdmission(maxLocal, staticBucketHints, staticEnumBucketHints)}
+	prof := currentCompiledProfile()
+	return &BucketQuotaController{resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints)}
 }
 func (c *BucketQuotaController) now() time.Time {
 	if c == nil {
@@ -1095,13 +1876,6 @@ func isSingleBucketReserveFamily(family string) bool {
 	return slices.Contains([]string{"anthropic", "openai"}, strings.ToLower(strings.TrimSpace(family)))
 }
 
-func defaultBucketMeta(bid string) BucketMeta {
-	if hint, ok := staticBucketHints[bid]; ok {
-		return hint
-	}
-	return BucketMeta{BucketID: bid, Unit: inferUnitFromBucketID(bid)}
-}
-
 type aggregatedBuckets struct {
 	metaMap      map[string]BucketMeta
 	byBucket     map[string]*cascadeBucketView
@@ -1111,8 +1885,11 @@ type aggregatedBuckets struct {
 	has3PCatalog bool
 }
 
-func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time) aggregatedBuckets {
-	resolved := ResolveVirtualBuckets(models)
+func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time, prof *compiledProfile) aggregatedBuckets {
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
+	resolved := resolveVirtualBucketsWithProfile(models, prof)
 	res := aggregatedBuckets{
 		metaMap:      resolved,
 		byBucket:     make(map[string]*cascadeBucketView, len(resolved)),
@@ -1165,7 +1942,7 @@ func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time) aggregate
 		}
 	}
 	reservePct := VerifierReservePct()
-	codexCatalog := IsCodexModelCatalog(models)
+	codexCatalog := isCodexModelCatalogWithProfile(models, prof)
 	for bid, bv := range res.byBucket {
 		bv.disabledAll = !bv.anyEnabled
 		if bv.resetAt.IsZero() {
@@ -1189,7 +1966,7 @@ func (c *BucketQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 		return
 	}
 	now := c.now()
-	agg := aggregateModelBuckets(models, now)
+	agg := aggregateModelBuckets(models, now, currentCompiledProfile())
 	facts := resources.BucketObservations{ByBucket: make(map[string]resources.BucketObservation, len(agg.byBucket)), ModelBuckets: agg.modelBuckets, LabelBuckets: agg.labelBuckets}
 	for id, b := range agg.byBucket {
 		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
@@ -1197,14 +1974,16 @@ func (c *BucketQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 	c.UpdateObservations(models, facts, now)
 }
 
-func staticOrUnmappedBucketID(enum, label, fam string) string {
-	upperEnum := strings.ToUpper(strings.TrimSpace(enum))
-	if bid, ok := staticEnumBucketHints[upperEnum]; upperEnum != "" && ok {
+func staticOrUnmappedBucketID(prof *compiledProfile, enum, label, fam string) string {
+	if prof == nil {
+		prof = currentCompiledProfile()
+	}
+	if bid := prof.bucketIDForModelInfo(lsclient.ModelInfo{ModelEnum: enum, Label: label}); bid != "" {
 		return bid
 	}
 	if key := nonEmpty(enum, label); key != "" {
 		if fam == "" {
-			fam = AutoEnrollModel(lsclient.ModelInfo{ModelEnum: enum, Label: label}).family
+			fam = prof.autoEnrollModel(lsclient.ModelInfo{ModelEnum: enum, Label: label}).family
 		}
 		return fmt.Sprintf("unmapped:%s:%s", fam, key)
 	}
@@ -1212,80 +1991,54 @@ func staticOrUnmappedBucketID(enum, label, fam string) string {
 }
 
 func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string {
+	prof := currentCompiledProfile()
 	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
 	enum := q
-	if cEnum, _, _, _, ok := CanonicalModelSpec(q); ok {
-		enum = cEnum
+	if e, ok := prof.lookup(q); ok {
+		enum = e.enum
 	}
 	upperEnum, lowLabel := strings.ToUpper(strings.TrimSpace(enum)), strings.ToLower(lbl)
 	if c != nil {
-		bid := c.LookupBucket(upperEnum, lowLabel)
-		if bid != "" {
+		if bid := c.LookupBucket(upperEnum, lowLabel); bid != "" {
 			return bid
 		}
 	}
-	if bid, ok := staticEnumBucketHints[upperEnum]; upperEnum != "" && ok {
+	if bid, ok := prof.enumBucketHints[upperEnum]; upperEnum != "" && ok && bid != "" {
 		return bid
 	}
-	if cEnum, _, _, _, ok := CanonicalModelSpec(lbl); lbl != "" && ok {
-		if bid, ok2 := staticEnumBucketHints[strings.ToUpper(cEnum)]; ok2 {
-			return bid
-		}
+	if e, ok := prof.lookup(lbl); lbl != "" && ok && e.bucketID != "" {
+		return e.bucketID
 	}
-	return staticOrUnmappedBucketID(enum, lbl, "")
+	return staticOrUnmappedBucketID(prof, enum, lbl, "")
 }
 
 // CanonicalBucketForModel resolves a cross-host stable bucket identifier suitable for
 // remote mesh placement (RemoteHostProfileRequest.ModelBucket). When the local catalog
 // fell into Tier-2 virtual clustering ("cluster:<fam>:<resetUnix>:<pct>") or an unmapped
-// key, it prefers the canonical static bucket ID (e.g. "3p-wtu-daily", "gemini-flash-next")
-// so peers match accurately even when reset timestamps or quota percentages differ slightly.
+// key, it prefers the canonical static bucket ID from the active ModelProfile (e.g.
+// "anthropic-3p", "google-flash") so peers match accurately even when reset timestamps
+// or quota percentages differ slightly.
 func (c *BucketQuotaController) CanonicalBucketForModel(enumOrAlias, label string) string {
 	bid := c.BucketForModel(enumOrAlias, label)
 	low := strings.ToLower(strings.TrimSpace(bid))
 	if !strings.HasPrefix(low, "cluster:") && !strings.HasPrefix(low, "unmapped:") {
 		return bid
 	}
+	prof := currentCompiledProfile()
 	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
 	enum := q
-	if cEnum, _, _, _, ok := CanonicalModelSpec(q); ok {
-		enum = cEnum
+	if e, ok := prof.lookup(q); ok {
+		enum = e.enum
 	}
-	if hbid, ok := staticEnumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]; hbid != "" && ok {
+	if hbid, ok := prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]; hbid != "" && ok {
 		return hbid
 	}
-	if cEnum, _, _, _, ok := CanonicalModelSpec(lbl); lbl != "" && ok {
-		if hbid, ok2 := staticEnumBucketHints[strings.ToUpper(cEnum)]; hbid != "" && ok2 {
-			return hbid
-		}
+	if e, ok := prof.lookup(lbl); lbl != "" && ok && e.bucketID != "" {
+		return e.bucketID
 	}
 	return bid
 }
 
-func bucketStatusQuotaPct(st BucketStatus) int {
-	switch {
-	case st.DisabledAll || st.Frozen:
-		return 0
-	case st.QuotaKnown:
-		pct := int(math.Round(st.QuotaPct))
-		if pct < 0 {
-			return 0
-		}
-		if pct > 100 {
-			return 100
-		}
-		return pct
-	default:
-		return 100
-	}
-}
-
-// AdvertisedBucketQuotas snapshots live per-bucket and per-family quota percentages for
-// Comlink HostCapacity announcements. In addition to active catalog keys, it projects
-// canonical static bucket aliases (e.g. "3p-wtu-daily", "gemini-next-v2", "gemini-flash-next")
-// for any Tier-2 clustered buckets ("cluster:...") and filters stale non-live cluster entries
-// from previous catalog refreshes so remote peers match quota floors reliably without leaking
-// historical cluster keys.
 // --- Unified Multi-Bucket Cascade Resolver (Op A/B/C/D + 3P Fallback) ---
 
 type CascadeRequest struct {
@@ -1338,8 +2091,11 @@ type cascadeBucketView struct {
 }
 
 type cascadeEvalContext struct {
+	prof         *compiledProfile
 	models       []lsclient.ModelInfo
 	byEnum       map[string]lsclient.ModelInfo
+	byLabel      map[string]lsclient.ModelInfo
+	byAliasHint  map[string]lsclient.ModelInfo
 	bucketMeta   map[string]BucketMeta
 	buckets      map[string]*cascadeBucketView
 	now          time.Time
@@ -1355,11 +2111,26 @@ func buildCascadeEvalContext(models []lsclient.ModelInfo, bc *BucketQuotaControl
 			now = bc.now()
 		}
 	}
-	agg := aggregateModelBuckets(models, now)
+	prof := currentCompiledProfile()
+	agg := aggregateModelBuckets(models, now, prof)
 	byEnum := make(map[string]lsclient.ModelInfo, len(models))
+	byLabel := make(map[string]lsclient.ModelInfo, len(models))
+	byAliasHint := make(map[string]lsclient.ModelInfo, len(models))
 	for _, m := range models {
 		if enum := strings.TrimSpace(m.ModelEnum); enum != "" {
 			byEnum[strings.ToUpper(enum)] = m
+		}
+		if lbl := strings.ToLower(strings.TrimSpace(m.Label)); lbl != "" {
+			if _, exists := byLabel[lbl]; !exists {
+				byLabel[lbl] = m
+			}
+		}
+		for _, h := range m.AliasHints {
+			if hl := strings.ToLower(strings.TrimSpace(h)); hl != "" {
+				if _, exists := byAliasHint[hl]; !exists {
+					byAliasHint[hl] = m
+				}
+			}
 		}
 	}
 	if bc != nil {
@@ -1368,14 +2139,33 @@ func buildCascadeEvalContext(models []lsclient.ModelInfo, bc *BucketQuotaControl
 		}
 	}
 	return &cascadeEvalContext{
-		models: models, byEnum: byEnum, bucketMeta: agg.metaMap, buckets: agg.byBucket,
+		prof: prof, models: models, byEnum: byEnum, byLabel: byLabel, byAliasHint: byAliasHint,
+		bucketMeta: agg.metaMap, buckets: agg.byBucket,
 		now: now, cong: cong, live3PCount: agg.live3PCount, has3PCatalog: agg.has3PCatalog,
 	}
 }
 
 func (e *cascadeEvalContext) modelByEnum(enum string) (lsclient.ModelInfo, bool) {
-	m, ok := e.byEnum[strings.ToUpper(strings.TrimSpace(enum))]
-	return m, ok
+	u := strings.ToUpper(strings.TrimSpace(enum))
+	if u == "" {
+		return lsclient.ModelInfo{}, false
+	}
+	if m, ok := e.byEnum[u]; ok {
+		return m, true
+	}
+	// Fallback for slug-coded profiles (e.g. public_default.json "flash") matched
+	// against live catalogs whose ModelEnum is a MODEL_* identifier.
+	if e.prof != nil {
+		if entry, ok := e.prof.entryByUpperEnum[u]; ok {
+			if m, ok2 := e.byLabel[strings.ToLower(entry.label)]; ok2 {
+				return m, true
+			}
+			if m, ok2 := e.byAliasHint[strings.ToLower(entry.alias)]; ok2 {
+				return m, true
+			}
+		}
+	}
+	return lsclient.ModelInfo{}, false
 }
 
 func (e *cascadeEvalContext) bucketOfModel(m lsclient.ModelInfo) *cascadeBucketView {
@@ -1425,14 +2215,24 @@ func (e *cascadeEvalContext) isModelAvailableForQuotaClass(m lsclient.ModelInfo,
 }
 
 func matchModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.ModelInfo, string, bool) {
+	return matchModelInCatalogWithProfile(models, query, currentCompiledProfile())
+}
+
+func matchModelInCatalogWithProfile(models []lsclient.ModelInfo, query string, prof *compiledProfile) (lsclient.ModelInfo, string, bool) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return lsclient.ModelInfo{}, "", false
 	}
-	if cEnum, _, _, _, ok := CanonicalModelSpec(q); ok {
+	if entry, ok := prof.lookup(q); ok {
 		for _, m := range models {
-			if strings.EqualFold(strings.TrimSpace(m.ModelEnum), cEnum) {
-				return m, canonicalAliasForEnum(m.ModelEnum), true
+			if strings.EqualFold(strings.TrimSpace(m.ModelEnum), entry.enum) {
+				return m, prof.canonicalAliasForModel(m), true
+			}
+		}
+		for _, m := range models {
+			if strings.EqualFold(strings.TrimSpace(m.Label), entry.label) ||
+				slices.ContainsFunc(m.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), entry.alias) }) {
+				return m, entry.alias, true
 			}
 		}
 	}
@@ -1447,7 +2247,7 @@ func matchModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.Mo
 	} {
 		for _, m := range models {
 			if pred(m) {
-				return m, canonicalAliasForEnum(m.ModelEnum), true
+				return m, prof.canonicalAliasForModel(m), true
 			}
 		}
 	}
@@ -1455,29 +2255,36 @@ func matchModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.Mo
 }
 
 func decisionFromModel(e *cascadeEvalContext, m lsclient.ModelInfo, alias, operator string, cascaded, fallbackFrom3P bool, warning, note string) CascadeDecision {
-	alias = nonEmpty(alias, canonicalAliasForEnum(m.ModelEnum))
-	enrolled := AutoEnrollModel(m)
+	var prof *compiledProfile
+	if e != nil && e.prof != nil {
+		prof = e.prof
+	} else {
+		prof = currentCompiledProfile()
+	}
+	alias = nonEmpty(alias, prof.canonicalAliasForModel(m))
+	enrolled := prof.autoEnrollModel(m)
 	bid := ""
 	if e != nil {
 		bid = e.bucketMeta[strings.TrimSpace(m.ModelEnum)].BucketID
 	}
 	if bid == "" {
-		bid = staticOrUnmappedBucketID(m.ModelEnum, m.Label, enrolled.family)
+		bid = staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, enrolled.family)
 	}
 	return CascadeDecision{
 		Resolved: lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label, Warning: warning},
 		Alias:    alias, BucketID: bid, Family: enrolled.family,
-		Checkpoint: InferModelCheckpoint(m.Label, m.ModelEnum, alias),
+		Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, alias),
 		Operator:   operator, Cascaded: cascaded, FallbackFrom3P: fallbackFrom3P, Warning: warning, Note: note,
 	}
 }
 
 func makeAvoidCheckpointSet(avoid []string) map[string]bool {
+	prof := currentCompiledProfile()
 	set := make(map[string]bool, len(avoid))
 	for _, c := range avoid {
 		if norm := strings.ToLower(strings.TrimSpace(c)); norm != "" {
 			set[norm] = true
-			if cp := InferModelCheckpoint(norm, norm, norm); cp != "other" {
+			if cp := prof.inferCheckpoint(norm, norm, norm); cp != "other" {
 				set[cp] = true
 			}
 		}
@@ -1485,53 +2292,58 @@ func makeAvoidCheckpointSet(avoid []string) map[string]bool {
 	return set
 }
 
-var (
-	googleEnumsByRank = map[int][]string{
-		2: {mp("M381"), mp("M484"), mp("M687")},
-		3: {mp("M483"), mp("M685"), mp("M686")},
-		4: {mp("M260"), mp("M415"), mp("M674"), mp("M684")},
-	}
-	googleVerifierByRank = map[int][]string{
-		2: {mp("M381"), mp("M484"), mp("M687")},
-		3: {mp("M483"), mp("M685")},
-		4: {mp("M260"), mp("M415"), mp("M674"), mp("M684")},
-	}
-	anthOverflowByRank = map[int][]string{2: {mp("M369")}, 3: {mp("M367")}, 4: {mp("M370"), mp("M371")}}
-	fablePeersByRank   = map[int][]string{
-		2: {mp("M500"), mp("M385")},
-		3: {mp("M501"), mp("M386")},
-		4: {mp("M502"), mp("M503"), mp("M504"), mp("M383"), mp("M387")},
-	}
-	anthVerifierLadder = []struct {
-		enum, alias string
-		rank        int
-	}{
-		{mp("M369"), "opus-low", 2}, {mp("M367"), "opus-medium", 3},
-		{mp("M370"), "opus-high", 4}, {mp("M371"), "opus-max", 4},
-	}
-	quotaClassDefaultTier = map[string]string{
-		QuotaClassTrivial: CostTierTrivial, QuotaClassStandard: CostTierStandard,
-		QuotaClassComplex: CostTierComplex, QuotaClassCritical: CostTierCritical,
-	}
-)
+var quotaClassDefaultTier = map[string]string{
+	QuotaClassTrivial: CostTierTrivial, QuotaClassStandard: CostTierStandard,
+	QuotaClassComplex: CostTierComplex, QuotaClassCritical: CostTierCritical,
+}
 
 // GoogleFallbackFor3P selects the best healthy equivalent-rank Google model when
 // 3P (Anthropic) quota is exhausted (<=2%) or all 3P variants are disabled.
 func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot) (lsclient.ResolvedModel, string, bool) {
+	prof := currentCompiledProfile()
 	avoid, targetRank := makeAvoidCheckpointSet(avoidCheckpoints), max(2, min(4, rank))
-	primaryEnums := googleEnumsByRank[targetRank]
+
+	primaryEnums := slices.Clone(prof.googleByRank[targetRank])
 	if targetRank == 3 {
-		primaryEnums = []string{mp("M483"), mp("M381"), mp("M685"), mp("M686")}
+		// Allow rank-2 flash_next models as peers right after call-metered rank-3 models.
+		var withFlashNext []string
+		insertedFlash := false
+		for _, en := range primaryEnums {
+			e := prof.entryByUpperEnum[strings.ToUpper(en)]
+			if !insertedFlash && prof.isBucketWTU(e.bucketID) {
+				for _, r2 := range prof.googleByRank[2] {
+					if e2, ok := prof.entryByUpperEnum[strings.ToUpper(r2)]; ok && prof.isFlashNextBucket(e2.bucketID) && !slices.Contains(withFlashNext, r2) {
+						withFlashNext = append(withFlashNext, r2)
+					}
+				}
+				insertedFlash = true
+			}
+			withFlashNext = append(withFlashNext, en)
+		}
+		if !insertedFlash {
+			for _, r2 := range prof.googleByRank[2] {
+				if e2, ok := prof.entryByUpperEnum[strings.ToUpper(r2)]; ok && prof.isFlashNextBucket(e2.bucketID) && !slices.Contains(withFlashNext, r2) {
+					withFlashNext = append(withFlashNext, r2)
+				}
+			}
+		}
+		primaryEnums = withFlashNext
 	}
-	backupEnums := slices.Concat(googleEnumsByRank[7-targetRank], googleEnumsByRank[2])
-	if targetRank == 2 {
-		backupEnums = slices.Concat(googleEnumsByRank[3], googleEnumsByRank[4], []string{mp("M198")})
+	var backupEnums []string
+	switch targetRank {
+	case 2:
+		backupEnums = slices.Concat(prof.googleByRank[3], prof.googleByRank[4], prof.googleByRank[1])
+	case 3:
+		backupEnums = slices.Concat(prof.googleByRank[4], prof.googleByRank[2])
+	default:
+		backupEnums = slices.Concat(prof.googleByRank[3], prof.googleByRank[2])
 	}
+
 	if len(models) == 0 {
 		for _, noAvoid := range []bool{true, false} {
 			for _, enum := range primaryEnums {
-				if _, label, _, _, ok := CanonicalModelSpec(enum); ok && (!noAvoid || !avoid[InferModelCheckpoint(label, enum, "")]) {
-					return lsclient.ResolvedModel{Enum: enum, Label: label}, canonicalAliasForEnum(enum), true
+				if e, ok := prof.lookup(enum); ok && (!noAvoid || !avoid[prof.inferCheckpoint(e.label, e.enum, "")]) {
+					return lsclient.ResolvedModel{Enum: e.enum, Label: e.label}, e.alias, true
 				}
 			}
 		}
@@ -1545,7 +2357,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 			m, ok := eval.modelByEnum(enum)
 			bv := eval.bucketOfModel(m)
 			if !ok || m.Disabled || (bv != nil && (bv.frozen || bv.disabledAll || bv.recent429s >= 2)) ||
-				(noAvoid && avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")]) ||
+				(noAvoid && avoid[prof.inferCheckpoint(m.Label, m.ModelEnum, "")]) ||
 				(noDegraded && cong.IsDegraded(m.ModelEnum, m.Label)) {
 				continue
 			}
@@ -1554,10 +2366,10 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 				quota = bv.quotaPct
 			}
 			score := quota - float64(idx)*5.0
-			if InferModelCostRank(m.Label, m.ModelEnum, "") == targetRank {
+			if prof.inferCostRank(m.Label, m.ModelEnum, "") == targetRank {
 				score += 25.0
 			}
-			if bv != nil && bv.meta.Unit == "WTU" && quota <= DefaultSoftQuotaFloorPct {
+			if bv != nil && strings.EqualFold(bv.meta.Unit, "WTU") && quota <= DefaultSoftQuotaFloorPct {
 				score -= 20.0
 			}
 			if !found || score > bestScore {
@@ -1565,7 +2377,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 			}
 		}
 		if found {
-			return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, canonicalAliasForEnum(best.ModelEnum), true
+			return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, prof.canonicalAliasForModel(best), true
 		}
 		return lsclient.ResolvedModel{}, "", false
 	}
@@ -1583,7 +2395,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 	return lsclient.ResolvedModel{}, "", false
 }
 
-// --- Cascade Profiles Table (7 profiles unified via profile map) ---
+// --- Cascade Profiles (loaded dynamically from active ModelProfile) ---
 
 type cascadeRung struct {
 	enum         string
@@ -1603,31 +2415,13 @@ type cascadeProfile struct {
 	scoreEligible bool
 }
 
-type cascadeProfileSpec struct {
-	defaultPrimary string
-	opACodes       []string // prefix "!" marks overflowOnly
-	opCCodes       []string // prefix "!" marks overflowOnly
-	isAnthropic    bool
-	scoreEligible  bool
-}
-
-func makeRungs(codes []string) []cascadeRung {
-	out := make([]cascadeRung, len(codes))
-	for i, c := range codes {
-		ov := strings.HasPrefix(c, "!")
-		en := mp(strings.TrimPrefix(c, "!"))
-		out[i] = cascadeRung{enum: en, alias: canonicalAliasForEnum(en), overflowOnly: ov}
-	}
-	return out
-}
-
-func prependRung(primEnum string, rungs []cascadeRung) []cascadeRung {
-	pe := strings.ToUpper(strings.TrimSpace(primEnum))
+func prependRung(prof *compiledProfile, primEnum string, rungs []cascadeRung) []cascadeRung {
+	pe := strings.TrimSpace(primEnum)
 	if pe == "" {
 		return rungs
 	}
 	out := make([]cascadeRung, 0, len(rungs)+1)
-	out = append(out, cascadeRung{enum: pe, alias: canonicalAliasForEnum(pe)})
+	out = append(out, cascadeRung{enum: pe, alias: prof.canonicalAliasForEnum(pe)})
 	for _, r := range rungs {
 		if !strings.EqualFold(r.enum, pe) {
 			out = append(out, r)
@@ -1636,42 +2430,8 @@ func prependRung(primEnum string, rungs []cascadeRung) []cascadeRung {
 	return out
 }
 
-var cascadeProfileSpecs = map[string]cascadeProfileSpec{
-	"google-verifier": {
-		defaultPrimary: "M381",
-		opACodes:       []string{"M381", "M260", "M415", "M483", "M674", "M685"},
-		opCCodes:       []string{"M260", "M415", "M674", "M685"},
-		scoreEligible:  true,
-	},
-	"anthropic-verifier": {defaultPrimary: "M370", isAnthropic: true},
-	"3p-worker":          {defaultPrimary: "M370", isAnthropic: true},
-	"critical": {
-		defaultPrimary: "M260",
-		opACodes:       []string{"M381", "M674", "M684", "!M370"},
-		opCCodes:       []string{"M381", "M674", "M684", "M260", "M415", "!M370", "!M503", "!M504", "!M387"},
-		scoreEligible:  true,
-	},
-	"standard": {
-		defaultPrimary: "M381",
-		opACodes:       []string{"M381", "M484", "M687", "!M369"},
-		opCCodes:       []string{"M687", "M381", "M484", "!M369", "!M500", "!M385"},
-		scoreEligible:  true,
-	},
-	"complex-wide": {
-		defaultPrimary: "M381",
-		opACodes:       []string{"M381", "M260", "M483", "M674", "M686", "!M367"},
-		opCCodes:       []string{"M260", "M686", "M381", "M483", "!M367", "!M501", "!M386"},
-		scoreEligible:  true,
-	},
-	"complex-deep": {
-		defaultPrimary: "M260",
-		opACodes:       []string{"M260", "M381", "M674", "M684", "!M370"},
-		opCCodes:       []string{"M381", "M674", "M260", "M415", "!M370", "!M502", "!M503"},
-		scoreEligible:  true,
-	},
-}
-
 func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto bool, effectiveTier string) cascadeProfile {
+	prof := eval.prof
 	role := strings.TrimSpace(req.Role)
 	qc := EffectiveQuotaClass(req.QuotaClass, role)
 	verifier, orchestrator := qc == QuotaClassVerifier, strings.EqualFold(role, "orchestrator")
@@ -1682,26 +2442,60 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 
 	var reqEnum, reqFam string
 	if !isAuto && requested != "" {
-		if m, _, ok := matchModelInCatalog(eval.models, requested); ok {
-			reqEnum, reqFam = strings.ToUpper(strings.TrimSpace(m.ModelEnum)), AutoEnrollModel(m).family
+		if m, _, ok := matchModelInCatalogWithProfile(eval.models, requested, prof); ok {
+			reqEnum, reqFam = strings.TrimSpace(m.ModelEnum), prof.autoEnrollModel(m).family
 		} else {
 			reqEnum, _, reqFam, _, _ = resolveModelOrInfer(requested)
-			reqEnum = strings.ToUpper(reqEnum)
 		}
 	}
 
 	if IsLiteCascadeQuery(requested) || (!verifier && isAuto && effectiveTier == CostTierTrivial) {
-		floorPct, primEnum := LiteQuotaFloorPct(), mp("M198")
+		floorPct := LiteQuotaFloorPct()
+		liteEnum, _, liteAlias := prof.defaultLiteSpec()
+		primEnum := liteEnum
 		if best, ok := SelectHighestLiteModel(eval.models, floorPct); ok {
-			primEnum = strings.ToUpper(strings.TrimSpace(best.ModelEnum))
+			primEnum = strings.TrimSpace(best.ModelEnum)
 		}
-		opA := []cascadeRung{{enum: primEnum, alias: "flash-lite"}, {enum: mp("M381"), alias: "flash-next"}, {enum: mp("M724"), alias: "hydrogen-low"}}
-		opC := opA[1:]
+		var baseOpA, baseOpC []cascadeRung
+		if prof.hasDefaultLiteModel {
+			upperLite := strings.ToUpper(specEnum(prof.defaultLiteModel))
+			baseOpA = slices.Clone(prof.opAMap[upperLite])
+			baseOpC = slices.Clone(prof.opCMap[upperLite])
+		}
+		if len(baseOpA) == 0 {
+			for _, c := range prof.liteSpilloverCandidates {
+				baseOpA = append(baseOpA, cascadeRung{enum: c.enum, alias: c.alias})
+			}
+		}
+		opA := prependRung(prof, primEnum, baseOpA)
+		opC := baseOpC
+		if len(opC) == 0 && len(opA) > 1 {
+			opC = slices.Clone(opA[1:])
+		}
 		if req.AllowWTUForTrivial {
-			extra := makeRungs([]string{"M687", "!M369"})
-			opA, opC = append(opA, extra...), append(slices.Clone(opC), extra...)
+			var extra []cascadeRung
+			for _, en := range prof.googleByRank[2] {
+				if e, ok := prof.entryByUpperEnum[strings.ToUpper(en)]; ok && prof.isBucketWTU(e.bucketID) {
+					extra = append(extra, cascadeRung{enum: e.enum, alias: e.alias})
+					break
+				}
+			}
+			if len(prof.anthPrimaryByRank[2]) > 0 {
+				en := prof.anthPrimaryByRank[2][0]
+				extra = append(extra, cascadeRung{enum: en, alias: prof.canonicalAliasForEnum(en), overflowOnly: true})
+			}
+			opA = append(opA, extra...)
+			opC = append(slices.Clone(opC), extra...)
 		}
-		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: "flash-lite", hardFloorPct: floorPct, opARungs: opA, opCRungs: opC, isTrivial: true}
+		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: liteAlias, hardFloorPct: floorPct, opARungs: opA, opCRungs: opC, isTrivial: true}
+	}
+
+	reqEntry, reqKnown := prof.entryByUpperEnum[strings.ToUpper(strings.TrimSpace(reqEnum))]
+	reqRank := 0
+	if reqKnown {
+		reqRank = reqEntry.rank
+	} else if reqEnum != "" {
+		reqRank = prof.inferCostRank(requested, reqEnum, requested)
 	}
 
 	profileName := "complex-deep"
@@ -1712,44 +2506,42 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		profileName = "anthropic-verifier"
 	case reqFam == "anthropic":
 		profileName = "3p-worker"
-	case orchestrator || (isAuto && effectiveTier == CostTierCritical) || slices.Contains([]string{mp("M260"), mp("M415")}, reqEnum):
+	case orchestrator || (isAuto && effectiveTier == CostTierCritical) ||
+		(reqKnown && reqRank == 4 && prof.isProNextBucket(reqEntry.bucketID)):
 		profileName = "critical"
-	case (isAuto && effectiveTier == CostTierStandard) || slices.Contains([]string{mp("M484"), mp("M724"), mp("M381"), mp("M687")}, reqEnum):
+	case (isAuto && effectiveTier == CostTierStandard) || (reqEnum != "" && reqRank == 2):
 		profileName = "standard"
-	case reqEnum == mp("M483") || (isAuto && req.WorkerWidth >= 6):
+	case (reqKnown && reqRank == 3 && !prof.isWTUOffloadBucket(reqEntry.bucketID) && !prof.isProNextBucket(reqEntry.bucketID)) ||
+		(isAuto && req.WorkerWidth >= 6):
 		profileName = "complex-wide"
 	}
 
-	spec := cascadeProfileSpecs[profileName]
-	prim := nonEmpty(reqEnum, mp(spec.defaultPrimary))
+	spec := prof.cascadeProfileSpec(profileName)
+	defaultPrimEnum := prof.resolveRefEnum(spec.DefaultPrimary)
+	prim := nonEmpty(reqEnum, defaultPrimEnum)
 	if reqEnum == "" && profileName == "critical" && orchestrator {
-		prim = mp("M415")
-	}
-	if spec.isAnthropic {
-		peers := congPeerMap[strings.ToUpper(strings.TrimSpace(prim))]
-		if len(peers) == 0 {
-			peers = congPeerMap[mp("M370")]
+		if orchEnum := prof.findOrchestratorEnum(); orchEnum != "" {
+			prim = orchEnum
 		}
+	}
+	if spec.IsAnthropic {
+		peers := prof.opCMap[strings.ToUpper(strings.TrimSpace(prim))]
+		if len(peers) == 0 && defaultPrimEnum != "" {
+			peers = prof.opCMap[strings.ToUpper(strings.TrimSpace(defaultPrimEnum))]
+		}
+		primAlias := prof.canonicalAliasForEnum(prim)
 		return cascadeProfile{
-			name: profileName, primaryEnum: prim, primaryAlias: canonicalAliasForEnum(prim),
-			hardFloorPct: DefaultHardQuotaFloorPct, opARungs: []cascadeRung{{enum: prim, alias: canonicalAliasForEnum(prim)}},
+			name: profileName, primaryEnum: prim, primaryAlias: primAlias,
+			hardFloorPct: DefaultHardQuotaFloorPct, opARungs: []cascadeRung{{enum: prim, alias: primAlias}},
 			opCRungs: peers, isAnthropic: true,
 		}
 	}
-	opA := makeRungs(spec.opACodes)
-	if profileName == "google-verifier" {
-		opA = prependRung(prim, opA)
-		if _, ok := eval.modelByEnum(mp("M415")); !ok {
-			for i := range opA {
-				if opA[i].enum == mp("M415") {
-					opA[i] = cascadeRung{enum: mp("M260"), alias: "pro-next"}
-				}
-			}
-		}
-	} else {
-		opA = prependRung(prim, opA)
+	opA := prependRung(prof, prim, prof.makeRungs(spec.OpA))
+	return cascadeProfile{
+		name: profileName, primaryEnum: prim, primaryAlias: prof.canonicalAliasForEnum(prim),
+		hardFloorPct: DefaultHardQuotaFloorPct, opARungs: opA, opCRungs: prof.makeRungs(spec.OpC),
+		scoreEligible: spec.ScoreEligible,
 	}
-	return cascadeProfile{name: profileName, primaryEnum: prim, primaryAlias: canonicalAliasForEnum(prim), hardFloorPct: DefaultHardQuotaFloorPct, opARungs: opA, opCRungs: makeRungs(spec.opCCodes), scoreEligible: spec.scoreEligible}
 }
 
 func fullBucketTasks(e *cascadeEvalContext, m lsclient.ModelInfo, req CascadeRequest) float64 {
@@ -1766,13 +2558,14 @@ func fullBucketTasks(e *cascadeEvalContext, m lsclient.ModelInfo, req CascadeReq
 	}
 	if isWTU {
 		baseTokens := max(250000.0, float64(req.EstCtxTokens)*2.0)
-		return capVal / (baseTokens * ModelWTUWeight(m.Label, m.ModelEnum, ""))
+		return capVal / (baseTokens * e.prof.modelWTUWeight(m.Label, m.ModelEnum, ""))
 	}
 	return capVal / DefaultEstCallsPerTask
 }
 
 func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, primFullTasks float64, primBid string) float64 {
 	_ = primFullTasks
+	prof := e.prof
 	bv := e.bucketOfModel(m)
 	burnUrgency, isWTU, candBid := 0.0, false, ""
 	if bv != nil {
@@ -1781,10 +2574,10 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 		if bv.quotaKnown {
 			pct = bv.quotaPct
 		}
-		// Next buckets (Pro Next, Flash Next) target 0% (hard floor 2%);
-		// Secondary Google buckets (Hydrogen, Neon) preserve a ~10% residual lead buffer behind Next.
+		// Primary Next buckets target 0% (hard floor 2%);
+		// Secondary Google buckets preserve a ~10% residual lead buffer behind Next.
 		effPct := pct
-		if isSecondaryGoogleBucket(candBid) {
+		if prof.isSecondaryGoogleBucket(candBid) {
 			effPct = max(0.0, pct-NextLeadMarginPct())
 		}
 		hours := DefaultUrgencyHorizonHours
@@ -1797,16 +2590,16 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 	}
 	tierFitPenalty := 0.0
 	if rungIdx > 0 {
-		primNext := isNextModelBucket(primBid)
-		candNext := isNextModelBucket(candBid)
+		primNext := prof.isNextModelBucket(primBid)
+		candNext := prof.isNextModelBucket(candBid)
 		switch {
 		case primNext && !candNext:
 			tierFitPenalty = DefaultNextToSecondaryPenalty + float64(rungIdx-1)*0.25
 		case !primNext && candNext:
 			tierFitPenalty = -DefaultSecondaryToNextBonus + float64(rungIdx-1)*0.10
-		case strings.EqualFold(primBid, BucketGeminiProNext) && strings.EqualFold(candBid, BucketGeminiFlashNext):
+		case prof.isProNextBucket(primBid) && prof.isFlashNextBucket(candBid):
 			tierFitPenalty = DefaultProToFlashNextPenalty
-		case strings.EqualFold(primBid, BucketGeminiFlashNext) && strings.EqualFold(candBid, BucketGeminiProNext):
+		case prof.isFlashNextBucket(primBid) && prof.isProNextBucket(candBid):
 			tierFitPenalty = DefaultFlashNextToProPenalty
 		default:
 			tierFitPenalty = 0.40 + float64(rungIdx-1)*0.30
@@ -1831,7 +2624,7 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	if !req.WarmLease || (strings.TrimSpace(req.CurrentEnum) == "" && strings.TrimSpace(req.CurrentLabel) == "") {
 		return dec
 	}
-	curModel, curAlias, curFound := matchModelInCatalog(e.models, nonEmpty(req.CurrentEnum, req.CurrentLabel))
+	curModel, curAlias, curFound := matchModelInCatalogWithProfile(e.models, nonEmpty(req.CurrentEnum, req.CurrentLabel), e.prof)
 	if !curFound || strings.EqualFold(strings.TrimSpace(curModel.ModelEnum), strings.TrimSpace(dec.Resolved.Enum)) {
 		return dec
 	}
@@ -1843,7 +2636,7 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 		if !UsesVerifierReserve(req.QuotaClass, req.Role) && !curModel.Disabled && curBV != nil &&
 			strings.EqualFold(curBV.meta.Family, "anthropic") && !curBV.frozen && !curBV.disabledAll && curBV.recent429s < 2 &&
 			(!curBV.quotaKnown || curBV.quotaPct > DefaultHardQuotaFloorPct) {
-			return sticky("warm lease kept on 3p-wtu-daily to finish active lease above hard 2% floor")
+			return sticky(fmt.Sprintf("warm lease kept on %s to finish active lease above hard 2%% floor", curBV.meta.BucketID))
 		}
 		return dec
 	}
@@ -1860,7 +2653,7 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	if !req.LastSwitchAt.IsZero() && e.now.Sub(req.LastSwitchAt) < MinSwitchCooldown {
 		return sticky(fmt.Sprintf("mid-lease stickiness kept %s (cooldown %ds < %ds)", curAlias, int(e.now.Sub(req.LastSwitchAt).Seconds()), int(MinSwitchCooldown.Seconds())))
 	}
-	candModel, _, candFound := matchModelInCatalog(e.models, dec.Resolved.Enum)
+	candModel, _, candFound := matchModelInCatalogWithProfile(e.models, dec.Resolved.Enum, e.prof)
 	if !candFound {
 		return dec
 	}
@@ -1871,7 +2664,7 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	curScore := scoreCascadeCandidate(e, curModel, 0, req, curFull, curBid) + MidLeaseCacheAffinityBonus
 	candScore := scoreCascadeCandidate(e, candModel, 0, req, curFull, curBid) + map[string]float64{"op_b": 0.80, "orchestrator_offload": 0.80, "wtu_soft_offload": 2.50}[dec.Operator]
 	reqDelta := SameFamilyHysteresisDelta
-	if !strings.EqualFold(AutoEnrollModel(curModel).family, AutoEnrollModel(candModel).family) {
+	if !strings.EqualFold(e.prof.autoEnrollModel(curModel).family, e.prof.autoEnrollModel(candModel).family) {
 		reqDelta = CrossFamilyHysteresisDelta
 	}
 	if candScore-curScore < reqDelta {
@@ -1888,7 +2681,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 	if !profile.isAnthropic {
 		return CascadeDecision{}, false, nil
 	}
-	primRank := InferModelCostRank(primModel.Label, profile.primaryEnum, profile.primaryAlias)
+	primRank := eval.prof.inferCostRank(primModel.Label, profile.primaryEnum, profile.primaryAlias)
 	fb3P := func(note string) (CascadeDecision, bool) {
 		res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, eval.models, req.Buckets, req.Congestion)
 		if !ok {
@@ -1910,7 +2703,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		return CascadeDecision{}, false, fmt.Errorf("3P quota exhausted and no healthy Google fallback model available")
 	}
 	if !UsesVerifierReserve(req.QuotaClass, req.Role) && primBV != nil && primBV.verifierReserveActive {
-		if dec, ok := fb3P(fmt.Sprintf("3p-wtu-daily at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.quotaPct, primBV.verifierReservePct)); ok {
+		if dec, ok := fb3P(fmt.Sprintf("%s at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.verifierReservePct)); ok {
 			return dec, true, nil
 		}
 	}
@@ -1921,28 +2714,37 @@ func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 	if !primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || primBV.recent429s >= 2)) {
 		return CascadeDecision{}, false
 	}
-	primWeight, enumU := ModelWTUWeight(primModel.Label, primModel.ModelEnum, ""), strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
-	for _, subEnum := range opDSubMap[enumU] {
-		if sub, ok := eval.modelByEnum(subEnum); ok && !sub.Disabled && ModelWTUWeight(sub.Label, sub.ModelEnum, "") <= primWeight &&
+	prof := eval.prof
+	primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
+	enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
+	if e, ok := prof.lookupModelInfo(primModel); ok {
+		enumU = strings.ToUpper(e.enum)
+	}
+	for _, subEnum := range prof.opDSubMap[enumU] {
+		if sub, ok := eval.modelByEnum(subEnum); ok && !sub.Disabled && prof.modelWTUWeight(sub.Label, sub.ModelEnum, "") <= primWeight &&
 			eval.isModelAvailableForQuotaClass(sub, req.QuotaClass, req.Role, profile.hardFloorPct, false, false) {
-			alias := canonicalAliasForEnum(sub.ModelEnum)
+			alias := prof.canonicalAliasForModel(sub)
 			return stickDecision(eval, req, profile, sub, alias, "op_d", true, false,
 				fmt.Sprintf("Op D disabled substitution: %s disabled -> %s (%s)", primModel.Label, sub.Label, alias)), true
 		}
 	}
-	if InferModelCheckpoint(primModel.Label, primModel.ModelEnum, "") == "opus-5.5" && allOpusDisabled(eval) {
+	primCP := prof.inferCheckpoint(primModel.Label, primModel.ModelEnum, "")
+	if prof.primaryAnthCheckpoint != "" && strings.EqualFold(primCP, prof.primaryAnthCheckpoint) && allPrimaryAnthropicDisabled(eval) {
 		ver := UsesVerifierReserve(req.QuotaClass, req.Role)
 		eligible3P := primBV == nil || (ver && !primBV.frozen) || (!ver && !primBV.verifierReserveActive && (!primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))
 		if eligible3P {
-			fallbacks := opusOutageMap[enumU]
+			fallbacks := prof.outageFBMap[enumU]
 			if len(fallbacks) == 0 {
-				fallbacks = opusOutageMap[mp("M370")]
+				defAnth := prof.resolveRefEnum(prof.cascadeProfileSpec("anthropic-verifier").DefaultPrimary)
+				if defAnth != "" {
+					fallbacks = prof.outageFBMap[strings.ToUpper(defAnth)]
+				}
 			}
 			for _, fbEnum := range fallbacks {
 				if fb, ok := eval.modelByEnum(fbEnum); ok && !fb.Disabled && eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, !ver) {
-					alias := canonicalAliasForEnum(fb.ModelEnum)
+					alias := prof.canonicalAliasForModel(fb)
 					return stickDecision(eval, req, profile, fb, alias, "op_d", true, false,
-						fmt.Sprintf("Op D full Opus 5.5 outage fallback -> %s (%s)", fb.Label, alias)), true
+						fmt.Sprintf("Op D full primary-3P outage fallback -> %s (%s)", fb.Label, alias)), true
 				}
 			}
 		}
@@ -1989,6 +2791,7 @@ func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 // Headroom x TTR / mid-lease stickiness cascade pipeline against models.
 func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, req.Now)
+	prof := eval.prof
 	requestedTrim, effectiveTier := strings.TrimSpace(req.Requested), NormalizeCostTier(req.CostTier)
 	isAuto := req.IsAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto")
 	if strings.HasPrefix(strings.ToLower(requestedTrim), "auto:") {
@@ -1998,19 +2801,19 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken && isAuto {
 		return CascadeDecision{Operator: "zero_token", Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
 	}
-	if IsCodexModelCatalog(models) {
+	if isCodexModelCatalogWithProfile(models, prof) {
 		return resolveCodexCascade(models, req)
 	}
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
-		if m, alias, ok := matchModelInCatalog(models, requestedTrim); ok {
+		if m, alias, ok := matchModelInCatalogWithProfile(models, requestedTrim, prof); ok {
 			warn := ""
 			if bv := eval.bucketOfModel(m); !UsesVerifierReserve(req.QuotaClass, req.Role) && bv != nil && bv.verifierReserveActive {
 				warn = fmt.Sprintf("explicit worker pin %s targets %s at %.1f%% (<= %.0f%% verifier reserve)", alias, bv.meta.BucketID, bv.quotaPct, bv.verifierReservePct)
 			}
 			return decisionFromModel(eval, m, alias, "pinned", false, false, warn, ""), nil
 		}
-		if cEnum, cLabel, _, _, ok := CanonicalModelSpec(requestedTrim); ok {
-			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: cEnum, Label: cLabel}, canonicalAliasForEnum(cEnum), "pinned", false, false, "", ""), nil
+		if e, ok := prof.lookup(requestedTrim); ok {
+			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, e.alias, "pinned", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live catalog", requestedTrim)
 	}
@@ -2039,39 +2842,43 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 	}
 	if !primFound {
-		if cEnum, cLabel, _, _, ok := CanonicalModelSpec(profile.primaryEnum); ok {
-			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: cEnum, Label: cLabel}, profile.primaryAlias, "primary", false, false, "", ""), nil
+		if e, ok := prof.lookup(profile.primaryEnum); ok {
+			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, profile.primaryAlias, "primary", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("no eligible live model found for %q", req.Requested)
 	}
 
-	ftPair := []cascadeRung{{enum: mp("M381"), alias: "flash-next"}, {enum: mp("M674"), alias: "hydrogen-xhigh"}}
-	wtuOffloadPair := []cascadeRung{{enum: mp("M381"), alias: "flash-next"}, {enum: mp("M260"), alias: "pro-next"}, {enum: mp("M674"), alias: "hydrogen-xhigh"}}
 	if !primHardUnavailable && !primModel.Disabled && primBV != nil {
-		isNeonTeamfood := strings.Contains(strings.ToLower(primBV.meta.BucketID), "teamfood") ||
-			(InferModelCheckpoint(primModel.Label, primModel.ModelEnum, profile.primaryAlias) == "neon" && strings.EqualFold(primBV.meta.Unit, "WTU"))
-		quotaLow := !primBV.expired && primBV.quotaKnown && primBV.quotaPct <= TeamfoodSoftOffloadPct()
-		if profile.name == "complex-deep" && isNeonTeamfood && (quotaLow || req.EstCtxTokens >= DefaultWTUOffloadCtxTokens) {
+		isGoogleWTUOffload := prof.isWTUOffloadBucket(primBV.meta.BucketID) ||
+			(strings.EqualFold(primBV.meta.Family, "google") && strings.EqualFold(primBV.meta.Unit, "WTU"))
+		quotaLow := !primBV.expired && primBV.quotaKnown && primBV.quotaPct <= WTUSoftOffloadPct()
+		if profile.name == "complex-deep" && isGoogleWTUOffload && (quotaLow || req.EstCtxTokens >= DefaultWTUOffloadCtxTokens) {
 			reason := fmt.Sprintf("est_ctx_tokens %d >= %d", req.EstCtxTokens, DefaultWTUOffloadCtxTokens)
 			if quotaLow {
-				reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, TeamfoodSoftOffloadPct())
+				reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, WTUSoftOffloadPct())
 			}
-			if best, alias, ok := selectBestFlashTrustPair(eval, req, wtuOffloadPair, true); ok {
+			if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.wtuOffloadRungs, true); ok {
 				return stickDecision(eval, req, profile, best, alias, "wtu_soft_offload", true, false, fmt.Sprintf("WTU soft-offload (%s) -> %s (%s)", reason, best.Label, alias)), nil
 			}
 		}
-		if (profile.name == "critical" || profile.name == "complex-deep") && strings.EqualFold(profile.primaryEnum, mp("M260")) &&
+		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+		if (profile.name == "critical" || profile.name == "complex-deep") &&
+			primRank == 4 && prof.isProNextBucket(primBV.meta.BucketID) && !prof.isOrchestratorModel(profile.primaryEnum) &&
 			!primBV.expired && primBV.quotaKnown && primBV.quotaPct > profile.hardFloorPct && primBV.quotaPct <= DefaultCriticalOrchestratorOffloadPct {
-			if best, alias, ok := selectBestFlashTrustPair(eval, req, ftPair, true); ok {
+			if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.flashTrustRungs, true); ok {
 				return stickDecision(eval, req, profile, best, alias, "orchestrator_offload", true, false,
 					fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, DefaultCriticalOrchestratorOffloadPct, best.Label, alias)), nil
 			}
 		}
 		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= DefaultSoftQuotaFloorPct {
-			primWeight := ModelWTUWeight(primModel.Label, primModel.ModelEnum, "")
-			for _, candEnum := range opBChainMap[strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))] {
-				if cand, ok := eval.modelByEnum(candEnum); ok && !cand.Disabled && ModelWTUWeight(cand.Label, cand.ModelEnum, "") <= primWeight {
-					alias := canonicalAliasForEnum(cand.ModelEnum)
+			primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
+			enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
+			if e, ok := prof.lookupModelInfo(primModel); ok {
+				enumU = strings.ToUpper(e.enum)
+			}
+			for _, candEnum := range prof.opBChainMap[enumU] {
+				if cand, ok := eval.modelByEnum(candEnum); ok && !cand.Disabled && prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") <= primWeight {
+					alias := prof.canonicalAliasForModel(cand)
 					return stickDecision(eval, req, profile, cand, alias, "op_b", true, false,
 						fmt.Sprintf("Op B WTU soft throttle (%s at %.1f%% in 2%%..15%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, cand.Label, alias)), nil
 				}
@@ -2080,7 +2887,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	}
 
 	if req.Congestion.Available && !req.Congestion.Stale && req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) {
-		primWeight := ModelWTUWeight(primModel.Label, primModel.ModelEnum, "")
+		primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
 		for _, rung := range profile.opCRungs {
 			cand, ok := eval.modelByEnum(rung.enum)
 			if !ok || strings.EqualFold(rung.enum, primModel.ModelEnum) ||
@@ -2088,7 +2895,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				continue
 			}
 			candBV := eval.bucketOfModel(cand)
-			if ModelWTUWeight(cand.Label, cand.ModelEnum, "") > primWeight && candBV != nil && !candBV.expired && candBV.quotaKnown && candBV.quotaPct <= DefaultUpWeight3PFloorPct {
+			if prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") > primWeight && candBV != nil && !candBV.expired && candBV.quotaKnown && candBV.quotaPct <= DefaultUpWeight3PFloorPct {
 				continue
 			}
 			if p, pok := req.Congestion.Lookup(cand.ModelEnum, cand.Label); (pok && p.DegradedArmShare >= DegradedArmShareThreshold) ||
@@ -2106,7 +2913,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull, primBV.meta.BucketID)
 		visited, sameBucketSkipped := map[string]bool{primBV.meta.BucketID: true}, 0
 		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
-		primIsNext := isNextModelBucket(primBV.meta.BucketID)
+		primIsNext := prof.isNextModelBucket(primBV.meta.BucketID)
 		leadMargin := NextLeadMarginPct()
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
@@ -2122,10 +2929,10 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if !strings.EqualFold(candBV.meta.Family, "google") || req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) {
 				continue
 			}
-			candIsNext := isNextModelBucket(candBV.meta.BucketID)
-			candIsSec := isSecondaryGoogleBucket(candBV.meta.BucketID)
+			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
+			candIsSec := prof.isSecondaryGoogleBucket(candBV.meta.BucketID)
 			// Next buckets accept promoted traffic all the way down to the 2% hard floor;
-			// Secondary buckets (Hydrogen, Neon) preserve their ~10% lead buffer during Step-7 pacing.
+			// Secondary buckets preserve their ~10% lead buffer during Step-7 pacing.
 			candFloor, candRequireSoft := DefaultHardQuotaFloorPct, true
 			if candIsNext {
 				candRequireSoft = false
@@ -2135,13 +2942,13 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false) {
 				continue
 			}
-			// Guard 1: Never let a Secondary bucket (Hydrogen/Neon) steal off a healthy Next bucket
+			// Guard 1: Never let a Secondary bucket steal off a healthy Next bucket
 			// unless Secondary has strictly more remaining quota than Next + NextLeadMarginPct (~10%).
 			if primIsNext && candIsSec && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct+leadMargin {
 				continue
 			}
 			// Guard 2: Do not downgrade healthy Pro Next onto Flash Next when Pro Next has >= Flash Next %.
-			if strings.EqualFold(primBV.meta.BucketID, BucketGeminiProNext) && strings.EqualFold(candBV.meta.BucketID, BucketGeminiFlashNext) && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
+			if prof.isProNextBucket(primBV.meta.BucketID) && prof.isFlashNextBucket(candBV.meta.BucketID) && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
 				continue
 			}
 			if s := scoreCascadeCandidate(eval, cand, max(1, idx-sameBucketSkipped), req, primFull, primBV.meta.BucketID); s > bestScore {
@@ -2156,9 +2963,12 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	return stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, ""), nil
 }
 
-func allOpusDisabled(e *cascadeEvalContext) bool {
-	return !slices.ContainsFunc([]string{"M369", "M367", "M370", "M371"}, func(c string) bool {
-		m, ok := e.modelByEnum(mp(c))
+func allPrimaryAnthropicDisabled(e *cascadeEvalContext) bool {
+	if e == nil || e.prof == nil || len(e.prof.anthVerifierLadder) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(e.prof.anthVerifierLadder, func(step anthVerifierStep) bool {
+		m, ok := e.modelByEnum(step.enum)
 		return ok && !m.Disabled
 	})
 }
@@ -2214,14 +3024,15 @@ type VerticalEscalationRequest struct {
 // SelectNextVerticalRung picks the next healthy higher-capability model rung.
 func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
 	eval, hasCatalog := buildCascadeEvalContext(req.Models, req.Buckets, req.Congestion, time.Time{}), len(req.Models) > 0
-	curEnum, curLabel, curReq := strings.ToUpper(strings.TrimSpace(req.CurrentEnum)), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
+	prof := eval.prof
+	curEnum, curLabel, curReq := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
 	if curEnum == "" && curReq != "" {
-		if cEnum, cLabel, _, _, found := CanonicalModelSpec(curReq); found {
-			curEnum, curLabel = strings.ToUpper(cEnum), nonEmpty(curLabel, cLabel)
+		if e, found := prof.lookup(curReq); found {
+			curEnum, curLabel = e.enum, nonEmpty(curLabel, e.label)
 		}
 	}
-	curRank := InferModelCostRank(curLabel, curEnum, curReq)
-	curFam := AutoEnrollModel(lsclient.ModelInfo{ModelEnum: curEnum, Label: curLabel}).family
+	curRank := prof.inferCostRank(curLabel, curEnum, curReq)
+	curFam := prof.autoEnrollModel(lsclient.ModelInfo{ModelEnum: curEnum, Label: curLabel}).family
 	if curFam == "other" && curReq != "" {
 		curFam = inferModelFamily(curLabel, curEnum, curReq)
 	}
@@ -2230,21 +3041,20 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		maxRank = req.MaxRank
 	}
 	isAvailable := func(en string, overflowOnly bool) (lsclient.ModelInfo, bool) {
-		enU := strings.ToUpper(strings.TrimSpace(en))
 		if !hasCatalog {
-			if cEnum, cLabel, _, _, found := CanonicalModelSpec(enU); found {
-				return lsclient.ModelInfo{ModelEnum: cEnum, Label: cLabel}, true
+			if e, found := prof.lookup(en); found {
+				return lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, true
 			}
 			return lsclient.ModelInfo{}, false
 		}
-		m, found := eval.modelByEnum(enU)
+		m, found := eval.modelByEnum(en)
 		return m, found && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, overflowOnly)
 	}
 	isHealthy := func(m lsclient.ModelInfo) bool { return !req.Congestion.IsDegraded(m.ModelEnum, m.Label) }
 	pickGoogle := func(enums []string, wantHealthy bool) (lsclient.ModelInfo, string, bool) {
 		for _, en := range enums {
 			if m, avail := isAvailable(en, false); avail && !strings.EqualFold(en, curEnum) && (!wantHealthy || isHealthy(m)) {
-				return m, canonicalAliasForEnum(m.ModelEnum), true
+				return m, prof.canonicalAliasForModel(m), true
 			}
 		}
 		return lsclient.ModelInfo{}, "", false
@@ -2252,7 +3062,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	pickAnthPeers := func(peers []string, overflowOnly, needHealthy bool) (lsclient.ModelInfo, string, bool) {
 		for _, en := range peers {
 			if m, avail := isAvailable(en, overflowOnly); avail && (!needHealthy || isHealthy(m)) {
-				return m, canonicalAliasForEnum(m.ModelEnum), true
+				return m, prof.canonicalAliasForModel(m), true
 			}
 		}
 		return lsclient.ModelInfo{}, "", false
@@ -2320,43 +3130,56 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				}
 				return try3PFallback("verifier escalation")
 			}
-			start := len(anthVerifierLadder)
-			for i, step := range anthVerifierLadder {
+			ladder := prof.anthVerifierLadder
+			start := len(ladder)
+			for i, step := range ladder {
 				if strings.EqualFold(step.enum, curEnum) {
 					start = i + 1
 					break
 				}
-				if step.rank > curRank && start == len(anthVerifierLadder) {
+				if step.rank > curRank && start == len(ladder) {
 					start = i
 				}
 			}
-			for _, step := range anthVerifierLadder[start:] {
+			for _, step := range ladder[start:] {
 				if req.MaxRank > 0 && step.rank > req.MaxRank {
 					continue
 				}
 				var peerEnums []string
-				for _, p := range congPeerMap[step.enum] {
+				for _, p := range prof.opCMap[strings.ToUpper(step.enum)] {
 					peerEnums = append(peerEnums, p.enum)
 				}
 				if m, avail := isAvailable(step.enum, false); avail {
 					if bv := eval.bucketOfModel(m); !isHealthy(m) && (bv == nil || !bv.quotaKnown || bv.quotaPct > DefaultUpWeight3PFloorPct) {
 						if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
-							return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (Opus degraded, 3P > 40%) -> " + pal, false, true
+							return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (3P degraded, > 40%) -> " + pal, false, true
 						}
 					}
 					return step.alias, m.ModelEnum, m.Label, "anthropic", "verifier vertical escalation -> " + step.alias, false, true
 				}
-				if hasCatalog && allOpusDisabled(eval) {
+				if hasCatalog && allPrimaryAnthropicDisabled(eval) {
 					if pm, pal, pok := pickAnthPeers(peerEnums, false, false); pok {
-						return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (Opus outage) -> " + pal, false, true
+						return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (3P primary outage) -> " + pal, false, true
 					}
 				}
 			}
 			return "", "", "", "", "", false, false
 		}
-		for _, wh := range []bool{true, false} {
-			if curEnum == mp("M674") && (req.MaxRank == 0 || req.MaxRank >= 4) {
-				if m, al, found := pickGoogle([]string{mp("M415"), mp("M260")}, wh); found {
+		// Rank-4 non-ProNext Google verifier (e.g. secondary flash_trust) can step up to ProNext.
+		curEntry, curKnown := prof.lookupAny(curEnum, curLabel, curReq)
+		if curRank == 4 && curKnown && !prof.isProNextBucket(curEntry.bucketID) && (req.MaxRank == 0 || req.MaxRank >= 4) {
+			var proNextEnums []string
+			for _, en := range prof.googleByRank[4] {
+				if e, ok := prof.entryByUpperEnum[strings.ToUpper(en)]; ok && prof.isProNextBucket(e.bucketID) {
+					if prof.isOrchestratorModel(en) {
+						proNextEnums = append([]string{en}, proNextEnums...)
+					} else {
+						proNextEnums = append(proNextEnums, en)
+					}
+				}
+			}
+			for _, wh := range []bool{true, false} {
+				if m, al, found := pickGoogle(proNextEnums, wh); found {
 					return al, m.ModelEnum, m.Label, "google", "google verifier escalation -> " + al, false, true
 				}
 			}
@@ -2366,7 +3189,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				continue
 			}
 			for _, wh := range []bool{true, false} {
-				if m, al, found := pickGoogle(googleVerifierByRank[r], wh); found {
+				if m, al, found := pickGoogle(prof.googleByRank[r], wh); found {
 					return al, m.ModelEnum, m.Label, "google", "google verifier escalation -> " + al, false, true
 				}
 			}
@@ -2381,33 +3204,39 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		if curM, found := eval.modelByEnum(curEnum); found {
 			curBV := eval.bucketOfModel(curM)
 			if curM.Disabled || (curBV != nil && eval.isBucketFrozenForFloor(curBV, LiteQuotaFloorPct())) {
-				if m381, avail := isAvailable(mp("M381"), false); avail && isHealthy(m381) {
-					return "flash-next", m381.ModelEnum, m381.Label, "google", "R1 Flash Lite <=5% quota -> Op A bridge to flash-next (M381)", false, true
+				if m, al, found2 := pickGoogle(prof.googleByRank[2], true); found2 {
+					return al, m.ModelEnum, m.Label, "google", "R1 Flash Lite <=5% quota -> Op A bridge to " + al, false, true
 				}
 			}
 		}
 	}
 	for r := max(2, curRank+1); r <= maxRank; r++ {
-		if m, al, found := pickGoogle(googleEnumsByRank[r], true); found {
+		if m, al, found := pickGoogle(prof.googleByRank[r], true); found {
 			return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker vertical escalation R%d->R%d -> %s", curRank, r, al), false, true
 		}
 		if hasCatalog {
-			if m, al, ok := pickAnthPeers(anthOverflowByRank[r], true, true); ok {
+			if m, al, ok := pickAnthPeers(prof.anthPrimaryByRank[r], true, true); ok {
 				return al, m.ModelEnum, m.Label, "anthropic", fmt.Sprintf("worker vertical escalation R%d->R%d (all Google R%d unavailable, 3P > 40%% overflow) -> %s", curRank, r, r, al), false, true
 			}
-			if _, _, anyAnth := pickAnthPeers(anthOverflowByRank[r], true, false); anyAnth {
-				if fm, al, ok := pickAnthPeers(fablePeersByRank[r], true, true); ok {
-					return al, fm.ModelEnum, fm.Label, "anthropic", fmt.Sprintf("worker vertical escalation R%d->R%d (3P > 40%% Fable congestion peer) -> %s", curRank, r, al), false, true
+			if _, _, anyAnth := pickAnthPeers(prof.anthPrimaryByRank[r], true, false); anyAnth {
+				if fm, al, ok := pickAnthPeers(prof.anthPeerByRank[r], true, true); ok {
+					return al, fm.ModelEnum, fm.Label, "anthropic", fmt.Sprintf("worker vertical escalation R%d->R%d (3P > 40%% congestion peer) -> %s", curRank, r, al), false, true
 				}
 			}
 		}
-		if m, al, found := pickGoogle(googleEnumsByRank[r], false); found {
+		if m, al, found := pickGoogle(prof.googleByRank[r], false); found {
 			return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker vertical escalation R%d->R%d (degraded fallback) -> %s", curRank, r, al), false, true
 		}
 	}
-	if curEnum == mp("M370") && maxRank >= 4 {
-		if m, avail := isAvailable(mp("M371"), true); avail {
-			return "opus-max", m.ModelEnum, m.Label, "anthropic", "worker escalation to opus-max ceiling", false, true
+	if curFam == "anthropic" && curRank == 4 && maxRank >= 4 {
+		for i, step := range prof.anthVerifierLadder {
+			if strings.EqualFold(step.enum, curEnum) && i+1 < len(prof.anthVerifierLadder) {
+				next := prof.anthVerifierLadder[i+1]
+				if m, avail := isAvailable(next.enum, true); avail {
+					return next.alias, m.ModelEnum, m.Label, "anthropic", "worker escalation to " + next.alias + " ceiling", false, true
+				}
+				break
+			}
 		}
 	}
 	return "", "", "", "", "", false, false
@@ -2417,6 +3246,7 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 	if eval == nil || len(pair) == 0 {
 		return lsclient.ModelInfo{}, "", false
 	}
+	prof := eval.prof
 	var primFull float64
 	primBid := ""
 	for _, r := range pair {
@@ -2437,9 +3267,9 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 		}
 		candFloor, candSoft := DefaultHardQuotaFloorPct, requireAboveSoft
 		if bv := eval.bucketOfModel(m); requireAboveSoft && bv != nil {
-			if isNextModelBucket(bv.meta.BucketID) {
+			if prof.isNextModelBucket(bv.meta.BucketID) {
 				candSoft = false
-			} else if isSecondaryGoogleBucket(bv.meta.BucketID) {
+			} else if prof.isSecondaryGoogleBucket(bv.meta.BucketID) {
 				candFloor, candSoft = DefaultSecondaryScoreFloorPct, false
 			}
 		}
@@ -2447,7 +3277,7 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 			continue
 		}
 		score := scoreCascadeCandidate(eval, m, 0, req, primFull, primBid)
-		if bv := eval.bucketOfModel(m); bv != nil && isNextModelBucket(bv.meta.BucketID) {
+		if bv := eval.bucketOfModel(m); bv != nil && prof.isNextModelBucket(bv.meta.BucketID) {
 			score += DefaultSecondaryToNextBonus
 		}
 		if !found || score > bestScore {
@@ -2477,8 +3307,8 @@ type AnnealingRequest struct {
 }
 
 // SelectNextAnnealRung picks the next downward model rung along the Google
-// 40k Flash Trust ladder while preserving cross-family verifiers and enforcing
-// the Rank-2 warm-lease floor.
+// call-metered Flash Trust ladder while preserving cross-family verifiers and
+// enforcing the Rank-2 warm-lease floor.
 func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, note string, ok bool) {
 	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken ||
 		UsesVerifierReserve(req.QuotaClass, req.Role) ||
@@ -2489,27 +3319,30 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	if len(models) == 0 && req.Buckets != nil {
 		models = req.Buckets.ModelsSnapshot()
 	}
-	curEnum, curLabel := strings.ToUpper(strings.TrimSpace(req.CurrentEnum)), strings.TrimSpace(req.CurrentLabel)
+	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})
+	prof := eval.prof
+	curEnum, curLabel := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel)
 	if curEnum == "" && curLabel != "" {
-		if cEnum, cLabel, _, _, found := CanonicalModelSpec(curLabel); found {
-			curEnum, curLabel = strings.ToUpper(cEnum), cLabel
+		if e, found := prof.lookup(curLabel); found {
+			curEnum, curLabel = e.enum, e.label
 		}
 	}
-	curRank := InferModelCostRank(curLabel, curEnum, "")
+	curRank := prof.inferCostRank(curLabel, curEnum, "")
 	if curRank <= 1 {
 		return "", "", "", "", "", false
 	}
 	if IsCodexModelCatalog(models) || (len(models) == 0 && IsCodexModelID(nonEmpty(curEnum, nonEmpty(curLabel, req.InitialModel)))) {
 		return selectNextCodexAnnealRung(req, models)
 	}
-	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})
 	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, Congestion: req.Congestion, Now: eval.now}
 	curDisplay := nonEmpty(nonEmpty(curLabel, curEnum), nonEmpty(req.InitialModel, "current"))
-	pickPool := func(codes []string) (lsclient.ModelInfo, string, bool) {
-		rungs := makeRungs(codes)
+	pickPool := func(rungs []cascadeRung) (lsclient.ModelInfo, string, bool) {
+		if len(rungs) == 0 {
+			return lsclient.ModelInfo{}, "", false
+		}
 		if len(models) == 0 {
-			if cEnum, cLabel, _, _, known := CanonicalModelSpec(rungs[0].enum); known {
-				return lsclient.ModelInfo{ModelEnum: cEnum, Label: cLabel}, rungs[0].alias, true
+			if e, known := prof.lookup(rungs[0].enum); known {
+				return lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, rungs[0].alias, true
 			}
 			return lsclient.ModelInfo{}, "", false
 		}
@@ -2527,22 +3360,37 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	}
 
 	retModel := func(m lsclient.ModelInfo, al, msg string) (string, string, string, string, string, bool) {
-		return al, m.ModelEnum, m.Label, AutoEnrollModel(m).family, msg, true
+		return al, m.ModelEnum, m.Label, prof.autoEnrollModel(m).family, msg, true
 	}
-	if curRank >= 4 && curEnum != mp("M674") {
-		if m, al, found := pickPool([]string{"M381", "M674"}); found {
+
+	curBid := ""
+	if curM, found := eval.modelByEnum(curEnum); found {
+		if bv := eval.bucketOfModel(curM); bv != nil {
+			curBid = bv.meta.BucketID
+		}
+	}
+	if curBid == "" {
+		if e, found := prof.lookupAny(curEnum, curLabel); found {
+			curBid = e.bucketID
+		}
+	}
+	curIsFlashTrust := prof.isFlashTrustBucket(curBid)
+	curIsWTURank2 := curRank == 2 && (prof.isWTUOffloadBucket(curBid) || prof.isBucketWTU(curBid))
+
+	if curRank >= 4 && !curIsFlashTrust {
+		if m, al, found := pickPool(prof.flashTrustRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
 			return retModel(m, al, fmt.Sprintf("top-down anneal R4->FlashTrust (%s -> %s)", curDisplay, al))
 		}
-		if m, al, found := pickPool([]string{"M484"}); found {
+		if m, al, found := pickPool(prof.r2SecondaryFallbackRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
 			return retModel(m, al, fmt.Sprintf("top-down anneal fallback (%s -> %s)", curDisplay, al))
 		}
 		return "", "", "", "", "", false
 	}
-	if curRank == 3 || curEnum == mp("M674") || curEnum == mp("M687") {
-		if m, al, found := pickPool([]string{"M381", "M484"}); found && !strings.EqualFold(m.ModelEnum, curEnum) {
+	if curRank == 3 || (curRank >= 4 && curIsFlashTrust) || curIsWTURank2 {
+		if m, al, found := pickPool(prof.r2FlashTrustRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
 			return retModel(m, al, fmt.Sprintf("top-down anneal -> FlashTrust R2 (%s -> %s)", curDisplay, al))
 		}
-		if curEnum == mp("M687") {
+		if curIsWTURank2 {
 			return "", "", "", "", "", false
 		}
 	}
@@ -2556,13 +3404,14 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 		if req.WarmLease && !allowReadOnlyOrTrivial {
 			return "", "", "", "", "", false
 		}
-		return "flash-lite", mp("M198"), "Gemini 3.5 Flash Lite", "google", fmt.Sprintf("top-down anneal R2->R1 (%s -> flash-lite)", curDisplay), true
+		liteEnum, liteLabel, liteAlias := prof.defaultLiteSpec()
+		return liteAlias, liteEnum, liteLabel, "google", fmt.Sprintf("top-down anneal R2->R1 (%s -> %s)", curDisplay, liteAlias), true
 	}
 	best, found := SelectHighestLiteModel(models, LiteQuotaFloorPct())
-	if !found || (req.WarmLease && !allowReadOnlyOrTrivial && !IsNextGenLiteModel(best)) {
+	if !found || (req.WarmLease && !allowReadOnlyOrTrivial && !prof.isNextGenLiteModel(best)) {
 		return "", "", "", "", "", false
 	}
-	al := canonicalAliasForEnum(best.ModelEnum)
+	al := prof.canonicalAliasForModel(best)
 	if !strings.EqualFold(al, "flash-lite") && !IsLiteCascadeQuery(al) {
 		al = "flash-lite"
 	}
@@ -2593,9 +3442,10 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 		return []EnrichedModelInfo{}
 	}
 	eval := buildCascadeEvalContext(models, bc, snap, time.Time{})
+	prof := eval.prof
 	out := make([]EnrichedModelInfo, 0, len(models))
 	for _, m := range models {
-		enrolled, meta := AutoEnrollModel(m), eval.bucketMeta[strings.TrimSpace(m.ModelEnum)]
+		enrolled, meta := prof.autoEnrollModel(m), eval.bucketMeta[strings.TrimSpace(m.ModelEnum)]
 		bid, unit, capacity := meta.BucketID, meta.Unit, meta.Capacity
 		if bid == "" && bc != nil {
 			bid = bc.BucketForModel(m.ModelEnum, m.Label)
@@ -2623,7 +3473,7 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 		m.BucketID = bid
 		out = append(out, EnrichedModelInfo{
 			ModelInfo: m, BucketID: bid, Unit: unit, Capacity: capacity, ResetAt: resetAt,
-			Family: enrolled.family, Checkpoint: InferModelCheckpoint(m.Label, m.ModelEnum, ""),
+			Family: enrolled.family, Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, ""),
 			CostRank: enrolled.rank, RoleTag: ModelRoleTag(m), Frozen: frozen, VerifierReserveActive: reserveActive,
 			ServingPool: p.ServingPool, CongestionBucket: p.Bucket, DegradedArmShare: p.DegradedArmShare, CongestionStale: snap.Stale,
 		})
