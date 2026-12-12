@@ -117,7 +117,7 @@ dist:
 			cp "$$d/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
 		fi; \
 	done
-	tar -czf $(DIST_TARBALL) -C $(DIST_DIR)/staging nectere
+	COPYFILE_DISABLE=1 tar -czf $(DIST_TARBALL) -C $(DIST_DIR)/staging nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
