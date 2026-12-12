@@ -297,7 +297,20 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 }
 
 func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
-	var cascadedExpected lifecycle.MemberModelObservation
+	// One detached observation fences every routing branch across catalog I/O,
+	// including healthy-quota fallback to capability escalation.
+	ls, err := m.getLiveShallow(sa.swarmID)
+	if err != nil || m.rlockHydrated(ls) != nil {
+		return
+	}
+	memSnap := ls.aggregate.Member(sa.assignee)
+	strictCF := ls.aggregate.RequireStrictCrossFamily()
+	ls.mu.RUnlock()
+	if memSnap == nil || memSnap.ConversationID != sa.assigneeConvID || memSnap.State == MemberStateKilled || memSnap.State == MemberStateMCPDetached || memSnap.WaitingExplicit ||
+		(sa.assigneeModel != "" && memSnap.ModelEnum != sa.assigneeModel) || (sa.assigneeLabel != "" && memSnap.ModelLabel != sa.assigneeLabel) {
+		return
+	}
+	cascadedExpected := lifecycle.ObserveMemberModel(memSnap)
 	modelEnum := sa.assigneeModel
 	escNote := ""
 	applied := false
@@ -340,41 +353,19 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 					needHorizontal = true
 				}
 				if needHorizontal {
-					if ls, lErr := m.getLiveShallow(sa.swarmID); lErr == nil {
-						if m.rlockHydrated(ls) == nil {
-							var memSnap MemberRecord
-							hasMem := false
-							strictCF := ls.aggregate.RequireStrictCrossFamily()
-							if am := ls.aggregate.Member(sa.assignee); am != nil {
-								memSnap = *am
-								hasMem = true
-							}
-							ls.mu.RUnlock()
-							if hasMem {
-								reqModel := nonEmpty(memSnap.ModelRequested, nonEmpty(memSnap.ModelEnum, memSnap.ModelLabel))
-								if dec, dErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
-									Requested:                reqModel,
-									Role:                     memSnap.Role,
-									CostTier:                 memSnap.CostTier,
-									AllowSpillover:           true,
-									RequireStrictCrossFamily: strictCF,
-									WarmLease:                memSnap.KickoffDelivered,
-									CurrentEnum:              memSnap.ModelEnum,
-									CurrentLabel:             memSnap.ModelLabel,
-									LastSwitchAt:             memSnap.LastModelSwitchAt,
-									HorizontalSwitches:       memSnap.HorizontalSwitches,
-									Buckets:                  m.bucketCtrl,
-									Congestion:               m.CongestionSnapshot(),
-								}); dErr == nil && dec.Resolved.Enum != "" && !strings.EqualFold(dec.Resolved.Enum, memSnap.ModelEnum) {
-									cascadedExpected = lifecycle.ObserveMemberModel(&memSnap)
-									cascadedRes = dec.Resolved
-									cascadedAlias = nonEmpty(dec.Alias, dec.Resolved.Enum)
-									cascadeNote = nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "op_a")))
-									cascadedBucket = dec.BucketID
-									cascadedFallbackFrom3P = dec.FallbackFrom3P
-								}
-							}
-						}
+					reqModel := nonEmpty(memSnap.ModelRequested, nonEmpty(memSnap.ModelEnum, memSnap.ModelLabel))
+					if dec, dErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+						Requested: reqModel, Role: memSnap.Role, CostTier: memSnap.CostTier,
+						AllowSpillover: true, RequireStrictCrossFamily: strictCF,
+						WarmLease: memSnap.KickoffDelivered, CurrentEnum: memSnap.ModelEnum, CurrentLabel: memSnap.ModelLabel,
+						LastSwitchAt: memSnap.LastModelSwitchAt, HorizontalSwitches: memSnap.HorizontalSwitches,
+						Buckets: m.bucketCtrl, Congestion: m.CongestionSnapshot(),
+					}); dErr == nil && dec.Resolved.Enum != "" && !strings.EqualFold(dec.Resolved.Enum, memSnap.ModelEnum) {
+						cascadedRes = dec.Resolved
+						cascadedAlias = nonEmpty(dec.Alias, dec.Resolved.Enum)
+						cascadeNote = nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "op_a")))
+						cascadedBucket = dec.BucketID
+						cascadedFallbackFrom3P = dec.FallbackFrom3P
 					}
 				}
 			}
@@ -388,7 +379,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 			ls.mu.Unlock()
 			return
 		}
-		if am := ls.aggregate.Member(sa.assignee); am == nil || am.ConversationID != sa.assigneeConvID || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
+		if am := ls.aggregate.Member(sa.assignee); !cascadedExpected.Matches(am) || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
 			ls.mu.Unlock()
 			return
 		}
