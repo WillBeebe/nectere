@@ -1,0 +1,981 @@
+package swarm
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/views"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// PostBoardRequest appends a Discussion Plane message with optional @mentions,
+// scoped channel/thread/intent routing, server-monotonic ttl_hops,
+// Silent (no wakes), and explicit Notify target filtering.
+type PostBoardRequest struct {
+	SwarmID      string   `json:"swarm_id"`
+	CallerConvID string   `json:"caller_conv_id"`
+	Text         string   `json:"text"`
+	TaskName     string   `json:"task_name,omitempty"`
+	AccordGateID string   `json:"accord_gate_id,omitempty"`
+	Channel      string   `json:"channel,omitempty"`
+	ThreadID     string   `json:"thread_id,omitempty"`
+	Intent       string   `json:"intent,omitempty"` // fyi | contract | request_reply | critique
+	TTLHops      *int     `json:"ttl_hops,omitempty"`
+	Silent       bool     `json:"silent,omitempty"`
+	Notify       []string `json:"notify,omitempty"`
+}
+
+// PostBoard records a Discussion Plane message with server-authoritative monotonic ttl_hops
+// and per-(sender, recipient) peer wake rate limiting, waking mentioned / notified / WakeModeAny
+// idle members (unless effectiveSilent=true, which skips all wakes).
+func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
+	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return nil, errors.New("message text is required")
+	}
+	intent, err := validateBoardIntent(req.Intent)
+	if err != nil {
+		return nil, err
+	}
+	channel := normalizeChannelName(req.Channel)
+	if intent == BoardIntentContract && channel == "" {
+		channel = DefaultChannelContracts
+	}
+	threadID := normalizeThreadID(req.ThreadID)
+
+	proseMentions := extractMentions(req.Text)
+	var effectiveMentions []string
+	if len(req.Notify) > 0 && !req.Silent {
+		for _, n := range req.Notify {
+			if nn := normalizeMemberName(n); nn != "" && !slices.Contains(effectiveMentions, nn) {
+				effectiveMentions = append(effectiveMentions, nn)
+			}
+		}
+	} else {
+		effectiveMentions = proseMentions
+	}
+
+	ls.mu.Lock()
+	now := m.nowForLineage().UTC()
+	effectiveTTL, recordTTL, downgradeSilent := ls.resolveThreadTTLLocked(threadID, req.TTLHops, req.Silent, intent)
+	effectiveSilent := req.Silent || downgradeSilent
+	urgentPeer := !effectiveSilent && (intent == BoardIntentRequestReply || intent == BoardIntentCritique) && effectiveTTL > 0
+
+	if effectiveSilent && len(req.Notify) > 0 {
+		// When auto-downgraded to silent (ttl_hops == 0), preserve prose mentions on the record but skip wakes.
+		effectiveMentions = proseMentions
+	}
+
+	var meta map[string]string
+	setMeta := func(k, v string) {
+		if v == "" {
+			return
+		}
+		if meta == nil {
+			meta = make(map[string]string)
+		}
+		meta[k] = v
+	}
+	setMeta("channel", channel)
+	setMeta("thread_id", threadID)
+	setMeta("intent", intent)
+	if recordTTL {
+		setMeta("ttl_hops", strconv.Itoa(effectiveTTL))
+	}
+	if effectiveSilent {
+		setMeta("silent", "true")
+		if downgradeSilent && !req.Silent {
+			setMeta("ttl_exhausted", "true")
+		}
+	} else if len(req.Notify) > 0 {
+		setMeta("notify", strings.Join(effectiveMentions, ","))
+	}
+
+	if mem := ls.aggregate.Member(caller); mem != nil {
+		_, _ = ls.aggregate.RecordBoardPost(lifecycle.ObserveEnrollment(mem), now)
+	}
+
+	swarmID := ls.aggregate.SwarmID()
+	nextSeq := ls.aggregate.BoardSeq() + 1
+	var wakes []wakeRequest
+	rateLimitedAny := false
+	if !effectiveSilent {
+		broadcast := slices.Contains(effectiveMentions, "all")
+		for _, mem := range ls.aggregate.Members() {
+			if mem == nil || mem.Name == caller || mem.State == MemberStateKilled {
+				continue
+			}
+			var shouldWake bool
+			if len(req.Notify) > 0 {
+				shouldWake = broadcast || slices.Contains(effectiveMentions, mem.Name)
+			} else {
+				mentioned := broadcast || slices.Contains(effectiveMentions, mem.Name)
+				shouldWake = mentioned || mem.WakeMode == WakeModeAny
+			}
+			if !shouldWake {
+				continue
+			}
+			if !m.allowPeerWakeLocked(ls, caller, mem.Name, now) {
+				rateLimitedAny = true
+				continue
+			}
+			if IsDispatchableWorkerRole(mem.Role) {
+				_, _ = m.maybeAnnealEligibleWorkerLocked(ls, mem, sanitizeName(req.TaskName), 0)
+			}
+			wakes = append(wakes, wakeRequest{
+				swarmID:    swarmID,
+				memberName: mem.Name,
+				convID:     mem.ConversationID,
+				modelEnum:  mem.ModelEnum,
+				seq:        nextSeq,
+				reason:     fmt.Sprintf("@%s posted #%d: %s", caller, nextSeq, truncateText(req.Text, 120)),
+				urgentPeer: urgentPeer,
+			})
+		}
+	}
+	if rateLimitedAny {
+		setMeta("wake_rate_limited", "true")
+	}
+
+	entryTTLHops := 0
+	if recordTTL {
+		entryTTLHops = effectiveTTL
+	}
+	entry, err := m.appendBoardLocked(ls, BoardEntry{
+		Kind:         BoardKindChat,
+		Action:       "post",
+		Author:       caller,
+		Mentions:     effectiveMentions,
+		TaskName:     sanitizeName(req.TaskName),
+		AccordGateID: sanitizeName(req.AccordGateID),
+		Channel:      channel,
+		ThreadID:     threadID,
+		Intent:       intent,
+		TTLHops:      entryTTLHops,
+		Text:         req.Text,
+		Meta:         meta,
+	})
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	for i := range wakes {
+		wakes[i].seq = entry.Seq
+	}
+	ls.aggregate.Touch(now)
+	ls.dirtySet.MarkMeta()
+	ls.dirtySet.MarkMember(caller)
+	m.scheduleDirtyFlushLocked(ls)
+	ls.mu.Unlock()
+
+	m.scheduleActiveConvsSync()
+	for _, wk := range wakes {
+		m.waker.ScheduleEvent(wk)
+	}
+	m.RecordMCPActivity(req.CallerConvID)
+	return &entry, nil
+}
+
+// ReadBoardOptions configures filtered, unread-aware, compact/full/digest Two-Plane Board reads.
+type ReadBoardOptions struct {
+	SwarmID          string   `json:"swarm_id"`
+	CallerConvID     string   `json:"caller_conv_id"`
+	SinceSeq         uint64   `json:"since_seq,omitempty"`
+	SinceSeqExplicit bool     `json:"-"`
+	UnreadOnly       *bool    `json:"unread_only,omitempty"`
+	Tail             *bool    `json:"tail,omitempty"`
+	Author           string   `json:"author,omitempty"`
+	TaskName         string   `json:"task_name,omitempty"`
+	AccordGateID     string   `json:"accord_gate_id,omitempty"`
+	Channel          string   `json:"channel,omitempty"`
+	ThreadID         string   `json:"thread_id,omitempty"`
+	Intent           string   `json:"intent,omitempty"`
+	Kinds            []string `json:"kinds,omitempty"`   // chat | commitment | system
+	Actions          []string `json:"actions,omitempty"` // post | work_reported | witness_reviewed | ...
+	Mention          string   `json:"mention,omitempty"` // "me" or member name
+	Format           string   `json:"format,omitempty"`  // compact (default) | full | digest
+	IncludePreview   int      `json:"include_preview,omitempty"`
+	Limit            int      `json:"limit,omitempty"` // default 50, max 1000
+}
+
+// BoardWindowResult describes a bounded slice of Two-Plane board entries along
+// with pagination, truncation, format/digest, and read-cursor advancement metadata.
+type BoardWindowResult struct {
+	Entries          []BoardEntry `json:"entries"`
+	HeadSeq          uint64       `json:"head_seq"`
+	Mode             string       `json:"mode"` // "tail" | "forward"
+	Format           string       `json:"format,omitempty"`
+	UnreadOnly       bool         `json:"unread_only,omitempty"`
+	AppliedSinceSeq  uint64       `json:"applied_since_seq,omitempty"`
+	TailRequested    bool         `json:"tail_requested"`
+	TotalMatching    int          `json:"total_matching"`
+	Truncated        bool         `json:"truncated"`
+	HasMore          bool         `json:"has_more"`
+	OmittedCount     int          `json:"omitted_count"`
+	OmittedBeforeSeq uint64       `json:"omitted_before_seq"`
+	NextSinceSeq     uint64       `json:"next_since_seq"`
+	CursorAdvanced   bool         `json:"cursor_advanced"`
+	Digest           *BoardDigest `json:"digest,omitempty"`
+}
+
+// ReadBoard returns board entries after sinceSeq (optionally filtered) and advances caller's
+// read cursor only on unfiltered reads.
+func (m *Manager) ReadBoard(swarmID, callerConvID string, sinceSeq uint64, filterAuthor, filterTask, filterAccord string, limit int) ([]BoardEntry, uint64, error) {
+	return m.ReadBoardWindow(swarmID, callerConvID, sinceSeq, filterAuthor, filterTask, filterAccord, limit, false)
+}
+
+// ReadBoardWindow returns board entries after sinceSeq (or the latest `limit` matching
+// entries when tail=true and sinceSeq==0) as a backward-compatible wrapper around ReadBoardWindowMeta.
+func (m *Manager) ReadBoardWindow(swarmID, callerConvID string, sinceSeq uint64, filterAuthor, filterTask, filterAccord string, limit int, tail bool) ([]BoardEntry, uint64, error) {
+	res, err := m.ReadBoardWindowMeta(swarmID, callerConvID, sinceSeq, filterAuthor, filterTask, filterAccord, limit, tail)
+	if err != nil {
+		var head uint64
+		if res != nil {
+			head = res.HeadSeq
+		}
+		return nil, head, err
+	}
+	return res.Entries, res.HeadSeq, nil
+}
+
+// ReadBoardWindowMeta preserves exact 8-argument backward compatibility (default limit=200, format="full", unread_only=false).
+func (m *Manager) ReadBoardWindowMeta(swarmID, callerConvID string, sinceSeq uint64, filterAuthor, filterTask, filterAccord string, limit int, tail bool) (*BoardWindowResult, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	unreadFalse := false
+	tailCopy := tail
+	return m.ReadBoardWithOptions(ReadBoardOptions{
+		SwarmID:          swarmID,
+		CallerConvID:     callerConvID,
+		SinceSeq:         sinceSeq,
+		SinceSeqExplicit: true,
+		UnreadOnly:       &unreadFalse,
+		Tail:             &tailCopy,
+		Author:           filterAuthor,
+		TaskName:         filterTask,
+		AccordGateID:     filterAccord,
+		Format:           "full",
+		Limit:            limit,
+	})
+}
+
+// ReadBoardWithOptions provides the upgraded Two-Plane Board query engine supporting
+// unread_only defaults (when caller LastReadSeq > 0), kind/action/mention filters,
+// format=compact|full|digest, and optional verified artifact previews on work_reported cards.
+func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResult, error) {
+	ls, err := m.getLiveShallow(opts.SwarmID)
+	if err != nil {
+		return nil, err
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = defaultReadOptionsLimit
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	format := strings.ToLower(strings.TrimSpace(opts.Format))
+	if format == "" {
+		format = "compact"
+	}
+	switch format {
+	case "compact", "full", "digest":
+	default:
+		return nil, fmt.Errorf("invalid board format %q (want compact, full, or digest)", opts.Format)
+	}
+
+	filterAuthor := strings.TrimSpace(opts.Author)
+	filterTask := strings.TrimSpace(opts.TaskName)
+	filterAccord := strings.TrimSpace(opts.AccordGateID)
+	filterChannel := normalizeChannelName(opts.Channel)
+	filterThread := normalizeThreadID(opts.ThreadID)
+	filterIntent := strings.ToLower(strings.TrimSpace(opts.Intent))
+	filterMention := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(opts.Mention), "@"))
+	var filterKinds []string
+	for _, k := range opts.Kinds {
+		if ck := strings.ToLower(strings.TrimSpace(k)); ck != "" {
+			filterKinds = append(filterKinds, ck)
+		}
+	}
+	var filterActions []string
+	for _, a := range opts.Actions {
+		if ca := strings.ToLower(strings.TrimSpace(a)); ca != "" {
+			filterActions = append(filterActions, ca)
+		}
+	}
+	unfiltered := filterAuthor == "" && filterTask == "" && filterAccord == "" &&
+		filterChannel == "" && filterThread == "" && filterIntent == "" &&
+		len(filterKinds) == 0 && len(filterActions) == 0 && filterMention == ""
+
+	// Take RLock ONLY when we will not advance caller cursor AND (SQLite-backed || boardCache already hydrated);
+	// otherwise take write Lock to safely hydrate boardCache or advance caller cursor.
+	// ls.sqlState is immutable after construction (set before ls is published to Manager.swarms).
+	usedRLock := false
+	for {
+		if ls.sqlState != nil || ls.boardLoadedAtomic.Load() {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() && (ls.sqlState != nil || ls.boardLoaded) {
+				usedRLock = true
+				break
+			}
+			needHydrate := !ls.aggregate.Hydrated()
+			ls.mu.RUnlock()
+			if !needHydrate {
+				ls.mu.Lock()
+				if ls.aggregate.Hydrated() {
+					usedRLock = false
+					break
+				}
+				ls.mu.Unlock()
+			}
+		} else {
+			ls.mu.Lock()
+			if ls.aggregate.Hydrated() {
+				usedRLock = false
+				break
+			}
+			ls.mu.Unlock()
+		}
+		if err := m.ensureSnapshotHydrated(ls); err != nil {
+			return nil, err
+		}
+	}
+	resolveMemberCursor := func() (*MemberRecord, bool, uint64) {
+		var mem *MemberRecord
+		if opts.CallerConvID != "" {
+			for _, cand := range ls.aggregate.Members() {
+				if cand.ConversationID == opts.CallerConvID {
+					mem = cand
+					break
+				}
+			}
+		}
+		unread := false
+		if opts.UnreadOnly != nil {
+			unread = *opts.UnreadOnly
+		} else if !opts.SinceSeqExplicit && opts.SinceSeq == 0 && opts.Tail == nil && mem != nil && mem.LastReadSeq > 0 {
+			unread = true
+		}
+		since := opts.SinceSeq
+		if unread && mem != nil && mem.LastReadSeq > since {
+			since = mem.LastReadSeq
+		}
+		return mem, unread, since
+	}
+	headSeq := ls.aggregate.BoardSeq()
+	callerMem, unreadOnly, sinceSeq := resolveMemberCursor()
+	if filterMention == "me" && callerMem != nil {
+		filterMention = callerMem.Name
+	}
+
+	if usedRLock && unfiltered && callerMem != nil {
+		mightAdvanceCursor := headSeq > callerMem.LastReadSeq ||
+			headSeq > callerMem.LastSeenPromptSeq ||
+			callerMem.PendingWakeSeq != 0
+		if mightAdvanceCursor {
+			ls.mu.RUnlock()
+			ls.mu.Lock()
+			usedRLock = false
+			if err := m.ensureStateLocked(ls); err != nil {
+				ls.mu.Unlock()
+				return nil, err
+			}
+			headSeq = ls.aggregate.BoardSeq()
+			callerMem, unreadOnly, sinceSeq = resolveMemberCursor()
+		}
+	}
+	unlockBoard := func() {
+		if usedRLock {
+			ls.mu.RUnlock()
+		} else {
+			ls.mu.Unlock()
+		}
+	}
+
+	tailRequested := false
+	if opts.Tail != nil {
+		tailRequested = *opts.Tail
+	} else if !unreadOnly && sinceSeq == 0 && !opts.SinceSeqExplicit {
+		tailRequested = true
+	}
+
+	mode := "forward"
+	if tailRequested && sinceSeq == 0 && !unreadOnly {
+		mode = "tail"
+	}
+
+	if !usedRLock && !ls.boardLoaded && ls.sqlState == nil {
+		if _, err := ls.readBoardLocked(); err != nil {
+			unlockBoard()
+			return &BoardWindowResult{HeadSeq: headSeq}, err
+		}
+	}
+
+	boardFilter := views.BoardFilter{SinceSeq: sinceSeq, Author: filterAuthor, Task: filterTask, Accord: filterAccord, Channel: filterChannel, Thread: filterThread, Intent: filterIntent, Mention: filterMention, Kinds: filterKinds, Actions: filterActions}
+
+	cacheLen := len(ls.boardCache)
+	cacheComplete := ls.boardLoaded && uint64(cacheLen) >= headSeq
+	var cacheMinSeq uint64
+	if cacheLen > 0 {
+		cacheMinSeq = ls.boardCache[0].Seq
+	}
+	canServeFromCache := cacheComplete
+	if !canServeFromCache && ls.boardLoaded && unfiltered && format != "digest" {
+		if mode == "tail" && limit <= cacheLen {
+			canServeFromCache = true
+		} else if mode == "forward" && (sinceSeq >= headSeq || (cacheLen > 0 && cacheMinSeq > 0 && sinceSeq >= cacheMinSeq-1)) {
+			canServeFromCache = true
+		}
+	}
+
+	var out []BoardEntry
+	var digest *BoardDigest
+	totalMatching := 0
+	var lastMatchedSeq uint64
+
+	if canServeFromCache && !cacheComplete {
+		// Unfiltered tail/recent-forward fast path directly from the authoritative 512-entry LRU boardCache.
+		if mode == "tail" {
+			totalMatching = int(headSeq)
+			start := cacheLen - limit
+			if start < 0 {
+				start = 0
+			}
+			out = make([]BoardEntry, 0, cacheLen-start)
+			for i := start; i < cacheLen; i++ {
+				out = append(out, cloneBoardEntry(ls.boardCache[i]))
+			}
+		} else if sinceSeq < headSeq {
+			startIdx := sort.Search(cacheLen, func(i int) bool { return ls.boardCache[i].Seq > sinceSeq })
+			totalMatching = cacheLen - startIdx
+			endIdx := startIdx + limit
+			if endIdx > cacheLen {
+				endIdx = cacheLen
+			}
+			out = make([]BoardEntry, 0, endIdx-startIdx)
+			for i := startIdx; i < endIdx; i++ {
+				out = append(out, cloneBoardEntry(ls.boardCache[i]))
+			}
+		}
+	} else {
+		var all []BoardEntry
+		if canServeFromCache {
+			all = ls.boardCache
+		} else if ls.sqlState != nil {
+			pageQ := BoardPageQuery{
+				SinceSeq:     sinceSeq,
+				TaskName:     filterTask,
+				Kinds:        filterKinds,
+				Actions:      filterActions,
+				Channel:      filterChannel,
+				ThreadID:     filterThread,
+				Intent:       filterIntent,
+				AccordGateID: filterAccord,
+				Author:       filterAuthor,
+				Tail:         mode == "tail",
+			}
+			lease, lErr := ls.sqlState.acquireLease()
+			if lErr != nil {
+				unlockBoard()
+				return &BoardWindowResult{HeadSeq: headSeq}, lErr
+			}
+			if filterMention == "" && format != "digest" {
+				pageQ.Limit = limit
+				entries, qErr := ls.sqlState.QueryBoardWithLease(lease, pageQ)
+				var cnt int
+				var cErr error
+				if qErr == nil {
+					cnt, cErr = ls.sqlState.CountBoardWithLease(lease, pageQ)
+				}
+				_ = lease.Release()
+				if qErr != nil {
+					unlockBoard()
+					return &BoardWindowResult{HeadSeq: headSeq}, qErr
+				}
+				if cErr != nil {
+					unlockBoard()
+					return &BoardWindowResult{HeadSeq: headSeq}, cErr
+				}
+				out = make([]BoardEntry, len(entries))
+				for i := range entries {
+					out[i] = cloneBoardEntry(entries[i])
+				}
+				totalMatching = cnt
+				goto afterBoardQuery
+			}
+			entries, qErr := ls.sqlState.QueryBoardWithLease(lease, pageQ)
+			_ = lease.Release()
+			if qErr != nil {
+				unlockBoard()
+				return &BoardWindowResult{HeadSeq: headSeq}, qErr
+			}
+			all = entries
+		} else {
+			stStore := ls.ensureStateStoreLocked()
+			pageQ := BoardPageQuery{
+				SinceSeq:     sinceSeq,
+				TaskName:     filterTask,
+				Kinds:        filterKinds,
+				Actions:      filterActions,
+				Channel:      filterChannel,
+				ThreadID:     filterThread,
+				Intent:       filterIntent,
+				AccordGateID: filterAccord,
+				Author:       filterAuthor,
+			}
+			entries, qErr := stStore.QueryBoard(pageQ)
+			if qErr != nil {
+				unlockBoard()
+				return &BoardWindowResult{HeadSeq: headSeq}, qErr
+			}
+			all = entries
+		}
+
+		callerName := ""
+		if callerMem != nil {
+			callerName = callerMem.Name
+		}
+		out, digest, totalMatching, lastMatchedSeq = views.QueryBoard(all, boardFilter, mode, format, limit, callerName, defaultCompactBoardCap)
+		if digest != nil && callerMem != nil {
+			digest.PendingActions = ls.describePendingActionsLocked(callerMem)
+		}
+
+	}
+
+afterBoardQuery:
+	if out == nil {
+		out = []BoardEntry{}
+	}
+	if format == "compact" {
+		for i := range out {
+			out[i].Text = truncateText(out[i].Text, defaultCompactBoardCap)
+		}
+	}
+
+	omittedCount := totalMatching - len(out)
+	if format == "digest" {
+		omittedCount = 0
+	}
+	if omittedCount < 0 {
+		omittedCount = 0
+	}
+	truncated := omittedCount > 0
+	hasMore := mode == "forward" && truncated
+
+	var omittedBeforeSeq uint64
+	if mode == "tail" && truncated && len(out) > 0 {
+		omittedBeforeSeq = out[0].Seq
+	}
+
+	nextSinceSeq := sinceSeq
+	if format == "digest" && lastMatchedSeq > nextSinceSeq {
+		nextSinceSeq = lastMatchedSeq
+	} else if len(out) > 0 {
+		nextSinceSeq = out[len(out)-1].Seq
+	}
+
+	cursorAdvanced := false
+	if !usedRLock && unfiltered && callerMem != nil {
+		var targetSeq uint64
+		switch {
+		case mode == "tail":
+			targetSeq = headSeq
+		case format == "digest":
+			if lastMatchedSeq > 0 {
+				targetSeq = lastMatchedSeq
+			} else if sinceSeq >= headSeq {
+				targetSeq = headSeq
+			}
+		case len(out) > 0:
+			targetSeq = out[len(out)-1].Seq
+		case sinceSeq >= headSeq:
+			targetSeq = headSeq
+		}
+		if targetSeq > 0 {
+			changed, pendingCleared := ls.aggregate.AdvanceReadCursor(lifecycle.ObserveEnrollment(callerMem), targetSeq)
+			if changed {
+				cursorAdvanced = true
+				// Coalesced async dirty flush (cursor-only SQLite UPDATE when only read/seen seqs changed).
+				if pendingCleared {
+					m.markDirtyMemberLocked(ls, callerMem.Name)
+				} else {
+					m.markDirtyCursorLocked(ls, callerMem.Name)
+				}
+			}
+		}
+	}
+	unlockBoard()
+
+	// Optional verified artifact preview on work_reported cards (lock-free disk read).
+	if opts.IncludePreview > 0 && len(out) > 0 {
+		if arts, aErr := m.ensureArtifacts(ls); aErr == nil && arts != nil {
+			for i := range out {
+				if out[i].Action == "work_reported" && out[i].Digest != "" {
+					if raw, rErr := arts.GetByDigest(out[i].Digest); rErr == nil {
+						preview := utf8Prefix(string(raw), opts.IncludePreview)
+						if out[i].Meta == nil {
+							out[i].Meta = make(map[string]string)
+						}
+						out[i].Meta["artifact_preview"] = preview
+					}
+				}
+			}
+		}
+	}
+
+	m.RecordMCPActivity(opts.CallerConvID)
+	return &BoardWindowResult{
+		Entries:          out,
+		HeadSeq:          headSeq,
+		Mode:             mode,
+		Format:           format,
+		UnreadOnly:       unreadOnly,
+		AppliedSinceSeq:  sinceSeq,
+		TailRequested:    tailRequested,
+		TotalMatching:    totalMatching,
+		Truncated:        truncated,
+		HasMore:          hasMore,
+		OmittedCount:     omittedCount,
+		OmittedBeforeSeq: omittedBeforeSeq,
+		NextSinceSeq:     nextSinceSeq,
+		CursorAdvanced:   cursorAdvanced,
+		Digest:           digest,
+	}, nil
+}
+
+func (ls *liveSwarm) describePendingActionsLocked(mem *MemberRecord) []string {
+	var actions []string
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if t.Status == TaskStatusActive && t.Assignee == mem.Name {
+			actions = append(actions, fmt.Sprintf("active_lease:%s(g%d)", t.Name, t.Generation))
+		}
+		if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
+			if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+				actions = append(actions, fmt.Sprintf("pending_review:%s", t.Name))
+			}
+		}
+		if mem.Name == RoleCoordinator && t.Status == TaskStatusReviewed && (allRequiredWitnessesReviewed(t) || isFastRejectReady(t)) {
+			actions = append(actions, fmt.Sprintf("pending_resolve:%s", t.Name))
+		}
+	}
+	for _, gid := range ls.aggregate.Accords().Order() {
+		ac := ls.aggregate.Accords().Record(gid)
+		if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
+			if checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), ac) != nil {
+				continue
+			}
+			if !slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name }) {
+				actions = append(actions, fmt.Sprintf("open_accord:%s", ac.GateID))
+			}
+		}
+	}
+	return actions
+}
+
+// collectPendingWorkLocked inspects all pending actionable work for mem under ls.mu.Lock().
+func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, uint64) {
+	pw := &PendingWork{}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if t.Status == TaskStatusActive && t.Assignee == mem.Name {
+			pw.ActiveTasks = append(pw.ActiveTasks, t.Name)
+		}
+		if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
+			if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+				dig, slot, _ := primaryTaskArtifact(t)
+				var sz uint64
+				if ref, ok := t.Artifacts[slot]; ok {
+					sz = ref.Size
+				}
+				pw.PendingReviews = append(pw.PendingReviews, PendingReviewItem{
+					TaskName:           t.Name,
+					Assignee:           t.Assignee,
+					Digest:             dig,
+					Size:               sz,
+					Summary:            truncateText(t.ReportSummary, 160),
+					AcceptanceCriteria: truncateWakeTaskText(t.AcceptanceCriteria, maxWakeTaskTextLen),
+				})
+			}
+		}
+		if mem.Name == RoleCoordinator && t.Status == TaskStatusReviewed && (allRequiredWitnessesReviewed(t) || isFastRejectReady(t)) {
+			pw.PendingResolves = append(pw.PendingResolves, t.Name)
+		}
+	}
+	for _, gid := range ls.aggregate.Accords().Order() {
+		ac := ls.aggregate.Accords().Record(gid)
+		if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
+			if checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), ac) != nil {
+				continue
+			}
+			if !slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name }) {
+				optIDs := make([]string, 0, len(ac.Options))
+				for _, o := range ac.Options {
+					optIDs = append(optIDs, o.ID)
+				}
+				pw.OpenAccords = append(pw.OpenAccords, PendingAccordItem{
+					GateID:  ac.GateID,
+					Privacy: string(ac.Privacy),
+					Purpose: truncateText(ac.Purpose, 160),
+					Options: optIDs,
+				})
+			}
+		}
+	}
+
+	var maxMentionSeq uint64
+	if ls.aggregate.BoardSeq() > mem.LastReadSeq {
+		if entries, err := ls.readBoardLocked(); err == nil {
+			startIdx := 0
+			if mem.LastReadSeq > 0 && len(entries) > 0 {
+				startIdx = sort.Search(len(entries), func(i int) bool { return entries[i].Seq > mem.LastReadSeq })
+			}
+			for i := startIdx; i < len(entries); i++ {
+				e := entries[i]
+				if e.Seq <= mem.LastReadSeq || e.Author == mem.Name {
+					continue
+				}
+				if e.Meta != nil && e.Meta["silent"] == "true" {
+					continue
+				}
+				// Check actionable direct @caller chat mentions (ignoring member_spawned/task_claimed/task_finalized).
+				if e.Kind == BoardKindChat && e.Action == "post" {
+					if slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all") {
+						pw.UnreadMentions = append(pw.UnreadMentions, PendingMentionItem{
+							Seq:      e.Seq,
+							Kind:     e.Kind,
+							Action:   e.Action,
+							Author:   e.Author,
+							TaskName: e.TaskName,
+							Text:     truncateText(e.Text, 240),
+						})
+						if e.Seq > maxMentionSeq {
+							maxMentionSeq = e.Seq
+						}
+					}
+				}
+			}
+		}
+	}
+	return pw, maxMentionSeq
+}
+
+// MarkWait atomically checks for blocking pending actionable work (reported/partially-reviewed
+// witness tasks, settleable coordinator resolves, uncast open Accord ballots, or unread direct
+// @caller mentions). If blocking pending work exists, it refuses to park (leaving WaitingExplicit=false)
+// and returns structured PendingWork on WaitResult. ActiveTasks are treated as advisory so a blocked
+// lease-holder can park cleanly at zero tokens (setting WaitingExplicit=true) and resume when woken.
+func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult, error) {
+	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
+	if err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(wakeMode))
+	if mode == "" {
+		if caller == RoleCoordinator {
+			mode = WakeModeEvents
+		} else {
+			mode = WakeModeMentions
+		}
+	}
+	if mode != WakeModeMentions && mode != WakeModeEvents && mode != WakeModeAny {
+		return nil, fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", wakeMode)
+	}
+
+	ls.mu.Lock()
+	mem := ls.aggregate.Member(caller)
+	pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
+	now := time.Now().UTC()
+	if pending.HasBlocking() {
+		// Refuse to park! Never set WaitingExplicit=true and never swallow unread entries beyond what we return.
+		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, WakeMode: mode, MentionSeq: maxMentionSeq, Now: now})
+		if err != nil {
+			ls.mu.Unlock()
+			return nil, err
+		}
+		m.markDirtyLocked(ls)
+		cp := cloneMember(mem)
+		ls.mu.Unlock()
+
+		var parts []string
+		if len(pending.PendingReviews) > 0 {
+			names := make([]string, len(pending.PendingReviews))
+			for i, pr := range pending.PendingReviews {
+				names[i] = pr.TaskName
+			}
+			parts = append(parts, fmt.Sprintf("%d pending witness review(s): %s", len(names), strings.Join(names, ", ")))
+		}
+		if len(pending.PendingResolves) > 0 {
+			parts = append(parts, fmt.Sprintf("%d reviewed task(s) ready to resolve: %s", len(pending.PendingResolves), strings.Join(pending.PendingResolves, ", ")))
+		}
+		if len(pending.OpenAccords) > 0 {
+			gids := make([]string, len(pending.OpenAccords))
+			for i, oa := range pending.OpenAccords {
+				gids[i] = oa.GateID
+			}
+			parts = append(parts, fmt.Sprintf("%d open Accord ballot(s): %s", len(gids), strings.Join(gids, ", ")))
+		}
+		if len(pending.UnreadMentions) > 0 {
+			parts = append(parts, fmt.Sprintf("%d unread @%s mention(s)", len(pending.UnreadMentions), caller))
+		}
+		m.RecordMCPActivity(callerConvID)
+		return &WaitResult{
+			MemberRecord: cp,
+			Parked:       false,
+			Reason:       "refused to park — pending actionable work exists: " + strings.Join(parts, "; "),
+			PendingWork:  pending,
+		}, nil
+	}
+
+	// Prevent @coordinator from parking forever if all tasks already reached terminal state under AutoSettle
+	// (unless open Accords are still awaiting voter ballots or resolution — bb-22b).
+	if caller == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked() {
+		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
+		if err != nil {
+			ls.mu.Unlock()
+			return nil, err
+		}
+		m.markDirtyLocked(ls)
+		cp := cloneMember(mem)
+		eff := ls.aggregate.EffectiveTaskStats()
+		ls.mu.Unlock()
+		m.RecordMCPActivity(callerConvID)
+		return &WaitResult{
+			MemberRecord: cp,
+			Parked:       false,
+			Reason:       fmt.Sprintf("SWARM COMPLETE: all %d/%d tasks are already terminal -- inspect outputs and close via nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)", eff.EffectiveTotal, eff.EffectiveTotal),
+			PendingWork:  pending,
+		}, nil
+	}
+
+	// Under AutoDispatch, a free worker attempting to park immediately steals any ready,
+	// non-conflicting task matching its pool in the same tool call (zero park/wake latency).
+	if !ls.aggregate.Paused() && ls.aggregate.AutoDispatch() && IsDispatchableWorkerRole(mem.Role) && len(pending.ActiveTasks) == 0 {
+		if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
+			claimed, _, claimErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
+				SwarmID:      ls.aggregate.SwarmID(),
+				TaskName:     cand.Name,
+				Assignee:     mem.Name,
+				SuppressWake: true,
+			}, false, "", 0, false)
+			if errors.Is(claimErr, ErrClaimOutcomeUnknown) {
+				eff := ls.takePostUnlockEffectsLocked()
+				ls.mu.Unlock()
+				m.runPostUnlockEffects(eff)
+				return nil, claimErr
+			}
+			if claimErr == nil && claimed != nil {
+				if curMem := ls.aggregate.Member(caller); curMem != nil {
+					mem = curMem
+				}
+				mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
+				if err != nil {
+					ls.mu.Unlock()
+					return nil, err
+				}
+				ls.dirtySet.MarkMeta()
+				m.markDirtyMemberLocked(ls, mem.Name)
+				ctxSnippet := ls.formatContextRefsSnippetLocked(claimed)
+				cp := cloneMember(mem)
+				eff := ls.takePostUnlockEffectsLocked()
+				ls.mu.Unlock()
+				m.runPostUnlockEffects(eff)
+				m.scheduleActiveConvsSync()
+				reason := fmt.Sprintf("auto-dispatched next ready task %q (gen=%d, witness=@%s) -- Purpose: %s | Criteria: %s",
+					claimed.Name, claimed.Generation, strings.Join(claimed.RequiredWitnesses, ",@"),
+					truncateWakeTaskText(claimed.Purpose, maxWakeTaskTextLen), truncateWakeTaskText(claimed.AcceptanceCriteria, maxWakeTaskTextLen))
+				if len(claimed.OwnedPaths) > 0 {
+					reason += fmt.Sprintf(" | Owned paths: %s", strings.Join(claimed.OwnedPaths, ", "))
+				}
+				if ctxSnippet != "" {
+					reason += " | " + ctxSnippet
+				}
+				m.RecordMCPActivity(callerConvID)
+				return &WaitResult{
+					MemberRecord: cp,
+					Parked:       false,
+					Reason:       reason,
+					PendingWork:  &PendingWork{ActiveTasks: []string{claimed.Name}},
+				}, nil
+			}
+		}
+	}
+
+	prevPendingSeq := mem.PendingWakeSeq
+	prevReadSeq := mem.LastReadSeq
+	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, WakeMode: mode, Now: now})
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	m.markDirtyLocked(ls)
+	cp := cloneMember(mem)
+	parkedSwarmID := ls.aggregate.SwarmID()
+	parkedSeq := mem.LastReadSeq
+	convIDForWake := mem.ConversationID
+	modelForWake := mem.ModelEnum
+	ls.mu.Unlock()
+
+	if prevPendingSeq > parkedSeq && convIDForWake != "" {
+		if !m.waker.FlushDeferredForMember(parkedSwarmID, caller) {
+			m.waker.ScheduleEvent(wakeRequest{
+				swarmID:    parkedSwarmID,
+				memberName: caller,
+				convID:     convIDForWake,
+				modelEnum:  modelForWake,
+				seq:        prevPendingSeq,
+				reason:     fmt.Sprintf("flushed deferred wake #%d on park (prev_read=#%d)", prevPendingSeq, prevReadSeq),
+				urgent:     true,
+				commitment: true,
+			})
+		}
+	} else {
+		m.waker.CancelStale(parkedSwarmID, caller, parkedSeq)
+	}
+	m.scheduleActiveConvsSync()
+	m.RecordMCPActivity(callerConvID)
+	res := &WaitResult{
+		MemberRecord: cp,
+		Parked:       true,
+	}
+	if len(pending.ActiveTasks) > 0 {
+		res.Reason = fmt.Sprintf("parked while holding active lease(s) (%s); resume and submit via nex_work_report once unblocked", strings.Join(pending.ActiveTasks, ", "))
+		res.PendingWork = pending
+	}
+	return res, nil
+}
+
+// GetArtifact reads and cryptographically verifies a stored task artifact by full 64-char SHA-256 digest
+// or unique 12+ char hex prefix.
+func (m *Manager) GetArtifact(swarmID, digest string) ([]byte, error) {
+	_, raw, err := m.GetArtifactResolved(swarmID, digest)
+	return raw, err
+}
+
+// GetArtifactResolved resolves a full digest or unique 12+ char hex prefix and returns (fullDigest, raw, nil).
+func (m *Manager) GetArtifactResolved(swarmID, digestOrPrefix string) (string, []byte, error) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return "", nil, err
+	}
+	arts, err := m.ensureArtifacts(ls)
+	if err != nil {
+		return "", nil, err
+	}
+	return arts.GetByDigestResolved(digestOrPrefix)
+}

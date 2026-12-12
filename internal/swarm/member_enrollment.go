@@ -1,0 +1,1067 @@
+package swarm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/worktree"
+)
+
+// SpawnMemberRequest defines a new worker, verifier, planner, or attenuated sub-role to spawn into a live swarm.
+type SpawnMemberRequest struct {
+	SwarmID             string   `json:"swarm_id"`
+	CallerConvID        string   `json:"caller_conv_id"`
+	Name                string   `json:"name"`
+	Role                string   `json:"role,omitempty"` // worker (default) | verifier | planner | broker | healer | operator | accord_compiler | actuator
+	Agent               string   `json:"agent,omitempty"`
+	QuotaClass          string   `json:"quota_class,omitempty"`
+	Permissions         []string `json:"permissions,omitempty"`
+	CapabilityTags      []string `json:"capability_tags,omitempty"`
+	Model               string   `json:"model,omitempty"`
+	Workspace           string   `json:"workspace,omitempty"`        // inherit (default) | worktree
+	Transport           string   `json:"transport,omitempty"`        // local (default) | comlink | exec | auto
+	ComlinkPeer         string   `json:"comlink_peer,omitempty"`     // 128-char Comlink number, saved contact name, or "auto"
+	PlacementPolicy     string   `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	ExecTokenTTLSeconds int      `json:"exec_token_ttl_seconds,omitempty"`
+	ForkFrom            string   `json:"fork_from,omitempty"` // optional existing member name to fork
+	PermissionPolicy    string   `json:"permission_policy,omitempty"`
+	Brief               string   `json:"brief"`
+	TaskPrefix          string   `json:"task_prefix,omitempty"` // optional task name prefix bound to this worker/integrator pool for auto-dispatch
+	TaskName            string   `json:"task_name,omitempty"`   // optional task to claim immediately
+	Witness             string   `json:"witness,omitempty"`     // optional witness if TaskName is claimed
+	Witnesses           []string `json:"witnesses,omitempty"`   // optional plural witnesses if TaskName is claimed
+	WitnessStrategy     string   `json:"witness_strategy,omitempty"`
+	WitnessCount        int      `json:"witness_count,omitempty"`
+	StartParked         bool     `json:"start_parked,omitempty"`        // skip cold kickoff LLM turn; defaults true for verifiers when no task is reported yet
+	StartImmediate      bool     `json:"start_immediate,omitempty"`     // explicitly force immediate kickoff even for verifiers
+	AllowSpillover      bool     `json:"allow_spillover,omitempty"`     // allow automatic cross-bucket/cross-model quota & congestion spillover even for explicit model pins
+	AnnealingMode       string   `json:"annealing_mode,omitempty"`      // off | balanced | aggressive (defaults to swarm annealing_mode)
+	ExplicitModelPin    bool     `json:"explicit_model_pin,omitempty"`  // explicitly pin model (skip annealing unless allow_spillover=true)
+	Subscriptions       []string `json:"subscriptions,omitempty"`       // optional scoped channel subscriptions (auto-merged with contracts, hazards)
+	ScopedPaths         []string `json:"scoped_paths,omitempty"`        // optional relative paths for scoped dirty snapshot / disjoint worktree creation
+	IncludeDirtyPaths   bool     `json:"include_dirty_paths,omitempty"` // include matching dirty files in ScopedPaths via temporary GIT_INDEX_FILE snapshot
+	AllowDisjointDirty  bool     `json:"allow_disjoint_dirty,omitempty"`
+}
+
+// UnmarshalJSON detects explicit `"start_parked": false` in JSON payloads and sets StartImmediate=true
+// so callers can override the verifier start_parked default via JSON without changing StartParked's bool type.
+func (r *SpawnMemberRequest) UnmarshalJSON(data []byte) error {
+	type alias SpawnMemberRequest
+	var tmp alias
+	if err := json.Unmarshal(data, &tmp); err != nil {
+		return err
+	}
+	*r = SpawnMemberRequest(tmp)
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) == nil {
+		if spRaw, ok := raw["start_parked"]; ok {
+			var sp bool
+			if json.Unmarshal(spRaw, &sp) == nil && !sp {
+				r.StartImmediate = true
+			}
+		}
+	}
+	return nil
+}
+
+// SpawnMember mints a persistent Nexum identity, optionally provisions an isolated
+// git worktree, starts a first-class Antigravity conversation, and delivers its role-specific brief
+// (or enrolls start_parked at zero cold-start LLM tokens until first wake).
+func (m *Manager) SpawnMember(ctx context.Context, req SpawnMemberRequest) (*MemberRecord, error) {
+	return m.spawnMemberInternalWithGate(ctx, req, false, nil, false, nil)
+}
+
+func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool) (*MemberRecord, error) {
+	return m.spawnMemberInternalWithGate(ctx, req, deferPersist, hoistedFork, fromAuto, nil)
+}
+
+func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool, preCommitGate <-chan struct{}) (*MemberRecord, error) {
+	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
+	if err != nil {
+		return nil, err
+	}
+	reqAnnealMode := NormalizeAnnealingMode(req.AnnealingMode)
+	if strings.TrimSpace(req.AnnealingMode) != "" && reqAnnealMode == "" {
+		return nil, fmt.Errorf("invalid annealing_mode %q (want off, balanced, or aggressive)", req.AnnealingMode)
+	}
+	name := normalizeMemberName(req.Name)
+	if name == "" || name == RoleCoordinator || name == "all" {
+		return nil, fmt.Errorf("invalid member name %q", req.Name)
+	}
+	var agentDesc *AgentDescriptor
+	if reg := m.AgentRegistry(); reg != nil && strings.TrimSpace(req.Agent) != "" {
+		if d, ok := reg.Get(req.Agent); ok {
+			agentDesc = &d
+		}
+	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role == "" {
+		if agentDesc != nil && IsSpawnableMemberRole(agentDesc.DefaultRole) {
+			role = agentDesc.DefaultRole
+		} else {
+			role = RoleWorker
+		}
+	}
+	if !IsSpawnableMemberRole(role) {
+		return nil, fmt.Errorf("invalid member role %q (want worker, verifier, planner, broker, healer, operator, accord_compiler, or actuator)", req.Role)
+	}
+	normPerms, permErr := NormalizeMemberPermissions(req.Permissions)
+	if permErr != nil {
+		return nil, permErr
+	}
+	quotaClass := NormalizeQuotaClass(req.QuotaClass)
+	if quotaClass == "" && strings.TrimSpace(req.QuotaClass) != "" {
+		return nil, fmt.Errorf("invalid quota_class %q (want zero_token, trivial, standard, complex, critical, verifier, or worker)", req.QuotaClass)
+	}
+	if quotaClass == "" && agentDesc != nil && agentDesc.QuotaClass != "" {
+		quotaClass = agentDesc.QuotaClass
+	}
+	effectiveQC := EffectiveQuotaClass(quotaClass, role)
+	if role == RoleVerifier && (strings.TrimSpace(req.ForkFrom) != "" || (hoistedFork != nil && strings.TrimSpace(hoistedFork.convID) != "")) {
+		return nil, fmt.Errorf("nexum witness independence violation: RoleVerifier @%s cannot use fork_from=%q (verifiers must start with an independent context window)", name, req.ForkFrom)
+	}
+	wsMode := strings.ToLower(strings.TrimSpace(req.Workspace))
+	if wsMode == "" {
+		wsMode = WorkspaceInherit
+	}
+	if wsMode != WorkspaceInherit && wsMode != WorkspaceWorktree {
+		return nil, fmt.Errorf("invalid workspace mode %q (want inherit or worktree)", req.Workspace)
+	}
+	transportMode := strings.ToLower(strings.TrimSpace(req.Transport))
+	comlinkPeer := strings.TrimSpace(req.ComlinkPeer)
+	if transportMode == "" {
+		if isStyle3ExecutableAgent(req.Agent) || (agentDesc != nil && agentDesc.CommandSpec != nil) {
+			transportMode = TransportExec
+		} else if comlinkPeer != "" && !strings.EqualFold(comlinkPeer, "auto") {
+			transportMode = TransportComlink
+		} else {
+			transportMode = TransportAuto
+		}
+	}
+	if transportMode == TransportExec && quotaClass == "" {
+		effectiveQC = QuotaClassZeroToken
+	}
+	if transportMode != TransportLocal && transportMode != TransportComlink && transportMode != TransportExec && transportMode != TransportAuto {
+		return nil, fmt.Errorf("invalid transport %q (want local, comlink, exec, or auto)", req.Transport)
+	}
+	if transportMode == TransportExec && (strings.TrimSpace(req.ForkFrom) != "" || (hoistedFork != nil && strings.TrimSpace(hoistedFork.convID) != "")) {
+		return nil, fmt.Errorf("exec transport @%s cannot use fork_from=%q (Style #3 executable agents have no LLM conversation history)", name, req.ForkFrom)
+	}
+	isAutoPeer := comlinkPeer == "" || strings.EqualFold(comlinkPeer, "auto")
+	if transportMode == TransportLocal || transportMode == TransportExec {
+		comlinkPeer = ""
+	}
+	wasAutoTransport := transportMode == TransportAuto
+	if transportMode == TransportAuto && !isAutoPeer {
+		transportMode = TransportComlink
+	}
+	if strings.TrimSpace(req.Brief) == "" {
+		return nil, errors.New("brief is required when spawning a member")
+	}
+
+	ls.mu.RLock()
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("swarm %q state unavailable", ls.swarmID)
+	}
+	callerRec := ls.aggregate.Member(caller)
+	if callerRec == nil || (callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner) {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("only coordinator or planner may spawn members (caller=%q)", caller)
+	}
+	if len(normPerms) > 0 && callerRec.Role != RoleCoordinator {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("only coordinator may grant explicit member permissions %v (caller=@%s role=%s)", normPerms, caller, callerRec.Role)
+	}
+	if ls.aggregate.EnrollmentReserved(name) {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("member @%s teardown already in progress", name)
+	}
+	if existing, dup := ls.aggregate.LookupMember(name); dup && existing.State != MemberStateKilled {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("member @%s already exists in swarm %s", name, ls.aggregate.SwarmID())
+	}
+	swarmID := ls.aggregate.SwarmID()
+	swarmTitle := ls.aggregate.Title()
+	swarmGoal := ls.aggregate.GoalPurpose()
+	baseWS := slices.Clone(ls.aggregate.WorkspaceURIs())
+	defaultPolicy := ls.aggregate.PermissionPolicy()
+	if agentDesc != nil && agentDesc.DefaultPermissionPolicy != "" {
+		defaultPolicy = agentDesc.DefaultPermissionPolicy
+	}
+	policy := normalizePolicy(nonEmpty(req.PermissionPolicy, defaultPolicy))
+	requireStrictCrossFamily := ls.aggregate.RequireStrictCrossFamily()
+	swarmAnnealMode := ls.aggregate.AnnealingMode()
+	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
+	maxRankCapPre := ls.maxCostTierRankLocked()
+	inferredTierPre, inferredReadOnlyPre := ls.inferSpawnTaskContextLocked(req.TaskName, req.TaskPrefix)
+	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
+	liveWorkersPre := 0
+	liveVerifiersPre := 0
+	for _, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled {
+			continue
+		}
+		if mem.Role == RoleVerifier {
+			liveVerifiersPre++
+		} else if IsWorkerLikeRole(mem.Role) {
+			liveWorkersPre++
+		}
+	}
+	var avoidCheckpoints []string
+	if role == RoleVerifier {
+		avoidCheckpoints = ls.activeWorkerCheckpointsLocked(req.TaskName)
+	}
+	anyTaskReported := false
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Status == TaskStatusReported {
+			anyTaskReported = true
+			break
+		}
+	}
+	tracker := ls.treeTracker
+	depth := ls.depth
+	parentSwarmID := ""
+	parentTaskName := ""
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID = ls.aggregate.Lineage().ParentSwarmID
+		parentTaskName = ls.aggregate.Lineage().ParentTaskName
+	}
+	var comlinkForkConvID, comlinkForkRootID string
+	var comlinkForkMissing bool
+	if hoistedFork == nil && strings.TrimSpace(req.ForkFrom) != "" && (transportMode == TransportComlink || transportMode == TransportAuto) {
+		fm := ls.aggregate.Member(normalizeMemberName(req.ForkFrom))
+		if fm == nil {
+			comlinkForkMissing = true
+		} else {
+			comlinkForkConvID = fm.ConversationID
+			comlinkForkRootID = strings.TrimSpace(fm.ForkRootConvID)
+			if comlinkForkRootID == "" {
+				comlinkForkRootID = comlinkForkConvID
+			}
+		}
+	}
+	ls.mu.RUnlock()
+
+	shouldStartParked := req.StartParked
+	if !shouldStartParked && !req.StartImmediate && role == RoleVerifier && strings.TrimSpace(req.TaskName) == "" && !anyTaskReported {
+		shouldStartParked = true
+	}
+	if strings.TrimSpace(req.TaskName) != "" {
+		// Members assigned an immediate task must execute it immediately.
+		shouldStartParked = false
+	}
+
+	agentName := strings.TrimSpace(req.Agent)
+	if agentName == "" {
+		switch role {
+		case RoleVerifier:
+			agentName = "nexum-verifier"
+		case RoleHealer:
+			agentName = "liveness-deadlock-healer"
+		default:
+			agentName = "nexum-worker"
+		}
+	}
+
+	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
+	var fallbackFrom3P bool
+	rawReqModel := strings.TrimSpace(req.Model)
+	wasEmptyModelReq := rawReqModel == ""
+	isAutoReq := strings.EqualFold(rawReqModel, "auto") || strings.HasPrefix(strings.ToLower(rawReqModel), "auto:")
+	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq && !fromAuto)
+	requestedModel := rawReqModel
+	isAuto := fromAuto
+	inferredTier := ""
+	inferredReadOnly := false
+	effectiveWorkerWidth := 1
+	if transportMode == TransportExec {
+		// Style #3 executable agents consume 0 LLM tokens and bypass LS model resolution.
+		requestedModel = ""
+		modelLabel = "zero-token-exec"
+	} else {
+		if requestedModel == "" && effectiveQC != QuotaClassZeroToken {
+			descModel := ""
+			if agentDesc != nil {
+				descModel = strings.TrimSpace(agentDesc.Model)
+			}
+			isNonCriticalSpecialist := descModel != "" && (effectiveQC == QuotaClassTrivial ||
+				effectiveQC == QuotaClassStandard ||
+				(effectiveQC == QuotaClassWorker && InferModelCostRank("", "", descModel) <= 2))
+			if isNonCriticalSpecialist {
+				requestedModel = descModel
+				inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
+				if maxRankCapPre > 0 && !req.ExplicitModelPin {
+					requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
+				}
+			} else {
+				requestedModel = "auto"
+				isAuto = true
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(requestedModel), "auto:") {
+			isAuto = true
+			tierSpec := strings.TrimPrefix(strings.ToLower(requestedModel), "auto:")
+			inferredTier = NormalizeCostTier(tierSpec)
+			if mAlias := ModelForCostTier(tierSpec); mAlias != "" {
+				requestedModel = mAlias
+			}
+		}
+		if strings.EqualFold(requestedModel, "auto") {
+			isAuto = true
+			inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
+			effectiveWorkerWidth = liveWorkersPre + 1
+			requestedModel = resolveAutoModelWithReadOnly(role, effectiveQC, effectiveWorkerWidth, liveVerifiersPre, liveVerifiersPre+1, inferredTier, inferredReadOnly, m.latencyTracker)
+		}
+		if (isAuto || fromAuto) && maxRankCapPre > 0 && requestedModel != "" {
+			requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
+		}
+	}
+	if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
+		// Fetch live catalog once outside ls.mu and refresh BucketQuotaController + FamilyQuotaController.
+		liveModels, mErr := m.ls.GetModels(ctx)
+		if mErr == nil && len(liveModels) > 0 {
+			if m.bucketCtrl != nil {
+				m.bucketCtrl.UpdateFromModels(liveModels)
+			}
+			if m.quotaCtrl != nil {
+				m.quotaCtrl.UpdateFromModels(liveModels)
+			}
+			isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
+			allowSpill := req.AllowSpillover || isAuto || (wasEmptyModelReq && !req.ExplicitModelPin) || (IsLiteCascadeQuery(requestedModel) && !req.ExplicitModelPin) || UsesVerifierReserve(effectiveQC, role) || isFlashTrustWorker
+			if !allowSpill && !req.ExplicitModelPin && inferModelFamily("", "", requestedModel) == "anthropic" &&
+				m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic") && !requireStrictCrossFamily {
+				allowSpill = true
+			}
+			dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+				Requested:                requestedModel,
+				Role:                     role,
+				QuotaClass:               effectiveQC,
+				CostTier:                 inferredTier,
+				WorkerWidth:              effectiveWorkerWidth,
+				AllowSpillover:           allowSpill,
+				RequireStrictCrossFamily: requireStrictCrossFamily,
+				IsAuto:                   false,
+				AvoidCheckpoints:         avoidCheckpoints,
+				Buckets:                  m.bucketCtrl,
+				Congestion:               m.CongestionSnapshot(),
+			})
+			if cErr != nil {
+				if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
+				}
+				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				cascadeWarn = res.Warning
+			} else {
+				modelEnum = dec.Resolved.Enum
+				modelLabel = dec.Resolved.Label
+				bucketID = dec.BucketID
+				cascadeWarn = dec.Warning
+				if dec.FallbackFrom3P {
+					originalModel = requestedModel
+					fallbackFrom3P = true
+				}
+				if dec.Cascaded && dec.Alias != "" {
+					requestedModel = dec.Alias
+				}
+				if dec.Note != "" {
+					cascadeNote = dec.Note
+				}
+				if dec.FallbackFrom3P {
+					noteSuffix := " (Nexum witness identity separation workers ∩ reviewers = ∅ remains strictly enforced)"
+					if cascadeNote == "" {
+						cascadeNote = fmt.Sprintf("3P quota exhausted -> automatic Google fallback %s (%s)%s", modelLabel, requestedModel, noteSuffix)
+					} else if !strings.Contains(cascadeNote, "workers ∩ reviewers") {
+						cascadeNote += noteSuffix
+					}
+				}
+			}
+		} else {
+			if IsLiteCascadeQuery(requestedModel) {
+				res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				if cNote != "" {
+					requestedModel = resolvedAlias
+					cascadeNote = cNote
+				}
+			} else {
+				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+				if rErr != nil {
+					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				}
+				modelEnum = res.Enum
+				modelLabel = res.Label
+				cascadeWarn = res.Warning
+			}
+		}
+	}
+	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && requestedModel != "" && modelEnum == "" {
+		if enum, label, _, _, ok := CanonicalModelSpec(requestedModel); ok {
+			modelEnum = enum
+			if modelLabel == "" {
+				modelLabel = label
+			}
+		}
+	}
+	modelFamily := inferModelFamily(modelLabel, modelEnum, requestedModel)
+	if transportMode == TransportExec {
+		modelFamily = "deterministic"
+	}
+	if bucketID == "" && transportMode != TransportExec && m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+		bucketID = m.bucketCtrl.BucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
+	}
+	modelRank := InferModelCostRank(modelLabel, modelEnum, requestedModel)
+	costTier := CostTierFromRank(modelRank)
+	if transportMode == TransportExec || effectiveQC == QuotaClassZeroToken {
+		modelRank = 1
+		costTier = "trivial"
+	}
+
+	resolvedPlacementPolicy := m.resolveEffectivePlacementPolicy(req.PlacementPolicy, swarmPlacementPolicy)
+	localUnderPressure := m.isLocalUnderPressure(modelFamily, bucketID, role, tracker)
+	explicitTransport := strings.ToLower(strings.TrimSpace(req.Transport))
+	explicitAutoPeer := strings.EqualFold(strings.TrimSpace(req.ComlinkPeer), "auto")
+	disp := m.getFederationDispatcher()
+	_, hasProfileSel := disp.(RemoteHostProfileSelector)
+	_, hasTaskProfileSel := disp.(RemoteHostTaskProfileSelector)
+	if disp != nil && !hasProfileSel && !hasTaskProfileSel &&
+		explicitTransport == "" && !explicitAutoPeer && transportMode == TransportAuto &&
+		resolvedPlacementPolicy == PlacementPolicyAutoResource && !spawnHeavyCompute && !localUnderPressure {
+		// Legacy pre-Mode-A dispatchers (AutoPeerSelector / RemoteHostPicker) offload
+		// unconditionally rather than checking auto_resource; keep idle non-heavy
+		// default spawns local unless explicit transport="auto" or policy/pressure triggers offload.
+		transportMode = TransportLocal
+		comlinkPeer = ""
+	} else if (transportMode == TransportComlink && isAutoPeer) || transportMode == TransportAuto {
+		policyForProfile := resolvedPlacementPolicy
+		if transportMode == TransportComlink {
+			policyForProfile = PlacementPolicyMeshOnly
+		}
+		taskKind := "llm_worker"
+		preferredRole := "worker"
+		if role == RoleVerifier {
+			taskKind = "verifier"
+			preferredRole = "verifier_farm"
+		} else if spawnHeavyCompute {
+			taskKind = "build_test"
+		}
+		routingBucketID := bucketID
+		if m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+			routingBucketID = m.bucketCtrl.CanonicalBucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
+		}
+		sel, selErr := m.selectSpawnHostForProfile(disp, RemoteHostProfileRequest{
+			SwarmID:            swarmID,
+			TaskName:           strings.TrimSpace(req.TaskName),
+			TaskKind:           taskKind,
+			HeavyCompute:       spawnHeavyCompute,
+			PlacementPolicy:    policyForProfile,
+			PreferredRole:      preferredRole,
+			ModelFamily:        modelFamily,
+			ModelBucket:        routingBucketID,
+			LocalUnderPressure: localUnderPressure,
+		}, explicitLightOverride)
+		if selErr != nil {
+			if transportMode == TransportComlink {
+				return nil, fmt.Errorf("comlink_peer is required or no verified v2 comlink peer is available for auto-routing when transport=comlink: %w", selErr)
+			}
+			if policyForProfile == PlacementPolicyMeshOnly {
+				return nil, fmt.Errorf("placement_policy=mesh_only failed closed for @%s: %w", name, selErr)
+			}
+			// Fail-closed fallback to local scheduling when transport="auto" finds 0 qualifying remote peers.
+			transportMode = TransportLocal
+			comlinkPeer = ""
+		} else if !sel.Local && strings.TrimSpace(sel.Peer) != "" {
+			transportMode = TransportComlink
+			comlinkPeer = strings.TrimSpace(sel.Peer)
+		} else if transportMode == TransportComlink {
+			return nil, errors.New("comlink_peer is required or no verified v2 comlink peer is available for auto-routing when transport=comlink")
+		} else if policyForProfile == PlacementPolicyMeshOnly {
+			return nil, fmt.Errorf("placement_policy=mesh_only failed closed for @%s: no eligible remote peers", name)
+		} else {
+			transportMode = TransportLocal
+			comlinkPeer = ""
+		}
+	}
+
+	var forkConvID string
+	var forkRootConvID string
+	var forkStep int32
+	if hoistedFork != nil {
+		if hoistedFork.workspaceMode == WorkspaceWorktree || wsMode == WorkspaceWorktree {
+			return nil, fmt.Errorf("fork_from %q (workspace=%s) cannot fork into different worktree workspace (workspace=%s)", req.ForkFrom, hoistedFork.workspaceMode, wsMode)
+		}
+		forkConvID = hoistedFork.convID
+		forkRootConvID = strings.TrimSpace(hoistedFork.rootConvID)
+		if forkRootConvID == "" {
+			forkRootConvID = forkConvID
+		}
+		forkStep = hoistedFork.stepIndex
+	} else if strings.TrimSpace(req.ForkFrom) != "" {
+		if transportMode == TransportComlink {
+			if comlinkForkMissing {
+				return nil, fmt.Errorf("fork_from member %q not found", req.ForkFrom)
+			}
+			forkConvID = comlinkForkConvID
+			forkRootConvID = comlinkForkRootID
+		} else {
+			ft, fErr := m.resolveForkTarget(ctx, ls, req.ForkFrom, wsMode, role)
+			if fErr != nil {
+				return nil, fErr
+			}
+			if ft != nil {
+				forkConvID = ft.convID
+				forkRootConvID = strings.TrimSpace(ft.rootConvID)
+				if forkRootConvID == "" {
+					forkRootConvID = forkConvID
+				}
+				forkStep = ft.stepIndex
+			}
+		}
+	}
+
+	maxRankCap := maxRankCapPre
+	blockedFork := false
+	if IsWorkerLikeRole(role) && (forkConvID != "" || forkRootConvID != "") {
+		ls.mu.RLock()
+		blockedFork = (forkConvID != "" && ls.isBlockedAncestorWitnessLocked(forkConvID, "")) ||
+			(forkRootConvID != "" && ls.isBlockedAncestorWitnessLocked(forkRootConvID, ""))
+		ls.mu.RUnlock()
+	}
+	if rawReqModel == "" && !fromAuto && maxRankCap > 0 && modelRank > maxRankCap {
+		modelRank = maxRankCap
+		costTier = CostTierFromRank(modelRank)
+	}
+	if err := checkModelRankCap(modelRank, maxRankCap); err != nil {
+		return nil, err
+	}
+	if blockedFork {
+		return nil, fmt.Errorf("cross-tree witness independence violation: cannot fork ancestor witness %q as %s", forkConvID, role)
+	}
+
+	// Atomically reserve 1 unique tree-member slot BEFORE worktree / StartCascade / RegisterRemoteMember.
+	// Deferred Release() rolls back pendingSlots on every error exit!
+	slotRes, slotErr := tracker.reserveTreeMemberSlots(1)
+	if slotErr != nil {
+		return nil, slotErr
+	}
+	defer slotRes.Release()
+
+	if wsMode == WorkspaceWorktree && len(baseWS) == 0 {
+		return nil, errors.New("workspace=worktree requires an active git workspace on the swarm")
+	}
+
+	_, pub, err := ls.vault.EnsureIdentity(name)
+	if err != nil {
+		return nil, fmt.Errorf("create identity for @%s: %w", name, err)
+	}
+	if IsWorkerLikeRole(role) && (depth > 0 || parentSwarmID != "") {
+		ls.mu.RLock()
+		blockedPub := ls.isBlockedAncestorWitnessLocked("", pub.ID())
+		ls.mu.RUnlock()
+		if blockedPub {
+			return nil, fmt.Errorf("cross-tree witness independence violation: public_id %s is an ancestor witness", pub.ID())
+		}
+	}
+
+	var convID string
+	var comlinkCallID string
+	if transportMode == TransportComlink {
+		convID = "comlink:" + swarmID + ":" + name
+		if disp := m.getFederationDispatcher(); disp != nil {
+			cid, rerr := disp.RegisterRemoteMember(ctx, swarmID, &MemberRecord{
+				Name:           name,
+				Role:           role,
+				ConversationID: convID,
+				PublicID:       pub.ID(),
+				Transport:      TransportComlink,
+				ComlinkPeer:    comlinkPeer,
+				ModelRequested: requestedModel,
+				ModelEnum:      modelEnum,
+				ModelLabel:     modelLabel,
+				ModelFamily:    modelFamily,
+				CostTier:       costTier,
+				Brief:          req.Brief,
+			})
+			if rerr != nil {
+				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly {
+					log.Printf("[swarm] transport=auto remote registration failed for @%s on peer %q (%v); falling back to local scheduling", name, comlinkPeer, rerr)
+					transportMode = TransportLocal
+					comlinkPeer = ""
+					comlinkCallID = ""
+					convID = ""
+					if hoistedFork == nil && strings.TrimSpace(req.ForkFrom) != "" {
+						ft, fErr := m.resolveForkTarget(ctx, ls, req.ForkFrom, wsMode, role)
+						if fErr != nil {
+							return nil, fErr
+						}
+						if ft != nil {
+							forkConvID = ft.convID
+							forkRootConvID = strings.TrimSpace(ft.rootConvID)
+							if forkRootConvID == "" {
+								forkRootConvID = forkConvID
+							}
+							forkStep = ft.stepIndex
+						}
+					}
+				} else {
+					return nil, fmt.Errorf("connect federated comlink peer %q for @%s: %w", comlinkPeer, name, rerr)
+				}
+			} else {
+				comlinkCallID = cid
+			}
+		}
+	}
+
+	// Remote Comlink workers unpack isolated detached worktrees on the remote peer via CodeSync,
+	// so skip creating an unused local git worktree (and branch) on the mother host.
+	workerWS := baseWS
+	var wtInfo *worktree.Info
+	if wsMode == WorkspaceWorktree && transportMode != TransportComlink {
+		var (
+			info *worktree.Info
+			err  error
+		)
+		if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
+			info, err = m.workspaceCoordinator().CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
+				ScopedPaths:        req.ScopedPaths,
+				IncludeDirtyPaths:  req.IncludeDirtyPaths,
+				AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
+			})
+		} else {
+			info, err = m.workspaceCoordinator().Create(ctx, baseWS[0], swarmID, name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		wtInfo = info
+		workerWS = []string{info.URI}
+	}
+
+	if transportMode == TransportExec {
+		convID = activeconv.ExecConvID(swarmID, name)
+	}
+	if transportMode != TransportComlink && transportMode != TransportExec {
+		if m.ls != nil {
+			convID, err = m.executionHost().StartCascade(ctx, lsclient.StartCascadeParams{
+				AgentName:      agentName,
+				RequestedModel: modelEnum,
+				WorkspaceURIs:  workerWS,
+				Tags:           []string{"nectere", "nexum-swarm:" + swarmID, "member:" + name},
+				ForkFromID:     forkConvID,
+				ForkStepIndex:  forkStep,
+				Title:          fmt.Sprintf("[Nectere @%s] %s", name, truncateText(swarmTitle, 42)),
+			})
+			if err != nil {
+				if lsclient.IsRateLimitErr(err) {
+					m.recordBucket429(bucketID, modelFamily)
+				}
+				if wtInfo != nil {
+					_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+				}
+				return nil, fmt.Errorf("start conversation for @%s: %w", name, err)
+			}
+		} else {
+			convID = "offline-" + swarmID + "-" + name
+		}
+	}
+	if IsWorkerLikeRole(role) {
+		ls.mu.RLock()
+		blockedConv := ls.isBlockedAncestorWitnessLocked(convID, pub.ID())
+		ls.mu.RUnlock()
+		if blockedConv {
+			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+				cancel()
+			}
+			if wtInfo != nil {
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			}
+			return nil, fmt.Errorf("cross-tree witness independence violation: conversation %q is an ancestor witness and cannot spawn as %s", convID, role)
+		}
+	}
+
+	now := time.Now().UTC()
+	initState := MemberStateWorking
+	waitingExplicit := false
+	kickoffDelivered := true
+	if shouldStartParked {
+		initState = MemberStateWaiting
+		waitingExplicit = true
+		kickoffDelivered = false
+	}
+	mergedCapTags := normalizeCapabilityTags(req.CapabilityTags)
+	if agentDesc != nil && len(agentDesc.CapabilityTags) > 0 {
+		mergedCapTags = normalizeCapabilityTags(append(slices.Clone(agentDesc.CapabilityTags), mergedCapTags...))
+	}
+	effectiveMemberAnnealMode := reqAnnealMode
+	if effectiveMemberAnnealMode == "" {
+		effectiveMemberAnnealMode = swarmAnnealMode
+	}
+	initialModel := ""
+	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken {
+		initialModel = nonEmpty(requestedModel, nonEmpty(modelEnum, modelLabel))
+	}
+	rec := &MemberRecord{
+		Name:             name,
+		Role:             role,
+		Agent:            agentName,
+		QuotaClass:       effectiveQC,
+		Permissions:      normPerms,
+		CapabilityTags:   mergedCapTags,
+		ConversationID:   convID,
+		ForkSourceConvID: forkConvID,
+		ForkRootConvID:   forkRootConvID,
+		PublicID:         pub.ID(),
+		ModelRequested:   requestedModel,
+		ModelEnum:        modelEnum,
+		ModelLabel:       modelLabel,
+		ModelFamily:      modelFamily,
+		CostTier:         costTier,
+		BucketID:         bucketID,
+		OriginalModel:    originalModel,
+		FallbackFrom3P:   fallbackFrom3P,
+		AllowSpillover:   req.AllowSpillover,
+		AnnealingMode:    effectiveMemberAnnealMode,
+		InitialModel:     initialModel,
+		ExplicitModelPin: explicitPin,
+		Transport:        transportMode,
+		ComlinkPeer:      comlinkPeer,
+		ComlinkCallID:    comlinkCallID,
+		PermissionPolicy: policy,
+		WorkspaceMode:    wsMode,
+		Worktree:         wtInfo,
+		State:            initState,
+		WakeMode:         WakeModeMentions,
+		WaitingExplicit:  waitingExplicit,
+		StartParked:      shouldStartParked,
+		KickoffDelivered: kickoffDelivered,
+		Brief:            req.Brief,
+		TaskPrefix:       sanitizeName(req.TaskPrefix),
+		Subscriptions:    defaultMemberSubscriptions(req.Subscriptions...),
+		CreatedAt:        now,
+		LastActiveAt:     now,
+	}
+
+	spawnPrefix := fmt.Sprintf("@%s (%s, model=%s, workspace=%s", name, role, nonEmpty(modelLabel, "agent default"), wsMode)
+	if transportMode == TransportComlink {
+		spawnPrefix += ", transport=comlink"
+	} else if transportMode == TransportExec {
+		spawnPrefix += ", transport=exec"
+	}
+	if shouldStartParked {
+		spawnPrefix += ", start_parked=true"
+	}
+	spawnText := truncateText(fmt.Sprintf("%s) -- %s", spawnPrefix, req.Brief), maxSpawnBoardTextLen)
+
+	if preCommitGate != nil {
+		select {
+		case <-preCommitGate:
+		case <-ctx.Done():
+			if wtInfo != nil {
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			}
+			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+				cancel()
+			}
+			return nil, ctx.Err()
+		}
+	}
+
+	var claimedNote string
+	var claimWakes []wakeRequest
+	workDir := ""
+	if len(workerWS) > 0 {
+		workDir = workerWS[0]
+	}
+	process, launchErr := m.prepareExecutable(ctx, swarmID, rec, agentDesc, workDir)
+	if launchErr != nil {
+		if wtInfo != nil {
+			_, _ = m.workspaceCoordinator().Remove(ctx, wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+		}
+		return nil, launchErr
+	}
+	var execReady bool
+	if process != nil {
+		defer func() {
+			if !execReady {
+				process.Stop()
+			}
+		}()
+	}
+	ls.mu.Lock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		st := ""
+		if ls.aggregate.Hydrated() {
+			st = ls.aggregate.Status()
+		}
+		ls.mu.Unlock()
+		if wtInfo != nil {
+			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+		}
+		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+			cancel()
+		}
+		return nil, fmt.Errorf("swarm %q is no longer active (status=%s)", ls.swarmID, st)
+	}
+	if existing, dup := ls.aggregate.LookupMember(name); ls.aggregate.EnrollmentReserved(name) || (dup && existing.State != MemberStateKilled) {
+		ls.mu.Unlock()
+		if wtInfo != nil {
+			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+		}
+		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+			cancel()
+		}
+		return nil, fmt.Errorf("member @%s already exists in swarm %s", name, ls.aggregate.SwarmID())
+	}
+	if transportMode == TransportExec {
+		// Issuer rotation changes authority immediately, so mint only after the
+		// final enrollment checks, while the same lock protects publication.
+		// This is local cryptography; no host or worktree I/O occurs under ls.mu.
+		var previousGeneration uint64
+		previous := ls.aggregate.Member(name)
+		if previous != nil {
+			previousGeneration = previous.ExecTokenGeneration
+		}
+		wsRoot := ""
+		if wtInfo != nil {
+			wsRoot = wtInfo.Path
+		} else if len(workerWS) > 0 {
+			wsRoot = strings.TrimPrefix(workerWS[0], "file://")
+		}
+		var ttl time.Duration
+		if req.ExecTokenTTLSeconds > 0 {
+			ttl = time.Duration(req.ExecTokenTTLSeconds) * time.Second
+		}
+		_, claims, mintErr := m.mintExecAuthForMember(swarmID, name, role, pub.ID(), convID, wsRoot, ttl, previousGeneration, previous != nil)
+		if mintErr != nil {
+			ls.mu.Unlock()
+			if wtInfo != nil {
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			}
+			return nil, fmt.Errorf("mint Style #3 exec auth token for @%s: %w", name, mintErr)
+		}
+		exp := time.Unix(claims.ExpiresAt, 0).UTC()
+		rec.ExecTokenID = claims.TokenID
+		rec.ExecTokenExpiresAt = &exp
+		rec.ExecTokenGeneration = claims.Generation
+	}
+	// Initialize read cursors to current BoardSeq right before emitting the spawn commitment card
+	// so late-spawned members skip stale prior entries on their first unread_only board read.
+	enrolled, enrollErr := ls.aggregate.EnrollMember(rec, now)
+	if enrollErr != nil {
+		ls.mu.Unlock()
+		return nil, enrollErr
+	}
+	rec = enrolled
+	entry, _ := m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindChat,
+		Action:   "member_spawned",
+		Author:   caller,
+		Mentions: []string{name},
+		TaskName: req.TaskName,
+		Text:     spawnText,
+		Meta: map[string]string{
+			"role":            role,
+			"public_id":       shortStr(pub.ID(), 16),
+			"conversation_id": convID,
+			"start_parked":    fmt.Sprintf("%t", shouldStartParked),
+		},
+	})
+	lastSeq := entry.Seq
+	if cascadeNote != "" || cascadeWarn != "" {
+		noteText := cascadeNote
+		if noteText == "" {
+			noteText = cascadeWarn
+		} else if cascadeWarn != "" && !strings.Contains(noteText, cascadeWarn) {
+			noteText = noteText + "; " + cascadeWarn
+		}
+		cascMeta := map[string]string{
+			"to_alias": requestedModel,
+			"to_model": modelLabel,
+			"to_enum":  modelEnum,
+		}
+		if bucketID != "" {
+			cascMeta["bucket_id"] = bucketID
+		}
+		if fallbackFrom3P {
+			cascMeta["fallback_from_3p"] = "true"
+			cascMeta["original_model"] = originalModel
+		}
+		if cascadeWarn != "" {
+			cascMeta["warning"] = cascadeWarn
+		}
+		cascEntry, _ := m.appendBoardLocked(ls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   "model_cascaded",
+			Author:   RoleCoordinator,
+			Mentions: []string{name},
+			TaskName: req.TaskName,
+			Text:     fmt.Sprintf("@%s %s", name, noteText),
+			Meta:     cascMeta,
+		})
+		lastSeq = cascEntry.Seq
+	}
+	if shouldStartParked {
+		if err := ls.aggregate.ParkEnrollmentCursors(lifecycle.ObserveEnrollment(rec), lastSeq); err != nil {
+			ls.mu.Unlock()
+			return nil, err
+		}
+	}
+	ls.dirtySet.MarkMeta()
+	ls.dirtySet.MarkMember(name)
+
+	if strings.TrimSpace(req.TaskName) != "" {
+		taskRec, wk, claimErr := m.claimTaskLocked(ls, caller, ClaimTaskRequest{
+			SwarmID:         swarmID,
+			CallerConvID:    req.CallerConvID,
+			TaskName:        req.TaskName,
+			Assignee:        name,
+			Witness:         req.Witness,
+			Witnesses:       req.Witnesses,
+			WitnessStrategy: req.WitnessStrategy,
+			WitnessCount:    req.WitnessCount,
+			SuppressWake:    true,
+		}, true, "", 0, false)
+		if wk != nil {
+			claimWakes = append(claimWakes, *wk)
+		}
+		if claimErr != nil {
+			claimedNote = fmt.Sprintf("\nNote: automatic claim of task %q deferred (%v).", req.TaskName, claimErr)
+		} else {
+			claimedNote = fmt.Sprintf("\nAssigned Nexum TaskLease: task=%q generation=%d protocol=%s (witness=@%s).\nTask Purpose: %s\nAcceptance Criteria: %s",
+				taskRec.Name, taskRec.Generation, shortStr(taskRec.ProtocolID, 12), strings.Join(taskRec.RequiredWitnesses, ",@"),
+				taskRec.Purpose, taskRec.AcceptanceCriteria)
+			if len(taskRec.OwnedPaths) > 0 {
+				claimedNote += fmt.Sprintf("\nOwned Paths (exclusive shared-filesystem lease): %s", strings.Join(taskRec.OwnedPaths, ", "))
+			}
+			if len(taskRec.ContextRefs) > 0 {
+				if curTask := ls.aggregate.Task(taskRec.Name); curTask != nil {
+					if ctxNote := ls.formatContextRefsSnippetLocked(curTask); ctxNote != "" {
+						claimedNote += "\n" + ctxNote
+					}
+				}
+			}
+		}
+	}
+	eff := ls.takePostUnlockEffectsLocked()
+	if !deferPersist {
+		_ = ls.flushDirtyLocked()
+	} else {
+		if ls.dirtySet.All || len(ls.dirtySet.Tasks) > 0 || len(ls.dirtySet.DeletedTasks) > 0 || len(ls.dirtySet.Accords) > 0 || len(ls.dirtySet.DeletedAccords) > 0 {
+			ls.taskMutationSeq.Add(1)
+		}
+		ls.refreshLightViewLocked()
+		ls.dirty.Store(true)
+	}
+	var execInitEnv activeconv.ExecAuthEnvelope
+	var hasExecEnv bool
+	if process != nil {
+		execInitEnv, hasExecEnv = m.ExecAuthEnvelope(swarmID, name)
+	}
+	coordinatorConvIDForExec := ls.aggregate.CoordinatorConvID()
+	cp := cloneMember(ls.aggregate.Member(name))
+	ls.mu.Unlock()
+	m.runPostUnlockEffects(eff)
+
+	slotRes.Commit(swarmID, convID)
+	if wtInfo != nil {
+		m.registerWorktreeWorkspace(swarmID, wtInfo)
+	}
+	if role == RoleVerifier && tracker != nil {
+		tracker.UpsertPoolVerifier(swarmID, poolVerifierInfo{
+			Name:             name,
+			ConvID:           convID,
+			ForkSourceConvID: forkConvID,
+			ForkRootConvID:   forkRootConvID,
+			PublicID:         pub.ID(),
+			ModelEnum:        modelEnum,
+			ModelLabel:       modelLabel,
+			ModelRequested:   requestedModel,
+			ModelFamily:      modelFamily,
+			CostTier:         costTier,
+			Transport:        transportMode,
+			ComlinkPeer:      comlinkPeer,
+			ComlinkCallID:    comlinkCallID,
+		})
+	}
+
+	m.addConvMembership(convID, ConvMembership{
+		SwarmID:        swarmID,
+		MemberName:     name,
+		Role:           role,
+		Depth:          depth,
+		ParentSwarmID:  parentSwarmID,
+		ParentTaskName: parentTaskName,
+	})
+	if err := m.maybeInitSwarmAuthorityCluster(swarmID); err != nil {
+		log.Printf("[swarm] SpawnMember authority cluster check (swarm=%s member=%s): %v", swarmID, name, err)
+	}
+	if !deferPersist {
+		m.syncActiveConvsIndex()
+		for _, wk := range claimWakes {
+			m.waker.ScheduleEvent(wk)
+		}
+	}
+
+	if transportMode != TransportComlink && transportMode != TransportExec && m.ls != nil && !shouldStartParked {
+		wsNote := "Shared workspace (inherit)."
+		if wtInfo != nil {
+			wsNote = fmt.Sprintf("Isolated git worktree at `%s` on branch `%s` (base `%s`). Commit your edits to this branch.",
+				wtInfo.Path, wtInfo.Branch, shortStr(wtInfo.BaseCommit, 10))
+		}
+		kickoffTpl := ""
+		if agentDesc != nil {
+			kickoffTpl = agentDesc.KickoffTemplate
+		}
+		kickoff := formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, entry.Seq, caller, req.Brief, kickoffTpl)
+		if sendErr := m.executionHost().Continue(ctx, lsclient.SendMessageParams{
+			CascadeID:       convID,
+			Prompt:          kickoff,
+			PlanModel:       modelEnum,
+			ClientMessageID: fmt.Sprintf("nectere-brief-%s-%s", swarmID, name),
+		}); sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
+			m.handleMemberRateLimit(swarmID, name, modelEnum)
+		}
+	}
+
+	if process != nil {
+		if hasExecEnv {
+			_, err = process.Exchange(ctx, execagents.IncomingMessage{Type: "init", ExecAuth: &execInitEnv}, "init_ack")
+		} else {
+			err = errors.New("member credential missing during executable startup")
+		}
+		if err != nil {
+			_, cleanupErr := m.killMemberEnrollment(ctx, swarmID, coordinatorConvIDForExec, name, false, cp.CreatedAt)
+			return nil, errors.Join(fmt.Errorf("initialize executable: %w", err), cleanupErr)
+		}
+		execReady = true
+	}
+	m.RecordMCPActivity(req.CallerConvID)
+	return cp, nil
+}

@@ -1,0 +1,271 @@
+package swarm
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/WillBeebe/nectere/internal/swarm/model"
+)
+
+// formatRoleKickoff builds a concise, role-specific kickoff prompt with exact MCP signatures
+// so spawned agents can call Nectere tools immediately without wasting turns reading schema files.
+func formatRoleKickoff(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote string, boardSeq uint64, caller, brief string) string {
+	return formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, boardSeq, caller, brief, "")
+}
+
+func formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote string, boardSeq uint64, caller, brief, kickoffTemplate string) string {
+	var rules string
+	switch role {
+	case RoleVerifier:
+		rules = `## Verifier Protocol Rules (Strictly Read-Only Independent Adversarial Witness)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Do NOT waste turns reading MCP ` + "`.json`" + ` schema files; use the exact tool signatures below directly.
+- Audit reported deliverables with ` + "`nex_artifact_read(task_name=\"...\")`" + ` (or batch ` + "`nex_artifact_read(task_names=[\"...\", \"...\"])`" + `) AND directly inspect primary target files on disk (` + "`read_file`" + `).
+- Adversarial Falsification Mandate: NEVER rubber-stamp. Actively hunt for (1) spec/goal completeness gaps or carved-out exceptions, (2) logic/math/parser/edge-case/concurrency bugs, and (3) contradictions between artifact claims and actual files on disk.
+- Record signed reviews via ` + "`nex_witness_review(task_name=\"...\", dissent=false|true, assessment=\"...\", park=true)`" + ` (or batch ` + "`nex_witness_review(reviews=[{\"task_name\":\"...\",\"dissent\":false,\"assessment\":\"...\"}], park=true)`" + ` for multiple pending tasks in ONE call). When approving, cite >=2 specific failure hypotheses you tested and falsified; if ANY blocking defect exists, set ` + "`dissent=true`" + ` with exact file/line citations and a 1-turn fix.
+- Cast Accord votes via ` + "`nex_accord_vote(gate_id=\"...\", option_id=\"...\", rationale=\"...\", park=true)`" + ` (optional ` + "`veto_option_id`" + ` / ` + "`veto_evidence_ids`" + `).
+- Coordinate succinctly on the board with ` + "`nex_board_post(text=\"...\", silent=true)`" + `; call ` + "`nex_board_read(unread_only=true, format=\"compact\")`" + ` only when extra context is needed.
+- Never edit repo files. When no pending reviews/ballots remain (if you did not pass ` + "`park: true`" + `), call ` + "`nex_wait(wake_mode=\"mentions\")`" + ` and end your turn.`
+	case RolePlanner:
+		rules = `## Planner Protocol Rules
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Do NOT waste turns reading MCP ` + "`.json`" + ` schema files.
+- Decompose work with ` + "`nex_task_create(tasks=[...])`" + `, spawn teammates with ` + "`nex_worker_spawn`" + `, and assign leases with ` + "`nex_task_claim`" + `. Witness selection belongs exclusively to @coordinator unless explicitly delegated.
+- Post concise 1-line coordination notes via ` + "`nex_board_post(text=\"...\", silent=true)`" + ` and call ` + "`nex_wait(wake_mode=\"mentions\")`" + ` when paused.`
+	case RoleBroker:
+		rules = `## Broker Protocol Rules (Attenuated Sub-Role)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Coordinate interface reservations, workspace path contention, and peer handoffs without mutating task witness lists or spawning unapproved members.
+- Share contracts/hazards via ` + "`nex_blackboard_put`" + ` and ` + "`nex_workspace`" + `, report leased tasks via ` + "`nex_work_report(..., park=true)`" + `, and park at zero tokens via ` + "`nex_wait(wake_mode=\"mentions\")`" + `.`
+	case RoleHealer:
+		rules = `## Healer Protocol Rules (Attenuated Liveness Recovery)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Do NOT waste turns reading MCP ` + "`.json`" + ` schema files.
+- Diagnose deadlocks, stalled witnesses (>90s), and review_pin livelocks using ` + "`nex_swarm_status`" + `, ` + "`nex_board_read`" + `, and ` + "`bin/nectere-liveness-detector`" + `.
+- Execute ONLY attenuated non-destructive recovery verbs on ` + "`nex_worker_manage`" + `:
+  - ` + "`nex_worker_manage(action=\"swap_stalled_witness\", task_name=\"...\", stalled_witness=\"...\", replacement_witness=\"...\", reason=\"...\")`" + ` (kernel-enforces >90s stall, cross-tree SoD, RequireStrictCrossFamily, and Ed25519 signed log).
+  - ` + "`nex_worker_manage(action=\"break_review_pin_livelock\", task_name=\"...\", reason=\"...\")`" + ` (drops contested review_pin and drains waiting_paths).
+- Never edit code, claim/resolve tasks, review deliverables, or kill members. Park cleanly via ` + "`nex_wait(swarm_id=\"all\", wake_mode=\"mentions\")`" + `.`
+	case RoleOperator:
+		rules = `## Operator Protocol Rules (Attenuated Sub-Role)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Execute operational pacing, merge-train, budget, or topology tasks strictly inside your leased scope without mutating task witness lists.
+- Report leased tasks via ` + "`nex_work_report(..., park=true)`" + ` and park via ` + "`nex_wait(wake_mode=\"mentions\")`" + `.`
+	case RoleAccordCompiler:
+		rules = `## Accord Compiler Protocol Rules (Attenuated Sub-Role)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Draft structured Accord proposals, option tables, and promotion specs for @coordinator approval without mutating task witness lists.
+- Report leased tasks via ` + "`nex_work_report(..., park=true)`" + ` and park via ` + "`nex_wait(wake_mode=\"mentions\")`" + `.`
+	case RoleActuator:
+		rules = `## Actuator Protocol Rules (Attenuated Sub-Role)
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Execute bounded build/test/sandbox verification workloads strictly inside your leased workspace and report verifiable evidence via ` + "`nex_work_report(..., park=true)`" + ` without mutating task witness lists.
+- Park via ` + "`nex_wait(wake_mode=\"mentions\")`" + ` when idle.`
+	default:
+		rules = `## Worker Protocol Rules
+- MCP server: ` + "`ServerName=\"nectere_nectere\"`" + `. Do NOT waste turns reading MCP ` + "`.json`" + ` schema files; use the exact tool signatures below directly.
+- Keep deliverables crisp and evidence-backed (target <=200 lines unless the brief requires more).
+- Post a 1-line check-in on the board (` + "`nex_board_post(text=\"...\", silent=true)`" + ` or ` + "`notify=[\"peer\"]`" + `) when coordinating shared interfaces or discoveries (never spam idle peers).
+- Submit your deliverable via ` + "`nex_work_report(task_name=\"...\", content=\"...\", summary=\"...\", outcome=\"completed\", park=true)`" + ` (or pass ` + "`claim_next_ready: true, park: true`" + ` to immediately steal the next ready task in the same turn) -- prose alone never completes a task.
+- Claim additional ready tasks via ` + "`nex_task_claim(next_ready=true)`" + ` if instructed; vote on open Accords via ` + "`nex_accord_vote(gate_id=\"...\", option_id=\"...\", rationale=\"...\", park=true)`" + `.
+- When finished or waiting on teammates (if you did not pass ` + "`park: true`" + `), call ` + "`nex_wait(wake_mode=\"mentions\")`" + ` and end your turn to park at 0 tokens.`
+	}
+
+	if tpl := strings.TrimSpace(kickoffTemplate); tpl != "" {
+		rules = rules + "\n\n## Agent Archetype Instructions\n" + tpl
+	}
+
+	return fmt.Sprintf(`You are **@%s** (role: %s) in Nexum Swarm %q (%s).
+Swarm Goal: %s
+Workspace: %s%s
+
+## Assignment Brief (Board #%d from @%s)
+%s
+
+%s`,
+		name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, boardSeq, caller, brief, rules)
+}
+
+// inferModelFamily classifies a member's model into "anthropic", "google", or "other"
+// for cross-family witness pooling (e.g., guaranteeing >=1 Anthropic + >=1 Google reviewer per task).
+func inferModelFamily(label, enum, requested string) string {
+	return model.InferModelFamily(label, enum, requested)
+}
+
+// resolveAutoModel applies task-tier and width-aware automatic model tiering when model=="auto":
+//   - verifiers: alternate opus-{low,medium,high} (Anthropic) and flash-next / pro-next (Google) for balanced dual-family coverage
+//   - workers/planners: favor call-metered Next models first (trivial->flash-lite, standard/untagged->flash-next,
+//     critical->pro-next, complex->flash-next if width>=6 else pro-next), spilling to Hydrogen/Neon with a ~10% lead buffer.
+func resolveAutoModel(role string, effectiveWorkerWidth, verifierSlot int, taskCostTier string) string {
+	return resolveAutoModelWithLatency(role, effectiveWorkerWidth, verifierSlot, 0, taskCostTier, nil)
+}
+
+// resolveAutoModelWithLatency extends resolveAutoModel with latency-weighted VerifierRatio:
+// when spawning >=3 auto verifiers and observed Anthropic EMA > 1.8x Google EMA, allocates
+// 2:1 Anthropic:Google instead of flat 1:1.
+func resolveAutoModelWithLatency(role string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, lt *LatencyTracker) string {
+	return resolveAutoModelWithQuotaClass(role, "", effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, lt)
+}
+
+// resolveAutoModelWithQuotaClass routes model selection by quota_class (with backward-compatible
+// role fallback) while preserving Flash Next standard routing orthogonally and honoring
+// zero_token executable agents without burning LLM model slots.
+func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, lt *LatencyTracker) string {
+	qc := EffectiveQuotaClass(quotaClass, role)
+	normTier := NormalizeCostTier(taskCostTier)
+	switch qc {
+	case QuotaClassZeroToken:
+		return ""
+	case QuotaClassVerifier:
+		opusAlias := "opus-high"
+		googleAlias := "flash-next"
+		switch normTier {
+		case CostTierTrivial, CostTierStandard:
+			opusAlias = "opus-low"
+			googleAlias = "flash-next"
+		case CostTierComplex:
+			opusAlias = "opus-medium"
+			googleAlias = "flash-next"
+		case CostTierCritical:
+			opusAlias = "opus-high"
+			googleAlias = "pro-next"
+		}
+		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
+			return googleAlias
+		}
+		if lt != nil && lt.PreferTwoToOneAnthropic(totalVerifiers) {
+			return opusAlias
+		}
+		if verifierSlot%2 == 0 {
+			return opusAlias
+		}
+		return googleAlias
+	}
+
+	effectiveTier := normTier
+	if effectiveTier == "" {
+		switch qc {
+		case QuotaClassTrivial:
+			effectiveTier = CostTierTrivial
+		case QuotaClassStandard:
+			effectiveTier = CostTierStandard
+		case QuotaClassComplex:
+			effectiveTier = CostTierComplex
+		case QuotaClassCritical:
+			effectiveTier = CostTierCritical
+		}
+	}
+
+	switch effectiveTier {
+	case CostTierTrivial:
+		return "flash-lite"
+	case CostTierStandard:
+		return "flash-next"
+	case CostTierCritical:
+		return "pro-next"
+	case CostTierComplex:
+		if effectiveWorkerWidth >= 6 {
+			return "flash-next"
+		}
+		return "pro-next"
+	default:
+		// Default untagged auto workers to flash-next regardless of swarm width.
+		return "flash-next"
+	}
+}
+
+// resolveAutoModelWithReadOnly routes untagged or trivial ReadOnly worker spawns to flash-lite
+// while keeping resolveAutoModelWithQuotaClass compatible for existing callers and tests.
+func resolveAutoModelWithReadOnly(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly bool, lt *LatencyTracker) string {
+	qc := EffectiveQuotaClass(quotaClass, role)
+	normTier := NormalizeCostTier(taskCostTier)
+	if taskReadOnly && (normTier == "" || normTier == CostTierTrivial) && qc != QuotaClassZeroToken && qc != QuotaClassVerifier {
+		return "flash-lite"
+	}
+	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, lt)
+}
+
+func resolveSwarmAnnealingConfig(autoSettle bool, rawMode string, autoDepthDecayPtr *bool, rawWTUCtx int, inheritMode string, hasInheritDepthDecay bool, inheritDepthDecay bool, inheritWTUCtx int) (mode string, autoDepthDecay bool, wtuCtx int, err error) {
+	trimmedMode := strings.TrimSpace(rawMode)
+	mode = NormalizeAnnealingMode(trimmedMode)
+	if trimmedMode != "" && mode == "" {
+		return "", false, 0, fmt.Errorf("invalid annealing_mode %q (want off, balanced, or aggressive)", rawMode)
+	}
+	if mode == "" {
+		if inheritMode != "" {
+			mode = NormalizeAnnealingMode(inheritMode)
+		} else if autoSettle {
+			mode = AnnealingModeBalanced
+		}
+	}
+	if autoDepthDecayPtr != nil {
+		autoDepthDecay = *autoDepthDecayPtr
+	} else if mode == AnnealingModeOff {
+		autoDepthDecay = false
+	} else if hasInheritDepthDecay {
+		autoDepthDecay = inheritDepthDecay
+	} else if mode != "" {
+		autoDepthDecay = true
+	}
+	wtuCtx = rawWTUCtx
+	if wtuCtx <= 0 {
+		if inheritWTUCtx > 0 {
+			wtuCtx = inheritWTUCtx
+		} else if mode == AnnealingModeAggressive {
+			wtuCtx = AggressiveWTUOffloadCtxTokens
+		} else if mode == AnnealingModeBalanced {
+			wtuCtx = DefaultWTUOffloadCtxTokens
+		}
+	}
+	return mode, autoDepthDecay, wtuCtx, nil
+}
+
+func clampAutoModelToMaxRank(requestedModel, role string, maxRank int) string {
+	if maxRank <= 0 || requestedModel == "" {
+		return requestedModel
+	}
+	if InferModelCostRank("", "", requestedModel) <= maxRank {
+		return requestedModel
+	}
+	if role == RoleVerifier || strings.EqualFold(inferModelFamily("", "", requestedModel), "anthropic") {
+		if strings.EqualFold(inferModelFamily("", "", requestedModel), "anthropic") {
+			switch maxRank {
+			case 1:
+				return "flash-lite"
+			case 2:
+				return "opus-low"
+			case 3:
+				return "opus-medium"
+			default:
+				return requestedModel
+			}
+		}
+	}
+	switch maxRank {
+	case 1:
+		return "flash-lite"
+	case 2:
+		return "flash-next"
+	case 3:
+		return "hydrogen-high"
+	default:
+		return requestedModel
+	}
+}
+
+func (m *Manager) buildStartParkedKickoffPrefix(swarmID, memberName string) string {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || m.lockHydrated(ls) != nil {
+		return ""
+	}
+	defer ls.mu.Unlock()
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || !mem.StartParked || mem.KickoffDelivered {
+		return ""
+	}
+	wsNote := "Shared workspace (inherit)."
+	if mem.Worktree != nil {
+		wsNote = fmt.Sprintf("Isolated git worktree at `%s` on branch `%s` (base `%s`). Commit your edits to this branch.",
+			mem.Worktree.Path, mem.Worktree.Branch, shortStr(mem.Worktree.BaseCommit, 10))
+	}
+	kickoffTpl := ""
+	if reg := m.AgentRegistry(); reg != nil && mem.Agent != "" {
+		if d, ok := reg.Get(mem.Agent); ok {
+			kickoffTpl = d.KickoffTemplate
+		}
+	}
+	return formatRoleKickoffWithTemplate(mem.Name, mem.Role, ls.aggregate.Title(), ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), wsNote, "", mem.LastReadSeq, RoleCoordinator, mem.Brief, kickoffTpl)
+}
