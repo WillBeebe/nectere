@@ -3,27 +3,12 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
-func sanitizeName(s string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(s) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if len(out) > 60 {
-		out = out[:60]
-	}
-	return out
-}
+func sanitizeName(s string) string { return model.SanitizeName(s) }
 
 func shortStr(s string, n int) string {
 	if len(s) > n {

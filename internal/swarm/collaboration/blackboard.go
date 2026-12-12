@@ -111,20 +111,24 @@ type BlackboardStore struct {
 }
 
 func NewBlackboardStore(swarmID string, persistence BlackboardPersistence) (*BlackboardStore, error) {
-	s := &BlackboardStore{swarmID: strings.TrimSpace(swarmID), persistence: persistence, byID: make(map[string]int)}
+	s := &BlackboardStore{swarmID: strings.TrimSpace(swarmID), persistence: persistence}
 	if persistence != nil {
 		loaded, err := persistence.LoadBlackboard(s.swarmID)
 		if err != nil {
 			return nil, fmt.Errorf("load blackboard for %q: %w", s.swarmID, err)
 		}
-		s.entries = make([]BlackboardEntry, len(loaded))
-		for i, e := range loaded {
-			cp := CloneBlackboardEntry(e)
-			s.entries[i] = cp
-			if cp.ID != "" {
-				s.byID[cp.ID] = i
+		s.entries = loaded
+		if len(loaded) > 0 {
+			s.byID = make(map[string]int, len(loaded))
+			for i := range loaded {
+				if loaded[i].ID != "" {
+					s.byID[loaded[i].ID] = i
+				}
 			}
 		}
+	}
+	if s.byID == nil {
+		s.byID = make(map[string]int)
 	}
 	return s, nil
 }

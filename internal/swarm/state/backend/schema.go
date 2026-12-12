@@ -16,6 +16,8 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+const SQLStateSchemaUserVersion = 2
+
 var sqlStateDDLTemplates = []string{
 	`CREATE TABLE IF NOT EXISTS swarm_meta (swarm_id TEXT PRIMARY KEY, status TEXT NOT NULL, board_seq {INT} NOT NULL, updated_at TEXT NOT NULL, meta_json {BLOB} NOT NULL);`,
 	`CREATE TABLE IF NOT EXISTS swarm_members (swarm_id TEXT NOT NULL, name TEXT NOT NULL, conv_id TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, last_read_seq {INT} NOT NULL, last_seen_seq {INT} NOT NULL, fork_source_conv_id TEXT NOT NULL DEFAULT '', fork_root_conv_id TEXT NOT NULL DEFAULT '', member_json {BLOB} NOT NULL, PRIMARY KEY (swarm_id, name));`,
@@ -77,6 +79,13 @@ func InitStateSchemaForDialect(ctx context.Context, writeDB *sql.DB, dialect nex
 	var rep *strings.Replacer
 	switch dialect {
 	case nex.SQLDialectSQLite:
+		var userVer int
+		if err := writeDB.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVer); err == nil && userVer >= SQLStateSchemaUserVersion {
+			if c := getOrCreateDBSchemaCache(writeDB); c != nil {
+				c.markInitialized()
+			}
+			return nil
+		}
 		rep = strings.NewReplacer("{INT}", "INTEGER", "{BLOB}", "BLOB")
 	case nex.SQLDialectPostgres:
 		rep = strings.NewReplacer("{INT}", "BIGINT", "{BLOB}", "BYTEA")
@@ -115,6 +124,7 @@ func InitStateSchemaForDialect(ctx context.Context, writeDB *sql.DB, dialect nex
 			return fmt.Errorf("check blackboard backfill: %w", err)
 		}
 		if hasEntries == 0 || hasFiles != 0 {
+			_, _ = tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d;`, SQLStateSchemaUserVersion))
 			return nil
 		}
 		type bbBackfill struct {
@@ -143,6 +153,7 @@ func InitStateSchemaForDialect(ctx context.Context, writeDB *sql.DB, dialect nex
 				return err
 			}
 		}
+		_, _ = tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d;`, SQLStateSchemaUserVersion))
 		return nil
 	}); err != nil {
 		return err
@@ -235,7 +246,38 @@ func cachedSchemaLookup[V any](lease *SwarmDBLease, db *sql.DB, get func(*sqlHan
 	return v, err
 }
 
+func probeSQLiteUserVersionCache(ctx context.Context, lease *SwarmDBLease, db *sql.DB, tx *sql.Tx) {
+	if lease != nil && lease.Dialect() != nex.SQLDialectSQLite {
+		return
+	}
+	cache := schemaCacheForLease(lease, db)
+	if cache == nil {
+		return
+	}
+	cache.mu.RLock()
+	checked := cache.userVersionChecked
+	cache.mu.RUnlock()
+	if checked {
+		return
+	}
+	var rq sqlRowQuerier = db
+	if tx != nil {
+		rq = tx
+	}
+	if rq == nil {
+		return
+	}
+	var ver int
+	if err := rq.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&ver); err == nil && ver >= SQLStateSchemaUserVersion {
+		cache.markInitialized()
+	}
+	cache.mu.Lock()
+	cache.userVersionChecked = true
+	cache.mu.Unlock()
+}
+
 func CachedTableExists(ctx context.Context, lease *SwarmDBLease, db *sql.DB, tx *sql.Tx, table string) (bool, error) {
+	probeSQLiteUserVersionCache(ctx, lease, db, tx)
 	return cachedSchemaLookup(lease, db,
 		func(c *sqlHandleSchemaCache) (bool, bool) { return c.tableExists[table], c.tableExists[table] },
 		func(c *sqlHandleSchemaCache, _ bool) { c.tableExists[table] = true },
@@ -260,6 +302,7 @@ func CachedTableExists(ctx context.Context, lease *SwarmDBLease, db *sql.DB, tx 
 }
 
 func CachedTableColumns(ctx context.Context, lease *SwarmDBLease, db *sql.DB, tx *sql.Tx, table string) (map[string]bool, error) {
+	probeSQLiteUserVersionCache(ctx, lease, db, tx)
 	return cachedSchemaLookup(lease, db,
 		func(c *sqlHandleSchemaCache) (map[string]bool, bool) {
 			cols := c.tableCols[table]

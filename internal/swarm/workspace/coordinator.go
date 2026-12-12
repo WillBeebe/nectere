@@ -3,9 +3,11 @@ package workspace
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"time"
+
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/worktree"
-	"time"
 )
 
 // SwarmView is a detached snapshot. Readers must not return live aggregate state.
@@ -100,6 +102,22 @@ func (c *Coordinator) SwarmTitle(id string) string {
 func (c *Coordinator) TouchMemberActivity(swarmID, memberName, convID string, now time.Time) {
 	if c != nil {
 		c.wsBus.touchMemberActivityAtomic(swarmID, memberName, convID, now)
+	}
+}
+func (c *Coordinator) LoadMemberActivityNano(key any) int64 {
+	if c == nil || c.wsBus == nil || key == nil {
+		return 0
+	}
+	if raw, ok := c.wsBus.memberActivity.Load(key); ok {
+		if ptr, ok := raw.(*atomic.Int64); ok && ptr != nil {
+			return ptr.Load()
+		}
+	}
+	return 0
+}
+func (c *Coordinator) DeleteMemberActivityKey(key any) {
+	if c != nil && c.wsBus != nil && key != nil {
+		c.wsBus.memberActivity.Delete(key)
 	}
 }
 func (c *Coordinator) readSwarm(id string) (*SwarmView, error) {

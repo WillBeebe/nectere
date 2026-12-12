@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
@@ -99,4 +100,75 @@ func (a *Aggregate) ActiveMemberTaskGeneration(memberName, taskName string) uint
 		}
 	}
 	return generation
+}
+
+// IsReworkTaskForMember reports whether taskName or any active/reported/reviewed task
+// assigned to memberName is a gen>=2 rework task (or rejected gen>=1 rework candidate).
+func (a *Aggregate) IsReworkTaskForMember(memberName, taskName string) bool {
+	if a == nil {
+		return false
+	}
+	checkTask := func(t *model.TaskRecord) bool {
+		if t == nil {
+			return false
+		}
+		if t.Generation >= 2 {
+			return true
+		}
+		return t.Status == model.TaskStatusRejected && t.Generation >= 1
+	}
+	if tn := model.SanitizeName(taskName); tn != "" {
+		if checkTask(a.tasks[tn]) {
+			return true
+		}
+	}
+	if raw := strings.TrimSpace(taskName); raw != "" {
+		if checkTask(a.tasks[raw]) {
+			return true
+		}
+	}
+	for _, tn := range a.taskOrder {
+		t := a.tasks[tn]
+		if t == nil || t.Assignee != memberName {
+			continue
+		}
+		switch t.Status {
+		case model.TaskStatusActive, model.TaskStatusReported, model.TaskStatusReviewed:
+			if t.Generation >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MemberPriorTaskWasReadOnly reports whether memberName's most recently leased task was read_only.
+func (a *Aggregate) MemberPriorTaskWasReadOnly(memberName string) bool {
+	if a == nil {
+		return false
+	}
+	mem := a.members[memberName]
+	if mem == nil {
+		return false
+	}
+	if mem.HasLeasedTask {
+		return mem.LastTaskReadOnly
+	}
+	var latest *model.TaskRecord
+	var latestTS time.Time
+	for _, tn := range a.taskOrder {
+		t := a.tasks[tn]
+		if t == nil || t.Assignee != mem.Name {
+			continue
+		}
+		ts := t.UpdatedAt
+		if t.ClaimedAt != nil && t.ClaimedAt.After(ts) {
+			ts = *t.ClaimedAt
+		}
+		if latest == nil || ts.After(latestTS) {
+			latest = t
+			latestTS = ts
+		}
+	}
+	return latest != nil && latest.ReadOnly
 }

@@ -149,5 +149,5 @@ func Truncate(s string, limit int) string {
 	for limit > 0 && !utf8.RuneStart(s[limit]) {
 		limit--
 	}
-	return s[:limit]
+	return strings.TrimSpace(s[:limit])
 }

@@ -32,6 +32,8 @@ func (a *Aggregate) RecordClaimActivity(expected EnrollmentObservation, taskName
 	}
 	a.setOwnedMemberState(member, model.MemberStateWorking, now)
 	member.WaitingExplicit = false
+	member.HasLeasedTask = true
+	member.LastTaskReadOnly = task.ReadOnly
 	member.LastActiveAt = now
 	return model.CloneMember(member), nil
 }

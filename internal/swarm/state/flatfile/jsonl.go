@@ -2,13 +2,13 @@ package flatfile
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -27,12 +27,12 @@ func readJSONLLines[T any](path string, maxTokenBytes int, skipInvalid bool, clo
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), maxTokenBytes)
 	for lineNum := 1; sc.Scan(); lineNum++ {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var item T
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
+		if err := json.Unmarshal(line, &item); err != nil {
 			if skipInvalid {
 				continue
 			}
@@ -83,7 +83,7 @@ func (p *JSONLBlackboardPersistence) LoadBlackboard(_ string) ([]model.Blackboar
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out, err := readJSONLLines(p.path, 16*1024*1024, false, model.CloneBlackboardEntry)
+	out, err := readJSONLLines[model.BlackboardEntry](p.path, 16*1024*1024, false, nil)
 	if err != nil {
 		return nil, fmt.Errorf("load blackboard jsonl: %w", err)
 	}

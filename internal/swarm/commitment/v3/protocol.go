@@ -613,6 +613,7 @@ func BuildV3SingleStageReviewSpec(
 	sodMgr *V3CausalSoDManager,
 ) (nex.ProtocolSpecV3, error) {
 	qCopy := quorum
+	purpose = strings.TrimSpace(purpose)
 	spec := nex.ProtocolSpecV3{
 		Version:      nex.ProtocolVersionV3,
 		ProtocolID:   protocolID,

@@ -61,3 +61,18 @@ func (reg *LocalAuthorityShares) Wipe(swarmID, gateID string) {
 	}
 	delete(reg.gateKeys, gKey)
 }
+
+func (reg *LocalAuthorityShares) WipeAll() {
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for _, cust := range reg.byKey {
+		if cust != nil {
+			cust.Wipe()
+		}
+	}
+	reg.byKey = nil
+	reg.gateKeys = nil
+}

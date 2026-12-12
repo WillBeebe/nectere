@@ -453,7 +453,11 @@ func (s *Store) buildBoardWhereSQL(q state.BoardPageQuery) (string, []any) {
 }
 
 func (s *Store) DigestBoardWithLease(lease *backend.SwarmDBLease, q state.BoardPageQuery) (state.BoardDigestCounts, error) {
-	out := state.BoardDigestCounts{ByKind: make(map[string]int), ByAction: make(map[string]int)}
+	out := state.BoardDigestCounts{
+		ByKind:       make(map[string]int),
+		ByAction:     make(map[string]int),
+		ByKindAction: make(map[string]int),
+	}
 	err := s.withReadTable(lease, "DigestBoard", "board_entries", func(ctx context.Context, db *sql.DB) error {
 		whereSQL, args := s.buildBoardWhereSQL(q)
 		return backend.IterRows(ctx, db, "SELECT kind, action, COUNT(*), COALESCE(MAX(seq), 0) FROM board_entries WHERE "+whereSQL+" GROUP BY kind, action", args, func(rows *sql.Rows) error {
@@ -470,9 +474,32 @@ func (s *Store) DigestBoardWithLease(lease *backend.SwarmDBLease, q state.BoardP
 			if action != "" {
 				out.ByAction[action] += cnt
 			}
+			actKey := kind
+			if action != "" {
+				actKey += "/" + action
+			}
+			out.ByKindAction[actKey] += cnt
 			out.LatestSeq = max(out.LatestSeq, uint64(max(int64(0), maxSeq)))
 			return nil
 		})
+	})
+	return out, err
+}
+
+func (s *Store) QueryBoardMentionsWithLease(lease *backend.SwarmDBLease, q state.BoardPageQuery, memberName string) ([]model.BoardEntry, error) {
+	var out []model.BoardEntry
+	if memberName == "" {
+		return nil, nil
+	}
+	err := s.withReadTable(lease, "QueryBoardMentions", "board_entries", func(ctx context.Context, db *sql.DB) error {
+		whereSQL, args := s.buildBoardWhereSQL(q)
+		quotedMember := `"` + memberName + `"`
+		query := "SELECT entry_json FROM board_entries WHERE " + whereSQL +
+			` AND author != ? AND (instr(CAST(entry_json AS TEXT), ?) > 0 OR instr(CAST(entry_json AS TEXT), '"all"') > 0) ORDER BY seq ASC`
+		args = append(args, memberName, quotedMember)
+		var qErr error
+		out, qErr = queryJSONList[model.BoardEntry](ctx, db, query, args, "board_entries", nil)
+		return qErr
 	})
 	return out, err
 }
@@ -514,7 +541,7 @@ func (s *Store) LoadBlackboard(swarmID string) ([]model.BlackboardEntry, error) 
 	return withSwarmLease(s, swarmID, func(sid string, lease *backend.SwarmDBLease) ([]model.BlackboardEntry, error) {
 		var out []model.BlackboardEntry
 		err := s.withReadTable(lease, "LoadBlackboard", "blackboard_entries", func(ctx context.Context, db *sql.DB) (err error) {
-			out, err = queryJSONList(ctx, db, `SELECT entry_json FROM blackboard_entries WHERE swarm_id = ? ORDER BY seq ASC`, []any{sid}, "blackboard_entries", model.CloneBlackboardEntry)
+			out, err = queryJSONList[model.BlackboardEntry](ctx, db, `SELECT entry_json FROM blackboard_entries WHERE swarm_id = ? ORDER BY seq ASC`, []any{sid}, "blackboard_entries", nil)
 			return err
 		})
 		return out, err
@@ -581,7 +608,7 @@ func (s *Store) QueryBlackboard(swarmID string, q model.BlackboardQuery) ([]mode
 			if q.Limit > 0 && (filePrefix == "" || hasFilesTable) {
 				query, args = query+" LIMIT ?", append(args, q.Limit)
 			}
-			out, err = queryJSONList(ctx, db, query, args, "blackboard_entries", model.CloneBlackboardEntry)
+			out, err = queryJSONList[model.BlackboardEntry](ctx, db, query, args, "blackboard_entries", nil)
 			return err
 		})
 		if err == nil && filePrefix != "" && !hasFilesTable {

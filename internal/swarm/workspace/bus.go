@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"container/list"
 	"context"
@@ -51,7 +52,7 @@ const (
 	minSoloSessionTTL       = 60 * time.Second
 	maxSoloSessionTTL       = 3600 * time.Second
 	defaultRecentTouchTTL   = 2 * time.Hour
-	maxRecentTouchesPerRoom = 4096
+	maxRecentTouchesPerRoom = 512
 
 	overlapNoticeCooldown     = 60 * time.Second
 	repoIdentityCacheTTL      = 15 * time.Second
@@ -66,9 +67,9 @@ const (
 	repoIdentityTimeout       = 2 * time.Second
 	workspaceSeenMaxAge       = 24 * time.Hour
 
-	workspaceLogMaxEvents   = 4000
-	workspaceLogCompactKeep = 2000
-	workspaceLogMaxBytes    = 4 << 20
+	workspaceLogMaxEvents   = 1000
+	workspaceLogCompactKeep = 500
+	workspaceLogMaxBytes    = 1 << 20
 
 	maxWorkspaceHookLeaseLines   = 12
 	maxWorkspaceHookEventLines   = 6
@@ -724,7 +725,7 @@ func (wb *workspaceBus) putSeenCachedLocked(convID string, seen activeconv.Works
 
 func (wb *workspaceBus) invalidateSnapshotCachesLocked(wsKey string) {
 	maps.DeleteFunc(wb.statusCache.entries, func(k string, _ swrEntry[*WorkspaceStatusReport]) bool { return strings.HasPrefix(k, wsKey+"|") })
-	clear(wb.listCache.entries)
+	wb.listCache.entries = clearOrShrinkMap(wb.listCache.entries)
 	wb.stateEpoch.Add(1)
 }
 
@@ -959,7 +960,7 @@ func (wb *workspaceBus) hydrateRoom(wsKey string) *workspaceRoom {
 					sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 					for sc.Scan() {
 						var ev WorkspaceEvent
-						if line := strings.TrimSpace(sc.Text()); line != "" && json.Unmarshal([]byte(line), &ev) == nil {
+						if line := bytes.TrimSpace(sc.Bytes()); len(line) > 0 && json.Unmarshal(line, &ev) == nil {
 							busSeq = max(busSeq, ev.Seq)
 							lastHash = cmp.Or(ev.EntrySHA256, lastHash)
 							if ev.OriginMsgID != "" {
@@ -1282,7 +1283,7 @@ func flushSoftClaimsToTouchesLocked(r *workspaceRoom, s *WorkspaceSoloSession, n
 		for p, c := range s.SoftClaims {
 			record(p, c)
 		}
-		clear(s.SoftClaims)
+		s.SoftClaims = clearOrShrinkMap(s.SoftClaims)
 		return
 	}
 	for _, p := range only {
@@ -1375,6 +1376,13 @@ func (wb *workspaceBus) reapExpiredWithWindow(now time.Time, wakeWindow time.Dur
 			changedWS = append(changedWS, wk)
 		}
 	}
+	memberCutoff := now.Add(-workspaceSeenMaxAge).UnixNano()
+	wb.memberActivity.Range(func(k, v any) bool {
+		if ts, ok := v.(*atomic.Int64); ok && ts != nil && ts.Load() < memberCutoff {
+			wb.memberActivity.Delete(k)
+		}
+		return true
+	})
 	return changedWS
 }
 
@@ -4201,7 +4209,7 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 			}
 			m.wsBus.mu.Lock()
 			if len(m.wsBus.hookSummaryCache) >= maxWorkspaceHookSummaryCache {
-				clear(m.wsBus.hookSummaryCache)
+				m.wsBus.hookSummaryCache = clearOrShrinkMap(m.wsBus.hookSummaryCache)
 			}
 			if m.wsBus.stateEpoch.Load() == busEpoch && m.pathIndex.Epoch() == curTrieEpoch {
 				m.wsBus.hookSummaryCache[summaryKey] = workspaceHookSummaryEntry{leaseBodyLines: slices.Clone(bodyLines), peerCount: peerCount, busEpoch: busEpoch, trieEpoch: curTrieEpoch, minExpiryNano: snap.minExpiryNano}
@@ -4267,9 +4275,9 @@ func (wb *workspaceBus) storeHookLeaseBaseline(convID, wk string, relMap map[str
 		wb.hookRoomStates = make(map[hookLeaseKey]hookRoomState)
 	}
 	if len(wb.hookLeaseSnapshots) >= maxWorkspaceSeenCache {
-		clear(wb.hookLeaseSnapshots)
-		clear(wb.hookLeaseSeen)
-		clear(wb.hookRoomStates)
+		wb.hookLeaseSnapshots = clearOrShrinkMap(wb.hookLeaseSnapshots)
+		wb.hookLeaseSeen = clearOrShrinkMap(wb.hookLeaseSeen)
+		wb.hookRoomStates = clearOrShrinkMap(wb.hookRoomStates)
 	}
 	wb.hookLeaseSnapshots[k] = maps.Clone(relMap)
 	wb.hookLeaseSeen[k] = true

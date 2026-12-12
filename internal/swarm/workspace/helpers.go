@@ -67,7 +67,7 @@ func truncateText(s string, maxLen int) string {
 	if maxLen <= 0 || len(s) <= maxLen {
 		return s
 	}
-	return utf8Prefix(s, maxLen)
+	return strings.TrimSpace(utf8Prefix(s, maxLen))
 }
 
 func utf8Prefix(s string, maxBytes int) string {
