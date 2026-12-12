@@ -48,7 +48,7 @@ func TestRunLedger_HandoffsAndAccordGate(t *testing.T) {
 	nlReq(t, err == nil, "VerifyUpstreamInput: %v", err)
 
 	dep1 := pinnedDep("swarm_research", fin1)
-	for _, id := range []string{"hydrogen_review", "opus_review"} {
+	for _, id := range []string{"gemini_review", "opus_review"} {
 		rev, err := ledger.RegisterAndClaimTask(id, id, "Emit vote", dep1, nil, 0)
 		nlReq(t, err == nil, "claim %s: %v", id, err)
 		_, err = ledger.CompleteAttempt(rev, nex.TaskAccepted, "ACCORD_VOTE: approve\nVerified.", "Passed", []nex.NamedArtifact{in1})
@@ -56,10 +56,10 @@ func TestRunLedger_HandoffsAndAccordGate(t *testing.T) {
 	}
 
 	gateRes, err := ledger.ResolveAccordGate(schema.GateSpec{
-		ID: "review_accord", Purpose: "Cross-family sign-off", Voters: []string{"hydrogen_review", "opus_review"},
+		ID: "review_accord", Purpose: "Cross-family sign-off", Voters: []string{"gemini_review", "opus_review"},
 		Options: []string{"approve", "revise"}, AllowVeto: true, Quorum: 2,
 	}, []AccordVote{
-		{VoterNodeID: "hydrogen_review", OptionID: "approve", Rationale: "Evidence verified"},
+		{VoterNodeID: "gemini_review", OptionID: "approve", Rationale: "Evidence verified"},
 		{VoterNodeID: "opus_review", OptionID: "approve", Rationale: "No critical gaps"},
 	})
 	nlReq(t, err == nil && gateRes.Phase == nex.AccordPhaseDecided && gateRes.WinningOptionID == "approve", "gateRes=%+v err=%v", gateRes, err)
