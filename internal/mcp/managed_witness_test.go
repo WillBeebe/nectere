@@ -126,24 +126,7 @@ func (d *packagedDaemon) call(t *testing.T, actor, tool string, args map[string]
 func TestPackagedWitnessReview(t *testing.T) {
 	root := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
 	if root == "" {
-		root = t.TempDir()
-		dest := filepath.Join(root, "agents", "zero-token-gate-witness")
-		if err := os.MkdirAll(dest, 0755); err != nil {
-			t.Fatal(err)
-		}
-		manifest, err := os.ReadFile("../../agents/zero-token-gate-witness/agent.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(filepath.Join(dest, "agent.json"), manifest, 0644); err != nil {
-			t.Fatal(err)
-		}
-		for name, dest := range map[string]string{"dag-runner": "sidecars/dag_runner/dag-runner", "nectere-gate-witness": "bin/nectere-gate-witness"} {
-			cmd := exec.Command("go", "build", "-o", filepath.Join(root, dest), "../../cmd/"+name)
-			if data, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("build %s: %v %s", name, err, data)
-			}
-		}
+		root = isolatedWitnessPlugin(t)
 	}
 	dir := t.TempDir()
 	if os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT") != "" {
@@ -331,9 +314,9 @@ func isolatedWitnessPlugin(t *testing.T) string {
 	root := t.TempDir()
 	source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
 	for relative, command := range map[string]string{
-		"agents/zero-token-gate-witness/agent.json": "",
-		"sidecars/dag_runner/dag-runner":            "dag-runner",
-		"bin/nectere-gate-witness":                  "nectere-gate-witness",
+		"sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json": "",
+		"sidecars/dag_runner/dag-runner":                                           "dag-runner",
+		"bin/nectere-gate-witness":                                                 "nectere-gate-witness",
 	} {
 		dest := filepath.Join(root, relative)
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
@@ -351,7 +334,7 @@ func isolatedWitnessPlugin(t *testing.T) string {
 		}
 		from := filepath.Join(source, relative)
 		if source == "" {
-			from = filepath.Join("../..", relative)
+			from = filepath.Join("../..", "agents", "zero-token-gate-witness", "agent.json")
 		}
 		data, err := os.ReadFile(from)
 		if err != nil {
