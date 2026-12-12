@@ -736,11 +736,8 @@ type OverlayWorktreeResult struct {
 	ReleaseBase func()
 }
 
-// ProvisionOverlayGitWorktree runs the 4-step zero-checkout overlay dance:
-//  1. Ensure immutable RO base lowerdir for (RepoFP, CommitSHA) via single-flight BaseCache
-//  2. Register private gitdir via `git worktree add --no-checkout` into mergedDir
-//  3. Move mergedDir/.git -> upperDir/.git, write .nectere-overlay.json, mount fuse-overlayfs on mergedDir
-//  4. Hydrate private .git/index via `git read-tree HEAD` (zero working-tree copy-up)
+// ProvisionOverlayGitWorktree registers a linked worktree in its writable upper
+// layer, mounts the shared base, and initializes the private index without a checkout.
 func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktreeRequest) (*OverlayWorktreeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -758,15 +755,13 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 	if !probe.Supported {
 		return nil, fmt.Errorf("%w: %s", ErrOverlayUnsupported, probe.Reason)
 	}
+	return provisionOverlayGitWorktree(ctx, req, MountOverlay)
+}
 
+func provisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktreeRequest, mount func(context.Context, OverlayMountSpec) error) (*OverlayWorktreeResult, error) {
 	flags := req.GitFlags
 	if len(flags) == 0 {
 		flags = UntrustedGitFlags
-	}
-
-	lowerDir, releaseBase, err := req.BaseCache.EnsureBase(ctx, req.BaseRepoDir, req.RepoFP, req.CommitSHA, flags, req.AllowSymlinks)
-	if err != nil {
-		return nil, err
 	}
 
 	slotDir := filepath.Clean(req.SlotDir)
@@ -777,6 +772,21 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 		mergedDir = filepath.Join(slotDir, "merged")
 	} else {
 		mergedDir = filepath.Clean(mergedDir)
+	}
+
+	// Git checks that the upper layer is empty. Check the separate mountpoint
+	// as well, before taking ownership of any existing contents.
+	entries, err := os.ReadDir(mergedDir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("worktree/overlay: inspect mountpoint: %w", err)
+	}
+	if len(entries) > 0 {
+		return nil, fmt.Errorf("worktree/overlay: mountpoint %s is not empty", mergedDir)
+	}
+
+	lowerDir, releaseBase, err := req.BaseCache.EnsureBase(ctx, req.BaseRepoDir, req.RepoFP, req.CommitSHA, flags, req.AllowSymlinks)
+	if err != nil {
+		return nil, err
 	}
 
 	mounted := false
@@ -820,7 +830,8 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 		}
 	}
 
-	// Step 2: Register lightweight private gitdir without checking out any files.
+	// Keep the registered .git file reachable while the mountpoint is empty.
+	// Otherwise a concurrent prune can free the ID and a sibling may reuse its index.
 	var unlock func()
 	if req.LockCommonGitDir != nil {
 		u, lErr := req.LockCommonGitDir(ctx)
@@ -830,13 +841,14 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 		}
 		unlock = u
 	}
-	wtArgs := []string{"worktree", "add", "--no-checkout"}
+	// An absolute .git pointer works at both the upper path and a custom mountpoint.
+	wtArgs := []string{"-c", "worktree.useRelativePaths=false", "worktree", "add", "--no-checkout"}
 	if strings.TrimSpace(req.Branch) != "" {
 		wtArgs = append(wtArgs, "-b", strings.TrimSpace(req.Branch))
 	} else {
 		wtArgs = append(wtArgs, "--detach")
 	}
-	wtArgs = append(wtArgs, "--", mergedDir, req.CommitSHA)
+	wtArgs = append(wtArgs, "--", cleanAbsPath(upperDir), req.CommitSHA)
 	_, wtErr := gitOutWithFlags(ctx, req.BaseRepoDir, flags, wtArgs...)
 	if unlock != nil {
 		unlock()
@@ -846,11 +858,10 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 		return nil, fmt.Errorf("worktree/overlay: git worktree add --no-checkout: %w", wtErr)
 	}
 	wtRegistered = true
-
-	// Step 3: Move the single .git pointer file into upperdir so mergedDir is a clean empty mountpoint.
-	if err := os.Rename(filepath.Join(mergedDir, ".git"), filepath.Join(upperDir, ".git")); err != nil {
+	gitDir, linked := readGitDirPointer(upperDir)
+	if !linked {
 		rollback()
-		return nil, fmt.Errorf("worktree/overlay: relocate .git pointer to upperdir: %w", err)
+		return nil, fmt.Errorf("worktree/overlay: missing linked worktree pointer in %s", upperDir)
 	}
 	if err := WriteOverlaySidecar(slotDir, OverlaySidecarMeta{
 		Backend:     BackendOverlay,
@@ -867,7 +878,7 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 	}
 
 	mountCtx, mountCancel := context.WithTimeout(ctx, defaultOverlayMountTimeout)
-	err = MountOverlay(mountCtx, OverlayMountSpec{
+	err = mount(mountCtx, OverlayMountSpec{
 		LowerDir:  lowerDir,
 		UpperDir:  upperDir,
 		WorkDir:   workDir,
@@ -880,7 +891,19 @@ func ProvisionOverlayGitWorktree(ctx context.Context, req ProvisionOverlayWorktr
 	}
 	mounted = true
 
-	// Step 4: Populate private .git/index directly from HEAD tree (no file checkout, zero copy-up).
+	// Publish the mounted path only after its .git file is visible. Update this
+	// worktree's backlink atomically so a concurrent prune always sees a valid path.
+	// Git's worktree repair also rewrites registrations belonging to other callers.
+	backlink := filepath.Join(gitDir, "gitdir")
+	nextBacklink := backlink + ".nectere-tmp"
+	if err := os.WriteFile(nextBacklink, []byte(cleanAbsPath(filepath.Join(mergedDir, ".git"))+"\n"), 0o666); err != nil {
+		rollback()
+		return nil, fmt.Errorf("worktree/overlay: write mounted worktree backlink: %w", err)
+	}
+	if err := os.Rename(nextBacklink, backlink); err != nil {
+		rollback()
+		return nil, fmt.Errorf("worktree/overlay: register mounted worktree path: %w", err)
+	}
 	rtCtx, rtCancel := context.WithTimeout(ctx, defaultOverlayGitSetupTimeout)
 	_, rtErr := gitOutWithFlags(rtCtx, mergedDir, flags, "read-tree", "HEAD")
 	rtCancel()

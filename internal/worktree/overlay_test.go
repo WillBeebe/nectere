@@ -173,6 +173,74 @@ func TestOverlayBaseCache_SingleFlightAndLRUEviction(t *testing.T) {
 	}
 }
 
+func TestOverlayWorktreeRegistrationSurvivesPruneDuringMount(t *testing.T) {
+	ctx := context.Background()
+	repoDir, sha := initOverlayTestRepo(t)
+	runGitTest(t, repoDir, "config", "worktree.useRelativePaths", "true")
+	root := t.TempDir()
+	peer := filepath.Join(root, "existing")
+	runGitTest(t, repoDir, "worktree", "add", "--detach", peer, sha)
+	peerPointer := filepath.Join(peer, ".git")
+	peerBefore, err := os.ReadFile(peerPointer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ProvisionOverlayWorktreeRequest{
+		BaseRepoDir: repoDir,
+		RepoFP:      "registration",
+		CommitSHA:   sha,
+		BaseCache:   NewOverlayBaseCache(filepath.Join(root, "bases")),
+		SlotDir:     filepath.Join(root, "slots", "first"),
+		MergedDir:   filepath.Join(root, "workspaces", "first", "nested", "repo"),
+	}
+	second := first
+	second.SlotDir = filepath.Join(root, "slots", "second")
+	second.MergedDir = filepath.Join(root, "workspaces", "second", "repo")
+
+	// Expose the upper .git file at the mountpoint so this Git regression
+	// test also runs on hosts without FUSE. The live test exercises the mount.
+	exposeUpper := func(_ context.Context, spec OverlayMountSpec) error {
+		return os.Link(filepath.Join(spec.UpperDir, ".git"), filepath.Join(spec.MergedDir, ".git"))
+	}
+	a, err := provisionOverlayGitWorktree(ctx, first, func(ctx context.Context, spec OverlayMountSpec) error {
+		entries, err := os.ReadDir(spec.MergedDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("mountpoint before mount: %v (%v)", entries, err)
+		}
+		runGitTest(t, repoDir, "worktree", "prune", "--expire", "now")
+		b, err := provisionOverlayGitWorktree(ctx, second, exposeUpper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.ReleaseBase)
+		if err := os.WriteFile(filepath.Join(b.MergedDir, "second.txt"), []byte("second"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, b.MergedDir, "add", "--", "second.txt")
+		return exposeUpper(ctx, spec)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.ReleaseBase)
+	if got := runGitTest(t, first.MergedDir, "diff", "--cached", "--name-only"); got != "" {
+		t.Fatalf("first worktree inherited staged changes: %q", got)
+	}
+	if got := runGitTest(t, second.MergedDir, "diff", "--cached", "--name-only"); got != "second.txt" {
+		t.Fatalf("second worktree lost staged changes: %q", got)
+	}
+	registered := runGitTest(t, repoDir, "worktree", "list", "--porcelain")
+	for _, dir := range []string{first.MergedDir, second.MergedDir} {
+		path, err := filepath.EvalSymlinks(dir)
+		if err != nil || !strings.Contains(registered, "worktree "+path+"\n") {
+			t.Fatalf("mounted worktree %q missing from registrations:\n%s (%v)", dir, registered, err)
+		}
+	}
+	if after, err := os.ReadFile(peerPointer); err != nil || string(after) != string(peerBefore) {
+		t.Fatalf("unrelated worktree pointer changed from %q to %q (%v)", peerBefore, after, err)
+	}
+}
+
 func TestOverlayProvisionCoWIsolationGitCommitAndSweep(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("live fuse-overlayfs test requires Linux")
@@ -265,7 +333,10 @@ func TestOverlayProvisionCoWIsolationGitCommitAndSweep(t *testing.T) {
 	wg.Wait()
 	close(errCh)
 	for err := range errCh {
-		t.Fatal(err)
+		t.Error(err)
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 
 	// All 16 workers shared 1 single-flight base checkout!
@@ -286,6 +357,13 @@ func TestOverlayProvisionCoWIsolationGitCommitAndSweep(t *testing.T) {
 		}
 		if out, err := exec.Command("git", "-C", repoDir, "cat-file", "-t", sha).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "commit" {
 			t.Fatalf("worker %d commit %s missing from baseRepoDir object DB: %q (%v)", i, sha, string(out), err)
+		}
+		want := fmt.Sprintf("pkg/worker_%02d.go", i)
+		if i == 0 {
+			want = "README.md\n" + want
+		}
+		if got := runGitTest(t, repoDir, "diff", "--name-only", baseSHA, sha); got != want {
+			t.Fatalf("worker %d committed paths %q, want %q", i, got, want)
 		}
 	}
 
