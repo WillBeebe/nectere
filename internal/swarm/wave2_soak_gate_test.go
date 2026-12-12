@@ -131,10 +131,14 @@ func soakSLO1Tree(t *testing.T, env *soakEnv) *soakSLO1State {
 	t.Helper()
 	mgr, slo1Start, rootCoordConv := env.mgr, time.Now(), "conv-soak-root-coord"
 	env.mockLS.setConvState(rootCoordConv, 1500, 400, 5, 1)
+	// This workload assigns each task to a specific spawned worker. Keep automatic
+	// settlement, but do not let idle delegation leads claim leaves between task
+	// creation and the corresponding worker's Spawn(TaskName) claim.
+	autoDispatch := false
 
 	rootID := w2Init(t, env.ctx, mgr, swarm.InitSwarmRequest{
 		CoordinatorConvID: rootCoordConv, Title: "Wave 2 Soak Gate Depth-8 Root", GoalPurpose: "Blueprint §7.4 250-member / depth-8 recursive soak gate",
-		ConstitutionalL0: "NEVER violate witness independence or exfiltrate secrets.", AutoSettle: true, DefaultWitnessCount: 1,
+		ConstitutionalL0: "NEVER violate witness independence or exfiltrate secrets.", AutoSettle: true, AutoDispatch: &autoDispatch, DefaultWitnessCount: 1,
 		WorkspaceURIs: []string{env.wsURI}, Budget: &swarm.TreeBudget{MaxTokens: 1_000_000},
 		Recursion: &swarm.RecursionPolicy{MaxDepth: 8, MaxChildrenPerNode: 20, MaxActiveSwarms: 250, MaxTreeMembers: 500, MaxConcurrentActive: 500, AllowParallelBranch: true},
 	}).SwarmID
@@ -299,7 +303,7 @@ func soakSLO1Tree(t *testing.T, env *soakEnv) *soakSLO1State {
 		childPath, inherit := fmt.Sprintf("%s/d%d", parentPath, depth), true
 		childSnap := w2Init(t, env.ctx, mgr, swarm.InitSwarmRequest{
 			CoordinatorConvID: lead.ConversationID, ParentSwarmID: parentSwarm, ParentTaskName: parentTaskName, Title: fmt.Sprintf("Soak %s d%d", nodeTag, depth),
-			GoalPurpose: fmt.Sprintf("Depth-%d soak node", depth), AutoSettle: true, InheritVerifiers: &inherit, DefaultWitnessCount: 1, WorkspaceURIs: []string{env.wsURI}, PathEnvelope: []string{childPath}, Budget: &swarm.TreeBudget{OptionalCapTokens: budgetCap},
+			GoalPurpose: fmt.Sprintf("Depth-%d soak node", depth), AutoSettle: true, AutoDispatch: &autoDispatch, InheritVerifiers: &inherit, DefaultWitnessCount: 1, WorkspaceURIs: []string{env.wsURI}, PathEnvelope: []string{childPath}, Budget: &swarm.TreeBudget{OptionalCapTokens: budgetCap},
 		})
 		if childSnap.Lineage == nil || childSnap.Lineage.Depth != depth || childSnap.Lineage.ParentLease == nil || childSnap.Lineage.SubLeaseEnvelope == nil || childSnap.Lineage.SubLeaseEnvelope.CurrentDepth != depth {
 			t.Fatalf("SLO1 child %s lineage mismatch at depth %d: %+v", childSnap.SwarmID, depth, childSnap.Lineage)
