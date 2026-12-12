@@ -271,13 +271,107 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 					}
 				}
 			case TargetCursor:
-				for _, want := range []string{"plugin.json", ".cursor/mcp.json", ".cursor/rules/nectere-routing.mdc", ".cursor/rules/nectere-playbook.mdc", ".cursor/agents/nexum-worker.md", "agents/zero-token-gate-witness/agent.json"} {
+				for _, want := range []string{
+					".cursor-plugin/plugin.json",
+					".mcp.json",
+					"hooks/hooks.json",
+					"rules/nectere-routing.mdc",
+					"assets/logo.svg",
+					"skills/nectere/SKILL.md",
+					"skills/nectere/references/routing-and-cascades.md",
+					"agents/nexum-worker.md",
+					"agents/zero-token-gate-witness/agent.json",
+				} {
 					if _, ok := files[want]; !ok {
 						t.Fatalf("cursor bundle missing %s", want)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestGenerateCursor_FullBundleAndProfileSeam(t *testing.T) {
+	root := testRepoRoot(t)
+
+	// 1. Default public profile produces a Cursor plugin bundle with canonical nectere MCP server.
+	files, err := Generate(Config{
+		Target:   TargetCursor,
+		RepoRoot: root,
+	})
+	if err != nil {
+		t.Fatalf("Generate(cursor): %v", err)
+	}
+
+	var pm cursorPluginManifest
+	if err := json.Unmarshal(files[".cursor-plugin/plugin.json"], &pm); err != nil {
+		t.Fatalf("unmarshal .cursor-plugin/plugin.json: %v", err)
+	}
+	if pm.Name != "cursor-nectere" || pm.Author.Name == "" || pm.Hooks != "./hooks/hooks.json" || pm.MCPServers != "./.mcp.json" {
+		t.Fatalf("unexpected cursor plugin manifest: %+v", pm)
+	}
+
+	var mcpCfg hostMCPConfig
+	if err := json.Unmarshal(files[".mcp.json"], &mcpCfg); err != nil {
+		t.Fatalf("unmarshal .mcp.json: %v", err)
+	}
+	srv, ok := mcpCfg.MCPServers["nectere"]
+	if !ok || srv.Type != "stdio" || srv.Command != "${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp" || srv.Env["NECTERE_HOST"] != "cursor" {
+		t.Fatalf("unexpected cursor .mcp.json: %+v", mcpCfg)
+	}
+
+	var hooksCfg cursorHooksConfig
+	if err := json.Unmarshal(files["hooks/hooks.json"], &hooksCfg); err != nil {
+		t.Fatalf("unmarshal hooks/hooks.json: %v", err)
+	}
+	if hooksCfg.Version != 1 || len(hooksCfg.Hooks) != 8 {
+		t.Fatalf("unexpected cursor hooks/hooks.json: version=%d count=%d", hooksCfg.Version, len(hooksCfg.Hooks))
+	}
+
+	// Verify 5-key YAML frontmatter on agents/nexum-worker.md and agents/micro-shard-scout.md.
+	for _, tc := range []struct {
+		slug    string
+		wantMod string
+		wantRO  bool
+	}{
+		{"micro-shard-scout", "fast", true},
+		{"nexum-verifier", "inherit", true},
+		{"nexum-worker", "inherit", false},
+	} {
+		fmStr, body := splitYAMLFrontmatter(string(files["agents/"+tc.slug+".md"]))
+		var fm cursorAgentFrontmatter
+		if err := yaml.Unmarshal([]byte(fmStr), &fm); err != nil {
+			t.Fatalf("unmarshal %s frontmatter: %v", tc.slug, err)
+		}
+		if fm.Name != tc.slug || fm.Model != tc.wantMod || fm.Readonly != tc.wantRO || fm.IsBackground {
+			t.Fatalf("%s frontmatter = %+v, want model=%q readonly=%v is_background=false", tc.slug, fm, tc.wantMod, tc.wantRO)
+		}
+		if strings.Contains(body, "sidecar://") || strings.Contains(body, "AuxPane") || strings.Contains(body, "${PLUGIN_ROOT}") {
+			t.Fatalf("%s body leaked host/bare PLUGIN_ROOT tokens", tc.slug)
+		}
+	}
+
+	// Verify committed cursor/ bundle matches plugin-gen --target=cursor byte-for-byte.
+	if err := CheckDir(filepath.Join(root, "cursor"), files); err != nil {
+		t.Fatalf("committed cursor/ bundle drifted from plugin-gen --target=cursor: %v", err)
+	}
+
+	// 2. Custom ModelProfile seam applies mcp_server_name cleanly without leaking defaults.
+	profilePath := writeSyntheticProfile(t)
+	overlayFiles, err := Generate(Config{
+		Target:      TargetCursor,
+		ProfilePath: profilePath,
+		RepoRoot:    root,
+	})
+	if err != nil {
+		t.Fatalf("Generate(cursor, overlay profile): %v", err)
+	}
+	var overlayMCP hostMCPConfig
+	if err := json.Unmarshal(overlayFiles[".mcp.json"], &overlayMCP); err != nil {
+		t.Fatalf("unmarshal overlay .mcp.json: %v", err)
+	}
+	if _, ok := overlayMCP.MCPServers["acme-nectere_nectere"]; !ok {
+		t.Fatalf("expected custom profile MCP server name in .mcp.json, got %+v", overlayMCP.MCPServers)
 	}
 }
 

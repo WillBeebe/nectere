@@ -45,10 +45,11 @@ type Config struct {
 }
 
 type rootPluginMeta struct {
-	Author     string
-	Homepage   string
-	Repository string
-	Version    string
+	Author      string
+	AuthorEmail string
+	Homepage    string
+	Repository  string
+	Version     string
 }
 
 type rawAgentJSON struct {
@@ -125,7 +126,7 @@ func parseFlags() Config {
 	flag.StringVar(&cfg.Target, "target", TargetAntigravity, "generation target: antigravity|codex|cursor|overlay")
 	flag.StringVar(&cfg.ProfilePath, "profile", "", "optional path to ModelProfile JSON file (defaults to embedded public profile)")
 	flag.StringVar(&cfg.RepoRoot, "repo", ".", "path to nectere repository root")
-	flag.StringVar(&cfg.OutDir, "out", "", "output directory (required unless --target=codex)")
+	flag.StringVar(&cfg.OutDir, "out", "", "output directory (required unless --target=codex or --target=cursor)")
 	flag.StringVar(&cfg.Version, "version", "", "plugin version override (defaults to .runtime_version)")
 	flag.BoolVar(&cfg.Check, "check", false, "verify files on disk match deterministic output without modifying files")
 	flag.Parse()
@@ -151,6 +152,8 @@ func run(cfg Config) error {
 		switch cfg.Target {
 		case TargetCodex:
 			outDir = filepath.Join(repoRoot, "codex")
+		case TargetCursor:
+			outDir = filepath.Join(repoRoot, "cursor")
 		default:
 			return fmt.Errorf("--out is required for --target=%s", cfg.Target)
 		}
@@ -306,10 +309,12 @@ func loadRootPluginMeta(repoRoot string) (rootPluginMeta, error) {
 				meta.Author = strings.TrimSpace(s)
 			} else {
 				var obj struct {
-					Name string `json:"name"`
+					Name  string `json:"name"`
+					Email string `json:"email"`
 				}
 				if err := json.Unmarshal(rawMeta.Author, &obj); err == nil {
 					meta.Author = strings.TrimSpace(obj.Name)
+					meta.AuthorEmail = strings.TrimSpace(obj.Email)
 				}
 			}
 		}

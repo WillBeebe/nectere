@@ -13,30 +13,31 @@ const (
 	hookFormatAuto        = "auto"
 	hookFormatAntigravity = "antigravity"
 	hookFormatCodex       = "codex"
+	hookFormatCursor      = "cursor"
 )
 
 type codexHookInput struct {
-	SessionID            string         `json:"session_id"`
-	ThreadID             string         `json:"thread_id,omitempty"`
-	ConversationID       string         `json:"conversation_id,omitempty"`
-	RootConversationID   string         `json:"root_conversation_id,omitempty"`
-	RootSessionID        string         `json:"root_session_id,omitempty"`
-	ParentConversationID string         `json:"parent_conversation_id,omitempty"`
-	ParentSessionID      string         `json:"parent_session_id,omitempty"`
-	CWD                  string         `json:"cwd,omitempty"`
-	WorkspacePaths       []string       `json:"workspace_paths,omitempty"`
-	TranscriptPath       string         `json:"transcript_path,omitempty"`
-	HookEventName        string         `json:"hook_event_name,omitempty"`
-	Model                string         `json:"model,omitempty"`
-	TurnID               string         `json:"turn_id,omitempty"`
-	StepIdx              int            `json:"step_idx,omitempty"`
-	InvocationNum        int            `json:"invocation_num,omitempty"`
-	PermissionMode       string         `json:"permission_mode,omitempty"`
-	Prompt               string         `json:"prompt,omitempty"`
-	StopHookActive       bool           `json:"stop_hook_active,omitempty"`
-	ContinuationActive   bool           `json:"continuation_active,omitempty"`
-	TerminationReason    string         `json:"termination_reason,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
+	SessionID            string   `json:"session_id"`
+	ThreadID             string   `json:"thread_id,omitempty"`
+	ConversationID       string   `json:"conversation_id,omitempty"`
+	RootConversationID   string   `json:"root_conversation_id,omitempty"`
+	RootSessionID        string   `json:"root_session_id,omitempty"`
+	ParentConversationID string   `json:"parent_conversation_id,omitempty"`
+	ParentSessionID      string   `json:"parent_session_id,omitempty"`
+	CWD                  string   `json:"cwd,omitempty"`
+	WorkspacePaths       []string `json:"workspace_paths,omitempty"`
+	TranscriptPath       string   `json:"transcript_path,omitempty"`
+	HookEventName        string   `json:"hook_event_name,omitempty"`
+	Model                string   `json:"model,omitempty"`
+	TurnID               string   `json:"turn_id,omitempty"`
+	StepIdx              int      `json:"step_idx,omitempty"`
+	InvocationNum        int      `json:"invocation_num,omitempty"`
+	PermissionMode       string   `json:"permission_mode,omitempty"`
+	Prompt               string   `json:"prompt,omitempty"`
+	StopHookActive       bool     `json:"stop_hook_active,omitempty"`
+	ContinuationActive   bool     `json:"continuation_active,omitempty"`
+	TerminationReason    string   `json:"termination_reason,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
 	ToolName             string   `json:"tool_name,omitempty"`
 	ToolUseID            string   `json:"tool_use_id,omitempty"`
 	ToolInput            any      `json:"tool_input,omitempty"`
@@ -90,30 +91,38 @@ func parseHookCLI(args []string) (format string, event string, rawEvent string, 
 }
 
 func normalizeHookFormat(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case hookFormatAuto:
-		return hookFormatAuto
-	case hookFormatAntigravity, "agy":
-		return hookFormatAntigravity
-	case hookFormatCodex:
-		return hookFormatCodex
-	default:
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
 		return ""
 	}
+	if builtin, ok := normalizeBuiltinHookFormat(s); ok {
+		return builtin
+	}
+	return lookupHookFormatAlias(s)
 }
 
 func normalizeHookEvent(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "session-start", "sessionstart":
 		return "session-start"
+	case "before-submit-prompt", "beforesubmitprompt":
+		return "before-submit-prompt"
 	case "pre-tool-use", "pretooluse":
 		return "pre-tool-use"
+	case "before-mcp-execution", "beforemcpexecution":
+		return "before-mcp-execution"
 	case "pre-invocation", "preinvocation", "user-prompt-submit", "userpromptsubmit", "pre-model-request", "premodelrequest":
 		return "pre-invocation"
 	case "post-tool-use", "posttooluse":
 		return "post-tool-use"
+	case "after-file-edit", "afterfileedit":
+		return "after-file-edit"
+	case "post-tool-use-failure", "posttoolusefailure":
+		return "post-tool-use-failure"
 	case "stop":
 		return "stop"
+	case "after-mcp-execution", "aftermcpexecution":
+		return "after-mcp-execution"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -148,7 +157,7 @@ var (
 )
 
 func detectHookFormat(requestedFormat string, raw []byte) string {
-	if requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
+	if requestedFormat == hookFormatCursor || requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
 		return requestedFormat
 	}
 	var keys map[string]json.RawMessage
@@ -162,6 +171,16 @@ func detectHookFormat(requestedFormat string, raw []byte) string {
 			}
 		}
 		return false
+	}
+	// Cursor-unique keys and event names take precedence before Codex/Antigravity heuristics.
+	if hasKey(cursorStrongKeys) {
+		return hookFormatCursor
+	}
+	if rawEvent, ok := keys["hook_event_name"]; ok {
+		var eventName string
+		if json.Unmarshal(rawEvent, &eventName) == nil && isCursorUniqueEvent(eventName) {
+			return hookFormatCursor
+		}
 	}
 	hasCodexStrong := hasKey(codexStrongKeys)
 	hasAntigravityCamel := hasKey(antigravityCamelKeys)
@@ -453,24 +472,45 @@ func isNormalStopReason(reason string) bool {
 }
 
 func handleHookWithFormat(format, event string, raw []byte) map[string]any {
+	out, _ := handleHookWithFormatAndExit(format, event, raw)
+	return out
+}
+
+func handleHookWithFormatAndExit(format, event string, raw []byte) (map[string]any, int) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return map[string]any{}
+		return map[string]any{}, 0
 	}
 	rawCLIEvent := strings.TrimSpace(event)
 	event = normalizeHookEvent(rawCLIEvent)
 	resolvedFormat := detectHookFormat(format, raw)
+	if (format == "" || format == hookFormatAuto) && resolvedFormat == hookFormatAntigravity && isCursorUniqueEvent(rawCLIEvent) {
+		resolvedFormat = hookFormatCursor
+	}
+	if resolvedFormat == hookFormatCursor {
+		cin, parsed, _, err := parseCursorInput(raw, rawCLIEvent)
+		if err != nil {
+			return map[string]any{}, 0
+		}
+		if event == "" && parsed.HookEventName != "" {
+			event = normalizeHookEvent(parsed.HookEventName)
+		}
+		if event == "" {
+			return map[string]any{}, 0
+		}
+		return handleCursorHook(event, cin, parsed)
+	}
 	var in hookInput
 	var codexCWD string
 	if resolvedFormat == hookFormatCodex {
 		parsed, cwd, err := parseCodexInput(raw)
 		if err != nil {
-			return map[string]any{}
+			return map[string]any{}, 0
 		}
 		in = parsed
 		codexCWD = cwd
 	} else {
 		if err := json.Unmarshal(raw, &in); err != nil {
-			return map[string]any{}
+			return map[string]any{}, 0
 		}
 	}
 
@@ -478,7 +518,7 @@ func handleHookWithFormat(format, event string, raw []byte) map[string]any {
 		event = normalizeHookEvent(in.HookEventName)
 	}
 	if event == "" {
-		return map[string]any{}
+		return map[string]any{}, 0
 	}
 
 	if resolvedFormat == hookFormatCodex && event == "post-tool-use" && in.ToolCall != nil {
@@ -495,9 +535,9 @@ func handleHookWithFormat(format, event string, raw []byte) map[string]any {
 
 	out := handleHook(event, sidecarIn)
 	if resolvedFormat == hookFormatCodex {
-		return formatCodexOutput(event, rawCLIEvent, in, rawResult, out)
+		return formatCodexOutput(event, rawCLIEvent, in, rawResult, out), 0
 	}
-	return out
+	return out, 0
 }
 
 func formatCodexOutput(event, rawCLIEvent string, in hookInput, rawResult string, sidecarOut map[string]any) map[string]any {

@@ -1,6 +1,6 @@
 // Package daemon provides flock-guarded, self-managed lifecycle management
 // (EnsureRunning, Status, Stop, DashboardURL) for the Nectere dag-runner daemon
-// across Antigravity and standalone Codex CLI/Desktop hosts.
+// across Antigravity, standalone Codex CLI/Desktop, and Cursor IDE/CLI hosts.
 package daemon
 
 import (
@@ -29,6 +29,7 @@ const (
 	HostAuto        = "auto"
 	HostAntigravity = "antigravity"
 	HostCodex       = "codex"
+	HostCursor      = "cursor"
 
 	DefaultStartupTimeout = 15 * time.Second
 	DefaultStopTimeout    = 5 * time.Second
@@ -116,6 +117,8 @@ func normalizeBuiltinHost(s string) (string, bool) {
 		return HostAntigravity, true
 	case HostCodex, "openai-codex":
 		return HostCodex, true
+	case HostCursor, "cursor-cli", "cursor-agent":
+		return HostCursor, true
 	default:
 		return s, false
 	}
@@ -212,7 +215,7 @@ func RegisterHostAlias(alias, canonical, defaultDataDir string) {
 }
 
 // NormalizeHost canonicalizes a host name or registered alias ("agy" -> "antigravity",
-// "openai-codex" -> "codex", "default" -> "auto").
+// "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor", "default" -> "auto").
 func NormalizeHost(raw string) string {
 	canonical, _, _ := lookupHostAlias(raw)
 	return canonical
@@ -228,7 +231,7 @@ func normalizeExplicitHost(raw string) (string, string, error) {
 	}
 	canonical, dataDir, known := lookupHostAlias(trimmed)
 	if !known {
-		return "", "", fmt.Errorf("unsupported host %q (want auto|antigravity|codex)", raw)
+		return "", "", fmt.Errorf("unsupported host %q (want auto|antigravity|codex|cursor)", raw)
 	}
 	return canonical, dataDir, nil
 }
@@ -274,6 +277,21 @@ func resolveHostWithAliasDataDir(explicit string) (string, string) {
 			return HostCodex, ""
 		}
 	}
+	for _, k := range []string{
+		"CURSOR_AGENT",
+		"CURSOR_CLI",
+		"CURSOR_TRACE_ID",
+		"CURSOR_CONFIG_DIR",
+		"CURSOR_INVOKED_AS",
+		"CURSOR_API_KEY",
+	} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return HostCursor, ""
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM_PROGRAM")), "cursor") {
+		return HostCursor, ""
+	}
 	return HostAntigravity, ""
 }
 
@@ -288,6 +306,9 @@ func ResolveDataDir(opts Options) string {
 
 func inferPluginRoot(runnerPath string) string {
 	if envRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); envRoot != "" {
+		return filepath.Clean(envRoot)
+	}
+	if envRoot := strings.TrimSpace(os.Getenv("CURSOR_PLUGIN_ROOT")); envRoot != "" {
 		return filepath.Clean(envRoot)
 	}
 	var seeds []string
@@ -320,6 +341,8 @@ func hasPluginMarker(dir string) bool {
 	for _, rel := range []string{
 		"plugin.json",
 		filepath.Join(".codex-plugin", "plugin.json"),
+		filepath.Join(".cursor-plugin", "plugin.json"),
+		filepath.Join("cursor", ".cursor-plugin", "plugin.json"),
 		"agents",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
@@ -367,6 +390,13 @@ func registeredAliasDataDirs(targetHost string) []string {
 	return dirs
 }
 
+func defaultCursorDataDir(home string) string {
+	if home = strings.TrimSpace(home); home == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".cursor", "plugin_data", "cursor-nectere")
+}
+
 func defaultHostDataDir(host, aliasDataDir string) string {
 	home, _ := os.UserHomeDir()
 	if host == HostCodex {
@@ -380,6 +410,18 @@ func defaultHostDataDir(host, aliasDataDir string) string {
 			return d
 		}
 		return filepath.Join(os.TempDir(), "codex-nectere")
+	}
+	if host == HostCursor {
+		if cursorCfg := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cursorCfg != "" {
+			return filepath.Join(filepath.Clean(cursorCfg), "plugin_data", "cursor-nectere")
+		}
+		if d := expandDefaultDataDir(aliasDataDir); d != "" {
+			return d
+		}
+		if d := defaultCursorDataDir(home); d != "" {
+			return d
+		}
+		return filepath.Join(os.TempDir(), "cursor-nectere")
 	}
 	if d := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); d != "" {
 		return filepath.Clean(d)
@@ -439,6 +481,8 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 		dataDir = filepath.Clean(os.Getenv("NECTERE_DATA_DIR"))
 	case explicitHost == HostCodex:
 		dataDir = defaultHostDataDir(HostCodex, aliasDataDir)
+	case explicitHost == HostCursor:
+		dataDir = defaultHostDataDir(HostCursor, aliasDataDir)
 	case explicitHost == HostAntigravity:
 		dataDir = defaultHostDataDir(HostAntigravity, aliasDataDir)
 	default:
@@ -492,22 +536,43 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
 				}
 			}
+		case HostCursor:
+			if d := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")); d != "" {
+				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
+			}
+			if cc := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cc != "" {
+				candidates = appendUniquePath(candidates, filepath.Join(cc, "plugin_data", "cursor-nectere", "runtime.json"))
+			}
+			for _, d := range registeredAliasDataDirs(HostCursor) {
+				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
+			}
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				if cd := defaultCursorDataDir(home); cd != "" {
+					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
+				}
+			}
 		case HostAntigravity:
 			home, _ := os.UserHomeDir()
 			codexDefault := ""
+			cursorDefault := ""
 			if home != "" {
 				codexDefault = filepath.Clean(filepath.Join(activeconv.DefaultCodexDataDir(home), "runtime.json"))
+				cursorDefault = filepath.Clean(filepath.Join(defaultCursorDataDir(home), "runtime.json"))
 			}
 			codexHomePath := ""
 			if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
 				codexHomePath = filepath.Clean(filepath.Join(ch, "plugin_data", "codex-nectere", "runtime.json"))
+			}
+			cursorCfgPath := ""
+			if cc := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cc != "" {
+				cursorCfgPath = filepath.Clean(filepath.Join(cc, "plugin_data", "cursor-nectere", "runtime.json"))
 			}
 			for _, d := range registeredAliasDataDirs(HostAntigravity) {
 				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
 			}
 			for _, p := range activeconv.RuntimePaths() {
 				cp := filepath.Clean(p)
-				if cp == codexDefault || cp == codexHomePath {
+				if cp == codexDefault || cp == codexHomePath || cp == cursorDefault || cp == cursorCfgPath {
 					continue
 				}
 				candidates = appendUniquePath(candidates, cp)
@@ -518,6 +583,14 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 			}
 			for _, p := range activeconv.RuntimePaths() {
 				candidates = appendUniquePath(candidates, p)
+			}
+			if cc := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cc != "" {
+				candidates = appendUniquePath(candidates, filepath.Join(cc, "plugin_data", "cursor-nectere", "runtime.json"))
+			}
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				if cd := defaultCursorDataDir(home); cd != "" {
+					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
+				}
 			}
 		}
 	}
@@ -749,13 +822,13 @@ func resolveRunnerPath(cfg resolvedConfig) (string, error) {
 
 func buildDaemonEnv(cfg resolvedConfig) []string {
 	base := os.Environ()
-	if cfg.host == HostCodex {
+	if cfg.host == HostCodex || cfg.host == HostCursor {
 		base = activeconv.SanitizedSubprocessEnv(base, nil)
 	} else {
 		// Never let stale runtime file overrides trap the spawned daemon's own path.
 		drop := map[string]struct{}{
-			"NECTERE_RUNTIME_FILE": {},
-			"ANTIGRAVITY_DAG_RUNTIME_FILE":     {},
+			"NECTERE_RUNTIME_FILE":         {},
+			"ANTIGRAVITY_DAG_RUNTIME_FILE": {},
 		}
 		filtered := make([]string, 0, len(base))
 		for _, kv := range base {

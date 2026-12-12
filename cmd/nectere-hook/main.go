@@ -1,6 +1,7 @@
-// Command nectere-hook handles Antigravity and OpenAI Codex lifecycle hooks
-// (SessionStart, UserPromptSubmit/PreInvocation, PreToolUse, PostToolUse, Stop)
-// for Nectere Nexum Swarms.
+// Command nectere-hook handles Antigravity, OpenAI Codex, and Cursor IDE/CLI
+// lifecycle hooks (SessionStart/sessionStart, UserPromptSubmit/PreInvocation/
+// beforeSubmitPrompt, PreToolUse/beforeMCPExecution, PostToolUse/afterFileEdit/
+// postToolUseFailure, Stop) for Nectere Nexum Swarms.
 //
 // Performance invariant: zero internal/swarm, Nexum, or net/http link dependencies;
 // for any conversation NOT enrolled in an active Nectere swarm (or enrolled with no
@@ -16,10 +17,131 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
+
+const envModelProfileFile = "NECTERE_MODEL_PROFILE_FILE"
+
+var (
+	hookHostAliasMu sync.RWMutex
+	hookHostAliases = make(map[string]string)
+)
+
+func normalizeBuiltinHookFormat(s string) (string, bool) {
+	switch s {
+	case hookFormatAuto, "default":
+		return hookFormatAuto, true
+	case hookFormatAntigravity, "agy":
+		return hookFormatAntigravity, true
+	case hookFormatCodex, "openai-codex":
+		return hookFormatCodex, true
+	case hookFormatCursor, "cursor-cli", "cursor-agent":
+		return hookFormatCursor, true
+	default:
+		return "", false
+	}
+}
+
+// RegisterHostAlias registers a case-insensitive host format alias (for example
+// from ModelProfile.HostAliases) mapping to a canonical hook format
+// ("antigravity", "codex", or "cursor"). Invalid, empty, "auto", or cyclic
+// aliases are ignored cleanly so hook execution stays fail-open.
+func RegisterHostAlias(alias, canonical string) {
+	hookHostAliasMu.Lock()
+	defer hookHostAliasMu.Unlock()
+	registerHostAliasLocked(alias, canonical)
+}
+
+func registerHostAliasLocked(alias, canonical string) bool {
+	key := strings.ToLower(strings.TrimSpace(alias))
+	rawTarget := strings.ToLower(strings.TrimSpace(canonical))
+	if key == "" || key == hookFormatAuto || key == "default" || rawTarget == "" {
+		return false
+	}
+	if _, isBuiltin := normalizeBuiltinHookFormat(key); isBuiltin {
+		return false
+	}
+
+	target := resolveHookAliasLocked(rawTarget)
+	if target == "" || target == hookFormatAuto || target == key {
+		return false
+	}
+	if hookHostAliases[key] == target {
+		return false
+	}
+	hookHostAliases[key] = target
+	return true
+}
+
+// RegisterHostAliases registers every alias -> canonical host mapping in m.
+func RegisterHostAliases(aliases map[string]string) {
+	if len(aliases) == 0 {
+		return
+	}
+	hookHostAliasMu.Lock()
+	defer hookHostAliasMu.Unlock()
+	// Multiple passes allow arbitrarily chained aliases regardless of map iteration order.
+	for range len(aliases) {
+		changed := false
+		for alias, canonical := range aliases {
+			if registerHostAliasLocked(alias, canonical) {
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+func resolveHookAliasLocked(s string) string {
+	if builtin, ok := normalizeBuiltinHookFormat(s); ok {
+		return builtin
+	}
+	cur := s
+	for range len(hookHostAliases) {
+		next, ok := hookHostAliases[cur]
+		if !ok || next == "" || next == cur {
+			break
+		}
+		if builtin, ok := normalizeBuiltinHookFormat(next); ok {
+			return builtin
+		}
+		cur = next
+	}
+	return ""
+}
+
+func lookupHookFormatAlias(s string) string {
+	hookHostAliasMu.RLock()
+	resolved := resolveHookAliasLocked(s)
+	hookHostAliasMu.RUnlock()
+	return resolved
+}
+
+// registerProfileHostAliasesFromEnv loads optional host_aliases from the
+// ModelProfile JSON pointed to by NECTERE_MODEL_PROFILE_FILE using only stdlib
+// JSON decoding so nectere-hook retains zero external/swarm dependencies.
+func registerProfileHostAliasesFromEnv() {
+	profilePath := strings.TrimSpace(os.Getenv(envModelProfileFile))
+	if profilePath == "" {
+		return
+	}
+	raw, err := os.ReadFile(profilePath)
+	if err != nil {
+		return
+	}
+	var doc struct {
+		HostAliases map[string]string `json:"host_aliases"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.HostAliases) == 0 {
+		return
+	}
+	RegisterHostAliases(doc.HostAliases)
+}
 
 type hookToolCall = struct {
 	ID   string         `json:"id"`
@@ -43,6 +165,7 @@ type hookInput struct {
 }
 
 func main() {
+	registerProfileHostAliasesFromEnv()
 	format, _, rawEvent, showVersion := parseHookCLI(os.Args[1:])
 	if showVersion {
 		fmt.Printf("nectere-hook %s\n", activeconv.BinaryVersion)
@@ -54,17 +177,26 @@ func main() {
 		return
 	}
 
-	out := handleHookWithFormat(format, rawEvent, raw)
+	out, exitCode := handleHookWithFormatAndExit(format, rawEvent, raw)
 	if out == nil {
 		fmt.Println("{}")
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
 		return
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
 		fmt.Println("{}")
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
 		return
 	}
 	fmt.Println(string(b))
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
 func handleHook(event string, in hookInput) map[string]any {
@@ -445,11 +577,15 @@ func hasWorkspaceMarker(wsKey string) bool {
 // callSidecarHook sends a minimal loopback HTTP/1.0 JSON POST over net.DialTimeout
 // so nectere-hook avoids linking net/http, crypto/tls, crypto/x509, and http2.
 func callSidecarHook(path string, in hookInput, timeout time.Duration) map[string]any {
+	return callSidecarJSON(path, in, timeout)
+}
+
+func callSidecarJSON(path string, payloadObj any, timeout time.Duration) map[string]any {
 	rt, _, err := activeconv.DiscoverRuntime()
 	if err != nil || rt.Port <= 0 {
 		return map[string]any{}
 	}
-	payload, err := json.Marshal(in)
+	payload, err := json.Marshal(payloadObj)
 	if err != nil {
 		return map[string]any{}
 	}
