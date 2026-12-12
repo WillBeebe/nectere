@@ -272,8 +272,11 @@ func (c *convMetaCache) putLocked(convID string, entry *convMetaEntry, now time.
 }
 
 func (s *Server) convMetadataCache() *convMetaCache {
-	s.convMetaOnce.Do(func() { s.convMeta = newConvMetaCache() })
-	return s.convMeta
+	if c := s.convMeta.Load(); c != nil {
+		return c
+	}
+	s.convMetaOnce.Do(func() { s.convMeta.Store(newConvMetaCache()) })
+	return s.convMeta.Load()
 }
 
 func (s *Server) isTerminalSwarmConv(convID string) bool {

@@ -213,7 +213,7 @@ type (
 		pipelinesCheckedAt time.Time
 		pipelinesCache     []PipelineSummary
 		convMetaOnce       sync.Once
-		convMeta           *convMetaCache
+		convMeta           atomic.Pointer[convMetaCache]
 		hookUIOnce         sync.Once
 		hookUICache        *hookUICache
 		prefsMu            sync.RWMutex

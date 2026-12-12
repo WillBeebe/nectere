@@ -38,6 +38,126 @@ func TestHandleDebugMemory_AuthAndRuntimeMetrics(t *testing.T) {
 	}
 }
 
+func TestHandleDebugMemory_ConcurrentWithGetConvMetadata(t *testing.T) {
+	// Verify lazy allocation is preserved: scraping /api/debug/memory on a fresh
+	// Server must not eagerly allocate convMeta.
+	fresh := newServerTestHarness(t, false, func(c *Config) { c.LS = &convMetaMockLS{} })
+	var initialSnap RuntimeMemorySnapshot
+	if code := fresh.recJSON(t, http.MethodGet, "/api/debug/memory", nil, &initialSnap); code != http.StatusOK {
+		t.Fatalf("GET /api/debug/memory (cold) status=%d", code)
+	}
+	if fresh.Srv.convMeta.Load() != nil {
+		t.Fatal("GET /api/debug/memory eagerly allocated convMeta; expected lazy nil")
+	}
+	if initialSnap.Caches.ConvMetaEntries != 0 || initialSnap.Caches.ConvMetaMaxBytes != maxConvMetaCacheBytes {
+		t.Fatalf("unexpected cold convMeta metrics: %+v", initialSnap.Caches)
+	}
+
+	// Stress the lazy first-initialization window across fresh Servers under -race:
+	// concurrent GET /api/debug/memory scrapes alongside getConvMetadata() calls.
+	const (
+		rounds         = 16
+		scrapeWorkers  = 4
+		fetchWorkers   = 4
+		itersPerWorker = 4
+	)
+	for round := 0; round < rounds; round++ {
+		srv := New(Config{
+			Token: "race-tok",
+			LS:    &convMetaMockLS{},
+		})
+		handler := srv.Handler()
+
+		start := make(chan struct{})
+		errCh := make(chan error, (scrapeWorkers+fetchWorkers)*itersPerWorker)
+		var wg sync.WaitGroup
+
+		for w := 0; w < scrapeWorkers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				for i := 0; i < itersPerWorker; i++ {
+					req := httptest.NewRequest(http.MethodGet, "/api/debug/memory", nil)
+					req.Header.Set("Authorization", "Bearer race-tok")
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != http.StatusOK {
+						errCh <- fmt.Errorf("GET /api/debug/memory status=%d", rec.Code)
+						return
+					}
+					var snap RuntimeMemorySnapshot
+					if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+						errCh <- fmt.Errorf("decode RuntimeMemorySnapshot: %w", err)
+						return
+					}
+					if snap.Caches.ConvMetaMaxBytes != maxConvMetaCacheBytes {
+						errCh <- fmt.Errorf("ConvMetaMaxBytes=%d want %d", snap.Caches.ConvMetaMaxBytes, maxConvMetaCacheBytes)
+						return
+					}
+				}
+			}()
+		}
+
+		for w := 0; w < fetchWorkers; w++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				<-start
+				for i := 0; i < itersPerWorker; i++ {
+					cid := fmt.Sprintf("conv-race-%d-%d-%d", round, workerID, i)
+					res, err := srv.getConvMetadata(context.Background(), cid, false)
+					if err != nil {
+						errCh <- fmt.Errorf("getConvMetadata(%s): %w", cid, err)
+						return
+					}
+					if res.Snapshot == nil || res.Snapshot.CascadeID != cid {
+						errCh <- fmt.Errorf("unexpected snapshot for %s: %+v", cid, res.Snapshot)
+						return
+					}
+				}
+			}(w)
+		}
+
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if cm := srv.convMeta.Load(); cm != nil {
+				cm.waitBGForTests()
+			}
+			srv.Close()
+			t.Fatalf("round %d: %v", round, err)
+		}
+
+		cm := srv.convMeta.Load()
+		if cm == nil {
+			srv.Close()
+			t.Fatalf("round %d: expected convMeta to be initialized after getConvMetadata", round)
+		}
+		cm.waitBGForTests()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/debug/memory", nil)
+		req.Header.Set("Authorization", "Bearer race-tok")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			srv.Close()
+			t.Fatalf("round %d post-fetch GET /api/debug/memory status=%d", round, rec.Code)
+		}
+		var postSnap RuntimeMemorySnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &postSnap); err != nil {
+			srv.Close()
+			t.Fatalf("round %d post-fetch decode: %v", round, err)
+		}
+		if postSnap.Caches.ConvMetaEntries != fetchWorkers*itersPerWorker || postSnap.Caches.ConvMetaBytes <= 0 {
+			srv.Close()
+			t.Fatalf("round %d unexpected post-fetch convMeta metrics: %+v", round, postSnap.Caches)
+		}
+		srv.Close()
+	}
+}
+
 func TestHandleDebugMemory_OptionalPprofGating(t *testing.T) {
 	t.Setenv("NECTERE_ENABLE_PPROF", "1")
 	h := newServerTestHarness(t, false)
