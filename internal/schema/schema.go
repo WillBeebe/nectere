@@ -19,7 +19,7 @@ const (
 	PermissionPolicyYOLO, PermissionPolicyBoundedResearch, PermissionPolicyStrict = "yolo", "bounded_research", "strict"
 	OnFailureFailFast, OnFailureContinue                                          = "fail_fast", "continue"
 	BudgetPolicyIncomplete, BudgetPolicyFail, BudgetPolicyAccept                  = "incomplete", "fail", "accept"
-	DefaultCoordinatorAgent, DefaultCoordinatorModel                              = "dag-coordinator", "Gemini 4 Hydrogen (High)"
+	DefaultCoordinatorAgent, DefaultCoordinatorModel                              = "dag-coordinator", "Gemini Pro"
 	SwarmModeNative, SwarmModeNexum                                               = "native", "nexum"
 )
 

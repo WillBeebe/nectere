@@ -271,7 +271,7 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 			`unread_only`, `kinds`, `format`,
 			`next_ready`, `witnesses`, `claims`,
 			`members`, `start_parked`, `witness_pool`, `kill_members`,
-			`flash-lite`, `flash-next`, `hydrogen-high`, `neon-high`, `neon-xhigh`, `opus-high`,
+			`flash-lite`, `flash-next`, "`pro`", `pro-next`, `pro-max`, `opus-high`,
 			`1:2–4`, `<=200 lines`, `auto_settle`, `cross_family`, `owned_paths`, `task_prefix`,
 			`goal_store_mode`, `consensus_mode`, `freeze_proposals`, `prepare_threshold_snapshot`, `contribute_partial`, `include_v3_proofs`,
 		},
@@ -282,7 +282,7 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 		},
 		"skills/dag/SKILL.md": {
 			`nectere_nectere`, `sidecar://nectere/dag_runner/?view=aux`,
-			`witnesses`, `flash-lite`, `neon-high`, `hydrogen-xhigh`, `annealing_mode`, `auto_depth_decay`,
+			`witnesses`, `flash-lite`, `pro-next`, `pro-high`, `annealing_mode`, `auto_depth_decay`,
 			`start_parked`, `<=200 lines`, `auto_reclaim`, `kill_members`,
 		},
 		"agents/nexum-worker/agent.md": {
@@ -298,7 +298,7 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 			`nex_artifact_read`, `nex_board_post`, `nex_wait`,
 		},
 		"agents/swarm-researcher/agent.md": {
-			`nectere_nectere`, `flash-lite`, `neon-high`, `flash-next`,
+			`nectere_nectere`, `flash-lite`, `pro-next`, `flash-next`,
 			`<=200 lines`, `nex_work_report`, `nex_wait`,
 		},
 		"agents/synthesizer/agent.md": {
@@ -308,7 +308,7 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 			`nex_artifact_read`, `nex_witness_review`, `dissent`, `assessment`, `nex_accord_vote`, `veto_option_id`, `nex_wait`,
 		},
 		"agents/dag-coordinator/agent.md": {
-			`flash-lite`, `neon-high`, `start_parked`, `<=200 lines`, `nex_wait`,
+			`flash-lite`, `pro-next`, `start_parked`, `<=200 lines`, `nex_wait`,
 		},
 	}
 

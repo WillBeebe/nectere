@@ -21,16 +21,16 @@ func TestParseAndValidate_Table(t *testing.T) {
 	}{
 		{
 			name: "continue_session_and_templates",
-			yaml: "version: 1\nname: swarm-then-continue\ninputs:\n  topic:\n    type: string\n    required: true\nnodes:\n  - id: swarm_research\n    agent: swarm-researcher\n    model: Gemini 4 Neon (XHigh)\n    swarm: true\n    goal: \"Complete verified multi-angle research\"\n    prompt: \"Investigate {{inputs.topic}}\"\n  - id: hydrogen_continue\n    depends_on: [swarm_research]\n    session_mode: continue_session\n    session_from: swarm_research\n    model: Gemini 4 Hydrogen (High)\n    prompt: \"Now synthesize {{inputs.topic}} using prior digest {{nodes.swarm_research.handoff_digest}}\"\n",
+			yaml: "version: 1\nname: swarm-then-continue\ninputs:\n  topic:\n    type: string\n    required: true\nnodes:\n  - id: swarm_research\n    agent: swarm-researcher\n    model: Gemini Pro Max\n    swarm: true\n    goal: \"Complete verified multi-angle research\"\n    prompt: \"Investigate {{inputs.topic}}\"\n  - id: pro_continue\n    depends_on: [swarm_research]\n    session_mode: continue_session\n    session_from: swarm_research\n    model: Gemini Pro\n    prompt: \"Now synthesize {{inputs.topic}} using prior digest {{nodes.swarm_research.handoff_digest}}\"\n",
 			check: func(t *testing.T, plan *ValidatedPlan) {
-				req(t, strings.Join(plan.TopoOrder, ",") == "swarm_research,hydrogen_continue" && plan.Pipeline.Coordinator.PermissionPolicy == PermissionPolicyYOLO, "unexpected plan: %+v", plan.TopoOrder)
+				req(t, strings.Join(plan.TopoOrder, ",") == "swarm_research,pro_continue" && plan.Pipeline.Coordinator.PermissionPolicy == PermissionPolicyYOLO, "unexpected plan: %+v", plan.TopoOrder)
 			},
 		},
 		{"detects_cycles", "version: 1\nname: cyclic\nnodes:\n  - id: a\n    depends_on: [b]\n    prompt: a\n  - id: b\n    depends_on: [a]\n    prompt: b\n", "cycle", "", nil},
 		{"rejects_concurrent_continue_session", "version: 1\nname: conflict\nnodes:\n  - id: root\n    prompt: start\n  - id: branch_a\n    depends_on: [root]\n    session_mode: continue_session\n    session_from: root\n    prompt: continue A\n  - id: branch_b\n    depends_on: [root]\n    session_mode: continue_session\n    session_from: root\n    prompt: continue B\n", "concurrent continue_session conflict", "", nil},
 		{
 			name: "allows_parallel_fork_session",
-			yaml: "version: 1\nname: parallel-fork\nnodes:\n  - id: root\n    prompt: start\n  - id: branch_a\n    depends_on: [root]\n    session_mode: fork_session\n    session_from: root\n    model: Gemini 4 Hydrogen (High)\n    prompt: fork A\n  - id: branch_b\n    depends_on: [root]\n    session_mode: fork_session\n    session_from: root\n    model: Claude Opus 5.5 (High)\n    prompt: fork B\n  - id: join\n    depends_on: [branch_a, branch_b]\n    prompt: \"join {{nodes.branch_a.output}} and {{nodes.branch_b.output}}\"\n",
+			yaml: "version: 1\nname: parallel-fork\nnodes:\n  - id: root\n    prompt: start\n  - id: branch_a\n    depends_on: [root]\n    session_mode: fork_session\n    session_from: root\n    model: Gemini Pro\n    prompt: fork A\n  - id: branch_b\n    depends_on: [root]\n    session_mode: fork_session\n    session_from: root\n    model: Claude Opus (High)\n    prompt: fork B\n  - id: join\n    depends_on: [branch_a, branch_b]\n    prompt: \"join {{nodes.branch_a.output}} and {{nodes.branch_b.output}}\"\n",
 			check: func(t *testing.T, plan *ValidatedPlan) {
 				req(t, len(plan.Layers) == 3, "expected 3 layers, got %d", len(plan.Layers))
 			},
