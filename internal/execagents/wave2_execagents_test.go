@@ -66,34 +66,33 @@ func TestActuatorEngine_VerifyExecuteIdempotencyAndFailClosed(t *testing.T) {
 	execPayload := mustJSON(t, ActuatorPayload{
 		SwarmID: "swm-act-1", NowUTC: "2026-12-09T15:10:00Z", Bundle: bundle, ExpectedAccordID: acID, ExpectedHead: acHead,
 		ExpectedPolicyHash: bundle.Spec.PolicyHash, ExpectedWinningOptionID: "opt_a", ExpectedWinningCommitment: wantCommit,
-		ExpectedDisposition: "continue", ActionKind: "external_effect", EffectType: "ci_trigger", Target: "repo/release-pipeline",
-		Parameters: map[string]any{"branch": "main"}, RecordReceipt: true,
+		ExpectedDisposition: "continue", ActionKind: "external_effect", EffectType: "ci", Target: "repo/release-pipeline",
+		Parameters: map[string]any{"branch": "main"},
 	})
 	resp1 := mustTurn(t, eng, mockCli, auth, TurnRequest{Payload: execPayload})
 	rec1 := resp1.Data.(ActuationReceipt)
-	check(t, resp1.Action == "executed" && resp1.MCPCalls == 2 && rec1.Status == "executed" && rec1.WinningCommitment == wantCommit && rec1.MCPToolCalled == "nex_external_effect" && rec1.ReceiptRecorded && rec1.ReceiptSHA256 != "", "execute1: resp=%+v rec=%+v", resp1, rec1)
+	check(t, resp1.Action == "executed" && resp1.MCPCalls == 1 && rec1.Status == "executed" && rec1.WinningCommitment == wantCommit && rec1.MCPToolCalled == "nex_external_effect" && !rec1.ReceiptRecorded && rec1.ReceiptSHA256 != "", "execute1: resp=%+v rec=%+v", resp1, rec1)
 	resp2 := mustTurn(t, eng, mockCli, auth, TurnRequest{Payload: execPayload})
 	rec2 := resp2.Data.(ActuationReceipt)
 	check(t, resp2.Action == "duplicate_suppressed" && resp2.MCPCalls == 0 && rec2.Duplicate && rec2.IdempotencyKey == rec1.IdempotencyKey && rec2.ReceiptSHA256 == rec1.ReceiptSHA256, "replay: resp=%+v rec=%+v", resp2, rec2)
-	resp3 := mustTurn(t, eng, mockCli, auth, TurnRequest{Payload: mustJSON(t, ActuatorPayload{
-		SwarmID: "swm-act-1", NowUTC: "2026-12-09T15:10:05Z", Bundle: bundle, ExpectedAccordID: acID, ExpectedHead: acHead,
-		ActionKind: "task_create", TaskCreateArgs: map[string]any{"name": "t_actuated", "purpose": "Run release verification"},
-	})})
-	check(t, resp3.Action == "executed", "task_create: %+v", resp3)
-
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			p, _ := json.Marshal(ActuatorPayload{
-				SwarmID: "swm-act-1", NowUTC: "2026-12-09T15:10:10Z", Bundle: bundle, ExpectedAccordID: acID, ExpectedHead: acHead,
-				ActionKind: "blackboard_put", IdempotencyKey: fmt.Sprintf("k-%d", idx%2),
-			})
-			_, _ = eng.HandleTurn(context.Background(), mockCli, auth, TurnRequest{Payload: p})
-		}(i)
+	for _, change := range []func(*ActuatorPayload){
+		func(p *ActuatorPayload) { p.Target = "another target" }, func(p *ActuatorPayload) { p.Parameters["branch"] = "other" },
+		func(p *ActuatorPayload) {
+			p.ActionKind = "task_create"
+			p.TaskCreateArgs = map[string]any{"name": "another task"}
+		},
+		func(p *ActuatorPayload) { p.EffectType = "webhook" }, func(p *ActuatorPayload) { p.SwarmID = "another swarm" },
+	} {
+		var altered ActuatorPayload
+		if err := json.Unmarshal(execPayload, &altered); err != nil {
+			t.Fatal(err)
+		}
+		change(&altered)
+		r, err := eng.HandleTurn(context.Background(), mockCli, auth, TurnRequest{Payload: mustJSON(t, altered)})
+		if err == nil || r.MCPCalls != 0 {
+			t.Fatal("altered actuation reached the destination")
+		}
 	}
-	wg.Wait()
 }
 
 func TestMeshBrokerEngine_ScoringFiltersTieBreakFallbackAndMCP(t *testing.T) {

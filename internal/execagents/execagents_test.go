@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/accordaction"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -618,7 +619,7 @@ func buildRealAccordBundle(t *testing.T) (nex.AccordBundle, string, string) {
 			{ID: "v2", Actor: pubs[2].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v2")},
 		},
 		Options: []nex.AccordOption{
-			{ID: "opt_a", Title: "Option A", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "continue", ActionHash: nex.Hash("opt_a"), ParametersHash: nex.Hash("params_a")}},
+			{ID: "opt_a", Title: "Option A", Binding: accordaction.ExternalBinding("swm-act-1", "ci", "repo/release-pipeline", map[string]any{"branch": "main"})},
 			{ID: "opt_b", Title: "Option B", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("opt_b"), ParametersHash: nex.Hash("params_b")}},
 		},
 		Rules: nex.DecisionRules{BallotPrivacy: nex.BallotPrivacyPublic, BallotMode: nex.BallotApproval, MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true},

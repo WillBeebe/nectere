@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
+	"github.com/WillBeebe/nectere/internal/accordaction"
 	"strings"
 	"sync"
 	"time"
@@ -106,8 +106,21 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 	}
 
 	swarmID := firstNonEmpty(in.SwarmID, req.SwarmID, auth.SwarmID)
-	idemKey := firstNonEmpty(in.IdempotencyKey, deriveActuationIdempotencyKey(view.ID, view.Head, winningCommitment, actionKind, strings.TrimSpace(in.Target)))
+	idemKey := deriveActuationIdempotencyKey(view.ID, view.Head, winningCommitment, actionKind, strings.TrimSpace(in.Target))
 	if actionKind != actuationActionVerifyOnly && !in.DryRun {
+		if in.IdempotencyKey != "" && in.IdempotencyKey != idemKey {
+			return failClosed("actuator", "unexpected idempotency key")
+		}
+		if actionKind != actuationActionExternalEff || in.RecordReceipt || len(in.TaskCreateArgs) > 0 || in.BlackboardBody != "" || in.BlackboardTitle != "" {
+			return failClosed("actuator", "unsupported live actuation form")
+		}
+		payload, err := json.Marshal(in.Parameters)
+		if err != nil {
+			return TurnResponse{}, err
+		}
+		if err := accordaction.Verify(view.Outcome.WinningBinding, swarmID, in.EffectType, in.EffectType, in.Target, payload); err != nil {
+			return failClosed("actuator", err.Error())
+		}
 		e.mu.Lock()
 		prev, exists := e.receipts[idemKey]
 		e.mu.Unlock()
@@ -149,30 +162,10 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 		setIfNonEmpty(args, "swarm_id", swarmID)
 		setIfNonEmpty(args, "target", receipt.Target)
 		if len(in.Parameters) > 0 {
-			args["parameters"] = in.Parameters
+			args["payload"] = in.Parameters
 		}
 		res, callErr = client.CallMCP(ctx, mcpTool, args)
 
-	case actuationActionTaskCreate:
-		if len(in.TaskCreateArgs) == 0 {
-			return failClosed("actuator", "task_create_args is required for task_create")
-		}
-		mcpTool = "nex_task_create"
-		args := maps.Clone(in.TaskCreateArgs)
-		if swarmID != "" && args["swarm_id"] == nil {
-			args["swarm_id"] = swarmID
-		}
-		args["idempotency_key"] = idemKey
-		res, callErr = client.CallMCP(ctx, mcpTool, args)
-
-	case actuationActionBlackboardPut:
-		if swarmID == "" {
-			return failClosed("actuator", "swarm_id is required for blackboard_put")
-		}
-		mcpTool = "nex_blackboard_put"
-		res, callErr = postBlackboardAdvisory(ctx, client, swarmID, "contract", "actuation",
-			firstNonEmpty(in.BlackboardTitle, fmt.Sprintf("Accord %s actuation (%s)", shortHex(view.ID), receipt.WinningOptionID)),
-			firstNonEmpty(in.BlackboardBody, fmt.Sprintf("Verified winning_commitment=%s option=%s idempotency_key=%s", winningCommitment, receipt.WinningOptionID, idemKey)), "contracts")
 	}
 
 	mcpCalls := 1
@@ -186,12 +179,6 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 	e.receipts[idemKey] = receipt
 	e.mu.Unlock()
 
-	if in.RecordReceipt && mcpTool != "nex_blackboard_put" && swarmID != "" {
-		receipt.ReceiptRecorded = tryPostAdvisory(ctx, client, swarmID, "finding", "actuation",
-			fmt.Sprintf("Actuation receipt %s (%s)", shortHex(receipt.ReceiptSHA256), receipt.WinningOptionID),
-			fmt.Sprintf("accord=%s head=%s option=%s commitment=%s tool=%s key=%s", receipt.AccordID, receipt.AccordHead, receipt.WinningOptionID, receipt.WinningCommitment, receipt.MCPToolCalled, receipt.IdempotencyKey),
-			"contracts", &mcpCalls)
-	}
 	return TurnResponse{Action: "executed", Summary: fmt.Sprintf("binding-actuation-executor executed %s for accord %s (option=%s, commitment=%s)", mcpTool, shortHex(view.ID), receipt.WinningOptionID, shortHex(winningCommitment)), Data: receipt, MCPCalls: mcpCalls}, nil
 }
 
