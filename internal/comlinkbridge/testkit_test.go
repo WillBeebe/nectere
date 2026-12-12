@@ -2,6 +2,7 @@ package comlinkbridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -132,18 +133,46 @@ func startFakeHandsetConfigured(t *testing.T, selfNumber string, contacts []Cont
 }
 
 func (s *fakeHandsetServer) writeJSON(v any) {
-	raw, _ := json.Marshal(v)
 	s.mu.Lock()
-	_, _ = s.w.Write(append(raw, '\n'))
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	_ = json.NewEncoder(s.w).Encode(v)
 }
 
 func (s *fakeHandsetServer) emitEvent(ev Event) {
+	// The client expects sequence numbers in wire order, including when the
+	// router delivers an answer and a handshake frame concurrently.
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seq++
 	ev.Version, ev.Seq = EventVersion, s.seq
-	s.mu.Unlock()
-	s.writeJSON(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
+	_ = json.NewEncoder(s.w).Encode(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
+}
+
+func TestFakeHandsetConcurrentEventsPreserveWireOrder(t *testing.T) {
+	var wire bytes.Buffer
+	handset := fakeHandsetServer{w: &wire}
+	const count = 64
+	start := make(chan struct{})
+	var senders sync.WaitGroup
+	for range count {
+		senders.Go(func() {
+			<-start
+			handset.emitEvent(Event{Type: "answer"})
+		})
+	}
+	close(start)
+	senders.Wait()
+
+	decoder := json.NewDecoder(&wire)
+	for want := uint64(1); want <= count; want++ {
+		var frame struct{ Params Event }
+		if err := decoder.Decode(&frame); err != nil {
+			t.Fatalf("event %d: %v", want, err)
+		}
+		if frame.Params.Seq != want {
+			t.Fatalf("event %d on the wire has sequence %d", want, frame.Params.Seq)
+		}
+	}
 }
 
 func peerContacts(pairs ...string) []Contact {
