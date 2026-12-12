@@ -81,6 +81,16 @@ type SwarmStateStore interface {
 	BlackboardPersistence
 }
 
+// DurableSnapshotWriter acknowledges only after the snapshot is durably
+// recoverable. Coalescible writes retain the existing SaveSnapshot contract.
+type DurableSnapshotWriter interface {
+	SaveSnapshotDurably(*model.SwarmSnapshot) error
+}
+
+// DurableBoardSync is implemented by append-only projections that require an
+// explicit flush before acknowledging a durable multi-stage operation.
+type DurableBoardSync interface{ SyncBoard() error }
+
 // IndexedBlackboardReader exposes indexed queries without selecting a concrete backend.
 type IndexedBlackboardReader interface {
 	BlackboardPersistence

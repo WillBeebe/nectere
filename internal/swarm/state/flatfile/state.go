@@ -90,6 +90,23 @@ func (s *Store) AppendBoard(entry model.BoardEntry) error {
 	}
 	return appendJSONLLineLocked(&s.mu, s.boardPath, raw)
 }
+
+func (s *Store) SyncBoard() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.OpenFile(s.boardPath, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
 func (s *Store) ReadBoard(sinceSeq uint64, limit int) ([]model.BoardEntry, error) {
 	return s.QueryBoard(state.BoardPageQuery{SinceSeq: sinceSeq, Limit: limit})
 }

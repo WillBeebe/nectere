@@ -115,6 +115,14 @@ func TestOperationJournalReaderAuthenticatesNamespacesAndPendingRecords(t *testi
 	if got.Phase != state.OperationDispatching || got.ExpectedGeneration != 7 {
 		t.Fatalf("lost pending fence: %+v", got)
 	}
+	all, err := reader.ListAll()
+	if err != nil || len(all) != 1 || all[0].SwarmID != record.SwarmID {
+		t.Fatalf("all scopes=%v err=%v", all, err)
+	}
+	ids, err := reader.SwarmIDs()
+	if err != nil || len(ids) != 1 || ids[0] != record.SwarmID {
+		t.Fatalf("swarm IDs=%v err=%v", ids, err)
+	}
 	list, err := reader.List(record.SwarmID)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list=%v err=%v", list, err)
@@ -139,6 +147,9 @@ func TestOperationJournalReaderAuthenticatesNamespacesAndPendingRecords(t *testi
 	}
 	if _, err := reader.Get("other-swarm", record.OperationID); !errors.Is(err, state.ErrInvalidOperation) {
 		t.Fatalf("cross-swarm substitution accepted: %v", err)
+	}
+	if _, err := reader.ListAll(); !errors.Is(err, state.ErrInvalidOperation) {
+		t.Fatalf("unauthenticated scope silently accepted: %v", err)
 	}
 	if err := os.WriteFile(path, raw[:len(raw)/2], 0600); err != nil {
 		t.Fatal(err)

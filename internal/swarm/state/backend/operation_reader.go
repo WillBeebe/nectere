@@ -100,6 +100,85 @@ func (r *OperationJournalReader) List(swarmID string) ([]state.OperationRecord, 
 	return records, nil
 }
 
+// ListAll authenticates every durable operation, including scopes omitted by a
+// failed snapshot load. Startup must not silently forget such pending fences.
+func (r *OperationJournalReader) ListAll() ([]state.OperationRecord, error) {
+	scopes, err := os.ReadDir(r.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []state.OperationRecord
+	for _, scope := range scopes {
+		if scope.Name() == ".payloads" && scope.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(scope.Name(), ".tmp-") {
+			continue
+		}
+		if !scope.IsDir() || len(scope.Name()) != 64 {
+			return nil, fmt.Errorf("%w: unrecognized journal scope %q", state.ErrInvalidOperation, scope.Name())
+		}
+		entries, err := os.ReadDir(filepath.Join(r.dir, scope.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".tmp-") {
+				continue
+			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".op") {
+				return nil, fmt.Errorf("%w: unrecognized operation entry %q", state.ErrInvalidOperation, entry.Name())
+			}
+			path := filepath.Join(r.dir, scope.Name(), entry.Name())
+			f, err := os.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(f, maxOperationBytes+1))
+			closeErr := f.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, err
+			}
+			if len(raw) > maxOperationBytes {
+				return nil, state.ErrInvalidOperation
+			}
+			var header operationEnvelope
+			if err := json.Unmarshal(raw, &header); err != nil {
+				return nil, fmt.Errorf("%w: decode operation scope: %v", state.ErrInvalidOperation, err)
+			}
+			record, err := r.read(path, header.SwarmID, header.OperationID)
+			if err != nil {
+				return nil, err
+			}
+			records = append(records, record)
+		}
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].SwarmID != records[j].SwarmID {
+			return records[i].SwarmID < records[j].SwarmID
+		}
+		return records[i].OperationID < records[j].OperationID
+	})
+	return records, nil
+}
+
+func (r *OperationJournalReader) SwarmIDs() ([]string, error) {
+	records, err := r.ListAll()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, record := range records {
+		if len(ids) == 0 || ids[len(ids)-1] != record.SwarmID {
+			ids = append(ids, record.SwarmID)
+		}
+	}
+	return ids, nil
+}
+
 func (r *OperationJournalReader) read(path, swarmID, operationID string) (state.OperationRecord, error) {
 	var record state.OperationRecord
 	f, err := os.Open(path)
