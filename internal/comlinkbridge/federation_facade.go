@@ -67,6 +67,14 @@ func (f *FederationBridge) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.sessionOwner().SetLocalCapacityProvider(fn)
 }
 
+func (f *FederationBridge) StatePath() string {
+	return f.sessionOwner().StatePath()
+}
+
+func (f *FederationBridge) ActiveDataLaneCount(peerNumber string) int {
+	return f.sessionOwner().ActiveDataLaneCount(peerNumber)
+}
+
 func (f *FederationBridge) SetStateDir(dir string) error {
 	return f.sessionOwner().SetStateDir(dir)
 }

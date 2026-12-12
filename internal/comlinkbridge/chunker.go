@@ -1,6 +1,7 @@
 package comlinkbridge
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"os"
@@ -39,16 +41,78 @@ const (
 	EnvComlinkChunkSendConcurrency = "NECTERE_COMLINK_CHUNK_SEND_CONCURRENCY"
 	ChunkInRAMThresholdBytes       = 4 << 20
 
+	// Per-peer outbound transfer concurrency cap prevents 64-worker bursts from
+	// overflowing the receiver's 128 MiB ChunkReassembler aggregate budget (LRU thrashing
+	// livelock) or pinning >700 MiB of concurrent outbound frames on the sender.
+	EnvComlinkMaxConcurrentTransfersPerPeer = "NECTERE_COMLINK_MAX_CONCURRENT_TRANSFERS_PER_PEER"
+	DefaultMaxConcurrentTransfersPerPeer    = 4
+	defaultOutboundTransferAckPaceTimeout   = 5 * time.Second
+
 	ChunkKindArtifact     = "artifact"
 	ChunkKindGitBundle    = "git_bundle"
 	ChunkKindProofArchive = "proof_archive"
 
 	EnvComlinkMaxInFlightTransfers = "NECTERE_COMLINK_MAX_INFLIGHT_TRANSFERS"
 	maxInFlightTransfers           = 256
+
+	// DefaultOutboundCacheMaxBytes hard-caps retained outbound retransmit payloads at 64 MiB.
+	DefaultOutboundCacheMaxBytes int64 = 64 << 20
+
+	chunkDecodeBufSize = ChunkRawBytes + 4 // >= base64.StdEncoding.DecodedLen(54616) == 40962
+	chunkEncodeBufSize = 54624             // >= base64.StdEncoding.EncodedLen(40960) == 54616
 )
+
+// chunkDecodeBuf holds pooled per-call base64 decode scratch buffers.
+// Never returned to callers; all bytes are copied into st.slab or written to st.file before release.
+type chunkDecodeBuf struct {
+	dst [chunkDecodeBufSize]byte
+	src [chunkEncodeBufSize]byte
+}
+
+var (
+	chunkDecodeBufPool = sync.Pool{
+		New: func() any { return new(chunkDecodeBuf) },
+	}
+	// chunkPoolPoisonOnRelease overwrites pooled buffers with 0xDE/0xAD on release when enabled in tests
+	// to detect any accidental aliasing of pooled memory by callers.
+	chunkPoolPoisonOnRelease atomic.Bool
+	chunkPoisonDst           = func() [chunkDecodeBufSize]byte {
+		var b [chunkDecodeBufSize]byte
+		for i := range b {
+			b[i] = 0xDE
+		}
+		return b
+	}()
+	chunkPoisonSrc = func() [chunkEncodeBufSize]byte {
+		var b [chunkEncodeBufSize]byte
+		for i := range b {
+			b[i] = 0xAD
+		}
+		return b
+	}()
+)
+
+func acquireChunkDecodeBuf() *chunkDecodeBuf {
+	return chunkDecodeBufPool.Get().(*chunkDecodeBuf)
+}
+
+func releaseChunkDecodeBuf(buf *chunkDecodeBuf) {
+	if buf == nil {
+		return
+	}
+	if chunkPoolPoisonOnRelease.Load() {
+		copy(buf.dst[:], chunkPoisonDst[:])
+		copy(buf.src[:], chunkPoisonSrc[:])
+	}
+	chunkDecodeBufPool.Put(buf)
+}
 
 func ChunkSendConcurrencyFromEnv() int {
 	return min(max(envIntOrDefault(EnvComlinkChunkSendConcurrency, DefaultChunkSendConcurrency), 1), 64)
+}
+
+func MaxConcurrentTransfersPerPeerFromEnv() int {
+	return min(max(envIntOrDefault(EnvComlinkMaxConcurrentTransfersPerPeer, DefaultMaxConcurrentTransfersPerPeer), 1), 32)
 }
 
 func envIntOrDefault(name string, def int) int {
@@ -274,14 +338,23 @@ func SendChunksPipelined(ctx context.Context, frames []ChunkFrame, concurrency i
 // ChunkSendConcurrencyFromEnv() (default K=16) concurrent SayFrame RPCs while preserving
 // identical framing, dual-lane routing, offline queueing, and outbound retransmit tracking.
 func (f *PeerSessions) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
+	releaseSlot, slotCircuit, slotErr := f.acquirePeerTransferSlot(ctx, peerNumber)
+	if slotErr != nil {
+		return "", "", slotErr
+	}
+	defer releaseSlot()
+
 	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
 	if err != nil {
 		return "", "", err
 	}
 	transferID := frames[0].TransferID
+	ackCh := make(chan struct{})
 	f.outboundTransfers.Put(transferID, &outboundTransfer{
+		transferID: transferID, totalSHA256: totalSHA, chunkCount: len(frames),
 		peerNumber: peerNumber, swarmID: swarmID, memberName: memberName,
-		taskName: taskName, kind: kind, totalBytes: int64(len(payload)), frames: frames,
+		taskName: taskName, kind: kind, totalBytes: int64(len(payload)),
+		payload: bytes.Clone(payload), ackCh: ackCh,
 	})
 	f.ensureDualLaneForTransfer(ctx, peerNumber)
 
@@ -291,6 +364,9 @@ func (f *PeerSessions) SendTransferPipelined(ctx context.Context, peerNumber, sw
 	if c != nil {
 		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
 		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
+		if slotCircuit == nil {
+			slotCircuit = c
+		}
 	}
 	f.mu.Unlock()
 
@@ -335,6 +411,16 @@ func (f *PeerSessions) SendTransferPipelined(ctx context.Context, peerNumber, sw
 		return "", "", err
 	}
 	f.outboundTransfers.MarkSendDone(transferID)
+	if slotCircuit != nil && slotCircuit.seenArtifactAck.Load() && len(frames) > 1 {
+		paceTimer := time.NewTimer(defaultOutboundTransferAckPaceTimeout)
+		select {
+		case <-ackCh:
+			paceTimer.Stop()
+		case <-paceTimer.C:
+		case <-ctx.Done():
+			paceTimer.Stop()
+		}
+	}
 	return transferID, totalSHA, nil
 }
 
@@ -351,11 +437,13 @@ type activeTransfer struct {
 	resumed      bool
 	acctBytes    int64
 
-	// Per-transfer mutex guarding chunk I/O, slab/file storage, and SHA-256 reassembly.
+	// Per-transfer mutex guarding chunk I/O, slab/file storage, and streaming SHA-256 reassembly.
 	mu              sync.Mutex
 	slab            []byte
 	file            *os.File
 	filePath        string
+	hasher          hash.Hash
+	hashedUpTo      int
 	received        []bool
 	chunkLens       []uint32
 	receivedCount   int
@@ -369,6 +457,7 @@ type activeTransfer struct {
 func (st *activeTransfer) cleanupLocked() {
 	st.closed = true
 	st.slab = nil
+	st.hasher = nil
 	if st.file != nil {
 		_ = st.file.Close()
 		st.file = nil
@@ -399,10 +488,14 @@ func (st *activeTransfer) buildAckLocked() ChunkAck {
 	for receivedUpTo < st.total && st.received[receivedUpTo] {
 		receivedUpTo++
 	}
+	missingCount := st.total - st.receivedCount
 	var missing []int
-	for i := receivedUpTo; i < st.total; i++ {
-		if !st.received[i] {
-			missing = append(missing, i)
+	if missingCount > 0 {
+		missing = make([]int, 0, missingCount)
+		for i := receivedUpTo; i < st.total; i++ {
+			if !st.received[i] {
+				missing = append(missing, i)
+			}
 		}
 	}
 	return ChunkAck{
@@ -417,50 +510,100 @@ func (st *activeTransfer) reassembleLocked(maxTransferBytes int64) ([]byte, erro
 	if st.receivedBytes > maxTransferBytes {
 		return nil, fmt.Errorf("%w: reassembled size %d > %d", ErrTransferTooLarge, st.receivedBytes, maxTransferBytes)
 	}
-	var out []byte
+	if st.hasher == nil {
+		st.hasher = sha256.New()
+		st.hashedUpTo = 0
+	}
+
+	var sumBuf [sha256.Size]byte
 	if st.useRAM {
 		if st.receivedBytes == 0 {
-			out = []byte{}
-		} else if !st.nonUniform {
-			// Contiguous fast path: slab ownership transfers directly to caller on cleanup.
-			out = st.slab[:st.receivedBytes]
-		} else {
-			out = make([]byte, 0, st.receivedBytes)
-			for i := range st.total {
-				n := int(st.chunkLens[i])
-				off := i * ChunkRawBytes
-				out = append(out, st.slab[off:off+n]...)
+			sumBuf = sha256.Sum256(nil)
+			if actualSHA := hex.EncodeToString(sumBuf[:]); actualSHA != st.totalSHA256 {
+				return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
 			}
-		}
-	} else {
-		if st.file == nil {
-			return nil, fmt.Errorf("missing temp file for transfer %q", st.transferID)
+			return []byte{}, nil
 		}
 		if !st.nonUniform {
-			out = make([]byte, st.receivedBytes)
-			if st.receivedBytes > 0 {
-				if _, err := io.ReadFull(io.NewSectionReader(st.file, 0, st.receivedBytes), out); err != nil {
-					return nil, fmt.Errorf("read transfer body: %w", err)
+			// Finish streaming any chunks not yet hashed during in-order receipt.
+			if st.hashedUpTo < st.total {
+				startOff := int64(st.hashedUpTo) * ChunkRawBytes
+				if startOff < st.receivedBytes {
+					_, _ = st.hasher.Write(st.slab[startOff:st.receivedBytes])
 				}
+				st.hashedUpTo = st.total
 			}
-		} else {
-			out = make([]byte, 0, st.receivedBytes)
-			var buf [ChunkRawBytes]byte
-			for i := range st.total {
-				n := int(st.chunkLens[i])
-				if n == 0 {
-					continue
-				}
-				if m, err := st.file.ReadAt(buf[:n], int64(i)*ChunkRawBytes); (err != nil && !errors.Is(err, io.EOF)) || m != n {
-					return nil, fmt.Errorf("read chunk %d body: %w", i, err)
-				}
-				out = append(out, buf[:n]...)
+			st.hasher.Sum(sumBuf[:0])
+			if actualSHA := hex.EncodeToString(sumBuf[:]); actualSHA != st.totalSHA256 {
+				return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
+			}
+			// Contiguous fast path: slab ownership transfers directly to caller on cleanup.
+			return st.slab[:st.receivedBytes], nil
+		}
+		out := make([]byte, 0, st.receivedBytes)
+		for i := range st.total {
+			n := int(st.chunkLens[i])
+			off := i * ChunkRawBytes
+			part := st.slab[off : off+n]
+			if i >= st.hashedUpTo {
+				_, _ = st.hasher.Write(part)
+			}
+			out = append(out, part...)
+		}
+		st.hashedUpTo = st.total
+		st.hasher.Sum(sumBuf[:0])
+		if actualSHA := hex.EncodeToString(sumBuf[:]); actualSHA != st.totalSHA256 {
+			return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
+		}
+		return out, nil
+	}
+
+	if st.file == nil {
+		return nil, fmt.Errorf("missing temp file for transfer %q", st.transferID)
+	}
+	// Stream-verify any unhashed chunks directly from disk using a pooled 40 KiB buffer
+	// BEFORE allocating the multi-MiB output slice so corrupt payloads incur zero heap spike.
+	if st.hashedUpTo < st.total {
+		scratch := acquireChunkDecodeBuf()
+		defer releaseChunkDecodeBuf(scratch)
+		for i := st.hashedUpTo; i < st.total; i++ {
+			n := int(st.chunkLens[i])
+			if n == 0 {
+				continue
+			}
+			if m, err := st.file.ReadAt(scratch.dst[:n], int64(i)*ChunkRawBytes); (err != nil && !errors.Is(err, io.EOF)) || m != n {
+				return nil, fmt.Errorf("hash chunk %d body: %w", i, err)
+			}
+			_, _ = st.hasher.Write(scratch.dst[:n])
+		}
+		st.hashedUpTo = st.total
+	}
+	st.hasher.Sum(sumBuf[:0])
+	if actualSHA := hex.EncodeToString(sumBuf[:]); actualSHA != st.totalSHA256 {
+		return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
+	}
+
+	if !st.nonUniform {
+		out := make([]byte, st.receivedBytes)
+		if st.receivedBytes > 0 {
+			if _, err := io.ReadFull(io.NewSectionReader(st.file, 0, st.receivedBytes), out); err != nil {
+				return nil, fmt.Errorf("read transfer body: %w", err)
 			}
 		}
+		return out, nil
 	}
-	sum := sha256.Sum256(out)
-	if actualSHA := hex.EncodeToString(sum[:]); actualSHA != st.totalSHA256 {
-		return nil, fmt.Errorf("%w: got %s want %s", ErrTransferChecksumMismatch, actualSHA, st.totalSHA256)
+	out := make([]byte, 0, st.receivedBytes)
+	scratch := acquireChunkDecodeBuf()
+	defer releaseChunkDecodeBuf(scratch)
+	for i := range st.total {
+		n := int(st.chunkLens[i])
+		if n == 0 {
+			continue
+		}
+		if m, err := st.file.ReadAt(scratch.dst[:n], int64(i)*ChunkRawBytes); (err != nil && !errors.Is(err, io.EOF)) || m != n {
+			return nil, fmt.Errorf("read chunk %d body: %w", i, err)
+		}
+		out = append(out, scratch.dst[:n]...)
 	}
 	return out, nil
 }
@@ -650,20 +793,35 @@ func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkA
 		observeChunkSentinel(err)
 		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
 	}
-	raw, err := base64.StdEncoding.DecodeString(frame.DataB64)
-	if err != nil {
-		err = fmt.Errorf("%w: decode base64: %v", ErrInvalidChunk, err)
-		observeChunkSentinel(err)
-		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+	var raw []byte
+	if len(frame.DataB64) <= chunkEncodeBufSize {
+		scratch := acquireChunkDecodeBuf()
+		defer releaseChunkDecodeBuf(scratch)
+		nSrc := copy(scratch.src[:], frame.DataB64)
+		nDec, decErr := base64.StdEncoding.Decode(scratch.dst[:], scratch.src[:nSrc])
+		if decErr != nil {
+			err := fmt.Errorf("%w: decode base64: %v", ErrInvalidChunk, decErr)
+			observeChunkSentinel(err)
+			return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+		}
+		raw = scratch.dst[:nDec]
+	} else {
+		var decErr error
+		raw, decErr = base64.StdEncoding.DecodeString(frame.DataB64)
+		if decErr != nil {
+			err := fmt.Errorf("%w: decode base64: %v", ErrInvalidChunk, decErr)
+			observeChunkSentinel(err)
+			return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
+		}
 	}
 	if len(raw) > ChunkRawBytes {
-		err = fmt.Errorf("%w: chunk size %d exceeds %d", ErrInvalidChunk, len(raw), ChunkRawBytes)
+		err := fmt.Errorf("%w: chunk size %d exceeds %d", ErrInvalidChunk, len(raw), ChunkRawBytes)
 		observeChunkSentinel(err)
 		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
 	}
 	rawLen := int64(len(raw))
 	if rawLen > r.maxTransferBytes {
-		err = fmt.Errorf("%w: chunk %d exceeds limit %d", ErrTransferTooLarge, len(raw), r.maxTransferBytes)
+		err := fmt.Errorf("%w: chunk %d exceeds limit %d", ErrTransferTooLarge, len(raw), r.maxTransferBytes)
 		observeChunkSentinel(err)
 		return ChunkAck{TransferID: frame.TransferID, Error: err.Error()}, nil, false, err
 	}
@@ -881,6 +1039,22 @@ func (r *ChunkReassembler) ReceiveScoped(scope string, frame ChunkFrame) (ChunkA
 		}
 		st.receivedCount++
 		st.receivedBytes += rawLen
+		// Stream SHA-256 incrementally while chunk bytes are hot in L1/L2 cache.
+		if frame.Index == st.hashedUpTo {
+			if st.hasher == nil {
+				st.hasher = sha256.New()
+			}
+			_, _ = st.hasher.Write(raw)
+			st.hashedUpTo++
+			if st.useRAM {
+				for st.hashedUpTo < st.total && st.received[st.hashedUpTo] {
+					n := int(st.chunkLens[st.hashedUpTo])
+					off := st.hashedUpTo * ChunkRawBytes
+					_, _ = st.hasher.Write(st.slab[off : off+n])
+					st.hashedUpTo++
+				}
+			}
+		}
 
 		if st.receivedCount < st.total {
 			ack := st.buildAckLocked()
@@ -1040,13 +1214,85 @@ func (r *ChunkReassembler) Close() {
 }
 
 type outboundTransfer struct {
+	transferID, totalSHA256                         string
 	peerNumber, swarmID, memberName, taskName, kind string
 	totalBytes                                      int64
-	frames                                          []ChunkFrame
+	acctBytes                                       int64
+	chunkCount                                      int
+	payload                                         []byte       // raw payload bytes (1.0x RAM; frames built on demand on retransmit)
+	frames                                          []ChunkFrame // legacy/test direct frame storage
 	createdAt                                       time.Time
 	sendDone, resumed, resumedAfterRedial           bool
 	lastSent, lastRetx                              []time.Time
 	retransmitCount                                 int
+	ackCh                                           chan struct{}
+	ackOnce                                         sync.Once
+}
+
+func (it *outboundTransfer) closeAck() {
+	if it == nil || it.ackCh == nil {
+		return
+	}
+	it.ackOnce.Do(func() {
+		close(it.ackCh)
+	})
+}
+
+func (it *outboundTransfer) numChunks() int {
+	if it == nil {
+		return 0
+	}
+	if len(it.frames) > 0 {
+		return len(it.frames)
+	}
+	if it.chunkCount > 0 {
+		return it.chunkCount
+	}
+	if len(it.payload) == 0 {
+		return 1
+	}
+	return (len(it.payload) + ChunkRawBytes - 1) / ChunkRawBytes
+}
+
+func (it *outboundTransfer) frameAt(transferID string, idx int) ChunkFrame {
+	if idx >= 0 && idx < len(it.frames) {
+		return it.frames[idx]
+	}
+	tid := it.transferID
+	if tid == "" {
+		tid = transferID
+	}
+	total := it.numChunks()
+	start := idx * ChunkRawBytes
+	var dataB64 string
+	if start >= 0 && start < len(it.payload) {
+		dataB64 = base64.StdEncoding.EncodeToString(it.payload[start:min(start+ChunkRawBytes, len(it.payload))])
+	}
+	return ChunkFrame{
+		TransferID:  tid,
+		Kind:        it.kind,
+		TotalSHA256: it.totalSHA256,
+		Index:       idx,
+		Total:       total,
+		DataB64:     dataB64,
+	}
+}
+
+func (it *outboundTransfer) retainedBytes() int64 {
+	if it == nil {
+		return 0
+	}
+	var n int64
+	if len(it.payload) > 0 {
+		n += int64(len(it.payload))
+	}
+	for i := range it.frames {
+		n += int64(len(it.frames[i].DataB64)) + 128
+	}
+	if n == 0 && it.totalBytes > 0 {
+		n = it.totalBytes
+	}
+	return n
 }
 
 type outboundTransferSummary struct {
@@ -1062,6 +1308,8 @@ type outboundTransferCache struct {
 	ttl, retransmitCooldown time.Duration
 	nowFunc                 func() time.Time
 	maxHeld                 int
+	maxBytes                int64
+	heldBytes               int64
 	items                   map[string]*outboundTransfer
 }
 
@@ -1069,7 +1317,14 @@ func newOutboundTransferCache(ttl time.Duration) *outboundTransferCache {
 	if ttl <= 0 {
 		ttl = DefaultTransferTTL
 	}
-	return &outboundTransferCache{ttl: ttl, retransmitCooldown: DefaultChunkRetransmitCooldown, nowFunc: time.Now, maxHeld: 64, items: make(map[string]*outboundTransfer)}
+	return &outboundTransferCache{
+		ttl:                ttl,
+		retransmitCooldown: DefaultChunkRetransmitCooldown,
+		nowFunc:            time.Now,
+		maxHeld:            64,
+		maxBytes:           DefaultOutboundCacheMaxBytes,
+		items:              make(map[string]*outboundTransfer),
+	}
 }
 
 func (c *outboundTransferCache) now() time.Time {
@@ -1079,11 +1334,51 @@ func (c *outboundTransferCache) now() time.Time {
 	return time.Now()
 }
 
+func (c *outboundTransferCache) deleteLocked(transferID string) *outboundTransfer {
+	it, ok := c.items[transferID]
+	if !ok {
+		return nil
+	}
+	delete(c.items, transferID)
+	c.heldBytes = max(c.heldBytes-it.acctBytes, 0)
+	it.acctBytes = 0
+	it.closeAck()
+	return it
+}
+
+// EvictExpired removes all expired outbound transfers and releases their backing payloads.
+func (c *outboundTransferCache) EvictExpired() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	evicted := 0
+	for id, it := range c.items {
+		if now.Sub(it.createdAt) > c.ttl {
+			c.deleteLocked(id)
+			evicted++
+		}
+	}
+	return evicted
+}
+
+func (c *outboundTransferCache) HeldBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.heldBytes
+}
+
 func (it *outboundTransfer) ensureTimestamps() {
-	if n := len(it.frames); len(it.lastSent) != n {
+	n := it.numChunks()
+	if len(it.lastSent) != n {
 		it.lastSent = make([]time.Time, n)
 	}
-	if n := len(it.frames); len(it.lastRetx) != n {
+	if len(it.lastRetx) != n {
 		it.lastRetx = make([]time.Time, n)
 	}
 }
@@ -1091,20 +1386,54 @@ func (it *outboundTransfer) ensureTimestamps() {
 func (c *outboundTransferCache) Put(transferID string, item *outboundTransfer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now, oldestID, oldestTime := c.now(), "", time.Time{}
+	now := c.now()
 	for id, it := range c.items {
 		if now.Sub(it.createdAt) > c.ttl {
-			delete(c.items, id)
-		} else if oldestID == "" || it.createdAt.Before(oldestTime) {
-			oldestID, oldestTime = id, it.createdAt
+			c.deleteLocked(id)
 		}
 	}
-	if len(c.items) >= c.maxHeld && oldestID != "" {
-		delete(c.items, oldestID)
+	c.deleteLocked(transferID)
+
+	if item.transferID == "" {
+		item.transferID = transferID
+	}
+	if item.ackCh == nil {
+		item.ackCh = make(chan struct{})
+	}
+	// Deduplicate identical immutable payload slices by SHA-256 across concurrent transfers
+	// (e.g. unupgraded peers receiving identical git bundles) to eliminate N× RAM duplication.
+	if item.totalSHA256 != "" && len(item.payload) > 0 {
+		for _, existing := range c.items {
+			if existing != nil && existing.totalSHA256 == item.totalSHA256 && len(existing.payload) == len(item.payload) {
+				item.payload = existing.payload
+				break
+			}
+		}
+	}
+	itemBytes := item.retainedBytes()
+	if c.maxBytes > 0 && itemBytes > c.maxBytes {
+		// Single payload exceeds entire cache byte cap; never violate hard byte cap.
+		item.closeAck()
+		return
+	}
+	for len(c.items) > 0 && (len(c.items) >= c.maxHeld || (c.maxBytes > 0 && c.heldBytes+itemBytes > c.maxBytes)) {
+		var oldestID string
+		var oldestTime time.Time
+		for id, it := range c.items {
+			if oldestID == "" || it.createdAt.Before(oldestTime) || (it.createdAt.Equal(oldestTime) && id < oldestID) {
+				oldestID, oldestTime = id, it.createdAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		c.deleteLocked(oldestID)
 	}
 	item.createdAt = now
+	item.acctBytes = itemBytes
 	item.ensureTimestamps()
 	c.items[transferID] = item
+	c.heldBytes += itemBytes
 }
 
 func (c *outboundTransferCache) updateTransfers(transferID, peerNumber string, all, setDone, setResumed bool) {
@@ -1161,7 +1490,7 @@ func (c *outboundTransferCache) Get(transferID string) (*outboundTransfer, bool)
 	defer c.mu.Unlock()
 	it, ok := c.items[transferID]
 	if !ok || c.now().Sub(it.createdAt) > c.ttl {
-		delete(c.items, transferID)
+		c.deleteLocked(transferID)
 		return nil, false
 	}
 	return it, true
@@ -1174,11 +1503,11 @@ func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber stri
 	now := c.now()
 	if !exists || it.peerNumber != peerNumber || now.Sub(it.createdAt) > c.ttl {
 		if exists && it.peerNumber == peerNumber {
-			delete(c.items, transferID)
+			c.deleteLocked(transferID)
 		}
 		return nil, "", "", "", false
 	}
-	total := len(it.frames)
+	total := it.numChunks()
 	if total == 0 || len(missing) == 0 {
 		return nil, it.swarmID, it.memberName, it.taskName, true
 	}
@@ -1223,7 +1552,7 @@ func (c *outboundTransferCache) TakeRetransmitFrames(transferID, peerNumber stri
 			}
 		}
 		it.lastRetx[idx], it.lastSent[idx] = now, now
-		frames = append(frames, it.frames[idx])
+		frames = append(frames, it.frameAt(transferID, idx))
 	}
 	if len(frames) > 0 {
 		it.retransmitCount += len(frames)
@@ -1239,16 +1568,16 @@ func (c *outboundTransferCache) Complete(transferID, peerNumber string) (outboun
 	if !ok || (peerNumber != "" && it.peerNumber != peerNumber) {
 		return outboundTransferSummary{}, false
 	}
-	delete(c.items, transferID)
+	c.deleteLocked(transferID)
 	kind := it.kind
 	if kind == "" && len(it.frames) > 0 {
 		kind = it.frames[0].Kind
 	}
-	return outboundTransferSummary{kind, it.totalBytes, len(it.frames), it.retransmitCount, it.resumed, c.now().Sub(it.createdAt)}, true
+	return outboundTransferSummary{kind, it.totalBytes, it.numChunks(), it.retransmitCount, it.resumed, c.now().Sub(it.createdAt)}, true
 }
 
 func (c *outboundTransferCache) Delete(transferID string) {
 	c.mu.Lock()
-	delete(c.items, transferID)
+	c.deleteLocked(transferID)
 	c.mu.Unlock()
 }

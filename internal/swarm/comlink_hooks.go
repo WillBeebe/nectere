@@ -94,6 +94,8 @@ type RemoteHostProfileRequest struct {
 	MinAvailRAMBytes   uint64        `json:"min_avail_ram_bytes,omitempty"`
 	MaxStaleness       time.Duration `json:"max_staleness,omitempty"`
 	LocalUnderPressure bool          `json:"local_under_pressure,omitempty"`
+	ReserveSlotKey     string        `json:"reserve_slot_key,omitempty"`
+	SpreadBatch        bool          `json:"spread_batch,omitempty"`
 	Now                time.Time     `json:"now,omitempty"`
 }
 
@@ -162,6 +164,7 @@ type FederationPeerInfo struct {
 	DualLanePeer         bool           `json:"dual_lane_peer,omitempty"`
 	DualLaneActive       bool           `json:"dual_lane_active,omitempty"`
 	BulkCallID           string         `json:"bulk_call_id,omitempty"`
+	DataLaneCount        int            `json:"data_lane_count,omitempty"`
 	StreamCount          int            `json:"stream_count"`
 	QueuedCount          int            `json:"queued_count,omitempty"`
 	Score                int64          `json:"score"`
@@ -223,6 +226,9 @@ type FederationPeersSnapshot struct {
 	DualLaneEnabled    bool                 `json:"dual_lane_enabled"`
 	OutcomesNegotiated bool                 `json:"outcomes_negotiated"`
 	MaxCalls           int                  `json:"max_calls,omitempty"`
+	LocalActiveWorkers int                  `json:"local_active_workers"`
+	LocalMaxWorkers    int                  `json:"local_max_workers,omitempty"`
+	LocalFreeSlots     int                  `json:"local_free_slots"`
 	Count              int                  `json:"count"`
 	EligibleCount      int                  `json:"eligible_count"`
 	Peers              []FederationPeerInfo `json:"peers"`
@@ -566,6 +572,41 @@ func normalizeComlinkV1Error(err error) error {
 	return err
 }
 
+// isNonRetryableRemoteDispatchErr reports whether a remote DispatchRemoteTask error is
+// permanently non-transient (e.g. dirty worktree, invalid git spec, oversized bundle/frame,
+// or peer policy/pin rejection) so the caller fails fast instead of hammering 3x retries.
+func isNonRetryableRemoteDispatchErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrRemoteParentUnsupported) {
+		return true
+	}
+	var perm interface{ Permanent() bool }
+	if errors.As(err, &perm) && perm.Permanent() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"git worktree has uncommitted or untracked changes",
+		"invalid git sync specification",
+		"git bundle exceeds",
+		"transfer exceeds",
+		"exceeds maxeventtextbytes",
+		"frame exceeds",
+		"git_ref requires",
+		"no common git base",
+		"key pin",
+		"not allowlisted",
+		"not in allowed",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func dispatchComlinkRaw[Req, Resp any](
 	m *Manager,
 	ctx context.Context,
@@ -736,11 +777,35 @@ func (m *Manager) ListFederationPeers(ctx context.Context, req FederationPeerQue
 	if m == nil {
 		return FederationPeersSnapshot{Peers: []FederationPeerInfo{}}, errors.New("swarm manager unavailable")
 	}
+	localMax := m.maxLocalActiveLimit()
+	if localMax <= 0 {
+		localMax = MaxLocalActiveFromEnv()
+	}
+	localActive := 0
+	if m.localActive != nil {
+		localActive = m.localActive.Count()
+	}
+	localFree := localMax - localActive
+	if localFree < 0 {
+		localFree = 0
+	}
 	disp := m.getFederationDispatcher()
 	if disp == nil {
-		return FederationPeersSnapshot{Configured: false, Peers: []FederationPeerInfo{}}, nil
+		return FederationPeersSnapshot{
+			Configured:         false,
+			LocalActiveWorkers: localActive,
+			LocalMaxWorkers:    localMax,
+			LocalFreeSlots:     localFree,
+			Peers:              []FederationPeerInfo{},
+		}, nil
 	}
-	snap := FederationPeersSnapshot{Configured: true, Peers: []FederationPeerInfo{}}
+	snap := FederationPeersSnapshot{
+		Configured:         true,
+		LocalActiveWorkers: localActive,
+		LocalMaxWorkers:    localMax,
+		LocalFreeSlots:     localFree,
+		Peers:              []FederationPeerInfo{},
+	}
 	if st, ok := disp.(FederationBridgeStatus); ok {
 		info := st.FederationStatus()
 		snap.Configured, snap.SelfNumber, snap.HostLabel = info.Configured, info.SelfNumber, info.HostLabel

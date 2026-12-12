@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -42,7 +41,7 @@ func ParseWorkspacePrefixes(raw string) []string {
 }
 
 func WorkspacePrefixesFromEnv() []string {
-	return ParseWorkspacePrefixes(os.Getenv(EnvComlinkWorkspacePrefixes))
+	return refreshWorkspacePrefixesCache()
 }
 
 func pathMatchesAnyPrefix(p string, prefixes []string) bool {

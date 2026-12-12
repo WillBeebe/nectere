@@ -17,6 +17,10 @@ type operationRoute struct {
 	peerNumber, callID         string
 	protoVersion               int
 	canSendNow, supportsGitRef bool
+	supportsROCommitSync       bool
+	supportsDataLanes          bool
+	supportsTaskBatch          bool
+	wantDataLanes              bool
 	client                     *Client
 }
 
@@ -47,8 +51,18 @@ func (f *PeerSessions) memberRoute(swarmID string, mem *swarm.MemberRecord, revi
 		}
 		return operationRoute{}, fmt.Errorf("no comlink circuit for remote %s @%s", role, mem.Name)
 	}
-	route := operationRoute{peerNumber: peerNum, callID: c.callID, client: f.client, protoVersion: c.protoVersion, supportsGitRef: c.capacity.SupportsGitRefRemote,
-		canSendNow: c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (c.protoVersion == ComlinkProtoV2 || len(c.streams) <= 1)}
+	route := operationRoute{
+		peerNumber:           peerNum,
+		callID:               c.callID,
+		client:               f.client,
+		protoVersion:         c.protoVersion,
+		supportsGitRef:       c.capacity.SupportsGitRefRemote,
+		supportsROCommitSync: capabilitySliceContains(c.peerCapabilities, ComlinkCapROCommitSync),
+		supportsDataLanes:    capabilitySliceContains(c.peerCapabilities, ComlinkCapDataLanes) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapDataLanes),
+		supportsTaskBatch:    capabilitySliceContains(c.peerCapabilities, ComlinkCapTaskBatch) || capabilitySliceContains(c.capacity.Capabilities, ComlinkCapTaskBatch),
+		wantDataLanes:        f.desiredDataLaneCountLocked() > 0,
+		canSendNow:           c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (c.protoVersion == ComlinkProtoV2 || len(c.streams) <= 1),
+	}
 	if route.protoVersion == 0 {
 		route.protoVersion = ComlinkProtoV2
 	}
@@ -97,6 +111,22 @@ func (f *PeerSessions) deliverOperation(ctx context.Context, route operationRout
 	}
 	if !route.canSendNow {
 		return f.enqueueOutboundItem(route.peerNumber, queuedOutbound{MsgID: op.MsgID, Op: op.NectereOp, SwarmID: op.SwarmID, MemberName: op.MemberName, TaskName: op.TaskName, FrameJSON: string(payload), AgreementArgs: agreement})
+	}
+	if op.NectereOp == OpTaskDispatch && route.protoVersion == ComlinkProtoV2 {
+		// Durable journaled operations track per-OperationID transitions inside sendDurableFrame,
+		// so only coalesce non-journaled frames into OpTaskDispatchBatch.
+		if route.supportsTaskBatch && f.effectiveTaskBatchWindow() > 0 && !(f.persistence.journalEnabled() && op.OperationID != "") {
+			if len(agreement) > 0 {
+				f.dispatchAgreementAsync(route.peerNumber, route.callID, op.TaskName, agreement)
+			}
+			return f.enqueueTaskDispatchBatch(ctx, route.peerNumber, route.callID, op, payload)
+		}
+		if route.wantDataLanes && route.supportsDataLanes {
+			if len(agreement) > 0 {
+				f.dispatchAgreementAsync(route.peerNumber, route.callID, op.TaskName, agreement)
+			}
+			return f.sendFrameOrQueue(ctx, route.peerNumber, route.callID, op, payload)
+		}
 	}
 	if len(agreement) > 0 {
 		f.openProtocolAgreement(ctx, route.client, route.peerNumber, route.callID, op.TaskName, agreement)

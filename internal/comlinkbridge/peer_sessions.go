@@ -24,6 +24,11 @@ type PeerSessions struct {
 	daemonPub nex.Public
 
 	dualLane                  bool
+	dataLaneCount             int
+	taskBatchWindow           time.Duration
+	dataLaneRR                atomic.Uint64
+	taskBatchMu               sync.Mutex
+	taskBatches               map[string]*peerTaskBatch
 	helloTimeout              time.Duration
 	heartbeatInterval         time.Duration
 	workspaceAnnounceInterval time.Duration
@@ -57,10 +62,17 @@ type PeerSessions struct {
 	authorizedStreams map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
 	completedXfers    map[string]*completedTransferEntry
 	pendingXferOps    map[string][]pendingTransferOp
-	repoProbes        map[string]chan []string                     // probeID -> tips channel
-	repoProbeCache    map[string]repoProbeCacheEntry               // peerNumber+"\x00"+repoFP -> cached tips
-	repoProbeFlight   map[string]*repoProbeFlightEntry             // peerNumber+"\x00"+repoFP -> active single-flight probe
-	repoProbeCacheTTL time.Duration                                // default 10s; <=0 disables TTL cache (single-flight still active)
+	repoProbes        map[string]chan []string         // probeID -> tips channel
+	repoProbeCache    map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
+	repoProbeFlight   map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
+	repoProbeCacheTTL time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)
+	syncCommitMu      sync.Mutex
+	syncedCommits     map[syncedCommitKey]syncedCommitEntry
+	syncCommitFlight  map[syncedCommitKey]*syncedCommitFlight
+	syncedCommitTTL   time.Duration
+	bundleCreateMu    sync.Mutex
+	bundleCache       map[bundleCreateKey]bundleCacheEntry
+	bundleFlight      map[bundleCreateKey]*bundleCreateFlight
 	lastSentWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
 	lastPeerWSDigest  map[string]map[string]string                 // peerNumber -> repoFP -> sha256
 	localWSAnnounces  map[string]swarm.RemoteWorkspaceAnnounce     // repoFP -> latest summarized announce
@@ -245,6 +257,14 @@ func (f *PeerSessions) SetLocalCapacityProvider(fn func() HostCapacity) {
 	f.mu.unlockInternal()
 }
 
+// StatePath returns the configured federation state path safely.
+func (f *PeerSessions) StatePath() string {
+	if f == nil || f.persistence == nil {
+		return ""
+	}
+	return f.persistence.statePath()
+}
+
 // SwapClient atomically replaces the underlying handset Client after reconnect.
 func (f *PeerSessions) SwapClient(client *Client) {
 	f.mu.lockInternal()
@@ -315,6 +335,7 @@ func (f *PeerSessions) Close() {
 	f.bgDone = nil
 	var dialDoneChans []chan struct{}
 	for _, c := range f.circuits {
+		f.clearAllDataLanesLocked(c)
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
@@ -332,6 +353,7 @@ func (f *PeerSessions) Close() {
 	}
 	f.publishPeerDirSnapshotLocked()
 	f.mu.unlockInternal()
+	f.closeTaskBatches()
 	for _, ch := range dialDoneChans {
 		close(ch)
 	}
@@ -386,10 +408,17 @@ func (f *PeerSessions) CircuitInfo(peerNumber string) (CircuitSnapshot, bool) {
 		agreeProto = strings.TrimSpace(c.capacity.AgreementProtocol)
 	}
 	caps := mergeCapabilities(c.peerCapabilities, c.capacity.Capabilities)
+	dataLaneCnt := 0
+	for _, dl := range c.dataLanes {
+		if dl != nil && dl.answered && dl.confirmed {
+			dataLaneCnt++
+		}
+	}
 	return CircuitSnapshot{
 		PeerNumber:        c.peerNumber,
 		CallID:            c.callID,
 		BulkCallID:        c.bulkCallID,
+		DataLaneCount:     dataLaneCnt,
 		State:             c.state,
 		ProtoVersion:      c.protoVersion,
 		PeerPubID:         c.peerPubID,
@@ -800,6 +829,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 
 	var hangupCallID string
 	var hangupBulkCallID string
+	var hangupDataCalls []string
 	if peerNum != "" {
 		if authSet := f.authorizedStreams[peerNum]; authSet != nil {
 			delete(authSet, sk)
@@ -834,6 +864,7 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 					c.bulkConfirmed = false
 					closeBulkAnswerChLocked(c)
 				}
+				hangupDataCalls = f.clearAllDataLanesLocked(c)
 				delete(f.circuits, peerNum)
 			}
 		}
@@ -847,6 +878,11 @@ func (f *PeerSessions) CloseRemoteMember(ctx context.Context, swarmID string, me
 	}
 	if hangupBulkCallID != "" && client != nil {
 		_ = client.Hangup(ctx, hangupBulkCallID)
+	}
+	if client != nil {
+		for _, dc := range hangupDataCalls {
+			_ = client.Hangup(ctx, dc)
+		}
 	}
 	return nil
 }
@@ -867,13 +903,21 @@ func (f *PeerSessions) shouldKeepOutboundOnGlareLocked(existing *hostCircuit, pe
 // online, Ed25519-verified v2 peer should be bound as the secondary DualLane bulk
 // lane without disturbing the primary control circuit.
 func (f *PeerSessions) canAcceptInboundBulkLaneLocked(c *hostCircuit, inboundCallID string) bool {
-	return f.isDualLaneEnabledLocked() &&
+	if !(f.isDualLaneEnabledLocked() &&
 		c != nil &&
 		c.state == CircuitOnline &&
 		c.protoVersion == ComlinkProtoV2 &&
 		c.helloVerified &&
 		c.callID != "" &&
-		c.callID != inboundCallID
+		c.callID != inboundCallID) {
+		return false
+	}
+	if c.bulkCallID != "" && c.bulkCallID != inboundCallID && capabilitySliceContains(c.peerCapabilities, ComlinkCapDataLanes) {
+		if c.bulkInbound || c.bulkConfirmed || f.desiredDataLaneCountLocked() > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // shouldKeepOutboundBulkOnGlareLocked resolves simultaneous DualLane bulk dials:
@@ -920,6 +964,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 				c.bulkInbound = false
 				c.bulkConfirmed = false
 			}
+			_ = f.clearAllDataLanesLocked(c)
 			c.state = CircuitClosed
 			delete(f.callToPeer, expectedCallID)
 			delete(f.circuits, peerNum)
@@ -950,6 +995,7 @@ func (f *PeerSessions) onHelloTimeout(peerNum, expectedCallID string) {
 		c.bulkConfirmed = false
 		closeBulkAnswerChLocked(c)
 	}
+	_ = f.clearAllDataLanesLocked(c)
 	c.protoVersion = ComlinkProtoV1
 	c.state = CircuitOnline
 	c.disconnectedAt = time.Time{}
@@ -1109,7 +1155,9 @@ func (f *PeerSessions) MarkAllReconnecting() {
 		c.bulkCallID = ""
 		c.bulkInbound = false
 		c.bulkConfirmed = false
+		_ = f.clearAllDataLanesLocked(c)
 		resetHandshakeStateLocked(c)
+		f.invalidateSyncedCommitsForPeer(peerNum)
 		c.state = CircuitReconnecting
 		if c.disconnectedAt.IsZero() {
 			c.disconnectedAt = time.Now().UTC()
@@ -1228,6 +1276,7 @@ func (f *PeerSessions) startRedialLocked(c *hostCircuit) {
 							cur.inbound = false
 							cur.callID = newCallID
 							cur.state = CircuitDialing
+							cur.lastActivity = time.Now().UTC()
 							cur.lastDropReason = ""
 							cur.redialing = false
 							cur.redialCancel = nil
@@ -1341,6 +1390,7 @@ func (f *PeerSessions) ClearAll() {
 	f.mu.Lock()
 	var dialDoneChans []chan struct{}
 	for _, c := range f.circuits {
+		f.clearAllDataLanesLocked(c)
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()
 			c.helloTimer = nil

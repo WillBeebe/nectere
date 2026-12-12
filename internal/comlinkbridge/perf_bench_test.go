@@ -847,7 +847,10 @@ func BenchmarkSingleDecodeEvent(b *testing.B) {
 
 func BenchmarkCachedWorkspacePrefixes(b *testing.B) {
 	b.Setenv(EnvComlinkWorkspacePrefixes, "/tmp/ws-a,/tmp/ws-b,/tmp/ws-c")
-	_ = cachedWorkspacePrefixes()
+	_ = refreshWorkspacePrefixesCache()
+	b.Cleanup(func() {
+		_ = refreshWorkspacePrefixesCache()
+	})
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {

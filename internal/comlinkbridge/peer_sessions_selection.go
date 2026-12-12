@@ -235,23 +235,25 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		PreferredRole: strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
 	}
 	var stickyRec *stickyHostRecord
-	f.mu.lockInternal()
-	if f.closed {
-		f.mu.unlockInternal()
-		return ScoreHostResult{FailClosedError: "federation bridge closed"}
-	}
-	if rec, ok := f.stickyHosts[key]; ok {
-		if now.Sub(rec.LastUsedAt) < ScoreHostStickyTTL {
-			copyRec := rec
-			stickyRec = &copyRec
-			if strings.TrimSpace(profile.StickyPeer) == "" {
-				profile.StickyPeer = rec.PeerID
-			}
-		} else {
-			delete(f.stickyHosts, key)
+	if !profile.SpreadBatch {
+		f.mu.lockInternal()
+		if f.closed {
+			f.mu.unlockInternal()
+			return ScoreHostResult{FailClosedError: "federation bridge closed"}
 		}
+		if rec, ok := f.stickyHosts[key]; ok {
+			if now.Sub(rec.LastUsedAt) < ScoreHostStickyTTL {
+				copyRec := rec
+				stickyRec = &copyRec
+				if strings.TrimSpace(profile.StickyPeer) == "" {
+					profile.StickyPeer = rec.PeerID
+				}
+			} else {
+				delete(f.stickyHosts, key)
+			}
+		}
+		f.mu.unlockInternal()
 	}
-	f.mu.unlockInternal()
 
 	localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
 	localCand := HostCandidate{
@@ -265,7 +267,7 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		return res
 	}
 
-	if stickyRec != nil && res.Winner.PeerID != stickyRec.PeerID && now.Sub(stickyRec.SwitchedAt) < ScoreHostSwitchCooldown {
+	if !profile.SpreadBatch && stickyRec != nil && res.Winner.PeerID != stickyRec.PeerID && now.Sub(stickyRec.SwitchedAt) < ScoreHostSwitchCooldown {
 		for idx := range res.Ranked {
 			cand := res.Ranked[idx]
 			if cand.PeerID != stickyRec.PeerID {
@@ -284,18 +286,25 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 
 	f.mu.lockInternal()
 	if !f.closed && res.Winner != nil {
-		if f.stickyHosts == nil {
-			f.stickyHosts = make(map[stickyAffinityKey]stickyHostRecord)
-		}
-		prevRec, existed := f.stickyHosts[key]
-		switchedAt := now
-		if existed && prevRec.PeerID == res.Winner.PeerID {
-			switchedAt = prevRec.SwitchedAt
-		}
-		f.stickyHosts[key] = stickyHostRecord{
-			PeerID:     res.Winner.PeerID,
-			SwitchedAt: switchedAt,
-			LastUsedAt: now,
+		if profile.SpreadBatch {
+			if !res.Winner.IsLocal && res.Winner.PeerID != "" {
+				f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
+				f.publishPeerDirSnapshotLocked()
+			}
+		} else {
+			if f.stickyHosts == nil {
+				f.stickyHosts = make(map[stickyAffinityKey]stickyHostRecord)
+			}
+			prevRec, existed := f.stickyHosts[key]
+			switchedAt := now
+			if existed && prevRec.PeerID == res.Winner.PeerID {
+				switchedAt = prevRec.SwitchedAt
+			}
+			f.stickyHosts[key] = stickyHostRecord{
+				PeerID:     res.Winner.PeerID,
+				SwitchedAt: switchedAt,
+				LastUsedAt: now,
+			}
 		}
 	}
 	f.mu.unlockInternal()
@@ -321,6 +330,8 @@ func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileReque
 		MinAvailRAMBytes:   req.MinAvailRAMBytes,
 		MaxStaleness:       req.MaxStaleness,
 		LocalUnderPressure: req.LocalUnderPressure,
+		SpreadBatch:        req.SpreadBatch,
+		ReserveSlotKey:     req.ReserveSlotKey,
 		Now:                req.Now,
 	}
 	res := f.SelectHostForProfile(profile)
@@ -373,7 +384,7 @@ func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileReque
 
 // SelectBestRemotePeer scores online, verified, non-stale v2 peer circuits using
 // the demand-saturated ScoreHost formula with deterministic peer-number tie breaking.
-// Runs 100% lock-free via the immutable atomic.Pointer peerDirectorySnapshot.
+// Runs 100% lock-free and zero-allocation directly over the immutable atomic.Pointer snapshot.
 func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, bool) {
 	if f == nil {
 		return "", false
@@ -384,10 +395,9 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 	}
 
 	snap := f.loadPeerDirSnapshot()
-	if snap == nil || snap.closed {
+	if snap == nil || snap.closed || len(snap.entries) == 0 {
 		return "", false
 	}
-	peers := collectRemoteCandidatesFromSnapshot(snap, req.ExcludePeers, now)
 
 	profile := TaskProfile{
 		SwarmID:          req.SwarmID,
@@ -405,9 +415,56 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 		MaxStaleness:     req.MaxStaleness,
 		Now:              now,
 	}
-	res := scoreHostCandidates(HostCandidate{}, false, peers, profile)
-	if res.Winner == nil || res.Winner.PeerID == "" {
+	cfg := prepareScoreHostConfig(&profile)
+
+	var (
+		hasBest     bool
+		bestPeer    string
+		bestScore   int64
+		hasSticky   bool
+		stickyScore int64
+	)
+
+	for i := range snap.entries {
+		ent := &snap.entries[i]
+		if !ent.hasCircuit || req.ExcludePeers[ent.peerNumber] {
+			continue
+		}
+		cand := HostCandidate{
+			PeerID:              ent.peerNumber,
+			IsLocal:             false,
+			Capacity:            effectiveCapacityForEntry(ent, now),
+			Online:              ent.online,
+			ProtoVersion:        ent.protoVersion,
+			HelloVerified:       ent.helloVerified,
+			Allowed:             ent.allowedOutbound,
+			AcceptsSelfKnown:    ent.acceptsSelfKnown,
+			SupportsAgreementV3: ent.supportsAgreementV3,
+		}
+		sc, _, rej := scoreSingleCandidate(&cand, &cfg, &profile)
+		if rej != "" {
+			continue
+		}
+		peerID := strings.TrimSpace(ent.peerNumber)
+		if !hasBest || sc > bestScore || (sc == bestScore && peerID < bestPeer) {
+			hasBest = true
+			bestPeer = peerID
+			bestScore = sc
+		}
+		if profile.StickyPeer != "" && peerID == profile.StickyPeer {
+			hasSticky = true
+			stickyScore = sc
+		}
+	}
+
+	if !hasBest || bestPeer == "" {
 		return "", false
 	}
-	return res.Winner.PeerID, true
+	if hasSticky && bestPeer != profile.StickyPeer {
+		stickyRawScore := stickyScore - ScoreHostStickyBonus
+		if (bestScore - stickyRawScore) < ScoreHostSwitchMargin {
+			return profile.StickyPeer, true
+		}
+	}
+	return bestPeer, true
 }

@@ -142,8 +142,9 @@ func (s *fakeHandsetServer) emitEvent(ev Event) {
 	s.mu.Lock()
 	s.seq++
 	ev.Version, ev.Seq = EventVersion, s.seq
+	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
+	_, _ = s.w.Write(append(raw, '\n'))
 	s.mu.Unlock()
-	s.writeJSON(map[string]any{"jsonrpc": "2.0", "method": EventNotification, "params": ev})
 }
 
 func peerContacts(pairs ...string) []Contact {
