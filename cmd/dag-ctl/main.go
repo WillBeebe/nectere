@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,9 +22,12 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/daemon"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -47,7 +51,47 @@ func (s *strSlice) Set(v string) error {
 	return nil
 }
 
+func registerProfileHostAliases() {
+	p := modelprofile.Active()
+	if len(p.HostAliases) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(p.HostAliases))
+	for k := range p.HostAliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, alias := range keys {
+		trimmedAlias := strings.TrimSpace(alias)
+		canonical := strings.TrimSpace(p.HostAliases[alias])
+		if trimmedAlias == "" || canonical == "" {
+			continue
+		}
+		dataDir := strings.TrimSpace(p.HostDataDirs[alias])
+		if dataDir == "" {
+			dataDir = strings.TrimSpace(p.HostDataDirs[strings.ToLower(trimmedAlias)])
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Fprintf(os.Stderr, "[dag-ctl] warning: skip invalid modelprofile daemon host alias %q -> %q: %v\n", trimmedAlias, canonical, r)
+				}
+			}()
+			daemon.RegisterHostAlias(trimmedAlias, canonical, dataDir)
+		}()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Fprintf(os.Stderr, "[dag-ctl] warning: skip invalid modelprofile harness host alias %q -> %q: %v\n", trimmedAlias, canonical, r)
+				}
+			}()
+			harness.RegisterAlias(trimmedAlias, canonical)
+		}()
+	}
+}
+
 func main() {
+	registerProfileHostAliases()
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(1)
@@ -138,7 +182,7 @@ Commands:
   workspace status [--ws <path>] [--json]              Inspect active Peer Workspace Bus sessions & leases
   workspace log [--ws <path>] [--since N] [--limit N]  Read Peer Workspace Bus events
   workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message
-  daemon <start|status|stop|url> [--host auto|antigravity|codex] [--json]
+  daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]
                                          Manage self-hosted Nectere daemon (dag-runner) lifecycle
   context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0`)
 }

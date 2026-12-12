@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -73,6 +74,13 @@ type rpcResponseFrame struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcErrorObj    `json:"error,omitempty"`
+}
+
+type rpcResponseWire struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
 	Error   *rpcErrorObj    `json:"error,omitempty"`
 }
 
@@ -188,17 +196,25 @@ type contextProviderConfig struct {
 	persistent     bool
 }
 
-func defaultContextProviderConfig() contextProviderConfig {
-	tr := &http.Transport{
-		Proxy:               nil, // Loopback sidecar traffic must never route via HTTP_PROXY.
+func newLoopbackContextTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: nil, // Loopback sidecar traffic must never route via HTTP_PROXY.
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     90 * time.Second,
+		IdleConnTimeout:     15 * time.Second,
+		ForceAttemptHTTP2:   false,
 	}
+}
+
+func defaultContextProviderConfig() contextProviderConfig {
 	return contextProviderConfig{
 		discover: mcp.DiscoverRuntime,
 		httpClient: &http.Client{
-			Transport: tr,
+			Transport: newLoopbackContextTransport(),
 		},
 		probeTimeout:   defaultContextProbeTimeout,
 		searchTimeout:  defaultContextSearchTimeout,
@@ -246,12 +262,7 @@ func (c contextProviderConfig) withDefaults() contextProviderConfig {
 	}
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{
-			Transport: &http.Transport{
-				Proxy:               nil,
-				MaxIdleConns:        32,
-				MaxIdleConnsPerHost: 16,
-				IdleConnTimeout:     90 * time.Second,
-			},
+			Transport: newLoopbackContextTransport(),
 		}
 	}
 	if c.probeTimeout <= 0 {
@@ -278,7 +289,7 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 	cfg = cfg.withDefaults()
 	srv := &contextProviderServer{cfg: cfg}
 
-	br := bufio.NewReader(r)
+	br := bufio.NewReaderSize(r, 16*1024)
 	serveCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
 
@@ -308,10 +319,10 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 		line, readErr := br.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 0 {
-			var peek rpcRequestFrame
-			peekErr := json.Unmarshal(trimmed, &peek)
-			idKey := string(bytes.TrimSpace(peek.ID))
-			if peekErr == nil && peek.Cancel {
+			var req rpcRequestFrame
+			reqErr := json.Unmarshal(trimmed, &req)
+			idKey := string(bytes.TrimSpace(req.ID))
+			if reqErr == nil && req.Cancel {
 				if idKey != "" && idKey != "null" {
 					inFlightMu.Lock()
 					for _, entry := range inFlight[idKey] {
@@ -323,14 +334,13 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 			} else {
 				reqCtx, reqCancel := context.WithCancel(serveCtx)
 				entry := &inFlightRPC{cancel: reqCancel}
-				if peekErr == nil && idKey != "" && idKey != "null" {
+				if reqErr == nil && idKey != "" && idKey != "null" {
 					inFlightMu.Lock()
 					inFlight[idKey] = append(inFlight[idKey], entry)
 					inFlightMu.Unlock()
 				}
-				lineClone := bytes.Clone(trimmed)
 				wg.Add(1)
-				go func(idKey string, entry *inFlightRPC, raw []byte) {
+				go func(idKey string, entry *inFlightRPC, frame rpcRequestFrame, frameErr error) {
 					defer wg.Done()
 					defer func() {
 						entry.cancel()
@@ -363,7 +373,7 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 						return
 					}
 
-					resp := srv.handleFrameSafe(reqCtx, raw)
+					resp := srv.handleFrameSafe(reqCtx, frame, frameErr)
 					if entry.cancelled.Load() || reqCtx.Err() != nil {
 						return
 					}
@@ -387,7 +397,7 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 						}
 					}
 					writeMu.Unlock()
-				}(idKey, entry, lineClone)
+				}(idKey, entry, req, reqErr)
 			}
 		}
 
@@ -408,8 +418,8 @@ func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg con
 	return finalReadErr
 }
 
-func (s *contextProviderServer) handleFrameSafe(ctx context.Context, line []byte) (resp *rpcResponseFrame) {
-	resp = &rpcResponseFrame{
+func (s *contextProviderServer) handleFrameSafe(ctx context.Context, req rpcRequestFrame, parseErr error) (resp *rpcResponseWire) {
+	resp = &rpcResponseWire{
 		JSONRPC: "2.0",
 		ID:      json.RawMessage("null"),
 	}
@@ -423,11 +433,10 @@ func (s *contextProviderServer) handleFrameSafe(ctx context.Context, line []byte
 		}
 	}()
 
-	var req rpcRequestFrame
-	if err := json.Unmarshal(line, &req); err != nil {
+	if parseErr != nil {
 		resp.Error = &rpcErrorObj{
 			Code:    rpcCodeParseError,
-			Message: err.Error(),
+			Message: parseErr.Error(),
 		}
 		return resp
 	}
@@ -485,15 +494,7 @@ func (s *contextProviderServer) handleFrameSafe(ctx context.Context, line []byte
 		resp.Error = rpcErr
 		return resp
 	}
-	rawResult, err := json.Marshal(result)
-	if err != nil {
-		resp.Error = &rpcErrorObj{
-			Code:    rpcCodeInternalError,
-			Message: fmt.Sprintf("marshal result: %v", err),
-		}
-		return resp
-	}
-	resp.Result = rawResult
+	resp.Result = result
 	return resp
 }
 
@@ -565,33 +566,33 @@ func shouldRetryStaleEndpoint(ctx context.Context, status int, err error) bool {
 	return status == 0 || status == http.StatusUnauthorized || status == http.StatusForbidden
 }
 
-func (s *contextProviderServer) sidecarRequest(ctx context.Context, method, path string, body any) ([]byte, int, error) {
+func (s *contextProviderServer) sidecarDecodeJSON(ctx context.Context, method, path string, body, out any) (int, error) {
 	ep, err := s.resolveEndpoint()
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
-	out, status, err := s.doSidecarJSON(ctx, ep, method, path, body)
+	status, err := s.doSidecarDecodeJSON(ctx, ep, method, path, body, out)
 	if err != nil && strings.TrimSpace(s.cfg.baseURL) == "" && shouldRetryStaleEndpoint(ctx, status, err) {
 		ep2, discErr := s.resolveEndpoint()
 		if discErr == nil && ep2 != ep {
-			return s.doSidecarJSON(ctx, ep2, method, path, body)
+			return s.doSidecarDecodeJSON(ctx, ep2, method, path, body, out)
 		}
 	}
-	return out, status, err
+	return status, err
 }
 
-func (s *contextProviderServer) doSidecarJSON(ctx context.Context, ep sidecarEndpoint, method, path string, body any) ([]byte, int, error) {
+func (s *contextProviderServer) doSidecarDecodeJSON(ctx context.Context, ep sidecarEndpoint, method, path string, body, out any) (int, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, 0, err
+			return 0, err
 		}
 		rdr = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, ep.baseURL+path, rdr)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -604,21 +605,38 @@ func (s *contextProviderServer) doSidecarJSON(ctx context.Context, ep sidecarEnd
 		if shouldRetryStaleEndpoint(ctx, 0, err) {
 			s.invalidateEndpoint(ep)
 		}
-		return nil, 0, err
+		return 0, err
 	}
 	defer resp.Body.Close()
-	out, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if readErr != nil {
-		return nil, resp.StatusCode, readErr
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		statusErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
+		errOut, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		statusErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errOut)))
 		if shouldRetryStaleEndpoint(ctx, resp.StatusCode, statusErr) {
 			s.invalidateEndpoint(ep)
 		}
-		return out, resp.StatusCode, statusErr
+		return resp.StatusCode, statusErr
 	}
-	return out, resp.StatusCode, nil
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, nil
+	}
+	lr := &io.LimitedReader{R: resp.Body, N: (4 << 20) + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return resp.StatusCode, nil
+		}
+		return resp.StatusCode, err
+	}
+	if lr.N <= 0 {
+		return resp.StatusCode, errors.New("sidecar response exceeds 4 MiB limit")
+	}
+	if _, err := io.Copy(io.Discard, lr); err != nil {
+		return resp.StatusCode, err
+	}
+	if lr.N <= 0 {
+		return resp.StatusCode, errors.New("sidecar response exceeds 4 MiB limit")
+	}
+	return resp.StatusCode, nil
 }
 
 type healthSnapshot struct {
@@ -650,8 +668,8 @@ func (s *contextProviderServer) handleProbe(ctx context.Context, req ProbeReques
 	probeCtx, cancel := context.WithTimeout(ctx, s.cfg.probeTimeout)
 	defer cancel()
 
-	raw, _, err := s.sidecarRequest(probeCtx, http.MethodGet, "/api/health", nil)
-	if err != nil {
+	var h healthSnapshot
+	if _, err := s.sidecarDecodeJSON(probeCtx, http.MethodGet, "/api/health", nil, &h); err != nil {
 		return ProbeResponse{
 			ContractVersion: contextContractVersion,
 			Status:          probeStatusError,
@@ -659,23 +677,12 @@ func (s *contextProviderServer) handleProbe(ctx context.Context, req ProbeReques
 			UserHelp:        sidecarUserHelp,
 		}
 	}
-	var h healthSnapshot
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &h); err != nil {
-			return ProbeResponse{
-				ContractVersion: contextContractVersion,
-				Status:          probeStatusError,
-				StatusMessage:   sidecarNotRunningMsg,
-				UserHelp:        sidecarUserHelp,
-			}
-		}
-		if st := strings.ToLower(strings.TrimSpace(h.Status)); st != "" && st != "ok" && st != "healthy" {
-			return ProbeResponse{
-				ContractVersion: contextContractVersion,
-				Status:          probeStatusError,
-				StatusMessage:   sidecarNotRunningMsg,
-				UserHelp:        sidecarUserHelp,
-			}
+	if st := strings.ToLower(strings.TrimSpace(h.Status)); st != "" && st != "ok" && st != "healthy" {
+		return ProbeResponse{
+			ContractVersion: contextContractVersion,
+			Status:          probeStatusError,
+			StatusMessage:   sidecarNotRunningMsg,
+			UserHelp:        sidecarUserHelp,
 		}
 	}
 	return ProbeResponse{
@@ -1158,14 +1165,10 @@ func matchesSearchTokens(cand rankedCandidate, tokens []string) bool {
 }
 
 func (s *contextProviderServer) fetchSwarmCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/swarms", nil)
-	if err != nil {
-		return nil, err
-	}
 	var resp struct {
 		Swarms []swarmAPIItem `json:"swarms"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/swarms", nil, &resp); err != nil {
 		return nil, err
 	}
 	out := make([]rankedCandidate, 0, len(resp.Swarms))
@@ -1179,13 +1182,6 @@ func (s *contextProviderServer) fetchSwarmCandidates(ctx context.Context, ep sid
 }
 
 func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodPost, "/api/mcp/call", map[string]any{
-		"name":      "nex_federation_peers",
-		"arguments": map[string]any{"include_offline": true},
-	})
-	if err != nil {
-		return nil, err
-	}
 	var callRes struct {
 		IsError           bool `json:"isError"`
 		StructuredContent struct {
@@ -1193,7 +1189,10 @@ func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep side
 			Peers      []federationPeerAPI `json:"peers"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(raw, &callRes); err != nil {
+	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodPost, "/api/mcp/call", map[string]any{
+		"name":      "nex_federation_peers",
+		"arguments": map[string]any{"include_offline": true},
+	}, &callRes); err != nil {
 		return nil, err
 	}
 	if callRes.IsError {
@@ -1207,14 +1206,10 @@ func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep side
 }
 
 func (s *contextProviderServer) fetchPipelineCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/pipelines", nil)
-	if err != nil {
-		return nil, err
-	}
 	var resp struct {
 		Pipelines []pipelineAPIItem `json:"pipelines"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/pipelines", nil, &resp); err != nil {
 		return nil, err
 	}
 	out := make([]rankedCandidate, 0, len(resp.Pipelines))
@@ -1228,14 +1223,10 @@ func (s *contextProviderServer) fetchPipelineCandidates(ctx context.Context, ep 
 }
 
 func (s *contextProviderServer) fetchWorkspaceCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	raw, _, err := s.doSidecarJSON(ctx, ep, http.MethodGet, "/api/workspaces", nil)
-	if err != nil {
-		return nil, err
-	}
 	var resp struct {
 		Workspaces []workspaceAPIItem `json:"workspaces"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/workspaces", nil, &resp); err != nil {
 		return nil, err
 	}
 	out := make([]rankedCandidate, 0, len(resp.Workspaces))
@@ -1350,12 +1341,8 @@ func (s *contextProviderServer) resolveSidecarURI(ctx context.Context, rawURI st
 		item.Label = "Nectere Swarm " + swarmID
 	}
 
-	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/health", nil)
-	if err != nil {
-		return item
-	}
 	var h healthSnapshot
-	if json.Unmarshal(raw, &h) == nil {
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/health", nil, &h); err == nil {
 		item.Description = fmt.Sprintf("Live dashboard · %s · %s",
 			pluralCount(h.ActiveSwarms, "active swarm", "active swarms"),
 			pluralCount(h.ActiveRuns, "active run", "active runs"))
@@ -1369,14 +1356,10 @@ func (s *contextProviderServer) resolveSwarmURI(ctx context.Context, rawURI, id 
 		Label:       id,
 		Description: "Nexum Swarm",
 	}
-	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/swarms/"+url.PathEscape(id), nil)
-	if err != nil {
-		return fallback
-	}
 	var resp struct {
 		Swarm swarmAPIItem `json:"swarm"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil || strings.TrimSpace(resp.Swarm.SwarmID) == "" {
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/swarms/"+url.PathEscape(id), nil, &resp); err != nil || strings.TrimSpace(resp.Swarm.SwarmID) == "" {
 		return fallback
 	}
 	cand := resp.Swarm.toCandidate()
@@ -1390,20 +1373,16 @@ func (s *contextProviderServer) resolvePeerURI(ctx context.Context, rawURI, id s
 		Label:       id,
 		Description: "Comlink v2 peer",
 	}
-	raw, _, err := s.sidecarRequest(ctx, http.MethodPost, "/api/mcp/call", map[string]any{
-		"name":      "nex_federation_peers",
-		"arguments": map[string]any{"include_offline": true},
-	})
-	if err != nil {
-		return fallback
-	}
 	var callRes struct {
 		IsError           bool `json:"isError"`
 		StructuredContent struct {
 			Peers []federationPeerAPI `json:"peers"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(raw, &callRes); err != nil || callRes.IsError {
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodPost, "/api/mcp/call", map[string]any{
+		"name":      "nex_federation_peers",
+		"arguments": map[string]any{"include_offline": true},
+	}, &callRes); err != nil || callRes.IsError {
 		return fallback
 	}
 	for _, p := range callRes.StructuredContent.Peers {
@@ -1422,14 +1401,10 @@ func (s *contextProviderServer) resolveDAGURI(ctx context.Context, rawURI, id st
 		Label:       id,
 		Description: "Nectere DAG pipeline",
 	}
-	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/pipelines", nil)
-	if err != nil {
-		return fallback
-	}
 	var resp struct {
 		Pipelines []pipelineAPIItem `json:"pipelines"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/pipelines", nil, &resp); err != nil {
 		return fallback
 	}
 	for _, p := range resp.Pipelines {
@@ -1448,14 +1423,10 @@ func (s *contextProviderServer) resolveWorkspaceURI(ctx context.Context, rawURI,
 		Label:       id,
 		Description: "Nectere workspace session",
 	}
-	raw, _, err := s.sidecarRequest(ctx, http.MethodGet, "/api/workspaces", nil)
-	if err != nil {
-		return fallback
-	}
 	var resp struct {
 		Workspaces []workspaceAPIItem `json:"workspaces"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/workspaces", nil, &resp); err != nil {
 		return fallback
 	}
 	for _, w := range resp.Workspaces {

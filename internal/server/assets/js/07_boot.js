@@ -13,6 +13,24 @@
     N.bindLegacyStateFacade(N, N.store);
   }
   N.ui?.bindStoreSubscriptions?.();
+  const applyCachedUIScaleAtBoot = () => {
+    let cachedScale = '';
+    try {
+      const raw = root.localStorage?.getItem('nectere.uiScale');
+      if (raw !== null && raw !== undefined && raw !== '') {
+        cachedScale = N.ui?.normalizeUIScale
+          ? N.ui.normalizeUIScale(raw)
+          : String(raw).trim().toLowerCase().replace(/%$/, '').trim();
+      }
+    } catch (_) {}
+    const effective = cachedScale || N.ui?.getUIScale?.() || N.ui?.readLocalUIScale?.() || 'auto';
+    if (cachedScale && N.store && N.actions?.prefsUpdated && !N.store.getState().prefs.loaded && N.store.getState().prefs.uiScale !== cachedScale) {
+      N.store.dispatch(N.actions.prefsUpdated({ uiScale: cachedScale }, { fromCache: true }));
+    }
+    N.ui?.applyUIScaleDOM?.(effective);
+    N.ui?.syncUIScaleButtons?.(effective);
+  };
+  applyCachedUIScaleAtBoot();
 
   if (N.store && N.actions) {
     const stInit = N.store.getState();
@@ -41,7 +59,10 @@
       boardAutoScroll: true, boardRenderedKey: '', boardRenderedSeq: 0, boardDatalistSig: '',
       memberStateFilter: 'all', expandedMembers: new Set(),
       proofReport: null, proofSwarmId: null, proofHasRaw: false, proofLoading: false, expandedProofs: new Set(),
-      uiPrefs: { modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements' },
+      uiPrefs: {
+        modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements',
+        uiScale: N.ui?.readLocalUIScale?.() || 'auto',
+      },
       lastSwarmRenderSig: '', lastMembersRenderSig: '', lastBoardRenderSig: '', lastBoardChanSig: '',
       lastBoardThreadSig: '', lastBlackboardRenderSig: '', lastProofsRenderSig: '',
       swarmUsage: null, swarmUsageCache: new Map(),
@@ -224,6 +245,9 @@
       if (N.store && N.actions?.prefsLoaded) {
         if (N.store.getState().prefs.epoch !== epoch) return;
         N.store.dispatch(N.actions.prefsLoaded(d || {}, { expectedEpoch: epoch }));
+        const curScale = N.store.getState().prefs.uiScale;
+        N.ui?.applyUIScaleDOM?.(curScale);
+        N.ui?.syncUIScaleButtons?.(curScale);
         return;
       }
       if ((N.ui.getPrefsEpoch?.() || 0) !== epoch) return;
@@ -237,6 +261,14 @@
       if (rawProg && N.ui.setProgressStyle) N.ui.setProgressStyle(rawProg, { persist: false, fromServer: true });
       const rawBright = d?.plasma_brightness ?? d?.plasmaBrightness;
       if (rawBright !== undefined && N.ui.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
+      const rawScale = d?.ui_scale ?? d?.uiScale;
+      if (rawScale !== undefined) {
+        if (N.ui.setUIScale) N.ui.setUIScale(rawScale, { persist: false, fromServer: true });
+        else {
+          N.ui.applyUIScaleDOM?.(rawScale);
+          N.ui.syncUIScaleButtons?.(rawScale);
+        }
+      }
     } catch (_) {}
   }
   function syncNow(forceUsage = false) {
@@ -378,6 +410,9 @@
       if (eventName === 'prefs') {
         if (N.store && N.actions?.prefsSseEvent) {
           N.store.dispatch(N.actions.prefsSseEvent(payload || {}));
+          const curScale = N.store.getState().prefs.uiScale;
+          N.ui?.applyUIScaleDOM?.(curScale);
+          N.ui?.syncUIScaleButtons?.(curScale);
         } else {
           const rawPack = payload?.model_icon_pack ?? payload?.modelIconPack;
           if (rawPack && N.ui?.setModelIconPack) N.ui.setModelIconPack(rawPack, { persist: false, fromServer: true });
@@ -389,6 +424,14 @@
           if (rawProg && N.ui?.setProgressStyle) N.ui.setProgressStyle(rawProg, { persist: false, fromServer: true });
           const rawBright = payload?.plasma_brightness ?? payload?.plasmaBrightness;
           if (rawBright !== undefined && N.ui?.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
+          const rawScale = payload?.ui_scale ?? payload?.uiScale;
+          if (rawScale !== undefined) {
+            if (N.ui?.setUIScale) N.ui.setUIScale(rawScale, { persist: false, fromServer: true });
+            else {
+              N.ui?.applyUIScaleDOM?.(rawScale);
+              N.ui?.syncUIScaleButtons?.(rawScale);
+            }
+          }
           const rawBg = payload?.graph_bg_theme ?? payload?.graphBgTheme;
           if (rawBg && N.livingGrid?.setTheme) N.livingGrid.setTheme(rawBg, { persist: false, fromServer: true, broadcast: false });
         }

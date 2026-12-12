@@ -344,6 +344,20 @@
         ? (mesh.gitRefPeers === mesh.totalCount ? 'on' : (mesh.gitRefPeers > 0 ? `${mesh.gitRefPeers}/${mesh.totalCount}` : 'off'))
         : (mesh.gitRefSupported ? 'on' : 'off');
       const dualLaneLabel = mesh.dualLaneEnabled ? 'on' : 'off';
+      let remoteFree = 0;
+      let remoteMax = 0;
+      for (const p of mesh.peers) {
+        if (!p) continue;
+        remoteFree += Number(p.free_slots ?? 0);
+        remoteMax += Number(p.max_local_workers || 0);
+      }
+      const remoteBusy = Math.max(0, remoteMax - remoteFree);
+      const localMax = Number(mesh.snap?.local_max_workers || 0);
+      const localActive = Number(mesh.snap?.local_active_workers || 0);
+      const localFree = mesh.snap?.local_free_slots !== undefined && mesh.snap?.local_free_slots !== null
+        ? Number(mesh.snap.local_free_slots)
+        : Math.max(0, localMax - localActive);
+      const localLow = localMax > 0 && (localFree === 0 || localActive * 4 >= localMax * 3);
       const nextSummaryHtml = `
         <div class="mesh-summary-head">
           <span class="mesh-summary-title">
@@ -353,6 +367,8 @@
           ${selfHost ? `<span class="pill mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
         </div>
         <div class="mesh-summary-caps tnum">
+          ${remoteMax > 0 ? `<span class="pill ${remoteFree === 0 ? 'pill-warn' : ''}" title="Remote Comlink peer worker slots (free / max)">${esc(remoteFree)}/${esc(remoteMax)} remote free${remoteBusy > 0 ? ` (${esc(remoteBusy)} busy)` : ''}</span>` : ''}
+          ${localMax > 0 ? `<span class="pill ${localLow ? 'pill-warn' : ''}" title="Local host worker slots (NECTERE_MAX_LOCAL_ACTIVE=${esc(localMax)})">local ${esc(localFree)}/${esc(localMax)} free${localActive > 0 ? ` (${esc(localActive)} busy)` : ''}</span>` : ''}
           <span class="pill ${mesh.gitRefSupported ? 'pill-info' : ''} mono">git_ref: ${esc(gitRefLabel)}</span>
           <span class="pill ${mesh.dualLaneEnabled ? 'pill-ok' : ''} mono">dual_lane: ${esc(dualLaneLabel)}</span>
           ${mesh.outcomesNegotiated ? '<span class="pill mono">outcomes v1</span>' : ''}
@@ -399,7 +415,13 @@
           const role = String(p.role_hint || 'general').trim();
           const freeSlots = Number(p.free_slots ?? 0);
           const maxWorkers = Number(p.max_local_workers || 0);
-          const slotsLabel = maxWorkers > 0 ? `${freeSlots}/${maxWorkers} slots` : `${freeSlots} free`;
+          const busySlots = maxWorkers > 0 ? Math.max(0, maxWorkers - freeSlots) : Number(p.active_workers || p.inbound_active || 0);
+          const slotsLabel = maxWorkers > 0
+            ? (busySlots > 0 ? `${freeSlots}/${maxWorkers} free · ${busySlots} busy` : `${freeSlots}/${maxWorkers} free`)
+            : `${freeSlots} free`;
+          const slotsTip = maxWorkers > 0
+            ? `${freeSlots}/${maxWorkers} slots free (${busySlots} busy)`
+            : `${freeSlots} free worker slots`;
           const rttMs = Number(p.rtt_ms || 0);
           const rttLabel = rttMs > 0 ? `${rttMs}ms RTT` : 'RTT —';
           const cpuCores = Number(p.cpu_cores ?? p.capacity?.cpu_cores ?? 0);
@@ -450,7 +472,7 @@
               </div>
               <div class="mesh-peer-meta tnum">
                 <span class="pill">${esc(role)}</span>
-                <span class="pill">${esc(slotsLabel)}</span>
+                <span class="pill" title="${esc(slotsTip)}">${esc(slotsLabel)}</span>
                 <span class="pill">${esc(rttLabel)}</span>
                 ${osPills}
                 <span class="pill ${hasGitRef ? 'pill-ok' : ''} mono">${hasGitRef ? 'git_ref' : 'no git_ref'}</span>
@@ -723,9 +745,11 @@
   const GRAPH_ORIENTATION_KEY = 'nectere.graphOrientation';
   const PROGRESS_STYLE_KEY = 'nectere.progressStyle';
   const PLASMA_BRIGHTNESS_KEY = 'nectere.plasmaBrightness';
+  const UI_SCALE_KEY = 'nectere.uiScale';
   const MIN_PLASMA_BRIGHTNESS = 20;
   const MAX_PLASMA_BRIGHTNESS = 200;
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
+  const DEFAULT_UI_SCALE = 'auto';
   const GRAPH_BG_SLIDER_HUES = Object.freeze({
     krypton: '#34d399',
     hydrogen: '#f43f5e',
@@ -737,6 +761,7 @@
   const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
   const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
   const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
+  const VALID_UI_SCALES = new Set(['auto', '100', '125', '150']);
   let prefsEpoch = 0;
   let meshPrefEpoch = 0;
   let meshPrefsLoaded = false;
@@ -776,11 +801,13 @@
     const hi = Math.max(0, b - 1);
     const glowBlur = hi > 0.01 ? `${(hi * 7.5).toFixed(2)}px` : '0px';
     const glowMix = hi > 0.01 ? `${Math.round(hi * 58)}%` : '0%';
+    const mistOp = Math.max(0.25, Math.min(1.65, b <= 1 ? (0.25 + 0.75 * b) : (1 + hi * 0.65)));
     docEl.style.setProperty('--plasma-brightness', b.toFixed(3));
     docEl.style.setProperty('--plasma-badge-bright', badgeBright.toFixed(3));
     docEl.style.setProperty('--plasma-badge-sat', badgeSat.toFixed(3));
     docEl.style.setProperty('--plasma-glow-blur', glowBlur);
     docEl.style.setProperty('--plasma-glow-mix', glowMix);
+    docEl.style.setProperty('--plasma-mist-opacity', mistOp.toFixed(3));
   }
 
   function setPlasmaSliderHue(themeId) {
@@ -875,6 +902,36 @@
     } catch (_) {}
   }
 
+  function normalizeUIScale(val) {
+    if (val === null || val === undefined || val === '') return DEFAULT_UI_SCALE;
+    const clean = String(val).trim().toLowerCase().replace(/%$/, '').trim();
+    return VALID_UI_SCALES.has(clean) ? clean : DEFAULT_UI_SCALE;
+  }
+
+  function readLocalUIScale() {
+    try {
+      const raw = root.localStorage?.getItem(UI_SCALE_KEY);
+      return normalizeUIScale(raw);
+    } catch (_) {
+      return DEFAULT_UI_SCALE;
+    }
+  }
+
+  function writeLocalUIScale(val) {
+    try {
+      root.localStorage?.setItem(UI_SCALE_KEY, normalizeUIScale(val));
+    } catch (_) {}
+  }
+
+  function applyUIScaleDOM(val) {
+    const next = normalizeUIScale(val);
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    if (docEl && typeof docEl.setAttribute === 'function') {
+      docEl.setAttribute('data-ui-scale', next);
+    }
+    return next;
+  }
+
   function ensureUiPrefs() {
     if (N.store) return N.store.getState().prefs;
     if (!N.state) N.state = {};
@@ -885,6 +942,7 @@
         graphOrientation: readLocalGraphOrientation(),
         progressStyle: readLocalProgressStyle(),
         plasmaBrightness: readLocalPlasmaBrightness(),
+        uiScale: readLocalUIScale(),
       };
     } else {
       N.state.uiPrefs.modelIconPack = normalizeModelIconPack(N.state.uiPrefs.modelIconPack);
@@ -908,6 +966,11 @@
       } else {
         N.state.uiPrefs.plasmaBrightness = normalizePlasmaBrightness(N.state.uiPrefs.plasmaBrightness);
       }
+      if (N.state.uiPrefs.uiScale === undefined) {
+        N.state.uiPrefs.uiScale = readLocalUIScale();
+      } else {
+        N.state.uiPrefs.uiScale = normalizeUIScale(N.state.uiPrefs.uiScale);
+      }
     }
     return N.state.uiPrefs;
   }
@@ -926,6 +989,21 @@
 
   function getPlasmaBrightness() {
     return normalizePlasmaBrightness(ensureUiPrefs().plasmaBrightness);
+  }
+
+  function getUIScale() {
+    return normalizeUIScale(ensureUiPrefs().uiScale);
+  }
+
+  function syncUIScaleButtons(scale) {
+    const activeScale = normalizeUIScale(scale);
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    document.querySelectorAll('[data-pref-ui-scale]').forEach((btn) => {
+      const raw = btn.dataset?.prefUiScale ?? btn.getAttribute?.('data-pref-ui-scale');
+      const active = raw !== undefined && raw !== null && raw !== '' && normalizeUIScale(raw) === activeScale;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
   }
 
   function syncPlasmaBrightnessControls(val) {
@@ -1132,6 +1210,45 @@
     return next;
   }
 
+  function setUIScale(val, opts = {}) {
+    const next = normalizeUIScale(val);
+    if (N.store && N.actions?.prefsUpdated) {
+      const wasBound = subscribedStore === N.store;
+      const prev = normalizeUIScale(N.store.getState().prefs.uiScale);
+      N.store.dispatch(N.actions.prefsUpdated(
+        { uiScale: next },
+        { fromServer: Boolean(opts.fromServer), expectedEpoch: opts.expectedEpoch }
+      ));
+      const cur = normalizeUIScale(N.store.getState().prefs.uiScale);
+      writeLocalUIScale(cur);
+      applyUIScaleDOM(cur);
+      syncUIScaleButtons(cur);
+      if (!wasBound && (!opts.fromServer || cur !== prev)) {
+        N.swarm?.onPrefsChanged?.();
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ ui_scale: cur })).catch(() => {});
+      }
+      return cur;
+    }
+    const prefs = ensureUiPrefs();
+    const prev = normalizeUIScale(prefs.uiScale);
+    if (!opts.fromServer) {
+      prefsEpoch += 1;
+    }
+    prefs.uiScale = next;
+    writeLocalUIScale(next);
+    applyUIScaleDOM(next);
+    syncUIScaleButtons(next);
+    if (!opts.fromServer || next !== prev) {
+      N.swarm?.onPrefsChanged?.();
+    }
+    if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ ui_scale: next })).catch(() => {});
+    }
+    return next;
+  }
+
   function setMeshPlacementPolicy(policy, opts = {}) {
     const cleanRaw = String(policy ?? '').trim().toLowerCase();
     const next = cleanRaw === '' ? '' : normalizeMeshPlacementPolicy(cleanRaw);
@@ -1197,6 +1314,10 @@
         const raw = data.mesh_placement_policy ?? data.meshPlacementPolicy;
         if (raw !== undefined) {
           setMeshPlacementPolicy(raw, { persist: false, fromServer: true });
+        }
+        const rawScale = data.ui_scale ?? data.uiScale;
+        if (rawScale !== undefined) {
+          setUIScale(rawScale, { persist: false, fromServer: true });
         }
       })
       .catch(() => {})
@@ -1275,6 +1396,7 @@
         const policyChanged = nextPrefs.meshPlacementPolicy !== prevPrefs?.meshPlacementPolicy;
         const bgChanged = nextPrefs.graphBgTheme !== prevPrefs?.graphBgTheme;
         const brightnessChanged = nextPrefs.plasmaBrightness !== prevPrefs?.plasmaBrightness;
+        const uiScaleChanged = nextPrefs.uiScale !== prevPrefs?.uiScale;
         if (packChanged) {
           writeLocalModelIconPack(nextPrefs.modelIconPack);
           syncModelIconPackButtons(nextPrefs.modelIconPack);
@@ -1302,14 +1424,19 @@
           N.livingGrid?.setBrightness?.(nextPrefs.plasmaBrightness);
           N.gyro?.redrawAll?.();
         }
+        if (uiScaleChanged) {
+          writeLocalUIScale(nextPrefs.uiScale);
+          applyUIScaleDOM(nextPrefs.uiScale);
+          syncUIScaleButtons(nextPrefs.uiScale);
+        }
         const onlySilentPrefEdit =
-          !packChanged && !orientChanged && !styleChanged && (
+          !packChanged && !orientChanged && !styleChanged && !uiScaleChanged && (
             nextPrefs.meshEpoch !== prevPrefs?.meshEpoch ||
             nextPrefs.brightnessEpoch !== prevPrefs?.brightnessEpoch ||
             nextPrefs.bgEpoch !== prevPrefs?.bgEpoch
           );
         const userVisualLayoutEdit = nextPrefs.epoch !== prevPrefs?.epoch && !onlySilentPrefEdit;
-        if (packChanged || orientChanged || styleChanged || userVisualLayoutEdit) {
+        if (packChanged || orientChanged || styleChanged || uiScaleChanged || userVisualLayoutEdit) {
           N.swarm?.onPrefsChanged?.();
         }
       },
@@ -1326,6 +1453,9 @@
     const initBrightness = getPlasmaBrightness();
     applyPlasmaBrightnessDOM(initBrightness);
     syncPlasmaBrightnessControls(initBrightness);
+    const initScale = getUIScale();
+    applyUIScaleDOM(initScale);
+    syncUIScaleButtons(initScale);
     setPlasmaSliderHue(N.store ? N.store.getState().prefs.graphBgTheme : N.livingGrid?.getTheme?.());
     ensureMeshPrefsLoaded();
     const brightnessInput = qs('pref-plasma-brightness');
@@ -1366,6 +1496,15 @@
         setProgressStyle(btn.dataset.prefProgressStyle);
       });
     });
+    document.querySelectorAll('[data-pref-ui-scale]').forEach((btn) => {
+      if (btn.dataset?.prefBound === '1') return;
+      if (btn.dataset) btn.dataset.prefBound = '1';
+      btn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        const val = btn.dataset?.prefUiScale ?? btn.getAttribute?.('data-pref-ui-scale');
+        setUIScale(val);
+      });
+    });
     document.querySelectorAll('[data-pref-mesh-policy]').forEach((el) => {
       if (el.tagName === 'SELECT') {
         bindMeshPolicySelectElement(el);
@@ -1380,8 +1519,9 @@
     });
   }
 
-  // Seed elemental plasma CSS brightness immediately to avoid flash before hydration
+  // Seed elemental plasma CSS brightness & display scale immediately to avoid flash before hydration
   applyPlasmaBrightnessDOM(readLocalPlasmaBrightness());
+  applyUIScaleDOM(readLocalUIScale());
 
   N.ui = {
     normalizeModelIconPack,
@@ -1389,29 +1529,35 @@
     normalizeGraphOrientation,
     normalizeProgressStyle,
     normalizePlasmaBrightness,
+    normalizeUIScale,
     effectiveMeshPlacementPolicy,
     readLocalModelIconPack,
     readLocalMeshPlacementPolicy,
     readLocalGraphOrientation,
     readLocalProgressStyle,
     readLocalPlasmaBrightness,
+    readLocalUIScale,
     getModelIconPack,
     getMeshPlacementPolicy,
     getGraphOrientation,
     getProgressStyle,
     getPlasmaBrightness,
+    getUIScale,
     setModelIconPack,
     setMeshPlacementPolicy,
     setGraphOrientation,
     setProgressStyle,
     setPlasmaBrightness,
+    setUIScale,
     setPlasmaSliderHue,
     applyPlasmaBrightnessDOM,
+    applyUIScaleDOM,
     syncModelIconPackButtons,
     syncGraphOrientationButtons,
     syncProgressStyleButtons,
     syncMeshPlacementPolicyControls,
     syncPlasmaBrightnessControls,
+    syncUIScaleButtons,
     bindPrefsControls,
     bindStoreSubscriptions,
     getPrefsEpoch,

@@ -539,27 +539,118 @@
     }
     return sections.length ? { w: maxW, h: totalH, sections } : null;
   }
-  function computeLayout(nodes, edges, containerW, orientation) {
+  const clampNum = (lo, v, hi) => Math.max(lo, Math.min(hi, v));
+  const lerpNum = (a, b, f) => a + (b - a) * f;
+  function normalizeUIScale(raw) {
+    const clean = String(raw ?? '').trim().toLowerCase().replace(/%$/, '').trim();
+    return (clean === '100' || clean === '125' || clean === '150') ? clean : 'auto';
+  }
+  function readUIScalePref() {
+    const raw = N.ui?.getUIScale?.() || N.store?.getState?.()?.prefs?.uiScale || N.state?.uiPrefs?.uiScale || 'auto';
+    return normalizeUIScale(raw);
+  }
+  function optionCScaleMetrics(containerW, viewH, uiScaleArg) {
+    const w = Math.max(0, Number(containerW) || 0);
+    const h = Math.max(0, Number(viewH) || 0);
+    const uiScale = (uiScaleArg !== undefined && uiScaleArg !== null && uiScaleArg !== '')
+      ? normalizeUIScale(uiScaleArg)
+      : readUIScalePref();
+    if (w <= 520 && uiScale === 'auto') {
+      return {
+        uiScale, containerW: w, viewH: h, t: 0,
+        cardWMin: 212, cardWMax: 256, cardH: 84,
+        baseWMin: 166, baseWMax: 220, singleCapW: 296,
+        denseLrMin: 216, baseLrMin: 172, baseLrMax: 212,
+        gapX: 14, gapY: 34, subRowGap: 14, lrGapX: 44, lrGapXBranch: 82, lrGapY: 16,
+        wideInfo: false, maxAutoK: 1.0,
+      };
+    }
+    const baseT = clampNum(0, (w - 1100) / 1700, 1);
+    let t = baseT;
+    let maxAutoK = 1.0;
+    if (uiScale === '100') {
+      t = 0;
+      maxAutoK = 1.0;
+    } else if (uiScale === '125') {
+      t = Math.max(baseT, 0.55);
+      maxAutoK = 1.35;
+    } else if (uiScale === '150') {
+      t = 1;
+      maxAutoK = 1.58;
+    } else {
+      t = baseT;
+      maxAutoK = Number(Math.min(1.50, 1.0 + t * 0.50).toFixed(3));
+    }
+    return {
+      uiScale, containerW: w, viewH: h,
+      t: Number(t.toFixed(4)),
+      cardWMin: Math.round(lerpNum(212, 256, t)),
+      cardWMax: Math.round(lerpNum(256, 320, t)),
+      cardH: Math.round(lerpNum(84, 102, t)),
+      baseWMin: Math.round(lerpNum(166, 190, t)),
+      baseWMax: Math.round(lerpNum(220, 252, t)),
+      singleCapW: Math.round(lerpNum(296, 320, t)),
+      denseLrMin: Math.round(lerpNum(216, 256, t)),
+      baseLrMin: Math.round(lerpNum(172, 196, t)),
+      baseLrMax: Math.round(lerpNum(212, 244, t)),
+      gapX: Math.round(lerpNum(14, 20, t)),
+      gapY: Math.round(lerpNum(34, 42, t)),
+      subRowGap: Math.round(lerpNum(14, 18, t)),
+      lrGapX: Math.round(lerpNum(44, 56, t)),
+      lrGapXBranch: Math.round(lerpNum(82, 96, t)),
+      lrGapY: Math.round(lerpNum(16, 20, t)),
+      wideInfo: t >= 0.25,
+      maxAutoK,
+    };
+  }
+  function computeMaxPerRow(W, hasDense, pad, metrics) {
+    const gap = metrics.gapX;
+    const usable = Math.max(0, W - pad * 2);
+    if (hasDense) {
+      const targetW = Math.round(lerpNum(236, 300, metrics.t));
+      const minW = metrics.cardWMin;
+      if (W < (metrics.t === 0 ? 452 : minW * 2 + gap + pad * 2)) return 1;
+      if (W < (metrics.t === 0 ? 690 : minW * 3 + gap * 2 + pad * 2)) return 2;
+      if (W < (metrics.t === 0 ? 940 : targetW * 4 + gap * 3 + pad * 2)) return 3;
+      return Math.min(5, Math.max(4, Math.floor((usable + gap) / (targetW + gap))));
+    }
+    const targetW = Math.round(lerpNum(196, 232, metrics.t));
+    if (W < 368) return 1;
+    if (W < 590) return 2;
+    if (W < 860) return 3;
+    return Math.min(5, Math.max(4, Math.floor((usable + gap) / (targetW + gap))));
+  }
+  function computeLayout(nodes, edges, containerW, orientation, viewH = 0, uiScaleArg, metricWArg) {
+    const metrics = optionCScaleMetrics(metricWArg || containerW, viewH, uiScaleArg);
     const layers = buildOrderedLayers(nodes, edges);
     const [pos, pad] = [new Map(), 16];
-    if (!layers.length) return { layers, pos, contentW: containerW, contentH: 140 };
+    if (!layers.length) return { layers, pos, contentW: containerW, contentH: 140, scaleMetrics: metrics };
     const dockMetrics = new Map();
     for (const n of nodes) {
       const m = n.dock ? measureDock(n.dock) : null;
       if (m) dockMetrics.set(n.key, m);
     }
     const isDense = (n) => n.shape === 'rect' && Boolean(n.dense);
-    const nodeH = (n) => (n.shape === 'cluster' ? 46 : (isDense(n) ? 74 : 54));
+    const nodeH = (n) => (n.shape === 'cluster' ? 46 : (isDense(n) ? metrics.cardH : 54));
     const placeBox = (n, x, y, nw, fx, fy, fw, layer) => {
       const [h, dm] = [nodeH(n), dockMetrics.get(n.key) || null];
       const fh = dm ? h + DOCK.STEM_H + dm.h : h;
-      pos.set(n.key, { x, y, w: nw, h, fx, fy, fw, fh, dockM: dm, layer });
+      pos.set(n.key, {
+        x, y, w: nw, h, fx, fy, fw, fh, dockM: dm, layer,
+        wideInfo: metrics.wideInfo, scaleT: metrics.t,
+      });
       return fh;
     };
-    if (orientation === 'LR') {
-      const [gapX, gapY, cols] = [edges.some((e) => e.isBranchCondition && e.label) ? 82 : 44, 16, Math.max(1, layers.length)];
+    const isFlatParallelLR = orientation === 'LR' && layers.length === 1 && layers[0].length > 1;
+    if (orientation === 'LR' && !isFlatParallelLR) {
+      const [gapX, gapY, cols] = [
+        edges.some((e) => e.isBranchCondition && e.label) ? metrics.lrGapXBranch : metrics.lrGapX,
+        metrics.lrGapY,
+        Math.max(1, layers.length),
+      ];
       const avail = Math.floor((containerW - pad * 2 - gapX * (cols - 1)) / cols);
-      const [baseW, denseW] = [Math.min(212, Math.max(172, avail)), Math.min(224, Math.max(192, avail))];
+      const baseW = Math.min(metrics.baseLrMax, Math.max(metrics.baseLrMin, avail));
+      const denseW = Math.min(metrics.cardWMax, Math.max(metrics.denseLrMin, avail));
       const nwOf = (n) => (isDense(n) ? denseW : baseW);
       const colWidths = layers.map((l) => Math.max(baseW, ...l.map((n) => Math.max(nwOf(n), dockMetrics.get(n.key)?.w || 0))));
       const colHeights = layers.map((l) => l.reduce((s, n, i) => {
@@ -577,12 +668,17 @@
         }
         curX += cw + gapX;
       });
-      return { layers, pos, contentW: Math.max(164, curX - gapX + pad), contentH: Math.max(164, maxColH + pad * 2 + 46) };
+      return {
+        layers, pos,
+        contentW: Math.max(164, curX - gapX + pad),
+        contentH: Math.max(164, maxColH + pad * 2 + 46),
+        scaleMetrics: metrics,
+      };
     }
     const W = Math.max(280, Math.floor(containerW));
-    const [gapX, gapY, subRowGap] = [14, 34, 14];
-    const maxPerRow = W < (nodes.some(isDense) ? 418 : 368) ? 1 : W < 590 ? 2 : W < 860 ? 3
-      : Math.min(6, Math.max(4, Math.floor((W - pad * 2 + gapX) / (196 + gapX))));
+    const [gapX, gapY, subRowGap] = [metrics.gapX, metrics.gapY, isFlatParallelLR ? metrics.lrGapY : metrics.subRowGap];
+    const hasDense = nodes.some(isDense);
+    const maxPerRow = computeMaxPerRow(W, hasDense, pad, metrics);
     let curY = pad;
     layers.forEach((layer, lIdx) => {
       const rows = [];
@@ -590,8 +686,12 @@
       rows.forEach((row, rIdx) => {
         const m = row.length;
         const avail = W - pad * 2 - gapX * (m - 1);
-        const capW = m === 1 ? Math.min(296, W - pad * 2) : 220;
-        const [baseW, denseW] = [Math.min(capW, Math.max(166, Math.floor(avail / m))), Math.min(Math.max(186, capW), Math.max(186, Math.floor(avail / m)))];
+        const rawSlot = Math.floor(avail / m);
+        const capW = m === 1 ? Math.min(metrics.singleCapW, W - pad * 2) : (hasDense ? metrics.cardWMax : metrics.baseWMax);
+        const baseW = Math.min(capW, Math.max(metrics.baseWMin, rawSlot));
+        const denseMin = Math.min(metrics.cardWMin, Math.max(212, W - pad * 2));
+        const denseCap = m === 1 ? Math.min(metrics.singleCapW, W - pad * 2) : metrics.cardWMax;
+        const denseW = Math.min(Math.max(denseMin, denseCap), Math.max(denseMin, rawSlot));
         const nwOf = (n) => (isDense(n) ? denseW : baseW);
         const slotW = row.map((n) => Math.max(nwOf(n), dockMetrics.get(n.key)?.w || 0));
         let curX = Math.max(pad, Math.floor((W - (slotW.reduce((s, sw) => s + sw, 0) + (m - 1) * gapX)) / 2));
@@ -618,7 +718,7 @@
       }
       maxX -= sh;
     }
-    return { layers, pos, contentW: Math.max(164, maxX + pad), contentH: Math.max(164, curY + pad + 46) };
+    return { layers, pos, contentW: Math.max(164, maxX + pad), contentH: Math.max(164, curY + pad + 46), scaleMetrics: metrics };
   }
   function edgeGeometry(src, dst, orientation) {
     if (orientation === 'LR') {
@@ -1416,7 +1516,8 @@
       add('rect', { class: `${pfx}bg`, width: rawW, height: rawH, rx: isDock ? 4 : 5 });
       add('text', { class: `${pfx}text`, x: rawW / 2, y: isDock ? 12.5 : 13, 'text-anchor': 'middle' }, txt);
     } else if (isPhys && HAS_CANVAS && typeof document.createElement === 'function') {
-      const foSize = (maxH && maxH < 24) ? maxH : 24;
+      const wantSize = opts.size > 0 ? opts.size : 24;
+      const foSize = (maxH && maxH < wantSize) ? maxH : wantSize;
       const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
       [rawW, rawH] = [foSize, foSize];
       host.classList?.add('is-gyro');
@@ -1498,6 +1599,12 @@
       elems.forEach((el) => art.appendChild(el));
       return { w: Number((rawW * scale).toFixed(2)), h: maxH, rawW, rawH, scale };
     }
+    if (!host.classList?.contains('is-gyro') && kind !== 'pill' && opts.size > 28 && rawH > 0) {
+      const scale = opts.size / 28;
+      const art = addSvg(host, 'g', { transform: `scale(${scale.toFixed(4)})` });
+      elems.forEach((el) => art.appendChild(el));
+      return { w: Number((rawW * scale).toFixed(2)), h: Number((rawH * scale).toFixed(2)), rawW, rawH, scale };
+    }
     elems.forEach((el) => host.appendChild(el));
     return { w: rawW, h: rawH, rawW, rawH, scale: 1 };
   }
@@ -1532,6 +1639,286 @@
     if (gen) addSvg(el, 'tspan', { class: `${genClass}${isRetry ? ' is-retry' : ''}` }, gen);
   }
 
+  const NODE_STATUS_COLORS = Object.freeze({
+    running: '#4f8cff',
+    waiting: '#38bdf8',
+    ok: '#22c55e',
+    blocked: '#f59e0b',
+    failed: '#ef4444',
+    waiting_hold: '#f59e0b',
+    pending: '#64748b',
+    superseded: '#4b8a8e',
+    skipped: '#64748b',
+    cancelled: '#64748b',
+    bypassed: '#64748b',
+  });
+  const NODE_TONE_HEX = Object.freeze({
+    h: '#f43f5e', he: '#fbbf24', li: '#e11d48', b: '#22c55e', c: '#2dd4bf',
+    ne: '#ff5722', si: '#93c5fd', ar: '#a855f7', ti: '#60a5fa', ga: '#8b5cf6',
+    kr: '#34d399', xe: '#818cf8', el: '#06b6d4', pro: '#f59e0b', flash: '#fb923c',
+    lite: '#14b8a6', '3p': '#e07a5f',
+  });
+  function resolveNodeElementHex(badge, fallbackHex) {
+    if (!badge) return fallbackHex;
+    const key = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : String(badge.key || '').toLowerCase();
+    const plasmaHex = key && N.fmt?.ELEMENT_PLASMA?.[key]?.colors?.[0];
+    if (plasmaHex) return plasmaHex;
+    const toneHex = badge.tone && NODE_TONE_HEX[String(badge.tone).toLowerCase()];
+    return toneHex || fallbackHex;
+  }
+  function computeWitnessSummary(pips, effectiveBucket, rawStatus) {
+    const list = Array.isArray(pips) ? pips : [];
+    const tot = list.length;
+    let ok = 0;
+    let dissent = 0;
+    for (const p of list) {
+      if (p?.state === 'approve') ok += 1;
+      else if (p?.state === 'dissent') dissent += 1;
+    }
+    const inReview = Boolean(
+      tot > 0 && dissent === 0 && effectiveBucket !== 'ok' && effectiveBucket !== 'pending'
+      && (ok > 0 || effectiveBucket === 'waiting' || rawStatus === 'reported' || rawStatus === 'reviewed')
+    );
+    return { tot, ok, dissent, inReview };
+  }
+  function nodeCrownSegments(node, effectiveBucket, wit) {
+    if (isGhostBucket(effectiveBucket) || effectiveBucket === 'pending') return ['pending'];
+    if (effectiveBucket === 'waiting_hold') return ['blocked'];
+    if (effectiveBucket === 'running' && !wit.inReview && wit.dissent === 0) return ['running'];
+    if (wit.tot > 0 && (effectiveBucket === 'ok' || wit.inReview || wit.dissent > 0 || effectiveBucket === 'blocked' || effectiveBucket === 'failed')) {
+      const segs = [];
+      for (let i = 0; i < wit.tot; i += 1) {
+        if (i < wit.ok) segs.push('ok');
+        else if (i < wit.ok + wit.dissent) segs.push('failed');
+        else if (wit.inReview) segs.push('running');
+        else segs.push('blocked');
+      }
+      return segs;
+    }
+    return [effectiveBucket === 'waiting' ? 'running' : effectiveBucket];
+  }
+  function renderNodeCrownBar(crownHost, segs, boxW, elHex, skin, idSeed) {
+    clearEl(crownHost);
+    const isEq = skin === 'equalizer';
+    const isBreakout = skin === 'breakout';
+    const isStudio = skin === 'studio';
+    const isPulse = skin === 'pulse';
+    const isHatch = skin === 'hatch';
+    const isCharge = skin === 'charge';
+    const crownH = isEq ? 9 : 6;
+    crownHost.setAttribute('data-skin', skin);
+    addSvg(crownHost, 'rect', { class: 'node-crown-rail', x: 0, y: 0, width: boxW, height: crownH });
+    addSvg(crownHost, 'line', { class: 'node-crown-border', x1: 0, y1: crownH, x2: boxW, y2: crownH });
+
+    let defsEl = null;
+    const ensureDefs = () => (defsEl ||= addSvg(crownHost, 'defs', {}));
+    const hasRun = segs.includes('running');
+    const hasOk = segs.includes('ok');
+    let runGradId = '';
+    let okGradId = '';
+    let hatchPatId = '';
+    let chargeGradId = '';
+    if (isBreakout && hasRun) {
+      runGradId = `${idSeed}-crun`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: runGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
+      addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#4f8cff' });
+    }
+    if (hasOk && !isEq) {
+      okGradId = `${idSeed}-cok`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: okGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': elHex || '#22c55e' });
+    }
+    if ((isHatch || isStudio) && hasRun) {
+      hatchPatId = `${idSeed}-chat`;
+      const pat = addSvg(ensureDefs(), 'pattern', {
+        id: hatchPatId, class: 'node-crown-hatch-pat', width: 8, height: 8,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+      });
+      addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
+      addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+    }
+    if (isCharge && hasRun) {
+      chargeGradId = `${idSeed}-cchg`;
+      const g = addSvg(ensureDefs(), 'linearGradient', { id: chargeGradId, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+      addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+    }
+
+    const padX = 2;
+    const gap = segs.length > 1 ? 3 : 0;
+    const innerW = Math.max(20, boxW - padX * 2);
+    const segW = Math.max(6, (innerW - gap * (segs.length - 1)) / segs.length);
+    segs.forEach((b, idx) => {
+      const sx = Number((padX + idx * (segW + gap)).toFixed(2));
+      const sw = Number(segW.toFixed(2));
+      if (isEq) {
+        const sg = addSvg(crownHost, 'g', { class: `node-crown-seg is-${b}`, 'data-bucket': b });
+        for (let tier = 0; tier < 3; tier += 1) {
+          addSvg(sg, 'rect', {
+            class: 'node-crown-eq-tier', 'data-tier': tier,
+            x: sx, y: 1.5 + tier * 2.4, width: sw, height: 1.6, rx: 0.7,
+          });
+        }
+        return;
+      }
+      const attrs = {
+        class: `node-crown-seg is-${b}`, 'data-bucket': b,
+        x: sx, y: 1, width: sw, height: 4, rx: 1.8,
+      };
+      if (b === 'running') {
+        if (isBreakout && runGradId) attrs.fill = `url(#${runGradId})`;
+        else if ((isHatch || isStudio) && hatchPatId) attrs.fill = `url(#${hatchPatId})`;
+      } else if (b === 'ok' && okGradId) {
+        attrs.fill = `url(#${okGradId})`;
+      }
+      addSvg(crownHost, 'rect', attrs);
+      if (b === 'running') {
+        if (isBreakout || isStudio) {
+          const spW = isStudio ? 6 : 8;
+          const travel = Math.max(4, Number((sw - spW - 4).toFixed(2)));
+          addSvg(crownHost, 'rect', {
+            class: 'node-crown-spark', x: Number((sx + 2).toFixed(2)), y: 1, width: spW, height: 4, rx: 2,
+            style: `--dock-ball-dx:${travel}px;animation-delay:${((idx % 3) * 0.25).toFixed(2)}s`,
+          });
+        } else if (isPulse) {
+          const travel = Math.max(4, Number((sw - 8).toFixed(2)));
+          addSvg(crownHost, 'circle', {
+            class: 'node-crown-orb', cx: Number((sx + 4).toFixed(2)), cy: 3, r: 2.3,
+            style: `--dock-ball-dx:${travel}px;animation-delay:${((idx % 3) * 0.25).toFixed(2)}s`,
+          });
+        } else if (isCharge && sw > 8) {
+          addSvg(crownHost, 'rect', {
+            class: 'node-crown-charge', x: Number((sx + 0.8).toFixed(2)), y: 1.3,
+            width: Number(Math.max(4, (sw - 1.6) * 0.68).toFixed(2)), height: 3.4, rx: 1.4,
+            fill: chargeGradId ? `url(#${chargeGradId})` : '#60a5fa',
+          });
+        }
+      }
+    });
+    return crownH;
+  }
+  function denseCardMetrics(box) {
+    const h = box?.h || 84;
+    const hT = clampNum(0, (h - 84) / 18, 1);
+    const wideInfo = Boolean(box?.wideInfo);
+    const padX = Math.round(lerpNum(14, 16, hT));
+    const titleFont = Number(lerpNum(13.5, 14.5, hT).toFixed(2));
+    const metaFont = Number(lerpNum(12, 12.5, hT).toFixed(2));
+    const iconSize = Math.round(lerpNum(28, 32, hT));
+    const titleY = Math.round(lerpNum(28, 32, hT));
+    const subY = Math.round(lerpNum(47, 55, hT));
+    const row2PillY = Math.round(lerpNum(33, 41, hT));
+    const footerLineY = Math.round(lerpNum(56, 68, hT));
+    const footerY = Math.round(lerpNum(72, 88, hT));
+    const pillH = metaFont >= 12.3 ? 19 : 18;
+    const pillTextY = metaFont >= 12.3 ? 13.5 : 13;
+    const retryPillY = footerY - 13;
+    const iconTopY = Math.round(lerpNum(14, 17, hT));
+    const iconTopYSmall = Math.round(lerpNum(17, 20, hT));
+    const hopXOff = Math.round((iconSize + 24) / 2) + 10;
+    const hopTopY = iconTopY + Math.round((iconSize - 24) / 2);
+    const subBadgeY = Math.round(lerpNum(15, 18, hT));
+    return {
+      hT, wideInfo, padX, titleFont, metaFont, iconSize,
+      titleY, subY, row2PillY, footerLineY, footerY, pillH, pillTextY,
+      retryPillY, iconTopY, iconTopYSmall, hopXOff, hopTopY, subBadgeY,
+    };
+  }
+  function cleanFullHostLabel(hostFull, hostTag) {
+    const raw = String(hostFull || '').trim();
+    if (!raw) return String(hostTag || '').trim();
+    if (/^[a-z0-9]{48,}$/i.test(raw)) return `${raw.slice(0, 8)}…${raw.slice(-4)}`;
+    const hostPart = raw.replace(/:\d+$/, '');
+    const isIP = /^\d+(?:\.\d+){3}$/.test(hostPart) || hostPart.includes(':');
+    const clean = (!isIP && hostPart.includes('.')) ? (hostPart.split('.')[0] || raw).trim() : raw;
+    return clean || String(hostTag || '').trim();
+  }
+  function setSvgFontSize(el, px) {
+    if (!el || !el.style || !px) return;
+    el.style.fontSize = `${Math.max(12, px)}px`;
+  }
+  function applyDenseCardMetrics(refs, box) {
+    const dm = denseCardMetrics(box);
+    refs.dm = dm;
+    refs.leftPad = dm.padX;
+    refs.wideInfo = dm.wideInfo;
+    refs.textW = box.w - dm.padX - 10;
+    setAttrs(refs.titleEl, { x: dm.padX, y: dm.titleY });
+    setAttrs(refs.subEl, { x: dm.padX, y: dm.subY });
+    setSvgFontSize(refs.titleEl, dm.titleFont);
+    setSvgFontSize(refs.subEl, dm.metaFont);
+    if (refs.footerLineEl) {
+      setAttrs(refs.footerLineEl, { x1: dm.padX - 2, y1: dm.footerLineY, x2: box.w - (dm.padX - 2), y2: dm.footerLineY });
+    }
+    if (refs.footerTokEl) {
+      setAttrs(refs.footerTokEl, { x: dm.padX, y: dm.footerY });
+      setSvgFontSize(refs.footerTokEl, dm.metaFont);
+    }
+    if (refs.footerMetaEl) {
+      refs.footerMetaEl.setAttribute('y', String(dm.footerY));
+      setSvgFontSize(refs.footerMetaEl, dm.metaFont);
+    }
+    if (refs.hostBg) refs.hostBg.setAttribute('height', String(dm.pillH));
+    if (refs.hostTxt) {
+      refs.hostTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.hostTxt, dm.metaFont);
+    }
+    if (refs.retryBg) refs.retryBg.setAttribute('height', String(dm.pillH));
+    if (refs.retryTxt) {
+      refs.retryTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.retryTxt, dm.metaFont);
+    }
+    if (refs.statusBg) refs.statusBg.setAttribute('height', String(dm.pillH));
+    if (refs.statusTxt) {
+      refs.statusTxt.setAttribute('y', String(dm.pillTextY));
+      setSvgFontSize(refs.statusTxt, dm.metaFont);
+    }
+    if (refs.hopEl) refs.hopEl.setAttribute('transform', tx(box.w - dm.hopXOff, dm.hopTopY));
+    return dm;
+  }
+  function populateWitnessBadge(host, wit, effectiveBucket, rightX, baselineY, metaFont) {
+    clearEl(host);
+    if (!wit || (wit.dissent === 0 && effectiveBucket !== 'ok' && !wit.inReview)) {
+      host.style.display = 'none';
+      return 0;
+    }
+    if (wit.dissent > 0) {
+      const w = metaFont >= 12.3 ? 64 : 60;
+      const gx = Math.round(rightX - w);
+      setAttrs(host, { class: 'node-wit-badge is-dissent', transform: tx(gx, baselineY - 12) });
+      addTip(host, `Witness dissent (${wit.ok}/${wit.tot} approved, ${wit.dissent} dissented)`);
+      addSvg(host, 'path', { class: 'node-wit-x', d: 'M1.5 3.5L7.5 9.5M7.5 3.5L1.5 9.5' });
+      const dTxt = addSvg(host, 'text', { class: 'node-wit-text is-dissent', x: 11.5, y: 11.5 }, 'Dissent');
+      if (metaFont) setSvgFontSize(dTxt, metaFont);
+      host.style.display = '';
+      return w;
+    }
+    if (wit.tot <= 0) {
+      host.style.display = 'none';
+      return 0;
+    }
+    const frac = `${wit.ok}/${wit.tot}`;
+    const isOk = effectiveBucket === 'ok';
+    const pillH = metaFont >= 12.3 ? 19 : 18;
+    const textY = metaFont >= 12.3 ? 13.5 : 13;
+    const w = Math.max(44, Math.round(frac.length * (metaFont >= 12.3 ? 7.5 : 7.2) + 24));
+    const gx = Math.round(rightX - w);
+    setAttrs(host, { class: `node-wit-badge ${isOk ? 'is-ok' : 'is-review'}`, transform: tx(gx, baselineY - 13) });
+    addTip(host, isOk ? `Verified by ${frac} witnesses` : `In witness review (${frac} approved)`);
+    addSvg(host, 'rect', { class: 'node-wit-bg', x: 0, y: 0, width: w, height: pillH, rx: 5 });
+    addSvg(host, 'path', {
+      class: 'node-wit-shield',
+      d: 'M10.5 4.1L14.5 5.7V8.8C14.5 11.2 12.8 13.0 10.5 13.8C8.2 13.0 6.5 11.2 6.5 8.8V5.7L10.5 4.1Z',
+    });
+    const wTxt = addSvg(host, 'text', { class: 'node-wit-text', x: 19, y: textY }, frac);
+    if (metaFont) setSvgFontSize(wTxt, metaFont);
+    host.style.display = '';
+    return w;
+  }
+
   function createNodeElement(node, box, markerPrefix) {
     const isDense = node.shape === 'rect' && Boolean(node.dense);
     const g = svgEl('g', {
@@ -1540,6 +1927,9 @@
     });
     const tip = addTip(g, '');
     let [cp, stackEl, bgEl, accentEl, echoEl] = [null, null, null, null, null];
+    let [topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0] = [null, null, null, null, null, null, null];
+    const safeKey = node.key.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const idSeed = `${markerPrefix}-n-${safeKey}`;
     if (node.shape === 'cluster') {
       stackEl = addSvg(g, 'rect', { class: 'node-stack', x: 4, y: 4, width: box.w - 8, height: box.h, rx: 10 });
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
@@ -1547,38 +1937,73 @@
     } else if (node.shape === 'hex') {
       bgEl = addSvg(g, 'polygon', { class: 'node-bg', points: hexPoints(box.w, box.h, 0) });
       echoEl = addSvg(g, 'polygon', { class: 'node-echo', points: hexPoints(box.w, box.h, -2) });
+    } else if (isDense) {
+      const clipId = `${idSeed}-clip`;
+      const leftGradId = `${idSeed}-lgrad`;
+      const mistGradId = `${idSeed}-mist`;
+      const topGradId = `${idSeed}-twash`;
+      const defs = addSvg(g, 'defs', {});
+      cp = addSvg(defs, 'clipPath', { id: clipId });
+      addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
+      const lg = addSvg(defs, 'linearGradient', { id: leftGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+      leftStop0 = addSvg(lg, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
+      leftStop1 = addSvg(lg, 'stop', { offset: '100%', 'stop-color': '#f59e0b' });
+      const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
+      mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#f59e0b', 'stop-opacity': '0.24' });
+      addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#f59e0b', 'stop-opacity': '0' });
+      const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+      topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#4f8cff', 'stop-opacity': '0.12' });
+      addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#4f8cff', 'stop-opacity': '0' });
+
+      bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
+      const clipBody = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
+      topWashEl = addSvg(clipBody, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${topGradId})` });
+      mistEl = addSvg(clipBody, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, fill: `url(#${mistGradId})` });
+      accentEl = addSvg(clipBody, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: `url(#${leftGradId})` });
+      crownEl = addSvg(clipBody, 'g', { class: 'node-crown' });
+      echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else {
-      const clipId = `${markerPrefix}-clip-${node.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const clipId = `${markerPrefix}-clip-${safeKey}`;
       cp = addSvg(g, 'clipPath', { id: clipId });
       addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 7 });
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 7 });
       accentEl = addSvg(g, 'rect', { class: 'node-accent', x: 0, y: 0, width: 3, height: box.h, 'clip-path': `url(#${clipId})` });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 9 });
     }
-    const leftPad = node.shape === 'hex' ? 17 : 12;
-    const textX = leftPad + 18;
+    const leftPad = node.shape === 'hex' ? 17 : (isDense ? 14 : 12);
+    const textX = isDense ? leftPad : (leftPad + 18);
     const refs = {
-      isDense, shape: node.shape, leftPad, tip, bgEl, stackEl, accentEl, clipRectEl: cp ? cp.firstChild : null, echoEl,
-      glyphHost: addSvg(g, 'g', { class: 'node-glyph', transform: tx(leftPad, node.shape === 'cluster' ? 11 : (isDense ? 10 : 13)) }),
-      titleEl: addSvg(g, 'text', { class: 'node-title', x: textX, y: node.shape === 'cluster' ? 21 : (isDense ? 20 : 23) }),
-      subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? 37 : (isDense ? 38 : 41) }),
+      isDense, shape: node.shape, leftPad, idSeed, tip, bgEl, stackEl, accentEl,
+      topWashEl, mistEl, crownEl, leftStop0, leftStop1, mistStop0, topStop0,
+      clipRectEl: cp ? cp.firstChild : null, echoEl,
+      glyphHost: addSvg(g, 'g', {
+        class: 'node-glyph',
+        transform: tx(leftPad, node.shape === 'cluster' ? 11 : (isDense ? 14 : 13)),
+        ...(isDense ? { style: 'display:none' } : {}),
+      }),
+      titleEl: addSvg(g, 'text', { class: 'node-title', x: textX, y: node.shape === 'cluster' ? 21 : (isDense ? 28 : 23) }),
+      subEl: addSvg(g, 'text', { class: 'node-sub', x: textX, y: node.shape === 'cluster' ? 37 : (isDense ? 47 : 41) }),
       boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h,
-      textW: box.w - textX - (node.shape === 'hex' ? 14 : 10), glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0,
+      textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
+      glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
     };
     if (node.shape === 'rect') {
       refs.modelPillEl = addSvg(g, 'g', { class: 'node-model-pill', style: 'display:none' });
       if (isDense) {
         refs.witPipsEl = addSvg(g, 'g', { class: 'node-wit-pips', style: 'display:none' });
-        refs.footerLineEl = addSvg(g, 'line', { class: 'node-footer-line', x1: 10, y1: 49, x2: box.w - 10, y2: 49 });
-        refs.footerTokEl = addSvg(g, 'text', { class: 'node-footer-tok', x: 12, y: 64 });
-        const hp = mkPill(g, 'node-host-pill', '', 48, 17, 4, 'node-host-text', 6, 12.5);
+        refs.footerLineEl = addSvg(g, 'line', { class: 'node-footer-line', x1: 12, y1: 56, x2: box.w - 12, y2: 56, style: 'display:none' });
+        refs.footerTokEl = addSvg(g, 'text', { class: 'node-footer-tok', x: 14, y: 72 });
+        const hp = mkPill(g, 'node-host-pill', '', 48, 18, 5, 'node-host-text', 6, 13);
         Object.assign(refs, { hostPillEl: hp.g, hostTip: hp.tip, hostBg: hp.bg, hostTxt: hp.txt });
-        refs.footerMetaEl = addSvg(g, 'text', { class: 'node-footer-meta', x: box.w - 10, y: 64, 'text-anchor': 'end' });
+        refs.footerMetaEl = addSvg(g, 'text', { class: 'node-footer-meta', x: box.w - 12, y: 72, 'text-anchor': 'end' });
+        const rp = mkPill(g, 'node-retry-pill', '', 28, 18, 4, 'node-retry-text', 6, 13);
+        Object.assign(refs, { retryPillEl: rp.g, retryBg: rp.bg, retryTxt: rp.txt });
+        refs.witBadgeEl = addSvg(g, 'g', { class: 'node-wit-badge', style: 'display:none' });
       } else {
         refs.tokenEl = addSvg(g, 'text', { class: 'node-token', x: box.w - 10, y: 23, 'text-anchor': 'end', style: 'display:none' });
       }
       refs.hopEl = addSvg(g, 'g', {
-        class: 'node-hop', role: 'button', tabindex: '-1', 'data-hop-conv': '', transform: tx(box.w - 29, 5), style: 'display:none',
+        class: 'node-hop', role: 'button', tabindex: '-1', 'data-hop-conv': '', transform: tx(box.w - (isDense ? 36 : 29), isDense ? 16 : 5), style: 'display:none',
       });
       addTip(refs.hopEl, 'Open chat');
       addSpecs(refs.hopEl, [['rect', { class: 'node-hop-bg', width: 24, height: 24, rx: 5 }],
@@ -1589,6 +2014,7 @@
       Object.assign(refs, { subBadgeEl: sb.g, subBadgeBg: sb.bg, subBadgeTxt: sb.txt });
       const sp = mkPill(g, 'node-status-pill', '', 64, 18, 9, 'node-status-text', 7, 13);
       Object.assign(refs, { statusPillEl: sp.g, statusTip: sp.tip, statusBg: sp.bg, statusTxt: sp.txt });
+      if (isDense) applyDenseCardMetrics(refs, box);
     }
     g._refs = refs;
     return g;
@@ -1596,17 +2022,24 @@
 
   function updateNodeGeometry(g, node, box) {
     const refs = g?._refs;
-    if (!refs || !box || (refs.boxX === box.x && refs.boxY === box.y && refs.boxW === box.w && refs.boxH === box.h)) return;
+    if (!refs || !box || (
+      refs.boxX === box.x && refs.boxY === box.y && refs.boxW === box.w && refs.boxH === box.h
+      && (!refs.isDense || refs.wideInfo === Boolean(box.wideInfo))
+    )) return;
     g.setAttribute('transform', tx(box.x, box.y));
-    if (refs.boxW !== box.w || refs.boxH !== box.h) {
+    if (refs.boxW !== box.w || refs.boxH !== box.h || (refs.isDense && refs.wideInfo !== Boolean(box.wideInfo))) {
       if (refs.shape === 'hex') {
         refs.bgEl?.setAttribute('points', hexPoints(box.w, box.h, 0));
         refs.echoEl?.setAttribute('points', hexPoints(box.w, box.h, -2));
       } else {
         setAttrs(refs.echoEl, { width: box.w + 4, height: box.h + 4 });
-        [refs.clipRectEl, refs.bgEl].forEach((el) => el && setAttrs(el, { width: box.w, height: box.h }));
+        [refs.clipRectEl, refs.bgEl, refs.topWashEl, refs.mistEl].forEach((el) => el && setAttrs(el, { width: box.w, height: box.h }));
         if (refs.shape === 'cluster') setAttrs(refs.stackEl, { width: box.w - 8, height: box.h });
-        else {
+        else if (refs.isDense) {
+          refs.accentEl?.setAttribute('height', String(Math.max(10, box.h - 6)));
+          applyDenseCardMetrics(refs, box);
+          refs.crownSig = '';
+        } else {
           refs.accentEl?.setAttribute('height', String(box.h));
           refs.footerLineEl?.setAttribute('x2', String(box.w - 10));
           refs.footerMetaEl?.setAttribute('x', String(box.w - 10));
@@ -1614,8 +2047,10 @@
           refs.tokenEl?.setAttribute('x', String(box.w - 10));
         }
       }
-      const textX = (refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18;
-      refs.textW = box.w - textX - (refs.shape === 'hex' ? 14 : 10);
+      if (!refs.isDense) {
+        const textX = (refs.leftPad || (refs.shape === 'hex' ? 17 : 12)) + 18;
+        refs.textW = box.w - textX - (refs.shape === 'hex' ? 14 : 11);
+      }
     }
     Object.assign(refs, { boxX: box.x, boxY: box.y, boxW: box.w, boxH: box.h });
   }
@@ -3180,7 +3615,9 @@
     let [hoveredNodeEl, hoveredDockEl, hoveredEdgeEl, hoveredEdgeLabelEl] = [null, null, null, null];
     let viewH = 240;
     let containerW = 360;
-    let vp = { tx: 0, ty: 0, k: 1, userControlled: false, followActive: false };
+    let vp = { tx: 0, ty: 0, k: 1, autoFitK: 1, userControlled: false, followActive: false };
+    let lastUiScale = '';
+    let lastPrefOrientation = '';
     let syncingScroll = false;
     let coalesceTimer = null;
     let pendingRaw = null;
@@ -3214,8 +3651,19 @@
       if (s.w > 10) containerW = s.w;
       if (s.h > 10) viewH = s.h;
     };
+    const computeAutoFitK = () => {
+      const m = layout.scaleMetrics || optionCScaleMetrics(containerW, viewH);
+      const maxAutoK = m.maxAutoK || 1.0;
+      if (maxAutoK <= 1.0 || !layout.contentW || !layout.contentH) return 1.0;
+      const raw = Math.min((containerW - 64) / layout.contentW, (viewH - 88) / layout.contentH, maxAutoK);
+      const k = clampNum(1.0, Number.isFinite(raw) ? raw : 1.0, maxAutoK);
+      return Number(k.toFixed(3));
+    };
     const syncPannable = () => viewport.classList.toggle(
-      'is-pannable', Math.ceil(layout.contentW * vp.k) > containerW + 2 || Math.ceil(layout.contentH * vp.k) > viewH + 2 || vp.k !== 1
+      'is-pannable',
+      Math.ceil(layout.contentW * vp.k) > containerW + 2
+        || Math.ceil(layout.contentH * vp.k) > viewH + 2
+        || Math.abs(vp.k - vp.autoFitK) > 0.01
     );
     const applyTransform = () => {
       const svgW = Math.max(1, Math.ceil(layout.contentW * vp.k));
@@ -3223,28 +3671,47 @@
       vp.tx = vp.ty = 0;
       setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
       vpGroup.setAttribute('transform', `scale(${vp.k.toFixed(3)})`);
+      let padTop = 52;
+      try {
+        const pt = typeof root.getComputedStyle === 'function' ? parseFloat(root.getComputedStyle(viewport).paddingTop) : NaN;
+        if (Number.isFinite(pt) && pt > 0) padTop = Math.ceil(pt);
+      } catch (_) {}
+      const topGuard = Math.max(56, padTop + 4);
+      const mt = (viewH > topGuard && svgH < viewH - topGuard) ? Math.max(0, Math.round(0.38 * (viewH - topGuard - svgH))) : 0;
+      if (svg.style) svg.style.marginTop = mt > 0 ? `${mt}px` : '0px';
       syncPannable();
       livingGrid.syncViewport(vp.k);
     };
     const resetViewport = () => {
-      vp.k = 1;
+      vp.autoFitK = computeAutoFitK();
+      vp.k = vp.autoFitK;
       vp.userControlled = false;
       applyTransform();
       setScroll(0, 0);
+      livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
       renderControls();
     };
     const svgOffsetLeft = () => {
       const dl = svg.getBoundingClientRect().left - viewport.getBoundingClientRect().left;
       return Math.max(0, Math.round(dl + viewport.scrollLeft));
     };
+    const svgOffsetTop = () => {
+      const dt = svg.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      return Math.max(0, Math.round(dt + viewport.scrollTop));
+    };
     const centerOnBox = (box) => {
-      if (box) setScroll(svgOffsetLeft() + (box.x + box.w / 2) * vp.k - containerW / 2, (box.y + box.h / 2) * vp.k - viewH / 2);
+      if (box) {
+        setScroll(
+          svgOffsetLeft() + (box.x + box.w / 2) * vp.k - containerW / 2,
+          svgOffsetTop() + (box.y + box.h / 2) * vp.k - viewH / 2
+        );
+      }
     };
     const centerOnRunning = () => {
       const r = viewModel.nodes.find((n) => n.bucket === 'running');
       if (r) centerOnBox(layout.pos.get(r.key));
     };
-    const pickOrientation = () => manualOrientation || N.ui?.getGraphOrientation?.() || 'TD';
+    const pickOrientation = () => manualOrientation || N.ui?.getGraphOrientation?.() || N.store?.getState?.()?.prefs?.graphOrientation || 'TD';
     const clearHoverAttrs = () => {
       for (const el of [hoveredNodeEl, hoveredDockEl, hoveredEdgeEl, hoveredEdgeLabelEl]) el?.removeAttribute('data-hover');
       hoveredNodeEl = hoveredDockEl = hoveredEdgeEl = hoveredEdgeLabelEl = null;
@@ -3346,12 +3813,40 @@
           ? `${node.title}, ${node.subtitle}. Press Enter to expand group.` : `${node.title}, ${node.subtitle}`);
         refs.tip.textContent = node.tooltip || `${node.title} — ${node.subtitle}`;
         let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
+        const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
+        const resolvedBadge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
+        const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
+        if (refs.isDense) {
+          const stHex = NODE_STATUS_COLORS[effectiveBucket] || '#64748b';
+          const elHex = isGhost ? stHex : resolveNodeElementHex(resolvedBadge, stHex);
+          const gradSig = `${stHex}|${elHex}|${isGhost ? 1 : 0}`;
+          if (refs.gradSig !== gradSig) {
+            refs.gradSig = gradSig;
+            refs.leftStop0?.setAttribute('stop-color', stHex);
+            refs.leftStop1?.setAttribute('stop-color', elHex);
+            refs.mistStop0?.setAttribute('stop-color', elHex);
+            refs.mistStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.24');
+            refs.topStop0?.setAttribute('stop-color', stHex);
+            refs.topStop0?.setAttribute('stop-opacity', isGhost || effectiveBucket === 'pending' ? '0' : '0.12');
+          }
+          if (refs.crownEl) {
+            const skin = getDockProgressStyle();
+            const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary);
+            const cSig = `${skin}|${cSegs.join(',')}|${elHex}|${refs.boxW}`;
+            if (refs.crownSig !== cSig) {
+              refs.crownSig = cSig;
+              const ch = renderNodeCrownBar(refs.crownEl, cSegs, refs.boxW, elHex, skin, refs.idSeed);
+              refs.accentEl?.setAttribute('y', String(ch));
+              refs.accentEl?.setAttribute('height', String(Math.max(10, refs.boxH - ch)));
+            }
+          }
+        }
         if (refs.subBadgeEl) {
           if (node.subSwarmId && node.subSwarmBadge) {
             const pillW = Math.min(Math.max(42, Math.round(node.subSwarmBadge.length * 7.2 + 14)), Math.max(44, refs.boxW - 44));
             setAttrs(refs.subBadgeEl, {
               'data-subswarm-id': node.subSwarmId, 'aria-label': `Open child swarm ${node.subSwarmBadge}`,
-              transform: `translate(${Math.max(24, refs.boxW - pillW - (node.convId ? 33 : 7))},5)`,
+              transform: `translate(${Math.max(24, refs.boxW - pillW - (node.convId ? 38 : 10))},${refs.isDense ? dm.subBadgeY : 5})`,
             });
             showEl(refs.subBadgeEl, true);
             refs.subBadgeBg.setAttribute('width', String(pillW));
@@ -3364,19 +3859,21 @@
           }
         }
         if (refs.modelPillEl) {
-          const badge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
+          const badge = resolvedBadge;
           if (badge && (badge.fullLabel || badge.text)) {
-            const sig = `${badge.sig}:${badge.kind}:${badge.pack}`;
+            const iconSize = refs.isDense ? dm.iconSize : 24;
+            const sig = `${badge.sig}:${badge.kind}:${badge.pack}:${iconSize}`;
             if (refs.modelBadgeSig !== sig) {
-              const d = populateModelBadge(refs.modelPillEl, badge, { variant: 'node' });
+              const d = populateModelBadge(refs.modelPillEl, badge, { variant: 'node', seed: node.key, size: iconSize });
               Object.assign(refs, { modelBadgeSig: sig, modelBadgeW: d.w, modelBadgeH: d.h });
             }
-            const [bw, bh] = [refs.modelBadgeW || 32, refs.modelBadgeH || 18];
-            const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (badge.kind === 'pill' ? 8 : 5);
-            refs.modelPillEl.setAttribute('transform', `translate(${Math.max(24, refs.boxW - bw - rOff)},${bh >= 24 ? 5 : bh >= 20 ? 6 : 7})`);
+            const [bw, bh] = [refs.modelBadgeW || iconSize, refs.modelBadgeH || 24];
+            const rOff = subBadgeReserve ? (subBadgeReserve + 10) : (refs.isDense ? 10 : (badge.kind === 'pill' ? 8 : 5));
+            const topY = refs.isDense ? (bh >= 24 ? dm.iconTopY : dm.iconTopYSmall) : (bh >= 24 ? 5 : bh >= 20 ? 6 : 7);
+            refs.modelPillEl.setAttribute('transform', `translate(${Math.max(24, refs.boxW - bw - rOff)},${topY})`);
             showEl(refs.modelPillEl, true);
             modelRightReserve = bw + rOff;
-            reservedRight = Math.max(reservedRight, modelRightReserve - 2, node.convId ? 28 : 0);
+            reservedRight = Math.max(reservedRight, modelRightReserve + 4, node.convId ? 30 : 0);
           } else {
             if (refs.modelBadgeSig !== '') {
               clearEl(refs.modelPillEl);
@@ -3384,7 +3881,7 @@
               Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0 });
             }
             showEl(refs.modelPillEl, false);
-            if (node.convId) reservedRight = Math.max(reservedRight, 28);
+            if (node.convId) reservedRight = Math.max(reservedRight, 30);
           }
         }
         if (refs.tokenEl) {
@@ -3400,8 +3897,8 @@
             showEl(refs.tokenEl, false);
           }
         }
-        const pipsReserved = refs.witPipsEl ? populateWitnessPips(refs.witPipsEl, node.witnessPips || [], refs.boxW - 10, 34) : 0;
-        let subRightReserve = pipsReserved;
+        const pipsReserved = (!refs.isDense && refs.witPipsEl) ? populateWitnessPips(refs.witPipsEl, node.witnessPips || [], refs.boxW - 10, 34) : 0;
+        let subRightReserve = refs.isDense ? (modelRightReserve > 0 ? modelRightReserve + 6 : 8) : pipsReserved;
         if (refs.statusPillEl) {
           const pillBucket = isHold ? 'waiting_hold' : (isGhostBucket(node.bucket) ? node.bucket : (isGhostBucket(rawStatus) ? rawStatus : ''));
           const pillLabel = node.statusPillLabel
@@ -3412,53 +3909,131 @@
             const pillTxt = trim(pillLabel, 12);
             const pillW = Math.min(Math.max(46, Math.round(pillTxt.length * 6.7 + 14)), Math.max(48, refs.boxW - 44));
             const placeRow2 = Boolean(subBadgeReserve || modelRightReserve);
-            const pillX = placeRow2
-              ? Math.max(28, refs.boxW - pillW - (pipsReserved ? pipsReserved + 6 : 8))
-              : Math.max(28, refs.boxW - pillW - 8);
-            const pillY = placeRow2 ? 25 : 6;
+            const pillX = refs.isDense
+              ? Math.max(28, refs.boxW - pillW - (modelRightReserve ? modelRightReserve + 8 : 10))
+              : (placeRow2 ? Math.max(28, refs.boxW - pillW - (pipsReserved ? pipsReserved + 6 : 8)) : Math.max(28, refs.boxW - pillW - 8));
+            const pillY = refs.isDense ? dm.row2PillY : (placeRow2 ? 25 : 6);
             refs.statusPillEl.setAttribute('transform', `translate(${pillX},${pillY})`);
             refs.statusPillEl.setAttribute('data-status-bucket', pillBucket || effectiveBucket || '');
             refs.statusBg.setAttribute('width', String(pillW));
             if (refs.statusTxt.textContent !== pillTxt) refs.statusTxt.textContent = pillTxt;
             if (refs.statusTip) refs.statusTip.textContent = pillTxt;
             showEl(refs.statusPillEl, true);
-            if (placeRow2) subRightReserve = (pipsReserved ? pipsReserved + 6 : 0) + pillW + 8;
+            if (refs.isDense || placeRow2) subRightReserve = Math.max(subRightReserve, (refs.boxW - pillX) + 6);
             else reservedRight = Math.max(reservedRight, pillW + 10);
           } else {
             refs.statusPillEl.removeAttribute('data-status-bucket');
             showEl(refs.statusPillEl, false);
           }
         }
-        if (refs.footerTokEl) {
-          const t = node.tokenLabel || (node.hostTag ? '' : '—');
-          if (refs.footerTokEl.textContent !== t) refs.footerTokEl.textContent = t;
+        if (refs.isDense) {
+          // Row 2 right: quiet cloud host pill (aligned just left of the 3D elemental icon)
+          if (refs.hostPillEl) {
+            const hostLbl = node.hostTag || (node.hostFull ? cleanFullHostLabel(node.hostFull, '') : '');
+            const statusShowing = refs.statusPillEl && refs.statusPillEl.style.display !== 'none';
+            if (hostLbl && !statusShowing) {
+              const fullHost = cleanFullHostLabel(node.hostFull, hostLbl);
+              const charW = dm.metaFont >= 12.3 ? 7.2 : 6.8;
+              const rightEdge = refs.boxW - (modelRightReserve ? modelRightReserve + 8 : 10);
+              const subLen = Math.min(16, String(node.subtitle || '').length);
+              const minHx = dm.wideInfo
+                ? Math.max(88, Math.min(Math.round(refs.boxW * 0.44), Math.round(dm.padX + subLen * (dm.metaFont >= 12.3 ? 6.6 : 6.2) + 10)))
+                : 82;
+              const maxPillW = dm.wideInfo
+                ? Math.min(168, Math.max(0, rightEdge - minHx))
+                : Math.min(104, Math.max(0, rightEdge - 82));
+              const fullCandidate = `☁ ${trim(fullHost, 20)}`;
+              const fullNeedW = Math.max(44, Math.round(fullCandidate.length * charW + 12));
+              const compactCandidate = `☁ ${trim(hostLbl, 10)}`;
+              const compactNeedW = Math.max(44, Math.round(compactCandidate.length * charW + 12));
+              const useFull = dm.wideInfo && fullHost && fullNeedW <= maxPillW;
+              const displayHost = useFull ? fullCandidate : compactCandidate;
+              const hW = Math.min(maxPillW || 104, useFull ? fullNeedW : compactNeedW);
+              const hx = Math.max(dm.wideInfo ? minHx : 82, rightEdge - hW);
+              if (rightEdge - hx >= 42) {
+                refs.hostPillEl.setAttribute('transform', tx(hx, dm.row2PillY));
+                refs.hostBg.setAttribute('width', String(hW));
+                if (refs.hostTxt.textContent !== displayHost) refs.hostTxt.textContent = displayHost;
+                if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
+                showEl(refs.hostPillEl, true);
+                subRightReserve = Math.max(subRightReserve, (refs.boxW - hx) + 8);
+              } else {
+                showEl(refs.hostPillEl, false);
+              }
+            } else {
+              showEl(refs.hostPillEl, false);
+            }
+          }
+          // Row 3: Tokens (left) ↔ Duration + Retry Pill (g2+ only) + Shield/Dissent (right)
+          if (refs.footerTokEl) {
+            const tokStr = node.tokenLabel || '—';
+            if (refs.footerTokEl.textContent !== tokStr) refs.footerTokEl.textContent = tokStr;
+          }
+          let footRightX = refs.boxW - 11;
+          if (refs.witBadgeEl) {
+            const wbW = populateWitnessBadge(refs.witBadgeEl, witSummary, effectiveBucket, footRightX, dm.footerY, dm.metaFont);
+            if (wbW > 0) footRightX -= (wbW + 7);
+          }
+          if (refs.retryPillEl) {
+            if (node.isRetry && node.genLabel) {
+              const rW = Math.max(24, Math.round(node.genLabel.length * (dm.metaFont >= 12.3 ? 7.5 : 7.2) + 10));
+              const rx = Math.round(footRightX - rW);
+              refs.retryPillEl.setAttribute('transform', tx(rx, dm.retryPillY));
+              refs.retryBg.setAttribute('width', String(rW));
+              if (refs.retryTxt.textContent !== node.genLabel) refs.retryTxt.textContent = node.genLabel;
+              showEl(refs.retryPillEl, true);
+              footRightX = rx - 7;
+            } else {
+              showEl(refs.retryPillEl, false);
+            }
+          }
+          if (refs.footerMetaEl) {
+            const durStr = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
+            refs.footerMetaEl.setAttribute('x', String(Math.max(58, Math.round(footRightX))));
+            if (refs.footerMetaEl.textContent !== durStr) refs.footerMetaEl.textContent = durStr;
+          }
+        } else {
+          if (refs.footerTokEl) {
+            const t = node.tokenLabel || (node.hostTag ? '' : '—');
+            if (refs.footerTokEl.textContent !== t) refs.footerTokEl.textContent = t;
+          }
+          if (refs.hostPillEl) {
+            const hostLbl = node.hostTag || '';
+            const mc = ((node.durationLabel || '').length + (node.genLabel || '').length) + (node.durationLabel && node.genLabel ? 3 : 0);
+            const hx = node.tokenLabel ? Math.round(12 + node.tokenLabel.length * 6.9 + 6) : 10;
+            const availW = refs.boxW - 10 - (mc > 0 ? Math.round(mc * 6.5 + 10) : 0) - hx - 4;
+            if (hostLbl && availW >= 36) {
+              const shown = trim(hostLbl, Math.max(4, Math.floor((availW - 10) / 7.1)));
+              refs.hostPillEl.setAttribute('transform', `translate(${hx},51)`);
+              refs.hostBg.setAttribute('width', String(Math.min(availW, Math.max(34, Math.round(shown.length * 7.1 + 10)))));
+              if (refs.hostTxt.textContent !== shown) refs.hostTxt.textContent = shown;
+              if (refs.hostTip) refs.hostTip.textContent = `Remote host: ${node.hostFull || hostLbl} (Comlink)`;
+              showEl(refs.hostPillEl, true);
+            } else showEl(refs.hostPillEl, false);
+          }
+          if (refs.footerMetaEl) {
+            populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
+          }
         }
-        if (refs.hostPillEl) {
-          const hostLbl = node.hostTag || '';
-          const mc = ((node.durationLabel || '').length + (node.genLabel || '').length) + (node.durationLabel && node.genLabel ? 3 : 0);
-          const hx = node.tokenLabel ? Math.round(12 + node.tokenLabel.length * 6.9 + 6) : 10;
-          const availW = refs.boxW - 10 - (mc > 0 ? Math.round(mc * 6.5 + 10) : 0) - hx - 4;
-          if (hostLbl && availW >= 36) {
-            const shown = trim(hostLbl, Math.max(4, Math.floor((availW - 10) / 7.1)));
-            refs.hostPillEl.setAttribute('transform', `translate(${hx},51)`);
-            refs.hostBg.setAttribute('width', String(Math.min(availW, Math.max(34, Math.round(shown.length * 7.1 + 10)))));
-            if (refs.hostTxt.textContent !== shown) refs.hostTxt.textContent = shown;
-            if (refs.hostTip) refs.hostTip.textContent = `Remote Cloudtop: ${node.hostFull || hostLbl} (Comlink)`;
-            showEl(refs.hostPillEl, true);
-          } else showEl(refs.hostPillEl, false);
-        }
-        if (refs.footerMetaEl) {
-          populateMetaLine(refs.footerMetaEl, node.durationLabel || '', node.genLabel || '', Boolean(node.isRetry), 'node-footer-gen');
-        }
-        const nextTitle = trim(node.title, Math.max(8, Math.floor(Math.max(36, refs.textW - reservedRight) / 7.2)));
+        const titleCharPx = refs.isDense ? (7.2 + dm.hT * 0.2) : 7.4;
+        const titleAvailPx = refs.isDense
+          ? Math.max(36, refs.boxW - dm.padX - (reservedRight > 0 ? reservedRight + 2 : 12))
+          : Math.max(36, refs.textW - reservedRight);
+        const nextTitle = trim(node.title, Math.max(8, Math.floor(titleAvailPx / titleCharPx)));
         const rawSub = node.subtitle || (isHold ? 'On hold' : '');
-        const nextSub = trim(rawSub, Math.max(8, Math.floor(Math.max(36, refs.textW - subRightReserve) / 6.7)));
+        const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
+        const subAvailPx = refs.isDense
+          ? Math.max(36, refs.boxW - dm.padX - (subRightReserve > 0 ? subRightReserve : 12))
+          : Math.max(36, refs.textW - subRightReserve);
+        const nextSub = trim(rawSub, Math.max(8, Math.floor(subAvailPx / subCharPx)));
         if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
         if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
-        const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: node.shape === 'cluster', sealed: node.accordType === 'sealed' });
-        if (refs.glyphId !== nextGlyph) {
-          refs.glyphId = nextGlyph;
-          populateGlyphHost(refs.glyphHost, nextGlyph);
+        if (!refs.isDense) {
+          const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: node.shape === 'cluster', sealed: node.accordType === 'sealed' });
+          if (refs.glyphId !== nextGlyph) {
+            refs.glyphId = nextGlyph;
+            populateGlyphHost(refs.glyphHost, nextGlyph);
+          }
         }
         if (refs.hopEl) {
           const cid = node.convId || '';
@@ -3499,6 +4074,7 @@
       applyHighlights();
       syncRovingTabindex();
       gyroPrune();
+      gyroSchedule();
     }
 
     function renderControls() {
@@ -3521,11 +4097,11 @@
         parts.push(btn('orient', '', nextLbl, ` title="Switch layout to ${orientation === 'LR' ? 'top-down' : 'left-to-right'}"`));
       }
       if (legendItems.length > 1) parts.push(btn('legend', '', '?', ' aria-label="Toggle edge legend" title="Edge legend"'));
-      if (overflows || vp.k !== 1 || viewModel.nodes.length >= 4) {
+      if (overflows || Math.abs(vp.k - vp.autoFitK) > 0.01 || viewModel.nodes.length >= 4) {
         if (parts.length) parts.push('<span class="gc-sep" aria-hidden="true"></span>');
         parts.push(btn('out', '', '−', ' aria-label="Zoom out" title="Zoom out"'),
           btn('in', '', '+', ' aria-label="Zoom in" title="Zoom in"'),
-          btn('reset-icon', '', '⊡', ' aria-label="Reset zoom" title="Reset to 100%"'));
+          btn('reset-icon', '', '⊡', ' aria-label="Reset zoom" title="Reset zoom"'));
       }
       controlsEl.innerHTML = parts.join('');
     }
@@ -3547,7 +4123,7 @@
         clearHoverAttrs();
         focusedKey = manualOrientation = null;
         topoSig = '';
-        vp = { tx: 0, ty: 0, k: 1, userControlled: false, followActive: false };
+        vp = { tx: 0, ty: 0, k: 1, autoFitK: 1, userControlled: false, followActive: false };
       }
       selectedKey = model.selectedKey || null;
       if (!model.nodes.length) {
@@ -3555,6 +4131,7 @@
         viewModel = { nodes: [], edges: [] };
         clearLayers();
         setAttrs(svg, { width: 0, height: 0 });
+        if (svg.style) svg.style.marginTop = '0px';
         svg.classList.add('hidden');
         if (emptyEl) {
           emptyEl.textContent = model.emptyText || 'Nothing to display.';
@@ -3564,17 +4141,35 @@
       }
       svg.classList.remove('hidden');
       emptyEl?.classList.add('hidden');
+      const curUiScale = readUIScalePref();
+      const uiScaleChanged = lastUiScale !== '' && curUiScale !== lastUiScale;
+      lastUiScale = curUiScale;
+      const curPrefOrient = N.ui?.getGraphOrientation?.() || N.store?.getState?.()?.prefs?.graphOrientation || '';
+      if (curPrefOrient && lastPrefOrientation && curPrefOrient !== lastPrefOrientation) {
+        manualOrientation = null;
+        vp.userControlled = false;
+      }
+      if (curPrefOrient) lastPrefOrientation = curPrefOrient;
+      if (uiScaleChanged) vp.userControlled = false;
+
       measureViewport();
       const clustered = clusterGraph(model, expandedClusters);
       const layoutW = containerW >= 500 ? containerW - 20 : containerW;
+      const hadPrev = topoSig !== '' && topoSig !== 'empty';
+      const prevOrientation = orientation;
       orientation = pickOrientation(clustered.nodes, clustered.edges, layoutW);
-      layout = computeLayout(clustered.nodes, clustered.edges, layoutW, orientation);
+      const orientationChanged = hadPrev && prevOrientation !== orientation;
+      if (orientationChanged) vp.userControlled = false;
+
+      layout = computeLayout(clustered.nodes, clustered.edges, layoutW, orientation, viewH, curUiScale, containerW);
       viewModel = clustered;
+      vp.autoFitK = computeAutoFitK();
+      if (!vp.userControlled) vp.k = vp.autoFitK;
+
       const nextTopoSig = [
         currentGraphId, orientation, clustered.nodes.map((n) => `${n.key}:${n.shape}:${n.dense ? 1 : 0}`).join(';'),
         clustered.edges.map((e) => `${e.key}:${e.isBranchCondition ? 1 : 0}:${e.label || ''}`).join(';'),
       ].join('|');
-      const hadPrev = topoSig !== '' && topoSig !== 'empty';
       if (nextTopoSig !== topoSig) {
         const prevActive = document.activeElement?.closest?.('[data-node-key]')?.getAttribute('data-node-key') || null;
         topoSig = nextTopoSig;
@@ -3627,7 +4222,8 @@
         for (const [k, ex] of dockEls) if (!live.has(k)) dropDock(k, ex);
         patchStates(hadPrev);
         applyTransform();
-        if (vp.followActive && !vp.userControlled) centerOnRunning();
+        if ((uiScaleChanged || orientationChanged) && !vp.userControlled) setScroll(0, 0);
+        else if (vp.followActive && !vp.userControlled) centerOnRunning();
       }
       if (legendEl) {
         legendEl.innerHTML = legendItems.map((it) => `<div class="leg-item">${it.swatch}<span>${N.fmt.esc(it.label)}</span></div>`).join('');
@@ -3676,7 +4272,7 @@
         vp.userControlled = true;
         vp.followActive = false;
         renderControls();
-      } else if (!scrolled && vp.userControlled && Math.abs(vp.k - 1) <= 0.01) {
+      } else if (!scrolled && vp.userControlled && Math.abs(vp.k - vp.autoFitK) <= 0.01) {
         vp.userControlled = false;
         renderControls();
       }
@@ -3685,7 +4281,7 @@
       if (e.button !== 0) return;
       const r = viewport.getBoundingClientRect();
       if (e.clientX - r.left > viewport.clientWidth || e.clientY - r.top > viewport.clientHeight) return;
-      if (viewport.scrollWidth <= viewport.clientWidth + 2 && viewport.scrollHeight <= viewport.clientHeight + 2 && vp.k === 1) return;
+      if (viewport.scrollWidth <= viewport.clientWidth + 2 && viewport.scrollHeight <= viewport.clientHeight + 2 && Math.abs(vp.k - vp.autoFitK) <= 0.01) return;
       drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, sl: viewport.scrollLeft, st: viewport.scrollTop, moved: false };
     });
     viewport.addEventListener('pointermove', (e) => {
@@ -3718,20 +4314,20 @@
     const zoomAt = (nextK, cx, cy) => {
       if (nextK === vp.k) return;
       const wx = (viewport.scrollLeft + cx - svgOffsetLeft()) / vp.k;
-      const wy = (viewport.scrollTop + cy) / vp.k;
+      const wy = (viewport.scrollTop + cy - svgOffsetTop()) / vp.k;
       vp.k = nextK;
-      applyTransform();
-      setScroll(wx * vp.k + svgOffsetLeft() - cx, wy * vp.k - cy);
-      vp.userControlled = Math.abs(vp.k - 1) > 0.01 || viewport.scrollLeft > 2 || viewport.scrollTop > 2;
+      vp.userControlled = true;
       vp.followActive = false;
+      applyTransform();
+      setScroll(wx * vp.k + svgOffsetLeft() - cx, wy * vp.k + svgOffsetTop() - cy);
       renderControls();
     };
-    const zoomBy = (f) => zoomAt(Math.min(1.8, Math.max(0.65, vp.k * f)), containerW / 2, viewH / 2);
+    const zoomBy = (f) => zoomAt(Math.min(2.2, Math.max(0.65, vp.k * f)), containerW / 2, viewH / 2);
     viewport.addEventListener('wheel', (e) => {
       if ((!e.ctrlKey && !e.metaKey) || !viewModel.nodes.length) return;
       e.preventDefault();
       const r = viewport.getBoundingClientRect();
-      zoomAt(Math.min(1.8, Math.max(0.65, vp.k * (e.deltaY < 0 ? 1.12 : 0.89))), e.clientX - r.left, e.clientY - r.top);
+      zoomAt(Math.min(2.2, Math.max(0.65, vp.k * (e.deltaY < 0 ? 1.12 : 0.89))), e.clientX - r.left, e.clientY - r.top);
     }, { passive: false });
     const gcActions = {
       in: () => zoomBy(1.18), out: () => zoomBy(0.84), reset: resetViewport, 'reset-icon': resetViewport,
@@ -3749,12 +4345,12 @@
       },
       orient: () => {
         const next = orientation === 'LR' ? 'TD' : 'LR';
+        vp.userControlled = false;
         if (N.ui?.setGraphOrientation) {
           manualOrientation = null;
           N.ui.setGraphOrientation(next);
         } else {
           manualOrientation = next;
-          vp.userControlled = false;
           if (rawModel) commit(rawModel);
         }
       },
@@ -3845,7 +4441,7 @@
       });
       if (li < 0) return;
       const L = layout.layers;
-      const moves = orientation === 'LR'
+      const moves = (orientation === 'LR' && L.length > 1)
         ? { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }
         : { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
       let nextNode = null;
@@ -3865,16 +4461,34 @@
     return {
       update, resetViewport,
       getOrientation: () => orientation,
+      getZoom: () => vp.k,
+      getAutoFitK: () => vp.autoFitK,
+      isUserControlled: () => vp.userControlled,
+      getScaleMetrics: () => layout.scaleMetrics || optionCScaleMetrics(containerW, viewH),
+      clearManualOrientation() {
+        if (manualOrientation !== null) {
+          manualOrientation = null;
+          vp.userControlled = false;
+        }
+      },
       setOrientation(next) {
         const dir = next === 'LR' ? 'LR' : 'TD';
+        vp.userControlled = false;
         if (N.ui?.setGraphOrientation) {
           manualOrientation = null;
           N.ui.setGraphOrientation(dir);
         } else {
           manualOrientation = dir;
-          vp.userControlled = false;
           if (rawModel) commit(rawModel);
         }
+      },
+      reflow(opts = {}) {
+        if (opts.clearManualOrientation) manualOrientation = null;
+        if (opts.resetViewport) vp.userControlled = false;
+        livingGrid.resize();
+        if (!rawModel) return;
+        measureViewport();
+        commit(rawModel);
       },
       setSelectedKey(k) {
         selectedKey = k || null;
@@ -3887,11 +4501,15 @@
         if (!rawModel) return;
         const { w, h } = surfaceSize();
         if (w <= 10 || h <= 10) return;
+        const scaleChanged = readUIScalePref() !== lastUiScale;
         const [wc, hc] = [Math.abs(w - containerW) >= 4, Math.abs(h - viewH) >= 4];
-        if (!wc && !hc) return;
-        if (!wc) {
+        if (!wc && !hc && !scaleChanged) return;
+        if (!wc && !scaleChanged) {
           viewH = h;
-          syncPannable();
+          vp.autoFitK = computeAutoFitK();
+          if (!vp.userControlled) vp.k = vp.autoFitK;
+          applyTransform();
+          livingGrid.syncGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
           return renderControls();
         }
         commit(rawModel);
@@ -3911,5 +4529,8 @@
       },
     };
   }
-  N.graph = { createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle };
+  N.graph = {
+    createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
+    optionCScaleMetrics, computeLayout, denseCardMetrics,
+  };
 })(window);

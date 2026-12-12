@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,6 +392,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		if strings.TrimSpace(text) != "" {
 			res.Content = []ContentBlock{{Type: "text", Text: text + "\nError: " + callErr.Error()}}
 		}
+		applyValidationErrorMetadata(&res, callErr)
 		return res
 	}
 	if len(aliases) > 0 {
@@ -2587,6 +2589,7 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		{"progress_style", "must be studio, breakout, pulse, equalizer, hatch, or charge", false, IsValidProgressStyle, NormalizeProgressStyle, &merged.ProgressStyle},
 		{"graph_bg_theme", "must be krypton, hydrogen, neon, titanium, argon, or off", false, IsValidGraphBgTheme, NormalizeGraphBgTheme, &merged.GraphBgTheme},
 		{"mesh_placement_policy", "must be auto_resource, prefer_mesh, local_only, mesh_only, or empty", true, IsValidMeshPlacementPolicy, NormalizeMeshPlacementPolicy, &merged.MeshPlacementPolicy},
+		{"ui_scale", "must be auto, 100, 125, or 150", false, IsValidUIScale, NormalizeUIScale, &merged.UIScale},
 	}
 	for _, sp := range specs {
 		rawVal, exists := patch[sp.key]
@@ -4473,6 +4476,67 @@ func formatBytesCompact(n uint64) string {
 	return fmt.Sprintf("%dK", (n+512)/1024)
 }
 
+func applyValidationErrorMetadata(res *CallResult, err error) {
+	if res == nil || err == nil {
+		return
+	}
+	var valErr *nex.ValidationError
+	if !errors.As(err, &valErr) || valErr == nil {
+		return
+	}
+	sentinelStr := ""
+	if valErr.Sentinel != nil {
+		sentinelStr = valErr.Sentinel.Error()
+	}
+	valMap := map[string]any{
+		"sentinel": sentinelStr,
+		"field":    valErr.Field,
+		"actual":   valErr.Actual,
+		"limit":    valErr.Limit,
+		"reason":   valErr.Reason,
+		"hint":     valErr.Hint,
+	}
+	switch existing := res.StructuredContent.(type) {
+	case nil:
+		res.StructuredContent = map[string]any{
+			"error":            err.Error(),
+			"validation_error": valMap,
+		}
+	case map[string]any:
+		existing["validation_error"] = valMap
+	default:
+		if raw, mErr := json.Marshal(existing); mErr == nil {
+			var merged map[string]any
+			if json.Unmarshal(raw, &merged) == nil && merged != nil {
+				merged["validation_error"] = valMap
+				res.StructuredContent = merged
+				break
+			}
+		}
+		res.structuredExtra = map[string]any{"validation_error": valMap}
+	}
+	if hint := strings.TrimSpace(valErr.Hint); hint != "" && len(res.Content) > 0 {
+		suffix := "\nRemediation hint: " + hint
+		if !strings.Contains(res.Content[0].Text, suffix) {
+			res.Content[0].Text += suffix
+		}
+	}
+}
+
+func localSlotTelemetryFromSnapshot(snap swarm.FederationPeersSnapshot) (localActive, localMax, localFree int) {
+	v := reflect.ValueOf(snap)
+	if f := v.FieldByName("LocalMaxWorkers"); f.IsValid() && f.Kind() == reflect.Int {
+		localMax = int(f.Int())
+	}
+	if f := v.FieldByName("LocalActiveWorkers"); f.IsValid() && f.Kind() == reflect.Int {
+		localActive = int(f.Int())
+	}
+	if f := v.FieldByName("LocalFreeSlots"); f.IsValid() && f.Kind() == reflect.Int {
+		localFree = int(f.Int())
+	}
+	return localActive, localMax, localFree
+}
+
 func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]any) (any, string, error) {
 	q := swarm.FederationPeerQuery{
 		TargetFamily:           strArg(args, "target_family"),
@@ -4505,8 +4569,18 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		}
 		return snap, b.String(), nil
 	}
-	fmt.Fprintf(&b, "Comlink Federation Peers: %d/%d eligible (%d total) | max_calls=%d dual_lane=%v outcomes_v1=%v",
-		snap.EligibleCount, snap.Count, snap.Count, snap.MaxCalls, snap.DualLaneEnabled, snap.OutcomesNegotiated)
+	remoteFree, remoteMax := 0, 0
+	for _, p := range snap.Peers {
+		remoteFree += p.FreeSlots
+		remoteMax += p.MaxLocalWorkers
+	}
+	fmt.Fprintf(&b, "Comlink Federation Peers: %d/%d eligible (%d total) | remote_free=%d/%d",
+		snap.EligibleCount, snap.Count, snap.Count, remoteFree, remoteMax)
+	if localActive, localMax, localFree := localSlotTelemetryFromSnapshot(snap); localMax > 0 {
+		fmt.Fprintf(&b, " local_free=%d/%d (%d busy)", localFree, localMax, localActive)
+	}
+	fmt.Fprintf(&b, " max_calls=%d dual_lane=%v outcomes_v1=%v",
+		snap.MaxCalls, snap.DualLaneEnabled, snap.OutcomesNegotiated)
 	if snap.HostLabel != "" {
 		fmt.Fprintf(&b, " host_label=%q", snap.HostLabel)
 	}
@@ -4546,7 +4620,7 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		if !p.Eligible && p.IneligibleReason != "" {
 			fmt.Fprintf(&b, " ineligible_reason=%s", p.IneligibleReason)
 		}
-		fmt.Fprintf(&b, " score=%d slots=%d/%d role=%s",
+		fmt.Fprintf(&b, " score=%d free_slots=%d/%d role=%s",
 			p.Score, p.FreeSlots, p.MaxLocalWorkers, nonEmpty(p.RoleHint, "general"))
 
 		if p.CPUCores > 0 || p.CPUIdlePct > 0 {

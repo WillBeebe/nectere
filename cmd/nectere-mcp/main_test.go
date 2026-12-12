@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +19,10 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/daemon"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 func mcpReq(t *testing.T, cond bool, format string, args ...any) {
@@ -377,4 +382,92 @@ func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
 	}
 	mcpReq(t, resps["7"].Error != nil && resps["7"].Error.Code == -32002, "unknown uri err=%+v", resps["7"].Error)
 	mcpReq(t, resps["8"].Error != nil && resps["8"].Error.Code == -32602, "empty uri err=%+v", resps["8"].Error)
+}
+
+func TestShouldAutoStartDaemon_CursorAndInitializeUIExtension(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		autoDaemon string
+		host       string
+		want       bool
+	}{
+		{"host_cursor", "", "cursor", true},
+		{"host_cursor_cli", "", "cursor-cli", true},
+		{"host_cursor_agent", "", "cursor-agent", true},
+		{"explicit_disable_overrides_cursor", "0", "cursor", false},
+		{"explicit_enable_cursor", "1", "cursor", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envMCPAutoDaemon, tc.autoDaemon)
+			t.Setenv(envNectereHost, tc.host)
+			mcpReq(t, shouldAutoStartDaemon() == tc.want, "shouldAutoStartDaemon() = %t, want %t", shouldAutoStartDaemon(), tc.want)
+		})
+	}
+
+	t.Setenv(envMCPAutoDaemon, "")
+	t.Setenv(envNectereHost, daemon.HostCursor)
+	t.Setenv("PLUGIN_ROOT", "")
+	t.Setenv("CURSOR_PLUGIN_ROOT", "/tmp/cursor-nectere-bundle")
+	t.Setenv("NECTERE_DATA_DIR", "/tmp/cursor-nectere-data")
+
+	var gotOpts daemon.Options
+	b := newTestBridge(nil, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{}, false })
+	b.ensureDaemon = func(_ context.Context, opts daemon.Options) (*mcp.RuntimeInfo, bool, error) {
+		gotOpts = opts
+		return &mcp.RuntimeInfo{Port: 54321, Token: "tok-cursor", Host: daemon.HostCursor}, true, nil
+	}
+	rt, err := b.ensureDaemonRunning()
+	mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostCursor, "ensureDaemonRunning err=%v rt=%+v", err, rt)
+	mcpReq(t, gotOpts.Host == daemon.HostCursor && gotOpts.PluginRoot == "/tmp/cursor-nectere-bundle" && gotOpts.DataDir == "/tmp/cursor-nectere-data", "gotOpts=%+v", gotOpts)
+
+	resps, count := serveStdioRequests(t, b, mcpRPC(1, "initialize", map[string]any{}))
+	mcpReq(t, count == 1, "count=%d want 1", count)
+	initRes := rpcResultMap(t, resps["1"])
+	caps, _ := initRes["capabilities"].(map[string]any)
+	_, hasExp := caps["experimental"]
+	mcpReq(t, !hasExp, "expected no experimental cap when Comlink unconfigured: %+v", caps)
+	exts, _ := caps["extensions"].(map[string]any)
+	uiExt, _ := exts["io.modelcontextprotocol/ui"].(map[string]any)
+	mimes, _ := uiExt["mimeTypes"].([]any)
+	mcpReq(t, len(mimes) == 1 && mimes[0] == mcp.MCPAppMimeType, "unexpected io.modelcontextprotocol/ui cap: %+v", caps)
+}
+
+func TestReadStdioFrame_BoundedAndPooled(t *testing.T) {
+	// Frame larger than bufio.ReaderSize(16KiB) succeeds via pooled scratch buffer.
+	bigPayload := `{"jsonrpc":"2.0","id":1,"method":"ping","params":"` + strings.Repeat("x", 24*1024) + `"}`
+	br := bufio.NewReaderSize(strings.NewReader(bigPayload+"\n"), 16*1024)
+	trimmed, release, err := readStdioFrame(br, 64*1024)
+	mcpReq(t, err == nil && string(trimmed) == bigPayload, "big frame err=%v len=%d", err, len(trimmed))
+	if release != nil {
+		release()
+	}
+
+	// Oversized frame returns errFrameTooLarge without crashing and leaves next frame readable.
+	oversized := strings.Repeat("z", 128) + "\n" + `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n"
+	br2 := bufio.NewReaderSize(strings.NewReader(oversized), 16)
+	_, _, err = readStdioFrame(br2, 64)
+	mcpReq(t, errors.Is(err, errFrameTooLarge), "want errFrameTooLarge, got %v", err)
+	next, rel2, err := readStdioFrame(br2, 1024)
+	mcpReq(t, err == nil && strings.Contains(string(next), `"method":"ping"`), "next frame err=%v got=%q", err, string(next))
+	if rel2 != nil {
+		rel2()
+	}
+}
+
+func TestRegisterProfileHostAliases(t *testing.T) {
+	p := modelprofile.PublicDefault()
+	p.HostAliases["custom-mcp-cursor"] = harness.HostCursor
+	p.HostAliases["auto"] = harness.HostAntigravity
+	p.HostAliases[harness.HostAntigravity] = harness.HostCodex
+	restore := modelprofile.SetActiveForTest(p)
+	defer restore()
+
+	registerProfileHostAliases()
+
+	mcpReq(t, daemon.NormalizeHost("custom-mcp-cursor") == daemon.HostCursor, "daemon.NormalizeHost(custom-mcp-cursor)=%q", daemon.NormalizeHost("custom-mcp-cursor"))
+	mcpReq(t, harness.NormalizeHost("custom-mcp-cursor") == harness.HostCursor, "harness.NormalizeHost(custom-mcp-cursor)=%q", harness.NormalizeHost("custom-mcp-cursor"))
+
+	t.Setenv(envMCPAutoDaemon, "")
+	t.Setenv(envNectereHost, "custom-mcp-cursor")
+	mcpReq(t, shouldAutoStartDaemon(), "expected custom-mcp-cursor alias to enable auto-daemon")
 }

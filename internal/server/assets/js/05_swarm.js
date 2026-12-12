@@ -1169,7 +1169,17 @@
     const accCount = typeof sw.accepted_tasks === 'number'
       ? Math.max(0, sw.accepted_tasks)
       : (localProg ? localProg.accepted : buckets.filter((b) => b === 'ok').length);
-    const mCount = sw.member_count ?? Object.keys(sw.members || {}).length;
+    const membersArr = (sw?.members && typeof sw.members === 'object') ? Object.values(sw.members).filter(Boolean) : null;
+    const mCount = sw.member_count ?? (membersArr ? membersArr.length : 0);
+    const hasLiveCount = typeof sw.active_members === 'number' || Boolean(membersArr);
+    const liveCount = typeof sw.active_members === 'number'
+      ? Math.max(0, sw.active_members)
+      : (membersArr ? membersArr.filter((m) => m.state !== 'killed').length : mCount);
+    const hasWorkingCount = typeof sw.working_members === 'number' || Boolean(membersArr);
+    const workingCount = typeof sw.working_members === 'number'
+      ? Math.max(0, sw.working_members)
+      : (membersArr ? membersArr.filter((m) => m.state === 'working').length : null);
+    const killedCount = Math.max(0, mCount - liveCount);
     const failedCount = typeof sw.failed_tasks === 'number'
       ? Math.max(0, sw.failed_tasks)
       : (localProg ? localProg.failed : buckets.filter((b) => b === 'failed').length);
@@ -1190,6 +1200,7 @@
     const isArchived = Boolean(sw.archived);
     return {
       sw, buckets, tCount, rawTotal, skippedCount, accCount, mCount,
+      liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
       failedCount, blockedCount, attnCount, issueCount, hasErr, hasWarn, hasIssue, isDone, isArchived,
     };
   }
@@ -1208,16 +1219,31 @@
     const issueCount = liveSummaries.filter((m) => m.hasIssue).length;
     const doneCount = liveSummaries.filter((m) => m.isDone).length;
     const activeSummaries = liveSummaries.filter((m) => m.sw.status === 'active');
-    const activeAgents = activeSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeRosterAgents = activeSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeLiveAgents = activeSummaries.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+    const activeWorkingAgents = activeSummaries.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+    const activeKilledAgents = activeSummaries.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+    const activeHasWorking = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasWorkingCount);
+    const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
     const totalAgents = liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
     const visible = filter === 'archived'
       ? archivedSummaries
       : liveSummaries.filter((m) => (filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
-    const visibleAgents = visible.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
-    const fleetLabel = filter === 'all' && activeAgents > 0
-      ? `${activeAgents === 1 ? '1 active agent' : `${activeAgents} active`}`
-      : `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
-    const fleetTip = `${activeAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${totalAgents} total across ${liveSummaries.length} swarms`;
+    const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
+    let fleetLabel = `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
+    let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${totalAgents} total across ${liveSummaries.length} swarms`;
+    if (filter === 'all' && activeSummaries.length > 0) {
+      if (activeHasWorking) {
+        fleetLabel = `${activeWorkingAgents} running`;
+        const parked = Math.max(0, activeLiveAgents - activeWorkingAgents);
+        fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster · ${totalAgents} total across ${liveSummaries.length} swarms)`;
+      } else if (activeHasLive) {
+        fleetLabel = `${activeLiveAgents} live`;
+        fleetTip = `${activeLiveAgents} live (non-killed)${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster)`;
+      } else if (activeRosterAgents > 0) {
+        fleetLabel = activeRosterAgents === 1 ? '1 active agent' : `${activeRosterAgents} active`;
+      }
+    }
     if (bar) {
       bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
         + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
@@ -1278,7 +1304,8 @@
       if (!sw || seen.has(sw.swarm_id)) return '';
       seen.add(sw.swarm_id);
       const {
-        buckets, tCount, skippedCount, accCount, mCount, failedCount, blockedCount, attnCount, issueCount: swIssueCount,
+        buckets, tCount, skippedCount, accCount, mCount, liveCount, hasLiveCount, workingCount, hasWorkingCount, killedCount,
+        failedCount, blockedCount, attnCount, issueCount: swIssueCount,
         hasErr, hasWarn, isDone, isArchived,
       } = metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw);
       const isCancelled = sw.status === 'cancelled' || sw.status === 'pruned';
@@ -1324,7 +1351,19 @@
       const taskFrag = tCount > 0
         ? `${accCount}/${tCount}${skippedCount > 0 ? ` · ${skippedCount} skipped` : ''}`
         : (skippedCount > 0 ? `0/0 · ${skippedCount} skipped` : '0 tasks');
-      const metaLine = `${ctxTag}${taskFrag} · ${mCount} agent${mCount === 1 ? '' : 's'}${tokStr}${attnStr}`;
+      let agentFrag = `${mCount} agent${mCount === 1 ? '' : 's'}`;
+      let agentTip = '';
+      if (sw.status === 'active') {
+        if (hasWorkingCount) {
+          agentFrag = `${workingCount}/${liveCount} running`;
+          const parked = Math.max(0, liveCount - workingCount);
+          agentTip = `${workingCount} running · ${parked} parked${killedCount > 0 ? ` · ${killedCount} killed` : ''} (${mCount} total roster)`;
+        } else if (hasLiveCount) {
+          agentFrag = `${liveCount} live`;
+          agentTip = `${liveCount} live (non-killed)${killedCount > 0 ? ` · ${killedCount} killed` : ''} (${mCount} total roster)`;
+        }
+      }
+      const metaLine = `${ctxTag}${taskFrag} · ${agentFrag}${tokStr}${attnStr}`;
       const barHtml = buckets.length > 0
         ? `<div class="board-step-bar is-mini style-${esc(style)}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}" data-progress-style="${esc(style)}" style="grid-template-columns:repeat(${buckets.length}, minmax(0, 1fr));" aria-hidden="true">`
           + buckets.map((b, idx) => {
@@ -1343,7 +1382,7 @@
         + `<div class="switcher-card-top">`
         + `<div class="switcher-card-left">${tog}${leadRing}<div class="switcher-card-info">`
         + `<div class="switcher-card-title" title="${esc(titleText)}">${esc(titleText)}</div>`
-        + `<div class="switcher-card-sub tnum">${esc(metaLine)}</div>`
+        + `<div class="switcher-card-sub tnum"${agentTip ? ` title="${esc(agentTip)}"` : ''}>${esc(metaLine)}</div>`
         + `</div></div>`
         + `<div class="switcher-card-right">${archBtn}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
         + `</div>${barHtml}</div>`;
@@ -1391,14 +1430,30 @@
       }
       return out;
     };
-    const activeGroupAgents = activeRoots.reduce((sum, sw) => sum + Number((metaById.get(sw.swarm_id)?.mCount) || sw.member_count || 0), 0);
+    const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw));
+    const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+    const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+    const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+    const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+    const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
+    const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
+    const activeGroupLabel = activeGroupHasWorking
+      ? `${activeGroupWorking}/${activeGroupLive} running`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live`
+        : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
+    const activeGroupTip = activeGroupHasWorking
+      ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+      : (activeGroupHasLive
+        ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+        : '');
     let listHtml = '';
     if (activeRoots.length) {
       listHtml += `<div class="switcher-sec-divider is-active">`
         + `<span class="switcher-sec-dot" aria-hidden="true"></span>`
         + `<span>Active · ${activeRoots.length}</span>`
         + `<span class="switcher-sec-line" aria-hidden="true"></span>`
-        + `<span class="switcher-sec-meta tnum">${activeGroupAgents} agent${activeGroupAgents === 1 ? '' : 's'}</span>`
+        + `<span class="switcher-sec-meta tnum"${activeGroupTip ? ` title="${esc(activeGroupTip)}"` : ''}>${esc(activeGroupLabel)}</span>`
         + `</div>`;
       listHtml += activeRoots.map((sw) => renderNode(sw, 0, new Set())).join('');
     }
@@ -2231,7 +2286,7 @@
   }
 
   function syncOverviewBoardControls() {
-    const orient = (N.ui?.getGraphOrientation?.() || swarmGraph?.getOrientation?.() || 'TD').toUpperCase();
+    const orient = (N.ui?.getGraphOrientation?.() || storeState()?.prefs?.graphOrientation || swarmGraph?.getOrientation?.() || 'TD').toUpperCase();
     document.querySelectorAll('[data-ov-orient]').forEach((b) => {
       const on = b.dataset.ovOrient === orient;
       b.classList.toggle('active', on);
@@ -2306,11 +2361,22 @@
     ].filter(Boolean);
     if (qs('sw-summary-text')) qs('sw-summary-text').innerHTML = summarySegs.join('<span class="v-sep" aria-hidden="true"></span>');
     syncElapsed('sw-summary-elapsed', sw.created_at, sw.status === 'active' ? '' : (sw.updated_at || ''));
-    const agentCount = Object.keys(sw.members || {}).length;
+    const memberList = Object.values(sw.members || {}).filter(Boolean);
+    const totalAgents = memberList.length;
+    const liveAgents = memberList.filter((m) => m.state !== 'killed').length;
+    const workingAgents = memberList.filter((m) => m.state === 'working').length;
+    const killedAgents = Math.max(0, totalAgents - liveAgents);
+    const parkedAgents = Math.max(0, liveAgents - workingAgents);
     const agentsEl = qs('sw-summary-agents');
     if (agentsEl) {
-      agentsEl.textContent = `${agentCount} agent${agentCount === 1 ? '' : 's'}`;
-      agentsEl.classList.toggle('hidden', agentCount === 0);
+      if (sw.status === 'active') {
+        agentsEl.textContent = `${workingAgents}/${liveAgents} running`;
+        agentsEl.title = `${workingAgents} running · ${parkedAgents} parked${killedAgents > 0 ? ` · ${killedAgents} killed` : ''} (${totalAgents} total roster)`;
+      } else {
+        agentsEl.textContent = `${totalAgents} agent${totalAgents === 1 ? '' : 's'}`;
+        agentsEl.title = killedAgents > 0 ? `${liveAgents} live · ${killedAgents} killed (${totalAgents} total)` : '';
+      }
+      agentsEl.classList.toggle('hidden', totalAgents === 0);
     }
     const v = view();
     const rep = v.wsActiveReport || resolveActiveWorkspaceReport(sw, v.wsWorkspaces);
@@ -2807,7 +2873,7 @@
       const subtitle = (sup || (bucket === 'superseded' && supTargets.length)) ? stWord
         : (byp || bucket === 'bypassed') ? (bypGate ? `Bypassed · ${bypGate}` : bypTask ? `Bypassed · ${bypTask}` : 'Bypassed')
         : isGhost ? stWord
-        : (t.assignee ? `@${t.assignee} · ${genTag}${stWord}` : `${genTag}${stWord}`);
+        : (t.assignee ? `@${t.assignee}` : stWord);
       const lineageTip = sup
         ? `\nRecovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()}); not blocking progress.`
           + (t.assignee ? `\nOriginal assignee: @${t.assignee}` : '')
@@ -2818,7 +2884,7 @@
           ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.`
         : '';
       const tooltip = [
-        `${t.name} — ${subtitle}${lineageTip}`,
+        `${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${genTag}${stWord}${lineageTip}`,
         telParts.length ? `\n${telParts.join(' · ')}` : '',
         tel.witnessPips.length ? `\nWitnesses: ${tel.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '',
         displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '',
@@ -2827,7 +2893,7 @@
         tel.convId ? '\nDouble-click to open chat' : '',
       ].join('');
       nodes.push({
-        key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: humanizeTaskTitle(t.name), subtitle, tooltip, bucket, isGhost,
+        key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: humanizeTaskTitle(t.name), subtitle, tooltip, bucket, status: t.status || '', isGhost,
         convId: tel.convId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull,
         witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry,
         subSwarmId: dock ? '' : childId, subSwarmBadge, dock,
@@ -4509,6 +4575,30 @@
         return { key: blockerContentSig(sw), sw };
       }, ({ sw }) => renderSwarmBlockers(sw)),
       subscribeKeyed((st) => {
+        const p = st.prefs || {};
+        const orient = p.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD';
+        const scale = p.uiScale || N.ui?.getUIScale?.() || 'auto';
+        const visualEpoch = (p.epoch || 0) - (p.meshEpoch || 0) - (p.brightnessEpoch || 0) - (p.bgEpoch || 0);
+        return { key: `${orient}|${scale}|${visualEpoch}`, orient, scale, visualEpoch };
+      }, (slice, prevSlice) => {
+        if (!prevSlice) return;
+        const orientChanged = slice.orient !== prevSlice.orient;
+        const scaleChanged = slice.scale !== prevSlice.scale;
+        const visualEdit = slice.visualEpoch !== prevSlice.visualEpoch;
+        if (!orientChanged && !scaleChanged && !visualEdit) return;
+        if (orientChanged || visualEdit) {
+          swarmGraph?.clearManualOrientation?.();
+          syncOverviewBoardControls();
+        }
+        const v = view();
+        if (v.activeSwarm && v.overviewMode === 'graph' && isSubTabVisible('subtab-overview')) {
+          renderSwarmOverview(true);
+          requestAnimationFrame(() => swarmGraph?.resize?.());
+        } else if (swarmGraph && (orientChanged || scaleChanged)) {
+          swarmGraph.reflow?.({ clearManualOrientation: orientChanged, resetViewport: true });
+        }
+      }),
+      subscribeKeyed((st) => {
         const sw = selectActiveSwarm(st);
         if (!sw || !isSubTabVisible('subtab-overview')) return { key: 'hidden', immediate: false };
         const sel = selectSelection(st);
@@ -4540,7 +4630,10 @@
             sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '',
             (selectActiveSwarmReady(st) || []).join(','), proofs?.report ? sw.swarm_id : '', proofs?.report?.verified_at_utc || '',
             treeKey, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
-            N.ui?.getModelIconPack?.() || 'elements', N.ui?.getGraphOrientation?.() || 'TD', N.ui?.getProgressStyle?.() || 'breakout',
+            N.ui?.getModelIconPack?.() || 'elements',
+            st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
+            st.prefs?.uiScale || N.ui?.getUIScale?.() || 'auto',
+            N.ui?.getProgressStyle?.() || 'breakout',
             swKey,
           ].join('#'),
           immediate: sw.status !== 'active',
@@ -4838,6 +4931,7 @@
     });
     document.querySelectorAll('[data-ov-orient]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        swarmGraph?.clearManualOrientation?.();
         if (N.ui?.setGraphOrientation) N.ui.setGraphOrientation(btn.dataset.ovOrient);
         else ensureGraph().setOrientation?.(btn.dataset.ovOrient);
         syncOverviewBoardControls();
@@ -5021,13 +5115,19 @@
       ensureUiState();
       const v = view();
       domKeyCache?.delete(qs('members-list'));
+      swarmGraph?.clearManualOrientation?.();
       if (v.activeSwarm) {
         const prog = computeEffectiveProgress(v.activeSwarm);
         renderSwarmStepBar(prog.allTasks, prog.pendingSet, prog.lineage, prog);
         syncOverviewBoardControls();
         renderSwarmOverview(true);
+        if (v.overviewMode === 'graph' && isSubTabVisible('subtab-overview')) {
+          requestAnimationFrame(() => swarmGraph?.resize?.());
+        }
         if (isSubTabVisible('subtab-members')) renderSwarmMembers();
         if (v.selectedSwarmItem) renderSwarmDetailInspector();
+      } else if (swarmGraph) {
+        swarmGraph.reflow?.({ clearManualOrientation: true });
       }
       renderSwarmSwitcherList();
       N.gyro?.scan?.();

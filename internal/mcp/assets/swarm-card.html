@@ -491,8 +491,8 @@
   }
   function layoutGraph(nodes,edges,orient,availW){
     const layers=computeLayers(nodes,edges),pos=new Map();if(!nodes.length)return{pos,width:320,height:120};
-    const padX=16,padY=16,nodeH=58;
-    if(orient==="LR"){
+    const padX=16,padY=16,nodeH=58,flatLR=orient==="LR"&&layers.length===1&&layers[0].length>1;
+    if(orient==="LR"&&!flatLR){
       const colW=198,gapX=44,gapY=12,maxH=Math.max(...layers.map((l)=>l.length*nodeH+Math.max(0,l.length-1)*gapY));
       let cx=padX;
       for(const l of layers){let cy=padY+Math.floor((maxH-(l.length*nodeH+Math.max(0,l.length-1)*gapY))/2);for(const n of l){pos.set(n.key,{x:cx,y:cy,w:colW,h:nodeH});cy+=nodeH+gapY;}cx+=colW+gapX;}
@@ -670,7 +670,7 @@
     const ob=appHost.contentEl.querySelector('[data-act="open-board"]'),lb=appHost.contentEl.querySelector('[data-act="live-refresh"]');
     if(ob)ob.addEventListener("click",()=>appHost.openBoard());if(lb)lb.addEventListener("click",()=>appHost.refresh());
     appHost.contentEl.querySelectorAll("[data-step-key]").forEach((b)=>b.addEventListener("click",()=>{const k=b.getAttribute("data-step-key")||"";selectedKey=selectedKey===k?"":k;if(!graphOpen&&selectedKey){graphOpen=true;renderResult(appHost.getLastToolResult());}else updateSelectionInPlace();}));
-    appHost.contentEl.querySelectorAll("[data-view]").forEach((b)=>b.addEventListener("click",()=>{const m=b.getAttribute("data-view");if(!m||m===viewMode)return;userToggledViewMode=true;viewMode=m;const seq=++viewWriteSeq;renderResult(appHost.getLastToolResult());appHost.persistUIPrefs({graph_orientation:viewMode}).then((r)=>{if(seq===viewWriteSeq&&r&&!r.isError){userToggledViewMode=false;renderResult(r);}});}));
+    appHost.contentEl.querySelectorAll("[data-view]").forEach((b)=>b.addEventListener("click",()=>{const m=b.getAttribute("data-view");if(!m||m===viewMode)return;userToggledViewMode=true;viewMode=m;const seq=++viewWriteSeq;renderResult(appHost.getLastToolResult());appHost.persistUIPrefs({graph_orientation:viewMode}).then((r)=>{if(seq===viewWriteSeq&&r&&!r.isError){const rp=extractUIPrefs(r);if(rp&&String(rp.graph_orientation||"").trim().toUpperCase()===viewMode)userToggledViewMode=false;renderResult(r);}});}));
     if(graphOpen){bindInspectorActions();const vp=$("graph-viewport");if(vp)renderSVGInto(vp,activeModel);}else{gyroMap.clear();gyroStop();}
     appHost.scheduleSizeReport();
   }

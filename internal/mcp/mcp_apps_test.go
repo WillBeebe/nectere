@@ -545,7 +545,7 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 			"graph_orientation": "LR",
 		},
 	})
-	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness}
+	want1 := UIPrefs{ModelIconPack: ModelIconPackElements, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res1, want1)
 	if sc, ok := res1.StructuredContent.(map[string]any); !ok || sc["ui_prefs"] != want1 {
 		t.Fatalf("nex_swarm_status ui_prefs = %#v, want %#v", res1.StructuredContent, want1)
@@ -555,18 +555,18 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 	res2 := h.Exec.Execute(context.Background(), "nex_federation_peers", map[string]any{
 		"set_ui_prefs": map[string]any{"mesh_placement_policy": "mesh_only"},
 	})
-	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness}
+	want2 := UIPrefs{ModelIconPack: ModelIconPackElements, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeKrypton, PlasmaBrightness: DefaultPlasmaBrightness, UIScale: DefaultUIScale}
 	assertMetaPrefs(res2, want2)
 	if snapSC, ok := res2.StructuredContent.(swarm.FederationPeersSnapshot); !ok || !snapSC.Configured || snapSC.Count != 1 {
 		t.Fatalf("nex_federation_peers StructuredContent = %T (%+v), want swarm.FederationPeersSnapshot", res2.StructuredContent, res2.StructuredContent)
 	}
 
-	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness.
+	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness + ui_scale.
 	res3 := h.Exec.Execute(context.Background(), "nex_proof_export", map[string]any{
 		"swarm_id":     sid,
-		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165},
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165, "ui_scale": "125%"},
 	})
-	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, PlasmaBrightness: 165}
+	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, PlasmaBrightness: 165, UIScale: UIScale125}
 	assertMetaPrefs(res3, want3)
 	if bundleSC, ok := res3.StructuredContent.(*swarm.ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
 		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
@@ -591,6 +591,8 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 		map[string]any{"plasma_brightness": 250},
 		map[string]any{"plasma_brightness": 100.5},
 		map[string]any{"plasma_brightness": "bright"},
+		map[string]any{"ui_scale": "200"},
+		map[string]any{"ui_scale": 125},
 		map[string]any{"progress_style": 42},
 		123,
 	} {

@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -105,8 +107,30 @@ func defaultMCPAppMeta() map[string]any {
 	}
 }
 
+var (
+	cachedMCPAppResourceDefs  = sync.OnceValue(buildMCPAppResourceDefinitions)
+	cachedMCPAppResourcesJSON = sync.OnceValue(func() json.RawMessage {
+		raw, err := json.Marshal(struct {
+			Resources []ResourceDef `json:"resources"`
+		}{Resources: cachedMCPAppResourceDefs()})
+		if err != nil {
+			return json.RawMessage(`{"resources":[]}`)
+		}
+		return json.RawMessage(raw)
+	})
+)
+
 // MCPAppResourceDefinitions returns all SEP-1865 inline UI resources exposed by nectere-mcp.
 func MCPAppResourceDefinitions() []ResourceDef {
+	return cachedMCPAppResourceDefs()
+}
+
+// MCPAppResourceDefinitionsListJSON returns the pre-marshaled {"resources":[...]} payload.
+func MCPAppResourceDefinitionsListJSON() json.RawMessage {
+	return cachedMCPAppResourcesJSON()
+}
+
+func buildMCPAppResourceDefinitions() []ResourceDef {
 	out := make([]ResourceDef, 0, len(mcpAppSpecs))
 	for _, spec := range mcpAppSpecs {
 		out = append(out, ResourceDef{
@@ -154,13 +178,62 @@ func readMCPAsset(assetPath string) ([]byte, error) {
 	return mcpAppAssetsFS.ReadFile(assetPath)
 }
 
-// ReadMCPAppResource loads a single-file SEP-1865 HTML resource by URI (live-reloading from disk when available).
+type mcpAppFileStamp struct {
+	modNano int64
+	size    int64
+	exists  bool
+}
+
+type cachedMCPAppEntry struct {
+	content   ResourceContent
+	mainStamp mcpAppFileStamp
+	cssStamp  mcpAppFileStamp
+	jsStamp   mcpAppFileStamp
+}
+
+var (
+	mcpAppCacheMu sync.RWMutex
+	mcpAppCache   = make(map[string]cachedMCPAppEntry)
+)
+
+func statMCPAppFile(liveDir, assetPath string) mcpAppFileStamp {
+	if liveDir == "" {
+		return mcpAppFileStamp{}
+	}
+	rel := strings.TrimPrefix(assetPath, "assets/")
+	st, err := os.Stat(filepath.Join(liveDir, rel))
+	if err != nil || st.IsDir() {
+		return mcpAppFileStamp{}
+	}
+	return mcpAppFileStamp{
+		modNano: st.ModTime().UnixNano(),
+		size:    st.Size(),
+		exists:  true,
+	}
+}
+
+// ReadMCPAppResource loads a single-file SEP-1865 HTML resource by URI (live-reloading from disk with mtime caching when available).
 func ReadMCPAppResource(uri string) (ResourceContent, error) {
 	clean := strings.TrimSpace(uri)
 	for _, spec := range mcpAppSpecs {
 		if spec.URI != clean {
 			continue
 		}
+		liveDir := liveMCPAssetsDir()
+		cacheKey := spec.URI + "|" + liveDir
+		mainStamp := statMCPAppFile(liveDir, spec.AssetPath)
+		cssStamp := statMCPAppFile(liveDir, mcpAppBaseCSSPath)
+		jsStamp := statMCPAppFile(liveDir, mcpAppBaseJSPath)
+
+		mcpAppCacheMu.RLock()
+		if cached, ok := mcpAppCache[cacheKey]; ok {
+			if cached.mainStamp == mainStamp && cached.cssStamp == cssStamp && cached.jsStamp == jsStamp {
+				mcpAppCacheMu.RUnlock()
+				return cached.content, nil
+			}
+		}
+		mcpAppCacheMu.RUnlock()
+
 		raw, err := readMCPAsset(spec.AssetPath)
 		if err != nil {
 			return ResourceContent{}, fmt.Errorf("read embedded resource %q: %w", spec.URI, err)
@@ -169,12 +242,21 @@ func ReadMCPAppResource(uri string) (ResourceContent, error) {
 		if err != nil {
 			return ResourceContent{}, err
 		}
-		return ResourceContent{
+		content := ResourceContent{
 			URI:      spec.URI,
 			MimeType: MCPAppMimeType,
 			Text:     string(composed),
 			Meta:     defaultMCPAppMeta(),
-		}, nil
+		}
+		mcpAppCacheMu.Lock()
+		mcpAppCache[cacheKey] = cachedMCPAppEntry{
+			content:   content,
+			mainStamp: mainStamp,
+			cssStamp:  cssStamp,
+			jsStamp:   jsStamp,
+		}
+		mcpAppCacheMu.Unlock()
+		return content, nil
 	}
 	return ResourceContent{}, fmt.Errorf("%w: %s", ErrResourceNotFound, clean)
 }

@@ -1,5 +1,10 @@
 package mcp
 
+import (
+	"encoding/json"
+	"sync"
+)
+
 // ToolDef matches the MCP 2025-03-26 tools/list Tool schema with optional
 // SEP-1865 / Antigravity _meta extensions.
 type ToolDef struct {
@@ -9,8 +14,31 @@ type ToolDef struct {
 	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
-// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools.
+var (
+	cachedToolDefinitions = sync.OnceValue(buildToolDefinitions)
+	cachedToolsListJSON   = sync.OnceValue(func() json.RawMessage {
+		raw, err := json.Marshal(struct {
+			Tools []ToolDef `json:"tools"`
+		}{Tools: cachedToolDefinitions()})
+		if err != nil {
+			return json.RawMessage(`{"tools":[]}`)
+		}
+		return json.RawMessage(raw)
+	})
+)
+
+// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
+	return cachedToolDefinitions()
+}
+
+// ToolDefinitionsListJSON returns the pre-marshaled {"tools":[...]} JSON payload
+// for MCP tools/list responses, cached once via sync.OnceValue.
+func ToolDefinitionsListJSON() json.RawMessage {
+	return cachedToolsListJSON()
+}
+
+func buildToolDefinitions() []ToolDef {
 	obj := func(props map[string]any, required ...string) map[string]any {
 		s := map[string]any{
 			"type":       "object",

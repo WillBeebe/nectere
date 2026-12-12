@@ -39,13 +39,13 @@ func runDaemon(args []string, stdout io.Writer) error {
 	}
 	sub, flagArgs := splitSwarmArgs(args, daemonValueFlags)
 	if sub == "" {
-		return errors.New("usage: dag-ctl daemon <start|status|stop|url> [--host auto|antigravity|codex] [--json]")
+		return errors.New("usage: dag-ctl daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]")
 	}
 	sub = strings.ToLower(strings.TrimSpace(sub))
 
 	fs := flag.NewFlagSet("daemon "+sub, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	hostFlag := fs.String("host", "", "target host profile (auto|antigravity|codex)")
+	hostFlag := fs.String("host", "", "target host profile (auto|antigravity|codex|cursor)")
 	dataDirFlag := fs.String("data-dir", "", "override daemon data directory")
 	pluginRootFlag := fs.String("plugin-root", "", "override plugin root directory")
 	runnerFlag := fs.String("runner", "", "override dag-runner binary path")
@@ -60,7 +60,7 @@ func runDaemon(args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "output JSON")
 
 	if err := fs.Parse(flagArgs); err != nil {
-		return fmt.Errorf("usage: dag-ctl daemon %s [--host auto|antigravity|codex] [--json]: %w", sub, err)
+		return fmt.Errorf("usage: dag-ctl daemon %s [--host auto|antigravity|codex|cursor] [--json]: %w", sub, err)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments for daemon %s: %s", sub, strings.Join(fs.Args(), " "))
