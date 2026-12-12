@@ -100,6 +100,10 @@ func rpcResultMap(t *testing.T, r rpcResponse) map[string]any {
 
 func TestConcurrentStdioMCPDispatch(t *testing.T) {
 	var active, maxConc, discoveries atomic.Int64
+	var reached sync.Once
+	concurrent := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mcpReq(t, r.URL.Path == "/api/mcp/call" && r.Header.Get("X-Sidecar-Token") == "tok-1", "bad path/token: %s %q", r.URL.Path, r.Header.Get("X-Sidecar-Token"))
 		var body struct {
@@ -110,8 +114,13 @@ func TestConcurrentStdioMCPDispatch(t *testing.T) {
 		cur := active.Add(1)
 		for prev := maxConc.Load(); cur > prev && !maxConc.CompareAndSwap(prev, cur); prev = maxConc.Load() {
 		}
-		if body.Name == "nex_board_read" || body.Name == "nex_swarm_status" || body.Name == "nex_task_claim" || body.Name == "nex_work_report" {
-			time.Sleep(35 * time.Millisecond)
+		if cur >= 4 {
+			reached.Do(func() { close(concurrent) })
+		}
+		select {
+		case <-concurrent:
+		case <-ctx.Done():
+			t.Error("four dispatched requests never overlapped")
 		}
 		active.Add(-1)
 		_ = json.NewEncoder(w).Encode(mcp.CallResult{Content: []mcp.ContentBlock{{Type: "text", Text: "ok:" + body.Name}}})

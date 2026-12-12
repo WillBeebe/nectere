@@ -1,0 +1,131 @@
+package swarm
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// This fixture was generated with this same builder against unmodified
+// 2f8fe99, before the model/state extraction. It locks historical bytes and
+// hashes rather than comparing the new model's encoder with itself.
+func TestModelWireCompatibilityWithBaseline(t *testing.T) {
+	want, err := os.ReadFile("testdata/model_wire_2f8fe99.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := historicalWireFixture(t)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("wire contract differs from baseline 2f8fe99; review schema tags/types and canonical sample bytes before updating fixture\n%s", got)
+	}
+}
+
+type historicalWireField struct {
+	Name, Type, Tag string
+	Anonymous       bool
+}
+
+type historicalWireSample struct {
+	JSON json.RawMessage `json:"json"`
+	Hash string          `json:"hash"`
+}
+
+func historicalWireFixture(t *testing.T) []byte {
+	t.Helper()
+	// Named Go types intentionally moved packages. Reflection PkgPath is not
+	// a preserved API; normalize only those known ownership moves when checking
+	// the complete exported field/type/tag closure of these persisted records.
+	schema := make(map[string][]historicalWireField)
+	var describe func(reflect.Type) string
+	describe = func(typ reflect.Type) string {
+		if typ.Name() != "" {
+			pkg := typ.PkgPath()
+			for _, moved := range []string{"/internal/swarm/model", "/internal/swarm/state", "/internal/lsclient/model", "/internal/worktree/model"} {
+				if strings.HasSuffix(pkg, moved) {
+					pkg = strings.TrimSuffix(pkg, moved) + strings.TrimSuffix(strings.TrimSuffix(moved, "/model"), "/state")
+					break
+				}
+			}
+			name := pkg + "." + typ.Name()
+			if typ.Kind() == reflect.Struct {
+				if _, seen := schema[name]; !seen {
+					schema[name] = nil
+					for i := range typ.NumField() {
+						field := typ.Field(i)
+						if field.IsExported() {
+							schema[name] = append(schema[name], historicalWireField{field.Name, describe(field.Type), string(field.Tag), field.Anonymous})
+						}
+					}
+				}
+			}
+			return name + ":" + typ.Kind().String()
+		}
+		switch typ.Kind() {
+		case reflect.Pointer:
+			return "*" + describe(typ.Elem())
+		case reflect.Slice:
+			return "[]" + describe(typ.Elem())
+		case reflect.Array:
+			return fmt.Sprintf("[%d]%s", typ.Len(), describe(typ.Elem()))
+		case reflect.Map:
+			return "map[" + describe(typ.Key()) + "]" + describe(typ.Elem())
+		default:
+			return typ.String()
+		}
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[SwarmSnapshot](), reflect.TypeFor[BoardEntry](), reflect.TypeFor[BlackboardEntry](), reflect.TypeFor[PendingTaskDep](), reflect.TypeFor[EvidenceProtocolSpec]()} {
+		describe(typ)
+	}
+	samples := make(map[string]historicalWireSample)
+	add := func(name string, value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples[name] = historicalWireSample{raw, nex.Hash(value)}
+	}
+	decode := func(name, raw string, value any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(raw), value); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		add(name, value)
+	}
+	add("snapshot_zero", SwarmSnapshot{})
+	add("board_zero", BoardEntry{})
+	add("blackboard_zero", BlackboardEntry{})
+	decode("snapshot_current_fields", `{
+		"swarm_id":"swarm","status":"active","placement_policy":"prefer_mesh","paused":true,"archived":true,
+		"members":{"worker":{"name":"worker","role":"worker","worktree":{"repo_root":"/repo","path":"/worktree","uri":"file:///worktree","branch":"branch","base_commit":"base"}}},
+		"tasks":{"old":{"name":"old","status":"superseded","generation":3,"heavy_compute":true,
+			"pending_deps":["upstream"],"superseded_by":["new"],"superseded_from":"previous","bypassed_by_task":"other","bypassed_by_gate":"gate",
+			"hold_reason":"review","pre_hold_status":"active","spec_revision":2,"prior_task_ids":["task-v1"],
+			"lifecycle_receipt":{"version":1,"swarm_id":"swarm","task_name":"old","task_id":"task-v2","from_status":"active","to_status":"superseded","reason":"replacement","superseded_by":["new"],"actor":"coordinator","authority_pub_id":"authority","timestamp":"2026-12-11T12:00:00Z","signature":"signed"}}},
+		"accords":{},"attention":[{"id":"question","questions":[{"question":"Proceed?","options":[{"id":"yes","text":"Yes"}],"isMultiSelect":true,"selectedOptionIds":["yes"],"writeInResponse":"Proceed"}]}]
+	}`, &SwarmSnapshot{})
+	decode("board", `{"swarm_id":"swarm","seq":7,"kind":"commitment","action":"witness_reviewed","author":"witness","mentions":["coordinator"],"task_name":"task","channel":"task:task","text":"Reviewed <report>","receipt_hash":"receipt","head":"head","meta":{"all_reviewed":"true","dissent":"false"},"timestamp":"2026-12-11T12:00:00Z"}`, &BoardEntry{})
+	decode("blackboard", `{"swarm_id":"swarm","seq":2,"id":"finding","kind":"fact","domain":"protocol","files":["internal/swarm/types.go"],"title":"Wire compatibility","body":"Keep tags","status":"active","supersedes_id":"earlier","evidence_ref":"receipt","author":"witness","created_at":"2026-12-11T12:00:00Z","prev_sha256":"previous","entry_sha256":"entry"}`, &BlackboardEntry{})
+	decode("dependency_shorthand", `"upstream"`, &PendingTaskDep{})
+	decode("dependency_object", `{"input":"source","task_name":"upstream","outcome":"accepted","slot":"report","on_skip":"continue"}`, &PendingTaskDep{})
+	decode("evidence_hash", `"`+strings.Repeat("a", 64)+`"`, &EvidenceProtocolSpec{})
+	decode("evidence_task", `"Research / audit"`, &EvidenceProtocolSpec{})
+	decode("evidence_object", `{"id":"evidence","protocol_id":"protocol","task_name":"task","expected_head":"head","expected_authority":"authority"}`, &EvidenceProtocolSpec{})
+	fixture := struct {
+		BaselineSHA string                          `json:"baseline_sha"`
+		SchemaHash  string                          `json:"schema_hash"`
+		RecordCount int                             `json:"record_count"`
+		Samples     map[string]historicalWireSample `json:"samples"`
+	}{"2f8fe99", nex.Hash(schema), len(schema), samples}
+	raw, err := json.MarshalIndent(fixture, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(raw, '\n')
+}

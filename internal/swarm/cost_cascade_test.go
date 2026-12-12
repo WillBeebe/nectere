@@ -58,7 +58,7 @@ func makeCatalogWith(now time.Time, quotas map[string]float64, disabled ...strin
 
 func newBucketCtrlAt(now time.Time, models []lsclient.ModelInfo) *BucketQuotaController {
 	bc := NewBucketQuotaController(64)
-	bc.nowFn = func() time.Time { return now }
+	bc.SetClockForTests(func() time.Time { return now })
 	if len(models) > 0 {
 		bc.UpdateFromModels(models)
 	}
@@ -204,7 +204,7 @@ func TestBucketQuotaControllerReserveAIMDAndExpiry(t *testing.T) {
 	t.Setenv(EnvVerifierReservePct, "40")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	bc := newBucketCtrlAt(now, nil)
-	bc.nowFn = func() time.Time { return now }
+	bc.SetClockForTests(func() time.Time { return now })
 	models := makeFullCascadeTestCatalog(now)
 	setBucketQuota(models, "gemini-google-teamfood-wtu-v2", 0.0, now.Add(30*time.Second))
 	setBucketQuota(models, "3p-wtu-daily", 25.0, now.Add(20*time.Second))

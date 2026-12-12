@@ -201,9 +201,9 @@ func TestCascadeEngine_EscalateMemberRespectsMaxRankAndSkipsFrozenRung(t *testin
 	w := spawnParked(f, "w-esc", RoleWorker, "flash-lite")
 	live := f.live()
 	live.mu.Lock()
-	lbl1, ok1 := live.escalateMemberLocked(w.Name, "skip frozen")
-	memAfter1 := cloneMember(live.state.Members[w.Name])
-	_, ok2 := live.escalateMemberLocked(w.Name, "max rank cap")
+	lbl1, ok1 := f.mgr.escalateMemberLocked(live, w.Name, "skip frozen")
+	memAfter1 := cloneMember(live.aggregate.Member(w.Name))
+	_, ok2 := f.mgr.escalateMemberLocked(live, w.Name, "max rank cap")
 	live.mu.Unlock()
 	if !ok1 || memAfter1.ModelEnum != mp("M687") || ok2 {
 		t.Fatalf("expected step1->M687 & step2 blocked: ok1=%v lbl=%q enum=%q ok2=%v", ok1, lbl1, memAfter1.ModelEnum, ok2)
@@ -216,7 +216,7 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 	mgr := newCascadeMgr(t, rlLS)
 	mgr.SetTimingForTests(50*time.Millisecond, 10*time.Millisecond)
 	h := &testHarness{t: t, ctx: context.Background(), ls: rlLS.testFakeLS, mgr: mgr}
-	f := h.initSwarm("conv-coord-429", "429 AIMD", "429 plumbing and spillover", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(true) })
+	f := h.initSwarm("conv-coord-429", "429 AIMD", "429 plumbing and spillover", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
 	w := spawnParked(f, "w-429", RoleWorker, "hydrogen-high")
 	wantEq(t, w.BucketID, "gemini-2.5-flash", "BucketID")
 	f.task("t_429", "429")

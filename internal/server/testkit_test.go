@@ -444,7 +444,22 @@ function makeEl(id, cls) {
   Object.defineProperty(el, 'className', { get: () => el.classList.toString(), set: (v) => { el.classList = makeClassList(v); } });
   return el;
 }
+`
+
+// Node has native timers and BroadcastChannels that outlive a test body. Await
+// every runPromise body before exiting; GJS still pumps its own main context.
+const jsPromiseHarness = `
+const __harnessPromises = [];
+const __harnessNextTurn = typeof setImmediate === 'function' ? setImmediate : null;
+// An unresolved promise must reach the Go timeout, never silently exit success.
+if (__harnessNextTurn) setInterval(() => {}, 1000);
 function runPromise(p) {
+  if (typeof imports === 'undefined') {
+    // Node cannot synchronously pump promises. Async test bodies must await
+    // each operation and pass their whole promise here so failures reach Go.
+    __harnessPromises.push(Promise.resolve(p).catch((e) => { console.error(e); process.exitCode = 1; }));
+    return p;
+  }
   let done = false, err = null;
   p.then(() => { done = true; }, (e) => { err = e; done = true; });
   if (typeof imports !== 'undefined' && imports.gi && imports.gi.GLib) {
@@ -454,6 +469,50 @@ function runPromise(p) {
   if (err) throw err;
 }
 `
+
+const jsPromiseHarnessFinish = `
+if (__harnessNextTurn) {
+  (async () => {
+    let completed = 0;
+    do {
+      const pending = __harnessPromises.slice(completed);
+      completed = __harnessPromises.length;
+      await Promise.all(pending);
+      // Let boot microtasks and unhandled rejections settle before termination.
+      await new Promise(__harnessNextTurn);
+    } while (completed < __harnessPromises.length);
+    process.exit(process.exitCode || 0);
+  })().catch((e) => { console.error(e); process.exit(1); });
+}
+`
+
+func TestJSPromiseHarness_AwaitsChecksAndTerminatesNativeHandles(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"success", `runPromise(new Promise((r) => setTimeout(r, 10)).then(() => console.log('check completed')));`, false},
+		{"rejection", `runPromise(new Promise((r) => setTimeout(r, 10)).then(() => { throw new Error('check completed'); }));`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "harness.js")
+			// Both handles would keep Node alive after the assertions without
+			// explicit completion. The delayed assertion must still run first.
+			mustWriteTestFile(t, path, []byte(jsPromiseHarness+`setInterval(() => {}, 1000); if (typeof BroadcastChannel === 'function') new BroadcastChannel('harness');`+tc.body+jsPromiseHarnessFinish))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, node, path).CombinedOutput()
+			if ctx.Err() != nil || (err != nil) != tc.wantErr || !bytes.Contains(out, []byte("check completed")) {
+				t.Fatalf("harness error=%v context=%v output=%s", err, ctx.Err(), out)
+			}
+		})
+	}
+}
 
 func mustWriteTestFile(t *testing.T, path string, data []byte) {
 	t.Helper()
@@ -472,7 +531,10 @@ func runJSHarness(t *testing.T, name string, assets []string, checkFullBundle bo
 		t.Skip("no local JS runtime (node or gjs) found on PATH")
 	}
 	tmpDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	var script bytes.Buffer
+	script.WriteString(jsPromiseHarness)
 	script.WriteString("globalThis.window = globalThis;\nfunction assert(cond, msg) { if (!cond) { throw new Error('ASSERTION FAILED: ' + msg); } }\n" + prelude)
 	for _, asset := range assets {
 		if strings.HasPrefix(asset, "js:") {
@@ -486,7 +548,7 @@ func runJSHarness(t *testing.T, name string, assets []string, checkFullBundle bo
 		if jsName == "node" {
 			p := filepath.Join(tmpDir, filepath.Base(asset))
 			mustWriteTestFile(t, p, data)
-			if out, err := exec.Command(jsBin, "--check", p).CombinedOutput(); err != nil {
+			if out, err := exec.CommandContext(ctx, jsBin, "--check", p).CombinedOutput(); err != nil {
 				t.Fatalf("node --check %s failed: %v\n%s", asset, err, out)
 			}
 		}
@@ -496,20 +558,21 @@ func runJSHarness(t *testing.T, name string, assets []string, checkFullBundle bo
 	if checkFullBundle {
 		bundleFile := filepath.Join(tmpDir, "app.js")
 		mustWriteTestFile(t, bundleFile, buildAppJSBundle())
-		cmd := exec.Command(jsBin, "--check", bundleFile)
+		cmd := exec.CommandContext(ctx, jsBin, "--check", bundleFile)
 		if jsName != "node" {
 			chk := filepath.Join(tmpDir, "check_bundle.js")
 			mustWriteTestFile(t, chk, []byte("const [ok, b] = imports.gi.GLib.file_get_contents("+strconv.Quote(bundleFile)+");\nif (!ok) throw new Error('read bundle failed');\nnew Function(new TextDecoder().decode(b));\n"))
-			cmd = exec.Command(jsBin, chk)
+			cmd = exec.CommandContext(ctx, jsBin, chk)
 		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s syntax check on /app.js bundle failed: %v\n%s", jsName, err, out)
 		}
 	}
 	script.WriteString(scriptBody)
+	script.WriteString(jsPromiseHarnessFinish)
 	testPath := filepath.Join(tmpDir, name+".js")
 	mustWriteTestFile(t, testPath, script.Bytes())
-	if out, err := exec.Command(jsBin, testPath).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, jsBin, testPath).CombinedOutput(); err != nil {
 		t.Fatalf("%s %s failed: %v\n%s", jsName, name, err, out)
 	}
 }

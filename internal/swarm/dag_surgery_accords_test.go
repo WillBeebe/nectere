@@ -257,10 +257,10 @@ func TestExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts(t *testing.T) 
 
 	ls, err := h.mgr.getLive(f.id)
 	noErr(t, err, "getLive")
-	stores, _, releaseStores, err := h.mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	noErr(t, err, "acquireSwarmStores")
 	ls.mu.RLock()
-	externalTrusted, authErr := resolveSwarmTrustedLifecycleAuthorities(stores, ls.state, ls.trustedLifecycleAuthoritiesLocked())
+	externalTrusted, authErr := resolveSwarmTrustedLifecycleAuthorities(stores, ls.snapshotLocked(), ls.trustedLifecycleAuthoritiesLocked())
 	ls.mu.RUnlock()
 	releaseStores()
 	noErr(t, authErr, "resolveSwarmTrustedLifecycleAuthorities")
@@ -309,11 +309,14 @@ func TestExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts(t *testing.T) 
 	runTamperCheck := func(name string, mutate func(st *SwarmSnapshot) (restore func())) {
 		t.Run(name, func(t *testing.T) {
 			ls.mu.Lock()
-			restore := mutate(ls.state)
+			projection := ls.snapshotLocked()
+			restore := mutate(projection)
+			ls.aggregate.RestoreTasks(projection.Tasks, projection.TaskOrder)
 			ls.mu.Unlock()
 			defer func() {
 				ls.mu.Lock()
 				restore()
+				ls.aggregate.RestoreTasks(projection.Tasks, projection.TaskOrder)
 				ls.mu.Unlock()
 			}()
 

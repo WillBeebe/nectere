@@ -194,6 +194,7 @@ func TestOpenRuntimeDriver_JetskiCodexOfflineAndServerRoutes(t *testing.T) {
 	unsetTestEnvs(t, "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "NECTERE_HOST")
 	jDrv := openRuntimeDriver(context.Background(), harness.Config{Host: harness.HostJetski})
 	drReq(t, jDrv != nil && jDrv.DriverMeta().Name == harness.HostJetski && !jDrv.DriverMeta().Connected, "jetski meta=%+v", jDrv.DriverMeta())
+	drReq(t, executionClient(jDrv) == nil, "unconfigured Jetski must allow local offline enrollment")
 	drReq(t, jDrv.Close() == nil, "jetski Close")
 
 	// 3. Codex offline fallback when codex binary is missing.
@@ -202,6 +203,7 @@ func TestOpenRuntimeDriver_JetskiCodexOfflineAndServerRoutes(t *testing.T) {
 		CodexBin: filepath.Join(t.TempDir(), "missing-codex-bin"),
 	})
 	drReq(t, offDrv != nil && offDrv.DriverMeta().Name == harness.HostCodex && !offDrv.DriverMeta().Connected, "offline codex meta=%+v", offDrv.DriverMeta())
+	drReq(t, executionClient(offDrv) == offDrv, "disconnected Codex must report live execution errors")
 	_, offErr := offDrv.GetModels(context.Background())
 	drReq(t, offErr != nil, "expected offline error from degraded driver")
 	drReq(t, offDrv.Close() == nil, "offline codex Close")
@@ -233,6 +235,7 @@ func TestOpenRuntimeDriver_JetskiCodexOfflineAndServerRoutes(t *testing.T) {
 	})
 	meta := cDrv.DriverMeta()
 	drReq(t, meta.Name == harness.HostCodex && meta.Connected && meta.Capabilities.SupportsStreamableHTTPMCP, "codex meta=%+v", meta)
+	drReq(t, executionClient(cDrv) == cDrv, "connected Codex must execute via its driver")
 
 	// Exercise StartCascade -> thread/start with AgentRegistry prompt resolution.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

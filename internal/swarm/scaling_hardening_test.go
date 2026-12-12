@@ -37,7 +37,6 @@ func TestWakeParkImmediateFlush(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for immediate park-triggered wake flush")
 	}
-	wantTrue(t, len(defaultRunningRetryBackoffs) >= 6, "backoff entries: %v", defaultRunningRetryBackoffs)
 }
 
 func TestWakeTrajCacheZeroCloneImmutable(t *testing.T) {
@@ -68,9 +67,9 @@ func TestWakeTrajCacheZeroCloneImmutable(t *testing.T) {
 func TestAutoScaleVerifierInheritsModel(t *testing.T) {
 	h := newFastHarness(t)
 	h.ls.setModels([]lsclient.ModelInfo{
-		{Label: "Claude Opus 5.5 (Low)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_LOW", QuotaKnown: true, QuotaPct: 80},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", QuotaKnown: true, QuotaPct: 80},
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", QuotaKnown: true, QuotaPct: 95},
+		{Label: "Claude Opus 5.5 (Low)", ModelEnum: mp("M369"), QuotaKnown: true, QuotaPct: 80},
+		{Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370"), QuotaKnown: true, QuotaPct: 80},
+		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: mp("M483"), QuotaKnown: true, QuotaPct: 95},
 	})
 	root := h.initSwarm("coord-tier", "Tier Parity Root", "Verify auto-scale inherits opus-low", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
@@ -81,7 +80,7 @@ func TestAutoScaleVerifierInheritsModel(t *testing.T) {
 
 	h.mgr.autoScalePoolVerifierAsync(root.id, "anthropic")
 	scaled := root.state().Members["ver-anthropic-auto-2"]
-	wantTrue(t, scaled != nil && scaled.ModelEnum == "MODEL_CLAUDE_OPUS_5_5_LOW", "scaled=%+v", scaled)
+	wantTrue(t, scaled != nil && scaled.ModelEnum == mp("M369"), "scaled=%+v", scaled)
 }
 
 func TestScoreVerifierLatencyOverFreshness(t *testing.T) {
@@ -99,8 +98,7 @@ func TestWatchdogTickNotBlockedByPeriodic(t *testing.T) {
 	h := newFastHarness(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	h.mgr.watchdog.mu.Lock()
-	h.mgr.watchdog.periodicHook = func(ctx context.Context, _ time.Time) {
+	h.mgr.watchdog.SetPeriodicHookForTests(func(ctx context.Context, _ time.Time) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
@@ -108,8 +106,7 @@ func TestWatchdogTickNotBlockedByPeriodic(t *testing.T) {
 		case <-release:
 		case <-ctx.Done():
 		}
-	}
-	h.mgr.watchdog.mu.Unlock()
+	})
 	defer close(release)
 
 	t0 := time.Now()
@@ -120,9 +117,7 @@ func TestWatchdogTickNotBlockedByPeriodic(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("expected async periodic hook to start")
 	}
-	h.mgr.watchdog.mu.Lock()
-	h.mgr.watchdog.lastPeriodicAt = time.Time{}
-	h.mgr.watchdog.mu.Unlock()
+	h.mgr.watchdog.ResetPeriodicForTests()
 	h.mgr.watchdog.tick()
 	wantEq(t, calls.Load(), int32(1), "non-overlapping periodic hook")
 }
@@ -173,13 +168,9 @@ func TestWorkspaceHookCollapsesTreeAndRanksRelevantLeases(t *testing.T) {
 	r1.task("t_z", "edit zpkg", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"zpkg/a.go"} })
 	r1.claim("t_z", "", func(r *ClaimTaskRequest) { r.CallerConvID = w1.ConversationID })
 
-	h.mgr.wsBus.mu.Lock()
-	verBefore := h.mgr.wsBus.rooms[wsDir].version
-	h.mgr.wsBus.mu.Unlock()
+	verBefore := h.mgr.wsBus.RoomSnapshot(wsDir).Version
 	child := r1.sprout("w1", "t_z", "R1 Child")
-	h.mgr.wsBus.mu.Lock()
-	verAfter := h.mgr.wsBus.rooms[wsDir].version
-	h.mgr.wsBus.mu.Unlock()
+	verAfter := h.mgr.wsBus.RoomSnapshot(wsDir).Version
 	wantEq(t, verAfter, verBefore, "lease-less child must not bump version")
 	wantTrue(t, !strings.Contains(h.mgr.BuildWorkspaceContextForHook("coord-r1", "", []string{wsDir}, "session-start", 1), child.id),
 		"same-tree child must be excluded")
@@ -357,14 +348,14 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	age := func(taskName, workerName, childID string) {
 		lsParent, _ := h.mgr.getLiveShallow(root.id)
 		lsParent.mu.Lock()
-		lsParent.state.Tasks[taskName].UpdatedAt = old
-		lsParent.state.Members[workerName].LastActiveAt = old
+		mutateTaskForTest(lsParent, taskName, func(task *TaskRecord) { task.UpdatedAt = old })
+		mutateMemberForTest(lsParent, workerName, func(member *MemberRecord) { member.LastActiveAt = old })
 		lsParent.mu.Unlock()
 		if lsChild, err := h.mgr.getLiveShallow(childID); err == nil && lsChild != nil {
 			lsChild.mu.Lock()
-			lsChild.state.UpdatedAt = old
-			if cm := lsChild.state.Members[RoleCoordinator]; cm != nil {
-				cm.LastActiveAt = old
+			mutateMetadataForTest(lsChild, func(st *SwarmSnapshot) { st.UpdatedAt = old })
+			if cm := lsChild.aggregate.Member(RoleCoordinator); cm != nil {
+				mutateMemberForTest(lsChild, RoleCoordinator, func(m *MemberRecord) { m.LastActiveAt = old })
 			}
 			lsChild.mu.Unlock()
 		}
@@ -397,7 +388,7 @@ func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
 	lsRoot, err := h.mgr.getLiveShallow(root.id)
 	noErr(t, err, "lsRoot")
 	lsRoot.mu.Lock()
-	lsRoot.state.Tasks["t_remote"].DelegatedChildSwarmID = "swm-remote-child-active-only"
+	mutateTaskForTest(lsRoot, "t_remote", func(task *TaskRecord) { task.DelegatedChildSwarmID = "swm-remote-child-active-only" })
 	lsRoot.treeTracker.RegisterSwarm("swm-remote-child-active-only", root.id, nil, true, old)
 	lsRoot.mu.Unlock()
 	h.ls.setStatus(wRemote.ConversationID, "CASCADE_RUN_STATUS_IDLE")

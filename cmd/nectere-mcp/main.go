@@ -91,10 +91,11 @@ type mcpBridge struct {
 	retryBase       time.Duration
 	probeTimeout    time.Duration
 
-	rtMu      sync.RWMutex
-	cachedRT  *mcp.RuntimeInfo
-	probeMu   sync.RWMutex
-	lastProbe *ComlinkProbeStatus
+	rtMu         sync.Mutex
+	cachedRT     *mcp.RuntimeInfo
+	runtimeStale bool
+	probeMu      sync.RWMutex
+	lastProbe    *ComlinkProbeStatus
 }
 
 func newMCPBridge() *mcpBridge {
@@ -149,15 +150,12 @@ func (b *mcpBridge) autoDaemonEnabled() bool {
 	return shouldAutoStartDaemon()
 }
 
-func (b *mcpBridge) ensureDaemonRunning(ctx context.Context) (*mcp.RuntimeInfo, error) {
+func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 	if b == nil || b.ensureDaemon == nil {
 		return nil, errors.New("daemon auto-start unavailable")
 	}
-	if ctx == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	opts := daemon.Options{
 		Host:       strings.TrimSpace(os.Getenv(envNectereHost)),
 		PluginRoot: strings.TrimSpace(os.Getenv("PLUGIN_ROOT")),
@@ -227,7 +225,7 @@ func (b *mcpBridge) ProbeComlink(ctx context.Context) ComlinkProbeStatus {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	rt, err := b.getRuntime(false)
+	rt, err := b.getRuntime()
 	if err != nil {
 		st.Error = err.Error()
 		b.storeProbeStatus(st)
@@ -310,56 +308,49 @@ func (b *mcpBridge) LastComlinkProbe() *ComlinkProbeStatus {
 	return &cp
 }
 
-func (b *mcpBridge) getRuntime(forceRefresh bool) (*mcp.RuntimeInfo, error) {
-	if !forceRefresh {
-		b.rtMu.RLock()
-		rt := b.cachedRT
-		b.rtMu.RUnlock()
-		if rt != nil {
-			return rt, nil
-		}
-		if b.discover != nil {
-			if rt, _, err := b.discover(); err == nil && rt != nil {
-				b.rtMu.Lock()
-				b.cachedRT = rt
-				b.rtMu.Unlock()
-				return rt, nil
-			} else if !b.autoDaemonEnabled() {
-				return nil, err
-			}
-		} else if !b.autoDaemonEnabled() {
-			return nil, errors.New("runtime discovery unavailable")
-		}
-		rt, err := b.ensureDaemonRunning(nil)
-		if err != nil {
-			return nil, err
-		}
-		b.rtMu.Lock()
-		b.cachedRT = rt
-		b.rtMu.Unlock()
-		return rt, nil
+func (b *mcpBridge) discoverRuntime() (*mcp.RuntimeInfo, error) {
+	if b.discover == nil {
+		return nil, errors.New("runtime discovery unavailable")
+	}
+	rt, _, err := b.discover()
+	if err == nil && rt == nil {
+		err = errors.New("runtime discovery returned no endpoint")
+	}
+	return rt, err
+}
+
+// Resolve a cold or invalidated endpoint once for concurrent callers. HTTP
+// forwarding proceeds after releasing the cache lock.
+func (b *mcpBridge) getRuntime() (*mcp.RuntimeInfo, error) {
+	b.rtMu.Lock()
+	defer b.rtMu.Unlock()
+	if b.cachedRT != nil {
+		return b.cachedRT, nil
 	}
 
-	var rt *mcp.RuntimeInfo
-	var err error
+	lookup := b.discoverRuntime
+	var fallback func() (*mcp.RuntimeInfo, error)
 	if b.autoDaemonEnabled() && b.ensureDaemon != nil {
-		rt, err = b.ensureDaemonRunning(nil)
-		if err != nil && b.discover != nil {
-			if dRT, _, dErr := b.discover(); dErr == nil && dRT != nil {
-				rt, err = dRT, nil
-			}
+		fallback = b.ensureDaemonRunning
+		if b.runtimeStale {
+			// A runtime file can still describe an endpoint that just failed.
+			// Let the daemon health check repair it before reading it again.
+			lookup, fallback = fallback, lookup
 		}
-	} else if b.discover != nil {
-		rt, _, err = b.discover()
-	} else {
-		err = errors.New("runtime discovery unavailable")
 	}
+	rt, err := lookup()
+	if err != nil && fallback != nil {
+		firstErr := err
+		rt, err = fallback()
+		if err != nil {
+			err = errors.Join(firstErr, err)
+		}
+	}
+	b.runtimeStale = err != nil
 	if err != nil {
 		return nil, err
 	}
-	b.rtMu.Lock()
 	b.cachedRT = rt
-	b.rtMu.Unlock()
 	return rt, nil
 }
 
@@ -367,6 +358,7 @@ func (b *mcpBridge) invalidateRuntime(stale *mcp.RuntimeInfo) {
 	b.rtMu.Lock()
 	if b.cachedRT == stale {
 		b.cachedRT = nil
+		b.runtimeStale = true
 	}
 	b.rtMu.Unlock()
 }
@@ -617,17 +609,14 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	}
 
 	var lastErr error
-	forceRefresh := false
 	// Brief retry loop handles transient sidecar hot-restarts cleanly.
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * retryBase)
 		}
-		rt, err := b.getRuntime(forceRefresh)
-		forceRefresh = false
+		rt, err := b.getRuntime()
 		if err != nil {
 			lastErr = err
-			forceRefresh = true
 			continue
 		}
 		url := fmt.Sprintf("http://127.0.0.1:%d/api/mcp/call", rt.Port)
@@ -643,7 +632,6 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		if err != nil {
 			lastErr = err
 			b.invalidateRuntime(rt)
-			forceRefresh = true
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -651,14 +639,12 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 			b.invalidateRuntime(rt)
-			forceRefresh = true
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 			if resp.StatusCode >= 500 {
 				b.invalidateRuntime(rt)
-				forceRefresh = true
 			}
 			continue
 		}

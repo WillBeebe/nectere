@@ -126,23 +126,35 @@ func (r *AgentRegistry) Reload() error {
 	if dir == "" {
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			r.mu.Lock()
-			r.byName, r.ordered = make(map[string]AgentDescriptor), nil
-			r.mu.Unlock()
-			return nil
-		}
-		return fmt.Errorf("read agents dir %q: %w", dir, err)
+	next := make(map[string]AgentDescriptor)
+	roots := []string{dir}
+	if filepath.Base(dir) == "agents" {
+		roots = append(roots, filepath.Join(filepath.Dir(dir), "sidecars", "dag_runner", "executable-agents"))
 	}
-	next := make(map[string]AgentDescriptor, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
 			continue
 		}
-		if desc, ok, pErr := ParseAgentDir(filepath.Join(dir, e.Name())); pErr == nil && ok {
-			if key := normalizeAgentArchetype(desc.Name); key != "" {
+		if err != nil {
+			return fmt.Errorf("read agents dir %q: %w", root, err)
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			desc, found, err := ParseAgentDir(filepath.Join(root, e.Name()))
+			if err != nil || !found {
+				if root != dir {
+					return fmt.Errorf("invalid packaged executable descriptor %q", e.Name())
+				}
+				continue
+			}
+			key := normalizeAgentArchetype(desc.Name)
+			if key != "" {
+				if root != dir && (desc.CommandSpec == nil || next[key].Name != "") {
+					return fmt.Errorf("invalid or duplicate executable descriptor %q", key)
+				}
 				next[key] = desc
 			}
 		}

@@ -1,0 +1,686 @@
+package swarm
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// BuildSessionStartContext returns a concise briefing injected by cmd/nectere-hook SessionStart,
+// iterating all active memberships in ascending (Depth, SwarmID) order.
+func (m *Manager) BuildSessionStartContext(convID string) string {
+	mems := m.MembershipsForConversation(convID)
+	if len(mems) == 0 {
+		return ""
+	}
+	var blocks []string
+	for _, cm := range mems {
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		if ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive {
+			if mem := ls.aggregate.Member(cm.MemberName); mem != nil && mem.State != MemberStateKilled {
+				blocks = append(blocks, fmt.Sprintf("<nectere_member swarm_id=%q name=%q role=%q goal=%q public_id=%q>\nYou are enrolled in an active Nectere Nexum Swarm. Use `nectere` MCP tools (`nex_board_read`, `nex_work_report`, `nex_witness_review`, `nex_accord_vote`, `nex_wait`). Call `nex_wait` when pausing for teammates.\n</nectere_member>",
+					ls.aggregate.SwarmID(), mem.Name, mem.Role, truncateText(ls.aggregate.GoalPurpose(), 160), shortStr(mem.PublicID, 16)))
+			}
+		}
+		ls.mu.RUnlock()
+	}
+	return strings.Join(blocks, "\n")
+}
+
+// BuildSessionStartContextWithWorkspace returns the standard swarm membership
+// SessionStart context plus any active Peer Workspace Bus briefing for wsPaths.
+func (m *Manager) BuildSessionStartContextWithWorkspace(convID, rootConvID string, wsPaths []string) string {
+	var parts []string
+	if s := m.BuildSessionStartContext(convID); s != "" {
+		parts = append(parts, s)
+	}
+	if ws := m.BuildWorkspaceContextForHook(convID, rootConvID, wsPaths, "session-start", 0); ws != "" {
+		parts = append(parts, ws)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// BuildPreInvocationDelta returns recipient-routed unread board/Nexum deltas for PreInvocation hook injection
+// across all active memberships in ascending Depth order (parent urgent/abort/mention deltas FIRST),
+// capped at at most 8 swarms per turn prioritizing pending reviews/ballots -> unread mentions -> passive subscribed deltas,
+// advancing LastSeenPromptSeq ONLY on emitted swarms and embedding explicit swarm_id in MCP snippets.
+func (m *Manager) BuildPreInvocationDelta(convID string) string {
+	mems := m.MembershipsForConversation(convID)
+	if len(mems) == 0 {
+		return ""
+	}
+	preNow := m.nowForLineage().UTC()
+	m.touchMemberActivityAtomic("", "", convID, preNow)
+	for _, cm := range mems {
+		m.touchMemberActivityAtomic(cm.SwarmID, cm.MemberName, convID, preNow)
+	}
+	const maxDeltaSwarms = 8
+	const maxDeltaEntries = 8
+
+	type swarmDeltaBlock struct {
+		ls         *liveSwarm
+		memberName string
+		expected   lifecycle.EnrollmentObservation
+		depth      int
+		swarmID    string
+		newSeenSeq uint64
+		block      string
+	}
+	var reviewBallotBlocks []swarmDeltaBlock
+	var mentionBlocks []swarmDeltaBlock
+	var passiveBlocks []swarmDeltaBlock
+	anyCursorAdvanced := false
+
+	for _, cm := range mems {
+		// Once we already collected 8 tier-1 review/ballot blocks in ascending depth order,
+		// stop scanning so a 200-swarm lazy verifier never locks 200 swarms or injects 1,600 lines.
+		if len(reviewBallotBlocks) >= maxDeltaSwarms {
+			break
+		}
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		ls.mu.Lock()
+		if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+			ls.mu.Unlock()
+			continue
+		}
+		mem := ls.aggregate.Member(cm.MemberName)
+		if mem == nil {
+			for _, cand := range ls.aggregate.Members() {
+				if cand != nil && cand.ConversationID == convID {
+					mem = cand
+					break
+				}
+			}
+		}
+		if mem == nil || mem.State == MemberStateKilled {
+			ls.mu.Unlock()
+			continue
+		}
+
+		sid := ls.aggregate.SwarmID()
+		memberName := mem.Name
+		var lines []string
+		hasReviewOrBallot := false
+		hasMention := false
+		var candidateSeenSeq uint64
+
+		if mem.RelevantBoardSeq > mem.LastSeenPromptSeq {
+			entries, rErr := ls.readBoardLocked()
+			if rErr == nil {
+				var relevant []BoardEntry
+				var highPri []BoardEntry
+				var lowPri []BoardEntry
+				for i := len(entries) - 1; i >= 0; i-- {
+					e := entries[i]
+					if e.Seq <= mem.LastSeenPromptSeq {
+						break
+					}
+					if !ls.isEntryRelevantLocked(mem, e) {
+						continue
+					}
+					relevant = append(relevant, e)
+					isDirectMention := !isSilentEntry(e) && (slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all"))
+					if isDirectMention {
+						hasMention = true
+					}
+					eIntent := entryIntent(e)
+					isHighSignal := isDirectMention ||
+						eIntent == BoardIntentRequestReply ||
+						eIntent == BoardIntentCritique ||
+						eIntent == BoardIntentContract ||
+						(e.Kind == BoardKindChat && e.Action == "post") ||
+						e.Action == "work_reported" ||
+						e.Action == "witness_reviewed" ||
+						e.Action == "witness_thread" ||
+						e.Action == "witness_challenged" ||
+						e.Action == "accord_opened" ||
+						e.Action == "accord_resolved" ||
+						e.Action == "child_swarm_pruned" ||
+						e.Action == "workspace_peer_message"
+					if isHighSignal {
+						highPri = append(highPri, e)
+					} else {
+						lowPri = append(lowPri, e)
+					}
+				}
+				selected := make([]BoardEntry, 0, maxDeltaEntries)
+				selectedSeqs := make(map[uint64]bool, maxDeltaEntries)
+				for i := 0; i < len(highPri) && len(selected) < maxDeltaEntries; i++ {
+					selected = append(selected, highPri[i])
+					selectedSeqs[highPri[i].Seq] = true
+				}
+				for i := 0; i < len(lowPri) && len(selected) < maxDeltaEntries; i++ {
+					selected = append(selected, lowPri[i])
+					selectedSeqs[lowPri[i].Seq] = true
+				}
+				sort.Slice(selected, func(i, j int) bool { return selected[i].Seq < selected[j].Seq })
+
+				for _, e := range selected {
+					chTag := ""
+					if ch := entryChannel(e); ch != "" {
+						chTag = " [#" + ch + "]"
+					}
+					silentTag := ""
+					if isSilentEntry(e) {
+						silentTag = " (silent)"
+					}
+					line := fmt.Sprintf("- #%d [%s/%s]%s%s @%s: %s", e.Seq, e.Kind, e.Action, chTag, silentTag, e.Author, truncateText(e.Text, 160))
+					if e.Digest != "" {
+						line += fmt.Sprintf(" [sha256:%s]", e.Digest)
+					}
+					lines = append(lines, line)
+				}
+				if omitted := len(relevant) - len(selected); omitted > 0 {
+					var oldestOmitted uint64
+					for _, e := range relevant {
+						if selectedSeqs[e.Seq] {
+							continue
+						}
+						if oldestOmitted == 0 || e.Seq < oldestOmitted {
+							oldestOmitted = e.Seq
+						}
+					}
+					sinceCursor := uint64(0)
+					if oldestOmitted > 0 {
+						sinceCursor = oldestOmitted - 1
+					}
+					lines = append(lines, fmt.Sprintf("- (+%d relevant omitted; call `nex_board_read(swarm_id=%q, since_seq=%d)`)", omitted, sid, sinceCursor))
+				}
+			}
+			candidateSeenSeq = ls.aggregate.BoardSeq()
+		}
+
+		// Highlight pending witness reviews (including partially-reviewed TaskStatusReviewed, excluding fast-rejected!)
+		// with digest, criteria, split calibration, & explicit swarm_id.
+		for _, tn := range ls.aggregate.TaskOrder() {
+			t := ls.aggregate.Task(tn)
+			if t == nil {
+				continue
+			}
+			if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
+				alreadyReviewed := slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name })
+				if !alreadyReviewed {
+					hasReviewOrBallot = true
+					dig, slot, _ := primaryTaskArtifact(t)
+					var sz uint64
+					if ref, ok := t.Artifacts[slot]; ok {
+						sz = ref.Size
+					}
+					cal := ls.formatSplitCalibrationForWitnessLocked(t, mem.Name)
+					lines = append(lines, fmt.Sprintf("- [ACTION NEEDED] Task %q (assignee=@%s, sha256=%s, %d bytes) awaits your WitnessReview. Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.%s",
+						t.Name, t.Assignee, dig, sz, truncateWakeTaskText(t.AcceptanceCriteria, maxWakeTaskTextLen), sid, t.Name, sid, t.Name, cal))
+				}
+			}
+		}
+		for _, gid := range ls.aggregate.Accords().Order() {
+			ac := ls.aggregate.Accords().Record(gid)
+			if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
+				alreadyVoted := slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name })
+				if !alreadyVoted {
+					hasReviewOrBallot = true
+					var optIDs []string
+					for _, o := range ac.Options {
+						optIDs = append(optIDs, o.ID)
+					}
+					lines = append(lines, fmt.Sprintf("- [BALLOT NEEDED] Accord %q (%s, options=[%s]) awaits your vote -> call `nex_accord_vote(swarm_id=%q, gate_id=%q, option_id=\"<id>\", rationale=\"...\")`.",
+						ac.GateID, ac.Privacy, strings.Join(optIDs, ", "), sid, ac.GateID))
+				}
+			}
+		}
+		headSeq := ls.aggregate.BoardSeq()
+		depth := ls.depth
+		if len(lines) == 0 && ls.aggregate.AdvancePromptCursor(lifecycle.ObserveEnrollment(mem), candidateSeenSeq) {
+			m.markDirtyCursorLocked(ls, memberName)
+			anyCursorAdvanced = true
+		}
+		ls.mu.Unlock()
+
+		if len(lines) == 0 {
+			continue
+		}
+		blk := swarmDeltaBlock{
+			ls:         ls,
+			memberName: memberName,
+			expected:   lifecycle.ObserveEnrollment(mem),
+			depth:      depth,
+			swarmID:    sid,
+			newSeenSeq: candidateSeenSeq,
+			block:      fmt.Sprintf("<nectere_board_delta swarm_id=%q head_seq=%d>\n%s\n</nectere_board_delta>", sid, headSeq, strings.Join(lines, "\n")),
+		}
+		switch {
+		case hasReviewOrBallot:
+			reviewBallotBlocks = append(reviewBallotBlocks, blk)
+		case hasMention:
+			mentionBlocks = append(mentionBlocks, blk)
+		default:
+			passiveBlocks = append(passiveBlocks, blk)
+		}
+	}
+
+	if len(reviewBallotBlocks) == 0 && len(mentionBlocks) == 0 && len(passiveBlocks) == 0 {
+		if anyCursorAdvanced {
+			m.scheduleActiveConvsSync()
+		}
+		return ""
+	}
+	chosen := make([]swarmDeltaBlock, 0, maxDeltaSwarms)
+	for i := 0; i < len(reviewBallotBlocks) && len(chosen) < maxDeltaSwarms; i++ {
+		chosen = append(chosen, reviewBallotBlocks[i])
+	}
+	for i := 0; i < len(mentionBlocks) && len(chosen) < maxDeltaSwarms; i++ {
+		chosen = append(chosen, mentionBlocks[i])
+	}
+	for i := 0; i < len(passiveBlocks) && len(chosen) < maxDeltaSwarms; i++ {
+		chosen = append(chosen, passiveBlocks[i])
+	}
+	// Preserve ascending (Depth, SwarmID) order so parent urgent/abort deltas appear FIRST.
+	sort.Slice(chosen, func(i, j int) bool {
+		if chosen[i].depth != chosen[j].depth {
+			return chosen[i].depth < chosen[j].depth
+		}
+		return chosen[i].swarmID < chosen[j].swarmID
+	})
+	// Advance LastSeenPromptSeq ONLY on the <=8 actually emitted swarms so unemitted passive
+	// swarms retain their unread cursors for subsequent turns.
+	for _, c := range chosen {
+		if c.newSeenSeq == 0 || c.ls == nil {
+			continue
+		}
+		c.ls.mu.Lock()
+		if c.ls.aggregate.AdvancePromptCursor(c.expected, c.newSeenSeq) {
+			m.markDirtyCursorLocked(c.ls, c.memberName)
+			anyCursorAdvanced = true
+		}
+		c.ls.mu.Unlock()
+	}
+	if anyCursorAdvanced {
+		m.scheduleActiveConvsSync()
+	}
+
+	out := make([]string, len(chosen))
+	for i, c := range chosen {
+		out[i] = c.block
+	}
+	return strings.Join(out, "\n")
+}
+
+// BuildPreInvocationDeltaWithWorkspace returns the standard swarm PreInvocation
+// delta plus any version-gated Peer Workspace Bus delta for wsPaths.
+func (m *Manager) BuildPreInvocationDeltaWithWorkspace(convID, rootConvID string, wsPaths []string, invocationNum int) string {
+	var parts []string
+	if s := m.BuildPreInvocationDelta(convID); s != "" {
+		parts = append(parts, s)
+	}
+	if ws := m.BuildWorkspaceContextForHook(convID, rootConvID, wsPaths, "pre-invocation", invocationNum); ws != "" {
+		parts = append(parts, ws)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// CheckStopGuard implements the swarm_park_guard equivalent for Nexum Swarms across
+// all active memberships in ascending (Depth, SwarmID) order:
+// prevents a member from exiting silently while holding an unreturned non-delegated
+// TaskLease, pending WitnessReview/Accord ballot, active workers, OR when a new unread
+// targeted event arrived after MarkWait set WaitingExplicit=true.
+// Exempts delegated parent tasks (TaskStatusActive with an active child swarm in
+// DelegatedChildSwarmID/ChildSwarmIDs) while requiring WaitingExplicit across active child swarms.
+func (m *Manager) CheckStopGuard(convID string) (bool, string) {
+	mems := m.MembershipsForConversation(convID)
+	if len(mems) == 0 {
+		m.stopGuardMu.Lock()
+		delete(m.stopGuard, strings.TrimSpace(convID))
+		m.stopGuardMu.Unlock()
+		return false, ""
+	}
+
+	cid := strings.TrimSpace(convID)
+	curSeq := m.mcpSuccessCount(cid)
+	m.stopGuardMu.Lock()
+	var prevSG stopGuardState
+	hasPrevSG := false
+	if sg := m.stopGuard[cid]; sg != nil {
+		prevSG = *sg
+		hasPrevSG = true
+	}
+	m.stopGuardMu.Unlock()
+
+	hasActiveChildCoord := false
+	for _, cm := range mems {
+		if cm.Depth > 0 && cm.Role == RoleCoordinator {
+			hasActiveChildCoord = true
+			break
+		}
+	}
+
+	var blockReason, blockSwarmID, blockMemberName, blockTaskName string
+	var blockEnrollment lifecycle.EnrollmentObservation
+	for _, cm := range mems {
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		ls.mu.Lock()
+		if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+			ls.mu.Unlock()
+			continue
+		}
+		mem := ls.aggregate.Member(cm.MemberName)
+		if mem == nil {
+			for _, cand := range ls.aggregate.Members() {
+				if cand != nil && cand.ConversationID == convID {
+					mem = cand
+					break
+				}
+			}
+		}
+		if mem == nil || mem.State == MemberStateKilled {
+			ls.mu.Unlock()
+			continue
+		}
+		if mem.State == MemberStateMCPDetached {
+			stillDetached := (hasPrevSG && prevSG.strikes >= 3 && prevSG.lastMCPSeq == curSeq) || (!hasPrevSG && curSeq == 0)
+			if stillDetached {
+				ls.mu.Unlock()
+				continue
+			}
+			if updated, err := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), false, m.nowForLineage().UTC()); err == nil {
+				mem = updated
+			}
+			m.markDirtyLocked(ls)
+		}
+
+		// Post-wait race guard: even when WaitingExplicit==true, if BoardSeq > LastReadSeq AND
+		// a new unread mention, review, finalization, or Accord ballot targets mem, clear
+		// WaitingExplicit and return continue so the turn handles it immediately!
+		if mem.WaitingExplicit {
+			if ls.aggregate.BoardSeq() > mem.LastReadSeq {
+				if reason := ls.checkPostWaitEventTargetingLocked(mem); reason != "" {
+					if updated, err := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), true, time.Now().UTC()); err == nil {
+						mem = updated
+					}
+					m.markDirtyLocked(ls)
+					blockReason = reason
+					blockSwarmID = ls.aggregate.SwarmID()
+					blockMemberName = mem.Name
+					blockEnrollment = lifecycle.ObserveEnrollment(mem)
+					ls.mu.Unlock()
+					break
+				}
+			}
+			ls.mu.Unlock()
+			continue
+		}
+
+		// 1. Worker holding an active (unreported, non-delegated) TaskLease, or witness with unreviewed Reported/Reviewed task.
+		for _, tn := range ls.aggregate.TaskOrder() {
+			t := ls.aggregate.Task(tn)
+			if t == nil {
+				continue
+			}
+			if t.Status == TaskStatusActive && t.Assignee == mem.Name {
+				if ls.hasActiveChildSwarmLocked(t) {
+					continue
+				}
+				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait` if blocked on a teammate).", t.Name, t.Generation)
+				blockSwarmID = ls.aggregate.SwarmID()
+				blockMemberName = mem.Name
+				blockEnrollment = lifecycle.ObserveEnrollment(mem)
+				blockTaskName = t.Name
+				break
+			}
+			if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
+				if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+					blockReason = fmt.Sprintf("Task %q is awaiting your independent WitnessReview. Call `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")` before stopping.", t.Name, ls.aggregate.SwarmID(), t.Name)
+					blockSwarmID = ls.aggregate.SwarmID()
+					blockMemberName = mem.Name
+					blockEnrollment = lifecycle.ObserveEnrollment(mem)
+					blockTaskName = t.Name
+					break
+				}
+			}
+		}
+		if blockReason != "" {
+			ls.mu.Unlock()
+			break
+		}
+
+		// 2. Voter with an uncast ballot on an open Accord (only once voting is open — bb-22a).
+		for _, gid := range ls.aggregate.Accords().Order() {
+			ac := ls.aggregate.Accords().Record(gid)
+			if ac != nil && ac.Phase == nex.AccordPhaseOpen && slices.Contains(ac.Voters, mem.Name) {
+				if checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), ac) != nil {
+					continue
+				}
+				if !slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name }) {
+					blockReason = fmt.Sprintf("Open Accord %q (%s) is awaiting your ballot. Cast it with `nex_accord_vote(swarm_id=%q, gate_id=%q, option_id=\"<id>\", rationale=\"...\")` before stopping.", ac.GateID, ac.Privacy, ls.aggregate.SwarmID(), ac.GateID)
+					blockSwarmID = ls.aggregate.SwarmID()
+					blockMemberName = mem.Name
+					blockEnrollment = lifecycle.ObserveEnrollment(mem)
+					break
+				}
+			}
+		}
+		if blockReason != "" {
+			ls.mu.Unlock()
+			break
+		}
+
+		// 3. Coordinator ending turn with unreported/unresolved active workers or open Accords without calling nex_wait.
+		if mem.Name == RoleCoordinator {
+			var working []string
+			for _, other := range ls.aggregate.Members() {
+				if other.Name != RoleCoordinator && other.State == MemberStateWorking {
+					working = append(working, "@"+other.Name)
+				}
+			}
+			if len(working) > 0 && ls.aggregate.BoardSeq() > mem.LastReadSeq {
+				blockReason = fmt.Sprintf("Unread Nexum board updates exist through #%d while workers (%s) are active. Call `nex_board_read` or `nex_wait`.", ls.aggregate.BoardSeq(), strings.Join(working, ", "))
+				blockSwarmID = ls.aggregate.SwarmID()
+				blockMemberName = mem.Name
+				blockEnrollment = lifecycle.ObserveEnrollment(mem)
+				ls.mu.Unlock()
+				break
+			}
+			if ls.hasOpenAccordsLocked() {
+				blockReason = "Open Accord(s) are still awaiting voter ballots or resolution. Call `nex_wait` to park cleanly until the Accord resolves (or close/resolve it if ready)."
+				blockSwarmID = ls.aggregate.SwarmID()
+				blockMemberName = mem.Name
+				blockEnrollment = lifecycle.ObserveEnrollment(mem)
+				ls.mu.Unlock()
+				break
+			}
+			// Dual-enrolled parent worker coordinating an active child swarm MUST explicitly park on child swarm via nex_wait.
+			if hasActiveChildCoord && cm.Depth > 0 && !mem.WaitingExplicit {
+				blockReason = fmt.Sprintf("You are coordinating active child swarm %s without parking. Call `nex_wait(swarm_id=\"all\")` before stopping.", ls.aggregate.SwarmID())
+				blockSwarmID = ls.aggregate.SwarmID()
+				blockMemberName = mem.Name
+				blockEnrollment = lifecycle.ObserveEnrollment(mem)
+				ls.mu.Unlock()
+				break
+			}
+		}
+		ls.mu.Unlock()
+	}
+
+	if blockReason == "" {
+		m.stopGuardMu.Lock()
+		if sg := m.stopGuard[cid]; sg != nil && (sg.strikes < 3 || sg.lastMCPSeq != curSeq) {
+			delete(m.stopGuard, cid)
+		}
+		m.stopGuardMu.Unlock()
+		return false, ""
+	}
+
+	m.stopGuardMu.Lock()
+	if m.stopGuard == nil {
+		m.stopGuard = make(map[string]*stopGuardState)
+	}
+	sg := m.stopGuard[cid]
+	if sg == nil || sg.lastMCPSeq != curSeq {
+		m.stopGuard[cid] = &stopGuardState{strikes: 1, lastMCPSeq: curSeq}
+		m.stopGuardMu.Unlock()
+		return true, blockReason
+	}
+	sg.strikes++
+	strike := sg.strikes
+	m.stopGuardMu.Unlock()
+
+	if strike == 2 {
+		taskArg := nonEmpty(blockTaskName, "<task_name>")
+		cliFallback := fmt.Sprintf(
+			"\n\n[MCP Circuit Breaker Strike 2/3] If Nectere MCP calls fail in your environment, run the signed CLI fallback (uses `NECTERE_EXEC_TOKEN` from your kickoff environment):\n"+
+				"- Report work: `NECTERE_EXEC_TOKEN=\"$NECTERE_EXEC_TOKEN\" dag-ctl swarm work-report --swarm %q --task %q --summary \"...\" --file <report.md>`\n"+
+				"- Or park cleanly: `NECTERE_EXEC_TOKEN=\"$NECTERE_EXEC_TOKEN\" dag-ctl swarm wait --swarm %q`",
+			blockSwarmID, taskArg, blockSwarmID,
+		)
+		return true, blockReason + cliFallback
+	}
+
+	// Strike 3+: fail-open allow, mark member mcp_detached, emit high-priority AttentionEvent,
+	// and wake @coordinator immediately.
+	if blockSwarmID != "" {
+		if ls, err := m.getLiveShallow(blockSwarmID); err == nil && m.lockHydrated(ls) == nil {
+			now := m.nowForLineage().UTC()
+			var escEv *EscalationEvent
+			var coordWake *wakeRequest
+			if mem := ls.aggregate.Member(blockMemberName); mem != nil && mem.State != MemberStateKilled && blockEnrollment.Matches(mem) {
+				if mem.State != MemberStateMCPDetached {
+					if updated, err := ls.aggregate.MarkMemberMCPDetached(blockEnrollment, now); err == nil {
+						mem = updated
+					}
+					evID := fmt.Sprintf("mcp-detached-%s-%d", mem.Name, ls.aggregate.BoardSeq()+1)
+					summary := fmt.Sprintf("Member @%s marked mcp_detached after %d consecutive StopGuard failures with 0 intervening MCP calls", mem.Name, strike)
+					detail := blockReason
+					if blockTaskName != "" {
+						detail = fmt.Sprintf("task=%q: %s", blockTaskName, blockReason)
+					}
+					ls.aggregate.AppendAttention(AttentionEvent{
+						ID:         evID,
+						Timestamp:  now,
+						MemberName: mem.Name,
+						TaskName:   blockTaskName,
+						Kind:       "mcp_detached",
+						Summary:    summary,
+						Detail:     truncateText(detail, 400),
+						Pending:    true,
+					})
+
+					entry, _ := m.appendBoardLocked(ls, BoardEntry{
+						Kind:     BoardKindSystem,
+						Action:   "member_mcp_detached",
+						Author:   RoleCoordinator,
+						Mentions: []string{RoleCoordinator, mem.Name},
+						TaskName: blockTaskName,
+						Text:     summary,
+						Meta: map[string]string{
+							"member": mem.Name,
+							"state":  MemberStateMCPDetached,
+							"strike": strconv.Itoa(strike),
+						},
+					})
+					ls.aggregate.Touch(now)
+					m.markDirtyLocked(ls)
+					escEv = &EscalationEvent{
+						SwarmID:    ls.aggregate.SwarmID(),
+						EventID:    evID,
+						Kind:       "mcp_detached",
+						MemberName: mem.Name,
+						TaskName:   blockTaskName,
+						Summary:    summary,
+						Detail:     truncateText(detail, 400),
+					}
+					if cm := ls.aggregate.Member(RoleCoordinator); cm != nil && cm.State != MemberStateKilled && cm.ConversationID != "" && cm.ConversationID != cid {
+						coordWake = &wakeRequest{
+							swarmID:      ls.aggregate.SwarmID(),
+							memberName:   RoleCoordinator,
+							convID:       cm.ConversationID,
+							modelEnum:    cm.ModelEnum,
+							seq:          entry.Seq,
+							reason:       fmt.Sprintf("@%s mcp_detached after 3 StopGuard strikes", mem.Name),
+							actionPrompt: fmt.Sprintf("- [MCP DETACHED] Worker @%s hit 3 consecutive StopGuard strikes with 0 MCP calls (state=%q, task=%q). Check logs, recover/reassign via `nex_task_resolve`, or check CLI work-report.", mem.Name, MemberStateMCPDetached, nonEmpty(blockTaskName, "none")),
+							urgent:       true,
+							commitment:   true,
+						}
+					}
+				}
+			}
+			ls.mu.Unlock()
+			if escEv != nil {
+				m.notifyEscalation(*escEv)
+			}
+			if coordWake != nil {
+				m.waker.ScheduleEvent(*coordWake)
+			}
+			if escEv != nil || coordWake != nil {
+				m.scheduleActiveConvsSync()
+			}
+		}
+	}
+	return false, ""
+}
+
+// checkPostWaitEventTargetingLocked inspects entries > mem.LastReadSeq after MarkWait to catch
+// race-window mentions, review requests, witness completions, task finalizations, or Accord ballots.
+func (ls *liveSwarm) checkPostWaitEventTargetingLocked(mem *MemberRecord) string {
+	entries, err := ls.readBoardLocked()
+	if err != nil {
+		return ""
+	}
+	startIdx := 0
+	if mem.LastReadSeq > 0 && len(entries) > 0 {
+		startIdx = sort.Search(len(entries), func(i int) bool { return entries[i].Seq > mem.LastReadSeq })
+	}
+	for i := startIdx; i < len(entries); i++ {
+		e := entries[i]
+		if e.Seq <= mem.LastReadSeq {
+			continue
+		}
+		if e.Meta != nil && e.Meta["silent"] == "true" {
+			continue
+		}
+		mentioned := slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all")
+		switch {
+		case e.Kind == BoardKindChat && e.Action == "post" && e.Author != mem.Name && mentioned:
+			return fmt.Sprintf("New @%s board mention arrived at #%d from @%s after nex_wait: %s", mem.Name, e.Seq, e.Author, truncateText(e.Text, 140))
+		case e.Action == "work_reported" && e.Author != mem.Name && mentioned:
+			t := ls.aggregate.Task(e.TaskName)
+			if t == nil || ((t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) &&
+				!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name })) {
+				return fmt.Sprintf("New work_reported arrived at #%d on task %q targeting @%s. Review it before parking.", e.Seq, e.TaskName, mem.Name)
+			}
+		case e.Action == "witness_reviewed" && e.Author != mem.Name && mem.Name == RoleCoordinator:
+			if t := ls.aggregate.Task(e.TaskName); t != nil && t.Status == TaskStatusReviewed && (allRequiredWitnessesReviewed(t) || isFastRejectReady(t)) {
+				return fmt.Sprintf("Witness review completed on task %q at #%d after nex_wait. Resolve it with `nex_task_resolve`.", e.TaskName, e.Seq)
+			}
+		case e.Action == "task_finalized" && e.Author != mem.Name && mentioned:
+			return fmt.Sprintf("Task %q was finalized at #%d after nex_wait. Inspect the outcome via `nex_board_read(unread_only=true)`.", e.TaskName, e.Seq)
+		case e.Action == "accord_opened" && e.Author != mem.Name && mentioned:
+			if ac := ls.aggregate.Accords().Record(e.AccordGateID); ac != nil && ac.Phase == nex.AccordPhaseOpen &&
+				checkProposalWindowBeforeVoteLocked(ls.aggregate.SwarmID(), ac) != nil {
+				continue
+			}
+			return fmt.Sprintf("Open Accord %q arrived at #%d targeting @%s. Cast your ballot with `nex_accord_vote`.", e.AccordGateID, e.Seq, mem.Name)
+		case e.Action == "accord_proposals_closed" && e.Author != mem.Name && mentioned:
+			if ac := ls.aggregate.Accords().Record(e.AccordGateID); ac != nil && ac.Phase == nex.AccordPhaseOpen &&
+				!slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name }) {
+				return fmt.Sprintf("Proposal window closed on Accord %q at #%d targeting @%s. Cast your ballot with `nex_accord_vote`.", e.AccordGateID, e.Seq, mem.Name)
+			}
+		case e.Action == "accord_resolved" && (mentioned || mem.Name == RoleCoordinator):
+			return fmt.Sprintf("Accord %q resolved at #%d after nex_wait. Inspect the decision via `nex_board_read(unread_only=true)`.", e.AccordGateID, e.Seq)
+		}
+	}
+	return ""
+}

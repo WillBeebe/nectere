@@ -97,7 +97,7 @@ func TestV3CausalSoD_ForkTaintLaunderingAndMultiHopSubLeaseClosure(t *testing.T)
 
 	ls2 := f2.live()
 	ls2.mu.RLock()
-	w0Disjoint := ls2.isCrossTreeWitnessDisjointLocked("laundered-w0", w0.PublicID, "conv-alias-unused", ls2.state.Members["w2"])
+	w0Disjoint := ls2.isCrossTreeWitnessDisjointLocked("laundered-w0", w0.PublicID, "conv-alias-unused", ls2.aggregate.Member("w2"))
 	ls2.mu.RUnlock()
 	wantTrue(t, !w0Disjoint, "expected grandparent SubLease delegator w0 (%s) rejected in S2", w0.PublicID)
 

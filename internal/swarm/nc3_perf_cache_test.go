@@ -116,7 +116,7 @@ func setupNC3SWR(t *testing.T, wsDir, coord, title, initFile string) (*testHarne
 	t.Helper()
 	h := newTestHarness(t, withTiming(50*time.Millisecond, 10*time.Millisecond), withClock(time.Now().UTC()))
 	probe := &nc3DirtyProbe{files: []string{initFile}}
-	h.mgr.wsBus.dirtyPathsFn = func(ctx context.Context, _ string) ([]string, bool, error) {
+	h.mgr.wsBus.SetDirtyPathsReader(func(ctx context.Context, _ string) ([]string, bool, error) {
 		probe.calls.Add(1)
 		probe.mu.Lock()
 		gate := probe.gate
@@ -132,7 +132,7 @@ func setupNC3SWR(t *testing.T, wsDir, coord, title, initFile string) (*testHarne
 		out := append([]string(nil), probe.files...)
 		probe.mu.Unlock()
 		return out, false, nil
-	}
+	})
 	h.initSwarm(coord, title, "Verify async SWR", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{"file://" + wsDir} })
 	return h, probe
 }
@@ -168,7 +168,7 @@ func TestNC3_WorkspaceBusAsyncStaleWhileRevalidate(t *testing.T) {
 
 	assertDirty("initial.go", 50*time.Millisecond)
 	close(gate)
-	h.mgr.wsBus.waitAsyncForTests()
+	h.mgr.wsBus.WaitAsync()
 	wantTrue(t, probe.calls.Load() >= 2, "expected >=2 dirtyCalls, got %d", probe.calls.Load())
 	assertDirty("refreshed.go", 0)
 }
@@ -177,13 +177,13 @@ func TestNC3_WorkspaceBusEpochGuardsStaleCacheWrites(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	h, probe := setupNC3SWR(t, repoDir, "conv-swr-epoch-coord", "SWR Epoch Guard Test", "v0.go")
 
-	ep0 := h.mgr.wsBus.stateEpoch.Load()
-	_, err := h.mgr.wsBus.fetchAndStoreDirtyPaths(h.ctx, repoDir, h.mgr.wsBus.dirtyPathsFn)
+	ep0 := h.mgr.wsBus.StateEpoch()
+	err := h.mgr.wsBus.RefreshDirtyPaths(h.ctx, repoDir)
 	noErr(t, err, "fetchAndStoreDirtyPaths")
-	ep1 := h.mgr.wsBus.stateEpoch.Load()
+	ep1 := h.mgr.wsBus.StateEpoch()
 	wantTrue(t, ep1 > ep0, "fetchAndStoreDirtyPaths did not bump stateEpoch: %d -> %d", ep0, ep1)
-	_ = h.mgr.wsBus.fetchAndStoreRepoIdentity(h.ctx, repoDir, repoIdentityTimeout)
-	ep2 := h.mgr.wsBus.stateEpoch.Load()
+	h.mgr.wsBus.RefreshRepoIdentity(h.ctx, repoDir, repoIdentityTimeout)
+	ep2 := h.mgr.wsBus.StateEpoch()
 	wantTrue(t, ep2 > ep1, "fetchAndStoreRepoIdentity did not bump stateEpoch: %d -> %d", ep1, ep2)
 
 	for iter := 1; iter <= 8; iter++ {
@@ -205,7 +205,7 @@ func TestNC3_WorkspaceBusEpochGuardsStaleCacheWrites(t *testing.T) {
 		wg.Wait()
 
 		close(gate)
-		h.mgr.wsBus.waitAsyncForTests()
+		h.mgr.wsBus.WaitAsync()
 
 		st, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoDir})
 		noErr(t, err, "WorkspaceStatus after")

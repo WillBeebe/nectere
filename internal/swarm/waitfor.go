@@ -68,7 +68,7 @@ func (m *Manager) WaitForGraph(swarmID string, stallThreshold time.Duration) (*W
 	}
 	now := m.nowForLineage().UTC()
 	ls.mu.RLock()
-	rep := BuildWaitForGraph(ls.state, now, stallThreshold)
+	rep := BuildWaitForGraph(ls.snapshotLocked(), now, stallThreshold)
 	ls.mu.RUnlock()
 	return rep, nil
 }

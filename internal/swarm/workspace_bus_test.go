@@ -527,15 +527,11 @@ func TestWorkspaceBusRemoteWakeRateLimitKeyedByHost(t *testing.T) {
 	wantTrue(t, len(res.Events) == 20 && res.Events[0].Kind == WorkspaceEventMessage, "coerced events: %+v", res.Events)
 
 	normKey := activeconv.NormalizeWorkspaceKey(repoDir)
-	h.mgr.wsBus.mu.Lock()
-	bucketsBefore := len(h.mgr.wsBus.rooms[normKey].soloWakeLog)
-	h.mgr.wsBus.mu.Unlock()
+	bucketsBefore := h.mgr.wsBus.RoomSnapshot(normKey).SoloWakeBuckets
 	wantEq(t, bucketsBefore, 1, "soloWakeLog bucketsBefore")
 	h.advance(2 * time.Minute)
 	h.mgr.reapWorkspaceBus(h.now())
-	h.mgr.wsBus.mu.Lock()
-	bucketsAfter := len(h.mgr.wsBus.rooms[normKey].soloWakeLog)
-	h.mgr.wsBus.mu.Unlock()
+	bucketsAfter := h.mgr.wsBus.RoomSnapshot(normKey).SoloWakeBuckets
 	wantEq(t, bucketsAfter, 0, "soloWakeLog bucketsAfter")
 }
 
@@ -576,9 +572,7 @@ func TestWorkspaceBusLastTouchedDirtyAttribution(t *testing.T) {
 	wantTrue(t, got["file_c.go"].Scope == "last_touched" && len(got["file_c.go"].Owners) == 1 && strings.Contains(got["file_c.go"].Owners[0], "solo-two") && got["file_c.go"].LastTouchedAt != nil, "file_c=%+v", got["file_c.go"])
 	wantTrue(t, got["never_touched.txt"].Scope == "unattributed" && slices.Equal(got["never_touched.txt"].Owners, []string{"unattributed"}), "never=%+v", got["never_touched.txt"])
 
-	h.mgr.wsBus.mu.Lock()
-	clear(h.mgr.wsBus.rooms[normKey].recentTouches)
-	h.mgr.wsBus.mu.Unlock()
+	h.mgr.wsBus.ClearRecentTouches(normKey)
 	gotAfter := dirtyByPath()
 	wantTrue(t, gotAfter["file_a.go"].Scope == "last_touched" && slices.Equal(gotAfter["file_a.go"].Owners, []string{wantOwnerA}), "retroactive=%+v", gotAfter["file_a.go"])
 

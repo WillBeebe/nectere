@@ -944,7 +944,7 @@ func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testin
 
 	// Trigger autoDispatchUnlockedLocked: must bypass pathIndex AND local quotaCtrl/maxLocalActive for w-rem!
 	ls.mu.Lock()
-	_ = ls.autoDispatchUnlockedLocked(false)
+	_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
 	ls.mu.Unlock()
 
 	postSnap, ok := h.mgr.GetSwarm(snap.SwarmID)
@@ -1175,7 +1175,7 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 	}
 	rootLS.mu.RLock()
 	pwID, pwPub, pwOK, pwErr := rootLS.vault.Identity(pw.Name)
-	pTask1 := rootLS.state.Tasks["p_task_1"]
+	pTask1 := rootLS.aggregate.Task("p_task_1")
 	remoteGrant, _, signErr := signDelegationGrant(rootLS.vault, RoleCoordinator, DelegationGrant{
 		Version:           1,
 		RootSwarmID:       parentSnap.SwarmID,

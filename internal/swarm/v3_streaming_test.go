@@ -101,7 +101,7 @@ func TestStreamingWorkReport_FailClosedAdversarialCases(t *testing.T) {
 		wantTrue(t, errors.Is(VerifyStreamingReportStrict(workerPub, cl), tc.want), "tampered %s", tc.name)
 	}
 
-	artPath := filepath.Join(arts.dir, sealed.ArtifactRef.Digest)
+	artPath := filepath.Join(arts.Directory(), sealed.ArtifactRef.Digest)
 	rawBytes, _ := os.ReadFile(artPath)
 	rawBytes[len(rawBytes)-2] ^= 0x01
 	noErr(t, os.WriteFile(artPath, rawBytes, 0o600), "corrupt artifact file")

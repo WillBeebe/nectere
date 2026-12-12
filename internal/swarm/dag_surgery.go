@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -91,16 +94,7 @@ type HoldTaskRequest struct {
 }
 
 func cloneTaskLifecycleReceiptPtr(r *TaskLifecycleReceipt) *TaskLifecycleReceipt {
-	if r == nil {
-		return nil
-	}
-	cp := *r
-	cp.SupersededBy = slices.Clone(r.SupersededBy)
-	cp.AuthorityPub = nex.Public{
-		Signing:    slices.Clone(r.AuthorityPub.Signing),
-		Encryption: slices.Clone(r.AuthorityPub.Encryption),
-	}
-	return &cp
+	return model.CloneTaskLifecycleReceiptPtr(r)
 }
 
 func cloneTaskForSurgery(t *TaskRecord) *TaskRecord {
@@ -157,10 +151,10 @@ func CollectTrustedLifecycleAuthorities(snap *SwarmSnapshot, candidatePubs ...ne
 
 func (ls *liveSwarm) trustedLifecycleAuthoritiesLocked() map[string]nex.Public {
 	trusted := make(map[string]nex.Public)
-	if ls == nil || ls.state == nil || ls.vault == nil {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.vault == nil {
 		return trusted
 	}
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem == nil || (mem.Role != RoleCoordinator && mem.Role != RolePlanner) {
 			continue
 		}
@@ -171,7 +165,7 @@ func (ls *liveSwarm) trustedLifecycleAuthoritiesLocked() map[string]nex.Public {
 		}
 	}
 	if pub, ok, err := ls.vault.PublicKey(RoleCoordinator); err == nil && ok {
-		cm := ls.state.Members[RoleCoordinator]
+		cm := ls.aggregate.Member(RoleCoordinator)
 		if cm == nil || cm.PublicID == "" || pub.ID() == cm.PublicID {
 			trusted[pub.ID()] = pub
 		}
@@ -266,7 +260,7 @@ func (ls *liveSwarm) signLifecycleReceiptWithTargetsLocked(
 	bypassedByTask, bypassedByGate string,
 	now time.Time,
 ) (*TaskLifecycleReceipt, error) {
-	if ls == nil || ls.state == nil || ls.vault == nil {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.vault == nil {
 		return nil, errors.New("swarm keyvault unavailable for lifecycle receipt signing")
 	}
 	if strings.TrimSpace(taskName) == "" {
@@ -290,7 +284,7 @@ func (ls *liveSwarm) signLifecycleReceiptWithTargetsLocked(
 	}
 	r := TaskLifecycleReceipt{
 		Version:        1,
-		SwarmID:        ls.state.SwarmID,
+		SwarmID:        ls.aggregate.SwarmID(),
 		TaskName:       taskName,
 		TaskID:         taskID,
 		FromStatus:     fromStatus,
@@ -328,11 +322,11 @@ func (ls *liveSwarm) signLifecycleReceiptLocked(
 }
 
 func allTasksTerminalWithSurgeryLocked(ls *liveSwarm) bool {
-	if ls == nil || ls.state == nil || len(ls.state.TaskOrder) == 0 {
+	if ls == nil || !ls.aggregate.Hydrated() || len(ls.aggregate.TaskOrder()) == 0 {
 		return false
 	}
-	for _, tn := range ls.state.TaskOrder {
-		t := ls.state.Tasks[tn]
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
 		if t == nil {
 			continue
 		}
@@ -344,10 +338,10 @@ func allTasksTerminalWithSurgeryLocked(ls *liveSwarm) bool {
 }
 
 func (ls *liveSwarm) appendSwarmCompleteWakeIfDoneLocked(wakes []wakeRequest, latestTask string) []wakeRequest {
-	if !ls.state.AutoSettle || !allTasksTerminalWithSurgeryLocked(ls) || ls.hasOpenAccordsLocked() {
+	if !ls.aggregate.AutoSettle() || !allTasksTerminalWithSurgeryLocked(ls) || ls.hasOpenAccordsLocked() {
 		return wakes
 	}
-	coordMem := ls.state.Members[RoleCoordinator]
+	coordMem := ls.aggregate.Member(RoleCoordinator)
 	if coordMem == nil || coordMem.State == MemberStateKilled || coordMem.ConversationID == "" {
 		return wakes
 	}
@@ -356,13 +350,13 @@ func (ls *liveSwarm) appendSwarmCompleteWakeIfDoneLocked(wakes []wakeRequest, la
 			return wakes
 		}
 	}
-	stats := ComputeEffectiveTaskStats(ls.state)
+	stats := ls.aggregate.EffectiveTaskStats()
 	return append(wakes, wakeRequest{
-		swarmID:      ls.state.SwarmID,
+		swarmID:      ls.aggregate.SwarmID(),
 		memberName:   RoleCoordinator,
 		convID:       coordMem.ConversationID,
 		modelEnum:    coordMem.ModelEnum,
-		seq:          ls.state.BoardSeq,
+		seq:          ls.aggregate.BoardSeq(),
 		reason:       fmt.Sprintf("all %d tasks terminal (%d/%d accepted, %d skipped)", stats.TotalTasks, stats.Accepted, stats.EffectiveTotal, stats.Skipped),
 		actionPrompt: fmt.Sprintf("- SWARM COMPLETE: all %d tasks are now terminal (%d/%d accepted, %d omitted/skipped; latest: %q). Inspect outputs and close via `nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`.", stats.TotalTasks, stats.Accepted, stats.EffectiveTotal, stats.Skipped, latestTask),
 		urgent:       true,
@@ -408,7 +402,7 @@ func normalizePendingDepsForSwarm(ls *liveSwarm, ownerName string, rawDeps []Pen
 		if upName == ownerName {
 			return nil, fmt.Errorf("task %q cannot depend on itself (dependency cycle)", ownerName)
 		}
-		existingUp, inExisting := ls.state.Tasks[upName]
+		existingUp, inExisting := ls.aggregate.LookupTask(upName)
 		batchIO, inBatch := batchOutputs[upName]
 		if !inExisting && !inBatch {
 			return nil, fmt.Errorf("task %q depends_on references unknown task %q", ownerName, d.TaskName)
@@ -515,76 +509,15 @@ func checkDependencyGraphAcyclic(tasks map[string]*TaskRecord, overrideDeps map[
 }
 
 func (ls *liveSwarm) resolveDepsWithOnSkipLocked(rec *TaskRecord) (pinned []nex.TaskDependency, ready bool, hardDeadBy string, softSkipped bool, err error) {
-	if rec == nil || len(rec.PendingDeps) == 0 {
-		return nil, true, "", false, nil
-	}
-	pinned = make([]nex.TaskDependency, 0, len(rec.PendingDeps))
-	allReady := true
-	for _, dep := range rec.PendingDeps {
-		up, ok := ls.state.Tasks[dep.TaskName]
-		if !ok || up == nil {
-			allReady = false
-			if hardDeadBy == "" {
-				hardDeadBy = dep.TaskName
-			}
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(dep.OnSkip), "continue") && IsTaskOmittedFromActiveTotal(up.Status) {
-			softSkipped = true
-			continue
-		}
-		if up.Result != nil && up.Outcome == dep.Outcome {
-			var digest string
-			slot := dep.Slot
-			for _, art := range up.Result.Artifacts {
-				if art.Slot == slot {
-					digest = art.Digest
-					break
-				}
-			}
-			if digest == "" && len(up.Result.Artifacts) > 0 {
-				slot = up.Result.Artifacts[0].Slot
-				digest = up.Result.Artifacts[0].Digest
-			}
-			if digest == "" {
-				return nil, false, "", softSkipped, fmt.Errorf("upstream task %q has no finalized artifact for slot %q (needed by %q)", dep.TaskName, dep.Slot, rec.Name)
-			}
-			pinned = append(pinned, nex.TaskDependency{
-				Input:      dep.Input,
-				TaskID:     up.TaskID,
-				ProtocolID: up.ProtocolID,
-				Head:       up.Result.Head,
-				Slot:       slot,
-				Digest:     digest,
-				Outcome:    up.Outcome,
-			})
-			continue
-		}
-		allReady = false
-		if hardDeadBy == "" {
-			switch up.Status {
-			case TaskStatusSkipped, TaskStatusCancelled, TaskStatusSuperseded, TaskStatusBypassed, TaskStatusRejected:
-				hardDeadBy = up.Name
-			case TaskStatusIncomplete:
-				if string(dep.Outcome) != TaskStatusIncomplete {
-					hardDeadBy = up.Name
-				}
-			}
-		}
-	}
-	if !allReady {
-		return nil, false, hardDeadBy, softSkipped, nil
-	}
-	return pinned, true, "", softSkipped, nil
+	return ls.aggregate.ResolveSurgeryDependencies(rec)
 }
 
 // surgeryTx snapshots in-memory liveSwarm state before fallible DAG surgery steps
 // so any error rolls back un-committed task/member/dirtySet/plan metadata cleanly.
 type surgeryTx struct {
 	ls         *liveSwarm
-	tasks      map[string]*TaskRecord
-	taskOrder  []string
-	memberSubs map[string][]string
+	tasks      *lifecycle.SurgeryCheckpoint
+	memberSubs map[string]surgeryMemberSubscriptions
 	height     uint64
 	planHead   string
 	updatedAt  time.Time
@@ -618,35 +551,70 @@ func cloneDirtySetSnapshot(d SwarmDirtySet) SwarmDirtySet {
 	}
 }
 
+// ensureSurgeryTasksAvailableLocked rejects overlap with a commitment that has
+// released ls.mu for external I/O. Surgery keeps ls.mu through signing, plan
+// writes and state installation, so this check and the affected-set calculation
+// are atomic; no second reservation registry or cancellation precedence is used.
+// The downstream closure protects TaskID re-anchoring. Skip/cancel also sweep
+// readiness/bypass candidates outside that closure, which must be checked before
+// the first receipt is signed or any task is mutated.
+func (ls *liveSwarm) ensureSurgeryTasksAvailableLocked(taskName string, sweep bool) error {
+	targets := map[string]bool{taskName: true}
+	if sweep {
+		for name, task := range ls.aggregate.Tasks() {
+			if task != nil && (task.Status == TaskStatusWaitingDeps || task.Status == TaskStatusWaitingGate || task.Status == TaskStatusBlocked) {
+				targets[name] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for name, task := range ls.aggregate.Tasks() {
+			if task == nil || targets[name] || IsTaskTerminalStatus(task.Status) {
+				continue
+			}
+			for _, dep := range task.PendingDeps {
+				if targets[dep.TaskName] {
+					targets[name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
+		if ls.aggregate.TaskOperationToken(name) != 0 {
+			return fmt.Errorf("task %q has another operation already in progress", name)
+		}
+	}
+	return nil
+}
+
 func (ls *liveSwarm) beginSurgeryTxLocked() *surgeryTx {
 	tx := &surgeryTx{
 		ls:         ls,
-		tasks:      make(map[string]*TaskRecord, len(ls.state.Tasks)),
-		taskOrder:  slices.Clone(ls.state.TaskOrder),
-		memberSubs: make(map[string][]string, len(ls.state.Members)),
-		height:     ls.state.Height,
-		planHead:   ls.state.NexumPlanHead,
-		updatedAt:  ls.state.UpdatedAt,
-		archived:   ls.state.Archived,
-		paused:     ls.state.Paused,
+		tasks:      ls.aggregate.BeginSurgery(),
+		memberSubs: make(map[string]surgeryMemberSubscriptions, ls.aggregate.MemberCount()),
+		height:     ls.aggregate.Height(),
+		planHead:   ls.aggregate.NexumPlanHead(),
+		updatedAt:  ls.aggregate.UpdatedAt(),
+		archived:   ls.aggregate.Archived(),
+		paused:     ls.aggregate.Paused(),
 		dirtySet:   cloneDirtySetSnapshot(ls.dirtySet),
 	}
-	for name, rec := range ls.state.Tasks {
-		tx.tasks[name] = cloneTaskForSurgery(rec)
-	}
-	for name, mem := range ls.state.Members {
+	for name, mem := range ls.aggregate.Members() {
 		if mem != nil {
-			tx.memberSubs[name] = slices.Clone(mem.Subscriptions)
+			tx.memberSubs[name] = surgeryMemberSubscriptions{lifecycle.ObserveEnrollment(mem), slices.Clone(mem.Subscriptions)}
 		}
 	}
 	return tx
 }
 
-// rollbackLocked restores ls.state to the pre-surgery snapshot. Any tasks in
+// rollbackLocked restores the aggregate to the pre-surgery snapshot. Any tasks in
 // keepCommitted (those already anchored into GoalStore by an earlier PlanRevision
-// chunk) preserve their committed TaskSpec metadata so ls.state stays aligned with GoalStore.
+// chunk) preserve their committed TaskSpec metadata so the aggregate stays aligned with GoalStore.
 func (tx *surgeryTx) rollbackLocked(keepCommitted []*TaskRecord) {
-	if tx == nil || tx.ls == nil || tx.ls.state == nil {
+	if tx == nil || tx.ls == nil || !tx.ls.aggregate.Hydrated() {
 		return
 	}
 	ls := tx.ls
@@ -657,88 +625,46 @@ func (tx *surgeryTx) rollbackLocked(keepCommitted []*TaskRecord) {
 		}
 	}
 
-	restoredTasks := make(map[string]*TaskRecord, len(tx.tasks)+len(committedMap))
-	for name, snapRec := range tx.tasks {
-		if com, ok := committedMap[name]; ok {
-			restoredTasks[name] = com
-		} else {
-			restoredTasks[name] = snapRec
-		}
+	names := slices.Collect(maps.Keys(committedMap))
+	if err := ls.aggregate.RollbackSurgery(tx.tasks, names); err != nil {
+		return
 	}
-	for name, com := range committedMap {
-		if _, existed := restoredTasks[name]; !existed {
-			restoredTasks[name] = com
-		}
-	}
-	ls.state.Tasks = restoredTasks
-
 	if len(committedMap) == 0 {
-		ls.state.TaskOrder = tx.taskOrder
-		ls.state.Height = tx.height
-		ls.state.NexumPlanHead = tx.planHead
+		ls.aggregate.RestorePlanPosition(tx.height, tx.planHead)
 		ls.dirtySet = cloneDirtySetSnapshot(tx.dirtySet)
 	} else {
-		newOrder := slices.Clone(tx.taskOrder)
-		for _, tn := range ls.state.TaskOrder {
-			if _, ok := committedMap[tn]; ok && !slices.Contains(newOrder, tn) {
-				newOrder = append(newOrder, tn)
-			}
-		}
-		ls.state.TaskOrder = newOrder
-		// Keep GoalStore-committed PlanHead, Height, and dirty markers aligned with GoalStore.
 		ls.dirtySet.MarkMeta()
 		for tn := range committedMap {
 			ls.dirtySet.MarkTask(tn)
 		}
 	}
 
-	for name, subs := range tx.memberSubs {
-		if mem := ls.state.Members[name]; mem != nil {
-			mem.Subscriptions = subs
-		}
+	for _, prior := range tx.memberSubs {
+		_, _ = ls.aggregate.ReplaceMemberSubscriptions(prior.expected, prior.subscriptions)
 	}
-	ls.state.UpdatedAt = tx.updatedAt
-	ls.state.Archived = tx.archived
-	ls.state.Paused = tx.paused
+	ls.aggregate.Touch(tx.updatedAt)
+	ls.aggregate.SetArchived(tx.archived)
+	ls.aggregate.SetPaused(tx.paused)
 }
 
-func (ls *liveSwarm) applyTaskReadyTransitionLocked(rec *TaskRecord, pinned []nex.TaskDependency, depsReady bool, now time.Time, syncPath bool) {
-	if rec == nil || rec.Status == TaskStatusWaitingHold || IsTaskTerminalStatus(rec.Status) {
+func (m *Manager) applyTaskReadyTransitionLocked(ls *liveSwarm, rec *TaskRecord, pinned []nex.TaskDependency, depsReady bool, now time.Time, syncPath bool) {
+	gatesReady, mismatch := ls.evaluateGateDepsLocked(rec)
+	next, changed, err := ls.aggregate.RefreshSurgeryReadiness(rec.Name, lifecycle.VersionOf(rec), pinned, depsReady, gatesReady, mismatch, now)
+	if err != nil || !changed {
 		return
 	}
-	if !depsReady {
-		rec.PinnedDeps = nil
-		setTaskStatusLocked(rec, TaskStatusWaitingDeps, now)
-		if syncPath && ls.mgr != nil && ls.mgr.pathIndex != nil {
-			ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, rec.Name)
-		}
-		return
-	}
-	rec.PinnedDeps = pinned
-	if len(rec.GateDeps) == 0 {
-		setTaskStatusLocked(rec, TaskStatusUnclaimed, now)
-	} else {
-		gReady, gMismatch := ls.evaluateGateDepsLocked(rec)
-		switch {
-		case gReady:
-			setTaskStatusLocked(rec, TaskStatusUnclaimed, now)
-		case gMismatch:
-			setTaskStatusLocked(rec, TaskStatusBlocked, now)
-		default:
-			setTaskStatusLocked(rec, TaskStatusWaitingGate, now)
-		}
-	}
-	if syncPath && ls.mgr != nil && ls.mgr.pathIndex != nil {
-		if ls.state.AutoDispatch && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
-			ls.mgr.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(rec, ""))
+	*rec = *next
+	if syncPath && m != nil && m.pathIndex != nil {
+		if ls.aggregate.AutoDispatch() && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
+			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
 		} else if rec.Status != TaskStatusUnclaimed {
-			ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, rec.Name)
+			m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), rec.Name)
 		}
 	}
 }
 
-func (ls *liveSwarm) commitSurgeryPathIndexLocked(releaseNames []string, syncTasks []*TaskRecord) []string {
-	if ls == nil || ls.mgr == nil || ls.mgr.pathIndex == nil {
+func (m *Manager) commitSurgeryPathIndexLocked(ls *liveSwarm, releaseNames []string, syncTasks []*TaskRecord) []string {
+	if ls == nil || m == nil || m.pathIndex == nil {
 		return nil
 	}
 	var affected []string
@@ -748,7 +674,7 @@ func (ls *liveSwarm) commitSurgeryPathIndexLocked(releaseNames []string, syncTas
 			continue
 		}
 		releasedSet[tn] = true
-		sws := ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, tn)
+		sws := m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), tn)
 		for _, sid := range sws {
 			if !slices.Contains(affected, sid) {
 				affected = append(affected, sid)
@@ -761,10 +687,10 @@ func (ls *liveSwarm) commitSurgeryPathIndexLocked(releaseNames []string, syncTas
 			continue
 		}
 		seenSync[rec.Name] = true
-		if ls.state.AutoDispatch && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
-			ls.mgr.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(rec, ""))
-		} else if rec.Status != TaskStatusUnclaimed || ls.state.AutoDispatch && rec.Status == TaskStatusWaitingHold {
-			sws := ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, rec.Name)
+		if ls.aggregate.AutoDispatch() && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
+			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
+		} else if rec.Status != TaskStatusUnclaimed || ls.aggregate.AutoDispatch() && rec.Status == TaskStatusWaitingHold {
+			sws := m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), rec.Name)
 			for _, sid := range sws {
 				if !slices.Contains(affected, sid) {
 					affected = append(affected, sid)
@@ -773,7 +699,7 @@ func (ls *liveSwarm) commitSurgeryPathIndexLocked(releaseNames []string, syncTas
 		}
 	}
 	if len(affected) > 0 {
-		ls.mgr.notifyWorkspaceLeaseChanged(ls.state.SwarmID, ls.state.WorkspaceURIs)
+		m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 	}
 	return affected
 }
@@ -799,16 +725,18 @@ func taskSpecHasDepID(ts nex.TaskSpec, depTaskID string) bool {
 // registered non-terminal tasks whose PendingDeps reference a task in the set.
 func collectDownstreamReanchorSetLocked(ls *liveSwarm, initialTargets []*TaskRecord) []*TaskRecord {
 	targetSet := make(map[string]bool, len(initialTargets))
+	initialByName := make(map[string]*TaskRecord, len(initialTargets))
 	for _, r := range initialTargets {
 		if r != nil {
 			targetSet[r.Name] = true
+			initialByName[r.Name] = r
 		}
 	}
 	changed := true
 	for changed {
 		changed = false
-		for _, tn := range ls.state.TaskOrder {
-			other := ls.state.Tasks[tn]
+		for _, tn := range ls.aggregate.TaskOrder() {
+			other := ls.aggregate.Task(tn)
 			if other == nil || targetSet[other.Name] || !other.PlanRegistered || other.Lease != nil || IsTaskTerminalStatus(other.Status) {
 				continue
 			}
@@ -822,13 +750,19 @@ func collectDownstreamReanchorSetLocked(ls *liveSwarm, initialTargets []*TaskRec
 		}
 	}
 	var out []*TaskRecord
-	for _, tn := range ls.state.TaskOrder {
-		if r := ls.state.Tasks[tn]; r != nil && targetSet[r.Name] {
+	for _, tn := range ls.aggregate.TaskOrder() {
+		if r := ls.aggregate.Task(tn); r != nil && targetSet[r.Name] {
+			if initial := initialByName[r.Name]; initial != nil {
+				r = initial
+			}
 			out = append(out, r)
 		}
 	}
-	for name, r := range ls.state.Tasks {
-		if r != nil && targetSet[name] && !slices.Contains(ls.state.TaskOrder, name) {
+	for name, r := range ls.aggregate.Tasks() {
+		if r != nil && targetSet[name] && !slices.Contains(ls.aggregate.TaskOrder(), name) {
+			if initial := initialByName[r.Name]; initial != nil {
+				r = initial
+			}
 			out = append(out, r)
 		}
 	}
@@ -838,10 +772,16 @@ func collectDownstreamReanchorSetLocked(ls *liveSwarm, initialTargets []*TaskRec
 // applySurgeryPlanRevisionsLocked registers new tasks and/or re-anchors modified
 // PlanRegistered tasks in GoalStore in topological order (<=256 tasks per PlanRevision)
 // so GoalPlanVerified stays true across SplitTask, RewireTask, UpdateTask, and soft-skip unlocks.
-func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, reanchorNames map[string]bool, reqTag string) ([]*TaskRecord, error) {
+func (m *Manager) applySurgeryPlanRevisionsLocked(ls *liveSwarm, candidates []*TaskRecord, reanchorNames map[string]bool, reqTag string) ([]*TaskRecord, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	for _, candidate := range candidates {
+		if candidate != nil && ls.aggregate.TaskOperationToken(candidate.Name) != 0 {
+			return nil, fmt.Errorf("task %q has another operation already in progress", candidate.Name)
+		}
+	}
+
 	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
 	if err != nil || !ok {
 		return nil, fmt.Errorf("missing coordinator identity: %w", err)
@@ -917,7 +857,7 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 		if needsPlanned {
 			canPlan := true
 			for _, dep := range rec.PendingDeps {
-				up, exists := ls.state.Tasks[dep.TaskName]
+				up, exists := ls.aggregate.LookupTask(dep.TaskName)
 				if !exists || up == nil {
 					canPlan = false
 					break
@@ -973,7 +913,7 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 			nonce = sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, newRev))
 		}
 		taskSpec := nex.TaskSpec{
-			GoalID:              ls.state.NexumGoalID,
+			GoalID:              ls.aggregate.NexumGoalID(),
 			Nonce:               nonce,
 			Purpose:             truncateText(rec.Purpose, 240),
 			Scope:               rec.Scope,
@@ -1001,7 +941,7 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 		return nil, nil
 	}
 
-	stores, _, releaseStores, sErr := ls.mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, sErr := ls.residency.Acquire()
 	if sErr != nil {
 		return nil, fmt.Errorf("acquire swarm stores for DAG surgery plan revision: %w", sErr)
 	}
@@ -1015,11 +955,11 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 		for i, item := range chunk {
 			specs[i] = item.spec
 		}
-		nextHeight := ls.state.Height + 1
-		reqID := sanitizeName(fmt.Sprintf("%s-%s-h%d-b%d", nonEmpty(reqTag, "surgery"), chunk[0].rec.Name, nextHeight, ls.state.BoardSeq+1))
+		nextHeight := ls.aggregate.Height() + 1
+		reqID := sanitizeName(fmt.Sprintf("%s-%s-h%d-b%d", nonEmpty(reqTag, "surgery"), chunk[0].rec.Name, nextHeight, ls.aggregate.BoardSeq()+1))
 		rev := nex.PlanRevision{
-			GoalID:    ls.state.NexumGoalID,
-			Head:      ls.state.NexumPlanHead,
+			GoalID:    ls.aggregate.NexumGoalID(),
+			Head:      ls.aggregate.NexumPlanHead(),
 			Planner:   coordPub.ID(),
 			RequestID: reqID,
 			Tasks:     specs,
@@ -1028,20 +968,21 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 		if aErr != nil {
 			return applied, fmt.Errorf("nexum GoalStore.Apply(%s): %w", reqID, aErr)
 		}
-		// GoalStore accepted rev -> immediately keep ls.state PlanHead, Height & chunk TaskIDs in lockstep!
-		ls.state.Height = nextHeight
-		ls.state.NexumPlanHead = newHead
+		// Record the committed revision and task IDs before attempting the next chunk.
+		ls.aggregate.AdvanceCommitmentHeight(nextHeight)
+		ls.aggregate.InstallPlanHead(newHead)
 		now := time.Now().UTC()
 		for _, item := range chunk {
 			rec := item.rec
-			if item.priorTaskID != "" && !slices.Contains(rec.PriorTaskIDs, item.priorTaskID) {
-				rec.PriorTaskIDs = append(rec.PriorTaskIDs, item.priorTaskID)
+			gatesReady, mismatch := ls.evaluateGateDepsLocked(rec)
+			next, err := ls.aggregate.ReanchorSurgeryTask(lifecycle.TaskPlanRegistration{
+				Name: rec.Name, Expected: lifecycle.VersionOf(rec), TaskID: item.spec.ID(),
+				Pinned: item.pinned, Planned: item.planned, GatesReady: gatesReady, GateMismatch: mismatch, Now: now,
+			}, item.priorTaskID, item.newSpecRevision)
+			if err != nil {
+				return applied, err
 			}
-			rec.SpecRevision = item.newSpecRevision
-			rec.TaskID = item.spec.ID()
-			rec.PlanRegistered = true
-			ls.applyTaskReadyTransitionLocked(rec, item.pinned, !item.planned, now, false)
-			rec.UpdatedAt = now
+			*rec = *next
 			ls.dirtySet.MarkTask(rec.Name)
 			applied = append(applied, rec)
 		}
@@ -1058,16 +999,16 @@ func (ls *liveSwarm) applySurgeryPlanRevisionsLocked(candidates []*TaskRecord, r
 // whose hard upstream dep (on_skip != "continue") reached a dead/failed/skipped state
 // or whose Accord gate resolved to a losing option/phase into terminal TaskStatusBypassed
 // with a signed TaskLifecycleReceipt.
-func (ls *liveSwarm) autoBypassDeadBranchesLocked(actor, reason string, now time.Time) []string {
-	byp, err := ls.autoBypassDeadBranchesErrLocked(actor, reason, now, true)
+func (m *Manager) autoBypassDeadBranchesLocked(ls *liveSwarm, actor, reason string, now time.Time) []string {
+	byp, err := m.autoBypassDeadBranchesErrLocked(ls, actor, reason, now, true)
 	if err != nil {
 		return nil
 	}
 	return byp
 }
 
-func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now time.Time, syncSideEffects bool) ([]string, error) {
-	if ls == nil || ls.state == nil {
+func (m *Manager) autoBypassDeadBranchesErrLocked(ls *liveSwarm, actor, reason string, now time.Time, syncSideEffects bool) ([]string, error) {
+	if ls == nil || !ls.aggregate.Hydrated() {
 		return nil, nil
 	}
 	ts := now.UTC()
@@ -1083,18 +1024,13 @@ func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now t
 	}
 	// Work across iterative fixpoint passes using temporary statuses backed by rollback
 	// snapshots so any signing error fails closed with zero partial mutations.
-	snapTasks := make(map[string]*TaskRecord, len(ls.state.Tasks))
-	for _, tn := range ls.state.TaskOrder {
-		if t := ls.state.Tasks[tn]; t != nil {
-			snapTasks[tn] = cloneTaskForSurgery(t)
-		}
-	}
+	checkpoint := ls.aggregate.BeginSurgery()
 	var staged []stagedBypass
-	for pass := 0; pass < len(ls.state.TaskOrder)+1; pass++ {
+	for pass := 0; pass < len(ls.aggregate.TaskOrder())+1; pass++ {
 		changed := false
-		for _, tn := range ls.state.TaskOrder {
-			t := ls.state.Tasks[tn]
-			if t == nil {
+		for _, tn := range ls.aggregate.TaskOrder() {
+			t := ls.aggregate.Task(tn)
+			if t == nil || ls.aggregate.TaskOperationToken(tn) != 0 {
 				continue
 			}
 			isBlockedGate := t.Status == TaskStatusBlocked && len(t.GateDeps) > 0
@@ -1113,7 +1049,7 @@ func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now t
 				if _, mismatch := ls.evaluateGateDepsLocked(t); mismatch {
 					for _, gd := range t.GateDeps {
 						gid := sanitizeName(gd.GateID)
-						ac := ls.state.Accords[gid]
+						ac := ls.aggregate.Accords().Record(gid)
 						if ac == nil || ac.Phase == nex.AccordPhaseOpen {
 							continue
 						}
@@ -1147,22 +1083,16 @@ func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now t
 				nil, byTask, byGate, ts,
 			)
 			if rErr != nil {
-				for name, orig := range snapTasks {
-					ls.state.Tasks[name] = orig
-				}
+				_ = ls.aggregate.RollbackSurgery(checkpoint, nil)
 				return nil, rErr
 			}
 
-			t.BypassedByTask = byTask
-			t.BypassedByGate = byGate
-			t.PendingReclaim = nil
-			t.HoldReason = ""
-			t.PreHoldStatus = ""
-			setTaskStatusLocked(t, TaskStatusBypassed, ts)
-			t.ResolutionOutcome = TaskStatusBypassed
-			t.ResolutionReason = bypReason
-			t.UpdatedAt = ts
-			t.LifecycleReceipt = receipt
+			next, err := ls.aggregate.CompleteSurgeryTask(t.Name, lifecycle.VersionOf(t), receipt)
+			if err != nil {
+				_ = ls.aggregate.RollbackSurgery(checkpoint, nil)
+				return nil, err
+			}
+			*t = *next
 			staged = append(staged, stagedBypass{
 				rec: t, byTask: byTask, byGate: byGate, reason: bypReason, receipt: receipt,
 			})
@@ -1177,8 +1107,8 @@ func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now t
 		bypassed = append(bypassed, st.rec.Name)
 		ls.dirtySet.MarkTask(st.rec.Name)
 		if syncSideEffects {
-			if ls.mgr != nil && ls.mgr.pathIndex != nil {
-				ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, st.rec.Name)
+			if m != nil && m.pathIndex != nil {
+				m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), st.rec.Name)
 			}
 			ls.pruneTaskSubscriptionsLocked(st.rec.Name)
 		}
@@ -1189,8 +1119,8 @@ func (ls *liveSwarm) autoBypassDeadBranchesErrLocked(actor, reason string, now t
 // unlockSurgeryDownstreamLocked re-evaluates waiting_deps tasks when an upstream
 // task is skipped/superseded/cancelled, unlocking on_skip="continue" tasks cleanly
 // and re-anchoring their GoalStore TaskSpecs without the skipped edge when needed.
-func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool) (unlocked []string, syncTasks []*TaskRecord, committed []*TaskRecord, err error) {
-	if ls == nil || ls.state == nil {
+func (m *Manager) unlockSurgeryDownstreamLocked(ls *liveSwarm, now time.Time, syncPath bool) (unlocked []string, syncTasks []*TaskRecord, committed []*TaskRecord, err error) {
+	if ls == nil || !ls.aggregate.Hydrated() {
 		return nil, nil, nil, nil
 	}
 	var needReanchor []*TaskRecord
@@ -1201,9 +1131,9 @@ func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool)
 	}
 	var directReady []pendingDirectReady
 
-	for _, tn := range ls.state.TaskOrder {
-		other := ls.state.Tasks[tn]
-		if other == nil || other.Status != TaskStatusWaitingDeps || other.Lease != nil {
+	for _, tn := range ls.aggregate.TaskOrder() {
+		other := ls.aggregate.Task(tn)
+		if other == nil || ls.aggregate.TaskOperationToken(tn) != 0 || other.Status != TaskStatusWaitingDeps || other.Lease != nil {
 			continue
 		}
 		pinned, depsReady, _, softSkipped, pinErr := ls.resolveDepsWithOnSkipLocked(other)
@@ -1215,19 +1145,19 @@ func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool)
 			continue
 		}
 		reanchored := false
-		if softSkipped && ls.mgr != nil {
-			stores, _, releaseStores, sErr := ls.mgr.acquireSwarmStores(ls)
+		if softSkipped && m != nil {
+			stores, _, releaseStores, sErr := ls.residency.Acquire()
 			if sErr != nil {
 				return unlocked, syncTasks, committed, fmt.Errorf("acquire swarm stores for soft-skip check: %w", sErr)
 			}
-			ts, tErr := stores.Goals.Task(ls.state.NexumGoalID, other.TaskID)
+			ts, tErr := stores.Goals.Task(ls.aggregate.NexumGoalID(), other.TaskID)
 			releaseStores()
 			if tErr != nil {
 				return unlocked, syncTasks, committed, fmt.Errorf("load GoalStore TaskSpec %q for soft-skip re-anchor: %w", other.Name, tErr)
 			}
 			for _, dep := range other.PendingDeps {
 				if strings.EqualFold(strings.TrimSpace(dep.OnSkip), "continue") {
-					if up := ls.state.Tasks[dep.TaskName]; up != nil && IsTaskOmittedFromActiveTotal(up.Status) && taskSpecHasDepID(ts, up.TaskID) {
+					if up := ls.aggregate.Task(dep.TaskName); up != nil && IsTaskOmittedFromActiveTotal(up.Status) && taskSpecHasDepID(ts, up.TaskID) {
 						reanchored = true
 						break
 					}
@@ -1248,7 +1178,7 @@ func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool)
 		for _, r := range expanded {
 			reanchorSet[r.Name] = true
 		}
-		applied, aErr := ls.applySurgeryPlanRevisionsLocked(expanded, reanchorSet, "soft-skip")
+		applied, aErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "soft-skip")
 		committed = append(committed, applied...)
 		if aErr != nil {
 			return unlocked, syncTasks, committed, aErr
@@ -1256,7 +1186,7 @@ func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool)
 		syncTasks = append(syncTasks, applied...)
 	}
 	if len(legacyCandidates) > 0 {
-		reg, regErr := ls.tryRegisterTasksInPlanLocked(legacyCandidates)
+		reg, regErr := m.tryRegisterTasksInPlanLocked(ls, legacyCandidates)
 		committed = append(committed, reg...)
 		if regErr != nil {
 			return unlocked, syncTasks, committed, regErr
@@ -1267,8 +1197,7 @@ func (ls *liveSwarm) unlockSurgeryDownstreamLocked(now time.Time, syncPath bool)
 		}
 	}
 	for _, dr := range directReady {
-		ls.applyTaskReadyTransitionLocked(dr.rec, dr.pinned, true, now, syncPath)
-		dr.rec.UpdatedAt = now
+		m.applyTaskReadyTransitionLocked(ls, dr.rec, dr.pinned, true, now, syncPath)
 		ls.dirtySet.MarkTask(dr.rec.Name)
 		syncTasks = append(syncTasks, dr.rec)
 	}
@@ -1296,8 +1225,8 @@ func (m *Manager) skipOrSupersedeTask(req SkipTaskRequest, requireSupersededBy b
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	cp, wakes, affectedSwarms, err := ls.skipTaskLocked(caller, req, requireSupersededBy, false)
-	shouldPostDispatch := err == nil && ls.state.AutoDispatch
+	cp, wakes, affectedSwarms, err := m.skipTaskLocked(ls, caller, req, requireSupersededBy, false)
+	shouldPostDispatch := err == nil && ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -1317,17 +1246,21 @@ func (m *Manager) skipOrSupersedeTask(req SkipTaskRequest, requireSupersededBy b
 	return cp, nil
 }
 
-func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireSupersededBy, deferPersist bool) (cp *TaskRecord, wakes []wakeRequest, affectedSwarms []string, err error) {
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+func (m *Manager) skipTaskLocked(ls *liveSwarm, caller string, req SkipTaskRequest, requireSupersededBy, deferPersist bool) (cp *TaskRecord, wakes []wakeRequest, affectedSwarms []string, err error) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		return nil, nil, nil, fmt.Errorf("only coordinator or planner may skip/supersede tasks (caller=@%s)", caller)
 	}
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		return nil, nil, nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
 	if !isSurgeryEditableStatus(rec.Status) || rec.Lease != nil {
 		return nil, nil, nil, fmt.Errorf("cannot skip task %q in status %q (must be unclaimed, waiting_*, or waiting_hold without active lease)", taskName, rec.Status)
+	}
+
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, true); err != nil {
+		return nil, nil, nil, err
 	}
 
 	var sup []string
@@ -1339,8 +1272,8 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 		if tn == taskName {
 			return nil, nil, nil, fmt.Errorf("task %q cannot supersede itself", taskName)
 		}
-		if _, exists := ls.state.Tasks[tn]; !exists {
-			return nil, nil, nil, fmt.Errorf("superseded_by target %q not found in swarm %s", raw, ls.state.SwarmID)
+		if _, exists := ls.aggregate.LookupTask(tn); !exists {
+			return nil, nil, nil, fmt.Errorf("superseded_by target %q not found in swarm %s", raw, ls.aggregate.SwarmID())
 		}
 		if !slices.Contains(sup, tn) {
 			sup = append(sup, tn)
@@ -1373,17 +1306,14 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 	}
 
 	tx := ls.beginSurgeryTxLocked()
-	rec.SupersededBy = sup
-	rec.PendingReclaim = nil
-	rec.HoldReason = ""
-	rec.PreHoldStatus = ""
-	setTaskStatusLocked(rec, toStatus, now)
-	rec.ResolutionOutcome = toStatus
-	rec.ResolutionReason = reason
-	rec.UpdatedAt = now
-	rec.LifecycleReceipt = receipt
+	next, err := ls.aggregate.CompleteSurgeryTask(rec.Name, lifecycle.VersionOf(rec), receipt)
+	if err != nil {
+		tx.rollbackLocked(nil)
+		return nil, nil, nil, err
+	}
+	*rec = *next
 
-	unlocked, syncTasks, committed, uErr := ls.unlockSurgeryDownstreamLocked(now, false)
+	unlocked, syncTasks, committed, uErr := m.unlockSurgeryDownstreamLocked(ls, now, false)
 	if uErr != nil {
 		tx.rollbackLocked(committed)
 		return nil, nil, nil, uErr
@@ -1391,7 +1321,7 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 	var bypassed []string
 	if req.Cascade {
 		var bErr error
-		bypassed, bErr = ls.autoBypassDeadBranchesErrLocked(caller, reason, now, false)
+		bypassed, bErr = m.autoBypassDeadBranchesErrLocked(ls, caller, reason, now, false)
 		if bErr != nil {
 			tx.rollbackLocked(committed)
 			return nil, nil, nil, bErr
@@ -1421,7 +1351,7 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 	if len(bypassed) > 0 {
 		meta["bypassed"] = strings.Join(bypassed, ",")
 	}
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:        BoardKindCommitment,
 		Action:      action,
 		Author:      caller,
@@ -1434,7 +1364,7 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 
 	ls.dirtySet.MarkTask(taskName)
 	ls.dirtySet.MarkMeta()
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	if !deferPersist {
 		if fErr := ls.flushDirtyLocked(); fErr != nil {
@@ -1446,9 +1376,9 @@ func (ls *liveSwarm) skipTaskLocked(caller string, req SkipTaskRequest, requireS
 	releaseNames := make([]string, 0, 1+len(bypassed))
 	releaseNames = append(releaseNames, taskName)
 	releaseNames = append(releaseNames, bypassed...)
-	affectedSwarms = ls.commitSurgeryPathIndexLocked(releaseNames, syncTasks)
+	affectedSwarms = m.commitSurgeryPathIndexLocked(ls, releaseNames, syncTasks)
 
-	wakes = append(wakes, ls.drainWaitingPathsLocked(deferPersist)...)
+	wakes = append(wakes, m.drainWaitingPathsLocked(ls, deferPersist)...)
 	wakes = ls.appendSwarmCompleteWakeIfDoneLocked(wakes, taskName)
 	return cloneTaskForSurgery(rec), wakes, affectedSwarms, nil
 }
@@ -1464,8 +1394,8 @@ func (m *Manager) CancelTask(req CancelTaskRequest) (*TaskRecord, error) {
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	cp, wakes, affectedSwarms, cancelRemoteReq, staleCancelSeq, staleMembers, err := ls.cancelTaskLocked(caller, req, false)
-	shouldPostDispatch := err == nil && ls.state.AutoDispatch
+	cp, wakes, affectedSwarms, cancelRemoteReq, staleCancelSeq, staleMembers, err := m.cancelTaskLocked(ls, caller, req, false)
+	shouldPostDispatch := err == nil && ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -1494,7 +1424,7 @@ func (m *Manager) CancelTask(req CancelTaskRequest) (*TaskRecord, error) {
 	return cp, nil
 }
 
-func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, deferPersist bool) (
+func (m *Manager) cancelTaskLocked(ls *liveSwarm, caller string, req CancelTaskRequest, deferPersist bool) (
 	cp *TaskRecord,
 	wakes []wakeRequest,
 	affectedSwarms []string,
@@ -1503,16 +1433,20 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	staleMembers []string,
 	err error,
 ) {
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		return nil, nil, nil, nil, 0, nil, fmt.Errorf("only coordinator or planner may cancel tasks (caller=@%s)", caller)
 	}
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		return nil, nil, nil, nil, 0, nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
 	if IsTaskTerminalStatus(rec.Status) {
 		return nil, nil, nil, nil, 0, nil, fmt.Errorf("task %q is already terminal (%s)", taskName, rec.Status)
+	}
+
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, true); err != nil {
+		return nil, nil, nil, nil, 0, nil, err
 	}
 
 	now := time.Now().UTC()
@@ -1528,17 +1462,14 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	}
 
 	tx := ls.beginSurgeryTxLocked()
-	rec.Lease = nil
-	rec.PendingReclaim = nil
-	rec.HoldReason = ""
-	rec.PreHoldStatus = ""
-	setTaskStatusLocked(rec, TaskStatusCancelled, now)
-	rec.ResolutionOutcome = TaskStatusCancelled
-	rec.ResolutionReason = reason
-	rec.UpdatedAt = now
-	rec.LifecycleReceipt = receipt
+	next, err := ls.aggregate.CompleteSurgeryTask(rec.Name, lifecycle.VersionOf(rec), receipt)
+	if err != nil {
+		tx.rollbackLocked(nil)
+		return nil, nil, nil, nil, 0, nil, err
+	}
+	*rec = *next
 
-	unlocked, syncTasks, committed, uErr := ls.unlockSurgeryDownstreamLocked(now, false)
+	unlocked, syncTasks, committed, uErr := m.unlockSurgeryDownstreamLocked(ls, now, false)
 	if uErr != nil {
 		tx.rollbackLocked(committed)
 		return nil, nil, nil, nil, 0, nil, uErr
@@ -1546,7 +1477,7 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	var bypassed []string
 	if req.Cascade {
 		var bErr error
-		bypassed, bErr = ls.autoBypassDeadBranchesErrLocked(caller, reason, now, false)
+		bypassed, bErr = m.autoBypassDeadBranchesErrLocked(ls, caller, reason, now, false)
 		if bErr != nil {
 			tx.rollbackLocked(committed)
 			return nil, nil, nil, nil, 0, nil, bErr
@@ -1577,7 +1508,7 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	if priorAssignee != "" {
 		meta["prior_assignee"] = priorAssignee
 	}
-	entry, _ := ls.appendBoardLocked(BoardEntry{
+	entry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:        BoardKindCommitment,
 		Action:      "task_cancelled",
 		Author:      caller,
@@ -1590,12 +1521,12 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	})
 
 	if priorAssignee != "" {
-		if wm := ls.state.Members[priorAssignee]; wm != nil && wm.State != MemberStateKilled {
+		if wm := ls.aggregate.Member(priorAssignee); wm != nil && wm.State != MemberStateKilled {
 			staleMembers = append(staleMembers, priorAssignee)
 			if strings.TrimSpace(wm.ComlinkPeer) != "" || wm.Transport == TransportComlink {
 				cancelRemoteReq = &RemoteTaskCancelRequest{
 					Peer:       strings.TrimSpace(wm.ComlinkPeer),
-					SwarmID:    ls.state.SwarmID,
+					SwarmID:    ls.aggregate.SwarmID(),
 					MemberName: priorAssignee,
 					TaskName:   taskName,
 					Generation: priorGen,
@@ -1603,7 +1534,7 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 				}
 			} else if wm.ConversationID != "" {
 				wakes = append(wakes, wakeRequest{
-					swarmID:      ls.state.SwarmID,
+					swarmID:      ls.aggregate.SwarmID(),
 					memberName:   priorAssignee,
 					convID:       wm.ConversationID,
 					modelEnum:    wm.ModelEnum,
@@ -1629,7 +1560,7 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 
 	ls.dirtySet.MarkTask(taskName)
 	ls.dirtySet.MarkMeta()
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 
 	if !deferPersist {
 		if fErr := ls.flushDirtyLocked(); fErr != nil {
@@ -1641,9 +1572,9 @@ func (ls *liveSwarm) cancelTaskLocked(caller string, req CancelTaskRequest, defe
 	releaseNames := make([]string, 0, 1+len(bypassed))
 	releaseNames = append(releaseNames, taskName)
 	releaseNames = append(releaseNames, bypassed...)
-	affectedSwarms = ls.commitSurgeryPathIndexLocked(releaseNames, syncTasks)
+	affectedSwarms = m.commitSurgeryPathIndexLocked(ls, releaseNames, syncTasks)
 
-	wakes = append(wakes, ls.drainWaitingPathsLocked(deferPersist)...)
+	wakes = append(wakes, m.drainWaitingPathsLocked(ls, deferPersist)...)
 	wakes = ls.appendSwarmCompleteWakeIfDoneLocked(wakes, taskName)
 	return cloneTaskForSurgery(rec), wakes, affectedSwarms, cancelRemoteReq, staleSeq, staleMembers, nil
 }
@@ -1664,14 +1595,14 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		return nil, err
 	}
 
-	callerRec := ls.state.Members[caller]
+	callerRec := ls.aggregate.Member(caller)
 	if !canPerformDagSurgery(callerRec) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may split tasks (caller=@%s)", caller)
 	}
 
 	parentName := sanitizeName(req.TaskName)
-	parent, ok := ls.state.Tasks[parentName]
+	parent, ok := ls.aggregate.LookupTask(parentName)
 	if !ok || parent == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", req.TaskName)
@@ -1681,9 +1612,14 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		return nil, fmt.Errorf("cannot split task %q in status %q (must be unclaimed or waiting without active lease)", parentName, parent.Status)
 	}
 
+	if err := ls.ensureSurgeryTasksAvailableLocked(parentName, false); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+
 	var pathEnvelope []string
-	if ls.state.Lineage != nil {
-		pathEnvelope = ls.state.Lineage.PathEnvelope
+	if ls.aggregate.Lineage() != nil {
+		pathEnvelope = ls.aggregate.Lineage().PathEnvelope
 	}
 	type preparedSubtask struct {
 		req                   CreateTaskRequest
@@ -1716,7 +1652,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("subtask %q purpose is required", name)
 		}
-		if _, dup := ls.state.Tasks[name]; dup || batchNames[name] {
+		if _, dup := ls.aggregate.LookupTask(name); dup || batchNames[name] {
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("subtask %q already exists or duplicates another subtask", name)
 		}
@@ -1735,7 +1671,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 			return nil, fmt.Errorf("invalid dissent_policy %q on subtask %q", sub.DissentPolicy, name)
 		}
 		for _, gd := range sub.GateDependencies {
-			if _, gOK := ls.state.Accords[sanitizeName(gd.GateID)]; !gOK {
+			if !ls.aggregate.Accords().Has(sanitizeName(gd.GateID)) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("subtask %q gate_dependencies references unknown accord gate %q", name, gd.GateID)
 			}
@@ -1774,12 +1710,12 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("nexum independence violation: @coordinator cannot witness child subtask %q", name)
 			}
-			if wm := ls.state.Members[wn]; wm != nil && (wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role)) {
+			if wm := ls.aggregate.Member(wn); wm != nil && (wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role)) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("nexum independence violation: %s @%s cannot witness subtask %q", wm.Role, wn, name)
 			}
 		}
-		if !explicitPolicy && (len(witnesses) >= 2 || (len(witnesses) == 0 && ls.state.DefaultWitnessCount >= 2)) {
+		if !explicitPolicy && (len(witnesses) >= 2 || (len(witnesses) == 0 && ls.aggregate.DefaultWitnessCount() >= 2)) {
 			dissentPolicy = "block_fast"
 		}
 		batchNames[name] = true
@@ -1793,7 +1729,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 	}
 
 	normDepsList := make([][]PendingTaskDep, len(prepared))
-	overrideDeps := make(map[string][]PendingTaskDep, len(prepared)+len(ls.state.Tasks))
+	overrideDeps := make(map[string][]PendingTaskDep, len(prepared)+ls.aggregate.TaskCount())
 	referencedBySubtask := make(map[string]bool, len(prepared))
 	subNames := make([]string, 0, len(prepared))
 	for idx, pt := range prepared {
@@ -1862,8 +1798,8 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 	}
 	var rewiredSnaps []downstreamSnapshot
 	if rewireDownstream && len(rewireTargets) > 0 {
-		for _, tn := range ls.state.TaskOrder {
-			other := ls.state.Tasks[tn]
+		for _, tn := range ls.aggregate.TaskOrder() {
+			other := ls.aggregate.Task(tn)
 			if other == nil || other.Name == parentName || batchNames[other.Name] || IsTaskTerminalStatus(other.Status) || other.Lease != nil {
 				continue
 			}
@@ -1928,7 +1864,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		}
 	}
 
-	if err := checkDependencyGraphAcyclic(ls.state.Tasks, overrideDeps); err != nil {
+	if err := checkDependencyGraphAcyclic(ls.aggregate.Tasks(), overrideDeps); err != nil {
 		ls.mu.Unlock()
 		return nil, err
 	}
@@ -1978,13 +1914,23 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 			UpdatedAt:             now,
 		}
 		initTaskPhaseLocked(rec, TaskStatusWaitingDeps, now)
-		ls.state.Tasks[pt.name] = rec
 		created = append(created, rec)
 	}
-	for idx := range rewiredSnaps {
-		rewiredSnaps[idx].rec.PendingDeps = rewiredSnaps[idx].newDeps
+	if err := ls.aggregate.DeclareSplitTasks(parentName, lifecycle.VersionOf(parent), created); err != nil {
+		tx.rollbackLocked(nil)
+		ls.mu.Unlock()
+		return nil, err
 	}
-	ls.state.TaskOrder = insertNamesAfterLocked(ls.state.TaskOrder, parentName, subNames)
+	for idx := range rewiredSnaps {
+		rec := rewiredSnaps[idx].rec
+		next, err := ls.aggregate.RewireSurgeryTask(rec.Name, lifecycle.VersionOf(rec), rewiredSnaps[idx].newDeps, rec.GateDeps, now)
+		if err != nil {
+			tx.rollbackLocked(nil)
+			ls.mu.Unlock()
+			return nil, err
+		}
+		*rec = *next
+	}
 
 	// Re-anchor modified PlanRegistered downstream tasks + register new subtasks in batched GoalStore pass.
 	anchorCandidates := slices.Clone(created)
@@ -2003,7 +1949,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		}
 	}
 
-	applied, regErr := ls.applySurgeryPlanRevisionsLocked(anchorCandidates, reanchorSet, "split-"+parentName)
+	applied, regErr := m.applySurgeryPlanRevisionsLocked(ls, anchorCandidates, reanchorSet, "split-"+parentName)
 	if regErr != nil {
 		tx.rollbackLocked(applied)
 		ls.mu.Unlock()
@@ -2011,15 +1957,13 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 	}
 
 	// Mark parent superseded with pre-signed receipt.
-	parent.SupersededBy = slices.Clone(subNames)
-	parent.PendingReclaim = nil
-	parent.HoldReason = ""
-	parent.PreHoldStatus = ""
-	setTaskStatusLocked(parent, TaskStatusSuperseded, now)
-	parent.ResolutionOutcome = TaskStatusSuperseded
-	parent.ResolutionReason = reason
-	parent.UpdatedAt = now
-	parent.LifecycleReceipt = receipt
+	next, err := ls.aggregate.CompleteSurgeryTask(parent.Name, lifecycle.VersionOf(parent), receipt)
+	if err != nil {
+		tx.rollbackLocked(nil)
+		ls.mu.Unlock()
+		return nil, err
+	}
+	*parent = *next
 
 	ls.pruneTaskSubscriptionsLocked(parentName)
 
@@ -2027,7 +1971,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 	if len(rewiredDownstreamNames) > 0 {
 		msg += fmt.Sprintf("; rewired downstream: %s", strings.Join(rewiredDownstreamNames, ", "))
 	}
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:        BoardKindCommitment,
 		Action:      "task_split",
 		Author:      caller,
@@ -2038,11 +1982,11 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		Meta: map[string]string{
 			"superseded_by": strings.Join(subNames, ","),
 			"rewired_to":    strings.Join(rewireTargets, ","),
-			"plan_head":     ls.state.NexumPlanHead,
+			"plan_head":     ls.aggregate.NexumPlanHead(),
 		},
 	})
 
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkTask(parentName)
 	for _, r := range created {
 		ls.dirtySet.MarkTask(r.Name)
@@ -2063,8 +2007,8 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 		return nil, fErr
 	}
 
-	affectedSwarms := ls.commitSurgeryPathIndexLocked([]string{parentName}, applied)
-	wakes := ls.drainWaitingPathsLocked(false)
+	affectedSwarms := m.commitSurgeryPathIndexLocked(ls, []string{parentName}, applied)
+	wakes := m.drainWaitingPathsLocked(ls, false)
 
 	res := &SplitTaskResult{
 		Superseded:        cloneTaskForSurgery(parent),
@@ -2074,7 +2018,7 @@ func (m *Manager) SplitTask(req SplitTaskRequest) (*SplitTaskResult, error) {
 	for i, r := range created {
 		res.Subtasks[i] = cloneTaskForSurgery(r)
 	}
-	shouldPostDispatch := ls.state.AutoDispatch
+	shouldPostDispatch := ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -2117,13 +2061,13 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may rewire tasks (caller=@%s)", caller)
 	}
 
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", req.TaskName)
@@ -2133,6 +2077,11 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 		return nil, fmt.Errorf("cannot rewire task %q in status %q (must be unclaimed or waiting without active lease)", taskName, rec.Status)
 	}
 
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+
 	newDeps := slices.Clone(rec.PendingDeps)
 	if req.DependsOn != nil || req.ReplaceDependsOn {
 		normDeps, dErr := normalizePendingDepsForSwarm(ls, taskName, req.DependsOn, nil)
@@ -2140,7 +2089,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 			ls.mu.Unlock()
 			return nil, dErr
 		}
-		if err := checkDependencyGraphAcyclic(ls.state.Tasks, map[string][]PendingTaskDep{taskName: normDeps}); err != nil {
+		if err := checkDependencyGraphAcyclic(ls.aggregate.Tasks(), map[string][]PendingTaskDep{taskName: normDeps}); err != nil {
 			ls.mu.Unlock()
 			return nil, err
 		}
@@ -2152,7 +2101,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 		newGates = make([]TaskGateDepSpec, 0, len(req.GateDependencies))
 		for _, gd := range req.GateDependencies {
 			gid := sanitizeName(gd.GateID)
-			if _, gOK := ls.state.Accords[gid]; !gOK {
+			if !ls.aggregate.Accords().Has(gid) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("task %q gate_dependencies references unknown accord gate %q", taskName, gd.GateID)
 			}
@@ -2166,9 +2115,12 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 
 	now := time.Now().UTC()
 	tx := ls.beginSurgeryTxLocked()
-	rec.PendingDeps = newDeps
-	rec.GateDeps = newGates
-	rec.UpdatedAt = now
+	next, err := ls.aggregate.RewireSurgeryTask(rec.Name, lifecycle.VersionOf(rec), newDeps, newGates, now)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	*rec = *next
 
 	var expanded []*TaskRecord
 	var committed []*TaskRecord
@@ -2178,7 +2130,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 		for _, r := range expanded {
 			reanchorSet[r.Name] = true
 		}
-		applied, pErr := ls.applySurgeryPlanRevisionsLocked(expanded, reanchorSet, "rewire-"+taskName)
+		applied, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "rewire-"+taskName)
 		committed = applied
 		if pErr != nil {
 			tx.rollbackLocked(committed)
@@ -2192,7 +2144,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 			ls.mu.Unlock()
 			return nil, pinErr
 		}
-		ls.applyTaskReadyTransitionLocked(rec, pinned, depsReady, now, false)
+		m.applyTaskReadyTransitionLocked(ls, rec, pinned, depsReady, now, false)
 		if rec.Status != TaskStatusWaitingDeps {
 			expanded = collectDownstreamReanchorSetLocked(ls, []*TaskRecord{rec})
 			reanchorSet := make(map[string]bool, len(expanded))
@@ -2201,7 +2153,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 					reanchorSet[r.Name] = true
 				}
 			}
-			applied, pErr := ls.applySurgeryPlanRevisionsLocked(expanded, reanchorSet, "rewire-"+taskName)
+			applied, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "rewire-"+taskName)
 			committed = applied
 			if pErr != nil {
 				tx.rollbackLocked(committed)
@@ -2218,18 +2170,18 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 			ls.mu.Unlock()
 			return nil, pinErr
 		}
-		ls.applyTaskReadyTransitionLocked(rec, pinned, depsReady, now, false)
+		m.applyTaskReadyTransitionLocked(ls, rec, pinned, depsReady, now, false)
 	}
 
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "dependencies rewired mid-flight")
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "task_rewired",
 		Author:   caller,
 		TaskName: taskName,
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q rewired (status=%s spec_rev=%d): %s", taskName, rec.Status, rec.SpecRevision, reason),
-		Head:     ls.state.NexumPlanHead,
+		Head:     ls.aggregate.NexumPlanHead(),
 		Meta: map[string]string{
 			"status":        rec.Status,
 			"spec_revision": fmt.Sprintf("%d", rec.SpecRevision),
@@ -2237,7 +2189,7 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 		},
 	})
 
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkTask(taskName)
 	for _, r := range expanded {
 		ls.dirtySet.MarkTask(r.Name)
@@ -2252,10 +2204,10 @@ func (m *Manager) RewireTask(req RewireTaskRequest) (*TaskRecord, error) {
 	}
 
 	syncList := append([]*TaskRecord{rec}, expanded...)
-	affectedSwarms := ls.commitSurgeryPathIndexLocked(nil, syncList)
-	wakes := ls.drainWaitingPathsLocked(false)
+	affectedSwarms := m.commitSurgeryPathIndexLocked(ls, nil, syncList)
+	wakes := m.drainWaitingPathsLocked(ls, false)
 	cp := cloneTaskForSurgery(rec)
-	shouldPostDispatch := ls.state.AutoDispatch && rec.Status == TaskStatusUnclaimed
+	shouldPostDispatch := ls.aggregate.AutoDispatch() && rec.Status == TaskStatusUnclaimed
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -2283,14 +2235,14 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	callerRec := ls.state.Members[caller]
+	callerRec := ls.aggregate.Member(caller)
 	if !canPerformDagSurgery(callerRec) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may update tasks (caller=@%s)", caller)
 	}
 
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", req.TaskName)
@@ -2300,9 +2252,14 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 		return nil, fmt.Errorf("cannot update task %q in status %q (must be unclaimed or waiting without active lease)", taskName, rec.Status)
 	}
 
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+
 	var pathEnvelope []string
-	if ls.state.Lineage != nil {
-		pathEnvelope = ls.state.Lineage.PathEnvelope
+	if ls.aggregate.Lineage() != nil {
+		pathEnvelope = ls.aggregate.Lineage().PathEnvelope
 	}
 	newOwned := rec.OwnedPaths
 	if req.OwnedPaths != nil {
@@ -2340,7 +2297,7 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("nexum independence violation: @coordinator cannot witness child task %q", taskName)
 			}
-			if wm := ls.state.Members[wn]; wm != nil && (wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role)) {
+			if wm := ls.aggregate.Member(wn); wm != nil && (wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role)) {
 				ls.mu.Unlock()
 				return nil, fmt.Errorf("nexum independence violation: %s @%s cannot witness task %q", wm.Role, wn, taskName)
 			}
@@ -2375,8 +2332,14 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 	}
 
 	tx := ls.beginSurgeryTxLocked()
-	rec.Purpose = newPurpose
-	rec.AcceptanceCriteria = newAcceptance
+	edit := surgeryTaskEdit(rec)
+	edit.Purpose, edit.AcceptanceCriteria = newPurpose, newAcceptance
+	next, err := ls.aggregate.EditSurgeryTask(rec.Name, lifecycle.VersionOf(rec), edit)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	*rec = *next
 
 	var expanded []*TaskRecord
 	var committed []*TaskRecord
@@ -2386,7 +2349,7 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 		for _, r := range expanded {
 			reanchorSet[r.Name] = true
 		}
-		applied, pErr := ls.applySurgeryPlanRevisionsLocked(expanded, reanchorSet, "update-"+taskName)
+		applied, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "update-"+taskName)
 		committed = applied
 		if pErr != nil {
 			tx.rollbackLocked(committed)
@@ -2396,34 +2359,39 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 	}
 
 	now := time.Now().UTC()
-	rec.OwnedPaths = cleanOwned
-	rec.ReadPaths = cleanRead
-	rec.ReadOnly = newReadOnly
-	rec.RequiredWitnesses = newWitnesses
+	edit = surgeryTaskEdit(rec)
+	edit.OwnedPaths, edit.ReadPaths, edit.ReadOnly, edit.RequiredWitnesses = cleanOwned, cleanRead, newReadOnly, newWitnesses
 	if req.CostTier != nil {
-		rec.CostTier = NormalizeCostTier(*req.CostTier)
+		edit.CostTier = NormalizeCostTier(*req.CostTier)
 	}
 	if req.HeavyCompute != nil {
-		rec.HeavyCompute = *req.HeavyCompute
+		edit.HeavyCompute = *req.HeavyCompute
 	}
-	rec.UpdatedAt = now
+	edit.Now = now
+	next, err = ls.aggregate.EditSurgeryTask(rec.Name, lifecycle.VersionOf(rec), edit)
+	if err != nil {
+		tx.rollbackLocked(committed)
+		ls.mu.Unlock()
+		return nil, err
+	}
+	*rec = *next
 
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "task specification/paths updated mid-flight")
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "task_updated",
 		Author:   caller,
 		TaskName: taskName,
 		Channel:  "task:" + taskName,
 		Text:     fmt.Sprintf("Task %q updated (spec_rev=%d): %s", taskName, rec.SpecRevision, reason),
-		Head:     ls.state.NexumPlanHead,
+		Head:     ls.aggregate.NexumPlanHead(),
 		Meta: map[string]string{
 			"spec_revision": fmt.Sprintf("%d", rec.SpecRevision),
 			"task_id":       rec.TaskID,
 		},
 	})
 
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkTask(taskName)
 	for _, r := range expanded {
 		ls.dirtySet.MarkTask(r.Name)
@@ -2439,17 +2407,17 @@ func (m *Manager) UpdateTask(req UpdateTaskRequest) (*TaskRecord, error) {
 	}
 
 	var affectedSwarms []string
-	if ls.mgr != nil && ls.mgr.pathIndex != nil {
-		affectedSwarms = ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, taskName)
-		if ls.state.AutoDispatch && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
-			ls.mgr.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(rec, ""))
+	if m != nil && m.pathIndex != nil {
+		affectedSwarms = m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)
+		if ls.aggregate.AutoDispatch() && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
+			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
 		}
 		if len(affectedSwarms) > 0 {
-			ls.mgr.notifyWorkspaceLeaseChanged(ls.state.SwarmID, ls.state.WorkspaceURIs)
+			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 		}
 	}
 
-	wakes := ls.drainWaitingPathsLocked(false)
+	wakes := m.drainWaitingPathsLocked(ls, false)
 
 	cp := cloneTaskForSurgery(rec)
 	eff := ls.takePostUnlockEffectsLocked()
@@ -2475,13 +2443,13 @@ func (m *Manager) HoldTask(req HoldTaskRequest) (*TaskRecord, error) {
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may hold tasks (caller=@%s)", caller)
 	}
 
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", req.TaskName)
@@ -2493,17 +2461,22 @@ func (m *Manager) HoldTask(req HoldTaskRequest) (*TaskRecord, error) {
 		return nil, fmt.Errorf("cannot hold task %q in status %q (must be unclaimed or waiting)", taskName, rec.Status)
 	}
 
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "placed on hold by operator/coordinator")
 	tx := ls.beginSurgeryTxLocked()
-	if rec.Status != TaskStatusWaitingHold {
-		rec.PreHoldStatus = rec.Status
+	next, err := ls.aggregate.HoldSurgeryTask(rec.Name, lifecycle.VersionOf(rec), reason, now)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
 	}
-	rec.HoldReason = reason
-	setTaskStatusLocked(rec, TaskStatusWaitingHold, now)
-	rec.UpdatedAt = now
+	*rec = *next
 
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "task_held",
 		Author:   caller,
@@ -2516,7 +2489,7 @@ func (m *Manager) HoldTask(req HoldTaskRequest) (*TaskRecord, error) {
 		},
 	})
 
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkTask(taskName)
 	ls.dirtySet.MarkMeta()
 	if fErr := ls.flushDirtyLocked(); fErr != nil {
@@ -2527,8 +2500,8 @@ func (m *Manager) HoldTask(req HoldTaskRequest) (*TaskRecord, error) {
 		return nil, fErr
 	}
 
-	affectedSwarms := ls.commitSurgeryPathIndexLocked([]string{taskName}, nil)
-	wakes := ls.drainWaitingPathsLocked(false)
+	affectedSwarms := m.commitSurgeryPathIndexLocked(ls, []string{taskName}, nil)
+	wakes := m.drainWaitingPathsLocked(ls, false)
 
 	cp := cloneTaskForSurgery(rec)
 	eff := ls.takePostUnlockEffectsLocked()
@@ -2554,13 +2527,13 @@ func (m *Manager) ResumeTask(req HoldTaskRequest) (*TaskRecord, error) {
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may resume tasks (caller=@%s)", caller)
 	}
 
 	taskName := sanitizeName(req.TaskName)
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("task %q not found", req.TaskName)
@@ -2570,15 +2543,23 @@ func (m *Manager) ResumeTask(req HoldTaskRequest) (*TaskRecord, error) {
 		return nil, fmt.Errorf("task %q is in status %q (must be waiting_hold to resume)", taskName, rec.Status)
 	}
 
+	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	tx := ls.beginSurgeryTxLocked()
-	rec.HoldReason = ""
-	rec.PreHoldStatus = ""
+	next, err := ls.aggregate.ResumeSurgeryTask(rec.Name, lifecycle.VersionOf(rec), now)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
+	*rec = *next
 
 	var committed []*TaskRecord
 	if !rec.PlanRegistered {
-		setTaskStatusLocked(rec, TaskStatusWaitingDeps, now)
-		reg, regErr := ls.tryRegisterTasksInPlanLocked([]*TaskRecord{rec})
+		reg, regErr := m.tryRegisterTasksInPlanLocked(ls, []*TaskRecord{rec})
 		committed = reg
 		if regErr != nil {
 			tx.rollbackLocked(committed)
@@ -2592,13 +2573,11 @@ func (m *Manager) ResumeTask(req HoldTaskRequest) (*TaskRecord, error) {
 			ls.mu.Unlock()
 			return nil, pinErr
 		}
-		setTaskStatusLocked(rec, TaskStatusWaitingDeps, now)
-		ls.applyTaskReadyTransitionLocked(rec, pinned, depsReady, now, false)
+		m.applyTaskReadyTransitionLocked(ls, rec, pinned, depsReady, now, false)
 	}
-	rec.UpdatedAt = now
 
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "resumed from hold")
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "task_resumed",
 		Author:   caller,
@@ -2610,7 +2589,7 @@ func (m *Manager) ResumeTask(req HoldTaskRequest) (*TaskRecord, error) {
 		},
 	})
 
-	ls.state.UpdatedAt = now
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkTask(taskName)
 	ls.dirtySet.MarkMeta()
 	if fErr := ls.flushDirtyLocked(); fErr != nil {
@@ -2621,10 +2600,10 @@ func (m *Manager) ResumeTask(req HoldTaskRequest) (*TaskRecord, error) {
 		return nil, fErr
 	}
 
-	affectedSwarms := ls.commitSurgeryPathIndexLocked(nil, []*TaskRecord{rec})
-	wakes := ls.drainWaitingPathsLocked(false)
+	affectedSwarms := m.commitSurgeryPathIndexLocked(ls, nil, []*TaskRecord{rec})
+	wakes := m.drainWaitingPathsLocked(ls, false)
 	cp := cloneTaskForSurgery(rec)
-	shouldPostDispatch := ls.state.AutoDispatch && rec.Status == TaskStatusUnclaimed
+	shouldPostDispatch := ls.aggregate.AutoDispatch() && rec.Status == TaskStatusUnclaimed
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -2651,26 +2630,26 @@ func (m *Manager) SetSwarmPaused(swarmID, callerConvID string, paused bool, reas
 	if err := m.lockHydrated(ls); err != nil {
 		return nil, err
 	}
-	if !canPerformDagSurgery(ls.state.Members[caller]) {
+	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only coordinator or planner may pause/resume swarm (caller=@%s)", caller)
 	}
 
 	now := time.Now().UTC()
 	tx := ls.beginSurgeryTxLocked()
-	ls.state.Paused = paused
-	ls.state.UpdatedAt = now
+	ls.aggregate.SetPaused(paused)
+	ls.aggregate.Touch(now)
 	action := "swarm_resumed"
 	verb := "resumed"
 	if paused {
 		action = "swarm_paused"
 		verb = "paused"
 	}
-	text := fmt.Sprintf("Swarm %s %s", ls.state.SwarmID, verb)
+	text := fmt.Sprintf("Swarm %s %s", ls.aggregate.SwarmID(), verb)
 	if r := strings.TrimSpace(reason); r != "" {
 		text += ": " + r
 	}
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:   BoardKindCommitment,
 		Action: action,
 		Author: caller,
@@ -2689,12 +2668,12 @@ func (m *Manager) SetSwarmPaused(swarmID, callerConvID string, paused bool, reas
 	}
 	var wakes []wakeRequest
 	if !paused {
-		wakes = ls.drainWaitingPathsLocked(false)
+		wakes = m.drainWaitingPathsLocked(ls, false)
 	}
-	sum := buildSwarmSummaryFromState(ls.state, ls.depth)
-	sum.Paused = ls.state.Paused
-	sum.Archived = ls.state.Archived
-	shouldPostDispatch := !paused && ls.state.AutoDispatch
+	sum := ls.aggregate.Summary(ls.depth)
+	sum.Paused = ls.aggregate.Paused()
+	sum.Archived = ls.aggregate.Archived()
+	shouldPostDispatch := !paused && ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -2720,20 +2699,31 @@ func (m *Manager) SetSwarmArchived(swarmID string, archived bool) (*SwarmSummary
 	}
 	now := time.Now().UTC()
 	tx := ls.beginSurgeryTxLocked()
-	ls.state.Archived = archived
-	ls.state.UpdatedAt = now
+	ls.aggregate.SetArchived(archived)
+	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMeta()
 	if fErr := ls.flushDirtyLocked(); fErr != nil {
 		tx.rollbackLocked(nil)
 		ls.mu.Unlock()
 		return nil, fErr
 	}
-	sum := buildSwarmSummaryFromState(ls.state, ls.depth)
-	sum.Archived = ls.state.Archived
-	sum.Paused = ls.state.Paused
+	sum := ls.aggregate.Summary(ls.depth)
+	sum.Archived = ls.aggregate.Archived()
+	sum.Paused = ls.aggregate.Paused()
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
 	m.scheduleActiveConvsSync()
 	return &sum, nil
+}
+
+func surgeryTaskEdit(rec *TaskRecord) lifecycle.SurgeryTaskEdit {
+	return lifecycle.SurgeryTaskEdit{Purpose: rec.Purpose, AcceptanceCriteria: rec.AcceptanceCriteria,
+		OwnedPaths: rec.OwnedPaths, ReadPaths: rec.ReadPaths, RequiredWitnesses: rec.RequiredWitnesses,
+		ReadOnly: rec.ReadOnly, HeavyCompute: rec.HeavyCompute, CostTier: rec.CostTier, Now: rec.UpdatedAt}
+}
+
+type surgeryMemberSubscriptions struct {
+	expected      lifecycle.EnrollmentObservation
+	subscriptions []string
 }

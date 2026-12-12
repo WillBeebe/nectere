@@ -18,33 +18,32 @@ func TestAccordsTelemetryGateTaskTransitions(t *testing.T) {
 	t2 := &TaskRecord{Name: "t_gate_blocked", PlanRegistered: true, GateDeps: []TaskGateDepSpec{{GateID: "g1", RequiredPhase: nex.AccordPhaseDecided, OptionID: "opt_b"}}}
 	initTaskPhaseLocked(t2, accordTaskStatusWaitingGate, t0)
 
-	ls := &liveSwarm{
-		state: &SwarmSnapshot{
-			SwarmID:   "swm-gate-tel",
-			TaskOrder: []string{"t_gate_ok", "t_gate_blocked"},
-			Tasks: map[string]*TaskRecord{
-				"t_gate_ok":      t1,
-				"t_gate_blocked": t2,
-			},
-			Accords: map[string]*AccordRecord{
-				"g1": {
-					GateID: "g1",
-					Phase:  nex.AccordPhaseDecided,
-					Outcome: &nex.AccordOutcome{
-						WinningOptionID: "opt_a",
-					},
+	ls := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{
+		SwarmID:   "swm-gate-tel",
+		TaskOrder: []string{"t_gate_ok", "t_gate_blocked"},
+		Tasks: map[string]*TaskRecord{
+			"t_gate_ok":      t1,
+			"t_gate_blocked": t2,
+		},
+		Accords: map[string]*AccordRecord{
+			"g1": {
+				GateID: "g1",
+				Phase:  nex.AccordPhaseDecided,
+				Outcome: &nex.AccordOutcome{
+					WinningOptionID: "opt_a",
 				},
 			},
 		},
-	}
+	})
 
-	unlocked, blocked := ls.reconcileGateDependentTasksLocked("g1", tUnlock)
+	unlocked, blocked := (*Manager)(nil).reconcileGateDependentTasksLocked(ls, "g1", tUnlock)
 	if len(unlocked) != 1 || unlocked[0] != "t_gate_ok" {
 		t.Fatalf("expected [t_gate_ok] unlocked, got %v", unlocked)
 	}
 	if len(blocked) != 1 || blocked[0] != "t_gate_blocked" {
 		t.Fatalf("expected [t_gate_blocked] blocked, got %v", blocked)
 	}
+	t1, t2 = ls.aggregate.Task(t1.Name), ls.aggregate.Task(t2.Name)
 	if t1.FirstReadyAt == nil || !t1.FirstReadyAt.Equal(tUnlock) {
 		t.Fatalf("expected t1.FirstReadyAt=%v, got %v", tUnlock, t1.FirstReadyAt)
 	}

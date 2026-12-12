@@ -377,10 +377,7 @@ func (s *Supervisor) RunNodeToGoal(ctx context.Context, req NodeExecRequest) (No
 			})
 			curPrompt = reply
 		default:
-			// Unrecognized verdict: accept if non-empty output to avoid stalling forever.
-			result.Outcome = nex.TaskAccepted
-			result.Assessment = nonEmpty(verdict.Assessment, "accepted (default fallback)")
-			return result, nil
+			return result, fmt.Errorf("node %q received unsupported coordinator verdict %q", req.Node.ID, verdict.Verdict)
 		}
 	}
 
@@ -633,11 +630,7 @@ func ensureNonEmptyAnswers(entries []lsclient.AskQuestionEntry) []lsclient.AskQu
 	return entries
 }
 
-type goalGateVerdict struct {
-	Verdict      string `json:"verdict"` // "ACCEPT" | "CONTINUE" | "REJECT"
-	ReplyToAgent string `json:"reply_to_agent"`
-	Assessment   string `json:"assessment"`
-}
+type goalGateVerdict = GoalGateVerdict
 
 func (s *Supervisor) judgeGoalGate(ctx context.Context, req NodeExecRequest, turn, maxTurns int, agentOutput string) (goalGateVerdict, error) {
 	trimmedOut := agentOutput
@@ -673,22 +666,7 @@ Respond ONLY with valid JSON:
 	if err != nil {
 		return goalGateVerdict{}, err
 	}
-	var v goalGateVerdict
-	if jsonStr := extractJSONObject(rawReply); jsonStr != "" {
-		if err := json.Unmarshal([]byte(jsonStr), &v); err == nil && v.Verdict != "" {
-			return v, nil
-		}
-	}
-	// Heuristic fallback if coordinator replied in plain prose.
-	up := strings.ToUpper(rawReply)
-	switch {
-	case strings.Contains(up, "REJECT"):
-		return goalGateVerdict{Verdict: "REJECT", Assessment: rawReply}, nil
-	case strings.Contains(up, "CONTINUE"):
-		return goalGateVerdict{Verdict: "CONTINUE", ReplyToAgent: rawReply, Assessment: "Coordinator requested continuation"}, nil
-	default:
-		return goalGateVerdict{Verdict: "ACCEPT", Assessment: nonEmpty(rawReply, "accepted")}, nil
-	}
+	return ParseGoalGateVerdict(rawReply)
 }
 
 var fencedJSONRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")

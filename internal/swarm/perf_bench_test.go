@@ -112,7 +112,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 			t.Fatalf("getLiveRaw(%s): %v", sid, gErr)
 		}
 		live.mu.RLock()
-		if live.state != nil {
+		if live.aggregate.Hydrated() {
 			hydratedTerminal++
 		}
 		live.mu.RUnlock()
@@ -133,7 +133,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 		for _, sid := range histIDs {
 			live, _ := mgr2.getLiveRaw(sid)
 			live.mu.RLock()
-			if live.state != nil {
+			if live.aggregate.Hydrated() {
 				n++
 			}
 			live.mu.RUnlock()
@@ -144,7 +144,7 @@ func TestPerf_LazyBootLRU24_ReadyCacheExcludesBoardSeq_IdleFlusher(t *testing.T)
 		live, _ := mgr2.getLiveRaw(sid)
 		live.mu.RLock()
 		defer live.mu.RUnlock()
-		return live.state != nil
+		return live.aggregate.Hydrated()
 	}
 	if hydratedAfterAll := countHydrated(); hydratedAfterAll != maxHistoricalSnapshotLRU {
 		t.Fatalf("expected exactly %d hydrated terminal snapshots in bounded LRU, got %d", maxHistoricalSnapshotLRU, hydratedAfterAll)
@@ -564,22 +564,19 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 
 	// 2. Corrupting the excluded sealed V3 accord's exported tally MUST fail AllVerified even when excluded from AccordGateIDs.
 	v3Mgr := mgr.V3Accords()
-	entry, err := v3Mgr.getEntry(sid, "g_second")
-	if err != nil {
-		t.Fatalf("getEntry(g_second): %v", err)
-	}
-	entry.mu.Lock()
-	origBundle := entry.singleBundle
-	if origBundle == nil || origBundle.Tally == nil {
-		entry.mu.Unlock()
-		t.Fatalf("expected non-nil tallied singleBundle for g_second")
+	origBundle, err := v3Mgr.ExportBundle(sid, "g_second")
+	if err != nil || origBundle.Tally == nil {
+		t.Fatalf("ExportBundle(g_second): %v", err)
 	}
 	tamperedTally := *origBundle.Tally
 	tamperedTally.WinningOptionID = "opt_tampered"
-	tamperedBundle := *origBundle
+	tamperedBundle := origBundle
 	tamperedBundle.Tally = &tamperedTally
-	entry.singleBundle = &tamperedBundle
-	entry.mu.Unlock()
+	restoreBundle, err := v3Mgr.ReplaceSingleBundleForTesting(sid, "g_second", &tamperedBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restoreBundle)
 
 	tamperedSealedRes, err := mgr.ExportSwarmProofsWithV3(V3ExportProofsRequest{
 		ExportProofsRequest: ExportProofsRequest{
@@ -598,9 +595,7 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 		t.Fatalf("expected AllVerified=false when excluded TwoPhaseSealedAccord bundle is tampered")
 	}
 
-	entry.mu.Lock()
-	entry.singleBundle = origBundle
-	entry.mu.Unlock()
+	restoreBundle()
 
 	// 3. Invalid excluded threshold V3 accord MUST also fail AllVerified even when excluded from AccordGateIDs.
 	live, err := mgr.getLive(sid)
@@ -608,26 +603,18 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 		t.Fatalf("getLive: %v", err)
 	}
 	live.mu.Lock()
-	live.state.AccordOrder = append(live.state.AccordOrder, "g_tamper_thresh")
-	live.state.Accords["g_tamper_thresh"] = &AccordRecord{
+	err = live.aggregate.Accords().Open(&AccordRecord{
 		GateID:     "g_tamper_thresh",
 		AccordID:   "acc-tamper-thresh",
 		Privacy:    BallotPrivacyThresholdPaillier,
 		ThresholdT: 2,
 		Phase:      nex.AccordPhaseDecided,
-	}
+	})
 	live.mu.Unlock()
-	v3Mgr.mu.Lock()
-	v3Mgr.accords[v3AccordKey(sid, "g_tamper_thresh")] = &v3AccordEntry{
-		swarmID:          sid,
-		gateID:           "g_tamper_thresh",
-		accordID:         "acc-tamper-thresh",
-		privacy:          BallotPrivacyThresholdPaillier,
-		thresholdEnabled: true,
-		threshold:        2,
-		thresholdBundle:  &nex.TwoPhaseThresholdAccordBundle{},
+	if err != nil {
+		t.Fatal(err)
 	}
-	v3Mgr.mu.Unlock()
+	v3Mgr.InstallThresholdBundleForTesting(sid, "g_tamper_thresh", "acc-tamper-thresh", 2, nex.TwoPhaseThresholdAccordBundle{})
 
 	tamperedThreshRes, err := mgr.ExportSwarmProofsWithV3(V3ExportProofsRequest{
 		ExportProofsRequest: ExportProofsRequest{
@@ -744,7 +731,7 @@ func TestPerf_ConcurrentLRUEvictionRaceWithReadBoardEnsureHydrated(t *testing.T)
 		}
 	}
 
-	// Group 1 (fixtures[0..25]): keep ls.stores == nil so recordHistoricalLRUHit continually
+	// Group 1 (fixtures[0..25]): keep !ls.residency.Snapshot().Resident so recordHistoricalLRUHit continually
 	// evicts ls.state = nil while ReadBoardWithOptions (including RLock->Lock cursor upgrades),
 	// TaskArtifactDigest, SwarmSettled, and GetSwarm race concurrently.
 	boardSwarms := fixtures[:26]
@@ -968,7 +955,7 @@ func TestPerf_HasV3Artifacts_ConcurrentRaceWithWrites(t *testing.T) {
 		t.Fatalf("getLiveShallow: %v", err)
 	}
 	live.mu.Lock()
-	live.state.Tasks["task_v3_race_00"].ProtocolVersion = ProtocolVersionV3
+	mutateTaskForTest(live, "task_v3_race_00", func(task *TaskRecord) { task.ProtocolVersion = ProtocolVersionV3 })
 	live.mu.Unlock()
 	if !mgr.HasV3Artifacts(sid) {
 		t.Fatalf("expected HasV3Artifacts=true after setting task ProtocolVersionV3")

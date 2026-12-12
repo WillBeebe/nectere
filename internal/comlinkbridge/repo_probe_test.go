@@ -160,7 +160,11 @@ func TestRepoSyncProbeCrossUserSearchRootsAndRenamedClone(t *testing.T) {
 		WorkspaceURIs: []string{"file:///nonexistent/alice/repos/myproj"},
 		CodeSync:      &CodeSyncSpec{RepoFingerprint: fp},
 	})
-	if gotDir != filepath.Clean(renamedClone) || gotFP != fp {
+	wantDir, err := filepath.EvalSymlinks(renamedClone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDir != wantDir || gotFP != fp {
 		t.Fatalf("resolveInboundTaskGitRepo got (%q, %q) want (%q, %q)", gotDir, gotFP, renamedClone, fp)
 	}
 }

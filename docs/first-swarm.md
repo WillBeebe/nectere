@@ -1,0 +1,61 @@
+# Run a task with an independent witness
+
+Use the native plugin bundle and an Antigravity workspace with Nectere enabled. Start a coordinator conversation. The host supplies each caller's identity. Keep the swarm ID from the first call. The example uses one text artifact and requires no model choice for the verifier.
+
+1. Call `nex_swarm_init` with a title, a `goal_purpose`, and both `auto_dispatch` and `auto_settle` set to false.
+2. Call `nex_worker_spawn` with two members. Give `worker` the role `worker` and brief “Prepare release text.” Give `witness` the role `verifier`, agent `zero-token-gate-witness`, and brief “Check the release digest.” Set `start_parked` on both. The sidecar starts the witness from the installed bundle.
+3. Call `nex_task_create` with `name` set to `candidate`, `purpose` set to “Produce the release text,” and `witnesses` set to `["witness"]`. Pass the following JSON as the **string** value of `acceptance_criteria`. It pins the UTF-8 bytes of `release candidate` followed by one newline.
+
+   ```json
+   {"artifact_sha256":"cad010577b3105c0634dddc5c37f2ee41e412a89fa1471f96aeeeb0339247854"}
+   ```
+
+4. Call `nex_task_claim` with `task_name` set to `candidate` and `assignee` set to `worker`. From the worker conversation, call `nex_work_report` with these arguments.
+
+   ```json
+   {"task_name":"candidate","content":"release candidate\n","summary":"Release text for digest verification"}
+   ```
+
+5. Inspect `nex_swarm_status`. The witness reads the reported artifact through the sidecar and signs a review for the current report hash. Expect one review by `witness` with `dissent: false`. From the coordinator, call `nex_task_resolve` with `task_name: "candidate"`, `outcome: "accept"` and a reason. The task becomes `accepted`. Run `bin/dag-ctl swarm verify <swarm-id> --pretty` from the installed plugin to verify the signed handoff.
+
+## Recover a review
+
+| What you observe | What to do |
+| --- | --- |
+| The witness dissents | Read its assessment and check `nex_artifact_read` for the reported slot. Reject the task with `auto_reclaim: true` to assign the next generation. Report the corrected bytes on the new lease and inspect the new review before accepting. |
+| The task stays reported | Check the assigned witness and its enrollment in swarm status. The packaged gate witness expects exactly one SHA-256 criterion. For a journaled report, restore the executable and restart the sidecar on the same data directory. It resumes the pending witness review. Confirm one signed review for the original report before settling. |
+| A rework task waits on paths | Inspect workspace leases and the owning task. Finish or release the conflicting work, then inspect the rework lease and generation. |
+| The sidecar restarted | Open the same data directory. Check swarm status, board sequence, report hash and signed review before resubmitting any operation. Preserve the vault key with its data backup. A missing or corrupt existing key requires restoration from that backup. |
+| A remote effect has an unknown outcome | Query the destination using its original operation ID. Keep the allocation and receipt until reconciliation establishes the outcome. |
+
+## Exercise the packaged workflow from source
+
+On the native build host with Go, Python 3 and the Antigravity CLI installed, run `make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"`. This builds the native bundle, validates its public plugin manifest, then drives the packaged witness through authenticated loopback MCP using temporary swarm data. The host conversation identities in this check are test fixtures. The smoke builds a failing Git fixture in a temporary worker worktree. A dissent keeps the dependent task waiting. A corrected generation passes review, unlocks the dependent task, and preserves its pinned input across a daemon restart. The check verifies the signed handoff and finishes the swarm. A successful run prints `ok` for the MCP package.
+
+## Inspect and recover journaled operations
+
+Journaled execution is opt-in. Before enabling it, keep a copy of the guard-capable reader from revision `e2fcc41` and record the SHA-256 of that trusted binary. Run `dag-runner --state-compatibility` on each binary. The rollback reader reports reader version 1, writer version 0, and rollback epoch 1. The journal writer reports writer version 1.
+
+Configure the sidecar with these values, replacing the path and digest with the ones for your installation.
+
+```sh
+export NECTERE_OPERATION_JOURNAL=1
+export NECTERE_ROLLBACK_GUARD_BINARY=/opt/nectere/rollback/dag-runner
+export NECTERE_ROLLBACK_GUARD_SHA256='replace-with-trusted-64-digit-sha256'
+```
+
+The writer checks the pinned binary before opening the data directory for updates. After the first versioned operation, writable startup requires a compatible writer. A deployment launcher must enforce the rollback floor if it can select binaries that predate the guard.
+
+Stop the sidecar before taking a filesystem backup. Copy the whole data directory, including the journal, artifacts, vault keys, board files and SQLite files with their WALs. Per-tree SQLite layouts also need the root database and child ownership markers. For a PostgreSQL deployment, capture a consistent database backup at the same stopped checkpoint and retain its connection configuration. Restore to a separate directory first.
+
+Run the current package's inspector against your copy.
+
+```sh
+sidecars/dag_runner/dag-runner --inspect-operations /path/to/copied-data
+```
+
+Each row identifies the operation, swarm, task, last durable stage and outcome. A confirmed record has the required receipt and projection for its operation kind. For an unknown or quarantined operation, keep its original ID, allocation and supporting data. Compare the signed protocol or destination receipt before authorizing further work. A restarted writer can adopt matching receipts. Keep the newer writer available while outstanding records require it. The guard-only binary refuses writable startup on this data. Restoring an earlier backup also requires reconciling external work performed after that backup.
+
+## Executable member scope
+
+The sidecar launches commands from the installed plugin's `bin` directory with a minimal environment. They run with the sidecar's operating-system permissions in the member worktree or workspace. A token scopes sidecar calls to the live enrollment. The gate witness accepts a single pinned artifact digest for automated task review. General board notices can wake observational members. Proof verification and actuation require their own structured requests and authority checks.

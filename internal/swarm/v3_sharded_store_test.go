@@ -356,7 +356,7 @@ func TestShardedGoalStore_StatsHeapCacheAndManagerIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores, _, rel, err := mgr.acquireSwarmStores(lsSwarm)
+	stores, _, rel, err := lsSwarm.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -142,7 +143,7 @@ func (m *Manager) resolveHealerOrCoordinator(swarmID, callerConvID string) (*liv
 	}
 	if ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID); err == nil {
 		ls.mu.RLock()
-		mem := ls.state.Members[caller]
+		mem := ls.aggregate.Member(caller)
 		role, killed := "", false
 		if mem != nil {
 			role, killed = mem.Role, mem.State == MemberStateKilled
@@ -231,7 +232,7 @@ func validateReplacementWitnessLocked(ls *liveSwarm, rec *TaskRecord, taskName, 
 	if !ls.isCrossTreeWitnessDisjointLocked(cand.Name, cand.PublicID, cand.ConversationID, assigneeMem) {
 		return fmt.Errorf("nexum independence violation: replacement witness @%s fails cross-tree witness disjointness on task %q", cand.Name, taskName)
 	}
-	if ls.state.RequireStrictCrossFamily {
+	if ls.aggregate.RequireStrictCrossFamily() {
 		if cand.FallbackFrom3P {
 			return fmt.Errorf("strict cross-family violation: replacement witness @%s is a 3P-exhausted fallback verifier", cand.Name)
 		}
@@ -251,12 +252,12 @@ func validateReplacementWitnessLocked(ls *liveSwarm, rec *TaskRecord, taskName, 
 func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskName, taskName, stalledWitness, explicitReplacement string) (*healerSwapPlan, error) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.state == nil || ls.state.Status != SwarmStatusActive {
+	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 		return nil, fmt.Errorf("swarm %q is not active", ls.swarmID)
 	}
-	rec, ok := ls.state.Tasks[taskName]
+	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
-		return nil, fmt.Errorf("task %q not found in swarm %q", rawTaskName, ls.state.SwarmID)
+		return nil, fmt.Errorf("task %q not found in swarm %q", rawTaskName, ls.aggregate.SwarmID())
 	}
 	if rec.Status != TaskStatusReported && rec.Status != TaskStatusReviewed {
 		return nil, fmt.Errorf("task %q is not awaiting witness review (status=%s)", taskName, rec.Status)
@@ -276,24 +277,24 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		return nil, fmt.Errorf("kernel stall guard: witness @%s on task %q has been pending for %s (requires strictly > %s)",
 			stalledWitness, taskName, stalledFor.Truncate(time.Second), defaultWitnessEscalateTimeout)
 	}
-	assigneeMem := ls.state.Members[rec.Assignee]
+	assigneeMem := ls.aggregate.Member(rec.Assignee)
 	if assigneeMem == nil {
 		return nil, fmt.Errorf("assignee @%s for task %q missing", rec.Assignee, taskName)
 	}
-	oldFam, assigneeFam := memberEffectiveFamily(ls.state.Members[stalledWitness]), memberEffectiveFamily(assigneeMem)
+	oldFam, assigneeFam := memberEffectiveFamily(ls.aggregate.Member(stalledWitness)), memberEffectiveFamily(assigneeMem)
 	otherFams := make(map[string]bool)
 	for _, wn := range rec.RequiredWitnesses {
 		if wn != stalledWitness {
-			if f := memberEffectiveFamily(ls.state.Members[wn]); f != "" && f != "other" {
+			if f := memberEffectiveFamily(ls.aggregate.Member(wn)); f != "" && f != "other" {
 				otherFams[f] = true
 			}
 		}
 	}
 	var replacementMem *MemberRecord
 	if explicitReplacement != "" {
-		cand := ls.state.Members[explicitReplacement]
+		cand := ls.aggregate.Member(explicitReplacement)
 		if cand == nil {
-			return nil, fmt.Errorf("replacement witness @%s not found in swarm %q", explicitReplacement, ls.state.SwarmID)
+			return nil, fmt.Errorf("replacement witness @%s not found in swarm %q", explicitReplacement, ls.aggregate.SwarmID())
 		}
 		if err := validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, cand); err != nil {
 			return nil, err
@@ -301,20 +302,20 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		replacementMem = cand
 	} else {
 		var names []string
-		for mn, mem := range ls.state.Members {
+		for mn, mem := range ls.aggregate.Members() {
 			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled {
 				names = append(names, mn)
 			}
 		}
 		sort.Strings(names)
 		for _, mn := range names {
-			if cand := ls.state.Members[mn]; validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, cand) == nil {
+			if cand := ls.aggregate.Member(mn); validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, cand) == nil {
 				replacementMem = cand
 				break
 			}
 		}
 		if replacementMem == nil {
-			return nil, fmt.Errorf("no eligible independent replacement verifier available for task %q (require_strict_cross_family=%t)", taskName, ls.state.RequireStrictCrossFamily)
+			return nil, fmt.Errorf("no eligible independent replacement verifier available for task %q (require_strict_cross_family=%t)", taskName, ls.aggregate.RequireStrictCrossFamily())
 		}
 	}
 	if rec.Lease == nil {
@@ -387,11 +388,11 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		cp := *rec.ReportAttestation
 		reportAtt = &cp
 	}
-	newH := max(ls.state.Height, rec.ReturnByHeight+2)
-	if ls.state.Height > rec.ReturnByHeight {
-		newH = ls.state.Height
+	newH := max(ls.aggregate.Height(), rec.ReturnByHeight+2)
+	if ls.aggregate.Height() > rec.ReturnByHeight {
+		newH = ls.aggregate.Height()
 	}
-	ls.state.Height = newH + 2
+	ls.aggregate.AdvanceCommitmentHeight(newH + 2)
 	return &healerSwapPlan{
 		opTok: opTok, opOwned: opOwned, newWitnessList: newWitnessList, replacementName: replacementMem.Name,
 		stalledSec: int64(stalledFor / time.Second), now: now,
@@ -400,7 +401,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		participants: participants, admitActors: admitActors, witnessMeta: witnessMeta, reqWitnessPubIDs: reqWitnessPubIDs,
 		oldGen: rec.Generation, nextGen: rec.Generation + 1, oldProtoID: rec.ProtocolID, oldLease: oldLease,
 		oldReturnByH: rec.ReturnByHeight, oldHead: rec.ProtocolHead, oldStatus: rec.Status,
-		goalID: ls.state.NexumGoalID, swarmID: ls.state.SwarmID, taskID: rec.TaskID, scope: rec.Scope,
+		goalID: ls.aggregate.NexumGoalID(), swarmID: ls.aggregate.SwarmID(), taskID: rec.TaskID, scope: rec.Scope,
 		purpose: rec.Purpose, assignee: rec.Assignee, dissentPolicy: dissentPolicy,
 		artifactsCopy: maps.Clone(rec.Artifacts), outputsCopy: slices.Clone(rec.Outputs), pinnedDepsCopy: slices.Clone(rec.PinnedDeps),
 		reportSummary: rec.ReportSummary, reportOutcome: cmp.Or(rec.ReportOutcome, nex.WorkCompleted), reportAtt: reportAtt,
@@ -441,18 +442,10 @@ func buildSwapProtocolSpec(taskName string, p *healerSwapPlan, taskSpec nex.Task
 	}
 }
 
-func applySwapGenLeaseLocked(rec *TaskRecord, p *healerSwapPlan, lease *nex.TaskLease, head string, attemptH uint64) {
-	rec.DissentPolicy = p.dissentPolicy
-	rec.RequiredWitnesses = p.newWitnessList
-	rec.Generation = p.nextGen
-	rec.ProtocolID = lease.ProtocolID
-	rec.ProtocolHead = head
-	rec.Lease = lease
-	rec.AttemptHeight = attemptH
-	rec.WorkByHeight = p.workBy
-	rec.ReturnByHeight = p.returnBy
-	rec.Reviews = nil
-	rec.ChallengeCount = 0
+func swapWitnessTransition(p *healerSwapPlan, stage lifecycle.WitnessSwapStage, lease *nex.TaskLease, head string, attemptH uint64) lifecycle.WitnessSwapTransition {
+	return lifecycle.WitnessSwapTransition{Expected: lifecycle.TaskVersion{Generation: p.oldGen, ProtocolHead: p.oldHead, Status: p.oldStatus}, TaskID: p.taskID, Stage: stage,
+		Lease: lease, ProtocolHead: head, DissentPolicy: p.dissentPolicy, Witnesses: slices.Clone(p.newWitnessList), AttemptHeight: attemptH,
+		WorkByHeight: p.workBy, ReturnByHeight: p.returnBy, Now: p.now}
 }
 
 // SwapStalledWitness executes the RoleHealer attenuated recovery verb swap_stalled_witness.
@@ -485,7 +478,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 	var closedOldGen, claimedNewGen bool
 	var ioErr error
 
-	stores, _, releaseStores, sErr := m.acquireSwarmStores(ls)
+	stores, _, releaseStores, sErr := ls.residency.Acquire()
 	if sErr != nil {
 		ioErr = fmt.Errorf("acquire swarm stores for witness swap %q: %w", taskName, sErr)
 	} else {
@@ -636,39 +629,37 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		ls.mu.Lock()
 		defer func() { ls.releaseTaskOpLocked(taskName, p.opTok, p.opOwned); ls.mu.Unlock() }()
 		if ioErr != nil {
-			if rec := ls.state.Tasks[taskName]; rec != nil && (claimedNewGen || closedOldGen) {
+			if claimedNewGen || closedOldGen {
+				command := swapWitnessTransition(p, lifecycle.WitnessSwapPriorClosed, nil, oldIncHead, 0)
+				command.Reason = fmt.Sprintf("partial witness swap failure after closing gen %d: %v", p.oldGen, ioErr)
 				if claimedNewGen {
-					applySwapGenLeaseLocked(rec, p, &newLease, commitHead, p.newH+1)
-					setTaskStatusLocked(rec, TaskStatusActive, p.now)
-				} else {
-					rec.ProtocolHead, rec.Outcome, rec.ResolutionOutcome = oldIncHead, nex.TaskIncomplete, "incomplete"
-					rec.ResolutionReason = fmt.Sprintf("partial witness swap failure after closing gen %d: %v", p.oldGen, ioErr)
-					setTaskStatusLocked(rec, TaskStatusIncomplete, p.now)
+					command = swapWitnessTransition(p, lifecycle.WitnessSwapLeaseCommitted, &newLease, commitHead, p.newH+1)
 				}
-				rec.UpdatedAt, ls.state.UpdatedAt = p.now, p.now
+				if _, err := ls.aggregate.ApplyWitnessSwap(taskName, p.opTok, command); err != nil {
+					return nil, nil, nil, "", nil, errors.Join(ioErr, err)
+				}
+				ls.aggregate.Touch(p.now)
 				ls.dirtySet.MarkMeta()
 				ls.dirtySet.MarkTask(taskName)
 				_ = ls.flushDirtyLocked()
 			}
 			return nil, nil, nil, "", nil, ioErr
 		}
-		rec := ls.state.Tasks[taskName]
-		if rec == nil || rec.Generation != p.oldGen || rec.ProtocolHead != p.oldHead || rec.Status != p.oldStatus {
-			return nil, nil, nil, "", nil, fmt.Errorf("task %q state changed concurrently during swap_stalled_witness", taskName)
+		command := swapWitnessTransition(p, lifecycle.WitnessSwapReported, &newLease, reportHead, p.newH+2)
+		command.ReportHash = nex.Hash(newReport)
+		rec, err := ls.aggregate.ApplyWitnessSwap(taskName, p.opTok, command)
+		if err != nil {
+			return nil, nil, nil, "", nil, err
 		}
-		applySwapGenLeaseLocked(rec, p, &newLease, reportHead, p.newH+2)
-		rec.ReportHash, rec.ReportedAt = nex.Hash(newReport), &p.now
-		rec.ResolutionOutcome, rec.ResolutionReason = "", ""
-		setTaskStatusLocked(rec, TaskStatusReported, p.now)
-		rec.UpdatedAt, ls.state.UpdatedAt = p.now, p.now
-		if cm := ls.state.Members[caller]; cm != nil {
-			cm.LastActiveAt = p.now
+		ls.aggregate.Touch(p.now)
+		if cm := ls.aggregate.Member(caller); cm != nil {
+			_, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(cm), p.now)
 			ls.dirtySet.MarkMember(caller)
 		}
 		ls.syncTaskSubscriptionsOnClaimLocked(rec, p.assignee, p.newWitnessList)
 		ls.dirtySet.MarkMeta()
 		ls.dirtySet.MarkTask(taskName)
-		entry, _ := ls.appendBoardLocked(BoardEntry{
+		entry, _ := m.appendBoardLocked(ls, BoardEntry{
 			Kind: BoardKindCommitment, Action: "healer_swap_stalled_witness", Author: caller, Mentions: p.newWitnessList,
 			TaskName: taskName, Channel: "task:" + taskName, ReceiptHash: signedReceipt.ReceiptHash, Head: reportHead,
 			Text: fmt.Sprintf("Healer @%s swapped stalled witness @%s (%ds > 90s) -> @%s on task %q (gen %d -> %d): %s", caller, stalledWitness, p.stalledSec, p.replacementName, taskName, p.oldGen, p.nextGen, reason),
@@ -685,7 +676,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		var remoteReviews []*MemberRecord
 		primaryDigest, _, _ := primaryTaskArtifact(rec)
 		for _, wn := range p.newWitnessList {
-			wm := ls.state.Members[wn]
+			wm := ls.aggregate.Member(wn)
 			if wm == nil || wm.State == MemberStateKilled {
 				continue
 			}
@@ -745,6 +736,7 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	reason := nonEmpty(req.Reason, fmt.Sprintf("break review_pin livelock on task %q", taskName))
 
 	var opTok, taskGen uint64
+	var taskVersion lifecycle.TaskVersion
 	var opOwned bool
 	var swarmID string
 	var blockedWriters []string
@@ -755,12 +747,12 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	prepErr := func() error {
 		ls.mu.Lock()
 		defer ls.mu.Unlock()
-		if ls.state == nil || ls.state.Status != SwarmStatusActive {
+		if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 			return fmt.Errorf("swarm %q is not active", ls.swarmID)
 		}
-		rec, ok := ls.state.Tasks[taskName]
+		rec, ok := ls.aggregate.LookupTask(taskName)
 		if !ok || rec == nil {
-			return fmt.Errorf("task %q not found in swarm %q", req.TaskName, ls.state.SwarmID)
+			return fmt.Errorf("task %q not found in swarm %q", req.TaskName, ls.aggregate.SwarmID())
 		}
 		if m.pathIndex == nil {
 			return errors.New("path lease index unavailable")
@@ -773,12 +765,12 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 			ls.releaseTaskOpLocked(taskName, tok, owned)
 			return e
 		}
-		swarmID = ls.state.SwarmID
+		swarmID = ls.aggregate.SwarmID()
 		hasPin, pinnedPaths, blocked := m.pathIndex.InspectReviewPin(swarmID, taskName)
 		if !hasPin {
 			return release(fmt.Errorf("task %q does not hold an active review_pin", taskName))
 		}
-		for _, other := range ls.state.Tasks {
+		for _, other := range ls.aggregate.Tasks() {
 			if other == nil || other.Name == taskName || other.Status != TaskStatusWaitingPaths {
 				continue
 			}
@@ -795,6 +787,7 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 				taskName, pinAge.Truncate(time.Second), defaultWitnessEscalateTimeout))
 		}
 		opTok, opOwned, blockedWriters, taskGen = tok, owned, blocked, rec.Generation
+		taskVersion = lifecycle.VersionOf(rec)
 		callerVault = cmp.Or(ls.memberVaultLocked(signActor), ls.vault)
 		return nil
 	}()
@@ -830,18 +823,21 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	commitErr := func() error {
 		ls.mu.Lock()
 		defer func() { ls.releaseTaskOpLocked(taskName, opTok, opOwned); ls.mu.Unlock() }()
-		rec := ls.state.Tasks[taskName]
-		if rec == nil || ls.state.Status != SwarmStatusActive {
+		if ls.aggregate.Status() != SwarmStatusActive {
 			return fmt.Errorf("task %q no longer active after dropping review_pin", taskName)
 		}
-		rec.UpdatedAt, ls.state.UpdatedAt = now, now
-		if cm := ls.state.Members[caller]; cm != nil {
-			cm.LastActiveAt = now
+		rec, err := ls.aggregate.TouchTask(taskName, opTok, taskVersion, now)
+		if err != nil {
+			return err
+		}
+		ls.aggregate.Touch(now)
+		if cm := ls.aggregate.Member(caller); cm != nil {
+			_, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(cm), now)
 			ls.dirtySet.MarkMember(caller)
 		}
 		ls.dirtySet.MarkMeta()
 		ls.dirtySet.MarkTask(taskName)
-		_, _ = ls.appendBoardLocked(BoardEntry{
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
 			Kind: BoardKindCommitment, Action: "healer_break_review_pin_livelock", Author: caller,
 			TaskName: taskName, Channel: "task:" + taskName, ReceiptHash: signedReceipt.ReceiptHash,
 			Text: fmt.Sprintf("Healer @%s dropped contested review_pin on task %q (paths=%s, unblocked=%s): %s", caller, taskName, strings.Join(droppedPaths, ","), nonEmpty(strings.Join(blockedWriters, ","), "none"), reason),
@@ -852,7 +848,7 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 			},
 		})
 		_ = ls.flushDirtyLocked()
-		wsURIs, cp = slices.Clone(ls.state.WorkspaceURIs), cloneTask(rec)
+		wsURIs, cp = slices.Clone(ls.aggregate.WorkspaceURIs()), cloneTask(rec)
 		return nil
 	}()
 	if commitErr != nil {

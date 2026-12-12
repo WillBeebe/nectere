@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/accordaction"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -383,33 +384,49 @@ func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *
 	}
 }
 
-// TestProofVerifier_SwarmRollupAndRationaleSchemaParity verifies AST field/tag parity with internal/swarm.
+// TestProofVerifier_SwarmRollupAndRationaleSchemaParity checks the canonical
+// model definitions; the public swarm types are compatibility aliases.
 func TestProofVerifier_SwarmRollupAndRationaleSchemaParity(t *testing.T) {
-	typesFile := must[*ast.File](t)(parser.ParseFile(token.NewFileSet(), filepath.Join("..", "swarm", "types.go"), nil, 0))
+	typesFile := must[*ast.File](t)(parser.ParseFile(token.NewFileSet(), filepath.Join("..", "swarm", "model", "types.go"), nil, 0))
 	type fieldMeta struct{ name, tag string }
-	var swarmFields []fieldMeta
-	ast.Inspect(typesFile, func(n ast.Node) bool {
-		if ts, ok := n.(*ast.TypeSpec); ok && ts.Name.Name == "ChildSwarmProofRollup" {
-			for _, fl := range ts.Type.(*ast.StructType).Fields.List {
-				tag := ""
-				if fl.Tag != nil {
-					tag = strings.Trim(fl.Tag.Value, "`")
+	for _, tc := range []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{"ChildSwarmProofRollup", reflect.TypeOf(ChildSwarmProofRollup{})},
+		{"RollupHandoffRef", reflect.TypeOf(RollupHandoffRef{})},
+		{"ChildRollupRef", reflect.TypeOf(ChildRollupRef{})},
+		{"RollupAccordRef", reflect.TypeOf(RollupAccordRef{})},
+		{"ReleasedRationale", reflect.TypeOf(ReleasedRationaleRecord{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var swarmFields []fieldMeta
+			ast.Inspect(typesFile, func(n ast.Node) bool {
+				ts, ok := n.(*ast.TypeSpec)
+				if !ok || ts.Name.Name != tc.name {
+					return true
 				}
-				for _, nm := range fl.Names {
-					swarmFields = append(swarmFields, fieldMeta{nm.Name, tag})
+				definition, ok := ts.Type.(*ast.StructType)
+				check(t, ok, "%s canonical definition is %T, want struct", tc.name, ts.Type)
+				for _, fl := range definition.Fields.List {
+					tag := ""
+					if fl.Tag != nil {
+						tag = strings.Trim(fl.Tag.Value, "`")
+					}
+					for _, nm := range fl.Names {
+						swarmFields = append(swarmFields, fieldMeta{nm.Name, tag})
+					}
 				}
+				return false
+			})
+			check(t, len(swarmFields) > 0 && tc.typ.NumField() == len(swarmFields), "%s count: %d vs %d", tc.name, tc.typ.NumField(), len(swarmFields))
+			for i := range tc.typ.NumField() {
+				f, sf := tc.typ.Field(i), swarmFields[i]
+				check(t, f.Name == sf.name && string(f.Tag) == sf.tag, "%s field[%d] drift: (%s %q) vs (%s %q)", tc.name, i, f.Name, string(f.Tag), sf.name, sf.tag)
 			}
-			return false
-		}
-		return true
-	})
-	rt := reflect.TypeOf(ChildSwarmProofRollup{})
-	check(t, len(swarmFields) > 0 && rt.NumField() == len(swarmFields), "ChildSwarmProofRollup count: %d vs %d", rt.NumField(), len(swarmFields))
-	for i := range rt.NumField() {
-		f, sf := rt.Field(i), swarmFields[i]
-		check(t, f.Name == sf.name && string(f.Tag) == sf.tag, "field[%d] drift: (%s %q) vs (%s %q)", i, f.Name, string(f.Tag), sf.name, sf.tag)
+		})
 	}
-	for _, c := range [][3]string{{"lineage.go", "ChildRollupDomain", childRollupDomain}, {"accords.go", "sealedRationaleHashDomain", sealedRationaleHashDomain}} {
+	for _, c := range [][3]string{{"lineage/proofs.go", "ChildRollupDomain", childRollupDomain}, {"accords.go", "sealedRationaleHashDomain", sealedRationaleHashDomain}} {
 		raw := must[[]byte](t)(os.ReadFile(filepath.Join("..", "swarm", c[0])))
 		check(t, strings.Contains(string(raw), c[1]+` = "`+c[2]+`"`), "domain drift ../swarm/%s: want %s", c[0], c[1])
 	}
@@ -602,7 +619,7 @@ func buildRealAccordBundle(t *testing.T) (nex.AccordBundle, string, string) {
 			{ID: "v2", Actor: pubs[2].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v2")},
 		},
 		Options: []nex.AccordOption{
-			{ID: "opt_a", Title: "Option A", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "continue", ActionHash: nex.Hash("opt_a"), ParametersHash: nex.Hash("params_a")}},
+			{ID: "opt_a", Title: "Option A", Binding: accordaction.ExternalBinding("swm-act-1", "ci", "repo/release-pipeline", map[string]any{"branch": "main"})},
 			{ID: "opt_b", Title: "Option B", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("opt_b"), ParametersHash: nex.Hash("params_b")}},
 		},
 		Rules: nex.DecisionRules{BallotPrivacy: nex.BallotPrivacyPublic, BallotMode: nex.BallotApproval, MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true},

@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"os"
-	"slices"
 	"strings"
 	"time"
 )
@@ -52,12 +53,7 @@ type EscalationNotifier interface {
 }
 
 // FederationDispatcher bridges transport="comlink" remote members onto E2EE Comlink circuits.
-type FederationDispatcher interface {
-	RegisterRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) (callID string, err error)
-	DispatchRemoteTask(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, witnessNames []string) error
-	DispatchRemoteReview(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, artifactDigest string, artifactBytes []byte) error
-	CloseRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) error
-}
+type FederationDispatcher = swarmruntime.FederationDispatcher
 
 // RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without a reverse dependency.
 type RemotePeerSelectionRequest struct {
@@ -128,22 +124,11 @@ type RemoteHostTaskProfileSelector interface {
 
 // RemoteTaskCancelRequest identifies an in-flight remote task or witness review generation to cancel
 // on a Comlink worker host (e.g. when block_fast fast-reject supersedes a comlink:* sibling witness).
-type RemoteTaskCancelRequest struct {
-	SwarmID    string `json:"swarm_id"`
-	Peer       string `json:"peer,omitempty"`
-	MemberName string `json:"member_name"`
-	TaskName   string `json:"task_name"`
-	Generation uint64 `json:"generation"`
-	ConvID     string `json:"conv_id,omitempty"`
-	Dissenter  string `json:"dissenter,omitempty"`
-	Reason     string `json:"reason"`
-}
+type RemoteTaskCancelRequest = swarmruntime.RemoteTaskCancelRequest
 
 // RemoteTaskCanceler is an optional extension of FederationDispatcher that cancels
 // in-flight remote tasks or sibling witness reviews over Comlink.
-type RemoteTaskCanceler interface {
-	CancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequest) error
-}
+type RemoteTaskCanceler = swarmruntime.RemoteTaskCanceler
 
 // FederationPeerQuery filters and ranks live Comlink federation peers for nex_federation_peers.
 type FederationPeerQuery struct {
@@ -447,10 +432,10 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	if req.SwarmID != "" && (rawPolicy == "" || needTaskHeavy) {
 		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
 			ls.mu.RLock()
-			if rawPolicy == "" && ls.state != nil {
-				rawPolicy = strings.TrimSpace(ls.state.PlacementPolicy)
+			if rawPolicy == "" && ls.aggregate.Hydrated() {
+				rawPolicy = strings.TrimSpace(ls.aggregate.PlacementPolicy())
 			}
-			if needTaskHeavy && ls.state != nil {
+			if needTaskHeavy && ls.aggregate.Hydrated() {
 				if t := lookupComlinkTaskLocked(ls, req.TaskName); t != nil {
 					req.HeavyCompute = t.HeavyCompute || InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags)
 				}
@@ -556,8 +541,8 @@ func (m *Manager) cancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequ
 	if strings.TrimSpace(req.Peer) == "" && strings.TrimSpace(req.SwarmID) != "" && strings.TrimSpace(req.MemberName) != "" {
 		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
 			ls.mu.RLock()
-			if ls.state != nil {
-				if wm := ls.state.Members[req.MemberName]; wm != nil && wm.State != MemberStateKilled {
+			if ls.aggregate.Hydrated() {
+				if wm := ls.aggregate.Member(req.MemberName); wm != nil && wm.State != MemberStateKilled {
 					req.Peer = strings.TrimSpace(wm.ComlinkPeer)
 				}
 			}
@@ -627,13 +612,13 @@ func (m *Manager) PromoteBlackboardToRemoteParent(ctx context.Context, peer, par
 }
 
 func lookupComlinkTaskLocked(ls *liveSwarm, name string) *TaskRecord {
-	if t := ls.state.Tasks[sanitizeName(name)]; t != nil {
+	if t := ls.aggregate.Task(sanitizeName(name)); t != nil {
 		return t
 	}
-	return ls.state.Tasks[strings.TrimSpace(name)]
+	return ls.aggregate.Task(strings.TrimSpace(name))
 }
 
-func (m *Manager) mutateComlinkDelegatedTask(parentSwarmID, parentTaskName string, fn func(*TaskRecord) (bool, error)) error {
+func (m *Manager) setComlinkDelegatedChild(parentSwarmID, parentTaskName, childID string, attach bool) error {
 	ls, err := m.getLive(parentSwarmID)
 	if err != nil {
 		return err
@@ -644,11 +629,18 @@ func (m *Manager) mutateComlinkDelegatedTask(parentSwarmID, parentTaskName strin
 	if t == nil {
 		return fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
 	}
-	changed, err := fn(t)
+	// Child membership is part of the report/resolve input. Reject a concurrent
+	// off-lock commitment before changing the child binding or persisting.
+	token, owned, err := ls.acquireTaskOpLocked(t.Name, 0)
+	if err != nil {
+		return err
+	}
+	defer ls.releaseTaskOpLocked(t.Name, token, owned)
+
+	changed, err := ls.aggregate.SetDelegatedChild(t.Name, lifecycle.VersionOf(t), token, childID, attach, time.Now().UTC())
 	if err != nil || !changed {
 		return err
 	}
-	t.UpdatedAt = time.Now().UTC()
 	ls.dirtySet.MarkTask(t.Name)
 	return ls.flushDirtyLocked()
 }
@@ -662,39 +654,14 @@ func (m *Manager) RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, ch
 	if childSwarmID == "" {
 		return errors.New("child_swarm_id is required")
 	}
-	return m.mutateComlinkDelegatedTask(parentSwarmID, parentTaskName, func(t *TaskRecord) (bool, error) {
-		if t.Status != TaskStatusActive {
-			return false, fmt.Errorf("parent task %q is not active (status=%s)", t.Name, t.Status)
-		}
-		hasChild := slices.Contains(t.ChildSwarmIDs, childSwarmID)
-		if t.DelegatedChildSwarmID == childSwarmID && hasChild {
-			return false, nil
-		}
-		t.DelegatedChildSwarmID = childSwarmID
-		if !hasChild {
-			t.ChildSwarmIDs = append(t.ChildSwarmIDs, childSwarmID)
-		}
-		return true, nil
-	})
+	return m.setComlinkDelegatedChild(parentSwarmID, parentTaskName, childSwarmID, true)
 }
 
 func (m *Manager) unregisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID string) {
 	if m == nil || childSwarmID == "" || parentTaskName == "" {
 		return
 	}
-	_ = m.mutateComlinkDelegatedTask(parentSwarmID, parentTaskName, func(t *TaskRecord) (bool, error) {
-		changed := false
-		if t.DelegatedChildSwarmID == childSwarmID {
-			t.DelegatedChildSwarmID = ""
-			changed = true
-		}
-		prevLen := len(t.ChildSwarmIDs)
-		t.ChildSwarmIDs = slices.DeleteFunc(t.ChildSwarmIDs, func(id string) bool { return id == childSwarmID })
-		if len(t.ChildSwarmIDs) != prevLen {
-			changed = true
-		}
-		return changed, nil
-	})
+	_ = m.setComlinkDelegatedChild(parentSwarmID, parentTaskName, childSwarmID, false)
 }
 
 // DispatchRemoteChildSwarm dispatches a signed DelegationGrant and parent blackboard seed to a v2 peer.

@@ -92,8 +92,10 @@ func TestRecipientRoutedDeltaAndRelevantBoardSeq(t *testing.T) {
 		lsSw := sub.live()
 		lsSw.mu.Lock()
 		oldConv := vMem.ConversationID
-		lsSw.state.Members["ver-shared"].ConversationID = sharedVerConv
-		lsSw.state.Members["ver-shared"].LastSeenPromptSeq = lsSw.state.BoardSeq
+		mutateMemberForTest(lsSw, "ver-shared", func(member *MemberRecord) {
+			member.ConversationID = sharedVerConv
+			member.LastSeenPromptSeq = lsSw.aggregate.BoardSeq()
+		})
 		lsSw.mu.Unlock()
 		f.mgr.removeConvMembership(oldConv, sub.id)
 		f.mgr.addConvMembership(sharedVerConv, ConvMembership{SwarmID: sub.id, MemberName: "ver-shared", Role: RoleVerifier, Depth: i})
@@ -263,7 +265,7 @@ func TestContributionSubSlotHandoff(t *testing.T) {
 
 func TestWakeIntentServerTTLHopsAndUrgentPeerMerge(t *testing.T) {
 	f := newCollabFix(t, false, 1)
-	w1 := f.spawn("w1", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })
+	f.spawn("w1", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })
 	w2 := f.spawn("w2", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })
 
 	e1 := f.post("w1", "@w2 confirm API", func(r *PostBoardRequest) { r.ThreadID, r.Intent = "th-api", BoardIntentRequestReply })
@@ -301,19 +303,8 @@ func TestWakeIntentServerTTLHopsAndUrgentPeerMerge(t *testing.T) {
 	f.ls.setStatus(w3.ConversationID, "CASCADE_RUN_STATUS_IDLE")
 	waitFor(t, 5*time.Second, "deferred urgentPeer wake", func() bool { return len(f.ls.sentFor(w3.ConversationID)) > w3Before })
 
-	wr := newWakeRouter(f.ls, 20*time.Millisecond, nil)
-	defer wr.Stop()
-	wr.mu.Lock()
-	wr.pending["swm:w1"] = &wakeTarget{swarmID: "swm", memberName: "w1", convID: w1.ConversationID, latestSeq: 5}
-	wr.mu.Unlock()
-	wr.requeueRetry("swm:w1", &wakeTarget{swarmID: "swm", memberName: "w1", convID: w1.ConversationID, latestSeq: 6, urgentPeer: true, urgent: true, retryCount: 1}, 10*time.Second)
-	wr.mu.Lock()
-	merged := wr.pending["swm:w1"]
-	wantTrue(t, merged != nil && merged.urgentPeer && merged.urgent && merged.latestSeq == 6 && merged.retryCount == 1, "unexpected merged wakeTarget: %+v", merged)
-	if timer := wr.timers["swm:w1"]; timer != nil {
-		timer.Stop()
-	}
-	wr.mu.Unlock()
+	// Queue retry merging is covered by runtime.TestWakeRetryMergePreservesUrgency.
+
 }
 
 func TestBlackboardHashChainAndAncestorQuery_ManagerLineageAndPromote(t *testing.T) {

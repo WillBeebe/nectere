@@ -1,0 +1,994 @@
+package comlinkbridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/WillBeebe/nectere/internal/telemetry"
+	"log"
+	"strings"
+	"time"
+)
+
+// TakeCompletedTransfer atomically retrieves and consumes a completed chunked transfer.
+func (f *PeerSessions) TakeCompletedTransfer(peerNumber, transferID string) (kind, sha256Hex string, data []byte, ok bool) {
+	if f == nil || transferID == "" {
+		return "", "", nil, false
+	}
+	xferKey := scopedTransferKey(peerNumber, transferID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ent, exists := f.completedXfers[xferKey]
+	if !exists || ent == nil {
+		return "", "", nil, false
+	}
+	delete(f.completedXfers, xferKey)
+	return ent.kind, ent.sha256Hex, ent.data, true
+}
+
+func (f *PeerSessions) dropCompletedTransferIfOwnedLocked(xferKey, memberName string) {
+	if xferKey == "" {
+		return
+	}
+	ent, ok := f.completedXfers[xferKey]
+	if !ok || ent == nil {
+		return
+	}
+	if ent.memberName == "" || ent.memberName == normalizeMember(memberName) {
+		delete(f.completedXfers, xferKey)
+	}
+}
+
+func (f *PeerSessions) dropCompletedTransferIfOwned(peerNum, transferID, memberName string) {
+	if f == nil || transferID == "" {
+		return
+	}
+	xferKey := scopedTransferKey(peerNum, transferID)
+	f.mu.Lock()
+	f.dropCompletedTransferIfOwnedLocked(xferKey, memberName)
+	f.mu.Unlock()
+}
+
+func (f *PeerSessions) openProtocolAgreement(ctx context.Context, client *Client, peerNum, callID, taskName string, agreeArgs map[string]any) {
+	if client == nil || callID == "" || len(agreeArgs) == 0 {
+		return
+	}
+	argsCopy := make(map[string]any, len(agreeArgs))
+	for k, v := range agreeArgs {
+		argsCopy[k] = v
+	}
+	argsCopy["call"] = callID
+	raw, err := client.AgreementOpen(ctx, argsCopy)
+	if err == nil {
+		var openResp struct {
+			Agreement struct {
+				AgreementID string `json:"agreement_id"`
+			} `json:"agreement"`
+		}
+		if json.Unmarshal(raw, &openResp) == nil && openResp.Agreement.AgreementID != "" {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil {
+				cur.protocols[openResp.Agreement.AgreementID] = taskName
+			}
+			f.mu.Unlock()
+		}
+	}
+}
+
+// SendTransfer splits payload into 40 KiB raw (<= 54,616 B base64) chunks and transmits
+// them via SayFrame (or queues them ephemerally in memory if handshaking/reconnecting,
+// avoiding O(n^2) disk fsyncs), retaining chunks in outboundTransfers for resumable acks.
+func (f *PeerSessions) SendTransfer(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
+	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
+	if err != nil {
+		return "", "", err
+	}
+	transferID := frames[0].TransferID
+	f.outboundTransfers.Put(transferID, &outboundTransfer{
+		peerNumber: peerNumber,
+		swarmID:    swarmID,
+		memberName: memberName,
+		taskName:   taskName,
+		kind:       kind,
+		totalBytes: int64(len(payload)),
+		frames:     frames,
+	})
+
+	f.ensureDualLaneForTransfer(ctx, peerNumber)
+
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	callID := ""
+	ctrlCallID := ""
+	canSendNow := false
+	if c != nil {
+		ctrlCallID = c.callID
+		callID = f.circuitCallForOpLocked(c, OpArtifactChunk)
+		canSendNow = c.answered && c.state == CircuitOnline && c.protoVersion != 0
+	}
+	f.mu.Unlock()
+
+	if !canSendNow {
+		batch := make([]queuedOutbound, 0, len(frames))
+		now := time.Now().UTC()
+		for i := range frames {
+			fr := frames[i]
+			msg := remoteOpMessage{
+				NectereOp:    OpArtifactChunk,
+				ProtoVersion: ComlinkProtoV2,
+				MsgID:        newMsgID(),
+				SwarmID:      swarmID,
+				MemberName:   memberName,
+				TaskName:     taskName,
+				Chunk:        &fr,
+			}
+			raw, mErr := json.Marshal(msg)
+			if mErr != nil {
+				return "", "", mErr
+			}
+			batch = append(batch, queuedOutbound{
+				MsgID:      msg.MsgID,
+				Op:         msg.NectereOp,
+				SwarmID:    swarmID,
+				MemberName: memberName,
+				TaskName:   taskName,
+				FrameJSON:  string(raw),
+				EnqueuedAt: now,
+				Ephemeral:  true,
+			})
+		}
+		if err := f.enqueueOutboundChunks(peerNumber, batch); err != nil {
+			f.outboundTransfers.Delete(transferID)
+			observeChunkTransferTelemetry("outbound", kind, 0, int64(len(payload)), len(frames), 0, false, false)
+			return "", "", err
+		}
+		return transferID, totalSHA, nil
+	}
+
+	for i := range frames {
+		fr := frames[i]
+		msg := remoteOpMessage{
+			NectereOp:    OpArtifactChunk,
+			ProtoVersion: ComlinkProtoV2,
+			MsgID:        newMsgID(),
+			SwarmID:      swarmID,
+			MemberName:   memberName,
+			TaskName:     taskName,
+			Chunk:        &fr,
+		}
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			return "", "", err
+		}
+		if err := f.sendFrameOrQueue(ctx, peerNumber, callID, msg, raw); err != nil {
+			if callID != "" && ctrlCallID != "" && callID != ctrlCallID &&
+				(strings.Contains(strings.ToLower(err.Error()), "not answered") || strings.Contains(strings.ToLower(err.Error()), "not_submitted")) {
+				log.Printf("[comlinkbridge/federation] dual-lane bulk send failed on %s (%v); failing open to control lane %s for peer %.16s", callID, err, ctrlCallID, peerNumber)
+				f.mu.Lock()
+				if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == callID {
+					cur.bulkAnswered = false
+				}
+				f.mu.Unlock()
+				callID = ctrlCallID
+				if retryErr := f.sendFrameOrQueue(ctx, peerNumber, callID, msg, raw); retryErr != nil {
+					return "", "", retryErr
+				}
+				continue
+			}
+			return "", "", err
+		}
+	}
+	f.outboundTransfers.MarkSendDone(transferID)
+	return transferID, totalSHA, nil
+}
+
+// SendRawOp sends an arbitrary v2 remoteOpMessage to peerNum (used by Wave 3 daemon_handler & tests).
+func (f *PeerSessions) SendRawOp(ctx context.Context, peer string, op remoteOpMessage) error {
+	return f.sendV2RawOp(ctx, peer, op, false)
+}
+
+func (f *PeerSessions) resolvePeerCircuit(ctx context.Context, peer string) (string, int, error) {
+	if err := f.InitializationError(); err != nil {
+		return "", 0, err
+	}
+	f.mu.Lock()
+	client := f.client
+	c := f.circuits[peer]
+	if c != nil {
+		pv := c.protoVersion
+		f.mu.Unlock()
+		return peer, pv, nil
+	}
+	f.mu.Unlock()
+	if client == nil {
+		return "", 0, errors.New("comlink federation bridge unavailable")
+	}
+	peerNum, err := client.ResolvePeerNumber(ctx, peer)
+	if err != nil {
+		return "", 0, err
+	}
+	f.mu.Lock()
+	c = f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return "", 0, fmt.Errorf("no comlink circuit for peer %q", peer)
+	}
+	pv := c.protoVersion
+	f.mu.Unlock()
+	return peerNum, pv, nil
+}
+
+func (f *PeerSessions) sendV2RawOp(ctx context.Context, peer string, op remoteOpMessage, requireV2 bool) error {
+	peerNum, _, err := f.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("no comlink circuit for peer %q", peer)
+	}
+	if requireV2 && c.protoVersion == ComlinkProtoV1 {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return ErrRemoteParentUnsupported
+	}
+	callID := c.callID
+	canSendNow := c.answered && c.state == CircuitOnline && c.protoVersion != 0 && (!requireV2 || c.protoVersion == ComlinkProtoV2)
+	f.mu.Unlock()
+
+	if op.MsgID == "" {
+		op.MsgID = newMsgID()
+	}
+	if op.ProtoVersion == 0 {
+		op.ProtoVersion = ComlinkProtoV2
+	}
+	op, raw, err := f.prepareDurableOutbound(peerNum, op)
+	if err != nil {
+		return err
+	}
+	if ShouldChunkFrame(raw) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d (use SendTransfer)", ErrFrameTooLarge, op.NectereOp, len(raw), FrameChunkTriggerBytes)
+	}
+	if !canSendNow {
+		return f.enqueueOutboundItem(peerNum, queuedOutbound{
+			MsgID:      op.MsgID,
+			Op:         op.NectereOp,
+			SwarmID:    op.SwarmID,
+			MemberName: op.MemberName,
+			TaskName:   op.TaskName,
+			FrameJSON:  string(raw),
+		})
+	}
+	return f.sendFrameOrQueue(ctx, peerNum, callID, op, raw)
+}
+
+func (f *PeerSessions) sendFrameOrQueue(ctx context.Context, peerNum, callID string, op remoteOpMessage, raw []byte) error {
+	f.mu.Lock()
+	client := f.client
+	f.mu.Unlock()
+	item := queuedOutbound{
+		MsgID:      op.MsgID,
+		Op:         op.NectereOp,
+		SwarmID:    op.SwarmID,
+		MemberName: op.MemberName,
+		TaskName:   op.TaskName,
+		FrameJSON:  string(raw),
+		Ephemeral:  op.NectereOp == OpArtifactChunk,
+	}
+	if client == nil || callID == "" {
+		return f.enqueueOutboundItem(peerNum, item)
+	}
+	err := f.sendDurableFrame(ctx, client, callID, op, raw)
+	if err != nil {
+		if errors.Is(err, ErrFrameTooLarge) {
+			return err
+		}
+		if errors.Is(err, ErrRemoteOutcomeUnknown) {
+			return err
+		}
+		// Transient transport error: queue for replay after redial.
+		_ = f.enqueueOutboundItem(peerNum, item)
+		return err
+	}
+	return nil
+}
+
+func (f *PeerSessions) enqueueOutboundItem(peerNum string, item queuedOutbound) error {
+	var err error
+	item, err = f.durableQueuedItem(peerNum, item)
+	if err != nil {
+		return err
+	}
+	if f.persistence.journalEnabled() && durableRemoteKind(item.Op) {
+		var op remoteOpMessage
+		if err := json.Unmarshal([]byte(item.FrameJSON), &op); err != nil {
+			return err
+		}
+		if r, ok := f.persistence.getOperation(op.OperationID); ok {
+			if r.Phase == "confirmed" || acceptedRemote(r) {
+				return nil
+			}
+			if r.Phase != "intended" {
+				return unknownRemote(r.OperationID, errors.New(r.Reason))
+			}
+		}
+	}
+
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("no comlink circuit for peer %.16s", peerNum)
+	}
+	if item.Op == OpArtifactChunk {
+		item.Ephemeral = true
+	}
+	nonEph, eph := 0, 0
+	for _, q := range c.queuedOutbound {
+		if item.MsgID != "" && q.MsgID == item.MsgID {
+			f.mu.Unlock()
+			return nil
+		}
+		if q.Ephemeral || q.Op == OpArtifactChunk {
+			eph++
+		} else {
+			nonEph++
+		}
+	}
+	if item.Ephemeral {
+		if eph >= MaxQueuedChunksPerCircuit {
+			f.mu.Unlock()
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrOutboundQueueFull)
+			return fmt.Errorf("%w: chunk queue cap %d reached for peer %.16s", ErrOutboundQueueFull, MaxQueuedChunksPerCircuit, peerNum)
+		}
+	} else if nonEph >= MaxQueuedOutboundPerCircuit {
+		f.mu.Unlock()
+		if err := f.quarantineUnsent(item.FrameJSON, "control queue capacity rejected before attempt"); err != nil {
+			return unknownRemote("queue-rejection", err)
+		}
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrOutboundQueueFull)
+		return fmt.Errorf("%w: control queue cap %d reached for peer %.16s", ErrOutboundQueueFull, MaxQueuedOutboundPerCircuit, peerNum)
+	}
+	if item.EnqueuedAt.IsZero() {
+		item.EnqueuedAt = time.Now().UTC()
+	}
+	c.queuedOutbound = append(c.queuedOutbound, item)
+	if item.Ephemeral {
+		// Ephemeral chunk frames are retained in outboundTransfers and excluded from comlink_federation.json.
+		f.mu.Unlock()
+		return nil
+	}
+	snap, seq := f.buildPersistSnapshotLocked()
+	f.mu.Unlock()
+	f.persistSnapshot(snap, seq)
+	return nil
+}
+
+func (f *PeerSessions) enqueueOutboundChunks(peerNum string, items []queuedOutbound) error {
+	if len(items) == 0 {
+		return nil
+	}
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	if c == nil {
+		f.mu.Unlock()
+		return fmt.Errorf("no comlink circuit for peer %.16s", peerNum)
+	}
+	eph := 0
+	for _, q := range c.queuedOutbound {
+		if q.Ephemeral || q.Op == OpArtifactChunk {
+			eph++
+		}
+	}
+	if eph+len(items) > MaxQueuedChunksPerCircuit {
+		f.mu.Unlock()
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrOutboundQueueFull)
+		return fmt.Errorf("%w: chunk queue cap %d exceeded (%d+%d) for peer %.16s", ErrOutboundQueueFull, MaxQueuedChunksPerCircuit, eph, len(items), peerNum)
+	}
+	c.queuedOutbound = append(c.queuedOutbound, items...)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *PeerSessions) isDualLaneEnabledLocked() bool {
+	return f.dualLane || comlinkDualLaneFromEnv()
+}
+
+// DualLaneEnabled reports whether secondary bulk-lane routing is enabled via
+// FederationOptions.DualLane or NECTERE_COMLINK_DUAL_LANE=true.
+func (f *PeerSessions) DualLaneEnabled() bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	enabled := f.isDualLaneEnabledLocked()
+	f.mu.Unlock()
+	return enabled
+}
+
+// BindBulkCall attaches (or clears when bulkCallID == "") a secondary Comlink callID
+// dedicated to bulk OpArtifactChunk / OpArtifactAck traffic when DualLane is enabled.
+func (f *PeerSessions) BindBulkCall(peerNumber, bulkCallID string) error {
+	if f == nil {
+		return errors.New("comlinkbridge: federation bridge is nil")
+	}
+	peerNumber = strings.TrimSpace(peerNumber)
+	if peerNumber == "" {
+		return errors.New("comlinkbridge: peer_number is required")
+	}
+	bulkCallID = strings.TrimSpace(bulkCallID)
+	f.mu.lockInternal()
+	defer f.mu.unlockInternal()
+	err := f.bindBulkCallLocked(peerNumber, bulkCallID)
+	if err == nil {
+		if bulkCallID != "" {
+			if c := f.circuits[peerNumber]; c != nil && c.bulkCallID == bulkCallID {
+				c.bulkAnswered = true
+				closeBulkAnswerChLocked(c)
+			}
+		}
+		f.publishPeerDirSnapshotLocked()
+	}
+	return err
+}
+
+func (f *PeerSessions) bindBulkCallLocked(peerNumber, bulkCallID string) error {
+	if f.closed {
+		return errors.New("comlinkbridge: federation bridge is closed")
+	}
+	c := f.circuits[peerNumber]
+	if c == nil || c.state == CircuitClosed {
+		return fmt.Errorf("comlinkbridge: no active circuit for peer %.16s", peerNumber)
+	}
+	if bulkCallID != "" {
+		if existingPeer, exists := f.callToPeer[bulkCallID]; exists && existingPeer != peerNumber {
+			return fmt.Errorf("comlinkbridge: bulk call %q already bound to peer %.16s", bulkCallID, existingPeer)
+		}
+	}
+	if c.bulkCallID != "" && c.bulkCallID != bulkCallID {
+		delete(f.callToPeer, c.bulkCallID)
+		c.bulkInbound = false
+		c.bulkAnswered = false
+		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
+	}
+	if bulkCallID == c.callID {
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkAnswered = false
+		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
+		return nil
+	}
+	c.bulkCallID = bulkCallID
+	if bulkCallID != "" {
+		f.callToPeer[bulkCallID] = peerNumber
+		c.bulkDropAt = time.Time{}
+	} else {
+		c.bulkInbound = false
+		c.bulkAnswered = false
+		c.bulkConfirmed = false
+		closeBulkAnswerChLocked(c)
+	}
+	return nil
+}
+
+// EnsureDualLaneBulkCall ensures a secondary bulk callID is bound for peerNumber when
+// DualLane is enabled (via FederationOptions.DualLane or NECTERE_COMLINK_DUAL_LANE=true).
+// Fails closed on empty/missing/unverified circuits and fails open to the primary control
+// lane callID when DualLane is disabled, protocol is v1, or dialing the bulk lane fails.
+func (f *PeerSessions) EnsureDualLaneBulkCall(ctx context.Context, peerNumber string) (string, error) {
+	if f == nil {
+		return "", errors.New("comlinkbridge: federation bridge is nil")
+	}
+	peerNumber = strings.TrimSpace(peerNumber)
+	if peerNumber == "" {
+		return "", errors.New("comlinkbridge: peer_number is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	f.mu.Lock()
+	for {
+		if f.closed {
+			f.mu.Unlock()
+			return "", errors.New("comlinkbridge: federation bridge is closed")
+		}
+		c := f.circuits[peerNumber]
+		if c == nil || c.state == CircuitClosed {
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: no active circuit for peer %.16s", peerNumber)
+		}
+		if c.state != CircuitOnline || c.callID == "" {
+			state := c.state
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not online (state=%s)", peerNumber, state)
+		}
+		if c.protoVersion == ComlinkProtoV2 && !c.helloVerified {
+			f.mu.Unlock()
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s is not verified", peerNumber)
+		}
+		ctrlCallID := c.callID
+		if c.protoVersion == ComlinkProtoV1 || !f.isDualLaneEnabledLocked() {
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		if c.peerHelloSeen && !c.peerDualLane {
+			// Remote peer completed v2 host_hello with DualLane disabled; fail open to
+			// primary control lane without dialing a second call the peer cannot bind as bulk.
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		if c.bulkCallID != "" {
+			bulkID := c.bulkCallID
+			f.mu.Unlock()
+			return bulkID, nil
+		}
+		if c.bulkDialing && c.bulkDialDone != nil {
+			waitCh := c.bulkDialDone
+			f.mu.Unlock()
+			select {
+			case <-waitCh:
+				f.mu.Lock()
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		client := f.client
+		if client == nil {
+			f.mu.Unlock()
+			return ctrlCallID, nil
+		}
+		c.bulkDialing = true
+		c.earlyBulkAnswerCallID = ""
+		closeBulkAnswerChLocked(c)
+		c.bulkAnswerCh = make(chan struct{})
+		doneCh := make(chan struct{})
+		c.bulkDialDone = doneCh
+		f.mu.Unlock()
+
+		dialCtx := ctx
+		var dialCancel context.CancelFunc
+		if _, hasDeadline := dialCtx.Deadline(); !hasDeadline {
+			dialCtx, dialCancel = context.WithTimeout(dialCtx, 10*time.Second)
+		}
+		bulkCallID, dialErr := client.Dial(dialCtx, peerNumber)
+		if dialCancel != nil {
+			dialCancel()
+		}
+		bulkCallID = strings.TrimSpace(bulkCallID)
+
+		f.mu.Lock()
+		if cur := f.circuits[peerNumber]; cur == c {
+			cur.bulkDialing = false
+			if cur.bulkDialDone == doneCh {
+				cur.bulkDialDone = nil
+			}
+		}
+		cur := f.circuits[peerNumber]
+		curOnline := !f.closed && cur != nil && cur.state == CircuitOnline && cur.callID != "" &&
+			(cur.protoVersion != ComlinkProtoV2 || cur.helloVerified)
+		canBind := curOnline && cur == c && cur.callID == ctrlCallID && cur.protoVersion == ComlinkProtoV2
+
+		if dialErr != nil || bulkCallID == "" {
+			fallbackCall := ""
+			if curOnline {
+				fallbackCall = cur.callID
+			}
+			f.mu.Unlock()
+			close(doneCh)
+			if fallbackCall != "" {
+				log.Printf("[comlinkbridge/federation] dual-lane bulk dial failed for peer %.16s (%v); failing open to control lane %s", peerNumber, dialErr, fallbackCall)
+				return fallbackCall, nil
+			}
+			if dialErr != nil {
+				return "", dialErr
+			}
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s closed during bulk dial", peerNumber)
+		}
+
+		// If the primary circuit dropped to reconnecting, closed, rotated callID, or
+		// lost verification mid-dial, do NOT bind bulkCallID into cur.bulkCallID or
+		// f.callToPeer; hang up the orphan call cleanly.
+		if !canBind {
+			fallbackCall := ""
+			if curOnline {
+				if cur.bulkCallID != "" {
+					fallbackCall = cur.bulkCallID
+				} else {
+					fallbackCall = cur.callID
+				}
+			}
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			if fallbackCall != "" {
+				return fallbackCall, nil
+			}
+			return "", fmt.Errorf("comlinkbridge: circuit for peer %.16s changed state during bulk dial", peerNumber)
+		}
+
+		// Preserve an existing bulk call bound concurrently while Dial was in flight.
+		if cur.bulkCallID != "" && cur.bulkCallID != bulkCallID {
+			existingBulk := cur.bulkCallID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			return existingBulk, nil
+		}
+
+		// If DualLane was disabled mid-dial, hang up the unused bulk call and stay on control lane.
+		if !f.isDualLaneEnabledLocked() {
+			fallbackCall := cur.callID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			return fallbackCall, nil
+		}
+
+		bindErr := f.bindBulkCallLocked(peerNumber, bulkCallID)
+		if bindErr != nil {
+			fallbackCall := cur.callID
+			_, ownedElsewhere := f.callToPeer[bulkCallID]
+			f.mu.Unlock()
+			close(doneCh)
+			if !ownedElsewhere {
+				huCtx, huCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = client.Hangup(huCtx, bulkCallID)
+				huCancel()
+			}
+			log.Printf("[comlinkbridge/federation] dual-lane bulk bind failed for peer %.16s (%v); failing open to control lane %s", peerNumber, bindErr, fallbackCall)
+			return fallbackCall, nil
+		}
+		if cur.bulkCallID != "" {
+			cur.bulkInbound = false
+			cur.bulkConfirmed = false
+			if cur.earlyBulkAnswerCallID == cur.bulkCallID {
+				cur.bulkAnswered = true
+				cur.earlyBulkAnswerCallID = ""
+				closeBulkAnswerChLocked(cur)
+			} else {
+				cur.bulkAnswered = false
+				if cur.bulkAnswerCh == nil {
+					cur.bulkAnswerCh = make(chan struct{})
+				}
+			}
+		}
+		bound := cur.bulkCallID
+		if bound == "" {
+			bound = cur.callID
+		}
+		f.mu.Unlock()
+		close(doneCh)
+		return bound, nil
+	}
+}
+
+func (f *PeerSessions) circuitCallForOpLocked(c *hostCircuit, op string) string {
+	if c == nil {
+		return ""
+	}
+	if f.isDualLaneEnabledLocked() && c.bulkCallID != "" && c.bulkAnswered && (op == OpArtifactChunk || op == OpArtifactAck) {
+		return c.bulkCallID
+	}
+	return c.callID
+}
+
+// ensureDualLaneForTransfer automatically dials and binds a secondary bulk lane
+// on verified v2 DualLane-capable circuits before sending OpArtifactChunk traffic,
+// briefly waiting for the peer's answer event (and failing open to the answered
+// control lane if the bulk lane has not answered yet).
+func (f *PeerSessions) ensureDualLaneForTransfer(ctx context.Context, peerNumber string) {
+	if f == nil || peerNumber == "" {
+		return
+	}
+	const (
+		bulkAutoCooldown = 5 * time.Second
+		bulkAnswerWait   = 1500 * time.Millisecond
+	)
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	needBulkEnsure := c != nil && c.answered && c.state == CircuitOnline &&
+		c.protoVersion == ComlinkProtoV2 && c.helloVerified &&
+		f.isDualLaneEnabledLocked() && c.bulkCallID == "" &&
+		!(c.peerHelloSeen && !c.peerDualLane) &&
+		(c.bulkDropAt.IsZero() || time.Since(c.bulkDropAt) >= bulkAutoCooldown)
+	f.mu.Unlock()
+	if needBulkEnsure {
+		_, _ = f.EnsureDualLaneBulkCall(ctx, peerNumber)
+		f.mu.Lock()
+		if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID == "" && f.isDualLaneEnabledLocked() {
+			cur.bulkDropAt = time.Now()
+		}
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	var waitCh chan struct{}
+	if cur := f.circuits[peerNumber]; cur != nil && cur.bulkCallID != "" && !cur.bulkAnswered && cur.bulkAnswerCh != nil {
+		waitCh = cur.bulkAnswerCh
+	}
+	f.mu.Unlock()
+	if waitCh == nil {
+		return
+	}
+	timer := time.NewTimer(bulkAnswerWait)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+func (f *PeerSessions) flushQueuedItems(ctx context.Context, client *Client, peerNum, callID string, items []queuedOutbound) {
+	if client == nil || callID == "" || len(items) == 0 {
+		return
+	}
+	for _, q := range items {
+		if q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck {
+			f.ensureDualLaneForTransfer(ctx, peerNum)
+			break
+		}
+	}
+	bulkCallID := ""
+	f.mu.Lock()
+	if f.isDualLaneEnabledLocked() {
+		if c := f.circuits[peerNum]; c != nil && c.bulkAnswered {
+			bulkCallID = c.bulkCallID
+		}
+	}
+	f.mu.Unlock()
+	flushedChunk := false
+	chunkFailed := false
+	for _, q := range prioritizeOutboundQueue(items) {
+		targetCall := callID
+		if bulkCallID != "" && (q.Ephemeral || q.Op == OpArtifactChunk || q.Op == OpArtifactAck) {
+			targetCall = bulkCallID
+		}
+		if q.Op == OpTaskDispatch && len(q.AgreementArgs) > 0 {
+			f.openProtocolAgreement(ctx, client, peerNum, callID, q.TaskName, q.AgreementArgs)
+		}
+		var op remoteOpMessage
+		_ = json.Unmarshal([]byte(q.FrameJSON), &op)
+		if err := f.sendDurableFrame(ctx, client, targetCall, op, []byte(q.FrameJSON)); err != nil {
+			if errors.Is(err, ErrRemoteOutcomeUnknown) {
+				continue
+			}
+			if q.Op == OpArtifactChunk {
+				chunkFailed = true
+			}
+			_ = f.enqueueOutboundItem(peerNum, q)
+		} else if q.Op == OpArtifactChunk {
+			flushedChunk = true
+		}
+	}
+	if flushedChunk && !chunkFailed {
+		f.outboundTransfers.MarkPeerSendDone(peerNum)
+	}
+}
+
+// ProbeRepoHeads sends an on-demand repo_sync_probe for repoFingerprint and awaits
+// the peer's repo_sync_heads reply (capped at <= 16 validated commit SHAs).
+func (f *PeerSessions) ProbeRepoHeads(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error) {
+	return f.ProbeRepoHeadsWithURIs(ctx, peerNumber, repoFingerprint, nil)
+}
+
+// ProbeRepoHeadsWithURIs sends an on-demand repo_sync_probe carrying optional
+// workspace URI hints (capped at maxProbeWorkspaceURIs) so idle remote workers
+// with no active local swarms can locate the matching repository strictly by
+// repoFingerprint. Concurrent probes for the same (peerNumber, repoFingerprint)
+// coalesce via single-flight and reuse non-empty tips for repoProbeCacheTTL (10s)
+// so 30+ parallel dispatches never stampede the peer's control lane or git locks.
+func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error) {
+	cacheKey := peerNumber + "\x00" + strings.TrimSpace(repoFingerprint)
+	var flight *repoProbeFlightEntry
+	var isLeader bool
+
+	f.mu.Lock()
+	c := f.circuits[peerNumber]
+	if c == nil || !c.answered || c.callID == "" {
+		f.mu.Unlock()
+		return nil, fmt.Errorf("comlink peer %.16s not online for repo_sync_probe", peerNumber)
+	}
+	ttl := f.repoProbeCacheTTL
+	if ttl > 0 && repoFingerprint != "" {
+		if ent, ok := f.repoProbeCache[cacheKey]; ok && len(ent.tips) > 0 && time.Since(ent.fetchedAt) < ttl {
+			cached := append([]string(nil), ent.tips...)
+			f.mu.Unlock()
+			return cached, nil
+		}
+	}
+	if repoFingerprint != "" {
+		if f.repoProbeFlight == nil {
+			f.repoProbeFlight = make(map[string]*repoProbeFlightEntry)
+		}
+		if existing := f.repoProbeFlight[cacheKey]; existing != nil {
+			flight = existing
+		} else {
+			flight = &repoProbeFlightEntry{done: make(chan struct{})}
+			f.repoProbeFlight[cacheKey] = flight
+			isLeader = true
+		}
+	}
+	callID := c.callID
+	client := f.client
+	f.mu.Unlock()
+
+	if !isLeader && flight != nil {
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				return nil, flight.err
+			}
+			return append([]string(nil), flight.tips...), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	var uriHints []string
+	for _, raw := range workspaceURIs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		uriHints = append(uriHints, raw)
+		if len(uriHints) >= maxProbeWorkspaceURIs {
+			break
+		}
+	}
+
+	probeID := "probe-" + generateRandomHex(8)
+	ch := make(chan []string, 1)
+	f.mu.Lock()
+	f.repoProbes[probeID] = ch
+	f.mu.Unlock()
+
+	finishFlight := func(tips []string, err error) ([]string, error) {
+		f.mu.Lock()
+		delete(f.repoProbes, probeID)
+		if err == nil && len(tips) > 0 && repoFingerprint != "" && f.repoProbeCacheTTL > 0 {
+			if f.repoProbeCache == nil {
+				f.repoProbeCache = make(map[string]repoProbeCacheEntry)
+			}
+			f.repoProbeCache[cacheKey] = repoProbeCacheEntry{
+				tips:      append([]string(nil), tips...),
+				fetchedAt: time.Now(),
+			}
+		}
+		if isLeader && flight != nil {
+			flight.tips = append([]string(nil), tips...)
+			flight.err = err
+			if f.repoProbeFlight[cacheKey] == flight {
+				delete(f.repoProbeFlight, cacheKey)
+			}
+			close(flight.done)
+		}
+		f.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return append([]string(nil), tips...), nil
+	}
+
+	msg := remoteOpMessage{
+		NectereOp:       OpRepoSyncProbe,
+		ProtoVersion:    ComlinkProtoV2,
+		MsgID:           newMsgID(),
+		RepoFingerprint: repoFingerprint,
+		WorkspaceURIs:   uriHints,
+		ProbeID:         probeID,
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return finishFlight(nil, err)
+	}
+	if err := client.SayFrame(ctx, callID, string(raw)); err != nil {
+		return finishFlight(nil, err)
+	}
+
+	select {
+	case tips := <-ch:
+		return finishFlight(tips, nil)
+	case <-ctx.Done():
+		return finishFlight(nil, ctx.Err())
+	}
+}
+
+// SendHeartbeats transmits host_heartbeat pings carrying HostCapacity (and NO repo tips)
+// to all online v2 hostCircuits.
+func (f *PeerSessions) SendHeartbeats(ctx context.Context) {
+	f.mu.Lock()
+	client := f.client
+	if client == nil || f.closed {
+		f.mu.Unlock()
+		return
+	}
+	localCapFn := f.localCapacityFn
+	hostLabel := f.hostLabel
+	dualLane := f.isDualLaneEnabledLocked()
+	type target struct {
+		peerNum     string
+		callID      string
+		acceptsSelf bool
+	}
+	var targets []target
+	for peerNum, c := range f.circuits {
+		if c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.callID != "" {
+			_, acceptsSelf := f.allowedParents[peerNum]
+			targets = append(targets, target{peerNum: peerNum, callID: c.callID, acceptsSelf: acceptsSelf})
+		}
+	}
+	f.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	baseCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+	nowMs := time.Now().UnixMilli()
+	for _, t := range targets {
+		capCopy := cloneHostCapacity(baseCap)
+		capCopy.AcceptsSelf = t.acceptsSelf
+		accepts := t.acceptsSelf
+		msg := remoteOpMessage{
+			NectereOp:    OpHostHeartbeat,
+			ProtoVersion: ComlinkProtoV2,
+			MsgID:        newMsgID(),
+			Capacity:     &capCopy,
+			SentAtUnixMs: nowMs,
+			AcceptsSelf:  &accepts,
+		}
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			continue
+		}
+		hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = client.SayFrame(hbCtx, t.callID, string(raw))
+		cancel()
+	}
+}
+
+func (f *PeerSessions) evictStaleTransfers() {
+	now := time.Now()
+	f.mu.Lock()
+	for id, entry := range f.completedXfers {
+		if now.Sub(entry.receivedAt) > DefaultTransferTTL {
+			delete(f.completedXfers, id)
+		}
+	}
+	for id, list := range f.pendingXferOps {
+		var kept []pendingTransferOp
+		for _, p := range list {
+			if now.Sub(p.receivedAt) <= DefaultTransferTTL {
+				kept = append(kept, p)
+			}
+		}
+		if len(kept) == 0 {
+			delete(f.pendingXferOps, id)
+		} else {
+			f.pendingXferOps[id] = kept
+		}
+	}
+	f.mu.Unlock()
+}

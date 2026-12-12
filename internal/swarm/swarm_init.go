@@ -1,0 +1,368 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// InitSwarmRequest configures creation of a new Nexum Swarm anchored on CoordinatorConvID
+// (or a nested child swarm when sprouted by an active parent worker).
+type InitSwarmRequest struct {
+	ChildRequestID           string           `json:"child_request_id,omitempty"`
+	Title                    string           `json:"title"`
+	GoalPurpose              string           `json:"goal_purpose"`
+	Constraints              string           `json:"constraints,omitempty"`
+	PermissionPolicy         string           `json:"permission_policy,omitempty"`
+	AutoSettle               bool             `json:"auto_settle,omitempty"`
+	AutoDispatch             *bool            `json:"auto_dispatch,omitempty"`
+	AutoEscalate             *bool            `json:"auto_escalate,omitempty"`
+	EscalationLadder         []string         `json:"escalation_ladder,omitempty"`
+	MaxAutoRework            int              `json:"max_auto_rework,omitempty"`
+	AnnealingMode            string           `json:"annealing_mode,omitempty"`
+	AutoDepthDecay           *bool            `json:"auto_depth_decay,omitempty"`
+	WTUOffloadCtxTokens      int              `json:"wtu_offload_ctx_tokens,omitempty"`
+	ReadOnly                 bool             `json:"read_only,omitempty"`
+	DefaultWitnessStrategy   string           `json:"default_witness_strategy,omitempty"`
+	DefaultWitnessCount      int              `json:"default_witness_count,omitempty"`
+	RequireStrictCrossFamily bool             `json:"require_strict_cross_family,omitempty"`
+	AllowPrefixStealAfterSec int              `json:"allow_prefix_steal_after_sec,omitempty"`
+	ConstitutionalL0         string           `json:"constitutional_l0,omitempty"`
+	PathLeaseMode            string           `json:"path_lease_mode,omitempty"`
+	PlacementPolicy          string           `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	WorkspaceURIs            []string         `json:"workspace_uris,omitempty"`
+	CoordinatorConvID        string           `json:"coordinator_conversation_id"`
+	CoordinatorModel         string           `json:"coordinator_model,omitempty"`
+	ParentSwarmID            string           `json:"parent_swarm_id,omitempty"`
+	ParentTaskName           string           `json:"parent_task_name,omitempty"`
+	BudgetShare              uint16           `json:"budget_share,omitempty"`
+	InheritVerifiers         *bool            `json:"inherit_verifiers,omitempty"`
+	IdleTTLSeconds           int              `json:"idle_ttl_seconds,omitempty"`
+	TTLSeconds               int              `json:"ttl_seconds,omitempty"`
+	PathEnvelope             []string         `json:"path_envelope,omitempty"`
+	Recursion                *RecursionPolicy `json:"recursion,omitempty"`
+	Budget                   *TreeBudget      `json:"budget,omitempty"`
+	GoalStoreMode            string           `json:"goal_store_mode,omitempty"` // default | sharded
+	ShardCount               int              `json:"shard_count,omitempty"`
+	ProtocolVersion          int              `json:"protocol_version,omitempty"` // 2 | 3
+	ConsensusMode            string           `json:"consensus_mode,omitempty"`   // single | majority | bft
+	ThresholdT               int              `json:"threshold_t,omitempty"`
+	ThresholdN               int              `json:"threshold_n,omitempty"`
+	AuthorityMembers         []string         `json:"authority_members,omitempty"`
+}
+
+// InitSwarm creates a fresh encrypted Nexum GoalSpec and enrolls the caller conversation as @coordinator
+// (or sprouts a nested child swarm when called by an active leased parent RoleWorker).
+func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSnapshot, error) {
+	if strings.TrimSpace(req.GoalPurpose) == "" {
+		return nil, errors.New("goal_purpose is required")
+	}
+	if strings.TrimSpace(req.CoordinatorConvID) == "" {
+		return nil, errors.New("coordinator_conversation_id is required")
+	}
+	v3Cfg, v3Err := normalizeV3SwarmInitConfig(req)
+	if v3Err != nil {
+		return nil, v3Err
+	}
+	pathLeaseMode, err := NormalizePathLeaseMode(req.PathLeaseMode)
+	if err != nil {
+		return nil, err
+	}
+	annealingMode, autoDepthDecay, wtuOffloadCtx, aErr := resolveSwarmAnnealingConfig(
+		req.AutoSettle, req.AnnealingMode, req.AutoDepthDecay, req.WTUOffloadCtxTokens,
+		"", false, false, 0,
+	)
+	if aErr != nil {
+		return nil, aErr
+	}
+	if req.Title == "" {
+		req.Title = truncateText(req.GoalPurpose, 64)
+	}
+	policy := normalizePolicy(req.PermissionPolicy)
+
+	// Detect nested child swarm sprouting before root idempotency check.
+	if parentID, isNested, nErr := m.detectNestedParentSwarm(req); nErr != nil {
+		return nil, nErr
+	} else if isNested {
+		return m.initNestedChildSwarm(ctx, req, parentID, pathLeaseMode, policy)
+	}
+
+	// Idempotent check: if this conversation already coordinates an active root swarm, return it.
+	if existing, member, ok := m.ResolveByConversation(req.CoordinatorConvID); ok && member == RoleCoordinator && existing.Status == SwarmStatusActive {
+		return existing, nil
+	}
+
+	swarmID := newSwarmID()
+	dir := filepath.Join(m.dataDir, "swarms", swarmID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	stores, lease, err := openSwarmStoresWithOptionsAtDepth(m.backend, swarmID, 0, v3Cfg.shardedOpts)
+	if err != nil {
+		return nil, err
+	}
+	if m.storeRegistry.PerSwarmCacheBytes() != 0 {
+		applyNexumCacheBudget(stores, m.storeRegistry.PerSwarmCacheBytes())
+	}
+	stateStore, err := NewSwarmStateStore(dir, swarmID, 0, m.backend)
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		return nil, err
+	}
+	sqlSt, _ := stateStore.(*sqlStateStore)
+	vault, err := OpenKeyVault(filepath.Join(dir, "vault.enc"), swarmID, m.vaultKey)
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		return nil, err
+	}
+	arts, err := OpenArtifactStore(filepath.Join(dir, "artifacts"))
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		return nil, err
+	}
+
+	_, coordPub, err := vault.EnsureIdentity(RoleCoordinator)
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		return nil, fmt.Errorf("create coordinator identity: %w", err)
+	}
+
+	constraints := nonEmpty(req.Constraints, fmt.Sprintf("Two-Plane Nexum Swarm; permission_policy=%s; independent witness verification required", policy))
+	completionPolicy := "Finalize every committed task via ProtocolVersionV2 witness review or explicit incomplete closeout"
+	goalID, err := stores.Goals.Create(nex.GoalSpec{
+		Nonce:                sanitizeName(swarmID),
+		Purpose:              truncateText(req.GoalPurpose, 240),
+		ConstraintsHash:      nex.Hash(constraints),
+		CompletionPolicyHash: nex.Hash(completionPolicy),
+		Planners:             []nex.Public{coordPub},
+	})
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		return nil, fmt.Errorf("create nexum GoalSpec: %w", err)
+	}
+
+	now := m.nowForLineage().UTC()
+	rootPolicy := defaultRecursionPolicy()
+	if req.Recursion != nil {
+		rootPolicy = clampRecursionPolicy(*req.Recursion)
+	}
+	if req.IdleTTLSeconds > 0 {
+		rootPolicy.IdleTTLSeconds = req.IdleTTLSeconds
+	}
+	if req.TTLSeconds > 0 {
+		rootPolicy.TTLSeconds = req.TTLSeconds
+	}
+	rootBudget := TreeBudget{
+		IdleTTLSeconds: rootPolicy.IdleTTLSeconds,
+	}
+	if req.Budget != nil {
+		rootBudget = *req.Budget
+		if rootBudget.IdleTTLSeconds == 0 {
+			rootBudget.IdleTTLSeconds = rootPolicy.IdleTTLSeconds
+		}
+	}
+	if rootPolicy.TTLSeconds > 0 && rootBudget.DeadlineAtUTC == "" {
+		rootBudget.DeadlineAtUTC = now.Add(time.Duration(rootPolicy.TTLSeconds) * time.Second).Format(time.RFC3339Nano)
+	}
+	var rootEnvelope []string
+	if len(req.PathEnvelope) > 0 {
+		rootEnvelope, err = ValidatePathEnvelope(req.PathEnvelope, nil)
+		if err != nil {
+			if lease != nil {
+				_ = lease.Release()
+			}
+			return nil, fmt.Errorf("invalid root path_envelope: %w", err)
+		}
+	}
+	autoDispatch := req.AutoSettle
+	if req.AutoDispatch != nil {
+		autoDispatch = *req.AutoDispatch
+	}
+	autoEscalate := req.AutoSettle
+	if req.AutoEscalate != nil {
+		autoEscalate = *req.AutoEscalate
+	}
+	var escalationLadder []string
+	for _, rung := range req.EscalationLadder {
+		if r := strings.TrimSpace(rung); r != "" {
+			escalationLadder = append(escalationLadder, r)
+		}
+	}
+	if len(escalationLadder) > 0 && req.AutoEscalate == nil {
+		autoEscalate = true
+	}
+	if autoEscalate && len(escalationLadder) == 0 {
+		escalationLadder = slices.Clone(DefaultEscalationLadder)
+	}
+	maxAutoRework := req.MaxAutoRework
+	if req.AutoSettle && maxAutoRework <= 0 {
+		maxAutoRework = 2
+	}
+	allowPrefixStealAfterSec := req.AllowPrefixStealAfterSec
+	if allowPrefixStealAfterSec < 0 {
+		allowPrefixStealAfterSec = 0
+	}
+	swarmPlacementPolicy := ""
+	if strings.TrimSpace(req.PlacementPolicy) != "" {
+		swarmPlacementPolicy = NormalizePlacementPolicy(req.PlacementPolicy)
+	}
+	rootL0, rootL0Hash := buildConstitutionalL0(swarmID, req.GoalPurpose, constraints, req.ConstitutionalL0)
+	st := &SwarmSnapshot{
+		SwarmID:                  swarmID,
+		Title:                    req.Title,
+		GoalPurpose:              req.GoalPurpose,
+		Constraints:              constraints,
+		Status:                   SwarmStatusActive,
+		PermissionPolicy:         policy,
+		PlacementPolicy:          swarmPlacementPolicy,
+		AutoSettle:               req.AutoSettle,
+		AutoDispatch:             autoDispatch,
+		AutoEscalate:             autoEscalate,
+		EscalationLadder:         escalationLadder,
+		MaxAutoRework:            maxAutoRework,
+		AnnealingMode:            annealingMode,
+		AutoDepthDecay:           autoDepthDecay,
+		WTUOffloadCtxTokens:      wtuOffloadCtx,
+		DefaultWitnessStrategy:   strings.ToLower(strings.TrimSpace(req.DefaultWitnessStrategy)),
+		DefaultWitnessCount:      req.DefaultWitnessCount,
+		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
+		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
+		PathLeaseMode:            pathLeaseMode,
+		ConstitutionalL0:         rootL0,
+		ConstitutionalL0Hash:     rootL0Hash,
+		WorkspaceURIs:            slices.Clone(req.WorkspaceURIs),
+		Lineage: &SwarmLineage{
+			RootSwarmID:    swarmID,
+			Depth:          0,
+			PathEnvelope:   rootEnvelope,
+			LastActivityAt: now,
+		},
+		Recursion:         &rootPolicy,
+		Budget:            &rootBudget,
+		CoordinatorConvID: req.CoordinatorConvID,
+		NexumGoalID:       goalID,
+		NexumPlanHead:     goalID,
+		Height:            2,
+		Members: map[string]*MemberRecord{
+			RoleCoordinator: {
+				Name:             RoleCoordinator,
+				Role:             RoleCoordinator,
+				Agent:            "coordinator",
+				ConversationID:   req.CoordinatorConvID,
+				PublicID:         coordPub.ID(),
+				ModelLabel:       req.CoordinatorModel,
+				PermissionPolicy: policy,
+				WorkspaceMode:    WorkspaceInherit,
+				State:            MemberStateWorking,
+				WakeMode:         WakeModeEvents,
+				Subscriptions:    defaultMemberSubscriptions(),
+				CreatedAt:        now,
+				LastActiveAt:     now,
+			},
+		},
+		Tasks:           make(map[string]*TaskRecord),
+		Accords:         make(map[string]*AccordRecord),
+		GoalStoreMode:   v3Cfg.snapshotGoalStoreMode,
+		ConsensusMode:   v3Cfg.snapshotConsensusMode,
+		ProtocolVersion: v3Cfg.protocolVersion,
+		ThresholdT:      req.ThresholdT,
+		ThresholdN:      req.ThresholdN,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	tracker := m.getOrCreateTreeTracker(swarmID, rootPolicy, rootBudget)
+	ls := &liveSwarm{
+		swarmID: swarmID,
+		depth:   0,
+		dir:     dir,
+
+		vault:       vault,
+		artifacts:   arts,
+		stateStore:  stateStore,
+		sqlState:    sqlSt,
+		boardPath:   filepath.Join(dir, "board.jsonl"),
+		statePath:   filepath.Join(dir, "state.json"),
+		boardLoaded: true,
+
+		treeTracker:        tracker,
+		shardedOpts:        v3Cfg.shardedOpts,
+		v3ClusterID:        v3Cfg.clusterIDFor(swarmID),
+		v3AuthorityMembers: v3Cfg.authorityMembers,
+	}
+	ls.aggregate.Restore(st)
+	ls.boardLoadedAtomic.Store(true)
+	ls.lastActivityUnixNano.Store(now.UnixNano())
+	ls.active.Store(true)
+	ls.idxDirty.Store(true)
+	tracker.RegisterSwarm(swarmID, "", &ls.lastActivityUnixNano, true, now)
+	tracker.RegisterExistingMember(swarmID, req.CoordinatorConvID)
+	tracker.SetPoolVault(swarmID, vault, req.CoordinatorConvID)
+	if m.pathIndex != nil {
+		m.pathIndex.RegisterSwarmWorkspaces(swarmID, st.WorkspaceURIs)
+	}
+	m.registerSwarmWorkspace(swarmID, st.Title, st.GoalPurpose, st.WorkspaceURIs)
+
+	ls.mu.Lock()
+	ls.aggregate.SampleMemberOccupancy(now)
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
+		Kind:   BoardKindCommitment,
+		Action: "goal_created",
+		Author: RoleCoordinator,
+		Text:   fmt.Sprintf("Initialized Nexum Swarm %q — Goal: %s", req.Title, req.GoalPurpose),
+		Head:   goalID,
+		Meta:   map[string]string{"goal_id": goalID, "policy": policy},
+	})
+	ls.dirtySet.MarkAll()
+	_ = ls.flushDirtyLocked()
+	snap := ls.snapshotLocked()
+	ls.mu.Unlock()
+
+	if err := m.registerSwarmResidency(ls, stores, lease, true); err != nil {
+		_ = closeStoresLease(stores, lease)
+		return nil, err
+	}
+	m.mu.Lock()
+	m.swarms[swarmID] = ls
+	m.registerBlackboardAnnealHook(swarmID)
+	m.addConvMembershipLocked(req.CoordinatorConvID, ConvMembership{
+		SwarmID:    swarmID,
+		MemberName: RoleCoordinator,
+		Role:       RoleCoordinator,
+		Depth:      0,
+	})
+	m.mu.Unlock()
+	if v3Cfg.consensusMode == ConsensusModeMajority || v3Cfg.consensusMode == ConsensusModeBFT {
+		_ = persistAuthorityClusterConfig(dir, v3AuthorityPersistConfig{
+			ClusterID: v3Cfg.clusterIDFor(swarmID),
+			Mode:      v3Cfg.consensusMode,
+			Members:   v3Cfg.authorityMembers,
+		})
+		if authErr := m.maybeInitSwarmAuthorityCluster(swarmID); authErr != nil {
+			log.Printf("[swarm] InitSwarm authority cluster deferred/warn (swarm=%s): %v", swarmID, authErr)
+		} else {
+			snap, _ = m.GetSwarm(swarmID)
+		}
+	}
+	m.syncActiveConvsIndex()
+
+	return snap, nil
+}

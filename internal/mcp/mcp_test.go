@@ -17,6 +17,8 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+func testModelEnum(code string) string { return "MODEL_PLACEHOLDER_" + code }
+
 // TestMain caps defaultPaillierPool at 1 key during internal/mcp tests so single
 // sealed_paillier tests do not spawn 8x background 3072-bit keygen refill storms.
 func TestMain(m *testing.M) {
@@ -470,9 +472,9 @@ func TestToolDefinitions_PromptAndSkillContract(t *testing.T) {
 		}
 	}
 
-	agentFiles, err := filepath.Glob(filepath.Join("..", "..", "agents", "*", "config.yaml"))
+	agentFiles, err := filepath.Glob(filepath.Join("..", "..", "agents", "*", "agent.md"))
 	if err != nil || len(agentFiles) == 0 {
-		t.Fatalf("glob agents/*/config.yaml err=%v len=%d", err, len(agentFiles))
+		t.Fatalf("glob agents/*/agent.md err=%v len=%d", err, len(agentFiles))
 	}
 	docFiles := append([]string{filepath.Join("..", "..", "skills", "nectere", "SKILL.md"), filepath.Join("..", "..", "pipelines", "nexum_swarm_sealed_accord.yaml")}, agentFiles...)
 	callStartRe, paramRe := regexp.MustCompile(`\b(nex_[a-z_]+)\(`), regexp.MustCompile(`\b([a-z][a-z0-9_]*)\s*(?:=|:)`)
@@ -586,10 +588,10 @@ func TestMCPKeyNormalizationAndErgonomics(t *testing.T) {
 func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	t.Parallel()
 	ls := &tkMCPStubLS{models: []lsclient.ModelInfo{
-		{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: "MODEL_GEMINI_FLASH_LITE", QuotaPct: 92, AliasHints: []string{"flash-lite"}},
-		{Label: "Gemini 4 Flash (Next)", ModelEnum: "MODEL_GEMINI_FLASH_NEXT", QuotaPct: 80, AliasHints: []string{"flash-next"}},
-		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM_ALT", QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
-		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_XHIGH", QuotaPct: 88, AliasHints: []string{"hydrogen-xhigh"}},
+		{Label: "Gemini 3.5 Flash Lite (Highest)", ModelEnum: testModelEnum("M198"), QuotaPct: 92, AliasHints: []string{"flash-lite"}},
+		{Label: "Gemini 4 Flash (Next)", ModelEnum: testModelEnum("M381"), QuotaPct: 80, AliasHints: []string{"flash-next"}},
+		{Label: "Gemini 4 Hydrogen (Medium)", ModelEnum: testModelEnum("M484"), QuotaPct: 75, AliasHints: []string{"hydrogen-medium"}},
+		{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: testModelEnum("M674"), QuotaPct: 88, AliasHints: []string{"hydrogen-xhigh"}},
 	}}
 	h, coordConv := newMCPTestHarnessWithLS(t, ls, false), "conv-lite-coord"
 	h.init(t, coordConv, "Lite Role & Advisory Test", "Verify ModelRoleTag and advisories", nil)

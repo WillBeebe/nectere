@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -96,7 +97,7 @@ func TestBB22b_CoordinatorParksCleanlyWithOpenAccordsWhenAllTasksTerminal(t *tes
 		t.Fatalf("getLive: %v", err)
 	}
 	ls.mu.Lock()
-	ls.state.AutoSettle = true
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoSettle = true })
 	ls.mu.Unlock()
 
 	// Open an Accord AFTER all tasks are already terminal.
@@ -218,7 +219,7 @@ func TestBB22c_ProposalPolicyPersistsAcrossDaemonRestartSQLite(t *testing.T) {
 	}
 
 	// Simulate full daemon restart: wipe package-level accordProposalMeta AND reopen Manager from SQLite!
-	accordProposalMeta.Delete(accordCacheKey(sid, ac.AccordID))
+	v3.DefaultAccordSupport().ForgetProposal(accordCacheKey(sid, ac.AccordID))
 	mgr.Close()
 	_ = backend.Close()
 
@@ -254,7 +255,7 @@ func TestBB22c_ProposalPolicyPersistsAcrossDaemonRestartSQLite(t *testing.T) {
 		t.Fatalf("CloseAccordProposals: %v", err)
 	}
 
-	accordProposalMeta.Delete(accordCacheKey(sid, ac.AccordID))
+	v3.DefaultAccordSupport().ForgetProposal(accordCacheKey(sid, ac.AccordID))
 	mgr2.Close()
 	_ = backend2.Close()
 

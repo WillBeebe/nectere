@@ -34,7 +34,7 @@ func TestNC4_BoardCacheLRU512_And_IndexedSQLRouting_StorageAmp(t *testing.T) {
 
 	live := f.live()
 	live.mu.RLock()
-	cacheLen, headSeq := len(live.boardCache), live.state.BoardSeq
+	cacheLen, headSeq := len(live.boardCache), live.aggregate.BoardSeq()
 	var cacheFirst, cacheLast uint64
 	if cacheLen > 0 {
 		cacheFirst, cacheLast = live.boardCache[0].Seq, live.boardCache[cacheLen-1].Seq
@@ -138,10 +138,12 @@ func parkWaitingPathsTask(t *testing.T, mgr *Manager, sid, taskName, reason stri
 	ls, err := mgr.getLiveShallow(sid)
 	noErr(t, err, "getLiveShallow "+sid)
 	ls.mu.Lock()
-	ls.state.Tasks[taskName].Status = TaskStatusWaitingPaths
-	ls.state.Tasks[taskName].PendingReclaim = &PendingReclaimSpec{
-		Caller: RoleCoordinator, Assignee: "w1", Reason: reason, QueuedAt: time.Now().UTC(),
-	}
+	mutateTaskForTest(ls, taskName, func(task *TaskRecord) { task.Status = TaskStatusWaitingPaths })
+	mutateTaskForTest(ls, taskName, func(task *TaskRecord) {
+		task.PendingReclaim = &PendingReclaimSpec{
+			Caller: RoleCoordinator, Assignee: "w1", Reason: reason, QueuedAt: time.Now().UTC(),
+		}
+	})
 	ls.dirtySet.MarkAll()
 	_ = ls.flushDirtyLocked()
 	ls.mu.Unlock()
@@ -382,14 +384,15 @@ func TestNC4_GzipTranscripts_And_SQLitePageCacheAccounting(t *testing.T) {
 	wantEq(t, st.CombinedCacheBytes, st.Total.CacheBytes+st.SQLitePageCacheBytes, "CombinedCacheBytes")
 	_, sqlBefore, combBefore := h.mgr.DaemonCacheStats()
 	wantTrue(t, sqlBefore > 0 && combBefore > 0, "DaemonCacheStats sql=%d comb=%d", sqlBefore, combBefore)
-	h.mgr.nexumTotalCacheCapBytes = st.Total.CacheBytes + (st.SQLitePageCacheBytes / 4)
-	h.mgr.rebalanceNexumCaches()
+	h.mgr.storeRegistry.SetCachePolicy(h.mgr.storeRegistry.PerSwarmCacheBytes(), st.Total.CacheBytes+(st.SQLitePageCacheBytes/4), nil)
+	h.mgr.storeRegistry.Rebalance()
 	stAfter := h.mgr.SwarmCacheStats(f.id)
 	wantTrue(t, stAfter.SQLiteCacheCapBytes < st.SQLiteCacheCapBytes, "expected trim: %d -> %d", st.SQLiteCacheCapBytes, stAfter.SQLiteCacheCapBytes)
 }
 
 func TestNC4_TournamentEliminatedPruneExemptFromBreaker(t *testing.T) {
-	h := newFastHarness(t)
+	t0 := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
 	f := h.initSwarm("conv-tourn-root", "Tournament Root", "Verify tournament_eliminated exemption",
 		func(r *InitSwarmRequest) {
 			r.Recursion = &RecursionPolicy{MaxChildrenPerNode: 50, AllowParallelBranch: true}
@@ -397,12 +400,6 @@ func TestNC4_TournamentEliminatedPruneExemptFromBreaker(t *testing.T) {
 	w1 := f.spawn("w1", RoleWorker, "")
 	f.task("t_tourn", "race branches", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"r/**"} })
 	f.claim("t_tourn", "w1")
-
-	if rootLS, gErr := h.mgr.getLive(f.id); gErr == nil && rootLS.treeTracker != nil {
-		rootLS.treeTracker.mu.Lock()
-		rootLS.treeTracker.bucketBurst, rootLS.treeTracker.bucketTokens = 100, 100
-		rootLS.treeTracker.mu.Unlock()
-	}
 
 	for i := 0; i < RunawayChildFailThreshold+5; i++ {
 		ch := f.sprout("w1", "t_tourn", fmt.Sprintf("Tournament Branch %d", i))
@@ -422,6 +419,9 @@ func TestNC4_TournamentEliminatedPruneExemptFromBreaker(t *testing.T) {
 	})
 	wantTrue(t, found, "expected %s with PruneDisposition in ListSwarmSummaries", extra.id)
 
+	// Refill the normal child-spawn bucket after the tournament burst. Keep all
+	// runaway outcomes at the same fake timestamp so the breaker window is exact.
+	h.advance(time.Second)
 	for i := 0; i < RunawayChildFailThreshold; i++ {
 		ch := f.sprout("w1", "t_tourn", fmt.Sprintf("Runaway Branch %d", i))
 		noErr(t, drop(h.mgr.PruneChildSwarm(h.ctx, f.coordConv, ch.id, "crashed", true)), "prune runaway")

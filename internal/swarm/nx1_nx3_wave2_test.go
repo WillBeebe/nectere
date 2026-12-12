@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -211,7 +212,7 @@ func TestAccordActuation_BindingTaskSpec_AndTamperReject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLiveShallow: %v", err)
 	}
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -301,7 +302,7 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 	}
 
 	// Confirm the Protocol actually exists inside ProtocolStore!
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -554,7 +555,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify AllowSuccessors: true is wired on nex.ProtocolSpec!
-	stores, _, releaseStores, err := mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -621,7 +622,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify ReturnManifest in ProtocolStore actually carries Disposition="renegotiate" and SuccessorSpecs!
-	stores, _, releaseStores, err = mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -683,7 +684,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	}
 
 	// Verify both successor protocols were durably created in ProtocolStore!
-	stores, _, releaseStores, err = mgr.acquireSwarmStores(ls)
+	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
@@ -861,10 +862,10 @@ func TestWorkSpecDefect_RoutesOutOfBlindAutoSettle(t *testing.T) {
 }
 
 func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
-	// 1. Env parsing & clamping (default 4, clamp 1..8).
+	// 1. Env parsing & clamping (default 8, clamp 1..8).
 	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "")
-	if got := PaillierKeyPoolSizeFromEnv(); got != 4 {
-		t.Fatalf("default PaillierKeyPoolSizeFromEnv = %d, want 4", got)
+	if got := PaillierKeyPoolSizeFromEnv(); got != 8 {
+		t.Fatalf("default PaillierKeyPoolSizeFromEnv = %d, want 8", got)
 	}
 	t.Setenv("NECTERE_PAILLIER_KEY_POOL_SIZE", "6")
 	if got := PaillierKeyPoolSizeFromEnv(); got != 6 {
@@ -888,8 +889,7 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealedTallyKey(3072): %v", err)
 	}
-	semPool := newPaillierKeyPool(6, 2)
-	semPool.keygenFn = func() (*nex.SealedTallyKey, error) {
+	semPool := v3.NewPaillierKeyPoolForTesting(6, 2, func() (*nex.SealedTallyKey, error) {
 		cur := activeKeygen.Add(1)
 		for {
 			prev := maxObserved.Load()
@@ -901,8 +901,8 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 		activeKeygen.Add(-1)
 		totalGenerated.Add(1)
 		return seedKey, nil
-	}
-	semPool.triggerRefill()
+	})
+	semPool.Warm()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		st := semPool.Stats()
@@ -921,7 +921,7 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 
 	// 3. Real 3072-bit 4-key pre-warm pool + <1ms concurrent Acquire + Release!
 	realPool := newPaillierKeyPool(4, 2)
-	realPool.triggerRefill()
+	realPool.Warm()
 	deadline = time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		if realPool.Stats().Available == 4 {

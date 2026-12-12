@@ -345,7 +345,7 @@ func clonePeerProfileSnapshot(rec *peerProfileRecord) PeerProfileSnapshot {
 
 // UpsertVerifiedPeerProfile verifies a Mother-signed credential and Ed25519 SignedIntroduction
 // fail-closed and stores the verified profile in FederationBridge's live peer capability directory.
-func (f *FederationBridge) UpsertVerifiedPeerProfile(peerNumber string, cred circuit.Credential, signed SignedIntroduction) error {
+func (f *PeerSessions) UpsertVerifiedPeerProfile(peerNumber string, cred circuit.Credential, signed SignedIntroduction) error {
 	if f == nil {
 		return errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -381,7 +381,7 @@ func (f *FederationBridge) UpsertVerifiedPeerProfile(peerNumber string, cred cir
 
 // UpsertPeerProfileWithKey verifies a SignedIntroduction against an explicit 32-byte Ed25519
 // owner public key fail-closed and updates the live peer capability directory.
-func (f *FederationBridge) UpsertPeerProfileWithKey(peerNumber string, ownerPub ed25519.PublicKey, signed SignedIntroduction) error {
+func (f *PeerSessions) UpsertPeerProfileWithKey(peerNumber string, ownerPub ed25519.PublicKey, signed SignedIntroduction) error {
 	if f == nil {
 		return errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -403,7 +403,7 @@ func (f *FederationBridge) UpsertPeerProfileWithKey(peerNumber string, ownerPub 
 }
 
 // UpsertWhoisResult records a verified WhoisResult into the live peer capability directory.
-func (f *FederationBridge) UpsertWhoisResult(res WhoisResult) error {
+func (f *PeerSessions) UpsertWhoisResult(res WhoisResult) error {
 	if f == nil {
 		return errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -441,7 +441,7 @@ func (f *FederationBridge) UpsertWhoisResult(res WhoisResult) error {
 	})
 }
 
-func (f *FederationBridge) storePeerProfileRecord(peerNumber string, rec *peerProfileRecord) error {
+func (f *PeerSessions) storePeerProfileRecord(peerNumber string, rec *peerProfileRecord) error {
 	f.mu.lockInternal()
 	if f.peerProfiles == nil {
 		f.peerProfiles = make(map[string]*peerProfileRecord)
@@ -557,7 +557,7 @@ func effectiveCapacityForEntry(ent *peerDirCircuitEntry, now time.Time) HostCapa
 	return capInfo
 }
 
-func (f *FederationBridge) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySnapshot {
+func (f *PeerSessions) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySnapshot {
 	snap := &peerDirectorySnapshot{
 		muGen:      muGen,
 		closed:     f.closed,
@@ -677,7 +677,7 @@ func (f *FederationBridge) buildPeerDirSnapshotLocked(muGen uint64) *peerDirecto
 	return snap
 }
 
-func (f *FederationBridge) publishPeerDirSnapshotLocked() {
+func (f *PeerSessions) publishPeerDirSnapshotLocked() {
 	if f == nil {
 		return
 	}
@@ -686,7 +686,7 @@ func (f *FederationBridge) publishPeerDirSnapshotLocked() {
 	f.mu.publishedInHold = true
 }
 
-func (f *FederationBridge) loadPeerDirSnapshot() *peerDirectorySnapshot {
+func (f *PeerSessions) loadPeerDirSnapshot() *peerDirectorySnapshot {
 	if f == nil {
 		return nil
 	}
@@ -708,7 +708,7 @@ func (f *FederationBridge) loadPeerDirSnapshot() *peerDirectorySnapshot {
 }
 
 // PeerProfile returns a snapshot of peerNumber's cached introduction.Profile directory entry.
-func (f *FederationBridge) PeerProfile(peerNumber string) (PeerProfileSnapshot, bool) {
+func (f *PeerSessions) PeerProfile(peerNumber string) (PeerProfileSnapshot, bool) {
 	if f == nil {
 		return PeerProfileSnapshot{}, false
 	}
@@ -724,7 +724,7 @@ func (f *FederationBridge) PeerProfile(peerNumber string) (PeerProfileSnapshot, 
 }
 
 // PublishLocalProfile publishes this host's public introduction.Profile via update_profile.
-func (f *FederationBridge) PublishLocalProfile(ctx context.Context, profile IntroductionProfile) (IntroductionProfile, error) {
+func (f *PeerSessions) PublishLocalProfile(ctx context.Context, profile IntroductionProfile) (IntroductionProfile, error) {
 	if f == nil {
 		return IntroductionProfile{}, errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -741,7 +741,7 @@ func (f *FederationBridge) PublishLocalProfile(ctx context.Context, profile Intr
 
 // RefreshPeerProfile queries whois for peerNumber, verifies any returned credential and
 // signed introduction fail-closed, and updates FederationBridge's peer capability directory.
-func (f *FederationBridge) RefreshPeerProfile(ctx context.Context, peerNumber string) (WhoisResult, error) {
+func (f *PeerSessions) RefreshPeerProfile(ctx context.Context, peerNumber string) (WhoisResult, error) {
 	if f == nil {
 		return WhoisResult{}, errors.New("comlinkbridge: federation bridge unavailable")
 	}
@@ -766,7 +766,7 @@ func (f *FederationBridge) RefreshPeerProfile(ctx context.Context, peerNumber st
 }
 
 // FederationStatus implements swarm.FederationBridgeStatus.
-func (f *FederationBridge) FederationStatus() swarm.FederationStatusSnapshot {
+func (f *PeerSessions) FederationStatus() swarm.FederationStatusSnapshot {
 	if f == nil {
 		return swarm.FederationStatusSnapshot{Configured: false}
 	}
@@ -805,12 +805,12 @@ func peerShortID(peerNum string) string {
 // ListFederationPeersForSwarm implements swarm.FederationPeerDirectory, returning a
 // ranked live view combining HostCapacity, signed introduction.Profile records,
 // circuit verification status, and DualLane bulk-lane status.
-func (f *FederationBridge) ListFederationPeersForSwarm(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
+func (f *PeerSessions) ListFederationPeersForSwarm(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
 	return f.ListFederationPeers(ctx, req)
 }
 
 // ListFederationPeers returns a deterministically ranked list of Comlink federation peers.
-func (f *FederationBridge) ListFederationPeers(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
+func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.FederationPeerQuery) ([]swarm.FederationPeerInfo, error) {
 	if f == nil {
 		return []swarm.FederationPeerInfo{}, nil
 	}
@@ -1044,7 +1044,7 @@ func evaluateEntryEligibility(
 	return false, "ineligible", 0
 }
 
-func (f *FederationBridge) refreshKnownPeerProfiles(ctx context.Context) {
+func (f *PeerSessions) refreshKnownPeerProfiles(ctx context.Context) {
 	snap := f.loadPeerDirSnapshot()
 	if snap == nil || snap.client == nil || snap.closed {
 		return

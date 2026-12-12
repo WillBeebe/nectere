@@ -924,13 +924,13 @@ func TestModeAAdapters_CancelRemoteTaskAndInboundCancellation(t *testing.T) {
 		seedAutoRoutingCircuit(fed, workerPeer, strings.Repeat("d", 64), HostCapacity{UpdatedAt: time.Now().UTC()})
 
 		fed.mu.Lock()
-		fed.activeDispatches[dispatchKey("swm-disp", "t_disp", "w-disp")] = &RemoteDispatchRecord{
+		fed.operations.recordDispatch(RemoteDispatchRecord{
 			SwarmID:    "swm-disp",
 			MemberName: "w-disp",
 			TaskName:   "t_disp",
 			Generation: 3,
 			PeerNumber: workerPeer,
-		}
+		})
 		fed.mu.Unlock()
 
 		// Omit Peer, SwarmID, and MemberName; resolve via ConvID + activeDispatches.

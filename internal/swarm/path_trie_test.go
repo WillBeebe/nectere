@@ -152,9 +152,8 @@ func TestPathTrie_C3DowngradeReviewPinWriterPreferenceAndCleanup(t *testing.T) {
 	wantTrue(t, err == nil && acq && conf == nil, "self review_pin drop without deadlock: acq=%v conf=%+v err=%v", acq, conf, err)
 
 	idx.ReleaseSwarm("s0")
-	idx.mu.Lock()
-	rootCount, taskCount := len(idx.roots), len(idx.byTask)
-	idx.mu.Unlock()
+	stats := idx.Stats()
+	rootCount, taskCount := stats.Workspaces, stats.Tasks
 	wantTrue(t, rootCount == 0 && taskCount == 0, "expected pruned trie, got roots=%d tasks=%d", rootCount, taskCount)
 }
 
@@ -189,7 +188,7 @@ func TestPathLeaseModeDowngradeToReadWithWaitingPaths(t *testing.T) {
 	h := newTestHarness(t, withTiming(30*time.Millisecond, 10*time.Millisecond))
 	f := h.initSwarm("conv-coord-c3", "C3 Downgrade & WaitingPaths Test",
 		"Verify downgrade_to_read_on_report, concurrent ReadPaths, review_pin, and waiting_paths drain",
-		func(r *InitSwarmRequest) { r.AutoSettle = true; r.MaxAutoRework = 2 })
+		func(r *InitSwarmRequest) { r.AutoSettle = true; r.MaxAutoRework = 2; r.AutoDispatch = boolPtr(false) })
 	wantEq(t, f.snap.PathLeaseMode, PathLeaseModeDowngradeToReadOnReport, "default PathLeaseMode")
 
 	f.spawnMixed(nil,
@@ -213,6 +212,12 @@ func TestPathLeaseModeDowngradeToReadWithWaitingPaths(t *testing.T) {
 	_, err := h.mgr.ClaimTask(ClaimTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_read", Assignee: "w2"})
 	wantErr(t, err, "owned_paths lease conflict")
 
+	// This test assigns the writer explicitly. Start automatic dispatch only
+	// after its conflicting reader has been checked.
+	active := f.live()
+	active.mu.Lock()
+	mutateMetadataForTest(active, func(st *SwarmSnapshot){ st.AutoDispatch = true })
+	active.mu.Unlock()
 	f.report("w1", "t1", "v1 deliverable")
 	waitFor(t, 2*time.Second, "t_read auto-dispatched under t1 review_pin", func() bool {
 		st, ok := h.mgr.GetSwarm(f.id)
@@ -244,7 +249,7 @@ func TestPathLeaseModeDowngradeToReadWithWaitingPaths(t *testing.T) {
 	live, _ := h.mgr.getLiveShallow(f.id)
 	live.mu.Lock()
 	live.depth = 1
-	live.state.Lineage = &SwarmLineage{RootSwarmID: f.id, Depth: 1, PathEnvelope: []string{"pkg/core"}}
+	mutateMetadataForTest(live, func(st *SwarmSnapshot){ st.Lineage = &SwarmLineage{RootSwarmID: f.id, Depth: 1, PathEnvelope: []string{"pkg/core"}} })
 	live.mu.Unlock()
 
 	_, escErr := h.mgr.CreateTask(CreateTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, Name: "t_escape_env", Purpose: "Escape", OwnedPaths: []string{"pkg/other"}})

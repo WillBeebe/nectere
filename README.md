@@ -1,10 +1,16 @@
-# Nectere v1.0.0 (`nectere`): Nexum v3.0.2 Swarm & Composable DAG Plugin for Antigravity
+# Nectere
 
-A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v3.0.2](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
+Nectere is an Antigravity plugin for running multi-agent swarms and declarative DAGs. A coordinator assigns work, a worker reports an artifact, and an independent witness signs a review. The sidecar embeds Nexum v3.1.0 to verify the resulting handoff.
+
+## Your first swarm
+
+Have one worker report a small text artifact and a separate executable witness check its SHA-256 digest. You will see a signed review, then an accepted handoff. The walkthrough also covers an incorrect artifact, a pending review, and a sidecar restart. [Run your first swarm](docs/first-swarm.md)
+
+From a native source checkout, run the same packaged review with `make smoke-package TARGET_OS="$(go env GOOS)" TARGET_ARCH="$(go env GOARCH)"`.
 
 ## Core Architecture: The Two-Plane Board
 
-1. **Commitment Plane (Embedded Nexum v3.0.2):**
+1. **Commitment Plane (Embedded Nexum v3.1.0):**
    - Persistent per-member Ed25519 identities stored inside an AES-256-GCM encrypted swarm vault (`vault.enc`).
    - Dynamic `GoalPlan` + optional **`ShardedGoalStore`** (`goal_store_mode: "sharded"` / `NECTERE_GOAL_STORE=sharded`) + `CoordinationStore` + generation-fenced `ProtocolV2` / **`ProtocolSpecV3`** `TaskLease` claims + SQLite WAL / optional PostgreSQL persistence (`NECTERE_POSTGRES_DSN`).
    - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`) plus signed hash-chained **`StreamingWorkReport`** checkpoints (`WorkCheckpoint` + `SealSigned`).
@@ -60,9 +66,16 @@ Nectere queries the active Language Server model catalog dynamically at runtime 
 Download the matching archive (`nectere-darwin-arm64`, `nectere-darwin-amd64`, `nectere-linux-amd64`, or `nectere-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/WillBeebe/nectere/releases), verify the checksum, and extract into `~/.gemini/config/plugins/nectere`:
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing   # or: shasum -a 256 -c SHA256SUMS
+set -e -o pipefail
+archive=nectere-darwin-arm64.tar.gz  # set this to your downloaded archive
+if command -v sha256sum >/dev/null; then
+  verify=(sha256sum -c)
+else
+  verify=(shasum -a 256 -c)
+fi
+awk -v file="$archive" '$2 == file' SHA256SUMS | "${verify[@]}" -
 mkdir -p ~/.gemini/config/plugins
-tar -xzf nectere-<os>-<arch>.tar.gz -C ~/.gemini/config/plugins
+tar -xzf "$archive" -C ~/.gemini/config/plugins
 ```
 
 ### Option B: Build from Source
@@ -71,8 +84,8 @@ tar -xzf nectere-<os>-<arch>.tar.gz -C ~/.gemini/config/plugins
 git clone https://github.com/WillBeebe/nectere.git
 cd nectere
 make test-race
-make install    # builds all 12 binaries & symlinks ~/.gemini/config/plugins/nectere
-make validate   # runs: agy plugin validate --strict .
+make install    # builds the binaries & symlinks ~/.gemini/config/plugins/nectere
+make validate   # validates the public distribution with the Antigravity CLI
 ```
 
 Enable **Nectere** (`nectere`) in Antigravity under **Customizations -> Installed -> Plugins**, then type `/nectere` or `/dag list` in chat (or open **Nectere** in the Sidebar / AuxPane toolbar).

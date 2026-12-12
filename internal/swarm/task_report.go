@@ -1,0 +1,993 @@
+package swarm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// ReportStreamingChunkInput declares one ordered chunk appended into a signed,
+// hash-chained Nexum v3 StreamingWorkReport during nex_work_report.
+type ReportStreamingChunkInput struct {
+	Content   string `json:"content"`
+	Summary   string `json:"summary,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+}
+
+// ReportWorkRequest commits a leased worker's deliverable into the content-addressed
+// ArtifactStore and signs a ProtocolVersionV2 WorkReport with SHA-256 EvidenceManifest.
+type ReportWorkRequest struct {
+	SwarmID               string                      `json:"swarm_id"`
+	CallerConvID          string                      `json:"caller_conv_id"`
+	TaskName              string                      `json:"task_name"`
+	Slot                  string                      `json:"slot,omitempty"`
+	AdditionalSlots       map[string]string           `json:"additional_slots,omitempty"`
+	Content               string                      `json:"content"`
+	MediaType             string                      `json:"media_type,omitempty"`
+	Outcome               nex.WorkOutcome             `json:"outcome,omitempty"` // completed (default) | attempted | failed_safely | specification_defect_reported
+	Summary               string                      `json:"summary,omitempty"`
+	Attestation           *nex.ExecutionAttestation   `json:"attestation,omitempty"`
+	ChildSwarmIDs         []string                    `json:"child_swarm_ids,omitempty"`
+	AutoFinishChildren    bool                        `json:"auto_finish_children,omitempty"`
+	StreamingCheckpoints  []ReportStreamingChunkInput `json:"streaming_checkpoints,omitempty"`
+	StreamingFinalSummary string                      `json:"streaming_final_summary,omitempty"`
+	StreamingReport       *nex.StreamingWorkReport    `json:"streaming_report,omitempty"`
+	StreamingSealSigned   bool                        `json:"streaming_seal_signed,omitempty"`
+	ProtocolVersion       int                         `json:"protocol_version,omitempty"`
+	CausalStageID         string                      `json:"causal_stage_id,omitempty"`
+	SpeculativeGroup      string                      `json:"speculative_group,omitempty"`
+	SpeculativeAttemptID  string                      `json:"speculative_attempt_id,omitempty"`
+	SpeculativeWinner     bool                        `json:"speculative_winner,omitempty"`
+}
+
+// ComputeForkProvenanceHash computes the deterministic 64-hex SHA-256 digest
+// committed into ExecutionAttestation.MetadataHash when a member was spawned
+// via fork_from (and no child-swarm rollup MetadataHash is present).
+func ComputeForkProvenanceHash(forkSourceConvID, forkRootConvID string) string {
+	src := strings.TrimSpace(forkSourceConvID)
+	root := strings.TrimSpace(forkRootConvID)
+	if src == "" && root == "" {
+		return ""
+	}
+	return nex.Hash(struct {
+		Kind             string `json:"kind"`
+		ForkSourceConvID string `json:"fork_source_conv_id,omitempty"`
+		ForkRootConvID   string `json:"fork_root_conv_id,omitempty"`
+	}{
+		Kind:             "fork_provenance_v1",
+		ForkSourceConvID: src,
+		ForkRootConvID:   root,
+	})
+}
+
+func buildExecutionAttestation(mem *MemberRecord, override *nex.ExecutionAttestation) *nex.ExecutionAttestation {
+	return buildExecutionAttestationWithMetadata(mem, override, "")
+}
+
+// buildExecutionAttestationWithMetadata builds an ExecutionAttestation while
+// preserving server-computed MetadataHash (e.g., ChildSwarmProofRollup SHA-256
+// or deterministic fork provenance digest for forked members) and stripping any
+// untrusted caller-supplied override.MetadataHash.
+func buildExecutionAttestationWithMetadata(mem *MemberRecord, override *nex.ExecutionAttestation, serverMetadataHash string) *nex.ExecutionAttestation {
+	serverMetadataHash = truncateText(strings.TrimSpace(serverMetadataHash), 128)
+	if serverMetadataHash == "" && mem != nil && (strings.TrimSpace(mem.ForkSourceConvID) != "" || strings.TrimSpace(mem.ForkRootConvID) != "") {
+		serverMetadataHash = ComputeForkProvenanceHash(mem.ForkSourceConvID, mem.ForkRootConvID)
+	}
+	if override != nil {
+		att := *override
+		att.ProviderFamily = truncateText(strings.TrimSpace(att.ProviderFamily), 64)
+		att.ModelID = truncateText(strings.TrimSpace(att.ModelID), 128)
+		att.CostTier = truncateText(strings.TrimSpace(att.CostTier), 32)
+		att.MetadataHash = serverMetadataHash
+		if att.ProviderFamily != "" || att.ModelID != "" || att.CostTier != "" || att.EscalationRung > 0 || att.MetadataHash != "" {
+			return &att
+		}
+		return nil
+	}
+	var att nex.ExecutionAttestation
+	if mem != nil {
+		modelID := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelLabel, mem.ModelRequested))
+		att = nex.ExecutionAttestation{
+			ProviderFamily: truncateText(strings.TrimSpace(mem.ModelFamily), 64),
+			ModelID:        truncateText(strings.TrimSpace(modelID), 128),
+			CostTier:       truncateText(strings.TrimSpace(mem.CostTier), 32),
+			EscalationRung: uint32(mem.EscalationRung),
+		}
+	}
+	att.MetadataHash = serverMetadataHash
+	if att.ProviderFamily == "" && att.ModelID == "" && att.CostTier == "" && att.EscalationRung == 0 && att.MetadataHash == "" {
+		return nil
+	}
+	return &att
+}
+
+// AuthorizeRemoteWorkReportCodeSync authoritatively verifies that memberName is
+// an active TransportComlink member holding the live TaskLease for taskName in
+// an active swarmID, that the task is writable (!ReadOnly), and that wireGen
+// matches the authoritative live TaskRecord.Generation (rejecting any non-zero
+// mismatch and rejecting omitted wireGen==0 once Generation > 1). Returns the
+// canonical task name and authoritative live generation on success.
+func (m *Manager) AuthorizeRemoteWorkReportCodeSync(swarmID, memberName, taskName string, wireGen uint64) (string, uint64, error) {
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return "", 0, err
+	}
+	normMember := normalizeMemberName(memberName)
+	normTask := sanitizeName(taskName)
+	if normTask == "" {
+		return "", 0, errors.New("task_name is required")
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return "", 0, fmt.Errorf("swarm %q is not active", swarmID)
+	}
+	mem := ls.aggregate.Member(normMember)
+	if mem == nil || mem.State == MemberStateKilled {
+		return "", 0, fmt.Errorf("remote member @%s not found or killed", memberName)
+	}
+	if mem.Transport != TransportComlink {
+		return "", 0, fmt.Errorf("member @%s is not a remote comlink member (transport=%q)", normMember, mem.Transport)
+	}
+	rec, ok := ls.aggregate.LookupTask(normTask)
+	if !ok || rec == nil {
+		return "", 0, fmt.Errorf("task %q not found", taskName)
+	}
+	if rec.Status != TaskStatusActive || rec.Lease == nil {
+		return "", 0, fmt.Errorf("task %q is not active (status=%s)", normTask, rec.Status)
+	}
+	if rec.Assignee != normMember {
+		return "", 0, fmt.Errorf("only leased worker @%s may apply code_sync on task %q (caller=@%s)", rec.Assignee, normTask, normMember)
+	}
+	if rec.ReadOnly {
+		return "", 0, fmt.Errorf("task %q is read-only and cannot accept reverse code_sync", normTask)
+	}
+	if rec.Generation == 0 {
+		return "", 0, fmt.Errorf("task %q has invalid generation 0", normTask)
+	}
+	if wireGen > 0 && wireGen != rec.Generation {
+		return "", 0, fmt.Errorf("task %q generation mismatch: wire=%d live=%d", normTask, wireGen, rec.Generation)
+	}
+	if wireGen == 0 && rec.Generation > 1 {
+		return "", 0, fmt.Errorf("task %q reverse code_sync requires explicit generation=%d on reworked task", normTask, rec.Generation)
+	}
+	return normTask, rec.Generation, nil
+}
+
+// SubmitRemoteWorkReport commits a work deliverable received from a federated
+// transport="comlink" worker through Nectere's standard signed WorkReport path.
+func (m *Manager) SubmitRemoteWorkReport(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation) (*TaskRecord, error) {
+	return m.SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot, outcome, att, 0)
+}
+
+// SubmitRemoteWorkReportForGeneration commits a work deliverable received from
+// a federated transport="comlink" worker, atomically fencing to expectedGeneration
+// (when > 0) under liveSwarm.mu to eliminate TOCTOU races across generation reclaims.
+func (m *Manager) SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation, expectedGeneration uint64) (*TaskRecord, error) {
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	ls.mu.Lock()
+	mem := ls.aggregate.Member(normalizeMemberName(memberName))
+	if mem == nil || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("remote member @%s not found or killed", memberName)
+	}
+	convID := mem.ConversationID
+	ls.mu.Unlock()
+	return m.reportWorkWithExpectedGen(ReportWorkRequest{
+		SwarmID:      swarmID,
+		CallerConvID: convID,
+		TaskName:     taskName,
+		Slot:         slot,
+		Content:      content,
+		Outcome:      outcome,
+		Summary:      summary,
+		Attestation:  att,
+	}, expectedGeneration)
+}
+
+// SubmitRemoteWitnessReview commits an independent review received from a federated
+// transport="comlink" verifier through Nectere's standard signed WitnessReview + auto-settle path.
+func (m *Manager) SubmitRemoteWitnessReview(swarmID, memberName, taskName string, dissent bool, assessment string, att *nex.ExecutionAttestation) (*TaskRecord, error) {
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	ls.mu.Lock()
+	mem := ls.aggregate.Member(normalizeMemberName(memberName))
+	if mem == nil || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("remote verifier @%s not found or killed", memberName)
+	}
+	convID := mem.ConversationID
+	ls.mu.Unlock()
+	return m.WitnessReview(WitnessReviewRequest{
+		SwarmID:      swarmID,
+		CallerConvID: convID,
+		TaskName:     taskName,
+		Dissent:      dissent,
+		Assessment:   assessment,
+		Attestation:  att,
+	})
+}
+
+// ReportWork verifies caller == leased worker, stores content-addressed output,
+// handles child swarm proof rollups (before acquiring parentLS.mu), binds verified
+// upstream inputs, signs WorkReport, applies Option C3 path-lease transitions,
+// and selectively wakes required witnesses.
+func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
+	return m.reportWorkWithExpectedGen(req, 0)
+}
+
+func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen uint64) (*TaskRecord, error) {
+	if req.Attestation != nil && strings.TrimSpace(req.Attestation.MetadataHash) != "" {
+		return nil, errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
+	}
+	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
+	if err != nil {
+		return nil, err
+	}
+	taskName := sanitizeName(req.TaskName)
+	if strings.TrimSpace(req.Content) == "" {
+		return nil, errors.New("content is required when reporting work")
+	}
+
+	// Pre-lock phase: inspect referenced child swarms, auto-finish if requested,
+	// reject any still-active child swarm, and build/store signed ChildSwarmProofRollups
+	// strictly BEFORE acquiring parentLS.mu.Lock() (zero parent->child->parent deadlock!).
+	ls.mu.RLock()
+	preRec, preOK := ls.aggregate.LookupTask(taskName)
+	if !preOK {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("task %q not found", req.TaskName)
+	}
+	if preRec.Status != TaskStatusActive || preRec.Lease == nil {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("task %q is not active (status=%s)", taskName, preRec.Status)
+	}
+	if preRec.Assignee != caller {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("only leased worker @%s may report work on task %q (caller=@%s)", preRec.Assignee, taskName, caller)
+	}
+	if expectedGen > 0 && preRec.Generation != expectedGen {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, preRec.Generation)
+	}
+	preOutputs := slices.Clone(preRec.Outputs)
+	preWorkOutcome := req.Outcome
+	if preWorkOutcome == "" {
+		preWorkOutcome = nex.WorkCompleted
+	}
+	preSlot := sanitizeName(req.Slot)
+	isStagedSubSlot := preWorkOutcome == nex.WorkCompleted &&
+		len(preOutputs) > 1 &&
+		preSlot != "" &&
+		preSlot != preOutputs[0] &&
+		len(req.AdditionalSlots) == 0 &&
+		len(req.ChildSwarmIDs) == 0 &&
+		!req.AutoFinishChildren
+	if isStagedSubSlot {
+		if !slices.Contains(preOutputs, preSlot) {
+			ls.mu.RUnlock()
+			return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", req.Slot, taskName, preOutputs)
+		}
+		contributionGeneration := preRec.Generation
+		ls.mu.RUnlock()
+		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req, contributionGeneration)
+	}
+	parentSwarmID := ls.aggregate.SwarmID()
+	parentTaskID := preRec.TaskID
+	parentGen := preRec.Generation
+	parentArts := ls.artifacts
+	preWorkerPub, preWorkerPubOK, _ := ls.vault.PublicKey(caller)
+	var recordedChildren []string
+	recordedSet := make(map[string]bool)
+	if preRec.DelegatedChildSwarmID != "" {
+		recordedChildren = append(recordedChildren, preRec.DelegatedChildSwarmID)
+		recordedSet[preRec.DelegatedChildSwarmID] = true
+	}
+	for _, cid := range preRec.ChildSwarmIDs {
+		if cid != "" && !recordedSet[cid] {
+			recordedChildren = append(recordedChildren, cid)
+			recordedSet[cid] = true
+		}
+	}
+	for _, cid := range req.ChildSwarmIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if !recordedSet[cid] {
+			ls.mu.RUnlock()
+			return nil, fmt.Errorf("child swarm %q is not a recorded child of task %q (%s)", cid, taskName, parentTaskID)
+		}
+	}
+	mergedChildren := recordedChildren
+	preArtifacts := make(map[string]nex.ArtifactRef, len(preRec.Artifacts))
+	for k, v := range preRec.Artifacts {
+		preArtifacts[k] = v
+	}
+	ls.mu.RUnlock()
+
+	var serverMetadataHash string
+	var rollupDigests []string
+	var extraOutputs []nex.NamedArtifact
+	var extraEvidence []string
+	var manifestClaims []string
+	extraTaskArtifacts := make(map[string]nex.ArtifactRef)
+	var summedChildTokens uint64
+
+	if len(mergedChildren) > 0 {
+		for _, cid := range mergedChildren {
+			childLS, localErr := m.getLiveShallow(cid)
+			if localErr == nil && childLS != nil {
+				if childLS.active.Load() {
+					if req.AutoFinishChildren {
+						if _, fErr := m.finishSwarmCascadeWithForce(context.Background(), cid, req.CallerConvID, SwarmStatusCompleted, true, true, false); fErr != nil {
+							return nil, fmt.Errorf("auto_finish_children failed for child swarm %s: %w", cid, fErr)
+						}
+					} else {
+						return nil, fmt.Errorf("child swarm %s is still active; finish/prune it or pass auto_finish_children=true before reporting work", cid)
+					}
+				}
+				rollup, raw, rErr := m.buildChildSwarmProofRollup(parentSwarmID, taskName, parentTaskID, parentGen, cid)
+				if rErr != nil {
+					return nil, fmt.Errorf("build child proof rollup for %s: %w", cid, rErr)
+				}
+				rRef, pErr := parentArts.Put(raw, "application/json")
+				if pErr != nil {
+					return nil, fmt.Errorf("store child proof rollup for %s: %w", cid, pErr)
+				}
+				slotName := "child_rollup:" + cid
+				extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: slotName, Ref: rRef})
+				extraEvidence = append(extraEvidence, rRef.Digest)
+				extraTaskArtifacts[slotName] = rRef
+				rollupDigests = append(rollupDigests, rRef.Digest)
+				manifestClaims = append(manifestClaims, rRef.Digest)
+				if len(rollup.DelegationGrantHash) == 64 {
+					manifestClaims = append(manifestClaims, rollup.DelegationGrantHash)
+				}
+				if len(rollup.DescendantWorkersDigest) == 64 {
+					manifestClaims = append(manifestClaims, rollup.DescendantWorkersDigest)
+				}
+				summedChildTokens += rollup.ResourceTotals.Used
+			} else {
+				// Remote Comlink child: verify pre-attached rollup + optional archive exist in parent ArtifactStore.
+				slotName := "child_rollup:" + cid
+				rRef, hasRollup := preArtifacts[slotName]
+				if !hasRollup || rRef.Digest == "" {
+					return nil, fmt.Errorf("referenced child swarm %s not found locally and has no attached remote child rollup", cid)
+				}
+				raw, gErr := parentArts.GetByDigest(rRef.Digest)
+				if gErr != nil {
+					return nil, fmt.Errorf("verify attached remote rollup for %s: %w", cid, gErr)
+				}
+				var rollup ChildSwarmProofRollup
+				if uErr := json.Unmarshal(raw, &rollup); uErr != nil {
+					return nil, fmt.Errorf("decode attached remote rollup for %s: %w", cid, uErr)
+				}
+				if rollup.ChildSwarmID != cid || rollup.ParentSwarmID != parentSwarmID || rollup.ParentTaskID != parentTaskID {
+					return nil, fmt.Errorf("attached remote rollup for %s parent binding mismatch (got child=%q parent_swarm=%q parent_task_id=%q; want child=%q parent_swarm=%q parent_task_id=%q)",
+						cid, rollup.ChildSwarmID, rollup.ParentSwarmID, rollup.ParentTaskID, cid, parentSwarmID, parentTaskID)
+				}
+				if preWorkerPubOK {
+					if vErr := verifyChildSwarmProofRollup(&rollup, preWorkerPub); vErr != nil {
+						return nil, fmt.Errorf("verify attached remote rollup signature for %s: %w", cid, vErr)
+					}
+				}
+				extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: slotName, Ref: rRef})
+				extraEvidence = append(extraEvidence, rRef.Digest)
+				extraTaskArtifacts[slotName] = rRef
+				rollupDigests = append(rollupDigests, rRef.Digest)
+				manifestClaims = append(manifestClaims, rRef.Digest)
+				if len(rollup.DelegationGrantHash) == 64 {
+					manifestClaims = append(manifestClaims, rollup.DelegationGrantHash)
+				}
+				if len(rollup.DescendantWorkersDigest) == 64 {
+					manifestClaims = append(manifestClaims, rollup.DescendantWorkersDigest)
+				}
+				if archRef, hasArch := preArtifacts["remote_proof_archive:"+cid]; hasArch && archRef.Digest != "" {
+					extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: "remote_proof_archive:" + cid, Ref: archRef})
+					extraEvidence = append(extraEvidence, archRef.Digest)
+				}
+				summedChildTokens += rollup.ResourceTotals.Used
+			}
+		}
+		if len(rollupDigests) == 1 {
+			serverMetadataHash = rollupDigests[0]
+		} else if len(rollupDigests) > 1 {
+			serverMetadataHash = nex.Hash(sortUniqueStrings(rollupDigests))
+		}
+		manifestClaims = sortUniqueStrings(manifestClaims)
+	}
+
+	ls.mu.Lock()
+	rec, ok := ls.aggregate.LookupTask(taskName)
+	if !ok {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q not found", req.TaskName)
+	}
+	if rec.Status != TaskStatusActive || rec.Lease == nil {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q is not active (status=%s)", taskName, rec.Status)
+	}
+	if rec.Assignee != caller {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("only leased worker @%s may report work on task %q (caller=@%s)", rec.Assignee, taskName, caller)
+	}
+	if rec.TaskID != parentTaskID || rec.Generation != parentGen {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q generation changed concurrently during report preparation; retry", taskName)
+	}
+	if expectedGen > 0 && rec.Generation != expectedGen {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, rec.Generation)
+	}
+	if rec.DelegatedChildSwarmID != "" && !recordedSet[rec.DelegatedChildSwarmID] {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("child swarm %q was sprouted concurrently on task %q during report preparation; retry", rec.DelegatedChildSwarmID, taskName)
+	}
+	for _, cid := range rec.ChildSwarmIDs {
+		if cid != "" && !recordedSet[cid] {
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("child swarm %q was attached concurrently on task %q during report preparation; retry", cid, taskName)
+		}
+	}
+
+	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, 0)
+	if opErr != nil {
+		ls.mu.Unlock()
+		return nil, opErr
+	}
+
+	workerID, workerPub, ok, err := ls.vault.Identity(caller)
+	if err != nil || !ok {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("worker @%s identity missing", caller)
+	}
+	effProtoVer := req.ProtocolVersion
+	if effProtoVer != 0 && effProtoVer != ProtocolVersionV2 && effProtoVer != ProtocolVersionV3 {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("unsupported report protocol_version %d (want 2 or 3)", req.ProtocolVersion)
+	}
+	if effProtoVer == 0 {
+		if rec.ProtocolVersion > 0 {
+			effProtoVer = rec.ProtocolVersion
+		} else if ls.aggregate.ProtocolVersion() > 0 {
+			effProtoVer = ls.aggregate.ProtocolVersion()
+		}
+	}
+	prevCausalStageID := strings.TrimSpace(rec.CausalStageID)
+	causalStageID := sanitizeName(req.CausalStageID)
+	if causalStageID == "" {
+		if rec.Generation > 1 {
+			causalStageID = fmt.Sprintf("%s-g%d", taskName, rec.Generation)
+		} else {
+			causalStageID = taskName
+		}
+	}
+	if effProtoVer < ProtocolVersionV3 && strings.TrimSpace(req.CausalStageID) != "" {
+		effProtoVer = ProtocolVersionV3
+	}
+
+	slot := sanitizeName(req.Slot)
+	if slot == "" {
+		if len(rec.Outputs) > 0 {
+			slot = rec.Outputs[0]
+		} else {
+			slot = "output"
+		}
+	}
+	workOutcome := req.Outcome
+	if workOutcome == "" {
+		workOutcome = nex.WorkCompleted
+	}
+	allowedSlots := rec.Outputs
+	if workOutcome != nex.WorkCompleted && len(rec.FailureOutputs) > 0 {
+		allowedSlots = rec.FailureOutputs
+	}
+	if workOutcome == nex.WorkCompleted && len(rec.Outputs) > 0 && req.Slot != "" && !slices.Contains(rec.Outputs, slot) {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v); omit slot or use %q", req.Slot, taskName, rec.Outputs, rec.Outputs[0])
+	}
+	additionalSlotContent := make(map[string]string, len(req.AdditionalSlots))
+	for rawKey, val := range req.AdditionalSlots {
+		ck := sanitizeName(rawKey)
+		if ck == "" {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("additional_slots contains empty/invalid slot name %q", rawKey)
+		}
+		if ck == slot {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("additional_slots cannot duplicate primary slot %q", ck)
+		}
+		if strings.TrimSpace(val) == "" {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("additional_slots[%q] content must not be empty", rawKey)
+		}
+		if len(allowedSlots) > 0 && !slices.Contains(allowedSlots, ck) {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("additional slot %q is not declared in task %q outputs (%v)", rawKey, taskName, allowedSlots)
+		}
+		if _, dup := additionalSlotContent[ck]; dup {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("additional_slots contains duplicate normalized slot %q", ck)
+		}
+		additionalSlotContent[ck] = val
+	}
+	stagedArtifacts := make(map[string]nex.ArtifactRef, len(rec.Artifacts))
+	for k, v := range rec.Artifacts {
+		stagedArtifacts[k] = v
+	}
+	allowedSlotsCopy := slices.Clone(allowedSlots)
+	pinnedDeps := slices.Clone(rec.PinnedDeps)
+	callerMem := ls.aggregate.Member(caller)
+	callerConvID := ""
+	if callerMem != nil {
+		callerConvID = callerMem.ConversationID
+	}
+	workAtt := buildExecutionAttestationWithMetadata(callerMem, req.Attestation, serverMetadataHash)
+	h := rec.AttemptHeight
+	if h >= rec.WorkByHeight {
+		h = rec.WorkByHeight - 1
+	}
+	protoID := rec.ProtocolID
+	scope := rec.Scope
+	gen := rec.Generation
+	purpose := rec.Purpose
+	arts := ls.artifacts
+	reportSigner := memberSigner{vault: ls.vault, member: caller}
+	snapGen := rec.Generation
+	snapHead := rec.ProtocolHead
+	snapStatus := rec.Status
+
+	var reportTokenTotal uint64 = summedChildTokens
+	if m.usageTracker != nil && callerConvID != "" {
+		ownTok := m.usageTracker.TotalTokensForConvs([]string{callerConvID})
+		if ownTok > reportTokenTotal {
+			reportTokenTotal = ownTok
+		} else if len(mergedChildren) == 0 {
+			reportTokenTotal = ownTok
+		}
+	}
+
+	var reportMember lifecycle.MemberIdentity
+	var reportEnrollment lifecycle.EnrollmentObservation
+	if callerMem != nil {
+		reportMember = lifecycle.MemberIdentity{Name: callerMem.Name, ConversationID: callerMem.ConversationID, PublicID: callerMem.PublicID, CreatedAt: callerMem.CreatedAt}
+		reportEnrollment = lifecycle.ObserveEnrollment(callerMem)
+	}
+	if m.operationJournal != nil {
+		if err := ls.persistDurableProjectionLocked(); err != nil {
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, err
+		}
+	}
+	// Release ls.mu strictly for pure artifact/Nexum I/O while inFlightOps[taskName] serializes this task.
+	ls.mu.Unlock()
+
+	var journalReport *taskJournal
+	var reportTransition lifecycle.ReportTransition
+	var artRef nex.ArtifactRef
+	var sealedStream *SealedStreamingReport
+	var reportReceipt lifecycle.ReportReceipt
+	var head string
+	var ioErr error
+	reportAdapter := commitment.ReportAdapter{Artifacts: arts, Signer: reportSigner}
+	reportArtifacts, ioErr := reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
+		Content: req.Content, MediaType: req.MediaType, AdditionalSlots: additionalSlotContent, StagedArtifacts: stagedArtifacts,
+	})
+	if ioErr == nil {
+		artRef = reportArtifacts.Primary
+		for name, ref := range reportArtifacts.AdditionalArtifacts {
+			extraTaskArtifacts[name] = ref
+		}
+	}
+	if ioErr == nil && (req.StreamingReport != nil || len(req.StreamingCheckpoints) > 0 || req.StreamingSealSigned) {
+		sr, sErr := m.handleWorkReportStreaming(arts, workerID, workerPub, parentTaskID, gen, req, purpose)
+		if sErr != nil {
+			ioErr = sErr
+		} else {
+			sealedStream = &sr
+			extraTaskArtifacts["streaming_report"] = sr.ArtifactRef
+			extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: "streaming_report", Ref: sr.ArtifactRef})
+			extraEvidence = append(extraEvidence, sr.ArtifactRef.Digest)
+			manifestClaims = append(manifestClaims, sr.SealedRootDigest)
+		}
+	}
+	if ioErr == nil {
+		commit := lifecycle.ReportCommit{
+			TaskName: taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: req.Summary,
+			Expected: lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus},
+			Height:   h, Worker: workerPub, Outcome: workOutcome, Artifacts: reportArtifacts,
+			AllowedSlots: allowedSlotsCopy, PinnedDependencies: pinnedDeps, ExtraOutputs: extraOutputs,
+			ExtraEvidence: extraEvidence, ManifestClaims: manifestClaims, Attestation: workAtt, TokenTotal: reportTokenTotal,
+		}
+		var streamMetadata *lifecycle.ReportStreamingMetadata
+		if sealedStream != nil {
+			streamMetadata = &lifecycle.ReportStreamingMetadata{CheckpointCount: sealedStream.CheckpointCount, RootDigest: sealedStream.SealedRootDigest}
+		}
+		reportCausalStage := ""
+		if effProtoVer == ProtocolVersionV3 || strings.TrimSpace(req.CausalStageID) != "" {
+			reportCausalStage = causalStageID
+		}
+		reportTransition = lifecycle.ReportTransition{
+			Expected: commit.Expected, Height: h, Summary: nonEmpty(req.Summary, truncateText(req.Content, 240)),
+			Slot: slot, PrimaryArtifact: artRef, ExtraArtifacts: extraTaskArtifacts,
+			ProtocolVersion: effProtoVer, CausalStageID: reportCausalStage, Streaming: streamMetadata,
+			SpeculativeGroup: req.SpeculativeGroup, SpeculativeAttemptID: req.SpeculativeAttemptID, SpeculativeWinner: req.SpeculativeWinner,
+			ChildSwarmIDs: mergedChildren, ChildRollupDigests: rollupDigests,
+		}
+		var preparedReport nex.WorkReport
+		if m.operationJournal != nil {
+			preparedReport, ioErr = reportAdapter.PrepareReport(commit)
+			if ioErr == nil {
+				ioErr = syncReportArtifacts(arts, preparedReport)
+			}
+			if ioErr == nil {
+				ls.mu.Lock()
+				if !ls.aggregate.MatchesTaskVersion(taskName, commit.Expected) || !reportMember.MatchesEnrollment(ls.aggregate.Member(caller)) {
+					ioErr = fmt.Errorf("task %q state changed before report attempt", taskName)
+				} else {
+					journalReport, ioErr = m.beginTaskJournalLocked(ls, reportOperationKind, caller, taskName, commit.Expected,
+						reportCheckpoint{Version: 1, Member: reportMember, Commit: commit, Prepared: preparedReport, Transition: reportTransition, Streaming: sealedStream})
+				}
+				ls.mu.Unlock()
+			}
+		}
+		if ioErr == nil && reportCausalStage != "" {
+			ioErr = m.recordV3TaskReportCausal(ls, parentSwarmID, prevCausalStageID, causalStageID, int(gen), workerPub.ID(), artRef.Digest)
+		}
+		if ioErr == nil && m.operationJournal == nil {
+			preparedReport, ioErr = reportAdapter.PrepareReport(commit)
+		}
+		if ioErr == nil {
+			stores, _, releaseStores, sErr := ls.residency.Acquire()
+			if sErr != nil {
+				ioErr = fmt.Errorf("acquire swarm stores for report %q: %w", taskName, sErr)
+			} else {
+				reportAdapter.Stores = stores
+				reportReceipt, ioErr = reportAdapter.CommitPreparedReport(commit, preparedReport)
+				head = reportReceipt.ProtocolHead
+				releaseStores()
+			}
+		}
+	}
+
+	ls.mu.Lock()
+	defer func() {
+		// Defensive cleanup only if a panic escaped before explicit unlock.
+	}()
+	if ioErr != nil {
+		if journalReport != nil {
+			ioErr = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, ioErr)
+		}
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, ioErr
+	}
+	if !ls.aggregate.MatchesTaskVersion(taskName, lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus}) || (journalReport != nil && !reportMember.MatchesEnrollment(ls.aggregate.Member(caller))) {
+		err := fmt.Errorf("task %q state changed concurrently during work report", taskName)
+		if journalReport != nil {
+			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
+		}
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, err
+	}
+	now := m.nowForLineage().UTC()
+	reportTransition.Receipt, reportTransition.Now = reportReceipt, now
+	if journalReport != nil {
+		if err := journalReport.receipt(savedReport{Transition: reportTransition}); err != nil {
+			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, err
+		}
+	}
+	transition, transitionErr := ls.aggregate.CommitReport(taskName, opTok, reportTransition)
+	if transitionErr != nil {
+		if journalReport != nil {
+			transitionErr = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, transitionErr)
+		}
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, transitionErr
+	}
+	rec = transition.Task
+	if sealedStream != nil {
+		ls.recordV3StreamingReport(taskName, sealedStream.Report)
+	}
+	ls.aggregate.Touch(now)
+	_, parkedRemote, _ := ls.aggregate.RecordReportActivity(reportEnrollment, taskName, lifecycle.VersionOf(rec), now)
+	ls.dirtySet.MarkMeta()
+	ls.dirtySet.MarkTask(taskName)
+	ls.dirtySet.MarkMember(caller)
+	if ls.treeTracker != nil {
+		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
+	}
+	m.taskResources.ReleaseExecution(ls.swarmID, taskName, rec.Generation)
+	m.releaseAIMDTaskSlot(ls.swarmID, taskName, rec.Generation, false)
+	m.releaseRemotePeerTaskSlot(ls.swarmID, taskName)
+
+	// Option C3 PathLeaseMode transition on ReportWork (leaf lock pathLeaseIndex.mu under ls.mu).
+	var affectedSwarms []string
+	bypassLocalPathIndex := memberBypassesLocalPathIndex(ls.aggregate.Member(caller))
+	if !bypassLocalPathIndex && m.pathIndex != nil {
+		leaseMode, _ := NormalizePathLeaseMode(ls.aggregate.PathLeaseMode())
+		switch leaseMode {
+		case PathLeaseModeDowngradeToReadOnReport:
+			affectedSwarms = m.pathIndex.DowngradeWriteToReviewPin(ls.aggregate.SwarmID(), taskName)
+			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+		case PathLeaseModeReleaseOnReport:
+			affectedSwarms = m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)
+			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+		case PathLeaseModeHoldThroughReview:
+			// Hold exclusive write lease through review until settlement.
+		}
+	}
+
+	// Selective @coordinator wake: wake @coordinator ONLY when no independent witnesses exist,
+	// @coordinator is explicitly a required witness, or workOutcome != WorkCompleted.
+	mentions := slices.Clone(rec.RequiredWitnesses)
+	wakeCoord := len(rec.RequiredWitnesses) == 0 ||
+		slices.Contains(rec.RequiredWitnesses, RoleCoordinator) ||
+		workOutcome != nex.WorkCompleted
+	if wakeCoord && !slices.Contains(mentions, RoleCoordinator) {
+		mentions = append(mentions, RoleCoordinator)
+	}
+	if workOutcome == nex.WorkSpecDefect {
+		for _, rn := range ls.findSpecDefectRenegotiatorsLocked() {
+			if !slices.Contains(mentions, rn) {
+				mentions = append(mentions, rn)
+			}
+		}
+		evID := fmt.Sprintf("spec-defect-reported-%s-g%d-%d", taskName, rec.Generation, ls.aggregate.BoardSeq()+1)
+		defectSummary := fmt.Sprintf("Worker @%s reported specification_defect_reported on task %q (gen=%d)", caller, taskName, rec.Generation)
+		ls.aggregate.AppendAttention(AttentionEvent{
+			ID:         evID,
+			Timestamp:  now,
+			MemberName: caller,
+			TaskName:   taskName,
+			Kind:       "spec_defect_reported",
+			Summary:    defectSummary,
+			Detail:     truncateText(rec.ReportSummary, 400),
+			Pending:    true,
+		})
+
+		m.notifyEscalation(EscalationEvent{
+			SwarmID:    ls.aggregate.SwarmID(),
+			EventID:    evID,
+			Kind:       "spec_defect_reported",
+			MemberName: caller,
+			TaskName:   taskName,
+			Summary:    defectSummary,
+			Detail:     truncateText(rec.ReportSummary, 400),
+		})
+	}
+
+	reportMeta := map[string]string{"outcome": string(workOutcome), "slot": slot, "size": fmt.Sprintf("%d", artRef.Size), "channel": "task:" + taskName}
+	if journalReport != nil {
+		reportMeta["operation_id"] = journalReport.record.OperationID
+	}
+	entry, reportBoardErr := m.appendBoardLocked(ls, BoardEntry{
+		Kind:        BoardKindCommitment,
+		Action:      "work_reported",
+		Author:      caller,
+		Mentions:    mentions,
+		TaskName:    taskName,
+		Channel:     "task:" + taskName,
+		Text:        fmt.Sprintf("Reported %s on task %q (slot=%s, %d bytes): %s", workOutcome, taskName, slot, artRef.Size, rec.ReportSummary),
+		ReceiptHash: head,
+		Digest:      artRef.Digest,
+		Head:        head,
+		Meta:        reportMeta,
+	})
+	if err := ls.finishTaskJournalLocked(journalReport, reportBoardErr); err != nil {
+		err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, err
+	}
+	m.scheduleDirtyFlushLocked(ls)
+	cp := rec // Aggregate command results are already detached.
+	swarmID := ls.aggregate.SwarmID()
+	var wakes []wakeRequest
+	var execReviews []*MemberRecord
+	var remoteReviews []*MemberRecord
+	for _, wn := range mentions {
+		if wn == caller {
+			continue
+		}
+		if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
+			if wm.Transport == TransportComlink {
+				remoteReviews = append(remoteReviews, wm)
+				continue
+			}
+			if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
+				if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, wn) {
+					execReviews = append(execReviews, wm)
+				}
+				continue
+			}
+			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
+				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, taskName, swarmID, taskName)
+			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
+				actionHint += cal
+			}
+			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
+				if workOutcome == nex.WorkSpecDefect {
+					actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
+						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+				} else {
+					actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",
+						taskName, workOutcome, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+				}
+			}
+			wakes = append(wakes, wakeRequest{
+				swarmID:      swarmID,
+				memberName:   wn,
+				convID:       wm.ConversationID,
+				modelEnum:    wm.ModelEnum,
+				seq:          entry.Seq,
+				reason:       fmt.Sprintf("review requested on task %q (digest %.12s)", taskName, artRef.Digest),
+				actionPrompt: actionHint,
+				urgent:       true, // 50ms urgent handoff to witness
+				commitment:   true,
+			})
+		}
+	}
+	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+	ls.mu.Unlock()
+
+	if parkedRemote && !slices.Contains(affectedSwarms, swarmID) {
+		affectedSwarms = append(affectedSwarms, swarmID)
+	}
+	if len(affectedSwarms) > 0 {
+		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
+	}
+	m.scheduleActiveConvsSync()
+	for _, wk := range wakes {
+		m.waker.ScheduleEvent(wk)
+	}
+	for _, w := range execReviews {
+		if deliverErr := m.deliverExecutableReview(context.Background(), swarmID, w, cp, slot); deliverErr != nil {
+			log.Printf("[swarm] executable review %s/%s remains pending: %v", swarmID, taskName, deliverErr)
+		}
+	}
+	if len(remoteReviews) > 0 {
+		m.dispatchRemoteReviewsAsync(ls, swarmID, cp, artRef.Digest, []byte(req.Content), remoteReviews)
+	}
+	m.RecordMCPActivity(req.CallerConvID)
+	return cp, nil
+}
+
+// dispatchRemoteReviewsAsync delivers OpReviewRequest (including E2EE git_bundle CodeSync)
+// to each remote Comlink witness with a 2m per-attempt deadline and 3x backoff retry so
+// 30+ simultaneous task completions never silently drop a witness review.
+func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, taskCp *TaskRecord, artDigest string, rawBytes []byte, remoteReviews []*MemberRecord) {
+	if m == nil || taskCp == nil || len(remoteReviews) == 0 {
+		return
+	}
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return
+	}
+	for _, rm := range remoteReviews {
+		if rm == nil {
+			continue
+		}
+		m.dispatchRemote(ls, taskCp, rm, true, func(ctx context.Context) error {
+			return disp.DispatchRemoteReview(ctx, swarmID, rm, taskCp, artDigest, rawBytes)
+		})
+	}
+}
+
+// stageContributionSubSlot stores a declared non-primary output slot content-addressed while
+// keeping the task in TaskStatusActive so the primary ReportWork commit bundles all staged slots
+// into WorkReport.Manifest.Outputs and TaskResult.Artifacts.
+func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64) (*TaskRecord, error) {
+	ls.mu.Lock()
+	rec, ok := ls.aggregate.LookupTask(taskName)
+	if !ok {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q not found", req.TaskName)
+	}
+	if rec.Status != TaskStatusActive || rec.Lease == nil {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q is not active (status=%s)", taskName, rec.Status)
+	}
+	if rec.Assignee != caller {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("only leased worker @%s may stage slot %q on task %q (caller=@%s)", rec.Assignee, slot, taskName, caller)
+	}
+	if expectedGen > 0 && rec.Generation != expectedGen {
+		liveGeneration := rec.Generation
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, liveGeneration)
+	}
+	if !slices.Contains(rec.Outputs, slot) {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", slot, taskName, rec.Outputs)
+	}
+	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, 0)
+	if opErr != nil {
+		ls.mu.Unlock()
+		return nil, opErr
+	}
+	arts := ls.artifacts
+	contributionVersion := lifecycle.VersionOf(rec)
+	contributorEnrollment := lifecycle.ObserveEnrollment(ls.aggregate.Member(caller))
+	ls.mu.Unlock()
+
+	artRef, putErr := (commitment.ReportAdapter{Artifacts: arts}).StoreContribution(slot, req.Content, req.MediaType)
+
+	ls.mu.Lock()
+	if putErr != nil {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, putErr
+	}
+	now := m.nowForLineage().UTC()
+	transition, transitionErr := ls.aggregate.CommitContribution(taskName, opTok, lifecycle.ContributionTransition{
+		TaskName: taskName, Expected: contributionVersion, Slot: slot, Artifact: artRef, Now: now,
+	})
+	if transitionErr != nil {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, transitionErr
+	}
+	rec = transition.Task
+	ls.aggregate.Touch(now)
+	_, _ = ls.aggregate.TouchMember(contributorEnrollment, now)
+	ls.dirtySet.MarkMeta()
+	ls.dirtySet.MarkTask(taskName)
+	ls.dirtySet.MarkMember(caller)
+	if ls.treeTracker != nil {
+		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
+	}
+	summary := nonEmpty(req.Summary, truncateText(req.Content, 160))
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindCommitment,
+		Action:   "slot_contributed",
+		Author:   caller,
+		TaskName: taskName,
+		Channel:  "task:" + taskName,
+		Text:     fmt.Sprintf("Staged contribution slot %q on active task %q (%d bytes): %s", slot, taskName, artRef.Size, summary),
+		Digest:   artRef.Digest,
+		Meta: map[string]string{
+			"silent":  "true",
+			"channel": "task:" + taskName,
+			"slot":    slot,
+			"size":    strconv.FormatUint(artRef.Size, 10),
+		},
+	})
+	m.scheduleDirtyFlushLocked(ls)
+	cp := rec // Aggregate command results are already detached.
+	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+	ls.mu.Unlock()
+
+	m.scheduleActiveConvsSync()
+	return cp, nil
+}

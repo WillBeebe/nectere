@@ -135,13 +135,14 @@ type Manager struct {
 	coordFallbackMu    sync.Mutex
 	runs               map[string]*RunState
 	cancels            map[string]context.CancelFunc
+	runLifetimes       map[string]int // execution plus in-flight cancellation cleanup, guarded by mu
 	shuttingDown       bool
 	wg                 sync.WaitGroup
 	onChange           atomic.Pointer[func(runID, status string)]
 	pendingPersist     map[string]*RunState
 	pendingOrder       []string
 	persistActive      bool
-	persistWG          sync.WaitGroup
+	persistDone        chan struct{} // current writer's completion, guarded by mu
 	fallbackBucketCtrl *swarm.BucketQuotaController
 	fallbackCongestion *swarm.CongestionLoader
 }
@@ -179,6 +180,7 @@ func NewManager(ls lsclient.API, dataDir string) (*Manager, error) {
 		pollInterval:   1200 * time.Millisecond,
 		runs:           make(map[string]*RunState),
 		cancels:        make(map[string]context.CancelFunc),
+		runLifetimes:   make(map[string]int),
 		pendingPersist: make(map[string]*RunState),
 	}
 	m.loadExistingRuns()
@@ -209,19 +211,26 @@ func (m *Manager) SetForceLLMGoalGate(force bool) {
 }
 
 // WaitAll blocks until all active background DAG run goroutines and pending
-// snapshot writes exit (for graceful shutdown/tests).
+// snapshot writes exit. Callers must stop concurrent StartRun/ResumeRun admission;
+// Shutdown does that atomically before waiting.
 func (m *Manager) WaitAll() {
 	m.wg.Wait()
-	m.persistWG.Wait()
+	m.FlushPersist()
 }
 
 // FlushPersist blocks until any asynchronously queued run snapshot writes have
-// finished flushing to disk.
+// finished flushing to disk. Writes queued after this call's snapshot may be
+// handled by a later writer; callers that need quiescence must close admission.
 func (m *Manager) FlushPersist() {
 	if m == nil {
 		return
 	}
-	m.persistWG.Wait()
+	m.mu.Lock()
+	done := m.persistDone
+	m.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // Shutdown closes run admission, revokes active work, and waits for workers
@@ -435,6 +444,7 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 	m.runs[runID] = st
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
+	m.runLifetimes[runID]++
 	m.persistLocked(st)
 	snap := cloneRunState(st)
 	m.wg.Add(1)
@@ -442,6 +452,7 @@ func (m *Manager) StartRun(ctx context.Context, plan *schema.ValidatedPlan, supp
 
 	go func() {
 		defer m.wg.Done()
+		defer m.releaseRunLifetime(runID)
 		m.executeRun(runCtx, effectivePlan, runID)
 	}()
 	return snap, nil
@@ -463,6 +474,10 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 	if st.Status == RunStatusRunning || st.Status == RunStatusCancelling {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("run %q is already running", runID)
+	}
+	if m.runLifetimes[runID] > 0 {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("run %q is still finishing execution or cancellation cleanup", runID)
 	}
 	plan, err := schema.Validate(st.Pipeline)
 	if err != nil {
@@ -503,6 +518,7 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancels[runID] = cancel
+	m.runLifetimes[runID]++
 	m.persistLocked(st)
 	snap := cloneRunState(st)
 	m.wg.Add(1)
@@ -510,6 +526,7 @@ func (m *Manager) ResumeRun(ctx context.Context, runID string) (*RunState, error
 
 	go func() {
 		defer m.wg.Done()
+		defer m.releaseRunLifetime(runID)
 		m.executeRun(runCtx, plan, runID)
 	}()
 	return snap, nil
@@ -535,7 +552,11 @@ func (m *Manager) CancelRun(runID string) error {
 		st.UpdatedAt = time.Now().UTC()
 		m.persistLocked(st)
 	}
+	// A cancelled node can finish before the host cancellation RPC returns.
+	// Keep resume fenced until those RPCs can no longer cancel a reused session.
+	m.runLifetimes[runID]++
 	m.mu.Unlock()
+	defer m.releaseRunLifetime(runID)
 
 	if cancel != nil {
 		cancel()
@@ -546,6 +567,16 @@ func (m *Manager) CancelRun(runID string) error {
 		cCancel()
 	}
 	return nil
+}
+
+func (m *Manager) releaseRunLifetime(runID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runLifetimes[runID] <= 1 {
+		delete(m.runLifetimes, runID)
+	} else {
+		m.runLifetimes[runID]--
+	}
 }
 
 func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, runID string) {
@@ -1407,18 +1438,18 @@ func (m *Manager) persistLocked(st *RunState) {
 	m.pendingPersist[st.RunID] = snap
 	if !m.persistActive {
 		m.persistActive = true
-		m.persistWG.Add(1)
-		go m.runPersistWorker()
+		m.persistDone = make(chan struct{})
+		go m.runPersistWorker(m.persistDone)
 	}
 }
 
-func (m *Manager) runPersistWorker() {
-	defer m.persistWG.Done()
+func (m *Manager) runPersistWorker(done chan struct{}) {
 	for {
 		m.mu.Lock()
 		if len(m.pendingOrder) == 0 {
 			m.persistActive = false
 			m.pendingOrder = m.pendingOrder[:0]
+			close(done)
 			m.mu.Unlock()
 			return
 		}
@@ -1875,11 +1906,7 @@ func (m *Manager) recordCoordinatorEvent(runID string, ev coordinator.Event) {
 	}
 }
 
-type fallbackGoalGateVerdict struct {
-	Verdict      string `json:"verdict"`
-	ReplyToAgent string `json:"reply_to_agent"`
-	Assessment   string `json:"assessment"`
-}
+type fallbackGoalGateVerdict = coordinator.GoalGateVerdict
 
 func (m *Manager) runNexumFallbackGoalGate(
 	ctx context.Context,
@@ -1896,6 +1923,9 @@ func (m *Manager) runNexumFallbackGoalGate(
 	sup *coordinator.Supervisor,
 	waitSwarm func(context.Context, string) (string, error),
 ) (coordinator.NodeExecResult, error) {
+	// Turn one bypassed its goal gate provisionally; only an explicit fallback
+	// decision may promote that result to accepted.
+	turn1Res.Outcome = ""
 	maxTurns := plan.Pipeline.Coordinator.MaxTurnsPerNode
 	if maxTurns <= 0 {
 		maxTurns = 5
@@ -1970,9 +2000,7 @@ func (m *Manager) runNexumFallbackGoalGate(
 		return nextRes, nil
 
 	default:
-		turn1Res.Outcome = nex.TaskAccepted
-		turn1Res.Assessment = nonEmpty(verdict.Assessment, "accepted (default fallback)")
-		return turn1Res, nil
+		return turn1Res, fmt.Errorf("node %q received unsupported coordinator verdict %q", node.ID, verdict.Verdict)
 	}
 }
 
@@ -2102,31 +2130,7 @@ Respond ONLY with valid JSON:
 	if err != nil {
 		return fallbackGoalGateVerdict{}, fmt.Errorf("read dag-coordinator reply: %w", err)
 	}
-	rawReply := snap.LastReply
-	if jsonStr := extractFallbackJSONObject(rawReply); jsonStr != "" {
-		var v fallbackGoalGateVerdict
-		if err := json.Unmarshal([]byte(jsonStr), &v); err == nil && v.Verdict != "" {
-			return v, nil
-		}
-	}
-	up := strings.ToUpper(rawReply)
-	switch {
-	case strings.Contains(up, "REJECT"):
-		return fallbackGoalGateVerdict{Verdict: "REJECT", Assessment: rawReply}, nil
-	case strings.Contains(up, "CONTINUE"):
-		return fallbackGoalGateVerdict{Verdict: "CONTINUE", ReplyToAgent: rawReply, Assessment: "Coordinator requested continuation"}, nil
-	default:
-		return fallbackGoalGateVerdict{Verdict: "ACCEPT", Assessment: nonEmpty(rawReply, "accepted")}, nil
-	}
-}
-
-func extractFallbackJSONObject(s string) string {
-	start := strings.Index(s, "{")
-	end := strings.LastIndex(s, "}")
-	if start >= 0 && end > start {
-		return strings.TrimSpace(s[start : end+1])
-	}
-	return ""
+	return coordinator.ParseGoalGateVerdict(snap.LastReply)
 }
 
 func (m *Manager) cascadeControllers() (*swarm.BucketQuotaController, swarm.CongestionSnapshot) {

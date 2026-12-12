@@ -46,13 +46,14 @@ type GateCheckSpec struct {
 
 // GateWitnessPayload configures a single deterministic witness verification turn.
 type GateWitnessPayload struct {
-	SwarmID       string          `json:"swarm_id,omitempty"`
-	TaskName      string          `json:"task_name,omitempty"`
-	WorkDir       string          `json:"work_dir,omitempty"`
-	Checks        []GateCheckSpec `json:"checks"`
-	SubmitReview  *bool           `json:"submit_review,omitempty"`
-	Park          *bool           `json:"park,omitempty"`
-	ChallengeNote string          `json:"challenge_note,omitempty"`
+	ExpectedReportHash string          `json:"expected_report_hash,omitempty"`
+	SwarmID            string          `json:"swarm_id,omitempty"`
+	TaskName           string          `json:"task_name,omitempty"`
+	WorkDir            string          `json:"work_dir,omitempty"`
+	Checks             []GateCheckSpec `json:"checks"`
+	SubmitReview       *bool           `json:"submit_review,omitempty"`
+	Park               *bool           `json:"park,omitempty"`
+	ChallengeNote      string          `json:"challenge_note,omitempty"`
 }
 
 // GateCheckResult captures the deterministic pass/fail evidence for one check.
@@ -129,7 +130,7 @@ func (e *GateWitnessEngine) HandleTurn(ctx context.Context, client SidecarClient
 		if client == nil || taskName == "" {
 			return TurnResponse{Action: "error", Summary: "sidecar client and task_name required for nex_witness_review"}, errors.New("gate-witness: sidecar client and task_name required to submit nex_witness_review")
 		}
-		if err := postWitnessReview(ctx, client, swarmID, taskName, dissent, assessment, derefOr(payload.Park, req.Park)); err != nil {
+		if err := postWitnessReview(ctx, client, swarmID, taskName, dissent, assessment, derefOr(payload.Park, req.Park), payload.ExpectedReportHash); err != nil {
 			return TurnResponse{Action: "review_failed", Summary: "deterministic checks ran but nex_witness_review failed", Data: out, MCPCalls: mcpCalls + 1}, err
 		}
 		mcpCalls++
@@ -229,12 +230,25 @@ func loadArtifactContent(ctx context.Context, client SidecarClient, swarmID, tas
 	if client == nil || taskName == "" {
 		return "", 0, errors.New("artifact_check requires inline_content, path, or sidecar client + task_name")
 	}
-	args := map[string]any{"task_name": taskName}
+	args := map[string]any{"task_name": taskName, "max_bytes": maxProtocolLineBytes}
 	setIfNonEmpty(args, "swarm_id", swarmID)
 	setIfNonEmpty(args, "slot", strings.TrimSpace(chk.Slot))
 	callRes, err := client.CallMCP(ctx, "nex_artifact_read", args)
 	if err != nil {
 		return "", 1, fmt.Errorf("nex_artifact_read: %w", err)
+	}
+	if chk.ExpectedSHA256 != "" {
+		if callRes == nil {
+			return "", 1, errors.New("missing artifact response")
+		}
+		item, _ := callRes.StructuredContent.(map[string]any)
+		content, hasContent := item["content"].(string)
+		truncated, hasTruncation := item["truncated"].(bool)
+		digest, _ := item["digest"].(string)
+		if !hasContent || !hasTruncation || truncated || digest != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) {
+			return "", 1, errors.New("artifact response lacks complete digest-verified content")
+		}
+		return content, 1, nil
 	}
 	return extractArtifactText(callRes), 1, nil
 }

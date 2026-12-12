@@ -6,8 +6,10 @@ TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
+DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz)
 
-.PHONY: all build test test-race tidy install dist dist-darwin-arm64 dist-darwin clean
+.PHONY: all build test test-race tidy install dist dist-all dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -47,6 +49,19 @@ dist-darwin-arm64:
 dist-darwin:
 	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=$(DARWIN_ARCH)
 
+# Each invocation shares staging, so keep these builds sequential even with -j.
+dist-all:
+	rm -f "$(DIST_DIR)/SHA256SUMS"
+	set -e; for platform in $(DIST_PLATFORMS); do \
+		$(MAKE) dist dist-codex TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+	done
+	cd "$(DIST_DIR)" && \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum $(DIST_ARCHIVES); \
+		else \
+			shasum -a 256 $(DIST_ARCHIVES); \
+		fi > SHA256SUMS
+
 dist:
 	rm -rf $(DIST_STAGE) $(DIST_TARBALL)
 	mkdir -p $(DIST_STAGE)/sidecars/dag_runner $(DIST_STAGE)/bin $(DIST_STAGE)/agents
@@ -81,16 +96,20 @@ dist:
 		'    json.dump(data, f, indent=2, ensure_ascii=False)' \
 		'    f.write("\n")' \
 		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
+	mkdir -p $(DIST_STAGE)/docs
+	cp docs/first-swarm.md $(DIST_STAGE)/docs/
 	cp -R assets rules skills pipelines $(DIST_STAGE)/
-	for d in agents/*/; do \
+	set -e; for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
 		name=$$(basename "$$d"); \
-		for f in agent.json config.yaml; do \
-			if [ -f "$$d/$$f" ]; then \
-				mkdir -p "$(DIST_STAGE)/agents/$$name"; \
-				cp "$$d/$$f" "$(DIST_STAGE)/agents/$$name/$$f"; \
-			fi; \
-		done; \
+		if [ -f "$$d/agent.json" ]; then \
+			mkdir -p "$(DIST_STAGE)/sidecars/dag_runner/executable-agents/$$name"; \
+			cp "$$d/agent.json" "$(DIST_STAGE)/sidecars/dag_runner/executable-agents/$$name/agent.json"; \
+		fi; \
+		if [ -f "$$d/config.yaml" ]; then \
+			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
+			cp "$$d/config.yaml" "$(DIST_STAGE)/agents/$$name/config.yaml"; \
+		fi; \
 		if [ -f "agents_portable/$$name/agent.md" ]; then \
 			mkdir -p "$(DIST_STAGE)/agents/$$name"; \
 			cp "agents_portable/$$name/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
@@ -99,7 +118,7 @@ dist:
 			cp "$$d/agent.md" "$(DIST_STAGE)/agents/$$name/agent.md"; \
 		fi; \
 	done
-	tar -czf $(DIST_TARBALL) -C $(DIST_DIR)/staging nectere
+	COPYFILE_DISABLE=1 tar -czf $(DIST_TARBALL) -C $(DIST_DIR)/staging nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
@@ -109,7 +128,7 @@ CODEX_PLUGIN_LINK ?= $(if $(CODEX_HOME),$(CODEX_HOME)/plugins/codex-nectere,$(HO
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
 CODEX_DIST_TARBALL := $(DIST_DIR)/codex-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
-.PHONY: codex-agents dist-codex install-codex dist-all
+.PHONY: codex-agents dist-codex install-codex
 
 codex-agents:
 	GOCACHE=$(GOCACHE) go run ./cmd/codex-gen
@@ -133,7 +152,9 @@ dist-codex: codex-agents
 	chmod +x $(CODEX_DIST_STAGE)/bin/*
 	cp codex/plugin.json codex/.mcp.json codex/hooks.json codex/AGENTS.md .runtime_version README.md $(CODEX_DIST_STAGE)/
 	cp -R codex/skills codex/agents $(CODEX_DIST_STAGE)/
-	tar -czf $(CODEX_DIST_TARBALL) -C $(DIST_DIR)/staging codex-nectere
+	mkdir -p $(CODEX_DIST_STAGE)/docs
+	cp docs/first-swarm.md docs/CODEX_DRIVER.md $(CODEX_DIST_STAGE)/docs/
+	COPYFILE_DISABLE=1 tar -czf $(CODEX_DIST_TARBALL) -C $(DIST_DIR)/staging codex-nectere
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Codex plugin bundle: $(CODEX_DIST_TARBALL)"
 
 install-codex:
@@ -143,10 +164,12 @@ install-codex:
 	cp -RP $(CODEX_DIST_STAGE) $(CODEX_PLUGIN_LINK)
 	@echo "Installed Codex plugin bundle: $(CODEX_PLUGIN_LINK)"
 
-dist-all:
-	@for pair in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
-		os=$${pair%/*}; arch=$${pair#*/}; \
-		$(MAKE) dist TARGET_OS=$$os TARGET_ARCH=$$arch; \
-		$(MAKE) dist-codex TARGET_OS=$$os TARGET_ARCH=$$arch; \
-	done
-	cd $(DIST_DIR) && sha256sum *.tar.gz > SHA256SUMS
+.PHONY: validate smoke-package
+
+validate: dist
+	agy plugin validate --strict $(DIST_STAGE)
+
+smoke-package: validate
+	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
+	$(DIST_STAGE)/bin/dag-ctl --version
+	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$$'

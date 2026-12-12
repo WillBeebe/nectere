@@ -151,7 +151,7 @@ func TestLineageTelemetry_CryptoEventsAndLockFreeEmit(t *testing.T) {
 		t.Fatalf("getLiveShallow child: %v", err)
 	}
 	ls1.mu.RLock()
-	rm1 := SnapshotRuntimeMetrics(ls1.state, time.Now().UTC())
+	rm1 := SnapshotRuntimeMetrics(ls1.snapshotLocked(), time.Now().UTC())
 	ls1.mu.RUnlock()
 	if rm1.PeakConcurrentWorking != 1 || rm1.PeakTotalMembers != 1 || rm1.LastSampleAt == nil {
 		t.Fatalf("child InitSwarm RuntimeMetrics = %+v, want peak working=1, total=1, non-nil LastSampleAt", rm1)
@@ -210,7 +210,7 @@ func TestLineageTelemetry_CryptoEventsAndLockFreeEmit(t *testing.T) {
 		t.Fatalf("getLiveShallow remote child: %v", err)
 	}
 	lsRem.mu.RLock()
-	rmRem := SnapshotRuntimeMetrics(lsRem.state, time.Now().UTC())
+	rmRem := SnapshotRuntimeMetrics(lsRem.snapshotLocked(), time.Now().UTC())
 	lsRem.mu.RUnlock()
 	if rmRem.PeakConcurrentWorking != 1 || rmRem.PeakTotalMembers != 1 || rmRem.LastSampleAt == nil {
 		t.Fatalf("InitRemoteChildSwarm RuntimeMetrics = %+v, want peak working=1, total=1, non-nil LastSampleAt", rmRem)
@@ -402,8 +402,8 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 	}
 	advance(300 * time.Millisecond)
 	ls1.mu.Lock()
-	attached := ls1.attachLazyPoolVerifiersLocked(cw1.Name, ls1.state.Members[cw1.Name], ClaimTaskRequest{WitnessCount: 1})
-	rmAfterAttach := *ls1.state.RuntimeMetrics
+	attached := mgr.attachLazyPoolVerifiersLocked(ls1, cw1.Name, ls1.aggregate.Member(cw1.Name), ClaimTaskRequest{WitnessCount: 1})
+	rmAfterAttach := *ls1.aggregate.RuntimeMetrics()
 	ls1.mu.Unlock()
 	if len(attached) != 1 {
 		t.Fatalf("expected 1 lazily attached pool verifier, got %v", attached)
@@ -422,8 +422,8 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 		t.Fatalf("MarkWaitMulti park: res=%+v err=%v", waitRes, err)
 	}
 	ls1.mu.RLock()
-	coordState := ls1.state.Members[RoleCoordinator].State
-	workMsAfterPark := ls1.state.RuntimeMetrics.WorkingMemberMs
+	coordState := ls1.aggregate.Member(RoleCoordinator).State
+	workMsAfterPark := ls1.aggregate.RuntimeMetrics().WorkingMemberMs
 	ls1.mu.RUnlock()
 	if coordState != MemberStateWaiting || workMsAfterPark <= 0 {
 		t.Fatalf("after MarkWaitMulti park: state=%q WorkingMemberMs=%d", coordState, workMsAfterPark)
@@ -444,8 +444,8 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 		t.Fatalf("expected MarkWaitMulti refusal on blocking mention, got res=%+v err=%v", refuseMention, err)
 	}
 	ls1.mu.RLock()
-	coordState = ls1.state.Members[RoleCoordinator].State
-	waitMsAfterRefuse := ls1.state.RuntimeMetrics.WaitingMemberMs
+	coordState = ls1.aggregate.Member(RoleCoordinator).State
+	waitMsAfterRefuse := ls1.aggregate.RuntimeMetrics().WaitingMemberMs
 	ls1.mu.RUnlock()
 	if coordState != MemberStateWorking || waitMsAfterRefuse <= 0 {
 		t.Fatalf("after MarkWaitMulti mention refusal: state=%q WaitingMemberMs=%d", coordState, waitMsAfterRefuse)
@@ -453,8 +453,10 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 
 	// 4. MarkWaitMulti Phase 1 refusal on AutoSettle when all tasks terminal -> MemberStateWorking.
 	ls1.mu.Lock()
-	setMemberStateLocked(ls1.state, ls1.state.Members[RoleCoordinator], MemberStateWaiting, mgr.nowForLineage().UTC())
-	setTaskStatusLocked(ls1.state.Tasks["c1"], TaskStatusAccepted, mgr.nowForLineage().UTC())
+	ls1.aggregate.SampleMemberOccupancy(mgr.nowForLineage().UTC())
+	mutateMemberForTest(ls1, RoleCoordinator, func(member *MemberRecord) { member.State = MemberStateWaiting })
+	ls1.aggregate.SampleMemberOccupancy(mgr.nowForLineage().UTC())
+	mutateTaskForTest(ls1, "c1", func(task *TaskRecord) { setTaskStatusLocked(task, TaskStatusAccepted, mgr.nowForLineage().UTC()) })
 	ls1.mu.Unlock()
 	advance(250 * time.Millisecond)
 	refuseSettle, err := mgr.MarkWaitMulti(w1.ConversationID, "all", "")
@@ -462,8 +464,8 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 		t.Fatalf("expected MarkWaitMulti refusal on AutoSettle all-terminal, got res=%+v err=%v", refuseSettle, err)
 	}
 	ls1.mu.RLock()
-	coordState = ls1.state.Members[RoleCoordinator].State
-	waitMsAfterSettle := ls1.state.RuntimeMetrics.WaitingMemberMs
+	coordState = ls1.aggregate.Member(RoleCoordinator).State
+	waitMsAfterSettle := ls1.aggregate.RuntimeMetrics().WaitingMemberMs
 	ls1.mu.RUnlock()
 	if coordState != MemberStateWorking || waitMsAfterSettle <= waitMsAfterRefuse {
 		t.Fatalf("after MarkWaitMulti auto-settle refusal: state=%q WaitingMemberMs=%d (prev %d)", coordState, waitMsAfterSettle, waitMsAfterRefuse)
@@ -472,14 +474,14 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 	// 5. finishSwarmCascade samples occupancy prior to marking terminal and sets working members to waiting.
 	advance(350 * time.Millisecond)
 	ls1.mu.RLock()
-	workBeforeFinish := ls1.state.RuntimeMetrics.WorkingMemberMs
+	workBeforeFinish := ls1.aggregate.RuntimeMetrics().WorkingMemberMs
 	ls1.mu.RUnlock()
 	finishSnap, err := mgr.finishSwarmCascade(ctx, s1.SwarmID, w1.ConversationID, SwarmStatusCompleted, false, false)
 	if err != nil {
 		t.Fatalf("finishSwarmCascade s1: %v", err)
 	}
 	ls1.mu.RLock()
-	workAfterFinish := ls1.state.RuntimeMetrics.WorkingMemberMs
+	workAfterFinish := ls1.aggregate.RuntimeMetrics().WorkingMemberMs
 	ls1.mu.RUnlock()
 	if finishSnap.Members[RoleCoordinator].State != MemberStateWaiting || finishSnap.Members["cw1"].State != MemberStateWaiting || workAfterFinish <= workBeforeFinish {
 		t.Fatalf("after finishSwarmCascade: coord=%q cw1=%q WorkingMemberMs=%d (prev %d)",
@@ -520,8 +522,8 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 		t.Fatalf("getLiveShallow s2: %v", err)
 	}
 	ls2.mu.Lock()
-	initTaskPhaseLocked(ls2.state.Tasks["p1"], TaskStatusWaitingPaths, mgr.nowForLineage().UTC())
-	workBeforePrune := ls2.state.RuntimeMetrics.WorkingMemberMs
+	mutateTaskForTest(ls2, "p1", func(task *TaskRecord) { initTaskPhaseLocked(task, TaskStatusWaitingPaths, mgr.nowForLineage().UTC()) })
+	workBeforePrune := ls2.aggregate.RuntimeMetrics().WorkingMemberMs
 	ls2.mu.Unlock()
 
 	advance(600 * time.Millisecond)
@@ -529,12 +531,12 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 		t.Fatalf("PruneChildSwarm s2: %v", err)
 	}
 	ls2.mu.RLock()
-	p1 := ls2.state.Tasks["p1"]
+	p1 := ls2.aggregate.Task("p1")
 	p1Status := p1.Status
 	p1WaitPathsMs := p1.PhaseDurationsMs[TaskStatusWaitingPaths]
-	cw2State := ls2.state.Members["cw2"].State
-	coord2State := ls2.state.Members[RoleCoordinator].State
-	workAfterPrune := ls2.state.RuntimeMetrics.WorkingMemberMs
+	cw2State := ls2.aggregate.Member("cw2").State
+	coord2State := ls2.aggregate.Member(RoleCoordinator).State
+	workAfterPrune := ls2.aggregate.RuntimeMetrics().WorkingMemberMs
 	ls2.mu.RUnlock()
 
 	if p1Status != TaskStatusIncomplete {

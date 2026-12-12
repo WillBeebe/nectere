@@ -1,0 +1,616 @@
+package swarm
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+)
+
+// --- Internal watchdog & wakeRouter callbacks ---
+
+func (m *Manager) collectWatchedMembers() []watchedMember {
+	watched, _, _, _ := m.collectWatchdogState(defaultWitnessStallTimeout, defaultActiveStallTimeout)
+	return watched
+}
+
+func (m *Manager) collectWatchdogState(stallTimeout, activeTimeout time.Duration) ([]watchedMember, []pendingWakeMember, []stalledReviewTask, []stalledActiveTask) {
+	watched, pendingWakes, stalledReviews, stalledActive, _ := m.collectWatchdogSnapshot(stallTimeout, activeTimeout)
+	return watched, pendingWakes, stalledReviews, stalledActive
+}
+
+func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Duration) ([]watchedMember, []pendingWakeMember, []stalledReviewTask, []stalledActiveTask, map[string]bool) {
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls.active.Load() {
+			list = append(list, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	type activeSwarmChildMeta struct {
+		taskCount    int
+		lastActivity time.Time
+	}
+	type stalledActiveCandidate struct {
+		item             stalledActiveTask
+		baseLastActivity time.Time
+		activeChildIDs   []string
+	}
+
+	now := time.Now().UTC()
+	var watched []watchedMember
+	var pendingWakes []pendingWakeMember
+	var stalledReviews []stalledReviewTask
+	var stalledActive []stalledActiveTask
+	allActiveLeaseKeys := make(map[string]bool)
+	var localSwarmMeta map[string]activeSwarmChildMeta
+	var activeCandidates []stalledActiveCandidate
+	if activeTimeout > 0 {
+		localSwarmMeta = make(map[string]activeSwarmChildMeta, len(list))
+	}
+
+	type deferredWakeAnneal struct {
+		ls         *liveSwarm
+		memberName string
+		wakeIdx    int
+	}
+	var annealWakes []deferredWakeAnneal
+
+	// Pass 1: Collect per-swarm watchdog inputs holding at most one ls.mu.RLock() at a time,
+	// skipping terminal (non-active) historical swarms lock-free without hydration.
+	for _, ls := range list {
+		if !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+			ls.mu.RUnlock()
+			continue
+		}
+		var coordConv, coordModel string
+		cm := ls.aggregate.Member(RoleCoordinator)
+		if cm != nil && cm.State != MemberStateKilled {
+			coordConv = cm.ConversationID
+			coordModel = cm.ModelEnum
+		}
+		if activeTimeout > 0 {
+			swarmLastAct := ls.aggregate.UpdatedAt()
+			if cm != nil {
+				if cm.LastActiveAt.After(swarmLastAct) {
+					swarmLastAct = cm.LastActiveAt
+				}
+				if atomicAct := m.getMemberAtomicLastActiveAt(ls.aggregate.SwarmID(), cm.Name, coordConv); atomicAct.After(swarmLastAct) {
+					swarmLastAct = atomicAct
+				}
+			}
+			localSwarmMeta[ls.aggregate.SwarmID()] = activeSwarmChildMeta{
+				taskCount:    len(ls.aggregate.TaskOrder()),
+				lastActivity: swarmLastAct,
+			}
+		}
+		for _, mem := range ls.aggregate.Members() {
+			if mem == nil || mem.State == MemberStateKilled || mem.ConversationID == "" {
+				continue
+			}
+			// Missed-wake reconciliation applies to ALL active members including @coordinator.
+			if mem.PendingWakeSeq > mem.LastReadSeq && mem.PendingWakeSeq > mem.LastWokenSeq {
+				wakeIdx := len(pendingWakes)
+				pendingWakes = append(pendingWakes, pendingWakeMember{
+					swarmID:        ls.aggregate.SwarmID(),
+					memberName:     mem.Name,
+					convID:         mem.ConversationID,
+					modelEnum:      mem.ModelEnum,
+					pendingWakeSeq: mem.PendingWakeSeq,
+					lastReadSeq:    mem.LastReadSeq,
+				})
+				if mem.Name != RoleCoordinator && IsDispatchableWorkerRole(mem.Role) {
+					annealWakes = append(annealWakes, deferredWakeAnneal{
+						ls:         ls,
+						memberName: mem.Name,
+						wakeIdx:    wakeIdx,
+					})
+				}
+			}
+			// Never hijack the user's own @coordinator conversation; supervise spawned workers/verifiers.
+			if mem.Name == RoleCoordinator {
+				continue
+			}
+			stepCand, annealThresh := memberStepAnnealingPolicyLocked(ls, mem)
+			stepCand = stepCand && !mem.StepAnnealEligible
+			if stepCand && mem.AnnealBlockedGen > 0 {
+				if activeGen := ls.activeMemberTaskGenLocked(mem.Name, ""); activeGen > 0 && activeGen <= mem.AnnealBlockedGen {
+					stepCand = false
+				}
+			}
+			if !stepCand {
+				annealThresh = 0
+			}
+			watched = append(watched, watchedMember{
+				swarmID:             ls.aggregate.SwarmID(),
+				swarmGoal:           ls.aggregate.GoalPurpose(),
+				memberName:          mem.Name,
+				convID:              mem.ConversationID,
+				permissionPolicy:    normalizePolicy(nonEmpty(mem.PermissionPolicy, ls.aggregate.PermissionPolicy())),
+				workspaceURIs:       slices.Clone(ls.aggregate.WorkspaceURIs()),
+				stepAnnealCandidate: stepCand,
+				annealStepThreshold: annealThresh,
+			})
+		}
+
+		// Collect reported tasks exceeding witness stallTimeout for 90s witness liveness fallback.
+		if stallTimeout > 0 {
+			for _, tn := range ls.aggregate.TaskOrder() {
+				t := ls.aggregate.Task(tn)
+				if t == nil || t.Status != TaskStatusReported || len(t.RequiredWitnesses) == 0 {
+					continue
+				}
+				repAt := t.UpdatedAt
+				if t.ReportedAt != nil && !t.ReportedAt.IsZero() {
+					repAt = *t.ReportedAt
+				}
+				if now.Sub(repAt) < stallTimeout {
+					continue
+				}
+				var unreviewed []stalledWitnessInfo
+				for _, wn := range t.RequiredWitnesses {
+					if slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+						continue
+					}
+					wm := ls.aggregate.Member(wn)
+					if wm == nil || wm.State == MemberStateKilled {
+						unreviewed = append(unreviewed, stalledWitnessInfo{name: wn, killed: true})
+					} else {
+						unreviewed = append(unreviewed, stalledWitnessInfo{
+							name:      wn,
+							convID:    wm.ConversationID,
+							modelEnum: wm.ModelEnum,
+							killed:    false,
+						})
+					}
+				}
+				if len(unreviewed) > 0 {
+					dig, _, _ := primaryTaskArtifact(t)
+					stalledReviews = append(stalledReviews, stalledReviewTask{
+						swarmID:             ls.aggregate.SwarmID(),
+						taskName:            t.Name,
+						generation:          t.Generation,
+						assignee:            t.Assignee,
+						digest:              dig,
+						summary:             t.ReportSummary,
+						criteria:            t.AcceptanceCriteria,
+						boardSeq:            ls.aggregate.BoardSeq(),
+						reportedAt:          repAt,
+						coordConvID:         coordConv,
+						coordModel:          coordModel,
+						unreviewedWitnesses: unreviewed,
+					})
+				}
+			}
+		}
+		// Collect active task candidates for Pass 2 evaluation (zero nested ls.mu locks).
+		// Respect WaitingExplicit & MemberStateMCPDetached so parked or detached workers are never escalated,
+		// while recording allActiveLeaseKeys so activeEscalated/activeRecovered only prune on status/gen/assignee change.
+		if activeTimeout > 0 {
+			for _, tn := range ls.aggregate.TaskOrder() {
+				t := ls.aggregate.Task(tn)
+				if t == nil || t.Status != TaskStatusActive || t.Assignee == "" || t.Assignee == RoleCoordinator {
+					continue
+				}
+				allActiveLeaseKeys[watchdogActiveTaskKey(ls.aggregate.SwarmID(), t.Name, t.Generation, t.Assignee)] = true
+				am := ls.aggregate.Member(t.Assignee)
+				if am != nil && (am.WaitingExplicit || am.State == MemberStateMCPDetached) {
+					continue
+				}
+				activeChildIDs := ls.activeChildSwarmIDsLocked(t)
+				lastActivity := t.UpdatedAt
+				if am != nil {
+					if am.LastActiveAt.After(lastActivity) {
+						lastActivity = am.LastActiveAt
+					}
+					if atomicAct := m.getMemberAtomicLastActiveAt(ls.aggregate.SwarmID(), t.Assignee, am.ConversationID); atomicAct.After(lastActivity) {
+						lastActivity = atomicAct
+					}
+				}
+				if len(activeChildIDs) == 0 && now.Sub(lastActivity) < activeTimeout {
+					continue
+				}
+				item := stalledActiveTask{
+					swarmID:     ls.aggregate.SwarmID(),
+					taskName:    t.Name,
+					generation:  t.Generation,
+					assignee:    t.Assignee,
+					purpose:     t.Purpose,
+					criteria:    t.AcceptanceCriteria,
+					boardSeq:    ls.aggregate.BoardSeq(),
+					coordConvID: coordConv,
+					coordModel:  coordModel,
+				}
+				if am == nil || am.State == MemberStateKilled {
+					item.assigneeKilled = true
+				} else {
+					item.assigneeConvID = am.ConversationID
+					item.assigneeModel = am.ModelEnum
+					item.assigneeLabel = am.ModelLabel
+				}
+				activeCandidates = append(activeCandidates, stalledActiveCandidate{
+					item:             item,
+					baseLastActivity: lastActivity,
+					activeChildIDs:   activeChildIDs,
+				})
+			}
+		}
+		ls.mu.RUnlock()
+	}
+
+	// Process any rare missed-wake annealing candidates outside Pass 1 RLock loop.
+	for _, cand := range annealWakes {
+		cand.ls.mu.Lock()
+		if cand.ls.active.Load() && cand.ls.aggregate.Hydrated() && cand.ls.aggregate.Status() == SwarmStatusActive {
+			if mem := cand.ls.aggregate.Member(cand.memberName); mem != nil && mem.State != MemberStateKilled && mem.ConversationID == pendingWakes[cand.wakeIdx].convID {
+				if switched, _ := m.maybeAnnealEligibleWorkerLocked(cand.ls, mem, "", 0); switched {
+					pendingWakes[cand.wakeIdx].modelEnum = mem.ModelEnum
+				}
+			}
+		}
+		cand.ls.mu.Unlock()
+	}
+
+	// Pass 2 (zero locks held): suppress parent stall recovery if any active child is
+	// remote (absent from localSwarmMeta) or has taskCount > 0; otherwise recover empty
+	// 0-task local child swarms once effective lastActivity exceeds activeTimeout.
+	if activeTimeout > 0 {
+		for _, cand := range activeCandidates {
+			if len(cand.activeChildIDs) == 0 {
+				if now.Sub(cand.baseLastActivity) >= activeTimeout {
+					stalledActive = append(stalledActive, cand.item)
+				}
+				continue
+			}
+			suppress := false
+			eff := cand.baseLastActivity
+			for _, cid := range cand.activeChildIDs {
+				meta, ok := localSwarmMeta[cid]
+				if !ok || meta.taskCount > 0 {
+					suppress = true
+					break
+				}
+				if meta.lastActivity.After(eff) {
+					eff = meta.lastActivity
+				}
+			}
+			if suppress {
+				continue
+			}
+			if now.Sub(eff) >= activeTimeout {
+				cand.item.emptyChildSwarmIDs = cand.activeChildIDs
+				stalledActive = append(stalledActive, cand.item)
+			}
+		}
+	}
+	return watched, pendingWakes, stalledReviews, stalledActive, allActiveLeaseKeys
+}
+
+func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
+	// One detached observation fences every routing branch across catalog I/O,
+	// including healthy-quota fallback to capability escalation.
+	ls, err := m.getLiveShallow(sa.swarmID)
+	if err != nil || m.rlockHydrated(ls) != nil {
+		return
+	}
+	memSnap := ls.aggregate.Member(sa.assignee)
+	strictCF := ls.aggregate.RequireStrictCrossFamily()
+	ls.mu.RUnlock()
+	if memSnap == nil || memSnap.ConversationID != sa.assigneeConvID || memSnap.State == MemberStateKilled || memSnap.State == MemberStateMCPDetached || memSnap.WaitingExplicit ||
+		(sa.assigneeModel != "" && memSnap.ModelEnum != sa.assigneeModel) || (sa.assigneeLabel != "" && memSnap.ModelLabel != sa.assigneeLabel) {
+		return
+	}
+	cascadedExpected := lifecycle.ObserveMemberModel(memSnap)
+	modelEnum := sa.assigneeModel
+	escNote := ""
+	applied := false
+
+	// Check horizontal quota/congestion/429 spillover BEFORE acquiring ls.mu.Lock() so no
+	// Language Server RPC is ever executed while holding swarm state locks.
+	var cascadedRes lsclient.ResolvedModel
+	var cascadedAlias, cascadeNote, cascadedBucket string
+	var cascadedFallbackFrom3P bool
+	if m.ls != nil {
+		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if InferModelCostRank(sa.assigneeLabel, sa.assigneeModel, "") == 1 {
+			res, rAlias, cNote, cErr := ResolveLiteWithCascade(cctx, m.ls, "flash-lite")
+			if cErr == nil && cNote != "" && res.Enum != "" {
+				cascadedRes = res
+				cascadedAlias = rAlias
+				cascadeNote = cNote
+			}
+		}
+		if cascadeNote == "" {
+			if liveModels, mErr := m.ls.GetModels(cctx); mErr == nil && len(liveModels) > 0 {
+				if m.bucketCtrl != nil {
+					m.bucketCtrl.UpdateFromModels(liveModels)
+				}
+				if m.quotaCtrl != nil {
+					m.quotaCtrl.UpdateFromModels(liveModels)
+				}
+				bid := ""
+				if m.bucketCtrl != nil {
+					bid = m.bucketCtrl.BucketForModel(sa.assigneeModel, sa.assigneeLabel)
+				}
+				needHorizontal := false
+				if m.bucketCtrl != nil && bid != "" {
+					needHorizontal = m.bucketCtrl.IsBucketFrozen(bid) ||
+						m.bucketCtrl.Recent429Count(bid) >= 2 ||
+						m.bucketCtrl.IsVerifierReserveActive(bid) ||
+						m.bucketCtrl.IsBucketDegradedQuota(bid)
+				}
+				if !needHorizontal && m.CongestionSnapshot().IsDegraded(sa.assigneeModel, sa.assigneeLabel) {
+					needHorizontal = true
+				}
+				if needHorizontal {
+					reqModel := nonEmpty(memSnap.ModelRequested, nonEmpty(memSnap.ModelEnum, memSnap.ModelLabel))
+					if dec, dErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+						Requested: reqModel, Role: memSnap.Role, CostTier: memSnap.CostTier,
+						AllowSpillover: true, RequireStrictCrossFamily: strictCF,
+						WarmLease: memSnap.KickoffDelivered, CurrentEnum: memSnap.ModelEnum, CurrentLabel: memSnap.ModelLabel,
+						LastSwitchAt: memSnap.LastModelSwitchAt, HorizontalSwitches: memSnap.HorizontalSwitches,
+						Buckets: m.bucketCtrl, Congestion: m.CongestionSnapshot(),
+					}); dErr == nil && dec.Resolved.Enum != "" && !strings.EqualFold(dec.Resolved.Enum, memSnap.ModelEnum) {
+						cascadedRes = dec.Resolved
+						cascadedAlias = nonEmpty(dec.Alias, dec.Resolved.Enum)
+						cascadeNote = nonEmpty(dec.Note, fmt.Sprintf("horizontal cascade (%s)", nonEmpty(dec.Operator, "op_a")))
+						cascadedBucket = dec.BucketID
+						cascadedFallbackFrom3P = dec.FallbackFrom3P
+					}
+				}
+			}
+		}
+		cancel()
+	}
+
+	if ls, err := m.getLiveShallow(sa.swarmID); err == nil && m.lockHydrated(ls) == nil {
+		task := ls.aggregate.Task(sa.taskName)
+		if task == nil || task.Status != TaskStatusActive || task.Generation != sa.generation || task.Assignee != sa.assignee {
+			ls.mu.Unlock()
+			return
+		}
+		if am := ls.aggregate.Member(sa.assignee); !cascadedExpected.Matches(am) || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
+			ls.mu.Unlock()
+			return
+		}
+		applied = true
+		if cascadeNote != "" {
+			if am := ls.aggregate.Member(sa.assignee); am != nil && am.State != MemberStateKilled {
+				prevLabel := nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
+				prevReq := nonEmpty(am.ModelRequested, prevLabel)
+				nextFam := inferModelFamily(cascadedRes.Label, cascadedRes.Enum, cascadedAlias)
+				bucket := am.BucketID
+				if cascadedBucket != "" {
+					bucket = cascadedBucket
+				} else if m.bucketCtrl != nil {
+					bucket = m.bucketCtrl.BucketForModel(cascadedRes.Enum, cascadedRes.Label)
+				}
+				now := m.nowForLineage().UTC()
+				next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+					Expected: cascadedExpected, Kind: lifecycle.ModelCascade,
+					Requested: cascadedAlias, Enum: cascadedRes.Enum, Label: cascadedRes.Label, Family: nextFam,
+					CostTier: CostTierFromRank(InferModelCostRank(cascadedRes.Label, cascadedRes.Enum, cascadedAlias)),
+					BucketID: bucket, UpdateBucket: true, FallbackFrom3P: cascadedFallbackFrom3P, PreviousModel: prevReq, Now: now,
+				})
+				if err != nil {
+					ls.mu.Unlock()
+					return
+				}
+				*am = *next
+				ls.aggregate.Touch(now)
+				meta := map[string]string{
+					"from_model": prevLabel,
+					"to_model":   cascadedRes.Label,
+					"to_enum":    cascadedRes.Enum,
+					"to_alias":   cascadedAlias,
+				}
+				if am.BucketID != "" {
+					meta["bucket_id"] = am.BucketID
+				}
+				if cascadedFallbackFrom3P {
+					meta["fallback_from_3p"] = "true"
+					meta["original_model"] = am.OriginalModel
+				}
+				_, _ = m.appendBoardLocked(ls, BoardEntry{
+					Kind:     BoardKindSystem,
+					Action:   "model_cascaded",
+					Author:   RoleCoordinator,
+					Mentions: []string{sa.assignee},
+					TaskName: sa.taskName,
+					Text:     fmt.Sprintf("Quota-cascaded @%s from %s -> %s (%s): %s", sa.assignee, prevLabel, cascadedRes.Label, cascadedRes.Enum, cascadeNote),
+					Meta:     meta,
+				})
+				ls.aggregate.AppendAttention(AttentionEvent{
+					ID:         fmt.Sprintf("cascade-%s-%d", sa.assignee, ls.aggregate.BoardSeq()),
+					Timestamp:  now,
+					MemberName: sa.assignee,
+					Kind:       "model_cascaded",
+					Summary:    fmt.Sprintf("Quota-cascaded @%s: %s -> %s", sa.assignee, prevLabel, cascadedRes.Label),
+					Detail:     cascadeNote,
+				})
+
+				modelEnum = am.ModelEnum
+				escNote = fmt.Sprintf(" (quota-cascaded to %s)", cascadedRes.Label)
+				m.markDirtyLocked(ls)
+			}
+		} else if ls.aggregate.AutoEscalate() {
+			escReason := fmt.Sprintf("active lease %q stayed IDLE past recovery threshold", sa.taskName)
+			if len(sa.emptyChildSwarmIDs) > 0 {
+				escReason = fmt.Sprintf("active lease %q stayed IDLE/ERROR with empty child swarm(s) [%s] past recovery threshold", sa.taskName, strings.Join(sa.emptyChildSwarmIDs, ", "))
+			}
+			if newLabel, ok := m.escalateMemberLocked(ls, sa.assignee, escReason); ok {
+				escNote = fmt.Sprintf(" (auto-escalated to %s)", newLabel)
+				if am := ls.aggregate.Member(sa.assignee); am != nil {
+					modelEnum = am.ModelEnum
+				}
+				m.markDirtyLocked(ls)
+			}
+		}
+		ls.mu.Unlock()
+	}
+	if !applied {
+		return
+	}
+	var actionHint string
+	reason := fmt.Sprintf("active lease recovery on task %q%s", sa.taskName, escNote)
+	if len(sa.emptyChildSwarmIDs) > 0 {
+		childList := strings.Join(sa.emptyChildSwarmIDs, ", ")
+		firstChild := sa.emptyChildSwarmIDs[0]
+		reason = fmt.Sprintf("active lease recovery on task %q (empty_children=[%s])%s", sa.taskName, childList, escNote)
+		actionHint = fmt.Sprintf("- [ACTIVE LEASE RECOVERY%s] Task %q (gen=%d) is still ACTIVE and leased to you (Purpose: %s | Criteria: %s), and your active child swarm(s) [%s] have 0 declared tasks (empty_children=[%s]). Either declare tasks via `nex_task_create(swarm_id=%q, ...)` + spawn workers inside `swarm_id=%s` and call `nex_wait(swarm_id=\"all\")` until witness auto-settle completes, OR cancel/prune the empty child via `nex_worker_manage(action=\"prune\", child_swarm_id=%q, reason=\"...\")` and submit your deliverable via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.",
+			escNote, sa.taskName, sa.generation, truncateWakeTaskText(sa.purpose, maxWakeTaskTextLen), truncateWakeTaskText(sa.criteria, maxWakeTaskTextLen), childList, childList, firstChild, firstChild, firstChild, sa.swarmID, sa.taskName)
+	} else {
+		actionHint = fmt.Sprintf("- [ACTIVE LEASE RECOVERY%s] Task %q (gen=%d) is still ACTIVE and leased to you (Purpose: %s | Criteria: %s). Submit your deliverable via `nex_work_report(task_name=%q, content=\"...\", summary=\"...\", park=true)` using exact lowercase snake_case keys, or call `nex_wait(swarm_id=%q)` if blocked on a peer.",
+			escNote, sa.taskName, sa.generation, truncateWakeTaskText(sa.purpose, maxWakeTaskTextLen), truncateWakeTaskText(sa.criteria, maxWakeTaskTextLen), sa.taskName, sa.swarmID)
+	}
+	m.waker.ScheduleEvent(wakeRequest{
+		swarmID:      sa.swarmID,
+		memberName:   sa.assignee,
+		convID:       sa.assigneeConvID,
+		modelEnum:    modelEnum,
+		seq:          sa.boardSeq,
+		reason:       reason,
+		actionPrompt: actionHint,
+		urgent:       true,
+		commitment:   true,
+	})
+}
+
+func (m *Manager) escalateStalledActiveTask(sa stalledActiveTask, cause string) {
+	emptySuffix := ""
+	emptyInstruction := ""
+	if len(sa.emptyChildSwarmIDs) > 0 {
+		childList := strings.Join(sa.emptyChildSwarmIDs, ", ")
+		emptySuffix = fmt.Sprintf(" empty_children=[%s]", childList)
+		emptyInstruction = fmt.Sprintf(" Empty 0-task child swarm(s) [%s]: prune via `nex_worker_manage(action=\"prune\", child_swarm_id=%q, reason=\"...\")` or recover @%s to populate tasks inside `swarm_id=%s`.",
+			childList, sa.emptyChildSwarmIDs[0], sa.assignee, sa.emptyChildSwarmIDs[0])
+	}
+	m.recordAttention(sa.swarmID, AttentionEvent{
+		ID:         fmt.Sprintf("active-stall-%s-%d-%s", sa.taskName, sa.generation, sa.assignee),
+		MemberName: sa.assignee,
+		Kind:       "system",
+		Summary:    fmt.Sprintf("Worker @%s stalled on active task %q (%s)%s", sa.assignee, sa.taskName, cause, emptySuffix),
+		Detail:     fmt.Sprintf("Escalated to @coordinator for active task %q (gen=%d)%s", sa.taskName, sa.generation, emptySuffix),
+	})
+	if sa.coordConvID == "" {
+		return
+	}
+	actionHint := fmt.Sprintf("- [ACTIVE LEASE ESCALATION] Task %q (gen=%d) has stalled because assignee @%s is %s.%s Re-assign via `nex_task_resolve(task_name=%q, outcome=\"incomplete\", reason=\"...\")` or switch @%s's model via `nex_worker_manage(action=\"switch_model\", name=%q, model=\"pro-next\")`.",
+		sa.taskName, sa.generation, sa.assignee, cause, emptyInstruction, sa.taskName, sa.assignee, sa.assignee)
+	m.waker.ScheduleEvent(wakeRequest{
+		swarmID:      sa.swarmID,
+		memberName:   RoleCoordinator,
+		convID:       sa.coordConvID,
+		modelEnum:    sa.coordModel,
+		seq:          sa.boardSeq,
+		reason:       fmt.Sprintf("worker @%s stalled on active task %q (%s)%s", sa.assignee, sa.taskName, cause, emptySuffix),
+		actionPrompt: actionHint,
+		urgent:       true,
+		commitment:   true,
+	})
+}
+
+func (m *Manager) reconcilePendingWake(pw pendingWakeMember) {
+	ls, err := m.getLiveShallow(pw.swarmID)
+	if err != nil || m.waker == nil {
+		return
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return
+	}
+	mem := ls.aggregate.Member(pw.memberName)
+	if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != pw.convID || mem.PendingWakeSeq < pw.pendingWakeSeq || mem.PendingWakeSeq <= mem.LastReadSeq || mem.PendingWakeSeq <= mem.LastWokenSeq {
+		return
+	}
+	// Admission only takes the runtime queue lock; it invokes no callbacks or
+	// host I/O. Keep enrollment validation and queue admission in one read lock.
+	pw.pendingWakeSeq = mem.PendingWakeSeq
+	pw.modelEnum = mem.ModelEnum
+	m.waker.ScheduleEvent(wakeRequest{
+		swarmID:    pw.swarmID,
+		memberName: pw.memberName,
+		convID:     pw.convID,
+		modelEnum:  pw.modelEnum,
+		seq:        pw.pendingWakeSeq,
+		reason:     fmt.Sprintf("reconciled missed wake through #%d while IDLE", pw.pendingWakeSeq),
+		urgent:     true,
+		commitment: true,
+	})
+}
+
+func (m *Manager) rewakeStalledWitness(sr stalledReviewTask, uw stalledWitnessInfo) {
+	actionHint := fmt.Sprintf("- [LIVENESS RE-WAKE] Task %q (assignee=@%s, sha256=%s) has been awaiting your independent WitnessReview -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
+		sr.taskName, sr.assignee, sr.digest, sr.swarmID, sr.taskName, sr.swarmID, sr.taskName)
+	m.waker.ScheduleEvent(wakeRequest{
+		swarmID:      sr.swarmID,
+		memberName:   uw.name,
+		convID:       uw.convID,
+		modelEnum:    uw.modelEnum,
+		seq:          sr.boardSeq,
+		reason:       fmt.Sprintf("liveness re-wake: pending witness review on task %q", sr.taskName),
+		actionPrompt: actionHint,
+		urgent:       true,
+		commitment:   true,
+	})
+}
+
+func (m *Manager) escalateStalledWitness(sr stalledReviewTask, witnessName, cause string) {
+	m.recordAttention(sr.swarmID, AttentionEvent{
+		ID:         fmt.Sprintf("witness-stall-%s-%d-%s", sr.taskName, sr.generation, witnessName),
+		MemberName: witnessName,
+		Kind:       "system",
+		Summary:    fmt.Sprintf("Witness @%s stalled on task %q (%s)", witnessName, sr.taskName, cause),
+		Detail:     fmt.Sprintf("Escalated to @coordinator for task %q (gen=%d)", sr.taskName, sr.generation),
+	})
+	if sr.coordConvID == "" {
+		return
+	}
+	actionHint := fmt.Sprintf("- [WITNESS LIVENESS ESCALATION] Task %q (gen=%d, assignee=@%s) has waited past liveness grace because required witness @%s is %s. Re-assign or resolve via `nex_task_resolve` / spawn replacement verifier.",
+		sr.taskName, sr.generation, sr.assignee, witnessName, cause)
+	m.waker.ScheduleEvent(wakeRequest{
+		swarmID:      sr.swarmID,
+		memberName:   RoleCoordinator,
+		convID:       sr.coordConvID,
+		modelEnum:    sr.coordModel,
+		seq:          sr.boardSeq,
+		reason:       fmt.Sprintf("witness @%s unavailable on reported task %q (%s)", witnessName, sr.taskName, cause),
+		actionPrompt: actionHint,
+		urgent:       true,
+		commitment:   true,
+	})
+}
+
+func (m *Manager) isMemberWaitingExplicit(swarmID, memberName string) bool {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || m.lockHydrated(ls) != nil {
+		return false
+	}
+	defer ls.mu.Unlock()
+	if mem := ls.aggregate.Member(memberName); mem != nil {
+		return mem.WaitingExplicit
+	}
+	return false
+}
+
+func (m *Manager) onWakeDeferredForConversation(swarmID, memberName, expectedConversation string, seq uint64, reason string) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || m.lockHydrated(ls) != nil {
+		return
+	}
+	if ls.aggregate.ApplyWakeDeferred(lifecycle.WakeDeferredCommand{Member: lifecycle.MemberIdentity{Name: memberName, ConversationID: expectedConversation}, Seq: seq}) {
+		m.markDirtyLocked(ls)
+	}
+	ls.mu.Unlock()
+}

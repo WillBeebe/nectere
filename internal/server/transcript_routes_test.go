@@ -303,7 +303,10 @@ globalThis.document = {
 };
 globalThis.setInterval = (fn, ms) => { return nextTimerId++; };
 globalThis.clearInterval = (id) => { clearedTimers.push(id); };
-globalThis.navigator = { clipboard: { writeText: (txt) => { clipboardWrites.push(txt); return Promise.resolve(); } } };
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: { clipboard: { writeText: async (txt) => { clipboardWrites.push(txt); } } },
+});
 globalThis.window.location = { search: '?token=tok-browser-1&swarm=swm-1', pathname: '/' };
 globalThis.fetch = (url, opts) => {
   const u = String(url);

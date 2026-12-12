@@ -43,17 +43,17 @@ func newAnnealHarness(t *testing.T) (*testHarness, *annealLS) {
 
 func pastCooldown(ls *liveSwarm, memberName string) {
 	ls.mu.Lock()
-	if m := ls.state.Members[memberName]; m != nil {
-		m.LastModelSwitchAt = time.Now().UTC().Add(-5 * time.Minute)
+	if ls.aggregate.HasMember(memberName) {
+		editMemberFixtureLocked(ls, memberName, func(m *MemberRecord) { m.LastModelSwitchAt = time.Now().UTC().Add(-5 * time.Minute) })
 	}
 	ls.mu.Unlock()
 }
 
-func mustTryAnneal(ls *liveSwarm, member, taskName, reason string) (bool, string, *MemberRecord) {
+func mustTryAnneal(manager *Manager, ls *liveSwarm, member, taskName, reason string) (bool, string, *MemberRecord) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	ok, trig := ls.tryAnnealMemberModelLocked(ls.state.Members[member], taskName, reason)
-	return ok, trig, cloneMember(ls.state.Members[member])
+	ok, trig := manager.tryAnnealMemberModelLocked(ls, ls.aggregate.Member(member), taskName, reason)
+	return ok, trig, cloneMember(ls.aggregate.Member(member))
 }
 
 func TestAnnealingConfigDefaultsAndCloneMember(t *testing.T) {
@@ -209,9 +209,9 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		pastCooldown(ls, "wpin")
 		pastCooldown(ls, "ver1")
 		ls.mu.Lock()
-		ls.state.Members["wpin"].ContractPosted, ls.state.Members["wpin"].TasksCompleted = true, 3
-		pinMoved, _ := ls.tryAnnealMemberModelLocked(ls.state.Members["wpin"], "", "test")
-		verMoved, _ := ls.tryAnnealMemberModelLocked(ls.state.Members["ver1"], "", "test")
+		editMemberFixtureLocked(ls, "wpin", func(m *MemberRecord) { m.ContractPosted, m.TasksCompleted = true, 3 })
+		pinMoved, _ := h.mgr.tryAnnealMemberModelLocked(ls, ls.aggregate.Member("wpin"), "", "test")
+		verMoved, _ := h.mgr.tryAnnealMemberModelLocked(ls, ls.aggregate.Member("ver1"), "", "test")
 		ls.mu.Unlock()
 		wantTrue(t, !pinMoved && !verMoved, "pinned (%v) and verifier (%v) must never anneal", pinMoved, verMoved)
 
@@ -221,7 +221,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		if sClaim := f.state(); sClaim.Members["w1"].AnnealStep < 1 || sClaim.Members["w1"].ModelEnum == w1.ModelEnum || sClaim.Members["w1"].InitialModel != w1.InitialModel || sClaim.Members["w1"].AnnealedFrom == "" {
 			t.Fatalf("expected w1 annealed cleanly: %+v", sClaim.Members["w1"])
 		}
-		if again, _, _ := mustTryAnneal(ls, "w1", "", "cooldown"); again {
+		if again, _, _ := mustTryAnneal(h.mgr, ls, "w1", "", "cooldown"); again {
 			t.Fatal("expected 90s cooldown to block immediate second anneal")
 		}
 
@@ -229,7 +229,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		f.report("w2", "t_c2", "ok", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		wantEq(t, f.state().Members["w2"].TasksCompleted, 1, "w2.TasksCompleted")
 		ls.mu.Lock()
-		ls.state.AutoDispatch = true
+		mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoDispatch = true })
 		ls.mu.Unlock()
 		f.task("t_c3", "next", func(r *CreateTaskRequest) {
 			r.CostTier, r.DependsOn, r.OwnedPaths = CostTierStandard, []PendingTaskDep{{TaskName: "t_c2", Outcome: nex.TaskAccepted}}, []string{"c/**"}
@@ -244,7 +244,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 			t.Fatalf("autoDispatch anneal/PlanModel mismatch: mem=%+v plan=%q", sDisp.Members["w2"], msgs[len(msgs)-1].PlanModel)
 		}
 		ls.mu.Lock()
-		ls.state.AutoDispatch = false
+		mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoDispatch = false })
 		ls.mu.Unlock()
 		f.report("w1", "t_c1", "partial", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkAttempted, "" })
 		wantEq(t, f.state().Members["w1"].TasksCompleted, 0, "WorkAttempted must not increment TasksCompleted")
@@ -254,7 +254,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		f.claim("t_only_done", "wtask", func(r *ClaimTaskRequest) { r.Witnesses = []string{"ver1"} })
 		f.report("wtask", "t_only_done", "done", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		pastCooldown(ls, "wtask")
-		ok, _, mem := mustTryAnneal(ls, "wtask", "", "tasks_completed_only")
+		ok, _, mem := mustTryAnneal(h.mgr, ls, "wtask", "", "tasks_completed_only")
 		wantTrue(t, ok && mem.TasksCompleted == 1 && !mem.ContractPosted, "TasksCompleted==1 alone failed: ok=%v mem=%+v", ok, mem)
 	})
 
@@ -273,22 +273,22 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		als.setStepCount(v1.ConversationID, 20)
 		wd := newSwarmWatchdog(h.mgr, als, 10*time.Millisecond)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		if mid := f.state(); !mid.Members["w1"].StepAnnealEligible || mid.Members["wro"].StepAnnealEligible || mid.Members["w1"].ModelEnum != w1.ModelEnum || mid.Members["v1"].StepAnnealEligible {
 			t.Fatalf("unexpected StepAnnealEligible state: %+v", mid.Members)
 		}
 		ls := f.live()
 		pastCooldown(ls, "w1")
-		ok, trig, _ := mustTryAnneal(ls, "w1", "", "step_boundary")
+		ok, trig, _ := mustTryAnneal(h.mgr, ls, "w1", "", "step_boundary")
 		wantTrue(t, ok, "w1 step anneal failed: %q", trig)
 		als.setStepCount(wro.ConversationID, 6)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		if mid2 := f.state(); !mid2.Members["wro"].StepAnnealEligible || mid2.Members["wro"].ModelEnum != wro.ModelEnum {
 			t.Fatalf("unexpected read-only wro state: %+v", mid2.Members["wro"])
 		}
 		pastCooldown(ls, "wro")
-		okRO, trigRO, wroA := mustTryAnneal(ls, "wro", "", "step_boundary")
+		okRO, trigRO, wroA := mustTryAnneal(h.mgr, ls, "wro", "", "step_boundary")
 		wantTrue(t, okRO && wroA.ModelEnum == mp("M198"), "wro R2->R1 M198 failed: ok=%v trig=%q mem=%+v", okRO, trigRO, wroA)
 	})
 
@@ -307,13 +307,13 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		lsBal := fBal.live()
 		pastCooldown(lsBal, "wbal")
 		h.mgr.UsageTracker().ApplyMonotonicUsage(wBal.ConversationID, lsclient.TokenUsage{InputTokens: 79000})
-		movedLow, _, _ := mustTryAnneal(lsBal, "wbal", "", "below_80k")
+		movedLow, _, _ := mustTryAnneal(h.mgr, lsBal, "wbal", "", "below_80k")
 		wantTrue(t, !movedLow, "balanced WTU offload should not fire at 79k")
 		als.locked(func() {
 			als.usageByConv[wBal.ConversationID] = &lsclient.TokenUsage{InputTokens: 70000, CacheReadTokens: 15000}
 		})
 		_ = h.mgr.UsageTracker().Aggregate(h.ctx, als, map[string]string{wBal.ConversationID: wBal.ConversationID})
-		movedHigh, _, wA := mustTryAnneal(lsBal, "wbal", "", "above_80k")
+		movedHigh, _, wA := mustTryAnneal(h.mgr, lsBal, "wbal", "", "above_80k")
 		wantTrue(t, movedHigh && wA.ModelEnum != wBal.ModelEnum && wA.AnnealStep >= 1, "expected WTU offload at 85k: moved=%v mem=%+v", movedHigh, wA)
 
 		fAgg := h.initSwarm("c-agg", "WTUAgg", "48k", func(r *InitSwarmRequest) { r.AnnealingMode = AnnealingModeAggressive })
@@ -321,7 +321,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		lsAgg := fAgg.live()
 		pastCooldown(lsAgg, "wagg")
 		h.mgr.UsageTracker().ApplyMonotonicUsage(wAgg.ConversationID, lsclient.TokenUsage{InputTokens: 50000})
-		movedAgg, _, _ := mustTryAnneal(lsAgg, "wagg", "", "agg_50k")
+		movedAgg, _, _ := mustTryAnneal(h.mgr, lsAgg, "wagg", "", "agg_50k")
 		wantTrue(t, movedAgg, "expected aggressive WTU offload at 50k >= 48k")
 	})
 }
@@ -333,11 +333,11 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 		spawnParked(f, "w", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.TaskPrefix = tc.prefix })
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Members["w"].ContractPosted, ls.state.Members["w"].TasksCompleted = true, 3
+		editMemberFixtureLocked(ls, "w", func(m *MemberRecord) { m.ContractPosted, m.TasksCompleted = true, 3 })
 		ls.mu.Unlock()
 		for step := range 5 {
 			pastCooldown(ls, "w")
-			_, _, cur := mustTryAnneal(ls, "w", "", "floor_step")
+			_, _, cur := mustTryAnneal(h.mgr, ls, "w", "", "floor_step")
 			wantTrue(t, cur.ModelEnum != mp("M198") && InferModelCostRank(cur.ModelLabel, cur.ModelEnum, cur.ModelRequested) >= 2, "%s step %d dropped below rank-2 floor: %+v", tc.name, step, cur)
 		}
 	}
@@ -354,11 +354,11 @@ func TestAnnealWarmLeaseRank2FloorAndNextGenLite(t *testing.T) {
 	spawnParked(fAgg, "wno", RoleWorker, "auto")
 	lsAgg := fAgg.live()
 	lsAgg.mu.Lock()
-	lsAgg.state.Members["wno"].ContractPosted, lsAgg.state.Members["wno"].TasksCompleted = true, 3
+	editMemberFixtureLocked(lsAgg, "wno", func(m *MemberRecord) { m.ContractPosted, m.TasksCompleted = true, 3 })
 	lsAgg.mu.Unlock()
 	for range 4 {
 		pastCooldown(lsAgg, "wno")
-		_, _, cur := mustTryAnneal(lsAgg, "wno", "", "with_elec_step")
+		_, _, cur := mustTryAnneal(h.mgr, lsAgg, "wno", "", "with_elec_step")
 		wantTrue(t, cur.ModelEnum != mp("M198"), "warm worker dropped to M198 instead of Electron")
 	}
 	wantEq(t, fAgg.state().Members["wno"].ModelEnum, mp("M700"), "aggressive Electron step")
@@ -377,22 +377,22 @@ func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
 
 	pastCooldown(ls, "w1")
 	ls.mu.Lock()
-	ls.state.Members["w1"].ContractPosted = true
+	editMemberFixtureLocked(ls, "w1", func(m *MemberRecord) { m.ContractPosted = true })
 	ls.mu.Unlock()
-	annealed, _, wMid := mustTryAnneal(ls, "w1", "t_reheat", "contract_posted")
+	annealed, _, wMid := mustTryAnneal(h.mgr, ls, "w1", "t_reheat", "contract_posted")
 	wantTrue(t, annealed && wMid.AnnealStep == 1 && wMid.AnnealedFrom == w1.InitialModel, "expected gen-1 anneal: %v %+v", annealed, wMid)
 	ls.mu.Lock()
-	newModel, okReheat := ls.escalateMemberLocked("w1", "complexity spike")
-	wReheat, boardSeq := cloneMember(ls.state.Members["w1"]), ls.state.BoardSeq
+	newModel, okReheat := h.mgr.escalateMemberLocked(ls, "w1", "complexity spike")
+	wReheat, boardSeq := cloneMember(ls.aggregate.Member("w1")), ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 	wantTrue(t, okReheat && newModel != "" && wReheat.AnnealStep == 0 && wReheat.ModelEnum == w1.ModelEnum && wReheat.AnnealBlockedGen == 1, "symmetric reheat mismatch: ok=%v model=%q mem=%+v", okReheat, newModel, wReheat)
 	entries, _, _ := h.mgr.ReadBoard(f.id, f.coordConv, boardSeq-1, "", "", "", 20)
 	wantTrue(t, slices.ContainsFunc(entries, func(e BoardEntry) bool { return e.Meta["reheated_from_anneal"] == "true" }), "missing reheated_from_anneal=true board metadata: %+v", entries)
 	pastCooldown(ls, "w1")
 	ls.mu.Lock()
-	ls.state.Members["w1"].TasksCompleted = 3
+	editMemberFixtureLocked(ls, "w1", func(m *MemberRecord) { m.TasksCompleted = 3 })
 	ls.mu.Unlock()
-	thrashBlocked, _, _ := mustTryAnneal(ls, "w1", "t_reheat", "anti_thrash_gen1")
+	thrashBlocked, _, _ := mustTryAnneal(h.mgr, ls, "w1", "t_reheat", "anti_thrash_gen1")
 	wantTrue(t, !thrashBlocked, "AnnealBlockedGen==1 should block re-anneal on gen 1")
 	f.report("w1", "t_reheat", "gen1", func(r *ReportWorkRequest) { r.Summary = "gen1" })
 	f.review("v1", "t_reheat", true, "rework gen2")
@@ -400,7 +400,7 @@ func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
 		t.Fatalf("expected gen=2 & AnnealBlockedGen=2: task=%+v mem=%+v", sG2.Tasks["t_reheat"], sG2.Members["w1"])
 	}
 	pastCooldown(ls, "w1")
-	blockedGen2, _, _ := mustTryAnneal(ls, "w1", "t_reheat", "anti_thrash_gen2")
+	blockedGen2, _, _ := mustTryAnneal(h.mgr, ls, "w1", "t_reheat", "anti_thrash_gen2")
 	wantTrue(t, !blockedGen2, "AnnealBlockedGen==2 should block re-anneal during gen 2")
 	f.report("w1", "t_reheat", "gen2", func(r *ReportWorkRequest) { r.Summary = "gen2" })
 	f.review("v1", "t_reheat", false, "verified")
@@ -413,7 +413,7 @@ func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
 	})
 	f.claim("t_reheat_dissent", "w1", func(r *ClaimTaskRequest) { r.Witnesses = []string{"v1"} })
 	ls.mu.Lock()
-	wBefore := cloneMember(ls.state.Members["w1"])
+	wBefore := cloneMember(ls.aggregate.Member("w1"))
 	ls.mu.Unlock()
 	wantTrue(t, wBefore.AnnealStep == 1 && wBefore.AnnealedFrom != "", "expected ClaimTask to anneal w1 before dissent: %+v", wBefore)
 	f.report("w1", "t_reheat_dissent", "weak", func(r *ReportWorkRequest) { r.Summary = "weak" })
@@ -441,8 +441,8 @@ func TestAnnealingConcurrentBlackboardAndDispatchRace(t *testing.T) {
 				h.mgr.UsageTracker().ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: int64(82000 + j*100)})
 				pastCooldown(ls, w.Name)
 				ls.mu.Lock()
-				if m := ls.state.Members[w.Name]; m != nil {
-					_, _ = ls.tryAnnealMemberModelLocked(m, "", "race")
+				if m := ls.aggregate.Member(w.Name); m != nil {
+					_, _ = h.mgr.tryAnnealMemberModelLocked(ls, m, "", "race")
 				}
 				ls.mu.Unlock()
 			}
@@ -454,7 +454,7 @@ func TestAnnealingConcurrentBlackboardAndDispatchRace(t *testing.T) {
 		}
 	})
 	wg.Wait()
-	wd.wg.Wait()
+	wd.Join()
 	finalSnap := f.state()
 	for _, w := range workers {
 		mem := finalSnap.Members[w.Name]

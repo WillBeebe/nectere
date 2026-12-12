@@ -158,7 +158,7 @@ func TestWatchdogTelemetry_WitnessAndActiveStalls(t *testing.T) {
 	// triggers vidle rewoke (1), vdead escalation (1), w1 active recovery (1), wdead active escalation (1).
 	time.Sleep(50 * time.Millisecond)
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	mid := telemetry.Default().Watchdog.Snapshot()
 	if mid.WitnessRewokes-before.WitnessRewokes != 1 {
@@ -181,7 +181,7 @@ func TestWatchdogTelemetry_WitnessAndActiveStalls(t *testing.T) {
 	// triggers vidle escalation (+1 -> 2) and w1 active escalation (+1 -> 2).
 	time.Sleep(50 * time.Millisecond)
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	after := telemetry.Default().Watchdog.Snapshot()
 	if after.WitnessRewokes-before.WitnessRewokes != 1 {
@@ -282,9 +282,9 @@ func TestWatchdogTelemetry_ReconcilePermissionAndQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.mu.Lock()
-	live.state.Members["wwake"].PendingWakeSeq = 5
-	live.state.Members["wwake"].LastReadSeq = 2
-	live.state.Members["wwake"].LastWokenSeq = 2
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.PendingWakeSeq = 5 })
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.LastReadSeq = 2 })
+	mutateMemberForTest(live, "wwake", func(member *MemberRecord) { member.LastWokenSeq = 2 })
 	live.mu.Unlock()
 
 	ls.mu.Lock()
@@ -331,7 +331,7 @@ func TestWatchdogTelemetry_ReconcilePermissionAndQuestions(t *testing.T) {
 	ls.mu.Unlock()
 
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	if got := sink.count("missed_wake_reconciled", "ok"); got != 1 {
 		t.Fatalf("missed_wake_reconciled ok events = %d, want 1", got)
@@ -426,7 +426,7 @@ func TestWatchdogTelemetry_DisabledEnvNoOp(t *testing.T) {
 
 	time.Sleep(30 * time.Millisecond)
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	after := telemetry.Default().Watchdog.Snapshot()
 	if after.WitnessRewokes != before.WitnessRewokes ||

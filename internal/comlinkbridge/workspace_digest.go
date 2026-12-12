@@ -230,7 +230,7 @@ func ComputeWorkspaceDigest(ann swarm.RemoteWorkspaceAnnounce) map[string]string
 	return map[string]string{fp: hex.EncodeToString(sum[:])}
 }
 
-func (f *FederationBridge) recordSentWorkspaceAnnounceLocked(peerNum string, ann swarm.RemoteWorkspaceAnnounce) {
+func (f *PeerSessions) recordSentWorkspaceAnnounceLocked(peerNum string, ann swarm.RemoteWorkspaceAnnounce) {
 	fp := strings.TrimSpace(ann.RepoFingerprint)
 	if fp == "" {
 		return
@@ -248,7 +248,7 @@ func (f *FederationBridge) recordSentWorkspaceAnnounceLocked(peerNum string, ann
 	f.lastSentWSDigest[peerNum][fp] = ComputeWorkspaceDigest(ann)[fp]
 }
 
-func (f *FederationBridge) SendWorkspaceDigestIfChanged(ctx context.Context, peerNum string, announce swarm.RemoteWorkspaceAnnounce) (sentAnnounce bool, sentDigest bool, err error) {
+func (f *PeerSessions) SendWorkspaceDigestIfChanged(ctx context.Context, peerNum string, announce swarm.RemoteWorkspaceAnnounce) (sentAnnounce bool, sentDigest bool, err error) {
 	if f == nil {
 		return false, false, nil
 	}

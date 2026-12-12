@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/accordaction"
 	"io"
 	"maps"
 	"os"
@@ -1079,9 +1080,9 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 	ns := normalizeEffectNamespace(namespace)
 	ls.mu.RLock()
 	var member *MemberRecord
-	coord := ls.state != nil && (ls.state.CoordinatorConvID == callerConvID || (ls.state.Lineage != nil && slices.Contains(ls.state.Lineage.LineageConvIDs, callerConvID)))
-	if !coord && ls.state != nil {
-		for _, mem := range ls.state.Members {
+	coord := ls.aggregate.Hydrated() && (ls.aggregate.CoordinatorConvID() == callerConvID || (ls.aggregate.Lineage() != nil && slices.Contains(ls.aggregate.Lineage().LineageConvIDs, callerConvID)))
+	if !coord && ls.aggregate.Hydrated() {
+		for _, mem := range ls.aggregate.Members() {
 			if mem != nil && mem.ConversationID == callerConvID {
 				member = cloneMember(mem)
 				break
@@ -1113,24 +1114,30 @@ func (m *Manager) AuthorizeExternalEffectCaller(swarmID, callerConvID, action, n
 func validateEnqueueAccordRef(ls *liveSwarm, req EnqueueExternalEffectRequest) (gateID, accordID, head, winOpt, winCommit string, err error) {
 	gateID, accordID, head = sanitizeName(req.AccordGateID), strings.TrimSpace(req.AccordID), strings.TrimSpace(req.AccordHead)
 	winOpt, winCommit = strings.TrimSpace(req.WinningOptionID), strings.TrimSpace(req.WinningCommitment)
+	ns := normalizeEffectNamespace(cmp.Or(req.Namespace, req.EffectType))
 	if gateID == "" && accordID == "" {
+		if ns == EffectNamespaceAccordActuation || head != "" || winOpt != "" || winCommit != "" {
+			err = errors.New("missing Accord identity")
+		}
 		return
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	if ls.state == nil {
+	if !ls.aggregate.Hydrated() {
+		err = errors.New("Accord state unavailable")
 		return
 	}
-	arec := ls.state.Accords[gateID]
-	if arec == nil && accordID != "" {
-		for _, cand := range ls.state.Accords {
+	arec := ls.aggregate.Accords().Record(gateID)
+	if gateID == "" && accordID != "" {
+		for _, cand := range ls.aggregate.Accords().Snapshot() {
 			if cand != nil && cand.AccordID == accordID {
 				arec, gateID = cand, cand.GateID
 				break
 			}
 		}
 	}
-	if arec == nil {
+	if arec == nil || arec.Phase != nex.AccordPhaseDecided || arec.Outcome == nil || arec.Outcome.WinningBinding == nil {
+		err = errors.New("verified decided Accord with a winning binding required")
 		return
 	}
 	bind := func(got, want, field string, mismatch bool) (string, error) {
@@ -1160,7 +1167,45 @@ func validateEnqueueAccordRef(ls *liveSwarm, req EnqueueExternalEffectRequest) (
 			}
 		}
 	}
+	wb := arec.Outcome.WinningBinding
+	if ns == EffectNamespaceAccordActuation {
+		var data struct {
+			GateID     string             `json:"gate_id"`
+			AccordID   string             `json:"accord_id"`
+			Head       string             `json:"head"`
+			Option     string             `json:"winning_option_id"`
+			Commitment string             `json:"winning_commitment"`
+			Binding    *nex.OptionBinding `json:"binding"`
+			Extra      json.RawMessage    `json:"extra"`
+		}
+		expectedID := AccordActuationEffectID(arec.AccordID, arec.Head, wb.Commitment())
+		if json.Unmarshal(req.Payload, &data) != nil || data.Binding == nil ||
+			nex.Hash(*data.Binding) != nex.Hash(*wb) || data.AccordID != arec.AccordID ||
+			data.Head != arec.Head || data.Commitment != wb.Commitment() || data.Option != arec.Outcome.WinningOptionID ||
+			(data.GateID != "" && data.GateID != gateID) || len(data.Extra) > 0 ||
+			req.Target != "" || req.Action != "actuate_accord_binding" || req.EffectID != expectedID {
+			err = errors.New("actuation payload differs from the signed winning binding")
+			return
+		}
+	} else if err = accordaction.Verify(wb, ls.swarmID, ns, req.Action, req.Target, req.Payload); err != nil {
+		return
+	}
+
 	return
+}
+
+// Historical intents are checked again immediately before any dispatch or replay.
+func (m *Manager) verifyDurableAccordEffect(swarmID string, rec ExternalEffectRecord) error {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return err
+	}
+	_, _, _, _, _, err = validateEnqueueAccordRef(ls, EnqueueExternalEffectRequest{
+		Namespace: rec.Namespace, Action: rec.Action, Target: rec.Target, Payload: rec.Payload,
+		EffectID: rec.EffectID, AccordGateID: rec.AccordGateID, AccordID: rec.AccordID,
+		AccordHead: rec.AccordHead, WinningCommitment: rec.WinningCommitment, WinningOptionID: rec.WinningOptionID,
+	})
+	return err
 }
 
 func (m *Manager) loadEffectForAction(swarmID, callerConvID, action, rawEffectID, nsOverride string, rejectQuarantined bool) (*SwarmEffectOutbox, ExternalEffectRecord, string, error) {
@@ -1313,7 +1358,7 @@ func resolveFenceOrCurrent(eo *SwarmEffectOutbox, override *adapter.Fence) (adap
 }
 
 func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffectRequest) (*ExternalEffectRecord, error) {
-	eo, _, ns, err := m.loadEffectForAction(req.SwarmID, req.CallerConvID, EffectActionApply, req.EffectID, req.Namespace, true)
+	eo, record, ns, err := m.loadEffectForAction(req.SwarmID, req.CallerConvID, EffectActionApply, req.EffectID, req.Namespace, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,6 +1386,9 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 		}
 	}
 
+	if err := m.verifyDurableAccordEffect(eo.swarmID, record); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	eo.mu.Lock()
 	curRec := eo.manifest.Effects[effectID]
@@ -1575,6 +1623,12 @@ func (m *Manager) reconcilePendingEffectsInternal(ctx context.Context, swarmID s
 			continue
 		}
 
+		if err := m.verifyDurableAccordEffect(eo.swarmID, rec); err != nil {
+			report.Quarantined++
+			report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, err.Error()))
+			unlock()
+			continue
+		}
 		recDest := &fencedEffectDestination{inner: dest, coord: eo.coord, sealer: eo.sealer, observe: true}
 		if applyErr := eo.effects.Apply(eo.swarmID, effectID, recDest, fence); applyErr != nil {
 			report.Quarantined++

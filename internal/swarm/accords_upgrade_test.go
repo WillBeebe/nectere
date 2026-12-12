@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"slices"
 	"strings"
 	"sync"
@@ -108,12 +109,12 @@ func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv
 
 func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
 	t.Parallel()
-	pool := &paillierKeyPool{ch: make(chan *nex.SealedTallyKey, 1)}
-	pool.triggerRefill()
+	pool := newPaillierKeyPool(1, 1)
+	pool.Warm()
 
 	// Wait for the async pre-generator to populate the 1-key channel.
 	waitUntil(t, 60*time.Second, "async 1-slot Paillier pool pre-warm", func() bool {
-		return len(pool.ch) == 1
+		return pool.Stats().Available == 1
 	})
 
 	// Acquire should return immediately from the pre-warmed slot and trigger refill.
@@ -181,7 +182,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 
 	// Confirm AccordSpec was cached immediately on OpenAccord.
-	if _, cached := accordSpecCache.Load(accordCacheKey(sid, ac.AccordID)); !cached {
+	if _, cached := v3.DefaultAccordSupport().Spec(accordCacheKey(sid, ac.AccordID)); !cached {
 		t.Fatalf("expected OpenAccord to populate accordSpecCache for %s", ac.AccordID)
 	}
 
@@ -189,7 +190,12 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getLive: %v", err)
 	}
-	beforeStats := ls.stores.Accords.Stats()
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseStores()
+	beforeStats := stores.Accords.Stats()
 
 	// Cast concurrent sealed ballots.
 	var wg sync.WaitGroup
@@ -216,7 +222,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 		t.Fatalf("concurrent CastAccordBallot error: %v", err)
 	}
 
-	afterStats := ls.stores.Accords.Stats()
+	afterStats := stores.Accords.Stats()
 	readDelta := afterStats.CheckpointReads - beforeStats.CheckpointReads
 	decryptDelta := afterStats.AuthDecryptOps - beforeStats.AuthDecryptOps
 	writeDelta := afterStats.CheckpointWrites - beforeStats.CheckpointWrites
@@ -230,7 +236,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 
 	// Simulate cache eviction (cold reload fallback) and resolve cleanly.
-	accordSpecCache.Delete(accordCacheKey(sid, ac.AccordID))
+	v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
 	resolved, err := mgr.ResolveAccord(ResolveAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
@@ -467,8 +473,8 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 	// Explicitly simulate waiting_gate status (as set by Phase 1 engine.go) on both tasks.
 	live, _ := mgr.getLive(sid)
 	live.mu.Lock()
-	live.state.Tasks["deploy_ship"].Status = accordTaskStatusWaitingGate
-	live.state.Tasks["deploy_hold"].Status = accordTaskStatusWaitingGate
+	mutateTaskForTest(live, "deploy_ship", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
+	mutateTaskForTest(live, "deploy_hold", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
 	live.mu.Unlock()
 
 	// v1 and v2 approve ship; v3 dissents on ship (minority dissent!).
@@ -729,7 +735,7 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 	}
 	live, _ := mgr.getLive(sid)
 	live.mu.Lock()
-	live.state.Tasks["downstream_task"].Status = accordTaskStatusWaitingGate
+	mutateTaskForTest(live, "downstream_task", func(task *TaskRecord) { task.Status = accordTaskStatusWaitingGate })
 	live.mu.Unlock()
 
 	// 4. Voters cast all ballots on upfront_manual BEFORE evidence_task finishes!
@@ -791,7 +797,7 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 
 	// 7. Re-invoking attestDeferredAccordsForTaskLocked is idempotent (already attested on both Accords).
 	live.mu.Lock()
-	attestedGates, err := live.attestDeferredAccordsForTaskLocked("evidence_task")
+	attestedGates, err := mgr.attestDeferredAccordsForTaskLocked(live, "evidence_task")
 	if err == nil {
 		_ = live.persistStateLocked()
 	}
@@ -840,7 +846,7 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 	_, coordPub, _, _ := live.vault.Identity(RoleCoordinator)
 	_, w1Pub, _, _ := live.vault.Identity("w1")
 	_, secPub, _, _ := live.vault.Identity("sec")
-	goalID := live.state.NexumGoalID
+	goalID := live.aggregate.NexumGoalID()
 	live.mu.Unlock()
 
 	boundProtoSpec := &nex.ProtocolSpec{

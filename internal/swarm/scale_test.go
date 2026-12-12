@@ -259,7 +259,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 	f2.post(RoleCoordinator, "@all Scale checkpoint complete.")
 	waitFor(t, 5*time.Second, "all member wake sends", func() bool { return h.ls.sendCalls.Load()-beforeSend >= int64(totalMembers) })
 	wantTrue(t, h.ls.trajCalls.Load()-beforeTraj <= 10, "expected <=10 trajRPCs, got %d", h.ls.trajCalls.Load()-beforeTraj)
-	semCap := int64(cap(mgr2.waker.sem))
+	semCap := int64(mgr2.waker.Concurrency())
 	wantTrue(t, h.ls.maxInFlight.Load() <= semCap, "maxInFlight %d > semCap %d", h.ls.maxInFlight.Load(), semCap)
 
 	// Offline proof verification across all proofs (totalTasks + GoalPlan + 2 Accords).

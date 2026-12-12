@@ -29,12 +29,13 @@ import (
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	_ "github.com/WillBeebe/nectere/internal/harness/codex"
-	_ "github.com/WillBeebe/nectere/internal/harness/jetski"
+	"github.com/WillBeebe/nectere/internal/harness/jetski"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"gopkg.in/yaml.v3"
 )
@@ -55,6 +56,9 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	fs.BoolVar(&opts.Daemon, "daemon", false, "run in self-managed daemon mode")
 	if err := fs.Parse(args); err != nil {
 		return opts, false, err
+	}
+	if fs.NArg() != 0 {
+		return opts, false, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
@@ -133,13 +137,28 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--inspect-operations" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: dag-runner --inspect-operations DATA_DIR")
+		}
+		if err := inspectOperations(os.Args[2], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--state-compatibility" {
+		if err := json.NewEncoder(os.Stdout).Encode(statebackend.WriterCapabilities()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	opts, showVersion, err := parseRunnerFlags(os.Args[1:])
+	if err != nil {
+		log.Fatalf("invalid arguments: %v", err)
+	}
 	if showVersion {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
-	}
-	if err != nil {
-		log.Fatalf("invalid arguments: %v", err)
 	}
 	bootStart := time.Now()
 
@@ -161,13 +180,16 @@ func main() {
 
 	exePath, _ := os.Executable()
 	pluginRoot, dataDir, pluginDataDir, agentsDir := resolveRunnerPaths(opts.Host, exePath)
+	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
+	if err := comlinkbridge.PreflightFederationState(context.Background(), dataDir, true); err != nil {
+		log.Fatalf("sidecar data compatibility: %v", err)
+	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
 	}
 	if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
 		log.Fatalf("create pluginDataDir %q: %v", pluginDataDir, err)
 	}
-	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
 	host := harness.ResolveHost(opts.Host)
 
 	// Load or create persisted 0600 HMAC key so binary restarts never invalidate
@@ -201,7 +223,6 @@ func main() {
 		PluginDataDir:  pluginDataDir,
 		AgentsDir:      agentsDir,
 		MCPURL:         mcpURL,
-		AuthToken:      token,
 		ApprovalPolicy: strings.TrimSpace(os.Getenv("NECTERE_CODEX_APPROVAL_POLICY")),
 		Options: map[string]any{
 			"hmac_key": hmacKey,
@@ -210,6 +231,11 @@ func main() {
 			return resolveAgentPrompt(swarmMgrRef.Load(), pluginRoot, agentsDir, agentName)
 		},
 	}
+	if host == harness.HostCodex {
+		// Spawned Codex threads use this bearer for sidecar MCP. Jetski reads
+		// its language-server CSRF token from ANTIGRAVITY_CSRF_TOKEN.
+		driverCfg.AuthToken = token
+	}
 	drvCtx, drvCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	drv := openRuntimeDriver(drvCtx, driverCfg)
 	drvCancel()
@@ -217,7 +243,8 @@ func main() {
 		host = drvMeta.Name
 	}
 
-	mgr, err := engine.NewManager(drv, dataDir)
+	executionLS := executionClient(drv)
+	mgr, err := engine.NewManager(executionLS, dataDir)
 	if err != nil {
 		_ = drv.Close()
 		log.Fatalf("init DAG manager: %v", err)
@@ -238,7 +265,7 @@ func main() {
 		log.Fatalf("init store backend (%s=%q): %v", swarm.EnvStoreBackend, backendMode, err)
 	}
 
-	swarmMgr, err := swarm.NewManager(drv, dataDir, pluginDataDir, storeBackend)
+	swarmMgr, err := swarm.NewManager(executionLS, dataDir, pluginDataDir, storeBackend)
 	if err != nil {
 		_ = drv.Close()
 		log.Fatalf("init Nexum swarm manager: %v", err)
@@ -326,6 +353,10 @@ func main() {
 	srv.SetWorktreeManager(wtMgr)
 
 	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
+
+	if err := swarmMgr.EnableExecutableRuntime(pluginRoot); err != nil {
+		log.Fatalf("[dag-runner] executable process runtime unavailable: %v", err)
+	}
 
 	rt := mcp.RuntimeInfo{
 		Port:                   actualPort,
@@ -427,6 +458,15 @@ func openRuntimeDriver(ctx context.Context, cfg harness.Config) harness.Driver {
 	resolvedHost := harness.ResolveHost(cfg.Host)
 	log.Printf("[dag-runner] warning: open %s driver failed (%v); starting in degraded offline mode", resolvedHost, err)
 	return newOfflineDriver(resolvedHost)
+}
+
+// Unconfigured Antigravity supports local swarm membership with offline IDs.
+// The HTTP server still uses the driver for metadata and file-backed transcripts.
+func executionClient(drv harness.Driver) lsclient.API {
+	if jet, ok := drv.(*jetski.Driver); ok && jet.Client() == nil {
+		return nil
+	}
+	return drv
 }
 
 func resolveAgentPrompt(sm *swarm.Manager, pluginRoot, agentsDir, agentName string) string {

@@ -103,12 +103,15 @@ func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
 	}
 	wantEq(t, resolveAutoModelWithQuotaClass(RoleWorker, QuotaClassVerifier, 2, 0, 1, "", nil), "opus-high", "verifier parity")
 
+	// The pure cascade evaluator matches the enrolled registry enums. Keep
+	// the fixture on those IDs so this exercises reserve routing, not fallback
+	// resolution for a missing catalog entry.
 	models := []lsclient.ModelInfo{
-		{ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 30.0, BucketID: "3p-wtu-daily"},
-		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
-		{ModelEnum: "MODEL_GEMINI_4_HYDROGEN_MEDIUM", Label: "Gemini 4 Hydrogen (Medium)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
-		{ModelEnum: "MODEL_GEMINI_FLASH_NEXT", Label: "Gemini 4 Flash Next", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash"},
-		{ModelEnum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 4 Flash Lite", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash-lite"},
+		{ModelEnum: mp("M370"), Label: "Claude Opus 5.5 (High)", QuotaKnown: true, QuotaPct: 30.0, BucketID: "3p-wtu-daily"},
+		{ModelEnum: mp("M483"), Label: "Gemini 4 Hydrogen (High)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
+		{ModelEnum: mp("M484"), Label: "Gemini 4 Hydrogen (Medium)", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-hydrogen"},
+		{ModelEnum: mp("M381"), Label: "Gemini 4 Flash Next", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash"},
+		{ModelEnum: mp("M198"), Label: "Gemini 4 Flash Lite", QuotaKnown: true, QuotaPct: 80.0, BucketID: "gemini-4-flash-lite"},
 	}
 	bc := NewBucketQuotaController(4)
 	bc.UpdateFromModels(models)
@@ -121,7 +124,7 @@ func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
 		Requested: "opus-high", Role: RoleVerifier, QuotaClass: QuotaClassVerifier, AllowSpillover: true, Buckets: bc,
 	})
 	noErr(t, err, "cascade verifier")
-	wantEq(t, decVer.Resolved.Enum, "MODEL_CLAUDE_OPUS_5_5_HIGH", "verifier stays M370")
+	wantEq(t, decVer.Resolved.Enum, mp("M370"), "verifier stays M370")
 
 	decStd, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
 		Requested: "opus-high", Role: RoleVerifier, QuotaClass: QuotaClassStandard, AllowSpillover: true, Buckets: bc,
@@ -170,7 +173,7 @@ func TestNC1_WatchdogStrictReadOnlyAutoApproveVsMutatingPending(t *testing.T) {
 	h.ls.setWaitingSteps(wStrict.ConversationID, steps...)
 
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	wantEq(t, sink.count("watchdog", "permission_resolved", "ok"), 2, "permission_resolved ok")
 	wantEq(t, sink.count("watchdog", "permission_resolved", "strict_pending"), 7, "permission_resolved strict_pending")

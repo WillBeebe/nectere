@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
 	"log"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 )
 
 const (
@@ -27,200 +29,68 @@ const (
 	maxWitnessChallengeExchangesPerGen = 1
 )
 
-func normalizeChannelName(raw string) string {
-	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "#")
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == ':' || r == '.' || r == '/' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-:/")
-	if len(out) > 96 {
-		return out[:96]
-	}
-	return out
-}
+func normalizeChannelName(raw string) string { return collaboration.NormalizeChannelName(raw) }
 
-func normalizeThreadID(raw string) string { return sanitizeName(raw) }
+func normalizeThreadID(raw string) string { return collaboration.NormalizeThreadID(raw) }
 
 // NormalizeBoardIntent maps canonical and forgiving alias board intents
 // (status->fyi, handoff->contract, question->request_reply, blocker->critique)
 // onto the canonical Two-Plane Board intent taxonomy.
-func NormalizeBoardIntent(raw string) (string, error) {
-	switch intent := strings.ToLower(strings.TrimSpace(raw)); intent {
-	case "", BoardIntentFYI, BoardIntentContract, BoardIntentRequestReply, BoardIntentCritique:
-		return intent, nil
-	case "status":
-		return BoardIntentFYI, nil
-	case "handoff":
-		return BoardIntentContract, nil
-	case "question":
-		return BoardIntentRequestReply, nil
-	case "blocker":
-		return BoardIntentCritique, nil
-	default:
-		return "", fmt.Errorf("invalid board intent %q (want fyi, contract, request_reply, critique, or alias status, handoff, question, blocker)", raw)
-	}
-}
+func NormalizeBoardIntent(raw string) (string, error) { return collaboration.NormalizeBoardIntent(raw) }
 
 func validateBoardIntent(raw string) (string, error) {
 	return NormalizeBoardIntent(raw)
 }
 
 func entryMetaField(direct, metaKey string, meta map[string]string, norm func(string) string) string {
-	if v := norm(direct); v != "" {
-		return v
-	}
-	return norm(meta[metaKey])
+	return collaboration.EntryMetaField(direct, metaKey, meta, norm)
 }
 
-func entryChannel(e BoardEntry) string {
-	return entryMetaField(e.Channel, "channel", e.Meta, normalizeChannelName)
-}
-func entryThreadID(e BoardEntry) string {
-	return entryMetaField(e.ThreadID, "thread_id", e.Meta, normalizeThreadID)
-}
-func entryIntent(e BoardEntry) string {
-	return entryMetaField(e.Intent, "intent", e.Meta, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) })
-}
+func entryChannel(e BoardEntry) string  { return collaboration.EntryChannel(e) }
+func entryThreadID(e BoardEntry) string { return collaboration.EntryThreadID(e) }
+func entryIntent(e BoardEntry) string   { return collaboration.EntryIntent(e) }
 
-func entryTTLHops(e BoardEntry) (int, bool) {
-	if e.TTLHops > 0 {
-		return e.TTLHops, true
-	}
-	if raw := strings.TrimSpace(e.Meta["ttl_hops"]); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil {
-			return parsed, true
-		}
-	}
-	if entryThreadID(e) != "" || entryIntent(e) != "" {
-		return e.TTLHops, true
-	}
-	return 0, false
-}
+func entryTTLHops(e BoardEntry) (int, bool) { return collaboration.EntryTTLHops(e) }
 
-func isSilentEntry(e BoardEntry) bool { return e.Meta != nil && e.Meta["silent"] == "true" }
+func isSilentEntry(e BoardEntry) bool { return collaboration.IsSilentEntry(e) }
 
 func defaultMemberSubscriptions(extra ...string) []string {
-	return normalizeSubscriptions(append([]string{DefaultChannelContracts, DefaultChannelHazards}, extra...))
+	return collaboration.DefaultMemberSubscriptions(extra...)
 }
 
-func normalizeSubscriptions(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	var out []string
-	seen := make(map[string]struct{}, len(in))
-	for _, s := range in {
-		if norm := normalizeChannelName(s); norm != "" {
-			if _, dup := seen[norm]; !dup {
-				seen[norm] = struct{}{}
-				out = append(out, norm)
-			}
-		}
-	}
-	return out
-}
+func normalizeSubscriptions(in []string) []string { return collaboration.NormalizeSubscriptions(in) }
 
 func (ls *liveSwarm) memberSubscribedLocked(mem *MemberRecord, channel string) bool {
-	if mem == nil {
-		return false
-	}
-	ch := normalizeChannelName(channel)
-	if ch == "" {
-		return false
-	}
-	return ch == DefaultChannelContracts || ch == DefaultChannelHazards ||
-		slices.ContainsFunc(mem.Subscriptions, func(sub string) bool { return normalizeChannelName(sub) == ch })
+	return boardpolicy.MemberSubscribed(mem, channel)
 }
 
 func (ls *liveSwarm) addMemberSubscriptionsLocked(mem *MemberRecord, channels ...string) bool {
-	if mem == nil {
-		return false
+	changed := ls.aggregate.AddSubscriptions(mem.Name, channels...)
+	if changed {
+		ls.dirtySet.MarkMember(mem.Name)
 	}
-	norm := normalizeSubscriptions(append(append([]string{DefaultChannelContracts, DefaultChannelHazards}, mem.Subscriptions...), channels...))
-	if slices.Equal(mem.Subscriptions, norm) {
-		return false
-	}
-	mem.Subscriptions = norm
-	ls.dirtySet.MarkMember(mem.Name)
-	return true
+	return changed
 }
 
-func isTerminalTaskStatus(status string) bool {
-	return status == TaskStatusAccepted || status == TaskStatusIncomplete || status == TaskStatusBlocked
-}
+func isTerminalTaskStatus(status string) bool { return collaboration.IsTerminalTaskStatus(status) }
 
-func taskRefsName(t *TaskRecord, target string) bool {
-	return slices.ContainsFunc(t.PendingDeps, func(d PendingTaskDep) bool { return d.TaskName == target }) ||
-		slices.ContainsFunc(t.ContextRefs, func(c ContextRef) bool { return c.TaskName == target })
-}
+func taskRefsName(t *TaskRecord, target string) bool { return collaboration.TaskRefsName(t, target) }
 
 func (ls *liveSwarm) syncTaskSubscriptionsOnClaimLocked(rec *TaskRecord, assignee string, witnesses []string) {
-	if rec == nil || ls == nil || ls.state == nil {
+	if ls == nil {
 		return
 	}
-	taskCh, witnessCh := "task:"+rec.Name, "witness:"+rec.Name
-	if am := ls.state.Members[assignee]; am != nil && am.State != MemberStateKilled {
-		chs := []string{taskCh}
-		for _, dep := range rec.PendingDeps {
-			if dep.TaskName != "" {
-				chs = append(chs, "task:"+dep.TaskName)
-			}
-		}
-		for _, cr := range rec.ContextRefs {
-			if cr.TaskName != "" {
-				chs = append(chs, "task:"+cr.TaskName)
-			}
-		}
-		ls.addMemberSubscriptionsLocked(am, chs...)
-	}
-	for _, wn := range witnesses {
-		if wm := ls.state.Members[wn]; wm != nil && wm.State != MemberStateKilled {
-			ls.addMemberSubscriptionsLocked(wm, taskCh, witnessCh)
-		}
+	for _, name := range ls.aggregate.SyncClaimSubscriptions(rec, assignee, witnesses) {
+		ls.dirtySet.MarkMember(name)
 	}
 }
 
 func (ls *liveSwarm) pruneTaskSubscriptionsLocked(taskName string) {
-	if ls == nil || ls.state == nil || taskName == "" {
+	if ls == nil {
 		return
 	}
-	taskCh, witnessCh := "task:"+taskName, "witness:"+taskName
-	stillTask, stillWit := make(map[string]bool), make(map[string]bool)
-	for _, t := range ls.state.Tasks {
-		if t == nil || isTerminalTaskStatus(t.Status) {
-			continue
-		}
-		if t.Name == taskName {
-			if t.Assignee != "" {
-				stillTask[t.Assignee] = true
-			}
-			for _, wn := range t.RequiredWitnesses {
-				stillTask[wn], stillWit[wn] = true, true
-			}
-		} else if taskRefsName(t, taskName) && t.Assignee != "" {
-			stillTask[t.Assignee] = true
-		}
-	}
-	for _, mem := range ls.state.Members {
-		if mem == nil || len(mem.Subscriptions) == 0 {
-			continue
-		}
-		kept := slices.DeleteFunc(slices.Clone(mem.Subscriptions), func(sub string) bool {
-			norm := normalizeChannelName(sub)
-			return (norm == taskCh && !stillTask[mem.Name]) || (norm == witnessCh && !stillWit[mem.Name])
-		})
-		if len(kept) != len(mem.Subscriptions) {
-			mem.Subscriptions = kept
-			ls.dirtySet.MarkMember(mem.Name)
-		}
+	for _, name := range ls.aggregate.PruneTaskSubscriptions(taskName) {
+		ls.dirtySet.MarkMember(name)
 	}
 }
 
@@ -232,56 +102,29 @@ func (m *Manager) SubscribeChannels(swarmID, callerConvID string, channels []str
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	mem := ls.state.Members[caller]
+	mem := ls.aggregate.Member(caller)
 	if mem == nil || mem.State == MemberStateKilled {
 		return nil, fmt.Errorf("member @%s is not active", caller)
 	}
 	if ls.addMemberSubscriptionsLocked(mem, channels...) {
 		_ = ls.flushDirtyLocked()
 	}
-	return cloneMember(mem), nil
+	return ls.aggregate.Member(caller), nil
 }
 
 func (ls *liveSwarm) isEntryRelevantLocked(mem *MemberRecord, e BoardEntry) bool {
-	if mem == nil || mem.State == MemberStateKilled || e.Author == mem.Name {
-		return false
-	}
-	ch := entryChannel(e)
-	if isSilentEntry(e) {
-		return ch != "" && ls.memberSubscribedLocked(mem, ch)
-	}
-	if mem.Name == RoleCoordinator || slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all") ||
-		(ch != "" && ls.memberSubscribedLocked(mem, ch)) {
-		return true
-	}
-	if e.TaskName != "" {
-		if t := ls.state.Tasks[e.TaskName]; t != nil && (t.Assignee == mem.Name || slices.Contains(t.RequiredWitnesses, mem.Name)) {
-			return true
-		}
-		for _, t := range ls.state.Tasks {
-			if t != nil && !isTerminalTaskStatus(t.Status) &&
-				(t.Assignee == mem.Name || slices.Contains(t.RequiredWitnesses, mem.Name)) && taskRefsName(t, e.TaskName) {
-				return true
-			}
-		}
-	}
-	ac := ls.state.Accords[e.AccordGateID]
-	return e.AccordGateID != "" && ac != nil && slices.Contains(ac.Voters, mem.Name)
+	return ls.aggregate.RelevantToMember(mem, e)
 }
 
 func (ls *liveSwarm) advanceRelevantBoardSeqLocked(e BoardEntry) bool {
-	if ls == nil || ls.state == nil || e.Seq == 0 {
+	if ls == nil {
 		return false
 	}
-	anyAdvanced := false
-	for _, mem := range ls.state.Members {
-		if mem != nil && mem.State != MemberStateKilled && ls.isEntryRelevantLocked(mem, e) && e.Seq > mem.RelevantBoardSeq {
-			mem.RelevantBoardSeq = e.Seq
-			ls.dirtySet.MarkMember(mem.Name)
-			anyAdvanced = true
-		}
+	changed := ls.aggregate.AdvanceRelevantBoardSeq(e)
+	for _, name := range changed {
+		ls.dirtySet.MarkMember(name)
 	}
-	return anyAdvanced
+	return len(changed) > 0
 }
 
 func activeConvDirtyKey(meta activeconv.Meta) string {
@@ -313,7 +156,7 @@ func activeConvDirtyKey(meta activeconv.Meta) string {
 	return string(raw)
 }
 
-func clampTTLHops(v int) int { return min(maxThreadTTLHops, max(0, v)) }
+func clampTTLHops(v int) int { return collaboration.ClampTTLHops(v) }
 
 func (ls *liveSwarm) hydrateThreadTTLLocked(threadID string) (int, bool) {
 	if ls.sqlState != nil {
@@ -332,64 +175,25 @@ func (ls *liveSwarm) hydrateThreadTTLLocked(threadID string) (int, bool) {
 }
 
 func (ls *liveSwarm) resolveThreadTTLLocked(threadID string, reqTTL *int, explicitSilent bool, intent string) (effectiveTTL int, recordTTL bool, downgradeSilent bool) {
-	if ls.threadTTL == nil && threadID != "" {
-		ls.threadTTL = make(map[string]int)
+	d := ls.discussionLocked()
+	prev, exists := d.ThreadTTL(threadID)
+	if !exists && threadID != "" && !explicitSilent {
+		prev, exists = ls.hydrateThreadTTLLocked(threadID)
 	}
-	if explicitSilent {
-		if threadID != "" {
-			ls.threadTTL[threadID] = 0
-		}
-		return 0, threadID != "" || reqTTL != nil || intent != "", true
-	}
-	if threadID != "" {
-		prevTTL, exists := ls.threadTTL[threadID]
-		if !exists {
-			prevTTL, exists = ls.hydrateThreadTTLLocked(threadID)
-		}
-		if exists {
-			effectiveTTL = max(0, prevTTL-1)
-			if reqTTL != nil {
-				effectiveTTL = min(clampTTLHops(*reqTTL), effectiveTTL)
-			}
-		} else if reqTTL != nil {
-			effectiveTTL = clampTTLHops(*reqTTL)
-		} else {
-			effectiveTTL = defaultThreadRootTTLHops
-		}
-		ls.threadTTL[threadID] = effectiveTTL
-		return effectiveTTL, true, effectiveTTL == 0
-	}
-	if reqTTL != nil {
-		effectiveTTL = clampTTLHops(*reqTTL)
-		return effectiveTTL, true, effectiveTTL == 0
-	}
-	return defaultThreadRootTTLHops, intent != "", false
+	return d.ResolveThreadTTL(threadID, reqTTL, explicitSilent, intent, prev, exists)
 }
 
-func (ls *liveSwarm) allowPeerWakeLocked(sender, recipient string, now time.Time) bool {
-	if sender == RoleCoordinator || sender == "" || recipient == "" {
-		return true
-	}
+func (m *Manager) allowPeerWakeLocked(ls *liveSwarm, sender, recipient string, now time.Time) bool {
 	capCount, window := defaultPeerWakeCap, defaultPeerWakeWindow
-	if ls.mgr != nil {
-		if ls.mgr.peerWakeCap > 0 {
-			capCount = ls.mgr.peerWakeCap
+	if m != nil {
+		if m.peerWakeCap > 0 {
+			capCount = m.peerWakeCap
 		}
-		if ls.mgr.peerWakeWindow > 0 {
-			window = ls.mgr.peerWakeWindow
+		if m.peerWakeWindow > 0 {
+			window = m.peerWakeWindow
 		}
 	}
-	if ls.peerWakeLog == nil {
-		ls.peerWakeLog = make(map[string][]time.Time)
-	}
-	key, cutoff := sender+"->"+recipient, now.Add(-window)
-	kept := slices.DeleteFunc(ls.peerWakeLog[key], func(ts time.Time) bool { return !ts.After(cutoff) })
-	if len(kept) >= capCount {
-		ls.peerWakeLog[key] = kept
-		return false
-	}
-	ls.peerWakeLog[key] = append(kept, now)
-	return true
+	return ls.discussionLocked().AllowPeerWake(sender, recipient, now, capCount, window)
 }
 
 // SetPeerWakeRateLimitForTests overrides the per-(sender, recipient) peer chat wake rate cap for tests.
@@ -403,17 +207,7 @@ func (m *Manager) SetPeerWakeRateLimitForTests(maxWakes int, window time.Duratio
 }
 
 func normalizeContextRefs(in []ContextRef) []ContextRef {
-	var out []ContextRef
-	for _, cr := range in {
-		clean := ContextRef{
-			TaskName: sanitizeName(cr.TaskName), Slot: sanitizeName(cr.Slot),
-			BlackboardID: strings.TrimSpace(cr.BlackboardID), Note: truncateText(cr.Note, 200),
-		}
-		if clean.TaskName != "" || clean.BlackboardID != "" {
-			out = append(out, clean)
-		}
-	}
-	return out
+	return collaboration.NormalizeContextRefs(in)
 }
 
 // ResolvedContextRef holds the latest SHA-256 digest & summary for one non-blocking ContextRef.
@@ -429,14 +223,14 @@ type ResolvedContextRef struct {
 }
 
 func (ls *liveSwarm) resolveContextRefsLocked(rec *TaskRecord) []ResolvedContextRef {
-	if ls == nil || ls.state == nil || rec == nil || len(rec.ContextRefs) == 0 {
+	if ls == nil || !ls.aggregate.Hydrated() || rec == nil || len(rec.ContextRefs) == 0 {
 		return nil
 	}
 	out := make([]ResolvedContextRef, 0, len(rec.ContextRefs))
 	for _, cr := range rec.ContextRefs {
 		item := ResolvedContextRef{TaskName: cr.TaskName, Slot: cr.Slot, BlackboardID: cr.BlackboardID, Note: cr.Note}
 		if cr.TaskName != "" {
-			if up := ls.state.Tasks[cr.TaskName]; up != nil {
+			if up := ls.aggregate.Task(cr.TaskName); up != nil {
 				item.Status = up.Status
 				var dig, slot string
 				var ok bool
@@ -502,7 +296,7 @@ func (m *Manager) ResolveTaskContextRefs(swarmID, taskName string) ([]ResolvedCo
 	}
 	ls.mu.RLock()
 	defer ls.mu.RUnlock()
-	rec := ls.state.Tasks[sanitizeName(taskName)]
+	rec := ls.aggregate.Task(sanitizeName(taskName))
 	if rec == nil {
 		return nil, fmt.Errorf("task %q not found", taskName)
 	}
@@ -510,14 +304,7 @@ func (m *Manager) ResolveTaskContextRefs(swarmID, taskName string) ([]ResolvedCo
 }
 
 func isFastRejectReady(t *TaskRecord) bool {
-	return t != nil && t.DissentPolicy == "block_fast" && slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool {
-		return r.Dissent && slices.Contains(t.RequiredWitnesses, r.Witness)
-	})
-}
-
-type siblingWitnessCancel struct {
-	swarmID, memberName, convID, modelEnum, taskName, dissenter string
-	generation, seq                                             uint64
+	return reviewpolicy.FastRejectReady(t)
 }
 
 func (m *Manager) memberHasOtherInFlightWork(convID, excludeSwarmID, excludeTaskName string) bool {
@@ -530,13 +317,13 @@ func (m *Manager) memberHasOtherInFlightWork(convID, excludeSwarmID, excludeTask
 			continue
 		}
 		ls.mu.RLock()
-		busy := ls.state.Status == SwarmStatusActive &&
-			ls.state.Members[cm.MemberName] != nil && ls.state.Members[cm.MemberName].State != MemberStateKilled &&
-			slices.ContainsFunc(ls.state.TaskOrder, func(tn string) bool {
+		busy := ls.aggregate.Status() == SwarmStatusActive &&
+			ls.aggregate.Member(cm.MemberName) != nil && ls.aggregate.Member(cm.MemberName).State != MemberStateKilled &&
+			slices.ContainsFunc(ls.aggregate.TaskOrder(), func(tn string) bool {
 				if cm.SwarmID == excludeSwarmID && tn == excludeTaskName {
 					return false
 				}
-				t := ls.state.Tasks[tn]
+				t := ls.aggregate.Task(tn)
 				if t == nil {
 					return false
 				}
@@ -693,10 +480,7 @@ func (m *Manager) SetRemoteParentPeer(swarmID, peer string) error {
 		return err
 	}
 	ls.mu.Lock()
-	if ls.state.Lineage == nil {
-		ls.state.Lineage = &SwarmLineage{RootSwarmID: ls.state.SwarmID, Depth: ls.depth}
-	}
-	ls.state.Lineage.RemoteParentPeer = strings.TrimSpace(peer)
+	ls.aggregate.SetRemoteParent(strings.TrimSpace(peer), ls.depth)
 	ls.dirtySet.MarkMeta()
 	err = ls.flushDirtyLocked()
 	ls.mu.Unlock()
@@ -716,17 +500,17 @@ func normalizeBlackboardKindStatus(kind, status string) (string, string, error) 
 }
 
 func hasActiveChildLeaseLocked(parentLS *liveSwarm, childSwarmID, parentTaskName string) bool {
-	if parentLS.state.Status != SwarmStatusActive {
+	if parentLS.aggregate.Status() != SwarmStatusActive {
 		return false
 	}
 	matches := func(pt *TaskRecord) bool {
 		return pt != nil && pt.Status == TaskStatusActive &&
 			(pt.DelegatedChildSwarmID == childSwarmID || slices.Contains(pt.ChildSwarmIDs, childSwarmID))
 	}
-	if parentTaskName != "" && matches(parentLS.state.Tasks[parentTaskName]) {
+	if parentTaskName != "" && matches(parentLS.aggregate.Task(parentTaskName)) {
 		return true
 	}
-	for _, pt := range parentLS.state.Tasks {
+	for _, pt := range parentLS.aggregate.Tasks() {
 		if matches(pt) {
 			return true
 		}
@@ -780,10 +564,10 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 	}
 
 	ls.mu.RLock()
-	swarmID, depth, tracker := ls.state.SwarmID, ls.depth, ls.treeTracker
+	swarmID, depth, tracker := ls.aggregate.SwarmID(), ls.depth, ls.treeTracker
 	var parentSwarmID, parentTaskName, remoteParentPeer string
-	if ls.state.Lineage != nil {
-		parentSwarmID, parentTaskName, remoteParentPeer = ls.state.Lineage.ParentSwarmID, ls.state.Lineage.ParentTaskName, ls.state.Lineage.RemoteParentPeer
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID, parentTaskName, remoteParentPeer = ls.aggregate.Lineage().ParentSwarmID, ls.aggregate.Lineage().ParentTaskName, ls.aggregate.Lineage().RemoteParentPeer
 	}
 	ls.mu.RUnlock()
 
@@ -831,7 +615,7 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 
 func (m *Manager) postBlackboardNotify(ls *liveSwarm, caller, notifyCh string, stored BlackboardEntry) {
 	ls.mu.Lock()
-	_, _ = ls.appendBoardLocked(BoardEntry{
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind: BoardKindChat, Action: "blackboard_put", Author: caller, Channel: notifyCh, Intent: BoardIntentContract,
 		Text:   fmt.Sprintf("[bb:%s %s/%s] %s", stored.ID, stored.Kind, nonEmpty(stored.Domain, "general"), stored.Title),
 		Digest: stored.EntrySHA256,
@@ -910,12 +694,12 @@ func (m *Manager) QueryBlackboard(req QueryBlackboardRequest) ([]BlackboardEntry
 	ls.mu.RLock()
 	depth := ls.depth
 	parentSwarmID := ""
-	if ls.state.Lineage != nil {
-		parentSwarmID = ls.state.Lineage.ParentSwarmID
+	if ls.aggregate.Lineage() != nil {
+		parentSwarmID = ls.aggregate.Lineage().ParentSwarmID
 	}
-	wsURIs := slices.Clone(ls.state.WorkspaceURIs)
+	wsURIs := slices.Clone(ls.aggregate.WorkspaceURIs())
 	var seeded []BlackboardEntry
-	for _, e := range ls.state.SeededBlackboard {
+	for _, e := range ls.aggregate.SeededBlackboard() {
 		seeded = append(seeded, cloneBlackboardEntry(e))
 	}
 	ls.mu.RUnlock()
@@ -953,8 +737,8 @@ func (m *Manager) collectBlackboardLayers(swarmID, parentSwarmID string, ownBB *
 			ancestorSwarms = append(ancestorSwarms, ancLS)
 			ancLS.mu.RLock()
 			curParent = ""
-			if ancLS.state.Lineage != nil {
-				curParent = ancLS.state.Lineage.ParentSwarmID
+			if ancLS.aggregate.Lineage() != nil {
+				curParent = ancLS.aggregate.Lineage().ParentSwarmID
 			}
 			ancLS.mu.RUnlock()
 		}
@@ -1034,8 +818,7 @@ func (m *Manager) SeedBlackboardSnapshot(swarmID string, entries []BlackboardEnt
 		cloned = append(cloned, cp)
 	}
 	ls.mu.Lock()
-	ls.state.SeededBlackboard = cloned
-	ls.state.UpdatedAt = m.nowForLineage().UTC()
+	ls.aggregate.SeedBlackboard(cloned, m.nowForLineage().UTC())
 	ls.dirtySet.MarkMeta()
 	err = ls.flushDirtyLocked()
 	ls.mu.Unlock()
@@ -1096,11 +879,7 @@ func (m *Manager) VerifyBlackboardChain(swarmID string) error {
 	return bb.VerifyChain()
 }
 
-func sortUniqueChannelNames(in []string) []string {
-	out := normalizeSubscriptions(in)
-	slices.Sort(out)
-	return out
-}
+func sortUniqueChannelNames(in []string) []string { return collaboration.SortUniqueChannelNames(in) }
 
 // TaskArtifactDigestWithDiagnostic resolves taskName's artifact digest and slot like
 // TaskArtifactDigest, returning an enriched miss error carrying task.Status, Gen,
@@ -1117,9 +896,9 @@ func (m *Manager) TaskArtifactDigestWithDiagnostic(swarmID, taskName, slot strin
 	}
 	defer ls.mu.Unlock()
 
-	t := ls.state.Tasks[cleanTask]
+	t := ls.aggregate.Task(cleanTask)
 	if t == nil {
-		t = ls.state.Tasks[strings.TrimSpace(taskName)]
+		t = ls.aggregate.Task(strings.TrimSpace(taskName))
 	}
 	if t == nil {
 		return "", "", fmt.Errorf("no reported artifact found for task %q in swarm %q (task_status=not_found)", taskName, swarmID)
@@ -1158,4 +937,16 @@ func (m *Manager) TaskArtifactMissError(swarmID, taskName, slot string) error {
 		return fmt.Errorf("no reported artifact found for task %q slot %q", taskName, slot)
 	}
 	return fmt.Errorf("no reported artifact found for task %q", taskName)
+}
+
+type siblingWitnessCancel struct {
+	swarmID, memberName, convID, modelEnum, taskName, dissenter string
+	generation, seq                                             uint64
+}
+
+func (ls *liveSwarm) discussionLocked() *collaboration.Discussion {
+	if ls.discussion == nil {
+		ls.discussion = &collaboration.Discussion{}
+	}
+	return ls.discussion
 }

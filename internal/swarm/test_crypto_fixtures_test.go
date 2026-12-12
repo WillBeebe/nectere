@@ -5,14 +5,13 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"io"
 	"math/big"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,17 +26,8 @@ import (
 // Dedicated live keygen tests (e.g., TestAccord_LockFreePaillierKeygenAndPreGenerator using
 // its own local paillierKeyPool, and live NewThresholdDKGCustody tests) remain fully active.
 func TestMain(m *testing.M) {
-	p := newPaillierKeyPool(4, 2)
-	p.keygenFn = restoreSharedTestPaillierKey3072
-	defaultPaillierPoolMu.Lock()
-	defaultPaillierPool = p
-	defaultPaillierPoolMu.Unlock()
-
-	// Prevent defaultThresholdKeyPool.acquire() from spawning background safe-prime
-	// refill goroutines that contend for CPU during concurrent test execution.
-	defaultThresholdKeyPool.mu.Lock()
-	defaultThresholdKeyPool.inflight[normalizeThresholdPoolKey(3072, 2, 3)] = defaultThresholdPoolMaxPerShape
-	defaultThresholdKeyPool.mu.Unlock()
+	v3.ConfigurePaillierForTesting(4, 2, restoreSharedTestPaillierKey3072)
+	v3.SuppressThresholdRefillForTesting(3072, 2, 3)
 
 	os.Exit(m.Run())
 }
@@ -168,52 +158,12 @@ func getSharedThreshold2of3Template3072(t *testing.T) *sharedThresholdDKGTemplat
 // guards so concurrent t.Parallel() tests never race or wipe shared shares.
 func newSharedThresholdCustody3072(t *testing.T, authorities []nex.Public) *ThresholdDKGCustody {
 	t.Helper()
-	roster, err := buildRealThresholdRoster(2, authorities)
-	if err != nil {
-		t.Fatalf("buildRealThresholdRoster: %v", err)
-	}
-	if len(roster) != 3 {
-		t.Fatalf("newSharedThresholdCustody3072 requires 3 authorities, got %d", len(roster))
-	}
 	tmpl := getSharedThreshold2of3Template3072(t)
-	pk := tmpl.dist.PublicKey
-
-	custodians := make(map[string]*ThresholdAuthorityCustodian, len(roster))
-	for i, placeholderAuth := range tmpl.dist.Authorities {
-		share := tmpl.dist.Shares[placeholderAuth.Actor]
-		if share == nil || share.Index != i+1 {
-			t.Fatalf("shared threshold fixture missing share index %d", i+1)
-		}
-		realAuth := roster[i]
-		var wiped atomic.Bool
-		custodians[realAuth.Actor] = &ThresholdAuthorityCustodian{
-			index:  realAuth.Index,
-			actor:  realAuth.Actor,
-			public: realAuth.Public,
-			signPartial: func(authRoster []nex.ThresholdAuthority, snap nex.TwoPhaseThresholdSnapshot, authority nex.Identity, createdAt int64) (nex.TwoPhaseThresholdPartialDecryption, error) {
-				if wiped.Load() {
-					return nex.TwoPhaseThresholdPartialDecryption{}, errors.New("threshold key share has been wiped")
-				}
-				return nex.ComputeTwoPhaseThresholdPartial(pk, authRoster, snap, authority, share, createdAt)
-			},
-			wipeFn: func() {
-				wiped.Store(true)
-			},
-		}
+	custody, err := v3.NewSharedThresholdCustodyForTesting(authorities, tmpl.dist)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	return &ThresholdDKGCustody{
-		threshold:   pk.Threshold,
-		total:       pk.Total,
-		authorities: roster,
-		pubBundle: &ThresholdPublicBundle{
-			Threshold:   pk.Threshold,
-			Total:       pk.Total,
-			PublicKey:   append([]byte(nil), tmpl.pkJSON...),
-			Authorities: cloneThresholdAuthorities(roster),
-		},
-		custodians: custodians,
-	}
+	return custody
 }
 
 // openTestThresholdAccordShared opens a (2,3) 3072-bit threshold_paillier Accord using
@@ -310,11 +260,7 @@ func waitWakerIdle(t *testing.T, mgr *Manager, swarmID, memberName string, timeo
 	}
 	key := strings.TrimSpace(swarmID) + ":" + normalizeMemberName(memberName)
 	waitUntil(t, timeout, "waker idle for "+key, func() bool {
-		mgr.waker.mu.Lock()
-		_, hasPending := mgr.waker.pending[key]
-		_, hasTimer := mgr.waker.timers[key]
-		mgr.waker.mu.Unlock()
-		return !hasPending && !hasTimer
+		return !mgr.waker.Pending(strings.TrimSpace(swarmID), normalizeMemberName(memberName))
 	})
 }
 

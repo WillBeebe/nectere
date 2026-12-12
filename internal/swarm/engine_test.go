@@ -232,6 +232,9 @@ func TestMarkWaitRefusesParkWithPendingReviewOrMention_AndCheckStopGuardPostWait
 	wantTrue(t, !wrMent.Parked && !wrMent.WaitingExplicit && wrMent.PendingWork != nil &&
 		len(wrMent.PendingWork.UnreadMentions) == 1 && wrMent.PendingWork.UnreadMentions[0].Seq == ment.Seq, "wrMent=%+v", wrMent)
 
+	// Exercise StopGuard's post-wait path before background delivery can
+	// consume the mention and clear WaitingExplicit on the worker.
+	h.mgr.waker.Stop()
 	wrParked, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
 	noErr(t, err, "MarkWait second park")
 	wantTrue(t, wrParked.Parked && wrParked.WaitingExplicit && wrParked.State == MemberStateWaiting, "wrParked=%+v", wrParked)
@@ -564,7 +567,7 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 		"unreadRes=%+v err=%v", unreadRes, err)
 
 	for i := 0; i < 230; i++ {
-		h.mgr.onMemberWoken(f.id, "w2", uint64(i+1), "stress wake")
+		h.mgr.onMemberWokenForConversation(f.id, "w2", w2.ConversationID, uint64(i+1), "stress wake")
 	}
 	wantTrue(t, len(f.state().Attention) <= maxAttentionEvents, "attention cap")
 
@@ -582,14 +585,14 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 	lsHist, err := mgr2.getLiveShallow(f.id)
 	noErr(t, err, "getLiveShallow")
 	lsHist.mu.Lock()
-	wantTrue(t, lsHist.stores == nil && lsHist.vault == nil && lsHist.artifacts == nil, "expected lazy boot without stores/vault/artifacts")
+	wantTrue(t, !lsHist.residency.Snapshot().Resident && lsHist.vault == nil && lsHist.artifacts == nil, "expected lazy boot without stores/vault/artifacts")
 	lsHist.mu.Unlock()
 
 	_, _ = mgr2.GetSwarm(f.id)
 	_ = mgr2.ListSwarmSummaries()
 	_, _ = mgr2.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, Limit: 10})
 	lsHist.mu.Lock()
-	wantTrue(t, lsHist.stores == nil && lsHist.vault == nil, "read-only helpers must not hydrate historical stores")
+	wantTrue(t, !lsHist.residency.Snapshot().Resident && lsHist.vault == nil, "read-only helpers must not hydrate historical stores")
 	lsHist.mu.Unlock()
 
 	proofs := f.bind(mgr2).verifyProofs(false)
@@ -598,11 +601,9 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 
 func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollback_Clones(t *testing.T) {
 	h := newTestHarness(t)
-	h.mgr.waker.mu.Lock()
 	gotUrgent := h.mgr.waker.resolveDebounceLocked(wakeRequest{urgent: true})
 	gotNormal := h.mgr.waker.resolveDebounceLocked(wakeRequest{})
 	gotFanIn := h.mgr.waker.resolveDebounceLocked(wakeRequest{fanIn: true})
-	h.mgr.waker.mu.Unlock()
 	wantTrue(t, gotUrgent == 10*time.Millisecond && gotNormal == 200*time.Millisecond && gotFanIn == 800*time.Millisecond,
 		"debounces=%v/%v/%v", gotUrgent, gotNormal, gotFanIn)
 
@@ -716,10 +717,8 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 
 	f.finish(SwarmStatusCancelled, true)
 	h.mgr.watchdog.tick()
-	h.mgr.watchdog.mu.Lock()
-	wantTrue(t, len(h.mgr.watchdog.witnessRewoken) == 0 && len(h.mgr.watchdog.witnessEscalated) == 0 && len(h.mgr.watchdog.handledSteps) == 0,
+	wantTrue(t, len(h.mgr.watchdog.Status().WitnessRewoken) == 0 && len(h.mgr.watchdog.Status().WitnessEscalated) == 0 && len(h.mgr.watchdog.Status().HandledSteps) == 0,
 		"watchdog maps pruned after finish")
-	h.mgr.watchdog.mu.Unlock()
 }
 
 func TestFinishSwarm_RejectsNonCoordinator(t *testing.T) {
@@ -809,7 +808,7 @@ func TestWitnessReview_EmptyDissentPolicyBlocksAutoSettle(t *testing.T) {
 
 	live := f.live()
 	live.mu.Lock()
-	live.state.Tasks["t_legacy"].DissentPolicy = ""
+	mutateTaskForTest(live, "t_legacy", func(task *TaskRecord) { task.DissentPolicy = "" })
 	live.mu.Unlock()
 
 	f.report(w.ConversationID, "t_legacy", "deliverable")
@@ -885,21 +884,39 @@ func TestVerifySwarmProofs_DetectsTamperedGoalPlan(t *testing.T) {
 		rep.Items[0].Kind == "task_handoff" && rep.Items[len(rep.Items)-1].Kind == "goal_plan" && rep.Items[len(rep.Items)-1].Verified, "rep=%+v", rep)
 
 	live := f.live()
-	swapStr := func(name string, ptr *string, val string) {
+	swapMeta := func(name string, mutate func(*SwarmSnapshot)) {
 		live.mu.Lock()
-		orig := *ptr
-		*ptr = val
+		original := live.aggregate.Metadata()
+		mutateMetadataForTest(live, mutate)
 		live.mu.Unlock()
-		badRep, bErr := h.mgr.VerifySwarmProofs(f.id, false)
-		wantTrue(t, bErr == nil && !badRep.AllVerified && !badRep.GoalPlanVerified, "%s badRep=%+v err=%v", name, badRep, bErr)
+		bad, err := h.mgr.VerifySwarmProofs(f.id, false)
+		wantTrue(t, err == nil && !bad.AllVerified && !bad.GoalPlanVerified, "%s passed: %+v", name, bad)
 		live.mu.Lock()
-		*ptr = orig
+		live.aggregate.RestoreMetadata(original)
 		live.mu.Unlock()
 	}
-	swapStr("TamperPlanHead", &live.state.NexumPlanHead, strings.Repeat("0", len(live.state.NexumPlanHead)))
-	swapStr("EmptyGoalID", &live.state.NexumGoalID, "")
-	swapStr("ForgedAccordID", &live.state.Accords["g_anchor"].AccordID, "forged-accord-id")
-	swapStr("ForgedPlannerPub", &live.state.Members[RoleCoordinator].PublicID, "forged-pub")
+	swapMeta("TamperPlanHead", func(st *SwarmSnapshot) { st.NexumPlanHead = strings.Repeat("0", len(st.NexumPlanHead)) })
+	swapMeta("EmptyGoalID", func(st *SwarmSnapshot) { st.NexumGoalID = "" })
+	live.mu.Lock()
+	original, order := live.aggregate.Accords().Snapshot(), live.aggregate.Accords().Order()
+	forged := live.aggregate.Accords().Snapshot()
+	forged["g_anchor"].AccordID = "forged-accord-id"
+	live.aggregate.Accords().Restore(forged, order)
+	live.mu.Unlock()
+	forgedProof, err := h.mgr.VerifySwarmProofs(f.id, false)
+	wantTrue(t, err == nil && !forgedProof.AllVerified && !forgedProof.GoalPlanVerified, "forged Accord passed verification: %+v", forgedProof)
+	live.mu.Lock()
+	live.aggregate.Accords().Restore(original, order)
+	live.mu.Unlock()
+	live.mu.Lock()
+	originalMember := live.aggregate.Member(RoleCoordinator)
+	mutateMemberForTest(live, RoleCoordinator, func(m *MemberRecord) { m.PublicID = "forged-pub" })
+	live.mu.Unlock()
+	badRep, bErr := h.mgr.VerifySwarmProofs(f.id, false)
+	wantTrue(t, bErr == nil && !badRep.AllVerified && !badRep.GoalPlanVerified, "ForgedPlannerPub badRep=%+v err=%v", badRep, bErr)
+	live.mu.Lock()
+	mutateMemberForTest(live, RoleCoordinator, func(m *MemberRecord) { *m = *originalMember })
+	live.mu.Unlock()
 }
 
 func TestLateSpawnedWorkerCursorStartsAtHead(t *testing.T) {
@@ -934,9 +951,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 
 	answers := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
 	wantTrue(t, len(answers) == 1 && len(answers[0].SelectedOptionIDs) == 1 && answers[0].SelectedOptionIDs[0] == "opt1", "answers=%+v", answers)
-	h.mgr.watchdog.coordMu.Lock()
-	supConv := h.mgr.watchdog.coordConvs[f.id]
-	h.mgr.watchdog.coordMu.Unlock()
+	supConv := h.mgr.watchdog.SupervisorConversation(f.id)
 	sent := h.ls.sentFor(supConv)
 	wantTrue(t, len(sent) == 1 && sent[0].PlanModel == "MODEL_GEMINI_FLASH_NEXT", "spillover sent=%+v", sent)
 
@@ -972,8 +987,8 @@ func TestKillMembersBatch_SingularPluralWording(t *testing.T) {
 			if inherited {
 				live := f.live()
 				live.mu.Lock()
-				if m := live.state.Members[name]; m != nil {
-					m.Inherited = true
+				if m := live.aggregate.Member(name); m != nil {
+					mutateMemberForTest(live, name, func(m *MemberRecord) { m.Inherited = true })
 				}
 				live.mu.Unlock()
 			}
@@ -1049,7 +1064,7 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 
 	live := f.live()
 	live.mu.Lock()
-	pw, _ := live.collectPendingWorkLocked(live.state.Members["v1"])
+	pw, _ := live.collectPendingWorkLocked(live.aggregate.Member("v1"))
 	live.mu.Unlock()
 	wantTrue(t, len(pw.PendingReviews) == 1 && strings.Contains(pw.PendingReviews[0].AcceptanceCriteria, "CRITERIA_TAIL_MARKER"), "pw=%+v", pw.PendingReviews)
 	wantContains(t, h.mgr.BuildPreInvocationDelta(v1.ConversationID), "CRITERIA_TAIL_MARKER", "BuildPreInvocationDelta")

@@ -168,7 +168,10 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 		}(i, c)
 	}
 	<-started
-	time.Sleep(40 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for broker.Stats().CoalescedHits < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	close(gate)
 	wg.Wait()
 

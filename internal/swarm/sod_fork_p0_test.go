@@ -77,11 +77,11 @@ func TestBB21_ForkRootConvIDPersistenceSQLiteMigrationAndSoD(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	ls.state.Members[vClean.Name].ForkRootConvID = "injected-fork-root"
+	mutateMemberForTest(ls, vClean.Name, func(member *MemberRecord) { member.ForkRootConvID = "injected-fork-root" })
 	ls.mu.Unlock()
 	wantErr(t, drop(mgr.WitnessReview(WitnessReviewRequest{SwarmID: f.id, CallerConvID: vClean.ConversationID, TaskName: "t_fork_att", Assessment: "Fail"})), "independence")
 	ls.mu.Lock()
-	ls.state.Members[vClean.Name].ForkRootConvID = ""
+	mutateMemberForTest(ls, vClean.Name, func(member *MemberRecord) { member.ForkRootConvID = "" })
 	ls.mu.Unlock()
 
 	f.review("v-clean", "t_fork_att", false, "Clean")
@@ -165,14 +165,14 @@ func TestP07_RequiredAgentAndCapabilityTagsPreventTaskHijack(t *testing.T) {
 
 	ls := f.live()
 	ls.mu.Lock()
-	wakes := ls.autoDispatchUnlockedLocked(false)
+	wakes := f.mgr.autoDispatchUnlockedLocked(ls, false)
 	ls.mu.Unlock()
 	wantTrue(t, len(wakes) == 0 && f.state().Tasks["t_ebpf_only"].Status == TaskStatusUnclaimed, "expected autoDispatch not to assign t_ebpf_only to generalist")
 	ebpfW := f.spawn("ebpf-1", RoleWorker, "", func(r *SpawnMemberRequest) {
 		r.Agent, r.CapabilityTags, r.StartParked = "nexum-worker", []string{"ebpf"}, true
 	})
 	ls.mu.Lock()
-	wakes2 := ls.autoDispatchUnlockedLocked(false)
+	wakes2 := f.mgr.autoDispatchUnlockedLocked(ls, false)
 	ls.mu.Unlock()
 	wantTrue(t, len(wakes2) == 1 && f.state().Tasks["t_ebpf_only"].Assignee == ebpfW.Name, "expected autoDispatch assign t_ebpf_only to @%s, got wakes=%d", ebpfW.Name, len(wakes2))
 }

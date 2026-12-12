@@ -1,0 +1,629 @@
+package swarm
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+// CreateTaskRequest appends a task to the swarm's GoalPlan (immediately if deps are
+// finalized, or automatically upon upstream finalization for upfront multi-stage graphs).
+type CreateTaskRequest struct {
+	SwarmID            string            `json:"swarm_id"`
+	CallerConvID       string            `json:"caller_conv_id"`
+	Name               string            `json:"name"`
+	Purpose            string            `json:"purpose"`
+	AcceptanceCriteria string            `json:"acceptance_criteria,omitempty"`
+	Scope              string            `json:"scope,omitempty"`
+	CostTier           string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
+	HeavyCompute       *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
+	RequiredAgent      string            `json:"required_agent,omitempty"`    // restrict auto-dispatch & next_ready steals to this agent archetype
+	ReserveForAgent    string            `json:"reserve_for_agent,omitempty"` // alias for required_agent
+	CapabilityTags     []string          `json:"capability_tags,omitempty"`   // optional required capability tags on assigned worker
+	OwnedPaths         []string          `json:"owned_paths,omitempty"`
+	ReadPaths          []string          `json:"read_paths,omitempty"`
+	ReadOnly           bool              `json:"read_only,omitempty"`
+	Outputs            []string          `json:"outputs,omitempty"`
+	FailureOutputs     []string          `json:"failure_outputs,omitempty"`
+	DependsOn          []PendingTaskDep  `json:"depends_on,omitempty"`
+	ContextRefs        []ContextRef      `json:"context_refs,omitempty"`
+	GateDependencies   []TaskGateDepSpec `json:"gate_dependencies,omitempty"`
+	Witnesses          []string          `json:"witnesses,omitempty"`
+	DissentPolicy      string            `json:"dissent_policy,omitempty"` // block | block_fast (default when >=2 witnesses) | record
+}
+
+// CreateTask declares a task and anchors it into Nexum GoalStore once upstream pins exist.
+func (m *Manager) CreateTask(req CreateTaskRequest) (*TaskRecord, error) {
+	recs, err := m.CreateTasksBatch(req.SwarmID, req.CallerConvID, []CreateTaskRequest{req})
+	if err != nil {
+		return nil, err
+	}
+	return recs[0], nil
+}
+
+// CreateTasksBatch declares one or more tasks atomically using 2-pass dependency validation
+// + DFS cycle detection and chunk-safe rollback preserving already-committed GoalStore chunks.
+func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest) ([]*TaskRecord, error) {
+	if len(reqs) == 0 {
+		return nil, errors.New("at least one task is required")
+	}
+	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
+	if err != nil {
+		return nil, err
+	}
+
+	ls.mu.Lock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			ls.mu.Unlock()
+		}
+	}()
+	callerRec := ls.aggregate.Member(caller)
+	if callerRec == nil || (callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner) {
+		return nil, fmt.Errorf("only coordinator or planner may create tasks (caller=@%s)", caller)
+	}
+
+	// Pass 1: validate names, purposes, path sanitization/envelope, dissent_policy, gate_dependencies, and uniqueness.
+	var pathEnvelope []string
+	if ls.aggregate.Lineage() != nil {
+		pathEnvelope = ls.aggregate.Lineage().PathEnvelope
+	}
+	type preparedTask struct {
+		req                   CreateTaskRequest
+		name                  string
+		requiredAgent         string
+		capabilityTags        []string
+		ownedPaths            []string
+		readPaths             []string
+		outputs               []string
+		failOutputs           []string
+		dissentPolicy         string
+		dissentPolicyExplicit bool
+		witnesses             []string
+		contextRefs           []ContextRef
+	}
+	prepared := make([]preparedTask, 0, len(reqs))
+	batchNames := make(map[string]bool, len(reqs))
+	for _, req := range reqs {
+		name := sanitizeName(req.Name)
+		if name == "" {
+			return nil, errors.New("task name is required")
+		}
+		if strings.TrimSpace(req.Purpose) == "" {
+			return nil, fmt.Errorf("task %q purpose is required", name)
+		}
+		if _, dup := ls.aggregate.LookupTask(name); dup || batchNames[name] {
+			return nil, fmt.Errorf("task %q already exists", name)
+		}
+		cleanOwned, cleanRead, pathErr := ValidateTaskPathsAgainstEnvelope(
+			name, req.OwnedPaths, req.ReadPaths, req.ReadOnly, ls.depth, pathEnvelope, "", false,
+		)
+		if pathErr != nil {
+			return nil, pathErr
+		}
+		dissentPolicy := strings.ToLower(strings.TrimSpace(req.DissentPolicy))
+		explicitPolicy := dissentPolicy != ""
+		if !explicitPolicy {
+			dissentPolicy = "block"
+		}
+		if dissentPolicy != "block" && dissentPolicy != "block_fast" && dissentPolicy != "record" {
+			return nil, fmt.Errorf("invalid dissent_policy %q on task %q (want block, block_fast, or record)", req.DissentPolicy, name)
+		}
+		for _, gd := range req.GateDependencies {
+			if !ls.aggregate.Accords().Has(sanitizeName(gd.GateID)) {
+				return nil, fmt.Errorf("task %q gate_dependencies references unknown accord gate %q", name, gd.GateID)
+			}
+		}
+		outputs := req.Outputs
+		if len(outputs) == 0 {
+			outputs = []string{"output"}
+		}
+		failOutputs := req.FailureOutputs
+		if len(failOutputs) == 0 {
+			failOutputs = []string{"partial"}
+		}
+		reqAgent := normalizeAgentArchetype(req.RequiredAgent)
+		resAgent := normalizeAgentArchetype(req.ReserveForAgent)
+		if reqAgent != "" && resAgent != "" && reqAgent != resAgent {
+			return nil, fmt.Errorf("task %q specifies conflicting required_agent %q and reserve_for_agent %q", name, req.RequiredAgent, req.ReserveForAgent)
+		}
+		if reqAgent == "" {
+			reqAgent = resAgent
+		}
+		capTags := normalizeCapabilityTags(req.CapabilityTags)
+
+		var witnesses []string
+		for _, w := range req.Witnesses {
+			wn := normalizeMemberName(w)
+			if wn != "" && !slices.Contains(witnesses, wn) {
+				witnesses = append(witnesses, wn)
+			}
+		}
+		if len(witnesses) > 0 && !MemberCanAssignWitnesses(callerRec) {
+			return nil, fmt.Errorf("nexum independence violation: only coordinator (or member with %s permission) may set required_witnesses on task %q (caller=@%s role=%s)", PermitAssignWitnesses, name, caller, callerRec.Role)
+		}
+		for _, wn := range witnesses {
+			if wn == RoleCoordinator && ls.depth > 0 {
+				return nil, fmt.Errorf("nexum independence violation: @coordinator cannot be assigned as witness on nested child swarm task %q (depth=%d)", name, ls.depth)
+			}
+			if wm := ls.aggregate.Member(wn); wm != nil && (wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role)) {
+				return nil, fmt.Errorf("nexum independence violation: %s @%s cannot be assigned as witness on task %q", wm.Role, wn, name)
+			}
+		}
+		if !explicitPolicy && (len(witnesses) >= 2 || (len(witnesses) == 0 && ls.aggregate.DefaultWitnessCount() >= 2)) {
+			dissentPolicy = "block_fast"
+		}
+		batchNames[name] = true
+		prepared = append(prepared, preparedTask{
+			req:                   req,
+			name:                  name,
+			requiredAgent:         reqAgent,
+			capabilityTags:        capTags,
+			ownedPaths:            cleanOwned,
+			readPaths:             cleanRead,
+			outputs:               outputs,
+			failOutputs:           failOutputs,
+			dissentPolicy:         dissentPolicy,
+			dissentPolicyExplicit: explicitPolicy,
+			witnesses:             witnesses,
+			contextRefs:           normalizeContextRefs(req.ContextRefs),
+		})
+	}
+
+	// Pass 2: validate depends_on against both existing tasks and all batch tasks (order-independent!).
+	preparedByName := make(map[string]preparedTask, len(prepared))
+	for _, pt := range prepared {
+		preparedByName[pt.name] = pt
+	}
+	depGraph := make(map[string][]string, ls.aggregate.TaskCount()+len(prepared))
+	for existingName, existingTask := range ls.aggregate.Tasks() {
+		for _, d := range existingTask.PendingDeps {
+			depGraph[existingName] = append(depGraph[existingName], d.TaskName)
+		}
+	}
+	normDepsList := make([][]PendingTaskDep, len(prepared))
+	for idx, pt := range prepared {
+		normDeps := make([]PendingTaskDep, 0, len(pt.req.DependsOn))
+		for i, d := range pt.req.DependsOn {
+			upName := sanitizeName(d.TaskName)
+			existingUp, inExisting := ls.aggregate.LookupTask(upName)
+			batchUp, inBatch := preparedByName[upName]
+			if !inExisting && !inBatch {
+				return nil, fmt.Errorf("task %q depends_on references unknown task %q", pt.name, d.TaskName)
+			}
+			if upName == pt.name {
+				return nil, fmt.Errorf("task %q cannot depend on itself (dependency cycle)", pt.name)
+			}
+			inputName := sanitizeName(nonEmpty(d.Input, upName))
+			if inputName == "" {
+				inputName = fmt.Sprintf("in_%d", i+1)
+			}
+			outc := d.Outcome
+			if outc == "" {
+				outc = nex.TaskAccepted
+			}
+			slot := sanitizeName(d.Slot)
+			if slot == "" {
+				var upOuts, upFails []string
+				if inExisting && existingUp != nil {
+					upOuts, upFails = existingUp.Outputs, existingUp.FailureOutputs
+				} else if inBatch {
+					upOuts, upFails = batchUp.outputs, batchUp.failOutputs
+				}
+				if outc == nex.TaskAccepted {
+					if len(upOuts) > 0 {
+						slot = upOuts[0]
+					} else {
+						slot = "output"
+					}
+				} else {
+					if len(upFails) > 0 {
+						slot = upFails[0]
+					} else {
+						slot = "partial"
+					}
+				}
+			}
+			onSkip, onSkipErr := normalizeOnSkipMode(d.OnSkip)
+			if onSkipErr != nil {
+				return nil, fmt.Errorf("task %q depends_on[%d] (%q): %w", pt.name, i, upName, onSkipErr)
+			}
+			normDeps = append(normDeps, PendingTaskDep{
+				Input:    inputName,
+				TaskName: upName,
+				Outcome:  outc,
+				Slot:     slot,
+				OnSkip:   onSkip,
+			})
+			depGraph[pt.name] = append(depGraph[pt.name], upName)
+		}
+		normDepsList[idx] = normDeps
+	}
+
+	// Pass 3: DFS cycle detection across combined dependency graph before mutating state or GoalStore.
+	color := make(map[string]uint8, len(depGraph)) // 0=unvisited, 1=visiting, 2=visited
+	var dfs func(node string) error
+	dfs = func(node string) error {
+		color[node] = 1
+		for _, dep := range depGraph[node] {
+			if color[dep] == 1 {
+				return fmt.Errorf("dependency cycle detected involving task %q -> %q", node, dep)
+			}
+			if color[dep] == 0 {
+				if err := dfs(dep); err != nil {
+					return err
+				}
+			}
+		}
+		color[node] = 2
+		return nil
+	}
+	for _, pt := range prepared {
+		if color[pt.name] == 0 {
+			if err := dfs(pt.name); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	staged := make([]*TaskRecord, 0, len(prepared))
+	for i, pt := range prepared {
+		heavyCompute := false
+		if pt.req.HeavyCompute != nil {
+			heavyCompute = *pt.req.HeavyCompute
+		} else {
+			heavyCompute = InferHeavyCompute(pt.name, pt.req.Purpose, pt.capabilityTags)
+		}
+		rec := &TaskRecord{
+			Name:                  pt.name,
+			Purpose:               pt.req.Purpose,
+			AcceptanceCriteria:    nonEmpty(pt.req.AcceptanceCriteria, "Satisfy task purpose with verifiable primary-source evidence"),
+			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
+			CostTier:              NormalizeCostTier(pt.req.CostTier),
+			HeavyCompute:          heavyCompute,
+			RequiredAgent:         pt.requiredAgent,
+			CapabilityTags:        slices.Clone(pt.capabilityTags),
+			OwnedPaths:            slices.Clone(pt.ownedPaths),
+			ReadPaths:             slices.Clone(pt.readPaths),
+			ReadOnly:              pt.req.ReadOnly,
+			Outputs:               slices.Clone(pt.outputs),
+			FailureOutputs:        slices.Clone(pt.failOutputs),
+			PendingDeps:           normDepsList[i],
+			ContextRefs:           slices.Clone(pt.contextRefs),
+			GateDeps:              slices.Clone(pt.req.GateDependencies),
+			RequiredWitnesses:     pt.witnesses,
+			DissentPolicy:         pt.dissentPolicy,
+			DissentPolicyExplicit: pt.dissentPolicyExplicit,
+			Artifacts:             make(map[string]nex.ArtifactRef),
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		}
+		initTaskPhaseLocked(rec, TaskStatusWaitingDeps, now)
+		staged = append(staged, rec)
+	}
+
+	if err := ls.aggregate.DeclareTasks(staged); err != nil {
+		return nil, err
+	}
+
+	// Anchor all ready tasks into Nexum GoalStore in chunked PlanRevisions (<= 256 tasks/rev).
+	registered, regErr := m.tryRegisterTasksInPlanLocked(ls, staged)
+	if regErr != nil {
+		// Chunk-safe rollback: preserve any tasks ALREADY anchored into GoalStore so persisted state
+		// stays 100% consistent with GoalStore, and only roll back uncommitted tasks!
+		stagedNames := make([]string, len(staged))
+		for i, rec := range staged {
+			stagedNames[i] = rec.Name
+		}
+		ls.aggregate.RollbackUnregisteredTasks(stagedNames)
+		for _, rec := range registered {
+			ls.dirtySet.MarkTask(rec.Name)
+		}
+		if len(registered) > 0 {
+			ls.aggregate.Touch(now)
+			ls.dirtySet.MarkMeta()
+			_ = ls.flushDirtyLocked()
+		}
+		return nil, regErr
+	}
+
+	if len(staged) == 1 {
+		rec := staged[0]
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
+			Kind:     BoardKindCommitment,
+			Action:   "task_created",
+			Author:   caller,
+			TaskName: rec.Name,
+			Text:     fmt.Sprintf("Task %q declared (%s): %s", rec.Name, rec.Status, truncateText(rec.Purpose, 180)),
+			Head:     ls.aggregate.NexumPlanHead(),
+			Meta:     map[string]string{"task_id": rec.TaskID, "dissent_policy": rec.DissentPolicy},
+		})
+	} else {
+		readyCount := 0
+		waitingCount := 0
+		gateWaitingCount := 0
+		for _, r := range staged {
+			switch r.Status {
+			case TaskStatusUnclaimed:
+				readyCount++
+			case TaskStatusWaitingGate, TaskStatusBlocked:
+				gateWaitingCount++
+			default:
+				waitingCount++
+			}
+		}
+		_, _ = m.appendBoardLocked(ls, BoardEntry{
+			Kind:   BoardKindCommitment,
+			Action: "tasks_batch_created",
+			Author: caller,
+			Text: fmt.Sprintf("Batch declared %d Nexum tasks (%d anchored in plan, %d ready, %d waiting_gate, %d waiting_deps): %s .. %s",
+				len(staged), len(registered), readyCount, gateWaitingCount, waitingCount, staged[0].Name, staged[len(staged)-1].Name),
+			Head: ls.aggregate.NexumPlanHead(),
+			Meta: map[string]string{
+				"count":        fmt.Sprintf("%d", len(staged)),
+				"registered":   fmt.Sprintf("%d", len(registered)),
+				"ready":        fmt.Sprintf("%d", readyCount),
+				"waiting_gate": fmt.Sprintf("%d", gateWaitingCount),
+				"waiting":      fmt.Sprintf("%d", waitingCount),
+			},
+		})
+	}
+	ls.aggregate.Touch(now)
+	ls.dirtySet.MarkMeta()
+	for _, rec := range staged {
+		ls.dirtySet.MarkTask(rec.Name)
+		if ls.aggregate.AutoDispatch() && m.pathIndex != nil && rec.Status == TaskStatusUnclaimed && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
+			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
+		}
+	}
+	_ = ls.flushDirtyLocked()
+
+	out := make([]*TaskRecord, len(staged))
+	for i, rec := range staged {
+		out[i] = cloneTask(rec)
+	}
+	ls.mu.Unlock()
+	unlocked = true
+	m.syncActiveConvsIndex()
+	m.RecordMCPActivity(callerConvID)
+	return out, nil
+}
+
+const maxNexumPlanRevisionTasks = 256
+
+// evaluateGateDepsLocked inspects a task's GateDeps against current AccordRecords.
+func (ls *liveSwarm) evaluateGateDepsLocked(rec *TaskRecord) (ready bool, mismatch bool) {
+	return ls.aggregate.Accords().EvaluateGates(rec)
+}
+
+// taskDepsAndGatesReadyLocked verifies that a registered task's dependencies and Accord gates are satisfied.
+func (ls *liveSwarm) taskDepsAndGatesReadyLocked(rec *TaskRecord) bool {
+	if rec == nil || !rec.PlanRegistered || !ls.aggregate.Hydrated() || ls.aggregate.Paused() || rec.Status == TaskStatusWaitingHold {
+		return false
+	}
+	_, ready, _, _, err := ls.resolveDepsWithOnSkipLocked(rec)
+	if err != nil || !ready {
+		return false
+	}
+	gReady, gMismatch := ls.evaluateGateDepsLocked(rec)
+	return gReady && !gMismatch
+}
+
+// tryRegisterTaskInPlanLocked anchors a single task into Nexum GoalStore once its upstream pins exist.
+func (m *Manager) tryRegisterTaskInPlanLocked(ls *liveSwarm, rec *TaskRecord) error {
+	_, err := m.tryRegisterTasksInPlanLocked(ls, []*TaskRecord{rec})
+	return err
+}
+
+// resolvePinnedDepsLocked builds concrete TaskDependency pins for rec from finalized
+// upstream tasks owned by the aggregate. Returns (pinned, true, nil) when every PendingDep
+// is finalized with matching outcome and artifact slot (or satisfied via on_skip="continue"),
+// (nil, false, nil) while waiting on unfinalized upstreams, or an error if an accepted
+// upstream is missing its slot.
+func (ls *liveSwarm) resolvePinnedDepsLocked(rec *TaskRecord) ([]nex.TaskDependency, bool, error) {
+	pinned, ready, _, _, err := ls.resolveDepsWithOnSkipLocked(rec)
+	return pinned, ready, err
+}
+
+// tryRegisterTasksInPlanLocked anchors unregistered tasks into Nexum GoalStore in
+// topological order and <=256-task PlanRevisions. Tasks whose upstreams are already
+// finalized pin concrete TaskDependencies directly; tasks with unfinalized upstreams
+// anchor upfront with Nexum PlannedDependencies (binding exact upstream TaskIDs so
+// the full multi-layer DAG lands in one PlanRevision and resolves pins at Claim time).
+func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord) ([]*TaskRecord, error) {
+	type readyItem struct {
+		rec     *TaskRecord
+		spec    nex.TaskSpec
+		pinned  []nex.TaskDependency
+		planned bool
+	}
+
+	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+	if err != nil || !ok {
+		return nil, fmt.Errorf("missing coordinator identity: %w", err)
+	}
+
+	// Sort unregistered candidates topologically so every upstream task gets its
+	// deterministic TaskSpec.ID() before any downstream task references it via PlannedDependencies.
+	unregByName := make(map[string]*TaskRecord, len(recs))
+	var unregOrder []*TaskRecord
+	for _, r := range recs {
+		if r != nil && !r.PlanRegistered {
+			if _, seen := unregByName[r.Name]; !seen {
+				unregByName[r.Name] = r
+				unregOrder = append(unregOrder, r)
+			}
+		}
+	}
+	visited := make(map[string]bool, len(unregOrder))
+	topo := make([]*TaskRecord, 0, len(unregOrder))
+	var visit func(r *TaskRecord)
+	visit = func(r *TaskRecord) {
+		if r == nil || visited[r.Name] {
+			return
+		}
+		visited[r.Name] = true
+		for _, dep := range r.PendingDeps {
+			if up, ok := unregByName[dep.TaskName]; ok {
+				visit(up)
+			}
+		}
+		topo = append(topo, r)
+	}
+	for _, r := range unregOrder {
+		visit(r)
+	}
+
+	// Track TaskIDs assigned earlier in this same topological pass (before GoalStore.Apply).
+	assignedTaskID := make(map[string]string, len(topo))
+	var ready []readyItem
+	var perTaskErrs []error
+	for _, rec := range topo {
+		pinned, allFinalized, pinErr := ls.resolvePinnedDepsLocked(rec)
+		if pinErr != nil {
+			perTaskErrs = append(perTaskErrs, pinErr)
+			continue
+		}
+
+		var planned []nex.PlannedDependency
+		if !allFinalized {
+			canPlan := true
+			planned = make([]nex.PlannedDependency, 0, len(rec.PendingDeps))
+			for _, dep := range rec.PendingDeps {
+				upID := assignedTaskID[dep.TaskName]
+				if upID == "" {
+					if up, exists := ls.aggregate.LookupTask(dep.TaskName); exists && up != nil && up.PlanRegistered && up.TaskID != "" {
+						upID = up.TaskID
+					}
+				}
+				if upID == "" {
+					canPlan = false
+					break
+				}
+				planned = append(planned, nex.PlannedDependency{
+					Input:   dep.Input,
+					TaskID:  upID,
+					Slot:    dep.Slot,
+					Outcome: dep.Outcome,
+				})
+			}
+			if !canPlan {
+				updated, err := ls.aggregate.MarkTaskAwaitingDependencies(rec.Name, lifecycle.VersionOf(rec), time.Now().UTC())
+				if err != nil {
+					perTaskErrs = append(perTaskErrs, err)
+					continue
+				}
+				*rec = *updated
+				continue
+			}
+			pinned = nil
+		}
+
+		var gateDeps []nex.TaskGateDependency
+		for _, gd := range rec.GateDeps {
+			reqPhase := gd.RequiredPhase
+			if reqPhase == "" {
+				reqPhase = nex.AccordPhaseDecided
+			}
+			gateDeps = append(gateDeps, nex.TaskGateDependency{
+				GateID:        sanitizeName(gd.GateID),
+				RequiredPhase: reqPhase,
+				OptionID:      sanitizeName(gd.OptionID),
+			})
+		}
+
+		nonce := sanitizeName("task-" + rec.Name)
+		if rec.SpecRevision > 0 {
+			nonce = sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, rec.SpecRevision))
+		}
+		taskSpec := nex.TaskSpec{
+			GoalID:              ls.aggregate.NexumGoalID(),
+			Nonce:               nonce,
+			Purpose:             truncateText(rec.Purpose, 240),
+			Scope:               rec.Scope,
+			Authority:           coordPub,
+			SpecificationHash:   nex.Hash(rec.Purpose),
+			AcceptanceHash:      nex.Hash(rec.AcceptanceCriteria),
+			FailurePolicyHash:   nex.Hash("Preserve partial evidence and close honestly as incomplete or rejected"),
+			Outputs:             rec.Outputs,
+			FailureOutputs:      rec.FailureOutputs,
+			Dependencies:        pinned,
+			PlannedDependencies: planned,
+			GateDependencies:    gateDeps,
+		}
+		assignedTaskID[rec.Name] = taskSpec.ID()
+		ready = append(ready, readyItem{rec: rec, spec: taskSpec, pinned: pinned, planned: len(planned) > 0})
+	}
+	if len(ready) == 0 {
+		if len(perTaskErrs) > 0 {
+			return nil, errors.Join(perTaskErrs...)
+		}
+		return nil, nil
+	}
+
+	stores, _, releaseStores, sErr := ls.residency.Acquire()
+	if sErr != nil {
+		return nil, fmt.Errorf("acquire swarm stores for plan registration: %w", sErr)
+	}
+	defer releaseStores()
+
+	var registered []*TaskRecord
+	for start := 0; start < len(ready); start += maxNexumPlanRevisionTasks {
+		end := start + maxNexumPlanRevisionTasks
+		if end > len(ready) {
+			end = len(ready)
+		}
+		chunk := ready[start:end]
+		specs := make([]nex.TaskSpec, len(chunk))
+		for i, item := range chunk {
+			specs[i] = item.spec
+		}
+		reqID := sanitizeName("add-task-" + chunk[0].rec.Name)
+		if len(chunk) > 1 {
+			reqID = sanitizeName(fmt.Sprintf("add-tasks-%s-n%d-%d", chunk[0].rec.Name, len(chunk), ls.aggregate.BoardSeq()+1))
+		}
+		rev := nex.PlanRevision{
+			GoalID:    ls.aggregate.NexumGoalID(),
+			Head:      ls.aggregate.NexumPlanHead(),
+			Planner:   coordPub.ID(),
+			RequestID: reqID,
+			Tasks:     specs,
+		}
+		newHead, err := stores.Goals.Apply(rev, nex.Sign(coordID, nex.PlanSignatureDomain, rev))
+		if err != nil {
+			perTaskErrs = append(perTaskErrs, fmt.Errorf("nexum GoalStore.Apply(batch %d tasks starting %q): %w", len(chunk), chunk[0].rec.Name, err))
+			return registered, errors.Join(perTaskErrs...)
+		}
+		if stores.ShardedGoals != nil {
+			if shErr := WrapShardedGoalStore(stores.ShardedGoals, "swarm").PutSpecsBatch(specs); shErr != nil {
+				perTaskErrs = append(perTaskErrs, fmt.Errorf("nexum ShardedGoalStore.PutSpecsBatch(batch %d tasks starting %q): %w", len(chunk), chunk[0].rec.Name, shErr))
+				return registered, errors.Join(perTaskErrs...)
+			}
+		}
+		ls.aggregate.InstallPlanHead(newHead)
+		regNow := time.Now().UTC()
+		for _, item := range chunk {
+			gReady, gMismatch := ls.evaluateGateDepsLocked(item.rec)
+			updated, installErr := ls.aggregate.RegisterTaskPlan(lifecycle.TaskPlanRegistration{
+				Name: item.rec.Name, Expected: lifecycle.VersionOf(item.rec), TaskID: item.spec.ID(), Pinned: item.pinned,
+				Planned: item.planned, GatesReady: gReady, GateMismatch: gMismatch, Now: regNow,
+			})
+			if installErr != nil {
+				return registered, installErr
+			}
+			*item.rec = *updated // update only this detached staging value
+			registered = append(registered, item.rec)
+		}
+	}
+	if len(perTaskErrs) > 0 {
+		return registered, errors.Join(perTaskErrs...)
+	}
+	return registered, nil
+}

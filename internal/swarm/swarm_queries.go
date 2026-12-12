@@ -1,0 +1,533 @@
+package swarm
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// ResolveCaller maps a conversationID (or explicit swarmID + memberName fallback) to hydrated liveSwarm + memberName.
+func (m *Manager) resolveSwarmAndMember(swarmID, callerConvID string) (*liveSwarm, string, error) {
+	if strings.TrimSpace(callerConvID) == "" {
+		return nil, "", errors.New("caller_conv_id is required")
+	}
+	if swarmID == "" {
+		swarmID, _ = m.SwarmIDForConversation(callerConvID)
+	}
+	if swarmID == "" {
+		return nil, "", errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
+	}
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return nil, "", err
+	}
+	ls.mu.Lock()
+	var resolvedName string
+	resolvedSID := ls.swarmID
+	for _, mem := range ls.aggregate.Members() {
+		if mem.ConversationID == callerConvID {
+			resolvedName = mem.Name
+			if ls.aggregate.SwarmID() != "" {
+				resolvedSID = ls.aggregate.SwarmID()
+			}
+			break
+		}
+	}
+	ls.mu.Unlock()
+	if resolvedName != "" {
+		m.touchMemberActivityAtomic(resolvedSID, resolvedName, callerConvID, m.nowForLineage().UTC())
+		return ls, resolvedName, nil
+	}
+	return nil, "", fmt.Errorf("conversation %q is not an enrolled member of swarm %q", callerConvID, swarmID)
+}
+
+// SwarmIDForConversation performs a lock-minimal, zero-clone lookup of the primary swarm ID for convID
+// (picking the deepest active membership when multi-enrolled, falling back to the last historical entry).
+func (m *Manager) SwarmIDForConversation(convID string) (string, bool) {
+	if convID == "" {
+		return "", false
+	}
+	m.mu.RLock()
+	list := m.byConv[convID]
+	var chosen string
+	for i := len(list) - 1; i >= 0; i-- {
+		if ls := m.swarms[list[i].SwarmID]; ls != nil && ls.active.Load() {
+			chosen = list[i].SwarmID
+			break
+		}
+	}
+	if chosen == "" && len(list) > 0 {
+		chosen = list[len(list)-1].SwarmID
+	}
+	m.mu.RUnlock()
+	return chosen, chosen != ""
+}
+
+// TaskArtifactDigest returns the deterministic artifact digest and resolved slot for taskName
+// in O(1) without deep-cloning SwarmSnapshot or relying on Go map iteration order.
+func (m *Manager) TaskArtifactDigest(swarmID, taskName, slot string) (digest string, resolvedSlot string, ok bool) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return "", "", false
+	}
+	cleanTask := sanitizeName(taskName)
+	cleanSlot := sanitizeName(slot)
+	if err := m.lockHydrated(ls); err != nil {
+		return "", "", false
+	}
+	defer ls.mu.Unlock()
+	t := ls.aggregate.Task(cleanTask)
+	if t == nil {
+		// Fallback to raw key if caller passed unsanitized name.
+		t = ls.aggregate.Task(strings.TrimSpace(taskName))
+	}
+	if t == nil || len(t.Artifacts) == 0 {
+		return "", "", false
+	}
+	if cleanSlot != "" {
+		if ref, exists := t.Artifacts[cleanSlot]; exists && ref.Digest != "" {
+			return ref.Digest, cleanSlot, true
+		}
+		return "", "", false
+	}
+	return primaryTaskArtifact(t)
+}
+
+// primaryTaskArtifact deterministically picks a task's primary artifact (t.Outputs[0] -> "output" -> sorted keys).
+func primaryTaskArtifact(t *TaskRecord) (digest string, slot string, ok bool) {
+	if t == nil || len(t.Artifacts) == 0 {
+		return "", "", false
+	}
+	for _, outSlot := range t.Outputs {
+		if ref, exists := t.Artifacts[outSlot]; exists && ref.Digest != "" {
+			return ref.Digest, outSlot, true
+		}
+	}
+	if ref, exists := t.Artifacts["output"]; exists && ref.Digest != "" {
+		return ref.Digest, "output", true
+	}
+	keys := make([]string, 0, len(t.Artifacts))
+	for k := range t.Artifacts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if ref := t.Artifacts[k]; ref.Digest != "" {
+			return ref.Digest, k, true
+		}
+	}
+	return "", "", false
+}
+
+// ResolveByConversation returns a deep snapshot of the swarm containing convID and the member's name.
+func (m *Manager) ResolveByConversation(convID string) (*SwarmSnapshot, string, bool) {
+	sid, ok := m.SwarmIDForConversation(convID)
+	if !ok {
+		return nil, "", false
+	}
+	ls, err := m.getLiveRaw(sid)
+	if err != nil || ls == nil {
+		return nil, "", false
+	}
+	if err := m.ensureSnapshotHydrated(ls); err != nil {
+		return nil, "", false
+	}
+	if err := m.rlockHydrated(ls); err != nil {
+		return nil, "", false
+	}
+	member := ""
+	for _, mem := range ls.aggregate.Members() {
+		if mem != nil && mem.ConversationID == convID {
+			member = mem.Name
+			break
+		}
+	}
+	snap := ls.snapshotLocked()
+	ls.mu.RUnlock()
+	if !ls.active.Load() {
+		m.recordHistoricalLRUHit(ls)
+	}
+	return snap, member, true
+}
+
+// ListSwarms returns deep-cloned snapshots of all swarms sorted newest first.
+func (m *Manager) ListSwarms() []*SwarmSnapshot {
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		list = append(list, ls)
+	}
+	m.mu.RUnlock()
+
+	out := make([]*SwarmSnapshot, 0, len(list))
+	for _, ls := range list {
+		if err := m.ensureSnapshotHydrated(ls); err != nil {
+			continue
+		}
+		if err := m.rlockHydrated(ls); err != nil {
+			continue
+		}
+		snap := ls.snapshotLocked()
+		ls.mu.RUnlock()
+		out = append(out, snap)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// ListSwarmSummaries returns lightweight metadata summaries for all swarms sorted newest first,
+// reading atomic summary views lock-free without hydrating historical snapshots or deep-cloning.
+func (m *Manager) ListSwarmSummaries() []SwarmSummary {
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		list = append(list, ls)
+	}
+	m.mu.RUnlock()
+
+	out := make([]SwarmSummary, 0, len(list))
+	for _, ls := range list {
+		if lv := ls.lightView.Load(); lv != nil {
+			out = append(out, lv.Summary)
+			continue
+		}
+		ls.mu.RLock()
+		if ls.aggregate.Hydrated() {
+			out = append(out, ls.aggregate.Summary(ls.depth))
+		}
+		ls.mu.RUnlock()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// SwarmCounts returns active/completed/cancelled/total swarm counts lock-free without cloning snapshots.
+func (m *Manager) SwarmCounts() SwarmCounts {
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		list = append(list, ls)
+	}
+	m.mu.RUnlock()
+
+	var c SwarmCounts
+	for _, ls := range list {
+		var status string
+		if lv := ls.lightView.Load(); lv != nil {
+			status = lv.Summary.Status
+		} else {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() {
+				status = ls.aggregate.Status()
+			}
+			ls.mu.RUnlock()
+		}
+		c.Total++
+		switch status {
+		case SwarmStatusActive:
+			c.Active++
+		case SwarmStatusCancelled:
+			c.Cancelled++
+		default:
+			c.Completed++
+		}
+	}
+	return c
+}
+
+// GetSwarm returns a deep-cloned snapshot of swarmID without hydrating historical Nexum stores.
+func (m *Manager) GetSwarm(swarmID string) (*SwarmSnapshot, bool) {
+	if m == nil {
+		return nil, false
+	}
+	ls, err := m.getLiveRaw(swarmID)
+	if err != nil {
+		return nil, false
+	}
+	if err := m.ensureSnapshotHydrated(ls); err != nil {
+		return nil, false
+	}
+	if err := m.rlockHydrated(ls); err != nil {
+		return nil, false
+	}
+	snap := ls.snapshotLocked()
+	ls.mu.RUnlock()
+	if snap != nil {
+		for _, mem := range snap.Members {
+			if mem == nil {
+				continue
+			}
+			if atomAct := m.getMemberAtomicLastActiveAt(snap.SwarmID, mem.Name, mem.ConversationID); atomAct.After(mem.LastActiveAt) {
+				mem.LastActiveAt = atomAct
+			}
+		}
+	}
+	if !ls.active.Load() {
+		m.recordHistoricalLRUHit(ls)
+	}
+	return snap, true
+}
+
+// ReadyTasks returns tasks currently unlocked according to Nexum CoordinationStore.ReadyTasks,
+// memoized by (NexumPlanHead, Height, BoardSeq) so UI polling avoids repeated full-goal disk decrypts.
+func (m *Manager) ReadyTasks(swarmID string) ([]string, error) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	ls.mu.RLock()
+	if ls.aggregate.Hydrated() {
+		cacheKey := fmt.Sprintf("%s|%d|%d|%t", ls.aggregate.NexumPlanHead(), ls.aggregate.Height(), ls.taskMutationSeq.Load(), ls.aggregate.Paused())
+		if ls.readyCacheKey == cacheKey {
+			cached := slices.Clone(ls.readyCache)
+			ls.mu.RUnlock()
+			return cached, nil
+		}
+	}
+	ls.mu.RUnlock()
+
+	if err := m.ensureSnapshotHydrated(ls); err != nil {
+		return nil, err
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if err := m.ensureStateLocked(ls); err != nil {
+		return nil, err
+	}
+	cacheKey := fmt.Sprintf("%s|%d|%d|%t", ls.aggregate.NexumPlanHead(), ls.aggregate.Height(), ls.taskMutationSeq.Load(), ls.aggregate.Paused())
+	if ls.readyCacheKey == cacheKey {
+		return slices.Clone(ls.readyCache), nil
+	}
+	if ls.aggregate.Paused() {
+		ls.readyCacheKey = cacheKey
+		ls.readyCache = []string{}
+		return []string{}, nil
+	}
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseStores()
+	specs, err := stores.Coordination.ReadyTasks(ls.aggregate.NexumGoalID(), ls.aggregate.Height())
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]string, ls.aggregate.TaskCount())
+	for _, t := range ls.aggregate.Tasks() {
+		if t.TaskID != "" {
+			byID[t.TaskID] = t.Name
+		}
+	}
+	var names []string
+	for _, sp := range specs {
+		if n, ok := byID[sp.ID()]; ok {
+			if t := ls.aggregate.Task(n); t != nil && t.Status != TaskStatusWaitingHold && !IsTaskTerminalStatus(t.Status) {
+				names = append(names, n)
+			}
+		}
+	}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || t.Status != TaskStatusUnclaimed || len(t.GateDeps) == 0 || slices.Contains(names, tn) {
+			continue
+		}
+		usesV3Gate := false
+		for _, gd := range t.GateDeps {
+			if ac := ls.aggregate.Accords().Record(sanitizeName(gd.GateID)); ac != nil && IsV3AccordPrivacy(ac.Privacy) {
+				usesV3Gate = true
+				break
+			}
+		}
+		if usesV3Gate {
+			names = append(names, tn)
+		}
+	}
+	ls.readyCacheKey = cacheKey
+	ls.readyCache = slices.Clone(names)
+	return names, nil
+}
+
+// DiscoverSwarmGoal wraps Nexum v2.3.1 CoordinationStore.DiscoverGoal to report per-task
+// reclaimable, DependenciesMismatch, and GatesMismatch telemetry mapped to swarm task names.
+func (m *Manager) DiscoverSwarmGoal(swarmID string) (*SwarmGoalDiscovery, error) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.rlockHydrated(ls); err != nil {
+		return nil, err
+	}
+	goalID := ls.aggregate.NexumGoalID()
+	height := ls.aggregate.Height()
+	if height < 1 {
+		height = 1
+	}
+	byID := make(map[string]string, ls.aggregate.TaskCount())
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.TaskID != "" {
+			byID[t.TaskID] = t.Name
+		}
+	}
+	ls.mu.RUnlock()
+
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseStores()
+
+	discovered, cacheMisses, err := stores.Coordination.DiscoverGoal(goalID, height)
+	if err != nil {
+		return nil, err
+	}
+	out := &SwarmGoalDiscovery{
+		SwarmID:              swarmID,
+		GoalID:               goalID,
+		Height:               height,
+		CacheMissValidations: cacheMisses,
+		Tasks:                make([]TaskDiscoveryInfo, 0, len(discovered)),
+	}
+	for _, d := range discovered {
+		name := byID[d.TaskID]
+		if name == "" {
+			name = d.Task.Nonce
+		}
+		info := TaskDiscoveryInfo{
+			TaskName:             name,
+			TaskID:               d.TaskID,
+			Status:               d.Status,
+			Generation:           d.Generation,
+			LeaseUntilHeight:     d.LeaseUntilHeight,
+			DependenciesReady:    d.DependenciesReady,
+			DependenciesMismatch: d.DependenciesMismatch,
+			GatesReady:           d.GatesReady,
+			GatesMismatch:        d.GatesMismatch,
+		}
+		out.Tasks = append(out.Tasks, info)
+		if d.Status == "reclaimable" {
+			out.Reclaimable = append(out.Reclaimable, name)
+		}
+		if d.DependenciesMismatch {
+			out.DependenciesMismatch = append(out.DependenciesMismatch, name)
+		}
+		if d.GatesMismatch {
+			out.GatesMismatch = append(out.GatesMismatch, name)
+		}
+	}
+	return out, nil
+}
+
+// SwarmStoreStats aggregates Nexum Store.Stats() across Goal, Protocol, Coordination, and Accord stores
+// plus optional Nexum v3 ShardedGoalStore and Raft/HotStuff BFT authority epoch telemetry.
+func (m *Manager) SwarmStoreStats(swarmID string) (*SwarmStoreStats, error) {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	stores, lease, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseStores()
+
+	stats := stores.StatsWithLeaseCached(swarmID, lease)
+	if err := m.rlockHydrated(ls); err != nil {
+		return nil, err
+	}
+	goalStoreMode := ls.aggregate.GoalStoreMode()
+	consensusMode := ls.aggregate.ConsensusMode()
+	epochHeight := ls.aggregate.EpochHeight()
+	epochHead := ls.aggregate.EpochHead()
+	stateRoot := ls.aggregate.StateRoot()
+	clusterID := ls.swarmClusterIDLocked()
+	ls.mu.RUnlock()
+
+	if stores.ShardedGoals != nil {
+		shStats := WrapShardedGoalStore(stores.ShardedGoals, "swarm").StatsWithStores(swarmID, stores, lease)
+		stats.GoalStoreMode = GoalStoreSharded
+		stats.ShardCount = shStats.ShardCount
+		stats.ShardedTasks = shStats.TotalTasks
+		stats.ShardedBytes = shStats.TotalShardBytes
+		stats.Sharded = &shStats
+	} else if goalStoreMode != "" {
+		stats.GoalStoreMode = goalStoreMode
+	}
+	stats.ConsensusMode = consensusMode
+	stats.EpochHeight = epochHeight
+	stats.EpochHead = epochHead
+	stats.StateRoot = stateRoot
+
+	if st, sErr := m.V3AuthorityLogs().Status(clusterID, false); sErr == nil && st != nil {
+		stats.ConsensusMode = nonEmpty(stats.ConsensusMode, string(st.Mode))
+		if st.Height > stats.EpochHeight {
+			stats.EpochHeight = st.Height
+		}
+		if st.HeadHash != "" {
+			stats.EpochHead = st.HeadHash
+		}
+		if st.StateRoot != "" {
+			stats.StateRoot = st.StateRoot
+		}
+	}
+	return &stats, nil
+}
+
+// AggregateStoreStats sums Store.Stats() across all currently resident swarms without hydrating historical swarms.
+func (m *Manager) AggregateStoreStats() SwarmStoreStats {
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		list = append(list, ls)
+	}
+	m.mu.RUnlock()
+
+	var agg SwarmStoreStats
+	for _, ls := range list {
+		stores, lease, releaseStores, ok := ls.residency.TryAcquire()
+		if !ok {
+			continue
+		}
+		s := stores.StatsWithLeaseCached(ls.swarmID, lease)
+		if stores.ShardedGoals != nil {
+			shStats := WrapShardedGoalStore(stores.ShardedGoals, "swarm").StatsWithStores(ls.swarmID, stores, lease)
+			agg.GoalStoreMode = GoalStoreSharded
+			agg.ShardCount += shStats.ShardCount
+			agg.ShardedTasks += shStats.TotalTasks
+			agg.ShardedBytes += shStats.TotalShardBytes
+		}
+		releaseStores()
+		agg.Goals = addStoreStats(agg.Goals, s.Goals)
+		agg.Protocols = addStoreStats(agg.Protocols, s.Protocols)
+		agg.Coordination = addStoreStats(agg.Coordination, s.Coordination)
+		agg.Accords = addStoreStats(agg.Accords, s.Accords)
+		agg.Total = addStoreStats(agg.Total, s.Total)
+	}
+	return agg
+}
+
+// SwarmSettled reports whether every non-coordinator worker in swarmID is either killed or waiting.
+func (m *Manager) SwarmSettled(swarmID string) bool {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return true
+	}
+	if err := m.lockHydrated(ls); err != nil {
+		return true
+	}
+	defer ls.mu.Unlock()
+	for _, mem := range ls.aggregate.Members() {
+		if mem.Name == RoleCoordinator || mem.State == MemberStateKilled {
+			continue
+		}
+		if mem.State == MemberStateWorking {
+			return false
+		}
+	}
+	return true
+}

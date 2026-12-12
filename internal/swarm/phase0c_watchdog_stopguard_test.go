@@ -19,7 +19,7 @@ func clearMemberAtomicActivityForTest(mgr *Manager, swarmID, memberName, convID 
 	for _, k := range keys {
 		mgr.memberActivityNano.Delete(k)
 		if mgr.wsBus != nil {
-			mgr.wsBus.memberActivity.Delete(k)
+			mgr.wsBus.ClearMemberActivity(k)
 		}
 	}
 }
@@ -53,12 +53,12 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		ls := f.live()
 		ls.mu.Lock()
 		for _, mn := range []string{"wparked", "widle"} {
-			if m := ls.state.Members[mn]; m != nil {
-				m.LastActiveAt = past
+			if m := ls.aggregate.Member(mn); m != nil {
+				mutateMemberForTest(ls, mn, func(m *MemberRecord) { m.LastActiveAt = past })
 			}
 		}
-		ls.state.Tasks["t_parked"].UpdatedAt = past
-		ls.state.Tasks["t_idle"].UpdatedAt = past
+		mutateTaskForTest(ls, "t_parked", func(task *TaskRecord) { task.UpdatedAt = past })
+		mutateTaskForTest(ls, "t_idle", func(task *TaskRecord) { task.UpdatedAt = past })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "wparked", wParked.ConversationID)
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "widle", wIdle.ConversationID)
@@ -71,7 +71,7 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 
 		time.Sleep(35 * time.Millisecond)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		// Wait for async waker (10ms) to flush queued recovery message.
 		deadline := time.Now().Add(time.Second)
@@ -107,32 +107,28 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		past := time.Now().UTC().Add(-10 * time.Second)
 		ls := f.live()
 		ls.mu.Lock()
-		ls.state.Members["w1"].LastActiveAt = past
-		ls.state.Tasks["t_esc"].UpdatedAt = past
+		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
+		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = past })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
 
 		// Tick 1: triggers initial active recovery (recorded in wd.activeRecovered).
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		keyGen1 := watchdogActiveTaskKey(f.id, "t_esc", 1, "w1")
-		wd.mu.Lock()
-		_, hasRec1 := wd.activeRecovered[keyGen1]
-		_, hasEsc1 := wd.activeEscalated[keyGen1]
-		wd.mu.Unlock()
+		_, hasRec1 := wd.Status().ActiveRecovered[keyGen1]
+		_, hasEsc1 := wd.Status().ActiveEscalated[keyGen1]
 		wantTrue(t, hasRec1 && !hasEsc1, "tick 1 should recover without escalating yet")
 
 		// Allow tick 1's async wake (10ms) + activeStallTimeout (25ms) to elapse while still IDLE -> Tick 2 escalates.
 		time.Sleep(60 * time.Millisecond)
 		coordBeforeEsc := len(h.ls.sentFor(f.coordConv))
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
-		wd.mu.Lock()
-		hasEsc2 := wd.activeEscalated[keyGen1]
-		wd.mu.Unlock()
+		hasEsc2 := wd.Status().ActiveEscalated[keyGen1]
 		wantTrue(t, hasEsc2, "tick 2 should populate activeEscalated[%s]", keyGen1)
 
 		// Wait for tick 2's escalation wake to finish delivering to coordinator before recording baseline.
@@ -147,34 +143,30 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		// activeEscalated MUST NOT self-wipe just because stalledActive becomes empty on this tick!
 		h.mgr.touchMemberActivityAtomic(f.id, "w1", w1.ConversationID, time.Now().UTC())
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
-		wd.mu.Lock()
-		stillHasRec := !wd.activeRecovered[keyGen1].IsZero()
-		stillHasEsc := wd.activeEscalated[keyGen1]
-		wd.mu.Unlock()
+		stillHasRec := !wd.Status().ActiveRecovered[keyGen1].IsZero()
+		stillHasEsc := wd.Status().ActiveEscalated[keyGen1]
 		wantTrue(t, stillHasRec && stillHasEsc, "activeEscalated[%s] must NOT self-wipe on active task activity bump", keyGen1)
 
 		// Even if worker falls idle again past timeout, coordinator must NOT be spammed a 2nd time for gen=1.
 		time.Sleep(60 * time.Millisecond)
 		ls.mu.Lock()
-		ls.state.Members["w1"].LastActiveAt = time.Now().UTC().Add(-10 * time.Second)
-		ls.state.Tasks["t_esc"].UpdatedAt = time.Now().UTC().Add(-10 * time.Second)
+		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = time.Now().UTC().Add(-10 * time.Second) })
+		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = time.Now().UTC().Add(-10 * time.Second) })
 		ls.mu.Unlock()
 		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		wantEq(t, len(h.ls.sentFor(f.coordConv)), coordMsgsBefore, "coordinator must not receive duplicate escalation for same gen=1 key")
 
 		// Transition task to terminal Accepted -> Tick must now prune keyGen1 cleanly.
 		f.complete("t_esc", "w1", "v1", "done")
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
-		wd.mu.Lock()
-		_, recAfterDone := wd.activeRecovered[keyGen1]
-		_, escAfterDone := wd.activeEscalated[keyGen1]
-		wd.mu.Unlock()
+		_, recAfterDone := wd.Status().ActiveRecovered[keyGen1]
+		_, escAfterDone := wd.Status().ActiveEscalated[keyGen1]
 		wantTrue(t, !recAfterDone && !escAfterDone, "terminal task must prune activeRecovered & activeEscalated for %s", keyGen1)
 	})
 
@@ -198,8 +190,8 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 		backdate := func() {
 			ls := f.live()
 			ls.mu.Lock()
-			ls.state.Members["w1"].LastActiveAt = past
-			ls.state.Tasks["t_atom"].UpdatedAt = past
+			mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
+			mutateTaskForTest(ls, "t_atom", func(task *TaskRecord) { task.UpdatedAt = past })
 			ls.mu.Unlock()
 			clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
 		}
@@ -211,16 +203,13 @@ func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *t
 			h.ls.stepCounts[w1.ConversationID] = 1
 		})
 		wd.tick() // seed baseline stepCount=1 while past -> note StepCount=1 doesn't bump until > prev, so re-backdate & clear recovery
-		wd.wg.Wait()
-		wd.mu.Lock()
-		wd.activeRecovered = make(map[string]time.Time)
-		wd.activeEscalated = make(map[string]bool)
-		wd.mu.Unlock()
+		wd.Join()
+		wd.ResetRecoveryForTests()
 		backdate()
 		h.ls.locked(func() { h.ls.stepCounts[w1.ConversationID] = 3 }) // delta > 0!
 		beforeMsgs := len(h.ls.sentFor(w1.ConversationID))
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		wantEq(t, len(h.ls.sentFor(w1.ConversationID)), beforeMsgs, "StepCount delta must suppress active recovery")
 		snap1 := f.state()
 		wantTrue(t, snap1.Members["w1"].LastActiveAt.After(past.Add(time.Minute)), "GetSwarm projects atomic StepCount LastActiveAt")
@@ -489,13 +478,7 @@ func TestPhase0C_ZeroZombieCancelledLeases_AndWorktreeHygiene(t *testing.T) {
 
 		// Verify open workspace contract note was auto-resolved by ResolveSwarmWorkspaceNotes.
 		wsKey := normalizeBusWSKeys([]string{"file://" + repoDir})[0]
-		h.mgr.wsBus.mu.Lock()
-		room := h.mgr.wsBus.rooms[wsKey]
-		var eff []WorkspaceEvent
-		if room != nil {
-			eff, _ = latestEffectiveWorkspaceNotes(room.events)
-		}
-		h.mgr.wsBus.mu.Unlock()
+		eff, _ := latestEffectiveWorkspaceNotes(h.mgr.wsBus.RoomSnapshot(wsKey).Events)
 		wantTrue(t, len(eff) > 0 && eff[0].Status == BlackboardStatusResolved, "workspace note should be resolved on cancel: %+v", eff)
 	})
 
