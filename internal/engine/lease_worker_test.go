@@ -95,7 +95,16 @@ nodes:
 	if restored.Status != RunStatusCompleted || restored.Nodes["build"].WorkerReceipt == nil || restored.Nodes["build"].WorkerReceipt.Head != build.Finalized.Head {
 		t.Fatalf("resume status=%s err=%s", restored.Status, restored.Error)
 	}
-	reloaded.runs[st.RunID].Nodes["build"].Output = "tampered"
+	reloaded.mu.Lock()
+	if stCur, ok := reloaded.runs[st.RunID]; ok {
+		stCur.Nodes["build"].Output = "tampered"
+	} else if stCur, ok := reloaded.coldCache.get(st.RunID); ok {
+		stCur.Nodes["build"].Output = "tampered"
+	} else {
+		reloaded.mu.Unlock()
+		t.Fatalf("expected run %s in runs or coldCache", st.RunID)
+	}
+	reloaded.mu.Unlock()
 	if _, err := reloaded.ResumeRun(context.Background(), st.RunID); err != nil {
 		t.Fatal(err)
 	}

@@ -3,34 +3,41 @@ package server
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
-	"maps"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 const (
-	maxSSESubscribers      = 64
-	maxSSEFilterIDs        = 64
-	maxSSEKnownSwarms      = 512
-	defaultSSECoalesce     = 150 * time.Millisecond
-	defaultSSEPing         = 20 * time.Second
-	defaultSSETTL          = 5 * time.Minute
-	defaultSSEWriteTimeout = 5 * time.Second
+	maxSSESubscribers        = 64
+	maxSSEFilterIDs          = 64
+	maxSSEKnownSwarms        = 512
+	maxSSEPendingPerSub      = 512
+	resetSSEPendingThreshold = 32
+	defaultSSECoalesce       = 150 * time.Millisecond
+	defaultSSEPing           = 20 * time.Second
+	defaultSSETTL            = 5 * time.Minute
+	defaultSSEWriteTimeout   = 5 * time.Second
 )
 
 type (
+	ssePendingKey struct {
+		event, target, action string
+		seq                   uint64
+	}
 	sseEvent struct {
-		Event, Data, Frame, Target string
-		BoardSeq                   uint64
-		Immediate                  bool
+		Event, Data, Frame, Target, Action string
+		BoardSeq                           uint64
+		Immediate                          bool
 	}
 	sseFilter struct {
 		swarmIDs, wsKeys, runIDs, knownSwarms map[string]struct{}
@@ -41,7 +48,9 @@ type (
 		createdAt             time.Time
 		signal, urgent, evict chan struct{}
 		evictOnce             sync.Once
-		pending               map[string]sseEvent
+		pending               map[ssePendingKey]sseEvent
+		bbSeqPending          int
+		bbSummaryPending      int
 		filtered              bool
 		filter                sseFilter
 		knownSwarms           map[string]struct{}
@@ -54,6 +63,10 @@ type (
 		subs                              map[*sseSub]struct{}
 		nextID                            uint64
 		nextBBSeq                         atomic.Uint64
+		subCount                          atomic.Int64
+		closedFlag                        atomic.Bool
+		closedCh                          chan struct{}
+		closeOnce                         sync.Once
 		maxSubs                           int
 		coalesce, ping, ttl, writeTimeout time.Duration
 		closed                            bool
@@ -176,11 +189,111 @@ func (s *sseSub) matches(ev sseEvent) bool {
 func formatSSEFrame(event, data string) string { return "event: " + event + "\ndata: " + data + "\n\n" }
 func (s *sseSub) closeEvict()                  { s.evictOnce.Do(func() { close(s.evict) }) }
 
+const hexDigits = "0123456789abcdef"
+
+func appendJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b >= 0x20 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '"', '\\':
+				dst = append(dst, '\\', b)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexDigits[b>>4], hexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\u202`...)
+			dst = append(dst, hexDigits[r&0x0f])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func appendSSEFrame(dst []byte, ev sseEvent) []byte {
+	if ev.Frame != "" {
+		return append(dst, ev.Frame...)
+	}
+	switch ev.Event {
+	case "swarm":
+		dst = append(dst, "event: swarm\ndata: {\"swarm_id\":"...)
+		dst = appendJSONString(dst, ev.Target)
+		dst = append(dst, ",\"board_seq\":"...)
+		dst = strconv.AppendUint(dst, ev.BoardSeq, 10)
+		if ev.Action != "" {
+			dst = append(dst, ",\"action\":"...)
+			dst = appendJSONString(dst, ev.Action)
+		}
+		return append(dst, "}\n\n"...)
+	case "run":
+		dst = append(dst, "event: run\ndata: {\"run_id\":"...)
+		dst = appendJSONString(dst, ev.Target)
+		dst = append(dst, ",\"status\":"...)
+		dst = appendJSONString(dst, ev.Data)
+		return append(dst, "}\n\n"...)
+	default:
+		dst = append(dst, "event: "...)
+		dst = append(dst, ev.Event...)
+		dst = append(dst, "\ndata: "...)
+		dst = append(dst, ev.Data...)
+		return append(dst, "\n\n"...)
+	}
+}
+
 func newEventHub() *eventHub {
 	return &eventHub{
-		subs: make(map[*sseSub]struct{}), maxSubs: maxSSESubscribers,
+		subs: make(map[*sseSub]struct{}), maxSubs: maxSSESubscribers, closedCh: make(chan struct{}),
 		coalesce: defaultSSECoalesce, ping: defaultSSEPing, ttl: defaultSSETTL, writeTimeout: defaultSSEWriteTimeout,
 	}
+}
+
+func (h *eventHub) doneCh() <-chan struct{} {
+	if h == nil {
+		return nil
+	}
+	return h.closedCh
+}
+
+func (h *eventHub) isClosed() bool {
+	return h != nil && h.closedFlag.Load()
 }
 
 func (h *eventHub) config() sseConfig {
@@ -194,9 +307,7 @@ func (h *eventHub) ActiveCount() int {
 	if h == nil {
 		return 0
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.subs)
+	return int(h.subCount.Load())
 }
 
 func (h *eventHub) Close() {
@@ -205,10 +316,15 @@ func (h *eventHub) Close() {
 	}
 	h.mu.Lock()
 	h.closed = true
+	h.closedFlag.Store(true)
+	if h.closedCh != nil {
+		h.closeOnce.Do(func() { close(h.closedCh) })
+	}
 	for sub := range h.subs {
 		delete(h.subs, sub)
 		sub.closeEvict()
 	}
+	h.subCount.Store(0)
 	h.mu.Unlock()
 }
 
@@ -243,9 +359,10 @@ func (h *eventHub) subscribeWithFilter(f sseFilter) (*sseSub, bool) {
 	sub := &sseSub{
 		id: h.nextID, createdAt: time.Now(),
 		signal: make(chan struct{}, 1), urgent: make(chan struct{}, 1), evict: make(chan struct{}),
-		pending: make(map[string]sseEvent), filtered: filtered, filter: f, knownSwarms: known,
+		pending: make(map[ssePendingKey]sseEvent), filtered: filtered, filter: f, knownSwarms: known,
 	}
 	h.subs[sub] = struct{}{}
+	h.subCount.Store(int64(len(h.subs)))
 	return sub, true
 }
 
@@ -253,29 +370,49 @@ func (h *eventHub) unsubscribe(sub *sseSub) {
 	if h != nil && sub != nil {
 		h.mu.Lock()
 		delete(h.subs, sub)
+		h.subCount.Store(int64(len(h.subs)))
 		h.mu.Unlock()
 	}
 }
 
-func (h *eventHub) publish(key string, ev sseEvent) {
-	if h == nil {
+func (h *eventHub) publish(key ssePendingKey, ev sseEvent) {
+	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
 		return
-	}
-	if ev.Frame == "" {
-		ev.Frame = formatSSEFrame(ev.Event, ev.Data)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed {
+	if h.closed || len(h.subs) == 0 {
 		return
 	}
 	for sub := range h.subs {
 		if !sub.matches(ev) {
 			continue
 		}
+		subKey := key
+		prev, exists := sub.pending[subKey]
+		if subKey.event == "blackboard" && subKey.seq != 0 && !exists {
+			if sub.bbSeqPending >= maxSSEPendingPerSub {
+				// Coalesce overflowed blackboard seq keys onto a per-swarm summary key (seq=0),
+				// bounded separately by maxSSEKnownSwarms. Never drop swarm/run/prefs keys.
+				subKey = ssePendingKey{event: "blackboard", target: ev.Target}
+				prev, exists = sub.pending[subKey]
+				if !exists {
+					if sub.bbSummaryPending >= maxSSEKnownSwarms {
+						select {
+						case sub.urgent <- struct{}{}:
+						default:
+						}
+						continue
+					}
+					sub.bbSummaryPending++
+				}
+			} else {
+				sub.bbSeqPending++
+			}
+		}
 		subEv := ev
-		subEv.Immediate = ev.Immediate || sub.pending[key].Immediate
-		sub.pending[key] = subEv
+		subEv.Immediate = ev.Immediate || prev.Immediate
+		sub.pending[subKey] = subEv
 		ch := sub.signal
 		if subEv.Immediate {
 			ch = sub.urgent
@@ -287,68 +424,133 @@ func (h *eventHub) publish(key string, ev sseEvent) {
 	}
 }
 
-func (h *eventHub) drain(sub *sseSub) []sseEvent {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(sub.pending) == 0 {
-		return nil
+func comparePendingSeq(event string, a, b uint64) int {
+	if a == b {
+		return 0
 	}
-	out := make([]sseEvent, 0, len(sub.pending))
-	for _, k := range slices.Sorted(maps.Keys(sub.pending)) {
-		out = append(out, sub.pending[k])
-		delete(sub.pending, k)
+	if event == "blackboard" {
+		// Summary keys (seq==0) hold coalesced overflow updates newer than seq>0 keys.
+		if a == 0 {
+			return 1
+		}
+		if b == 0 {
+			return -1
+		}
 	}
-	return out
+	return cmp.Compare(a, b)
 }
 
-func (h *eventHub) publishJSON(key, event string, payload any, target string, boardSeq uint64, immediate bool) {
-	if h == nil {
+func (h *eventHub) drainInto(sub *sseSub, dst []sseEvent) []sseEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := len(sub.pending)
+	if n == 0 {
+		return dst[:0]
+	}
+	if cap(dst) < n {
+		dst = make([]sseEvent, 0, n)
+	} else {
+		dst = dst[:0]
+	}
+	if n == 1 {
+		for _, ev := range sub.pending {
+			dst = append(dst, ev)
+		}
+	} else {
+		keys := make([]ssePendingKey, 0, n)
+		for k := range sub.pending {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, func(a, b ssePendingKey) int {
+			return cmp.Or(
+				cmp.Compare(a.event, b.event),
+				cmp.Compare(a.target, b.target),
+				cmp.Compare(a.action, b.action),
+				comparePendingSeq(a.event, a.seq, b.seq),
+			)
+		})
+		for _, k := range keys {
+			dst = append(dst, sub.pending[k])
+		}
+	}
+	if n > resetSSEPendingThreshold {
+		sub.pending = make(map[ssePendingKey]sseEvent)
+	} else {
+		clear(sub.pending)
+	}
+	sub.bbSeqPending = 0
+	sub.bbSummaryPending = 0
+	return dst
+}
+
+func (h *eventHub) drain(sub *sseSub) []sseEvent {
+	return h.drainInto(sub, nil)
+}
+
+func (h *eventHub) publishJSON(key ssePendingKey, event string, payload any, target string, boardSeq uint64, immediate bool) {
+	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
 		return
 	}
 	b, _ := json.Marshal(payload)
-	data := string(b)
-	h.publish(key, sseEvent{Event: event, Data: data, Frame: formatSSEFrame(event, data), Target: target, BoardSeq: boardSeq, Immediate: immediate})
+	frame := make([]byte, 0, len("event: \ndata: \n\n")+len(event)+len(b))
+	frame = append(frame, "event: "...)
+	frame = append(frame, event...)
+	frame = append(frame, "\ndata: "...)
+	frame = append(frame, b...)
+	frame = append(frame, "\n\n"...)
+	h.publish(key, sseEvent{Event: event, Frame: string(frame), Target: target, BoardSeq: boardSeq, Immediate: immediate})
 }
 
 // PublishSwarm enqueues a coalesced invalidation event for a swarm update.
 func (h *eventHub) PublishSwarm(swarmID string, boardSeq uint64) {
-	if swarmID != "" {
-		h.publishJSON("swarm:"+swarmID, "swarm", map[string]any{"swarm_id": swarmID, "board_seq": boardSeq}, swarmID, boardSeq, false)
+	if h == nil || swarmID == "" || h.subCount.Load() == 0 || h.closedFlag.Load() {
+		return
 	}
+	h.publish(ssePendingKey{event: "swarm", target: swarmID}, sseEvent{
+		Event: "swarm", Target: swarmID, BoardSeq: boardSeq,
+	})
 }
 
 // PublishRun enqueues a coalesced invalidation event for a DAG run update.
 func (h *eventHub) PublishRun(runID, status string) {
-	if runID != "" {
-		h.publishJSON("run:"+runID, "run", map[string]any{"run_id": runID, "status": status}, runID, 0,
-			status == "completed" || status == "failed" || status == "cancelled")
+	if h == nil || runID == "" || h.subCount.Load() == 0 || h.closedFlag.Load() {
+		return
 	}
+	h.publish(ssePendingKey{event: "run", target: runID}, sseEvent{
+		Event: "run", Data: status, Target: runID,
+		Immediate: status == "completed" || status == "failed" || status == "cancelled",
+	})
 }
 
 // PublishPrefs broadcasts an immediate UI preferences update to all SSE subscribers,
 // bypassing per-swarm, workspace, and run stream filters.
 func (h *eventHub) PublishPrefs(prefs any) {
-	if h == nil || prefs == nil {
+	if h == nil || prefs == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
 		return
 	}
-	h.publishJSON("prefs", "prefs", prefs, "", 0, true)
+	h.publishJSON(ssePendingKey{event: "prefs"}, "prefs", prefs, "", 0, true)
 }
 
 // PublishBlackboard emits an immediate typed blackboard update event matched by swarm_id filter.
 func (h *eventHub) PublishBlackboard(swarmID string, count int, entry any) {
+	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
+		return
+	}
 	swarmID = strings.TrimSpace(swarmID)
-	if h == nil || swarmID == "" {
+	if swarmID == "" {
 		return
 	}
 	seq := h.nextBBSeq.Add(1)
-	payload := map[string]any{
-		"swarm_id":         swarmID,
-		"blackboard_count": count,
+	payload := struct {
+		SwarmID         string `json:"swarm_id"`
+		BlackboardCount int    `json:"blackboard_count"`
+		Entry           any    `json:"entry,omitempty"`
+	}{
+		SwarmID:         swarmID,
+		BlackboardCount: count,
+		Entry:           entry,
 	}
-	if entry != nil {
-		payload["entry"] = entry
-	}
-	h.publishJSON(fmt.Sprintf("blackboard:%s:%020d", swarmID, seq), "blackboard", payload, swarmID, 0, true)
+	h.publishJSON(ssePendingKey{event: "blackboard", target: swarmID, seq: seq}, "blackboard", payload, swarmID, 0, true)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -383,16 +585,25 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(kv[0], kv[1])
 	}
 	rc, cfg := http.NewResponseController(w), s.events.config()
-	writeSSE := func(payload string) bool {
+	writeSSEString := func(payload string) bool {
 		_ = rc.SetWriteDeadline(time.Now().Add(cfg.writeTimeout))
-		_, err := fmt.Fprint(w, payload)
+		_, err := io.WriteString(w, payload)
 		if err != nil || rc.Flush() != nil {
 			return false
 		}
 		_ = rc.SetWriteDeadline(time.Time{})
 		return true
 	}
-	if !writeSSE(": connected\n\n") {
+	writeSSEBytes := func(payload []byte) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(cfg.writeTimeout))
+		_, err := w.Write(payload)
+		if err != nil || rc.Flush() != nil {
+			return false
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+		return true
+	}
+	if !writeSSEString(": connected\n\n") {
 		return
 	}
 
@@ -400,31 +611,41 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer pingTicker.Stop()
 	defer ttlTimer.Stop()
 
-	var flushTimer *time.Timer
-	var flushCh <-chan time.Time
+	var (
+		flushTimer   *time.Timer
+		flushCh      <-chan time.Time
+		flushPending bool
+		drainBuf     []sseEvent
+		frameBuf     []byte
+	)
 	stopTimer := func() {
-		if flushTimer != nil {
+		if flushTimer != nil && flushPending {
 			if !flushTimer.Stop() {
 				select {
 				case <-flushTimer.C:
 				default:
 				}
 			}
-			flushTimer, flushCh = nil, nil
+			flushPending = false
+			flushCh = nil
 		}
 	}
-	defer stopTimer()
+	defer func() {
+		if flushTimer != nil {
+			flushTimer.Stop()
+		}
+	}()
 
 	writePending := func() bool {
-		events := s.events.drain(sub)
-		if len(events) == 0 {
+		drainBuf = s.events.drainInto(sub, drainBuf[:0])
+		if len(drainBuf) == 0 {
 			return true
 		}
-		var sb strings.Builder
-		for _, ev := range events {
-			sb.WriteString(cmp.Or(ev.Frame, formatSSEFrame(ev.Event, ev.Data)))
+		frameBuf = frameBuf[:0]
+		for i := range drainBuf {
+			frameBuf = appendSSEFrame(frameBuf, drainBuf[i])
 		}
-		return writeSSE(sb.String())
+		return writeSSEBytes(frameBuf)
 	}
 
 	for ctx := r.Context(); ; {
@@ -432,10 +653,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-sub.evict:
-			_ = writeSSE("event: evicted\ndata: {\"reason\":\"capacity\"}\n\n")
+			_ = writeSSEString("event: evicted\ndata: {\"reason\":\"capacity\"}\n\n")
 			return
 		case <-ttlTimer.C:
-			_ = writeSSE("event: recycle\ndata: {\"reason\":\"ttl\"}\n\n")
+			_ = writeSSEString("event: recycle\ndata: {\"reason\":\"ttl\"}\n\n")
 			return
 		case <-sub.urgent:
 			stopTimer()
@@ -447,17 +668,23 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if !writePending() {
 					return
 				}
-			} else if flushTimer == nil {
-				flushTimer = time.NewTimer(cfg.coalesce)
+			} else if !flushPending {
+				if flushTimer == nil {
+					flushTimer = time.NewTimer(cfg.coalesce)
+				} else {
+					flushTimer.Reset(cfg.coalesce)
+				}
 				flushCh = flushTimer.C
+				flushPending = true
 			}
 		case <-flushCh:
-			flushTimer, flushCh = nil, nil
+			flushPending = false
+			flushCh = nil
 			if !writePending() {
 				return
 			}
 		case <-pingTicker.C:
-			if !writeSSE(": ping\n\n") {
+			if !writeSSEString(": ping\n\n") {
 				return
 			}
 		}

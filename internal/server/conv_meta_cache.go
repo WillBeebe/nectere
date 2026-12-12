@@ -20,6 +20,7 @@ import (
 
 const (
 	maxConvMetaCacheEntries  = 1024
+	maxConvMetaCacheBytes    = 4 << 20
 	convMetaActiveTTL        = 5 * time.Second
 	convMetaTerminalTTL      = 10 * time.Minute
 	convMetaNegativeTTL      = 30 * time.Second
@@ -35,6 +36,7 @@ type (
 		result                convMetaResult
 		err                   error
 		expiresAt, lastAccess time.Time
+		sizeBytes             int64
 	}
 	convMetaFlight struct {
 		done chan struct{}
@@ -46,13 +48,21 @@ type (
 		entries    map[string]*convMetaEntry
 		inflight   map[string]*convMetaFlight
 		maxEntries int
+		maxBytes   int64
+		totalBytes int64
 		now        func() time.Time
 		bgWG       sync.WaitGroup
 	}
 )
 
 func newConvMetaCache() *convMetaCache {
-	return &convMetaCache{entries: make(map[string]*convMetaEntry), inflight: make(map[string]*convMetaFlight), maxEntries: maxConvMetaCacheEntries, now: time.Now}
+	return &convMetaCache{
+		entries:    make(map[string]*convMetaEntry),
+		inflight:   make(map[string]*convMetaFlight),
+		maxEntries: maxConvMetaCacheEntries,
+		maxBytes:   maxConvMetaCacheBytes,
+		now:        time.Now,
+	}
 }
 
 func (c *convMetaCache) waitBGForTests() {
@@ -84,6 +94,37 @@ func (c *convMetaCache) getOrFetchWithOptions(ctx context.Context, convID string
 	return c.getOrFetchKey(ctx, convMetaSummaryKeyPrefix+trimmed, trimmed, true, isTerminal, fetch)
 }
 
+func estimateConvMetaEntryBytes(e *convMetaEntry) int64 {
+	if e == nil {
+		return 0
+	}
+	size := int64(128)
+	if e.err != nil {
+		size += int64(len(e.err.Error())) + 64
+	}
+	if s := e.result.Snapshot; s != nil {
+		size += int64(len(s.CascadeID)+len(s.TrajectoryID)+len(s.Status)+len(s.LastReply)+len(s.LastError)) + 128
+		for i := range s.WaitingSteps {
+			ws := &s.WaitingSteps[i]
+			size += int64(len(ws.ConversationID)+len(ws.TrajectoryID)+len(ws.StepType)+len(ws.Kind)) + 128
+			for j := range ws.Questions {
+				q := &ws.Questions[j]
+				size += int64(len(q.Question)+len(q.WriteInResponse)) + 64
+				size += int64(len(q.Options))*48 + int64(len(q.SelectedOptionIDs))*24
+			}
+			size += int64(len(ws.PermissionSpec)) * 64
+		}
+	}
+	return size
+}
+
+func (c *convMetaCache) deleteLocked(key string) {
+	if e, ok := c.entries[key]; ok {
+		c.totalBytes = max(int64(0), c.totalBytes-e.sizeBytes)
+		delete(c.entries, key)
+	}
+}
+
 func (c *convMetaCache) runFetch(ctx context.Context, cacheKey string, isSWR bool, isTerminal func() bool, fetch func(context.Context) (convMetaResult, error), f *convMetaFlight) (r convMetaResult, ferr error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -91,6 +132,9 @@ func (c *convMetaCache) runFetch(ctx context.Context, cacheKey string, isSWR boo
 		}
 		if ferr == nil && r.Snapshot == nil {
 			ferr = errors.New("conv metadata fetch returned nil snapshot")
+		}
+		if ferr == nil && r.Snapshot != nil {
+			r.Snapshot = stripSnapshotRawSteps(r.Snapshot)
 		}
 		doneAt := c.now()
 		var entry *convMetaEntry
@@ -100,8 +144,10 @@ func (c *convMetaCache) runFetch(ctx context.Context, cacheKey string, isSWR boo
 				ttl = convMetaTerminalTTL
 			}
 			entry = &convMetaEntry{result: r, expiresAt: doneAt.Add(ttl), lastAccess: doneAt}
+			entry.sizeBytes = estimateConvMetaEntryBytes(entry)
 		} else if !isSWR && !(ctx.Err() != nil && (errors.Is(ferr, context.Canceled) || errors.Is(ferr, context.DeadlineExceeded))) {
 			entry = &convMetaEntry{err: ferr, expiresAt: doneAt.Add(convMetaNegativeTTL), lastAccess: doneAt}
+			entry.sizeBytes = estimateConvMetaEntryBytes(entry)
 		}
 		c.mu.Lock()
 		if entry != nil {
@@ -161,7 +207,7 @@ func (c *convMetaCache) getOrFetchKey(ctx context.Context, cacheKey, fullFallbac
 				c.mu.Unlock()
 				return staleRes, nil
 			}
-			delete(c.entries, cacheKey)
+			c.deleteLocked(cacheKey)
 		}
 		if fullFallbackKey != "" {
 			if fe, ok := c.entries[fullFallbackKey]; ok && now.Before(fe.expiresAt) && fe.err == nil && fe.result.Snapshot != nil {
@@ -192,13 +238,22 @@ func (c *convMetaCache) getOrFetchKey(ctx context.Context, cacheKey, fullFallbac
 
 func (c *convMetaCache) putLocked(convID string, entry *convMetaEntry, now time.Time) {
 	limit := cmp.Or(c.maxEntries, maxConvMetaCacheEntries)
-	if _, exists := c.entries[convID]; !exists && len(c.entries) >= limit {
+	byteLimit := cmp.Or(c.maxBytes, int64(maxConvMetaCacheBytes))
+	if entry.sizeBytes <= 0 {
+		entry.sizeBytes = estimateConvMetaEntryBytes(entry)
+	}
+	if entry.sizeBytes > byteLimit {
+		c.deleteLocked(convID)
+		return
+	}
+	c.deleteLocked(convID)
+	if len(c.entries) >= limit || c.totalBytes+entry.sizeBytes > byteLimit {
 		for k, e := range c.entries {
 			if !now.Before(e.expiresAt) {
-				delete(c.entries, k)
+				c.deleteLocked(k)
 			}
 		}
-		for len(c.entries) >= limit {
+		for len(c.entries) >= limit || (len(c.entries) > 0 && c.totalBytes+entry.sizeBytes > byteLimit) {
 			var oldestKey string
 			var oldestTime time.Time
 			for k, e := range c.entries {
@@ -209,10 +264,11 @@ func (c *convMetaCache) putLocked(convID string, entry *convMetaEntry, now time.
 			if oldestKey == "" {
 				break
 			}
-			delete(c.entries, oldestKey)
+			c.deleteLocked(oldestKey)
 		}
 	}
 	c.entries[convID] = entry
+	c.totalBytes += entry.sizeBytes
 }
 
 func (s *Server) convMetadataCache() *convMetaCache {
@@ -247,10 +303,40 @@ func (s *Server) isTerminalSwarmConv(convID string) bool {
 
 func clampStepCount(n uint32) int32 { return int32(min(n, uint32(math.MaxInt32))) }
 
+func stripWaitingStepRawSteps(wait []lsclient.WaitingStep) []lsclient.WaitingStep {
+	if len(wait) == 0 {
+		return slices.Clone(wait)
+	}
+	out := slices.Clone(wait)
+	for i := range out {
+		out[i].RawStep = nil
+	}
+	return out
+}
+
+func stripSnapshotRawSteps(snap *lsclient.TrajectorySnapshot) *lsclient.TrajectorySnapshot {
+	if snap == nil || len(snap.WaitingSteps) == 0 {
+		return snap
+	}
+	hasRaw := false
+	for i := range snap.WaitingSteps {
+		if snap.WaitingSteps[i].RawStep != nil {
+			hasRaw = true
+			break
+		}
+	}
+	if !hasRaw {
+		return snap
+	}
+	cp := *snap
+	cp.WaitingSteps = stripWaitingStepRawSteps(snap.WaitingSteps)
+	return &cp
+}
+
 func buildLightSnap(convID, cid, trajID, status string, steps int32, wait []lsclient.WaitingStep) *lsclient.TrajectorySnapshot {
 	return &lsclient.TrajectorySnapshot{
 		CascadeID: firstNonEmpty(cid, convID), TrajectoryID: trajID, Status: status,
-		StepCount: max(steps, int32(0)), WaitingSteps: slices.Clone(wait),
+		StepCount: max(steps, int32(0)), WaitingSteps: stripWaitingStepRawSteps(wait),
 	}
 }
 

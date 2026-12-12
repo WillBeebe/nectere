@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"gopkg.in/yaml.v3"
@@ -136,6 +138,33 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 	return pluginRoot, dataDir, pluginDataDir, agentsDir
 }
 
+func registerProfileHostAliases() {
+	aliases := modelprofile.Active().HostAliases
+	if len(aliases) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(aliases))
+	for k := range aliases {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, alias := range keys {
+		trimmedAlias := strings.TrimSpace(alias)
+		canonical := strings.TrimSpace(aliases[alias])
+		if trimmedAlias == "" || canonical == "" {
+			continue
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[dag-runner] warning: skip invalid modelprofile host alias %q -> %q: %v", trimmedAlias, canonical, r)
+				}
+			}()
+			harness.RegisterAlias(trimmedAlias, canonical)
+		}()
+	}
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--inspect-operations" {
 		if len(os.Args) != 3 {
@@ -152,6 +181,7 @@ func main() {
 		}
 		return
 	}
+	registerProfileHostAliases()
 	opts, showVersion, err := parseRunnerFlags(os.Args[1:])
 	if err != nil {
 		log.Fatalf("invalid arguments: %v", err)
@@ -160,6 +190,7 @@ func main() {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
 	}
+	configureMemoryLimit()
 	bootStart := time.Now()
 
 	portStr := os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT")
