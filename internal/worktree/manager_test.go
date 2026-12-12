@@ -788,7 +788,7 @@ func TestDirtyPathsRenameUnmergedAndInProgressOps(t *testing.T) {
 	runGitTest(t, conflictRepo, "add", "README.md")
 	runGitTest(t, conflictRepo, "commit", "-m", "main edit")
 
-	mergeCmd := exec.Command(resolvedGitBin(), "merge", "side")
+	mergeCmd := exec.Command(resolvedGitBin(), "-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "side")
 	mergeCmd.Dir = conflictRepo
 	if err := mergeCmd.Run(); err == nil {
 		t.Fatalf("expected merge conflict")

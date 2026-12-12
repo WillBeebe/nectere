@@ -431,6 +431,8 @@ func TestHybridCodeSyncDisjointRefsEmptyBundleAndHardening(t *testing.T) {
 
 	getCalls := recordGitArgCalls(t)
 	_, repoA, repoB, repoUnrelated := setupClonedTestRepos(t, "staging", false, 20)
+	runTestGit(t, repoA, "config", "--local", "user.name", "Test")
+	runTestGit(t, repoA, "config", "--local", "user.email", "test@nectere.test")
 	pwnSentinel := filepath.Join(filepath.Dir(repoB), "HOOK_PWNED")
 	must(t, os.WriteFile(filepath.Join(repoB, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\ntouch "+pwnSentinel+"\n"), 0o755))
 
