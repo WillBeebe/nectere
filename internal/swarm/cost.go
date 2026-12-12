@@ -1588,6 +1588,105 @@ func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string
 	return staticOrUnmappedBucketID(enum, lbl, "")
 }
 
+// CanonicalBucketForModel resolves a cross-host stable bucket identifier suitable for
+// remote mesh placement (RemoteHostProfileRequest.ModelBucket). When the local catalog
+// fell into Tier-2 virtual clustering ("cluster:<fam>:<resetUnix>:<pct>") or an unmapped
+// key, it prefers the canonical static bucket ID (e.g. "3p-wtu-daily", "gemini-flash-next")
+// so peers match accurately even when reset timestamps or quota percentages differ slightly.
+func (c *BucketQuotaController) CanonicalBucketForModel(enumOrAlias, label string) string {
+	bid := c.BucketForModel(enumOrAlias, label)
+	low := strings.ToLower(strings.TrimSpace(bid))
+	if !strings.HasPrefix(low, "cluster:") && !strings.HasPrefix(low, "unmapped:") {
+		return bid
+	}
+	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
+	enum := q
+	if cEnum, _, _, _, ok := CanonicalModelSpec(q); ok {
+		enum = cEnum
+	}
+	if hbid, ok := staticEnumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]; hbid != "" && ok {
+		return hbid
+	}
+	if cEnum, _, _, _, ok := CanonicalModelSpec(lbl); lbl != "" && ok {
+		if hbid, ok2 := staticEnumBucketHints[strings.ToUpper(cEnum)]; hbid != "" && ok2 {
+			return hbid
+		}
+	}
+	return bid
+}
+
+func bucketStatusQuotaPct(st BucketStatus) int {
+	switch {
+	case st.DisabledAll || st.Frozen:
+		return 0
+	case st.QuotaKnown:
+		pct := int(math.Round(st.QuotaPct))
+		if pct < 0 {
+			return 0
+		}
+		if pct > 100 {
+			return 100
+		}
+		return pct
+	default:
+		return 100
+	}
+}
+
+// AdvertisedBucketQuotas snapshots live per-bucket and per-family quota percentages for
+// Comlink HostCapacity announcements. In addition to active catalog keys, it projects
+// canonical static bucket aliases (e.g. "3p-wtu-daily", "gemini-next-v2", "gemini-flash-next")
+// for any Tier-2 clustered buckets ("cluster:...") and filters stale non-live cluster entries
+// from previous catalog refreshes so remote peers match quota floors reliably without leaking
+// historical cluster keys.
+func (c *BucketQuotaController) AdvertisedBucketQuotas() (map[string]int, map[string]int) {
+	if c == nil {
+		return nil, map[string]int{}
+	}
+	bucketPct := make(map[string]int)
+	famPct := make(map[string]int)
+	c.withLock(func(now time.Time) {
+		hasCatalog := len(c.models) > 0
+		authoritative := make(map[string]struct{}, len(c.entries))
+		livePctByKey := make(map[string]int, len(c.entries))
+		for bid, st := range c.entries {
+			if st == nil || (hasCatalog && !st.liveInCatalog) {
+				continue
+			}
+			bs := statusFromEntry(st, now)
+			pct := bucketStatusQuotaPct(bs)
+			bucketPct[bid] = pct
+			livePctByKey[bid] = pct
+			authoritative[bid] = struct{}{}
+			if fam := strings.ToLower(strings.TrimSpace(bs.Family)); fam != "" {
+				if prev, exists := famPct[fam]; !exists || pct > prev {
+					famPct[fam] = pct
+				}
+			}
+		}
+		for upperEnum, liveBid := range c.modelBuckets {
+			hbid, ok := staticEnumBucketHints[upperEnum]
+			if !ok || hbid == "" || hbid == liveBid {
+				continue
+			}
+			if _, isAuth := authoritative[hbid]; isAuth {
+				continue
+			}
+			pct, ok := livePctByKey[liveBid]
+			if !ok {
+				continue
+			}
+			if prev, exists := bucketPct[hbid]; !exists || pct < prev {
+				bucketPct[hbid] = pct
+			}
+		}
+	})
+	if len(bucketPct) == 0 {
+		bucketPct = nil
+	}
+	return bucketPct, famPct
+}
+
 func (c *BucketQuotaController) Status(bucketID string) (BucketStatus, bool) {
 	return poolLookup(c.pool(), bucketID, statusFromEntry)
 }

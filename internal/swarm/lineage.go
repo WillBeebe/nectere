@@ -2652,8 +2652,10 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	}
 	poolLS.mu.RUnlock()
 	bucketID := ""
+	routingBucketID := ""
 	if m.bucketCtrl != nil {
 		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
+		routingBucketID = m.bucketCtrl.CanonicalBucketForModel(modelAlias, modelAlias)
 	}
 	policyForScale := m.resolveEffectivePlacementPolicy("", poolPlacementPolicy)
 	sel, selErr := m.selectHostForTaskProfile(RemoteHostProfileRequest{
@@ -2663,7 +2665,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		PlacementPolicy:    policyForScale,
 		PreferredRole:      "verifier_farm",
 		ModelFamily:        family,
-		ModelBucket:        bucketID,
+		ModelBucket:        routingBucketID,
 		LocalUnderPressure: localQuotaBlocked || m.isLocalUnderPressure(family, bucketID, RoleVerifier, poolLS.treeTracker),
 	})
 	transport := TransportLocal

@@ -3,9 +3,13 @@ package swarm
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -1264,5 +1268,180 @@ func TestPlacementPolicyModeA_LineageChildInheritanceAndVerifierAutoScale(t *tes
 	}
 	if _, spawned := afterLocalSkip.Members["ver-google-auto-1"]; spawned {
 		t.Fatal("autoScalePoolVerifierAsync must skip local spawn when local google quota is frozen and no remote peer qualifies")
+	}
+}
+
+func TestTier2ClusterBuckets_CanonicalizeAdvertisedAndRoutingKeys(t *testing.T) {
+	now := time.Now().UTC()
+	resetAnthropic := now.Add(4 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
+	resetGoogle := now.Add(5 * time.Hour).Truncate(time.Second).Format(time.RFC3339)
+
+	bc := NewBucketQuotaController(8)
+	// Simulate a Language Server that omits explicit BucketID (triggering Tier-2 cluster:... keys).
+	bc.UpdateFromModels([]lsclient.ModelInfo{
+		{ModelEnum: mp("M369"), Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 51.08, ResetTime: resetAnthropic},
+		{ModelEnum: mp("M381"), Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 90.87, ResetTime: resetGoogle},
+		{ModelEnum: mp("M483"), Label: "Hydrogen High", QuotaKnown: true, QuotaPct: 74.20, ResetTime: resetGoogle},
+		{ModelEnum: mp("M260"), Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 35.80, ResetTime: resetGoogle},
+	})
+
+	// Local BucketForModel preserves Tier-2 cluster key, while CanonicalBucketForModel
+	// emits cross-host stable canonical bucket IDs so ScoreHost matches peers.
+	if raw := bc.BucketForModel("opus-low", ""); !strings.HasPrefix(raw, "cluster:anthropic:") {
+		t.Fatalf("expected Tier-2 cluster key for opus-low, got %q", raw)
+	}
+	if canon := bc.CanonicalBucketForModel("opus-low", ""); canon != "3p-wtu-daily" {
+		t.Fatalf("CanonicalBucketForModel(opus-low) = %q, want 3p-wtu-daily", canon)
+	}
+	if canon := bc.CanonicalBucketForModel("flash-next", ""); canon != BucketGeminiFlashNext {
+		t.Fatalf("CanonicalBucketForModel(flash-next) = %q, want %q", canon, BucketGeminiFlashNext)
+	}
+	if canon := bc.CanonicalBucketForModel("hydrogen-high", ""); canon != BucketGeminiFlash {
+		t.Fatalf("CanonicalBucketForModel(hydrogen-high) = %q, want %q", canon, BucketGeminiFlash)
+	}
+	if canon := bc.CanonicalBucketForModel("pro-next", ""); canon != "gemini-next-v2" {
+		t.Fatalf("CanonicalBucketForModel(pro-next) = %q, want gemini-next-v2", canon)
+	}
+
+	buckets, fam := bc.AdvertisedBucketQuotas()
+	if buckets["3p-wtu-daily"] != 51 {
+		t.Fatalf("AdvertisedBucketQuotas[3p-wtu-daily] = %d, want 51 (map=%v)", buckets["3p-wtu-daily"], buckets)
+	}
+	if buckets[BucketGeminiFlashNext] != 91 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 91 (map=%v)", BucketGeminiFlashNext, buckets[BucketGeminiFlashNext], buckets)
+	}
+	if buckets[BucketGeminiFlash] != 74 {
+		t.Fatalf("AdvertisedBucketQuotas[%s] = %d, want 74 (map=%v)", BucketGeminiFlash, buckets[BucketGeminiFlash], buckets)
+	}
+	if buckets["gemini-next-v2"] != 36 {
+		t.Fatalf("AdvertisedBucketQuotas[gemini-next-v2] = %d, want 36 (map=%v)", buckets["gemini-next-v2"], buckets)
+	}
+	if fam["anthropic"] != 51 || fam["google"] != 91 {
+		t.Fatalf("AdvertisedBucketQuotas fam = %v, want anthropic=51 google=91", fam)
+	}
+
+	// On a subsequent catalog refresh where quota drops (producing brand-new cluster:... keys),
+	// stale non-live cluster keys from the earlier refresh MUST NOT leak into advertised quotas
+	// or inflate famPct with stale high values.
+	bc.UpdateFromModels([]lsclient.ModelInfo{
+		{ModelEnum: mp("M369"), Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 1.50, ResetTime: resetAnthropic},
+		{ModelEnum: mp("M381"), Label: "Gemini Flash Next", QuotaKnown: true, QuotaPct: 12.00, ResetTime: resetGoogle},
+		{ModelEnum: mp("M483"), Label: "Hydrogen High", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
+		{ModelEnum: mp("M260"), Label: "Gemini Pro Next", QuotaKnown: true, QuotaPct: 1.00, ResetTime: resetGoogle},
+	})
+	buckets2, fam2 := bc.AdvertisedBucketQuotas()
+	if buckets2["3p-wtu-daily"] != 0 {
+		t.Fatalf("frozen 3p-wtu-daily should advertise 0, got %d (map=%v)", buckets2["3p-wtu-daily"], buckets2)
+	}
+	if buckets2[BucketGeminiFlash] != 0 || buckets2["gemini-next-v2"] != 0 {
+		t.Fatalf("frozen google buckets should advertise 0, got flash=%d next=%d (map=%v)", buckets2[BucketGeminiFlash], buckets2["gemini-next-v2"], buckets2)
+	}
+	if buckets2[BucketGeminiFlashNext] != 12 {
+		t.Fatalf("updated %s should advertise 12, got %d (map=%v)", BucketGeminiFlashNext, buckets2[BucketGeminiFlashNext], buckets2)
+	}
+	if fam2["anthropic"] != 0 || fam2["google"] != 12 {
+		t.Fatalf("stale cluster keys inflated famPct: got %v, want anthropic=0 google=12", fam2)
+	}
+	for k := range buckets2 {
+		if strings.Contains(k, "51.08") || strings.Contains(k, "90.87") || strings.Contains(k, "35.80") {
+			t.Fatalf("stale non-live cluster key %q leaked into AdvertisedBucketQuotas: %v", k, buckets2)
+		}
+	}
+}
+
+func TestComlinkSpawnWorktree_SkipsUnusedLocalWorktreeButCreatesOnLocalFallback(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	h := newFastHarness(t)
+	fed := &modeATaskProfileFed{
+		selectFn: func(req RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+			return RemoteHostProfileSelection{Local: false, Peer: "peer-heavy-1"}, nil
+		},
+	}
+	h.mgr.SetFederationDispatcher(fed)
+
+	snap, err := h.mgr.InitSwarm(h.ctx, InitSwarmRequest{
+		Title:             "Remote Worktree Skip Test",
+		GoalPurpose:       "Verify transport=comlink + workspace=worktree skips local mother-host git worktrees",
+		WorkspaceURIs:     []string{"file://" + repoDir},
+		AutoDispatch:      boolPtrTest(false),
+		CoordinatorConvID: "conv-coord-wt",
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+
+	// 1. Remote Comlink spawn with workspace=worktree MUST NOT create a local worktree or branch.
+	remoteMem, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: "conv-coord-wt",
+		Name:         "w-remote",
+		Role:         RoleWorker,
+		Model:        "hydrogen-high",
+		Transport:    TransportComlink,
+		ComlinkPeer:  "peer-heavy-1",
+		Workspace:    WorkspaceWorktree,
+		Brief:        "Remote coding task",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(w-remote): %v", err)
+	}
+	if remoteMem.Transport != TransportComlink || remoteMem.WorkspaceMode != WorkspaceWorktree {
+		t.Fatalf("remoteMem = (transport=%q, ws=%q), want (comlink, worktree)", remoteMem.Transport, remoteMem.WorkspaceMode)
+	}
+	if remoteMem.Worktree != nil {
+		t.Fatalf("expected nil local Worktree on mother host for remote Comlink worker, got %+v", remoteMem.Worktree)
+	}
+	if branches := runGit("branch", "--list", "nectere/*"); branches != "" {
+		t.Fatalf("expected zero local nectere/* branches for remote Comlink worker, got:\n%s", branches)
+	}
+	if wtList := runGit("worktree", "list", "--porcelain"); strings.Count(wtList, "worktree ") != 1 {
+		t.Fatalf("expected only main worktree on mother host, got:\n%s", wtList)
+	}
+
+	// 2. When transport=auto fails remote registration and falls back to local scheduling,
+	//    workspace=worktree MUST still create a real local git worktree for the local fallback worker.
+	fed.mu.Lock()
+	fed.registerErr = errors.New("peer temporarily unreachable")
+	fed.mu.Unlock()
+	fallbackMem, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+		SwarmID:         snap.SwarmID,
+		CallerConvID:    "conv-coord-wt",
+		Name:            "w-local-fb",
+		Role:            RoleWorker,
+		Model:           "hydrogen-high",
+		Transport:       TransportAuto,
+		PlacementPolicy: PlacementPolicyPreferMesh,
+		Workspace:       WorkspaceWorktree,
+		Brief:           "Fallback local coding task",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(w-local-fb): %v", err)
+	}
+	if fallbackMem.Transport != TransportLocal || fallbackMem.WorkspaceMode != WorkspaceWorktree {
+		t.Fatalf("fallbackMem = (transport=%q, ws=%q), want (local, worktree)", fallbackMem.Transport, fallbackMem.WorkspaceMode)
+	}
+	if fallbackMem.Worktree == nil || fallbackMem.Worktree.Path == "" {
+		t.Fatalf("expected real local Worktree after auto->local fallback, got %+v", fallbackMem.Worktree)
+	}
+	if wtList := runGit("worktree", "list", "--porcelain"); strings.Count(wtList, "worktree ") != 2 {
+		t.Fatalf("expected 2 worktrees after local fallback, got:\n%s", wtList)
 	}
 }

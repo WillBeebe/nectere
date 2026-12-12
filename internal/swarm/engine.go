@@ -4044,6 +4044,10 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		} else if spawnHeavyCompute {
 			taskKind = "build_test"
 		}
+		routingBucketID := bucketID
+		if m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+			routingBucketID = m.bucketCtrl.CanonicalBucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
+		}
 		sel, selErr := m.selectSpawnHostForProfile(disp, RemoteHostProfileRequest{
 			SwarmID:            swarmID,
 			TaskName:           strings.TrimSpace(req.TaskName),
@@ -4052,7 +4056,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 			PlacementPolicy:    policyForProfile,
 			PreferredRole:      preferredRole,
 			ModelFamily:        modelFamily,
-			ModelBucket:        bucketID,
+			ModelBucket:        routingBucketID,
 			LocalUnderPressure: localUnderPressure,
 		}, explicitLightOverride)
 		if selErr != nil {
@@ -4141,37 +4145,12 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	}
 	defer slotRes.Release()
 
-	workerWS := baseWS
-	var wtInfo *worktree.Info
-	if wsMode == WorkspaceWorktree {
-		if len(baseWS) == 0 {
-			return nil, errors.New("workspace=worktree requires an active git workspace on the swarm")
-		}
-		var (
-			info *worktree.Info
-			err  error
-		)
-		if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
-			info, err = m.wt.CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
-				ScopedPaths:        req.ScopedPaths,
-				IncludeDirtyPaths:  req.IncludeDirtyPaths,
-				AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
-			})
-		} else {
-			info, err = m.wt.Create(ctx, baseWS[0], swarmID, name)
-		}
-		if err != nil {
-			return nil, err
-		}
-		wtInfo = info
-		workerWS = []string{info.URI}
+	if wsMode == WorkspaceWorktree && len(baseWS) == 0 {
+		return nil, errors.New("workspace=worktree requires an active git workspace on the swarm")
 	}
 
 	_, pub, err := ls.vault.EnsureIdentity(name)
 	if err != nil {
-		if wtInfo != nil {
-			_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-		}
 		return nil, fmt.Errorf("create identity for @%s: %w", name, err)
 	}
 	if IsWorkerLikeRole(role) && (depth > 0 || parentSwarmID != "") {
@@ -4179,9 +4158,6 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		blockedPub := ls.isBlockedAncestorWitnessLocked("", pub.ID())
 		ls.mu.RUnlock()
 		if blockedPub {
-			if wtInfo != nil {
-				_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-			}
 			return nil, fmt.Errorf("cross-tree witness independence violation: public_id %s is an ancestor witness", pub.ID())
 		}
 	}
@@ -4218,9 +4194,6 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 					if hoistedFork == nil && strings.TrimSpace(req.ForkFrom) != "" {
 						ft, fErr := m.resolveForkTarget(ctx, ls, req.ForkFrom, wsMode, role)
 						if fErr != nil {
-							if wtInfo != nil {
-								_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-							}
 							return nil, fErr
 						}
 						if ft != nil {
@@ -4233,16 +4206,40 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 						}
 					}
 				} else {
-					if wtInfo != nil {
-						_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-					}
 					return nil, fmt.Errorf("connect federated comlink peer %q for @%s: %w", comlinkPeer, name, rerr)
 				}
 			} else {
 				comlinkCallID = cid
 			}
 		}
-	} else if transportMode == TransportExec {
+	}
+
+	// Remote Comlink workers unpack isolated detached worktrees on the remote peer via CodeSync,
+	// so skip creating an unused local git worktree (and branch) on the mother host.
+	workerWS := baseWS
+	var wtInfo *worktree.Info
+	if wsMode == WorkspaceWorktree && transportMode != TransportComlink {
+		var (
+			info *worktree.Info
+			err  error
+		)
+		if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
+			info, err = m.wt.CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
+				ScopedPaths:        req.ScopedPaths,
+				IncludeDirtyPaths:  req.IncludeDirtyPaths,
+				AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
+			})
+		} else {
+			info, err = m.wt.Create(ctx, baseWS[0], swarmID, name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		wtInfo = info
+		workerWS = []string{info.URI}
+	}
+
+	if transportMode == TransportExec {
 		convID = activeconv.ExecConvID(swarmID, name)
 		wsRoot := ""
 		if wtInfo != nil {

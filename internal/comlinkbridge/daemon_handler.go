@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -146,6 +146,7 @@ type InboundDaemonHandler struct {
 	completedExecs    map[inboundExecKey]time.Time
 	activeCascades    map[string]struct{}
 	activeWorktrees   map[string]activeRemoteWorktree
+	overlayBaseCache  *worktree.OverlayBaseCache
 	repoDirCache      map[string]string
 	lastModelWarmAt   time.Time
 	modelWarmInFlight bool
@@ -159,8 +160,23 @@ type InboundDaemonHandler struct {
 }
 
 type activeRemoteWorktree struct {
-	repoDir string
-	wtPath  string
+	repoDir     string
+	wtPath      string
+	backend     string
+	slotDir     string
+	releaseBase func()
+}
+
+func (h *InboundDaemonHandler) getOverlayBaseCache() *worktree.OverlayBaseCache {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.overlayBaseCache == nil {
+		h.overlayBaseCache = worktree.NewOverlayBaseCache(filepath.Join(h.remoteWorktreesBaseDir(), "bases"))
+	}
+	return h.overlayBaseCache
 }
 
 // NewInboundDaemonHandler constructs an InboundDaemonHandler wired to swarms and fed.
@@ -237,6 +253,16 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		}
 	}
 	metrics.WarmAsync(h.launchAsync)
+	if worktree.ResolveBackendMode() != worktree.BackendWorktree && strings.TrimSpace(opts.DataDir) != "" {
+		sweepRoot := h.remoteWorktreesBaseDir()
+		h.launchAsync(func(parentCtx context.Context) {
+			sCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			defer cancel()
+			if res, sErr := worktree.SweepOrphanOverlays(sCtx, []string{sweepRoot}, nil); sErr == nil && res != nil && len(res.Unmounted) > 0 {
+				log.Printf("[comlinkbridge/overlay] startup orphan sweep unmounted %d stale overlay(s) under %s", len(res.Unmounted), sweepRoot)
+			}
+		})
+	}
 	return h, nil
 }
 
@@ -415,9 +441,13 @@ func (h *InboundDaemonHandler) Close() {
 		remainingWTs = append(remainingWTs, rec)
 		delete(h.activeWorktrees, k)
 	}
+	ovCache := h.overlayBaseCache
 	h.mu.Unlock()
 	for _, rec := range remainingWTs {
-		cleanupRemoteWorktree(rec.repoDir, rec.wtPath)
+		cleanupRemoteWorktreeRecord(rec)
+	}
+	if ovCache != nil {
+		ovCache.DrainUnused()
 	}
 }
 
@@ -1101,7 +1131,7 @@ func isGoModCacheWarm(dir string) bool {
 }
 
 func collectAvailableTools(goMinorTag, permPolicy string) []string {
-	tools := make([]string, 0, 3)
+	tools := make([]string, 0, 4)
 	if strings.TrimSpace(goMinorTag) != "" {
 		tools = append(tools, strings.TrimSpace(goMinorTag))
 	}
@@ -1111,6 +1141,9 @@ func collectAvailableTools(goMinorTag, permPolicy string) []string {
 		// Fail closed on arbitrary shell execution when daemon runs under strict/read-only policy.
 	default:
 		tools = append(tools, "cmd_exec")
+	}
+	if worktree.ResolveBackendMode() != worktree.BackendWorktree && worktree.ProbeOverlaySupport(context.Background()).Supported {
+		tools = append(tools, "fuse_overlayfs")
 	}
 	return tools
 }
@@ -1551,29 +1584,10 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 
 	famPct := make(map[string]int)
 	if bc := h.swarms.BucketController(); bc != nil {
-		statuses := bc.AllStatuses()
-		if len(statuses) > 0 {
-			bucketPct := make(map[string]int, len(statuses))
-			for bid, st := range statuses {
-				pct := 0
-				switch {
-				case st.DisabledAll || st.Frozen:
-					pct = 0
-				case st.QuotaKnown:
-					pct = clampIntRange(int(math.Round(st.QuotaPct)), 0, 100)
-				default:
-					pct = 100
-				}
-				bucketPct[bid] = pct
-				if fam := strings.ToLower(strings.TrimSpace(st.Family)); fam != "" {
-					if prev, exists := famPct[fam]; !exists || pct > prev {
-						famPct[fam] = pct
-					}
-				}
-			}
-			if len(bucketPct) > 0 {
-				capInfo.BucketQuotaPct = bucketPct
-			}
+		var bucketPct map[string]int
+		bucketPct, famPct = bc.AdvertisedBucketQuotas()
+		if len(bucketPct) > 0 {
+			capInfo.BucketQuotaPct = bucketPct
 		}
 		models := bc.ModelsSnapshot()
 		if len(models) > 0 {

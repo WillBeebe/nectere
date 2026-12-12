@@ -1481,24 +1481,29 @@ type MultiRepoApplyEntry struct {
 // ApplyMultiRepoCodeSyncRequest configures receiver-side multi-repo unpack and optional
 // transient go.work generation under WorkspaceRoot.
 type ApplyMultiRepoCodeSyncRequest struct {
-	WorkspaceRoot string // parent workspace dir holding <RelMount>/ detached worktrees + go.work
-	SwarmID       string
-	TaskName      string
-	Generation    int
-	Entries       []MultiRepoApplyEntry
-	WriteGoWork   bool              // explicitly write transient <WorkspaceRoot>/go.work
-	SkipGoWork    bool              // disable go.work generation even with >=2 Go modules
-	ExtraReplaces map[string]string // optional module -> path replaces for non-workspace modules
+	WorkspaceRoot    string // parent workspace dir holding <RelMount>/ detached worktrees + go.work
+	SwarmID          string
+	TaskName         string
+	Generation       int
+	Entries          []MultiRepoApplyEntry
+	WriteGoWork      bool                       // explicitly write transient <WorkspaceRoot>/go.work
+	SkipGoWork       bool                       // disable go.work generation even with >=2 Go modules
+	ExtraReplaces    map[string]string          // optional module -> path replaces for non-workspace modules
+	OverlayBaseCache *worktree.OverlayBaseCache // optional shared immutable lowerdir cache for fuse-overlayfs mounts
+	BackendMode      string                     // optional worktree backend override: auto | overlay | worktree
 }
 
 // AppliedMultiRepoMount describes one materialized repository directory.
 type AppliedMultiRepoMount struct {
-	RelMount    string
-	BaseRepoDir string
-	MountDir    string
-	RepoFP      string
-	CommitSHA   string
-	Worktree    bool
+	RelMount       string
+	BaseRepoDir    string
+	MountDir       string
+	RepoFP         string
+	CommitSHA      string
+	Worktree       bool
+	Backend        string
+	OverlaySlotDir string
+	ReleaseBase    func()
 }
 
 // AppliedMultiRepoCodeSync describes the materialized multi-repo workspace and optional go.work.
@@ -1581,40 +1586,115 @@ func ApplyMultiRepoCodeSync(ctx context.Context, req ApplyMultiRepoCodeSyncReque
 
 		mountDir := baseRepoDir
 		isWT := false
+		backendUsed := worktree.BackendWorktree
+		overlaySlotDir := ""
+		var releaseBase func()
+		specMode := strings.TrimSpace(entry.Spec.Mode)
+		hasSync := specMode != "" && specMode != CodeSyncModeNone
+		overlayApplied := false
+
 		if wsRoot != "" {
 			mountDir = filepath.Join(wsRoot, filepath.FromSlash(normMounts[i]))
 			isWT = true
-			unlock, err := lockGitCommonDir(ctx, baseRepoDir)
-			if err != nil {
-				rollback()
-				return nil, fmt.Errorf("lock base repo %s: %w", baseRepoDir, err)
+			effBackend := worktree.ResolveBackendMode()
+			if strings.TrimSpace(req.BackendMode) != "" {
+				effBackend = worktree.NormalizeBackendMode(req.BackendMode)
 			}
-			baseHeadSHA, err := resolveCommitSHA(ctx, baseRepoDir, "HEAD")
-			if err == nil {
-				err = os.MkdirAll(filepath.Dir(mountDir), 0o700)
+			if req.OverlayBaseCache != nil && effBackend != worktree.BackendWorktree && strings.TrimSpace(entry.TargetBranch) == "" {
+				targetSHA := ""
+				isoRefToClean := ""
+				if hasSync {
+					if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
+						RepoDir:        baseRepoDir,
+						SwarmID:        req.SwarmID,
+						TaskName:       req.TaskName,
+						Generation:     req.Generation,
+						Spec:           entry.Spec,
+						BundleBytes:    entry.BundleBytes,
+						TargetBranch:   "",
+						MaxBundleBytes: entry.MaxBundleBytes,
+						LocalGitRemote: entry.LocalGitRemote,
+					}); err != nil {
+						rollback()
+						return nil, fmt.Errorf("apply code_sync for mount %q: %w", normMounts[i], err)
+					}
+					targetSHA = entry.Spec.CommitSHA
+					if isoRef, rErr := buildIsolatedBundleFetchRef(req.SwarmID, req.TaskName, req.Generation); rErr == nil {
+						isoRefToClean = isoRef
+					}
+				} else {
+					var err error
+					targetSHA, err = resolveCommitSHA(ctx, baseRepoDir, "HEAD")
+					if err != nil {
+						rollback()
+						return nil, fmt.Errorf("resolve base HEAD for mount %q: %w", normMounts[i], err)
+					}
+				}
+				slotDir := filepath.Join(filepath.Dir(wsRoot), "overlay-slots", fmt.Sprintf("m-%02d-%s", i, sanitizeIDToken(normMounts[i])))
+				ovRes, ovErr := worktree.ProvisionOverlayGitWorktree(ctx, worktree.ProvisionOverlayWorktreeRequest{
+					BaseRepoDir:   baseRepoDir,
+					RepoFP:        localFP,
+					CommitSHA:     targetSHA,
+					SlotDir:       slotDir,
+					MergedDir:     mountDir,
+					GitFlags:      worktree.UntrustedGitFlags,
+					AllowSymlinks: false,
+					LockCommonGitDir: func(lctx context.Context) (func(), error) {
+						return lockGitCommonDir(lctx, baseRepoDir)
+					},
+					BaseCache: req.OverlayBaseCache,
+				})
+				if isoRefToClean != "" {
+					if uLock, lErr := lockGitCommonDir(ctx, baseRepoDir); lErr == nil {
+						_, _ = runHardenedGit(ctx, baseRepoDir, "update-ref", "-d", "--", isoRefToClean)
+						uLock()
+					}
+				}
+				if ovErr == nil {
+					backendUsed = worktree.BackendOverlay
+					overlaySlotDir = ovRes.SlotDir
+					releaseBase = ovRes.ReleaseBase
+					overlayApplied = true
+				} else if effBackend == worktree.BackendOverlay {
+					rollback()
+					return nil, fmt.Errorf("provision fuse-overlayfs mount %q: %w", normMounts[i], ovErr)
+				}
 			}
-			if err == nil {
-				_, err = runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", mountDir, baseHeadSHA)
-			}
-			unlock()
-			if err != nil {
-				_ = os.RemoveAll(mountDir)
-				rollback()
-				return nil, fmt.Errorf("create detached worktree %s: %w", mountDir, err)
+			if !overlayApplied {
+				unlock, err := lockGitCommonDir(ctx, baseRepoDir)
+				if err != nil {
+					rollback()
+					return nil, fmt.Errorf("lock base repo %s: %w", baseRepoDir, err)
+				}
+				baseHeadSHA, err := resolveCommitSHA(ctx, baseRepoDir, "HEAD")
+				if err == nil {
+					err = os.MkdirAll(filepath.Dir(mountDir), 0o700)
+				}
+				if err == nil {
+					_, err = runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", mountDir, baseHeadSHA)
+				}
+				unlock()
+				if err != nil {
+					_ = os.RemoveAll(mountDir)
+					rollback()
+					return nil, fmt.Errorf("create detached worktree %s: %w", mountDir, err)
+				}
 			}
 		}
 
 		mountRec := AppliedMultiRepoMount{
-			RelMount:    normMounts[i],
-			BaseRepoDir: baseRepoDir,
-			MountDir:    mountDir,
-			RepoFP:      localFP,
-			Worktree:    isWT,
+			RelMount:       normMounts[i],
+			BaseRepoDir:    baseRepoDir,
+			MountDir:       mountDir,
+			RepoFP:         localFP,
+			Worktree:       isWT,
+			Backend:        backendUsed,
+			OverlaySlotDir: overlaySlotDir,
+			ReleaseBase:    releaseBase,
 		}
 		applied.Mounts = append(applied.Mounts, mountRec)
 
-		specMode := strings.TrimSpace(entry.Spec.Mode)
-		if specMode != "" && specMode != CodeSyncModeNone {
+		if hasSync && !overlayApplied {
 			if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
 				RepoDir:        mountDir,
 				SwarmID:        req.SwarmID,
@@ -1694,6 +1774,23 @@ func CleanupAppliedMultiRepoWorktrees(applied *AppliedMultiRepoCodeSync) {
 		}
 		wtPath := filepath.Clean(m.MountDir)
 		baseRepo := strings.TrimSpace(m.BaseRepoDir)
+		if m.Backend == worktree.BackendOverlay {
+			var lockFn func(context.Context) (func(), error)
+			if baseRepo != "" {
+				lockFn = func(lctx context.Context) (func(), error) {
+					return lockGitCommonDir(lctx, baseRepo)
+				}
+			}
+			_ = worktree.TeardownOverlayGitWorktree(cleanCtx, worktree.TeardownOverlayWorktreeRequest{
+				BaseRepoDir:      baseRepo,
+				SlotDir:          m.OverlaySlotDir,
+				MergedDir:        wtPath,
+				GitFlags:         worktree.UntrustedGitFlags,
+				LockCommonGitDir: lockFn,
+				ReleaseBase:      m.ReleaseBase,
+			})
+			continue
+		}
 		if baseRepo != "" {
 			if unlock, err := lockGitCommonDir(cleanCtx, baseRepo); err == nil {
 				if _, rErr := runHardenedGit(cleanCtx, baseRepo, "worktree", "remove", "--force", "--", wtPath); rErr != nil {
@@ -1707,6 +1804,9 @@ func CleanupAppliedMultiRepoWorktrees(applied *AppliedMultiRepoCodeSync) {
 		} else {
 			_ = os.RemoveAll(wtPath)
 		}
+	}
+	if strings.TrimSpace(applied.WorkspaceRoot) != "" {
+		_ = os.Remove(filepath.Join(filepath.Dir(filepath.Clean(applied.WorkspaceRoot)), "overlay-slots"))
 	}
 	if strings.TrimSpace(applied.GoWorkPath) != "" {
 		_ = os.Remove(applied.GoWorkPath)

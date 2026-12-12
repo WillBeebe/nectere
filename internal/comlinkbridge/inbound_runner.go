@@ -323,8 +323,15 @@ func ensureRemoteGoCacheDir(repoFP string) string {
 }
 
 func (h *InboundDaemonHandler) registerActiveWorktree(repoDir, wtPath string) bool {
-	wtPath = strings.TrimSpace(wtPath)
-	if wtPath == "" {
+	return h.registerActiveWorktreeEntry(activeRemoteWorktree{
+		repoDir: repoDir,
+		wtPath:  wtPath,
+	})
+}
+
+func (h *InboundDaemonHandler) registerActiveWorktreeEntry(rec activeRemoteWorktree) bool {
+	rec.wtPath = strings.TrimSpace(rec.wtPath)
+	if rec.wtPath == "" {
 		return false
 	}
 	h.mu.Lock()
@@ -335,10 +342,7 @@ func (h *InboundDaemonHandler) registerActiveWorktree(repoDir, wtPath string) bo
 	if h.activeWorktrees == nil {
 		h.activeWorktrees = make(map[string]activeRemoteWorktree)
 	}
-	h.activeWorktrees[wtPath] = activeRemoteWorktree{
-		repoDir: repoDir,
-		wtPath:  wtPath,
-	}
+	h.activeWorktrees[rec.wtPath] = rec
 	return true
 }
 
@@ -353,7 +357,7 @@ func (h *InboundDaemonHandler) removeActiveWorktree(wtPath string) {
 	}
 	h.mu.Unlock()
 	if ok {
-		cleanupRemoteWorktree(rec.repoDir, rec.wtPath)
+		cleanupRemoteWorktreeRecord(rec)
 	}
 }
 
@@ -387,11 +391,56 @@ func (h *InboundDaemonHandler) removeTaskWorktrees(wt *remoteTaskWorktree) {
 		return
 	}
 	if wt.path != "" {
-		cleanupRemoteWorktree(wt.repoDir, wt.path)
+		cleanupRemoteWorktreeRecord(activeRemoteWorktree{
+			repoDir:     wt.repoDir,
+			wtPath:      wt.path,
+			backend:     wt.backend,
+			slotDir:     wt.overlaySlotDir,
+			releaseBase: wt.releaseBase,
+		})
 	}
 	if wt.goWorkPath != "" {
 		_ = os.RemoveAll(filepath.Dir(wt.goWorkPath))
 	}
+}
+
+func cleanupRemoteWorktreeRecord(rec activeRemoteWorktree) {
+	wtPath := strings.TrimSpace(rec.wtPath)
+	if wtPath == "" {
+		return
+	}
+	isOverlay := rec.backend == worktree.BackendOverlay
+	slotDir := strings.TrimSpace(rec.slotDir)
+	if !isOverlay && filepath.Base(filepath.Clean(wtPath)) == "merged" {
+		candSlot := filepath.Dir(filepath.Clean(wtPath))
+		if _, ok := worktree.ReadOverlaySidecar(candSlot); ok {
+			isOverlay = true
+			if slotDir == "" {
+				slotDir = candSlot
+			}
+		}
+	}
+	if isOverlay {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		baseRepo := strings.TrimSpace(rec.repoDir)
+		var lockFn func(context.Context) (func(), error)
+		if baseRepo != "" {
+			lockFn = func(lctx context.Context) (func(), error) {
+				return lockGitCommonDir(lctx, baseRepo)
+			}
+		}
+		_ = worktree.TeardownOverlayGitWorktree(cleanCtx, worktree.TeardownOverlayWorktreeRequest{
+			BaseRepoDir:      baseRepo,
+			SlotDir:          slotDir,
+			MergedDir:        wtPath,
+			GitFlags:         worktree.UntrustedGitFlags,
+			LockCommonGitDir: lockFn,
+			ReleaseBase:      rec.releaseBase,
+		})
+		return
+	}
+	cleanupRemoteWorktree(rec.repoDir, wtPath)
 }
 
 func cleanupRemoteWorktree(repoDir, wtPath string) {
@@ -451,17 +500,20 @@ func (h *InboundDaemonHandler) kickoffRemoteChildCoordinatorAsync(childSwarmID, 
 }
 
 type remoteTaskWorktree struct {
-	repoDir    string
-	repoFP     string
-	path       string
-	wsRoot     string
-	uri        string
-	wsURIs     []string
-	baseSHA    string
-	gen        int
-	goCacheDir string
-	goWorkPath string
-	mounts     []AppliedMultiRepoMount
+	repoDir        string
+	repoFP         string
+	path           string
+	wsRoot         string
+	uri            string
+	wsURIs         []string
+	baseSHA        string
+	gen            int
+	goCacheDir     string
+	goWorkPath     string
+	backend        string
+	overlaySlotDir string
+	releaseBase    func()
+	mounts         []AppliedMultiRepoMount
 }
 
 func (w *remoteTaskWorktree) envVars() []string {
@@ -684,18 +736,26 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 	wsRoot := filepath.Join(h.remoteWorktreesBaseDir(), safeSwarm, fmt.Sprintf("%s-g%d-%s", safeTask, gen, nonce), "ws")
 
 	applied, err := ApplyMultiRepoCodeSync(ctx, ApplyMultiRepoCodeSyncRequest{
-		WorkspaceRoot: wsRoot,
-		SwarmID:       op.SwarmID,
-		TaskName:      op.TaskName,
-		Generation:    gen,
-		Entries:       entries,
-		WriteGoWork:   true,
+		WorkspaceRoot:    wsRoot,
+		SwarmID:          op.SwarmID,
+		TaskName:         op.TaskName,
+		Generation:       gen,
+		Entries:          entries,
+		WriteGoWork:      true,
+		OverlayBaseCache: h.getOverlayBaseCache(),
+		BackendMode:      worktree.ResolveBackendMode(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	for i, m := range applied.Mounts {
-		if !h.registerActiveWorktree(m.BaseRepoDir, m.MountDir) {
+		if !h.registerActiveWorktreeEntry(activeRemoteWorktree{
+			repoDir:     m.BaseRepoDir,
+			wtPath:      m.MountDir,
+			backend:     m.Backend,
+			slotDir:     m.OverlaySlotDir,
+			releaseBase: m.ReleaseBase,
+		}) {
 			for j := 0; j < i; j++ {
 				h.mu.Lock()
 				delete(h.activeWorktrees, applied.Mounts[j].MountDir)
@@ -754,37 +814,15 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 	nonce := generateRandomHex(6)
 	wtRoot := filepath.Join(h.remoteWorktreesBaseDir(), safeSwarm, fmt.Sprintf("%s-g%d-%s", safeTask, gen, nonce))
 
-	var baseHeadSHA string
-	unlock, err := lockGitCommonDir(ctx, baseRepoDir)
-	if err != nil {
-		return nil, fmt.Errorf("lock remote repo git dir: %w", err)
-	}
-	baseHeadSHA, err = resolveCommitSHA(ctx, baseRepoDir, "HEAD")
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(wtRoot), 0o700)
-	}
-	if err == nil {
-		_, err = runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", wtRoot, baseHeadSHA)
-	}
-	unlock()
-	if err != nil {
-		_ = os.RemoveAll(wtRoot)
-		return nil, fmt.Errorf("create isolated detached worktree: %w", err)
-	}
-
-	if !h.registerActiveWorktree(baseRepoDir, wtRoot) {
-		cleanupRemoteWorktree(baseRepoDir, wtRoot)
-		return nil, context.Canceled
-	}
-
-	wtBaseSHA := baseHeadSHA
-	if op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone {
+	hasIncomingCS := op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone
+	targetSHA := ""
+	var isoRefToClean string
+	if hasIncomingCS {
 		if err := ValidateGitSHA(op.CodeSync.CommitSHA); err != nil {
-			h.removeActiveWorktree(wtRoot)
 			return nil, fmt.Errorf("invalid incoming code_sync commit_sha: %w", err)
 		}
 		if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
-			RepoDir:        wtRoot,
+			RepoDir:        baseRepoDir,
 			SwarmID:        op.SwarmID,
 			TaskName:       op.TaskName,
 			Generation:     gen,
@@ -794,36 +832,115 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 			MaxBundleBytes: h.maxTransferBytes,
 			LocalGitRemote: h.gitRemote,
 		}); err != nil {
-			h.removeActiveWorktree(wtRoot)
-			return nil, fmt.Errorf("apply incoming code_sync into isolated worktree: %w", err)
+			return nil, fmt.Errorf("apply incoming code_sync into base repo: %w", err)
 		}
-		if _, err := runHardenedGit(ctx, wtRoot, "checkout", "--detach", op.CodeSync.CommitSHA, "--"); err != nil {
-			h.removeActiveWorktree(wtRoot)
-			return nil, fmt.Errorf("checkout synced commit %s in isolated worktree: %w", op.CodeSync.CommitSHA, err)
+		targetSHA = op.CodeSync.CommitSHA
+		if isoRef, rErr := buildIsolatedBundleFetchRef(op.SwarmID, op.TaskName, gen); rErr == nil {
+			isoRefToClean = isoRef
 		}
-		resolvedHead, err := resolveCommitSHA(ctx, wtRoot, "HEAD")
-		if err != nil || resolvedHead != op.CodeSync.CommitSHA {
-			h.removeActiveWorktree(wtRoot)
-			return nil, fmt.Errorf("verify isolated worktree HEAD=%s (want %s): %v", resolvedHead, op.CodeSync.CommitSHA, err)
+	} else {
+		var err error
+		targetSHA, err = resolveCommitSHA(ctx, baseRepoDir, "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("resolve base repo HEAD: %w", err)
 		}
-		if isoRef, rErr := buildIsolatedBundleFetchRef(op.SwarmID, op.TaskName, gen); rErr == nil && isoRef != "" {
-			if uLock, lErr := lockGitCommonDir(ctx, wtRoot); lErr == nil {
-				_, _ = runHardenedGit(ctx, wtRoot, "update-ref", "-d", "--", isoRef)
-				uLock()
-			}
+	}
+	cleanupIsoRef := func() {
+		if isoRefToClean == "" {
+			return
 		}
-		wtBaseSHA = op.CodeSync.CommitSHA
+		if uLock, lErr := lockGitCommonDir(ctx, baseRepoDir); lErr == nil {
+			_, _ = runHardenedGit(ctx, baseRepoDir, "update-ref", "-d", "--", isoRefToClean)
+			uLock()
+		}
 	}
 
-	absWT := wtRoot
-	if abs, aErr := filepath.Abs(wtRoot); aErr == nil {
+	var (
+		workPath       string
+		backendUsed    = worktree.BackendWorktree
+		overlaySlotDir string
+		releaseBase    func()
+	)
+	backendMode := worktree.ResolveBackendMode()
+	if backendMode != worktree.BackendWorktree {
+		ovRes, ovErr := worktree.ProvisionOverlayGitWorktree(ctx, worktree.ProvisionOverlayWorktreeRequest{
+			BaseRepoDir:   baseRepoDir,
+			RepoFP:        baseRepoFP,
+			CommitSHA:     targetSHA,
+			SlotDir:       wtRoot,
+			GitFlags:      worktree.UntrustedGitFlags,
+			AllowSymlinks: false,
+			LockCommonGitDir: func(lctx context.Context) (func(), error) {
+				return lockGitCommonDir(lctx, baseRepoDir)
+			},
+			BaseCache: h.getOverlayBaseCache(),
+		})
+		if ovErr == nil {
+			cleanupIsoRef()
+			if !h.registerActiveWorktreeEntry(activeRemoteWorktree{
+				repoDir:     baseRepoDir,
+				wtPath:      ovRes.MergedDir,
+				backend:     worktree.BackendOverlay,
+				slotDir:     ovRes.SlotDir,
+				releaseBase: ovRes.ReleaseBase,
+			}) {
+				cleanupRemoteWorktreeRecord(activeRemoteWorktree{
+					repoDir:     baseRepoDir,
+					wtPath:      ovRes.MergedDir,
+					backend:     worktree.BackendOverlay,
+					slotDir:     ovRes.SlotDir,
+					releaseBase: ovRes.ReleaseBase,
+				})
+				return nil, context.Canceled
+			}
+			workPath = ovRes.MergedDir
+			backendUsed = worktree.BackendOverlay
+			overlaySlotDir = ovRes.SlotDir
+			releaseBase = ovRes.ReleaseBase
+		} else if backendMode == worktree.BackendOverlay {
+			cleanupIsoRef()
+			return nil, fmt.Errorf("provision fuse-overlayfs worktree (mode=overlay): %w", ovErr)
+		} else {
+			log.Printf("[comlinkbridge/overlay] falling back to git worktree (swarm=%s task=%s): %v", op.SwarmID, op.TaskName, ovErr)
+		}
+	}
+
+	if workPath == "" {
+		unlock, err := lockGitCommonDir(ctx, baseRepoDir)
+		if err != nil {
+			cleanupIsoRef()
+			return nil, fmt.Errorf("lock remote repo git dir: %w", err)
+		}
+		if err = os.MkdirAll(filepath.Dir(wtRoot), 0o700); err == nil {
+			_, err = runHardenedGit(ctx, baseRepoDir, "worktree", "add", "--detach", "--", wtRoot, targetSHA)
+		}
+		unlock()
+		cleanupIsoRef()
+		if err != nil {
+			_ = os.RemoveAll(wtRoot)
+			return nil, fmt.Errorf("create isolated detached worktree: %w", err)
+		}
+		if !h.registerActiveWorktree(baseRepoDir, wtRoot) {
+			cleanupRemoteWorktree(baseRepoDir, wtRoot)
+			return nil, context.Canceled
+		}
+		resolvedHead, err := resolveCommitSHA(ctx, wtRoot, "HEAD")
+		if err != nil || resolvedHead != targetSHA {
+			h.removeActiveWorktree(wtRoot)
+			return nil, fmt.Errorf("verify isolated worktree HEAD=%s (want %s): %v", resolvedHead, targetSHA, err)
+		}
+		workPath = wtRoot
+	}
+
+	absWT := workPath
+	if abs, aErr := filepath.Abs(workPath); aErr == nil {
 		absWT = filepath.Clean(abs)
 	}
 	goCacheDir := ensureRemoteGoCacheDir(baseRepoFP)
 
 	var goWorkPath string
 	if extraReplaces := collectSiblingGoReplacesFromURIs(absWT, op.WorkspaceURIs); len(extraReplaces) > 0 {
-		goWorkDir := absWT + "-gowork"
+		goWorkDir := wtRoot + "-gowork"
 		if res, gwErr := WriteTransientGoWork(goWorkDir, []string{absWT}, extraReplaces); gwErr == nil {
 			goWorkPath = res.GoWorkPath
 			_ = h.registerActiveWorktree("", res.GoWorkPath)
@@ -832,15 +949,18 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 	}
 
 	return &remoteTaskWorktree{
-		repoDir:    baseRepoDir,
-		repoFP:     baseRepoFP,
-		path:       wtRoot,
-		uri:        "file://" + absWT,
-		wsURIs:     []string{"file://" + absWT},
-		baseSHA:    wtBaseSHA,
-		gen:        gen,
-		goCacheDir: goCacheDir,
-		goWorkPath: goWorkPath,
+		repoDir:        baseRepoDir,
+		repoFP:         baseRepoFP,
+		path:           workPath,
+		uri:            "file://" + absWT,
+		wsURIs:         []string{"file://" + absWT},
+		baseSHA:        targetSHA,
+		gen:            gen,
+		goCacheDir:     goCacheDir,
+		goWorkPath:     goWorkPath,
+		backend:        backendUsed,
+		overlaySlotDir: overlaySlotDir,
+		releaseBase:    releaseBase,
 	}, nil
 }
 

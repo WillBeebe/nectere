@@ -774,3 +774,54 @@ func TestHandleArtifactChunk_EmitsOnlyTerminalAck(t *testing.T) {
 	ackOp := waitForSayOp(t, srv, callID, OpArtifactAck, 2*time.Second)
 	check(t, ackOp.Ack != nil && ackOp.Ack.Complete && ackOp.Ack.TransferID == "xfer-term-ack", "terminal ACK: %+v", ackOp.Ack)
 }
+
+func TestReapExpiredRemoteLeases_MeasuresDisconnectDurationNotTaskAge(t *testing.T) {
+	selfNum, peerNum := testPeerNum("reapdur0", "a"), testPeerNum("reapdur0", "b")
+	fed := newTestFedBridge(t, nil, nil, FederationOptions{
+		SelfNumber:         selfNum,
+		DataDir:            t.TempDir(),
+		RemoteLeaseTimeout: 5 * time.Minute,
+	})
+	t0 := time.Now().UTC().Add(-8 * time.Minute)
+	fed.mu.Lock()
+	fed.circuits[peerNum] = &hostCircuit{
+		peerNumber:   peerNum,
+		peerSpec:     peerNum,
+		state:        CircuitOnline,
+		protoVersion: ComlinkProtoV2,
+		streams:      make(map[streamKey]*virtualStream),
+		protocols:    make(map[string]string),
+		lastActivity: time.Now().UTC(),
+	}
+	fed.activeDispatches[dispatchKey("swm-long", "t_long", "w1")] = &RemoteDispatchRecord{
+		SwarmID:      "swm-long",
+		MemberName:   "w1",
+		TaskName:     "t_long",
+		Generation:   1,
+		PeerNumber:   peerNum,
+		DispatchedAt: t0,
+	}
+	fed.mu.Unlock()
+
+	// Brief handset reconnect blip on an 8-minute-old healthy task MUST NOT reap immediately.
+	fed.MarkAllReconnecting()
+	fed.mu.Lock()
+	firstDisc := fed.circuits[peerNum].disconnectedAt
+	fed.mu.Unlock()
+	check(t, !firstDisc.IsZero(), "expected MarkAllReconnecting to stamp disconnectedAt")
+
+	expired := fed.ReapExpiredRemoteLeases(firstDisc.Add(15 * time.Second))
+	check(t, len(expired) == 0, "brief 15s reconnect blip must not reap 8m-old task, got %+v", expired)
+
+	// Repeated MarkAllReconnecting flaps while still offline MUST NOT reset disconnectedAt.
+	time.Sleep(15 * time.Millisecond)
+	fed.MarkAllReconnecting()
+	fed.mu.Lock()
+	secondDisc := fed.circuits[peerNum].disconnectedAt
+	fed.mu.Unlock()
+	check(t, secondDisc.Equal(firstDisc), "repeated MarkAllReconnecting reset disconnectedAt (%v -> %v)", firstDisc, secondDisc)
+
+	// Once the circuit has genuinely stayed unrecovered past RemoteLeaseTimeout (5m), reap cleanly.
+	expired = fed.ReapExpiredRemoteLeases(firstDisc.Add(5*time.Minute + 5*time.Second))
+	check(t, len(expired) == 1 && expired[0].TaskName == "t_long", "expected sustained >5m outage to reap lease, got %+v", expired)
+}

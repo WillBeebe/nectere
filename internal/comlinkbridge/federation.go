@@ -350,6 +350,7 @@ type hostCircuit struct {
 	protocols             map[string]string // comlink agreement_id -> taskName
 	lastActivity          time.Time
 	lastHeartbeat         time.Time
+	disconnectedAt        time.Time
 	lastDropReason        string
 	redialCancel          context.CancelFunc
 	redialing             bool
@@ -5027,6 +5028,7 @@ func (f *FederationBridge) onHelloTimeout(peerNum, expectedCallID string) {
 	}
 	c.protoVersion = ComlinkProtoV1
 	c.state = CircuitOnline
+	c.disconnectedAt = time.Time{}
 	c.helloTimer = nil
 
 	// If >1 streams registered optimistically during the 2s handshake window, keep ONLY the
@@ -5418,6 +5420,7 @@ func (f *FederationBridge) handleHostHello(ctx context.Context, peerNum, callID,
 		c.helloVerified = true
 		c.protoVersion = ComlinkProtoV2
 		c.state = CircuitOnline
+		c.disconnectedAt = time.Time{}
 		if c.helloTimer != nil {
 			c.helloTimer.Stop()
 			c.helloTimer = nil
@@ -6575,6 +6578,9 @@ func (f *FederationBridge) handleCircuitDrop(ev Event) bool {
 	}
 
 	c.state = CircuitReconnecting
+	if c.disconnectedAt.IsZero() {
+		c.disconnectedAt = time.Now().UTC()
+	}
 	c.lastDropReason = normalizeDisconnectReason(ev.Type)
 	shouldRedial := (!c.inbound || isWSPeer) && !f.closed && !c.redialing
 	if shouldRedial {
@@ -6626,6 +6632,9 @@ func (f *FederationBridge) MarkAllReconnecting() {
 		c.bulkConfirmed = false
 		resetHandshakeStateLocked(c)
 		c.state = CircuitReconnecting
+		if c.disconnectedAt.IsZero() {
+			c.disconnectedAt = time.Now().UTC()
+		}
 		c.lastDropReason = disconnectReasonDisconnected
 	}
 	f.publishPeerDirSnapshotLocked()
@@ -6669,6 +6678,7 @@ func (f *FederationBridge) TriggerRedialAll() {
 					streams:        make(map[streamKey]*virtualStream),
 					protocols:      make(map[string]string),
 					lastActivity:   now,
+					disconnectedAt: now,
 					lastDropReason: redialReasonRestored,
 				}
 			}
@@ -6836,14 +6846,26 @@ func (f *FederationBridge) ReapExpiredRemoteLeases(now time.Time) []RemoteDispat
 	f.mu.Lock()
 	var expired []RemoteDispatchRecord
 	for key, rec := range f.activeDispatches {
-		if now.Sub(rec.DispatchedAt) <= f.remoteLeaseTimeout {
+		c := f.circuits[rec.PeerNumber]
+		if c != nil && c.state == CircuitOnline {
 			continue
 		}
-		c := f.circuits[rec.PeerNumber]
-		if c == nil || c.state != CircuitOnline {
-			expired = append(expired, *rec)
-			delete(f.activeDispatches, key)
+		// Measure how long the circuit has remained unrecovered/disconnected rather than
+		// total task runtime since DispatchedAt, so healthy long-running remote tasks are
+		// not instantaneously reaped on a brief handset reconnect blip.
+		offlineSince := rec.DispatchedAt
+		if c != nil {
+			if !c.disconnectedAt.IsZero() && c.disconnectedAt.After(offlineSince) {
+				offlineSince = c.disconnectedAt
+			} else if c.disconnectedAt.IsZero() && !c.lastActivity.IsZero() && c.lastActivity.After(offlineSince) {
+				offlineSince = c.lastActivity
+			}
 		}
+		if now.Sub(offlineSince) <= f.remoteLeaseTimeout {
+			continue
+		}
+		expired = append(expired, *rec)
+		delete(f.activeDispatches, key)
 	}
 	hook := f.hooks.OnLeaseExpired
 	var snap persistedFederationState
@@ -7368,6 +7390,7 @@ func (f *FederationBridge) LoadState() error {
 			queuedOutbound: append([]queuedOutbound(nil), pc.QueuedOutbound...),
 			protocols:      make(map[string]string),
 			lastActivity:   pc.UpdatedAt,
+			disconnectedAt: pc.UpdatedAt,
 			lastDropReason: redialReasonRestored,
 		}
 		for i := range pc.Streams {
