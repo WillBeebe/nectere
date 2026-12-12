@@ -446,11 +446,12 @@ func bucketStatusQuotaPct(st BucketStatus) int {
 
 type BucketAdmission struct {
 	aimdPool
-	modelBuckets map[string]string
-	labelBuckets map[string]string
-	models       []lsclient.ModelInfo
-	staticHints  map[string]BucketMeta
-	enumHints    map[string]string
+	modelsUnavailable bool
+	modelBuckets      map[string]string
+	labelBuckets      map[string]string
+	models            []lsclient.ModelInfo
+	staticHints       map[string]BucketMeta
+	enumHints         map[string]string
 }
 
 func NewBucketAdmission(maxLocal int, staticHints map[string]BucketMeta, enumHints map[string]string) *BucketAdmission {
@@ -493,6 +494,7 @@ func (c *BucketAdmission) UpdateObservations(models []lsclient.ModelInfo, agg Bu
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.models = append([]lsclient.ModelInfo(nil), models...)
+	c.modelsUnavailable = false
 	c.modelBuckets, c.labelBuckets = maps.Clone(agg.ModelBuckets), maps.Clone(agg.LabelBuckets)
 	for _, st := range c.entries {
 		st.liveInCatalog = false
@@ -643,7 +645,18 @@ func (c *BucketAdmission) ModelsSnapshot() []lsclient.ModelInfo {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.modelsUnavailable {
+		return nil
+	}
 	return slices.Clone(c.models)
+}
+
+// ForgetModelsSnapshot invalidates routing candidates while retaining bucket
+// accounting for admitted work and outstanding quota waits.
+func (c *BucketAdmission) ForgetModelsSnapshot() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.modelsUnavailable = true
 }
 
 func (p *aimdPool) SetClockForTests(fn func() time.Time) {

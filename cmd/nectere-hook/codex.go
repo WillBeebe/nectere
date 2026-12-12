@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
@@ -240,6 +244,7 @@ func parseCodexInput(raw []byte) (hookInput, string, error) {
 	}
 
 	in := hookInput{
+		codex:                true,
 		ConversationID:       firstNonEmptyStr(cin.SessionID, cin.ConversationID, cin.ThreadID),
 		RootConversationID:   firstNonEmptyStr(cin.RootConversationID, cin.RootSessionID),
 		ParentConversationID: firstNonEmptyStr(cin.ParentConversationID, cin.ParentSessionID),
@@ -271,6 +276,36 @@ func parseCodexInput(raw []byte) (hookInput, string, error) {
 		return in, baseCWD, nil
 	}
 	return in, strings.TrimSpace(cin.CWD), nil
+}
+
+// The stdio bridge starts its daemon on the first tool call. A cold Codex
+// session needs that daemon's signing key before sending the call.
+func startCodexRuntime() (*activeconv.RuntimeInfo, error) {
+	root := os.Getenv("PLUGIN_ROOT")
+	if !filepath.IsAbs(root) {
+		return nil, errors.New("Codex hook requires an absolute PLUGIN_ROOT")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	args := []string{"daemon", "start", "--host", "codex", "--plugin-root", root, "--timeout", "10s", "--json"}
+	if path := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE")); path != "" {
+		args = append(args, "--runtime-file", path)
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "bin", "dag-ctl"), args...)
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Runtime *activeconv.RuntimeInfo `json:"runtime"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return nil, err
+	}
+	if response.Runtime == nil {
+		return nil, errors.New("Codex daemon start returned no runtime")
+	}
+	return response.Runtime, nil
 }
 
 func parseCodexToolInput(raw any) map[string]any {

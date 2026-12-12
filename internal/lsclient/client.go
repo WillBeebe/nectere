@@ -34,19 +34,21 @@ var ErrResponseTooLarge = errors.New("rpc response exceeds 32 MiB limit")
 
 // ModelInfo describes one model entry returned by GetCascadeModelConfigData.
 type ModelInfo struct {
-	Label          string   `json:"label"`
-	ModelEnum      string   `json:"model_enum"`
-	Disabled       bool     `json:"disabled"`
-	QuotaPct       float64  `json:"quota_pct,omitempty"`
-	QuotaKnown     bool     `json:"quota_known,omitempty"`
-	ResetTime      string   `json:"reset_time,omitempty"`
-	IsDefault      bool     `json:"is_default,omitempty"`
-	AliasHints     []string `json:"alias_hints,omitempty"`
-	BucketID       string   `json:"bucket_id,omitempty"`
-	QuotaUnit      string   `json:"quota_unit,omitempty"`
-	QuotaWindow    string   `json:"quota_window,omitempty"`
-	QuotaCapacity  int64    `json:"quota_capacity,omitempty"`
-	QuotaGroupDesc string   `json:"quota_group_desc,omitempty"`
+	Label                     string   `json:"label"`
+	ModelEnum                 string   `json:"model_enum"`
+	Disabled                  bool     `json:"disabled"`
+	QuotaPct                  float64  `json:"quota_pct,omitempty"`
+	QuotaKnown                bool     `json:"quota_known"`
+	ResetTime                 string   `json:"reset_time,omitempty"`
+	IsDefault                 bool     `json:"is_default,omitempty"`
+	AliasHints                []string `json:"alias_hints,omitempty"`
+	SupportedReasoningEfforts []string `json:"supported_reasoning_efforts,omitempty"`
+	DefaultReasoningEffort    string   `json:"default_reasoning_effort,omitempty"`
+	BucketID                  string   `json:"bucket_id,omitempty"`
+	QuotaUnit                 string   `json:"quota_unit,omitempty"`
+	QuotaWindow               string   `json:"quota_window,omitempty"`
+	QuotaCapacity             int64    `json:"quota_capacity,omitempty"`
+	QuotaGroupDesc            string   `json:"quota_group_desc,omitempty"`
 }
 
 // ResolvedModel is the result of resolving a user-supplied model string.

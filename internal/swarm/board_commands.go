@@ -64,6 +64,9 @@ func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
 		effectiveMentions = proseMentions
 	}
 
+	if !req.Silent {
+		m.refreshCodexRouting()
+	}
 	ls.mu.Lock()
 	now := m.nowForLineage().UTC()
 	effectiveTTL, recordTTL, downgradeSilent := ls.resolveThreadTTLLocked(threadID, req.TTLHops, req.Silent, intent)
@@ -797,6 +800,9 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 		return nil, fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", wakeMode)
 	}
 
+	if caller != RoleCoordinator {
+		m.refreshCodexRouting()
+	}
 	ls.mu.Lock()
 	mem := ls.aggregate.Member(caller)
 	pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)

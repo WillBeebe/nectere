@@ -4,8 +4,9 @@
 //
 // Performance invariant: zero internal/swarm, Nexum, or net/http link dependencies;
 // for any conversation NOT enrolled in an active Nectere swarm (or enrolled with no
-// unread relevant board deltas and no pending action on PreInvocation), exits directly
-// after an O(1) read of active_convs/<sha256>.json from disk with zero network calls.
+// unread relevant board deltas and no pending action on PreInvocation), passive
+// lifecycle events use a local fast path. A Codex Nectere tool call may start the
+// daemon before signing its arguments.
 package main
 
 import (
@@ -40,6 +41,7 @@ type hookInput struct {
 	Result               string        `json:"result,omitempty"`
 	Error                string        `json:"error,omitempty"`
 	ToolCall             *hookToolCall `json:"toolCall"`
+	codex                bool
 }
 
 func main() {
@@ -119,7 +121,10 @@ func handlePreToolUse(in hookInput) map[string]any {
 	if in.ConversationID == "" {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
-	rt, _, err := activeconv.DiscoverRuntime()
+	rt, _, err := in.discoverRuntime()
+	if err != nil && in.codex {
+		rt, err = startCodexRuntime()
+	}
 	if err != nil {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
@@ -170,6 +175,13 @@ func handlePreToolUse(in hookInput) map[string]any {
 		"decision":  "allow",
 		"overwrite": ow,
 	}
+}
+
+func (in hookInput) discoverRuntime() (*activeconv.RuntimeInfo, string, error) {
+	if in.codex {
+		return activeconv.DiscoverCodexRuntime()
+	}
+	return activeconv.DiscoverRuntime()
 }
 
 func allowWithoutSignature(isLazy bool, args map[string]any) map[string]any {
@@ -445,7 +457,7 @@ func hasWorkspaceMarker(wsKey string) bool {
 // callSidecarHook sends a minimal loopback HTTP/1.0 JSON POST over net.DialTimeout
 // so nectere-hook avoids linking net/http, crypto/tls, crypto/x509, and http2.
 func callSidecarHook(path string, in hookInput, timeout time.Duration) map[string]any {
-	rt, _, err := activeconv.DiscoverRuntime()
+	rt, _, err := in.discoverRuntime()
 	if err != nil || rt.Port <= 0 {
 		return map[string]any{}
 	}

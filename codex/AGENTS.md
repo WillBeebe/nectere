@@ -21,7 +21,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
 - **Dual-Format Lifecycle Hooks (`codex/hooks.json`):**
   - `./bin/nectere-hook --format=codex` handles `session-start`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, and `stop` using Codex snake_case JSON stdin and structured `hookSpecificOutput` / `{"decision":"block","reason":"..."}` outputs.
 - **Codex Model & Tier Routing (`internal/swarm/host_models.go`):**
-  - Pass `model: "auto"` on `nex_worker_spawn`. Nectere detects Codex catalogs (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`) and routes `trivial` -> `gpt-5.1-codex-mini`, `standard` -> `gpt-5.2-codex`, `complex` -> `gpt-5.3-codex`, and `critical` -> `gpt-5.4` alongside `codex/agents/*.toml` `model_reasoning_effort` (`low`/`medium`/`high`/`xhigh`) and `sandbox_mode` (`read-only` vs. `workspace-write`).
+  - Set `cost_tier` on tasks and pass `model: "auto"` on worker spawn. Nectere chooses an eligible model and reasoning effort from the live Codex `model/list`. The preferred families for trivial, standard, complex and critical tasks are Luna, Terra, Sol and Astra respectively. Inspect the current catalog with `nex_worker_manage(action="models")`.
 
 ## Core Nexum Protocol Rules
 

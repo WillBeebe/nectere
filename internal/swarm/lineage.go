@@ -4887,15 +4887,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 	var refreshedModels []lsclient.ModelInfo
 	if m.ls != nil && (m.quotaCtrl != nil || m.bucketCtrl != nil) {
 		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		if models, err := m.ls.GetModels(qCtx); err == nil && len(models) > 0 {
-			refreshedModels = models
-			if m.quotaCtrl != nil {
-				m.quotaCtrl.UpdateFromModels(models)
-			}
-			if m.bucketCtrl != nil {
-				m.bucketCtrl.UpdateFromModels(models)
-			}
-		}
+		refreshedModels = m.refreshRecoveryModels(qCtx, m.isCodexMember(nil))
 		cancel()
 	}
 	if len(refreshedModels) == 0 && m.bucketCtrl != nil {
@@ -4978,7 +4970,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 			// Auto-restore idle/parked fallback verifiers to their original 3P model once 3P quota recovers (>2% and not disabled).
 			if canRestore3P {
 				for _, mem := range ls.aggregate.Members() {
-					if mem == nil || mem.Role != RoleVerifier || mem.State != MemberStateWaiting || !mem.FallbackFrom3P || mem.OriginalModel == "" {
+					if mem == nil || mem.Role != RoleVerifier || mem.State != MemberStateWaiting || !mem.FallbackFrom3P || mem.OriginalModel == "" || m.isCodexMember(mem) {
 						continue
 					}
 					inFlightRev := false

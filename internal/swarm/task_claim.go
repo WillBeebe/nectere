@@ -748,9 +748,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		return nil, nil, err
 	}
 	if memberUsesLocalAIMDQuota(assigneeMem) {
-		if annealed, _ := m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier)); annealed {
-			assigneeModelEnum = assigneeMem.ModelEnum
+		m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
+		if _, available := m.ensureCodexClaimRouteLocked(ls, assigneeMem, taskName); !available {
+			return nil, nil, fmt.Errorf("task %q deferred: Codex model or effort %q is unavailable for @%s", taskName, assigneeMem.ModelEnum, assignee)
 		}
+		assigneeModelEnum = assigneeMem.ModelEnum
 	}
 	if (strings.TrimSpace(req.Witness) != "" || len(req.Witnesses) > 0) &&
 		!MemberCanAssignWitnesses(callerRec) {
@@ -1196,6 +1198,7 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.refreshCodexRouting()
 	ls.mu.Lock()
 	cp, wake, err := m.claimTaskLocked(ls, caller, req, false, "", 0, false)
 	eff := ls.takePostUnlockEffectsLocked()
@@ -1222,6 +1225,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 	if err != nil {
 		return nil, err
 	}
+	m.refreshCodexRouting()
 	ls.mu.Lock()
 	if ls.aggregate.Paused() {
 		ls.mu.Unlock()
@@ -1336,6 +1340,7 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	res := &ClaimBatchResult{Claimed: make([]*TaskRecord, 0, len(reqs))}
 	var wakes []wakeRequest
 
+	m.refreshCodexRouting()
 	ls.mu.Lock()
 	for _, r := range reqs {
 		cp, wk, cErr := m.claimTaskLocked(ls, caller, r, true, "", 0, false)

@@ -206,16 +206,10 @@ func hasPluginMarker(dir string) bool {
 }
 
 func defaultHostDataDir(host string) string {
-	home, _ := os.UserHomeDir()
 	if host == HostCodex {
-		if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
-			return filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
-		}
-		if d := activeconv.DefaultCodexDataDir(home); d != "" {
-			return d
-		}
-		return filepath.Join(os.TempDir(), "codex-nectere")
+		return activeconv.CodexDataDir()
 	}
+	home, _ := os.UserHomeDir()
 	if d := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); d != "" {
 		return filepath.Clean(d)
 	}

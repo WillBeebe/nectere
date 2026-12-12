@@ -742,6 +742,11 @@ func codexReasoningEffort(spec agentSpec) string {
 
 func rewriteDescriptionForCodex(desc string) string {
 	r := strings.NewReplacer(
+		" pinned by default to Gemini 4 Hydrogen (XHigh) (MODEL_GEMINI_4_HYDROGEN_XHIGH)", "",
+		" pinned to Gemini 4 Hydrogen (XHigh)", "",
+		" pinned to Gemini 4 Hydrogen High", "",
+		" pinned to Gemini Flash Next (Tier 0: Full)", " (Tier 0: Full)",
+		"40k Flash Trust routing, and Reversible Annealing up to neon-xhigh", "live Codex cost-tier routing",
 		"pinned by default to Gemini Pro Next (M260)", "configured for Codex complex/critical execution (high reasoning effort)",
 		"pinned by default to Gemini Pro Next ("+modelPlaceholderPrefix+"M260)", "configured for Codex complex/critical execution (high reasoning effort)",
 		"pinned by default to Gemini Flash Next", "configured for Codex standard verification (medium reasoning effort)",
@@ -758,18 +763,21 @@ func translatePromptForCodex(agentName, text string) string {
 	// Replace dense coordinator/researcher Antigravity-bucket routing paragraphs with
 	// Codex-native tier routing before generic token rewrites.
 	if agentName == "dag-coordinator" {
-		if idx := strings.Index(text, "   Apply `BucketQuotaController`"); idx >= 0 {
-			text = strings.TrimRight(text[:idx], "\n") + "\n" +
-				"   Apply `host_models.go` Codex tier routing (`annealing_mode: \"balanced\"`, `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial` leaves to `micro-shard-scout` (`gpt-5.1-codex-mini`, `low` effort); `standard` shards to `gpt-5.2-codex` (`medium` effort); `complex` shards to `gpt-5.3-codex` (`high` effort); and `critical` bottlenecks to `gpt-5.4` (`xhigh` effort). Enforce cross-family / distinct-checkpoint witness separation (`DefaultCodexEscalationLadder`, `RequireStrictCrossFamily`, Comlink `verifier_farm` when configured); see `docs/CODEX_DRIVER.md` and `skills/nectere/references/routing-and-cascades.md`."
+		const start = "   dynamic model tiering per task"
+		const end = "concise `<=200 lines` work reports,"
+		if before, rest, ok := strings.Cut(text, start); ok {
+			if _, after, ok := strings.Cut(rest, end); ok {
+				text = before + "   task-based Codex model selection (`model: \"auto\"`), and " + end + after
+			}
 		}
 	}
 	if agentName == "swarm-researcher" {
-		const startMarker = "   - Batch-declare orthogonal"
-		const endMarker = "\n2. **Primary-Source Rigor:**"
-		if sIdx := strings.Index(text, startMarker); sIdx >= 0 {
-			if eIdx := strings.Index(text[sIdx:], endMarker); eIdx >= 0 {
-				replacement := "   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family or distinct-checkpoint read-only verifiers FIRST (`start_parked: true`), then cost-tiered Codex workers (`micro-shard-scout` on `gpt-5.1-codex-mini` (`low` effort) for `<=3`-file `trivial` recon; `gpt-5.2-codex` (`medium` effort) for `standard`; `gpt-5.3-codex` (`high`/`xhigh` effort) for `complex`; `gpt-5.4` (`high`/`xhigh` effort) for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` routing (`docs/CODEX_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`."
-				text = text[:sIdx] + replacement + text[sIdx+eIdx:]
+		const start = "   - Split the research objective"
+		const end = "   - Give workers"
+		if before, rest, ok := strings.Cut(text, start); ok {
+			if _, after, ok := strings.Cut(rest, end); ok {
+				text = before + "   - Batch-declare orthogonal 2–5 minute tasks with explicit `cost_tier`, `depends_on`, `read_only` and `acceptance_criteria`. Use `micro-shard-scout` for small read-only tasks.\n" +
+					"   - Spawn independent read-only verifiers first with `start_parked: true`, then workers with `model: \"auto\"`. Use `nex_worker_manage(action=\"models\")` to inspect the live Codex catalog and supported efforts.\n" + end + after
 			}
 		}
 	}
@@ -840,29 +848,33 @@ func rewriteModelAndToolTokens(text string) string {
 		"send_message", "agent messaging",
 		"manage_task", "task management",
 		// Specific compound model strings before generic regex passes.
-		"Electron/Gluon", "Codex mini",
+		"`flash-lite`, auto-promoting to Gemini 4 Flash Lite", "`auto:trivial`",
+		"`flash-lite` / Gemini 4 Flash Lite", "`auto:trivial`",
+		"( `flash-next` `hydrogen-medium`)", "(`auto:standard`)",
+		"`complex`/`critical` (`hydrogen-high`/`hydrogen-xhigh`)", "`complex`/`critical` (`auto:complex`/`auto:critical`)",
+		"Electron/Gluon", "Codex trivial tier",
 		"40k Flash Trust", "Codex complex tier",
 		"BucketQuotaController", "host_models.go",
-		"`M198` / `flash-lite`", "`gpt-5.1-codex-mini` (`low` effort)",
-		"`flash-lite` `M198`", "`gpt-5.1-codex-mini` (`low` effort)",
-		"`micro-shard-scout` (`M198`)", "`micro-shard-scout` (`gpt-5.1-codex-mini`)",
-		"`micro-shard-scout` `M198`", "`micro-shard-scout` (`gpt-5.1-codex-mini`)",
-		"`flash-next` (`M381`)", "`gpt-5.2-codex` (`medium` effort)",
-		"`flash-next` `M381`", "`gpt-5.2-codex` (`medium` effort)",
-		"`pro-next` (`M260`)", "`gpt-5.4` (`high` effort)",
-		"`pro-next` `M260`", "`gpt-5.4` (`high` effort)",
-		"`hydrogen-high` (`M483`)", "`gpt-5.3-codex` (`high` effort)",
-		"`hydrogen-high` `M483`", "`gpt-5.3-codex` (`high` effort)",
-		"`hydrogen-medium` (`M484`)", "`gpt-5.2-codex` (`medium` effort)",
-		"`hydrogen-medium` `M484`", "`gpt-5.2-codex` (`medium` effort)",
-		"`hydrogen-xhigh` (`M674`)", "`gpt-5.3-codex` (`xhigh` effort)",
-		"`hydrogen-xhigh` `M674`", "`gpt-5.3-codex` (`xhigh` effort)",
-		"`pro-orchestrator` (`M415`)", "`gpt-5.4` (`high` effort)",
-		"`pro-orchestrator` `M415`", "`gpt-5.4` (`high` effort)",
-		"`neon-xhigh` (`M684`)", "`gpt-5.4` (`xhigh` effort)",
-		"`neon-high` (`M685`)", "`gpt-5.4` (`high` effort)",
-		"`neon-medium` (`M686`)", "`gpt-5.3-codex` (`medium` effort)",
-		"`neon-low` (`M687`)", "`gpt-5.2-codex` (`low` effort)",
+		"`M198` / `flash-lite`", "`auto:trivial`",
+		"`flash-lite` `M198`", "`auto:trivial`",
+		"`micro-shard-scout` (`M198`)", "`micro-shard-scout` (`auto:trivial`)",
+		"`micro-shard-scout` `M198`", "`micro-shard-scout` (`auto:trivial`)",
+		"`flash-next` (`M381`)", "`auto:standard`",
+		"`flash-next` `M381`", "`auto:standard`",
+		"`pro-next` (`M260`)", "`auto:critical`",
+		"`pro-next` `M260`", "`auto:critical`",
+		"`hydrogen-high` (`M483`)", "`auto:complex`",
+		"`hydrogen-high` `M483`", "`auto:complex`",
+		"`hydrogen-medium` (`M484`)", "`auto:standard`",
+		"`hydrogen-medium` `M484`", "`auto:standard`",
+		"`hydrogen-xhigh` (`M674`)", "`auto:complex`",
+		"`hydrogen-xhigh` `M674`", "`auto:complex`",
+		"`pro-orchestrator` (`M415`)", "`auto:critical`",
+		"`pro-orchestrator` `M415`", "`auto:critical`",
+		"`neon-xhigh` (`M684`)", "`auto:critical`",
+		"`neon-high` (`M685`)", "`auto:critical`",
+		"`neon-medium` (`M686`)", "`auto:complex`",
+		"`neon-low` (`M687`)", "`auto:standard`",
 		"`opus-low` (`M369`)", "cross-family `low` verifier",
 		"`opus-medium` (`M367`)", "cross-family `medium` verifier",
 		"`opus-high` (`M370`)", "cross-family `high` verifier",
@@ -873,17 +885,17 @@ func rewriteModelAndToolTokens(text string) string {
 	out = rePlaceholderModel.ReplaceAllStringFunc(out, func(tok string) string {
 		switch strings.TrimPrefix(tok, modelPlaceholderPrefix) {
 		case "M198":
-			return "gpt-5.1-codex-mini"
+			return "auto:trivial"
 		case "M381", "M484", "M687":
-			return "gpt-5.2-codex"
+			return "auto:standard"
 		case "M260", "M415", "M684", "M685":
-			return "gpt-5.4"
+			return "auto:critical"
 		case "M483", "M674", "M686":
-			return "gpt-5.3-codex"
+			return "auto:complex"
 		case "M367", "M369", "M370":
 			return "cross-family verifier"
 		default:
-			return "codex-tier-model"
+			return "auto"
 		}
 	})
 
@@ -891,17 +903,17 @@ func rewriteModelAndToolTokens(text string) string {
 	out = reShortModelCode.ReplaceAllStringFunc(out, func(tok string) string {
 		switch tok {
 		case "M198":
-			return "gpt-5.1-codex-mini"
+			return "auto:trivial"
 		case "M381", "M484", "M687":
-			return "gpt-5.2-codex"
+			return "auto:standard"
 		case "M483", "M674", "M686":
-			return "gpt-5.3-codex"
+			return "auto:complex"
 		case "M260", "M415", "M684", "M685":
-			return "gpt-5.4"
+			return "auto:critical"
 		case "M367", "M369", "M370", "M383", "M385", "M386", "M387":
 			return "cross-family verifier"
 		default:
-			return "codex-tier-model"
+			return "auto"
 		}
 	})
 
@@ -911,13 +923,13 @@ func rewriteModelAndToolTokens(text string) string {
 	out = reAnyAntigravityModel.ReplaceAllStringFunc(out, func(tok string) string {
 		switch tok {
 		case "flash-lite", "hydrogen-low":
-			return "gpt-5.1-codex-mini"
+			return "auto:trivial"
 		case "flash-next", "hydrogen-medium", "neon-low":
-			return "gpt-5.2-codex"
+			return "auto:standard"
 		case "hydrogen-high", "hydrogen-xhigh", "neon-medium":
-			return "gpt-5.3-codex"
+			return "auto:complex"
 		case "pro-next", "pro-orchestrator", "neon-high", "neon-xhigh":
-			return "gpt-5.4"
+			return "auto:critical"
 		case "opus-low", "opus-medium", "opus-high", "opus-max", "fable-high", "fable-xhigh":
 			return "cross-family verifier"
 		case "3p-wtu-daily":
@@ -1099,13 +1111,14 @@ func buildMCPConfig() codexMCPConfig {
 }
 
 func buildHooksConfig() codexHooksConfig {
+	const command = `"${PLUGIN_ROOT}/bin/nectere-hook" --format=codex `
 	return codexHooksConfig{
 		Hooks: map[string][]codexHookMatcherGroup{
 			"SessionStart": {{
 				Matcher: "",
 				Hooks: []codexHookCommand{{
 					Type:    "command",
-					Command: "./bin/nectere-hook --format=codex session-start",
+					Command: command + "session-start",
 					Timeout: 5,
 				}},
 			}},
@@ -1113,7 +1126,7 @@ func buildHooksConfig() codexHooksConfig {
 				Matcher: "",
 				Hooks: []codexHookCommand{{
 					Type:    "command",
-					Command: "./bin/nectere-hook --format=codex user-prompt-submit",
+					Command: command + "user-prompt-submit",
 					Timeout: 5,
 				}},
 			}},
@@ -1121,15 +1134,15 @@ func buildHooksConfig() codexHooksConfig {
 				Matcher: ".*nectere.*|nex_.*|call_mcp_tool",
 				Hooks: []codexHookCommand{{
 					Type:    "command",
-					Command: "./bin/nectere-hook --format=codex pre-tool-use",
-					Timeout: 5,
+					Command: command + "pre-tool-use",
+					Timeout: 15,
 				}},
 			}},
 			"PostToolUse": {{
 				Matcher: "apply_patch|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|Edit|Write",
 				Hooks: []codexHookCommand{{
 					Type:    "command",
-					Command: "./bin/nectere-hook --format=codex post-tool-use",
+					Command: command + "post-tool-use",
 					Timeout: 3,
 				}},
 			}},
@@ -1137,7 +1150,7 @@ func buildHooksConfig() codexHooksConfig {
 				Matcher: "",
 				Hooks: []codexHookCommand{{
 					Type:    "command",
-					Command: "./bin/nectere-hook --format=codex stop",
+					Command: command + "stop",
 					Timeout: 5,
 				}},
 			}},
@@ -1173,7 +1186,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	b.WriteString("- **Dual-Format Lifecycle Hooks (`codex/hooks.json`):**\n")
 	b.WriteString("  - `./bin/nectere-hook --format=codex` handles `session-start`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, and `stop` using Codex snake_case JSON stdin and structured `hookSpecificOutput` / `{\"decision\":\"block\",\"reason\":\"...\"}` outputs.\n")
 	b.WriteString("- **Codex Model & Tier Routing (`internal/swarm/host_models.go`):**\n")
-	b.WriteString("  - Pass `model: \"auto\"` on `nex_worker_spawn`. Nectere detects Codex catalogs (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`) and routes `trivial` -> `gpt-5.1-codex-mini`, `standard` -> `gpt-5.2-codex`, `complex` -> `gpt-5.3-codex`, and `critical` -> `gpt-5.4` alongside `codex/agents/*.toml` `model_reasoning_effort` (`low`/`medium`/`high`/`xhigh`) and `sandbox_mode` (`read-only` vs. `workspace-write`).\n\n")
+	b.WriteString("  - Set `cost_tier` on tasks and pass `model: \"auto\"` on worker spawn. Nectere chooses an eligible model and reasoning effort from the live Codex `model/list`. The preferred families for trivial, standard, complex and critical tasks are Luna, Terra, Sol and Astra respectively. Inspect the current catalog with `nex_worker_manage(action=\"models\")`.\n\n")
 	b.WriteString("## Core Nexum Protocol Rules\n\n")
 	b.WriteString("1. **Work Reports (`nex_work_report`):** Keep `content` `<= 200 lines` with cited `file:line` and test evidence; use `outcome=\"specification_defect_reported\"` when criteria contradict repo reality.\n")
 	b.WriteString("2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id=\"all\", wake_mode=\"mentions\"|\"events\"|\"any\")` and end your turn cleanly; never poll with `sleep` or timers.\n")
@@ -1243,7 +1256,7 @@ func adaptSkillForCodex(raw string) string {
 		},
 		{
 			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",
-			"- Run `>=2` reviewers spanning distinct model families or checkpoints (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`gpt-5.2-codex` + cross-family/distinct-checkpoint verifier for `trivial`/`standard`, `gpt-5.3-codex` for `complex`, `gpt-5.4` for `critical`).",
+			"- Run `>=2` reviewers spanning distinct model families or checkpoints (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, matched to the task cost tier with `model: \"auto\"`.",
 		},
 		{
 			"Full 42-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
@@ -1272,15 +1285,22 @@ func adaptSkillForCodex(raw string) string {
 	const step25Start = "### 5. Output-Size Budget (`<=200 lines`)"
 	if sIdx := strings.Index(body, step24Start); sIdx >= 0 {
 		if eIdx := strings.Index(body[sIdx:], step25Start); eIdx >= 0 {
-			codexStep24 := `### 4. Codex Model & Cost-Tier Routing (` + "`model: \"auto\"`" + `)
-Pass ` + "`model: \"auto\"`" + ` on ` + "`nex_worker_spawn`" + ` (explicit model names stay fixed unless ` + "`allow_spillover: true`" + `). When running under Codex (` + "`internal/swarm/host_models.go`" + `), Nectere detects live OpenAI/Codex model catalogs (` + "`gpt-*`" + `, ` + "`o1-*`" + `, ` + "`o3-*`" + `, ` + "`o4-*`" + `, ` + "`codex-*`" + `) via ` + "`IsCodexModelCatalog`" + ` and routes ` + "`DefaultCodexEscalationLadder`" + ` without Antigravity placeholder IDs:
-- **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`gpt-5.1-codex-mini`" + `, ` + "`model_reasoning_effort = \"low\"`" + `, ` + "`sandbox_mode = \"read-only\"`" + `) for ` + "`<=3`" + `-file read-only shards.
-- **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`gpt-5.2-codex`" + ` (` + "`medium`" + ` reasoning effort).
-- **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`gpt-5.3-codex`" + ` (` + "`high`" + ` reasoning effort; ` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
-- **Stage 4 Critical & Cross-Family Verification (` + "`critical`" + ` / verifiers):** ` + "`gpt-5.4`" + ` (` + "`xhigh`" + ` reasoning effort) for critical workers; independent verifiers route via ` + "`default_witness_strategy: \"cross_family\"`" + ` across Comlink ` + "`verifier_farm`" + ` peers when connected, or distinct Codex checkpoints (` + "`InferCodexCheckpoint`" + `, unless ` + "`require_strict_cross_family: true`" + `).
-- **Read-only CLI verifier / mid-session switch:** Use ` + "`agent: \"synthesizer\"`" + ` + ` + "`permission_policy: \"bounded_research\"`" + ` while keeping ` + "`role: \"verifier\"`" + `; switch waiting models via ` + "`nex_worker_manage(action=\"switch_model\", name=..., model=...)`" + `.
-
-`
+			codexStep24 := strings.Join([]string{
+				"### 4. Codex Model & Cost-Tier Routing (`model: \"auto\"`)",
+				"",
+				"Call `nex_worker_manage(action=\"models\")` to see available models and supported reasoning efforts. Set the task's `cost_tier` and spawn with `model: \"auto\"`. The scheduler chooses an eligible model from the live Codex catalog.",
+				"",
+				"| Task tier | Preferred model family | Target reasoning effort |",
+				"| --- | --- | --- |",
+				"| `trivial` | Luna, mini, nano or spark | low |",
+				"| `standard` | Terra | medium |",
+				"| `complex` | Sol | high |",
+				"| `critical` | Astra, pro or max | xhigh |",
+				"",
+				"If a tier is unavailable, Nectere selects another eligible catalog model and uses a supported effort. An unavailable quota means Codex did not report a percentage.",
+				"",
+				"",
+			}, "\n")
 			body = body[:sIdx] + codexStep24 + body[sIdx+eIdx:]
 		}
 	}
@@ -1289,8 +1309,7 @@ Pass ` + "`model: \"auto\"`" + ` on ` + "`nex_worker_spawn`" + ` (explicit model
 
 	// Update Step 3 pool spawn example to Codex models instead of flash-lite/flash-next.
 	body = strings.ReplaceAll(body, `{"name": "ver-opus-low", "role": "verifier", "model": "cross-family verifier", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (trivial/standard)"},`, `{"name": "ver-primary", "role": "verifier", "model": "auto", "n": 1, "start_parked": true, "brief": "Cross-family / distinct-checkpoint witness (trivial/standard)"},`)
-	body = strings.ReplaceAll(body, `{"name": "ver-flash", "role": "verifier", "model": "gpt-5.2-codex", "n": 1, "start_parked": true, "brief": "Tier-matched Google witness (trivial/standard)"},`, `{"name": "ver-codex", "role": "verifier", "model": "gpt-5.2-codex", "n": 1, "start_parked": true, "brief": "Tier-matched Codex witness (trivial/standard)"},`)
-	body = strings.ReplaceAll(body, `{"name": "scout", "role": "worker", "agent": "micro-shard-scout", "model": "gpt-5.1-codex-mini", "n": 2, "task_prefix": "t0_", "brief": "Atomic <=3-file / single-check read-only trivial shards"},`, `{"name": "scout", "role": "worker", "agent": "micro-shard-scout", "model": "gpt-5.1-codex-mini", "n": 2, "task_prefix": "t0_", "brief": "Atomic <=3-file / single-check read-only trivial shards"},`)
+	body = strings.ReplaceAll(body, `{"name": "ver-flash", "role": "verifier", "model": "auto:standard", "n": 1, "start_parked": true, "brief": "Tier-matched Google witness (trivial/standard)"},`, `{"name": "ver-codex", "role": "verifier", "model": "auto:standard", "n": 1, "start_parked": true, "brief": "Tier-matched Codex witness (trivial/standard)"},`)
 
 	return "---\n" + strings.TrimSpace(fm) + "\n---\n\n" + strings.TrimSpace(body) + "\n"
 }

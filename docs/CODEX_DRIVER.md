@@ -54,6 +54,7 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 - **Data & Runtime Discovery (`internal/activeconv/meta.go`):**
   - `RuntimeInfo` records `Host string` (the stable driver ID) alongside `Port`, `Token`, `HMACKey`, and `PID`.
   - Codex state defaults to `DefaultCodexDataDir(home)` (`~/.codex/plugin_data/codex-nectere`) or `$CODEX_HOME/plugin_data/codex-nectere`, overridden by `NECTERE_DATA_DIR`, `NECTERE_RUNTIME_FILE`, or `ANTIGRAVITY_DAG_RUNTIME_FILE`.
+  - The first start publishes `hmac.key` using a hard link, so use a data directory on a filesystem that supports hard links. If the runner cannot load or create the key, it logs a warning and uses its bearer token for signing until restart.
   - When `codex/.mcp.json` launches `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1`, `nectere-mcp` automatically ensures the daemon is running before bridging tool calls.
 
 ---
@@ -89,12 +90,24 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 ## 6. Codex Model Routing, Cross-Family Verification & Comlink Interop
 
 ### Codex Model & Cost-Tier Routing (`internal/swarm/host_models.go`)
-- **Catalog Detection:** `IsCodexModelID` and `IsCodexModelCatalog` detect OpenAI/Codex model catalogs (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`) cleanly with zero Antigravity `MODEL_PLACEHOLDER_*` tokens and without perturbing Antigravity/Gemini bucket cascades (`internal/swarm/cost.go`).
-- **Tier & Checkpoint Mapping:** `DefaultCodexEscalationLadder` (`gpt-5.1-codex-mini`, `gpt-5.2-codex`, `gpt-5.3-codex`, `gpt-5.4`), `InferCodexModelRank`, `InferCodexCheckpoint`, and `CodexModelRoleTag` map `trivial` / `standard` / `complex` / `critical` tiers onto Codex models, matching `codex/agents/*.toml` `model_reasoning_effort` (`low`, `medium`, `high`, `xhigh`) and `sandbox_mode` (`read-only` vs. `workspace-write`).
+Inspect the current catalog with `nex_worker_manage(action="models")` or `dag-ctl models`. The Codex driver pages through `model/list` and caches the result for 60 seconds. On the first lookup after expiry, the local driver opens a short-lived Codex app-server to read the latest catalog for the configured account. Active workers keep their original connection. A missing quota percentage means the host did not supply one.
+
+Set `cost_tier` on a task and spawn its worker with `model: "auto"`. Nectere uses the same four task tiers as Antigravity. Codex uses the following preferences.
+
+| Task tier | Preferred model family | Target reasoning effort |
+| --- | --- | --- |
+| `trivial` | Luna, mini, nano or spark | low |
+| `standard` | Terra | medium |
+| `complex` | Sol | high |
+| `critical` | Astra, pro or max | xhigh |
+
+When the preferred tier is unavailable, the scheduler considers other eligible models in the catalog. It prefers newer generations within a tier and picks the closest supported reasoning effort. Model size and reasoning effort are independent. A small model can support a high effort setting.
+
+Use `model: "astra"` for the newest available Astra at spawn time, or `model: "auto:critical"` to allow tier-based fallback. A family name resolves to a concrete model ID for that worker. To pin a particular generation and effort, use an ID and an advertised effort from the catalog, such as `gpt-6.3-astra:persistent`. Offline drivers can format explicit IDs. Automatic selection requires a live catalog.
 
 ### Cross-Family Verification & Comlink v3 Mesh Interop
 - **True Cross-Family via Comlink v3 (`comlink-agreement-v3`):** When a Codex coordinator connects to Comlink mesh peers (`nex_federation_peers`, `comlink_peer: "auto"`), `default_witness_strategy: "cross_family"` dispatches independent `verifier_farm` reviews across Antigravity (Google/Anthropic) peers while keeping `workers ∩ (reviewers ∪ deciders) = ∅`, `CausalSoDGraph` fork-taint closure, and `ExecutionAttestation` (`provider_family`, `model_id`, `cost_tier`) intact.
-- **Standalone Codex Distinct-Checkpoint Fallback:** When running Codex standalone without external Anthropic/Google peers (`3p` unavailable), `InferCodexCheckpoint` selects a verifier checkpoint distinct from the task's worker model (e.g. `gpt-5.3-codex` / `o3` vs. `gpt-5.2-codex` / `gpt-5.4`) unless `require_strict_cross_family: true` is set on `nex_swarm_init` (which fails closed until a cross-family Comlink peer is online).
+- **Standalone Codex Distinct-Checkpoint Fallback:** When running Codex standalone without external Anthropic/Google peers (`3p` unavailable), `InferCodexCheckpoint` selects a verifier checkpoint distinct from the task's worker model unless `require_strict_cross_family: true` is set on `nex_swarm_init` (which fails closed until a cross-family Comlink peer is online).
 - **Mixed-Host Peer Workspace Bus (`nex_workspace`):** Codex and Antigravity sessions operating on the same repository (or symmetric remote checkouts matched by `repo_fingerprint`) coordinate soft claims, dirty files, and handoffs through `nex_workspace`.
 
 ---
@@ -146,5 +159,5 @@ bin/dag-ctl daemon url --host codex
 
 Installation checklist for Codex CLI/Desktop:
 1. Run `make install-codex` (or extract the `make dist-codex` tarball into `~/.codex/plugins/codex-nectere`) so `bin/dag-runner`, `bin/dag-ctl`, `bin/nectere-mcp`, `bin/nectere-hook`, `bin/nectere-exec`, and the `11` `EXEC_ROLES` symlinks sit alongside `codex/` assets.
-2. Trust the bundled `codex/hooks.json` handlers in Codex on first load so `SessionStart` and `PreToolUse` caller signing execute.
+2. In Codex desktop, select **Review hooks** in the composer or open **Settings > Hooks**. In the CLI, open `/hooks`. Review and trust the Nectere hooks so `PreToolUse` can sign the caller identity. The first Nectere tool call starts the local daemon if needed.
 3. Verify health with `bin/dag-ctl daemon status --host codex --json` and `GET /api/driver`.

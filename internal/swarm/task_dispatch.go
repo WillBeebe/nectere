@@ -12,6 +12,20 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 )
 
+// ensureCodexClaimRouteLocked is shared by direct claims, work stealing, and
+// quota admission. An unsuccessful catalog read cannot justify a model change.
+func (m *Manager) ensureCodexClaimRouteLocked(ls *liveSwarm, member *MemberRecord, taskName string) (switched, available bool) {
+	if member.ModelEnum == "" || member.Transport == TransportExec || !m.isCodexMember(member) {
+		return false, true
+	}
+	models := m.recoveryModelsSnapshot()
+	if len(models) == 0 || codexCatalogSupportsRoute(models, member.ModelEnum) {
+		return false, true
+	}
+	switched, _ = m.tryCascadeMemberModelLocked(ls, member, taskName, models)
+	return switched, switched
+}
+
 func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *MemberRecord, taskName string) (bid, fam string, switched, blocked bool) {
 	if ls == nil || m == nil || chosen == nil || chosen.Transport == TransportComlink {
 		return "", "", false, false
@@ -30,6 +44,11 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		if annealed, _ := m.maybeAnnealEligibleWorkerLocked(ls, chosen, taskName, minRank); annealed {
 			switched = true
 		}
+	}
+	if changed, available := m.ensureCodexClaimRouteLocked(ls, chosen, taskName); !available {
+		return chosen.BucketID, chosen.ModelFamily, switched, true
+	} else if changed {
+		switched = true
 	}
 	fam = nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested))
 	bid = chosen.BucketID
@@ -53,7 +72,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 	famFrozen := m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && m.quotaCtrl.IsFrozen(fam)
 
 	if bucketFrozen || reserveBlocked || quotaDegraded || recent429s >= 2 || congDegraded || famFrozen {
-		if ok, _ := m.tryCascadeMemberModelLocked(ls, chosen, taskName); ok {
+		if ok, _ := m.tryCascadeMemberModelLocked(ls, chosen, taskName, m.recoveryModelsSnapshot()); ok {
 			switched = true
 			fam = nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested))
 			bid = chosen.BucketID
@@ -64,7 +83,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		stillBucketBlocked := m.bucketCtrl != nil && bid != "" &&
 			(m.bucketCtrl.IsBucketFrozen(bid) || (!UsesVerifierReserve(chosen.QuotaClass, chosen.Role) && m.bucketCtrl.IsVerifierReserveActive(bid)))
 		stillFamFrozen := m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && m.quotaCtrl.IsFrozen(fam)
-		if (stillBucketBlocked || stillFamFrozen) && m.quotaCtrl != nil {
+		if (stillBucketBlocked || stillFamFrozen) && m.quotaCtrl != nil && !m.isCodexMember(chosen) {
 			spillAlias := SpilloverModel(nonEmpty(chosen.ModelRequested, nonEmpty(chosen.ModelEnum, chosen.ModelLabel)), "", m.quotaCtrl)
 			if spillAlias != "" {
 				if sEnum, sLabel, sFam, sRank, known := CanonicalModelSpec(spillAlias); known {

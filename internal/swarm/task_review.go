@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
@@ -153,6 +154,9 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	taskPurpose := rec.Purpose
 	dissentPolicy := rec.DissentPolicy
 	assigneeName := rec.Assignee
+	codexAssignee := assigneeMem != nil && m.isCodexMember(assigneeMem)
+	refreshCodexModels := codexAssignee && !assigneeMem.ExplicitModelPin && ls.aggregate.AutoSettle() && ls.aggregate.AutoEscalate()
+	assigneeModel := lifecycle.ObserveMemberModel(assigneeMem)
 	assigneePubID := ""
 	workerFamily := ""
 	if assigneeMem != nil {
@@ -210,7 +214,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		return nil, nil, nil, nil, journalErr
 	}
 
-	// Release ls.mu strictly for pure Nexum I/O while inFlightOps[taskName] serializes this task.
+	// Release ls.mu for protocol and host I/O while inFlightOps[taskName] serializes this task.
 	ls.mu.Unlock()
 	var head string
 	var reviewReceipt lifecycle.ReviewReceipt
@@ -250,6 +254,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		} else if v3ReviewMeta != nil && v3ReviewMeta.blocking {
 			effectiveDissent = true
 		}
+	}
+	var liveCodexModels []lsclient.ModelInfo
+	if ioErr == nil && refreshCodexModels && (effectiveDissent || slices.ContainsFunc(rec.Reviews, func(review ReviewRecord) bool { return review.Dissent })) {
+		liveCodexModels = m.refreshCodexRecoveryModels()
 	}
 	if ioErr == nil {
 		stores, _, releaseStores, sErr := ls.residency.Acquire()
@@ -514,7 +522,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					if am := ls.aggregate.Member(rec.Assignee); am != nil {
 						prevAnnealStep = am.AnnealStep
 					}
-					if newLabel, escalated := m.escalateMemberLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1)); escalated {
+					escalationModels := liveCodexModels
+					if codexAssignee && !assigneeModel.Matches(ls.aggregate.Member(rec.Assignee)) {
+						escalationModels = nil
+					}
+					if newLabel, escalated := m.escalateMemberLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1), escalationModels); escalated {
 						if am := ls.aggregate.Member(rec.Assignee); am != nil && (am.AnnealStep < prevAnnealStep || (am.AnnealBlockedGen > 0 && am.AnnealBlockedGen >= rec.Generation)) {
 							if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
 								*am = *next

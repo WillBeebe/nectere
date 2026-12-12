@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/nectere-hook --format=codex post-tool-use",
+            "command": "\"${PLUGIN_ROOT}/bin/nectere-hook\" --format=codex post-tool-use",
             "timeout": 3
           }
         ]
@@ -18,8 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/nectere-hook --format=codex pre-tool-use",
-            "timeout": 5
+            "command": "\"${PLUGIN_ROOT}/bin/nectere-hook\" --format=codex pre-tool-use",
+            "timeout": 15
           }
         ]
       }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/nectere-hook --format=codex session-start",
+            "command": "\"${PLUGIN_ROOT}/bin/nectere-hook\" --format=codex session-start",
             "timeout": 5
           }
         ]
@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/nectere-hook --format=codex stop",
+            "command": "\"${PLUGIN_ROOT}/bin/nectere-hook\" --format=codex stop",
             "timeout": 5
           }
         ]
@@ -54,7 +54,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/nectere-hook --format=codex user-prompt-submit",
+            "command": "\"${PLUGIN_ROOT}/bin/nectere-hook\" --format=codex user-prompt-submit",
             "timeout": 5
           }
         ]

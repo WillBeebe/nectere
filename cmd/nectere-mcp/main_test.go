@@ -38,6 +38,7 @@ func serverPort(t *testing.T, srv *httptest.Server) int {
 
 func newTestBridge(discover func() (*mcp.RuntimeInfo, string, error), comlinkFn func() (comlinkbridge.Config, bool)) *mcpBridge {
 	b := newMCPBridge()
+	b.autoDaemonFn = func() bool { return false }
 	b.discover = discover
 	b.comlinkConfigFn = comlinkFn
 	b.retryBase = 5 * time.Millisecond
@@ -184,6 +185,9 @@ func TestMCPBridgeRediscoversOn401AndConnError(t *testing.T) {
 
 	c1 := b.forwardToolCall("nex_swarm_status", map[string]any{"swarm_id": "swm-1"})
 	mcpReq(t, !c1.IsError && len(c1.Content) == 1 && c1.Content[0].Text == "srv1-ok", "c1=%+v", c1)
+	// Force a dial failure for the cursor read. An EOF on a pooled connection
+	// would leave it unclear whether the sidecar advanced the cursor.
+	b.httpClient.CloseIdleConnections()
 	srv1.Close()
 
 	c2 := b.forwardToolCall("nex_board_read", map[string]any{"swarm_id": "swm-1"})

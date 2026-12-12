@@ -42,7 +42,7 @@ the `nectere` MCP tools (`nex_*`) directly using these exact `nex_*` signatures:
    recon/check leaves (`cost_tier: "trivial"`, `read_only: true`,
    `required_agent: "micro-shard-scout"`) to `micro-shard-scout`,
    narrow `standard` implementation/test leaves (`cost_tier: "standard"`)
-   to `gpt-5.2-codex` worker pools, and reserve `complex`/`critical`
+   to `auto:standard` worker pools, and reserve `complex`/`critical`
    exclusively for coupled multi-file joins (`t_foo_join`). Cap at `<=2`
    splits per coarse task and `>=1` cohesive file/module (`>=15s` work)
    per leaf. Post a `contract` blackboard entry (check `depth > 0` before

@@ -121,7 +121,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 			if mem.Name == RoleCoordinator {
 				continue
 			}
-			stepCand, annealThresh := memberStepAnnealingPolicyLocked(ls, mem)
+			stepCand, annealThresh := m.memberStepAnnealingPolicyLocked(ls, mem)
 			stepCand = stepCand && !mem.StepAnnealEligible
 			if stepCand && mem.AnnealBlockedGen > 0 {
 				if activeGen := ls.activeMemberTaskGenLocked(mem.Name, ""); activeGen > 0 && activeGen <= mem.AnnealBlockedGen {
@@ -249,6 +249,9 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 	}
 
 	// Process any rare missed-wake annealing candidates outside Pass 1 RLock loop.
+	if len(annealWakes) > 0 {
+		m.refreshCodexRouting()
+	}
 	for _, cand := range annealWakes {
 		cand.ls.mu.Lock()
 		if cand.ls.active.Load() && cand.ls.aggregate.Hydrated() && cand.ls.aggregate.Status() == SwarmStatusActive {
@@ -305,13 +308,15 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	}
 	memSnap := ls.aggregate.Member(sa.assignee)
 	strictCF := ls.aggregate.RequireStrictCrossFamily()
+	maxRank := ls.maxCostTierRankLocked()
 	ls.mu.RUnlock()
 	if memSnap == nil || memSnap.ConversationID != sa.assigneeConvID || memSnap.State == MemberStateKilled || memSnap.State == MemberStateMCPDetached || memSnap.WaitingExplicit ||
 		(sa.assigneeModel != "" && memSnap.ModelEnum != sa.assigneeModel) || (sa.assigneeLabel != "" && memSnap.ModelLabel != sa.assigneeLabel) {
 		return
 	}
 	cascadedExpected := lifecycle.ObserveMemberModel(memSnap)
-	modelEnum := sa.assigneeModel
+	modelEnum := memSnap.ModelEnum
+	codex := m.isCodexMember(memSnap)
 	escNote := ""
 	applied := false
 
@@ -320,9 +325,10 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	var cascadedRes lsclient.ResolvedModel
 	var cascadedAlias, cascadeNote, cascadedBucket string
 	var cascadedFallbackFrom3P bool
-	if m.ls != nil {
+	var liveModels []lsclient.ModelInfo
+	if m.ls != nil && !(codex && memSnap.ExplicitModelPin && !memSnap.AllowSpillover) {
 		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if InferModelCostRank(sa.assigneeLabel, sa.assigneeModel, "") == 1 {
+		if !codex && InferModelCostRank(sa.assigneeLabel, sa.assigneeModel, "") == 1 {
 			res, rAlias, cNote, cErr := ResolveLiteWithCascade(cctx, m.ls, "flash-lite")
 			if cErr == nil && cNote != "" && res.Enum != "" {
 				cascadedRes = res
@@ -331,16 +337,10 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 			}
 		}
 		if cascadeNote == "" {
-			if liveModels, mErr := m.ls.GetModels(cctx); mErr == nil && len(liveModels) > 0 {
-				if m.bucketCtrl != nil {
-					m.bucketCtrl.UpdateFromModels(liveModels)
-				}
-				if m.quotaCtrl != nil {
-					m.quotaCtrl.UpdateFromModels(liveModels)
-				}
+			if liveModels = m.refreshRecoveryModels(cctx, codex); len(liveModels) > 0 {
 				bid := ""
 				if m.bucketCtrl != nil {
-					bid = m.bucketCtrl.BucketForModel(sa.assigneeModel, sa.assigneeLabel)
+					bid = m.bucketCtrl.BucketForModel(memSnap.ModelEnum, memSnap.ModelLabel)
 				}
 				needHorizontal := false
 				if m.bucketCtrl != nil && bid != "" {
@@ -349,12 +349,15 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 						m.bucketCtrl.IsVerifierReserveActive(bid) ||
 						m.bucketCtrl.IsBucketDegradedQuota(bid)
 				}
-				if !needHorizontal && m.CongestionSnapshot().IsDegraded(sa.assigneeModel, sa.assigneeLabel) {
+				if !needHorizontal && m.CongestionSnapshot().IsDegraded(memSnap.ModelEnum, memSnap.ModelLabel) {
 					needHorizontal = true
+				}
+				if codex && !needHorizontal {
+					needHorizontal = !codexCatalogSupportsRoute(liveModels, memSnap.ModelEnum)
 				}
 				if needHorizontal {
 					reqModel := nonEmpty(memSnap.ModelRequested, nonEmpty(memSnap.ModelEnum, memSnap.ModelLabel))
-					if dec, dErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+					if dec, dErr := m.resolveMemberQuotaRecovery(memSnap, liveModels, maxRank, CascadeRequest{
 						Requested: reqModel, Role: memSnap.Role, CostTier: memSnap.CostTier,
 						AllowSpillover: true, RequireStrictCrossFamily: strictCF,
 						WarmLease: memSnap.KickoffDelivered, CurrentEnum: memSnap.ModelEnum, CurrentLabel: memSnap.ModelLabel,
@@ -448,7 +451,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 			if len(sa.emptyChildSwarmIDs) > 0 {
 				escReason = fmt.Sprintf("active lease %q stayed IDLE/ERROR with empty child swarm(s) [%s] past recovery threshold", sa.taskName, strings.Join(sa.emptyChildSwarmIDs, ", "))
 			}
-			if newLabel, ok := m.escalateMemberLocked(ls, sa.assignee, escReason); ok {
+			if newLabel, ok := m.escalateMemberLocked(ls, sa.assignee, escReason, liveModels); ok {
 				escNote = fmt.Sprintf(" (auto-escalated to %s)", newLabel)
 				if am := ls.aggregate.Member(sa.assignee); am != nil {
 					modelEnum = am.ModelEnum

@@ -29,7 +29,7 @@ func testRepoRoot(t *testing.T) string {
 func TestLegacyHostManifestTranslation(t *testing.T) {
 	schemaPath := "~/.gemini/" + activeconv.AntigravityHostID + "/mcp/*.json"
 	model := modelPlaceholderPrefix + "M684"
-	if got := rewriteModelAndToolTokens(schemaPath + " " + model); got != "MCP schema files gpt-5.4" {
+	if got := rewriteModelAndToolTokens(schemaPath + " " + model); got != "MCP schema files auto:critical" {
 		t.Errorf("unexpected translated prompt %q", got)
 	}
 	if got := codexReasoningEffort(agentSpec{AntigravityModel: model}); got != "xhigh" {
@@ -211,7 +211,7 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 			t.Fatalf("codex/hooks.json missing hook group for %s", eventKey)
 		}
 		h := groups[0].Hooks[0]
-		wantCmd := "./bin/nectere-hook --format=codex " + subcmd
+		wantCmd := `"${PLUGIN_ROOT}/bin/nectere-hook" --format=codex ` + subcmd
 		if h.Type != "command" || h.Command != wantCmd || h.Timeout <= 0 {
 			t.Fatalf("hooks[%s] = %+v, want command %q", eventKey, h, wantCmd)
 		}
@@ -247,6 +247,14 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 		if strings.Contains(string(skillRaw), forbidden) {
 			t.Fatalf("codex SKILL.md must not contain Antigravity-only or broken link %q", forbidden)
 		}
+	}
+	for _, want := range []string{"nex_worker_manage(action=\"models\")", "Luna", "Terra", "Sol", "Astra", "xhigh"} {
+		if !strings.Contains(bodyStr, want) {
+			t.Fatalf("generated skill missing Codex routing guidance %q", want)
+		}
+	}
+	if strings.Contains(bodyStr, "gpt-5.") {
+		t.Fatal("generated skill pins an older Codex model")
 	}
 	if leaks := findAntigravityLeaks(string(skillRaw)); len(leaks) > 0 {
 		t.Fatalf("codex SKILL.md leaked Antigravity tool/model references: %v", leaks)
@@ -369,6 +377,11 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 		}
 		if leaks := findAntigravityLeaks(kv["description"] + "\n" + kv["developer_instructions"]); len(leaks) > 0 {
 			t.Fatalf("%s leaked Antigravity tool/model references: %v", path, leaks)
+		}
+		for _, stale := range []string{"gpt-5.", "gemini-wtu", "Gemini 4", "pinned to Gemini", "gemini-next-v2"} {
+			if strings.Contains(kv["developer_instructions"]+kv["description"], stale) {
+				t.Fatalf("%s contains host-specific model pin or routing guidance %q", path, stale)
+			}
 		}
 		parsed[slug] = kv
 	}

@@ -382,7 +382,7 @@ func TestSymmetricReheatAndAnnealBlockedGenAntiThrash(t *testing.T) {
 	annealed, _, wMid := mustTryAnneal(h.mgr, ls, "w1", "t_reheat", "contract_posted")
 	wantTrue(t, annealed && wMid.AnnealStep == 1 && wMid.AnnealedFrom == w1.InitialModel, "expected gen-1 anneal: %v %+v", annealed, wMid)
 	ls.mu.Lock()
-	newModel, okReheat := h.mgr.escalateMemberLocked(ls, "w1", "complexity spike")
+	newModel, okReheat := h.mgr.escalateMemberLocked(ls, "w1", "complexity spike", nil)
 	wReheat, boardSeq := cloneMember(ls.aggregate.Member("w1")), ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 	wantTrue(t, okReheat && newModel != "" && wReheat.AnnealStep == 0 && wReheat.ModelEnum == w1.ModelEnum && wReheat.AnnealBlockedGen == 1, "symmetric reheat mismatch: ok=%v model=%q mem=%+v", okReheat, newModel, wReheat)

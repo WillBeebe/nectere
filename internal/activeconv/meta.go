@@ -557,6 +557,43 @@ func DefaultCodexDataDir(home string) string {
 	return filepath.Join(filepath.Clean(home), ".codex", "plugin_data", "codex-nectere")
 }
 
+// CodexDataDir resolves the default daemon directory for the current Codex home.
+func CodexDataDir() string {
+	if home := strings.TrimSpace(os.Getenv("CODEX_HOME")); home != "" {
+		return filepath.Join(home, "plugin_data", "codex-nectere")
+	}
+	home, _ := os.UserHomeDir()
+	if dir := DefaultCodexDataDir(home); dir != "" {
+		return dir
+	}
+	return filepath.Join(os.TempDir(), "codex-nectere")
+}
+
+// DiscoverCodexRuntime keeps the Codex plugin on its own daemon even when the
+// Antigravity plugin has also published a runtime on this machine.
+func DiscoverCodexRuntime() (*RuntimeInfo, string, error) {
+	path := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
+	if path == "" {
+		dir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+		if dir == "" {
+			dir = CodexDataDir()
+		}
+		path = filepath.Join(dir, "runtime.json")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, path, err
+	}
+	var rt RuntimeInfo
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return nil, path, err
+	}
+	if rt.Port <= 0 || (rt.Host != "" && rt.Host != "codex") {
+		return nil, path, errors.New("invalid Codex daemon runtime")
+	}
+	return &rt, path, nil
+}
+
 // ResolveBrainDir resolves <appDataDir>/brain from plugin/data dirs or ~/.gemini/* fallback.
 func ResolveBrainDir(pluginDataDir, dataDir, home string) string {
 	for _, cand := range []string{pluginDataDir, dataDir} {
@@ -656,27 +693,67 @@ func LoadOrCreateHMACKey(dir string) (string, error) {
 		return "", fmt.Errorf("create hmac key dir: %w", err)
 	}
 	keyPath := filepath.Join(dir, "hmac.key")
-	readKey := func() string {
-		if raw, err := os.ReadFile(keyPath); err == nil {
-			if k := strings.TrimSpace(string(raw)); len(k) >= 32 {
-				return k
-			}
-		}
-		return ""
+	// Check the directory entry so a dangling symlink is handled as a read error.
+	if _, err := os.Lstat(keyPath); err == nil {
+		return readHMACKey(keyPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("stat hmac key: %w", err)
 	}
-	if k := readKey(); k != "" {
-		return k, nil
-	}
+
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", fmt.Errorf("generate hmac key: %w", err)
 	}
 	key := hex.EncodeToString(buf[:])
-	if err := writeBytesAtomic(keyPath, []byte(key+"\n"), "hmac key"); err != nil {
-		if k := readKey(); k != "" {
-			return k, nil
+	tmp, err := os.CreateTemp(dir, ".hmac-key-*")
+	if err != nil {
+		return "", fmt.Errorf("stage hmac key: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := tmp.Chmod(0o600); err != nil {
+		return "", fmt.Errorf("set hmac key permissions: %w", err)
+	}
+	if _, err := tmp.WriteString(key + "\n"); err != nil {
+		return "", fmt.Errorf("write hmac key: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return "", fmt.Errorf("sync hmac key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close hmac key: %w", err)
+	}
+	// A hard link publishes the complete file only if the destination is absent.
+	if err := os.Link(tmp.Name(), keyPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readHMACKey(keyPath)
 		}
-		return "", err
+		return "", fmt.Errorf("publish hmac key: %w", err)
+	}
+	return key, nil
+}
+
+func readHMACKey(path string) (string, error) {
+	// A FIFO must not block startup while we check its file type.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", fmt.Errorf("open hmac key: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat open hmac key: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("hmac key %q is not a regular file", path)
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return "", fmt.Errorf("read hmac key: %w", err)
+	}
+	key := strings.TrimSpace(string(raw))
+	if len(key) < 32 {
+		return "", fmt.Errorf("invalid hmac key %q: expected at least 32 bytes after trimming whitespace", path)
 	}
 	return key, nil
 }

@@ -252,7 +252,7 @@ func TestInitRegistersCodexAndOfflineSafety(t *testing.T) {
 		})
 	}
 
-	// Offline ResolveModel uses static Codex catalog + effort parsing cleanly.
+	// Explicit IDs can still be formatted offline.
 	off := New(nil)
 	rm, err := off.ResolveModel(ctx, "gpt-5.3-codex:xhigh")
 	if err != nil || rm.Enum != "gpt-5.3-codex:xhigh" {
@@ -274,7 +274,7 @@ func TestModelsAndRateLimit429Compatibility(t *testing.T) {
 		case "model/list":
 			n := listCalls.Add(1)
 			if n == 1 {
-				// First call simulates -32601 method not found -> static fallback.
+				// An older server cannot advertise a live catalog.
 				srv.respondError(id, -32601, "method not found")
 				return
 			}
@@ -288,8 +288,9 @@ func TestModelsAndRateLimit429Compatibility(t *testing.T) {
 						"supportedReasoningEfforts": []map[string]any{{"reasoningEffort": "low"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}},
 					},
 					{
-						"id":          "gpt-5.1-codex-mini",
-						"displayName": "GPT-5.1 Codex Mini",
+						"id":                     "gpt-5.1-codex-mini",
+						"displayName":            "GPT-5.1 Codex Mini",
+						"defaultReasoningEffort": "low",
 					},
 				},
 			})
@@ -312,24 +313,20 @@ func TestModelsAndRateLimit429Compatibility(t *testing.T) {
 	drv := drvRaw.(*Driver)
 	defer func() { _ = drv.Close() }()
 
-	// Static fallback on -32601.
-	models, err := drv.GetModels(context.Background())
-	if err != nil || len(models) < 4 {
-		t.Fatalf("static fallback GetModels = %+v err=%v", models, err)
+	// A failed request stays observable and can be retried.
+	if models, err := drv.GetModels(context.Background()); err == nil || len(models) != 0 {
+		t.Fatalf("GetModels after method-not-found = %+v err=%v", models, err)
 	}
-	if cnt, ok := drv.CachedModelStatus(); !ok || cnt != len(models) {
-		t.Fatalf("CachedModelStatus = (%d, %v), want (%d, true)", cnt, ok, len(models))
+	if cnt, ok := drv.CachedModelStatus(); ok || cnt != 0 {
+		t.Fatalf("unexpected cached catalog after error: count=%d connected=%v", cnt, ok)
 	}
-
-	// Cache hit avoids second RPC; InvalidateModelsCache triggers fresh model/list.
-	_, _ = drv.GetModels(context.Background())
-	if listCalls.Load() != 1 {
-		t.Fatalf("expected cached GetModels without extra RPC, got %d calls", listCalls.Load())
-	}
-	drv.InvalidateModelsCache()
 	models2, err := drv.GetModels(context.Background())
 	if err != nil || len(models2) != 2 || models2[0].ModelEnum != "gpt-5.3-codex" {
 		t.Fatalf("live GetModels = %+v err=%v", models2, err)
+	}
+	_, _ = drv.GetModels(context.Background())
+	if listCalls.Load() != 2 {
+		t.Fatalf("expected cached GetModels without extra RPC, got %d calls", listCalls.Load())
 	}
 
 	// Effort parsing & cost tiers (live catalog without gpt-5.4 falls back to default model).
@@ -349,9 +346,8 @@ func TestModelsAndRateLimit429Compatibility(t *testing.T) {
 			t.Fatalf("ResolveModel(%q) = %+v err=%v, want %q", tc.query, rm, err, tc.want)
 		}
 	}
-	// Offline static catalog includes gpt-5.4 for auto:critical.
-	if rm, err := New(nil).ResolveModel(context.Background(), "auto:critical"); err != nil || rm.Enum != "gpt-5.4:xhigh" {
-		t.Fatalf("offline ResolveModel(auto:critical) = %+v err=%v, want gpt-5.4:xhigh", rm, err)
+	if rm, err := New(nil).ResolveModel(context.Background(), "auto:critical"); !errors.Is(err, ErrOffline) || rm.Enum != "" {
+		t.Fatalf("offline ResolveModel(auto:critical) = %+v err=%v, want ErrOffline", rm, err)
 	}
 
 	// Rate limit 429 hook + lsclient.IsRateLimitErr compatibility + cache invalidation.
@@ -377,6 +373,85 @@ func TestModelsAndRateLimit429Compatibility(t *testing.T) {
 	}
 	if listCalls.Load() != prevCalls+1 {
 		t.Fatalf("expected fresh model/list RPC after 429 invalidation, got %d -> %d", prevCalls, listCalls.Load())
+	}
+}
+
+func TestModelListPaginationRoutesLiveModels(t *testing.T) {
+	srv := newMockAppServer(t)
+	var pages atomic.Int32
+	srv.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "initialize":
+			srv.respondResult(id, map[string]any{})
+		case "model/list":
+			pages.Add(1)
+			switch params["cursor"] {
+			case nil:
+				srv.respondResult(id, map[string]any{
+					"data": []map[string]any{
+						{"model": "gpt-6.2-astra", "defaultReasoningEffort": "medium", "supportedReasoningEfforts": []string{"high", "max"}},
+						{"model": "gpt-6.2-luna", "hidden": true},
+					},
+					"nextCursor": "next-model-page",
+				})
+			case "next-model-page":
+				srv.respondResult(id, map[string]any{
+					"data": []map[string]any{
+						{"id": "picker-model-id", "model": "gpt-6.1-luna", "defaultReasoningEffort": "low"},
+						{"model": "gpt-6.2-sol", "supportedReasoningEfforts": []string{"high"}},
+					},
+				})
+			default:
+				srv.respondError(id, -1, "unexpected cursor")
+			}
+		}
+	}
+	drv, err := Open(context.Background(), harness.Config{Options: map[string]any{"transport": srv}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+	for _, tc := range []struct{ query, want string }{
+		{"auto:trivial", "gpt-6.1-luna:low"},
+		{"auto:complex", "gpt-6.2-sol:high"},
+		{"auto:critical", "gpt-6.2-astra:high"},
+		{"picker-model-id", "gpt-6.1-luna"},
+	} {
+		got, err := drv.ResolveModel(context.Background(), tc.query)
+		if err != nil || got.Enum != tc.want {
+			t.Fatalf("ResolveModel(%q) = %q, %v; want %q", tc.query, got.Enum, err, tc.want)
+		}
+	}
+	if pages.Load() != 2 {
+		t.Fatalf("expected two model/list pages, got %d", pages.Load())
+	}
+}
+
+func TestTurnModelSwitchDiscardsPreviousEffort(t *testing.T) {
+	srv := newMockAppServer(t)
+	srv.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "thread/start":
+			srv.respondResult(id, map[string]any{"thread": map[string]any{"id": "worker"}})
+		case "turn/start":
+			if params["model"] != "gpt-6.1-terra" || params["effort"] != nil {
+				t.Errorf("turn/start model = %v, effort = %v", params["model"], params["effort"])
+			}
+			srv.respondResult(id, map[string]any{})
+		}
+	}
+	drv := New(srv)
+	defer drv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cid, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{RequestedModel: "gpt-6.2-astra:xhigh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"gpt-6.1-terra", ""} {
+		if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: cid, PlanModel: model, Prompt: "continue"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -725,9 +800,16 @@ func TestSubprocessTransport_HandshakeAndEnvSanitization(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Each app-server sees the catalog that existed at process startup.
+	dir := t.TempDir()
+	catalog := filepath.Join(dir, "catalog.json")
+	if err := os.WriteFile(catalog, []byte(`{"data":[{"model":"gpt-6.2-astra","isDefault":true}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	drvRaw, err := harness.Open(context.Background(), harness.Config{
-		Host:     harness.HostCodex,
-		CodexBin: exe,
+		Host:         harness.HostCodex,
+		CodexBin:     exe,
+		WorkspaceDir: dir,
 		ExtraEnv: map[string]string{
 			"GO_WANT_CODEX_HELPER_PROCESS": "1",
 			"CUSTOM_CODEX_TAG":             "subproc-ok",
@@ -739,8 +821,37 @@ func TestSubprocessTransport_HandshakeAndEnvSanitization(t *testing.T) {
 	defer func() { _ = drvRaw.Close() }()
 
 	models, err := drvRaw.GetModels(context.Background())
-	if err != nil || len(models) != 1 || models[0].ModelEnum != "gpt-5.3-codex" {
+	if err != nil || len(models) != 1 || models[0].ModelEnum != "gpt-6.2-astra" {
 		t.Fatalf("Subprocess GetModels = %+v err=%v", models, err)
+	}
+	updated := `{"data":[
+		{"model":"gpt-6.2-astra","isDefault":true},
+		{"model":"gpt-6.3-astra","supportedReasoningEfforts":["high","xhigh","persistent"]},
+		{"model":"gpt-6.4-astra","hidden":true}
+	]}`
+	if err := os.WriteFile(catalog, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	drv := drvRaw.(*Driver)
+	worker := drv.rpc
+	drv.modelsMu.Lock()
+	drv.modelsFetched = time.Now().Add(-2 * defaultModelsCacheTTL)
+	drv.modelsMu.Unlock()
+	for _, tc := range []struct{ query, want string }{
+		{"auto:critical", "gpt-6.3-astra:xhigh"},
+		{"astra@persistent", "gpt-6.3-astra:persistent"},
+		{"gpt-6.2-astra", "gpt-6.2-astra"},
+	} {
+		model, err := drv.ResolveModel(context.Background(), tc.query)
+		if err != nil || model.Enum != tc.want {
+			t.Fatalf("after catalog refresh %q = %q, %v, want %q", tc.query, model.Enum, err, tc.want)
+		}
+	}
+	if drv.rpc != worker || worker.closed.Load() {
+		t.Fatal("catalog refresh disrupted the worker connection")
+	}
+	if _, err := drv.ResolveModel(context.Background(), "gpt-6.3-astra:unsupported"); err == nil {
+		t.Fatal("accepted an unadvertised effort")
 	}
 	if err := drvRaw.Close(); err != nil {
 		t.Fatalf("Close err = %v", err)
@@ -831,6 +942,10 @@ func runHelperCodexAppServer() {
 		os.Exit(3)
 	}
 
+	catalog, err := os.ReadFile("catalog.json")
+	if err != nil {
+		os.Exit(5)
+	}
 	r := bufio.NewReader(os.Stdin)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -841,9 +956,7 @@ func runHelperCodexAppServer() {
 				method, _ := msg["method"].(string)
 				var res any = map[string]any{}
 				if method == "model/list" {
-					res = map[string]any{
-						"data": []map[string]any{{"id": "gpt-5.3-codex", "displayName": "GPT-5.3 Codex", "isDefault": true}},
-					}
+					res = json.RawMessage(catalog)
 				}
 				resp, _ := json.Marshal(map[string]any{
 					"jsonrpc": "2.0",

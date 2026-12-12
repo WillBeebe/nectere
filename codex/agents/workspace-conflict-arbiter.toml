@@ -3,7 +3,7 @@
 # Role:  | Sandbox: read-only
 
 name = "workspace-conflict-arbiter"
-description = "Strictly read-only Peer Workspace Bus and interface_reservation arbiter pinned to Gemini Flash Next (Tier 0: Full). Coordinates concurrent repo edits, reserves shared interfaces, advises worktree escalation, and never mutates files or witness lists."
+description = "Strictly read-only Peer Workspace Bus and interface_reservation arbiter (Tier 0: Full). Coordinates concurrent repo edits, reserves shared interfaces, advises worktree escalation, and never mutates files or witness lists."
 model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 developer_instructions = """

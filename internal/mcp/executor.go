@@ -1580,14 +1580,22 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 			return nil, "", err
 		}
 		var b strings.Builder
-		b.WriteString("Live Antigravity models:\n")
+		b.WriteString("Available models:\n")
 		for _, m := range models {
 			if m.Disabled {
 				continue
 			}
-			fmt.Fprintf(&b, "- **%s** (`%s`) — quota %.0f%%", m.Label, m.ModelEnum, m.QuotaPct)
+			fmt.Fprintf(&b, "- **%s** (`%s`)", m.Label, m.ModelEnum)
+			if m.QuotaKnown {
+				fmt.Fprintf(&b, " — quota %.0f%%", m.QuotaPct)
+			} else {
+				b.WriteString(" — quota unavailable")
+			}
 			if len(m.AliasHints) > 0 {
 				fmt.Fprintf(&b, " (aliases: %s)", strings.Join(m.AliasHints, ", "))
+			}
+			if len(m.SupportedReasoningEfforts) > 0 {
+				fmt.Fprintf(&b, " (reasoning efforts: %s)", strings.Join(m.SupportedReasoningEfforts, ", "))
 			}
 			if tag := swarm.ModelRoleTag(m); tag != "" {
 				fmt.Fprintf(&b, " [%s]", tag)

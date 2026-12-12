@@ -23,8 +23,7 @@ func makeCodexTestCatalog(now time.Time) []lsclient.ModelInfo {
 }
 
 func TestCodexStaticCatalogWithEffortAliasHints(t *testing.T) {
-	// Mirrors internal/harness/codex staticCodexCatalog() where models carry
-	// supported reasoning effort lists in AliasHints (including "xhigh").
+	// Older catalogs listed supported reasoning efforts in AliasHints.
 	codexDriverCat := []lsclient.ModelInfo{
 		{ModelEnum: "gpt-5.3-codex", Label: "GPT-5.3 Codex", IsDefault: true, AliasHints: []string{"codex", "codex-default", "low", "medium", "high", "xhigh"}},
 		{ModelEnum: "gpt-5.4", Label: "GPT-5.4", AliasHints: []string{"critical", "none", "minimal", "low", "medium", "high", "xhigh"}},
@@ -55,7 +54,7 @@ func TestCodexStaticCatalogWithEffortAliasHints(t *testing.T) {
 	}
 	// Effort-suffixed explicit pin matches underlying catalog model cleanly.
 	decPin, err := ResolveModelWithCascadeFromModels(codexDriverCat, CascadeRequest{Requested: "gpt-5.3-codex:high", Role: RoleWorker})
-	if err != nil || decPin.Resolved.Enum != "gpt-5.3-codex" || decPin.Operator != "pinned" {
+	if err != nil || decPin.Resolved.Enum != "gpt-5.3-codex:high" || decPin.Operator != "pinned" {
 		t.Fatalf("effort-suffixed pin = %+v err=%v", decPin, err)
 	}
 }
@@ -104,10 +103,10 @@ func TestCodexModelRanksCheckpointsTagsAndSingleBucketReserve(t *testing.T) {
 		wantCP   string
 		wantTag  string
 	}{
-		{"gpt-5.1-codex-mini", 1, "codex-mini", "trivial · codex mini"},
-		{"gpt-5.4-mini", 1, "codex-mini", "trivial · codex mini"},
-		{"codex-mini-latest", 1, "codex-mini", "trivial · codex mini"},
-		{"o4-mini", 1, "o4-mini", "trivial · codex mini"},
+		{"gpt-5.1-codex-mini", 1, "codex-mini", "trivial · codex"},
+		{"gpt-5.4-mini", 1, "codex-mini", "trivial · codex"},
+		{"codex-mini-latest", 1, "codex-mini", "trivial · codex"},
+		{"o4-mini", 1, "o4-mini", "trivial · codex"},
 		{"gpt-5.2-codex", 2, "gpt-5.2-codex", "standard · codex"},
 		{"gpt-5.1-codex", 2, "gpt-5.1-codex", "standard · codex"},
 		{"gpt-5.3-codex", 3, "gpt-5.3-codex", "complex · codex"},
@@ -229,9 +228,8 @@ func TestCodexVerticalEscalationAnnealingAndAntigravitySafety(t *testing.T) {
 		}
 	}
 
-	// Offline Codex ladder escalation without catalog.
-	if al, en, _, fam, ok := NextEscalationTarget("gpt-5.1-codex-mini", "", "gpt-5.1-codex-mini", nil); !ok || en != "gpt-5.2-codex" || al != "gpt-5.2-codex" || fam != "openai" {
-		t.Fatalf("offline NextEscalationTarget codex = (%q,%q,%q,%v)", al, en, fam, ok)
+	if _, enum, _, _, ok := NextEscalationTarget("gpt-5.1-codex-mini", "", "gpt-5.1-codex-mini", nil); ok {
+		t.Fatalf("offline Codex escalation selected %q", enum)
 	}
 
 	// Top-down annealing steps downward and honors Rank-2 warm-lease floor.
@@ -262,5 +260,53 @@ func TestCodexVerticalEscalationAnnealingAndAntigravitySafety(t *testing.T) {
 	decAG, err := ResolveModelWithCascadeFromModels(ag, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now})
 	if err != nil || decAG.Resolved.Enum != mp("M381") || decAG.Family != "google" || strings.Contains(decAG.Operator, "codex") {
 		t.Fatalf("Antigravity routing disturbed: %+v err=%v", decAG, err)
+	}
+}
+
+func TestCodexModelSwitchUsesTargetEffort(t *testing.T) {
+	models := []lsclient.ModelInfo{
+		{ModelEnum: "gpt-6.1-terra", SupportedReasoningEfforts: []string{"low", "medium"}},
+		{ModelEnum: "gpt-6.2-sol", SupportedReasoningEfforts: []string{"medium", "high"}},
+		{ModelEnum: "gpt-6.2-astra", SupportedReasoningEfforts: []string{"high", "max"}},
+	}
+
+	alias, enum, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{CurrentEnum: "gpt-6.1-terra:medium", Role: RoleWorker, Models: models})
+	if !ok || alias != "gpt-6.2-sol" || enum != "gpt-6.2-sol:high" {
+		t.Fatalf("escalate Terra to Sol: alias=%q model=%q ok=%t", alias, enum, ok)
+	}
+	alias, enum, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{CurrentEnum: enum, Role: RoleWorker, Models: models})
+	if !ok || alias != "gpt-6.2-astra" || enum != "gpt-6.2-astra:high" {
+		t.Fatalf("escalate to Astra without xhigh: alias=%q model=%q ok=%t", alias, enum, ok)
+	}
+	alias, enum, _, _, _, ok = SelectNextAnnealRung(AnnealingRequest{CurrentEnum: enum, Role: RoleWorker, Models: models})
+	if !ok || alias != "gpt-6.1-terra" || enum != "gpt-6.1-terra:medium" {
+		t.Fatalf("anneal Astra to Terra: alias=%q model=%q ok=%t", alias, enum, ok)
+	}
+}
+
+func TestCodexNamedFamiliesSelectAvailableGenerationAndEffort(t *testing.T) {
+	// Scope matches model/list: quotas may be absent, and the same family can
+	// have several generations. A default is not guaranteed in every rank.
+	ids := []string{"gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-sol"}
+	var models []lsclient.ModelInfo
+	for _, id := range ids {
+		models = append(models, lsclient.ModelInfo{
+			ModelEnum: id, Label: id, IsDefault: id == "gpt-6.2-sol", Disabled: id == "gpt-6.3-sol",
+			SupportedReasoningEfforts: []string{"low", "medium", "high", "xhigh"},
+		})
+	}
+	for _, tc := range []struct{ tier, id, effort string }{
+		{"trivial", "gpt-6-luna", "low"}, {"standard", "gpt-6.1-terra", "medium"},
+		{"complex", "gpt-6.2-sol", "high"}, {"critical", "gpt-6.2-astra", "xhigh"},
+	} {
+		req := CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: tc.tier}
+		dec, err := ResolveModelWithCascadeFromModels(models, req)
+		if err != nil || dec.Resolved.Enum != tc.id+":"+tc.effort || dec.Alias != tc.id || dec.Checkpoint != tc.id {
+			t.Errorf("auto:%s = %+v, %v", tc.tier, dec, err)
+		}
+	}
+	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{Requested: "auto:critical", Role: RoleVerifier, AvoidCheckpoints: []string{"gpt-6.2-astra:high"}})
+	if err != nil || dec.Resolved.Enum != "gpt-6-astra:xhigh" {
+		t.Errorf("independent checkpoint selection = %+v, %v", dec, err)
 	}
 }

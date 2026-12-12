@@ -51,7 +51,7 @@ func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName, expectedConv
 	ls.mu.Lock()
 	if ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive {
 		if mem := ls.aggregate.Member(memberName); mem != nil && mem.ConversationID == expectedConversation && !mem.StepAnnealEligible {
-			eligible, threshold := memberStepAnnealingPolicyLocked(ls, mem)
+			eligible, threshold := m.memberStepAnnealingPolicyLocked(ls, mem)
 			if eligible && stepCount >= threshold {
 				if _, err := ls.aggregate.MarkMemberStepAnnealEligible(lifecycle.ObserveEnrollment(mem)); err == nil {
 					ls.dirtySet.MarkMember(memberName)
@@ -230,7 +230,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 		newBucketID = m.bucketCtrl.BucketForModel(nonEmpty(enum, modelQuery), label)
 	}
 	mem, switchErr := ls.aggregate.SwitchMemberModel(lifecycle.MemberModelSwitch{Expected: lifecycle.ObserveEnrollment(mem), Requested: modelQuery, Enum: enum, Label: label, Family: newFamily,
-		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil, ExplicitPin: callerRec != nil && callerRec.Role == RoleCoordinator, Now: now})
+		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil, ExplicitPin: m.isCodexMember(mem) || (callerRec != nil && callerRec.Role == RoleCoordinator), Now: now})
 	if switchErr != nil {
 		return nil, switchErr
 	}
@@ -339,7 +339,7 @@ func memberAnnealTaskContextLocked(ls *liveSwarm, mem *MemberRecord, taskName st
 }
 
 // One narrow task-policy query supplies both the threshold and eligibility.
-func memberStepAnnealingPolicyLocked(ls *liveSwarm, mem *MemberRecord) (bool, uint32) {
+func (m *Manager) memberStepAnnealingPolicyLocked(ls *liveSwarm, mem *MemberRecord) (bool, uint32) {
 	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || mem.State == MemberStateKilled {
 		return false, 0
 	}
@@ -349,7 +349,7 @@ func memberStepAnnealingPolicyLocked(ls *liveSwarm, mem *MemberRecord) (bool, ui
 	if mem.Transport == TransportExec || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
 		return false, 0
 	}
-	if mem.ExplicitModelPin && !mem.AllowSpillover {
+	if mem.ExplicitModelPin && (!mem.AllowSpillover || m.isCodexMember(mem)) {
 		return false, 0
 	}
 	mode := NormalizeAnnealingMode(nonEmpty(mem.AnnealingMode, ls.aggregate.AnnealingMode()))
@@ -456,7 +456,8 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	if mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role) {
 		return false, ""
 	}
-	if mem.ExplicitModelPin && !mem.AllowSpillover {
+	codex := m.isCodexMember(mem)
+	if mem.ExplicitModelPin && (!mem.AllowSpillover || codex) {
 		return false, ""
 	}
 	mode := NormalizeAnnealingMode(nonEmpty(mem.AnnealingMode, ls.aggregate.AnnealingMode()))
@@ -483,11 +484,12 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	)
 	if m != nil {
 		bc = m.bucketCtrl
-		if bc != nil {
-			models = bc.ModelsSnapshot()
-		}
+		models = m.recoveryModelsSnapshot()
 		cong = m.CongestionSnapshot()
 		estCtx = estimateConvCtxTokens(m.usageTracker, mem.ConversationID)
+	}
+	if codex && !IsCodexModelCatalog(models) {
+		return false, ""
 	}
 
 	wtuThreshold := ls.aggregate.WTUOffloadCtxTokens()
@@ -554,6 +556,9 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, "default")))
 	prevModelRef := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, prevLabel))
+	if codex {
+		prevModelRef = nonEmpty(mem.ModelEnum, prevModelRef)
+	}
 	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelAnneal,
 		Requested: nonEmpty(alias, nextEnum), Enum: nextEnum, Label: nextLabel,
@@ -634,9 +639,13 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 // via SelectNextVerticalRung (enforcing maxCostTierRankLocked, skipping frozen/disabled/degraded
 // rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
 // RequireStrictCrossFamily is set) without killing its conversation.
-func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string) (string, bool) {
+func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string, liveCodexModels []lsclient.ModelInfo) (string, bool) {
 	mem := ls.aggregate.Member(memberName)
 	if mem == nil || mem.State == MemberStateKilled {
+		return "", false
+	}
+	codex := manager.isCodexMember(mem)
+	if codex && (mem.ExplicitModelPin || !IsCodexModelCatalog(liveCodexModels)) {
 		return "", false
 	}
 	maxRank := ls.maxCostTierRankLocked()
@@ -648,14 +657,16 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 	)
 	if manager != nil {
 		bc = manager.bucketCtrl
-		if bc != nil {
+		if codex {
+			models = liveCodexModels
+		} else if bc != nil {
 			models = bc.ModelsSnapshot()
 		}
 		cong = manager.CongestionSnapshot()
 	}
 	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
 		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
-		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveModelSpecForSwarm(reheatQuery, models, bc); rOK &&
+		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveMemberReheat(mem, reheatQuery, models, bc, cong, codex); rOK &&
 			!strings.EqualFold(nextEnum, mem.ModelEnum) &&
 			(maxRank <= 0 || nextRank <= maxRank) {
 			bucketBlocked := bc != nil && nextBid != "" &&
@@ -722,7 +733,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		customLadder = ls.aggregate.EscalationLadder()
 	}
 
-	hasLiveCatalog := false
+	hasLiveCatalog := codex
 	for _, m := range models {
 		if m.QuotaKnown || m.Disabled || strings.TrimSpace(m.BucketID) != "" {
 			hasLiveCatalog = true
@@ -736,7 +747,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		// (neither present in models nor tracked in BucketQuotaController), synthesize a neutral
 		// entry so SelectNextVerticalRung still honors the canonical ladder while still enforcing
 		// MaxRank and skipping any actually-frozen/disabled catalog rungs.
-		if !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
+		if !codex && !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
 			if _, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder()); defOK && defFam == "google" {
 				defInModels := false
 				for _, m := range models {
@@ -776,7 +787,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		Congestion:               cong,
 	})
 	if !ok {
-		if strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) {
+		if codex || strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) {
 			return "", false
 		}
 		// Offline/sparse-catalog fallback clamped strictly to maxCostTierRankLocked().
@@ -872,13 +883,24 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 	return nextLabel, true
 }
 
-// tryCascadeMemberModelLocked performs lock-safe horizontal spillover / congestion rerouting
-// using BucketQuotaController.ModelsSnapshot() (zero network RPCs under ls.mu).
-func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, taskName string) (bool, string) {
+func resolveMemberReheat(mem *MemberRecord, query string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, codex bool) (alias, enum, label, family, bucketID string, rank int, ok bool) {
+	if !codex {
+		return resolveModelSpecForSwarm(query, models, bc)
+	}
+	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
+	res, found := codexRecoveryModel(eval, models, query, mem.QuotaClass, mem.Role)
+	if !found || strings.EqualFold(stripCodexEffortSuffix(res.Enum), stripCodexEffortSuffix(mem.ModelEnum)) {
+		return "", "", "", "", "", 0, false
+	}
+	return stripCodexEffortSuffix(res.Enum), res.Enum, res.Label, "openai", bc.BucketForModel(res.Enum, res.Label),
+		InferModelCostRank(res.Label, res.Enum, ""), true
+}
+
+// tryCascadeMemberModelLocked uses a host catalog observed outside ls.mu.
+func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, taskName string, models []lsclient.ModelInfo) (bool, string) {
 	if ls == nil || m == nil || m.bucketCtrl == nil || mem == nil || mem.State == MemberStateKilled {
 		return false, ""
 	}
-	models := m.bucketCtrl.ModelsSnapshot()
 	if len(models) == 0 {
 		return false, ""
 	}
@@ -890,7 +912,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	if reqModel == "" {
 		return false, ""
 	}
-	dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
+	dec, err := m.resolveMemberQuotaRecovery(mem, models, ls.maxCostTierRankLocked(), CascadeRequest{
 		Requested:                reqModel,
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
@@ -967,6 +989,31 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	return true, note
 }
 
+func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclient.ModelInfo, maxRank int, req CascadeRequest) (CascadeDecision, error) {
+	if !m.isCodexMember(mem) {
+		return ResolveModelWithCascadeFromModels(models, req)
+	}
+	if (mem.ExplicitModelPin && !mem.AllowSpillover) || !IsCodexModelCatalog(models) {
+		return CascadeDecision{}, nil
+	}
+	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, req.Now)
+	tier := inferCodexTargetTier("auto", req)
+	current := stripCodexEffortSuffix(nonEmpty(mem.ModelEnum, mem.ModelRequested))
+	candidates := codexRecoveryCandidates(eval, models, mem.QuotaClass, mem.Role, maxRank)
+	if codexCatalogSupportsRoute(candidates, mem.ModelEnum) {
+		candidates = slices.DeleteFunc(candidates, func(candidate lsclient.ModelInfo) bool {
+			return strings.EqualFold(current, candidate.ModelEnum)
+		})
+	}
+	best, found := selectCodexModelForTier(eval, candidates, tier, req.AvoidCheckpoints)
+	if !found {
+		return CascadeDecision{}, nil
+	}
+	dec := decisionFromModel(eval, best, best.ModelEnum, "codex_host_tier", true, false, "", "")
+	dec.Resolved.Enum = codexEnumWithTierEffort(best, tier)
+	return dec, nil
+}
+
 // gateWorkerBucketForDispatchLocked checks whether chosen's bucket/family is frozen,
 // verifier-reserve-blocked, degraded, or congested, attempting lock-safe horizontal
 // spillover from cached models before reporting whether dispatch must be deferred.
@@ -1029,6 +1076,13 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 		ls.mu.Unlock()
 		return
 	}
+	if mem != nil && m.isCodexMember(mem) && modelEnum != "" &&
+		!strings.EqualFold(stripCodexEffortSuffix(modelEnum), stripCodexEffortSuffix(mem.ModelEnum)) {
+		// The failed turn ran on an older route. Charge that model's bucket.
+		ls.mu.Unlock()
+		m.recordModel429(modelEnum, "")
+		return
+	}
 	var bid, fam string
 	if mem != nil {
 		bid = mem.BucketID
@@ -1060,7 +1114,28 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 	}
 	recent429s := m.recordBucket429(bid, fam)
 	if recent429s >= 2 && mem != nil && mem.State != MemberStateKilled && len(activeTasks) > 0 {
-		if switched, _ := m.tryCascadeMemberModelLocked(ls, mem, activeTasks[0]); switched {
+		taskName := activeTasks[0]
+		models := m.recoveryModelsSnapshot()
+		if m.isCodexMember(mem) {
+			if mem.ExplicitModelPin && !mem.AllowSpillover {
+				ls.mu.Unlock()
+				return
+			}
+			expectedModel := lifecycle.ObserveMemberModel(mem)
+			expectedTask := lifecycle.VersionOf(ls.aggregate.Task(taskName))
+			ls.mu.Unlock()
+			models = m.refreshCodexRecoveryModels()
+			if m.lockHydrated(ls) != nil {
+				return
+			}
+			mem = ls.aggregate.Member(memberName)
+			task := ls.aggregate.Task(taskName)
+			if !expectedModel.Matches(mem) || !expectedTask.Matches(task) || task.Assignee != memberName {
+				ls.mu.Unlock()
+				return
+			}
+		}
+		if switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, models); switched {
 			m.markDirtyLocked(ls)
 		}
 	}

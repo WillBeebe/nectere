@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
@@ -31,6 +34,7 @@ const (
 	envMCPAutoDaemon       = "NECTERE_AUTO_DAEMON"
 	envNectereHost         = "NECTERE_HOST"
 	defaultComlinkProbeTTL = 1500 * time.Millisecond
+	maxToolReplyBytes      = 16 << 20
 )
 
 // ComlinkProbeStatus summarizes optional Comlink federation bridge configuration
@@ -114,12 +118,21 @@ func newMCPBridge() *mcpBridge {
 	tr.MaxIdleConns = maxIdle
 	tr.MaxIdleConnsPerHost = maxPerHost
 	tr.IdleConnTimeout = 90 * time.Second
+	discover := mcp.DiscoverRuntime
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
+	case daemon.HostCodex, "openai-codex":
+		discover = activeconv.DiscoverCodexRuntime
+	}
 	return &mcpBridge{
 		httpClient: &http.Client{
 			Transport: tr,
 			Timeout:   300 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				// Keep the tool payload and sidecar token on the original request.
+				return http.ErrUseLastResponse
+			},
 		},
-		discover:        mcp.DiscoverRuntime,
+		discover:        discover,
 		ensureDaemon:    daemon.EnsureRunning,
 		autoDaemonFn:    shouldAutoStartDaemon,
 		comlinkConfigFn: comlinkbridge.ConfigFromEnv,
@@ -160,6 +173,10 @@ func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 		Host:       strings.TrimSpace(os.Getenv(envNectereHost)),
 		PluginRoot: strings.TrimSpace(os.Getenv("PLUGIN_ROOT")),
 		DataDir:    strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")),
+	}
+	switch strings.ToLower(opts.Host) {
+	case daemon.HostCodex, "openai-codex":
+		opts.RuntimeFile = strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
 	}
 	rt, _, err := b.ensureDaemon(ctx, opts)
 	if err != nil {
@@ -602,14 +619,14 @@ func (b *mcpBridge) forwardToolCall(toolName string, args map[string]any) mcp.Ca
 }
 
 func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
-
+	tool, replaySafe := mcp.ToolReplayPolicy(payload)
 	retryBase := b.retryBase
 	if retryBase <= 0 {
 		retryBase = 400 * time.Millisecond
 	}
 
 	var lastErr error
-	// Brief retry loop handles transient sidecar hot-restarts cleanly.
+	// Recover from sidecar restarts without repeating a possibly applied call.
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * retryBase)
@@ -627,35 +644,98 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("X-Sidecar-Token", rt.Token)
+		var gotConn atomic.Bool
+		httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+		}))
 
 		resp, err := b.httpClient.Do(httpReq)
 		if err != nil {
-			lastErr = err
 			b.invalidateRuntime(rt)
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-			b.invalidateRuntime(rt)
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("sidecar HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-			if resp.StatusCode >= 500 {
-				b.invalidateRuntime(rt)
+			// A failed dial before any connection was assigned cannot have sent the call.
+			var opErr *net.OpError
+			dialFailed := !gotConn.Load() && errors.As(err, &opErr) && opErr.Op == "dial"
+			if !replaySafe && !dialFailed {
+				return unknownToolOutcome(tool, err)
 			}
+			lastErr = err
 			continue
 		}
-		var out mcp.CallResult
-		if err := json.Unmarshal(body, &out); err != nil {
-			return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: "Error decoding sidecar response: " + err.Error()}}}
+		// The sidecar rejects an invalid envelope before dispatch.
+		if resp.StatusCode == http.StatusBadRequest {
+			var rejection struct {
+				Error string `json:"error"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&rejection)
+			resp.Body.Close()
+			message := "Sidecar rejected the tool request (HTTP 400)"
+			if rejection.Error != "" {
+				message += ": " + rejection.Error
+			}
+			return mcp.CallResult{IsError: true, Content: []mcp.ContentBlock{{Type: "text", Text: message}}}
 		}
-		return out
+		out, err := readToolReply(resp)
+		if err == nil {
+			return out
+		}
+		b.invalidateRuntime(rt)
+		// On this endpoint authentication and binding reject the request before tool dispatch.
+		authRejected := resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden
+		if !replaySafe && !authRejected {
+			return unknownToolOutcome(tool, err)
+		}
+		lastErr = err
 	}
 	return mcp.CallResult{
 		IsError: true,
 		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity Hub.", lastErr)}},
+	}
+}
+
+func readToolReply(resp *http.Response) (mcp.CallResult, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mcp.CallResult{}, fmt.Errorf("sidecar HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxToolReplyBytes+1))
+	if err != nil {
+		return mcp.CallResult{}, fmt.Errorf("read sidecar response: %w", err)
+	}
+	if len(body) > maxToolReplyBytes {
+		return mcp.CallResult{}, fmt.Errorf("sidecar response exceeds %d bytes", maxToolReplyBytes)
+	}
+	var reply struct {
+		mcp.CallResult
+		Content []struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return mcp.CallResult{}, fmt.Errorf("decode sidecar response: %w", err)
+	}
+	if reply.Content == nil {
+		return mcp.CallResult{}, errors.New("invalid sidecar response: missing content array")
+	}
+	out := reply.CallResult
+	out.Content = make([]mcp.ContentBlock, len(reply.Content))
+	for i, block := range reply.Content {
+		if block.Type != "text" || block.Text == nil {
+			return mcp.CallResult{}, errors.New("invalid sidecar response: expected text content")
+		}
+		out.Content[i] = mcp.ContentBlock{Type: block.Type, Text: *block.Text}
+	}
+	return out, nil
+}
+
+func unknownToolOutcome(name string, cause error) mcp.CallResult {
+	if name == "" {
+		name = "tools/call"
+	}
+	return mcp.CallResult{
+		IsError:           true,
+		StructuredContent: map[string]any{"code": "outcome_unknown"},
+		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf(
+			"Outcome unknown for %q (%v). The sidecar may have applied the call. Verify the resulting state before retrying.", name, cause)}},
 	}
 }

@@ -246,7 +246,7 @@ func TestMemberTeardownConcurrentReplacementEnrollment(t *testing.T) {
 				gate := make(chan struct{})
 				done := make(chan outcome, 1)
 				go func() {
-					member, err := h.mgr.spawnMemberInternalWithGate(observed, req, false, nil, false, gate)
+					member, err := h.mgr.spawnMemberInternalWithGate(observed, req, false, nil, nil, gate)
 					done <- outcome{member: member, err: err}
 				}()
 				select {

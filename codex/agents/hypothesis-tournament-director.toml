@@ -3,7 +3,7 @@
 # Role:  | Sandbox: read-only
 
 name = "hypothesis-tournament-director"
-description = "Competitive hypothesis-racing director pinned to Gemini 4 Hydrogen High (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards."
+description = "Competitive hypothesis-racing director (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards."
 model_reasoning_effort = "high"
 sandbox_mode = "read-only"
 developer_instructions = """

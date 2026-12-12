@@ -64,6 +64,9 @@ func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRec
 	if cmd.Now.IsZero() || cmd.Enum == "" {
 		return nil, fmt.Errorf("automatic model change needs model and timestamp")
 	}
+	if member.ExplicitModelPin && member.ModelFamily == "openai" && !(cmd.Kind == ModelCascade && member.AllowSpillover) {
+		return nil, fmt.Errorf("member @%s has an explicit Codex model pin", member.Name)
+	}
 	switch cmd.Kind {
 	case ModelAnneal:
 		if member.InitialModel == "" {

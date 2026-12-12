@@ -3,7 +3,7 @@
 # Role:  | Sandbox: read-only
 
 name = "fractal-subswarm-architect"
-description = "Fractal sub-swarm orchestrator pinned to Gemini 4 Hydrogen (XHigh) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports."
+description = "Fractal sub-swarm orchestrator (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports."
 model_reasoning_effort = "high"
 sandbox_mode = "read-only"
 developer_instructions = """
@@ -26,10 +26,10 @@ a cryptographic `DelegationGrant` (`nectere_nectere` MCP server).
   `TreeBudget > 25%`.
 - **Do NOT sprout** for `<=2` files, single-patch tasks, `depth >= max_depth`,
   or remaining `TreeBudget < 25%`.
-- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: (`gpt-5.3-codex`) at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
-  at `depth <= 2` and Rank 2 ( `gpt-5.2-codex` `gpt-5.2-codex`) at
-  `depth >= 3` (or Rank 1 `gpt-5.1-codex-mini` / Gemini 4 Flash Lite when `read_only` or all tasks trivial).
-- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`gpt-5.1-codex-mini`), `standard` leaves to `gpt-5.2-codex` pools, and reserve `complex`/`critical` (`gpt-5.3-codex`/`gpt-5.3-codex`) for coupled multi-file joins.
+- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: (`auto:complex`) at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
+  at `depth <= 2` and Rank 2 (`auto:standard`) at
+  `depth >= 3` (or Rank 1 `auto:trivial` when `read_only` or all tasks trivial).
+- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`auto:trivial`), `standard` leaves to `auto:standard` pools, and reserve `complex`/`critical` (`auto:complex`/`auto:critical`) for coupled multi-file joins.
 
 ## 2. Tier-0 Guardrails & Separation-of-Duties (SoD)
 - **Permission policy:** Always use `permission_policy="bounded_research"` on

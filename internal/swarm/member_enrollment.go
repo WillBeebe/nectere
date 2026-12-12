@@ -12,6 +12,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/worktree"
@@ -78,14 +79,16 @@ func (r *SpawnMemberRequest) UnmarshalJSON(data []byte) error {
 // git worktree, starts a first-class Antigravity conversation, and delivers its role-specific brief
 // (or enrolls start_parked at zero cold-start LLM tokens until first wake).
 func (m *Manager) SpawnMember(ctx context.Context, req SpawnMemberRequest) (*MemberRecord, error) {
-	return m.spawnMemberInternalWithGate(ctx, req, false, nil, false, nil)
+	return m.spawnMemberInternalWithGate(ctx, req, false, nil, nil, nil)
 }
 
-func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool) (*MemberRecord, error) {
-	return m.spawnMemberInternalWithGate(ctx, req, deferPersist, hoistedFork, fromAuto, nil)
+// batchRouting preserves swarm width and verifier ordering while the host
+// catalog determines which model to use for each task.
+type batchRouting struct {
+	workerWidth, verifierSlot, totalVerifiers int
 }
 
-func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool, preCommitGate <-chan struct{}) (*MemberRecord, error) {
+func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, batch *batchRouting, preCommitGate <-chan struct{}) (*MemberRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
 		return nil, err
@@ -279,16 +282,50 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	rawReqModel := strings.TrimSpace(req.Model)
 	wasEmptyModelReq := rawReqModel == ""
 	isAutoReq := strings.EqualFold(rawReqModel, "auto") || strings.HasPrefix(strings.ToLower(rawReqModel), "auto:")
-	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq && !fromAuto)
+	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq)
 	requestedModel := rawReqModel
-	isAuto := fromAuto
+	isAuto := isAutoReq
 	inferredTier := ""
 	inferredReadOnly := false
-	effectiveWorkerWidth := 1
+	width := batchRouting{workerWidth: liveWorkersPre + 1, verifierSlot: liveVerifiersPre, totalVerifiers: liveVerifiersPre + 1}
+	if batch != nil {
+		width = *batch
+	}
+	var liveModels []lsclient.ModelInfo
+	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && m.ls != nil {
+		var modelErr error
+		liveModels, modelErr = m.ls.GetModels(ctx)
+		if modelErr != nil {
+			if driver, ok := m.ls.(harness.Driver); ok && driver.DriverMeta().Name == harness.HostCodex {
+				return nil, fmt.Errorf("load Codex model catalog: %w", modelErr)
+			}
+			liveModels = nil
+		}
+	}
+	codexCatalog := IsCodexModelCatalog(liveModels)
 	if transportMode == TransportExec {
 		// Style #3 executable agents consume 0 LLM tokens and bypass LS model resolution.
 		requestedModel = ""
 		modelLabel = "zero-token-exec"
+	} else if codexCatalog && (isAutoReq || wasEmptyModelReq) {
+		isAuto = true
+		var targetTier string
+		if tier, ok := strings.CutPrefix(strings.ToLower(rawReqModel), "auto:"); ok {
+			targetTier = NormalizeCostTier(tier)
+			if CostTierRank(targetTier) == 0 {
+				return nil, fmt.Errorf("unknown Codex task tier %q", tier)
+			}
+		} else {
+			taskTier := inferredTierPre
+			if inferredReadOnlyPre && taskTier == "" && !UsesVerifierReserve(effectiveQC, role) {
+				taskTier = CostTierTrivial
+			}
+			targetTier = inferCodexTargetTier("auto", CascadeRequest{Role: role, QuotaClass: effectiveQC, CostTier: taskTier, WorkerWidth: width.workerWidth})
+		}
+		if maxRankCapPre > 0 && CostTierRank(targetTier) > maxRankCapPre {
+			targetTier = CostTierFromRank(maxRankCapPre)
+		}
+		requestedModel = "auto:" + targetTier
 	} else {
 		if requestedModel == "" && effectiveQC != QuotaClassZeroToken {
 			descModel := ""
@@ -320,17 +357,14 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		if strings.EqualFold(requestedModel, "auto") {
 			isAuto = true
 			inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
-			effectiveWorkerWidth = liveWorkersPre + 1
-			requestedModel = resolveAutoModelWithReadOnly(role, effectiveQC, effectiveWorkerWidth, liveVerifiersPre, liveVerifiersPre+1, inferredTier, inferredReadOnly, m.latencyTracker)
+			requestedModel = resolveAutoModelWithReadOnly(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, m.latencyTracker)
 		}
-		if (isAuto || fromAuto) && maxRankCapPre > 0 && requestedModel != "" {
+		if isAuto && maxRankCapPre > 0 && requestedModel != "" {
 			requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
 		}
 	}
 	if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
-		// Fetch live catalog once outside ls.mu and refresh BucketQuotaController + FamilyQuotaController.
-		liveModels, mErr := m.ls.GetModels(ctx)
-		if mErr == nil && len(liveModels) > 0 {
+		if len(liveModels) > 0 {
 			if m.bucketCtrl != nil {
 				m.bucketCtrl.UpdateFromModels(liveModels)
 			}
@@ -348,16 +382,16 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				Role:                     role,
 				QuotaClass:               effectiveQC,
 				CostTier:                 inferredTier,
-				WorkerWidth:              effectiveWorkerWidth,
+				WorkerWidth:              width.workerWidth,
 				AllowSpillover:           allowSpill,
 				RequireStrictCrossFamily: requireStrictCrossFamily,
-				IsAuto:                   false,
+				IsAuto:                   codexCatalog && isAuto,
 				AvoidCheckpoints:         avoidCheckpoints,
 				Buckets:                  m.bucketCtrl,
 				Congestion:               m.CongestionSnapshot(),
 			})
 			if cErr != nil {
-				if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+				if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
 					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
 				}
 				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
@@ -546,7 +580,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 			(forkRootConvID != "" && ls.isBlockedAncestorWitnessLocked(forkRootConvID, ""))
 		ls.mu.RUnlock()
 	}
-	if rawReqModel == "" && !fromAuto && maxRankCap > 0 && modelRank > maxRankCap {
+	if !codexCatalog && rawReqModel == "" && maxRankCap > 0 && modelRank > maxRankCap {
 		modelRank = maxRankCap
 		costTier = CostTierFromRank(modelRank)
 	}

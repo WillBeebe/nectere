@@ -2,21 +2,79 @@ package swarm
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/codexmodel"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
-// DefaultCodexEscalationLadder defines the offline cost-optimal progression
-// for OpenAI Codex host sessions from compact mini models up to flagship models.
-var DefaultCodexEscalationLadder = []string{
-	"gpt-5.1-codex-mini",
-	"gpt-5.2-codex",
-	"gpt-5.3-codex",
-	"gpt-5.4",
+func (m *Manager) modelHost() harness.Meta {
+	if m != nil {
+		if host, ok := m.ls.(interface{ DriverMeta() harness.Meta }); ok {
+			return host.DriverMeta()
+		}
+	}
+	return harness.Meta{}
+}
+
+func (m *Manager) isCodexMember(mem *MemberRecord) bool {
+	switch m.modelHost().Name {
+	case harness.HostCodex:
+		return true
+	case harness.HostAntigravity:
+		return false
+	}
+	return mem != nil && isCodexModelRef(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
+}
+
+// Locked dispatch and annealing paths use the last successful host observation.
+// Catalog refreshes run outside the swarm lock.
+func (m *Manager) recoveryModelsSnapshot() []lsclient.ModelInfo {
+	if m.bucketCtrl == nil {
+		return nil
+	}
+	if host := m.modelHost(); host.Name == harness.HostCodex && !host.Connected {
+		return nil
+	}
+	return m.bucketCtrl.ModelsSnapshot()
+}
+
+func (m *Manager) refreshRecoveryModels(ctx context.Context, codex bool) []lsclient.ModelInfo {
+	if m.ls == nil {
+		return nil
+	}
+	models, err := m.ls.GetModels(ctx)
+	if err != nil || len(models) == 0 {
+		if m.bucketCtrl != nil && (codex || IsCodexModelCatalog(m.bucketCtrl.ModelsSnapshot())) {
+			m.bucketCtrl.ForgetModelsSnapshot()
+		}
+		return nil
+	}
+	if m.bucketCtrl != nil {
+		m.bucketCtrl.UpdateFromModels(models)
+	}
+	if m.quotaCtrl != nil {
+		m.quotaCtrl.UpdateFromModels(models)
+	}
+	return models
+}
+
+func (m *Manager) refreshCodexRecoveryModels() []lsclient.ModelInfo {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return m.refreshRecoveryModels(ctx, true)
+}
+
+func (m *Manager) refreshCodexRouting() {
+	host := m.modelHost().Name
+	if host == harness.HostCodex || (host == "" && IsCodexModelCatalog(m.recoveryModelsSnapshot())) {
+		m.refreshCodexRecoveryModels()
+	}
 }
 
 func hasNonCodexModelMarker(s string) bool {
@@ -53,6 +111,10 @@ func IsCodexModelID(s string) bool {
 	return tok["gpt"] || tok["codex"] || tok["openai"] || tok["o1"] || tok["o3"] || tok["o4"]
 }
 
+func isCodexModelRef(enum, label, requested string) bool {
+	return !hasNonCodexModelMarker(enum) && (IsCodexModelID(enum) || IsCodexModelID(label) || IsCodexModelID(requested))
+}
+
 // IsCodexModelCatalog reports whether models represents a Codex/OpenAI catalog
 // (containing gpt-*, o3*, o4*, codex-* models with zero MODEL_PLACEHOLDER_* or
 // Google/Anthropic catalog entries).
@@ -86,38 +148,22 @@ func InferCodexModelRank(label, enum, requested string) (int, bool) {
 	if !IsCodexModelID(label) && !IsCodexModelID(enum) && !IsCodexModelID(requested) {
 		return 0, false
 	}
-	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	tok := tokenizeModelText(combined)
-	switch {
-	case tok["max"] || tok["xhigh"] || tok["pro"]:
-		return 4, true
-	case tok["nano"] || tok["mini"] || tok["spark"]:
-		return 1, true
-	case tok["low"] || tok["medium"] || tok["med"]:
-		return 2, true
-	case tok["high"]:
-		return 3, true
+	if enum == "" {
+		enum = requested
 	}
-	switch {
-	case containsAny(combined, "gpt-5.4", "gpt-6"):
-		return 4, true
-	case strings.Contains(combined, "gpt-5.2-codex"):
-		return 2, true
-	case containsAny(combined, "gpt-5.3", "gpt-5.2"):
-		return 3, true
-	case tok["o3"] || tok["o1"]:
-		return 3, true
-	case containsAny(combined, "gpt-5.1-codex", "gpt-5-codex", "gpt-5", "gpt-4.1", "gpt-4o") || tok["codex"]:
-		return 2, true
-	default:
-		return 3, true
-	}
+	return codexmodel.Rank(stripCodexEffortSuffix(enum), label), true
 }
 
 // InferCodexCheckpoint returns a canonical checkpoint family for Codex/OpenAI models.
 func InferCodexCheckpoint(label, enum, requested string) string {
 	if !IsCodexModelID(label) && !IsCodexModelID(enum) && !IsCodexModelID(requested) {
 		return ""
+	}
+	// Use the full picker ID for new checkpoints. Keep historical groupings
+	// for older GPT models whose variants share an underlying checkpoint.
+	id := strings.ToLower(stripCodexEffortSuffix(nonEmpty(enum, requested)))
+	if major, minor := codexmodel.Generation(id); major > 5 || (major == 5 && minor > 4) {
+		return id
 	}
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	tok := tokenizeModelText(joined)
@@ -163,7 +209,7 @@ func CodexModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	}
 	switch rank {
 	case 1:
-		return "trivial · codex mini", true
+		return "trivial · codex", true
 	case 2:
 		return "standard · codex", true
 	case 3:
@@ -175,51 +221,9 @@ func CodexModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	}
 }
 
-func codexCapabilityAffinity(m lsclient.ModelInfo) int {
-	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
-	score := 0
-	switch {
-	case strings.Contains(s, "gpt-5.4"):
-		score += 80
-	case strings.Contains(s, "gpt-5.3-codex"):
-		score += 70
-	case strings.Contains(s, "gpt-5.2-codex"):
-		score += 65
-	case strings.Contains(s, "gpt-5.1-codex"):
-		score += 60
-	case strings.Contains(s, "codex-mini"):
-		score += 55
-	case strings.Contains(s, "gpt-5"):
-		score += 50
-	case strings.Contains(s, "o3"):
-		score += 45
-	case strings.Contains(s, "o4"):
-		score += 40
-	case strings.Contains(s, "gpt-4.1"):
-		score += 30
-	case strings.Contains(s, "gpt-4o"):
-		score += 20
-	}
-	if strings.Contains(s, "codex") {
-		score += 8
-	}
-	if m.IsDefault {
-		score += 5
-	}
-	return score
-}
-
 func stripCodexEffortSuffix(query string) string {
-	q := strings.TrimSpace(query)
-	for _, sep := range []string{":", "@"} {
-		if idx := strings.LastIndex(q, sep); idx > 0 {
-			switch strings.ToLower(strings.TrimSpace(q[idx+1:])) {
-			case "none", "minimal", "low", "medium", "med", "high", "xhigh", "max":
-				return strings.TrimSpace(q[:idx])
-			}
-		}
-	}
-	return q
+	base, _ := codexmodel.SplitEffort(query)
+	return base
 }
 
 func matchCodexModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.ModelInfo, bool) {
@@ -250,7 +254,7 @@ func matchCodexModelInCatalog(models []lsclient.ModelInfo, query string) (lsclie
 			}
 		}
 	}
-	return lsclient.ModelInfo{}, false
+	return codexmodel.LatestFamily(models, base)
 }
 
 func isCodexModelHealthy(eval *cascadeEvalContext, m lsclient.ModelInfo, allowDegraded bool) bool {
@@ -311,26 +315,11 @@ func inferCodexTargetTier(requestedTrim string, req CascadeRequest) string {
 	return CostTierStandard
 }
 
-func codexRankSearchOrder(tier string) []int {
-	switch NormalizeCostTier(tier) {
-	case CostTierTrivial:
-		return []int{1, 2, 3, 4}
-	case CostTierStandard:
-		return []int{2, 3, 1, 4}
-	case CostTierComplex:
-		return []int{3, 4, 2, 1}
-	case CostTierCritical:
-		return []int{4, 3, 2, 1}
-	default:
-		return []int{2, 3, 1, 4}
-	}
-}
-
 func pickBestCodexAtRank(eval *cascadeEvalContext, models []lsclient.ModelInfo, targetRank int, excludeEnum string, avoid map[string]bool, disallowDegraded bool) (lsclient.ModelInfo, bool) {
 	var best lsclient.ModelInfo
 	found := false
 	for _, m := range models {
-		if excludeEnum != "" && strings.EqualFold(strings.TrimSpace(m.ModelEnum), excludeEnum) {
+		if excludeEnum != "" && strings.EqualFold(strings.TrimSpace(m.ModelEnum), stripCodexEffortSuffix(excludeEnum)) {
 			continue
 		}
 		if InferModelCostRank(m.Label, m.ModelEnum, "") != targetRank {
@@ -351,7 +340,7 @@ func pickBestCodexAtRank(eval *cascadeEvalContext, models []lsclient.ModelInfo, 
 
 func selectCodexModelForTier(eval *cascadeEvalContext, models []lsclient.ModelInfo, tier string, avoidCheckpoints []string) (lsclient.ModelInfo, bool) {
 	avoid := makeAvoidCheckpointSet(avoidCheckpoints)
-	rankOrder := codexRankSearchOrder(tier)
+	rankOrder := codexmodel.RankOrder(NormalizeCostTier(tier))
 
 	for _, pass := range []struct{ respectAvoid, disallowDegraded bool }{
 		{true, true},
@@ -388,10 +377,21 @@ func compareCodexCandidates(eval *cascadeEvalContext, a, b lsclient.ModelInfo) i
 		}
 	}
 	return cmp.Or(
-		cmp.Compare(codexCapabilityAffinity(a), codexCapabilityAffinity(b)),
+		codexmodel.Compare(a, b),
 		cmp.Compare(aQuota, bQuota),
 		cmp.Compare(b.ModelEnum, a.ModelEnum),
 	)
+}
+
+func pinnedCodexDecision(eval *cascadeEvalContext, m lsclient.ModelInfo, requested, operator string) (CascadeDecision, error) {
+	dec := decisionFromModel(eval, m, m.ModelEnum, operator, false, false, "", "")
+	if _, effort := codexmodel.SplitEffort(requested); effort != "" {
+		if len(m.SupportedReasoningEfforts) > 0 && !codexmodel.SupportsEffort(m, effort) {
+			return CascadeDecision{}, fmt.Errorf("model %q does not support effort %q", m.ModelEnum, effort)
+		}
+		dec.Resolved.Enum += ":" + effort
+	}
+	return dec, nil
 }
 
 func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
@@ -401,16 +401,16 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
 		if m, ok := matchCodexModelInCatalog(models, requestedTrim); ok {
-			return decisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
+			return pinnedCodexDecision(eval, m, requestedTrim, "pinned")
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live Codex catalog", requestedTrim)
 	}
 
-	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && IsCodexModelID(requestedTrim) {
+	if !isAuto && !IsLiteCascadeQuery(requestedTrim) {
 		if m, ok := matchCodexModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
 			avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
 			if len(avoid) == 0 || !avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] {
-				return decisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
+				return pinnedCodexDecision(eval, m, requestedTrim, "primary")
 			}
 		}
 	}
@@ -431,44 +431,31 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 		op = "primary"
 	}
 	dec := decisionFromModel(eval, best, best.ModelEnum, op, cascaded, false, "", note)
-	if req.WarmLease && eval.cong.IsDegraded(req.CurrentEnum, req.CurrentLabel) {
-		return dec, nil
+	if req.WarmLease && !eval.cong.IsDegraded(stripCodexEffortSuffix(req.CurrentEnum), req.CurrentLabel) {
+		current := req.CurrentEnum
+		req.CurrentEnum = stripCodexEffortSuffix(req.CurrentEnum)
+		dec = applyMidLeaseStickiness(eval, req, cascadeProfile{
+			name:         "codex-" + targetTier,
+			primaryEnum:  best.ModelEnum,
+			primaryAlias: best.ModelEnum,
+			hardFloorPct: DefaultHardQuotaFloorPct,
+		}, dec)
+		if dec.Operator == "sticky_keep" {
+			if current != req.CurrentEnum {
+				dec.Resolved.Enum = current
+			}
+			return dec, nil
+		}
 	}
-	return applyMidLeaseStickiness(eval, req, cascadeProfile{
-		name:         "codex-" + targetTier,
-		primaryEnum:  best.ModelEnum,
-		primaryAlias: best.ModelEnum,
-		hardFloorPct: DefaultHardQuotaFloorPct,
-	}, dec), nil
+	dec.Resolved.Enum = codexEnumWithTierEffort(best, targetTier)
+	return dec, nil
 }
 
-func nextCodexOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
-	if len(ladder) == 0 || slices.Equal(ladder, DefaultEscalationLadder) {
-		ladder = DefaultCodexEscalationLadder
+func codexEnumWithTierEffort(model lsclient.ModelInfo, tier string) string {
+	if effort := codexmodel.TierEffort(tier, model); effort != "" {
+		return model.ModelEnum + ":" + effort
 	}
-	curRank := InferModelCostRank(currentLabel, currentEnum, currentRequested)
-	curID := nonEmpty(currentEnum, nonEmpty(currentRequested, currentLabel))
-	for i, rung := range ladder {
-		if strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(curID)) ||
-			strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(currentRequested)) {
-			for _, nr := range ladder[i+1:] {
-				if r := strings.TrimSpace(nr); r != "" {
-					return r, r, r, "openai", true
-				}
-			}
-			return "", "", "", "", false
-		}
-	}
-	for _, nr := range ladder {
-		r := strings.TrimSpace(nr)
-		if r == "" {
-			continue
-		}
-		if rk, known := InferCodexModelRank(r, r, r); (known && rk > curRank) || (!known && !strings.EqualFold(r, curID)) {
-			return r, r, r, "openai", true
-		}
-	}
-	return "", "", "", "", false
+	return model.ModelEnum
 }
 
 func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
@@ -484,18 +471,24 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 		return "", "", "", "", "", false, false
 	}
 
-	if len(req.Models) == 0 {
-		al, en, lb, fam, found := nextCodexOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
-		if !found {
-			return "", "", "", "", "", false, false
-		}
-		if InferModelCostRank(lb, en, al) > maxRank {
-			return "", "", "", "", "", false, false
-		}
-		return al, en, lb, fam, "codex vertical escalation -> " + en, false, true
-	}
-
 	eval := buildCascadeEvalContext(req.Models, req.Buckets, req.Congestion, time.Time{})
+	models := codexRecoveryCandidates(eval, req.Models, req.QuotaClass, req.Role, maxRank)
+	if len(req.CustomLadder) > 0 {
+		// Custom rungs still have to resolve to an available host model.
+		start := slices.IndexFunc(req.CustomLadder, func(rung string) bool {
+			base := stripCodexEffortSuffix(rung)
+			return strings.EqualFold(base, stripCodexEffortSuffix(curEnum)) ||
+				strings.EqualFold(base, stripCodexEffortSuffix(curReq))
+		})
+		for _, rung := range req.CustomLadder[start+1:] {
+			candidate, found := codexRecoveryModel(eval, models, rung, req.QuotaClass, req.Role)
+			if found && !strings.EqualFold(stripCodexEffortSuffix(candidate.Enum), stripCodexEffortSuffix(curEnum)) &&
+				(start >= 0 || InferModelCostRank(candidate.Label, candidate.Enum, "") > curRank) {
+				return stripCodexEffortSuffix(candidate.Enum), candidate.Enum, candidate.Label, "openai", "codex vertical escalation on custom ladder -> " + candidate.Enum, false, true
+			}
+		}
+		return "", "", "", "", "", false, false
+	}
 	avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
 	for r := max(2, curRank+1); r <= maxRank; r++ {
 		for _, pass := range []struct{ respectAvoid, disallowDegraded bool }{
@@ -507,8 +500,8 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 			if pass.respectAvoid {
 				avoidSet = avoid
 			}
-			if best, found := pickBestCodexAtRank(eval, req.Models, r, curEnum, avoidSet, pass.disallowDegraded); found {
-				return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+			if best, found := pickBestCodexAtRank(eval, models, r, curEnum, avoidSet, pass.disallowDegraded); found {
+				return best.ModelEnum, codexEnumWithTierEffort(best, CostTierFromRank(r)), nonEmpty(best.Label, best.ModelEnum), "openai",
 					fmt.Sprintf("codex vertical escalation R%d->R%d -> %s", curRank, r, best.ModelEnum), false, true
 			}
 		}
@@ -535,18 +528,8 @@ func selectNextCodexAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo
 		return "", "", "", "", "", false
 	}
 
-	if len(models) == 0 {
-		for i := len(DefaultCodexEscalationLadder) - 1; i >= 0; i-- {
-			cand := DefaultCodexEscalationLadder[i]
-			rk, _ := InferCodexModelRank(cand, cand, cand)
-			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) {
-				return cand, cand, cand, "openai", fmt.Sprintf("codex top-down anneal R%d->R%d (%s -> %s)", curRank, rk, curDisplay, cand), true
-			}
-		}
-		return "", "", "", "", "", false
-	}
-
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})
+	models = codexRecoveryCandidates(eval, models, req.QuotaClass, req.Role, curRank-1)
 	targetRanks := []int{2}
 	if curRank >= 4 {
 		targetRanks = []int{2, 3}
@@ -562,10 +545,55 @@ func selectNextCodexAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo
 				continue
 			}
 			if best, found := pickBestCodexAtRank(eval, models, r, curEnum, nil, disallowDeg); found {
-				return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+				return best.ModelEnum, codexEnumWithTierEffort(best, CostTierFromRank(r)), nonEmpty(best.Label, best.ModelEnum), "openai",
 					fmt.Sprintf("codex top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, best.ModelEnum), true
 			}
 		}
 	}
 	return "", "", "", "", "", false
+}
+
+func codexRecoveryCandidates(eval *cascadeEvalContext, models []lsclient.ModelInfo, quotaClass, role string, maxRank int) []lsclient.ModelInfo {
+	var available []lsclient.ModelInfo
+	for _, model := range models {
+		rank, codex := InferCodexModelRank(model.Label, model.ModelEnum, "")
+		if codex && strings.TrimSpace(model.ModelEnum) != "" && (maxRank <= 0 || rank <= maxRank) &&
+			eval.isModelAvailableForQuotaClass(model, quotaClass, role, DefaultHardQuotaFloorPct, false, false) {
+			available = append(available, model)
+		}
+	}
+	return available
+}
+
+func catalogRouteEffort(model lsclient.ModelInfo, query string) (string, bool) {
+	base, effort := codexmodel.SplitEffort(query)
+	if model.Disabled || !strings.EqualFold(base, model.ModelEnum) {
+		return "", false
+	}
+	return effort, codexmodel.SupportsEffort(model, effort)
+}
+
+func codexCatalogSupportsRoute(models []lsclient.ModelInfo, query string) bool {
+	return slices.ContainsFunc(models, func(model lsclient.ModelInfo) bool {
+		_, ok := catalogRouteEffort(model, query)
+		return ok
+	})
+}
+
+// codexRecoveryModel resolves a saved rung by model ID. A removed model or
+// reasoning effort cannot be restored from historical member state.
+func codexRecoveryModel(eval *cascadeEvalContext, models []lsclient.ModelInfo, query, quotaClass, role string) (lsclient.ResolvedModel, bool) {
+	for _, model := range models {
+		effort, ok := catalogRouteEffort(model, query)
+		if !ok || eval.cong.IsDegraded(model.ModelEnum, model.Label) ||
+			!eval.isModelAvailableForQuotaClass(model, quotaClass, role, DefaultHardQuotaFloorPct, false, false) {
+			continue
+		}
+		enum := codexEnumWithTierEffort(model, CostTierFromRank(InferModelCostRank(model.Label, model.ModelEnum, "")))
+		if effort != "" {
+			enum = model.ModelEnum + ":" + effort
+		}
+		return lsclient.ResolvedModel{Enum: enum, Label: nonEmpty(model.Label, model.ModelEnum)}, true
+	}
+	return lsclient.ResolvedModel{}, false
 }

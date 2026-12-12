@@ -352,7 +352,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	if model == "" {
 		model = threadModel
 	}
-	if effort == "" {
+	if effort == "" && model == threadModel {
 		effort = threadEffort
 	}
 
@@ -379,12 +379,6 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	st.killed = false
 	st.status = "CASCADE_RUN_STATUS_RUNNING"
 	st.lastError = ""
-	if model != "" {
-		st.model = model
-	}
-	if effort != "" {
-		st.effort = effort
-	}
 	st.updatedAt = nowStr
 	userID := firstNonEmpty(params.ClientMessageID, "user-"+strconv.Itoa(len(st.items)+1))
 	st.upsertItem(harness.TranscriptItem{
@@ -423,9 +417,14 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	turnID := firstNonEmpty(turnResp.Turn.ID, turnResp.TurnID, turnResp.ID)
 
 	d.threadsMu.Lock()
-	if cur := d.threads[convID]; cur != nil && turnID != "" && !cur.completedTurns[turnID] {
-		cur.activeTurnID = turnID
-		d.notifyStateChangedLocked()
+	if cur := d.threads[convID]; cur != nil {
+		if model != "" {
+			cur.model, cur.effort = model, effort
+		}
+		if turnID != "" && !cur.completedTurns[turnID] {
+			cur.activeTurnID = turnID
+			d.notifyStateChangedLocked()
+		}
 	}
 	d.threadsMu.Unlock()
 	return nil

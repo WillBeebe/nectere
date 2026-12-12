@@ -201,9 +201,9 @@ func TestCascadeEngine_EscalateMemberRespectsMaxRankAndSkipsFrozenRung(t *testin
 	w := spawnParked(f, "w-esc", RoleWorker, "flash-lite")
 	live := f.live()
 	live.mu.Lock()
-	lbl1, ok1 := f.mgr.escalateMemberLocked(live, w.Name, "skip frozen")
+	lbl1, ok1 := f.mgr.escalateMemberLocked(live, w.Name, "skip frozen", nil)
 	memAfter1 := cloneMember(live.aggregate.Member(w.Name))
-	_, ok2 := f.mgr.escalateMemberLocked(live, w.Name, "max rank cap")
+	_, ok2 := f.mgr.escalateMemberLocked(live, w.Name, "max rank cap", nil)
 	live.mu.Unlock()
 	if !ok1 || memAfter1.ModelEnum != mp("M687") || ok2 {
 		t.Fatalf("expected step1->M687 & step2 blocked: ok1=%v lbl=%q enum=%q ok2=%v", ok1, lbl1, memAfter1.ModelEnum, ok2)

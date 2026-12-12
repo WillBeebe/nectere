@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,14 +57,15 @@ type Driver struct {
 	rpc      *rpcClient
 	closed   atomic.Bool
 
-	modelsMu      sync.Mutex
-	cachedModels  []lsclient.ModelInfo
-	modelsFetched time.Time
-	modelsSeeded  bool
-	modelsStale   bool
-	modelsTTL     time.Duration
-	modelsEpoch   uint64
-	modelsFlight  lsclient.FlightGroup[[]lsclient.ModelInfo]
+	modelsMu       sync.Mutex
+	cachedModels   []lsclient.ModelInfo
+	modelsFetched  time.Time
+	modelsSeeded   bool
+	modelsStale    bool
+	modelsTTL      time.Duration
+	modelsEpoch    uint64
+	modelsFlight   lsclient.FlightGroup[[]lsclient.ModelInfo]
+	catalogProcess *SubprocessConfig
 
 	threadsMu sync.Mutex
 	threads   map[string]*threadState
@@ -120,6 +122,7 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	}
 
 	endpoint := strings.TrimSpace(cfg.Endpoint)
+	var process *SubprocessConfig
 	if tr == nil {
 		bin := firstNonEmpty(cfg.CodexBin, envVal(cfg, "NECTERE_CODEX_BIN"), "codex")
 		extraEnv := cfg.CloneEnvMap()
@@ -130,12 +133,13 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 			extraEnv["NECTERE_MCP_URL"] = cfg.MCPURL
 		}
 		var err error
-		tr, err = StartSubprocessTransport(ctx, SubprocessConfig{
+		process = &SubprocessConfig{
 			Binary:   bin,
-			Args:     cfg.CodexArgs,
+			Args:     slices.Clone(cfg.CodexArgs),
 			WorkDir:  cfg.WorkspaceDir,
 			ExtraEnv: extraEnv,
-		})
+		}
+		tr, err = StartSubprocessTransport(ctx, *process)
 		if err != nil {
 			return nil, err
 		}
@@ -143,6 +147,7 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	}
 
 	drv := New(tr, WithConfig(cfg), WithEndpoint(endpoint))
+	drv.catalogProcess = process
 	if err := drv.Initialize(ctx); err != nil {
 		_ = drv.Close()
 		return nil, err

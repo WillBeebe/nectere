@@ -255,6 +255,10 @@ func TestCodexPathsAndRuntimeHost(t *testing.T) {
 	codexDataDir := filepath.Join(codexHome, "plugin_data", "codex-nectere")
 	acReq(t, os.MkdirAll(codexDataDir, 0o700) == nil, "mkdir codexDataDir")
 	writeJSONFile(t, filepath.Join(codexDataDir, "runtime.json"), rt)
+	// A Codex tool call should bootstrap its configured daemon even when generic
+	// discovery can already find another runtime.
+	_, path, err := DiscoverCodexRuntime()
+	acReq(t, errors.Is(err, os.ErrNotExist) && path == filepath.Join(nectereData, "runtime.json"), "DiscoverCodexRuntime with cold data dir: path=%q err=%v", path, err)
 	got, path, err := DiscoverRuntime()
 	acReq(t, err == nil && got.Host == "codex" && got.Port == 43123 && path == filepath.Join(codexDataDir, "runtime.json"), "DiscoverRuntime codex=%+v path=%q err=%v", got, path, err)
 

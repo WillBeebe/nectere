@@ -42,10 +42,15 @@ func setupHookEnv(t *testing.T) (baseDir, rtPath string) {
 	rtPath = filepath.Join(baseDir, "runtime.json")
 	hookReq(t, os.MkdirAll(baseDir, 0o700) == nil, "mkdir baseDir")
 	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	// Keep PLUGIN_DATA as the Antigravity default. Codex tests set their data dir after setup.
+	t.Setenv("NECTERE_DATA_DIR", "")
 	t.Setenv("PLUGIN_DATA", baseDir)
+	t.Setenv("PLUGIN_ROOT", "") // Disable the Codex daemon startup fallback.
 	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
 	t.Setenv("NECTERE_RUNTIME_FILE", "")
 	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
+	t.Setenv("NECTERE_HOOK_FORMAT", "")
 	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "")
 	return baseDir, rtPath
 }
@@ -54,7 +59,8 @@ func writeRuntimeJSON(t *testing.T, path string, rt activeconv.RuntimeInfo) {
 	t.Helper()
 	hookReq(t, os.MkdirAll(filepath.Dir(path), 0o700) == nil, "mkdir runtime dir")
 	raw, err := json.Marshal(rt)
-	hookReq(t, err == nil && os.WriteFile(path, raw, 0o600) == nil, "write runtime %s: %v", path, err)
+	hookReq(t, err == nil, "marshal runtime fixture")
+	hookReq(t, os.WriteFile(path, raw, 0o600) == nil, "write runtime fixture")
 }
 
 func startHookListener(t *testing.T, body string) (port int, hits *atomic.Int64, lastPath *atomic.Value) {
@@ -86,10 +92,68 @@ func startHookListener(t *testing.T, body string) (port int, hits *atomic.Int64,
 	return port, hits, lastPath
 }
 
+func TestHookEnvIsolatesInheritedDiscovery(t *testing.T) {
+	inheritedHome := t.TempDir()
+	inheritedCodexHome := filepath.Join(inheritedHome, "codex")
+	inheritedData := filepath.Join(inheritedHome, "data")
+	inheritedPluginData := filepath.Join(inheritedHome, "plugin-data")
+	inheritedExecutableData := filepath.Join(inheritedHome, "executable-data")
+	inheritedRuntime := filepath.Join(inheritedHome, "explicit-runtime.json")
+	inheritedLegacyRuntime := filepath.Join(inheritedHome, "legacy-runtime.json")
+	t.Setenv("HOME", inheritedHome)
+	t.Setenv("CODEX_HOME", inheritedCodexHome)
+	t.Setenv("NECTERE_DATA_DIR", inheritedData)
+	t.Setenv("PLUGIN_DATA", inheritedPluginData)
+	t.Setenv("PLUGIN_ROOT", filepath.Join(inheritedHome, "plugin"))
+	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", inheritedExecutableData)
+	t.Setenv("NECTERE_RUNTIME_FILE", inheritedRuntime)
+	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", inheritedLegacyRuntime)
+	t.Setenv("NECTERE_HOOK_FORMAT", hookFormatCodex)
+	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "1")
+
+	const convID = "inherited-conversation"
+	decoy := activeconv.RuntimeInfo{Port: 1001, Token: "inherited-fixture-token", PID: os.Getpid()}
+	writeRuntimeJSON(t, inheritedRuntime, decoy)
+	writeRuntimeJSON(t, inheritedLegacyRuntime, decoy)
+	for _, dir := range []string{
+		inheritedData,
+		inheritedPluginData,
+		inheritedExecutableData,
+		filepath.Join(inheritedCodexHome, "plugin_data", "codex-nectere"),
+		filepath.Join(inheritedHome, ".gemini", "antigravity", "plugin_data", "nectere"),
+		activeconv.DefaultCodexDataDir(inheritedHome),
+	} {
+		writeRuntimeJSON(t, filepath.Join(dir, "runtime.json"), decoy)
+		hookReq(t, activeconv.WriteConvMeta(dir, convID, activeconv.Meta{SwarmID: "inherited-swarm", Status: "active"}) == nil,
+			"write inherited conversation fixture")
+	}
+
+	t.Run("isolated environment", func(t *testing.T) {
+		_, rtPath := setupHookEnv(t)
+		for _, in := range []hookInput{{}, {codex: true}} {
+			rt, _, err := in.discoverRuntime()
+			hookReq(t, rt == nil && errors.Is(err, os.ErrNotExist), "inherited runtime available with codex=%t", in.codex)
+		}
+		_, enrolled := lookupActiveConv(convID)
+		hookReq(t, !enrolled, "inherited conversation metadata available")
+		format, _, _, _ := parseHookCLI(nil)
+		hookReq(t, format == hookFormatAuto, "inherited hook format affected CLI defaults")
+		hookReq(t, os.Getenv("PLUGIN_ROOT") == "", "inherited plugin root available for daemon startup")
+		hookReq(t, os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO") == "", "inherited solo workspace tracking enabled")
+
+		writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: 1002, Token: "isolated-fixture-token", PID: os.Getpid()})
+		t.Setenv("NECTERE_RUNTIME_FILE", rtPath)
+		for _, in := range []hookInput{{}, {codex: true}} {
+			rt, path, err := in.discoverRuntime()
+			hookReq(t, err == nil && path == rtPath && rt.Port == 1002, "fixture runtime override ignored with codex=%t", in.codex)
+		}
+	})
+}
+
 func TestPreToolUse_StampsDirectAndLazyMCPCalls(t *testing.T) {
 	baseDir, rtPath := setupHookEnv(t)
 	hmacKey, err := activeconv.LoadOrCreateHMACKey(baseDir)
-	hookReq(t, err == nil && hmacKey != "", "LoadOrCreateHMACKey: %v", err)
+	hookReq(t, err == nil && hmacKey != "", "load fixture HMAC key")
 	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: 41234, Token: "rt-tok", HMACKey: hmacKey, PID: os.Getpid()})
 
 	// Non-nectere calls pass through without overwrite.
@@ -101,7 +165,7 @@ func TestPreToolUse_StampsDirectAndLazyMCPCalls(t *testing.T) {
 		{"run_command", map[string]any{"CommandLine": "echo hi"}},
 	} {
 		res := handleHook("pre-tool-use", hookInput{ConversationID: "conv-1", StepIdx: 3, ToolCall: hookTC(tc.name, tc.args)})
-		hookReq(t, res["decision"] == "allow" && res["overwrite"] == nil, "%s unexpected overwrite: %v", tc.name, res)
+		hookReq(t, res["decision"] == "allow" && res["overwrite"] == nil, "%s should allow without an overwrite", tc.name)
 	}
 
 	// Lazy call strips ServerName wrapping, preserves args, signs inner Arguments, and attaches workspace_uris.
@@ -117,11 +181,11 @@ func TestPreToolUse_StampsDirectAndLazyMCPCalls(t *testing.T) {
 	})
 	owLazy, _ := lazy["overwrite"].(map[string]any)
 	nested, _ := owLazy["Arguments"].(map[string]any)
-	hookReq(t, lazy["decision"] == "allow" && nested != nil && nested["goal"] == "build" && nested["existing"] == 1, "lazy=%v", lazy)
+	hookReq(t, lazy["decision"] == "allow" && nested != nil && nested["goal"] == "build" && nested["existing"] == 1, "lazy call should allow and preserve nested arguments")
 	uris, _ := nested["workspace_uris"].([]string)
-	hookReq(t, len(uris) == 1 && uris[0] == "file:///tmp/ws-a", "uris=%v", nested["workspace_uris"])
+	hookReq(t, len(uris) == 1 && uris[0] == "file:///tmp/ws-a", "lazy call should attach the workspace URI")
 	cid, verified, err := activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "nex_swarm_init", nested)
-	hookReq(t, err == nil && verified && cid == "conv-lazy", "verify lazy: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "conv-lazy", "lazy caller verification failed")
 
 	// Existing workspace_uris is preserved; namespaced server matches too.
 	ns := handleHook("pre-tool-use", hookInput{
@@ -135,7 +199,7 @@ func TestPreToolUse_StampsDirectAndLazyMCPCalls(t *testing.T) {
 		}),
 	})
 	nsArgs := ns["overwrite"].(map[string]any)["Arguments"].(map[string]any)
-	hookReq(t, fmt.Sprint(nsArgs["workspace_uris"]) == "[file:///keep]", "overwrite kept uris=%v", nsArgs["workspace_uris"])
+	hookReq(t, fmt.Sprint(nsArgs["workspace_uris"]) == "[file:///keep]", "overwrite should preserve the supplied workspace URI")
 
 	// Direct MCP tool stamps flat overwrite map with normalized tool name signature.
 	direct := handleHook("pre-tool-use", hookInput{
@@ -145,7 +209,7 @@ func TestPreToolUse_StampsDirectAndLazyMCPCalls(t *testing.T) {
 	})
 	owDir := direct["overwrite"].(map[string]any)
 	cid, verified, err = activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "nex_work_report", owDir)
-	hookReq(t, err == nil && verified && cid == "conv-dir", "verify direct: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "conv-dir", "direct caller verification failed")
 }
 
 func TestFastPathNonSwarmAndStopLoopPrevention(t *testing.T) {
@@ -168,7 +232,7 @@ func TestFastPathNonSwarmAndStopLoopPrevention(t *testing.T) {
 		{"unknown-event", hookInput{ConversationID: "conv-active"}},
 	} {
 		out := handleHook(tc.event, tc.in)
-		hookReq(t, len(out) == 0, "%s expected empty fast-path, got %v", tc.event, out)
+		hookReq(t, len(out) == 0, "%s expected empty fast-path, got %d fields", tc.event, len(out))
 	}
 	hookReq(t, hits.Load() == 0, "expected 0 hits on fast paths, got %d", hits.Load())
 
@@ -185,7 +249,7 @@ func TestFastPathNonSwarmAndStopLoopPrevention(t *testing.T) {
 		{"stop", hookInput{ConversationID: "conv-active", TerminationReason: "NO_TOOL_CALL"}},
 	} {
 		out := handleHook(tc.event, tc.in)
-		hookReq(t, out["decision"] == "allow", "%s expected hit response, got %v", tc.event, out)
+		hookReq(t, out["decision"] == "allow", "%s expected an allow response", tc.event)
 	}
 	hookReq(t, hits.Load() == 3, "hits=%d, want 3", hits.Load())
 }
@@ -207,14 +271,14 @@ func TestPreInvocation_WatermarkFastPathAndLegacyFallback(t *testing.T) {
 	} {
 		hookReq(t, activeconv.WriteConvMeta(baseDir, tc.id, tc.meta) == nil, "write %s", tc.id)
 		out := handleHook("pre-invocation", hookInput{ConversationID: tc.id})
-		hookReq(t, (len(out) > 0) == (i > 0) && hits.Load() == tc.hits, "%s hits=%d want=%d out=%v", tc.id, hits.Load(), tc.hits, out)
+		hookReq(t, (len(out) > 0) == (i > 0) && hits.Load() == tc.hits, "%s hits=%d want=%d response fields=%d", tc.id, hits.Load(), tc.hits, len(out))
 	}
 }
 
 func TestDiscoverRuntimeShortCircuitAndRestartSafeHMAC(t *testing.T) {
 	_, rtPath := setupHookEnv(t)
 	altDir := t.TempDir()
-	altPath := filepath.Join(altDir, "alt.json")
+	altPath := filepath.Join(altDir, "runtime.json")
 	overridePath := filepath.Join(t.TempDir(), "override.json")
 
 	writeRuntimeJSON(t, altPath, activeconv.RuntimeInfo{Port: 1001, Token: "alt", PID: os.Getpid()})
@@ -224,31 +288,33 @@ func TestDiscoverRuntimeShortCircuitAndRestartSafeHMAC(t *testing.T) {
 	t.Setenv("NECTERE_RUNTIME_FILE", overridePath)
 
 	rt, p, err := activeconv.DiscoverRuntime()
-	hookReq(t, err == nil && p == overridePath && rt.Port == 1003 && rt.Token == "override", "expected override priority, got p=%s rt=%+v err=%v", p, rt, err)
+	hookReq(t, err == nil && p == overridePath && rt.Port == 1003 && rt.Token == "override", "explicit override did not select the expected runtime fixture")
 	t.Setenv("NECTERE_RUNTIME_FILE", "")
 	rt, p, err = activeconv.DiscoverRuntime()
-	hookReq(t, err == nil && p == rtPath && rt.Port == 1002, "expected PLUGIN_DATA priority, got p=%s rt=%+v err=%v", p, rt, err)
+	hookReq(t, err == nil && p == rtPath && rt.Port == 1002, "PLUGIN_DATA did not select the expected runtime fixture")
 
 	keyDir := t.TempDir()
 	k1, err := activeconv.LoadOrCreateHMACKey(keyDir)
-	hookReq(t, err == nil && k1 != "", "LoadOrCreateHMACKey 1: %v", err)
+	hookReq(t, err == nil && k1 != "", "load initial HMAC key")
 	info, err := os.Stat(filepath.Join(keyDir, "hmac.key"))
-	hookReq(t, err == nil && info.Mode().Perm() == 0o600, "hmac.key perm=%v", info.Mode().Perm())
+	hookReq(t, err == nil, "stat fixture HMAC key")
+	hookReq(t, info.Mode().Perm() == 0o600, "hmac.key perm=%v, want 0600", info.Mode().Perm())
 	k2, err := activeconv.LoadOrCreateHMACKey(keyDir)
-	hookReq(t, err == nil && k2 == k1, "restart LoadOrCreateHMACKey mismatch: %q vs %q", k2, k1)
+	hookReq(t, err == nil && k2 == k1, "HMAC key should persist across reloads")
 	hookReq(t, (&activeconv.RuntimeInfo{Token: "tok-fallback"}).EffectiveHMACKey() == "tok-fallback", "EffectiveHMACKey fallback")
 
 	cur := activeconv.RuntimeInfo{Port: 1002, Token: "tok-v1", HMACKey: k1}
 	now := time.Now().UTC()
 	prevTok, prevExp := activeconv.RotateRuntimeTokens(&cur, "tok-v2", now)
-	hookReq(t, prevTok == "tok-v1" && prevExp.After(now), "RotateRuntimeTokens: prev=%q exp=%v", prevTok, prevExp)
+	hookReq(t, prevTok == "tok-v1", "rotation should retain the prior token")
+	hookReq(t, prevExp.After(now), "rotation should set a future expiry, got offset %v", prevExp.Sub(now))
 
 	oldSig := activeconv.SignCaller("tok-v1", "conv-r", 4, "nex_board_post")
 	mkArgs := func() map[string]any {
 		return map[string]any{activeconv.CallerConvField: "conv-r", activeconv.CallerStepField: 4, activeconv.CallerSigField: oldSig}
 	}
 	_, ok, err := activeconv.VerifyCallerWithFallback("tok-v2", prevTok, prevExp, "nex_board_post", mkArgs())
-	hookReq(t, err == nil && ok, "grace fallback verify failed: %v", err)
+	hookReq(t, err == nil && ok, "grace fallback verification failed")
 	for _, tc := range []struct {
 		prevTok string
 		exp     time.Time
@@ -259,7 +325,7 @@ func TestDiscoverRuntimeShortCircuitAndRestartSafeHMAC(t *testing.T) {
 		{"wrong-tok", prevExp, "wrong fallback"},
 	} {
 		_, ok, err = activeconv.VerifyCallerWithFallback("tok-v2", tc.prevTok, tc.exp, "nex_board_post", mkArgs())
-		hookReq(t, !ok && errors.Is(err, activeconv.ErrInvalidCallerSig), "%s must fail closed: ok=%v err=%v", tc.label, ok, err)
+		hookReq(t, !ok && errors.Is(err, activeconv.ErrInvalidCallerSig), "%s must fail with an invalid signature error", tc.label)
 	}
 }
 
@@ -291,7 +357,7 @@ func TestShardedActiveConvMeta_PreInvocationMultiSwarmAndO1(t *testing.T) {
 	for i, tc := range mustHit {
 		hookReq(t, activeconv.WriteConvMeta(baseDir, tc.id, tc.meta) == nil, "write %s", tc.id)
 		out := handleHook("pre-invocation", hookInput{ConversationID: tc.id})
-		hookReq(t, len(out) > 0 && hits.Load() == int64(i+1), "%s expected hit #%d, got hits=%d out=%v", tc.id, i+1, hits.Load(), out)
+		hookReq(t, len(out) > 0 && hits.Load() == int64(i+1), "%s expected hit #%d, got hits=%d response fields=%d", tc.id, i+1, hits.Load(), len(out))
 	}
 
 	// Corrupt sibling shard does not poison valid conv read; RemoveConvMeta prevents resurrection.
@@ -315,13 +381,13 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 
 	// Unmarked workspace skips PostToolUse cleanly (0 hits).
 	out := handleHook("post-tool-use", hookInput{ConversationID: "c1", WorkspacePaths: []string{ws}, ToolCall: hookTC("edit_file", map[string]any{"Path": wsFile})})
-	hookReq(t, len(out) == 0 && hits.Load() == 0, "unmarked post-tool-use must skip, got hits=%d out=%v", hits.Load(), out)
+	hookReq(t, len(out) == 0 && hits.Load() == 0, "unmarked post-tool-use must skip, got hits=%d response fields=%d", hits.Load(), len(out))
 
 	// Enable workspace marker BEFORE testing lines 210-219 PostToolUse skip guards so !hasWorkspaceMarker cannot mask them.
 	normWS := activeconv.NormalizeWorkspaceKey(ws)
 	hookReq(t, activeconv.WriteWorkspaceMarker(baseDir, normWS, activeconv.WorkspaceMarker{WSKey: normWS, Version: 1, BusSeq: 2, ActiveSwarms: 1}) == nil, "WriteWorkspaceMarker")
 
-	for _, in := range []hookInput{
+	for i, in := range []hookInput{
 		{ConversationID: "c1", WorkspacePaths: []string{ws}},
 		{ConversationID: activeconv.ExecConvID("swm-1", "w1"), WorkspacePaths: []string{ws}, ToolCall: hookTC("edit_file", map[string]any{"Path": wsFile})},
 		{ConversationID: "comlink:swm-1:w1", WorkspacePaths: []string{ws}, ToolCall: hookTC("edit_file", map[string]any{"Path": wsFile})},
@@ -331,13 +397,13 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 		{ConversationID: "c1", WorkspacePaths: []string{ws}, ToolCall: hookTC("edit_file", map[string]any{"Path": ws + "-sibling/a.go"})},
 	} {
 		skipOut := handleHook("post-tool-use", in)
-		hookReq(t, len(skipOut) == 0, "expected marked post-tool-use skip for %+v, got %v", in, skipOut)
+		hookReq(t, len(skipOut) == 0, "marked post-tool-use guard %d should return an empty response", i+1)
 	}
 	hookReq(t, hits.Load() == 0, "expected 0 post-tool-use hits across marked guards, got %d", hits.Load())
 
 	// Marked workspace enables post-tool-use AND pre-invocation catch-up / bump checks.
 	out = handleHook("post-tool-use", hookInput{ConversationID: "c-ws", WorkspacePaths: []string{ws}, ToolCall: hookTC("write_file", map[string]any{"TargetFile": wsFile})})
-	hookReq(t, out["overwriteResult"] == "ws-injected", "marker post-tool-use failed: %v", out)
+	hookReq(t, out["overwriteResult"] == "ws-injected", "marked post-tool-use should return the fixture overwrite")
 
 	prevHits := hits.Load()
 	_ = handleHook("pre-invocation", hookInput{ConversationID: "c-ws", WorkspacePaths: []string{ws}})
@@ -354,7 +420,7 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "1")
 	for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
 		out := handleHook("post-tool-use", hookInput{ConversationID: "c1", WorkspacePaths: []string{ws}, ToolCall: hookTC("edit_file", map[string]any{key: wsFile})})
-		hookReq(t, out["overwriteResult"] == "ws-injected" && lastPath.Load() == "/api/hooks/post-tool-use", "key %s failed: out=%v", key, out)
+		hookReq(t, out["overwriteResult"] == "ws-injected" && lastPath.Load() == "/api/hooks/post-tool-use", "solo tracking failed for path key %s", key)
 	}
 	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "")
 
@@ -374,7 +440,7 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 		})
 		nested := out["overwrite"].(map[string]any)["Arguments"].(map[string]any)
 		v, exists := nested[activeconv.CallerRootConvField]
-		hookReq(t, (!tc.keep && !exists) || (tc.keep && exists && v == tc.want), "lazy(%s,%s) exists=%v v=%v", tc.conv, tc.tool, exists, v)
+		hookReq(t, (!tc.keep && !exists) || (tc.keep && exists && v == tc.want), "lazy(%s,%s) returned an unexpected root conversation field", tc.conv, tc.tool)
 	}
 
 	for _, tc := range []struct {
@@ -392,7 +458,7 @@ func TestWorkspaceHooks_FastPathsPostToolUseAndPreToolUse(t *testing.T) {
 			ToolCall: hookTC(tc.tool, map[string]any{activeconv.CallerRootConvField: "spoof"}),
 		})["overwrite"].(map[string]any)
 		v, exists := ow[activeconv.CallerRootConvField]
-		hookReq(t, exists && v == tc.want, "direct(%s,%s) exists=%v val=%#v want=%q", tc.conv, tc.tool, exists, v, tc.want)
+		hookReq(t, exists && v == tc.want, "direct(%s,%s) returned an unexpected root conversation field", tc.conv, tc.tool)
 	}
 
 	// Verify hooks.json wires PostToolUse matcher/command alongside lifecycle hooks.
@@ -417,5 +483,5 @@ func TestPreInvocation_FirstTimeSwarmPillNotSkippedAndUserMarkdownPreserved(t *t
 	}) == nil, "write c-first")
 	out := handleHook("pre-invocation", hookInput{ConversationID: "c-first"})
 	hso, _ := out["hookSpecificOutput"].(map[string]any)
-	hookReq(t, hits.Load() == 1 && hso["additionalContext"] == mdCtx, "hits=%d out=%v", hits.Load(), out)
+	hookReq(t, hits.Load() == 1 && hso["additionalContext"] == mdCtx, "expected one hit and the fixture Markdown context, got hits=%d", hits.Load())
 }

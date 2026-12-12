@@ -125,17 +125,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			existingWorkers++
 		}
 	}
-	slotTiers := make([]string, count)
-	slotReadOnly := make([]bool, count)
-	for i := 0; i < count; i++ {
-		tn := ""
-		if i < len(req.Tasks) {
-			tn = strings.TrimSpace(req.Tasks[i])
-		}
-		slotTiers[i], slotReadOnly[i] = ls.inferSpawnTaskContextLocked(tn, req.TaskPrefix)
-	}
 	ls.mu.Unlock()
-	// Pre-resolve width-aware auto model tiering across the whole batch before goroutines launch.
 	batchRole := strings.ToLower(strings.TrimSpace(req.Role))
 	if batchRole == "" {
 		if reg := m.AgentRegistry(); reg != nil && strings.TrimSpace(req.Agent) != "" {
@@ -147,16 +137,6 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 	if batchRole == "" {
 		batchRole = RoleWorker
 	}
-	batchQC := NormalizeQuotaClass(req.QuotaClass)
-	if batchQC == "" {
-		if reg := m.AgentRegistry(); reg != nil && strings.TrimSpace(req.Agent) != "" {
-			if d, ok := reg.Get(req.Agent); ok && d.QuotaClass != "" {
-				batchQC = d.QuotaClass
-			}
-		}
-	}
-	batchQC = EffectiveQuotaClass(batchQC, batchRole)
-
 	var hoistedFork *hoistedForkTarget
 	if strings.TrimSpace(req.ForkFrom) != "" {
 		batchWS := strings.ToLower(strings.TrimSpace(req.Workspace))
@@ -207,22 +187,12 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			if wit == "" && len(normPool) > 0 {
 				wit = normPool[idx%len(normPool)]
 			}
-			slotModel := req.Model
-			slotAllowSpill := req.AllowSpillover
-			slotFromAuto := false
-			if strings.EqualFold(strings.TrimSpace(slotModel), "auto") {
-				slotAllowSpill = true
-				slotFromAuto = true
-				totalVer := existingVerifiers
-				if batchRole == RoleVerifier {
-					totalVer += count
-				}
-				slotModel = resolveAutoModelWithReadOnly(batchRole, batchQC, existingWorkers+count, existingVerifiers+idx, totalVer, slotTiers[idx], slotReadOnly[idx], m.latencyTracker)
-			} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(slotModel)), "auto:") {
-				slotAllowSpill = true
-				slotFromAuto = true
+			totalVer := existingVerifiers
+			if batchRole == RoleVerifier {
+				totalVer += count
 			}
-			mem, err := m.spawnMemberInternal(ctx, SpawnMemberRequest{
+			routing := batchRouting{workerWidth: existingWorkers + count, verifierSlot: existingVerifiers + idx, totalVerifiers: totalVer}
+			mem, err := m.spawnMemberInternalWithGate(ctx, SpawnMemberRequest{
 				SwarmID:          req.SwarmID,
 				CallerConvID:     req.CallerConvID,
 				Name:             memberName,
@@ -231,7 +201,7 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				QuotaClass:       req.QuotaClass,
 				Permissions:      req.Permissions,
 				CapabilityTags:   req.CapabilityTags,
-				Model:            slotModel,
+				Model:            req.Model,
 				Workspace:        req.Workspace,
 				Transport:        req.Transport,
 				ComlinkPeer:      req.ComlinkPeer,
@@ -246,11 +216,11 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				WitnessCount:     req.WitnessCount,
 				StartParked:      req.StartParked,
 				StartImmediate:   req.StartImmediate,
-				AllowSpillover:   slotAllowSpill,
+				AllowSpillover:   req.AllowSpillover,
 				AnnealingMode:    req.AnnealingMode,
 				ExplicitModelPin: req.ExplicitModelPin,
 				Subscriptions:    req.Subscriptions,
-			}, true, hoistedFork, slotFromAuto)
+			}, true, hoistedFork, &routing, nil)
 			out[idx] = mem
 			errs[idx] = err
 		}(i)
@@ -386,11 +356,6 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 			existingWorkers++
 		}
 	}
-	memberTiers := make([]string, len(req.Members))
-	memberReadOnly := make([]bool, len(req.Members))
-	for i, mr := range req.Members {
-		memberTiers[i], memberReadOnly[i] = ls.inferSpawnTaskContextLocked(mr.TaskName, mr.TaskPrefix)
-	}
 	ls.mu.Unlock()
 	totalWorkerWidth := existingWorkers + len(explicitWorkerIdxs) + len(poolWorkerIdxs)
 
@@ -406,35 +371,7 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		sub := req.Members[idx]
 		sub.SwarmID = req.SwarmID
 		sub.CallerConvID = req.CallerConvID
-		subRole := strings.ToLower(strings.TrimSpace(sub.Role))
-		if subRole == "" {
-			if reg := m.AgentRegistry(); reg != nil && strings.TrimSpace(sub.Agent) != "" {
-				if d, ok := reg.Get(sub.Agent); ok && IsSpawnableMemberRole(d.DefaultRole) {
-					subRole = d.DefaultRole
-				}
-			}
-		}
-		if subRole == "" {
-			subRole = RoleWorker
-		}
-		subQC := NormalizeQuotaClass(sub.QuotaClass)
-		if subQC == "" {
-			if reg := m.AgentRegistry(); reg != nil && strings.TrimSpace(sub.Agent) != "" {
-				if d, ok := reg.Get(sub.Agent); ok && d.QuotaClass != "" {
-					subQC = d.QuotaClass
-				}
-			}
-		}
-		subQC = EffectiveQuotaClass(subQC, subRole)
-		subFromAuto := false
-		if strings.EqualFold(strings.TrimSpace(sub.Model), "auto") {
-			sub.AllowSpillover = true
-			subFromAuto = true
-			sub.Model = resolveAutoModelWithReadOnly(subRole, subQC, totalWorkerWidth, existingVerifiers+p, existingVerifiers+len(verifierIdxs), memberTiers[idx], memberReadOnly[idx], m.latencyTracker)
-		} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sub.Model)), "auto:") {
-			sub.AllowSpillover = true
-			subFromAuto = true
-		}
+		routing := batchRouting{workerWidth: totalWorkerWidth, verifierSlot: existingVerifiers + p, totalVerifiers: existingVerifiers + len(verifierIdxs)}
 		if applyPool && sub.Witness == "" && len(sub.Witnesses) == 0 && len(normPool) > 0 {
 			sub.Witness = normPool[p%len(normPool)]
 		}
@@ -442,7 +379,7 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		if strings.TrimSpace(sub.ForkFrom) != "" {
 			ft = hoistedForks[normalizeMemberName(sub.ForkFrom)]
 		}
-		mem, sErr := m.spawnMemberInternalWithGate(ctx, sub, true, ft, subFromAuto, gate)
+		mem, sErr := m.spawnMemberInternalWithGate(ctx, sub, true, ft, &routing, gate)
 		out[idx] = mem
 		errs[idx] = sErr
 	}

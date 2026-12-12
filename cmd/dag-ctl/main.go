@@ -100,7 +100,7 @@ func usage() {
 
 Commands:
   health                                 Check dag-runner sidecar & LS health
-  models                                 List live Antigravity models from LS catalog
+  models                                 List models available from the active host
   list [--json]                          List available DAG pipelines
   validate <file.yaml>                   Validate DAG topology, sub-DAGs & models
   run <pipeline_id_or_path> [flags]      Start a DAG run

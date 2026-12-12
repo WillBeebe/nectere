@@ -151,6 +151,7 @@ func ToolDefinitions() []ToolDef {
 		},
 	}
 
+	const modelSelection = "Optional model ID or alias from nex_worker_manage(action=models). Use 'auto' to inherit the bound task's cost_tier, or 'auto:<tier>' for trivial, standard, complex or critical. Codex chooses an available model and supported reasoning effort for the tier. Antigravity uses its quota-aware cascade (e.g. flash-lite, flash-next, pro-next)."
 	memberSpecItem := obj(map[string]any{
 		"name":                 str("Lowercase unique member name (e.g. ver-a, coder-1)"),
 		"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -158,7 +159,7 @@ func ToolDefinitions() []ToolDef {
 		"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
 		"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
 		"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
-		"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Electron/Gluon when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Next router; 'pro-next' — primary narrow-complex, critical, and critical-verifier Next router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'pro-orchestrator'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware Next-First pro-next for narrow <6 workers / flash-next for wide >=6 workers, critical -> pro-next, pacing Hydrogen/Neon ~10% behind Next so Pro Next & Flash Next exhaust first; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / pro-next (critical))"),
+		"model":                str(modelSelection),
 		"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced (default when swarm annealing_mode=balanced), or aggressive"),
 		"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 		"transport":            str("Execution transport: local (default Antigravity conversation), comlink (remote federated agent over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent with member-scoped execauth token), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
@@ -272,7 +273,7 @@ func ToolDefinitions() []ToolDef {
 				"quota_class":          str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
 				"permissions":          strArr("Optional coordinator-only explicit permission grants (e.g. assign_witnesses)"),
 				"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
-				"model":                str("Optional model alias/label (e.g. 'flash-lite' / 'flash-lite-highest' — trivial lite tier auto-promoting to Electron/Gluon when exposed and cascading to 'flash-next' when Flash Lite quota <= 5%; 'flash-next' — primary standard, untagged, wide-complex, and Google verifier Next router; 'pro-next' — primary narrow-complex, critical, and critical-verifier Next router; 'hydrogen-medium', 'hydrogen-high', 'hydrogen-xhigh', 'pro-orchestrator'), 'auto:<tier>' (e.g. 'auto:trivial', 'auto:standard'), or 'auto' (inherits bound task_name or uniform task_prefix cost_tier: read_only/trivial -> flash-lite, untagged/standard -> flash-next, complex -> width-aware Next-First pro-next for narrow <6 workers / flash-next for wide >=6 workers, critical -> pro-next, pacing Hydrogen/Neon ~10% behind Next so Pro Next & Flash Next exhaust first; verifiers tier-match opus-low/medium/high + flash-next (trivial/standard/complex/general) / pro-next (critical))"),
+				"model":                str(modelSelection),
 				"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced, or aggressive (defaults to swarm annealing_mode)"),
 				"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 				"transport":            str("Execution transport: local (default), comlink (remote federated worker/verifier over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),

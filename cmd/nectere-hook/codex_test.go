@@ -12,7 +12,7 @@ import (
 )
 
 func TestParseHookCLIAndDetectFormat(t *testing.T) {
-	t.Setenv("NECTERE_HOOK_FORMAT", "")
+	setupHookEnv(t)
 	for _, tc := range []struct {
 		args        []string
 		wantFmt     string
@@ -53,8 +53,9 @@ func TestParseHookCLIAndDetectFormat(t *testing.T) {
 
 func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 	baseDir, rtPath := setupHookEnv(t)
+	t.Setenv("NECTERE_DATA_DIR", baseDir)
 	hmacKey, err := activeconv.LoadOrCreateHMACKey(baseDir)
-	hookReq(t, err == nil && hmacKey != "", "LoadOrCreateHMACKey: %v", err)
+	hookReq(t, err == nil && hmacKey != "", "load fixture HMAC key")
 	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: 41234, Token: "rt-tok", HMACKey: hmacKey, PID: os.Getpid()})
 
 	// Non-Nectere tool passes through with allow and no updatedInput.
@@ -67,7 +68,7 @@ func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 		"tool_input":{"command":"go test ./..."}
 	}`))
 	hsoNon, _ := nonNectere["hookSpecificOutput"].(map[string]any)
-	hookReq(t, hsoNon["hookEventName"] == "PreToolUse" && hsoNon["permissionDecision"] == "allow" && hsoNon["updatedInput"] == nil, "non-nectere=%v", nonNectere)
+	hookReq(t, hsoNon["hookEventName"] == "PreToolUse" && hsoNon["permissionDecision"] == "allow" && hsoNon["updatedInput"] == nil, "non-Nectere tool should allow without updating input")
 
 	// Codex MCP direct tool (`mcp__nectere__nex_swarm_init`) preserves original args,
 	// attaches signed _caller_* and workspace_uris (from cwd), and verifies offline.
@@ -82,14 +83,14 @@ func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 	res := handleHookWithFormat(hookFormatAuto, "", rawInit)
 	hso, _ := res["hookSpecificOutput"].(map[string]any)
 	upd, _ := hso["updatedInput"].(map[string]any)
-	hookReq(t, hso["hookEventName"] == "PreToolUse" && hso["permissionDecision"] == "allow" && upd != nil, "codex pre-tool-use=%v", res)
-	hookReq(t, upd["goal"] == "implement codex driver" && upd["title"] == "Codex Swarm", "original args lost: %v", upd)
+	hookReq(t, hso["hookEventName"] == "PreToolUse" && hso["permissionDecision"] == "allow" && upd != nil, "Codex PreToolUse should allow and return updated input")
+	hookReq(t, upd["goal"] == "implement codex driver" && upd["title"] == "Codex Swarm", "Codex PreToolUse should preserve the original goal and title")
 	_, hasSpoof := upd[activeconv.CallerRootConvField]
-	hookReq(t, !hasSpoof, "spoofed _caller_root_conv_id not stripped: %v", upd)
+	hookReq(t, !hasSpoof, "Codex PreToolUse should strip the spoofed root conversation field")
 	uris, _ := upd["workspace_uris"].([]string)
-	hookReq(t, len(uris) == 1 && uris[0] == "file:///tmp/codex-ws", "workspace_uris=%v", upd["workspace_uris"])
+	hookReq(t, len(uris) == 1 && uris[0] == "file:///tmp/codex-ws", "Codex PreToolUse should attach the workspace URI")
 	cid, verified, err := activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "mcp__nectere__nex_swarm_init", upd)
-	hookReq(t, err == nil && verified && cid == "codex-sess-init", "verify failed: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "codex-sess-init", "Codex swarm-init caller verification: verified=%t caller_matches=%t error=%t", verified, cid == "codex-sess-init", err != nil)
 
 	// Custom Codex MCP server prefix (`mcp__codex_nectere__nex_workspace`) with trusted root_session_id.
 	resWS := handleHookWithFormat(hookFormatAuto, "pre-tool-use", []byte(`{
@@ -100,9 +101,9 @@ func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 		"tool_input":{"action":"status","_caller_root_conv_id":"spoof"}
 	}`))
 	updWS := resWS["hookSpecificOutput"].(map[string]any)["updatedInput"].(map[string]any)
-	hookReq(t, updWS[activeconv.CallerRootConvField] == "codex-root" && updWS["action"] == "status", "updWS=%v", updWS)
+	hookReq(t, updWS[activeconv.CallerRootConvField] == "codex-root" && updWS["action"] == "status", "Codex workspace input should contain the trusted root and requested action")
 	cid, verified, err = activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "nex_workspace", updWS)
-	hookReq(t, err == nil && verified && cid == "codex-child", "verify ws: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "codex-child", "Codex workspace caller verification: verified=%t caller_matches=%t error=%t", verified, cid == "codex-child", err != nil)
 
 	// Arbitrary mcp__.*nectere.* tool name with empty tool_input still receives signed updatedInput.
 	resAny := handleHookWithFormat(hookFormatCodex, "pre-tool-use", []byte(`{
@@ -111,7 +112,7 @@ func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 	}`))
 	updAny := resAny["hookSpecificOutput"].(map[string]any)["updatedInput"].(map[string]any)
 	cid, verified, err = activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "status", updAny)
-	hookReq(t, err == nil && verified && cid == "codex-any", "verify arbitrary mcp__.*nectere.*: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "codex-any", "custom Codex MCP server caller verification: verified=%t caller_matches=%t error=%t", verified, cid == "codex-any", err != nil)
 
 	// PreToolUse must NOT pollute updatedInput with synthetic file_path when tool_input has path/patch/input.
 	resNoPollute := handleHookWithFormat(hookFormatAuto, "pre-tool-use", []byte(`{
@@ -123,13 +124,14 @@ func TestCodexPreToolUse_StampsAndVerifies(t *testing.T) {
 	}`))
 	updNP := resNoPollute["hookSpecificOutput"].(map[string]any)["updatedInput"].(map[string]any)
 	_, hasSynthFilePath := updNP["file_path"]
-	hookReq(t, !hasSynthFilePath && updNP["path"] == "docs/spec.md" && updNP["patch"] == "*** Update File: a.go" && updNP["input"] == "hello", "synthetic file_path leaked into PreToolUse updatedInput: %v", updNP)
+	hookReq(t, !hasSynthFilePath && updNP["path"] == "docs/spec.md" && updNP["patch"] == "*** Update File: a.go" && updNP["input"] == "hello", "Codex PreToolUse should preserve path, patch and input without adding file_path")
 	cid, verified, err = activeconv.VerifyCallerWithFallback(hmacKey, "", time.Time{}, "nex_blackboard_put", updNP)
-	hookReq(t, err == nil && verified && cid == "codex-nopollute", "verify no-pollute: cid=%s verified=%v err=%v", cid, verified, err)
+	hookReq(t, err == nil && verified && cid == "codex-nopollute", "Codex blackboard caller verification: verified=%t caller_matches=%t error=%t", verified, cid == "codex-nopollute", err != nil)
 }
 
 func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 	baseDir, rtPath := setupHookEnv(t)
+	t.Setenv("NECTERE_DATA_DIR", baseDir)
 	ws := t.TempDir()
 
 	injectResp, _ := json.Marshal(map[string]any{
@@ -153,22 +155,23 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 
 	ssOut := handleHookWithFormat(hookFormatAuto, "session-start", []byte(`{"session_id":"codex-enrolled","cwd":"`+ws+`","hook_event_name":"SessionStart"}`))
 	ssHSO, _ := ssOut["hookSpecificOutput"].(map[string]any)
-	hookReq(t, ssHSO["hookEventName"] == "SessionStart" && strings.Contains(ssHSO["additionalContext"].(string), "<nectere_board_delta"), "ssOut=%v", ssOut)
+	ssContext, _ := ssHSO["additionalContext"].(string)
+	hookReq(t, ssHSO["hookEventName"] == "SessionStart" && strings.Contains(ssContext, "<nectere_board_delta"), "SessionStart should return the board delta")
 
 	upsOut := handleHookWithFormat(hookFormatAuto, "user-prompt-submit", []byte(`{"session_id":"codex-enrolled","prompt":"continue","hook_event_name":"UserPromptSubmit"}`))
 	upsHSO, _ := upsOut["hookSpecificOutput"].(map[string]any)
-	hookReq(t, upsHSO["hookEventName"] == "UserPromptSubmit" && upsHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "upsOut=%v", upsOut)
+	hookReq(t, upsHSO["hookEventName"] == "UserPromptSubmit" && upsHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "UserPromptSubmit should return the board delta")
 
 	// PreModelRequest preserves hookEventName=PreModelRequest via parseHookCLI -> handleHookWithFormat and JSON hook_event_name.
 	cliFmt, cliEvt, cliRawEvt, cliVer := parseHookCLI([]string{"--format=codex", "pre-model-request"})
 	hookReq(t, cliFmt == hookFormatCodex && cliEvt == "pre-invocation" && cliRawEvt == "pre-model-request" && !cliVer, "parseHookCLI pre-model-request: (%q,%q,%q,%v)", cliFmt, cliEvt, cliRawEvt, cliVer)
 	pmrCLI := handleHookWithFormat(cliFmt, cliRawEvt, []byte(`{"session_id":"codex-enrolled"}`))
 	pmrCLIHSO, _ := pmrCLI["hookSpecificOutput"].(map[string]any)
-	hookReq(t, pmrCLIHSO["hookEventName"] == "PreModelRequest" && pmrCLIHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "pmrCLI=%v", pmrCLI)
+	hookReq(t, pmrCLIHSO["hookEventName"] == "PreModelRequest" && pmrCLIHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "CLI PreModelRequest should return the board delta")
 
 	pmrJSON := handleHookWithFormat(hookFormatAuto, "", []byte(`{"session_id":"codex-enrolled","hook_event_name":"PreModelRequest"}`))
 	pmrJSONHSO, _ := pmrJSON["hookSpecificOutput"].(map[string]any)
-	hookReq(t, pmrJSONHSO["hookEventName"] == "PreModelRequest" && pmrJSONHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "pmrJSON=%v", pmrJSON)
+	hookReq(t, pmrJSONHSO["hookEventName"] == "PreModelRequest" && pmrJSONHSO["additionalContext"] == "<nectere_board_delta head=4>msg</nectere_board_delta>", "JSON PreModelRequest should return the board delta")
 	hookReq(t, hits.Load() == 4, "expected 4 sidecar hits, got %d", hits.Load())
 
 	// Stop loop guard (`stop_hook_active: true`) and abnormal reason skip sidecar.
@@ -180,7 +183,7 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 	stopPort, stopHits, stopPath := startHookListener(t, `{"decision":"continue","reason":"Finish leased task t5 first"}`)
 	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: stopPort, Token: "tok", PID: os.Getpid()})
 	stopOut := handleHookWithFormat(hookFormatAuto, "stop", []byte(`{"session_id":"codex-enrolled","stop_hook_active":false,"hook_event_name":"Stop"}`))
-	hookReq(t, stopHits.Load() == 1 && stopPath.Load() == "/api/hooks/stop" && stopOut["decision"] == "block" && stopOut["reason"] == "Finish leased task t5 first", "stopOut=%v", stopOut)
+	hookReq(t, stopHits.Load() == 1 && stopPath.Load() == "/api/hooks/stop" && stopOut["decision"] == "block" && stopOut["reason"] == "Finish leased task t5 first", "Codex Stop: calls=%d response_fields=%d, expected one call and a blocking decision", stopHits.Load(), len(stopOut))
 
 	// PostToolUse: unmarked workspace skips, errored tool_response skips, apply_patch on marked workspace hits sidecar and emits additionalContext.
 	ptuPort, ptuHits, ptuPath := startHookListener(t, `{"overwriteResult":"Peer @w2 claimed internal/foo.go"}`)
@@ -209,7 +212,7 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 
 	ptuOut := handleHookWithFormat(hookFormatAuto, "post-tool-use", patchPayload(false))
 	ptuHSO, _ := ptuOut["hookSpecificOutput"].(map[string]any)
-	hookReq(t, ptuHits.Load() == 1 && ptuPath.Load() == "/api/hooks/post-tool-use" && ptuHSO["hookEventName"] == "PostToolUse" && ptuHSO["additionalContext"] == "Peer @w2 claimed internal/foo.go", "ptuOut=%v", ptuOut)
+	hookReq(t, ptuHits.Load() == 1 && ptuPath.Load() == "/api/hooks/post-tool-use" && ptuHSO["hookEventName"] == "PostToolUse" && ptuHSO["additionalContext"] == "Peer @w2 claimed internal/foo.go", "Codex PostToolUse: calls=%d response_fields=%d, expected one call and the fixture advisory", ptuHits.Load(), len(ptuHSO))
 
 	// Raw string tool_input on apply_patch, write_file/edit_file, and shell_command (mutating vs read-only).
 	rawApply := handleHookWithFormat(hookFormatAuto, "post-tool-use", []byte(`{
@@ -219,7 +222,8 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 		"tool_name":"apply_patch",
 		"tool_input":"*** Begin Patch\n*** Add File: pkg/new.go\n+package pkg"
 	}`))
-	hookReq(t, rawApply["hookSpecificOutput"].(map[string]any)["additionalContext"] == "Peer @w2 claimed internal/foo.go", "rawApply=%v", rawApply)
+	rawApplyHSO, _ := rawApply["hookSpecificOutput"].(map[string]any)
+	hookReq(t, rawApplyHSO["additionalContext"] == "Peer @w2 claimed internal/foo.go", "raw apply_patch input should return the fixture advisory")
 
 	for _, tc := range []struct {
 		name    string
@@ -235,9 +239,10 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 		before := ptuHits.Load()
 		got := handleHookWithFormat(hookFormatAuto, "post-tool-use", []byte(tc.payload))
 		if tc.wantHit {
-			hookReq(t, ptuHits.Load() == before+1 && got["hookSpecificOutput"].(map[string]any)["additionalContext"] == "Peer @w2 claimed internal/foo.go", "%s=%v", tc.name, got)
+			hso, _ := got["hookSpecificOutput"].(map[string]any)
+			hookReq(t, ptuHits.Load() == before+1 && hso["additionalContext"] == "Peer @w2 claimed internal/foo.go", "%s: calls=%d response_fields=%d, expected one call and the fixture advisory", tc.name, ptuHits.Load()-before, len(hso))
 		} else {
-			hookReq(t, ptuHits.Load() == before && len(got) == 0, "%s expected fast-path skip, got %v", tc.name, got)
+			hookReq(t, ptuHits.Load() == before && len(got) == 0, "%s: fast-path skip got %d calls and %d response fields", tc.name, ptuHits.Load()-before, len(got))
 		}
 	}
 
@@ -245,6 +250,6 @@ func TestCodexLifecycle_SessionStartUserPromptPostToolStop(t *testing.T) {
 	antigravityPort, antigravityHits, _ := startHookListener(t, `{"decision":"continue","reason":"keep working"}`)
 	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: antigravityPort, Token: "tok", PID: os.Getpid()})
 	jStop := handleHookWithFormat(hookFormatAuto, "stop", []byte(`{"conversationId":"codex-enrolled","terminationReason":"NO_TOOL_CALL"}`))
-	hookReq(t, antigravityHits.Load() == 1 && jStop["decision"] == "continue" && jStop["reason"] == "keep working", "antigravity regression: %v", jStop)
+	hookReq(t, antigravityHits.Load() == 1 && jStop["decision"] == "continue" && jStop["reason"] == "keep working", "Antigravity Stop should preserve the continue response")
 	_ = filepath.Base(lastPath.Load().(string))
 }

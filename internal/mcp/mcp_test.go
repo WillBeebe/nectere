@@ -623,6 +623,18 @@ func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
 	}
 }
 
+func TestModelCatalogDistinguishesUnreportedAndExhaustedQuota(t *testing.T) {
+	t.Parallel()
+	ls := &tkMCPStubLS{models: []lsclient.ModelInfo{
+		{Label: "OpenAI Small", ModelEnum: "gpt-small", SupportedReasoningEfforts: []string{"low", "medium"}},
+		{Label: "OpenAI Large", ModelEnum: "gpt-large", QuotaKnown: true, QuotaPct: 0},
+	}}
+	h := newMCPTestHarnessWithLS(t, ls, false)
+	h.mustText(t, "catalog-reader", "nex_worker_manage", map[string]any{"action": "models"},
+		"Available models:", "(`gpt-small`) — quota unavailable (reasoning efforts: low, medium)",
+		"(`gpt-large`) — quota 0%")
+}
+
 func TestMultiSwarmDispatchRouting(t *testing.T) {
 	t.Parallel()
 	h := newMCPTestHarness(t)

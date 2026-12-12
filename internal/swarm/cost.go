@@ -514,9 +514,8 @@ func canonicalAliasForEnum(enum string) string {
 // NextEscalationTarget returns the next higher model rung on ladder above the
 // member's current model, up to the top rung (default: pro-next).
 func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
-	if IsCodexModelID(nonEmpty(currentEnum, nonEmpty(currentLabel, currentRequested))) &&
-		(len(ladder) == 0 || slices.Equal(ladder, DefaultEscalationLadder)) {
-		return nextCodexOfflineLadderTarget(currentEnum, currentLabel, currentRequested, ladder)
+	if isCodexModelRef(currentEnum, currentLabel, currentRequested) {
+		return "", "", "", "", false
 	}
 	if len(ladder) == 0 {
 		ladder = DefaultEscalationLadder
@@ -1213,6 +1212,9 @@ func staticOrUnmappedBucketID(enum, label, fam string) string {
 
 func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string {
 	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
+	if IsCodexModelID(q) {
+		q = stripCodexEffortSuffix(q)
+	}
 	enum := q
 	if cEnum, _, _, _, ok := CanonicalModelSpec(q); ok {
 		enum = cEnum
@@ -2213,6 +2215,9 @@ type VerticalEscalationRequest struct {
 
 // SelectNextVerticalRung picks the next healthy higher-capability model rung.
 func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if IsCodexModelCatalog(req.Models) || isCodexModelRef(req.CurrentEnum, req.CurrentLabel, req.CurrentRequested) {
+		return selectNextCodexVerticalRung(req)
+	}
 	eval, hasCatalog := buildCascadeEvalContext(req.Models, req.Buckets, req.Congestion, time.Time{}), len(req.Models) > 0
 	curEnum, curLabel, curReq := strings.ToUpper(strings.TrimSpace(req.CurrentEnum)), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
 	if curEnum == "" && curReq != "" {
@@ -2306,10 +2311,6 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			return fb[0], fb[1], fb[2], fb[3], "vertical escalation on custom ladder (degraded fallback) -> " + fb[0], false, true
 		}
 		return "", "", "", "", "", false, false
-	}
-
-	if IsCodexModelCatalog(req.Models) || (!hasCatalog && IsCodexModelID(nonEmpty(curEnum, nonEmpty(curLabel, curReq)))) {
-		return selectNextCodexVerticalRung(req)
 	}
 
 	if UsesVerifierReserve(req.QuotaClass, req.Role) {
@@ -2499,7 +2500,7 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	if curRank <= 1 {
 		return "", "", "", "", "", false
 	}
-	if IsCodexModelCatalog(models) || (len(models) == 0 && IsCodexModelID(nonEmpty(curEnum, nonEmpty(curLabel, req.InitialModel)))) {
+	if IsCodexModelCatalog(models) || isCodexModelRef(curEnum, curLabel, req.InitialModel) {
 		return selectNextCodexAnnealRung(req, models)
 	}
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})

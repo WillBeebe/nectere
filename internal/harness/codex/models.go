@@ -9,99 +9,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/codexmodel"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
 const defaultModelsCacheTTL = 60 * time.Second
 
-var validEfforts = map[string]string{
-	"none":    "none",
-	"minimal": "minimal",
-	"low":     "low",
-	"medium":  "medium",
-	"med":     "medium",
-	"high":    "high",
-	"xhigh":   "xhigh",
-}
-
-// staticCodexCatalog returns the fallback OpenAI Codex model catalog used when
-// `model/list` is unavailable or returns an empty catalog.
-func staticCodexCatalog() []lsclient.ModelInfo {
-	return []lsclient.ModelInfo{
-		{
-			ModelEnum:  "gpt-5.3-codex",
-			Label:      "GPT-5.3 Codex",
-			IsDefault:  true,
-			AliasHints: []string{"codex", "codex-default", "low", "medium", "high", "xhigh"},
-		},
-		{
-			ModelEnum:  "gpt-5.4",
-			Label:      "GPT-5.4",
-			AliasHints: []string{"critical", "none", "minimal", "low", "medium", "high", "xhigh"},
-		},
-		{
-			ModelEnum:  "gpt-5.2-codex",
-			Label:      "GPT-5.2 Codex",
-			AliasHints: []string{"low", "medium", "high", "xhigh"},
-		},
-		{
-			ModelEnum:  "gpt-5.1-codex-mini",
-			Label:      "GPT-5.1 Codex Mini",
-			AliasHints: []string{"trivial", "codex-mini", "mini", "low", "medium", "high"},
-		},
-		{
-			ModelEnum:  "o3",
-			Label:      "o3",
-			AliasHints: []string{"low", "medium", "high"},
-		},
-		{
-			ModelEnum:  "o4-mini",
-			Label:      "o4-mini",
-			AliasHints: []string{"low", "medium", "high"},
-		},
-	}
-}
-
-// ParseModelAndEffort parses a model specification that may carry an explicit
-// reasoning effort suffix (e.g. "gpt-5.3-codex:high", "GPT-5.3 Codex (xhigh)",
-// or "gpt-5.3-codex@medium").
+// ParseModelAndEffort also accepts legacy hyphenated aliases such as codex-low.
+// Restrict that spelling to the original suffixes because '-' is part of model IDs.
 func ParseModelAndEffort(raw string) (model, effort string) {
-	q := strings.TrimSpace(raw)
-	if q == "" {
-		return "", ""
+	model, effort = codexmodel.SplitEffort(raw)
+	if effort != "" || strings.HasPrefix(strings.ToLower(model), "auto:") {
+		return model, effort
 	}
-	if strings.HasPrefix(strings.ToLower(q), "auto:") {
-		return q, ""
-	}
-	if idx := strings.LastIndex(q, ":"); idx > 0 {
-		if eff, ok := normalizeEffort(q[idx+1:]); ok {
-			return strings.TrimSpace(q[:idx]), eff
+	if i := strings.LastIndexByte(model, '-'); i > 0 {
+		switch suffix := strings.ToLower(model[i+1:]); suffix {
+		case "none", "minimal", "low", "medium", "high", "xhigh":
+			return model[:i], suffix
+		case "med":
+			return model[:i], "medium"
 		}
 	}
-	if idx := strings.LastIndex(q, "@"); idx > 0 {
-		if eff, ok := normalizeEffort(q[idx+1:]); ok {
-			return strings.TrimSpace(q[:idx]), eff
-		}
-	}
-	if open := strings.LastIndex(q, "("); open > 0 && strings.HasSuffix(q, ")") {
-		inside := q[open+1 : len(q)-1]
-		if eff, ok := normalizeEffort(inside); ok {
-			return strings.TrimSpace(q[:open]), eff
-		}
-	}
-	low := strings.ToLower(q)
-	for suffix, eff := range validEfforts {
-		dashSuffix := "-" + suffix
-		if strings.HasSuffix(low, dashSuffix) && len(q) > len(dashSuffix) {
-			return strings.TrimSpace(q[:len(q)-len(dashSuffix)]), eff
-		}
-	}
-	return q, ""
-}
-
-func normalizeEffort(raw string) (string, bool) {
-	eff, ok := validEfforts[strings.ToLower(strings.TrimSpace(raw))]
-	return eff, ok
+	return model, ""
 }
 
 func formatModelWithEffort(modelID, effort string) string {
@@ -137,8 +66,7 @@ func (d *Driver) CachedModelStatus() (count int, connected bool) {
 	return len(d.cachedModels), true
 }
 
-// GetModels queries `model/list` with a 60s TTL cache and singleflight deduplication,
-// falling back to staticCodexCatalog if `model/list` is unimplemented or empty.
+// GetModels shares one catalog refresh across concurrent requests.
 func (d *Driver) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
 	rpc, err := d.liveRPC()
 	if err != nil {
@@ -149,15 +77,10 @@ func (d *Driver) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
 	}
 
 	d.modelsMu.Lock()
-	if d.modelsSeeded && !d.modelsStale && !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < d.modelsTTL {
-		out := slices.Clone(d.cachedModels)
-		d.modelsMu.Unlock()
-		return out, nil
-	}
+	epoch := d.modelsEpoch
 	d.modelsMu.Unlock()
-
-	res, err := d.modelsFlight.Do(ctx, "models", func(fctx context.Context) ([]lsclient.ModelInfo, error) {
-		return d.fetchModels(fctx, rpc)
+	res, err := d.modelsFlight.Do(ctx, fmt.Sprint(epoch), func(fctx context.Context) ([]lsclient.ModelInfo, error) {
+		return d.fetchModels(fctx, rpc, epoch)
 	})
 	if err != nil {
 		return nil, err
@@ -165,38 +88,67 @@ func (d *Driver) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
 	return slices.Clone(res), nil
 }
 
-func (d *Driver) fetchModels(ctx context.Context, rpc *rpcClient) ([]lsclient.ModelInfo, error) {
+func (d *Driver) fetchModels(ctx context.Context, rpc *rpcClient, epoch uint64) ([]lsclient.ModelInfo, error) {
 	d.modelsMu.Lock()
-	startEpoch := d.modelsEpoch
+	if d.modelsSeeded && !d.modelsStale && time.Since(d.modelsFetched) < d.modelsTTL {
+		models := d.cachedModels
+		d.modelsMu.Unlock()
+		return models, nil
+	}
+	refresh := d.modelsSeeded && d.catalogProcess != nil
 	d.modelsMu.Unlock()
 
-	var raw struct {
-		Data   []json.RawMessage `json:"data"`
-		Models []json.RawMessage `json:"models"`
-	}
-	err := rpc.Call(ctx, "model/list", map[string]any{"limit": 100}, &raw)
-	if err != nil {
-		if d.handleRPCError("model/list", err) {
-			d.InvalidateModelsCache()
+	// A long-lived app-server can keep its original model list even after
+	// Codex receives an updated catalog. Use a fresh session for discovery
+	// only, keeping all thread and turn RPCs on the original connection.
+	if refresh {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		transport, err := StartSubprocessTransport(ctx, *d.catalogProcess)
+		if err != nil {
+			return nil, fmt.Errorf("start Codex catalog refresh: %w", err)
+		}
+		rpc = newRPCClient(transport, nil, nil, nil)
+		defer rpc.Close()
+		if err := rpc.Initialize(ctx); err != nil {
 			return nil, err
 		}
-		if !isMethodNotFoundErr(err) {
-			return nil, err
-		}
-		// Method not implemented: fall through to static catalog.
 	}
 
-	entries := raw.Data
-	if len(entries) == 0 {
-		entries = raw.Models
+	var models []lsclient.ModelInfo
+	params := map[string]any{"limit": 100}
+	seen := make(map[string]bool)
+	for {
+		var page struct {
+			Data       []json.RawMessage `json:"data"`
+			Models     []json.RawMessage `json:"models"`
+			NextCursor string            `json:"nextCursor"`
+		}
+		if err := rpc.Call(ctx, "model/list", params, &page); err != nil {
+			d.handleRPCError("model/list", err)
+			return nil, fmt.Errorf("Codex model/list: %w", err)
+		}
+		entries := page.Data
+		if entries == nil {
+			entries = page.Models
+		}
+		models = append(models, parseModelEntries(entries)...)
+		if page.NextCursor == "" {
+			break
+		}
+		if seen[page.NextCursor] {
+			return nil, errors.New("Codex model/list returned a repeated cursor")
+		}
+		seen[page.NextCursor] = true
+		params["cursor"] = page.NextCursor
 	}
-	models := parseModelEntries(entries)
 	if len(models) == 0 {
-		models = staticCodexCatalog()
+		return nil, errors.New("Codex model/list returned no models")
 	}
 
 	d.modelsMu.Lock()
-	if d.modelsEpoch == startEpoch {
+	if d.modelsEpoch == epoch && !d.closed.Load() {
 		d.cachedModels = slices.Clone(models)
 		d.modelsFetched = time.Now()
 		d.modelsSeeded = true
@@ -231,46 +183,52 @@ func parseModelEntries(raw []json.RawMessage) []lsclient.ModelInfo {
 		if json.Unmarshal(entry, &m) != nil {
 			continue
 		}
-		id := firstNonEmpty(m.ID, m.Model, m.Name)
+		id := firstNonEmpty(m.Model, m.ID, m.Name)
 		if id == "" {
 			continue
 		}
 		label := firstNonEmpty(m.DisplayName, m.DisplayNameSnake, m.Name, id)
 		var hints []string
 		hints = append(hints, m.AliasHints...)
+		if m.ID != "" && m.ID != id {
+			hints = append(hints, m.ID)
+		}
+		var efforts []string
 		effortsRaw := m.SupportedReasoningEfforts
 		if len(effortsRaw) == 0 {
 			effortsRaw = m.SupportedEffortsSnake
 		}
 		for _, er := range effortsRaw {
+			var effort string
 			switch v := er.(type) {
 			case string:
-				if eff, ok := normalizeEffort(v); ok && !slices.Contains(hints, eff) {
-					hints = append(hints, eff)
-				}
+				effort = strings.TrimSpace(v)
 			case map[string]any:
-				cand := firstNonEmpty(strVal(v["reasoningEffort"]), strVal(v["reasoning_effort"]), strVal(v["effort"]))
-				if eff, ok := normalizeEffort(cand); ok && !slices.Contains(hints, eff) {
-					hints = append(hints, eff)
-				}
+				effort = firstNonEmpty(strVal(v["reasoningEffort"]), strVal(v["reasoning_effort"]), strVal(v["effort"]))
+			}
+			if effort != "" && !slices.Contains(efforts, effort) {
+				efforts = append(efforts, effort)
 			}
 		}
-		if defEff, ok := normalizeEffort(firstNonEmpty(m.DefaultReasoningEffort, m.DefaultReasoningSnake)); ok && !slices.Contains(hints, defEff) {
-			hints = append(hints, defEff)
+		defaultEffort := firstNonEmpty(m.DefaultReasoningEffort, m.DefaultReasoningSnake)
+		if defaultEffort != "" && !slices.Contains(efforts, defaultEffort) {
+			efforts = append(efforts, defaultEffort)
 		}
 		out = append(out, lsclient.ModelInfo{
-			ModelEnum:  id,
-			Label:      label,
-			Disabled:   m.Hidden || m.Disabled,
-			IsDefault:  m.IsDefault || m.IsDefaultSnake,
-			AliasHints: hints,
+			ModelEnum:                 id,
+			Label:                     label,
+			Disabled:                  m.Hidden || m.Disabled,
+			IsDefault:                 m.IsDefault || m.IsDefaultSnake,
+			AliasHints:                hints,
+			SupportedReasoningEfforts: efforts,
+			DefaultReasoningEffort:    defaultEffort,
 		})
 	}
 	return out
 }
 
 // ResolveModel resolves a Codex model ID, label, alias, cost tier ("auto:standard"),
-// or effort-suffixed specification ("gpt-5.3-codex:high", "GPT-5.3 Codex (xhigh)").
+// or effort-suffixed specification using the current catalog.
 func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.ResolvedModel, error) {
 	if d == nil {
 		return lsclient.ResolvedModel{}, ErrOffline
@@ -283,16 +241,19 @@ func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.Resol
 		return lsclient.ResolvedModel{}, nil
 	}
 
-	var models []lsclient.ModelInfo
-	if d.rpc != nil {
-		var err error
-		models, err = d.GetModels(ctx)
-		if err != nil && errors.Is(err, context.Canceled) {
-			return lsclient.ResolvedModel{}, err
+	if d.rpc == nil {
+		// An explicit ID can still be formatted offline. Choosing a model for
+		// an alias or tier requires a catalog from the current account.
+		base, effort := ParseModelAndEffort(q)
+		id := strings.ToLower(base)
+		if strings.HasPrefix(id, "gpt-") || strings.HasPrefix(id, "o1") || strings.HasPrefix(id, "o3") || strings.HasPrefix(id, "o4") {
+			return lsclient.ResolvedModel{Enum: formatModelWithEffort(base, effort), Label: q, Warning: "Codex catalog offline"}, nil
 		}
+		return lsclient.ResolvedModel{}, ErrOffline
 	}
-	if len(models) == 0 {
-		models = staticCodexCatalog()
+	models, err := d.GetModels(ctx)
+	if err != nil {
+		return lsclient.ResolvedModel{}, err
 	}
 
 	return resolveCodexModelFromCatalog(q, models)
@@ -300,27 +261,27 @@ func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.Resol
 
 func resolveCodexModelFromCatalog(query string, models []lsclient.ModelInfo) (lsclient.ResolvedModel, error) {
 	low := strings.ToLower(strings.TrimSpace(query))
-	if autoRes, ok := resolveCodexAutoTier(low, models); ok {
-		return autoRes, nil
+	if low == "auto" || strings.HasPrefix(low, "auto:") {
+		return resolveCodexAutoTier(low, models)
 	}
 
 	baseQuery, effort := ParseModelAndEffort(query)
 	baseLow := strings.ToLower(strings.TrimSpace(baseQuery))
 
-	pick := func(m lsclient.ModelInfo, warn string) lsclient.ResolvedModel {
+	pick := func(m lsclient.ModelInfo) (lsclient.ResolvedModel, error) {
+		if len(m.SupportedReasoningEfforts) > 0 && !codexmodel.SupportsEffort(m, effort) {
+			return lsclient.ResolvedModel{}, fmt.Errorf("model %q does not support effort %q", m.ModelEnum, effort)
+		}
+		var warn string
 		if m.Disabled {
-			if warn == "" {
-				warn = fmt.Sprintf("model %q (%s) is currently disabled in catalog", m.Label, m.ModelEnum)
-			} else {
-				warn += fmt.Sprintf("; model %q is disabled", m.Label)
-			}
+			warn = fmt.Sprintf("model %q (%s) is currently disabled in catalog", m.Label, m.ModelEnum)
 		}
 		enumOut := formatModelWithEffort(m.ModelEnum, effort)
 		labelOut := m.Label
 		if effort != "" {
 			labelOut = fmt.Sprintf("%s (%s)", m.Label, effort)
 		}
-		return lsclient.ResolvedModel{Enum: enumOut, Label: labelOut, Warning: warn}
+		return lsclient.ResolvedModel{Enum: enumOut, Label: labelOut, Warning: warn}, nil
 	}
 
 	// 1. Exact ID or Label match (with or without parsed effort).
@@ -330,40 +291,50 @@ func resolveCodexModelFromCatalog(query string, models []lsclient.ModelInfo) (ls
 				if cand == query {
 					effort = ""
 				}
-				return pick(m, ""), nil
+				return pick(m)
 			}
 		}
 	}
 
-	// 2. Common alias shortcuts ("codex" -> default codex model, "codex-mini" -> mini).
+	// 2. Resolve generic aliases from the enabled catalog.
 	switch baseLow {
 	case "codex", "default", "openai-codex":
-		if m, ok := findCatalogModel(models, "gpt-5.3-codex", "codex"); ok {
-			return pick(m, ""), nil
+		for _, m := range models {
+			if m.IsDefault && !m.Disabled {
+				return pick(m)
+			}
+		}
+		if m, ok := selectCodexModel("standard", models); ok {
+			return pick(m)
 		}
 	case "codex-mini", "mini":
-		if m, ok := findCatalogModel(models, "gpt-5.1-codex-mini", "mini"); ok {
-			return pick(m, ""), nil
+		if m, ok := selectCodexModel("trivial", models); ok {
+			return pick(m)
 		}
 	}
 
-	// 3. AliasHints or token substring match.
+	// 3. Resolve versionless family names independently of catalog order.
+	if model, ok := codexmodel.LatestFamily(models, baseLow); ok {
+		return pick(model)
+	}
+
+	// 4. AliasHints or token substring match.
 	tokens := strings.Fields(strings.NewReplacer("(", " ", ")", " ", "-", " ", "_", " ").Replace(baseLow))
 	for _, m := range models {
 		for _, hint := range m.AliasHints {
 			if strings.EqualFold(hint, baseQuery) {
-				return pick(m, ""), nil
+				return pick(m)
 			}
 		}
 		if !m.Disabled && len(tokens) > 0 {
 			norm := strings.ToLower(strings.NewReplacer("(", " ", ")", " ", "-", " ", "_", " ").Replace(m.Label + " " + m.ModelEnum))
 			if !slices.ContainsFunc(tokens, func(tok string) bool { return !strings.Contains(norm, tok) }) {
-				return pick(m, ""), nil
+				return pick(m)
 			}
 		}
 	}
 
-	// 4. Pass through well-formed OpenAI/Codex model prefixes.
+	// 5. Pass through well-formed OpenAI/Codex model prefixes.
 	if strings.HasPrefix(baseLow, "gpt-") || strings.HasPrefix(baseLow, "o1") ||
 		strings.HasPrefix(baseLow, "o3") || strings.HasPrefix(baseLow, "o4") ||
 		strings.Contains(baseLow, "codex") {
@@ -377,60 +348,40 @@ func resolveCodexModelFromCatalog(query string, models []lsclient.ModelInfo) (ls
 	return lsclient.ResolvedModel{}, fmt.Errorf("unknown Codex model %q", query)
 }
 
-func resolveCodexAutoTier(low string, models []lsclient.ModelInfo) (lsclient.ResolvedModel, bool) {
-	var targetID, effort string
-	switch low {
-	case "auto:critical":
-		targetID, effort = "gpt-5.4", "xhigh"
-	case "auto:complex":
-		targetID, effort = "gpt-5.3-codex", "high"
-	case "auto", "auto:standard":
-		targetID, effort = "gpt-5.3-codex", "medium"
-	case "auto:trivial":
-		targetID, effort = "gpt-5.1-codex-mini", "low"
+func resolveCodexAutoTier(query string, models []lsclient.ModelInfo) (lsclient.ResolvedModel, error) {
+	tier := strings.TrimPrefix(query, "auto:")
+	switch tier {
+	case "auto":
+		tier = "standard"
+	case "trivial", "standard", "complex", "critical":
 	default:
-		return lsclient.ResolvedModel{}, false
+		return lsclient.ResolvedModel{}, fmt.Errorf("unknown Codex model tier %q", query)
 	}
-	if m, ok := findCatalogModel(models, targetID, ""); ok {
-		return lsclient.ResolvedModel{
-			Enum:  formatModelWithEffort(m.ModelEnum, effort),
-			Label: fmt.Sprintf("%s (%s)", m.Label, effort),
-		}, true
+	best, ok := selectCodexModel(tier, models)
+	if !ok {
+		return lsclient.ResolvedModel{}, fmt.Errorf("no eligible Codex model for %s", query)
 	}
-	if len(models) > 0 {
-		for _, m := range models {
-			if m.IsDefault && !m.Disabled {
-				return lsclient.ResolvedModel{
-					Enum:  formatModelWithEffort(m.ModelEnum, effort),
-					Label: fmt.Sprintf("%s (%s)", m.Label, effort),
-				}, true
-			}
-		}
+	effort := codexmodel.TierEffort(tier, best)
+	label := best.Label
+	if effort != "" {
+		label += " (" + effort + ")"
 	}
-	return lsclient.ResolvedModel{Enum: formatModelWithEffort(targetID, effort), Label: targetID}, true
+	return lsclient.ResolvedModel{Enum: formatModelWithEffort(best.ModelEnum, effort), Label: label}, nil
 }
 
-func findCatalogModel(models []lsclient.ModelInfo, exactID, fallbackSubstr string) (lsclient.ModelInfo, bool) {
-	for _, m := range models {
-		if !m.Disabled && strings.EqualFold(m.ModelEnum, exactID) {
-			return m, true
-		}
-	}
-	if fallbackSubstr != "" {
+func selectCodexModel(tier string, models []lsclient.ModelInfo) (lsclient.ModelInfo, bool) {
+	for _, rank := range codexmodel.RankOrder(tier) {
+		var best lsclient.ModelInfo
 		for _, m := range models {
-			if !m.Disabled && strings.Contains(strings.ToLower(m.ModelEnum), fallbackSubstr) {
-				return m, true
+			if m.Disabled || (m.QuotaKnown && m.QuotaPct <= 0) || codexmodel.Rank(m.ModelEnum, m.Label) != rank {
+				continue
+			}
+			if best.ModelEnum == "" || codexmodel.Compare(m, best) > 0 {
+				best = m
 			}
 		}
-	}
-	for _, m := range models {
-		if !m.Disabled && m.IsDefault {
-			return m, true
-		}
-	}
-	for _, m := range models {
-		if !m.Disabled {
-			return m, true
+		if best.ModelEnum != "" {
+			return best, true
 		}
 	}
 	return lsclient.ModelInfo{}, false
