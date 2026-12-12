@@ -52,8 +52,9 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	_, allowedWS := f.workspacePeers[ev.From]
 	existing := f.circuits[ev.From]
 	bulkCandidate := f.canAcceptInboundBulkLaneLocked(existing, ev.Call)
+	pendingLaneCandidate := !bulkCandidate && f.canAcceptInboundPendingLaneLocked(existing, ev.Call)
 	bulkOnly := !allowedParent && !allowedWorker && !allowedWS
-	if bulkOnly && !bulkCandidate {
+	if bulkOnly && !bulkCandidate && !pendingLaneCandidate {
 		f.mu.Unlock()
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		log.Printf("[comlinkbridge/federation] rejected inbound ring on call %s from non-allowlisted peer %.16s", ev.Call, ev.From)
@@ -73,7 +74,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 			}
 			return true
 		}
-	} else if f.shouldKeepOutboundOnGlareLocked(existing, ev.From, ev.Call) {
+	} else if !pendingLaneCandidate && f.shouldKeepOutboundOnGlareLocked(existing, ev.From, ev.Call) {
 		// Deterministic glare tie-breaking on simultaneous symmetric dials:
 		// selfNumber < peerNumber keeps outbound and drops the duplicate inbound ring.
 		existingCallID := existing.callID
@@ -101,6 +102,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 
 	var replacedCallID string
 	var replacedBulkCallID string
+	var replacedDataCalls []string
 	var notifyWSOffline func(string)
 	var oldDialDone chan struct{}
 
@@ -135,6 +137,18 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 		if replacedBulkCallID != "" {
 			_ = client.Hangup(ctx, replacedBulkCallID)
 		}
+		return true
+	}
+	// Secondary striped data lane candidate: park in pendingInboundLanes until OpLaneBind
+	// confirms it (never disrupting the online primary control circuit or c.bulkCallID).
+	if f.canAcceptInboundPendingLaneLocked(c, ev.Call) {
+		if c.pendingInboundLanes == nil {
+			c.pendingInboundLanes = make(map[string]time.Time)
+		}
+		c.pendingInboundLanes[ev.Call] = now
+		f.callToPeer[ev.Call] = ev.From
+		c.lastActivity = now
+		f.mu.Unlock()
 		return true
 	}
 	// If the peer was only authorized as a bulk lane for an existing outbound circuit that
@@ -176,6 +190,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 			c.bulkInbound = false
 			c.bulkConfirmed = false
 		}
+		replacedDataCalls = f.clearAllDataLanesLocked(c)
 		if c.callID != ev.Call {
 			c.peerPub = nil
 			c.peerPubID = ""
@@ -226,6 +241,11 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	if replacedBulkCallID != "" {
 		_ = client.Hangup(ctx, replacedBulkCallID)
 	}
+	for _, dc := range replacedDataCalls {
+		if dc != "" && dc != ev.Call {
+			_ = client.Hangup(ctx, dc)
+		}
+	}
 	f.persistSnapshot(snap, seq)
 	if len(helloRaw) > 0 {
 		_ = client.SayFrame(ctx, ev.Call, string(helloRaw))
@@ -241,12 +261,22 @@ func (f *PeerSessions) handleAnswer(ctx context.Context, ev Event) bool {
 	if ok {
 		c = f.circuits[peerNum]
 	} else if ev.From != "" {
-		// Handle race where an early "answer" arrives for an in-flight DualLane bulk dial
-		// before EnsureDualLaneBulkCall finishes binding c.bulkCallID.
-		if cand := f.circuits[ev.From]; cand != nil && cand.bulkDialing &&
+		// Handle race where an early "answer" arrives for an in-flight DualLane bulk or striped data dial
+		// before Dial() finishes binding c.bulkCallID / c.dataLaneByCall.
+		if cand := f.circuits[ev.From]; cand != nil && (cand.bulkDialing || cand.dataDialing) &&
 			cand.state == CircuitOnline && cand.callID != "" && cand.callID != ev.Call {
-			cand.earlyBulkAnswerCallID = ev.Call
-			closeBulkAnswerChLocked(cand)
+			if cand.dataDialing {
+				if cand.earlyDataAnswers == nil {
+					cand.earlyDataAnswers = make(map[string]bool)
+				}
+				cand.earlyDataAnswers[ev.Call] = true
+			}
+			if cand.bulkDialing {
+				if cand.earlyBulkAnswerCallID == "" {
+					cand.earlyBulkAnswerCallID = ev.Call
+				}
+				closeBulkAnswerChLocked(cand)
+			}
 			f.mu.Unlock()
 			return true
 		}
@@ -277,6 +307,15 @@ func (f *PeerSessions) handleAnswer(ctx context.Context, ev Event) bool {
 		closeBulkAnswerChLocked(c)
 		f.mu.Unlock()
 		return true
+	}
+	// Secondary striped data lane answer must NOT reset primary circuit handshake state.
+	if c.dataLaneByCall != nil {
+		if lane := c.dataLaneByCall[ev.Call]; lane != nil {
+			lane.answered = true
+			closeDataLaneAnswerChLocked(lane)
+			f.mu.Unlock()
+			return true
+		}
 	}
 	// If an early peer host_hello already started or finished handshake for THIS exact callID,
 	// do NOT overwrite c.helloNonce (which would invalidate an in-flight peer echo).
@@ -349,6 +388,8 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	}
 	isBulkLane := c.bulkCallID != "" && ev.Call == c.bulkCallID
 	bulkConfirmed := c.bulkConfirmed
+	isPendingLane := c.pendingInboundLanes != nil && !c.pendingInboundLanes[ev.Call].IsZero()
+	isDataLane := c.dataLaneByCall != nil && c.dataLaneByCall[ev.Call] != nil
 	f.mu.Unlock()
 
 	// Strict peer authentication: ignore any spoofed sender.
@@ -373,6 +414,15 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	// verified OpHostHello on an unconfirmed inbound bulk call, which indicates a
 	// silent-drop primary reconnect from an allowlisted peer).
 	if isBulkLane && op.NectereOp != OpArtifactChunk && op.NectereOp != OpArtifactAck {
+		if op.NectereOp == OpLaneBind && !bulkConfirmed && strings.EqualFold(strings.TrimSpace(op.LaneKind), "data") {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil {
+				f.promoteDataLaneFromOpLocked(cur, peerNum, ev.Call)
+				f.publishPeerDirSnapshotLocked()
+			}
+			f.mu.Unlock()
+			return true
+		}
 		if op.NectereOp == OpHostHello && !bulkConfirmed {
 			f.tryPromoteUnconfirmedBulkToPrimary(ctx, peerNum, ev.Call, ev.From, op)
 			return true
@@ -380,6 +430,49 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
 		log.Printf("[comlinkbridge/federation] ignored non-bulk op %q on DualLane bulk call %s from %.16s", op.NectereOp, ev.Call, peerNum)
 		return true
+	}
+	if isPendingLane {
+		if op.NectereOp == OpLaneBind && strings.EqualFold(strings.TrimSpace(op.LaneKind), "data") {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil {
+				f.promoteDataLaneFromOpLocked(cur, peerNum, ev.Call)
+				f.publishPeerDirSnapshotLocked()
+			}
+			f.mu.Unlock()
+			return true
+		}
+		if op.NectereOp == OpArtifactChunk || op.NectereOp == OpArtifactAck {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil {
+				f.promotePendingLaneToBulkLocked(cur, peerNum, ev.Call)
+				isBulkLane = true
+				f.publishPeerDirSnapshotLocked()
+			}
+			f.mu.Unlock()
+		} else {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+			log.Printf("[comlinkbridge/federation] ignored unbound op %q on pending secondary call %s from %.16s", op.NectereOp, ev.Call, peerNum)
+			return true
+		}
+	}
+	if isDataLane {
+		if op.NectereOp == OpLaneBind {
+			f.mu.Lock()
+			if cur := f.circuits[peerNum]; cur != nil && cur.dataLaneByCall != nil {
+				if lane := cur.dataLaneByCall[ev.Call]; lane != nil {
+					lane.answered = true
+					lane.confirmed = true
+					f.publishPeerDirSnapshotLocked()
+				}
+			}
+			f.mu.Unlock()
+			return true
+		}
+		if !isDataLaneOp(op.NectereOp) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+			log.Printf("[comlinkbridge/federation] ignored control op %q on striped data lane %s from %.16s", op.NectereOp, ev.Call, peerNum)
+			return true
+		}
 	}
 
 	f.mu.lockInternal()
@@ -419,7 +512,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleWitnessReview(ctx, peerNum, ev.Call, op)
 	case OpAccordVoteSubmit:
 		f.handleAccordVoteSubmit(ctx, peerNum, ev.Call, op)
-	case OpTaskDispatch, OpReviewRequest, OpTaskCancel, OpChildSwarmDispatch, OpChildSwarmPrune,
+	case OpTaskDispatch, OpTaskDispatchBatch, OpReviewRequest, OpTaskCancel, OpChildSwarmDispatch, OpChildSwarmPrune,
 		OpAccordVoteRequest, OpBoardDelta:
 		f.handleInboundParentOp(ctx, peerNum, ev.Call, op)
 	case OpBlackboardPromote:
@@ -574,6 +667,9 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	// Challenge completes once peer signs OUR fresh c.helloNonce!
 	if op.EchoNonce != "" && op.EchoNonce == c.helloNonce {
 		becameOnline := !c.helloVerified || c.state != CircuitOnline
+		if becameOnline {
+			f.invalidateSyncedCommitsForPeer(peerNum)
+		}
 		pubCopy := *op.DaemonPub
 		c.peerPub = &pubCopy
 		c.peerPubID = pubID
@@ -737,6 +833,7 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 	c.callID = callID
 	c.inbound = true
 	resetHandshakeStateLocked(c)
+	f.invalidateSyncedCommitsForPeer(peerNum)
 	c.answered = true
 	c.state = CircuitHandshaking
 	f.callToPeer[callID] = peerNum
@@ -1016,6 +1113,11 @@ func (f *PeerSessions) handleArtifactAck(ctx context.Context, peerNum, callID st
 	if op.Ack == nil || op.Ack.TransferID == "" {
 		return
 	}
+	f.mu.Lock()
+	if cur := f.circuits[peerNum]; cur != nil {
+		cur.seenArtifactAck.Store(true)
+	}
+	f.mu.Unlock()
 	if op.Ack.Complete {
 		if sum, ok := f.outboundTransfers.Complete(op.Ack.TransferID, peerNum); ok {
 			observeChunkTransferTelemetry("outbound", sum.kind, sum.duration, sum.totalBytes, sum.chunkCount, sum.retransmitCount, sum.resumed, true)
@@ -1442,6 +1544,14 @@ func (f *PeerSessions) handleInboundParentOp(ctx context.Context, peerNum, callI
 	f.mu.Unlock()
 
 	switch op.NectereOp {
+	case OpTaskDispatchBatch:
+		for _, subOp := range op.BatchOps {
+			subOp.NectereOp = OpTaskDispatch
+			if subOp.ProtoVersion == 0 {
+				subOp.ProtoVersion = op.ProtoVersion
+			}
+			f.handleInboundParentOp(ctx, peerNum, callID, subOp)
+		}
 	case OpTaskDispatch:
 		if hooks.OnTaskDispatch != nil {
 			if err := hooks.OnTaskDispatch(ctx, meta, op); err != nil {
@@ -1660,6 +1770,13 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 		f.mu.Unlock()
 		return true
 	}
+	// If only a striped data lane or pending secondary lane dropped, keep primary circuit online.
+	if f.removeDataLaneLocked(c, ev.Call) {
+		f.publishPeerDirSnapshotLocked()
+		f.mu.Unlock()
+		return true
+	}
+	_ = f.clearAllDataLanesLocked(c)
 	if c.bulkCallID != "" {
 		delete(f.callToPeer, c.bulkCallID)
 		c.bulkCallID = ""
@@ -1674,6 +1791,7 @@ func (f *PeerSessions) handleCircuitDrop(ev Event) bool {
 	}
 	c.callID = ""
 	resetHandshakeStateLocked(c)
+	f.invalidateSyncedCommitsForPeer(peerNum)
 
 	isWSPeer := f.isWorkspacePeerLocked(peerNum)
 	var onWSOffline func(string)

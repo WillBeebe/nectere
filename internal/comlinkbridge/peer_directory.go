@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -482,6 +481,7 @@ type peerDirCircuitEntry struct {
 	dualLanePeer        bool
 	dualLaneActive      bool
 	bulkCallID          string
+	dataLaneCount       int
 	streamCount         int
 	queuedCount         int
 	allowedParent       bool
@@ -636,6 +636,11 @@ func (f *PeerSessions) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySn
 			ent.dualLanePeer = c.peerDualLane
 			ent.dualLaneActive = c.bulkCallID != "" && c.state == CircuitOnline
 			ent.bulkCallID = c.bulkCallID
+			for _, dl := range c.dataLanes {
+				if dl != nil && dl.answered && dl.confirmed {
+					ent.dataLaneCount++
+				}
+			}
 			ent.streamCount = len(c.streams)
 			ent.queuedCount = len(c.queuedOutbound)
 			ent.allowedOutbound = f.isPeerAllowedForOutboundLocked(peerNum, c)
@@ -846,11 +851,64 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 	}
 
 	usePreScored := minFree == 0 && targetFamily == "" && targetBucket == "" && prefRole == "" && !req.RequireGitRef
-	out := make([]swarm.FederationPeerInfo, 0, len(snap.entries))
+	var scoreProfile TaskProfile
+	var scoreCfg scoreHostConfig
+	if !usePreScored {
+		scoreProfile = TaskProfile{
+			PlacementPolicy: PlacementPolicyMeshOnly,
+			PreferredRole:   prefRole,
+			ModelFamily:     targetFamily,
+			ModelBucket:     targetBucket,
+			RequireGitRef:   req.RequireGitRef,
+			MinFreeSlots:    minFree,
+			MaxStaleness:    maxStale,
+			Now:             now,
+		}
+		scoreCfg = prepareScoreHostConfig(&scoreProfile)
+	}
+
+	initCap := len(snap.entries)
+	if limit < initCap {
+		initCap = limit
+	}
+	out := make([]swarm.FederationPeerInfo, 0, initCap)
 	for i := range snap.entries {
 		ent := &snap.entries[i]
 		if !req.IncludeOffline && !ent.hasCircuit && !ent.hasProfile {
 			continue
+		}
+
+		// Filter BEFORE populating/cloning any struct fields or scoring.
+		online := ent.online
+		if !ent.hasCircuit && ent.hasProfile {
+			online = ent.profile.Online
+		}
+		if req.RequireOnline && !online {
+			continue
+		}
+		if !req.IncludeOffline && !online && ent.hasCircuit && ent.state == CircuitClosed {
+			continue
+		}
+		if !req.IncludeOffline && !ent.hasCircuit && !online {
+			continue
+		}
+		if req.RequireVerifiedProfile && (!ent.hasProfile || !ent.profile.Verified) {
+			continue
+		}
+
+		var capInfo HostCapacity
+		if ent.hasCircuit {
+			if req.RequireGitRef && !ent.baseCapacity.SupportsGitRefRemote {
+				continue
+			}
+			capInfo = effectiveCapacityForEntry(ent, now)
+			if minFree > 0 && capInfo.FreeSlots < minFree {
+				continue
+			}
+		} else {
+			if req.RequireGitRef || minFree > 0 {
+				continue
+			}
 		}
 
 		info := swarm.FederationPeerInfo{
@@ -860,9 +918,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			WorkspacePeer: ent.workspacePeer,
 			DualLaneLocal: snap.dualLane,
 		}
-		var capInfo HostCapacity
 		if ent.hasCircuit {
-			capInfo = effectiveCapacityForEntry(ent, now)
 			info.PeerPubID = ent.peerPubID
 			info.State = string(ent.state)
 			info.Online = ent.online
@@ -873,6 +929,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.DualLanePeer = ent.dualLanePeer
 			info.DualLaneActive = ent.dualLaneActive
 			info.BulkCallID = ent.bulkCallID
+			info.DataLaneCount = ent.dataLaneCount
 			info.StreamCount = ent.streamCount
 			info.QueuedCount = ent.queuedCount
 			info.MaxLocalWorkers = capInfo.MaxLocalWorkers
@@ -880,9 +937,11 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.ActiveSwarms = capInfo.ActiveSwarms
 			info.FreeSlots = capInfo.FreeSlots
 			info.RoleHint = capInfo.RoleHint
-			info.Models = slices.Clone(capInfo.Models)
-			info.FamilyQuotaPct = maps.Clone(capInfo.FamilyQuotaPct)
-			info.BucketQuotaPct = maps.Clone(capInfo.BucketQuotaPct)
+			// Share immutable read-only slices/maps directly from the atomic peerDirectorySnapshot
+			// (already deep-cloned on snapshot publication; callers treat returned info as read-only).
+			info.Models = capInfo.Models
+			info.FamilyQuotaPct = capInfo.FamilyQuotaPct
+			info.BucketQuotaPct = capInfo.BucketQuotaPct
 			info.SupportsGitRefRemote = capInfo.SupportsGitRefRemote
 			info.WakeP95Ms = capInfo.WakeP95Ms
 			info.RTTMs = capInfo.RTTMs
@@ -904,14 +963,16 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.DiskFreeBytes = capInfo.DiskFreeBytes
 			info.InboundActive = capInfo.InboundActive
 			info.InboundMax = capInfo.InboundMax
-			info.WarmRepoFingerprints = slices.Clone(capInfo.WarmRepoFingerprints)
+			if len(capInfo.WarmRepoFingerprints) > 0 {
+				info.WarmRepoFingerprints = slices.Clone(capInfo.WarmRepoFingerprints)
+			}
 			info.GoCacheWarm = capInfo.GoCacheWarm
-			info.AvailableTools = slices.Clone(capInfo.AvailableTools)
+			if len(capInfo.AvailableTools) > 0 {
+				info.AvailableTools = slices.Clone(capInfo.AvailableTools)
+			}
 		} else {
 			info.State = "directory"
-			if ent.hasProfile {
-				info.Online = ent.profile.Online
-			}
+			info.Online = online
 		}
 
 		if ent.hasProfile {
@@ -920,29 +981,10 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.ProfileVerified = ent.profile.Verified
 			info.ProfileSelfDescribed = ent.profile.SelfDescribed
 			info.ProfileUpdatedAt = ent.profile.UpdatedAt
-			info.ProfileTags = slices.Clone(ent.profile.Tags)
+			info.ProfileTags = ent.profile.Tags
 			if info.HostLabel == "" {
 				info.HostLabel = strings.TrimSpace(info.ProfileName)
 			}
-		}
-
-		if req.RequireOnline && !info.Online {
-			continue
-		}
-		if !req.IncludeOffline && !info.Online && ent.hasCircuit && ent.state == CircuitClosed {
-			continue
-		}
-		if !req.IncludeOffline && !ent.hasCircuit && !info.Online {
-			continue
-		}
-		if req.RequireVerifiedProfile && !info.ProfileVerified {
-			continue
-		}
-		if req.RequireGitRef && !info.SupportsGitRefRemote {
-			continue
-		}
-		if minFree > 0 && info.FreeSlots < minFree {
-			continue
 		}
 
 		// Evaluate routing eligibility & score aligned with SelectBestRemotePeer / ScoreHost.
@@ -954,6 +996,8 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			(!ent.hasCircuit || !ent.defaultEligible || (!capInfo.UpdatedAt.IsZero() && now.Sub(capInfo.UpdatedAt) <= maxStale)) &&
 			(!ent.hasCircuit || ent.defaultEligible || ent.defaultReason != "stale_capacity" || capInfo.UpdatedAt.IsZero() || now.Sub(capInfo.UpdatedAt) > maxStale) {
 			eligible, reason, score = ent.defaultEligible, ent.defaultReason, ent.defaultScore
+		} else if !usePreScored {
+			eligible, reason, score = evaluateEntryEligibilityWithConfig(ent, capInfo, &scoreCfg, &scoreProfile)
 		} else {
 			eligible, reason, score = evaluateEntryEligibility(ent, minFree, maxStale, targetFamily, targetBucket, prefRole, req.RequireGitRef, now)
 		}
@@ -964,34 +1008,88 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 		out = append(out, info)
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Eligible != out[j].Eligible {
-			return out[i].Eligible
-		}
-		if out[i].Online != out[j].Online {
-			return out[i].Online
-		}
-		if out[i].Score != out[j].Score {
-			return out[i].Score > out[j].Score
-		}
-		if out[i].ProfileVerified != out[j].ProfileVerified {
-			return out[i].ProfileVerified
-		}
-		return out[i].PeerNumber < out[j].PeerNumber
-	})
+	sortFederationPeerInfos(out)
 	if len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
 }
 
-func evaluateEntryEligibility(
+// fedPeerInfoLess compares two FederationPeerInfo elements by pointer to avoid
+// copying ~592-byte structs by value inside generic slices.SortFunc callbacks.
+func fedPeerInfoLess(a, b *swarm.FederationPeerInfo) bool {
+	if a.Eligible != b.Eligible {
+		return a.Eligible
+	}
+	if a.Online != b.Online {
+		return a.Online
+	}
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	if a.ProfileVerified != b.ProfileVerified {
+		return a.ProfileVerified
+	}
+	return a.PeerNumber < b.PeerNumber
+}
+
+func sortFederationPeerInfos(out []swarm.FederationPeerInfo) {
+	n := len(out)
+	if n <= 1 {
+		return
+	}
+	// Fast path: check already-sorted in O(N) with zero swaps.
+	sorted := true
+	for i := 1; i < n; i++ {
+		if fedPeerInfoLess(&out[i], &out[i-1]) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return
+	}
+	// Insertion sort for typical small peer lists (<=32) with pointer comparisons and 0 allocs.
+	if n <= 32 {
+		for i := 1; i < n; i++ {
+			for j := i; j > 0 && fedPeerInfoLess(&out[j], &out[j-1]); j-- {
+				out[j], out[j-1] = out[j-1], out[j]
+			}
+		}
+		return
+	}
+	// In-place heapsort for large peer lists (>32): O(N log N), 0 allocs, pointer comparisons.
+	siftDown := func(lo, hi int) {
+		root := lo
+		for {
+			child := 2*root + 1
+			if child >= hi {
+				return
+			}
+			if child+1 < hi && fedPeerInfoLess(&out[child], &out[child+1]) {
+				child++
+			}
+			if !fedPeerInfoLess(&out[root], &out[child]) {
+				return
+			}
+			out[root], out[child] = out[child], out[root]
+			root = child
+		}
+	}
+	for i := (n - 2) / 2; i >= 0; i-- {
+		siftDown(i, n)
+	}
+	for i := n - 1; i > 0; i-- {
+		out[0], out[i] = out[i], out[0]
+		siftDown(0, i)
+	}
+}
+
+func evaluateEntryEligibilityWithConfig(
 	ent *peerDirCircuitEntry,
-	minFree int,
-	maxStale time.Duration,
-	targetFamily, targetBucket, prefRole string,
-	requireGitRef bool,
-	now time.Time,
+	capInfo HostCapacity,
+	cfg *scoreHostConfig,
+	profile *TaskProfile,
 ) (eligible bool, reason string, score int64) {
 	if ent == nil || !ent.hasCircuit {
 		return false, "no_circuit", 0
@@ -1014,7 +1112,6 @@ func evaluateEntryEligibility(
 	if !ent.allowedOutbound {
 		return false, "unallowlisted_worker", 0
 	}
-	capInfo := effectiveCapacityForEntry(ent, now)
 	cand := HostCandidate{
 		PeerID:           ent.peerNumber,
 		IsLocal:          false,
@@ -1025,7 +1122,26 @@ func evaluateEntryEligibility(
 		Allowed:          true,
 		AcceptsSelfKnown: ent.acceptsSelfKnown,
 	}
-	res := scoreHostCandidates(HostCandidate{}, false, []HostCandidate{cand}, TaskProfile{
+	sc, _, rejReason := scoreSingleCandidate(&cand, cfg, profile)
+	if rejReason != "" {
+		return false, rejReason, 0
+	}
+	return true, "", sc
+}
+
+func evaluateEntryEligibility(
+	ent *peerDirCircuitEntry,
+	minFree int,
+	maxStale time.Duration,
+	targetFamily, targetBucket, prefRole string,
+	requireGitRef bool,
+	now time.Time,
+) (eligible bool, reason string, score int64) {
+	if ent == nil || !ent.hasCircuit {
+		return false, "no_circuit", 0
+	}
+	capInfo := effectiveCapacityForEntry(ent, now)
+	profile := TaskProfile{
 		PlacementPolicy: PlacementPolicyMeshOnly,
 		PreferredRole:   prefRole,
 		ModelFamily:     targetFamily,
@@ -1034,14 +1150,9 @@ func evaluateEntryEligibility(
 		MinFreeSlots:    minFree,
 		MaxStaleness:    maxStale,
 		Now:             now,
-	})
-	if res.Winner != nil {
-		return true, "", res.Winner.Score
 	}
-	if len(res.Rejected) > 0 {
-		return false, res.Rejected[0].Reason, 0
-	}
-	return false, "ineligible", 0
+	cfg := prepareScoreHostConfig(&profile)
+	return evaluateEntryEligibilityWithConfig(ent, capInfo, &cfg, &profile)
 }
 
 func (f *PeerSessions) refreshKnownPeerProfiles(ctx context.Context) {

@@ -28,12 +28,18 @@ import (
 )
 
 const (
-	ComlinkProtoV1       = 1
-	ComlinkProtoV2       = 2
-	ComlinkProtoV3       = 3
-	NexumProtocolVersion = "v3.0.0"
-	ComlinkAgreementV2   = "comlink-agreement-v2"
-	ComlinkAgreementV3   = "comlink-agreement-v3"
+	ComlinkProtoV1         = 1
+	ComlinkProtoV2         = 2
+	ComlinkProtoV3         = 3
+	NexumProtocolVersion   = "v3.0.0"
+	ComlinkAgreementV2     = "comlink-agreement-v2"
+	ComlinkAgreementV3     = "comlink-agreement-v3"
+	ComlinkCapROCommitSync = "comlink/ro-commit-sync-v1"
+
+	defaultSyncedCommitTTL = 15 * time.Minute
+	defaultBundleCacheTTL  = 2 * time.Minute
+	maxSyncedCommitEntries = 512
+	maxBundleCacheEntries  = 32
 
 	EnvAllowedParents                = "NECTERE_COMLINK_ALLOWED_PARENTS"
 	EnvAllowedWorkers                = "NECTERE_COMLINK_ALLOWED_WORKERS"
@@ -108,6 +114,9 @@ func DefaultFederationCapabilities() []string {
 		"nexum/" + NexumProtocolVersion,
 		ComlinkAgreementV3,
 		ComlinkAgreementV2,
+		ComlinkCapROCommitSync,
+		ComlinkCapDataLanes,
+		ComlinkCapTaskBatch,
 	}
 }
 
@@ -321,6 +330,12 @@ type hostCircuit struct {
 	bulkAnswerCh          chan struct{} // closed when outbound bulkCallID receives "answer" or is cleared
 	earlyBulkAnswerCallID string        // records early "answer" callID arriving before EnsureDualLaneBulkCall binds bulkCallID
 	bulkDropAt            time.Time     // cooldown marker after bulk lane drop/dial error so SendTransfer avoids immediate redial loops
+	dataLanes             []*dataLane
+	dataLaneByCall        map[string]*dataLane
+	pendingInboundLanes   map[string]time.Time
+	earlyDataAnswers      map[string]bool
+	dataDialing           bool
+	dataDropAt            time.Time
 	dialing               bool
 	dialDone              chan struct{}
 	peerHelloSeen         bool     // true once a signed v2/v3 OpHostHello was verified on this circuit
@@ -347,6 +362,8 @@ type hostCircuit struct {
 	capacity              HostCapacity
 	streams               map[streamKey]*virtualStream
 	queuedOutbound        []queuedOutbound
+	transferSem           chan struct{}     // per-peer cap on concurrent outbound SendTransfer loops
+	seenArtifactAck       atomic.Bool       // true once peer has sent at least one OpArtifactAck (enables ACK-paced release)
 	protocols             map[string]string // comlink agreement_id -> taskName
 	lastActivity          time.Time
 	lastHeartbeat         time.Time
@@ -406,20 +423,23 @@ type remoteOpMessage struct {
 	Dissenter          string   `json:"dissenter,omitempty"`
 
 	// Signed host_hello challenge & heartbeat/capacity fields
-	DaemonPub         *nex.Public   `json:"daemon_pub,omitempty"`
-	HelloNonce        string        `json:"hello_nonce,omitempty"`
-	EchoNonce         string        `json:"echo_nonce,omitempty"`
-	HelloSig          []byte        `json:"hello_sig,omitempty"`
-	TargetNumber      string        `json:"target_number,omitempty"`
-	Capacity          *HostCapacity `json:"capacity,omitempty"`
-	NexumVersion      string        `json:"nexum_version,omitempty"`
-	AgreementProtocol string        `json:"agreement_protocol,omitempty"`
-	Capabilities      []string      `json:"capabilities,omitempty"`
-	SentAtUnixMs      int64         `json:"sent_at_unix_ms,omitempty"`
-	EchoSentAtUnixMs  int64         `json:"echo_sent_at_unix_ms,omitempty"`
-	HeartbeatAck      bool          `json:"heartbeat_ack,omitempty"`
-	DualLane          bool          `json:"dual_lane,omitempty"`
-	AcceptsSelf       *bool         `json:"accepts_self,omitempty"`
+	DaemonPub         *nex.Public       `json:"daemon_pub,omitempty"`
+	HelloNonce        string            `json:"hello_nonce,omitempty"`
+	EchoNonce         string            `json:"echo_nonce,omitempty"`
+	HelloSig          []byte            `json:"hello_sig,omitempty"`
+	TargetNumber      string            `json:"target_number,omitempty"`
+	Capacity          *HostCapacity     `json:"capacity,omitempty"`
+	NexumVersion      string            `json:"nexum_version,omitempty"`
+	AgreementProtocol string            `json:"agreement_protocol,omitempty"`
+	Capabilities      []string          `json:"capabilities,omitempty"`
+	SentAtUnixMs      int64             `json:"sent_at_unix_ms,omitempty"`
+	LaneKind          string            `json:"lane_kind,omitempty"`
+	LaneIndex         int               `json:"lane_index,omitempty"`
+	BatchOps          []remoteOpMessage `json:"batch_ops,omitempty"`
+	EchoSentAtUnixMs  int64             `json:"echo_sent_at_unix_ms,omitempty"`
+	HeartbeatAck      bool              `json:"heartbeat_ack,omitempty"`
+	DualLane          bool              `json:"dual_lane,omitempty"`
+	AcceptsSelf       *bool             `json:"accepts_self,omitempty"`
 
 	// On-demand repo sync probe / heads
 	RepoFingerprint string   `json:"repo_fingerprint,omitempty"`
@@ -599,10 +619,12 @@ type FederationOptions struct {
 	RedialMaxDelay            time.Duration // default 30s
 	MaxTransferBytes          int64         // default NECTERE_COMLINK_MAX_TRANSFER_MB (32 MiB)
 	ChunkTempDir              string
-	StoreBackend              string // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
-	DualLane                  bool   // opt-in secondary bulk callID per peer (or NECTERE_COMLINK_DUAL_LANE=true)
-	AutoCheckpointWorkspace   bool   // opt-in workspace dirty snapshot (ScopedPaths=["."], never mutates HEAD)
-	MaxCalls                  int    // negotiated handset max_calls (1..128, defaults to DefaultMaxCalls)
+	StoreBackend              string        // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
+	DualLane                  bool          // opt-in secondary bulk callID per peer (or NECTERE_COMLINK_DUAL_LANE=true)
+	DataLaneCount             int           // optional striped secondary data callIDs per peer (0 disables in unit tests; Start wires DataLanesFromEnv())
+	TaskBatchWindow           time.Duration // optional micro-batch coalescing window for OpTaskDispatchBatch (0 disables in unit tests; Start wires TaskBatchWindowFromEnv())
+	AutoCheckpointWorkspace   bool          // opt-in workspace dirty snapshot (ScopedPaths=["."], never mutates HEAD)
+	MaxCalls                  int           // negotiated handset max_calls (1..128, defaults to DefaultMaxCalls)
 	LocalCapacityFn           func() HostCapacity
 	Hooks                     FederationHooks
 }
@@ -880,7 +902,7 @@ type cachedWorkspacePrefixesEntry struct {
 
 var workspacePrefixesCache atomic.Pointer[cachedWorkspacePrefixesEntry]
 
-func cachedWorkspacePrefixes() []string {
+func refreshWorkspacePrefixesCache() []string {
 	raw := os.Getenv(EnvComlinkWorkspacePrefixes)
 	if cur := workspacePrefixesCache.Load(); cur != nil && cur.raw == raw {
 		return cur.prefixes
@@ -888,6 +910,13 @@ func cachedWorkspacePrefixes() []string {
 	parsed := ParseWorkspacePrefixes(raw)
 	workspacePrefixesCache.Store(&cachedWorkspacePrefixesEntry{raw: raw, prefixes: parsed})
 	return parsed
+}
+
+func cachedWorkspacePrefixes() []string {
+	if cur := workspacePrefixesCache.Load(); cur != nil {
+		return cur.prefixes
+	}
+	return refreshWorkspacePrefixesCache()
 }
 
 var (
@@ -1069,6 +1098,9 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		daemonID:                  id,
 		daemonPub:                 pub,
 		dualLane:                  dualLane,
+		dataLaneCount:             opts.DataLaneCount,
+		taskBatchWindow:           opts.TaskBatchWindow,
+		taskBatches:               make(map[string]*peerTaskBatch),
 		helloTimeout:              helloTimeout,
 		heartbeatInterval:         hbInterval,
 		workspaceAnnounceInterval: wsAnnInterval,
@@ -1100,6 +1132,11 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 		repoProbeCache:            make(map[string]repoProbeCacheEntry),
 		repoProbeFlight:           make(map[string]*repoProbeFlightEntry),
 		repoProbeCacheTTL:         defaultRepoProbeCacheTTL,
+		syncedCommits:             make(map[syncedCommitKey]syncedCommitEntry),
+		syncCommitFlight:          make(map[syncedCommitKey]*syncedCommitFlight),
+		syncedCommitTTL:           defaultSyncedCommitTTL,
+		bundleCache:               make(map[bundleCreateKey]bundleCacheEntry),
+		bundleFlight:              make(map[bundleCreateKey]*bundleCreateFlight),
 		lastSentWSDigest:          make(map[string]map[string]string),
 		lastPeerWSDigest:          make(map[string]map[string]string),
 		localWSAnnounces:          make(map[string]swarm.RemoteWorkspaceAnnounce),
@@ -1114,6 +1151,7 @@ func NewFederationBridgeWithOptions(client *Client, swarms SwarmFederationAPI, o
 	f.operations.autoCheckpointWorkspace = autoCheckpointWS
 	persistence.source = f
 	f.hasAllowedParents.Store(len(allowed) > 0)
+	_ = refreshWorkspacePrefixesCache()
 	if statePath != "" && startupErr == nil {
 		if err := f.LoadState(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			persistence.failInitialization(err)
@@ -1201,6 +1239,7 @@ type CircuitSnapshot struct {
 	PeerNumber        string
 	CallID            string
 	BulkCallID        string
+	DataLaneCount     int
 	State             CircuitState
 	ProtoVersion      int
 	PeerPubID         string
@@ -1962,6 +2001,8 @@ type TaskProfile struct {
 	MinAvailRAMBytes   uint64
 	MaxStaleness       time.Duration
 	LocalUnderPressure bool
+	SpreadBatch        bool   // when true (batch/pool spawns), bypass 45s sticky hold & apply per-slot load spreading
+	ReserveSlotKey     string // optional virtual slot reservation key recorded atomically on selection
 	Now                time.Time
 }
 
@@ -2031,13 +2072,26 @@ func ScoreHost(local HostCandidate, peers []HostCandidate, profile TaskProfile) 
 	return scoreHostCandidates(local, true, peers, profile)
 }
 
-func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCandidate, profile TaskProfile) ScoreHostResult {
+type scoreHostConfig struct {
+	policy           string
+	taskKind         string
+	isZeroTokenModeB bool
+	minFree          int
+	maxStale         time.Duration
+	minRAM           uint64
+	now              time.Time
+	prefRole         string
+	coreCap          int
+	ramCapGiB        int
+	slotCap          int
+}
+
+func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
 	taskKind := strings.ToLower(strings.TrimSpace(profile.TaskKind))
 	if taskKind == "" {
 		taskKind = TaskKindLLMWorker
 	}
-	isZeroTokenModeB := taskKind == TaskKindBuildTest || taskKind == TaskKindGateWitness
 	minFree := profile.MinFreeSlots
 	if minFree <= 0 {
 		minFree = 1
@@ -2054,231 +2108,262 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-
-	candidates := make([]HostCandidate, 0, len(peers)+1)
-	if includeLocal {
-		candidates = append(candidates, local)
+	coreCap, ramCapGiB, slotCap := 8, 16, 16
+	if profile.HeavyCompute {
+		coreCap, ramCapGiB, slotCap = 64, 64, 32
 	}
-	candidates = append(candidates, peers...)
+	return scoreHostConfig{
+		policy:           policy,
+		taskKind:         taskKind,
+		isZeroTokenModeB: taskKind == TaskKindBuildTest || taskKind == TaskKindGateWitness,
+		minFree:          minFree,
+		maxStale:         maxStale,
+		minRAM:           minRAM,
+		now:              now,
+		prefRole:         strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
+		coreCap:          coreCap,
+		ramCapGiB:        ramCapGiB,
+		slotCap:          slotCap,
+	}
+}
 
-	var (
-		ranked   []ScoredHostCandidate
-		rejected []RejectedHostCandidate
-	)
+// scoreSingleCandidate evaluates one host candidate with zero heap allocations.
+// Returns rejectReason != "" when ineligible.
+func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskProfile) (score int64, degraded bool, rejectReason string) {
+	capInfo := &h.Capacity
+	peerID := strings.TrimSpace(h.PeerID)
+	if h.IsLocal && peerID == "" {
+		peerID = "local"
+	}
 
-	for _, h := range candidates {
-		capInfo := h.Capacity
+	if h.IsLocal {
+		if cfg.policy == PlacementPolicyMeshOnly {
+			return 0, false, "mesh_only_excludes_local"
+		}
+		if (capInfo.MaxLocalWorkers > 0 || capInfo.CPUCores > 0) && capInfo.FreeSlots < cfg.minFree {
+			return 0, false, "insufficient_free_slots"
+		}
+	} else {
+		if cfg.policy == PlacementPolicyLocalOnly {
+			return 0, false, "local_only_policy"
+		}
+		if !h.Online {
+			return 0, false, "offline"
+		}
+		if h.ProtoVersion != ComlinkProtoV2 {
+			return 0, false, "proto_v2_required"
+		}
+		if !h.HelloVerified {
+			return 0, false, "hello_unverified"
+		}
+		if !h.Allowed {
+			return 0, false, "not_allowlisted"
+		}
+		if h.AcceptsSelfKnown && !capInfo.AcceptsSelf {
+			return 0, false, "peer_rejects_self"
+		}
+		if !capInfo.UpdatedAt.IsZero() && cfg.now.Sub(capInfo.UpdatedAt) > cfg.maxStale {
+			return 0, false, "stale_capacity"
+		}
+		if capInfo.FreeSlots < cfg.minFree {
+			return 0, false, "insufficient_free_slots"
+		}
+		if profile.RequireGitRef && !capInfo.SupportsGitRefRemote {
+			return 0, false, "missing_git_ref_remote"
+		}
+	}
+
+	legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
+	if cfg.isZeroTokenModeB {
+		if (!h.IsLocal && !(legacyPreModeARemote && cfg.taskKind == TaskKindBuildTest)) || len(capInfo.AvailableTools) > 0 {
+			if !hasModeBTool(capInfo.AvailableTools, cfg.taskKind) {
+				return 0, false, "missing_mode_b_tool"
+			}
+		}
+		if capInfo.InboundMax > 0 && capInfo.InboundActive >= capInfo.InboundMax {
+			return 0, false, "inbound_exec_sem_full"
+		}
+	}
+
+	hasMemReported := capInfo.MemTotalBytes > 0 || capInfo.MemAvailBytes > 0
+	if hasMemReported && capInfo.MemAvailBytes < cfg.minRAM {
+		return 0, false, "low_avail_ram"
+	}
+	if capInfo.DiskFreeBytes > 0 && capInfo.DiskFreeBytes < DefaultMinDiskFreeBytes {
+		return 0, false, "low_disk_space"
+	}
+	if capInfo.SwapUsedBytes > DefaultMaxSwapLowRAMBytes && hasMemReported && capInfo.MemAvailBytes < DefaultLowRAMSwapCeiling {
+		return 0, false, "high_swap_low_ram"
+	}
+
+	famPct, famKnown := extractHostQuotaPct(capInfo.FamilyQuotaPct, profile.ModelFamily)
+	bucketPct, bucketKnown := extractHostQuotaPct(capInfo.BucketQuotaPct, profile.ModelBucket)
+	if !cfg.isZeroTokenModeB {
+		if famKnown && famPct <= 0 {
+			return 0, false, "family_quota_exhausted"
+		}
+		if bucketKnown && bucketPct <= 2 {
+			return 0, false, "bucket_quota_low"
+		}
+	}
+
+	memAvailGiB := int(capInfo.MemAvailBytes >> 30)
+	swapUsedGiB := int64(capInfo.SwapUsedBytes >> 30)
+	degraded = IsHostDegraded(*capInfo, h.IsLocal && profile.LocalUnderPressure)
+
+	score = int64(minInt(capInfo.FreeSlots, cfg.slotCap))*4 +
+		int64(minInt(capInfo.CPUCores, cfg.coreCap))*4 +
+		int64(clampIntRange(capInfo.CPUIdlePct, 0, 100))*3 +
+		int64(minInt(memAvailGiB, cfg.ramCapGiB))*4
+
+	swapPen := swapUsedGiB * 80
+	if swapPen > 400 {
+		swapPen = 400
+	}
+	psiPen := capInfo.CPUPressureSomeAvg10Milli / 250
+	if psiPen < 0 {
+		psiPen = 0
+	}
+	if psiPen > 200 {
+		psiPen = 200
+	}
+	score -= swapPen
+	score -= psiPen
+
+	if h.IsLocal {
+		if degraded {
+			score -= 250
+		} else {
+			score += 300
+		}
+		if cfg.policy == PlacementPolicyPreferMesh {
+			score -= 500
+		}
+	}
+
+	role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
+	switch {
+	case cfg.prefRole != "" && role == cfg.prefRole:
+		score += 120
+	case profile.HeavyCompute && role == "worker":
+		score += 80
+	case role == "edge" && cfg.prefRole != "edge":
+		score -= 200
+	}
+
+	if capInfo.SupportsGitRefRemote {
+		score += 75
+	}
+	if profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP) {
+		score += 150
+	}
+	if capInfo.GoCacheWarm {
+		score += 50
+	}
+	if capInfo.DualLaneReady {
+		score += 40
+	}
+	if profile.StickyPeer != "" && peerID == profile.StickyPeer && !(h.IsLocal && (degraded || cfg.policy == PlacementPolicyPreferMesh)) {
+		score += ScoreHostStickyBonus
+	}
+
+	if !cfg.isZeroTokenModeB {
+		score += int64(bucketPct)*3 + int64(famPct)*2
+		if capInfo.WakeP95Ms > 0 {
+			pen := capInfo.WakeP95Ms / 50
+			if pen > 250 {
+				pen = 250
+			}
+			score -= pen
+		}
+	}
+	if capInfo.RTTMs > 0 {
+		pen := capInfo.RTTMs / 2
+		if pen > 200 {
+			pen = 200
+		}
+		score -= pen
+	}
+	if profile.SpreadBatch && !h.IsLocal {
+		usedSlots := capInfo.ActiveWorkers
+		if capInfo.MaxLocalWorkers > 0 && capInfo.MaxLocalWorkers-capInfo.FreeSlots > usedSlots {
+			usedSlots = capInfo.MaxLocalWorkers - capInfo.FreeSlots
+		}
+		if usedSlots > 0 {
+			usedPen := int64(usedSlots) * 18
+			if usedPen > 600 {
+				usedPen = 600
+			}
+			score -= usedPen
+		}
+	}
+	return score, degraded, ""
+}
+
+func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCandidate, profile TaskProfile) ScoreHostResult {
+	cfg := prepareScoreHostConfig(&profile)
+
+	totalCands := len(peers)
+	if includeLocal {
+		totalCands++
+	}
+	ranked := make([]ScoredHostCandidate, 0, totalCands)
+	var rejected []RejectedHostCandidate
+
+	evalOne := func(h *HostCandidate) {
 		peerID := strings.TrimSpace(h.PeerID)
 		if h.IsLocal && peerID == "" {
 			peerID = "local"
 		}
-		reject := func(reason string) {
+		sc, deg, rej := scoreSingleCandidate(h, &cfg, &profile)
+		if rej != "" {
 			rejected = append(rejected, RejectedHostCandidate{
 				PeerID:  peerID,
 				IsLocal: h.IsLocal,
-				Reason:  reason,
+				Reason:  rej,
 			})
+			return
 		}
-
-		if h.IsLocal {
-			if policy == PlacementPolicyMeshOnly {
-				reject("mesh_only_excludes_local")
-				continue
-			}
-			if (capInfo.MaxLocalWorkers > 0 || capInfo.CPUCores > 0) && capInfo.FreeSlots < minFree {
-				reject("insufficient_free_slots")
-				continue
-			}
-		} else {
-			if policy == PlacementPolicyLocalOnly {
-				reject("local_only_policy")
-				continue
-			}
-			if !h.Online {
-				reject("offline")
-				continue
-			}
-			if h.ProtoVersion != ComlinkProtoV2 {
-				reject("proto_v2_required")
-				continue
-			}
-			if !h.HelloVerified {
-				reject("hello_unverified")
-				continue
-			}
-			if !h.Allowed {
-				reject("not_allowlisted")
-				continue
-			}
-			if h.AcceptsSelfKnown && !capInfo.AcceptsSelf {
-				reject("peer_rejects_self")
-				continue
-			}
-			if !capInfo.UpdatedAt.IsZero() && now.Sub(capInfo.UpdatedAt) > maxStale {
-				reject("stale_capacity")
-				continue
-			}
-			if capInfo.FreeSlots < minFree {
-				reject("insufficient_free_slots")
-				continue
-			}
-			if profile.RequireGitRef && !capInfo.SupportsGitRefRemote {
-				reject("missing_git_ref_remote")
-				continue
-			}
-		}
-
-		legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
-		if isZeroTokenModeB {
-			if (!h.IsLocal && !(legacyPreModeARemote && taskKind == TaskKindBuildTest)) || len(capInfo.AvailableTools) > 0 {
-				if !hasModeBTool(capInfo.AvailableTools, taskKind) {
-					reject("missing_mode_b_tool")
-					continue
-				}
-			}
-			if capInfo.InboundMax > 0 && capInfo.InboundActive >= capInfo.InboundMax {
-				reject("inbound_exec_sem_full")
-				continue
-			}
-		}
-
-		hasMemReported := capInfo.MemTotalBytes > 0 || capInfo.MemAvailBytes > 0
-		if hasMemReported && capInfo.MemAvailBytes < minRAM {
-			reject("low_avail_ram")
-			continue
-		}
-		if capInfo.DiskFreeBytes > 0 && capInfo.DiskFreeBytes < DefaultMinDiskFreeBytes {
-			reject("low_disk_space")
-			continue
-		}
-		if capInfo.SwapUsedBytes > DefaultMaxSwapLowRAMBytes && hasMemReported && capInfo.MemAvailBytes < DefaultLowRAMSwapCeiling {
-			reject("high_swap_low_ram")
-			continue
-		}
-
-		famPct, famKnown := extractHostQuotaPct(capInfo.FamilyQuotaPct, profile.ModelFamily)
-		bucketPct, bucketKnown := extractHostQuotaPct(capInfo.BucketQuotaPct, profile.ModelBucket)
-		if !isZeroTokenModeB {
-			if famKnown && famPct <= 0 {
-				reject("family_quota_exhausted")
-				continue
-			}
-			if bucketKnown && bucketPct <= 2 {
-				reject("bucket_quota_low")
-				continue
-			}
-		}
-
-		coreCap := 8
-		ramCapGiB := 16
-		slotCap := 16
-		if profile.HeavyCompute {
-			coreCap = 64
-			ramCapGiB = 64
-			slotCap = 32
-		}
-
-		memAvailGiB := int(capInfo.MemAvailBytes >> 30)
-		swapUsedGiB := int64(capInfo.SwapUsedBytes >> 30)
-		degraded := IsHostDegraded(capInfo, h.IsLocal && profile.LocalUnderPressure)
-
-		score := int64(minInt(capInfo.FreeSlots, slotCap))*4 +
-			int64(minInt(capInfo.CPUCores, coreCap))*4 +
-			int64(clampIntRange(capInfo.CPUIdlePct, 0, 100))*3 +
-			int64(minInt(memAvailGiB, ramCapGiB))*4
-
-		swapPen := swapUsedGiB * 80
-		if swapPen > 400 {
-			swapPen = 400
-		}
-		psiPen := capInfo.CPUPressureSomeAvg10Milli / 250
-		if psiPen < 0 {
-			psiPen = 0
-		}
-		if psiPen > 200 {
-			psiPen = 200
-		}
-		score -= swapPen
-		score -= psiPen
-
-		if h.IsLocal {
-			if degraded {
-				score -= 250
-			} else {
-				score += 300
-			}
-			if policy == PlacementPolicyPreferMesh {
-				score -= 500
-			}
-		}
-
-		role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
-		prefRole := strings.ToLower(strings.TrimSpace(profile.PreferredRole))
-		switch {
-		case prefRole != "" && role == prefRole:
-			score += 120
-		case profile.HeavyCompute && role == "worker":
-			score += 80
-		case role == "edge" && prefRole != "edge":
-			score -= 200
-		}
-
-		if capInfo.SupportsGitRefRemote {
-			score += 75
-		}
-		if profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP) {
-			score += 150
-		}
-		if capInfo.GoCacheWarm {
-			score += 50
-		}
-		if capInfo.DualLaneReady {
-			score += 40
-		}
-		if profile.StickyPeer != "" && peerID == profile.StickyPeer && !(h.IsLocal && (degraded || policy == PlacementPolicyPreferMesh)) {
-			score += ScoreHostStickyBonus
-		}
-
-		if !isZeroTokenModeB {
-			score += int64(bucketPct)*3 + int64(famPct)*2
-			if capInfo.WakeP95Ms > 0 {
-				pen := capInfo.WakeP95Ms / 50
-				if pen > 250 {
-					pen = 250
-				}
-				score -= pen
-			}
-		}
-		if capInfo.RTTMs > 0 {
-			pen := capInfo.RTTMs / 2
-			if pen > 200 {
-				pen = 200
-			}
-			score -= pen
-		}
-
 		ranked = append(ranked, ScoredHostCandidate{
 			PeerID:   peerID,
 			IsLocal:  h.IsLocal,
-			Score:    score,
-			Degraded: degraded,
-			Capacity: capInfo,
+			Score:    sc,
+			Degraded: deg,
+			Capacity: h.Capacity,
 		})
 	}
+	if includeLocal {
+		evalOne(&local)
+	}
+	for i := range peers {
+		evalOne(&peers[i])
+	}
 
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].Score != ranked[j].Score {
-			return ranked[i].Score > ranked[j].Score
+	slices.SortFunc(ranked, func(a, b ScoredHostCandidate) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
 		}
-		if ranked[i].IsLocal != ranked[j].IsLocal {
-			return ranked[i].IsLocal
+		if a.IsLocal != b.IsLocal {
+			if a.IsLocal {
+				return -1
+			}
+			return 1
 		}
-		return ranked[i].PeerID < ranked[j].PeerID
+		if a.PeerID < b.PeerID {
+			return -1
+		}
+		if a.PeerID > b.PeerID {
+			return 1
+		}
+		return 0
 	})
 
 	if len(ranked) == 0 {
 		errMsg := "no eligible host candidate available"
-		if policy == PlacementPolicyMeshOnly {
+		if cfg.policy == PlacementPolicyMeshOnly {
 			errMsg = "mesh_only placement failed: no eligible Comlink v2 peer available"
 		}
 		if summary := summarizeRejectedHosts(rejected); summary != "" {
@@ -2301,7 +2386,7 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 					continue
 				}
 				stickyCand := ranked[idx]
-				allowStickyHold := !(stickyCand.IsLocal && (stickyCand.Degraded || policy == PlacementPolicyPreferMesh))
+				allowStickyHold := !(stickyCand.IsLocal && (stickyCand.Degraded || cfg.policy == PlacementPolicyPreferMesh))
 				stickyRawScore := stickyCand.Score - ScoreHostStickyBonus
 				if allowStickyHold && (winner.Score-stickyRawScore) < ScoreHostSwitchMargin {
 					winner = stickyCand
