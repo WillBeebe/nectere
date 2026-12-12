@@ -66,9 +66,16 @@ Nectere queries the active Language Server model catalog dynamically at runtime 
 Download the matching archive (`nectere-darwin-arm64`, `nectere-darwin-amd64`, `nectere-linux-amd64`, or `nectere-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/WillBeebe/nectere/releases), verify the checksum, and extract into `~/.gemini/config/plugins/nectere`:
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing   # or: shasum -a 256 -c SHA256SUMS
+set -e -o pipefail
+archive=nectere-darwin-arm64.tar.gz  # set this to your downloaded archive
+if command -v sha256sum >/dev/null; then
+  verify=(sha256sum -c)
+else
+  verify=(shasum -a 256 -c)
+fi
+awk -v file="$archive" '$2 == file' SHA256SUMS | "${verify[@]}" -
 mkdir -p ~/.gemini/config/plugins
-tar -xzf nectere-<os>-<arch>.tar.gz -C ~/.gemini/config/plugins
+tar -xzf "$archive" -C ~/.gemini/config/plugins
 ```
 
 ### Option B: Build from Source
@@ -77,7 +84,7 @@ tar -xzf nectere-<os>-<arch>.tar.gz -C ~/.gemini/config/plugins
 git clone https://github.com/WillBeebe/nectere.git
 cd nectere
 make test-race
-make install    # builds all 12 binaries & symlinks ~/.gemini/config/plugins/nectere
+make install    # builds the binaries & symlinks ~/.gemini/config/plugins/nectere
 make validate   # validates the public distribution with the Antigravity CLI
 ```
 
