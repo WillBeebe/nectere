@@ -838,6 +838,9 @@ code {
   overflow: hidden;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) { background-image: none; }
+.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node .node-bg {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.32));
+}
 .living-grid-canvas {
   position: absolute;
   inset: 0;
@@ -939,8 +942,10 @@ code {
 /* GRID HELPERS & SECTION-SPECIFIC LAYOUTS (02..05)                          */
 /* ========================================================================= */
 .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+.col-4 { grid-column: span 4; }
 .col-5 { grid-column: span 5; }
 .col-7 { grid-column: span 7; }
+.col-8 { grid-column: span 8; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .stack-sm { display: flex; flex-direction: column; gap: 8px; }
@@ -1030,28 +1035,207 @@ code {
 .metric-val { font-family: var(--mono); font-size: 18px; font-weight: 700; }
 .metric-lbl { font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
 
-/* Inline Chat SEP-1865 Card Chrome (matches internal/mcp/assets/base.css) */
-.nc-card {
-  background: var(--surface-content);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+/* Antigravity Chat Mockup + Inline SEP-1865 Swarm Card (Section 05) */
+.ag-chat {
+  background: var(--surface-card);
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
-.nc-header {
-  padding: 12px 14px;
+.ag-chat-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #14171f;
+  border-bottom: 1px solid var(--line);
+}
+.ag-chat-dots {
+  display: inline-flex;
+  gap: 6px;
+}
+.ag-chat-dots span {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink-fg) 16%, transparent);
+}
+.ag-chat-title {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-right: auto;
+}
+.ag-loop-rail {
+  height: 2px;
+  background: color-mix(in srgb, var(--ink-fg) 7%, var(--surface-bg));
+  overflow: hidden;
+}
+.ag-loop-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent-primary), #38bdf8, #34d399);
+}
+.ag-loop-fill.is-animating {
+  animation: ag-loop-progress 3.6s linear forwards;
+}
+@keyframes ag-loop-progress {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+.ag-chat-body {
+  padding: 16px;
   display: flex;
   flex-direction: column;
+  gap: 14px;
+  background: var(--surface-bg);
+}
+.ag-msg-user {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ag-avatar-user {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent-primary) 20%, var(--surface-card));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--line));
+  color: var(--info-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.ag-prompt-bubble {
+  background: var(--surface-card);
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  padding: 9px 13px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-fg);
+}
+.ag-slash {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 650;
+  color: #ffb899;
+  background: rgba(255, 107, 53, 0.14);
+  border: 1px solid rgba(255, 107, 53, 0.36);
+  border-radius: 5px;
+  padding: 1px 6px;
+  margin-right: 6px;
+}
+.ag-msg-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ag-agent-head {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.ag-agent-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink-fg);
+}
+.ag-tool-chip {
+  font-size: 11px;
+  color: var(--info-fg);
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--surface-card));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line));
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+.ag-agent-reply {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+/* Inline Chat SEP-1865 Card Chrome (matches internal/mcp/assets/swarm-card.html) */
+.nc-card {
+  background: var(--surface-content);
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+.nc-header {
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
   background: var(--surface-card);
   border-bottom: 1px solid var(--line);
 }
-.nc-body {
-  padding: 12px 14px;
+.nc-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.sc-canvas-wrap {
+  position: relative;
+  padding: 10px 10px 8px;
+  background-color: var(--surface-content);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.sc-inline-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+}
+.nc-footer {
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-card) 86%, var(--surface-content));
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.install-steps {
+  margin: 0;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+.install-steps li strong {
+  display: block;
+  color: var(--ink-fg);
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+.install-steps li span {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.48;
 }
 
 /* Footer */
@@ -1081,7 +1265,7 @@ code {
 
 @media (max-width: 960px) {
   .grid-12, .grid-2, .grid-3 { grid-template-columns: 1fr; }
-  .col-5, .col-7 { grid-column: auto; }
+  .col-4, .col-5, .col-7, .col-8 { grid-column: auto; }
 }
 @media (max-width: 640px) {
   .topbar-inner, .container { padding-left: 14px; padding-right: 14px; }

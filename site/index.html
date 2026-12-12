@@ -348,72 +348,133 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- 05 · ANTIGRAVITY DROP-IN BAY                                        -->
+    <!-- 05 · RUNS ON ANTIGRAVITY · INLINE CHAT CARD                         -->
     <!-- =================================================================== -->
     <section id="install" class="section" aria-labelledby="install-title">
       <div class="section-head">
         <div class="section-head-copy">
           <div class="kicker">
-            <span>05 · ANTIGRAVITY-NATIVE CRAFT</span>
+            <span>05 · RUNS ON ANTIGRAVITY</span>
             <span class="kicker-sep">/</span>
-            <span class="kicker-sub">THE ANTIGRAVITY DROP-IN BAY</span>
+            <span class="kicker-sub">INLINE MCP APP CARD · ui://nectere/swarm-card.html</span>
           </div>
-          <h2 id="install-title">Runs on Antigravity. One install, zero boilerplate, native in every pane.</h2>
+          <h2 id="install-title">Type one prompt in Antigravity. Watch the swarm unfold inline.</h2>
           <p class="lead">
-            Type <code>/nectere</code> and watch live swarm, mesh, and proof cards render inline in chat while the AuxPane
-            tracks your graph, verbatim <code>ELEMENT_PLASMA</code> badges, and live 3D gyroscopic orbitals.
+            No separate dashboard to babysit. Type <code>/nectere</code> right inside your Antigravity chat and a live
+            interactive swarm card renders beneath your prompt—spawning parallel workers, verifying builds, and sealing
+            cross-family witness reviews.
           </p>
         </div>
-        <div class="segmented" role="group" aria-label="Model icon pack">
-          <button type="button" data-pack="elements" class="seg-btn active" aria-pressed="true">Elements</button>
-          <button type="button" data-pack="physics" class="seg-btn" aria-pressed="false">Elemental</button>
-          <button type="button" data-pack="text" class="seg-btn" aria-pressed="false">Text</button>
+        <div class="btn-group" role="group" aria-label="Inline card playback">
+          <button type="button" id="nc5-play-btn" class="btn mono" aria-pressed="true" title="Toggle auto-loop">⏸ Playing</button>
+          <div class="segmented" role="group" aria-label="Swarm lifecycle step">
+            <button type="button" data-nc5-stage="0" class="seg-btn active">1 · Prompt</button>
+            <button type="button" data-nc5-stage="1" class="seg-btn">2 · Parallel</button>
+            <button type="button" data-nc5-stage="2" class="seg-btn">3 · Witness</button>
+            <button type="button" data-nc5-stage="3" class="seg-btn">4 · Settled</button>
+          </div>
         </div>
       </div>
 
       <div class="grid-12">
-        <div class="surface col-5 stack-md">
-          <div class="space-between mono" style="font-size:12px;color:var(--ink-muted)">
-            <span>VERBATIM MODEL BADGES (EL_PLASMA)</span>
-            <span id="nc5-pack-label" style="color:var(--info-fg)">Elements</span>
+        <!-- Authentic Antigravity Chat Window + Live Looping Inline Swarm Card -->
+        <div class="ag-chat col-8">
+          <div class="ag-chat-bar">
+            <div class="ag-chat-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span class="ag-chat-title mono">Antigravity · Chat</span>
+            <span id="nc5-stage-pill" class="pill pill-info tnum">Stage 1/4 · Dispatching</span>
           </div>
-          <div id="nc5-badges" class="grid-badges"></div>
+          <div class="ag-loop-rail" aria-hidden="true"><span id="nc5-loop-fill" class="ag-loop-fill"></span></div>
 
-          <div class="install-box">
-            <code id="install-cmd">tar -xzf nectere-linux-amd64.tar.gz -C ~/.gemini/config/plugins</code>
-            <button type="button" id="copy-install-btn" class="btn mono" style="min-height:26px;padding:0 10px;font-size:11.5px;flex-shrink:0">Copy</button>
-          </div>
-          <div id="copy-install-status" class="mono muted" role="status" style="font-size:11.5px;margin-top:-6px">
-            Zero-CGo Go binaries · 29 MCP tools · multi-call nectere-exec
-          </div>
+          <div class="ag-chat-body">
+            <!-- Simple User Prompt -->
+            <div class="ag-msg-user">
+              <div class="ag-avatar-user" aria-hidden="true">Y</div>
+              <div class="ag-prompt-bubble">
+                <span class="ag-slash">/nectere</span>
+                Refactor the auth middleware, add rate-limit tests, and run a security review across the API.
+              </div>
+            </div>
 
-          <div class="grid-metrics">
-            <div class="metric-box"><div class="metric-val" style="color:var(--info-fg)">100×</div><div class="metric-lbl">v1.2 Engine</div></div>
-            <div class="metric-box"><div class="metric-val" style="color:var(--ok-fg)">182+</div><div class="metric-lbl">Swarms/Host</div></div>
-            <div class="metric-box"><div class="metric-val">30-node</div><div class="metric-lbl">Mesh Stress Gate</div></div>
+            <!-- Antigravity Agent Reply + Real Inline SEP-1865 Card -->
+            <div class="ag-msg-agent">
+              <div class="ag-agent-head">
+                <img src="./logo.svg" width="20" height="20" alt="" aria-hidden="true" style="display:block;border-radius:5px;flex-shrink:0" />
+                <span class="ag-agent-name">Antigravity</span>
+                <span id="nc5-tool-chip" class="ag-tool-chip mono">nex_swarm_init · 4 tasks · shared tree</span>
+              </div>
+
+              <!-- Verbatim Inline Card (ui://nectere/swarm-card.html) -->
+              <div class="nc-card">
+                <div class="nc-header">
+                  <div class="space-between" style="gap:8px;flex-wrap:wrap">
+                    <span class="nc-card-title">
+                      <span id="nc5-card-dot" class="status-dot info"></span>
+                      <strong>auth-hardening</strong>
+                      <span class="mono muted" style="font-size:11.5px;font-weight:400">ui://nectere/swarm-card.html</span>
+                    </span>
+                    <span id="nc5-card-badge" class="pill pill-info tnum">DISPATCHING · 0/4</span>
+                  </div>
+                  <div id="nc5-card-metrics" class="h-metrics mono tnum"></div>
+                  <div id="nc5-step-bar" class="board-step-bar" data-progress-style="breakout" aria-hidden="true"></div>
+                </div>
+
+                <div class="sc-canvas-wrap">
+                  <svg id="nc5-inline-svg" class="sc-inline-svg" viewBox="0 0 640 246" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated inline Nectere swarm card graph"></svg>
+                </div>
+
+                <div id="nc5-card-footer" class="nc-footer mono"></div>
+              </div>
+
+              <p id="nc5-agent-reply" class="ag-agent-reply"></p>
+            </div>
           </div>
         </div>
 
-        <div class="surface col-7 stack-md">
-          <div class="surface-head" style="margin-bottom:0">
-            <span class="muted">INLINE CHAT SEP-1865 CARDS (ui://nectere/*)</span>
-            <div class="segmented" role="group" aria-label="Inline card preview">
-              <button type="button" data-nc5-card="swarm" class="seg-btn active">swarm-card</button>
-              <button type="button" data-nc5-card="mesh" class="seg-btn">mesh-card</button>
-              <button type="button" data-nc5-card="proof" class="seg-btn">proof-card</button>
+        <!-- Clean Drop-In Install Panel -->
+        <div class="surface col-4 stack-md" style="justify-content:space-between">
+          <div class="stack-md">
+            <div class="space-between mono" style="font-size:12px;color:var(--ink-muted)">
+              <span>DROP-IN ANTIGRAVITY PLUGIN</span>
+              <span style="color:var(--ok-fg)">v1.2.3</span>
+            </div>
+
+            <ol class="install-steps">
+              <li>
+                <strong>Download release tarball</strong>
+                <span>Zero-CGo Go binaries for macOS &amp; Linux (<code>arm64</code> / <code>amd64</code>).</span>
+              </li>
+              <li>
+                <strong>Extract into Antigravity plugins</strong>
+                <div class="install-box" style="margin-top:6px">
+                  <code id="install-cmd">tar -xzf nectere-linux-amd64.tar.gz -C ~/.gemini/config/plugins</code>
+                  <button type="button" id="copy-install-btn" class="btn mono" style="min-height:26px;padding:0 10px;font-size:11.5px;flex-shrink:0">Copy</button>
+                </div>
+                <div id="copy-install-status" class="mono muted" role="status" style="font-size:11px;margin-top:4px">
+                  29 MCP tools · 4 eager alwaysLoad · multi-call nectere-exec
+                </div>
+              </li>
+              <li>
+                <strong>Enable &amp; type <code>/nectere</code></strong>
+                <span>Turn on <strong>Nectere</strong> under Plugins, then prompt normally in chat.</span>
+              </li>
+            </ol>
+
+            <div class="tray mono muted" style="font-size:11.5px;line-height:1.55">
+              <strong style="color:var(--ink-fg);display:block;margin-bottom:3px">Or build from source:</strong>
+              <code>git clone https://github.com/WillBeebe/nectere &amp;&amp; cd nectere &amp;&amp; make install</code>
             </div>
           </div>
 
-          <div id="nc5-card-preview"></div>
-
-          <div>
-            <div class="mono muted" style="font-size:11px;margin-bottom:6px">VERBATIM PLUGIN STATUS &amp; DAG SURGERY GLYPHS</div>
-            <div id="nc5-glyph-strip" class="glyph-strip" aria-label="Plugin status glyphs"></div>
-          </div>
-
-          <div class="tray mono muted" style="font-size:12px">
-            <strong style="color:var(--ink-fg)">Build from source:</strong>
-            <code>git clone https://github.com/WillBeebe/nectere &amp;&amp; cd nectere &amp;&amp; make install</code>
+          <div class="stack-sm">
+            <div class="grid-metrics">
+              <div class="metric-box"><div class="metric-val" style="color:var(--info-fg)">100×</div><div class="metric-lbl">v1.2 Engine</div></div>
+              <div class="metric-box"><div class="metric-val" style="color:var(--ok-fg)">182+</div><div class="metric-lbl">Swarms/Host</div></div>
+              <div class="metric-box"><div class="metric-val">29</div><div class="metric-lbl">MCP Tools</div></div>
+            </div>
+            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer" style="width:100%">
+              Download v1.2.3 on GitHub Releases ↗
+            </a>
           </div>
         </div>
       </div>
