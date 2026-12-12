@@ -63,7 +63,11 @@ Nectere queries the active Language Server model catalog dynamically at runtime 
 
 ### Option A: Prebuilt Release Bundle (macOS / Linux)
 
-Download the matching archive (`nectere-darwin-arm64`, `nectere-darwin-amd64`, `nectere-linux-amd64`, or `nectere-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/WillBeebe/nectere/releases), verify the checksum, and extract into `~/.gemini/config/plugins/nectere`:
+Download the `nectere-<os>-<arch>.tar.gz` archive for your platform and `SHA256SUMS`. Tagged releases include binaries for macOS and Linux on arm64 and amd64. [GitHub Releases](https://github.com/WillBeebe/nectere/releases)
+
+For a specific commit on `main` or a pull request, download `release-<os>-<arch>` and `release-checksums` from the same workflow run and unzip both into one directory. Each platform artifact contains the Antigravity and Codex archives. [Release & Test runs](https://github.com/WillBeebe/nectere/actions/workflows/release.yml)
+
+Verify the checksum and install the Antigravity archive.
 
 ```bash
 set -e -o pipefail

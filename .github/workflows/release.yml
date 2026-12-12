@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -17,34 +21,102 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Run tests with race detector
+        id: race
+        shell: bash
+        run: go test -count=1 -race -short -timeout 45m ./... 2>&1 | tee "$RUNNER_TEMP/go-test.log"
+      - name: Annotate test failures
+        if: failure() && steps.race.outcome == 'failure'
         run: |
-          set +e
-          go test -race -short -timeout 45m ./... 2>&1 | tee /tmp/go-test.log
-          rc=${PIPESTATUS[0]}
-          if [ "$rc" -ne 0 ]; then
-            grep -E '^(--- FAIL:|FAIL\t|[[:space:]]+[a-zA-Z0-9_./-]+:[0-9]+:|panic:|WARNING: DATA RACE)' /tmp/go-test.log | head -n 40 | while IFS= read -r line; do
-              echo "::error::${line}"
-            done
-          fi
-          exit "$rc"
+          awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/go-test.log"
+      - name: Save failing test log
+        if: failure() && steps.race.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-test-log
+          path: ${{ runner.temp }}/go-test.log
+          overwrite: true
 
-  release:
-    needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+  build:
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [darwin, linux]
+        arch: [amd64, arm64]
+    env:
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build multi-platform plugin bundles
-        run: make dist-all
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Build and verify both plugin bundles
+        run: |
+          make dist dist-codex
+          make verify-dist-platform
+      - name: Smoke-test the packaged Linux binaries
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: |
+          tar -xzf dist/nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          tar -xzf dist/codex-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/codex-nectere/bin/dag-runner" --version
+          "$RUNNER_TEMP/codex-nectere/bin/dag-ctl" --version
+          NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$'
+      - uses: actions/upload-artifact@v7
         with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            dist/nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/codex-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  checksums:
+    name: Verify release set
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums for all eight archives
+        run: make dist-checksums
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, checksums]
+    concurrency: publish-${{ github.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Verify release downloads
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Publish verified archives
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
-            dist/*.zip
             dist/SHA256SUMS

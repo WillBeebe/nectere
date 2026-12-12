@@ -9,7 +9,7 @@ DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz)
 
-.PHONY: all build test test-race tidy install dist dist-all dist-darwin-arm64 dist-darwin clean
+.PHONY: all build test test-race tidy install dist dist-all dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -54,13 +54,21 @@ dist-all:
 	rm -f "$(DIST_DIR)/SHA256SUMS"
 	set -e; for platform in $(DIST_PLATFORMS); do \
 		$(MAKE) dist dist-codex TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) verify-dist-platform TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 	done
+	$(MAKE) dist-checksums
+
+# Keep archive names relative so downloads can be verified from any directory.
+dist-checksums:
 	cd "$(DIST_DIR)" && \
 		if command -v sha256sum >/dev/null 2>&1; then \
 			sha256sum $(DIST_ARCHIVES); \
 		else \
 			shasum -a 256 $(DIST_ARCHIVES); \
-		fi > SHA256SUMS
+		fi > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS
+
+verify-dist-platform:
+	python3 .github/scripts/verify-bundles.py "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
 dist:
 	rm -rf $(DIST_STAGE) $(DIST_TARBALL)
