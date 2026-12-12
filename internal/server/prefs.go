@@ -41,6 +41,10 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 		if mem.PlasmaBrightness > 0 {
 			brightness = mcp.NormalizePlasmaBrightness(mem.PlasmaBrightness)
 		}
+		uiScale := def.UIScale
+		if mcp.IsValidUIScale(mem.UIScale) {
+			uiScale = mcp.NormalizeUIScale(mem.UIScale)
+		}
 		return mcp.UIPrefs{
 			ModelIconPack:       pack,
 			MeshPlacementPolicy: policy,
@@ -48,6 +52,7 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 			ProgressStyle:       progStyle,
 			GraphBgTheme:        graphBg,
 			PlasmaBrightness:    brightness,
+			UIScale:             uiScale,
 		}
 	}
 	return mcp.DefaultUIPrefs()
@@ -64,6 +69,7 @@ type uiPrefsUpdateRequest struct {
 	ProgressStyle       *string `json:"progress_style"`
 	GraphBgTheme        *string `json:"graph_bg_theme"`
 	PlasmaBrightness    *int    `json:"plasma_brightness"`
+	UIScale             *string `json:"ui_scale"`
 }
 
 func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +135,16 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var rawUIScale string
+	if req.UIScale != nil {
+		rawUIScale = strings.TrimSpace(*req.UIScale)
+		if rawUIScale != "" && !mcp.IsValidUIScale(rawUIScale) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "invalid ui_scale: must be auto, 100, 125, or 150",
+			})
+			return
+		}
+	}
 
 	prefs := s.currentUIPrefs()
 	if rawPack != "" {
@@ -148,6 +164,9 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PlasmaBrightness != nil {
 		prefs.PlasmaBrightness = mcp.NormalizePlasmaBrightness(*req.PlasmaBrightness)
+	}
+	if rawUIScale != "" {
+		prefs.UIScale = mcp.NormalizeUIScale(rawUIScale)
 	}
 
 	if strings.TrimSpace(s.cfg.DataDir) != "" {

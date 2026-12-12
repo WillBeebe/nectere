@@ -221,6 +221,7 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	t.Setenv(mcp.EnvGraphOrientation, "")
 	t.Setenv(mcp.EnvProgressStyle, "")
 	t.Setenv(mcp.EnvMeshPlacementPolicy, "")
+	t.Setenv(mcp.EnvUIScale, "")
 
 	const tok = "prefs-sse-tok"
 	exec := &mcp.Executor{LS: &tkStubLS{}}
@@ -249,6 +250,7 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		"progress_style":        "studio",
 		"mesh_placement_policy": "prefer_mesh",
 		"plasma_brightness":     145,
+		"ui_scale":              "125%",
 	}); code != http.StatusOK {
 		t.Fatalf("POST /api/prefs status=%d body=%s", code, body)
 	}
@@ -263,14 +265,16 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		}
 		if got.ModelIconPack != mcp.ModelIconPackPhysics || got.GraphOrientation != mcp.GraphOrientationLR ||
 			got.ProgressStyle != mcp.ProgressStyleStudio || got.MeshPlacementPolicy != mcp.MeshPlacementPreferMesh ||
-			got.PlasmaBrightness != 145 {
+			got.PlasmaBrightness != 145 || got.UIScale != mcp.UIScale125 {
 			t.Fatalf("%s unexpected prefs payload: %+v", label, got)
 		}
 	}
 
 	// 2. Rejected POST /api/prefs and failed set_ui_prefs must NOT publish SSE prefs events.
-	if code, _, _ := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"bogus"}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid POST /api/prefs status=%d, want 400", code)
+	for _, bad := range []string{`{"model_icon_pack":"bogus"}`, `{"ui_scale":"200"}`} {
+		if code, _, _ := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", bad); code != http.StatusBadRequest {
+			t.Fatalf("invalid POST /api/prefs %s status=%d, want 400", bad, code)
+		}
 	}
 	errMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 1, "nex_swarm_status", map[string]any{
 		"swarm_id":     snap.SwarmID,
@@ -279,11 +283,18 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	if !errMCP.IsError {
 		t.Fatalf("expected invalid set_ui_prefs MCP call to fail, got %+v", errMCP)
 	}
+	errScaleMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 2, "nex_swarm_status", map[string]any{
+		"swarm_id":     snap.SwarmID,
+		"set_ui_prefs": map[string]any{"ui_scale": "invalid-scale"},
+	})
+	if !errScaleMCP.IsError {
+		t.Fatalf("expected invalid set_ui_prefs.ui_scale MCP call to fail, got %+v", errScaleMCP)
+	}
 
 	// 3. Successful MCP call with set_ui_prefs publishes updated event="prefs" globally (no skipped failure event).
-	okMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 2, "nex_swarm_status", map[string]any{
+	okMCP := callSignedMCPHTTP(t, h, ts.URL, "conv-prefs-coord", 3, "nex_swarm_status", map[string]any{
 		"swarm_id":     snap.SwarmID,
-		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "progress_style": "equalizer"},
+		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "progress_style": "equalizer", "ui_scale": "150%"},
 	})
 	if okMCP.IsError {
 		t.Fatalf("valid set_ui_prefs MCP call failed: %+v", okMCP)
@@ -297,12 +308,12 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &got); err != nil {
 			t.Fatalf("%s unmarshal mcp prefs: %v", label, err)
 		}
-		if got.ModelIconPack != mcp.ModelIconPackText || got.ProgressStyle != mcp.ProgressStyleEqualizer {
+		if got.ModelIconPack != mcp.ModelIconPackText || got.ProgressStyle != mcp.ProgressStyleEqualizer || got.UIScale != mcp.UIScale150 {
 			t.Fatalf("%s unexpected mcp prefs payload: %+v", label, got)
 		}
 	}
 
-	// 4. In-memory POST /api/prefs (DataDir="") also broadcasts event="prefs".
+	// 4. In-memory POST /api/prefs (DataDir="") also broadcasts event="prefs" with normalized ui_scale.
 	hMem := newServerTestHarness(t, false, func(c *Config) { c.DataDir = ""; c.Token = "mem-sse-tok"; c.LS = nil })
 	hMem.Srv.events.mu.Lock()
 	hMem.Srv.events.coalesce = 2 * time.Second
@@ -311,12 +322,12 @@ func TestPrefs_LiveSSEBroadcastAndMCPSetUIPrefs(t *testing.T) {
 	tsMem := mustLiveServer(t, hMem.Handler)
 	subMem := openSSEStreamQuery(t, tsMem.Client(), tsMem.URL, "mem-sse-tok", "?swarm_id=sw-only", 5*time.Second)
 	defer subMem.close()
-	if code, _, body := hMem.doLive(t, tsMem.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics"}`); code != http.StatusOK {
+	if code, _, body := hMem.doLive(t, tsMem.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics","ui_scale":"125%"}`); code != http.StatusOK {
 		t.Fatalf("in-memory POST /api/prefs status=%d body=%s", code, body)
 	}
 	ev, data := readSSEEventWithin(t, subMem, "subMem", 500*time.Millisecond)
 	var memGot mcp.UIPrefs
-	if ev != "prefs" || json.Unmarshal([]byte(data), &memGot) != nil || memGot.ModelIconPack != mcp.ModelIconPackPhysics {
+	if ev != "prefs" || json.Unmarshal([]byte(data), &memGot) != nil || memGot.ModelIconPack != mcp.ModelIconPackPhysics || memGot.UIScale != mcp.UIScale125 {
 		t.Fatalf("in-memory prefs SSE mismatch: ev=%q data=%s", ev, data)
 	}
 }
@@ -604,5 +615,217 @@ func TestPrefs_GraphBgThemeEndpointPersistenceAndValidation(t *testing.T) {
 	var got2 mcp.UIPrefs
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got2) != nil || got2.GraphBgTheme != mcp.GraphBgThemeHydrogen {
 		t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, got2, rec.Body.String())
+	}
+}
+
+func TestPrefs_UIScaleEndpointPersistencePartialAndValidation(t *testing.T) {
+	t.Setenv(mcp.EnvUIScale, "")
+	t.Setenv(mcp.EnvModelIcons, "")
+	t.Setenv(mcp.EnvGraphOrientation, "")
+	h := newServerTestHarness(t, false, func(c *Config) { c.Token = "uiscale-prefs-tok"; c.LS = nil })
+	ts := mustLiveServer(t, h.Handler)
+
+	// Default ui_scale is "auto".
+	var got mcp.UIPrefs
+	if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.UIScale != mcp.UIScaleAuto {
+		t.Fatalf("default GET /api/prefs = %+v (code=%d), want ui_scale=auto", got, code)
+	}
+
+	// Invalid non-empty ui_scale returns HTTP 400 without creating ui_prefs.json.
+	for _, bad := range []string{`{"ui_scale":"bogus"}`, `{"ui_scale":"200"}`, `{"ui_scale":"75%"}`, `{"ui_scale":"auto%"}`} {
+		if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", bad); code != http.StatusBadRequest {
+			t.Fatalf("POST %s status=%d (%s), want 400", bad, code, body)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.DataDir, "ui_prefs.json")); !os.IsNotExist(err) {
+		t.Fatalf("ui_prefs.json should not exist after rejected ui_scale POST, stat err=%v", err)
+	}
+
+	// All valid ui_scale values normalize cleanly.
+	for _, tc := range []struct{ in, want string }{
+		{"100", mcp.UIScale100},
+		{"125", mcp.UIScale125},
+		{"150", mcp.UIScale150},
+		{"auto", mcp.UIScaleAuto},
+		{"125%", mcp.UIScale125},
+		{" 150% ", mcp.UIScale150},
+		{"AUTO", mcp.UIScaleAuto},
+	} {
+		if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"ui_scale":"`+tc.in+`"}`, &got); code != http.StatusOK || got.UIScale != tc.want {
+			t.Fatalf("POST ui_scale=%q status=%d got=%+v want=%q", tc.in, code, got, tc.want)
+		}
+	}
+
+	// Partial updates preserve ui_scale and sibling fields across disk reload.
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"model_icon_pack":"physics","graph_orientation":"LR","ui_scale":"125%"}`, &got); code != http.StatusOK {
+		t.Fatalf("POST combined prefs status=%d", code)
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"progress_style":"studio"}`, &got); code != http.StatusOK {
+		t.Fatalf("POST partial sibling update status=%d", code)
+	}
+	if got.UIScale != mcp.UIScale125 || got.ModelIconPack != mcp.ModelIconPackPhysics || got.GraphOrientation != mcp.GraphOrientationLR || got.ProgressStyle != mcp.ProgressStyleStudio {
+		t.Fatalf("partial sibling update did not preserve ui_scale/fields: %+v", got)
+	}
+	if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"ui_scale":"   "}`, &got); code != http.StatusOK || got.UIScale != mcp.UIScale125 {
+		t.Fatalf("empty ui_scale should preserve 125, status=%d got=%+v", code, got)
+	}
+
+	srv2 := New(Config{DataDir: h.DataDir, Token: h.Token})
+	defer srv2.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/prefs", nil)
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	rec := httptest.NewRecorder()
+	srv2.Handler().ServeHTTP(rec, req)
+	var got2 mcp.UIPrefs
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got2) != nil ||
+		got2.UIScale != mcp.UIScale125 || got2.ModelIconPack != mcp.ModelIconPackPhysics ||
+		got2.GraphOrientation != mcp.GraphOrientationLR || got2.ProgressStyle != mcp.ProgressStyleStudio {
+		t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, got2, rec.Body.String())
+	}
+
+	// In-memory fallback (DataDir == "") supports ui_scale validation, normalization, and partial preservation.
+	hMem := newServerTestHarness(t, false, func(c *Config) { c.DataDir = ""; c.Token = "mem-uiscale-tok"; c.LS = nil })
+	var memGot mcp.UIPrefs
+	if code := hMem.recJSON(t, http.MethodGet, "/api/prefs", nil, &memGot); code != http.StatusOK || memGot.UIScale != mcp.UIScaleAuto {
+		t.Fatalf("in-memory default GET /api/prefs status=%d got=%+v", code, memGot)
+	}
+	if recPost := hMem.doRec(http.MethodPost, "/api/prefs", `{"ui_scale":"150%"}`); recPost.Code != http.StatusOK {
+		t.Fatalf("in-memory POST ui_scale=150%% status=%d body=%s", recPost.Code, recPost.Body.String())
+	}
+	if recBad := hMem.doRec(http.MethodPost, "/api/prefs", `{"ui_scale":"999"}`); recBad.Code != http.StatusBadRequest {
+		t.Fatalf("in-memory invalid ui_scale status=%d, want 400", recBad.Code)
+	}
+	if recSibling := hMem.doRec(http.MethodPost, "/api/prefs", `{"model_icon_pack":"text"}`); recSibling.Code != http.StatusOK {
+		t.Fatalf("in-memory partial update status=%d body=%s", recSibling.Code, recSibling.Body.String())
+	}
+	if code := hMem.recJSON(t, http.MethodGet, "/api/prefs", nil, &memGot); code != http.StatusOK || memGot.UIScale != mcp.UIScale150 || memGot.ModelIconPack != mcp.ModelIconPackText {
+		t.Fatalf("in-memory GET /api/prefs after partial update = %+v (code=%d)", memGot, code)
+	}
+}
+
+// TestPrefs_UIScaleHTTPAndSSEPersistWithoutSnapBack is the #508 regression. The
+// board saves a display scale with POST /api/prefs {"ui_scale": ...} and then
+// reconciles its picker against both the echoed response and the global SSE
+// event="prefs" broadcast. While the handler dropped ui_scale, both carried the
+// previous scale and snapped the picker straight back.
+func TestPrefs_UIScaleHTTPAndSSEPersistWithoutSnapBack(t *testing.T) {
+	t.Setenv(mcp.EnvUIScale, "")
+	t.Setenv(mcp.EnvProgressStyle, "")
+
+	for _, mode := range []struct {
+		name     string
+		inMemory bool
+	}{
+		{"disk", false},
+		{"in_memory", true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			tok := "uiscale-sse-tok-" + mode.name
+			h := newServerTestHarness(t, false, func(c *Config) {
+				c.Token = tok
+				c.LS = nil
+				if mode.inMemory {
+					c.DataDir = ""
+				}
+			})
+			// A large coalesce window proves prefs events are delivered immediately.
+			h.Srv.events.mu.Lock()
+			h.Srv.events.coalesce = 2 * time.Second
+			h.Srv.events.ping = 30 * time.Second
+			h.Srv.events.mu.Unlock()
+			ts := mustLiveServer(t, h.Handler)
+			// A swarm-scoped subscriber must still receive the global prefs broadcast.
+			sub := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id=sw-unrelated", 15*time.Second)
+			defer sub.close()
+
+			getScale := func(label string) string {
+				t.Helper()
+				var cur mcp.UIPrefs
+				if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &cur); code != http.StatusOK {
+					t.Fatalf("%s: GET /api/prefs status=%d", label, code)
+				}
+				return cur.UIScale
+			}
+			nextPrefsEvent := func(label string) mcp.UIPrefs {
+				t.Helper()
+				ev, data := readSSEEventWithin(t, sub, label, 2*time.Second)
+				var pushed mcp.UIPrefs
+				if ev != "prefs" {
+					t.Fatalf("%s: SSE event=%q, want prefs (data=%s)", label, ev, data)
+				}
+				if err := json.Unmarshal([]byte(data), &pushed); err != nil {
+					t.Fatalf("%s: unmarshal SSE prefs: %v (data=%s)", label, err, data)
+				}
+				return pushed
+			}
+
+			if got := getScale("default"); got != mcp.UIScaleAuto {
+				t.Fatalf("default ui_scale = %q, want %q", got, mcp.UIScaleAuto)
+			}
+
+			// Leading with 150 moves off the "auto" default, so every preset
+			// (including the later return to "auto") is a real, observable change.
+			for i, want := range []string{mcp.UIScale150, mcp.UIScale100, mcp.UIScale125, mcp.UIScaleAuto, mcp.UIScale150} {
+				label := "step " + string(rune('1'+i)) + " ui_scale=" + want
+				var echoed mcp.UIPrefs
+				if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", map[string]any{"ui_scale": want}, &echoed); code != http.StatusOK {
+					t.Fatalf("%s: POST /api/prefs status=%d", label, code)
+				}
+				if echoed.UIScale != want {
+					t.Fatalf("%s: POST response echoed ui_scale=%q (snap-back), want %q", label, echoed.UIScale, want)
+				}
+				if pushed := nextPrefsEvent(label); pushed.UIScale != want {
+					t.Fatalf("%s: SSE prefs broadcast carried ui_scale=%q (snap-back), want %q", label, pushed.UIScale, want)
+				}
+				if got := getScale(label); got != want {
+					t.Fatalf("%s: GET /api/prefs ui_scale=%q, want %q", label, got, want)
+				}
+				if !mode.inMemory {
+					if disk := mcp.LoadUIPrefs(h.DataDir); disk.UIScale != want {
+						t.Fatalf("%s: ui_prefs.json ui_scale=%q, want %q", label, disk.UIScale, want)
+					}
+				}
+			}
+
+			// Invalid values return 400 and leave the saved scale untouched.
+			for _, bad := range []string{"bogus", "200", "75%", "auto%", "1.25", "-100", "125px"} {
+				code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", map[string]any{"ui_scale": bad})
+				if code != http.StatusBadRequest {
+					t.Fatalf("POST ui_scale=%q status=%d (%s), want 400", bad, code, body)
+				}
+				if !strings.Contains(string(body), "invalid ui_scale") {
+					t.Fatalf("POST ui_scale=%q error body=%s, want invalid ui_scale message", bad, body)
+				}
+				if got := getScale("after invalid " + bad); got != mcp.UIScale150 {
+					t.Fatalf("rejected ui_scale=%q changed saved scale to %q, want %q", bad, got, mcp.UIScale150)
+				}
+			}
+
+			// A sibling-only update keeps the saved scale. Its event must be the next
+			// one on the stream, which proves the rejected POSTs published nothing.
+			var echoed mcp.UIPrefs
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"progress_style":"studio"}`, &echoed); code != http.StatusOK ||
+				echoed.UIScale != mcp.UIScale150 || echoed.ProgressStyle != mcp.ProgressStyleStudio {
+				t.Fatalf("sibling-only POST status=%d got=%+v, want ui_scale=150 progress_style=studio", code, echoed)
+			}
+			if pushed := nextPrefsEvent("sibling-only update"); pushed.UIScale != mcp.UIScale150 || pushed.ProgressStyle != mcp.ProgressStyleStudio {
+				t.Fatalf("sibling-only SSE prefs = %+v, want ui_scale=150 progress_style=studio", pushed)
+			}
+
+			if mode.inMemory {
+				return
+			}
+			// The saved scale survives a restart on the same data dir.
+			srv2 := New(Config{DataDir: h.DataDir, Token: h.Token})
+			defer srv2.Close()
+			req := httptest.NewRequest(http.MethodGet, "/api/prefs", nil)
+			req.Header.Set("Authorization", "Bearer "+h.Token)
+			rec := httptest.NewRecorder()
+			srv2.Handler().ServeHTTP(rec, req)
+			var reloaded mcp.UIPrefs
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reloaded) != nil || reloaded.UIScale != mcp.UIScale150 {
+				t.Fatalf("reloaded GET /api/prefs status=%d got=%+v body=%s", rec.Code, reloaded, rec.Body.String())
+			}
+		})
 	}
 }
