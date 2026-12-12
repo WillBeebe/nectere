@@ -2350,12 +2350,15 @@ func TestCleanAbsPathSymlinkResolution(t *testing.T) {
 		t.Fatalf("cleanAbsPath(relative in symlink cwd) = %q, want %q", got, filepath.Join(realResolved, "rel", "child"))
 	}
 
-	// Broken symlink does not panic and falls back to deepest existing ancestor.
+	// A broken symlink keeps the lexical path; there is no target to canonicalize.
 	brokenLink := filepath.Join(root, "broken-link")
 	if err := os.Symlink(filepath.Join(root, "does-not-exist"), brokenLink); err != nil {
 		t.Fatal(err)
 	}
-	wantBroken := filepath.Join(cleanAbsPath(root), "broken-link", "sub")
+	wantBroken, err := filepath.Abs(filepath.Join(root, "broken-link", "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := cleanAbsPath(filepath.Join(brokenLink, "sub")); got != wantBroken {
 		t.Fatalf("cleanAbsPath(broken symlink child) = %q, want %q", got, wantBroken)
 	}
@@ -2715,7 +2718,11 @@ func TestListWorktrees_And_PruneOrphanWorktrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	repo := initTestRepo(t)
-	baseDir := filepath.Join(t.TempDir(), "worktrees")
+	baseRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDir := filepath.Join(baseRoot, "worktrees")
 	mgr := NewManager(baseDir)
 	defer mgr.Close()
 

@@ -1017,6 +1017,34 @@ func (c *memPGConn) QueryContext(_ context.Context, query string, args []driver.
 	} else {
 		atomic.AddInt64(&c.cluster.primaryReads, 1)
 	}
+	// Nexum 3.1 batches checkpoint reads when discovering/exporting tasks.
+	// Match PostgreSQL IN semantics: one row per matching ID in this namespace,
+	// omit absent IDs, and read the whole batch from one snapshot.
+	if strings.HasPrefix(up, "SELECT ID, VERSION, PAYLOAD FROM NEX_CHECKPOINTS WHERE NAMESPACE = $1 AND ID IN (") {
+		out := &memSQLiteRows{cols: []string{"id", "version", "payload"}}
+		ns := fmt.Sprint(args[0].Value)
+		appendMatches := func(source map[memSQLiteKey]memSQLiteRow) {
+			seen := make(map[string]bool, len(args)-1)
+			for _, arg := range args[1:] {
+				id := fmt.Sprint(arg.Value)
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				if row, exists := source[memSQLiteKey{ns: ns, id: id}]; exists {
+					out.data = append(out.data, []driver.Value{id, row.version, bytes.Clone(row.payload)})
+				}
+			}
+		}
+		if c.tx != nil {
+			appendMatches(c.tx.staged)
+		} else {
+			c.cluster.mu.Lock()
+			appendMatches(c.cluster.rows)
+			c.cluster.mu.Unlock()
+		}
+		return out, nil
+	}
 	var row memSQLiteRow
 	var ok bool
 	ns := fmt.Sprint(args[0].Value)

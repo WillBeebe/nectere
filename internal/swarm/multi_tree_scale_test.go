@@ -122,11 +122,11 @@ func TestMultiTree3xSameCodebase(t *testing.T) {
 	wsURI := "file://" + wsDir
 
 	var dirtyCalls atomic.Int32
-	h.mgr.wsBus.dirtyPathsFn = func(context.Context, string) ([]string, bool, error) {
+	h.mgr.wsBus.SetDirtyPathsReader(func(context.Context, string) ([]string, bool, error) {
 		dirtyCalls.Add(1)
 		time.Sleep(40 * time.Millisecond)
 		return []string{"shared/contract.go"}, false, nil
-	}
+	})
 
 	var locks []*swarmFixture
 	for i := 0; i < 3; i++ {

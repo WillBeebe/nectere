@@ -153,10 +153,18 @@ func (m *Manager) buildAndStoreExecEnvelope(req execauth.MintRequest, rotate boo
 	return env, claims, nil
 }
 
-func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID, wsRoot string, ttl time.Duration) (activeconv.ExecAuthEnvelope, execauth.Claims, error) {
+func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID, wsRoot string, ttl time.Duration, previousGeneration uint64, replacement bool) (activeconv.ExecAuthEnvelope, execauth.Claims, error) {
+	var generation uint64
+	if replacement {
+		if previousGeneration >= ^uint64(0)-2 {
+			return activeconv.ExecAuthEnvelope{}, execauth.Claims{}, errors.New("execauth: token generation exhausted")
+		}
+		generation = previousGeneration + 1
+	}
 	return m.buildAndStoreExecEnvelope(execauth.MintRequest{
 		SwarmID: swarmID, MemberName: memberName, Role: role, PublicID: pubID, ConversationID: convID, TTL: ttl,
-	}, false, wsRoot)
+		Generation: generation,
+	}, replacement, wsRoot)
 }
 
 // RotateExecToken revokes prior tokens for (swarmID, memberName) and mints generation+1.
@@ -170,17 +178,20 @@ func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration)
 		return activeconv.ExecAuthEnvelope{}, err
 	}
 	ls.mu.Lock()
+	defer ls.mu.Unlock()
 	mem := ls.state.Members[name]
 	if mem == nil || mem.State == MemberStateKilled {
-		ls.mu.Unlock()
 		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s is not active in swarm %q", name, swarmID)
 	}
 	if mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) {
-		ls.mu.Unlock()
 		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s in swarm %q is not a Style #3 executable member", name, swarmID)
+	}
+	if mem.ExecTokenGeneration == ^uint64(0) {
+		return activeconv.ExecAuthEnvelope{}, errors.New("execauth: token generation exhausted")
 	}
 	req := execauth.MintRequest{
 		SwarmID: swarmID, MemberName: name, Role: mem.Role, PublicID: mem.PublicID, ConversationID: mem.ConversationID, TTL: ttl,
+		Generation: mem.ExecTokenGeneration + 1,
 	}
 	wsRoot := ""
 	if mem.Worktree != nil && mem.Worktree.Path != "" {
@@ -188,22 +199,20 @@ func (m *Manager) RotateExecToken(swarmID, memberName string, ttl time.Duration)
 	} else if len(ls.state.WorkspaceURIs) > 0 {
 		wsRoot = strings.TrimPrefix(ls.state.WorkspaceURIs[0], "file://")
 	}
-	ls.mu.Unlock()
-
+	// Minting is local cryptography and in-memory issuer/cache mutation. Keep the
+	// aggregate lock through it: validating only after RotateMember would already
+	// have revoked a replacement identity's or concurrent successor's token.
+	// Lock order is aggregate -> execAuthMu / issuer; neither takes ls.mu.
 	env, claims, err := m.buildAndStoreExecEnvelope(req, true, wsRoot)
 	if err != nil {
 		return activeconv.ExecAuthEnvelope{}, err
 	}
 	exp := env.ExpiresAt
-	ls.mu.Lock()
-	if cur := ls.state.Members[name]; cur != nil && cur.State != MemberStateKilled {
-		cur.ExecTokenID = claims.TokenID
-		cur.ExecTokenExpiresAt = &exp
-		cur.ExecTokenGeneration = claims.Generation
-		ls.dirtySet.MarkMember(name)
-		_ = ls.flushDirtyLocked()
-	}
-	ls.mu.Unlock()
+	mem.ExecTokenID = claims.TokenID
+	mem.ExecTokenExpiresAt = &exp
+	mem.ExecTokenGeneration = claims.Generation
+	ls.dirtySet.MarkMember(name)
+	_ = ls.flushDirtyLocked()
 	return env, nil
 }
 

@@ -227,10 +227,10 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 
 		before := telemetry.Default().Watchdog.Snapshot()
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		h.advance(100 * time.Millisecond)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		fed.mu.Lock()
 		gotCancels := slices.Clone(fed.cancels)
@@ -305,7 +305,7 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 
 		before := telemetry.Default().Watchdog.Snapshot()
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		fed.mu.Lock()
 		gotTick1 := slices.Clone(fed.cancels)
@@ -333,7 +333,7 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		// Case B: advance +39m (total 41m > default 40m remoteActiveTimeout) -> wExpired cancels + escalates.
 		h.advance(39 * time.Minute)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		fed.mu.Lock()
 		gotAll := slices.Clone(fed.cancels)
@@ -392,7 +392,7 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 
 		// Tick #1: witness re-wake grace period (no premature cancel yet).
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		mid := telemetry.Default().Watchdog.Snapshot()
 		wantEq(t, mid.WitnessRewokes-before.WitnessRewokes, uint64(1), "WitnessRewokes delta")
 		fed.mu.Lock()
@@ -402,7 +402,7 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		// Tick #2 past escalateTimeout: cancels stalled remote review and escalates to @coordinator.
 		h.advance(40 * time.Millisecond)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		after := telemetry.Default().Watchdog.Snapshot()
 		wantEq(t, after.WitnessEscalations-before.WitnessEscalations, uint64(1), "WitnessEscalations delta")
@@ -455,12 +455,12 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 
 		// Tick #1 past 45s: rewoke recorded, 0 cancels.
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 
 		// At +5m (well past 135s!): online peer must NOT be cancelled or escalated yet.
 		h.advance(5 * time.Minute)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		fed.mu.Lock()
 		wantEq(t, len(fed.cancels), 0, "online remote witness must not cancel at 5m (<10m remote grace)")
 		fed.mu.Unlock()
@@ -468,7 +468,7 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		// Past 10m remote witness grace (+6m more = 11m after rewoke): cancels and escalates cleanly.
 		h.advance(6 * time.Minute)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		fed.mu.Lock()
 		gotCancels := slices.Clone(fed.cancels)
 		fed.mu.Unlock()
@@ -520,7 +520,7 @@ func TestRemoteCancelModeA_WatchdogExpiredChildSwarmAndHasActiveChildGuard(t *te
 
 	h.advance(35 * time.Second)
 	wd.tick()
-	wd.wg.Wait()
+	wd.Join()
 
 	wantTrue(t, !h.mgr.hasActiveChildSwarmsForWatchdog(), "expected false after child swarm TTL expiration")
 	wantEq(t, child.state().Status, SwarmStatusPruned, "expected child swarm pruned on deadline")

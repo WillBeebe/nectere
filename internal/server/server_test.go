@@ -752,6 +752,7 @@ globalThis.document = {
 };
 `
 	body := `
+runPromise((async () => {
 const N = window.__nectere;
 const noop = () => {};
 N.state = {
@@ -814,14 +815,14 @@ Object.assign(N.api, {
 });
 
 // 1. Empty state keeps #freshness-btn visible in #app-topbar
-runPromise(N.swarm.refresh());
+await N.swarm.refresh();
 assert(!domIds['app-topbar'].classList.contains('hidden'), 'empty state keeps topbar visible');
 assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'empty state keeps freshness in topbar');
 
 // 2. Active swarm folds #freshness-btn + #freshness-popover into unified hero bar
 apiMode = 'active';
 N.state.selectedSwarmId = 'swm-main';
-runPromise(N.swarm.refresh());
+await N.swarm.refresh();
 assert(domIds['app-topbar'].classList.contains('hidden'), 'active swarm hides stacked topbar');
 assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'active swarm moves freshness into hero actions');
 assert(domIds['subtab-blackboard-badge'].textContent === '2', 'blackboard badge populates before clicking tab');
@@ -909,6 +910,7 @@ N.swarm.onPrefsChanged();
 assert(domIds['sw-inspector-head'].classList.contains('stripe-active'), 'inspector header left stripe');
 assert(domIds['sw-detail-title'].textContent === 'Build Core API' && domIds['sw-detail-title'].title === 't1_build_core_api', 'inspector humanized title + raw tooltip');
 assert(domIds['sw-detail-hmetrics'].innerHTML.includes('@w1') && domIds['sw-detail-body'].innerHTML.includes('t1_build_core_api'), 'inspector hairline metrics & raw task ID');
+})());
 `
 	runJSHarness(t, "board_chrome_and_subtabs",
 		withOptionalStore("assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"),
@@ -1449,9 +1451,7 @@ globalThis.fetch = (url) => {
 globalThis.window.location = { search: '?view=aux&swarm=swm-a', hash: '', pathname: '/' };
 `
 	body := `
-const loop = imports.gi.GLib.MainLoop.new(null, false);
-let runErr = null;
-(async () => {
+runPromise((async () => {
 const N = window.__nectere;
 const byId = globalThis.__domById;
 const tabSw = ensureEl('tab-swarm');
@@ -1566,9 +1566,7 @@ N.store.dispatch(N.actions.meshLoaded(JSON.parse(JSON.stringify(snap)), '', 1000
 assert(sumWrites === 1, 'first meshLoaded rendered summary once, got ' + sumWrites);
 N.store.dispatch(N.actions.meshLoaded(JSON.parse(JSON.stringify(snap)), '', 2000));
 assert(sumWrites === 1, 'second identical meshLoaded triggered zero extra renders, got ' + sumWrites);
-})().catch((e) => { runErr = e; }).finally(() => loop.quit());
-loop.run();
-if (runErr) throw runErr;
+})());
 `
 	runJSHarness(t, "store_reactive_sse_integ",
 		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/04_graph.js", "assets/js/05_swarm.js", "assets/js/07_boot.js"},

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,23 +23,24 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nectere/internal/worktree"
-	"github.com/WillBeebe/nexum/v3/chargeledger"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
 	// DelegationGrantDomain domain-separates Ed25519 signatures on parent -> child DelegationGrants.
-	DelegationGrantDomain = "nectere/delegation/v1"
+	DelegationGrantDomain = lineage.DelegationGrantDomain
 	// ChildRollupDomain domain-separates Ed25519 signatures on ChildSwarmProofRollups.
-	ChildRollupDomain = "nectere/rollup/v1"
+	ChildRollupDomain = lineage.ChildRollupDomain
 
-	maxDescendantWorkersJSONBytes         = 64 * 1024
-	childRollupWorkersEncodingGzipJSON    = "gzip+json"
-	maxDescendantWorkersV2Count           = 65536
-	maxDescendantWorkersDecompressedBytes = 8 << 20  // 8 MiB anti-zip-bomb cap covering up to 65,536 64-hex pubkey IDs
-	maxRemoteArchiveDecompressedBytes     = 64 << 20 // 64 MiB anti-zip-bomb limit
+	childRollupWorkersEncodingGzipJSON    = lineage.ChildRollupWorkersEncodingGzipJSON
+	maxDescendantWorkersV2Count           = lineage.MaxDescendantWorkersV2Count
+	maxDescendantWorkersDecompressedBytes = lineage.MaxDescendantWorkersDecompressedBytes // 8 MiB anti-zip-bomb cap covering up to 65,536 64-hex pubkey IDs
 	defaultProtocolTokenResourceLimit     = uint64(1) << 50
 )
 
@@ -631,123 +631,18 @@ func (m *Manager) ResolveTargetSwarm(convID, explicitSwarmID, toolName, action, 
 
 // --- RecursionPolicy Defaults & Monotonic Narrowing ---
 
-func defaultRecursionPolicy() RecursionPolicy {
-	return RecursionPolicy{
-		MaxDepth:             DefaultMaxRecursionDepth,
-		MaxChildrenPerNode:   DefaultMaxChildrenPerNode,
-		MaxActiveSwarms:      DefaultMaxActiveSwarmsPerTree,
-		MaxTreeMembers:       DefaultMaxTreeMembers,
-		MaxConcurrentActive:  DefaultMaxConcurrentActive,
-		MaxCostTierRank:      0,
-		DefaultChildShareBps: DefaultChildBudgetShareBps,
-		IdleTTLSeconds:       DefaultIdleTTLSeconds,
-		TTLSeconds:           DefaultChildTTLSeconds,
-		AllowParallelBranch:  false,
-	}
-}
+func defaultRecursionPolicy() RecursionPolicy { return lineage.DefaultRecursionPolicy() }
 
-func clampRecursionPolicy(p RecursionPolicy) RecursionPolicy {
-	out := p
-	if out.MaxDepth <= 0 {
-		out.MaxDepth = DefaultMaxRecursionDepth
-	} else if out.MaxDepth > HardMaxRecursionDepth {
-		out.MaxDepth = HardMaxRecursionDepth
-	}
-	if out.MaxChildrenPerNode <= 0 {
-		out.MaxChildrenPerNode = DefaultMaxChildrenPerNode
-	} else if out.MaxChildrenPerNode > HardMaxChildrenPerNode {
-		out.MaxChildrenPerNode = HardMaxChildrenPerNode
-	}
-	if out.MaxActiveSwarms <= 0 {
-		out.MaxActiveSwarms = DefaultMaxActiveSwarmsPerTree
-	} else if out.MaxActiveSwarms > HardMaxActiveSwarmsPerTree {
-		out.MaxActiveSwarms = HardMaxActiveSwarmsPerTree
-	}
-	if out.MaxTreeMembers <= 0 {
-		out.MaxTreeMembers = DefaultMaxTreeMembers
-	} else if out.MaxTreeMembers > HardMaxTreeMembers {
-		out.MaxTreeMembers = HardMaxTreeMembers
-	}
-	if out.MaxConcurrentActive <= 0 {
-		out.MaxConcurrentActive = DefaultMaxConcurrentActive
-	} else if out.MaxConcurrentActive > HardMaxConcurrentActive {
-		out.MaxConcurrentActive = HardMaxConcurrentActive
-	}
-	if out.MaxCostTierRank < 0 {
-		out.MaxCostTierRank = 0
-	} else if out.MaxCostTierRank > 4 {
-		out.MaxCostTierRank = 4
-	}
-	if out.DefaultChildShareBps > 10000 {
-		out.DefaultChildShareBps = 10000
-	}
-	if out.IdleTTLSeconds < 0 {
-		out.IdleTTLSeconds = 0
-	} else if out.IdleTTLSeconds == 0 {
-		out.IdleTTLSeconds = DefaultIdleTTLSeconds
-	}
-	if out.TTLSeconds < 0 {
-		out.TTLSeconds = 0
-	}
-	return out
-}
+func clampRecursionPolicy(p RecursionPolicy) RecursionPolicy { return lineage.ClampRecursionPolicy(p) }
 
 func effectiveRecursionPolicy(p *RecursionPolicy) RecursionPolicy {
-	if p == nil {
-		return defaultRecursionPolicy()
-	}
-	return clampRecursionPolicy(*p)
+	return lineage.EffectiveRecursionPolicy(p)
 }
 
 // narrowRecursionPolicy monotonically narrows requested against parent and hard
 // ceilings (a child can never widen any recursion bound beyond its parent).
 func narrowRecursionPolicy(parent, requested RecursionPolicy) RecursionPolicy {
-	p := clampRecursionPolicy(parent)
-	out := p
-
-	if requested.MaxDepth > 0 && requested.MaxDepth < out.MaxDepth {
-		out.MaxDepth = requested.MaxDepth
-	}
-	if requested.MaxChildrenPerNode > 0 && requested.MaxChildrenPerNode < out.MaxChildrenPerNode {
-		out.MaxChildrenPerNode = requested.MaxChildrenPerNode
-	}
-	if requested.MaxActiveSwarms > 0 && requested.MaxActiveSwarms < out.MaxActiveSwarms {
-		out.MaxActiveSwarms = requested.MaxActiveSwarms
-	}
-	if requested.MaxTreeMembers > 0 && requested.MaxTreeMembers < out.MaxTreeMembers {
-		out.MaxTreeMembers = requested.MaxTreeMembers
-	}
-	if requested.MaxConcurrentActive > 0 && requested.MaxConcurrentActive < out.MaxConcurrentActive {
-		out.MaxConcurrentActive = requested.MaxConcurrentActive
-	}
-	if requested.MaxCostTierRank > 0 {
-		reqRank := requested.MaxCostTierRank
-		if reqRank > 4 {
-			reqRank = 4
-		}
-		if out.MaxCostTierRank == 0 || reqRank < out.MaxCostTierRank {
-			out.MaxCostTierRank = reqRank
-		}
-	}
-	if requested.DefaultChildShareBps > 0 {
-		reqBps := requested.DefaultChildShareBps
-		if reqBps > 10000 {
-			reqBps = 10000
-		}
-		if out.DefaultChildShareBps == 0 || reqBps < out.DefaultChildShareBps {
-			out.DefaultChildShareBps = reqBps
-		}
-	}
-	if requested.IdleTTLSeconds > 0 && (out.IdleTTLSeconds == 0 || requested.IdleTTLSeconds < out.IdleTTLSeconds) {
-		out.IdleTTLSeconds = requested.IdleTTLSeconds
-	}
-	if requested.TTLSeconds > 0 {
-		if out.TTLSeconds == 0 || requested.TTLSeconds < out.TTLSeconds {
-			out.TTLSeconds = requested.TTLSeconds
-		}
-	}
-	out.AllowParallelBranch = p.AllowParallelBranch && requested.AllowParallelBranch
-	return out
+	return lineage.NarrowRecursionPolicy(parent, requested)
 }
 
 // --- DelegationGrant Signing & Verification ---
@@ -761,17 +656,12 @@ func randomNonceHex(numBytes int) (string, error) {
 }
 
 func delegationGrantPreimage(g DelegationGrant) DelegationGrant {
-	pre := g
-	pre.SignatureHex = ""
-	pre.PathEnvelope = slices.Clone(g.PathEnvelope)
-	return pre
+	return lineage.DelegationGrantPreimage(g)
 }
 
 // DelegationGrantHash computes the deterministic SHA-256 commitment hash over a
 // signed DelegationGrant (committed directly into child GoalSpec.ConstraintsHash).
-func DelegationGrantHash(g DelegationGrant) string {
-	return nex.Hash(g)
-}
+func DelegationGrantHash(g DelegationGrant) string { return lineage.DelegationGrantHash(g) }
 
 func emitLineageCryptoOutcome(action string, d time.Duration, ok bool) {
 	outcome := "error"
@@ -841,85 +731,7 @@ func VerifyDelegationGrant(g *DelegationGrant, expectedParentPub *nex.Public, no
 }
 
 func verifyDelegationGrant(g *DelegationGrant, expectedParentPub *nex.Public, now time.Time) (retErr error) {
-	start := time.Now()
-	defer func() {
-		emitLineageCryptoOutcome("delegation_verify", time.Since(start), retErr == nil)
-	}()
-	if g == nil {
-		return errors.New("delegation grant is nil")
-	}
-	if g.Version != 1 {
-		return fmt.Errorf("unsupported delegation grant version %d", g.Version)
-	}
-	if len(g.Nonce) != 32 {
-		return fmt.Errorf("invalid delegation grant nonce length %d (want 32 hex chars)", len(g.Nonce))
-	}
-	if _, err := hex.DecodeString(g.Nonce); err != nil {
-		return fmt.Errorf("invalid delegation grant nonce hex: %w", err)
-	}
-	if g.RootSwarmID == "" || g.ParentSwarmID == "" || g.ParentGoalID == "" ||
-		g.ParentTaskID == "" || g.ChildSwarmID == "" || g.DelegatePubID == "" ||
-		g.ParentAuthority == "" || g.IssuedAtUTC == "" || g.SignatureHex == "" {
-		return errors.New("delegation grant missing required identity or lineage fields")
-	}
-	if g.ParentGeneration == 0 {
-		return errors.New("delegation grant parent_generation must be >= 1")
-	}
-	if g.Depth < 1 || g.Depth > HardMaxRecursionDepth {
-		return fmt.Errorf("delegation grant depth %d out of range [1..%d]", g.Depth, HardMaxRecursionDepth)
-	}
-	if g.Depth == 1 && g.ParentSwarmID != g.RootSwarmID {
-		return fmt.Errorf("depth-1 delegation grant parent_swarm_id=%q != root_swarm_id=%q", g.ParentSwarmID, g.RootSwarmID)
-	}
-	if err := g.ParentAuthorityPub.Validate(); err != nil {
-		return fmt.Errorf("invalid parent_authority_pub: %w", err)
-	}
-	if g.ParentAuthorityPub.ID() != g.ParentAuthority {
-		return fmt.Errorf("delegation grant parent_authority %s does not match parent_authority_pub.ID() %s",
-			g.ParentAuthority, g.ParentAuthorityPub.ID())
-	}
-	if expectedParentPub != nil && g.ParentAuthorityPub.ID() != expectedParentPub.ID() {
-		return fmt.Errorf("delegation grant authority %s does not match expected parent authority %s",
-			g.ParentAuthorityPub.ID(), expectedParentPub.ID())
-	}
-	issuedAt, err := time.Parse(time.RFC3339Nano, g.IssuedAtUTC)
-	if err != nil {
-		return fmt.Errorf("invalid delegation grant issued_at_utc: %w", err)
-	}
-	if g.ExpiresAtUTC != "" {
-		expAt, err := time.Parse(time.RFC3339Nano, g.ExpiresAtUTC)
-		if err != nil {
-			return fmt.Errorf("invalid delegation grant expires_at_utc: %w", err)
-		}
-		if expAt.Before(issuedAt) {
-			return errors.New("delegation grant expires_at_utc precedes issued_at_utc")
-		}
-		if !now.IsZero() && now.After(expAt) {
-			return fmt.Errorf("delegation grant expired at %s", g.ExpiresAtUTC)
-		}
-	}
-	if g.Policy.MaxDepth > HardMaxRecursionDepth || g.Policy.MaxChildrenPerNode > HardMaxChildrenPerNode ||
-		g.Policy.MaxActiveSwarms > HardMaxActiveSwarmsPerTree || g.Policy.MaxTreeMembers > HardMaxTreeMembers ||
-		g.Policy.MaxConcurrentActive > HardMaxConcurrentActive || g.Policy.DefaultChildShareBps > 10000 {
-		return errors.New("delegation grant recursion policy exceeds hard ceilings")
-	}
-	if g.Depth > g.Policy.MaxDepth && g.Policy.MaxDepth > 0 {
-		return fmt.Errorf("delegation grant depth %d exceeds policy max_depth %d", g.Depth, g.Policy.MaxDepth)
-	}
-	if len(g.PathEnvelope) > 0 {
-		if _, err := ValidatePathEnvelope(g.PathEnvelope, nil); err != nil {
-			return fmt.Errorf("delegation grant path_envelope invalid: %w", err)
-		}
-	}
-	sigBytes, err := hex.DecodeString(g.SignatureHex)
-	if err != nil {
-		return fmt.Errorf("invalid delegation grant signature hex: %w", err)
-	}
-	pre := delegationGrantPreimage(*g)
-	if err := nex.Verify(g.ParentAuthorityPub, DelegationGrantDomain, pre, sigBytes); err != nil {
-		return fmt.Errorf("delegation grant Ed25519 signature verification failed: %w", err)
-	}
-	return nil
+	return lineage.VerifyDelegationGrant(g, expectedParentPub, now)
 }
 
 // VerifyGrantChain verifies an ancestor grant chain terminating at leafGrant
@@ -930,746 +742,92 @@ func VerifyGrantChain(chain []DelegationGrant, leaf *DelegationGrant, rootPub *n
 }
 
 func verifyGrantChain(chain []DelegationGrant, leaf *DelegationGrant, rootPub *nex.Public, now time.Time) error {
-	if leaf == nil {
-		return errors.New("leaf delegation grant is nil")
-	}
-	links := make([]DelegationGrant, 0, len(chain)+1)
-	links = append(links, chain...)
-	if len(links) == 0 || links[len(links)-1].ChildSwarmID != leaf.ChildSwarmID {
-		links = append(links, *leaf)
-	} else if DelegationGrantHash(links[len(links)-1]) != DelegationGrantHash(*leaf) {
-		return errors.New("grant_chain tail does not match leaf delegation grant")
-	}
-	if len(links) != leaf.Depth {
-		return fmt.Errorf("grant_chain length %d does not match leaf depth %d", len(links), leaf.Depth)
-	}
-	for i := range links {
-		cur := &links[i]
-		var expectedPub *nex.Public
-		if i == 0 {
-			expectedPub = rootPub
-		}
-		if err := verifyDelegationGrant(cur, expectedPub, now); err != nil {
-			return fmt.Errorf("grant_chain[%d] (child=%s): %w", i, cur.ChildSwarmID, err)
-		}
-		if cur.Depth != i+1 {
-			return fmt.Errorf("grant_chain[%d] depth=%d want %d", i, cur.Depth, i+1)
-		}
-		if cur.RootSwarmID != leaf.RootSwarmID {
-			return fmt.Errorf("grant_chain[%d] root_swarm_id=%q != %q", i, cur.RootSwarmID, leaf.RootSwarmID)
-		}
-		if i == 0 && cur.ParentSwarmID != cur.RootSwarmID {
-			return fmt.Errorf("grant_chain[0] parent_swarm_id=%q != root_swarm_id=%q", cur.ParentSwarmID, cur.RootSwarmID)
-		}
-		if i > 0 {
-			prev := &links[i-1]
-			if cur.ParentSwarmID != prev.ChildSwarmID {
-				return fmt.Errorf("grant_chain[%d] parent_swarm_id=%q != prev child %q", i, cur.ParentSwarmID, prev.ChildSwarmID)
-			}
-			if cur.ParentAuthority != prev.DelegatePubID {
-				return fmt.Errorf("grant_chain[%d] parent_authority=%s != prev delegate %s", i, cur.ParentAuthority, prev.DelegatePubID)
-			}
-			if len(prev.PathEnvelope) > 0 {
-				if len(cur.PathEnvelope) == 0 {
-					return fmt.Errorf("grant_chain[%d] dropped parent path_envelope %v", i, prev.PathEnvelope)
-				}
-				if _, err := ValidatePathEnvelope(cur.PathEnvelope, prev.PathEnvelope); err != nil {
-					return fmt.Errorf("grant_chain[%d] path_envelope widens parent: %w", i, err)
-				}
-			}
-			if cur.Policy.MaxDepth > prev.Policy.MaxDepth ||
-				cur.Policy.MaxChildrenPerNode > prev.Policy.MaxChildrenPerNode ||
-				cur.Policy.MaxActiveSwarms > prev.Policy.MaxActiveSwarms ||
-				cur.Policy.MaxTreeMembers > prev.Policy.MaxTreeMembers ||
-				cur.Policy.MaxConcurrentActive > prev.Policy.MaxConcurrentActive ||
-				(prev.Policy.MaxCostTierRank > 0 && (cur.Policy.MaxCostTierRank == 0 || cur.Policy.MaxCostTierRank > prev.Policy.MaxCostTierRank)) ||
-				(!prev.Policy.AllowParallelBranch && cur.Policy.AllowParallelBranch) {
-				return fmt.Errorf("grant_chain[%d] widens parent recursion policy", i)
-			}
-		}
-	}
-	return nil
+	return lineage.VerifyGrantChain(chain, leaf, rootPub, now)
 }
 
-// --- Leaf-Locked Per-Host Local Active Conversation Index (NECTERE_MAX_LOCAL_ACTIVE) ---
+// Resource state has one owner; this facade bridge retains only vault registry references.
+type localActiveIndex = resources.HostActive
 
-// localActiveIndex tracks strictly non-parked, non-comlink local running conversations
-// across the daemon under a strict leaf lock (never acquires Manager.mu or ls.mu).
-type localActiveIndex struct {
-	mu      sync.Mutex
-	byConv  map[string]map[string]struct{} // convID -> set of "swarmID:key"
-	bySwarm map[string]map[string]struct{} // swarmID -> set of convID
-}
-
-func newLocalActiveIndex() *localActiveIndex {
-	return &localActiveIndex{
-		byConv:  make(map[string]map[string]struct{}),
-		bySwarm: make(map[string]map[string]struct{}),
-	}
-}
-
+func newLocalActiveIndex() *localActiveIndex { return resources.NewHostActive() }
 func isLocalActiveConvEligible(convID, transport string) bool {
-	if strings.TrimSpace(convID) == "" || transport == TransportComlink || transport == TransportExec || activeconv.IsSyntheticConvID(convID) {
-		return false
-	}
-	return true
+	return resources.IsLocalActiveConvEligible(convID, transport)
 }
 
-func (idx *localActiveIndex) TryAcquire(swarmID, convID, key string, limit int) bool {
-	if idx == nil || !isLocalActiveConvEligible(convID, TransportLocal) {
-		return true
-	}
-	if limit <= 0 {
-		limit = DefaultMaxLocalActive
-	}
-	fullKey := swarmID + ":" + key
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if refs, exists := idx.byConv[convID]; exists {
-		refs[fullKey] = struct{}{}
-		idx.addSwarmRefLocked(swarmID, convID)
-		return true
-	}
-	if len(idx.byConv) >= limit {
-		return false
-	}
-	idx.byConv[convID] = map[string]struct{}{fullKey: {}}
-	idx.addSwarmRefLocked(swarmID, convID)
-	return true
-}
-
-func (idx *localActiveIndex) Release(swarmID, convID, key string) {
-	if idx == nil || strings.TrimSpace(convID) == "" {
-		return
-	}
-	fullKey := swarmID + ":" + key
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	refs := idx.byConv[convID]
-	if refs == nil {
-		return
-	}
-	delete(refs, fullKey)
-	if len(refs) == 0 {
-		delete(idx.byConv, convID)
-		if sw := idx.bySwarm[swarmID]; sw != nil {
-			delete(sw, convID)
-			if len(sw) == 0 {
-				delete(idx.bySwarm, swarmID)
-			}
-		}
-	}
-}
-
-func (idx *localActiveIndex) ReleaseSwarm(swarmID string) {
-	if idx == nil || swarmID == "" {
-		return
-	}
-	prefix := swarmID + ":"
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	convs := idx.bySwarm[swarmID]
-	for cid := range convs {
-		refs := idx.byConv[cid]
-		for k := range refs {
-			if strings.HasPrefix(k, prefix) {
-				delete(refs, k)
-			}
-		}
-		if len(refs) == 0 {
-			delete(idx.byConv, cid)
-		}
-	}
-	delete(idx.bySwarm, swarmID)
-}
-
-func (idx *localActiveIndex) Count() int {
-	if idx == nil {
-		return 0
-	}
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	return len(idx.byConv)
-}
-
-func (idx *localActiveIndex) addSwarmRefLocked(swarmID, convID string) {
-	sw := idx.bySwarm[swarmID]
-	if sw == nil {
-		sw = make(map[string]struct{})
-		idx.bySwarm[swarmID] = sw
-	}
-	sw[convID] = struct{}{}
-}
-
-// --- Leaf-Locked Per-Root Tree Tracker ---
-
-type poolVerifierInfo struct {
-	Name             string
-	ConvID           string
-	ForkSourceConvID string
-	ForkRootConvID   string
-	PublicID         string
-	ModelEnum        string
-	ModelLabel       string
-	ModelRequested   string
-	ModelFamily      string
-	CostTier         string
-	Transport        string
-	ComlinkPeer      string
-	ComlinkCallID    string
-	InFlight         int
-	ReviewsCompleted int
-	Killed           bool
-}
-
-type childBudgetCap struct {
-	BaselineTokens    uint64
-	OptionalCapTokens uint64
-	OptionalCapUnits  uint64
-	UsedWeightedUnits uint64
-	Convs             map[string]struct{}
-}
-
-// SlotReservation is an atomic tree-member slot reservation returned by
-// reserveTreeMemberSlots. Call Commit(swarmID, uniqueID) once the member's
-// ConversationID/remote ID is materialized, and defer Release() on every error exit.
-type SlotReservation struct {
-	tracker   *rootTreeTracker
-	mu        sync.Mutex
-	remaining int
-}
-
-// Commit converts 1 reserved slot into a ref-counted uniqueID membership in swarmID.
-func (r *SlotReservation) Commit(swarmID, uniqueID string) {
-	if r == nil || r.tracker == nil {
-		return
-	}
-	r.mu.Lock()
-	if r.remaining <= 0 {
-		r.mu.Unlock()
-		return
-	}
-	r.remaining--
-	r.mu.Unlock()
-	r.tracker.commitSlot(swarmID, uniqueID)
-}
-
-// Release returns all uncommitted slots back to the rootTreeTracker (idempotent).
-func (r *SlotReservation) Release() {
-	if r == nil || r.tracker == nil {
-		return
-	}
-	r.mu.Lock()
-	rem := r.remaining
-	r.remaining = 0
-	r.mu.Unlock()
-	if rem > 0 {
-		r.tracker.releasePendingSlots(rem)
-	}
-}
-
-// rootTreeTracker is a per-root-tree leaf-locked coordinator for TreeBudget,
-// unique-ConversationID slot reservations, active swarm ceilings, child-spawn
-// rate limiting, runaway-branch circuit breaking, lock-free subtree activity
-// timestamps, IdleTTL pause accounting, and lazy verifier pool metadata.
-// Strict lock invariant: rootTreeTracker.mu NEVER acquires Manager.mu or any ls.mu.
+type poolVerifierInfo = resources.PoolVerifierInfo
+type SlotReservation = resources.SlotReservation
 type rootTreeTracker struct {
-	mu                  sync.RWMutex
-	rootSwarmID         string
-	maxTreeMembers      int
-	maxActiveSwarms     int
-	maxConcurrentActive int
-
-	// Unique member & active swarm accounting
-	memberRefs      map[string]map[string]struct{} // uniqueID -> set of swarmIDs
-	pendingSlots    int
-	activeSwarms    map[string]struct{}
-	activeExecConvs map[string]map[string]struct{} // uniqueID -> set of "swarmID:taskName"
-
-	// Immutable parent topology + lock-free atomic activity timestamps
-	parentID             map[string]string
-	lastActivityUnixNano map[string]*atomic.Int64
-	swarmActivityMirrors map[string]*atomic.Int64 // mirrors liveSwarm.lastActivityUnixNano
-
-	// IdleTTL pause-aware accrual state
-	idleAccrued     map[string]time.Duration
-	idleLastSeenAct map[string]int64
-	idleLastPollAt  map[string]time.Time
-
-	// Shared root TreeBudget pool + NX-4 chargeledger ScopeLedger + optional child caps + O(1) incremental token cache
-	budget             TreeBudget
-	scopeLedger        *chargeledger.ScopeLedger
-	childCaps          map[string]*childBudgetCap
-	remoteTokens       map[string]uint64
-	treeConvs          map[string]struct{}
-	cachedRemoteTokens uint64
-	cachedLocalTokens  uint64
-	localConvTokens    map[string]uint64
-	pendingLocalConvs  map[string]struct{}
-	syncedUT           *UsageTracker
-	syncedUTEpoch      uint64
-
-	// Child-spawn token bucket (burst 20, refill 10/sec)
-	bucketTokens float64
-	bucketBurst  float64
-	bucketRefill float64
-	bucketLast   time.Time
-
-	// Per-parent runaway-branch breaker (>=10 consecutive 0-task exits in 10s)
-	parentFailTimes    map[string][]time.Time
-	parentBreakerUntil map[string]time.Time
-
-	// Leaf verifierPoolState mirror (zero parent ls.mu or Manager.mu on child witness selection)
-	poolVaults        map[string]*KeyVault
-	poolCoordConv     map[string]string
-	poolVerifiers     map[string]map[string]*poolVerifierInfo
-	poolScaleInFlight map[string]*atomic.Bool
-	poolScaleLastAt   map[string]time.Time
+	*resources.RootResources
+	vaultMu    sync.RWMutex
+	poolVaults map[string]*KeyVault
 }
 
-func newRootTreeTracker(rootSwarmID string, policy RecursionPolicy, budget TreeBudget, now time.Time) *rootTreeTracker {
-	p := clampRecursionPolicy(policy)
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	sl, _ := newScopeLedgerForRoot(rootSwarmID, budget.MaxTokens)
-	return &rootTreeTracker{
-		rootSwarmID:          rootSwarmID,
-		maxTreeMembers:       p.MaxTreeMembers,
-		maxActiveSwarms:      p.MaxActiveSwarms,
-		maxConcurrentActive:  p.MaxConcurrentActive,
-		memberRefs:           make(map[string]map[string]struct{}),
-		activeSwarms:         make(map[string]struct{}),
-		activeExecConvs:      make(map[string]map[string]struct{}),
-		parentID:             make(map[string]string),
-		lastActivityUnixNano: make(map[string]*atomic.Int64),
-		swarmActivityMirrors: make(map[string]*atomic.Int64),
-		idleAccrued:          make(map[string]time.Duration),
-		idleLastSeenAct:      make(map[string]int64),
-		idleLastPollAt:       make(map[string]time.Time),
-		budget:               budget,
-		scopeLedger:          sl,
-		childCaps:            make(map[string]*childBudgetCap),
-		remoteTokens:         make(map[string]uint64),
-		treeConvs:            make(map[string]struct{}),
-		localConvTokens:      make(map[string]uint64),
-		pendingLocalConvs:    make(map[string]struct{}),
-		bucketTokens:         float64(DefaultChildSpawnBurst),
-		bucketBurst:          float64(DefaultChildSpawnBurst),
-		bucketRefill:         float64(DefaultChildSpawnRefillPerSec),
-		bucketLast:           now,
-		parentFailTimes:      make(map[string][]time.Time),
-		parentBreakerUntil:   make(map[string]time.Time),
-		poolVaults:           make(map[string]*KeyVault),
-		poolCoordConv:        make(map[string]string),
-		poolVerifiers:        make(map[string]map[string]*poolVerifierInfo),
-		poolScaleInFlight:    make(map[string]*atomic.Bool),
-		poolScaleLastAt:      make(map[string]time.Time),
-	}
+func newRootTreeTracker(rootID string, policy RecursionPolicy, budget TreeBudget, now time.Time) *rootTreeTracker {
+	return &rootTreeTracker{RootResources: resources.NewRootResources(rootID, clampRecursionPolicy(policy), budget, now), poolVaults: make(map[string]*KeyVault)}
 }
-
-func (t *rootTreeTracker) RegisterSwarm(swarmID, parentSwarmID string, lsAct *atomic.Int64, active bool, now time.Time) {
-	if t == nil || swarmID == "" {
-		return
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	ns := now.UnixNano()
-	t.mu.Lock()
-	if parentSwarmID != "" {
-		t.parentID[swarmID] = parentSwarmID
-	}
-	act := t.lastActivityUnixNano[swarmID]
-	if act == nil {
-		act = &atomic.Int64{}
-		act.Store(ns)
-		t.lastActivityUnixNano[swarmID] = act
-	} else if act.Load() < ns {
-		act.Store(ns)
-	}
-	if lsAct != nil {
-		t.swarmActivityMirrors[swarmID] = lsAct
-		if lsAct.Load() < ns {
-			lsAct.Store(ns)
-		}
-	}
-	if active {
-		t.activeSwarms[swarmID] = struct{}{}
-	}
-	if _, seen := t.idleLastSeenAct[swarmID]; !seen {
-		t.idleLastSeenAct[swarmID] = act.Load()
-		t.idleLastPollAt[swarmID] = now
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) ReserveActiveSwarm(swarmID string) error {
-	if t == nil || swarmID == "" {
-		return nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, exists := t.activeSwarms[swarmID]; exists {
-		return nil
-	}
-	limit := t.maxActiveSwarms
-	if limit <= 0 {
-		limit = DefaultMaxActiveSwarmsPerTree
-	}
-	if len(t.activeSwarms) >= limit {
-		return fmt.Errorf("active swarm limit reached (%d/%d active swarms in tree %s)", len(t.activeSwarms), limit, t.rootSwarmID)
-	}
-	t.activeSwarms[swarmID] = struct{}{}
-	return nil
-}
-
-func (t *rootTreeTracker) ReleaseActiveSwarm(swarmID string) {
-	if t == nil || swarmID == "" {
-		return
-	}
-	t.mu.Lock()
-	delete(t.activeSwarms, swarmID)
-	delete(t.idleAccrued, swarmID)
-	delete(t.idleLastSeenAct, swarmID)
-	delete(t.idleLastPollAt, swarmID)
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) IsSwarmActive(swarmID string) bool {
-	if t == nil || swarmID == "" {
-		return false
-	}
-	t.mu.RLock()
-	_, ok := t.activeSwarms[swarmID]
-	t.mu.RUnlock()
-	return ok
-}
-
-func (t *rootTreeTracker) ActiveSwarmCount() int {
+func (t *rootTreeTracker) reserveTreeMemberSlots(n int) (*SlotReservation, error) {
 	if t == nil {
-		return 0
-	}
-	t.mu.RLock()
-	n := len(t.activeSwarms)
-	t.mu.RUnlock()
-	return n
-}
-
-func (t *rootTreeTracker) ActiveChildCount(parentSwarmID string) int {
-	if t == nil || parentSwarmID == "" {
-		return 0
-	}
-	t.mu.RLock()
-	count := 0
-	for cid := range t.activeSwarms {
-		if t.parentID[cid] == parentSwarmID {
-			count++
-		}
-	}
-	t.mu.RUnlock()
-	return count
-}
-
-// reserveTreeMemberSlots atomically reserves pendingCount unique member slots
-// against MaxTreeMembers BEFORE calling StartCascade or RegisterRemoteMember.
-func (t *rootTreeTracker) reserveTreeMemberSlots(pendingCount int) (*SlotReservation, error) {
-	if t == nil || pendingCount <= 0 {
 		return &SlotReservation{}, nil
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	limit := t.maxTreeMembers
-	if limit <= 0 {
-		limit = DefaultMaxTreeMembers
-	}
-	if len(t.memberRefs)+t.pendingSlots+pendingCount > limit {
-		return nil, fmt.Errorf("tree member limit exceeded: %d unique + %d pending + %d requested > max_tree_members %d (root=%s)",
-			len(t.memberRefs), t.pendingSlots, pendingCount, limit, t.rootSwarmID)
-	}
-	t.pendingSlots += pendingCount
-	return &SlotReservation{tracker: t, remaining: pendingCount}, nil
+	return t.ReserveTreeMemberSlots(n)
 }
-
-func (t *rootTreeTracker) commitSlot(swarmID, uniqueID string) {
-	if t == nil {
+func (t *rootTreeTracker) touchSubtreeActivity(id string, now time.Time) {
+	if t != nil {
+		t.TouchSubtreeActivity(id, now)
+	}
+}
+func (t *rootTreeTracker) SetPoolVault(id string, kv *KeyVault, convID string) {
+	if t == nil || id == "" {
 		return
 	}
-	uniqueID = strings.TrimSpace(uniqueID)
-	t.mu.Lock()
-	if t.pendingSlots > 0 {
-		t.pendingSlots--
+	t.vaultMu.Lock()
+	if kv != nil {
+		t.poolVaults[id] = kv
 	}
-	if uniqueID != "" && swarmID != "" {
-		t.addMemberRefLocked(swarmID, uniqueID)
-	}
-	t.mu.Unlock()
+	t.vaultMu.Unlock()
+	t.SetPoolCoordinator(id, convID)
 }
-
-func (t *rootTreeTracker) releasePendingSlots(n int) {
-	if t == nil || n <= 0 {
-		return
-	}
-	t.mu.Lock()
-	t.pendingSlots -= n
-	if t.pendingSlots < 0 {
-		t.pendingSlots = 0
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) addMemberRefLocked(swarmID, uniqueID string) {
-	if uniqueID == "" || swarmID == "" {
-		return
-	}
-	refs := t.memberRefs[uniqueID]
-	if refs == nil {
-		refs = make(map[string]struct{})
-		t.memberRefs[uniqueID] = refs
-	}
-	refs[swarmID] = struct{}{}
-	t.treeConvs[uniqueID] = struct{}{}
-	if _, isRemote := t.remoteTokens[uniqueID]; !isRemote {
-		if _, tracked := t.localConvTokens[uniqueID]; !tracked {
-			if t.pendingLocalConvs == nil {
-				t.pendingLocalConvs = make(map[string]struct{})
-			}
-			t.pendingLocalConvs[uniqueID] = struct{}{}
-		}
-	}
-	if capRec := t.childCaps[swarmID]; capRec != nil {
-		if capRec.Convs == nil {
-			capRec.Convs = make(map[string]struct{})
-		}
-		capRec.Convs[uniqueID] = struct{}{}
-	}
-}
-
-func (t *rootTreeTracker) RegisterExistingMember(swarmID, uniqueID string) {
-	if t == nil || swarmID == "" || strings.TrimSpace(uniqueID) == "" {
-		return
-	}
-	t.mu.Lock()
-	t.addMemberRefLocked(swarmID, strings.TrimSpace(uniqueID))
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) DetachMember(swarmID, uniqueID string) {
-	if t == nil || swarmID == "" || strings.TrimSpace(uniqueID) == "" {
-		return
-	}
-	uniqueID = strings.TrimSpace(uniqueID)
-	t.mu.Lock()
-	if refs := t.memberRefs[uniqueID]; refs != nil {
-		delete(refs, swarmID)
-		if len(refs) == 0 {
-			delete(t.memberRefs, uniqueID)
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) UniqueMemberCount() int {
-	if t == nil {
-		return 0
-	}
-	t.mu.RLock()
-	n := len(t.memberRefs) + t.pendingSlots
-	t.mu.RUnlock()
-	return n
-}
-
-func (t *rootTreeTracker) PendingSlotCount() int {
-	if t == nil {
-		return 0
-	}
-	t.mu.RLock()
-	n := t.pendingSlots
-	t.mu.RUnlock()
-	return n
-}
-
-func (t *rootTreeTracker) TryAcquireConcurrentActive(swarmID, convID, key string) bool {
-	if t == nil || strings.TrimSpace(convID) == "" {
-		return true
-	}
-	fullKey := swarmID + ":" + key
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if refs, exists := t.activeExecConvs[convID]; exists {
-		refs[fullKey] = struct{}{}
-		return true
-	}
-	limit := t.maxConcurrentActive
-	if limit <= 0 {
-		limit = DefaultMaxConcurrentActive
-	}
-	if len(t.activeExecConvs) >= limit {
-		return false
-	}
-	t.activeExecConvs[convID] = map[string]struct{}{fullKey: {}}
-	return true
-}
-
-func (t *rootTreeTracker) ReleaseConcurrentActive(swarmID, convID, key string) {
-	if t == nil || strings.TrimSpace(convID) == "" {
-		return
-	}
-	fullKey := swarmID + ":" + key
-	t.mu.Lock()
-	if refs := t.activeExecConvs[convID]; refs != nil {
-		delete(refs, fullKey)
-		if len(refs) == 0 {
-			delete(t.activeExecConvs, convID)
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) ReleaseSwarmConcurrentActive(swarmID string) {
-	if t == nil || swarmID == "" {
-		return
-	}
-	prefix := swarmID + ":"
-	t.mu.Lock()
-	for cid, refs := range t.activeExecConvs {
-		for k := range refs {
-			if strings.HasPrefix(k, prefix) {
-				delete(refs, k)
-			}
-		}
-		if len(refs) == 0 {
-			delete(t.activeExecConvs, cid)
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) ConcurrentActiveCount() int {
-	if t == nil {
-		return 0
-	}
-	t.mu.RLock()
-	n := len(t.activeExecConvs)
-	t.mu.RUnlock()
-	return n
-}
-
-// AllowChildSpawn enforces the per-root child-spawn token bucket (burst 20, refill 10/sec).
-func (t *rootTreeTracker) AllowChildSpawn(now time.Time) error {
-	if t == nil {
+func (t *rootTreeTracker) PoolVault(id string) *KeyVault {
+	if t == nil || id == "" {
 		return nil
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if !t.bucketLast.IsZero() && now.After(t.bucketLast) {
-		elapsed := now.Sub(t.bucketLast).Seconds()
-		t.bucketTokens += elapsed * t.bucketRefill
-		if t.bucketTokens > t.bucketBurst {
-			t.bucketTokens = t.bucketBurst
-		}
-		t.bucketLast = now
-	} else if t.bucketLast.IsZero() {
-		t.bucketLast = now
-	}
-	if t.bucketTokens < 1.0 {
-		return fmt.Errorf("child swarm spawn rate limit exceeded (burst=%d refill=%d/s on root %s)",
-			int(t.bucketBurst), int(t.bucketRefill), t.rootSwarmID)
-	}
-	t.bucketTokens -= 1.0
-	return nil
+	t.vaultMu.RLock()
+	defer t.vaultMu.RUnlock()
+	return t.poolVaults[id]
 }
 
-// RecordChildOutcome updates the per-parent runaway-branch circuit breaker:
-// >= 10 consecutive child exits/prunes with 0 completed tasks within 10s pauses
-// further sprouting from that parent. Any child completing >= 1 task resets it.
-func (t *rootTreeTracker) RecordChildOutcome(parentSwarmID string, completedTasks int, now time.Time) bool {
-	return t.RecordChildOutcomeWithDisposition(parentSwarmID, completedTasks, "", now)
-}
+type resourceUsageSource struct{ *UsageTracker }
 
-// RecordChildOutcomeWithDisposition updates the per-parent runaway-branch circuit breaker
-// while exempting intentional PruneDispositionTournamentEliminated prunes from
-// counting toward RunawayChildFailThreshold.
-func (t *rootTreeTracker) RecordChildOutcomeWithDisposition(parentSwarmID string, completedTasks int, disposition string, now time.Time) bool {
-	if t == nil || parentSwarmID == "" {
-		return false
+func (s resourceUsageSource) TokenChangesSince(epoch uint64) ([]resources.TokenChange, uint64, bool) {
+	changes, cur, ok := s.ChangesSince(epoch)
+	out := make([]resources.TokenChange, len(changes))
+	for i, ch := range changes {
+		out[i] = resources.TokenChange{ConversationID: ch.convID, Total: ch.total}
 	}
-	if strings.EqualFold(strings.TrimSpace(disposition), PruneDispositionTournamentEliminated) {
-		return false
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if completedTasks > 0 {
-		delete(t.parentFailTimes, parentSwarmID)
-		delete(t.parentBreakerUntil, parentSwarmID)
-		return false
-	}
-	cutoff := now.Add(-RunawayChildFailWindow)
-	prev := t.parentFailTimes[parentSwarmID]
-	kept := prev[:0]
-	for _, ts := range prev {
-		if !ts.Before(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	kept = append(kept, now)
-	t.parentFailTimes[parentSwarmID] = kept
-	if len(kept) >= RunawayChildFailThreshold {
-		t.parentBreakerUntil[parentSwarmID] = now.Add(RunawayChildFailWindow)
-		return true
-	}
-	return false
+	return out, cur, ok
 }
-
-// CheckParentBreaker returns an error if parentSwarmID's runaway-branch breaker is tripped.
-func (t *rootTreeTracker) CheckParentBreaker(parentSwarmID string, now time.Time) error {
-	if t == nil || parentSwarmID == "" {
+func resourceUsage(ut *UsageTracker) resources.TokenUsageSource {
+	if ut == nil {
 		return nil
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if until, ok := t.parentBreakerUntil[parentSwarmID]; ok {
-		if now.Before(until) {
-			return fmt.Errorf("runaway-branch breaker tripped for parent %s (>= %d consecutive 0-task child exits within %s; retry after %s)",
-				parentSwarmID, RunawayChildFailThreshold, RunawayChildFailWindow, until.Format(time.RFC3339))
-		}
-		delete(t.parentBreakerUntil, parentSwarmID)
-		delete(t.parentFailTimes, parentSwarmID)
-	}
-	return nil
+	return resourceUsageSource{ut}
 }
-
-// touchSubtreeActivity bumps lastActivityUnixNano for swarmID and every ancestor up
-// to the root strictly via RLock + atomic max-CAS (acquires ZERO ls.mu locks!).
-func (t *rootTreeTracker) touchSubtreeActivity(swarmID string, now time.Time) {
-	if t == nil || swarmID == "" {
-		return
+func (t *rootTreeTracker) LiveUsedTokens(ut *UsageTracker) uint64 {
+	if t == nil {
+		return 0
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
+	return t.RootResources.LiveUsedTokens(resourceUsage(ut))
+}
+func (t *rootTreeTracker) SyncUsageTokens(ut *UsageTracker) (uint64, uint64, bool, bool) {
+	if t == nil {
+		return 0, 0, false, false
 	}
-	ns := now.UnixNano()
-	t.mu.RLock()
-	cur := swarmID
-	for hops := 0; cur != "" && hops <= HardMaxRecursionDepth+1; hops++ {
-		if ptr := t.lastActivityUnixNano[cur]; ptr != nil {
-			atomicMaxInt64(ptr, ns)
-		}
-		if mirror := t.swarmActivityMirrors[cur]; mirror != nil {
-			atomicMaxInt64(mirror, ns)
-		}
-		cur = t.parentID[cur]
+	return t.RootResources.SyncUsageTokens(resourceUsage(ut))
+}
+func (t *rootTreeTracker) IsBudgetExceeded(id string, ut *UsageTracker) (bool, string) {
+	if t == nil {
+		return false, ""
 	}
-	t.mu.RUnlock()
+	return t.RootResources.IsBudgetExceeded(id, resourceUsage(ut))
 }
 
 func atomicMaxInt64(dst *atomic.Int64, val int64) {
@@ -1684,483 +842,10 @@ func atomicMaxInt64(dst *atomic.Int64, val int64) {
 	}
 }
 
-func (t *rootTreeTracker) LastActivityUnixNano(swarmID string) int64 {
-	if t == nil || swarmID == "" {
-		return 0
+func (t *rootTreeTracker) RecordWeightedUnit(id, tier string) {
+	if t != nil {
+		t.RecordWeightedUnits(id, CostTierWeight(tier))
 	}
-	t.mu.RLock()
-	ptr := t.lastActivityUnixNano[swarmID]
-	t.mu.RUnlock()
-	if ptr == nil {
-		return 0
-	}
-	return ptr.Load()
-}
-
-// AdvanceIdleAndCheckExpired updates pause-aware idle TTL accrual for swarmID:
-//   - If subtree activity advanced since last check, idle accrual resets to 0.
-//   - If paused (child swarm is purely admission-queued behind NECTERE_MAX_LOCAL_ACTIVE,
-//     MaxConcurrentActive, AIMD, waiting_gate, or waiting_paths), accrual does not advance.
-//   - Otherwise accrues (now - lastPollAt) and returns expired=true once accrued >= idleTTL.
-func (t *rootTreeTracker) AdvanceIdleAndCheckExpired(swarmID string, now time.Time, idleTTL time.Duration, paused bool) (bool, time.Duration) {
-	if t == nil || swarmID == "" || idleTTL <= 0 {
-		return false, 0
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var actNs int64
-	if ptr := t.lastActivityUnixNano[swarmID]; ptr != nil {
-		actNs = ptr.Load()
-	}
-	lastSeen, hasSeen := t.idleLastSeenAct[swarmID]
-	if !hasSeen || actNs > lastSeen {
-		t.idleLastSeenAct[swarmID] = actNs
-		t.idleAccrued[swarmID] = 0
-		t.idleLastPollAt[swarmID] = now
-		return false, 0
-	}
-	lastPoll := t.idleLastPollAt[swarmID]
-	if lastPoll.IsZero() {
-		t.idleLastPollAt[swarmID] = now
-		return false, t.idleAccrued[swarmID]
-	}
-	if now.After(lastPoll) {
-		if !paused {
-			t.idleAccrued[swarmID] += now.Sub(lastPoll)
-		}
-		t.idleLastPollAt[swarmID] = now
-	}
-	acc := t.idleAccrued[swarmID]
-	return acc >= idleTTL, acc
-}
-
-// --- Shared Root TreeBudget Pool ---
-
-func (t *rootTreeTracker) SetRootBudget(b TreeBudget) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.budget = b
-	if b.MaxTokens > 0 && t.scopeLedger == nil {
-		if sl, err := newScopeLedgerForRoot(t.rootSwarmID, b.MaxTokens); err == nil {
-			t.scopeLedger = sl
-		}
-	}
-	t.syncBudgetLedgerFieldsLocked()
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) BudgetSnapshot() TreeBudget {
-	if t == nil {
-		return TreeBudget{}
-	}
-	t.mu.RLock()
-	b := t.budget
-	t.mu.RUnlock()
-	return b
-}
-
-// LiveUsedTokens returns the current monotonic sum of tracked local high-water
-// and remote token counts without mutating t.budget or consuming Warned80.
-func (t *rootTreeTracker) LiveUsedTokens(ut *UsageTracker) uint64 {
-	if t == nil {
-		return 0
-	}
-	var utEpoch uint64
-	if ut != nil {
-		utEpoch = ut.TokenEpoch()
-	}
-	t.mu.RLock()
-	fastHit := ut == nil || (t.syncedUT == ut && t.syncedUTEpoch == utEpoch && len(t.pendingLocalConvs) == 0)
-	if fastHit {
-		total := t.cachedLocalTokens + t.cachedRemoteTokens
-		if t.budget.UsedTokens > total {
-			total = t.budget.UsedTokens
-		}
-		t.mu.RUnlock()
-		return total
-	}
-	t.mu.RUnlock()
-
-	t.mu.Lock()
-	total := t.syncLocalTokensLocked(ut)
-	if t.budget.UsedTokens > total {
-		total = t.budget.UsedTokens
-	}
-	t.mu.Unlock()
-	return total
-}
-
-func (t *rootTreeTracker) RegisterChildBudget(childSwarmID string, b TreeBudget) {
-	if t == nil || childSwarmID == "" {
-		return
-	}
-	if b.OptionalCapTokens == 0 && b.OptionalCapUnits == 0 {
-		return
-	}
-	t.mu.Lock()
-	t.childCaps[childSwarmID] = &childBudgetCap{
-		BaselineTokens:    b.BaselineTokens,
-		OptionalCapTokens: b.OptionalCapTokens,
-		OptionalCapUnits:  b.OptionalCapUnits,
-		Convs:             make(map[string]struct{}),
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) RecordWeightedUnit(swarmID, costTier string) {
-	if t == nil {
-		return
-	}
-	w := CostTierWeight(costTier)
-	t.mu.Lock()
-	t.budget.UsedWeightedUnits += w
-	if capRec := t.childCaps[swarmID]; capRec != nil {
-		capRec.UsedWeightedUnits += w
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) RecordRemoteTokenUsage(convID string, totalTokens uint64) {
-	if t == nil || strings.TrimSpace(convID) == "" {
-		return
-	}
-	convID = strings.TrimSpace(convID)
-	t.mu.Lock()
-	prev, wasRemote := t.remoteTokens[convID]
-	if !wasRemote {
-		if prevLocal, hadLocal := t.localConvTokens[convID]; hadLocal {
-			if t.cachedLocalTokens >= prevLocal {
-				t.cachedLocalTokens -= prevLocal
-			} else {
-				t.cachedLocalTokens = 0
-			}
-			delete(t.localConvTokens, convID)
-		}
-		delete(t.pendingLocalConvs, convID)
-		t.remoteTokens[convID] = totalTokens
-		t.cachedRemoteTokens += totalTokens
-	} else if totalTokens > prev {
-		t.remoteTokens[convID] = totalTokens
-		t.cachedRemoteTokens += totalTokens - prev
-	}
-	t.treeConvs[convID] = struct{}{}
-	t.mu.Unlock()
-}
-
-// syncLocalTokensLocked updates cachedLocalTokens in O(changed + newly_added) without
-// rescanning all treeConvs when syncedUT matches ut and the bounded change ring has not wrapped.
-func (t *rootTreeTracker) syncLocalTokensLocked(ut *UsageTracker) uint64 {
-	if ut == nil {
-		return t.cachedLocalTokens + t.cachedRemoteTokens
-	}
-	utEpoch := ut.TokenEpoch()
-	if t.syncedUT == ut && t.syncedUTEpoch == utEpoch && len(t.pendingLocalConvs) == 0 {
-		return t.cachedLocalTokens + t.cachedRemoteTokens
-	}
-
-	if t.localConvTokens == nil {
-		t.localConvTokens = make(map[string]uint64)
-	}
-
-	if t.syncedUT == ut {
-		resyncFull := false
-		if utEpoch != t.syncedUTEpoch {
-			changes, curEpoch, ok := ut.ChangesSince(t.syncedUTEpoch)
-			if !ok {
-				resyncFull = true
-			} else {
-				for _, ch := range changes {
-					if _, inTree := t.treeConvs[ch.convID]; !inTree {
-						continue
-					}
-					if _, isRemote := t.remoteTokens[ch.convID]; isRemote {
-						continue
-					}
-					if prev := t.localConvTokens[ch.convID]; ch.total > prev {
-						t.localConvTokens[ch.convID] = ch.total
-						t.cachedLocalTokens += ch.total - prev
-					}
-					delete(t.pendingLocalConvs, ch.convID)
-				}
-				t.syncedUTEpoch = curEpoch
-			}
-		}
-		if !resyncFull {
-			if len(t.pendingLocalConvs) > 0 {
-				pending := make([]string, 0, len(t.pendingLocalConvs))
-				for cid := range t.pendingLocalConvs {
-					if _, isRemote := t.remoteTokens[cid]; isRemote {
-						continue
-					}
-					pending = append(pending, cid)
-				}
-				if len(pending) > 0 {
-					toks, _ := ut.TokensForConvsWithEpoch(pending)
-					for _, cid := range pending {
-						if tok := toks[cid]; tok > t.localConvTokens[cid] {
-							t.cachedLocalTokens += tok - t.localConvTokens[cid]
-							t.localConvTokens[cid] = tok
-						}
-					}
-				}
-				clear(t.pendingLocalConvs)
-			}
-			return t.cachedLocalTokens + t.cachedRemoteTokens
-		}
-	}
-
-	// Cold start, switched UsageTracker, or change ring overflow: one-time resync.
-	localConvs := make([]string, 0, len(t.treeConvs))
-	for cid := range t.treeConvs {
-		if _, isRemote := t.remoteTokens[cid]; isRemote {
-			continue
-		}
-		localConvs = append(localConvs, cid)
-	}
-	toks, snapEpoch := ut.TokensForConvsWithEpoch(localConvs)
-	for _, cid := range localConvs {
-		if tok := toks[cid]; tok > t.localConvTokens[cid] {
-			t.cachedLocalTokens += tok - t.localConvTokens[cid]
-			t.localConvTokens[cid] = tok
-		}
-	}
-	clear(t.pendingLocalConvs)
-	t.syncedUT = ut
-	t.syncedUTEpoch = snapEpoch
-	return t.cachedLocalTokens + t.cachedRemoteTokens
-}
-
-func (t *rootTreeTracker) computeTotalTokensLocked(ut *UsageTracker) uint64 {
-	total := t.syncLocalTokensLocked(ut)
-	if total > t.budget.UsedTokens {
-		t.budget.UsedTokens = total
-	}
-	return t.budget.UsedTokens
-}
-
-func (t *rootTreeTracker) SyncUsageTokens(ut *UsageTracker) (used uint64, maxTok uint64, crossed80 bool, exceeded bool) {
-	if t == nil {
-		return 0, 0, false, false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	used = t.computeTotalTokensLocked(ut)
-	maxTok = t.budget.MaxTokens
-	hit80 := (t.budget.MaxTokens > 0 && used*100 >= t.budget.MaxTokens*80) ||
-		(t.budget.MaxWeightedUnits > 0 && t.budget.UsedWeightedUnits*100 >= t.budget.MaxWeightedUnits*80)
-	if hit80 && !t.budget.Warned80 {
-		t.budget.Warned80 = true
-		crossed80 = true
-	}
-	exceeded = (t.budget.MaxTokens > 0 && used >= t.budget.MaxTokens) ||
-		(t.budget.MaxWeightedUnits > 0 && t.budget.UsedWeightedUnits >= t.budget.MaxWeightedUnits)
-	return used, maxTok, crossed80, exceeded
-}
-
-func (t *rootTreeTracker) IsBudgetExceeded(swarmID string, ut *UsageTracker) (bool, string) {
-	if t == nil {
-		return false, ""
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	used := t.computeTotalTokensLocked(ut)
-	if t.budget.MaxTokens > 0 && used >= t.budget.MaxTokens {
-		return true, fmt.Sprintf("root tree token budget exceeded (%d/%d tokens on root %s)", used, t.budget.MaxTokens, t.rootSwarmID)
-	}
-	if t.budget.MaxWeightedUnits > 0 && t.budget.UsedWeightedUnits >= t.budget.MaxWeightedUnits {
-		return true, fmt.Sprintf("root tree weighted unit budget exceeded (%d/%d units on root %s)", t.budget.UsedWeightedUnits, t.budget.MaxWeightedUnits, t.rootSwarmID)
-	}
-	if capRec := t.childCaps[swarmID]; capRec != nil {
-		if capRec.OptionalCapUnits > 0 && capRec.UsedWeightedUnits >= capRec.OptionalCapUnits {
-			return true, fmt.Sprintf("child swarm %s optional weighted unit cap exceeded (%d/%d units)", swarmID, capRec.UsedWeightedUnits, capRec.OptionalCapUnits)
-		}
-		if capRec.OptionalCapTokens > 0 {
-			var childUsed uint64
-			for cid := range capRec.Convs {
-				if rTok, ok := t.remoteTokens[cid]; ok {
-					childUsed += rTok
-				} else {
-					childUsed += t.localConvTokens[cid]
-				}
-			}
-			var delta uint64
-			if childUsed > capRec.BaselineTokens {
-				delta = childUsed - capRec.BaselineTokens
-			}
-			if delta >= capRec.OptionalCapTokens {
-				return true, fmt.Sprintf("child swarm %s optional token cap exceeded (%d/%d tokens above baseline)", swarmID, delta, capRec.OptionalCapTokens)
-			}
-		}
-	}
-	return false, ""
-}
-
-// --- Leaf verifierPoolState Mirror ---
-
-func (t *rootTreeTracker) SetPoolVault(poolSwarmID string, kv *KeyVault, coordConvID string) {
-	if t == nil || poolSwarmID == "" {
-		return
-	}
-	t.mu.Lock()
-	if kv != nil {
-		t.poolVaults[poolSwarmID] = kv
-	}
-	if coordConvID != "" {
-		t.poolCoordConv[poolSwarmID] = coordConvID
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) PoolVault(poolSwarmID string) *KeyVault {
-	if t == nil || poolSwarmID == "" {
-		return nil
-	}
-	t.mu.RLock()
-	kv := t.poolVaults[poolSwarmID]
-	t.mu.RUnlock()
-	return kv
-}
-
-func (t *rootTreeTracker) PoolCoordConv(poolSwarmID string) string {
-	if t == nil || poolSwarmID == "" {
-		return ""
-	}
-	t.mu.RLock()
-	c := t.poolCoordConv[poolSwarmID]
-	t.mu.RUnlock()
-	return c
-}
-
-func (t *rootTreeTracker) UpsertPoolVerifier(poolSwarmID string, info poolVerifierInfo) {
-	if t == nil || poolSwarmID == "" || info.Name == "" {
-		return
-	}
-	t.mu.Lock()
-	byName := t.poolVerifiers[poolSwarmID]
-	if byName == nil {
-		byName = make(map[string]*poolVerifierInfo)
-		t.poolVerifiers[poolSwarmID] = byName
-	}
-	if prev := byName[info.Name]; prev != nil {
-		// Preserve live InFlight / ReviewsCompleted counters when metadata refreshes.
-		if info.InFlight == 0 {
-			info.InFlight = prev.InFlight
-		}
-		if info.ReviewsCompleted < prev.ReviewsCompleted {
-			info.ReviewsCompleted = prev.ReviewsCompleted
-		}
-	}
-	cp := info
-	byName[info.Name] = &cp
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) MarkPoolVerifierKilled(poolSwarmID, memberName string) {
-	if t == nil || poolSwarmID == "" || memberName == "" {
-		return
-	}
-	t.mu.Lock()
-	if byName := t.poolVerifiers[poolSwarmID]; byName != nil {
-		if v := byName[memberName]; v != nil {
-			v.Killed = true
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) ListPoolVerifiers(poolSwarmID string) []poolVerifierInfo {
-	if t == nil || poolSwarmID == "" {
-		return nil
-	}
-	t.mu.RLock()
-	byName := t.poolVerifiers[poolSwarmID]
-	out := make([]poolVerifierInfo, 0, len(byName))
-	for _, v := range byName {
-		if v != nil && !v.Killed {
-			out = append(out, *v)
-		}
-	}
-	t.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-func (t *rootTreeTracker) AdjustPoolVerifierInFlight(poolSwarmID, memberName string, delta int) {
-	if t == nil || poolSwarmID == "" || memberName == "" || delta == 0 {
-		return
-	}
-	t.mu.Lock()
-	if byName := t.poolVerifiers[poolSwarmID]; byName != nil {
-		if v := byName[memberName]; v != nil {
-			v.InFlight += delta
-			if v.InFlight < 0 {
-				v.InFlight = 0
-			}
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *rootTreeTracker) IncrementPoolVerifierCompleted(poolSwarmID, memberName string) {
-	if t == nil || poolSwarmID == "" || memberName == "" {
-		return
-	}
-	t.mu.Lock()
-	if byName := t.poolVerifiers[poolSwarmID]; byName != nil {
-		if v := byName[memberName]; v != nil {
-			v.ReviewsCompleted++
-			if v.InFlight > 0 {
-				v.InFlight--
-			}
-		}
-	}
-	t.mu.Unlock()
-}
-
-// TryBeginPoolAutoScale enforces the per-(poolSwarmID, family) atomic inFlight gate,
-// 30s cooldown, and MaxPoolVerifiersPerFamily (8) ceiling.
-func (t *rootTreeTracker) TryBeginPoolAutoScale(poolSwarmID, family string, now time.Time) (bool, func(), string, int) {
-	if t == nil || poolSwarmID == "" || family == "" {
-		return false, nil, "", 0
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	key := poolSwarmID + ":" + family
-	t.mu.Lock()
-	gate := t.poolScaleInFlight[key]
-	if gate == nil {
-		gate = &atomic.Bool{}
-		t.poolScaleInFlight[key] = gate
-	}
-	lastAt := t.poolScaleLastAt[key]
-	if !lastAt.IsZero() && now.Sub(lastAt) < LazyVerifierAutoScaleCooldown {
-		t.mu.Unlock()
-		return false, nil, "", 0
-	}
-	famCount := 0
-	for _, v := range t.poolVerifiers[poolSwarmID] {
-		if v != nil && !v.Killed && v.ModelFamily == family {
-			famCount++
-		}
-	}
-	if famCount >= MaxPoolVerifiersPerFamily {
-		t.mu.Unlock()
-		return false, nil, "", famCount
-	}
-	if !gate.CompareAndSwap(false, true) {
-		t.mu.Unlock()
-		return false, nil, "", famCount
-	}
-	t.poolScaleLastAt[key] = now
-	coordConv := t.poolCoordConv[poolSwarmID]
-	t.mu.Unlock()
-	return true, func() { gate.Store(false) }, coordConv, famCount
 }
 
 // --- Manager-level rootTreeTracker & Vault Access Helpers ---
@@ -2424,6 +1109,9 @@ func (ls *liveSwarm) attachLazyPoolVerifiersLocked(assignee string, assigneeMem 
 	// Filter pool verifiers for cross-tree independence (PublicID + ConversationID + ForkRootConvID).
 	eligible := make([]poolVerifierInfo, 0, len(poolList))
 	for _, pv := range poolList {
+		if ls.memberTeardowns[pv.Name] != nil {
+			continue
+		}
 		if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
 			continue
 		}
@@ -2689,7 +1377,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	for poolLS.state != nil && poolLS.state.Members != nil {
 		candidate := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
 		existing := poolLS.state.Members[candidate]
-		if existing == nil || existing.State == MemberStateKilled {
+		if poolLS.memberTeardowns[candidate] == nil && (existing == nil || existing.State == MemberStateKilled) {
 			break
 		}
 		idx++
@@ -2838,48 +1526,7 @@ func (m *Manager) detectNestedParentSwarm(req InitSwarmRequest) (parentSwarmID s
 // intersected with parentEnvelope so globs neither block child sprouting nor
 // widen the parent swarm's PathEnvelope.
 func deriveParentBaseEnvelope(parentOwned, parentEnvelope []string) ([]string, error) {
-	if len(parentOwned) == 0 {
-		return slices.Clone(parentEnvelope), nil
-	}
-	cleanOwned, err := SanitizePathList(parentOwned)
-	if err != nil {
-		return nil, fmt.Errorf("parent owned_paths invalid: %w", err)
-	}
-	if len(cleanOwned) == 0 {
-		return slices.Clone(parentEnvelope), nil
-	}
-	if len(parentEnvelope) == 0 {
-		return cleanOwned, nil
-	}
-	var narrowed []string
-	for _, p := range cleanOwned {
-		if PathCoveredByEnvelope(p, parentEnvelope) {
-			if !slices.Contains(narrowed, p) {
-				narrowed = append(narrowed, p)
-			}
-			continue
-		}
-		matchedAncestor := false
-		for _, rawEnv := range parentEnvelope {
-			if strings.TrimSpace(rawEnv) == "" {
-				continue
-			}
-			env, collapsed, eErr := SanitizePathPattern(rawEnv)
-			if eErr != nil || collapsed {
-				continue
-			}
-			if p == "." || strings.HasPrefix(env, p+"/") {
-				matchedAncestor = true
-				if !slices.Contains(narrowed, env) {
-					narrowed = append(narrowed, env)
-				}
-			}
-		}
-		if !matchedAncestor {
-			return nil, fmt.Errorf("parent owned_paths entry %q escapes parent path_envelope %v", p, parentEnvelope)
-		}
-	}
-	return narrowed, nil
+	return lineage.DeriveParentBaseEnvelope(parentOwned, parentEnvelope)
 }
 
 func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, parentSwarmID, pathLeaseMode, policy string) (*SwarmSnapshot, error) {
@@ -2894,104 +1541,13 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 	// Phase 1: Validate parent lease, recursion guardrails, path envelope, token bucket,
 	// runaway breaker, active swarm slot, and sign DelegationGrant under parentLS.mu.
 	parentLS.mu.Lock()
-	if parentLS.state.Status != SwarmStatusActive {
+	prepared, prepErr := lineage.PrepareParent(parentLS.state, parentSwarmID, lineage.ChildParentRequest{CoordinatorConvID: req.CoordinatorConvID, ParentTaskName: req.ParentTaskName})
+	if prepErr != nil {
 		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("parent swarm %q is not active (status=%s)", parentSwarmID, parentLS.state.Status)
+		return nil, prepErr
 	}
-
-	var parentWorker *MemberRecord
-	for _, mem := range parentLS.state.Members {
-		if mem != nil && mem.ConversationID == req.CoordinatorConvID {
-			parentWorker = mem
-			break
-		}
-	}
-	if parentWorker == nil || parentWorker.State == MemberStateKilled {
-		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("caller conversation %q is not an active member of parent swarm %q", req.CoordinatorConvID, parentSwarmID)
-	}
-	if parentWorker.Role != RoleWorker {
-		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("only an active leased RoleWorker may sprout a nested child swarm (caller @%s has role=%s)", parentWorker.Name, parentWorker.Role)
-	}
-
-	// Cycle check against parent coordinator and ancestor LineageConvIDs.
-	var parentLineage SwarmLineage
-	if parentLS.state.Lineage != nil {
-		parentLineage = *parentLS.state.Lineage
-	}
-	if req.CoordinatorConvID == parentLS.state.CoordinatorConvID || slices.Contains(parentLineage.LineageConvIDs, req.CoordinatorConvID) {
-		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("recursion cycle rejected: conversation %q already coordinates an ancestor swarm in lineage", req.CoordinatorConvID)
-	}
-
-	// Resolve parent task (auto-infer if worker holds exactly 1 active lease).
-	var parentTask *TaskRecord
-	if tn := sanitizeName(req.ParentTaskName); tn != "" {
-		t := parentLS.state.Tasks[tn]
-		if t == nil {
-			t = parentLS.state.Tasks[strings.TrimSpace(req.ParentTaskName)]
-		}
-		if t == nil {
-			parentLS.mu.Unlock()
-			return nil, fmt.Errorf("parent task %q not found in swarm %q", req.ParentTaskName, parentSwarmID)
-		}
-		if t.Status != TaskStatusActive || t.Assignee != parentWorker.Name || t.Lease == nil {
-			parentLS.mu.Unlock()
-			return nil, fmt.Errorf("parent task %q must be active and leased to @%s (status=%s assignee=@%s)", t.Name, parentWorker.Name, t.Status, t.Assignee)
-		}
-		parentTask = t
-	} else {
-		var activeHeld []*TaskRecord
-		for _, tn := range parentLS.state.TaskOrder {
-			if t := parentLS.state.Tasks[tn]; t != nil && t.Status == TaskStatusActive && t.Assignee == parentWorker.Name && t.Lease != nil {
-				activeHeld = append(activeHeld, t)
-			}
-		}
-		if len(activeHeld) != 1 {
-			parentLS.mu.Unlock()
-			return nil, fmt.Errorf("parent_task_name is required (worker @%s holds %d active tasks in %s)", parentWorker.Name, len(activeHeld), parentSwarmID)
-		}
-		parentTask = activeHeld[0]
-	}
-
-	// Compute ancestor witnesses (both ConversationID and PublicID) and reject witness->descendant reuse.
-	ancWitnessSet := make(map[string]struct{}, len(parentLineage.AncestorWitnessIDs)+len(parentTask.RequiredWitnesses)*2)
-	var ancWitnesses []string
-	addAncWit := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		if _, dup := ancWitnessSet[id]; !dup {
-			ancWitnessSet[id] = struct{}{}
-			ancWitnesses = append(ancWitnesses, id)
-		}
-	}
-	for _, id := range parentLineage.AncestorWitnessIDs {
-		addAncWit(id)
-	}
-	for _, wn := range parentTask.RequiredWitnesses {
-		if wm := parentLS.state.Members[wn]; wm != nil {
-			addAncWit(wm.ConversationID)
-			addAncWit(wm.PublicID)
-		}
-	}
-	for _, rv := range parentTask.Reviews {
-		addAncWit(rv.WitnessID)
-		if wm := parentLS.state.Members[rv.Witness]; wm != nil {
-			addAncWit(wm.ConversationID)
-			addAncWit(wm.PublicID)
-		}
-	}
-	if _, blocked := ancWitnessSet[req.CoordinatorConvID]; blocked {
-		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("cross-tree witness independence violation: ancestor witness conversation %q cannot coordinate child swarm", req.CoordinatorConvID)
-	}
-	if _, blocked := ancWitnessSet[parentWorker.PublicID]; blocked {
-		parentLS.mu.Unlock()
-		return nil, fmt.Errorf("cross-tree witness independence violation: ancestor witness public_id %s cannot coordinate child swarm", parentWorker.PublicID)
-	}
+	parentWorker, parentTask, parentLineage, ancWitnesses := prepared.Worker, prepared.Task, prepared.Lineage, prepared.AncestorWitnesses
+	parentVersion := lifecycle.VersionOf(parentTask)
 
 	// Enforce depth, policy narrowing, parallel branch, children/node, breaker, token bucket, and active swarm caps.
 	explicitReqMaxRank := req.Recursion != nil && req.Recursion.MaxCostTierRank > 0
@@ -3435,7 +1991,7 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 		maxAutoRework = 2
 	}
 
-	lineage := &SwarmLineage{
+	childLineage := &SwarmLineage{
 		RootSwarmID:         rootSwarmID,
 		ParentSwarmID:       parentSwarmID,
 		ParentTaskName:      parentTaskName,
@@ -3482,7 +2038,7 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 		PathLeaseMode:            pathLeaseMode,
 		ConstitutionalL0:         childL0,
 		ConstitutionalL0Hash:     childL0Hash,
-		Lineage:                  lineage,
+		Lineage:                  childLineage,
 		Recursion:                &childPolicy,
 		Budget:                   &childBudget,
 		WorkspaceURIs:            childWS,
@@ -3566,13 +2122,15 @@ func (m *Manager) initNestedChildSwarm(_ context.Context, req InitSwarmRequest, 
 	if inheritVerifiers {
 		attachLazyVerifierPoolLocked(parentLS, childLS)
 	}
-	if parentLS.state.Lineage == nil {
-		parentLS.state.Lineage = &SwarmLineage{RootSwarmID: rootSwarmID}
+	attachment, attachErr := lineage.AttachChild(parentLS.state, lineage.ChildAttachment{ParentTaskName: parentTaskName, ParentTaskID: curTask.TaskID, ParentWorker: parentMemberName, RootSwarmID: rootSwarmID, ChildSwarmID: childSwarmID, Version: parentVersion, Grant: signedGrant, Now: now})
+	if attachErr != nil {
+		parentLS.mu.Unlock()
+		cleanupStores()
+		return nil, attachErr
 	}
-	parentLS.state.Lineage.ChildSwarmIDs = append(parentLS.state.Lineage.ChildSwarmIDs, childSwarmID)
-	curTask.DelegatedChildSwarmID = childSwarmID
-	curTask.ChildSwarmIDs = append(curTask.ChildSwarmIDs, childSwarmID)
-	curTask.UpdatedAt = now
+	parentLS.state.Lineage = attachment.Lineage
+	*curTask = *attachment.Task
+
 	parentLS.state.UpdatedAt = now
 	_, _ = parentLS.appendBoardLocked(BoardEntry{
 		Kind:     BoardKindCommitment,
@@ -3971,67 +2529,15 @@ func (m *Manager) finishSwarmCascade(ctx context.Context, swarmID, callerConvID,
 }
 
 func unfinishedForCompletionLocked(st *SwarmSnapshot) (openTasks []string, openAccords []string) {
-	if st == nil {
-		return nil, nil
-	}
-	seenTasks := make(map[string]struct{}, len(st.TaskOrder))
-	checkTask := func(tn string, t *TaskRecord) {
-		if t == nil {
-			return
-		}
-		if !IsTaskTerminalStatus(t.Status) {
-			openTasks = append(openTasks, fmt.Sprintf("%s (%s)", nonEmpty(t.Name, tn), t.Status))
-		}
-	}
-	for _, tn := range st.TaskOrder {
-		seenTasks[tn] = struct{}{}
-		checkTask(tn, st.Tasks[tn])
-	}
-	if len(st.Tasks) > len(seenTasks) {
-		var extra []string
-		for tn := range st.Tasks {
-			if _, ok := seenTasks[tn]; !ok {
-				extra = append(extra, tn)
-			}
-		}
-		sort.Strings(extra)
-		for _, tn := range extra {
-			checkTask(tn, st.Tasks[tn])
-		}
-	}
-	if len(st.Accords) > 0 {
-		keys := make([]string, 0, len(st.Accords))
-		for k := range st.Accords {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			ac := st.Accords[k]
-			if ac != nil && ac.Phase == nex.AccordPhaseOpen {
-				openAccords = append(openAccords, nonEmpty(ac.GateID, k))
-			}
-		}
-	}
-	return openTasks, openAccords
+	return lineage.UnfinishedForCompletionLocked(st)
 }
 
 func formatBoundedSample(items []string, limit int) string {
-	if len(items) <= limit {
-		return strings.Join(items, ", ")
-	}
-	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:limit], ", "), len(items)-limit)
+	return lineage.FormatBoundedSample(items, limit)
 }
 
 func errIncompleteFinish(swarmID string, openTasks, openAccords []string) error {
-	var parts []string
-	if len(openTasks) > 0 {
-		parts = append(parts, fmt.Sprintf("%d non-terminal task(s) remain (%s)", len(openTasks), formatBoundedSample(openTasks, 5)))
-	}
-	if len(openAccords) > 0 {
-		parts = append(parts, fmt.Sprintf("%d open accord gate(s) remain (%s)", len(openAccords), formatBoundedSample(openAccords, 5)))
-	}
-	return fmt.Errorf("cannot mark swarm %q completed: %s; wait via nex_wait until witness review/accords finalize, resolve them explicitly, pass status=\"cancelled\", or pass force=true",
-		swarmID, strings.Join(parts, " and "))
+	return lineage.ErrIncompleteFinish(swarmID, openTasks, openAccords)
 }
 
 // unfinishedSubtreeForCompletion inspects swarmID and all active descendant swarms
@@ -4151,48 +2657,11 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		}
 	}
 	now = m.nowForLineage().UTC()
-	sampleMemberOccupancyLocked(ls.state, now)
-	ls.state.Status = status
+	finished := lineage.ApplyFinish(ls.state, status, now)
+	coordConv, parentSwarmID, memberConvs, acceptedTasks = finished.CoordinatorConvID, finished.ParentSwarmID, finished.MemberConvs, finished.AcceptedTasks
 	ls.active.Store(false)
 	ls.idxDirty.Store(true)
-	ls.state.UpdatedAt = now
-	coordConv = ls.state.CoordinatorConvID
-	for _, mem := range ls.state.Members {
-		if mem == nil {
-			continue
-		}
-		if mem.State == MemberStateWorking {
-			setMemberStateLocked(ls.state, mem, MemberStateWaiting, now)
-		}
-		mem.PendingWakeSeq = 0
-		if mem.ConversationID != "" {
-			memberConvs = append(memberConvs, mem.ConversationID)
-		}
-	}
-	for _, t := range ls.state.Tasks {
-		if t != nil {
-			if status == SwarmStatusCancelled && t.PendingReclaim != nil {
-				t.PendingReclaim = nil
-				if t.Status == TaskStatusWaitingPaths {
-					setTaskStatusLocked(t, TaskStatusCancelled, now)
-					t.UpdatedAt = now
-				}
-			}
-			if t.Status == TaskStatusAccepted {
-				acceptedTasks++
-			}
-		}
-	}
-	finishTag := fmt.Sprintf(" [SWARM %s]", strings.ToUpper(status))
-	for i := range ls.state.Attention {
-		if ls.state.Attention[i].Pending {
-			ls.state.Attention[i].Pending = false
-			ls.state.Attention[i].Summary += finishTag
-		}
-	}
-	if ls.state.Lineage != nil {
-		parentSwarmID = ls.state.Lineage.ParentSwarmID
-	}
+
 	tracker = ls.treeTracker
 	_, _ = ls.appendBoardLocked(BoardEntry{
 		Kind:   BoardKindSystem,
@@ -4257,7 +2726,7 @@ func (m *Manager) finishSwarmCascadeWithForce(ctx context.Context, swarmID, call
 		m.removeSwarmFromByConv(sid, memberConvs)
 	}
 	if m.wt != nil {
-		_ = m.wt.CleanupSwarmDir(sid)
+		_ = m.workspaceCoordinator().CleanupSwarmDir(sid)
 	}
 	// Release SQLite/Nexum handles on ALL terminal swarms (both root and child) so completed
 	// root swarms never permanently hold open DB FDs or uncheckpointed WAL files. Subsequent
@@ -4302,21 +2771,18 @@ func (m *Manager) PruneChildSwarmWithDisposition(ctx context.Context, callerConv
 }
 
 func normalizePruneDisposition(reason, disposition string) string {
-	d := strings.ToLower(strings.TrimSpace(disposition))
-	if d != "" {
-		return d
-	}
-	r := strings.ToLower(strings.TrimSpace(reason))
-	if r == PruneDispositionTournamentEliminated || strings.HasPrefix(r, PruneDispositionTournamentEliminated+":") {
-		return PruneDispositionTournamentEliminated
-	}
-	return ""
+	return lineage.NormalizePruneDisposition(reason, disposition)
 }
 
 func (m *Manager) pruneChildSwarmInternal(ctx context.Context, childLS *liveSwarm, reason, disposition string, keepPartial bool) (*SwarmSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	parentReservation, err := m.reservePruneParent(childLS)
+	if err != nil {
+		return nil, err
+	}
+	defer parentReservation.release()
 	reason = nonEmpty(strings.TrimSpace(reason), "pruned")
 	disposition = normalizePruneDisposition(reason, disposition)
 	subtree := m.collectSubtreeSwarmsBFS(childLS.swarmID)
@@ -4331,7 +2797,7 @@ func (m *Manager) pruneChildSwarmInternal(ctx context.Context, childLS *liveSwar
 	var targetSnap *SwarmSnapshot
 	for _, node := range subtree {
 		isTarget := node.swarmID == childLS.swarmID
-		snap, err := m.pruneSingleSwarm(ctx, node, reason, disposition, keepPartial, isTarget)
+		snap, err := m.pruneSingleSwarmWithParent(ctx, node, reason, disposition, keepPartial, isTarget, parentReservation)
 		if err != nil && isTarget {
 			return nil, err
 		}
@@ -4347,6 +2813,19 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	if node == nil {
 		return nil, errors.New("nil swarm")
 	}
+	var parentReservation *pruneParentReservation
+	if notifyParent {
+		var err error
+		parentReservation, err = m.reservePruneParent(node)
+		if err != nil {
+			return nil, err
+		}
+		defer parentReservation.release()
+	}
+	return m.pruneSingleSwarmWithParent(ctx, node, reason, disposition, keepPartial, notifyParent, parentReservation)
+}
+
+func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwarm, reason, disposition string, keepPartial, notifyParent bool, parentReservation *pruneParentReservation) (*SwarmSnapshot, error) {
 	now := m.nowForLineage().UTC()
 	sid := node.swarmID
 
@@ -4470,7 +2949,7 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	}
 	for _, mt := range ownedMembers {
 		if mt.wtInfo != nil {
-			_, _ = m.wt.Remove(ctx, mt.wtInfo.RepoRoot, mt.wtInfo.Path, mt.wtInfo.BaseCommit, true)
+			_, _ = m.workspaceCoordinator().Remove(ctx, mt.wtInfo.RepoRoot, mt.wtInfo.Path, mt.wtInfo.BaseCommit, true)
 		}
 		if mt.transport == TransportComlink {
 			if disp := m.getFederationDispatcher(); disp != nil {
@@ -4490,42 +2969,10 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	// 4. Mark swarm pruned and flush final state.
 	node.mu.Lock()
 	now = m.nowForLineage().UTC()
-	sampleMemberOccupancyLocked(node.state, now)
-	node.state.Status = SwarmStatusPruned
-	node.state.PruneReason = reason
-	disposition = normalizePruneDisposition(reason, disposition)
-	node.state.PruneDisposition = disposition
-	prunedAt := now
-	node.state.PrunedAt = &prunedAt
-	node.state.UpdatedAt = now
+	disposition = lineage.ApplyPrune(node.state, reason, disposition, now)
 	node.active.Store(false)
 	node.idxDirty.Store(true)
-	for _, mem := range node.state.Members {
-		if mem == nil {
-			continue
-		}
-		if mem.Name != RoleCoordinator {
-			setMemberStateLocked(node.state, mem, MemberStateKilled, now)
-		} else if mem.State == MemberStateWorking {
-			setMemberStateLocked(node.state, mem, MemberStateWaiting, now)
-		}
-		mem.WaitingExplicit = false
-		mem.PendingWakeSeq = 0
-		mem.LastActiveAt = now
-	}
-	for _, t := range node.state.Tasks {
-		if t != nil && t.Status == TaskStatusWaitingPaths {
-			t.PendingReclaim = nil
-			setTaskStatusLocked(t, TaskStatusIncomplete, now)
-			t.UpdatedAt = now
-		}
-	}
-	for i := range node.state.Attention {
-		if node.state.Attention[i].Pending {
-			node.state.Attention[i].Pending = false
-			node.state.Attention[i].Summary += " [SWARM PRUNED]"
-		}
-	}
+
 	pruneMeta := map[string]string{
 		"reason":       reason,
 		"keep_partial": fmt.Sprintf("%t", keepPartial),
@@ -4558,7 +3005,7 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 	_ = m.ResolveSwarmWorkspaceNotes(sid, SwarmStatusCancelled)
 	m.unregisterSwarmWorkspace(sid)
 	if m.wt != nil {
-		_ = m.wt.CleanupSwarmDir(sid)
+		_ = m.workspaceCoordinator().CleanupSwarmDir(sid)
 	}
 	UnregisterBlackboardPutHook(sid)
 	if m.localActive != nil {
@@ -4587,9 +3034,14 @@ func (m *Manager) pruneSingleSwarm(ctx context.Context, node *liveSwarm, reason,
 
 	// 6. Update parent TaskRecord.DelegatedChildSwarmID in a SEPARATE lock acquisition (preserving ChildSwarmIDs) and wake parent worker W.
 	if notifyParent && parentSwarmID != "" {
-		if parentLS, pErr := m.getLiveShallow(parentSwarmID); pErr == nil && parentLS != nil {
+		if parentReservation != nil {
+			parentLS := parentReservation.parent
 			var wake *wakeRequest
 			parentLS.mu.Lock()
+			if !parentReservation.matchesLocked() {
+				parentLS.mu.Unlock()
+				return snap, nil
+			}
 			if parentTaskName != "" {
 				if pt := parentLS.state.Tasks[parentTaskName]; pt != nil {
 					if pt.DelegatedChildSwarmID == sid {
@@ -4696,6 +3148,7 @@ func (m *Manager) MergeChildWorktreeWithOptions(ctx context.Context, swarmID, ca
 
 	var childInfo *worktree.Info
 	var matchedMember string
+	var expectedConversationID, expectedPublicID string
 	var parentWT string
 	targetLS.mu.RLock()
 	normName := normalizeMemberName(memberName)
@@ -4718,6 +3171,8 @@ func (m *Manager) MergeChildWorktreeWithOptions(ctx context.Context, swarmID, ca
 		}
 	}
 	if childInfo != nil {
+		mem := targetLS.state.Members[matchedMember]
+		expectedConversationID, expectedPublicID = mem.ConversationID, mem.PublicID
 		parentWT = childInfo.ParentWorktree
 		if parentWT == "" && len(targetLS.state.WorkspaceURIs) > 0 {
 			parentWT = normalizeSingleWorkspaceURI(targetLS.state.WorkspaceURIs[0])
@@ -4731,17 +3186,23 @@ func (m *Manager) MergeChildWorktreeWithOptions(ctx context.Context, swarmID, ca
 	if parentWT == "" {
 		parentWT = childInfo.RepoRoot
 	}
+	// The Git owner may update its input with merged metadata; keep the observed
+	// pre-I/O value separately for the aggregate installation fence.
+	expectedWorktree := *childInfo
 
-	merged, err := m.wt.MergeChildWithOptions(ctx, parentWT, childInfo, opts)
+	merged, err := m.workspaceCoordinator().MergeChildWithOptions(ctx, parentWT, childInfo, opts)
 	if err != nil {
-		return nil, m.annotateDirtyOverlapError(parentWT, err)
+		return nil, err
 	}
 
 	targetLS.mu.Lock()
-	if mem := targetLS.state.Members[matchedMember]; mem != nil {
-		mem.Worktree = cloneWorktreeInfo(merged)
-		targetLS.dirtySet.MarkMember(matchedMember)
+	mem := targetLS.state.Members[matchedMember]
+	if mem == nil || mem.ConversationID != expectedConversationID || mem.PublicID != expectedPublicID || mem.Worktree == nil || *mem.Worktree != expectedWorktree {
+		targetLS.mu.Unlock()
+		return nil, fmt.Errorf("worktree merge completed but member @%s or its worktree changed before metadata installation", matchedMember)
 	}
+	mem.Worktree = cloneWorktreeInfo(merged)
+	targetLS.dirtySet.MarkMember(matchedMember)
 	_, _ = targetLS.appendBoardLocked(BoardEntry{
 		Kind:   BoardKindSystem,
 		Action: "worktree_merged",
@@ -4755,206 +3216,28 @@ func (m *Manager) MergeChildWorktreeWithOptions(ctx context.Context, swarmID, ca
 
 // --- Signed Merkle-Shallow ChildSwarmProofRollup & RemoteChildProofArchive ---
 
-func rollupPreimage(r ChildSwarmProofRollup) ChildSwarmProofRollup {
-	cp := r
-	cp.SignatureHex = ""
-	return cp
-}
+func rollupPreimage(r ChildSwarmProofRollup) ChildSwarmProofRollup { return lineage.RollupPreimage(r) }
 
-func sortUniqueStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			continue
-		}
-		if _, dup := seen[s]; !dup {
-			seen[s] = struct{}{}
-			out = append(out, s)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
+func sortUniqueStrings(in []string) []string { return lineage.SortUniqueStrings(in) }
 
 func computeDescendantWorkersDigest(sortedPubIDs []string) string {
-	if sortedPubIDs == nil {
-		sortedPubIDs = []string{}
-	}
-	return nex.Hash(sortedPubIDs)
+	return lineage.ComputeDescendantWorkersDigest(sortedPubIDs)
 }
 
 func populateChildRollupDescendantWorkers(rollup *ChildSwarmProofRollup, sortedPubs []string, stores ...*ArtifactStore) error {
-	if rollup == nil {
-		return errors.New("child rollup is nil")
-	}
-	if len(sortedPubs) > maxDescendantWorkersV2Count {
-		return fmt.Errorf("descendant workers (%d) exceeds v2 ceiling %d", len(sortedPubs), maxDescendantWorkersV2Count)
-	}
-	rawPubs, err := json.Marshal(sortedPubs)
-	if err != nil {
-		return fmt.Errorf("marshal descendant worker pub IDs: %w", err)
-	}
-	rollup.DescendantWorkerCount = len(sortedPubs)
-	rollup.DescendantWorkersDigest = computeDescendantWorkersDigest(sortedPubs)
-	if len(sortedPubs) <= HardMaxTreeMembers && len(rawPubs) <= maxDescendantWorkersJSONBytes {
-		rollup.Version = 1
-		rollup.DescendantWorkerPubIDs = sortedPubs
-		rollup.DescendantWorkersArtifactSHA256 = ""
-		rollup.DescendantWorkersEncoding = ""
-		return nil
-	}
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	if _, err := gz.Write(rawPubs); err != nil {
-		_ = gz.Close()
-		return fmt.Errorf("gzip descendant worker pub IDs: %w", err)
-	}
-	if err := gz.Close(); err != nil {
-		return fmt.Errorf("finalize gzip descendant worker pub IDs: %w", err)
-	}
-	var digest string
-	stored := 0
-	for _, st := range stores {
-		if st == nil {
-			continue
-		}
-		ref, err := st.Put(buf.Bytes(), "application/gzip")
-		if err != nil {
-			return fmt.Errorf("store v2 descendant workers artifact: %w", err)
-		}
-		digest = ref.Digest
-		stored++
-	}
-	if stored == 0 {
-		return errors.New("child rollup v2 requires an ArtifactStore for >64 KiB descendant worker pub IDs")
-	}
-	rollup.Version = 2
-	rollup.DescendantWorkerPubIDs = nil
-	rollup.DescendantWorkersArtifactSHA256 = digest
-	rollup.DescendantWorkersEncoding = childRollupWorkersEncodingGzipJSON
-	return nil
+	return lineage.PopulateChildRollupDescendantWorkers(rollup, sortedPubs, stores...)
 }
 
 func decodeDescendantWorkersArtifact(rollup *ChildSwarmProofRollup, stores ...*ArtifactStore) ([]string, error) {
-	if rollup.DescendantWorkersEncoding != childRollupWorkersEncodingGzipJSON {
-		return nil, fmt.Errorf("unsupported child rollup v2 descendant_workers_encoding %q", rollup.DescendantWorkersEncoding)
-	}
-	if strings.TrimSpace(rollup.DescendantWorkersArtifactSHA256) == "" {
-		return nil, errors.New("child rollup v2 missing descendant_workers_artifact_sha256")
-	}
-	if len(rollup.DescendantWorkerPubIDs) > 0 {
-		return nil, errors.New("child rollup v2 must omit inline descendant_worker_pub_ids")
-	}
-	var compressed []byte
-	var lastErr error
-	found := false
-	for _, st := range stores {
-		if st == nil {
-			continue
-		}
-		data, err := st.GetByDigest(rollup.DescendantWorkersArtifactSHA256)
-		if err == nil {
-			compressed = data
-			found = true
-			break
-		}
-		lastErr = err
-	}
-	if !found {
-		if lastErr != nil {
-			return nil, fmt.Errorf("load child rollup v2 descendant workers artifact %s: %w", rollup.DescendantWorkersArtifactSHA256, lastErr)
-		}
-		return nil, fmt.Errorf("child rollup v2 descendant workers artifact %s unavailable (no ArtifactStore supplied)", rollup.DescendantWorkersArtifactSHA256)
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return nil, fmt.Errorf("open child rollup v2 gzip artifact: %w", err)
-	}
-	raw, err := io.ReadAll(io.LimitReader(gz, maxDescendantWorkersDecompressedBytes+1))
-	closeErr := gz.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read child rollup v2 gzip artifact: %w", err)
-	}
-	if len(raw) > maxDescendantWorkersDecompressedBytes {
-		return nil, fmt.Errorf("child rollup v2 descendant workers exceeds %d byte decompressed cap", maxDescendantWorkersDecompressedBytes)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("verify child rollup v2 gzip trailer: %w", closeErr)
-	}
-	var pubs []string
-	if err := json.Unmarshal(raw, &pubs); err != nil {
-		return nil, fmt.Errorf("decode child rollup v2 descendant worker pub IDs: %w", err)
-	}
-	if len(pubs) > maxDescendantWorkersV2Count {
-		return nil, fmt.Errorf("child rollup v2 descendant_worker_pub_ids (%d) exceeds ceiling (%d)", len(pubs), maxDescendantWorkersV2Count)
-	}
-	return pubs, nil
+	return lineage.DecodeDescendantWorkersArtifact(rollup, stores...)
 }
 
 func verifyChildSwarmProofRollup(rollup *ChildSwarmProofRollup, childCoordPub nex.Public) error {
-	_, err := verifyChildSwarmProofRollupWithArtifacts(rollup, childCoordPub)
-	return err
+	return lineage.VerifyChildSwarmProofRollup(rollup, childCoordPub)
 }
 
 func verifyChildSwarmProofRollupWithArtifacts(rollup *ChildSwarmProofRollup, childCoordPub nex.Public, stores ...*ArtifactStore) ([]string, error) {
-	if rollup == nil {
-		return nil, errors.New("child rollup is nil")
-	}
-	if rollup.ChildSwarmID == "" || rollup.ChildGoalID == "" || rollup.ChildPlanHead == "" || rollup.SignatureHex == "" {
-		return nil, errors.New("child rollup missing required fields")
-	}
-	var pubs []string
-	switch rollup.Version {
-	case 1:
-		if rollup.DescendantWorkersArtifactSHA256 != "" || rollup.DescendantWorkersEncoding != "" {
-			return nil, errors.New("child rollup v1 must not carry v2 artifact pointer fields")
-		}
-		if len(rollup.DescendantWorkerPubIDs) > HardMaxTreeMembers {
-			return nil, fmt.Errorf("child rollup descendant_worker_pub_ids (%d) exceeds max_tree_members (%d)", len(rollup.DescendantWorkerPubIDs), HardMaxTreeMembers)
-		}
-		rawPubs, err := json.Marshal(rollup.DescendantWorkerPubIDs)
-		if err != nil || len(rawPubs) > maxDescendantWorkersJSONBytes {
-			return nil, fmt.Errorf("child rollup descendant_worker_pub_ids exceeds 64 KiB cap (%d bytes)", len(rawPubs))
-		}
-		pubs = rollup.DescendantWorkerPubIDs
-	case 2:
-		var err error
-		pubs, err = decodeDescendantWorkersArtifact(rollup, stores...)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("unsupported child rollup version %d", rollup.Version)
-	}
-	if !slices.IsSorted(pubs) {
-		return nil, errors.New("child rollup descendant_worker_pub_ids must be sorted")
-	}
-	for i := 1; i < len(pubs); i++ {
-		if pubs[i] == pubs[i-1] {
-			return nil, errors.New("child rollup descendant_worker_pub_ids contains duplicate entry")
-		}
-	}
-	if rollup.DescendantWorkerCount != len(pubs) {
-		return nil, fmt.Errorf("child rollup descendant_worker_count %d != len(pub_ids) %d", rollup.DescendantWorkerCount, len(pubs))
-	}
-	wantDigest := computeDescendantWorkersDigest(pubs)
-	if rollup.DescendantWorkersDigest != wantDigest {
-		return nil, fmt.Errorf("child rollup descendant_workers_digest mismatch: got %s want %s", rollup.DescendantWorkersDigest, wantDigest)
-	}
-	sigBytes, err := hex.DecodeString(rollup.SignatureHex)
-	if err != nil {
-		return nil, fmt.Errorf("child rollup invalid signature hex: %w", err)
-	}
-	pre := rollupPreimage(*rollup)
-	if err := nex.Verify(childCoordPub, ChildRollupDomain, pre, sigBytes); err != nil {
-		return nil, fmt.Errorf("child rollup Ed25519 signature verification failed: %w", err)
-	}
-	return pubs, nil
+	return lineage.VerifyChildSwarmProofRollupWithArtifacts(rollup, childCoordPub, stores...)
 }
 
 // buildChildSwarmProofRollup constructs and Ed25519-signs a Merkle-shallow
@@ -5145,13 +3428,7 @@ func (m *Manager) buildChildSwarmProofRollup(
 		tokenTotal = m.usageTracker.TotalTokensForConvs(sortedConvs)
 	}
 	if childLS.treeTracker != nil && len(sortedConvs) > 0 {
-		childLS.treeTracker.mu.RLock()
-		for _, cid := range sortedConvs {
-			if rTok, ok := childLS.treeTracker.remoteTokens[cid]; ok {
-				tokenTotal += rTok
-			}
-		}
-		childLS.treeTracker.mu.RUnlock()
+		tokenTotal += childLS.treeTracker.RemoteTokensForConvs(sortedConvs)
 	}
 	for _, sub := range directChildren {
 		if sub.RemoteProofBundleSHA256 != "" {
@@ -5339,27 +3616,7 @@ func (m *Manager) ExportRemoteChildProofBundle(childSwarmID string) (rollupJSON 
 }
 
 func decodeRemoteChildProofArchive(gzBytes []byte) (*RemoteChildProofArchive, error) {
-	gzr, err := gzip.NewReader(bytes.NewReader(gzBytes))
-	if err != nil {
-		return nil, fmt.Errorf("gunzip RemoteChildProofArchive: %w", err)
-	}
-	defer gzr.Close()
-	limited := io.LimitReader(gzr, maxRemoteArchiveDecompressedBytes+1)
-	plain, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("read RemoteChildProofArchive: %w", err)
-	}
-	if len(plain) > maxRemoteArchiveDecompressedBytes {
-		return nil, errors.New("RemoteChildProofArchive exceeds 64 MiB decompressed limit")
-	}
-	var arch RemoteChildProofArchive
-	if err := json.Unmarshal(plain, &arch); err != nil {
-		return nil, fmt.Errorf("unmarshal RemoteChildProofArchive: %w", err)
-	}
-	if arch.Version != 1 {
-		return nil, fmt.Errorf("unsupported RemoteChildProofArchive version %d", arch.Version)
-	}
-	return &arch, nil
+	return lineage.DecodeRemoteChildProofArchive(gzBytes)
 }
 
 // AttachRemoteChildRollup stores a remote Comlink child's signed ChildSwarmProofRollup
@@ -5416,6 +3673,7 @@ func (m *Manager) AttachRemoteChildRollup(parentSwarmID, parentTaskName, childSw
 		return nex.ArtifactRef{}, nex.ArtifactRef{}, fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
 	}
 	expectedTaskID := preT.TaskID
+	expectedVersion := lifecycle.VersionOf(preT)
 	assigneeName := preT.Assignee
 	var assigneePub nex.Public
 	var hasAssigneePub bool
@@ -5460,19 +3718,13 @@ func (m *Manager) AttachRemoteChildRollup(parentSwarmID, parentTaskName, childSw
 		parentLS.mu.Unlock()
 		return nex.ArtifactRef{}, nex.ArtifactRef{}, fmt.Errorf("remote rollup parent_task_id %q != parent task %q (%s)", parsed.ParentTaskID, parentTaskName, t.TaskID)
 	}
-	if !slices.Contains(t.ChildSwarmIDs, childSwarmID) {
-		t.ChildSwarmIDs = append(t.ChildSwarmIDs, childSwarmID)
+	attached, attachErr := lineage.AttachRollup(t, lineage.RollupAttachment{Version: expectedVersion, Rollup: parsed, RollupRef: rollupRef, ArchiveRef: archiveRef})
+	if attachErr != nil {
+		parentLS.mu.Unlock()
+		return nex.ArtifactRef{}, nex.ArtifactRef{}, attachErr
 	}
-	if t.Artifacts == nil {
-		t.Artifacts = make(map[string]nex.ArtifactRef)
-	}
-	t.Artifacts["child_rollup:"+childSwarmID] = rollupRef
-	if archiveRef.Digest != "" {
-		t.Artifacts["remote_proof_archive:"+childSwarmID] = archiveRef
-	}
-	if !slices.Contains(t.ChildRollupDigests, rollupRef.Digest) {
-		t.ChildRollupDigests = append(t.ChildRollupDigests, rollupRef.Digest)
-	}
+	*t = *attached
+
 	parentLS.dirtySet.MarkTask(t.Name)
 	_ = parentLS.flushDirtyLocked()
 	parentLS.mu.Unlock()
@@ -5844,80 +4096,15 @@ func verifyParentTaskChildRollupPin(
 }
 
 func verifyRollupGoalPlanCoverage(plan nex.GoalPlan, rollup *ChildSwarmProofRollup) error {
-	handoffByTaskID := make(map[string]RollupHandoffRef, len(rollup.DirectLeafHandoffs))
-	for _, h := range rollup.DirectLeafHandoffs {
-		handoffByTaskID[h.TaskID] = h
-	}
-	accordByID := make(map[string]RollupAccordRef, len(rollup.AccordBundles))
-	for _, a := range rollup.AccordBundles {
-		accordByID[a.AccordID] = a
-	}
-
-	isPruned := rollup.ChildStatus == SwarmStatusPruned
-	for _, rev := range plan.Revisions {
-		for _, ts := range rev.Revision.Tasks {
-			tid := ts.ID()
-			ho, ok := handoffByTaskID[tid]
-			if !ok {
-				if isPruned {
-					continue
-				}
-				return fmt.Errorf("unfinalized task %s registered in child GoalPlan missing from rollup DirectLeafHandoffs", tid)
-			}
-			if !isPruned && ho.Outcome != nex.TaskAccepted && ho.Outcome != nex.TaskIncomplete {
-				return fmt.Errorf("child task %s has non-accepted outcome %s in non-pruned child swarm", tid, ho.Outcome)
-			}
-		}
-		for _, g := range rev.Revision.Gates {
-			if _, ok := accordByID[g.AccordID]; !ok && !isPruned {
-				return fmt.Errorf("unfinalized AccordGate %q (%s) registered in child GoalPlan missing from rollup AccordBundles", g.ID, g.AccordID)
-			}
-		}
-	}
-	return nil
+	return lineage.VerifyRollupGoalPlanCoverage(plan, rollup)
 }
 
 func checkCrossTreeDisjointness(snap *SwarmSnapshot, rollup *ChildSwarmProofRollup, ancWitPubs, ancWitConvs map[string]bool) error {
-	var pubs []string
-	if rollup != nil {
-		pubs = rollup.DescendantWorkerPubIDs
-	}
-	return checkCrossTreeDisjointnessWithPubs(snap, rollup, pubs, ancWitPubs, ancWitConvs)
+	return lineage.CheckCrossTreeDisjointness(snap, rollup, ancWitPubs, ancWitConvs)
 }
 
 func checkCrossTreeDisjointnessWithPubs(snap *SwarmSnapshot, rollup *ChildSwarmProofRollup, rollupPubs []string, ancWitPubs, ancWitConvs map[string]bool) error {
-	if len(ancWitPubs) == 0 && len(ancWitConvs) == 0 {
-		return nil
-	}
-	if rollup != nil {
-		if len(rollupPubs) == 0 {
-			rollupPubs = rollup.DescendantWorkerPubIDs
-		}
-		for _, pub := range rollupPubs {
-			if ancWitPubs[pub] {
-				return fmt.Errorf("cross-tree witness independence violation: ancestor witness PublicID %s acted as descendant worker", pub)
-			}
-		}
-		for _, conv := range rollup.DescendantWorkerConvIDs {
-			if ancWitConvs[conv] {
-				return fmt.Errorf("cross-tree witness independence violation: ancestor witness ConversationID %s acted as descendant worker", conv)
-			}
-		}
-	}
-	if snap != nil {
-		for _, mem := range snap.Members {
-			if mem == nil || mem.Role == RoleVerifier {
-				continue
-			}
-			if ancWitPubs[mem.PublicID] {
-				return fmt.Errorf("cross-tree witness independence violation: member @%s PublicID %s is an ancestor witness", mem.Name, mem.PublicID)
-			}
-			if ancWitConvs[mem.ConversationID] {
-				return fmt.Errorf("cross-tree witness independence violation: member @%s ConversationID %s is an ancestor witness", mem.Name, mem.ConversationID)
-			}
-		}
-	}
-	return nil
+	return lineage.CheckCrossTreeDisjointnessWithPubs(snap, rollup, rollupPubs, ancWitPubs, ancWitConvs)
 }
 
 func verifyRemoteChildProofArchiveOffline(
@@ -6434,7 +4621,7 @@ func (m *Manager) isSwarmPurelyAdmissionQueuedLocked(ls *liveSwarm) bool {
 				break
 			}
 		}
-		if ls.treeTracker != nil && ls.treeTracker.maxConcurrentActive > 0 && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.maxConcurrentActive {
+		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveLimit() > 0 && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.ConcurrentActiveLimit() {
 			return true
 		}
 		if hasIdleComlinkWorker {
@@ -6591,14 +4778,13 @@ func (m *Manager) pollTreeBudgets(ctx context.Context) {
 		}
 		if m.ls != nil && m.usageTracker != nil {
 			// Refresh live UsageTracker high-water marks for this tree's local conversations.
-			tracker.mu.RLock()
-			seeds := make(map[string]string, len(tracker.treeConvs))
-			for cid := range tracker.treeConvs {
+			convs := tracker.Conversations()
+			seeds := make(map[string]string, len(convs))
+			for _, cid := range convs {
 				if !activeconv.IsSyntheticConvID(cid) {
 					seeds[cid] = cid
 				}
 			}
-			tracker.mu.RUnlock()
 			if len(seeds) > 0 {
 				_ = m.usageTracker.Aggregate(ctx, m.ls, seeds)
 			}
@@ -6606,8 +4792,8 @@ func (m *Manager) pollTreeBudgets(ctx context.Context) {
 		used, maxTok, crossed80, _ := tracker.SyncUsageTokens(m.usageTracker)
 		rootLS.mu.Lock()
 		if rootLS.state.Budget != nil {
-			rootLS.state.Budget.UsedTokens = used
 			cur := tracker.BudgetSnapshot()
+			rootLS.state.Budget.UsedTokens = cur.UsedTokens
 			rootLS.state.Budget.UsedWeightedUnits = cur.UsedWeightedUnits
 			rootLS.state.Budget.Warned80 = cur.Warned80
 		}
@@ -6980,44 +5166,14 @@ func orderSwarmsFairlyWithMeta(targets []*liveSwarm, rootBySwarm map[string]stri
 	if len(targets) <= 1 {
 		return
 	}
-	groups := make(map[string][]*liveSwarm)
-	var roots []string
-	for _, ls := range targets {
-		rid := nonEmpty(rootBySwarm[ls.swarmID], ls.swarmID)
-		if _, exists := groups[rid]; !exists {
-			roots = append(roots, rid)
-		}
-		groups[rid] = append(groups[rid], ls)
+	facts := make([]placement.Candidate, len(targets))
+	for i, ls := range targets {
+		facts[i] = placement.Candidate{SwarmID: ls.swarmID, RootID: rootBySwarm[ls.swarmID], Depth: depthBySwarm[ls.swarmID]}
 	}
-	sort.Strings(roots)
-	for _, rid := range roots {
-		g := groups[rid]
-		sort.Slice(g, func(i, j int) bool {
-			di, dj := depthBySwarm[g[i].swarmID], depthBySwarm[g[j].swarmID]
-			if di != dj {
-				if preferDeep {
-					return di > dj
-				}
-				return di < dj
-			}
-			return g[i].swarmID < g[j].swarmID
-		})
-	}
-	shift := int(cursor % uint64(len(roots)))
-	out := targets[:0]
-	for round := 0; len(out) < cap(out) && len(groups) > 0; round++ {
-		progressed := false
-		for i := 0; i < len(roots); i++ {
-			rid := roots[(shift+i)%len(roots)]
-			g := groups[rid]
-			if round < len(g) {
-				out = append(out, g[round])
-				progressed = true
-			}
-		}
-		if !progressed {
-			break
-		}
+	order := placement.FairOrder(facts, cursor, preferDeep)
+	old := slices.Clone(targets)
+	for i, j := range order {
+		targets[i] = old[j]
 	}
 }
 
@@ -7042,84 +5198,29 @@ func (m *Manager) buildMultiSwarmWakePrefix(swarmID, convID string) string {
 
 // --- AIMD Per-Task Slot Accounting (Leaf-Locked) ---
 
-func (m *Manager) recordAIMDTaskSlot(swarmID, taskName, family, bucketID string) {
-	if m == nil || swarmID == "" || taskName == "" || (family == "" && bucketID == "") {
-		return
-	}
-	m.aimdSlotsMu.Lock()
-	if m.aimdTaskSlots == nil {
-		m.aimdTaskSlots = make(map[string]aimdTaskSlot)
-	}
-	m.aimdTaskSlots[swarmID+":"+taskName] = aimdTaskSlot{
-		family:   family,
-		bucketID: bucketID,
-	}
-	m.aimdSlotsMu.Unlock()
-}
-
-func (m *Manager) markAIMDTaskSlot429(swarmID, taskName string) {
-	if m == nil || swarmID == "" || taskName == "" {
-		return
-	}
-	key := swarmID + ":" + taskName
-	m.aimdSlotsMu.Lock()
-	if slot, ok := m.aimdTaskSlots[key]; ok {
-		slot.had429 = true
-		m.aimdTaskSlots[key] = slot
-	}
-	m.aimdSlotsMu.Unlock()
-}
-
-func (m *Manager) releaseAIMDTaskSlot(swarmID, taskName string, was429 bool) {
-	if m == nil || swarmID == "" || taskName == "" {
-		return
-	}
-	key := swarmID + ":" + taskName
-	m.aimdSlotsMu.Lock()
-	slot, ok := m.aimdTaskSlots[key]
-	if ok {
-		delete(m.aimdTaskSlots, key)
-	}
-	m.aimdSlotsMu.Unlock()
-	if !ok {
-		return
-	}
-	effective429 := was429 || slot.had429
-	if slot.family != "" && m.quotaCtrl != nil {
-		m.quotaCtrl.Release(slot.family, effective429)
-	}
-	if slot.bucketID != "" && m.bucketCtrl != nil {
-		m.bucketCtrl.ReleaseBucket(slot.bucketID, effective429)
+func (m *Manager) markAIMDTaskSlot429(swarmID, taskName string, generation uint64) {
+	if m != nil {
+		m.taskResources.Mark429(swarmID, taskName, generation)
 	}
 }
-
+func (m *Manager) releaseAIMDTaskSlot(swarmID, taskName string, generation uint64, was429 bool) {
+	if m != nil {
+		m.taskResources.ReleaseQuota(swarmID, taskName, generation, was429)
+	}
+}
 func (m *Manager) releaseSwarmAIMDSlots(swarmID string) {
 	if m == nil || swarmID == "" {
 		return
 	}
+	m.taskResources.ReleaseSwarm(swarmID)
 	prefix := swarmID + ":"
-	var slots []aimdTaskSlot
-	m.aimdSlotsMu.Lock()
-	for k, slot := range m.aimdTaskSlots {
-		if strings.HasPrefix(k, prefix) {
-			slots = append(slots, slot)
-			delete(m.aimdTaskSlots, k)
+	m.remoteSlotsMu.Lock()
+	for key := range m.remoteTaskSlots {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.remoteTaskSlots, key)
 		}
 	}
-	for k := range m.remoteTaskSlots {
-		if strings.HasPrefix(k, prefix) {
-			delete(m.remoteTaskSlots, k)
-		}
-	}
-	m.aimdSlotsMu.Unlock()
-	for _, slot := range slots {
-		if slot.family != "" && m.quotaCtrl != nil {
-			m.quotaCtrl.Release(slot.family, slot.had429)
-		}
-		if slot.bucketID != "" && m.bucketCtrl != nil {
-			m.bucketCtrl.ReleaseBucket(slot.bucketID, slot.had429)
-		}
-	}
+	m.remoteSlotsMu.Unlock()
 }
 
 func (m *Manager) recordRemotePeerTaskSlot(swarmID, taskName, peer string) {
@@ -7130,12 +5231,12 @@ func (m *Manager) recordRemotePeerTaskSlot(swarmID, taskName, peer string) {
 	if cleanPeer == "" {
 		return
 	}
-	m.aimdSlotsMu.Lock()
+	m.remoteSlotsMu.Lock()
 	if m.remoteTaskSlots == nil {
 		m.remoteTaskSlots = make(map[string]string)
 	}
 	m.remoteTaskSlots[swarmID+":"+taskName] = cleanPeer
-	m.aimdSlotsMu.Unlock()
+	m.remoteSlotsMu.Unlock()
 }
 
 func (m *Manager) releaseRemotePeerTaskSlot(swarmID, taskName string) {
@@ -7143,9 +5244,9 @@ func (m *Manager) releaseRemotePeerTaskSlot(swarmID, taskName string) {
 		return
 	}
 	key := swarmID + ":" + taskName
-	m.aimdSlotsMu.Lock()
+	m.remoteSlotsMu.Lock()
 	delete(m.remoteTaskSlots, key)
-	m.aimdSlotsMu.Unlock()
+	m.remoteSlotsMu.Unlock()
 }
 
 // RemoteActiveTaskCount returns the count of active leased tasks running on remote Comlink peers
@@ -7155,8 +5256,8 @@ func (m *Manager) RemoteActiveTaskCount(peer string) int {
 		return 0
 	}
 	cleanPeer := strings.TrimSpace(peer)
-	m.aimdSlotsMu.Lock()
-	defer m.aimdSlotsMu.Unlock()
+	m.remoteSlotsMu.Lock()
+	defer m.remoteSlotsMu.Unlock()
 	if cleanPeer == "" {
 		return len(m.remoteTaskSlots)
 	}
@@ -7316,118 +5417,7 @@ func areConversationsForkTainted(members map[string]*MemberRecord, convA, convB 
 // When stageID is empty, emitted edges apply globally across all stages in a
 // nex.CausalSoDGraph; when non-empty, edges are scoped to stageID.
 func CollectSubLeaseDelegatorEdges(snap *SwarmSnapshot, stageID string) []nex.SubLeaseEdge {
-	if snap == nil {
-		return nil
-	}
-	cleanStage := strings.TrimSpace(stageID)
-	seen := make(map[string]bool)
-	var edges []nex.SubLeaseEdge
-	addEdge := func(childID, delegatorID, sid string) {
-		c := strings.TrimSpace(childID)
-		d := strings.TrimSpace(delegatorID)
-		if c == "" || d == "" || c == d {
-			return
-		}
-		key := c + "|" + d + "|" + sid
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		edges = append(edges, nex.SubLeaseEdge{
-			ChildActorID:     c,
-			DelegatorActorID: d,
-			StageID:          sid,
-		})
-	}
-
-	var immediateParentDelegator string
-	if lin := snap.Lineage; lin != nil {
-		// Ordered multi-hop delegation chain: GrantChain[i-1].DelegatePubID -> GrantChain[i].DelegatePubID.
-		// Note: GrantChain[0].ParentAuthority is the root @coordinator (not a worker), so chain starts at index 0's DelegatePubID.
-		for i := 1; i < len(lin.GrantChain); i++ {
-			prev := strings.TrimSpace(lin.GrantChain[i-1].DelegatePubID)
-			cur := strings.TrimSpace(lin.GrantChain[i].DelegatePubID)
-			if prev != "" && cur != "" {
-				addEdge(cur, prev, cleanStage)
-			}
-		}
-		if len(lin.GrantChain) > 0 {
-			immediateParentDelegator = strings.TrimSpace(lin.GrantChain[len(lin.GrantChain)-1].DelegatePubID)
-		}
-		if lin.ParentLease != nil {
-			pw := strings.TrimSpace(lin.ParentLease.ParentWorkerID)
-			if pw != "" {
-				if immediateParentDelegator == "" {
-					immediateParentDelegator = pw
-				}
-				for _, anc := range lin.ParentLease.AncestorWorkers {
-					addEdge(pw, anc, cleanStage)
-				}
-			}
-		}
-		if immediateParentDelegator == "" {
-			immediateParentDelegator = strings.TrimSpace(lin.ParentCoordinatorID)
-		}
-		if immediateParentDelegator != "" && lin.ParentLease != nil {
-			for _, anc := range lin.ParentLease.AncestorWorkers {
-				addEdge(immediateParentDelegator, anc, cleanStage)
-			}
-		}
-	}
-
-	// Connect every worker-like member in this swarm to the immediate parent delegator.
-	if immediateParentDelegator != "" {
-		memberNames := make([]string, 0, len(snap.Members))
-		for name := range snap.Members {
-			memberNames = append(memberNames, name)
-		}
-		sort.Strings(memberNames)
-		for _, name := range memberNames {
-			mem := snap.Members[name]
-			if mem == nil || mem.Role == RoleVerifier || mem.Role == RoleCoordinator {
-				continue
-			}
-			if strings.TrimSpace(mem.PublicID) != "" {
-				addEdge(mem.PublicID, immediateParentDelegator, cleanStage)
-			}
-		}
-	}
-
-	// Connect task-level lease SubLease refs cleanly.
-	taskNames := make([]string, 0, len(snap.TaskOrder))
-	taskNames = append(taskNames, snap.TaskOrder...)
-	for tn := range snap.Tasks {
-		if !slices.Contains(taskNames, tn) {
-			taskNames = append(taskNames, tn)
-		}
-	}
-	sort.Strings(taskNames)
-	for _, tn := range taskNames {
-		t := snap.Tasks[tn]
-		if t == nil || t.Lease == nil || t.Lease.ParentLease == nil {
-			continue
-		}
-		pl := t.Lease.ParentLease
-		workerID := strings.TrimSpace(t.Lease.WorkerID)
-		if workerID == "" {
-			if am := snap.Members[t.Assignee]; am != nil {
-				workerID = strings.TrimSpace(am.PublicID)
-			}
-		}
-		targetStage := cleanStage
-		if workerID != "" && pl.ParentWorkerID != "" {
-			addEdge(workerID, pl.ParentWorkerID, targetStage)
-		}
-		for _, anc := range pl.AncestorWorkers {
-			if pl.ParentWorkerID != "" {
-				addEdge(pl.ParentWorkerID, anc, targetStage)
-			} else if workerID != "" {
-				addEdge(workerID, anc, targetStage)
-			}
-		}
-	}
-
-	return edges
+	return lineage.CollectSubLeaseDelegatorEdges(snap, stageID)
 }
 
 // CollectTreeLineageActorsAndEdges walks from swarmID up ParentSwarmID to the

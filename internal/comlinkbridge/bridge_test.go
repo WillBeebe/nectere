@@ -184,7 +184,7 @@ func TestHostMultiplexedFederation(t *testing.T) {
 	check(t, hb.Capacity != nil && len(hb.RepoTips) == 0, "unexpected heartbeat: %+v", hb)
 
 	fed.mu.Lock()
-	fed.swarms = mockSwarms
+	fed.operations.swarms = mockSwarms
 	fed.mu.Unlock()
 	sendBatch := func(call, from string, ops ...remoteOpMessage) {
 		for _, op := range ops {
@@ -630,6 +630,10 @@ func TestPersistentCircuitRedial(t *testing.T) {
 		DataDir: dataDir, SelfNumber: selfNum, RedialBaseDelay: 20 * time.Millisecond, RedialMaxDelay: 80 * time.Millisecond, RemoteLeaseTimeout: 60 * time.Millisecond,
 		Hooks: FederationHooks{OnLeaseExpired: func(_ RemoteDispatchRecord) { reapedCount.Add(1) }},
 	})
+	// Restarted handset fixtures register later cleanups than startTestBridge.
+	// Stop and join reconnect first so their LIFO cleanup cannot trigger another
+	// restart while that replacement handset is itself being cleaned up.
+	defer bridge.Close()
 	cid1 := mustRegMember(t, bridge.Federation, "sw-p1", "w1", swarm.RoleWorker, "worker-host")
 	must(t, bridge.Federation.DispatchRemoteTask(context.Background(), "sw-p1", &swarm.MemberRecord{Name: "w1"}, &swarm.TaskRecord{Name: "t_persist", TaskID: "tid-1", Generation: 1, Purpose: "survive redial"}, nil))
 	st, err := os.Stat(filepath.Join(dataDir, FederationDBFilename))
@@ -793,14 +797,14 @@ func TestReapExpiredRemoteLeases_MeasuresDisconnectDurationNotTaskAge(t *testing
 		protocols:    make(map[string]string),
 		lastActivity: time.Now().UTC(),
 	}
-	fed.activeDispatches[dispatchKey("swm-long", "t_long", "w1")] = &RemoteDispatchRecord{
+	fed.operations.recordDispatch(RemoteDispatchRecord{
 		SwarmID:      "swm-long",
 		MemberName:   "w1",
 		TaskName:     "t_long",
 		Generation:   1,
 		PeerNumber:   peerNum,
 		DispatchedAt: t0,
-	}
+	})
 	fed.mu.Unlock()
 
 	// Brief handset reconnect blip on an 8-minute-old healthy task MUST NOT reap immediately.

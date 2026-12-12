@@ -94,7 +94,11 @@ func TestCrossFamilyWitnessRotatingBalance(t *testing.T) {
 func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 	h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
 	h.mgr.SetActiveStallTimeoutForTests(40 * time.Millisecond)
-	f := h.initSwarm("conv-act-coord", "Active Lease Recovery", "Recover IDLE flash-lite", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoEscalate = true, boolPtr(true) })
+	f := h.initSwarm("conv-act-coord", "Active Lease Recovery", "Recover IDLE flash-lite", func(r *InitSwarmRequest) {
+		r.AutoSettle, r.AutoEscalate = true, boolPtr(true)
+		// The fixture claims explicitly; periodic dispatch must not claim the same task.
+		r.AutoDispatch = boolPtr(false)
+	})
 	wMem := spawnParked(f, "fl-stall", RoleWorker, "flash-lite")
 	f.task("t_stall", "Run")
 	f.claim("t_stall", "fl-stall")
@@ -116,7 +120,7 @@ func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
 func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 	now := time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC)
 	qc := NewFamilyQuotaController(64)
-	qc.nowFn = func() time.Time { return now }
+	qc.SetClockForTests(func() time.Time { return now })
 	wantTrue(t, qc.Window("google") == 16 && qc.Window("anthropic") == 16 && NewFamilyQuotaController(6).Window("google") == 3 && NewFamilyQuotaController(2).Window("google") == 2, "initWindow bounds mismatch")
 	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini 4 Neon (High)", ModelEnum: mp("M685")}, {Label: "Claude Opus 5.5 (High)", ModelEnum: mp("M370")}})
 	wantTrue(t, !qc.IsFrozen("google") && !qc.IsFrozen("anthropic") && qc.Window("google") == 16 && qc.Window("anthropic") == 16, "QuotaKnown=false must never freeze or shrink AIMD window")
@@ -214,7 +218,7 @@ func TestResolveLiteWithCascade_SpilloverAndExplicitPins(t *testing.T) {
 		{"double_deplete", "M484", "hydrogen-medium", "", false, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 2), mkInfo("Gemini Flash Next", "M381", 4), mkInfo("Gemini 4 Hydrogen (Medium)", "M484", 75)}},
 		{"disabled_lite", "M381", "flash-next", "disabled", false, []lsclient.ModelInfo{{Label: "Gemini 3.5 Flash Lite", ModelEnum: mp("M198"), Disabled: true}, mkInfo("Gemini Flash Next", "M381", 60)}},
 		{"quota_unknown_safe", "M198", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", -1), mkInfo("Gemini Flash Next", "M381", 100)}},
-		{"no_lite_catalog", "M198", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 4 Hydrogen (High)", "M483", 100)}},
+		{"no_lite_catalog", "MODEL_GEMINI_FLASH_LITE", "flash-lite", "", true, []lsclient.ModelInfo{mkInfo("Gemini 4 Hydrogen (High)", "M483", 100)}},
 	} {
 		ls.setModels(tc.models)
 		res, al, note, err := ResolveLiteWithCascade(ctx, ls, "flash-lite")
@@ -240,6 +244,9 @@ func TestSpilloverWorkerDissentJumpsToHydrogenHigh(t *testing.T) {
 	h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 0), mkInfo("Gemini Flash Next", "M381", 90), mkInfo("Gemini 4 Hydrogen (Medium)", "M484", 90), mkInfo("Gemini 4 Hydrogen (High)", "M483", 90)})
 	f := h.initSwarm("c-sp", "SpillDissent", "SpillDissent", func(r *InitSwarmRequest) {
 		r.AutoSettle, r.AutoEscalate, r.MaxAutoRework = true, boolPtr(true), 2
+		// This test claims explicitly; automatic dispatch would race that
+		// claim once the parked worker sees the new task.
+		r.AutoDispatch = boolPtr(false)
 	})
 	w := spawnParked(f, "w-spill", RoleWorker, "flash-lite")
 	wantTrue(t, w.ModelRequested == "flash-next" && w.ModelEnum == mp("M381") && w.EscalationRung == 0, "unexpected spillover worker: %+v", w)
@@ -296,7 +303,11 @@ func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.
 			h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
 			h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", "M198", 80), mkInfo("Gemini Flash Next", "M381", 90)})
 			h.mgr.SetActiveStallTimeoutForTests(150 * time.Millisecond)
-			f := h.initSwarm("c-sq", tc.name, tc.name, func(r *InitSwarmRequest) { r.AutoSettle, r.AutoEscalate = true, boolPtr(true) })
+			f := h.initSwarm("c-sq", tc.name, tc.name, func(r *InitSwarmRequest) {
+				r.AutoSettle, r.AutoEscalate = true, boolPtr(true)
+				// Keep watchdog recovery live while the fixture owns the initial claim.
+				r.AutoDispatch = boolPtr(false)
+			})
 			w := spawnParked(f, "fl", RoleWorker, "flash-lite")
 			f.task("t_sq", "Work")
 			f.claim("t_sq", "fl")
@@ -354,7 +365,7 @@ func TestLiteHelpers_SuggestRoleTagNormalizeFamily(t *testing.T) {
 		{lsclient.ModelInfo{Label: "Gemini 4 Hydrogen (High)", ModelEnum: mp("M483")}, "complex"},
 		{lsclient.ModelInfo{Label: "Gemini 4 Hydrogen (XHigh)", ModelEnum: mp("M674")}, "complex/critical · call-metered flash trust"},
 		{lsclient.ModelInfo{Label: "hydrogen-xhigh"}, "complex/critical · call-metered flash trust"},
-		{lsclient.ModelInfo{Label: "Gemini Pro Next", ModelEnum: mp("M260")}, "critical"},
+		{lsclient.ModelInfo{Label: "Gemini Pro Next", ModelEnum: mp("M260")}, "complex/critical · primary pro next"},
 	} {
 		if got := ModelRoleTag(tc.m); got != tc.want {
 			t.Fatalf("ModelRoleTag(%+v) = %q, want %q", tc.m, got, tc.want)

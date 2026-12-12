@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"encoding/hex"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -469,6 +470,12 @@ func TestDagSurgery_CancelTask_LocalRemoteAndPathLeaseDrain(t *testing.T) {
 	})
 	parkWaitingPathsTask(t, h.mgr, fB.id, "t_wait_b", "waiting on t_local_active")
 
+	// A StartParked worker remains explicitly waiting until its claim wake
+	// arrives. Check the active-worker guard only after that delivery.
+	waitFor(t, 2*time.Second, "local claim wake delivered", func() bool {
+		worker := fA.state().Members["w_local"]
+		return worker != nil && worker.KickoffDelivered && !worker.WaitingExplicit
+	})
 	// Worker on active task must initially be blocked by CheckStopGuard.
 	contBefore, _ := h.mgr.CheckStopGuard(wLocal.ConversationID)
 	wantTrue(t, contBefore, "active worker blocked by CheckStopGuard before cancel")
@@ -787,10 +794,14 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 	noErr(t, err, "getLive")
 
 	// 1. Signing failure must roll back CancelTask, SkipTask, and SplitTask completely (including Lease & pathIndex!).
-	ls.vault.mu.Lock()
-	savedCoordID, hadCoordID := ls.vault.payload.Identities[RoleCoordinator]
-	delete(ls.vault.payload.Identities, RoleCoordinator)
-	ls.vault.mu.Unlock()
+	_, hadCoordID, vaultErr := ls.vault.PublicKey(RoleCoordinator)
+	noErr(t, vaultErr, "read coordinator key")
+	emptyVault, vaultErr := OpenKeyVault(filepath.Join(t.TempDir(), "unsigned.vault"), f.id, make([]byte, 32))
+	noErr(t, vaultErr, "open unsigned vault")
+	ls.mu.Lock()
+	savedVault := ls.vault
+	ls.vault = emptyVault
+	ls.mu.Unlock()
 	wantTrue(t, hadCoordID, "expected coordinator identity in vault")
 
 	preBoardSeq := f.state().BoardSeq
@@ -831,9 +842,9 @@ func TestDagSurgery_AtomicRollbackOnFailure(t *testing.T) {
 	wantTrue(t, slices.Equal(stAfterFailSplitSign.TaskOrder, preOrder), "TaskOrder unchanged on split signing err")
 
 	// Restore coordinator signing identity cleanly.
-	ls.vault.mu.Lock()
-	ls.vault.payload.Identities[RoleCoordinator] = savedCoordID
-	ls.vault.mu.Unlock()
+	ls.mu.Lock()
+	ls.vault = savedVault
+	ls.mu.Unlock()
 
 	// 2. GoalStore.Apply failure must roll back SplitTask, RewireTask (multi-hop), UpdateTask (multi-hop), and soft-skip SkipTask cleanly!
 	stBeforeGoalErr := f.state()

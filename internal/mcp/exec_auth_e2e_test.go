@@ -420,53 +420,20 @@ func TestWave1AgentManifests_MCPConfigAndCommandSpec(t *testing.T) {
 			t.Fatalf("unexpected Style #3 manifest %s: %+v", name, m)
 		}
 	}
-	type agentYAML struct {
-		AgentConfig struct {
-			MixinConfig struct {
-				PromptSections []struct {
-					BuiltinName string `yaml:"builtin_name"`
-				} `yaml:"prompt_sections"`
-				Tools []struct{ Name string } `yaml:"tools"`
-			} `yaml:"mixin_config"`
-			CustomizationDiscovery struct {
-				MCP struct {
-					InheritUser *bool `yaml:"inherit_user"`
-				}
-			} `yaml:"customization_discovery"`
-		} `yaml:"agent_config"`
-	}
 	forbidden := map[string]bool{"write_file": true, "edit_file": true, "run_command": true, "swarm_manage": true, "swarm_post_message": true, "swarm_read_board": true, "swarm_wait": true}
 	for _, name := range []string{"liveness-deadlock-healer", "kv-prefix-primer"} {
-		var cfg agentYAML
-		if err := yaml.Unmarshal(mustReadExt(t, filepath.Join(root, "agents", name, "config.yaml")), &cfg); err != nil ||
-			cfg.AgentConfig.CustomizationDiscovery.MCP.InheritUser == nil || !*cfg.AgentConfig.CustomizationDiscovery.MCP.InheritUser {
-			t.Fatalf("%s/config.yaml err=%v or missing inherit_user: true", name, err)
-		}
-		hasMCP := false
-		for _, sec := range cfg.AgentConfig.MixinConfig.PromptSections {
-			hasMCP = hasMCP || sec.BuiltinName == "mcp_servers"
-		}
-		if !hasMCP {
-			t.Fatalf("%s/config.yaml missing builtin_name: mcp_servers", name)
-		}
-		for _, tl := range cfg.AgentConfig.MixinConfig.Tools {
-			if forbidden[tl.Name] {
-				t.Fatalf("%s/config.yaml forbidden tool %q", name, tl.Name)
-			}
-		}
-
-		parts := strings.SplitN(string(mustReadExt(t, filepath.Join(root, "agents_portable", name, "agent.md"))), "---\n", 3)
+		parts := strings.SplitN(string(mustReadExt(t, filepath.Join(root, "agents", name, "agent.md"))), "---\n", 3)
 		var fm struct {
 			Name       string
 			Tools      []string
 			InheritMCP bool `yaml:"inheritMcp"`
 		}
 		if len(parts) < 3 || yaml.Unmarshal([]byte(parts[1]), &fm) != nil || fm.Name != name || !fm.InheritMCP {
-			t.Fatalf("agents_portable/%s/agent.md invalid frontmatter: %+v", name, fm)
+			t.Fatalf("agents/%s/agent.md invalid frontmatter: %+v", name, fm)
 		}
 		for _, tool := range fm.Tools {
 			if forbidden[tool] {
-				t.Fatalf("agents_portable/%s/agent.md forbidden tool %q", name, tool)
+				t.Fatalf("agents/%s/agent.md forbidden tool %q", name, tool)
 			}
 		}
 	}

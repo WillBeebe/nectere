@@ -1,0 +1,409 @@
+package comlinkbridge
+
+import (
+	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"strings"
+	"time"
+)
+
+// PickHostForTaskFamily implements swarm.RemoteHostPicker.
+func (f *PeerSessions) PickHostForTaskFamily(modelFamily string) (string, int, bool) {
+	peer, capInfo, ok := f.PickHostForTask(modelFamily)
+	if !ok {
+		return "", 0, false
+	}
+	return peer, capInfo.FreeSlots, true
+}
+
+// SelectBestRemotePeerForTask implements swarm.RemotePeerSelector.
+func (f *PeerSessions) SelectBestRemotePeerForTask(req swarm.RemotePeerSelectionRequest) (string, bool) {
+	return f.SelectBestRemotePeer(PeerSelectionRequest{
+		TargetFamily:  req.TargetFamily,
+		TargetBucket:  req.TargetBucket,
+		PreferredRole: req.PreferredRole,
+		RequireGitRef: req.RequireGitRef,
+		MinFreeSlots:  req.MinFreeSlots,
+		MaxStaleness:  req.MaxStaleness,
+		ExcludePeers:  req.ExcludePeers,
+		Now:           req.Now,
+	})
+}
+
+// PickHostForTask selects the online circuit with highest FreeSlots and healthy
+// FamilyQuotaPct for modelFamily (ties broken by highest quota, lowest RTTMs, peerNumber).
+// Reads the immutable atomic.Pointer peerDirectorySnapshot lock-free without contending on f.mu.
+func (f *PeerSessions) PickHostForTask(modelFamily string) (string, HostCapacity, bool) {
+	if f == nil {
+		return "", HostCapacity{}, false
+	}
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || snap.closed {
+		return "", HostCapacity{}, false
+	}
+
+	fam := strings.ToLower(strings.TrimSpace(modelFamily))
+	now := time.Now().UTC()
+	var bestPeer string
+	var bestCap HostCapacity
+	bestScoreQuota := -1
+
+	for i := range snap.entries {
+		ent := &snap.entries[i]
+		if !ent.hasCircuit || !ent.online {
+			continue
+		}
+		if ent.protoVersion == ComlinkProtoV2 && !ent.helloVerified {
+			continue
+		}
+		if !ent.allowedOutbound {
+			continue
+		}
+		if ent.acceptsSelfKnown && !ent.acceptsSelf {
+			continue
+		}
+		effCap := effectiveCapacityForEntry(ent, now)
+		if effCap.FreeSlots <= 0 {
+			continue
+		}
+		quota := 100
+		if fam != "" && len(effCap.FamilyQuotaPct) > 0 {
+			if pct, known := lookupQuotaPct(effCap.FamilyQuotaPct, fam); known {
+				if pct < 15 {
+					// Unhealthy/exhausted family quota (matches Track 3.4 <15% threshold).
+					continue
+				}
+				quota = pct
+			}
+		}
+		if bestPeer == "" ||
+			effCap.FreeSlots > bestCap.FreeSlots ||
+			(effCap.FreeSlots == bestCap.FreeSlots && quota > bestScoreQuota) ||
+			(effCap.FreeSlots == bestCap.FreeSlots && quota == bestScoreQuota && effCap.RTTMs < bestCap.RTTMs) ||
+			(effCap.FreeSlots == bestCap.FreeSlots && quota == bestScoreQuota && effCap.RTTMs == bestCap.RTTMs && ent.peerNumber < bestPeer) {
+			bestPeer = ent.peerNumber
+			bestCap = effCap
+			bestScoreQuota = quota
+		}
+	}
+	if bestPeer == "" {
+		return "", HostCapacity{}, false
+	}
+	return bestPeer, cloneHostCapacity(bestCap), true
+}
+
+func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now time.Time) {
+	if f == nil || peerNum == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if slotKey == "" {
+		f.slotResSeq++
+		slotKey = fmt.Sprintf("auto-%d", f.slotResSeq)
+	}
+	if f.slotReservations == nil {
+		f.slotReservations = make(map[string]map[string]virtualSlotReservation)
+	}
+	m := f.slotReservations[peerNum]
+	if m == nil {
+		m = make(map[string]virtualSlotReservation)
+		f.slotReservations[peerNum] = m
+	}
+	for k, res := range m {
+		if !now.Before(res.ExpiresAt) {
+			delete(m, k)
+		}
+	}
+	m[slotKey] = virtualSlotReservation{
+		CreatedAt: now,
+		ExpiresAt: now.Add(VirtualSlotReservationTTL),
+	}
+}
+
+func (f *PeerSessions) effectiveCapacityLocked(c *hostCircuit, now time.Time) HostCapacity {
+	capInfo := cloneHostCapacity(c.capacity)
+	if f == nil || c == nil {
+		return capInfo
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	m := f.slotReservations[c.peerNumber]
+	if len(m) == 0 {
+		return capInfo
+	}
+	activeReserved := 0
+	for k, res := range m {
+		if !now.Before(res.ExpiresAt) {
+			delete(m, k)
+			continue
+		}
+		// Retire virtual reservation once a fresher remote capacity sample arrives.
+		if !capInfo.UpdatedAt.IsZero() && capInfo.UpdatedAt.After(res.CreatedAt) {
+			delete(m, k)
+			continue
+		}
+		activeReserved++
+	}
+	if len(m) == 0 {
+		delete(f.slotReservations, c.peerNumber)
+	}
+	if activeReserved > 0 {
+		if capInfo.FreeSlots > activeReserved {
+			capInfo.FreeSlots -= activeReserved
+		} else {
+			capInfo.FreeSlots = 0
+		}
+		capInfo.ActiveWorkers += activeReserved
+	}
+	return capInfo
+}
+
+// ReserveRemoteSlot records a 30s virtual slot reservation against peer so burst
+// parallel dispatches do not dogpile one idle remote node ahead of its next 15s heartbeat.
+func (f *PeerSessions) ReserveRemoteSlot(peer, slotKey string, now time.Time) {
+	if f == nil || strings.TrimSpace(peer) == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	f.mu.lockInternal()
+	defer f.mu.unlockInternal()
+	if f.closed {
+		return
+	}
+	f.reserveVirtualSlotLocked(strings.TrimSpace(peer), strings.TrimSpace(slotKey), now)
+	f.publishPeerDirSnapshotLocked()
+}
+
+func (f *PeerSessions) collectRemoteCandidatesLocked(exclude map[string]bool, now time.Time) []HostCandidate {
+	peers := make([]HostCandidate, 0, len(f.circuits))
+	for peerNum, c := range f.circuits {
+		if c == nil || (f.selfNumber != "" && peerNum == f.selfNumber) || exclude[peerNum] {
+			continue
+		}
+		capInfo := f.effectiveCapacityLocked(c, now)
+		peers = append(peers, HostCandidate{
+			PeerID:              peerNum,
+			IsLocal:             false,
+			Capacity:            capInfo,
+			Online:              c.state == CircuitOnline,
+			ProtoVersion:        c.protoVersion,
+			HelloVerified:       c.helloVerified,
+			Allowed:             f.isPeerAllowedForOutboundLocked(peerNum, c),
+			AcceptsSelfKnown:    c.peerAcceptsSelfKnown,
+			SupportsAgreementV3: c.capacity.AgreementProtocol == ComlinkAgreementV3 || c.peerAgreementProtocol == ComlinkAgreementV3,
+		})
+	}
+	return peers
+}
+
+// SelectHostForProfile evaluates both local capacity and remote Comlink v2 peers
+// through ScoreHost with per-(swarmID, repoFP, HeavyCompute, preferredRole) sticky hysteresis and 45s cooldown.
+// Remote candidate collection runs lock-free via the immutable atomic.Pointer peerDirectorySnapshot.
+func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult {
+	if f == nil {
+		return ScoreHost(HostCandidate{PeerID: "local", IsLocal: true}, nil, profile)
+	}
+	now := profile.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+		profile.Now = now
+	}
+	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
+
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || snap.closed {
+		return ScoreHostResult{FailClosedError: "federation bridge closed"}
+	}
+	localCapFn := snap.localCapFn
+	hostLabel := snap.hostLabel
+	dualLane := snap.dualLane
+	peers := collectRemoteCandidatesFromSnapshot(snap, nil, now)
+
+	key := stickyAffinityKey{
+		SwarmID:       strings.TrimSpace(profile.SwarmID),
+		RepoFP:        strings.TrimSpace(profile.RepoFP),
+		HeavyCompute:  profile.HeavyCompute,
+		PreferredRole: strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
+	}
+	var stickyRec *stickyHostRecord
+	f.mu.lockInternal()
+	if f.closed {
+		f.mu.unlockInternal()
+		return ScoreHostResult{FailClosedError: "federation bridge closed"}
+	}
+	if rec, ok := f.stickyHosts[key]; ok {
+		if now.Sub(rec.LastUsedAt) < ScoreHostStickyTTL {
+			copyRec := rec
+			stickyRec = &copyRec
+			if strings.TrimSpace(profile.StickyPeer) == "" {
+				profile.StickyPeer = rec.PeerID
+			}
+		} else {
+			delete(f.stickyHosts, key)
+		}
+	}
+	f.mu.unlockInternal()
+
+	localCap := buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane)
+	localCand := HostCandidate{
+		PeerID:   "local",
+		IsLocal:  true,
+		Capacity: localCap,
+		Online:   true,
+	}
+	res := ScoreHost(localCand, peers, profile)
+	if res.Winner == nil {
+		return res
+	}
+
+	if stickyRec != nil && res.Winner.PeerID != stickyRec.PeerID && now.Sub(stickyRec.SwitchedAt) < ScoreHostSwitchCooldown {
+		for idx := range res.Ranked {
+			cand := res.Ranked[idx]
+			if cand.PeerID != stickyRec.PeerID {
+				continue
+			}
+			allowCooldownHold := !(cand.IsLocal && (cand.Degraded || policy == PlacementPolicyPreferMesh))
+			if allowCooldownHold {
+				candCopy := cand
+				res.Winner = &candCopy
+				res.Switched = false
+				res.RetainedSticky = true
+			}
+			break
+		}
+	}
+
+	f.mu.lockInternal()
+	if !f.closed && res.Winner != nil {
+		if f.stickyHosts == nil {
+			f.stickyHosts = make(map[stickyAffinityKey]stickyHostRecord)
+		}
+		prevRec, existed := f.stickyHosts[key]
+		switchedAt := now
+		if existed && prevRec.PeerID == res.Winner.PeerID {
+			switchedAt = prevRec.SwitchedAt
+		}
+		f.stickyHosts[key] = stickyHostRecord{
+			PeerID:     res.Winner.PeerID,
+			SwitchedAt: switchedAt,
+			LastUsedAt: now,
+		}
+	}
+	f.mu.unlockInternal()
+	return res
+}
+
+// SelectHostForTaskProfile implements swarm.RemoteHostTaskProfileSelector by adapting
+// swarm.RemoteHostProfileRequest onto SelectHostForProfile and returning a complete
+// swarm.RemoteHostProfileSelection.
+func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileRequest) swarm.RemoteHostProfileSelection {
+	profile := TaskProfile{
+		SwarmID:            req.SwarmID,
+		TaskKind:           req.TaskKind,
+		HeavyCompute:       req.HeavyCompute,
+		PlacementPolicy:    req.PlacementPolicy,
+		PreferredRole:      req.PreferredRole,
+		ModelFamily:        req.ModelFamily,
+		ModelBucket:        req.ModelBucket,
+		RepoFP:             req.RepoFP,
+		StickyPeer:         req.StickyPeer,
+		RequireGitRef:      req.RequireGitRef,
+		MinFreeSlots:       req.MinFreeSlots,
+		MinAvailRAMBytes:   req.MinAvailRAMBytes,
+		MaxStaleness:       req.MaxStaleness,
+		LocalUnderPressure: req.LocalUnderPressure,
+		Now:                req.Now,
+	}
+	res := f.SelectHostForProfile(profile)
+	out := swarm.RemoteHostProfileSelection{
+		Switched:        res.Switched,
+		RetainedSticky:  res.RetainedSticky,
+		EligibleCount:   len(res.Ranked),
+		FailClosedError: res.FailClosedError,
+	}
+	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
+	if res.Winner != nil {
+		out.Local = res.Winner.IsLocal
+		out.Peer = res.Winner.PeerID
+		if out.Local && strings.TrimSpace(out.Peer) == "" {
+			out.Peer = "local"
+		}
+		out.Score = res.Winner.Score
+		out.Degraded = res.Winner.Degraded
+		switch {
+		case out.Local && policy == PlacementPolicyLocalOnly:
+			out.Reason = "selected_local_only"
+		case out.Local && out.RetainedSticky:
+			out.Reason = "retained_sticky_local_host"
+		case out.Local && out.Degraded:
+			out.Reason = "selected_local_host_degraded_fallback"
+		case out.Local:
+			out.Reason = "selected_local_host"
+		case out.RetainedSticky:
+			out.Reason = "retained_sticky_remote_peer"
+		case out.Switched:
+			out.Reason = "switched_remote_peer"
+		default:
+			out.Reason = "selected_remote_peer"
+		}
+		return out
+	}
+	switch {
+	case out.FailClosedError == "federation bridge closed":
+		out.Reason = "federation_bridge_closed"
+	case policy == PlacementPolicyMeshOnly:
+		out.Reason = "mesh_only_no_eligible_peer"
+	default:
+		out.Reason = "no_eligible_host"
+	}
+	if out.FailClosedError == "" {
+		out.FailClosedError = "no eligible host candidate available"
+	}
+	return out
+}
+
+// SelectBestRemotePeer scores online, verified, non-stale v2 peer circuits using
+// the demand-saturated ScoreHost formula with deterministic peer-number tie breaking.
+// Runs 100% lock-free via the immutable atomic.Pointer peerDirectorySnapshot.
+func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, bool) {
+	if f == nil {
+		return "", false
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	snap := f.loadPeerDirSnapshot()
+	if snap == nil || snap.closed {
+		return "", false
+	}
+	peers := collectRemoteCandidatesFromSnapshot(snap, req.ExcludePeers, now)
+
+	profile := TaskProfile{
+		SwarmID:          req.SwarmID,
+		TaskKind:         req.TaskKind,
+		HeavyCompute:     req.HeavyCompute,
+		PlacementPolicy:  PlacementPolicyMeshOnly,
+		PreferredRole:    req.PreferredRole,
+		ModelFamily:      req.TargetFamily,
+		ModelBucket:      req.TargetBucket,
+		RepoFP:           req.RepoFP,
+		StickyPeer:       req.StickyPeer,
+		RequireGitRef:    req.RequireGitRef,
+		MinFreeSlots:     req.MinFreeSlots,
+		MinAvailRAMBytes: req.MinAvailRAMBytes,
+		MaxStaleness:     req.MaxStaleness,
+		Now:              now,
+	}
+	res := scoreHostCandidates(HostCandidate{}, false, peers, profile)
+	if res.Winner == nil || res.Winner.PeerID == "" {
+		return "", false
+	}
+	return res.Winner.PeerID, true
+}

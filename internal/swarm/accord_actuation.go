@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -29,65 +30,11 @@ const (
 // EvidenceProtocolSpec declares an upstream ProtocolVersionV2 ProtocolBundle
 // evidence slot (nex.EvidenceProtocolBundle) on an Accord. It unmarshals from
 // either a structured JSON object or a bare string (64-char hex protocol ID or task name).
-type EvidenceProtocolSpec struct {
-	ID                string `json:"id"`
-	ProtocolID        string `json:"protocol_id,omitempty"`
-	TaskName          string `json:"task_name,omitempty"`
-	ExpectedHead      string `json:"expected_head,omitempty"`
-	ExpectedAuthority string `json:"expected_authority,omitempty"`
-}
-
-// UnmarshalJSON accepts either a bare string (protocol ID or task name) or a JSON object.
-func (e *EvidenceProtocolSpec) UnmarshalJSON(data []byte) error {
-	trimmed := strings.TrimSpace(string(data))
-	if len(trimmed) >= 2 && trimmed[0] == '"' {
-		var s string
-		if err := json.Unmarshal(data, &s); err != nil {
-			return err
-		}
-		s = strings.TrimSpace(s)
-		if isHex64(s) {
-			low := strings.ToLower(s)
-			e.ProtocolID = low
-			e.ID = "proto-" + low[:12]
-		} else {
-			e.TaskName = sanitizeName(s)
-			e.ID = sanitizeName(s)
-		}
-		return nil
-	}
-	type alias EvidenceProtocolSpec
-	var a alias
-	if err := json.Unmarshal(data, &a); err != nil {
-		return err
-	}
-	*e = EvidenceProtocolSpec(a)
-	return nil
-}
+type EvidenceProtocolSpec = model.EvidenceProtocolSpec
 
 // AccordActuationResult records the outcome of offline-verified NX-1 OptionBinding
 // actuation when a decided Accord executes its WinningBinding.
-type AccordActuationResult struct {
-	GateID             string          `json:"gate_id"`
-	AccordID           string          `json:"accord_id"`
-	Head               string          `json:"head"`
-	WinningOptionID    string          `json:"winning_option_id"`
-	WinningCommitment  string          `json:"winning_commitment"`
-	BindingKind        nex.BindingKind `json:"binding_kind"`
-	Disposition        string          `json:"disposition,omitempty"`
-	ActionHash         string          `json:"action_hash,omitempty"`
-	ParametersHash     string          `json:"parameters_hash,omitempty"`
-	Verified           bool            `json:"verified"`
-	Actuated           bool            `json:"actuated"`
-	CreatedTaskName    string          `json:"created_task_name,omitempty"`
-	CreatedTaskID      string          `json:"created_task_id,omitempty"`
-	ProtocolIDs        []string        `json:"protocol_ids,omitempty"`
-	AffectedTasks      []string        `json:"affected_tasks,omitempty"`
-	AppliedDisposition string          `json:"applied_disposition,omitempty"`
-	Error              string          `json:"error,omitempty"`
-	Summary            string          `json:"summary,omitempty"`
-	ActuatedAt         time.Time       `json:"actuated_at"`
-}
+type AccordActuationResult = model.AccordActuationResult
 
 // AccordActuationOptions controls optional successor-protocol verification during
 // offline OptionBinding authorization.
@@ -322,83 +269,21 @@ func VerifyExportedLifecycleReceipts(bundle *ProofExportBundle, trusted map[stri
 }
 
 func cloneNexProtocolSpec(ps nex.ProtocolSpec) nex.ProtocolSpec {
-	cp := ps
-	if len(ps.Participants) > 0 {
-		cp.Participants = make([]nex.Public, len(ps.Participants))
-		for i, p := range ps.Participants {
-			cp.Participants[i] = nex.Public{
-				Signing:    slices.Clone(p.Signing),
-				Encryption: slices.Clone(p.Encryption),
-			}
-		}
-	}
-	if len(ps.Roles) > 0 {
-		cp.Roles = make([]nex.RoleGrant, len(ps.Roles))
-		for i, r := range ps.Roles {
-			rCp := r
-			rCp.Permissions = slices.Clone(r.Permissions)
-			cp.Roles[i] = rCp
-		}
-	}
-	cp.Resources = slices.Clone(ps.Resources)
-	cp.RequiredWitnesses = slices.Clone(ps.RequiredWitnesses)
-	cp.Return.SuccessArtifacts = slices.Clone(ps.Return.SuccessArtifacts)
-	cp.Return.FailureArtifacts = slices.Clone(ps.Return.FailureArtifacts)
-	cp.Return.AllowedDisposition = slices.Clone(ps.Return.AllowedDisposition)
-	return cp
+	return model.CloneNexProtocolSpec(ps)
 }
 
-func cloneNexTaskSpec(ts nex.TaskSpec) nex.TaskSpec {
-	cp := ts
-	cp.Authority = nex.Public{
-		Signing:    slices.Clone(ts.Authority.Signing),
-		Encryption: slices.Clone(ts.Authority.Encryption),
-	}
-	cp.Outputs = slices.Clone(ts.Outputs)
-	cp.FailureOutputs = slices.Clone(ts.FailureOutputs)
-	cp.Dependencies = slices.Clone(ts.Dependencies)
-	cp.PlannedDependencies = slices.Clone(ts.PlannedDependencies)
-	cp.GateDependencies = slices.Clone(ts.GateDependencies)
-	return cp
-}
+func cloneNexTaskSpec(ts nex.TaskSpec) nex.TaskSpec { return model.CloneNexTaskSpec(ts) }
 
 func cloneGuardStatuses(in []nex.OptionGuardStatus) []nex.OptionGuardStatus {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]nex.OptionGuardStatus, len(in))
-	for i, g := range in {
-		cp := g
-		cp.SatisfiedEvidenceIDs = slices.Clone(g.SatisfiedEvidenceIDs)
-		cp.FailedPredicates = slices.Clone(g.FailedPredicates)
-		out[i] = cp
-	}
-	return out
+	return model.CloneGuardStatuses(in)
 }
 
 func cloneActuatedResults(in []AccordActuationResult) []AccordActuationResult {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]AccordActuationResult, len(in))
-	for i, r := range in {
-		cp := r
-		cp.ProtocolIDs = slices.Clone(r.ProtocolIDs)
-		cp.AffectedTasks = slices.Clone(r.AffectedTasks)
-		out[i] = cp
-	}
-	return out
+	return model.CloneActuatedResults(in)
 }
 
 func cloneProtocolSpecs(in []nex.ProtocolSpec) []nex.ProtocolSpec {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]nex.ProtocolSpec, len(in))
-	for i, ps := range in {
-		out[i] = cloneNexProtocolSpec(ps)
-	}
-	return out
+	return model.CloneProtocolSpecs(in)
 }
 
 func evaluateEvidencePredicateFromView(p nex.EvidencePredicate, facts map[string]nex.VerifiedEvidenceFact) (passed bool, attestedRef bool, reason string) {
@@ -1229,7 +1114,15 @@ func (ls *liveSwarm) actuateDecidedAccordOffLock(
 			return res, actErr
 		}
 	case nex.BindingDisposition:
-		ls.actuateDispositionLocked(rec, res, now)
+		if actErr := ls.actuateDispositionLocked(rec, res, now); actErr != nil {
+			res.Actuated = false
+			res.Error = actErr.Error()
+			rec.ActuatedResults = append(rec.ActuatedResults, *res)
+			ls.dirtySet.MarkAccord(rec.GateID)
+			ls.dirtySet.MarkMeta()
+			ls.mu.Unlock()
+			return res, actErr
+		}
 	}
 
 	rec.ActuatedResults = append(rec.ActuatedResults, *res)
@@ -1388,8 +1281,30 @@ func (ls *liveSwarm) actuateTaskSpecLocked(
 
 // actuateDispositionLocked applies an offline-verified BindingDisposition decision
 // onto live swarm state and attention records. Caller must hold ls.mu.
-func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActuationResult, now time.Time) {
+func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActuationResult, now time.Time) error {
 	disp := strings.ToLower(strings.TrimSpace(res.Disposition))
+	if disp == "refuse" {
+		// Reserve the complete mutation set before changing any task. A claim may
+		// still look unclaimed while its signed protocol operation runs off-lock.
+		// All reservations and projections remain within this same ls.mu scope.
+		reserved := make(map[string]uint64)
+		defer func() {
+			for name, token := range reserved {
+				ls.releaseTaskOpLocked(name, token, true)
+			}
+		}()
+		for _, name := range rec.EvidenceTasks {
+			task := ls.state.Tasks[name]
+			if task == nil || (task.Status != TaskStatusUnclaimed && task.Status != TaskStatusWaitingDeps && task.Status != TaskStatusWaitingGate) || reserved[name] != 0 {
+				continue
+			}
+			token, _, err := ls.acquireTaskOpLocked(name, 0)
+			if err != nil {
+				return fmt.Errorf("accord %q refusal deferred: %w", rec.GateID, err)
+			}
+			reserved[name] = token
+		}
+	}
 	res.AppliedDisposition = disp
 	res.Actuated = true
 
@@ -1465,6 +1380,7 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 				disp, rec.GateID, res.WinningOptionID, res.WinningCommitment)
 		}
 	}
+	return nil
 }
 
 // ActuateAccordBinding verifies an explicitly supplied AccordBundle offline against
@@ -1488,9 +1404,8 @@ func (m *Manager) ActuateAccordBinding(
 		return nil, errors.New("gate_id is required")
 	}
 
-	opLock := ls.getAccordOpLock(gID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gID)
+	defer releaseOperation()
 
 	stores, _, releaseStores, err := m.acquireSwarmStores(ls)
 	if err != nil {

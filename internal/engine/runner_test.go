@@ -64,13 +64,13 @@ func (m *mockLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedMod
 	low := strings.ToLower(q)
 	switch {
 	case strings.Contains(low, "neon"):
-		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_NEON_XHIGH", Label: "Gemini 4 Neon (XHigh)"}, nil
+		return lsclient.ResolvedModel{Enum: testModelEnum("M684"), Label: "Gemini 4 Neon (XHigh)"}, nil
 	case strings.Contains(low, "opus"):
-		return lsclient.ResolvedModel{Enum: "MODEL_CLAUDE_OPUS_5_5_HIGH", Label: "Claude Opus 5.5 (High)"}, nil
+		return lsclient.ResolvedModel{Enum: testModelEnum("M370"), Label: "Claude Opus 5.5 (High)"}, nil
 	case strings.Contains(low, "lite"):
-		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_FLASH_LITE", Label: "Gemini 3.5 Flash Lite"}, nil
+		return lsclient.ResolvedModel{Enum: testModelEnum("M198"), Label: "Gemini 3.5 Flash Lite"}, nil
 	default:
-		return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_4_HYDROGEN_HIGH", Label: "Gemini 4 Hydrogen (High)"}, nil
+		return lsclient.ResolvedModel{Enum: testModelEnum("M483"), Label: "Gemini 4 Hydrogen (High)"}, nil
 	}
 }
 func (m *mockLS) StartCascade(_ context.Context, p lsclient.StartCascadeParams) (string, error) {
@@ -155,11 +155,12 @@ func newTestEngineMgr(t *testing.T, ls *mockLS, withSwarm bool) (*Manager, *swar
 	engReq(t, err == nil, "NewManager: %v", err)
 	mgr.SetPollInterval(10 * time.Millisecond)
 	if !withSwarm {
+		t.Cleanup(mgr.WaitAll)
 		return mgr, nil
 	}
 	sm, err := swarm.NewManager(ls, dir, dir, nil)
 	engReq(t, err == nil, "swarm.NewManager: %v", err)
-	t.Cleanup(func() { sm.Close() })
+	t.Cleanup(func() { mgr.WaitAll(); sm.Close() })
 	sm.SetTimingForTests(15*time.Millisecond, 10*time.Millisecond)
 	mgr.SetSwarmManager(sm)
 	return mgr, sm
@@ -209,7 +210,7 @@ nodes:
 			nodeMsgs = append(nodeMsgs, msg)
 		}
 	}
-	engReq(t, len(nodeMsgs) == 2 && nodeMsgs[0].PlanModel == "MODEL_GEMINI_4_NEON_XHIGH" && !nodeMsgs[0].Swarm && strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") && nodeMsgs[1].PlanModel == "MODEL_GEMINI_4_HYDROGEN_HIGH" && !nodeMsgs[1].Swarm && strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest), "nodeMsgs=%+v", nodeMsgs)
+	engReq(t, len(nodeMsgs) == 2 && nodeMsgs[0].PlanModel == testModelEnum("M684") && !nodeMsgs[0].Swarm && strings.Contains(nodeMsgs[0].Prompt, "<nectere_nexum_swarm_mode") && nodeMsgs[1].PlanModel == testModelEnum("M483") && !nodeMsgs[1].Swarm && strings.Contains(nodeMsgs[1].Prompt, n1.HandoffDigest), "nodeMsgs=%+v", nodeMsgs)
 }
 
 func TestManager_ParallelForkWithNexumAccordGateBranching(t *testing.T) {

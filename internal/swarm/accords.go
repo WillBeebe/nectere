@@ -7,14 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"math/big"
-	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
-	"testing"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -30,27 +28,12 @@ const (
 	// maxAccordEvents matches Nexum's NX-3 raised maxAccordEvents ceiling (4096).
 	maxAccordEvents = MaxAccordEvents
 
-	defaultPaillierKeyPoolSize = 8
-	minPaillierKeyPoolSize     = 1
-	maxPaillierKeyPoolSize     = 8
-
 	sealedRationaleHashDomain = "nectere/sealed-rationale/v1"
 	accordPromotionHashDomain = "nectere/accord-promote/v1"
 )
 
-var defaultPaillierKeygenConcurrency = min(4, max(2, runtime.GOMAXPROCS(0)/2))
-
-var accordOpLocks sync.Map // "swarmID:gateID" -> *sync.Mutex
-
-func (ls *liveSwarm) getAccordOpLock(gateID string) *sync.Mutex {
-	gID := sanitizeName(gateID)
-	key := ls.swarmID + ":" + gID
-	if mu, ok := accordOpLocks.Load(key); ok {
-		return mu.(*sync.Mutex)
-	}
-	fresh := &sync.Mutex{}
-	actual, _ := accordOpLocks.LoadOrStore(key, fresh)
-	return actual.(*sync.Mutex)
+func (ls *liveSwarm) lockAccordOperation(gateID string) func() {
+	return v3.DefaultAccordSupport().Acquire(ls.swarmID, gateID)
 }
 
 func (ls *liveSwarm) persistAccordDirtyLocked(gateID string) error {
@@ -120,272 +103,24 @@ const (
 	accordTaskStatusBlocked     = "blocked"
 )
 
-// PaillierKeyPoolStats reports the runtime state of a Paillier key pre-warm pool.
-type PaillierKeyPoolStats struct {
-	Capacity            int `json:"capacity"`
-	Available           int `json:"available"`
-	InFlight            int `json:"in_flight"`
-	MaxConcurrentKeygen int `json:"max_concurrent_keygen"`
-}
-
-// PaillierKeyPoolSizeFromEnv reads NECTERE_PAILLIER_KEY_POOL_SIZE (default 4,
-// clamped to [1, 8]) to size the pre-warmed 3072-bit Paillier key pool.
-func PaillierKeyPoolSizeFromEnv() int {
-	raw := strings.TrimSpace(os.Getenv("NECTERE_PAILLIER_KEY_POOL_SIZE"))
-	if raw == "" {
-		return defaultPaillierKeyPoolSize
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return defaultPaillierKeyPoolSize
-	}
-	return clampPaillierPoolSize(n)
-}
-
-func clampPaillierPoolSize(n int) int {
-	if n < minPaillierKeyPoolSize {
-		return minPaillierKeyPoolSize
-	}
-	if n > maxPaillierKeyPoolSize {
-		return maxPaillierKeyPoolSize
-	}
-	return n
-}
-
-// paillierKeyPool provides a configurable 4..8 key asynchronous pre-generator for
-// 3072-bit Paillier SealedTallyKeys backed by a bounded concurrent keygen semaphore
-// so startup stays light while concurrent sealed Accords acquire keys in <1ms.
-type paillierKeyPool struct {
-	ch       chan *nex.SealedTallyKey
-	sem      chan struct{}
-	capacity int
-	refillMu sync.Mutex
-	inFlight int
-	keygenFn func() (*nex.SealedTallyKey, error)
-}
+type PaillierKeyPoolStats = v3.PaillierKeyPoolStats
+type paillierKeyPool = v3.PaillierKeyPool
 
 func newPaillierKeyPool(size, maxConcurrent int) *paillierKeyPool {
-	capSize := clampPaillierPoolSize(size)
-	if size <= 0 {
-		capSize = defaultPaillierKeyPoolSize
-	}
-	conc := maxConcurrent
-	if conc <= 0 {
-		conc = defaultPaillierKeygenConcurrency
-	}
-	if conc > capSize {
-		conc = capSize
-	}
-	return &paillierKeyPool{
-		ch:       make(chan *nex.SealedTallyKey, capSize),
-		sem:      make(chan struct{}, conc),
-		capacity: capSize,
-	}
+	return v3.NewPaillierKeyPool(size, maxConcurrent)
 }
-
-var (
-	defaultPaillierPoolMu sync.RWMutex
-	defaultPaillierPool   *paillierKeyPool
-)
-
-func getDefaultPaillierPool() *paillierKeyPool {
-	defaultPaillierPoolMu.RLock()
-	p := defaultPaillierPool
-	defaultPaillierPoolMu.RUnlock()
-	if p != nil {
-		return p
-	}
-	defaultPaillierPoolMu.Lock()
-	defer defaultPaillierPoolMu.Unlock()
-	if defaultPaillierPool == nil {
-		defaultPaillierPool = newPaillierKeyPool(PaillierKeyPoolSizeFromEnv(), defaultPaillierKeygenConcurrency)
-	}
-	return defaultPaillierPool
-}
-
-// ConfigurePaillierKeyPool replaces the process-default Paillier key pool with
-// a freshly sized pool (clamped to 1..8) and returns its effective capacity.
-func ConfigurePaillierKeyPool(size int) int {
-	p := newPaillierKeyPool(size, defaultPaillierKeygenConcurrency)
-	defaultPaillierPoolMu.Lock()
-	defaultPaillierPool = p
-	defaultPaillierPoolMu.Unlock()
-	return p.capacity
-}
-
-// DefaultPaillierKeyPoolStats returns a live snapshot of the default Paillier key pool.
-func DefaultPaillierKeyPoolStats() PaillierKeyPoolStats {
-	return getDefaultPaillierPool().Stats()
-}
-
-// WarmPaillierKeyPool triggers asynchronous pre-generation of up to pool capacity
-// (default 8, configurable 1..8 via NECTERE_PAILLIER_KEY_POOL_SIZE) 3072-bit
-// Paillier SealedTallyKeys and, outside unit-test binaries, pre-warms common
-// (3072, 2, 3) threshold DKG keys under bounded concurrency.
-func WarmPaillierKeyPool() {
-	getDefaultPaillierPool().triggerRefill()
-	if !testing.Testing() {
-		WarmThresholdKeyPool(3072, 2, 3, 2)
-	}
-}
-
-func (p *paillierKeyPool) ensureInitLocked() (int, chan struct{}) {
-	if p.capacity <= 0 {
-		if c := cap(p.ch); c > 0 {
-			p.capacity = c
-		} else {
-			p.capacity = defaultPaillierKeyPoolSize
-			p.ch = make(chan *nex.SealedTallyKey, p.capacity)
-		}
-	}
-	if p.sem == nil {
-		conc := defaultPaillierKeygenConcurrency
-		if conc > p.capacity {
-			conc = p.capacity
-		}
-		if conc < 1 {
-			conc = 1
-		}
-		p.sem = make(chan struct{}, conc)
-	}
-	return p.capacity, p.sem
-}
-
-func (p *paillierKeyPool) Stats() PaillierKeyPoolStats {
-	p.refillMu.Lock()
-	capSize, sem := p.ensureInitLocked()
-	inFlight := p.inFlight
-	p.refillMu.Unlock()
-	return PaillierKeyPoolStats{
-		Capacity:            capSize,
-		Available:           len(p.ch),
-		InFlight:            inFlight,
-		MaxConcurrentKeygen: cap(sem),
-	}
-}
-
-func (p *paillierKeyPool) generateKeyWithTelemetry() (*nex.SealedTallyKey, error) {
-	start := time.Now()
-	var (
-		tk  *nex.SealedTallyKey
-		err error
-	)
-	if p.keygenFn != nil {
-		tk, err = p.keygenFn()
-	} else {
-		tk, err = nex.NewSealedTallyKey(3072)
-	}
-	if err == nil && tk != nil {
-		telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
-	}
-	return tk, err
-}
-
-func (p *paillierKeyPool) triggerRefill() {
-	p.refillMu.Lock()
-	capSize, sem := p.ensureInitLocked()
-	needed := capSize - len(p.ch) - p.inFlight
-	if needed <= 0 {
-		p.refillMu.Unlock()
-		return
-	}
-	p.inFlight += needed
-	p.refillMu.Unlock()
-
-	for i := 0; i < needed; i++ {
-		go func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			defer func() {
-				p.refillMu.Lock()
-				p.inFlight--
-				p.refillMu.Unlock()
-			}()
-			tk, err := p.generateKeyWithTelemetry()
-			if err == nil && tk != nil {
-				select {
-				case p.ch <- tk:
-				default:
-				}
-			}
-		}()
-	}
-}
-
-// Acquire returns a freshly generated 3072-bit Paillier SealedTallyKey (using
-// a pre-warmed key in <1ms when available, otherwise racing in-flight warmers
-// against a bounded semaphore slot outside any swarm lock) and asynchronously
-// refills the pool up to capacity.
-func (p *paillierKeyPool) Acquire() (*nex.SealedTallyKey, error) {
-	p.refillMu.Lock()
-	_, sem := p.ensureInitLocked()
-	ch := p.ch
-	p.refillMu.Unlock()
-
-	select {
-	case tk := <-ch:
-		p.triggerRefill()
-		return tk, nil
-	default:
-	}
-	select {
-	case tk := <-ch:
-		p.triggerRefill()
-		return tk, nil
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-		select {
-		case tk := <-ch:
-			p.triggerRefill()
-			return tk, nil
-		default:
-		}
-		tk, err := p.generateKeyWithTelemetry()
-		if err != nil {
-			return nil, err
-		}
-		p.triggerRefill()
-		return tk, nil
-	}
-}
-
-// Release returns an unused key to the pool if OpenAccord aborts before creating
-// the AccordSpec. Never call Release on a key whose public key was exposed.
-func (p *paillierKeyPool) Release(tk *nex.SealedTallyKey) {
-	if tk == nil {
-		return
-	}
-	select {
-	case p.ch <- tk:
-	default:
-	}
-}
-
-// Package-level immutable AccordSpec cache keyed by swarmID + ":" + accordID so
-// sealed ballot encryption, quorum checks, and veto policy checks never perform
-// redundant multi-MB disk decrypts under ls.mu (and require zero types.go/engine.go edits).
-var accordSpecCache sync.Map
-
-// Package-level proposal-phase metadata keyed by swarmID + ":" + accordID so
-// AllowProposals Accords with explicit closure / minimum proposals / deadline
-// never prematurely slam the proposal window shut on an early ballot.
-var accordProposalMeta sync.Map
-
-type accordProposalPolicy struct {
-	mu             sync.Mutex
-	requireClose   bool
-	minProposals   int
-	deadline       time.Time
-	genesisOptions int
-	closed         bool
-}
+func getDefaultPaillierPool() *paillierKeyPool          { return v3.DefaultPaillierPool() }
+func PaillierKeyPoolSizeFromEnv() int                   { return v3.PaillierKeyPoolSizeFromEnv() }
+func ConfigurePaillierKeyPool(size int) int             { return v3.ConfigurePaillierKeyPool(size) }
+func DefaultPaillierKeyPoolStats() PaillierKeyPoolStats { return v3.DefaultPaillierKeyPoolStats() }
+func WarmPaillierKeyPool()                              { v3.WarmPaillierKeyPool() }
 
 func accordCacheKey(swarmID, accordID string) string {
 	return swarmID + ":" + accordID
 }
 
 // rehydrateAccordProposalPolicies restores persisted ProposalPolicy records into
-// accordProposalMeta on daemon startup so AllowProposals Accords never fail open
+// the commitment proposal cache on daemon startup so AllowProposals Accords never fail open
 // across process restarts (bb-22c).
 func rehydrateAccordProposalPolicies(swarmID string, accords map[string]*AccordRecord) {
 	if swarmID == "" || len(accords) == 0 {
@@ -396,12 +131,12 @@ func rehydrateAccordProposalPolicies(swarmID string, accords map[string]*AccordR
 			continue
 		}
 		pp := ac.ProposalPolicy
-		accordProposalMeta.Store(accordCacheKey(swarmID, ac.AccordID), &accordProposalPolicy{
-			requireClose:   pp.RequireClose,
-			minProposals:   pp.MinProposals,
-			deadline:       pp.Deadline,
-			genesisOptions: pp.GenesisOptions,
-			closed:         pp.Closed,
+		v3.DefaultAccordSupport().StoreProposal(accordCacheKey(swarmID, ac.AccordID), v3.ProposalPolicy{
+			RequireClose:   pp.RequireClose,
+			MinProposals:   pp.MinProposals,
+			Deadline:       pp.Deadline,
+			GenesisOptions: pp.GenesisOptions,
+			Closed:         pp.Closed,
 		})
 	}
 }
@@ -410,7 +145,7 @@ func cacheAccordSpec(swarmID, accordID string, spec nex.AccordSpec) {
 	if swarmID == "" || accordID == "" {
 		return
 	}
-	accordSpecCache.Store(accordCacheKey(swarmID, accordID), spec)
+	v3.DefaultAccordSupport().StoreSpec(accordCacheKey(swarmID, accordID), spec)
 }
 
 func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.AccordSpec, error) {
@@ -426,21 +161,21 @@ func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.AccordS
 
 func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string) (nex.AccordSpec, error) {
 	key := accordCacheKey(swarmID, accordID)
-	if cached, ok := accordSpecCache.Load(key); ok {
-		return cached.(nex.AccordSpec), nil
+	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
+		return cached, nil
 	}
 	spec, err := loadAccordSpecFromStores(stores, accordID)
 	if err != nil {
 		return nex.AccordSpec{}, err
 	}
-	accordSpecCache.Store(key, spec)
+	v3.DefaultAccordSupport().StoreSpec(key, spec)
 	return spec, nil
 }
 
 func loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.AccordSpec, error) {
 	key := accordCacheKey(ls.state.SwarmID, accordID)
-	if cached, ok := accordSpecCache.Load(key); ok {
-		return cached.(nex.AccordSpec), nil
+	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
+		return cached, nil
 	}
 	stores, _, releaseStores, err := ls.mgr.acquireSwarmStores(ls)
 	if err != nil {
@@ -451,7 +186,7 @@ func loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.AccordSpec, error
 	if err != nil {
 		return nex.AccordSpec{}, err
 	}
-	accordSpecCache.Store(key, bundle.Spec)
+	v3.DefaultAccordSupport().StoreSpec(key, bundle.Spec)
 	return bundle.Spec, nil
 }
 
@@ -600,9 +335,8 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		}()
 	}
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	stores, _, releaseStores, sErr := m.acquireSwarmStores(ls)
 	if sErr != nil {
@@ -1361,11 +1095,11 @@ func (ls *liveSwarm) applyAccordProposalPolicyLocked(rec *AccordRecord, req Open
 		ThresholdT:             rec.ThresholdT,
 		ThresholdN:             rec.ThresholdN,
 	}
-	accordProposalMeta.Store(accordCacheKey(ls.state.SwarmID, rec.AccordID), &accordProposalPolicy{
-		requireClose:   requireClose,
-		minProposals:   req.MinProposals,
-		deadline:       deadline,
-		genesisOptions: genesisCount,
+	v3.DefaultAccordSupport().StoreProposal(accordCacheKey(ls.state.SwarmID, rec.AccordID), v3.ProposalPolicy{
+		RequireClose:   requireClose,
+		MinProposals:   req.MinProposals,
+		Deadline:       deadline,
+		GenesisOptions: genesisCount,
 	})
 	return true
 }
@@ -1606,9 +1340,8 @@ func (m *Manager) openV3AccordInternal(ls *liveSwarm, gateID string, privacy nex
 		v3Req.Threshold = pubBundle.Threshold
 	}
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	v3Mgr := m.V3Accords()
 	v3Rec, oErr := v3Mgr.OpenAccord(v3Req)
@@ -1876,9 +1609,8 @@ func (m *Manager) AttestAccordEvidence(swarmID, callerConvID, gateID, taskName s
 		return nil, errors.New("gate_id and task_name are required")
 	}
 
-	opLock := ls.getAccordOpLock(gID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gID)
+	defer releaseOperation()
 
 	ls.mu.RLock()
 	rec, ok := ls.state.Accords[gID]
@@ -2032,8 +1764,7 @@ func (ls *liveSwarm) attestDeferredAccordsForTaskLocked(taskName string) ([]stri
 	var attestedGates []string
 	var firstErr error
 	for _, tg := range targets {
-		opLock := ls.getAccordOpLock(tg.gateID)
-		opLock.Lock()
+		releaseOperation := ls.lockAccordOperation(tg.gateID)
 		gateAttested := false
 		for _, sl := range tg.slots {
 			ls.mu.RLock()
@@ -2080,7 +1811,7 @@ func (ls *liveSwarm) attestDeferredAccordsForTaskLocked(taskName string) ([]stri
 			ls.mu.Unlock()
 			attestedGates = append(attestedGates, tg.gateID)
 		}
-		opLock.Unlock()
+		releaseOperation()
 	}
 	return attestedGates, firstErr
 }
@@ -2248,9 +1979,8 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	}
 	gateID := sanitizeName(req.GateID)
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	ls.mu.Lock()
 	rec, ok := ls.state.Accords[gateID]
@@ -2298,12 +2028,8 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 	}
-	if rawPol, ok := accordProposalMeta.Load(accordCacheKey(ls.state.SwarmID, rec.AccordID)); ok {
-		pol := rawPol.(*accordProposalPolicy)
-		pol.mu.Lock()
-		closed := pol.closed
-		pol.mu.Unlock()
-		if closed {
+	if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(ls.state.SwarmID, rec.AccordID)); ok {
+		if pol.Closed {
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 		}
@@ -2427,9 +2153,8 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 	}
 	gateID := sanitizeName(req.GateID)
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	ls.mu.Lock()
 	rec, ok := ls.state.Accords[gateID]
@@ -2487,12 +2212,7 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 			FreezeCommitmentDigest: rec.FreezeCommitmentDigest,
 		}
 	}
-	if rawPol, ok := accordProposalMeta.Load(accordCacheKey(ls.state.SwarmID, rec.AccordID)); ok {
-		pol := rawPol.(*accordProposalPolicy)
-		pol.mu.Lock()
-		pol.closed = true
-		pol.mu.Unlock()
-	}
+	v3.DefaultAccordSupport().CloseProposal(accordCacheKey(ls.state.SwarmID, rec.AccordID))
 	if rec.Height < rec.ProposalByHeight {
 		rec.Height = rec.ProposalByHeight
 	}
@@ -2706,9 +2426,8 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 
 	// Acquire per-accord opLock AFTER parallelizable CDS94 encryption so concurrent voters
 	// on the same Accord encrypt simultaneously without serializing on opLock or ls.mu.
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	ls.mu.RLock()
 	cur, stillOK := ls.state.Accords[gateID]
@@ -3092,16 +2811,13 @@ func checkProposalWindowBeforeVoteLocked(swarmID string, rec *AccordRecord) erro
 		deadline = rec.ProposalPolicy.Deadline
 		genesisOptions = rec.ProposalPolicy.GenesisOptions
 		closed = rec.ProposalPolicy.Closed
-	} else if rawPol, ok := accordProposalMeta.Load(accordCacheKey(swarmID, rec.AccordID)); ok {
+	} else if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(swarmID, rec.AccordID)); ok {
 		hasPolicy = true
-		pol := rawPol.(*accordProposalPolicy)
-		pol.mu.Lock()
-		requireClose = pol.requireClose
-		minProposals = pol.minProposals
-		deadline = pol.deadline
-		genesisOptions = pol.genesisOptions
-		closed = pol.closed
-		pol.mu.Unlock()
+		requireClose = pol.RequireClose
+		minProposals = pol.MinProposals
+		deadline = pol.Deadline
+		genesisOptions = pol.GenesisOptions
+		closed = pol.Closed
 	}
 	if !hasPolicy || closed {
 		return nil
@@ -3227,9 +2943,8 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 	}
 	gateID := sanitizeName(req.GateID)
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	ls.mu.RLock()
 	rec, ok := ls.state.Accords[gateID]
@@ -3377,13 +3092,12 @@ func (ls *liveSwarm) resolveAccordOffLock(gateID, reason string) error {
 	}
 
 	now := time.Now().UTC()
-	rec.Phase = verifiedView.Phase
-	rec.Head = head
-	rec.Height = resolveH
-	rec.Outcome = verifiedView.Outcome
-	rec.GateResolution = &gateRes
-	rec.GuardStatuses = evaluatedGuards
-	rec.SealedProofOK = rec.Privacy == nex.BallotPrivacySealedPaillier
+	next, projectionErr := lifecycle.ApplyAccordResolution(rec, lifecycle.AccordResolution{Expected: lifecycle.AccordVersionOf(rec), GateID: rec.GateID, AccordID: accordID, Head: head, Height: resolveH, Phase: verifiedView.Phase, Outcome: verifiedView.Outcome, Gate: gateRes, Guards: evaluatedGuards, SealedProofOK: rec.Privacy == nex.BallotPrivacySealedPaillier, Now: now})
+	if projectionErr != nil {
+		ls.mu.Unlock()
+		return projectionErr
+	}
+	*rec = *next
 	if rec.Privacy == nex.BallotPrivacySealedPaillier {
 		ls.releaseSealedRationalesLocked(rec, verifiedView)
 	}
@@ -3566,72 +3280,31 @@ func (ls *liveSwarm) recordAccordDeadlockAttentionLocked(rec *AccordRecord, gate
 // depends on resolvedGateID, transitioning newly satisfied tasks to unclaimed and
 // terminally mismatched tasks to blocked. Caller must hold ls.mu.
 func (ls *liveSwarm) reconcileGateDependentTasksLocked(resolvedGateID string, now time.Time) (unlocked []string, blocked []string) {
-	for _, tn := range ls.state.TaskOrder {
-		t := ls.state.Tasks[tn]
-		if t == nil || len(t.GateDeps) == 0 {
+	for _, name := range ls.state.TaskOrder {
+		// A lifecycle command owns its detached task until its commitment has
+		// returned. Do not replace that projection or register a competing plan.
+		if ls.inFlightOps[name] != 0 {
 			continue
 		}
-		if t.Status != accordTaskStatusWaitingGate && t.Status != TaskStatusUnclaimed {
+		task := ls.state.Tasks[name]
+		decision := lifecycle.EvaluateGateTask(task, ls.state.Accords, resolvedGateID)
+		if decision == lifecycle.GateUnchanged {
 			continue
 		}
-		referencesGate := false
-		for _, gd := range t.GateDeps {
-			if sanitizeName(gd.GateID) == resolvedGateID {
-				referencesGate = true
-				break
-			}
+		if decision == lifecycle.GateReady && !task.PlanRegistered {
+			_ = ls.tryRegisterTaskInPlanLocked(task)
 		}
-		if !referencesGate {
+		next, err := lifecycle.ApplyGateTask(task, lifecycle.VersionOf(task), decision, now)
+		if err != nil || next == nil {
 			continue
 		}
-
-		anyPending := false
-		anyMismatch := false
-		for _, gd := range t.GateDeps {
-			gID := sanitizeName(gd.GateID)
-			reqPhase := gd.RequiredPhase
-			if reqPhase == "" {
-				reqPhase = nex.AccordPhaseDecided
-			}
-			reqOpt := sanitizeName(gd.OptionID)
-
-			gRec := ls.state.Accords[gID]
-			if gRec == nil || gRec.Phase == nex.AccordPhaseOpen {
-				anyPending = true
-				continue
-			}
-			winnerOpt := ""
-			if gRec.Outcome != nil {
-				winnerOpt = gRec.Outcome.WinningOptionID
-			} else if gRec.GateResolution != nil {
-				winnerOpt = gRec.GateResolution.WinningOptionID
-			}
-			if gRec.Phase != reqPhase || (reqOpt != "" && winnerOpt != reqOpt) {
-				anyMismatch = true
-				break
-			}
+		*task = *next
+		ls.dirtySet.MarkTask(task.Name)
+		if decision == lifecycle.GateReady {
+			unlocked = append(unlocked, task.Name)
 		}
-
-		switch {
-		case anyMismatch:
-			setTaskStatusLocked(t, accordTaskStatusBlocked, now)
-			t.UpdatedAt = now
-			ls.dirtySet.MarkTask(t.Name)
-			blocked = append(blocked, t.Name)
-		case !anyPending:
-			if !t.PlanRegistered {
-				_ = ls.tryRegisterTaskInPlanLocked(t)
-			}
-			if t.PlanRegistered {
-				setTaskStatusLocked(t, TaskStatusUnclaimed, now)
-				t.UpdatedAt = now
-				ls.dirtySet.MarkTask(t.Name)
-				unlocked = append(unlocked, t.Name)
-			}
-		default:
-			setTaskStatusLocked(t, accordTaskStatusWaitingGate, now)
-			t.UpdatedAt = now
-			ls.dirtySet.MarkTask(t.Name)
+		if decision == lifecycle.GateBlocked {
+			blocked = append(blocked, task.Name)
 		}
 	}
 	return unlocked, blocked
@@ -4159,10 +3832,9 @@ func (m *Manager) castV3AccordBallotLocked(ls *liveSwarm, rec *AccordRecord, cal
 		authWakeReason   string
 	)
 	if shouldHandleCompletion {
-		opLock := ls.getAccordOpLock(gateID)
-		opLock.Lock()
+		releaseOperation := ls.lockAccordOperation(gateID)
 		awaitingPartials, authWakes, authWakeSeq, authWakeReason, autoErr = ls.handleV3CompletionAfterEventOffLock(gateID, "automatic resolution once all voters cast ballots")
-		opLock.Unlock()
+		releaseOperation()
 		ls.mu.RLock()
 		if cur := ls.state.Accords[gateID]; cur != nil {
 			cp = cloneAccord(cur)
@@ -4319,18 +3991,12 @@ func (ls *liveSwarm) resolveV3AccordOffLock(gateID, _ string) error {
 	}
 	rec = cur
 	now := time.Now().UTC()
-	rec.Phase = outcome.Phase
-	rec.Head = finalHead
-	rec.Height = resolveH
-	rec.Outcome = outcome
-	rec.GateResolution = &gateRes
-	rec.GuardStatuses = v3GuardStatusesFromFacts(frozenOpts, v3Rec.AttestedEvidence)
-	rec.SealedProofOK = true
-	rec.FreezePhase = v3Rec.Phase
-	if rec.ProposalPolicy != nil {
-		rec.ProposalPolicy.Closed = true
-		rec.ProposalPolicy.FreezePhase = v3Rec.Phase
+	next, projectionErr := lifecycle.ApplyAccordResolution(rec, lifecycle.AccordResolution{Expected: lifecycle.AccordVersionOf(rec), GateID: recGateID, AccordID: accordID, Head: finalHead, Height: resolveH, Phase: outcome.Phase, Outcome: outcome, Gate: gateRes, Guards: v3GuardStatusesFromFacts(frozenOpts, v3Rec.AttestedEvidence), SealedProofOK: true, OutcomeHashStyle: lifecycle.ProjectedV3OutcomeHash, UpdateFreeze: true, FreezePhase: v3Rec.Phase, Now: now})
+	if projectionErr != nil {
+		ls.mu.Unlock()
+		return projectionErr
 	}
+	*rec = *next
 	ls.releaseSealedRationalesFromCommitmentsLocked(rec, partCount, committedByActor)
 	rec.UpdatedAt = now
 	ls.state.UpdatedAt = now
@@ -4583,9 +4249,8 @@ func (m *Manager) SubmitAccordThresholdPartial(req SubmitThresholdPartialRequest
 	}
 	ls.mu.RUnlock()
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 	return m.submitAccordThresholdPartialAndMaybeResolve(ls, swarmID, gateID, caller, req.Partial)
 }
 
@@ -4666,10 +4331,9 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, pErr
 	}
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
+	releaseOperation := ls.lockAccordOperation(gateID)
 	updated, subErr := m.submitAccordThresholdPartialAndMaybeResolve(ls, swarmID, gateID, caller, partial)
-	opLock.Unlock()
+	releaseOperation()
 	if subErr != nil {
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, subErr
 	}
@@ -4879,9 +4543,8 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 	}
 	gateID := sanitizeName(req.GateID)
 
-	opLock := ls.getAccordOpLock(gateID)
-	opLock.Lock()
-	defer opLock.Unlock()
+	releaseOperation := ls.lockAccordOperation(gateID)
+	defer releaseOperation()
 
 	stores, _, releaseStores, sErr := m.acquireSwarmStores(ls)
 	if sErr != nil {

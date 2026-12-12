@@ -79,9 +79,9 @@ func TestFederationSQLiteStore1000x(t *testing.T) {
 	bridge := newTestFedBridge(t, nil, nil, FederationOptions{DataDir: dir, StoreBackend: FederationStoreSQLite})
 	reloadDur := time.Since(reloadStart)
 
-	bridge.mu.Lock()
-	gotChildren, gotNonces, rc0 := len(bridge.remoteChildren), len(bridge.seenGrantNonces), bridge.remoteChildren["swm-child-00000"]
-	bridge.mu.Unlock()
+	bridge.operations.mu.Lock()
+	gotChildren, gotNonces, rc0 := len(bridge.operations.remoteChildren), len(bridge.operations.seenGrantNonces), bridge.operations.remoteChildren["swm-child-00000"]
+	bridge.operations.mu.Unlock()
 	check(t, gotChildren == total && gotNonces == total-5000 && rc0 != nil && rc0.Status == "returned", "reload mismatch: children=%d nonces=%d rc0=%+v", gotChildren, gotNonces, rc0)
 
 	bridgeIncStart := time.Now()

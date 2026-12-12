@@ -247,7 +247,7 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		activeWorktrees:  make(map[string]activeRemoteWorktree),
 		watchNotify:      make(chan struct{}, 1),
 	}
-	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.statePath == "" {
+	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.persistence.statePath() == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
 			return nil, fmt.Errorf("configure federation state dir: %w", err)
 		}
@@ -3163,8 +3163,8 @@ func (h *InboundDaemonHandler) remoteWorktreesBaseDir() string {
 		return filepath.Clean(envDir)
 	}
 	dataDir := strings.TrimSpace(h.opts.DataDir)
-	if dataDir == "" && h.fed != nil && strings.TrimSpace(h.fed.statePath) != "" {
-		dataDir = filepath.Dir(h.fed.statePath)
+	if dataDir == "" && h.fed != nil && strings.TrimSpace(h.fed.persistence.statePath()) != "" {
+		dataDir = filepath.Dir(h.fed.persistence.statePath())
 	}
 	// Production DataDir lives under ~/.gemini/antigravity/sidecar_data/... which trips
 	// Antigravity's hardcoded system protection boundary on read_file for read-only

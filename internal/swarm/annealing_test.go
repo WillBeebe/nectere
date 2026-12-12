@@ -273,7 +273,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		als.setStepCount(v1.ConversationID, 20)
 		wd := newSwarmWatchdog(h.mgr, als, 10*time.Millisecond)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		if mid := f.state(); !mid.Members["w1"].StepAnnealEligible || mid.Members["wro"].StepAnnealEligible || mid.Members["w1"].ModelEnum != w1.ModelEnum || mid.Members["v1"].StepAnnealEligible {
 			t.Fatalf("unexpected StepAnnealEligible state: %+v", mid.Members)
 		}
@@ -283,7 +283,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		wantTrue(t, ok, "w1 step anneal failed: %q", trig)
 		als.setStepCount(wro.ConversationID, 6)
 		wd.tick()
-		wd.wg.Wait()
+		wd.Join()
 		if mid2 := f.state(); !mid2.Members["wro"].StepAnnealEligible || mid2.Members["wro"].ModelEnum != wro.ModelEnum {
 			t.Fatalf("unexpected read-only wro state: %+v", mid2.Members["wro"])
 		}
@@ -454,7 +454,7 @@ func TestAnnealingConcurrentBlackboardAndDispatchRace(t *testing.T) {
 		}
 	})
 	wg.Wait()
-	wd.wg.Wait()
+	wd.Join()
 	finalSnap := f.state()
 	for _, w := range workers {
 		mem := finalSnap.Members[w.Name]

@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"slices"
 	"strings"
 	"sync"
@@ -108,12 +109,12 @@ func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv
 
 func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
 	t.Parallel()
-	pool := &paillierKeyPool{ch: make(chan *nex.SealedTallyKey, 1)}
-	pool.triggerRefill()
+	pool := newPaillierKeyPool(1, 1)
+	pool.Warm()
 
 	// Wait for the async pre-generator to populate the 1-key channel.
 	waitUntil(t, 60*time.Second, "async 1-slot Paillier pool pre-warm", func() bool {
-		return len(pool.ch) == 1
+		return pool.Stats().Available == 1
 	})
 
 	// Acquire should return immediately from the pre-warmed slot and trigger refill.
@@ -181,7 +182,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 
 	// Confirm AccordSpec was cached immediately on OpenAccord.
-	if _, cached := accordSpecCache.Load(accordCacheKey(sid, ac.AccordID)); !cached {
+	if _, cached := v3.DefaultAccordSupport().Spec(accordCacheKey(sid, ac.AccordID)); !cached {
 		t.Fatalf("expected OpenAccord to populate accordSpecCache for %s", ac.AccordID)
 	}
 
@@ -230,7 +231,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	}
 
 	// Simulate cache eviction (cold reload fallback) and resolve cleanly.
-	accordSpecCache.Delete(accordCacheKey(sid, ac.AccordID))
+	v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
 	resolved, err := mgr.ResolveAccord(ResolveAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,

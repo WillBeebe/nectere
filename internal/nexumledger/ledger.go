@@ -97,21 +97,68 @@ type RunLedger struct {
 // LoadOrCreateVaultKey loads or creates a 32-byte AES-256-GCM vault key at keyPath (mode 0600).
 func LoadOrCreateVaultKey(keyPath string) ([]byte, error) {
 	if raw, err := os.ReadFile(keyPath); err == nil {
-		if len(raw) == 32 {
-			return raw, nil
-		}
-		if decoded, err := hex.DecodeString(strings.TrimSpace(string(raw))); err == nil && len(decoded) == 32 {
-			return decoded, nil
-		}
+		return decodeVaultKey(raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read vault key: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+	dir := filepath.Dir(keyPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	return key, os.WriteFile(keyPath, []byte(hex.EncodeToString(key)+"\n"), 0o600)
+	// Publish a completely written key without replacing an existing file.
+	// O_EXCL on keyPath alone would expose an empty/partial key to concurrent
+	// starters; rename would silently overwrite the other starter's key.
+	tmp, err := os.CreateTemp(dir, ".vault-key-*")
+	if err != nil {
+		return nil, fmt.Errorf("stage vault key: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(hex.EncodeToString(key) + "\n"); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("write vault key: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("sync vault key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close vault key: %w", err)
+	}
+	if err := os.Link(tmp.Name(), keyPath); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("publish vault key: %w", err)
+		}
+		// A concurrent creator won. Read its key, failing closed if an existing
+		// entry is unreadable or malformed instead of ever replacing it.
+		raw, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read concurrently created vault key: %w", err)
+		}
+		return decodeVaultKey(raw)
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open vault key directory: %w", err)
+	}
+	defer parent.Close()
+	if err := parent.Sync(); err != nil {
+		return nil, fmt.Errorf("sync vault key directory: %w", err)
+	}
+	return key, nil
+}
+
+func decodeVaultKey(raw []byte) ([]byte, error) {
+	if len(raw) == 32 {
+		return raw, nil
+	}
+	if decoded, err := hex.DecodeString(strings.TrimSpace(string(raw))); err == nil && len(decoded) == 32 {
+		return decoded, nil
+	}
+	return nil, errors.New("invalid existing vault key: expected 32 raw bytes or 64 hexadecimal digits; refusing to replace it")
 }
 
 func OpenRunLedger(baseDir, runID, purpose, constraints, completionPolicy string, key []byte) (*RunLedger, error) {

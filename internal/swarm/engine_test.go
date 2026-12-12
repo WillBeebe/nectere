@@ -232,6 +232,9 @@ func TestMarkWaitRefusesParkWithPendingReviewOrMention_AndCheckStopGuardPostWait
 	wantTrue(t, !wrMent.Parked && !wrMent.WaitingExplicit && wrMent.PendingWork != nil &&
 		len(wrMent.PendingWork.UnreadMentions) == 1 && wrMent.PendingWork.UnreadMentions[0].Seq == ment.Seq, "wrMent=%+v", wrMent)
 
+	// Exercise StopGuard's post-wait path before background delivery can
+	// consume the mention and clear WaitingExplicit on the worker.
+	h.mgr.waker.Stop()
 	wrParked, err := h.mgr.MarkWait(f.id, w1.ConversationID, WakeModeMentions)
 	noErr(t, err, "MarkWait second park")
 	wantTrue(t, wrParked.Parked && wrParked.WaitingExplicit && wrParked.State == MemberStateWaiting, "wrParked=%+v", wrParked)
@@ -564,7 +567,7 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 		"unreadRes=%+v err=%v", unreadRes, err)
 
 	for i := 0; i < 230; i++ {
-		h.mgr.onMemberWoken(f.id, "w2", uint64(i+1), "stress wake")
+		h.mgr.onMemberWokenForConversation(f.id, "w2", w2.ConversationID, uint64(i+1), "stress wake")
 	}
 	wantTrue(t, len(f.state().Attention) <= maxAttentionEvents, "attention cap")
 
@@ -598,11 +601,9 @@ func TestBoardOverhaul_PrefixLookup_Delta_O1_Watermarks_AndLazyHistoricalBoot(t 
 
 func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollback_Clones(t *testing.T) {
 	h := newTestHarness(t)
-	h.mgr.waker.mu.Lock()
 	gotUrgent := h.mgr.waker.resolveDebounceLocked(wakeRequest{urgent: true})
 	gotNormal := h.mgr.waker.resolveDebounceLocked(wakeRequest{})
 	gotFanIn := h.mgr.waker.resolveDebounceLocked(wakeRequest{fanIn: true})
-	h.mgr.waker.mu.Unlock()
 	wantTrue(t, gotUrgent == 10*time.Millisecond && gotNormal == 200*time.Millisecond && gotFanIn == 800*time.Millisecond,
 		"debounces=%v/%v/%v", gotUrgent, gotNormal, gotFanIn)
 
@@ -716,10 +717,8 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 
 	f.finish(SwarmStatusCancelled, true)
 	h.mgr.watchdog.tick()
-	h.mgr.watchdog.mu.Lock()
-	wantTrue(t, len(h.mgr.watchdog.witnessRewoken) == 0 && len(h.mgr.watchdog.witnessEscalated) == 0 && len(h.mgr.watchdog.handledSteps) == 0,
+	wantTrue(t, len(h.mgr.watchdog.Status().WitnessRewoken) == 0 && len(h.mgr.watchdog.Status().WitnessEscalated) == 0 && len(h.mgr.watchdog.Status().HandledSteps) == 0,
 		"watchdog maps pruned after finish")
-	h.mgr.watchdog.mu.Unlock()
 }
 
 func TestFinishSwarm_RejectsNonCoordinator(t *testing.T) {
@@ -934,9 +933,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 
 	answers := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
 	wantTrue(t, len(answers) == 1 && len(answers[0].SelectedOptionIDs) == 1 && answers[0].SelectedOptionIDs[0] == "opt1", "answers=%+v", answers)
-	h.mgr.watchdog.coordMu.Lock()
-	supConv := h.mgr.watchdog.coordConvs[f.id]
-	h.mgr.watchdog.coordMu.Unlock()
+	supConv := h.mgr.watchdog.SupervisorConversation(f.id)
 	sent := h.ls.sentFor(supConv)
 	wantTrue(t, len(sent) == 1 && sent[0].PlanModel == "MODEL_GEMINI_FLASH_NEXT", "spillover sent=%+v", sent)
 

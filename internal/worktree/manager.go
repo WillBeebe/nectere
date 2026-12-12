@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/worktree/model"
 )
 
 var (
@@ -146,20 +147,7 @@ func setTestCheckoutHookForRepo(repoRoot string, fn mergeTestHook) {
 }
 
 // Info describes a provisioned per-worker Git worktree.
-type Info struct {
-	RepoRoot         string `json:"repo_root"`
-	CommonGitDir     string `json:"common_git_dir,omitempty"`
-	Path             string `json:"path"`
-	URI              string `json:"uri"`
-	Branch           string `json:"branch"`
-	BaseCommit       string `json:"base_commit"`
-	SnapshotParent   string `json:"snapshot_parent,omitempty"`
-	ParentWorktree   string `json:"parent_worktree,omitempty"`
-	ParentBranch     string `json:"parent_branch,omitempty"`
-	MergedIntoBranch string `json:"merged_into_branch,omitempty"`
-	MergedCommit     string `json:"merged_commit,omitempty"`
-	MergedChildTip   string `json:"merged_child_tip,omitempty"`
-}
+type Info = model.Info
 
 // Status summarizes dirty state and commits ahead of the worktree's base commit.
 type Status struct {

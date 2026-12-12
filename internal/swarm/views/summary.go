@@ -1,0 +1,82 @@
+package views
+
+import (
+	"slices"
+
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+func BuildSwarmSummaryFromState(st *SwarmSnapshot, depth int) SwarmSummary {
+	if st == nil {
+		return SwarmSummary{Depth: depth}
+	}
+	activeMembers := 0
+	for _, mem := range st.Members {
+		if mem != nil && mem.State != MemberStateKilled {
+			activeMembers++
+		}
+	}
+	acceptedTasks := 0
+	for _, t := range st.Tasks {
+		if t != nil && t.Status == TaskStatusAccepted {
+			acceptedTasks++
+		}
+	}
+	openAccords := 0
+	for _, ac := range st.Accords {
+		if ac != nil && ac.Phase == nex.AccordPhaseOpen {
+			openAccords++
+		}
+	}
+	pendingAtt := 0
+	for _, ev := range st.Attention {
+		if ev.Pending {
+			pendingAtt++
+		}
+	}
+	parentSwarmID := ""
+	parentTaskName := ""
+	if st.Lineage != nil {
+		parentSwarmID = st.Lineage.ParentSwarmID
+		parentTaskName = st.Lineage.ParentTaskName
+	}
+	eff := ComputeEffectiveTaskStats(st)
+	return SwarmSummary{
+		SwarmID:            st.SwarmID,
+		Title:              st.Title,
+		GoalPurpose:        st.GoalPurpose,
+		Status:             st.Status,
+		PermissionPolicy:   st.PermissionPolicy,
+		CoordinatorConvID:  st.CoordinatorConvID,
+		NexumGoalID:        st.NexumGoalID,
+		NexumPlanHead:      st.NexumPlanHead,
+		BoardSeq:           st.BoardSeq,
+		MemberCount:        len(st.Members),
+		ActiveMembers:      activeMembers,
+		TaskCount:          len(st.Tasks),
+		AcceptedTasks:      acceptedTasks,
+		OpenAccords:        openAccords,
+		TotalAccords:       len(st.Accords),
+		PendingAttention:   pendingAtt,
+		Depth:              depth,
+		ParentSwarmID:      parentSwarmID,
+		ParentTaskName:     parentTaskName,
+		PruneReason:        st.PruneReason,
+		PruneDisposition:   st.PruneDisposition,
+		GoalStoreMode:      st.GoalStoreMode,
+		ConsensusMode:      st.ConsensusMode,
+		ProtocolVersion:    st.ProtocolVersion,
+		EpochHeight:        st.EpochHeight,
+		Archived:           st.Archived,
+		Paused:             st.Paused,
+		EffectiveTaskCount: eff.EffectiveTotal,
+		SkippedTasks:       eff.Skipped,
+		ActiveTasks:        eff.Active,
+		BlockedTasks:       eff.Blocked,
+		FailedTasks:        eff.Failed,
+		IssueCount:         eff.IssueCount,
+		TaskBuckets:        slices.Clone(eff.TaskBuckets),
+		CreatedAt:          st.CreatedAt,
+		UpdatedAt:          st.UpdatedAt,
+	}
+}

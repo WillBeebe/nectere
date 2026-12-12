@@ -145,7 +145,7 @@ func CostTierWeight(tier string) uint64 {
 // ModelWTUWeight matches swarm.ModelWTUWeight: fable-5.1=2.5, fable-5.2=2.0, default=1.0.
 func ModelWTUWeight(model string) float64 {
 	lo := strings.ToLower(strings.TrimSpace(model))
-	for _, p := range []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable 5.1"} {
+	for _, p := range []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable 5.1", "fable_5_1"} {
 		if strings.Contains(lo, p) {
 			return 2.5
 		}

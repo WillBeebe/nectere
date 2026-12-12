@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/resources"
 )
 
 const (
@@ -451,7 +452,7 @@ var checkpointRules = []struct {
 	{"hydrogen", []string{"m724", "m484", "m483", "m674", "m381", "hydrogen", "flash-next", "flash next"}},
 	{"neon", []string{"m687", "m686", "m685", "m684", "neon", "carbon"}},
 	{"opus-5.5", []string{"m369", "m367", "m370", "m371", "opus"}},
-	{"fable-5.1", []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable 5.1"}},
+	{"fable-5.1", []string{"m385", "m386", "m383", "m387", "fable-5.1", "fable_5_1", "fable 5.1"}},
 	{"fable-5.2", []string{"m500", "m501", "m502", "m503", "m504", "fable"}},
 }
 
@@ -773,363 +774,20 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 // Shared AIMD Window Pool + FamilyQuotaController Compat Shim + BucketQuotaController
 // ============================================================================
 
-type aimdEntry struct {
-	window             int
-	inFlight           int
-	successes          int
-	lastDecrease       time.Time
-	frozen             bool
-	disabledAll        bool
-	resetAt            time.Time
-	deferred           bool
-	meta               BucketMeta
-	liveInCatalog      bool
-	quotaPct           float64
-	quotaKnown         bool
-	expired            bool
-	verifierReservePct float64
-	recent429s         []time.Time
-}
+type FamilyQuotaController struct{ *resources.FamilyAdmission }
 
-func (st *aimdEntry) checkExpiry(now time.Time) {
-	if !st.disabledAll && !st.resetAt.IsZero() && !now.Before(st.resetAt) {
-		st.frozen = false
-		st.resetAt = time.Time{}
-		st.expired = true
-	}
-}
-
-func (st *aimdEntry) isFrozen(now time.Time) bool {
-	st.checkExpiry(now)
-	return st.frozen
-}
-
-func (st *aimdEntry) isVerifierReserveActive(now time.Time) bool {
-	st.checkExpiry(now)
-	return !st.expired && st.verifierReservePct > 0 && st.quotaKnown && st.quotaPct <= st.verifierReservePct
-}
-
-func (st *aimdEntry) decrease(minWin int, now time.Time) {
-	st.successes = 0
-	if st.lastDecrease.IsZero() || now.Sub(st.lastDecrease) >= aimdDecreaseCooldown {
-		st.window = max(minWin, int(float64(st.window)*0.6))
-		st.lastDecrease = now
-	}
-}
-
-func (st *aimdEntry) release(minWin, maxWin int, was429 bool, now time.Time) {
-	if st.inFlight > 0 {
-		st.inFlight--
-	}
-	if was429 {
-		st.decrease(minWin, now)
-		return
-	}
-	st.successes++
-	if st.successes >= aimdSuccessThreshold {
-		st.successes = 0
-		if st.window < maxWin {
-			st.window++
-		}
-	}
-}
-
-func (st *aimdEntry) prune429s(now time.Time) int {
-	if len(st.recent429s) == 0 {
-		return 0
-	}
-	cutoff := now.Add(-bucketRecent429Window)
-	n := 0
-	for _, ts := range st.recent429s {
-		if !ts.Before(cutoff) {
-			st.recent429s[n] = ts
-			n++
-		}
-	}
-	st.recent429s = st.recent429s[:n]
-	return n
-}
-
-type aimdPool struct {
-	mu         sync.Mutex
-	minWindow  int
-	maxWindow  int
-	initWindow int
-	entries    map[string]*aimdEntry
-	nowFn      func() time.Time
-}
-
-func newAIMDPool(maxLocal int, seedKeys ...string) aimdPool {
-	if maxLocal <= 0 {
-		maxLocal = 64
-	}
-	maxLocal = max(aimdMinWindow, maxLocal)
-	initWin := max(aimdMinWindow, min(aimdMaxInitWindow, maxLocal/2))
-	entries := make(map[string]*aimdEntry, len(seedKeys))
-	for _, k := range seedKeys {
-		entries[k] = &aimdEntry{window: initWin}
-	}
-	return aimdPool{
-		minWindow:  aimdMinWindow,
-		maxWindow:  maxLocal,
-		initWindow: initWin,
-		entries:    entries,
-		nowFn:      time.Now,
-	}
-}
-
-func (p *aimdPool) now() time.Time {
-	if p != nil && p.nowFn != nil {
-		return p.nowFn()
-	}
-	return time.Now()
-}
-
-// HasWaiters reports whether any tracked key currently has deferred tasks awaiting dispatch.
-func (p *aimdPool) HasWaiters() bool {
-	if p == nil {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, st := range p.entries {
-		if st.deferred {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *aimdPool) withLock(fn func(time.Time)) {
-	now := p.now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fn(now)
-}
-
-func poolLookup[T any](p *aimdPool, key string, fn func(*aimdEntry, time.Time) T) (T, bool) {
-	var zero T
-	k := strings.TrimSpace(key)
-	if p == nil || k == "" {
-		return zero, false
-	}
-	now := p.now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	st, ok := p.entries[k]
-	if !ok {
-		return zero, false
-	}
-	return fn(st, now), true
-}
-
-func (p *aimdPool) ensureKeyLocked(key string, initMeta func(string) BucketMeta) *aimdEntry {
-	if st, ok := p.entries[key]; ok {
-		return st
-	}
-	var meta BucketMeta
-	if initMeta != nil {
-		meta = initMeta(key)
-	}
-	st := &aimdEntry{meta: meta, window: p.initWindow}
-	p.entries[key] = st
-	return st
-}
-
-func (p *aimdPool) tryAcquireKey(key string, create bool, initMeta func(string) BucketMeta, blocked func(*aimdEntry, time.Time) bool) bool {
-	k := strings.TrimSpace(key)
-	if p == nil || k == "" {
-		return true
-	}
-	acquired := false
-	p.withLock(func(now time.Time) {
-		st, ok := p.entries[k]
-		if !ok {
-			if !create {
-				acquired = true
-				return
-			}
-			st = p.ensureKeyLocked(k, initMeta)
-		}
-		if st.isFrozen(now) || (blocked != nil && blocked(st, now)) || st.inFlight >= st.window {
-			return
-		}
-		st.inFlight++
-		acquired = true
-	})
-	return acquired
-}
-
-func (p *aimdPool) releaseKey(key string, was429, create, track429 bool, initMeta func(string) BucketMeta) {
-	k := strings.TrimSpace(key)
-	if p == nil || k == "" {
-		return
-	}
-	p.withLock(func(now time.Time) {
-		st, ok := p.entries[k]
-		if !ok {
-			if !create {
-				return
-			}
-			st = p.ensureKeyLocked(k, initMeta)
-		}
-		if track429 && was429 {
-			st.recent429s = append(st.recent429s, now)
-			st.prune429s(now)
-		}
-		st.release(p.minWindow, p.maxWindow, was429, now)
-	})
-}
-
-func (p *aimdPool) record429Key(key string, create, track429 bool, initMeta func(string) BucketMeta) int {
-	k := strings.TrimSpace(key)
-	if p == nil || k == "" {
-		return 0
-	}
-	count := 0
-	p.withLock(func(now time.Time) {
-		st, ok := p.entries[k]
-		if !ok {
-			if !create {
-				return
-			}
-			st = p.ensureKeyLocked(k, initMeta)
-		}
-		if track429 {
-			st.recent429s = append(st.recent429s, now)
-			count = st.prune429s(now)
-		}
-		st.decrease(p.minWindow, now)
-	})
-	return count
-}
-
-func (p *aimdPool) setDeferred(key string, deferred, createIfMissing bool, initMeta func(string) BucketMeta) {
-	if p == nil {
-		return
-	}
-	k := strings.TrimSpace(key)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if k != "" {
-		if st, ok := p.entries[k]; ok {
-			st.deferred = deferred
-		} else if createIfMissing {
-			p.ensureKeyLocked(k, initMeta).deferred = deferred
-		}
-		return
-	}
-	for _, st := range p.entries {
-		st.deferred = deferred
-	}
-}
-
-// FamilyQuotaController is a thin compatibility shim over aimdPool for Wave 2
-// callers in engine.go and lineage.go.
-type FamilyQuotaController struct{ aimdPool }
-
-func (c *FamilyQuotaController) pool() *aimdPool {
-	if c == nil {
-		return nil
-	}
-	return &c.aimdPool
-}
-
-// NewFamilyQuotaController constructs a per-family AIMD controller bounded by
-// min=2, init=min(16, maxLocal/2) (clamped >= 2), and max=maxLocal.
 func NewFamilyQuotaController(maxLocal int) *FamilyQuotaController {
-	return &FamilyQuotaController{aimdPool: newAIMDPool(maxLocal, "google", "anthropic")}
+	return &FamilyQuotaController{resources.NewFamilyAdmission(maxLocal)}
 }
-
-func normalizeQuotaFamily(family string) string {
-	switch f := strings.ToLower(strings.TrimSpace(family)); f {
-	case "google", "anthropic":
-		return f
-	default:
-		return ""
-	}
-}
-
-// UpdateFromModels refreshes freeze and low-quota AIMD signals from live models.
 func (c *FamilyQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 	if c == nil || len(models) == 0 {
 		return
 	}
-	type agg struct {
-		seen, anyEnabled, anyQuotaKnown bool
-		maxQuota                        float64
-		resetAt                         time.Time
+	facts := make([]resources.FamilyObservation, len(models))
+	for i, m := range models {
+		facts[i] = resources.FamilyObservation{Family: inferModelFamily(m.Label, m.ModelEnum, ""), Disabled: m.Disabled, QuotaKnown: m.QuotaKnown, QuotaPct: m.QuotaPct, ResetAt: parseModelResetTime(m.ResetTime)}
 	}
-	byFam := map[string]*agg{"google": {}, "anthropic": {}}
-	for _, m := range models {
-		a := byFam[normalizeQuotaFamily(inferModelFamily(m.Label, m.ModelEnum, ""))]
-		if a == nil {
-			continue
-		}
-		a.seen = true
-		if m.Disabled {
-			continue
-		}
-		a.anyEnabled = true
-		if m.QuotaKnown {
-			rt := parseModelResetTime(m.ResetTime)
-			if !a.anyQuotaKnown || m.QuotaPct > a.maxQuota {
-				a.anyQuotaKnown, a.maxQuota, a.resetAt = true, m.QuotaPct, rt
-			} else if m.QuotaPct == a.maxQuota && a.resetAt.IsZero() {
-				a.resetAt = rt
-			}
-		}
-	}
-	c.withLock(func(now time.Time) {
-		for fam, a := range byFam {
-			if !a.seen {
-				continue
-			}
-			st := c.entries[fam]
-			st.disabledAll = !a.anyEnabled
-			st.frozen = !a.anyEnabled || (a.anyQuotaKnown && a.maxQuota <= aimdFreezeQuotaPct)
-			st.resetAt = time.Time{}
-			if st.frozen {
-				st.resetAt = a.resetAt
-			}
-			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < aimdLowQuotaPct {
-				st.decrease(c.minWindow, now)
-			}
-		}
-	})
-}
-
-func (c *FamilyQuotaController) TryAcquire(family string) bool {
-	return c.pool().tryAcquireKey(normalizeQuotaFamily(family), false, nil, nil)
-}
-func (c *FamilyQuotaController) Release(family string, was429 bool) {
-	c.pool().releaseKey(normalizeQuotaFamily(family), was429, false, false, nil)
-}
-func (c *FamilyQuotaController) Record429(family string) {
-	c.pool().record429Key(normalizeQuotaFamily(family), false, false, nil)
-}
-func (c *FamilyQuotaController) Window(family string) int {
-	if c == nil {
-		return 0
-	}
-	if v, ok := poolLookup(c.pool(), normalizeQuotaFamily(family), func(st *aimdEntry, _ time.Time) int { return st.window }); ok {
-		return v
-	}
-	return c.maxWindow
-}
-func (c *FamilyQuotaController) InFlight(family string) int {
-	v, _ := poolLookup(c.pool(), normalizeQuotaFamily(family), func(st *aimdEntry, _ time.Time) int { return st.inFlight })
-	return v
-}
-func (c *FamilyQuotaController) IsFrozen(family string) bool {
-	v, _ := poolLookup(c.pool(), normalizeQuotaFamily(family), (*aimdEntry).isFrozen)
-	return v
-}
-func (c *FamilyQuotaController) MarkDeferred(family string) {
-	c.pool().setDeferred(normalizeQuotaFamily(family), true, false, nil)
-}
-func (c *FamilyQuotaController) ClearDeferred(family string) {
-	c.pool().setDeferred(normalizeQuotaFamily(family), false, false, nil)
+	c.UpdateObservations(facts)
 }
 
 // SpilloverModel selects an equivalent-tier worker model alias in an unfrozen
@@ -1229,14 +887,7 @@ func (lt *LatencyTracker) VerifierFamilyForSlot(verifierSlot, totalVerifiers int
 
 // --- 3-Tier Hybrid Virtual Bucket Resolver ---
 
-type BucketMeta struct {
-	BucketID     string  `json:"bucket_id"`
-	Family       string  `json:"family"`
-	Unit         string  `json:"unit"`
-	Window       string  `json:"window,omitempty"`
-	Capacity     float64 `json:"capacity"`
-	IsStaticHint bool    `json:"is_static_hint,omitempty"`
-}
+type BucketMeta = resources.BucketMeta
 
 func parseModelResetTime(raw string) time.Time {
 	rs := strings.TrimSpace(raw)
@@ -1383,44 +1034,35 @@ func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
 
 // --- BucketQuotaController & BucketStatus ---
 
-type BucketStatus struct {
-	BucketID              string    `json:"bucket_id"`
-	Family                string    `json:"family"`
-	Unit                  string    `json:"unit"`
-	Capacity              float64   `json:"capacity"`
-	QuotaPct              float64   `json:"quota_pct"`
-	QuotaKnown            bool      `json:"quota_known"`
-	ResetAt               time.Time `json:"reset_at,omitempty"`
-	InFlight              int       `json:"in_flight"`
-	Window                int       `json:"window"`
-	Frozen                bool      `json:"frozen"`
-	DisabledAll           bool      `json:"disabled_all"`
-	VerifierReservePct    float64   `json:"verifier_reserve_pct"`
-	VerifierReserveActive bool      `json:"verifier_reserve_active"`
-}
-
-// BucketQuotaController manages per-virtual-bucket AIMD concurrency windows,
-// hard freeze gates, rolling 429 counters, and the single-bucket verifier reserve.
-type BucketQuotaController struct {
-	aimdPool
-	modelBuckets map[string]string
-	labelBuckets map[string]string
-	models       []lsclient.ModelInfo
-}
+type BucketStatus = resources.BucketStatus
+type BucketQuotaController struct{ *resources.BucketAdmission }
 
 func NewBucketQuotaController(maxLocal int) *BucketQuotaController {
-	return &BucketQuotaController{
-		aimdPool:     newAIMDPool(maxLocal),
-		modelBuckets: make(map[string]string),
-		labelBuckets: make(map[string]string),
-	}
+	return &BucketQuotaController{resources.NewBucketAdmission(maxLocal, staticBucketHints, staticEnumBucketHints)}
 }
-
-func (c *BucketQuotaController) pool() *aimdPool {
+func (c *BucketQuotaController) now() time.Time {
 	if c == nil {
-		return nil
+		return time.Now()
 	}
-	return &c.aimdPool
+	return c.Now()
+}
+func (c *BucketQuotaController) TryAcquireForRole(id, role string) bool {
+	return c.TryAcquireForQuotaClass(id, "", role)
+}
+func (c *BucketQuotaController) TryAcquireForQuotaClass(id, class, role string) bool {
+	if c == nil {
+		return true
+	}
+	return c.TryAcquire(id, UsesVerifierReserve(class, role))
+}
+func (c *BucketQuotaController) IsFamilyFrozenForRole(family, role string) bool {
+	return c.IsFamilyUnavailableForQuotaClass(family, "", role)
+}
+func (c *BucketQuotaController) IsFamilyUnavailableForQuotaClass(family, class, role string) bool {
+	if c == nil {
+		return false
+	}
+	return c.IsFamilyUnavailable(family, UsesVerifierReserve(class, role))
 }
 
 func isSingleBucketReserveFamily(family string) bool {
@@ -1432,16 +1074,6 @@ func defaultBucketMeta(bid string) BucketMeta {
 		return hint
 	}
 	return BucketMeta{BucketID: bid, Unit: inferUnitFromBucketID(bid)}
-}
-
-func statusFromEntry(st *aimdEntry, now time.Time) BucketStatus {
-	return BucketStatus{
-		BucketID: st.meta.BucketID, Family: st.meta.Family, Unit: st.meta.Unit, Capacity: st.meta.Capacity,
-		QuotaPct: st.quotaPct, QuotaKnown: st.quotaKnown, ResetAt: st.resetAt,
-		InFlight: st.inFlight, Window: st.window, Frozen: st.isFrozen(now),
-		DisabledAll: st.disabledAll, VerifierReservePct: st.verifierReservePct,
-		VerifierReserveActive: st.isVerifierReserveActive(now),
-	}
 }
 
 type aggregatedBuckets struct {
@@ -1530,22 +1162,11 @@ func (c *BucketQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 	}
 	now := c.now()
 	agg := aggregateModelBuckets(models, now)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.models = append([]lsclient.ModelInfo(nil), models...)
-	c.modelBuckets, c.labelBuckets = agg.modelBuckets, agg.labelBuckets
-	for _, st := range c.entries {
-		st.liveInCatalog = false
+	facts := resources.BucketObservations{ByBucket: make(map[string]resources.BucketObservation, len(agg.byBucket)), ModelBuckets: agg.modelBuckets, LabelBuckets: agg.labelBuckets}
+	for id, b := range agg.byBucket {
+		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
 	}
-	for bid, bv := range agg.byBucket {
-		st := c.ensureKeyLocked(bid, defaultBucketMeta)
-		st.meta, st.liveInCatalog, st.disabledAll, st.quotaKnown, st.expired = bv.meta, true, bv.disabledAll, bv.quotaKnown, bv.expired
-		st.quotaPct, st.resetAt, st.verifierReservePct, st.frozen = bv.quotaPct, bv.resetAt, bv.verifierReservePct, bv.frozen
-		st.checkExpiry(now)
-		if bv.anyEnabled && bv.quotaKnown && !st.expired && bv.quotaPct < aimdLowQuotaPct {
-			st.decrease(c.minWindow, now)
-		}
-	}
+	c.UpdateObservations(models, facts, now)
 }
 
 func staticOrUnmappedBucketID(enum, label, fam string) string {
@@ -1570,9 +1191,7 @@ func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string
 	}
 	upperEnum, lowLabel := strings.ToUpper(strings.TrimSpace(enum)), strings.ToLower(lbl)
 	if c != nil {
-		c.mu.Lock()
-		bid := nonEmpty(c.modelBuckets[upperEnum], c.labelBuckets[lowLabel])
-		c.mu.Unlock()
+		bid := c.LookupBucket(upperEnum, lowLabel)
 		if bid != "" {
 			return bid
 		}
@@ -1639,152 +1258,6 @@ func bucketStatusQuotaPct(st BucketStatus) int {
 // for any Tier-2 clustered buckets ("cluster:...") and filters stale non-live cluster entries
 // from previous catalog refreshes so remote peers match quota floors reliably without leaking
 // historical cluster keys.
-func (c *BucketQuotaController) AdvertisedBucketQuotas() (map[string]int, map[string]int) {
-	if c == nil {
-		return nil, map[string]int{}
-	}
-	bucketPct := make(map[string]int)
-	famPct := make(map[string]int)
-	c.withLock(func(now time.Time) {
-		hasCatalog := len(c.models) > 0
-		authoritative := make(map[string]struct{}, len(c.entries))
-		livePctByKey := make(map[string]int, len(c.entries))
-		for bid, st := range c.entries {
-			if st == nil || (hasCatalog && !st.liveInCatalog) {
-				continue
-			}
-			bs := statusFromEntry(st, now)
-			pct := bucketStatusQuotaPct(bs)
-			bucketPct[bid] = pct
-			livePctByKey[bid] = pct
-			authoritative[bid] = struct{}{}
-			if fam := strings.ToLower(strings.TrimSpace(bs.Family)); fam != "" {
-				if prev, exists := famPct[fam]; !exists || pct > prev {
-					famPct[fam] = pct
-				}
-			}
-		}
-		for upperEnum, liveBid := range c.modelBuckets {
-			hbid, ok := staticEnumBucketHints[upperEnum]
-			if !ok || hbid == "" || hbid == liveBid {
-				continue
-			}
-			if _, isAuth := authoritative[hbid]; isAuth {
-				continue
-			}
-			pct, ok := livePctByKey[liveBid]
-			if !ok {
-				continue
-			}
-			if prev, exists := bucketPct[hbid]; !exists || pct < prev {
-				bucketPct[hbid] = pct
-			}
-		}
-	})
-	if len(bucketPct) == 0 {
-		bucketPct = nil
-	}
-	return bucketPct, famPct
-}
-
-func (c *BucketQuotaController) Status(bucketID string) (BucketStatus, bool) {
-	return poolLookup(c.pool(), bucketID, statusFromEntry)
-}
-
-func (c *BucketQuotaController) AllStatuses() map[string]BucketStatus {
-	if c == nil {
-		return map[string]BucketStatus{}
-	}
-	out := make(map[string]BucketStatus)
-	c.withLock(func(now time.Time) {
-		for bid, st := range c.entries {
-			out[bid] = statusFromEntry(st, now)
-		}
-	})
-	return out
-}
-
-func (c *BucketQuotaController) IsBucketFrozen(bucketID string) bool {
-	v, _ := poolLookup(c.pool(), bucketID, (*aimdEntry).isFrozen)
-	return v
-}
-func (c *BucketQuotaController) IsBucketDegradedQuota(bucketID string) bool {
-	v, _ := poolLookup(c.pool(), bucketID, func(st *aimdEntry, now time.Time) bool {
-		return st.isFrozen(now) || (!st.expired && st.quotaKnown && st.quotaPct <= DefaultSoftQuotaFloorPct)
-	})
-	return v
-}
-func (c *BucketQuotaController) IsVerifierReserveActive(bucketID string) bool {
-	v, _ := poolLookup(c.pool(), bucketID, (*aimdEntry).isVerifierReserveActive)
-	return v
-}
-func (c *BucketQuotaController) TryAcquireForRole(bucketID, role string) bool {
-	return c.TryAcquireForQuotaClass(bucketID, "", role)
-}
-func (c *BucketQuotaController) TryAcquireForQuotaClass(bucketID, quotaClass, role string) bool {
-	return c.pool().tryAcquireKey(bucketID, true, defaultBucketMeta, func(st *aimdEntry, now time.Time) bool {
-		return !UsesVerifierReserve(quotaClass, role) && st.isVerifierReserveActive(now)
-	})
-}
-func (c *BucketQuotaController) ReleaseBucket(bucketID string, was429 bool) {
-	c.pool().releaseKey(bucketID, was429, true, true, defaultBucketMeta)
-}
-func (c *BucketQuotaController) RecordBucket429(bucketID string) int {
-	return c.pool().record429Key(bucketID, true, true, defaultBucketMeta)
-}
-func (c *BucketQuotaController) Recent429Count(bucketID string) int {
-	v, _ := poolLookup(c.pool(), bucketID, (*aimdEntry).prune429s)
-	return v
-}
-func (c *BucketQuotaController) MarkDeferredBucket(bucketID string) {
-	c.pool().setDeferred(bucketID, true, true, defaultBucketMeta)
-}
-func (c *BucketQuotaController) ClearDeferredBucket(bucketID string) {
-	c.pool().setDeferred(bucketID, false, false, nil)
-}
-
-func (c *BucketQuotaController) isFamilyUnavailable(family string, verifier bool) bool {
-	fam := strings.ToLower(strings.TrimSpace(family))
-	if c == nil || fam == "" {
-		return false
-	}
-	found, avail := false, false
-	c.withLock(func(now time.Time) {
-		for _, st := range c.entries {
-			if st.liveInCatalog && strings.EqualFold(st.meta.Family, fam) {
-				found = true
-				if !st.isFrozen(now) && (verifier || !st.isVerifierReserveActive(now)) {
-					avail = true
-					return
-				}
-			}
-		}
-	})
-	return found && !avail
-}
-
-func (c *BucketQuotaController) IsFamilyFrozenForRole(family, role string) bool {
-	return c.IsFamilyUnavailableForQuotaClass(family, "", role)
-}
-func (c *BucketQuotaController) IsFamilyUnavailableForQuotaClass(family, quotaClass, role string) bool {
-	return c.isFamilyUnavailable(family, UsesVerifierReserve(quotaClass, role))
-}
-func (c *BucketQuotaController) IsFamilyExhausted(family string) bool {
-	return c.isFamilyUnavailable(family, true)
-}
-func (c *BucketQuotaController) ResetAt(bucketID string) time.Time {
-	v, _ := poolLookup(c.pool(), bucketID, func(st *aimdEntry, now time.Time) time.Time { st.checkExpiry(now); return st.resetAt })
-	return v
-}
-func (c *BucketQuotaController) ModelsSnapshot() []lsclient.ModelInfo {
-	if c == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.models)
-}
-
 // --- Unified Multi-Bucket Cascade Resolver (Op A/B/C/D + 3P Fallback) ---
 
 type CascadeRequest struct {
@@ -3119,3 +2592,67 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 	}
 	return out
 }
+
+func normalizeQuotaFamily(family string) string { return resources.NormalizeFamily(family) }
+func (c *FamilyQuotaController) admission() *resources.FamilyAdmission {
+	if c == nil {
+		return nil
+	}
+	return c.FamilyAdmission
+}
+func (c *BucketQuotaController) admission() *resources.BucketAdmission {
+	if c == nil {
+		return nil
+	}
+	return c.BucketAdmission
+}
+func (c *FamilyQuotaController) TryAcquire(family string) bool {
+	return c.admission().TryAcquire(family)
+}
+func (c *FamilyQuotaController) Release(family string, was429 bool) {
+	c.admission().Release(family, was429)
+}
+func (c *FamilyQuotaController) Record429(family string)     { c.admission().Record429(family) }
+func (c *FamilyQuotaController) Window(family string) int    { return c.admission().Window(family) }
+func (c *FamilyQuotaController) InFlight(family string) int  { return c.admission().InFlight(family) }
+func (c *FamilyQuotaController) IsFrozen(family string) bool { return c.admission().IsFrozen(family) }
+func (c *FamilyQuotaController) MarkDeferred(family string)  { c.admission().MarkDeferred(family) }
+func (c *FamilyQuotaController) ClearDeferred(family string) { c.admission().ClearDeferred(family) }
+func (c *FamilyQuotaController) HasWaiters() bool            { return c.admission().HasWaiters() }
+func (c *BucketQuotaController) Status(id string) (BucketStatus, bool) {
+	return c.admission().Status(id)
+}
+func (c *BucketQuotaController) AllStatuses() map[string]BucketStatus {
+	return c.admission().AllStatuses()
+}
+func (c *BucketQuotaController) IsBucketFrozen(id string) bool {
+	return c.admission().IsBucketFrozen(id)
+}
+func (c *BucketQuotaController) IsBucketDegradedQuota(id string) bool {
+	return c.admission().IsBucketDegradedQuota(id)
+}
+func (c *BucketQuotaController) IsVerifierReserveActive(id string) bool {
+	return c.admission().IsVerifierReserveActive(id)
+}
+func (c *BucketQuotaController) ReleaseBucket(id string, was429 bool) {
+	c.admission().ReleaseBucket(id, was429)
+}
+func (c *BucketQuotaController) RecordBucket429(id string) int {
+	return c.admission().RecordBucket429(id)
+}
+func (c *BucketQuotaController) Recent429Count(id string) int {
+	return c.admission().Recent429Count(id)
+}
+func (c *BucketQuotaController) MarkDeferredBucket(id string)  { c.admission().MarkDeferredBucket(id) }
+func (c *BucketQuotaController) ClearDeferredBucket(id string) { c.admission().ClearDeferredBucket(id) }
+func (c *BucketQuotaController) IsFamilyExhausted(family string) bool {
+	return c.admission().IsFamilyExhausted(family)
+}
+func (c *BucketQuotaController) ResetAt(id string) time.Time { return c.admission().ResetAt(id) }
+func (c *BucketQuotaController) ModelsSnapshot() []lsclient.ModelInfo {
+	return c.admission().ModelsSnapshot()
+}
+func (c *BucketQuotaController) AdvertisedBucketQuotas() (map[string]int, map[string]int) {
+	return c.admission().AdvertisedBucketQuotas()
+}
+func (c *BucketQuotaController) HasWaiters() bool { return c.admission().HasWaiters() }

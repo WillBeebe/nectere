@@ -564,22 +564,19 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 
 	// 2. Corrupting the excluded sealed V3 accord's exported tally MUST fail AllVerified even when excluded from AccordGateIDs.
 	v3Mgr := mgr.V3Accords()
-	entry, err := v3Mgr.getEntry(sid, "g_second")
-	if err != nil {
-		t.Fatalf("getEntry(g_second): %v", err)
-	}
-	entry.mu.Lock()
-	origBundle := entry.singleBundle
-	if origBundle == nil || origBundle.Tally == nil {
-		entry.mu.Unlock()
-		t.Fatalf("expected non-nil tallied singleBundle for g_second")
+	origBundle, err := v3Mgr.ExportBundle(sid, "g_second")
+	if err != nil || origBundle.Tally == nil {
+		t.Fatalf("ExportBundle(g_second): %v", err)
 	}
 	tamperedTally := *origBundle.Tally
 	tamperedTally.WinningOptionID = "opt_tampered"
-	tamperedBundle := *origBundle
+	tamperedBundle := origBundle
 	tamperedBundle.Tally = &tamperedTally
-	entry.singleBundle = &tamperedBundle
-	entry.mu.Unlock()
+	restoreBundle, err := v3Mgr.ReplaceSingleBundleForTesting(sid, "g_second", &tamperedBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restoreBundle)
 
 	tamperedSealedRes, err := mgr.ExportSwarmProofsWithV3(V3ExportProofsRequest{
 		ExportProofsRequest: ExportProofsRequest{
@@ -598,9 +595,7 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 		t.Fatalf("expected AllVerified=false when excluded TwoPhaseSealedAccord bundle is tampered")
 	}
 
-	entry.mu.Lock()
-	entry.singleBundle = origBundle
-	entry.mu.Unlock()
+	restoreBundle()
 
 	// 3. Invalid excluded threshold V3 accord MUST also fail AllVerified even when excluded from AccordGateIDs.
 	live, err := mgr.getLive(sid)
@@ -617,17 +612,7 @@ func TestPerf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accor
 		Phase:      nex.AccordPhaseDecided,
 	}
 	live.mu.Unlock()
-	v3Mgr.mu.Lock()
-	v3Mgr.accords[v3AccordKey(sid, "g_tamper_thresh")] = &v3AccordEntry{
-		swarmID:          sid,
-		gateID:           "g_tamper_thresh",
-		accordID:         "acc-tamper-thresh",
-		privacy:          BallotPrivacyThresholdPaillier,
-		thresholdEnabled: true,
-		threshold:        2,
-		thresholdBundle:  &nex.TwoPhaseThresholdAccordBundle{},
-	}
-	v3Mgr.mu.Unlock()
+	v3Mgr.InstallThresholdBundleForTesting(sid, "g_tamper_thresh", "acc-tamper-thresh", 2, nex.TwoPhaseThresholdAccordBundle{})
 
 	tamperedThreshRes, err := mgr.ExportSwarmProofsWithV3(V3ExportProofsRequest{
 		ExportProofsRequest: ExportProofsRequest{

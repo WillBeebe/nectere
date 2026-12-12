@@ -141,6 +141,10 @@ func TestComlinkUI_FederationPeersMCPEndpoint(t *testing.T) {
 
 func TestComlinkUI_JSRuntimeBehavior(t *testing.T) {
 	prelude := jsDOMShim + `
+// The boot module owns recurring UI timers; this harness drives refreshes.
+globalThis.setTimeout = () => 1; globalThis.clearTimeout = () => {};
+globalThis.setInterval = () => 1; globalThis.clearInterval = () => {};
+globalThis.BroadcastChannel = undefined;
 const domIds = {};
 for (const [id, cls] of [
   ['freshness-btn', 'freshness-btn'], ['freshness-dot', 'status-dot muted'], ['freshness-label', 'freshness-label tnum'],
@@ -161,6 +165,12 @@ globalThis.sidecar = { auth: { requestCredentialRefresh: () => { credRefreshCall
 window.__nectere.swarm = { bindEvents: () => {}, refresh: () => Promise.resolve(), refreshUsage: () => {}, refreshPeers: () => {}, renderSwitcherList: () => {}, renderMembers: () => {}, updateTabTitle: () => {}, reflow: () => {}, closeInspector: () => false, closeDetails: () => {} };
 `
 	body := `
+runPromise((async () => {
+// Let bootstrap requests finish before replacing the API and asserting cases.
+await new Promise((resolve) => {
+  if (typeof setImmediate === 'function') setImmediate(resolve);
+  else imports.gi.GLib.idle_add(imports.gi.GLib.PRIORITY_DEFAULT_IDLE, () => { resolve(); return false; });
+});
 const N = window.__nectere; N.state.lastSyncAt = Date.now(); N.state.streamMode = 'sse';
 let nextFetchHandler = null; N.api.fetch = (path, opts) => nextFetchHandler(path, opts);
 const mkAlpha = () => ({ peer_number: 'mother00alpha00011112222', peer_short_id: 'mother00alpha000', profile_name: 'gpu-farm-west', online: true, state: 'online', hello_verified: true, free_slots: 12, max_local_workers: 16, rtt_ms: 14 });
@@ -169,18 +179,18 @@ const assertHidden = (why, ...ids) => ids.forEach((id) => assert(domIds[id].clas
 const assertShown = (why, ...ids) => ids.forEach((id) => assert(!domIds[id].classList.contains('hidden'), why + ' shows ' + id));
 
 nextFetchHandler = (path) => path === '/api/mcp/call' ? Promise.reject(Object.assign(new Error('MCP unavailable'), { status: 503 })) : Promise.resolve({ ls_connected: true, model_count: 2, active_swarms: 0, active_runs: 0 });
-runPromise(N.refreshFederationPeers(true));
+await N.refreshFederationPeers(true);
 assertHidden('standalone 503', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner', 'btn-popover-refresh-creds');
 
 nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: false, count: 0, eligible_count: 0, peers: [] } });
-runPromise(N.refreshFederationPeers(true));
+await N.refreshFederationPeers(true);
 assertHidden('unconfigured', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
 
 let lastMcpBody = null;
 nextFetchHandler = (path, opts) => path === '/api/mcp/call'
   ? (lastMcpBody = JSON.parse(opts.body), mkMesh([{ ...mkAlpha(), role_hint: 'verifier_farm', supports_git_ref_remote: true, dual_lane_active: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'worker-east', online: true, state: 'online', hello_verified: true, role_hint: 'worker', free_slots: 6, max_local_workers: 8, rtt_ms: 28 }], true, 2))
   : Promise.resolve({});
-runPromise(N.refreshFederationPeers(true));
+await N.refreshFederationPeers(true);
 assert(lastMcpBody?.name === 'nex_federation_peers' && lastMcpBody?.arguments?.include_offline === true, 'queried nex_federation_peers');
 assertShown('healthy', 'freshness-mesh-badge', 'freshness-mesh-section');
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 2/2' && domIds['freshness-mesh-badge'].classList.contains('is-ok'), 'healthy badge');
@@ -189,16 +199,17 @@ for (const s of ['gpu-farm-west', 'mother00alpha000', '12/16 slots', '14ms RTT']
 assertHidden('healthy', 'btn-popover-refresh-creds', 'connection-banner');
 
 nextFetchHandler = () => mkMesh([{ ...mkAlpha(), supports_git_ref_remote: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'laptop-edge', online: false, state: 'reconnecting', hello_verified: false, ineligible_reason: 'gcert_expired', free_slots: 0, max_local_workers: 8, rtt_ms: 85 }], true, 1);
-runPromise(N.refreshFederationPeers(true));
+await N.refreshFederationPeers(true);
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-err'), 'degraded badge');
 assertShown('degraded', 'btn-popover-refresh-creds', 'connection-banner', 'btn-refresh-creds');
 domIds['btn-popover-refresh-creds'].dispatchClick(); domIds['btn-refresh-creds'].dispatchClick();
 assert(credRefreshCalls === 2, '2 refresh calls');
 
 nextFetchHandler = () => mkMesh([mkAlpha(), { peer_number: 'mother00gamma00011112222', peer_short_id: 'mother00gamma000', profile_name: 'desk-linux', online: false, state: 'offline', ineligible_reason: 'no_circuit', free_slots: 0, max_local_workers: 8 }], false, 1);
-runPromise(N.refreshFederationPeers(true));
+await N.refreshFederationPeers(true);
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-warn') && domIds['connection-banner'].classList.contains('warn'), 'offline warn');
 assertShown('offline', 'connection-banner', 'btn-popover-refresh-creds', 'btn-refresh-creds');
+})());
 `
 	runJSHarness(t, "comlink_ui_runtime_test",
 		[]string{"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "js:" + swarmDagStubs, "assets/js/07_boot.js"},

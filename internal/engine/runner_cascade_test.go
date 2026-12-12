@@ -17,28 +17,30 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
+func testModelEnum(code string) string { return "MODEL_PLACEHOLDER_" + code }
+
 func fullRunnerTestCatalog(threePPct float64, threePDisabled bool) []lsclient.ModelInfo {
 	future := time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339)
 	mk := func(enum, label, bucket string, pct float64, disabled bool) lsclient.ModelInfo {
 		return lsclient.ModelInfo{ModelEnum: enum, Label: label, BucketID: bucket, QuotaKnown: true, QuotaPct: pct, Disabled: disabled, ResetTime: future}
 	}
 	return []lsclient.ModelInfo{
-		mk("MODEL_GEMINI_FLASH_LITE", "Gemini 3.5 Flash Lite", "gemini-2.5-flash-lite", 95, false),
-		mk("MODEL_GEMINI_FLASH_NEXT", "Gemini Flash Next", "gemini-flash-next", 95, false),
-		mk("MODEL_GEMINI_4_HYDROGEN_LOW", "Gemini 4 Hydrogen (Low)", "gemini-2.5-flash", 85, false),
-		mk("MODEL_GEMINI_4_HYDROGEN_MEDIUM", "Gemini 4 Hydrogen (Medium)", "gemini-2.5-flash", 85, false),
-		mk("MODEL_GEMINI_4_HYDROGEN_HIGH", "Gemini 4 Hydrogen (High)", "gemini-2.5-flash", 85, false),
-		mk("MODEL_GEMINI_4_HYDROGEN_XHIGH", "Gemini 4 Hydrogen (XHigh)", "gemini-2.5-flash", 85, false),
-		mk("MODEL_GEMINI_PRO_NEXT", "Gemini Pro Next", "gemini-next-v2", 60, false),
-		mk("MODEL_GEMINI_PRO_ORCHESTRATOR", "Gemini Pro Orchestrator", "gemini-next-v2", 60, false),
-		mk("MODEL_GEMINI_4_NEON_XHIGH", "Gemini 4 Neon (XHigh)", "gemini-google-teamfood-wtu-v2", 70, false),
-		mk("MODEL_GEMINI_4_NEON_HIGH", "Gemini 4 Neon (High)", "gemini-google-teamfood-wtu-v2", 70, false),
-		mk("MODEL_GEMINI_4_NEON_MEDIUM", "Gemini 4 Neon (Medium)", "gemini-google-teamfood-wtu-v2", 70, false),
-		mk("MODEL_GEMINI_4_NEON_LOW", "Gemini 4 Neon (Low)", "gemini-google-teamfood-wtu-v2", 70, false),
-		mk("MODEL_CLAUDE_OPUS_5_5_HIGH", "Claude Opus 5.5 (High)", "3p-wtu-daily", threePPct, threePDisabled),
-		mk("MODEL_CLAUDE_OPUS_5_5_MEDIUM", "Claude Opus 5.5 (Medium)", "3p-wtu-daily", threePPct, threePDisabled),
-		mk("MODEL_CLAUDE_OPUS_5_5_LOW", "Claude Opus 5.5 (Low)", "3p-wtu-daily", threePPct, threePDisabled),
-		mk("MODEL_CLAUDE_FABLE_5_2_HIGH", "Claude Fable 5.2 (High)", "3p-wtu-daily", threePPct, threePDisabled),
+		mk(testModelEnum("M198"), "Gemini 3.5 Flash Lite", "gemini-2.5-flash-lite", 95, false),
+		mk(testModelEnum("M381"), "Gemini Flash Next", "gemini-flash-next", 95, false),
+		mk(testModelEnum("M724"), "Gemini 4 Hydrogen (Low)", "gemini-2.5-flash", 85, false),
+		mk(testModelEnum("M484"), "Gemini 4 Hydrogen (Medium)", "gemini-2.5-flash", 85, false),
+		mk(testModelEnum("M483"), "Gemini 4 Hydrogen (High)", "gemini-2.5-flash", 85, false),
+		mk(testModelEnum("M674"), "Gemini 4 Hydrogen (XHigh)", "gemini-2.5-flash", 85, false),
+		mk(testModelEnum("M260"), "Gemini Pro Next", "gemini-next-v2", 60, false),
+		mk(testModelEnum("M415"), "Gemini Pro Orchestrator", "gemini-next-v2", 60, false),
+		mk(testModelEnum("M684"), "Gemini 4 Neon (XHigh)", "gemini-google-teamfood-wtu-v2", 70, false),
+		mk(testModelEnum("M685"), "Gemini 4 Neon (High)", "gemini-google-teamfood-wtu-v2", 70, false),
+		mk(testModelEnum("M686"), "Gemini 4 Neon (Medium)", "gemini-google-teamfood-wtu-v2", 70, false),
+		mk(testModelEnum("M687"), "Gemini 4 Neon (Low)", "gemini-google-teamfood-wtu-v2", 70, false),
+		mk(testModelEnum("M370"), "Claude Opus 5.5 (High)", "3p-wtu-daily", threePPct, threePDisabled),
+		mk(testModelEnum("M367"), "Claude Opus 5.5 (Medium)", "3p-wtu-daily", threePPct, threePDisabled),
+		mk(testModelEnum("M369"), "Claude Opus 5.5 (Low)", "3p-wtu-daily", threePPct, threePDisabled),
+		mk(testModelEnum("M502"), "Claude Fable 5.2 (High)", "3p-wtu-daily", threePPct, threePDisabled),
 	}
 }
 
@@ -70,10 +72,10 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 	ctx := context.Background()
 
 	for _, tc := range []struct{ req, role, want string }{
-		{"auto:trivial", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"}, {"auto:standard", swarm.RoleWorker, "MODEL_GEMINI_FLASH_NEXT"},
-		{"auto:complex", swarm.RoleWorker, "MODEL_GEMINI_FLASH_NEXT"}, {"auto:critical", swarm.RoleWorker, "MODEL_GEMINI_PRO_NEXT"},
-		{"auto", swarm.RoleWorker, "MODEL_GEMINI_PRO_NEXT"}, {"auto", swarm.RoleVerifier, "MODEL_CLAUDE_OPUS_5_5_HIGH"},
-		{"flash-lite", swarm.RoleWorker, "MODEL_GEMINI_FLASH_LITE"},
+		{"auto:trivial", swarm.RoleWorker, testModelEnum("M198")}, {"auto:standard", swarm.RoleWorker, testModelEnum("M381")},
+		{"auto:complex", swarm.RoleWorker, testModelEnum("M381")}, {"auto:critical", swarm.RoleWorker, testModelEnum("M260")},
+		{"auto", swarm.RoleWorker, testModelEnum("M260")}, {"auto", swarm.RoleVerifier, testModelEnum("M370")},
+		{"flash-lite", swarm.RoleWorker, testModelEnum("M198")},
 	} {
 		res, _, err := mgr.resolveModelWithCascade(ctx, tc.req, tc.role, 0, "", "")
 		engReq(t, err == nil && res.Enum == tc.want, "resolve(%q,%q)=%+v err=%v want %s", tc.req, tc.role, res, err, tc.want)
@@ -84,7 +86,7 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 	ls.mu.Unlock()
 	for _, req := range []string{"auto:trivial", "flash-lite"} {
 		res, note, err := mgr.resolveModelWithCascade(ctx, req, swarm.RoleWorker, 0, "", "")
-		engReq(t, err == nil && res.Enum == "MODEL_GEMINI_FLASH_NEXT" && note != "", "exhausted lite(%q)=%+v note=%q err=%v", req, res, note, err)
+		engReq(t, err == nil && res.Enum == testModelEnum("M381") && note != "", "exhausted lite(%q)=%+v note=%q err=%v", req, res, note, err)
 	}
 }
 
@@ -105,16 +107,16 @@ nodes:
     prompt: "Verify deliverables"
 `, nil)
 	engReq(t, final.Status == RunStatusCompleted, "status=%s err=%s", final.Status, final.Error)
-	engReq(t, final.Pipeline.Coordinator.Model != "MODEL_CLAUDE_OPUS_5_5_HIGH" && final.Pipeline.Coordinator.Model != "Claude Opus 5.5 (High)", "coord=%q", final.Pipeline.Coordinator.Model)
+	engReq(t, final.Pipeline.Coordinator.Model != testModelEnum("M370") && final.Pipeline.Coordinator.Model != "Claude Opus 5.5 (High)", "coord=%q", final.Pipeline.Coordinator.Model)
 	n := final.Nodes["rev_node"]
-	engReq(t, n.ModelEnum != "" && n.ModelEnum != "MODEL_CLAUDE_OPUS_5_5_HIGH" && strings.Contains(strings.ToLower(n.ModelLabel), "gemini") && strings.Contains(strings.ToLower(n.ModelWarning), "3p"), "n=%+v", n)
+	engReq(t, n.ModelEnum != "" && n.ModelEnum != testModelEnum("M370") && strings.Contains(strings.ToLower(n.ModelLabel), "gemini") && strings.Contains(strings.ToLower(n.ModelWarning), "3p"), "n=%+v", n)
 
 	plan := &schema.ValidatedPlan{Pipeline: final.Pipeline}
 	plan.Pipeline.Coordinator.Model = "Claude Opus 5.5 (High)"
 	verdict, err := mgr.judgeFallbackGoalGate(context.Background(), final.RunID, plan, plan.Pipeline.Nodes[0], n.ConversationID, nil, "goal", "acc", "out", "reason", 2, nil)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	engReq(t, err == nil && verdict.Verdict == "ACCEPT" && len(ls.sentMessages) > 0 && ls.sentMessages[len(ls.sentMessages)-1].PlanModel != "MODEL_CLAUDE_OPUS_5_5_HIGH", "verdict=%+v err=%v", verdict, err)
+	engReq(t, err == nil && verdict.Verdict == "ACCEPT" && len(ls.sentMessages) > 0 && ls.sentMessages[len(ls.sentMessages)-1].PlanModel != testModelEnum("M370"), "verdict=%+v err=%v", verdict, err)
 }
 
 func TestRunnerCascade_RetryVerticalEscalationSkipsFrozenRung(t *testing.T) {
@@ -125,20 +127,20 @@ func TestRunnerCascade_RetryVerticalEscalationSkipsFrozenRung(t *testing.T) {
 	final := runTestYAML(t, mgr, "version: 1\nname: retry-vertical-skip-frozen\ncoordinator:\n  enabled: false\nnodes:\n  - id: step1\n    agent: nexum-worker\n    model: flash-lite\n    max_retries: 1\n    skip_goal_gate: true\n    prompt: \"Retry escalation test\"\n", nil)
 
 	n := final.Nodes["step1"]
-	engReq(t, final.Status == RunStatusCompleted && n.Attempts == 2 && n.ModelEnum == "MODEL_GEMINI_4_NEON_LOW" && n.ModelWarning != "", "status=%s n=%+v", final.Status, n)
+	engReq(t, final.Status == RunStatusCompleted && n.Attempts == 2 && n.ModelEnum == testModelEnum("M687") && n.ModelWarning != "", "status=%s n=%+v", final.Status, n)
 	var sawEsc bool
 	for _, ev := range final.Events {
 		sawEsc = sawEsc || (ev.NodeID == "step1" && ev.Kind == "model_escalated")
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	engReq(t, sawEsc && len(ls.sentMessages) == 2 && ls.sentMessages[0].PlanModel == "MODEL_GEMINI_FLASH_LITE" && ls.sentMessages[1].PlanModel == "MODEL_GEMINI_4_NEON_LOW", "sawEsc=%v msgs=%+v", sawEsc, ls.sentMessages)
+	engReq(t, sawEsc && len(ls.sentMessages) == 2 && ls.sentMessages[0].PlanModel == testModelEnum("M198") && ls.sentMessages[1].PlanModel == testModelEnum("M687"), "sawEsc=%v msgs=%+v", sawEsc, ls.sentMessages)
 }
 
 func TestRunnerCascade_NonExhaustedExplicitPinUnchanged(t *testing.T) {
 	t.Setenv(swarm.EnvCongestionPickerPath, filepath.Join(t.TempDir(), "missing-picker.json"))
 	mgr, _ := newTestEngineMgr(t, newMockLS(fullRunnerTestCatalog(60, false)...), false)
-	for req, want := range map[string]string{"Claude Opus 5.5 (High)": "MODEL_CLAUDE_OPUS_5_5_HIGH", "Gemini 4 Neon (XHigh)": "MODEL_GEMINI_4_NEON_XHIGH"} {
+	for req, want := range map[string]string{"Claude Opus 5.5 (High)": testModelEnum("M370"), "Gemini 4 Neon (XHigh)": testModelEnum("M684")} {
 		res, note, err := mgr.resolveModelWithCascade(context.Background(), req, swarm.RoleWorker, 0, "", "")
 		engReq(t, err == nil && res.Enum == want && note == "", "%q => %+v note=%q err=%v", req, res, note, err)
 	}
@@ -149,8 +151,8 @@ func TestRunnerCascade_OfflineGetModelsErrorFallsBackToResolveModel(t *testing.T
 	ls.modelsErr = errors.New("language server offline")
 	mgr, _ := newTestEngineMgr(t, ls, false)
 	for i, tc := range []struct{ req, wantEnum, wantQuery string }{
-		{"Gemini 4 Neon (XHigh)", "MODEL_GEMINI_4_NEON_XHIGH", "Gemini 4 Neon (XHigh)"},
-		{"", "MODEL_GEMINI_FLASH_NEXT", "flash-next"},
+		{"Gemini 4 Neon (XHigh)", testModelEnum("M684"), "Gemini 4 Neon (XHigh)"},
+		{"", testModelEnum("M381"), "flash-next"},
 	} {
 		res, note, err := mgr.resolveModelWithCascade(context.Background(), tc.req, swarm.RoleWorker, 0, "", "")
 		ls.mu.Lock()
@@ -177,25 +179,25 @@ func TestRunnerCascade_SwarmManagerNilCongestionDegradedSkipped(t *testing.T) {
 	t.Setenv(swarm.EnvCongestionPickerPath, pickerPath)
 	mgr, err := NewManager(newMockLS(fullRunnerTestCatalog(60, false)...), dir)
 	engReq(t, err == nil, "NewManager: %v", err)
-	res, _, err := mgr.resolveModelWithCascade(context.Background(), "hydrogen-medium", swarm.RoleWorker, 1, "MODEL_GEMINI_4_HYDROGEN_MEDIUM", "Gemini 4 Hydrogen (Medium)")
-	engReq(t, err == nil && res.Enum == "MODEL_GEMINI_4_NEON_HIGH", "got %+v err=%v", res, err)
+	res, _, err := mgr.resolveModelWithCascade(context.Background(), "hydrogen-medium", swarm.RoleWorker, 1, testModelEnum("M484"), "Gemini 4 Hydrogen (Medium)")
+	engReq(t, err == nil && res.Enum == testModelEnum("M685"), "got %+v err=%v", res, err)
 }
 
 func TestRunnerCascade_FlashTrustPeerSpread_ProOrchestratorOffload_And_ElectronAutoPromo(t *testing.T) {
 	t.Setenv(swarm.EnvCongestionPickerPath, filepath.Join(t.TempDir(), "missing-picker.json"))
 	future := time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339)
-	catElec := append(fullRunnerTestCatalog(60, false), lsclient.ModelInfo{ModelEnum: "MODEL_PLACEHOLDER_E400", Label: "Gemini Electron Flash Lite", BucketID: "gemini-4-electron-lite", QuotaKnown: true, QuotaPct: 98, ResetTime: future})
+	catElec := append(fullRunnerTestCatalog(60, false), lsclient.ModelInfo{ModelEnum: testModelEnum("E400"), Label: "Gemini Electron Flash Lite", BucketID: "gemini-4-electron-lite", QuotaKnown: true, QuotaPct: 98, ResetTime: future})
 	mgrElec, _ := newTestEngineMgr(t, newMockLS(catElec...), false)
 	for _, req := range []string{"auto:trivial", "flash-lite"} {
 		res, _, err := mgrElec.resolveModelWithCascade(context.Background(), req, swarm.RoleWorker, 0, "", "")
-		engReq(t, err == nil && res.Enum == "MODEL_PLACEHOLDER_E400", "req=%q got %+v err=%v", req, res, err)
+		engReq(t, err == nil && res.Enum == testModelEnum("E400"), "req=%q got %+v err=%v", req, res, err)
 	}
 
 	mgrOrch, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{"gemini-next-v2": 8.0})...), false)
 	resCrit, noteCrit, err := mgrOrch.resolveModelWithCascade(context.Background(), "auto:critical", swarm.RoleWorker, 0, "", "")
-	engReq(t, err == nil && (resCrit.Enum == "MODEL_GEMINI_4_HYDROGEN_XHIGH" || resCrit.Enum == "MODEL_GEMINI_FLASH_NEXT"), "crit=%+v note=%q err=%v", resCrit, noteCrit, err)
+	engReq(t, err == nil && (resCrit.Enum == testModelEnum("M674") || resCrit.Enum == testModelEnum("M381")), "crit=%+v note=%q err=%v", resCrit, noteCrit, err)
 
 	mgrWTU, _ := newTestEngineMgr(t, newMockLS(setCatalogBucketPct(fullRunnerTestCatalog(60, false), map[string]float64{"gemini-google-teamfood-wtu-v2": 35.0, "gemini-2.5-flash": 55.0, "gemini-flash-next": 96.0})...), false)
 	resWTU, _, err := mgrWTU.resolveModelWithCascade(context.Background(), "auto", swarm.RoleWorker, 0, "", "")
-	engReq(t, err == nil && (resWTU.Enum == "MODEL_GEMINI_PRO_NEXT" || resWTU.Enum == "MODEL_GEMINI_FLASH_NEXT" || resWTU.Enum == "MODEL_GEMINI_4_HYDROGEN_XHIGH"), "wtu=%+v err=%v", resWTU, err)
+	engReq(t, err == nil && (resWTU.Enum == testModelEnum("M260") || resWTU.Enum == testModelEnum("M381") || resWTU.Enum == testModelEnum("M674")), "wtu=%+v err=%v", resWTU, err)
 }

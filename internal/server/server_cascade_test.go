@@ -12,6 +12,8 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
+func testModelEnum(code string) string { return "MODEL_PLACEHOLDER_" + code }
+
 func TestServer_HandleModelsEnrichedWithAndWithoutSwarms(t *testing.T) {
 	pickerPath := filepath.Join(t.TempDir(), "picker.json")
 	payload := fmt.Sprintf(`{"generated_at":%d,"pools":{"Gemini 4 Hydrogen (High)":{"name":"Gemini 4 Hydrogen (High)","enum_short":"M483","bucket":"healthy","reroll_mode":"healthy","recipe_used":"hydrogen-pool"},"Claude Opus 5.5 (High)":{"name":"Claude Opus 5.5 (High)","enum_short":"M370","bucket":"degraded","reroll_mode":"fast","is_3p":true,"recipe_used":"opus-pool"}}}`, time.Now().UTC().Unix())
@@ -20,8 +22,8 @@ func TestServer_HandleModelsEnrichedWithAndWithoutSwarms(t *testing.T) {
 
 	future := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
 	catalog := []lsclient.ModelInfo{
-		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: "MODEL_GEMINI_4_HYDROGEN_HIGH", QuotaKnown: true, QuotaPct: 82.5, ResetTime: future, IsDefault: true, AliasHints: []string{"hydrogen-high"}},
-		{Label: "Claude Opus 5.5 (High)", ModelEnum: "MODEL_CLAUDE_OPUS_5_5_HIGH", QuotaKnown: true, QuotaPct: 1.5, ResetTime: future, AliasHints: []string{"opus-high"}},
+		{Label: "Gemini 4 Hydrogen (High)", ModelEnum: testModelEnum("M483"), QuotaKnown: true, QuotaPct: 82.5, ResetTime: future, IsDefault: true, AliasHints: []string{"hydrogen-high"}},
+		{Label: "Claude Opus 5.5 (High)", ModelEnum: testModelEnum("M370"), QuotaKnown: true, QuotaPct: 1.5, ResetTime: future, AliasHints: []string{"opus-high"}},
 	}
 
 	assertEnrichedResponse := func(t *testing.T, h *serverTestHarness) {
@@ -38,14 +40,14 @@ func TestServer_HandleModelsEnrichedWithAndWithoutSwarms(t *testing.T) {
 			enum, _ := m["model_enum"].(string)
 			byEnum[enum] = m
 		}
-		hyd := byEnum["MODEL_GEMINI_4_HYDROGEN_HIGH"]
+		hyd := byEnum[testModelEnum("M483")]
 		if hyd == nil || hyd["label"] != "Gemini 4 Hydrogen (High)" || hyd["quota_pct"] != 82.5 || hyd["quota_known"] != true || hyd["is_default"] != true {
 			t.Fatalf("M483 fields mismatch: %+v", hyd)
 		}
 		if bid, _ := hyd["bucket_id"].(string); bid == "" || hyd["unit"] != "calls" || hyd["serving_pool"] != "hydrogen-pool" || hyd["congestion_bucket"] != "healthy" {
 			t.Fatalf("M483 enriched fields mismatch: %+v", hyd)
 		}
-		opus := byEnum["MODEL_CLAUDE_OPUS_5_5_HIGH"]
+		opus := byEnum[testModelEnum("M370")]
 		if opus == nil || opus["label"] != "Claude Opus 5.5 (High)" || opus["quota_pct"] != 1.5 || opus["quota_known"] != true {
 			t.Fatalf("M370 fields mismatch: %+v", opus)
 		}

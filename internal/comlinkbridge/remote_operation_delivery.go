@@ -1,0 +1,746 @@
+package comlinkbridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
+	"log"
+	"strings"
+	"time"
+)
+
+// remoteDelivery is the transport boundary: route snapshots and delivery commands
+// reveal neither mutable circuit maps nor a FederationBridge backpointer.
+type remoteDelivery interface {
+	memberRoute(string, *swarm.MemberRecord, bool) (operationRoute, error)
+	returnRoute(context.Context, string, bool) (operationRoute, *HostCapacity, *bool, error)
+	deliverOperation(context.Context, operationRoute, remoteOpMessage, []byte, map[string]any) error
+	recordDispatchAndReserve(RemoteDispatchRecord)
+	reserveRemoteSlot(string, string, time.Time)
+	resolvePeerCircuit(context.Context, string) (string, int, error)
+	sendV2RawOp(context.Context, string, remoteOpMessage, bool) error
+	ProbeRepoHeadsWithURIs(context.Context, string, string, []string) ([]string, error)
+	SendTransfer(context.Context, string, string, string, string, string, []byte) (string, string, error)
+}
+
+func (f *RemoteOperations) prepareTaskForwardCodeSync(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, error) {
+	if f == nil || task == nil || task.ReadOnly {
+		return nil, "", nil, nil, nil
+	}
+	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	if repoErr != nil {
+		return nil, "", nil, nil, repoErr
+	}
+	if len(repos) == 0 {
+		return nil, "", nil, nil, nil
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+
+	var specs []CodeSyncSpec
+	var shaMap map[string]string
+	for _, repo := range repos {
+		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
+		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+		probeCancel()
+		if probeErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
+		}
+		prepReq := PrepareCodeSyncRequest{
+			Mode:                     CodeSyncModeGitBundle,
+			RepoDir:                  repo.dir,
+			SwarmID:                  swarmID,
+			TaskName:                 task.Name,
+			Generation:               gen,
+			Direction:                CodeSyncDirectionIn,
+			PeerTips:                 peerTips,
+			MaxBundleBytes:           f.maxTransferBytes,
+			PeerSupportsGitRefRemote: peerSupportsGitRef,
+		}
+		switch {
+		case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
+			// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
+			// NEVER mutating parent HEAD or .git/index.
+			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+			prepReq.AutoCheckpoint = true
+		case f.autoCheckpointWorkspace:
+			// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
+			prepReq.ScopedPaths = []string{"."}
+			prepReq.AutoCheckpoint = true
+		default:
+			prepReq.AutoCheckpoint = false
+		}
+		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+		if prepErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+		}
+		if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+			continue
+		}
+		specCopy := prepared.Spec
+		if specCopy.RepoFingerprint == "" {
+			specCopy.RepoFingerprint = repo.fp
+		}
+		if len(prepared.BundleBytes) > 0 {
+			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
+			if sErr != nil {
+				return nil, "", nil, nil, fmt.Errorf("comlinkbridge: task_dispatch SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+			}
+			specCopy.TransferID = xferID
+			if totalSHA != "" {
+				if shaMap == nil {
+					shaMap = make(map[string]string, len(repos))
+				}
+				shaMap[xferID] = totalSHA
+			}
+		}
+		specs = append(specs, specCopy)
+	}
+	if len(specs) == 0 {
+		return nil, "", nil, nil, nil
+	}
+	primary := specs[0]
+	var primarySHA string
+	if primary.TransferID != "" && shaMap != nil {
+		primarySHA = shaMap[primary.TransferID]
+	}
+	return &primary, primarySHA, specs, shaMap, nil
+}
+
+// DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
+// and delivers task instructions via fail-closed SayFrame (chunking if >56000 B).
+func (f *RemoteOperations) DispatchRemoteTask(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string) error {
+	return f.DispatchRemoteTaskWithNotes(ctx, swarmID, mem, task, witnessNames, "")
+}
+
+// DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
+// hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
+// without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
+func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) error {
+	if f == nil || mem == nil || task == nil {
+		return nil
+	}
+	route, err := f.delivery.memberRoute(swarmID, mem, false)
+	if err != nil {
+		return err
+	}
+	peerNum, callID, canSendNow, protoVer, peerSupportsGitRef := route.peerNumber, route.callID, route.canSendNow, route.protoVersion, route.supportsGitRef
+	normMem := normalizeMember(mem.Name)
+
+	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+	costTier := task.CostTier
+	if costTier == "" {
+		costTier = mem.CostTier
+	}
+	permPolicy := mem.PermissionPolicy
+	if permPolicy == "" {
+		permPolicy = swarmPermPolicy
+	}
+
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	var codeSyncs []CodeSyncSpec
+	var codeSyncSHAs map[string]string
+	if canSendNow && protoVer == ComlinkProtoV2 && !task.ReadOnly {
+		var csErr error
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, csErr = f.prepareTaskForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+		if csErr != nil {
+			return csErr
+		}
+	}
+
+	now := time.Now().UTC()
+	rec := RemoteDispatchRecord{
+		SwarmID:      swarmID,
+		MemberName:   normMem,
+		TaskName:     task.Name,
+		Generation:   task.Generation,
+		PeerNumber:   peerNum,
+		DispatchedAt: now,
+	}
+	f.delivery.recordDispatchAndReserve(rec)
+
+	op := remoteOpMessage{
+		NectereOp:          OpTaskDispatch,
+		ProtoVersion:       protoVer,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		MemberName:         normMem,
+		TaskName:           task.Name,
+		TaskID:             task.TaskID,
+		Generation:         task.Generation,
+		Purpose:            task.Purpose,
+		AcceptanceCriteria: task.AcceptanceCriteria,
+		Outputs:            append([]string(nil), task.Outputs...),
+		DissentPolicy:      task.DissentPolicy,
+		Witnesses:          append([]string(nil), witnessNames...),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		ReadOnly:           task.ReadOnly,
+		ReworkNotes:        strings.TrimSpace(reworkNotes),
+		CodeSync:           codeSyncSpec,
+		CodeSyncSHA256:     codeSyncSHA,
+		CodeSyncs:          codeSyncs,
+		CodeSyncSHA256s:    codeSyncSHAs,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+
+	dissentPolicy := task.DissentPolicy
+	if dissentPolicy == "" {
+		dissentPolicy = "block"
+	}
+	if len(witnessNames) > 1 && dissentPolicy == "block" {
+		dissentPolicy = "block_fast"
+	}
+	agreeArgs := map[string]any{
+		"call":    callID,
+		"purpose": task.Purpose,
+		"outcome": task.AcceptanceCriteria,
+		"scope":   task.Scope,
+		"nonce":   fmt.Sprintf("nectere-%s-%s-g%d", swarmID, task.Name, task.Generation),
+		"terms": map[string]any{
+			"version":           nex.ProtocolVersionV2,
+			"task_id":           task.TaskID,
+			"generation":        task.Generation,
+			"dissent_policy":    dissentPolicy,
+			"success_artifacts": task.Outputs,
+			"failure_artifacts": task.FailureOutputs,
+		},
+	}
+
+	return f.delivery.deliverOperation(ctx, route, op, payload, agreeArgs)
+}
+
+func (f *RemoteOperations) prepareReviewForwardCodeSync(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, error) {
+	if f == nil || task == nil {
+		return nil, "", nil, nil, nil
+	}
+	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	if repoErr != nil || len(repos) == 0 {
+		return nil, "", nil, nil, repoErr
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	outRef, _ := BuildDisjointRefName(swarmID, task.Name, gen, CodeSyncDirectionOut)
+
+	var specs []CodeSyncSpec
+	var shaMap map[string]string
+	for _, repo := range repos {
+		prepReq := PrepareCodeSyncRequest{
+			Mode:                     CodeSyncModeGitBundle,
+			RepoDir:                  repo.dir,
+			SwarmID:                  swarmID,
+			TaskName:                 task.Name,
+			Generation:               gen,
+			Direction:                CodeSyncDirectionIn,
+			MaxBundleBytes:           f.maxTransferBytes,
+			PeerSupportsGitRefRemote: peerSupportsGitRef,
+		}
+		hasTarget := false
+		if outRef != "" {
+			if _, shaErr := resolveCommitSHA(ctx, repo.dir, outRef); shaErr == nil {
+				prepReq.TargetRev = outRef
+				hasTarget = true
+			}
+		}
+		// If swap_stalled_witness rolled task generation forward (g1 -> g2) without a new
+		// worker run, fall back to the newest prior landed worker out ref (g<gen-1>..g1).
+		for prevGen := gen - 1; !hasTarget && prevGen >= 1; prevGen-- {
+			if prevRef, rErr := BuildDisjointRefName(swarmID, task.Name, prevGen, CodeSyncDirectionOut); rErr == nil && prevRef != "" {
+				if _, shaErr := resolveCommitSHA(ctx, repo.dir, prevRef); shaErr == nil {
+					prepReq.TargetRev = prevRef
+					hasTarget = true
+				}
+			}
+		}
+		if !hasTarget && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
+			// Local-worker deliverable (no remote reverse code_sync ref): ephemerally snapshot
+			// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
+			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+			prepReq.AutoCheckpoint = true
+			hasTarget = true
+		}
+		if !hasTarget {
+			continue
+		}
+
+		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
+		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+		probeCancel()
+		if probeErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request repo_sync_probe failed for %s (%s): %w", repo.dir, repo.fp, probeErr)
+		}
+		prepReq.PeerTips = peerTips
+
+		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+		if prepErr != nil {
+			return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
+		}
+		if prepared == nil || prepared.Spec.Mode == "" || prepared.Spec.Mode == CodeSyncModeNone {
+			continue
+		}
+		specCopy := prepared.Spec
+		if specCopy.RepoFingerprint == "" {
+			specCopy.RepoFingerprint = repo.fp
+		}
+		if len(prepared.BundleBytes) > 0 {
+			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
+			if sErr != nil {
+				return nil, "", nil, nil, fmt.Errorf("comlinkbridge: review_request SendTransfer(git_bundle) failed for %s (%s): %w", repo.dir, repo.fp, sErr)
+			}
+			specCopy.TransferID = xferID
+			if totalSHA != "" {
+				if shaMap == nil {
+					shaMap = make(map[string]string, len(repos))
+				}
+				shaMap[xferID] = totalSHA
+			}
+		}
+		specs = append(specs, specCopy)
+	}
+	if len(specs) == 0 {
+		return nil, "", nil, nil, nil
+	}
+	primary := specs[0]
+	var primarySHA string
+	if primary.TransferID != "" && shaMap != nil {
+		primarySHA = shaMap[primary.TransferID]
+	}
+	return &primary, primarySHA, specs, shaMap, nil
+}
+
+// DispatchRemoteReview delivers a reported task digest and full artifact bytes to a
+// remote transport="comlink" verifier via SayFrame (zero 32,000 B truncation; automatically
+// switches to 40 KiB SHA-256 chunked transfer whenever the marshaled JSON frame exceeds 56,000 B).
+func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, artifactDigest string, artifactBytes []byte) error {
+	if f == nil || mem == nil || task == nil {
+		return nil
+	}
+	normMem := normalizeMember(mem.Name)
+	route, err := f.delivery.memberRoute(swarmID, mem, true)
+	if err != nil {
+		return err
+	}
+	peerNum, canSendNow, protoVer, peerSupportsGitRef := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef
+
+	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+	costTier := mem.CostTier
+	if costTier == "" {
+		costTier = task.CostTier
+	}
+	permPolicy := mem.PermissionPolicy
+	if permPolicy == "" {
+		permPolicy = swarmPermPolicy
+	}
+
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	var codeSyncs []CodeSyncSpec
+	var codeSyncSHAs map[string]string
+	if canSendNow && protoVer == ComlinkProtoV2 {
+		var csErr error
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, csErr = f.prepareReviewForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
+		if csErr != nil {
+			log.Printf("[comlinkbridge/federation] review_request code_sync skipped (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+		}
+	}
+
+	op := remoteOpMessage{
+		NectereOp:          OpReviewRequest,
+		ProtoVersion:       protoVer,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		MemberName:         normMem,
+		TaskName:           task.Name,
+		TaskID:             task.TaskID,
+		Generation:         task.Generation,
+		Purpose:            task.Purpose,
+		Assignee:           task.Assignee,
+		AcceptanceCriteria: task.AcceptanceCriteria,
+		ReportSummary:      task.ReportSummary,
+		ArtifactDigest:     artifactDigest,
+		ArtifactPreview:    string(artifactBytes),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		ReadOnly:           task.ReadOnly,
+		CodeSync:           codeSyncSpec,
+		CodeSyncSHA256:     codeSyncSHA,
+		CodeSyncs:          codeSyncs,
+		CodeSyncSHA256s:    codeSyncSHAs,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+
+	// Trigger 40 KiB chunking whenever the marshaled JSON frame exceeds 56,000 B.
+	if ShouldChunkFrame(payload) {
+		transferID, totalSHA, err := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindArtifact, artifactBytes)
+		if err != nil {
+			return err
+		}
+		op.ArtifactPreview = ""
+		op.ArtifactTransferID = transferID
+		op.ArtifactSHA256 = totalSHA
+		payload, err = json.Marshal(op)
+		if err != nil {
+			return err
+		}
+	}
+
+	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+}
+
+// SendWorkReport transmits an OpWorkReport frame back to peer (auto-chunking
+// Content via 40 KiB SendTransfer + ArtifactTransferID + ArtifactSHA256 whenever
+// ShouldChunkFrame(payload) is true) and delivers via sendFrameOrQueue.
+func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req WorkReportRequest) error {
+	if f == nil {
+		return errors.New("comlink federation bridge unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	route, capPtr, acceptsPtr, err := f.delivery.returnRoute(ctx, peer, req.Capacity == nil)
+	if err != nil {
+		return err
+	}
+	peerNum, protoVer := route.peerNumber, route.protoVersion
+	if req.Capacity != nil {
+		cp := cloneHostCapacity(*req.Capacity)
+		capPtr = &cp
+	}
+
+	var tokenUsage map[string]uint64
+	if len(req.TokenUsage) > 0 {
+		tokenUsage = make(map[string]uint64, len(req.TokenUsage))
+		for k, v := range req.TokenUsage {
+			tokenUsage[k] = v
+		}
+	}
+
+	normMem := normalizeMember(req.MemberName)
+	var codeSyncSpec *CodeSyncSpec
+	var codeSyncSHA string
+	if req.CodeSync != nil {
+		specCopy := req.CodeSync.Spec
+		if len(req.CodeSync.BundleBytes) > 0 {
+			if specCopy.Mode == "" {
+				specCopy.Mode = CodeSyncModeGitBundle
+			}
+			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, req.SwarmID, normMem, req.TaskName, ChunkKindGitBundle, req.CodeSync.BundleBytes)
+			if sErr != nil {
+				return sErr
+			}
+			specCopy.TransferID = xferID
+			codeSyncSHA = totalSHA
+		}
+		if specCopy.Mode != "" && specCopy.Mode != CodeSyncModeNone {
+			codeSyncSpec = &specCopy
+		}
+	}
+
+	op := remoteOpMessage{
+		NectereOp:      OpWorkReport,
+		ProtoVersion:   protoVer,
+		MsgID:          newMsgID(),
+		SwarmID:        req.SwarmID,
+		MemberName:     normMem,
+		TaskName:       req.TaskName,
+		Generation:     req.Generation,
+		Slot:           req.Slot,
+		Content:        req.Content,
+		Summary:        req.Summary,
+		Outcome:        req.Outcome,
+		Attestation:    req.Attestation,
+		TokenUsage:     tokenUsage,
+		Capacity:       capPtr,
+		AcceptsSelf:    acceptsPtr,
+		CodeSync:       codeSyncSpec,
+		CodeSyncSHA256: codeSyncSHA,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+
+	if ShouldChunkFrame(payload) {
+		if req.Content == "" {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d with empty content", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+		transferID, totalSHA, err := f.delivery.SendTransfer(ctx, peerNum, req.SwarmID, normMem, req.TaskName, ChunkKindArtifact, []byte(req.Content))
+		if err != nil {
+			return err
+		}
+		op.Content = ""
+		op.ArtifactTransferID = transferID
+		op.ArtifactSHA256 = totalSHA
+		payload, err = json.Marshal(op)
+		if err != nil {
+			return err
+		}
+		if ShouldChunkFrame(payload) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s metadata size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
+	}
+
+	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+}
+
+// SendWitnessReview transmits an OpWitnessReview frame back to peer via sendFrameOrQueue.
+func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, req WitnessReviewRequest) error {
+	if f == nil {
+		return errors.New("comlink federation bridge unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	route, _, _, err := f.delivery.returnRoute(ctx, peer, false)
+	if err != nil {
+		return err
+	}
+	protoVer := route.protoVersion
+
+	normMem := normalizeMember(req.MemberName)
+	op := remoteOpMessage{
+		NectereOp:    OpWitnessReview,
+		ProtoVersion: protoVer,
+		MsgID:        newMsgID(),
+		SwarmID:      req.SwarmID,
+		MemberName:   normMem,
+		TaskName:     req.TaskName,
+		Dissent:      req.Dissent,
+		Assessment:   req.Assessment,
+		Attestation:  req.Attestation,
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	if ShouldChunkFrame(payload) {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+		return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+	}
+
+	return f.delivery.deliverOperation(ctx, route, op, payload, nil)
+}
+
+// DispatchChildSwarmRaw implements swarm.FederationRawHookDispatcher (v2 only) and
+// records the outbound RemoteChildRecord before wire emission so inbound
+// blackboard_promote and child_rollup_return ownership checks stay fail-closed.
+func (f *RemoteOperations) DispatchChildSwarmRaw(ctx context.Context, peer, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage) error {
+	return f.DispatchChildSwarmWithSync(ctx, peer, swarmID, parentTaskName, childSwarmID, grantRaw, blackboardSeedRaw, nil)
+}
+
+// PruneChildSwarmRaw implements swarm.FederationRawHookDispatcher (v2 only).
+func (f *RemoteOperations) PruneChildSwarmRaw(ctx context.Context, peer, swarmID, childSwarmID, reason string) error {
+	return f.delivery.sendV2RawOp(ctx, peer, remoteOpMessage{
+		NectereOp:    OpChildSwarmPrune,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        newMsgID(),
+		SwarmID:      swarmID,
+		ChildSwarmID: childSwarmID,
+		Reason:       reason,
+	}, true)
+}
+
+// ReturnChildRollupRaw implements swarm.FederationRawHookDispatcher (v2 only),
+// streaming optional proofArchive via 40 KiB Kind="proof_archive" chunks.
+func (f *RemoteOperations) ReturnChildRollupRaw(ctx context.Context, peer, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte) error {
+	peerNum, protoVer, err := f.delivery.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+	if protoVer == ComlinkProtoV1 {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return ErrRemoteParentUnsupported
+	}
+	var xferID, xferSHA string
+	if len(proofArchive) > 0 {
+		xferID, xferSHA, err = f.delivery.SendTransfer(ctx, peerNum, swarmID, "", parentTaskName, ChunkKindProofArchive, proofArchive)
+		if err != nil {
+			return err
+		}
+	}
+	return f.delivery.sendV2RawOp(ctx, peerNum, remoteOpMessage{
+		NectereOp:              OpChildRollupReturn,
+		ProtoVersion:           ComlinkProtoV2,
+		MsgID:                  newMsgID(),
+		SwarmID:                swarmID,
+		ParentTaskName:         parentTaskName,
+		ChildSwarmID:           childSwarmID,
+		RollupRaw:              rollupRaw,
+		ProofArchiveTransferID: xferID,
+		ProofArchiveSHA256:     xferSHA,
+	}, true)
+}
+
+// PromoteBlackboardRaw implements swarm.FederationRawHookDispatcher (v2 only;
+// returns ErrRemoteParentUnsupported on v1 peers).
+func (f *RemoteOperations) PromoteBlackboardRaw(ctx context.Context, peer, swarmID string, entryRaw json.RawMessage) error {
+	return f.delivery.sendV2RawOp(ctx, peer, remoteOpMessage{
+		NectereOp:          OpBlackboardPromote,
+		ProtoVersion:       ComlinkProtoV2,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		BlackboardEntryRaw: entryRaw,
+	}, true)
+}
+
+// RequestAccordVoteRaw implements swarm.FederationRawHookDispatcher.
+func (f *RemoteOperations) RequestAccordVoteRaw(ctx context.Context, peer, swarmID, memberName, gateID string, payload json.RawMessage) error {
+	return f.delivery.sendV2RawOp(ctx, peer, remoteOpMessage{
+		NectereOp:    OpAccordVoteRequest,
+		ProtoVersion: ComlinkProtoV2,
+		MsgID:        newMsgID(),
+		SwarmID:      swarmID,
+		MemberName:   normalizeMember(memberName),
+		GateID:       gateID,
+		Payload:      payload,
+	}, false)
+}
+
+// DispatchChildSwarmWithSync streams optional git_bundle code-sync chunks and sends
+// child_swarm_dispatch (v2 only) to peer.
+func (f *RemoteOperations) DispatchChildSwarmWithSync(ctx context.Context, peer, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *PreparedCodeSync) error {
+	peerNum, protoVer, err := f.delivery.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+	if protoVer == ComlinkProtoV1 {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return ErrRemoteParentUnsupported
+	}
+	var specPtr *CodeSyncSpec
+	if codeSync != nil {
+		specCopy := codeSync.Spec
+		if len(codeSync.BundleBytes) > 0 {
+			xferID, _, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, "", parentTaskName, ChunkKindGitBundle, codeSync.BundleBytes)
+			if sErr != nil {
+				return sErr
+			}
+			specCopy.TransferID = xferID
+		}
+		specPtr = &specCopy
+	}
+	created, err := f.recordOutboundChildForDispatch(peerNum, swarmID, parentTaskName, childSwarmID, grantRaw, specPtr)
+	if err != nil {
+		return err
+	}
+	f.delivery.reserveRemoteSlot(peerNum, swarmID+":child:"+childSwarmID, time.Now().UTC())
+	if err := f.delivery.sendV2RawOp(ctx, peerNum, remoteOpMessage{
+		NectereOp:          OpChildSwarmDispatch,
+		ProtoVersion:       ComlinkProtoV2,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		ParentTaskName:     parentTaskName,
+		ChildSwarmID:       childSwarmID,
+		DelegationGrantRaw: grantRaw,
+		BlackboardSeedRaw:  blackboardSeedRaw,
+		CodeSync:           specPtr,
+	}, true); err != nil {
+		if created && isNonQueuedDispatchError(err) {
+			f.deleteRemoteChild(childSwarmID)
+		}
+		return err
+	}
+	return nil
+}
+
+// ReturnChildRollupWithSync streams referenced output artifacts, optional reverse git_bundle
+// code sync, and gzipped RemoteChildProofArchive (Kind="proof_archive"), then sends
+// child_rollup_return carrying the signed ChildSwarmProofRollup.
+func (f *RemoteOperations) ReturnChildRollupWithSync(ctx context.Context, peer, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *PreparedCodeSync, extraArtifacts ...OutboundArtifactTransfer) error {
+	peerNum, protoVer, err := f.delivery.resolvePeerCircuit(ctx, peer)
+	if err != nil {
+		return err
+	}
+	if protoVer == ComlinkProtoV1 {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrRemoteParentUnsupported)
+		return ErrRemoteParentUnsupported
+	}
+	for _, art := range extraArtifacts {
+		if len(art.Payload) == 0 {
+			continue
+		}
+		kind := art.Kind
+		if kind == "" {
+			kind = ChunkKindArtifact
+		}
+		if _, _, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, "", parentTaskName, kind, art.Payload); sErr != nil {
+			return sErr
+		}
+	}
+	var specPtr *CodeSyncSpec
+	if codeSync != nil {
+		specCopy := codeSync.Spec
+		if len(codeSync.BundleBytes) > 0 {
+			xferID, _, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, "", parentTaskName, ChunkKindGitBundle, codeSync.BundleBytes)
+			if sErr != nil {
+				return sErr
+			}
+			specCopy.TransferID = xferID
+		}
+		specPtr = &specCopy
+	}
+	var xferID, xferSHA string
+	if len(proofArchive) > 0 {
+		xferID, xferSHA, err = f.delivery.SendTransfer(ctx, peerNum, swarmID, "", parentTaskName, ChunkKindProofArchive, proofArchive)
+		if err != nil {
+			return err
+		}
+	}
+	return f.delivery.sendV2RawOp(ctx, peerNum, remoteOpMessage{
+		NectereOp:              OpChildRollupReturn,
+		ProtoVersion:           ComlinkProtoV2,
+		MsgID:                  newMsgID(),
+		SwarmID:                swarmID,
+		ParentTaskName:         parentTaskName,
+		ChildSwarmID:           childSwarmID,
+		RollupRaw:              rollupRaw,
+		ProofArchiveTransferID: xferID,
+		ProofArchiveSHA256:     xferSHA,
+		CodeSync:               specPtr,
+	}, true)
+}

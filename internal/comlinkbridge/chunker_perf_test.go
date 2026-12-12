@@ -556,12 +556,10 @@ func TestFederationStore_SQLitePreparedPointOpsAndBatchedNoncePrune(t *testing.T
 	seedCircuit(b, p1, "call-pt-1", ComlinkProtoV2, true, HostCapacity{HostLabel: "point-host"})
 	b.mu.Lock()
 	pc := persistedCircuitLocked(b.circuits[p1])
-	b.stateSeq++
-	circSeq := b.stateSeq
+	circSeq := b.persistence.nextRevision()
 	rec := RemoteDispatchRecord{SwarmID: "swm-br-1", TaskName: "t1", MemberName: "w1", PeerNumber: p1, DispatchedAt: now}
-	b.activeDispatches[dispatchKey("swm-br-1", "t1", "w1")] = &rec
-	b.stateSeq++
-	dispSeq := b.stateSeq
+	b.operations.recordDispatch(rec)
+	dispSeq := b.persistence.nextRevision()
 	b.mu.Unlock()
 	b.persistCircuitPointOrSnapshot(pc, false, persistedFederationState{}, circSeq)
 	b.persistDispatchPointOrSnapshot(rec, false, persistedFederationState{}, dispSeq)

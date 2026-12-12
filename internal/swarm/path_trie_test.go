@@ -152,9 +152,8 @@ func TestPathTrie_C3DowngradeReviewPinWriterPreferenceAndCleanup(t *testing.T) {
 	wantTrue(t, err == nil && acq && conf == nil, "self review_pin drop without deadlock: acq=%v conf=%+v err=%v", acq, conf, err)
 
 	idx.ReleaseSwarm("s0")
-	idx.mu.Lock()
-	rootCount, taskCount := len(idx.roots), len(idx.byTask)
-	idx.mu.Unlock()
+	stats := idx.Stats()
+	rootCount, taskCount := stats.Workspaces, stats.Tasks
 	wantTrue(t, rootCount == 0 && taskCount == 0, "expected pruned trie, got roots=%d tasks=%d", rootCount, taskCount)
 }
 

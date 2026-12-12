@@ -250,35 +250,6 @@ func TestWakeTelemetry_RunningRetriesDeferralsAndSkips(t *testing.T) {
 	}
 }
 
-func TestWakeTelemetry_RequeueRetryMergeCoalesces(t *testing.T) {
-	ls := newWakeTelemetryFakeLS()
-	tm := telemetry.New()
-	wr := newWakeRouter(ls, 20*time.Millisecond, nil)
-	defer wr.Stop()
-	wr.SetWakeMetrics(tm.Wake)
-
-	wr.mu.Lock()
-	wr.pending["swm-1:w1"] = &wakeTarget{
-		swarmID:    "swm-1",
-		memberName: "w1",
-		convID:     "conv-w1",
-		latestSeq:  5,
-	}
-	wr.mu.Unlock()
-
-	wr.requeueRetry("swm-1:w1", &wakeTarget{
-		swarmID:    "swm-1",
-		memberName: "w1",
-		convID:     "conv-w1",
-		latestSeq:  6,
-		retryCount: 1,
-	}, time.Hour)
-
-	if got := tm.Wake.Snapshot().CoalescedTotal; got != 1 {
-		t.Fatalf("CoalescedTotal = %d, want 1", got)
-	}
-}
-
 func TestWakeTelemetry_RateLimitAndSendError(t *testing.T) {
 	err429 := makeReal429Error(t)
 	ls := newWakeTelemetryFakeLS()

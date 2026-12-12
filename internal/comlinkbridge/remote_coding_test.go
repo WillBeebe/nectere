@@ -732,7 +732,10 @@ func TestMultiRepoCodeSyncAndTransientGoWork(t *testing.T) {
 	check(t, string(gotAppMod) == string(appGoModBefore) && string(gotDepMod) == string(depGoModBefore), "go.mod modified")
 
 	goCmd := exec.Command("go", "test", "-count=1", "./...")
-	goCmd.Dir, goCmd.Env = applied.Mounts[0].MountDir, append(os.Environ(), "GOWORK="+applied.GoWorkPath, "GOCACHE="+t.TempDir())
+	goCmd.Dir = applied.Mounts[0].MountDir
+	// Environ after Dir preserves the logical workspace PWD on symlinked temp
+	// roots (macOS /var -> /private/var), matching a worker shell's `cd`.
+	goCmd.Env = append(goCmd.Environ(), "GOWORK="+applied.GoWorkPath, "GOCACHE="+t.TempDir())
 	out, gErr := goCmd.CombinedOutput()
 	check(t, gErr == nil, "go test failed: %v\n%s", gErr, out)
 
@@ -907,7 +910,8 @@ func TestInboundStickyRemoteGoCacheAndMultiRepoUnpack(t *testing.T) {
 		check(t, strings.Contains(prompt, "GOWORK="+taskWT.goWorkPath) && strings.Contains(prompt, taskWT.mounts[1].MountDir), "prompt missing multi-repo info")
 
 		goCmd := exec.Command("go", "test", "-count=1", "./...")
-		goCmd.Dir, goCmd.Env = taskWT.path, append(os.Environ(), taskWT.envVars()...)
+		goCmd.Dir = taskWT.path
+		goCmd.Env = append(goCmd.Environ(), taskWT.envVars()...)
 		out, gErr := goCmd.CombinedOutput()
 		check(t, gErr == nil, "go test failed: %v\n%s", gErr, out)
 		entries, err := os.ReadDir(taskWT.goCacheDir)
@@ -954,7 +958,8 @@ func TestInboundStickyRemoteGoCacheAndMultiRepoUnpack(t *testing.T) {
 			}
 			appWT := strings.TrimPrefix(start.WorkspaceURIs[0], "file://")
 			goCmd := exec.CommandContext(wCtx, "go", "test", "-count=1", "./...")
-			goCmd.Dir, goCmd.Env = appWT, append(os.Environ(), "GOWORK="+filepath.Join(filepath.Dir(appWT), "go.work"), "GOCACHE="+wantCacheDir)
+			goCmd.Dir = appWT
+			goCmd.Env = append(goCmd.Environ(), "GOWORK="+filepath.Join(filepath.Dir(appWT), "go.work"), "GOCACHE="+wantCacheDir)
 			if out, gErr := goCmd.CombinedOutput(); gErr != nil {
 				hookMu.Lock()
 				hookErr = fmt.Errorf("go test failed: %v\n%s", gErr, out)

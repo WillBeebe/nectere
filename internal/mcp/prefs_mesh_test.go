@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUIPrefsMeshPlacement_NormalizeValidationAndEnvFallback(t *testing.T) {
@@ -185,12 +187,19 @@ func runGJSTestScript(t *testing.T, script string) {
 	if jsBin == "" {
 		t.Skip("no JS runtime (gjs or node) on PATH")
 	}
+	if filepath.Base(jsBin) == "node" {
+		// Await the body and its microtasks before terminating native browser-like
+		// resources (notably BroadcastChannel) that otherwise keep Node alive.
+		script = "const nextTurn = setImmediate; setInterval(() => {}, 1000);\n(async () => {\n" + script + "\n})().then(() => new Promise(nextTurn)).then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });\n"
+	}
 	tmp := filepath.Join(t.TempDir(), "test.js")
 	if err := os.WriteFile(tmp, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	cmd := exec.Command(jsBin, tmp)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, jsBin, tmp)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {

@@ -19,7 +19,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 		name, style, model, role, quota, cmd  string
 		mainAgent, subagent, hidden, readOnly bool
 	}{
-		{"nexum-worker", "main", "MODEL_GEMINI_4_HYDROGEN_XHIGH", RoleWorker, "", "", true, true, false, false},
+		{"nexum-worker", "main", "", RoleWorker, "", "", true, true, false, false},
 		{"nexum-verifier", "main", "", RoleVerifier, QuotaClassVerifier, "", true, false, false, true},
 		{"workspace-conflict-arbiter", "subagent", "", RoleBroker, QuotaClassStandard, "", false, true, true, true},
 		{"accord-stage-architect", "", "", RoleAccordCompiler, "", "", false, false, false, false},
@@ -37,9 +37,9 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 		if tc.style != "" {
 			wantEq(t, d.Style, tc.style, tc.name, "style")
 		}
-		if tc.model != "" {
-			wantEq(t, d.Model, tc.model, tc.name, "model")
-		}
+		// Portable manifests inherit model routing instead of pinning the
+		// model from the former internal-build config.yaml files.
+		wantEq(t, d.Model, tc.model, tc.name, "model")
 		wantEq(t, d.DefaultRole, tc.role, tc.name, "role")
 		if tc.quota != "" {
 			wantEq(t, d.QuotaClass, tc.quota, tc.name, "quota")

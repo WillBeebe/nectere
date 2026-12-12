@@ -1,0 +1,268 @@
+{
+  "baseline_sha": "2f8fe99",
+  "schema_hash": "c2a11bdd1c24f52161d366fc94839cb13e83e3e512c62c0deb83ce1f1f2cb43a",
+  "record_count": 61,
+  "samples": {
+    "blackboard": {
+      "json": {
+        "swarm_id": "swarm",
+        "seq": 2,
+        "id": "finding",
+        "kind": "fact",
+        "domain": "protocol",
+        "files": [
+          "internal/swarm/types.go"
+        ],
+        "title": "Wire compatibility",
+        "body": "Keep tags",
+        "status": "active",
+        "supersedes_id": "earlier",
+        "evidence_ref": "receipt",
+        "author": "witness",
+        "created_at": "2026-12-11T12:00:00Z",
+        "prev_sha256": "previous",
+        "entry_sha256": "entry"
+      },
+      "hash": "b468923219b342a3fac2d57aed85fead7bb086c6df28ea0a0738bdc3e2a87610"
+    },
+    "blackboard_zero": {
+      "json": {
+        "swarm_id": "",
+        "seq": 0,
+        "id": "",
+        "kind": "",
+        "domain": "",
+        "title": "",
+        "body": "",
+        "status": "",
+        "author": "",
+        "created_at": "0001-01-01T00:00:00Z",
+        "prev_sha256": "",
+        "entry_sha256": ""
+      },
+      "hash": "e50aa7738d513ce0871b685daa9524e749e07a5c20e092782b728252af8c98d0"
+    },
+    "board": {
+      "json": {
+        "seq": 7,
+        "kind": "commitment",
+        "action": "witness_reviewed",
+        "author": "witness",
+        "mentions": [
+          "coordinator"
+        ],
+        "task_name": "task",
+        "channel": "task:task",
+        "text": "Reviewed \u003creport\u003e",
+        "receipt_hash": "receipt",
+        "head": "head",
+        "meta": {
+          "all_reviewed": "true",
+          "dissent": "false"
+        },
+        "timestamp": "2026-12-11T12:00:00Z"
+      },
+      "hash": "2f2bb60bfaa36b8f2a5a25759b34cbd0416f7d2b45cdcf1c27a5ec37cd278b21"
+    },
+    "board_zero": {
+      "json": {
+        "seq": 0,
+        "kind": "",
+        "author": "",
+        "text": "",
+        "timestamp": "0001-01-01T00:00:00Z"
+      },
+      "hash": "64d0f8cf9923c28e7ec1ba5c4aff2f1e16ae877e5e9e4f1f2398b2909b9df358"
+    },
+    "dependency_object": {
+      "json": {
+        "input": "source",
+        "task_name": "upstream",
+        "outcome": "accepted",
+        "slot": "report",
+        "on_skip": "continue"
+      },
+      "hash": "3e8e47d948c64e8e7b17ae87003dcf387569fa7c067f6d04b93b6c0da74b4a2c"
+    },
+    "dependency_shorthand": {
+      "json": {
+        "input": "",
+        "task_name": "upstream",
+        "outcome": "",
+        "slot": ""
+      },
+      "hash": "bfe5e54a6344f62d1d9d3b5f6c8a8448de1d3b6186f2592f61f9f65e68a412e8"
+    },
+    "evidence_hash": {
+      "json": {
+        "id": "proto-aaaaaaaaaaaa",
+        "protocol_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "hash": "e1e6b98040c987e4145a20f76f2ba6cf8de8c0edfeecaef31dc3008d52275d01"
+    },
+    "evidence_object": {
+      "json": {
+        "id": "evidence",
+        "protocol_id": "protocol",
+        "task_name": "task",
+        "expected_head": "head",
+        "expected_authority": "authority"
+      },
+      "hash": "0826efb40cb6379f1676e5bb7d547bef62ccb19fc119a058e7082ed0461481d1"
+    },
+    "evidence_task": {
+      "json": {
+        "id": "Research---audit",
+        "task_name": "Research---audit"
+      },
+      "hash": "d94a3429eb9be2e3ebb67d25e8381898f936da342fa877b7c12109033731414b"
+    },
+    "snapshot_current_fields": {
+      "json": {
+        "swarm_id": "swarm",
+        "title": "",
+        "goal_purpose": "",
+        "status": "active",
+        "permission_policy": "",
+        "placement_policy": "prefer_mesh",
+        "coordinator_conversation_id": "",
+        "nexum_goal_id": "",
+        "nexum_plan_head": "",
+        "height": 0,
+        "board_seq": 0,
+        "members": {
+          "worker": {
+            "name": "worker",
+            "role": "worker",
+            "conversation_id": "",
+            "public_id": "",
+            "last_model_switch_at": "0001-01-01T00:00:00Z",
+            "workspace_mode": "",
+            "worktree": {
+              "repo_root": "/repo",
+              "path": "/worktree",
+              "uri": "file:///worktree",
+              "branch": "branch",
+              "base_commit": "base"
+            },
+            "state": "",
+            "wake_mode": "",
+            "last_read_seq": 0,
+            "last_seen_prompt_seq": 0,
+            "last_woken_seq": 0,
+            "post_count": 0,
+            "created_at": "0001-01-01T00:00:00Z",
+            "last_active_at": "0001-01-01T00:00:00Z"
+          }
+        },
+        "tasks": {
+          "old": {
+            "name": "old",
+            "purpose": "",
+            "acceptance_criteria": "",
+            "scope": "",
+            "heavy_compute": true,
+            "outputs": null,
+            "failure_outputs": null,
+            "pending_deps": [
+              {
+                "input": "",
+                "task_name": "upstream",
+                "outcome": "",
+                "slot": ""
+              }
+            ],
+            "dissent_policy": "",
+            "status": "superseded",
+            "plan_registered": false,
+            "generation": 3,
+            "superseded_by": [
+              "new"
+            ],
+            "superseded_from": "previous",
+            "bypassed_by_task": "other",
+            "bypassed_by_gate": "gate",
+            "hold_reason": "review",
+            "pre_hold_status": "active",
+            "spec_revision": 2,
+            "prior_task_ids": [
+              "task-v1"
+            ],
+            "lifecycle_receipt": {
+              "version": 1,
+              "swarm_id": "swarm",
+              "task_name": "old",
+              "task_id": "task-v2",
+              "from_status": "active",
+              "to_status": "superseded",
+              "reason": "replacement",
+              "superseded_by": [
+                "new"
+              ],
+              "actor": "coordinator",
+              "authority_pub_id": "authority",
+              "authority_pub": {
+                "signing_key": null,
+                "encryption_key": null
+              },
+              "timestamp": "2026-12-11T12:00:00Z",
+              "signature": "signed"
+            },
+            "created_at": "0001-01-01T00:00:00Z",
+            "updated_at": "0001-01-01T00:00:00Z"
+          }
+        },
+        "attention": [
+          {
+            "id": "question",
+            "timestamp": "0001-01-01T00:00:00Z",
+            "member_name": "",
+            "conversation_id": "",
+            "kind": "",
+            "summary": "",
+            "questions": [
+              {
+                "question": "Proceed?",
+                "options": [
+                  {
+                    "id": "yes",
+                    "text": "Yes"
+                  }
+                ],
+                "isMultiSelect": true,
+                "selectedOptionIds": [
+                  "yes"
+                ],
+                "writeInResponse": "Proceed"
+              }
+            ]
+          }
+        ],
+        "archived": true,
+        "paused": true,
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z"
+      },
+      "hash": "402287a387411b8cd6ddb35093b1fd616238570719be0c0e3d0e6550967fe9b5"
+    },
+    "snapshot_zero": {
+      "json": {
+        "swarm_id": "",
+        "title": "",
+        "goal_purpose": "",
+        "status": "",
+        "permission_policy": "",
+        "coordinator_conversation_id": "",
+        "nexum_goal_id": "",
+        "nexum_plan_head": "",
+        "height": 0,
+        "board_seq": 0,
+        "members": null,
+        "tasks": null,
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z"
+      },
+      "hash": "8d98b5bb477256499bad2907ca4c4411b48af448f84bd60b84dfcbd1d74bca7d"
+    }
+  }
+}

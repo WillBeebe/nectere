@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/lsclient/model"
 )
 
 const (
@@ -88,20 +89,10 @@ type SendMessageParams struct {
 }
 
 // AskQuestionOption mirrors cortex_pb.AskQuestionOption.
-type AskQuestionOption struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-}
+type AskQuestionOption = model.AskQuestionOption
 
 // AskQuestionEntry mirrors cortex_pb.AskQuestionEntry.
-type AskQuestionEntry struct {
-	Question          string              `json:"question"`
-	Options           []AskQuestionOption `json:"options,omitempty"`
-	IsMultiSelect     bool                `json:"isMultiSelect,omitempty"`
-	SelectedOptionIDs []string            `json:"selectedOptionIds,omitempty"`
-	WriteInResponse   string              `json:"writeInResponse,omitempty"`
-	Skipped           bool                `json:"skipped,omitempty"`
-}
+type AskQuestionEntry = model.AskQuestionEntry
 
 // WaitingStep represents a step currently blocked in CORTEX_STEP_STATUS_WAITING.
 type WaitingStep struct {

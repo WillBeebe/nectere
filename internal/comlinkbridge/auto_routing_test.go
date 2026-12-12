@@ -1146,7 +1146,7 @@ func TestForwardCodeSync_PrepareTaskFailClosedAndMultiRepo(t *testing.T) {
 	mem := &swarm.MemberRecord{Name: "w1", Role: swarm.RoleWorker, Transport: swarm.TransportComlink, ComlinkPeer: peerNum}
 	task := &swarm.TaskRecord{Name: "t1", TaskID: "t1", Generation: 1, Purpose: "edit", AcceptanceCriteria: "ok"}
 	setupSwarm := func(fed *FederationBridge, ws []string, coord string) string {
-		s, err := fed.swarms.(*swarm.Manager).InitSwarm(context.Background(), swarm.InitSwarmRequest{Title: coord, GoalPurpose: coord, WorkspaceURIs: ws, CoordinatorConvID: coord})
+		s, err := fed.operations.swarms.(*swarm.Manager).InitSwarm(context.Background(), swarm.InitSwarmRequest{Title: coord, GoalPurpose: coord, WorkspaceURIs: ws, CoordinatorConvID: coord})
 		must(t, err)
 		fed.mu.Lock()
 		fed.memberToPeer[memberKey(s.SwarmID, "w1")] = peerNum
@@ -1158,7 +1158,7 @@ func TestForwardCodeSync_PrepareTaskFailClosedAndMultiRepo(t *testing.T) {
 	sidFail := setupSwarm(fedFail, []string{repo1}, t.TempDir())
 	pCtx, cancelProbe := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancelProbe()
-	check(t, fedFail.DispatchRemoteTaskWithNotes(pCtx, sidFail, mem, task, nil, "") != nil && len(fedFail.activeDispatches) == 0, "probe timeout must fail closed")
+	check(t, fedFail.DispatchRemoteTaskWithNotes(pCtx, sidFail, mem, task, nil, "") != nil && len(fedFail.operations.dispatches()) == 0, "probe timeout must fail closed")
 
 	fedDirty := makeFed(false, false)
 	sidDirty := setupSwarm(fedDirty, []string{repo1}, "coord-dirty")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"os"
 	"slices"
 	"strings"
@@ -52,12 +53,7 @@ type EscalationNotifier interface {
 }
 
 // FederationDispatcher bridges transport="comlink" remote members onto E2EE Comlink circuits.
-type FederationDispatcher interface {
-	RegisterRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) (callID string, err error)
-	DispatchRemoteTask(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, witnessNames []string) error
-	DispatchRemoteReview(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord, artifactDigest string, artifactBytes []byte) error
-	CloseRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) error
-}
+type FederationDispatcher = swarmruntime.FederationDispatcher
 
 // RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without a reverse dependency.
 type RemotePeerSelectionRequest struct {
@@ -128,22 +124,11 @@ type RemoteHostTaskProfileSelector interface {
 
 // RemoteTaskCancelRequest identifies an in-flight remote task or witness review generation to cancel
 // on a Comlink worker host (e.g. when block_fast fast-reject supersedes a comlink:* sibling witness).
-type RemoteTaskCancelRequest struct {
-	SwarmID    string `json:"swarm_id"`
-	Peer       string `json:"peer,omitempty"`
-	MemberName string `json:"member_name"`
-	TaskName   string `json:"task_name"`
-	Generation uint64 `json:"generation"`
-	ConvID     string `json:"conv_id,omitempty"`
-	Dissenter  string `json:"dissenter,omitempty"`
-	Reason     string `json:"reason"`
-}
+type RemoteTaskCancelRequest = swarmruntime.RemoteTaskCancelRequest
 
 // RemoteTaskCanceler is an optional extension of FederationDispatcher that cancels
 // in-flight remote tasks or sibling witness reviews over Comlink.
-type RemoteTaskCanceler interface {
-	CancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequest) error
-}
+type RemoteTaskCanceler = swarmruntime.RemoteTaskCanceler
 
 // FederationPeerQuery filters and ranks live Comlink federation peers for nex_federation_peers.
 type FederationPeerQuery struct {
@@ -644,6 +629,14 @@ func (m *Manager) mutateComlinkDelegatedTask(parentSwarmID, parentTaskName strin
 	if t == nil {
 		return fmt.Errorf("parent task %q not found in %s", parentTaskName, parentSwarmID)
 	}
+	// Child membership is part of the report/resolve input. Reject a concurrent
+	// off-lock commitment before invoking the mutation callback or persisting.
+	token, owned, err := ls.acquireTaskOpLocked(t.Name, 0)
+	if err != nil {
+		return err
+	}
+	defer ls.releaseTaskOpLocked(t.Name, token, owned)
+
 	changed, err := fn(t)
 	if err != nil || !changed {
 		return err

@@ -273,7 +273,7 @@ func SendChunksPipelined(ctx context.Context, frames []ChunkFrame, concurrency i
 // SendTransferPipelined splits and transmits a chunked transfer over Comlink using up to
 // ChunkSendConcurrencyFromEnv() (default K=16) concurrent SayFrame RPCs while preserving
 // identical framing, dual-lane routing, offline queueing, and outbound retransmit tracking.
-func (f *FederationBridge) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
+func (f *PeerSessions) SendTransferPipelined(ctx context.Context, peerNumber, swarmID, memberName, taskName, kind string, payload []byte) (string, string, error) {
 	frames, totalSHA, err := SplitIntoChunks("", kind, payload, f.maxTransferBytes)
 	if err != nil {
 		return "", "", err

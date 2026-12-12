@@ -82,7 +82,7 @@ dist:
 		'    f.write("\n")' \
 		| python3 - sidecars/dag_runner/sidecar.json $(DIST_STAGE)/sidecars/dag_runner/sidecar.json
 	cp -R assets rules skills pipelines $(DIST_STAGE)/
-	for d in agents/*/; do \
+	set -e; for d in agents/*/; do \
 		[ -d "$$d" ] || continue; \
 		name=$$(basename "$$d"); \
 		for f in agent.json config.yaml; do \

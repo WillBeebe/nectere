@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +30,16 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
+	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -96,6 +105,7 @@ type liveSwarm struct {
 
 	// Per-task inFlightOp serialization and provisional witness load reservations (guarded by ls.mu.Lock()).
 	inFlightOps          map[string]uint64
+	memberTeardowns      map[string]*memberTeardownReservation
 	provisionalWitnesses map[string][]string
 	nextOpSeq            uint64
 
@@ -106,10 +116,9 @@ type liveSwarm struct {
 	pendingEffects    postUnlockEffects
 
 	// Leaf-locked typed blackboard store and Track 4.2 thread/rate-limit state.
-	bbMu        sync.Mutex
-	blackboard  *BlackboardStore
-	threadTTL   map[string]int
-	peerWakeLog map[string][]time.Time
+	bbMu       sync.Mutex
+	blackboard *BlackboardStore
+	discussion *collaboration.Discussion
 
 	// Nexum v3 runtime state: sharded store selection, authority cluster tracking,
 	// CausalSoD graph, ProtocolSpecV3 sessions, and sealed StreamingWorkReports.
@@ -152,19 +161,23 @@ type archiveTranscriptJob struct {
 // Nexum stores, member key vaults, content-addressed artifacts, git worktrees,
 // event-driven wake router, coalesced async persistence flusher, and Zero-HITL watchdog.
 type Manager struct {
-	ls             lsclient.API
-	dataDir        string
-	pluginDataDir  string
-	brainDir       string
-	brainDirDenied atomic.Bool
-	vaultKey       []byte
-	backend        StoreBackend
-	wt             *worktree.Manager
-	waker          *wakeRouter
-	watchdog       *swarmWatchdog
-	pathIndex      *pathLeaseIndex
-	wsBus          *workspaceBus
-	usageTracker   *UsageTracker
+	v3Accords                 atomic.Pointer[v3.V3AccordManager]
+	localAuthoritySharesOwner atomic.Pointer[v3.LocalAuthorityShares]
+	v3AuthorityLogs           atomic.Pointer[v3.V3AuthorityLogManager]
+	ls                        lsclient.API
+	hostRuntime               *host.Adapter
+	dataDir                   string
+	pluginDataDir             string
+	brainDir                  string
+	brainDirDenied            atomic.Bool
+	vaultKey                  []byte
+	backend                   StoreBackend
+	wt                        *worktree.Manager
+	waker                     *wakeRouter
+	watchdog                  *swarmWatchdog
+	pathIndex                 *pathLeaseIndex
+	wsBus                     *workspaceBus
+	usageTracker              *UsageTracker
 
 	nexumCacheBytesPerSwarm int64
 	nexumTotalCacheCapBytes int64
@@ -174,6 +187,7 @@ type Manager struct {
 	rebalanceMu             sync.Mutex
 	lastCacheTrimAt         time.Time
 	cacheClockNow           func() time.Time
+	storeCacheTracker       atomic.Pointer[managerCacheTracker]
 
 	flushInterval time.Duration
 	flushStop     chan struct{}
@@ -210,9 +224,9 @@ type Manager struct {
 	latencyTracker          *LatencyTracker
 	lineageClockNow         func() time.Time
 	lineageClockAtomic      atomic.Pointer[func() time.Time]
-	aimdSlotsMu             sync.Mutex
-	aimdTaskSlots           map[string]aimdTaskSlot // "swarmID:taskName" -> family/bucket/429 tracking
-	remoteTaskSlots         map[string]string       // "swarmID:taskName" -> remote comlink peer
+	remoteSlotsMu           sync.Mutex
+	taskResources           *resources.TaskReservations
+	remoteTaskSlots         map[string]string // "swarmID:taskName" -> remote comlink peer
 	peerWakeCap             int
 	peerWakeWindow          time.Duration
 	escalationNotifier      EscalationNotifier
@@ -345,12 +359,6 @@ func (m *Manager) RecordMCPActivity(convID string) {
 	m.stopGuardMu.Lock()
 	delete(m.stopGuard, cid)
 	m.stopGuardMu.Unlock()
-}
-
-type aimdTaskSlot struct {
-	family   string
-	bucketID string
-	had429   bool
 }
 
 // RemoteTaskReworkDispatcher is an optional backward-compatible extension of
@@ -582,6 +590,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	maxLocal := MaxLocalActiveFromEnv()
 	m := &Manager{
 		ls:                      ls,
+		hostRuntime:             host.New(ls),
 		dataDir:                 dataDir,
 		pluginDataDir:           pluginDataDir,
 		brainDir:                brainDir,
@@ -606,14 +615,14 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		quotaCtrl:               NewFamilyQuotaController(maxLocal),
 		bucketCtrl:              NewBucketQuotaController(maxLocal),
 		latencyTracker:          NewLatencyTracker(),
-		aimdTaskSlots:           make(map[string]aimdTaskSlot),
+		taskResources:           resources.NewTaskReservations(),
 		remoteTaskSlots:         make(map[string]string),
 		wsDebounceTimers:        make(map[string]*time.Timer),
 	}
 	m.maxLocalActive.Store(int64(maxLocal))
 	m.congestion.Store(DefaultCongestionLoader())
 	m.effects = newEffectManagerState(m)
-	m.wsBus = newWorkspaceBus(pluginDataDir, m.nowForLineage)
+	m.wsBus = newWorkspaceBus(m)
 	if hookSetter, ok := ls.(lsclient.RateLimitHookSetter); ok {
 		hookSetter.SetOnRateLimit(func(path string, status int) {
 			if m.closing.Load() {
@@ -624,11 +633,11 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 			}
 		})
 	}
-	m.waker = newWakeRouter(ls, defaultWakeDebounce, m.onMemberWoken)
-	m.waker.SetCallbacks(m.onWakeDeferred, m.isMemberWaitingExplicit, m.buildStartParkedKickoffPrefix)
+	m.waker = newWakeRouter(ls, defaultWakeDebounce, nil)
+	m.waker.SetCallbacks(nil, m.isMemberWaitingExplicit, m.buildStartParkedKickoffPrefix)
+	m.waker.SetObserver(m.onWakeObservation)
 	m.waker.SetSwarmPrefixCallback(m.buildMultiSwarmWakePrefix)
 	m.waker.SetSteeringPrefixCallback(m.buildMemberSteeringWakeContext)
-	m.waker.SetRateLimitCallback(m.onWakeRateLimit)
 	m.watchdog = newSwarmWatchdog(m, ls, 800*time.Millisecond)
 
 	if err := m.loadExistingSwarms(); err != nil {
@@ -805,9 +814,7 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 		m.waker.SetDebounce(wakeDebounce)
 	}
 	if m.watchdog != nil && pollInterval > 0 {
-		stall := m.watchdog.witnessStallTimeout
-		escalate := m.watchdog.witnessEscalateTimeout
-		activeStall := m.watchdog.activeStallTimeout
+		stall, escalate, activeStall := m.watchdog.Timing()
 		m.watchdog.Stop()
 		m.watchdog = newSwarmWatchdog(m, m.ls, pollInterval)
 		if stall > 0 {
@@ -906,103 +913,15 @@ type bootLoadedSwarm struct {
 }
 
 func cloneSwarmLineagePtr(lin *SwarmLineage) *SwarmLineage {
-	if lin == nil {
-		return nil
-	}
-	cp := *lin
-	cp.AncestorWitnessIDs = slices.Clone(lin.AncestorWitnessIDs)
-	cp.ChildSwarmIDs = slices.Clone(lin.ChildSwarmIDs)
-	cp.PathEnvelope = slices.Clone(lin.PathEnvelope)
-	cp.GrantChain = slices.Clone(lin.GrantChain)
-	if lin.DelegationGrant != nil {
-		dg := *lin.DelegationGrant
-		dg.PathEnvelope = slices.Clone(dg.PathEnvelope)
-		cp.DelegationGrant = &dg
-	}
-	return &cp
+	return model.CloneSwarmLineagePtr(lin)
 }
 
 func cloneTreeBudgetPtr(b *TreeBudget) *TreeBudget {
-	if b == nil {
-		return nil
-	}
-	cp := *b
-	return &cp
+	return model.CloneTreeBudgetPtr(b)
 }
 
 func buildSwarmSummaryFromState(st *SwarmSnapshot, depth int) SwarmSummary {
-	if st == nil {
-		return SwarmSummary{Depth: depth}
-	}
-	activeMembers := 0
-	for _, mem := range st.Members {
-		if mem != nil && mem.State != MemberStateKilled {
-			activeMembers++
-		}
-	}
-	acceptedTasks := 0
-	for _, t := range st.Tasks {
-		if t != nil && t.Status == TaskStatusAccepted {
-			acceptedTasks++
-		}
-	}
-	openAccords := 0
-	for _, ac := range st.Accords {
-		if ac != nil && ac.Phase == nex.AccordPhaseOpen {
-			openAccords++
-		}
-	}
-	pendingAtt := 0
-	for _, ev := range st.Attention {
-		if ev.Pending {
-			pendingAtt++
-		}
-	}
-	parentSwarmID := ""
-	parentTaskName := ""
-	if st.Lineage != nil {
-		parentSwarmID = st.Lineage.ParentSwarmID
-		parentTaskName = st.Lineage.ParentTaskName
-	}
-	eff := ComputeEffectiveTaskStats(st)
-	return SwarmSummary{
-		SwarmID:            st.SwarmID,
-		Title:              st.Title,
-		GoalPurpose:        st.GoalPurpose,
-		Status:             st.Status,
-		PermissionPolicy:   st.PermissionPolicy,
-		CoordinatorConvID:  st.CoordinatorConvID,
-		NexumGoalID:        st.NexumGoalID,
-		NexumPlanHead:      st.NexumPlanHead,
-		BoardSeq:           st.BoardSeq,
-		MemberCount:        len(st.Members),
-		ActiveMembers:      activeMembers,
-		TaskCount:          len(st.Tasks),
-		AcceptedTasks:      acceptedTasks,
-		OpenAccords:        openAccords,
-		TotalAccords:       len(st.Accords),
-		PendingAttention:   pendingAtt,
-		Depth:              depth,
-		ParentSwarmID:      parentSwarmID,
-		ParentTaskName:     parentTaskName,
-		PruneReason:        st.PruneReason,
-		PruneDisposition:   st.PruneDisposition,
-		GoalStoreMode:      st.GoalStoreMode,
-		ConsensusMode:      st.ConsensusMode,
-		ProtocolVersion:    st.ProtocolVersion,
-		EpochHeight:        st.EpochHeight,
-		Archived:           st.Archived,
-		Paused:             st.Paused,
-		EffectiveTaskCount: eff.EffectiveTotal,
-		SkippedTasks:       eff.Skipped,
-		ActiveTasks:        eff.Active,
-		BlockedTasks:       eff.Blocked,
-		FailedTasks:        eff.Failed,
-		IssueCount:         eff.IssueCount,
-		TaskBuckets:        slices.Clone(eff.TaskBuckets),
-		CreatedAt:          st.CreatedAt,
-		UpdatedAt:          st.UpdatedAt,
-	}
+	return views.BuildSwarmSummaryFromState(st, depth)
 }
 
 func (ls *liveSwarm) refreshLightViewLocked() {
@@ -1618,18 +1537,18 @@ func (m *Manager) loadExistingSwarms() error {
 				}
 			}
 			for _, slot := range item.activeSlots {
-				tr.TryAcquireConcurrentActive(item.swarmID, slot.convID, slot.taskName)
-			}
-			if item.ls.state != nil {
-				for _, t := range item.ls.state.Tasks {
-					if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
-						if am := item.ls.state.Members[t.Assignee]; am != nil && am.State != MemberStateKilled && am.ConversationID != "" {
-							if isLocalActiveConvEligible(am.ConversationID, am.Transport) && m.localActive != nil {
-								m.localActive.TryAcquire(item.swarmID, am.ConversationID, t.Name, m.maxLocalActiveLimit())
-							}
+				var generation uint64
+				var host *resources.HostActive
+				if st := item.ls.state; st != nil {
+					if task := st.Tasks[slot.taskName]; task != nil {
+						generation = task.Generation
+						if member := st.Members[task.Assignee]; member != nil && isLocalActiveConvEligible(member.ConversationID, member.Transport) {
+							host = m.localActive
 						}
 					}
 				}
+				scope := resources.Scope{SwarmID: item.swarmID, TaskName: slot.taskName, Generation: generation}
+				m.taskResources.SetExecution(scope, resources.RestoreExecution(scope, slot.convID, tr.RootResources, host, m.maxLocalActiveLimit()))
 			}
 		}
 	}
@@ -1779,28 +1698,11 @@ func (m *Manager) ensureArtifacts(ls *liveSwarm) (*ArtifactStore, error) {
 }
 
 func allRequiredWitnessesReviewed(t *TaskRecord) bool {
-	if t == nil {
-		return false
-	}
-	for _, rw := range t.RequiredWitnesses {
-		if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == rw }) {
-			return false
-		}
-	}
-	return true
+	return reviewpolicy.AllReviewed(t)
 }
 
 func missingRequiredWitnesses(t *TaskRecord) []string {
-	if t == nil {
-		return nil
-	}
-	var missing []string
-	for _, rw := range t.RequiredWitnesses {
-		if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == rw }) {
-			missing = append(missing, "@"+rw)
-		}
-	}
-	return missing
+	return reviewpolicy.MissingWitnesses(t)
 }
 
 func (ls *liveSwarm) hasPendingActionLocked(mem *MemberRecord) bool {
@@ -2106,7 +2008,7 @@ func (m *Manager) recordHistoricalLRUHit(ls *liveSwarm) {
 		victim.storesMu.Lock()
 		hasStores := victim.stores != nil || victim.storesRefs > 0
 		victim.storesMu.Unlock()
-		if !victim.active.Load() && !victim.dirty.Load() && victim.state != nil && !hasStores {
+		if !victim.active.Load() && !victim.dirty.Load() && victim.state != nil && !hasStores && len(victim.memberTeardowns) == 0 {
 			victim.state = nil
 			victim.boardCache = nil
 			victim.boardLoaded = false
@@ -2945,58 +2847,7 @@ Workspace: %s%s
 // inferModelFamily classifies a member's model into "anthropic", "google", or "other"
 // for cross-family witness pooling (e.g., guaranteeing >=1 Anthropic + >=1 Google reviewer per task).
 func inferModelFamily(label, enum, requested string) string {
-	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	switch {
-	case strings.Contains(joined, "claude") ||
-		strings.Contains(joined, "opus") ||
-		strings.Contains(joined, "fable") ||
-		strings.Contains(joined, "sonnet") ||
-		strings.Contains(joined, "haiku") ||
-		strings.Contains(joined, "m370") ||
-		strings.Contains(joined, "m371") ||
-		strings.Contains(joined, "m367") ||
-		strings.Contains(joined, "m369") ||
-		strings.Contains(joined, "m500") ||
-		strings.Contains(joined, "m501") ||
-		strings.Contains(joined, "m502") ||
-		strings.Contains(joined, "m503") ||
-		strings.Contains(joined, "m504") ||
-		strings.Contains(joined, "m383") ||
-		strings.Contains(joined, "m385") ||
-		strings.Contains(joined, "m386") ||
-		strings.Contains(joined, "m387"):
-		return "anthropic"
-	case strings.Contains(joined, "gemini") ||
-		strings.Contains(joined, "electron") ||
-		strings.Contains(joined, "neon") ||
-		strings.Contains(joined, "hydrogen") ||
-		strings.Contains(joined, "flash") ||
-		strings.Contains(joined, "carbon") ||
-		strings.Contains(joined, "pro-next") ||
-		strings.Contains(joined, "pro next") ||
-		strings.Contains(joined, "m260") ||
-		strings.Contains(joined, "m381") ||
-		strings.Contains(joined, "m415") ||
-		strings.Contains(joined, "m684") ||
-		strings.Contains(joined, "m685") ||
-		strings.Contains(joined, "m686") ||
-		strings.Contains(joined, "m687") ||
-		strings.Contains(joined, "m483") ||
-		strings.Contains(joined, "m484") ||
-		strings.Contains(joined, "m674") ||
-		strings.Contains(joined, "m724") ||
-		strings.Contains(joined, "m198"):
-		return "google"
-	case strings.Contains(joined, "openai") ||
-		strings.Contains(joined, "gpt") ||
-		strings.Contains(joined, "o1-") ||
-		strings.Contains(joined, "o3-") ||
-		strings.Contains(joined, "o4-") ||
-		strings.Contains(joined, "codex"):
-		return "openai"
-	default:
-		return "other"
-	}
+	return model.InferModelFamily(label, enum, requested)
 }
 
 // resolveAutoModel applies task-tier and width-aware automatic model tiering when model=="auto":
@@ -3178,7 +3029,9 @@ func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
 		}
 		ls.mu.Lock()
 		if ls.state != nil && ls.state.Status == SwarmStatusActive {
-			if mem := ls.state.Members[author]; mem != nil && mem.State != MemberStateKilled && !mem.ContractPosted {
+			// A persisted entry may reach this callback after its author was
+			// replaced. Its creation time must belong to the current enrollment.
+			if mem := ls.state.Members[author]; mem != nil && mem.State != MemberStateKilled && !mem.ContractPosted && !entry.CreatedAt.IsZero() && !entry.CreatedAt.Before(mem.CreatedAt) {
 				mem.ContractPosted = true
 				ls.dirtySet.MarkMember(author)
 				ls.dirty.Store(true)
@@ -3188,7 +3041,7 @@ func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
 	})
 }
 
-func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName string, stepCount uint32) {
+func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName, expectedConversation string, stepCount uint32) {
 	if m == nil || swarmID == "" || memberName == "" || stepCount < ReadOnlyAnnealStepThreshold {
 		return
 	}
@@ -3198,7 +3051,7 @@ func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName string, stepC
 	}
 	ls.mu.Lock()
 	if ls.state != nil && ls.state.Status == SwarmStatusActive {
-		if mem := ls.state.Members[memberName]; mem != nil &&
+		if mem := ls.state.Members[memberName]; mem != nil && mem.ConversationID == expectedConversation &&
 			stepCount >= memberAnnealStepThresholdLocked(ls.state, mem) &&
 			isMemberStepAnnealCandidateLocked(ls.state, mem) &&
 			!mem.StepAnnealEligible {
@@ -3420,51 +3273,37 @@ func (ls *liveSwarm) inferSpawnHeavyComputeLocked(taskName, taskPrefix, memberNa
 }
 
 func (m *Manager) resolveEffectivePlacementPolicy(reqPolicy, swarmPolicy string) string {
-	if raw := strings.TrimSpace(reqPolicy); raw != "" {
-		return NormalizePlacementPolicy(raw)
-	}
-	if raw := strings.TrimSpace(swarmPolicy); raw != "" {
-		return NormalizePlacementPolicy(raw)
-	}
+	fallback := strings.TrimSpace(os.Getenv(EnvMeshPlacementPolicy))
 	if m != nil {
-		return m.DefaultPlacementPolicy()
+		fallback = m.DefaultPlacementPolicy()
 	}
-	if raw := strings.TrimSpace(os.Getenv(EnvMeshPlacementPolicy)); raw != "" {
-		return NormalizePlacementPolicy(raw)
-	}
-	return PlacementPolicyAutoResource
+	return placement.ResolvePolicy(reqPolicy, swarmPolicy, fallback)
 }
 
 func (m *Manager) isLocalUnderPressure(modelFamily, bucketID, role string, tracker *rootTreeTracker) bool {
 	if m == nil {
 		return false
 	}
-	if maxLoc := m.maxLocalActiveLimit(); m.localActive != nil && maxLoc > 0 && m.localActive.Count() >= maxLoc {
-		return true
+	facts := placement.PressureFacts{LocalLimit: m.maxLocalActiveLimit()}
+	if m.localActive != nil {
+		facts.LocalActive = m.localActive.Count()
 	}
-	if tracker != nil && tracker.maxConcurrentActive > 0 && tracker.ConcurrentActiveCount() >= tracker.maxConcurrentActive {
-		return true
+	if tracker != nil {
+		facts.TreeActive = tracker.ConcurrentActiveCount()
+		facts.TreeLimit = tracker.ConcurrentActiveLimit()
 	}
 	if m.quotaCtrl != nil {
-		if modelFamily != "" && m.quotaCtrl.IsFrozen(modelFamily) {
-			return true
-		}
-		if m.quotaCtrl.HasWaiters() {
-			return true
-		}
+		facts.FamilyFrozen = modelFamily != "" && m.quotaCtrl.IsFrozen(modelFamily)
+		facts.FamilyWaiters = m.quotaCtrl.HasWaiters()
 	}
 	if m.bucketCtrl != nil {
-		if modelFamily != "" && (m.bucketCtrl.IsFamilyExhausted(modelFamily) || (role != "" && m.bucketCtrl.IsFamilyFrozenForRole(modelFamily, role))) {
-			return true
-		}
-		if bucketID != "" && (m.bucketCtrl.IsBucketFrozen(bucketID) || m.bucketCtrl.IsBucketDegradedQuota(bucketID)) {
-			return true
-		}
-		if m.bucketCtrl.HasWaiters() {
-			return true
-		}
+		facts.BucketFamilyExhausted = modelFamily != "" && m.bucketCtrl.IsFamilyExhausted(modelFamily)
+		facts.BucketFamilyFrozen = modelFamily != "" && role != "" && m.bucketCtrl.IsFamilyFrozenForRole(modelFamily, role)
+		facts.BucketFrozen = bucketID != "" && m.bucketCtrl.IsBucketFrozen(bucketID)
+		facts.BucketDegraded = bucketID != "" && m.bucketCtrl.IsBucketDegradedQuota(bucketID)
+		facts.BucketWaiters = m.bucketCtrl.HasWaiters()
 	}
-	return false
+	return placement.LocalUnderPressure(facts)
 }
 
 // selectSpawnHostForProfile delegates spawn placement to m.selectHostForTaskProfile,
@@ -3766,6 +3605,10 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	if len(normPerms) > 0 && callerRec.Role != RoleCoordinator {
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("only coordinator may grant explicit member permissions %v (caller=@%s role=%s)", normPerms, caller, callerRec.Role)
+	}
+	if ls.memberTeardowns[name] != nil {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("member @%s teardown already in progress", name)
 	}
 	if existing, dup := ls.state.Members[name]; dup && existing.State != MemberStateKilled {
 		ls.mu.RUnlock()
@@ -4164,9 +4007,6 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 
 	var convID string
 	var comlinkCallID string
-	var execTokenID string
-	var execTokenExp *time.Time
-	var execTokenGen uint64
 	if transportMode == TransportComlink {
 		convID = "comlink:" + swarmID + ":" + name
 		if disp := m.getFederationDispatcher(); disp != nil {
@@ -4224,13 +4064,13 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 			err  error
 		)
 		if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
-			info, err = m.wt.CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
+			info, err = m.workspaceCoordinator().CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
 				ScopedPaths:        req.ScopedPaths,
 				IncludeDirtyPaths:  req.IncludeDirtyPaths,
 				AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
 			})
 		} else {
-			info, err = m.wt.Create(ctx, baseWS[0], swarmID, name)
+			info, err = m.workspaceCoordinator().Create(ctx, baseWS[0], swarmID, name)
 		}
 		if err != nil {
 			return nil, err
@@ -4241,31 +4081,10 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 
 	if transportMode == TransportExec {
 		convID = activeconv.ExecConvID(swarmID, name)
-		wsRoot := ""
-		if wtInfo != nil {
-			wsRoot = wtInfo.Path
-		} else if len(workerWS) > 0 {
-			wsRoot = strings.TrimPrefix(workerWS[0], "file://")
-		}
-		var ttl time.Duration
-		if req.ExecTokenTTLSeconds > 0 {
-			ttl = time.Duration(req.ExecTokenTTLSeconds) * time.Second
-		}
-		_, claims, mErr := m.mintExecAuthForMember(swarmID, name, role, pub.ID(), convID, wsRoot, ttl)
-		if mErr != nil {
-			if wtInfo != nil {
-				_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-			}
-			return nil, fmt.Errorf("mint Style #3 exec auth token for @%s: %w", name, mErr)
-		}
-		execTokenID = claims.TokenID
-		exp := time.Unix(claims.ExpiresAt, 0).UTC()
-		execTokenExp = &exp
-		execTokenGen = claims.Generation
 	}
 	if transportMode != TransportComlink && transportMode != TransportExec {
 		if m.ls != nil {
-			convID, err = m.ls.StartCascade(ctx, lsclient.StartCascadeParams{
+			convID, err = m.executionHost().StartCascade(ctx, lsclient.StartCascadeParams{
 				AgentName:      agentName,
 				RequestedModel: modelEnum,
 				WorkspaceURIs:  workerWS,
@@ -4279,7 +4098,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 					m.recordBucket429(bucketID, modelFamily)
 				}
 				if wtInfo != nil {
-					_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+					_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 				}
 				return nil, fmt.Errorf("start conversation for @%s: %w", name, err)
 			}
@@ -4292,15 +4111,13 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		blockedConv := ls.isBlockedAncestorWitnessLocked(convID, pub.ID())
 		ls.mu.RUnlock()
 		if blockedConv {
-			if transportMode == TransportExec {
-				m.revokeExecMember(swarmID, name)
-			} else if transportMode != TransportComlink && m.ls != nil && convID != "" {
+			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = m.ls.CancelCascadeInvocation(cCtx, convID, true)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 				cancel()
 			}
 			if wtInfo != nil {
-				_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 			}
 			return nil, fmt.Errorf("cross-tree witness independence violation: conversation %q is an ancestor witness and cannot spawn as %s", convID, role)
 		}
@@ -4328,47 +4145,44 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		initialModel = nonEmpty(requestedModel, nonEmpty(modelEnum, modelLabel))
 	}
 	rec := &MemberRecord{
-		Name:                name,
-		Role:                role,
-		Agent:               agentName,
-		QuotaClass:          effectiveQC,
-		Permissions:         normPerms,
-		CapabilityTags:      mergedCapTags,
-		ConversationID:      convID,
-		ForkSourceConvID:    forkConvID,
-		ForkRootConvID:      forkRootConvID,
-		PublicID:            pub.ID(),
-		ModelRequested:      requestedModel,
-		ModelEnum:           modelEnum,
-		ModelLabel:          modelLabel,
-		ModelFamily:         modelFamily,
-		CostTier:            costTier,
-		BucketID:            bucketID,
-		OriginalModel:       originalModel,
-		FallbackFrom3P:      fallbackFrom3P,
-		AllowSpillover:      req.AllowSpillover,
-		AnnealingMode:       effectiveMemberAnnealMode,
-		InitialModel:        initialModel,
-		ExplicitModelPin:    explicitPin,
-		Transport:           transportMode,
-		ComlinkPeer:         comlinkPeer,
-		ComlinkCallID:       comlinkCallID,
-		ExecTokenID:         execTokenID,
-		ExecTokenExpiresAt:  execTokenExp,
-		ExecTokenGeneration: execTokenGen,
-		PermissionPolicy:    policy,
-		WorkspaceMode:       wsMode,
-		Worktree:            wtInfo,
-		State:               initState,
-		WakeMode:            WakeModeMentions,
-		WaitingExplicit:     waitingExplicit,
-		StartParked:         shouldStartParked,
-		KickoffDelivered:    kickoffDelivered,
-		Brief:               req.Brief,
-		TaskPrefix:          sanitizeName(req.TaskPrefix),
-		Subscriptions:       defaultMemberSubscriptions(req.Subscriptions...),
-		CreatedAt:           now,
-		LastActiveAt:        now,
+		Name:             name,
+		Role:             role,
+		Agent:            agentName,
+		QuotaClass:       effectiveQC,
+		Permissions:      normPerms,
+		CapabilityTags:   mergedCapTags,
+		ConversationID:   convID,
+		ForkSourceConvID: forkConvID,
+		ForkRootConvID:   forkRootConvID,
+		PublicID:         pub.ID(),
+		ModelRequested:   requestedModel,
+		ModelEnum:        modelEnum,
+		ModelLabel:       modelLabel,
+		ModelFamily:      modelFamily,
+		CostTier:         costTier,
+		BucketID:         bucketID,
+		OriginalModel:    originalModel,
+		FallbackFrom3P:   fallbackFrom3P,
+		AllowSpillover:   req.AllowSpillover,
+		AnnealingMode:    effectiveMemberAnnealMode,
+		InitialModel:     initialModel,
+		ExplicitModelPin: explicitPin,
+		Transport:        transportMode,
+		ComlinkPeer:      comlinkPeer,
+		ComlinkCallID:    comlinkCallID,
+		PermissionPolicy: policy,
+		WorkspaceMode:    wsMode,
+		Worktree:         wtInfo,
+		State:            initState,
+		WakeMode:         WakeModeMentions,
+		WaitingExplicit:  waitingExplicit,
+		StartParked:      shouldStartParked,
+		KickoffDelivered: kickoffDelivered,
+		Brief:            req.Brief,
+		TaskPrefix:       sanitizeName(req.TaskPrefix),
+		Subscriptions:    defaultMemberSubscriptions(req.Subscriptions...),
+		CreatedAt:        now,
+		LastActiveAt:     now,
 	}
 
 	spawnPrefix := fmt.Sprintf("@%s (%s, model=%s, workspace=%s", name, role, nonEmpty(modelLabel, "agent default"), wsMode)
@@ -4387,13 +4201,11 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		case <-preCommitGate:
 		case <-ctx.Done():
 			if wtInfo != nil {
-				_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 			}
-			if transportMode == TransportExec {
-				m.revokeExecMember(swarmID, name)
-			} else if transportMode != TransportComlink && m.ls != nil && convID != "" {
+			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = m.ls.CancelCascadeInvocation(cCtx, convID, true)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 				cancel()
 			}
 			return nil, ctx.Err()
@@ -4410,30 +4222,58 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		}
 		ls.mu.Unlock()
 		if wtInfo != nil {
-			_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 		}
-		if transportMode == TransportExec {
-			m.revokeExecMember(swarmID, name)
-		} else if transportMode != TransportComlink && m.ls != nil && convID != "" {
+		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = m.ls.CancelCascadeInvocation(cCtx, convID, true)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 			cancel()
 		}
 		return nil, fmt.Errorf("swarm %q is no longer active (status=%s)", ls.swarmID, st)
 	}
-	if existing, dup := ls.state.Members[name]; dup && existing.State != MemberStateKilled {
+	if existing, dup := ls.state.Members[name]; ls.memberTeardowns[name] != nil || (dup && existing.State != MemberStateKilled) {
 		ls.mu.Unlock()
 		if wtInfo != nil {
-			_, _ = m.wt.Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 		}
-		if transportMode == TransportExec {
-			m.revokeExecMember(swarmID, name)
-		} else if transportMode != TransportComlink && m.ls != nil && convID != "" {
+		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = m.ls.CancelCascadeInvocation(cCtx, convID, true)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 			cancel()
 		}
 		return nil, fmt.Errorf("member @%s already exists in swarm %s", name, ls.state.SwarmID)
+	}
+	if transportMode == TransportExec {
+		// Issuer rotation changes authority immediately, so mint only after the
+		// final enrollment checks, while the same lock protects publication.
+		// This is local cryptography; no host or worktree I/O occurs under ls.mu.
+		var previousGeneration uint64
+		previous := ls.state.Members[name]
+		if previous != nil {
+			previousGeneration = previous.ExecTokenGeneration
+		}
+		wsRoot := ""
+		if wtInfo != nil {
+			wsRoot = wtInfo.Path
+		} else if len(workerWS) > 0 {
+			wsRoot = strings.TrimPrefix(workerWS[0], "file://")
+		}
+		var ttl time.Duration
+		if req.ExecTokenTTLSeconds > 0 {
+			ttl = time.Duration(req.ExecTokenTTLSeconds) * time.Second
+		}
+		_, claims, mintErr := m.mintExecAuthForMember(swarmID, name, role, pub.ID(), convID, wsRoot, ttl, previousGeneration, previous != nil)
+		if mintErr != nil {
+			ls.mu.Unlock()
+			if wtInfo != nil {
+				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
+			}
+			return nil, fmt.Errorf("mint Style #3 exec auth token for @%s: %w", name, mintErr)
+		}
+		exp := time.Unix(claims.ExpiresAt, 0).UTC()
+		rec.ExecTokenID = claims.TokenID
+		rec.ExecTokenExpiresAt = &exp
+		rec.ExecTokenGeneration = claims.Generation
 	}
 	// Initialize read cursors to current BoardSeq right before emitting the spawn commitment card
 	// so late-spawned members skip stale prior entries on their first unread_only board read.
@@ -4598,7 +4438,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 			kickoffTpl = agentDesc.KickoffTemplate
 		}
 		kickoff := formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, entry.Seq, caller, req.Brief, kickoffTpl)
-		if sendErr := m.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		if sendErr := m.executionHost().Continue(ctx, lsclient.SendMessageParams{
 			CascadeID:       convID,
 			Prompt:          kickoff,
 			PlanModel:       modelEnum,
@@ -5226,7 +5066,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 
 // isBlockingDissentPolicy returns true when witness dissent blocks acceptance (default "", "block", or "block_fast").
 func isBlockingDissentPolicy(p string) bool {
-	return p == "" || p == "block" || p == "block_fast"
+	return reviewpolicy.BlockingDissentPolicy(p)
 }
 
 func checkModelRankCap(newRank, maxRank int) error {
@@ -5485,6 +5325,16 @@ func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetN
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("member @%s not found", target)
 	}
+	if mem.State == MemberStateKilled {
+		cp := cloneMember(mem)
+		ls.mu.Unlock()
+		return &KillMemberResult{Member: cp}, nil
+	}
+	teardown, err := ls.reserveMemberTeardownLocked(target)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
 	convID := mem.ConversationID
 	inherited := mem.Inherited
 	role := mem.Role
@@ -5508,6 +5358,7 @@ func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetN
 		}
 	}
 	ls.mu.Unlock()
+	defer teardown.release()
 
 	isShared := inherited || m.activeMembershipCount(convID) > 1
 	var archivedPath string
@@ -5516,7 +5367,7 @@ func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetN
 	if !isShared {
 		archCh := m.enqueueArchiveMemberTranscript(sid, target, convID)
 		if wtInfo != nil {
-			st, rmErr := m.wt.Remove(ctx, wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, forceWorktree)
+			st, rmErr := m.workspaceCoordinator().Remove(ctx, wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, forceWorktree)
 			wtStatus = st
 			if rmErr != nil {
 				if archCh != nil {
@@ -5534,11 +5385,9 @@ func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetN
 				_ = disp.CloseRemoteMember(cCtx, sid, memCopy)
 				cancel()
 			}
-		} else if transport == TransportExec || activeconv.IsExecConvID(convID) {
-			m.revokeExecMember(sid, target)
-		} else if m.ls != nil && convID != "" {
+		} else if transport != TransportExec && !activeconv.IsExecConvID(convID) && m.ls != nil && convID != "" {
 			cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = m.ls.CancelCascadeInvocation(cCtx, convID, true)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 			cancel()
 		}
 		if archCh != nil {
@@ -5547,6 +5396,13 @@ func (m *Manager) KillMember(ctx context.Context, swarmID, callerConvID, targetN
 	}
 
 	ls.mu.Lock()
+	if !teardown.matchesLocked() {
+		ls.mu.Unlock()
+		return &KillMemberResult{Member: memCopy, WorktreeStatus: wtStatus, ArchivedTranscript: archivedPath}, fmt.Errorf("member @%s changed while teardown was in progress", target)
+	}
+	if !isShared && (transport == TransportExec || activeconv.IsExecConvID(convID)) {
+		m.revokeExecMember(sid, target)
+	}
 	now := time.Now().UTC()
 	setMemberStateLocked(ls.state, mem, MemberStateKilled, now)
 	mem.WaitingExplicit = false
@@ -5623,6 +5479,7 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 	}
 
 	type killTarget struct {
+		reservation     *memberTeardownReservation
 		name            string
 		convID          string
 		inherited       bool
@@ -5712,7 +5569,23 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 			member:          cloneMember(mem),
 		})
 	}
+	reserved := targets[:0]
+	for _, target := range targets {
+		reservation, err := ls.reserveMemberTeardownLocked(target.name)
+		if err != nil {
+			preErrs = append(preErrs, err.Error())
+			continue
+		}
+		target.reservation = reservation
+		reserved = append(reserved, target)
+	}
+	targets = reserved
 	ls.mu.Unlock()
+	defer func() {
+		for _, target := range targets {
+			target.reservation.release()
+		}
+	}()
 
 	if len(targets) == 0 {
 		return &KillMembersBatchResult{Killed: []*KillMemberResult{}, Errors: preErrs}, nil
@@ -5743,7 +5616,7 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 			archCh := m.enqueueArchiveMemberTranscript(sid, t.name, t.convID)
 			var wtSt *worktree.Status
 			if t.wtInfo != nil {
-				st, rmErr := m.wt.Remove(ctx, t.wtInfo.RepoRoot, t.wtInfo.Path, t.wtInfo.BaseCommit, req.Force)
+				st, rmErr := m.workspaceCoordinator().Remove(ctx, t.wtInfo.RepoRoot, t.wtInfo.Path, t.wtInfo.BaseCommit, req.Force)
 				wtSt = st
 				if rmErr != nil {
 					var archived string
@@ -5760,11 +5633,9 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 					_ = disp.CloseRemoteMember(cCtx, sid, t.member)
 					cancel()
 				}
-			} else if (t.member != nil && t.member.Transport == TransportExec) || activeconv.IsExecConvID(t.convID) {
-				m.revokeExecMember(sid, t.name)
-			} else if m.ls != nil && t.convID != "" {
+			} else if (t.member == nil || t.member.Transport != TransportExec) && !activeconv.IsExecConvID(t.convID) && m.ls != nil && t.convID != "" {
 				cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_ = m.ls.CancelCascadeInvocation(cCtx, t.convID, true)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, t.convID, true)
 				cancel()
 			}
 			var archived string
@@ -5786,13 +5657,22 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 	var removedConvs []string
 
 	ls.mu.Lock()
-	for _, oc := range outcomes {
+	for i := range outcomes {
+		oc := &outcomes[i]
 		if oc.err != nil {
+			res.Errors = append(res.Errors, oc.err.Error())
+			continue
+		}
+		if !oc.target.reservation.matchesLocked() {
+			oc.err = fmt.Errorf("member @%s changed while teardown was in progress", oc.target.name)
 			res.Errors = append(res.Errors, oc.err.Error())
 			continue
 		}
 		mem := ls.state.Members[oc.target.name]
 		if mem != nil {
+			if !oc.shared && (mem.Transport == TransportExec || activeconv.IsExecConvID(mem.ConversationID)) {
+				m.revokeExecMember(sid, oc.target.name)
+			}
 			setMemberStateLocked(ls.state, mem, MemberStateKilled, now)
 			mem.WaitingExplicit = false
 			mem.PendingWakeSeq = 0
@@ -6309,32 +6189,7 @@ const maxNexumPlanRevisionTasks = 256
 
 // evaluateGateDepsLocked inspects a task's GateDeps against current AccordRecords.
 func (ls *liveSwarm) evaluateGateDepsLocked(rec *TaskRecord) (ready bool, mismatch bool) {
-	if rec == nil || len(rec.GateDeps) == 0 {
-		return true, false
-	}
-	for _, gd := range rec.GateDeps {
-		gid := sanitizeName(gd.GateID)
-		ac, exists := ls.state.Accords[gid]
-		if !exists || ac == nil || ac.Phase == nex.AccordPhaseOpen {
-			return false, false
-		}
-		reqPhase := gd.RequiredPhase
-		if reqPhase == "" {
-			reqPhase = nex.AccordPhaseDecided
-		}
-		if ac.Phase != reqPhase {
-			return false, true
-		}
-		if reqPhase == nex.AccordPhaseDecided {
-			wantOpt := sanitizeName(gd.OptionID)
-			if wantOpt != "" {
-				if ac.Outcome == nil || ac.Outcome.WinningOptionID != wantOpt {
-					return false, true
-				}
-			}
-		}
-	}
-	return true, false
+	return lifecycle.EvaluateGates(ls.state.Accords, rec)
 }
 
 // taskDepsAndGatesReadyLocked verifies that a registered task's dependencies and Accord gates are satisfied.
@@ -7338,37 +7193,27 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 		return nil, nil, errors.New("nexum independence violation: @coordinator is task owner/decider and cannot be the task worker; spawn a named worker")
 	}
 
-	// Gate execution on tree-wide MaxConcurrentActive AND per-host NECTERE_MAX_LOCAL_ACTIVE (non-comlink only).
-	treeSlotHeld := false
-	localSlotHeld := false
+	// Reserve exact generation/operation references in the existing tree→host order.
+	resourceScope := resources.Scope{SwarmID: ls.swarmID, TaskName: taskName, Generation: rec.Generation + 1, Operation: opTok}
+	var rootResources *resources.RootResources
+	var localResources *resources.HostActive
 	if ls.treeTracker != nil {
-		if !ls.treeTracker.TryAcquireConcurrentActive(ls.swarmID, assigneeConvID, taskName) {
-			return nil, nil, fmt.Errorf("tree concurrent active limit reached (%d/%d); task %q deferred until capacity frees",
-				ls.treeTracker.ConcurrentActiveCount(), ls.treeTracker.maxConcurrentActive, taskName)
-		}
-		treeSlotHeld = true
+		rootResources = ls.treeTracker.RootResources
 	}
-	if isLocalActiveConvEligible(assigneeConvID, assigneeTransport) && ls.mgr != nil && ls.mgr.localActive != nil {
-		maxLoc := ls.mgr.maxLocalActiveLimit()
-		if !ls.mgr.localActive.TryAcquire(ls.swarmID, assigneeConvID, taskName, maxLoc) {
-			if treeSlotHeld && ls.treeTracker != nil {
-				ls.treeTracker.ReleaseConcurrentActive(ls.swarmID, assigneeConvID, taskName)
-			}
-			return nil, nil, fmt.Errorf("local active conversation cap reached (%d/%d, %s); task %q queued until local slot frees",
-				ls.mgr.localActive.Count(), maxLoc, EnvMaxLocalActive, taskName)
-		}
-		localSlotHeld = true
+	maxLoc := 0
+	if isLocalActiveConvEligible(assigneeConvID, assigneeTransport) && ls.mgr != nil {
+		localResources = ls.mgr.localActive
+		maxLoc = ls.mgr.maxLocalActiveLimit()
 	}
-	rollbackExecSlots := func() {
-		if localSlotHeld && ls.mgr != nil && ls.mgr.localActive != nil {
-			ls.mgr.localActive.Release(ls.swarmID, assigneeConvID, taskName)
-			localSlotHeld = false
+	executionReservation, admissionErr := resources.ReserveExecution(resourceScope, assigneeConvID, rootResources, localResources, maxLoc)
+	if admissionErr != nil {
+		var blocked *resources.AdmissionError
+		if errors.As(admissionErr, &blocked) && blocked.Stage == resources.AdmissionTree {
+			return nil, nil, fmt.Errorf("tree concurrent active limit reached (%d/%d); task %q deferred until capacity frees", ls.treeTracker.ConcurrentActiveCount(), ls.treeTracker.ConcurrentActiveLimit(), taskName)
 		}
-		if treeSlotHeld && ls.treeTracker != nil {
-			ls.treeTracker.ReleaseConcurrentActive(ls.swarmID, assigneeConvID, taskName)
-			treeSlotHeld = false
-		}
+		return nil, nil, fmt.Errorf("local active conversation cap reached (%d/%d, %s); task %q queued until local slot frees", localResources.Count(), maxLoc, EnvMaxLocalActive, taskName)
 	}
+	rollbackExecSlots := executionReservation.Release
 
 	witnessNames := ls.selectWitnessesLocked(rec, assignee, req)
 	if len(witnessNames) == 0 {
@@ -7430,7 +7275,7 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 		provisionalLeaseHeld = true
 	}
 
-	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+	coordPub, ok, err := ls.vault.PublicKey(RoleCoordinator)
 	if err != nil || !ok {
 		rollbackLeaseOnErr()
 		return nil, nil, errors.New("coordinator identity missing")
@@ -7530,183 +7375,36 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 	goalID := ls.state.NexumGoalID
 	taskID := rec.TaskID
 	vault := ls.vault
-	snapGen := rec.Generation
-	snapHead := rec.ProtocolHead
-	snapStatus := rec.Status
+	claimInput := lifecycle.ClaimCommit{
+		TaskName: taskName, GoalID: goalID, TaskID: taskID, Expected: lifecycle.VersionOf(rec),
+		Height: h, WorkBy: workBy, ReturnBy: returnBy, LeaseUntil: leaseUntil,
+		TokenLimit: defaultProtocolTokenResourceLimit, Coordinator: coordPub, Worker: workerPub,
+		SubleaseDecider: subleaseDeciderPub, Participants: slices.Clone(participants),
+		RequiredWitnessIDs: slices.Clone(reqWitnessPubIDs), DissentPolicy: effectiveDissentPolicy,
+		ResolvedDependencies: slices.Clone(preResolvedDeps), ParentLease: claimParentLease, Envelope: claimEnvelope,
+	}
+	claimSigners := make(map[string]commitment.Signer, len(admitActors))
+	for _, actor := range admitActors {
+		claimInput.AdmitActors = append(claimInput.AdmitActors, lifecycle.ClaimActor{Name: actor.name, Public: actor.pub})
+		claimSigners[actor.name] = memberSigner{actor.vault, actor.name}
+	}
+	for _, witness := range witnessMeta {
+		claimInput.Witnesses = append(claimInput.Witnesses, lifecycle.ClaimWitness{Name: witness.name, PublicID: witness.pubID})
+	}
 
 	// Release ls.mu strictly for pure Nexum/Vault I/O while inFlightOps[taskName] + provisional path lease protect the task.
 	ls.mu.Unlock()
 
-	var lease nex.TaskLease
-	var head string
-	var resolvedDeps []nex.TaskDependency
+	var claimReceipt lifecycle.ClaimReceipt
 	var ioErr error
-
 	stores, _, releaseStores, sErr := ls.mgr.acquireSwarmStores(ls)
 	if sErr != nil {
 		ioErr = fmt.Errorf("acquire swarm stores for claim %q: %w", taskName, sErr)
 	} else {
-		func() {
-			defer releaseStores()
-			taskSpec, tErr := stores.Goals.Task(goalID, taskID)
-			if tErr != nil {
-				ioErr = fmt.Errorf("load TaskSpec %q: %w", taskName, tErr)
-				return
-			}
-			ownerPerms := []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}
-			if claimParentLease != nil {
-				ownerPerms = []nex.ProtocolPermission{nex.PermitCommit, nex.PermitReturn}
-			}
-			roles := []nex.RoleGrant{
-				{
-					ID:                 "owner",
-					Actor:              coordPub.ID(),
-					Label:              "owner",
-					Scope:              taskSpec.Scope,
-					Permissions:        ownerPerms,
-					ExpiresAtHeight:    returnBy,
-					LimitsHash:         nex.Hash(taskSpec.Scope + ":owner"),
-					EvidenceObligation: taskSpec.AcceptanceHash,
-				},
-				{
-					ID:                 "worker",
-					Actor:              workerPub.ID(),
-					Label:              "worker",
-					Scope:              taskSpec.Scope,
-					Permissions:        []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn},
-					ExpiresAtHeight:    returnBy,
-					LimitsHash:         nex.Hash(taskSpec.Scope + ":worker"),
-					EvidenceObligation: taskSpec.AcceptanceHash,
-				},
-			}
-			if claimParentLease != nil {
-				roles = append(roles, nex.RoleGrant{
-					ID:                 "decider",
-					Actor:              subleaseDeciderPub.ID(),
-					Label:              "decider",
-					Scope:              taskSpec.Scope,
-					Permissions:        []nex.ProtocolPermission{nex.PermitDecide, nex.PermitReturn},
-					ExpiresAtHeight:    returnBy,
-					LimitsHash:         nex.Hash(taskSpec.Scope + ":decider"),
-					EvidenceObligation: taskSpec.AcceptanceHash,
-				})
-			}
-			for _, wm := range witnessMeta {
-				roles = append(roles, nex.RoleGrant{
-					ID:                 "witness-" + sanitizeName(wm.name),
-					Actor:              wm.pubID,
-					Label:              "witness",
-					Scope:              taskSpec.Scope,
-					Permissions:        []nex.ProtocolPermission{nex.PermitReview},
-					ExpiresAtHeight:    returnBy,
-					LimitsHash:         nex.Hash(taskSpec.Scope + ":witness:" + wm.name),
-					EvidenceObligation: taskSpec.AcceptanceHash,
-				})
-			}
-
-			pSpec := nex.ProtocolSpec{
-				Version:           nex.ProtocolVersionV2,
-				TaskID:            taskSpec.ID(),
-				Generation:        nextGen,
-				Nonce:             sanitizeName(fmt.Sprintf("%s-g%d", taskName, nextGen)),
-				Purpose:           taskSpec.Purpose,
-				IntendedOutcome:   taskSpec.Purpose,
-				Scope:             taskSpec.Scope,
-				SpecificationHash: taskSpec.SpecificationHash,
-				AcceptanceHash:    taskSpec.AcceptanceHash,
-				FailurePolicyHash: taskSpec.FailurePolicyHash,
-				Initiator:         coordPub.ID(),
-				Participants:      participants,
-				Roles:             roles,
-				WorkByHeight:      workBy,
-				ReturnByHeight:    returnBy,
-				RequiredWitnesses: reqWitnessPubIDs,
-				DissentPolicy:     effectiveDissentPolicy,
-				MaxEvents:         32,
-				Resources: []nex.ResourceLimit{
-					{Resource: "tokens", Maximum: defaultProtocolTokenResourceLimit},
-				},
-				Return: nex.ReturnRequirements{
-					SuccessArtifacts:   taskSpec.Outputs,
-					FailureArtifacts:   taskSpec.FailureOutputs,
-					AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"},
-					AllowSuccessors:    true,
-				},
-			}
-			protoInst, pErr := nex.NewProtocol(pSpec)
-			if pErr != nil {
-				ioErr = fmt.Errorf("nexum NewProtocol(%q): %w", taskName, pErr)
-				return
-			}
-			if len(taskSpec.PlannedDependencies) > 0 {
-				resolvedDeps = preResolvedDeps
-			}
-			claimReq := nex.ClaimRequest{
-				GoalID:               goalID,
-				TaskID:               taskSpec.ID(),
-				WorkerID:             workerPub.ID(),
-				RequestID:            sanitizeName(fmt.Sprintf("claim-%s-g%d", taskName, nextGen)),
-				ProtocolID:           protoInst.View().ID,
-				ExpectedGeneration:   expectedGen,
-				LeaseUntilHeight:     leaseUntil,
-				ResolvedDependencies: resolvedDeps,
-				ParentLease:          claimParentLease,
-				Envelope:             claimEnvelope,
-			}
-			claimSig := nex.Sign(coordID, nex.ClaimSignatureDomain, claimReq)
-			cLease, cErr := stores.Coordination.Claim(claimReq, claimSig, pSpec, h)
-			if cErr != nil {
-				ioErr = fmt.Errorf("nexum CoordinationStore.Claim(%q): %w", taskName, cErr)
-				return
-			}
-			if vErr := vault.PutClaim(cLease.ProtocolID, claimReq, claimSig); vErr != nil {
-				ioErr = vErr
-				return
-			}
-
-			steps := make([]nex.ProtocolStep, 0, len(admitActors)+1)
-			for _, p := range admitActors {
-				actor := p
-				steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-					cmd := nex.ProtocolCommand{
-						ProtocolID: cLease.ProtocolID,
-						Head:       view.Head,
-						Actor:      actor.pub.ID(),
-						GrantID:    "",
-						Scope:      "",
-						Action:     "admit",
-						RequestID:  sanitizeName("admit-" + actor.name),
-						Height:     h,
-					}
-					sig, sErr := actor.vault.SignDomain(actor.name, "protocol", cmd)
-					if sErr != nil {
-						return cmd, nil, false, sErr
-					}
-					return cmd, sig, true, nil
-				})
-			}
-			steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				cmd := nex.ProtocolCommand{
-					ProtocolID: cLease.ProtocolID,
-					Head:       view.Head,
-					Actor:      coordPub.ID(),
-					GrantID:    "owner",
-					Scope:      taskSpec.Scope,
-					Action:     "commit",
-					RequestID:  sanitizeName(fmt.Sprintf("commit-%s-g%d", taskName, nextGen)),
-					Height:     h,
-				}
-				return cmd, nex.Sign(coordID, "protocol", cmd), true, nil
-			})
-			transView, tErr := stores.Protocols.Transact(cLease.ProtocolID, h, steps...)
-			if tErr != nil {
-				ioErr = fmt.Errorf("nexum ProtocolStore.Transact(admit+commit %q): %w", taskName, tErr)
-				return
-			}
-			lease = cLease
-			head = transView.Head
-		}()
+		claimReceipt, ioErr = (commitment.ClaimAdapter{Stores: stores, Signers: claimSigners, Claims: vault}).CommitClaim(claimInput)
+		releaseStores()
 	}
+	lease, head := claimReceipt.Lease, claimReceipt.ProtocolHead
 
 	// Re-acquire ls.mu and re-verify active swarm + (Generation, ProtocolHead, Status) before committing in-memory state.
 	ls.mu.Lock()
@@ -7719,7 +7417,7 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 		return nil, nil, fmt.Errorf("swarm %q is no longer active during claim of %q", ls.swarmID, taskName)
 	}
 	rec = ls.state.Tasks[taskName]
-	if rec == nil || rec.Generation != snapGen || rec.ProtocolHead != snapHead || rec.Status != snapStatus {
+	if !claimInput.Expected.Matches(rec) {
 		rollbackLeaseOnErr()
 		return nil, nil, fmt.Errorf("task %q state changed concurrently during claim", taskName)
 	}
@@ -7729,33 +7427,18 @@ func (ls *liveSwarm) claimTaskLocked(caller string, req ClaimTaskRequest, deferP
 
 	now := time.Now().UTC()
 	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
-	rec.DissentPolicy = effectiveDissentPolicy
-	if len(resolvedDeps) > 0 {
-		rec.PinnedDeps = resolvedDeps
+	claimResult, transitionErr := lifecycle.ApplyClaim(rec, lifecycle.ClaimTransition{
+		Expected: claimInput.Expected, Assignee: assignee, Witnesses: witnessNames,
+		DissentPolicy: effectiveDissentPolicy, Height: h, WorkBy: workBy, ReturnBy: returnBy,
+		Receipt: claimReceipt, Now: now,
+	})
+	if transitionErr != nil {
+		rollbackLeaseOnErr()
+		return nil, nil, transitionErr
 	}
-	rec.Assignee = assignee
-	rec.RequiredWitnesses = witnessNames
-	rec.Generation = nextGen
-	rec.ProtocolID = lease.ProtocolID
-	rec.ProtocolHead = head
-	rec.Lease = &lease
-	rec.AttemptHeight = h + 1
-	rec.WorkByHeight = workBy
-	rec.ReturnByHeight = returnBy
-	setTaskStatusLocked(rec, TaskStatusActive, now)
-	rec.PendingReclaim = nil
-	rec.Reviews = nil
-	rec.ChallengeCount = 0
-	if nextGen > 1 {
-		rec.Artifacts = make(map[string]nex.ArtifactRef)
-	}
-	rec.ReportHash = ""
-	rec.ReportOutcome = ""
-	rec.ReportSummary = ""
-	rec.ReportedAt = nil
-	rec.ResolutionOutcome = ""
-	rec.ResolutionReason = ""
-	rec.UpdatedAt = now
+	*rec = *claimResult.Task
+	ls.mgr.taskResources.SetExecution(resourceScope, executionReservation)
+
 	ls.state.UpdatedAt = now
 	ls.syncTaskSubscriptionsOnClaimLocked(rec, assignee, witnessNames)
 	ls.dirtySet.MarkMeta()
@@ -7959,8 +7642,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 	}
 
-	acquiredFam := ""
-	acquiredBucket := ""
+	var quotaReservation *resources.QuotaReservation
 	if memberUsesLocalAIMDQuota(am) {
 		if m.bucketCtrl != nil {
 			bid, fam, switched, blocked := ls.gateWorkerBucketForDispatchLocked(am, cand.Name)
@@ -7968,31 +7650,21 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 				ls.mu.Unlock()
 				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
 			}
-			if bid != "" {
-				if !m.bucketCtrl.TryAcquireForQuotaClass(bid, am.QuotaClass, am.Role) {
-					m.bucketCtrl.MarkDeferredBucket(bid)
-					if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
-						m.quotaCtrl.MarkDeferred(fam)
-					}
-					ls.mu.Unlock()
-					return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
-				}
-				acquiredBucket = bid
+			quotaFamily := fam
+			if fam != "google" && fam != "anthropic" {
+				quotaFamily = ""
 			}
-			if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
-				if !m.quotaCtrl.TryAcquire(fam) {
-					if acquiredBucket != "" {
-						m.bucketCtrl.ReleaseBucket(acquiredBucket, false)
-					}
-					m.quotaCtrl.MarkDeferred(fam)
-					if bid != "" {
-						m.bucketCtrl.MarkDeferredBucket(bid)
-					}
-					ls.mu.Unlock()
-					return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
+			var quotaErr error
+			quotaReservation, quotaErr = resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(am.QuotaClass, am.Role), m.bucketCtrl.admission(), m.quotaCtrl.admission())
+			if quotaErr != nil {
+				m.bucketCtrl.MarkDeferredBucket(bid)
+				if quotaFamily != "" {
+					m.quotaCtrl.MarkDeferred(quotaFamily)
 				}
-				acquiredFam = fam
+				ls.mu.Unlock()
+				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
 			}
+
 			if !switched && am.HorizontalSwitches != 0 {
 				am.HorizontalSwitches = 0
 				ls.dirtySet.MarkMember(am.Name)
@@ -8005,12 +7677,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 	cp, wake, err := ls.claimTaskLocked(caller, req, false, "", 0, false)
 	eff := ls.takePostUnlockEffectsLocked()
 	if err != nil {
-		if acquiredBucket != "" {
-			m.bucketCtrl.ReleaseBucket(acquiredBucket, false)
-		}
-		if acquiredFam != "" && m.quotaCtrl != nil {
-			m.quotaCtrl.Release(acquiredFam, false)
-		}
+		quotaReservation.Release(false)
 		if errors.Is(err, ErrQueueEmpty) {
 			ls.mu.Unlock()
 			m.runPostUnlockEffects(eff)
@@ -8020,8 +7687,8 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		m.runPostUnlockEffects(eff)
 		return nil, err
 	}
-	if acquiredBucket != "" || acquiredFam != "" {
-		m.recordAIMDTaskSlot(ls.swarmID, cp.Name, acquiredFam, acquiredBucket)
+	if quotaReservation != nil {
+		m.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: cp.Name, Generation: cp.Generation}, quotaReservation)
 	}
 	if am = ls.state.Members[assignee]; am != nil {
 		if am.WorkspaceMode != "" {
@@ -8354,8 +8021,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			ls.mu.RUnlock()
 			return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", req.Slot, taskName, preOutputs)
 		}
+		contributionGeneration := preRec.Generation
 		ls.mu.RUnlock()
-		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req)
+		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req, contributionGeneration)
 	}
 	parentSwarmID := ls.state.SwarmID
 	parentTaskID := preRec.TaskID
@@ -8575,7 +8243,6 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v); omit slot or use %q", req.Slot, taskName, rec.Outputs, rec.Outputs[0])
 	}
-	additionalSlotKeys := make([]string, 0, len(req.AdditionalSlots))
 	additionalSlotContent := make(map[string]string, len(req.AdditionalSlots))
 	for rawKey, val := range req.AdditionalSlots {
 		ck := sanitizeName(rawKey)
@@ -8605,9 +8272,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			return nil, fmt.Errorf("additional_slots contains duplicate normalized slot %q", ck)
 		}
 		additionalSlotContent[ck] = val
-		additionalSlotKeys = append(additionalSlotKeys, ck)
 	}
-	sort.Strings(additionalSlotKeys)
 	stagedArtifacts := make(map[string]nex.ArtifactRef, len(rec.Artifacts))
 	for k, v := range rec.Artifacts {
 		stagedArtifacts[k] = v
@@ -8629,6 +8294,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	gen := rec.Generation
 	purpose := rec.Purpose
 	arts := ls.artifacts
+	reportSigner := memberSigner{vault: ls.vault, member: caller}
 	snapGen := rec.Generation
 	snapHead := rec.ProtocolHead
 	snapStatus := rec.Status
@@ -8648,22 +8314,17 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 
 	var artRef nex.ArtifactRef
 	var sealedStream *SealedStreamingReport
-	var report nex.WorkReport
+	var reportReceipt lifecycle.ReportReceipt
 	var head string
 	var ioErr error
-
-	artRef, ioErr = arts.Put([]byte(req.Content), req.MediaType)
-	if ioErr != nil {
-		ioErr = fmt.Errorf("store artifact: %w", ioErr)
-	} else {
-		for _, addKey := range additionalSlotKeys {
-			addRef, putErr := arts.Put([]byte(additionalSlotContent[addKey]), req.MediaType)
-			if putErr != nil {
-				ioErr = fmt.Errorf("store additional slot %q: %w", addKey, putErr)
-				break
-			}
-			stagedArtifacts[addKey] = addRef
-			extraTaskArtifacts[addKey] = addRef
+	reportAdapter := commitment.ReportAdapter{Artifacts: arts, Signer: reportSigner}
+	reportArtifacts, ioErr := reportAdapter.StoreArtifacts(lifecycle.ReportArtifactCommand{
+		Content: req.Content, MediaType: req.MediaType, AdditionalSlots: additionalSlotContent, StagedArtifacts: stagedArtifacts,
+	})
+	if ioErr == nil {
+		artRef = reportArtifacts.Primary
+		for name, ref := range reportArtifacts.AdditionalArtifacts {
+			extraTaskArtifacts[name] = ref
 		}
 	}
 	if ioErr == nil && (req.StreamingReport != nil || len(req.StreamingCheckpoints) > 0 || req.StreamingSealSigned) {
@@ -8684,95 +8345,23 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		}
 	}
 	if ioErr == nil {
-		var inputs []nex.NamedArtifact
-		for _, dep := range pinnedDeps {
-			raw, gErr := arts.GetByDigest(dep.Digest)
-			if gErr != nil {
-				ioErr = fmt.Errorf("verify pinned upstream input %q (%s): %w", dep.Input, dep.Digest, gErr)
-				break
-			}
-			inRef := nex.ArtifactRef{Digest: dep.Digest, Size: uint64(len(raw)), MediaType: "text/markdown"}
-			inputs = append(inputs, nex.NamedArtifact{Name: dep.Input, Ref: inRef})
+		commit := lifecycle.ReportCommit{
+			TaskName: taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: req.Summary,
+			Expected: lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus},
+			Height:   h, Worker: workerPub, Outcome: workOutcome, Artifacts: reportArtifacts,
+			AllowedSlots: allowedSlotsCopy, PinnedDependencies: pinnedDeps, ExtraOutputs: extraOutputs,
+			ExtraEvidence: extraEvidence, ManifestClaims: manifestClaims, Attestation: workAtt, TokenTotal: reportTokenTotal,
 		}
+		var preparedReport nex.WorkReport
+		preparedReport, ioErr = reportAdapter.PrepareReport(commit)
 		if ioErr == nil {
-			evidenceList := []string{artRef.Digest}
-			outputsList := make([]nex.NamedArtifact, 0, 1+len(allowedSlotsCopy)+len(extraOutputs))
-			outputsList = append(outputsList, nex.NamedArtifact{Name: slot, Ref: artRef})
-			emittedSlots := map[string]bool{slot: true}
-			// Bundle all staged and newly provided declared secondary slots deterministically.
-			for _, declSlot := range allowedSlotsCopy {
-				if emittedSlots[declSlot] {
-					continue
-				}
-				if ref, exists := stagedArtifacts[declSlot]; exists && ref.Digest != "" {
-					outputsList = append(outputsList, nex.NamedArtifact{Name: declSlot, Ref: ref})
-					if !slices.Contains(evidenceList, ref.Digest) {
-						evidenceList = append(evidenceList, ref.Digest)
-					}
-					emittedSlots[declSlot] = true
-				}
-			}
-			for _, addKey := range additionalSlotKeys {
-				if emittedSlots[addKey] {
-					continue
-				}
-				if ref, exists := stagedArtifacts[addKey]; exists && ref.Digest != "" {
-					outputsList = append(outputsList, nex.NamedArtifact{Name: addKey, Ref: ref})
-					if !slices.Contains(evidenceList, ref.Digest) {
-						evidenceList = append(evidenceList, ref.Digest)
-					}
-					emittedSlots[addKey] = true
-				}
-			}
-			for _, ev := range extraEvidence {
-				if ev != "" && !slices.Contains(evidenceList, ev) {
-					evidenceList = append(evidenceList, ev)
-				}
-			}
-			outputsList = append(outputsList, extraOutputs...)
-
-			report = nex.WorkReport{
-				Outcome:    workOutcome,
-				Stage:      "report-" + taskName,
-				ReasonHash: nex.Hash(nonEmpty(req.Summary, purpose)),
-				Evidence:   evidenceList,
-				Manifest: &nex.EvidenceManifest{
-					Inputs:     inputs,
-					Outputs:    outputsList,
-					Claims:     manifestClaims,
-					MethodHash: nex.Hash("nectere-swarm-worker"),
-				},
-				Attestation: workAtt,
-			}
 			stores, _, releaseStores, sErr := m.acquireSwarmStores(ls)
 			if sErr != nil {
 				ioErr = fmt.Errorf("acquire swarm stores for report %q: %w", taskName, sErr)
 			} else {
-				// Populate WorkReport.Resources to match ProtocolSpec.Resources (preserving legacy 0-resource protocols).
-				if pBundle, bErr := stores.Protocols.Export(protoID); bErr == nil && len(pBundle.Spec.Resources) > 0 {
-					resUse := make([]nex.ResourceUse, 0, len(pBundle.Spec.Resources))
-					for _, lim := range pBundle.Spec.Resources {
-						used := uint64(0)
-						if lim.Resource == "tokens" {
-							used = reportTokenTotal
-						}
-						if used > lim.Maximum {
-							used = lim.Maximum
-						}
-						resUse = append(resUse, nex.ResourceUse{Resource: lim.Resource, Used: used})
-					}
-					report.Resources = resUse
-				}
-				cmd, pErr := stores.Protocols.Prepare(protoID, workerPub.ID(), "worker", scope, "report", sanitizeName(fmt.Sprintf("report-%s-g%d", taskName, gen)), h)
-				if pErr != nil {
-					ioErr = pErr
-				} else {
-					cmd.Report = &report
-					head, ioErr = stores.Protocols.Apply(protoID, cmd, nex.Sign(workerID, "protocol", cmd), h)
-					if ioErr != nil {
-						ioErr = fmt.Errorf("nexum ProtocolStore.Apply(report): %w", ioErr)
-					}
-				}
+				reportAdapter.Stores = stores
+				reportReceipt, ioErr = reportAdapter.CommitPreparedReport(commit, preparedReport)
+				head = reportReceipt.ProtocolHead
 				releaseStores()
 			}
 		}
@@ -8795,47 +8384,31 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 
 	now := m.nowForLineage().UTC()
-	rec.AttemptHeight = h + 1
-	rec.ProtocolHead = head
-	rec.ReportHash = nex.Hash(report)
-	rec.ReportOutcome = workOutcome
-	rec.ReportSummary = nonEmpty(req.Summary, truncateText(req.Content, 240))
-	rec.ReportAttestation = workAtt
-	rec.ReportedAt = &now
-	if rec.Artifacts == nil {
-		rec.Artifacts = make(map[string]nex.ArtifactRef)
-	}
-	rec.Artifacts[slot] = artRef
-	for k, v := range extraTaskArtifacts {
-		rec.Artifacts[k] = v
-	}
-	if effProtoVer > 0 {
-		rec.ProtocolVersion = effProtoVer
-	}
-	if effProtoVer == ProtocolVersionV3 || strings.TrimSpace(req.CausalStageID) != "" {
-		rec.CausalStageID = causalStageID
-	}
+	var streamMetadata *lifecycle.ReportStreamingMetadata
 	if sealedStream != nil {
-		rec.StreamingChunks = int(sealedStream.CheckpointCount)
-		rec.StreamingRootDigest = sealedStream.SealedRootDigest
+		streamMetadata = &lifecycle.ReportStreamingMetadata{CheckpointCount: sealedStream.CheckpointCount, RootDigest: sealedStream.SealedRootDigest}
+	}
+	reportCausalStage := ""
+	if effProtoVer == ProtocolVersionV3 || strings.TrimSpace(req.CausalStageID) != "" {
+		reportCausalStage = causalStageID
+	}
+	transition, transitionErr := lifecycle.ApplyReport(rec, lifecycle.ReportTransition{
+		Expected: lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus},
+		Height:   h, Receipt: reportReceipt, Summary: nonEmpty(req.Summary, truncateText(req.Content, 240)),
+		Slot: slot, PrimaryArtifact: artRef, ExtraArtifacts: extraTaskArtifacts,
+		ProtocolVersion: effProtoVer, CausalStageID: reportCausalStage, Streaming: streamMetadata,
+		SpeculativeGroup: req.SpeculativeGroup, SpeculativeAttemptID: req.SpeculativeAttemptID, SpeculativeWinner: req.SpeculativeWinner,
+		ChildSwarmIDs: mergedChildren, ChildRollupDigests: rollupDigests, Now: now,
+	})
+	if transitionErr != nil {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, transitionErr
+	}
+	*rec = *transition.Task
+	if sealedStream != nil {
 		ls.recordV3StreamingReport(taskName, sealedStream.Report)
 	}
-	if sg := strings.TrimSpace(req.SpeculativeGroup); sg != "" {
-		rec.SpeculativeGroup = sg
-	}
-	if sa := strings.TrimSpace(req.SpeculativeAttemptID); sa != "" {
-		rec.SpeculativeAttemptID = sa
-	}
-	if req.SpeculativeWinner {
-		rec.SpeculativeWinner = true
-	}
-	if len(mergedChildren) > 0 {
-		rec.ChildSwarmIDs = mergedChildren
-		rec.DelegatedChildSwarmID = ""
-		rec.ChildRollupDigests = rollupDigests
-	}
-	setTaskStatusLocked(rec, TaskStatusReported, now)
-	rec.UpdatedAt = now
 	ls.state.UpdatedAt = now
 	parkedRemote := false
 	if mem := ls.state.Members[caller]; mem != nil {
@@ -8865,13 +8438,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	ls.dirtySet.MarkTask(taskName)
 	ls.dirtySet.MarkMember(caller)
 	if ls.treeTracker != nil {
-		ls.treeTracker.ReleaseConcurrentActive(ls.swarmID, callerConvID, taskName)
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
 	}
-	if m.localActive != nil && callerConvID != "" {
-		m.localActive.Release(ls.swarmID, callerConvID, taskName)
-	}
-	m.releaseAIMDTaskSlot(ls.swarmID, taskName, false)
+	m.taskResources.ReleaseExecution(ls.swarmID, taskName, rec.Generation)
+	m.releaseAIMDTaskSlot(ls.swarmID, taskName, rec.Generation, false)
 	m.releaseRemotePeerTaskSlot(ls.swarmID, taskName)
 
 	// Option C3 PathLeaseMode transition on ReportWork (leaf lock pathLeaseIndex.mu under ls.mu).
@@ -9070,7 +8640,7 @@ func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, task
 // stageContributionSubSlot stores a declared non-primary output slot content-addressed while
 // keeping the task in TaskStatusActive so the primary ReportWork commit bundles all staged slots
 // into WorkReport.Manifest.Outputs and TaskResult.Artifacts.
-func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest) (*TaskRecord, error) {
+func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64) (*TaskRecord, error) {
 	ls.mu.Lock()
 	rec, ok := ls.state.Tasks[taskName]
 	if !ok {
@@ -9085,6 +8655,11 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("only leased worker @%s may stage slot %q on task %q (caller=@%s)", rec.Assignee, slot, taskName, caller)
 	}
+	if expectedGen > 0 && rec.Generation != expectedGen {
+		liveGeneration := rec.Generation
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q generation mismatch: expected=%d live=%d", taskName, expectedGen, liveGeneration)
+	}
 	if !slices.Contains(rec.Outputs, slot) {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", slot, taskName, rec.Outputs)
@@ -9095,30 +8670,28 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		return nil, opErr
 	}
 	arts := ls.artifacts
-	snapGen := rec.Generation
-	snapStatus := rec.Status
+	contributionVersion := lifecycle.VersionOf(rec)
 	ls.mu.Unlock()
 
-	artRef, putErr := arts.Put([]byte(req.Content), req.MediaType)
+	artRef, putErr := (commitment.ReportAdapter{Artifacts: arts}).StoreContribution(slot, req.Content, req.MediaType)
 
 	ls.mu.Lock()
 	if putErr != nil {
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		ls.mu.Unlock()
-		return nil, fmt.Errorf("store contribution slot %q: %w", slot, putErr)
+		return nil, putErr
 	}
 	rec = ls.state.Tasks[taskName]
-	if rec == nil || rec.Generation != snapGen || rec.Status != snapStatus {
+	now := m.nowForLineage().UTC()
+	transition, transitionErr := lifecycle.ApplyContribution(rec, lifecycle.ContributionTransition{
+		TaskName: taskName, Expected: contributionVersion, Slot: slot, Artifact: artRef, Now: now,
+	})
+	if transitionErr != nil {
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		ls.mu.Unlock()
-		return nil, fmt.Errorf("task %q state changed concurrently while staging slot %q", taskName, slot)
+		return nil, transitionErr
 	}
-	now := m.nowForLineage().UTC()
-	if rec.Artifacts == nil {
-		rec.Artifacts = make(map[string]nex.ArtifactRef)
-	}
-	rec.Artifacts[slot] = artRef
-	rec.UpdatedAt = now
+	*rec = *transition.Task
 	ls.state.UpdatedAt = now
 	if mem := ls.state.Members[caller]; mem != nil {
 		mem.LastActiveAt = now
@@ -9192,36 +8765,26 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	if !ok {
 		return nil, nil, nil, nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
-	if rec.Status != TaskStatusReported && rec.Status != TaskStatusReviewed {
-		return nil, nil, nil, nil, fmt.Errorf("task %q has no reported work to review (status=%s)", taskName, rec.Status)
-	}
-	if rec.Assignee == caller {
-		return nil, nil, nil, nil, fmt.Errorf("nexum independence violation: @%s cannot witness-review its own task %q", caller, taskName)
-	}
-	if !slices.Contains(rec.RequiredWitnesses, caller) {
-		return nil, nil, nil, nil, fmt.Errorf("@%s is not an assigned witness for task %q (witnesses: %v)", caller, taskName, rec.RequiredWitnesses)
+	if err := reviewpolicy.ValidateAssignment(rec, caller); err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	existingIdx := slices.IndexFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == caller })
 	if existingIdx >= 0 {
-		if challengeText == "" {
-			return nil, nil, nil, nil, fmt.Errorf("@%s already submitted a WitnessReview for task %q (gen %d)", caller, taskName, rec.Generation)
+		challengeTok, challengeOwned, reserveErr := ls.acquireTaskOpLocked(taskName, 0)
+		if reserveErr != nil {
+			return nil, nil, nil, nil, reserveErr
 		}
-		hasApprove := slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return !r.Dissent })
-		hasDissent := slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
-		if !(hasApprove && hasDissent) {
-			return nil, nil, nil, nil, fmt.Errorf("challenge_assessment is only permitted on split witness verdicts for task %q", taskName)
-		}
-		if rec.ChallengeCount >= maxWitnessChallengeExchangesPerGen {
-			return nil, nil, nil, nil, fmt.Errorf("witness challenge cap (%d exchange per generation) already reached for task %q (gen %d)", maxWitnessChallengeExchangesPerGen, taskName, rec.Generation)
-		}
+		defer ls.releaseTaskOpLocked(taskName, challengeTok, challengeOwned)
 		now := time.Now().UTC()
 		if ls.mgr != nil {
 			now = ls.mgr.nowForLineage().UTC()
 		}
-		rec.Reviews[existingIdx].ChallengeAssessment = challengeText
-		rec.ChallengeCount++
-		rec.UpdatedAt = now
+		next, challengeErr := lifecycle.ApplyChallenge(rec, caller, challengeText, maxWitnessChallengeExchangesPerGen, now)
+		if challengeErr != nil {
+			return nil, nil, nil, nil, challengeErr
+		}
+		*rec = *next
 		ls.state.UpdatedAt = now
 		if mem := ls.state.Members[caller]; mem != nil {
 			mem.LastActiveAt = now
@@ -9261,39 +8824,21 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	}
 	callerMem := ls.state.Members[caller]
 	assigneeMem := ls.state.Members[rec.Assignee]
-	if callerMem != nil && (callerMem.Role == RolePlanner || IsAttenuatedSubRole(callerMem.Role)) {
-		return nil, nil, nil, nil, fmt.Errorf("nexum independence violation: %s @%s cannot submit witness review on task %q", callerMem.Role, caller, taskName)
+	identityFacts := reviewpolicy.IdentityFacts{}
+	if callerMem != nil {
+		identityFacts.Role = callerMem.Role
+		identityFacts.RestrictedRole = callerMem.Role == RolePlanner || IsAttenuatedSubRole(callerMem.Role)
+		identityFacts.CrossTreeDisjoint = ls.isCrossTreeWitnessDisjointLocked(caller, callerMem.PublicID, callerMem.ConversationID, assigneeMem)
 	}
-	if callerMem == nil || !ls.isCrossTreeWitnessDisjointLocked(caller, callerMem.PublicID, callerMem.ConversationID, assigneeMem) {
-		return nil, nil, nil, nil, fmt.Errorf("nexum independence violation: witness @%s overlaps worker, fork lineage, or ancestor identity on task %q", caller, taskName)
+	if err := reviewpolicy.ValidateIdentity(taskName, caller, identityFacts); err != nil {
+		return nil, nil, nil, nil, err
 	}
-	if math.IsNaN(req.ReviewScore) || math.IsInf(req.ReviewScore, 0) || req.ReviewScore < 0.0 || req.ReviewScore > 1.0 {
-		return nil, nil, nil, nil, fmt.Errorf("review_score %v out of [0,1]", req.ReviewScore)
-	}
-	var normSeverity nex.ReviewSeverity
-	if strings.TrimSpace(string(req.ReviewSeverity)) != "" {
-		sv, sErr := NormalizeV3ReviewSeverity(string(req.ReviewSeverity))
-		if sErr != nil {
-			return nil, nil, nil, nil, sErr
-		}
-		normSeverity = sv
-	}
-	effProtoVer := req.ProtocolVersion
-	if effProtoVer != 0 && effProtoVer != ProtocolVersionV2 && effProtoVer != ProtocolVersionV3 {
-		return nil, nil, nil, nil, fmt.Errorf("unsupported review protocol_version %d (want 2 or 3)", req.ProtocolVersion)
-	}
-	if effProtoVer == 0 {
-		if rec.ProtocolVersion > 0 {
-			effProtoVer = rec.ProtocolVersion
-		} else if ls.state.ProtocolVersion > 0 {
-			effProtoVer = ls.state.ProtocolVersion
-		}
-	}
-	if normSeverity != "" || req.ReviewScore > 0 || strings.TrimSpace(req.ChallengeDigest) != "" {
-		effProtoVer = ProtocolVersionV3
-	}
-	if normSeverity == nex.SeverityBlocking && !req.Dissent {
-		return nil, nil, nil, nil, fmt.Errorf("%w: blocking review_severity requires dissent=true", nex.ErrProtocolV3Review)
+	effProtoVer, normSeverity, policyErr := reviewpolicy.NormalizeGradedInput(reviewpolicy.GradedInput{
+		RequestedVersion: req.ProtocolVersion, TaskVersion: rec.ProtocolVersion, SwarmVersion: ls.state.ProtocolVersion,
+		Severity: req.ReviewSeverity, Score: req.ReviewScore, ChallengeDigest: req.ChallengeDigest, Dissent: req.Dissent,
+	})
+	if policyErr != nil {
+		return nil, nil, nil, nil, policyErr
 	}
 
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, 0)
@@ -9354,7 +8899,6 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	if h >= rec.ReturnByHeight {
 		h = rec.ReturnByHeight - 1
 	}
-	grantID := "witness-" + sanitizeName(caller)
 	assessHash := nex.Hash(req.Assessment)
 	revAtt := buildExecutionAttestation(callerMem, req.Attestation)
 	protoID := rec.ProtocolID
@@ -9362,13 +8906,13 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	gen := rec.Generation
 	reportHash := rec.ReportHash
 	reportSummary := rec.ReportSummary
-	snapGen := rec.Generation
-	snapHead := rec.ProtocolHead
-	snapStatus := rec.Status
+	expectedVersion := lifecycle.VersionOf(rec)
+	reviewCommit := lifecycle.ReviewCommit{TaskName: taskName, Caller: caller, ProtocolID: protoID, ActorID: witPub.ID(), Scope: scope, ReportHash: reportHash, AssessmentHash: assessHash, Generation: gen, Height: h, Dissent: req.Dissent, Attestation: revAtt}
 
 	// Release ls.mu strictly for pure Nexum I/O while inFlightOps[taskName] serializes this task.
 	ls.mu.Unlock()
 	var head string
+	var reviewReceipt lifecycle.ReviewReceipt
 	var ioErr error
 	var v3ReviewMeta *v3WitnessReviewResult
 	effectiveDissent := req.Dissent
@@ -9411,26 +8955,9 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 		if sErr != nil {
 			ioErr = fmt.Errorf("acquire swarm stores for review %q: %w", taskName, sErr)
 		} else {
-			cmd, pErr := stores.Protocols.Prepare(protoID, witPub.ID(), grantID, scope, "review", sanitizeName(fmt.Sprintf("review-%s-%s-g%d", taskName, caller, gen)), h)
-			if pErr != nil {
-				ioErr = pErr
-			} else {
-				cmd.Review = &nex.WitnessReview{
-					ReportHash:     reportHash,
-					AssessmentHash: assessHash,
-					Dissent:        effectiveDissent,
-					Attestation:    revAtt,
-				}
-				sig, sErr := witVault.SignDomain(caller, "protocol", cmd)
-				if sErr != nil {
-					ioErr = fmt.Errorf("sign WitnessReview for @%s: %w", caller, sErr)
-				} else {
-					head, ioErr = stores.Protocols.Apply(protoID, cmd, sig, h)
-					if ioErr != nil {
-						ioErr = fmt.Errorf("nexum ProtocolStore.Apply(review): %w", ioErr)
-					}
-				}
-			}
+			reviewCommit.Dissent = effectiveDissent
+			reviewReceipt, ioErr = (commitment.ReviewAdapter{Protocols: stores.Protocols, Witness: memberSigner{witVault, caller}}).CommitReview(reviewCommit)
+			head = reviewReceipt.Head
 			releaseStores()
 		}
 	}
@@ -9439,18 +8966,11 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 		return nil, nil, nil, nil, ioErr
 	}
 	rec = ls.state.Tasks[taskName]
-	if rec == nil || rec.Generation != snapGen || rec.ProtocolHead != snapHead || rec.Status != snapStatus {
-		return nil, nil, nil, nil, fmt.Errorf("task %q state changed concurrently during witness review", taskName)
-	}
 
 	now := time.Now().UTC()
 	if ls.mgr != nil {
 		now = ls.mgr.nowForLineage().UTC()
 	}
-	hadPriorBlockingDissent := isBlockingDissentPolicy(rec.DissentPolicy) && slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
-
-	rec.AttemptHeight = h + 1
-	rec.ProtocolHead = head
 	revRec := ReviewRecord{
 		Witness:             caller,
 		WitnessID:           witPub.ID(),
@@ -9465,9 +8985,6 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	}
 	if effProtoVer > 0 {
 		revRec.ProtocolVersion = effProtoVer
-		if rec.ProtocolVersion < effProtoVer {
-			rec.ProtocolVersion = effProtoVer
-		}
 	}
 	if v3ReviewMeta != nil {
 		revRec.ReviewSeverity = v3ReviewMeta.review.Severity
@@ -9478,50 +8995,23 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 		revRec.ReviewScore = req.ReviewScore
 		revRec.ChallengeDigest = strings.TrimSpace(req.ChallengeDigest)
 	}
-	rec.Reviews = append(rec.Reviews, revRec)
-	if challengeText != "" {
-		rec.ChallengeCount++
-	}
-
-	// Multi-witness resolution rules:
-	// - Under dissent_policy="block": Nexum requires ALL RequiredWitnesses before resolve.
-	// - Under dissent_policy="block_fast": Nexum permits immediate reject/breach on the FIRST
-	//   required witness dissent without waiting for slower sibling witnesses (accept still requires all).
-	allReviewed := allRequiredWitnessesReviewed(rec)
-	isBlockPolicy := isBlockingDissentPolicy(rec.DissentPolicy) || (v3ReviewMeta != nil && v3ReviewMeta.blocking)
-	blockingDissent := effectiveDissent && isBlockPolicy
-	anyBlockingDissent := slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool {
-		return r.Dissent && (isBlockingDissentPolicy(rec.DissentPolicy) || r.ReviewSeverity == nex.SeverityBlocking || r.ReviewSeverity == nex.SeverityCritical)
+	reviewResult, transitionErr := lifecycle.ApplyReview(rec, lifecycle.ReviewTransition{
+		Expected: expectedVersion, Commit: reviewCommit, Receipt: reviewReceipt, Record: revRec,
+		V3Blocking: v3ReviewMeta != nil && v3ReviewMeta.blocking, Now: now,
+		Automatic: ls.state.AutoSettle, MaxRework: ls.state.MaxAutoRework,
 	})
-	fastRejectReady := isFastRejectReady(rec)
-	if allReviewed || fastRejectReady {
-		setTaskStatusLocked(rec, TaskStatusReviewed, now)
+	if transitionErr != nil {
+		return nil, nil, nil, nil, transitionErr
 	}
-	readyForCoord := allReviewed || blockingDissent
+	*rec = *reviewResult.Task
+	revRec = rec.Reviews[len(rec.Reviews)-1]
+	decision := reviewResult.Decision
+	allReviewed, isBlockPolicy := decision.AllReviewed, decision.BlockingPolicy
+	anyBlockingDissent, fastRejectReady := decision.AnyBlockingDissent, decision.FastRejectReady
+	readyForCoord, isSplit := decision.ReadyForCoordinator, decision.Split
+	splitApprovers, splitDissents := decision.SplitApprovers, decision.SplitDissents
+	firstBlockFastDissent := decision.FirstBlockFastDissent
 
-	// Detect split verdicts (approver + dissenter) for gen-2 witness calibration and witness:<task> thread.
-	hasApprove := false
-	hasDissent := false
-	var splitApprovers []string
-	var splitDissents []string
-	for _, r := range rec.Reviews {
-		if r.Dissent {
-			hasDissent = true
-			splitDissents = append(splitDissents, fmt.Sprintf("@%s: %s", r.Witness, truncateText(r.Assessment, 160)))
-		} else {
-			hasApprove = true
-			splitApprovers = append(splitApprovers, r.Witness)
-		}
-	}
-	isSplit := hasApprove && hasDissent
-	if isSplit {
-		rec.PriorSplitCalibration = truncateText(strings.Join(splitDissents, "; "), 400)
-		rec.PriorSplitApprovers = splitApprovers
-		rec.PriorSplitGeneration = rec.Generation
-	}
-	firstBlockFastDissent := effectiveDissent && rec.DissentPolicy == "block_fast" && !hadPriorBlockingDissent
-
-	rec.UpdatedAt = now
 	ls.state.UpdatedAt = now
 	if mem := ls.state.Members[caller]; mem != nil {
 		mem.LastActiveAt = now
@@ -9646,7 +9136,7 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 	// Autonomous Nexum settlement (AutoSettle=true): settle reviewed tasks directly
 	// using @coordinator's Ed25519 key in vault, inheriting opTok seamlessly.
 	if ls.state.AutoSettle {
-		if !allReviewed && !fastRejectReady {
+		if reviewResult.Settlement == reviewpolicy.Wait {
 			if !deferPersist {
 				ls.scheduleDirtyFlushLocked()
 			}
@@ -9655,11 +9145,11 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 		// NX-1: Route WorkSpecDefect ("specification_defect_reported") cleanly out of blind
 		// AutoSettle accept/rework/escalation loops so @coordinator / spec-defect-renegotiator
 		// can renegotiate with disposition="renegotiate"|"refuse" and optional successor_specs[].
-		if rec.ReportOutcome == nex.WorkSpecDefect {
+		if reviewResult.Settlement == reviewpolicy.Renegotiate {
 			routedRec, routedWakes := ls.routeWorkSpecDefectLocked(rec, caller, verdictLabel, req.Assessment, entry.Seq, now, deferPersist)
 			return routedRec, routedWakes, nil, siblingCancels, nil
 		}
-		if !anyBlockingDissent {
+		if reviewResult.Settlement == reviewpolicy.Accept {
 			resolvedRec, _, resWakes, resAffected, resErr := ls.resolveTaskLocked(RoleCoordinator, ResolveTaskRequest{
 				SwarmID:     ls.state.SwarmID,
 				TaskName:    taskName,
@@ -9698,7 +9188,7 @@ func (ls *liveSwarm) witnessReviewLocked(caller string, req WitnessReviewRequest
 			if maxRework <= 0 {
 				maxRework = 2
 			}
-			if int(rec.Generation) <= maxRework {
+			if reviewResult.Settlement == reviewpolicy.Rework {
 				escNote := ""
 				if ls.state.AutoEscalate && rec.Assignee != "" {
 					prevAnnealStep := 0
@@ -10112,12 +9602,12 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 	}
 	defer ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 
-	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+	coordPub, ok, err := ls.vault.PublicKey(RoleCoordinator)
 	if err != nil || !ok {
 		return nil, nil, nil, nil, errors.New("coordinator identity missing")
 	}
 	priorAssignee := rec.Assignee
-	workerID, workerPub, ok, err := ls.vault.Identity(priorAssignee)
+	workerPub, ok, err := ls.vault.PublicKey(priorAssignee)
 	if err != nil || !ok {
 		return nil, nil, nil, nil, fmt.Errorf("worker @%s identity missing", priorAssignee)
 	}
@@ -10166,16 +9656,15 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 	// Snapshot inputs for pure Nexum/Artifact I/O outside ls.mu.
 	protoID := rec.ProtocolID
 	scope := rec.Scope
-	gen := rec.Generation
 	taskID := rec.TaskID
 	leaseCopy := *cloneNexTaskLease(rec.Lease)
-	resolveActorID, resolveActorPub, resolveGrantID := coordID, coordPub, "owner"
+	resolveActorPub, resolveGrantID, resolverName := coordPub, "owner", RoleCoordinator
 	if leaseCopy.ParentLease != nil {
-		dID, dPub, dOK, dErr := ls.vault.Identity(subleaseDeciderVaultKey)
+		dPub, dOK, dErr := ls.vault.PublicKey(subleaseDeciderVaultKey)
 		if dErr != nil || !dOK {
 			return nil, nil, nil, nil, errors.New("sublease decider identity missing")
 		}
-		resolveActorID, resolveActorPub, resolveGrantID = dID, dPub, "decider"
+		resolveActorPub, resolveGrantID, resolverName = dPub, "decider", subleaseDeciderVaultKey
 	}
 	reportHash := rec.ReportHash
 	attemptH := rec.AttemptHeight
@@ -10189,223 +9678,42 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 	primaryDigestSnap, _, _ := primaryTaskArtifact(rec)
 	artsStore := ls.artifacts
 	vault := ls.vault
-	snapGen := rec.Generation
-	snapHead := rec.ProtocolHead
-	snapStatus := rec.Status
+	resolveInput := lifecycle.ResolveCommit{
+		TaskName: taskName, TaskID: taskID, ProtocolID: protoID, Scope: scope,
+		Expected: lifecycle.VersionOf(rec), Lease: leaseCopy,
+		CoordinatorID: coordPub.ID(), WorkerID: workerPub.ID(), ResolverID: resolveActorPub.ID(), ResolverGrant: resolveGrantID,
+		Outcome: outcome, Disposition: effectiveDisposition, Reason: req.Reason, PartialNote: req.PartialNote,
+		PrimaryDigest: primaryDigestSnap, ReportHash: reportHash, AttemptHeight: attemptH, ReturnByHeight: returnByH,
+		Outputs: outputsCopy, FailureOutputs: failOutputsCopy, SuccessorSpecs: slices.Clone(successorSpecsCopy), Artifacts: artifactsCopy,
+	}
 
 	ls.mu.Unlock()
 
-	var finalHead string
-	var finalizeH uint64
-	var incompleteObligations []string
-	var addedPartialSlot string
-	var addedPartialRef nex.ArtifactRef
-	var result nex.TaskResult
+	var resolveReceipt lifecycle.ResolveReceipt
 	var ioErr error
-
 	stores, _, releaseStores, sErr := ls.mgr.acquireSwarmStores(ls)
 	if sErr != nil {
 		ioErr = fmt.Errorf("acquire swarm stores for resolve %q: %w", taskName, sErr)
 	} else {
-		func() {
-			defer releaseStores()
-			if outcome == "incomplete" {
-				finalizeH = returnByH
-				var arts []nex.NamedArtifact
-				var ev []string
-				slotKeys := make([]string, 0, len(artifactsCopy))
-				for k := range artifactsCopy {
-					slotKeys = append(slotKeys, k)
-				}
-				sort.Strings(slotKeys)
-				for _, slot := range slotKeys {
-					ref := artifactsCopy[slot]
-					arts = append(arts, nex.NamedArtifact{Name: slot, Ref: ref})
-					ev = append(ev, ref.Digest)
-				}
-				if len(arts) == 0 && strings.TrimSpace(req.PartialNote) != "" {
-					ref, putErr := artsStore.Put([]byte(req.PartialNote), "text/markdown")
-					if putErr != nil {
-						ioErr = putErr
-						return
-					}
-					slot := "partial"
-					if len(failOutputsCopy) > 0 {
-						slot = failOutputsCopy[0]
-					}
-					addedPartialSlot = slot
-					addedPartialRef = ref
-					arts = append(arts, nex.NamedArtifact{Name: slot, Ref: ref})
-					ev = append(ev, ref.Digest)
-				}
-				incPayload := &nex.IncompleteReturn{
-					ReasonHash: nex.Hash(nonEmpty(req.Reason, "closed incomplete at deadline")),
-					Evidence:   ev,
-					Artifacts:  arts,
-				}
-				transView, tErr := stores.Protocols.Transact(protoID, finalizeH, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-					cmd := nex.ProtocolCommand{
-						ProtocolID: protoID,
-						Head:       view.Head,
-						Actor:      coordPub.ID(),
-						GrantID:    "owner",
-						Scope:      scope,
-						Action:     "incomplete",
-						RequestID:  sanitizeName(fmt.Sprintf("incomplete-%s-g%d", taskName, gen)),
-						Height:     finalizeH,
-						Incomplete: incPayload,
-					}
-					return cmd, nex.Sign(coordID, "protocol", cmd), true, nil
-				})
-				if tErr != nil {
-					ioErr = fmt.Errorf("nexum ProtocolStore.Transact(incomplete): %w", tErr)
-					return
-				}
-				finalHead = transView.Head
-				if transView.Incomplete != nil {
-					incompleteObligations = slices.Clone(transView.Incomplete.MissingObligations)
-				} else if pView, vErr := stores.Protocols.View(protoID); vErr == nil && pView.Incomplete != nil {
-					incompleteObligations = slices.Clone(pView.Incomplete.MissingObligations)
-				}
-			} else {
-				h := attemptH
-				if h >= returnByH {
-					h = returnByH - 1
-				}
-				resPayload := &nex.Resolution{
-					ReportHash: reportHash,
-					Outcome:    outcome,
-					ReasonHash: nex.Hash(nonEmpty(req.Reason, "coordinator resolution")),
-				}
-				targetSlots := outputsCopy
-				disposition := effectiveDisposition
-				if outcome != "accept" {
-					targetSlots = failOutputsCopy
-					if disposition == "" {
-						disposition = "retry"
-					}
-				} else if disposition == "" {
-					disposition = "continue"
-				}
-				evDigests := make([]string, 0, len(artifactsCopy))
-				for _, ref := range artifactsCopy {
-					evDigests = append(evDigests, ref.Digest)
-				}
-				sort.Strings(evDigests)
-
-				var retArts []nex.ReturnArtifact
-				for _, slot := range targetSlots {
-					d := primaryDigestSnap
-					if ref, exists := artifactsCopy[slot]; exists {
-						d = ref.Digest
-					}
-					if d != "" {
-						restrict := "Verify SHA-256 digest before downstream reuse"
-						if outcome != "accept" {
-							restrict = "Rejected attempt partial evidence only"
-						}
-						retArts = append(retArts, nex.ReturnArtifact{
-							ID:                slot,
-							Commitment:        d,
-							ReuseRestrictions: restrict,
-						})
-					}
-				}
-				transView, tErr := stores.Protocols.Transact(protoID, h,
-					func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-						cmd := nex.ProtocolCommand{
-							ProtocolID: protoID,
-							Head:       view.Head,
-							Actor:      resolveActorPub.ID(),
-							GrantID:    resolveGrantID,
-							Scope:      scope,
-							Action:     "resolve",
-							RequestID:  sanitizeName(fmt.Sprintf("resolve-%s-g%d", taskName, gen)),
-							Height:     h,
-							Resolution: resPayload,
-						}
-						return cmd, nex.Sign(resolveActorID, "protocol", cmd), true, nil
-					},
-					func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-						mergedEv := slices.Clone(evDigests)
-						var retResources []nex.ResourceUse
-						if view.Report != nil {
-							for _, d := range view.Report.Evidence {
-								if d != "" && !slices.Contains(mergedEv, d) {
-									mergedEv = append(mergedEv, d)
-								}
-							}
-							retResources = slices.Clone(view.Report.Resources)
-						}
-						mergedEv = sortUniqueStrings(mergedEv)
-						cmd := nex.ProtocolCommand{
-							ProtocolID: protoID,
-							Head:       view.Head,
-							Actor:      workerPub.ID(),
-							GrantID:    "worker",
-							Scope:      scope,
-							Action:     "return",
-							RequestID:  sanitizeName(fmt.Sprintf("return-%s-g%d", taskName, gen)),
-							Height:     h,
-							Return: &nex.ReturnManifest{
-								ResolutionHash:  nex.Hash(resPayload),
-								ReviewsHash:     nex.Hash(view.Reviews),
-								Evidence:        mergedEv,
-								Artifacts:       retArts,
-								Resources:       retResources,
-								Uncertainty:     truncateText(nonEmpty(req.Reason, "resolved under Nectere Nexum Swarm"), 180),
-								SafeAssumptions: []string{"Executed under Nectere Two-Plane Nexum kernel"},
-								Disposition:     disposition,
-								SuccessorSpecs:  slices.Clone(successorSpecsCopy),
-							},
-						}
-						return cmd, nex.Sign(workerID, "protocol", cmd), true, nil
-					},
-				)
-				if tErr != nil {
-					ioErr = fmt.Errorf("nexum ProtocolStore.Transact(resolve+return): %w", tErr)
-					return
-				}
-				finalHead = transView.Head
-				finalizeH = h
-			}
-
-			var fErr error
-			result, fErr = stores.Coordination.Finalize(leaseCopy, finalHead, finalizeH)
-			if fErr != nil {
-				ioErr = fmt.Errorf("nexum CoordinationStore.Finalize(%q): %w", taskName, fErr)
-				return
-			}
-			if stores.ShardedGoals != nil && outcome != "incomplete" && taskID != "" {
-				_, _ = WrapShardedGoalStore(stores.ShardedGoals, "swarm").CompleteTask(taskID, result.Outcome, nex.Hash(result))
-			}
-			if claimReq, claimSig, ok := vault.Claim(protoID); ok {
-				handoff, hErr := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
-				if hErr != nil {
-					ioErr = fmt.Errorf("nexum ExportHandoffRaw(%q): %w", taskName, hErr)
-					return
-				}
-				if handoff.Task.ID() != taskID || nex.Hash(handoff.Result) != nex.Hash(result) {
-					ioErr = fmt.Errorf("nexum ExportHandoffRaw(%q) pin mismatch", taskName)
-					return
-				}
-			}
-		}()
+		adapter := commitment.ResolveAdapter{
+			Protocols: stores.Protocols, Coordination: stores.Coordination, Artifacts: artsStore, Claims: vault,
+			Coordinator: memberSigner{vault, RoleCoordinator}, Worker: memberSigner{vault, priorAssignee}, Resolver: memberSigner{vault, resolverName},
+		}
+		if stores.ShardedGoals != nil {
+			adapter.Complete = WrapShardedGoalStore(stores.ShardedGoals, "swarm")
+		}
+		resolveReceipt, ioErr = adapter.CommitResolve(resolveInput)
+		releaseStores()
 	}
+	finalHead, finalizeH, result := resolveReceipt.FinalHead, resolveReceipt.FinalizeHeight, resolveReceipt.Result
 
 	ls.mu.Lock()
 	if ioErr != nil {
 		return nil, nil, nil, nil, ioErr
 	}
 	rec = ls.state.Tasks[taskName]
-	if rec == nil || rec.Generation != snapGen || rec.ProtocolHead != snapHead || rec.Status != snapStatus {
+	if !resolveInput.Expected.Matches(rec) {
 		return nil, nil, nil, nil, fmt.Errorf("task %q state changed concurrently during resolve", taskName)
-	}
-	if addedPartialSlot != "" {
-		if rec.Artifacts == nil {
-			rec.Artifacts = make(map[string]nex.ArtifactRef)
-		}
-		rec.Artifacts[addedPartialSlot] = addedPartialRef
 	}
 
 	// Capture witness dissent summaries before potential AutoReclaim clears rec.Reviews.
@@ -10417,30 +9725,15 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 	}
 
 	now := time.Now().UTC()
-	rec.ProtocolHead = finalHead
-	rec.Outcome = result.Outcome
-	rec.Result = &result
-	rec.ResultHash = nex.Hash(result)
-	rec.ResolutionOutcome = outcome
-	rec.ResolutionReason = req.Reason
-	if outcome == "incomplete" {
-		rec.ResolutionDisposition = ""
-		rec.SuccessorSpecs = nil
-		rec.MissingObligations = incompleteObligations
-	} else {
-		rec.ResolutionDisposition = effectiveDisposition
-		rec.SuccessorSpecs = slices.Clone(successorSpecsCopy)
-		rec.MissingObligations = nil
+	resolved, transitionErr := lifecycle.ApplyResolve(rec, lifecycle.ResolveTransition{
+		Expected: resolveInput.Expected, Receipt: resolveReceipt, Outcome: outcome,
+		Disposition: effectiveDisposition, Reason: req.Reason, SuccessorSpecs: successorSpecsCopy, Now: now,
+	})
+	if transitionErr != nil {
+		return nil, nil, nil, nil, transitionErr
 	}
-	switch result.Outcome {
-	case nex.TaskAccepted:
-		setTaskStatusLocked(rec, TaskStatusAccepted, now)
-	case nex.TaskRejected:
-		setTaskStatusLocked(rec, TaskStatusRejected, now)
-	default:
-		setTaskStatusLocked(rec, TaskStatusIncomplete, now)
-	}
-	rec.UpdatedAt = now
+	*rec = *resolved.Task
+
 	if outcome != "incomplete" && finalizeH >= ls.state.Height {
 		ls.state.Height = finalizeH + 1
 	}
@@ -10467,12 +9760,7 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 	ls.dirtySet.MarkTask(taskName)
 	if ls.treeTracker != nil {
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
-		if pm := ls.state.Members[priorAssignee]; pm != nil && pm.ConversationID != "" {
-			ls.treeTracker.ReleaseConcurrentActive(ls.swarmID, pm.ConversationID, taskName)
-			if ls.mgr != nil && ls.mgr.localActive != nil {
-				ls.mgr.localActive.Release(ls.swarmID, pm.ConversationID, taskName)
-			}
-		}
+
 		if ls.state.Lineage != nil && ls.state.Lineage.VerifierPoolSwarmID != "" {
 			poolID := ls.state.Lineage.VerifierPoolSwarmID
 			for _, wn := range rec.RequiredWitnesses {
@@ -10483,7 +9771,8 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 		}
 	}
 	if ls.mgr != nil {
-		ls.mgr.releaseAIMDTaskSlot(ls.swarmID, taskName, false)
+		ls.mgr.taskResources.ReleaseExecution(ls.swarmID, taskName, rec.Generation)
+		ls.mgr.releaseAIMDTaskSlot(ls.swarmID, taskName, rec.Generation, false)
 		ls.mgr.releaseRemotePeerTaskSlot(ls.swarmID, taskName)
 	}
 	if outcome == "accept" && priorAssignee != "" {
@@ -10594,15 +9883,7 @@ func (ls *liveSwarm) resolveTaskLocked(caller string, req ResolveTaskRequest, de
 			}
 			if !acquired {
 				// Park cleanly in TaskStatusWaitingPaths with writer preference (pendingWriters already registered).
-				setTaskStatusLocked(rec, TaskStatusWaitingPaths, now)
-				rec.PendingReclaim = &PendingReclaimSpec{
-					Caller:    caller,
-					Assignee:  autoReclaimAssignee,
-					Witnesses: slices.Clone(autoReclaimWitnesses),
-					Reason:    reclaimReason,
-					QueuedAt:  now,
-				}
-				rec.UpdatedAt = now
+				*rec = *lifecycle.QueueRework(rec, caller, autoReclaimAssignee, autoReclaimWitnesses, reclaimReason, now)
 				ls.state.UpdatedAt = now
 				ls.dirtySet.MarkMeta()
 				ls.dirtySet.MarkTask(taskName)
@@ -10840,13 +10121,7 @@ func (ls *liveSwarm) deferRejectedTaskReadyLocked(rec *TaskRecord, caller, reaso
 		affected = append(affected, ls.mgr.pathIndex.ReleaseTask(ls.state.SwarmID, rec.Name)...)
 		ls.mgr.notifyWorkspaceLeaseChanged(ls.state.SwarmID, ls.state.WorkspaceURIs)
 	}
-	rec.Lease = nil
-	rec.Assignee = ""
-	rec.PendingReclaim = nil
-	rec.RequiredWitnesses = nil
-	rec.ResolutionReason = reason
-	setTaskStatusLocked(rec, TaskStatusUnclaimed, now)
-	rec.UpdatedAt = now
+	*rec = *lifecycle.DeferRework(rec, reason, now)
 	if ls.state.AutoDispatch && ls.mgr != nil && ls.mgr.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
 		ls.mgr.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(rec, ""))
 	}
@@ -12115,7 +11390,7 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 		}
 		chosenName := chosen.Name
 		// Enforce per-host NECTERE_MAX_LOCAL_ACTIVE and tree-wide MaxConcurrentActive before claiming.
-		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.maxConcurrentActive {
+		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.ConcurrentActiveLimit() {
 			if ls.mgr != nil {
 				if ls.mgr.quotaCtrl != nil {
 					ls.mgr.quotaCtrl.MarkDeferred("")
@@ -12138,39 +11413,28 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 		}
 
 		// Per-bucket AIMD quota gating (plus legacy FamilyQuotaController lockstep) + horizontal spillover.
-		aimdFam := ""
-		aimdBucket := ""
+		var quotaReservation *resources.QuotaReservation
 		if ls.mgr != nil && memberUsesLocalAIMDQuota(chosen) && (ls.mgr.bucketCtrl != nil || ls.mgr.quotaCtrl != nil) {
 			bid, fam, switched, blocked := ls.gateWorkerBucketForDispatchLocked(chosen, t.Name)
 			if blocked {
 				continue
 			}
-			if ls.mgr.bucketCtrl != nil && bid != "" {
-				if !ls.mgr.bucketCtrl.TryAcquireForQuotaClass(bid, chosen.QuotaClass, chosen.Role) {
+			quotaFamily := fam
+			if fam != "google" && fam != "anthropic" {
+				quotaFamily = ""
+			}
+			var quotaErr error
+			quotaReservation, quotaErr = resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(chosen.QuotaClass, chosen.Role), ls.mgr.bucketCtrl.admission(), ls.mgr.quotaCtrl.admission())
+			if quotaErr != nil {
+				if ls.mgr.bucketCtrl != nil {
 					ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
-					if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
-						ls.mgr.quotaCtrl.MarkDeferred(fam)
-					}
-					continue
 				}
-				aimdBucket = bid
-			}
-			if ls.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
-				if !ls.mgr.quotaCtrl.TryAcquire(fam) {
-					if aimdBucket != "" && ls.mgr.bucketCtrl != nil {
-						ls.mgr.bucketCtrl.ReleaseBucket(aimdBucket, false)
-					}
-					ls.mgr.quotaCtrl.MarkDeferred(fam)
-					if ls.mgr.bucketCtrl != nil && bid != "" {
-						ls.mgr.bucketCtrl.MarkDeferredBucket(bid)
-					}
-					continue
+				if quotaFamily != "" {
+					ls.mgr.quotaCtrl.MarkDeferred(quotaFamily)
 				}
-				aimdFam = fam
+				continue
 			}
-			if aimdBucket != "" || aimdFam != "" {
-				ls.mgr.recordAIMDTaskSlot(ls.swarmID, t.Name, aimdFam, aimdBucket)
-			}
+
 			if !switched && chosen.HorizontalSwitches != 0 {
 				chosen.HorizontalSwitches = 0
 				ls.dirtySet.MarkMember(chosenName)
@@ -12179,16 +11443,17 @@ func (ls *liveSwarm) autoDispatchUnlockedLocked(deferPersist bool) []wakeRequest
 			_, _ = ls.maybeAnnealEligibleWorkerLocked(chosen, t.Name, reqRank)
 		}
 
-		_, wk, err := ls.claimTaskLocked(RoleCoordinator, ClaimTaskRequest{
+		claimed, wk, err := ls.claimTaskLocked(RoleCoordinator, ClaimTaskRequest{
 			SwarmID:  ls.state.SwarmID,
 			TaskName: t.Name,
 			Assignee: chosenName,
 		}, deferPersist, fmt.Sprintf("auto-dispatched newly unlocked task %q", t.Name), 0, false)
 		if err != nil {
-			if (aimdFam != "" || aimdBucket != "") && ls.mgr != nil {
-				ls.mgr.releaseAIMDTaskSlot(ls.swarmID, t.Name, false)
-			}
+			quotaReservation.Release(false)
 			continue
+		}
+		if quotaReservation != nil {
+			ls.mgr.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: claimed.Name, Generation: claimed.Generation}, quotaReservation)
 		}
 		busyWorkers[chosenName] = true
 		if wk != nil {
@@ -12424,20 +11689,11 @@ func (ls *liveSwarm) unlockDownstreamTasksLocked() []string {
 			if pinErr != nil || !depsReady {
 				continue
 			}
-			other.PinnedDeps = pinned
-			if len(other.GateDeps) == 0 {
-				setTaskStatusLocked(other, TaskStatusUnclaimed, now)
-			} else {
-				gReady, gMismatch := ls.evaluateGateDepsLocked(other)
-				switch {
-				case gReady:
-					setTaskStatusLocked(other, TaskStatusUnclaimed, now)
-				case gMismatch:
-					setTaskStatusLocked(other, TaskStatusBlocked, now)
-				default:
-					setTaskStatusLocked(other, TaskStatusWaitingGate, now)
-				}
+			gatesReady, mismatch := ls.evaluateGateDepsLocked(other)
+			if next, changed := lifecycle.ApplyReadiness(other, pinned, true, gatesReady, mismatch, now); changed {
+				*other = *next
 			}
+
 			if ls.state.AutoDispatch && ls.mgr != nil && ls.mgr.pathIndex != nil && other.Status == TaskStatusUnclaimed && (len(other.OwnedPaths) > 0 || len(other.ReadPaths) > 0) {
 				ls.mgr.pathIndex.RegisterWaitingTask(ls.state.WorkspaceURIs, ls.buildPathLeaseReqLocked(other, ""))
 			}
@@ -13075,41 +12331,7 @@ func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResul
 		}
 	}
 
-	matches := func(e BoardEntry) bool {
-		if e.Seq <= sinceSeq {
-			return false
-		}
-		if filterAuthor != "" && !strings.EqualFold(e.Author, filterAuthor) {
-			return false
-		}
-		if filterTask != "" && !strings.EqualFold(e.TaskName, filterTask) {
-			return false
-		}
-		if filterAccord != "" && !strings.EqualFold(e.AccordGateID, filterAccord) {
-			return false
-		}
-		if filterChannel != "" && entryChannel(e) != filterChannel {
-			return false
-		}
-		if filterThread != "" && entryThreadID(e) != filterThread {
-			return false
-		}
-		if filterIntent != "" && entryIntent(e) != filterIntent {
-			return false
-		}
-		if len(filterKinds) > 0 && !slices.Contains(filterKinds, strings.ToLower(e.Kind)) {
-			return false
-		}
-		if len(filterActions) > 0 && !slices.Contains(filterActions, strings.ToLower(e.Action)) {
-			return false
-		}
-		if filterMention != "" {
-			if !slices.Contains(e.Mentions, filterMention) && !slices.Contains(e.Mentions, "all") {
-				return false
-			}
-		}
-		return true
-	}
+	boardFilter := views.BoardFilter{SinceSeq: sinceSeq, Author: filterAuthor, Task: filterTask, Accord: filterAccord, Channel: filterChannel, Thread: filterThread, Intent: filterIntent, Mention: filterMention, Kinds: filterKinds, Actions: filterActions}
 
 	cacheLen := len(ls.boardCache)
 	cacheComplete := ls.boardLoaded && uint64(cacheLen) >= headSeq
@@ -13229,66 +12451,15 @@ func (m *Manager) ReadBoardWithOptions(opts ReadBoardOptions) (*BoardWindowResul
 			all = entries
 		}
 
-		if format == "digest" {
-			digest = &BoardDigest{
-				KindCounts:   make(map[string]int),
-				ActionCounts: make(map[string]int),
-			}
-			startIdx := 0
-			if sinceSeq > 0 && len(all) > 0 {
-				startIdx = sort.Search(len(all), func(i int) bool { return all[i].Seq > sinceSeq })
-			}
-			for i := startIdx; i < len(all); i++ {
-				e := all[i]
-				if !matches(e) {
-					continue
-				}
-				totalMatching++
-				lastMatchedSeq = e.Seq
-				digest.KindCounts[e.Kind]++
-				actKey := e.Kind
-				if e.Action != "" {
-					actKey += "/" + e.Action
-				}
-				digest.ActionCounts[actKey]++
-				if callerMem != nil && e.Author != callerMem.Name &&
-					(slices.Contains(e.Mentions, callerMem.Name) || slices.Contains(e.Mentions, "all")) {
-					cp := cloneBoardEntry(e)
-					cp.Text = truncateText(cp.Text, defaultCompactBoardCap)
-					digest.MentionsForMe = append(digest.MentionsForMe, cp)
-				}
-			}
-			if len(digest.MentionsForMe) > limit {
-				digest.MentionsForMe = digest.MentionsForMe[len(digest.MentionsForMe)-limit:]
-			}
-			if callerMem != nil {
-				digest.PendingActions = ls.describePendingActionsLocked(callerMem)
-			}
-			out = []BoardEntry{}
-		} else if mode == "tail" {
-			for i := len(all) - 1; i >= 0; i-- {
-				if matches(all[i]) {
-					totalMatching++
-					if len(out) < limit {
-						out = append(out, cloneBoardEntry(all[i]))
-					}
-				}
-			}
-			slices.Reverse(out)
-		} else {
-			startIdx := 0
-			if sinceSeq > 0 && len(all) > 0 {
-				startIdx = sort.Search(len(all), func(i int) bool { return all[i].Seq > sinceSeq })
-			}
-			for i := startIdx; i < len(all); i++ {
-				if matches(all[i]) {
-					totalMatching++
-					if len(out) < limit {
-						out = append(out, cloneBoardEntry(all[i]))
-					}
-				}
-			}
+		callerName := ""
+		if callerMem != nil {
+			callerName = callerMem.Name
 		}
+		out, digest, totalMatching, lastMatchedSeq = views.QueryBoard(all, boardFilter, mode, format, limit, callerName, defaultCompactBoardCap)
+		if digest != nil && callerMem != nil {
+			digest.PendingActions = ls.describePendingActionsLocked(callerMem)
+		}
+
 	}
 
 afterBoardQuery:
@@ -13341,21 +12512,7 @@ afterBoardQuery:
 			targetSeq = headSeq
 		}
 		if targetSeq > 0 {
-			changed := false
-			pendingCleared := false
-			if targetSeq > callerMem.LastReadSeq {
-				callerMem.LastReadSeq = targetSeq
-				changed = true
-			}
-			if targetSeq > callerMem.LastSeenPromptSeq {
-				callerMem.LastSeenPromptSeq = targetSeq
-				changed = true
-			}
-			if callerMem.PendingWakeSeq > 0 && callerMem.PendingWakeSeq <= callerMem.LastReadSeq {
-				callerMem.PendingWakeSeq = 0
-				changed = true
-				pendingCleared = true
-			}
+			changed, pendingCleared := collaboration.AdvanceReadCursor(callerMem, targetSeq)
 			if changed {
 				cursorAdvanced = true
 				// Coalesced async dirty flush (cursor-only SQLite UPDATE when only read/seen seqs changed).
@@ -15218,7 +14375,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 	for _, cand := range annealWakes {
 		cand.ls.mu.Lock()
 		if cand.ls.active.Load() && cand.ls.state != nil && cand.ls.state.Status == SwarmStatusActive {
-			if mem := cand.ls.state.Members[cand.memberName]; mem != nil && mem.State != MemberStateKilled {
+			if mem := cand.ls.state.Members[cand.memberName]; mem != nil && mem.State != MemberStateKilled && mem.ConversationID == pendingWakes[cand.wakeIdx].convID {
 				if switched, _ := cand.ls.maybeAnnealEligibleWorkerLocked(mem, "", 0); switched {
 					pendingWakes[cand.wakeIdx].modelEnum = mem.ModelEnum
 				}
@@ -15265,6 +14422,7 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	modelEnum := sa.assigneeModel
 	escNote := ""
+	applied := false
 
 	// Check horizontal quota/congestion/429 spillover BEFORE acquiring ls.mu.Lock() so no
 	// Language Server RPC is ever executed while holding swarm state locks.
@@ -15346,10 +14504,16 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 	}
 
 	if ls, err := m.getLiveShallow(sa.swarmID); err == nil && m.lockHydrated(ls) == nil {
-		if am := ls.state.Members[sa.assignee]; am == nil || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
+		task := ls.state.Tasks[sa.taskName]
+		if task == nil || task.Status != TaskStatusActive || task.Generation != sa.generation || task.Assignee != sa.assignee {
 			ls.mu.Unlock()
 			return
 		}
+		if am := ls.state.Members[sa.assignee]; am == nil || am.ConversationID != sa.assigneeConvID || am.State == MemberStateKilled || am.State == MemberStateMCPDetached || am.WaitingExplicit {
+			ls.mu.Unlock()
+			return
+		}
+		applied = true
 		if cascadeNote != "" {
 			if am := ls.state.Members[sa.assignee]; am != nil && am.State != MemberStateKilled {
 				prevLabel := nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
@@ -15428,6 +14592,9 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 		}
 		ls.mu.Unlock()
 	}
+	if !applied {
+		return
+	}
 	var actionHint string
 	reason := fmt.Sprintf("active lease recovery on task %q%s", sa.taskName, escNote)
 	if len(sa.emptyChildSwarmIDs) > 0 {
@@ -15488,6 +14655,23 @@ func (m *Manager) escalateStalledActiveTask(sa stalledActiveTask, cause string) 
 }
 
 func (m *Manager) reconcilePendingWake(pw pendingWakeMember) {
+	ls, err := m.getLiveShallow(pw.swarmID)
+	if err != nil || m.waker == nil {
+		return
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if ls.state == nil || ls.state.Status != SwarmStatusActive {
+		return
+	}
+	mem := ls.state.Members[pw.memberName]
+	if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != pw.convID || mem.PendingWakeSeq < pw.pendingWakeSeq || mem.PendingWakeSeq <= mem.LastReadSeq || mem.PendingWakeSeq <= mem.LastWokenSeq {
+		return
+	}
+	// Admission only takes the runtime queue lock; it invokes no callbacks or
+	// host I/O. Keep enrollment validation and queue admission in one read lock.
+	pw.pendingWakeSeq = mem.PendingWakeSeq
+	pw.modelEnum = mem.ModelEnum
 	m.waker.ScheduleEvent(wakeRequest{
 		swarmID:    pw.swarmID,
 		memberName: pw.memberName,
@@ -15554,12 +14738,12 @@ func (m *Manager) isMemberWaitingExplicit(swarmID, memberName string) bool {
 	return false
 }
 
-func (m *Manager) onWakeDeferred(swarmID, memberName string, seq uint64, reason string) {
+func (m *Manager) onWakeDeferredForConversation(swarmID, memberName, expectedConversation string, seq uint64, reason string) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || m.lockHydrated(ls) != nil {
 		return
 	}
-	if mem := ls.state.Members[memberName]; mem != nil && mem.State != MemberStateKilled {
+	if mem := ls.state.Members[memberName]; mem != nil && mem.State != MemberStateKilled && mem.ConversationID == expectedConversation {
 		if seq > mem.PendingWakeSeq {
 			mem.PendingWakeSeq = seq
 		}
@@ -15594,15 +14778,11 @@ func (m *Manager) recordModel429(modelEnum, modelLabel string) int {
 	return m.recordBucket429(bid, fam)
 }
 
-func (m *Manager) onWakeRateLimit(swarmID, memberName, modelEnum string) {
-	m.handleMemberRateLimit(swarmID, memberName, modelEnum)
-}
-
 // handleMemberRateLimit records a real HTTP 429 for memberName's bucket and family,
 // flags any active leased tasks so releaseAIMDTaskSlot passes was429=true, and when
 // Recent429Count(bucketID) >= 2 on an active lease triggers horizontal Op A spillover
 // before vertical escalation.
-func (m *Manager) handleMemberRateLimit(swarmID, memberName, modelEnum string) {
+func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expectedConversation, modelEnum string) {
 	if m == nil || swarmID == "" || memberName == "" {
 		return
 	}
@@ -15614,6 +14794,10 @@ func (m *Manager) handleMemberRateLimit(swarmID, memberName, modelEnum string) {
 		return
 	}
 	mem := ls.state.Members[memberName]
+	if expectedConversation != "" && (mem == nil || mem.ConversationID != expectedConversation || mem.State == MemberStateKilled) {
+		ls.mu.Unlock()
+		return
+	}
 	if mem != nil && mem.Transport == TransportComlink {
 		ls.mu.Unlock()
 		return
@@ -15640,7 +14824,7 @@ func (m *Manager) handleMemberRateLimit(swarmID, memberName, modelEnum string) {
 		}
 	}
 	for _, tn := range activeTasks {
-		m.markAIMDTaskSlot429(swarmID, tn)
+		m.markAIMDTaskSlot429(swarmID, tn, ls.state.Tasks[tn].Generation)
 	}
 	recent429s := m.recordBucket429(bid, fam)
 	if recent429s >= 2 && mem != nil && mem.State != MemberStateKilled && len(activeTasks) > 0 {
@@ -15686,9 +14870,20 @@ func (m *Manager) setSupervisorConv(swarmID, convID string) {
 }
 
 func (m *Manager) recordAttention(swarmID string, ev AttentionEvent) {
+	m.recordAttentionForConversation(swarmID, "", "", ev)
+}
+
+func (m *Manager) recordAttentionForConversation(swarmID, memberName, expectedConversation string, ev AttentionEvent) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || m.lockHydrated(ls) != nil {
 		return
+	}
+	if expectedConversation != "" {
+		mem := ls.state.Members[memberName]
+		if mem == nil || mem.ConversationID != expectedConversation || mem.State == MemberStateKilled {
+			ls.mu.Unlock()
+			return
+		}
 	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -15714,9 +14909,14 @@ func (m *Manager) recordAttention(swarmID string, ev AttentionEvent) {
 	}
 }
 
-func (m *Manager) recordWorkerResolution(swarmID, memberName string, isPerm, isQuestion bool, ev AttentionEvent) {
+func (m *Manager) recordWorkerResolution(swarmID, memberName, expectedConversation string, isPerm, isQuestion bool, ev AttentionEvent) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || m.lockHydrated(ls) != nil {
+		return
+	}
+	mem := ls.state.Members[memberName]
+	if mem == nil || mem.ConversationID != expectedConversation || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
 		return
 	}
 	if ev.Timestamp.IsZero() {
@@ -15752,12 +14952,17 @@ func (m *Manager) recordWorkerResolution(swarmID, memberName string, isPerm, isQ
 	}
 }
 
-func (m *Manager) onMemberWoken(swarmID, memberName string, seq uint64, reason string) {
+func (m *Manager) onMemberWokenForConversation(swarmID, memberName, expectedConversation string, seq uint64, reason string) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || m.lockHydrated(ls) != nil {
 		return
 	}
 	now := time.Now().UTC()
+	mem := ls.state.Members[memberName]
+	if mem == nil || mem.ConversationID != expectedConversation || mem.State == MemberStateKilled {
+		ls.mu.Unlock()
+		return
+	}
 	if mem := ls.state.Members[memberName]; mem != nil && mem.State != MemberStateKilled {
 		setMemberStateLocked(ls.state, mem, MemberStateWorking, now)
 		mem.WaitingExplicit = false
@@ -15867,11 +15072,7 @@ func (ls *liveSwarm) appendBoardLocked(e BoardEntry) (BoardEntry, error) {
 	if ls.sqlState == nil && !ls.boardLoaded {
 		_, _ = ls.readBoardLocked()
 	}
-	ls.state.BoardSeq++
-	e.Seq = ls.state.BoardSeq
-	if e.Timestamp.IsZero() {
-		e.Timestamp = time.Now().UTC()
-	}
+	e = collaboration.AllocateBoardSequence(ls.state, e, time.Now().UTC())
 	if err := stStore.AppendBoard(e); err != nil {
 		return e, err
 	}
@@ -15976,37 +15177,9 @@ func normalizePolicy(p string) string {
 	}
 }
 
-func normalizeMemberName(s string) string {
-	s = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(s), "@"))
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	out := strings.Trim(b.String(), "-_")
-	if len(out) > 28 {
-		out = out[:28]
-	}
-	return out
-}
+func normalizeMemberName(s string) string { return model.NormalizeMemberName(s) }
 
-func sanitizeName(s string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(s) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if len(out) > 60 {
-		out = out[:60]
-	}
-	return out
-}
+func sanitizeName(s string) string { return model.SanitizeName(s) }
 
 func newSwarmID() string {
 	var b [4]byte
@@ -16061,382 +15234,59 @@ func nonEmpty(s, fallback string) string {
 // --- Explicit deep struct clones (replacing expensive JSON marshal/unmarshal round-trips) ---
 
 func cloneWorktreeInfo(wt *worktree.Info) *worktree.Info {
-	if wt == nil {
-		return nil
-	}
-	cp := *wt
-	return &cp
+	return model.CloneWorktreeInfo(wt)
 }
 
 func cloneBoardEntry(e BoardEntry) BoardEntry {
-	cp := e
-	cp.Mentions = slices.Clone(e.Mentions)
-	if e.Meta != nil {
-		cp.Meta = make(map[string]string, len(e.Meta))
-		for k, v := range e.Meta {
-			cp.Meta[k] = v
-		}
-	}
-	return cp
+	return model.CloneBoardEntry(e)
 }
 
 func cloneMember(m *MemberRecord) *MemberRecord {
-	if m == nil {
-		return nil
-	}
-	cp := *m
-	cp.Permissions = slices.Clone(m.Permissions)
-	cp.CapabilityTags = slices.Clone(m.CapabilityTags)
-	cp.Worktree = cloneWorktreeInfo(m.Worktree)
-	cp.Subscriptions = slices.Clone(m.Subscriptions)
-	if m.ExecTokenExpiresAt != nil {
-		t := *m.ExecTokenExpiresAt
-		cp.ExecTokenExpiresAt = &t
-	}
-	return &cp
+	return model.CloneMember(m)
 }
 
 func clonePendingReclaimSpec(pr *PendingReclaimSpec) *PendingReclaimSpec {
-	if pr == nil {
-		return nil
-	}
-	cp := *pr
-	cp.Witnesses = slices.Clone(pr.Witnesses)
-	return &cp
+	return model.ClonePendingReclaimSpec(pr)
 }
 
 func cloneTask(t *TaskRecord) *TaskRecord {
-	if t == nil {
-		return nil
-	}
-	cp := *t
-	cp.CapabilityTags = slices.Clone(t.CapabilityTags)
-	cp.OwnedPaths = slices.Clone(t.OwnedPaths)
-	cp.ReadPaths = slices.Clone(t.ReadPaths)
-	cp.ChildSwarmIDs = slices.Clone(t.ChildSwarmIDs)
-	cp.ChildRollupDigests = slices.Clone(t.ChildRollupDigests)
-	cp.PendingReclaim = clonePendingReclaimSpec(t.PendingReclaim)
-	cp.Outputs = slices.Clone(t.Outputs)
-	cp.FailureOutputs = slices.Clone(t.FailureOutputs)
-	cp.PendingDeps = slices.Clone(t.PendingDeps)
-	cp.PinnedDeps = slices.Clone(t.PinnedDeps)
-	cp.GateDeps = slices.Clone(t.GateDeps)
-	cp.ContextRefs = slices.Clone(t.ContextRefs)
-	cp.PriorSplitApprovers = slices.Clone(t.PriorSplitApprovers)
-	cp.RequiredWitnesses = slices.Clone(t.RequiredWitnesses)
-	cp.Reviews = slices.Clone(t.Reviews)
-	for i := range cp.Reviews {
-		if cp.Reviews[i].Attestation != nil {
-			attCp := *cp.Reviews[i].Attestation
-			cp.Reviews[i].Attestation = &attCp
-		}
-	}
-	if t.ReportAttestation != nil {
-		attCp := *t.ReportAttestation
-		cp.ReportAttestation = &attCp
-	}
-	cp.SuccessorSpecs = slices.Clone(t.SuccessorSpecs)
-	cp.SupersededBy = slices.Clone(t.SupersededBy)
-	cp.PriorTaskIDs = slices.Clone(t.PriorTaskIDs)
-	cp.LifecycleReceipt = cloneTaskLifecycleReceiptPtr(t.LifecycleReceipt)
-	cp.MissingObligations = slices.Clone(t.MissingObligations)
-	cp.Lease = cloneNexTaskLease(t.Lease)
-	if t.ReportedAt != nil {
-		rt := *t.ReportedAt
-		cp.ReportedAt = &rt
-	}
-	if t.ClaimedAt != nil {
-		ca := *t.ClaimedAt
-		cp.ClaimedAt = &ca
-	}
-	if t.FirstReadyAt != nil {
-		fr := *t.FirstReadyAt
-		cp.FirstReadyAt = &fr
-	}
-	if t.PhaseEnteredAt != nil {
-		pe := *t.PhaseEnteredAt
-		cp.PhaseEnteredAt = &pe
-	}
-	if t.PhaseDurationsMs != nil {
-		cp.PhaseDurationsMs = make(map[string]int64, len(t.PhaseDurationsMs))
-		for k, v := range t.PhaseDurationsMs {
-			cp.PhaseDurationsMs[k] = v
-		}
-	}
-	if t.Artifacts != nil {
-		cp.Artifacts = make(map[string]nex.ArtifactRef, len(t.Artifacts))
-		for k, v := range t.Artifacts {
-			cp.Artifacts[k] = v
-		}
-	}
-	if t.Result != nil {
-		resCp := *t.Result
-		resCp.Artifacts = slices.Clone(t.Result.Artifacts)
-		cp.Result = &resCp
-	}
-	return &cp
+	return model.CloneTask(t)
 }
 
 func cloneAccordOptionSpec(o AccordOptionSpec) AccordOptionSpec {
-	cp := o
-	cp.RequireEvidenceTasks = slices.Clone(o.RequireEvidenceTasks)
-	cp.ExtraMandatoryRoles = slices.Clone(o.ExtraMandatoryRoles)
-	return cp
+	return model.CloneAccordOptionSpec(o)
 }
 
 func cloneOptionTally(t nex.OptionTally) nex.OptionTally {
-	out := t
-	out.SatisfiedEvidenceIDs = slices.Clone(t.SatisfiedEvidenceIDs)
-	out.FailedPredicates = slices.Clone(t.FailedPredicates)
-	out.Approvers = slices.Clone(t.Approvers)
-	out.Dissenters = slices.Clone(t.Dissenters)
-	out.Abstainers = slices.Clone(t.Abstainers)
-	out.MissingRoles = slices.Clone(t.MissingRoles)
-	out.Vetoers = slices.Clone(t.Vetoers)
-	out.DisqualificationReasons = slices.Clone(t.DisqualificationReasons)
-	return out
+	return model.CloneOptionTally(t)
 }
 
 func cloneAccordOutcome(o *nex.AccordOutcome) *nex.AccordOutcome {
-	if o == nil {
-		return nil
-	}
-	cp := *o
-	if o.WinningBinding != nil {
-		wb := *o.WinningBinding
-		if wb.ProtocolSpec != nil {
-			ps := *wb.ProtocolSpec
-			ps.Resources = slices.Clone(ps.Resources)
-			ps.RequiredWitnesses = slices.Clone(ps.RequiredWitnesses)
-			ps.Return.SuccessArtifacts = slices.Clone(ps.Return.SuccessArtifacts)
-			ps.Return.FailureArtifacts = slices.Clone(ps.Return.FailureArtifacts)
-			ps.Return.AllowedDisposition = slices.Clone(ps.Return.AllowedDisposition)
-			wb.ProtocolSpec = &ps
-		}
-		if wb.TaskSpec != nil {
-			ts := *wb.TaskSpec
-			ts.Outputs = slices.Clone(ts.Outputs)
-			ts.FailureOutputs = slices.Clone(ts.FailureOutputs)
-			ts.Dependencies = slices.Clone(ts.Dependencies)
-			ts.GateDependencies = slices.Clone(ts.GateDependencies)
-			wb.TaskSpec = &ts
-		}
-		cp.WinningBinding = &wb
-	}
-	if o.Tallies != nil {
-		cp.Tallies = make([]nex.OptionTally, len(o.Tallies))
-		for i, tl := range o.Tallies {
-			cp.Tallies[i] = cloneOptionTally(tl)
-		}
-	}
-	if o.WinningOptionDissents != nil {
-		cp.WinningOptionDissents = make([]nex.RecordedVote, len(o.WinningOptionDissents))
-		for i, v := range o.WinningOptionDissents {
-			vCp := v
-			vCp.DomainRoles = slices.Clone(v.DomainRoles)
-			cp.WinningOptionDissents[i] = vCp
-		}
-	}
-	if o.WinningOptionVetoes != nil {
-		cp.WinningOptionVetoes = make([]nex.RecordedVeto, len(o.WinningOptionVetoes))
-		for i, v := range o.WinningOptionVetoes {
-			vCp := v
-			vCp.DomainRoles = slices.Clone(v.DomainRoles)
-			vCp.EvidenceIDs = slices.Clone(v.EvidenceIDs)
-			cp.WinningOptionVetoes[i] = vCp
-		}
-	}
-	if o.EvidenceSummary != nil {
-		cp.EvidenceSummary = make([]nex.VerifiedEvidenceFact, len(o.EvidenceSummary))
-		for i, f := range o.EvidenceSummary {
-			fCp := f
-			fCp.DissentingWitnesses = slices.Clone(f.DissentingWitnesses)
-			fCp.ReviewingWitnesses = slices.Clone(f.ReviewingWitnesses)
-			fCp.MissingWitnesses = slices.Clone(f.MissingWitnesses)
-			fCp.Participants = slices.Clone(f.Participants)
-			fCp.Artifacts = slices.Clone(f.Artifacts)
-			fCp.ArtifactRefs = slices.Clone(f.ArtifactRefs)
-			fCp.SuccessorSpecs = slices.Clone(f.SuccessorSpecs)
-			cp.EvidenceSummary[i] = fCp
-		}
-	}
-	cp.TiedOptionIDs = slices.Clone(o.TiedOptionIDs)
-	return &cp
+	return model.CloneAccordOutcome(o)
 }
 
 func cloneAccord(a *AccordRecord) *AccordRecord {
-	if a == nil {
-		return nil
-	}
-	cp := *a
-	if a.ProposalPolicy != nil {
-		pp := *a.ProposalPolicy
-		cp.ProposalPolicy = &pp
-	}
-	cp.Voters = slices.Clone(a.Voters)
-	cp.SubcommitteeMembers = slices.Clone(a.SubcommitteeMembers)
-	cp.DeriveFromTasks = slices.Clone(a.DeriveFromTasks)
-	cp.ReleasedRationales = slices.Clone(a.ReleasedRationales)
-	if a.Weights != nil {
-		cp.Weights = make(map[string]uint64, len(a.Weights))
-		for k, v := range a.Weights {
-			cp.Weights[k] = v
-		}
-	}
-	if a.VoterRoles != nil {
-		cp.VoterRoles = make(map[string][]string, len(a.VoterRoles))
-		for k, v := range a.VoterRoles {
-			cp.VoterRoles[k] = slices.Clone(v)
-		}
-	}
-	cp.MandatoryRoles = slices.Clone(a.MandatoryRoles)
-	cp.EvidenceTasks = slices.Clone(a.EvidenceTasks)
-	cp.EvidenceProtocols = slices.Clone(a.EvidenceProtocols)
-	cp.SuccessorSpecs = cloneProtocolSpecs(a.SuccessorSpecs)
-	cp.GuardStatuses = cloneGuardStatuses(a.GuardStatuses)
-	cp.ActuatedResults = cloneActuatedResults(a.ActuatedResults)
-	if a.Options != nil {
-		cp.Options = make([]AccordOptionSpec, len(a.Options))
-		for i, o := range a.Options {
-			cp.Options[i] = cloneAccordOptionSpec(o)
-		}
-	}
-	cp.Ballots = slices.Clone(a.Ballots)
-	if a.FinalizedVoters != nil {
-		cp.FinalizedVoters = make(map[string]bool, len(a.FinalizedVoters))
-		for k, v := range a.FinalizedVoters {
-			cp.FinalizedVoters[k] = v
-		}
-	}
-	if a.Vetoes != nil {
-		cp.Vetoes = make([]AccordVetoRecord, len(a.Vetoes))
-		for i, v := range a.Vetoes {
-			vCp := v
-			vCp.EvidenceIDs = slices.Clone(v.EvidenceIDs)
-			cp.Vetoes[i] = vCp
-		}
-	}
-	cp.Outcome = cloneAccordOutcome(a.Outcome)
-	if a.GateResolution != nil {
-		grCp := *a.GateResolution
-		cp.GateResolution = &grCp
-	}
-	return &cp
+	return model.CloneAccord(a)
 }
 
 func cloneDelegationGrant(g *DelegationGrant) *DelegationGrant {
-	if g == nil {
-		return nil
-	}
-	cp := *g
-	cp.PathEnvelope = slices.Clone(g.PathEnvelope)
-	return &cp
+	return model.CloneDelegationGrant(g)
 }
 
 func cloneSwarmLineage(l *SwarmLineage) *SwarmLineage {
-	if l == nil {
-		return nil
-	}
-	cp := *l
-	cp.AncestorTasks = slices.Clone(l.AncestorTasks)
-	cp.AncestorWitnessIDs = slices.Clone(l.AncestorWitnessIDs)
-	cp.PathEnvelope = slices.Clone(l.PathEnvelope)
-	cp.ParentLease = cloneNexParentLeaseRef(l.ParentLease)
-	cp.SubLeaseEnvelope = cloneNexAttenuatedEnvelope(l.SubLeaseEnvelope)
-	cp.DelegationGrant = cloneDelegationGrant(l.DelegationGrant)
-	if len(l.GrantChain) > 0 {
-		cp.GrantChain = make([]DelegationGrant, len(l.GrantChain))
-		for i := range l.GrantChain {
-			g := l.GrantChain[i]
-			g.PathEnvelope = slices.Clone(g.PathEnvelope)
-			cp.GrantChain[i] = g
-		}
-	}
-	cp.LineageConvIDs = slices.Clone(l.LineageConvIDs)
-	cp.ChildSwarmIDs = slices.Clone(l.ChildSwarmIDs)
-	return &cp
+	return model.CloneSwarmLineage(l)
 }
 
 func cloneRecursionPolicy(r *RecursionPolicy) *RecursionPolicy {
-	if r == nil {
-		return nil
-	}
-	cp := *r
-	return &cp
+	return model.CloneRecursionPolicy(r)
 }
 
 func cloneTreeBudget(b *TreeBudget) *TreeBudget {
-	if b == nil {
-		return nil
-	}
-	cp := *b
-	return &cp
+	return model.CloneTreeBudget(b)
 }
 
 func cloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
-	if st == nil {
-		return nil
-	}
-	cp := *st
-	cp.EscalationLadder = slices.Clone(st.EscalationLadder)
-	cp.SteeringDirectives = clonePersistedSteerDirectives(st.SteeringDirectives)
-	cp.WorkspaceURIs = slices.Clone(st.WorkspaceURIs)
-	cp.Lineage = cloneSwarmLineage(st.Lineage)
-	cp.Recursion = cloneRecursionPolicy(st.Recursion)
-	cp.Budget = cloneTreeBudget(st.Budget)
-	if st.PrunedAt != nil {
-		pt := *st.PrunedAt
-		cp.PrunedAt = &pt
-	}
-	if st.RuntimeMetrics != nil {
-		rm := *st.RuntimeMetrics
-		if st.RuntimeMetrics.LastSampleAt != nil {
-			lsAt := *st.RuntimeMetrics.LastSampleAt
-			rm.LastSampleAt = &lsAt
-		}
-		cp.RuntimeMetrics = &rm
-	}
-	cp.TaskOrder = slices.Clone(st.TaskOrder)
-	cp.AccordOrder = slices.Clone(st.AccordOrder)
-	cp.Attention = slices.Clone(st.Attention)
-	if len(st.SeededBlackboard) > 0 {
-		cp.SeededBlackboard = make([]BlackboardEntry, len(st.SeededBlackboard))
-		for i := range st.SeededBlackboard {
-			eb := st.SeededBlackboard[i]
-			eb.Files = slices.Clone(eb.Files)
-			cp.SeededBlackboard[i] = eb
-		}
-	}
-	if st.Members != nil {
-		cp.Members = make(map[string]*MemberRecord, len(st.Members))
-		for k, v := range st.Members {
-			cp.Members[k] = cloneMember(v)
-		}
-	}
-	if st.Tasks != nil {
-		cp.Tasks = make(map[string]*TaskRecord, len(st.Tasks))
-		for k, v := range st.Tasks {
-			cp.Tasks[k] = cloneTask(v)
-		}
-	}
-	if st.Accords != nil {
-		cp.Accords = make(map[string]*AccordRecord, len(st.Accords))
-		for k, v := range st.Accords {
-			cp.Accords[k] = cloneAccord(v)
-		}
-	}
-	return &cp
-}
-
-// --- Nexum v3.0.0 Engine Integration Helpers ---
-
-type v3SwarmInitConfig struct {
-	shardedOpts           ShardedGoalStoreOptions
-	snapshotGoalStoreMode string
-	consensusMode         string
-	snapshotConsensusMode string
-	protocolVersion       int
-	authorityMembers      []string
+	return model.CloneSwarmSnapshot(st)
 }
 
 func (c v3SwarmInitConfig) clusterIDFor(swarmID string) string {
@@ -16648,6 +15498,11 @@ func (ls *liveSwarm) applyEpochStatusLocked(st *V3AuthorityClusterStatus) {
 	if ls == nil || ls.state == nil || st == nil {
 		return
 	}
+	// Status is read outside the aggregate lock. A delayed observation must not
+	// combine an older head/root with a newer height already projected here.
+	if st.Height < ls.state.EpochHeight {
+		return
+	}
 	if st.Height > ls.state.EpochHeight {
 		ls.state.EpochHeight = st.Height
 	}
@@ -16786,9 +15641,7 @@ func (m *Manager) recordV3TaskReportCausal(ls *liveSwarm, swarmID, prevStageID, 
 	}
 	var parentStages []string
 	if gen > 1 && prevStageID != "" && prevStageID != stageID {
-		sodMgr.mu.RLock()
-		hasPrev := sodMgr.stages[prevStageID]
-		sodMgr.mu.RUnlock()
+		hasPrev := sodMgr.HasStage(prevStageID)
 		if hasPrev {
 			parentStages = []string{prevStageID}
 		}
@@ -17105,6 +15958,7 @@ func (m *Manager) AnchorSwarmStreamingWorkReport(swarmID, clusterID, taskName st
 		ls.mu.RUnlock()
 		return nex.CertifiedCheckpoint{}, fmt.Errorf("task %q not found", taskName)
 	}
+	expectedAnchor := taskAnchorObservation{Version: lifecycle.VersionOf(t), TaskID: t.TaskID, ProtocolID: t.ProtocolID}
 	workerName := t.Assignee
 	taskID := t.TaskID
 	gen := t.Generation
@@ -17126,13 +15980,9 @@ func (m *Manager) AnchorSwarmStreamingWorkReport(swarmID, clusterID, taskName st
 	}
 	if st, sErr := m.V3AuthorityLogs().Status(cid, false); sErr == nil {
 		ls.mu.Lock()
-		ls.applyEpochStatusLocked(st)
-		if cur := ls.state.Tasks[tn]; cur != nil {
-			cur.EpochHeight = st.Height
-			ls.dirtySet.MarkTask(tn)
+		if ls.applyTaskAnchorProjectionLocked(tn, expectedAnchor, st) {
+			_ = ls.flushDirtyLocked()
 		}
-		ls.dirtySet.MarkMeta()
-		_ = ls.flushDirtyLocked()
 		ls.mu.Unlock()
 	}
 	return cp, nil
@@ -17152,6 +16002,7 @@ func (m *Manager) AnchorSwarmProtocolV3Transcript(swarmID, clusterID, taskName s
 		ls.mu.RUnlock()
 		return nex.CertifiedCheckpoint{}, fmt.Errorf("task %q not found", taskName)
 	}
+	expectedAnchor := taskAnchorObservation{Version: lifecycle.VersionOf(t), TaskID: t.TaskID, ProtocolID: t.ProtocolID}
 	specKey := tn + ":" + t.ProtocolID
 	ls.mu.RUnlock()
 
@@ -17168,13 +16019,9 @@ func (m *Manager) AnchorSwarmProtocolV3Transcript(swarmID, clusterID, taskName s
 	}
 	if st, sErr := m.V3AuthorityLogs().Status(cid, false); sErr == nil {
 		ls.mu.Lock()
-		ls.applyEpochStatusLocked(st)
-		if cur := ls.state.Tasks[tn]; cur != nil {
-			cur.EpochHeight = st.Height
-			ls.dirtySet.MarkTask(tn)
+		if ls.applyTaskAnchorProjectionLocked(tn, expectedAnchor, st) {
+			_ = ls.flushDirtyLocked()
 		}
-		ls.dirtySet.MarkMeta()
-		_ = ls.flushDirtyLocked()
 		ls.mu.Unlock()
 	}
 	return cp, nil
@@ -17705,4 +16552,20 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 		}
 	}
 	return out, nil
+}
+
+type v3SwarmInitConfig struct {
+	shardedOpts           ShardedGoalStoreOptions
+	snapshotGoalStoreMode string
+	consensusMode         string
+	snapshotConsensusMode string
+	protocolVersion       int
+	authorityMembers      []string
+}
+
+func (m *Manager) executionHost() *host.Adapter {
+	if m.hostRuntime != nil {
+		return m.hostRuntime
+	}
+	return host.New(m.ls)
 }
