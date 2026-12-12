@@ -264,8 +264,9 @@ func tryPostAdvisory(ctx context.Context, client SidecarClient, swarmID, kind, d
 	return false
 }
 
-func postWitnessReview(ctx context.Context, client SidecarClient, swarmID, taskName string, dissent bool, assessment string, park bool) error {
+func postWitnessReview(ctx context.Context, client SidecarClient, swarmID, taskName string, dissent bool, assessment string, park bool, reportHash string) error {
 	args := map[string]any{"task_name": taskName, "dissent": dissent, "assessment": assessment}
+	setIfNonEmpty(args, "expected_report_hash", reportHash)
 	setIfNonEmpty(args, "swarm_id", swarmID)
 	if park {
 		args["park"] = true

@@ -426,7 +426,7 @@ func TestProofVerifier_SwarmRollupAndRationaleSchemaParity(t *testing.T) {
 			}
 		})
 	}
-	for _, c := range [][3]string{{"lineage.go", "ChildRollupDomain", childRollupDomain}, {"accords.go", "sealedRationaleHashDomain", sealedRationaleHashDomain}} {
+	for _, c := range [][3]string{{"lineage/proofs.go", "ChildRollupDomain", childRollupDomain}, {"accords.go", "sealedRationaleHashDomain", sealedRationaleHashDomain}} {
 		raw := must[[]byte](t)(os.ReadFile(filepath.Join("..", "swarm", c[0])))
 		check(t, strings.Contains(string(raw), c[1]+` = "`+c[2]+`"`), "domain drift ../swarm/%s: want %s", c[0], c[1])
 	}
