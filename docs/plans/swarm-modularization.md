@@ -1,8 +1,8 @@
 # Swarm modularization and reliability plan
 
-Status: P00–P18 implemented and validated. Stopped for review before P19; P19–P25 remain future work. Validation scope and fixture reruns are recorded in the checkpoints below.
+The implementation branch covers P00–P25. Start with the [P25 checkpoint](swarm-p25-checkpoint.md) for the delivered architecture, rollout floor and validation scope. To run a task, follow the [first swarm tutorial](../first-swarm.md).
 
-Implementation evidence: [P10 checkpoint](swarm-p10-checkpoint.md), [P18 checkpoint](swarm-p18-checkpoint.md), and [P18 writer audit](swarm-p18-writer-audit.md). The P10 record also contains the tutorial acceptance specification and original measurements.
+The [P10 checkpoint](swarm-p10-checkpoint.md), [P18 checkpoint](swarm-p18-checkpoint.md) and [P18 writer audit](swarm-p18-writer-audit.md) record the intermediate states. The design and phase ledger below preserve the migration sequence.
 
 Prepared 2026-12-11 against `3722d80`; refreshed after `git pull --ff-only` against `2f8fe99` (post-v1.2.3). Source anchors refer to the refreshed checkout. This plan covers the architecture migration, associated correctness work, documentation, and release validation.
 
@@ -18,9 +18,7 @@ The new baseline pins Nexum **v3.1.0** and includes mesh-first placement, the bu
 - Reassess old defects rather than applying stale patches. Compilation failures now stop the separate Make recipes; only remaining multi-command recipe failures need correction. Resume already rejects `cancelling`, while teardown and outstanding cancellation completion still require a barrier.
 - Keep current public testkit/crypto fixtures and measure the refreshed baseline. Do not compare performance to the superseded v1.0 implementation.
 
-**P07 ownership clarification:** physical backend/pool/lease and projection implementations move to their own packages through P10. The current aggregate's residency/cache scheduling bridge remains in the facade until the P19 state-owner transfer. It is explicitly limited to selecting aggregate residency and invoking the backend; lower packages cannot retain `Manager`/`liveSwarm` or call back into them. Removing that bridge while retaining the old aggregate owner would create two owners. P19 remains responsible for its deletion.
-
-**Checkpoint (extended by the user):** preserve and validate P00–P10, then implement P11–P18 and record ownership and validation evidence. Stop before P19. No deployment, push, or release is part of this batch.
+At P07 the facade selected store residency while the backend owned the pools. P19 completed the transfer to the backend registry. The initial review stops at P10 and P18 are documented in their respective checkpoints.
 
 ## 1. Outcome and scope
 
@@ -470,10 +468,6 @@ For each PR, reviewers should be able to answer: Which state does this component
 
 File size is supporting evidence, not the completion criterion. A small facade backed by another all-powerful service would not satisfy this plan.
 
-## 13. Checkpoint and next batch
+## 13. Implementation checkpoint
 
-The user extended the implementation batch through P18. See the [P18 checkpoint](swarm-p18-checkpoint.md) for the delivered owners and validation, and the [writer audit](swarm-p18-writer-audit.md) for every remaining aggregate command boundary. The [P10 checkpoint](swarm-p10-checkpoint.md) remains the historical record for the earlier task/persistence extraction.
-
-Stop for review before P19. Its first task is the sole aggregate transfer: move the documented command boundaries, authoritative records and operation reservations together, remove `liveSwarm.mgr` reach-through and the residency/cache scheduling bridge, and keep `Manager` as the public coordinator. Runtime queues, resource counters, workspace indexes, peer sessions, commitment custody and collaboration caches already have owners; P19 must not create competing copies of them. Preserve their current public contracts and the generation/identity fences documented in the audit.
-
-P20–P25 remain separate recovery, actuation, executable-runtime and publication work. Keep their stronger guarantees distinct from the behavior-preserving structural phases. Estimate the remaining work packages independently; several are persistence or runtime features rather than mechanical refactors.
+The final implementation keeps `swarm.Manager` as the public entry point. The lifecycle aggregate owns authoritative record mutation, the backend registry owns resident store handles and leases, and command-specific coordinators connect these owners to review, commitment and delivery. The recovery writer remains opt-in. See the [P25 checkpoint](swarm-p25-checkpoint.md) and [first swarm and recovery guide](../first-swarm.md).
