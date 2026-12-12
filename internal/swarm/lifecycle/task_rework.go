@@ -13,8 +13,7 @@ func (a *Aggregate) RecordReclaimIntent(name string, expected TaskVersion, token
 	if err != nil {
 		return nil, err
 	}
-	copy := model.CloneTask(&model.TaskRecord{PendingReclaim: pending})
-	rec.PendingReclaim = copy.PendingReclaim
+	rec.PendingReclaim = model.ClonePendingReclaimSpec(pending)
 	return model.CloneTask(rec), nil
 }
 

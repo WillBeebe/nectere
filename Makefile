@@ -7,7 +7,7 @@ DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
-.PHONY: all build test test-race tidy install dist dist-darwin-arm64 dist-darwin clean
+.PHONY: all build test test-race tidy install dist dist-all dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -46,6 +46,20 @@ dist-darwin-arm64:
 
 dist-darwin:
 	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=$(DARWIN_ARCH)
+
+# Each invocation shares staging, so keep these builds sequential even with -j.
+dist-all:
+	rm -f "$(DIST_DIR)/SHA256SUMS"
+	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=arm64
+	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=amd64
+	$(MAKE) dist TARGET_OS=linux TARGET_ARCH=amd64
+	$(MAKE) dist TARGET_OS=linux TARGET_ARCH=arm64
+	cd "$(DIST_DIR)" && \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum nectere-darwin-arm64.tar.gz nectere-darwin-amd64.tar.gz nectere-linux-amd64.tar.gz nectere-linux-arm64.tar.gz; \
+		else \
+			shasum -a 256 nectere-darwin-arm64.tar.gz nectere-darwin-amd64.tar.gz nectere-linux-amd64.tar.gz nectere-linux-arm64.tar.gz; \
+		fi > SHA256SUMS
 
 dist:
 	rm -rf $(DIST_STAGE) $(DIST_TARBALL)

@@ -105,14 +105,21 @@ func ApplyContribution(current *model.TaskRecord, in ContributionTransition) (Re
 }
 
 func ApplyReport(current *model.TaskRecord, in ReportTransition) (ReportResult, error) {
+	if err := validateReport(current, in); err != nil {
+		return ReportResult{}, err
+	}
+	return projectReport(model.CloneTask(current), in), nil
+}
+
+func validateReport(current *model.TaskRecord, in ReportTransition) error {
 	if !in.Expected.Matches(current) {
-		return ReportResult{}, fmt.Errorf("task %q state changed concurrently during work report", in.Receipt.TaskName)
+		return fmt.Errorf("task %q state changed concurrently during work report", in.Receipt.TaskName)
 	}
 	if in.Now.IsZero() {
-		return ReportResult{}, fmt.Errorf("report transition requires an explicit timestamp")
+		return fmt.Errorf("report transition requires an explicit timestamp")
 	}
 	if current.Name != in.Receipt.TaskName || !activeReportLease(current) || in.Receipt.ProtocolID != current.ProtocolID || in.Receipt.Generation != current.Generation || in.Receipt.ProtocolHead == "" || in.Receipt.Height != in.Height {
-		return ReportResult{}, fmt.Errorf("task %q report receipt does not match active protocol generation", current.Name)
+		return fmt.Errorf("task %q report receipt does not match active protocol generation", current.Name)
 	}
 	// Only project output references present in the committed signed payload.
 	// Streaming counts and child membership are separately verified by the
@@ -123,14 +130,19 @@ func ApplyReport(current *model.TaskRecord, in ReportTransition) (ReportResult, 
 		})
 	}
 	if in.Receipt.Report.Stage != "report-"+current.Name || !outputMatches(in.Slot, in.PrimaryArtifact) {
-		return ReportResult{}, fmt.Errorf("task %q report receipt does not match primary artifact", current.Name)
+		return fmt.Errorf("task %q report receipt does not match primary artifact", current.Name)
 	}
 	for name, ref := range in.ExtraArtifacts {
 		if !outputMatches(name, ref) {
-			return ReportResult{}, fmt.Errorf("task %q report receipt does not match extra artifact %q", current.Name, name)
+			return fmt.Errorf("task %q report receipt does not match extra artifact %q", current.Name, name)
 		}
 	}
-	rec := model.CloneTask(current)
+	return nil
+}
+
+// projectReport runs only after complete validation, on either an owned record
+// or the pure API's detached copy. All retained command fields are copied here.
+func projectReport(rec *model.TaskRecord, in ReportTransition) ReportResult {
 	now := in.Now.UTC()
 	rec.AttemptHeight = in.Height + 1
 	rec.ProtocolHead = in.Receipt.ProtocolHead
@@ -176,7 +188,7 @@ func ApplyReport(current *model.TaskRecord, in ReportTransition) (ReportResult, 
 	}
 	SetTaskStatus(rec, model.TaskStatusReported, now)
 	rec.UpdatedAt = now
-	return ReportResult{Task: rec}, nil
+	return ReportResult{Task: rec}
 }
 
 func activeReportLease(task *model.TaskRecord) bool {

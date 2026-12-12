@@ -97,7 +97,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		if !deferPersist {
 			m.scheduleDirtyFlushLocked(ls)
 		}
-		return cloneTask(rec), nil, nil, nil, nil
+		return rec, nil, nil, nil, nil
 	}
 
 	if strings.TrimSpace(req.Assessment) == "" {
@@ -269,8 +269,6 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 		return nil, nil, nil, nil, ioErr
 	}
-	rec = ls.aggregate.Task(taskName)
-
 	now := time.Now().UTC()
 	if m != nil {
 		now = m.nowForLineage().UTC()
@@ -458,7 +456,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			if !deferPersist {
 				m.scheduleDirtyFlushLocked(ls)
 			}
-			return cloneTask(rec), nil, nil, siblingCancels, nil
+			return rec, nil, nil, siblingCancels, nil
 		}
 		// NX-1: Route WorkSpecDefect ("specification_defect_reported") cleanly out of blind
 		// AutoSettle accept/rework/escalation loops so @coordinator / spec-defect-renegotiator
@@ -628,7 +626,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			})
 		}
 	}
-	return cloneTask(rec), wakes, nil, siblingCancels, nil
+	return rec, wakes, nil, siblingCancels, nil
 }
 
 // WitnessReview signs a Nexum WitnessReview as the caller's persistent identity.

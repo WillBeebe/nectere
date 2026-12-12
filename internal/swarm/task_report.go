@@ -647,7 +647,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			}
 			if ioErr == nil {
 				ls.mu.Lock()
-				if !commit.Expected.Matches(ls.aggregate.Task(taskName)) || !reportMember.MatchesEnrollment(ls.aggregate.Member(caller)) {
+				if !ls.aggregate.MatchesTaskVersion(taskName, commit.Expected) || !reportMember.MatchesEnrollment(ls.aggregate.Member(caller)) {
 					ioErr = fmt.Errorf("task %q state changed before report attempt", taskName)
 				} else {
 					journalReport, ioErr = m.beginTaskJournalLocked(ls, reportOperationKind, caller, taskName, commit.Expected,
@@ -687,8 +687,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		ls.mu.Unlock()
 		return nil, ioErr
 	}
-	rec = ls.aggregate.Task(taskName)
-	if rec == nil || rec.Generation != snapGen || rec.ProtocolHead != snapHead || rec.Status != snapStatus || (journalReport != nil && !reportMember.MatchesEnrollment(ls.aggregate.Member(caller))) {
+	if !ls.aggregate.MatchesTaskVersion(taskName, lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus}) || (journalReport != nil && !reportMember.MatchesEnrollment(ls.aggregate.Member(caller))) {
 		err := fmt.Errorf("task %q state changed concurrently during work report", taskName)
 		if journalReport != nil {
 			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
@@ -812,7 +811,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		return nil, err
 	}
 	m.scheduleDirtyFlushLocked(ls)
-	cp := cloneTask(rec)
+	cp := rec // Aggregate command results are already detached.
 	swarmID := ls.aggregate.SwarmID()
 	var wakes []wakeRequest
 	var execReviews []*MemberRecord
@@ -823,12 +822,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		}
 		if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
 			if wm.Transport == TransportComlink {
-				remoteReviews = append(remoteReviews, cloneMember(wm))
+				remoteReviews = append(remoteReviews, wm)
 				continue
 			}
 			if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
 				if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, wn) {
-					execReviews = append(execReviews, cloneMember(wm))
+					execReviews = append(execReviews, wm)
 				}
 				continue
 			}
@@ -950,7 +949,6 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		ls.mu.Unlock()
 		return nil, putErr
 	}
-	rec = ls.aggregate.Task(taskName)
 	now := m.nowForLineage().UTC()
 	transition, transitionErr := ls.aggregate.CommitContribution(taskName, opTok, lifecycle.ContributionTransition{
 		TaskName: taskName, Expected: contributionVersion, Slot: slot, Artifact: artRef, Now: now,
@@ -986,7 +984,7 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		},
 	})
 	m.scheduleDirtyFlushLocked(ls)
-	cp := cloneTask(rec)
+	cp := rec // Aggregate command results are already detached.
 	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 	ls.mu.Unlock()
 

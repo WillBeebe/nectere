@@ -460,7 +460,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			if !deferPersist {
 				m.scheduleDirtyFlushLocked(ls)
 			}
-			return cloneTask(rec), unlocked, wakes, affectedSwarms, nil
+			return rec, unlocked, wakes, affectedSwarms, nil
 		}
 
 		am := ls.aggregate.Member(autoReclaimAssignee)
@@ -501,7 +501,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 				if !deferPersist {
 					m.scheduleDirtyFlushLocked(ls)
 				}
-				return cloneTask(rec), unlocked, wakes, affectedSwarms, nil
+				return rec, unlocked, wakes, affectedSwarms, nil
 			}
 			leaseHeld = true
 		} else if m != nil && m.pathIndex != nil {
@@ -582,7 +582,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	if !deferPersist {
 		m.scheduleDirtyFlushLocked(ls)
 	}
-	return cloneTask(rec), unlocked, wakes, affectedSwarms, nil
+	return rec, unlocked, wakes, affectedSwarms, nil
 }
 
 func (ls *liveSwarm) memberHasActiveTaskLeaseLocked(memberName, excludeTask string) bool {

@@ -27,11 +27,10 @@ func (a *Aggregate) CommitReport(name string, token uint64, in ReportTransition)
 	if err != nil {
 		return ReportResult{}, err
 	}
-	result, err := ApplyReport(current, in)
-	if err != nil {
+	if err := validateReport(current, in); err != nil {
 		return ReportResult{}, err
 	}
-	a.tasks[name] = result.Task
+	result := projectReport(current, in)
 	result.Task = model.CloneTask(result.Task)
 	return result, nil
 }
@@ -55,11 +54,10 @@ func (a *Aggregate) CommitReview(name string, token uint64, in ReviewTransition)
 	if err != nil {
 		return ReviewResult{}, err
 	}
-	result, err := ApplyReview(current, in)
-	if err != nil {
+	if err := validateReview(current, in); err != nil {
 		return ReviewResult{}, err
 	}
-	a.tasks[name] = result.Task
+	result := projectReview(current, in)
 	result.Task = model.CloneTask(result.Task)
 	return result, nil
 }
@@ -82,11 +80,10 @@ func (a *Aggregate) CommitResolve(name string, token uint64, in ResolveTransitio
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	result, err := ApplyResolve(current, in)
-	if err != nil {
+	if err := validateResolve(current, in); err != nil {
 		return ResolveResult{}, err
 	}
-	a.tasks[name] = result.Task
+	result := projectResolve(current, in)
 	result.Task = model.CloneTask(result.Task)
 	return result, nil
 }

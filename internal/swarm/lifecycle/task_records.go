@@ -35,6 +35,11 @@ func (a *Aggregate) Tasks() map[string]*model.TaskRecord { return cloneTasks(a.t
 func (a *Aggregate) TaskOrder() []string                 { return slices.Clone(a.taskOrder) }
 func (a *Aggregate) TaskCount() int                      { return len(a.tasks) }
 
+// MatchesTaskVersion checks an off-lock observation without copying the record.
+func (a *Aggregate) MatchesTaskVersion(name string, expected TaskVersion) bool {
+	return expected.Matches(a.tasks[name])
+}
+
 // requireTaskVersion is used only by named owner commands. A zero token allows
 // an unreserved command only when no operation is in flight for the task.
 func (a *Aggregate) requireTaskVersion(name string, expected TaskVersion, token uint64) (*model.TaskRecord, error) {

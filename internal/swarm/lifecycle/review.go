@@ -50,28 +50,43 @@ type ReviewResult struct {
 }
 
 func ApplyReview(current *model.TaskRecord, in ReviewTransition) (ReviewResult, error) {
+	if err := validateReview(current, in); err != nil {
+		return ReviewResult{}, err
+	}
+	return projectReview(model.CloneTask(current), in), nil
+}
+
+func validateReview(current *model.TaskRecord, in ReviewTransition) error {
 	c, r := in.Commit, in.Receipt
 	if !in.Expected.Matches(current) {
-		return ReviewResult{}, fmt.Errorf("task %q state changed concurrently during witness review", c.TaskName)
+		return fmt.Errorf("task %q state changed concurrently during witness review", c.TaskName)
 	}
 	if in.Now.IsZero() {
-		return ReviewResult{}, fmt.Errorf("review transition requires an explicit timestamp")
+		return fmt.Errorf("review transition requires an explicit timestamp")
 	}
 	if r.Head == "" || r.CommitHash != nex.Hash(c) || r.ProtocolID != c.ProtocolID || r.ReportHash != c.ReportHash || r.Generation != c.Generation || r.Height != c.Height || r.Dissent != c.Dissent || current.Name != c.TaskName || current.ProtocolID != c.ProtocolID || current.ReportHash != c.ReportHash || current.Generation != c.Generation {
-		return ReviewResult{}, fmt.Errorf("task %q review receipt does not match reserved command", c.TaskName)
+		return fmt.Errorf("task %q review receipt does not match reserved command", c.TaskName)
 	}
-	in.Now = in.Now.UTC()
 	if slices.ContainsFunc(current.Reviews, func(r model.ReviewRecord) bool { return r.Witness == c.Caller }) {
-		return ReviewResult{}, fmt.Errorf("@%s already submitted a WitnessReview for task %q (gen %d)", c.Caller, c.TaskName, c.Generation)
+		return fmt.Errorf("@%s already submitted a WitnessReview for task %q (gen %d)", c.Caller, c.TaskName, c.Generation)
 	}
-	next := model.CloneTask(current)
+	return nil
+}
+
+// projectReview cannot fail after validation and retains no mutable inputs.
+func projectReview(next *model.TaskRecord, in ReviewTransition) ReviewResult {
+	c, r := in.Commit, in.Receipt
+	in.Now = in.Now.UTC()
 	priorBlocking := reviewpolicy.BlockingDissentPolicy(next.DissentPolicy) && slices.ContainsFunc(next.Reviews, func(r model.ReviewRecord) bool { return r.Dissent })
 	record := in.Record
 	record.Witness, record.WitnessID = c.Caller, c.ActorID
 	record.Dissent, record.AssessmentHash = c.Dissent, c.AssessmentHash
 	record.ReceiptHash, record.Timestamp = r.Head, in.Now
-	// Clone nested attestation through the model's established deep-copy path.
-	record.Attestation = c.Attestation
+	record.Attestation = nil
+	if c.Attestation != nil {
+		attestation := *c.Attestation
+		record.Attestation = &attestation
+	}
 	next.AttemptHeight, next.ProtocolHead = r.Height+1, r.Head
 	if record.ProtocolVersion > next.ProtocolVersion {
 		next.ProtocolVersion = record.ProtocolVersion
@@ -90,8 +105,7 @@ func ApplyReview(current *model.TaskRecord, in ReviewTransition) (ReviewResult, 
 		next.PriorSplitGeneration = next.Generation
 	}
 	next.UpdatedAt = in.Now
-	next = model.CloneTask(next)
-	return ReviewResult{Task: next, Decision: d, Settlement: reviewpolicy.DecideSettlement(next, d, in.Automatic, in.MaxRework)}, nil
+	return ReviewResult{Task: next, Decision: d, Settlement: reviewpolicy.DecideSettlement(next, d, in.Automatic, in.MaxRework)}
 }
 
 // ApplyChallenge updates a recorded review without a second protocol command.

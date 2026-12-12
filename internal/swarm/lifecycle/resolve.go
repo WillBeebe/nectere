@@ -49,22 +49,34 @@ type ResolveResult struct{ Task *model.TaskRecord }
 // detached task. Resource release, attention, reclaim and dispatch stay with
 // the aggregate bridge, which retains the operation reservation throughout.
 func ApplyResolve(current *model.TaskRecord, in ResolveTransition) (ResolveResult, error) {
+	if err := validateResolve(current, in); err != nil {
+		return ResolveResult{}, err
+	}
+	return projectResolve(model.CloneTask(current), in), nil
+}
+
+func validateResolve(current *model.TaskRecord, in ResolveTransition) error {
 	if !in.Expected.Matches(current) {
 		name := ""
 		if current != nil {
 			name = current.Name
 		}
-		return ResolveResult{}, fmt.Errorf("task %q state changed concurrently during resolve", name)
+		return fmt.Errorf("task %q state changed concurrently during resolve", name)
 	}
 	if in.Now.IsZero() {
-		return ResolveResult{}, fmt.Errorf("resolve transition requires an explicit timestamp")
+		return fmt.Errorf("resolve transition requires an explicit timestamp")
 	}
 	r := in.Receipt
 	if r.FinalHead == "" || r.Result.Head != r.FinalHead || r.Result.Lease.TaskID != current.TaskID ||
 		r.Result.Lease.ProtocolID != current.ProtocolID || r.Result.Lease.Generation != current.Generation {
-		return ResolveResult{}, fmt.Errorf("task %q resolve receipt does not match active attempt", current.Name)
+		return fmt.Errorf("task %q resolve receipt does not match active attempt", current.Name)
 	}
-	rec := model.CloneTask(current)
+	return nil
+}
+
+// projectResolve mutates only a validated owned record or a detached copy.
+func projectResolve(rec *model.TaskRecord, in ResolveTransition) ResolveResult {
+	r := in.Receipt
 	if r.AddedPartialSlot != "" {
 		if rec.Artifacts == nil {
 			rec.Artifacts = make(map[string]nex.ArtifactRef)
@@ -98,7 +110,7 @@ func ApplyResolve(current *model.TaskRecord, in ResolveTransition) (ResolveResul
 		SetTaskStatus(rec, model.TaskStatusIncomplete, in.Now)
 	}
 	rec.UpdatedAt = in.Now
-	return ResolveResult{Task: rec}, nil
+	return ResolveResult{Task: rec}
 }
 
 // QueueRework records a path-blocked successor without changing generation or
