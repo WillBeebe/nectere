@@ -1,0 +1,1010 @@
+// Package daemon provides flock-guarded, self-managed lifecycle management
+// (EnsureRunning, Status, Stop, DashboardURL) for the Nectere dag-runner daemon
+// across Jetski and standalone Codex CLI/Desktop hosts.
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+)
+
+const (
+	HostAuto   = "auto"
+	HostJetski = "jetski"
+	HostCodex  = "codex"
+
+	DefaultStartupTimeout = 15 * time.Second
+	DefaultStopTimeout    = 5 * time.Second
+	DefaultHealthTimeout  = 1 * time.Second
+)
+
+var loopbackClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
+// Options configures host resolution, directory paths, and timeouts for daemon lifecycle calls.
+type Options struct {
+	Host           string
+	PluginRoot     string
+	DataDir        string
+	PluginDataDir  string
+	RunnerPath     string
+	RuntimeFile    string
+	LockFile       string
+	LogFile        string
+	Port           int
+	StartupTimeout time.Duration
+	StopTimeout    time.Duration
+	HealthTimeout  time.Duration
+	ExtraEnv       []string
+}
+
+// StatusReport summarizes live daemon reachability, metadata, and health diagnostics.
+type StatusReport struct {
+	Running      bool                    `json:"running"`
+	Healthy      bool                    `json:"healthy"`
+	Host         string                  `json:"host,omitempty"`
+	PID          int                     `json:"pid,omitempty"`
+	Port         int                     `json:"port,omitempty"`
+	URL          string                  `json:"url,omitempty"`
+	DashboardURL string                  `json:"dashboard_url,omitempty"`
+	DataDir      string                  `json:"data_dir,omitempty"`
+	RuntimeFile  string                  `json:"runtime_file,omitempty"`
+	LogFile      string                  `json:"log_file,omitempty"`
+	StartedAt    time.Time               `json:"started_at,omitempty"`
+	Runtime      *activeconv.RuntimeInfo `json:"runtime,omitempty"`
+	Health       map[string]any          `json:"health,omitempty"`
+	Error        string                  `json:"error,omitempty"`
+}
+
+type resolvedConfig struct {
+	explicitHost      string
+	host              string
+	explicitScope     bool
+	pluginRoot        string
+	dataDir           string
+	pluginDataDir     string
+	runtimeFile       string
+	lockFile          string
+	logFile           string
+	runnerPath        string
+	port              int
+	startupTimeout    time.Duration
+	stopTimeout       time.Duration
+	healthTimeout     time.Duration
+	extraEnv          []string
+	runtimeCandidates []string
+}
+
+func normalizeExplicitHost(raw string) (string, error) {
+	switch h := strings.ToLower(strings.TrimSpace(raw)); h {
+	case "", HostAuto, "default":
+		if h == "default" {
+			return HostAuto, nil
+		}
+		return h, nil
+	case HostJetski, "antigravity", "agy":
+		return HostJetski, nil
+	case HostCodex, "openai-codex":
+		return HostCodex, nil
+	default:
+		return "", fmt.Errorf("unsupported host %q (want auto|jetski|codex)", raw)
+	}
+}
+
+// ResolveHost resolves the target host profile from explicit input, NECTERE_HOST,
+// or host environment markers, defaulting to jetski for backward compatibility.
+func ResolveHost(explicit string) string {
+	cand := strings.ToLower(strings.TrimSpace(explicit))
+	if cand == "" || cand == HostAuto || cand == "default" {
+		cand = strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_HOST")))
+	}
+	switch cand {
+	case HostJetski, "antigravity", "agy":
+		return HostJetski
+	case HostCodex, "openai-codex":
+		return HostCodex
+	}
+	for _, k := range []string{
+		"ANTIGRAVITY_LS_ADDRESS",
+		"ANTIGRAVITY_CSRF_TOKEN",
+		"ANTIGRAVITY_SIDECAR_UI_TOKEN",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"NECTERE_RUNTIME_FILE",
+		"ANTIGRAVITY_DAG_RUNTIME_FILE",
+	} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return HostJetski
+		}
+	}
+	for _, k := range []string{
+		"CODEX_THREAD_ID",
+		"CODEX_SANDBOX",
+		"CODEX_APP_SERVER_URL",
+		"CODEX_CI",
+		"CODEX_MANAGED_BY_NPM",
+		"CODEX_HOME",
+	} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return HostCodex
+		}
+	}
+	return HostJetski
+}
+
+// ResolveDataDir resolves the daemon data directory for opts without mutating disk state.
+func ResolveDataDir(opts Options) string {
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return ""
+	}
+	return cfg.dataDir
+}
+
+func inferPluginRoot(runnerPath string) string {
+	if envRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); envRoot != "" {
+		return filepath.Clean(envRoot)
+	}
+	var seeds []string
+	if strings.TrimSpace(runnerPath) != "" {
+		seeds = append(seeds, filepath.Dir(filepath.Clean(runnerPath)))
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		seeds = append(seeds, filepath.Dir(filepath.Clean(exe)))
+	}
+	for _, dir := range seeds {
+		cur := dir
+		for depth := 0; depth < 3; depth++ {
+			if hasPluginMarker(cur) {
+				return cur
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	return ""
+}
+
+func hasPluginMarker(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	for _, rel := range []string{
+		"plugin.json",
+		filepath.Join(".codex-plugin", "plugin.json"),
+		"agents",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultHostDataDir(host string) string {
+	home, _ := os.UserHomeDir()
+	if host == HostCodex {
+		if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+			return filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
+		}
+		if d := activeconv.DefaultCodexDataDir(home); d != "" {
+			return d
+		}
+		return filepath.Join(os.TempDir(), "codex-nectere")
+	}
+	if d := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); d != "" {
+		return filepath.Clean(d)
+	}
+	if d := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); d != "" {
+		return filepath.Clean(d)
+	}
+	if d := activeconv.DefaultSidecarDataDir(home); d != "" {
+		return d
+	}
+	return filepath.Join(os.TempDir(), "nectere")
+}
+
+func appendUniquePath(dst []string, p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return dst
+	}
+	p = filepath.Clean(p)
+	if slices.Contains(dst, p) {
+		return dst
+	}
+	return append(dst, p)
+}
+
+func resolveConfig(opts Options) (resolvedConfig, error) {
+	explicitHost, err := normalizeExplicitHost(opts.Host)
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	host := ResolveHost(explicitHost)
+	explicitScope := strings.TrimSpace(opts.DataDir) != "" ||
+		strings.TrimSpace(opts.RuntimeFile) != "" ||
+		strings.TrimSpace(opts.PluginDataDir) != ""
+
+	pluginRoot := strings.TrimSpace(opts.PluginRoot)
+	if pluginRoot != "" {
+		pluginRoot = filepath.Clean(pluginRoot)
+	} else {
+		pluginRoot = inferPluginRoot(opts.RunnerPath)
+	}
+
+	dataDir := strings.TrimSpace(opts.DataDir)
+	switch {
+	case dataDir != "":
+		dataDir = filepath.Clean(dataDir)
+	case strings.TrimSpace(opts.RuntimeFile) != "":
+		dataDir = filepath.Dir(filepath.Clean(opts.RuntimeFile))
+	case strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")) != "":
+		dataDir = filepath.Clean(os.Getenv("NECTERE_DATA_DIR"))
+	case explicitHost == HostCodex:
+		dataDir = defaultHostDataDir(HostCodex)
+	case explicitHost == HostJetski:
+		dataDir = defaultHostDataDir(HostJetski)
+	default:
+		dataDir = defaultHostDataDir(host)
+	}
+
+	pluginDataDir := strings.TrimSpace(opts.PluginDataDir)
+	if pluginDataDir != "" {
+		pluginDataDir = filepath.Clean(pluginDataDir)
+	} else {
+		pluginDataDir = dataDir
+	}
+
+	runtimeFile := strings.TrimSpace(opts.RuntimeFile)
+	if runtimeFile != "" {
+		runtimeFile = filepath.Clean(runtimeFile)
+	} else {
+		runtimeFile = filepath.Join(dataDir, "runtime.json")
+	}
+
+	lockFile := strings.TrimSpace(opts.LockFile)
+	if lockFile != "" {
+		lockFile = filepath.Clean(lockFile)
+	} else {
+		lockFile = filepath.Join(dataDir, "daemon.lock")
+	}
+
+	logFile := strings.TrimSpace(opts.LogFile)
+	if logFile != "" {
+		logFile = filepath.Clean(logFile)
+	} else {
+		logFile = filepath.Join(dataDir, "daemon.log")
+	}
+
+	var candidates []string
+	candidates = appendUniquePath(candidates, runtimeFile)
+	if pluginDataDir != dataDir {
+		candidates = appendUniquePath(candidates, filepath.Join(pluginDataDir, "runtime.json"))
+	}
+	if !explicitScope {
+		switch explicitHost {
+		case HostCodex:
+			if d := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")); d != "" {
+				candidates = appendUniquePath(candidates, filepath.Join(d, "runtime.json"))
+			}
+			if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
+				candidates = appendUniquePath(candidates, filepath.Join(ch, "plugin_data", "codex-nectere", "runtime.json"))
+			}
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				if cd := activeconv.DefaultCodexDataDir(home); cd != "" {
+					candidates = appendUniquePath(candidates, filepath.Join(cd, "runtime.json"))
+				}
+			}
+		case HostJetski:
+			home, _ := os.UserHomeDir()
+			codexDefault := ""
+			if home != "" {
+				codexDefault = filepath.Clean(filepath.Join(activeconv.DefaultCodexDataDir(home), "runtime.json"))
+			}
+			codexHomePath := ""
+			if ch := strings.TrimSpace(os.Getenv("CODEX_HOME")); ch != "" {
+				codexHomePath = filepath.Clean(filepath.Join(ch, "plugin_data", "codex-nectere", "runtime.json"))
+			}
+			for _, p := range activeconv.RuntimePaths() {
+				cp := filepath.Clean(p)
+				if cp == codexDefault || cp == codexHomePath {
+					continue
+				}
+				candidates = appendUniquePath(candidates, cp)
+			}
+		default:
+			for _, p := range activeconv.RuntimePaths() {
+				candidates = appendUniquePath(candidates, p)
+			}
+		}
+	}
+
+	startupTimeout := opts.StartupTimeout
+	if startupTimeout <= 0 {
+		startupTimeout = DefaultStartupTimeout
+	}
+	stopTimeout := opts.StopTimeout
+	if stopTimeout <= 0 {
+		stopTimeout = DefaultStopTimeout
+	}
+	healthTimeout := opts.HealthTimeout
+	if healthTimeout <= 0 {
+		healthTimeout = DefaultHealthTimeout
+	}
+
+	return resolvedConfig{
+		explicitHost:      explicitHost,
+		host:              host,
+		explicitScope:     explicitScope,
+		pluginRoot:        pluginRoot,
+		dataDir:           dataDir,
+		pluginDataDir:     pluginDataDir,
+		runtimeFile:       runtimeFile,
+		lockFile:          lockFile,
+		logFile:           logFile,
+		runnerPath:        strings.TrimSpace(opts.RunnerPath),
+		port:              opts.Port,
+		startupTimeout:    startupTimeout,
+		stopTimeout:       stopTimeout,
+		healthTimeout:     healthTimeout,
+		extraEnv:          slices.Clone(opts.ExtraEnv),
+		runtimeCandidates: candidates,
+	}, nil
+}
+
+// DashboardURL formats the browser-accessible dashboard URL for rt and optional swarmID.
+func DashboardURL(rt *activeconv.RuntimeInfo, swarmID string) string {
+	if rt == nil || rt.Port <= 0 {
+		return ""
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d/", rt.Port)
+	var params []string
+	if tok := strings.TrimSpace(rt.Token); tok != "" {
+		params = append(params, "token="+url.QueryEscape(tok))
+	}
+	if sid := strings.TrimSpace(swarmID); sid != "" {
+		params = append(params, "swarm="+url.QueryEscape(sid))
+	}
+	if len(params) == 0 {
+		return base
+	}
+	return base + "?" + strings.Join(params, "&")
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func readRuntimeFile(path string) (*activeconv.RuntimeInfo, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rt activeconv.RuntimeInfo
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return nil, fmt.Errorf("parse runtime.json %q: %w", path, err)
+	}
+	if rt.Port <= 0 || strings.TrimSpace(rt.Token) == "" {
+		return nil, fmt.Errorf("invalid runtime.json %q: missing port or token", path)
+	}
+	return &rt, nil
+}
+
+func probeHealth(ctx context.Context, rt *activeconv.RuntimeInfo, timeout time.Duration) (map[string]any, error) {
+	if rt == nil || rt.Port <= 0 || strings.TrimSpace(rt.Token) == "" {
+		return nil, errors.New("missing runtime port or token")
+	}
+	if timeout <= 0 {
+		timeout = DefaultHealthTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/api/health", rt.Port)
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Sidecar-Token", rt.Token)
+
+	resp, err := loopbackClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("health HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var health map[string]any
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &health); err != nil {
+			return nil, fmt.Errorf("decode /api/health: %w", err)
+		}
+		if st, ok := health["status"].(string); ok && st != "" && st != "ok" {
+			return health, fmt.Errorf("unhealthy daemon status %q", st)
+		}
+	}
+	return health, nil
+}
+
+func hostCompatible(cfg resolvedConfig, rt *activeconv.RuntimeInfo) bool {
+	if rt == nil || rt.Host == "" {
+		return true
+	}
+	if cfg.explicitHost != HostJetski && cfg.explicitHost != HostCodex {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(rt.Host), cfg.host)
+}
+
+func findHealthyRuntime(ctx context.Context, cfg resolvedConfig) (rt *activeconv.RuntimeInfo, rtPath string, health map[string]any, err error) {
+	for _, cand := range cfg.runtimeCandidates {
+		info, rErr := readRuntimeFile(cand)
+		if rErr != nil {
+			continue
+		}
+		if info.PID > 0 && !info.PIDNamespaced && !isProcessAlive(info.PID) {
+			continue
+		}
+		hMap, hErr := probeHealth(ctx, info, cfg.healthTimeout)
+		if hErr != nil {
+			continue
+		}
+		if !hostCompatible(cfg, info) {
+			if cfg.explicitScope {
+				return nil, cand, nil, fmt.Errorf("daemon already running at %s with host=%q (requested host=%q)", cand, info.Host, cfg.host)
+			}
+			continue
+		}
+		return info, cand, hMap, nil
+	}
+	return nil, "", nil, nil
+}
+
+func acquireFlock(ctx context.Context, lockPath string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, fmt.Errorf("create lock dir: %w", err)
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open daemon lock %q: %w", lockPath, err)
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, fmt.Errorf("flock %q: %w", lockPath, err)
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}
+
+func releaseFlock(f *os.File) {
+	if f == nil {
+		return
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+}
+
+func isExecutableFile(p string) bool {
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode()&0o111 != 0
+}
+
+func resolveRunnerPath(cfg resolvedConfig) (string, error) {
+	if cfg.runnerPath != "" {
+		p := filepath.Clean(cfg.runnerPath)
+		if isExecutableFile(p) {
+			return p, nil
+		}
+		return "", fmt.Errorf("configured dag-runner %q is not an executable file", p)
+	}
+	var candidates []string
+	if envBin := strings.TrimSpace(os.Getenv("NECTERE_DAG_RUNNER")); envBin != "" {
+		candidates = appendUniquePath(candidates, envBin)
+	}
+	if cfg.pluginRoot != "" {
+		candidates = appendUniquePath(candidates, filepath.Join(cfg.pluginRoot, "sidecars", "dag_runner", "dag-runner"))
+		candidates = appendUniquePath(candidates, filepath.Join(cfg.pluginRoot, "bin", "dag-runner"))
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		exeDir := filepath.Dir(filepath.Clean(exe))
+		candidates = appendUniquePath(candidates, filepath.Join(exeDir, "dag-runner"))
+		candidates = appendUniquePath(candidates, filepath.Join(exeDir, "..", "sidecars", "dag_runner", "dag-runner"))
+	}
+	if binDir := strings.TrimSpace(os.Getenv("NECTERE_BIN_DIR")); binDir != "" {
+		candidates = appendUniquePath(candidates, filepath.Join(binDir, "dag-runner"))
+	}
+	for _, cand := range candidates {
+		if isExecutableFile(cand) {
+			return cand, nil
+		}
+	}
+	if found, err := exec.LookPath("dag-runner"); err == nil && isExecutableFile(found) {
+		return found, nil
+	}
+	return "", fmt.Errorf("unable to locate executable dag-runner binary (checked %v and PATH)", candidates)
+}
+
+func buildDaemonEnv(cfg resolvedConfig) []string {
+	base := os.Environ()
+	if cfg.host == HostCodex {
+		base = activeconv.SanitizedSubprocessEnv(base, nil)
+	} else {
+		// Never let stale runtime file overrides trap the spawned daemon's own path.
+		drop := map[string]struct{}{
+			"NECTERE_RUNTIME_FILE": {},
+			"ANTIGRAVITY_DAG_RUNTIME_FILE":     {},
+		}
+		filtered := make([]string, 0, len(base))
+		for _, kv := range base {
+			if idx := strings.IndexByte(kv, '='); idx > 0 {
+				if _, skip := drop[strings.ToUpper(kv[:idx])]; skip {
+					continue
+				}
+			}
+			filtered = append(filtered, kv)
+		}
+		base = filtered
+	}
+	portVal := "0"
+	if cfg.port > 0 {
+		portVal = strconv.Itoa(cfg.port)
+	}
+	overrides := []string{
+		"NECTERE_HOST=" + cfg.host,
+		"NECTERE_DATA_DIR=" + cfg.dataDir,
+		"PLUGIN_DATA=" + cfg.pluginDataDir,
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + cfg.dataDir,
+		"ANTIGRAVITY_SIDECAR_WEB_PORT=" + portVal,
+	}
+	if cfg.pluginRoot != "" {
+		overrides = append(overrides, "PLUGIN_ROOT="+cfg.pluginRoot)
+	}
+	overrides = append(overrides, cfg.extraEnv...)
+	return mergeEnv(base, overrides)
+}
+
+func mergeEnv(base, overrides []string) []string {
+	drop := make(map[string]struct{}, len(overrides))
+	for _, kv := range overrides {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			drop[strings.ToUpper(kv[:idx])] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			if _, blocked := drop[strings.ToUpper(kv[:idx])]; blocked {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	out = append(out, overrides...)
+	return out
+}
+
+func removeStaleRuntimeFiles(cfg resolvedConfig) {
+	paths := []string{cfg.runtimeFile}
+	if cfg.pluginDataDir != "" && cfg.pluginDataDir != cfg.dataDir {
+		paths = appendUniquePath(paths, filepath.Join(cfg.pluginDataDir, "runtime.json"))
+	}
+	for _, p := range paths {
+		info, err := readRuntimeFile(p)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				_ = os.Remove(p)
+			}
+			continue
+		}
+		if info.PID <= 0 || (!info.PIDNamespaced && !isProcessAlive(info.PID)) {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+func readLogTailSuffix(logPath string) string {
+	raw, err := os.ReadFile(logPath)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	const maxBytes = 2048
+	if len(raw) > maxBytes {
+		raw = raw[len(raw)-maxBytes:]
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) > 8 {
+		lines = lines[len(lines)-8:]
+	}
+	tail := strings.TrimSpace(strings.Join(lines, " | "))
+	if tail == "" {
+		return ""
+	}
+	return ": " + tail
+}
+
+// EnsureRunning returns a healthy running daemon RuntimeInfo, spawning a detached
+// dag-runner process under an exclusive flock if one is not already active.
+// The boolean result reports whether EnsureRunning started a new daemon process.
+func EnsureRunning(ctx context.Context, opts Options) (*activeconv.RuntimeInfo, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// 1. Pre-lock fast check.
+	if rt, _, _, err := findHealthyRuntime(ctx, cfg); err != nil {
+		return nil, false, err
+	} else if rt != nil {
+		return rt, false, nil
+	}
+
+	// 2. Acquire exclusive flock across concurrent starters.
+	if err := os.MkdirAll(cfg.dataDir, 0o700); err != nil {
+		return nil, false, fmt.Errorf("create daemon data dir %q: %w", cfg.dataDir, err)
+	}
+	if cfg.pluginDataDir != cfg.dataDir {
+		if err := os.MkdirAll(cfg.pluginDataDir, 0o700); err != nil {
+			return nil, false, fmt.Errorf("create daemon plugin data dir %q: %w", cfg.pluginDataDir, err)
+		}
+	}
+	lockFile, err := acquireFlock(ctx, cfg.lockFile)
+	if err != nil {
+		return nil, false, err
+	}
+	defer releaseFlock(lockFile)
+
+	// 3. Double-check inside flock before spawning.
+	if rt, _, _, err := findHealthyRuntime(ctx, cfg); err != nil {
+		return nil, false, err
+	} else if rt != nil {
+		return rt, false, nil
+	}
+
+	runnerPath, err := resolveRunnerPath(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+
+	removeStaleRuntimeFiles(cfg)
+
+	if err := os.MkdirAll(filepath.Dir(cfg.logFile), 0o700); err != nil {
+		return nil, false, fmt.Errorf("create daemon log dir: %w", err)
+	}
+	logF, err := os.OpenFile(cfg.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("open daemon log %q: %w", cfg.logFile, err)
+	}
+	devNull, _ := os.Open(os.DevNull)
+
+	args := []string{"--host=" + cfg.host, "--daemon"}
+	cmd := exec.Command(runnerPath, args...)
+	cmd.Env = buildDaemonEnv(cfg)
+	cmd.Dir = cfg.dataDir
+	if devNull != nil {
+		cmd.Stdin = devNull
+	}
+	cmd.Stdout = logF
+	cmd.Stderr = logF
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	spawnStart := time.Now().UTC()
+	if err := cmd.Start(); err != nil {
+		_ = logF.Close()
+		if devNull != nil {
+			_ = devNull.Close()
+		}
+		return nil, false, fmt.Errorf("start dag-runner %q: %w", runnerPath, err)
+	}
+	_ = logF.Close()
+	if devNull != nil {
+		_ = devNull.Close()
+	}
+
+	spawnedPID := cmd.Process.Pid
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	// 4. Bounded readiness wait on runtime.json + /api/health.
+	deadline := time.Now().Add(cfg.startupTimeout)
+	var exitedZero bool
+	var exitZeroDeadline time.Time
+	pollPaths := []string{cfg.runtimeFile}
+	if cfg.pluginDataDir != cfg.dataDir {
+		pollPaths = appendUniquePath(pollPaths, filepath.Join(cfg.pluginDataDir, "runtime.json"))
+	}
+
+	for attempt := 0; ; attempt++ {
+		for _, cand := range pollPaths {
+			rt, rErr := readRuntimeFile(cand)
+			if rErr != nil {
+				continue
+			}
+			if rt.PID != spawnedPID && !rt.PIDNamespaced && !exitedZero && rt.StartedAt.Before(spawnStart.Add(-1*time.Second)) {
+				continue
+			}
+			if rt.PID > 0 && !rt.PIDNamespaced && !isProcessAlive(rt.PID) {
+				continue
+			}
+			if _, hErr := probeHealth(ctx, rt, cfg.healthTimeout); hErr == nil {
+				if !hostCompatible(cfg, rt) {
+					return nil, false, fmt.Errorf("spawned daemon host=%q mismatches requested host=%q", rt.Host, cfg.host)
+				}
+				return rt, true, nil
+			}
+		}
+
+		select {
+		case wErr := <-waitCh:
+			if wErr != nil {
+				return nil, false, fmt.Errorf("dag-runner (pid %d) exited before ready (%v); see %s%s", spawnedPID, wErr, cfg.logFile, readLogTailSuffix(cfg.logFile))
+			}
+			exitedZero = true
+			exitZeroDeadline = time.Now().Add(1500 * time.Millisecond)
+			if deadline.After(exitZeroDeadline) {
+				deadline = exitZeroDeadline
+			}
+		default:
+		}
+
+		if ctx.Err() != nil {
+			if isProcessAlive(spawnedPID) {
+				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+			}
+			return nil, false, ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			if isProcessAlive(spawnedPID) {
+				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+			}
+			return nil, false, fmt.Errorf("timed out after %s waiting for dag-runner health; see %s%s", cfg.startupTimeout, cfg.logFile, readLogTailSuffix(cfg.logFile))
+		}
+
+		delay := 25 * time.Millisecond
+		if attempt >= 10 {
+			delay = 50 * time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if isProcessAlive(spawnedPID) {
+				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+			}
+			return nil, false, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// Status inspects the target Nectere daemon's runtime file, process liveness, and HTTP health.
+func Status(ctx context.Context, opts Options) (*StatusReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	rep := &StatusReport{
+		Host:        cfg.host,
+		DataDir:     cfg.dataDir,
+		RuntimeFile: cfg.runtimeFile,
+		LogFile:     cfg.logFile,
+	}
+
+	var firstStaleErr string
+	for _, cand := range cfg.runtimeCandidates {
+		rt, rErr := readRuntimeFile(cand)
+		if rErr != nil {
+			if !errors.Is(rErr, os.ErrNotExist) && firstStaleErr == "" {
+				firstStaleErr = rErr.Error()
+			}
+			continue
+		}
+		if !hostCompatible(cfg, rt) && !cfg.explicitScope {
+			continue
+		}
+		alive := rt.PID > 0 && (rt.PIDNamespaced || isProcessAlive(rt.PID))
+		healthMap, hErr := probeHealth(ctx, rt, cfg.healthTimeout)
+		healthy := hErr == nil
+
+		if rt.PID == 0 && !rt.PIDNamespaced && !healthy {
+			if firstStaleErr == "" && hErr != nil {
+				firstStaleErr = hErr.Error()
+			}
+			continue
+		}
+		if !alive && !healthy {
+			if firstStaleErr == "" {
+				if hErr != nil {
+					firstStaleErr = fmt.Sprintf("stale runtime at %s (pid %d dead): %v", cand, rt.PID, hErr)
+				} else {
+					firstStaleErr = fmt.Sprintf("stale runtime at %s (pid %d dead)", cand, rt.PID)
+				}
+			}
+			continue
+		}
+
+		rep.Running = alive || healthy
+		rep.Healthy = healthy
+		if rt.Host != "" {
+			rep.Host = rt.Host
+		}
+		rep.PID = rt.PID
+		rep.Port = rt.Port
+		rep.URL = fmt.Sprintf("http://127.0.0.1:%d", rt.Port)
+		rep.DashboardURL = DashboardURL(rt, "")
+		rep.RuntimeFile = cand
+		rep.StartedAt = rt.StartedAt
+		rep.Runtime = rt
+		rep.Health = healthMap
+		if hErr != nil {
+			rep.Error = hErr.Error()
+		}
+		return rep, nil
+	}
+
+	if firstStaleErr != "" {
+		rep.Error = firstStaleErr
+	}
+	return rep, nil
+}
+
+// Stop gracefully terminates the target daemon with SIGTERM (escalating to SIGKILL
+// only after StopTimeout) and cleans up stale runtime.json metadata.
+// Returns true if an active daemon process was stopped, or false if none was running.
+func Stop(ctx context.Context, opts Options) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, err := resolveConfig(opts)
+	if err != nil {
+		return false, err
+	}
+
+	var targetRT *activeconv.RuntimeInfo
+	var targetPath string
+	for _, cand := range cfg.runtimeCandidates {
+		rt, rErr := readRuntimeFile(cand)
+		if rErr != nil {
+			continue
+		}
+		if !hostCompatible(cfg, rt) && !cfg.explicitScope {
+			continue
+		}
+		if rt.PID <= 0 {
+			if _, hErr := probeHealth(ctx, rt, cfg.healthTimeout); hErr != nil {
+				_ = os.Remove(cand)
+				continue
+			}
+			return false, fmt.Errorf("runtime file %q has no PID; cannot stop daemon", cand)
+		}
+		if !rt.PIDNamespaced && !isProcessAlive(rt.PID) {
+			cleanupRuntimeFilesForPID(cfg, cand, rt.PID)
+			continue
+		}
+		targetRT = rt
+		targetPath = cand
+		break
+	}
+	if targetRT == nil {
+		return false, nil
+	}
+	if targetRT.PID == os.Getpid() {
+		return false, fmt.Errorf("refusing to stop current process (pid %d)", targetRT.PID)
+	}
+
+	if err := syscall.Kill(targetRT.PID, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			cleanupRuntimeFilesForPID(cfg, targetPath, targetRT.PID)
+			return false, nil
+		}
+		return false, fmt.Errorf("send SIGTERM to daemon pid %d: %w", targetRT.PID, err)
+	}
+
+	if !waitForProcessExit(ctx, targetRT.PID, cfg.stopTimeout) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if kErr := syscall.Kill(targetRT.PID, syscall.SIGKILL); kErr != nil && !errors.Is(kErr, syscall.ESRCH) {
+			return false, fmt.Errorf("send SIGKILL to daemon pid %d: %w", targetRT.PID, kErr)
+		}
+		if !waitForProcessExit(ctx, targetRT.PID, 500*time.Millisecond) {
+			return false, fmt.Errorf("daemon pid %d did not exit after SIGTERM/SIGKILL", targetRT.PID)
+		}
+	}
+
+	cleanupRuntimeFilesForPID(cfg, targetPath, targetRT.PID)
+	return true, nil
+}
+
+func waitForProcessExit(ctx context.Context, pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if !isProcessAlive(pid) {
+			return true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return !isProcessAlive(pid)
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return !isProcessAlive(pid)
+		case <-timer.C:
+		}
+	}
+}
+
+func cleanupRuntimeFilesForPID(cfg resolvedConfig, targetPath string, pid int) {
+	paths := []string{targetPath, cfg.runtimeFile}
+	if cfg.pluginDataDir != "" && cfg.pluginDataDir != cfg.dataDir {
+		paths = append(paths, filepath.Join(cfg.pluginDataDir, "runtime.json"))
+	}
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		cp := filepath.Clean(p)
+		if _, dup := seen[cp]; dup {
+			continue
+		}
+		seen[cp] = struct{}{}
+		if info, err := readRuntimeFile(cp); err == nil && info.PID != pid {
+			continue
+		}
+		_ = os.Remove(cp)
+	}
+}

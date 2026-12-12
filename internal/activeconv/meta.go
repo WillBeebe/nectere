@@ -88,6 +88,7 @@ type RuntimeInfo struct {
 	PreviousToken          string    `json:"previous_token,omitempty"`
 	PreviousTokenExpiresAt time.Time `json:"previous_token_expires_at,omitempty"`
 	HMACKey                string    `json:"hmac_key,omitempty"`
+	Host                   string    `json:"host,omitempty"`
 	PID                    int       `json:"pid"`
 	PIDNamespaced          bool      `json:"pid_namespaced,omitempty"`
 	StartedAt              time.Time `json:"started_at"`
@@ -113,10 +114,13 @@ func addCleanUniquePath(paths []string, p string) []string {
 
 func envDataFilePaths(filename string) []string {
 	var paths []string
-	for _, key := range []string{"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
+	for _, key := range []string{"NECTERE_DATA_DIR", "PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
 		if d := strings.TrimSpace(os.Getenv(key)); d != "" {
 			paths = addCleanUniquePath(paths, filepath.Join(d, filename))
 		}
+	}
+	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(codexHome, "plugin_data", "codex-nectere", filename))
 	}
 	return paths
 }
@@ -129,6 +133,9 @@ func appendFallbackDataFilePaths(paths []string, filename string) []string {
 	for _, appDir := range knownAppDataDirs {
 		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", filename))
 		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", filename))
+	}
+	if codexDir := DefaultCodexDataDir(home); codexDir != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(codexDir, filename))
 	}
 	return paths
 }
@@ -537,6 +544,14 @@ func DefaultSidecarDataDir(home string) string {
 		}
 	}
 	return filepath.Join(home, ".gemini", chosen, "sidecar_data", "nectere", "dag_runner", "data")
+}
+
+// DefaultCodexDataDir returns the default Codex plugin data directory under ~/.codex.
+func DefaultCodexDataDir(home string) string {
+	if home = strings.TrimSpace(home); home == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".codex", "plugin_data", "codex-nectere")
 }
 
 // ResolveBrainDir resolves <appDataDir>/brain from plugin/data dirs or ~/.gemini/* fallback.

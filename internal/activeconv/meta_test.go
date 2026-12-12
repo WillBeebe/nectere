@@ -3,6 +3,7 @@ package activeconv
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -195,4 +196,75 @@ func TestExecAuthEnvelope_RoundTripEnvAndHookCompatibility(t *testing.T) {
 	acReq(t, ok && tok == "nexexec1.tok.sig" && !stillThere, "ExtractAndStripExecToken failed")
 	convID, verified, err := VerifyAndStripCaller("hmac-secret-key", "nex_witness_review", args)
 	acReq(t, err == nil && verified && convID == "conv-hook-1", "VerifyAndStripCaller failed: conv=%q ok=%v err=%v", convID, verified, err)
+}
+
+func TestCodexPathsAndRuntimeHost(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "custom-codex-home")
+	nectereData := filepath.Join(t.TempDir(), "custom-nectere-data")
+	for _, k := range []string{
+		"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+		"NECTERE_DATA_DIR", "CODEX_HOME",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HOME", home)
+	acReq(t, DefaultCodexDataDir("") == "", "DefaultCodexDataDir empty home should be empty")
+	acReq(t, DefaultCodexDataDir("  ") == "", "DefaultCodexDataDir whitespace home should be empty")
+	wantDefault := filepath.Join(home, ".codex", "plugin_data", "codex-nectere")
+	acReq(t, DefaultCodexDataDir(home) == wantDefault, "DefaultCodexDataDir=%q want %q", DefaultCodexDataDir(home), wantDefault)
+
+	t.Setenv("NECTERE_DATA_DIR", nectereData)
+	t.Setenv("CODEX_HOME", codexHome)
+
+	for _, tc := range []struct {
+		name, file string
+		paths      []string
+	}{
+		{"RuntimePaths", "runtime.json", RuntimePaths()},
+		{"ActiveConvsPaths", "active_convs.json", ActiveConvsPaths()},
+	} {
+		for _, want := range []string{
+			filepath.Join(nectereData, tc.file),
+			filepath.Join(codexHome, "plugin_data", "codex-nectere", tc.file),
+			filepath.Join(wantDefault, tc.file),
+		} {
+			acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
+		}
+	}
+
+	rt := RuntimeInfo{
+		Port:      43123,
+		Token:     "tok-codex",
+		Host:      "codex",
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC(),
+	}
+	rawRT, err := json.Marshal(rt)
+	acReq(t, err == nil && strings.Contains(string(rawRT), `"host":"codex"`), "marshal RuntimeInfo.Host: %s err=%v", rawRT, err)
+	rawNoHost, err := json.Marshal(RuntimeInfo{Port: 1, Token: "t"})
+	acReq(t, err == nil && !strings.Contains(string(rawNoHost), `"host"`), "expected host omitempty, got %s", rawNoHost)
+
+	codexDataDir := filepath.Join(codexHome, "plugin_data", "codex-nectere")
+	acReq(t, os.MkdirAll(codexDataDir, 0o700) == nil, "mkdir codexDataDir")
+	writeJSONFile(t, filepath.Join(codexDataDir, "runtime.json"), rt)
+	got, path, err := DiscoverRuntime()
+	acReq(t, err == nil && got.Host == "codex" && got.Port == 43123 && path == filepath.Join(codexDataDir, "runtime.json"), "DiscoverRuntime codex=%+v path=%q err=%v", got, path, err)
+
+	acReq(t, os.MkdirAll(nectereData, 0o700) == nil, "mkdir nectereData")
+	rt2 := RuntimeInfo{
+		Port:      43124,
+		Token:     "tok-nectere",
+		Host:      "codex",
+		PID:       os.Getpid(),
+		StartedAt: rt.StartedAt.Add(time.Second),
+	}
+	writeJSONFile(t, filepath.Join(nectereData, "runtime.json"), rt2)
+	got, path, err = DiscoverRuntime()
+	acReq(t, err == nil && got.Port == 43124 && path == filepath.Join(nectereData, "runtime.json"), "DiscoverRuntime NECTERE_DATA_DIR=%+v path=%q err=%v", got, path, err)
+
+	baseDirs := ActiveConvsBaseDirs()
+	acReq(t, slices.Contains(baseDirs, nectereData) && slices.Contains(baseDirs, codexDataDir) && slices.Contains(baseDirs, wantDefault),
+		"ActiveConvsBaseDirs missing expected dirs: %v", baseDirs)
 }

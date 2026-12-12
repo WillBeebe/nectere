@@ -1,0 +1,13 @@
+{
+  "name": "binding-actuation-executor",
+  "description": "Zero-LLM-token deterministic Style #3 executable actuator that verifies Nexum AccordBundles and WinningCommitments offline (zero private keys/vault access) and executes idempotent fenced MCP actuations (nex_external_effect, nex_task_create, nex_blackboard_put) with SHA-256 receipts (Wave 2, RoleActuator).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "default_role": "actuator",
+  "quota_class": "zero_token",
+  "capability_tags": ["actuation", "accord_binding", "external_effect", "zero_token"],
+  "command_spec": {
+    "command": "bin/nectere-actuator"
+  }
+}

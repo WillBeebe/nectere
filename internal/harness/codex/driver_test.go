@@ -1,0 +1,806 @@
+package codex
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+)
+
+// mockAppServer implements an in-memory bidirectional Transport simulating
+// `codex app-server` JSON-RPC 2.0 requests, responses, notifications, and
+// server-initiated requests.
+type mockAppServer struct {
+	t *testing.T
+
+	inCh     chan []byte
+	outCh    chan []byte
+	closedCh chan struct{}
+	once     sync.Once
+
+	mu           sync.Mutex
+	calls        []string
+	sentMsgs     []map[string]any
+	serverRespCh chan map[string]any
+	handler      func(id json.RawMessage, method string, params map[string]any)
+}
+
+func newMockAppServer(t *testing.T) *mockAppServer {
+	t.Helper()
+	m := &mockAppServer{
+		t:            t,
+		inCh:         make(chan []byte, 128),
+		outCh:        make(chan []byte, 128),
+		closedCh:     make(chan struct{}),
+		serverRespCh: make(chan map[string]any, 32),
+	}
+	go m.loop()
+	return m
+}
+
+func (m *mockAppServer) Send(ctx context.Context, payload []byte) error {
+	select {
+	case <-m.closedCh:
+		return io.EOF
+	default:
+	}
+	cp := slices.Clone(payload)
+	select {
+	case m.inCh <- cp:
+		return nil
+	case <-m.closedCh:
+		return io.EOF
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *mockAppServer) Receive(ctx context.Context) ([]byte, error) {
+	select {
+	case msg := <-m.outCh:
+		return msg, nil
+	case <-m.closedCh:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *mockAppServer) Close() error {
+	m.once.Do(func() {
+		close(m.closedCh)
+	})
+	return nil
+}
+
+func (m *mockAppServer) push(msg any) {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	select {
+	case m.outCh <- b:
+	case <-m.closedCh:
+	}
+}
+
+func (m *mockAppServer) respondResult(id json.RawMessage, result any) {
+	m.push(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
+func (m *mockAppServer) respondError(id json.RawMessage, code int, msg string) {
+	m.push(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error": map[string]any{
+			"code":    code,
+			"message": msg,
+		},
+	})
+}
+
+func (m *mockAppServer) notify(method string, params any) {
+	m.push(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+	})
+}
+
+func (m *mockAppServer) sendServerRequest(id any, method string, params any) {
+	m.push(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	})
+}
+
+func (m *mockAppServer) loop() {
+	for {
+		select {
+		case <-m.closedCh:
+			return
+		case raw := <-m.inCh:
+			var msg map[string]any
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			m.mu.Lock()
+			m.sentMsgs = append(m.sentMsgs, msg)
+			method, _ := msg["method"].(string)
+			if method != "" {
+				m.calls = append(m.calls, method)
+			}
+			h := m.handler
+			m.mu.Unlock()
+
+			// Client response to a server-initiated request.
+			if method == "" && msg["id"] != nil {
+				select {
+				case m.serverRespCh <- msg:
+				case <-m.closedCh:
+				}
+				continue
+			}
+
+			var idRaw json.RawMessage
+			if msg["id"] != nil {
+				idRaw, _ = json.Marshal(msg["id"])
+			}
+			params, _ := msg["params"].(map[string]any)
+			if h != nil {
+				h(idRaw, method, params)
+				continue
+			}
+			if len(idRaw) > 0 {
+				if method == "initialize" {
+					m.respondResult(idRaw, map[string]any{"userAgent": "codex-mock/1.0"})
+				} else {
+					m.respondError(idRaw, -32601, "method not found: "+method)
+				}
+			}
+		}
+	}
+}
+
+func (m *mockAppServer) recordedCalls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
+}
+
+func TestInitRegistersCodexAndOfflineSafety(t *testing.T) {
+	if !slices.Contains(harness.Registered(), harness.HostCodex) {
+		t.Fatalf("harness.Registered() = %v missing %q", harness.Registered(), harness.HostCodex)
+	}
+
+	ctx := context.Background()
+	for name, d := range map[string]*Driver{
+		"nil_driver":    nil,
+		"nil_transport": New(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			meta := d.DriverMeta()
+			if meta.Name != harness.HostCodex || meta.Connected {
+				t.Fatalf("offline meta = %+v", meta)
+			}
+			if meta.Capabilities.SupportsAuxPane || meta.Capabilities.SupportsProactiveQuota ||
+				!meta.Capabilities.SupportsStreamableHTTPMCP || !meta.Capabilities.SupportsThreadFork ||
+				!meta.Capabilities.SupportsTranscriptRead || meta.Capabilities.CrossFamilyNative ||
+				meta.Capabilities.ModelProfile != harness.HostCodex {
+				t.Fatalf("unexpected Codex capabilities: %+v", meta.Capabilities)
+			}
+			if cnt, conn := d.CachedModelStatus(); cnt != 0 || conn {
+				t.Fatalf("CachedModelStatus = (%d, %v), want (0, false)", cnt, conn)
+			}
+			d.InvalidateModelsCache()
+			d.SetOnRateLimit(func(string, int) {})
+
+			if _, err := d.GetModels(ctx); !errors.Is(err, ErrOffline) || !errors.Is(err, harness.ErrOffline) {
+				t.Fatalf("GetModels err = %v, want ErrOffline", err)
+			}
+			if _, err := d.StartCascade(ctx, lsclient.StartCascadeParams{}); !errors.Is(err, ErrOffline) {
+				t.Fatalf("StartCascade err = %v, want ErrOffline", err)
+			}
+			if err := d.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: "t1", Prompt: "hi"}); !errors.Is(err, ErrOffline) {
+				t.Fatalf("SendUserCascadeMessage err = %v, want ErrOffline", err)
+			}
+			if _, err := d.WaitForConversationFullyIdle(ctx, "t1", true); !errors.Is(err, ErrOffline) {
+				t.Fatalf("WaitForConversationFullyIdle err = %v, want ErrOffline", err)
+			}
+			if _, err := d.GetAllCascadeTrajectories(ctx); !errors.Is(err, ErrOffline) {
+				t.Fatalf("GetAllCascadeTrajectories err = %v, want ErrOffline", err)
+			}
+			if _, err := d.GetAllCascadeTrajectoriesFresh(ctx); !errors.Is(err, ErrOffline) {
+				t.Fatalf("GetAllCascadeTrajectoriesFresh err = %v, want ErrOffline", err)
+			}
+			if _, err := d.GetCascadeTrajectory(ctx, "t1"); !errors.Is(err, ErrOffline) {
+				t.Fatalf("GetCascadeTrajectory err = %v, want ErrOffline", err)
+			}
+			if err := d.HandlePermission(ctx, "t1", "", 1, true, "", ""); !errors.Is(err, ErrOffline) {
+				t.Fatalf("HandlePermission err = %v, want ErrOffline", err)
+			}
+			if err := d.HandleAskQuestion(ctx, "t1", "", 1, nil); !errors.Is(err, ErrOffline) {
+				t.Fatalf("HandleAskQuestion err = %v, want ErrOffline", err)
+			}
+			if err := d.CancelCascadeInvocation(ctx, "t1", false); !errors.Is(err, ErrOffline) {
+				t.Fatalf("CancelCascadeInvocation err = %v, want ErrOffline", err)
+			}
+			if err := d.Close(); err != nil {
+				t.Fatalf("Close() err = %v", err)
+			}
+		})
+	}
+
+	// Offline ResolveModel uses static Codex catalog + effort parsing cleanly.
+	off := New(nil)
+	rm, err := off.ResolveModel(ctx, "gpt-5.3-codex:xhigh")
+	if err != nil || rm.Enum != "gpt-5.3-codex:xhigh" {
+		t.Fatalf("offline ResolveModel = %+v err=%v", rm, err)
+	}
+	if _, err := off.GetCascadeTokenUsage(ctx, "unknown-thr"); !errors.Is(err, ErrOffline) {
+		t.Fatalf("offline GetCascadeTokenUsage err = %v, want ErrOffline", err)
+	}
+}
+
+func TestModelsAndRateLimit429Compatibility(t *testing.T) {
+	srv := newMockAppServer(t)
+	var listCalls atomic.Int32
+
+	srv.handler = func(id json.RawMessage, method string, _ map[string]any) {
+		switch method {
+		case "initialize":
+			srv.respondResult(id, map[string]any{"userAgent": "codex-test/1.0"})
+		case "model/list":
+			n := listCalls.Add(1)
+			if n == 1 {
+				// First call simulates -32601 method not found -> static fallback.
+				srv.respondError(id, -32601, "method not found")
+				return
+			}
+			srv.respondResult(id, map[string]any{
+				"data": []map[string]any{
+					{
+						"id":                        "gpt-5.3-codex",
+						"displayName":               "GPT-5.3 Codex",
+						"isDefault":                 true,
+						"defaultReasoningEffort":    "medium",
+						"supportedReasoningEfforts": []map[string]any{{"reasoningEffort": "low"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}},
+					},
+					{
+						"id":          "gpt-5.1-codex-mini",
+						"displayName": "GPT-5.1 Codex Mini",
+					},
+				},
+			})
+		case "turn/start":
+			srv.respondError(id, -32029, "Too Many Requests: quota bucket exhausted")
+		default:
+			if len(id) > 0 {
+				srv.respondError(id, -32601, "method not found: "+method)
+			}
+		}
+	}
+
+	drvRaw, err := harness.Open(context.Background(), harness.Config{
+		Host:    "openai-codex",
+		Options: map[string]any{"transport": srv},
+	})
+	if err != nil {
+		t.Fatalf("harness.Open err = %v", err)
+	}
+	drv := drvRaw.(*Driver)
+	defer func() { _ = drv.Close() }()
+
+	// Static fallback on -32601.
+	models, err := drv.GetModels(context.Background())
+	if err != nil || len(models) < 4 {
+		t.Fatalf("static fallback GetModels = %+v err=%v", models, err)
+	}
+	if cnt, ok := drv.CachedModelStatus(); !ok || cnt != len(models) {
+		t.Fatalf("CachedModelStatus = (%d, %v), want (%d, true)", cnt, ok, len(models))
+	}
+
+	// Cache hit avoids second RPC; InvalidateModelsCache triggers fresh model/list.
+	_, _ = drv.GetModels(context.Background())
+	if listCalls.Load() != 1 {
+		t.Fatalf("expected cached GetModels without extra RPC, got %d calls", listCalls.Load())
+	}
+	drv.InvalidateModelsCache()
+	models2, err := drv.GetModels(context.Background())
+	if err != nil || len(models2) != 2 || models2[0].ModelEnum != "gpt-5.3-codex" {
+		t.Fatalf("live GetModels = %+v err=%v", models2, err)
+	}
+
+	// Effort parsing & cost tiers (live catalog without gpt-5.4 falls back to default model).
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"gpt-5.3-codex:high", "gpt-5.3-codex:high"},
+		{"GPT-5.3 Codex (xhigh)", "gpt-5.3-codex:xhigh"},
+		{"codex-low", "gpt-5.3-codex:low"},
+		{"auto:critical", "gpt-5.3-codex:xhigh"},
+		{"auto:trivial", "gpt-5.1-codex-mini:low"},
+		{"o4-mini@medium", "o4-mini:medium"},
+	} {
+		rm, err := drv.ResolveModel(context.Background(), tc.query)
+		if err != nil || rm.Enum != tc.want {
+			t.Fatalf("ResolveModel(%q) = %+v err=%v, want %q", tc.query, rm, err, tc.want)
+		}
+	}
+	// Offline static catalog includes gpt-5.4 for auto:critical.
+	if rm, err := New(nil).ResolveModel(context.Background(), "auto:critical"); err != nil || rm.Enum != "gpt-5.4:xhigh" {
+		t.Fatalf("offline ResolveModel(auto:critical) = %+v err=%v, want gpt-5.4:xhigh", rm, err)
+	}
+
+	// Rate limit 429 hook + lsclient.IsRateLimitErr compatibility + cache invalidation.
+	var hookedMethod string
+	var hookedStatus int
+	drv.SetOnRateLimit(func(path string, status int) {
+		hookedMethod, hookedStatus = path, status
+	})
+	err429 := drv.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+		CascadeID: "thr-429",
+		Prompt:    "hi",
+	})
+	if err429 == nil || !lsclient.IsRateLimitErr(err429) {
+		t.Fatalf("expected lsclient.IsRateLimitErr(err)=true, got err=%v", err429)
+	}
+	if hookedMethod != "turn/start" || hookedStatus != 429 {
+		t.Fatalf("rate limit hook = (%q, %d), want (turn/start, 429)", hookedMethod, hookedStatus)
+	}
+	// 429 invalidates models cache so next GetModels issues a fresh RPC.
+	prevCalls := listCalls.Load()
+	if _, err := drv.GetModels(context.Background()); err != nil {
+		t.Fatalf("post-429 GetModels err = %v", err)
+	}
+	if listCalls.Load() != prevCalls+1 {
+		t.Fatalf("expected fresh model/list RPC after 429 invalidation, got %d -> %d", prevCalls, listCalls.Load())
+	}
+}
+
+func TestThreadLifecycleApprovalsUsageAndTranscript(t *testing.T) {
+	agentsDir := t.TempDir()
+	agentToml := `# Generated
+name = "nexum-worker"
+developer_instructions = """
+Follow Nexum worker contract strictly.
+"""
+`
+	if err := os.WriteFile(filepath.Join(agentsDir, "nexum-worker.toml"), []byte(agentToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newMockAppServer(t)
+	var startParamsMu sync.Mutex
+	var lastStartParams, lastTurnParams map[string]any
+	var forkShouldFail atomic.Bool
+
+	srv.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "initialize":
+			srv.respondResult(id, map[string]any{"userAgent": "codex-mock/1.0"})
+		case "thread/start":
+			startParamsMu.Lock()
+			lastStartParams = params
+			startParamsMu.Unlock()
+			srv.respondResult(id, map[string]any{
+				"thread": map[string]any{
+					"id":   "thr-1",
+					"name": "worker thread",
+				},
+			})
+		case "thread/fork":
+			if forkShouldFail.Load() {
+				srv.respondError(id, -32601, "thread/fork unsupported")
+				return
+			}
+			srv.respondResult(id, map[string]any{
+				"thread": map[string]any{"id": "thr-forked"},
+			})
+		case "thread/name/set":
+			srv.respondResult(id, map[string]any{})
+		case "thread/resume":
+			srv.respondResult(id, map[string]any{
+				"thread": map[string]any{"id": params["threadId"]},
+			})
+		case "turn/start":
+			startParamsMu.Lock()
+			lastTurnParams = params
+			startParamsMu.Unlock()
+			tid, _ := params["threadId"].(string)
+			srv.respondResult(id, map[string]any{"turn": map[string]any{"id": "turn-1"}})
+			go func() {
+				srv.notify("turn/started", map[string]any{"threadId": tid, "turn": map[string]any{"id": "turn-1"}})
+				srv.notify("item/started", map[string]any{
+					"threadId": tid,
+					"item":     map[string]any{"id": "msg-1", "type": "agentMessage", "text": ""},
+				})
+				srv.notify("item/agentMessage/delta", map[string]any{"threadId": tid, "itemId": "msg-1", "delta": "Hello "})
+				srv.notify("item/agentMessage/delta", map[string]any{"threadId": tid, "itemId": "msg-1", "delta": "world!"})
+
+				// Server-initiated command approval + user input requests.
+				srv.sendServerRequest("srv-perm-1", "item/commandExecution/requestApproval", map[string]any{
+					"threadId": tid,
+					"turnId":   "turn-1",
+					"itemId":   "cmd-1",
+					"command":  "go test ./...",
+					"cwd":      "/repo",
+					"reason":   "run tests",
+				})
+				srv.sendServerRequest("srv-ask-1", "item/tool/requestUserInput", map[string]any{
+					"threadId": tid,
+					"turnId":   "turn-1",
+					"itemId":   "ask-1",
+					"questions": []map[string]any{
+						{
+							"id":       "q_scope",
+							"question": "Run full suite?",
+							"options":  []map[string]any{{"id": "yes", "label": "Yes"}},
+						},
+					},
+				})
+			}()
+		case "turn/interrupt":
+			tid, _ := params["threadId"].(string)
+			srv.respondResult(id, map[string]any{})
+			srv.notify("turn/completed", map[string]any{
+				"threadId": tid,
+				"turn":     map[string]any{"id": "turn-1", "status": "interrupted"},
+			})
+		case "thread/list":
+			srv.respondResult(id, map[string]any{
+				"data": []map[string]any{{"id": "thr-1", "name": "worker thread", "status": map[string]any{"type": "idle"}}},
+			})
+		case "thread/read":
+			srv.respondResult(id, map[string]any{
+				"thread": map[string]any{"id": params["threadId"], "name": "worker thread"},
+			})
+		}
+	}
+
+	drvRaw, err := harness.Open(context.Background(), harness.Config{
+		Host:           harness.HostCodex,
+		AgentsDir:      agentsDir,
+		ApprovalPolicy: "on-request",
+		MCPURL:         "http://127.0.0.1:4312/mcp",
+		Options:        map[string]any{"transport": srv},
+	})
+	if err != nil {
+		t.Fatalf("Open err = %v", err)
+	}
+	drv := drvRaw.(*Driver)
+	defer func() { _ = drv.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// StartCascade loads agent TOML instructions + model + MCPURL.
+	tid, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
+		AgentName:      "nexum-worker",
+		RequestedModel: "gpt-5.3-codex:high",
+		WorkspaceURIs:  []string{"file:///tmp/ws"},
+		Title:          "Test Swarm Task",
+	})
+	if err != nil || tid != "thr-1" {
+		t.Fatalf("StartCascade = %q err=%v", tid, err)
+	}
+	startParamsMu.Lock()
+	if lastStartParams["model"] != "gpt-5.3-codex" || lastStartParams["cwd"] != "/tmp/ws" || lastStartParams["approvalPolicy"] != "on-request" {
+		t.Fatalf("unexpected thread/start params: %+v", lastStartParams)
+	}
+	if !strings.Contains(strVal(lastStartParams["developerInstructions"]), "Follow Nexum worker contract strictly.") {
+		t.Fatalf("missing developerInstructions in thread/start: %+v", lastStartParams)
+	}
+	startParamsMu.Unlock()
+
+	// Fork success and fork fallback to thread/start.
+	forkID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{ForkFromID: "thr-1"})
+	if err != nil || forkID != "thr-forked" {
+		t.Fatalf("StartCascade(fork) = %q err=%v", forkID, err)
+	}
+	forkShouldFail.Store(true)
+	fallbackID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{ForkFromID: "thr-1"})
+	if err != nil || fallbackID != "thr-1" {
+		t.Fatalf("StartCascade(fork fallback) = %q err=%v", fallbackID, err)
+	}
+
+	// SendUserCascadeMessage starts turn with model & effort.
+	if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		CascadeID: tid,
+		Prompt:    "run suite",
+		PlanModel: "gpt-5.3-codex:xhigh",
+		Swarm:     true,
+	}); err != nil {
+		t.Fatalf("SendUserCascadeMessage err = %v", err)
+	}
+	startParamsMu.Lock()
+	if lastTurnParams["model"] != "gpt-5.3-codex" || lastTurnParams["effort"] != "xhigh" {
+		t.Fatalf("unexpected turn/start params: %+v", lastTurnParams)
+	}
+	startParamsMu.Unlock()
+
+	// Poll briefly until both server-initiated requests arrive in WaitingSteps.
+	var permStep, askStep lsclient.WaitingStep
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := drv.GetCascadeTrajectory(ctx, tid)
+		if err == nil && len(snap.WaitingSteps) == 2 {
+			permStep, askStep = snap.WaitingSteps[0], snap.WaitingSteps[1]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if permStep.Kind != "permission" || askStep.Kind != "ask_question" {
+		t.Fatalf("missing waiting steps: perm=%+v ask=%+v", permStep, askStep)
+	}
+
+	// Answer approval and question; verify server receives exact JSON-RPC responses.
+	if err := drv.HandlePermission(ctx, tid, permStep.TrajectoryID, permStep.StepIndex, true, "SESSION", ""); err != nil {
+		t.Fatalf("HandlePermission err = %v", err)
+	}
+	if err := drv.HandleAskQuestion(ctx, tid, askStep.TrajectoryID, askStep.StepIndex, []lsclient.AskQuestionEntry{
+		{SelectedOptionIDs: []string{"yes"}},
+	}); err != nil {
+		t.Fatalf("HandleAskQuestion err = %v", err)
+	}
+
+	gotPermResp := <-srv.serverRespCh
+	gotAskResp := <-srv.serverRespCh
+	if res, _ := gotPermResp["result"].(map[string]any); res["decision"] != "acceptForSession" {
+		t.Fatalf("unexpected permission response: %+v", gotPermResp)
+	}
+	if res, _ := gotAskResp["result"].(map[string]any); res["answers"] == nil {
+		t.Fatalf("unexpected ask_question response: %+v", gotAskResp)
+	}
+
+	// Emit token usage and turn/completed; WaitForConversationFullyIdle wakes immediately.
+	srv.notify("thread/tokenUsage/updated", map[string]any{
+		"threadId": tid,
+		"turnId":   "turn-1",
+		"tokenUsage": map[string]any{
+			"total": map[string]any{
+				"inputTokens":           100,
+				"cachedInputTokens":     40,
+				"outputTokens":          25,
+				"reasoningOutputTokens": 10,
+			},
+		},
+	})
+	srv.notify("item/completed", map[string]any{
+		"threadId": tid,
+		"item":     map[string]any{"id": "msg-1", "type": "agentMessage", "text": "Hello world!", "status": "completed"},
+	})
+	srv.notify("turn/completed", map[string]any{
+		"threadId": tid,
+		"turn":     map[string]any{"id": "turn-1", "status": "completed"},
+	})
+
+	timedOut, err := drv.WaitForConversationFullyIdle(ctx, tid, true)
+	if err != nil || timedOut {
+		t.Fatalf("WaitForConversationFullyIdle = (%v, %v)", timedOut, err)
+	}
+
+	usage, err := drv.GetCascadeTokenUsage(ctx, tid)
+	if err != nil || usage.InputTokens != 100 || usage.CacheReadTokens != 40 || usage.OutputTokens != 25 || usage.ThinkingTokens != 10 || usage.ModelCalls != 1 {
+		t.Fatalf("GetCascadeTokenUsage = %+v err=%v", usage, err)
+	}
+
+	tr, err := drv.GetTranscript(ctx, tid)
+	if err != nil || tr.Driver != harness.HostCodex || len(tr.Items) != 2 || tr.Items[1].Text != "Hello world!" {
+		t.Fatalf("GetTranscript = %+v err=%v", tr, err)
+	}
+
+	fresh, err := drv.GetAllCascadeTrajectoriesFresh(ctx)
+	if err != nil || fresh[tid].CascadeID != tid {
+		t.Fatalf("GetAllCascadeTrajectoriesFresh = %+v err=%v", fresh, err)
+	}
+
+	// Test thread/resume on an external thread ID + CancelCascadeInvocation.
+	if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		CascadeID: "thr-external",
+		Prompt:    "interrupt me",
+	}); err != nil {
+		t.Fatalf("SendUserCascadeMessage(external) err = %v", err)
+	}
+	if !slices.Contains(srv.recordedCalls(), "thread/resume") {
+		t.Fatalf("expected thread/resume call for unknown thread, saw %v", srv.recordedCalls())
+	}
+	if err := drv.CancelCascadeInvocation(ctx, "thr-external", true); err != nil {
+		t.Fatalf("CancelCascadeInvocation err = %v", err)
+	}
+}
+
+func TestConcurrencyMultiplexingAndRolloutTranscript(t *testing.T) {
+	srv := newMockAppServer(t)
+	srv.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "initialize":
+			srv.respondResult(id, map[string]any{})
+		case "thread/read":
+			// Echo threadId asynchronously to test out-of-order multiplexed RPC matching.
+			go func(reqID json.RawMessage, tid any) {
+				srv.respondResult(reqID, map[string]any{
+					"thread": map[string]any{"id": tid, "name": fmt.Sprintf("name-%v", tid)},
+				})
+			}(id, params["threadId"])
+		default:
+			srv.respondResult(id, map[string]any{})
+		}
+	}
+
+	codexHome := t.TempDir()
+	sessDir := filepath.Join(codexHome, "sessions", "2026", "12", "12")
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPath := filepath.Join(sessDir, "rollout-20261212-thr-disk.jsonl")
+	rolloutData := `{"type":"response_item","timestamp":"2026-12-12T02:00:00Z","payload":{"id":"p1","type":"message","role":"user","content":[{"type":"input_text","text":"from rollout"}]}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"reply from rollout"}}` + "\n"
+	if err := os.WriteFile(rolloutPath, []byte(rolloutData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	drvRaw, err := harness.Open(context.Background(), harness.Config{
+		Host:     harness.HostCodex,
+		ExtraEnv: map[string]string{"CODEX_HOME": codexHome},
+		Options:  map[string]any{"transport": srv},
+	})
+	if err != nil {
+		t.Fatalf("Open err = %v", err)
+	}
+	drv := drvRaw.(*Driver)
+	defer func() { _ = drv.Close() }()
+
+	// Concurrent multiplexed GetCascadeTrajectory calls under -race.
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cid := fmt.Sprintf("conc-%d", idx)
+			snap, err := drv.GetCascadeTrajectory(context.Background(), cid)
+			if err != nil || snap.CascadeID != cid {
+				t.Errorf("GetCascadeTrajectory(%q) = %+v err=%v", cid, snap, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// Rollout disk transcript fallback + path-traversal/symlink guards.
+	diskDrv := New(nil, WithConfig(harness.Config{
+		ExtraEnv: map[string]string{"CODEX_HOME": codexHome},
+	}))
+	tr, err := diskDrv.GetTranscript(context.Background(), "thr-disk")
+	if err != nil || len(tr.Items) != 2 || tr.Items[0].Text != "from rollout" || tr.Items[1].Text != "reply from rollout" {
+		t.Fatalf("disk rollout GetTranscript = %+v err=%v", tr, err)
+	}
+	for _, bad := range []string{"", " ", ".", "..", "../etc", "a/b"} {
+		if _, err := diskDrv.GetTranscript(context.Background(), bad); err == nil {
+			t.Fatalf("expected error for invalid conversation ID %q", bad)
+		}
+	}
+	symRollout := filepath.Join(sessDir, "rollout-sym-thr-sym.jsonl")
+	if err := os.Symlink(rolloutPath, symRollout); err == nil {
+		if _, err := diskDrv.GetTranscript(context.Background(), "thr-sym"); err == nil {
+			t.Fatal("expected symlink rollout rejection")
+		}
+	}
+}
+
+// TestSubprocessTransport_HandshakeAndEnvSanitization spawns the test binary as
+// a helper subprocess via StartSubprocessTransport to verify real stdin/stdout
+// JSON-RPC 2.0 handshake, activeconv.SanitizedSubprocessEnv, and Close teardown.
+func TestSubprocessTransport_HandshakeAndEnvSanitization(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "must-strip-csrf")
+	t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "must-strip-ui")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
+	t.Setenv("NECTERE_RUNTIME_FILE", "/tmp/rt.json")
+	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "/tmp/dag.json")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	drvRaw, err := harness.Open(context.Background(), harness.Config{
+		Host:     harness.HostCodex,
+		CodexBin: exe,
+		ExtraEnv: map[string]string{
+			"GO_WANT_CODEX_HELPER_PROCESS": "1",
+			"CUSTOM_CODEX_TAG":             "subproc-ok",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open(SubprocessTransport) err = %v", err)
+	}
+	defer func() { _ = drvRaw.Close() }()
+
+	models, err := drvRaw.GetModels(context.Background())
+	if err != nil || len(models) != 1 || models[0].ModelEnum != "gpt-5.3-codex" {
+		t.Fatalf("Subprocess GetModels = %+v err=%v", models, err)
+	}
+	if err := drvRaw.Close(); err != nil {
+		t.Fatalf("Close err = %v", err)
+	}
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv("GO_WANT_CODEX_HELPER_PROCESS") == "1" {
+		runHelperCodexAppServer()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func runHelperCodexAppServer() {
+	if !slices.Contains(os.Args[1:], "app-server") {
+		fmt.Fprintf(os.Stderr, "expected app-server arg, got %v\n", os.Args)
+		os.Exit(4)
+	}
+	// Verify host secrets were stripped and proxy/ExtraEnv preserved.
+	for _, secretKey := range []string{
+		"ANTIGRAVITY_CSRF_TOKEN",
+		"ANTIGRAVITY_SIDECAR_UI_TOKEN",
+		"ANTIGRAVITY_LS_ADDRESS",
+		"NECTERE_RUNTIME_FILE",
+		"ANTIGRAVITY_DAG_RUNTIME_FILE",
+	} {
+		if os.Getenv(secretKey) != "" {
+			fmt.Fprintf(os.Stderr, "leaked secret env %s\n", secretKey)
+			os.Exit(2)
+		}
+	}
+	if os.Getenv("HTTP_PROXY") != "http://127.0.0.1:3128" || os.Getenv("CUSTOM_CODEX_TAG") != "subproc-ok" {
+		fmt.Fprintf(os.Stderr, "missing expected proxy/extra env\n")
+		os.Exit(3)
+	}
+
+	r := bufio.NewReader(os.Stdin)
+	for {
+		line, err := r.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			var msg map[string]any
+			if json.Unmarshal(trimmed, &msg) == nil && msg["id"] != nil {
+				method, _ := msg["method"].(string)
+				var res any = map[string]any{}
+				if method == "model/list" {
+					res = map[string]any{
+						"data": []map[string]any{{"id": "gpt-5.3-codex", "displayName": "GPT-5.3 Codex", "isDefault": true}},
+					}
+				}
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg["id"],
+					"result":  res,
+				})
+				_, _ = os.Stdout.Write(append(resp, '\n'))
+			}
+		}
+		if err != nil {
+			os.Exit(0)
+		}
+	}
+}

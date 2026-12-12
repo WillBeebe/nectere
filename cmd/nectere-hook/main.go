@@ -1,5 +1,6 @@
-// Command nectere-hook handles Antigravity lifecycle hooks (SessionStart, PreToolUse,
-// PreInvocation, Stop) for Nectere Nexum Swarms.
+// Command nectere-hook handles Antigravity and OpenAI Codex lifecycle hooks
+// (SessionStart, UserPromptSubmit/PreInvocation, PreToolUse, PostToolUse, Stop)
+// for Nectere Nexum Swarms.
 //
 // Performance invariant: zero internal/swarm, Nexum, or net/http link dependencies;
 // for any conversation NOT enrolled in an active Nectere swarm (or enrolled with no
@@ -20,47 +21,40 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
+type hookToolCall = struct {
+	ID   string         `json:"id"`
+	Name string         `json:"name"`
+	Args map[string]any `json:"args"`
+}
+
 type hookInput struct {
-	ConversationID       string   `json:"conversationId"`
-	RootConversationID   string   `json:"rootConversationId,omitempty"`
-	ParentConversationID string   `json:"parentConversationId,omitempty"`
-	WorkspacePaths       []string `json:"workspacePaths"`
-	StepIdx              int      `json:"stepIdx"`
-	InvocationNum        int      `json:"invocationNum"`
-	HookEventName        string   `json:"hookEventName"`
-	TerminationReason    string   `json:"terminationReason"`
-	ContinuationActive   bool     `json:"continuationActive"`
-	Result               string   `json:"result,omitempty"`
-	Error                string   `json:"error,omitempty"`
-	ToolCall             *struct {
-		ID   string         `json:"id"`
-		Name string         `json:"name"`
-		Args map[string]any `json:"args"`
-	} `json:"toolCall"`
+	ConversationID       string        `json:"conversationId"`
+	RootConversationID   string        `json:"rootConversationId,omitempty"`
+	ParentConversationID string        `json:"parentConversationId,omitempty"`
+	WorkspacePaths       []string      `json:"workspacePaths"`
+	StepIdx              int           `json:"stepIdx"`
+	InvocationNum        int           `json:"invocationNum"`
+	HookEventName        string        `json:"hookEventName"`
+	TerminationReason    string        `json:"terminationReason"`
+	ContinuationActive   bool          `json:"continuationActive"`
+	Result               string        `json:"result,omitempty"`
+	Error                string        `json:"error,omitempty"`
+	ToolCall             *hookToolCall `json:"toolCall"`
 }
 
 func main() {
-	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+	format, _, rawEvent, showVersion := parseHookCLI(os.Args[1:])
+	if showVersion {
 		fmt.Printf("nectere-hook %s\n", activeconv.BinaryVersion)
 		return
 	}
-	if len(os.Args) < 2 {
-		fmt.Println("{}")
-		return
-	}
-	event := strings.ToLower(strings.TrimSpace(os.Args[1]))
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		fmt.Println("{}")
 		return
 	}
-	var in hookInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		fmt.Println("{}")
-		return
-	}
 
-	out := handleHook(event, in)
+	out := handleHookWithFormat(format, rawEvent, raw)
 	if out == nil {
 		fmt.Println("{}")
 		return
@@ -74,7 +68,7 @@ func main() {
 }
 
 func handleHook(event string, in hookInput) map[string]any {
-	switch event {
+	switch normalizeHookEvent(event) {
 	case "pre-tool-use":
 		return handlePreToolUse(in)
 	case "session-start":
@@ -90,7 +84,7 @@ func handleHook(event string, in hookInput) map[string]any {
 	case "post-tool-use":
 		return handlePostToolUse(in)
 	case "stop":
-		if in.ContinuationActive || (in.TerminationReason != "" && in.TerminationReason != "NO_TOOL_CALL") {
+		if in.ContinuationActive || !isNormalStopReason(in.TerminationReason) {
 			return map[string]any{}
 		}
 		if _, ok := lookupActiveConv(in.ConversationID); !ok {
@@ -117,7 +111,7 @@ func handlePreToolUse(in hookInput) map[string]any {
 		}
 		targetTool, _ = in.ToolCall.Args["ToolName"].(string)
 	} else if isNectereDirectTool(name) {
-		targetTool = activeconv.NormalizeToolName(name)
+		targetTool = normalizeHookToolName(name)
 	} else {
 		return map[string]any{"decision": "allow"}
 	}
@@ -261,14 +255,25 @@ func matchWorkspaceKey(editedPath string, wsPaths []string) string {
 
 func isNectereServer(serverName string) bool {
 	s := strings.ToLower(strings.TrimSpace(serverName))
-	return s == "nectere" || s == "nectere_nectere" || strings.HasSuffix(s, "_nectere")
+	return s == "nectere" || s == "nectere_nectere" || strings.HasSuffix(s, "_nectere") || strings.HasSuffix(s, "-nectere")
 }
 
 func isNectereDirectTool(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	return strings.HasPrefix(n, "nex_") ||
 		strings.HasPrefix(n, "mcp_nectere_") ||
+		(strings.HasPrefix(n, "mcp__") && strings.Contains(n, "nectere")) ||
 		(strings.HasPrefix(n, "mcp_") && strings.Contains(n, "nectere_nex_"))
+}
+
+func normalizeHookToolName(name string) string {
+	norm := activeconv.NormalizeToolName(name)
+	if strings.HasPrefix(strings.ToLower(norm), "mcp__") {
+		if idx := strings.LastIndex(norm, "__"); idx >= 0 && idx+2 < len(norm) {
+			return norm[idx+2:]
+		}
+	}
+	return norm
 }
 
 func maybeAttachWorkspaceURIs(toolName string, args map[string]any, wsPaths []string) {

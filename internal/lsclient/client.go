@@ -185,6 +185,12 @@ type RateLimitHookSetter interface {
 	SetOnRateLimit(fn func(path string, status int))
 }
 
+// ModelStatusProvider reports whether the cached model catalog has been loaded
+// and how many models are currently known.
+type ModelStatusProvider interface {
+	CachedModelStatus() (count int, connected bool)
+}
+
 // API is the interface consumed by coordinator and engine (mockable for tests).
 type API interface {
 	GetModels(ctx context.Context) ([]ModelInfo, error)
@@ -288,6 +294,19 @@ type Client struct {
 	trajFlight   FlightGroup[map[string]TrajectorySummary]
 	modelsFlight FlightGroup[[]ModelInfo]
 	slashFlight  FlightGroup[*SlashCommandInfo]
+}
+
+// CachedModelStatus reports the cached model count and whether a catalog has been fetched.
+func (c *Client) CachedModelStatus() (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.modelsFetched.IsZero() && len(c.cachedModels) == 0 {
+		return 0, false
+	}
+	return len(c.cachedModels), true
 }
 
 // NewFromEnv builds a Client from ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN.

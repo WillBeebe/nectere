@@ -101,12 +101,311 @@
     return isHigh ? exec() : scheduleBg(exec, callerSignal);
   }
   const postJson = (path, body = {}) => (N.api?.fetch || api)(path, { method: 'POST', body: JSON.stringify(body) });
-  function openConversation(convId) {
-    if (!convId) return;
-    if (window.sidecar?.ui?.toggleConversation) {
-      return window.sidecar.ui.toggleConversation(convId, isAuxView ? { split: 'left' } : { split: 'right', replace: true });
+  let cachedDriver = null;
+  let driverPromise = null;
+  async function getDriver(opts = {}) {
+    const force = Boolean(opts && opts.force);
+    if (!force && cachedDriver) return cachedDriver;
+    if (!force && driverPromise) return driverPromise;
+    driverPromise = (N.api?.fetch || api)('/api/driver', { priority: 'high', signal: opts?.signal })
+      .then((d) => {
+        if (d && typeof d === 'object') cachedDriver = d;
+        return d;
+      })
+      .finally(() => { driverPromise = null; });
+    return driverPromise;
+  }
+  function getTranscript(convId, opts = {}) {
+    const clean = String(convId || '').trim();
+    if (!clean) return Promise.reject(new Error('conversationId is required'));
+    const qsStr = buildQS([['limit', opts?.limit]]);
+    return (N.api?.fetch || api)(`/api/transcripts/${encodeURIComponent(clean)}${qsStr}`, {
+      priority: 'high',
+      signal: opts?.signal,
+    });
+  }
+
+  const TX_STYLE_ID = 'nectere-transcript-viewer-styles';
+  const TX_DIALOG_ID = 'nectere-transcript-dialog';
+  const txState = {
+    convId: '',
+    reqSeq: 0,
+    ac: null,
+    pollTimer: null,
+    autoRefresh: true,
+    loading: false,
+    error: '',
+    data: null,
+    driver: null,
+  };
+
+  function ensureTranscriptViewerStyles() {
+    if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return;
+    if (document.getElementById(TX_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = TX_STYLE_ID;
+    style.textContent = [
+      '.tx-dialog { width: min(840px, 94vw); max-height: 86vh; padding: 0; border: 1px solid var(--line-card, #30363d); background: var(--surface-card, #161b22); color: var(--ink-fg, #e6edf3); }',
+      '.tx-shell { display: flex; flex-direction: column; max-height: 86vh; min-height: 260px; }',
+      '.tx-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line, #30363d); background: var(--surface-secondary, #1c2128); }',
+      '.tx-head-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; }',
+      '.tx-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }',
+      '.tx-title { margin: 0; font-size: var(--text-lg, 15px); font-weight: 650; color: var(--ink-fg, #e6edf3); word-break: break-word; }',
+      '.tx-sub { font-size: var(--text-xs, 12px); color: var(--ink-muted, #8b949e); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }',
+      '.tx-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }',
+      '.tx-body { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; background: var(--surface-content, #0d1117); }',
+      '.tx-item { border: 1px solid var(--line-card, #30363d); border-left: 3px solid var(--accent-primary, #58a6ff); border-radius: var(--radius-sm, 6px); padding: 10px 12px; background: var(--surface-card, #161b22); display: flex; flex-direction: column; gap: 6px; }',
+      '.tx-item.role-user { border-left-color: var(--info-fg, #58a6ff); }',
+      '.tx-item.role-assistant { border-left-color: var(--ok-hue, #3fb950); }',
+      '.tx-item.role-tool { border-left-color: var(--warn-hue, #d29922); }',
+      '.tx-item.role-system { border-left-color: var(--err-hue, #f85149); }',
+      '.tx-item-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: var(--text-xs, 12px); color: var(--ink-secondary, #adbac7); }',
+      '.tx-item-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }',
+      '.tx-item-text { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-xs, 12px); line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--ink-fg, #e6edf3); }',
+      '.tx-empty { padding: 24px 12px; text-align: center; font-size: var(--text-sm, 13px); color: var(--ink-muted, #8b949e); }',
+      '.tx-err { padding: 10px 12px; border-radius: var(--radius-sm, 6px); border-left: 3px solid var(--err-hue, #f85149); background: var(--err-tint, rgba(248, 81, 73, 0.12)); color: var(--err-fg, #ffa198); font-size: var(--text-xs, 12px); display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
+  function stopTranscriptPolling() {
+    if (txState.pollTimer) {
+      clearInterval(txState.pollTimer);
+      txState.pollTimer = null;
     }
-    N.ui?.showToast('Open Nectere inside Antigravity to open conversations directly.', { variant: 'warn' });
+    if (txState.ac) {
+      try { txState.ac.abort(); } catch (_) {}
+      txState.ac = null;
+    }
+  }
+
+  function isTranscriptDialogOpen(dlg) {
+    return Boolean(dlg && (dlg.open || (typeof dlg.getAttribute === 'function' && dlg.getAttribute('open') !== null)));
+  }
+
+  function closeTranscriptViewer() {
+    stopTranscriptPolling();
+    const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
+    if (dlg) {
+      if (dlg.open && typeof dlg.close === 'function') dlg.close();
+      else if (typeof dlg.removeAttribute === 'function') dlg.removeAttribute('open');
+    }
+  }
+
+  function copyTranscriptText() {
+    const data = txState.data;
+    if (!data) return;
+    const header = `${data.title || data.conversation_id} (${data.driver || 'driver'} · ${data.status || 'unknown'})`;
+    const body = (Array.isArray(data.items) ? data.items : []).map((it) => {
+      const label = [it.role || 'event', it.kind, it.tool_name, it.status].filter(Boolean).join(' · ');
+      return `[${label}]${it.timestamp ? ` (${it.timestamp})` : ''}\n${it.text || ''}`;
+    }).join('\n\n');
+    const full = `${header}\n${'='.repeat(Math.min(header.length, 60))}\n\n${body || '(no transcript items)'}`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      Promise.resolve(navigator.clipboard.writeText(full)).then(
+        () => N.ui?.showToast?.('Transcript copied to clipboard.', { variant: 'ok', durationMs: 2200 }),
+        () => N.ui?.showToast?.('Could not copy transcript to clipboard.', { variant: 'warn' })
+      );
+    } else {
+      N.ui?.showToast?.('Clipboard unavailable in this browser context.', { variant: 'warn' });
+    }
+  }
+
+  function renderTranscriptViewer() {
+    const dlg = typeof document !== 'undefined' ? document.getElementById(TX_DIALOG_ID) : null;
+    if (!dlg) return;
+    const tr = txState.data;
+    const safeFmt = N.fmt || {};
+    const safeEsc = typeof safeFmt.esc === 'function' ? safeFmt.esc : (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const safeRedact = typeof safeFmt.redactPaths === 'function' ? safeFmt.redactPaths : (s) => String(s || '');
+    const escClean = (v) => safeEsc(safeRedact(v));
+
+    const titleEl = document.getElementById('tx-viewer-title');
+    const pillsEl = document.getElementById('tx-viewer-pills');
+    const subEl = document.getElementById('tx-viewer-sub');
+    const bodyEl = document.getElementById('tx-viewer-body');
+    const autoBtn = document.getElementById('btn-tx-autorefresh');
+    const copyBtn = document.getElementById('btn-tx-copy');
+
+    const convId = tr?.conversation_id || txState.convId;
+    const driverName = tr?.driver || txState.driver?.name || 'driver';
+    const titleText = tr?.title ? safeRedact(tr.title) : safeRedact(convId);
+    if (titleEl) {
+      titleEl.textContent = titleText || 'Conversation Transcript';
+      titleEl.title = convId || '';
+    }
+    if (pillsEl) {
+      const pills = [pill('pill-info', driverName)];
+      if (tr?.status) pills.push(pill('', tr.status));
+      pillsEl.innerHTML = pills.join('');
+    }
+    if (subEl) {
+      const items = Array.isArray(tr?.items) ? tr.items : [];
+      const parts = [
+        `<span class="mono">${escClean(convId)}</span>`,
+        `<span class="tnum">${items.length} item${items.length === 1 ? '' : 's'}</span>`,
+      ];
+      if (tr?.updated_at && typeof safeFmt.formatShortTime === 'function') {
+        parts.push(`<span class="tnum">Updated ${safeEsc(safeFmt.formatShortTime(tr.updated_at))}</span>`);
+      }
+      subEl.innerHTML = parts.join('');
+    }
+    if (autoBtn) {
+      autoBtn.setAttribute('aria-pressed', String(txState.autoRefresh));
+      autoBtn.classList.toggle('active', txState.autoRefresh);
+      autoBtn.textContent = txState.autoRefresh ? 'Auto: On' : 'Auto: Off';
+    }
+    if (copyBtn) copyBtn.disabled = !tr;
+    if (!bodyEl) return;
+
+    const errBanner = txState.error
+      ? `<div class="tx-err" role="alert"><span>${escClean(txState.error)}</span>${btnHtml('btn-secondary btn-sm', 'id="btn-tx-retry"', 'Retry')}</div>`
+      : '';
+    if (txState.loading && !tr) {
+      bodyEl.innerHTML = `${errBanner}<div class="tx-empty">Loading transcript…</div>`;
+    } else {
+      const items = Array.isArray(tr?.items) ? tr.items : [];
+      if (!items.length) {
+        bodyEl.innerHTML = `${errBanner}<div class="tx-empty">No transcript items recorded yet${tr?.status ? ` (${escClean(tr.status)})` : ''}.</div>`;
+      } else {
+        const prevAtBottom = (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight) < 48;
+        bodyEl.innerHTML = errBanner + items.map((it) => {
+          const role = String(it?.role || 'system').toLowerCase();
+          const roleCls = (role === 'user' || role === 'assistant' || role === 'tool' || role === 'system')
+            ? `role-${role}` : 'role-system';
+          const tags = [
+            pill('', it?.role || 'event'),
+            it?.kind ? pill('', it.kind) : '',
+            it?.tool_name ? pill('pill-warn', it.tool_name) : '',
+            it?.status ? pill('', it.status) : '',
+          ].filter(Boolean).join('');
+          const tsRaw = it?.timestamp || '';
+          const tsLabel = tsRaw && typeof safeFmt.formatShortTime === 'function' ? safeFmt.formatShortTime(tsRaw) : tsRaw;
+          const tsHtml = tsLabel ? `<span class="tnum" title="${safeEsc(tsRaw)}">${safeEsc(tsLabel)}</span>` : '';
+          const txt = String(it?.text || '').trim();
+          const bodyHtml = txt ? `<pre class="tx-item-text">${escClean(txt)}</pre>` : '';
+          return `<article class="tx-item ${roleCls}"><div class="tx-item-head"><div class="tx-item-tags">${tags}</div>${tsHtml}</div>${bodyHtml}</article>`;
+        }).join('');
+        if (prevAtBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
+      }
+    }
+    document.getElementById('btn-tx-retry')?.addEventListener('click', () => loadTranscriptIntoViewer(txState.convId, { manual: true }));
+  }
+
+  async function loadTranscriptIntoViewer(convId, opts = {}) {
+    const clean = String(convId || '').trim();
+    if (!clean) return;
+    if (txState.ac) {
+      try { txState.ac.abort(); } catch (_) {}
+    }
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    txState.ac = ac;
+    const reqSeq = ++txState.reqSeq;
+    if (!txState.data || txState.data.conversation_id !== clean || opts.manual) {
+      txState.loading = true;
+      txState.error = '';
+      renderTranscriptViewer();
+    }
+    try {
+      const [tr, drv] = await Promise.all([
+        getTranscript(clean, { signal: ac?.signal }),
+        txState.driver ? Promise.resolve(txState.driver) : getDriver({ signal: ac?.signal }).catch(() => null),
+      ]);
+      if (reqSeq !== txState.reqSeq) return;
+      txState.data = tr || { conversation_id: clean, items: [] };
+      if (drv) txState.driver = drv;
+      txState.error = '';
+    } catch (err) {
+      if (err?.name === 'AbortError' || reqSeq !== txState.reqSeq) return;
+      txState.error = err?.message || 'Failed to load conversation transcript.';
+    } finally {
+      if (reqSeq === txState.reqSeq) {
+        txState.loading = false;
+        if (txState.ac === ac) txState.ac = null;
+        renderTranscriptViewer();
+      }
+    }
+  }
+
+  function ensureTranscriptDialog() {
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return null;
+    ensureTranscriptViewerStyles();
+    let dlg = document.getElementById(TX_DIALOG_ID);
+    if (dlg) return dlg;
+    dlg = document.createElement('dialog');
+    dlg.id = TX_DIALOG_ID;
+    dlg.className = 'modal-dialog tx-dialog';
+    dlg.setAttribute('aria-labelledby', 'tx-viewer-title');
+    dlg.innerHTML = [
+      '<div class="tx-shell">',
+      '  <header class="tx-head">',
+      '    <div class="tx-head-main">',
+      '      <div class="tx-title-row"><h2 id="tx-viewer-title" class="tx-title">Transcript</h2><span id="tx-viewer-pills" class="tx-item-tags"></span></div>',
+      '      <div id="tx-viewer-sub" class="tx-sub"></div>',
+      '    </div>',
+      '    <div class="tx-actions">',
+      '      <button id="btn-tx-autorefresh" type="button" class="btn-secondary btn-sm active" aria-pressed="true">Auto: On</button>',
+      '      <button id="btn-tx-refresh" type="button" class="btn-secondary btn-sm">Refresh</button>',
+      '      <button id="btn-tx-copy" type="button" class="btn-secondary btn-sm">Copy</button>',
+      '      <button id="btn-tx-close" type="button" class="btn-ghost btn-icon" aria-label="Close transcript viewer">✕</button>',
+      '    </div>',
+      '  </header>',
+      '  <div id="tx-viewer-body" class="tx-body"></div>',
+      '</div>',
+    ].join('');
+    document.body.appendChild(dlg);
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) closeTranscriptViewer();
+    });
+    dlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      closeTranscriptViewer();
+    });
+    document.getElementById('btn-tx-close')?.addEventListener('click', closeTranscriptViewer);
+    document.getElementById('btn-tx-refresh')?.addEventListener('click', () => loadTranscriptIntoViewer(txState.convId, { manual: true }));
+    document.getElementById('btn-tx-copy')?.addEventListener('click', copyTranscriptText);
+    document.getElementById('btn-tx-autorefresh')?.addEventListener('click', () => {
+      txState.autoRefresh = !txState.autoRefresh;
+      renderTranscriptViewer();
+    });
+    return dlg;
+  }
+
+  function openTranscriptViewer(convId, opts = {}) {
+    const clean = String(convId || '').trim();
+    if (!clean) return false;
+    const dlg = ensureTranscriptDialog();
+    if (!dlg) return false;
+    stopTranscriptPolling();
+    const sameConv = txState.convId === clean;
+    txState.convId = clean;
+    if (!sameConv) {
+      txState.data = null;
+      txState.error = '';
+    }
+    if (opts && typeof opts.autoRefresh === 'boolean') txState.autoRefresh = opts.autoRefresh;
+    if (!isTranscriptDialogOpen(dlg)) {
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else if (typeof dlg.setAttribute === 'function') dlg.setAttribute('open', 'open');
+    }
+    renderTranscriptViewer();
+    void loadTranscriptIntoViewer(clean, { manual: true });
+    txState.pollTimer = setInterval(() => {
+      if (!isTranscriptDialogOpen(dlg)) return stopTranscriptPolling();
+      if (!txState.autoRefresh || (typeof document !== 'undefined' && document.hidden) || txState.loading) return;
+      void loadTranscriptIntoViewer(txState.convId);
+    }, 3000);
+    return true;
+  }
+
+  function openConversation(convId, opts = {}) {
+    const clean = String(convId || '').trim();
+    if (!clean) return;
+    if (window.sidecar?.ui?.toggleConversation && !opts?.forceViewer) {
+      return window.sidecar.ui.toggleConversation(clean, isAuxView ? { split: 'left' } : { split: 'right', replace: true });
+    }
+    if (openTranscriptViewer(clean, opts)) return;
+    N.ui?.showToast('Open Nectere inside Antigravity or a browser to inspect conversations.', { variant: 'warn' });
   }
   function openWorkspaceFile(pathOrUri) {
     if (!pathOrUri) return false;
@@ -658,7 +957,8 @@
   };
   N.api = {
     urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId,
-    fetch: api, postJson, openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
+    fetch: api, postJson, getDriver, getTranscript, openTranscriptViewer, closeTranscriptViewer,
+    openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
     requestCredentialRefresh, createEventStream, normalizeWorkspaceKey, createUsageSync,
     getSwarmTree: (id) => api(`/api/swarms/${encodeURIComponent(id)}/tree`),
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),

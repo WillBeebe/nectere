@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,18 +27,119 @@ import (
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/harness"
+	_ "github.com/WillBeebe/nectere/internal/harness/codex"
+	_ "github.com/WillBeebe/nectere/internal/harness/jetski"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/worktree"
+	"gopkg.in/yaml.v3"
 )
 
+type runnerOptions struct {
+	Host   string
+	Daemon bool
+}
+
+func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-version") {
+		return runnerOptions{}, true, nil
+	}
+	opts := runnerOptions{Host: harness.HostAuto}
+	fs := flag.NewFlagSet("dag-runner", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|jetski|codex)")
+	fs.BoolVar(&opts.Daemon, "daemon", false, "run in self-managed daemon mode")
+	if err := fs.Parse(args); err != nil {
+		return opts, false, err
+	}
+	norm := harness.NormalizeHost(opts.Host)
+	switch norm {
+	case harness.HostAuto, harness.HostJetski, harness.HostCodex:
+		opts.Host = norm
+		return opts, false, nil
+	default:
+		return opts, false, fmt.Errorf("unsupported --host %q (want auto|jetski|codex)", opts.Host)
+	}
+}
+
+func inferPluginRoot(exePath string) string {
+	if envRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); envRoot != "" {
+		return filepath.Clean(envRoot)
+	}
+	if strings.TrimSpace(exePath) != "" {
+		cur := filepath.Dir(filepath.Clean(exePath))
+		for depth := 0; depth < 3; depth++ {
+			for _, marker := range []string{"plugin.json", filepath.Join("codex", "plugin.json"), "agents"} {
+				if _, err := os.Stat(filepath.Join(cur, marker)); err == nil {
+					return cur
+				}
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+		// Fallback matching sidecars/dag_runner/dag-runner -> ../..
+		return filepath.Clean(filepath.Join(filepath.Dir(exePath), "..", ".."))
+	}
+	return ""
+}
+
+func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDir, agentsDir string) {
+	pluginRoot = inferPluginRoot(exePath)
+	resolvedHost := harness.ResolveHost(host)
+
+	pluginDataDir = strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	dataDir = strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR"))
+	}
+	if dataDir == "" {
+		if pluginDataDir != "" {
+			dataDir = pluginDataDir
+		} else if resolvedHost == harness.HostCodex {
+			if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+				dataDir = filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
+			} else {
+				home, _ := os.UserHomeDir()
+				dataDir = activeconv.DefaultCodexDataDir(home)
+			}
+		} else {
+			home, _ := os.UserHomeDir()
+			dataDir = activeconv.DefaultSidecarDataDir(home)
+		}
+	}
+	if pluginDataDir == "" {
+		pluginDataDir = dataDir
+	}
+
+	if pluginRoot != "" {
+		if resolvedHost == harness.HostCodex {
+			codexAgents := filepath.Join(pluginRoot, "codex", "agents")
+			if info, err := os.Stat(codexAgents); err == nil && info.IsDir() {
+				agentsDir = codexAgents
+			}
+		}
+		if agentsDir == "" {
+			agentsDir = filepath.Join(pluginRoot, "agents")
+		}
+	}
+	return pluginRoot, dataDir, pluginDataDir, agentsDir
+}
+
 func main() {
-	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+	opts, showVersion, err := parseRunnerFlags(os.Args[1:])
+	if showVersion {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
+	}
+	if err != nil {
+		log.Fatalf("invalid arguments: %v", err)
 	}
 	bootStart := time.Now()
 
@@ -55,33 +159,16 @@ func main() {
 		token = hex.EncodeToString(b[:])
 	}
 
-	pluginRoot := os.Getenv("PLUGIN_ROOT")
-	if pluginRoot == "" {
-		exe, _ := os.Executable()
-		// sidecars/dag_runner/dag-runner -> ../../
-		pluginRoot = filepath.Clean(filepath.Join(filepath.Dir(exe), "..", ".."))
-	}
-
-	pluginDataDir := strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
-	dataDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR"))
-	if dataDir == "" {
-		if pluginDataDir != "" {
-			dataDir = pluginDataDir
-		} else {
-			home, _ := os.UserHomeDir()
-			dataDir = activeconv.DefaultSidecarDataDir(home)
-		}
-	}
+	exePath, _ := os.Executable()
+	pluginRoot, dataDir, pluginDataDir, agentsDir := resolveRunnerPaths(opts.Host, exePath)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
-	}
-	if pluginDataDir == "" {
-		pluginDataDir = dataDir
 	}
 	if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
 		log.Fatalf("create pluginDataDir %q: %v", pluginDataDir, err)
 	}
 	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
+	host := harness.ResolveHost(opts.Host)
 
 	// Load or create persisted 0600 HMAC key so binary restarts never invalidate
 	// in-flight PreToolUse caller signatures.
@@ -97,21 +184,44 @@ func main() {
 	prevToken, prevExpiresAt := mcp.RotateRuntimeTokens(prevRT, token, now)
 	restarted := prevRT != nil && prevRT.PID > 0
 
-	var ls lsclient.API
-	client, err := lsclient.NewFromEnv()
+	// Bind strictly to 127.0.0.1 loopback early so MCPURL is known before opening
+	// the host driver.
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		log.Printf("[dag-runner] warning: %v (starting in degraded offline mode)", err)
-	} else {
-		ls = client
+		log.Fatalf("listen 127.0.0.1:%d: %v", port, err)
+	}
+	actualPort := ln.Addr().(*net.TCPAddr).Port
+	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", actualPort)
+
+	var swarmMgrRef atomic.Pointer[swarm.Manager]
+	driverCfg := harness.Config{
+		Host:           host,
+		PluginRoot:     pluginRoot,
+		DataDir:        dataDir,
+		PluginDataDir:  pluginDataDir,
+		AgentsDir:      agentsDir,
+		MCPURL:         mcpURL,
+		ApprovalPolicy: strings.TrimSpace(os.Getenv("NECTERE_CODEX_APPROVAL_POLICY")),
+		AgentPromptResolver: func(agentName string) string {
+			return resolveAgentPrompt(swarmMgrRef.Load(), pluginRoot, agentsDir, agentName)
+		},
+	}
+	drvCtx, drvCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	drv := openRuntimeDriver(drvCtx, driverCfg)
+	drvCancel()
+	if drvMeta := drv.DriverMeta(); strings.TrimSpace(drvMeta.Name) != "" {
+		host = drvMeta.Name
 	}
 
-	mgr, err := engine.NewManager(ls, dataDir)
+	mgr, err := engine.NewManager(drv, dataDir)
 	if err != nil {
+		_ = drv.Close()
 		log.Fatalf("init DAG manager: %v", err)
 	}
 
 	vaultKey, err := nexumledger.LoadOrCreateVaultKey(filepath.Join(dataDir, "vault.key"))
 	if err != nil {
+		_ = drv.Close()
 		log.Fatalf("load/create vault key: %v", err)
 	}
 	backendMode := strings.ToLower(strings.TrimSpace(os.Getenv(swarm.EnvStoreBackend)))
@@ -120,16 +230,19 @@ func main() {
 	}
 	storeBackend, err := swarm.DefaultStoreBackendFromEnv(filepath.Join(dataDir, "swarms"), vaultKey)
 	if err != nil {
+		_ = drv.Close()
 		log.Fatalf("init store backend (%s=%q): %v", swarm.EnvStoreBackend, backendMode, err)
 	}
 
-	swarmMgr, err := swarm.NewManager(ls, dataDir, pluginDataDir, storeBackend)
+	swarmMgr, err := swarm.NewManager(drv, dataDir, pluginDataDir, storeBackend)
 	if err != nil {
+		_ = drv.Close()
 		log.Fatalf("init Nexum swarm manager: %v", err)
 	}
 	if regErr := swarmMgr.LoadAgentRegistry(pluginRoot); regErr != nil {
 		log.Printf("[dag-runner] warning: load agent registry from %q failed: %v", pluginRoot, regErr)
 	}
+	swarmMgrRef.Store(swarmMgr)
 	wirePlacementPolicyProvider(swarmMgr, dataDir)
 	wtMgr := worktree.NewManager(filepath.Join(pluginDataDir, "worktrees"))
 	bootHygieneCtx, bootHygieneCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -158,6 +271,9 @@ func main() {
 				}
 				swarmMgr.FlushDirty()
 				swarmMgr.Close()
+				if err := drv.Close(); err != nil {
+					log.Printf("[dag-runner] warning: driver close failed: %v", err)
+				}
 			})
 			log.Printf("[dag-runner] swarm_shutdown reason=%s flush_close_ms=%d", reason, time.Since(t0).Milliseconds())
 		})
@@ -179,7 +295,7 @@ func main() {
 	mcpExec := &mcp.Executor{
 		Swarms:                 swarmMgr,
 		BuildBroker:            broker,
-		LS:                     ls,
+		LS:                     drv,
 		DataDir:                dataDir,
 		Token:                  token,
 		HMACKey:                hmacKey,
@@ -195,7 +311,7 @@ func main() {
 		HMACKey:                hmacKey,
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
-		LS:                     ls,
+		LS:                     drv,
 		Manager:                mgr,
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
@@ -205,12 +321,6 @@ func main() {
 	}
 	srv.SetWorktreeManager(wtMgr)
 
-	// Bind strictly to 127.0.0.1 loopback (Antigravity Sidecar security invariant).
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		log.Fatalf("listen 127.0.0.1:%d: %v", port, err)
-	}
-	actualPort := ln.Addr().(*net.TCPAddr).Port
 	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
 
 	rt := mcp.RuntimeInfo{
@@ -219,6 +329,7 @@ func main() {
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
 		HMACKey:                hmacKey,
+		Host:                   host,
 		PID:                    os.Getpid(),
 		PIDNamespaced:          os.Getpid() <= 2,
 		StartedAt:              now,
@@ -294,14 +405,211 @@ func main() {
 	if backendMode == swarm.StoreBackendSQLite {
 		sqliteLayout = swarm.SQLiteLayoutFromEnv()
 	}
-	log.Printf("[dag-runner] listening on http://127.0.0.1:%d boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
-		actualPort, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
+	log.Printf("[dag-runner] listening on http://127.0.0.1:%d host=%s daemon=%v boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
+		actualPort, host, opts.Daemon, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		initiateShutdown("serve_error", 5*time.Second)
 		log.Fatalf("serve failed: %v", err)
 	}
 	initiateShutdown("server_closed", 5*time.Second)
 	<-shutdownDone
+}
+
+func openRuntimeDriver(ctx context.Context, cfg harness.Config) harness.Driver {
+	drv, err := harness.Open(ctx, cfg)
+	if err == nil && drv != nil {
+		return drv
+	}
+	resolvedHost := harness.ResolveHost(cfg.Host)
+	log.Printf("[dag-runner] warning: open %s driver failed (%v); starting in degraded offline mode", resolvedHost, err)
+	return newOfflineDriver(resolvedHost)
+}
+
+func resolveAgentPrompt(sm *swarm.Manager, pluginRoot, agentsDir, agentName string) string {
+	name := strings.TrimSpace(agentName)
+	if name == "" || name == "default" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return ""
+	}
+	if sm != nil {
+		if reg := sm.AgentRegistry(); reg != nil {
+			if desc, ok := reg.Get(name); ok {
+				if kt := strings.TrimSpace(desc.KickoffTemplate); kt != "" {
+					return kt
+				}
+			}
+		}
+	}
+	// If a Codex agent TOML exists under agentsDir, return empty string so
+	// internal/harness/codex reads its developer_instructions directly;
+	// otherwise fall back to AgentRegistry config.yaml / portable agent.md.
+	if agentsDir != "" {
+		if info, err := os.Stat(filepath.Join(agentsDir, name+".toml")); err == nil && !info.IsDir() {
+			return ""
+		}
+	}
+	if sm != nil {
+		if reg := sm.AgentRegistry(); reg != nil {
+			if desc, ok := reg.Get(name); ok {
+				if desc.Dir != "" && desc.ConfigPath != "" {
+					if prompt := readConfigYAMLCustomPrompt(filepath.Join(desc.Dir, desc.ConfigPath)); prompt != "" {
+						return prompt
+					}
+				}
+			}
+		}
+	}
+	if pluginRoot != "" {
+		if prompt := readConfigYAMLCustomPrompt(filepath.Join(pluginRoot, "agents", name, "config.yaml")); prompt != "" {
+			return prompt
+		}
+		if prompt := readPortableAgentMarkdownBody(filepath.Join(pluginRoot, "agents", name, "agent.md")); prompt != "" {
+			return prompt
+		}
+		if prompt := readPortableAgentMarkdownBody(filepath.Join(pluginRoot, "agents_portable", name, "agent.md")); prompt != "" {
+			return prompt
+		}
+	}
+	if sm != nil {
+		if reg := sm.AgentRegistry(); reg != nil {
+			if desc, ok := reg.Get(name); ok {
+				return strings.TrimSpace(desc.Description)
+			}
+		}
+	}
+	return ""
+}
+
+func readConfigYAMLCustomPrompt(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		AgentConfig struct {
+			MixinConfig struct {
+				PromptSections []struct {
+					Custom *struct {
+						Title   string `yaml:"title"`
+						Content string `yaml:"content"`
+					} `yaml:"custom"`
+				} `yaml:"prompt_sections"`
+			} `yaml:"mixin_config"`
+		} `yaml:"agent_config"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ps := range cfg.AgentConfig.MixinConfig.PromptSections {
+		if ps.Custom == nil || strings.TrimSpace(ps.Custom.Content) == "" {
+			continue
+		}
+		body := strings.TrimSpace(ps.Custom.Content)
+		if t := strings.TrimSpace(ps.Custom.Title); t != "" {
+			parts = append(parts, "## "+t+"\n\n"+body)
+		} else {
+			parts = append(parts, body)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+}
+
+func readPortableAgentMarkdownBody(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	norm := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if strings.HasPrefix(norm, "---\n") {
+		if parts := strings.SplitN(norm, "---\n", 3); len(parts) == 3 {
+			return strings.TrimSpace(parts[2])
+		}
+	}
+	return strings.TrimSpace(norm)
+}
+
+type offlineDriver struct {
+	host   string
+	closed atomic.Bool
+}
+
+func newOfflineDriver(host string) *offlineDriver {
+	if strings.TrimSpace(host) == "" {
+		host = harness.HostJetski
+	}
+	return &offlineDriver{host: host}
+}
+
+func (d *offlineDriver) DriverMeta() harness.Meta {
+	display := "Antigravity (offline)"
+	auxPane := true
+	proactiveQuota := true
+	crossFamily := true
+	streamHTTP := false
+	if d.host == harness.HostCodex {
+		display = "OpenAI Codex (offline)"
+		auxPane = false
+		proactiveQuota = false
+		crossFamily = false
+		streamHTTP = true
+	}
+	return harness.Meta{
+		Name:        d.host,
+		DisplayName: display,
+		Connected:   false,
+		Capabilities: harness.Capabilities{
+			SupportsAuxPane:           auxPane,
+			SupportsProactiveQuota:    proactiveQuota,
+			SupportsStreamableHTTPMCP: streamHTTP,
+			SupportsThreadFork:        true,
+			SupportsTranscriptRead:    true,
+			CrossFamilyNative:         crossFamily,
+			ModelProfile:              d.host,
+		},
+	}
+}
+
+func (d *offlineDriver) Close() error {
+	d.closed.Store(true)
+	return nil
+}
+
+func (d *offlineDriver) offlineErr() error {
+	if d != nil && d.closed.Load() {
+		return harness.ErrClosed
+	}
+	return harness.ErrOffline
+}
+
+func (d *offlineDriver) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
+	return nil, d.offlineErr()
+}
+func (d *offlineDriver) ResolveModel(context.Context, string) (lsclient.ResolvedModel, error) {
+	return lsclient.ResolvedModel{}, d.offlineErr()
+}
+func (d *offlineDriver) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
+	return "", d.offlineErr()
+}
+func (d *offlineDriver) SendUserCascadeMessage(context.Context, lsclient.SendMessageParams) error {
+	return d.offlineErr()
+}
+func (d *offlineDriver) WaitForConversationFullyIdle(context.Context, string, bool) (bool, error) {
+	return false, d.offlineErr()
+}
+func (d *offlineDriver) GetAllCascadeTrajectories(context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return nil, d.offlineErr()
+}
+func (d *offlineDriver) GetCascadeTrajectory(context.Context, string) (*lsclient.TrajectorySnapshot, error) {
+	return nil, d.offlineErr()
+}
+func (d *offlineDriver) HandleAskQuestion(context.Context, string, string, uint32, []lsclient.AskQuestionEntry) error {
+	return d.offlineErr()
+}
+func (d *offlineDriver) HandlePermission(context.Context, string, string, uint32, bool, string, string) error {
+	return d.offlineErr()
+}
+func (d *offlineDriver) CancelCascadeInvocation(context.Context, string, bool) error {
+	return d.offlineErr()
 }
 
 func wirePlacementPolicyProvider(swarmMgr *swarm.Manager, dataDir string) {

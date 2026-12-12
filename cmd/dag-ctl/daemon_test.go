@@ -1,0 +1,226 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/WillBeebe/nectere/internal/daemon"
+)
+
+func buildMockDagRunnerBinary(t *testing.T) string {
+	t.Helper()
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, "dag-runner")
+
+	const mockPy = `#!/usr/bin/env python3
+import http.server
+import json
+import os
+import signal
+import sys
+import threading
+import time
+
+data_dir = os.environ.get("NECTERE_DATA_DIR") or os.environ.get("PLUGIN_DATA") or "."
+host = os.environ.get("NECTERE_HOST", "")
+for arg in sys.argv[1:]:
+    if arg.startswith("--host="):
+        host = arg[len("--host="):]
+
+port = int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "0") or "0")
+token = f"ctl-tok-{os.getpid()}"
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/health":
+            if self.headers.get("X-Sidecar-Token") != token:
+                self.send_response(401)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+            return
+        self.send_response(404)
+        self.end_headers()
+    def log_message(self, fmt, *args):
+        pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+actual_port = srv.server_address[1]
+rt = {
+    "port": actual_port,
+    "token": token,
+    "host": host,
+    "pid": os.getpid(),
+    "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+rt_path = os.path.join(data_dir, "runtime.json")
+tmp_path = f"{rt_path}.tmp.{os.getpid()}"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(rt, f)
+os.replace(tmp_path, rt_path)
+
+def shutdown_handler(signum, frame):
+    threading.Thread(target=srv.shutdown, daemon=True).start()
+
+signal.signal(signal.SIGTERM, shutdown_handler)
+signal.signal(signal.SIGINT, shutdown_handler)
+srv.serve_forever()
+`
+	if err := os.WriteFile(binPath, []byte(mockPy), 0o700); err != nil {
+		t.Fatalf("write mock dag-runner script: %v", err)
+	}
+	return binPath
+}
+
+func TestDaemonCLI_LifecycleAndFlags(t *testing.T) {
+	runner := buildMockDagRunnerBinary(t)
+	dataDir := t.TempDir()
+	t.Cleanup(func() {
+		var sink bytes.Buffer
+		_ = runDaemon([]string{"stop", "--host", "codex", "--data-dir", dataDir}, &sink)
+	})
+
+	// 1. Validation errors.
+	for _, bad := range [][]string{
+		{},
+		{"unknown-sub"},
+		{"status", "--host", "bogus"},
+		{"status", "extra-arg"},
+		{"url", "--host", "codex", "--data-dir", dataDir},
+	} {
+		var out bytes.Buffer
+		if err := runDaemon(bad, &out); err == nil {
+			t.Fatalf("expected error for runDaemon(%v), got output %q", bad, out.String())
+		}
+	}
+
+	// 2. Status when stopped.
+	var statusBuf bytes.Buffer
+	if err := runDaemon([]string{"status", "--host", "codex", "--data-dir", dataDir, "--json"}, &statusBuf); err != nil {
+		t.Fatalf("daemon status stopped: %v", err)
+	}
+	var rep daemon.StatusReport
+	if err := json.Unmarshal(statusBuf.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal stopped status: %v (%s)", err, statusBuf.String())
+	}
+	if rep.Running || rep.Healthy || rep.Host != "codex" {
+		t.Fatalf("unexpected stopped status: %+v", rep)
+	}
+
+	// 3. Start daemon.
+	var startBuf bytes.Buffer
+	if err := runDaemon([]string{"start", "--host", "codex", "--data-dir", dataDir, "--runner", runner, "--json"}, &startBuf); err != nil {
+		t.Fatalf("daemon start: %v", err)
+	}
+	var startResp struct {
+		Running      bool   `json:"running"`
+		Started      bool   `json:"started"`
+		Host         string `json:"host"`
+		PID          int    `json:"pid"`
+		Port         int    `json:"port"`
+		DashboardURL string `json:"dashboard_url"`
+	}
+	if err := json.Unmarshal(startBuf.Bytes(), &startResp); err != nil {
+		t.Fatalf("unmarshal start json: %v (%s)", err, startBuf.String())
+	}
+	if !startResp.Running || !startResp.Started || startResp.Host != "codex" || startResp.PID <= 0 || startResp.Port <= 0 || !strings.Contains(startResp.DashboardURL, "?token=") {
+		t.Fatalf("unexpected start response: %+v", startResp)
+	}
+
+	// 4. Ensure alias reuses running daemon.
+	var ensureBuf bytes.Buffer
+	if err := runDaemon([]string{"ensure", "--host", "codex", "--data-dir", dataDir, "--runner", runner, "--json"}, &ensureBuf); err != nil {
+		t.Fatalf("daemon ensure: %v", err)
+	}
+	var ensureResp struct {
+		Running bool `json:"running"`
+		Started bool `json:"started"`
+		PID     int  `json:"pid"`
+		Port    int  `json:"port"`
+	}
+	if err := json.Unmarshal(ensureBuf.Bytes(), &ensureResp); err != nil {
+		t.Fatalf("unmarshal ensure json: %v", err)
+	}
+	if !ensureResp.Running || ensureResp.Started || ensureResp.PID != startResp.PID || ensureResp.Port != startResp.Port {
+		t.Fatalf("unexpected ensure response: %+v (start=%+v)", ensureResp, startResp)
+	}
+
+	// 5. Status (both flag-before-subcommand JSON and plain text).
+	var flagBeforeBuf bytes.Buffer
+	if err := runDaemon([]string{"--host", "codex", "--data-dir", dataDir, "status", "--json"}, &flagBeforeBuf); err != nil {
+		t.Fatalf("daemon status flags-before-sub: %v", err)
+	}
+	var liveRep daemon.StatusReport
+	if err := json.Unmarshal(flagBeforeBuf.Bytes(), &liveRep); err != nil {
+		t.Fatalf("unmarshal live status: %v", err)
+	}
+	if !liveRep.Running || !liveRep.Healthy || liveRep.PID != startResp.PID || liveRep.Port != startResp.Port {
+		t.Fatalf("unexpected live status: %+v", liveRep)
+	}
+
+	var prettyBuf bytes.Buffer
+	if err := runDaemon([]string{"status", "--host", "codex", "--data-dir", dataDir}, &prettyBuf); err != nil {
+		t.Fatalf("daemon status pretty: %v", err)
+	}
+	if !strings.Contains(prettyBuf.String(), "Nectere daemon: running") {
+		t.Fatalf("unexpected pretty status: %q", prettyBuf.String())
+	}
+
+	// 6. URL command (plain and JSON with --swarm).
+	var urlBuf bytes.Buffer
+	if err := runDaemon([]string{"url", "--host", "codex", "--data-dir", dataDir, "--swarm", "swm-abc"}, &urlBuf); err != nil {
+		t.Fatalf("daemon url: %v", err)
+	}
+	gotURL := strings.TrimSpace(urlBuf.String())
+	if !strings.HasPrefix(gotURL, "http://127.0.0.1:") || !strings.Contains(gotURL, "?token=") || !strings.Contains(gotURL, "&swarm=swm-abc") {
+		t.Fatalf("unexpected daemon url %q", gotURL)
+	}
+
+	var urlJSONBuf bytes.Buffer
+	if err := runDaemon([]string{"url", "--host", "codex", "--data-dir", dataDir, "--swarm-id", "swm-abc", "--json"}, &urlJSONBuf); err != nil {
+		t.Fatalf("daemon url --json: %v", err)
+	}
+	var urlResp struct {
+		URL     string `json:"url"`
+		Host    string `json:"host"`
+		Port    int    `json:"port"`
+		PID     int    `json:"pid"`
+		SwarmID string `json:"swarm_id"`
+	}
+	if err := json.Unmarshal(urlJSONBuf.Bytes(), &urlResp); err != nil {
+		t.Fatalf("unmarshal url json: %v", err)
+	}
+	if urlResp.URL != gotURL || urlResp.Host != "codex" || urlResp.Port != startResp.Port || urlResp.SwarmID != "swm-abc" {
+		t.Fatalf("unexpected url json resp: %+v", urlResp)
+	}
+
+	// 7. Stop daemon + idempotent second stop.
+	var stopBuf bytes.Buffer
+	if err := runDaemon([]string{"stop", "--host", "codex", "--data-dir", dataDir, "--json"}, &stopBuf); err != nil {
+		t.Fatalf("daemon stop: %v", err)
+	}
+	var stopResp struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := json.Unmarshal(stopBuf.Bytes(), &stopResp); err != nil || !stopResp.Stopped {
+		t.Fatalf("expected stopped=true, got err=%v out=%s", err, stopBuf.String())
+	}
+
+	var stopAgainBuf bytes.Buffer
+	if err := runDaemon([]string{"stop", "--host", "codex", "--data-dir", dataDir, "--json"}, &stopAgainBuf); err != nil {
+		t.Fatalf("daemon stop idempotent: %v", err)
+	}
+	var stopAgainResp struct {
+		Stopped bool `json:"stopped"`
+	}
+	if err := json.Unmarshal(stopAgainBuf.Bytes(), &stopAgainResp); err != nil || stopAgainResp.Stopped {
+		t.Fatalf("expected stopped=false on idempotent stop, got err=%v out=%s", err, stopAgainBuf.String())
+	}
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "nectere": {
+      "type": "stdio",
+      "command": "${PLUGIN_ROOT}/bin/nectere-mcp",
+      "args": [],
+      "env": {
+        "NECTERE_AUTO_DAEMON": "1",
+        "NECTERE_HOST": "codex"
+      }
+    }
+  }
+}

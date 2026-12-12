@@ -411,6 +411,9 @@ func InferModelCostRank(label, enum, requested string) int {
 			return r.rank
 		}
 	}
+	if rank, ok := InferCodexModelRank(label, enum, requested); ok {
+		return rank
+	}
 	return 3
 }
 
@@ -424,20 +427,24 @@ func AutoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 	}
 	joined := modelSearchText(m, true)
 	family := inferModelFamily(label, enum, "")
-	if containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai") && family == "other" {
+	if (IsCodexModelID(enum) || IsCodexModelID(label) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other" {
 		family = "openai"
 	}
 	rank := 3
-	has := tokenizeModelText(joined)
-	switch {
-	case isLiteOrElectronModel(m) || containsAny(joined, "lite", "electron"):
-		rank = 1
-	case has["max"] || has["xhigh"]:
-		rank = 4
-	case has["low"]:
-		rank = 2
-	case !has["medium"] && !has["med"] && !has["high"]:
-		rank = InferModelCostRank(label, enum, "")
+	if rk, ok := InferCodexModelRank(label, enum, ""); ok && family == "openai" {
+		rank = rk
+	} else {
+		has := tokenizeModelText(joined)
+		switch {
+		case isLiteOrElectronModel(m) || containsAny(joined, "lite", "electron"):
+			rank = 1
+		case has["max"] || has["xhigh"]:
+			rank = 4
+		case has["low"]:
+			rank = 2
+		case !has["medium"] && !has["med"] && !has["high"]:
+			rank = InferModelCostRank(label, enum, "")
+		}
 	}
 	return modelCatalogEntry{enum: enum, label: label, family: family, rank: rank}
 }
@@ -468,6 +475,9 @@ func InferModelCheckpoint(label, enum, requested string) string {
 		if containsAny(joined, r.subs...) {
 			return r.name
 		}
+	}
+	if cp := InferCodexCheckpoint(label, enum, requested); cp != "" {
+		return cp
 	}
 	return "other"
 }
@@ -503,6 +513,10 @@ func canonicalAliasForEnum(enum string) string {
 // NextEscalationTarget returns the next higher model rung on ladder above the
 // member's current model, up to the top rung (default: pro-next).
 func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	if IsCodexModelID(nonEmpty(currentEnum, nonEmpty(currentLabel, currentRequested))) &&
+		(len(ladder) == 0 || slices.Equal(ladder, DefaultEscalationLadder)) {
+		return nextCodexOfflineLadderTarget(currentEnum, currentLabel, currentRequested, ladder)
+	}
 	if len(ladder) == 0 {
 		ladder = DefaultEscalationLadder
 	}
@@ -625,6 +639,15 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 		return lsclient.ResolvedModel{Enum: mp("M198"), Label: "Gemini 3.5 Flash Lite"}, "flash-lite", "", nil
 	}
 	models, err := ls.GetModels(ctx)
+	if err == nil && IsCodexModelCatalog(models) {
+		if dec, cErr := resolveCodexCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true}); cErr == nil {
+			note := ""
+			if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
+				note = fmt.Sprintf("Codex mini/nano spillover -> %s", dec.Resolved.Enum)
+			}
+			return dec.Resolved, dec.Resolved.Enum, note, nil
+		}
+	}
 	var hasLiteCatalog, anyLiteEnabled, anyLiteQuotaKnown bool
 	maxLiteQuota := -1.0
 	if err == nil {
@@ -754,6 +777,9 @@ func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
 
 // ModelRoleTag returns a concise cost/role annotation for live model catalog listings.
 func ModelRoleTag(m lsclient.ModelInfo) string {
+	if tag, ok := CodexModelRoleTag(m); ok {
+		return tag
+	}
 	low, rank := modelSearchText(m, false), InferModelCostRank(m.Label, m.ModelEnum, "")
 	switch {
 	case isLiteOrElectronModel(m) || rank == 1:
@@ -1507,6 +1533,7 @@ func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time) aggregate
 		}
 	}
 	reservePct := VerifierReservePct()
+	codexCatalog := IsCodexModelCatalog(models)
 	for bid, bv := range res.byBucket {
 		bv.disabledAll = !bv.anyEnabled
 		if bv.resetAt.IsZero() {
@@ -1516,7 +1543,8 @@ func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time) aggregate
 			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
 		}
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= DefaultHardQuotaFloorPct)
-		if isSingleBucketReserveFamily(bv.meta.Family) && liveEnabledByFamily[bv.meta.Family] == 1 && bv.anyEnabled {
+		if isSingleBucketReserveFamily(bv.meta.Family) && liveEnabledByFamily[bv.meta.Family] == 1 && bv.anyEnabled &&
+			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai")) {
 			bv.verifierReservePct = reservePct
 			bv.verifierReserveActive = !bv.expired && bv.quotaKnown && bv.quotaPct <= reservePct
 		}
@@ -2497,6 +2525,9 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken && isAuto {
 		return CascadeDecision{Operator: "zero_token", Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
 	}
+	if IsCodexModelCatalog(models) {
+		return resolveCodexCascade(models, req)
+	}
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
 		if m, alias, ok := matchModelInCatalog(models, requestedTrim); ok {
 			warn := ""
@@ -2804,6 +2835,10 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		return "", "", "", "", "", false, false
 	}
 
+	if IsCodexModelCatalog(req.Models) || (!hasCatalog && IsCodexModelID(nonEmpty(curEnum, nonEmpty(curLabel, curReq)))) {
+		return selectNextCodexVerticalRung(req)
+	}
+
 	if UsesVerifierReserve(req.QuotaClass, req.Role) {
 		if curFam == "anthropic" {
 			if hasCatalog && eval.is3PExhausted() {
@@ -2990,6 +3025,9 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	curRank := InferModelCostRank(curLabel, curEnum, "")
 	if curRank <= 1 {
 		return "", "", "", "", "", false
+	}
+	if IsCodexModelCatalog(models) || (len(models) == 0 && IsCodexModelID(nonEmpty(curEnum, nonEmpty(curLabel, req.InitialModel)))) {
+		return selectNextCodexAnnealRung(req, models)
 	}
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})
 	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, Congestion: req.Congestion, Now: eval.now}

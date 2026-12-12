@@ -576,6 +576,7 @@ func (s *Server) routes() {
 	} {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}
+	s.RegisterDriverAndMCPRoutes(s.mux)
 }
 
 func injectStepsMap(steps []hookInjectedStep) map[string]any {

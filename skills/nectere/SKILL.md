@@ -5,7 +5,7 @@ description: >-
   cryptographically separated workers and verifiers, CausalSoDGraph, sharded &
   streaming checkpoints, (t,n)-threshold Paillier Accords, HotStuff BFT epochs,
   Comlink v3 federation, and live AuxPane visualization. Use when the user invokes
-  /nectere or for 3+ parallel tracks, cross-Cloudtop Comlink execution, dirty
+  /nectere or for 3+ parallel tracks, cross-host Comlink execution, dirty
   multi-session repo contention via nex_workspace, or independent verifier-gated,
   Accord, or tournament work. Do NOT use for 1-2 file edits or single subagents.
 metadata:

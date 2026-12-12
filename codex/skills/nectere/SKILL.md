@@ -1,0 +1,143 @@
+---
+name: nectere
+description: >-
+  Run an interactive Nexum v3.0.0 multi-agent Swarm over the Two-Plane Board with
+  cryptographically separated workers and verifiers, CausalSoDGraph, sharded &
+  streaming checkpoints, (t,n)-threshold Paillier Accords, HotStuff BFT epochs,
+  Comlink v3 federation, and standalone browser dashboard & transcript visualization. Use when the user invokes
+  /nectere or for 3+ parallel tracks, cross-host Comlink execution, dirty
+  multi-session repo contention via nex_workspace, or independent verifier-gated,
+  Accord, or tournament work. Do NOT use for 1-2 file edits or single subagents.
+metadata:
+  icon: hub
+---
+
+# Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
+
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):
+
+- **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
+- **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).
+- **Zero-HITL default:** `permission_policy: "yolo"` with user prompts routed via a read-only `dag-coordinator` watchdog (or opt into `"bounded_research"` / `"strict"`).
+
+> **Do NOT invoke host's built-in `swarm` tool** during a `/nectere` session. Use only `nex_*` tools.
+> Repo references: `docs/CODEX_DRIVER.md` · `codex/AGENTS.md` · `skills/nectere/references/{routing-and-cascades,workspace-bus-and-accords,specialist-agents-and-scale}.md` · `docs/NEXUM_V3_SUMMARY.md`.
+
+---
+
+## Step 1 — Initialize the Swarm & Surface the Live Board
+
+1. Call `nex_swarm_init`:
+   - `title` (3–6 words), `goal_purpose`, optional `constraints`, optional `permission_policy` (default `"yolo"`).
+   - **`auto_settle: true` (recommended):** Autonomous Nexum settlement (<5ms) on unanimous witness approval, `gen+1` rework on blocking dissent (`max_auto_rework`, default `2`), `auto_dispatch: true` for unlocked ready tasks, and **Top-Down Reversible Annealing** (`annealing_mode: "balanced"`, `auto_depth_decay: true`, `wtu_offload_ctx_tokens: 80000`; `"aggressive"` for `48k` WTU offload, or `"off"`).
+   - **`default_witness_strategy: "cross_family"`, `default_witness_count: 2` (recommended):** Assigns >=1 Anthropic + >=1 Google least-loaded verifier; cascades to checkpoint-diverse Google models when `cross-family verifier quota <= 2%` (`require_strict_cross_family: true` to block instead).
+   - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
+   - **Storage/caches & Nexum v3.0.0 scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
+   - `PreToolUse` (`./bin/nectere-hook --format=codex pre-tool-use`) automatically signs stdio caller identity and attaches `workspace_uris`; spawned `codex app-server` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.
+2. **Surface the live standalone Board & Transcript Viewer URL (`dag-ctl daemon url`):**
+   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).
+3. Optional: inspect live availability/quota via `nex_worker_manage(action="models")`.
+
+---
+
+## Step 2 — Parallelism, Verification & Model Tiering
+
+### 1. Zero Fake Wave Barriers & Micro-Sharding
+- Declare all independent tasks ready at `t=0`; attach `depends_on` edges **only** on true data dependencies.
+- Keep tasks to `<=15–25` turns (`2–5 min`) to avoid quadratic cache-read bloat and stragglers.
+- Batch-declare the DAG upfront via `nex_task_create(tasks=[...])` (`<=256` tasks/`PlanRevision`) and stream via `auto_dispatch: true` or `nex_work_report(claim_next_ready=true)`.
+
+### 2. Horizontal Integrators, `owned_paths` & Nested Sub-Swarms
+- **Parallel integrators (`3–5+` with `task_prefix: "integ_"`, `start_parked: true`):** Shard integration instead of funneling through one serial worker.
+- **Shared filesystem (`workspace: "inherit"`) + `owned_paths` / `read_paths` / `read_only` (default):** Engine-enforced exclusive path leases; under `downgrade_to_read_on_report`, write leases downgrade on report and release on `accept`, waking queued peers with zero merge ceremony.
+- **Isolated `worktree` (`workspace: "worktree"`):** Use only when concurrent workers must edit overlapping files (merge child worktrees via `nex_worker_manage(action="merge_child", child_swarm_id=...)`).
+- **When to Sprout a Child Sub-Swarm:**
+  - *Do directly:* `<=2` files, `<3` coupled steps, `depth >= max_depth`, or `<25%` budget left.
+  - *Sprout* via `nex_swarm_init(parent_task_name=..., auto_settle=true, auto_dispatch=true, inherit_verifiers=true)` for `>=3` disjoint sub-modules under narrowed `path_envelope`, `>=2` competing hypotheses (call `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` on losers), or isolated worktree/Accord sub-scopes. Finish/prune children (`auto_finish_children=true` or `nex_worker_manage(action="finish", cascade=true)`) before reporting the parent task.
+
+### 3. Dual-Family Verifier Pools (`1:2–4` Ratio, Tier-Matched)
+- Nexum enforces `workers ∩ (reviewers ∪ deciders) = ∅` tree-wide (inherited pool verifiers attach lazily).
+- Run `>=2` reviewers spanning distinct model families or checkpoints (`default_witness_strategy: "cross_family"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`gpt-5.2-codex` + cross-family/distinct-checkpoint verifier for `trivial`/`standard`, `gpt-5.3-codex` for `complex`, `gpt-5.4` for `critical`). Multi-witness tasks default to `dissent_policy: "block_fast"` with `witness:<task>` calibration and optional `challenge_assessment`.
+- Spawn verifiers with `model: "auto"` and `start_parked: true` (verifiers never anneal cross-family); rotate past `>10` reviews.
+
+### 4. Codex Model & Cost-Tier Routing (`model: "auto"`)
+Pass `model: "auto"` on `nex_worker_spawn` (explicit model names stay fixed unless `allow_spillover: true`). When running under Codex (`internal/swarm/host_models.go`), Nectere detects live OpenAI/Codex model catalogs (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`) via `IsCodexModelCatalog` and routes `DefaultCodexEscalationLadder` without host placeholder IDs:
+- **Stage 1 Warm Recon (`trivial`):** `micro-shard-scout` (`gpt-5.1-codex-mini`, `model_reasoning_effort = "low"`, `sandbox_mode = "read-only"`) for `<=3`-file read-only shards.
+- **Stage 2 Standard Execution (`standard`):** `gpt-5.2-codex` (`medium` reasoning effort).
+- **Stage 3 Complex Build & Synthesis (`complex`):** `gpt-5.3-codex` (`high` reasoning effort; `annealing_mode: "balanced"` and `auto_depth_decay: true` step down child ranks cleanly at `depth >= 3`).
+- **Stage 4 Critical & Cross-Family Verification (`critical` / verifiers):** `gpt-5.4` (`xhigh` reasoning effort) for critical workers; independent verifiers route via `default_witness_strategy: "cross_family"` across Comlink `verifier_farm` peers when connected, or distinct Codex checkpoints (`InferCodexCheckpoint`, unless `require_strict_cross_family: true`).
+- **Read-only CLI verifier / mid-session switch:** Use `agent: "synthesizer"` + `permission_policy: "bounded_research"` while keeping `role: "verifier"`; switch waiting models via `nex_worker_manage(action="switch_model", name=..., model=...)`.
+
+### 5. Output-Size Budget (`<=200 lines`)
+Keep `nex_work_report.content` concise and evidence-cited (`<=200 lines` default unless a long-form spec/doc is explicitly requested).
+
+### 6. Specialist Catalog (`38` Agents, `12` Binaries), `27` MCP Tools & Kernel Enforcement
+Full 38-agent catalog (`31` LLM `.toml` profiles + `7` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.
+- **38 Shipped Agents (`6` Core + `20` Wave-0 + `6` Wave-1 + `6` Wave-2) & `12` Binaries:** Resolved via `AgentRegistry` (`GET /api/agents`) with `quota_class` routing and 5 attenuated sub-roles (`broker`, `healer`, `operator`, `accord_compiler`, `actuator`). Prefer specialist `agent` slugs (`micro-shard-scout`, `batch-fast-witness`, `context-compactor-reducer`, `accord-stage-architect`, `sealed-veto-councilor`, `split-verdict-mediator`, `fractal-subswarm-architect`, `workspace-conflict-arbiter`, `constitutional-invariant-guardian`, `capability-auction-dispatcher`, `external-ci-incident-responder`) over generic `nexum-worker`.
+- **Zero-Token Exec Agents (`7` Pure + `1` Hybrid, `8` Exec + `4` Core = `12` Binaries):** `zero-token-gate-witness`, `crypto-proof-verifier`, `throughput-pacer-daemon`, `tree-budget-treasurer`, `binding-actuation-executor`, `comlink-mesh-broker`, and `comlink-event-sentinel` run via `transport: "exec"` (`nexexec1.*` HMAC, `0` LLM tokens). Hybrid `liveness-deadlock-healer` pairs `bin/nectere-liveness-detector` with `swap_stalled_witness` and `break_review_pin_livelock`.
+- **Wave-2 Highlights (`NX-1..NX-6`, `CL-1..CL-4`, `27` MCP Tools):**
+  - `NX-1`/`NX-2`: `auto_actuate_binding`, `evidence_protocols`, `allow_successors`/`successor_specs`, `EffectAdapter`, AEAD Outbox, and capability-gated **`nex_external_effect`**.
+  - `NX-3`: Binary CDS94 OR-proofs (`3.78x` smaller), incremental Accord snapshots, pre-warmed Paillier key pool (`NECTERE_PAILLIER_KEY_POOL_SIZE`), raised scale caps (`256` participants / `4096` events / `2048` tasks / `128` gates), and read-only **`nex_proof_export`**.
+  - `NX-4`..`NX-6`: Deterministic `chargeledger` (**`nex_budget_transfer`**), L1–L5 dynamic steering (**`nex_steer`**, immutable L0 `ErrConstitutionalLock`), attenuated `SubLease` (`NX-5`), PostgreSQL/SQLite WAL (`NX-6`).
+  - `CL-1..CL-4`: `transport: "auto"` / `comlink_peer: "auto"`, `max_calls=128`, signed `introduction.Profile` + **`nex_federation_peers`**, and `<=3500 B` Ed25519 `ActionCard` escalations.
+  - `kv-prefix-primer` (`bb-21`): Safe strictly as `role: "worker"` for sibling `RoleWorker` `fork_from` calls (`RoleVerifier` `fork_from` hard-banned).
+- **Small-swarm floor (`<=4` archetypes) & recovery precedence:** On swarms with `<=6` tasks or `<8` members, cap active archetypes at `<=4` and omit standing daemons. Triage stuck `gen>=2` tasks as `liveness-deadlock-healer` -> `split-verdict-mediator` -> `spec-defect-renegotiator` (`outcome: "specification_defect_reported"`).
+
+---
+
+## Step 3 — Declare Tasks & Single-Call Spawn
+
+1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
+2. **Spawn (`nex_worker_spawn`, up to `512` members):**
+   - Prefer heterogeneous `members=[...]` or `pools=[...]` (verifiers enroll first with `start_parked: true`, optional `quota_class` / `permissions` / `transport` / `witness_pool` / `witness_strategy` / `witness_count` / `subscriptions`), pairing `micro-shard-scout` (`gpt-5.1-codex-mini`) for `trivial` leaves and `gpt-5.2-codex` pools for `standard` leaves.
+   - Homogeneous pools: `name` + `n`, or `tasks=[...]`. Prefer `workspace: "inherit"` + `owned_paths` over `worktree`. Omit singular witness overrides on multi-witness tasks.
+3. **Claim (`nex_task_claim`):** Single `nex_task_claim(task_name=..., assignee=..., witnesses=[...])`, work-stealing `nex_task_claim(next_ready=true, task_prefix=...)`, or batch `nex_task_claim(claims=[...])`.
+
+---
+
+## Step 4 — Two-Plane Board Coordination & Zero-Token Parking
+
+1. **Board & Blackboard:**
+   - `nex_board_post(text=..., task_name=..., accord_gate_id=..., channel=..., thread_id=..., intent=..., ttl_hops=..., silent=..., notify=[...])` — channels (`contracts`, `hazards`, `task:<name>`, `domain:<name>`), intents (`fyi`, `contract`, `request_reply`, `critique`), monotonic `ttl_hops` (downgrades to `silent: true` at `0`).
+   - `nex_board_read(unread_only=true, kinds=[...], actions=[...], channel=..., thread_id=..., intent=..., mention="me", format="compact", limit=50)` (`"compact"` | `"full"` | `"digest"`; filtered reads never advance `LastReadSeq`).
+   - Typed blackboard: `nex_blackboard_put(kind=..., domain=..., title=..., body=..., promote_to_parent=..., notify_channel=...)` (`finding` | `contract` | `hazard` | `interface_reservation`) and `nex_blackboard_query(kind=..., domain=..., status=..., file=..., include_ancestors=true)` (defaults `include_ancestors=true` at `depth > 0`).
+2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**
+   - Call `nex_wait(swarm_id="all", wake_mode="events")` (modes: `"mentions"`, `"events"`, `"any"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.
+   - Under `block_fast`, the first blocking dissent posts `silent: true` to `witness:<task>` and cancels idle sibling witnesses; split verdicts inject calibration into gen-2 review briefs.
+3. **Report, Review & Settle:**
+   - Worker: `nex_work_report(task_name=..., content=..., summary=..., outcome="completed", slot="output", additional_slots={...}, streaming_seal_signed=true, causal_stage_id=..., child_swarm_ids=[...], auto_finish_children=true, park=true)` (supports hash-chained `streaming_checkpoints` / `streaming_report` + `speculative_group`; or `claim_next_ready=true`).
+   - Verifier: `nex_artifact_read(task_name=..., slot=..., max_bytes=..., offset=...)` (default `65536`; `-1` unbounded; or batch `task_names=[...]` / `digests=[...]`), then `nex_witness_review(swarm_id=..., task_name=..., dissent=false, review_severity="advisory", review_score=1.0, assessment="...", challenge_assessment="...")` or batch `nex_witness_review(reviews=[...], park=true)`.
+   - Resolve (`nex_task_resolve`): single `nex_task_resolve(task_name=..., outcome="accept", reason="...", partial_content="...", auto_reclaim=true)` (`"accept"` | `"reject"` | `"breach"` | `"incomplete"`), batch `nex_task_resolve(tasks=[...])`, or `nex_task_resolve(accept_all_reviewed=true, reason="...")`. Pass crisp `reason` + `auto_reclaim: true` on `reject`.
+4. **Mid-session adaptation:** Call `nex_task_create` anytime to append an immutable `PlanRevision`.
+
+---
+
+## Step 5 — Multi-Agent Accords (Public & Paillier Sealed)
+
+Use a real Nexum Accord for architecture choices, quality gates, or disputed trade-offs (full fields in `skills/nectere/references/workspace-bus-and-accords.md`):
+
+- **Public (`privacy: "public"`):** Open via `nex_accord_open` (`gate_id`, `purpose`, `voters` or `subcommittee_members` / `derive_from_tasks`, `domain`, `ballot_mode`, `allow_proposals`, `allow_veto`, `auto_resolve`, `auto_actuate_binding`, `evidence_tasks`, `evidence_protocols`, `allow_successors`, `successor_specs`, per-option guards, `weights`, `voter_roles`, `mandatory_roles`, `quorum`, `min_approval_weight`, `tie_break`). Propose via `nex_accord_propose(gate_id=..., id=..., title=..., freeze_proposals=false)`; vote via `nex_accord_vote(gate_id=..., option_id=..., position="approve", choices={...}, finalize_ballot=true, veto_option_id=..., veto_evidence_ids=[...], veto_reason=..., rationale=..., park=true)`; resolve via `nex_accord_resolve(gate_id=..., reason=...)`.
+- **Sealed, Two-Phase & `(t,n)-Threshold Paillier` (`sealed_paillier` | `two_phase_sealed` | `threshold_paillier`):** Pre-warmed Paillier key pool + binary CDS94 proofs; v3 adds two-phase proposal freeze (`freeze_proposals=true` / `proposal_close_at`) and non-custodial `(t,n)` DKG (`threshold_enabled=true`, `threshold`, `threshold_authorities`, `threshold_public_bundle`). Authorities submit independent Chaum-Pedersen partials via `nex_accord_resolve(gate_id=..., contribute_partial=true)` or `threshold_partial` after `prepare_threshold_snapshot=true`. Raft/HotStuff BFT `EpochCommit` anchoring requires authority-held Ed25519 signers through the Go engine API (`AnchorSwarmStreamingWorkReport`, `AnchorSwarmProtocolV3Transcript`, `AnchorSwarmTwoPhaseThresholdAccord`).
+- **Promotion & Proof Export:** `nex_accord_promote(source_gate_id=..., target_gate_id=..., top_k=..., option_ids=[...], derive_from_tasks=[...], carry_guards=true, privacy="sealed_paillier")`; export v2+v3 proofs anytime via `nex_proof_export(task_names=[...], accord_gate_ids=[...], include_children=true, include_v3_proofs=true)`.
+
+---
+
+## Step 6 — Worktree Landing, Closeout & Proofs
+
+1. **Land worktrees before killing workers:** Inspect worker branches and cherry-pick, merge, or call `nex_worker_manage(action="merge_child", child_swarm_id=...)` first.
+2. **Prune & close:** Prune unneeded child branches via `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` (prefix `"tournament_eliminated"` for tournament losers). Finish and kill members via `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` (or `action="kill"`).
+3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via the browser dashboard **Proofs** tab or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).
+
+---
+
+## `/nectere` vs. `/dag`
+
+- **`/nectere`:** Interactive, adaptive swarms with live decomposition, debate, voting, and re-planning.
+- **`/dag`:** Repeatable declarative YAML pipelines (`uses:` sub-DAGs, `swarm_mode: nexum`).
+
+## Peer Workspace Bus & Cross-Session Etiquette
+
+Concurrent sessions sharing a repo (sibling swarms, linked worktrees, solo host chats, and **Comlink v2** peers) coordinate via `nex_workspace` (`status`, `join`, `claim`, `release`, `note`, `message`, `read`, `leave`; details in `skills/nectere/references/workspace-bus-and-accords.md`).
+
+- **Do not touch peer-owned dirty paths:** Never abort solely because the repo is dirty, and never revert peer files, run `git add -A`, or run `git checkout -- .` when `<nectere_workspace>` peers are active.
+- **Cross-session helpers:** `nex_blackboard_query(include_workspace_peers=true)`, `nex_worker_spawn(scoped_paths=[...], include_dirty_paths=true)`, and `nex_worker_manage(action="merge_child", allow_disjoint_dirty=true)`.

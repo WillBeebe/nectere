@@ -104,3 +104,49 @@ dist:
 
 clean:
 	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec $(DIST_DIR)
+
+CODEX_PLUGIN_LINK ?= $(if $(CODEX_HOME),$(CODEX_HOME)/plugins/codex-nectere,$(HOME)/.codex/plugins/codex-nectere)
+CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
+CODEX_DIST_TARBALL := $(DIST_DIR)/codex-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+
+.PHONY: codex-agents dist-codex install-codex dist-all
+
+codex-agents:
+	GOCACHE=$(GOCACHE) go run ./cmd/codex-gen
+
+dist-codex: codex-agents
+	rm -rf $(CODEX_DIST_STAGE) $(CODEX_DIST_TARBALL)
+	mkdir -p $(CODEX_DIST_STAGE)/bin
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CODEX_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
+	chmod +x $(CODEX_DIST_STAGE)/bin/*
+	cp codex/plugin.json codex/.mcp.json codex/hooks.json codex/AGENTS.md .runtime_version README.md $(CODEX_DIST_STAGE)/
+	cp -R codex/skills codex/agents $(CODEX_DIST_STAGE)/
+	tar -czf $(CODEX_DIST_TARBALL) -C $(DIST_DIR)/staging codex-nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Codex plugin bundle: $(CODEX_DIST_TARBALL)"
+
+install-codex:
+	$(MAKE) dist-codex TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
+	mkdir -p $(dir $(CODEX_PLUGIN_LINK))
+	rm -rf $(CODEX_PLUGIN_LINK)
+	cp -RP $(CODEX_DIST_STAGE) $(CODEX_PLUGIN_LINK)
+	@echo "Installed Codex plugin bundle: $(CODEX_PLUGIN_LINK)"
+
+dist-all:
+	@for pair in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do \
+		os=$${pair%/*}; arch=$${pair#*/}; \
+		$(MAKE) dist TARGET_OS=$$os TARGET_ARCH=$$arch; \
+		$(MAKE) dist-codex TARGET_OS=$$os TARGET_ARCH=$$arch; \
+	done
+	cd $(DIST_DIR) && sha256sum *.tar.gz > SHA256SUMS

@@ -1,0 +1,13 @@
+{
+  "name": "comlink-event-sentinel",
+  "description": "Zero-LLM-token standing Style #3 observer watching sidecar health, swarm telemetry, waitfor graphs, restart storms, slow HTTP spikes, and revision drift and emitting deduplicated structured hazard blackboard entries via loopback CallMCP (Wave 2, RoleOperator).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "default_role": "operator",
+  "quota_class": "zero_token",
+  "capability_tags": ["observability", "event_sentinel", "hazards", "zero_token"],
+  "command_spec": {
+    "command": "bin/nectere-event-sentinel"
+  }
+}

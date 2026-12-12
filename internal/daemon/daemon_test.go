@@ -1,0 +1,526 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("NECTERE_DAEMON_TEST_HELPER") == "1" {
+		os.Exit(runTestDaemonHelper())
+	}
+	os.Exit(m.Run())
+}
+
+func runTestDaemonHelper() int {
+	if countFile := strings.TrimSpace(os.Getenv("NECTERE_TEST_SPAWN_COUNT_FILE")); countFile != "" {
+		f, err := os.OpenFile(countFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err == nil {
+			_, _ = f.WriteString("spawn\n")
+			_ = f.Close()
+		}
+	}
+
+	if delayStr := strings.TrimSpace(os.Getenv("NECTERE_TEST_START_DELAY_MS")); delayStr != "" {
+		if ms, err := strconv.Atoi(delayStr); err == nil && ms > 0 {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+	}
+
+	if os.Getenv("NECTERE_TEST_FAIL_EXIT") == "1" {
+		fmt.Fprintln(os.Stderr, "simulated fatal startup failure in test helper")
+		return 2
+	}
+
+	if envDump := strings.TrimSpace(os.Getenv("NECTERE_TEST_ENV_DUMP_FILE")); envDump != "" {
+		_ = os.WriteFile(envDump, []byte(strings.Join(os.Environ(), "\n")), 0o600)
+	}
+
+	dataDir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	}
+	if dataDir == "" {
+		fmt.Fprintln(os.Stderr, "missing data dir")
+		return 3
+	}
+	host := strings.TrimSpace(os.Getenv("NECTERE_HOST"))
+	for _, arg := range os.Args[1:] {
+		if strings.HasPrefix(arg, "--host=") {
+			host = strings.TrimPrefix(arg, "--host=")
+		}
+	}
+
+	port := 0
+	if pStr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT")); pStr != "" {
+		if n, err := strconv.Atoi(pStr); err == nil && n > 0 {
+			port = n
+		}
+	}
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		return 4
+	}
+	actualPort := ln.Addr().(*net.TCPAddr).Port
+	token := fmt.Sprintf("tok-%d", os.Getpid())
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Sidecar-Token") != token {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "ok",
+			"host":   host,
+			"pid":    os.Getpid(),
+		})
+	})
+
+	srv := &http.Server{Handler: mux}
+	rt := activeconv.RuntimeInfo{
+		Port:      actualPort,
+		Token:     token,
+		Host:      host,
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC(),
+	}
+	raw, _ := json.MarshalIndent(rt, "", "  ")
+	rtPath := filepath.Join(dataDir, "runtime.json")
+	tmp := fmt.Sprintf("%s.tmp.%d", rtPath, os.Getpid())
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "write tmp runtime: %v\n", err)
+		return 5
+	}
+	if err := os.Rename(tmp, rtPath); err != nil {
+		fmt.Fprintf(os.Stderr, "rename runtime: %v\n", err)
+		return 6
+	}
+
+	fmt.Printf("[test-daemon] listening port=%d host=%s pid=%d\n", actualPort, host, os.Getpid())
+
+	sigCh := make(chan os.Signal, 1)
+	if os.Getenv("NECTERE_TEST_IGNORE_SIGTERM") == "1" {
+		signal.Ignore(syscall.SIGTERM)
+	} else {
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	}
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
+		return 7
+	}
+	return 0
+}
+
+func clearHostEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{
+		"NECTERE_HOST", "NECTERE_DATA_DIR", "PLUGIN_DATA",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "ANTIGRAVITY_LS_ADDRESS",
+		"ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+		"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+		"CODEX_HOME", "CODEX_THREAD_ID", "CODEX_SANDBOX",
+		"CODEX_APP_SERVER_URL", "CODEX_CI", "CODEX_MANAGED_BY_NPM",
+	} {
+		t.Setenv(k, "")
+	}
+}
+
+func TestResolveHostAndDataDir(t *testing.T) {
+	clearHostEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if got := ResolveHost(""); got != HostJetski {
+		t.Fatalf("ResolveHost('') = %q, want %q", got, HostJetski)
+	}
+	if got := ResolveHost("codex"); got != HostCodex {
+		t.Fatalf("ResolveHost('codex') = %q, want %q", got, HostCodex)
+	}
+
+	t.Setenv("CODEX_THREAD_ID", "thr-123")
+	if got := ResolveHost("auto"); got != HostCodex {
+		t.Fatalf("ResolveHost('auto') with CODEX_THREAD_ID = %q, want %q", got, HostCodex)
+	}
+	wantCodexDefault := filepath.Join(home, ".codex", "plugin_data", "codex-nectere")
+	if got := ResolveDataDir(Options{Host: HostCodex}); got != wantCodexDefault {
+		t.Fatalf("ResolveDataDir(codex) = %q, want %q", got, wantCodexDefault)
+	}
+
+	codexHome := filepath.Join(t.TempDir(), "codex-home")
+	t.Setenv("CODEX_HOME", codexHome)
+	wantCodexHome := filepath.Join(codexHome, "plugin_data", "codex-nectere")
+	if got := ResolveDataDir(Options{Host: HostCodex}); got != wantCodexHome {
+		t.Fatalf("ResolveDataDir(codex with CODEX_HOME) = %q, want %q", got, wantCodexHome)
+	}
+
+	nectereDir := filepath.Join(t.TempDir(), "nectere-data")
+	t.Setenv("NECTERE_DATA_DIR", nectereDir)
+	if got := ResolveDataDir(Options{Host: HostCodex}); got != nectereDir {
+		t.Fatalf("ResolveDataDir(NECTERE_DATA_DIR) = %q, want %q", got, nectereDir)
+	}
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:4444")
+	if got := ResolveHost("auto"); got != HostJetski {
+		t.Fatalf("ResolveHost('auto') with Jetski LS = %q, want %q", got, HostJetski)
+	}
+
+	if _, err := resolveConfig(Options{Host: "unknown-host"}); err == nil {
+		t.Fatal("expected error for unsupported host")
+	}
+}
+
+func TestDashboardURL(t *testing.T) {
+	if got := DashboardURL(nil, "swm-1"); got != "" {
+		t.Fatalf("DashboardURL(nil) = %q, want empty", got)
+	}
+	if got := DashboardURL(&activeconv.RuntimeInfo{Port: 0, Token: "t"}, "swm-1"); got != "" {
+		t.Fatalf("DashboardURL(port=0) = %q, want empty", got)
+	}
+	rt := &activeconv.RuntimeInfo{Port: 51234, Token: "abc+123"}
+	if got := DashboardURL(rt, ""); got != "http://127.0.0.1:51234/?token=abc%2B123" {
+		t.Fatalf("DashboardURL(no swarm) = %q", got)
+	}
+	if got := DashboardURL(rt, "swm-2026"); got != "http://127.0.0.1:51234/?token=abc%2B123&swarm=swm-2026" {
+		t.Fatalf("DashboardURL(with swarm) = %q", got)
+	}
+}
+
+func TestEnsureRunning_Status_Stop_And_Setsid_LogRedirection(t *testing.T) {
+	clearHostEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dataDir := t.TempDir()
+	envDump := filepath.Join(t.TempDir(), "child.env")
+	t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "secret-master-ui")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "secret-csrf")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
+
+	opts := Options{
+		Host:           HostCodex,
+		DataDir:        dataDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    3 * time.Second,
+		HealthTimeout:  500 * time.Millisecond,
+		ExtraEnv: []string{
+			"NECTERE_DAEMON_TEST_HELPER=1",
+			"NECTERE_TEST_ENV_DUMP_FILE=" + envDump,
+		},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), opts)
+	})
+
+	ctx := context.Background()
+	stBefore, err := Status(ctx, opts)
+	if err != nil {
+		t.Fatalf("Status before start: %v", err)
+	}
+	if stBefore.Running || stBefore.Healthy {
+		t.Fatalf("expected stopped status before start, got %+v", stBefore)
+	}
+
+	rt1, started1, err := EnsureRunning(ctx, opts)
+	if err != nil {
+		t.Fatalf("EnsureRunning #1: %v", err)
+	}
+	if !started1 {
+		t.Fatal("expected started1=true")
+	}
+	if rt1.Port <= 0 || rt1.PID <= 0 || rt1.Host != HostCodex {
+		t.Fatalf("unexpected RuntimeInfo: %+v", rt1)
+	}
+
+	pgid, err := syscall.Getpgid(rt1.PID)
+	parentPGID, _ := syscall.Getpgid(os.Getpid())
+	if err != nil || pgid != rt1.PID || pgid == parentPGID {
+		t.Fatalf("expected detached setsid child process group (pgid==pid=%d, parentPGID=%d), got pgid=%d err=%v", rt1.PID, parentPGID, pgid, err)
+	}
+
+	envBytes, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatalf("read env dump: %v", err)
+	}
+	envStr := string(envBytes)
+	for _, forbidden := range []string{"ANTIGRAVITY_SIDECAR_UI_TOKEN=", "ANTIGRAVITY_CSRF_TOKEN=", "ANTIGRAVITY_LS_ADDRESS="} {
+		if strings.Contains(envStr, forbidden) {
+			t.Fatalf("codex daemon inherited forbidden env %q", forbidden)
+		}
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(dataDir, "daemon.log"))
+	if err != nil || !strings.Contains(string(logBytes), "[test-daemon] listening") {
+		t.Fatalf("expected redirected daemon.log output, err=%v log=%q", err, string(logBytes))
+	}
+
+	rt2, started2, err := EnsureRunning(ctx, opts)
+	if err != nil {
+		t.Fatalf("EnsureRunning #2: %v", err)
+	}
+	if started2 {
+		t.Fatal("expected started2=false (reuse existing healthy daemon)")
+	}
+	if rt2.Port != rt1.Port || rt2.PID != rt1.PID || rt2.Token != rt1.Token {
+		t.Fatalf("reused runtime mismatch: %+v vs %+v", rt2, rt1)
+	}
+
+	stLive, err := Status(ctx, opts)
+	if err != nil {
+		t.Fatalf("Status live: %v", err)
+	}
+	if !stLive.Running || !stLive.Healthy || stLive.PID != rt1.PID || stLive.Port != rt1.Port || stLive.Host != HostCodex {
+		t.Fatalf("unexpected live Status: %+v", stLive)
+	}
+	if wantURL := DashboardURL(rt1, ""); stLive.DashboardURL != wantURL {
+		t.Fatalf("Status.DashboardURL = %q, want %q", stLive.DashboardURL, wantURL)
+	}
+
+	// Host mismatch in same explicit DataDir must fail loudly.
+	if _, _, err := EnsureRunning(ctx, Options{
+		Host:       HostJetski,
+		DataDir:    dataDir,
+		RunnerPath: exe,
+	}); err == nil {
+		t.Fatal("expected host mismatch error when starting jetski in active codex DataDir")
+	}
+
+	stopped, err := Stop(ctx, opts)
+	if err != nil || !stopped {
+		t.Fatalf("Stop: stopped=%v err=%v", stopped, err)
+	}
+	if isProcessAlive(rt1.PID) {
+		t.Fatalf("daemon pid %d still alive after Stop", rt1.PID)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "runtime.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected runtime.json removed after Stop, stat err=%v", err)
+	}
+
+	stoppedAgain, err := Stop(ctx, opts)
+	if err != nil || stoppedAgain {
+		t.Fatalf("idempotent Stop: stopped=%v err=%v", stoppedAgain, err)
+	}
+}
+
+func TestEnsureRunning_ConcurrentFlockSingleSpawn(t *testing.T) {
+	clearHostEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dataDir := t.TempDir()
+	countFile := filepath.Join(t.TempDir(), "spawns.txt")
+
+	opts := Options{
+		Host:           HostCodex,
+		DataDir:        dataDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    3 * time.Second,
+		HealthTimeout:  500 * time.Millisecond,
+		ExtraEnv: []string{
+			"NECTERE_DAEMON_TEST_HELPER=1",
+			"NECTERE_TEST_SPAWN_COUNT_FILE=" + countFile,
+			"NECTERE_TEST_START_DELAY_MS=150",
+		},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), opts)
+	})
+
+	const workers = 6
+	type result struct {
+		rt      *activeconv.RuntimeInfo
+		started bool
+		err     error
+	}
+	results := make([]result, workers)
+	var wg sync.WaitGroup
+	startGate := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startGate
+			rt, started, err := EnsureRunning(context.Background(), opts)
+			results[idx] = result{rt: rt, started: started, err: err}
+		}(i)
+	}
+	close(startGate)
+	wg.Wait()
+
+	startedCount := 0
+	var firstRT *activeconv.RuntimeInfo
+	for i, res := range results {
+		if res.err != nil {
+			t.Fatalf("worker[%d] EnsureRunning failed: %v", i, res.err)
+		}
+		if res.started {
+			startedCount++
+		}
+		if firstRT == nil {
+			firstRT = res.rt
+		} else if res.rt.Port != firstRT.Port || res.rt.PID != firstRT.PID || res.rt.Token != firstRT.Token {
+			t.Fatalf("worker[%d] got mismatched runtime %+v vs %+v", i, res.rt, firstRT)
+		}
+	}
+	if startedCount != 1 {
+		t.Fatalf("expected exactly 1 caller to start daemon, got startedCount=%d", startedCount)
+	}
+
+	rawCount, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatalf("read spawn count file: %v", err)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(rawCount)))
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly 1 spawn under flock, got %d (%q)", len(lines), string(rawCount))
+	}
+}
+
+func TestEnsureRunning_StaleRuntimeCrashAndSIGKILLFallback(t *testing.T) {
+	clearHostEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	// 1. Stale dead runtime.json is detected by Status and replaced by EnsureRunning.
+	dataDir := t.TempDir()
+	staleRT := activeconv.RuntimeInfo{
+		Port:      59999,
+		Token:     "dead-tok",
+		Host:      HostCodex,
+		PID:       99999991,
+		StartedAt: time.Now().UTC().Add(-time.Hour),
+	}
+	staleBytes, _ := json.Marshal(staleRT)
+	if err := os.WriteFile(filepath.Join(dataDir, "runtime.json"), staleBytes, 0o600); err != nil {
+		t.Fatalf("write stale runtime.json: %v", err)
+	}
+
+	opts := Options{
+		Host:           HostCodex,
+		DataDir:        dataDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    150 * time.Millisecond,
+		HealthTimeout:  300 * time.Millisecond,
+		ExtraEnv: []string{
+			"NECTERE_DAEMON_TEST_HELPER=1",
+			"NECTERE_TEST_IGNORE_SIGTERM=1",
+		},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), opts)
+	})
+
+	st, err := Status(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Status on stale runtime: %v", err)
+	}
+	if st.Running || st.Healthy || st.Error == "" {
+		t.Fatalf("expected stopped status with stale error, got %+v", st)
+	}
+
+	rt, started, err := EnsureRunning(context.Background(), opts)
+	if err != nil || !started {
+		t.Fatalf("EnsureRunning after stale runtime: started=%v err=%v", started, err)
+	}
+	if rt.PID == staleRT.PID || rt.Port == staleRT.Port {
+		t.Fatalf("expected fresh daemon runtime, got %+v", rt)
+	}
+
+	// Verify Stop escalates to SIGKILL when SIGTERM is ignored.
+	stopped, err := Stop(context.Background(), opts)
+	if err != nil || !stopped {
+		t.Fatalf("Stop with SIGKILL fallback: stopped=%v err=%v", stopped, err)
+	}
+	if isProcessAlive(rt.PID) {
+		t.Fatalf("daemon pid %d survived SIGKILL fallback", rt.PID)
+	}
+
+	// 2. Crash before readiness surfaces log tail cleanly.
+	crashDir := t.TempDir()
+	_, _, crashErr := EnsureRunning(context.Background(), Options{
+		Host:           HostCodex,
+		DataDir:        crashDir,
+		RunnerPath:     exe,
+		StartupTimeout: 5 * time.Second,
+		ExtraEnv: []string{
+			"NECTERE_DAEMON_TEST_HELPER=1",
+			"NECTERE_TEST_FAIL_EXIT=1",
+		},
+	})
+	if crashErr == nil || !strings.Contains(crashErr.Error(), "simulated fatal startup failure") {
+		t.Fatalf("expected crash error with daemon.log tail, got %v", crashErr)
+	}
+
+	// 3. Stop skips a stale candidate and still stops a live daemon in fallback candidates.
+	clearHostEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	codexHome := filepath.Join(t.TempDir(), "codex-home")
+	t.Setenv("CODEX_HOME", codexHome)
+	staleEnvDir := filepath.Join(t.TempDir(), "stale-nectere")
+	if err := os.MkdirAll(staleEnvDir, 0o700); err != nil {
+		t.Fatalf("mkdir staleEnvDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleEnvDir, "runtime.json"), staleBytes, 0o600); err != nil {
+		t.Fatalf("write stale fallback runtime.json: %v", err)
+	}
+	liveCodexDir := filepath.Join(codexHome, "plugin_data", "codex-nectere")
+	liveOpts := Options{
+		Host:           HostCodex,
+		DataDir:        liveCodexDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    3 * time.Second,
+		HealthTimeout:  500 * time.Millisecond,
+		ExtraEnv:       []string{"NECTERE_DAEMON_TEST_HELPER=1"},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), liveOpts)
+	})
+	liveRT, liveStarted, err := EnsureRunning(context.Background(), liveOpts)
+	if err != nil || !liveStarted {
+		t.Fatalf("EnsureRunning live fallback: started=%v err=%v", liveStarted, err)
+	}
+	t.Setenv("NECTERE_DATA_DIR", staleEnvDir)
+	stoppedLive, err := Stop(context.Background(), Options{Host: HostCodex, StopTimeout: 3 * time.Second})
+	if err != nil || !stoppedLive {
+		t.Fatalf("Stop across stale+live candidates: stopped=%v err=%v", stoppedLive, err)
+	}
+	if isProcessAlive(liveRT.PID) {
+		t.Fatalf("live fallback daemon pid %d still alive", liveRT.PID)
+	}
+	if _, err := os.Stat(filepath.Join(staleEnvDir, "runtime.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale candidate runtime.json pruned, stat err=%v", err)
+	}
+}

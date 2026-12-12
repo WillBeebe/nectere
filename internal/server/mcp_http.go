@@ -1,0 +1,900 @@
+package server
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"weak"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/mcp"
+)
+
+const (
+	mcpProtocolVersion   = "2025-03-26"
+	mcpSessionHeader     = "Mcp-Session-Id"
+	mcpProtocolHeader    = "MCP-Protocol-Version"
+	maxMCPHTTPBodyBytes  = 16 << 20
+	maxMCPSessionsPerSrv = 1024
+	maxMCPBatchRequests  = 64
+	defaultMCPBatchConc  = 32
+	mcpDefaultKeepalive  = 20 * time.Second
+)
+
+type mcpRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type mcpRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type mcpRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *mcpRPCError    `json:"error,omitempty"`
+}
+
+type mcpSession struct {
+	id        string
+	ownerKey  string
+	createdAt time.Time
+	lastSeen  time.Time
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (ms *mcpSession) close() {
+	if ms != nil {
+		ms.closeOnce.Do(func() { close(ms.closed) })
+	}
+}
+
+type mcpSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]*mcpSession
+}
+
+func newMCPSessionStore() *mcpSessionStore {
+	return &mcpSessionStore{sessions: make(map[string]*mcpSession)}
+}
+
+func (st *mcpSessionStore) closeAll() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	for id, sess := range st.sessions {
+		sess.close()
+		delete(st.sessions, id)
+	}
+	st.mu.Unlock()
+}
+
+func (st *mcpSessionStore) create(ownerKey string) (*mcpSession, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	sess := &mcpSession{
+		id:        hex.EncodeToString(buf[:]),
+		ownerKey:  ownerKey,
+		createdAt: now,
+		lastSeen:  now,
+		closed:    make(chan struct{}),
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sessions == nil {
+		st.sessions = make(map[string]*mcpSession)
+	}
+	for len(st.sessions) >= maxMCPSessionsPerSrv {
+		var oldestID string
+		var oldestAt time.Time
+		for id, cand := range st.sessions {
+			if oldestID == "" || cand.lastSeen.Before(oldestAt) {
+				oldestID, oldestAt = id, cand.lastSeen
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		st.sessions[oldestID].close()
+		delete(st.sessions, oldestID)
+	}
+	st.sessions[sess.id] = sess
+	return sess, nil
+}
+
+var (
+	ErrMCPSessionNotFound = errors.New("mcp session not found")
+	ErrMCPSessionOwner    = errors.New("mcp session owner mismatch")
+)
+
+func (st *mcpSessionStore) lookup(id, ownerKey string) (*mcpSession, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	sess := st.sessions[id]
+	if sess == nil {
+		return nil, ErrMCPSessionNotFound
+	}
+	if sess.ownerKey != ownerKey {
+		return nil, ErrMCPSessionOwner
+	}
+	sess.lastSeen = time.Now().UTC()
+	return sess, nil
+}
+
+func (st *mcpSessionStore) remove(id, ownerKey string) error {
+	st.mu.Lock()
+	sess := st.sessions[id]
+	if sess == nil {
+		st.mu.Unlock()
+		return ErrMCPSessionNotFound
+	}
+	if sess.ownerKey != ownerKey {
+		st.mu.Unlock()
+		return ErrMCPSessionOwner
+	}
+	delete(st.sessions, id)
+	st.mu.Unlock()
+	sess.close()
+	return nil
+}
+
+var (
+	mcpStoresMu     sync.Mutex
+	mcpStores       = make(map[weak.Pointer[Server]]*mcpSessionStore)
+	mcpRegisteredMu sync.Mutex
+	mcpRegistered   = make(map[weak.Pointer[http.ServeMux]]struct{})
+)
+
+func (s *Server) mcpSessions() *mcpSessionStore {
+	if s == nil {
+		return nil
+	}
+	wp := weak.Make(s)
+	mcpStoresMu.Lock()
+	defer mcpStoresMu.Unlock()
+	if st := mcpStores[wp]; st != nil {
+		return st
+	}
+	st := newMCPSessionStore()
+	mcpStores[wp] = st
+	runtime.AddCleanup(s, func(key weak.Pointer[Server]) {
+		mcpStoresMu.Lock()
+		stale := mcpStores[key]
+		delete(mcpStores, key)
+		mcpStoresMu.Unlock()
+		stale.closeAll()
+	}, wp)
+	return st
+}
+
+// RegisterDriverAndMCPRoutes registers Streamable HTTP MCP (/mcp), active host
+// driver capability metadata (/api/driver), and conversation transcript
+// inspection (/api/transcripts/{conv_id}) routes on mux. Registration is
+// idempotent per ServeMux so callers and legacy tests that invoke it after
+// server.New() will not trigger Go 1.22+ ServeMux duplicate pattern panics.
+func (s *Server) RegisterDriverAndMCPRoutes(mux *http.ServeMux) {
+	if s == nil || mux == nil {
+		return
+	}
+	wp := weak.Make(mux)
+	mcpRegisteredMu.Lock()
+	defer mcpRegisteredMu.Unlock()
+	if _, already := mcpRegistered[wp]; already {
+		return
+	}
+	mcpHandler := s.authMCP(s.handleMCPHTTP)
+	mux.HandleFunc("POST /mcp", mcpHandler)
+	mux.HandleFunc("GET /mcp", mcpHandler)
+	mux.HandleFunc("DELETE /mcp", mcpHandler)
+	mux.HandleFunc("OPTIONS /mcp", mcpHandler)
+	mux.HandleFunc("GET /api/driver", s.auth(s.handleGetDriver))
+	mux.HandleFunc("GET /api/transcripts/{conv_id}", s.auth(s.handleGetTranscript))
+	mcpRegistered[wp] = struct{}{}
+	runtime.AddCleanup(mux, func(key weak.Pointer[http.ServeMux]) {
+		mcpRegisteredMu.Lock()
+		delete(mcpRegistered, key)
+		mcpRegisteredMu.Unlock()
+	}, wp)
+}
+
+func isLoopbackOrigin(origin string) bool {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	return activeconv.IsLoopbackURL(trimmed)
+}
+
+func applyMCPCORSHeaders(w http.ResponseWriter, origin string) {
+	if strings.TrimSpace(origin) == "" {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, Mcp-Session-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
+}
+
+// authMCP enforces loopback Origin DNS-rebinding protection and authenticates
+// either NC-2 Style #3 member-scoped execauth bearer tokens or the sidecar token.
+func (s *Server) authMCP(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if !isLoopbackOrigin(origin) {
+			log.Printf("[nectere/error] mcp_origin_rejected method=%s path=%s origin=%q", r.Method, r.URL.Path, origin)
+			writeErr(w, http.StatusForbidden, "forbidden origin")
+			return
+		}
+		if r.Method == http.MethodOptions && origin != "" {
+			applyMCPCORSHeaders(w, origin)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		authedReq, status, msg := s.authenticateMCPRequest(r)
+		if status != 0 {
+			if status == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="nectere-mcp"`)
+			}
+			writeErr(w, status, msg)
+			return
+		}
+
+		applyMCPCORSHeaders(w, origin)
+		start, rec := time.Now(), &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, authedReq)
+		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.Method != http.MethodGet {
+			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.status, dur.Milliseconds())
+		}
+	}
+}
+
+func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, string) {
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	execHdr := strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken))
+	rawExec := execauth.ExtractBearerToken(authHdr, execHdr)
+
+	// Fail closed if X-Nectere-Exec-Token or Authorization carries a malformed or conflicting exec token.
+	if execHdr != "" && execHdr != rawExec {
+		return r, http.StatusUnauthorized, "unauthorized"
+	}
+	var bearerTok string
+	if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		bearerTok = strings.TrimSpace(authHdr[7:])
+		if execauth.IsExecToken(bearerTok) && bearerTok != rawExec {
+			return r, http.StatusUnauthorized, "unauthorized"
+		}
+	}
+
+	if rawExec != "" {
+		iss := s.execAuthIssuer()
+		if iss == nil || s.cfg.Swarms == nil {
+			return r, http.StatusUnauthorized, "unauthorized"
+		}
+		claims, err := iss.Verify(rawExec)
+		if err != nil {
+			return r, http.StatusUnauthorized, "unauthorized"
+		}
+		if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
+			return r, http.StatusUnauthorized, "unauthorized"
+		}
+		ctx := context.WithValue(r.Context(), execAuthCtxKey{}, verifiedExecContext{
+			Token:  rawExec,
+			Claims: claims,
+		})
+		return r.WithContext(ctx), 0, ""
+	}
+
+	got := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
+	if got == "" {
+		got = bearerTok
+	}
+	if got == "" && r.URL != nil {
+		got = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if s.isTokenValid(got) {
+		return r, 0, ""
+	}
+	log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
+	return r, http.StatusUnauthorized, "unauthorized"
+}
+
+func mcpSessionOwnerKey(r *http.Request) string {
+	if ec, ok := execContextFromRequest(r); ok {
+		return fmt.Sprintf("exec:%s:%s:%s", ec.Claims.SwarmID, ec.Claims.MemberName, ec.Claims.PublicID)
+	}
+	return "sidecar"
+}
+
+func (s *Server) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(mcpProtocolHeader, mcpProtocolVersion)
+	switch r.Method {
+	case http.MethodPost:
+		s.handleMCPHTTPPost(w, r)
+	case http.MethodGet:
+		s.handleMCPHTTPGet(w, r)
+	case http.MethodDelete:
+		s.handleMCPHTTPDelete(w, r)
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE, OPTIONS")
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) validateMCPSessionHeader(r *http.Request) (string, *mcpSession, int, string) {
+	sid := strings.TrimSpace(r.Header.Get(mcpSessionHeader))
+	if sid == "" {
+		return "", nil, 0, ""
+	}
+	sess, err := s.mcpSessions().lookup(sid, mcpSessionOwnerKey(r))
+	if err != nil {
+		if errors.Is(err, ErrMCPSessionOwner) {
+			return sid, nil, http.StatusForbidden, err.Error()
+		}
+		return sid, nil, http.StatusNotFound, err.Error()
+	}
+	return sid, sess, 0, ""
+}
+
+func (s *Server) handleMCPHTTPDelete(w http.ResponseWriter, r *http.Request) {
+	sid := strings.TrimSpace(r.Header.Get(mcpSessionHeader))
+	if sid == "" {
+		writeErr(w, http.StatusBadRequest, mcpSessionHeader+" header is required")
+		return
+	}
+	err := s.mcpSessions().remove(sid, mcpSessionOwnerKey(r))
+	if err != nil {
+		if errors.Is(err, ErrMCPSessionOwner) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"closed": true, "session_id": sid})
+}
+
+func acceptHeaderAllows(accept string, target string) bool {
+	trimmed := strings.TrimSpace(accept)
+	if trimmed == "" {
+		return true
+	}
+	targetType, _, _ := strings.Cut(strings.ToLower(target), "/")
+	for _, rawPart := range strings.Split(trimmed, ",") {
+		media, _, _ := strings.Cut(strings.TrimSpace(rawPart), ";")
+		media = strings.ToLower(strings.TrimSpace(media))
+		if media == "*/*" || media == target || media == targetType+"/*" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isEventsClosed() bool {
+	if s == nil || s.events == nil {
+		return false
+	}
+	s.events.mu.Lock()
+	closed := s.events.closed
+	s.events.mu.Unlock()
+	return closed
+}
+
+func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
+	if !acceptHeaderAllows(r.Header.Get("Accept"), "text/event-stream") {
+		writeErr(w, http.StatusNotAcceptable, "Accept header must permit text/event-stream")
+		return
+	}
+	sid, sess, status, msg := s.validateMCPSessionHeader(r)
+	if status != 0 {
+		writeErr(w, status, msg)
+		return
+	}
+	rc := http.NewResponseController(w)
+	if sid != "" {
+		w.Header().Set(mcpSessionHeader, sid)
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	if err := rc.Flush(); err != nil {
+		return
+	}
+
+	var sessClosed <-chan struct{}
+	if sess != nil {
+		sessClosed = sess.closed
+	}
+	pingEvery := mcpDefaultKeepalive
+	if s.events != nil {
+		if cfg := s.events.config(); cfg.ping > 0 {
+			pingEvery = cfg.ping
+		}
+	}
+	keepalive := time.NewTicker(pingEvery)
+	defer keepalive.Stop()
+	closePoll := time.NewTicker(100 * time.Millisecond)
+	defer closePoll.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-sessClosed:
+			return
+		case <-closePoll.C:
+			if s.isEventsClosed() {
+				return
+			}
+		case <-keepalive.C:
+			if s.isEventsClosed() {
+				return
+			}
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func writeMCPRPCError(w http.ResponseWriter, httpStatus int, id json.RawMessage, code int, msg string) {
+	writeJSON(w, httpStatus, mcpRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &mcpRPCError{Code: code, Message: msg},
+	})
+}
+
+func isMCPNotificationID(rawID json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(rawID)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+func (s *Server) handleMCPHTTPPost(w http.ResponseWriter, r *http.Request) {
+	sid, _, status, msg := s.validateMCPSessionHeader(r)
+	if status != 0 {
+		writeErr(w, status, msg)
+		return
+	}
+	if r.Body == nil {
+		writeMCPRPCError(w, http.StatusBadRequest, nil, -32700, "parse error: empty request body")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxMCPHTTPBodyBytes+1))
+	if err != nil {
+		writeMCPRPCError(w, http.StatusBadRequest, nil, -32700, "parse error: "+err.Error())
+		return
+	}
+	if len(raw) > maxMCPHTTPBodyBytes {
+		writeMCPRPCError(w, http.StatusRequestEntityTooLarge, nil, -32600, "request exceeds 16 MiB limit")
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		writeMCPRPCError(w, http.StatusBadRequest, nil, -32700, "parse error: empty request body")
+		return
+	}
+
+	var rawItems []json.RawMessage
+	isBatch := false
+	switch trimmed[0] {
+	case '{':
+		rawItems = []json.RawMessage{trimmed}
+	case '[':
+		isBatch = true
+		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+			writeMCPRPCError(w, http.StatusBadRequest, nil, -32700, "parse error: "+err.Error())
+			return
+		}
+		if len(rawItems) == 0 {
+			writeMCPRPCError(w, http.StatusBadRequest, nil, -32600, "invalid request: empty JSON-RPC batch")
+			return
+		}
+		if len(rawItems) > maxMCPBatchRequests {
+			writeMCPRPCError(w, http.StatusBadRequest, nil, -32600, fmt.Sprintf("invalid request: batch exceeds %d items", maxMCPBatchRequests))
+			return
+		}
+	default:
+		writeMCPRPCError(w, http.StatusBadRequest, nil, -32700, "parse error: expected JSON-RPC object or array")
+		return
+	}
+
+	reqs := make([]mcpRPCRequest, len(rawItems))
+	parseErrs := make([]*mcpRPCResponse, len(rawItems))
+	hasInitialize := false
+	for i, item := range rawItems {
+		var req mcpRPCRequest
+		if err := json.Unmarshal(item, &req); err != nil {
+			parseErrs[i] = &mcpRPCResponse{JSONRPC: "2.0", Error: &mcpRPCError{Code: -32700, Message: "parse error: " + err.Error()}}
+			continue
+		}
+		if req.JSONRPC != "" && req.JSONRPC != "2.0" {
+			if !isMCPNotificationID(req.ID) {
+				parseErrs[i] = &mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpRPCError{Code: -32600, Message: "invalid jsonrpc version"}}
+			}
+			continue
+		}
+		if strings.TrimSpace(req.Method) == "" {
+			if !isMCPNotificationID(req.ID) {
+				parseErrs[i] = &mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpRPCError{Code: -32600, Message: "invalid request: method is required"}}
+			}
+			continue
+		}
+		if req.Method == "initialize" && !isMCPNotificationID(req.ID) {
+			hasInitialize = true
+		}
+		reqs[i] = req
+	}
+
+	if sid == "" && hasInitialize {
+		if sess, cerr := s.mcpSessions().create(mcpSessionOwnerKey(r)); cerr == nil && sess != nil {
+			sid = sess.id
+		}
+	}
+	if sid != "" {
+		w.Header().Set(mcpSessionHeader, sid)
+	}
+
+	resps := make([]*mcpRPCResponse, len(rawItems))
+	forbidFlags := make([]bool, len(rawItems))
+	var execWG sync.WaitGroup
+	curBatchWG := &sync.WaitGroup{}
+	sem := make(chan struct{}, defaultMCPBatchConc)
+
+	for i := range rawItems {
+		if parseErrs[i] != nil {
+			resps[i] = parseErrs[i]
+			continue
+		}
+		req := reqs[i]
+		if req.Method == "" || isMCPNotificationID(req.ID) {
+			// JSON-RPC notifications / responses produce no reply.
+			continue
+		}
+		if req.Method != "tools/call" {
+			resp := s.dispatchMCPHTTPMethod(r, req)
+			resps[i] = &resp
+			continue
+		}
+		// Preserve causal ordering when nex_wait is pipelined behind earlier tools/call items.
+		if isMCPWaitCall(req.Params) {
+			prevWG := curBatchWG
+			curBatchWG = &sync.WaitGroup{}
+			sem <- struct{}{}
+			execWG.Add(1)
+			go func(idx int, rr mcpRPCRequest, waitPrev *sync.WaitGroup) {
+				defer execWG.Done()
+				defer func() { <-sem }()
+				waitPrev.Wait()
+				resp, isForbid := s.dispatchMCPHTTPMethodWithStatus(r, rr)
+				resps[idx] = &resp
+				forbidFlags[idx] = isForbid
+			}(i, req, prevWG)
+			continue
+		}
+		sem <- struct{}{}
+		curBatchWG.Add(1)
+		execWG.Add(1)
+		batchWG := curBatchWG
+		go func(idx int, rr mcpRPCRequest, bwg *sync.WaitGroup) {
+			defer execWG.Done()
+			defer bwg.Done()
+			defer func() { <-sem }()
+			resp, isForbid := s.dispatchMCPHTTPMethodWithStatus(r, rr)
+			resps[idx] = &resp
+			forbidFlags[idx] = isForbid
+		}(i, req, batchWG)
+	}
+	execWG.Wait()
+
+	if !isBatch {
+		if forbidFlags[0] && resps[0] != nil {
+			writeJSON(w, http.StatusForbidden, resps[0])
+			return
+		}
+		if resps[0] == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		s.writeMCPPostResponse(w, r, resps[0])
+		return
+	}
+
+	out := make([]mcpRPCResponse, 0, len(resps))
+	for _, resp := range resps {
+		if resp != nil {
+			out = append(out, *resp)
+		}
+	}
+	if len(out) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	s.writeMCPPostResponse(w, r, out)
+}
+
+func (s *Server) writeMCPPostResponse(w http.ResponseWriter, r *http.Request, payload any) {
+	accept := r.Header.Get("Accept")
+	if strings.TrimSpace(accept) != "" && !acceptHeaderAllows(accept, "application/json") && acceptHeaderAllows(accept, "text/event-stream") {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		b, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", b)
+		_ = http.NewResponseController(w).Flush()
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func isMCPWaitCall(rawParams json.RawMessage) bool {
+	if len(rawParams) == 0 {
+		return false
+	}
+	var p struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil {
+		return false
+	}
+	return mcp.NormalizeToolName(p.Name) == "nex_wait"
+}
+
+func (s *Server) dispatchMCPHTTPMethod(r *http.Request, req mcpRPCRequest) mcpRPCResponse {
+	resp, _ := s.dispatchMCPHTTPMethodWithStatus(r, req)
+	return resp
+}
+
+func comlinkDualLaneFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(comlinkbridge.EnvComlinkDualLane))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequest) (mcpRPCResponse, bool) {
+	switch req.Method {
+	case "initialize":
+		caps := map[string]any{
+			"tools": map[string]any{"listChanged": false},
+			"resources": map[string]any{
+				"subscribe":   false,
+				"listChanged": false,
+			},
+		}
+		if cfg, ok := comlinkbridge.ConfigFromEnv(); ok {
+			caps["experimental"] = map[string]any{
+				"comlink.fyi/bridge": map[string]any{
+					"configured": true,
+					"max_calls":  cfg.MaxCalls,
+					"dual_lane":  comlinkDualLaneFromEnv(),
+				},
+			}
+		}
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": mcpProtocolVersion,
+				"capabilities":    caps,
+				"serverInfo": map[string]any{
+					"name":    "nectere",
+					"version": "2.0.0",
+				},
+			},
+		}, false
+
+	case "ping":
+		return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, false
+
+	case "tools/list":
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"tools": mcp.ToolDefinitions()},
+		}, false
+
+	case "prompts/list":
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"prompts": []any{}},
+		}, false
+
+	case "resources/list":
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": mcp.MCPAppResourceDefinitions()},
+		}, false
+
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				return mcpRPCResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Error:   &mcpRPCError{Code: -32602, Message: "invalid resources/read params: " + err.Error()},
+				}, false
+			}
+		}
+		if strings.TrimSpace(params.URI) == "" {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: "invalid resources/read params: uri is required"},
+			}, false
+		}
+		content, err := mcp.ReadMCPAppResource(params.URI)
+		if err != nil {
+			code := -32603
+			if errors.Is(err, mcp.ErrResourceNotFound) {
+				code = -32002
+			}
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: code, Message: err.Error()},
+			}, false
+		}
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"contents": []mcp.ResourceContent{content}},
+		}, false
+
+	case "tools/call":
+		trimmed := bytes.TrimSpace(req.Params)
+		if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: "invalid tools/call params: expected JSON object"},
+			}, false
+		}
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(trimmed, &params); err != nil {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: "invalid tools/call params: " + err.Error()},
+			}, false
+		}
+		if strings.TrimSpace(params.Name) == "" {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32602, Message: "invalid tools/call params: name is required"},
+			}, false
+		}
+		if s.cfg.MCP == nil {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32603, Message: "MCP executor unavailable"},
+			}, false
+		}
+		boundArgs, bindErr := bindExecTokenToMCPArgs(r, params.Arguments)
+		if bindErr != "" {
+			return mcpRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &mcpRPCError{Code: -32003, Message: bindErr},
+			}, true
+		}
+
+		res := s.executeMCPToolCall(r.Context(), params.Name, boundArgs)
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  res,
+		}, false
+
+	default:
+		return mcpRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &mcpRPCError{Code: -32601, Message: "method not found: " + req.Method},
+		}, false
+	}
+}
+
+func (s *Server) executeMCPToolCall(ctx context.Context, name string, boundArgs map[string]any) mcp.CallResult {
+	start := time.Now()
+	res := s.cfg.MCP.Execute(ctx, name, boundArgs)
+	dur := time.Since(start)
+	if res.IsError {
+		errMsg, kind := firstMCPText(res), "mcp_error"
+		if isHMACRejectionText(errMsg) {
+			kind = "hmac_rejected"
+		} else if isDiskErrorText(errMsg) {
+			kind = "disk_error"
+		}
+		log.Printf("[nectere/error] %s tool=%s duration_ms=%d error=%q", kind, name, dur.Milliseconds(), errMsg)
+	}
+	if dur > slowRPCLatencyThreshold {
+		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", name, res.IsError, dur.Milliseconds())
+	}
+	if !res.IsError && s.events != nil {
+		if boundArgs["set_ui_prefs"] != nil {
+			prefs := s.currentUIPrefs()
+			if p, ok := res.Meta["ui_prefs"].(mcp.UIPrefs); ok {
+				prefs = p
+			} else if p, ok := res.Meta["ui_prefs"].(*mcp.UIPrefs); ok && p != nil {
+				prefs = *p
+			}
+			s.events.PublishPrefs(prefs)
+		}
+		if mcp.NormalizeToolName(name) == "nex_blackboard_put" {
+			entry, hasEntry := extractBlackboardEntry(res.StructuredContent)
+			swarmID := ""
+			if hasEntry {
+				swarmID = strings.TrimSpace(entry.SwarmID)
+			}
+			if swarmID == "" {
+				if rawSID, ok := boundArgs["swarm_id"].(string); ok {
+					swarmID = strings.TrimSpace(rawSID)
+				}
+			}
+			if swarmID != "" {
+				var evEntry any
+				if hasEntry {
+					evEntry = entry
+				}
+				s.events.PublishBlackboard(swarmID, s.swarmBlackboardCount(s.cfg.Swarms, swarmID), evEntry)
+			}
+		}
+	}
+	_ = cmp.Or(name, "")
+	return res
+}

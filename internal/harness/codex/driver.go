@@ -1,0 +1,397 @@
+package codex
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+)
+
+// Compile-time assertions guaranteeing full Driver, TranscriptProvider,
+// lsclient.API, and optional lsclient interface compatibility.
+var (
+	_ harness.Driver                     = (*Driver)(nil)
+	_ harness.TranscriptProvider         = (*Driver)(nil)
+	_ lsclient.API                       = (*Driver)(nil)
+	_ lsclient.TokenUsageProvider        = (*Driver)(nil)
+	_ lsclient.FreshTrajectoriesProvider = (*Driver)(nil)
+	_ lsclient.ModelsCacheInvalidator    = (*Driver)(nil)
+	_ lsclient.RateLimitHookSetter       = (*Driver)(nil)
+	_ lsclient.ModelStatusProvider       = (*Driver)(nil)
+)
+
+func init() {
+	harness.Register(harness.HostCodex, Open)
+}
+
+// Option customizes a Codex Driver constructed via New.
+type Option func(*Driver)
+
+// WithConfig attaches a harness.Config to the Codex Driver (useful in tests or
+// custom constructors supplying AgentPromptResolver, AgentsDir, DataDir, etc.).
+func WithConfig(cfg harness.Config) Option {
+	return func(d *Driver) {
+		d.cfg = cfg
+	}
+}
+
+// WithEndpoint records a sanitized endpoint descriptor for DriverMeta.
+func WithEndpoint(endpoint string) Option {
+	return func(d *Driver) {
+		d.endpoint = strings.TrimSpace(endpoint)
+	}
+}
+
+// Driver implements harness.Driver and all optional lsclient capability
+// interfaces over OpenAI Codex app-server JSON-RPC 2.0.
+type Driver struct {
+	cfg      harness.Config
+	endpoint string
+	rpc      *rpcClient
+	closed   atomic.Bool
+
+	modelsMu      sync.Mutex
+	cachedModels  []lsclient.ModelInfo
+	modelsFetched time.Time
+	modelsSeeded  bool
+	modelsStale   bool
+	modelsTTL     time.Duration
+	modelsEpoch   uint64
+	modelsFlight  lsclient.FlightGroup[[]lsclient.ModelInfo]
+
+	threadsMu sync.Mutex
+	threads   map[string]*threadState
+	stateCh   chan struct{}
+
+	hookMu      sync.RWMutex
+	onRateLimit func(path string, status int)
+}
+
+// New constructs a Codex Driver wrapping transport. Passing a nil Transport
+// constructs a safe degraded offline driver whose RPC methods return ErrOffline.
+// Note: New does NOT run the JSON-RPC initialize handshake automatically; use
+// Open (or call Initialize(ctx) on the returned driver) for live transports.
+func New(transport Transport, opts ...Option) *Driver {
+	d := &Driver{
+		modelsTTL: defaultModelsCacheTTL,
+		threads:   make(map[string]*threadState),
+		stateCh:   make(chan struct{}),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
+	if transport != nil {
+		d.rpc = newRPCClient(transport, d.handleNotification, d.handleServerRequest, d.handleTransportEOF)
+		d.endpoint = firstNonEmpty(d.endpoint, "stdio://codex-app-server")
+	}
+	return d
+}
+
+// Open constructs a Codex Driver from cfg, resolving an injected Transport from
+// cfg.Options["transport"|"transport_factory"] or spawning `codex app-server`
+// via StartSubprocessTransport, and completes the initialize->initialized handshake.
+func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var tr Transport
+	if cfg.Options != nil {
+		if injected, ok := cfg.Options["transport"].(Transport); ok && injected != nil {
+			tr = injected
+		} else if fn, ok := cfg.Options["transport_factory"].(func(context.Context, harness.Config) (Transport, error)); ok && fn != nil {
+			var err error
+			tr, err = fn(ctx, cfg)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if tr == nil {
+		bin := firstNonEmpty(cfg.CodexBin, envVal(cfg, "NECTERE_CODEX_BIN"), "codex")
+		extraEnv := cfg.CloneEnvMap()
+		if extraEnv == nil {
+			extraEnv = make(map[string]string)
+		}
+		if cfg.MCPURL != "" && extraEnv["NECTERE_MCP_URL"] == "" {
+			extraEnv["NECTERE_MCP_URL"] = cfg.MCPURL
+		}
+		var err error
+		tr, err = StartSubprocessTransport(ctx, SubprocessConfig{
+			Binary:   bin,
+			Args:     cfg.CodexArgs,
+			WorkDir:  cfg.WorkspaceDir,
+			ExtraEnv: extraEnv,
+		})
+		if err != nil {
+			return nil, err
+		}
+		endpoint = firstNonEmpty(endpoint, "stdio://"+filepath.Base(bin))
+	}
+
+	drv := New(tr, WithConfig(cfg), WithEndpoint(endpoint))
+	if err := drv.Initialize(ctx); err != nil {
+		_ = drv.Close()
+		return nil, err
+	}
+	return drv, nil
+}
+
+// Initialize runs the JSON-RPC 2.0 `initialize` -> `initialized` handshake.
+func (d *Driver) Initialize(ctx context.Context) error {
+	rpc, err := d.liveRPC()
+	if err != nil {
+		return err
+	}
+	return rpc.Initialize(normalizeCtx(ctx))
+}
+
+// DriverMeta returns runtime metadata and supported capabilities for the Codex driver.
+func (d *Driver) DriverMeta() harness.Meta {
+	meta := harness.Meta{
+		Name:        harness.HostCodex,
+		DisplayName: "OpenAI Codex (app-server)",
+		Connected:   false,
+		Capabilities: harness.Capabilities{
+			SupportsAuxPane:           false,
+			SupportsProactiveQuota:    false,
+			SupportsStreamableHTTPMCP: true,
+			SupportsThreadFork:        true,
+			SupportsTranscriptRead:    true,
+			CrossFamilyNative:         false,
+			ModelProfile:              harness.HostCodex,
+		},
+	}
+	if d == nil {
+		return meta
+	}
+	meta.Endpoint = d.endpoint
+	if !d.closed.Load() && d.rpc != nil {
+		meta.Connected = true
+	}
+	return meta
+}
+
+// Close closes the underlying transport idempotently and unblocks any waiters.
+func (d *Driver) Close() error {
+	if d == nil {
+		return nil
+	}
+	var err error
+	if d.closed.CompareAndSwap(false, true) {
+		if d.rpc != nil {
+			err = d.rpc.Close()
+		}
+		d.threadsMu.Lock()
+		for _, st := range d.threads {
+			st.running = false
+		}
+		d.notifyStateChangedLocked()
+		d.threadsMu.Unlock()
+	}
+	return err
+}
+
+// SetOnRateLimit registers a callback invoked on Codex 429 rate-limit responses.
+func (d *Driver) SetOnRateLimit(fn func(path string, status int)) {
+	if d == nil {
+		return
+	}
+	d.hookMu.Lock()
+	d.onRateLimit = fn
+	d.hookMu.Unlock()
+	if d.rpc != nil {
+		d.rpc.SetOnRateLimit(fn)
+	}
+}
+
+func (d *Driver) handleRPCError(method string, err error) bool {
+	if !lsclient.IsRateLimitErr(err) {
+		return false
+	}
+	d.hookMu.RLock()
+	fn := d.onRateLimit
+	d.hookMu.RUnlock()
+	if fn != nil {
+		fn(method, 429)
+	}
+	d.InvalidateModelsCache()
+	return true
+}
+
+func (d *Driver) handleTransportEOF(_ error) {
+	d.threadsMu.Lock()
+	for _, st := range d.threads {
+		st.running = false
+	}
+	d.notifyStateChangedLocked()
+	d.threadsMu.Unlock()
+}
+
+func (d *Driver) liveRPC() (*rpcClient, error) {
+	if d == nil {
+		return nil, ErrOffline
+	}
+	if d.closed.Load() {
+		return nil, ErrClosed
+	}
+	if d.rpc == nil {
+		return nil, ErrOffline
+	}
+	return d.rpc, nil
+}
+
+// resolveAgentInstructions resolves developerInstructions for agentName from
+// Config.AgentPromptResolver, Config.AgentsDir (<agent>.toml), or
+// Config.PluginRoot (codex/agents/<agent>.toml or agents/<agent>/config.yaml).
+func (d *Driver) resolveAgentInstructions(agentName string) string {
+	name := strings.TrimSpace(agentName)
+	if name == "" || name == "default" {
+		return ""
+	}
+	if d.cfg.AgentPromptResolver != nil {
+		if s := strings.TrimSpace(d.cfg.AgentPromptResolver(name)); s != "" {
+			return s
+		}
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return ""
+	}
+	var tomlCandidates []string
+	if ad := strings.TrimSpace(d.cfg.AgentsDir); ad != "" {
+		tomlCandidates = append(tomlCandidates, filepath.Join(ad, name+".toml"))
+	}
+	if pr := strings.TrimSpace(d.cfg.PluginRoot); pr != "" {
+		tomlCandidates = append(tomlCandidates,
+			filepath.Join(pr, "codex", "agents", name+".toml"),
+			filepath.Join(pr, "agents", name+".toml"),
+		)
+	}
+	for _, p := range tomlCandidates {
+		if inst := readTOMLDeveloperInstructions(p); inst != "" {
+			return inst
+		}
+	}
+	if pr := strings.TrimSpace(d.cfg.PluginRoot); pr != "" {
+		if inst := readYAMLSystemPrompt(filepath.Join(pr, "agents", name, "config.yaml")); inst != "" {
+			return inst
+		}
+	}
+	return ""
+}
+
+func readTOMLDeveloperInstructions(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	offset := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "#") {
+			if rest, ok := strings.CutPrefix(trimmed, "developer_instructions"); ok {
+				if eqRest := strings.TrimLeft(rest, " \t"); strings.HasPrefix(eqRest, "=") {
+					lineStart := offset + strings.Index(line, "developer_instructions")
+					afterEq := strings.TrimLeft(text[lineStart+len("developer_instructions"):], " \t")
+					afterEq = strings.TrimLeft(afterEq[1:], " \t")
+					switch {
+					case strings.HasPrefix(afterEq, `"""`):
+						body := strings.TrimPrefix(afterEq[3:], "\n")
+						if end := strings.Index(body, `"""`); end >= 0 {
+							return strings.TrimSpace(body[:end])
+						}
+					case strings.HasPrefix(afterEq, `'''`):
+						body := strings.TrimPrefix(afterEq[3:], "\n")
+						if end := strings.Index(body, `'''`); end >= 0 {
+							return strings.TrimSpace(body[:end])
+						}
+					case strings.HasPrefix(afterEq, `"`):
+						if end := strings.IndexByte(afterEq[1:], '"'); end >= 0 {
+							return strings.TrimSpace(afterEq[1 : 1+end])
+						}
+					}
+					break
+				}
+			}
+		}
+		offset += len(line) + 1
+	}
+	return ""
+}
+
+func readYAMLSystemPrompt(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "systemPrompt:") {
+			continue
+		}
+		after := strings.TrimSpace(strings.TrimPrefix(trimmed, "systemPrompt:"))
+		if after != "" && after != "|" && after != "|-" && after != ">" {
+			return strings.Trim(after, `"'`)
+		}
+		var out []string
+		indent := -1
+		for j := i + 1; j < len(lines); j++ {
+			l := lines[j]
+			if strings.TrimSpace(l) == "" {
+				if indent >= 0 {
+					out = append(out, "")
+				}
+				continue
+			}
+			curIndent := len(l) - len(strings.TrimLeft(l, " "))
+			if indent < 0 {
+				if curIndent == 0 {
+					break
+				}
+				indent = curIndent
+			} else if curIndent < indent {
+				break
+			}
+			out = append(out, l[indent:])
+		}
+		return strings.TrimSpace(strings.Join(out, "\n"))
+	}
+	return ""
+}
+
+func normalizeCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func envVal(cfg harness.Config, key string) string {
+	v, _ := cfg.LookupEnv(key)
+	return strings.TrimSpace(v)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, s := range vals {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
+	}
+	return ""
+}

@@ -21,12 +21,15 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/daemon"
 	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
 const (
 	maxConcurrentRequests  = 256
 	envMCPComlinkProbe     = "NECTERE_MCP_COMLINK_PROBE"
+	envMCPAutoDaemon       = "NECTERE_AUTO_DAEMON"
+	envNectereHost         = "NECTERE_HOST"
 	defaultComlinkProbeTTL = 1500 * time.Millisecond
 )
 
@@ -82,6 +85,8 @@ type rpcResponse struct {
 type mcpBridge struct {
 	httpClient      *http.Client
 	discover        func() (*mcp.RuntimeInfo, string, error)
+	ensureDaemon    func(context.Context, daemon.Options) (*mcp.RuntimeInfo, bool, error)
+	autoDaemonFn    func() bool
 	comlinkConfigFn func() (comlinkbridge.Config, bool)
 	retryBase       time.Duration
 	probeTimeout    time.Duration
@@ -114,10 +119,58 @@ func newMCPBridge() *mcpBridge {
 			Timeout:   300 * time.Second,
 		},
 		discover:        mcp.DiscoverRuntime,
+		ensureDaemon:    daemon.EnsureRunning,
+		autoDaemonFn:    shouldAutoStartDaemon,
 		comlinkConfigFn: comlinkbridge.ConfigFromEnv,
 		retryBase:       400 * time.Millisecond,
 		probeTimeout:    defaultComlinkProbeTTL,
 	}
+}
+
+func shouldAutoStartDaemon() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envMCPAutoDaemon))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
+	case daemon.HostCodex, "openai-codex":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *mcpBridge) autoDaemonEnabled() bool {
+	if b != nil && b.autoDaemonFn != nil {
+		return b.autoDaemonFn()
+	}
+	return shouldAutoStartDaemon()
+}
+
+func (b *mcpBridge) ensureDaemonRunning(ctx context.Context) (*mcp.RuntimeInfo, error) {
+	if b == nil || b.ensureDaemon == nil {
+		return nil, errors.New("daemon auto-start unavailable")
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+	}
+	opts := daemon.Options{
+		Host:       strings.TrimSpace(os.Getenv(envNectereHost)),
+		PluginRoot: strings.TrimSpace(os.Getenv("PLUGIN_ROOT")),
+		DataDir:    strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")),
+	}
+	rt, _, err := b.ensureDaemon(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if rt == nil {
+		return nil, errors.New("daemon.EnsureRunning returned nil runtime")
+	}
+	return rt, nil
 }
 
 func comlinkProbeEnvEnabled() bool {
@@ -265,8 +318,42 @@ func (b *mcpBridge) getRuntime(forceRefresh bool) (*mcp.RuntimeInfo, error) {
 		if rt != nil {
 			return rt, nil
 		}
+		if b.discover != nil {
+			if rt, _, err := b.discover(); err == nil && rt != nil {
+				b.rtMu.Lock()
+				b.cachedRT = rt
+				b.rtMu.Unlock()
+				return rt, nil
+			} else if !b.autoDaemonEnabled() {
+				return nil, err
+			}
+		} else if !b.autoDaemonEnabled() {
+			return nil, errors.New("runtime discovery unavailable")
+		}
+		rt, err := b.ensureDaemonRunning(nil)
+		if err != nil {
+			return nil, err
+		}
+		b.rtMu.Lock()
+		b.cachedRT = rt
+		b.rtMu.Unlock()
+		return rt, nil
 	}
-	rt, _, err := b.discover()
+
+	var rt *mcp.RuntimeInfo
+	var err error
+	if b.autoDaemonEnabled() && b.ensureDaemon != nil {
+		rt, err = b.ensureDaemonRunning(nil)
+		if err != nil && b.discover != nil {
+			if dRT, _, dErr := b.discover(); dErr == nil && dRT != nil {
+				rt, err = dRT, nil
+			}
+		}
+	} else if b.discover != nil {
+		rt, _, err = b.discover()
+	} else {
+		err = errors.New("runtime discovery unavailable")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +397,8 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 	}
 
 	sem := make(chan struct{}, effectiveMaxConcurrentRequests())
-	var wg sync.WaitGroup
+	var allWG sync.WaitGroup
+	curWG := &sync.WaitGroup{}
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -336,24 +424,34 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 			continue
 		}
 
-		// nex_wait acts as an ordering barrier: drain all previously pipelined
-		// tool calls (e.g., nex_board_post, nex_work_report, nex_witness_review)
-		// before parking the caller so state transitions cannot invert.
+		// nex_wait acts as an ordering barrier for previously pipelined tool calls
+		// without blocking the stdio reader loop for subsequent requests while parked.
 		if bytes.Contains(req.Params, []byte("nex_wait")) && isWaitToolCall(req.Params) {
-			wg.Wait()
-			writeResp(bridge.handleRequest(req))
+			prevWG := curWG
+			curWG = &sync.WaitGroup{}
+			sem <- struct{}{}
+			allWG.Add(1)
+			go func(r rpcRequest, waitPrev *sync.WaitGroup) {
+				defer allWG.Done()
+				defer func() { <-sem }()
+				waitPrev.Wait()
+				writeResp(bridge.handleRequest(r))
+			}(req, prevWG)
 			continue
 		}
 
 		sem <- struct{}{}
-		wg.Add(1)
-		go func(r rpcRequest) {
-			defer wg.Done()
+		curWG.Add(1)
+		allWG.Add(1)
+		batchWG := curWG
+		go func(r rpcRequest, w *sync.WaitGroup) {
+			defer allWG.Done()
+			defer w.Done()
 			defer func() { <-sem }()
 			writeResp(bridge.handleRequest(r))
-		}(req)
+		}(req, batchWG)
 	}
-	wg.Wait()
+	allWG.Wait()
 }
 
 func isWaitToolCall(rawParams json.RawMessage) bool {
@@ -572,6 +670,6 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 	}
 	return mcp.CallResult{
 		IsError: true,
-		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Antigravity Hub.", lastErr)}},
+		Content: []mcp.ContentBlock{{Type: "text", Text: fmt.Sprintf("Nectere sidecar unavailable (%v). Ensure the Nectere plugin is enabled in Jetski Hub.", lastErr)}},
 	}
 }

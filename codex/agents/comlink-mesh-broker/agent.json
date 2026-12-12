@@ -1,0 +1,13 @@
+{
+  "name": "comlink-mesh-broker",
+  "description": "Zero-LLM-token deterministic Style #3 Comlink peer placement broker scoring online verified v2 peers in <1ms (filtering stale >90s, bucket <=2%, unverified/v1 peers, deterministic peerNum tie-break, fail-closed local fallback) and querying nex_federation_peers (Wave 2, RoleBroker).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "default_role": "broker",
+  "quota_class": "zero_token",
+  "capability_tags": ["comlink", "mesh_placement", "peer_broker", "zero_token"],
+  "command_spec": {
+    "command": "bin/nectere-mesh-broker"
+  }
+}
