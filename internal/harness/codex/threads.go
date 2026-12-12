@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -220,11 +221,27 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		startReq["developerInstructions"] = devInst
 	}
 	if mcpURL := strings.TrimSpace(d.cfg.MCPURL); mcpURL != "" {
+		mcpSrv := map[string]any{
+			"url": mcpURL,
+		}
+		if tok := strings.TrimSpace(d.cfg.AuthToken); tok != "" {
+			hdrs := map[string]string{
+				"X-Sidecar-Token": tok,
+			}
+			if swarmID, memberName := parseSwarmMemberTags(params.Tags); swarmID != "" && memberName != "" {
+				signKey := tok
+				if hk, ok := d.cfg.Options["hmac_key"].(string); ok && strings.TrimSpace(hk) != "" {
+					signKey = strings.TrimSpace(hk)
+				}
+				hdrs["X-Nectere-Swarm-ID"] = swarmID
+				hdrs["X-Nectere-Member"] = memberName
+				hdrs["X-Nectere-Member-Sig"] = activeconv.SignCaller(signKey, swarmID+":"+memberName, 0, "mcp_member_header")
+			}
+			mcpSrv["http_headers"] = hdrs
+		}
 		startReq["config"] = map[string]any{
 			"mcp_servers": map[string]any{
-				"nectere": map[string]any{
-					"url": mcpURL,
-				},
+				"nectere": mcpSrv,
 			},
 		}
 	}
@@ -1627,6 +1644,22 @@ func int64Val(m map[string]any, keys ...string) int64 {
 		}
 	}
 	return 0
+}
+
+func parseSwarmMemberTags(tags []string) (swarmID, memberName string) {
+	for _, raw := range tags {
+		t := strings.TrimSpace(raw)
+		if id, ok := strings.CutPrefix(t, "nexum-swarm:"); ok {
+			if id = strings.TrimSpace(id); id != "" {
+				swarmID = id
+			}
+		} else if mem, ok := strings.CutPrefix(t, "member:"); ok {
+			if mem = strings.TrimSpace(mem); mem != "" {
+				memberName = mem
+			}
+		}
+	}
+	return swarmID, memberName
 }
 
 func jMap(v any) map[string]any { m, _ := v.(map[string]any); return m }

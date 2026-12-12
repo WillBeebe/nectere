@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 const (
@@ -245,7 +247,7 @@ func applyMCPCORSHeaders(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Vary", "Origin")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, Mcp-Session-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, X-Nectere-Swarm-ID, X-Nectere-Member, X-Nectere-Member-Sig, Mcp-Session-Id, MCP-Protocol-Version")
 	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 }
 
@@ -327,15 +329,102 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 		got = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 	if s.isTokenValid(got) {
+		hSwarm := strings.TrimSpace(r.Header.Get("X-Nectere-Swarm-ID"))
+		hMember := strings.TrimSpace(r.Header.Get("X-Nectere-Member"))
+		hSig := strings.TrimSpace(r.Header.Get("X-Nectere-Member-Sig"))
+		if hSwarm != "" || hMember != "" || hSig != "" {
+			if hSwarm == "" || hMember == "" || hSig == "" || !s.verifyMCPMemberHeaderSig(hSwarm, hMember, hSig) {
+				log.Printf("[nectere/error] mcp_member_header_rejected swarm=%q member=%q", hSwarm, hMember)
+				return r, http.StatusUnauthorized, "unauthorized"
+			}
+			ctx := context.WithValue(r.Context(), mcpMemberCtxKey{}, verifiedMCPMember{
+				SwarmID:    hSwarm,
+				MemberName: hMember,
+			})
+			return r.WithContext(ctx), 0, ""
+		}
 		return r, 0, ""
 	}
 	log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
 	return r, http.StatusUnauthorized, "unauthorized"
 }
 
+type mcpMemberCtxKey struct{}
+
+type verifiedMCPMember struct {
+	SwarmID    string
+	MemberName string
+}
+
+func mcpMemberFromRequest(r *http.Request) (verifiedMCPMember, bool) {
+	if r == nil {
+		return verifiedMCPMember{}, false
+	}
+	v, ok := r.Context().Value(mcpMemberCtxKey{}).(verifiedMCPMember)
+	return v, ok
+}
+
+func (s *Server) verifyMCPMemberHeaderSig(swarmID, memberName, sig string) bool {
+	if s == nil || swarmID == "" || memberName == "" || sig == "" {
+		return false
+	}
+	checkKey := func(key string) bool {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return false
+		}
+		want := activeconv.SignCaller(key, swarmID+":"+memberName, 0, "mcp_member_header")
+		return want != "" && subtle.ConstantTimeCompare([]byte(sig), []byte(want)) == 1
+	}
+	if checkKey(s.cfg.HMACKey) || checkKey(s.cfg.Token) {
+		return true
+	}
+	if s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() && time.Now().Before(s.cfg.PreviousTokenExpiresAt) {
+		return checkKey(s.cfg.PreviousToken)
+	}
+	return false
+}
+
+func (s *Server) bindMemberHeaderToMCPArgs(r *http.Request, toolName string, rawArgs map[string]any) (map[string]any, string) {
+	vm, ok := mcpMemberFromRequest(r)
+	if !ok {
+		return rawArgs, ""
+	}
+	if s == nil || s.cfg.Swarms == nil {
+		return nil, "member header binding failed: swarm manager unavailable"
+	}
+	snap, exists := s.cfg.Swarms.GetSwarm(vm.SwarmID)
+	if !exists || snap == nil {
+		return nil, fmt.Sprintf("member header binding failed: unknown swarm %q", vm.SwarmID)
+	}
+	mem := snap.Members[vm.MemberName]
+	if mem == nil || mem.State == swarm.MemberStateKilled || strings.TrimSpace(mem.ConversationID) == "" {
+		return nil, fmt.Sprintf("member header binding failed: unknown or inactive member %q", vm.MemberName)
+	}
+	args := make(map[string]any, len(rawArgs)+4)
+	for k, v := range rawArgs {
+		args[k] = v
+	}
+	if existingConv, ok := args[activeconv.CallerConvField].(string); ok && strings.TrimSpace(existingConv) != "" && strings.TrimSpace(existingConv) != strings.TrimSpace(mem.ConversationID) {
+		return nil, "member header binding failed: caller identity mismatch"
+	}
+	signKey := cmp.Or(strings.TrimSpace(s.cfg.HMACKey), strings.TrimSpace(s.cfg.Token))
+	normTool := mcp.NormalizeToolName(toolName)
+	args[activeconv.CallerConvField] = mem.ConversationID
+	args[activeconv.CallerStepField] = 0
+	args[activeconv.CallerSigField] = activeconv.SignCaller(signKey, mem.ConversationID, 0, normTool)
+	if explicitSwarm, _ := args["swarm_id"].(string); strings.TrimSpace(explicitSwarm) == "" && normTool != "nex_workspace" && normTool != "nex_federation_peers" && normTool != "nex_swarm_init" {
+		args["swarm_id"] = vm.SwarmID
+	}
+	return args, ""
+}
+
 func mcpSessionOwnerKey(r *http.Request) string {
 	if ec, ok := execContextFromRequest(r); ok {
 		return fmt.Sprintf("exec:%s:%s:%s", ec.Claims.SwarmID, ec.Claims.MemberName, ec.Claims.PublicID)
+	}
+	if vm, ok := mcpMemberFromRequest(r); ok {
+		return fmt.Sprintf("member:%s:%s", vm.SwarmID, vm.MemberName)
 	}
 	return "sidecar"
 }
@@ -825,6 +914,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 			}, false
 		}
 		boundArgs, bindErr := bindExecTokenToMCPArgs(r, params.Arguments)
+		if bindErr == "" {
+			boundArgs, bindErr = s.bindMemberHeaderToMCPArgs(r, params.Name, boundArgs)
+		}
 		if bindErr != "" {
 			return mcpRPCResponse{
 				JSONRPC: "2.0",

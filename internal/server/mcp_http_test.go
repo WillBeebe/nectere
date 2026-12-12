@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -443,5 +444,99 @@ func TestMCPHTTP_ExecAuthBearerIdentityScopingAndConcurrency(t *testing.T) {
 	h.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("recorder POST /mcp without Origin got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCPHTTP_SignedMemberHeadersAuthenticateAndBindCaller(t *testing.T) {
+	h := newMCPTestServer(t, true, func(c *Config) {
+		c.MCP = &mcp.Executor{Token: c.Token}
+	})
+	ts := httptest.NewServer(h.Handler)
+	defer ts.Close()
+	mcpURL := ts.URL + "/mcp"
+
+	snap, err := h.Swarms.InitSwarm(context.Background(), swarm.InitSwarmRequest{
+		CoordinatorConvID: "conv-coord-hdr",
+		Title:             "Codex Member Header Auth",
+		GoalPurpose:       "Verify signed X-Nectere-Member headers on /mcp",
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	if _, err := h.Swarms.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: "conv-coord-hdr",
+		Name:         "codex-w1",
+		Role:         swarm.RoleWorker,
+		Brief:        "Execute via Streamable HTTP MCP",
+		StartParked:  true,
+	}); err != nil {
+		t.Fatalf("SpawnMember: %v", err)
+	}
+
+	signKey := h.Token
+	validSig := activeconv.SignCaller(signKey, snap.SwarmID+":codex-w1", 0, "mcp_member_header")
+	goodHdrs := map[string]string{
+		"X-Sidecar-Token":      h.Token,
+		"X-Nectere-Swarm-ID":   snap.SwarmID,
+		"X-Nectere-Member":     "codex-w1",
+		"X-Nectere-Member-Sig": validSig,
+	}
+
+	// Forged member signature must fail closed with 401.
+	badHdrs := map[string]string{
+		"X-Sidecar-Token":      h.Token,
+		"X-Nectere-Swarm-ID":   snap.SwarmID,
+		"X-Nectere-Member":     "codex-w1",
+		"X-Nectere-Member-Sig": "deadbeef",
+	}
+	badResp, _ := doMCPReq(t, mcpURL, http.MethodPost, badHdrs, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("forged member sig got %d, want 401", badResp.StatusCode)
+	}
+
+	// Valid signed member headers bind codex-w1 identity on tools/call with zero hooks.
+	postResp, postBody := doMCPReq(t, mcpURL, http.MethodPost, goodHdrs, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "nex_board_post",
+			"arguments": map[string]any{"text": "hello from codex-w1 over /mcp"},
+		},
+	})
+	if postResp.StatusCode != http.StatusOK || strings.Contains(string(postBody), `"isError":true`) || strings.Contains(string(postBody), `"error":`) {
+		t.Fatalf("valid member header tools/call failed: status=%d body=%s", postResp.StatusCode, string(postBody))
+	}
+	entries, _, err := h.Swarms.ReadBoard(snap.SwarmID, "", 0, "", "", "", 50)
+	if err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+	foundByMember := false
+	for _, e := range entries {
+		if e.Author == "codex-w1" && strings.Contains(e.Text, "hello from codex-w1 over /mcp") {
+			foundByMember = true
+			break
+		}
+	}
+	if !foundByMember {
+		t.Fatalf("expected board post authored by codex-w1, entries=%+v", entries)
+	}
+
+	// Spoofing a different _caller_conv_id must fail closed with 403.
+	spoofResp, _ := doMCPReq(t, mcpURL, http.MethodPost, goodHdrs, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "nex_board_post",
+			"arguments": map[string]any{
+				"text":                     "spoof",
+				activeconv.CallerConvField: "conv-coord-hdr",
+			},
+		},
+	})
+	if spoofResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("spoofed caller conv got %d, want 403", spoofResp.StatusCode)
 	}
 }

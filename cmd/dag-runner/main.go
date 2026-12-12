@@ -201,7 +201,11 @@ func main() {
 		PluginDataDir:  pluginDataDir,
 		AgentsDir:      agentsDir,
 		MCPURL:         mcpURL,
+		AuthToken:      token,
 		ApprovalPolicy: strings.TrimSpace(os.Getenv("NECTERE_CODEX_APPROVAL_POLICY")),
+		Options: map[string]any{
+			"hmac_key": hmacKey,
+		},
 		AgentPromptResolver: func(agentName string) string {
 			return resolveAgentPrompt(swarmMgrRef.Load(), pluginRoot, agentsDir, agentName)
 		},

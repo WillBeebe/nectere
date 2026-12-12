@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -743,6 +744,59 @@ func TestSubprocessTransport_HandshakeAndEnvSanitization(t *testing.T) {
 	}
 	if err := drvRaw.Close(); err != nil {
 		t.Fatalf("Close err = %v", err)
+	}
+}
+
+func TestDriver_StartCascadeIncludesMCPAuthAndSignedMemberHeaders(t *testing.T) {
+	mock := newMockAppServer(t)
+	var gotStartParams map[string]any
+	mock.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "initialize":
+			mock.respondResult(id, map[string]any{"capabilities": map[string]any{}})
+		case "thread/start":
+			gotStartParams = params
+			mock.respondResult(id, map[string]any{"thread": map[string]any{"id": "thr-auth-1"}})
+		default:
+			if len(id) > 0 {
+				mock.respondResult(id, map[string]any{})
+			}
+		}
+	}
+	drv, err := harness.Open(context.Background(), harness.Config{
+		Host:      harness.HostCodex,
+		MCPURL:    "http://127.0.0.1:43210/mcp",
+		AuthToken: "sidecar-tok-1",
+		Options:   map[string]any{"transport": mock, "hmac_key": "hmac-secret-1"},
+	})
+	if err != nil {
+		t.Fatalf("harness.Open: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	cid, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+		AgentName: "nexum-worker",
+		Tags:      []string{"nectere", "nexum-swarm:swm-auth-1", "member:worker-a"},
+	})
+	if err != nil || cid != "thr-auth-1" {
+		t.Fatalf("StartCascade = %q err=%v", cid, err)
+	}
+	cfg, _ := gotStartParams["config"].(map[string]any)
+	mcps, _ := cfg["mcp_servers"].(map[string]any)
+	nec, _ := mcps["nectere"].(map[string]any)
+	if nec["url"] != "http://127.0.0.1:43210/mcp" {
+		t.Fatalf("mcp_servers.nectere.url = %v", nec["url"])
+	}
+	hdrs, _ := nec["http_headers"].(map[string]any)
+	if hdrs["X-Sidecar-Token"] != "sidecar-tok-1" {
+		t.Fatalf("X-Sidecar-Token = %v", hdrs["X-Sidecar-Token"])
+	}
+	if hdrs["X-Nectere-Swarm-ID"] != "swm-auth-1" || hdrs["X-Nectere-Member"] != "worker-a" {
+		t.Fatalf("unexpected member headers: %v", hdrs)
+	}
+	wantSig := activeconv.SignCaller("hmac-secret-1", "swm-auth-1:worker-a", 0, "mcp_member_header")
+	if hdrs["X-Nectere-Member-Sig"] != wantSig {
+		t.Fatalf("X-Nectere-Member-Sig = %v want %s", hdrs["X-Nectere-Member-Sig"], wantSig)
 	}
 }
 
