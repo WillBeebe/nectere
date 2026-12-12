@@ -118,4 +118,4 @@ validate: dist
 smoke-package: validate
 	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
 	$(DIST_STAGE)/bin/dag-ctl --version
-	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitnessReview$$'
+	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackagedWitness(Review|PendingReviewResumesAfterRestart)$$'

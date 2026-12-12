@@ -3003,7 +3003,7 @@ func (m *Manager) ResolveAccord(req ResolveAccordRequest) (*AccordRecord, error)
 		return nil, err
 	}
 	ls.mu.RLock()
-	cp := cloneAccord(ls.aggregate.Accords().Record(gateID))
+	cp := ls.aggregate.Accords().Record(gateID)
 	ls.mu.RUnlock()
 	return cp, nil
 }

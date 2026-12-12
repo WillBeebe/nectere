@@ -985,7 +985,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		execInitEnv, hasExecEnv = m.ExecAuthEnvelope(swarmID, name)
 	}
 	coordinatorConvIDForExec := ls.aggregate.CoordinatorConvID()
-	cp := cloneMember(ls.aggregate.Member(name))
+	cp := ls.aggregate.Member(name)
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
 

@@ -8,24 +8,24 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
-// Aggregate owns migrated authoritative records and operation reservations.
-// The enclosing swarm lock serializes commands and projection reads during the
-// incremental transfer. It exposes detached values, never its mutable records.
+// Aggregate owns authoritative swarm records and operation reservations.
+// The enclosing swarm lock serializes commands and projection reads. Public
+// queries return detached values.
 type Aggregate struct {
-	accordOperations map[*AccordOperationLease]struct{}
+	accordOperations    map[*AccordOperationLease]struct{}
 	nextAccordOperation uint64
-	members     map[string]*model.MemberRecord
-	meta        *model.SwarmSnapshot
-	tasks       map[string]*model.TaskRecord
-	taskOrder   []string
-	accords     AccordRecords
-	attention   []model.AttentionEvent
-	operations  TaskOperations
-	enrollments EnrollmentReservations
+	members             map[string]*model.MemberRecord
+	meta                *model.SwarmSnapshot
+	tasks               map[string]*model.TaskRecord
+	taskOrder           []string
+	accords             AccordRecords
+	attention           []model.AttentionEvent
+	operations          TaskOperations
+	enrollments         EnrollmentReservations
 }
 
 // RestoreAttention imports a durable projection during initial load/hydration.
-// The caller removes the source slice from the live projection afterwards.
+// The aggregate detaches the input and owns all subsequent changes.
 func (a *Aggregate) RestoreAttention(events []model.AttentionEvent) {
 	a.attention = cloneAttention(events)
 }

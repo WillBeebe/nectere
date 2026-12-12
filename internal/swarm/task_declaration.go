@@ -423,7 +423,7 @@ func (m *Manager) tryRegisterTaskInPlanLocked(ls *liveSwarm, rec *TaskRecord) er
 }
 
 // resolvePinnedDepsLocked builds concrete TaskDependency pins for rec from finalized
-// upstream tasks in ls.state.Tasks. Returns (pinned, true, nil) when every PendingDep
+// upstream tasks owned by the aggregate. Returns (pinned, true, nil) when every PendingDep
 // is finalized with matching outcome and artifact slot (or satisfied via on_skip="continue"),
 // (nil, false, nil) while waiting on unfinalized upstreams, or an error if an accepted
 // upstream is missing its slot.

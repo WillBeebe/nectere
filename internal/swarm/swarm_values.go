@@ -93,20 +93,8 @@ func cloneMember(m *MemberRecord) *MemberRecord {
 	return model.CloneMember(m)
 }
 
-func clonePendingReclaimSpec(pr *PendingReclaimSpec) *PendingReclaimSpec {
-	return model.ClonePendingReclaimSpec(pr)
-}
-
 func cloneTask(t *TaskRecord) *TaskRecord {
 	return model.CloneTask(t)
-}
-
-func cloneAccordOptionSpec(o AccordOptionSpec) AccordOptionSpec {
-	return model.CloneAccordOptionSpec(o)
-}
-
-func cloneOptionTally(t nex.OptionTally) nex.OptionTally {
-	return model.CloneOptionTally(t)
 }
 
 func cloneAccordOutcome(o *nex.AccordOutcome) *nex.AccordOutcome {
@@ -123,10 +111,6 @@ func cloneDelegationGrant(g *DelegationGrant) *DelegationGrant {
 
 func cloneSwarmLineage(l *SwarmLineage) *SwarmLineage {
 	return model.CloneSwarmLineage(l)
-}
-
-func cloneRecursionPolicy(r *RecursionPolicy) *RecursionPolicy {
-	return model.CloneRecursionPolicy(r)
 }
 
 func cloneTreeBudget(b *TreeBudget) *TreeBudget {

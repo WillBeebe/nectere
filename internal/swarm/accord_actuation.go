@@ -1164,7 +1164,7 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 }
 
 // actuateTaskSpecLocked anchors an Accord-authorized TaskSpec verbatim into GoalStore
-// and materializes a live claimable TaskRecord in ls.state. Caller must hold ls.mu.
+// and materializes a claimable task in the lifecycle aggregate. Caller must hold ls.mu.
 func (ls *liveSwarm) actuateTaskSpecLocked(
 	rec *AccordRecord,
 	stores *NexumStores,

@@ -160,7 +160,7 @@ func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
 	if dirty.Empty() {
 		dirty = SwarmDirtySet{All: true}
 	}
-	if err := stStore.SaveDirty(ls.snapshotLocked(), dirty); err != nil {
+	if err := stStore.SaveDirty(ls.dirtySnapshotLocked(stStore, dirty), dirty); err != nil {
 		return err
 	}
 	ls.dirtySet.Reset()

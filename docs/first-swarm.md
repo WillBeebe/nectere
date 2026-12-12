@@ -23,7 +23,7 @@ Use the native plugin bundle and an Antigravity workspace with Nectere enabled. 
 | What you observe | What to do |
 | --- | --- |
 | The witness dissents | Read its assessment and check `nex_artifact_read` for the reported slot. Reject the task with `auto_reclaim: true` to assign the next generation. Report the corrected bytes on the new lease and inspect the new review before accepting. |
-| The task stays reported | Check the assigned witness and its enrollment in swarm status. The packaged gate witness expects exactly one SHA-256 criterion. Restore the executable or arrange an independent reviewer before settling. |
+| The task stays reported | Check the assigned witness and its enrollment in swarm status. The packaged gate witness expects exactly one SHA-256 criterion. For a journaled report, restore the executable and restart the sidecar on the same data directory. It resumes the pending witness review. Confirm one signed review for the original report before settling. |
 | A rework task waits on paths | Inspect workspace leases and the owning task. Finish or release the conflicting work, then inspect the rework lease and generation. |
 | The sidecar restarted | Open the same data directory. Check swarm status, board sequence, report hash and signed review before resubmitting any operation. Preserve the vault key with its data backup. A missing or corrupt existing key requires restoration from that backup. |
 | A remote effect has an unknown outcome | Query the destination using its original operation ID. Keep the allocation and receipt until reconciliation establishes the outcome. |

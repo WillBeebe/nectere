@@ -133,7 +133,7 @@ func (m *Manager) getLive(swarmID string) (*liveSwarm, error) {
 	return ls, nil
 }
 
-// lockHydrated acquires ls.mu.Lock() and re-hydrates in a loop if LRU eviction cleared ls.state.
+// lockHydrated acquires ls.mu.Lock() and re-hydrates in a loop if LRU eviction evicted its records.
 func (m *Manager) lockHydrated(ls *liveSwarm) error {
 	if ls == nil {
 		return errors.New("nil swarm")

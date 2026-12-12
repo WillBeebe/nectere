@@ -122,6 +122,7 @@ func CloneTask(t *TaskRecord) *TaskRecord {
 	}
 	if t.Result != nil {
 		resCp := *t.Result
+		resCp.Lease = *CloneNexTaskLease(&t.Result.Lease)
 		resCp.Artifacts = slices.Clone(t.Result.Artifacts)
 		cp.Result = &resCp
 	}
@@ -159,20 +160,11 @@ func CloneAccordOutcome(o *nex.AccordOutcome) *nex.AccordOutcome {
 	if o.WinningBinding != nil {
 		wb := *o.WinningBinding
 		if wb.ProtocolSpec != nil {
-			ps := *wb.ProtocolSpec
-			ps.Resources = slices.Clone(ps.Resources)
-			ps.RequiredWitnesses = slices.Clone(ps.RequiredWitnesses)
-			ps.Return.SuccessArtifacts = slices.Clone(ps.Return.SuccessArtifacts)
-			ps.Return.FailureArtifacts = slices.Clone(ps.Return.FailureArtifacts)
-			ps.Return.AllowedDisposition = slices.Clone(ps.Return.AllowedDisposition)
+			ps := CloneNexProtocolSpec(*wb.ProtocolSpec)
 			wb.ProtocolSpec = &ps
 		}
 		if wb.TaskSpec != nil {
-			ts := *wb.TaskSpec
-			ts.Outputs = slices.Clone(ts.Outputs)
-			ts.FailureOutputs = slices.Clone(ts.FailureOutputs)
-			ts.Dependencies = slices.Clone(ts.Dependencies)
-			ts.GateDependencies = slices.Clone(ts.GateDependencies)
+			ts := CloneNexTaskSpec(*wb.TaskSpec)
 			wb.TaskSpec = &ts
 		}
 		cp.WinningBinding = &wb
@@ -402,21 +394,7 @@ func CloneAttentionEvent(event AttentionEvent) AttentionEvent {
 
 // CloneSwarmLineagePtr preserves the detached-copy behavior of the public swarm view.
 func CloneSwarmLineagePtr(lin *SwarmLineage) *SwarmLineage {
-	if lin == nil {
-		return nil
-	}
-	cp := *lin
-	cp.AncestorWitnessIDs = slices.Clone(lin.AncestorWitnessIDs)
-	cp.ChildSwarmIDs = slices.Clone(lin.ChildSwarmIDs)
-	cp.PathEnvelope = slices.Clone(lin.PathEnvelope)
-	cp.GrantChain = slices.Clone(lin.GrantChain)
-	for i := range cp.GrantChain {
-		cp.GrantChain[i] = *CloneDelegationGrant(&lin.GrantChain[i])
-	}
-	if lin.DelegationGrant != nil {
-		cp.DelegationGrant = CloneDelegationGrant(lin.DelegationGrant)
-	}
-	return &cp
+	return CloneSwarmLineage(lin)
 }
 
 // CloneTreeBudgetPtr preserves the detached-copy behavior of the public swarm view.

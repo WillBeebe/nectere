@@ -19,6 +19,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type packagedDaemon struct{ rt mcp.RuntimeInfo }
@@ -321,4 +322,178 @@ func checkPackagedRollback(t *testing.T, root, dir, swarmID string) {
 	if !bytes.Equal(before, inspect()) {
 		t.Fatal("rollback probe changed operation records")
 	}
+}
+
+// The plugin copy is disposable: testing a missing executable must never alter
+// an installed plugin or the rollback binary supplied by an operator.
+func isolatedWitnessPlugin(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
+	for relative, command := range map[string]string{
+		"agents/zero-token-gate-witness/agent.json": "",
+		"sidecars/dag_runner/dag-runner":            "dag-runner",
+		"bin/nectere-gate-witness":                  "nectere-gate-witness",
+	} {
+		dest := filepath.Join(root, relative)
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if source == "" && command != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, "../../cmd/"+command)
+			output, err := cmd.CombinedOutput()
+			cancel()
+			if err != nil {
+				t.Fatalf("build %s: %v %s", command, err, output)
+			}
+			continue
+		}
+		from := filepath.Join(source, relative)
+		if source == "" {
+			from = filepath.Join("../..", relative)
+		}
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0644)
+		if command != "" {
+			mode = 0755
+		}
+		if err := os.WriteFile(dest, data, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestPackagedWitnessPendingReviewResumesAfterRestart(t *testing.T) {
+	root, dir := isolatedWitnessPlugin(t), t.TempDir()
+	t.Setenv("NECTERE_OPERATION_JOURNAL", "1")
+	if os.Getenv("NECTERE_ROLLBACK_GUARD_BINARY") == "" && os.Getenv("NECTERE_ROLLBACK_GUARD_SHA256") == "" {
+		// Local integration runs use an actual compatible native binary. The
+		// release smoke can supply its separately pinned reader-only artifact.
+		guard := filepath.Join(root, "sidecars", "dag_runner", "dag-runner")
+		t.Setenv("NECTERE_ROLLBACK_GUARD_BINARY", guard)
+		t.Setenv("NECTERE_ROLLBACK_GUARD_SHA256", fmt.Sprintf("%x", sha256.Sum256(mustReadExt(t, guard))))
+	}
+	h, stop := startPackagedDaemon(t, root, dir)
+	const coord, content = "pending-review-coordinator", "verified release\n"
+	var created swarm.SwarmSnapshot
+	raw := h.call(t, coord, "nex_swarm_init", map[string]any{
+		"title": "Pending executable review", "goal_purpose": "Resume an undelivered signed review", "auto_dispatch": false, "auto_settle": false,
+	})
+	if err := json.Unmarshal(raw, &created); err != nil || created.SwarmID == "" {
+		t.Fatal("missing swarm identity", err)
+	}
+	sid := created.SwarmID
+	call := func(actor, tool string, args map[string]any) {
+		t.Helper()
+		args["swarm_id"] = sid
+		h.call(t, actor, tool, args)
+	}
+	snapshot := func() *swarm.SwarmSnapshot {
+		t.Helper()
+		var result struct {
+			Swarm *swarm.SwarmSnapshot `json:"swarm"`
+		}
+		h.request(t, http.MethodGet, "/api/swarms/"+sid, nil, &result)
+		if result.Swarm == nil {
+			t.Fatal("swarm missing")
+		}
+		return result.Swarm
+	}
+	call(coord, "nex_worker_spawn", map[string]any{"members": []map[string]any{
+		{"name": "worker", "role": "worker", "brief": "Prepare release", "start_parked": true},
+		{"name": "witness", "role": "verifier", "agent": "zero-token-gate-witness", "brief": "Verify release", "start_parked": true},
+	}})
+	worker := snapshot().Members["worker"]
+	call(coord, "nex_task_create", map[string]any{"name": "release", "purpose": "Verify release digest", "read_only": true,
+		"acceptance_criteria": fmt.Sprintf(`{"artifact_sha256":"%x"}`, sha256.Sum256([]byte(content))), "witnesses": []string{"witness"}})
+	call(coord, "nex_task_claim", map[string]any{"task_name": "release", "assignee": "worker"})
+	// Stop the enrolled witness process before removing its disposable binary.
+	// The next daemon can commit the report, but cannot deliver its review turn.
+	stop()
+	witness := filepath.Join(root, "bin", "nectere-gate-witness")
+	if err := os.Rename(witness, witness+".disabled"); err != nil {
+		t.Fatal(err)
+	}
+	h, stop = startPackagedDaemon(t, root, dir)
+	call(worker.ConversationID, "nex_work_report", map[string]any{"task_name": "release", "content": content, "summary": "Release ready"})
+	pending := snapshot().Tasks["release"]
+	if pending.Status != swarm.TaskStatusReported || pending.ReportHash == "" || len(pending.Reviews) != 0 {
+		t.Fatalf("missing executable did not leave a committed pending review: %+v", pending)
+	}
+	stop()
+	if err := os.Rename(witness+".disabled", witness); err != nil {
+		t.Fatal(err)
+	}
+	h, stop = startPackagedDaemon(t, root, dir)
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	var resumed *swarm.SwarmSnapshot
+waitReview:
+	for {
+		resumed = snapshot()
+		if len(resumed.Tasks["release"].Reviews) > 0 {
+			break waitReview
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("restored witness did not resume pending review: %+v", resumed.Tasks["release"])
+		case <-ticker.C:
+		}
+	}
+	assertReview := func(s *swarm.SwarmSnapshot) string {
+		t.Helper()
+		task := s.Tasks["release"]
+		if task.Generation != pending.Generation || task.ReportHash != pending.ReportHash || len(task.Reviews) != 1 ||
+			task.Reviews[0].Witness != "witness" || task.Reviews[0].Dissent || task.Reviews[0].ReceiptHash == "" || s.Members["witness"].ReviewsCompleted != 1 {
+			t.Fatalf("review was lost, repeated or bound to another report: task=%+v witness=%+v", task, s.Members["witness"])
+		}
+		return task.Reviews[0].ReceiptHash
+	}
+	receipt := assertReview(resumed)
+	stop()
+	h, stop = startPackagedDaemon(t, root, dir)
+	if got := assertReview(snapshot()); got != receipt {
+		t.Fatal("signed receipt changed on a second recovery")
+	}
+	call(coord, "nex_task_resolve", map[string]any{"task_name": "release", "outcome": "accept", "reason": "Restored witness verified release"})
+	final := snapshot().Tasks["release"]
+	var proof swarm.SwarmProofReport
+	h.request(t, http.MethodPost, "/api/swarms/"+sid+"/verify", map[string]bool{"raw": true}, &proof)
+	if !proof.AllVerified || final.Result == nil {
+		t.Fatalf("recovered completion did not verify: %+v", proof)
+	}
+	verified := false
+	for _, item := range proof.Items {
+		if item.Kind != "task_handoff" || item.Name != "release" {
+			continue
+		}
+		var handoff nex.TaskHandoff
+		if err := json.Unmarshal([]byte(item.ExportJSON), &handoff); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := nex.VerifyTaskHandoff(handoff, final.TaskID, nex.Hash(*final.Result)); err != nil {
+			t.Fatalf("independent recovered proof verification: %v", err)
+		}
+		reviews := 0
+		for _, event := range handoff.Protocol.Events {
+			if event.Command.Action == "review" {
+				reviews++
+			}
+		}
+		if reviews != 1 {
+			t.Fatalf("expected one signed review after repeated restart, got %d", reviews)
+		}
+		verified = true
+	}
+	if !verified {
+		t.Fatal("missing recovered task handoff")
+	}
+	stop()
 }

@@ -1,0 +1,88 @@
+package model
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/WillBeebe/nexum/v3/nex"
+)
+
+func assertCloneIsolated[T any](t *testing.T, original *T, clone func(*T) *T, mutate func(*T)) {
+	t.Helper()
+	before := nex.Hash(original)
+	copy := clone(original)
+	if !reflect.DeepEqual(original, copy) || nex.Hash(copy) != before {
+		t.Fatal("clone changed the value or signed representation")
+	}
+	mutate(copy)
+	if nex.Hash(copy) == before {
+		t.Fatal("test did not mutate the returned clone")
+	}
+	if nex.Hash(original) != before {
+		t.Fatal("mutating a detached copy changed its source")
+	}
+}
+
+func TestCloneTaskResultDetachesLeaseAncestry(t *testing.T) {
+	original := &TaskRecord{Result: &nex.TaskResult{Lease: nex.TaskLease{
+		ParentLease: &nex.ParentLeaseRef{AncestorWorkers: []string{"worker"}, AncestorWitnesses: []string{"witness"}},
+		Envelope:    &nex.AttenuatedEnvelope{PathPrefixes: []string{"src"}, ParentPathPrefixes: []string{"repo"}},
+	}}}
+	assertCloneIsolated(t, original, CloneTask, func(copy *TaskRecord) {
+		copy.Result.Lease.ParentLease.AncestorWorkers[0] = "changed"
+		copy.Result.Lease.ParentLease.AncestorWitnesses[0] = "changed"
+		copy.Result.Lease.Envelope.PathPrefixes[0] = "changed"
+		copy.Result.Lease.Envelope.ParentPathPrefixes[0] = "changed"
+	})
+}
+
+func TestCloneAccordOutcomeDetachesBindingAuthorityAndPolicy(t *testing.T) {
+	t.Run("protocol", func(t *testing.T) {
+		original := &nex.AccordOutcome{WinningBinding: &nex.OptionBinding{
+			Kind: nex.BindingProtocolSpec,
+			ProtocolSpec: &nex.ProtocolSpec{
+				Participants: []nex.Public{{Signing: []byte{1}, Encryption: []byte{2}}},
+				Roles:        []nex.RoleGrant{{Permissions: []nex.ProtocolPermission{"read"}}},
+			},
+		}}
+		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *nex.AccordOutcome) {
+			copy.WinningBinding.ProtocolSpec.Participants[0].Signing[0] = 3
+			copy.WinningBinding.ProtocolSpec.Participants[0].Encryption[0] = 4
+			copy.WinningBinding.ProtocolSpec.Roles[0].Permissions[0] = "write"
+		})
+	})
+	t.Run("task", func(t *testing.T) {
+		original := &nex.AccordOutcome{WinningBinding: &nex.OptionBinding{
+			Kind: nex.BindingTaskSpec,
+			TaskSpec: &nex.TaskSpec{
+				Authority:           nex.Public{Signing: []byte{1}, Encryption: []byte{2}},
+				PlannedDependencies: []nex.PlannedDependency{{TaskID: "upstream"}},
+			},
+		}}
+		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *nex.AccordOutcome) {
+			copy.WinningBinding.TaskSpec.Authority.Signing[0] = 3
+			copy.WinningBinding.TaskSpec.Authority.Encryption[0] = 4
+			copy.WinningBinding.TaskSpec.PlannedDependencies[0].TaskID = "changed"
+		})
+	})
+}
+
+func TestCloneSwarmLineagePtrDetachesInheritedAuthority(t *testing.T) {
+	original := &SwarmLineage{
+		AncestorTasks:    []TaskRef{{SwarmID: "parent", TaskName: "task"}},
+		LineageConvIDs:   []string{"parent-conversation"},
+		ParentLease:      &nex.ParentLeaseRef{AncestorWorkers: []string{"worker"}, AncestorWitnesses: []string{"witness"}},
+		SubLeaseEnvelope: &nex.AttenuatedEnvelope{PathPrefixes: []string{"src"}, ParentPathPrefixes: []string{"repo"}},
+	}
+	assertCloneIsolated(t, original, CloneSwarmLineagePtr, func(copy *SwarmLineage) {
+		copy.AncestorTasks[0].TaskName = "changed"
+		copy.LineageConvIDs[0] = "changed"
+		copy.ParentLease.AncestorWorkers[0] = "changed"
+		copy.ParentLease.AncestorWitnesses[0] = "changed"
+		copy.SubLeaseEnvelope.PathPrefixes[0] = "changed"
+		copy.SubLeaseEnvelope.ParentPathPrefixes[0] = "changed"
+	})
+	if CloneSwarmLineagePtr(nil) != nil {
+		t.Fatal("nil lineage must remain nil")
+	}
+}

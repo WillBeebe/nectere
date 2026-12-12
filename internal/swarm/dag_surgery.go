@@ -610,9 +610,9 @@ func (ls *liveSwarm) beginSurgeryTxLocked() *surgeryTx {
 	return tx
 }
 
-// rollbackLocked restores ls.state to the pre-surgery snapshot. Any tasks in
+// rollbackLocked restores the aggregate to the pre-surgery snapshot. Any tasks in
 // keepCommitted (those already anchored into GoalStore by an earlier PlanRevision
-// chunk) preserve their committed TaskSpec metadata so ls.state stays aligned with GoalStore.
+// chunk) preserve their committed TaskSpec metadata so the aggregate stays aligned with GoalStore.
 func (tx *surgeryTx) rollbackLocked(keepCommitted []*TaskRecord) {
 	if tx == nil || tx.ls == nil || !tx.ls.aggregate.Hydrated() {
 		return
@@ -968,7 +968,7 @@ func (m *Manager) applySurgeryPlanRevisionsLocked(ls *liveSwarm, candidates []*T
 		if aErr != nil {
 			return applied, fmt.Errorf("nexum GoalStore.Apply(%s): %w", reqID, aErr)
 		}
-		// GoalStore accepted rev -> immediately keep ls.state PlanHead, Height & chunk TaskIDs in lockstep!
+		// Record the committed revision and task IDs before attempting the next chunk.
 		ls.aggregate.AdvanceCommitmentHeight(nextHeight)
 		ls.aggregate.InstallPlanHead(newHead)
 		now := time.Now().UTC()

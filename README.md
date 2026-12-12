@@ -1,6 +1,6 @@
-# Nectere v1.0.0 (`nectere`): Nexum v3.0.2 Swarm & Composable DAG Plugin for Antigravity
+# Nectere
 
-A self-contained, zero-CGo Go plugin for Antigravity combining **interactive Nexum-backed multi-agent Swarms (`/nectere`)** with **composable declarative YAML DAGs (`/dag`)**, embedding **[Nexum v3.0.2](https://github.com/WillBeebe/nexum)** *inside* the live multi-agent coordination loop as the authoritative coordination kernel.
+Nectere is an Antigravity plugin for running multi-agent swarms and declarative DAGs. A coordinator assigns work, a worker reports an artifact, and an independent witness signs a review. The sidecar embeds Nexum v3.1.0 to verify the resulting handoff.
 
 ## Your first swarm
 
@@ -10,7 +10,7 @@ From a native source checkout, run the same packaged review with `make smoke-pac
 
 ## Core Architecture: The Two-Plane Board
 
-1. **Commitment Plane (Embedded Nexum v3.0.2):**
+1. **Commitment Plane (Embedded Nexum v3.1.0):**
    - Persistent per-member Ed25519 identities stored inside an AES-256-GCM encrypted swarm vault (`vault.enc`).
    - Dynamic `GoalPlan` + optional **`ShardedGoalStore`** (`goal_store_mode: "sharded"` / `NECTERE_GOAL_STORE=sharded`) + `CoordinationStore` + generation-fenced `ProtocolV2` / **`ProtocolSpecV3`** `TaskLease` claims + SQLite WAL / optional PostgreSQL persistence (`NECTERE_POSTGRES_DSN`).
    - Content-addressed SHA-256 `ArtifactStore` work reports (`nex_work_report` / `nex_artifact_read`) plus signed hash-chained **`StreamingWorkReport`** checkpoints (`WorkCheckpoint` + `SealSigned`).

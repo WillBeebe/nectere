@@ -1,8 +1,6 @@
 package views
 
 import (
-	"strings"
-
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
@@ -29,10 +27,3 @@ type EffectiveTaskStats = model.EffectiveTaskStats
 type OrphanTaskHint = model.OrphanTaskHint
 type SwarmSnapshot = model.SwarmSnapshot
 type SwarmSummary = model.SwarmSummary
-
-func nonEmpty(s, fallback string) string {
-	if strings.TrimSpace(s) != "" {
-		return s
-	}
-	return fallback
-}

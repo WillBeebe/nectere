@@ -188,15 +188,9 @@ func (a *Aggregate) Budget() *model.TreeBudget { return model.CloneTreeBudget(a.
 
 func (a *Aggregate) PruneReason() string { return a.meta.PruneReason }
 
-func (a *Aggregate) PruneDisposition() string { return a.meta.PruneDisposition }
-
-func (a *Aggregate) PrunedAt() *time.Time { return a.Metadata().PrunedAt }
-
 func (a *Aggregate) WorkspaceURIs() []string { return slices.Clone(a.meta.WorkspaceURIs) }
 
 func (a *Aggregate) CoordinatorConvID() string { return a.meta.CoordinatorConvID }
-
-func (a *Aggregate) SupervisorConvID() string { return a.meta.SupervisorConvID }
 
 func (a *Aggregate) NexumGoalID() string { return a.meta.NexumGoalID }
 
@@ -218,10 +212,6 @@ func (a *Aggregate) ConsensusMode() string { return a.meta.ConsensusMode }
 
 func (a *Aggregate) ProtocolVersion() int { return a.meta.ProtocolVersion }
 
-func (a *Aggregate) ThresholdT() int { return a.meta.ThresholdT }
-
-func (a *Aggregate) ThresholdN() int { return a.meta.ThresholdN }
-
 func (a *Aggregate) EpochHeight() uint64 { return a.meta.EpochHeight }
 
 func (a *Aggregate) EpochHead() string { return a.meta.EpochHead }
@@ -231,7 +221,5 @@ func (a *Aggregate) StateRoot() string { return a.meta.StateRoot }
 func (a *Aggregate) Archived() bool { return a.meta.Archived }
 
 func (a *Aggregate) Paused() bool { return a.meta.Paused }
-
-func (a *Aggregate) CreatedAt() time.Time { return a.meta.CreatedAt }
 
 func (a *Aggregate) UpdatedAt() time.Time { return a.meta.UpdatedAt }
