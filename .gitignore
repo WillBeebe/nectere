@@ -12,6 +12,7 @@ bin/nectere-actuator
 bin/nectere-mesh-broker
 bin/nectere-event-sentinel
 dist/
+site/dist/
 
 # OS & editor junk
 .DS_Store
