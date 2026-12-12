@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
@@ -146,14 +147,15 @@ type WakeRouter struct {
 	closed         bool
 	wg             sync.WaitGroup
 
-	sem         chan struct{}
-	trajMu      sync.Mutex
-	trajCache   map[string]lsclient.TrajectorySummary
-	trajAt      time.Time
-	trajFlight  lsclient.FlightGroup[map[string]lsclient.TrajectorySummary]
-	metrics     atomic.Pointer[telemetry.WakeMetrics]
-	stepProbeMu sync.Mutex
-	stepProbes  map[string]wakeStepProbe
+	sem            chan struct{}
+	trajMu         sync.Mutex
+	trajCache      map[string]lsclient.TrajectorySummary
+	trajAt         time.Time
+	trajFlight     lsclient.FlightGroup[map[string]lsclient.TrajectorySummary]
+	metrics        atomic.Pointer[telemetry.WakeMetrics]
+	lastErrLogNano atomic.Int64
+	stepProbeMu    sync.Mutex
+	stepProbes     map[string]wakeStepProbe
 }
 
 func NewWakeRouter(ls host.WakeHost, debounce time.Duration, onWake func(swarmID, memberName string, seq uint64, reason string), concurrency int, clock Clock) *WakeRouter {
@@ -366,6 +368,8 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	}
 }
 
+const maxWakeTargetReasons = 16
+
 // Stop cancels all pending wake timers and waits for any in-flight wake flushes to exit.
 func (w *WakeRouter) Stop() {
 	if w == nil {
@@ -383,10 +387,14 @@ func (w *WakeRouter) Stop() {
 		delete(w.pending, k)
 	}
 	w.mu.Unlock()
+	w.wg.Wait()
 	w.stepProbeMu.Lock()
 	clear(w.stepProbes)
 	w.stepProbeMu.Unlock()
-	w.wg.Wait()
+	w.trajMu.Lock()
+	w.trajCache = nil
+	w.trajAt = time.Time{}
+	w.trajMu.Unlock()
 }
 
 // Schedule preserves backward compatibility with existing callers (including accords.go).
@@ -659,10 +667,10 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 	if req.Debounce == 0 {
 		delay = w.clampCoalesceDelayLocked(t, delay, now)
 	}
-	if req.Reason != "" && !slices.Contains(t.reasons, req.Reason) {
+	if req.Reason != "" && len(t.reasons) < maxWakeTargetReasons && !slices.Contains(t.reasons, req.Reason) {
 		t.reasons = append(t.reasons, req.Reason)
 	}
-	if req.ActionPrompt != "" && !slices.Contains(t.actionPrompts, req.ActionPrompt) {
+	if req.ActionPrompt != "" && len(t.actionPrompts) < maxWakeTargetReasons && !slices.Contains(t.actionPrompts, req.ActionPrompt) {
 		t.actionPrompts = append(t.actionPrompts, req.ActionPrompt)
 	}
 	if timer, exists := w.timers[key]; exists {
@@ -887,11 +895,17 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		existing.urgent = existing.urgent || target.urgent
 		existing.urgentPeer = existing.urgentPeer || target.urgentPeer
 		for _, r := range target.reasons {
+			if len(existing.reasons) >= maxWakeTargetReasons {
+				break
+			}
 			if r != "" && !slices.Contains(existing.reasons, r) {
 				existing.reasons = append(existing.reasons, r)
 			}
 		}
 		for _, ap := range target.actionPrompts {
+			if len(existing.actionPrompts) >= maxWakeTargetReasons {
+				break
+			}
 			if ap != "" && !slices.Contains(existing.actionPrompts, ap) {
 				existing.actionPrompts = append(existing.actionPrompts, ap)
 			}
@@ -1080,6 +1094,11 @@ func (w *WakeRouter) flush(key string) {
 		} else {
 			m.ObserveDeferral(wakeReasonSendError)
 			m.ObserveDispatch(wakeOutcomeSendError)
+			nowNano := w.clock.Now().UnixNano()
+			prev := w.lastErrLogNano.Load()
+			if nowNano-prev >= int64(15*time.Second) && w.lastErrLogNano.CompareAndSwap(prev, nowNano) {
+				log.Printf("[nectere/wake] send_error swarm=%s member=%s seq=%d err=%v", target.swarmID, target.memberName, target.latestSeq, err)
+			}
 		}
 		if observer != nil {
 			observer(target.observation(WakeDeferred, fmt.Sprintf("wake send error (%v): %s", err, reasonSummary)))

@@ -21,14 +21,15 @@ func (a *Aggregate) Restore(st *model.SwarmSnapshot) {
 // Snapshot returns detached records for persistence or public reads. Callers
 // serialize this read with commands using the live swarm lock.
 func (a *Aggregate) Snapshot() *model.SwarmSnapshot {
-	st := a.Metadata()
-	if st != nil {
-		st.Members = a.Members()
-		st.Tasks, st.TaskOrder = a.Tasks(), a.TaskOrder()
-		st.Accords, st.AccordOrder = a.Accords().Snapshot(), a.Accords().Order()
-		st.Attention = a.Attention()
+	if a.meta == nil {
+		return nil
 	}
-	return st
+	view := *a.meta
+	view.Members = a.members
+	view.Tasks, view.TaskOrder = a.tasks, a.taskOrder
+	view.Accords, view.AccordOrder = a.accords.byGate, a.accords.order
+	view.Attention = a.attention
+	return model.CloneSwarmSnapshot(&view)
 }
 
 // progressView is a borrowed read-only view local to the aggregate. Projection
@@ -40,9 +41,24 @@ func (a *Aggregate) progressView() model.SwarmSnapshot {
 	return st
 }
 
+func (a *Aggregate) PendingAttentionCount() int {
+	n := 0
+	for _, ev := range a.attention {
+		if ev.Pending {
+			n++
+		}
+	}
+	return n
+}
+
 func (a *Aggregate) Summary(depth int) model.SwarmSummary {
 	st := a.progressView()
 	return progress.BuildSwarmSummaryFromState(&st, depth)
+}
+
+func (a *Aggregate) SummaryWithStats(depth int, eff model.EffectiveTaskStats, pendingAtt int) model.SwarmSummary {
+	st := a.progressView()
+	return progress.BuildSwarmSummaryWithStats(&st, depth, eff, pendingAtt)
 }
 
 func (a *Aggregate) EffectiveTaskStats() model.EffectiveTaskStats {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
@@ -29,7 +30,16 @@ const (
 	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
 	defaultRemoteDialingGracePeriod     = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
 	defaultWatchdogPeriodicTick         = 10 * time.Second
+	maxRetainedMapClearLen              = 256
 )
+
+func clearOrShrinkMap[K comparable, V any](m map[K]V) map[K]V {
+	if len(m) > maxRetainedMapClearLen {
+		return make(map[K]V)
+	}
+	clear(m)
+	return m
+}
 
 func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
 	return fmt.Sprintf("%s:%s:%d:%s", swarmID, taskName, gen, assignee)
@@ -57,33 +67,34 @@ type Watchdog struct {
 	remoteActiveTimeout          time.Duration
 	periodicInterval             time.Duration
 
-	tickMu            sync.Mutex
-	closed            bool
-	mu                sync.Mutex
-	handledSteps      map[string]bool
-	lastStepCount     map[string]uint32 // key: swarmID + ":" + convID
-	witnessRewoken    map[string]time.Time
-	witnessEscalated  map[string]bool
-	activeRecovered   map[string]time.Time
-	activeEscalated   map[string]bool
-	peerDialingSince  map[string]time.Time
-	reconcileCooldown map[string]time.Time
-	lastPeriodicAt    time.Time
-	coordConvs        map[string]string // swarmID -> dag-coordinator conversation ID
-	creationLocks     map[string]*sync.Mutex
-	swarmLocks        map[string]*sync.Mutex // swarmID -> serializes supervisor turns per swarm
-	coordModel        string
-	coordModelLabel   string
-	coordMu           sync.Mutex
-	sem               chan struct{}
-	periodicInFlight  atomic.Bool
-	periodicHook      func(context.Context, time.Time)
-	wg                sync.WaitGroup
-	stopCtx           context.Context
-	stopCancel        context.CancelFunc
-	stopCh            chan struct{}
-	doneCh            chan struct{}
-	started           bool
+	tickMu             sync.Mutex
+	closed             bool
+	mu                 sync.Mutex
+	handledSteps       map[string]bool
+	lastStepCount      map[string]uint32 // key: swarmID + ":" + convID
+	witnessRewoken     map[string]time.Time
+	witnessEscalated   map[string]bool
+	activeRecovered    map[string]time.Time
+	activeEscalated    map[string]bool
+	peerDialingSince   map[string]time.Time
+	reconcileCooldown  map[string]time.Time
+	lastPeriodicAt     time.Time
+	coordConvs         map[string]string // swarmID -> dag-coordinator conversation ID
+	creationLocks      map[string]*sync.Mutex
+	swarmLocks         map[string]*sync.Mutex // swarmID -> serializes supervisor turns per swarm
+	coordModel         string
+	coordModelLabel    string
+	coordMu            sync.Mutex
+	sem                chan struct{}
+	periodicInFlight   atomic.Bool
+	lastTrajErrLogNano atomic.Int64
+	periodicHook       func(context.Context, time.Time)
+	wg                 sync.WaitGroup
+	stopCtx            context.Context
+	stopCancel         context.CancelFunc
+	stopCh             chan struct{}
+	doneCh             chan struct{}
+	started            bool
 }
 
 func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision, pollInterval time.Duration, resolveSupervisor func(context.Context) (lsclient.ResolvedModel, error), isLite func(string, string) bool, annealThreshold uint32) *Watchdog {
@@ -294,12 +305,12 @@ func (w *Watchdog) Tick() bool {
 			}
 		}
 		w.mu.Lock()
-		clear(w.handledSteps)
-		clear(w.lastStepCount)
-		clear(w.witnessRewoken)
-		clear(w.witnessEscalated)
-		clear(w.activeRecovered)
-		clear(w.activeEscalated)
+		w.handledSteps = clearOrShrinkMap(w.handledSteps)
+		w.lastStepCount = clearOrShrinkMap(w.lastStepCount)
+		w.witnessRewoken = clearOrShrinkMap(w.witnessRewoken)
+		w.witnessEscalated = clearOrShrinkMap(w.witnessEscalated)
+		w.activeRecovered = clearOrShrinkMap(w.activeRecovered)
+		w.activeEscalated = clearOrShrinkMap(w.activeEscalated)
 		for ckey, ts := range w.reconcileCooldown {
 			if now.Sub(ts) >= cooldown {
 				delete(w.reconcileCooldown, ckey)
@@ -334,12 +345,21 @@ func (w *Watchdog) Tick() bool {
 
 	summaries, err := w.ls.GetAllCascadeTrajectories(ctx)
 	if err != nil {
+		nowNano := now.UnixNano()
+		prev := w.lastTrajErrLogNano.Load()
+		if nowNano-prev >= int64(15*time.Second) && w.lastTrajErrLogNano.CompareAndSwap(prev, nowNano) {
+			log.Printf("[nectere/watchdog] poll_trajectories error=%v pending_wakes=%d", err, len(pendingWakes))
+		}
 		telemetry.Default().Emit(telemetry.Event{
 			Component:  "watchdog",
 			Action:     "poll_trajectories",
 			Outcome:    telemetry.ClassifyMCPError(err),
 			DurationMs: time.Since(tickStart).Milliseconds(),
 		})
+		// Bug #14 fix: do not starve parked members with PendingWakeSeq > LastReadSeq
+		// when GetAllCascadeTrajectories times out or overflows; reconcile with a
+		// conservative cooldown so wakes still deliver.
+		_, _ = w.reconcilePendingWakes(pendingWakes, nil, now, true)
 		// Even on transient LS error, enforce child TTLs & non-overlapping periodic maintenance.
 		w.enforceChildSwarmTTLs(ctx, now, snapshot.HasActiveChildren)
 		if runPeriodic {
@@ -480,37 +500,7 @@ func (w *Watchdog) Tick() bool {
 
 	// 2. Missed-wake / IDLE reconciliation: if a member has PendingWakeSeq > LastReadSeq
 	//    and LS reports IDLE, re-dispatch its wake cleanly.
-	cooldown := 2500 * time.Millisecond
-	if w.pollInterval*3 < cooldown {
-		cooldown = w.pollInterval * 3
-		if cooldown < 40*time.Millisecond {
-			cooldown = 40 * time.Millisecond
-		}
-	}
-	activeReconcileKeys := make(map[string]bool, len(pendingWakes))
-	for _, pw := range pendingWakes {
-		ckey := fmt.Sprintf("%s:%s:%d", pw.SwarmID, pw.MemberName, pw.PendingWakeSeq)
-		activeReconcileKeys[ckey] = true
-		sum, ok := summaries[pw.ConvID]
-		if !isTrajectoryIdleOrUnstarted(sum, ok) {
-			continue
-		}
-		w.mu.Lock()
-		last, seen := w.reconcileCooldown[ckey]
-		if seen && now.Sub(last) < cooldown {
-			w.mu.Unlock()
-			continue
-		}
-		w.reconcileCooldown[ckey] = now
-		w.mu.Unlock()
-
-		w.commands.Apply(w.stopCtx, WatchCommand{Kind: ReconcileWake, PendingWake: pw})
-		telemetry.Default().Emit(telemetry.Event{
-			Component: "watchdog",
-			Action:    "missed_wake_reconciled",
-			Outcome:   "ok",
-		})
-	}
+	activeReconcileKeys, cooldown := w.reconcilePendingWakes(pendingWakes, summaries, now, false)
 
 	// 3. Witness liveness fallback for reported tasks: if a required witness is
 	//    killed/unavailable or stays IDLE past stallTimeout, re-wake idle witness once
@@ -793,6 +783,51 @@ func (w *Watchdog) Tick() bool {
 		w.triggerPeriodicAsync(now)
 	}
 	return true
+}
+
+// reconcilePendingWakes re-dispatches wakes for members with PendingWakeSeq > LastReadSeq.
+// When degraded is true (GetAllCascadeTrajectories failed), it still reconciles with a
+// conservative cooldown instead of starving parked members indefinitely (Bug #14).
+func (w *Watchdog) reconcilePendingWakes(pendingWakes []PendingWakeMember, summaries map[string]lsclient.TrajectorySummary, now time.Time, degraded bool) (map[string]bool, time.Duration) {
+	cooldown := 2500 * time.Millisecond
+	if w.pollInterval*3 < cooldown {
+		cooldown = w.pollInterval * 3
+		if cooldown < 40*time.Millisecond {
+			cooldown = 40 * time.Millisecond
+		}
+	}
+	if degraded && w.pollInterval >= 100*time.Millisecond && cooldown < 10*time.Second {
+		cooldown = 10 * time.Second
+	}
+	activeReconcileKeys := make(map[string]bool, len(pendingWakes))
+	for _, pw := range pendingWakes {
+		ckey := fmt.Sprintf("%s:%s:%d", pw.SwarmID, pw.MemberName, pw.PendingWakeSeq)
+		activeReconcileKeys[ckey] = true
+		if !degraded {
+			sum, ok := summaries[pw.ConvID]
+			if !isTrajectoryIdleOrUnstarted(sum, ok) {
+				continue
+			}
+		}
+		w.mu.Lock()
+		last, seen := w.reconcileCooldown[ckey]
+		if seen && now.Sub(last) < cooldown {
+			w.mu.Unlock()
+			continue
+		}
+		w.reconcileCooldown[ckey] = now
+		w.mu.Unlock()
+
+		if w.commands != nil {
+			w.commands.Apply(w.stopCtx, WatchCommand{Kind: ReconcileWake, PendingWake: pw})
+		}
+		telemetry.Default().Emit(telemetry.Event{
+			Component: "watchdog",
+			Action:    "missed_wake_reconciled",
+			Outcome:   "ok",
+		})
+	}
+	return activeReconcileKeys, cooldown
 }
 
 func isTrajectoryIdleOrUnstarted(sum lsclient.TrajectorySummary, hasSum bool) bool {

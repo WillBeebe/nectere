@@ -20,8 +20,8 @@ import (
 const (
 	// DefaultProofCacheMaxEntries caps VerifiedProofCache cardinality so memory stays bounded.
 	DefaultProofCacheMaxEntries = 4096
-	// DefaultProofCacheMaxBytes caps VerifiedProofCache approximate payload memory at 64 MiB.
-	DefaultProofCacheMaxBytes int64 = 64 << 20
+	// DefaultProofCacheMaxBytes caps VerifiedProofCache approximate payload memory at 4 MiB.
+	DefaultProofCacheMaxBytes int64 = 4 << 20
 
 	proofCacheKeyDomain = "nectere/proof-cache/v1"
 )
@@ -70,7 +70,7 @@ func NewVerifiedProofCache(maxEntries int, maxBytes int64) *VerifiedProofCache {
 		maxEntries: maxEntries,
 		maxBytes:   maxBytes,
 		ll:         list.New(),
-		entries:    make(map[string]*list.Element, min(maxEntries, 512)),
+		entries:    make(map[string]*list.Element, min(maxEntries, 64)),
 	}
 }
 
@@ -190,7 +190,11 @@ func (c *VerifiedProofCache) Reset() {
 	}
 	c.mu.Lock()
 	c.ll.Init()
-	clear(c.entries)
+	if len(c.entries) > 256 {
+		c.entries = make(map[string]*list.Element, min(c.maxEntries, 64))
+	} else {
+		clear(c.entries)
+	}
 	c.curBytes = 0
 	c.mu.Unlock()
 	c.hits.Store(0)

@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,30 @@ import (
 
 const keyVaultVersion = 1
 
-var vaultTmpSeq atomic.Uint64
+var (
+	vaultTmpSeq     atomic.Uint64
+	sharedVaultAEAD sync.Map // sha256(key) [32]byte -> cipher.AEAD
+)
+
+func sharedAEADForKey(key []byte) (cipher.AEAD, error) {
+	if len(key) != 32 {
+		return nil, errors.New("swarm keyvault requires 32-byte AES-256 key")
+	}
+	keyDigest := sha256.Sum256(key)
+	if v, ok := sharedVaultAEAD.Load(keyDigest); ok {
+		return v.(cipher.AEAD), nil
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := sharedVaultAEAD.LoadOrStore(keyDigest, gcm)
+	return actual.(cipher.AEAD), nil
+}
 
 type vaultClaimEntry struct {
 	Request   nex.ClaimRequest `json:"request"`
@@ -54,11 +78,7 @@ func (kv *KeyVault) ensureGCMLocked() (cipher.AEAD, error) {
 	if kv.gcm != nil {
 		return kv.gcm, nil
 	}
-	block, err := aes.NewCipher(kv.key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := sharedAEADForKey(kv.key)
 	if err != nil {
 		return nil, err
 	}
@@ -78,12 +98,7 @@ func OpenKeyVault(path, swarmID string, key []byte) (*KeyVault, error) {
 		aad:  []byte("nectere/swarm-vault/v1:" + swarmID),
 		key:  append([]byte(nil), key...),
 		payload: vaultPayload{
-			Version:          keyVaultVersion,
-			Identities:       make(map[string]nex.Identity),
-			TallyKeys:        make(map[string]nex.SealedTallyPrivateState),
-			DissentOpenings:  make(map[string]map[string]map[string][]byte),
-			Claims:           make(map[string]vaultClaimEntry),
-			SealedRationales: make(map[string]map[string]VaultSealedRationale),
+			Version: keyVaultVersion,
 		},
 	}
 	if _, err := kv.ensureGCMLocked(); err != nil {
@@ -122,21 +137,6 @@ func (kv *KeyVault) decryptLocked(raw []byte) error {
 	}
 	if p.Version != keyVaultVersion {
 		return fmt.Errorf("unsupported swarm keyvault version %d", p.Version)
-	}
-	if p.Identities == nil {
-		p.Identities = make(map[string]nex.Identity)
-	}
-	if p.TallyKeys == nil {
-		p.TallyKeys = make(map[string]nex.SealedTallyPrivateState)
-	}
-	if p.DissentOpenings == nil {
-		p.DissentOpenings = make(map[string]map[string]map[string][]byte)
-	}
-	if p.Claims == nil {
-		p.Claims = make(map[string]vaultClaimEntry)
-	}
-	if p.SealedRationales == nil {
-		p.SealedRationales = make(map[string]map[string]VaultSealedRationale)
 	}
 	kv.payload = p
 	return nil
@@ -194,6 +194,9 @@ func (kv *KeyVault) EnsureIdentity(memberName string) (nex.Identity, nex.Public,
 	if err != nil {
 		return nex.Identity{}, nex.Public{}, err
 	}
+	if kv.payload.Identities == nil {
+		kv.payload.Identities = make(map[string]nex.Identity)
+	}
 	kv.payload.Identities[memberName] = id
 	if err := kv.persistLocked(); err != nil {
 		delete(kv.payload.Identities, memberName)
@@ -232,6 +235,9 @@ func (kv *KeyVault) EnsureIdentities(memberNames []string) (map[string]nex.Publi
 				delete(kv.payload.Identities, k)
 			}
 			return nil, err
+		}
+		if kv.payload.Identities == nil {
+			kv.payload.Identities = make(map[string]nex.Identity, len(memberNames))
 		}
 		kv.payload.Identities[name] = id
 		added = append(added, name)
@@ -288,6 +294,9 @@ func (kv *KeyVault) PutIdentity(memberName string, id nex.Identity) (nex.Public,
 	}
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
+	if kv.payload.Identities == nil {
+		kv.payload.Identities = make(map[string]nex.Identity)
+	}
 	prev, hadPrev := kv.payload.Identities[memberName]
 	kv.payload.Identities[memberName] = CloneIdentity(id)
 	if err := kv.persistLocked(); err != nil {
@@ -455,6 +464,9 @@ func (kv *KeyVault) PutTallyKey(accordID string, key *nex.SealedTallyKey) error 
 	}
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
+	if kv.payload.TallyKeys == nil {
+		kv.payload.TallyKeys = make(map[string]nex.SealedTallyPrivateState)
+	}
 	kv.payload.TallyKeys[accordID] = state
 	return kv.persistLocked()
 }
@@ -475,6 +487,9 @@ func (kv *KeyVault) PutDissentOpenings(accordID, memberName string, openings map
 	}
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
+	if kv.payload.DissentOpenings == nil {
+		kv.payload.DissentOpenings = make(map[string]map[string]map[string][]byte)
+	}
 	if kv.payload.DissentOpenings[accordID] == nil {
 		kv.payload.DissentOpenings[accordID] = make(map[string]map[string][]byte)
 	}
@@ -517,6 +532,9 @@ func (kv *KeyVault) PutClaims(entries []VaultClaimInput) error {
 	}
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
+	if kv.payload.Claims == nil {
+		kv.payload.Claims = make(map[string]vaultClaimEntry, len(entries))
+	}
 	prev := make(map[string]*vaultClaimEntry, len(entries))
 	for _, e := range entries {
 		if old, existed := kv.payload.Claims[e.ProtocolID]; existed {
@@ -546,6 +564,9 @@ func (kv *KeyVault) PutClaims(entries []VaultClaimInput) error {
 func (kv *KeyVault) PutClaim(protocolID string, req nex.ClaimRequest, sig []byte) error {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
+	if kv.payload.Claims == nil {
+		kv.payload.Claims = make(map[string]vaultClaimEntry)
+	}
 	kv.payload.Claims[protocolID] = vaultClaimEntry{
 		Request:   req,
 		Signature: slices.Clone(sig),

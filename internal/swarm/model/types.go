@@ -122,67 +122,72 @@ type ActiveConvMeta struct {
 }
 
 type MemberRecord struct {
-	Name                string         `json:"name"`
-	Role                string         `json:"role"`
-	Agent               string         `json:"agent,omitempty"`
-	QuotaClass          string         `json:"quota_class,omitempty"`
-	Permissions         []string       `json:"permissions,omitempty"`
-	CapabilityTags      []string       `json:"capability_tags,omitempty"`
-	ConversationID      string         `json:"conversation_id"`
-	ForkSourceConvID    string         `json:"fork_source_conv_id,omitempty"`
-	ForkRootConvID      string         `json:"fork_root_conv_id,omitempty"`
-	PublicID            string         `json:"public_id"`
-	ModelRequested      string         `json:"model_requested,omitempty"`
-	ModelEnum           string         `json:"model_enum,omitempty"`
-	ModelLabel          string         `json:"model_label,omitempty"`
-	ModelFamily         string         `json:"model_family,omitempty"`
-	CostTier            string         `json:"cost_tier,omitempty"`
-	BucketID            string         `json:"bucket_id,omitempty"`
-	OriginalModel       string         `json:"original_model,omitempty"`
-	FallbackFrom3P      bool           `json:"fallback_from_3p,omitempty"`
-	LastModelSwitchAt   time.Time      `json:"last_model_switch_at,omitempty"`
-	HorizontalSwitches  int            `json:"horizontal_switches,omitempty"`
-	EscalationRung      int            `json:"escalation_rung,omitempty"`
-	AllowSpillover      bool           `json:"allow_spillover,omitempty"`
-	AnnealingMode       string         `json:"annealing_mode,omitempty"`
-	InitialModel        string         `json:"initial_model,omitempty"`
-	AnnealStep          int            `json:"anneal_step,omitempty"`
-	AnnealedFrom        string         `json:"annealed_from,omitempty"`
-	AnnealBlockedGen    uint64         `json:"anneal_blocked_gen,omitempty"`
-	TasksCompleted      int            `json:"tasks_completed,omitempty"`
-	ContractPosted      bool           `json:"contract_posted,omitempty"`
-	StepAnnealEligible  bool           `json:"step_anneal_eligible,omitempty"`
-	ExplicitModelPin    bool           `json:"explicit_model_pin,omitempty"`
-	Transport           string         `json:"transport,omitempty"`
-	ComlinkPeer         string         `json:"comlink_peer,omitempty"`
-	ComlinkCallID       string         `json:"comlink_call_id,omitempty"`
-	ExecTokenID         string         `json:"exec_token_id,omitempty"`
-	ExecTokenExpiresAt  *time.Time     `json:"exec_token_expires_at,omitempty"`
-	ExecTokenGeneration uint64         `json:"exec_token_generation,omitempty"`
-	PermissionPolicy    string         `json:"permission_policy,omitempty"`
-	WorkspaceMode       string         `json:"workspace_mode"`
-	Worktree            *worktree.Info `json:"worktree,omitempty"`
-	State               string         `json:"state"`
-	WakeMode            string         `json:"wake_mode"`
-	WaitingExplicit     bool           `json:"waiting_explicit,omitempty"`
-	StartParked         bool           `json:"start_parked,omitempty"`
-	KickoffDelivered    bool           `json:"kickoff_delivered,omitempty"`
-	Brief               string         `json:"brief,omitempty"`
-	TaskPrefix          string         `json:"task_prefix,omitempty"`
-	LastReadSeq         uint64         `json:"last_read_seq"`
-	LastSeenPromptSeq   uint64         `json:"last_seen_prompt_seq"`
-	LastWokenSeq        uint64         `json:"last_woken_seq"`
-	PendingWakeSeq      uint64         `json:"pending_wake_seq,omitempty"`
-	Inherited           bool           `json:"inherited,omitempty"`
-	RelevantBoardSeq    uint64         `json:"relevant_board_seq,omitempty"`
-	Subscriptions       []string       `json:"subscriptions,omitempty"`
-	ReviewsCompleted    int            `json:"reviews_completed,omitempty"`
-	NeedsRotation       bool           `json:"needs_rotation,omitempty"`
-	PostCount           int            `json:"post_count"`
-	QuestionsAnswered   int            `json:"questions_answered,omitempty"`
-	PermissionsSolved   int            `json:"permissions_solved,omitempty"`
-	CreatedAt           time.Time      `json:"created_at"`
-	LastActiveAt        time.Time      `json:"last_active_at"`
+	// Pointer-containing fields first (strings, slices, pointers, time.Time) so GC skips scalar tail.
+	Name               string         `json:"name"`
+	Role               string         `json:"role"`
+	Agent              string         `json:"agent,omitempty"`
+	QuotaClass         string         `json:"quota_class,omitempty"`
+	Permissions        []string       `json:"permissions,omitempty"`
+	CapabilityTags     []string       `json:"capability_tags,omitempty"`
+	ConversationID     string         `json:"conversation_id"`
+	ForkSourceConvID   string         `json:"fork_source_conv_id,omitempty"`
+	ForkRootConvID     string         `json:"fork_root_conv_id,omitempty"`
+	PublicID           string         `json:"public_id"`
+	ModelRequested     string         `json:"model_requested,omitempty"`
+	ModelEnum          string         `json:"model_enum,omitempty"`
+	ModelLabel         string         `json:"model_label,omitempty"`
+	ModelFamily        string         `json:"model_family,omitempty"`
+	CostTier           string         `json:"cost_tier,omitempty"`
+	BucketID           string         `json:"bucket_id,omitempty"`
+	OriginalModel      string         `json:"original_model,omitempty"`
+	AnnealingMode      string         `json:"annealing_mode,omitempty"`
+	InitialModel       string         `json:"initial_model,omitempty"`
+	AnnealedFrom       string         `json:"annealed_from,omitempty"`
+	Transport          string         `json:"transport,omitempty"`
+	ComlinkPeer        string         `json:"comlink_peer,omitempty"`
+	ComlinkCallID      string         `json:"comlink_call_id,omitempty"`
+	ExecTokenID        string         `json:"exec_token_id,omitempty"`
+	ExecTokenExpiresAt *time.Time     `json:"exec_token_expires_at,omitempty"`
+	PermissionPolicy   string         `json:"permission_policy,omitempty"`
+	WorkspaceMode      string         `json:"workspace_mode"`
+	Worktree           *worktree.Info `json:"worktree,omitempty"`
+	State              string         `json:"state"`
+	WakeMode           string         `json:"wake_mode"`
+	Brief              string         `json:"brief,omitempty"`
+	TaskPrefix         string         `json:"task_prefix,omitempty"`
+	Subscriptions      []string       `json:"subscriptions,omitempty"`
+	LastModelSwitchAt  time.Time      `json:"last_model_switch_at,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	LastActiveAt       time.Time      `json:"last_active_at"`
+
+	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
+	AnnealBlockedGen    uint64 `json:"anneal_blocked_gen,omitempty"`
+	ExecTokenGeneration uint64 `json:"exec_token_generation,omitempty"`
+	LastReadSeq         uint64 `json:"last_read_seq"`
+	LastSeenPromptSeq   uint64 `json:"last_seen_prompt_seq"`
+	LastWokenSeq        uint64 `json:"last_woken_seq"`
+	PendingWakeSeq      uint64 `json:"pending_wake_seq,omitempty"`
+	RelevantBoardSeq    uint64 `json:"relevant_board_seq,omitempty"`
+	HorizontalSwitches  int    `json:"horizontal_switches,omitempty"`
+	EscalationRung      int    `json:"escalation_rung,omitempty"`
+	AnnealStep          int    `json:"anneal_step,omitempty"`
+	TasksCompleted      int    `json:"tasks_completed,omitempty"`
+	ReviewsCompleted    int    `json:"reviews_completed,omitempty"`
+	PostCount           int    `json:"post_count"`
+	QuestionsAnswered   int    `json:"questions_answered,omitempty"`
+	PermissionsSolved   int    `json:"permissions_solved,omitempty"`
+	FallbackFrom3P      bool   `json:"fallback_from_3p,omitempty"`
+	AllowSpillover      bool   `json:"allow_spillover,omitempty"`
+	ContractPosted      bool   `json:"contract_posted,omitempty"`
+	StepAnnealEligible  bool   `json:"step_anneal_eligible,omitempty"`
+	ExplicitModelPin    bool   `json:"explicit_model_pin,omitempty"`
+	WaitingExplicit     bool   `json:"waiting_explicit,omitempty"`
+	StartParked         bool   `json:"start_parked,omitempty"`
+	KickoffDelivered    bool   `json:"kickoff_delivered,omitempty"`
+	Inherited           bool   `json:"inherited,omitempty"`
+	NeedsRotation       bool   `json:"needs_rotation,omitempty"`
+	LastTaskReadOnly    bool   `json:"last_task_read_only,omitempty"`
+	HasLeasedTask       bool   `json:"has_leased_task,omitempty"`
 }
 
 type PendingTaskDep struct {
@@ -226,36 +231,37 @@ type ContextRef struct {
 }
 
 type ReviewRecord struct {
+	// Pointer-containing fields first.
 	Witness             string                    `json:"witness"`
 	WitnessID           string                    `json:"witness_id"`
-	Dissent             bool                      `json:"dissent"`
 	Assessment          string                    `json:"assessment"`
 	AssessmentHash      string                    `json:"assessment_hash"`
 	ChallengeAssessment string                    `json:"challenge_assessment,omitempty"`
 	Attestation         *nex.ExecutionAttestation `json:"attestation,omitempty"`
-	ProtocolVersion     int                       `json:"protocol_version,omitempty"`
 	ReviewSeverity      nex.ReviewSeverity        `json:"review_severity,omitempty"`
-	ReviewScore         float64                   `json:"review_score,omitempty"`
 	ModelFamily         string                    `json:"model_family,omitempty"`
 	ChallengeDigest     string                    `json:"challenge_digest,omitempty"`
 	ReceiptHash         string                    `json:"receipt_hash"`
 	Timestamp           time.Time                 `json:"timestamp"`
+	// Pointer-free scalar tail.
+	ReviewScore     float64 `json:"review_score,omitempty"`
+	ProtocolVersion int     `json:"protocol_version,omitempty"`
+	Dissent         bool    `json:"dissent"`
 }
 
 type WitnessReviewRecord = ReviewRecord
 
 type TaskRecord struct {
+	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
 	Name                  string                     `json:"name"`
 	Purpose               string                     `json:"purpose"`
 	AcceptanceCriteria    string                     `json:"acceptance_criteria"`
 	Scope                 string                     `json:"scope"`
 	CostTier              string                     `json:"cost_tier,omitempty"`
-	HeavyCompute          bool                       `json:"heavy_compute,omitempty"`
 	RequiredAgent         string                     `json:"required_agent,omitempty"`
 	CapabilityTags        []string                   `json:"capability_tags,omitempty"`
 	OwnedPaths            []string                   `json:"owned_paths,omitempty"`
 	ReadPaths             []string                   `json:"read_paths,omitempty"`
-	ReadOnly              bool                       `json:"read_only,omitempty"`
 	DelegatedChildSwarmID string                     `json:"delegated_child_swarm_id,omitempty"`
 	ChildSwarmIDs         []string                   `json:"child_swarm_ids,omitempty"`
 	ChildRollupDigests    []string                   `json:"child_rollup_digests,omitempty"`
@@ -268,19 +274,13 @@ type TaskRecord struct {
 	GateDeps              []TaskGateDepSpec          `json:"gate_deps,omitempty"`
 	RequiredWitnesses     []string                   `json:"required_witnesses,omitempty"`
 	DissentPolicy         string                     `json:"dissent_policy"`
-	DissentPolicyExplicit bool                       `json:"dissent_policy_explicit,omitempty"`
 	Status                string                     `json:"status"`
 	Outcome               nex.TaskOutcome            `json:"outcome,omitempty"`
 	Assignee              string                     `json:"assignee,omitempty"`
 	TaskID                string                     `json:"task_id,omitempty"`
-	PlanRegistered        bool                       `json:"plan_registered"`
-	Generation            uint64                     `json:"generation"`
 	ProtocolID            string                     `json:"protocol_id,omitempty"`
 	ProtocolHead          string                     `json:"protocol_head,omitempty"`
 	Lease                 *nex.TaskLease             `json:"lease,omitempty"`
-	AttemptHeight         uint64                     `json:"attempt_height,omitempty"`
-	WorkByHeight          uint64                     `json:"work_by_height,omitempty"`
-	ReturnByHeight        uint64                     `json:"return_by_height,omitempty"`
 	ReportHash            string                     `json:"report_hash,omitempty"`
 	ReportOutcome         nex.WorkOutcome            `json:"report_outcome,omitempty"`
 	ReportSummary         string                     `json:"report_summary,omitempty"`
@@ -292,10 +292,8 @@ type TaskRecord struct {
 	PhaseDurationsMs      map[string]int64           `json:"phase_durations_ms,omitempty"`
 	Artifacts             map[string]nex.ArtifactRef `json:"artifacts,omitempty"`
 	Reviews               []ReviewRecord             `json:"reviews,omitempty"`
-	ChallengeCount        int                        `json:"challenge_count,omitempty"`
 	PriorSplitCalibration string                     `json:"prior_split_calibration,omitempty"`
 	PriorSplitApprovers   []string                   `json:"prior_split_approvers,omitempty"`
-	PriorSplitGeneration  uint64                     `json:"prior_split_generation,omitempty"`
 	ResolutionOutcome     string                     `json:"resolution_outcome,omitempty"`
 	ResolutionDisposition string                     `json:"resolution_disposition,omitempty"`
 	ResolutionReason      string                     `json:"resolution_reason,omitempty"`
@@ -303,25 +301,37 @@ type TaskRecord struct {
 	MissingObligations    []string                   `json:"missing_obligations,omitempty"`
 	Result                *nex.TaskResult            `json:"result,omitempty"`
 	ResultHash            string                     `json:"result_hash,omitempty"`
-	ProtocolVersion       int                        `json:"protocol_version,omitempty"`
-	StreamingChunks       int                        `json:"streaming_chunks,omitempty"`
 	StreamingRootDigest   string                     `json:"streaming_root_digest,omitempty"`
 	SpeculativeGroup      string                     `json:"speculative_group,omitempty"`
 	SpeculativeAttemptID  string                     `json:"speculative_attempt_id,omitempty"`
-	SpeculativeWinner     bool                       `json:"speculative_winner,omitempty"`
 	CausalStageID         string                     `json:"causal_stage_id,omitempty"`
-	EpochHeight           uint64                     `json:"epoch_height,omitempty"`
 	SupersededBy          []string                   `json:"superseded_by,omitempty"`
 	SupersededFrom        string                     `json:"superseded_from,omitempty"`
 	BypassedByTask        string                     `json:"bypassed_by_task,omitempty"`
 	BypassedByGate        string                     `json:"bypassed_by_gate,omitempty"`
 	HoldReason            string                     `json:"hold_reason,omitempty"`
 	PreHoldStatus         string                     `json:"pre_hold_status,omitempty"`
-	SpecRevision          int                        `json:"spec_revision,omitempty"`
 	PriorTaskIDs          []string                   `json:"prior_task_ids,omitempty"`
 	LifecycleReceipt      *TaskLifecycleReceipt      `json:"lifecycle_receipt,omitempty"`
 	CreatedAt             time.Time                  `json:"created_at"`
 	UpdatedAt             time.Time                  `json:"updated_at"`
+
+	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
+	Generation            uint64 `json:"generation"`
+	AttemptHeight         uint64 `json:"attempt_height,omitempty"`
+	WorkByHeight          uint64 `json:"work_by_height,omitempty"`
+	ReturnByHeight        uint64 `json:"return_by_height,omitempty"`
+	PriorSplitGeneration  uint64 `json:"prior_split_generation,omitempty"`
+	EpochHeight           uint64 `json:"epoch_height,omitempty"`
+	ChallengeCount        int    `json:"challenge_count,omitempty"`
+	ProtocolVersion       int    `json:"protocol_version,omitempty"`
+	StreamingChunks       int    `json:"streaming_chunks,omitempty"`
+	SpecRevision          int    `json:"spec_revision,omitempty"`
+	HeavyCompute          bool   `json:"heavy_compute,omitempty"`
+	ReadOnly              bool   `json:"read_only,omitempty"`
+	DissentPolicyExplicit bool   `json:"dissent_policy_explicit,omitempty"`
+	PlanRegistered        bool   `json:"plan_registered"`
+	SpeculativeWinner     bool   `json:"speculative_winner,omitempty"`
 }
 
 // TaskLifecycleReceipt is a coordinator-signed Ed25519 audit record emitted on
@@ -420,6 +430,7 @@ type ReleasedRationale struct {
 }
 
 type AccordRecord struct {
+	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
 	GateID                           string                  `json:"gate_id"`
 	AccordID                         string                  `json:"accord_id"`
 	Purpose                          string                  `json:"purpose"`
@@ -428,11 +439,7 @@ type AccordRecord struct {
 	DeriveFromTasks                  []string                `json:"derive_from_tasks,omitempty"`
 	Privacy                          nex.BallotPrivacy       `json:"privacy"`
 	BallotMode                       nex.BallotMode          `json:"ballot_mode"`
-	AllowProposals                   bool                    `json:"allow_proposals"`
 	ProposalPolicy                   *AccordProposalPolicy   `json:"proposal_policy,omitempty"`
-	AllowVeto                        bool                    `json:"allow_veto"`
-	AutoResolve                      bool                    `json:"auto_resolve"`
-	RevealRationaleAuthors           bool                    `json:"reveal_rationale_authors,omitempty"`
 	PolicyHash                       string                  `json:"policy_hash,omitempty"`
 	PromotedFromGateID               string                  `json:"promoted_from_gate_id,omitempty"`
 	PromotedFromAccordID             string                  `json:"promoted_from_accord_id,omitempty"`
@@ -444,42 +451,48 @@ type AccordRecord struct {
 	MandatoryRoles                   []nex.RoleRequirement   `json:"mandatory_roles,omitempty"`
 	EvidenceTasks                    []string                `json:"evidence_tasks,omitempty"`
 	EvidenceProtocols                []EvidenceProtocolSpec  `json:"evidence_protocols,omitempty"`
-	AutoActuateBinding               bool                    `json:"auto_actuate_binding,omitempty"`
-	AllowSuccessors                  bool                    `json:"allow_successors,omitempty"`
 	SuccessorSpecs                   []nex.ProtocolSpec      `json:"successor_specs,omitempty"`
 	Options                          []AccordOptionSpec      `json:"options"`
 	GuardStatuses                    []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
 	ActuatedResults                  []AccordActuationResult `json:"actuated_results,omitempty"`
 	Phase                            nex.AccordPhase         `json:"phase"`
 	Head                             string                  `json:"head"`
-	Height                           uint64                  `json:"height"`
-	ProposalByHeight                 uint64                  `json:"proposal_by_height,omitempty"`
-	VoteByHeight                     uint64                  `json:"vote_by_height"`
-	ResolveByHeight                  uint64                  `json:"resolve_by_height"`
 	Ballots                          []AccordBallotRecord    `json:"ballots,omitempty"`
 	FinalizedVoters                  map[string]bool         `json:"finalized_voters,omitempty"`
 	Vetoes                           []AccordVetoRecord      `json:"vetoes,omitempty"`
 	ReleasedRationales               []ReleasedRationale     `json:"released_rationales,omitempty"`
-	TamperedRationales               int                     `json:"tampered_rationales,omitempty"`
 	RationaleReleaseSuppressedReason string                  `json:"rationale_release_suppressed_reason,omitempty"`
 	Outcome                          *nex.AccordOutcome      `json:"outcome,omitempty"`
 	GateResolution                   *nex.GateResolution     `json:"gate_resolution,omitempty"`
-	SealedProofOK                    bool                    `json:"sealed_proof_ok,omitempty"`
-	ProtocolVersion                  int                     `json:"protocol_version,omitempty"`
 	ConsensusMode                    string                  `json:"consensus_mode,omitempty"`
-	ThresholdT                       int                     `json:"threshold_t,omitempty"`
-	ThresholdN                       int                     `json:"threshold_n,omitempty"`
-	MinProposals                     int                     `json:"min_proposals,omitempty"`
 	FreezePhase                      nex.TwoPhaseAccordPhase `json:"freeze_phase,omitempty"`
 	FreezeCommitmentDigest           string                  `json:"freeze_commitment_digest,omitempty"`
-	EpochHeight                      uint64                  `json:"epoch_height,omitempty"`
 	EpochHead                        string                  `json:"epoch_head,omitempty"`
 	CreatedAt                        time.Time               `json:"created_at"`
 	UpdatedAt                        time.Time               `json:"updated_at"`
+
+	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
+	Height                 uint64 `json:"height"`
+	ProposalByHeight       uint64 `json:"proposal_by_height,omitempty"`
+	VoteByHeight           uint64 `json:"vote_by_height"`
+	ResolveByHeight        uint64 `json:"resolve_by_height"`
+	EpochHeight            uint64 `json:"epoch_height,omitempty"`
+	TamperedRationales     int    `json:"tampered_rationales,omitempty"`
+	ProtocolVersion        int    `json:"protocol_version,omitempty"`
+	ThresholdT             int    `json:"threshold_t,omitempty"`
+	ThresholdN             int    `json:"threshold_n,omitempty"`
+	MinProposals           int    `json:"min_proposals,omitempty"`
+	AllowProposals         bool   `json:"allow_proposals"`
+	AllowVeto              bool   `json:"allow_veto"`
+	AutoResolve            bool   `json:"auto_resolve"`
+	RevealRationaleAuthors bool   `json:"reveal_rationale_authors,omitempty"`
+	AutoActuateBinding     bool   `json:"auto_actuate_binding,omitempty"`
+	AllowSuccessors        bool   `json:"allow_successors,omitempty"`
+	SealedProofOK          bool   `json:"sealed_proof_ok,omitempty"`
 }
 
 type BoardEntry struct {
-	Seq          uint64            `json:"seq"`
+	// Pointer-containing fields first.
 	Kind         string            `json:"kind"`
 	Action       string            `json:"action,omitempty"`
 	Author       string            `json:"author"`
@@ -489,98 +502,105 @@ type BoardEntry struct {
 	Channel      string            `json:"channel,omitempty"`
 	ThreadID     string            `json:"thread_id,omitempty"`
 	Intent       string            `json:"intent,omitempty"`
-	TTLHops      int               `json:"ttl_hops,omitempty"`
 	Text         string            `json:"text"`
 	ReceiptHash  string            `json:"receipt_hash,omitempty"`
 	Digest       string            `json:"digest,omitempty"`
 	Head         string            `json:"head,omitempty"`
 	Meta         map[string]string `json:"meta,omitempty"`
 	Timestamp    time.Time         `json:"timestamp"`
+	// Pointer-free scalar tail.
+	Seq     uint64 `json:"seq"`
+	TTLHops int    `json:"ttl_hops,omitempty"`
 }
 
 type AttentionQuestionAnswer struct {
-	QuestionIndex     int      `json:"question_index"`
 	SelectedOptionIDs []string `json:"selected_option_ids,omitempty"`
 	WriteInResponse   string   `json:"write_in_response,omitempty"`
+	QuestionIndex     int      `json:"question_index"`
 	Skipped           bool     `json:"skipped,omitempty"`
 }
 
 type AttentionQuestion = lsclient.AskQuestionEntry
 
 type AttentionEvent struct {
+	// Pointer-containing fields first.
 	ID             string                      `json:"id"`
 	Timestamp      time.Time                   `json:"timestamp"`
 	MemberName     string                      `json:"member_name"`
 	ConversationID string                      `json:"conversation_id"`
-	StepIndex      uint32                      `json:"step_index,omitempty"`
 	TaskName       string                      `json:"task_name,omitempty"`
 	GateID         string                      `json:"gate_id,omitempty"`
 	Kind           string                      `json:"kind"`
 	Summary        string                      `json:"summary"`
 	Detail         string                      `json:"detail,omitempty"`
 	Questions      []lsclient.AskQuestionEntry `json:"questions,omitempty"`
-	Pending        bool                        `json:"pending,omitempty"`
 	TrajectoryID   string                      `json:"trajectory_id,omitempty"`
+	// Pointer-free scalar tail.
+	StepIndex uint32 `json:"step_index,omitempty"`
+	Pending   bool   `json:"pending,omitempty"`
 }
 
 type SwarmSnapshot struct {
-	SwarmID                  string                    `json:"swarm_id"`
-	Title                    string                    `json:"title"`
-	GoalPurpose              string                    `json:"goal_purpose"`
-	Constraints              string                    `json:"constraints,omitempty"`
-	Status                   string                    `json:"status"`
-	PermissionPolicy         string                    `json:"permission_policy"`
-	PlacementPolicy          string                    `json:"placement_policy,omitempty"`
-	AutoSettle               bool                      `json:"auto_settle,omitempty"`
-	AutoDispatch             bool                      `json:"auto_dispatch,omitempty"`
-	AutoEscalate             bool                      `json:"auto_escalate,omitempty"`
-	EscalationLadder         []string                  `json:"escalation_ladder,omitempty"`
-	MaxAutoRework            int                       `json:"max_auto_rework,omitempty"`
-	AnnealingMode            string                    `json:"annealing_mode,omitempty"`
-	AutoDepthDecay           bool                      `json:"auto_depth_decay,omitempty"`
-	WTUOffloadCtxTokens      int                       `json:"wtu_offload_ctx_tokens,omitempty"`
-	DefaultWitnessStrategy   string                    `json:"default_witness_strategy,omitempty"`
-	DefaultWitnessCount      int                       `json:"default_witness_count,omitempty"`
-	RequireStrictCrossFamily bool                      `json:"require_strict_cross_family,omitempty"`
-	AllowPrefixStealAfterSec int                       `json:"allow_prefix_steal_after_sec,omitempty"`
-	PathLeaseMode            string                    `json:"path_lease_mode,omitempty"`
-	ConstitutionalL0         string                    `json:"constitutional_l0,omitempty"`
-	ConstitutionalL0Hash     string                    `json:"constitutional_l0_hash,omitempty"`
-	SteeringDirectives       []PersistedSteerDirective `json:"steering_directives,omitempty"`
-	SteeringEpoch            uint64                    `json:"steering_epoch,omitempty"`
-	Lineage                  *SwarmLineage             `json:"lineage,omitempty"`
-	Recursion                *RecursionPolicy          `json:"recursion,omitempty"`
-	Budget                   *TreeBudget               `json:"budget,omitempty"`
-	PruneReason              string                    `json:"prune_reason,omitempty"`
-	PruneDisposition         string                    `json:"prune_disposition,omitempty"`
-	PrunedAt                 *time.Time                `json:"pruned_at,omitempty"`
-	WorkspaceURIs            []string                  `json:"workspace_uris,omitempty"`
-	CoordinatorConvID        string                    `json:"coordinator_conversation_id"`
-	SupervisorConvID         string                    `json:"supervisor_conversation_id,omitempty"`
-	NexumGoalID              string                    `json:"nexum_goal_id"`
-	NexumPlanHead            string                    `json:"nexum_plan_head"`
-	Height                   uint64                    `json:"height"`
-	BoardSeq                 uint64                    `json:"board_seq"`
-	Members                  map[string]*MemberRecord  `json:"members"`
-	Tasks                    map[string]*TaskRecord    `json:"tasks"`
-	TaskOrder                []string                  `json:"task_order,omitempty"`
-	Accords                  map[string]*AccordRecord  `json:"accords,omitempty"`
-	AccordOrder              []string                  `json:"accord_order,omitempty"`
-	SeededBlackboard         []BlackboardEntry         `json:"seeded_blackboard,omitempty"`
-	Attention                []AttentionEvent          `json:"attention,omitempty"`
-	RuntimeMetrics           *SwarmRuntimeMetrics      `json:"runtime_metrics,omitempty"`
-	GoalStoreMode            string                    `json:"goal_store_mode,omitempty"`
-	ConsensusMode            string                    `json:"consensus_mode,omitempty"`
-	ProtocolVersion          int                       `json:"protocol_version,omitempty"`
-	ThresholdT               int                       `json:"threshold_t,omitempty"`
-	ThresholdN               int                       `json:"threshold_n,omitempty"`
-	EpochHeight              uint64                    `json:"epoch_height,omitempty"`
-	EpochHead                string                    `json:"epoch_head,omitempty"`
-	StateRoot                string                    `json:"state_root,omitempty"`
-	Archived                 bool                      `json:"archived,omitempty"`
-	Paused                   bool                      `json:"paused,omitempty"`
-	CreatedAt                time.Time                 `json:"created_at"`
-	UpdatedAt                time.Time                 `json:"updated_at"`
+	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
+	SwarmID                string                    `json:"swarm_id"`
+	Title                  string                    `json:"title"`
+	GoalPurpose            string                    `json:"goal_purpose"`
+	Constraints            string                    `json:"constraints,omitempty"`
+	Status                 string                    `json:"status"`
+	PermissionPolicy       string                    `json:"permission_policy"`
+	PlacementPolicy        string                    `json:"placement_policy,omitempty"`
+	EscalationLadder       []string                  `json:"escalation_ladder,omitempty"`
+	AnnealingMode          string                    `json:"annealing_mode,omitempty"`
+	DefaultWitnessStrategy string                    `json:"default_witness_strategy,omitempty"`
+	PathLeaseMode          string                    `json:"path_lease_mode,omitempty"`
+	ConstitutionalL0       string                    `json:"constitutional_l0,omitempty"`
+	ConstitutionalL0Hash   string                    `json:"constitutional_l0_hash,omitempty"`
+	SteeringDirectives     []PersistedSteerDirective `json:"steering_directives,omitempty"`
+	Lineage                *SwarmLineage             `json:"lineage,omitempty"`
+	Recursion              *RecursionPolicy          `json:"recursion,omitempty"`
+	Budget                 *TreeBudget               `json:"budget,omitempty"`
+	PruneReason            string                    `json:"prune_reason,omitempty"`
+	PruneDisposition       string                    `json:"prune_disposition,omitempty"`
+	PrunedAt               *time.Time                `json:"pruned_at,omitempty"`
+	WorkspaceURIs          []string                  `json:"workspace_uris,omitempty"`
+	CoordinatorConvID      string                    `json:"coordinator_conversation_id"`
+	SupervisorConvID       string                    `json:"supervisor_conversation_id,omitempty"`
+	NexumGoalID            string                    `json:"nexum_goal_id"`
+	NexumPlanHead          string                    `json:"nexum_plan_head"`
+	Members                map[string]*MemberRecord  `json:"members"`
+	Tasks                  map[string]*TaskRecord    `json:"tasks"`
+	TaskOrder              []string                  `json:"task_order,omitempty"`
+	Accords                map[string]*AccordRecord  `json:"accords,omitempty"`
+	AccordOrder            []string                  `json:"accord_order,omitempty"`
+	SeededBlackboard       []BlackboardEntry         `json:"seeded_blackboard,omitempty"`
+	Attention              []AttentionEvent          `json:"attention,omitempty"`
+	RuntimeMetrics         *SwarmRuntimeMetrics      `json:"runtime_metrics,omitempty"`
+	GoalStoreMode          string                    `json:"goal_store_mode,omitempty"`
+	ConsensusMode          string                    `json:"consensus_mode,omitempty"`
+	EpochHead              string                    `json:"epoch_head,omitempty"`
+	StateRoot              string                    `json:"state_root,omitempty"`
+	CreatedAt              time.Time                 `json:"created_at"`
+	UpdatedAt              time.Time                 `json:"updated_at"`
+
+	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
+	SteeringEpoch            uint64 `json:"steering_epoch,omitempty"`
+	Height                   uint64 `json:"height"`
+	BoardSeq                 uint64 `json:"board_seq"`
+	EpochHeight              uint64 `json:"epoch_height,omitempty"`
+	MaxAutoRework            int    `json:"max_auto_rework,omitempty"`
+	WTUOffloadCtxTokens      int    `json:"wtu_offload_ctx_tokens,omitempty"`
+	DefaultWitnessCount      int    `json:"default_witness_count,omitempty"`
+	AllowPrefixStealAfterSec int    `json:"allow_prefix_steal_after_sec,omitempty"`
+	ProtocolVersion          int    `json:"protocol_version,omitempty"`
+	ThresholdT               int    `json:"threshold_t,omitempty"`
+	ThresholdN               int    `json:"threshold_n,omitempty"`
+	AutoSettle               bool   `json:"auto_settle,omitempty"`
+	AutoDispatch             bool   `json:"auto_dispatch,omitempty"`
+	AutoEscalate             bool   `json:"auto_escalate,omitempty"`
+	AutoDepthDecay           bool   `json:"auto_depth_decay,omitempty"`
+	RequireStrictCrossFamily bool   `json:"require_strict_cross_family,omitempty"`
+	Archived                 bool   `json:"archived,omitempty"`
+	Paused                   bool   `json:"paused,omitempty"`
 }
 
 type SwarmRuntimeMetrics struct {
@@ -701,13 +721,18 @@ type RecursionPolicy struct {
 	MaxTreeMembers       int    `json:"max_tree_members"`
 	MaxConcurrentActive  int    `json:"max_concurrent_active"`
 	MaxCostTierRank      int    `json:"max_cost_tier_rank,omitempty"`
-	DefaultChildShareBps uint16 `json:"default_child_share_bps,omitempty"`
 	IdleTTLSeconds       int    `json:"idle_ttl_seconds,omitempty"`
 	TTLSeconds           int    `json:"ttl_seconds,omitempty"`
+	DefaultChildShareBps uint16 `json:"default_child_share_bps,omitempty"`
 	AllowParallelBranch  bool   `json:"allow_parallel_branches,omitempty"`
 }
 
 type TreeBudget struct {
+	// Pointer-containing fields first.
+	LedgerReceiptHead string `json:"ledger_receipt_head,omitempty"`
+	LedgerStateRoot   string `json:"ledger_state_root,omitempty"`
+	DeadlineAtUTC     string `json:"deadline_at_utc,omitempty"`
+	// Pointer-free scalar tail.
 	MaxTokens         uint64 `json:"max_tokens,omitempty"`
 	UsedTokens        uint64 `json:"used_tokens,omitempty"`
 	MaxWeightedUnits  uint64 `json:"max_weighted_units,omitempty"`
@@ -715,13 +740,10 @@ type TreeBudget struct {
 	BaselineTokens    uint64 `json:"baseline_tokens,omitempty"`
 	OptionalCapTokens uint64 `json:"optional_cap_tokens,omitempty"`
 	OptionalCapUnits  uint64 `json:"optional_cap_units,omitempty"`
-	Warned80          bool   `json:"warned_80,omitempty"`
 	AllocatedTokens   uint64 `json:"allocated_tokens,omitempty"`
 	LedgerSeq         uint64 `json:"ledger_seq,omitempty"`
-	LedgerReceiptHead string `json:"ledger_receipt_head,omitempty"`
-	LedgerStateRoot   string `json:"ledger_state_root,omitempty"`
 	IdleTTLSeconds    int    `json:"idle_ttl_seconds,omitempty"`
-	DeadlineAtUTC     string `json:"deadline_at_utc,omitempty"`
+	Warned80          bool   `json:"warned_80,omitempty"`
 }
 
 type RollupHandoffRef struct {
@@ -869,42 +891,45 @@ type BoardDigest struct {
 }
 
 type SwarmSummary struct {
-	SwarmID            string    `json:"swarm_id"`
-	Title              string    `json:"title"`
-	GoalPurpose        string    `json:"goal_purpose"`
-	Status             string    `json:"status"`
-	PermissionPolicy   string    `json:"permission_policy"`
-	CoordinatorConvID  string    `json:"coordinator_conversation_id"`
-	NexumGoalID        string    `json:"nexum_goal_id"`
-	NexumPlanHead      string    `json:"nexum_plan_head"`
-	BoardSeq           uint64    `json:"board_seq"`
-	MemberCount        int       `json:"member_count"`
-	ActiveMembers      int       `json:"active_members"`
-	TaskCount          int       `json:"task_count"`
-	AcceptedTasks      int       `json:"accepted_tasks"`
-	OpenAccords        int       `json:"open_accords"`
-	TotalAccords       int       `json:"total_accords"`
-	PendingAttention   int       `json:"pending_attention"`
-	Depth              int       `json:"depth,omitempty"`
-	ParentSwarmID      string    `json:"parent_swarm_id,omitempty"`
-	ParentTaskName     string    `json:"parent_task_name,omitempty"`
-	PruneReason        string    `json:"prune_reason,omitempty"`
-	PruneDisposition   string    `json:"prune_disposition,omitempty"`
-	GoalStoreMode      string    `json:"goal_store_mode,omitempty"`
-	ConsensusMode      string    `json:"consensus_mode,omitempty"`
-	ProtocolVersion    int       `json:"protocol_version,omitempty"`
-	EpochHeight        uint64    `json:"epoch_height,omitempty"`
-	Archived           bool      `json:"archived,omitempty"`
-	Paused             bool      `json:"paused,omitempty"`
-	EffectiveTaskCount int       `json:"effective_task_count,omitempty"`
-	SkippedTasks       int       `json:"skipped_tasks,omitempty"`
-	ActiveTasks        int       `json:"active_tasks,omitempty"`
-	BlockedTasks       int       `json:"blocked_tasks,omitempty"`
-	FailedTasks        int       `json:"failed_tasks,omitempty"`
-	IssueCount         int       `json:"issue_count,omitempty"`
-	TaskBuckets        []string  `json:"task_buckets,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	// Pointer-containing fields first (strings, slice, time.Time).
+	SwarmID           string    `json:"swarm_id"`
+	Title             string    `json:"title"`
+	GoalPurpose       string    `json:"goal_purpose"`
+	Status            string    `json:"status"`
+	PermissionPolicy  string    `json:"permission_policy"`
+	CoordinatorConvID string    `json:"coordinator_conversation_id"`
+	NexumGoalID       string    `json:"nexum_goal_id"`
+	NexumPlanHead     string    `json:"nexum_plan_head"`
+	ParentSwarmID     string    `json:"parent_swarm_id,omitempty"`
+	ParentTaskName    string    `json:"parent_task_name,omitempty"`
+	PruneReason       string    `json:"prune_reason,omitempty"`
+	PruneDisposition  string    `json:"prune_disposition,omitempty"`
+	GoalStoreMode     string    `json:"goal_store_mode,omitempty"`
+	ConsensusMode     string    `json:"consensus_mode,omitempty"`
+	TaskBuckets       []string  `json:"task_buckets,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+
+	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; cuts GC ptrdata ~33%).
+	BoardSeq           uint64 `json:"board_seq"`
+	EpochHeight        uint64 `json:"epoch_height,omitempty"`
+	MemberCount        int    `json:"member_count"`
+	ActiveMembers      int    `json:"active_members"`
+	TaskCount          int    `json:"task_count"`
+	AcceptedTasks      int    `json:"accepted_tasks"`
+	OpenAccords        int    `json:"open_accords"`
+	TotalAccords       int    `json:"total_accords"`
+	PendingAttention   int    `json:"pending_attention"`
+	Depth              int    `json:"depth,omitempty"`
+	ProtocolVersion    int    `json:"protocol_version,omitempty"`
+	EffectiveTaskCount int    `json:"effective_task_count,omitempty"`
+	SkippedTasks       int    `json:"skipped_tasks,omitempty"`
+	ActiveTasks        int    `json:"active_tasks,omitempty"`
+	BlockedTasks       int    `json:"blocked_tasks,omitempty"`
+	FailedTasks        int    `json:"failed_tasks,omitempty"`
+	IssueCount         int    `json:"issue_count,omitempty"`
+	Archived           bool   `json:"archived,omitempty"`
+	Paused             bool   `json:"paused,omitempty"`
 }
 
 type SwarmTreeNode struct {
