@@ -910,8 +910,11 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 
 	// Under AutoDispatch, a free worker attempting to park immediately steals any ready,
 	// non-conflicting task matching its pool in the same tool call (zero park/wake latency).
+	var autoPauseWakes []wakeRequest
 	if !ls.aggregate.Paused() && ls.aggregate.AutoDispatch() && IsDispatchableWorkerRole(mem.Role) && len(pending.ActiveTasks) == 0 {
-		if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
+		if pw, pausedNow := m.maybeTriggerAutoPauseLocked(ls, false); pausedNow {
+			autoPauseWakes = pw
+		} else if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
 			claimed, _, claimErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
 				SwarmID:      ls.aggregate.SwarmID(),
 				TaskName:     cand.Name,
@@ -991,6 +994,9 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 		}
 	} else {
 		m.waker.CancelStale(parkedSwarmID, caller, parkedSeq)
+	}
+	for _, wk := range autoPauseWakes {
+		m.waker.ScheduleEvent(wk)
 	}
 	m.scheduleActiveConvsSync()
 	m.RecordMCPActivity(callerConvID)

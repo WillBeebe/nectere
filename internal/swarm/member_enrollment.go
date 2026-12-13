@@ -217,6 +217,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	maxRankCapPre := ls.maxCostTierRankLocked()
 	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
+	isBrokeredVerifyTarget := ls.isBrokeredVerifySpawnTargetLocked(req.Agent, req.TaskName, req.TaskPrefix)
 	liveWorkersPre := 0
 	liveVerifiersPre := 0
 	for _, mem := range ls.aggregate.Members() {
@@ -472,13 +473,13 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		if transportMode == TransportComlink {
 			policyForProfile = PlacementPolicyMeshOnly
 		}
-		taskKind := "llm_worker"
+		taskKind := TaskKindLLMWorker
 		preferredRole := "worker"
 		if role == RoleVerifier {
-			taskKind = "verifier"
+			taskKind = TaskKindVerifier
 			preferredRole = "verifier_farm"
-		} else if spawnHeavyCompute {
-			taskKind = "build_test"
+		} else if spawnHeavyCompute || isBrokeredVerifyTarget {
+			taskKind = TaskKindBuildTest
 		}
 		routingBucketID := bucketID
 		if m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
@@ -1080,4 +1081,29 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
+}
+
+func (ls *liveSwarm) isBrokeredVerifySpawnTargetLocked(reqAgent, taskName, taskPrefix string) bool {
+	if normalizeAgentArchetype(reqAgent) == "brokered-verify-worker" {
+		return true
+	}
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	if rawTask := strings.TrimSpace(taskName); rawTask != "" {
+		t := ls.aggregate.Task(sanitizeName(rawTask))
+		if t == nil {
+			t = ls.aggregate.Task(rawTask)
+		}
+		return t != nil && normalizeAgentArchetype(t.RequiredAgent) == "brokered-verify-worker"
+	}
+	if prefix := strings.TrimSpace(taskPrefix); prefix != "" {
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && !IsTaskTerminalStatus(t.Status) && strings.HasPrefix(t.Name, prefix) &&
+				normalizeAgentArchetype(t.RequiredAgent) == "brokered-verify-worker" {
+				return true
+			}
+		}
+	}
+	return false
 }
