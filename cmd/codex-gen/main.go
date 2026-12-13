@@ -137,6 +137,7 @@ type codexMCPConfig struct {
 }
 
 type codexMCPServer struct {
+	Cwd     string            `json:"cwd"`
 	Type    string            `json:"type"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
@@ -1056,8 +1057,11 @@ func buildMCPConfig() codexMCPConfig {
 	return codexMCPConfig{
 		MCPServers: map[string]codexMCPServer{
 			"nectere": {
-				Type:    "stdio",
-				Command: "${PLUGIN_ROOT}/bin/nectere-mcp",
+				Type: "stdio",
+				// Codex resolves a relative MCP cwd against the installed bundle.
+				// The command itself is literal, unlike a hook command.
+				Cwd:     ".",
+				Command: "./bin/nectere-mcp",
 				Args:    []string{},
 				Env: map[string]string{
 					"NECTERE_AUTO_DAEMON": "1",
@@ -1127,7 +1131,7 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	b.WriteString("- **Small-swarm cap:** On swarms with `<= 6` tasks or `< 8` members, cap active archetypes at `<= 4` and omit standing daemons.\n\n")
 	b.WriteString("## Codex Runtime Architecture\n\n")
 	b.WriteString("- **MCP Transport (Interactive vs. Spawned Workers):**\n")
-	b.WriteString("  - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.\n")
+	b.WriteString("  - Interactive Codex sessions connect via stdio `./bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.\n")
 	b.WriteString("  - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.\n")
 	b.WriteString("- **Self-Managed Daemon (`dag-ctl daemon`):**\n")
 	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
@@ -1182,11 +1186,11 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 	}{
 		{
 			"via the `nectere_nectere` MCP server (**`27` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+			"via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
 		{
 			"via the `nectere` MCP server (**`29` `nex_*` MCP tools**):",
-			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
+			"via the `nectere` MCP server (**`29` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):",
 		},
 		{
 			"waking idle members via debounced Language Server notifications.",

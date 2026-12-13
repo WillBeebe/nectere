@@ -79,7 +79,7 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
   - `RuntimeInfo` records `Host string` (the stable driver ID) alongside `Port`, `Token`, `HMACKey`, and `PID`.
   - Codex state defaults to `DefaultCodexDataDir(home)` (`~/.codex/plugin_data/codex-nectere`) or `$CODEX_HOME/plugin_data/codex-nectere`, overridden by `NECTERE_DATA_DIR`, `NECTERE_RUNTIME_FILE`, or `ANTIGRAVITY_DAG_RUNTIME_FILE`.
   - The first start publishes `hmac.key` using a hard link, so use a data directory on a filesystem that supports hard links. If the runner cannot load or create the key, it logs a warning and uses its bearer token for signing until restart.
-  - When `codex/.mcp.json` launches `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1`, `nectere-mcp` automatically ensures the daemon is running before bridging tool calls.
+  - When `codex/.mcp.json` launches `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1`, `nectere-mcp` automatically ensures the daemon is running before bridging tool calls.
 
 ---
 
@@ -88,7 +88,7 @@ Unlike Antigravity Hub (which manages `sidecars/dag_runner/dag-runner` internall
 ### Streamable HTTP MCP (`internal/server/mcp_http.go`)
 `RegisterDriverAndMCPRoutes(mux)` registers **MCP 2025-03-26 Streamable HTTP** (`POST`, `GET`, `DELETE /mcp`) with `Mcp-Session-Id` session tracking, `MCP-Protocol-Version` negotiation, and strict loopback `Origin` DNS-rebinding checks (`isLoopbackOrigin`):
 
-1. **Interactive Codex Session (`codex/.mcp.json`):** Connects via stdio `${PLUGIN_ROOT}/bin/nectere-mcp`, which bridges requests to `dag-runner` using `X-Sidecar-Token`; `PreToolUse` hooks (`./bin/nectere-hook --format=codex`) stamp HMAC-SHA256 `_caller_conv_id`, `_caller_step_idx`, and `_caller_sig`.
+1. **Interactive Codex Session (`codex/.mcp.json`)** uses `"cwd": "."` to start in the installed plugin directory. Codex treats the MCP executable path as a literal, so keep `${PLUGIN_ROOT}` in hook commands only. The session connects via stdio `./bin/nectere-mcp`, which bridges requests to `dag-runner` using `X-Sidecar-Token`; `PreToolUse` hooks (`./bin/nectere-hook --format=codex`) stamp HMAC-SHA256 `_caller_conv_id`, `_caller_step_idx`, and `_caller_sig`.
 2. **Spawned `codex app-server` Workers & Verifiers:** Connect directly to `http://127.0.0.1:<port>/mcp` presenting `Authorization: Bearer nexexec1.<payload>.<sig>` (`execauth` member-scoped bearer tokens). This provides spoof-proof per-member identity (`SwarmID`, `MemberName`, `Role`, `PublicID`, `ConversationID`, `Generation`) without requiring `PreToolUse` hooks on worker sub-processes.
 3. **Zero-Token Style #3 Executable Agents (`bin/nectere-exec`):** Resolved via `Config.AgentsDir` from `codex/agents/<name>/agent.json` (`10` pure Style #3 roles + `1` hybrid companion role across `11` multicall roles) and authenticated over `Authorization: Bearer nexexec1.*` / `X-Nectere-Exec-Token` (`POST /mcp`, `POST /api/verify/run`, `/api/swarms/{id}/authority/*`).
 
@@ -143,7 +143,7 @@ The `codex/` directory packages Nectere as a self-contained **Agent Plugins 1.0.
 ```text
 codex/
 ├── plugin.json                     # Agent Plugins 1.0.0 manifest + extensions.com.openai
-├── .mcp.json                       # Stdio ${PLUGIN_ROOT}/bin/nectere-mcp (NECTERE_HOST=codex, NECTERE_AUTO_DAEMON=1)
+├── .mcp.json                       # Stdio ./bin/nectere-mcp (NECTERE_HOST=codex, NECTERE_AUTO_DAEMON=1)
 ├── hooks.json                      # Codex hooks calling ./bin/nectere-hook --format=codex
 ├── AGENTS.md                       # Codex Nectere swarm instructions & 42-agent catalog
 ├── skills/

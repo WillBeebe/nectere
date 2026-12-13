@@ -1,8 +1,9 @@
 {
   "mcpServers": {
     "nectere": {
+      "cwd": ".",
       "type": "stdio",
-      "command": "${PLUGIN_ROOT}/bin/nectere-mcp",
+      "command": "./bin/nectere-mcp",
       "args": [],
       "env": {
         "NECTERE_AUTO_DAEMON": "1",

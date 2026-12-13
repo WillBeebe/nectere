@@ -198,6 +198,9 @@ func TestSpatialAutoDepthDecayAndGrantEnforcement(t *testing.T) {
 func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 	t.Run("ContractPosted_TasksCompleted_ClaimNextReady", func(t *testing.T) {
 		h, als := newAnnealHarness(t)
+		// Exercise the dispatch triggered by WitnessReview in isolation. The
+		// periodic sweep can otherwise race the wait and settlement below.
+		h.mgr.watchdog.Stop()
 		f := h.initSwarm("conv-thermo-1", "Thermo", "Triggers", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDispatch = true, boolPtr(false) })
 		ls := f.live()
 		w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
@@ -231,16 +234,21 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		f.claim("t_c2", "w2", func(r *ClaimTaskRequest) { r.Witnesses = []string{"ver1"} })
 		f.report("w2", "t_c2", "ok", func(r *ReportWorkRequest) { r.Outcome, r.Summary = nex.WorkCompleted, "" })
 		wantEq(t, f.state().Members["w2"].TasksCompleted, 1, "w2.TasksCompleted")
-		ls.mu.Lock()
-		mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.AutoDispatch = true })
-		ls.mu.Unlock()
 		f.task("t_c3", "next", func(r *CreateTaskRequest) {
 			r.CostTier, r.DependsOn, r.OwnedPaths = CostTierStandard, []PendingTaskDep{{TaskName: "t_c2", Outcome: nex.TaskAccepted}}, []string{"c/**"}
 		})
-		noErr(t, drop(h.mgr.MarkWait(f.id, w2.ConversationID, WakeModeMentions)), "MarkWait")
+		park, err := h.mgr.MarkWait(f.id, w2.ConversationID, WakeModeMentions)
+		noErr(t, err, "MarkWait")
+		wantTrue(t, park.Parked, "w2 did not park: %s", park.Reason)
 		pastCooldown(ls, "w2")
 		prevSent := len(als.sentFor(w2.ConversationID))
+		ls.mu.Lock()
+		mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.AutoDispatch = true })
+		ls.mu.Unlock()
 		f.review("ver1", "t_c2", false, "accept")
+		if next := f.state().Tasks["t_c3"]; next.Status != TaskStatusActive || next.Assignee != "w2" {
+			t.Fatalf("review did not dispatch t_c3 to w2: status=%s assignee=%q", next.Status, next.Assignee)
+		}
 		waitFor(t, 2*time.Second, "autoDispatch", func() bool { return len(als.sentFor(w2.ConversationID)) > prevSent })
 		msgs := als.sentFor(w2.ConversationID)
 		if sDisp := f.state(); sDisp.Members["w2"].AnnealStep < 1 || msgs[len(msgs)-1].PlanModel != sDisp.Members["w2"].ModelEnum {

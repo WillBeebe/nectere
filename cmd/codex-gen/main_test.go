@@ -187,7 +187,7 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if !ok {
 		t.Fatalf("codex/.mcp.json missing mcpServers.nectere")
 	}
-	if srv.Type != "stdio" || srv.Command != "${PLUGIN_ROOT}/bin/nectere-mcp" ||
+	if srv.Type != "stdio" || srv.Cwd != "." || srv.Command != "./bin/nectere-mcp" || len(srv.Args) != 0 ||
 		srv.Env["NECTERE_HOST"] != "codex" || srv.Env["NECTERE_AUTO_DAEMON"] != "1" {
 		t.Fatalf("unexpected nectere MCP server config: %+v", srv)
 	}

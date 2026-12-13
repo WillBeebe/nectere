@@ -274,24 +274,9 @@ func TestRemoteControl_EndToEndOpsCorrelationSpillAndRace(t *testing.T) {
 	brA.Federation.SetPacketMeshFetcher(nodeA)
 	brB.Federation.SetPacketMeshFetcher(nodeB)
 
-	// Route remote control ops over duplex endpoints (matching T5 peer_sessions_inbound hookup).
-	hookRC := func(src *duplexBridgeEndpoint, dst *FederationBridge) {
-		origSay := src.onSay
-		src.onSay = func(fromPeer, callID, text string) {
-			var op remoteOpMessage
-			if json.Unmarshal([]byte(text), &op) == nil && IsRemoteControlOp(op.NectereOp) {
-				go func() {
-					_ = dst.HandleRemoteControlOp(ctx, fromPeer, callID, len(text), op)
-				}()
-				return
-			}
-			if origSay != nil {
-				origSay(fromPeer, callID, text)
-			}
-		}
-	}
-	hookRC(epA, brB.Federation)
-	hookRC(epB, brA.Federation)
+	// Keep control traffic on the same ordered event stream as host_hello.
+	// Calling HandleRemoteControlOp in a separate goroutine can overtake the
+	// final handshake and silently discard the first request.
 
 	// Attach RemoteControlBridge to Host A manager; Host A dials Host B automatically on first call.
 	mgrA.SetRemoteControlBridge(brA.Federation)
@@ -571,23 +556,9 @@ func TestRemoteControl_WakeRemoteMemberAttachesHubSessionToken(t *testing.T) {
 	brA.Federation.SetRemoteControlTimeout(8 * time.Second)
 	brB.Federation.SetRemoteControlTimeout(8 * time.Second)
 
-	hookRC := func(src *duplexBridgeEndpoint, dst *FederationBridge) {
-		origSay := src.onSay
-		src.onSay = func(fromPeer, callID, text string) {
-			var op remoteOpMessage
-			if json.Unmarshal([]byte(text), &op) == nil && IsRemoteControlOp(op.NectereOp) {
-				go func() {
-					_ = dst.HandleRemoteControlOp(ctx, fromPeer, callID, len(text), op)
-				}()
-				return
-			}
-			if origSay != nil {
-				origSay(fromPeer, callID, text)
-			}
-		}
-	}
-	hookRC(epA, brB.Federation)
-	hookRC(epB, brA.Federation)
+	// Keep control traffic on the same ordered event stream as host_hello.
+	// Calling HandleRemoteControlOp in a separate goroutine can overtake the
+	// final handshake and silently discard the first request.
 
 	mgrA.SetRemoteControlBridge(brA.Federation)
 	bridge := mgrA.RemoteControlBridge()
