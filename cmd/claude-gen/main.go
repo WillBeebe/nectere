@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/claude-gen/internal/plugingen"
@@ -44,7 +45,7 @@ type claudePluginManifest struct {
 	Repository  string               `json:"repository"`
 	Keywords    []string             `json:"keywords"`
 	Skills      string               `json:"skills"`
-	Agents      string               `json:"agents"`
+	Agents      []string             `json:"agents"`
 	Hooks       string               `json:"hooks"`
 	MCPServers  string               `json:"mcpServers"`
 }
@@ -587,6 +588,22 @@ func claudeKeywords() []string {
 	}
 }
 
+// claudeAgentPaths lists the rendered LLM subagent files. Claude Code 2.1+
+// rejects a directory string for plugin.json "agents"; each entry must be a
+// ./-relative path ending in ".md". Style #3 exec manifests (agents/<slug>/agent.json)
+// are not Claude subagents and are resolved by the sidecar instead.
+func claudeAgentPaths(agents []plugingen.AgentSpec) []string {
+	paths := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if a.IsExecutable {
+			continue
+		}
+		paths = append(paths, "./agents/"+a.Name+".md")
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 func buildPluginManifest(version string, meta plugingen.RootPluginMeta, agents []plugingen.AgentSpec) claudePluginManifest {
 	return claudePluginManifest{
 		Name:        "claude-nectere",
@@ -597,7 +614,7 @@ func buildPluginManifest(version string, meta plugingen.RootPluginMeta, agents [
 		Repository:  meta.Repository,
 		Keywords:    claudeKeywords(),
 		Skills:      "./skills/",
-		Agents:      "./agents/",
+		Agents:      claudeAgentPaths(agents),
 		Hooks:       "./hooks/hooks.json",
 		MCPServers:  "./.mcp.json",
 	}
