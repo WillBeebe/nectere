@@ -576,21 +576,42 @@ func soakSLO2Storage(t *testing.T, env *soakEnv, st *soakSLO1State) string {
 		amp, dirBytes, st.verifiedArtifactBytes, gzCount, gzBytes, st.rawTranscriptBytes, walBytes)
 }
 
+type soakLockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *soakLockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *soakLockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func soakRunStyle3Binary(t *testing.T, ctx context.Context, binPath, rootID, wsRoot, binName, wantAction string, payload, initLine json.RawMessage, iters int) time.Duration {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, binPath)
 	stdin, err1 := cmd.StdinPipe()
 	stdout, err2 := cmd.StdoutPipe()
-	var stderrBuf bytes.Buffer
+	var stderrBuf soakLockedBuffer
 	cmd.Stderr = &stderrBuf
 	w2NoErr(t, errors.Join(err1, err2, cmd.Start()), "start "+binName)
 	reader, binLats := bufio.NewReaderSize(stdout, 1<<20), make([]time.Duration, iters)
 	sendRecv := func(line []byte) (execagents.OutgoingMessage, time.Duration) {
 		t0 := time.Now()
 		_, wErr := stdin.Write(append(line, '\n'))
-		w2NoErr(t, wErr, fmt.Sprintf("SLO4 %s write(stderr=%s)", binName, stderrBuf.String()))
+		if wErr != nil {
+			w2NoErr(t, wErr, fmt.Sprintf("SLO4 %s write(stderr=%s)", binName, stderrBuf.String()))
+		}
 		resp, rErr := reader.ReadString('\n')
-		w2NoErr(t, rErr, "SLO4 read "+binName)
+		if rErr != nil {
+			w2NoErr(t, rErr, fmt.Sprintf("SLO4 read %s(stderr=%s)", binName, stderrBuf.String()))
+		}
 		return soakDecodeFrame(t, resp, "SLO4 binary "+binName), time.Since(t0)
 	}
 	if ack, _ := sendRecv(initLine); ack.Type != "init_ack" {
