@@ -78,7 +78,7 @@ type (
 	}
 	liveAssetCacheEntry struct {
 		dir       string
-		sigs      [8]assetFileSig
+		sigs      [10]assetFileSig
 		sigN      int
 		asset     cachedStaticAsset
 		gzChecked bool
@@ -610,6 +610,7 @@ func (s *Server) routes() {
 			return map[string]any{"resolved": true, "swarm": snap}, nil
 		})},
 		{"GET /api/workspaces", s.handleListWorkspaces},
+		{"GET /api/workspaces/graph", s.handleWorkspaceGraph},
 		{"GET /api/workspaces/events", s.handleWorkspaceEvents},
 		{"POST /api/workspaces/message", swarmPostHandler(s, false, true, "workspace_message", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, _ *http.Request, req wsMsgReq) (any, error) {
 			return m.WorkspaceMessage(swarm.WorkspaceMessageRequest{
@@ -763,8 +764,8 @@ func serveCachedStaticAsset(w http.ResponseWriter, r *http.Request, asset cached
 	_, _ = w.Write(body)
 }
 
-func statLiveAsset(liveDir, name string) ([8]assetFileSig, int, bool) {
-	var sigs [8]assetFileSig
+func statLiveAsset(liveDir, name string) ([10]assetFileSig, int, bool) {
+	var sigs [10]assetFileSig
 	if name == "app.js" {
 		if len(appJSModules) > len(sigs) {
 			return sigs, 0, false
