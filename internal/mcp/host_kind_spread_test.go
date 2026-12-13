@@ -105,9 +105,9 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 	if poolRes.IsError {
 		t.Fatalf("pools[] spawn failed: %s", firstText(poolRes))
 	}
-	snap, err := h.Mgr.GetSwarm(sid)
-	if err != nil {
-		t.Fatalf("GetSwarm: %v", err)
+	snap, ok := h.Mgr.GetSwarm(sid)
+	if !ok {
+		t.Fatalf("GetSwarm(%q) not found", sid)
 	}
 	counts := make(map[string]int)
 	for i := 1; i <= 8; i++ {
