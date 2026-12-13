@@ -2041,6 +2041,7 @@ const (
 	ScoreHostSwitchCooldown         = 45 * time.Second
 	ScoreHostStickyTTL              = 30 * time.Minute
 	VirtualSlotReservationTTL       = 30 * time.Second
+	VirtualSlotMinHold              = 8 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.

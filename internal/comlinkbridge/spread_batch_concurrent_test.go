@@ -138,3 +138,57 @@ func TestSelectHostForProfile_SpreadBatchScalesPast33Slots(t *testing.T) {
 		}
 	}
 }
+
+// TestSelectHostForProfile_SpreadBatchSurvivesMidBurstHeartbeat guards LB5: a capacity
+// heartbeat arriving milliseconds after the first wave of a burst (before dispatched
+// tasks register on the peer) must not retire virtual slot reservations and pull the
+// tail of the burst onto one host. Once a heartbeat arrives past VirtualSlotMinHold,
+// reservations retire normally.
+func TestSelectHostForProfile_SpreadBatchSurvivesMidBurstHeartbeat(t *testing.T) {
+	fed, peers, t0 := seedUniformSpreadBridge(t, 240, 4, 64)
+	picked := make(map[string]int, len(peers))
+	pick := func(idx int, now time.Time) string {
+		t.Helper()
+		res := fed.SelectHostForProfile(TaskProfile{
+			SwarmID:         "swm-hb-burst",
+			TaskKind:        TaskKindLLMWorker,
+			PlacementPolicy: PlacementPolicyMeshOnly,
+			PreferredRole:   "worker",
+			SpreadBatch:     true,
+			ReserveSlotKey:  fmt.Sprintf("swm-hb-burst:w-%d", idx),
+			Now:             now,
+		})
+		if res.Winner == nil || res.Winner.IsLocal {
+			t.Fatalf("iter %d: expected remote winner, got %+v", idx, res)
+		}
+		picked[res.Winner.PeerID]++
+		return res.Winner.PeerID
+	}
+
+	for i := 0; i < 80; i++ {
+		pick(i, t0)
+	}
+	// Simulate peer[0] sending a heartbeat 200ms later, still showing 64 free slots.
+	fed.mu.Lock()
+	fed.circuits[peers[0]].capacity.UpdatedAt = t0.Add(200 * time.Millisecond)
+	fed.mu.Unlock()
+
+	t1 := t0.Add(1500 * time.Millisecond)
+	for i := 80; i < 100; i++ {
+		pick(i, t1)
+	}
+	for _, p := range peers {
+		if got := picked[p]; got < 22 || got > 28 {
+			t.Fatalf("peer %.16s got %d/100 spawns after mid-burst heartbeat, want 22..28 (all=%v)", p, got, picked)
+		}
+	}
+
+	// Past VirtualSlotMinHold, a fresher heartbeat retires the earlier reservations.
+	tLate := t1.Add(VirtualSlotMinHold + time.Second)
+	fed.mu.Lock()
+	fed.circuits[peers[0]].capacity.UpdatedAt = tLate
+	fed.mu.Unlock()
+	if got := pick(100, tLate); got != peers[0] {
+		t.Fatalf("expected peer[0] %.16s after min-hold heartbeat retirement, got %.16s", peers[0], got)
+	}
+}

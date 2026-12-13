@@ -541,7 +541,7 @@ func effectiveCapacityForEntry(ent *peerDirCircuitEntry, now time.Time) HostCapa
 		if !now.Before(res.ExpiresAt) {
 			continue
 		}
-		if !capInfo.UpdatedAt.IsZero() && capInfo.UpdatedAt.After(res.CreatedAt) {
+		if virtualSlotRetiredByCapacity(res, capInfo.UpdatedAt) {
 			continue
 		}
 		activeReserved++
@@ -654,7 +654,7 @@ func (f *PeerSessions) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySn
 			if resMap := f.slotReservations[peerNum]; len(resMap) > 0 {
 				resList := make([]virtualSlotReservation, 0, len(resMap))
 				for _, res := range resMap {
-					if !ent.baseCapacity.UpdatedAt.IsZero() && ent.baseCapacity.UpdatedAt.After(res.CreatedAt) {
+					if virtualSlotRetiredByCapacity(res, ent.baseCapacity.UpdatedAt) {
 						continue
 					}
 					resList = append(resList, res)
