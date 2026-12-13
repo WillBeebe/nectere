@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -346,12 +348,12 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 		}
 	}
 
-	// g. Compute workspace tree hash and pkg closure hash in the outer process.
-	detectedBase, treeSHA256, err := ComputeWorkspaceTreeHash(ctx, workDir)
+	// g. Compute workspace tree hash and pkg closure hash safely in the outer process.
+	detectedBase, treeSHA256, err := computeSandboxWorkspaceTreeHash(ctx, workDir)
 	if err != nil {
 		return ExecutionReceipt{}, nil, err
 	}
-	pkgClosureHash, err := ComputePkgClosureHash(ctx, workDir, normArgv)
+	pkgClosureHash, err := computeSandboxPkgClosureHash(ctx, workDir, normArgv, e.maxBundleBytes)
 	if err != nil {
 		return ExecutionReceipt{}, nil, err
 	}
@@ -483,7 +485,7 @@ func isSandboxForbiddenEnvKey(upper string) bool {
 	if isForbiddenEnvKey(upper) {
 		return true
 	}
-	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "BASH_FUNC_") {
 		return true
 	}
 	switch upper {
@@ -715,27 +717,49 @@ func validateSandboxOutputRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
+func isStrictSubpath(baseDir, target string) bool {
+	rel, err := filepath.Rel(baseDir, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
 func readSandboxOutputArtifact(workDir, cleanRel string, maxOutputBytes int64) ([]byte, string, error) {
 	resolvedRel, err := resolveSandboxPathWithinRoot(workDir, cleanRel)
 	if err != nil {
 		return nil, "", err
 	}
+	origAbs := filepath.Join(workDir, filepath.FromSlash(cleanRel))
 	targetAbs := filepath.Join(workDir, filepath.FromSlash(resolvedRel))
 
 	evalWork, err := filepath.EvalSymlinks(workDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: resolve workspace root: %v", ErrSandboxOutputMissing, err)
 	}
-	evalTarget, err := filepath.EvalSymlinks(targetAbs)
+	evalOrig, err := filepath.EvalSymlinks(origAbs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", fmt.Errorf("%w: %s not found", ErrSandboxOutputMissing, cleanRel)
 		}
 		return nil, "", fmt.Errorf("%w: resolve output %q: %v", ErrSandboxOutputMissing, cleanRel, err)
 	}
-	relCheck, relErr := filepath.Rel(evalWork, evalTarget)
-	if relErr != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+	if !isStrictSubpath(evalWork, evalOrig) {
 		return nil, "", fmt.Errorf("%w: %w: output %q resolves outside sandbox workspace", ErrSandboxOutputMissing, ErrPathTraversal, cleanRel)
+	}
+
+	evalTarget, err := filepath.EvalSymlinks(targetAbs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("%w: %s not found", ErrSandboxOutputMissing, cleanRel)
+		}
+		return nil, "", fmt.Errorf("%w: resolve target %q: %v", ErrSandboxOutputMissing, cleanRel, err)
+	}
+	if !isStrictSubpath(evalWork, evalTarget) {
+		return nil, "", fmt.Errorf("%w: %w: output %q resolves outside sandbox workspace", ErrSandboxOutputMissing, ErrPathTraversal, cleanRel)
+	}
+	if evalOrig != evalTarget {
+		return nil, "", fmt.Errorf("%w: %w: output %q resolution mismatch", ErrSandboxOutputMissing, ErrPathTraversal, cleanRel)
 	}
 
 	linfo, lerr := os.Lstat(targetAbs)
@@ -745,7 +769,7 @@ func readSandboxOutputArtifact(workDir, cleanRel string, maxOutputBytes int64) (
 		}
 		return nil, "", fmt.Errorf("%w: stat output %q: %v", ErrSandboxOutputMissing, cleanRel, lerr)
 	}
-	if linfo.Mode()&os.ModeSymlink == 0 && !linfo.Mode().IsRegular() {
+	if !linfo.Mode().IsRegular() {
 		return nil, "", fmt.Errorf("%w: output %q is not a regular file", ErrSandboxOutputMissing, cleanRel)
 	}
 
@@ -759,7 +783,7 @@ func readSandboxOutputArtifact(workDir, cleanRel string, maxOutputBytes int64) (
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: stat open output %q: %v", ErrSandboxOutputMissing, cleanRel, err)
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() || !os.SameFile(linfo, fi) {
 		return nil, "", fmt.Errorf("%w: output %q is not a regular file", ErrSandboxOutputMissing, cleanRel)
 	}
 	if fi.Size() > maxOutputBytes {
@@ -778,51 +802,127 @@ func readSandboxOutputArtifact(workDir, cleanRel string, maxOutputBytes int64) (
 }
 
 func resolveSandboxPathWithinRoot(absRoot, cleanRel string) (string, error) {
-	curRel := cleanRel
-	for hop := 0; hop < maxSymlinkHops; hop++ {
-		segs := strings.Split(curRel, "/")
-		rebuilt := ""
-		restarted := false
-		for i, seg := range segs {
-			if rebuilt == "" {
-				rebuilt = seg
-			} else {
-				rebuilt = rebuilt + "/" + seg
-			}
-			full := filepath.Join(absRoot, filepath.FromSlash(rebuilt))
-			info, err := os.Lstat(full)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					return "", fmt.Errorf("%w: %s not found", ErrSandboxOutputMissing, cleanRel)
-				}
-				return "", fmt.Errorf("%w: lstat %q: %v", ErrSandboxOutputMissing, rebuilt, err)
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				target, rErr := os.Readlink(full)
-				if rErr != nil {
-					return "", fmt.Errorf("%w: readlink %q: %v", ErrSandboxOutputMissing, rebuilt, rErr)
-				}
-				nextBase, vErr := validateSandboxIntraLink(rebuilt, target)
-				if vErr != nil {
-					return "", fmt.Errorf("%w: %w: %v", ErrSandboxOutputMissing, ErrPathTraversal, vErr)
-				}
-				if i+1 < len(segs) {
-					curRel = path.Clean(nextBase + "/" + strings.Join(segs[i+1:], "/"))
-				} else {
-					curRel = nextBase
-				}
-				if curRel == "." || curRel == ".." || strings.HasPrefix(curRel, "../") || strings.HasPrefix(curRel, "/") {
-					return "", fmt.Errorf("%w: %w: output %q escapes workspace", ErrSandboxOutputMissing, ErrPathTraversal, cleanRel)
-				}
-				restarted = true
-				break
-			}
-		}
-		if !restarted {
-			return curRel, nil
-		}
+	wrap := func(err error) error {
+		return fmt.Errorf("%w: %w", ErrSandboxOutputMissing, err)
 	}
-	return "", fmt.Errorf("%w: %w: symlink resolution exceeded %d hops for %q", ErrSandboxOutputMissing, ErrPathTraversal, maxSymlinkHops, cleanRel)
+	return resolveSandboxSegments(cleanRel, false, wrap, func(rel string, hasRemaining bool) (bool, string, error) {
+		full := filepath.Join(absRoot, filepath.FromSlash(rel))
+		info, err := os.Lstat(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, "", fmt.Errorf("%w: %s not found", ErrSandboxOutputMissing, cleanRel)
+			}
+			return false, "", fmt.Errorf("%w: lstat %q: %v", ErrSandboxOutputMissing, rel, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, rErr := os.Readlink(full)
+			if rErr != nil {
+				return false, "", fmt.Errorf("%w: readlink %q: %v", ErrSandboxOutputMissing, rel, rErr)
+			}
+			return true, target, nil
+		}
+		if hasRemaining && !info.IsDir() {
+			return false, "", fmt.Errorf("%w: %s not found (non-directory component %q)", ErrSandboxOutputMissing, cleanRel, rel)
+		}
+		return false, "", nil
+	})
+}
+
+var sandboxManifestFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum", "package.json", "Cargo.toml", "Cargo.lock", "pyproject.toml", "Makefile"}
+
+func computeSandboxPkgClosureHash(ctx context.Context, workDir string, canonicalArgv []string, maxBytes int64) (string, error) {
+	type manifestDigest struct {
+		name string
+		sum  [sha256.Size]byte
+	}
+	var safeDigests []manifestDigest
+	allSafe := true
+	for _, name := range sandboxManifestFiles {
+		if _, err := os.Lstat(filepath.Join(workDir, name)); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		data, _, err := readSandboxOutputArtifact(workDir, name, maxBytes)
+		if err != nil {
+			allSafe = false
+			continue
+		}
+		safeDigests = append(safeDigests, manifestDigest{
+			name: name,
+			sum:  sha256.Sum256(data),
+		})
+	}
+	if allSafe {
+		return ComputePkgClosureHash(ctx, workDir, canonicalArgv)
+	}
+
+	h := sha256.New()
+	writeLenField(h, "pkg-closure-v1")
+	for _, m := range safeDigests {
+		writeLenField(h, m.name)
+		_, _ = h.Write(m.sum[:])
+	}
+	writeUint32(h, uint32(len(canonicalArgv)))
+	for _, arg := range canonicalArgv {
+		writeLenField(h, arg)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func computeSandboxWorkspaceTreeHash(ctx context.Context, workDir string) (string, string, error) {
+	hasSpecial := false
+	_ = filepath.WalkDir(workDir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+			hasSpecial = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if !hasSpecial {
+		return ComputeWorkspaceTreeHash(ctx, workDir)
+	}
+
+	h := sha256.New()
+	writeLenField(h, "dir-walk-v1")
+	err := filepath.WalkDir(workDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == workDir {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() && (name == ".git" || name == "node_modules") {
+			return filepath.SkipDir
+		}
+		rel, err := filepath.Rel(workDir, p)
+		if err != nil {
+			return err
+		}
+		writeLenField(h, filepath.ToSlash(rel))
+		if d.IsDir() {
+			writeLenField(h, "DIR")
+			return nil
+		}
+		if d.Type()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice) != 0 {
+			writeLenField(h, "SPECIAL")
+			return nil
+		}
+		writePathContentDigest(h, p)
+		return nil
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("buildbroker: walk workspace %q: %w", workDir, err)
+	}
+	return "", hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type pendingSandboxSymlink struct {
+	rel    string
+	dst    string
+	target string
 }
 
 func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxFiles int) error {
@@ -831,7 +931,14 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 	}
 	// Bound total uncompressed tar stream bytes to guard against gzip/sparse bombs while
 	// allowing valid tar headers and 512-byte padding overhead up to maxFiles.
-	maxStreamBytes := maxBytes + int64(maxFiles)*4096 + (1 << 20)
+	overhead := int64(maxFiles)*4096 + (1 << 20)
+	if maxFiles > 0 && int64(maxFiles) > (math.MaxInt64-(1<<20))/4096 {
+		overhead = math.MaxInt64 - maxBytes - 1
+	}
+	maxStreamBytes := maxBytes + overhead
+	if maxStreamBytes < maxBytes || maxStreamBytes >= math.MaxInt64 {
+		maxStreamBytes = math.MaxInt64 - 1
+	}
 
 	var (
 		rawReader io.Reader = bytes.NewReader(bundleTar)
@@ -843,6 +950,11 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 		if err != nil {
 			return fmt.Errorf("%w: invalid gzip bundle: %v", ErrSandboxBundleInvalid, err)
 		}
+		defer func() {
+			if gzReader != nil {
+				_ = gzReader.Close()
+			}
+		}()
 		rawReader = gzReader
 	}
 
@@ -853,6 +965,7 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 	var totalBytes int64
 	seenKinds := make(map[string]byte)
 	symlinks := make(map[string]string)
+	var pendingSymlinks []pendingSandboxSymlink
 
 	for {
 		hdr, err := tr.Next()
@@ -860,9 +973,6 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 			break
 		}
 		if err != nil {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			if limitedStream.N <= 0 {
 				return fmt.Errorf("%w: bundle uncompressed stream exceeds safety bound", ErrSandboxBundleInvalid)
 			}
@@ -871,37 +981,25 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 
 		entryCount++
 		if entryCount > maxFiles {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return fmt.Errorf("%w: file count exceeds limit %d", ErrSandboxBundleInvalid, maxFiles)
 		}
 
 		if hdr.Mode&(0o4000|0o2000) != 0 || hdr.FileInfo().Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return fmt.Errorf("%w: setuid/setgid mode bits forbidden on %q", ErrSandboxBundleInvalid, hdr.Name)
 		}
 		if err := validateTarHeaderModeType(hdr); err != nil {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return err
+		}
+		if strings.HasSuffix(hdr.Name, "/") && hdr.Typeflag != tar.TypeDir {
+			return fmt.Errorf("%w: non-directory entry %q cannot end with '/'", ErrSandboxBundleInvalid, hdr.Name)
 		}
 
 		clean, isRoot, err := sanitizeSandboxTarPath(hdr.Name)
 		if err != nil {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return err
 		}
 		if isRoot {
 			if hdr.Typeflag != tar.TypeDir {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: archive root entry must be a directory", ErrSandboxBundleInvalid)
 			}
 			continue
@@ -909,18 +1007,12 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 
 		if prevKind, dup := seenKinds[clean]; dup {
 			if !(hdr.Typeflag == tar.TypeDir && prevKind == tar.TypeDir) {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: duplicate archive entry %q", ErrSandboxBundleInvalid, clean)
 			}
 			continue
 		}
 
-		if err := ensureNoSandboxSymlinkAncestors(workDir, clean); err != nil {
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
+		if err := ensureSandboxEntryAncestors(workDir, clean, seenKinds); err != nil {
 			return err
 		}
 		dst := filepath.Join(workDir, filepath.FromSlash(clean))
@@ -929,69 +1021,44 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 		case tar.TypeDir:
 			if info, lerr := os.Lstat(dst); lerr == nil {
 				if !info.IsDir() {
-					if gzReader != nil {
-						_ = gzReader.Close()
-					}
 					return fmt.Errorf("%w: directory entry %q conflicts with existing non-directory", ErrSandboxBundleInvalid, clean)
 				}
 			} else if !errors.Is(lerr, os.ErrNotExist) {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: lstat %q: %v", ErrSandboxBundleInvalid, clean, lerr)
-			} else if err := os.MkdirAll(dst, 0o755); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
+			} else {
+				if err := createSandboxParentDirs(workDir, clean, seenKinds); err != nil {
+					return err
 				}
-				return fmt.Errorf("%w: mkdir %q: %v", ErrSandboxBundleInvalid, clean, err)
+				if err := os.MkdirAll(dst, 0o755); err != nil {
+					return fmt.Errorf("%w: mkdir %q: %v", ErrSandboxBundleInvalid, clean, err)
+				}
 			}
 			seenKinds[clean] = tar.TypeDir
 
 		case tar.TypeReg, tar.TypeRegA:
 			if hdr.Size < 0 || hdr.Size > maxBytes-totalBytes {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: extracted bytes exceed limit %d", ErrSandboxBundleInvalid, maxBytes)
 			}
 			totalBytes += hdr.Size
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
-				return fmt.Errorf("%w: mkdir parent for %q: %v", ErrSandboxBundleInvalid, clean, err)
+			if err := createSandboxParentDirs(workDir, clean, seenKinds); err != nil {
+				return err
 			}
 			if _, lerr := os.Lstat(dst); lerr == nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: refusing to overwrite existing entry %q", ErrSandboxBundleInvalid, clean)
 			}
 			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 			if err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: create %q: %v", ErrSandboxBundleInvalid, clean, err)
 			}
 			n, copyErr := io.Copy(out, io.LimitReader(tr, hdr.Size+1))
 			closeErr := out.Close()
 			if copyErr != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: write %q: %v", ErrSandboxBundleInvalid, clean, copyErr)
 			}
 			if closeErr != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: close %q: %v", ErrSandboxBundleInvalid, clean, closeErr)
 			}
 			if n != hdr.Size {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: entry %q size mismatch (%d != %d)", ErrSandboxBundleInvalid, clean, n, hdr.Size)
 			}
 			mode := os.FileMode(0o644)
@@ -999,70 +1066,62 @@ func extractSandboxBundle(workDir string, bundleTar []byte, maxBytes int64, maxF
 				mode = 0o755
 			}
 			if err := os.Chmod(dst, mode); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: chmod %q: %v", ErrSandboxBundleInvalid, clean, err)
 			}
 			seenKinds[clean] = tar.TypeReg
 
 		case tar.TypeSymlink:
-			if _, err := validateSandboxIntraLink(clean, hdr.Linkname); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
+			if err := validateSandboxLinkTargetSyntax(clean, hdr.Linkname); err != nil {
+				return fmt.Errorf("%w: %v", ErrSandboxBundleInvalid, err)
+			}
+			if err := createSandboxParentDirs(workDir, clean, seenKinds); err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
-				return fmt.Errorf("%w: mkdir parent for symlink %q: %v", ErrSandboxBundleInvalid, clean, err)
-			}
 			if _, lerr := os.Lstat(dst); lerr == nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
 				return fmt.Errorf("%w: refusing to overwrite existing entry %q with symlink", ErrSandboxBundleInvalid, clean)
-			}
-			if err := os.Symlink(hdr.Linkname, dst); err != nil {
-				if gzReader != nil {
-					_ = gzReader.Close()
-				}
-				return fmt.Errorf("%w: create symlink %q: %v", ErrSandboxBundleInvalid, clean, err)
 			}
 			symlinks[clean] = hdr.Linkname
 			seenKinds[clean] = tar.TypeSymlink
+			pendingSymlinks = append(pendingSymlinks, pendingSandboxSymlink{
+				rel:    clean,
+				dst:    dst,
+				target: hdr.Linkname,
+			})
 
 		case tar.TypeLink:
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return fmt.Errorf("%w: hardlink entry %q -> %q is forbidden", ErrSandboxBundleInvalid, clean, hdr.Linkname)
 
 		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return fmt.Errorf("%w: device/FIFO entry %q (type %q) is forbidden", ErrSandboxBundleInvalid, clean, hdr.Typeflag)
 
 		default:
-			if gzReader != nil {
-				_ = gzReader.Close()
-			}
 			return fmt.Errorf("%w: unsupported tar entry type %q for %q", ErrSandboxBundleInvalid, hdr.Typeflag, clean)
 		}
 	}
 
 	if gzReader != nil {
-		if err := gzReader.Close(); err != nil {
+		err := gzReader.Close()
+		gzReader = nil
+		if err != nil {
 			return fmt.Errorf("%w: corrupt gzip trailer: %v", ErrSandboxBundleInvalid, err)
 		}
 	}
 
-	for rel := range symlinks {
-		if _, err := resolveSandboxLexicalSymlinkMap(rel, symlinks); err != nil {
-			return err
+	if len(symlinks) > 0 {
+		linkNames := make([]string, 0, len(symlinks))
+		for rel := range symlinks {
+			linkNames = append(linkNames, rel)
+		}
+		sort.Strings(linkNames)
+		for _, rel := range linkNames {
+			if _, err := resolveSandboxSymlinkMap(rel, symlinks); err != nil {
+				return err
+			}
+		}
+		for _, sym := range pendingSymlinks {
+			if err := os.Symlink(sym.target, sym.dst); err != nil {
+				return fmt.Errorf("%w: create symlink %q: %v", ErrSandboxBundleInvalid, sym.rel, err)
+			}
 		}
 	}
 	return nil
@@ -1110,73 +1169,158 @@ func sanitizeSandboxTarPath(raw string) (clean string, isRoot bool, err error) {
 	return c, false, nil
 }
 
-func validateSandboxIntraLink(relLinkPath, linkTarget string) (string, error) {
+func validateSandboxLinkTargetSyntax(relLinkPath, linkTarget string) error {
 	if linkTarget == "" || strings.IndexByte(linkTarget, 0) >= 0 || strings.ContainsRune(linkTarget, '\\') {
-		return "", fmt.Errorf("%w: unsafe symlink target %q for %q", ErrSandboxBundleInvalid, linkTarget, relLinkPath)
+		return fmt.Errorf("unsafe symlink target %q for %q", linkTarget, relLinkPath)
 	}
 	if strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) || (len(linkTarget) >= 2 && linkTarget[1] == ':') {
-		return "", fmt.Errorf("%w: absolute symlink target %q forbidden on %q", ErrSandboxBundleInvalid, linkTarget, relLinkPath)
+		return fmt.Errorf("absolute symlink target %q forbidden on %q", linkTarget, relLinkPath)
 	}
-	linkDir := path.Dir(relLinkPath)
-	resolved := path.Clean(path.Join(linkDir, linkTarget))
-	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
-		return "", fmt.Errorf("%w: symlink %q -> %q escapes sandbox root", ErrSandboxBundleInvalid, relLinkPath, linkTarget)
-	}
-	depth := 0
-	if linkDir != "." {
-		depth = len(strings.Split(linkDir, "/"))
-	}
-	for _, seg := range strings.Split(linkTarget, "/") {
-		switch seg {
-		case "", ".":
-		case "..":
-			depth--
-			if depth < 0 {
-				return "", fmt.Errorf("%w: symlink %q -> %q traverses above sandbox root", ErrSandboxBundleInvalid, relLinkPath, linkTarget)
-			}
-		default:
-			depth++
-		}
-	}
-	return resolved, nil
+	return nil
 }
 
-func resolveSandboxLexicalSymlinkMap(start string, symlinks map[string]string) (string, error) {
-	cur := start
-	for hop := 0; hop < maxSymlinkHops; hop++ {
-		target, isLink := symlinks[cur]
-		if !isLink {
-			return cur, nil
+func splitSandboxSlashSegments(p string) []string {
+	if p == "" {
+		return nil
+	}
+	raw := strings.Split(p, "/")
+	out := make([]string, 0, len(raw))
+	for _, seg := range raw {
+		if seg == "" || seg == "." {
+			continue
 		}
-		next, err := validateSandboxIntraLink(cur, target)
+		out = append(out, seg)
+	}
+	return out
+}
+
+type sandboxSegmentLookup func(rel string, hasRemaining bool) (isSymlink bool, target string, err error)
+
+func resolveSandboxSegments(start string, allowRoot bool, wrapErr func(error) error, lookup sandboxSegmentLookup) (string, error) {
+	if start == "" || start == "." {
+		return "", wrapErr(fmt.Errorf("%w: invalid relative path %q", ErrPathTraversal, start))
+	}
+	curParts := make([]string, 0, 8)
+	pending := splitSandboxSlashSegments(start)
+	hops := 0
+
+	for len(pending) > 0 {
+		seg := pending[0]
+		pending = pending[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(curParts) == 0 {
+				return "", wrapErr(fmt.Errorf("%w: path %q escapes sandbox root", ErrPathTraversal, start))
+			}
+			curParts = curParts[:len(curParts)-1]
+			continue
+		}
+
+		nextRel := seg
+		if len(curParts) > 0 {
+			nextRel = strings.Join(curParts, "/") + "/" + seg
+		}
+		isLink, target, err := lookup(nextRel, len(pending) > 0)
 		if err != nil {
 			return "", err
 		}
-		cur = next
+		if isLink {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", wrapErr(fmt.Errorf("%w: symlink resolution exceeded %d hops for %q", ErrPathTraversal, maxSymlinkHops, start))
+			}
+			if err := validateSandboxLinkTargetSyntax(nextRel, target); err != nil {
+				return "", wrapErr(fmt.Errorf("%w: %v", ErrPathTraversal, err))
+			}
+			targetSegs := splitSandboxSlashSegments(target)
+			if len(targetSegs) > 0 {
+				nextPending := make([]string, 0, len(targetSegs)+len(pending))
+				nextPending = append(nextPending, targetSegs...)
+				nextPending = append(nextPending, pending...)
+				pending = nextPending
+			}
+			continue
+		}
+		curParts = append(curParts, seg)
 	}
-	return "", fmt.Errorf("%w: symlink loop starting at %q", ErrSandboxBundleInvalid, start)
+
+	if len(curParts) == 0 {
+		if allowRoot {
+			return ".", nil
+		}
+		return "", wrapErr(fmt.Errorf("%w: path %q resolves to workspace root", ErrPathTraversal, start))
+	}
+	return strings.Join(curParts, "/"), nil
 }
 
-func ensureNoSandboxSymlinkAncestors(rootDir, relPath string) error {
+func resolveSandboxSymlinkMap(start string, symlinks map[string]string) (string, error) {
+	wrap := func(err error) error {
+		return fmt.Errorf("%w: %w", ErrSandboxBundleInvalid, err)
+	}
+	return resolveSandboxSegments(start, true, wrap, func(rel string, _ bool) (bool, string, error) {
+		target, isLink := symlinks[rel]
+		return isLink, target, nil
+	})
+}
+
+func ensureSandboxEntryAncestors(rootDir, relPath string, seenKinds map[string]byte) error {
 	dir := path.Dir(relPath)
 	if dir == "." || dir == "" {
 		return nil
 	}
-	cur := rootDir
+	curRel := ""
+	curAbs := rootDir
 	for _, seg := range strings.Split(dir, "/") {
-		cur = filepath.Join(cur, seg)
-		info, err := os.Lstat(cur)
+		if curRel == "" {
+			curRel = seg
+		} else {
+			curRel = curRel + "/" + seg
+		}
+		if kind, ok := seenKinds[curRel]; ok {
+			if kind == tar.TypeSymlink {
+				return fmt.Errorf("%w: parent component %q is a symlink", ErrSandboxBundleInvalid, seg)
+			}
+			if kind != tar.TypeDir {
+				return fmt.Errorf("%w: parent component %q is not a directory", ErrSandboxBundleInvalid, seg)
+			}
+		}
+		curAbs = filepath.Join(curAbs, seg)
+		info, err := os.Lstat(curAbs)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%w: lstat ancestor %q: %v", ErrSandboxBundleInvalid, cur, err)
+			return fmt.Errorf("%w: lstat ancestor %q: %v", ErrSandboxBundleInvalid, curAbs, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%w: parent component %q is a symlink", ErrSandboxBundleInvalid, seg)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("%w: parent component %q is not a directory", ErrSandboxBundleInvalid, seg)
+		}
+	}
+	return nil
+}
+
+func createSandboxParentDirs(rootDir, relPath string, seenKinds map[string]byte) error {
+	dir := path.Dir(relPath)
+	if dir == "." || dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(rootDir, filepath.FromSlash(dir)), 0o755); err != nil {
+		return fmt.Errorf("%w: mkdir parent for %q: %v", ErrSandboxBundleInvalid, relPath, err)
+	}
+	curRel := ""
+	for _, seg := range strings.Split(dir, "/") {
+		if curRel == "" {
+			curRel = seg
+		} else {
+			curRel = curRel + "/" + seg
+		}
+		if _, ok := seenKinds[curRel]; !ok {
+			seenKinds[curRel] = tar.TypeDir
 		}
 	}
 	return nil

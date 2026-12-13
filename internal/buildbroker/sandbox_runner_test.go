@@ -302,6 +302,50 @@ func TestSandboxBundleSafety(t *testing.T) {
 			}),
 		},
 		{
+			name: "chained_symlink_prefix_loop",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "a", typeflag: tar.TypeSymlink, linkname: "b/c"},
+				{name: "b", typeflag: tar.TypeSymlink, linkname: "a/d"},
+			}),
+		},
+		{
+			name: "chained_escaping_symlink_via_root_alias",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "a/b/c/root", typeflag: tar.TypeSymlink, linkname: "../../.."},
+				{name: "escape", typeflag: tar.TypeSymlink, linkname: "a/b/c/root/../../../etc/passwd"},
+			}),
+		},
+		{
+			name: "chained_escaping_symlink_reverse_order",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "escape", typeflag: tar.TypeSymlink, linkname: "a/b/c/root/../../../etc/passwd"},
+				{name: "a/b/c/root", typeflag: tar.TypeSymlink, linkname: "../../.."},
+			}),
+		},
+		{
+			name: "chained_escaping_symlink_named_go_mod",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "a/b/c/root", typeflag: tar.TypeSymlink, linkname: "../../.."},
+				{name: "go.mod", typeflag: tar.TypeSymlink, linkname: "a/b/c/root/../../../etc/passwd"},
+			}),
+		},
+		{
+			name: "chained_escaping_symlink_nested_bounce",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "sub/up", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "escape", typeflag: tar.TypeSymlink, linkname: "sub/up/../outside"},
+			}),
+		},
+		{
+			name: "chained_escaping_symlink_multi_hop_dot_alias",
+			bundleTar: buildTestTar(t, false, []tarTestEntry{
+				{name: "d1/d2/s1", typeflag: tar.TypeSymlink, linkname: "../s2"},
+				{name: "d1/s2", typeflag: tar.TypeSymlink, linkname: "../s3"},
+				{name: "s3", typeflag: tar.TypeSymlink, linkname: "."},
+				{name: "escape", typeflag: tar.TypeSymlink, linkname: "d1/d2/s1/../etc/passwd"},
+			}),
+		},
+		{
 			name: "write_through_symlink_ancestor",
 			bundleTar: buildTestTar(t, false, []tarTestEntry{
 				{name: "sub", typeflag: tar.TypeDir},
@@ -386,6 +430,9 @@ func TestSandboxBundleSafety(t *testing.T) {
 			if !errors.Is(err, ErrSandboxBundleInvalid) {
 				t.Fatalf("extractSandboxBundle(%s) expected ErrSandboxBundleInvalid, got %v", tc.name, err)
 			}
+			if _, lerr := os.Lstat(filepath.Join(workDir, "escape")); lerr == nil {
+				t.Fatalf("extractSandboxBundle(%s) left escaping symlink on disk", tc.name)
+			}
 
 			// Also verify SandboxExecutor.Run rejects via ErrSandboxBundleInvalid when Linux + unshare binary exist.
 			if runtime.GOOS == "linux" {
@@ -409,13 +456,19 @@ func TestSandboxBundleSafety(t *testing.T) {
 		})
 	}
 
-	// Valid .tar.gz with subdirectory and safe intra-bundle relative symlink.
+	// Valid .tar.gz with subdirectory and safe intra-bundle relative and chained symlinks.
 	goodBundle := buildTestTar(t, true, []tarTestEntry{
 		{name: ".", typeflag: tar.TypeDir, mode: 0o755},
 		{name: "sub", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "sub/nested", typeflag: tar.TypeDir, mode: 0o755},
 		{name: "sub/hello.txt", body: []byte("hello-sandbox\n"), mode: 0o644},
+		{name: "sub/nested/deep.txt", body: []byte("deep-ok\n"), mode: 0o644},
 		{name: "run.sh", body: []byte("#!/bin/sh\n"), mode: 0o755},
 		{name: "hello.link", typeflag: tar.TypeSymlink, linkname: "sub/hello.txt"},
+		{name: "dir", typeflag: tar.TypeSymlink, linkname: "sub/nested"},
+		{name: "alias.link", typeflag: tar.TypeSymlink, linkname: "dir/../nested/deep.txt"},
+		{name: "sub/up", typeflag: tar.TypeSymlink, linkname: ".."},
+		{name: "up_alias.link", typeflag: tar.TypeSymlink, linkname: "sub/up/sub/nested/deep.txt"},
 	})
 	goodWork := t.TempDir()
 	if err := extractSandboxBundle(goodWork, goodBundle, DefaultSandboxMaxBundleBytes, DefaultSandboxMaxFiles); err != nil {
@@ -425,9 +478,173 @@ func TestSandboxBundleSafety(t *testing.T) {
 	if err != nil || string(got) != "hello-sandbox\n" {
 		t.Fatalf("read intra-bundle symlink: got %q err=%v", string(got), err)
 	}
+	gotDeep, err := os.ReadFile(filepath.Join(goodWork, "alias.link"))
+	if err != nil || string(gotDeep) != "deep-ok\n" {
+		t.Fatalf("read safe chained symlink alias.link: got %q err=%v", string(gotDeep), err)
+	}
+	gotUp, err := os.ReadFile(filepath.Join(goodWork, "up_alias.link"))
+	if err != nil || string(gotUp) != "deep-ok\n" {
+		t.Fatalf("read safe chained symlink up_alias.link: got %q err=%v", string(gotUp), err)
+	}
 	st, err := os.Stat(filepath.Join(goodWork, "run.sh"))
 	if err != nil || st.Mode().Perm() != 0o755 {
 		t.Fatalf("run.sh perms = %v err=%v, want 0755", st.Mode().Perm(), err)
+	}
+}
+
+func TestSandboxOutputAndManifestChainedSymlinkSafety(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks required")
+	}
+
+	parentDir := t.TempDir()
+	workDir := filepath.Join(parentDir, "work")
+	if err := os.MkdirAll(filepath.Join(workDir, "a", "b", "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workDir, "sub", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(parentDir, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret-outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decoyFile := filepath.Join(workDir, "outside.txt")
+	if err := os.WriteFile(decoyFile, []byte("decoy-inside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(workDir, "sub", "nested", "ok.txt")
+	if err := os.WriteFile(nestedFile, []byte("nested-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("../../..", filepath.Join(workDir, "a", "b", "c", "root")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a/b/c/root/../outside.txt", filepath.Join(workDir, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(workDir, "sub", "up")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/up/../../outside.txt", filepath.Join(workDir, "decoy_bypass.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(workDir, "self_root")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/nested", filepath.Join(workDir, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dir/../nested/ok.txt", filepath.Join(workDir, "safe_chain.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, escName := range []string{"escape.txt", "decoy_bypass.txt", "self_root"} {
+		_, _, err := readSandboxOutputArtifact(workDir, escName, 4096)
+		if !errors.Is(err, ErrSandboxOutputMissing) || !errors.Is(err, ErrPathTraversal) {
+			t.Fatalf("readSandboxOutputArtifact(%s) expected ErrSandboxOutputMissing+ErrPathTraversal, got %v", escName, err)
+		}
+	}
+
+	gotBytes, gotSum, err := readSandboxOutputArtifact(workDir, "safe_chain.txt", 4096)
+	if err != nil {
+		t.Fatalf("readSandboxOutputArtifact(safe_chain.txt) failed: %v", err)
+	}
+	wantSum := sha256.Sum256([]byte("nested-ok"))
+	if string(gotBytes) != "nested-ok" || gotSum != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("safe_chain.txt got (%q, %s), want (%q, %x)", string(gotBytes), gotSum, "nested-ok", wantSum)
+	}
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 required for runtime chained symlink sandbox tests")
+	}
+
+	priv, pub, err := GenerateSigningKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "unshare-chain.log")
+	shim := writeMockUnshareShim(t, logPath, false)
+	ex, err := NewSandboxExecutor(SandboxConfig{
+		RunnerID:      "chain-tester",
+		SignerPriv:    priv,
+		UnshareBinary: shim,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Runtime-created chained escaping symlink for OutputRelPath must fail closed.
+	escBundle := buildTestTar(t, false, []tarTestEntry{
+		{name: "run.py", body: []byte(`import os, pathlib
+pathlib.Path("a/b/c").mkdir(parents=True, exist_ok=True)
+os.symlink("../../..", "a/b/c/root")
+os.symlink("a/b/c/root/../../../etc/passwd", "escape.bin")
+`)},
+	})
+	_, _, escErr := ex.Run(context.Background(), SandboxRunRequest{
+		BundleTar:     escBundle,
+		Argv:          []string{"python3", "run.py"},
+		OutputRelPath: "escape.bin",
+	})
+	if !errors.Is(escErr, ErrSandboxOutputMissing) || !errors.Is(escErr, ErrPathTraversal) {
+		t.Fatalf("runtime chained escaping output expected ErrSandboxOutputMissing+ErrPathTraversal, got %v", escErr)
+	}
+
+	// Runtime-created sub/up/../../decoy.bin must fail closed even when workDir/decoy.bin exists.
+	decoyBundle := buildTestTar(t, false, []tarTestEntry{
+		{name: "run.py", body: []byte(`import os, pathlib
+pathlib.Path("sub").mkdir(parents=True, exist_ok=True)
+pathlib.Path("decoy.bin").write_bytes(b"decoy")
+os.symlink("..", "sub/up")
+os.symlink("sub/up/../../decoy.bin", "out.bin")
+`)},
+	})
+	_, _, decoyErr := ex.Run(context.Background(), SandboxRunRequest{
+		BundleTar:     decoyBundle,
+		Argv:          []string{"python3", "run.py"},
+		OutputRelPath: "out.bin",
+	})
+	if !errors.Is(decoyErr, ErrSandboxOutputMissing) || !errors.Is(decoyErr, ErrPathTraversal) {
+		t.Fatalf("runtime decoy bypass output expected ErrSandboxOutputMissing+ErrPathTraversal, got %v", decoyErr)
+	}
+
+	// Runtime-created escaping go.mod symlink must not read host /etc/passwd in outer ComputePkgClosureHash,
+	// and runtime-created FIFO must not block outer TreeSHA256 computation.
+	goModBundle := buildTestTar(t, false, []tarTestEntry{
+		{name: "run.py", body: []byte(`import os, pathlib
+deep = pathlib.Path("a/b/c/d/e/f/g/h/i/j")
+deep.mkdir(parents=True, exist_ok=True)
+os.symlink("../../../../../../../../../..", deep / "root")
+os.symlink("a/b/c/d/e/f/g/h/i/j/root/../../../../../../../../../../etc/passwd", "go.mod")
+os.mkfifo("pipe.fifo")
+pathlib.Path("out.txt").write_bytes(b"safe-out")
+`)},
+	})
+	argv := []string{"python3", "run.py"}
+	receipt, outBytes, runErr := ex.Run(context.Background(), SandboxRunRequest{
+		BundleTar:     goModBundle,
+		Argv:          argv,
+		OutputRelPath: "out.txt",
+	})
+	if runErr != nil {
+		t.Fatalf("Run with runtime escaping go.mod and FIFO failed: %v", runErr)
+	}
+	if string(outBytes) != "safe-out" {
+		t.Fatalf("outBytes = %q, want safe-out", string(outBytes))
+	}
+	if err := VerifyExecutionReceipt(receipt, pub); err != nil {
+		t.Fatalf("VerifyExecutionReceipt: %v", err)
+	}
+	emptyClosure, err := ComputePkgClosureHash(context.Background(), t.TempDir(), argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.PkgClosureHash != emptyClosure {
+		t.Fatalf("PkgClosureHash = %q, expected safe empty-manifest hash %q (must not read escaping go.mod)", receipt.PkgClosureHash, emptyClosure)
 	}
 }
 
