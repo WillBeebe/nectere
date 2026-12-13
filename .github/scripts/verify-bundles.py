@@ -38,13 +38,16 @@ def verify_archive(dist_dir, host, target_os, arch, revision):
     if revision:
         settings.update({"vcs.revision": revision, "vcs.modified": "false"})
     binaries = {f"bin/{command}": command for command in COMMANDS}
-    required = {"plugin.json", "hooks.json", ".runtime_version", "docs/first-swarm.md"}
+    required = {".runtime_version", "docs/first-swarm.md"}
     if host == "nectere":
         binaries["sidecars/dag_runner/dag-runner"] = "dag-runner"
-        required.update({"mcp_config.json", "sidecars/dag_runner/sidecar.json"})
+        required.update({"plugin.json", "hooks.json", "mcp_config.json", "sidecars/dag_runner/sidecar.json"})
+    elif host == "cursor-nectere":
+        binaries["bin/dag-runner"] = "dag-runner"
+        required.update({".cursor-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "docs/CURSOR_DRIVER.md"})
     else:
         binaries["bin/dag-runner"] = "dag-runner"
-        required.update({".mcp.json", "AGENTS.md"})
+        required.update({"plugin.json", "hooks.json", ".mcp.json", "AGENTS.md"})
 
     required.update(binaries)
     seen = set()
@@ -80,7 +83,7 @@ if __name__ == "__main__":
             ).strip()
         except subprocess.CalledProcessError:
             sys.exit(f"could not resolve GITHUB_SHA {revision} to a commit in this checkout")
-    for host in ("nectere", "codex-nectere"):
+    for host in ("nectere", "codex-nectere", "cursor-nectere"):
         try:
             verify_archive(Path(dist), host, target_os, arch, revision)
         except (OSError, EOFError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:

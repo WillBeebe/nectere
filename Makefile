@@ -232,10 +232,11 @@ overlay-dev: build
 	@test -f "$(OVERLAY_DIR)/overlay/profile.json" || { echo "ERROR: missing profile: $(OVERLAY_DIR)/overlay/profile.json" >&2; exit 1; }
 	mkdir -p "$(OVERLAY_DIR)/bin" "$(OVERLAY_DIR)/sidecars/dag_runner" "$(OVERLAY_DIR)/agents"
 	GOCACHE=$(GOCACHE) go run ./cmd/plugin-gen --target=overlay --profile="$(OVERLAY_DIR)/overlay/profile.json" --out="$(OVERLAY_DIR)/agents"
-	cp sidecars/dag_runner/dag-runner "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner"
-	chmod +x "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner"
+	cp sidecars/dag_runner/dag-runner "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner.tmp" && chmod +x "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner.tmp" && mv -f "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner.tmp" "$(OVERLAY_DIR)/sidecars/dag_runner/dag-runner"
 	set -e; for b in $(OVERLAY_BINS); do \
-		cp "bin/$$b" "$(OVERLAY_DIR)/bin/$$b"; \
-		chmod +x "$(OVERLAY_DIR)/bin/$$b"; \
+		cp "bin/$$b" "$(OVERLAY_DIR)/bin/$$b.tmp" && chmod +x "$(OVERLAY_DIR)/bin/$$b.tmp" && mv -f "$(OVERLAY_DIR)/bin/$$b.tmp" "$(OVERLAY_DIR)/bin/$$b"; \
 	done
-	@echo "Staged overlay agents and binaries into $(OVERLAY_DIR)"
+	cp .runtime_version "$(OVERLAY_DIR)/.runtime_version"
+	rm -rf "$(OVERLAY_DIR)/assets" "$(OVERLAY_DIR)/skills" "$(OVERLAY_DIR)/rules" "$(OVERLAY_DIR)/pipelines"
+	cp -R assets skills rules pipelines "$(OVERLAY_DIR)/"
+	@echo "Staged overlay agents, assets, and binaries into $(OVERLAY_DIR)"

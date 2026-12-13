@@ -53,9 +53,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build and verify both plugin bundles
+      - name: Build and verify all three plugin bundles
         run: |
-          make dist dist-codex
+          make dist dist-codex dist-cursor
           make verify-dist-platform
       - name: Smoke-test the packaged Linux binaries
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
@@ -71,6 +71,7 @@ jobs:
           path: |
             dist/nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
             dist/codex-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/cursor-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -87,7 +88,7 @@ jobs:
           pattern: release-*-*
           path: dist
           merge-multiple: true
-      - name: Generate checksums for all eight archives
+      - name: Generate checksums for all twelve archives
         run: make dist-checksums
       - uses: actions/upload-artifact@v7
         with:
