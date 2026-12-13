@@ -381,18 +381,18 @@
       };
     },
     workspaceGraphFailed: (errOrWsKey, maybeErrOrOpts = {}, maybeOpts = {}) => {
-      if (typeof maybeErrOrOpts === 'string') {
+      const isErrObj = (v) => Boolean(v && typeof v === 'object' && ('message' in v || v instanceof Error));
+      if (typeof maybeErrOrOpts === 'string' || isErrObj(maybeErrOrOpts)) {
+        const errText = isErrObj(maybeErrOrOpts) ? maybeErrOrOpts.message : maybeErrOrOpts;
         return {
           type: TYPES.WORKSPACE_GRAPH_FAILED,
           wsKey: String(errOrWsKey || ''),
-          error: maybeErrOrOpts || 'Failed to load workspace graph',
+          error: String(errText || 'Failed to load workspace graph'),
           ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}),
         };
       }
       const opts = (maybeErrOrOpts && typeof maybeErrOrOpts === 'object') ? maybeErrOrOpts : {};
-      const errMsg = (errOrWsKey && typeof errOrWsKey === 'object' && 'message' in errOrWsKey)
-        ? errOrWsKey.message
-        : errOrWsKey;
+      const errMsg = isErrObj(errOrWsKey) ? errOrWsKey.message : errOrWsKey;
       return {
         type: TYPES.WORKSPACE_GRAPH_FAILED,
         error: String(errMsg || opts.error || 'Failed to load workspace graph'),

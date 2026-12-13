@@ -117,20 +117,43 @@
     return el;
   }
 
+  function clearChildren(el) {
+    if (!el) return;
+    if (typeof el.removeChild === 'function') {
+      while (el.firstChild) el.removeChild(el.firstChild);
+    }
+    el.innerHTML = '';
+  }
+
   function resolveStatusStyle(rawStatus) {
-    const bucket = N.fmt?.taskBucket ? N.fmt.taskBucket(rawStatus) : '';
-    const st = String(bucket || rawStatus || '').trim().toLowerCase();
-    if (st === 'completed' || st === 'done' || st === 'settled' || st === 'ok') {
+    const taskObj = (rawStatus && typeof rawStatus === 'object')
+      ? rawStatus
+      : { status: String(rawStatus || '') };
+    const bucket = N.fmt?.taskBucket ? N.fmt.taskBucket(taskObj) : '';
+    const rawLower = String(taskObj.status || '').trim().toLowerCase();
+    const st = (bucket && bucket !== 'pending') ? bucket : rawLower;
+    if (st === 'ok' || st === 'accepted' || st === 'completed' || st === 'done' || st === 'settled') {
       return { key: 'done', color: '#34d399', tint: 'rgba(52, 211, 153, 0.16)', text: '#a7f3d0', label: 'Done' };
     }
     if (st === 'running' || st === 'active' || st === 'claimed' || st === 'in_progress' || st === 'working' || st === 'leased') {
       return { key: 'active', color: '#60a5fa', tint: 'rgba(96, 165, 250, 0.18)', text: '#bfdbfe', label: 'Active' };
     }
-    if (st === 'waiting' || st === 'parked' || st === 'blocked' || st === 'paused') {
+    if (st === 'waiting_hold' || st === 'hold' || st === 'paused') {
+      return { key: 'waiting_hold', color: '#eab308', tint: 'rgba(234, 179, 8, 0.16)', text: '#fef08a', label: 'On hold' };
+    }
+    if (st === 'blocked' || st === 'incomplete') {
+      return { key: 'blocked', color: '#f59e0b', tint: 'rgba(245, 158, 11, 0.18)', text: '#fde68a', label: 'Blocked' };
+    }
+    if (st === 'waiting' || st === 'reported' || st === 'reviewed' || st === 'waiting_gate' || st === 'parked') {
       return { key: 'waiting', color: '#fbbf24', tint: 'rgba(251, 191, 36, 0.16)', text: '#fde68a', label: 'Waiting' };
     }
-    if (st === 'failed' || st === 'error' || st === 'failed_safely' || st === 'cancelled' || st === 'specification_defect_reported' || st === 'rejected') {
+    if (st === 'failed' || st === 'rejected' || st === 'breached' || st === 'error' || st === 'failed_safely' || st === 'specification_defect_reported') {
       return { key: 'failed', color: '#f87171', tint: 'rgba(248, 113, 113, 0.18)', text: '#fecaca', label: 'Issue' };
+    }
+    if (st === 'skipped' || st === 'cancelled' || st === 'pruned' || st === 'superseded' || st === 'bypassed') {
+      const lbl = N.fmt?.formatStatusLabel ? N.fmt.formatStatusLabel(st) : 'Skipped';
+      const color = st === 'superseded' ? '#4b8a8e' : '#64748b';
+      return { key: 'pending', color, tint: 'rgba(100, 116, 139, 0.16)', text: '#cbd5e1', label: lbl };
     }
     return { key: 'pending', color: '#94a3b8', tint: 'rgba(148, 163, 184, 0.14)', text: '#cbd5e1', label: 'Pending' };
   }
@@ -138,11 +161,17 @@
   function resolveSwarmElement(swarm) {
     const liveTable = (N.fmt && N.fmt.ELEMENT_PLASMA) ? N.fmt.ELEMENT_PLASMA : FALLBACK_PLASMA;
     let key = String(swarm?.element_key || '').trim().toLowerCase();
+    if (key && !liveTable[key] && N.fmt?.ELEMENT_MODEL_MAP?.[key]?.key) {
+      key = N.fmt.ELEMENT_MODEL_MAP[key].key;
+    }
     if (!key || !liveTable[key]) {
       const model = String(swarm?.dominant_model || '').trim().toLowerCase();
       if (model && N.fmt?.resolveModelBadge) {
         const resolved = N.fmt.resolveModelBadge(model, null, 'elements');
-        const elKey = String(resolved?.element || resolved?.key || '').trim().toLowerCase();
+        const rawKey = (resolved?.key === 'flash-next' && resolved?.tone === 'lite')
+          ? 'flash-lite'
+          : (resolved?.element || resolved?.key || '');
+        const elKey = String(rawKey).trim().toLowerCase();
         if (elKey && liveTable[elKey]) key = elKey;
       }
       if ((!key || !liveTable[key]) && model) {
@@ -264,7 +293,7 @@
   function buildProgressCrown(x, y, width, height, swarm, clipId) {
     const g = svgNode('g', { class: 'ws-portal-crown' });
     const nodes = swarm.nodes || [];
-    const counts = { done: 0, active: 0, waiting: 0, failed: 0, pending: 0 };
+    const counts = { done: 0, active: 0, waiting: 0, waiting_hold: 0, blocked: 0, failed: 0, pending: 0 };
     if (nodes.length > 0) {
       for (const n of nodes) {
         const st = resolveStatusStyle(n.status).key;
@@ -282,7 +311,7 @@
       counts.pending = 100 - pct;
     }
 
-    const total = counts.done + counts.active + counts.waiting + counts.failed + counts.pending;
+    const total = counts.done + counts.active + counts.waiting + counts.waiting_hold + counts.blocked + counts.failed + counts.pending;
     g.appendChild(svgNode('rect', {
       x,
       y,
@@ -304,6 +333,8 @@
       { key: 'done', color: '#34d399' },
       { key: 'active', color: '#60a5fa' },
       { key: 'waiting', color: '#fbbf24' },
+      { key: 'waiting_hold', color: '#eab308' },
+      { key: 'blocked', color: '#f59e0b' },
       { key: 'failed', color: '#f87171' },
       { key: 'pending', color: 'rgba(148, 163, 184, 0.34)' },
     ];
@@ -420,34 +451,44 @@
 
     const solos = (Array.isArray(src.solos) ? src.solos : [])
       .filter((s) => s && (s.session_id || s.conv_id || s.label))
-      .map((s) => ({
-        session_id: String(s.session_id || s.conv_id || ''),
-        conv_id: String(s.conv_id || s.session_id || ''),
-        label: String(s.label || s.session_id || 'Solo Session'),
-        branch: String(s.branch || ''),
-        goal: String(s.goal || ''),
-        claimed_paths: Array.isArray(s.claimed_paths) ? s.claimed_paths.map(String).filter(Boolean) : [],
-      }));
+      .map((s) => {
+        const sid = String(s.session_id || '').trim();
+        const cid = String(s.conv_id || '').trim();
+        return {
+          session_id: sid || cid,
+          conv_id: cid,
+          label: String(s.label || sid || cid || 'Solo Session'),
+          branch: String(s.branch || ''),
+          goal: String(s.goal || ''),
+          claimed_paths: Array.isArray(s.claimed_paths) ? s.claimed_paths.map(String).filter(Boolean) : [],
+        };
+      });
 
     const remotes = (Array.isArray(src.remotes) ? src.remotes : [])
       .filter((r) => r && (r.session_id || r.full_session_id || r.host_label))
-      .map((r) => ({
-        session_id: String(r.session_id || r.full_session_id || ''),
-        full_session_id: String(r.full_session_id || r.session_id || ''),
-        peer_prefix: String(r.peer_prefix || ''),
-        host_label: String(r.host_label || 'remote'),
-        title: String(r.title || r.session_id || 'Remote Peer'),
-        branch: String(r.branch || ''),
-        kind: String(r.kind || 'remote'),
-      }));
+      .map((r) => {
+        const sid = String(r.session_id || '').trim();
+        const pfx = String(r.peer_prefix || '').trim();
+        const full = String(r.full_session_id || '').trim() || (pfx && sid ? `peer:${pfx}:${sid}` : sid);
+        return {
+          session_id: sid || full,
+          full_session_id: full,
+          peer_prefix: pfx,
+          host_label: String(r.host_label || 'remote'),
+          title: String(r.title || sid || full || 'Remote Peer'),
+          branch: String(r.branch || ''),
+          kind: String(r.kind || 'remote'),
+        };
+      });
 
     return {
       wsKey,
       repoName,
       branch: String(src.branch || ''),
       headSha: String(src.head_sha || ''),
+      version: Math.max(0, Math.round(safeNum(src.version, 0))),
       busSeq: Math.max(0, Math.round(safeNum(src.bus_seq, 0))),
-      dirtyUnmerged: Math.max(0, Math.round(safeNum(src.dirty_unmerged, 0))),
+      dirtyUnmerged: Boolean(src.dirty_unmerged),
       generatedAt: String(src.generated_at || ''),
       swarms,
       links,
@@ -633,27 +674,36 @@
 
     const entries = [];
     for (const s of model.solos) {
+      const soloId = s.session_id || s.conv_id;
+      const aliases = Array.from(new Set([s.session_id, s.conv_id].filter(Boolean)));
       entries.push({
         type: 'solo',
-        id: s.session_id || s.conv_id,
+        id: soloId,
+        aliases,
         title: s.label || 'Solo',
-        sub: s.claimed_paths.length ? `${s.claimed_paths.length} path` : (s.branch || 'local'),
+        sub: s.claimed_paths.length ? `${s.claimed_paths.length} path${s.claimed_paths.length === 1 ? '' : 's'}` : (s.branch || 'local'),
         raw: s,
       });
     }
     for (const r of model.remotes) {
+      const remoteId = r.full_session_id || r.session_id;
+      const prefixed = (r.peer_prefix && r.session_id) ? `peer:${r.peer_prefix}:${r.session_id}` : '';
+      const aliases = Array.from(new Set([r.full_session_id, r.session_id, prefixed].filter(Boolean)));
       entries.push({
         type: 'remote',
-        id: r.session_id || r.full_session_id,
+        id: remoteId,
+        aliases,
         title: `${r.host_label}: ${r.title}`,
         sub: r.branch || r.kind || 'remote',
         raw: r,
       });
     }
     for (const ov of model.overlaps) {
+      const ovId = `ov:${ov.path}`;
       entries.push({
         type: 'overlap',
-        id: `ov:${ov.path}`,
+        id: ovId,
+        aliases: [ovId],
         title: trimText(ov.path, 26),
         sub: `${ov.owners.length} owners`,
         raw: ov,
@@ -676,8 +726,8 @@
         rows += 1;
       }
       positioned.push({ item, x: curX, y: curY, w: chipW, textMain, textSub });
-      if (item.id && anchors && !anchors.has(item.id)) {
-        anchors.set(item.id, {
+      if (anchors) {
+        const anchorRect = {
           x: curX,
           y: curY,
           w: chipW,
@@ -688,7 +738,12 @@
           right: { x: curX + chipW, y: curY + chipH / 2 },
           top: { x: curX + chipW / 2, y: curY },
           bottom: { x: curX + chipW / 2, y: curY + chipH },
-        });
+        };
+        for (const alias of (item.aliases || [item.id])) {
+          if (alias && !anchors.has(alias)) {
+            anchors.set(alias, anchorRect);
+          }
+        }
       }
       curX += chipW + chipGap;
     }
@@ -1045,11 +1100,15 @@
     const dock = buildPeerDock(model, margin, dockStartY, dockW, anchors, uid);
 
     const linksLayer = svgNode('g', { class: 'ws-links-layer' });
+    const pairSlots = new Map();
     model.links.forEach((lnk, idx) => {
       const src = anchors.get(lnk.from);
       const dst = anchors.get(lnk.to);
       if (!src || !dst || lnk.from === lnk.to) return;
-      linksLayer.appendChild(buildCrossLinkArc(lnk, idx, src, dst, focus, 'portals', idx, markerIds));
+      const pairKey = [lnk.from, lnk.to].sort().join('\0');
+      const slot = pairSlots.get(pairKey) || 0;
+      pairSlots.set(pairKey, slot + 1);
+      linksLayer.appendChild(buildCrossLinkArc(lnk, idx, src, dst, focus, 'portals', slot, markerIds));
     });
 
     world.appendChild(linksLayer);
@@ -1131,16 +1190,18 @@
 
     const bodyBottom = curY - rowGap;
     const guidesGroup = svgNode('g', { class: 'ws-metro-guides' });
-    for (let w = 0; w < waveCols; w += 1) {
-      const cx = matrixLeft + w * (colW + colGap) + colW / 2;
-      guidesGroup.appendChild(svgNode('line', {
-        x1: cx,
-        y1: margin + headerH,
-        x2: cx,
-        y2: Math.max(margin + headerH + 40, bodyBottom),
-        class: 'ws-metro-guide-line',
-        'stroke-dasharray': '4 6',
-      }));
+    if (swarms.length > 0) {
+      for (let w = 0; w < waveCols; w += 1) {
+        const cx = matrixLeft + w * (colW + colGap) + colW / 2;
+        guidesGroup.appendChild(svgNode('line', {
+          x1: cx,
+          y1: margin + headerH,
+          x2: cx,
+          y2: Math.max(margin + headerH + 40, bodyBottom),
+          class: 'ws-metro-guide-line',
+          'stroke-dasharray': '4 6',
+        }));
+      }
     }
 
     const anchors = new Map();
@@ -1289,7 +1350,7 @@
     world.appendChild(linksLayer);
     world.appendChild(dock.group);
 
-    const contentW = Math.max(margin * 2 + laneTotalW + rightBowMax, margin * 2 + dock.width);
+    const contentW = Math.max(margin * 2 + laneTotalW + rightBowMax, margin * 2 + dock.width + rightBowMax);
     const contentH = dockY + dock.height + margin;
     return { width: contentW, height: Math.max(contentH, 240) };
   }
@@ -1297,13 +1358,14 @@
   function applyWorldTransform(mount) {
     if (!mount || !mount.worldEl) return;
     const { tx, ty, scale } = mount.view;
-    mount.worldEl.setAttribute('transform', `translate(${safeNum(tx, 0).toFixed(2)}, ${safeNum(ty, 0).toFixed(2)}) scale(${clamp(scale, 0.25, 2.8).toFixed(4)})`);
+    const clampedScale = clamp(scale, 0.25, 2.8);
+    mount.worldEl.setAttribute('transform', `translate(${safeNum(tx, 0).toFixed(2)}, ${safeNum(ty, 0).toFixed(2)}) scale(${clampedScale.toFixed(4)})`);
     if (mount.zoomLabelEl) {
-      mount.zoomLabelEl.textContent = `${Math.round(clamp(scale, 0.25, 2.8) * 100)}%`;
+      mount.zoomLabelEl.textContent = `${Math.round(clampedScale * 100)}%`;
     }
     if (N.livingGrid?.syncViewport) {
       try {
-        N.livingGrid.syncViewport(mount.el, tx, ty, scale);
+        N.livingGrid.syncViewport(clampedScale);
       } catch (_) {}
     }
   }
@@ -1456,7 +1518,9 @@
       const soloEl = target?.closest?.('[data-ws-solo-id]');
       if (soloEl) {
         const sid = soloEl.getAttribute('data-ws-solo-id');
-        const solo = (mount.model?.solos || []).find((s) => (s.session_id || s.conv_id) === sid);
+        const solo = (mount.model?.solos || []).find((s) =>
+          (s.session_id || s.conv_id) === sid || s.session_id === sid || s.conv_id === sid
+        );
         if (solo && typeof mount.opts?.onSelectSolo === 'function') mount.opts.onSelectSolo(solo);
         return;
       }
@@ -1464,7 +1528,9 @@
       const remoteEl = target?.closest?.('[data-ws-remote-id]');
       if (remoteEl) {
         const rid = remoteEl.getAttribute('data-ws-remote-id');
-        const rem = (mount.model?.remotes || []).find((r) => (r.session_id || r.full_session_id) === rid);
+        const rem = (mount.model?.remotes || []).find((r) =>
+          (r.full_session_id || r.session_id) === rid || r.full_session_id === rid || r.session_id === rid
+        );
         if (rem && typeof mount.opts?.onSelectRemote === 'function') mount.opts.onSelectRemote(rem);
         return;
       }
@@ -1537,8 +1603,8 @@
     if (model.overlaps.length > 0) {
       stats.appendChild(htmlNode('span', { class: 'ws-hud-chip is-warn' }, `${model.overlaps.length} overlap${model.overlaps.length === 1 ? '' : 's'}`));
     }
-    if (model.dirtyUnmerged > 0) {
-      stats.appendChild(htmlNode('span', { class: 'ws-hud-chip' }, `${model.dirtyUnmerged} dirty`));
+    if (model.dirtyUnmerged) {
+      stats.appendChild(htmlNode('span', { class: 'ws-hud-chip is-warn' }, 'Dirty unmerged'));
     }
     stats.appendChild(htmlNode('span', { class: 'ws-hud-chip' }, layout === 'metro' ? 'Metro' : 'Portals'));
 
@@ -1665,7 +1731,7 @@
 
     el.classList?.add('ws-graph-viewport');
     el.setAttribute?.('data-ws-layout', layout);
-    el.innerHTML = '';
+    clearChildren(el);
 
     let rectW = 960;
     if (typeof el.getBoundingClientRect === 'function') {
@@ -1727,7 +1793,7 @@
       mount.zoomLabelEl = null;
       mount.model = null;
     }
-    el.innerHTML = '';
+    clearChildren(el);
     el.classList?.remove('is-panning');
   }
 
