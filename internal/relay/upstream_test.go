@@ -21,14 +21,14 @@ import (
 )
 
 type recordedRemoteCall struct {
-	Kind       string
-	Peer       string
-	ListReq    swarm.RemoteSwarmListRequest
-	InitReq    swarm.RemoteSwarmInitRequest
-	JoinReq    swarm.JoinExternalMemberRequest
-	RPCReq     swarm.RemoteSwarmRPCRequest
-	OpReadReq  comlinkbridge.OperatorReadRequest
-	RawParams  map[string]any
+	Kind      string
+	Peer      string
+	ListReq   swarm.RemoteSwarmListRequest
+	InitReq   swarm.RemoteSwarmInitRequest
+	JoinReq   swarm.JoinExternalMemberRequest
+	RPCReq    swarm.RemoteSwarmRPCRequest
+	OpReadReq comlinkbridge.OperatorReadRequest
+	RawParams map[string]any
 }
 
 type fakeRemoteControlOperator struct {
@@ -190,12 +190,12 @@ func TestRelayConvIDAndStripCallerFields(t *testing.T) {
 	}
 
 	orig := map[string]any{
-		"swarm_id":          "swm-1",
-		"_caller_conv_id":   "spoof",
-		"_caller_sig":       "spoof-sig",
-		"_caller_step_idx":  99,
+		"swarm_id":           "swm-1",
+		"_caller_conv_id":    "spoof",
+		"_caller_sig":        "spoof-sig",
+		"_caller_step_idx":   99,
 		"_caller_exec_token": "spoof-tok",
-		"_caller_custom":    "extra",
+		"_caller_custom":     "extra",
 	}
 	cleaned := StripCallerFields(orig)
 	for k := range cleaned {
@@ -244,6 +244,12 @@ func TestComlinkUpstreamPeerEnforcement(t *testing.T) {
 	}
 	if _, err := u.CallTool(ctx, CallContext{UserID: "alice", SessionID: "s1", Peer: "alpha"}, "nex_swarm_status", map[string]any{"peer": "beta"}); !errors.Is(err, ErrPeerDenied) {
 		t.Fatalf("expected ErrPeerDenied when argument peer disagrees with route peer, got %v", err)
+	}
+	if _, err := u.CallTool(ctx, CallContext{UserID: "alice", SessionID: "s1", EnforceAllowedPeers: true}, "nex_swarm_status", map[string]any{"peer": "alpha"}); !errors.Is(err, ErrPeerDenied) {
+		t.Fatalf("expected ErrPeerDenied when EnforceAllowedPeers=true with empty AllowedPeers, got %v", err)
+	}
+	if res, err := u.CallTool(ctx, CallContext{UserID: "alice", SessionID: "s1", AllowedPeers: []string{"*"}, EnforceAllowedPeers: true}, "nex_swarm_status", map[string]any{"peer": "alpha"}); err != nil || res.IsError {
+		t.Fatalf("expected wildcard AllowedPeers to permit configured peer alpha, got res=%+v err=%v", res, err)
 	}
 }
 
@@ -300,23 +306,31 @@ func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("unexpected nex_swarm_init isError: %+v", res)
 	}
+	if len(res.Content) == 0 || strings.Contains(res.Content[0].Text, "sess-tok-init") || strings.Contains(strings.ToLower(res.Content[0].Text), "session_token") {
+		t.Fatalf("nex_swarm_init must not expose SessionToken in MCP result: %+v", res)
+	}
 	attInit, ok, err := store.GetSwarmAttachment(ctx, "alice", "alpha", "swm-init-1")
 	if err != nil || !ok {
 		t.Fatalf("expected stored attachment after init, ok=%v err=%v", ok, err)
 	}
-	if attInit.SessionToken != "sess-tok-init" || attInit.ConvID != expectedConv {
+	if attInit.SessionToken != "sess-tok-init" || attInit.ConvID != expectedConv || attInit.MemberName != swarm.RoleCoordinator {
 		t.Fatalf("unexpected stored init attachment: %+v", attInit)
 	}
 
-	// 5. nex_swarm_join -> JoinRemoteSwarm (claude-web) + stored SessionToken
+	// 5. nex_swarm_join -> JoinRemoteSwarm (claude-web) using canonical schema arg "name" + stored SessionToken (not exposed)
 	res, err = u.CallTool(ctx, call, "nex_swarm_join", map[string]any{
+		"action":          "join",
 		"swarm_id":        "swm-joined",
-		"member_name":     "alice-web",
+		"name":            "alice-web",
 		"role":            "worker",
+		"provider_family": "anthropic",
 		"_caller_conv_id": "evil-spoof",
 	})
 	if err != nil {
 		t.Fatalf("nex_swarm_join failed: %v", err)
+	}
+	if len(res.Content) == 0 || strings.Contains(res.Content[0].Text, "sess-tok-join") || strings.Contains(strings.ToLower(res.Content[0].Text), "session_token") {
+		t.Fatalf("nex_swarm_join must not expose SessionToken in MCP result: %+v", res)
 	}
 	attJoin, ok, err := store.GetSwarmAttachment(ctx, "alice", "alpha", "swm-joined")
 	if err != nil || !ok {
@@ -339,10 +353,17 @@ func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 		t.Fatalf("expected _meta.ui and StructuredContent preserved, got %+v", res)
 	}
 
-	// 7. nex_swarm_join action=list & action=leave
+	// 7. nex_swarm_join action=list (redacting SessionToken), unknown action error, & action=leave
 	res, err = u.CallTool(ctx, call, "nex_swarm_join", map[string]any{"action": "list"})
 	if err != nil || res.IsError {
 		t.Fatalf("list attachments failed: %+v err=%v", res, err)
+	}
+	if len(res.Content) == 0 || strings.Contains(res.Content[0].Text, "sess-tok-join") || strings.Contains(res.Content[0].Text, "sess-tok-init") || strings.Contains(strings.ToLower(res.Content[0].Text), "sessiontoken") {
+		t.Fatalf("nex_swarm_join action=list leaked SessionToken: %+v", res)
+	}
+	badActRes, badActErr := u.CallTool(ctx, call, "nex_swarm_join", map[string]any{"action": "bogus", "swarm_id": "swm-joined"})
+	if badActErr != nil || !badActRes.IsError {
+		t.Fatalf("expected isError for unsupported nex_swarm_join action, got res=%+v err=%v", badActRes, badActErr)
 	}
 	res, err = u.CallTool(ctx, call, "nex_swarm_join", map[string]any{"action": "leave", "swarm_id": "swm-joined"})
 	if err != nil || res.IsError {
@@ -369,8 +390,11 @@ func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 	if calls[2].Kind != "init" || calls[2].InitReq.HostKind != ComlinkHostKind || calls[2].InitReq.LocalConvID != expectedConv {
 		t.Fatalf("unexpected call[2]: %+v", calls[2])
 	}
-	if calls[3].Kind != "join" || calls[3].JoinReq.HostKind != ComlinkHostKind || calls[3].JoinReq.RemoteConvID != expectedConv {
+	if calls[3].Kind != "join" || calls[3].JoinReq.HostKind != ComlinkHostKind || calls[3].JoinReq.RemoteConvID != expectedConv || calls[3].JoinReq.MemberName != "alice-web" {
 		t.Fatalf("unexpected call[3]: %+v", calls[3])
+	}
+	if len(calls[3].JoinReq.CapabilityTags) != 1 || calls[3].JoinReq.CapabilityTags[0] != "provider_family:anthropic" {
+		t.Fatalf("unexpected join capability tags: %+v", calls[3].JoinReq.CapabilityTags)
 	}
 	if calls[4].Kind != "rpc" || calls[4].RPCReq.SessionToken != "sess-tok-join" || calls[4].RPCReq.MemberName != "alice-web" {
 		t.Fatalf("unexpected call[4]: %+v", calls[4])
@@ -437,6 +461,41 @@ func TestComlinkUpstreamWakeTenantIsolation(t *testing.T) {
 	select {
 	case ev := <-bobCh:
 		t.Fatalf("bob received alice's private wake: %+v", ev)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Wake with empty ConvID must only deliver to subscribers holding an attachment for that swarm.
+	if err := store.UpsertSwarmAttachment(ctx, SwarmAttachment{
+		UserID:       "alice",
+		Peer:         "alpha",
+		SwarmID:      "swm-alice-only",
+		MemberName:   "alice",
+		Role:         swarm.RoleWorker,
+		ConvID:       RelayConvID("alice", "s-alice"),
+		SessionToken: "tok-a",
+	}); err != nil {
+		t.Fatalf("UpsertSwarmAttachment: %v", err)
+	}
+	if err := op.emitWake(ctx, "alpha", swarm.MemberWakeNotification{
+		SwarmID:    "swm-alice-only",
+		MemberName: "alice",
+		Peer:       "alpha",
+		Seq:        8,
+		Reason:     "board_mention",
+	}); err != nil {
+		t.Fatalf("emitWake empty ConvID: %v", err)
+	}
+	select {
+	case ev := <-aliceCh:
+		if ev.SwarmID != "swm-alice-only" || ev.Seq != 8 {
+			t.Fatalf("unexpected empty-conv wake for alice: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for alice attachment-scoped wake")
+	}
+	select {
+	case ev := <-bobCh:
+		t.Fatalf("bob received wake for unjoined swarm with empty ConvID: %+v", ev)
 	case <-time.After(50 * time.Millisecond):
 	}
 }

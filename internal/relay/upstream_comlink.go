@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/mcp"
@@ -135,11 +137,16 @@ func StartComlinkUpstream(ctx context.Context, cfg ComlinkUpstreamConfig) (*Coml
 		return nil, fmt.Errorf("start comlink bridge: federation unavailable")
 	}
 
-	// Ensure NECTERE_COMLINK_ALLOWED_PARENTS env vars cannot leak into AllowedParents
-	// and configure worker peers as valid operators for OpMemberWake delivery.
+	// Ensure NECTERE_COMLINK_ALLOWED_PARENTS / NECTERE_COMLINK_ALLOWED_WORKERS
+	// env vars cannot leak into the bridge allowlists, and configure worker
+	// peers as valid operators for OpMemberWake delivery.
 	if err := br.Federation.SetAllowedParents(""); err != nil {
 		br.Close()
 		return nil, fmt.Errorf("clear allowed parents: %w", err)
+	}
+	if err := br.Federation.SetAllowedWorkers(workerSpec); err != nil {
+		br.Close()
+		return nil, fmt.Errorf("set allowed workers: %w", err)
 	}
 	br.Federation.SetOperatorsInheritParents(false)
 	if err := br.Federation.SetAllowedOperators(workerSpec); err != nil {
@@ -213,7 +220,7 @@ func (u *ComlinkUpstream) CallTool(ctx context.Context, call CallContext, toolNa
 	normalizedTool := mcp.NormalizeToolName(toolName)
 	cleanArgs := StripCallerFields(args)
 
-	peer, err := u.resolvePeer(call, cleanArgs)
+	peer, err := u.resolvePeer(call, normalizedTool, cleanArgs)
 	if err != nil {
 		return mcp.CallResult{}, err
 	}
@@ -299,6 +306,18 @@ func (u *ComlinkUpstream) CallTool(ctx context.Context, call CallContext, toolNa
 	return unpackRemoteCallResult(rpcRes.Result), nil
 }
 
+type sanitizedSwarmAttachment struct {
+	UserID     string    `json:"user_id"`
+	Peer       string    `json:"peer"`
+	SwarmID    string    `json:"swarm_id"`
+	MemberName string    `json:"member_name"`
+	Role       string    `json:"role"`
+	ConvID     string    `json:"conv_id"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at,omitempty"`
+}
+
 func (u *ComlinkUpstream) callSwarmInit(ctx context.Context, call CallContext, peer, convID string, cleanArgs map[string]any) (mcp.CallResult, error) {
 	initReq, err := mcp.BuildInitSwarmRequest(cleanArgs, convID, convID)
 	if err != nil {
@@ -312,13 +331,13 @@ func (u *ComlinkUpstream) callSwarmInit(ctx context.Context, call CallContext, p
 	if err != nil {
 		return mcp.CallResult{}, err
 	}
+	hostKind := firstNonEmpty(strings.TrimSpace(res.HostKind), ComlinkHostKind)
 	if res.SwarmID != "" {
-		memberName := firstNonEmpty(strings.TrimSpace(res.CoordinatorID), "coordinator")
 		if err := u.saveAttachment(ctx, SwarmAttachment{
 			UserID:       call.UserID,
 			Peer:         peer,
 			SwarmID:      res.SwarmID,
-			MemberName:   memberName,
+			MemberName:   swarm.RoleCoordinator,
 			Role:         swarm.RoleCoordinator,
 			ConvID:       convID,
 			SessionToken: res.SessionToken,
@@ -326,7 +345,17 @@ func (u *ComlinkUpstream) callSwarmInit(ctx context.Context, call CallContext, p
 			return mcp.CallResult{}, fmt.Errorf("persist coordinator attachment: %w", err)
 		}
 	}
-	return structuredCallResult(res), nil
+	out := map[string]any{
+		"swarm_id":       res.SwarmID,
+		"peer":           peer,
+		"coordinator_id": res.CoordinatorID,
+		"host_kind":      hostKind,
+		"attached":       res.SwarmID != "",
+	}
+	if res.Summary != nil {
+		out["summary"] = res.Summary
+	}
+	return structuredCallResult(out), nil
 }
 
 func (u *ComlinkUpstream) callSwarmJoin(ctx context.Context, call CallContext, peer, convID string, cleanArgs map[string]any) (mcp.CallResult, error) {
@@ -334,37 +363,73 @@ func (u *ComlinkUpstream) callSwarmJoin(ctx context.Context, call CallContext, p
 	switch action {
 	case "list":
 		if u.store == nil {
-			return structuredCallResult([]SwarmAttachment{}), nil
+			return structuredCallResult(map[string]any{"peer": peer, "attachments": []sanitizedSwarmAttachment{}}), nil
 		}
 		list, err := u.store.ListSwarmAttachments(ctx, call.UserID, peer)
 		if err != nil {
 			return mcp.CallResult{}, err
 		}
-		return structuredCallResult(map[string]any{"peer": peer, "attachments": list}), nil
+		safe := make([]sanitizedSwarmAttachment, 0, len(list))
+		for _, att := range list {
+			safe = append(safe, sanitizedSwarmAttachment{
+				UserID:     att.UserID,
+				Peer:       att.Peer,
+				SwarmID:    att.SwarmID,
+				MemberName: att.MemberName,
+				Role:       att.Role,
+				ConvID:     att.ConvID,
+				CreatedAt:  att.CreatedAt,
+				UpdatedAt:  att.UpdatedAt,
+				ExpiresAt:  att.ExpiresAt,
+			})
+		}
+		return structuredCallResult(map[string]any{"peer": peer, "attachments": safe}), nil
 	case "leave":
 		swarmID := strings.TrimSpace(stringArg(cleanArgs, "swarm_id"))
 		if swarmID == "" {
 			return mcpErrorResult("swarm_id is required to leave a swarm"), nil
 		}
-		if err := u.deleteAttachment(ctx, call.UserID, peer, convID, swarmID); err != nil {
+		attConvID := convID
+		if u.store != nil {
+			if att, ok, err := u.store.GetSwarmAttachment(ctx, call.UserID, peer, swarmID); err == nil && ok {
+				attConvID = firstNonEmpty(att.ConvID, convID)
+			}
+		}
+		if err := u.deleteAttachment(ctx, call.UserID, peer, attConvID, swarmID); err != nil {
 			return mcp.CallResult{}, err
 		}
 		return structuredCallResult(map[string]any{"left": true, "peer": peer, "swarm_id": swarmID}), nil
+	case "", "join":
+	default:
+		return mcpErrorResult(fmt.Sprintf("unsupported nex_swarm_join action %q (want join, list, or leave)", action)), nil
 	}
 
 	swarmID := strings.TrimSpace(stringArg(cleanArgs, "swarm_id"))
 	if swarmID == "" {
 		return mcpErrorResult("swarm_id is required for nex_swarm_join"), nil
 	}
-	memberName := firstNonEmpty(strings.TrimSpace(stringArg(cleanArgs, "member_name")), strings.TrimSpace(call.UserID), "relay-operator")
-	role := firstNonEmpty(strings.TrimSpace(stringArg(cleanArgs, "role")), swarm.RoleWorker)
+	memberName := firstNonEmpty(
+		strings.TrimSpace(stringArg(cleanArgs, "name")),
+		strings.TrimSpace(stringArg(cleanArgs, "member_name")),
+		strings.TrimSpace(call.UserID),
+		"relay-operator",
+	)
+	role := firstNonEmpty(strings.ToLower(strings.TrimSpace(stringArg(cleanArgs, "role"))), swarm.RoleWorker)
+	provFam := swarm.NormalizeProviderFamily(stringArg(cleanArgs, "provider_family"))
+	capTags := stringSliceArg(cleanArgs, "capability_tags")
+	if provFam != "" {
+		tag := "provider_family:" + provFam
+		if !slices.Contains(capTags, tag) {
+			capTags = append(capTags, tag)
+		}
+	}
 
 	res, err := u.op.JoinRemoteSwarm(ctx, peer, swarm.JoinExternalMemberRequest{
 		SwarmID:        swarmID,
 		MemberName:     memberName,
 		Role:           role,
 		Model:          strings.TrimSpace(stringArg(cleanArgs, "model")),
-		CapabilityTags: stringSliceArg(cleanArgs, "capability_tags"),
+		CapabilityTags: capTags,
 		Brief:          strings.TrimSpace(stringArg(cleanArgs, "brief")),
 		Peer:           peer,
 		HostKind:       ComlinkHostKind,
@@ -381,6 +446,7 @@ func (u *ComlinkUpstream) callSwarmJoin(ctx context.Context, call CallContext, p
 		joinedRole = firstNonEmpty(strings.TrimSpace(res.Member.Role), joinedRole)
 	}
 	joinedConv := firstNonEmpty(strings.TrimSpace(res.ConvID), convID)
+	hostKind := firstNonEmpty(strings.TrimSpace(res.HostKind), ComlinkHostKind)
 	if err := u.saveAttachment(ctx, SwarmAttachment{
 		UserID:       call.UserID,
 		Peer:         peer,
@@ -392,7 +458,24 @@ func (u *ComlinkUpstream) callSwarmJoin(ctx context.Context, call CallContext, p
 	}); err != nil {
 		return mcp.CallResult{}, fmt.Errorf("persist join attachment: %w", err)
 	}
-	return structuredCallResult(res), nil
+	out := map[string]any{
+		"swarm_id":    joinedSwarmID,
+		"peer":        peer,
+		"member_name": joinedMember,
+		"role":        joinedRole,
+		"conv_id":     joinedConv,
+		"public_id":   res.PublicID,
+		"host_kind":   hostKind,
+		"attached":    true,
+		"joined_at":   res.JoinedAt,
+	}
+	if provFam != "" {
+		out["provider_family"] = provFam
+	}
+	if res.Member != nil {
+		out["member"] = res.Member
+	}
+	return structuredCallResult(out), nil
 }
 
 func (u *ComlinkUpstream) saveAttachment(ctx context.Context, att SwarmAttachment) error {
@@ -435,7 +518,7 @@ func (u *ComlinkUpstream) SubscribeWakes(ctx context.Context, call CallContext) 
 		return nil, nil, ErrUpstreamUnavailable
 	}
 	if targetPeer := strings.TrimSpace(call.Peer); targetPeer != "" {
-		if !u.isPeerAllowed(targetPeer, call.AllowedPeers) {
+		if !u.isPeerAllowed(targetPeer, call.AllowedPeers, call.EnforceAllowedPeers) {
 			return nil, nil, ErrPeerDenied
 		}
 	}
@@ -515,16 +598,9 @@ func (u *ComlinkUpstream) handleWake(ctx context.Context, meta comlinkbridge.Inb
 func (u *ComlinkUpstream) wakeMatchesSubscriber(ctx context.Context, call CallContext, ev WakeEvent) bool {
 	if callPeer := strings.TrimSpace(call.Peer); callPeer != "" {
 		if ev.Peer != "" && ev.Peer != callPeer {
-			// Check whether the user holds a matching attachment under callPeer.
-			if u.store == nil || ev.SwarmID == "" {
-				return false
-			}
-			_, ok, err := u.store.GetSwarmAttachment(ctx, call.UserID, callPeer, ev.SwarmID)
-			if err != nil || !ok {
-				return false
-			}
+			return false
 		}
-	} else if ev.Peer != "" && !u.isPeerAllowed(ev.Peer, call.AllowedPeers) {
+	} else if ev.Peer != "" && !u.isPeerAllowed(ev.Peer, call.AllowedPeers, call.EnforceAllowedPeers) {
 		return false
 	}
 
@@ -545,7 +621,15 @@ func (u *ComlinkUpstream) wakeMatchesSubscriber(ctx context.Context, call CallCo
 		}
 		return false
 	}
-	return true
+	if u.store != nil && ev.SwarmID != "" {
+		lookupPeer := firstNonEmpty(strings.TrimSpace(call.Peer), ev.Peer)
+		if lookupPeer != "" {
+			if _, ok, err := u.store.GetSwarmAttachment(ctx, call.UserID, lookupPeer, ev.SwarmID); err == nil && ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Close shuts down wake subscribers and the underlying Comlink bridge, if any.
@@ -566,21 +650,24 @@ func (u *ComlinkUpstream) Close() error {
 	return nil
 }
 
-func (u *ComlinkUpstream) resolvePeer(call CallContext, args map[string]any) (string, error) {
+func (u *ComlinkUpstream) resolvePeer(call CallContext, toolName string, args map[string]any) (string, error) {
 	routePeer := strings.TrimSpace(call.Peer)
 	argPeer := strings.TrimSpace(stringArg(args, "peer"))
+	if argPeer == "" && toolName == "nex_swarm_init" {
+		argPeer = strings.TrimSpace(stringArg(args, "host_peer"))
+	}
 	if routePeer != "" && argPeer != "" && routePeer != argPeer {
 		return "", fmt.Errorf("%w: argument peer %q does not match route peer %q", ErrPeerDenied, argPeer, routePeer)
 	}
 	candidate := firstNonEmpty(routePeer, argPeer)
 	if candidate != "" {
-		if !u.isPeerAllowed(candidate, call.AllowedPeers) {
+		if !u.isPeerAllowed(candidate, call.AllowedPeers, call.EnforceAllowedPeers) {
 			return "", fmt.Errorf("%w: %q", ErrPeerDenied, candidate)
 		}
 		return candidate, nil
 	}
 
-	candidates := u.effectiveAllowedPeers(call.AllowedPeers)
+	candidates := u.effectiveAllowedPeers(call.AllowedPeers, call.EnforceAllowedPeers)
 	switch len(candidates) {
 	case 0:
 		return "", ErrPeerDenied
@@ -591,7 +678,7 @@ func (u *ComlinkUpstream) resolvePeer(call CallContext, args map[string]any) (st
 	}
 }
 
-func (u *ComlinkUpstream) isPeerAllowed(peer string, callerAllowed []string) bool {
+func (u *ComlinkUpstream) isPeerAllowed(peer string, callerAllowed []string, enforceCaller bool) bool {
 	peer = strings.TrimSpace(peer)
 	if peer == "" {
 		return false
@@ -602,9 +689,10 @@ func (u *ComlinkUpstream) isPeerAllowed(peer string, callerAllowed []string) boo
 	if !ok {
 		return false
 	}
-	if len(callerAllowed) > 0 {
+	if enforceCaller || len(callerAllowed) > 0 {
 		for _, allowed := range callerAllowed {
-			if strings.TrimSpace(allowed) == peer {
+			trimmed := strings.TrimSpace(allowed)
+			if trimmed == "*" || trimmed == peer {
 				return true
 			}
 		}
@@ -613,27 +701,34 @@ func (u *ComlinkUpstream) isPeerAllowed(peer string, callerAllowed []string) boo
 	return true
 }
 
-func (u *ComlinkUpstream) effectiveAllowedPeers(callerAllowed []string) []string {
+func (u *ComlinkUpstream) effectiveAllowedPeers(callerAllowed []string, enforceCaller bool) []string {
 	u.mu.RLock()
 	peers := make([]string, 0, len(u.allowedPeers))
 	for peer := range u.allowedPeers {
 		peers = append(peers, peer)
 	}
 	u.mu.RUnlock()
-	if len(callerAllowed) > 0 {
+	if enforceCaller || len(callerAllowed) > 0 {
+		allowAll := false
 		allowedSet := make(map[string]struct{}, len(callerAllowed))
 		for _, item := range callerAllowed {
 			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				if trimmed == "*" {
+					allowAll = true
+					break
+				}
 				allowedSet[trimmed] = struct{}{}
 			}
 		}
-		filtered := make([]string, 0, len(peers))
-		for _, p := range peers {
-			if _, ok := allowedSet[p]; ok {
-				filtered = append(filtered, p)
+		if !allowAll {
+			filtered := make([]string, 0, len(peers))
+			for _, p := range peers {
+				if _, ok := allowedSet[p]; ok {
+					filtered = append(filtered, p)
+				}
 			}
+			peers = filtered
 		}
-		peers = filtered
 	}
 	sort.Strings(peers)
 	return peers

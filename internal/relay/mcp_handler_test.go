@@ -25,7 +25,7 @@ import (
 )
 
 type fakeRelayIDP struct {
-	id          string
+	id           string
 	redirectBase string
 
 	mu    sync.Mutex
@@ -586,6 +586,9 @@ func TestEndToEndOAuthFlowAndMCPLifecycle(t *testing.T) {
 	if joinResp.StatusCode != http.StatusOK || !strings.Contains(string(joinBytes), "swm-joined") {
 		t.Fatalf("nex_swarm_join via /mcp failed: %d %s", joinResp.StatusCode, joinBytes)
 	}
+	if strings.Contains(string(joinBytes), "sess-tok-join") || strings.Contains(strings.ToLower(string(joinBytes)), "session_token") {
+		t.Fatalf("nex_swarm_join leaked SessionToken to MCP client: %s", joinBytes)
+	}
 
 	logs := h.auditBuf.String()
 	for _, secret := range []string{coordToken, readToken, verifier, clientSecret, "sess-tok-join", "idp-alice"} {
@@ -925,7 +928,11 @@ func TestTrustedProxyCIDRAndAuditLoggerScrubbing(t *testing.T) {
 	tok, _, _ := completeOAuthFlow(t, h.httpClient, h.ts.URL, h.ts.URL+"/mcp", "mcp:read", "idp-alice")
 
 	// Direct handler invocation from trusted proxy CIDR honors X-Forwarded-For.
-	reqTrusted := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	h.auditBuf.mu.Lock()
+	h.auditBuf.buf.Reset()
+	h.auditBuf.mu.Unlock()
+
+	reqTrusted := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	reqTrusted.RemoteAddr = "10.2.3.4:5555"
 	reqTrusted.Header.Set("Authorization", "Bearer "+tok)
 	reqTrusted.Header.Set("Content-Type", "application/json")
@@ -935,17 +942,79 @@ func TestTrustedProxyCIDRAndAuditLoggerScrubbing(t *testing.T) {
 	if recTrusted.Code != http.StatusOK {
 		t.Fatalf("trusted proxy request failed: %d", recTrusted.Code)
 	}
+	trustedLogs := h.auditBuf.String()
+	if !strings.Contains(trustedLogs, `"client_ip":"203.0.113.42"`) {
+		t.Fatalf("expected trusted proxy client_ip 203.0.113.42 in audit logs, got:\n%s", trustedLogs)
+	}
 
-	// Direct handler invocation from untrusted IP strips spoofed X-Forwarded-For.
-	reqUntrusted := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	// Direct handler invocation from untrusted IP strips spoofed forwarding headers.
+	h.auditBuf.mu.Lock()
+	h.auditBuf.buf.Reset()
+	h.auditBuf.mu.Unlock()
+
+	reqUntrusted := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
 	reqUntrusted.RemoteAddr = "198.51.100.99:5555"
 	reqUntrusted.Header.Set("Authorization", "Bearer "+tok)
 	reqUntrusted.Header.Set("Content-Type", "application/json")
 	reqUntrusted.Header.Set("X-Forwarded-For", "192.0.2.250")
+	reqUntrusted.Header.Set("X-Real-IP", "192.0.2.251")
+	reqUntrusted.Header.Set("Forwarded", "for=192.0.2.252")
 	recUntrusted := httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(recUntrusted, reqUntrusted)
 	if recUntrusted.Code != http.StatusOK {
 		t.Fatalf("untrusted proxy request failed: %d", recUntrusted.Code)
+	}
+	untrustedLogs := h.auditBuf.String()
+	if !strings.Contains(untrustedLogs, `"client_ip":"198.51.100.99"`) {
+		t.Fatalf("expected untrusted proxy client_ip 198.51.100.99 in audit logs, got:\n%s", untrustedLogs)
+	}
+	for _, spoofed := range []string{"192.0.2.250", "192.0.2.251", "192.0.2.252"} {
+		if strings.Contains(untrustedLogs, spoofed) {
+			t.Fatalf("spoofed proxy header IP %s leaked into audit logs:\n%s", spoofed, untrustedLogs)
+		}
+	}
+
+	// CLI-only --trust-proxy (absent from Config.TrustedProxies) must also work for
+	// both /mcp and OAuth routes when RemoteAddr has an ip:port suffix.
+	hCLI := newRelayTestHarness(t, users, nil, true, time.Second)
+	cliSrv, err := NewServer(ServerConfig{
+		TrustedProxies: []string{"10.0.0.0/8"},
+		Policy:         hCLI.policy,
+		Store:          hCLI.store,
+		OAuth:          hCLI.oauth,
+		Upstream:       hCLI.upstream,
+		Logger:         NewAuditLogger(hCLI.auditBuf),
+	})
+	if err != nil {
+		t.Fatalf("NewServer with CLI-only TrustedProxies: %v", err)
+	}
+	tokCLI, _, _ := completeOAuthFlow(t, hCLI.httpClient, hCLI.ts.URL, hCLI.ts.URL+"/mcp", "mcp:read", "idp-alice")
+	hCLI.auditBuf.mu.Lock()
+	hCLI.auditBuf.buf.Reset()
+	hCLI.auditBuf.mu.Unlock()
+
+	reqCLIMCP := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`))
+	reqCLIMCP.RemoteAddr = "10.20.30.40:4444"
+	reqCLIMCP.Header.Set("Authorization", "Bearer "+tokCLI)
+	reqCLIMCP.Header.Set("Content-Type", "application/json")
+	reqCLIMCP.Header.Set("X-Forwarded-For", "203.0.113.77")
+	recCLIMCP := httptest.NewRecorder()
+	cliSrv.Handler().ServeHTTP(recCLIMCP, reqCLIMCP)
+	if recCLIMCP.Code != http.StatusOK {
+		t.Fatalf("CLI trusted proxy /mcp failed: %d", recCLIMCP.Code)
+	}
+
+	reqCLIOAuth := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil)
+	reqCLIOAuth.RemoteAddr = "10.20.30.40:4445"
+	reqCLIOAuth.Header.Set("X-Forwarded-For", "203.0.113.78")
+	recCLIOAuth := httptest.NewRecorder()
+	cliSrv.Handler().ServeHTTP(recCLIOAuth, reqCLIOAuth)
+	if recCLIOAuth.Code != http.StatusOK {
+		t.Fatalf("CLI trusted proxy oauth metadata failed: %d", recCLIOAuth.Code)
+	}
+	cliLogs := hCLI.auditBuf.String()
+	if !strings.Contains(cliLogs, `"client_ip":"203.0.113.77"`) || !strings.Contains(cliLogs, `"client_ip":"203.0.113.78"`) {
+		t.Fatalf("expected CLI-only trusted proxy client_ips in audit logs, got:\n%s", cliLogs)
 	}
 
 	// Verify AuditLogger scrubs all sensitive keys and substrings directly.

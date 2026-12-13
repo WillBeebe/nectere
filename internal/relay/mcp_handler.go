@@ -110,9 +110,9 @@ type jsonRPCErrorObj struct {
 }
 
 type jsonRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
+	JSONRPC string           `json:"jsonrpc"`
+	ID      json.RawMessage  `json:"id"`
+	Result  any              `json:"result,omitempty"`
 	Error   *jsonRPCErrorObj `json:"error,omitempty"`
 }
 
@@ -379,14 +379,15 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 	}
 
 	callCtx := CallContext{
-		UserID:       auth.UserID,
-		SessionID:    sessionID,
-		ConvID:       RelayConvID(auth.UserID, sessionID),
-		Peer:         peer,
-		ClientID:     auth.ClientID,
-		Resource:     canonicalResource,
-		Scopes:       auth.Scopes,
-		AllowedPeers: auth.Peers,
+		UserID:              auth.UserID,
+		SessionID:           sessionID,
+		ConvID:              RelayConvID(auth.UserID, sessionID),
+		Peer:                peer,
+		ClientID:            auth.ClientID,
+		Resource:            canonicalResource,
+		Scopes:              auth.Scopes,
+		AllowedPeers:        auth.Peers,
+		EnforceAllowedPeers: true,
 	}
 	wakeCh, unsub, err := h.upstream.SubscribeWakes(streamCtx, callCtx)
 	if err != nil {
@@ -486,6 +487,7 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 				Peer:      firstNonEmpty(ev.Peer, peer),
 				SwarmID:   ev.SwarmID,
 				Resource:  canonicalResource,
+				ClientIP:  clientIP,
 			})
 		}
 	}
@@ -776,14 +778,15 @@ func (h *MCPHandler) dispatchSingleRequest(
 		sessionID := *sessionIDPtr
 		convID := RelayConvID(auth.UserID, sessionID)
 		callCtx := CallContext{
-			UserID:       auth.UserID,
-			SessionID:    sessionID,
-			ConvID:       convID,
-			Peer:         peer,
-			ClientID:     auth.ClientID,
-			Resource:     canonicalResource,
-			Scopes:       auth.Scopes,
-			AllowedPeers: auth.Peers,
+			UserID:              auth.UserID,
+			SessionID:           sessionID,
+			ConvID:              convID,
+			Peer:                peer,
+			ClientID:            auth.ClientID,
+			Resource:            canonicalResource,
+			Scopes:              auth.Scopes,
+			AllowedPeers:        auth.Peers,
+			EnforceAllowedPeers: true,
 		}
 		res, err := h.upstream.CallTool(ctx, callCtx, normalizedName, cleanArgs)
 		if err != nil {
@@ -886,9 +889,21 @@ func (h *MCPHandler) createSession(auth AuthContext, resource, peer, protoVer st
 		LastSeenAt:      now,
 		ExpiresAt:       now.Add(h.sessionTTL),
 	}
+	var expiredStreams []*mcpSession
 	h.sessMu.Lock()
+	if len(h.sessions) >= 1024 {
+		for k, existing := range h.sessions {
+			if !existing.ExpiresAt.IsZero() && now.After(existing.ExpiresAt) {
+				delete(h.sessions, k)
+				expiredStreams = append(expiredStreams, existing)
+			}
+		}
+	}
 	h.sessions[id] = sess
 	h.sessMu.Unlock()
+	for _, stale := range expiredStreams {
+		stale.closeStreams()
+	}
 	return sess, nil
 }
 
@@ -1054,8 +1069,7 @@ func canonicalResourceAndMetadata(publicURL, peer string) (resource, metadataURL
 	if peer == "" {
 		return base + "/mcp", base + "/.well-known/oauth-protected-resource/mcp"
 	}
-	escaped := url.PathEscape(peer)
-	return base + "/peers/" + escaped + "/mcp", base + "/.well-known/oauth-protected-resource/peers/" + escaped + "/mcp"
+	return base + "/peers/" + peer + "/mcp", base + "/.well-known/oauth-protected-resource/peers/" + peer + "/mcp"
 }
 
 func resolveSessionContext(sess *mcpSession, auth AuthContext, canonicalResource, fallbackProto string) (sessionID, protoVer string) {

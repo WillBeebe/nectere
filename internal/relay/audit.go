@@ -170,10 +170,35 @@ func scrubAuditMap(in map[string]any) map[string]any {
 		switch typed := v.(type) {
 		case map[string]any:
 			out[k] = scrubAuditMap(typed)
+		case []any:
+			out[k] = scrubAuditSlice(typed)
+		case []string:
+			cp := make([]string, len(typed))
+			for i, item := range typed {
+				cp[i] = scrubSecretText(item)
+			}
+			out[k] = cp
 		case string:
 			out[k] = scrubSecretText(typed)
 		default:
 			out[k] = v
+		}
+	}
+	return out
+}
+
+func scrubAuditSlice(in []any) []any {
+	out := make([]any, len(in))
+	for i, item := range in {
+		switch typed := item.(type) {
+		case map[string]any:
+			out[i] = scrubAuditMap(typed)
+		case []any:
+			out[i] = scrubAuditSlice(typed)
+		case string:
+			out[i] = scrubSecretText(typed)
+		default:
+			out[i] = item
 		}
 	}
 	return out

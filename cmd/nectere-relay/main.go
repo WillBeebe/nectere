@@ -111,7 +111,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return fmt.Errorf("--config is required")
 	}
 
-	policy, warnings, err := relay.NewPolicyStore(opts.ConfigPath)
+	policy, warnings, err := relay.NewPolicyStoreWithOptions(opts.ConfigPath, relay.PolicyLoadOptions{
+		InsecureDevLoopback: opts.InsecureDevLoopback,
+	})
 	if err != nil {
 		return fmt.Errorf("load config %q: %w", opts.ConfigPath, err)
 	}
@@ -160,13 +162,14 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 			_ = directUpstream.Close()
 		}
 		summary := map[string]any{
-			"ok":          true,
-			"public_url":  cfg.PublicURL,
-			"listen_addr": listenAddr,
-			"tls":         opts.TLSCertFile != "",
-			"upstream":    upstreamModeLabel(directURL != "" && !hasComlinkFlags),
-			"users":       len(cfg.Users),
-			"warnings":    warnings,
+			"ok":                    true,
+			"public_url":            cfg.PublicURL,
+			"listen_addr":           listenAddr,
+			"tls":                   opts.TLSCertFile != "",
+			"insecure_dev_loopback": cfg.InsecureDevLoopback,
+			"upstream":              upstreamModeLabel(directURL != "" && !hasComlinkFlags),
+			"users":                 len(cfg.Users),
+			"warnings":              warnings,
 		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -252,40 +255,54 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return fmt.Errorf("initialize relay server: %w", err)
 	}
 
-	go policy.WatchSIGHUP(runCtx, func(reloadWarnings []string, reloadErr error) {
-		if reloadErr != nil {
-			audit.Log(relay.AuditEvent{
-				Event:     "sighup_reload",
-				Status:    "error",
-				ErrorCode: "config_reload_failed",
-				Detail:    reloadErr.Error(),
-			})
-			return
-		}
-		if tlsErr := srv.ReloadTLS(); tlsErr != nil {
-			audit.Log(relay.AuditEvent{
-				Event:     "sighup_reload",
-				Status:    "error",
-				ErrorCode: "tls_reload_failed",
-				Detail:    tlsErr.Error(),
-			})
-		}
-		if comlinkUpstream != nil {
-			if peerErr := comlinkUpstream.SetAllowedPeers(collectConfiguredPeers(policy.Config())); peerErr != nil {
+	policyOpts := relay.PolicyLoadOptions{
+		InsecureDevLoopback: opts.InsecureDevLoopback,
+	}
+	sighupCh := make(chan os.Signal, 4)
+	signal.Notify(sighupCh, syscall.SIGHUP)
+	defer signal.Stop(sighupCh)
+	go func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-sighupCh:
+				reloadWarnings, reloadErr := policy.ReloadWithOptions(policyOpts)
+				if reloadErr != nil {
+					audit.Log(relay.AuditEvent{
+						Event:     "sighup_reload",
+						Status:    "error",
+						ErrorCode: "config_reload_failed",
+						Detail:    reloadErr.Error(),
+					})
+					continue
+				}
+				if tlsErr := srv.ReloadTLS(); tlsErr != nil {
+					audit.Log(relay.AuditEvent{
+						Event:     "sighup_reload",
+						Status:    "error",
+						ErrorCode: "tls_reload_failed",
+						Detail:    tlsErr.Error(),
+					})
+				}
+				if comlinkUpstream != nil {
+					if peerErr := comlinkUpstream.SetAllowedPeers(collectConfiguredPeers(policy.Config())); peerErr != nil {
+						audit.Log(relay.AuditEvent{
+							Event:     "sighup_reload",
+							Status:    "error",
+							ErrorCode: "peer_reload_failed",
+							Detail:    peerErr.Error(),
+						})
+					}
+				}
 				audit.Log(relay.AuditEvent{
-					Event:     "sighup_reload",
-					Status:    "error",
-					ErrorCode: "peer_reload_failed",
-					Detail:    peerErr.Error(),
+					Event:  "sighup_reload",
+					Status: "ok",
+					Extra:  map[string]any{"warnings": len(reloadWarnings)},
 				})
 			}
 		}
-		audit.Log(relay.AuditEvent{
-			Event:  "sighup_reload",
-			Status: "ok",
-			Extra:  map[string]any{"warnings": len(reloadWarnings)},
-		})
-	})
+	}()
 
 	boundAddr, errCh, err := srv.Start(runCtx)
 	if err != nil {
@@ -331,7 +348,7 @@ func resolveComlinkStateDir(opts cliOptions, dbPath string) string {
 }
 
 func validateTransportSecurity(listenAddr string, opts cliOptions, cfg *relay.Config) error {
-	if opts.TLSCertFile != "" || opts.InsecureDevLoopback {
+	if opts.TLSCertFile != "" {
 		return nil
 	}
 	if len(opts.TrustProxy) > 0 || (cfg != nil && len(cfg.TrustedProxies) > 0) {
@@ -344,7 +361,7 @@ func validateTransportSecurity(listenAddr string, opts cliOptions, cfg *relay.Co
 	if activeconv.IsLoopbackURL("http://" + net.JoinHostPort(host, "80")) {
 		return nil
 	}
-	return fmt.Errorf("non-loopback --listen %q without --tls-cert/--tls-key requires --trust-proxy or --insecure-dev-loopback", listenAddr)
+	return fmt.Errorf("non-loopback --listen %q requires --tls-cert/--tls-key or --trust-proxy", listenAddr)
 }
 
 func collectConfiguredPeers(cfg *relay.Config) []string {

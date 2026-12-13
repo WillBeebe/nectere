@@ -21,14 +21,15 @@ var (
 
 // CallContext conveys authenticated relay caller metadata to an Upstream.
 type CallContext struct {
-	UserID       string
-	SessionID    string
-	ConvID       string
-	Peer         string
-	ClientID     string
-	Resource     string
-	Scopes       []string
-	AllowedPeers []string
+	UserID              string
+	SessionID           string
+	ConvID              string
+	Peer                string
+	ClientID            string
+	Resource            string
+	Scopes              []string
+	AllowedPeers        []string
+	EnforceAllowedPeers bool
 }
 
 // EffectiveConvID returns CallContext.ConvID when non-empty, or derives the

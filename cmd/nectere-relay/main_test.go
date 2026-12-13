@@ -6,15 +6,18 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,11 +46,20 @@ func (s *syncBuffer) String() string {
 
 func writeTestRelayYAML(t *testing.T, dir, publicURL, dbPath string) string {
 	t.Helper()
+	return writeTestRelayYAMLWithLoopback(t, dir, publicURL, dbPath, true)
+}
+
+func writeTestRelayYAMLWithLoopback(t *testing.T, dir, publicURL, dbPath string, insecureLoopback bool) string {
+	t.Helper()
 	cfgPath := filepath.Join(dir, "relay.yaml")
-	yamlBody := strings.Join([]string{
+	lines := []string{
 		"public_url: " + publicURL,
 		"db_path: " + dbPath,
-		"insecure_dev_loopback: true",
+	}
+	if insecureLoopback {
+		lines = append(lines, "insecure_dev_loopback: true")
+	}
+	lines = append(lines,
 		"providers:",
 		"  github:",
 		"    client_id: gh-client",
@@ -58,7 +70,8 @@ func writeTestRelayYAML(t *testing.T, dir, publicURL, dbPath string) string {
 		"    sub: \"12345\"",
 		"    scopes: [mcp:read, mcp:coord]",
 		"    peers: [alpha]",
-	}, "\n") + "\n"
+	)
+	yamlBody := strings.Join(lines, "\n") + "\n"
 	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +166,7 @@ func TestCLIVersionAndFlagValidation(t *testing.T) {
 		{name: "non-loopback http upstream", args: []string{"--config", cfgPath, "--upstream", "http://remote.example.com:8787"}},
 		{name: "upstream and comlink conflict", args: []string{"--config", cfgPath, "--upstream", "http://127.0.0.1:8080", "--comlink-bin", "/bin/true"}},
 		{name: "non-loopback listen without tls or proxy", args: []string{"--config", cfgPath, "--listen", "0.0.0.0:8787"}},
+		{name: "non-loopback listen with insecure-dev-loopback still requires tls or proxy", args: []string{"--config", cfgPath, "--listen", "0.0.0.0:8787", "--insecure-dev-loopback"}},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,6 +176,31 @@ func TestCLIVersionAndFlagValidation(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+
+	// CLI --insecure-dev-loopback must propagate before Config.Validate() even when
+	// YAML omits insecure_dev_loopback: true for an http://127.0.0.1 public_url.
+	noFlagDir := t.TempDir()
+	noFlagCfg := writeTestRelayYAMLWithLoopback(t, noFlagDir, "http://127.0.0.1:8787", filepath.Join(noFlagDir, "relay.db"), false)
+	out.Reset()
+	errBuf.Reset()
+	if err := runCLI(context.Background(), []string{"--config", noFlagCfg, "--check-config"}, &out, &errBuf); err == nil {
+		t.Fatalf("expected http://127.0.0.1 public_url without YAML or CLI insecure-dev-loopback to fail")
+	}
+	out.Reset()
+	errBuf.Reset()
+	if err := runCLI(context.Background(), []string{
+		"--config", noFlagCfg,
+		"--insecure-dev-loopback",
+		"--upstream", "http://127.0.0.1:18080",
+		"--upstream-token-file", tokFile,
+		"--check-config",
+	}, &out, &errBuf); err != nil {
+		t.Fatalf("expected CLI --insecure-dev-loopback to enable http://127.0.0.1 public_url, got: %v", err)
+	}
+	summary = nil
+	if err := json.Unmarshal(out.Bytes(), &summary); err != nil || summary["insecure_dev_loopback"] != true {
+		t.Fatalf("expected insecure_dev_loopback=true in summary, got %q (err=%v)", out.String(), err)
 	}
 }
 
@@ -287,4 +326,145 @@ func TestCLIRunDirectHTTPShutdownAndSIGHUP(t *testing.T) {
 		t.Fatalf("timed out waiting for graceful shutdown")
 	}
 	_ = io.Discard
+}
+
+func TestCLIInsecureDevLoopbackCookiesAndSIGHUP(t *testing.T) {
+	upstreamTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstreamTS.Close()
+
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "relay.db")
+	// YAML intentionally omits insecure_dev_loopback: true!
+	cfgPath := writeTestRelayYAMLWithLoopback(t, tmpDir, "http://127.0.0.1:8787", dbPath, false)
+	tokFile := filepath.Join(tmpDir, "sidecar.token")
+	if err := os.WriteFile(tokFile, []byte("secret-sidecar-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var stdout, stderr syncBuffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runCLI(ctx, []string{
+			"--config", cfgPath,
+			"--state-db", dbPath,
+			"--listen", "127.0.0.1:0",
+			"--upstream", upstreamTS.URL,
+			"--upstream-token-file", tokFile,
+			"--insecure-dev-loopback",
+		}, &stdout, &stderr)
+	}()
+
+	var boundAddr string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		outStr := stdout.String()
+		if idx := strings.Index(outStr, "listening on "); idx >= 0 {
+			rest := strings.TrimSpace(outStr[idx+len("listening on "):])
+			boundAddr = strings.Fields(rest)[0]
+			break
+		}
+		select {
+		case runErr := <-errCh:
+			t.Fatalf("runCLI exited unexpectedly: %v (stderr=%s)", runErr, stderr.String())
+		default:
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if boundAddr == "" {
+		t.Fatalf("timed out waiting for listen addr (stdout=%q stderr=%q)", stdout.String(), stderr.String())
+	}
+
+	baseURL := "http://" + boundAddr
+	regBody, _ := json.Marshal(map[string]any{
+		"client_name":                "dev-loopback-test",
+		"redirect_uris":              []string{"https://claude.ai/api/mcp/auth_callback"},
+		"token_endpoint_auth_method": "none",
+	})
+	regResp, err := http.Post(baseURL+"/oauth/register", "application/json", bytes.NewReader(regBody))
+	if err != nil {
+		t.Fatalf("POST /oauth/register: %v", err)
+	}
+	var regOut struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.NewDecoder(regResp.Body).Decode(&regOut); err != nil {
+		regResp.Body.Close()
+		t.Fatalf("decode /oauth/register: %v", err)
+	}
+	regResp.Body.Close()
+
+	assertDevCookie := func(tag string) {
+		t.Helper()
+		sum := sha256.Sum256([]byte("test-pkce-verifier-with-sufficient-entropy-0123456789abcdef"))
+		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		q := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {regOut.ClientID},
+			"redirect_uri":          {"https://claude.ai/api/mcp/auth_callback"},
+			"scope":                 {"mcp:read"},
+			"state":                 {"s1"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		}
+		noRedir := &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		resp, err := noRedir.Get(baseURL + "/oauth/authorize?" + q.Encode())
+		if err != nil {
+			t.Fatalf("[%s] GET /oauth/authorize: %v", tag, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("[%s] expected 200 on /oauth/authorize, got %d", tag, resp.StatusCode)
+		}
+		var txCookie *http.Cookie
+		for _, c := range resp.Cookies() {
+			if c.Name == "nectere_tx" || c.Name == "__Host-nectere_tx" {
+				txCookie = c
+				break
+			}
+		}
+		if txCookie == nil {
+			t.Fatalf("[%s] missing transaction cookie in /oauth/authorize response", tag)
+		}
+		if txCookie.Name != "nectere_tx" || txCookie.Secure {
+			t.Fatalf("[%s] expected non-Secure nectere_tx cookie in --insecure-dev-loopback mode, got name=%q secure=%v", tag, txCookie.Name, txCookie.Secure)
+		}
+	}
+
+	assertDevCookie("initial")
+
+	// Trigger SIGHUP (YAML still has http://127.0.0.1 without insecure_dev_loopback: true).
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("send SIGHUP: %v", err)
+	}
+	reloadDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(reloadDeadline) {
+		if strings.Contains(stderr.String(), `"event":"sighup_reload"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(stderr.String(), `"event":"sighup_reload","status":"ok"`) {
+		t.Fatalf("expected sighup_reload ok (preserving --insecure-dev-loopback), got stderr:\n%s", stderr.String())
+	}
+
+	assertDevCookie("post-sighup")
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("graceful shutdown returned error: %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for graceful shutdown")
+	}
 }

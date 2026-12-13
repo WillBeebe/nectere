@@ -1,15 +1,20 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -111,6 +116,98 @@ type Server struct {
 	srvMu      sync.Mutex
 	httpServer *http.Server
 	listener   net.Listener
+}
+
+// PolicyLoadOptions controls CLI-level policy overrides applied before Config.Validate().
+type PolicyLoadOptions struct {
+	InsecureDevLoopback bool
+}
+
+// NewPolicyStoreWithOptions loads, applies CLI overrides prior to Config.Validate(),
+// and stores the initial Config from path in a reloadable PolicyStore.
+func NewPolicyStoreWithOptions(path string, opts PolicyLoadOptions) (*PolicyStore, []string, error) {
+	cfg, warnings, err := loadConfigWithOptions(path, opts)
+	if err != nil {
+		return nil, warnings, err
+	}
+	ps := &PolicyStore{path: strings.TrimSpace(path)}
+	ps.cur.Store(cfg)
+	return ps, warnings, nil
+}
+
+// ReloadWithOptions re-reads and validates the backing config file atomically while
+// preserving opts overrides (such as --insecure-dev-loopback). If loading or
+// validation fails, the prior active Config is preserved.
+func (p *PolicyStore) ReloadWithOptions(opts PolicyLoadOptions) ([]string, error) {
+	if p == nil {
+		return nil, errors.New("policy store is nil")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.path == "" {
+		return nil, errors.New("policy store has no backing file path")
+	}
+	cfg, warnings, err := loadConfigWithOptions(p.path, opts)
+	if err != nil {
+		return warnings, err
+	}
+	p.cur.Store(cfg)
+	return warnings, nil
+}
+
+func loadConfigWithOptions(path string, opts PolicyLoadOptions) (*Config, []string, error) {
+	if !opts.InsecureDevLoopback {
+		return LoadConfig(path)
+	}
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		return nil, nil, errors.New("relay config path is required")
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat relay config %q: %w", cleanPath, err)
+	}
+	if info.IsDir() {
+		return nil, nil, fmt.Errorf("relay config %q is a directory", cleanPath)
+	}
+	if info.Size() > maxConfigFileBytes {
+		return nil, nil, fmt.Errorf("relay config %q exceeds %d bytes", cleanPath, maxConfigFileBytes)
+	}
+
+	var warnings []string
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		warnings = append(warnings, fmt.Sprintf("config file %q has loose permissions %04o; recommend 0600", cleanPath, perm))
+	}
+
+	raw, err := os.ReadFile(cleanPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read relay config %q: %w", cleanPath, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, warnings, errors.New("relay config is empty")
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+
+	var cfg Config
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, warnings, fmt.Errorf("parse relay config: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, warnings, errors.New("relay config must contain a single YAML/JSON document")
+		}
+		return nil, warnings, fmt.Errorf("parse trailing relay config document: %w", err)
+	}
+
+	cfg.InsecureDevLoopback = true
+	valWarnings, err := cfg.Validate()
+	if err != nil {
+		return nil, append(warnings, valWarnings...), err
+	}
+	warnings = append(warnings, valWarnings...)
+	return &cfg, warnings, nil
 }
 
 // ParseTrustedProxies validates and compiles CIDR ranges or single IP addresses
@@ -396,7 +493,8 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) applyTrustedProxyHeaders(r *http.Request) *http.Request {
 	proxies := s.effectiveTrustedProxyStrings()
-	if !isTrustedProxy(r.RemoteAddr, proxies) {
+	remoteIP := parseIPOrHost(r.RemoteAddr)
+	if !isTrustedProxy(remoteIP, proxies) {
 		cloned := r.Clone(r.Context())
 		cloned.Header.Del("X-Forwarded-For")
 		cloned.Header.Del("X-Forwarded-Host")
@@ -409,8 +507,8 @@ func (s *Server) applyTrustedProxyHeaders(r *http.Request) *http.Request {
 	if cfg := s.policy.Config(); cfg != nil {
 		cfgProxies = cfg.TrustedProxies
 	}
-	if !isTrustedProxy(r.RemoteAddr, cfgProxies) {
-		if clientIP := extractClientIP(r, proxies); clientIP != "" {
+	if !isTrustedProxy(remoteIP, cfgProxies) {
+		if clientIP := extractClientIP(r, proxies); clientIP != "" && clientIP != "unknown" {
 			cloned := r.Clone(r.Context())
 			cloned.RemoteAddr = net.JoinHostPort(clientIP, "0")
 			return cloned
@@ -457,6 +555,10 @@ func (r *statusRecorder) Flush() {
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func statusLabel(code int) string {
