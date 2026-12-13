@@ -113,7 +113,13 @@ func isDataLaneOp(op string) bool {
 		OpBlackboardPromote,
 		OpChildSwarmDispatch,
 		OpChildSwarmPrune,
-		OpChildRollupReturn:
+		OpChildRollupReturn,
+		OpPacketManifest,
+		OpPacketData,
+		OpPacketHave,
+		OpPacketWant,
+		OpPacketAck,
+		OpPacketSeal:
 		return true
 	default:
 		return false
