@@ -1271,6 +1271,27 @@ type remoteTaskWorktree struct {
 	readOnly       bool
 	releaseRO      func()
 	mounts         []AppliedMultiRepoMount
+	// seedRef / seedGen are set when this writable worktree was pre-seeded at baseSHA from the
+	// prior deliverable refs/nectere/<swarm>/<task>/g<seedGen>/out (gen+1 rework dispatch).
+	seedRef string
+	seedGen int
+}
+
+// inboundTaskSeed extracts validated gen+1 seed provenance from an incoming task_dispatch
+// CodeSyncSpec. It returns ("", 0) for read-only tasks, unseeded specs, and any spec whose
+// seed_ref is not exactly this task's strictly-prior g<prev>/out ref, so only regex-constrained
+// components ever reach the worker prompt.
+func inboundTaskSeed(op remoteOpMessage, spec *CodeSyncSpec, gen int) (seedRef string, seedGen int) {
+	if op.ReadOnly || spec == nil || strings.TrimSpace(spec.SeedRef) == "" || spec.SeedGeneration < 1 {
+		return "", 0
+	}
+	if spec.Mode == "" || spec.Mode == CodeSyncModeNone || ValidateGitSHA(spec.CommitSHA) != nil {
+		return "", 0
+	}
+	if err := ValidateCodeSyncSeed(*spec, op.SwarmID, op.TaskName, gen); err != nil {
+		return "", 0
+	}
+	return spec.SeedRef, spec.SeedGeneration
 }
 
 func (w *remoteTaskWorktree) envVars() []string {
@@ -1687,6 +1708,15 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 		wsURIs = append(wsURIs, "file://"+m.MountDir)
 	}
 	goCacheDir := ensureRemoteGoCacheDir(primary.RepoFP)
+	var seedRef string
+	var seedGen int
+	for i := range bundles {
+		spec := &bundles[i].Spec
+		if spec.CommitSHA == primary.CommitSHA && (spec.RepoFingerprint == "" || spec.RepoFingerprint == primary.RepoFP) {
+			seedRef, seedGen = inboundTaskSeed(op, spec, gen)
+			break
+		}
+	}
 	return &remoteTaskWorktree{
 		repoDir:    primary.BaseRepoDir,
 		repoFP:     primary.RepoFP,
@@ -1699,6 +1729,8 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 		goCacheDir: goCacheDir,
 		goWorkPath: applied.GoWorkPath,
 		mounts:     applied.Mounts,
+		seedRef:    seedRef,
+		seedGen:    seedGen,
 	}, nil
 }
 
@@ -1838,6 +1870,19 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 		}
 	}
 
+	// A gen+1 dispatch seeded from the prior deliverable (TargetRev = g<prev>/out) lands here with
+	// targetSHA == that deliverable commit: the detached worktree (or overlay upper layer) is a
+	// normal writable checkout, so the worker can patch incrementally and `git commit` on top;
+	// reverse code_sync then bundles only <seed>..HEAD back to the parent.
+	var seedRef string
+	var seedGen int
+	if hasIncomingCS {
+		if seedRef, seedGen = inboundTaskSeed(op, op.CodeSync, gen); seedRef != "" {
+			log.Printf("[comlinkbridge/inbound_runner] worktree pre-seeded from g%d/out (%s) (swarm=%s task=%s gen=%d backend=%s)",
+				seedGen, shortSeedSHA(targetSHA), op.SwarmID, op.TaskName, gen, backendUsed)
+		}
+	}
+
 	return &remoteTaskWorktree{
 		repoDir:        baseRepoDir,
 		repoFP:         baseRepoFP,
@@ -1851,6 +1896,8 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 		backend:        backendUsed,
 		overlaySlotDir: overlaySlotDir,
 		releaseBase:    releaseBase,
+		seedRef:        seedRef,
+		seedGen:        seedGen,
 	}, nil
 }
 
@@ -3080,6 +3127,25 @@ func buildInboundWorkerPrompt(op remoteOpMessage, effectivePolicy string) string
 	return buildInboundWorkerPromptWithWorktree(op, effectivePolicy, nil)
 }
 
+// buildInboundSeedNote renders the crisp gen+1 pre-seed note for a writable worktree that was
+// unpacked at the prior deliverable g<prev>/out, steering the worker toward targeted
+// incremental patches instead of a from-scratch rewrite. Returns "" for unseeded worktrees.
+func buildInboundSeedNote(taskWT *remoteTaskWorktree) string {
+	if taskWT == nil || taskWT.readOnly || taskWT.seedGen < 1 || strings.TrimSpace(taskWT.seedRef) == "" ||
+		ValidateGitRefName(taskWT.seedRef) != nil || ValidateGitSHA(taskWT.baseSHA) != nil {
+		return ""
+	}
+	shortSHA := shortSeedSHA(taskWT.baseSHA)
+	var b strings.Builder
+	b.WriteString("## Pre-Seeded Worktree (Apply Incremental Patches)\n")
+	fmt.Fprintf(&b, "Your worktree is pre-seeded from g%d/out (%s): `HEAD` is the previous generation's deliverable commit (`%s`), so its edits are already checked out.\n",
+		taskWT.seedGen, shortSHA, taskWT.seedRef)
+	b.WriteString("- Apply targeted incremental patches on top of that work; do NOT rewrite the deliverable from scratch.\n")
+	fmt.Fprintf(&b, "- Review what already exists with `git show --stat %s` and `git log --oneline -5` before editing.\n", shortSHA)
+	b.WriteString("- The worktree is writable: edit files in place and `git commit` (or leave edits uncommitted); only your changes on top of the seed are synced back.\n\n")
+	return b.String()
+}
+
 func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy string, taskWT *remoteTaskWorktree) string {
 	var b strings.Builder
 	member := normalizeMember(op.MemberName)
@@ -3087,6 +3153,9 @@ func buildInboundWorkerPromptWithWorktree(op remoteOpMessage, effectivePolicy st
 		member, op.TaskName, op.Generation, op.SwarmID)
 	if strings.TrimSpace(op.ReworkNotes) != "" {
 		fmt.Fprintf(&b, "## Rework Notes (IMPORTANT — Address All Feedback)\n%s\n\n", strings.TrimSpace(op.ReworkNotes))
+	}
+	if note := buildInboundSeedNote(taskWT); note != "" {
+		b.WriteString(note)
 	}
 	if strings.TrimSpace(op.Purpose) != "" {
 		fmt.Fprintf(&b, "## Task Purpose\n%s\n\n", strings.TrimSpace(op.Purpose))
