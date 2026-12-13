@@ -20,8 +20,24 @@ type PreparedSteer struct {
 }
 
 func PrepareSteer(req SteerRequest, action, callerName, callerRole string, epoch uint64, directives []PersistedSteerDirective) (*PreparedSteer, error) {
-	if !CanIssueSteerDirective(callerRole) {
-		return nil, fmt.Errorf("%w: caller @%s (role=%s) is not an authorized steering authority", nex.ErrSteerUnauthorized, callerName, callerRole)
+	var callerMem *model.MemberRecord
+	if strings.EqualFold(strings.TrimSpace(callerRole), model.RoleCoordinator) {
+		callerMem = &model.MemberRecord{Name: callerName, Role: model.RoleCoordinator, State: model.MemberStateWorking}
+	}
+	return PrepareMemberSteer(req, action, callerMem, callerName, callerRole, epoch, directives)
+}
+
+func PrepareMemberSteer(req SteerRequest, action string, caller *model.MemberRecord, callerName, callerRole string, epoch uint64, directives []PersistedSteerDirective) (*PreparedSteer, error) {
+	if req.Layer != nil && *req.Layer == 0 {
+		return nil, fmt.Errorf("%w: Layer 0 constitutional rules are immutable", nex.ErrConstitutionalLock)
+	}
+	normRole := strings.ToLower(strings.TrimSpace(callerRole))
+	if normRole != model.RoleCoordinator {
+		if !CanIssueSteerDirective(caller) {
+			return nil, fmt.Errorf("%w: caller @%s (role=%s) is not an authorized steering authority (non-coordinator operators require %q permission)", nex.ErrSteerUnauthorized, callerName, callerRole, model.PermitSteer)
+		}
+	} else if caller != nil && caller.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("%w: caller @%s (role=%s) is killed", nex.ErrSteerUnauthorized, callerName, callerRole)
 	}
 	var layer int
 	var op, dirID, content, payloadSHA string
@@ -34,6 +50,9 @@ func PrepareSteer(req SteerRequest, action, callerName, callerRole string, epoch
 		}
 		if layer = *req.Layer; layer == 0 {
 			return nil, fmt.Errorf("%w: Layer 0 constitutional rules are immutable", nex.ErrConstitutionalLock)
+		}
+		if layer < 1 || layer > 5 {
+			return nil, fmt.Errorf("%w: layer must be 1..5 (got %d)", nex.ErrSteerDirective, layer)
 		}
 		op = cmp.Or(strings.ToLower(strings.TrimSpace(req.Op)), nex.SteerAppend)
 		if op != nex.SteerAppend && op != nex.SteerReplace {
@@ -63,6 +82,25 @@ func PrepareSteer(req SteerRequest, action, callerName, callerRole string, epoch
 		}
 		if layer == 0 {
 			return nil, fmt.Errorf("%w: layer (1..5) could not be inferred for directive_id %q", nex.ErrSteerDirective, dirID)
+		}
+		if layer < 1 || layer > 5 {
+			return nil, fmt.Errorf("%w: layer must be 1..5 (got %d)", nex.ErrSteerDirective, layer)
+		}
+	}
+
+	if normRole != model.RoleCoordinator {
+		if layer < 3 || layer > 5 {
+			return nil, fmt.Errorf("%w: non-coordinator operator @%s is capped strictly to steering layers 3..5 (L1..L2 are coordinator-only, got layer=%d)", nex.ErrSteerUnauthorized, callerName, layer)
+		}
+		for i := len(directives) - 1; i >= 0; i-- {
+			d := directives[i].Signed.Directive
+			if d.DirectiveID != dirID {
+				continue
+			}
+			if d.Op != nex.SteerRevoke && d.Layer > 0 && d.Layer < 3 {
+				return nil, fmt.Errorf("%w: non-coordinator operator @%s cannot modify or revoke coordinator L%d directive %q", nex.ErrSteerUnauthorized, callerName, d.Layer, dirID)
+			}
+			break
 		}
 	}
 	var sel nex.SteerSelector

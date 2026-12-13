@@ -31,6 +31,11 @@ const (
 	RoleActuator                                = "actuator"
 	PermitAssignWitnesses                       = "assign_witnesses" // coordinator-delegated RequiredWitnesses override grant
 	PermitExternalEffects                       = "external_effects" // coordinator-delegated nex_external_effect grant
+	PermitSteer                                 = "steer_l3_l5"      // coordinator-delegated L3..L5 operator steering grant
+	TaskKindLLMWorker                           = "llm_worker"
+	TaskKindVerifier                            = "verifier"
+	TaskKindBuildTest                           = "build_test"
+	TaskKindGateWitness                         = "gate_witness"
 	QuotaClassZeroToken                         = "zero_token"
 	QuotaClassTrivial                           = "trivial"
 	QuotaClassStandard                          = "standard"
@@ -559,6 +564,7 @@ type SwarmSnapshot struct {
 	Lineage                *SwarmLineage             `json:"lineage,omitempty"`
 	Recursion              *RecursionPolicy          `json:"recursion,omitempty"`
 	Budget                 *TreeBudget               `json:"budget,omitempty"`
+	AutoPausePolicy        *AutoPausePolicy          `json:"auto_pause_policy,omitempty"`
 	PruneReason            string                    `json:"prune_reason,omitempty"`
 	PruneDisposition       string                    `json:"prune_disposition,omitempty"`
 	PrunedAt               *time.Time                `json:"pruned_at,omitempty"`
@@ -610,6 +616,14 @@ type SwarmRuntimeMetrics struct {
 	WorkingMemberMs       int64      `json:"working_member_ms,omitempty"`
 	WaitingMemberMs       int64      `json:"waiting_member_ms,omitempty"`
 	LastSampleAt          *time.Time `json:"last_sample_at,omitempty"`
+}
+
+// AutoPausePolicy defines opt-in deterministic circuit-breaker thresholds checked
+// atomically in autoDispatchUnlockedLocked (zero-value fields disable each check).
+type AutoPausePolicy struct {
+	MaxFailedTasks           int     `json:"max_failed_tasks,omitempty"`
+	MaxIssueRatio            float64 `json:"max_issue_ratio,omitempty"`
+	PauseOnTamperedRationale bool    `json:"pause_on_tampered_rationale,omitempty"`
 }
 
 type ProofVerificationItem struct {
