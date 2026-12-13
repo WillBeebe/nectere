@@ -144,6 +144,8 @@ func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
 	wantEq(t, qc.Window("google"), 6, "additive increase")
 	now = now.Add(3 * time.Second)
 	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 12}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
+	wantTrue(t, qc.Window("google") == 6 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "12%% above 4%% soft floor must not shrink window")
+	qc.UpdateFromModels([]lsclient.ModelInfo{{Label: "Gemini Beta (High)", ModelEnum: synthCodeBetaHigh, QuotaKnown: true, QuotaPct: 3.5}, {Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(10 * time.Second).Format(time.RFC3339)}})
 	wantTrue(t, qc.Window("google") == 3 && !qc.IsFrozen("google") && qc.IsFrozen("anthropic") && !qc.TryAcquire("anthropic"), "unexpected low-quota / freeze state")
 	for _, sc := range []struct{ cur, want string }{{"opus-high", "pro-next"}, {"opus-medium", "alpha-high"}, {"opus-low", "flash-next"}, {"alpha-high", ""}} {
 		wantEq(t, SpilloverModel(sc.cur, "", qc), sc.want, sc.cur)

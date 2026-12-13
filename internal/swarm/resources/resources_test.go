@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 )
@@ -172,5 +173,88 @@ func TestTaskReservationsFenceLateReleaseAndInstall(t *testing.T) {
 	book.ReleaseExecution("root", "task", 2)
 	if host.Count() != 0 || root.ConcurrentActiveCount() != 0 {
 		t.Fatal("release leaked reservation")
+	}
+}
+
+func TestSoftQuotaFloorPctAndAdmissionThreshold(t *testing.T) {
+	if DefaultSoftQuotaFloorPct != 4.0 || EnvSoftQuotaFloorPct != "NECTERE_SOFT_QUOTA_FLOOR_PCT" {
+		t.Fatalf("unexpected defaults: floor=%v env=%q", DefaultSoftQuotaFloorPct, EnvSoftQuotaFloorPct)
+	}
+	for _, tc := range []struct {
+		env  string
+		want float64
+	}{
+		{"", DefaultSoftQuotaFloorPct},
+		{"  ", DefaultSoftQuotaFloorPct},
+		{"bad", DefaultSoftQuotaFloorPct},
+		{"NaN", DefaultSoftQuotaFloorPct},
+		{"Inf", DefaultSoftQuotaFloorPct},
+		{"-Inf", DefaultSoftQuotaFloorPct},
+		{"-5", 0},
+		{"125", 100},
+		{"7.5", 7.5},
+	} {
+		t.Setenv(EnvSoftQuotaFloorPct, tc.env)
+		if got := SoftQuotaFloorPct(); got != tc.want {
+			t.Fatalf("SoftQuotaFloorPct(%q) = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+	t.Setenv(EnvSoftQuotaFloorPct, "")
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	fam := NewFamilyAdmission(32)
+	fam.SetClockForTests(func() time.Time { return now })
+	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 10}})
+	if got := fam.Window("google"); got != 16 {
+		t.Fatalf("family window shrunk at 10%% above 4%% floor: got %d, want 16", got)
+	}
+	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 4.0}})
+	if got := fam.Window("google"); got != 16 {
+		t.Fatalf("family window shrunk at exact 4%% floor: got %d, want 16", got)
+	}
+	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 3.5}})
+	if got := fam.Window("google"); got >= 16 {
+		t.Fatalf("family window did not shrink at 3.5%% below 4%% floor: got %d", got)
+	}
+
+	b := NewBucketAdmission(32, nil, nil)
+	b.SetClockForTests(func() time.Time { return now })
+	models := []lsclient.ModelInfo{{ModelEnum: "M1", Label: "M1", QuotaKnown: true}}
+	obs := func(pct float64) BucketObservations {
+		return BucketObservations{
+			ByBucket: map[string]BucketObservation{
+				"b1": {Meta: BucketMeta{BucketID: "b1", Family: "google", Unit: "calls"}, AnyEnabled: true, QuotaKnown: true, QuotaPct: pct},
+			},
+		}
+	}
+	b.UpdateObservations(models, obs(10.0), now)
+	if st, _ := b.Status("b1"); st.Window != 16 || b.IsBucketDegradedQuota("b1") {
+		t.Fatalf("bucket unexpectedly degraded/shrunk at 10%%: st=%+v degraded=%v", st, b.IsBucketDegradedQuota("b1"))
+	}
+	b.UpdateObservations(models, obs(4.0), now)
+	if !b.IsBucketDegradedQuota("b1") {
+		t.Fatal("expected bucket degraded at exact 4.0% soft floor")
+	}
+	if st, _ := b.Status("b1"); st.Window != 16 {
+		t.Fatalf("bucket window shrunk at exact 4.0%%: got %d, want 16", st.Window)
+	}
+	b.UpdateObservations(models, obs(3.5), now)
+	if st, _ := b.Status("b1"); st.Window >= 16 || !b.IsBucketDegradedQuota("b1") {
+		t.Fatalf("expected bucket degraded and window shrunk at 3.5%%: st=%+v", st)
+	}
+
+	t.Setenv(EnvSoftQuotaFloorPct, "12")
+	now = now.Add(5 * time.Second)
+	b2 := NewBucketAdmission(32, nil, nil)
+	b2.SetClockForTests(func() time.Time { return now })
+	b2.UpdateObservations(models, obs(10.0), now)
+	if st, _ := b2.Status("b1"); st.Window >= 16 || !b2.IsBucketDegradedQuota("b1") {
+		t.Fatalf("expected env override 12%% to degrade/shrink bucket at 10%%: st=%+v", st)
+	}
+	fam2 := NewFamilyAdmission(32)
+	fam2.SetClockForTests(func() time.Time { return now })
+	fam2.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 10}})
+	if got := fam2.Window("google"); got >= 16 {
+		t.Fatalf("expected env override 12%% to shrink family window at 10%%: got %d", got)
 	}
 }

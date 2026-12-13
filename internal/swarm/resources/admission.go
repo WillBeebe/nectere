@@ -1,13 +1,16 @@
 package resources
 
 import (
-	"github.com/WillBeebe/nectere/internal/lsclient"
 	"maps"
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/lsclient"
 )
 
 const (
@@ -16,10 +19,25 @@ const (
 	aimdMaxInitWindow        = 16
 	aimdDecreaseCooldown     = 2 * time.Second
 	aimdSuccessThreshold     = 4
-	aimdLowQuotaPct          = 15.0
+	aimdLowQuotaPct          = 4.0
 	aimdFreezeQuotaPct       = 2.0
-	DefaultSoftQuotaFloorPct = 15.0
+	DefaultSoftQuotaFloorPct = 4.0
+	EnvSoftQuotaFloorPct     = "NECTERE_SOFT_QUOTA_FLOOR_PCT"
 )
+
+// SoftQuotaFloorPct returns the configured soft quota floor percentage clamped
+// to [0, 100], defaulting to DefaultSoftQuotaFloorPct when unset or invalid.
+func SoftQuotaFloorPct() float64 {
+	raw := strings.TrimSpace(os.Getenv(EnvSoftQuotaFloorPct))
+	if raw == "" {
+		return DefaultSoftQuotaFloorPct
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return DefaultSoftQuotaFloorPct
+	}
+	return max(0.0, min(100.0, v))
+}
 
 type FamilyObservation struct {
 	Family               string
@@ -400,6 +418,7 @@ func (c *FamilyAdmission) UpdateObservations(models []FamilyObservation) {
 			}
 		}
 	}
+	softFloor := SoftQuotaFloorPct()
 	c.withLock(func(now time.Time) {
 		for fam, a := range byFam {
 			if !a.seen {
@@ -412,7 +431,7 @@ func (c *FamilyAdmission) UpdateObservations(models []FamilyObservation) {
 			if st.frozen {
 				st.resetAt = a.resetAt
 			}
-			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < aimdLowQuotaPct {
+			if a.anyEnabled && a.anyQuotaKnown && a.maxQuota < softFloor {
 				st.decrease(c.minWindow, now)
 			}
 		}
@@ -511,6 +530,7 @@ func (c *BucketAdmission) UpdateObservations(models []lsclient.ModelInfo, agg Bu
 	if c == nil || len(models) == 0 {
 		return
 	}
+	softFloor := SoftQuotaFloorPct()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.models = append([]lsclient.ModelInfo(nil), models...)
@@ -524,7 +544,7 @@ func (c *BucketAdmission) UpdateObservations(models []lsclient.ModelInfo, agg Bu
 		st.meta, st.liveInCatalog, st.disabledAll, st.quotaKnown, st.expired = bv.Meta, true, bv.DisabledAll, bv.QuotaKnown, bv.Expired
 		st.quotaPct, st.resetAt, st.verifierReservePct, st.frozen = bv.QuotaPct, bv.ResetAt, bv.VerifierReservePct, bv.Frozen
 		st.checkExpiry(now)
-		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < aimdLowQuotaPct {
+		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < softFloor {
 			st.decrease(c.minWindow, now)
 		}
 	}
@@ -600,8 +620,9 @@ func (c *BucketAdmission) IsBucketFrozen(bucketID string) bool {
 	return v
 }
 func (c *BucketAdmission) IsBucketDegradedQuota(bucketID string) bool {
+	softFloor := SoftQuotaFloorPct()
 	v, _ := poolLookup(c.pool(), bucketID, func(st *aimdEntry, now time.Time) bool {
-		return st.isFrozen(now) || (!st.expired && st.quotaKnown && st.quotaPct <= DefaultSoftQuotaFloorPct)
+		return st.isFrozen(now) || (!st.expired && st.quotaKnown && st.quotaPct <= softFloor)
 	})
 	return v
 }

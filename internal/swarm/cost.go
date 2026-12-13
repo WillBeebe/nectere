@@ -29,7 +29,9 @@ const (
 
 	DefaultLiteQuotaFloorPct              = 5.0
 	EnvLiteQuotaFloorPct                  = "NECTERE_LITE_QUOTA_FLOOR_PCT"
-	DefaultSoftQuotaFloorPct              = 15.0
+	DefaultSoftQuotaFloorPct              = resources.DefaultSoftQuotaFloorPct
+	EnvSoftQuotaFloorPct                  = resources.EnvSoftQuotaFloorPct
+	DefaultWTUOpBFloorPct                 = 15.0
 	DefaultHardQuotaFloorPct              = 2.0
 	DefaultVerifierReservePct             = 40.0
 	DefaultUpWeight3PFloorPct             = 40.0
@@ -37,16 +39,17 @@ const (
 	BucketGeminiFlash                     = "google-flash"
 	BucketGeminiFlashNext                 = "google-flash"
 	DefaultFlashTrustPeerPenalty          = 0.15
-	DefaultNextLeadMarginPct              = 10.0
+	DefaultNextLeadMarginPct              = 2.0
 	EnvNextLeadMarginPct                  = "NECTERE_NEXT_LEAD_MARGIN_PCT"
 	DefaultNextToSecondaryPenalty         = 0.40
 	DefaultSecondaryToNextBonus           = 0.40
-	DefaultProToFlashNextPenalty          = 0.75
-	DefaultFlashNextToProPenalty          = 0.45
-	DefaultSecondaryScoreFloorPct         = 10.0
-	DefaultWTUSoftOffloadPct              = 45.0
+	DefaultProToFlashNextPenalty          = 0.55
+	DefaultFlashNextToProPenalty          = 0.35
+	DefaultSecondaryScoreFloorPct         = 2.0
+	DefaultWTUSoftOffloadPct              = 10.0
 	EnvWTUSoftOffloadPct                  = "NECTERE_WTU_SOFT_OFFLOAD_PCT"
-	DefaultCriticalOrchestratorOffloadPct = 10.0
+	DefaultCriticalOrchestratorOffloadPct = 3.0
+	EnvCriticalOffloadPct                 = "NECTERE_CRITICAL_OFFLOAD_PCT"
 
 	AnnealingModeOff              = "off"
 	AnnealingModeBalanced         = "balanced"
@@ -62,17 +65,19 @@ const (
 	CrossFamilyHysteresisDelta    = 0.35
 	MidLeaseCacheAffinityBonus    = 0.25
 
-	DefaultEstCallsPerTask     = 12.0
-	DefaultMinReserveTasks     = 25.0
-	DefaultUrgencyCap          = 6.5
-	DefaultUrgencyHorizonHours = 20.0
+	DefaultEstCallsPerTask             = 12.0
+	DefaultMinReserveTasks             = 25.0
+	DefaultUrgencyCap                  = 6.5
+	DefaultUrgencyHorizonHours         = 20.0
+	DefaultExpiringUrgencyHours        = 6.0
+	DefaultExpiringPrimaryProtectHours = 3.0
 
 	bucketRecent429Window     = 60 * time.Second
 	aimdMinWindow             = 2
 	aimdMaxInitWindow         = 16
 	aimdDecreaseCooldown      = 2 * time.Second
 	aimdSuccessThreshold      = 4
-	aimdLowQuotaPct           = 15.0
+	aimdLowQuotaPct           = resources.DefaultSoftQuotaFloorPct
 	aimdFreezeQuotaPct        = 2.0
 	VerifierRotationThreshold = 10
 )
@@ -110,10 +115,14 @@ func parseEnvPct(envKey string, defaultPct float64) float64 {
 }
 
 func LiteQuotaFloorPct() float64 { return parseEnvPct(EnvLiteQuotaFloorPct, DefaultLiteQuotaFloorPct) }
+func SoftQuotaFloorPct() float64 { return resources.SoftQuotaFloorPct() }
 func VerifierReservePct() float64 {
 	return parseEnvPct(EnvVerifierReservePct, DefaultVerifierReservePct)
 }
 func WTUSoftOffloadPct() float64 { return parseEnvPct(EnvWTUSoftOffloadPct, DefaultWTUSoftOffloadPct) }
+func CriticalOffloadPct() float64 {
+	return parseEnvPct(EnvCriticalOffloadPct, DefaultCriticalOrchestratorOffloadPct)
+}
 func NextLeadMarginPct() float64 { return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct) }
 
 // IsFlashTrustBucket reports whether bid carries the "flash_trust" bucket role
@@ -2583,7 +2592,7 @@ func (e *cascadeEvalContext) isModelAvailableForQuotaClass(m lsclient.ModelInfo,
 	if e.isBucketFrozenForFloor(bv, floorPct) || bv.recent429s >= 2 {
 		return false
 	}
-	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= DefaultSoftQuotaFloorPct {
+	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= SoftQuotaFloorPct() {
 		return false
 	}
 	if !UsesVerifierReserve(quotaClass, role) && (bv.verifierReserveActive || (overflowOnly && !bv.expired && bv.quotaKnown && bv.quotaPct <= VerifierReservePct())) {
@@ -2728,6 +2737,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 		return lsclient.ResolvedModel{}, "", false
 	}
 	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
+	softFloor := SoftQuotaFloorPct()
 	pickFrom := func(enums []string, noAvoid, noDegraded bool) (lsclient.ResolvedModel, string, bool) {
 		var best lsclient.ModelInfo
 		bestScore, found := -1e9, false
@@ -2747,7 +2757,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 			if prof.inferCostRank(m.Label, m.ModelEnum, "") == targetRank {
 				score += 25.0
 			}
-			if bv != nil && strings.EqualFold(bv.meta.Unit, "WTU") && quota <= DefaultSoftQuotaFloorPct {
+			if bv != nil && strings.EqualFold(bv.meta.Unit, "WTU") && quota <= softFloor {
 				score -= 20.0
 			}
 			if !found || score > bestScore {
@@ -2953,7 +2963,7 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 			pct = bv.quotaPct
 		}
 		// Primary Next buckets target 0% (hard floor 2%);
-		// Secondary Google buckets preserve a ~10% residual lead buffer behind Next.
+		// Secondary Google buckets preserve a ~2% residual lead buffer behind Next.
 		effPct := pct
 		if prof.isSecondaryGoogleBucket(candBid) {
 			effPct = max(0.0, pct-NextLeadMarginPct())
@@ -2963,7 +2973,11 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 			hours = max(0.25, min(DefaultUrgencyHorizonHours, bv.resetAt.Sub(e.now).Hours()))
 		}
 		pacePctPerHr := effPct / hours
-		reserveRamp := max(0.0, min(1.0, (pct-DefaultHardQuotaFloorPct)/10.0))
+		rampWidth := 3.0
+		if !bv.resetAt.IsZero() && bv.resetAt.Sub(e.now) <= DefaultExpiringPrimaryProtectHours*time.Hour {
+			rampWidth = 1.0
+		}
+		reserveRamp := max(0.0, min(1.0, (pct-DefaultHardQuotaFloorPct)/rampWidth))
 		burnUrgency = min(DefaultUrgencyCap, math.Log1p(pacePctPerHr*4.0)) * reserveRamp
 	}
 	tierFitPenalty := 0.0
@@ -3253,15 +3267,16 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			}
 		}
 		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+		critOffloadPct := CriticalOffloadPct()
 		if (profile.name == "critical" || profile.name == "complex-deep") &&
 			primRank == 4 && prof.isProNextBucket(primBV.meta.BucketID) && !prof.isOrchestratorModel(profile.primaryEnum) &&
-			!primBV.expired && primBV.quotaKnown && primBV.quotaPct > profile.hardFloorPct && primBV.quotaPct <= DefaultCriticalOrchestratorOffloadPct {
+			!primBV.expired && primBV.quotaKnown && primBV.quotaPct > profile.hardFloorPct && primBV.quotaPct <= critOffloadPct {
 			if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.flashTrustRungs, true); ok {
 				return stickDecision(eval, req, profile, best, alias, "orchestrator_offload", true, false,
-					fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, DefaultCriticalOrchestratorOffloadPct, best.Label, alias)), nil
+					fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, critOffloadPct, best.Label, alias)), nil
 			}
 		}
-		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= DefaultSoftQuotaFloorPct {
+		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= DefaultWTUOpBFloorPct {
 			primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
 			enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
 			if e, ok := prof.lookupModelInfo(primModel); ok {
@@ -3299,13 +3314,27 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	}
 
 	if profile.scoreEligible && primBV != nil && !primBV.expired && primBV.quotaKnown {
+		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
+		if !primDegraded && prof.isProNextBucket(primBV.meta.BucketID) && !primBV.resetAt.IsZero() &&
+			primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour &&
+			primBV.quotaPct > CriticalOffloadPct() {
+			return stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, ""), nil
+		}
 		bestModel, bestAlias, bestIdx := primModel, profile.primaryAlias, 0
 		primFull := fullBucketTasks(eval, primModel, req)
 		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull, primBV.meta.BucketID)
 		visited, sameBucketSkipped := map[string]bool{primBV.meta.BucketID: true}, 0
-		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
 		primIsNext := prof.isNextModelBucket(primBV.meta.BucketID)
 		leadMargin := NextLeadMarginPct()
+		softFloor := SoftQuotaFloorPct()
+		clampHorizonHours := func(resetAt time.Time) float64 {
+			if resetAt.IsZero() {
+				return DefaultUrgencyHorizonHours
+			}
+			return max(0.25, min(DefaultUrgencyHorizonHours, resetAt.Sub(eval.now).Hours()))
+		}
+		primHours := clampHorizonHours(primBV.resetAt)
+		primPace := primBV.quotaPct / primHours
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
 			cand, ok := eval.modelByEnum(rung.enum)
@@ -3323,7 +3352,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
 			candIsSec := prof.isSecondaryGoogleBucket(candBV.meta.BucketID)
 			// Next buckets accept promoted traffic all the way down to the 2% hard floor;
-			// Secondary buckets preserve their ~10% lead buffer during Step-7 pacing.
+			// Secondary buckets preserve their ~2% lead buffer during Step-7 pacing.
 			candFloor, candRequireSoft := DefaultHardQuotaFloorPct, true
 			if candIsNext {
 				candRequireSoft = false
@@ -3334,9 +3363,16 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				continue
 			}
 			// Guard 1: Never let a Secondary bucket steal off a healthy Next bucket
-			// unless Secondary has strictly more remaining quota than Next + NextLeadMarginPct (~10%).
+			// unless Secondary has strictly more remaining quota than Next + NextLeadMarginPct (~2%),
+			// or is expiring soon (<= DefaultExpiringUrgencyHours) above SoftQuotaFloorPct with >= 1.5x burn pace.
 			if primIsNext && candIsSec && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct+leadMargin {
-				continue
+				candHours := clampHorizonHours(candBV.resetAt)
+				candPace := max(0.0, candBV.quotaPct-leadMargin) / candHours
+				expiringBypass := !candBV.resetAt.IsZero() && candHours <= DefaultExpiringUrgencyHours &&
+					candBV.quotaPct > softFloor && candPace >= primPace*1.5
+				if !expiringBypass {
+					continue
+				}
 			}
 			// Guard 2: Do not downgrade healthy Pro Next onto Flash Next when Pro Next has >= Flash Next %.
 			if prof.isProNextBucket(primBV.meta.BucketID) && prof.isFlashNextBucket(candBV.meta.BucketID) && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
@@ -3344,7 +3380,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			}
 			// Guard 3: When NoWidthDowngrade is set (e.g. multi-file concurrency tasks),
 			// do not let Headroom x TTR scoring demote a healthy R3/R4 primary below R3.
-			if req.NoWidthDowngrade && !primDegraded && (!primBV.quotaKnown || primBV.quotaPct > aimdLowQuotaPct) {
+			if req.NoWidthDowngrade && !primDegraded && (!primBV.quotaKnown || primBV.quotaPct > softFloor) {
 				primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
 				candRank := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias)
 				if primRank >= 3 && candRank < 3 {

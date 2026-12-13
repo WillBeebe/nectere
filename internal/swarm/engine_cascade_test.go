@@ -246,7 +246,7 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 func TestCascadeEngine_WTUSoftOffloadAndProOrchestratorDispatch(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
 	h := newCascadeHarness(t)
-	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 95, synthBucketProNext: 8, synthBucketBetaWTU: 40, synthBucket3P: 80}))
+	h.ls.setModels(makeCatalogWith(time.Now(), map[string]float64{synthBucketFlashNext: 95, synthBucketProNext: 3, synthBucketBetaWTU: 10, synthBucket3P: 80}))
 	enriched, err := h.mgr.EnrichedModels(h.ctx)
 	noErr(t, err, "EnrichedModels")
 	i := slices.IndexFunc(enriched, func(em EnrichedModelInfo) bool { return em.ModelEnum == synthCodeAlphaXHigh })
