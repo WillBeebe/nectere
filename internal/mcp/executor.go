@@ -501,13 +501,17 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			switch name {
 			case "nex_swarm_status", "nex_board_read", "nex_artifact_read", "nex_proof_export", "nex_federation_peers":
 				// Read-only lookups allowed with explicit swarm_id (or globally for nex_federation_peers).
+			case "nex_blackboard_query":
+				if strArg(args, "swarm_id") == "" {
+					return errResult(errors.New("unverified caller identity: explicit swarm_id is required for nex_blackboard_query without hook stamp"))
+				}
 			case "nex_workspace":
-				if strings.EqualFold(nonEmpty(strArg(args, "action"), strArg(args, "Action")), "status") {
+				if unverifiedActionArg(args) == "status" {
 					break
 				}
 				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
 			case "nex_worker_manage":
-				if strings.EqualFold(strArg(args, "action"), "models") {
+				if unverifiedActionArg(args) == "models" {
 					break
 				}
 				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
@@ -684,40 +688,11 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	switch name {
 	case "nex_swarm_init":
-		placementPolicy, err := validatePlacementPolicyArg(strArg(args, "placement_policy"))
+		req, err := BuildInitSwarmRequest(args, callerConvID, callerRootConvID)
 		if err != nil {
 			return nil, "", err
 		}
-		if placementPolicy != "" {
-			args["placement_policy"] = placementPolicy
-		}
-		var dynamicModelPolicy *swarm.DynamicModelPolicy
-		if rawDMP, hasDMP := args["dynamic_model_policy"]; hasDMP {
-			dynamicModelPolicy, err = parseDynamicModelPolicyArg(rawDMP)
-			if err != nil {
-				return nil, "", err
-			}
-			delete(args, "dynamic_model_policy")
-		}
-		var req swarm.InitSwarmRequest
-		if err := remarshal(args, &req); err != nil {
-			return nil, "", err
-		}
-		req.DynamicModelPolicy = dynamicModelPolicy
-		if req.AutoPausePolicy != nil {
-			if req.AutoPausePolicy.MaxFailedTasks < 0 {
-				return nil, "", fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)
-			}
-			r := req.AutoPausePolicy.MaxIssueRatio
-			if math.IsNaN(r) || math.IsInf(r, 0) || r < 0 || r > 1.0 {
-				return nil, "", fmt.Errorf("auto_pause_policy.max_issue_ratio must be in [0.0, 1.0] (got %v)", r)
-			}
-		}
-		req.PlacementPolicy = placementPolicy
-		if strings.TrimSpace(req.GoalPurpose) == "" {
-			req.GoalPurpose = strArg(args, "goal")
-		}
-		req.CoordinatorConvID = callerConvID
+		placementPolicy := req.PlacementPolicy
 		if hostPeer := strArg(args, "host_peer"); hostPeer != "" {
 			return e.dispatchRemoteSwarmInit(ctx, hostPeer, callerConvID, req)
 		}
@@ -4367,6 +4342,25 @@ func strArg(m map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+func unverifiedActionArg(args map[string]any) string {
+	action, found := "", false
+	for k, v := range args {
+		if !strings.EqualFold(strings.TrimSpace(k), "action") {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			return ""
+		}
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if found && norm != action {
+			return ""
+		}
+		action, found = norm, true
+	}
+	return action
+}
+
 func boolArg(m map[string]any, key string) bool {
 	b, _ := m[key].(bool)
 	return b
@@ -5015,6 +5009,54 @@ func shortReceiptHash(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+// BuildInitSwarmRequest validates and normalizes nex_swarm_init arguments into
+// a swarm.InitSwarmRequest bound to callerConvID.
+func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID string) (swarm.InitSwarmRequest, error) {
+	_ = callerRootConvID
+	work := make(map[string]any, len(args))
+	for k, v := range args {
+		work[k] = v
+	}
+	if _, err := normalizeToolArgs("nex_swarm_init", work); err != nil {
+		return swarm.InitSwarmRequest{}, err
+	}
+	placementPolicy, err := validatePlacementPolicyArg(strArg(work, "placement_policy"))
+	if err != nil {
+		return swarm.InitSwarmRequest{}, err
+	}
+	if placementPolicy != "" {
+		work["placement_policy"] = placementPolicy
+	}
+	var dynamicModelPolicy *swarm.DynamicModelPolicy
+	if rawDMP, hasDMP := work["dynamic_model_policy"]; hasDMP {
+		dynamicModelPolicy, err = parseDynamicModelPolicyArg(rawDMP)
+		if err != nil {
+			return swarm.InitSwarmRequest{}, err
+		}
+		delete(work, "dynamic_model_policy")
+	}
+	var req swarm.InitSwarmRequest
+	if err := remarshal(work, &req); err != nil {
+		return swarm.InitSwarmRequest{}, err
+	}
+	req.DynamicModelPolicy = dynamicModelPolicy
+	if req.AutoPausePolicy != nil {
+		if req.AutoPausePolicy.MaxFailedTasks < 0 {
+			return swarm.InitSwarmRequest{}, fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)
+		}
+		r := req.AutoPausePolicy.MaxIssueRatio
+		if math.IsNaN(r) || math.IsInf(r, 0) || r < 0 || r > 1.0 {
+			return swarm.InitSwarmRequest{}, fmt.Errorf("auto_pause_policy.max_issue_ratio must be in [0.0, 1.0] (got %v)", r)
+		}
+	}
+	req.PlacementPolicy = placementPolicy
+	if strings.TrimSpace(req.GoalPurpose) == "" {
+		req.GoalPurpose = strArg(work, "goal")
+	}
+	req.CoordinatorConvID = callerConvID
+	return req, nil
 }
 
 func validatePlacementPolicyArg(raw string) (string, error) {

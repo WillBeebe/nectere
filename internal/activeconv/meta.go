@@ -32,6 +32,7 @@ const (
 	CallerExecTokenField = "_caller_exec_token"
 
 	ExecConvIDPrefix        = "exec:"
+	RelayConvIDPrefix       = "relay:"
 	ExecAuthEnvelopeVersion = 1
 
 	EnvExecAuthEnvelope  = "NECTERE_EXEC_AUTH_ENVELOPE"
@@ -204,7 +205,7 @@ func ActiveConvsBaseDirs() []string {
 
 func IsSyntheticConvID(convID string) bool {
 	trimmed := strings.TrimSpace(convID)
-	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:") || strings.HasPrefix(trimmed, ExecConvIDPrefix)
+	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:") || strings.HasPrefix(trimmed, ExecConvIDPrefix) || strings.HasPrefix(trimmed, RelayConvIDPrefix)
 }
 
 func IsExecConvID(convID string) bool {

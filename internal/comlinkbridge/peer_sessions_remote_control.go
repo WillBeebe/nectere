@@ -41,6 +41,9 @@ type RemoteControlRPCHandler func(ctx context.Context, meta InboundMessageContex
 // RemoteControlWakeHandler overrides default local wake delivery when OpMemberWake arrives.
 type RemoteControlWakeHandler func(ctx context.Context, meta InboundMessageContext, wake swarm.MemberWakeNotification) error
 
+// OperatorReadHandler executes allowlisted read-only OpOperatorRead invocations on the host daemon.
+type OperatorReadHandler func(ctx context.Context, meta InboundMessageContext, req OperatorReadRequest) (OperatorReadResult, error)
+
 type pendingRemoteControlCall struct {
 	peerNum        string
 	expectedRespOp string
@@ -48,22 +51,23 @@ type pendingRemoteControlCall struct {
 }
 
 type peerRemoteControlState struct {
-	mu                sync.Mutex
-	envLoaded         bool
-	envErr            error
-	allowedOperators  map[string]string
-	explicitOperators bool
-	inheritParents    bool
-	explicitInherit   bool
-	sessionSecret     []byte
-	fetcher           PacketMeshFetcher
-	swarmAPI          RemoteControlSwarmAPI
-	rpcHandler        RemoteControlRPCHandler
-	wakeHandler       RemoteControlWakeHandler
-	localHostKind     string
-	rpcTimeout        time.Duration
-	pending           map[string]pendingRemoteControlCall
-	mintedSessions    map[string]mintedRemoteSession
+	mu                  sync.Mutex
+	envLoaded           bool
+	envErr              error
+	allowedOperators    map[string]string
+	explicitOperators   bool
+	inheritParents      bool
+	explicitInherit     bool
+	sessionSecret       []byte
+	fetcher             PacketMeshFetcher
+	swarmAPI            RemoteControlSwarmAPI
+	rpcHandler          RemoteControlRPCHandler
+	operatorReadHandler OperatorReadHandler
+	wakeHandler         RemoteControlWakeHandler
+	localHostKind       string
+	rpcTimeout          time.Duration
+	pending             map[string]pendingRemoteControlCall
+	mintedSessions      map[string]mintedRemoteSession
 }
 
 var (
@@ -190,21 +194,16 @@ func (f *PeerSessions) SetOperatorsInheritParents(inherit bool) error {
 	return nil
 }
 
-// IsAllowedOperator verifies fail-closed that peerNumber is authorized via NECTERE_COMLINK_ALLOWED_OPERATORS
-// (or NECTERE_COMLINK_ALLOWED_PARENTS when NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS=1), with Ed25519 key
-// pin checking on an active hello-verified Comlink v2 circuit.
-func (f *PeerSessions) IsAllowedOperator(peerNumber, peerPubID string) bool {
+func (f *PeerSessions) operatorAllowSnapshot(peerNumber string) (pin string, allowed, hasCircuit, circuitV2Verified bool, circuitPubID string) {
 	if f == nil || !numberBase36Regex.MatchString(peerNumber) {
-		return false
+		return "", false, false, false, ""
 	}
 	st := getPeerRemoteControlState(f, true)
 
 	f.mu.Lock()
 	allowedParents := maps.Clone(f.allowedParents)
 	c := f.circuits[peerNumber]
-	hasCircuit := c != nil
-	var circuitV2Verified bool
-	var circuitPubID string
+	hasCircuit = c != nil
 	if c != nil {
 		circuitV2Verified = c.protoVersion == ComlinkProtoV2 && c.helloVerified
 		circuitPubID = c.peerPubID
@@ -219,13 +218,26 @@ func (f *PeerSessions) IsAllowedOperator(peerNumber, peerPubID string) bool {
 	st.mu.Unlock()
 
 	if envErr != nil {
-		return false
+		return "", false, hasCircuit, circuitV2Verified, circuitPubID
 	}
 	merged, err := MergeOperatorAllowlists(explicitOps, allowedParents, inherit)
 	if err != nil || len(merged) == 0 {
-		return false
+		return "", false, hasCircuit, circuitV2Verified, circuitPubID
 	}
-	pin, allowed := merged[peerNumber]
+	pin, allowed = merged[peerNumber]
+	return pin, allowed, hasCircuit, circuitV2Verified, circuitPubID
+}
+
+func (f *PeerSessions) operatorAllowEntry(peerNumber string) (string, bool) {
+	pin, allowed, _, _, _ := f.operatorAllowSnapshot(peerNumber)
+	return pin, allowed
+}
+
+// IsAllowedOperator verifies fail-closed that peerNumber is authorized via NECTERE_COMLINK_ALLOWED_OPERATORS
+// (or NECTERE_COMLINK_ALLOWED_PARENTS when NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS=1), with Ed25519 key
+// pin checking on an active hello-verified Comlink v2 circuit.
+func (f *PeerSessions) IsAllowedOperator(peerNumber, peerPubID string) bool {
+	pin, allowed, hasCircuit, circuitV2Verified, circuitPubID := f.operatorAllowSnapshot(peerNumber)
 	if !allowed {
 		return false
 	}
@@ -343,6 +355,20 @@ func (f *PeerSessions) SetRemoteControlRPCHandler(fn RemoteControlRPCHandler) {
 	}
 	st.mu.Lock()
 	st.rpcHandler = fn
+	st.mu.Unlock()
+}
+
+// SetOperatorReadHandler registers a handler for inbound OpOperatorRead requests.
+func (f *PeerSessions) SetOperatorReadHandler(fn OperatorReadHandler) {
+	if f == nil {
+		return
+	}
+	st := getPeerRemoteControlState(f, fn != nil)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.operatorReadHandler = fn
 	st.mu.Unlock()
 }
 
@@ -965,6 +991,96 @@ func (f *PeerSessions) CallRemoteSwarmRPC(ctx context.Context, peer string, req 
 	}, nil
 }
 
+// CallRemoteOperatorRead sends OpOperatorRead (strictly gated by IsAllowedOperatorRead,
+// automatically spilling payloads >44 KiB over PacketMeshFetcher) and waits for OpOperatorReadResp.
+func (f *PeerSessions) CallRemoteOperatorRead(ctx context.Context, peer string, req OperatorReadRequest) (OperatorReadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !IsAllowedOperatorRead(req.Method, req.Params) {
+		return OperatorReadResult{}, fmt.Errorf("%w: method %q is not allowlisted", ErrOperatorReadDenied, req.Method)
+	}
+	peerNum, protoVer, err := f.ensureRemoteControlCircuit(ctx, peer)
+	if err != nil {
+		return OperatorReadResult{}, err
+	}
+	if protoVer != ComlinkProtoV2 {
+		return OperatorReadResult{}, fmt.Errorf("%w: peer %.16s uses protocol v%d (require v2)", ErrRemoteParentUnsupported, peerNum, protoVer)
+	}
+
+	reqID := "rc-opread-" + generateRandomHex(12)
+	inlineParams, spillRef, err := f.spillPayloadIfOversized(ctx, peerNum, reqID, req.SwarmID, req.Params, func(inline json.RawMessage, spill *RemotePayloadSpillRef) (remoteOpMessage, error) {
+		return encodeRemoteControlOp(OpOperatorRead, reqID, reqID, req.SwarmID, "", "", OperatorReadOpPayload{
+			RequestID: reqID,
+			SwarmID:   req.SwarmID,
+			Method:    req.Method,
+			Params:    inline,
+			Spill:     spill,
+		})
+	})
+	if err != nil {
+		return OperatorReadResult{}, err
+	}
+
+	msg, err := encodeRemoteControlOp(OpOperatorRead, reqID, reqID, req.SwarmID, "", "", OperatorReadOpPayload{
+		RequestID: reqID,
+		SwarmID:   req.SwarmID,
+		Method:    req.Method,
+		Params:    inlineParams,
+		Spill:     spillRef,
+	})
+	if err != nil {
+		return OperatorReadResult{}, err
+	}
+
+	ch, cleanup := f.registerPendingCall(reqID, peerNum, OpOperatorReadResp)
+	defer cleanup()
+
+	if err := f.sendV2RawOp(ctx, peerNum, msg, true); err != nil {
+		return OperatorReadResult{}, err
+	}
+
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		waitCtx, cancel = context.WithTimeout(ctx, f.resolvedRPCTimeout())
+		defer cancel()
+	}
+	var respMsg remoteOpMessage
+	select {
+	case respMsg = <-ch:
+	case <-waitCtx.Done():
+		return OperatorReadResult{}, fmt.Errorf("remote operator_read %q timed out: %w", req.Method, waitCtx.Err())
+	}
+
+	resp, err := decodeRemoteControlPayload[OperatorReadRespPayload](respMsg)
+	if err != nil {
+		return OperatorReadResult{}, err
+	}
+	rawResult, fetchedStreamID, err := f.reassembleSpilledPayload(ctx, peerNum, rcNonEmpty(resp.SwarmID, req.SwarmID), resp.Result, resp.Spill)
+	if err != nil {
+		return OperatorReadResult{}, err
+	}
+	if !resp.OK {
+		return OperatorReadResult{
+			SwarmID:  rcNonEmpty(resp.SwarmID, req.SwarmID),
+			Method:   rcNonEmpty(resp.Method, req.Method),
+			OK:       false,
+			Error:    resp.Error,
+			Spilled:  resp.Spill != nil,
+			StreamID: fetchedStreamID,
+		}, errors.New(rcNonEmpty(resp.Error, "remote operator_read failed"))
+	}
+	return OperatorReadResult{
+		SwarmID:  rcNonEmpty(resp.SwarmID, req.SwarmID),
+		Method:   rcNonEmpty(resp.Method, req.Method),
+		OK:       true,
+		Result:   rawResult,
+		Spilled:  resp.Spill != nil,
+		StreamID: fetchedStreamID,
+	}, nil
+}
+
 func normalizeRCMemberName(name string) string {
 	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@")))
 }
@@ -1150,6 +1266,12 @@ func (f *PeerSessions) HandleRemoteControlOp(ctx context.Context, peerNum, callI
 			return err
 		}
 		return f.deliverPendingCall(rcNonEmpty(p.RequestID, op.OperationID), peerNum, op)
+	case OpOperatorReadResp:
+		p, err := decodeRemoteControlPayload[OperatorReadRespPayload](op)
+		if err != nil {
+			return err
+		}
+		return f.deliverPendingCall(rcNonEmpty(p.RequestID, op.OperationID), peerNum, op)
 	}
 
 	// OpMemberWake may originate from an allowlisted operator OR an allowlisted parent.
@@ -1177,6 +1299,8 @@ func (f *PeerSessions) HandleRemoteControlOp(ctx context.Context, peerNum, callI
 		return f.handleInboundSwarmJoin(ctx, meta, op)
 	case OpSwarmRPC:
 		return f.handleInboundSwarmRPC(ctx, meta, op)
+	case OpOperatorRead:
+		return f.handleInboundOperatorRead(ctx, meta, op)
 	default:
 		return fmt.Errorf("%w: unexpected op %q", ErrRemoteControlCorrupt, op.NectereOp)
 	}
@@ -1431,6 +1555,83 @@ func (f *PeerSessions) handleInboundSwarmRPC(ctx context.Context, meta InboundMe
 		RequestID: reqID,
 		SwarmID:   rcNonEmpty(rpcRes.SwarmID, p.SwarmID),
 		Method:    rcNonEmpty(rpcRes.Method, p.Method),
+		OK:        true,
+		Result:    inlineResp,
+		Spill:     respSpill,
+	})
+}
+
+func (f *PeerSessions) handleInboundOperatorRead(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error {
+	p, err := decodeRemoteControlPayload[OperatorReadOpPayload](op)
+	if err != nil {
+		return err
+	}
+	reqID := rcNonEmpty(p.RequestID, op.OperationID)
+	sendErr := func(opErr error) error {
+		_ = f.sendControlResp(ctx, meta.PeerNumber, OpOperatorReadResp, reqID, p.SwarmID, "", "", OperatorReadRespPayload{
+			RequestID: reqID,
+			SwarmID:   p.SwarmID,
+			Method:    p.Method,
+			OK:        false,
+			Error:     opErr.Error(),
+		})
+		return opErr
+	}
+
+	if strings.TrimSpace(p.Method) == "" {
+		return sendErr(fmt.Errorf("%w: method is required", ErrRemoteControlCorrupt))
+	}
+
+	rawParams, _, err := f.reassembleSpilledPayload(ctx, meta.PeerNumber, p.SwarmID, p.Params, p.Spill)
+	if err != nil {
+		return sendErr(err)
+	}
+
+	if !IsAllowedOperatorRead(p.Method, rawParams) {
+		return sendErr(fmt.Errorf("%w: method %q is not allowlisted for OpOperatorRead", ErrOperatorReadDenied, p.Method))
+	}
+
+	var handler OperatorReadHandler
+	if st := getPeerRemoteControlState(f, false); st != nil {
+		st.mu.Lock()
+		handler = st.operatorReadHandler
+		st.mu.Unlock()
+	}
+	if handler == nil {
+		return sendErr(errors.New("comlinkbridge: operator read handler unavailable"))
+	}
+
+	opReq := OperatorReadRequest{
+		SwarmID: p.SwarmID,
+		Method:  p.Method,
+		Params:  rawParams,
+	}
+	res, err := handler(ctx, meta, opReq)
+	if err != nil {
+		return sendErr(err)
+	}
+	if !res.OK && res.Error != "" {
+		return sendErr(errors.New(res.Error))
+	}
+
+	inlineResp, respSpill, spillErr := f.spillPayloadIfOversized(ctx, meta.PeerNumber, reqID, rcNonEmpty(res.SwarmID, p.SwarmID), res.Result, func(inline json.RawMessage, spill *RemotePayloadSpillRef) (remoteOpMessage, error) {
+		return encodeRemoteControlOp(OpOperatorReadResp, "rc-opread-resp-probe", reqID, rcNonEmpty(res.SwarmID, p.SwarmID), "", "", OperatorReadRespPayload{
+			RequestID: reqID,
+			SwarmID:   rcNonEmpty(res.SwarmID, p.SwarmID),
+			Method:    rcNonEmpty(res.Method, p.Method),
+			OK:        true,
+			Result:    inline,
+			Spill:     spill,
+		})
+	})
+	if spillErr != nil {
+		return sendErr(spillErr)
+	}
+
+	return f.sendControlResp(ctx, meta.PeerNumber, OpOperatorReadResp, reqID, rcNonEmpty(res.SwarmID, p.SwarmID), "", "", OperatorReadRespPayload{
+		RequestID: reqID,
+		SwarmID:   rcNonEmpty(res.SwarmID, p.SwarmID),
+		Method:    rcNonEmpty(res.Method, p.Method),
 		OK:        true,
 		Result:    inlineResp,
 		Spill:     respSpill,

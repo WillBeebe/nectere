@@ -465,3 +465,19 @@ func TestDiscoverCodexRuntime_CrossHostOptInAndIsolation(t *testing.T) {
 	_, _, err = DiscoverCodexRuntime()
 	acReq(t, err != nil, "DiscoverCodexRuntime must reject port<=0 even when cross-host is enabled")
 }
+
+func TestRelayConvIDPrefix_IsSynthetic(t *testing.T) {
+	acReq(t, RelayConvIDPrefix == "relay:", "RelayConvIDPrefix = %q, want %q", RelayConvIDPrefix, "relay:")
+
+	dataDir := t.TempDir()
+	relayID := RelayConvIDPrefix + "operator-session-1"
+	acReq(t, IsSyntheticConvID(relayID), "IsSyntheticConvID(%q) must be true", relayID)
+	acReq(t, IsSyntheticConvID("  "+relayID+"  "), "IsSyntheticConvID with whitespace must be true")
+	acReq(t, !IsSyntheticConvID("real-conv-123"), "IsSyntheticConvID must be false for normal conv IDs")
+
+	acReq(t, ShardPath(dataDir, relayID) == "", "ShardPath for relay synthetic conv must be empty")
+	acReq(t, RemoveConvMeta(dataDir, relayID) == nil, "RemoveConvMeta for relay synthetic conv should be a no-op")
+	acReq(t, WriteConvMeta(dataDir, relayID, Meta{Role: "coordinator"}) == nil,
+		"WriteConvMeta for relay synthetic conv should be a no-op")
+	acReq(t, ShardPath(dataDir, relayID) == "", "no shard file may be written for relay synthetic conv")
+}

@@ -247,7 +247,7 @@ func applyMCPCORSHeaders(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Vary", "Origin")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, X-Nectere-Swarm-ID, X-Nectere-Member, X-Nectere-Member-Sig, Mcp-Session-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, X-Nectere-Swarm-ID, X-Nectere-Member, X-Nectere-Member-Sig, X-Nectere-Conv-ID, X-Nectere-Conv-Sig, Mcp-Session-Id, MCP-Protocol-Version")
 	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 }
 
@@ -302,7 +302,15 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 		}
 	}
 
+	hConv := strings.TrimSpace(r.Header.Get(HeaderConvID))
+	hConvSig := strings.TrimSpace(r.Header.Get(HeaderConvSig))
+	hasConvHeaders := hConv != "" || hConvSig != "" || len(r.Header.Values(HeaderConvID)) > 0 || len(r.Header.Values(HeaderConvSig)) > 0
+
 	if rawExec != "" {
+		if hasConvHeaders {
+			log.Printf("[nectere/error] mcp_conv_header_rejected combined_with=execauth")
+			return r, http.StatusUnauthorized, "unauthorized"
+		}
 		iss := s.execAuthIssuer()
 		if iss == nil || s.cfg.Swarms == nil {
 			return r, http.StatusUnauthorized, "unauthorized"
@@ -332,6 +340,22 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 		hSwarm := strings.TrimSpace(r.Header.Get("X-Nectere-Swarm-ID"))
 		hMember := strings.TrimSpace(r.Header.Get("X-Nectere-Member"))
 		hSig := strings.TrimSpace(r.Header.Get("X-Nectere-Member-Sig"))
+		hasMemberHeaders := hSwarm != "" || hMember != "" || hSig != "" ||
+			len(r.Header.Values("X-Nectere-Swarm-ID")) > 0 ||
+			len(r.Header.Values("X-Nectere-Member")) > 0 ||
+			len(r.Header.Values("X-Nectere-Member-Sig")) > 0
+		if hasConvHeaders {
+			if !s.isSidecarHeaderAuth(r) || hasMemberHeaders || hConv == "" || hConvSig == "" ||
+				len(r.Header.Values(HeaderConvID)) != 1 || len(r.Header.Values(HeaderConvSig)) != 1 ||
+				strings.ContainsAny(hConv, "\r\n\x00") || !s.verifyMCPConvHeaderSig(hConv, hConvSig) {
+				log.Printf("[nectere/error] mcp_conv_header_rejected conv=%q", hConv)
+				return r, http.StatusUnauthorized, "unauthorized"
+			}
+			ctx := context.WithValue(r.Context(), mcpConvCtxKey{}, verifiedMCPConv{
+				ConvID: hConv,
+			})
+			return r.WithContext(ctx), 0, ""
+		}
 		if hSwarm != "" || hMember != "" || hSig != "" {
 			if hSwarm == "" || hMember == "" || hSig == "" || !s.verifyMCPMemberHeaderSig(hSwarm, hMember, hSig) {
 				log.Printf("[nectere/error] mcp_member_header_rejected swarm=%q member=%q", hSwarm, hMember)
@@ -349,6 +373,13 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 	return r, http.StatusUnauthorized, "unauthorized"
 }
 
+const (
+	// HeaderConvID identifies the caller conversation on sidecar-header-authenticated requests.
+	HeaderConvID = "X-Nectere-Conv-ID"
+	// HeaderConvSig authenticates HeaderConvID via activeconv.SignCaller(..., "mcp_conv_header").
+	HeaderConvSig = "X-Nectere-Conv-Sig"
+)
+
 // isSidecarHeaderAuth reports whether r was authenticated directly via the
 // X-Sidecar-Token header (and not a member-scoped exec bearer token, query
 // token, or Authorization Bearer fallback).
@@ -362,13 +393,49 @@ func (s *Server) isSidecarHeaderAuth(r *http.Request) bool {
 	if strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)) != "" {
 		return false
 	}
-	if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-		if execauth.IsExecToken(strings.TrimSpace(authz[7:])) {
-			return false
-		}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return false
+	}
+	if r.URL != nil && (strings.TrimSpace(r.URL.Query().Get("token")) != "" || r.URL.Query().Has("token")) {
+		return false
 	}
 	got := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
 	return got != "" && s.isTokenValid(got)
+}
+
+type mcpConvCtxKey struct{}
+
+type verifiedMCPConv struct {
+	ConvID string
+}
+
+func mcpConvFromRequest(r *http.Request) (verifiedMCPConv, bool) {
+	if r == nil {
+		return verifiedMCPConv{}, false
+	}
+	v, ok := r.Context().Value(mcpConvCtxKey{}).(verifiedMCPConv)
+	return v, ok
+}
+
+func (s *Server) verifyMCPConvHeaderSig(convID, sig string) bool {
+	if s == nil || convID == "" || sig == "" {
+		return false
+	}
+	checkKey := func(key string) bool {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return false
+		}
+		want := activeconv.SignCaller(key, convID, 0, "mcp_conv_header")
+		return want != "" && subtle.ConstantTimeCompare([]byte(sig), []byte(want)) == 1
+	}
+	if checkKey(s.cfg.HMACKey) || checkKey(s.cfg.Token) {
+		return true
+	}
+	if s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() && time.Now().Before(s.cfg.PreviousTokenExpiresAt) {
+		return checkKey(s.cfg.PreviousToken)
+	}
+	return false
 }
 
 type mcpMemberCtxKey struct{}
@@ -441,12 +508,43 @@ func (s *Server) bindMemberHeaderToMCPArgs(r *http.Request, toolName string, raw
 	return args, ""
 }
 
+func (s *Server) bindConvHeaderToMCPArgs(r *http.Request, toolName string, rawArgs map[string]any) (map[string]any, string) {
+	vc, ok := mcpConvFromRequest(r)
+	if !ok {
+		return rawArgs, ""
+	}
+	args := make(map[string]any, len(rawArgs)+4)
+	for k, v := range rawArgs {
+		args[k] = v
+	}
+	if rawExisting, exists := args[activeconv.CallerConvField]; exists && rawExisting != nil {
+		existingConv, ok := rawExisting.(string)
+		if !ok || (strings.TrimSpace(existingConv) != "" && strings.TrimSpace(existingConv) != vc.ConvID) {
+			return nil, "conv header binding failed: caller identity mismatch"
+		}
+	}
+	for k := range args {
+		if strings.HasPrefix(k, "_caller_") {
+			delete(args, k)
+		}
+	}
+	signKey := cmp.Or(strings.TrimSpace(s.cfg.HMACKey), strings.TrimSpace(s.cfg.Token))
+	normTool := mcp.NormalizeToolName(toolName)
+	args[activeconv.CallerConvField] = vc.ConvID
+	args[activeconv.CallerStepField] = 0
+	args[activeconv.CallerSigField] = activeconv.SignCaller(signKey, vc.ConvID, 0, normTool)
+	return args, ""
+}
+
 func mcpSessionOwnerKey(r *http.Request) string {
 	if ec, ok := execContextFromRequest(r); ok {
 		return fmt.Sprintf("exec:%s:%s:%s", ec.Claims.SwarmID, ec.Claims.MemberName, ec.Claims.PublicID)
 	}
 	if vm, ok := mcpMemberFromRequest(r); ok {
 		return fmt.Sprintf("member:%s:%s", vm.SwarmID, vm.MemberName)
+	}
+	if vc, ok := mcpConvFromRequest(r); ok {
+		return "conv:" + vc.ConvID
 	}
 	return "sidecar"
 }
@@ -946,6 +1044,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 		boundArgs, bindErr := bindExecTokenToMCPArgs(r, params.Arguments)
 		if bindErr == "" {
 			boundArgs, bindErr = s.bindMemberHeaderToMCPArgs(r, params.Name, boundArgs)
+		}
+		if bindErr == "" {
+			boundArgs, bindErr = s.bindConvHeaderToMCPArgs(r, params.Name, boundArgs)
 		}
 		if bindErr != "" {
 			return mcpRPCResponse{

@@ -542,7 +542,13 @@ func main() {
 		host = drvMeta.Name
 	}
 
-	executionLS := executionClient(drv)
+	rawExecLS := executionClient(drv)
+	lateDrv, setLateDrv := wrapMutableLS(drv)
+	executionLS := rawExecLS
+	var setLateExec func(lsclient.API)
+	if rawExecLS != nil {
+		executionLS, setLateExec = wrapMutableLS(rawExecLS)
+	}
 	mgr, err := engine.NewManager(executionLS, dataDir)
 	if err != nil {
 		_ = drv.Close()
@@ -634,7 +640,7 @@ func main() {
 	mcpExec := &mcp.Executor{
 		Swarms:                 swarmMgr,
 		BuildBroker:            broker,
-		LS:                     drv,
+		LS:                     lateDrv,
 		DataDir:                dataDir,
 		Host:                   host,
 		DashboardBaseURL:       fmt.Sprintf("http://127.0.0.1:%d", actualPort),
@@ -652,12 +658,17 @@ func main() {
 		HMACKey:                hmacKey,
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
-		LS:                     drv,
+		LS:                     lateDrv,
 		Manager:                mgr,
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
 		Jev:                    jevRunner,
 	})
+	wrappedLS := srv.WrapLSWithInteractiveWakes(drv)
+	setLateDrv(wrappedLS)
+	if setLateExec != nil {
+		setLateExec(wrappedLS)
+	}
 	if broker != nil {
 		srv.SetBuildBroker(broker)
 	}
@@ -1435,6 +1446,7 @@ func (l *comlinkLifecycle) closeBridge() {
 	l.mu.Unlock()
 	if cb != nil {
 		cb.SetSwarmRPCHandler(nil)
+		cb.SetOperatorReadHandler(nil)
 		cb.SetDecisionsRunner(nil)
 		cb.Close()
 	}
@@ -1589,6 +1601,9 @@ func newComlinkSwarmRPCHandler(swarmMgr *swarm.Manager, mcpExec *mcp.Executor) c
 				return swarm.RemoteSwarmRPCResult{}, fmt.Errorf("decode swarm RPC params: %w", err)
 			}
 		}
+		if args == nil {
+			args = make(map[string]any)
+		}
 		for k := range args {
 			if strings.HasPrefix(k, "_caller_") {
 				delete(args, k)
@@ -1635,6 +1650,63 @@ func newComlinkSwarmRPCHandler(swarmMgr *swarm.Manager, mcpExec *mcp.Executor) c
 	}
 }
 
+func newComlinkOperatorReadHandler(mcpExec *mcp.Executor) comlinkbridge.OperatorReadHandler {
+	return func(ctx context.Context, _ comlinkbridge.InboundMessageContext, req comlinkbridge.OperatorReadRequest) (comlinkbridge.OperatorReadResult, error) {
+		if mcpExec == nil {
+			return comlinkbridge.OperatorReadResult{}, errors.New("mcp executor unavailable")
+		}
+		if strings.EqualFold(strings.TrimSpace(req.Method), "nex_decision_eval") || !comlinkbridge.IsAllowedOperatorRead(req.Method, req.Params) {
+			return comlinkbridge.OperatorReadResult{
+				SwarmID: req.SwarmID,
+				Method:  req.Method,
+				OK:      false,
+				Error:   fmt.Sprintf("%s: %s", comlinkbridge.ErrOperatorReadDenied.Error(), req.Method),
+			}, fmt.Errorf("%w: method %q is rejected on OpOperatorRead", comlinkbridge.ErrOperatorReadDenied, req.Method)
+		}
+		args := make(map[string]any)
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &args); err != nil {
+				return comlinkbridge.OperatorReadResult{}, fmt.Errorf("decode operator read params: %w", err)
+			}
+		}
+		if args == nil {
+			args = make(map[string]any)
+		}
+		for k := range args {
+			if strings.HasPrefix(k, "_caller_") {
+				delete(args, k)
+			}
+		}
+		if sid := strings.TrimSpace(req.SwarmID); sid != "" {
+			args["swarm_id"] = sid
+		}
+		res := mcpExec.Execute(ctx, req.Method, args)
+		raw, mErr := json.Marshal(res)
+		if mErr != nil {
+			return comlinkbridge.OperatorReadResult{}, fmt.Errorf("marshal operator read result: %w", mErr)
+		}
+		if res.IsError {
+			errMsg := "remote MCP read error"
+			if len(res.Content) > 0 && strings.TrimSpace(res.Content[0].Text) != "" {
+				errMsg = strings.TrimSpace(res.Content[0].Text)
+			}
+			return comlinkbridge.OperatorReadResult{
+				SwarmID: req.SwarmID,
+				Method:  req.Method,
+				OK:      false,
+				Result:  raw,
+				Error:   errMsg,
+			}, nil
+		}
+		return comlinkbridge.OperatorReadResult{
+			SwarmID: req.SwarmID,
+			Method:  req.Method,
+			OK:      true,
+			Result:  raw,
+		}, nil
+	}
+}
+
 func wireComlinkBridgeHandlers(cb *comlinkbridge.Bridge, swarmMgr *swarm.Manager, mcpExec *mcp.Executor, jevRunner *decisions.ShadowRunner) {
 	if cb == nil {
 		return
@@ -1646,9 +1718,249 @@ func wireComlinkBridgeHandlers(cb *comlinkbridge.Bridge, swarmMgr *swarm.Manager
 	}
 	if mcpExec != nil {
 		cb.SetSwarmRPCHandler(newComlinkSwarmRPCHandler(swarmMgr, mcpExec))
+		cb.SetOperatorReadHandler(newComlinkOperatorReadHandler(mcpExec))
 	} else {
 		cb.SetSwarmRPCHandler(nil)
+		cb.SetOperatorReadHandler(nil)
 	}
+}
+
+type mutableLSCore struct {
+	target atomic.Pointer[lsclient.API]
+}
+
+func (m *mutableLSCore) setTarget(ls lsclient.API) {
+	if m != nil && ls != nil {
+		m.target.Store(&ls)
+	}
+}
+
+func (m *mutableLSCore) current() lsclient.API {
+	if p := m.target.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (m *mutableLSCore) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
+	return m.current().GetModels(ctx)
+}
+func (m *mutableLSCore) ResolveModel(ctx context.Context, q string) (lsclient.ResolvedModel, error) {
+	return m.current().ResolveModel(ctx, q)
+}
+func (m *mutableLSCore) StartCascade(ctx context.Context, p lsclient.StartCascadeParams) (string, error) {
+	return m.current().StartCascade(ctx, p)
+}
+func (m *mutableLSCore) SendUserCascadeMessage(ctx context.Context, p lsclient.SendMessageParams) error {
+	return m.current().SendUserCascadeMessage(ctx, p)
+}
+func (m *mutableLSCore) WaitForConversationFullyIdle(ctx context.Context, id string, onErr bool) (bool, error) {
+	return m.current().WaitForConversationFullyIdle(ctx, id, onErr)
+}
+func (m *mutableLSCore) GetAllCascadeTrajectories(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return m.current().GetAllCascadeTrajectories(ctx)
+}
+func (m *mutableLSCore) GetCascadeTrajectory(ctx context.Context, id string) (*lsclient.TrajectorySnapshot, error) {
+	return m.current().GetCascadeTrajectory(ctx, id)
+}
+func (m *mutableLSCore) HandleAskQuestion(ctx context.Context, cid, tid string, step uint32, resps []lsclient.AskQuestionEntry) error {
+	return m.current().HandleAskQuestion(ctx, cid, tid, step, resps)
+}
+func (m *mutableLSCore) HandlePermission(ctx context.Context, cid, tid string, step uint32, allow bool, scope, deny string) error {
+	return m.current().HandlePermission(ctx, cid, tid, step, allow, scope, deny)
+}
+func (m *mutableLSCore) CancelCascadeInvocation(ctx context.Context, cid string, killBg bool) error {
+	return m.current().CancelCascadeInvocation(ctx, cid, killBg)
+}
+
+type mutDrvCap struct{ core *mutableLSCore }
+
+func (a mutDrvCap) DriverMeta() harness.Meta {
+	if d, ok := a.core.current().(harness.Driver); ok {
+		return d.DriverMeta()
+	}
+	return harness.Meta{}
+}
+func (a mutDrvCap) Close() error {
+	if d, ok := a.core.current().(harness.Driver); ok {
+		return d.Close()
+	}
+	return nil
+}
+
+type mutTranscriptCap struct{ core *mutableLSCore }
+
+func (a mutTranscriptCap) GetTranscript(ctx context.Context, cid string) (*harness.Transcript, error) {
+	if tp, ok := a.core.current().(harness.TranscriptProvider); ok {
+		return tp.GetTranscript(ctx, cid)
+	}
+	return nil, harness.ErrUnsupported
+}
+
+type mutTailCap struct{ core *mutableLSCore }
+
+func (a mutTailCap) GetTranscriptTail(ctx context.Context, cid string, limit int) (*harness.Transcript, error) {
+	if ttp, ok := a.core.current().(harness.TailTranscriptProvider); ok {
+		return ttp.GetTranscriptTail(ctx, cid, limit)
+	}
+	if tp, ok := a.core.current().(harness.TranscriptProvider); ok {
+		return tp.GetTranscript(ctx, cid)
+	}
+	return nil, harness.ErrUnsupported
+}
+
+type mutTokenCap struct{ core *mutableLSCore }
+
+func (a mutTokenCap) GetCascadeTokenUsage(ctx context.Context, cid string) (*lsclient.TokenUsage, error) {
+	if p, ok := a.core.current().(lsclient.TokenUsageProvider); ok {
+		return p.GetCascadeTokenUsage(ctx, cid)
+	}
+	return nil, harness.ErrUnsupported
+}
+
+type mutSessionStateCap struct{ core *mutableLSCore }
+
+func (a mutSessionStateCap) GetCascadeSessionState(ctx context.Context, cid string) (*lsclient.SessionState, error) {
+	if p, ok := a.core.current().(lsclient.SessionStateProvider); ok {
+		return p.GetCascadeSessionState(ctx, cid)
+	}
+	return nil, harness.ErrUnsupported
+}
+
+type mutFreshCap struct{ core *mutableLSCore }
+
+func (a mutFreshCap) GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	if p, ok := a.core.current().(lsclient.FreshTrajectoriesProvider); ok {
+		return p.GetAllCascadeTrajectoriesFresh(ctx)
+	}
+	return a.core.current().GetAllCascadeTrajectories(ctx)
+}
+
+type mutInvalidatorCap struct{ core *mutableLSCore }
+
+func (a mutInvalidatorCap) InvalidateModelsCache() {
+	if p, ok := a.core.current().(lsclient.ModelsCacheInvalidator); ok {
+		p.InvalidateModelsCache()
+	}
+}
+
+type mutRateLimitCap struct{ core *mutableLSCore }
+
+func (a mutRateLimitCap) SetOnRateLimit(fn func(string, int)) {
+	if p, ok := a.core.current().(lsclient.RateLimitHookSetter); ok {
+		p.SetOnRateLimit(fn)
+	}
+}
+
+type mutModelStatusCap struct{ core *mutableLSCore }
+
+func (a mutModelStatusCap) CachedModelStatus() (int, bool) {
+	if p, ok := a.core.current().(lsclient.ModelStatusProvider); ok {
+		return p.CachedModelStatus()
+	}
+	return 0, false
+}
+
+type mutWrapDrvTranscriptC5 struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+	mutTokenCap
+	mutFreshCap
+	mutInvalidatorCap
+	mutRateLimitCap
+	mutModelStatusCap
+}
+type mutWrapDrvTranscriptC6 struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+	mutTokenCap
+	mutSessionStateCap
+	mutFreshCap
+	mutInvalidatorCap
+	mutRateLimitCap
+	mutModelStatusCap
+}
+type mutWrapDrvTranscriptTailC5 struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+	mutTailCap
+	mutTokenCap
+	mutFreshCap
+	mutInvalidatorCap
+	mutRateLimitCap
+	mutModelStatusCap
+}
+type mutWrapDrvTranscriptTailC6 struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+	mutTailCap
+	mutTokenCap
+	mutSessionStateCap
+	mutFreshCap
+	mutInvalidatorCap
+	mutRateLimitCap
+	mutModelStatusCap
+}
+type mutWrapDrv struct {
+	*mutableLSCore
+	mutDrvCap
+}
+type mutWrapDrvTranscript struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+}
+type mutWrapDrvTranscriptTail struct {
+	*mutableLSCore
+	mutDrvCap
+	mutTranscriptCap
+	mutTailCap
+}
+
+func wrapMutableLS(initial lsclient.API) (lsclient.API, func(lsclient.API)) {
+	if initial == nil {
+		return nil, func(lsclient.API) {}
+	}
+	core := &mutableLSCore{}
+	core.setTarget(initial)
+
+	_, hasDrv := initial.(harness.Driver)
+	_, hasTP := initial.(harness.TranscriptProvider)
+	_, hasTTP := initial.(harness.TailTranscriptProvider)
+	_, hasTUP := initial.(lsclient.TokenUsageProvider)
+	_, hasSSP := initial.(lsclient.SessionStateProvider)
+	_, hasFTP := initial.(lsclient.FreshTrajectoriesProvider)
+	_, hasMCI := initial.(lsclient.ModelsCacheInvalidator)
+	_, hasRLH := initial.(lsclient.RateLimitHookSetter)
+	_, hasMSP := initial.(lsclient.ModelStatusProvider)
+	hasC5 := hasTUP && hasFTP && hasMCI && hasRLH && hasMSP
+
+	var out lsclient.API
+	switch {
+	case hasDrv && hasTP && hasTTP && hasC5 && hasSSP:
+		out = &mutWrapDrvTranscriptTailC6{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTailCap{core}, mutTokenCap{core}, mutSessionStateCap{core}, mutFreshCap{core}, mutInvalidatorCap{core}, mutRateLimitCap{core}, mutModelStatusCap{core}}
+	case hasDrv && hasTP && hasTTP && hasC5:
+		out = &mutWrapDrvTranscriptTailC5{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTailCap{core}, mutTokenCap{core}, mutFreshCap{core}, mutInvalidatorCap{core}, mutRateLimitCap{core}, mutModelStatusCap{core}}
+	case hasDrv && hasTP && hasC5 && hasSSP:
+		out = &mutWrapDrvTranscriptC6{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTokenCap{core}, mutSessionStateCap{core}, mutFreshCap{core}, mutInvalidatorCap{core}, mutRateLimitCap{core}, mutModelStatusCap{core}}
+	case hasDrv && hasTP && hasC5:
+		out = &mutWrapDrvTranscriptC5{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTokenCap{core}, mutFreshCap{core}, mutInvalidatorCap{core}, mutRateLimitCap{core}, mutModelStatusCap{core}}
+	case hasDrv && hasTP && hasTTP:
+		out = &mutWrapDrvTranscriptTail{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTailCap{core}}
+	case hasDrv && hasTP:
+		out = &mutWrapDrvTranscript{core, mutDrvCap{core}, mutTranscriptCap{core}}
+	case hasDrv && !hasTP && !hasTTP && !hasC5 && !hasSSP:
+		out = &mutWrapDrv{core, mutDrvCap{core}}
+	case !hasDrv && !hasTP && !hasTTP && !hasC5 && !hasSSP && !hasTUP && !hasFTP && !hasMCI && !hasRLH && !hasMSP:
+		out = core
+	default:
+		out = &mutWrapDrvTranscriptTailC6{core, mutDrvCap{core}, mutTranscriptCap{core}, mutTailCap{core}, mutTokenCap{core}, mutSessionStateCap{core}, mutFreshCap{core}, mutInvalidatorCap{core}, mutRateLimitCap{core}, mutModelStatusCap{core}}
+	}
+	return out, core.setTarget
 }
 
 func clearSwarmAndEngineRunners(swarmMgr *swarm.Manager, engineMgr *engine.Manager) {

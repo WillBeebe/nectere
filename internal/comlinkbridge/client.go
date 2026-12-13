@@ -127,6 +127,8 @@ func normalizeNectereOp(raw string) string {
 		OpSwarmRPC,
 		OpSwarmRPCResp,
 		OpMemberWake,
+		OpOperatorRead,
+		OpOperatorReadResp,
 		OpDecisionEval,
 		OpDecisionEvalResp:
 		return raw

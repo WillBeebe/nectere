@@ -1,12 +1,15 @@
 package comlinkbridge
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +40,7 @@ type Bridge struct {
 	DaemonHandler *InboundDaemonHandler
 	Number        string
 	MaxCalls      int
+	packetSwarm   *PacketSwarm
 
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -187,6 +191,7 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		}
 	}
 	publishStartupProfile(ctx, b.Federation, b.DaemonHandler, hostLabel)
+	b.initDefaultPacketMesh()
 	b.Federation.StartBackground(ctx)
 	b.Federation.TriggerRedialAll()
 	b.startWorkerPool()
@@ -276,6 +281,11 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 		}
 		WireExternalCustodian(swarms, b)
 	}
+	if swarms == nil {
+		// Default PacketMeshFetcher/PacketRouter for swarms == nil is wired in Start()
+		// and lazily on SetOperatorReadHandler/CallRemoteOperatorRead so low-level
+		// unit tests using StartWithClientOptions without PacketSwarm stay isolated.
+	}
 	b.Federation.StartBackground(ctx)
 	b.startWorkerPool()
 	go b.dispatchLoop()
@@ -353,6 +363,163 @@ func (b *Bridge) SetSwarmRPCHandler(fn SwarmRPCHandler) {
 	if b.Federation != nil {
 		b.Federation.SetRemoteControlRPCHandler(fn)
 	}
+}
+
+// SetOperatorReadHandler configures the OpOperatorRead callback handler across b's
+// DaemonHandler and FederationBridge (working even when swarms == nil).
+func (b *Bridge) SetOperatorReadHandler(fn OperatorReadHandler) {
+	if b == nil {
+		return
+	}
+	if fn != nil && b.Federation != nil && b.Federation.PacketMeshFetcher() == nil {
+		b.initDefaultPacketMesh()
+	}
+	b.mu.Lock()
+	dh := b.DaemonHandler
+	b.mu.Unlock()
+	if dh != nil {
+		dh.SetOperatorReadHandler(fn)
+		return
+	}
+	if b.Federation != nil {
+		b.Federation.SetOperatorReadHandler(fn)
+	}
+}
+
+// CallRemoteOperatorRead issues an allowlisted read-only OpOperatorRead RPC over Comlink.
+func (b *Bridge) CallRemoteOperatorRead(ctx context.Context, peer string, req OperatorReadRequest) (OperatorReadResult, error) {
+	if b == nil || b.Federation == nil {
+		return OperatorReadResult{}, errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	if b.Federation.PacketMeshFetcher() == nil {
+		b.initDefaultPacketMesh()
+	}
+	return b.Federation.CallRemoteOperatorRead(ctx, peer, req)
+}
+
+func (b *Bridge) initDefaultPacketMesh() {
+	if b == nil || b.Federation == nil || b.Federation.PeerSessions == nil {
+		return
+	}
+	if b.Federation.PacketMeshFetcher() != nil {
+		return
+	}
+	b.Federation.mu.Lock()
+	fedSelfNum := strings.TrimSpace(b.Federation.selfNumber)
+	b.Federation.mu.Unlock()
+	selfID := cmp.Or(fedSelfNum, strings.TrimSpace(b.Number), strings.TrimSpace(b.Federation.DaemonPublic().ID()), "local")
+	if !validPacketToken(selfID, false) {
+		selfID = cmp.Or(strings.TrimSpace(b.Federation.DaemonPublic().ID()), "local")
+	}
+	tr := &bridgePacketTransport{selfPeer: selfID, fed: b.Federation}
+	id := b.Federation.daemonIdentity()
+	ps, err := NewPacketSwarm(PacketSwarmConfig{
+		NodeID:     selfID,
+		Transport:  tr,
+		SigningKey: id.Signing,
+		CacheConfig: PacketCacheConfig{
+			DisableDiskSpill: true,
+			EnforceSwarmACL:  false,
+		},
+		RouterConfig: PacketRouterConfig{
+			RequirePinnedAuthor: false,
+		},
+		DefaultHopTTL: DefaultMeshHopTTL,
+	})
+	if err != nil {
+		log.Printf("[comlinkbridge] warning: initDefaultPacketMesh failed (non-fatal): %v", err)
+		return
+	}
+	b.mu.Lock()
+	if b.packetSwarm != nil || b.Federation.PacketMeshFetcher() != nil {
+		b.mu.Unlock()
+		_ = ps.Close()
+		return
+	}
+	b.packetSwarm = ps
+	b.mu.Unlock()
+	b.SetPacketRouter(ps.Router())
+	b.SetPacketMeshFetcher(ps)
+}
+
+type bridgePacketTransport struct {
+	selfPeer string
+	fed      *FederationBridge
+}
+
+func (t *bridgePacketTransport) LocalPeerID() string {
+	if t == nil {
+		return "local"
+	}
+	if t.fed != nil {
+		t.fed.mu.Lock()
+		n := strings.TrimSpace(t.fed.selfNumber)
+		t.fed.mu.Unlock()
+		if n != "" && validPacketToken(n, false) {
+			return n
+		}
+	}
+	return t.selfPeer
+}
+
+func (t *bridgePacketTransport) Peers() []string {
+	if t == nil || t.fed == nil || t.fed.PeerSessions == nil {
+		return nil
+	}
+	t.fed.mu.Lock()
+	peers := make([]string, 0, len(t.fed.circuits))
+	for p, c := range t.fed.circuits {
+		if c != nil && c.helloVerified && c.state == CircuitOnline {
+			peers = append(peers, p)
+		}
+	}
+	t.fed.mu.Unlock()
+	slices.Sort(peers)
+	return peers
+}
+
+func (t *bridgePacketTransport) Send(ctx context.Context, peerID string, lane int, frame MeshPacketFrame) error {
+	if t == nil || t.fed == nil || t.fed.PeerSessions == nil {
+		return errors.New("comlinkbridge: packet transport unavailable")
+	}
+	peerNum, _, err := t.fed.ensureRemoteControlCircuit(ctx, peerID)
+	if err != nil {
+		return err
+	}
+	t.fed.mu.Lock()
+	cl := t.fed.client
+	c := t.fed.circuits[peerNum]
+	var callID string
+	if c != nil {
+		callID = c.callID
+		if lane > 0 && len(c.dataLanes) > 0 {
+			var active []string
+			for _, dl := range c.dataLanes {
+				if dl != nil && dl.answered && dl.confirmed && dl.callID != "" {
+					active = append(active, dl.callID)
+				}
+			}
+			if len(active) > 0 {
+				callID = active[(lane-1)%len(active)]
+			}
+		}
+	}
+	t.fed.mu.Unlock()
+	if cl == nil {
+		return errors.New("comlinkbridge: nil Comlink client")
+	}
+	if callID == "" {
+		return fmt.Errorf("comlinkbridge: no active circuit call for peer %q", peerID)
+	}
+	raw, err := MarshalPacketEnvelope(frame.Envelope)
+	if err != nil {
+		return err
+	}
+	return cl.Say(ctx, callID, string(raw))
+}
+
+func (t *bridgePacketTransport) Subscribe(func(context.Context, MeshPacketDelivery)) func() {
+	return func() {}
 }
 
 // SelectBestRemotePeer delegates to b.Federation.SelectBestRemotePeer safely.
@@ -667,8 +834,15 @@ func (b *Bridge) Close() {
 		b.mu.Lock()
 		cl := b.Client
 		dh := b.DaemonHandler
+		ps := b.packetSwarm
 		b.DaemonHandler = nil
+		b.packetSwarm = nil
 		b.mu.Unlock()
+		if ps != nil {
+			b.SetPacketMeshFetcher(nil)
+			b.SetPacketRouter(nil)
+			_ = ps.Close()
+		}
 		if cl != nil {
 			cl.Close()
 		}

@@ -210,6 +210,7 @@ type (
 		mux                *http.ServeMux
 		started            time.Time
 		events             *eventHub
+		interactiveWakes   *interactiveWakeHub
 		appJSBundle        []byte
 		staticAssets       map[string]cachedStaticAsset
 		liveAssetsMu       sync.RWMutex
@@ -262,8 +263,9 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
-		events: newEventHub(), staticAssets: buildStaticAssets(buildAppJSBundle()),
-		worktrees: cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
+		events: newEventHub(), interactiveWakes: newInteractiveWakeHub(),
+		staticAssets: buildStaticAssets(buildAppJSBundle()),
+		worktrees:    cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
@@ -345,6 +347,9 @@ func (s *Server) Close() {
 	}
 	if s.events != nil {
 		s.events.Close()
+	}
+	if s.interactiveWakes != nil {
+		s.interactiveWakes.Close()
 	}
 	s.wtMu.Lock()
 	owned := s.ownedWorktrees
@@ -645,6 +650,8 @@ func (s *Server) routes() {
 			return injectStepsMap(buildHookInjectSteps(m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum), s.buildPreInvocationUISteps(req.ConversationID)))
 		})},
 		{"POST /api/hooks/post-tool-use", s.handleHookPostToolUse},
+		{"GET /api/sessions/{conv_id}/wakes", s.handleSessionWakesSSE},
+		{"POST /api/sessions/{conv_id}/wakes/{id}/ack", s.handleSessionWakeAck},
 		{"POST /api/hooks/cursor-pre-tool", s.handleHookCursorPreTool},
 		{"POST /api/hooks/pre-tool-ticket", s.handleHookCursorPreTool},
 		{"POST /api/hooks/stop", hookHandler(s, func(m *swarm.Manager, req struct {
@@ -1131,7 +1138,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		start, rec := time.Now(), &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next(rec, r)
-		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.URL.Path != "/api/events" {
+		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.URL.Path != "/api/events" && !strings.HasSuffix(r.URL.Path, "/wakes") {
 			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.status, dur.Milliseconds())
 		}
 	}

@@ -106,6 +106,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	if !numberBase36Regex.MatchString(ev.From) {
 		return false
 	}
+	_, allowedOperator := f.operatorAllowEntry(ev.From)
 	f.mu.Lock()
 	client := f.client
 	_, allowedParent := f.allowedParents[ev.From]
@@ -114,7 +115,7 @@ func (f *PeerSessions) handleRing(ctx context.Context, ev Event) bool {
 	existing := f.circuits[ev.From]
 	bulkCandidate := f.canAcceptInboundBulkLaneLocked(existing, ev.Call)
 	pendingLaneCandidate := !bulkCandidate && f.canAcceptInboundPendingLaneLocked(existing, ev.Call)
-	bulkOnly := !allowedParent && !allowedWorker && !allowedWS
+	bulkOnly := !allowedParent && !allowedWorker && !allowedWS && !allowedOperator
 	if bulkOnly && !bulkCandidate && !pendingLaneCandidate {
 		f.mu.Unlock()
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
@@ -587,7 +588,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleInboundPacketOp(ctx, peerNum, ev.Call, ev.Text, op)
 	case OpCustodyApply, OpCustodyApplyReply, OpCustodyStatus, OpCustodyStatusReply:
 		f.handleInboundCustodyOp(ctx, peerNum, ev.Call, len(ev.Text), op)
-	case OpSwarmListResp, OpSwarmInitResp, OpSwarmJoinResp, OpSwarmRPCResp:
+	case OpSwarmListResp, OpSwarmInitResp, OpSwarmJoinResp, OpSwarmRPCResp, OpOperatorReadResp:
 		if err := f.HandleRemoteControlOp(ctx, peerNum, ev.Call, len(ev.Text), op); err != nil {
 			log.Printf("[comlinkbridge/federation] remote control response %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
 		}
@@ -595,7 +596,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		if err := f.HandleRemoteControlOp(ctx, peerNum, ev.Call, len(ev.Text), op); err != nil {
 			log.Printf("[comlinkbridge/federation] member wake (peer=%.16s swarm=%s): %v", peerNum, op.SwarmID, err)
 		}
-	case OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC:
+	case OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC, OpOperatorRead:
 		frameLen := len(ev.Text)
 		callID := ev.Call
 		f.dispatchInboundControlAsync(ctx, DefaultRemoteRPCTimeout+5*time.Second, func(runCtx context.Context) {
@@ -702,6 +703,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 
 	// Verify signed nonce challenge binding peerNumber to peer's Ed25519 DaemonPub.
 	// Accept either explicit sender binding or self-matching TargetNumber.
+	opPin, hasOpAllow := f.operatorAllowEntry(peerNum)
 	f.mu.Lock()
 	selfNum := f.selfNumber
 	c := f.circuits[peerNum]
@@ -716,7 +718,7 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	client := f.client
 	f.mu.Unlock()
 
-	if isInbound && !hasAllowEntry && !hasWorkerAllow && !hasWSAllow {
+	if isInbound && !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerNotAllowed)
 		log.Printf("[comlinkbridge/federation] rejected host_hello from unallowlisted inbound peer %.16s", peerNum)
 		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
@@ -737,6 +739,12 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 	if hasWSAllow && wsPin != "" && pubID != wsPin {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
 		log.Printf("[comlinkbridge/federation] rejected host_hello workspace key pin mismatch for %.16s: got %s want %s", peerNum, pubID, wsPin)
+		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
+		return
+	}
+	if hasOpAllow && opPin != "" && pubID != opPin {
+		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
+		log.Printf("[comlinkbridge/federation] rejected host_hello operator key pin mismatch for %.16s: got %s want %s", peerNum, pubID, opPin)
 		f.rejectCircuitOnAuthError(ctx, peerNum, callID)
 		return
 	}
@@ -934,6 +942,8 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 	}
 	pubID := op.DaemonPub.ID()
 
+	opPin, hasOpAllow := f.operatorAllowEntry(peerNum)
+
 	f.mu.Lock()
 	selfNum := f.selfNumber
 	pin, hasAllowEntry := f.allowedParents[peerNum]
@@ -946,11 +956,11 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 	}
 	f.mu.Unlock()
 
-	if !hasAllowEntry && !hasWorkerAllow && !hasWSAllow {
+	if !hasAllowEntry && !hasWorkerAllow && !hasWSAllow && !hasOpAllow {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
 		return
 	}
-	if (hasAllowEntry && pin != "" && pubID != pin) || (hasWorkerAllow && wkPin != "" && pubID != wkPin) || (hasWSAllow && wsPin != "" && pubID != wsPin) {
+	if (hasAllowEntry && pin != "" && pubID != pin) || (hasWorkerAllow && wkPin != "" && pubID != wkPin) || (hasWSAllow && wsPin != "" && pubID != wsPin) || (hasOpAllow && opPin != "" && pubID != opPin) {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrPeerKeyPinMismatch)
 		return
 	}

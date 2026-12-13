@@ -1,6 +1,7 @@
 package comlinkbridge
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,15 +26,17 @@ const (
 	EnvOperatorsInheritParents = "NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS"
 
 	// Remote swarm control-plane Comlink op names encoded inside remoteOpMessage.
-	OpSwarmList     = "swarm_list"
-	OpSwarmListResp = "swarm_list_resp"
-	OpSwarmInit     = "swarm_init"
-	OpSwarmInitResp = "swarm_init_resp"
-	OpSwarmJoin     = "swarm_join"
-	OpSwarmJoinResp = "swarm_join_resp"
-	OpSwarmRPC      = "swarm_rpc"
-	OpSwarmRPCResp  = "swarm_rpc_resp"
-	OpMemberWake    = "member_wake"
+	OpSwarmList        = "swarm_list"
+	OpSwarmListResp    = "swarm_list_resp"
+	OpSwarmInit        = "swarm_init"
+	OpSwarmInitResp    = "swarm_init_resp"
+	OpSwarmJoin        = "swarm_join"
+	OpSwarmJoinResp    = "swarm_join_resp"
+	OpSwarmRPC         = "swarm_rpc"
+	OpSwarmRPCResp     = "swarm_rpc_resp"
+	OpMemberWake       = "member_wake"
+	OpOperatorRead     = "operator_read"
+	OpOperatorReadResp = "operator_read_resp"
 
 	remoteSessionTokenVersion      = 1
 	remoteSessionTokenPrefix       = "nst1"
@@ -47,6 +50,8 @@ const (
 var (
 	// ErrOperatorNotAllowed indicates the peer is not authorized to invoke remote swarm control ops.
 	ErrOperatorNotAllowed = errors.New("comlinkbridge: peer not in NECTERE_COMLINK_ALLOWED_OPERATORS allowlist")
+	// ErrOperatorReadDenied indicates an OpOperatorRead method/action is outside the strict read-only allowlist.
+	ErrOperatorReadDenied = errors.New("comlinkbridge: operator read method not allowlisted")
 	// ErrRemoteSessionInvalid indicates a missing, malformed, or signature-invalid RemoteSessionToken.
 	ErrRemoteSessionInvalid = errors.New("comlinkbridge: invalid remote session token")
 	// ErrRemoteSessionExpired indicates the RemoteSessionToken has passed its expiration timestamp.
@@ -68,7 +73,8 @@ func IsRemoteControlOp(op string) bool {
 		OpSwarmInit, OpSwarmInitResp,
 		OpSwarmJoin, OpSwarmJoinResp,
 		OpSwarmRPC, OpSwarmRPCResp,
-		OpMemberWake:
+		OpMemberWake,
+		OpOperatorRead, OpOperatorReadResp:
 		return true
 	default:
 		return false
@@ -385,6 +391,98 @@ type SwarmRPCRespPayload struct {
 
 type MemberWakeOpPayload struct {
 	Notification swarm.MemberWakeNotification `json:"notification"`
+}
+
+// OperatorReadRequest configures an allowlisted read-only RPC over OpOperatorRead.
+type OperatorReadRequest struct {
+	SwarmID string          `json:"swarm_id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// OperatorReadResult returns the outcome of an OpOperatorRead call.
+type OperatorReadResult struct {
+	SwarmID  string          `json:"swarm_id,omitempty"`
+	Method   string          `json:"method,omitempty"`
+	OK       bool            `json:"ok"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	Spilled  bool            `json:"spilled,omitempty"`
+	StreamID string          `json:"stream_id,omitempty"`
+}
+
+// OperatorReadOpPayload transports an allowlisted read-only operator RPC request over Comlink.
+type OperatorReadOpPayload struct {
+	RequestID string                 `json:"request_id"`
+	SwarmID   string                 `json:"swarm_id,omitempty"`
+	Method    string                 `json:"method"`
+	Params    json.RawMessage        `json:"params,omitempty"`
+	Spill     *RemotePayloadSpillRef `json:"spill,omitempty"`
+}
+
+// OperatorReadRespPayload returns the result (or PacketMeshFetcher spill ref) of OpOperatorRead.
+type OperatorReadRespPayload struct {
+	RequestID string                 `json:"request_id"`
+	SwarmID   string                 `json:"swarm_id,omitempty"`
+	Method    string                 `json:"method,omitempty"`
+	OK        bool                   `json:"ok"`
+	Result    json.RawMessage        `json:"result,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	Spill     *RemotePayloadSpillRef `json:"spill,omitempty"`
+}
+
+// IsAllowedOperatorRead strictly permits ONLY the 8 read-only MCP methods over
+// Comlink OpOperatorRead: nex_swarm_status, nex_board_read, nex_artifact_read,
+// nex_proof_export, nex_blackboard_query, nex_federation_peers,
+// nex_workspace(action=status), and nex_worker_manage(action=models).
+func IsAllowedOperatorRead(method string, params json.RawMessage) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "nex_swarm_status",
+		"nex_board_read",
+		"nex_artifact_read",
+		"nex_proof_export",
+		"nex_blackboard_query",
+		"nex_federation_peers":
+		return true
+	case "nex_workspace":
+		return extractOperatorReadAction(params) == "status"
+	case "nex_worker_manage":
+		return extractOperatorReadAction(params) == "models"
+	default:
+		return false
+	}
+}
+
+func extractOperatorReadAction(params json.RawMessage) string {
+	trimmed := bytes.TrimSpace(params)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil || len(m) == 0 {
+		return ""
+	}
+	action := ""
+	found := false
+	for k, v := range m {
+		if !strings.EqualFold(strings.TrimSpace(k), "action") {
+			continue
+		}
+		s, ok := v.(string)
+		if !ok {
+			return ""
+		}
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if found && norm != action {
+			return ""
+		}
+		action = norm
+		found = true
+	}
+	if !found {
+		return ""
+	}
+	return action
 }
 
 func encodeRemoteControlOp(opName, msgID, reqID, swarmID, memberName, convID string, payload any) (remoteOpMessage, error) {

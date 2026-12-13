@@ -122,11 +122,12 @@ type SwarmRPCHandler = RemoteControlRPCHandler
 // OpSwarmJoin, OpSwarmRPC, and OpMemberWake operations. Any nil field falls
 // back to the attached *swarm.Manager and default handlers.
 type RemoteControlHandler struct {
-	OnSwarmList  func(ctx context.Context, req swarm.RemoteSwarmListRequest) ([]swarm.SwarmSummary, error)
-	OnSwarmInit  func(ctx context.Context, req swarm.InitSwarmRequest) (*swarm.SwarmSnapshot, error)
-	OnSwarmJoin  func(ctx context.Context, req swarm.JoinExternalMemberRequest) (*swarm.JoinExternalMemberResult, error)
-	OnSwarmRPC   SwarmRPCHandler
-	OnMemberWake RemoteControlWakeHandler
+	OnSwarmList    func(ctx context.Context, req swarm.RemoteSwarmListRequest) ([]swarm.SwarmSummary, error)
+	OnSwarmInit    func(ctx context.Context, req swarm.InitSwarmRequest) (*swarm.SwarmSnapshot, error)
+	OnSwarmJoin    func(ctx context.Context, req swarm.JoinExternalMemberRequest) (*swarm.JoinExternalMemberResult, error)
+	OnSwarmRPC     SwarmRPCHandler
+	OnOperatorRead OperatorReadHandler
+	OnMemberWake   RemoteControlWakeHandler
 }
 
 // RemoteChildDispatchPayload is the optional structured wrapper carried in
@@ -171,6 +172,7 @@ type InboundDaemonHandler struct {
 	rcMu                 sync.RWMutex
 	remoteControlHandler *RemoteControlHandler
 	swarmRPCHandler      SwarmRPCHandler
+	operatorReadHandler  OperatorReadHandler
 
 	mu                sync.Mutex
 	seenLocalNonces   map[string]time.Time
@@ -375,6 +377,9 @@ func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
 	if h.hasExplicitSwarmRPCHandler() {
 		h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
+	}
+	if h.hasExplicitOperatorReadHandler() {
+		h.fed.SetOperatorReadHandler(h.HandleOperatorRead)
 	}
 	h.StartWatcher(ctx)
 }
@@ -585,16 +590,34 @@ func (h *InboundDaemonHandler) hasExplicitSwarmRPCHandler() bool {
 	return rpcFn != nil || (rc != nil && rc.OnSwarmRPC != nil)
 }
 
+func (h *InboundDaemonHandler) snapshotOperatorReadHandler() (*RemoteControlHandler, OperatorReadHandler) {
+	if h == nil {
+		return nil, nil
+	}
+	h.rcMu.RLock()
+	rc := cloneRemoteControlHandler(h.remoteControlHandler)
+	opFn := h.operatorReadHandler
+	h.rcMu.RUnlock()
+	return rc, opFn
+}
+
+func (h *InboundDaemonHandler) hasExplicitOperatorReadHandler() bool {
+	rc, opFn := h.snapshotOperatorReadHandler()
+	return opFn != nil || (rc != nil && rc.OnOperatorRead != nil)
+}
+
 // SetRemoteControlHandler installs or clears optional remote control callbacks
-// on h (for OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC, OpMemberWake).
+// on h (for OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC, OpOperatorRead, OpMemberWake).
 func (h *InboundDaemonHandler) SetRemoteControlHandler(rc *RemoteControlHandler) {
 	if h == nil {
 		return
 	}
 	h.rcMu.Lock()
 	prevHasRPC := h.swarmRPCHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnSwarmRPC != nil)
+	prevHasOpRead := h.operatorReadHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnOperatorRead != nil)
 	h.remoteControlHandler = cloneRemoteControlHandler(rc)
 	hasRPC := h.swarmRPCHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnSwarmRPC != nil)
+	hasOpRead := h.operatorReadHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnOperatorRead != nil)
 	h.rcMu.Unlock()
 	if h.fed != nil {
 		h.fed.SetRemoteControlSwarmAPI(&daemonRemoteControlAPI{h: h})
@@ -603,6 +626,11 @@ func (h *InboundDaemonHandler) SetRemoteControlHandler(rc *RemoteControlHandler)
 			h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
 		} else if prevHasRPC {
 			h.fed.SetRemoteControlRPCHandler(nil)
+		}
+		if hasOpRead {
+			h.fed.SetOperatorReadHandler(h.HandleOperatorRead)
+		} else if prevHasOpRead {
+			h.fed.SetOperatorReadHandler(nil)
 		}
 	}
 }
@@ -622,6 +650,25 @@ func (h *InboundDaemonHandler) SetSwarmRPCHandler(fn SwarmRPCHandler) {
 			h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
 		} else {
 			h.fed.SetRemoteControlRPCHandler(nil)
+		}
+	}
+}
+
+// SetOperatorReadHandler installs or clears the OpOperatorRead callback on h and keeps
+// the underlying FederationBridge callback synchronized.
+func (h *InboundDaemonHandler) SetOperatorReadHandler(fn OperatorReadHandler) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	h.operatorReadHandler = fn
+	hasOpRead := h.operatorReadHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnOperatorRead != nil)
+	h.rcMu.Unlock()
+	if h.fed != nil {
+		if hasOpRead {
+			h.fed.SetOperatorReadHandler(h.HandleOperatorRead)
+		} else {
+			h.fed.SetOperatorReadHandler(nil)
 		}
 	}
 }
@@ -666,6 +713,25 @@ func (h *InboundDaemonHandler) HandleSwarmRPC(ctx context.Context, meta InboundM
 		return h.fed.handleDefaultSwarmRPC(req)
 	}
 	return swarm.RemoteSwarmRPCResult{}, errors.New("comlinkbridge: federation bridge unavailable for OpSwarmRPC")
+}
+
+// HandleOperatorRead routes an authenticated, allowlisted inbound OpOperatorRead request
+// to the registered OperatorReadHandler.
+func (h *InboundDaemonHandler) HandleOperatorRead(ctx context.Context, meta InboundMessageContext, req OperatorReadRequest) (OperatorReadResult, error) {
+	if h == nil {
+		return OperatorReadResult{}, errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	if !IsAllowedOperatorRead(req.Method, req.Params) {
+		return OperatorReadResult{}, fmt.Errorf("%w: method %q is not allowlisted", ErrOperatorReadDenied, req.Method)
+	}
+	rc, opFn := h.snapshotOperatorReadHandler()
+	if opFn != nil {
+		return opFn(ctx, meta, req)
+	}
+	if rc != nil && rc.OnOperatorRead != nil {
+		return rc.OnOperatorRead(ctx, meta, req)
+	}
+	return OperatorReadResult{}, errors.New("comlinkbridge: operator read handler unavailable")
 }
 
 // HandleRemoteControlOp validates and dispatches an inbound Track 2 remote

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,11 @@ import (
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/internal/harness/antigravity"
+	"github.com/WillBeebe/nectere/internal/harness/claude"
 	"github.com/WillBeebe/nectere/internal/harness/codex"
+	"github.com/WillBeebe/nectere/internal/harness/cursor"
+	"github.com/WillBeebe/nectere/internal/harness/opencode"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/server"
@@ -557,6 +562,253 @@ func TestDagRunner_ExecTokenResolverAllHosts(t *testing.T) {
 			drReq(t, cfg.ExecTokenResolver(snap.CoordinatorConvID) == env.ExecToken,
 				"host=%s expected resolved coordinator exec token, got %q", host, cfg.ExecTokenResolver(snap.CoordinatorConvID))
 			drReq(t, cfg.ExecTokenResolver("conv-unknown") == "", "host=%s expected empty token for unknown conv", host)
+		})
+	}
+}
+
+func TestComlinkOperatorReadHandler_StripsCallerFieldsAndRejectsDecisionEval(t *testing.T) {
+	dataDir := t.TempDir()
+	sm, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer sm.Close()
+
+	tok := "tok-opread-test"
+	hmacKey := "hmac-opread-test"
+	exec := &mcp.Executor{
+		Swarms:  sm,
+		DataDir: dataDir,
+		Token:   tok,
+		HMACKey: hmacKey,
+	}
+
+	coord := "conv-opread-coord"
+	initSig := activeconv.SignCaller(hmacKey, coord, 1, "nex_swarm_init")
+	initRes := exec.Execute(context.Background(), "nex_swarm_init", map[string]any{
+		"title":                    "Operator Read Test Swarm",
+		"goal_purpose":             "Verify dag-runner newComlinkOperatorReadHandler",
+		activeconv.CallerConvField: coord,
+		activeconv.CallerStepField: 1,
+		activeconv.CallerSigField:  initSig,
+	})
+	drReq(t, !initRes.IsError, "nex_swarm_init: %+v", initRes)
+	snap, ok := initRes.StructuredContent.(*swarm.SwarmSnapshot)
+	drReq(t, ok && snap != nil, "expected *swarm.SwarmSnapshot")
+
+	handler := newComlinkOperatorReadHandler(exec)
+
+	// 1. Rejects nex_decision_eval fail-closed.
+	_, evalErr := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		SwarmID: snap.SwarmID,
+		Method:  "nex_decision_eval",
+		Params:  json.RawMessage(`{"question":"test"}`),
+	})
+	drReq(t, errors.Is(evalErr, comlinkbridge.ErrOperatorReadDenied), "expected ErrOperatorReadDenied for nex_decision_eval, got %v", evalErr)
+
+	// 2. Rejects mutating methods even with spoofed _caller_* fields.
+	_, mutErr := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		SwarmID: snap.SwarmID,
+		Method:  "nex_task_create",
+		Params: json.RawMessage(`{"name":"evil","_caller_conv_id":"` + coord + `","_caller_step_idx":2,"_caller_sig":"` +
+			activeconv.SignCaller(hmacKey, coord, 2, "nex_task_create") + `"}`),
+	})
+	drReq(t, errors.Is(mutErr, comlinkbridge.ErrOperatorReadDenied), "expected ErrOperatorReadDenied for nex_task_create, got %v", mutErr)
+
+	// 3. Executes allowlisted read-only methods even if spoofed _caller_* fields were sent (stripped cleanly).
+	res, err := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		SwarmID: snap.SwarmID,
+		Method:  "nex_swarm_status",
+		Params: json.RawMessage(`{
+			"_caller_conv_id":"spoof-evil",
+			"_caller_step_idx":99,
+			"_caller_sig":"bad-sig"
+		}`),
+	})
+	drReq(t, err == nil && res.OK, "nex_swarm_status failed: err=%v res=%+v", err, res)
+
+	// 4. JSON null params must not panic when assigning swarm_id.
+	nullRes, nullErr := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		SwarmID: snap.SwarmID,
+		Method:  "nex_swarm_status",
+		Params:  json.RawMessage(`null`),
+	})
+	drReq(t, nullErr == nil && nullRes.OK, "nex_swarm_status with null params failed: err=%v res=%+v", nullErr, nullRes)
+
+	// 5. nex_blackboard_query succeeds via OperatorReadHandler.
+	bbRes, bbErr := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		SwarmID: snap.SwarmID,
+		Method:  "nex_blackboard_query",
+		Params:  json.RawMessage(`{}`),
+	})
+	drReq(t, bbErr == nil && bbRes.OK, "nex_blackboard_query failed: err=%v res=%+v", bbErr, bbRes)
+
+	// 6. nex_worker_manage(Action=models) succeeds via OperatorReadHandler when LS is present.
+	exec.LS = &wakeWiringMockDriver{}
+	modRes, modErr := handler(context.Background(), comlinkbridge.InboundMessageContext{}, comlinkbridge.OperatorReadRequest{
+		Method: "nex_worker_manage",
+		Params: json.RawMessage(`{"Action":"models"}`),
+	})
+	drReq(t, modErr == nil && modRes.OK, "nex_worker_manage(Action=models) failed: err=%v res=%+v", modErr, modRes)
+}
+
+type wakeWiringMockDriver struct {
+	sent atomic.Int64
+}
+
+func (m *wakeWiringMockDriver) DriverMeta() harness.Meta { return harness.Meta{Name: "codex"} }
+func (m *wakeWiringMockDriver) Close() error             { return nil }
+func (m *wakeWiringMockDriver) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
+	return nil, nil
+}
+func (m *wakeWiringMockDriver) ResolveModel(context.Context, string) (lsclient.ResolvedModel, error) {
+	return lsclient.ResolvedModel{}, nil
+}
+func (m *wakeWiringMockDriver) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
+	return "", nil
+}
+func (m *wakeWiringMockDriver) SendUserCascadeMessage(context.Context, lsclient.SendMessageParams) error {
+	m.sent.Add(1)
+	return nil
+}
+func (m *wakeWiringMockDriver) WaitForConversationFullyIdle(context.Context, string, bool) (bool, error) {
+	return true, nil
+}
+func (m *wakeWiringMockDriver) GetAllCascadeTrajectories(context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return nil, nil
+}
+func (m *wakeWiringMockDriver) GetCascadeTrajectory(context.Context, string) (*lsclient.TrajectorySnapshot, error) {
+	return nil, nil
+}
+func (m *wakeWiringMockDriver) HandleAskQuestion(context.Context, string, string, uint32, []lsclient.AskQuestionEntry) error {
+	return nil
+}
+func (m *wakeWiringMockDriver) HandlePermission(context.Context, string, string, uint32, bool, string, string) error {
+	return nil
+}
+func (m *wakeWiringMockDriver) CancelCascadeInvocation(context.Context, string, bool) error {
+	return nil
+}
+func (m *wakeWiringMockDriver) GetTranscript(context.Context, string) (*harness.Transcript, error) {
+	return &harness.Transcript{}, nil
+}
+func (m *wakeWiringMockDriver) GetTranscriptTail(context.Context, string, int) (*harness.Transcript, error) {
+	return &harness.Transcript{}, nil
+}
+
+func TestMutableLSWiring_PreservesInterfacesAndInteractiveWakes(t *testing.T) {
+	base := &wakeWiringMockDriver{}
+	late, setTarget := wrapMutableLS(base)
+	drReq(t, late != nil, "expected non-nil late LS")
+
+	if _, ok := late.(harness.Driver); !ok {
+		t.Fatal("late LS must preserve harness.Driver")
+	}
+	if _, ok := late.(harness.TranscriptProvider); !ok {
+		t.Fatal("late LS must preserve harness.TranscriptProvider")
+	}
+	if _, ok := late.(harness.TailTranscriptProvider); !ok {
+		t.Fatal("late LS must preserve harness.TailTranscriptProvider")
+	}
+	if _, ok := late.(lsclient.ModelStatusProvider); ok {
+		t.Fatal("late LS must NOT fabricate unimplemented lsclient.ModelStatusProvider")
+	}
+
+	srv := server.New(server.Config{PluginRoot: t.TempDir(), DataDir: t.TempDir(), Token: "tok-wake", LS: late})
+	t.Cleanup(srv.Close)
+	wrapped := srv.WrapLSWithInteractiveWakes(base)
+	setTarget(wrapped)
+
+	// Verify headless fallback works when no SSE wake subscriber is connected.
+	err := late.SendUserCascadeMessage(context.Background(), lsclient.SendMessageParams{
+		CascadeID: "conv-no-sub",
+		Prompt:    "hello",
+	})
+	drReq(t, err == nil && base.sent.Load() == 1, "expected fallback to base driver")
+
+	// Start real test HTTP server with wake SSE subscriber and verify interception.
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/sessions/conv-sse-live/wakes", nil)
+	drReq(t, err == nil, "NewRequest: %v", err)
+	req.Header.Set("X-Sidecar-Token", "tok-wake")
+	resp, err := http.DefaultClient.Do(req)
+	drReq(t, err == nil && resp.StatusCode == http.StatusOK, "SSE connect failed: resp=%v err=%v", resp, err)
+	defer resp.Body.Close()
+
+	// Send wake -> intercepted and NOT forwarded to base headless SendUserCascadeMessage (times out if unacked).
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	wakeErr := late.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
+		CascadeID:       "conv-sse-live",
+		Prompt:          "interactive wake",
+		ClientMessageID: "cmsg-dag-1",
+	})
+	drReq(t, errors.Is(wakeErr, context.DeadlineExceeded), "expected timeout error from interactive wake interception, got %v", wakeErr)
+	drReq(t, base.sent.Load() == 1, "base headless SendUserCascadeMessage must NOT run when SSE subscriber attached")
+}
+
+func assertDriverCapsExact(t *testing.T, label string, base, got lsclient.API) {
+	t.Helper()
+	eq := func(name string, want, have bool) {
+		t.Helper()
+		if want != have {
+			t.Fatalf("%s: %s=%v, want %v", label, name, have, want)
+		}
+	}
+	_, wDrv := base.(harness.Driver)
+	_, gDrv := got.(harness.Driver)
+	eq("Driver", wDrv, gDrv)
+	_, wTP := base.(harness.TranscriptProvider)
+	_, gTP := got.(harness.TranscriptProvider)
+	eq("TranscriptProvider", wTP, gTP)
+	_, wTTP := base.(harness.TailTranscriptProvider)
+	_, gTTP := got.(harness.TailTranscriptProvider)
+	eq("TailTranscriptProvider", wTTP, gTTP)
+	_, wTUP := base.(lsclient.TokenUsageProvider)
+	_, gTUP := got.(lsclient.TokenUsageProvider)
+	eq("TokenUsageProvider", wTUP, gTUP)
+	_, wSSP := base.(lsclient.SessionStateProvider)
+	_, gSSP := got.(lsclient.SessionStateProvider)
+	eq("SessionStateProvider", wSSP, gSSP)
+	_, wFTP := base.(lsclient.FreshTrajectoriesProvider)
+	_, gFTP := got.(lsclient.FreshTrajectoriesProvider)
+	eq("FreshTrajectoriesProvider", wFTP, gFTP)
+	_, wMCI := base.(lsclient.ModelsCacheInvalidator)
+	_, gMCI := got.(lsclient.ModelsCacheInvalidator)
+	eq("ModelsCacheInvalidator", wMCI, gMCI)
+	_, wRLH := base.(lsclient.RateLimitHookSetter)
+	_, gRLH := got.(lsclient.RateLimitHookSetter)
+	eq("RateLimitHookSetter", wRLH, gRLH)
+	_, wMSP := base.(lsclient.ModelStatusProvider)
+	_, gMSP := got.(lsclient.ModelStatusProvider)
+	eq("ModelStatusProvider", wMSP, gMSP)
+}
+
+func TestMutableLSWiring_AllDriversExactCapabilities(t *testing.T) {
+	srv := server.New(server.Config{PluginRoot: t.TempDir(), DataDir: t.TempDir(), Token: "tok-all-drv"})
+	t.Cleanup(srv.Close)
+
+	drivers := []struct {
+		name string
+		drv  harness.Driver
+	}{
+		{"antigravity", antigravity.New(nil)},
+		{"codex", codex.New(nil)},
+		{"claude", claude.New(nil)},
+		{"cursor", cursor.New(nil)},
+		{"opencode", opencode.New(nil)},
+		{"offline", newOfflineDriver(harness.HostAntigravity)},
+	}
+	for _, tc := range drivers {
+		t.Run(tc.name, func(t *testing.T) {
+			defer tc.drv.Close()
+			late, setTarget := wrapMutableLS(tc.drv)
+			assertDriverCapsExact(t, tc.name+"/mutable", tc.drv, late)
+
+			wrapped := srv.WrapLSWithInteractiveWakes(tc.drv)
+			assertDriverCapsExact(t, tc.name+"/wake", tc.drv, wrapped)
+			setTarget(wrapped)
+			assertDriverCapsExact(t, tc.name+"/late->wake", tc.drv, late)
 		})
 	}
 }
