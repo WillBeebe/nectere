@@ -14,7 +14,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `${PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):
+You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by **Nexum v3.0.0** via the `nectere` MCP server (**`27` `nex_*` MCP tools** — stdio `./bin/nectere-mcp` with `NECTERE_HOST=codex` and `NECTERE_AUTO_DAEMON=1` for interactive Codex sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` for spawned `codex app-server` workers):
 
 - **Commitment Plane:** Durable `GoalPlan` (`default` or `ShardedGoalStore`), `ProtocolV2`/`ProtocolSpecV3` signed task leases, hash-chained `StreamingWorkReport` checkpoints + SHA-256 `ExecutionAttestation`s, independent `WitnessReview` with `CausalSoDGraph` fork/delegator taint checks & graded review severity (`advisory|minor|major|critical|blocking`), and verifiable Public / `sealed_paillier` / `two_phase_sealed` / non-custodial `(t,n)-threshold_paillier` `Accord`s anchored under Raft / HotStuff BFT `EpochCommit` QCs.
 - **Discussion Plane (`board.jsonl`):** `@mention` chat interleaved with Commitment Cards, waking idle members via `codex app-server` notifications (or host driver wake notifications across Comlink peers).

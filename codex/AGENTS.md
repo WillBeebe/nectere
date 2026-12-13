@@ -11,7 +11,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
 ## Codex Runtime Architecture
 
 - **MCP Transport (Interactive vs. Spawned Workers):**
-  - Interactive Codex sessions connect via stdio `${PLUGIN_ROOT}/bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.
+  - Interactive Codex sessions connect via stdio `./bin/nectere-mcp` (`NECTERE_HOST=codex`, `NECTERE_AUTO_DAEMON=1`) with `nectere-hook --format=codex` HMAC caller signing.
   - Spawned `codex app-server` workers and verifiers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) carrying member-scoped `Authorization: Bearer nexexec1.*` (`execauth`) identity.
 - **Self-Managed Daemon (`dag-ctl daemon`):**
   - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).
