@@ -97,6 +97,8 @@ type FetchStreamRequest struct {
 	ExpectedAuthorPub ed25519.PublicKey
 	ExpectedRoot      string
 	ExpectedTotal     uint64
+	ExpectedKind      PacketKind
+	KindPolicy        *PacketKindPolicy
 	WaitForSeal       bool
 }
 
@@ -576,6 +578,7 @@ func (s *PacketSwarm) PublishStream(ctx context.Context, req PublishStreamReques
 		if len(peers) == 0 && req.Peers == nil {
 			peers = sanitizePeerList(s.transport.Peers(), s.nodeID)
 		}
+		peers = s.router.FilterAllowedPeers(manifest.Kind, peers)
 	}
 
 	rep := req.ReplicationFactor
@@ -744,6 +747,7 @@ func (s *PacketSwarm) OpenLiveStream(ctx context.Context, req LiveStreamRequest)
 	if len(broadcastPeers) == 0 {
 		broadcastPeers = sanitizePeerList(s.transport.Peers(), s.nodeID)
 	}
+	broadcastPeers = s.router.FilterAllowedPeers(kind, broadcastPeers)
 
 	manifest, err := SignPacketManifest(priv, PacketManifest{
 		Version:      PacketWireVersion,
@@ -997,10 +1001,77 @@ func (l *LivePacketStream) Seal(ctx context.Context, finalSummary string) (Packe
 }
 
 func (l *LivePacketStream) targetPeers() []string {
-	if len(l.explicitPeers) > 0 {
-		return l.explicitPeers
+	peers := l.explicitPeers
+	if len(peers) == 0 {
+		peers = sanitizePeerList(l.swarm.transport.Peers(), l.swarm.nodeID)
 	}
-	return sanitizePeerList(l.swarm.transport.Peers(), l.swarm.nodeID)
+	return l.swarm.router.FilterAllowedPeers(l.manifest.Kind, peers)
+}
+
+func validateFetchStreamKind(req FetchStreamRequest, kind PacketKind, source string) error {
+	if !kind.Valid() {
+		return fmt.Errorf("%w: invalid %s kind %q", ErrInvalidPacket, source, kind)
+	}
+	if req.ExpectedKind != "" && kind != req.ExpectedKind {
+		if source == "seal" {
+			return fmt.Errorf("%w: seal kind %q != expected %q", ErrPacketSeal, kind, req.ExpectedKind)
+		}
+		return fmt.Errorf("%w: %s kind %q != expected %q", ErrPacketManifest, source, kind, req.ExpectedKind)
+	}
+	if req.KindPolicy != nil {
+		if err := req.KindPolicy.Allows(kind); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func effectiveFetchKindPolicy(reqPolicy, routerDefault *PacketKindPolicy) *PacketKindPolicy {
+	if reqPolicy != nil && reqPolicy.IsEmpty() {
+		reqPolicy = nil
+	}
+	if routerDefault != nil && routerDefault.IsEmpty() {
+		routerDefault = nil
+	}
+	if reqPolicy == nil && routerDefault == nil {
+		return nil
+	}
+	if reqPolicy == nil {
+		cp := routerDefault.Clone()
+		return &cp
+	}
+	if routerDefault == nil {
+		cp := reqPolicy.Clone()
+		return &cp
+	}
+	merged := intersectKindPolicies(*routerDefault, *reqPolicy)
+	return &merged
+}
+
+func (s *PacketSwarm) checkFetchStreamPolicy(req FetchStreamRequest) error {
+	if req.ExpectedKind != "" {
+		if err := validateFetchStreamKind(req, req.ExpectedKind, "expected"); err != nil {
+			return err
+		}
+	}
+	if mf, ok := s.router.Manifest(req.SwarmID, req.StreamID); ok {
+		if err := validateFetchStreamKind(req, mf.Kind, "manifest"); err != nil {
+			return err
+		}
+	}
+	if seal, ok := s.router.Seal(req.SwarmID, req.StreamID); ok {
+		if err := validateFetchStreamKind(req, seal.Kind, "seal"); err != nil {
+			return err
+		}
+	}
+	if req.KindPolicy != nil || req.ExpectedKind != "" {
+		if k, ok := s.router.StreamKind(req.SwarmID, req.StreamID); ok {
+			if err := validateFetchStreamKind(req, k, "stream"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // FetchStream pulls missing packet ranges peer-to-peer (and across multi-hop relays)
@@ -1015,6 +1086,22 @@ func (s *PacketSwarm) FetchStream(ctx context.Context, req FetchStreamRequest) (
 	}
 	if !validPacketToken(req.StreamID, false) || !validPacketToken(req.SwarmID, true) {
 		return FetchStreamResult{}, fmt.Errorf("%w: invalid stream/swarm token", ErrInvalidPacket)
+	}
+	if req.ExpectedKind != "" && !req.ExpectedKind.Valid() {
+		return FetchStreamResult{}, fmt.Errorf("%w: invalid expected_kind %q", ErrInvalidPacket, req.ExpectedKind)
+	}
+	if req.KindPolicy != nil {
+		if err := req.KindPolicy.Validate(); err != nil {
+			return FetchStreamResult{}, err
+		}
+		cp := req.KindPolicy.Clone()
+		req.KindPolicy = &cp
+	}
+	if defaultPol := s.router.DefaultKindPolicy(); defaultPol != nil {
+		req.KindPolicy = effectiveFetchKindPolicy(req.KindPolicy, defaultPol)
+	}
+	if err := s.checkFetchStreamPolicy(req); err != nil {
+		return FetchStreamResult{}, err
 	}
 	if len(req.ExpectedAuthorPub) > 0 {
 		if err := s.router.PinStreamAuthor(req.SwarmID, req.StreamID, req.ExpectedAuthorPub); err != nil {
@@ -1063,6 +1150,8 @@ type fetchCoordinator struct {
 
 	hedgesIssued    uint64
 	rejectedPackets uint64
+	observedKind    PacketKind
+	deniedErr       error
 	lastProgressAt  time.Time
 	lastHaveAt      time.Time
 }
@@ -1283,6 +1372,38 @@ func (f *fetchCoordinator) rebuildPeerScheduler(peerID string, now time.Time) *M
 	return fresh
 }
 
+func (f *fetchCoordinator) checkRunKindPolicy(mf PacketManifest, hasMF bool, seal PacketStreamSeal, hasSeal bool) error {
+	if f.deniedErr != nil {
+		return f.deniedErr
+	}
+	if f.observedKind != "" {
+		if err := validateFetchStreamKind(f.req, f.observedKind, "stream"); err != nil {
+			return err
+		}
+	}
+	if hasMF {
+		if err := validateFetchStreamKind(f.req, mf.Kind, "manifest"); err != nil {
+			return err
+		}
+	}
+	if hasSeal {
+		if err := validateFetchStreamKind(f.req, seal.Kind, "seal"); err != nil {
+			return err
+		}
+	}
+	if f.req.KindPolicy != nil || f.req.ExpectedKind != "" {
+		if k, ok := f.swarm.router.StreamKind(f.req.SwarmID, f.req.StreamID); ok {
+			if err := validateFetchStreamKind(f.req, k, "stream"); err != nil {
+				return err
+			}
+			if f.observedKind == "" {
+				f.observedKind = k
+			}
+		}
+	}
+	return nil
+}
+
 func (f *fetchCoordinator) run(ctx context.Context) (FetchStreamResult, error) {
 	sweepDur := f.swarm.schedCfg.MinRTO / 2
 	if sweepDur <= 0 || sweepDur > defaultFetchSweepInterval {
@@ -1294,6 +1415,9 @@ func (f *fetchCoordinator) run(ctx context.Context) (FetchStreamResult, error) {
 	for {
 		now := f.swarm.schedCfg.Now()
 		f.drainObserverEvents(now)
+		if f.deniedErr != nil {
+			return FetchStreamResult{}, f.deniedErr
+		}
 		f.sweepSchedulerTimeouts(now)
 
 		for _, peerID := range sanitizePeerList(f.swarm.transport.Peers(), f.swarm.nodeID) {
@@ -1302,6 +1426,10 @@ func (f *fetchCoordinator) run(ctx context.Context) (FetchStreamResult, error) {
 
 		mf, hasMF := f.swarm.router.Manifest(f.req.SwarmID, f.req.StreamID)
 		seal, hasSeal := f.swarm.router.Seal(f.req.SwarmID, f.req.StreamID)
+
+		if err := f.checkRunKindPolicy(mf, hasMF, seal, hasSeal); err != nil {
+			return FetchStreamResult{}, err
+		}
 
 		total := f.req.ExpectedTotal
 		if hasMF && mf.TotalPackets > 0 {
@@ -1318,7 +1446,12 @@ func (f *fetchCoordinator) run(ctx context.Context) (FetchStreamResult, error) {
 			return FetchStreamResult{}, fmt.Errorf("%w: seal root %s != expected %s", ErrPacketSeal, seal.MerkleRoot, f.req.ExpectedRoot)
 		}
 
-		if total > 0 {
+		kindReady := true
+		if f.req.KindPolicy != nil && !f.req.KindPolicy.IsEmpty() && f.req.ExpectedKind == "" {
+			kindReady = hasMF || hasSeal || f.observedKind != ""
+		}
+
+		if total > 0 && kindReady {
 			missing, err := f.swarm.cache.MissingRangesScoped(f.req.SwarmID, f.req.StreamID, total)
 			if err != nil {
 				return FetchStreamResult{}, err
@@ -1365,6 +1498,14 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 		case "packet":
 			p := ev.packet
 			f.lastProgressAt = now
+			if p != nil && p.Packet.Kind.Valid() {
+				if f.observedKind == "" {
+					f.observedKind = p.Packet.Kind
+				}
+				if err := validateFetchStreamKind(f.req, p.Packet.Kind, "packet"); err != nil && f.deniedErr == nil {
+					f.deniedErr = err
+				}
+			}
 			f.verifiedSeqs[p.Packet.Seq] = true
 			if p.FromPeer != "" && p.FromPeer != f.swarm.nodeID {
 				f.peersUsed[p.FromPeer] = true
@@ -1424,6 +1565,11 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 					}
 				}
 				if rej.StreamID == f.req.StreamID {
+					if errors.Is(rej.Err, ErrPacketKindDenied) && f.deniedErr == nil {
+						if f.req.KindPolicy != nil || f.swarm.router.DefaultKindPolicy() != nil {
+							f.deniedErr = rej.Err
+						}
+					}
 					for _, att := range slices.Clone(f.activeBySeq[rej.Seq]) {
 						if att.peerID == rej.FromPeer {
 							f.removeAttemptRecord(att.peerID, att.attemptID)
@@ -1435,8 +1581,22 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 		case "have":
 			f.lastProgressAt = now
 			f.lastHaveAt = now
-		case "manifest", "seal":
+		case "manifest":
 			f.lastProgressAt = now
+			if ev.manifest != nil && ev.manifest.Manifest.Kind.Valid() {
+				f.observedKind = ev.manifest.Manifest.Kind
+				if err := validateFetchStreamKind(f.req, ev.manifest.Manifest.Kind, "manifest"); err != nil && f.deniedErr == nil {
+					f.deniedErr = err
+				}
+			}
+		case "seal":
+			f.lastProgressAt = now
+			if ev.seal != nil && ev.seal.Seal.Kind.Valid() {
+				f.observedKind = ev.seal.Seal.Kind
+				if err := validateFetchStreamKind(f.req, ev.seal.Seal.Kind, "seal"); err != nil && f.deniedErr == nil {
+					f.deniedErr = err
+				}
+			}
 		}
 	}
 }
@@ -1938,8 +2098,22 @@ func (f *fetchCoordinator) assembleAndVerifyResult(
 		if !ok {
 			return FetchStreamResult{}, fmt.Errorf("%w: missing packet seq %d during assembly", ErrInvalidPacket, seq)
 		}
+		if err := validateFetchStreamKind(f.req, pkt.Kind, "packet"); err != nil {
+			return FetchStreamResult{}, err
+		}
 		packets[seq] = pkt
 		totalBytes += uint64(len(pkt.Payload))
+	}
+
+	if hasMF {
+		if err := validateFetchStreamKind(f.req, mf.Kind, "manifest"); err != nil {
+			return FetchStreamResult{}, err
+		}
+	}
+	if hasSeal {
+		if err := validateFetchStreamKind(f.req, seal.Kind, "seal"); err != nil {
+			return FetchStreamResult{}, err
+		}
 	}
 
 	expectedPub := slices.Clone(f.req.ExpectedAuthorPub)
