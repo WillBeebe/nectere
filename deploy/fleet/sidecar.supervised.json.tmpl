@@ -1,0 +1,58 @@
+{
+  "command": "./nectere-sup",
+  "args": [
+    "--host",
+    "antigravity",
+    "--runner",
+    "./dag-runner",
+    "--channel",
+    "{{.Channel}}",
+    "--source",
+    "{{.ReleaseSource}}",
+    "--root-pub",
+    "{{.ReleaseRootPub}}",
+    "--rollout-mode",
+    "{{.RolloutMode}}",
+    "--drain-timeout",
+    "{{.DrainTimeout}}",
+    "--startup-timeout",
+    "{{.StartupTimeout}}",
+    "--min-stable",
+    "{{.MinStable}}",
+    "--poll-interval",
+    "{{.PollInterval}}",
+    "--max-restarts",
+    "{{.MaxRestarts}}",
+    "--restart-window",
+    "{{.RestartWindow}}",
+    "--host-role",
+    "{{.HostRole}}",
+    "--host-label",
+    "{{.HostLabel}}"
+  ],
+  "restart_policy": "always",
+  "display_name": "Nectere",
+  "description": "Nectere supervised sidecar: launches ./nectere-sup to run dag-runner with uniform probation health gating, signed release verification, atomic LKG rollback, and 180s graceful task drain.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Nectere",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Nectere"
+      },
+      {
+        "path": "/?view=aux",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Nectere",
+        "show_in_toolbar": true,
+        "hide_floating_composer": true
+      }
+    ]
+  },
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "sandbox": {}
+}

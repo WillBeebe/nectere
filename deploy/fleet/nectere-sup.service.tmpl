@@ -1,0 +1,89 @@
+# Nectere Fleet Supervisor — systemd --user unit template
+#
+# Render with Go text/template (or substitute placeholders) and install to:
+#   ~/.config/systemd/user/nectere-sup.service
+#
+# Example defaults:
+#   SupervisorBin:   %h/.local/bin/nectere-sup
+#   Host:            auto
+#   PluginRoot:      %h/.gemini/config/plugins/nectere
+#   DataDir:         %h/.local/share/nectere
+#   ReleasesDir:     %h/.local/share/nectere/releases
+#   FallbackRunner:  %h/.gemini/config/plugins/nectere/sidecars/dag_runner/dag-runner
+#   EnvFile:         %h/.config/nectere/fleet.env
+#   Channel:         stable
+#   ReleaseSources:  https://releases.example.com/nectere
+#   ReleaseRootPubs: <64-hex-ed25519-pubkey>
+#   RolloutMode:     graceful_then_requeue
+#   DrainTimeout:    180s
+#   StartupTimeout:  15s
+#   MinStable:       30s
+#   PollInterval:    5m
+#   MaxRestarts:     4
+#   RestartWindow:   120s
+#   RestartSec:      2s
+#   HostLabel:       %H
+#   HostRole:        worker
+#   WebPort:         0
+
+[Unit]
+Description=Nectere Fleet Supervisor ({{.HostLabel}})
+Documentation=https://github.com/WillBeebe/nectere/blob/main/deploy/fleet/README.md
+After=default.target network-online.target
+Wants=network-online.target
+# Disable systemd's outer restart burst cap so nectere-sup's own OTP restart
+# intensity (--max-restarts / --restart-window) governs recovery and rollbacks.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={{.PluginRoot}}
+
+# Template defaults; overridden by EnvironmentFile below without editing the unit.
+# Note: systemd expands %h/%H specifiers in unit directives, NOT ${VAR} or $HOME
+# inside Environment="..." or EnvironmentFile=. Always render concrete paths (or
+# %h/... here; literal absolute paths inside fleet.env).
+Environment="NECTERE_HOST={{.Host}}"
+Environment="PLUGIN_ROOT={{.PluginRoot}}"
+Environment="NECTERE_DATA_DIR={{.DataDir}}"
+Environment="NECTERE_RELEASES_DIR={{.ReleasesDir}}"
+Environment="NECTERE_DAG_RUNNER={{.FallbackRunner}}"
+Environment="NECTERE_RELEASE_CHANNEL={{.Channel}}"
+Environment="NECTERE_RELEASE_SOURCES={{.ReleaseSources}}"
+Environment="NECTERE_RELEASE_ROOT_PUBS={{.ReleaseRootPubs}}"
+Environment="NECTERE_ROLLOUT_MODE={{.RolloutMode}}"
+Environment="NECTERE_DRAIN_TIMEOUT={{.DrainTimeout}}"
+Environment="NECTERE_SUP_STARTUP_TIMEOUT={{.StartupTimeout}}"
+Environment="NECTERE_SUP_MIN_STABLE={{.MinStable}}"
+Environment="NECTERE_RELEASE_POLL_INTERVAL={{.PollInterval}}"
+Environment="NECTERE_SUP_MAX_RESTARTS={{.MaxRestarts}}"
+Environment="NECTERE_SUP_RESTART_WINDOW={{.RestartWindow}}"
+Environment="NECTERE_HOST_LABEL={{.HostLabel}}"
+Environment="NECTERE_HOST_ROLE={{.HostRole}}"
+Environment="ANTIGRAVITY_SIDECAR_WEB_PORT={{.WebPort}}"
+
+# Optional fleet overrides (e.g. %h/.config/nectere/fleet.env) for channel,
+# sources, key rotation, host role, and Comlink settings. Leading '-' ignores absence.
+EnvironmentFile=-{{.EnvFile}}
+
+ExecStart={{.SupervisorBin}} --host=${NECTERE_HOST} --plugin-root=${PLUGIN_ROOT} --data-dir=${NECTERE_DATA_DIR} --releases-dir=${NECTERE_RELEASES_DIR} --drain-timeout=${NECTERE_DRAIN_TIMEOUT}
+# SIGHUP triggers an immediate signed release check/pull without stopping dag-runner.
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=always
+RestartSec={{.RestartSec}}
+
+# KillMode=mixed sends SIGTERM only to nectere-sup so it can drain in-flight
+# swarms for 180s before stopping dag-runner; TimeoutStopSec=210s adds a 30s
+# buffer before systemd sends SIGKILL to any stragglers in the cgroup.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=210s
+
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nectere-sup
+
+[Install]
+WantedBy=default.target
