@@ -108,13 +108,13 @@ OpenCode uses top-level `mcp.<name>` (NOT `mcp.servers`), single-brace `{env:VAR
 ```
 Spawned worker configs use `"type": "remote"`, `"url": "<MCPURL>"`, `"oauth": false`, and `"headers": {"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}"}`.
 
-### Zero-Dependency TypeScript Plugin (`opencode/plugins/nectere.ts`)
-`opencode/plugins/nectere.ts` uses pure Bun/Node built-ins (`node:child_process`, `node:fs`, `node:path`, `node:url`) with zero external npm dependencies and registers five plugin hooks:
-- `config`: bypasses when `NECTERE_WORKER_BEARER=1`; otherwise registers `config.mcp.nectere` relative to `import.meta.url` if absent.
-- `tool.execute.before`: caches call args for builtin mutating tools (`edit`, `write`, `patch`, `bash`, `apply_patch`, `multiedit`, `multi_edit`, `strreplace`) and Nectere tools; for Nectere tools, pipes snake_case JSON to `bin/nectere-hook --format=opencode pre-tool-use`, throws on `decision === "deny"`, and merges `updatedInput` (clearing empty `_caller_root_conv_id`).
-- `tool.execute.after`: pipes completed builtin mutating tools and Nectere tools to `nectere-hook --format=opencode post-tool-use` and appends `additionalContext` to builtin mutating tool output while leaving Nectere MCP output & MCP App UI intact.
-- `experimental.chat.system.transform`: tracks `started` / `parentID` / `rootID` per session, invoking `session-start` once and `pre-invocation` per turn, pushing returned `additionalContext` into `output.system[]`.
-- `event`: tracks `session.created`, `session.deleted`, `session.error`, `message.aborted`, `session.status`, and `session.idle` — calling `nectere-hook --format=opencode stop` (guarded by `abortedOrErrored`, `stoppingInFlight`, and `MAX_STOP_LOOPS = 5` max nudges) and prompting continuation via `client.session.prompt` (falling back to `client.tui.showToast`).
+### OpenCode V2 Plugin (`opencode/plugins/nectere.ts`)
+`opencode/plugins/nectere.ts` is an OpenCode V2 plugin (`Plugin.define({ id: "nectere" })`). Runtime imports are Node/Bun built-ins only (`node:child_process`, `node:fs`, `node:path`, `node:url`); `@opencode/plugin` is a type-only import, so no extra install or bundler step is required. V1 hook objects do not load on OpenCode V2. The plugin registers:
+- `ctx.mcp.transform`: bypasses when `NECTERE_WORKER_BEARER=1`; otherwise sets `mcp.servers.nectere` (`type: "local"`, concrete `bin/nectere-mcp`) when that server is absent. A hand-written `config.mcp.nectere` entry is left alone.
+- `ctx.tool.hook("execute.before")`: caches call args for builtin mutating tools (`edit`, `write`, `patch`, `bash`, `apply_patch`, `multiedit`, `multi_edit`, `strreplace`) and Nectere tools; for Nectere tools, pipes snake_case JSON to `bin/nectere-hook --format=opencode pre-tool-use`, throws on `decision === "deny"`, and merges `updatedInput` (clearing empty `_caller_root_conv_id`).
+- `ctx.tool.hook("execute.after")`: pipes completed builtin mutating tools and Nectere tools to `nectere-hook --format=opencode post-tool-use` and appends `additionalContext` to builtin mutating tool output while leaving Nectere MCP output and MCP App UI intact.
+- `ctx.session.hook("context")`: tracks `started` / `parentID` / `rootID` per session, invoking `session-start` once and `pre-invocation` per turn, pushing returned `additionalContext` into `event.system` as `{ type: "text", text }`.
+- `ctx.event.subscribe`: tracks `session.created`, `session.deleted`, `session.error`, `message.aborted`, `session.status`, and `session.idle` — calling `nectere-hook --format=opencode stop` (guarded by `abortedOrErrored`, `stoppingInFlight`, and `MAX_STOP_LOOPS = 5` max nudges) and prompting continuation via `ctx.session.prompt`. The subscription is aborted when the plugin unloads.
 
 ### `cmd/nectere-hook --format=opencode` & Single-Use Tickets
 ```bash
@@ -171,7 +171,7 @@ opencode/
 ├── opencode.json                    # Top-level mcp.nectere ({env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp)
 ├── AGENTS.md                        # OpenCode Nectere Swarm guide & 42-agent catalog
 ├── commands/nectere.md              # /nectere slash command prompt
-├── plugins/nectere.ts               # Zero-dep Bun/Node TS plugin -> nectere-hook --format=opencode
+├── plugins/nectere.ts               # OpenCode V2 Plugin.define -> nectere-hook --format=opencode
 ├── assets/logo.svg                  # Copied plugin logo
 ├── skills/nectere/
 │   ├── SKILL.md                     # OpenCode-adapted /nectere playbook
@@ -198,10 +198,10 @@ make install-opencode
 ### Installation Options (Non-Clobbering)
 1. **`make install-opencode` (Recommended):**
    - Builds and installs the staged bundle into `OPENCODE_PLUGIN_LINK` (`$OPENCODE_CONFIG_DIR/plugins/opencode-nectere`, defaulting to `~/.config/opencode/plugins/opencode-nectere`).
-   - Symlinks `<OPENCODE_CONFIG_BASE>/plugins/nectere.ts -> $(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts` **only** if absent or already a symlink (never overwrites an unrelated regular file).
+   - Removes a legacy `<OPENCODE_CONFIG_BASE>/plugins/nectere.ts` file (OpenCode V2 skips single-file `plugins` entries and does not load a directory that has no `package.json`). Installs `<OPENCODE_CONFIG_BASE>/plugins/nectere/` as a local package (`package.json` `exports["."]` -> `index.ts` copied from the bundle). `bin/` is resolved from `OPENCODE_NECTERE_ROOT` / `PLUGIN_ROOT`, which `make install-opencode` prints for `mcp.servers.nectere`.
    - **Never clobbers an existing `<OPENCODE_CONFIG_BASE>/opencode.json`:** writes a concrete `opencode.json` (`mcp.nectere.command` -> `$(OPENCODE_PLUGIN_LINK)/bin/nectere-mcp`) only if absent; if one already exists, leaves it untouched and prints the minimal `mcp.nectere` snippet to merge.
 2. **Tarball Extraction (`make dist-opencode`):**
-   - Unpack `dist/opencode-nectere-<os>-<arch>.tar.gz` to any prefix, set `OPENCODE_NECTERE_ROOT=/path/to/opencode-nectere` (or write concrete paths in `opencode.json`), symlink `plugins/nectere.ts` into `~/.config/opencode/plugins/nectere.ts`, and merge `mcp.nectere` into `~/.config/opencode/opencode.json`.
+   - Unpack `dist/opencode-nectere-<os>-<arch>.tar.gz` to any prefix, set `OPENCODE_NECTERE_ROOT=/path/to/opencode-nectere` (or write concrete paths in `opencode.json`), copy `plugins/nectere.ts` to `~/.config/opencode/plugins/nectere/index.ts` next to a `package.json` whose `exports["."]` points at `./index.ts`, add that directory to `plugins`, and merge `mcp.servers.nectere` into `~/.config/opencode/opencode.json`.
 3. **Manual Wiring & Daemon Health Check:**
    ```bash
    bin/dag-ctl daemon start --host opencode
@@ -213,6 +213,6 @@ make install-opencode
 
 ## 8. Caveats & Notes
 
-- **Zero-Dependency TypeScript Plugin:** `opencode/plugins/nectere.ts` imports only Node/Bun standard library modules (`node:child_process`, `node:fs`, `node:path`, `node:url`) so no `npm install` or bundler step is needed at install time.
-- **`session.idle` Fallback Behavior:** Stop-guard continuation relies on `client.session.prompt` (falling back to `client.tui.showToast` if `session.prompt` is unavailable) and is strictly capped at `MAX_STOP_LOOPS = 5` nudges per session (`aborted` / `error` turns skip nudges).
+- **OpenCode V2 Plugin:** `opencode/plugins/nectere.ts` type-imports `@opencode/plugin` and otherwise uses only Node/Bun standard library modules (`node:child_process`, `node:fs`, `node:path`, `node:url`), so no `npm install` or bundler step is needed at install time. Load it from `plugins` in `opencode.json(c)` (a directory, not the `.ts` file) or by discovery under `~/.config/opencode/plugins/`.
+- **`session.idle` Fallback Behavior:** Stop-guard continuation relies on `ctx.session.prompt` and is strictly capped at `MAX_STOP_LOOPS = 5` nudges per session (`aborted` / `error` turns skip nudges).
 - **ACP Transport Is Opt-In:** The driver defaults to headless CLI transport (`opencode run --format json`); set `NECTERE_OPENCODE_TRANSPORT=acp` to opt into `opencode acp`.

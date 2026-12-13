@@ -4,7 +4,7 @@ Detailed reference supporting [SKILL.md](../SKILL.md) Steps 5–6 and the Peer W
 
 ## Peer Workspace Bus — `nex_workspace` (8 Actions)
 
-Coordinates concurrent sessions in the same repository (sibling `/nectere` swarms, linked local worktrees, solo host chats, and symmetric cross-host **Comlink v3** peers matched by `repo_fingerprint`). `nex_swarm_init` and `nex_swarm_status` append an `Active Workspace Peers` footer when peers are active, and `experimental.chat.system.transform` (`session-start` / `pre-invocation`) / `tool.execute.before` hooks inject compact `<nectere_workspace>` context.
+Coordinates concurrent sessions in the same repository (sibling `/nectere` swarms, linked local worktrees, solo host chats, and symmetric cross-host **Comlink v3** peers matched by `repo_fingerprint`). `nex_swarm_init` and `nex_swarm_status` append an `Active Workspace Peers` footer when peers are active, and `ctx.session.hook("context")` (`session-start` / `pre-invocation`) / `ctx.tool.hook("execute.before")` hooks inject compact `<nectere_workspace>` context.
 
 | Action | Purpose & Key Fields |
 | --- | --- |

@@ -287,12 +287,16 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 	t.Helper()
 
-	// Zero external runtime imports or requires (only node:* built-ins allowed).
+	// Runtime imports are Node built-ins only. @opencode/plugin is type-only.
 	for _, m := range tsImportRe.FindAllStringSubmatch(ts, -1) {
 		spec := strings.TrimSpace(m[1])
-		if !strings.HasPrefix(spec, "node:") {
-			t.Fatalf("opencode/plugins/nectere.ts must not import external dependency %q", spec)
+		if strings.HasPrefix(spec, "node:") || spec == "@opencode/plugin" {
+			continue
 		}
+		t.Fatalf("opencode/plugins/nectere.ts must not import external dependency %q", spec)
+	}
+	if !strings.Contains(ts, `import type { Plugin } from "@opencode/plugin"`) {
+		t.Fatalf("opencode/plugins/nectere.ts must type-import @opencode/plugin")
 	}
 	for _, m := range tsRequireRe.FindAllStringSubmatch(ts, -1) {
 		spec := strings.TrimSpace(m[1])
@@ -319,11 +323,10 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 		"import.meta.url",
 		"NECTERE_WORKER_BEARER",
 		"config.mcp.nectere",
-		`"tool.execute.before"`,
-		`"tool.execute.after"`,
-		`"experimental.chat.system.transform"`,
-		"output.system.push",
-		"output.args",
+		`"execute.before"`,
+		`"execute.after"`,
+		`session.hook("context"`,
+		"pushSystemContext",
 		"updatedInput",
 		"additionalContext",
 		"nectere-hook",
@@ -336,7 +339,7 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 		"session.created",
 		"session.deleted",
 		"session.idle",
-		"client.session.prompt",
+		"ctx.session.prompt",
 		"MAX_STOP_LOOPS = 5",
 		`=== "deny"`,
 		`=== "block"`,

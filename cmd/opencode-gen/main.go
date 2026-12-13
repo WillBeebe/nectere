@@ -416,7 +416,7 @@ func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) s
 	b.WriteString("  - Interactive OpenCode sessions connect via top-level `mcp.nectere` (`type: \"local\"`, `command: [\"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp\"]`, `NECTERE_HOST=opencode`, `NECTERE_AUTO_DAEMON=1`) in `opencode.json` or dynamically registered relative to `import.meta.url` by `plugins/nectere.ts`.\n")
 	b.WriteString("  - Spawned headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) workers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) via per-worker `OPENCODE_CONFIG` (`type: \"remote\"`, `oauth: false`, `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}`) with `NECTERE_WORKER_BEARER=1` bypassing `plugins/nectere.ts`.\n")
 	b.WriteString("- **Zero-Build TypeScript Plugin (`opencode/plugins/nectere.ts`):**\n")
-	b.WriteString("  - Zero external runtime dependencies (pure Bun/Node TS) handling `config`, `tool.execute.before`, `tool.execute.after`, `experimental.chat.system.transform`, and `event` (`session.created`, `session.deleted`, `session.idle` max-5 stop nudges via `client.session.prompt`). Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.\n")
+	b.WriteString("  - OpenCode V2 `Plugin.define` (`id: \"nectere\"`) with a type-only `@opencode/plugin` import. `ctx.mcp.transform` registers `mcp.servers.nectere` when absent; `ctx.tool.hook(\"execute.before\"|\"execute.after\")`, `ctx.session.hook(\"context\")`, and `ctx.event.subscribe` cover the old V1 `config` / `tool.execute.*` / `experimental.chat.system.transform` / `event` surface. `session.idle` stop nudges (max 5) continue via `ctx.session.prompt`. Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.\n")
 	b.WriteString("- **Self-Managed Daemon (`dag-ctl daemon`):**\n")
 	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host opencode|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
 	b.WriteString("  - Data directory: `$OPENCODE_CONFIG_DIR/plugin_data/opencode-nectere`, `$XDG_DATA_HOME/opencode/plugin_data/opencode-nectere` (fallback `~/.local/share/opencode/plugin_data/opencode-nectere`), overridden by `NECTERE_DATA_DIR`.\n")
@@ -489,7 +489,7 @@ func adaptSkillForOpenCode(raw string) string {
 		},
 		{
 			"   - `PreToolUse` automatically signs caller identity and attaches active `workspace_uris`.",
-			"   - `tool.execute.before` in `plugins/nectere.ts` (`nectere-hook --format=opencode pre-tool-use`) automatically signs caller identity (`updatedInput` HMAC signing + 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket`) and attaches `workspace_uris`; spawned headless OpenCode workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp` (`NECTERE_WORKER_BEARER=1`).",
+			"   - `ctx.tool.hook(\"execute.before\")` in `plugins/nectere.ts` (`nectere-hook --format=opencode pre-tool-use`) automatically signs caller identity (`updatedInput` HMAC signing + 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket`) and attaches `workspace_uris`; spawned headless OpenCode workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp` (`NECTERE_WORKER_BEARER=1`).",
 		},
 		{
 			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
@@ -574,7 +574,7 @@ func adaptSkillReferenceForOpenCode(name, raw string) string {
 			"# Peer Workspace Bus & Governance Reference (Antigravity)", "# Peer Workspace Bus & Governance Reference (OpenCode)",
 			"**Comlink v2**", "**Comlink v3**",
 			"Comlink v2 federation peers", "Comlink v3 federation peers",
-			"`SessionStart` / `PreInvocation`", "`experimental.chat.system.transform` (`session-start` / `pre-invocation`) / `tool.execute.before`",
+			"`SessionStart` / `PreInvocation`", "`ctx.session.hook(\"context\")` (`session-start` / `pre-invocation`) / `ctx.tool.hook(\"execute.before\")`",
 			"`PostToolUse`", "`tool.execute.after`",
 			"`include_offline`, `refresh_profiles`, `limit`", "`preferred_host_kind`, `required_host_kind`, `include_offline`, `refresh_profiles`, `limit`",
 		)
