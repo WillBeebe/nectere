@@ -304,6 +304,14 @@ func (c *PacketCache) RevokeSwarm(swarmID string) int {
 	delete(c.trustedAuthors, swarmID)
 	c.revokedSwarms[swarmID] = true
 
+	for sk := range c.manifests {
+		if sk.SwarmID == swarmID {
+			delete(c.manifests, sk)
+			if len(c.streams[sk]) == 0 && c.streamSwarms[sk.StreamID] == swarmID {
+				delete(c.streamSwarms, sk.StreamID)
+			}
+		}
+	}
 	var toRemove []*packetCacheEntry
 	for k, ent := range c.entries {
 		if k.SwarmID == swarmID {
@@ -312,11 +320,6 @@ func (c *PacketCache) RevokeSwarm(swarmID string) int {
 	}
 	for _, ent := range toRemove {
 		c.deleteEntryLocked(ent, false, false)
-	}
-	for sk := range c.manifests {
-		if sk.SwarmID == swarmID {
-			delete(c.manifests, sk)
-		}
 	}
 	return len(toRemove)
 }
@@ -594,29 +597,21 @@ func (c *PacketCache) InsertForSwarm(swarmID string, pkt SignedPacket, expectedA
 	}
 
 	blob := c.blobs[headerClone.PayloadSHA256]
-	var additionalBlobRAM int64
 	if blob == nil {
 		blob = &packetBlob{
 			sha256Hex: headerClone.PayloadSHA256,
 			size:      int64(len(payloadClone)),
 		}
 		c.blobs[headerClone.PayloadSHA256] = blob
-		additionalBlobRAM = blob.size
-	} else if blob.ramRefs == 0 {
-		additionalBlobRAM = blob.size
 	}
 
-	neededRAM := overhead + additionalBlobRAM
-	placeInRAM := neededRAM <= c.maxMemoryBytes
-
-	if placeInRAM {
-		if err := c.makeRAMRoomLocked(neededRAM, 1, nil); err != nil {
-			if c.disableDiskSpill {
-				c.cleanupOrphanBlobLocked(blob)
-				return false, err
-			}
-			placeInRAM = false
+	neededRAM, placeInRAM, err := c.reserveRAMForBlobLocked(blob, overhead, nil)
+	if err != nil {
+		if c.disableDiskSpill {
+			c.cleanupOrphanBlobLocked(blob)
+			return false, err
 		}
+		placeInRAM = false
 	}
 
 	if !placeInRAM {
@@ -643,6 +638,9 @@ func (c *PacketCache) InsertForSwarm(swarmID string, pkt SignedPacket, expectedA
 		return true, nil
 	}
 
+	// Eviction inside reserveRAMForBlobLocked may have dropped all prior refs to
+	// blob and removed it from c.blobs; ensure it stays indexed before adding ref.
+	c.blobs[blob.sha256Hex] = blob
 	if blob.ramRefs == 0 {
 		blob.data = payloadClone
 	}
@@ -658,7 +656,7 @@ func (c *PacketCache) InsertForSwarm(swarmID string, pkt SignedPacket, expectedA
 		lastUsed:  now,
 	}
 	ent.lruElem = c.ramLRU.PushFront(ent)
-	c.ramBytes += overhead + additionalBlobRAM
+	c.ramBytes += neededRAM
 	c.indexEntryLocked(ent)
 	c.inserts++
 	return true, nil
@@ -681,6 +679,33 @@ func (c *PacketCache) indexEntryLocked(ent *packetCacheEntry) {
 		c.digestEntries[ent.header.PayloadSHA256] = byDigest
 	}
 	byDigest[ent.key] = ent
+}
+
+// reserveRAMForBlobLocked reserves RAM for an entry with `overhead` referencing
+// `blob`, looping after makeRAMRoomLocked in case eviction dropped another RAM
+// ref to `blob` to 0 and changed its required RAM by `blob.size`.
+func (c *PacketCache) reserveRAMForBlobLocked(blob *packetBlob, overhead int64, exclude *packetCacheEntry) (int64, bool, error) {
+	if c.maxMemoryEntries > 0 && c.maxMemoryEntries < 1 {
+		return overhead, false, nil
+	}
+	for {
+		additionalBlobRAM := int64(0)
+		if blob.ramRefs == 0 {
+			additionalBlobRAM = blob.size
+		}
+		neededRAM := overhead + additionalBlobRAM
+		if neededRAM > c.maxMemoryBytes {
+			return neededRAM, false, nil
+		}
+		fitsBytes := c.ramBytes+neededRAM <= c.maxMemoryBytes
+		fitsEntries := c.maxMemoryEntries == 0 || c.ramLRU.Len()+1 <= c.maxMemoryEntries
+		if fitsBytes && fitsEntries {
+			return neededRAM, true, nil
+		}
+		if err := c.makeRAMRoomLocked(neededRAM, 1, exclude); err != nil {
+			return neededRAM, false, err
+		}
+	}
 }
 
 func (c *PacketCache) makeRAMRoomLocked(neededRAM int64, extraEntries int, exclude *packetCacheEntry) error {
@@ -758,16 +783,25 @@ func (c *PacketCache) spillEntryFromRAMLocked(ent *packetCacheEntry, payload []b
 
 func (c *PacketCache) attachToDiskLocked(ent *packetCacheEntry, payload []byte) error {
 	blob := ent.blob
-	needNewFile := blob.diskRefs == 0 || blob.diskPath == ""
+	var needNewFile bool
 	var addDiskBytes int64
-	if needNewFile {
-		addDiskBytes = blob.size
-	}
-	if c.maxDiskBytes > 0 && addDiskBytes > c.maxDiskBytes {
-		return fmt.Errorf("%w: blob size %d exceeds disk cap %d", ErrPacketCacheFull, addDiskBytes, c.maxDiskBytes)
-	}
-	for (c.maxDiskBytes > 0 && c.diskBytes+addDiskBytes > c.maxDiskBytes ||
-		(c.maxDiskEntries > 0 && c.diskLRU.Len()+1 > c.maxDiskEntries)) && c.diskLRU.Len() > 0 {
+	for {
+		needNewFile = blob.diskRefs == 0 || blob.diskPath == ""
+		addDiskBytes = 0
+		if needNewFile {
+			addDiskBytes = blob.size
+		}
+		if c.maxDiskBytes > 0 && addDiskBytes > c.maxDiskBytes {
+			return fmt.Errorf("%w: blob size %d exceeds disk cap %d", ErrPacketCacheFull, addDiskBytes, c.maxDiskBytes)
+		}
+		fitsBytes := c.maxDiskBytes <= 0 || c.diskBytes+addDiskBytes <= c.maxDiskBytes
+		fitsEntries := c.maxDiskEntries <= 0 || c.diskLRU.Len()+1 <= c.maxDiskEntries
+		if fitsBytes && fitsEntries {
+			break
+		}
+		if c.diskLRU.Len() == 0 {
+			return fmt.Errorf("%w: disk cap %d exceeded", ErrPacketCacheFull, c.maxDiskBytes)
+		}
 		back := c.diskLRU.Back()
 		if back == nil {
 			break
@@ -777,6 +811,9 @@ func (c *PacketCache) attachToDiskLocked(ent *packetCacheEntry, payload []byte) 
 	}
 	if c.maxDiskBytes > 0 && c.diskBytes+addDiskBytes > c.maxDiskBytes {
 		return fmt.Errorf("%w: disk cap %d exceeded", ErrPacketCacheFull, c.maxDiskBytes)
+	}
+	if c.maxDiskEntries > 0 && c.diskLRU.Len()+1 > c.maxDiskEntries {
+		return fmt.Errorf("%w: disk entry cap %d exceeded", ErrPacketCacheFull, c.maxDiskEntries)
 	}
 
 	if needNewFile {
@@ -791,6 +828,8 @@ func (c *PacketCache) attachToDiskLocked(ent *packetCacheEntry, payload []byte) 
 		blob.diskPath = target
 		c.diskBytes += blob.size
 	}
+	// Eviction may have orphaned and deleted blob from c.blobs before rewriting.
+	c.blobs[blob.sha256Hex] = blob
 	blob.diskRefs++
 	if !ent.inRAM && ent.lruElem == nil {
 		ent.lruElem = c.diskLRU.PushFront(ent)
@@ -981,37 +1020,36 @@ func (c *PacketCache) materializeEntryLocked(ent *packetCacheEntry, now time.Tim
 	}
 
 	// Promote back to RAM LRU if it fits within the RAM cap.
-	needBlobRAM := int64(0)
-	if ent.blob.ramRefs == 0 {
-		needBlobRAM = ent.blob.size
+	// Detach from diskLRU before reserveRAMForBlobLocked so disk eviction during
+	// promotion can never select ent itself.
+	if ent.lruElem != nil {
+		c.diskLRU.Remove(ent.lruElem)
+		ent.lruElem = nil
 	}
-	neededRAM := ent.overhead + needBlobRAM
-	canPromote := neededRAM <= c.maxMemoryBytes && (c.maxMemoryEntries == 0 || c.maxMemoryEntries >= 1)
-	if canPromote {
-		// Detach from diskLRU before makeRAMRoomLocked so disk eviction during
-		// promotion can never select ent itself.
-		if ent.lruElem != nil {
-			c.diskLRU.Remove(ent.lruElem)
-			ent.lruElem = nil
+	neededRAM, canPromote, err := c.reserveRAMForBlobLocked(ent.blob, ent.overhead, ent)
+	if err == nil && canPromote {
+		c.blobs[ent.blob.sha256Hex] = ent.blob
+		ent.blob.diskRefs--
+		if ent.blob.diskRefs <= 0 {
+			ent.blob.diskRefs = 0
+			c.removeBlobDiskFileLocked(ent.blob)
 		}
-		if c.makeRAMRoomLocked(neededRAM, 1, ent) == nil {
-			ent.blob.diskRefs--
-			if ent.blob.diskRefs <= 0 {
-				ent.blob.diskRefs = 0
-				c.removeBlobDiskFileLocked(ent.blob)
-			}
-			if ent.blob.ramRefs == 0 {
-				ent.blob.data = slices.Clone(payload)
-			}
-			ent.blob.ramRefs++
-			ent.inRAM = true
-			ent.lruElem = c.ramLRU.PushFront(ent)
-			c.ramBytes += neededRAM
-		} else {
-			ent.lruElem = c.diskLRU.PushFront(ent)
+		if ent.blob.ramRefs == 0 {
+			ent.blob.data = slices.Clone(payload)
 		}
-	} else if ent.lruElem != nil {
-		c.diskLRU.MoveToFront(ent.lruElem)
+		ent.blob.ramRefs++
+		ent.inRAM = true
+		ent.lruElem = c.ramLRU.PushFront(ent)
+		c.ramBytes += neededRAM
+	} else {
+		ent.lruElem = c.diskLRU.PushFront(ent)
+		for c.maxDiskEntries > 0 && c.diskLRU.Len() > c.maxDiskEntries {
+			back := c.diskLRU.Back()
+			if back == nil || back.Value.(*packetCacheEntry) == ent {
+				break
+			}
+			c.deleteEntryLocked(back.Value.(*packetCacheEntry), false, true)
+		}
 	}
 
 	out := ent.header.Clone()
@@ -1138,6 +1176,7 @@ func (c *PacketCache) DeleteStream(swarmID, streamID string) (int, error) {
 		return 0, err
 	}
 	sk := packetStreamKey{SwarmID: swarmID, StreamID: streamID}
+	delete(c.manifests, sk)
 	st := c.streams[sk]
 	removed := 0
 	if len(st) > 0 {
@@ -1150,7 +1189,9 @@ func (c *PacketCache) DeleteStream(swarmID, streamID string) (int, error) {
 			removed++
 		}
 	}
-	delete(c.manifests, sk)
+	if len(c.streams[sk]) == 0 && c.streamSwarms[streamID] == swarmID {
+		delete(c.streamSwarms, streamID)
+	}
 	return removed, nil
 }
 
