@@ -34,6 +34,8 @@ const (
 	EffectNamespaceComlinkDispatch = "comlink_dispatch"
 	EffectNamespaceWebhook         = "webhook"
 	EffectNamespaceCI              = "ci"
+	EffectNamespaceRelease         = "release"
+	EffectNamespaceGitPush         = "git_push"
 
 	EffectActionIntend    = "intend"
 	EffectActionApply     = "apply"
@@ -46,9 +48,13 @@ const (
 )
 
 var (
-	ErrUnregisteredEffectNamespace = errors.New("effect outbox: unregistered destination namespace")
-	ErrExternalEffectUnauthorized  = errors.New("effect outbox: caller unauthorized for external effects")
-	ErrEffectQuarantined           = errors.New("effect outbox: effect is quarantined and requires operator intervention")
+	ErrUnregisteredEffectNamespace  = errors.New("effect outbox: unregistered destination namespace")
+	ErrExternalEffectUnauthorized   = errors.New("effect outbox: caller unauthorized for external effects")
+	ErrEffectQuarantined            = errors.New("effect outbox: effect is quarantined and requires operator intervention")
+	ErrExternalCustodianUnavailable = errors.New("effect outbox: external custodian required but not configured")
+	ErrExternalCustodianPolicy      = errors.New("effect outbox: invalid external custodian policy")
+	ErrExternalCustodianActionCard  = errors.New("effect outbox: verified action card approval required for namespace")
+	ErrActionCardRequired           = ErrExternalCustodianActionCard
 
 	effectTmpSeq      atomic.Uint64
 	vaultAEADCache    sync.Map
@@ -56,42 +62,48 @@ var (
 )
 
 type ExternalEffectRecord struct {
-	EffectID           string          `json:"effect_id"`
-	SwarmID            string          `json:"swarm_id"`
-	Namespace          string          `json:"namespace"`
-	Action             string          `json:"action,omitempty"`
-	AgreementID        string          `json:"agreement_id"`
-	AccordGateID       string          `json:"accord_gate_id,omitempty"`
-	AccordID           string          `json:"accord_id,omitempty"`
-	AccordHead         string          `json:"accord_head,omitempty"`
-	WinningOptionID    string          `json:"winning_option_id,omitempty"`
-	WinningCommitment  string          `json:"winning_commitment,omitempty"`
-	TaskName           string          `json:"task_name,omitempty"`
-	IdempotencyKey     string          `json:"idempotency_key,omitempty"`
-	EffectType         string          `json:"effect_type,omitempty"`
-	Target             string          `json:"target,omitempty"`
-	Payload            json.RawMessage `json:"payload,omitempty"`
-	PayloadSHA256      string          `json:"payload_sha256,omitempty"`
-	Evidence           string          `json:"evidence,omitempty"`
-	Digest             string          `json:"digest"`
-	Phase              string          `json:"phase"`
-	AdapterPhase       string          `json:"adapter_phase,omitempty"`
-	PhaseHistory       []string        `json:"phase_history,omitempty"`
-	Attempts           int             `json:"attempts"`
-	Confirmed          bool            `json:"confirmed"`
-	ConfirmEvidence    string          `json:"confirm_evidence,omitempty"`
-	Reconcile          bool            `json:"reconcile"`
-	QuarantineReason   string          `json:"quarantine_reason,omitempty"`
-	QuarantineNotified bool            `json:"quarantine_notified,omitempty"`
-	FenceGeneration    uint64          `json:"fence_generation,omitempty"`
-	FenceOwner         string          `json:"fence_owner,omitempty"`
-	OutboxOperationID  string          `json:"outbox_operation_id,omitempty"`
-	ReceiptHash        string          `json:"receipt_hash,omitempty"`
-	RequestedBy        string          `json:"requested_by,omitempty"`
-	DryRun             bool            `json:"dry_run,omitempty"`
-	CreatedAt          time.Time       `json:"created_at"`
-	UpdatedAt          time.Time       `json:"updated_at"`
-	ReconciledAt       *time.Time      `json:"reconciled_at,omitempty"`
+	EffectID            string          `json:"effect_id"`
+	SwarmID             string          `json:"swarm_id"`
+	Namespace           string          `json:"namespace"`
+	Action              string          `json:"action,omitempty"`
+	AgreementID         string          `json:"agreement_id"`
+	AccordGateID        string          `json:"accord_gate_id,omitempty"`
+	AccordID            string          `json:"accord_id,omitempty"`
+	AccordHead          string          `json:"accord_head,omitempty"`
+	WinningOptionID     string          `json:"winning_option_id,omitempty"`
+	WinningCommitment   string          `json:"winning_commitment,omitempty"`
+	TaskName            string          `json:"task_name,omitempty"`
+	IdempotencyKey      string          `json:"idempotency_key,omitempty"`
+	EffectType          string          `json:"effect_type,omitempty"`
+	Target              string          `json:"target,omitempty"`
+	Payload             json.RawMessage `json:"payload,omitempty"`
+	PayloadSHA256       string          `json:"payload_sha256,omitempty"`
+	Evidence            string          `json:"evidence,omitempty"`
+	Digest              string          `json:"digest"`
+	Phase               string          `json:"phase"`
+	AdapterPhase        string          `json:"adapter_phase,omitempty"`
+	PhaseHistory        []string        `json:"phase_history,omitempty"`
+	Attempts            int             `json:"attempts"`
+	Confirmed           bool            `json:"confirmed"`
+	ConfirmEvidence     string          `json:"confirm_evidence,omitempty"`
+	Reconcile           bool            `json:"reconcile"`
+	QuarantineReason    string          `json:"quarantine_reason,omitempty"`
+	QuarantineNotified  bool            `json:"quarantine_notified,omitempty"`
+	FenceGeneration     uint64          `json:"fence_generation,omitempty"`
+	FenceOwner          string          `json:"fence_owner,omitempty"`
+	OutboxOperationID   string          `json:"outbox_operation_id,omitempty"`
+	ReceiptHash         string          `json:"receipt_hash,omitempty"`
+	CheckpointHead      string          `json:"checkpoint_head,omitempty"`
+	CustodianPeerID     string          `json:"custodian_peer_id,omitempty"`
+	CustodianPolicyHash string          `json:"custodian_policy_hash,omitempty"`
+	ExternalReceiptID   string          `json:"external_receipt_id,omitempty"`
+	CustodianReceiptSig string          `json:"custodian_receipt_sig,omitempty"`
+	ActionCardVerified  bool            `json:"action_card_verified,omitempty"`
+	RequestedBy         string          `json:"requested_by,omitempty"`
+	DryRun              bool            `json:"dry_run,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+	ReconciledAt        *time.Time      `json:"reconciled_at,omitempty"`
 }
 
 func cloneExternalEffectRecord(r ExternalEffectRecord) ExternalEffectRecord {
@@ -195,6 +207,56 @@ type ComlinkEffectHandler interface {
 	QueryComlinkEffect(ctx context.Context, swarmID string, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error)
 }
 
+// ExternalCustodianPeer binds an effect namespace to an out-of-process remote
+// custodian peer and expected policy hash without importing internal/comlinkbridge.
+type ExternalCustodianPeer struct {
+	PeerID             string `json:"peer_id"`
+	ExpectedPolicyHash string `json:"expected_policy_hash"`
+	RequireActionCard  bool   `json:"require_action_card"`
+}
+
+// DefaultExternalCustodianPeer builds an ExternalCustodianPeer with fail-closed
+// ActionCard enforcement strictly on EffectNamespaceRelease.
+func DefaultExternalCustodianPeer(namespace, peerID, expectedPolicyHash string) ExternalCustodianPeer {
+	ns := normalizeEffectNamespace(namespace)
+	return ExternalCustodianPeer{
+		PeerID:             strings.TrimSpace(peerID),
+		ExpectedPolicyHash: strings.TrimSpace(expectedPolicyHash),
+		RequireActionCard:  ns == EffectNamespaceRelease,
+	}
+}
+
+type ExternalCustodianApplyRequest struct {
+	SwarmID            string         `json:"swarm_id"`
+	EffectID           string         `json:"effect_id"`
+	Namespace          string         `json:"namespace"`
+	IdempotencyKey     string         `json:"idempotency_key,omitempty"`
+	PeerID             string         `json:"peer_id"`
+	ExpectedPolicyHash string         `json:"expected_policy_hash"`
+	RequireActionCard  bool           `json:"require_action_card"`
+	EffectType         string         `json:"effect_type,omitempty"`
+	Target             string         `json:"target,omitempty"`
+	Payload            map[string]any `json:"payload,omitempty"`
+	FenceGeneration    uint64         `json:"fence_generation,omitempty"`
+	FenceOwner         string         `json:"fence_owner,omitempty"`
+	Digest             string         `json:"digest,omitempty"`
+}
+
+type ExternalCustodianApplyResult struct {
+	Confirmed          bool           `json:"confirmed"`
+	CustodianPeerID    string         `json:"custodian_peer_id,omitempty"`
+	PolicyHash         string         `json:"policy_hash,omitempty"`
+	ExternalReceiptID  string         `json:"external_receipt_id,omitempty"`
+	ReceiptSignature   string         `json:"receipt_signature,omitempty"`
+	PayloadSHA256      string         `json:"payload_sha256,omitempty"`
+	ActionCardVerified bool           `json:"action_card_verified,omitempty"`
+	Output             map[string]any `json:"output,omitempty"`
+}
+
+type ExternalCustodian interface {
+	ApplyEffect(ctx context.Context, req ExternalCustodianApplyRequest) (ExternalCustodianApplyResult, error)
+}
+
 func atomicBumpUint64(dst *atomic.Uint64, val uint64) {
 	for cur := dst.Load(); val > cur; cur = dst.Load() {
 		if dst.CompareAndSwap(cur, val) {
@@ -279,6 +341,8 @@ type effectManagerState struct {
 	accordActHandler AccordActuationHandler
 	comlinkHandler   ComlinkEffectHandler
 	inFlightActFns   map[string]AccordActuationHandler
+	custodian        ExternalCustodian
+	custodianPeers   map[string]ExternalCustodianPeer
 }
 
 func newEffectManagerState(m *Manager) *effectManagerState {
@@ -288,6 +352,7 @@ func newEffectManagerState(m *Manager) *effectManagerState {
 		ownerID:        fmt.Sprintf("nectere-%d-%s", os.Getpid(), hex.EncodeToString(rnd[:])),
 		outboxes:       make(map[string]*SwarmEffectOutbox),
 		inFlightActFns: make(map[string]AccordActuationHandler),
+		custodianPeers: make(map[string]ExternalCustodianPeer),
 		dests: map[string]adapter.EffectDestination{
 			EffectNamespaceBlackboard:      &blackboardEffectDestination{mgr: m},
 			EffectNamespaceAccordActuation: newAccordActuationDestination(m),
@@ -951,7 +1016,16 @@ func (m *Manager) UnregisterEffectDestination(namespace string) {
 
 func (m *Manager) RegisteredEffectNamespaces() []string {
 	var keys []string
-	m.withEffectsState(func(s *effectManagerState) { keys = slices.Sorted(maps.Keys(s.dests)) })
+	m.withEffectsState(func(s *effectManagerState) {
+		seen := make(map[string]struct{}, len(s.dests)+len(s.custodianPeers))
+		for k := range s.dests {
+			seen[k] = struct{}{}
+		}
+		for k := range s.custodianPeers {
+			seen[k] = struct{}{}
+		}
+		keys = slices.Sorted(maps.Keys(seen))
+	})
 	return keys
 }
 
@@ -982,6 +1056,66 @@ func (m *Manager) SetAccordActuationHandler(fn AccordActuationHandler) {
 }
 func (m *Manager) SetComlinkEffectHandler(h ComlinkEffectHandler) {
 	m.withEffectsState(func(s *effectManagerState) { s.comlinkHandler = h })
+}
+
+func (m *Manager) SetExternalCustodian(c ExternalCustodian) {
+	m.withEffectsState(func(s *effectManagerState) { s.custodian = c })
+}
+
+func (m *Manager) externalCustodian() ExternalCustodian {
+	if m == nil || m.effects == nil {
+		return nil
+	}
+	m.effects.mu.Lock()
+	c := m.effects.custodian
+	m.effects.mu.Unlock()
+	return c
+}
+
+func (m *Manager) SetExternalCustodianPeer(namespace string, peer ExternalCustodianPeer) error {
+	if m == nil || m.effects == nil {
+		return errors.New("swarm manager unavailable")
+	}
+	ns := normalizeEffectNamespace(namespace)
+	if !IsValidEffectNamespace(ns) {
+		return fmt.Errorf("%w: invalid namespace %q", ErrExternalCustodianPolicy, namespace)
+	}
+	peerID := strings.TrimSpace(peer.PeerID)
+	if peerID == "" || len(peerID) > 256 || !utf8.ValidString(peerID) || strings.ContainsAny(peerID, "\r\n\x00") {
+		return fmt.Errorf("%w: peer_id must be 1..256 valid characters", ErrExternalCustodianPolicy)
+	}
+	if !isValidLowerHex64(peer.ExpectedPolicyHash) {
+		return fmt.Errorf("%w: expected_policy_hash must be 64-char lowercase hex", ErrExternalCustodianPolicy)
+	}
+	stored := ExternalCustodianPeer{
+		PeerID:             peerID,
+		ExpectedPolicyHash: peer.ExpectedPolicyHash,
+		RequireActionCard:  peer.RequireActionCard || ns == EffectNamespaceRelease,
+	}
+	m.effects.mu.Lock()
+	if m.effects.custodianPeers == nil {
+		m.effects.custodianPeers = make(map[string]ExternalCustodianPeer)
+	}
+	m.effects.custodianPeers[ns] = stored
+	m.effects.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) ClearExternalCustodianPeer(namespace string) {
+	if ns := normalizeEffectNamespace(namespace); ns != "" {
+		m.withEffectsState(func(s *effectManagerState) { delete(s.custodianPeers, ns) })
+	}
+}
+
+func (m *Manager) GetExternalCustodianPeer(namespace string) (ExternalCustodianPeer, bool) {
+	ns := normalizeEffectNamespace(namespace)
+	if m == nil || m.effects == nil || ns == "" {
+		return ExternalCustodianPeer{}, false
+	}
+	m.effects.mu.Lock()
+	peer, ok := m.effects.custodianPeers[ns]
+	m.effects.mu.Unlock()
+	return peer, ok
 }
 
 func (m *Manager) SwarmEffectOutbox(swarmID string) (*SwarmEffectOutbox, error) {
@@ -1263,7 +1397,9 @@ func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternal
 		}
 		requestedBy = caller
 	}
-	if _, ok := m.lookupEffectDestination(ns); !ok {
+	_, hasDest := m.lookupEffectDestination(ns)
+	_, hasCustodian := m.GetExternalCustodianPeer(ns)
+	if !hasDest && !hasCustodian {
 		return nil, fmt.Errorf("%w: %q (registered: %v)", ErrUnregisteredEffectNamespace, ns, m.RegisteredEffectNamespaces())
 	}
 	ls, err := m.getLiveShallow(req.SwarmID)
@@ -1357,15 +1493,75 @@ func resolveFenceOrCurrent(eo *SwarmEffectOutbox, override *adapter.Fence) (adap
 	return eo.coord.Current()
 }
 
+type custodianEffectDestination struct {
+	namespace string
+	execFn    func(adapter.EffectIntent, adapter.EffectRef, adapter.Fence) (adapter.DestinationOutcome, error)
+}
+
+func (d *custodianEffectDestination) Namespace() string       { return d.namespace }
+func (d *custodianEffectDestination) DurableIdempotent() bool { return true }
+func (d *custodianEffectDestination) Execute(intent adapter.EffectIntent, ref adapter.EffectRef, fence adapter.Fence) (adapter.DestinationOutcome, error) {
+	return d.execFn(intent, ref, fence)
+}
+func (d *custodianEffectDestination) Query(_ adapter.EffectRef, _ adapter.Fence) (adapter.DestinationOutcome, error) {
+	return adapter.OutcomeUnknown, nil
+}
+
+func buildExternalCustodianApplyRequest(swarmID, effectID, ns string, peer ExternalCustodianPeer, curRec, record ExternalEffectRecord, fence adapter.Fence) (ExternalCustodianApplyRequest, error) {
+	var payloadMap map[string]any
+	if len(curRec.Payload) > 0 {
+		if err := json.Unmarshal(curRec.Payload, &payloadMap); err != nil {
+			return ExternalCustodianApplyRequest{}, fmt.Errorf("%w: invalid custodian payload JSON object: %v", adapter.ErrEffectRejected, err)
+		}
+	}
+	return ExternalCustodianApplyRequest{
+		SwarmID:            swarmID,
+		EffectID:           effectID,
+		Namespace:          ns,
+		IdempotencyKey:     curRec.IdempotencyKey,
+		PeerID:             peer.PeerID,
+		ExpectedPolicyHash: peer.ExpectedPolicyHash,
+		RequireActionCard:  peer.RequireActionCard || ns == EffectNamespaceRelease,
+		EffectType:         cmp.Or(curRec.EffectType, curRec.Action),
+		Target:             curRec.Target,
+		Payload:            payloadMap,
+		FenceGeneration:    fence.Generation,
+		FenceOwner:         fence.Owner,
+		Digest:             cmp.Or(curRec.Digest, record.Digest),
+	}, nil
+}
+
+func applyCustodianResultMetadata(rec *ExternalEffectRecord, peer ExternalCustodianPeer, res ExternalCustodianApplyResult) {
+	if rec == nil {
+		return
+	}
+	rec.CustodianPeerID = cmp.Or(strings.TrimSpace(res.CustodianPeerID), peer.PeerID)
+	rec.ExternalReceiptID = strings.TrimSpace(res.ExternalReceiptID)
+	rec.CustodianReceiptSig = strings.TrimSpace(res.ReceiptSignature)
+	rec.ActionCardVerified = res.ActionCardVerified
+	if rec.Phase == adapter.EffectPhaseConfirmed {
+		rec.CustodianPolicyHash = cmp.Or(strings.TrimSpace(res.PolicyHash), peer.ExpectedPolicyHash)
+		rec.ConfirmEvidence = "custodian:" + cmp.Or(rec.ExternalReceiptID, rec.CustodianPeerID, rec.Digest)
+	} else {
+		rec.CustodianPolicyHash = strings.TrimSpace(res.PolicyHash)
+	}
+}
+
 func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffectRequest) (*ExternalEffectRecord, error) {
+	ctx = cmp.Or(ctx, context.Background())
 	eo, record, ns, err := m.loadEffectForAction(req.SwarmID, req.CallerConvID, EffectActionApply, req.EffectID, req.Namespace, true)
 	if err != nil {
 		return nil, err
 	}
 	effectID := strings.TrimSpace(req.EffectID)
-	dest, ok := m.lookupEffectDestination(ns)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnregisteredEffectNamespace, ns)
+	peer, hasCustodianPeer := m.GetExternalCustodianPeer(ns)
+	var dest adapter.EffectDestination
+	if !hasCustodianPeer {
+		var ok bool
+		dest, ok = m.lookupEffectDestination(ns)
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrUnregisteredEffectNamespace, ns)
+		}
 	}
 	fence, err := resolveFenceOrCurrent(eo, req.Fence)
 	if err != nil {
@@ -1401,13 +1597,67 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 		eo.mu.Unlock()
 		return &out, nil
 	}
+
+	var (
+		custodian    ExternalCustodian
+		custodianReq ExternalCustodianApplyRequest
+	)
+	if hasCustodianPeer {
+		custodian = m.externalCustodian()
+		if custodian == nil {
+			eo.mu.Unlock()
+			return nil, ErrExternalCustodianUnavailable
+		}
+		var reqErr error
+		custodianReq, reqErr = buildExternalCustodianApplyRequest(eo.swarmID, effectID, ns, peer, curRec, record, fence)
+		if reqErr != nil {
+			eo.mu.Unlock()
+			return nil, reqErr
+		}
+	}
+
 	curRec.Phase, curRec.Reconcile, curRec.DryRun, curRec.UpdatedAt = adapter.EffectPhaseDispatching, true, false, now
 	curRec.FenceGeneration, curRec.FenceOwner = fence.Generation, fence.Owner
+	if hasCustodianPeer {
+		curRec.CustodianPeerID = peer.PeerID
+	}
 	appendPhaseHistory(&curRec, adapter.EffectPhaseDispatching)
 	eo.manifest.Effects[effectID] = curRec
 	eo.mu.Unlock()
 
-	applyErr := eo.effects.Apply(eo.swarmID, effectID, &fencedEffectDestination{inner: dest, coord: eo.coord, sealer: eo.sealer}, fence)
+	var (
+		applyDest  = dest
+		custRes    ExternalCustodianApplyResult
+		custCalled bool
+	)
+	if hasCustodianPeer {
+		applyDest = &custodianEffectDestination{
+			namespace: ns,
+			execFn: func(_ adapter.EffectIntent, _ adapter.EffectRef, f adapter.Fence) (adapter.DestinationOutcome, error) {
+				custCalled = true
+				reqCopy := custodianReq
+				reqCopy.FenceGeneration = f.Generation
+				reqCopy.FenceOwner = f.Owner
+				res, cErr := custodian.ApplyEffect(ctx, reqCopy)
+				custRes = res
+				if cErr != nil {
+					return adapter.OutcomeUnknown, cErr
+				}
+				if custodianReq.RequireActionCard && !res.ActionCardVerified {
+					return adapter.OutcomeUnknown, ErrExternalCustodianActionCard
+				}
+				if res.PolicyHash != "" && res.PolicyHash != peer.ExpectedPolicyHash {
+					return adapter.OutcomeUnknown, fmt.Errorf("%w: got %q want %q", ErrExternalCustodianPolicy, res.PolicyHash, peer.ExpectedPolicyHash)
+				}
+				if !res.Confirmed {
+					return adapter.OutcomeUnknown, errors.New("effect outbox: external custodian did not confirm effect")
+				}
+				return adapter.OutcomeConfirmed, nil
+			},
+		}
+	}
+
+	applyErr := eo.effects.Apply(eo.swarmID, effectID, &fencedEffectDestination{inner: applyDest, coord: eo.coord, sealer: eo.sealer}, fence)
 	aRec, getErr := eo.effects.Get(eo.swarmID, effectID)
 	afterNow := time.Now().UTC()
 	out, _ := eo.mutateRecord(effectID, applyErr != nil, func(updated *ExternalEffectRecord) {
@@ -1421,8 +1671,15 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 		if !wasConfirmed {
 			updated.FenceGeneration, updated.FenceOwner = fence.Generation, fence.Owner
 		}
+		if hasCustodianPeer && custCalled && !wasConfirmed {
+			applyCustodianResultMetadata(updated, peer, custRes)
+		}
 		if updated.Phase == adapter.EffectPhaseConfirmed {
 			updated.ReceiptHash = computeExternalEffectReceiptHash(*updated)
+		} else {
+			updated.Confirmed = false
+			updated.ConfirmEvidence = ""
+			updated.ReceiptHash = ""
 		}
 	})
 	if applyErr != nil {
@@ -1433,6 +1690,11 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 	eo.mu.Lock()
 	if cpErr == nil {
 		eo.manifest.CheckpointHead = cpHead
+		if cur, ok := eo.manifest.Effects[effectID]; ok {
+			cur.CheckpointHead = cpHead
+			eo.manifest.Effects[effectID] = cur
+			out = cloneExternalEffectRecord(cur)
+		}
 	}
 	_ = eo.persistManifestLocked()
 	eo.mu.Unlock()
@@ -1602,6 +1864,25 @@ func (m *Manager) reconcilePendingEffectsInternal(ctx context.Context, swarmID s
 			continue
 		}
 		report.Checked++
+
+		if peer, hasPeer := m.GetExternalCustodianPeer(ns); hasPeer {
+			if deferUnregistered {
+				cp, _ := eo.mutateRecord(effectID, true, func(cur *ExternalEffectRecord) {
+					if cur.Phase == adapter.EffectPhaseDispatching {
+						cur.Phase = adapter.EffectPhaseUnknown
+						appendPhaseHistory(cur, adapter.EffectPhaseUnknown)
+					}
+					cur.Reconcile, cur.UpdatedAt = true, now
+				})
+				report.Deferred++
+				report.Records = append(report.Records, cp)
+			} else {
+				report.Quarantined++
+				report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, fmt.Sprintf("external custodian effect %s (%s) for peer %s requires remote custodian reconciliation", effectID, ns, peer.PeerID)))
+			}
+			unlock()
+			continue
+		}
 
 		dest, ok := m.lookupEffectDestination(ns)
 		if !ok {
@@ -2025,6 +2306,35 @@ func newComlinkDispatchDestination(m *Manager) adapter.EffectDestination {
 
 func normalizeEffectNamespace(ns string) string { return strings.ToLower(strings.TrimSpace(ns)) }
 
+// IsValidEffectNamespace reports whether ns names a recognized external effect namespace.
+func IsValidEffectNamespace(ns string) bool {
+	switch normalizeEffectNamespace(ns) {
+	case EffectNamespaceBlackboard,
+		EffectNamespaceAccordActuation,
+		EffectNamespaceComlinkDispatch,
+		EffectNamespaceWebhook,
+		EffectNamespaceCI,
+		EffectNamespaceRelease,
+		EffectNamespaceGitPush:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidLowerHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateEffectID(id string) error {
 	if len(id) < 1 || len(id) > 128 || strings.TrimSpace(id) != id || !utf8.ValidString(id) || strings.ContainsAny(id, "/\\\x00") {
 		return adapter.ErrItem
@@ -2074,14 +2384,22 @@ func DeriveExternalEffectID(namespace, agreementID, idempotencyKey, action, targ
 
 func computeExternalEffectReceiptHash(rec ExternalEffectRecord) string {
 	return sha256JSON(struct {
-		SwarmID         string `json:"swarm_id"`
-		EffectID        string `json:"effect_id"`
-		Namespace       string `json:"namespace"`
-		Digest          string `json:"digest"`
-		Phase           string `json:"phase"`
-		ConfirmEvidence string `json:"confirm_evidence"`
-		FenceGeneration uint64 `json:"fence_generation"`
-	}{rec.SwarmID, rec.EffectID, rec.Namespace, rec.Digest, rec.Phase, rec.ConfirmEvidence, rec.FenceGeneration})
+		SwarmID             string `json:"swarm_id"`
+		EffectID            string `json:"effect_id"`
+		Namespace           string `json:"namespace"`
+		Digest              string `json:"digest"`
+		Phase               string `json:"phase"`
+		ConfirmEvidence     string `json:"confirm_evidence"`
+		FenceGeneration     uint64 `json:"fence_generation"`
+		CustodianPeerID     string `json:"custodian_peer_id,omitempty"`
+		CustodianPolicyHash string `json:"custodian_policy_hash,omitempty"`
+		ExternalReceiptID   string `json:"external_receipt_id,omitempty"`
+		CustodianReceiptSig string `json:"custodian_receipt_sig,omitempty"`
+		ActionCardVerified  bool   `json:"action_card_verified,omitempty"`
+	}{
+		rec.SwarmID, rec.EffectID, rec.Namespace, rec.Digest, rec.Phase, rec.ConfirmEvidence, rec.FenceGeneration,
+		rec.CustodianPeerID, rec.CustodianPolicyHash, rec.ExternalReceiptID, rec.CustodianReceiptSig, rec.ActionCardVerified,
+	})
 }
 
 func syncManifestRecordFromAdapter(rec *ExternalEffectRecord, aRec adapter.EffectRecord, now time.Time) {
@@ -2096,7 +2414,12 @@ func syncManifestRecordFromAdapter(rec *ExternalEffectRecord, aRec adapter.Effec
 	}
 	rec.Phase = aRec.Phase
 	rec.Confirmed = aRec.Confirmed && aRec.Phase == adapter.EffectPhaseConfirmed
-	rec.ConfirmEvidence, rec.Reconcile = aRec.ConfirmEvidence, aRec.Reconcile
+	if rec.Confirmed {
+		rec.ConfirmEvidence = cmp.Or(rec.ConfirmEvidence, aRec.ConfirmEvidence)
+	} else {
+		rec.ConfirmEvidence = aRec.ConfirmEvidence
+	}
+	rec.Reconcile = aRec.Reconcile
 	appendPhaseHistory(rec, rec.Phase)
 	if !now.IsZero() {
 		rec.UpdatedAt = now
