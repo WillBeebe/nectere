@@ -15,10 +15,11 @@ import (
 	"github.com/WillBeebe/nectere/internal/execagents"
 )
 
-var expected11Roles = []string{
+var expected12Roles = []string{
 	"nectere-actuator",
 	"nectere-bft-authority",
 	"nectere-budget-treasurer",
+	"nectere-custody-gate",
 	"nectere-event-sentinel",
 	"nectere-gate-witness",
 	"nectere-liveness-detector",
@@ -29,16 +30,16 @@ var expected11Roles = []string{
 	"nectere-verify-worker",
 }
 
-func TestMulticall_Argv0DispatchAll11Roles(t *testing.T) {
+func TestMulticall_Argv0DispatchAll12Roles(t *testing.T) {
 	t.Parallel()
 
 	gotRoles := canonicalRoleNames()
-	if len(gotRoles) != 11 || !slices.Equal(gotRoles, expected11Roles) {
-		t.Fatalf("canonicalRoleNames() = %v (len=%d), want %v (len=11)", gotRoles, len(gotRoles), expected11Roles)
+	if len(gotRoles) != 12 || !slices.Equal(gotRoles, expected12Roles) {
+		t.Fatalf("canonicalRoleNames() = %v (len=%d), want %v (len=12)", gotRoles, len(gotRoles), expected12Roles)
 	}
 
 	initReq := `{"id":"init-1","type":"init"}`
-	for _, role := range expected11Roles {
+	for _, role := range expected12Roles {
 		t.Run(role, func(t *testing.T) {
 			t.Parallel()
 
@@ -109,6 +110,8 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 		{name: "verify_worker", argv: []string{"nectere-exec", "--role", "verify-worker", "--oneshot"}, id: "vw-1"},
 		{name: "threshold_custodian", argv: []string{"nectere-exec", "threshold-custodian", "--oneshot"}, id: "tc-1"},
 		{name: "bft_authority", argv: []string{"nectere-exec", "--role=bft-authority", "--oneshot"}, id: "bft-1"},
+		{name: "custody_gate", argv: []string{"nectere-exec", "--role", "custody-gate", "--oneshot"}, id: "cg-1"},
+		{name: "custody_gate_pos", argv: []string{"nectere-exec", "nectere-custody-gate", "--oneshot"}, id: "cg-2"},
 	} {
 		var out, errBuf bytes.Buffer
 		req := `{"id":"` + tc.id + `","type":"init"}`
@@ -128,8 +131,8 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 		t.Fatalf("--list-roles exit=%d stderr=%q", code, errBuf.String())
 	}
 	listed := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(listed) != 11 || !slices.Equal(listed, expected11Roles) {
-		t.Fatalf("--list-roles = %v (len=%d), want %v", listed, len(listed), expected11Roles)
+	if len(listed) != 12 || !slices.Equal(listed, expected12Roles) {
+		t.Fatalf("--list-roles = %v (len=%d), want %v", listed, len(listed), expected12Roles)
 	}
 
 	out.Reset()
@@ -140,7 +143,7 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 	if !strings.Contains(out.String(), "nectere-exec "+activeconv.BinaryVersion) {
 		t.Fatalf("unexpected --version output: %q", out.String())
 	}
-	for _, role := range expected11Roles {
+	for _, role := range expected12Roles {
 		if !strings.Contains(out.String(), role) {
 			t.Fatalf("--version output missing role %q: %q", role, out.String())
 		}
@@ -151,7 +154,7 @@ func TestMulticall_RoleFlagAndPositionalDispatch(t *testing.T) {
 	if code := run([]string{"nectere-exec", "--help"}, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("--help exit=%d stderr=%q", code, errBuf.String())
 	}
-	for _, role := range []string{"nectere-pacer", "nectere-verify-worker", "nectere-threshold-custodian", "nectere-bft-authority"} {
+	for _, role := range []string{"nectere-pacer", "nectere-verify-worker", "nectere-threshold-custodian", "nectere-bft-authority", "nectere-custody-gate"} {
 		if !strings.Contains(errBuf.String(), role) {
 			t.Fatalf("expected usage to list %q, got %q", role, errBuf.String())
 		}
@@ -214,6 +217,7 @@ func TestMulticall_ParityWithCmdEntrypointsAndAgents(t *testing.T) {
 	}
 	wantMulticallOnly := []string{
 		"nectere-bft-authority",
+		"nectere-custody-gate",
 		"nectere-threshold-custodian",
 		"nectere-verify-worker",
 	}
@@ -289,11 +293,11 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 		t.Fatalf("nectere-exec --list-roles: %v\n%s", err, listOut)
 	}
 	listed := strings.Split(strings.TrimSpace(string(listOut)), "\n")
-	if !slices.Equal(listed, expected11Roles) {
-		t.Fatalf("compiled --list-roles = %v, want %v", listed, expected11Roles)
+	if !slices.Equal(listed, expected12Roles) {
+		t.Fatalf("compiled --list-roles = %v, want %v", listed, expected12Roles)
 	}
 
-	for _, role := range expected11Roles {
+	for _, role := range expected12Roles {
 		linkPath := filepath.Join(tmpDir, role)
 		if err := os.Symlink("nectere-exec", linkPath); err != nil {
 			t.Fatalf("symlink %s: %v", role, err)
