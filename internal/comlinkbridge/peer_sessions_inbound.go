@@ -555,7 +555,7 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	case OpRepoSyncProbe:
 		f.handleRepoSyncProbe(ctx, peerNum, ev.Call, op)
 	case OpRepoSyncHeads:
-		f.handleRepoSyncHeads(op)
+		f.handleRepoSyncHeadsFromPeer(peerNum, op)
 	case OpArtifactChunk:
 		f.handleArtifactChunk(ctx, peerNum, ev.Call, op)
 	case OpArtifactAck:
@@ -616,6 +616,99 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		})
 	}
 	return true
+}
+
+type asyncInboundKind uint8
+
+const (
+	asyncInboundWorkReport asyncInboundKind = iota + 1
+	asyncInboundWitnessReview
+	asyncInboundRepoProbe
+
+	defaultAsyncInboundWorkConcurrency   = 16
+	defaultAsyncInboundReviewConcurrency = 16
+	defaultAsyncInboundProbeConcurrency  = 8
+	defaultAsyncInboundWorkTimeout       = 2 * time.Minute
+	defaultAsyncInboundReviewTimeout     = time.Minute
+)
+
+// EnableAsyncInbound moves blocking inbound work_report, witness_review, and
+// repo_sync_probe handling off per-call dispatch shard goroutines onto bounded,
+// non-dropping worker pools so control frames (heartbeats, repo_sync_heads,
+// artifact_ack) are never head-of-line blocked.
+func (f *PeerSessions) EnableAsyncInbound() {
+	if f == nil {
+		return
+	}
+	f.mu.lockInternal()
+	defer f.mu.unlockInternal()
+	if f.closed || f.asyncInboundCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	f.asyncInboundSem = make(chan struct{}, defaultAsyncInboundWorkConcurrency)
+	f.asyncReviewSem = make(chan struct{}, defaultAsyncInboundReviewConcurrency)
+	f.asyncProbeSem = make(chan struct{}, defaultAsyncInboundProbeConcurrency)
+	f.asyncInboundCtx = ctx
+	f.asyncInboundCancel = cancel
+}
+
+func (f *PeerSessions) cancelAsyncInbound() {
+	if f == nil {
+		return
+	}
+	f.mu.lockInternal()
+	cancel := f.asyncInboundCancel
+	f.asyncInboundCancel = nil
+	f.mu.unlockInternal()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (f *PeerSessions) runAsyncInbound(ctx context.Context, kind asyncInboundKind, timeout time.Duration, fn func(context.Context)) {
+	if f == nil || fn == nil {
+		return
+	}
+	f.mu.lockInternal()
+	var sem chan struct{}
+	switch kind {
+	case asyncInboundWorkReport:
+		sem = f.asyncInboundSem
+	case asyncInboundWitnessReview:
+		sem = f.asyncReviewSem
+	case asyncInboundRepoProbe:
+		sem = f.asyncProbeSem
+	}
+	if sem == nil {
+		f.mu.unlockInternal()
+		fn(ctx)
+		return
+	}
+	if f.closed || f.asyncInboundCancel == nil {
+		f.mu.unlockInternal()
+		return
+	}
+	bgCtx := f.asyncInboundCtx
+	f.redialWG.Add(1)
+	f.mu.unlockInternal()
+
+	go func() {
+		defer f.redialWG.Done()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-bgCtx.Done():
+			return
+		}
+		runCtx := bgCtx
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			runCtx, cancel = context.WithTimeout(bgCtx, timeout)
+			defer cancel()
+		}
+		fn(runCtx)
+	}()
 }
 
 func (f *PeerSessions) dispatchInboundControlAsync(parent context.Context, timeout time.Duration, fn func(context.Context)) {
@@ -1144,47 +1237,53 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 }
 
 func (f *PeerSessions) handleRepoSyncProbe(ctx context.Context, peerNum, callID string, op remoteOpMessage) {
-	f.mu.Lock()
-	probeWithURIsFn := f.hooks.OnRepoSyncProbeWithURIs
-	probeFn := f.hooks.OnRepoSyncProbe
-	client := f.client
-	f.mu.Unlock()
+	f.runAsyncInbound(ctx, asyncInboundRepoProbe, defaultRepoSyncProbeTimeout, func(runCtx context.Context) {
+		f.mu.Lock()
+		probeWithURIsFn := f.hooks.OnRepoSyncProbeWithURIs
+		probeFn := f.hooks.OnRepoSyncProbe
+		client := f.client
+		f.mu.Unlock()
 
-	var tips []string
-	var t []string
-	var err error
-	if probeWithURIsFn != nil {
-		t, err = probeWithURIsFn(ctx, peerNum, op.RepoFingerprint, op.WorkspaceURIs)
-	} else if probeFn != nil {
-		t, err = probeFn(ctx, peerNum, op.RepoFingerprint)
-	}
-	if err == nil {
-		for _, sha := range t {
-			if ValidateGitSHA(sha) == nil {
-				tips = append(tips, sha)
-				if len(tips) >= MaxRepoSyncTipsFromEnv() {
-					break
+		var tips []string
+		var t []string
+		var err error
+		if probeWithURIsFn != nil {
+			t, err = probeWithURIsFn(runCtx, peerNum, op.RepoFingerprint, op.WorkspaceURIs)
+		} else if probeFn != nil {
+			t, err = probeFn(runCtx, peerNum, op.RepoFingerprint)
+		}
+		if err == nil {
+			for _, sha := range t {
+				if ValidateGitSHA(sha) == nil {
+					tips = append(tips, sha)
+					if len(tips) >= MaxRepoSyncTipsFromEnv() {
+						break
+					}
 				}
 			}
 		}
-	}
-	if client == nil {
-		return
-	}
-	resp := remoteOpMessage{
-		NectereOp:       OpRepoSyncHeads,
-		ProtoVersion:    ComlinkProtoV2,
-		MsgID:           newMsgID(),
-		RepoFingerprint: op.RepoFingerprint,
-		RepoTips:        tips,
-		ProbeID:         op.ProbeID,
-	}
-	if raw, err := json.Marshal(resp); err == nil {
-		_ = client.SayFrame(ctx, callID, string(raw))
-	}
+		if client == nil {
+			return
+		}
+		resp := remoteOpMessage{
+			NectereOp:       OpRepoSyncHeads,
+			ProtoVersion:    ComlinkProtoV2,
+			MsgID:           newMsgID(),
+			RepoFingerprint: op.RepoFingerprint,
+			RepoTips:        tips,
+			ProbeID:         op.ProbeID,
+		}
+		if raw, err := json.Marshal(resp); err == nil {
+			_ = client.SayFrame(runCtx, callID, string(raw))
+		}
+	})
 }
 
 func (f *PeerSessions) handleRepoSyncHeads(op remoteOpMessage) {
+	f.handleRepoSyncHeadsFromPeer("", op)
+}
+
+func (f *PeerSessions) handleRepoSyncHeadsFromPeer(peerNum string, op remoteOpMessage) {
 	var valid []string
 	for _, sha := range op.RepoTips {
 		if ValidateGitSHA(sha) == nil {
@@ -1194,8 +1293,18 @@ func (f *PeerSessions) handleRepoSyncHeads(op remoteOpMessage) {
 			}
 		}
 	}
+	fp := strings.TrimSpace(op.RepoFingerprint)
 	f.mu.Lock()
 	ch := f.repoProbes[op.ProbeID]
+	if ch == nil && peerNum != "" && fp != "" && len(valid) > 0 && f.repoProbeCacheTTL > 0 {
+		if f.repoProbeCache == nil {
+			f.repoProbeCache = make(map[string]repoProbeCacheEntry)
+		}
+		f.repoProbeCache[peerNum+"\x00"+fp] = repoProbeCacheEntry{
+			tips:      append([]string(nil), valid...),
+			fetchedAt: time.Now(),
+		}
+	}
 	f.mu.Unlock()
 	if ch != nil {
 		select {
@@ -1518,97 +1627,99 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	meta := f.buildMetaLocked(peerNum, callID, op.MsgID)
 	f.mu.Unlock()
 
-	targetTask := op.TaskName
-	expectedGen := op.Generation
-	if csSpec != nil && onCodeSync != nil {
-		var preErr error
-		if strings.TrimSpace(content) == "" {
-			preErr = errors.New("content is required when reporting work with code_sync")
-		} else if op.Attestation != nil && strings.TrimSpace(op.Attestation.MetadataHash) != "" {
-			preErr = errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
-		} else if !isValidRemoteWorkOutcome(op.Outcome) {
-			preErr = fmt.Errorf("invalid work outcome %q", op.Outcome)
-		}
-		var canonicalTask string
-		var liveGen uint64
-		if preErr == nil {
-			canonicalTask, liveGen, preErr = f.authorizeWorkReportCodeSync(swarmID, memberName, op.TaskName, op.Generation, csSpec)
-		}
-		if preErr != nil {
-			if csSpec.TransferID != "" {
-				f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+	f.runAsyncInbound(ctx, asyncInboundWorkReport, defaultAsyncInboundWorkTimeout, func(runCtx context.Context) {
+		targetTask := op.TaskName
+		expectedGen := op.Generation
+		if csSpec != nil && onCodeSync != nil {
+			var preErr error
+			if strings.TrimSpace(content) == "" {
+				preErr = errors.New("content is required when reporting work with code_sync")
+			} else if op.Attestation != nil && strings.TrimSpace(op.Attestation.MetadataHash) != "" {
+				preErr = errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
+			} else if !isValidRemoteWorkOutcome(op.Outcome) {
+				preErr = fmt.Errorf("invalid work outcome %q", op.Outcome)
 			}
-			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
-			log.Printf("[comlinkbridge/federation] rejected unauthorized/stale work_report code_sync from %.16s (%s/%s wire_gen=%d): %v",
-				peerNum, memberName, op.TaskName, op.Generation, preErr)
-			return
-		}
-		targetTask = canonicalTask
-		expectedGen = liveGen
-		if err := onCodeSync(ctx, meta, swarmID, memberName, canonicalTask, int(liveGen), csSpec); err != nil {
-			if csSpec.TransferID != "" {
-				f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+			var canonicalTask string
+			var liveGen uint64
+			if preErr == nil {
+				canonicalTask, liveGen, preErr = f.authorizeWorkReportCodeSync(swarmID, memberName, op.TaskName, op.Generation, csSpec)
 			}
-			log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
-			return
+			if preErr != nil {
+				if csSpec.TransferID != "" {
+					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+				}
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
+				log.Printf("[comlinkbridge/federation] rejected unauthorized/stale work_report code_sync from %.16s (%s/%s wire_gen=%d): %v",
+					peerNum, memberName, op.TaskName, op.Generation, preErr)
+				return
+			}
+			targetTask = canonicalTask
+			expectedGen = liveGen
+			if err := onCodeSync(runCtx, meta, swarmID, memberName, canonicalTask, int(liveGen), csSpec); err != nil {
+				if csSpec.TransferID != "" {
+					f.dropCompletedTransferIfOwned(peerNum, csSpec.TransferID, memberName)
+				}
+				log.Printf("[comlinkbridge/federation] OnWorkReportCodeSync(%s/%s gen=%d): %v", memberName, canonicalTask, liveGen, err)
+				return
+			}
 		}
-	}
 
-	if capSnap != nil || op.AcceptsSelf != nil {
-		f.mu.Lock()
-		if c := f.circuits[peerNum]; c != nil {
-			if op.AcceptsSelf != nil {
-				c.peerAcceptsSelfKnown = true
-				c.peerAcceptsSelf = *op.AcceptsSelf
-			} else if capSnap != nil && capSnap.AcceptsSelf {
-				c.peerAcceptsSelfKnown = true
-				c.peerAcceptsSelf = true
+		if capSnap != nil || op.AcceptsSelf != nil {
+			f.mu.Lock()
+			if c := f.circuits[peerNum]; c != nil {
+				if op.AcceptsSelf != nil {
+					c.peerAcceptsSelfKnown = true
+					c.peerAcceptsSelf = *op.AcceptsSelf
+				} else if capSnap != nil && capSnap.AcceptsSelf {
+					c.peerAcceptsSelfKnown = true
+					c.peerAcceptsSelf = true
+				}
+				if capSnap != nil {
+					prevCap := cloneHostCapacity(c.capacity)
+					incoming := cloneHostCapacity(*capSnap)
+					if c.hasCapacitySample {
+						applyCapacityEMA(&incoming, prevCap)
+					}
+					if incoming.RTTMs == 0 {
+						incoming.RTTMs = prevCap.RTTMs
+					}
+					if c.peerAcceptsSelfKnown {
+						incoming.AcceptsSelf = c.peerAcceptsSelf
+					}
+					incoming.UpdatedAt = time.Now().UTC()
+					c.capacity = incoming
+					c.hasCapacitySample = true
+					cp := cloneHostCapacity(c.capacity)
+					capSnap = &cp
+				} else if c.peerAcceptsSelfKnown {
+					c.capacity.AcceptsSelf = c.peerAcceptsSelf
+				}
 			}
-			if capSnap != nil {
-				prevCap := cloneHostCapacity(c.capacity)
-				incoming := cloneHostCapacity(*capSnap)
-				if c.hasCapacitySample {
-					applyCapacityEMA(&incoming, prevCap)
-				}
-				if incoming.RTTMs == 0 {
-					incoming.RTTMs = prevCap.RTTMs
-				}
-				if c.peerAcceptsSelfKnown {
-					incoming.AcceptsSelf = c.peerAcceptsSelf
-				}
-				incoming.UpdatedAt = time.Now().UTC()
-				c.capacity = incoming
-				c.hasCapacitySample = true
-				cp := cloneHostCapacity(c.capacity)
-				capSnap = &cp
-			} else if c.peerAcceptsSelfKnown {
-				c.capacity.AcceptsSelf = c.peerAcceptsSelf
+			f.mu.Unlock()
+		}
+		if onCap != nil && capSnap != nil {
+			onCap(runCtx, peerNum, *capSnap)
+		}
+		if onTokenUsage != nil && len(tokenUsage) > 0 {
+			onTokenUsage(runCtx, meta, swarmID, memberName, tokenUsage)
+		}
+		submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
+		if submitted {
+			f.mu.lockInternal()
+			clearedRecs := f.operations.completeDispatches(swarmID, memberName, expectedGen, op.TaskName, targetTask)
+			var snap persistedFederationState
+			var seq uint64
+			if len(clearedRecs) > 0 {
+				snap, seq = f.buildPersistSnapshotLocked()
+			}
+			f.mu.unlockInternal()
+			if len(clearedRecs) == 1 {
+				f.persistDispatchPointOrSnapshot(clearedRecs[0], true, snap, seq)
+			} else if len(clearedRecs) > 1 {
+				f.persistSnapshot(snap, seq)
 			}
 		}
-		f.mu.Unlock()
-	}
-	if onCap != nil && capSnap != nil {
-		onCap(ctx, peerNum, *capSnap)
-	}
-	if onTokenUsage != nil && len(tokenUsage) > 0 {
-		onTokenUsage(ctx, meta, swarmID, memberName, tokenUsage)
-	}
-	submitted := f.operations.submitWorkReport(swarmID, memberName, targetTask, content, op, expectedGen)
-	if submitted {
-		f.mu.lockInternal()
-		clearedRecs := f.operations.completeDispatches(swarmID, memberName, expectedGen, op.TaskName, targetTask)
-		var snap persistedFederationState
-		var seq uint64
-		if len(clearedRecs) > 0 {
-			snap, seq = f.buildPersistSnapshotLocked()
-		}
-		f.mu.unlockInternal()
-		if len(clearedRecs) == 1 {
-			f.persistDispatchPointOrSnapshot(clearedRecs[0], true, snap, seq)
-		} else if len(clearedRecs) > 1 {
-			f.persistSnapshot(snap, seq)
-		}
-	}
+	})
 }
 
 func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
@@ -1623,16 +1734,18 @@ func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ strin
 	if f.isDuplicateMsg(peerNum, op.MsgID) {
 		return
 	}
-	if op.ArtifactPacketRef != nil && strings.TrimSpace(op.Assessment) == "" {
-		verified, err := f.fetchVerifiedInboundArtifact(ctx, peerNum, *op.ArtifactPacketRef, op.ArtifactSHA256)
-		if err != nil {
-			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
-			log.Printf("[comlinkbridge/federation] rejected witness_review packet_mesh artifact from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, err)
-			return
+	f.runAsyncInbound(ctx, asyncInboundWitnessReview, defaultAsyncInboundReviewTimeout, func(runCtx context.Context) {
+		if op.ArtifactPacketRef != nil && strings.TrimSpace(op.Assessment) == "" {
+			verified, err := f.fetchVerifiedInboundArtifact(runCtx, peerNum, *op.ArtifactPacketRef, op.ArtifactSHA256)
+			if err != nil {
+				telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+				log.Printf("[comlinkbridge/federation] rejected witness_review packet_mesh artifact from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, err)
+				return
+			}
+			op.Assessment = string(verified.Payload)
 		}
-		op.Assessment = string(verified.Payload)
-	}
-	f.operations.submitWitnessReview(swarmID, memberName, op)
+		f.operations.submitWitnessReview(swarmID, memberName, op)
+	})
 }
 
 func (f *PeerSessions) fetchVerifiedInboundArtifact(ctx context.Context, peerNum string, ref RemoteArtifactPacketRef, expectedSHA string) (VerifiedRemoteArtifactPacket, error) {

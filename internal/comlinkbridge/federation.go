@@ -1577,8 +1577,9 @@ func closeBulkAnswerChLocked(c *hostCircuit) {
 }
 
 const (
-	defaultRepoProbeCacheTTL    = 10 * time.Second
-	defaultRepoSyncProbeTimeout = 15 * time.Second
+	defaultRepoProbeCacheTTL         = 10 * time.Second
+	defaultRepoProbeStaleFallbackTTL = 10 * time.Minute
+	defaultRepoSyncProbeTimeout      = 15 * time.Second
 )
 
 type repoProbeCacheEntry struct {
