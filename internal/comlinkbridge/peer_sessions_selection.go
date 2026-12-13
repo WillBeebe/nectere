@@ -229,6 +229,35 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	localCapFn := snap.localCapFn
 	hostLabel := snap.hostLabel
 	dualLane := snap.dualLane
+	if profile.SpreadBatch {
+		// Compute local capacity before taking f.mu to avoid invoking external callbacks
+		// under the lock, then serialize candidate read, scoring, and slot reservation so
+		// concurrent batch/pool spawns do not all read the same snapshot and pick one peer.
+		localCand := HostCandidate{
+			PeerID:   "local",
+			IsLocal:  true,
+			Capacity: buildLocalCapacitySnapshot(localCapFn, hostLabel, dualLane),
+			Online:   true,
+		}
+		f.mu.lockInternal()
+		defer f.mu.unlockInternal()
+		if f.closed {
+			return ScoreHostResult{FailClosedError: "federation bridge closed"}
+		}
+		curGen := f.mu.gen.Load()
+		curSnap := f.peerDirSnap.Load()
+		if curSnap == nil || curSnap.muGen != curGen {
+			curSnap = f.buildPeerDirSnapshotLocked(curGen)
+			f.peerDirSnap.Store(curSnap)
+		}
+		peers := collectRemoteCandidatesFromSnapshot(curSnap, nil, now)
+		res := ScoreHost(localCand, peers, profile)
+		if res.Winner != nil && !res.Winner.IsLocal && res.Winner.PeerID != "" {
+			f.reserveVirtualSlotLocked(res.Winner.PeerID, strings.TrimSpace(profile.ReserveSlotKey), now)
+			f.publishPeerDirSnapshotLocked()
+		}
+		return res
+	}
 	peers := collectRemoteCandidatesFromSnapshot(snap, nil, now)
 
 	key := stickyAffinityKey{

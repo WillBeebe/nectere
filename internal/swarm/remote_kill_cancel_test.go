@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 )
 
 // remoteCancelRecordingFed records the order of task_cancel and CloseRemoteMember calls
@@ -129,4 +130,112 @@ func TestKillComlinkMember_CancelsRemoteRunsBeforeClose(t *testing.T) {
 	}
 	assertCancelThenClose("FinishSwarmWithForce", "fin-1")
 	assertCancelThenClose("FinishSwarmWithForce", "fin-2")
+}
+
+// TestResolveReportedTask_CancelsPendingRemoteWitnesses guards K2: resolving a reported
+// task (e.g., cancelling it while remote witness reviews are in flight) must send a
+// scoped task_cancel to unreviewed Comlink witnesses and skip witnesses already done.
+func TestResolveReportedTask_CancelsPendingRemoteWitnesses(t *testing.T) {
+	t.Setenv(EnvMeshPlacementPolicy, "")
+	h := newFastHarness(t)
+	fed := &remoteCancelRecordingFed{}
+	fed.selectFn = func(RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+		return RemoteHostProfileSelection{Local: false, Peer: "peer-w"}, nil
+	}
+	h.mgr.SetFederationDispatcher(fed)
+
+	const coord = "conv-coord-k2"
+	sw, err := h.mgr.InitSwarm(h.ctx, InitSwarmRequest{
+		Title:             "Resolve Reported Witness Cancel",
+		GoalPurpose:       "Cancelling a reported task cancels unreviewed remote witnesses",
+		CoordinatorConvID: coord,
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	spawnRole := func(name, role string) *MemberRecord {
+		t.Helper()
+		m, err := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+			SwarmID:      sw.SwarmID,
+			CallerConvID: coord,
+			Name:         name,
+			Role:         role,
+			Model:        "pro",
+			Transport:    TransportComlink,
+			ComlinkPeer:  "auto",
+			StartParked:  role == RoleVerifier,
+			Brief:        "member " + name,
+		})
+		if err != nil {
+			t.Fatalf("SpawnMember(%s): %v", name, err)
+		}
+		return m
+	}
+	w := spawnRole("w-1", RoleWorker)
+	spawnRole("ver-done", RoleVerifier)
+	spawnRole("ver-pending", RoleVerifier)
+
+	if _, err := h.mgr.CreateTask(CreateTaskRequest{
+		SwarmID:      sw.SwarmID,
+		CallerConvID: coord,
+		Name:         "t-k2",
+		Purpose:      "test witness cancel",
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := h.mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID:      sw.SwarmID,
+		CallerConvID: coord,
+		TaskName:     "t-k2",
+		Assignee:     "w-1",
+		Witnesses:    []string{"ver-done", "ver-pending"},
+	}); err != nil {
+		t.Fatalf("ClaimTask: %v", err)
+	}
+	if _, err := h.mgr.ReportWork(ReportWorkRequest{
+		SwarmID:      sw.SwarmID,
+		CallerConvID: w.ConversationID,
+		TaskName:     "t-k2",
+		Content:      "completed artifact content",
+	}); err != nil {
+		t.Fatalf("ReportWork: %v", err)
+	}
+	if _, err := h.mgr.SubmitRemoteWitnessReview(sw.SwarmID, "ver-done", "t-k2", false, "looks good", nil); err != nil {
+		t.Fatalf("SubmitRemoteWitnessReview: %v", err)
+	}
+	if _, err := h.mgr.ResolveTask(ResolveTaskRequest{
+		SwarmID:      sw.SwarmID,
+		CallerConvID: coord,
+		TaskName:     "t-k2",
+		Outcome:      "cancel",
+		Reason:       "superseded during review",
+	}); err != nil {
+		t.Fatalf("ResolveTask(cancel): %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var gotPending *RemoteTaskCancelRequest
+	for time.Now().Before(deadline) {
+		_, cancels := fed.snapshot()
+		for i := range cancels {
+			if cancels[i].MemberName == "ver-pending" {
+				cp := cancels[i]
+				gotPending = &cp
+			}
+			if cancels[i].MemberName == "ver-done" {
+				t.Fatalf("unexpected task_cancel for already-reviewed witness ver-done: %+v", cancels[i])
+			}
+		}
+		if gotPending != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotPending == nil {
+		_, cancels := fed.snapshot()
+		t.Fatalf("expected task_cancel for ver-pending, got %+v", cancels)
+	}
+	if gotPending.SwarmID != sw.SwarmID || gotPending.Peer != "peer-w" || gotPending.TaskName != "t-k2" || gotPending.Generation != 1 {
+		t.Fatalf("unexpected ver-pending cancel: %+v", *gotPending)
+	}
 }

@@ -1677,7 +1677,13 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topWitnesses := strSliceArg(args, "witnesses")
 	hasScopedOpts := len(topScopedPaths) > 0 || topIncludeDirty || topAllowDisjoint
 	if batchReq.N > 1 || len(batchReq.Tasks) > 1 || (len(batchReq.Tasks) == 1 && len(topWitnesses) == 0 && !hasScopedOpts) {
-		resolvedBatchTransport, resolvedBatchPeer, hkErr := e.resolveWorkerHostKind(ctx, nonEmpty(batchReq.Transport, topTransport), nonEmpty(batchReq.ComlinkPeer, topComlinkPeer), topRequiredHostKind, topPreferredHostKind)
+		resolvedBatchTransport, resolvedBatchPeer, hkErr := e.resolveWorkerHostKind(
+			ctx,
+			nonEmpty(batchReq.Transport, topTransport),
+			nonEmpty(batchReq.ComlinkPeer, topComlinkPeer),
+			nonEmpty(normalizeHostKindArg(batchReq.HostKind), topRequiredHostKind),
+			nonEmpty(normalizeHostKindArg(batchReq.PreferredHostKind), topPreferredHostKind),
+		)
 		if hkErr != nil {
 			return nil, "", hkErr
 		}
@@ -1927,6 +1933,12 @@ func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlink
 			for _, p := range snap.Peers {
 				if p.Eligible && peerIsOnlineForHostKind(p) && peerHasHostKind(p, reqHK) {
 					if chosen := nonEmpty(strings.TrimSpace(p.PeerNumber), strings.TrimSpace(p.PeerShortID)); chosen != "" {
+						// Defer concrete peer choice to per-member profile scoring when available so
+						// batch/pool spawns spread across all matching peers and reserve slots instead
+						// of hard-pinning every member to snap.Peers[0].
+						if e.Swarms.HasProfileHostSelector() {
+							return nonEmpty(transport, swarm.TransportComlink), "auto", nil
+						}
 						return transport, chosen, nil
 					}
 				}
@@ -1947,6 +1959,9 @@ func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlink
 		return transport, comlinkPeer, nil
 	}
 	if e == nil || e.Swarms == nil {
+		return transport, comlinkPeer, nil
+	}
+	if e.Swarms.HasProfileHostSelector() {
 		return transport, comlinkPeer, nil
 	}
 	snap, err := e.Swarms.ListFederationPeers(ctx, swarm.FederationPeerQuery{

@@ -833,17 +833,39 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 		ls.mu.Unlock()
 		return nil, errors.New("only @coordinator may resolve or close tasks")
 	}
-	var cancelRemote *RemoteTaskCancelRequest
-	if existing := ls.aggregate.Task(strings.TrimSpace(req.TaskName)); existing != nil && existing.Status == TaskStatusActive && existing.Assignee != "" {
-		if am := ls.aggregate.Member(existing.Assignee); am != nil && am.Transport == TransportComlink && am.ComlinkPeer != "" {
-			cancelRemote = &RemoteTaskCancelRequest{
-				SwarmID:    ls.aggregate.SwarmID(),
-				Peer:       am.ComlinkPeer,
-				MemberName: am.Name,
-				TaskName:   existing.Name,
-				Generation: existing.Generation,
-				ConvID:     am.ConversationID,
-				Reason:     "coordinator_resolve_" + strings.ToLower(strings.TrimSpace(req.Outcome)),
+	var cancelRemotes []RemoteTaskCancelRequest
+	var priorStatus string
+	if existing := ls.aggregate.Task(strings.TrimSpace(req.TaskName)); existing != nil {
+		priorStatus = existing.Status
+		reason := "coordinator_resolve_" + strings.ToLower(strings.TrimSpace(req.Outcome))
+		if existing.Status == TaskStatusActive && existing.Assignee != "" {
+			if am := ls.aggregate.Member(existing.Assignee); am != nil && am.Transport == TransportComlink && am.ComlinkPeer != "" {
+				cancelRemotes = append(cancelRemotes, RemoteTaskCancelRequest{
+					SwarmID:    ls.aggregate.SwarmID(),
+					Peer:       am.ComlinkPeer,
+					MemberName: am.Name,
+					TaskName:   existing.Name,
+					Generation: existing.Generation,
+					ConvID:     am.ConversationID,
+					Reason:     reason,
+				})
+			}
+		} else if existing.Status == TaskStatusReported {
+			for _, wName := range existing.RequiredWitnesses {
+				if slices.ContainsFunc(existing.Reviews, func(r ReviewRecord) bool { return r.Witness == wName }) {
+					continue
+				}
+				if wm := ls.aggregate.Member(wName); wm != nil && wm.Transport == TransportComlink && wm.ComlinkPeer != "" {
+					cancelRemotes = append(cancelRemotes, RemoteTaskCancelRequest{
+						SwarmID:    ls.aggregate.SwarmID(),
+						Peer:       wm.ComlinkPeer,
+						MemberName: wm.Name,
+						TaskName:   existing.Name,
+						Generation: existing.Generation,
+						ConvID:     wm.ConversationID,
+						Reason:     reason,
+					})
+				}
 			}
 		}
 	}
@@ -855,12 +877,14 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cancelRemote != nil && cp != nil && cp.Status != TaskStatusActive {
-		go func(cr RemoteTaskCancelRequest) {
-			cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cCancel()
-			_ = m.cancelRemoteTask(cCtx, cr)
-		}(*cancelRemote)
+	if len(cancelRemotes) > 0 && cp != nil && cp.Status != priorStatus {
+		for _, cr := range cancelRemotes {
+			go func(cr RemoteTaskCancelRequest) {
+				cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cCancel()
+				_ = m.cancelRemoteTask(cCtx, cr)
+			}(cr)
+		}
 	}
 	if shouldPostDispatch {
 		m.runPostSettlementAutoDispatch(ls)

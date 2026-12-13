@@ -293,6 +293,22 @@ func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
 	}
 }
 
+// HasProfileHostSelector reports whether the attached federation dispatcher
+// supports profile-based host selection (SpreadBatch and virtual slot
+// reservations), allowing callers to keep comlink_peer="auto" instead of
+// pinning every member of a batch to one peer ahead of enrollment.
+func (m *Manager) HasProfileHostSelector() bool {
+	disp := m.getFederationDispatcher()
+	if disp == nil {
+		return false
+	}
+	if _, ok := disp.(RemoteHostProfileSelector); ok {
+		return true
+	}
+	_, ok := disp.(RemoteHostTaskProfileSelector)
+	return ok
+}
+
 // SetWorkspaceMeshDispatcher attaches an optional Comlink v2 Peer Workspace Bus mesh dispatcher.
 func (m *Manager) SetWorkspaceMeshDispatcher(d WorkspaceMeshDispatcher) {
 	if m == nil {

@@ -2404,8 +2404,12 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		if usedSlots > 0 {
 			usedPen := int64(usedSlots) * 18
-			if usedPen > 600 {
-				usedPen = 600
+			maxPen := int64(600)
+			if scaled := int64(capInfo.MaxLocalWorkers) * 18; scaled > maxPen {
+				maxPen = scaled
+			}
+			if usedPen > maxPen {
+				usedPen = maxPen
 			}
 			score -= usedPen
 		}
