@@ -422,6 +422,7 @@ func TestModelTaper_StructLayoutsAndZeroAllocWhenDisabled(t *testing.T) {
 
 	f := h.initSwarm("conv-coord-off", "Disabled Taper", "Verify no-op when disabled", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
 		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
 	})
 	w1 := spawnTaperable(f, "w1", "pro-next")
