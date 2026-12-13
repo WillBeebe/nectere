@@ -3032,6 +3032,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 		if mt.transport == TransportComlink {
 			if disp := m.getFederationDispatcher(); disp != nil {
 				cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				m.cancelRemoteMemberRuns(cCtx, sid, mt.memCopy, "swarm_teardown")
 				_ = disp.CloseRemoteMember(cCtx, sid, mt.memCopy)
 				cancel()
 			}

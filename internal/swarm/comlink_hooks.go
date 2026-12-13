@@ -582,6 +582,30 @@ func (m *Manager) cancelRemoteTask(ctx context.Context, req RemoteTaskCancelRequ
 	return canceler.CancelRemoteTask(ctx, req)
 }
 
+// cancelRemoteMemberRuns tells a Comlink member's host to stop every in-flight task and
+// review run for that member. Call it before CloseRemoteMember: closing only detaches
+// the local stream, so without an explicit task_cancel the peer keeps running the
+// member's LLM turns to completion and its late work_report / witness_review frames
+// are then rejected as unauthorized. An empty TaskName with Generation 0 matches all
+// of the member's runs on the receiving side. Best effort: an offline peer or a
+// dispatcher without cancel support is a no-op.
+func (m *Manager) cancelRemoteMemberRuns(ctx context.Context, swarmID string, mem *MemberRecord, reason string) {
+	if m == nil || mem == nil || mem.Transport != TransportComlink {
+		return
+	}
+	swarmID = strings.TrimSpace(swarmID)
+	name := strings.TrimSpace(mem.Name)
+	if swarmID == "" || name == "" {
+		return
+	}
+	_ = m.cancelRemoteTask(ctx, RemoteTaskCancelRequest{
+		SwarmID:    swarmID,
+		Peer:       strings.TrimSpace(mem.ComlinkPeer),
+		MemberName: name,
+		Reason:     reason,
+	})
+}
+
 func normalizeComlinkV1Error(err error) error {
 	if err == nil {
 		return nil

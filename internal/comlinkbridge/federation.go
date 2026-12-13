@@ -232,6 +232,15 @@ type SwarmFederationAPI interface {
 	SubmitRemoteWitnessReview(swarmID, memberName, taskName string, dissent bool, assessment string, att *nex.ExecutionAttestation) (*swarm.TaskRecord, error)
 }
 
+// remoteReviewOverflowArchiver is an optional capability interface satisfied by
+// *swarm.Manager. It stores the complete text of a remote witness assessment that
+// exceeds Nexum's 4096-byte review cap in the swarm's content-addressed ArtifactStore
+// and returns its SHA-256 hex digest, so the truncated inline review can reference a
+// durable copy (readable with nex_artifact_read digests=[...]).
+type remoteReviewOverflowArchiver interface {
+	ArchiveRemoteReviewOverflow(swarmID, fullAssessment string) (digest string, err error)
+}
+
 // swarmSnapshotGetter is an optional capability interface satisfied by *swarm.Manager
 // (and omitted safely by minimal mock SwarmFederationAPI implementations in tests)
 // to fetch parent swarm workspace URIs and default permission policy during dispatch.
