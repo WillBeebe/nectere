@@ -443,7 +443,7 @@ func TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards(t *testing.T) 
 	tr.handler = func(_ string, req decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
 		return makeStartRouterResp("fast_standard", 0.94, 1, 1.0)
 	}
-	h, tls, _ := newTaperTestHarness(t, tr)
+	h, tls, runner := newTaperTestHarness(t, tr)
 	f := h.initSwarm("conv-coord-start", "Start Router Test", "Test task_start_router", func(r *InitSwarmRequest) {
 		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
 			p.StartRoutingEnabled = true
@@ -504,7 +504,12 @@ func TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards(t *testing.T) 
 	st = f.state()
 	wantEq(t, st.Members["w-next"].ModelEnum, synthCodeFlashNext, "pro-next should start-taper within next-tier to flash-next")
 
-	// C. Verifier exclusion, ExplicitModelPin (AllowSpillover=false), TransportExec, TransportComlink, gen>=2 rework.
+	// C. Coordinator/verifier exclusion, ExplicitModelPin (AllowSpillover=false), TransportExec,
+	//    TransportComlink start-routing (auto + pinned/spillover only, mid-task still excluded), gen>=2 rework.
+	prepCoord, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_next", RoleCoordinator)
+	noErr(t, err, "coordinator EvaluateTaskStart")
+	wantTrue(t, prepCoord == nil, "coordinator must be excluded from EvaluateTaskStart")
+
 	vStart := f.state().Members["v-up"].ModelEnum
 	prepV, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_next", "v-up")
 	noErr(t, err, "verifier EvaluateTaskStart")
@@ -515,6 +520,9 @@ func TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards(t *testing.T) 
 		r.ExplicitModelPin = true
 	})
 	f.task("t_pinned", "Pinned model task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"pkg/c.go"} })
+	prepPin, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_pinned", "w-pinned")
+	noErr(t, err, "pinned worker EvaluateTaskStart")
+	wantTrue(t, prepPin == nil, "hard-pinned local worker must be excluded from EvaluateTaskStart")
 	f.claim("t_pinned", "w-pinned")
 	wantEq(t, f.state().Members["w-pinned"].ModelEnum, wPinned.ModelEnum, "ExplicitModelPin without AllowSpillover must not taper at start")
 
@@ -530,19 +538,96 @@ func TestModelTaper_TaskStartRouter_CategoriesArmsAndSacredGuards(t *testing.T) 
 	noErr(t, err, "exec EvaluateTaskStart")
 	wantTrue(t, prepExec == nil, "TransportExec must be excluded")
 	wantEq(t, f.state().Members["w-exec"].ModelEnum, wExec.ModelEnum, "exec model untouched")
+	f.complete("t_pinned", "w-pinned", "v-up", "pinned done")
 
-	wCom := spawnTaperable(f, "w-comlink", "pro-next")
+	// Eligible Comlink worker: pinned + allow_spillover=true.
+	wCom := spawnTaperable(f, "w-comlink", "pro-next", func(r *SpawnMemberRequest) {
+		r.ExplicitModelPin = true
+	})
 	lsCom := f.live()
 	lsCom.mu.Lock()
 	mutateMemberForTest(lsCom, wCom.Name, func(m *MemberRecord) {
 		m.Transport = TransportComlink
 		m.ConversationID = "comlink:peer-remote:rem-1"
+		m.ExplicitModelPin = true
+		m.AllowSpillover = true
 	})
 	lsCom.mu.Unlock()
-	prepCom, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_pinned", "w-comlink")
-	noErr(t, err, "comlink EvaluateTaskStart")
-	wantTrue(t, prepCom == nil, "TransportComlink must be excluded")
-	wantEq(t, f.state().Members["w-comlink"].ModelEnum, wCom.ModelEnum, "comlink model untouched")
+	f.convs[wCom.Name] = "comlink:peer-remote:rem-1"
+	h.mgr.RecordRemoteTokenUsage(f.id, f.conv(wCom.Name), 10000)
+	f.task("t_comlink", "Comlink spillover task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"pkg/c_com.go"} })
+	prepCom, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_comlink", "w-comlink")
+	noErr(t, err, "comlink spillover EvaluateTaskStart")
+	wantTrue(t, prepCom != nil && prepCom.ShouldSwitch, "eligible Comlink spillover worker must be start-routed")
+	wantEq(t, prepCom.Target.Enum, synthCodeFlashNext, "eligible Comlink spillover worker should target flash-next")
+	f.claim("t_comlink", "w-comlink")
+	wantEq(t, f.state().Members["w-comlink"].ModelEnum, synthCodeFlashNext, "eligible Comlink spillover worker model updated on claim")
+	swCom, actCom, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_comlink", "w-comlink")
+	noErr(t, err, "comlink mid-task taper guard")
+	wantTrue(t, !swCom && actCom == "", "TransportComlink must remain excluded from mid-task taper")
+	h.mgr.RecordRemoteTokenUsage(f.id, f.conv(wCom.Name), 52000)
+	f.complete("t_comlink", "w-comlink", "v-up", "comlink done")
+
+	// Eligible Comlink worker: auto (neither explicit pin nor spillover flag set).
+	wComAuto := spawnParked(f, "w-comlink-auto", RoleWorker, "pro-next")
+	lsCom.mu.Lock()
+	mutateMemberForTest(lsCom, wComAuto.Name, func(m *MemberRecord) {
+		m.Transport = TransportComlink
+		m.ConversationID = "comlink:peer-remote:rem-auto"
+		m.ExplicitModelPin = false
+		m.AllowSpillover = false
+	})
+	lsCom.mu.Unlock()
+	f.convs[wComAuto.Name] = "comlink:peer-remote:rem-auto"
+	f.task("t_comlink_auto", "Comlink auto task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"pkg/c_com_auto.go"} })
+	prepComAuto, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_comlink_auto", "w-comlink-auto")
+	noErr(t, err, "comlink auto EvaluateTaskStart")
+	wantTrue(t, prepComAuto != nil && prepComAuto.ShouldSwitch, "eligible Comlink auto worker must be start-routed")
+	wantEq(t, prepComAuto.Target.Enum, synthCodeFlashNext, "eligible Comlink auto worker should target flash-next")
+	f.claim("t_comlink_auto", "w-comlink-auto")
+	wantEq(t, f.state().Members["w-comlink-auto"].ModelEnum, synthCodeFlashNext, "eligible Comlink auto worker model updated on claim")
+
+	// Hard-pinned Comlink worker (ExplicitModelPin=true, AllowSpillover=false) stays excluded.
+	wComPin := spawnParked(f, "w-comlink-pinned", RoleWorker, "pro-next", func(r *SpawnMemberRequest) {
+		r.ExplicitModelPin = true
+	})
+	lsCom.mu.Lock()
+	mutateMemberForTest(lsCom, wComPin.Name, func(m *MemberRecord) {
+		m.Transport = TransportComlink
+		m.ConversationID = "comlink:peer-remote:rem-pin"
+		m.ExplicitModelPin = true
+		m.AllowSpillover = false
+	})
+	lsCom.mu.Unlock()
+	f.convs[wComPin.Name] = "comlink:peer-remote:rem-pin"
+	f.task("t_comlink_pinned", "Comlink pinned task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"pkg/c_com_pin.go"} })
+	prepComPin, err := h.mgr.dynamicModel.EvaluateTaskStart(h.ctx, f.id, "t_comlink_pinned", "w-comlink-pinned")
+	noErr(t, err, "comlink pinned EvaluateTaskStart")
+	wantTrue(t, prepComPin == nil, "hard-pinned Comlink worker must be excluded from EvaluateTaskStart")
+	f.claim("t_comlink_pinned", "w-comlink-pinned")
+	wantEq(t, f.state().Members["w-comlink-pinned"].ModelEnum, wComPin.ModelEnum, "hard-pinned Comlink worker model untouched")
+	f.complete("t_comlink_pinned", "w-comlink-pinned", "v-up", "comlink pinned done")
+
+	noErr(t, h.mgr.dynamicModel.flush(h.ctx), "flush start-router taper trials")
+	noErr(t, runner.Flush(h.ctx), "flush start-router shadow outcomes")
+	startTrials, stErr := runner.Store().ListTaperTrials(h.ctx, decisions.TaperExperimentFilter{SwarmID: f.id})
+	noErr(t, stErr, "ListTaperTrials start-router")
+	var comTrial *decisions.TaperTrial
+	for i := range startTrials {
+		switch startTrials[i].TaskName {
+		case "t_comlink":
+			comTrial = &startTrials[i]
+		case "t_pinned", "t_comlink_pinned":
+			t.Fatalf("hard-pinned task %q must not record a taper trial", startTrials[i].TaskName)
+		}
+	}
+	wantTrue(t, comTrial != nil, "eligible Comlink task must record a taper trial")
+	if comTrial != nil {
+		wantEq(t, comTrial.TotalTokens, int64(42000), "Comlink trial TotalTokens must record delta from baseline")
+		wantEq(t, comTrial.InputTokens, int64(42000), "Comlink trial InputTokens carries aggregate remote total")
+		wantEq(t, comTrial.OutputTokens, int64(0), "Comlink trial OutputTokens remains 0 when remote only reports total")
+		wantContains(t, comTrial.Notes, "remote_total_tokens_only", "Comlink trial must note aggregate-only remote tokens")
+	}
 
 	// gen>=2 rework: create task, claim, report, reject w/ AutoReclaim -> new task generation 2 must NEVER step down!
 	wRework := spawnTaperable(f, "w-rework", "pro-next")

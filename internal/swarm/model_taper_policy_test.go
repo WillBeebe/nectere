@@ -163,6 +163,12 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	envPol := DynamicModelPolicyFromEnv()
 	wantEq(t, envPol.Mode, TaperModeActive, "env Mode")
 	wantEq(t, envPol.SafeStepGate, false, "env SafeStepGate")
+
+	t.Setenv(EnvTaperMode, " ab ")
+	abPol := DynamicModelPolicyFromEnv()
+	wantEq(t, abPol.Mode, TaperModeAB, "env Mode ab must be preserved")
+	wantEq(t, NormalizeTaperMode("AB"), TaperModeAB, "NormalizeTaperMode accepts ab")
+	t.Setenv(EnvTaperMode, "active")
 	wantEq(t, envPol.StartRoutingEnabled, false, "env StartRoutingEnabled")
 	wantEq(t, envPol.GraphPropagationEnabled, false, "env GraphPropagationEnabled")
 	wantEq(t, envPol.AllowLiteTail, true, "env AllowLiteTail")
