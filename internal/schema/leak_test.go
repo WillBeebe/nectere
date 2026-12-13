@@ -99,11 +99,6 @@ const (
 	allowedWireLine   = `productServicePrefix = "/jetski.product.v1.ConversationService/"`
 	allowedHostIDFile = "internal/activeconv/meta.go"
 	allowedHostIDLine = `AntigravityHostID = "jetski"`
-
-	// Temporary single-use pin for the existing internal RPC default in
-	// internal/decisions until it is moved into the private overlay profile.
-	allowedBladeTargetFile = "internal/decisions/types.go"
-	allowedBladeTargetLine = `DefaultStubbyTarget = "blade:beyond-api-gateway-prod-common-global"`
 )
 
 // Build outputs and generated checksums that are never published as source.
@@ -135,8 +130,11 @@ var (
 	internalBrandRe   = regexp.MustCompile(`jet[\s_-]?ski`)
 	internalBladeRe   = regexp.MustCompile(`(?:^|[^a-z])(blade\s*:\s*[a-z]|blade\s+sso)`)
 
-	internalInfraSubstrings = []string{"gcert", "prodcert", "uberproxy", "cloudtop", "g3doc", "buganizer"}
-	internalInfraWords      = map[string]bool{"loas": true, "citc": true}
+	internalInfraSubstrings = []string{
+		"gcert", "prodcert", "uberproxy", "cloudtop", "g3doc", "buganizer",
+		"developer-transform", "shared-g3-gemini-quota", "beyond-api-gateway", "decision-snap",
+	}
+	internalInfraWords = map[string]bool{"loas": true, "citc": true}
 
 	codenameAlt            = strings.Join(internalCodenames, "|")
 	codenameModelContextRe = regexp.MustCompile(
@@ -282,10 +280,6 @@ func isAllowedWireLine(rel, rawLine string) bool {
 // isAllowedExampleHomePath exempts only the documented placeholder home
 // directories, and only in Go test fixtures. It is evaluated per match, so a
 // placeholder path never exempts a real path on the same line.
-func isAllowedBladeTargetLine(rel, rawLine string) bool {
-	return rel == allowedBladeTargetFile && strings.Join(strings.Fields(rawLine), " ") == allowedBladeTargetLine
-}
-
 func isAllowedExampleHomePath(rel, homeDir string) bool {
 	return strings.HasSuffix(rel, "_test.go") && (homeDir == "/home/user" || homeDir == "/Users/example")
 }
@@ -296,10 +290,9 @@ func isGoModuleFile(rel string) bool {
 }
 
 type hygieneResult struct {
-	findings         []string
-	vocabHits        map[string]int // allowlisted public-vocabulary word -> number of matching lines
-	wireLines        int            // allowlisted Connect RPC wire-constant and persisted host-ID lines
-	bladeTargetLines int            // pinned legacy DefaultStubbyTarget line in internal/decisions/types.go
+	findings  []string
+	vocabHits map[string]int // allowlisted public-vocabulary word -> number of matching lines
+	wireLines int            // allowlisted Connect RPC wire-constant and persisted host-ID lines
 }
 
 func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent bool, res *hygieneResult) {
@@ -325,16 +318,11 @@ func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent
 	// Allowlists apply to file content only, never to file paths.
 	var allowedVocab map[string]int
 	wireOK := false
-	bladeTargetOK := false
 	if isContent {
 		allowedVocab = publicVocabularyAllowlist[rel]
 		if res.wireLines == 0 && isAllowedWireLine(rel, rawLine) {
 			wireOK = true
 			res.wireLines++
-		}
-		if res.bladeTargetLines == 0 && isAllowedBladeTargetLine(rel, rawLine) {
-			bladeTargetOK = true
-			res.bladeTargetLines++
 		}
 	}
 
@@ -412,7 +400,7 @@ func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent
 				}
 			}
 		}
-		if !bladeTargetOK && strings.Contains(lower, "blade") {
+		if strings.Contains(lower, "blade") {
 			for _, m := range internalBladeRe.FindAllStringSubmatch(lower, -1) {
 				record(ruleInternalInfra, m[1])
 			}
@@ -468,7 +456,7 @@ func TestNoInternalLeaks(t *testing.T) {
 		t.Fatalf("hygiene scan root %s is not the nectere module root (go.mod read err: %v)", root, err)
 	}
 
-	scannedFiles, findings, wireLines, bladeTargetLines := 0, 0, 0, 0
+	scannedFiles, findings, wireLines := 0, 0, 0
 	vocabHits := make(map[string]map[string]int)
 	report := func(list []string) {
 		for _, finding := range list {
@@ -523,7 +511,6 @@ func TestNoInternalLeaks(t *testing.T) {
 		res := scanFileForPublicHygiene(rel, content)
 		report(res.findings)
 		wireLines += res.wireLines
-		bladeTargetLines += res.bladeTargetLines
 		if len(res.vocabHits) > 0 {
 			vocabHits[rel] = res.vocabHits
 		}
@@ -546,10 +533,6 @@ func TestNoInternalLeaks(t *testing.T) {
 	if wireLines != 2 {
 		findings++
 		t.Errorf("expected exactly 2 allowlisted legacy-brand wire/host-ID lines (%s and %s), found %d; update or remove the allowlist entry", allowedWireFile, allowedHostIDFile, wireLines)
-	}
-	if bladeTargetLines != 1 {
-		findings++
-		t.Errorf("expected exactly 1 pinned legacy blade target line (%s), found %d; remove the pin once moved to the private overlay", allowedBladeTargetFile, bladeTargetLines)
 	}
 	if scannedFiles < 100 {
 		t.Fatalf("expected to scan >=100 files, scanned %d", scannedFiles)
@@ -646,6 +629,9 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"internal/foo.go", `label := "cloudtop-64c"`, ruleInternalInfra},
 		{"docs/guide.md", `see g3doc, citc workspace, or buganizer`, ruleInternalInfra},
 		{"internal/foo.go", `url := "blade%3Asso"`, ruleInternalInfra},
+		{"internal/foo.go", `bucket := "developer-transform/shared-g3-gemini-quota"`, ruleInternalInfra},
+		{"internal/foo.go", `host := "beyond-api-gateway"`, ruleInternalInfra},
+		{"internal/foo.go", `svc := "decision-snap.service"`, ruleInternalInfra},
 		// go.mod / go.work replace directives.
 		{"go.mod", `replace github.com/WillBeebe/nexum/v2 => ../nexum`, ruleGoModReplace},
 		{"go.mod", `replace (`, ruleGoModReplace},

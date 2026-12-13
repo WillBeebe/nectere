@@ -134,16 +134,13 @@ type StubbyTransport struct {
 	extFile string
 }
 
-// NewStubbyTransport constructs a Stubby textproto transport with Beyond defaults.
+// NewStubbyTransport constructs a Stubby textproto transport using cfg.Target.
 func NewStubbyTransport(cfg StubbyConfig) *StubbyTransport {
 	bin := strings.TrimSpace(cfg.StubbyBin)
 	if bin == "" {
 		bin = "stubby"
 	}
 	target := strings.TrimSpace(cfg.Target)
-	if target == "" {
-		target = DefaultStubbyTarget
-	}
 	method := strings.TrimSpace(cfg.Method)
 	if method == "" {
 		method = DefaultStubbyMethod
@@ -227,6 +224,9 @@ func (t *StubbyTransport) Close() error {
 func (t *StubbyTransport) CreateDecision(ctx context.Context, req CreateDecisionRequest) (CreateDecisionResponse, error) {
 	if t == nil {
 		return CreateDecisionResponse{}, errors.New("decisions: nil StubbyTransport")
+	}
+	if t.target == "" {
+		return CreateDecisionResponse{}, ErrDecisionsUnavailable
 	}
 	payload, mapping, err := MarshalCreateDecisionTextprotoWithMapping(req)
 	if err != nil {
@@ -707,10 +707,10 @@ type AutoTransportConfig struct {
 	LookPath      func(string) (string, error)
 }
 
-// AutoTransport prefers a healthy local persistent BeyondClient proxy (e.g.
-// decision-snap.service at 127.0.0.1:8775/v1beta/decisions), falls back to
-// StubbyTransport when the stubby binary is installed, and otherwise returns
-// ErrDecisionsUnavailable immediately so callers fail open.
+// AutoTransport prefers a healthy configured local persistent proxy (e.g.
+// http://127.0.0.1:<port>/v1beta/decisions), falls back to StubbyTransport when
+// StubbyTarget is configured and the stubby binary is installed, and otherwise
+// returns ErrDecisionsUnavailable immediately without probing.
 type AutoTransport struct {
 	httpTransport   *HTTPTransport
 	stubbyTransport *StubbyTransport
@@ -757,13 +757,16 @@ func NewAutoTransport(cfg AutoTransportConfig) *AutoTransport {
 			Timeout:     cfg.Timeout,
 		})
 	}
-	stubbyTr := NewStubbyTransport(StubbyConfig{
-		StubbyBin:   stubbyBin,
-		Target:      cfg.StubbyTarget,
-		Method:      DefaultStubbyMethod,
-		QuotaBucket: cfg.QuotaBucket,
-		Deadline:    cfg.Timeout,
-	})
+	var stubbyTr *StubbyTransport
+	if strings.TrimSpace(cfg.StubbyTarget) != "" {
+		stubbyTr = NewStubbyTransport(StubbyConfig{
+			StubbyBin:   stubbyBin,
+			Target:      cfg.StubbyTarget,
+			Method:      DefaultStubbyMethod,
+			QuotaBucket: cfg.QuotaBucket,
+			Deadline:    cfg.Timeout,
+		})
+	}
 	probeTr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: (&net.Dialer{
@@ -855,6 +858,9 @@ func (a *AutoTransport) markLocalUnhealthy() {
 }
 
 func (a *AutoTransport) isStubbyAvailable() bool {
+	if a.stubbyTransport == nil || a.stubbyBin == "" {
+		return false
+	}
 	a.mu.Lock()
 	if a.stubbyChecked {
 		avail := a.stubbyAvail

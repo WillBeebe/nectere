@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 type mockTransport struct {
@@ -26,32 +28,65 @@ func (m *mockTransport) CreateDecision(ctx context.Context, req CreateDecisionRe
 }
 
 func TestNewShadowRunnerFromEnv_OffAndDefaults(t *testing.T) {
+	restorePub := modelprofile.SetActiveForTest(modelprofile.PublicDefault())
+	defer restorePub()
+
+	t.Setenv("NECTERE_JEV_MODE", "")
+	t.Setenv("NECTERE_DECISIONS_MODE", "")
+	t.Setenv("NECTERE_JEV_QUOTA_BUCKET", "")
+	t.Setenv("NECTERE_DECISIONS_QUOTA_BUCKET", "")
+	t.Setenv("NECTERE_JEV_STUBBY_TARGET", "")
+	t.Setenv("NECTERE_DECISIONS_TARGET", "")
+	t.Setenv("NECTERE_JEV_LOCAL_PROXY_URL", "")
+	t.Setenv("NECTERE_DECISIONS_LOCAL_PROXY_URL", "")
+
+	pubCfg := DefaultConfig(t.TempDir())
+	if pubCfg.Mode != ModeOff || pubCfg.QuotaBucket != "" || pubCfg.StubbyTarget != "" || pubCfg.LocalProxyURL != "" {
+		t.Fatalf("expected public DefaultConfig off with empty endpoints, got %+v", pubCfg)
+	}
+	if r := NewShadowRunnerFromEnv(t.TempDir()); r != nil {
+		_ = r.Close()
+		t.Fatalf("expected nil ShadowRunner on public default when mode env is unset")
+	}
+
+	overlay := modelprofile.PublicDefault()
+	overlay.DecisionsDefaultMode = ModeShadow
+	overlay.DecisionsQuotaBucket = "team-a/bucket-b"
+	overlay.DecisionsStubbyTarget = "rpc://decisions-test"
+	overlay.DecisionsLocalProxyURL = "http://127.0.0.1:18775/v1beta/decisions"
+	restoreOverlay := modelprofile.SetActiveForTest(overlay)
+	defer restoreOverlay()
+
 	t.Setenv("NECTERE_JEV_MODE", "off")
 	t.Setenv("NECTERE_DECISIONS_MODE", "")
 	if r := NewShadowRunnerFromEnv(t.TempDir()); r != nil {
 		_ = r.Close()
-		t.Fatalf("expected nil ShadowRunner when NECTERE_JEV_MODE=off")
+		t.Fatalf("expected nil ShadowRunner when NECTERE_JEV_MODE=off overrides profile")
 	}
 
 	t.Setenv("NECTERE_JEV_MODE", "")
 	t.Setenv("NECTERE_DECISIONS_MODE", "off")
 	if r := NewShadowRunnerFromEnv(t.TempDir()); r != nil {
 		_ = r.Close()
-		t.Fatalf("expected nil ShadowRunner when NECTERE_DECISIONS_MODE=off")
+		t.Fatalf("expected nil ShadowRunner when NECTERE_DECISIONS_MODE=off overrides profile")
 	}
 
 	t.Setenv("NECTERE_DECISIONS_MODE", "")
 	dir := t.TempDir()
+	ovCfg := ConfigFromEnv(dir)
+	if ovCfg.StubbyTarget != overlay.DecisionsStubbyTarget || ovCfg.LocalProxyURL != overlay.DecisionsLocalProxyURL {
+		t.Fatalf("expected profile endpoint defaults, got %+v", ovCfg)
+	}
 	r := NewShadowRunnerFromEnv(dir)
 	if r == nil {
-		t.Fatalf("expected non-nil ShadowRunner in default shadow mode")
+		t.Fatalf("expected non-nil ShadowRunner when active profile enables shadow mode")
 	}
 	defer func() { _ = r.Close() }()
 
 	if r.model != DefaultModel || r.fallbackModel != FallbackModel || r.abModel != DefaultABModel {
 		t.Fatalf("unexpected models: model=%q fallback=%q ab=%q", r.model, r.fallbackModel, r.abModel)
 	}
-	if r.abSampleRate != DefaultABSampleRate || r.quotaBucket != DefaultQuotaBucket {
+	if r.abSampleRate != DefaultABSampleRate || r.quotaBucket != overlay.DecisionsQuotaBucket {
 		t.Fatalf("unexpected abRate=%v bucket=%q", r.abSampleRate, r.quotaBucket)
 	}
 	if r.maxConcurrency != DefaultMaxConcurrency || r.queueCap != DefaultQueueCap {
@@ -97,6 +132,7 @@ func TestShadowRunner_ABSamplingAndFallback(t *testing.T) {
 	}
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1 // no artificial rate delay for 50-call A/B verification
 	r, err := NewShadowRunner(cfg)
@@ -194,6 +230,7 @@ func TestShadowRunner_QueueCap128DropNewestAndConcurrency4(t *testing.T) {
 	}
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	r, err := NewShadowRunner(cfg)
@@ -261,6 +298,7 @@ func TestShadowRunner_RateLimit2QPSAndZeroGoroutineLeak(t *testing.T) {
 	}
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	// Default MaxQPS = 2.0 (1 call / 500ms). 4 calls => >= ~1.5s elapsed.
 	r, err := NewShadowRunner(cfg)
@@ -410,6 +448,7 @@ func TestShadowRunner_BlockedFeedbackAsyncOutcomesAndEnvOverrides(t *testing.T) 
 		},
 	}
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	r, err := NewShadowRunner(cfg)
@@ -518,6 +557,7 @@ func TestAutoTransport_LocalProxyAndUnavailableFailOpen(t *testing.T) {
 
 	atUnavail := NewAutoTransport(AutoTransportConfig{
 		LocalProxyURL: legacySrv.URL + "/v1beta/decisions",
+		StubbyTarget:  "rpc://decisions-test",
 		LookPath:      func(string) (string, error) { return "", errors.New("missing stubby") },
 		Timeout:       time.Second,
 	})
@@ -528,6 +568,23 @@ func TestAutoTransport_LocalProxyAndUnavailableFailOpen(t *testing.T) {
 	}
 	if _, err := atUnavail.CreateDecision(context.Background(), spec.Request); !errors.Is(err, ErrDecisionsUnavailable) {
 		t.Fatalf("expected ErrDecisionsUnavailable, got %v", err)
+	}
+
+	// Without LocalProxyURL or StubbyTarget, fail open with zero LookPath probing.
+	lookPathCalled := false
+	atEmpty := NewAutoTransport(AutoTransportConfig{
+		LookPath: func(string) (string, error) {
+			lookPathCalled = true
+			return "/usr/bin/stubby", nil
+		},
+		Timeout: time.Second,
+	})
+	defer func() { _ = atEmpty.Close() }()
+	if _, err := atEmpty.CreateDecision(context.Background(), spec.Request); !errors.Is(err, ErrDecisionsUnavailable) {
+		t.Fatalf("expected ErrDecisionsUnavailable when unconfigured, got %v", err)
+	}
+	if lookPathCalled {
+		t.Fatal("expected AutoTransport not to call LookPath when StubbyTarget is empty")
 	}
 }
 
@@ -575,6 +632,7 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 
 	// EvaluateWithFallback delegates to FallbackDecider when primary fails.
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = &mockTransport{
 		fn: func(ctx context.Context, req CreateDecisionRequest) (CreateDecisionResponse, error) {
 			return CreateDecisionResponse{}, ErrDecisionsUnavailable
@@ -616,7 +674,7 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 
 func TestConfigFromEnv_HTTPURLAutoSelectsHTTPAndActiveHooks(t *testing.T) {
 	t.Setenv("NECTERE_JEV_TRANSPORT", "")
-	t.Setenv("NECTERE_JEV_HTTP_URL", "http://127.0.0.1:8775/v1beta/decisions")
+	t.Setenv("NECTERE_JEV_HTTP_URL", "http://127.0.0.1:18080/v1beta/decisions")
 	t.Setenv("NECTERE_JEV_ACTIVE_HOOKS", "shadow")
 	t.Setenv("NECTERE_JEV_COST_ROUTER_TIMEOUT_MS", "900")
 	t.Setenv(EnvDAGReflexMinConf, "0.65")

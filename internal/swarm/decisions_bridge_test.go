@@ -39,6 +39,7 @@ func (m *mockRemoteDecisionEval) EvaluateRemoteDecision(ctx context.Context, pee
 func newTestDecisionRunner(t *testing.T, tr decisions.Transport, mutate func(*decisions.Config)) *decisions.ShadowRunner {
 	t.Helper()
 	cfg := decisions.DefaultConfig("")
+	cfg.Mode = decisions.ModeShadow
 	cfg.DBPath = ""
 	cfg.Transport = tr
 	cfg.ABSampleRate = 0

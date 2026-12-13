@@ -124,6 +124,10 @@ type Profile struct {
 	MCPServerName           string                        `json:"mcp_server_name,omitempty"`
 	MCPSchemaDir            string                        `json:"mcp_schema_dir,omitempty"`
 	MeshDegradedHint        string                        `json:"mesh_degraded_hint,omitempty"`
+	DecisionsDefaultMode    string                        `json:"decisions_default_mode,omitempty"`
+	DecisionsQuotaBucket    string                        `json:"decisions_quota_bucket,omitempty"`
+	DecisionsStubbyTarget   string                        `json:"decisions_stubby_target,omitempty"`
+	DecisionsLocalProxyURL  string                        `json:"decisions_local_proxy_url,omitempty"`
 	AgentModelOverrides     map[string]string             `json:"agent_model_overrides,omitempty"`
 }
 
@@ -503,6 +507,10 @@ func normalizeProfile(p Profile) Profile {
 	out.MCPServerName = strings.TrimSpace(out.MCPServerName)
 	out.MCPSchemaDir = strings.TrimSpace(out.MCPSchemaDir)
 	out.MeshDegradedHint = strings.TrimSpace(out.MeshDegradedHint)
+	out.DecisionsDefaultMode = strings.TrimSpace(out.DecisionsDefaultMode)
+	out.DecisionsQuotaBucket = strings.TrimSpace(out.DecisionsQuotaBucket)
+	out.DecisionsStubbyTarget = strings.TrimSpace(out.DecisionsStubbyTarget)
+	out.DecisionsLocalProxyURL = strings.TrimSpace(out.DecisionsLocalProxyURL)
 	out.HostAliases = trimStringMap(out.HostAliases)
 	out.HostDataDirs = trimStringMap(out.HostDataDirs)
 	out.TierDefaults = trimStringMap(out.TierDefaults)

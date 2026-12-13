@@ -25,18 +25,11 @@ const (
 	DefaultABModel = FallbackModel
 	// DefaultABSampleRate is the fraction of shadow calls routed to DefaultABModel.
 	DefaultABSampleRate = 0.10
-	// DefaultQuotaBucket is the 1P OneQuota bucket attached to Beyond calls.
-	DefaultQuotaBucket = "developer-transform/shared-g3-gemini-quota"
-
-	// DefaultStubbyTarget is the 1P Beyond API Gateway Blade target.
-	DefaultStubbyTarget = "blade:beyond-api-gateway-prod-common-global"
 	// DefaultStubbyMethod is the Beyond Decisions unary RPC method.
 	DefaultStubbyMethod = "genai.DecisionService.CreateDecision"
 
 	// DefaultHTTPBaseURL is the default REST endpoint for optional HTTP keep-alive transport.
 	DefaultHTTPBaseURL = "https://generativelanguage.googleapis.com/v1beta/decisions"
-	// DefaultLocalProxyURL is the local persistent BeyondClient proxy served by decision-snap.service.
-	DefaultLocalProxyURL = "http://127.0.0.1:8775/v1beta/decisions"
 	// DefaultLocalProxyProbeTimeout bounds localhost /health probing during auto transport selection.
 	DefaultLocalProxyProbeTimeout = 150 * time.Millisecond
 	// DefaultLocalProxyProbeCooldown limits retry probing when the local proxy is unreachable.
@@ -74,13 +67,15 @@ const (
 	// DefaultCompactInputBytes bounds compacted/redacted prompt input bytes.
 	DefaultCompactInputBytes = 4096
 
-	// ModeOff disables the async ShadowRunner (NewShadowRunnerFromEnv returns nil).
+	// ModeOff disables the async ShadowRunner (the public default when neither the
+	// active ModelProfile nor NECTERE_JEV_MODE/NECTERE_DECISIONS_MODE enables shadow mode).
 	ModeOff = "off"
 	// ModeShadow runs async non-blocking shadow evaluations.
 	ModeShadow = "shadow"
 
-	// TransportAuto prefers the fast local persistent BeyondClient proxy when healthy,
-	// falls back to Stubby CLI if installed, and fails open with ErrDecisionsUnavailable otherwise.
+	// TransportAuto prefers a configured local persistent proxy when healthy,
+	// falls back to Stubby CLI when both StubbyTarget and the binary are available,
+	// and otherwise fails open immediately with ErrDecisionsUnavailable.
 	TransportAuto = "auto"
 	// TransportStubby invokes Beyond DecisionService via Stubby CLI textproto.
 	TransportStubby = "stubby"

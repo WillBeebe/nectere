@@ -248,8 +248,13 @@ func TestStubbyTransport_QuotaBucketExtensionAndCall(t *testing.T) {
 	var gotStdin string
 	var gotExtContent string
 
+	const (
+		testStubbyTarget = "rpc://test-decisions-target"
+		testQuotaBucket  = "test-team/test-quota-bucket"
+	)
 	tr := NewStubbyTransport(StubbyConfig{
-		QuotaBucket: DefaultQuotaBucket,
+		Target:      testStubbyTarget,
+		QuotaBucket: testQuotaBucket,
 		Deadline:    12 * time.Second,
 		Runner: func(ctx context.Context, bin string, args []string, stdin string) (string, string, error) {
 			gotBin = bin
@@ -302,10 +307,10 @@ usage { total_input_tokens: 210 total_output_tokens: 0 total_tokens: 210 }
 		t.Fatalf("expected bin=stubby, got %q", gotBin)
 	}
 	joinedArgs := strings.Join(gotArgs, " ")
-	if !strings.Contains(joinedArgs, DefaultStubbyTarget) || !strings.Contains(joinedArgs, DefaultStubbyMethod) {
+	if !strings.Contains(joinedArgs, testStubbyTarget) || !strings.Contains(joinedArgs, DefaultStubbyMethod) {
 		t.Fatalf("missing target/method in args: %v", gotArgs)
 	}
-	if !strings.Contains(gotExtContent, `team: "developer-transform"`) || !strings.Contains(gotExtContent, `name: "shared-g3-gemini-quota"`) {
+	if !strings.Contains(gotExtContent, `team: "test-team"`) || !strings.Contains(gotExtContent, `name: "test-quota-bucket"`) {
 		t.Fatalf("unexpected QuotaBucketExtension content:\n%s", gotExtContent)
 	}
 	if !strings.Contains(gotStdin, `model: "models/gemini-v5xs-decision"`) {
@@ -373,9 +378,10 @@ func TestHTTPTransport_KeepAliveReuseAndFlattenedJSON(t *testing.T) {
 	srv.Start()
 	defer srv.Close()
 
+	const testQuotaBucket = "test-team/test-quota-bucket"
 	ht := NewHTTPTransport(HTTPConfig{
 		BaseURL:     srv.URL,
-		QuotaBucket: DefaultQuotaBucket,
+		QuotaBucket: testQuotaBucket,
 		Timeout:     5 * time.Second,
 	})
 	defer func() { _ = ht.Close() }()
@@ -403,8 +409,8 @@ func TestHTTPTransport_KeepAliveReuseAndFlattenedJSON(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if gotQuotaHeader != DefaultQuotaBucket {
-		t.Fatalf("expected X-Goog-Quota-Bucket=%q, got %q", DefaultQuotaBucket, gotQuotaHeader)
+	if gotQuotaHeader != testQuotaBucket {
+		t.Fatalf("expected X-Goog-Quota-Bucket=%q, got %q", testQuotaBucket, gotQuotaHeader)
 	}
 	if len(conns) != 1 {
 		t.Fatalf("expected HTTP keep-alive to reuse 1 connection across 3 calls, opened %d", len(conns))
@@ -666,7 +672,8 @@ EOF
 	}
 	st := NewStubbyTransport(StubbyConfig{
 		StubbyBin:   fakeStubby,
-		QuotaBucket: DefaultQuotaBucket,
+		Target:      "rpc://test-decisions-target",
+		QuotaBucket: "test-team/test-quota-bucket",
 	})
 	defer func() { _ = st.Close() }()
 
