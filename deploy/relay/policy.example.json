@@ -1,0 +1,65 @@
+{
+  "public_url": "https://relay.example.com",
+  "listen_addr": "127.0.0.1:8787",
+  "db_path": "/var/lib/nectere-relay/nectere-relay.db",
+  "trusted_proxies": [
+    "127.0.0.1/32",
+    "::1/128"
+  ],
+  "allowed_redirect_uris": [
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://claude.com/api/mcp/auth_callback"
+  ],
+  "providers": {
+    "oidc": [
+      {
+        "id": "google",
+        "display_name": "Google",
+        "issuer": "https://accounts.google.com",
+        "client_id": "REPLACE_WITH_GOOGLE_CLIENT_ID.apps.googleusercontent.com",
+        "client_secret_env": "NECTERE_RELAY_GOOGLE_CLIENT_SECRET",
+        "scopes": [
+          "openid",
+          "email",
+          "profile"
+        ]
+      }
+    ],
+    "github": {
+      "id": "github",
+      "display_name": "GitHub",
+      "client_id": "REPLACE_WITH_GITHUB_CLIENT_ID",
+      "client_secret_env": "NECTERE_RELAY_GITHUB_CLIENT_SECRET",
+      "scopes": [
+        "read:user",
+        "user:email"
+      ]
+    }
+  },
+  "users": [
+    {
+      "id": "operator-google",
+      "provider": "google",
+      "sub": "REPLACE_WITH_GOOGLE_OIDC_SUB",
+      "scopes": [
+        "mcp:read",
+        "mcp:coord"
+      ],
+      "peers": [
+        "example-peer"
+      ]
+    },
+    {
+      "id": "operator-github",
+      "provider": "github",
+      "sub": "REPLACE_WITH_GITHUB_USER_ID",
+      "scopes": [
+        "mcp:read",
+        "mcp:coord"
+      ],
+      "peers": [
+        "example-peer"
+      ]
+    }
+  ]
+}

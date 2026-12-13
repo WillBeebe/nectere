@@ -1,0 +1,26 @@
+# Nectere Relay — Caddy v2 reverse proxy template
+#
+# Render {{.Field}} placeholders and install to /etc/caddy/Caddyfile (or import from Caddyfile.d).
+#
+# Recommended template values:
+#   Domain:        relay.example.com
+#   UpstreamAddr:  127.0.0.1:8787
+#
+# Notes:
+# - Caddy enables automatic HTTPS (ACME) for any domain site block by default.
+# - flush_interval -1 disables response buffering so Streamable HTTP GET /mcp and
+#   GET /peers/{peer}/mcp SSE keepalives and OpMemberWake notifications stream immediately.
+# - Add Caddy's source IP/CIDR (e.g. "127.0.0.1/32", "::1/128") to trusted_proxies in
+#   policy.json (or pass --trust-proxy) so nectere-relay honors X-Forwarded-For.
+
+{{.Domain}} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy {{.UpstreamAddr}} {
+		flush_interval -1
+	}
+}

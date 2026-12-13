@@ -1,6 +1,6 @@
 # Nectere Multi-Host Driver Architecture & Claude Plugin Guide
 
-Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex** (`HostCodex`), **Cursor IDE / CLI** (`HostCursor`), **Claude** (`HostClaude` — Claude Code CLI, Claude Desktop Code tab + `.mcpb` binary bundle + `claude_desktop_config.json`, Claude Code VS Code, and root `.claude-plugin/marketplace.json`), and **OpenCode** (`HostOpenCode`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/pre-tool-ticket`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, multi-format lifecycle hooks (`cmd/nectere-hook --format=claude`), `haiku`/`sonnet`/`opus` model tier routing, Comlink v3 `HostKinds` federation interop, and a generated **Claude Plugin** bundle under `claude/` indexed by `.claude-plugin/marketplace.json` (`source: "./claude"`).
+Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across **Antigravity** (`HostAntigravity`), **OpenAI Codex** (`HostCodex`), **Cursor IDE / CLI** (`HostCursor`), **Claude** (`HostClaude` — `nectere-tui` live terminal client, Claude Code CLI, Claude Desktop Code tab + `.mcpb` binary bundle + `claude_desktop_config.json`, Claude Code VS Code, `claude.ai` Web via `nectere-relay`, and root `.claude-plugin/marketplace.json`), and **OpenCode** (`HostOpenCode`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity and HMAC `X-Nectere-Conv-*` headers, single-use `args_sha256` hook ticket fallback (`POST /api/hooks/pre-tool-ticket`), portable **SEP-1865 MCP Apps** (`ui://`) + standalone browser transcript/deep-link viewer, multi-format lifecycle hooks (`cmd/nectere-hook --format=claude`), `haiku`/`sonnet`/`opus` model tier routing, Comlink v3 `HostKinds` federation interop, and a generated **Claude Plugin** bundle under `claude/` indexed by `.claude-plugin/marketplace.json` (`source: "./claude"`).
 
 ---
 
@@ -10,8 +10,8 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
 | --- | --- | --- | --- |
 | **Claude Desktop** (Chat + Code tab + `.mcpb` / `claude_desktop_config.json` on macOS, Linux, Windows) | Renders SEP-1865 inline `ui://` iframes (`ui://nectere/swarm-card.html`, `mesh-card.html`, `proof-card.html`) + flat `ui/resourceUri` alias | `pip` / `fullscreen` modes + tokenless `_meta.dashboard_url` link to standalone browser dashboard | `.mcpb` binary bundle (`manifest_version: "0.3"`) or `claude_desktop_config.json` stdio `bin/nectere-mcp`; Code tab loads `claude/hooks/hooks.json` |
 | **Claude Code VS Code** | Renders SEP-1865 inline `ui://` iframes + flat `ui/resourceUri` alias | `pip` / `fullscreen` modes + tokenless `_meta.dashboard_url` link | `claude/.mcp.json` stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` + `claude/hooks/hooks.json` |
-| **Claude Code CLI** | Structured text fallback | Standalone browser dashboard URL via `dag-ctl daemon url --host claude` | `claude/.mcp.json` stdio `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` + `claude/hooks/hooks.json` |
-| **`claude.ai` Web** | Out of scope for local stdio plugin | Requires hosted HTTPS + OAuth relay (deferred) | Not supported by local stdio `.mcp.json` / `.mcpb` bundles |
+| **Claude Code CLI (`nectere-tui` & stock `claude`)** | `nectere-tui`: live 60/40 split Chat + 4-tab Swarm/Board/Mesh/Proofs TUI panes + idle push-wake; stock `claude`: structured text fallback | `nectere-tui` `/url` + live inspector panes; standalone browser dashboard URL via `dag-ctl daemon url --host claude` | `nectere-tui`: bidirectional `stream-json` + Streamable HTTP `/mcp` (`X-Nectere-Conv-ID`/`Sig`) + `GET /api/sessions/{conv_id}/wakes`; stock `claude`: stdio `bin/nectere-mcp` + `claude/hooks/hooks.json` |
+| **`claude.ai` Web (`nectere-relay`)** | Renders inline SEP-1865 `ui://` cards (`swarm-card.html`, `mesh-card.html`, `proof-card.html`) | `pip` / `fullscreen` modes + inline card rendering (`nex_dashboard_link` hard-blocked on relay) | `nectere-relay` HTTPS Streamable HTTP `POST\|GET\|DELETE /mcp` (and `/peers/{peer}/mcp`) + OAuth 2.1 / PKCE `S256` + RFC 9728 PRM + `OpMemberWake` SSE; see [`docs/RELAY.md`](RELAY.md) |
 
 ---
 
@@ -129,7 +129,28 @@ Standalone Claude sessions manage `dag-runner` via the flock-guarded daemon API 
 
 ---
 
-## 6. Claude Model Tiering & Comlink v3 Recipes
+## 6. Interactive Terminal Client (`nectere-tui` — `claude/tui/`)
+
+`bin/nectere-tui` provides a dedicated Bubble Tea terminal UI for Claude Code CLI with live Swarm/Board/Mesh/Proofs inspector panes and real-time coordinator idle push-wakes:
+
+- **Isolated Nested Go Module (`claude/tui/go.mod`):**
+  - `github.com/WillBeebe/nectere/claude/tui` lives in its own nested Go module (`claude/tui/go.mod`) containing `github.com/charmbracelet/bubbletea`, `bubbles`, and `lipgloss`.
+  - Keeping UI dependencies inside `claude/tui/` ensures the root `github.com/WillBeebe/nectere` module (`go.mod` / `go.sum`) stays pure with **zero** Charmbracelet dependencies in `dag-runner` or `nectere-relay`.
+- **Bidirectional `stream-json` Subprocess (`claude/tui/internal/claudebidi`):**
+  - Spawns `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`.
+  - Strips outer Claude/Antigravity session environment variables, stages a `0700` per-session MCP/settings config directory pointing to `dag-runner`'s Streamable HTTP `/mcp` endpoint (`X-Sidecar-Token` + `X-Nectere-Conv-ID` / HMAC `X-Nectere-Conv-Sig`), handles interactive `can_use_tool` permission modals, and supports live `set_model`, `set_permission_mode`, and interrupt control requests.
+- **Live Split Panes & Idle Push-Wake Delivery (`claude/tui/internal/tui`, `internal/server/interactive_wakes.go`):**
+  - Discovers or starts the daemon via `dag-ctl daemon ensure --host claude --json` (or reads `runtime.json` directly with `--no-daemon`) over a loopback-only HTTP transport (`Proxy: nil`).
+  - Subscribes to dual SSE streams: `/api/events` (swarm/board/mesh/proof updates) and `/api/sessions/{conv_id}/wakes` (ordered coordinator `wake` and `cancel` frames acknowledged via `POST /api/sessions/{conv_id}/wakes/{id}/ack`).
+  - When idle, incoming coordinator wakes are automatically injected as prompts into the live Claude session (or queued while a turn is busy); `--no-wake` / `/wakes off` switches wakes to toast-only notifications with `/wakes flush` for manual drain.
+  - Renders a `60/40` split **Claude Chat + 4-tab Inspector** (`1:Swarm`, `2:Board`, `3:Mesh`, `4:Proofs`) at `>= 110` terminal columns (falling back to single-pane `Ctrl+B` toggle below `110` cols), interactive Swarm controls (`h` hold, `r` resume, `s` skip, `x` cancel, `k` kill, `f` finish, `a` attention modal, `v` verify proofs, `Enter`/`t` transcript), slash commands (`/swarm`, `/model`, `/effort`, `/mode`, `/interrupt`, `/board`, `/mesh`, `/proofs`, `/wakes`, `/url`, `/clear`, `/quit`, `/help`), and a Stop-guard exit modal when open task leases or unvoted Accords remain.
+- **Build & Packaging:**
+  - `make build-tui` builds `claude/tui` with `CGO_ENABLED=0` -> `bin/nectere-tui`.
+  - `make dist-claude` and `make install-claude` automatically cross-compile and bundle `bin/nectere-tui` into `claude-nectere-<os>-<arch>.tar.gz` (`make dist-claude-mcpb` leaves `.mcpb` desktop extension packaging unchanged).
+
+---
+
+## 7. Claude Model Tiering & Comlink v3 Recipes
 
 ### Model Profile & Escalation Ladder (`internal/swarm/host_models.go`)
 - **Profile:** `ModelProfile: "claude"`, `CrossFamilyNative: false`, `SupportsThreadFork: true`.
@@ -164,9 +185,9 @@ Because Claude's local catalog is single-family (`CrossFamilyNative: false`), st
 
 ---
 
-## 7. Claude Plugin Bundle (`claude/`), Marketplace, `cmd/claude-gen`, & `Makefile` Packaging
+## 8. Claude Plugin Bundle (`claude/`), Marketplace, `cmd/claude-gen`, & `Makefile` Packaging
 
-`cmd/claude-gen` deterministically generates the `52`-file `claude/` bundle plus root `.claude-plugin/marketplace.json` (`source: "./claude"`):
+`cmd/claude-gen` deterministically generates the `52` plugin files under `claude/` (alongside the standalone nested `claude/tui/` Go module) plus root `.claude-plugin/marketplace.json` (`source: "./claude"`):
 
 ```text
 .claude-plugin/
@@ -192,11 +213,16 @@ claude/
 go run ./cmd/claude-gen
 make claude-check                        # runs: go run ./cmd/claude-gen -check
 
-# Package Claude plugin tarballs (5 static binaries + 11 EXEC_ROLES symlinks + manifests)
+# Package Claude plugin tarballs (core static binaries + bin/nectere-tui + 11 EXEC_ROLES symlinks + manifests)
 make dist-claude TARGET_OS=linux TARGET_ARCH=amd64
 make dist-claude TARGET_OS=darwin TARGET_ARCH=arm64
 
-# Package Claude Desktop .mcpb ZIP bundle (POSIX 0755 bin/* + 0o120777 symlinks; .exe + win32 manifest validation on TARGET_OS=windows)
+# Build standalone TUI or HTTPS OAuth relay binaries and relay tarball
+make build-tui
+make build-relay
+make dist-relay TARGET_OS=linux TARGET_ARCH=amd64
+
+# Package Claude Desktop .mcpb ZIP bundle (unchanged; POSIX 0755 bin/* + 0o120777 symlinks; .exe + win32 manifest validation on TARGET_OS=windows)
 make dist-claude-mcpb TARGET_OS=linux TARGET_ARCH=amd64
 make dist-claude-mcpb TARGET_OS=darwin TARGET_ARCH=arm64
 
@@ -207,8 +233,8 @@ make install-claude
 ### Installation Checklists
 
 #### Claude Code CLI / VS Code & Marketplace
-1. Run `make install-claude` (or extract a `make dist-claude` tarball into `~/.claude/plugins/local/claude-nectere` or `$CLAUDE_CONFIG_DIR/plugins/local/claude-nectere`) so `bin/{dag-runner,dag-ctl,nectere-mcp,nectere-hook,nectere-exec}` and all `11` `EXEC_ROLES` symlinks sit alongside `.claude-plugin/`, `.mcp.json`, `hooks/`, `skills/`, `agents/`, and `assets/`.
-2. Register the local marketplace (`.claude-plugin/marketplace.json`, pointing `"source": "./claude"`) or load the installed `claude-nectere` plugin directory in Claude Code CLI / VS Code.
+1. Run `make install-claude` (or extract a `make dist-claude` tarball into `~/.claude/plugins/local/claude-nectere` or `$CLAUDE_CONFIG_DIR/plugins/local/claude-nectere`) so `bin/{dag-runner,dag-ctl,nectere-mcp,nectere-hook,nectere-exec,nectere-tui}` and all other bundled binaries sit alongside `.claude-plugin/`, `.mcp.json`, `hooks/`, `skills/`, `agents/`, and `assets/`.
+2. Register the local marketplace (`.claude-plugin/marketplace.json`, pointing `"source": "./claude"`) or load the installed `claude-nectere` plugin directory in Claude Code CLI / VS Code, or launch `bin/nectere-tui` directly for live split panes and idle push-wakes.
 3. Verify daemon health:
    ```bash
    bin/dag-ctl daemon start --host claude
@@ -222,10 +248,10 @@ make install-claude
 
 ---
 
-## 8. Known Limitations & Caveats
+## 9. Known Limitations & Caveats
 
-- **Idle Interactive REPL Wake Caveat:** Interactive Claude Code CLI/VS Code REPL sessions cannot be push-woken by an external daemon while idle. On Claude-anchored swarms, pass `auto_settle: true, auto_dispatch: true` so the daemon advances and settles worker/verifier tasks autonomously, or anchor the coordinator on `antigravity` over Comlink v3.
+- **Idle Interactive REPL Wake Caveat (Stock `claude` CLI / VS Code):** Stock interactive `claude` CLI and Claude Code VS Code REPL sessions cannot be push-woken by an external daemon while idle; on swarms anchored in those clients, pass `auto_settle: true, auto_dispatch: true` or anchor the coordinator on `antigravity` over Comlink v3. Use **`bin/nectere-tui`** on Claude Code CLI when live idle coordinator push-wakes (`GET /api/sessions/{conv_id}/wakes`) and live terminal panes are required.
 - **Single-Family Local Catalog (`CrossFamilyNative: false`):** Standalone Claude uses distinct local checkpoints (`InferClaudeCheckpoint`) rather than multi-vendor providers. Pair with Comlink v3 peers (`antigravity`, `opencode`, `cursor`, `codex`) when `require_strict_cross_family: true` or true cross-vendor witness verification is required.
-- **`claude.ai` Remote HTTPS Relay Deferred:** `claude.ai` web requires a hosted HTTPS MCP endpoint with OAuth relay and is out of scope for the local stdio `.mcp.json` / `.mcpb` plugin.
-- **Phase 2 Binary Auto-Downloader Deferred:** Prebuilt binaries are not auto-fetched at plugin install time; build or package them locally via `make install-claude`, `make dist-claude`, or `make dist-claude-mcpb`.
+- **`claude.ai` Web Requires Self-Hosted `nectere-relay`:** `claude.ai` Web connects over HTTPS Streamable HTTP (`/mcp`, `/peers/{peer}/mcp`) + OAuth 2.1 via self-hosted `nectere-relay` (see [`docs/RELAY.md`](RELAY.md) and [`deploy/relay/`](../deploy/relay/)). Local stdio `.mcp.json` / `.mcpb` bundles cannot serve `claude.ai` Web directly, and relay direct `--upstream` mode targets a single sidecar without `/peers/{peer}/mcp` routing or Comlink `OpMemberWake` push events.
+- **Phase 2 Binary Auto-Downloader Deferred:** Prebuilt binaries are not auto-fetched at plugin install time; build or package them locally via `make install-claude`, `make dist-claude`, `make dist-claude-mcpb`, `make build-tui`, `make build-relay`, or `make dist-relay`.
 - **Windows Cross-Build Note:** `claude/mcpb/manifest.json` declares `platform_overrides.win32` (`bin/nectere-mcp.exe`) and `make dist-claude-mcpb` handles `.exe` staging when `TARGET_OS=windows`, though the underlying Go daemon/activeconv packages currently require POSIX syscalls (`syscall.O_NOFOLLOW`, `syscall.Kill`, `Setpgid`).

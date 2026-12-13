@@ -1,0 +1,75 @@
+# Nectere Relay — hardened systemd service template
+#
+# Render with Go text/template (or substitute {{.Field}} placeholders) and install to:
+#   /etc/systemd/system/nectere-relay.service
+#
+# Recommended template values:
+#   User:        nectere
+#   Group:       nectere
+#   RelayBin:    /usr/local/bin/nectere-relay
+#   ConfigPath:  /etc/nectere-relay/policy.json
+#   StateDir:    /var/lib/nectere-relay
+#   StateDB:     /var/lib/nectere-relay/nectere-relay.db
+#   ListenAddr:  127.0.0.1:8787
+#   EnvFile:     /etc/nectere-relay/relay.env
+#
+# Notes:
+# - Store IdP secrets (NECTERE_RELAY_GOOGLE_CLIENT_SECRET, NECTERE_RELAY_GITHUB_CLIENT_SECRET)
+#   inside {{.EnvFile}} with mode 0600 owned by root:{{.Group}} (or {{.User}}:{{.Group}}).
+# - Ensure {{.ConfigPath}} has mode 0600 owned by {{.User}}:{{.Group}}.
+# - To enable direct --upstream mode, native --tls-cert/--tls-key, or custom --comlink-bin,
+#   override ExecStartPre/ExecStart via `systemctl edit nectere-relay` (set ProtectHome=read-only
+#   if referencing binaries or key files under /home).
+
+[Unit]
+Description=Nectere MCP OAuth 2.1 Relay
+Documentation=https://github.com/WillBeebe/nectere/blob/main/docs/RELAY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{.User}}
+Group={{.Group}}
+WorkingDirectory={{.StateDir}}
+EnvironmentFile=-{{.EnvFile}}
+
+ExecStartPre={{.RelayBin}} --check-config --config {{.ConfigPath}} --state-db {{.StateDB}} --listen {{.ListenAddr}}
+ExecStart={{.RelayBin}} --config {{.ConfigPath}} --state-db {{.StateDB}} --listen {{.ListenAddr}}
+# SIGHUP atomically reloads policy.json, TLS keypairs, and Comlink peer allowlists.
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Filesystem & privilege hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{.StateDir}}
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nectere-relay
+
+[Install]
+WantedBy=multi-user.target

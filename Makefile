@@ -9,7 +9,7 @@ DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz)
 
-.PHONY: all build test test-race itest-offline itest-live tidy install dist dist-all dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
+.PHONY: all build build-tui build-relay test test-race itest-offline itest-live tidy install dist dist-all dist-relay dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -31,6 +31,16 @@ build:
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-exec ./cmd/nectere-exec
+
+build-tui:
+	mkdir -p bin
+	cd claude/tui && CGO_ENABLED=0 GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o ../../bin/nectere-tui ./cmd/nectere-tui
+	chmod +x bin/nectere-tui
+
+build-relay:
+	mkdir -p bin
+	CGO_ENABLED=0 GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o bin/nectere-relay ./cmd/nectere-relay
+	chmod +x bin/nectere-relay
 
 test:
 	GOCACHE=$(GOCACHE) go test -v ./...
@@ -138,7 +148,7 @@ dist:
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Antigravity plugin bundle: $(DIST_TARBALL)"
 
 clean:
-	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec $(DIST_DIR)
+	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-relay bin/nectere-tui $(DIST_DIR)
 
 CODEX_PLUGIN_LINK ?= $(if $(CODEX_HOME),$(CODEX_HOME)/plugins/codex-nectere,$(HOME)/.codex/plugins/codex-nectere)
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
@@ -253,6 +263,7 @@ dist-claude: claude-agents
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
+	cd claude/tui && CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o $(abspath $(CLAUDE_DIST_STAGE))/bin/nectere-tui ./cmd/nectere-tui
 	chmod +x $(CLAUDE_DIST_STAGE)/bin/*
 	cp claude/.mcp.json claude/claude_desktop_config.example.json .runtime_version README.md $(CLAUDE_DIST_STAGE)/
 	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/
@@ -333,6 +344,20 @@ dist-claude-mcpb: claude-agents
 		'                zf.writestr(zi, rf.read(), compress_type=zipfile.ZIP_DEFLATED)' \
 		| python3 - $(CLAUDE_MCPB_STAGE) $(CLAUDE_MCPB_FILE) $(TARGET_OS)
 	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude Desktop MCPB bundle: $(CLAUDE_MCPB_FILE)"
+
+RELAY_DIST_STAGE := $(DIST_DIR)/staging/nectere-relay
+RELAY_DIST_TARBALL := $(DIST_DIR)/nectere-relay-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+
+dist-relay:
+	rm -rf $(RELAY_DIST_STAGE) $(RELAY_DIST_TARBALL)
+	mkdir -p $(RELAY_DIST_STAGE)/bin $(RELAY_DIST_STAGE)/deploy/relay $(RELAY_DIST_STAGE)/docs
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(RELAY_DIST_STAGE)/bin/nectere-relay ./cmd/nectere-relay
+	chmod +x $(RELAY_DIST_STAGE)/bin/nectere-relay
+	cp -R deploy/relay/. $(RELAY_DIST_STAGE)/deploy/relay/
+	cp docs/RELAY.md $(RELAY_DIST_STAGE)/docs/
+	cp .runtime_version $(RELAY_DIST_STAGE)/
+	COPYFILE_DISABLE=1 tar -czf $(RELAY_DIST_TARBALL) -C $(DIST_DIR)/staging nectere-relay
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Nectere Relay bundle: $(RELAY_DIST_TARBALL)"
 
 install-claude:
 	$(MAKE) dist-claude TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
