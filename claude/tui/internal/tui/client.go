@@ -326,7 +326,7 @@ func discoverRuntimeDirect(host, dataDir, runtimeFile string) (*RuntimeInfo, str
 			case "opencode", "opencode-cli":
 				add(filepath.Join(home, ".local", "share", "opencode", "plugin_data", "opencode-nectere", "runtime.json"))
 			}
-			for _, app := range []string{"antigravity", "jetski", "antigravity-ide", "antigravity-cli"} {
+			for _, app := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
 				add(filepath.Join(home, ".gemini", app, "plugin_data", "nectere", "runtime.json"))
 				add(filepath.Join(home, ".gemini", app, "sidecar_data", "nectere", "dag_runner", "data", "runtime.json"))
 			}
