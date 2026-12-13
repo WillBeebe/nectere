@@ -263,6 +263,9 @@ type compiledProfile struct {
 	r2SecondaryFallbackRungs []cascadeRung
 	liteSpilloverCandidates  []modelCatalogEntry
 	orchestratorEnums        map[string]bool
+	thinkingEffortLadders    map[string][]string
+	thinkingCheckpointByEnum map[string]string
+	nextModelTierEnums       []string
 	defaultLiteModel         modelprofile.ModelSpec
 	hasDefaultLiteModel      bool
 }
@@ -366,24 +369,26 @@ func stringMapsEqual(a, b map[string]string) bool {
 
 func compileProfile(p modelprofile.Profile) *compiledProfile {
 	cp := &compiledProfile{
-		raw:                  p,
-		models:               p.Models,
-		catalogByQuery:       make(map[string]modelCatalogEntry, len(p.Models)*4),
-		entryByUpperEnum:     make(map[string]modelCatalogEntry, len(p.Models)),
-		canonicalAliasByEnum: make(map[string]string, len(p.Models)),
-		enumBucketHints:      make(map[string]string, len(p.Models)),
-		bucketHints:          make(map[string]BucketMeta, len(p.Buckets)),
-		bucketSpecByLow:      make(map[string]modelprofile.BucketSpec, len(p.Buckets)),
-		checkpointWTUWeight:  make(map[string]float64, len(p.Models)),
-		opAMap:               make(map[string][]cascadeRung, len(p.Models)),
-		opBChainMap:          make(map[string][]string, len(p.Models)),
-		opCMap:               make(map[string][]cascadeRung, len(p.Models)),
-		opDSubMap:            make(map[string][]string, len(p.Models)),
-		outageFBMap:          make(map[string][]string, len(p.Models)),
-		googleByRank:         make(map[int][]string),
-		anthPrimaryByRank:    make(map[int][]string),
-		anthPeerByRank:       make(map[int][]string),
-		orchestratorEnums:    make(map[string]bool),
+		raw:                      p,
+		models:                   p.Models,
+		catalogByQuery:           make(map[string]modelCatalogEntry, len(p.Models)*4),
+		entryByUpperEnum:         make(map[string]modelCatalogEntry, len(p.Models)),
+		canonicalAliasByEnum:     make(map[string]string, len(p.Models)),
+		enumBucketHints:          make(map[string]string, len(p.Models)),
+		bucketHints:              make(map[string]BucketMeta, len(p.Buckets)),
+		bucketSpecByLow:          make(map[string]modelprofile.BucketSpec, len(p.Buckets)),
+		checkpointWTUWeight:      make(map[string]float64, len(p.Models)),
+		opAMap:                   make(map[string][]cascadeRung, len(p.Models)),
+		opBChainMap:              make(map[string][]string, len(p.Models)),
+		opCMap:                   make(map[string][]cascadeRung, len(p.Models)),
+		opDSubMap:                make(map[string][]string, len(p.Models)),
+		outageFBMap:              make(map[string][]string, len(p.Models)),
+		googleByRank:             make(map[int][]string),
+		anthPrimaryByRank:        make(map[int][]string),
+		anthPeerByRank:           make(map[int][]string),
+		orchestratorEnums:        make(map[string]bool),
+		thinkingEffortLadders:    make(map[string][]string),
+		thinkingCheckpointByEnum: make(map[string]string),
 	}
 
 	for _, b := range p.Buckets {
@@ -745,7 +750,108 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		}
 	}
 
+	// Build profile-driven model_tier ladder (non-orchestrator, non-lite Next-role models, highest rank first).
+	var nextTierEntries []rankedGoogle
+	nextTierSet := make(map[string]bool)
+	for _, g := range allGoogle {
+		if g.isNext && g.isOrch == 0 && g.rank > 1 && !cp.isLiteBucket(g.bucketID) {
+			nextTierEntries = append(nextTierEntries, g)
+		}
+	}
+	slices.SortFunc(nextTierEntries, func(a, b rankedGoogle) int {
+		return cmp.Or(
+			cmp.Compare(b.rank, a.rank),
+			cmp.Compare(b.think, a.think),
+			cmp.Compare(a.order, b.order),
+		)
+	})
+	for _, g := range nextTierEntries {
+		u := strings.ToUpper(g.enum)
+		if !nextTierSet[u] {
+			nextTierSet[u] = true
+			cp.nextModelTierEnums = append(cp.nextModelTierEnums, g.enum)
+		}
+	}
+
+	// Build strictly intra-checkpoint thinking_effort ladders (highest -> lowest effort)
+	// for all non-next, non-orchestrator, non-lite checkpoints with >= 2 effort variants.
+	type effortEntry struct {
+		enum   string
+		effort int
+		rank   int
+		order  int
+	}
+	byCkpt := make(map[string][]effortEntry)
+	for idx, s := range p.Models {
+		enum := specEnum(s)
+		if enum == "" {
+			continue
+		}
+		upper := strings.ToUpper(enum)
+		entry := cp.entryByUpperEnum[upper]
+		if nextTierSet[upper] || cp.orchestratorEnums[upper] || entry.rank <= 1 || cp.isLiteBucket(entry.bucketID) {
+			continue
+		}
+		ckpt := strings.ToLower(strings.TrimSpace(entry.checkpoint))
+		if ckpt == "" {
+			continue
+		}
+		eff := effortLevelScore(s.Alias + " " + s.Label + " " + s.Code)
+		if eff == 0 {
+			continue
+		}
+		byCkpt[ckpt] = append(byCkpt[ckpt], effortEntry{enum: enum, effort: eff, rank: entry.rank, order: idx})
+	}
+	for ckpt, list := range byCkpt {
+		if len(list) < 2 {
+			continue
+		}
+		slices.SortFunc(list, func(a, b effortEntry) int {
+			return cmp.Or(
+				cmp.Compare(b.effort, a.effort),
+				cmp.Compare(b.rank, a.rank),
+				cmp.Compare(a.order, b.order),
+			)
+		})
+		rungs := make([]string, 0, len(list))
+		seenRung := make(map[string]bool, len(list))
+		for _, it := range list {
+			u := strings.ToUpper(it.enum)
+			if seenRung[u] {
+				continue
+			}
+			seenRung[u] = true
+			rungs = append(rungs, it.enum)
+			cp.thinkingCheckpointByEnum[u] = ckpt
+		}
+		if len(rungs) >= 2 {
+			cp.thinkingEffortLadders[ckpt] = rungs
+		} else {
+			for _, en := range rungs {
+				delete(cp.thinkingCheckpointByEnum, strings.ToUpper(en))
+			}
+		}
+	}
+
 	return cp
+}
+
+func effortLevelScore(s string) int {
+	has := tokenizeModelText(s)
+	switch {
+	case has["max"]:
+		return 5
+	case has["xhigh"]:
+		return 4
+	case has["high"]:
+		return 3
+	case has["medium"] || has["med"]:
+		return 2
+	case has["low"]:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func (cp *compiledProfile) bucketSpec(bid string) (modelprofile.BucketSpec, bool) {
@@ -1076,6 +1182,12 @@ func (cp *compiledProfile) inferCostRank(label, enum, requested string) int {
 	if isLiteralLiteToken(label, enum, requested) {
 		return 1
 	}
+	if rank, ok := InferClaudeModelRank(label, enum, requested); ok {
+		return rank
+	}
+	if rank, ok := InferOpenCodeModelRank(label, enum, requested); ok {
+		return rank
+	}
 	if e, ok := cp.lookupAny(enum, requested, label); ok && e.rank > 0 {
 		return e.rank
 	}
@@ -1126,6 +1238,12 @@ func (cp *compiledProfile) inferCheckpoint(label, enum, requested string) string
 	}
 	if isLiteralLiteToken(label, enum, requested) {
 		return "flash-lite"
+	}
+	if ckpt := InferClaudeCheckpoint(label, enum, requested); ckpt != "" {
+		return ckpt
+	}
+	if ckpt := InferOpenCodeCheckpoint(label, enum, requested); ckpt != "" {
+		return ckpt
 	}
 	if e, ok := cp.lookupAny(enum, requested, label); ok && e.checkpoint != "" {
 		return e.checkpoint
@@ -1254,7 +1372,10 @@ func AutoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 
 func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 	enum, label := strings.TrimSpace(m.ModelEnum), strings.TrimSpace(m.Label)
-	if !isCodexModelIDWithProfile(enum, cp) && !isCodexModelIDWithProfile(label, cp) {
+	isHostSpecific := isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) ||
+		IsClaudeModelID(enum) || IsClaudeModelID(label) ||
+		IsOpenCodeModelID(enum) || IsOpenCodeModelID(label)
+	if !isHostSpecific {
 		if e, ok := cp.lookupModelInfo(m); ok {
 			return modelCatalogEntry{
 				enum:       nonEmpty(enum, e.enum),
@@ -1270,14 +1391,26 @@ func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEnt
 	}
 	joined := modelSearchText(m, true)
 	family := inferModelFamilyWithProfile(label, enum, "", cp)
-	switch {
-	case family == "other" && hasExplicitXAIMarker(joined):
+	if family == "other" && hasExplicitXAIMarker(joined) {
 		family = "xai"
-	case (isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other":
+	}
+	if (IsOpenCodeModelID(enum) || IsOpenCodeModelID(label)) && family == "other" {
+		if ocFam := openCodeModelFamily(label, enum, ""); ocFam != "" {
+			family = ocFam
+		}
+	}
+	if (IsClaudeModelID(enum) || IsClaudeModelID(label)) && family == "other" {
+		family = "anthropic"
+	}
+	if (isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other" {
 		family = "openai"
 	}
 	rank := 3
-	if rk, ok := InferCodexModelRank(label, enum, ""); ok && family == "openai" {
+	if rk, ok := InferOpenCodeModelRank(label, enum, ""); ok {
+		rank = rk
+	} else if rk, ok := InferClaudeModelRank(label, enum, ""); ok {
+		rank = rk
+	} else if rk, ok := InferCodexModelRank(label, enum, ""); ok && family == "openai" {
 		rank = rk
 	} else {
 		has := tokenizeModelText(joined)
@@ -1334,6 +1467,17 @@ func canonicalAliasForEnum(enum string) string {
 // NextEscalationTarget returns the next higher model rung on ladder above the
 // member's current model, up to the top rung.
 func NextEscalationTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	idSeed := nonEmpty(currentEnum, nonEmpty(currentLabel, currentRequested))
+	if (IsClaudeModelID(idSeed) && (len(ladder) == 0 || isDefaultEscalationLadder(ladder) || slices.Equal(ladder, DefaultClaudeEscalationLadder) ||
+		(slices.ContainsFunc(ladder, IsClaudeModelID) && !slices.ContainsFunc(ladder, hasNonClaudeModelMarker)))) ||
+		(len(ladder) > 0 && slices.Equal(ladder, DefaultClaudeEscalationLadder)) {
+		return nextClaudeOfflineLadderTarget(currentEnum, currentLabel, currentRequested, ladder)
+	}
+	if (IsOpenCodeModelID(idSeed) && (len(ladder) == 0 || isDefaultEscalationLadder(ladder) || slices.Equal(ladder, DefaultOpenCodeEscalationLadder) ||
+		slices.ContainsFunc(ladder, IsOpenCodeModelID))) ||
+		(len(ladder) > 0 && slices.Equal(ladder, DefaultOpenCodeEscalationLadder)) {
+		return nextOpenCodeOfflineLadderTarget(currentEnum, currentLabel, currentRequested, ladder)
+	}
 	if isCodexModelRef(currentEnum, currentLabel, currentRequested) {
 		return "", "", "", "", false
 	}
@@ -1428,7 +1572,30 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 		return lsclient.ResolvedModel{Enum: liteEnum, Label: liteLabel}, liteAlias, "", nil
 	}
 	models, err := ls.GetModels(ctx)
-	if err == nil && IsCodexModelCatalog(models) {
+	profile := driverModelProfile(ls)
+	if err == nil && IsClaudeModelCatalog(models, profile) {
+		dec, cErr := resolveClaudeCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile})
+		if cErr != nil {
+			return lsclient.ResolvedModel{}, "", "", cErr
+		}
+		note := ""
+		if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
+			note = fmt.Sprintf("Claude haiku spillover -> %s", dec.Resolved.Enum)
+		}
+		return dec.Resolved, dec.Resolved.Enum, note, nil
+	}
+	if err == nil && IsOpenCodeModelCatalog(models, profile) {
+		dec, cErr := resolveOpenCodeCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile})
+		if cErr != nil {
+			return lsclient.ResolvedModel{}, "", "", cErr
+		}
+		note := ""
+		if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
+			note = fmt.Sprintf("OpenCode lite spillover -> %s", dec.Resolved.Enum)
+		}
+		return dec.Resolved, dec.Resolved.Enum, note, nil
+	}
+	if err == nil && !strings.EqualFold(profile, "cursor") && !strings.EqualFold(profile, "claude") && !strings.EqualFold(profile, "opencode") && IsCodexModelCatalog(models) {
 		if dec, cErr := resolveCodexCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true}); cErr == nil {
 			note := ""
 			if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
@@ -1629,6 +1796,12 @@ func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
 
 // ModelRoleTag returns a concise cost/role annotation for live model catalog listings.
 func ModelRoleTag(m lsclient.ModelInfo) string {
+	if tag, ok := ClaudeModelRoleTag(m); ok {
+		return tag
+	}
+	if tag, ok := OpenCodeModelRoleTag(m); ok {
+		return tag
+	}
 	if tag, ok := CodexModelRoleTag(m); ok {
 		return tag
 	}
@@ -2038,6 +2211,10 @@ type aggregatedBuckets struct {
 }
 
 func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time, prof *compiledProfile) aggregatedBuckets {
+	return aggregateModelBucketsWithProfile(models, now, prof, "")
+}
+
+func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time, prof *compiledProfile, profile string) aggregatedBuckets {
 	if prof == nil {
 		prof = currentCompiledProfile()
 	}
@@ -2094,7 +2271,9 @@ func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time, prof *com
 		}
 	}
 	reservePct := VerifierReservePct()
-	codexCatalog := isCodexModelCatalogWithProfile(models, prof)
+	p := strings.TrimSpace(profile)
+	codexCatalog := !strings.EqualFold(p, "cursor") && !strings.EqualFold(p, "claude") && !strings.EqualFold(p, "opencode") && isCodexModelCatalogWithProfile(models, prof)
+	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && len(liveEnabledByFamily) == 1 && liveEnabledByFamily["anthropic"] == 1
 	for bid, bv := range res.byBucket {
 		bv.disabledAll = !bv.anyEnabled
 		if bv.resetAt.IsZero() {
@@ -2105,7 +2284,8 @@ func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time, prof *com
 		}
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= DefaultHardQuotaFloorPct)
 		if isSingleBucketReserveFamily(bv.meta.Family) && liveEnabledByFamily[bv.meta.Family] == 1 && bv.anyEnabled &&
-			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai")) {
+			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai")) &&
+			!(soleClaudeCatalog && strings.EqualFold(bv.meta.Family, "anthropic")) {
 			bv.verifierReservePct = reservePct
 			bv.verifierReserveActive = !bv.expired && bv.quotaKnown && bv.quotaPct <= reservePct
 		}
@@ -2118,7 +2298,7 @@ func (c *BucketQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 		return
 	}
 	now := c.now()
-	agg := aggregateModelBuckets(models, now, currentCompiledProfile())
+	agg := aggregateModelBucketsWithProfile(models, now, currentCompiledProfile(), c.ModelProfile())
 	facts := resources.BucketObservations{ByBucket: make(map[string]resources.BucketObservation, len(agg.byBucket)), ModelBuckets: agg.modelBuckets, LabelBuckets: agg.labelBuckets}
 	for id, b := range agg.byBucket {
 		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
@@ -2201,6 +2381,7 @@ type CascadeRequest struct {
 	Role                     string
 	QuotaClass               string
 	CostTier                 string
+	ModelProfile             string
 	WorkerWidth              int
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
@@ -2260,7 +2441,18 @@ type cascadeEvalContext struct {
 	has3PCatalog bool
 }
 
+func bucketsModelProfile(bc *BucketQuotaController) string {
+	if bc == nil {
+		return ""
+	}
+	return bc.ModelProfile()
+}
+
 func buildCascadeEvalContext(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, now time.Time) *cascadeEvalContext {
+	return buildCascadeEvalContextWithProfile(models, bc, cong, now, bucketsModelProfile(bc))
+}
+
+func buildCascadeEvalContextWithProfile(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, now time.Time, profile string) *cascadeEvalContext {
 	if now.IsZero() {
 		now = time.Now()
 		if bc != nil {
@@ -2268,7 +2460,7 @@ func buildCascadeEvalContext(models []lsclient.ModelInfo, bc *BucketQuotaControl
 		}
 	}
 	prof := currentCompiledProfile()
-	agg := aggregateModelBuckets(models, now, prof)
+	agg := aggregateModelBucketsWithProfile(models, now, prof, profile)
 	byEnum := make(map[string]lsclient.ModelInfo, len(models))
 	byLabel := make(map[string]lsclient.ModelInfo, len(models))
 	byAliasHint := make(map[string]lsclient.ModelInfo, len(models))
@@ -2946,7 +3138,11 @@ func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 // ResolveModelWithCascadeFromModels runs the pure unified Op D / Op A / Op B / Op C /
 // Headroom x TTR / mid-lease stickiness cascade pipeline against models.
 func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
-	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, req.Now)
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
+	if req.ModelProfile == "" && effProfile != "" {
+		req.ModelProfile = effProfile
+	}
+	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
 	prof := eval.prof
 	requestedTrim, effectiveTier := strings.TrimSpace(req.Requested), NormalizeCostTier(req.CostTier)
 	isAuto := req.IsAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto")
@@ -2957,7 +3153,13 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	if EffectiveQuotaClass(req.QuotaClass, req.Role) == QuotaClassZeroToken && isAuto {
 		return CascadeDecision{Operator: "zero_token", Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
 	}
-	if isCodexModelCatalogWithProfile(models, prof) {
+	if IsClaudeModelCatalog(models, effProfile) {
+		return resolveClaudeCascade(models, req)
+	}
+	if IsOpenCodeModelCatalog(models, effProfile) {
+		return resolveOpenCodeCascade(models, req)
+	}
+	if !strings.EqualFold(effProfile, "cursor") && !strings.EqualFold(effProfile, "claude") && !strings.EqualFold(effProfile, "opencode") && isCodexModelCatalogWithProfile(models, prof) {
 		return resolveCodexCascade(models, req)
 	}
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && !req.AllowSpillover {
@@ -3141,9 +3343,15 @@ func allPrimaryAnthropicDisabled(e *cascadeEvalContext) bool {
 // ResolveModelWithCascade resolves a model request through the unified cascade
 // pipeline using the live Language Server catalog.
 func ResolveModelWithCascade(ctx context.Context, ls lsclient.API, req CascadeRequest) (CascadeDecision, error) {
+	if strings.TrimSpace(req.ModelProfile) == "" {
+		req.ModelProfile = nonEmpty(driverModelProfile(ls), bucketsModelProfile(req.Buckets))
+	}
 	if ls != nil {
 		if models, err := ls.GetModels(ctx); err == nil && len(models) > 0 {
 			if req.Buckets != nil {
+				if req.ModelProfile != "" && req.Buckets.ModelProfile() == "" {
+					req.Buckets.SetModelProfile(req.ModelProfile)
+				}
 				req.Buckets.UpdateFromModels(models)
 			}
 			return ResolveModelWithCascadeFromModels(models, req)
@@ -3154,7 +3362,30 @@ func ResolveModelWithCascade(ctx context.Context, ls lsclient.API, req CascadeRe
 			if strings.HasPrefix(strings.ToLower(target), "auto:") && tier == "" {
 				tier = NormalizeCostTier(strings.TrimPrefix(strings.ToLower(target), "auto:"))
 			}
-			target = resolveAutoModel(req.Role, req.WorkerWidth, 0, tier)
+			switch strings.ToLower(strings.TrimSpace(req.ModelProfile)) {
+			case "claude":
+				switch tier {
+				case CostTierTrivial:
+					target = DefaultClaudeEscalationLadder[0]
+				case CostTierComplex, CostTierCritical:
+					target = DefaultClaudeEscalationLadder[2]
+				default:
+					target = DefaultClaudeEscalationLadder[1]
+				}
+			case "opencode":
+				switch tier {
+				case CostTierTrivial:
+					target = DefaultOpenCodeEscalationLadder[0]
+				case CostTierComplex:
+					target = DefaultOpenCodeEscalationLadder[2]
+				case CostTierCritical:
+					target = DefaultOpenCodeEscalationLadder[3]
+				default:
+					target = DefaultOpenCodeEscalationLadder[1]
+				}
+			default:
+				target = resolveAutoModel(req.Role, req.WorkerWidth, 0, tier)
+			}
 		}
 		res, rErr := ls.ResolveModel(ctx, target)
 		if rErr != nil {
@@ -3177,6 +3408,7 @@ type VerticalEscalationRequest struct {
 	CurrentRequested         string
 	Role                     string
 	QuotaClass               string
+	ModelProfile             string
 	MaxRank                  int
 	JumpToCeiling            bool
 	RequireStrictCrossFamily bool
@@ -3189,12 +3421,39 @@ type VerticalEscalationRequest struct {
 
 // SelectNextVerticalRung picks the next healthy higher-capability model rung.
 func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
-	if IsCodexModelCatalog(req.Models) || isCodexModelRef(req.CurrentEnum, req.CurrentLabel, req.CurrentRequested) {
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
+	if req.ModelProfile == "" && effProfile != "" {
+		req.ModelProfile = effProfile
+	}
+	hasCatalog := len(req.Models) > 0
+	curEnum, curLabel, curReq := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
+	idSeed := nonEmpty(curEnum, nonEmpty(curLabel, curReq))
+	if len(req.CustomLadder) > 0 && slices.Equal(req.CustomLadder, DefaultClaudeEscalationLadder) {
+		return selectNextClaudeVerticalRung(req)
+	}
+	if len(req.CustomLadder) > 0 && slices.Equal(req.CustomLadder, DefaultOpenCodeEscalationLadder) {
+		return selectNextOpenCodeVerticalRung(req)
+	}
+	claudeCustom := len(req.CustomLadder) == 0 ||
+		isDefaultEscalationLadder(req.CustomLadder) ||
+		(!slices.ContainsFunc(req.CustomLadder, hasNonClaudeModelMarker) && slices.ContainsFunc(req.CustomLadder, IsClaudeModelID))
+	if claudeCustom && (IsClaudeModelCatalog(req.Models, effProfile) ||
+		(!hasCatalog && (strings.EqualFold(effProfile, "claude") || (effProfile == "" && IsClaudeModelID(idSeed))))) {
+		return selectNextClaudeVerticalRung(req)
+	}
+	openCodeCustom := len(req.CustomLadder) == 0 ||
+		isDefaultEscalationLadder(req.CustomLadder) ||
+		slices.ContainsFunc(req.CustomLadder, IsOpenCodeModelID)
+	if openCodeCustom && (IsOpenCodeModelCatalog(req.Models, effProfile) ||
+		(!hasCatalog && (strings.EqualFold(effProfile, "opencode") || (effProfile == "" && IsOpenCodeModelID(idSeed))))) {
+		return selectNextOpenCodeVerticalRung(req)
+	}
+	if !strings.EqualFold(effProfile, "cursor") && !strings.EqualFold(effProfile, "claude") && !strings.EqualFold(effProfile, "opencode") &&
+		(IsCodexModelCatalog(req.Models) || (!hasCatalog && isCodexModelRef(curEnum, curLabel, curReq))) {
 		return selectNextCodexVerticalRung(req)
 	}
-	eval, hasCatalog := buildCascadeEvalContext(req.Models, req.Buckets, req.Congestion, time.Time{}), len(req.Models) > 0
+	eval := buildCascadeEvalContextWithProfile(req.Models, req.Buckets, req.Congestion, time.Time{}, effProfile)
 	prof := eval.prof
-	curEnum, curLabel, curReq := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel), strings.TrimSpace(req.CurrentRequested)
 	if curEnum == "" && curReq != "" {
 		if e, found := prof.lookup(curReq); found {
 			curEnum, curLabel = e.enum, nonEmpty(curLabel, e.label)
@@ -3614,6 +3873,7 @@ type AnnealingRequest struct {
 	InitialModel   string
 	Role           string
 	QuotaClass     string
+	ModelProfile   string
 	WarmLease      bool
 	ReadOnly       bool
 	TaskCostTier   string
@@ -3639,9 +3899,26 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	if len(models) == 0 && req.Buckets != nil {
 		models = req.Buckets.ModelsSnapshot()
 	}
-	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, time.Time{})
-	prof := eval.prof
+	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
+	if req.ModelProfile == "" && effProfile != "" {
+		req.ModelProfile = effProfile
+	}
 	curEnum, curLabel := strings.TrimSpace(req.CurrentEnum), strings.TrimSpace(req.CurrentLabel)
+	idSeed := nonEmpty(curEnum, nonEmpty(curLabel, req.InitialModel))
+	if IsClaudeModelCatalog(models, effProfile) ||
+		(len(models) == 0 && (strings.EqualFold(effProfile, "claude") || (effProfile == "" && IsClaudeModelID(idSeed)))) {
+		return selectNextClaudeAnnealRung(req, models)
+	}
+	if IsOpenCodeModelCatalog(models, effProfile) ||
+		(len(models) == 0 && (strings.EqualFold(effProfile, "opencode") || (effProfile == "" && IsOpenCodeModelID(idSeed)))) {
+		return selectNextOpenCodeAnnealRung(req, models)
+	}
+	if !strings.EqualFold(effProfile, "cursor") && !strings.EqualFold(effProfile, "claude") && !strings.EqualFold(effProfile, "opencode") &&
+		(IsCodexModelCatalog(models) || (len(models) == 0 && isCodexModelRef(curEnum, curLabel, req.InitialModel))) {
+		return selectNextCodexAnnealRung(req, models)
+	}
+	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, time.Time{}, effProfile)
+	prof := eval.prof
 	if curEnum == "" && curLabel != "" {
 		if e, found := prof.lookup(curLabel); found {
 			curEnum, curLabel = e.enum, e.label
@@ -3650,9 +3927,6 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	curRank := prof.inferCostRank(curLabel, curEnum, "")
 	if curRank <= 1 {
 		return "", "", "", "", "", false
-	}
-	if IsCodexModelCatalog(models) || isCodexModelRef(curEnum, curLabel, req.InitialModel) {
-		return selectNextCodexAnnealRung(req, models)
 	}
 	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, Congestion: req.Congestion, Now: eval.now}
 	curDisplay := nonEmpty(nonEmpty(curLabel, curEnum), nonEmpty(req.InitialModel, "current"))

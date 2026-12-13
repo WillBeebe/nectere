@@ -165,7 +165,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	f := newSettlementJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.Paused = true })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.Paused = true })
 	ls.stateStore = settlementProjectionFault{SwarmStateStore: ls.ensureStateStoreLocked(), snapshot: true}
 	ls.mu.Unlock()
 	_, err := f.mgr.ResolveTask(ResolveTaskRequest{SwarmID: f.id, CallerConvID: f.conv(RoleCoordinator), TaskName: "task", Outcome: "reject", Reason: "revise", AutoReclaim: true})
@@ -182,7 +182,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	}
 	ls = f.live()
 	ls.mu.Lock()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.Paused = false })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.Paused = false })
 	ls.mu.Unlock()
 	f.mgr.DrainWaitingPathsForSwarms([]string{f.id})
 	task = f.state().Tasks["task"]
@@ -222,7 +222,7 @@ func TestReviewJournalPropagatesUnknownAutomaticSettlement(t *testing.T) {
 	f := newReviewJournalFixture(t)
 	ls := f.live()
 	ls.mu.Lock()
-	mutateMetadataForTest(ls, func(st *SwarmSnapshot){ st.AutoSettle = true })
+	mutateMetadataForTest(ls, func(st *SwarmSnapshot) { st.AutoSettle = true })
 	ls.stateStore = settlementProjectionFault{SwarmStateStore: ls.ensureStateStoreLocked(), snapshot: true}
 	ls.mu.Unlock()
 	_, err := f.mgr.WitnessReview(WitnessReviewRequest{SwarmID: f.id, CallerConvID: f.conv("witness"), TaskName: "task", Assessment: "verified output"})

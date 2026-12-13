@@ -458,6 +458,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 	}
 
+	m.jevEnqueueWitnessSignalLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady)
+	if m.dynamicModel != nil {
+		m.dynamicModel.onWitnessReviewLocked(ls, rec, caller, effectiveDissent, isBlockPolicy, allReviewed)
+	}
+
 	// Autonomous Nexum settlement (AutoSettle=true): settle reviewed tasks directly
 	// using @coordinator's Ed25519 key in vault, inheriting opTok seamlessly.
 	if ls.aggregate.AutoSettle() {

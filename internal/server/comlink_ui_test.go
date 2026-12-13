@@ -194,8 +194,12 @@ await N.refreshFederationPeers(true);
 assert(lastMcpBody?.name === 'nex_federation_peers' && lastMcpBody?.arguments?.include_offline === true, 'queried nex_federation_peers');
 assertShown('healthy', 'freshness-mesh-badge', 'freshness-mesh-section');
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 2/2' && domIds['freshness-mesh-badge'].classList.contains('is-ok'), 'healthy badge');
-for (const s of ['2/2', 'git_ref', 'dual_lane']) assert(domIds['freshness-mesh-summary'].innerHTML.includes(s), 'summary ' + s);
-for (const s of ['gpu-farm-west', 'mother00alpha000', '12/16 slots', '14ms RTT']) assert(domIds['freshness-mesh-peers'].innerHTML.includes(s), 'peers ' + s);
+for (const s of ['2/2', '18/24 remote free (6 busy)', 'git_ref', 'dual_lane', 'mesh-policy-seg', 'data-pref-mesh-policy="auto_resource"']) assert(domIds['freshness-mesh-summary'].innerHTML.includes(s), 'summary ' + s);
+for (const s of ['gpu-farm-west', 'mother00alpha000', '12/16 free · 4 busy', '14ms RTT', 'mesh-slot-crown', 'mesh-card-edge', 'mesh-heat-wash', 'is-crown-card']) assert(domIds['freshness-mesh-peers'].innerHTML.includes(s), 'peers ' + s);
+N.ui.setProgressStyle('equalizer', { persist: false });
+N.ui.renderFederationMesh();
+assert(domIds['freshness-mesh-peers'].innerHTML.includes('data-progress-style="equalizer"') && domIds['freshness-mesh-peers'].innerHTML.includes('ms-eq-1'), 'mesh crown syncs with progress style');
+N.ui.setProgressStyle('breakout', { persist: false });
 assertHidden('healthy', 'btn-popover-refresh-creds', 'connection-banner');
 
 nextFetchHandler = () => mkMesh([{ ...mkAlpha(), supports_git_ref_remote: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'laptop-edge', online: false, state: 'reconnecting', hello_verified: false, ineligible_reason: 'gcert_expired', free_slots: 0, max_local_workers: 8, rtt_ms: 85 }], true, 1);
@@ -213,5 +217,162 @@ assertShown('offline', 'connection-banner', 'btn-popover-refresh-creds', 'btn-re
 `
 	runJSHarness(t, "comlink_ui_runtime_test",
 		[]string{"assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "js:" + swarmDagStubs, "assets/js/07_boot.js"},
+		false, prelude, body)
+}
+
+func TestPeersDropdownP1_ThreeTabGlassHub_JSRuntime(t *testing.T) {
+	prelude := jsDOMShim + `
+const domIds = {};
+const makeTreeEl = (id, cls) => {
+  const el = makeEl(id, cls);
+  el.children = [];
+  const origSetHtml = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'innerHTML') || null;
+  el.removeChild = (c) => {
+    const i = el.children.indexOf(c);
+    if (i >= 0) el.children.splice(i, 1);
+    if (c && c.parentNode === el) c.parentNode = null;
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  el.appendChild = (c) => {
+    if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
+    if (c) { c.parentNode = el; if (c.id) domIds[c.id] = c; if (!el.children.includes(c)) el.children.push(c); }
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  el.insertBefore = (c, ref) => {
+    if (ref !== null && ref !== undefined && ref.parentNode !== el) {
+      throw new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+    }
+    if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
+    if (c) { c.parentNode = el; if (c.id) domIds[c.id] = c; }
+    const oldIdx = el.children.indexOf(c);
+    if (oldIdx >= 0) el.children.splice(oldIdx, 1);
+    const idx = ref ? el.children.indexOf(ref) : -1;
+    if (idx >= 0) el.children.splice(idx, 0, c);
+    else el.children.push(c);
+    el.firstChild = el.firstElementChild = el.children[0] || null;
+    return c;
+  };
+  el.querySelectorAll = () => [];
+  el.querySelector = () => null;
+  if (id) domIds[id] = el;
+  return el;
+};
+for (const [id, cls] of [
+  ['tab-swarm', 'tab-panel active'], ['subtab-overview', 'subtab-panel active'],
+  ['app-topbar', 'topbar'], ['freshness-anchor', 'popover-anchor'],
+  ['swarm-hero-header', ''], ['swarm-hero-actions', 'header-actions'],
+  ['btn-swarm-peek-coord', 'btn-ghost btn-sm'], ['sw-summary-peers', 'summary-stat hidden'],
+  ['peers-drawer-dot', 'status-dot ok'], ['peers-drawer-repo', 'peers-hub-repo'],
+  ['peers-drawer-meta', 'muted-text mono peers-drawer-meta'], ['peers-drawer-status', 'pill pill-ok'],
+  ['peers-tab-peers', 'peers-tab-btn active'], ['peers-tab-bus', 'peers-tab-btn'], ['peers-tab-send', 'peers-tab-btn'],
+  ['peers-overlap-banner', 'peers-ov-banner hidden'], ['peers-drawer-body', 'peers-drawer-body'],
+  ['peers-composer-form', 'peers-composer hidden'], ['peers-msg-to', 'peers-select'],
+  ['peers-msg-intent', 'peers-select'], ['peers-msg-paths', 'peers-input'],
+  ['peers-msg-text', 'peers-input'], ['btn-peers-msg-send', 'btn-primary btn-sm'],
+  ['btn-refresh-swarm-peers', 'btn-ghost btn-icon'], ['btn-close-swarm-peers', 'btn-ghost btn-icon'],
+]) makeTreeEl(id, cls);
+domIds['app-topbar'].appendChild(domIds['freshness-anchor']);
+domIds['swarm-hero-actions'].appendChild(domIds['btn-swarm-peek-coord']);
+domIds['peers-tab-peers'].dataset.peersTab = 'peers';
+domIds['peers-tab-bus'].dataset.peersTab = 'bus';
+domIds['peers-tab-send'].dataset.peersTab = 'send';
+globalThis.document = {
+  hidden: false, hasFocus: () => true, activeElement: null,
+  getElementById: (id) => domIds[id] || null,
+  querySelector: (sel) => (sel === '#swarm-hero-header .header-actions' ? domIds['swarm-hero-actions'] : null),
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: (tag) => makeTreeEl('', ''),
+};
+globalThis.location = { search: '', pathname: '/' };
+globalThis.addEventListener = () => {};
+`
+	body := `
+const N = window.__nectere;
+const store = N.store;
+N.ui.bindStoreSubscriptions?.();
+N.swarm.bindStoreSubscriptions?.();
+N.api.listWorkspaces = () => Promise.resolve({ workspaces: [] });
+N.api.getWorkspaceEvents = () => Promise.resolve({ events: [], head_seq: 0 });
+N.graph = {
+  createGraphController: () => ({ update: () => {}, resize: () => {}, focusNode: () => {}, setSelectedKey: () => {}, getOrientation: () => 'TD' }),
+  computeTaskRecoveryLineage: () => ({ supersededBy: new Map(), bypassedBy: new Map() }),
+  extractTaskDeps: () => [],
+};
+
+const wsKey = '/workspace/repos/nectere';
+store.dispatch(N.actions.swarmDetailLoaded({
+  swarm_id: 'swm-self', title: 'Self Swarm', status: 'active', board_seq: 5, workspace_dir: wsKey,
+  tasks: { t1: { name: 't1', status: 'active' } }, members: { coordinator: { name: 'coordinator', state: 'working' } },
+  accords: {}, attention: [],
+}, [], { activate: true }));
+store.dispatch(N.actions.workspacesLoaded([{
+  ws_key: wsKey, branch: 'main', version: 1, bus_seq: 408, dirty_unmerged: false,
+  swarms: [
+    { swarm_id: 'swm-self', title: 'Self Swarm', status: 'active', branch: 'main', active_tasks: 1, active_members: 1 },
+    { swarm_id: 'swm-fleet', title: 'Fleet Supervisor', status: 'active', branch: 'main', active_tasks: 6, active_members: 14, leases: [{ path: 'internal/swarm/sup.go', mode: 'write' }] },
+  ],
+  solos: [{ session_id: 'conv:2b887837', conv_id: '2b887837', label: 'liveness-fixes-wt', branch: 'main', joined_explicit: true, soft_claims: { 'internal/swarm/watchdog.go': { path: 'internal/swarm/watchdog.go' } } }],
+  remotes: [{ session_id: 'mesh-probe', host_label: 'peer-hub', branch: 'main', kind: 'peer', write_paths: ['internal/comlinkbridge/federation.go'] }],
+}], { fetchedAt: Date.now() }));
+store.dispatch(N.actions.workspaceEventsLoaded(wsKey, [
+  { seq: 408, kind: 'message', intent: 'handoff', from_label: 'liveness-fixes-wt', body: 'Race-verified and staged.' },
+  { seq: 409, kind: 'overlap_notice', from_label: 'swm-fleet', body: 'Shared edit', paths: ['internal/swarm/watchdog.go'] },
+], 409, { replace: true }));
+
+// Open Peers dropdown via button click (mounted inside popover anchor)
+const btn = domIds['btn-swarm-peers'];
+assert(btn && btn.parentNode && btn.parentNode.id === 'swarm-peers-anchor', 'peers button mounted inside #swarm-peers-anchor');
+btn.dispatchClick();
+const drawer = domIds['swarm-peers-drawer'];
+assert(drawer && !drawer.classList.contains('hidden'), 'peers dropdown opened');
+assert(drawer.classList.contains('peers-popover') && drawer.parentNode.id === 'swarm-peers-anchor', 'peers dropdown anchored as floating popover');
+assert(domIds['peers-drawer-repo'].textContent === 'repos/nectere' && domIds['peers-drawer-meta'].textContent === 'main', 'repo & branch rendered in P1 header');
+assert(domIds['peers-tab-peers'].textContent === 'Peers (3)' && domIds['peers-tab-bus'].textContent === 'Bus (2)', 'tab counts reflect 3 peers and 2 bus events');
+assert(!domIds['peers-overlap-banner'].classList.contains('hidden') && domIds['peers-overlap-banner'].innerHTML.includes('watchdog.go'), 'overlap banner surfaced');
+
+const peersHtml = domIds['peers-drawer-body'].innerHTML;
+assert(peersHtml.includes('peer-card is-swarm') && peersHtml.includes('peer-card is-solo') && peersHtml.includes('peer-card is-remote'), 'Concept-19 colored left-edge peer cards rendered');
+assert(peersHtml.includes('peer-card-edge') && peersHtml.includes('Fleet Supervisor') && peersHtml.includes('liveness-fixes-wt'), 'peer cards contain titles and edge accents');
+assert(!peersHtml.includes('path-chips'), 'simplified P1 peers dropdown omits raw path-chips noise');
+assert(!domIds['peers-drawer-body'].classList.contains('hidden') && domIds['peers-composer-form'].classList.contains('hidden'), 'Peers tab shows body and hides composer');
+
+// Switch to Bus tab via delegated click on drawer
+const clickTab = (tab) => {
+  const target = { closest: (sel) => (sel === '[data-peers-tab]' ? { dataset: { peersTab: tab } } : null) };
+  (drawer.listeners?.click || []).forEach((fn) => fn({ target, stopPropagation: () => {} }));
+};
+clickTab('bus');
+assert(domIds['peers-drawer-body'].innerHTML.includes('Race-verified and staged.') && domIds['peers-composer-form'].classList.contains('hidden'), 'Bus tab renders feed and keeps composer hidden');
+
+// Switch to Message tab
+clickTab('send');
+assert(domIds['peers-drawer-body'].classList.contains('hidden') && !domIds['peers-composer-form'].classList.contains('hidden'), 'Message tab shows composer and hides list body');
+
+// closeAllPopovers closes the Peers dropdown cleanly
+N.ui.closeAllPopovers();
+assert(drawer.classList.contains('hidden'), 'closeAllPopovers closes peers dropdown');
+
+// Regression: moving #freshness-anchor into #swarm-hero-actions when #btn-swarm-peers is nested inside #swarm-peers-anchor
+// must insert before #swarm-peers-anchor instead of calling insertBefore with a non-child ref (#btn-swarm-peers).
+store.dispatch(N.actions.swarmsLoaded([{ swarm_id: 'swm-self', title: 'Self Swarm', status: 'active' }]));
+assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'freshness-anchor moved to swarm-hero-actions even when btn-swarm-peers already exists inside swarm-peers-anchor');
+assert(domIds['swarm-hero-actions'].children.indexOf(domIds['freshness-anchor']) < domIds['swarm-hero-actions'].children.indexOf(domIds['swarm-peers-anchor']), 'freshness-anchor placed before swarm-peers-anchor');
+
+// Regression: empty -> active transition with existing #swarm-peers-anchor preserves valid DOM order without NotFoundError.
+store.dispatch(N.actions.activeSwarmCleared());
+assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'freshness-anchor returns to app-topbar when swarm clears');
+store.dispatch(N.actions.swarmDetailLoaded({
+  swarm_id: 'swm-self', title: 'Self Swarm', status: 'active', board_seq: 5, workspace_dir: wsKey,
+  tasks: { t1: { name: 't1', status: 'active' } }, members: { coordinator: { name: 'coordinator', state: 'working' } },
+  accords: {}, attention: [],
+}, [], { activate: true }));
+assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'freshness-anchor returns cleanly to swarm-hero-actions on reload');
+assert(domIds['btn-swarm-peers'].parentNode && domIds['btn-swarm-peers'].parentNode.id === 'swarm-peers-anchor', 'btn-swarm-peers stays nested in swarm-peers-anchor');
+`
+	runJSHarness(t, "peers_dropdown_p1_runtime",
+		[]string{"assets/js/00_store.js", "assets/js/01_format.js", "assets/js/02_api.js", "assets/js/03_ui.js", "assets/js/05_swarm.js"},
 		false, prelude, body)
 }

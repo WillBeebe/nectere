@@ -122,6 +122,8 @@ func main() {
 		cmdResume(args)
 	case "swarm":
 		cmdSwarm(args)
+	case "jev":
+		cmdJev(args)
 	case "workspace":
 		cmdWorkspace(args)
 	case "exec-test":
@@ -174,6 +176,12 @@ Commands:
                                          Signed NECTERE_EXEC_TOKEN fallback for nex_board_post
   swarm witness-review --task T (--assessment A|--file F) [--dissent]
                                          Signed NECTERE_EXEC_TOKEN fallback for nex_witness_review
+  swarm graphs [--top N] [--mutations] [--json]
+                                         Inspect swarm DAG topology & mid-flight mutation leaderboard
+  jev report [--experiment ID] [--disagreements N] [--source all|live|replay] [--json]
+                                         Print Jev Beyond Decisions Keep/Tune/Toss scorecard
+  jev replay [--swarms-dir DIR] [--experiments CSV] [--limit N] [--model M] [--ab-model M] [--dry-run] [--json]
+                                         Replay historical swarms through Jev shadow decision hooks
   exec-test [--workspace DIR] [--timeout S] [--bypass-cache] [--env K=V] [--json] -- <cmd...>
                                          Run a fail-closed BuildBroker verification command (POST /api/verify/run)
   worktree list [--json]                 List managed git worktrees (GET /api/worktrees)
@@ -569,7 +577,7 @@ func printRunPretty(raw []byte) {
 
 func cmdSwarm(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish|work-report|wait|blackboard-put|board-post|witness-review> ...")
+		fmt.Fprintln(os.Stderr, "usage: dag-ctl swarm <list|status|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review> ...")
 		os.Exit(1)
 	}
 	sub := args[0]
@@ -780,12 +788,16 @@ func cmdSwarm(args []string) {
 			"kill_members": *killMembers,
 			"force":        *force,
 		}))
+	case "graphs":
+		if err := runSwarmGraphs(rest, os.Stdout); err != nil {
+			fatalf("%v", err)
+		}
 	case "work-report", "wait", "blackboard-put", "board-post", "witness-review":
 		if err := runSwarmExecFallback(sub, rest, os.Stdout, os.Stdin); err != nil {
 			fatalf("%v", err)
 		}
 	default:
-		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish|work-report|wait|blackboard-put|board-post|witness-review)", sub)
+		fatalf("unknown swarm subcommand %q (want list|status|stats|board|tree|verify|prune|finish|graphs|work-report|wait|blackboard-put|board-post|witness-review)", sub)
 	}
 }
 

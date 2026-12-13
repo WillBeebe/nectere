@@ -41,6 +41,10 @@ func normalizeBuiltinHookFormat(s string) (string, bool) {
 		return hookFormatCodex, true
 	case hookFormatCursor, "cursor-cli", "cursor-agent":
 		return hookFormatCursor, true
+	case hookFormatClaude, "claude-code", "claude-cli":
+		return hookFormatClaude, true
+	case hookFormatOpenCode, "opencode-cli":
+		return hookFormatOpenCode, true
 	default:
 		return "", false
 	}
@@ -367,7 +371,7 @@ func handlePostToolUse(in hookInput) map[string]any {
 }
 
 func extractEditedPath(args map[string]any) string {
-	for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {
+	for _, key := range []string{"Path", "TargetFile", "file_path", "path", "filePath", "notebook_path"} {
 		if v, ok := args[key].(string); ok {
 			if trimmed := strings.TrimSpace(v); trimmed != "" {
 				return trimmed
@@ -399,12 +403,20 @@ func matchWorkspaceKey(editedPath string, wsPaths []string) string {
 
 func isNectereServer(serverName string) bool {
 	s := strings.ToLower(strings.TrimSpace(serverName))
-	return s == "nectere" || s == "nectere_nectere" || strings.HasSuffix(s, "_nectere") || strings.HasSuffix(s, "-nectere")
+	return s == "nectere" ||
+		s == "nectere_nectere" ||
+		strings.HasSuffix(s, "_nectere") ||
+		strings.HasSuffix(s, "-nectere") ||
+		strings.HasSuffix(s, ":nectere") ||
+		strings.HasSuffix(s, "/nectere")
 }
 
 func isNectereDirectTool(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	return strings.HasPrefix(n, "nex_") ||
+		strings.HasPrefix(n, "nectere_nex_") ||
+		strings.Contains(n, "_nectere_nex_") ||
+		strings.Contains(n, "-nectere_nex_") ||
 		strings.HasPrefix(n, "mcp_nectere_") ||
 		(strings.HasPrefix(n, "mcp__") && strings.Contains(n, "nectere")) ||
 		(strings.HasPrefix(n, "mcp_") && strings.Contains(n, "nectere_nex_"))
@@ -414,7 +426,16 @@ func normalizeHookToolName(name string) string {
 	norm := activeconv.NormalizeToolName(name)
 	if strings.HasPrefix(strings.ToLower(norm), "mcp__") {
 		if idx := strings.LastIndex(norm, "__"); idx >= 0 && idx+2 < len(norm) {
-			return norm[idx+2:]
+			norm = norm[idx+2:]
+		}
+	}
+	lower := strings.ToLower(norm)
+	if strings.HasPrefix(lower, "nectere_nex_") {
+		return norm[len("nectere_"):]
+	}
+	for _, sep := range []string{"_nectere_nex_", "-nectere_nex_"} {
+		if idx := strings.Index(lower, sep); idx >= 0 {
+			return norm[idx+len("_nectere_"):]
 		}
 	}
 	return norm

@@ -125,20 +125,40 @@ func envDataFilePaths(filename string) []string {
 	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
 		paths = addCleanUniquePath(paths, filepath.Join(codexHome, "plugin_data", "codex-nectere", filename))
 	}
+	if cursorConfigDir := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cursorConfigDir != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(cursorConfigDir, "plugin_data", "cursor-nectere", filename))
+	}
+	if claudePluginData := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA")); claudePluginData != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(claudePluginData, filename))
+	}
+	if claudeConfigDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); claudeConfigDir != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(claudeConfigDir, "plugin_data", "claude-nectere", filename))
+	}
+	if openCodeConfigDir := strings.TrimSpace(os.Getenv("OPENCODE_CONFIG_DIR")); openCodeConfigDir != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(openCodeConfigDir, "plugin_data", "opencode-nectere", filename))
+	}
 	return paths
 }
 
 func appendFallbackDataFilePaths(paths []string, filename string) []string {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return paths
+	if err == nil && home != "" {
+		for _, appDir := range knownAppDataDirs {
+			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", filename))
+			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", filename))
+		}
+		if codexDir := DefaultCodexDataDir(home); codexDir != "" {
+			paths = addCleanUniquePath(paths, filepath.Join(codexDir, filename))
+		}
+		if cursorDir := DefaultCursorDataDir(home); cursorDir != "" {
+			paths = addCleanUniquePath(paths, filepath.Join(cursorDir, filename))
+		}
+		if claudeDir := DefaultClaudeDataDir(home); claudeDir != "" {
+			paths = addCleanUniquePath(paths, filepath.Join(claudeDir, filename))
+		}
 	}
-	for _, appDir := range knownAppDataDirs {
-		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", filename))
-		paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", filename))
-	}
-	if codexDir := DefaultCodexDataDir(home); codexDir != "" {
-		paths = addCleanUniquePath(paths, filepath.Join(codexDir, filename))
+	if openCodeDir := DefaultOpenCodeDataDir(home); openCodeDir != "" {
+		paths = addCleanUniquePath(paths, filepath.Join(openCodeDir, filename))
 	}
 	return paths
 }
@@ -557,6 +577,34 @@ func DefaultCodexDataDir(home string) string {
 	return filepath.Join(filepath.Clean(home), ".codex", "plugin_data", "codex-nectere")
 }
 
+// DefaultCursorDataDir returns the default Cursor plugin data directory under ~/.cursor.
+func DefaultCursorDataDir(home string) string {
+	if home = strings.TrimSpace(home); home == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".cursor", "plugin_data", "cursor-nectere")
+}
+
+// DefaultClaudeDataDir returns the default Claude plugin data directory under ~/.claude.
+func DefaultClaudeDataDir(home string) string {
+	if home = strings.TrimSpace(home); home == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".claude", "plugin_data", "claude-nectere")
+}
+
+// DefaultOpenCodeDataDir returns the default OpenCode plugin data directory under
+// $XDG_DATA_HOME/opencode or ~/.local/share/opencode.
+func DefaultOpenCodeDataDir(home string) string {
+	if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+		return filepath.Join(filepath.Clean(xdgData), "opencode", "plugin_data", "opencode-nectere")
+	}
+	if home = strings.TrimSpace(home); home == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(home), ".local", "share", "opencode", "plugin_data", "opencode-nectere")
+}
+
 // CodexDataDir resolves the default daemon directory for the current Codex home.
 func CodexDataDir() string {
 	if home := strings.TrimSpace(os.Getenv("CODEX_HOME")); home != "" {
@@ -786,8 +834,17 @@ func NormalizeToolName(name string) string {
 		if idx := strings.Index(n, "_nex_"); idx >= 0 {
 			return n[idx+1:]
 		}
+		return strings.TrimPrefix(n, "mcp_nectere_")
 	}
-	return strings.TrimPrefix(n, "mcp_nectere_")
+	if strings.HasPrefix(n, "nectere_nex_") {
+		return n[len("nectere_"):]
+	}
+	for _, sep := range []string{"_nectere_nex_", "-nectere_nex_"} {
+		if idx := strings.Index(n, sep); idx >= 0 {
+			return n[idx+len("_nectere_"):]
+		}
+	}
+	return n
 }
 
 func VerifyAndStripCaller(token, toolName string, args map[string]any) (string, bool, error) {

@@ -14,10 +14,13 @@ const makeBoardEl = (id, cls) => {
     return c;
   };
   el.insertBefore = (c, ref) => {
+    if (ref !== null && ref !== undefined && ref.parentNode !== el) {
+      throw new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+    }
     if (c) c.parentNode = el;
-    const idx = el.children.indexOf(ref);
+    const idx = ref ? el.children.indexOf(ref) : -1;
     if (idx >= 0) el.children.splice(idx, 0, c);
-    else el.children.unshift(c);
+    else el.children.push(c);
     el.firstChild = el.firstElementChild = el.children[0] || null;
     return c;
   };

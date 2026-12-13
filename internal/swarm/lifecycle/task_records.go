@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
@@ -83,4 +84,20 @@ func (a *Aggregate) RollbackUnregisteredTasks(names []string) {
 		}
 	}
 	a.taskOrder = slices.DeleteFunc(a.taskOrder, func(name string) bool { return removed[name] })
+}
+
+// SetTaskGraphDifficultyPrior updates a task's GraphDifficultyPrior and UpdatedAt timestamp.
+func (a *Aggregate) SetTaskGraphDifficultyPrior(name string, prior int, now time.Time) (*model.TaskRecord, bool) {
+	if a == nil {
+		return nil, false
+	}
+	task := a.tasks[name]
+	if task == nil {
+		return nil, false
+	}
+	task.GraphDifficultyPrior = prior
+	if !now.IsZero() {
+		task.UpdatedAt = now
+	}
+	return model.CloneTask(task), true
 }

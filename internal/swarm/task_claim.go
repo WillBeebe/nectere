@@ -96,10 +96,7 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 			witnessNames = append(witnessNames, singular)
 		}
 	case len(rec.RequiredWitnesses) > 0:
-		witnessNames = slices.Clone(rec.RequiredWitnesses)
-		if singular != "" && !slices.Contains(witnessNames, singular) {
-			witnessNames = append(witnessNames, singular)
-		}
+		witnessNames = m.resolvePinnedWitnessesLocked(ls, rec, assignee, singular)
 	case singular != "":
 		witnessNames = []string{singular}
 	default:
@@ -383,6 +380,248 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 		}
 	}
 	return witnessNames
+}
+
+// resolvePinnedWitnessesLocked preserves live entries in rec.RequiredWitnesses (plus optional
+// singular req.Witness) and auto-substitutes any missing or killed pinned witness with a live,
+// disjoint verifier (preferring the same ModelFamily and honoring RequireStrictCrossFamily).
+// If no valid replacement exists for a dead witness, the dead name is retained so claimTaskLocked
+// fails closed rather than silently weakening witness quorum or cross-family SoD.
+func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee, singular string) []string {
+	needsHeal := false
+	for _, wn := range rec.RequiredWitnesses {
+		wm := ls.aggregate.Member(wn)
+		if wm == nil || wm.State == MemberStateKilled {
+			needsHeal = true
+			break
+		}
+	}
+	if !needsHeal {
+		out := slices.Clone(rec.RequiredWitnesses)
+		if singular != "" && !slices.Contains(out, singular) {
+			out = append(out, singular)
+		}
+		return out
+	}
+
+	out := slices.Clone(rec.RequiredWitnesses)
+	used := make(map[string]bool, len(out)+1)
+	for _, wn := range out {
+		if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
+			used[wn] = true
+		}
+	}
+	if singular != "" && !slices.Contains(out, singular) {
+		out = append(out, singular)
+		if sm := ls.aggregate.Member(singular); sm != nil && sm.State != MemberStateKilled {
+			used[singular] = true
+		}
+	}
+
+	members := ls.aggregate.Members()
+	tasks := ls.aggregate.Tasks()
+	assigneeMem := members[assignee]
+	var verifierNames []string
+	for _, mem := range members {
+		if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled {
+			verifierNames = append(verifierNames, mem.Name)
+		}
+	}
+	loads := make(map[string]int)
+	for _, t := range tasks {
+		if t == nil {
+			continue
+		}
+		for _, rw := range t.RequiredWitnesses {
+			switch t.Status {
+			case TaskStatusActive, TaskStatusReported:
+				loads[rw]++
+			case TaskStatusReviewed:
+				if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == rw }) {
+					loads[rw]++
+				}
+			}
+		}
+	}
+	for rw, count := range ls.aggregate.ProvisionalWitnessLoads(tasks, verifierNames) {
+		loads[rw] += count
+	}
+
+	strictCF := ls.aggregate.RequireStrictCrossFamily()
+	anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
+
+	pickLocalReplacement := func(deadFam string) string {
+		var cands []*MemberRecord
+		for _, mem := range members {
+			if mem == nil || mem.Role != RoleVerifier || mem.State == MemberStateKilled || mem.Name == assignee || used[mem.Name] {
+				continue
+			}
+			if !ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, assigneeMem) {
+				continue
+			}
+			candFam := memberEffectiveFamily(mem)
+			if strictCF && deadFam == "anthropic" {
+				if anthExhausted || candFam != "anthropic" || mem.FallbackFrom3P {
+					continue
+				}
+			}
+			cands = append(cands, mem)
+		}
+		if len(cands) == 0 {
+			return ""
+		}
+		sort.Slice(cands, func(i, j int) bool {
+			sameI := deadFam != "" && memberEffectiveFamily(cands[i]) == deadFam
+			sameJ := deadFam != "" && memberEffectiveFamily(cands[j]) == deadFam
+			if sameI != sameJ {
+				return sameI
+			}
+			if cands[i].NeedsRotation != cands[j].NeedsRotation {
+				return !cands[i].NeedsRotation
+			}
+			li, lj := loads[cands[i].Name], loads[cands[j].Name]
+			if li != lj {
+				return li < lj
+			}
+			if cands[i].ReviewsCompleted != cands[j].ReviewsCompleted {
+				return cands[i].ReviewsCompleted < cands[j].ReviewsCompleted
+			}
+			return cands[i].Name < cands[j].Name
+		})
+		return cands[0].Name
+	}
+
+	pickPoolReplacement := func(deadFam string) string {
+		lin := ls.aggregate.Lineage()
+		if lin == nil || ls.treeTracker == nil || lin.VerifierPoolSwarmID == "" {
+			return ""
+		}
+		poolList := ls.treeTracker.ListPoolVerifiers(lin.VerifierPoolSwarmID)
+		var eligible []poolVerifierInfo
+		for _, pv := range poolList {
+			if pv.Name == assignee || used[pv.Name] {
+				continue
+			}
+			if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
+				continue
+			}
+			if !ls.isCrossTreeWitnessDisjointLocked(pv.Name, pv.PublicID, pv.ConvID, assigneeMem) {
+				continue
+			}
+			pvFam := strings.ToLower(strings.TrimSpace(pv.ModelFamily))
+			if pvFam == "" {
+				pvFam = inferModelFamily(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested)
+			}
+			if strictCF && deadFam == "anthropic" {
+				if anthExhausted || pvFam != "anthropic" {
+					continue
+				}
+			}
+			eligible = append(eligible, pv)
+		}
+		if len(eligible) == 0 {
+			return ""
+		}
+		sort.Slice(eligible, func(i, j int) bool {
+			famI := strings.ToLower(strings.TrimSpace(eligible[i].ModelFamily))
+			if famI == "" {
+				famI = inferModelFamily(eligible[i].ModelLabel, eligible[i].ModelEnum, eligible[i].ModelRequested)
+			}
+			famJ := strings.ToLower(strings.TrimSpace(eligible[j].ModelFamily))
+			if famJ == "" {
+				famJ = inferModelFamily(eligible[j].ModelLabel, eligible[j].ModelEnum, eligible[j].ModelRequested)
+			}
+			sameI := deadFam != "" && famI == deadFam
+			sameJ := deadFam != "" && famJ == deadFam
+			if sameI != sameJ {
+				return sameI
+			}
+			rotI := eligible[i].ReviewsCompleted >= VerifierRotationThreshold
+			rotJ := eligible[j].ReviewsCompleted >= VerifierRotationThreshold
+			if rotI != rotJ {
+				return !rotI
+			}
+			if eligible[i].InFlight != eligible[j].InFlight {
+				return eligible[i].InFlight < eligible[j].InFlight
+			}
+			if eligible[i].ReviewsCompleted != eligible[j].ReviewsCompleted {
+				return eligible[i].ReviewsCompleted < eligible[j].ReviewsCompleted
+			}
+			return eligible[i].Name < eligible[j].Name
+		})
+		pv := eligible[0]
+		now := time.Now().UTC()
+		if m != nil {
+			now = m.nowForLineage().UTC()
+		}
+		existing := ls.aggregate.Member(pv.Name)
+		if existing == nil || existing.State == MemberStateKilled {
+			enrolled, enrollErr := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
+				Name:              pv.Name,
+				Role:              RoleVerifier,
+				Agent:             "nexum-verifier",
+				ConversationID:    pv.ConvID,
+				ForkSourceConvID:  pv.ForkSourceConvID,
+				ForkRootConvID:    pv.ForkRootConvID,
+				PublicID:          pv.PublicID,
+				ModelRequested:    pv.ModelRequested,
+				ModelEnum:         pv.ModelEnum,
+				ModelLabel:        pv.ModelLabel,
+				ModelFamily:       pv.ModelFamily,
+				CostTier:          pv.CostTier,
+				Transport:         nonEmpty(pv.Transport, TransportLocal),
+				ComlinkPeer:       pv.ComlinkPeer,
+				ComlinkCallID:     pv.ComlinkCallID,
+				PermissionPolicy:  ls.aggregate.PermissionPolicy(),
+				WorkspaceMode:     WorkspaceInherit,
+				State:             MemberStateWaiting,
+				WakeMode:          WakeModeMentions,
+				WaitingExplicit:   true,
+				KickoffDelivered:  true,
+				Inherited:         true,
+				ReviewsCompleted:  pv.ReviewsCompleted,
+				NeedsRotation:     pv.ReviewsCompleted >= VerifierRotationThreshold,
+				LastReadSeq:       ls.aggregate.BoardSeq(),
+				LastSeenPromptSeq: ls.aggregate.BoardSeq(),
+				CreatedAt:         now,
+				LastActiveAt:      now,
+			}, now)
+			if enrollErr != nil {
+				return ""
+			}
+			members[pv.Name] = enrolled
+			ls.dirtySet.MarkMember(pv.Name)
+			ls.treeTracker.RegisterExistingMember(ls.swarmID, pv.ConvID)
+			ls.queueConvMembershipAddLocked(pv.ConvID, ConvMembership{
+				SwarmID:        ls.swarmID,
+				MemberName:     pv.Name,
+				Role:           RoleVerifier,
+				Depth:          ls.depth,
+				ParentSwarmID:  lin.ParentSwarmID,
+				ParentTaskName: lin.ParentTaskName,
+			})
+		}
+		return pv.Name
+	}
+
+	for i := 0; i < len(rec.RequiredWitnesses); i++ {
+		wn := out[i]
+		wm := members[wn]
+		if wm != nil && wm.State != MemberStateKilled {
+			continue
+		}
+		deadFam := memberEffectiveFamily(wm)
+		rep := pickLocalReplacement(deadFam)
+		if rep == "" {
+			rep = pickPoolReplacement(deadFam)
+		}
+		if rep != "" {
+			out[i] = rep
+			used[rep] = true
+			loads[rep]++
+		}
+	}
+	return out
 }
 
 func (ls *liveSwarm) acquireTaskOpLocked(taskName string, inheritedTok uint64) (uint64, bool, error) {
@@ -766,7 +1005,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		return nil, nil, err
 	}
 	if memberUsesLocalAIMDQuota(assigneeMem) {
-		m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
+		if m == nil || m.dynamicModel == nil || !m.dynamicModel.hasApplicablePreparedStartLocked(ls, caller, taskName, assignee) {
+			m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
+		}
 		if _, available := m.ensureCodexClaimRouteLocked(ls, assigneeMem, taskName); !available {
 			return nil, nil, fmt.Errorf("task %q deferred: Codex model or effort %q is unavailable for @%s", taskName, assigneeMem.ModelEnum, assignee)
 		}
@@ -847,6 +1088,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	}
 	rollbackExecSlots := executionReservation.Release
 
+	origPinnedWitnesses := slices.Clone(rec.RequiredWitnesses)
 	witnessNames := m.selectWitnessesLocked(ls, rec, assignee, req)
 	if len(witnessNames) == 0 {
 		rollbackExecSlots()
@@ -1091,6 +1333,16 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if claimOperation != nil {
 		now = claimOperation.saved.ProjectedAt
 	}
+	if m != nil && m.dynamicModel != nil {
+		m.dynamicModel.applyPreparedTaskStartLocked(ls, caller, ClaimTaskRequest{
+			SwarmID:  ls.aggregate.SwarmID(),
+			TaskName: taskName,
+			Assignee: assignee,
+		})
+	}
+	if curMem := ls.aggregate.Member(assignee); curMem != nil {
+		assigneeModelEnum = nonEmpty(curMem.ModelEnum, assigneeModelEnum)
+	}
 	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
 	claimResult, transitionErr := ls.aggregate.CommitClaim(taskName, opTok, lifecycle.ClaimTransition{
 		Expected: claimInput.Expected, Assignee: assignee, Witnesses: witnessNames,
@@ -1101,6 +1353,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		return failClaim(transitionErr)
 	}
 	rec = claimResult.Task
+	if ls.readyDispatchErr != nil {
+		delete(ls.readyDispatchErr, taskName)
+	}
 	m.taskResources.SetExecution(resourceScope, executionReservation)
 
 	ls.aggregate.Touch(now)
@@ -1117,12 +1372,26 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		ls.treeTracker.RecordWeightedUnit(ls.swarmID, tier)
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
 	}
+	if m != nil && m.dynamicModel != nil {
+		m.dynamicModel.onTaskClaimedLocked(ls, rec, ls.aggregate.Member(assignee))
+	}
 
 	claimBoardMeta := map[string]string{
 		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
 	}
 	if claimOperation != nil {
 		claimBoardMeta["operation_id"] = claimOperation.record.OperationID
+	}
+	if len(origPinnedWitnesses) > 0 && len(origPinnedWitnesses) <= len(witnessNames) {
+		var healedPairs []string
+		for i, oldW := range origPinnedWitnesses {
+			if newW := witnessNames[i]; oldW != newW {
+				healedPairs = append(healedPairs, oldW+"->"+newW)
+			}
+		}
+		if len(healedPairs) > 0 {
+			claimBoardMeta["healed_witnesses"] = strings.Join(healedPairs, ",")
+		}
 	}
 	entry, boardErr := m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
@@ -1217,8 +1486,50 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 		return nil, err
 	}
 	m.refreshCodexRouting()
+	if m.dynamicModel != nil {
+		m.dynamicModel.prepareClaimTask(ls, caller, req)
+	}
 	ls.mu.Lock()
-	cp, wake, err := m.claimTaskLocked(ls, caller, req, false, "", 0, false)
+	claimReq := req
+	if claimReq.NextReady && strings.TrimSpace(claimReq.TaskName) == "" {
+		assignee := normalizeMemberName(claimReq.Assignee)
+		if assignee == "" {
+			assignee = caller
+		}
+		var tried1, tried2 string
+		for attempt := 0; attempt < 3; attempt++ {
+			if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+				break
+			}
+			am := ls.aggregate.Member(assignee)
+			if am == nil || am.State == MemberStateKilled {
+				break
+			}
+			cand, _ := m.findNextReadyTaskLocked(ls, claimReq.TaskPrefix, nonEmpty(am.WorkspaceMode, WorkspaceInherit), memberCostRank(am), am)
+			if cand == nil {
+				break
+			}
+			if m.dynamicModel != nil && cand.Name != tried1 && cand.Name != tried2 &&
+				m.dynamicModel.needsStartEvalLocked(ls, cand, am) &&
+				!m.dynamicModel.hasPreparedStartLocked(ls.aggregate.SwarmID(), cand.Name, assignee, cand.Generation) {
+				if tried1 == "" {
+					tried1 = cand.Name
+				} else {
+					tried2 = cand.Name
+				}
+				evalSwarmID := ls.aggregate.SwarmID()
+				candName := cand.Name
+				ls.mu.Unlock()
+				_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, assignee)
+				ls.mu.Lock()
+				continue
+			}
+			claimReq.TaskName = cand.Name
+			claimReq.NextReady = false
+			break
+		}
+	}
+	cp, wake, err := m.claimTaskLocked(ls, caller, claimReq, false, "", 0, false)
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -1278,42 +1589,57 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 	}
 
-	var quotaReservation *resources.QuotaReservation
-	if memberUsesLocalAIMDQuota(am) {
-		if m.bucketCtrl != nil {
-			bid, fam, switched, blocked := m.gateWorkerBucketForDispatchLocked(ls, am, cand.Name)
-			if blocked {
-				ls.mu.Unlock()
-				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
-			}
-			quotaFamily := fam
-			if fam != "google" && fam != "anthropic" {
-				quotaFamily = ""
-			}
-			var quotaErr error
-			quotaReservation, quotaErr = resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(am.QuotaClass, am.Role), m.bucketCtrl.admission(), m.quotaCtrl.admission())
-			if quotaErr != nil {
-				m.bucketCtrl.MarkDeferredBucket(bid)
-				if quotaFamily != "" {
-					m.quotaCtrl.MarkDeferred(quotaFamily)
-				}
-				ls.mu.Unlock()
-				return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
-			}
-
-			if !switched && am.HorizontalSwitches != 0 {
-				if next, err := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(am)); err == nil {
-					*am = *next
-				}
-				ls.dirtySet.MarkMember(am.Name)
-			}
+	const maxStartEvalAttempts = 3
+	var tried1, tried2 string
+	for attempt := 0; m.dynamicModel != nil && attempt < maxStartEvalAttempts; attempt++ {
+		if cand.Name == tried1 || cand.Name == tried2 {
+			break
+		}
+		if !m.dynamicModel.needsStartEvalLocked(ls, cand, am) {
+			break
+		}
+		if m.dynamicModel.hasPreparedStartLocked(ls.aggregate.SwarmID(), cand.Name, assignee, cand.Generation) {
+			break
+		}
+		if tried1 == "" {
+			tried1 = cand.Name
 		} else {
-			_, _ = m.maybeAnnealEligibleWorkerLocked(ls, am, cand.Name, annealMinRank(cand.CostTier))
+			tried2 = cand.Name
+		}
+		evalSwarmID := ls.aggregate.SwarmID()
+		candName := cand.Name
+		ls.mu.Unlock()
+		_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, assignee)
+		ls.mu.Lock()
+		if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+			ls.mu.Unlock()
+			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
+		}
+		am = ls.aggregate.Member(assignee)
+		if am == nil || am.State == MemberStateKilled || ls.memberHasActiveTaskLeaseLocked(am.Name, "") {
+			ls.mu.Unlock()
+			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
+		}
+		wsMode = nonEmpty(am.WorkspaceMode, WorkspaceInherit)
+		myRank = memberCostRank(am)
+		cand, readyTotal = m.findNextReadyTaskLocked(ls, req.TaskPrefix, wsMode, myRank, am)
+		if cand == nil {
+			ls.mu.Unlock()
+			return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 		}
 	}
 
+	quotaReservation, switched, blocked := m.acquireStartQuotaForDispatchLocked(ls, am, cand.Name, annealMinRank(cand.CostTier), false)
+	if blocked {
+		ls.mu.Unlock()
+		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: readyTotal}, nil
+	}
+
 	quotaGeneration := cand.Generation + 1
-	cp, wake, err := m.claimTaskLocked(ls, caller, req, false, "", 0, false)
+	claimReq := req
+	claimReq.TaskName = cand.Name
+	claimReq.NextReady = false
+	cp, wake, err := m.claimTaskLocked(ls, caller, claimReq, false, "", 0, false)
 	eff := ls.takePostUnlockEffectsLocked()
 	if err != nil {
 		if errors.Is(err, ErrClaimOutcomeUnknown) {
@@ -1334,6 +1660,12 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		m.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: cp.Name, Generation: cp.Generation}, quotaReservation)
 	}
 	if am = ls.aggregate.Member(assignee); am != nil {
+		if !switched && am.HorizontalSwitches != 0 && memberUsesLocalAIMDQuota(am) {
+			if next, rErr := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(am)); rErr == nil {
+				*am = *next
+			}
+			ls.dirtySet.MarkMember(am.Name)
+		}
 		if am.WorkspaceMode != "" {
 			wsMode = am.WorkspaceMode
 		}
@@ -1369,9 +1701,29 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	var wakes []wakeRequest
 
 	m.refreshCodexRouting()
+	if m.dynamicModel != nil {
+		for _, r := range reqs {
+			m.dynamicModel.prepareClaimTask(ls, caller, r)
+		}
+	}
 	ls.mu.Lock()
 	for _, r := range reqs {
-		cp, wk, cErr := m.claimTaskLocked(ls, caller, r, true, "", 0, false)
+		claimReq := r
+		if m.dynamicModel != nil {
+			if claimReq.NextReady && strings.TrimSpace(claimReq.TaskName) == "" {
+				assignee := normalizeMemberName(claimReq.Assignee)
+				if assignee == "" {
+					assignee = caller
+				}
+				if am := ls.aggregate.Member(assignee); am != nil {
+					if cand, _ := m.findNextReadyTaskLocked(ls, claimReq.TaskPrefix, nonEmpty(am.WorkspaceMode, WorkspaceInherit), memberCostRank(am), am); cand != nil {
+						claimReq.TaskName = cand.Name
+						claimReq.NextReady = false
+					}
+				}
+			}
+		}
+		cp, wk, cErr := m.claimTaskLocked(ls, caller, claimReq, true, "", 0, false)
 		if cErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", nonEmpty(r.TaskName, "next_ready"), cErr))
 			continue

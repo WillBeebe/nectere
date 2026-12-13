@@ -163,26 +163,26 @@ type BFTAuthorityInput struct {
 
 // BFTPersistentSafeNodeState is the 0600 JSON snapshot stored inside the 0700 SafeNode directory.
 type BFTPersistentSafeNodeState struct {
-	Version           int                        `json:"version"`
-	ClusterID         string                     `json:"cluster_id"`
-	Mode              nex.QuorumMode             `json:"mode"`
-	AuthorityID       string                     `json:"authority_id"`
-	Authorities       nex.AuthoritySet           `json:"authorities"`
-	InitialView       uint64                     `json:"initial_view,omitempty"`
-	HighestVotedView  uint64                     `json:"highest_voted_view"`
-	CommittedHeight   uint64                     `json:"committed_height"`
-	HeadCommitHash    string                     `json:"head_commit_hash"`
-	LockedQC          *nex.QuorumCertificate     `json:"locked_qc,omitempty"`
-	PreparedVotes     []nex.ConsensusVote        `json:"prepare_votes,omitempty"`
-	CommitVotes       []nex.ConsensusVote        `json:"commit_votes,omitempty"`
-	ViewChangeVotes   []nex.ViewChangeVote       `json:"view_change_votes,omitempty"`
-	SignedProposals   []nex.ConsensusProposal    `json:"signed_proposals,omitempty"`
-	ObservedCommits   []nex.EpochCommit          `json:"observed_commits,omitempty"`
-	Equivocations     []nex.EquivocationEvidence `json:"equivocations,omitempty"`
-	EmittedHazardIDs  []string                   `json:"emitted_hazard_ids,omitempty"`
-	LastWALSeq        uint64                     `json:"last_wal_seq"`
-	StateDigest       string                     `json:"state_digest"`
-	UpdatedAtUTC      string                     `json:"updated_at_utc,omitempty"`
+	Version          int                        `json:"version"`
+	ClusterID        string                     `json:"cluster_id"`
+	Mode             nex.QuorumMode             `json:"mode"`
+	AuthorityID      string                     `json:"authority_id"`
+	Authorities      nex.AuthoritySet           `json:"authorities"`
+	InitialView      uint64                     `json:"initial_view,omitempty"`
+	HighestVotedView uint64                     `json:"highest_voted_view"`
+	CommittedHeight  uint64                     `json:"committed_height"`
+	HeadCommitHash   string                     `json:"head_commit_hash"`
+	LockedQC         *nex.QuorumCertificate     `json:"locked_qc,omitempty"`
+	PreparedVotes    []nex.ConsensusVote        `json:"prepare_votes,omitempty"`
+	CommitVotes      []nex.ConsensusVote        `json:"commit_votes,omitempty"`
+	ViewChangeVotes  []nex.ViewChangeVote       `json:"view_change_votes,omitempty"`
+	SignedProposals  []nex.ConsensusProposal    `json:"signed_proposals,omitempty"`
+	ObservedCommits  []nex.EpochCommit          `json:"observed_commits,omitempty"`
+	Equivocations    []nex.EquivocationEvidence `json:"equivocations,omitempty"`
+	EmittedHazardIDs []string                   `json:"emitted_hazard_ids,omitempty"`
+	LastWALSeq       uint64                     `json:"last_wal_seq"`
+	StateDigest      string                     `json:"state_digest"`
+	UpdatedAtUTC     string                     `json:"updated_at_utc,omitempty"`
 }
 
 // BFTAuthorityReport is the key-free structured output emitted on every bft-authority-node turn.

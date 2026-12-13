@@ -34,6 +34,10 @@ func normalizeBuiltinHost(s string) (string, bool) {
 		return HostCursor, true
 	case HostVertexMaaS, "vertexmaas", "vertex_maas", "vertex-ai-maas":
 		return HostVertexMaaS, true
+	case HostClaude, "claude-code", "claude-cli":
+		return HostClaude, true
+	case HostOpenCode, "opencode-cli":
+		return HostOpenCode, true
 	default:
 		return s, false
 	}
@@ -60,8 +64,9 @@ func normalizeHostLocked(raw string) string {
 
 // NormalizeHost canonicalizes a host name or known alias ("agy" -> "antigravity",
 // "openai-codex" -> "codex", "cursor-cli"/"cursor-agent" -> "cursor",
-// "vertexmaas"/"vertex_maas"/"vertex-ai-maas" -> "vertex-maas", "default" -> "auto",
-// plus any alias registered via RegisterAlias).
+// "vertexmaas"/"vertex_maas"/"vertex-ai-maas" -> "vertex-maas",
+// "claude-code"/"claude-cli" -> "claude", "opencode-cli" -> "opencode",
+// "default" -> "auto", plus any alias registered via RegisterAlias).
 func NormalizeHost(raw string) string {
 	registryMu.RLock()
 	canonical := normalizeHostLocked(raw)
@@ -133,7 +138,7 @@ func Registered() []string {
 	return out
 }
 
-// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", "vertex-maas", or custom host)
+// ResolveHost resolves explicit ("", "auto", "antigravity", "codex", "cursor", "claude", "opencode", "vertex-maas", or custom host)
 // against NECTERE_HOST and runtime environment indicators, defaulting to HostAntigravity.
 func ResolveHost(explicit string) string {
 	return resolveHostWithLookup(explicit, os.LookupEnv)
@@ -183,6 +188,27 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 	}
 	if tp, ok := lookup("TERM_PROGRAM"); ok && strings.EqualFold(strings.TrimSpace(tp), "cursor") {
 		return HostCursor
+	}
+	if hasAnyEnv(lookup,
+		"CLAUDECODE",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_PLUGIN_ROOT",
+		"CLAUDE_PLUGIN_DATA",
+		"CLAUDE_CODE_SESSION_ID",
+	) {
+		return HostClaude
+	}
+	if hasAnyEnv(lookup,
+		"OPENCODE",
+		"OPENCODE_CONFIG",
+		"OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CLIENT",
+		"OPENCODE_SERVER_URL",
+		"OPENCODE_BIN_PATH",
+	) {
+		return HostOpenCode
 	}
 	if hasAnyEnv(lookup,
 		"NECTERE_VERTEX_MAAS_ENDPOINT",

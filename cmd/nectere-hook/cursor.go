@@ -109,7 +109,19 @@ type cursorAdvisoryState struct {
 	Advisories []string `json:"advisories"`
 }
 
+func isPostToolUseFailureEvent(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "post-tool-use-failure", "posttoolusefailure", "post_tool_use_failure":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCursorUniqueEvent(raw string) bool {
+	if isPostToolUseFailureEvent(raw) && hasClaudeHookEnv() {
+		return false
+	}
 	return cursorUniqueEventNames[strings.ToLower(strings.TrimSpace(raw))]
 }
 
@@ -549,6 +561,10 @@ func buildCursorUpdatedInput(in hookInput, targetTool string, isLazy bool) (map[
 }
 
 func postCursorPreToolTicket(cin cursorHookInput, in hookInput, targetTool string, isLazy bool, updatedInput map[string]any) map[string]any {
+	return postPreToolTicketToEndpoint("/api/hooks/cursor-pre-tool", cin, in, targetTool, isLazy, updatedInput)
+}
+
+func postPreToolTicketToEndpoint(endpoint string, cin cursorHookInput, in hookInput, targetTool string, isLazy bool, updatedInput map[string]any) map[string]any {
 	rawArgs := in.ToolCall.Args
 	altArgs := updatedInput
 	if isLazy {
@@ -583,7 +599,7 @@ func postCursorPreToolTicket(cin cursorHookInput, in hookInput, targetTool strin
 		HookEventName:      firstNonEmptyStr(cin.HookEventName, "preToolUse"),
 		WorkspacePaths:     in.WorkspacePaths,
 	}
-	return callSidecarJSON("/api/hooks/cursor-pre-tool", req, 120*time.Millisecond)
+	return callSidecarJSON(endpoint, req, 120*time.Millisecond)
 }
 
 func cursorCanonicalArgsSHA256(args map[string]any) string {

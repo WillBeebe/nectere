@@ -5132,6 +5132,14 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 						continue
 					}
 					if ls.aggregate.CoordinatorConvID() != "" {
+						// Before retiring mem, rewrite any pre-claim tasks pinned to mem so they never
+						// strand behind a killed verifier. healthyByFam[fam] > 0 guarantees a live
+						// same-family non-bloated replacement exists.
+						if repName := ls.pickHealthyFamilyVerifierLocked(fam, mem.Name); repName != "" {
+							if rewrittenTasks := m.rewritePreClaimWitnessLocked(ls, mem.Name, repName, m.nowForLineage().UTC()); len(rewrittenTasks) > 0 {
+								m.scheduleDirtyFlushLocked(ls)
+							}
+						}
 						retiringByFam[fam]++
 						retireTargets = append(retireTargets, struct {
 							swarmID   string

@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/coordinator"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
 // WatchSource returns detached observations. Neither port is invoked under a
@@ -14,7 +17,7 @@ type WatchSource interface {
 type WatchCommands interface {
 	Apply(context.Context, WatchCommand) WatchResult
 }
-type WatchRequest struct{ WitnessStall, ActiveStall time.Duration }
+type WatchRequest struct{ WitnessStall, ActiveStall, GhostWorking time.Duration }
 type WatchSnapshot struct {
 	Now                          time.Time
 	HasActive, HasActiveChildren bool
@@ -22,7 +25,10 @@ type WatchSnapshot struct {
 	PendingWakes                 []PendingWakeMember
 	StalledReviews               []StalledReviewTask
 	StalledActive                []StalledActiveTask
+	StarvedReady                 []StarvedReadyTask
+	GhostWorkers                 []GhostWorkingMember
 	ActiveLeaseKeys              map[string]bool
+	TaperInFlightKeys            map[string]bool
 	RemoteTargets                map[string]RemoteObservation
 	Peers                        []PeerObservation
 }
@@ -64,6 +70,11 @@ const (
 	CancelRemote
 	EnforceChildTTLs
 	PeriodicMaintenance
+	TriggerWatchdogTaper
+	JevPermissionEval
+	JevAskQuestion
+	EscalateStarvedReady
+	RecoverGhostWorking
 )
 
 // WatchCommand contains observations and a requested action, never mutation authority.
@@ -77,19 +88,40 @@ type WatchCommand struct {
 	PendingWake                                                  PendingWakeMember
 	ReviewTask                                                   StalledReviewTask
 	ActiveTask                                                   StalledActiveTask
+	StarvedReady                                                 StarvedReadyTask
+	GhostWorker                                                  GhostWorkingMember
+	Elapsed                                                      time.Duration
+	LSStatus                                                     string
+	GhostTimeout                                                 time.Duration
 	Witness                                                      StalledWitnessInfo
 	RemoteCancel                                                 RemoteTaskCancelRequest
+	Watched                                                      WatchedMember
+	Trajectory                                                   lsclient.TrajectorySummary
+	WaitingStep                                                  lsclient.WaitingStep
+	PermissionDecision                                           coordinator.PermissionDecision
+	StepKey                                                      string
+	EscalatedStrict, HandledOK                                   bool
+	Answers                                                      []lsclient.AskQuestionEntry
+	AnswerSource                                                 string
 }
-type WatchResult struct{ RemoteCancels []RemoteTaskCancelRequest }
+type WatchResult struct {
+	RemoteCancels []RemoteTaskCancelRequest
+	Recovered     bool
+}
 type WatchedMember struct {
-	SwarmID             string
-	SwarmGoal           string
-	MemberName          string
-	ConvID              string
-	PermissionPolicy    string
-	WorkspaceURIs       []string
-	StepAnnealCandidate bool
-	AnnealStepThreshold uint32
+	SwarmID                 string
+	SwarmGoal               string
+	MemberName              string
+	ConvID                  string
+	PermissionPolicy        string
+	ActiveTaskName          string
+	SwarmPolicyMode         string
+	WorkspaceURIs           []string
+	AnnealStepThreshold     uint32
+	TaperMinSteps           int
+	TaperCheckIntervalSteps int
+	StepAnnealCandidate     bool
+	TaperEligible           bool
 }
 type PendingWakeMember struct {
 	SwarmID        string
@@ -134,4 +166,19 @@ type StalledActiveTask struct {
 	CoordConvID        string
 	CoordModel         string
 	EmptyChildSwarmIDs []string
+}
+type StarvedReadyTask struct {
+	SwarmID     string
+	TaskName    string
+	Purpose     string
+	Reason      string
+	BoardSeq    uint64
+	CoordConvID string
+	CoordModel  string
+}
+type GhostWorkingMember struct {
+	SwarmID    string
+	MemberName string
+	ConvID     string
+	IdleFor    time.Duration
 }

@@ -18,6 +18,8 @@ const (
 	hookFormatAntigravity = activeconv.AntigravityHostID
 	hookFormatCodex       = "codex"
 	hookFormatCursor      = "cursor"
+	hookFormatClaude      = "claude"
+	hookFormatOpenCode    = "opencode"
 )
 
 type codexHookInput struct {
@@ -107,21 +109,21 @@ func normalizeHookFormat(raw string) string {
 
 func normalizeHookEvent(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "session-start", "sessionstart":
+	case "session-start", "sessionstart", "session_start":
 		return "session-start"
 	case "before-submit-prompt", "beforesubmitprompt":
 		return "before-submit-prompt"
-	case "pre-tool-use", "pretooluse":
+	case "pre-tool-use", "pretooluse", "pre_tool_use":
 		return "pre-tool-use"
 	case "before-mcp-execution", "beforemcpexecution":
 		return "before-mcp-execution"
-	case "pre-invocation", "preinvocation", "user-prompt-submit", "userpromptsubmit", "pre-model-request", "premodelrequest":
+	case "pre-invocation", "preinvocation", "pre_invocation", "user-prompt-submit", "userpromptsubmit", "user_prompt_submit", "pre-model-request", "premodelrequest":
 		return "pre-invocation"
-	case "post-tool-use", "posttooluse":
+	case "post-tool-use", "posttooluse", "post_tool_use":
 		return "post-tool-use"
 	case "after-file-edit", "afterfileedit":
 		return "after-file-edit"
-	case "post-tool-use-failure", "posttoolusefailure":
+	case "post-tool-use-failure", "posttoolusefailure", "post_tool_use_failure":
 		return "post-tool-use-failure"
 	case "stop":
 		return "stop"
@@ -158,14 +160,56 @@ var (
 		"workspacePaths", "stepIdx", "invocationNum", "hookEventName",
 		"terminationReason", "continuationActive", "toolCall",
 	}
+	claudeHookEnvKeys = []string{
+		"CLAUDE_PROJECT_DIR",
+		"CLAUDE_PLUGIN_ROOT",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"CLAUDECODE",
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_PLUGIN_DATA",
+		"CLAUDE_CODE_SESSION_ID",
+	}
+	openCodeHookEnvKeys = []string{
+		"OPENCODE",
+		"OPENCODE_CONFIG",
+		"OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CLIENT",
+		"OPENCODE_SERVER_URL",
+		"OPENCODE_BIN_PATH",
+		"OPENCODE_NECTERE_ROOT",
+	}
 )
 
+func hasAnyNonEmptyEnv(keys []string) bool {
+	for _, k := range keys {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasClaudeHookEnv() bool {
+	return hasAnyNonEmptyEnv(claudeHookEnvKeys)
+}
+
+func hasOpenCodeHookEnv() bool {
+	return hasAnyNonEmptyEnv(openCodeHookEnvKeys)
+}
+
 func detectHookFormat(requestedFormat string, raw []byte) string {
-	if requestedFormat == hookFormatCursor || requestedFormat == hookFormatCodex || requestedFormat == hookFormatAntigravity {
-		return requestedFormat
+	if nf := normalizeHookFormat(requestedFormat); nf != "" && nf != hookFormatAuto {
+		return nf
 	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil || len(keys) == 0 {
+		if hasClaudeHookEnv() {
+			return hookFormatClaude
+		}
+		if hasOpenCodeHookEnv() {
+			return hookFormatOpenCode
+		}
 		return hookFormatAntigravity
 	}
 	hasKey := func(list []string) bool {
@@ -176,9 +220,14 @@ func detectHookFormat(requestedFormat string, raw []byte) string {
 		}
 		return false
 	}
-	// Cursor-unique keys and event names take precedence before Codex/Antigravity heuristics.
+	// Cursor-unique keys always take precedence before all other heuristics.
 	if hasKey(cursorStrongKeys) {
 		return hookFormatCursor
+	}
+	hasAntigravityCamel := hasKey(antigravityCamelKeys)
+	hasCodexExec := hasKey([]string{"session_id", "tool_name", "tool_input", "tool_use_id", "tool_response", "stop_hook_active"})
+	if hasAntigravityCamel && !hasCodexExec {
+		return hookFormatAntigravity
 	}
 	if rawEvent, ok := keys["hook_event_name"]; ok {
 		var eventName string
@@ -186,12 +235,13 @@ func detectHookFormat(requestedFormat string, raw []byte) string {
 			return hookFormatCursor
 		}
 	}
-	hasCodexStrong := hasKey(codexStrongKeys)
-	hasAntigravityCamel := hasKey(antigravityCamelKeys)
-	hasCodexExec := hasKey([]string{"session_id", "tool_name", "tool_input", "tool_use_id", "tool_response", "stop_hook_active"})
-	if hasAntigravityCamel && !hasCodexExec {
-		return hookFormatAntigravity
+	if hasClaudeHookEnv() {
+		return hookFormatClaude
 	}
+	if hasOpenCodeHookEnv() {
+		return hookFormatOpenCode
+	}
+	hasCodexStrong := hasKey(codexStrongKeys)
 	if hasCodexStrong {
 		return hookFormatCodex
 	}
@@ -533,6 +583,12 @@ func handleHookWithFormatAndExit(format, event string, raw []byte) (map[string]a
 			return map[string]any{}, 0
 		}
 		return handleCursorHook(event, cin, parsed)
+	}
+	if resolvedFormat == hookFormatClaude {
+		return handleClaudeHook(event, rawCLIEvent, raw)
+	}
+	if resolvedFormat == hookFormatOpenCode {
+		return handleOpenCodeHook(event, rawCLIEvent, raw)
 	}
 	var in hookInput
 	var codexCWD string

@@ -147,6 +147,11 @@ func clearHostEnv(t *testing.T) {
 		"CODEX_APP_SERVER_URL", "CODEX_CI", "CODEX_MANAGED_BY_NPM",
 		"CURSOR_AGENT", "CURSOR_CLI", "CURSOR_TRACE_ID", "CURSOR_CONFIG_DIR",
 		"CURSOR_INVOKED_AS", "CURSOR_API_KEY", "CURSOR_PLUGIN_ROOT", "TERM_PROGRAM",
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID",
+		"CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "ANTHROPIC_API_KEY",
+		"OPENCODE", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CLIENT", "OPENCODE_SERVER_URL", "OPENCODE_BIN_PATH", "OPENCODE_NECTERE_ROOT",
+		"XDG_DATA_HOME",
 	} {
 		t.Setenv(k, "")
 	}
@@ -822,5 +827,276 @@ func TestEnsureRunning_Cursor_SanitizedEnvAndHostMismatch(t *testing.T) {
 	stopped, err := Stop(ctx, opts)
 	if err != nil || !stopped {
 		t.Fatalf("Stop(cursor): stopped=%v err=%v", stopped, err)
+	}
+}
+
+func TestResolveHostAndDataDir_ClaudeAndOpenCode(t *testing.T) {
+	clearHostEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	for _, tc := range []struct {
+		alias, want string
+	}{
+		{"claude", HostClaude},
+		{"claude-code", HostClaude},
+		{"claude-cli", HostClaude},
+		{"CLAUDE", HostClaude},
+		{"opencode", HostOpenCode},
+		{"opencode-cli", HostOpenCode},
+		{"OPENCODE", HostOpenCode},
+	} {
+		if got := ResolveHost(tc.alias); got != tc.want {
+			t.Fatalf("ResolveHost(%q) = %q, want %q", tc.alias, got, tc.want)
+		}
+	}
+
+	// Bare ANTHROPIC_API_KEY must NOT trigger Claude detection.
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-bare")
+	if got := ResolveHost("auto"); got != HostAntigravity {
+		t.Fatalf("ResolveHost(auto) with bare ANTHROPIC_API_KEY = %q, want %q", got, HostAntigravity)
+	}
+
+	// Unsupported host error lists all canonical hosts.
+	if _, err := resolveConfig(Options{Host: "bogus"}); err == nil || !strings.Contains(err.Error(), "auto|antigravity|codex|cursor|claude|opencode") {
+		t.Fatalf("expected updated host usage error, got %v", err)
+	}
+
+	// Claude env markers and data dir precedence: CLAUDE_PLUGIN_DATA > CLAUDE_CONFIG_DIR > DefaultClaudeDataDir.
+	for _, k := range []string{
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR",
+		"CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_SESSION_ID",
+	} {
+		clearHostEnv(t)
+		t.Setenv("HOME", home)
+		t.Setenv(k, "1")
+		if got := ResolveHost("auto"); got != HostClaude {
+			t.Fatalf("ResolveHost(auto) with %s = %q, want %q", k, got, HostClaude)
+		}
+	}
+
+	clearHostEnv(t)
+	t.Setenv("HOME", home)
+	wantClaudeDefault := filepath.Join(home, ".claude", "plugin_data", "claude-nectere")
+	if got := ResolveDataDir(Options{Host: HostClaude}); got != wantClaudeDefault {
+		t.Fatalf("ResolveDataDir(claude) = %q, want %q", got, wantClaudeDefault)
+	}
+	claudeCfg := filepath.Join(t.TempDir(), "claude-cfg")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeCfg)
+	wantClaudeCfg := filepath.Join(claudeCfg, "plugin_data", "claude-nectere")
+	if got := ResolveDataDir(Options{Host: HostClaude}); got != wantClaudeCfg {
+		t.Fatalf("ResolveDataDir(claude with CLAUDE_CONFIG_DIR) = %q, want %q", got, wantClaudeCfg)
+	}
+	claudePluginData := filepath.Join(t.TempDir(), "claude-plugin-data")
+	t.Setenv("CLAUDE_PLUGIN_DATA", claudePluginData)
+	if got := ResolveDataDir(Options{Host: HostClaude}); got != claudePluginData {
+		t.Fatalf("ResolveDataDir(claude with CLAUDE_PLUGIN_DATA) = %q, want %q", got, claudePluginData)
+	}
+
+	// OpenCode env markers and data dir precedence: OPENCODE_CONFIG_DIR > XDG_DATA_HOME > DefaultOpenCodeDataDir.
+	for _, k := range []string{
+		"OPENCODE", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_SERVER_URL", "OPENCODE_BIN_PATH",
+	} {
+		clearHostEnv(t)
+		t.Setenv("HOME", home)
+		t.Setenv(k, "1")
+		if got := ResolveHost("auto"); got != HostOpenCode {
+			t.Fatalf("ResolveHost(auto) with %s = %q, want %q", k, got, HostOpenCode)
+		}
+	}
+
+	clearHostEnv(t)
+	t.Setenv("HOME", home)
+	wantOCDefault := filepath.Join(home, ".local", "share", "opencode", "plugin_data", "opencode-nectere")
+	if got := ResolveDataDir(Options{Host: HostOpenCode}); got != wantOCDefault {
+		t.Fatalf("ResolveDataDir(opencode) = %q, want %q", got, wantOCDefault)
+	}
+	xdgData := filepath.Join(t.TempDir(), "xdg-data")
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	wantOCXDG := filepath.Join(xdgData, "opencode", "plugin_data", "opencode-nectere")
+	if got := ResolveDataDir(Options{Host: HostOpenCode}); got != wantOCXDG {
+		t.Fatalf("ResolveDataDir(opencode with XDG_DATA_HOME) = %q, want %q", got, wantOCXDG)
+	}
+	ocCfg := filepath.Join(t.TempDir(), "oc-cfg")
+	t.Setenv("OPENCODE_CONFIG_DIR", ocCfg)
+	wantOCCfg := filepath.Join(ocCfg, "plugin_data", "opencode-nectere")
+	if got := ResolveDataDir(Options{Host: HostOpenCode}); got != wantOCCfg {
+		t.Fatalf("ResolveDataDir(opencode with OPENCODE_CONFIG_DIR) = %q, want %q", got, wantOCCfg)
+	}
+
+	// Precedence: Antigravity > Codex > Cursor > Claude > OpenCode.
+	clearHostEnv(t)
+	t.Setenv("HOME", home)
+	t.Setenv("OPENCODE", "1")
+	if got := ResolveHost("auto"); got != HostOpenCode {
+		t.Fatalf("ResolveHost(auto) OpenCode = %q, want %q", got, HostOpenCode)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	if got := ResolveHost("auto"); got != HostClaude {
+		t.Fatalf("ResolveHost(auto) Claude+OpenCode = %q, want %q", got, HostClaude)
+	}
+	t.Setenv("CURSOR_AGENT", "1")
+	if got := ResolveHost("auto"); got != HostCursor {
+		t.Fatalf("ResolveHost(auto) Cursor+Claude = %q, want %q", got, HostCursor)
+	}
+
+	// Plugin root marker detection for Claude and OpenCode.
+	for _, rel := range []string{
+		filepath.Join(".claude-plugin", "plugin.json"),
+		filepath.Join("claude", ".claude-plugin", "plugin.json"),
+		filepath.Join("plugins", "nectere.ts"),
+		filepath.Join("opencode", "plugins", "nectere.ts"),
+	} {
+		root := filepath.Join(t.TempDir(), "bundle")
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		if !hasPluginMarker(root) {
+			t.Fatalf("expected hasPluginMarker(%q) for %s = true", root, rel)
+		}
+		if got := inferPluginRoot(filepath.Join(root, "bin", "dag-runner")); got != root {
+			t.Fatalf("inferPluginRoot(%s) = %q, want %q", rel, got, root)
+		}
+	}
+
+	clearHostEnv(t)
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-plugin-root")
+	if got := inferPluginRoot(""); got != "/tmp/claude-plugin-root" {
+		t.Fatalf("inferPluginRoot(CLAUDE_PLUGIN_ROOT) = %q", got)
+	}
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	t.Setenv("OPENCODE_NECTERE_ROOT", "/tmp/opencode-plugin-root")
+	if got := inferPluginRoot(""); got != "/tmp/opencode-plugin-root" {
+		t.Fatalf("inferPluginRoot(OPENCODE_NECTERE_ROOT) = %q", got)
+	}
+
+	// Candidate isolation: explicit HostAntigravity skips Claude and OpenCode runtime paths.
+	clearHostEnv(t)
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_PLUGIN_DATA", claudePluginData)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeCfg)
+	t.Setenv("OPENCODE_CONFIG_DIR", ocCfg)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	agCfg, err := resolveConfig(Options{Host: HostAntigravity})
+	if err != nil {
+		t.Fatalf("resolveConfig(antigravity): %v", err)
+	}
+	for _, cand := range agCfg.runtimeCandidates {
+		for _, forbidden := range []string{"claude-nectere", "opencode-nectere", claudePluginData} {
+			if strings.Contains(cand, forbidden) {
+				t.Fatalf("HostAntigravity runtime candidates leaked %q path: %q", forbidden, cand)
+			}
+		}
+	}
+	claudeResCfg, err := resolveConfig(Options{Host: HostClaude})
+	if err != nil || len(claudeResCfg.runtimeCandidates) == 0 || !strings.Contains(claudeResCfg.runtimeCandidates[0], filepath.Base(claudePluginData)) {
+		t.Fatalf("unexpected HostClaude runtimeCandidates: cfg=%+v err=%v", claudeResCfg, err)
+	}
+	ocResCfg, err := resolveConfig(Options{Host: HostOpenCode})
+	if err != nil || len(ocResCfg.runtimeCandidates) == 0 || !strings.Contains(ocResCfg.runtimeCandidates[0], "opencode-nectere") {
+		t.Fatalf("unexpected HostOpenCode runtimeCandidates: cfg=%+v err=%v", ocResCfg, err)
+	}
+}
+
+func TestEnsureRunning_ClaudeAndOpenCode_SanitizedEnvAndHostMismatch(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	for _, tc := range []struct {
+		host     string
+		cfgKey   string
+		cfgVal   string
+		mismatch string
+	}{
+		{HostClaude, "CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "claude-cfg"), HostOpenCode},
+		{HostOpenCode, "OPENCODE_CONFIG_DIR", filepath.Join(t.TempDir(), "opencode-cfg"), HostClaude},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			clearHostEnv(t)
+			dataDir := t.TempDir()
+			envDump := filepath.Join(t.TempDir(), tc.host+"-child.env")
+			t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "secret-master-ui")
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "secret-csrf")
+			t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
+			t.Setenv("CLAUDECODE", "1")
+			t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+			t.Setenv("CLAUDE_CODE_SSE_PORT", "12345")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-parent")
+			t.Setenv(tc.cfgKey, tc.cfgVal)
+
+			opts := Options{
+				Host:           tc.host,
+				DataDir:        dataDir,
+				RunnerPath:     exe,
+				StartupTimeout: 10 * time.Second,
+				StopTimeout:    3 * time.Second,
+				HealthTimeout:  500 * time.Millisecond,
+				ExtraEnv: []string{
+					"NECTERE_DAEMON_TEST_HELPER=1",
+					"NECTERE_TEST_ENV_DUMP_FILE=" + envDump,
+				},
+			}
+			t.Cleanup(func() {
+				_, _ = Stop(context.Background(), opts)
+			})
+
+			ctx := context.Background()
+			rt, started, err := EnsureRunning(ctx, opts)
+			if err != nil || !started {
+				t.Fatalf("EnsureRunning(%s): started=%v err=%v", tc.host, started, err)
+			}
+			if rt.Host != tc.host || rt.PID <= 0 || rt.Port <= 0 {
+				t.Fatalf("unexpected %s RuntimeInfo: %+v", tc.host, rt)
+			}
+
+			envBytes, err := os.ReadFile(envDump)
+			if err != nil {
+				t.Fatalf("read %s env dump: %v", tc.host, err)
+			}
+			envStr := string(envBytes)
+			for _, forbidden := range []string{
+				"ANTIGRAVITY_SIDECAR_UI_TOKEN=",
+				"ANTIGRAVITY_CSRF_TOKEN=",
+				"ANTIGRAVITY_LS_ADDRESS=",
+				"CLAUDECODE=",
+				"CLAUDE_CODE_ENTRYPOINT=",
+				"CLAUDE_CODE_SSE_PORT=",
+				"CLAUDE_CODE_SESSION_ID=",
+			} {
+				if strings.Contains(envStr, forbidden) {
+					t.Fatalf("%s daemon inherited forbidden env %q", tc.host, forbidden)
+				}
+			}
+			if !strings.Contains(envStr, "NECTERE_HOST="+tc.host) || !strings.Contains(envStr, tc.cfgKey+"="+tc.cfgVal) {
+				t.Fatalf("%s daemon missing expected env entries: %s", tc.host, envStr)
+			}
+
+			for _, wrongHost := range []string{tc.mismatch, HostAntigravity, HostCursor} {
+				if _, _, err := EnsureRunning(ctx, Options{
+					Host:       wrongHost,
+					DataDir:    dataDir,
+					RunnerPath: exe,
+				}); err == nil {
+					t.Fatalf("expected host mismatch error when starting %s in active %s DataDir", wrongHost, tc.host)
+				}
+			}
+
+			st, err := Status(ctx, opts)
+			if err != nil || !st.Running || !st.Healthy || st.Host != tc.host {
+				t.Fatalf("unexpected %s Status: st=%+v err=%v", tc.host, st, err)
+			}
+
+			stopped, err := Stop(ctx, opts)
+			if err != nil || !stopped {
+				t.Fatalf("Stop(%s): stopped=%v err=%v", tc.host, stopped, err)
+			}
+		})
 	}
 }

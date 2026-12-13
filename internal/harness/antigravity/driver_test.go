@@ -145,7 +145,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 		case "/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories":
 			_, _ = w.Write([]byte(`{"trajectorySummaries":{"conv-new":{"trajectoryId":"traj-1","status":"CASCADE_RUN_STATUS_IDLE","stepCount":2}}}`))
 		case "/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory":
-			_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":1,"trajectory":{"trajectoryId":"traj-1","steps":[{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","plannerResponse":{"response":"all good"}}]}}`))
+			_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_IDLE","numTotalSteps":3,"trajectory":{"trajectoryId":"traj-1","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},{"type":"CORTEX_STEP_TYPE_MCP_TOOL","status":"CORTEX_STEP_STATUS_RUNNING","mcpTool":{"toolName":"nex_work_report"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"all good"}}]}}`))
 		case "/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction":
 			_, _ = w.Write([]byte(`{}`))
 		case "/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation":
@@ -154,7 +154,7 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			if req["generator_metadata_offset"] == float64(0) {
-				_, _ = w.Write([]byte(`{"generatorMetadata":[{"chatModel":{"usage":{"inputTokens":12,"outputTokens":8,"cacheReadTokens":3}}}]}`))
+				_, _ = w.Write([]byte(`{"generatorMetadata":[{"chatModel":{"usage":{"inputTokens":12,"outputTokens":8,"thinkingOutputTokens":4,"cacheReadTokens":3}}}]}`))
 			} else {
 				_, _ = w.Write([]byte(`{"generatorMetadata":[]}`))
 			}
@@ -223,8 +223,13 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 		t.Fatalf("CancelCascadeInvocation err = %v", err)
 	}
 	usage, err := drv.GetCascadeTokenUsage(ctx, cid)
-	if err != nil || usage.InputTokens != 12 || usage.OutputTokens != 8 || usage.CacheReadTokens != 3 || usage.ModelCalls != 1 {
+	if err != nil || usage.InputTokens != 12 || usage.OutputTokens != 8 || usage.ThinkingTokens != 4 || usage.CacheReadTokens != 3 || usage.ModelCalls != 1 {
 		t.Fatalf("GetCascadeTokenUsage = %+v err=%v", usage, err)
+	}
+	var sessProvider lsclient.SessionStateProvider = drv
+	sessState, err := sessProvider.GetCascadeSessionState(nil, cid)
+	if err != nil || sessState == nil || sessState.CascadeID != cid || sessState.UserTurns != 1 || sessState.MCPSteps != 1 || sessState.PlannerResponses != 1 || !sessState.ReportingWork || sessState.LastReplyExcerpt != "all good" || sessState.Usage == nil || sessState.Usage.ModelCalls != 1 || sessState.Usage.ThinkingTokens != 4 {
+		t.Fatalf("GetCascadeSessionState = %+v err=%v", sessState, err)
 	}
 	cmdInfo, err := drv.GetSlashCommand(ctx, cid, "swarm")
 	if err != nil || cmdInfo.Name != "swarm" {
@@ -249,6 +254,9 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 	}
 	if _, err := drv.GetModels(ctx); !errors.Is(err, ErrClosed) || !errors.Is(err, harness.ErrClosed) {
 		t.Fatalf("post-close GetModels err = %v, want ErrClosed", err)
+	}
+	if _, err := drv.GetCascadeSessionState(ctx, cid); !errors.Is(err, ErrClosed) || !errors.Is(err, harness.ErrClosed) {
+		t.Fatalf("post-close GetCascadeSessionState err = %v, want ErrClosed", err)
 	}
 	if rateLimited.Load() {
 		t.Fatal("unexpected rate limit callback")
@@ -308,6 +316,8 @@ func TestDriver_NilAndOfflineSafety(t *testing.T) {
 			checkOffline("CancelCascadeInvocation", d.CancelCascadeInvocation(ctx, "c1", false))
 			_, err = d.GetCascadeTokenUsage(ctx, "c1")
 			checkOffline("GetCascadeTokenUsage", err)
+			_, err = d.GetCascadeSessionState(ctx, "c1")
+			checkOffline("GetCascadeSessionState", err)
 			_, err = d.GetSlashCommand(ctx, "c1", "swarm")
 			checkOffline("GetSlashCommand", err)
 

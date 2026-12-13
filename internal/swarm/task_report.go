@@ -858,6 +858,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			})
 		}
 	}
+	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
+	if m.dynamicModel != nil {
+		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
+	}
 	ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 	ls.mu.Unlock()
 
@@ -880,6 +884,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		m.dispatchRemoteReviewsAsync(ls, swarmID, cp, artRef.Digest, []byte(req.Content), remoteReviews)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
+	m.jevOnReportWork(jevSig)
 	return cp, nil
 }
 

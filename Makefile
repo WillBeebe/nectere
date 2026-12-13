@@ -223,6 +223,190 @@ install-cursor:
 	cp -RP $(CURSOR_DIST_STAGE) $(CURSOR_PLUGIN_LINK)
 	@echo "Installed Cursor plugin bundle: $(CURSOR_PLUGIN_LINK)"
 
+CLAUDE_PLUGIN_LINK ?= $(if $(CLAUDE_CONFIG_DIR),$(CLAUDE_CONFIG_DIR)/plugins/local/claude-nectere,$(HOME)/.claude/plugins/local/claude-nectere)
+CLAUDE_DIST_STAGE := $(DIST_DIR)/staging/claude-nectere
+CLAUDE_DIST_TARBALL := $(DIST_DIR)/claude-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+CLAUDE_MCPB_STAGE := $(DIST_DIR)/staging/claude-nectere-mcpb
+CLAUDE_MCPB_FILE := $(DIST_DIR)/claude-nectere-$(TARGET_OS)-$(TARGET_ARCH).mcpb
+
+.PHONY: claude-agents claude-check dist-claude dist-claude-mcpb install-claude
+
+claude-agents:
+	GOCACHE=$(GOCACHE) go run ./cmd/claude-gen
+
+claude-check:
+	GOCACHE=$(GOCACHE) go run ./cmd/claude-gen -check
+
+dist-claude: claude-agents
+	rm -rf $(CLAUDE_DIST_STAGE) $(CLAUDE_DIST_TARBALL)
+	mkdir -p $(CLAUDE_DIST_STAGE)/bin
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
+	chmod +x $(CLAUDE_DIST_STAGE)/bin/*
+	cp claude/.mcp.json claude/claude_desktop_config.example.json .runtime_version README.md $(CLAUDE_DIST_STAGE)/
+	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/
+	COPYFILE_DISABLE=1 tar -czf $(CLAUDE_DIST_TARBALL) -C $(DIST_DIR)/staging claude-nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude plugin bundle: $(CLAUDE_DIST_TARBALL)"
+
+dist-claude-mcpb: claude-agents
+	rm -rf $(CLAUDE_MCPB_STAGE) $(CLAUDE_MCPB_FILE)
+	mkdir -p $(CLAUDE_MCPB_STAGE)/bin
+	ext=""; [ "$(TARGET_OS)" = "windows" ] && ext=".exe"; \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/dag-runner$$ext ./cmd/dag-runner && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/dag-ctl$$ext ./cmd/dag-ctl && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-mcp$$ext ./cmd/nectere-mcp && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-hook$$ext ./cmd/nectere-hook && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-gate-witness$$ext ./cmd/nectere-gate-witness && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-proof-verifier$$ext ./cmd/nectere-proof-verifier && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-pacer$$ext ./cmd/nectere-pacer && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-budget-treasurer$$ext ./cmd/nectere-budget-treasurer && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-liveness-detector$$ext ./cmd/nectere-liveness-detector && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-actuator$$ext ./cmd/nectere-actuator && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-mesh-broker$$ext ./cmd/nectere-mesh-broker && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-event-sentinel$$ext ./cmd/nectere-event-sentinel && \
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(CLAUDE_MCPB_STAGE)/bin/nectere-exec$$ext ./cmd/nectere-exec && \
+	chmod +x $(CLAUDE_MCPB_STAGE)/bin/*
+	cp claude/mcpb/manifest.json $(CLAUDE_MCPB_STAGE)/manifest.json
+	cp .runtime_version README.md $(CLAUDE_MCPB_STAGE)/
+	cp -R claude/assets claude/skills claude/agents $(CLAUDE_MCPB_STAGE)/
+	printf '%s\n' \
+		'import json, os, sys, zipfile' \
+		'stage, out_zip, target_os = sys.argv[1], sys.argv[2], sys.argv[3]' \
+		'with open(os.path.join(stage, "manifest.json"), "r", encoding="utf-8") as f:' \
+		'    manifest = json.load(f)' \
+		'srv = manifest.get("server") or {}' \
+		'entry = srv.get("entry_point", "")' \
+		'if not entry:' \
+		'    raise SystemExit("manifest.json missing server.entry_point")' \
+		'mcp_cmd = (srv.get("mcp_config") or {}).get("command", "")' \
+		'if mcp_cmd and not mcp_cmd.endswith("/" + entry):' \
+		'    raise SystemExit(f"mcp_config.command {mcp_cmd!r} does not match {entry!r}")' \
+		'if target_os == "windows":' \
+		'    win_cmd = (srv.get("mcp_config") or {}).get("platform_overrides", {}).get("win32", {}).get("command", "")' \
+		'    expected = entry + ".exe"' \
+		'    if not win_cmd.endswith("/" + expected):' \
+		'        raise SystemExit(f"win32 command {win_cmd!r} does not match {expected!r}")' \
+		'else:' \
+		'    expected = entry' \
+		'if not os.path.isfile(os.path.join(stage, expected)):' \
+		'    raise SystemExit(f"missing staged entry_point {expected!r}")' \
+		'entries = []' \
+		'for root, dirs, files in os.walk(stage, followlinks=False):' \
+		'    dirs.sort()' \
+		'    for name in sorted(dirs):' \
+		'        full = os.path.join(root, name)' \
+		'        if os.path.islink(full):' \
+		'            entries.append((os.path.relpath(full, stage).replace(os.sep, "/"), full))' \
+		'    for name in sorted(files):' \
+		'        full = os.path.join(root, name)' \
+		'        entries.append((os.path.relpath(full, stage).replace(os.sep, "/"), full))' \
+		'entries.sort(key=lambda item: item[0])' \
+		'os.makedirs(os.path.dirname(os.path.abspath(out_zip)), exist_ok=True)' \
+		'with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:' \
+		'    for rel, full in entries:' \
+		'        zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))' \
+		'        zi.create_system = 3' \
+		'        zi.compress_type = zipfile.ZIP_DEFLATED' \
+		'        if os.path.islink(full):' \
+		'            zi.external_attr = 0o120777 << 16' \
+		'            zf.writestr(zi, os.readlink(full).encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)' \
+		'        elif rel.startswith("bin/"):' \
+		'            zi.external_attr = 0o100755 << 16' \
+		'            with open(full, "rb") as rf:' \
+		'                zf.writestr(zi, rf.read(), compress_type=zipfile.ZIP_DEFLATED)' \
+		'        else:' \
+		'            zi.external_attr = 0o100644 << 16' \
+		'            with open(full, "rb") as rf:' \
+		'                zf.writestr(zi, rf.read(), compress_type=zipfile.ZIP_DEFLATED)' \
+		| python3 - $(CLAUDE_MCPB_STAGE) $(CLAUDE_MCPB_FILE) $(TARGET_OS)
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Claude Desktop MCPB bundle: $(CLAUDE_MCPB_FILE)"
+
+install-claude:
+	$(MAKE) dist-claude TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
+	mkdir -p $(dir $(CLAUDE_PLUGIN_LINK))
+	rm -rf $(CLAUDE_PLUGIN_LINK)
+	cp -RP $(CLAUDE_DIST_STAGE) $(CLAUDE_PLUGIN_LINK)
+	@echo "Installed Claude plugin bundle: $(CLAUDE_PLUGIN_LINK)"
+
+OPENCODE_CONFIG_BASE := $(if $(OPENCODE_CONFIG_DIR),$(OPENCODE_CONFIG_DIR),$(HOME)/.config/opencode)
+OPENCODE_PLUGIN_LINK ?= $(OPENCODE_CONFIG_BASE)/plugins/opencode-nectere
+OPENCODE_DIST_STAGE := $(DIST_DIR)/staging/opencode-nectere
+OPENCODE_DIST_TARBALL := $(DIST_DIR)/opencode-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+
+.PHONY: opencode-agents opencode-check dist-opencode install-opencode
+
+opencode-agents:
+	GOCACHE=$(GOCACHE) go run ./cmd/opencode-gen
+
+opencode-check:
+	GOCACHE=$(GOCACHE) go run ./cmd/opencode-gen -check
+
+dist-opencode: opencode-agents
+	rm -rf $(OPENCODE_DIST_STAGE) $(OPENCODE_DIST_TARBALL)
+	mkdir -p $(OPENCODE_DIST_STAGE)/bin
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/dag-runner ./cmd/dag-runner
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-gate-witness ./cmd/nectere-gate-witness
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-pacer ./cmd/nectere-pacer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -trimpath -ldflags="-s -w" -o $(OPENCODE_DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
+	chmod +x $(OPENCODE_DIST_STAGE)/bin/*
+	cp opencode/opencode.json opencode/AGENTS.md .runtime_version README.md $(OPENCODE_DIST_STAGE)/
+	cp -R opencode/plugins opencode/agents opencode/skills opencode/commands opencode/assets $(OPENCODE_DIST_STAGE)/
+	COPYFILE_DISABLE=1 tar -czf $(OPENCODE_DIST_TARBALL) -C $(DIST_DIR)/staging opencode-nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) OpenCode plugin bundle: $(OPENCODE_DIST_TARBALL)"
+
+install-opencode:
+	$(MAKE) dist-opencode TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
+	mkdir -p $(dir $(OPENCODE_PLUGIN_LINK))
+	rm -rf $(OPENCODE_PLUGIN_LINK)
+	cp -RP $(OPENCODE_DIST_STAGE) $(OPENCODE_PLUGIN_LINK)
+	@echo "Installed OpenCode plugin bundle: $(OPENCODE_PLUGIN_LINK)"
+	@if [ -L "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts" ] || [ ! -e "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts" ]; then \
+		ln -sfn "$(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts" "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts"; \
+		echo "Linked OpenCode plugin: $(OPENCODE_CONFIG_BASE)/plugins/nectere.ts -> $(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts"; \
+	else \
+		echo "Preserved existing non-symlink $(OPENCODE_CONFIG_BASE)/plugins/nectere.ts; link manually to $(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts if desired."; \
+	fi
+	@if [ ! -e "$(OPENCODE_CONFIG_BASE)/opencode.json" ] && [ ! -L "$(OPENCODE_CONFIG_BASE)/opencode.json" ]; then \
+		printf '%s\n' \
+			'import json, os, sys' \
+			'cfg_path, plugin_root = sys.argv[1], os.path.abspath(sys.argv[2])' \
+			'os.makedirs(os.path.dirname(os.path.abspath(cfg_path)), exist_ok=True)' \
+			'doc = {"$$schema": "https://opencode.ai/config.json", "mcp": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "enabled": True, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}' \
+			'with open(cfg_path, "w", encoding="utf-8") as f:' \
+			'    json.dump(doc, f, indent=2)' \
+			'    f.write("\n")' \
+			| python3 - "$(OPENCODE_CONFIG_BASE)/opencode.json" "$(OPENCODE_PLUGIN_LINK)"; \
+		echo "Wrote OpenCode config: $(OPENCODE_CONFIG_BASE)/opencode.json"; \
+	else \
+		echo "Existing $(OPENCODE_CONFIG_BASE)/opencode.json left untouched. Ensure mcp.nectere includes:"; \
+		printf '%s\n' \
+			'import json, os, sys' \
+			'plugin_root = os.path.abspath(sys.argv[1])' \
+			'snippet = {"mcp": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "enabled": True, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}' \
+			'print(json.dumps(snippet, indent=2))' \
+			| python3 - "$(OPENCODE_PLUGIN_LINK)"; \
+	fi
+
 .PHONY: validate smoke-package overlay-dev
 
 validate: dist

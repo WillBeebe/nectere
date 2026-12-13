@@ -19,8 +19,8 @@ var sensitiveSubprocessEnvKeys = map[string]struct{}{
 	"ANTIGRAVITY_SIDECAR_UI_TOKEN": {},
 	"ANTIGRAVITY_CSRF_TOKEN":       {},
 	"ANTIGRAVITY_LS_ADDRESS":       {},
-	"NECTERE_RUNTIME_FILE":  {},
-	"ANTIGRAVITY_DAG_RUNTIME_FILE":      {},
+	"NECTERE_RUNTIME_FILE":         {},
+	"ANTIGRAVITY_DAG_RUNTIME_FILE": {},
 }
 
 // SanitizedSubprocessEnv returns a copy of base with host/sidecar secret

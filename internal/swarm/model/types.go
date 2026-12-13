@@ -178,6 +178,7 @@ type MemberRecord struct {
 	HorizontalSwitches  int    `json:"horizontal_switches,omitempty"`
 	EscalationRung      int    `json:"escalation_rung,omitempty"`
 	AnnealStep          int    `json:"anneal_step,omitempty"`
+	TaperSwitches       int    `json:"taper_switches,omitempty"`
 	TasksCompleted      int    `json:"tasks_completed,omitempty"`
 	ReviewsCompleted    int    `json:"reviews_completed,omitempty"`
 	PostCount           int    `json:"post_count"`
@@ -336,6 +337,7 @@ type TaskRecord struct {
 	ProtocolVersion       int    `json:"protocol_version,omitempty"`
 	StreamingChunks       int    `json:"streaming_chunks,omitempty"`
 	SpecRevision          int    `json:"spec_revision,omitempty"`
+	GraphDifficultyPrior  int    `json:"graph_difficulty_prior,omitempty"`
 	HeavyCompute          bool   `json:"heavy_compute,omitempty"`
 	ReadOnly              bool   `json:"read_only,omitempty"`
 	DissentPolicyExplicit bool   `json:"dissent_policy_explicit,omitempty"`
@@ -569,6 +571,7 @@ type SwarmSnapshot struct {
 	Recursion              *RecursionPolicy          `json:"recursion,omitempty"`
 	Budget                 *TreeBudget               `json:"budget,omitempty"`
 	AutoPausePolicy        *AutoPausePolicy          `json:"auto_pause_policy,omitempty"`
+	DynamicModelPolicy     *DynamicModelPolicy       `json:"dynamic_model_policy,omitempty"`
 	PruneReason            string                    `json:"prune_reason,omitempty"`
 	PruneDisposition       string                    `json:"prune_disposition,omitempty"`
 	PrunedAt               *time.Time                `json:"pruned_at,omitempty"`
@@ -629,6 +632,31 @@ type AutoPausePolicy struct {
 	MaxFailedTasks           int     `json:"max_failed_tasks,omitempty"`
 	MaxIssueRatio            float64 `json:"max_issue_ratio,omitempty"`
 	PauseOnTamperedRationale bool    `json:"pause_on_tampered_rationale,omitempty"`
+}
+
+// DynamicModelPolicy configures bounded dynamic thinking-effort and model-tier
+// tapering with deterministic A/B arm assignment and confidence/cooldown gates.
+// Pointer-containing fields are grouped first so Go's GC skips the scalar tail.
+type DynamicModelPolicy struct {
+	// Pointer-containing fields first.
+	Mode string `json:"mode,omitempty"`
+
+	// Pointer-free scalar tail (float64/int first, 1-byte bools last; zero GC scan overhead).
+	MinConfThinking          float64 `json:"min_conf_thinking,omitempty"`
+	MinConfModel             float64 `json:"min_conf_model,omitempty"`
+	MinConfEscalate          float64 `json:"min_conf_escalate,omitempty"`
+	MinModelCallsBeforeTaper int     `json:"min_model_calls_before_taper,omitempty"`
+	MinStepsBeforeTaper      int     `json:"min_steps_before_taper,omitempty"`
+	CheckIntervalCalls       int     `json:"check_interval_calls,omitempty"`
+	CheckIntervalSteps       int     `json:"check_interval_steps,omitempty"`
+	SwitchCooldownSec        int     `json:"switch_cooldown_sec,omitempty"`
+	MaxSwitchesPerGen        int     `json:"max_switches_per_gen,omitempty"`
+	SyncDecisionTimeoutMs    int     `json:"sync_decision_timeout_ms,omitempty"`
+	TreatmentPct             int     `json:"treatment_pct,omitempty"`
+	SafeStepGate             bool    `json:"safe_step_gate,omitempty"`
+	StartRoutingEnabled      bool    `json:"start_routing_enabled,omitempty"`
+	GraphPropagationEnabled  bool    `json:"graph_propagation_enabled,omitempty"`
+	AllowLiteTail            bool    `json:"allow_lite_tail,omitempty"`
 }
 
 type ProofVerificationItem struct {

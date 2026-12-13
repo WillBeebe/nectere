@@ -118,3 +118,23 @@ func (a *Aggregate) MarkMemberMCPDetached(expected EnrollmentObservation, now ti
 	a.setOwnedMemberState(member, "mcp_detached", now)
 	return model.CloneMember(member), nil
 }
+
+// RecoverGhostWorkingMember transitions a 0-lease LS-IDLE member stuck in working
+// state back to explicit waiting so auto-dispatch can assign ready tasks.
+func (a *Aggregate) RecoverGhostWorkingMember(expected EnrollmentObservation, now time.Time) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if a.meta == nil || now.IsZero() {
+		return nil, fmt.Errorf("ghost working recovery requires metadata and timestamp")
+	}
+	if member.State != model.MemberStateWorking {
+		return nil, fmt.Errorf("member @%s is not working", expected.Name)
+	}
+	a.setOwnedMemberState(member, model.MemberStateWaiting, now)
+	member.WaitingExplicit = true
+	member.LastActiveAt = now
+	a.meta.UpdatedAt = now
+	return model.CloneMember(member), nil
+}

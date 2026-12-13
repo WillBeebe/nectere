@@ -475,3 +475,59 @@ func TestRegisterProfileHostAliases(t *testing.T) {
 	t.Setenv(envNectereHost, "custom-mcp-cursor")
 	mcpReq(t, shouldAutoStartDaemon(), "expected custom-mcp-cursor alias to enable auto-daemon")
 }
+
+func TestShouldAutoStartDaemon_ClaudeAndOpenCode(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		autoDaemon string
+		host       string
+		want       bool
+	}{
+		{"host_claude", "", "claude", true},
+		{"host_claude_code", "", "claude-code", true},
+		{"host_claude_cli", "", "claude-cli", true},
+		{"host_opencode", "", "opencode", true},
+		{"host_opencode_cli", "", "opencode-cli", true},
+		{"explicit_disable_overrides_claude", "0", "claude", false},
+		{"explicit_disable_overrides_opencode", "0", "opencode", false},
+		{"explicit_enable_claude", "1", "claude", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envMCPAutoDaemon, tc.autoDaemon)
+			t.Setenv(envNectereHost, tc.host)
+			mcpReq(t, shouldAutoStartDaemon() == tc.want, "shouldAutoStartDaemon() = %t, want %t", shouldAutoStartDaemon(), tc.want)
+		})
+	}
+
+	// Verify ensureDaemonRunning forwards Host=claude and picks up CLAUDE_PLUGIN_ROOT + CLAUDE_PLUGIN_DATA.
+	t.Setenv(envMCPAutoDaemon, "")
+	t.Setenv(envNectereHost, daemon.HostClaude)
+	t.Setenv("PLUGIN_ROOT", "")
+	t.Setenv("CURSOR_PLUGIN_ROOT", "")
+	t.Setenv("OPENCODE_NECTERE_ROOT", "")
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-nectere-bundle")
+	t.Setenv("NECTERE_DATA_DIR", "")
+	t.Setenv("CLAUDE_PLUGIN_DATA", "/tmp/claude-plugin-data")
+
+	var gotOpts daemon.Options
+	b := newTestBridge(nil, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{}, false })
+	b.ensureDaemon = func(_ context.Context, opts daemon.Options) (*mcp.RuntimeInfo, bool, error) {
+		gotOpts = opts
+		return &mcp.RuntimeInfo{Port: 54322, Token: "tok-claude", Host: daemon.HostClaude}, true, nil
+	}
+	rt, err := b.ensureDaemonRunning()
+	mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostClaude, "ensureDaemonRunning(claude) err=%v rt=%+v", err, rt)
+	mcpReq(t, gotOpts.Host == daemon.HostClaude && gotOpts.PluginRoot == "/tmp/claude-nectere-bundle" && gotOpts.DataDir == "/tmp/claude-plugin-data", "gotOpts(claude)=%+v", gotOpts)
+
+	// Verify ensureDaemonRunning forwards Host=opencode and picks up OPENCODE_NECTERE_ROOT without inheriting CLAUDE_PLUGIN_DATA.
+	t.Setenv(envNectereHost, daemon.HostOpenCode)
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	t.Setenv("OPENCODE_NECTERE_ROOT", "/tmp/opencode-nectere-bundle")
+	b.ensureDaemon = func(_ context.Context, opts daemon.Options) (*mcp.RuntimeInfo, bool, error) {
+		gotOpts = opts
+		return &mcp.RuntimeInfo{Port: 54323, Token: "tok-opencode", Host: daemon.HostOpenCode}, true, nil
+	}
+	rt, err = b.ensureDaemonRunning()
+	mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostOpenCode, "ensureDaemonRunning(opencode) err=%v rt=%+v", err, rt)
+	mcpReq(t, gotOpts.Host == daemon.HostOpenCode && gotOpts.PluginRoot == "/tmp/opencode-nectere-bundle" && gotOpts.DataDir == "", "gotOpts(opencode)=%+v", gotOpts)
+}

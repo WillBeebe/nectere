@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
@@ -55,6 +56,7 @@ type Config struct {
 	MCP                                                *mcp.Executor
 	BuildBroker                                        *buildbroker.Broker
 	Worktrees                                          *worktree.Manager
+	Jev                                                *decisions.ShadowRunner
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -220,6 +222,11 @@ type (
 		memPrefs           mcp.UIPrefs
 		hasMemPref         bool
 		buildBroker        atomic.Pointer[buildbroker.Broker]
+		jevRunner          atomic.Pointer[decisions.ShadowRunner]
+		graphsMu           sync.Mutex
+		graphsScanMu       sync.Mutex
+		graphsCache        map[graphsCacheKey]graphsCacheEntry
+		graphsNow          func() time.Time
 		wtMu               sync.Mutex
 		worktrees          *worktree.Manager
 		ownedWorktrees     *worktree.Manager
@@ -245,6 +252,9 @@ func New(cfg Config) *Server {
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
 	}
+	if cfg.Jev != nil {
+		s.jevRunner.Store(cfg.Jev)
+	}
 	if cfg.Swarms != nil {
 		cfg.Swarms.SetChangeListener(s.events.PublishSwarm)
 		if cfg.PluginRoot != "" && cfg.Swarms.AgentRegistry() == nil {
@@ -265,6 +275,22 @@ func (s *Server) SetBuildBroker(b *buildbroker.Broker) {
 		return
 	}
 	s.buildBroker.Store(b)
+}
+
+// SetJev wires or replaces the optional Jev ShadowRunner used by
+// GET /api/telemetry/jev, GET /api/telemetry/jev/experiments, and POST /api/telemetry/jev/replay.
+func (s *Server) SetJev(r *decisions.ShadowRunner) {
+	if s == nil {
+		return
+	}
+	s.jevRunner.Store(r)
+}
+
+func (s *Server) getJev() *decisions.ShadowRunner {
+	if s == nil {
+		return nil
+	}
+	return s.jevRunner.Load()
 }
 
 // SetWorktreeManager wires an explicit worktree.Manager for GET /api/worktrees
@@ -419,6 +445,10 @@ func (s *Server) routes() {
 		{"GET /api/prefs", s.handleGetPrefs},
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
+		{"GET /api/telemetry/graphs", s.handleTelemetryGraphs},
+		{"GET /api/telemetry/jev", s.handleTelemetryJev},
+		{"GET /api/telemetry/jev/experiments", s.handleTelemetryJevExperiments},
+		{"POST /api/telemetry/jev/replay", s.handleTelemetryJevReplay},
 		{"GET /api/debug/memory", s.handleDebugMemory},
 		{"GET /api/models", s.handleModels},
 		{"GET /api/agents", s.handleAgents},

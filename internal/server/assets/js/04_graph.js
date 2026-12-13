@@ -2509,6 +2509,7 @@
   const LA_THEMES = {
     krypton:  { id: 'krypton',  elKey: 'kr', label: 'Krypton',  colors: ['#34d399', '#c084fc', '#f0fdf4'] },
     hydrogen: { id: 'hydrogen', elKey: 'h',  label: 'Hydrogen', colors: ['#f43f5e', '#38bdf8', '#ffe4e6'] },
+    helium:   { id: 'helium',   elKey: 'he', label: 'Helium',   colors: ['#fbbf24', '#fb923c', '#fef3c7'] },
     neon:     { id: 'neon',     elKey: 'ne', label: 'Neon',     colors: ['#ff5722', '#ff9800', '#fff3c4'] },
     titanium: { id: 'titanium', elKey: 'ti', label: 'Titanium', colors: ['#60a5fa', '#38bdf8', '#f8fafc'] },
     argon:    { id: 'argon',    elKey: 'ar', label: 'Argon',    colors: ['#a855f7', '#6366f1', '#f3e8ff'] },
@@ -2517,6 +2518,7 @@
   const LA_THEME_ALIASES = {
     kr: 'krypton', krypton: 'krypton',
     h: 'hydrogen', hydrogen: 'hydrogen',
+    he: 'helium', helium: 'helium',
     ne: 'neon', neon: 'neon',
     ti: 'titanium', titanium: 'titanium',
     ar: 'argon', argon: 'argon',

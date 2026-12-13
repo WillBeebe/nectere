@@ -334,6 +334,15 @@ func CloneAutoPausePolicy(p *AutoPausePolicy) *AutoPausePolicy {
 	return &cp
 }
 
+// CloneDynamicModelPolicy returns a detached copy of p (nil stays nil).
+func CloneDynamicModelPolicy(p *DynamicModelPolicy) *DynamicModelPolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 type clonedSnapBox struct {
 	snap  SwarmSnapshot
 	rm    SwarmRuntimeMetrics
@@ -341,6 +350,7 @@ type clonedSnapBox struct {
 	rec   RecursionPolicy
 	bud   TreeBudget
 	pause AutoPausePolicy
+	dmp   DynamicModelPolicy
 }
 
 func cloneStringsInto(slab []string, pos *int, src []string) []string {
@@ -471,6 +481,10 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 	if st.AutoPausePolicy != nil {
 		box.pause = *st.AutoPausePolicy
 		cp.AutoPausePolicy = &box.pause
+	}
+	if st.DynamicModelPolicy != nil {
+		box.dmp = *st.DynamicModelPolicy
+		cp.DynamicModelPolicy = &box.dmp
 	}
 	cp.EscalationLadder = cloneStringsInto(strSlab, &strPos, st.EscalationLadder)
 	cp.SteeringDirectives = ClonePersistedSteerDirectives(st.SteeringDirectives)

@@ -30,20 +30,20 @@ import (
 )
 
 const (
-	thresholdCustodianAgentName      = "threshold-decrypt-custodian"
-	envThresholdShareFile            = "NECTERE_THRESHOLD_SHARE_FILE"
-	minThresholdModulusBits          = 3072
-	minThresholdModulusBytes         = minThresholdModulusBits / 8 // 384 bytes
-	maxThresholdShareFileBytes       = 1 << 20
-	thresholdShareZKStatSecBits      = 128
-	thresholdShareProofDomain        = "nexum/he/threshold-paillier-share/v3\x00"
-	twoPhaseThresholdPartialCtxDom   = "nexum/v3/accord-twophase-threshold/partial-ctx/v3\x00"
-	twoPhaseThresholdPartialSignDom  = "nexum/v3/accord-twophase-threshold/partial-sig/v3\x00"
-	twoPhaseThresholdAggHashDom      = "nexum/v3/accord-twophase-threshold/aggregate/v3\x00"
-	thresholdSlotApproveCountName    = "approve_count"
-	thresholdSlotApproveWeightName   = "approve_weight"
-	thresholdSlotDissentCountName    = "dissent_count"
-	thresholdSlotDissentWeightName   = "dissent_weight"
+	thresholdCustodianAgentName     = "threshold-decrypt-custodian"
+	envThresholdShareFile           = "NECTERE_THRESHOLD_SHARE_FILE"
+	minThresholdModulusBits         = 3072
+	minThresholdModulusBytes        = minThresholdModulusBits / 8 // 384 bytes
+	maxThresholdShareFileBytes      = 1 << 20
+	thresholdShareZKStatSecBits     = 128
+	thresholdShareProofDomain       = "nexum/he/threshold-paillier-share/v3\x00"
+	twoPhaseThresholdPartialCtxDom  = "nexum/v3/accord-twophase-threshold/partial-ctx/v3\x00"
+	twoPhaseThresholdPartialSignDom = "nexum/v3/accord-twophase-threshold/partial-sig/v3\x00"
+	twoPhaseThresholdAggHashDom     = "nexum/v3/accord-twophase-threshold/aggregate/v3\x00"
+	thresholdSlotApproveCountName   = "approve_count"
+	thresholdSlotApproveWeightName  = "approve_weight"
+	thresholdSlotDissentCountName   = "dissent_count"
+	thresholdSlotDissentWeightName  = "dissent_weight"
 )
 
 // ThresholdCustodianPayload configures one deterministic (t,n)-Threshold Paillier custodian turn.

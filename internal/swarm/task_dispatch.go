@@ -400,7 +400,7 @@ func (m *Manager) maybeTriggerAutoPauseLocked(ls *liveSwarm, deferPersist bool) 
 		Channel:  DefaultChannelHazards,
 		Intent:   BoardIntentRequestReply,
 		Mentions: []string{RoleCoordinator},
-		Text:     fmt.Sprintf("@coordinator Auto-paused swarm %s (%s). Inspect issues and resume via nex_dag_surgery(action=\"resume\", swarm_wide=true).", swarmID, reasonText),
+		Text:     fmt.Sprintf("@coordinator Auto-paused swarm %s (%s). Inspect issues and resume via nex_task_mutate(action=\"resume\", swarm_wide=true).", swarmID, reasonText),
 		Meta: map[string]string{
 			"paused":           "true",
 			"reason":           reasonText,
@@ -424,7 +424,7 @@ func (m *Manager) maybeTriggerAutoPauseLocked(ls *liveSwarm, deferPersist bool) 
 			modelEnum:    coordMem.ModelEnum,
 			seq:          entry.Seq,
 			reason:       fmt.Sprintf("auto-pause circuit breaker tripped (%s)", reasonText),
-			actionPrompt: fmt.Sprintf("- [AUTO-PAUSED] Swarm %s auto-paused by AutoPausePolicy (%s). Inspect failed/blocked tasks or tampered Accords, resolve hazards, and resume via `nex_dag_surgery(swarm_id=%q, action=\"resume\", swarm_wide=true)`.", swarmID, reasonText, swarmID),
+			actionPrompt: fmt.Sprintf("- [AUTO-PAUSED] Swarm %s auto-paused by AutoPausePolicy (%s). Inspect failed/blocked tasks or tampered Accords, resolve hazards, and resume via `nex_task_mutate(swarm_id=%q, action=\"resume\", swarm_wide=true)`.", swarmID, reasonText, swarmID),
 			urgent:       true,
 			commitment:   true,
 		})
@@ -474,6 +474,13 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		}
 		if mem.State == MemberStateWaiting && !busyWorkers[mem.Name] {
 			idleWorkers = append(idleWorkers, mem)
+		}
+	}
+	if len(ls.readyDispatchErr) > 0 {
+		for tn := range ls.readyDispatchErr {
+			if t := ls.aggregate.Task(tn); t == nil || t.Status != TaskStatusUnclaimed {
+				delete(ls.readyDispatchErr, tn)
+			}
 		}
 	}
 	if len(idleWorkers) == 0 {
@@ -583,6 +590,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		var chosen *MemberRecord
 		bestPrefixLen := -1
 		bestRank := 999
+		var mismatchReq, mismatchRO, mismatchRank, mismatchPath, mismatchPrefix int
 		for _, w := range idleWorkers {
 			if busyWorkers[w.Name] {
 				continue
@@ -592,19 +600,23 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				continue
 			}
 			if !memberMatchesTaskRequirements(curW, t) {
+				mismatchReq++
 				continue
 			}
 			if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(curW, t) {
+				mismatchRO++
 				continue
 			}
 			wRank := memberCostRank(curW)
 			if requireQualifying && wRank < reqRank {
+				mismatchRank++
 				continue
 			}
 			if isLowCostTask && hasIdleLowRankWorker && wRank >= 3 {
 				continue
 			}
 			if m.findOwnedPathConflictForMemberLocked(ls, t, curW, curW.WorkspaceMode) != nil {
+				mismatchPath++
 				if m != nil && m.pathIndex != nil {
 					m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, ""))
 				}
@@ -612,6 +624,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			}
 			pfxLen, pfxOK := isPrefixEligible(curW)
 			if !pfxOK {
+				mismatchPrefix++
 				continue
 			}
 			// Prefer longest matching TaskPrefix, then cheapest qualifying CostRank, then warm before cold.
@@ -633,6 +646,20 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			}
 		}
 		if chosen == nil {
+			switch {
+			case mismatchPath > 0:
+				ls.setReadyDispatchErrLocked(t.Name, "blocked by owned_paths conflict")
+			case mismatchPrefix > 0:
+				ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches task_prefix")
+			case mismatchRank > 0:
+				ls.setReadyDispatchErrLocked(t.Name, fmt.Sprintf("no idle waiting worker meets cost_tier %q", t.CostTier))
+			case mismatchRO > 0:
+				ls.setReadyDispatchErrLocked(t.Name, "writable task blocked on read-only idle workers")
+			case mismatchReq > 0:
+				ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches required_agent/capability_tags")
+			default:
+				ls.setReadyDispatchErrLocked(t.Name, "no eligible idle waiting worker available")
+			}
 			continue
 		}
 		chosenName := chosen.Name
@@ -659,37 +686,11 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			continue
 		}
 
-		// Per-bucket AIMD quota gating (plus legacy FamilyQuotaController lockstep) + horizontal spillover.
-		var quotaReservation *resources.QuotaReservation
-		if m != nil && memberUsesLocalAIMDQuota(chosen) && (m.bucketCtrl != nil || m.quotaCtrl != nil) {
-			bid, fam, switched, blocked := m.gateWorkerBucketForDispatchLocked(ls, chosen, t.Name)
-			if blocked {
-				continue
-			}
-			quotaFamily := fam
-			if fam != "google" && fam != "anthropic" {
-				quotaFamily = ""
-			}
-			var quotaErr error
-			quotaReservation, quotaErr = resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(chosen.QuotaClass, chosen.Role), m.bucketCtrl.admission(), m.quotaCtrl.admission())
-			if quotaErr != nil {
-				if m.bucketCtrl != nil {
-					m.bucketCtrl.MarkDeferredBucket(bid)
-				}
-				if quotaFamily != "" {
-					m.quotaCtrl.MarkDeferred(quotaFamily)
-				}
-				continue
-			}
-
-			if !switched && chosen.HorizontalSwitches != 0 {
-				if next, err := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(chosen)); err == nil {
-					*chosen = *next
-				}
-				ls.dirtySet.MarkMember(chosenName)
-			}
-		} else if memberUsesLocalAIMDQuota(chosen) {
-			_, _ = m.maybeAnnealEligibleWorkerLocked(ls, chosen, t.Name, reqRank)
+		// Per-bucket AIMD quota gating (plus legacy FamilyQuotaController lockstep) + horizontal spillover
+		// + deferred start-router quota pre-acquisition (zero MemberRecord mutation prior to commit).
+		quotaReservation, switched, blocked := m.acquireStartQuotaForDispatchLocked(ls, chosen, t.Name, reqRank, true)
+		if blocked {
+			continue
 		}
 
 		quotaGeneration := t.Generation + 1
@@ -705,10 +706,17 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			} else {
 				quotaReservation.Release(false)
 			}
+			ls.setReadyDispatchErrLocked(t.Name, "claim failed: "+err.Error())
 			continue
 		}
 		if quotaReservation != nil {
 			m.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: claimed.Name, Generation: claimed.Generation}, quotaReservation)
+		}
+		if curChosen := ls.aggregate.Member(chosenName); curChosen != nil && !switched && curChosen.HorizontalSwitches != 0 && memberUsesLocalAIMDQuota(curChosen) {
+			if next, rErr := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(curChosen)); rErr == nil {
+				*curChosen = *next
+			}
+			ls.dirtySet.MarkMember(chosenName)
 		}
 		busyWorkers[chosenName] = true
 		if wk != nil {
@@ -721,9 +729,76 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 	return wakes
 }
 
+func (ls *liveSwarm) setReadyDispatchErrLocked(taskName, reason string) {
+	if ls == nil || taskName == "" || reason == "" {
+		return
+	}
+	if ls.readyDispatchErr == nil {
+		ls.readyDispatchErr = make(map[string]string)
+	}
+	ls.readyDispatchErr[taskName] = reason
+}
+
+func (m *Manager) acquireStartQuotaForDispatchLocked(
+	ls *liveSwarm,
+	chosen *MemberRecord,
+	taskName string,
+	fallbackMinRank int,
+	requireAnyQuotaCtrl bool,
+) (res *resources.QuotaReservation, switched, blocked bool) {
+	if m == nil || ls == nil || chosen == nil || !memberUsesLocalAIMDQuota(chosen) {
+		return nil, false, false
+	}
+	var bid, fam string
+	var hasTaper bool
+	if m.dynamicModel != nil {
+		var tBid, tFam string
+		tBid, tFam, hasTaper = m.dynamicModel.preparedStartQuotaTargetLocked(ls, chosen.Name, taskName, chosen.Name)
+		if hasTaper {
+			if m.bucketCtrl == nil && m.quotaCtrl == nil {
+				return nil, false, false
+			}
+			bid, fam = tBid, tFam
+		}
+	}
+	if !hasTaper {
+		hasQuota := m.bucketCtrl != nil
+		if requireAnyQuotaCtrl {
+			hasQuota = m.bucketCtrl != nil || m.quotaCtrl != nil
+		}
+		if !hasQuota {
+			_, _ = m.maybeAnnealEligibleWorkerLocked(ls, chosen, taskName, fallbackMinRank)
+			return nil, false, false
+		}
+		var blk bool
+		bid, fam, switched, blk = m.gateWorkerBucketForDispatchLocked(ls, chosen, taskName)
+		if blk {
+			return nil, switched, true
+		}
+	}
+	quotaFamily := fam
+	if fam != "google" && fam != "anthropic" {
+		quotaFamily = ""
+	}
+	quotaRes, quotaErr := resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(chosen.QuotaClass, chosen.Role), m.bucketCtrl.admission(), m.quotaCtrl.admission())
+	if quotaErr != nil {
+		if m.bucketCtrl != nil && bid != "" {
+			m.bucketCtrl.MarkDeferredBucket(bid)
+		}
+		if m.quotaCtrl != nil && quotaFamily != "" {
+			m.quotaCtrl.MarkDeferred(quotaFamily)
+		}
+		return nil, switched, true
+	}
+	return quotaRes, switched, false
+}
+
 func (m *Manager) runPostSettlementAutoDispatch(ls *liveSwarm) {
 	if m == nil || ls == nil || m.closing.Load() || !ls.active.Load() {
 		return
+	}
+	if m.dynamicModel != nil {
+		m.dynamicModel.preEvaluateReadyTasks(ls)
 	}
 	ls.mu.Lock()
 	var dWakes []wakeRequest
@@ -865,6 +940,9 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 		if m.closing.Load() {
 			return
 		}
+		if m.dynamicModel != nil {
+			m.dynamicModel.preEvaluateReadyTasks(ls)
+		}
 		ls.mu.Lock()
 		if ls.aggregate.Status() == SwarmStatusActive {
 			w1 := m.drainWaitingPathsLocked(ls, false)
@@ -932,7 +1010,9 @@ func (m *Manager) unlockDownstreamTasksLocked(ls *liveSwarm) []string {
 			}
 		}
 		if !ls.hasReworkableRejectedTaskLocked() {
-			_ = m.autoBypassDeadBranchesLocked(ls, RoleCoordinator, "", now)
+			if bypassed := m.autoBypassDeadBranchesLocked(ls, RoleCoordinator, "", now); len(bypassed) > 0 {
+				m.jevEnqueueBypassedLocked(ls, RoleCoordinator, bypassed)
+			}
 		}
 		return unlocked
 	}

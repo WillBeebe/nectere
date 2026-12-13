@@ -70,6 +70,7 @@ var (
 // MODEL_* enum) are reported as internal_model_codename even in these files.
 var publicVocabularyAllowlist = map[string]map[string]int{
 	"assets/logo.svg":                       {"neon": 2},
+	"claude/assets/logo.svg":                {"neon": 2},
 	"internal/mcp/executor.go":              {"hydrogen": 1, "neon": 1},
 	"internal/mcp/mcp_apps_test.go":         {"hydrogen": 2},
 	"internal/mcp/prefs.go":                 {"hydrogen": 6, "neon": 6},
@@ -82,6 +83,7 @@ var publicVocabularyAllowlist = map[string]map[string]int{
 	"internal/server/prefs.go":              {"hydrogen": 1, "neon": 1},
 	"internal/server/prefs_test.go":         {"hydrogen": 4, "neon": 1},
 	"internal/server/store_test.go":         {"neon": 2},
+	"opencode/assets/logo.svg":              {"neon": 2},
 	"site/index.html":                       {"hydrogen": 1, "neon": 2},
 	"site/logo.svg":                         {"neon": 2},
 	"site/nectere.js":                       {"hydrogen": 3, "neon": 3, "electron": 4, "gluon": 1},

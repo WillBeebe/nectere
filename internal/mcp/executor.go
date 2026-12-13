@@ -512,10 +512,19 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if placementPolicy != "" {
 			args["placement_policy"] = placementPolicy
 		}
+		var dynamicModelPolicy *swarm.DynamicModelPolicy
+		if rawDMP, hasDMP := args["dynamic_model_policy"]; hasDMP {
+			dynamicModelPolicy, err = parseDynamicModelPolicyArg(rawDMP)
+			if err != nil {
+				return nil, "", err
+			}
+			delete(args, "dynamic_model_policy")
+		}
 		var req swarm.InitSwarmRequest
 		if err := remarshal(args, &req); err != nil {
 			return nil, "", err
 		}
+		req.DynamicModelPolicy = dynamicModelPolicy
 		if req.AutoPausePolicy != nil {
 			if req.AutoPausePolicy.MaxFailedTasks < 0 {
 				return nil, "", fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)
@@ -565,6 +574,10 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if ap := snap.AutoPausePolicy; ap != nil && (ap.MaxFailedTasks > 0 || ap.MaxIssueRatio > 0 || ap.PauseOnTamperedRationale) {
 			txt += fmt.Sprintf("\n- **Auto-Pause Policy:** max_failed_tasks=%d, max_issue_ratio=%.2f, pause_on_tampered_rationale=%t",
 				ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
+		}
+		if dmp := snap.DynamicModelPolicy; dmp != nil {
+			txt += fmt.Sprintf("\n- **Dynamic Model Policy:** mode=`%s`, treatment_pct=%d, safe_step_gate=`%t`, start_routing=`%t`, graph_propagation=`%t`, allow_lite_tail=`%t`",
+				dmp.Mode, dmp.TreatmentPct, dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.AllowLiteTail)
 		}
 		if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 			(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -2747,7 +2760,7 @@ func (e *Executor) applyInlineUIPrefsPatch(args map[string]any) (UIPrefs, error)
 		{"model_icon_pack", "must be elements, physics, or text", false, IsValidModelIconPack, NormalizeModelIconPack, &merged.ModelIconPack},
 		{"graph_orientation", "must be TD or LR", false, IsValidGraphOrientation, NormalizeGraphOrientation, &merged.GraphOrientation},
 		{"progress_style", "must be studio, breakout, pulse, equalizer, hatch, or charge", false, IsValidProgressStyle, NormalizeProgressStyle, &merged.ProgressStyle},
-		{"graph_bg_theme", "must be krypton, hydrogen, neon, titanium, argon, or off", false, IsValidGraphBgTheme, NormalizeGraphBgTheme, &merged.GraphBgTheme},
+		{"graph_bg_theme", "must be krypton, hydrogen, helium, neon, titanium, argon, or off", false, IsValidGraphBgTheme, NormalizeGraphBgTheme, &merged.GraphBgTheme},
 		{"mesh_placement_policy", "must be auto_resource, prefer_mesh, local_only, mesh_only, or empty", true, IsValidMeshPlacementPolicy, NormalizeMeshPlacementPolicy, &merged.MeshPlacementPolicy},
 		{"ui_scale", "must be auto, 100, 125, or 150", false, IsValidUIScale, NormalizeUIScale, &merged.UIScale},
 	}
@@ -4549,6 +4562,219 @@ func validatePlacementPolicyArg(raw string) (string, error) {
 			trimmed, MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly)
 	}
 	return swarm.NormalizePlacementPolicy(NormalizeMeshPlacementPolicy(trimmed)), nil
+}
+
+func parseDynamicModelPolicyArg(raw any) (*swarm.DynamicModelPolicy, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("dynamic_model_policy must be an object (got %T)", raw)
+	}
+	pol := swarm.DefaultDynamicModelPolicy()
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := m[k]
+		switch k {
+		case "mode":
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("dynamic_model_policy.mode must be a string (got %T)", v)
+			}
+			mode := strings.ToLower(strings.TrimSpace(s))
+			switch mode {
+			case "":
+				pol.Mode = swarm.DefaultTaperMode
+			case swarm.TaperModeOff, swarm.TaperModeShadow, swarm.TaperModeAB, swarm.TaperModeActive:
+				pol.Mode = mode
+			default:
+				return nil, fmt.Errorf("dynamic_model_policy.mode must be one of %s, %s, %s, or %s (got %q)",
+					swarm.TaperModeOff, swarm.TaperModeShadow, swarm.TaperModeAB, swarm.TaperModeActive, s)
+			}
+		case "min_conf_thinking", "min_conf_model", "min_conf_escalate":
+			f, err := parseStrictFiniteFloat(v)
+			if err != nil {
+				return nil, fmt.Errorf("dynamic_model_policy.%s: %w", k, err)
+			}
+			if f <= 0 || f > 1.0 {
+				return nil, fmt.Errorf("dynamic_model_policy.%s must be in (0, 1] (got %v)", k, f)
+			}
+			switch k {
+			case "min_conf_thinking":
+				pol.MinConfThinking = f
+			case "min_conf_model":
+				pol.MinConfModel = f
+			case "min_conf_escalate":
+				pol.MinConfEscalate = f
+			}
+		case "min_model_calls_before_taper", "min_steps_before_taper",
+			"check_interval_calls", "check_interval_steps",
+			"switch_cooldown_sec", "max_switches_per_gen", "sync_decision_timeout_ms":
+			n, err := parseStrictInt(v)
+			if err != nil {
+				return nil, fmt.Errorf("dynamic_model_policy.%s: %w", k, err)
+			}
+			if n < 1 {
+				return nil, fmt.Errorf("dynamic_model_policy.%s must be >= 1 (got %d)", k, n)
+			}
+			switch k {
+			case "min_model_calls_before_taper":
+				pol.MinModelCallsBeforeTaper = n
+			case "min_steps_before_taper":
+				pol.MinStepsBeforeTaper = n
+			case "check_interval_calls":
+				pol.CheckIntervalCalls = n
+			case "check_interval_steps":
+				pol.CheckIntervalSteps = n
+			case "switch_cooldown_sec":
+				pol.SwitchCooldownSec = n
+			case "max_switches_per_gen":
+				pol.MaxSwitchesPerGen = n
+			case "sync_decision_timeout_ms":
+				pol.SyncDecisionTimeoutMs = n
+			}
+		case "treatment_pct":
+			n, err := parseStrictInt(v)
+			if err != nil {
+				return nil, fmt.Errorf("dynamic_model_policy.treatment_pct: %w", err)
+			}
+			if n < 0 || n > 100 {
+				return nil, fmt.Errorf("dynamic_model_policy.treatment_pct must be in [0, 100] (got %d)", n)
+			}
+			pol.TreatmentPct = n
+		case "safe_step_gate", "start_routing_enabled", "graph_propagation_enabled", "allow_lite_tail":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("dynamic_model_policy.%s must be a boolean (got %T)", k, v)
+			}
+			switch k {
+			case "safe_step_gate":
+				pol.SafeStepGate = b
+			case "start_routing_enabled":
+				pol.StartRoutingEnabled = b
+			case "graph_propagation_enabled":
+				pol.GraphPropagationEnabled = b
+			case "allow_lite_tail":
+				pol.AllowLiteTail = b
+			}
+		default:
+			return nil, fmt.Errorf("dynamic_model_policy contains unknown field %q", k)
+		}
+	}
+	return &pol, nil
+}
+
+func parseStrictFiniteFloat(raw any) (float64, error) {
+	var f float64
+	switch x := raw.(type) {
+	case float64:
+		f = x
+	case float32:
+		f = float64(x)
+	case int:
+		f = float64(x)
+	case int8:
+		f = float64(x)
+	case int16:
+		f = float64(x)
+	case int32:
+		f = float64(x)
+	case int64:
+		f = float64(x)
+	case uint:
+		f = float64(x)
+	case uint8:
+		f = float64(x)
+	case uint16:
+		f = float64(x)
+	case uint32:
+		f = float64(x)
+	case uint64:
+		f = float64(x)
+	case json.Number:
+		parsed, err := x.Float64()
+		if err != nil {
+			return 0, fmt.Errorf("must be a number (got %q)", x.String())
+		}
+		f = parsed
+	default:
+		return 0, fmt.Errorf("must be a number (got %T)", raw)
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("must be a finite number (got %v)", f)
+	}
+	return f, nil
+}
+
+func parseStrictInt(raw any) (int, error) {
+	const maxInt = int64(^uint(0) >> 1)
+	const minInt = -maxInt - 1
+	switch x := raw.(type) {
+	case int:
+		return x, nil
+	case int8:
+		return int(x), nil
+	case int16:
+		return int(x), nil
+	case int32:
+		return int(x), nil
+	case int64:
+		if x < minInt || x > maxInt {
+			return 0, fmt.Errorf("integer out of range (got %d)", x)
+		}
+		return int(x), nil
+	case uint:
+		if uint64(x) > uint64(maxInt) {
+			return 0, fmt.Errorf("integer out of range (got %d)", x)
+		}
+		return int(x), nil
+	case uint8:
+		return int(x), nil
+	case uint16:
+		return int(x), nil
+	case uint32:
+		return int(x), nil
+	case uint64:
+		if x > uint64(maxInt) {
+			return 0, fmt.Errorf("integer out of range (got %d)", x)
+		}
+		return int(x), nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) {
+			return 0, fmt.Errorf("must be an integer (got %v)", x)
+		}
+		if x < float64(minInt) || x > float64(maxInt) {
+			return 0, fmt.Errorf("integer out of range (got %v)", x)
+		}
+		return int(x), nil
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+			return 0, fmt.Errorf("must be an integer (got %v)", x)
+		}
+		if f < float64(minInt) || f > float64(maxInt) {
+			return 0, fmt.Errorf("integer out of range (got %v)", x)
+		}
+		return int(f), nil
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			if n < minInt || n > maxInt {
+				return 0, fmt.Errorf("integer out of range (got %d)", n)
+			}
+			return int(n), nil
+		}
+		if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= float64(minInt) && f <= float64(maxInt) {
+			return int(f), nil
+		}
+		return 0, fmt.Errorf("must be an integer (got %q)", x.String())
+	default:
+		return 0, fmt.Errorf("must be an integer (got %T)", raw)
+	}
 }
 
 func validateNestedPlacementPolicies(args map[string]any, key string) error {

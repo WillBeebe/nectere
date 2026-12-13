@@ -715,6 +715,9 @@ const makeBoardEl = (id, cls) => {
     return c;
   };
   el.insertBefore = (c, ref) => {
+    if (ref !== null && ref !== undefined && ref.parentNode !== el) {
+      throw new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+    }
     if (c && c.parentNode && c.parentNode.removeChild) c.parentNode.removeChild(c);
     const idx = ref ? el.children.indexOf(ref) : -1;
     if (idx >= 0) el.children.splice(idx, 0, c);
@@ -1002,10 +1005,17 @@ const makeInteractiveEl = (id, cls) => {
     return c;
   };
   el.insertBefore = (c, ref) => {
-    if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
-    const idx = ref ? el.children.indexOf(ref) : -1;
-    if (idx >= 0) el.children.splice(idx, 0, c);
-    else el.children.push(c);
+    if (ref !== null && ref !== undefined) {
+      if (el.children.indexOf(ref) < 0 || ref.parentNode !== el) {
+        throw new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      }
+      if (c === ref) return c;
+      if (c && c.parentNode && c.parentNode.removeChild) c.parentNode.removeChild(c);
+      el.children.splice(el.children.indexOf(ref), 0, c);
+    } else {
+      if (c && c.parentNode && c.parentNode.removeChild) c.parentNode.removeChild(c);
+      el.children.push(c);
+    }
     if (c) c.parentNode = el;
     el.firstChild = el.firstElementChild = el.children[0] || null;
     return c;
@@ -1378,7 +1388,17 @@ function ensureEl(id, tag = 'div') {
     click() { for (const fn of (ls.click || [])) fn({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }); },
     appendChild(c) { el.children.push(c); c.parentNode = el; return c; },
     removeChild(c) { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); },
-    insertBefore(c) { el.children.push(c); c.parentNode = el; return c; },
+    insertBefore(c, ref) {
+      if (ref !== null && ref !== undefined && ref.parentNode !== el) {
+        throw new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      }
+      if (c && c.parentNode && c.parentNode !== el && c.parentNode.removeChild) c.parentNode.removeChild(c);
+      const idx = ref ? el.children.indexOf(ref) : -1;
+      if (idx >= 0) el.children.splice(idx, 0, c);
+      else if (!el.children.includes(c)) el.children.push(c);
+      if (c) c.parentNode = el;
+      return c;
+    },
     contains(o) { return o === el; }, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
     getBoundingClientRect() { return { width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600 }; },
     getBBox() { return { x: 0, y: 0, width: 120, height: 40 }; },

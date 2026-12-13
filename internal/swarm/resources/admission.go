@@ -447,11 +447,31 @@ func bucketStatusQuotaPct(st BucketStatus) int {
 type BucketAdmission struct {
 	aimdPool
 	modelsUnavailable bool
+	modelProfile      string
 	modelBuckets      map[string]string
 	labelBuckets      map[string]string
 	models            []lsclient.ModelInfo
 	staticHints       map[string]BucketMeta
 	enumHints         map[string]string
+}
+
+func (c *BucketAdmission) SetModelProfile(profile string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.modelProfile = strings.ToLower(strings.TrimSpace(profile))
+	c.mu.Unlock()
+}
+
+func (c *BucketAdmission) ModelProfile() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	p := c.modelProfile
+	c.mu.Unlock()
+	return p
 }
 
 func NewBucketAdmission(maxLocal int, staticHints map[string]BucketMeta, enumHints map[string]string) *BucketAdmission {

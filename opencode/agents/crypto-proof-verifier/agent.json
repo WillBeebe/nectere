@@ -1,0 +1,10 @@
+{
+  "name": "crypto-proof-verifier",
+  "description": "Zero-LLM-token deterministic Style #3 executable offline cryptographic auditor verifying Nexum TaskHandoffs, AccordBundles, CDS94/GMR Paillier proofs, and v1/v2 ChildSwarmProofRollups over NC-2 member-scoped execauth tokens (Wave 1, RoleVerifier).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "command_spec": {
+    "command": "bin/nectere-proof-verifier"
+  }
+}

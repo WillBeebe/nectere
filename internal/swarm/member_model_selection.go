@@ -21,6 +21,10 @@ func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
 		return
 	}
 	RegisterBlackboardPutHook(swarmID, func(entry BlackboardEntry) {
+		m.jevOnBlackboardPut(entry)
+		if m.dynamicModel != nil {
+			m.dynamicModel.onBlackboardPut(entry)
+		}
 		if entry.Kind != BlackboardKindContract && entry.Kind != BlackboardKindInterfaceReservation {
 			return
 		}
@@ -563,6 +567,9 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	if mode == "" || mode == AnnealingModeOff {
 		return false, ""
 	}
+	if m != nil && m.dynamicModel != nil && m.dynamicModel.shouldSuppressLegacyAnnealLocked(ls, mem, taskName) {
+		return false, ""
+	}
 
 	now := time.Now().UTC()
 	if m != nil {
@@ -707,6 +714,9 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 	if mode == "" || mode == AnnealingModeOff {
 		return false, ""
 	}
+	if m != nil && m.dynamicModel != nil && m.dynamicModel.shouldSuppressLegacyAnnealLocked(ls, mem, taskName) {
+		return false, ""
+	}
 	wtuThreshold := ls.aggregate.WTUOffloadCtxTokens()
 	if wtuThreshold <= 0 {
 		if mode == AnnealingModeAggressive {
@@ -799,10 +809,14 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 				if manager != nil {
 					now = manager.nowForLineage().UTC()
 				}
+				blockGen := ls.activeMemberTaskGenLocked(memberName, "")
+				if rec != nil && rec.Generation > blockGen {
+					blockGen = rec.Generation
+				}
 				next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 					Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelReheat,
 					Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam, CostTier: CostTierFromRank(nextRank),
-					BucketID: nextBid, UpdateBucket: true, BlockGeneration: ls.activeMemberTaskGenLocked(memberName, ""), Now: now,
+					BucketID: nextBid, UpdateBucket: true, BlockGeneration: blockGen, Now: now,
 				})
 				if err != nil {
 					return "", false
@@ -842,6 +856,18 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 					Summary:    fmt.Sprintf("Re-heated @%s: %s -> %s", memberName, prevLabel, nextLabel),
 					Detail:     reason,
 				})
+				if manager != nil && manager.dynamicModel != nil {
+					escTask := rec
+					if escTask == nil {
+						for _, tn := range ls.aggregate.TaskOrder() {
+							if candT := ls.aggregate.Task(tn); candT != nil && candT.Status == TaskStatusActive && candT.Assignee == memberName {
+								escTask = candT
+								break
+							}
+						}
+					}
+					manager.dynamicModel.onTaskEscalatedLocked(ls, escTask, mem, reason)
+				}
 
 				ceilingRank := maxRank
 				if ceilingRank <= 0 {
@@ -975,11 +1001,15 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 	if bc != nil {
 		bucket = bc.BucketForModel(nonEmpty(nextEnum, alias), nextLabel)
 	}
+	blockGen := ls.activeMemberTaskGenLocked(memberName, "")
+	if rec != nil && rec.Generation > blockGen {
+		blockGen = rec.Generation
+	}
 	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelEscalate,
 		Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam,
 		CostTier: CostTierFromRank(InferModelCostRank(nextLabel, nextEnum, alias)), BucketID: bucket, UpdateBucket: bc != nil,
-		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, Now: now,
+		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, BlockGeneration: blockGen, Now: now,
 	})
 	if err != nil {
 		if reheatedLabel != "" {
@@ -1027,6 +1057,18 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		Summary:    fmt.Sprintf("Auto-escalated @%s: %s -> %s", memberName, prevLabel, nextLabel),
 		Detail:     reason,
 	})
+	if manager != nil && manager.dynamicModel != nil {
+		escTask := rec
+		if escTask == nil {
+			for _, tn := range ls.aggregate.TaskOrder() {
+				if candT := ls.aggregate.Task(tn); candT != nil && candT.Status == TaskStatusActive && candT.Assignee == memberName {
+					escTask = candT
+					break
+				}
+			}
+		}
+		manager.dynamicModel.onTaskEscalatedLocked(ls, escTask, mem, reason)
+	}
 
 	return nextLabel, true
 }

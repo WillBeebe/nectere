@@ -54,13 +54,13 @@ var (
 )
 
 var allowedCommands = map[string]struct{}{
-	"go":      {},
-	"make":    {},
-	"antigravity":  {},
-	"python3": {},
-	"npm":     {},
-	"pytest":  {},
-	"cargo":   {},
+	"go":          {},
+	"make":        {},
+	"antigravity": {},
+	"python3":     {},
+	"npm":         {},
+	"pytest":      {},
+	"cargo":       {},
 }
 
 const gitCommandTimeout = 30 * time.Second

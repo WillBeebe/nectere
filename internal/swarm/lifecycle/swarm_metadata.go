@@ -224,4 +224,20 @@ func (a *Aggregate) Archived() bool { return a.meta.Archived }
 
 func (a *Aggregate) Paused() bool { return a.meta.Paused }
 
+func (a *Aggregate) CreatedAt() time.Time { return a.meta.CreatedAt }
+
 func (a *Aggregate) UpdatedAt() time.Time { return a.meta.UpdatedAt }
+
+func (a *Aggregate) DynamicModelPolicy() *model.DynamicModelPolicy {
+	if a == nil || a.meta == nil {
+		return nil
+	}
+	return model.CloneDynamicModelPolicy(a.meta.DynamicModelPolicy)
+}
+
+func (a *Aggregate) SetDynamicModelPolicy(p *model.DynamicModelPolicy) {
+	if a == nil || a.meta == nil {
+		return
+	}
+	a.meta.DynamicModelPolicy = model.CloneDynamicModelPolicy(p)
+}

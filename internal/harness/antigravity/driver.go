@@ -42,6 +42,7 @@ var (
 	_ harness.TranscriptProvider         = (*Driver)(nil)
 	_ lsclient.API                       = (*Driver)(nil)
 	_ lsclient.TokenUsageProvider        = (*Driver)(nil)
+	_ lsclient.SessionStateProvider      = (*Driver)(nil)
 	_ lsclient.FreshTrajectoriesProvider = (*Driver)(nil)
 	_ lsclient.ModelsCacheInvalidator    = (*Driver)(nil)
 	_ lsclient.RateLimitHookSetter       = (*Driver)(nil)
@@ -323,6 +324,14 @@ func (d *Driver) GetCascadeTokenUsage(ctx context.Context, cascadeID string) (*l
 		return nil, err
 	}
 	return c.GetCascadeTokenUsage(normalizeCtx(ctx), cascadeID)
+}
+
+func (d *Driver) GetCascadeSessionState(ctx context.Context, cascadeID string) (*lsclient.SessionState, error) {
+	c, err := d.liveClient()
+	if err != nil {
+		return nil, err
+	}
+	return c.GetCascadeSessionState(normalizeCtx(ctx), cascadeID)
 }
 
 func (d *Driver) GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {

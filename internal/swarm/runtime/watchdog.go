@@ -28,8 +28,11 @@ const (
 	defaultRemoteWitnessEscalateTimeout = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
 	defaultActiveStallTimeout           = 35 * time.Second
 	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultRemoteDialingGracePeriod     = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultRemoteDialingGracePeriod     = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
 	defaultWatchdogPeriodicTick         = 10 * time.Second
+	defaultReadyStarvationTimeout       = 90 * time.Second
+	defaultReadyStarvationCooldown      = 5 * time.Minute
+	defaultGhostWorkingTimeout          = 120 * time.Second
 	maxRetainedMapClearLen              = 256
 )
 
@@ -65,36 +68,41 @@ type Watchdog struct {
 	remoteWitnessEscalateTimeout time.Duration
 	activeStallTimeout           time.Duration
 	remoteActiveTimeout          time.Duration
+	readyStarvationTimeout       time.Duration
+	ghostWorkingTimeout          time.Duration
 	periodicInterval             time.Duration
 
-	tickMu             sync.Mutex
-	closed             bool
-	mu                 sync.Mutex
-	handledSteps       map[string]bool
-	lastStepCount      map[string]uint32 // key: swarmID + ":" + convID
-	witnessRewoken     map[string]time.Time
-	witnessEscalated   map[string]bool
-	activeRecovered    map[string]time.Time
-	activeEscalated    map[string]bool
-	peerDialingSince   map[string]time.Time
-	reconcileCooldown  map[string]time.Time
-	lastPeriodicAt     time.Time
-	coordConvs         map[string]string // swarmID -> dag-coordinator conversation ID
-	creationLocks      map[string]*sync.Mutex
-	swarmLocks         map[string]*sync.Mutex // swarmID -> serializes supervisor turns per swarm
-	coordModel         string
-	coordModelLabel    string
-	coordMu            sync.Mutex
-	sem                chan struct{}
-	periodicInFlight   atomic.Bool
-	lastTrajErrLogNano atomic.Int64
-	periodicHook       func(context.Context, time.Time)
-	wg                 sync.WaitGroup
-	stopCtx            context.Context
-	stopCancel         context.CancelFunc
-	stopCh             chan struct{}
-	doneCh             chan struct{}
-	started            bool
+	tickMu                sync.Mutex
+	closed                bool
+	mu                    sync.Mutex
+	handledSteps          map[string]bool
+	lastStepCount         map[string]uint32 // key: swarmID + ":" + convID
+	witnessRewoken        map[string]time.Time
+	witnessEscalated      map[string]bool
+	activeRecovered       map[string]time.Time
+	activeEscalated       map[string]bool
+	readyStarvedSince     map[string]time.Time
+	readyStarvedEscalated map[string]time.Time
+	ghostRecoveredAt      map[string]time.Time
+	peerDialingSince      map[string]time.Time
+	reconcileCooldown     map[string]time.Time
+	lastPeriodicAt        time.Time
+	coordConvs            map[string]string // swarmID -> dag-coordinator conversation ID
+	creationLocks         map[string]*sync.Mutex
+	swarmLocks            map[string]*sync.Mutex // swarmID -> serializes supervisor turns per swarm
+	coordModel            string
+	coordModelLabel       string
+	coordMu               sync.Mutex
+	sem                   chan struct{}
+	periodicInFlight      atomic.Bool
+	lastTrajErrLogNano    atomic.Int64
+	periodicHook          func(context.Context, time.Time)
+	wg                    sync.WaitGroup
+	stopCtx               context.Context
+	stopCancel            context.CancelFunc
+	stopCh                chan struct{}
+	doneCh                chan struct{}
+	started               bool
 }
 
 func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision, pollInterval time.Duration, resolveSupervisor func(context.Context) (lsclient.ResolvedModel, error), isLite func(string, string) bool, annealThreshold uint32) *Watchdog {
@@ -111,6 +119,8 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		remoteWitnessEscalateTimeout: defaultRemoteWitnessEscalateTimeout,
 		activeStallTimeout:           defaultActiveStallTimeout,
 		remoteActiveTimeout:          defaultRemoteActiveTimeout,
+		readyStarvationTimeout:       defaultReadyStarvationTimeout,
+		ghostWorkingTimeout:          defaultGhostWorkingTimeout,
 		periodicInterval:             defaultWatchdogPeriodicTick,
 		handledSteps:                 make(map[string]bool),
 		lastStepCount:                make(map[string]uint32),
@@ -118,6 +128,9 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		witnessEscalated:             make(map[string]bool),
 		activeRecovered:              make(map[string]time.Time),
 		activeEscalated:              make(map[string]bool),
+		readyStarvedSince:            make(map[string]time.Time),
+		readyStarvedEscalated:        make(map[string]time.Time),
+		ghostRecoveredAt:             make(map[string]time.Time),
 		peerDialingSince:             make(map[string]time.Time),
 		reconcileCooldown:            make(map[string]time.Time),
 		coordConvs:                   make(map[string]string),
@@ -165,6 +178,24 @@ func (w *Watchdog) SetRemoteActiveTimeout(d time.Duration) {
 	}
 	w.mu.Lock()
 	w.remoteActiveTimeout = d
+	w.mu.Unlock()
+}
+
+func (w *Watchdog) SetReadyStarvationTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.readyStarvationTimeout = d
+	w.mu.Unlock()
+}
+
+func (w *Watchdog) SetGhostWorkingTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.ghostWorkingTimeout = d
 	w.mu.Unlock()
 }
 
@@ -282,6 +313,14 @@ func (w *Watchdog) Tick() bool {
 	if remoteActiveTimeout <= 0 {
 		remoteActiveTimeout = defaultRemoteActiveTimeout
 	}
+	readyTimeout := w.readyStarvationTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = defaultReadyStarvationTimeout
+	}
+	ghostTimeout := w.ghostWorkingTimeout
+	if ghostTimeout <= 0 {
+		ghostTimeout = defaultGhostWorkingTimeout
+	}
 	periodicInterval := w.periodicInterval
 	if periodicInterval <= 0 {
 		periodicInterval = defaultWatchdogPeriodicTick
@@ -290,13 +329,15 @@ func (w *Watchdog) Tick() bool {
 	hasHook := w.periodicHook != nil
 	w.mu.Unlock()
 
-	snapshot := w.source.Observe(w.stopCtx, WatchRequest{WitnessStall: stallTimeout, ActiveStall: activeTimeout})
+	snapshot := w.source.Observe(w.stopCtx, WatchRequest{WitnessStall: stallTimeout, ActiveStall: activeTimeout, GhostWorking: ghostTimeout})
 	now := snapshot.Now
 	w.activeSwarm.Store(snapshot.HasActive)
 	runPeriodic := lastPeriodic.IsZero() || now.Sub(lastPeriodic) >= periodicInterval
 
 	targets, pendingWakes, stalledReviews, stalledActive, allActiveLeaseKeys := snapshot.Members, snapshot.PendingWakes, snapshot.StalledReviews, snapshot.StalledActive, snapshot.ActiveLeaseKeys
-	if len(targets) == 0 && len(pendingWakes) == 0 && len(stalledReviews) == 0 && len(stalledActive) == 0 {
+	starvedReady, ghostWorkers := snapshot.StarvedReady, snapshot.GhostWorkers
+	w.processStarvedReadyTasks(starvedReady, now, readyTimeout)
+	if len(targets) == 0 && len(pendingWakes) == 0 && len(stalledReviews) == 0 && len(stalledActive) == 0 && len(ghostWorkers) == 0 {
 		cooldown := 2500 * time.Millisecond
 		if w.pollInterval*3 < cooldown {
 			cooldown = w.pollInterval * 3
@@ -311,6 +352,7 @@ func (w *Watchdog) Tick() bool {
 		w.witnessEscalated = clearOrShrinkMap(w.witnessEscalated)
 		w.activeRecovered = clearOrShrinkMap(w.activeRecovered)
 		w.activeEscalated = clearOrShrinkMap(w.activeEscalated)
+		w.ghostRecoveredAt = clearOrShrinkMap(w.ghostRecoveredAt)
 		for ckey, ts := range w.reconcileCooldown {
 			if now.Sub(ts) >= cooldown {
 				delete(w.reconcileCooldown, ckey)
@@ -333,7 +375,7 @@ func (w *Watchdog) Tick() bool {
 		if runPeriodic {
 			w.triggerPeriodicAsync(now)
 		}
-		return false
+		return len(starvedReady) > 0
 	}
 	if runPeriodic {
 		w.mu.Lock()
@@ -400,6 +442,10 @@ func (w *Watchdog) Tick() bool {
 			if t.StepAnnealCandidate && sum.StepCount >= stepThresh {
 				w.commands.Apply(w.stopCtx, WatchCommand{Kind: MarkAnneal, SwarmID: t.SwarmID, Member: t.MemberName, Conversation: t.ConvID, StepCount: sum.StepCount})
 			}
+			if t.TaperEligible && !IsComlinkConvID(t.ConvID) && len(sum.WaitingSteps) == 0 &&
+				strings.Contains(strings.ToUpper(sum.Status), "RUNNING") {
+				w.commands.Apply(w.stopCtx, WatchCommand{Kind: TriggerWatchdogTaper, Watched: t, Trajectory: sum})
+			}
 		}
 	}
 
@@ -443,6 +489,7 @@ func (w *Watchdog) Tick() bool {
 						w.dispatchAsync(stepKey, target, ws, false)
 						continue
 					}
+					w.commands.Apply(w.stopCtx, WatchCommand{Kind: JevPermissionEval, Watched: target, WaitingStep: ws, PermissionDecision: dec, StepKey: stepKey, EscalatedStrict: true, HandledOK: false})
 					// Non-read-only strict permission: surface for manual approval in the AuxPane Attention queue.
 					rawSpec, _ := json.Marshal(ws.PermissionSpec)
 					w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecordAttention, SwarmID: target.SwarmID, Member: target.MemberName, Conversation: target.ConvID, Attention: model.AttentionEvent{
@@ -698,6 +745,14 @@ func (w *Watchdog) Tick() bool {
 			}
 			continue
 		}
+		if snapshot.TaperInFlightKeys[key] {
+			// Mid-task taper intentionally interrupts to IDLE via CancelCascadeInvocation(..., false)
+			// before continuing on the new model; suppress 35s IDLE stall recovery while in flight.
+			w.mu.Lock()
+			delete(w.activeRecovered, key)
+			w.mu.Unlock()
+			continue
+		}
 		stUpper := strings.ToUpper(sum.Status)
 		isIdleOrErr := hasSum && !sum.Killed && len(sum.WaitingSteps) == 0 &&
 			(strings.Contains(stUpper, "IDLE") || strings.Contains(stUpper, "ERROR") || strings.Contains(stUpper, "FAILED"))
@@ -730,6 +785,35 @@ func (w *Watchdog) Tick() bool {
 			continue
 		}
 		w.mu.Unlock()
+	}
+
+	// 3c. Ghost-working auto-recovery: if a local dispatchable worker stays MemberStateWorking
+	//     with 0 active task leases past ghostWorkingTimeout and LS positively confirms IDLE/ERROR/FAILED,
+	//     reset it to MemberStateWaiting and immediately trigger auto-dispatch so starved ready tasks run.
+	activeGhostKeys := make(map[string]bool, len(ghostWorkers))
+	ghostCooldown := 5 * time.Second
+	if ghostTimeout < ghostCooldown {
+		ghostCooldown = ghostTimeout
+	}
+	for _, gw := range ghostWorkers {
+		gkey := gw.SwarmID + ":" + gw.MemberName
+		activeGhostKeys[gkey] = true
+		sum, hasSum := summaries[gw.ConvID]
+		stUpper := strings.ToUpper(strings.TrimSpace(sum.Status))
+		isConfirmedIdle := hasSum && !sum.Killed && len(sum.WaitingSteps) == 0 &&
+			(strings.Contains(stUpper, "IDLE") || strings.Contains(stUpper, "ERROR") || strings.Contains(stUpper, "FAILED"))
+		if !isConfirmedIdle {
+			continue
+		}
+		w.mu.Lock()
+		lastRec, seen := w.ghostRecoveredAt[gkey]
+		if seen && now.Sub(lastRec) < ghostCooldown {
+			w.mu.Unlock()
+			continue
+		}
+		w.ghostRecoveredAt[gkey] = now
+		w.mu.Unlock()
+		w.recoverGhostWorkingAsync(gw, sum.Status, ghostTimeout)
 	}
 
 	// 4. Prune stale tracking entries for finished/killed conversations, cleared wakes, and resolved tasks.
@@ -771,6 +855,11 @@ func (w *Watchdog) Tick() bool {
 	for key := range w.activeEscalated {
 		if !activeLeaseKeys[key] {
 			delete(w.activeEscalated, key)
+		}
+	}
+	for gkey, ts := range w.ghostRecoveredAt {
+		if !activeGhostKeys[gkey] && now.Sub(ts) >= ghostCooldown {
+			delete(w.ghostRecoveredAt, gkey)
 		}
 	}
 	w.mu.Unlock()
@@ -861,6 +950,86 @@ func (w *Watchdog) recoverStalledActiveAsync(sa StalledActiveTask) {
 	}()
 }
 
+func (w *Watchdog) processStarvedReadyTasks(starved []StarvedReadyTask, now time.Time, readyTimeout time.Duration) {
+	if w == nil || w.commands == nil {
+		return
+	}
+	activeKeys := make(map[string]bool, len(starved))
+	var toEscalate []struct {
+		task    StarvedReadyTask
+		elapsed time.Duration
+	}
+	w.mu.Lock()
+	if w.readyStarvedSince == nil {
+		w.readyStarvedSince = make(map[string]time.Time)
+	}
+	if w.readyStarvedEscalated == nil {
+		w.readyStarvedEscalated = make(map[string]time.Time)
+	}
+	for _, st := range starved {
+		key := st.SwarmID + ":" + st.TaskName
+		activeKeys[key] = true
+		firstSeen, seen := w.readyStarvedSince[key]
+		if !seen {
+			w.readyStarvedSince[key] = now
+			continue
+		}
+		elapsed := now.Sub(firstSeen)
+		if elapsed < readyTimeout {
+			continue
+		}
+		lastEsc, escSeen := w.readyStarvedEscalated[key]
+		if escSeen && now.Sub(lastEsc) < defaultReadyStarvationCooldown {
+			continue
+		}
+		w.readyStarvedEscalated[key] = now
+		toEscalate = append(toEscalate, struct {
+			task    StarvedReadyTask
+			elapsed time.Duration
+		}{task: st, elapsed: elapsed})
+	}
+	for key := range w.readyStarvedSince {
+		if !activeKeys[key] {
+			delete(w.readyStarvedSince, key)
+		}
+	}
+	for key := range w.readyStarvedEscalated {
+		if !activeKeys[key] {
+			delete(w.readyStarvedEscalated, key)
+		}
+	}
+	w.mu.Unlock()
+
+	for _, item := range toEscalate {
+		w.commands.Apply(w.stopCtx, WatchCommand{Kind: EscalateStarvedReady, StarvedReady: item.task, Elapsed: item.elapsed})
+		telemetry.Default().Emit(telemetry.Event{
+			Component: "watchdog",
+			Action:    "ready_task_starved",
+			Outcome:   "escalated",
+		})
+	}
+}
+
+func (w *Watchdog) recoverGhostWorkingAsync(gw GhostWorkingMember, lsStatus string, ghostTimeout time.Duration) {
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		select {
+		case w.sem <- struct{}{}:
+			defer func() { <-w.sem }()
+		case <-w.stopCtx.Done():
+			return
+		}
+		if res := w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecoverGhostWorking, GhostWorker: gw, LSStatus: lsStatus, GhostTimeout: ghostTimeout}); res.Recovered {
+			telemetry.Default().Emit(telemetry.Event{
+				Component: "watchdog",
+				Action:    "ghost_working_recovered",
+				Outcome:   "ok",
+			})
+		}
+	}()
+}
+
 func (w *Watchdog) snapshotComlinkPeerOnlineMap(peers []PeerObservation, now time.Time) map[string]bool {
 	if len(peers) == 0 {
 		return nil
@@ -885,7 +1054,7 @@ func (w *Watchdog) snapshotComlinkPeerOnlineMap(peers []PeerObservation, now tim
 			out[peerNum] = true
 			continue
 		}
-		// Transient Comlink E2EE redials (dialing/reconnecting/connecting) get a 45s
+		// Transient Comlink E2EE redials (dialing/reconnecting/connecting) get a 47s
 		// grace window so a brief circuit blip never cancels a healthy remote worker.
 		if state == "dialing" || state == "reconnecting" || state == "connecting" {
 			firstSeen, ok := w.peerDialingSince[peerNum]
@@ -983,6 +1152,7 @@ func (w *Watchdog) dispatchAsync(stepKey string, target WatchedMember, ws lsclie
 			policyTok := closedPermissionPolicy(target.PermissionPolicy)
 			dec := coordinator.EvaluatePermission(target.PermissionPolicy, ws)
 			err := w.ls.HandlePermission(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, dec.Allow, dec.Scope, dec.DenyInstruction)
+			w.commands.Apply(w.stopCtx, WatchCommand{Kind: JevPermissionEval, Watched: target, WaitingStep: ws, PermissionDecision: dec, StepKey: stepKey, EscalatedStrict: false, HandledOK: err == nil})
 			if err == nil {
 				action := "ALLOWED"
 				decision := "allowed"
@@ -1224,7 +1394,32 @@ func (w *Watchdog) answerWorkerQuestionsWithSource(ctx context.Context, target W
 			}
 		}
 	}
+	w.commands.Apply(w.stopCtx, WatchCommand{Kind: JevAskQuestion, Watched: target, WaitingStep: ws, Answers: out, AnswerSource: source})
 	return out, source
+}
+
+// Go spawns fn tracked by the watchdog waitgroup with the watchdog stop context.
+func (w *Watchdog) Go(fn func(context.Context)) {
+	if w == nil || fn == nil {
+		return
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		ctx := w.stopCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		fn(ctx)
+	}()
+}
+
+// Wait blocks until all goroutines tracked by the watchdog waitgroup complete.
+func (w *Watchdog) Wait() {
+	if w == nil {
+		return
+	}
+	w.wg.Wait()
 }
 
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")

@@ -26,6 +26,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
@@ -43,24 +44,139 @@ import (
 )
 
 type runnerOptions struct {
-	Host   string
-	Daemon bool
+	Host             string
+	Experiment       string
+	ExperimentID     string
+	Category         string
+	CheckpointGroup  string
+	Since            string
+	SinceTime        time.Time
+	Source           string
+	SwarmsDir        string
+	Experiments      string
+	Model            string
+	ABModel          string
+	DataDir          string
+	Top              int
+	Disagreements    int
+	Limit            int
+	Daemon           bool
+	SwarmGraphs      bool
+	JevReport        bool
+	JevReplay        bool
+	JevExperiments   bool
+	Mutations        bool
+	MutationsSet     bool
+	DisagreementsSet bool
+	DryRun           bool
+	JSON             bool
+}
+
+func (o runnerOptions) isOfflineJevMode() bool {
+	return o.SwarmGraphs || o.JevReport || o.JevReplay || o.JevExperiments
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
 }
 
 func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-version") {
 		return runnerOptions{}, true, nil
 	}
-	opts := runnerOptions{Host: harness.HostAuto}
+	opts := runnerOptions{
+		Host:          harness.HostAuto,
+		Top:           swarm.DefaultGraphLeaderboardTopN,
+		Disagreements: 20,
+		Source:        "all",
+	}
 	fs := flag.NewFlagSet("dag-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|antigravity|codex)")
 	fs.BoolVar(&opts.Daemon, "daemon", false, "run in self-managed daemon mode")
+	fs.BoolVar(&opts.SwarmGraphs, "swarm-graphs", false, "print aggregated swarm DAG graph & mutation metrics JSON and exit")
+	fs.BoolVar(&opts.JevReport, "jev-report", false, "print Jev Beyond Decisions shadow scorecard JSON and exit")
+	fs.BoolVar(&opts.JevReplay, "jev-replay", false, "replay historical swarms through Jev shadow hooks as JSON and exit")
+	fs.BoolVar(&opts.JevExperiments, "jev-experiments", false, "print category-isolated Jev dynamic tapering experiment report JSON and exit")
+	fs.IntVar(&opts.Top, "top", swarm.DefaultGraphLeaderboardTopN, "top-K swarms per graph leaderboard")
+	fs.BoolVar(&opts.Mutations, "mutations", false, "include/highlight mid-flight DAG mutation telemetry")
+	fs.StringVar(&opts.Experiment, "experiment", "", "optional experiment/hook ID filter")
+	fs.StringVar(&opts.ExperimentID, "experiment-id", "", "optional experiment ID filter for --jev-experiments (alias for --experiment)")
+	fs.StringVar(&opts.Category, "category", "", "optional taper experiment category filter (thinking_effort|model_tier)")
+	fs.StringVar(&opts.CheckpointGroup, "checkpoint-group", "", "optional taper experiment checkpoint group filter")
+	fs.StringVar(&opts.Since, "since", "", "optional RFC3339 lower-bound timestamp filter for --jev-experiments")
+	fs.IntVar(&opts.Disagreements, "disagreements", 20, "maximum disagreement samples to include")
+	fs.StringVar(&opts.Source, "source", "all", "evaluation source filter (all|live|replay)")
+	fs.StringVar(&opts.SwarmsDir, "swarms-dir", "", "swarms directory override for --swarm-graphs / --jev-replay")
+	fs.StringVar(&opts.Experiments, "experiments", "", "comma-separated Jev hook names for --jev-replay")
+	fs.IntVar(&opts.Limit, "limit", 0, "maximum historical swarms to replay (0 = default 40)")
+	fs.StringVar(&opts.Model, "model", "", "primary Beyond Decisions model override")
+	fs.StringVar(&opts.ABModel, "ab-model", "", "A/B baseline model override")
+	fs.BoolVar(&opts.DryRun, "dry-run", false, "run --jev-replay without remote RPCs or SQLite writes")
+	fs.StringVar(&opts.DataDir, "data-dir", "", "override Nectere data directory")
+	fs.BoolVar(&opts.JSON, "json", false, "output JSON (offline commands always output JSON)")
 	if err := fs.Parse(args); err != nil {
 		return opts, false, err
 	}
-	if fs.NArg() != 0 {
-		return opts, false, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	if fs.NArg() > 0 {
+		return opts, false, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	modeCount := 0
+	for _, enabled := range []bool{opts.SwarmGraphs, opts.JevReport, opts.JevReplay, opts.JevExperiments} {
+		if enabled {
+			modeCount++
+		}
+	}
+	if modeCount > 1 {
+		return opts, false, errors.New("--swarm-graphs, --jev-report, --jev-replay, and --jev-experiments are mutually exclusive")
+	}
+	opts.MutationsSet = flagWasSet(fs, "mutations")
+	opts.DisagreementsSet = flagWasSet(fs, "disagreements")
+	if opts.Top < 0 {
+		return opts, false, errors.New("--top must be non-negative")
+	}
+	if opts.Disagreements < 0 {
+		return opts, false, errors.New("--disagreements must be non-negative")
+	}
+	if opts.Limit < 0 {
+		return opts, false, errors.New("--limit must be non-negative")
+	}
+	exp := strings.TrimSpace(opts.Experiment)
+	expID := strings.TrimSpace(opts.ExperimentID)
+	if exp != "" && expID != "" && exp != expID {
+		return opts, false, fmt.Errorf("conflicting --experiment %q and --experiment-id %q", exp, expID)
+	}
+	if exp == "" {
+		exp = expID
+	}
+	opts.Experiment = exp
+	opts.ExperimentID = exp
+	opts.Category = strings.ToLower(strings.TrimSpace(opts.Category))
+	if opts.Category != "" && opts.Category != decisions.CategoryThinkingEffort && opts.Category != decisions.CategoryModelTier {
+		return opts, false, fmt.Errorf("unsupported --category %q (want %s|%s)", opts.Category, decisions.CategoryThinkingEffort, decisions.CategoryModelTier)
+	}
+	opts.CheckpointGroup = strings.ToLower(strings.TrimSpace(opts.CheckpointGroup))
+	opts.Since = strings.TrimSpace(opts.Since)
+	if opts.Since != "" {
+		parsedSince, parseErr := time.Parse(time.RFC3339Nano, opts.Since)
+		if parseErr != nil {
+			return opts, false, fmt.Errorf("invalid --since %q (want RFC3339 timestamp): %w", opts.Since, parseErr)
+		}
+		opts.SinceTime = parsedSince.UTC()
+	}
+	opts.Source = strings.ToLower(strings.TrimSpace(opts.Source))
+	switch opts.Source {
+	case "", "all":
+		opts.Source = "all"
+	case "live", "replay":
+	default:
+		return opts, false, fmt.Errorf("unsupported --source %q (want all|live|replay)", opts.Source)
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
@@ -212,6 +328,12 @@ func main() {
 		fmt.Printf("dag-runner %s\n", activeconv.BinaryVersion)
 		return
 	}
+	if opts.isOfflineJevMode() {
+		if err := runOfflineJevCLI(context.Background(), opts, exePath, os.Stdout); err != nil {
+			log.Fatalf("%v", err)
+		}
+		return
+	}
 
 	pluginRoot, dataDir, pluginDataDir, agentsDir := resolveRunnerPaths(opts.Host, exePath)
 	// Re-load newly discovered nectere.env paths if the resolved host (e.g.,
@@ -347,6 +469,8 @@ func main() {
 	if brokerErr != nil {
 		log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
 	}
+	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
+	wireDynamicModelPolicy(swarmMgr)
 
 	var closeOnce sync.Once
 	shutdownSwarms := func(reason string) {
@@ -362,6 +486,10 @@ func main() {
 				}
 				swarmMgr.FlushDirty()
 				swarmMgr.Close()
+				if mgr != nil {
+					mgr.SetJevRunner(nil)
+				}
+				closeJevShadowRunner(jevRunner)
 				if err := drv.Close(); err != nil {
 					log.Printf("[dag-runner] warning: driver close failed: %v", err)
 				}
@@ -406,6 +534,7 @@ func main() {
 		Manager:                mgr,
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
+		Jev:                    jevRunner,
 	})
 	if broker != nil {
 		srv.SetBuildBroker(broker)
@@ -1229,4 +1358,224 @@ func loadNectereEnvFiles(paths []string) {
 			log.Printf("[dag-runner] loaded %d NECTERE_* env default(s) from %s: %s", len(loaded), p, strings.Join(loaded, ", "))
 		}
 	}
+}
+
+func wireJevShadowRunner(dataDir string, swarmMgr *swarm.Manager, engineMgr *engine.Manager) *decisions.ShadowRunner {
+	jevRunner := decisions.NewShadowRunnerFromEnv(dataDir)
+	if swarmMgr != nil {
+		swarmMgr.SetJevRunner(jevRunner)
+	}
+	if engineMgr != nil {
+		engineMgr.SetJevRunner(jevRunner)
+	}
+	return jevRunner
+}
+
+func wireDynamicModelPolicy(swarmMgr *swarm.Manager) swarm.DynamicModelPolicy {
+	pol := swarm.DynamicModelPolicyFromEnv()
+	if swarmMgr != nil {
+		swarmMgr.SetDynamicModelPolicy(&pol)
+	}
+	return pol
+}
+
+func closeJevShadowRunner(jevRunner *decisions.ShadowRunner) {
+	if jevRunner == nil {
+		return
+	}
+	flushCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	_ = jevRunner.Flush(flushCtx)
+	cancel()
+	if err := jevRunner.Close(); err != nil {
+		log.Printf("[dag-runner] warning: jev shadow runner close failed: %v", err)
+	}
+}
+
+func runOfflineJevCLI(ctx context.Context, opts runnerOptions, exePath string, stdout io.Writer) error {
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	_, dataDir, pluginDataDir, _ := resolveRunnerPaths(opts.Host, exePath)
+	if explicitDir := strings.TrimSpace(opts.DataDir); explicitDir != "" {
+		if abs, err := filepath.Abs(explicitDir); err == nil {
+			explicitDir = abs
+		}
+		dataDir = explicitDir
+		pluginDataDir = explicitDir
+	}
+	loadNectereEnvFiles(nectereEnvCandidatePaths(pluginDataDir, dataDir))
+
+	switch {
+	case opts.SwarmGraphs:
+		return runOfflineSwarmGraphs(opts, dataDir, stdout)
+	case opts.JevReport:
+		return runOfflineJevReport(ctx, opts, dataDir, stdout)
+	case opts.JevReplay:
+		return runOfflineJevReplay(ctx, opts, dataDir, stdout)
+	case opts.JevExperiments:
+		return runOfflineJevExperiments(ctx, opts, dataDir, stdout)
+	default:
+		return errors.New("no offline Jev command specified")
+	}
+}
+
+func runOfflineSwarmGraphs(opts runnerOptions, dataDir string, stdout io.Writer) error {
+	swarmsDir := strings.TrimSpace(opts.SwarmsDir)
+	if swarmsDir == "" {
+		swarmsDir = filepath.Join(dataDir, "swarms")
+	}
+	var lb *swarm.GraphMetricsLeaderboard
+	if fi, err := os.Stat(swarmsDir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("swarm-graphs: stat %q: %w", swarmsDir, err)
+		}
+		lb = swarm.AggregateGraphMetrics(nil, opts.Top)
+		lb.SwarmsDir = swarmsDir
+	} else if !fi.IsDir() {
+		return fmt.Errorf("swarm-graphs: %q is not a directory", swarmsDir)
+	} else {
+		lb, err = swarm.ScanSwarmsGraphLeaderboard(swarmsDir, opts.Top)
+		if err != nil {
+			return err
+		}
+	}
+
+	if opts.MutationsSet && !opts.Mutations {
+		lb.TopMostMutated = []swarm.SwarmGraphRecord{}
+	}
+	if lb.TopLargest == nil {
+		lb.TopLargest = []swarm.SwarmGraphRecord{}
+	}
+	if lb.TopDeepest == nil {
+		lb.TopDeepest = []swarm.SwarmGraphRecord{}
+	}
+	if lb.TopMostMutated == nil {
+		lb.TopMostMutated = []swarm.SwarmGraphRecord{}
+	}
+	return writeIndentedJSON(stdout, lb)
+}
+
+func runOfflineJevReport(ctx context.Context, opts runnerOptions, dataDir string, stdout io.Writer) error {
+	target := dataDir
+	if strings.TrimSpace(opts.DataDir) == "" {
+		if envDB := strings.TrimSpace(decisions.ConfigFromEnv(dataDir).DBPath); envDB != "" {
+			target = envDB
+		}
+	}
+	rep, err := server.BuildTelemetryJevReport(ctx, nil, target, server.JevReportFilter{
+		Source:            opts.Source,
+		Experiment:        strings.TrimSpace(opts.Experiment),
+		DisagreementLimit: opts.Disagreements,
+		HideDisagreements: opts.DisagreementsSet && opts.Disagreements == 0,
+	})
+	if err != nil {
+		return err
+	}
+	return writeIndentedJSON(stdout, rep)
+}
+
+func runOfflineJevExperiments(ctx context.Context, opts runnerOptions, dataDir string, stdout io.Writer) error {
+	target := dataDir
+	if strings.TrimSpace(opts.DataDir) == "" {
+		if envDB := strings.TrimSpace(decisions.ConfigFromEnv(dataDir).DBPath); envDB != "" {
+			target = envDB
+		}
+	}
+	rep, err := server.BuildTelemetryJevExperimentsReport(ctx, nil, target, decisions.TaperExperimentFilter{
+		ExperimentID:    strings.TrimSpace(opts.Experiment),
+		Category:        opts.Category,
+		CheckpointGroup: opts.CheckpointGroup,
+		Since:           opts.SinceTime,
+		Limit:           opts.Limit,
+	})
+	if err != nil {
+		return err
+	}
+	return writeIndentedJSON(stdout, rep)
+}
+
+func runOfflineJevReplay(ctx context.Context, opts runnerOptions, dataDir string, stdout io.Writer) error {
+	var exps []string
+	for _, part := range strings.Split(opts.Experiments, ",") {
+		if h := strings.ToLower(strings.TrimSpace(part)); h != "" {
+			if !slices.Contains(server.DefaultReplayHooks, h) {
+				return fmt.Errorf("unsupported --experiments hook %q (want one of %s)", part, strings.Join(server.DefaultReplayHooks, ", "))
+			}
+			if !slices.Contains(exps, h) {
+				exps = append(exps, h)
+			}
+		}
+	}
+
+	explicitDir := strings.TrimSpace(opts.SwarmsDir)
+	swarmsDir := explicitDir
+	if swarmsDir == "" {
+		swarmsDir = filepath.Join(dataDir, "swarms")
+		if _, err := os.Stat(swarmsDir); errors.Is(err, os.ErrNotExist) {
+			if len(exps) == 0 {
+				exps = slices.Clone(server.DefaultReplayHooks)
+			}
+			model := strings.TrimSpace(opts.Model)
+			if model == "" {
+				model = decisions.DefaultModel
+			}
+			abModel := strings.TrimSpace(opts.ABModel)
+			if abModel == "" {
+				abModel = decisions.DefaultABModel
+			}
+			emptySC := decisions.ComputeScorecardFromEvaluations(nil, decisions.ScorecardFilter{}, decisions.DefaultScorecardThresholds())
+			emptyExps := make([]decisions.Scorecard, 0, len(exps))
+			for _, h := range exps {
+				emptyExps = append(emptyExps, decisions.ComputeScorecardFromEvaluations(nil, decisions.ScorecardFilter{Hook: h}, decisions.DefaultScorecardThresholds()))
+			}
+			return writeIndentedJSON(stdout, &server.ReplayResult{
+				Model:         model,
+				ABModel:       abModel,
+				Scorecard:     emptySC,
+				Experiments:   emptyExps,
+				Disagreements: []decisions.DisagreementRecord{},
+				DryRun:        opts.DryRun,
+			})
+		}
+	}
+
+	var runner *decisions.ShadowRunner
+	if !opts.DryRun {
+		cfg := decisions.ConfigFromEnv(dataDir)
+		cfg.Mode = decisions.ModeShadow
+		if m := strings.TrimSpace(opts.Model); m != "" {
+			cfg.Model = m
+		}
+		if ab := strings.TrimSpace(opts.ABModel); ab != "" {
+			cfg.ABModel = ab
+		}
+		var err error
+		runner, err = decisions.NewShadowRunner(cfg)
+		if err != nil {
+			return fmt.Errorf("init jev shadow runner for replay: %w", err)
+		}
+		defer closeJevShadowRunner(runner)
+	}
+
+	res, err := server.ReplayHistoricalSwarms(ctx, swarmsDir, runner, server.ReplayOptions{
+		Experiments:       exps,
+		Model:             opts.Model,
+		ABModel:           opts.ABModel,
+		Limit:             opts.Limit,
+		DisagreementLimit: opts.Disagreements,
+		DryRun:            opts.DryRun,
+	})
+	if err != nil {
+		return err
+	}
+	return writeIndentedJSON(stdout, res)
+}
+
+func writeIndentedJSON(w io.Writer, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, string(raw))
+	return err
 }

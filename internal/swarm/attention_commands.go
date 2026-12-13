@@ -118,6 +118,7 @@ func (m *Manager) ResolvePendingAttention(ctx context.Context, swarmID, eventID 
 		m.waker.ScheduleEvent(*wakeCoord)
 	}
 	m.notifyChange(swarmID, boardSeq)
+	m.jevOnAttentionResolved(swarmID, eventID, ev.Kind, ev.TaskName, allow, postGuidance != "")
 	return nil
 }
 
@@ -280,6 +281,7 @@ func (m *Manager) ResolvePendingAttentionAnswers(ctx context.Context, swarmID, e
 	boardSeq := ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 	m.notifyChange(swarmID, boardSeq)
+	m.jevOnAttentionResolved(swarmID, eventID, ev.Kind, ev.TaskName, true, true)
 	return nil
 }
 

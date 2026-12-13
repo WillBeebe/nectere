@@ -445,10 +445,12 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	for i, rec := range staged {
 		out[i] = cloneTask(rec)
 	}
+	jevBatchCtx := m.snapshotJevBatchContextLocked(ls, caller, len(staged))
 	ls.mu.Unlock()
 	unlocked = true
 	m.syncActiveConvsIndex()
 	m.RecordMCPActivity(callerConvID)
+	m.jevOnCreateTasksBatch(jevBatchCtx, out)
 	return out, nil
 }
 

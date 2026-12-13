@@ -247,6 +247,29 @@ func buildToolDefinitions() []ToolDef {
 					s["description"] = "Optional opt-in circuit-breaker thresholds evaluated atomically in auto-dispatch"
 					return s
 				}(),
+				"dynamic_model_policy": func() map[string]any {
+					s := obj(map[string]any{
+						"mode":                         enumStr("Dynamic model tapering mode: off, shadow (default), ab (deterministic A/B treatment split), or active", "off", "shadow", "ab", "active"),
+						"min_conf_thinking":            numP("Minimum confidence in (0, 1] required for thinking-effort taper decisions (default 0.68)"),
+						"min_conf_model":               numP("Minimum confidence in (0, 1] required for model-tier taper decisions (default 0.75)"),
+						"min_conf_escalate":            numP("Minimum confidence in (0, 1] required for escalation decisions (default 0.75)"),
+						"min_model_calls_before_taper": intP("Minimum model calls (>= 1) before tapering may evaluate (default 2)"),
+						"min_steps_before_taper":       intP("Minimum execution steps (>= 1) before tapering may evaluate (default 6)"),
+						"check_interval_calls":         intP("Model-call cadence (>= 1) between taper checks (default 2)"),
+						"check_interval_steps":         intP("Step cadence (>= 1) between taper checks (default 6)"),
+						"switch_cooldown_sec":          intP("Minimum cooldown in seconds (>= 1) between dynamic model switches (default 30)"),
+						"max_switches_per_gen":         intP("Maximum dynamic model switches (>= 1) permitted per task generation (default 2)"),
+						"sync_decision_timeout_ms":     intP("Synchronous taper decision timeout in milliseconds (>= 1; default 2500)"),
+						"treatment_pct":                intP("Deterministic A/B treatment arm percentage in [0, 100] (default 50)"),
+						"safe_step_gate":               boolP("Require a safe-step boundary before applying mid-turn switches (default true)"),
+						"start_routing_enabled":        boolP("Enable dynamic model policy routing at worker start/dispatch boundaries (default true)"),
+						"graph_propagation_enabled":    boolP("Propagate dynamic model policy signals across dependent swarm graph tasks (default true)"),
+						"allow_lite_tail":              boolP("Allow tapering into lite-tier models during tail execution (default false)"),
+					})
+					s["additionalProperties"] = false
+					s["description"] = "Optional per-swarm dynamic thinking-effort and model-tier tapering policy with confidence/cooldown gates and deterministic A/B splits. Note: thinking_effort vs model_tier experiment categories remain strictly isolated automatically by model classification."
+					return s
+				}(),
 				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
 				"path_lease_mode":   str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
 				"workspace_uris":    strArr("Optional workspace file:// URIs (defaults to current workspace)"),

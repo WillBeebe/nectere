@@ -29,10 +29,10 @@ type legacyAgentConfigYAML struct {
 }
 
 type legacyAgentConfigBody struct {
-	Model                  string                        `yaml:"model"`
-	MixinConfig            legacyMixinConfig             `yaml:"mixin_config"`
-	CustomizationDiscovery legacyCustomizationDiscovery  `yaml:"customization_discovery"`
-	CascadeConfig          *legacyCascadeConfig          `yaml:"cascade_config,omitempty"`
+	Model                  string                       `yaml:"model"`
+	MixinConfig            legacyMixinConfig            `yaml:"mixin_config"`
+	CustomizationDiscovery legacyCustomizationDiscovery `yaml:"customization_discovery"`
+	CascadeConfig          *legacyCascadeConfig         `yaml:"cascade_config,omitempty"`
 }
 
 type legacyMixinConfig struct {

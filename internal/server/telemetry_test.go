@@ -1,13 +1,20 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -129,12 +136,49 @@ func TestBuildSwarmTelemetryRollup_AllFieldsAndCanaryPII(t *testing.T) {
 		r.BoardActionCounts["post"] != 1 || r.BoardActionCounts["task_claimed"] != 2 ||
 		r.BoardIntentCounts[swarm.BoardIntentContract] != 1 || r.BoardIntentCounts[swarm.BoardIntentFYI] != 1 ||
 		r.AttentionKindCounts["wake"] != 2 || r.AttentionKindCounts["permission_resolved"] != 1 ||
-		r.BudgetPct == nil || *r.BudgetPct != 85.0 || r.Warned80 == nil || !*r.Warned80 {
+		r.BudgetPct == nil || *r.BudgetPct != 85.0 || r.Warned80 == nil || !*r.Warned80 ||
+		r.DAGTopology == nil || r.DAGTopology.FinalNodes != 2 || r.DAGTopology.DAGDepth != 1 ||
+		r.DAGTopology.RootCount != 2 || r.DAGTopology.LeafCount != 2 {
 		t.Fatalf("rollup assertion mismatch: %+v", r)
 	}
 	rawBytes := tryV(json.Marshal(r))(t, "marshal rollup")
 	assertNoPIILeaks(t, string(rawBytes), "CANARY_", "swm-", "alice", "example.com", "15551234567",
 		"11111111-2222-3333-4444-555555555555", "22222222-3333-4444-5555-666666666666", "33333333-4444-5555-6666-777777777777", "/home/")
+
+	// Mid-flight DAG topology & mutation rollup checks (no PII leaks on surgery counts/depths).
+	mutSnap := &swarm.SwarmSnapshot{
+		SwarmID:   "swm-20261212-100000-cafebabe",
+		Title:     "CANARY_MUT_TITLE",
+		Status:    swarm.SwarmStatusCompleted,
+		CreatedAt: t0,
+		UpdatedAt: tSample,
+		TaskOrder: []string{"CANARY_T1", "CANARY_T2", "CANARY_T3"},
+		Tasks: map[string]*swarm.TaskRecord{
+			"CANARY_T1": {Name: "CANARY_T1", Status: swarm.TaskStatusAccepted},
+			"CANARY_T2": {Name: "CANARY_T2", Status: swarm.TaskStatusSkipped, PendingDeps: []swarm.PendingTaskDep{{TaskName: "CANARY_T1"}}},
+			"CANARY_T3": {Name: "CANARY_T3", Status: swarm.TaskStatusAccepted, PendingDeps: []swarm.PendingTaskDep{{TaskName: "CANARY_T1"}}},
+		},
+		Members: map[string]*swarm.MemberRecord{
+			swarm.RoleCoordinator: {Name: swarm.RoleCoordinator, Role: swarm.RoleCoordinator},
+		},
+	}
+	mutBoard := []swarm.BoardEntry{
+		{Seq: 1, Kind: swarm.BoardKindCommitment, Action: "tasks_batch_created", Author: swarm.RoleCoordinator, Head: "h1", Meta: map[string]string{"count": "2"}},
+		{Seq: 2, Kind: swarm.BoardKindCommitment, Action: "task_claimed", Author: swarm.RoleCoordinator, TaskName: "CANARY_T1"},
+		{Seq: 3, Kind: swarm.BoardKindChat, Action: "post", Author: swarm.RoleCoordinator, Text: "CANARY_COORD_STEER"},
+		{Seq: 4, Kind: swarm.BoardKindCommitment, Action: "task_created", Author: swarm.RoleCoordinator, TaskName: "CANARY_T3", Head: "h2"},
+		{Seq: 5, Kind: swarm.BoardKindCommitment, Action: "task_skipped", Author: swarm.RoleCoordinator, TaskName: "CANARY_T2"},
+		{Seq: 6, Kind: swarm.BoardKindSystem, Action: "swarm_completed", Author: swarm.RoleCoordinator},
+	}
+	mutRollup := buildSwarmTelemetryRollup(mutSnap, mutBoard, now)
+	if mutRollup.DAGTopology == nil || mutRollup.DAGTopology.InitialNodes != 2 || mutRollup.DAGTopology.FinalNodes != 3 ||
+		mutRollup.DAGTopology.NodesAddedMidFlight != 1 || mutRollup.DAGTopology.NodesRemovedMidFlight != 1 ||
+		mutRollup.DAGTopology.SurgeryCounts["task_skipped"] != 1 || mutRollup.DAGTopology.CoordinatorMidRunActions != 3 ||
+		mutRollup.DAGTopology.DAGDepth != 2 || mutRollup.DAGTopology.DAGEdges != 2 {
+		t.Fatalf("unexpected mutRollup.DAGTopology: %+v", mutRollup.DAGTopology)
+	}
+	mutRaw := tryV(json.Marshal(mutRollup))(t, "marshal mutRollup")
+	assertNoPIILeaks(t, string(mutRaw), "CANARY_", "swm-", "cafebabe")
 
 	snap.PruneReason = "idle_ttl_exceeded"
 	for _, termStatus := range []string{swarm.SwarmStatusPruned, swarm.SwarmStatusCompleted, swarm.SwarmStatusCancelled} {
@@ -195,7 +239,381 @@ func TestServer_SwarmTelemetryRollupAndPIILeakage(t *testing.T) {
 	if err := json.Unmarshal(recOK.Body.Bytes(), &rollup); err != nil || rollup.Status != swarm.SwarmStatusActive || rollup.MemberCount < 2 || rollup.TaskCount != 1 ||
 		rollup.BoardKindCounts[swarm.BoardKindChat]+rollup.BoardKindCounts[swarm.BoardKindCommitment] == 0 ||
 		rollup.RuntimeMetrics == nil || rollup.RuntimeMetrics.PeakTotalMembers < 2 ||
-		rollup.UsageTopology == nil || rollup.UsageTopology.EffectiveMaxDepth != 2 || rollup.UsageTopology.TransitiveSubagentCount != 1 {
+		rollup.UsageTopology == nil || rollup.UsageTopology.EffectiveMaxDepth != 2 || rollup.UsageTopology.TransitiveSubagentCount != 1 ||
+		rollup.DAGTopology == nil || rollup.DAGTopology.FinalNodes != 1 || rollup.DAGTopology.DAGDepth != 1 {
 		t.Fatalf("unexpected live SwarmTelemetryRollup (err=%v): %+v", err, rollup)
 	}
+}
+
+type telMockDecisionTransport struct {
+	calls atomic.Int64
+	fn    func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error)
+}
+
+func (m *telMockDecisionTransport) Name() string { return "tel-mock" }
+func (m *telMockDecisionTransport) CreateDecision(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+	m.calls.Add(1)
+	if m.fn != nil {
+		return m.fn(ctx, req)
+	}
+	return defaultTestDecisionResponse(req), nil
+}
+
+func defaultTestDecisionResponse(req decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+	answers := make(map[string]decisions.Answer, len(req.Questions))
+	for qid, q := range req.Questions {
+		switch {
+		case q.Noul != nil:
+			val := true
+			if strings.Contains(strings.ToLower(fmtInputText(req.Input)), "surgery") ||
+				strings.Contains(strings.ToLower(fmtInputText(req.Input)), "cycle") {
+				val = false
+			}
+			prob := 0.90
+			if !val {
+				prob = 0.10
+			}
+			answers[qid] = decisions.Answer{
+				Confidence:    0.90,
+				Applicability: 1.0,
+				Noul: &decisions.NoulAnswer{
+					Value:            val,
+					Noul:             prob,
+					TrueProbability:  prob,
+					FalseProbability: 1.0 - prob,
+				},
+			}
+		case q.Choice != nil:
+			choice := "normal"
+			for _, id := range q.Choice.OrderedIDs {
+				choice = id
+				break
+			}
+			if choice == "" {
+				for id := range q.Choice.Criteria {
+					choice = id
+					break
+				}
+			}
+			switch qid {
+			case "cost_tier":
+				txt := strings.ToLower(fmtInputText(req.Input))
+				switch {
+				case strings.Contains(txt, "read_only: true"):
+					choice = swarm.CostTierTrivial
+				case strings.Contains(txt, "bb_overlaps=") && !strings.Contains(txt, "bb_overlaps=0"):
+					choice = swarm.CostTierComplex
+				default:
+					choice = swarm.CostTierStandard
+				}
+			case "triage_action":
+				choice = "rework"
+				if strings.Contains(strings.ToLower(fmtInputText(req.Input)), "dissent_policy: record") {
+					choice = "override_accept"
+				}
+			case "action":
+				choice = "retry"
+			case "priority":
+				txt := strings.ToLower(fmtInputText(req.Input))
+				switch {
+				case strings.Contains(txt, "dissent") || strings.Contains(txt, "rejected"):
+					choice = "urgent"
+				case strings.Contains(txt, "intent=fyi"):
+					choice = "defer_silent"
+				default:
+					choice = "normal"
+				}
+			}
+			answers[qid] = decisions.Answer{
+				Confidence:    0.90,
+				Applicability: 1.0,
+				Choice: &decisions.ChoiceAnswer{
+					Choice:        choice,
+					Probabilities: map[string]float64{choice: 0.90},
+				},
+			}
+		case q.Score != nil:
+			answers[qid] = decisions.Answer{
+				Confidence:    0.85,
+				Applicability: 1.0,
+				Score: &decisions.ScoreAnswer{
+					Score:           2.0,
+					MostLikelyLevel: 2,
+				},
+			}
+		}
+	}
+	return decisions.CreateDecisionResponse{
+		Answers: answers,
+		Usage:   &decisions.Usage{TotalInputTokens: 64},
+	}
+}
+
+func fmtInputText(in []decisions.Content) string {
+	var b strings.Builder
+	for _, c := range in {
+		if c.Text != nil {
+			b.WriteString(c.Text.Text)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func TestTelemetryGraphsEndpoint_LeaderboardTTLCacheAndMutations(t *testing.T) {
+	t.Setenv(swarm.EnvStoreBackend, swarm.StoreBackendSQLite)
+	t.Setenv(swarm.EnvSQLDriver, "sqlite")
+	h := newServerTestHarness(t, true, func(c *Config) { c.Token = "graphs-tok" })
+
+	// Auth and method validation.
+	if rec := h.doRec(http.MethodGet, "/api/telemetry/graphs", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/telemetry/graphs want 401, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/graphs", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/telemetry/graphs want 405, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodGet, "/api/telemetry/graphs?top=-1", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative top want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodGet, "/api/telemetry/graphs?mutations=bogus", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad mutations param want 400, got %d", rec.Code)
+	}
+
+	// Empty swarms directory returns valid 0-count leaderboard.
+	var emptyLB swarm.GraphMetricsLeaderboard
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/graphs", nil, &emptyLB); code != http.StatusOK || emptyLB.SwarmCount != 0 {
+		t.Fatalf("empty /api/telemetry/graphs code=%d lb=%+v", code, emptyLB)
+	}
+
+	// Seed 2 SQLite swarms via Manager (one mutated with skipped task, one linear 2-deep).
+	s1 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "S1 Mutated", GoalPurpose: "Mut", CoordinatorConvID: "c-g1"})
+	tryV(h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s1.SwarmID, CallerConvID: "c-g1", Name: "t1", Purpose: "root"}))(t, "t1")
+	tryV(h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s1.SwarmID, CallerConvID: "c-g1", Name: "t2", Purpose: "skip", DependsOn: []swarm.PendingTaskDep{{TaskName: "t1", Outcome: nex.TaskAccepted}}}))(t, "t2")
+	tryV(h.Swarms.SkipTask(swarm.SkipTaskRequest{SwarmID: s1.SwarmID, CallerConvID: "c-g1", TaskName: "t2", Reason: "unneeded"}))(t, "SkipTask")
+
+	s2 := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "S2 Deep", GoalPurpose: "Deep", CoordinatorConvID: "c-g2"})
+	tryV(h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s2.SwarmID, CallerConvID: "c-g2", Name: "a", Purpose: "p1"}))(t, "a")
+	tryV(h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s2.SwarmID, CallerConvID: "c-g2", Name: "b", Purpose: "p2", DependsOn: []swarm.PendingTaskDep{{TaskName: "a", Outcome: nex.TaskAccepted}}}))(t, "b")
+	tryV(h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: s2.SwarmID, CallerConvID: "c-g2", Name: "c", Purpose: "p3", DependsOn: []swarm.PendingTaskDep{{TaskName: "b", Outcome: nex.TaskAccepted}}}))(t, "c")
+	h.Swarms.Close()
+
+	var clk atomic.Int64
+	t0 := time.Date(2026, 12, 12, 23, 0, 0, 0, time.UTC)
+	clk.Store(t0.UnixNano())
+	h.Srv.graphsNow = func() time.Time { return time.Unix(0, clk.Load()) }
+
+	var lb1 swarm.GraphMetricsLeaderboard
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/graphs?top=1", nil, &lb1); code != http.StatusOK {
+		t.Fatalf("GET /api/telemetry/graphs status=%d", code)
+	}
+	if lb1.SwarmCount != 2 || len(lb1.TopLargest) != 1 || len(lb1.TopDeepest) != 1 || len(lb1.TopMostMutated) != 1 ||
+		lb1.TopDeepest[0].SwarmID != s2.SwarmID || lb1.TopMostMutated[0].SwarmID != s1.SwarmID ||
+		lb1.Percentiles.DAGDepth.Max != 3 || lb1.TotalSurgeryActions < 1 {
+		t.Fatalf("unexpected leaderboard: %+v", lb1)
+	}
+
+	// Write a 3rd legacy swarm on disk; within TTL cache returns SwarmCount=2.
+	s3Dir := filepath.Join(h.DataDir, "swarms", "swm-legacy-3")
+	if err := os.MkdirAll(s3Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s3Raw, _ := json.Marshal(&swarm.SwarmSnapshot{
+		SwarmID: "swm-legacy-3", Status: swarm.SwarmStatusCompleted,
+		Tasks: map[string]*swarm.TaskRecord{"x": {Name: "x", Status: swarm.TaskStatusAccepted}},
+	})
+	if err := os.WriteFile(filepath.Join(s3Dir, "state.json"), s3Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Store(t0.Add(2 * time.Second).UnixNano())
+	var lbCached swarm.GraphMetricsLeaderboard
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/graphs?top=1&mutations=false", nil, &lbCached); code != http.StatusOK {
+		t.Fatalf("cached GET status=%d", code)
+	}
+	if lbCached.SwarmCount != 2 || len(lbCached.TopMostMutated) != 0 {
+		t.Fatalf("expected TTL hit (SwarmCount=2) and mutations=false empty TopMostMutated, got count=%d mutated=%d",
+			lbCached.SwarmCount, len(lbCached.TopMostMutated))
+	}
+	// Verify mutations=false did NOT mutate cached TopMostMutated slice.
+	var lbCachedMut swarm.GraphMetricsLeaderboard
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/graphs?top=1", nil, &lbCachedMut); code != http.StatusOK || len(lbCachedMut.TopMostMutated) != 1 {
+		t.Fatalf("expected unmutated cached TopMostMutated len=1, got code=%d len=%d", code, len(lbCachedMut.TopMostMutated))
+	}
+
+	// Advance clock past defaultGraphsCacheTTL -> rescans and picks up swm-legacy-3.
+	clk.Store(t0.Add(defaultGraphsCacheTTL + time.Second).UnixNano())
+	var lbFresh swarm.GraphMetricsLeaderboard
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/graphs?top=5", nil, &lbFresh); code != http.StatusOK || lbFresh.SwarmCount != 3 {
+		t.Fatalf("expected TTL expiry rescan SwarmCount=3, got code=%d count=%d", code, lbFresh.SwarmCount)
+	}
+}
+
+func TestJevAndReplayEndpoints_ScorecardSourceFilterAndReplay(t *testing.T) {
+	tr := &telMockDecisionTransport{}
+	dataDir := t.TempDir()
+	cfg := decisions.DefaultConfig(dataDir)
+	cfg.Transport = tr
+	cfg.MaxQPS = -1
+	runner, err := decisions.NewShadowRunner(cfg)
+	if err != nil {
+		t.Fatalf("NewShadowRunner: %v", err)
+	}
+	defer func() { _ = runner.Close() }()
+
+	// Seed 1 live observation with disagreement + 1 replay observation with agreement.
+	ctx := context.Background()
+	if !runner.SubmitPrompt(decisions.BuildCostRouterPrompt(decisions.CostRouterInput{
+		TaskName: "live_task", Purpose: "implement auth",
+	}), decisions.ShadowMeta{
+		DecisionID:    "live-cost-1",
+		SwarmID:       "swm-live-1",
+		TaskName:      "live_task",
+		RunID:         "run-live-1",
+		BaselineLabel: swarm.CostTierStandard,
+	}) {
+		t.Fatal("SubmitPrompt live failed")
+	}
+	if err := runner.Flush(ctx); err != nil {
+		t.Fatalf("Flush live: %v", err)
+	}
+	if err := runner.RecordOutcome(ctx, decisions.Outcome{
+		DecisionID:    "live-cost-1",
+		Hook:          decisions.HookCostRouter,
+		BaselineLabel: swarm.CostTierStandard,
+		ActualLabel:   swarm.CostTierComplex, // disagreement with standard prediction!
+	}); err != nil {
+		t.Fatalf("RecordOutcome live: %v", err)
+	}
+
+	// Test nil Jev behavior first.
+	hNil := newServerTestHarness(t, false, func(c *Config) { c.Token = "jev-tok" })
+	if rec := hNil.doRec(http.MethodGet, "/api/telemetry/jev", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/telemetry/jev want 401, got %d", rec.Code)
+	}
+	if rec := hNil.doRec(http.MethodPost, "/api/telemetry/jev", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/telemetry/jev want 405, got %d", rec.Code)
+	}
+	var nilRep JevReportResponse
+	if code := hNil.recJSON(t, http.MethodGet, "/api/telemetry/jev", nil, &nilRep); code != http.StatusOK ||
+		nilRep.Scorecard.Verdict != decisions.VerdictInsufficientData || len(nilRep.Experiments) != len(decisions.AllHooks) {
+		t.Fatalf("nil Jev GET /api/telemetry/jev got code=%d rep=%+v", code, nilRep)
+	}
+	if _, statErr := os.Stat(decisions.ResolveShadowDBPath(hNil.DataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("GET /api/telemetry/jev with nil Jev must not create jev_shadow.db, statErr=%v", statErr)
+	}
+	if rec := hNil.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"dry_run": false}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST /api/telemetry/jev/replay with nil Jev and dry_run=false want 503, got %d", rec.Code)
+	}
+
+	// Seed 1 persisted swarm under hNil.DataDir/swarms to verify dry_run=true works even with nil Jev!
+	swDir := filepath.Join(hNil.DataDir, "swarms", "swm-dry-1")
+	if err := os.MkdirAll(swDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	drySnap, _ := json.Marshal(&swarm.SwarmSnapshot{
+		SwarmID: "swm-dry-1", Title: "Dry Run Swarm", GoalPurpose: "Verify dry run", Status: swarm.SwarmStatusCompleted,
+		CoordinatorConvID: "c1",
+		Tasks: map[string]*swarm.TaskRecord{
+			"t1": {Name: "t1", Status: swarm.TaskStatusAccepted, AcceptanceCriteria: "ok", Generation: 1, ReadOnly: true},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(swDir, "state.json"), drySnap, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var dryRes ReplayResult
+	if code := hNil.recJSON(t, http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"dry_run": true}, &dryRes); code != http.StatusOK ||
+		!dryRes.DryRun || dryRes.SwarmsReplayed != 1 || dryRes.DecisionsEvaluated == 0 {
+		t.Fatalf("dry_run POST /api/telemetry/jev/replay code=%d res=%+v", code, dryRes)
+	}
+
+	// Now wire real ShadowRunner into Server via Config.Jev and verify replay + live/replay source filtering!
+	h := newServerTestHarness(t, false, func(c *Config) {
+		c.Token = "jev-tok"
+		c.DataDir = dataDir
+		c.Jev = runner
+	})
+
+	// Seed persisted swarm under dataDir/swarms.
+	liveReplayDir := filepath.Join(dataDir, "swarms", "swm-replay-srv-1")
+	if err := os.MkdirAll(liveReplayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srvSnap, _ := json.Marshal(&swarm.SwarmSnapshot{
+		SwarmID: "swm-replay-srv-1", Title: "Server Replay Swarm", GoalPurpose: "Verify live HTTP replay",
+		Status: swarm.SwarmStatusCompleted, CoordinatorConvID: "c1",
+		Tasks: map[string]*swarm.TaskRecord{
+			"t1": {Name: "t1", Status: swarm.TaskStatusAccepted, AcceptanceCriteria: "ok", Generation: 1, ReadOnly: true},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(liveReplayDir, "state.json"), srvSnap, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bad replay requests fail 400.
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", "{bad-json"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad JSON replay want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"limit": -1}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative limit replay want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"experiments": []string{"not_a_hook"}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid experiment replay want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/telemetry/jev/replay", map[string]any{"swarms_dir": filepath.Join(dataDir, "missing")}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing swarms_dir replay want 400, got %d", rec.Code)
+	}
+
+	// Valid POST /api/telemetry/jev/replay persists replay rows in jev_shadow.db.
+	var replayOut ReplayResult
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/jev/replay", map[string]any{
+		"experiments": []string{decisions.HookCostRouter, decisions.HookPlanLint},
+	}, &replayOut); code != http.StatusOK {
+		t.Fatalf("POST /api/telemetry/jev/replay status=%d", code)
+	}
+	if replayOut.SwarmsScanned != 1 || replayOut.SwarmsReplayed != 1 || replayOut.DecisionsEvaluated != 2 ||
+		replayOut.DryRun || len(replayOut.Experiments) != 2 || replayOut.Scorecard.N != 2 {
+		t.Fatalf("unexpected replayOut: %+v", replayOut)
+	}
+
+	// Verify GET /api/telemetry/jev source filtering (all vs live vs replay) and experiment filtering.
+	var allRep, liveRep, replayRep, expRep JevReportResponse
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev", nil, &allRep); code != http.StatusOK ||
+		allRep.Source != "all" || allRep.Scorecard.N != 3 || len(allRep.Disagreements) != 1 || allRep.RunnerStats.Completed != 3 {
+		t.Fatalf("GET /api/telemetry/jev?source=all code=%d rep=%+v", code, allRep)
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev?source=live", nil, &liveRep); code != http.StatusOK ||
+		liveRep.Source != "live" || liveRep.Scorecard.N != 1 || len(liveRep.Disagreements) != 1 {
+		t.Fatalf("GET /api/telemetry/jev?source=live code=%d rep=%+v", code, liveRep)
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev?source=replay", nil, &replayRep); code != http.StatusOK ||
+		replayRep.Source != "replay" || replayRep.Scorecard.N != 2 || len(replayRep.Disagreements) != 0 {
+		t.Fatalf("GET /api/telemetry/jev?source=replay code=%d rep=%+v", code, replayRep)
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/jev?experiment=cost_router&disagreements=0", nil, &expRep); code != http.StatusOK ||
+		expRep.Experiment != decisions.HookCostRouter || expRep.Scorecard.N != 2 || len(expRep.Experiments) != 1 || len(expRep.Disagreements) != 0 {
+		t.Fatalf("GET /api/telemetry/jev?experiment=cost_router&disagreements=0 code=%d rep=%+v", code, expRep)
+	}
+	if rec := h.doRec(http.MethodGet, "/api/telemetry/jev?source=unknown", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad source want 400, got %d", rec.Code)
+	}
+	if rec := h.doRec(http.MethodGet, "/api/telemetry/jev?disagreements=-1", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative disagreements want 400, got %d", rec.Code)
+	}
+
+	// Verify concurrent GET /api/telemetry/graphs and /api/telemetry/jev under -race.
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r1 := h.doRec(http.MethodGet, "/api/telemetry/graphs", nil); r1.Code != http.StatusOK {
+				t.Errorf("concurrent /api/telemetry/graphs code=%d", r1.Code)
+			}
+			if r2 := h.doRec(http.MethodGet, "/api/telemetry/jev?source=replay", nil); r2.Code != http.StatusOK {
+				t.Errorf("concurrent /api/telemetry/jev code=%d", r2.Code)
+			}
+		}()
+	}
+	wg.Wait()
+	_ = slices.Contains(decisions.AllHooks, decisions.HookCostRouter)
 }

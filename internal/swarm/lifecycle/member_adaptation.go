@@ -49,11 +49,14 @@ type AutomaticModelChange struct {
 }
 
 const (
-	ModelAnneal   = "anneal"
-	ModelReheat   = "reheat"
-	ModelEscalate = "escalate"
-	ModelCascade  = "cascade"
-	ModelRestore  = "restore"
+	ModelAnneal        = "anneal"
+	ModelReheat        = "reheat"
+	ModelEscalate      = "escalate"
+	ModelCascade       = "cascade"
+	ModelRestore       = "restore"
+	ModelTaperStart    = "taper_start"
+	ModelTaperMid      = "taper_mid"
+	ModelTaperEscalate = "taper_escalate"
 )
 
 func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRecord, error) {
@@ -86,7 +89,7 @@ func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRec
 			member.AnnealedFrom = member.InitialModel
 		}
 		member.StepAnnealEligible = false
-		if cmd.BlockGeneration > 0 {
+		if cmd.BlockGeneration > 0 && member.AnnealBlockedGen < cmd.BlockGeneration {
 			member.AnnealBlockedGen = cmd.BlockGeneration
 		}
 		member.EscalationRung++
@@ -98,8 +101,35 @@ func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRec
 		member.OriginalModel = ""
 	case ModelEscalate:
 		member.EscalationRung++
+		if cmd.BlockGeneration > 0 && member.AnnealBlockedGen < cmd.BlockGeneration {
+			member.AnnealBlockedGen = cmd.BlockGeneration
+		}
 	case ModelCascade:
 		member.HorizontalSwitches++
+	case ModelTaperStart:
+		if member.InitialModel == "" {
+			member.InitialModel = cmd.PreviousModel
+		}
+	case ModelTaperMid:
+		if member.InitialModel == "" {
+			member.InitialModel = cmd.PreviousModel
+		}
+		member.TaperSwitches++
+	case ModelTaperEscalate:
+		if member.InitialModel == "" {
+			member.InitialModel = cmd.PreviousModel
+		}
+		member.TaperSwitches++
+		member.EscalationRung++
+		if member.AnnealStep > 0 {
+			member.AnnealStep--
+			if member.AnnealStep == 0 {
+				member.AnnealedFrom = ""
+			}
+		}
+		if cmd.BlockGeneration > 0 && member.AnnealBlockedGen < cmd.BlockGeneration {
+			member.AnnealBlockedGen = cmd.BlockGeneration
+		}
 	default:
 		return nil, fmt.Errorf("unknown automatic model change %q", cmd.Kind)
 	}

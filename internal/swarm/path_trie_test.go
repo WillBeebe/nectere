@@ -216,7 +216,7 @@ func TestPathLeaseModeDowngradeToReadWithWaitingPaths(t *testing.T) {
 	// after its conflicting reader has been checked.
 	active := f.live()
 	active.mu.Lock()
-	mutateMetadataForTest(active, func(st *SwarmSnapshot){ st.AutoDispatch = true })
+	mutateMetadataForTest(active, func(st *SwarmSnapshot) { st.AutoDispatch = true })
 	active.mu.Unlock()
 	f.report("w1", "t1", "v1 deliverable")
 	waitFor(t, 2*time.Second, "t_read auto-dispatched under t1 review_pin", func() bool {
@@ -249,7 +249,9 @@ func TestPathLeaseModeDowngradeToReadWithWaitingPaths(t *testing.T) {
 	live, _ := h.mgr.getLiveShallow(f.id)
 	live.mu.Lock()
 	live.depth = 1
-	mutateMetadataForTest(live, func(st *SwarmSnapshot){ st.Lineage = &SwarmLineage{RootSwarmID: f.id, Depth: 1, PathEnvelope: []string{"pkg/core"}} })
+	mutateMetadataForTest(live, func(st *SwarmSnapshot) {
+		st.Lineage = &SwarmLineage{RootSwarmID: f.id, Depth: 1, PathEnvelope: []string{"pkg/core"}}
+	})
 	live.mu.Unlock()
 
 	_, escErr := h.mgr.CreateTask(CreateTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, Name: "t_escape_env", Purpose: "Escape", OwnedPaths: []string{"pkg/other"}})

@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 var (
 	_ API                       = (*Client)(nil)
 	_ TokenUsageProvider        = (*Client)(nil)
+	_ SessionStateProvider      = (*Client)(nil)
 	_ FreshTrajectoriesProvider = (*Client)(nil)
 	_ ModelsCacheInvalidator    = (*Client)(nil)
 	_ RateLimitHookSetter       = (*Client)(nil)
@@ -1506,4 +1509,292 @@ func TestClient_GetModelsEnrichmentFailOpenAndNegativeCache(t *testing.T) {
 	if elapsed >= 140*time.Millisecond {
 		t.Fatalf("expected derived enrichment timeout (~40ms) to bound slow enrichment, took %v", elapsed)
 	}
+}
+
+func newMockLS(t *testing.T, handlers map[string]http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for method, fn := range handlers {
+			if strings.HasSuffix(r.URL.Path, method) {
+				fn(w, r)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func rpcJSON(v any) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		writeRPCJSON(w, v)
+	}
+}
+
+func writeRPCJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeRPCBody(r *http.Request) map[string]any {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	return body
+}
+
+func reqOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func reqTrue(t *testing.T, ok bool, msg string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(msg, args...)
+	}
+}
+
+func TestClient_SessionStructLayoutsPtrData(t *testing.T) {
+	var typeContainsPtr func(reflect.Type) bool
+	typeContainsPtr = func(rt reflect.Type) bool {
+		switch rt.Kind() {
+		case reflect.Ptr, reflect.UnsafePointer, reflect.Map, reflect.Slice, reflect.String, reflect.Func, reflect.Interface, reflect.Chan:
+			return true
+		case reflect.Array:
+			return rt.Len() > 0 && typeContainsPtr(rt.Elem())
+		case reflect.Struct:
+			for i := 0; i < rt.NumField(); i++ {
+				if typeContainsPtr(rt.Field(i).Type) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	assertScalarsLast := func(name string, v any) {
+		t.Helper()
+		rt := reflect.TypeOf(v)
+		sawScalar := false
+		for i := 0; i < rt.NumField(); i++ {
+			f := rt.Field(i)
+			if !typeContainsPtr(f.Type) {
+				sawScalar = true
+			} else if sawScalar {
+				t.Fatalf("%s has pointer-containing field %s (%s) after pure-scalar field (size=%d)", name, f.Name, f.Type, unsafe.Sizeof(v))
+			}
+		}
+	}
+	assertScalarsLast("SessionStepSummary", SessionStepSummary{})
+	assertScalarsLast("SessionState", SessionState{})
+}
+
+func TestClient_GetCascadeSessionStateClassificationAndUsage(t *testing.T) {
+	longReply := "Verified final summary: " + strings.Repeat("x", 260)
+	steps := []map[string]any{
+		{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE"},
+		{"type": "CORTEX_STEP_TYPE_ERROR_MESSAGE", "status": "CORTEX_STEP_STATUS_ERROR", "errorMessage": map[string]any{"error": map[string]any{"userErrorMessage": "old stale error"}}},
+		{"type": "CORTEX_STEP_TYPE_VIEW_FILE", "status": "CORTEX_STEP_STATUS_DONE", "viewFile": map[string]any{"absolutePath": "/repo/a.go"}},
+		{"type": "CORTEX_STEP_TYPE_GREP_SEARCH", "status": "CORTEX_STEP_STATUS_DONE", "grepSearch": map[string]any{"query": "SessionState"}},
+		{"type": "CORTEX_STEP_TYPE_LIST_DIR", "status": "CORTEX_STEP_STATUS_DONE", "listDir": map[string]any{"directoryPath": "/repo"}},
+		{"type": "CORTEX_STEP_TYPE_COMMAND_STATUS", "status": "CORTEX_STEP_STATUS_DONE", "commandStatus": map[string]any{"commandId": "cmd-1"}},
+		{"type": "CORTEX_STEP_TYPE_WRITE_TO_FILE", "status": "CORTEX_STEP_STATUS_DONE", "writeToFile": map[string]any{"targetFile": "/repo/new.go"}},
+		{"type": "CORTEX_STEP_TYPE_REPLACE_FILE_CONTENT", "status": "CORTEX_STEP_STATUS_DONE", "replaceFileContent": map[string]any{"targetFile": "/repo/a.go"}},
+		{"type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_ERROR", "runCommand": map[string]any{"commandLine": "go test ./...", "stderr": "compile failed"}},
+		{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_DONE", "mcpTool": map[string]any{"serverName": "mcp-nectere", "toolName": "call_mcp_tool", "argumentsJson": `{"ToolName":"nex_blackboard_put","Arguments":{"kind":"contract","domain":"taper"}}`}},
+		{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_WAITING", "mcpTool": map[string]any{"serverName": "mcp-nectere", "toolName": "nex_work_report"}},
+		{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": map[string]any{"response": "draft", "modifiedResponse": longReply}},
+	}
+	srv := newMockLS(t, map[string]http.HandlerFunc{
+		"GetCascadeTrajectory": rpcJSON(map[string]any{
+			"status":        "CASCADE_RUN_STATUS_IDLE",
+			"numTotalSteps": len(steps),
+			"trajectory":    map[string]any{"trajectoryId": "traj-ss-1", "steps": steps},
+		}),
+		"GetCascadeTrajectoryGeneratorMetadata": func(w http.ResponseWriter, r *http.Request) {
+			switch int(decodeRPCBody(r)["generator_metadata_offset"].(float64)) {
+			case 0:
+				writeRPCJSON(w, map[string]any{"generatorMetadata": []map[string]any{
+					{"chatModel": map[string]any{"usage": map[string]any{"inputTokens": "1000", "cacheReadTokens": "600", "outputTokens": "200", "thinkingOutputTokens": "50"}}},
+				}})
+			default:
+				writeRPCJSON(w, map[string]any{"generatorMetadata": []map[string]any{}})
+			}
+		},
+	})
+
+	st, err := New(srv.URL, "csrf").GetCascadeSessionState(context.Background(), "conv-ss-1")
+	reqOK(t, err)
+	reqTrue(t, st.CascadeID == "conv-ss-1" && st.TrajectoryID == "traj-ss-1" && st.Status == "CASCADE_RUN_STATUS_IDLE", "header mismatch: %+v", st)
+	reqTrue(t, st.StepCount == 12 && st.UserTurns == 1 && st.PlannerResponses == 1, "turns/steps mismatch: %+v", st)
+	reqTrue(t, st.ReadSteps == 4 && st.EditSteps == 2 && st.CommandSteps == 1 && st.MCPSteps == 2, "tool step counts mismatch: %+v", st)
+	reqTrue(t, st.ErrorSteps == 2 && st.RecentErrors == 1 && st.LastError == "compile failed", "error counts mismatch: %+v", st)
+	reqTrue(t, st.WaitingStepCount == 1 && !st.ActiveMutatingTool && st.ReportingWork && st.ContractToolCalled, "flags mismatch: %+v", st)
+	reqTrue(t, len(st.LastReplyExcerpt) <= maxSessionReplyExcerpt && strings.HasPrefix(st.LastReplyExcerpt, "Verified final summary: ") && strings.HasSuffix(st.LastReplyExcerpt, "..."), "LastReplyExcerpt mismatch: %q", st.LastReplyExcerpt)
+	reqTrue(t, len(st.RecentSteps) == maxSessionRecentSteps && st.RecentSteps[0].StepIndex == 4 && st.RecentSteps[len(st.RecentSteps)-1].StepIndex == 11, "RecentSteps tail mismatch: %+v", st.RecentSteps)
+	reqTrue(t, st.RecentSteps[5].ToolName == "nex_blackboard_put" && st.RecentSteps[5].Mutating && st.RecentSteps[6].ToolName == "nex_work_report", "MCP step extraction mismatch: %+v", st.RecentSteps)
+	reqTrue(t, st.Usage != nil && st.Usage.ModelCalls == 1 && st.Usage.InputTokens == 1000 && st.Usage.OutputTokens == 200 && st.Usage.ThinkingTokens == 50 && st.Usage.CacheReadTokens == 600, "Usage mismatch: %+v", st.Usage)
+}
+
+func TestClient_GetCascadeSessionStateActiveMutatingToolAndProseSafety(t *testing.T) {
+	cases := []struct {
+		name               string
+		steps              []map[string]any
+		wantActiveMutating bool
+		wantReporting      bool
+		wantContract       bool
+		wantWaiting        int
+	}{
+		{
+			name: "edit_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_VIEW_FILE", "status": "CORTEX_STEP_STATUS_DONE"},
+				{"type": "CORTEX_STEP_TYPE_WRITE_TO_FILE", "status": "CORTEX_STEP_STATUS_RUNNING", "writeToFile": map[string]any{"targetFile": "a.go"}},
+			},
+			wantActiveMutating: true,
+		},
+		{
+			name: "edit_pending",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MULTI_REPLACE_FILE_CONTENT", "status": "CORTEX_STEP_STATUS_PENDING"},
+			},
+			wantActiveMutating: true,
+		},
+		{
+			name: "command_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_RUNNING", "runCommand": map[string]any{"commandLine": "go test ./..."}},
+			},
+			wantActiveMutating: true,
+		},
+		{
+			name: "mcp_reporting_work_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_RUNNING", "mcpTool": map[string]any{"toolName": "nex_work_report"}},
+			},
+			wantActiveMutating: true,
+			wantReporting:      true,
+		},
+		{
+			name: "mcp_contract_put_pending",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_PENDING", "mcpTool": map[string]any{"toolName": "mcp-nectere/nex_blackboard_put"}},
+			},
+			wantActiveMutating: true,
+			wantContract:       true,
+		},
+		{
+			name: "mcp_workspace_claim_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_RUNNING", "mcpTool": map[string]any{"toolName": "nex_workspace", "argumentsJson": `{"action":"claim"}`}},
+			},
+			wantActiveMutating: true,
+		},
+		{
+			name: "mcp_workspace_status_running_readonly",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_RUNNING", "mcpTool": map[string]any{"toolName": "nex_workspace", "argumentsJson": `{"action":"status"}`}},
+			},
+			wantActiveMutating: false,
+		},
+		{
+			name: "mcp_readonly_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_RUNNING", "mcpTool": map[string]any{"toolName": "nex_swarm_status"}},
+			},
+			wantActiveMutating: false,
+		},
+		{
+			name: "mcp_readonly_get_output_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_MCP_TOOL", "status": "CORTEX_STEP_STATUS_RUNNING", "mcpTool": map[string]any{"toolName": "get_output"}},
+			},
+			wantActiveMutating: false,
+		},
+		{
+			name: "read_step_running",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_VIEW_FILE", "status": "CORTEX_STEP_STATUS_RUNNING"},
+			},
+			wantActiveMutating: false,
+		},
+		{
+			name: "waiting_command_not_active_mutating",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_WAITING"},
+			},
+			wantActiveMutating: false,
+			wantWaiting:        1,
+		},
+		{
+			name: "stale_running_edit_superseded_by_done_planner",
+			steps: []map[string]any{
+				{"type": "CORTEX_STEP_TYPE_WRITE_TO_FILE", "status": "CORTEX_STEP_STATUS_RUNNING"},
+				{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": map[string]any{"response": "I will call nex_work_report and nex_blackboard_put soon."}},
+			},
+			wantActiveMutating: false,
+			wantReporting:      false,
+			wantContract:       false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newMockLS(t, map[string]http.HandlerFunc{
+				"GetCascadeTrajectory": rpcJSON(map[string]any{
+					"status":        "CASCADE_RUN_STATUS_RUNNING",
+					"numTotalSteps": len(tc.steps),
+					"trajectory":    map[string]any{"trajectoryId": "traj-case", "steps": tc.steps},
+				}),
+				"GetCascadeTrajectoryGeneratorMetadata": rpcJSON(map[string]any{"generatorMetadata": []any{}}),
+			})
+			st, err := New(srv.URL, "csrf").GetCascadeSessionState(context.Background(), "conv-case")
+			reqOK(t, err)
+			reqTrue(t, st.ActiveMutatingTool == tc.wantActiveMutating && st.ReportingWork == tc.wantReporting && st.ContractToolCalled == tc.wantContract && st.WaitingStepCount == tc.wantWaiting,
+				"got active=%v reporting=%v contract=%v waiting=%d; want active=%v reporting=%v contract=%v waiting=%d",
+				st.ActiveMutatingTool, st.ReportingWork, st.ContractToolCalled, st.WaitingStepCount,
+				tc.wantActiveMutating, tc.wantReporting, tc.wantContract, tc.wantWaiting)
+		})
+	}
+}
+
+func TestClient_GetCascadeSessionStateErrorsAndUsageFailOpen(t *testing.T) {
+	srv := newMockLS(t, map[string]http.HandlerFunc{
+		"GetCascadeTrajectory": rpcJSON(map[string]any{
+			"status":        "CASCADE_RUN_STATUS_IDLE",
+			"numTotalSteps": 1,
+			"trajectory": map[string]any{
+				"trajectoryId": "traj-failopen",
+				"steps": []map[string]any{
+					{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": map[string]any{"response": "ok without usage"}},
+				},
+			},
+		}),
+		// Intentionally omit GetCascadeTrajectoryGeneratorMetadata (404) to verify fail-open usage.
+	})
+	cl := New(srv.URL, "csrf")
+	st, err := cl.GetCascadeSessionState(context.Background(), "conv-ok")
+	reqTrue(t, err == nil && st.LastReplyExcerpt == "ok without usage" && st.Usage == nil, "fail-open mismatch: %+v err=%v", st, err)
+
+	_, err = cl.GetCascadeSessionState(context.Background(), "  ")
+	reqTrue(t, err != nil, "expected error for empty cascadeID")
+	_, err = (*Client)(nil).GetCascadeSessionState(context.Background(), "conv-ok")
+	reqTrue(t, err != nil, "expected error for nil Client")
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = cl.GetCascadeSessionState(cctx, "conv-ok")
+	reqTrue(t, errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
+
+	errSrv := newMockLS(t, map[string]http.HandlerFunc{
+		"GetCascadeTrajectory": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "not found", http.StatusNotFound)
+		},
+	})
+	_, err = New(errSrv.URL, "csrf").GetCascadeSessionState(context.Background(), "conv-missing")
+	reqTrue(t, err != nil, "expected error when GetCascadeTrajectory fails")
 }

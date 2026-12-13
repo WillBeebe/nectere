@@ -182,7 +182,7 @@ func shouldAutoStartDaemon() bool {
 	}
 	if raw := strings.TrimSpace(os.Getenv(envNectereHost)); raw != "" {
 		norm := daemon.NormalizeHost(raw)
-		return norm == daemon.HostCodex || norm == daemon.HostCursor
+		return norm == daemon.HostCodex || norm == daemon.HostCursor || norm == daemon.HostClaude || norm == daemon.HostOpenCode
 	}
 	return false
 }
@@ -200,14 +200,33 @@ func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	pluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))
-	if pluginRoot == "" {
-		pluginRoot = strings.TrimSpace(os.Getenv("CURSOR_PLUGIN_ROOT"))
+	host := strings.TrimSpace(os.Getenv(envNectereHost))
+	normHost := strings.ToLower(host)
+	pluginRootKeys := []string{"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}
+	switch normHost {
+	case daemon.HostClaude, "claude-code", "claude-cli":
+		pluginRootKeys = []string{"PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}
+	case daemon.HostOpenCode, "opencode-cli":
+		pluginRootKeys = []string{"PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"}
+	}
+	var pluginRoot string
+	for _, k := range pluginRootKeys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			pluginRoot = v
+			break
+		}
+	}
+	dataDir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+	if dataDir == "" {
+		switch normHost {
+		case "", daemon.HostAuto, "default", daemon.HostClaude, "claude-code", "claude-cli":
+			dataDir = strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA"))
+		}
 	}
 	opts := daemon.Options{
-		Host:       strings.TrimSpace(os.Getenv(envNectereHost)),
+		Host:       host,
 		PluginRoot: pluginRoot,
-		DataDir:    strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")),
+		DataDir:    dataDir,
 	}
 	switch strings.ToLower(opts.Host) {
 	case daemon.HostCodex, "openai-codex":

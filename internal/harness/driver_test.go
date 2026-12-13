@@ -84,6 +84,20 @@ func clearHostEnv(t *testing.T) {
 		"CURSOR_CONFIG_DIR",
 		"CURSOR_INVOKED_AS",
 		"CURSOR_API_KEY",
+		"CLAUDECODE",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_PLUGIN_ROOT",
+		"CLAUDE_PLUGIN_DATA",
+		"CLAUDE_CODE_SESSION_ID",
+		"ANTHROPIC_API_KEY",
+		"OPENCODE",
+		"OPENCODE_CONFIG",
+		"OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CLIENT",
+		"OPENCODE_SERVER_URL",
+		"OPENCODE_BIN_PATH",
 		"TERM_PROGRAM",
 	} {
 		t.Setenv(k, "")
@@ -105,6 +119,11 @@ func TestNormalizeHost(t *testing.T) {
 		"cursor":        HostCursor,
 		"Cursor-CLI":    HostCursor,
 		"cursor-agent":  HostCursor,
+		"claude":        HostClaude,
+		"Claude-Code":   HostClaude,
+		"claude-cli":    HostClaude,
+		"opencode":      HostOpenCode,
+		"OpenCode-CLI":  HostOpenCode,
 		" CustomHost ":  "customhost",
 	}
 	for in, want := range cases {
@@ -283,6 +302,97 @@ func TestResolveHost_CursorPrecedenceAndVSCodeExclusion(t *testing.T) {
 	registerAliasForTest(t, "cursor-enterprise", HostCursor)
 	if got := NormalizeHost("CURSOR-ENTERPRISE"); got != HostCursor {
 		t.Fatalf("NormalizeHost(cursor-enterprise) = %q, want %q", got, HostCursor)
+	}
+}
+
+func TestResolveHost_ClaudeAndOpenCodePrecedenceAndConfigFields(t *testing.T) {
+	// Bare ANTHROPIC_API_KEY must NOT select HostClaude.
+	clearHostEnv(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-bare-key")
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost with bare ANTHROPIC_API_KEY = %q, want %q", got, HostAntigravity)
+	}
+
+	// Explicit aliases resolve cleanly.
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"claude", HostClaude},
+		{"claude-code", HostClaude},
+		{"claude-cli", HostClaude},
+		{"opencode", HostOpenCode},
+		{"opencode-cli", HostOpenCode},
+	} {
+		if got := ResolveHost(tc.in); got != tc.want {
+			t.Fatalf("ResolveHost(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Each Claude env marker detects HostClaude cleanly.
+	for _, k := range []string{
+		"CLAUDECODE",
+		"CLAUDE_CODE_ENTRYPOINT",
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_PLUGIN_ROOT",
+		"CLAUDE_PLUGIN_DATA",
+		"CLAUDE_CODE_SESSION_ID",
+	} {
+		clearHostEnv(t)
+		t.Setenv(k, "val")
+		if got := ResolveHost(""); got != HostClaude {
+			t.Fatalf("ResolveHost with %s = %q, want %q", k, got, HostClaude)
+		}
+	}
+
+	// Each OpenCode env marker detects HostOpenCode cleanly.
+	for _, k := range []string{
+		"OPENCODE",
+		"OPENCODE_CONFIG",
+		"OPENCODE_CONFIG_DIR",
+		"OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CLIENT",
+		"OPENCODE_SERVER_URL",
+		"OPENCODE_BIN_PATH",
+	} {
+		clearHostEnv(t)
+		t.Setenv(k, "val")
+		if got := ResolveHost(""); got != HostOpenCode {
+			t.Fatalf("ResolveHost with %s = %q, want %q", k, got, HostOpenCode)
+		}
+	}
+
+	// Precedence: Antigravity > Codex > Cursor > Claude > OpenCode.
+	clearHostEnv(t)
+	t.Setenv("OPENCODE", "1")
+	if got := ResolveHost(HostAuto); got != HostOpenCode {
+		t.Fatalf("ResolveHost(OpenCode) = %q, want %q", got, HostOpenCode)
+	}
+	t.Setenv("CLAUDECODE", "1")
+	if got := ResolveHost(HostAuto); got != HostClaude {
+		t.Fatalf("ResolveHost(Claude+OpenCode) = %q, want %q", got, HostClaude)
+	}
+	t.Setenv("CURSOR_AGENT", "1")
+	if got := ResolveHost(HostAuto); got != HostCursor {
+		t.Fatalf("ResolveHost(Cursor+Claude+OpenCode) = %q, want %q", got, HostCursor)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thr-1")
+	if got := ResolveHost(HostAuto); got != HostCodex {
+		t.Fatalf("ResolveHost(Codex+Cursor+Claude+OpenCode) = %q, want %q", got, HostCodex)
+	}
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
+	if got := ResolveHost(HostAuto); got != HostAntigravity {
+		t.Fatalf("ResolveHost(Antigravity+Codex+Cursor+Claude+OpenCode) = %q, want %q", got, HostAntigravity)
+	}
+
+	// Config exposes ClaudeBin, ClaudeArgs, OpenCodeBin, OpenCodeArgs.
+	cfg := Config{
+		ClaudeBin:    "/usr/local/bin/claude",
+		ClaudeArgs:   []string{"--print"},
+		OpenCodeBin:  "/usr/local/bin/opencode",
+		OpenCodeArgs: []string{"run"},
+	}
+	if cfg.ClaudeBin == "" || len(cfg.ClaudeArgs) != 1 || cfg.OpenCodeBin == "" || len(cfg.OpenCodeArgs) != 1 {
+		t.Fatalf("unexpected Config fields: %+v", cfg)
 	}
 }
 

@@ -346,8 +346,8 @@ const makeEl = (id, cls) => {
     setAttribute: (k, v) => { attrs[k] = String(v); }, removeAttribute: (k) => { delete attrs[k]; }, getAttribute: (k) => attrs[k] ?? null,
     addEventListener: (ev, fn) => { (ls[ev] = ls[ev] || []).push(fn); },
     dispatch: (ev, val) => { if (val !== undefined) el.value = val; (ls[ev] || []).forEach((fn) => fn({ target: el, stopPropagation: () => {} })); },
-    querySelector: (sel) => sel === "[data-pref-mesh-policy]" ? dom["mesh-placement-policy-select"] : null,
-    querySelectorAll: () => [],
+    querySelector: (sel) => sel === "[data-pref-mesh-policy]" ? dom["mesh-pol-mesh-only"] : null,
+    querySelectorAll: (sel) => sel === "[data-pref-mesh-policy]" ? [dom["mesh-pol-auto"], dom["mesh-pol-prefer"], dom["mesh-pol-local"], dom["mesh-pol-mesh-only"]] : [],
     getBoundingClientRect: () => ({ right: 300, left: 20, height: 200 }),
   };
   Object.defineProperty(el, "className", {
@@ -357,14 +357,18 @@ const makeEl = (id, cls) => {
   return el;
 };
 const dom = {};
-for (const id of ["freshness-btn", "freshness-dot", "freshness-label", "freshness-mesh-badge", "freshness-popover", "freshness-popover-body", "freshness-mesh-section", "freshness-mesh-summary", "freshness-mesh-alert", "freshness-mesh-peers", "btn-popover-refresh-creds", "connection-banner", "connection-banner-text", "btn-refresh-creds", "btn-retry-connection", "mesh-placement-policy-select"]) {
+for (const id of ["freshness-btn", "freshness-dot", "freshness-label", "freshness-mesh-badge", "freshness-popover", "freshness-popover-body", "freshness-mesh-section", "freshness-mesh-summary", "freshness-mesh-alert", "freshness-mesh-peers", "btn-popover-refresh-creds", "connection-banner", "connection-banner-text", "btn-refresh-creds", "btn-retry-connection", "mesh-pol-auto", "mesh-pol-prefer", "mesh-pol-local", "mesh-pol-mesh-only"]) {
   dom[id] = makeEl(id, "");
 }
+dom["mesh-pol-auto"].dataset.prefMeshPolicy = "auto_resource";
+dom["mesh-pol-prefer"].dataset.prefMeshPolicy = "prefer_mesh";
+dom["mesh-pol-local"].dataset.prefMeshPolicy = "local_only";
+dom["mesh-pol-mesh-only"].dataset.prefMeshPolicy = "mesh_only";
 globalThis.document = {
   hidden: false,
   getElementById: (id) => dom[id] || null,
   querySelector: () => null,
-  querySelectorAll: () => [],
+  querySelectorAll: (sel) => sel === "[data-pref-mesh-policy]" ? [dom["mesh-pol-auto"], dom["mesh-pol-prefer"], dom["mesh-pol-local"], dom["mesh-pol-mesh-only"]] : [],
   addEventListener: () => {},
 };
 `+string(fmtBytes)+"\n"+string(apiBytes)+"\n"+string(uiBytes)+`
@@ -401,14 +405,14 @@ N.ui.renderFederationMesh();
 assert(dom["freshness-mesh-badge"].textContent === "Mesh 1/3", "badge shows 1/3 eligible");
 assert(dom["freshness-mesh-badge"].classList.contains("is-warn"), "amber degraded badge is-warn when eligible < online");
 const sumHTML = dom["freshness-mesh-summary"].innerHTML;
-assert(sumHTML.includes("1/3") && sumHTML.includes("3 online") && sumHTML.includes("mesh-placement-policy-select"), "summary includes eligible/total + policy selector");
+assert(sumHTML.includes("1/3") && sumHTML.includes("3 online") && sumHTML.includes("mesh-policy-seg") && sumHTML.includes('data-pref-mesh-policy="mesh_only"'), "summary includes eligible/total + segmented policy buttons");
 const peersHTML = dom["freshness-mesh-peers"].innerHTML;
-for (const tok of ["compute-64c", "peer00aaaaaabbbbb…", "64c", "idle 91%", "RAM 32G", "swap 2.0G", "dual_lane:active", "dual_lane:ready", "ineligible: inbound_unallowlisted", "ineligible: workspace_only_peer"]) {
+for (const tok of ["compute-64c", "peer00aaaaaabbbbb…", "mesh-slot-crown", "mesh-card-edge", "mesh-heat-wash", "64c · 91% · 32G", "dual_lane: active", "dual_lane: ready", "ineligible: inbound_unallowlisted", "ineligible: workspace_only_peer"]) {
   assert(peersHTML.includes(tok), "peersHTML missing " + tok + " in: " + peersHTML);
 }
 
-// 3. Interactive policy selector fires /api/prefs save.
-dom["mesh-placement-policy-select"].dispatch("change", "mesh_only");
+// 3. Interactive segmented policy button fires /api/prefs save.
+dom["mesh-pol-mesh-only"].dispatch("click");
 assert(N.ui.getMeshPlacementPolicy() === "mesh_only", "policy updated to mesh_only");
 assert(savedPosts.length === 1 && savedPosts[0].mesh_placement_policy === "mesh_only", "savePrefs posted mesh_placement_policy=mesh_only");
 `)

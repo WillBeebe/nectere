@@ -250,10 +250,10 @@ func TestDaemonCLI_CursorHostLifecycle(t *testing.T) {
 		_ = runDaemon([]string{"stop", "--host", "cursor", "--data-dir", dataDir}, &sink)
 	})
 
-	// Usage error must advertise cursor alongside auto|antigravity|codex.
+	// Usage error must advertise claude and opencode alongside auto|antigravity|codex|cursor.
 	var usageBuf bytes.Buffer
-	if err := runDaemon(nil, &usageBuf); err == nil || !strings.Contains(err.Error(), "auto|antigravity|codex|cursor") {
-		t.Fatalf("expected usage with cursor host, got err=%v", err)
+	if err := runDaemon(nil, &usageBuf); err == nil || !strings.Contains(err.Error(), "auto|antigravity|codex|cursor|claude|opencode") {
+		t.Fatalf("expected usage with claude|opencode hosts, got err=%v", err)
 	}
 
 	var startBuf bytes.Buffer
@@ -306,6 +306,79 @@ func TestDaemonCLI_CursorHostLifecycle(t *testing.T) {
 	}
 	if err := json.Unmarshal(stopBuf.Bytes(), &stopResp); err != nil || !stopResp.Stopped {
 		t.Fatalf("expected stopped=true, got err=%v out=%s", err, stopBuf.String())
+	}
+}
+
+func TestDaemonCLI_ClaudeAndOpenCodeHostLifecycle(t *testing.T) {
+	runner := buildMockDagRunnerBinary(t)
+
+	for _, tc := range []struct {
+		flagHost string
+		wantHost string
+	}{
+		{"claude", daemon.HostClaude},
+		{"claude-code", daemon.HostClaude},
+		{"opencode", daemon.HostOpenCode},
+		{"opencode-cli", daemon.HostOpenCode},
+	} {
+		t.Run(tc.flagHost, func(t *testing.T) {
+			dataDir := t.TempDir()
+			t.Cleanup(func() {
+				var sink bytes.Buffer
+				_ = runDaemon([]string{"stop", "--host", tc.flagHost, "--data-dir", dataDir}, &sink)
+			})
+
+			var startBuf bytes.Buffer
+			if err := runDaemon([]string{"start", "--host", tc.flagHost, "--data-dir", dataDir, "--runner", runner, "--json"}, &startBuf); err != nil {
+				t.Fatalf("daemon start --host %s: %v", tc.flagHost, err)
+			}
+			var startResp struct {
+				Running bool   `json:"running"`
+				Started bool   `json:"started"`
+				Host    string `json:"host"`
+				PID     int    `json:"pid"`
+				Port    int    `json:"port"`
+			}
+			if err := json.Unmarshal(startBuf.Bytes(), &startResp); err != nil {
+				t.Fatalf("unmarshal %s start json: %v (%s)", tc.flagHost, err, startBuf.String())
+			}
+			if !startResp.Running || !startResp.Started || startResp.Host != tc.wantHost || startResp.PID <= 0 || startResp.Port <= 0 {
+				t.Fatalf("unexpected %s start resp: %+v", tc.flagHost, startResp)
+			}
+
+			var statusBuf bytes.Buffer
+			if err := runDaemon([]string{"status", "--host", tc.flagHost, "--data-dir", dataDir, "--json"}, &statusBuf); err != nil {
+				t.Fatalf("daemon status --host %s: %v", tc.flagHost, err)
+			}
+			var rep daemon.StatusReport
+			if err := json.Unmarshal(statusBuf.Bytes(), &rep); err != nil || !rep.Running || !rep.Healthy || rep.Host != tc.wantHost {
+				t.Fatalf("unexpected %s status: rep=%+v err=%v", tc.flagHost, rep, err)
+			}
+
+			var urlBuf bytes.Buffer
+			if err := runDaemon([]string{"url", "--host", tc.flagHost, "--data-dir", dataDir, "--swarm", "swm-host", "--json"}, &urlBuf); err != nil {
+				t.Fatalf("daemon url --host %s: %v", tc.flagHost, err)
+			}
+			var urlResp struct {
+				URL  string `json:"url"`
+				Host string `json:"host"`
+			}
+			if err := json.Unmarshal(urlBuf.Bytes(), &urlResp); err != nil || urlResp.Host != tc.wantHost || !strings.Contains(urlResp.URL, "&swarm=swm-host") {
+				t.Fatalf("unexpected %s url resp: %+v err=%v", tc.flagHost, urlResp, err)
+			}
+
+			var stopBuf bytes.Buffer
+			if err := runDaemon([]string{"stop", "--host", tc.flagHost, "--data-dir", dataDir, "--json"}, &stopBuf); err != nil {
+				t.Fatalf("daemon stop --host %s: %v", tc.flagHost, err)
+			}
+			var stopResp struct {
+				Stopped bool   `json:"stopped"`
+				Host    string `json:"host"`
+			}
+			if err := json.Unmarshal(stopBuf.Bytes(), &stopResp); err != nil || !stopResp.Stopped || stopResp.Host != tc.wantHost {
+				t.Fatalf("unexpected %s stop resp: %+v err=%v", tc.flagHost, stopResp, err)
+			}
+		})
 	}
 }
 

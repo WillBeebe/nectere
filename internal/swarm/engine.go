@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/execruntime"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -86,8 +87,10 @@ type liveSwarm struct {
 	readyCacheKey  string
 	readyCacheMeta readyTasksCacheKey
 
-	// Per-task inFlightOp serialization and provisional witness load reservations (guarded by ls.mu.Lock()).
-	aggregate lifecycle.Aggregate
+	// Per-task inFlightOp serialization, provisional witness load reservations, and
+	// last auto-dispatch failure/block reasons (guarded by ls.mu.Lock()).
+	aggregate        lifecycle.Aggregate
+	readyDispatchErr map[string]string
 
 	// Fractal lineage tracker, lazy verifier pool vault reference, and post-unlock effect queue.
 	treeTracker       *rootTreeTracker
@@ -212,6 +215,9 @@ type Manager struct {
 	memActKeyBox            map[memberActKeyPair]any
 	stopGuard               map[string]*stopGuardState
 	summaries               summariesCacheOwner
+	jevRunner               atomic.Pointer[decisions.ShadowRunner]
+	jevState                atomic.Pointer[jevHookState]
+	dynamicModel            *dynamicModelController
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
@@ -225,6 +231,7 @@ type Manager struct {
 	wsDebounceMu         sync.Mutex
 	stopGuardMu          sync.Mutex
 	asyncMu              sync.Mutex
+	jevLifecycleMu       sync.Mutex
 	asyncWG              sync.WaitGroup
 	archiveWG            sync.WaitGroup
 	flushInterval        time.Duration
@@ -629,7 +636,9 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 			m.closeFailedStartup()
 		}
 	}()
+	m.dynamicModel = newDynamicModelController(m)
 	m.maxLocalActive.Store(int64(maxLocal))
+	m.bucketCtrl.SetModelProfile(driverModelProfile(ls))
 	m.congestion.Store(DefaultCongestionLoader())
 	m.effects = newEffectManagerState(m)
 	m.wsBus = newWorkspaceBus(m)
@@ -803,6 +812,8 @@ func (m *Manager) Close() {
 	m.flushCloseMu.Unlock()
 	<-m.flushDone
 	m.asyncWG.Wait()
+	m.dynamicModel.close()
+	m.stopJevHooks()
 	m.stopArchivePool()
 	m.FlushDirty()
 
@@ -866,6 +877,7 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	}
 	if m.watchdog != nil && pollInterval > 0 {
 		stall, escalate, activeStall := m.watchdog.Timing()
+		readyStarv, ghostWorking := m.watchdog.LivenessTiming()
 		m.watchdog.Stop()
 		m.watchdog = newSwarmWatchdog(m, m.ls, pollInterval)
 		if stall > 0 {
@@ -876,6 +888,12 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 		}
 		if activeStall > 0 {
 			m.watchdog.SetActiveStallTimeout(activeStall)
+		}
+		if readyStarv > 0 {
+			m.watchdog.SetReadyStarvationTimeout(readyStarv)
+		}
+		if ghostWorking > 0 {
+			m.watchdog.SetGhostWorkingTimeout(ghostWorking)
 		}
 		m.watchdog.Start()
 	}
@@ -901,6 +919,20 @@ func (m *Manager) SetWitnessStallTimeoutForTests(d time.Duration) {
 func (m *Manager) SetActiveStallTimeoutForTests(d time.Duration) {
 	if m.watchdog != nil && d > 0 {
 		m.watchdog.SetActiveStallTimeout(d)
+	}
+}
+
+// SetReadyStarvationTimeoutForTests overrides the ready-task starvation escalation threshold for tests.
+func (m *Manager) SetReadyStarvationTimeoutForTests(d time.Duration) {
+	if m.watchdog != nil && d > 0 {
+		m.watchdog.SetReadyStarvationTimeout(d)
+	}
+}
+
+// SetGhostWorkingTimeoutForTests overrides the ghost-working 0-lease IDLE recovery threshold for tests.
+func (m *Manager) SetGhostWorkingTimeoutForTests(d time.Duration) {
+	if m.watchdog != nil && d > 0 {
+		m.watchdog.SetGhostWorkingTimeout(d)
 	}
 }
 

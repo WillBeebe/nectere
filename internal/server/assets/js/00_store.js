@@ -17,6 +17,7 @@
   const GRAPH_BG_THEME_ALIASES = Object.freeze({
     kr: 'krypton', krypton: 'krypton',
     h: 'hydrogen', hydrogen: 'hydrogen',
+    he: 'helium', helium: 'helium',
     ne: 'neon', neon: 'neon',
     ti: 'titanium', titanium: 'titanium',
     ar: 'argon', argon: 'argon',

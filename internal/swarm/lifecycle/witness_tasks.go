@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"slices"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -29,4 +30,32 @@ func (a *Aggregate) TouchTask(name string, token uint64, expected TaskVersion, n
 	}
 	a.tasks[name] = next
 	return model.CloneTask(next), nil
+}
+
+// RewritePreClaimTaskWitnesses updates RequiredWitnesses and/or PendingReclaim.Witnesses
+// on a pre-claim task before a retiring verifier is killed.
+func (a *Aggregate) RewritePreClaimTaskWitnesses(name string, reqWitnesses []string, updateReq bool, pendingWitnesses []string, updatePending bool, now time.Time) (*model.TaskRecord, bool) {
+	if a == nil || (!updateReq && !updatePending) {
+		return nil, false
+	}
+	task := a.tasks[name]
+	if task == nil {
+		return nil, false
+	}
+	changed := false
+	if updateReq {
+		task.RequiredWitnesses = slices.Clone(reqWitnesses)
+		changed = true
+	}
+	if updatePending && task.PendingReclaim != nil {
+		task.PendingReclaim.Witnesses = slices.Clone(pendingWitnesses)
+		changed = true
+	}
+	if !changed {
+		return nil, false
+	}
+	if !now.IsZero() {
+		task.UpdatedAt = now
+	}
+	return model.CloneTask(task), true
 }

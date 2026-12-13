@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "nectere": {
+      "command": "/ABSOLUTE/PATH/TO/claude-nectere/bin/nectere-mcp",
+      "args": [],
+      "env": {
+        "NECTERE_AUTO_DAEMON": "1",
+        "NECTERE_HOST": "claude",
+        "PLUGIN_ROOT": "/ABSOLUTE/PATH/TO/claude-nectere"
+      }
+    }
+  }
+}

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/coordinator"
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -294,6 +295,7 @@ func (c *coldRunLRU) moveToFront(n *coldCacheNode) {
 type Manager struct {
 	ls                  lsclient.API
 	swarms              *swarm.Manager
+	jevRunner           *decisions.ShadowRunner
 	fallbackBucketCtrl  *swarm.BucketQuotaController
 	fallbackCongestion  *swarm.CongestionLoader
 	onChange            atomic.Pointer[func(runID, status string)]
@@ -374,6 +376,27 @@ func (m *Manager) SetSwarmManager(sm *swarm.Manager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.swarms = sm
+}
+
+// SetJevRunner attaches an optional Jev shadow evaluation runner propagated to
+// every new Supervisor created by this Manager.
+func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jevRunner = r
+}
+
+// JevRunner returns the currently attached Jev shadow evaluation runner, if any.
+func (m *Manager) JevRunner() *decisions.ShadowRunner {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.jevRunner
 }
 
 // SetForceLLMGoalGate forces LLM Goal-Gate re-judging even for Nexum Swarms whose
@@ -950,6 +973,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 		m.runIndex[runID] = summarizeRunState(st)
 	}
 	m.persistLocked(st)
+	jevRunner := m.jevRunner
 	m.mu.Unlock()
 
 	// Re-anchor already-completed upstream nodes on Resume so downstream TaskDependency pins stay valid.
@@ -981,6 +1005,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 		},
 	)
 	sup.SetPollInterval(m.pollInterval)
+	sup.SetJevRunner(jevRunner)
 
 	maxConc := plan.Pipeline.Defaults.MaxConcurrency
 	if maxConc <= 0 {

@@ -357,34 +357,38 @@
       const localFree = mesh.snap?.local_free_slots !== undefined && mesh.snap?.local_free_slots !== null
         ? Number(mesh.snap.local_free_slots)
         : Math.max(0, localMax - localActive);
-      const localLow = localMax > 0 && (localFree === 0 || localActive * 4 >= localMax * 3);
+      const capParts = [
+        remoteMax > 0 ? `${remoteFree}/${remoteMax} remote free${remoteBusy > 0 ? ` (${remoteBusy} busy)` : ''}` : '',
+        localMax > 0 ? `local ${localFree}/${localMax} free${localActive > 0 ? ` (${localActive} busy)` : ''}` : '',
+      ].filter(Boolean);
+      const protoParts = [
+        `git_ref:${gitRefLabel}`,
+        `dual_lane:${dualLaneLabel}`,
+        mesh.outcomesNegotiated ? 'v1' : '',
+      ].filter(Boolean);
+      const policyButtons = [
+        ['auto_resource', 'Auto'],
+        ['prefer_mesh', 'Mesh'],
+        ['local_only', 'Local'],
+        ['mesh_only', 'Only'],
+      ].map(([val, lbl]) => {
+        const active = meshPolicy === val;
+        return `<button type="button" class="mesh-pol-btn${active ? ' active' : ''}" data-pref-mesh-policy="${val}" aria-pressed="${active ? 'true' : 'false'}" title="Placement policy: ${val}">${lbl}</button>`;
+      }).join('');
       const nextSummaryHtml = `
         <div class="mesh-summary-head">
           <span class="mesh-summary-title">
             <span class="status-dot ${dotTone}" aria-hidden="true"></span>
-            <span>Mesh: <strong class="tnum">${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)}</strong> eligible <span class="muted-text">(${esc(mesh.onlineCount)} online)</span></span>
+            <span>Mesh <strong class="tnum">${esc(mesh.eligibleCount)}/${esc(mesh.totalCount)}</strong> <span class="muted-text">(${esc(mesh.onlineCount)} online)</span></span>
           </span>
-          ${selfHost ? `<span class="pill mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
+          ${selfHost ? `<span class="mesh-self-tag mono" title="${esc(mesh.snap?.self_number || selfHost)}">self: ${esc(selfHost)}</span>` : ''}
         </div>
-        <div class="mesh-summary-caps tnum">
-          ${remoteMax > 0 ? `<span class="pill ${remoteFree === 0 ? 'pill-warn' : ''}" title="Remote Comlink peer worker slots (free / max)">${esc(remoteFree)}/${esc(remoteMax)} remote free${remoteBusy > 0 ? ` (${esc(remoteBusy)} busy)` : ''}</span>` : ''}
-          ${localMax > 0 ? `<span class="pill ${localLow ? 'pill-warn' : ''}" title="Local host worker slots (NECTERE_MAX_LOCAL_ACTIVE=${esc(localMax)})">local ${esc(localFree)}/${esc(localMax)} free${localActive > 0 ? ` (${esc(localActive)} busy)` : ''}</span>` : ''}
-          <span class="pill ${mesh.gitRefSupported ? 'pill-info' : ''} mono">git_ref: ${esc(gitRefLabel)}</span>
-          <span class="pill ${mesh.dualLaneEnabled ? 'pill-ok' : ''} mono">dual_lane: ${esc(dualLaneLabel)}</span>
-          ${mesh.outcomesNegotiated ? '<span class="pill mono">outcomes v1</span>' : ''}
-        </div>
-        <div class="mesh-summary-caps tnum" data-mesh-policy-row>
-          <label class="menu-prefs-label" for="mesh-placement-policy-select">Policy</label>
-          <select id="mesh-placement-policy-select" class="peers-select" data-pref-mesh-policy aria-label="Mesh placement policy">
-            <option value="auto_resource"${meshPolicy === 'auto_resource' ? ' selected' : ''}>auto_resource</option>
-            <option value="prefer_mesh"${meshPolicy === 'prefer_mesh' ? ' selected' : ''}>prefer_mesh</option>
-            <option value="local_only"${meshPolicy === 'local_only' ? ' selected' : ''}>local_only</option>
-            <option value="mesh_only"${meshPolicy === 'mesh_only' ? ' selected' : ''}>mesh_only</option>
-          </select>
-        </div>
+        ${capParts.length ? `<div class="mesh-summary-caps mesh-cap-line mono tnum">${esc(capParts.join(' · '))}</div>` : ''}
+        <div class="mesh-policy-seg" role="group" aria-label="Mesh placement policy" data-mesh-policy-row>${policyButtons}</div>
+        <div class="mesh-proto-line mono">${esc(protoParts.join(' · '))}</div>
       `;
       if (summaryEl.innerHTML !== nextSummaryHtml) summaryEl.innerHTML = nextSummaryHtml;
-      bindMeshPolicySelectElement(summaryEl.querySelector?.('[data-pref-mesh-policy]') || qs('mesh-placement-policy-select'));
+      bindMeshPolicyControls(summaryEl);
     }
 
     if (alertEl) {
@@ -402,83 +406,106 @@
     }
 
     if (peersEl) {
-      const nextPeersHtml = !mesh.peers.length
+      const progressStyle = getProgressStyle();
+      const sortedPeers = [...mesh.peers].sort((a, b) => {
+        const aDown = (!isPeerOnline(a) || isPeerAuthError(a)) ? 1 : 0;
+        const bDown = (!isPeerOnline(b) || isPeerAuthError(b)) ? 1 : 0;
+        if (aDown !== bDown) return bDown - aDown;
+        const aBusy = Math.max(0, Number(a?.max_local_workers || 0) - Number(a?.free_slots ?? 0));
+        const bBusy = Math.max(0, Number(b?.max_local_workers || 0) - Number(b?.free_slots ?? 0));
+        if (aBusy !== bBusy) return bBusy - aBusy;
+        return (Number(a?.rtt_ms || 0) || 9999) - (Number(b?.rtt_ms || 0) || 9999);
+      });
+      const nextPeersHtml = !sortedPeers.length
         ? '<div class="muted-text">No federation peers configured in directory yet.</div>'
-        : mesh.peers.map((p) => {
+        : sortedPeers.map((p) => {
           const online = isPeerOnline(p);
           const peerAuthErr = isPeerAuthError(p);
           const peerDegraded = isPeerDegraded(p);
-          const dotCls = (peerAuthErr || String(p.state || '').toLowerCase() === 'closed')
-            ? 'err'
-            : (!online || peerDegraded ? 'warn' : 'ok');
-          const { hostLabel, shortId, primary, showIdChip } = formatPeerDisplayName(p);
+          const isDown = !online || peerAuthErr || String(p.state || '').toLowerCase() === 'closed';
+          const { hostLabel, shortId, primary } = formatPeerDisplayName(p);
           const role = String(p.role_hint || 'general').trim();
           const freeSlots = Number(p.free_slots ?? 0);
           const maxWorkers = Number(p.max_local_workers || 0);
           const busySlots = maxWorkers > 0 ? Math.max(0, maxWorkers - freeSlots) : Number(p.active_workers || p.inbound_active || 0);
-          const slotsLabel = maxWorkers > 0
-            ? (busySlots > 0 ? `${freeSlots}/${maxWorkers} free · ${busySlots} busy` : `${freeSlots}/${maxWorkers} free`)
-            : `${freeSlots} free`;
-          const slotsTip = maxWorkers > 0
-            ? `${freeSlots}/${maxWorkers} slots free (${busySlots} busy)`
-            : `${freeSlots} free worker slots`;
+          const slotsLabel = isDown
+            ? (String(p.state || 'offline').replace(/_/g, ' ').trim() || 'offline')
+            : (maxWorkers > 0
+              ? (busySlots > 0 ? `${freeSlots}/${maxWorkers} free · ${busySlots} busy` : `${freeSlots}/${maxWorkers} free`)
+              : `${freeSlots} free`);
           const rttMs = Number(p.rtt_ms || 0);
           const rttLabel = rttMs > 0 ? `${rttMs}ms RTT` : 'RTT —';
           const cpuCores = Number(p.cpu_cores ?? p.capacity?.cpu_cores ?? 0);
           const cpuIdleRaw = p.cpu_idle_pct ?? p.capacity?.cpu_idle_pct;
           const memAvail = Number(p.mem_avail_bytes ?? p.capacity?.mem_avail_bytes ?? 0);
-          const swapUsedRaw = p.swap_used_bytes ?? p.capacity?.swap_used_bytes;
           const hasGitRef = Boolean(p.supports_git_ref_remote || p.git_ref);
           const dualLaneActive = Boolean(p.dual_lane_active);
           const dualLaneReady = Boolean(!dualLaneActive && (p.dual_lane_ready || (p.dual_lane_local && p.dual_lane_peer) || p.dual_lane_peer));
           const ineligibleReason = String(p.ineligible_reason || '').trim();
           const stateReason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
-          const stateLabel = online && !peerDegraded ? 'online' : (stateReason || 'offline');
-          const rowClass = peerAuthErr
-            ? 'mesh-peer-row is-auth-err'
-            : (peerDegraded ? 'mesh-peer-row is-degraded' : 'mesh-peer-row');
+          const rightTone = isDown
+            ? 'tone-err'
+            : (peerDegraded ? 'tone-warn' : (rttMs > 60 ? 'tone-warn' : (rttMs > 35 ? 'tone-info' : 'tone-ok')));
+          const rightText = (!isDown && !peerDegraded) ? rttLabel : (stateReason || 'offline');
+          const rowTone = isDown
+            ? 'is-auth-err'
+            : (peerDegraded ? 'is-degraded' : (busySlots > 0 ? 'is-busy' : 'is-idle'));
+          const rowClass = `mesh-peer-row is-crown-card ${rowTone}`;
           const titleParts = [
             hostLabel ? `Host: ${hostLabel}` : '',
+            shortId ? `ID: ${shortId}` : '',
             p.peer_number ? `Peer: ${p.peer_number}` : '',
             `State: ${p.state || (online ? 'online' : 'offline')}`,
             `Role: ${role}`,
+            hasGitRef ? 'git_ref: on' : 'git_ref: off',
+            dualLaneActive ? 'dual_lane: active' : (dualLaneReady ? 'dual_lane: ready' : ''),
             ineligibleReason ? `Reason: ${ineligibleReason}` : '',
             p.profile_bio ? `Bio: ${p.profile_bio}` : '',
           ].filter(Boolean);
-          const osPills = [
-            cpuCores > 0 ? `<span class="pill">${esc(cpuCores)}c</span>` : '',
-            (cpuIdleRaw !== undefined && cpuIdleRaw !== null && (cpuCores > 0 || online))
-              ? `<span class="pill ${Number(cpuIdleRaw) < 15 ? 'pill-warn' : ''}">idle ${esc(Number(cpuIdleRaw))}%</span>`
-              : '',
-            memAvail > 0
-              ? `<span class="pill ${memAvail < (4 * 1024 * 1024 * 1024) ? 'pill-warn' : ''}">RAM ${esc(formatBytesCompact(memAvail))}</span>`
-              : '',
-            (swapUsedRaw !== undefined && swapUsedRaw !== null && (Number(swapUsedRaw) > 0 || memAvail > 0))
-              ? `<span class="pill ${Number(swapUsedRaw) > (1024 * 1024 * 1024) ? 'pill-warn' : ''}">swap ${esc(formatBytesCompact(swapUsedRaw))}</span>`
-              : '',
-          ].filter(Boolean).join('');
-          const dualBadge = dualLaneActive
-            ? '<span class="pill pill-ok mono">dual_lane:active</span>'
-            : (dualLaneReady ? '<span class="pill pill-info mono">dual_lane:ready</span>' : '');
+          const specParts = [
+            cpuCores > 0 ? `${cpuCores}c` : '',
+            (cpuIdleRaw !== undefined && cpuIdleRaw !== null && (cpuCores > 0 || online)) ? `${Number(cpuIdleRaw)}%` : '',
+            memAvail > 0 ? formatBytesCompact(memAvail) : '',
+          ].filter(Boolean);
+          const specText = specParts.length ? specParts.join(' · ') : role;
+          const totalTicks = 16;
+          const litTicks = isDown
+            ? totalTicks
+            : (maxWorkers > 0 && busySlots > 0
+              ? Math.max(1, Math.min(totalTicks, Math.round((busySlots / maxWorkers) * totalTicks)))
+              : 0);
+          const pipCls = isDown ? 'is-down' : (peerDegraded ? 'is-warn' : 'is-busy');
+          const heatPct = isDown
+            ? 100
+            : (maxWorkers > 0 && busySlots > 0
+              ? Math.min(100, Math.max(12, Math.round((busySlots / maxWorkers) * 100 * 2.2)))
+              : 0);
+          let crownHtml = '';
+          for (let i = 0; i < totalTicks; i++) {
+            const lit = i < litTicks;
+            const inner = progressStyle === 'equalizer'
+              ? '<span class="ms-eq-3"></span><span class="ms-eq-2"></span><span class="ms-eq-1"></span>'
+              : (progressStyle === 'charge' && lit ? '<span class="ms-chg"></span><span class="ms-chg"></span>' : '');
+            crownHtml += `<span class="mesh-slot-pip${lit ? ` ${pipCls}` : ''}">${inner}</span>`;
+          }
           return `
             <div class="${rowClass}" title="${esc(titleParts.join(' · '))}">
-              <div class="mesh-peer-top">
-                <span class="mesh-peer-name">
-                  <span class="status-dot ${dotCls}" aria-hidden="true"></span>
-                  <span class="mesh-peer-label">${esc(primary)}</span>
-                  ${showIdChip ? `<span class="mesh-peer-id mono">${esc(shortId)}</span>` : ''}
-                </span>
-                <span class="mesh-peer-state ${peerAuthErr ? 'tone-err' : (!online || peerDegraded ? 'tone-warn' : 'tone-ok')} tnum">${esc(stateLabel)}</span>
+              <div class="mesh-slot-crown" data-progress-style="${esc(progressStyle)}" aria-hidden="true">${crownHtml}</div>
+              <div class="mesh-card-body">
+                ${heatPct > 0 ? `<div class="mesh-heat-wash" style="width:${heatPct}%;" aria-hidden="true"></div>` : ''}
+                <span class="mesh-card-edge" aria-hidden="true"></span>
+                <div class="mesh-peer-top">
+                  <span class="mesh-peer-name">
+                    <span class="mesh-peer-label">${esc(primary)}</span>
+                  </span>
+                  <span class="mesh-peer-state ${rightTone} mono tnum">${esc(rightText)}</span>
+                </div>
+                <div class="mesh-peer-meta mono tnum">
+                  <span class="mesh-peer-slots">${esc(slotsLabel)}</span>
+                  <span class="mesh-peer-spec">${esc(specText)}</span>
+                </div>
+                ${ineligibleReason ? `<div class="mesh-peer-inelig mono">ineligible: ${esc(ineligibleReason)}</div>` : ''}
               </div>
-              <div class="mesh-peer-meta tnum">
-                <span class="pill">${esc(role)}</span>
-                <span class="pill" title="${esc(slotsTip)}">${esc(slotsLabel)}</span>
-                <span class="pill">${esc(rttLabel)}</span>
-                ${osPills}
-                <span class="pill ${hasGitRef ? 'pill-ok' : ''} mono">${hasGitRef ? 'git_ref' : 'no git_ref'}</span>
-                ${dualBadge}
-              </div>
-              ${ineligibleReason ? `<div class="mesh-peer-meta"><span class="pill pill-warn mono">ineligible: ${esc(ineligibleReason)}</span></div>` : ''}
             </div>
           `;
         }).join('');
@@ -585,6 +612,9 @@
       if (p.panel === exceptPanelId) continue;
       qs(p.panel)?.classList.add('hidden');
       qs(p.btn)?.setAttribute('aria-expanded', 'false');
+    }
+    if (exceptPanelId !== 'swarm-peers-drawer') {
+      N.swarm?.closeWorkspacePeersDrawer?.();
     }
     document.querySelectorAll('.legend-popover').forEach((el) => {
       if (el.id !== exceptPanelId) el.classList.add('hidden');
@@ -753,6 +783,7 @@
   const GRAPH_BG_SLIDER_HUES = Object.freeze({
     krypton: '#34d399',
     hydrogen: '#f43f5e',
+    helium: '#fbbf24',
     neon: '#ff5722',
     titanium: '#60a5fa',
     argon: '#a855f7',
@@ -1329,14 +1360,40 @@
   function bindMeshPolicySelectElement(el) {
     if (!el) return;
     const effective = effectiveMeshPlacementPolicy(getMeshPlacementPolicy());
-    if (el.value !== effective) el.value = effective;
-    if (el.dataset && el.dataset.prefBound === '1') return;
-    if (el.dataset) el.dataset.prefBound = '1';
-    el.addEventListener?.('click', (e) => e.stopPropagation?.());
-    el.addEventListener?.('change', (e) => {
-      e.stopPropagation?.();
-      setMeshPlacementPolicy(e.target?.value ?? el.value);
-    });
+    if (el.tagName === 'SELECT') {
+      if (el.value !== effective) el.value = effective;
+      if (el.dataset && el.dataset.prefBound === '1') return;
+      if (el.dataset) el.dataset.prefBound = '1';
+      el.addEventListener?.('click', (e) => e.stopPropagation?.());
+      el.addEventListener?.('change', (e) => {
+        e.stopPropagation?.();
+        setMeshPlacementPolicy(e.target?.value ?? el.value);
+      });
+      return;
+    }
+    if (el.dataset) {
+      const active = el.dataset.prefMeshPolicy === effective;
+      el.classList?.toggle('active', active);
+      el.setAttribute?.('aria-pressed', String(active));
+      if (el.dataset.prefBound === '1') return;
+      el.dataset.prefBound = '1';
+      el.addEventListener?.('click', (e) => {
+        e.stopPropagation?.();
+        if (el.dataset?.prefMeshPolicy) setMeshPlacementPolicy(el.dataset.prefMeshPolicy);
+      });
+    }
+  }
+
+  function bindMeshPolicyControls(container) {
+    if (!container) return;
+    const list = typeof container.querySelectorAll === 'function'
+      ? container.querySelectorAll('[data-pref-mesh-policy]')
+      : [];
+    if (list && list.length) {
+      list.forEach((el) => bindMeshPolicySelectElement(el));
+    } else {
+      bindMeshPolicySelectElement(qs('mesh-placement-policy-select'));
+    }
   }
 
   let subscribedStore = null;
@@ -1357,6 +1414,8 @@
         error: s.mesh.error,
         authExpired: s.health.authExpired,
         meshPlacementPolicy: s.prefs.meshPlacementPolicy,
+        progressStyle: s.prefs.progressStyle,
+        graphBgTheme: s.prefs.graphBgTheme,
       }),
       () => renderFederationMesh(),
       eq

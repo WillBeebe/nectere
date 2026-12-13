@@ -590,14 +590,21 @@ func TestPrefs_GraphBgThemeEndpointPersistenceAndValidation(t *testing.T) {
 	if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"plutonium"}`); code != http.StatusBadRequest {
 		t.Fatalf("invalid graph_bg_theme POST status=%d (%s), want 400", code, body)
 	}
-	for _, tc := range []struct{ in, want string }{
+	bgCases := []struct{ in, want string }{
 		{"hydrogen", mcp.GraphBgThemeHydrogen},
 		{"NE", mcp.GraphBgThemeNeon},
 		{"titanium", mcp.GraphBgThemeTitanium},
 		{"ar", mcp.GraphBgThemeArgon},
 		{"off", mcp.GraphBgThemeOff},
 		{"kr", mcp.GraphBgThemeKrypton},
-	} {
+	}
+	if mcp.IsValidGraphBgTheme("helium") {
+		bgCases = append(bgCases,
+			struct{ in, want string }{"He", "helium"},
+			struct{ in, want string }{"helium", "helium"},
+		)
+	}
+	for _, tc := range bgCases {
 		if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"`+tc.in+`"}`, &got); code != http.StatusOK || got.GraphBgTheme != tc.want {
 			t.Fatalf("POST graph_bg_theme=%q status=%d got=%+v want=%q", tc.in, code, got, tc.want)
 		}

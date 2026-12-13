@@ -278,3 +278,124 @@ func TestCodexPathsAndRuntimeHost(t *testing.T) {
 	acReq(t, slices.Contains(baseDirs, nectereData) && slices.Contains(baseDirs, codexDataDir) && slices.Contains(baseDirs, wantDefault),
 		"ActiveConvsBaseDirs missing expected dirs: %v", baseDirs)
 }
+
+func TestClaudeAndOpenCodePathsAndRuntimeHost(t *testing.T) {
+	home := t.TempDir()
+	claudePluginData := filepath.Join(t.TempDir(), "claude-plugin-data")
+	claudeConfig := filepath.Join(t.TempDir(), "custom-claude-config")
+	opencodeConfig := filepath.Join(t.TempDir(), "custom-opencode-config")
+	xdgData := filepath.Join(t.TempDir(), "xdg-data-home")
+	nectereData := filepath.Join(t.TempDir(), "custom-nectere-data")
+	for _, k := range []string{
+		"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+		"NECTERE_DATA_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR",
+		"CLAUDE_PLUGIN_DATA", "CLAUDE_CONFIG_DIR",
+		"OPENCODE_CONFIG_DIR", "XDG_DATA_HOME",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HOME", home)
+
+	acReq(t, DefaultClaudeDataDir("") == "", "DefaultClaudeDataDir empty home should be empty")
+	acReq(t, DefaultClaudeDataDir("  ") == "", "DefaultClaudeDataDir whitespace home should be empty")
+	wantClaudeDefault := filepath.Join(home, ".claude", "plugin_data", "claude-nectere")
+	acReq(t, DefaultClaudeDataDir(home) == wantClaudeDefault, "DefaultClaudeDataDir=%q want %q", DefaultClaudeDataDir(home), wantClaudeDefault)
+
+	acReq(t, DefaultOpenCodeDataDir("") == "", "DefaultOpenCodeDataDir empty home should be empty")
+	acReq(t, DefaultOpenCodeDataDir("  ") == "", "DefaultOpenCodeDataDir whitespace home should be empty")
+	wantOpenCodeHomeDefault := filepath.Join(home, ".local", "share", "opencode", "plugin_data", "opencode-nectere")
+	acReq(t, DefaultOpenCodeDataDir(home) == wantOpenCodeHomeDefault, "DefaultOpenCodeDataDir=%q want %q", DefaultOpenCodeDataDir(home), wantOpenCodeHomeDefault)
+
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	wantOpenCodeXDG := filepath.Join(xdgData, "opencode", "plugin_data", "opencode-nectere")
+	acReq(t, DefaultOpenCodeDataDir(home) == wantOpenCodeXDG, "DefaultOpenCodeDataDir(XDG)=%q want %q", DefaultOpenCodeDataDir(home), wantOpenCodeXDG)
+
+	t.Setenv("NECTERE_DATA_DIR", nectereData)
+	t.Setenv("CLAUDE_PLUGIN_DATA", claudePluginData)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeConfig)
+	t.Setenv("OPENCODE_CONFIG_DIR", opencodeConfig)
+
+	for _, tc := range []struct {
+		name, file string
+		paths      []string
+	}{
+		{"RuntimePaths", "runtime.json", RuntimePaths()},
+		{"ActiveConvsPaths", "active_convs.json", ActiveConvsPaths()},
+	} {
+		for _, want := range []string{
+			filepath.Join(nectereData, tc.file),
+			filepath.Join(claudePluginData, tc.file),
+			filepath.Join(claudeConfig, "plugin_data", "claude-nectere", tc.file),
+			filepath.Join(wantClaudeDefault, tc.file),
+			filepath.Join(opencodeConfig, "plugin_data", "opencode-nectere", tc.file),
+			filepath.Join(wantOpenCodeXDG, tc.file),
+		} {
+			acReq(t, slices.Contains(tc.paths, want), "%s missing %q; got %v", tc.name, want, tc.paths)
+		}
+	}
+
+	rt := RuntimeInfo{
+		Port:      43323,
+		Token:     "tok-claude",
+		Host:      "claude",
+		PID:       os.Getpid(),
+		StartedAt: time.Now().UTC(),
+	}
+	acReq(t, os.MkdirAll(claudePluginData, 0o700) == nil, "mkdir claudePluginData")
+	writeJSONFile(t, filepath.Join(claudePluginData, "runtime.json"), rt)
+	got, path, err := DiscoverRuntime()
+	acReq(t, err == nil && got.Host == "claude" && got.Port == 43323 && path == filepath.Join(claudePluginData, "runtime.json"), "DiscoverRuntime claude=%+v path=%q err=%v", got, path, err)
+
+	ocDir := filepath.Join(opencodeConfig, "plugin_data", "opencode-nectere")
+	acReq(t, os.MkdirAll(ocDir, 0o700) == nil, "mkdir opencode data dir")
+	rtOC := RuntimeInfo{
+		Port:      43324,
+		Token:     "tok-opencode",
+		Host:      "opencode",
+		PID:       os.Getpid(),
+		StartedAt: rt.StartedAt.Add(time.Second),
+	}
+	writeJSONFile(t, filepath.Join(ocDir, "runtime.json"), rtOC)
+	got, path, err = DiscoverRuntime()
+	acReq(t, err == nil && got.Host == "opencode" && got.Port == 43324 && path == filepath.Join(ocDir, "runtime.json"), "DiscoverRuntime opencode=%+v path=%q err=%v", got, path, err)
+
+	baseDirs := ActiveConvsBaseDirs()
+	acReq(t, slices.Contains(baseDirs, claudePluginData) && slices.Contains(baseDirs, ocDir) && slices.Contains(baseDirs, wantClaudeDefault) && slices.Contains(baseDirs, wantOpenCodeXDG),
+		"ActiveConvsBaseDirs missing expected dirs: %v", baseDirs)
+}
+
+func TestNormalizeToolName_MCPAndOpenCodePrefixes(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"nex_swarm_init", "nex_swarm_init"},
+		{"  nex_wait  ", "nex_wait"},
+		{"mcp_nectere_nex_swarm_init", "nex_swarm_init"},
+		{"mcp_antigravity-nectere_nex_board_read", "nex_board_read"},
+		{"mcp__nectere__nex_swarm_status", "nex_swarm_status"},
+		{"mcp__plugin_nectere_nectere__nex_wait", "nex_wait"},
+		{"mcp_nectere_custom", "custom"},
+		{"mcp_other_tool", "mcp_other_tool"},
+		{"nectere_nex_swarm_init", "nex_swarm_init"},
+		{"my_nectere_nex_wait", "nex_wait"},
+		{"claude-nectere_nex_board_read", "nex_board_read"},
+		{"opencode-nectere_nex_work_report", "nex_work_report"},
+		{"bash", "bash"},
+		{"custom_nex_helper", "custom_nex_helper"},
+		{"notnectere_nex_swarm_init", "notnectere_nex_swarm_init"},
+	}
+	for _, tc := range cases {
+		acReq(t, NormalizeToolName(tc.in) == tc.want, "NormalizeToolName(%q) = %q, want %q", tc.in, NormalizeToolName(tc.in), tc.want)
+	}
+
+	// Verify HMAC signatures across normalized tool names match canonical bare name.
+	sigOpenCode := SignCaller("secret-key", "conv-1", 3, "nectere_nex_witness_review")
+	args := map[string]any{
+		CallerConvField: "conv-1",
+		CallerStepField: 3,
+		CallerSigField:  sigOpenCode,
+	}
+	convID, ok, err := VerifyAndStripCaller("secret-key", "mcp_nectere_nex_witness_review", args)
+	acReq(t, err == nil && ok && convID == "conv-1", "cross-prefix caller verify failed: conv=%q ok=%v err=%v", convID, ok, err)
+}

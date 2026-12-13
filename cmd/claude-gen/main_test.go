@@ -1,0 +1,630 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/WillBeebe/nectere/cmd/claude-gen/internal/plugingen"
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"gopkg.in/yaml.v3"
+)
+
+var claudeBarePluginRootRe = regexp.MustCompile(`\$\{PLUGIN_ROOT\}`)
+
+func testRepoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	return root
+}
+
+func assertNoClaudeLeaks(t *testing.T, label, text string) {
+	t.Helper()
+	if leaks := plugingen.FindHostLeaks(text, claudeBarePluginRootRe); len(leaks) > 0 {
+		t.Fatalf("%s leaked host or bare ${PLUGIN_ROOT} tokens: %v", label, leaks)
+	}
+	for _, forbidden := range []string{"sidecar://", "AuxPane", "nectere_nectere", "(../../docs/", "codex/AGENTS.md", "${CURSOR_PLUGIN_ROOT}"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("%s must not contain forbidden reference %q", label, forbidden)
+		}
+	}
+}
+
+func TestGenerateClaudeBundle_DeterministicAndCheckMode(t *testing.T) {
+	root := testRepoRoot(t)
+	first, err := Generate(root, "")
+	if err != nil {
+		t.Fatalf("first Generate: %v", err)
+	}
+	second, err := Generate(root, "")
+	if err != nil {
+		t.Fatalf("second Generate: %v", err)
+	}
+	if len(first) != len(second) {
+		t.Fatalf("file count mismatch: %d vs %d", len(first), len(second))
+	}
+	for k, want := range first {
+		got, ok := second[k]
+		if !ok {
+			t.Fatalf("second Generate missing %q", k)
+		}
+		if !bytes.Equal(want, got) {
+			t.Fatalf("non-deterministic output for %s", k)
+		}
+	}
+
+	mpFirst, err := GenerateMarketplace(root, "")
+	if err != nil {
+		t.Fatalf("first GenerateMarketplace: %v", err)
+	}
+	mpSecond, err := GenerateMarketplace(root, "")
+	if err != nil {
+		t.Fatalf("second GenerateMarketplace: %v", err)
+	}
+	if !bytes.Equal(mpFirst, mpSecond) {
+		t.Fatalf("non-deterministic GenerateMarketplace output")
+	}
+
+	tmpRoot := t.TempDir()
+	tmpOut := filepath.Join(tmpRoot, "claude")
+	tmpMPDir := filepath.Join(tmpRoot, ".claude-plugin")
+	mpMap := map[string][]byte{"marketplace.json": mpFirst}
+
+	if err := plugingen.WriteDir(tmpOut, first, claudeManagedDirs); err != nil {
+		t.Fatalf("WriteDir claude: %v", err)
+	}
+	if err := plugingen.WriteDir(tmpMPDir, mpMap, nil); err != nil {
+		t.Fatalf("WriteDir marketplace: %v", err)
+	}
+	if err := plugingen.CheckDir(tmpOut, first, claudeManagedDirs); err != nil {
+		t.Fatalf("CheckDir claude after WriteDir: %v", err)
+	}
+	if err := plugingen.CheckDir(tmpMPDir, mpMap, nil); err != nil {
+		t.Fatalf("CheckDir marketplace after WriteDir: %v", err)
+	}
+
+	// Drift detection must fail on modified files.
+	pluginPath := filepath.Join(tmpOut, ".claude-plugin", "plugin.json")
+	origPlugin := mustReadFile(t, pluginPath)
+	if err := os.WriteFile(pluginPath, append(slices.Clone(origPlugin), '\n'), 0o644); err != nil {
+		t.Fatalf("drift temp plugin.json: %v", err)
+	}
+	if err := plugingen.CheckDir(tmpOut, first, claudeManagedDirs); err == nil || !strings.Contains(err.Error(), "drift .claude-plugin/plugin.json") {
+		t.Fatalf("expected drift error for .claude-plugin/plugin.json, got: %v", err)
+	}
+	if err := plugingen.WriteDir(tmpOut, first, claudeManagedDirs); err != nil {
+		t.Fatalf("repair WriteDir claude: %v", err)
+	}
+
+	mpPath := filepath.Join(tmpMPDir, "marketplace.json")
+	if err := os.WriteFile(mpPath, append(slices.Clone(mpFirst), '\n'), 0o644); err != nil {
+		t.Fatalf("drift temp marketplace.json: %v", err)
+	}
+	if err := plugingen.CheckDir(tmpMPDir, mpMap, nil); err == nil || !strings.Contains(err.Error(), "drift marketplace.json") {
+		t.Fatalf("expected drift error for marketplace.json, got: %v", err)
+	}
+	if err := plugingen.WriteDir(tmpMPDir, mpMap, nil); err != nil {
+		t.Fatalf("repair WriteDir marketplace: %v", err)
+	}
+
+	// Stale agent MD, stale exec dir, stale skill reference, and stale mcpb file pruning.
+	staleAgent := filepath.Join(tmpOut, "agents", "stale-agent.md")
+	if err := os.WriteFile(staleAgent, []byte("---\nname: stale-agent\n---\n"), 0o644); err != nil {
+		t.Fatalf("write stale agent: %v", err)
+	}
+	staleDir := filepath.Join(tmpOut, "agents", "stale-exec-dir")
+	if err := os.MkdirAll(staleDir, 0o755); err != nil {
+		t.Fatalf("mkdir stale exec dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "agent.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("write stale exec agent.json: %v", err)
+	}
+	staleRef := filepath.Join(tmpOut, "skills", "nectere", "references", "stale.md")
+	if err := os.WriteFile(staleRef, []byte("# stale\n"), 0o644); err != nil {
+		t.Fatalf("write stale reference: %v", err)
+	}
+	staleMCPB := filepath.Join(tmpOut, "mcpb", "stale.json")
+	if err := os.WriteFile(staleMCPB, []byte("{}\n"), 0o644); err != nil {
+		t.Fatalf("write stale mcpb file: %v", err)
+	}
+
+	err = plugingen.CheckDir(tmpOut, first, claudeManagedDirs)
+	if err == nil ||
+		!strings.Contains(err.Error(), "stale agents/stale-agent.md") ||
+		!strings.Contains(err.Error(), "stale agents/stale-exec-dir") ||
+		!strings.Contains(err.Error(), "stale skills/nectere/references/stale.md") ||
+		!strings.Contains(err.Error(), "stale mcpb/stale.json") {
+		t.Fatalf("expected stale file & dir errors, got: %v", err)
+	}
+	if err := plugingen.WriteDir(tmpOut, first, claudeManagedDirs); err != nil {
+		t.Fatalf("prune WriteDir: %v", err)
+	}
+	for _, p := range []string{staleAgent, staleDir, staleRef, staleMCPB} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be pruned, stat err=%v", p, err)
+		}
+	}
+	if err := plugingen.CheckDir(tmpOut, first, claudeManagedDirs); err != nil {
+		t.Fatalf("CheckDir after pruning stale entries: %v", err)
+	}
+}
+
+func TestCheckedInClaudeBundleInSync(t *testing.T) {
+	root := testRepoRoot(t)
+	files, err := Generate(root, "")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if err := plugingen.CheckDir(filepath.Join(root, "claude"), files, claudeManagedDirs); err != nil {
+		t.Fatalf("checked-in claude/ is out of sync (run `go run ./cmd/claude-gen`): %v", err)
+	}
+	mpBytes, err := GenerateMarketplace(root, "")
+	if err != nil {
+		t.Fatalf("GenerateMarketplace: %v", err)
+	}
+	if err := plugingen.CheckDir(filepath.Join(root, ".claude-plugin"), map[string][]byte{"marketplace.json": mpBytes}, nil); err != nil {
+		t.Fatalf("checked-in .claude-plugin/marketplace.json is out of sync (run `go run ./cmd/claude-gen`): %v", err)
+	}
+}
+
+func TestGeneratedClaudeManifestsAndSchemas(t *testing.T) {
+	root := testRepoRoot(t)
+	claudeDir := filepath.Join(root, "claude")
+
+	rvRaw := mustReadFile(t, filepath.Join(root, ".runtime_version"))
+	wantVer := strings.TrimSpace(string(rvRaw))
+
+	// Ensure no AGENTS.md or Cursor rules/ directory is emitted in claude/.
+	for _, disallowed := range []string{"AGENTS.md", "rules"} {
+		if _, err := os.Stat(filepath.Join(claudeDir, disallowed)); !os.IsNotExist(err) {
+			t.Fatalf("claude/ must NOT include %s", disallowed)
+		}
+	}
+
+	// 1. Validate claude/.claude-plugin/plugin.json.
+	pluginRaw := mustReadFile(t, filepath.Join(claudeDir, ".claude-plugin", "plugin.json"))
+	if bytes.Contains(pluginRaw, []byte(`\u0026`)) {
+		t.Fatalf("claude/.claude-plugin/plugin.json should not HTML-escape '&'")
+	}
+	assertNoClaudeLeaks(t, "claude/.claude-plugin/plugin.json", string(pluginRaw))
+	var rawMap map[string]any
+	if err := json.Unmarshal(pluginRaw, &rawMap); err != nil {
+		t.Fatalf("parse raw plugin.json: %v", err)
+	}
+	authorObj, ok := rawMap["author"].(map[string]any)
+	authorName, _ := authorObj["name"].(string)
+	if !ok || strings.TrimSpace(authorName) == "" {
+		t.Fatalf("plugin.json author must be an object with non-empty name, got: %#v", rawMap["author"])
+	}
+	var pm claudePluginManifest
+	if err := json.Unmarshal(pluginRaw, &pm); err != nil {
+		t.Fatalf("parse claudePluginManifest: %v", err)
+	}
+	if pm.Name != "claude-nectere" || pm.Version != wantVer {
+		t.Fatalf("unexpected plugin name/version: %+v want version %q", pm, wantVer)
+	}
+	for label, rel := range map[string]string{
+		"skills":     pm.Skills,
+		"agents":     pm.Agents,
+		"hooks":      pm.Hooks,
+		"mcpServers": pm.MCPServers,
+	} {
+		if !strings.HasPrefix(rel, "./") || strings.Contains(rel, "..") {
+			t.Fatalf("plugin.json %s=%q must be ./-prefixed without '..'", label, rel)
+		}
+		target := filepath.Join(claudeDir, filepath.FromSlash(strings.TrimPrefix(rel, "./")))
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("plugin.json %s target %s missing: %v", label, target, err)
+		}
+	}
+
+	// 2. Validate claude/.mcp.json.
+	mcpRaw := mustReadFile(t, filepath.Join(claudeDir, ".mcp.json"))
+	assertNoClaudeLeaks(t, "claude/.mcp.json", string(mcpRaw))
+	var mc claudeMCPConfig
+	if err := json.Unmarshal(mcpRaw, &mc); err != nil {
+		t.Fatalf("parse claude/.mcp.json: %v", err)
+	}
+	srv, ok := mc.MCPServers["nectere"]
+	if !ok {
+		t.Fatalf("claude/.mcp.json missing mcpServers.nectere")
+	}
+	if srv.Type != "stdio" ||
+		srv.Command != "${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp" ||
+		srv.Env["NECTERE_AUTO_DAEMON"] != "1" ||
+		srv.Env["NECTERE_HOST"] != "claude" ||
+		srv.Env["PLUGIN_ROOT"] != "${CLAUDE_PLUGIN_ROOT}" {
+		t.Fatalf("unexpected nectere MCP server config: %+v", srv)
+	}
+
+	// 3. Validate claude/hooks/hooks.json (nested Claude format across 6 events, single PreToolUse matcher).
+	hooksRaw := mustReadFile(t, filepath.Join(claudeDir, "hooks", "hooks.json"))
+	assertNoClaudeLeaks(t, "claude/hooks/hooks.json", string(hooksRaw))
+	var rawHooks struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(hooksRaw, &rawHooks); err != nil {
+		t.Fatalf("parse claude/hooks/hooks.json: %v", err)
+	}
+	wantEvents := []string{
+		"SessionStart",
+		"UserPromptSubmit",
+		"PreToolUse",
+		"PostToolUse",
+		"PostToolUseFailure",
+		"Stop",
+	}
+	if len(rawHooks.Hooks) != len(wantEvents) {
+		t.Fatalf("hooks.json event count = %d, want %d", len(rawHooks.Hooks), len(wantEvents))
+	}
+	for _, ev := range wantEvents {
+		groups, ok := rawHooks.Hooks[ev]
+		if !ok || len(groups) == 0 {
+			t.Fatalf("hooks.json missing entries for event %q", ev)
+		}
+		if ev == "PreToolUse" {
+			if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Matcher != `mcp__.*nectere.*|.*nex_.*` {
+				t.Fatalf("PreToolUse must have a single matcher group with 1 hook matching %q, got %+v", `mcp__.*nectere.*|.*nex_.*`, groups)
+			}
+		}
+		for gIdx, grp := range groups {
+			if len(grp.Hooks) == 0 {
+				t.Fatalf("hooks.json %s[%d].hooks is empty", ev, gIdx)
+			}
+			for hIdx, h := range grp.Hooks {
+				if h.Type != "command" {
+					t.Fatalf("hooks.json %s[%d].hooks[%d].type = %q, want command", ev, gIdx, hIdx, h.Type)
+				}
+				wantCmd := `"` + `${CLAUDE_PLUGIN_ROOT}/bin/nectere-hook` + `" --format=claude ` + ev
+				if h.Command != wantCmd {
+					t.Fatalf("hooks.json %s[%d].hooks[%d].command = %q, want %q", ev, gIdx, hIdx, h.Command, wantCmd)
+				}
+				if h.Timeout <= 0 {
+					t.Fatalf("hooks.json %s[%d].hooks[%d].timeout = %d, want > 0", ev, gIdx, hIdx, h.Timeout)
+				}
+			}
+		}
+	}
+
+	// 4. Validate claude/skills/nectere/{SKILL.md,references/*.md}.
+	skillFiles := []string{
+		filepath.Join(claudeDir, "skills", "nectere", "SKILL.md"),
+		filepath.Join(claudeDir, "skills", "nectere", "references", "routing-and-cascades.md"),
+		filepath.Join(claudeDir, "skills", "nectere", "references", "specialist-agents-and-scale.md"),
+		filepath.Join(claudeDir, "skills", "nectere", "references", "workspace-bus-and-accords.md"),
+	}
+	for _, sf := range skillFiles {
+		txt := string(mustReadFile(t, sf))
+		assertNoClaudeLeaks(t, sf, txt)
+		if strings.TrimSpace(txt) == "" {
+			t.Fatalf("%s is empty", sf)
+		}
+	}
+	skillRaw := string(mustReadFile(t, skillFiles[0]))
+	fmStr, bodyStr := plugingen.SplitYAMLFrontmatter(skillRaw)
+	var skillFM struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+	}
+	if err := yaml.Unmarshal([]byte(fmStr), &skillFM); err != nil || skillFM.Name != "nectere" || strings.TrimSpace(skillFM.Description) == "" {
+		t.Fatalf("invalid claude SKILL.md frontmatter: %v (%+v)", err, skillFM)
+	}
+	if len(bodyStr) == 0 || len(bodyStr) > 28000 {
+		t.Fatalf("claude SKILL.md body length %d out of bounds", len(bodyStr))
+	}
+	for _, wantPhrase := range []string{"DefaultClaudeEscalationLadder", "opus", "Claude-Anchored", "Antigravity-Anchored", "preferred_host_kind", "required_host_kind"} {
+		if !strings.Contains(skillRaw, wantPhrase) {
+			t.Fatalf("claude/skills/nectere/SKILL.md missing %q", wantPhrase)
+		}
+	}
+	routingRaw := string(mustReadFile(t, skillFiles[1]))
+	for _, wantPhrase := range []string{"DefaultClaudeEscalationLadder", "Recipe 1: Claude-Anchored", "Recipe 2: Antigravity-Anchored", "preferred_host_kind", "required_host_kind"} {
+		if !strings.Contains(routingRaw, wantPhrase) {
+			t.Fatalf("claude/skills/nectere/references/routing-and-cascades.md missing %q", wantPhrase)
+		}
+	}
+
+	// 5. Validate claude/assets/logo.svg matches root assets/logo.svg.
+	wantLogo := plugingen.NormalizeTrailingNewline(mustReadFile(t, filepath.Join(root, "assets", "logo.svg")))
+	gotLogo := mustReadFile(t, filepath.Join(claudeDir, "assets", "logo.svg"))
+	if !bytes.Equal(gotLogo, wantLogo) {
+		t.Fatalf("claude/assets/logo.svg differs from assets/logo.svg")
+	}
+
+	// 6. Validate claude/claude_desktop_config.example.json.
+	desktopRaw := mustReadFile(t, filepath.Join(claudeDir, "claude_desktop_config.example.json"))
+	assertNoClaudeLeaks(t, "claude/claude_desktop_config.example.json", string(desktopRaw))
+	if strings.Contains(string(desktopRaw), "${CLAUDE_PLUGIN_ROOT}") {
+		t.Fatalf("claude_desktop_config.example.json must not contain unexpanded ${CLAUDE_PLUGIN_ROOT}")
+	}
+	var dc claudeDesktopConfig
+	if err := json.Unmarshal(desktopRaw, &dc); err != nil {
+		t.Fatalf("parse claude_desktop_config.example.json: %v", err)
+	}
+	dSrv, ok := dc.MCPServers["nectere"]
+	if !ok {
+		t.Fatalf("claude_desktop_config.example.json missing mcpServers.nectere")
+	}
+	if !strings.HasSuffix(dSrv.Command, "/bin/nectere-mcp") ||
+		dSrv.Env["NECTERE_HOST"] != "claude" ||
+		dSrv.Env["NECTERE_AUTO_DAEMON"] != "1" ||
+		strings.TrimSpace(dSrv.Env["PLUGIN_ROOT"]) == "" {
+		t.Fatalf("unexpected claude_desktop_config.example.json nectere server: %+v", dSrv)
+	}
+
+	// 7. Validate claude/mcpb/manifest.json (v0.3 binary server).
+	mcpbRaw := mustReadFile(t, filepath.Join(claudeDir, "mcpb", "manifest.json"))
+	assertNoClaudeLeaks(t, "claude/mcpb/manifest.json", string(mcpbRaw))
+	var mcpb claudeMCPBManifest
+	if err := json.Unmarshal(mcpbRaw, &mcpb); err != nil {
+		t.Fatalf("parse claude/mcpb/manifest.json: %v", err)
+	}
+	if mcpb.ManifestVersion != "0.3" ||
+		mcpb.Name != "claude-nectere" ||
+		mcpb.Version != wantVer ||
+		mcpb.Author.Name == "" ||
+		mcpb.Server.Type != "binary" ||
+		mcpb.Server.EntryPoint != "bin/nectere-mcp" ||
+		mcpb.Server.MCPConfig.Command != "${__dirname}/bin/nectere-mcp" ||
+		mcpb.Server.MCPConfig.Env["NECTERE_HOST"] != "claude" ||
+		mcpb.Server.MCPConfig.Env["NECTERE_AUTO_DAEMON"] != "1" ||
+		mcpb.Server.MCPConfig.Env["PLUGIN_ROOT"] != "${__dirname}" {
+		t.Fatalf("unexpected claude/mcpb/manifest.json: %+v", mcpb)
+	}
+	if win, ok := mcpb.Server.MCPConfig.PlatformOverrides["win32"]; !ok || win.Command != "${__dirname}/bin/nectere-mcp.exe" {
+		t.Fatalf("unexpected mcpb win32 platform_overrides: %+v", mcpb.Server.MCPConfig.PlatformOverrides)
+	}
+
+	// 8. Validate root .claude-plugin/marketplace.json.
+	mpRaw := mustReadFile(t, filepath.Join(root, ".claude-plugin", "marketplace.json"))
+	assertNoClaudeLeaks(t, ".claude-plugin/marketplace.json", string(mpRaw))
+	var mp claudeMarketplaceManifest
+	if err := json.Unmarshal(mpRaw, &mp); err != nil {
+		t.Fatalf("parse .claude-plugin/marketplace.json: %v", err)
+	}
+	if mp.Name != "nectere" || mp.Version != wantVer || mp.Owner.Name == "" {
+		t.Fatalf("unexpected marketplace metadata: %+v", mp)
+	}
+	if len(mp.Plugins) != 1 || mp.Plugins[0].Name != "claude-nectere" || mp.Plugins[0].Source != "./claude" || mp.Plugins[0].Version != wantVer {
+		t.Fatalf("unexpected marketplace plugins: %+v", mp.Plugins)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(mp.Plugins[0].Source, "./")))); err != nil {
+		t.Fatalf("marketplace plugin source %q missing: %v", mp.Plugins[0].Source, err)
+	}
+}
+
+func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
+	root := testRepoRoot(t)
+	agentDirs, err := os.ReadDir(filepath.Join(root, "agents"))
+	if err != nil {
+		t.Fatalf("read agents/: %v", err)
+	}
+	var llmSlugs, execSlugs []string
+	for _, d := range agentDirs {
+		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		if rawJSON, err := os.ReadFile(filepath.Join(root, "agents", d.Name(), "agent.json")); err == nil {
+			var aj plugingen.RawAgentJSON
+			if err := json.Unmarshal(rawJSON, &aj); err != nil {
+				t.Fatalf("parse agents/%s/agent.json: %v", d.Name(), err)
+			}
+			if aj.CommandSpec != nil {
+				execSlugs = append(execSlugs, d.Name())
+				continue
+			}
+		}
+		llmSlugs = append(llmSlugs, d.Name())
+	}
+	slices.Sort(llmSlugs)
+	slices.Sort(execSlugs)
+	if len(llmSlugs) != 32 || len(execSlugs) != 10 || len(llmSlugs)+len(execSlugs) != 42 {
+		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 32+10=42)", len(llmSlugs), len(execSlugs))
+	}
+
+	claudeAgentsDir := filepath.Join(root, "claude", "agents")
+	entries, err := os.ReadDir(claudeAgentsDir)
+	if err != nil {
+		t.Fatalf("read claude/agents/: %v", err)
+	}
+	var actualMDs, actualDirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			actualDirs = append(actualDirs, e.Name())
+		} else {
+			actualMDs = append(actualMDs, e.Name())
+		}
+	}
+	slices.Sort(actualMDs)
+	slices.Sort(actualDirs)
+	if len(actualMDs) != len(llmSlugs) {
+		t.Fatalf("expected %d LLM .md agents, got %d (%v)", len(llmSlugs), len(actualMDs), actualMDs)
+	}
+	if !slices.Equal(actualDirs, execSlugs) {
+		t.Fatalf("exec agent dirs = %v, want %v", actualDirs, execSlugs)
+	}
+
+	// Verify all 10 Style #3 exec agents load cleanly via swarm.LoadAgentRegistry
+	// while flat .md files are skipped cleanly.
+	reg, err := swarm.LoadAgentRegistry(claudeAgentsDir)
+	if err != nil {
+		t.Fatalf("swarm.LoadAgentRegistry(claude/agents): %v", err)
+	}
+	if reg.Len() != len(execSlugs) {
+		t.Fatalf("swarm.LoadAgentRegistry(claude/agents).Len() = %d, want %d", reg.Len(), len(execSlugs))
+	}
+	for _, slug := range execSlugs {
+		if _, err := os.Stat(filepath.Join(claudeAgentsDir, slug+".md")); !os.IsNotExist(err) {
+			t.Fatalf("Style #3 exec agent %s must NOT have a .md file", slug)
+		}
+		wantJSON := plugingen.NormalizeTrailingNewline(mustReadFile(t, filepath.Join(root, "agents", slug, "agent.json")))
+		gotJSON := mustReadFile(t, filepath.Join(claudeAgentsDir, slug, "agent.json"))
+		if !bytes.Equal(gotJSON, wantJSON) {
+			t.Fatalf("claude/agents/%s/agent.json differs from agents/%s/agent.json", slug, slug)
+		}
+		desc, ok := reg.Get(slug)
+		if !ok || desc.Style != "executable" || desc.CommandSpec == nil {
+			t.Fatalf("LoadAgentRegistry missing valid executable descriptor for %s: ok=%v %+v", slug, ok, desc)
+		}
+	}
+
+	// Verify all 32 LLM .md agents have strict frontmatter keys:
+	// {name, description, model, effort} + {permissionMode, disallowedTools} for 24 RO roles.
+	allowedKeys := map[string]bool{
+		"name":            true,
+		"description":     true,
+		"model":           true,
+		"effort":          true,
+		"permissionMode":  true,
+		"disallowedTools": true,
+	}
+	var haikuCount, inheritCount, roCount, rwCount int
+	effortCounts := map[string]int{}
+	bySlug := make(map[string]claudeAgentFrontmatter, len(llmSlugs))
+	for _, slug := range llmSlugs {
+		path := filepath.Join(claudeAgentsDir, slug+".md")
+		raw := string(mustReadFile(t, path))
+		fmStr, body := plugingen.SplitYAMLFrontmatter(raw)
+		if strings.TrimSpace(fmStr) == "" || strings.TrimSpace(body) == "" {
+			t.Fatalf("%s missing frontmatter or body", path)
+		}
+		var fmMap map[string]any
+		if err := yaml.Unmarshal([]byte(fmStr), &fmMap); err != nil {
+			t.Fatalf("unmarshal map %s: %v", path, err)
+		}
+		for k := range fmMap {
+			if !allowedKeys[k] {
+				t.Fatalf("%s has unexpected frontmatter key %q", path, k)
+			}
+		}
+		var fm claudeAgentFrontmatter
+		if err := yaml.Unmarshal([]byte(fmStr), &fm); err != nil {
+			t.Fatalf("unmarshal struct %s: %v", path, err)
+		}
+		if fm.Name != slug || strings.TrimSpace(fm.Description) == "" {
+			t.Fatalf("%s invalid name/description: %+v", path, fm)
+		}
+		switch fm.Model {
+		case "haiku":
+			haikuCount++
+		case "inherit":
+			inheritCount++
+		default:
+			t.Fatalf("%s unexpected model %q (want haiku|inherit)", path, fm.Model)
+		}
+		switch fm.Effort {
+		case "low", "medium", "high":
+			effortCounts[fm.Effort]++
+		default:
+			t.Fatalf("%s unexpected effort %q (want low|medium|high)", path, fm.Effort)
+		}
+		if fm.PermissionMode != "" {
+			if fm.PermissionMode != "plan" || fm.DisallowedTools != claudeReadOnlyDisallowList || len(fmMap) != 6 {
+				t.Fatalf("%s invalid RO frontmatter: %+v (%v)", path, fm, fmMap)
+			}
+			roCount++
+		} else {
+			if fm.DisallowedTools != "" || len(fmMap) != 4 {
+				t.Fatalf("%s invalid RW frontmatter: %+v (%v)", path, fm, fmMap)
+			}
+			rwCount++
+		}
+		assertNoClaudeLeaks(t, path, fm.Description+"\n"+body)
+		bySlug[slug] = fm
+	}
+
+	if haikuCount != 2 || inheritCount != 30 {
+		t.Fatalf("model distribution haiku=%d inherit=%d, want 2/30", haikuCount, inheritCount)
+	}
+	if roCount != 24 || rwCount != 8 {
+		t.Fatalf("permission distribution ro=%d rw=%d, want 24/8", roCount, rwCount)
+	}
+	if effortCounts["low"] != 2 || effortCounts["medium"] != 22 || effortCounts["high"] != 8 {
+		t.Fatalf("effort distribution = %v, want low=2 medium=22 high=8", effortCounts)
+	}
+	if bySlug["micro-shard-scout"].Model != "haiku" || bySlug["context-compactor-reducer"].Model != "haiku" {
+		t.Fatalf("expected micro-shard-scout and context-compactor-reducer to use model: haiku")
+	}
+	if bySlug["nexum-verifier"].PermissionMode != "plan" || bySlug["nexum-verifier"].DisallowedTools != claudeReadOnlyDisallowList {
+		t.Fatalf("unexpected nexum-verifier frontmatter: %+v", bySlug["nexum-verifier"])
+	}
+	if bySlug["nexum-worker"].PermissionMode != "" || bySlug["nexum-worker"].DisallowedTools != "" {
+		t.Fatalf("unexpected nexum-worker frontmatter: %+v", bySlug["nexum-worker"])
+	}
+	if !strings.Contains(string(mustReadFile(t, filepath.Join(claudeAgentsDir, "nexum-worker.md"))), "## Peer Workspace Bus") {
+		t.Fatalf("nexum-worker.md missing Peer Workspace Bus section from agents_portable")
+	}
+}
+
+func TestConcurrentGenerateRace(t *testing.T) {
+	root := testRepoRoot(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			files, err := Generate(root, "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			mpBytes, err := GenerateMarketplace(root, "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			tmpRoot := t.TempDir()
+			tmpOut := filepath.Join(tmpRoot, "claude")
+			tmpMP := filepath.Join(tmpRoot, ".claude-plugin")
+			mpMap := map[string][]byte{"marketplace.json": mpBytes}
+			if err := plugingen.WriteDir(tmpOut, files, claudeManagedDirs); err != nil {
+				errs <- err
+				return
+			}
+			if err := plugingen.WriteDir(tmpMP, mpMap, nil); err != nil {
+				errs <- err
+				return
+			}
+			if err := plugingen.CheckDir(tmpOut, files, claudeManagedDirs); err != nil {
+				errs <- err
+				return
+			}
+			if err := plugingen.CheckDir(tmpMP, mpMap, nil); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent generate error: %v", err)
+		}
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return b
+}

@@ -19,8 +19,11 @@ const (
 	defaultRemoteWitnessEscalateTimeout = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
 	defaultActiveStallTimeout           = 35 * time.Second
 	defaultRemoteActiveTimeout          = 40 * time.Minute // > inbound_runner.go's 35m defaultInboundTaskTimeout so healthy offloaded builds never cancel early
-	defaultRemoteDialingGracePeriod     = 45 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
+	defaultRemoteDialingGracePeriod     = 47 * time.Second // tolerate transient E2EE Comlink circuit redials without falsely cancelling active remote workers
 	defaultWatchdogPeriodicTick         = 10 * time.Second
+	defaultReadyStarvationTimeout       = 90 * time.Second
+	defaultReadyStarvationCooldown      = 5 * time.Minute
+	defaultGhostWorkingTimeout          = 120 * time.Second
 )
 
 func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string) string {
@@ -28,14 +31,19 @@ func watchdogActiveTaskKey(swarmID, taskName string, gen uint64, assignee string
 }
 
 type watchedMember struct {
-	swarmID             string
-	swarmGoal           string
-	memberName          string
-	convID              string
-	permissionPolicy    string
-	workspaceURIs       []string
-	stepAnnealCandidate bool
-	annealStepThreshold uint32
+	swarmID                 string
+	swarmGoal               string
+	memberName              string
+	convID                  string
+	permissionPolicy        string
+	activeTaskName          string
+	swarmPolicyMode         string
+	workspaceURIs           []string
+	annealStepThreshold     uint32
+	taperMinSteps           int
+	taperCheckIntervalSteps int
+	stepAnnealCandidate     bool
+	taperEligible           bool
 }
 type pendingWakeMember struct {
 	swarmID        string
@@ -81,6 +89,21 @@ type stalledActiveTask struct {
 	coordModel         string
 	emptyChildSwarmIDs []string
 }
+type starvedReadyTask struct {
+	swarmID     string
+	taskName    string
+	purpose     string
+	reason      string
+	boardSeq    uint64
+	coordConvID string
+	coordModel  string
+}
+type ghostWorkingMember struct {
+	swarmID    string
+	memberName string
+	convID     string
+	idleFor    time.Duration
+}
 type swarmWatchdog struct{ *swarmruntime.Watchdog }
 
 func newSwarmWatchdog(mgr *Manager, ls lsclient.API, poll time.Duration) *swarmWatchdog {
@@ -113,6 +136,13 @@ func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchReque
 	out := swarmruntime.WatchSnapshot{Now: m.nowForLineage(), HasActive: m.hasAnyActiveSwarmForWatchdog(), HasActiveChildren: m.hasActiveChildSwarmsForWatchdog(), RemoteTargets: make(map[string]swarmruntime.RemoteObservation)}
 	members, pending, reviews, active, keys := m.collectWatchdogSnapshot(req.WitnessStall, req.ActiveStall)
 	out.ActiveLeaseKeys = keys
+	starvedReady, ghostWorkers := m.collectLivenessRecoverySnapshot(req.GhostWorking)
+	for _, v := range starvedReady {
+		out.StarvedReady = append(out.StarvedReady, v.runtimeValue())
+	}
+	for _, v := range ghostWorkers {
+		out.GhostWorkers = append(out.GhostWorkers, v.runtimeValue())
+	}
 	for _, v := range members {
 		out.Members = append(out.Members, v.runtimeValue())
 	}
@@ -135,6 +165,12 @@ func (b watchdogBridge) Observe(ctx context.Context, req swarmruntime.WatchReque
 	}
 	for _, v := range active {
 		out.StalledActive = append(out.StalledActive, v.runtimeValue())
+		if m.dynamicModel != nil && m.dynamicModel.isTaperInFlight(v.swarmID, v.taskName, v.generation, v.assignee) {
+			if out.TaperInFlightKeys == nil {
+				out.TaperInFlightKeys = make(map[string]bool)
+			}
+			out.TaperInFlightKeys[watchdogActiveTaskKey(v.swarmID, v.taskName, v.generation, v.assignee)] = true
+		}
 		capture(v.swarmID, v.assignee, v.taskName, v.assigneeConvID)
 		if !v.assigneeKilled && isComlinkConvID(v.assigneeConvID) {
 			hasRemote = true
@@ -188,6 +224,26 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		m.storeRegistry.Rebalance()
 		m.triggerDeferredDispatches(ctx)
 		m.reapWorkspaceBus(c.Now)
+	case swarmruntime.TriggerWatchdogTaper:
+		if m != nil && m.dynamicModel != nil {
+			m.dynamicModel.maybeTriggerWatchdogTaper(m.watchdog, watchedMemberFromRuntime(c.Watched), c.Trajectory)
+		}
+	case swarmruntime.JevPermissionEval:
+		if m != nil {
+			m.jevOnPermissionEval(watchedMemberFromRuntime(c.Watched), c.WaitingStep, c.PermissionDecision, c.StepKey, c.EscalatedStrict, c.HandledOK)
+		}
+	case swarmruntime.JevAskQuestion:
+		if m != nil {
+			m.jevOnAskQuestion(watchedMemberFromRuntime(c.Watched), c.WaitingStep, c.Answers, c.AnswerSource)
+		}
+	case swarmruntime.EscalateStarvedReady:
+		if m != nil {
+			m.escalateStarvedReadyTask(starvedReadyFromRuntime(c.StarvedReady), c.Elapsed)
+		}
+	case swarmruntime.RecoverGhostWorking:
+		if m != nil {
+			return swarmruntime.WatchResult{Recovered: m.recoverGhostWorkingMember(ghostWorkingFromRuntime(c.GhostWorker), c.LSStatus, c.GhostTimeout)}
+		}
 	}
 	return swarmruntime.WatchResult{}
 }
@@ -337,7 +393,39 @@ func (w watchdogBridge) prunedChildRemoteTasks(prunedIDs []string) []RemoteTaskC
 }
 
 func (v watchedMember) runtimeValue() swarmruntime.WatchedMember {
-	return swarmruntime.WatchedMember{SwarmID: v.swarmID, SwarmGoal: v.swarmGoal, MemberName: v.memberName, ConvID: v.convID, PermissionPolicy: v.permissionPolicy, WorkspaceURIs: append([]string(nil), v.workspaceURIs...), StepAnnealCandidate: v.stepAnnealCandidate, AnnealStepThreshold: v.annealStepThreshold}
+	return swarmruntime.WatchedMember{
+		SwarmID:                 v.swarmID,
+		SwarmGoal:               v.swarmGoal,
+		MemberName:              v.memberName,
+		ConvID:                  v.convID,
+		PermissionPolicy:        v.permissionPolicy,
+		ActiveTaskName:          v.activeTaskName,
+		SwarmPolicyMode:         v.swarmPolicyMode,
+		WorkspaceURIs:           append([]string(nil), v.workspaceURIs...),
+		AnnealStepThreshold:     v.annealStepThreshold,
+		TaperMinSteps:           v.taperMinSteps,
+		TaperCheckIntervalSteps: v.taperCheckIntervalSteps,
+		StepAnnealCandidate:     v.stepAnnealCandidate,
+		TaperEligible:           v.taperEligible,
+	}
+}
+
+func watchedMemberFromRuntime(v swarmruntime.WatchedMember) watchedMember {
+	return watchedMember{
+		swarmID:                 v.SwarmID,
+		swarmGoal:               v.SwarmGoal,
+		memberName:              v.MemberName,
+		convID:                  v.ConvID,
+		permissionPolicy:        v.PermissionPolicy,
+		activeTaskName:          v.ActiveTaskName,
+		swarmPolicyMode:         v.SwarmPolicyMode,
+		workspaceURIs:           append([]string(nil), v.WorkspaceURIs...),
+		annealStepThreshold:     v.AnnealStepThreshold,
+		taperMinSteps:           v.TaperMinSteps,
+		taperCheckIntervalSteps: v.TaperCheckIntervalSteps,
+		stepAnnealCandidate:     v.StepAnnealCandidate,
+		taperEligible:           v.TaperEligible,
+	}
 }
 
 func (v pendingWakeMember) runtimeValue() swarmruntime.PendingWakeMember {
@@ -366,6 +454,20 @@ func (v stalledActiveTask) runtimeValue() swarmruntime.StalledActiveTask {
 }
 func activeTaskFromRuntime(v swarmruntime.StalledActiveTask) stalledActiveTask {
 	return stalledActiveTask{swarmID: v.SwarmID, taskName: v.TaskName, generation: v.Generation, assignee: v.Assignee, assigneeConvID: v.AssigneeConvID, assigneeModel: v.AssigneeModel, assigneeLabel: v.AssigneeLabel, assigneeKilled: v.AssigneeKilled, purpose: v.Purpose, criteria: v.Criteria, boardSeq: v.BoardSeq, coordConvID: v.CoordConvID, coordModel: v.CoordModel, emptyChildSwarmIDs: append([]string(nil), v.EmptyChildSwarmIDs...)}
+}
+
+func (v starvedReadyTask) runtimeValue() swarmruntime.StarvedReadyTask {
+	return swarmruntime.StarvedReadyTask{SwarmID: v.swarmID, TaskName: v.taskName, Purpose: v.purpose, Reason: v.reason, BoardSeq: v.boardSeq, CoordConvID: v.coordConvID, CoordModel: v.coordModel}
+}
+func starvedReadyFromRuntime(v swarmruntime.StarvedReadyTask) starvedReadyTask {
+	return starvedReadyTask{swarmID: v.SwarmID, taskName: v.TaskName, purpose: v.Purpose, reason: v.Reason, boardSeq: v.BoardSeq, coordConvID: v.CoordConvID, coordModel: v.CoordModel}
+}
+
+func (v ghostWorkingMember) runtimeValue() swarmruntime.GhostWorkingMember {
+	return swarmruntime.GhostWorkingMember{SwarmID: v.swarmID, MemberName: v.memberName, ConvID: v.convID, IdleFor: v.idleFor}
+}
+func ghostWorkingFromRuntime(v swarmruntime.GhostWorkingMember) ghostWorkingMember {
+	return ghostWorkingMember{swarmID: v.SwarmID, memberName: v.MemberName, convID: v.ConvID, idleFor: v.IdleFor}
 }
 
 func runtimeWitnesses(v []stalledWitnessInfo) []swarmruntime.StalledWitnessInfo {

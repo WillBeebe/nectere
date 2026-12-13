@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 )
@@ -94,6 +95,24 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 				lastActivity: swarmLastAct,
 			}
 		}
+		var (
+			activeTaskByMember map[string]string
+			taperPol           DynamicModelPolicy
+		)
+		if m.dynamicModel != nil && m.JevRunner() != nil {
+			taperPol = m.dynamicModel.effectivePolicyLocked(ls)
+			if isTaperEnabledMode(taperPol.Mode) {
+				for _, tn := range ls.aggregate.TaskOrder() {
+					t := ls.aggregate.Task(tn)
+					if t != nil && t.Status == TaskStatusActive && t.Assignee != "" && t.Assignee != RoleCoordinator {
+						if activeTaskByMember == nil {
+							activeTaskByMember = make(map[string]string, 4)
+						}
+						activeTaskByMember[t.Assignee] = t.Name
+					}
+				}
+			}
+		}
 		for _, mem := range ls.aggregate.Members() {
 			if mem == nil || mem.State == MemberStateKilled || mem.ConversationID == "" {
 				continue
@@ -131,15 +150,33 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 			if !stepCand {
 				annealThresh = 0
 			}
+			var wmActiveTask, wmPolMode string
+			var wmMinSteps, wmIntervalSteps int
+			var wmTaperEligible bool
+			if activeTaskByMember != nil && !mem.WaitingExplicit && !isMemberProtectedFromTaper(mem) &&
+				!isComlinkConvID(mem.ConversationID) && !activeconv.IsExecConvID(mem.ConversationID) {
+				if at := activeTaskByMember[mem.Name]; at != "" {
+					wmTaperEligible = true
+					wmActiveTask = at
+					wmPolMode = taperPol.Mode
+					wmMinSteps = taperPol.MinStepsBeforeTaper
+					wmIntervalSteps = taperPol.CheckIntervalSteps
+				}
+			}
 			watched = append(watched, watchedMember{
-				swarmID:             ls.aggregate.SwarmID(),
-				swarmGoal:           ls.aggregate.GoalPurpose(),
-				memberName:          mem.Name,
-				convID:              mem.ConversationID,
-				permissionPolicy:    normalizePolicy(nonEmpty(mem.PermissionPolicy, ls.aggregate.PermissionPolicy())),
-				workspaceURIs:       slices.Clone(ls.aggregate.WorkspaceURIs()),
-				stepAnnealCandidate: stepCand,
-				annealStepThreshold: annealThresh,
+				swarmID:                 ls.aggregate.SwarmID(),
+				swarmGoal:               ls.aggregate.GoalPurpose(),
+				memberName:              mem.Name,
+				convID:                  mem.ConversationID,
+				permissionPolicy:        normalizePolicy(nonEmpty(mem.PermissionPolicy, ls.aggregate.PermissionPolicy())),
+				activeTaskName:          wmActiveTask,
+				swarmPolicyMode:         wmPolMode,
+				workspaceURIs:           slices.Clone(ls.aggregate.WorkspaceURIs()),
+				annealStepThreshold:     annealThresh,
+				taperMinSteps:           wmMinSteps,
+				taperCheckIntervalSteps: wmIntervalSteps,
+				stepAnnealCandidate:     stepCand,
+				taperEligible:           wmTaperEligible,
 			})
 		}
 

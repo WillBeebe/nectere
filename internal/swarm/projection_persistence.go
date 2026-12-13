@@ -177,6 +177,7 @@ func (m *Manager) appendBoardLocked(ls *liveSwarm, e BoardEntry) (BoardEntry, er
 	}
 	if m != nil && ls.aggregate.Hydrated() {
 		m.notifyChange(ls.aggregate.SwarmID(), ls.aggregate.BoardSeq())
+		m.jevEnqueueBoardLifecycleLocked(ls, e)
 	}
 	return e, nil
 }

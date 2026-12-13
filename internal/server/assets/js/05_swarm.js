@@ -248,6 +248,8 @@
   }
 
   const toggleSet = (set, key) => (set.has(key) ? set.delete(key) : set.add(key));
+  const insertBeforeFirstChild = (parent, node, ...refs) =>
+    parent.insertBefore(node, refs.find((r) => r && r.parentNode === parent) || null);
   const handoff = (prompt, targetConvId, title) => N.api.handoffToChat({ prompt, targetConvId, title });
   const optTag = (v, lbl, sel = false, tip = '') =>
     `<option value="${esc(v)}"${sel ? ' selected' : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(lbl)}</option>`;
@@ -1659,7 +1661,7 @@
     if (!anchor) return;
     if (swarmActive && heroActions) {
       if (anchor.parentNode !== heroActions) {
-        heroActions.insertBefore(anchor, qs('btn-swarm-peers') || qs('btn-swarm-peek-coord') || heroActions.firstChild || null);
+        insertBeforeFirstChild(heroActions, anchor, qs('swarm-peers-anchor'), qs('btn-swarm-peers'), qs('btn-swarm-peek-coord'), heroActions.firstChild);
       }
       topbar?.classList.add('hidden');
     } else if (topbar) {
@@ -4064,21 +4066,32 @@
     return { swarms, solos, remotes, total: swarms.length + solos.length + remotes.length };
   }
 
+  let wsPeersTab = 'peers';
+
   function ensureWorkspacePeersButton() {
     let btn = qs('btn-swarm-peers');
     if (btn) return btn;
     const actions = qs('swarm-hero-actions') || document.querySelector('#swarm-hero-header .header-actions');
     if (!actions) return null;
+    let anchor = qs('swarm-peers-anchor');
+    if (!anchor) {
+      anchor = Object.assign(document.createElement('div'), {
+        id: 'swarm-peers-anchor',
+        className: 'popover-anchor peers-popover-anchor',
+      });
+      insertBeforeFirstChild(actions, anchor, qs('btn-swarm-peek-coord'), actions.firstChild);
+    }
     btn = Object.assign(document.createElement('button'), {
       id: 'btn-swarm-peers', type: 'button', className: 'btn-ghost btn-sm peers-chip tnum hidden',
     });
     btn.setAttribute('aria-expanded', 'false');
     btn.setAttribute('aria-controls', 'swarm-peers-drawer');
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
       ensureUiState();
-      N.ui.closeAllPopovers();
       const v = view();
       const nextOpen = !v.wsPeersOpen;
+      N.ui.closeAllPopovers(nextOpen ? 'swarm-peers-drawer' : null);
       if (hasStore()) {
         dispatch(N.actions.workspacePeersOpenSet(nextOpen));
         if (nextOpen && v.swarmDetailsOpen) {
@@ -4098,9 +4111,12 @@
         renderWorkspacePeersChip();
         renderWorkspacePeersDrawer(true);
       }
-      if (nextOpen) refreshWorkspacePeers(true);
+      if (nextOpen) {
+        refreshWorkspacePeers(true);
+        requestAnimationFrame(() => N.ui?.clampPopover?.(qs('swarm-peers-drawer')));
+      }
     });
-    actions.insertBefore(btn, qs('btn-swarm-peek-coord') || actions.firstChild || null);
+    anchor.appendChild(btn);
     return btn;
   }
 
@@ -4109,35 +4125,76 @@
     ['lease_yielded', 'Lease yielded'], ['handoff', 'Handoff'],
   ];
 
+  function syncPeersTabUI() {
+    const drawer = qs('swarm-peers-drawer');
+    if (!drawer) return;
+    drawer.querySelectorAll?.('[data-peers-tab]').forEach((b) => {
+      const active = b.dataset?.peersTab === wsPeersTab;
+      b.classList?.toggle('active', active);
+      b.setAttribute?.('aria-selected', String(active));
+    });
+    const body = qs('peers-drawer-body');
+    const form = qs('peers-composer-form');
+    if (body) body.classList?.toggle('hidden', wsPeersTab === 'send');
+    if (form) form.classList?.toggle('hidden', wsPeersTab !== 'send');
+  }
+
   function ensureWorkspacePeersDrawer() {
     let drawer = qs('swarm-peers-drawer');
     if (drawer) return drawer;
-    const anchor = qs('swarm-details-drawer') || qs('swarm-hero-header');
-    if (!anchor?.parentNode) return null;
-    drawer = Object.assign(document.createElement('div'), { id: 'swarm-peers-drawer', className: 'details-drawer peers-drawer hidden' });
+    const anchor = qs('swarm-peers-anchor') || qs('swarm-details-drawer') || qs('swarm-hero-header');
+    if (!anchor) return null;
+    const isPopoverMount = anchor.id === 'swarm-peers-anchor';
+    drawer = Object.assign(document.createElement('div'), {
+      id: 'swarm-peers-drawer',
+      className: isPopoverMount ? 'popover peers-drawer peers-popover hidden' : 'details-drawer peers-drawer hidden',
+    });
     drawer.setAttribute('role', 'region');
     drawer.setAttribute('aria-label', 'Workspace peers');
     drawer.innerHTML = [
-      '<div class="inspector-head peers-drawer-head"><div class="peers-drawer-title-wrap"><span class="inspector-title">Workspace peers</span>',
-      '<span id="peers-drawer-meta" class="muted-text mono peers-drawer-meta"></span></div><div class="peers-drawer-head-actions">',
-      btnHtml('btn-ghost btn-sm', 'id="btn-refresh-swarm-peers" aria-label="Refresh workspace peers"', 'Refresh'),
-      btnHtml('btn-ghost btn-icon', 'id="btn-close-swarm-peers" aria-label="Close workspace peers"', '✕'), '</div></div>',
-      '<div id="peers-drawer-body" class="peers-drawer-body"></div><form id="peers-composer-form" class="peers-composer" novalidate>',
+      '<div class="peers-hub-top">',
+      '<div class="peers-drawer-head"><div class="peers-drawer-title-wrap">',
+      '<span id="peers-drawer-dot" class="status-dot ok" aria-hidden="true"></span>',
+      '<span id="peers-drawer-repo" class="peers-hub-repo">Workspace peers</span>',
+      '<span id="peers-drawer-meta" class="muted-text mono peers-drawer-meta"></span></div>',
+      '<div class="peers-drawer-head-actions">',
+      '<span id="peers-drawer-status" class="pill pill-ok peers-hub-status">Disjoint</span>',
+      btnHtml('btn-ghost btn-icon peers-head-icon', 'id="btn-refresh-swarm-peers" aria-label="Refresh workspace peers" title="Refresh"', '↻'),
+      btnHtml('btn-ghost btn-icon peers-head-icon', 'id="btn-close-swarm-peers" aria-label="Close workspace peers" title="Close"', '✕'),
+      '</div></div>',
+      '<div class="peers-tabs" role="tablist" aria-label="Workspace peers views">',
+      '<button type="button" class="peers-tab-btn active" role="tab" aria-selected="true" data-peers-tab="peers" id="peers-tab-peers">Peers</button>',
+      '<button type="button" class="peers-tab-btn" role="tab" aria-selected="false" data-peers-tab="bus" id="peers-tab-bus">Bus</button>',
+      '<button type="button" class="peers-tab-btn" role="tab" aria-selected="false" data-peers-tab="send" id="peers-tab-send">Message</button>',
+      '</div></div>',
+      '<div id="peers-overlap-banner" class="peers-ov-banner hidden" role="status"></div>',
+      '<div id="peers-drawer-body" class="peers-drawer-body"></div>',
+      '<form id="peers-composer-form" class="peers-composer hidden" novalidate>',
       '<div class="peers-composer-row"><select id="peers-msg-to" class="peers-select" aria-label="Target workspace peer">',
       `${optTag('all', 'All peers')}</select><select id="peers-msg-intent" class="peers-select peers-select-intent" aria-label="Message intent">`,
-      `${PEER_INTENTS.map(([v, l]) => optTag(v, l)).join('')}</select>`,
-      '<input id="peers-msg-paths" type="text" class="peers-input peers-input-paths" ',
-      'aria-label="Related file paths (optional, comma-separated)" placeholder="Paths (optional)"></div><div class="peers-composer-row">',
-      '<input id="peers-msg-text" type="text" class="peers-input peers-input-text" aria-label="Message to workspace peers" ',
+      `${PEER_INTENTS.map(([v, l]) => optTag(v, l)).join('')}</select></div>`,
+      '<div class="peers-composer-row"><input id="peers-msg-paths" type="text" class="peers-input peers-input-paths mono" ',
+      'aria-label="Related file paths (optional, comma-separated)" placeholder="Paths (optional)"></div>',
+      '<div class="peers-composer-row"><input id="peers-msg-text" type="text" class="peers-input peers-input-text" aria-label="Message to workspace peers" ',
       'placeholder="Coordinate edits or hand off context…"><button id="btn-peers-msg-send" type="submit" class="btn-primary btn-sm">Send</button>',
       '</div></form>',
     ].join('');
-    anchor.parentNode.insertBefore(drawer, anchor.nextSibling);
+    if (isPopoverMount) anchor.appendChild(drawer);
+    else if (anchor.parentNode) insertBeforeFirstChild(anchor.parentNode, drawer, anchor.nextSibling);
+    drawer.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      const tabBtn = e?.target?.closest?.('[data-peers-tab]');
+      if (tabBtn?.dataset?.peersTab) {
+        wsPeersTab = tabBtn.dataset.peersTab;
+        renderWorkspacePeersDrawer(true);
+        if (wsPeersTab === 'send') qs('peers-msg-text')?.focus?.();
+      }
+    });
     qs('btn-close-swarm-peers')?.addEventListener('click', closeWorkspacePeersDrawer);
     qs('btn-refresh-swarm-peers')?.addEventListener('click', () => refreshWorkspacePeers(true));
     delegateClick(qs('peers-drawer-body'), [
-      ['[data-peer-switch-swarm]', (el) => selectSwarm(el.dataset.peerSwitchSwarm)],
-      ['[data-peer-open-conv]', (el) => N.api.openConversation(el.dataset.peerOpenConv)],
+      ['[data-peer-switch-swarm]', (el) => { closeWorkspacePeersDrawer(); selectSwarm(el.dataset.peerSwitchSwarm); }],
+      ['[data-peer-open-conv]', (el) => { closeWorkspacePeersDrawer(); N.api.openConversation(el.dataset.peerOpenConv); }],
     ]);
     qs('peers-composer-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -4162,6 +4219,7 @@
         await N.api.sendWorkspaceMessage(payload);
         if (textEl) textEl.value = '';
         if (pathsEl) pathsEl.value = '';
+        wsPeersTab = 'bus';
         N.ui.showToast('Sent workspace peer message.', { variant: 'ok', durationMs: 2400 });
         await refreshWorkspacePeers(true);
       } catch (err) {
@@ -4230,13 +4288,14 @@
     const { total } = partitionWorkspacePeers(sw, report);
     const hasLoaded = Boolean(v.wsPeersAt);
     btn.classList.toggle('hidden', !(total > 0 || v.wsPeersOpen || !hasLoaded));
-    btn.textContent = hasLoaded ? `Peers (${total})` : 'Peers';
+    const hasOverlap = Boolean(report?.dirty_unmerged
+      || (report?.ws_key && v.wsEventsWsKey === report.ws_key && (v.wsEvents || []).some((ev) => ev?.kind === 'overlap_notice')));
+    btn.textContent = hasLoaded ? `Peers (${total}) ▾` : 'Peers ▾';
     btn.title = !hasLoaded ? 'Workspace peers — click to inspect and message'
       : `${total} active workspace peer${total === 1 ? '' : 's'} — click to inspect and message`;
     btn.setAttribute('aria-expanded', String(Boolean(v.wsPeersOpen)));
     btn.classList.toggle('active', Boolean(v.wsPeersOpen));
-    btn.classList.toggle('has-overlap', Boolean(report?.dirty_unmerged
-      || (report?.ws_key && v.wsEventsWsKey === report.ws_key && (v.wsEvents || []).some((ev) => ev?.kind === 'overlap_notice'))));
+    btn.classList.toggle('has-overlap', hasOverlap);
     const peersSummaryEl = qs('sw-summary-peers');
     if (peersSummaryEl) {
       peersSummaryEl.textContent = `${total} peer${total === 1 ? '' : 's'}`;
@@ -4257,12 +4316,44 @@
     const events = (report && v.wsEventsWsKey === report.ws_key) ? (v.wsEvents || []) : [];
     const overlaps = events.filter((ev) => ev?.kind === 'overlap_notice').slice(-5).reverse();
     const feed = events.slice(-30).reverse();
-    if (qs('peers-drawer-meta')) {
-      const fp = report?.repo_fingerprint ? `fp:${String(report.repo_fingerprint).replace(/^nectere-repo-fp\/v1:/, '').slice(0, 8)}` : '';
-      qs('peers-drawer-meta').textContent = [
-        report?.ws_key ? shortWorkspaceName(report.ws_key) : '', report?.branch || '', fp,
-      ].filter(Boolean).join(' · ');
+    const hasOverlap = Boolean(overlaps.length > 0 || report?.dirty_unmerged);
+    if (qs('peers-drawer-repo')) {
+      qs('peers-drawer-repo').textContent = report?.ws_key ? shortWorkspaceName(report.ws_key) : 'Workspace peers';
     }
+    if (qs('peers-drawer-meta')) {
+      qs('peers-drawer-meta').textContent = report?.branch || '';
+    }
+    const dotEl = qs('peers-drawer-dot');
+    if (dotEl) dotEl.className = `status-dot ${hasOverlap ? 'warn' : 'ok'}`;
+    const stEl = qs('peers-drawer-status');
+    if (stEl) {
+      stEl.className = `pill ${hasOverlap ? 'pill-warn' : 'pill-ok'} peers-hub-status tnum`;
+      stEl.textContent = overlaps.length > 0
+        ? `${overlaps.length} overlap${overlaps.length === 1 ? '' : 's'}`
+        : (report?.dirty_unmerged ? 'Dirty' : 'Disjoint');
+    }
+    if (qs('peers-tab-peers')) qs('peers-tab-peers').textContent = `Peers (${peers.total})`;
+    if (qs('peers-tab-bus')) qs('peers-tab-bus').textContent = `Bus (${feed.length})`;
+    syncPeersTabUI();
+
+    const ovBanner = qs('peers-overlap-banner');
+    if (ovBanner) {
+      if (overlaps.length > 0) {
+        const latest = overlaps[0];
+        const firstPath = Array.isArray(latest.paths) && latest.paths.length ? latest.paths[0] : '';
+        ovBanner.classList.remove('hidden');
+        ovBanner.innerHTML = `<span class="peers-ov-text"><strong>Overlap:</strong> ${
+          firstPath ? `<span class="mono">${esc(firstPath)}</span>` : esc(redactPaths(latest.body || 'Shared path touched by multiple peers'))
+        }</span><span class="pill pill-warn tnum">${overlaps.length} warn</span>`;
+      } else if (report?.dirty_unmerged) {
+        ovBanner.classList.remove('hidden');
+        ovBanner.innerHTML = '<span class="peers-ov-text"><strong>Notice:</strong> Unmerged dirty paths detected across peers.</span><span class="pill pill-warn">Dirty</span>';
+      } else {
+        ovBanner.classList.add('hidden');
+        ovBanner.innerHTML = '';
+      }
+    }
+
     const toEl = qs('peers-msg-to');
     const opts = [
       { value: 'all', label: 'All peers' },
@@ -4284,70 +4375,64 @@
     const body = qs('peers-drawer-body');
     if (!body) return;
     const bSig = JSON.stringify({
+      tab: wsPeersTab,
       ws: report?.ws_key || '', ver: report?.version || 0, seq: report?.bus_seq || 0,
       evHead: v.wsEventsHeadSeq || 0, evLen: events.length, unmerged: Boolean(report?.dirty_unmerged),
-      swarms: peers.swarms.map((p) => [p.swarm_id, p.title, p.branch, p.active_tasks,
-        (p.leases || []).map((l) => `${l.mode}:${l.review_pin ? 1 : 0}:${l.path}`)]),
-      solos: peers.solos.map((s) => [s.session_id, s.label, s.branch, Object.keys(s.soft_claims || {}).sort()]),
-      remotes: peers.remotes.map((r) => [r.full_session_id || r.session_id, r.host_label, r.branch,
-        r.lease_seq, r.write_paths || [], r.soft_paths || []]),
+      swarms: peers.swarms.map((p) => [p.swarm_id, p.title, p.branch, p.active_tasks, p.active_members]),
+      solos: peers.solos.map((s) => [s.session_id, s.label, s.branch]),
+      remotes: peers.remotes.map((r) => [r.full_session_id || r.session_id, r.host_label, r.branch]),
     });
     if (!force && sameDomKey(body, 'peerBody', bSig)) return;
-    const peerCard = (badgeCls, badgeLbl, title, actBtn, meta, goal, chips) =>
-      `<div class="peer-card"><div class="peer-card-head"><div class="peer-card-title-row">${pill(badgeCls, badgeLbl)}`
-      + `<span class="peer-card-title">${esc(title)}</span></div>${actBtn}</div>`
-      + `<div class="peer-card-meta tnum">${esc(meta.filter(Boolean).join(' · '))}</div>`
-      + `${goal ? `<div class="peer-card-goal">${esc(redactPaths(goal))}</div>` : ''}`
-      + `<div class="path-chips">${renderPeerPathChips(chips)}</div></div>`;
-    const cards = [
-      ...peers.swarms.map((p) => peerCard('pill-info', 'Swarm', p.title || p.swarm_id,
-        btnHtml('btn-ghost btn-sm', `data-peer-switch-swarm="${esc(p.swarm_id)}"`, 'View ↗'),
-        [p.branch ? `branch ${p.branch}` : '', p.isolated_worktree ? 'worktree' : 'shared checkout',
-          `${p.active_tasks || 0} task${p.active_tasks === 1 ? '' : 's'}`,
-          `${p.active_members || 0} member${p.active_members === 1 ? '' : 's'}`],
-        p.goal, (p.leases || []).map((l) => ({
-          path: l.path, cls: l.mode === 'read' ? '' : (l.review_pin ? 'pill-warn' : 'pill-info'),
-          title: `${l.mode || 'write'} lease · ${l.task_name || ''}${l.assignee ? ` (@${l.assignee})` : ''}`.trim(),
-        })))),
-      ...peers.solos.map((s) => peerCard('pill-warn', 'Solo', s.label || s.session_id,
-        s.conv_id ? btnHtml('btn-ghost btn-sm', `data-peer-open-conv="${esc(s.conv_id)}"`, 'Chat ↗') : '',
-        [s.session_id, s.branch ? `branch ${s.branch}` : '', s.joined_explicit ? 'joined' : 'auto-tracked'], s.goal,
-        Object.keys(s.soft_claims || {}).sort().map((k) => ({
-          path: s.soft_claims[k]?.path || k, cls: 'pill-warn',
-          title: s.soft_claims[k]?.source === 'post_tool_use' ? 'recent edit (soft touch)' : 'soft claim',
-        })))),
-      ...peers.remotes.map((r) => peerCard('pill-sealed', 'Remote', r.title || r.session_id, '',
-        [r.host_label || r.peer_prefix || 'remote', r.kind || 'peer',
-          r.branch ? `branch ${r.branch}` : '', r.head_sha ? r.head_sha.slice(0, 8) : ''],
-        r.goal, [
-          ...(r.write_paths || []).map((p) => ({ path: p, cls: 'pill-info', title: 'remote write lease' })),
-          ...(r.soft_paths || []).map((p) => ({ path: p, cls: 'pill-warn', title: 'remote soft claim' })),
-          ...(r.read_paths || []).map((p) => ({ path: p, cls: '', title: 'remote read lease' })),
-        ])),
-    ];
-    const peerEvItem = (cls, head, txt, paths, pCls) => `<div class="${cls}"><div class="peers-event-head tnum">${head}</div>`
-      + `${txt ? `<div class="peers-event-body">${esc(redactPaths(txt))}</div>` : ''}`
-      + `${(paths || []).length
-        ? `<div class="path-chips">${renderPeerPathChips(paths.map((p) => ({ path: p, cls: pCls })), 6)}</div>` : ''}</div>`;
-    const ovHtml = overlaps.length ? `<div class="peers-section"><div class="peers-section-label">Overlap notices (${overlaps.length})</div>`
-      + '<div class="peers-overlap-list">' + overlaps.map((ev) => peerEvItem('peers-overlap-item',
-        `${pill('pill-warn', 'Overlap')}<span class="mono">${esc(ev.from_label || ev.from_session || 'peer')}</span>`
-        + `${ev.timestamp ? `<span class="muted-text">${esc(formatShortTime(ev.timestamp))}</span>` : ''}`, ev.body || '', ev.paths, 'pill-warn'
-      )).join('') + '</div></div>' : '';
-    const busBadgeCls = { overlap_notice: 'pill-warn', lease_request: 'pill-info', lease_yielded: 'pill-ok' };
-    const feedBody = feed.length ? `<div class="peers-feed">${feed.map((ev) => {
-      const k = ev.kind || 'message';
-      const sender = (ev.from_label || ev.from_session || 'peer')
-        + (ev.from_host && ev.from_host !== 'local' ? `@${ev.from_host}` : '') + (ev.to_session ? ` → ${ev.to_session}` : '');
-      const head = `<span class="mono muted-text">#${esc(ev.seq || 0)}</span>`
-        + `${pill(busBadgeCls[k] || '', ev.intent ? sentenceCase(ev.intent) : sentenceCase(k))}`
-        + `<span class="peers-event-sender mono">${esc(sender)}</span>`
-        + `${ev.timestamp ? `<span class="muted-text peers-event-time">${esc(formatShortTime(ev.timestamp))}</span>` : ''}`;
-      return peerEvItem('peers-event', head, ev.title && ev.body ? `${ev.title}: ${ev.body}` : (ev.body || ev.title || ''), ev.paths, '');
-    }).join('')}</div>` : emptyHint('No workspace bus events yet.');
-    const cardsHtml = cards.length ? `<div class="peers-list">${cards.join('')}</div>` : emptyHint('No other active peers on this workspace.');
-    body.innerHTML = `${cardsHtml}${ovHtml}`
-      + `<div class="peers-section"><div class="peers-section-label tnum">Workspace bus${feed.length ? ` (${feed.length})` : ''}</div>${feedBody}</div>`;
+
+    if (wsPeersTab === 'bus') {
+      const busBadgeCls = { overlap_notice: 'pill-warn', lease_request: 'pill-info', lease_yielded: 'pill-ok', handoff: 'pill-ok' };
+      const feedBody = feed.length ? `<div class="peers-feed">${feed.map((ev) => {
+        const k = ev.kind || 'message';
+        const intentKey = ev.intent || k;
+        const sender = (ev.from_label || ev.from_session || 'peer')
+          + (ev.from_host && ev.from_host !== 'local' ? `@${ev.from_host}` : '') + (ev.to_session ? ` → ${ev.to_session}` : '');
+        const txt = ev.title && ev.body ? `${ev.title}: ${ev.body}` : (ev.body || ev.title || '');
+        const timeStr = ev.timestamp ? formatShortTime(ev.timestamp) : '';
+        return `<div class="peers-event">`
+          + `<div class="peers-event-head tnum">`
+          + `<span class="peers-event-left">${pill(busBadgeCls[intentKey] || busBadgeCls[k] || '', ev.intent ? sentenceCase(ev.intent) : sentenceCase(k))}`
+          + `<span class="peers-event-sender">${esc(sender)}</span></span>`
+          + `<span class="muted-text mono peers-event-time">#${esc(ev.seq || 0)}${timeStr ? ` · ${esc(timeStr)}` : ''}</span>`
+          + `</div>`
+          + `${txt ? `<div class="peers-event-body">${esc(redactPaths(txt))}</div>` : ''}`
+          + `</div>`;
+      }).join('')}</div>` : emptyHint('No workspace bus events yet.');
+      body.innerHTML = feedBody;
+    } else if (wsPeersTab === 'peers') {
+      const peerCard = (toneCls, badgeCls, badgeLbl, title, actBtn, meta, rightMeta) =>
+        `<div class="peer-card ${toneCls}">`
+        + `<span class="peer-card-edge" aria-hidden="true"></span>`
+        + `<div class="peer-card-inner">`
+        + `<div class="peer-card-head"><div class="peer-card-title-row">${pill(badgeCls, badgeLbl)}`
+        + `<span class="peer-card-title" title="${esc(title)}">${esc(title)}</span></div>${actBtn}</div>`
+        + `<div class="peer-card-foot tnum"><span class="peer-card-meta">${esc(meta.filter(Boolean).join(' · '))}</span>`
+        + `${rightMeta ? `<span class="peer-card-right mono">${esc(rightMeta)}</span>` : ''}</div>`
+        + `</div></div>`;
+      const cards = [
+        ...peers.swarms.map((p) => peerCard('is-swarm', 'pill-info', 'Swarm', p.title || p.swarm_id,
+          btnHtml('btn-ghost btn-sm peer-act-btn', `data-peer-switch-swarm="${esc(p.swarm_id)}"`, 'View ↗'),
+          [p.branch || '', p.isolated_worktree ? 'worktree' : '',
+            `${p.active_tasks || 0} task${p.active_tasks === 1 ? '' : 's'}`,
+            `${p.active_members || 0} agent${p.active_members === 1 ? '' : 's'}`],
+          p.updated_at ? formatShortTime(p.updated_at) : '')),
+        ...peers.solos.map((s) => peerCard('is-solo', 'pill-warn', 'Solo', s.label || s.session_id,
+          s.conv_id ? btnHtml('btn-ghost btn-sm peer-act-btn', `data-peer-open-conv="${esc(s.conv_id)}"`, 'Chat ↗') : '',
+          [s.branch || '', s.joined_explicit ? 'joined' : 'auto-tracked'],
+          s.session_id ? String(s.session_id).slice(0, 13) : '')),
+        ...peers.remotes.map((r) => peerCard('is-remote', 'pill-sealed', 'Remote', r.title || r.session_id, '',
+          [r.host_label || r.peer_prefix || 'remote', r.branch || '', r.head_sha ? r.head_sha.slice(0, 8) : ''],
+          r.kind || 'peer')),
+      ];
+      body.innerHTML = cards.length
+        ? `<div class="peers-list">${cards.join('')}</div>`
+        : emptyHint('No other active peers on this workspace.');
+    }
+    requestAnimationFrame(() => N.ui?.clampPopover?.(drawer));
   }
 
   async function refreshWorkspaceEvents(wsKey, expectedBusSeq, force = false) {
@@ -5100,7 +5185,8 @@
         members: renderSwarmMembers, proofs: renderSwarmProofs, blackboard: renderSwarmBlackboard,
       })[name]?.();
     },
-    runVerify: runOfflineVerify, closeInspector: closeSwarmInspector, effectiveTaskBucket, computeSwarmLineage,
+    runVerify: runOfflineVerify, closeInspector: closeSwarmInspector, closeWorkspacePeersDrawer,
+    effectiveTaskBucket, computeSwarmLineage,
     computeEffectiveProgress, isGhostStatus, summarizeSwarmSwitcher, resolveSwitcherTaskBuckets,
     renderDetailInspector: renderSwarmDetailInspector, renderBoardHeaderBar, renderChrome: renderSwarmChrome,
     closeDetails: () => {

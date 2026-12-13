@@ -435,6 +435,11 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 	}
 
+	m.jevEnqueueTaskFinalizedLocked(ls, rec, caller, outcome, effectiveDisposition, req.AutoReclaim, req.AutoSettled, false)
+	if m.dynamicModel != nil {
+		m.dynamicModel.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
+	}
+
 	// AutoReclaim on reject: atomically drop own review_pin first and either claim gen+1
 	// immediately, reroute to an idle pool worker / defer to ready queue (preventing dual active
 	// leases on one worker), OR park cleanly in TaskStatusWaitingPaths with PendingReclaim (Option C3)!

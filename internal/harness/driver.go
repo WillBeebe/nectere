@@ -27,10 +27,14 @@ const (
 	HostCodex = "codex"
 	// HostCursor identifies the Cursor IDE / CLI host driver.
 	HostCursor = "cursor"
+	// HostClaude identifies the Claude Code CLI / Desktop host driver.
+	HostClaude = "claude"
+	// HostOpenCode identifies the OpenCode CLI / Desktop / Web host driver.
+	HostOpenCode = "opencode"
 	// HostAuto enables automatic host detection from NECTERE_HOST and runtime env.
 	HostAuto = "auto"
 
-	// EnvHost overrides the active host driver ("antigravity", "codex", "cursor", or "auto").
+	// EnvHost overrides the active host driver ("antigravity", "codex", "cursor", "claude", "opencode", or "auto").
 	EnvHost = "NECTERE_HOST"
 )
 
@@ -119,10 +123,14 @@ type Config struct {
 	AgentsDir           string
 	CodexBin            string
 	CursorBin           string
+	ClaudeBin           string
+	OpenCodeBin         string
 	ApprovalPolicy      string
 	MCPURL              string
 	CodexArgs           []string
 	CursorArgs          []string
+	ClaudeArgs          []string
+	OpenCodeArgs        []string
 	ExtraEnv            map[string]string
 	AgentPromptResolver func(agentName string) string
 	ExecTokenResolver   func(convID string) string

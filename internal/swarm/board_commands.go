@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -921,12 +922,54 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 		if pw, pausedNow := m.maybeTriggerAutoPauseLocked(ls, false); pausedNow {
 			autoPauseWakes = pw
 		} else if cand := m.findAutoDispatchTaskForWorkerLocked(ls, mem); cand != nil {
-			claimed, _, claimErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
-				SwarmID:      ls.aggregate.SwarmID(),
-				TaskName:     cand.Name,
-				Assignee:     mem.Name,
-				SuppressWake: true,
-			}, false, "", 0, false)
+			const maxStartEvalAttempts = 3
+			var tried1, tried2 string
+			for attempt := 0; m.dynamicModel != nil && attempt < maxStartEvalAttempts; attempt++ {
+				if cand.Name == tried1 || cand.Name == tried2 {
+					break
+				}
+				if !m.dynamicModel.needsStartEvalLocked(ls, cand, mem) {
+					break
+				}
+				if m.dynamicModel.hasPreparedStartLocked(ls.aggregate.SwarmID(), cand.Name, mem.Name, cand.Generation) {
+					break
+				}
+				if tried1 == "" {
+					tried1 = cand.Name
+				} else {
+					tried2 = cand.Name
+				}
+				evalSwarmID := ls.aggregate.SwarmID()
+				candName := cand.Name
+				ls.mu.Unlock()
+				_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, caller)
+				ls.mu.Lock()
+				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+					cand = nil
+					break
+				}
+				mem = ls.aggregate.Member(caller)
+				if mem == nil || mem.State == MemberStateKilled || ls.memberHasActiveTaskLeaseLocked(mem.Name, "") {
+					cand = nil
+					break
+				}
+				cand = m.findAutoDispatchTaskForWorkerLocked(ls, mem)
+				if cand == nil {
+					break
+				}
+			}
+			var (
+				claimed  *TaskRecord
+				claimErr error
+			)
+			if cand != nil {
+				claimed, _, claimErr = m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
+					SwarmID:      ls.aggregate.SwarmID(),
+					TaskName:     cand.Name,
+					Assignee:     mem.Name,
+					SuppressWake: true,
+				}, false, "", 0, false)
+			}
 			if errors.Is(claimErr, ErrClaimOutcomeUnknown) {
 				eff := ls.takePostUnlockEffectsLocked()
 				ls.mu.Unlock()

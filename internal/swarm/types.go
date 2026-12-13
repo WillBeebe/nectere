@@ -137,6 +137,7 @@ type AttentionEvent = model.AttentionEvent
 type SwarmSnapshot = model.SwarmSnapshot
 type SwarmRuntimeMetrics = model.SwarmRuntimeMetrics
 type AutoPausePolicy = model.AutoPausePolicy
+type DynamicModelPolicy = model.DynamicModelPolicy
 type ProofVerificationItem = model.ProofVerificationItem
 type SwarmProofReport = model.SwarmProofReport
 type TaskRef = model.TaskRef

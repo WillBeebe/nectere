@@ -64,6 +64,8 @@ const (
 	GraphBgThemeKrypton = "krypton"
 	// GraphBgThemeHydrogen renders the living ASCII graph background in Hydrogen Balmer rose-crimson plasma.
 	GraphBgThemeHydrogen = "hydrogen"
+	// GraphBgThemeHelium renders the living ASCII graph background in Helium D3 solar-gold plasma.
+	GraphBgThemeHelium = "helium"
 	// GraphBgThemeNeon renders the living ASCII graph background in Neon electric vermilion-amber plasma.
 	GraphBgThemeNeon = "neon"
 	// GraphBgThemeTitanium renders the living ASCII graph background in Titanium sapphire-cobalt plasma.
@@ -224,6 +226,7 @@ func IsValidGraphBgTheme(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case GraphBgThemeKrypton, "kr",
 		GraphBgThemeHydrogen, "h",
+		GraphBgThemeHelium, "he",
 		GraphBgThemeNeon, "ne",
 		GraphBgThemeTitanium, "ti",
 		GraphBgThemeArgon, "ar",
@@ -240,6 +243,8 @@ func NormalizeGraphBgTheme(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case GraphBgThemeHydrogen, "h":
 		return GraphBgThemeHydrogen
+	case GraphBgThemeHelium, "he":
+		return GraphBgThemeHelium
 	case GraphBgThemeNeon, "ne":
 		return GraphBgThemeNeon
 	case GraphBgThemeTitanium, "ti":

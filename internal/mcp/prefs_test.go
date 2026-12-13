@@ -118,7 +118,7 @@ func TestUIPrefs_GraphBgThemeValidationNormalizeAndPersistence(t *testing.T) {
 		want bool
 	}{
 		{"", false}, {"bogus", false}, {"meadow", false}, {"flow", false},
-		{"krypton", true}, {"kr", true}, {"hydrogen", true}, {"H", true},
+		{"krypton", true}, {"kr", true}, {"hydrogen", true}, {"H", true}, {"helium", true}, {"He", true},
 		{"neon", true}, {"NE", true}, {"titanium", true}, {"ti", true},
 		{"argon", true}, {"ar", true}, {"off", true}, {"static", true}, {"none", true},
 	} {
@@ -129,6 +129,7 @@ func TestUIPrefs_GraphBgThemeValidationNormalizeAndPersistence(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"", GraphBgThemeKrypton}, {"unknown", GraphBgThemeKrypton}, {"kr", GraphBgThemeKrypton},
 		{"H", GraphBgThemeHydrogen}, {"hydrogen", GraphBgThemeHydrogen},
+		{"He", GraphBgThemeHelium}, {"helium", GraphBgThemeHelium},
 		{"ne", GraphBgThemeNeon}, {"Neon", GraphBgThemeNeon},
 		{"ti", GraphBgThemeTitanium}, {"titanium", GraphBgThemeTitanium},
 		{"ar", GraphBgThemeArgon}, {"argon", GraphBgThemeArgon},

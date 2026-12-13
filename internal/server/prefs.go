@@ -122,7 +122,7 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 		rawGraphBg = strings.TrimSpace(*req.GraphBgTheme)
 		if rawGraphBg != "" && !mcp.IsValidGraphBgTheme(rawGraphBg) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": "invalid graph_bg_theme: must be krypton, hydrogen, neon, titanium, argon, or off",
+				"error": "invalid graph_bg_theme: must be krypton, hydrogen, helium, neon, titanium, argon, or off",
 			})
 			return
 		}

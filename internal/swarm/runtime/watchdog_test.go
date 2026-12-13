@@ -113,3 +113,54 @@ func TestWatchdogRemoteDialingGracePreservesGeneration(t *testing.T) {
 		t.Fatalf("remote cancellation=%+v", got)
 	}
 }
+
+func TestWatchdogStarvedReadyAndGhostWorkingCommands(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	f := &watchFixture{snapshot: WatchSnapshot{
+		Now:       now,
+		HasActive: true,
+		StarvedReady: []StarvedReadyTask{{
+			SwarmID:     "s",
+			TaskName:    "t_starved",
+			Purpose:     "blocked",
+			Reason:      "claim failed: witness dead",
+			BoardSeq:    12,
+			CoordConvID: "coord",
+		}},
+		GhostWorkers: []GhostWorkingMember{{
+			SwarmID:    "s",
+			MemberName: "w-ghost",
+			ConvID:     "conv-ghost",
+			IdleFor:    3 * time.Minute,
+		}},
+	}}
+	w := newTestWatch(f, observerHost{summaries: map[string]lsclient.TrajectorySummary{
+		"conv-ghost": {Status: "CASCADE_RUN_STATUS_IDLE"},
+	}})
+	defer w.Stop()
+	w.SetReadyStarvationTimeout(30 * time.Second)
+	w.SetGhostWorkingTimeout(2 * time.Minute)
+
+	// First tick records readyStarvedSince and recovers ghost worker immediately (since LS is IDLE).
+	w.Tick()
+	w.Join()
+	if got := f.ofKind(EscalateStarvedReady); len(got) != 0 {
+		t.Fatalf("expected 0 starved escalations on first observation, got %+v", got)
+	}
+	if got := f.ofKind(RecoverGhostWorking); len(got) != 1 || got[0].GhostWorker.MemberName != "w-ghost" {
+		t.Fatalf("expected 1 ghost recovery, got %+v", got)
+	}
+
+	// Second tick past readyStarvationTimeout escalates once; third tick deduplicates during cooldown.
+	f.snapshot.Now = now.Add(35 * time.Second)
+	f.snapshot.GhostWorkers = nil
+	w.Tick()
+	w.Join()
+	f.snapshot.Now = now.Add(60 * time.Second)
+	w.Tick()
+	w.Join()
+	esc := f.ofKind(EscalateStarvedReady)
+	if len(esc) != 1 || esc[0].StarvedReady.TaskName != "t_starved" || esc[0].Elapsed != 35*time.Second {
+		t.Fatalf("expected 1 deduplicated starved escalation, got %+v", esc)
+	}
+}
