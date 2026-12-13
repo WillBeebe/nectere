@@ -16,6 +16,10 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/harness/codex"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -309,4 +313,250 @@ func TestOpenRuntimeDriver_AntigravityCodexOfflineAndServerRoutes(t *testing.T) 
 	// Verify clean driver Close on shutdown.
 	drReq(t, cDrv.Close() == nil, "codex driver Close")
 	drReq(t, tr.closed.Load(), "expected fakeCodexTransport to be closed on driver Close")
+}
+
+type stubDriverDecisionTransport struct{}
+
+func (stubDriverDecisionTransport) Name() string { return "stub_driver_decisions" }
+
+func (stubDriverDecisionTransport) CreateDecision(_ context.Context, _ decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+	return decisions.CreateDecisionResponse{
+		Answers: map[string]decisions.Answer{
+			"cost_tier": {
+				Choice:     &decisions.ChoiceAnswer{Choice: "standard"},
+				Confidence: 0.95,
+			},
+		},
+	}, nil
+}
+
+type noopRemoteBridge struct{}
+
+func (noopRemoteBridge) ListRemoteSwarms(context.Context, string, swarm.RemoteSwarmListRequest) (swarm.RemoteSwarmListResult, error) {
+	return swarm.RemoteSwarmListResult{}, nil
+}
+
+func (noopRemoteBridge) InitRemoteSwarm(context.Context, string, swarm.RemoteSwarmInitRequest) (swarm.RemoteSwarmInitResult, error) {
+	return swarm.RemoteSwarmInitResult{}, nil
+}
+
+func (noopRemoteBridge) JoinRemoteSwarm(context.Context, string, swarm.JoinExternalMemberRequest) (swarm.JoinExternalMemberResult, error) {
+	return swarm.JoinExternalMemberResult{}, nil
+}
+
+func (noopRemoteBridge) CallRemoteSwarmRPC(context.Context, string, swarm.RemoteSwarmRPCRequest) (swarm.RemoteSwarmRPCResult, error) {
+	return swarm.RemoteSwarmRPCResult{OK: true}, nil
+}
+
+func (noopRemoteBridge) WakeRemoteMember(context.Context, string, swarm.MemberWakeNotification) error {
+	return nil
+}
+
+type noopRemoteDecisionEvaluator struct{}
+
+func (noopRemoteDecisionEvaluator) EvaluateRemoteDecision(context.Context, string, decisions.PromptSpec, decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
+	return decisions.SyncDecisionResult{DecisionID: "dec-noop-1"}, "stub_remote_eval", nil
+}
+
+func TestDagRunner_DecisionsAndRemoteAttachmentWiringAndShutdown(t *testing.T) {
+	unsetTestEnvs(t, "NECTERE_JEV_MODE", "NECTERE_DECISIONS_MODE", "NECTERE_DECISIONS_DB", "NECTERE_JEV_DB", swarm.EnvStoreBackend)
+	dataDir := t.TempDir()
+	t.Setenv("NECTERE_DECISIONS_MODE", decisions.ModeShadow)
+	t.Setenv("NECTERE_DECISIONS_DB", filepath.Join(dataDir, "decisions.sqlite"))
+	t.Setenv(swarm.EnvStoreBackend, swarm.StoreBackendLocal)
+
+	engMgr, err := engine.NewManager(nil, dataDir)
+	drReq(t, err == nil, "engine.NewManager: %v", err)
+	sm, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	t.Cleanup(func() { sm.Close() })
+
+	runner := wireJevShadowRunner(dataDir, sm, engMgr)
+	drReq(t, runner != nil, "expected non-nil ShadowRunner when NECTERE_DECISIONS_MODE=shadow")
+	drReq(t, engMgr.JevRunner() == runner, "expected engine.Manager.JevRunner() wired")
+	drReq(t, sm.JevRunner() == runner, "expected swarm.Manager.JevRunner() wired")
+	drReq(t, sm.DecisionsRunner() == runner, "expected swarm.Manager.DecisionsRunner() wired")
+
+	attStore := wireRemoteAttachmentStore(sm, dataDir)
+	drReq(t, attStore != nil, "expected RemoteAttachmentStore initialized")
+	drReq(t, attStore.Set(swarm.RemoteAttachment{
+		LocalConvID:   "local-conv-att",
+		SwarmID:       "swm-remote-att",
+		RemoteSwarmID: "swm-remote-att",
+		Peer:          "peer-att-1",
+		MemberName:    "worker-1",
+		Role:          swarm.RoleWorker,
+		SessionToken:  "nst1.tok",
+		HostKind:      harness.HostCodex,
+	}) == nil, "persist RemoteAttachment")
+	gotStore, sErr := sm.RemoteAttachmentStore()
+	drReq(t, sErr == nil && gotStore == attStore, "expected swarm.Manager.RemoteAttachmentStore() wired")
+	attPath := filepath.Join(dataDir, "remote_attachments.json")
+	_, statErr := os.Stat(attPath)
+	drReq(t, statErr == nil, "expected %s created on disk: %v", attPath, statErr)
+
+	sm.SetRemoteControlBridge(noopRemoteBridge{})
+	sm.SetRemoteDecisionEvaluator(noopRemoteDecisionEvaluator{})
+	clearSwarmAndEngineRunners(sm, engMgr)
+	closeJevShadowRunner(runner)
+
+	drReq(t, sm.RemoteControlBridge() == nil, "expected RemoteControlBridge cleared on shutdown")
+	drReq(t, sm.RemoteDecisionEvaluator() == nil, "expected RemoteDecisionEvaluator cleared on shutdown")
+	drReq(t, sm.DecisionsRunner() == nil, "expected swarm.DecisionsRunner cleared on shutdown")
+	drReq(t, sm.JevRunner() == nil, "expected swarm.JevRunner cleared on shutdown")
+	drReq(t, engMgr.JevRunner() == nil, "expected engine.JevRunner cleared on shutdown")
+}
+
+func TestDagRunner_ComlinkStartupHookAndSwarmRPCHandler(t *testing.T) {
+	unsetTestEnvs(t, swarm.EnvStoreBackend)
+	t.Setenv(swarm.EnvStoreBackend, swarm.StoreBackendLocal)
+
+	dataDir := t.TempDir()
+	sm, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer sm.Close()
+
+	snap, err := sm.InitSwarm(context.Background(), swarm.InitSwarmRequest{
+		Title:             "DAG Runner Hook Swarm",
+		GoalPurpose:       "Test Comlink startup wiring & verified OpSwarmRPC execution",
+		CoordinatorConvID: "coord-conv-hook",
+	})
+	drReq(t, err == nil, "InitSwarm: %v", err)
+	joinRes, err := sm.JoinExternalMember(context.Background(), swarm.JoinExternalMemberRequest{
+		SwarmID:      snap.SwarmID,
+		MemberName:   "ext-rpc-worker",
+		Role:         swarm.RoleWorker,
+		HostKind:     harness.HostCodex,
+		Peer:         "peer-rpc-1",
+		RemoteConvID: "ext-conv-hook",
+		Brief:        "Remote worker calling MCP via OpSwarmRPC",
+	})
+	drReq(t, err == nil, "JoinExternalMember: %v", err)
+
+	mcpExec := &mcp.Executor{
+		Swarms:  sm,
+		DataDir: dataDir,
+		Token:   "tok-rpc-hook",
+		HMACKey: "hmac-rpc-hook-secret",
+	}
+	decRunner, err := decisions.NewShadowRunner(decisions.Config{
+		Mode:      decisions.ModeShadow,
+		Transport: stubDriverDecisionTransport{},
+		DBPath:    filepath.Join(dataDir, "hook_decisions.sqlite"),
+	})
+	drReq(t, err == nil && decRunner != nil, "decisions.NewShadowRunner: %v", err)
+
+	var cbCreated *comlinkbridge.Bridge
+	hookDone := make(chan struct{})
+	lc := newComlinkLifecycle()
+	lc.startAsync(true, comlinkbridge.Config{}, sm, func(ctx context.Context, _ comlinkbridge.Config, swarmMgr *swarm.Manager) (*comlinkbridge.Bridge, error) {
+		cbCreated = comlinkbridge.StartWithClientOptions(ctx, nil, nil, "", swarmMgr, comlinkbridge.FederationOptions{
+			DataDir:    dataDir,
+			SelfNumber: "9001000000000001",
+			HostLabel:  "agy-hub",
+		})
+		return cbCreated, nil
+	}, func(cb *comlinkbridge.Bridge) {
+		wireComlinkBridgeHandlers(cb, sm, mcpExec, decRunner)
+		close(hookDone)
+	})
+	<-lc.bootDone
+	<-hookDone
+
+	drReq(t, cbCreated != nil, "expected Bridge initialized")
+	drReq(t, cbCreated.DecisionsRunner() == decRunner, "expected cb.DecisionsRunner wired")
+	drReq(t, sm.RemoteControlBridge() == cbCreated.Federation, "expected RemoteControlBridge wired to cb.Federation")
+	drReq(t, sm.RemoteDecisionEvaluator() == cbCreated.Federation, "expected RemoteDecisionEvaluator wired to cb.Federation")
+
+	// Verify the wired SwarmRPCHandler authenticates and executes nex_swarm_status via mcpExec,
+	// stripping any spoofed _caller_* fields from params.
+	rpcHandler := newComlinkSwarmRPCHandler(sm, mcpExec)
+	meta := comlinkbridge.InboundMessageContext{PeerNumber: "peer-rpc-1"}
+	params, err := json.Marshal(map[string]any{
+		mcp.CallerSigField:  "spoofed-sig",
+		mcp.CallerConvField: "spoofed-conv",
+	})
+	drReq(t, err == nil, "marshal RPC params: %v", err)
+
+	rpcRes, err := rpcHandler(context.Background(), meta, swarm.RemoteSwarmRPCRequest{
+		SwarmID:    snap.SwarmID,
+		Method:     "nex_swarm_status",
+		MemberName: joinRes.Member.Name,
+		ConvID:     joinRes.ConvID,
+		Params:     params,
+	})
+	drReq(t, err == nil && rpcRes.OK, "expected verified OpSwarmRPC nex_swarm_status OK, got res=%+v err=%v", rpcRes, err)
+	var callRes mcp.CallResult
+	drReq(t, json.Unmarshal(rpcRes.Result, &callRes) == nil && !callRes.IsError && len(callRes.Content) > 0,
+		"expected CallResult JSON from mcpExec, got %s", string(rpcRes.Result))
+
+	// Coordinator invocation from a remote initiator convID resolves to local CoordinatorConvID.
+	coordRes, err := rpcHandler(context.Background(), meta, swarm.RemoteSwarmRPCRequest{
+		SwarmID:    snap.SwarmID,
+		Method:     "nex_swarm_status",
+		MemberName: swarm.RoleCoordinator,
+		ConvID:     "remote-initiator-conv",
+		Params:     json.RawMessage(`{}`),
+	})
+	drReq(t, err == nil && coordRes.OK, "expected coordinator OpSwarmRPC OK, got %+v err=%v", coordRes, err)
+
+	// Invalid MCP tool returns OK=false cleanly without dropping RPC error metadata.
+	badRes, err := rpcHandler(context.Background(), meta, swarm.RemoteSwarmRPCRequest{
+		SwarmID:    snap.SwarmID,
+		Method:     "nex_nonexistent_tool",
+		MemberName: swarm.RoleCoordinator,
+		Params:     json.RawMessage(`{}`),
+	})
+	drReq(t, err == nil && !badRes.OK && badRes.Error != "", "expected error CallResult mapped to OK=false, got %+v err=%v", badRes, err)
+
+	// Verify shutdown clears bridges and runners cleanly before closing ShadowRunner.
+	lc.shutdownWith(func() {
+		sm.SetRemoteControlBridge(nil)
+		sm.SetRemoteDecisionEvaluator(nil)
+		sm.FlushDirty()
+		sm.Close()
+		clearSwarmAndEngineRunners(sm, nil)
+	})
+	closeJevShadowRunner(decRunner)
+	drReq(t, cbCreated.DecisionsRunner() == nil, "expected cb.DecisionsRunner cleared on close")
+	drReq(t, sm.RemoteControlBridge() == nil, "expected RemoteControlBridge cleared on close")
+	drReq(t, sm.RemoteDecisionEvaluator() == nil, "expected RemoteDecisionEvaluator cleared on close")
+}
+
+func TestDagRunner_ExecTokenResolverAllHosts(t *testing.T) {
+	unsetTestEnvs(t, swarm.EnvStoreBackend)
+	t.Setenv(swarm.EnvStoreBackend, swarm.StoreBackendLocal)
+
+	dataDir := t.TempDir()
+	sm, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer sm.Close()
+
+	iss, err := execauth.NewIssuer("hmac-all-hosts-test-secret")
+	drReq(t, err == nil, "execauth.NewIssuer: %v", err)
+	sm.SetExecAuthIssuer(iss)
+
+	snap, err := sm.InitSwarm(context.Background(), swarm.InitSwarmRequest{
+		Title:             "All Hosts Exec Token Swarm",
+		GoalPurpose:       "Verify ExecTokenResolver across codex/cursor/claude/opencode",
+		CoordinatorConvID: "coord-all-hosts",
+	})
+	drReq(t, err == nil, "InitSwarm: %v", err)
+
+	env, err := comlinkbridge.EnsureChildCoordinatorExecToken(sm, snap.SwarmID, snap.CoordinatorConvID, time.Hour)
+	drReq(t, err == nil && env.ExecToken != "", "EnsureChildCoordinatorExecToken: %v", err)
+
+	var smRef atomic.Pointer[swarm.Manager]
+	for _, host := range []string{harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode} {
+		t.Run(host, func(t *testing.T) {
+			smRef.Store(nil)
+			cfg := buildDriverConfig(host, "/plugin-root", dataDir, dataDir, "", "http://127.0.0.1:18080/mcp", "tok-"+host, "hmac-all-hosts-test-secret", &smRef)
+			drReq(t, cfg.ExecTokenResolver != nil && cfg.ExecTokenResolver(snap.CoordinatorConvID) == "", "expected empty token before swarmMgrRef store")
+
+			smRef.Store(sm)
+			drReq(t, cfg.ExecTokenResolver(snap.CoordinatorConvID) == env.ExecToken,
+				"host=%s expected resolved coordinator exec token, got %q", host, cfg.ExecTokenResolver(snap.CoordinatorConvID))
+			drReq(t, cfg.ExecTokenResolver("conv-unknown") == "", "host=%s expected empty token for unknown conv", host)
+		})
+	}
 }

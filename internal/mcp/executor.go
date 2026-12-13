@@ -17,6 +17,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -465,7 +466,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			if parentSwarm == "" || parentSwarm != claims.SwarmID {
 				return errResult(fmt.Errorf("exec token scope mismatch: nex_swarm_init requires parent_swarm_id=%q", claims.SwarmID))
 			}
-		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" {
+		} else if strings.TrimSpace(strArg(args, "swarm_id")) == "" && name != "nex_workspace" && name != "nex_federation_peers" && name != "nex_swarm_join" {
 			args["swarm_id"] = claims.SwarmID
 		}
 		callerConvID = mem.ConversationID
@@ -530,6 +531,10 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		return res
 	}
 
+	if proxiedRes, handled := e.tryProxyRemoteSwarmCall(ctx, name, callerConvID, args); handled {
+		return proxiedRes
+	}
+
 	data, text, callErr := e.dispatch(ctx, name, callerConvID, callerRootConvID, args)
 	if callErr != nil {
 		res = errResult(callErr)
@@ -550,9 +555,17 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 	switch name {
 	case "nex_swarm_init":
 		var initConvID, initSwarmID string
-		if snap, ok := data.(*swarm.SwarmSnapshot); ok && snap != nil {
-			initSwarmID = snap.SwarmID
-			initConvID = nonEmpty(callerConvID, snap.CoordinatorConvID)
+		switch v := data.(type) {
+		case *swarm.SwarmSnapshot:
+			if v != nil {
+				initSwarmID = v.SwarmID
+				initConvID = nonEmpty(callerConvID, v.CoordinatorConvID)
+			}
+		case map[string]any:
+			if sid, _ := v["swarm_id"].(string); sid != "" {
+				initSwarmID = sid
+			}
+			initConvID = callerConvID
 		}
 		gen := e.nextCardGen(initConvID, initSwarmID)
 		meta = map[string]any{
@@ -618,7 +631,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_workspace", "nex_federation_peers":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -705,6 +718,9 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 			req.GoalPurpose = strArg(args, "goal")
 		}
 		req.CoordinatorConvID = callerConvID
+		if hostPeer := strArg(args, "host_peer"); hostPeer != "" {
+			return e.dispatchRemoteSwarmInit(ctx, hostPeer, callerConvID, req)
+		}
 		snap, err := e.Swarms.InitSwarm(ctx, req)
 		if err != nil {
 			return nil, "", err
@@ -1277,6 +1293,12 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 	case "nex_federation_peers":
 		return e.dispatchFederationPeers(ctx, args)
 
+	case "nex_swarm_join":
+		return e.dispatchSwarmJoin(ctx, callerConvID, args)
+
+	case "nex_decision_eval":
+		return e.dispatchDecisionEval(ctx, strArg(args, "swarm_id"), callerConvID, args)
+
 	case "nex_budget_transfer":
 		var req swarm.BudgetTransferRequest
 		if err := remarshal(args, &req); err != nil {
@@ -1374,7 +1396,13 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topTransport := strArg(args, "transport")
 	topComlinkPeer := strArg(args, "comlink_peer")
 	topPreferredHostKind := normalizeHostKindArg(strArg(args, "preferred_host_kind"))
-	topRequiredHostKind := normalizeHostKindArg(strArg(args, "required_host_kind"))
+	topExplicitHostKind := normalizeHostKindArg(strArg(args, "host_kind"))
+	topExplicitRequiredHK := normalizeHostKindArg(strArg(args, "required_host_kind"))
+	if topExplicitHostKind != "" && topExplicitRequiredHK != "" && topExplicitHostKind != topExplicitRequiredHK {
+		return nil, "", fmt.Errorf("conflicting host_kind %q and required_host_kind %q", topExplicitHostKind, topExplicitRequiredHK)
+	}
+	topRequiredHostKind := nonEmpty(topExplicitRequiredHK, topExplicitHostKind)
+	topProviderFamily := swarm.NormalizeProviderFamily(strArg(args, "provider_family"))
 	topScopedPaths := strSliceArg(args, "scoped_paths")
 	topIncludeDirty := boolArg(args, "include_dirty_paths")
 	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
@@ -1383,7 +1411,6 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	if rawPools, ok := args["pools"]; ok && rawPools != nil {
 		type poolSpawnItem struct {
 			swarm.SpawnMemberBatchRequest
-			PreferredHostKind  string   `json:"preferred_host_kind,omitempty"`
 			RequiredHostKind   string   `json:"required_host_kind,omitempty"`
 			ScopedPaths        []string `json:"scoped_paths,omitempty"`
 			IncludeDirtyPaths  bool     `json:"include_dirty_paths,omitempty"`
@@ -1412,12 +1439,20 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				}
 				incDirty := p.IncludeDirtyPaths || topIncludeDirty
 				allowDisjoint := p.AllowDisjointDirty || topAllowDisjoint
+				pExplicitHK := normalizeHostKindArg(p.HostKind)
+				pExplicitReqHK := normalizeHostKindArg(p.RequiredHostKind)
+				if pExplicitHK != "" && pExplicitReqHK != "" && pExplicitHK != pExplicitReqHK {
+					return nil, "", fmt.Errorf("pool %q specifies conflicting host_kind %q and required_host_kind %q", p.Name, pExplicitHK, pExplicitReqHK)
+				}
+				pReqHK := nonEmpty(pExplicitReqHK, nonEmpty(pExplicitHK, topRequiredHostKind))
+				pPrefHK := nonEmpty(normalizeHostKindArg(p.PreferredHostKind), topPreferredHostKind)
+				pProvFam := nonEmpty(swarm.NormalizeProviderFamily(p.ProviderFamily), topProviderFamily)
 				poolTransport, poolPeer, hkErr := e.resolveWorkerHostKind(
 					ctx,
 					nonEmpty(p.Transport, topTransport),
 					nonEmpty(p.ComlinkPeer, topComlinkPeer),
-					nonEmpty(normalizeHostKindArg(p.RequiredHostKind), topRequiredHostKind),
-					nonEmpty(normalizeHostKindArg(p.PreferredHostKind), topPreferredHostKind),
+					pReqHK,
+					pPrefHK,
 				)
 				if hkErr != nil {
 					return nil, "", hkErr
@@ -1451,8 +1486,11 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						Permissions:        append([]string(nil), p.Permissions...),
 						CapabilityTags:     append([]string(nil), p.CapabilityTags...),
 						Model:              p.Model,
+						ProviderFamily:     pProvFam,
 						Workspace:          p.Workspace,
 						Transport:          poolTransport,
+						HostKind:           pReqHK,
+						PreferredHostKind:  pPrefHK,
 						ComlinkPeer:        poolPeer,
 						PlacementPolicy:    nonEmpty(p.PlacementPolicy, topPlacementPolicy),
 						ForkFrom:           p.ForkFrom,
@@ -1521,7 +1559,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			mixedReq.SwarmID = swarmID
 			mixedReq.CallerConvID = callerConvID
 			memberStrategies := extractMemberStrategies(rawMembers)
-			memberPrefHK, memberReqHK := extractMemberHostKinds(rawMembers)
+			memberPrefHK, memberReqHK, memberHostHK, memberProvFam := extractMemberSpawnRoutingHints(rawMembers)
 			for i := range mixedReq.Members {
 				strat := topStrategy
 				if i < len(memberStrategies) && memberStrategies[i] != "" {
@@ -1549,9 +1587,24 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if i < len(memberPrefHK) && memberPrefHK[i] != "" {
 					mPrefHK = memberPrefHK[i]
 				}
-				mReqHK := topRequiredHostKind
-				if i < len(memberReqHK) && memberReqHK[i] != "" {
-					mReqHK = memberReqHK[i]
+				mExplicitReq := ""
+				if i < len(memberReqHK) {
+					mExplicitReq = memberReqHK[i]
+				}
+				mExplicitHK := normalizeHostKindArg(mixedReq.Members[i].HostKind)
+				if i < len(memberHostHK) && memberHostHK[i] != "" {
+					mExplicitHK = memberHostHK[i]
+				}
+				if mExplicitHK != "" && mExplicitReq != "" && mExplicitHK != mExplicitReq {
+					return nil, "", fmt.Errorf("member %q specifies conflicting host_kind %q and required_host_kind %q", mixedReq.Members[i].Name, mExplicitHK, mExplicitReq)
+				}
+				mReqHK := nonEmpty(mExplicitReq, nonEmpty(mExplicitHK, topRequiredHostKind))
+				mProvFam := swarm.NormalizeProviderFamily(mixedReq.Members[i].ProviderFamily)
+				if i < len(memberProvFam) && memberProvFam[i] != "" {
+					mProvFam = memberProvFam[i]
+				}
+				if mProvFam == "" {
+					mProvFam = topProviderFamily
 				}
 				resolvedTr, resolvedPeer, hkErr := e.resolveWorkerHostKind(ctx, mixedReq.Members[i].Transport, mixedReq.Members[i].ComlinkPeer, mReqHK, mPrefHK)
 				if hkErr != nil {
@@ -1559,6 +1612,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				}
 				mixedReq.Members[i].Transport = resolvedTr
 				mixedReq.Members[i].ComlinkPeer = resolvedPeer
+				mixedReq.Members[i].HostKind = mReqHK
+				mixedReq.Members[i].PreferredHostKind = mPrefHK
+				mixedReq.Members[i].ProviderFamily = mProvFam
 				if mixedReq.Members[i].PlacementPolicy == "" && topPlacementPolicy != "" {
 					mixedReq.Members[i].PlacementPolicy = topPlacementPolicy
 				}
@@ -1627,6 +1683,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 		}
 		batchReq.Transport = resolvedBatchTransport
 		batchReq.ComlinkPeer = resolvedBatchPeer
+		batchReq.HostKind = nonEmpty(normalizeHostKindArg(batchReq.HostKind), topRequiredHostKind)
+		batchReq.PreferredHostKind = nonEmpty(normalizeHostKindArg(batchReq.PreferredHostKind), topPreferredHostKind)
+		batchReq.ProviderFamily = nonEmpty(swarm.NormalizeProviderFamily(batchReq.ProviderFamily), topProviderFamily)
 		if len(batchReq.WitnessPool) == 0 && len(topWitnesses) > 0 && (batchReq.N > 1 || len(batchReq.Tasks) > 1) {
 			batchReq.WitnessPool = topWitnesses
 		}
@@ -1682,8 +1741,11 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 					Permissions:        append([]string(nil), batchReq.Permissions...),
 					CapabilityTags:     append([]string(nil), batchReq.CapabilityTags...),
 					Model:              batchReq.Model,
+					ProviderFamily:     batchReq.ProviderFamily,
 					Workspace:          batchReq.Workspace,
 					Transport:          transport,
+					HostKind:           batchReq.HostKind,
+					PreferredHostKind:  batchReq.PreferredHostKind,
 					ComlinkPeer:        comlinkPeer,
 					PlacementPolicy:    nonEmpty(batchReq.PlacementPolicy, topPlacementPolicy),
 					ForkFrom:           batchReq.ForkFrom,
@@ -1760,12 +1822,18 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	req.SwarmID = swarmID
 	req.CallerConvID = callerConvID
 	req.PlacementPolicy = nonEmpty(strings.TrimSpace(req.PlacementPolicy), topPlacementPolicy)
-	resolvedTransport, resolvedPeer, hkErr := e.resolveWorkerHostKind(ctx, req.Transport, req.ComlinkPeer, topRequiredHostKind, topPreferredHostKind)
+	singleReqHK := nonEmpty(topExplicitRequiredHK, nonEmpty(normalizeHostKindArg(req.HostKind), topExplicitHostKind))
+	singlePrefHK := nonEmpty(normalizeHostKindArg(req.PreferredHostKind), topPreferredHostKind)
+	singleProvFam := nonEmpty(swarm.NormalizeProviderFamily(req.ProviderFamily), topProviderFamily)
+	resolvedTransport, resolvedPeer, hkErr := e.resolveWorkerHostKind(ctx, req.Transport, req.ComlinkPeer, singleReqHK, singlePrefHK)
 	if hkErr != nil {
 		return nil, "", hkErr
 	}
 	req.Transport = resolvedTransport
 	req.ComlinkPeer = resolvedPeer
+	req.HostKind = singleReqHK
+	req.PreferredHostKind = singlePrefHK
+	req.ProviderFamily = singleProvFam
 	mem, err := e.Swarms.SpawnMember(ctx, req)
 	if err != nil {
 		return nil, "", err
@@ -1899,27 +1967,34 @@ func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlink
 	return transport, comlinkPeer, nil
 }
 
-func extractMemberHostKinds(raw any) ([]string, []string) {
-	var pref, req []string
+func extractMemberSpawnRoutingHints(raw any) (pref, req, host, provFam []string) {
+	extract := func(m map[string]any, i int) {
+		pref[i] = normalizeHostKindArg(strArg(m, "preferred_host_kind"))
+		req[i] = normalizeHostKindArg(strArg(m, "required_host_kind"))
+		host[i] = normalizeHostKindArg(strArg(m, "host_kind"))
+		provFam[i] = swarm.NormalizeProviderFamily(strArg(m, "provider_family"))
+	}
 	switch list := raw.(type) {
 	case []any:
 		pref = make([]string, len(list))
 		req = make([]string, len(list))
+		host = make([]string, len(list))
+		provFam = make([]string, len(list))
 		for i, el := range list {
 			if m, ok := el.(map[string]any); ok {
-				pref[i] = normalizeHostKindArg(strArg(m, "preferred_host_kind"))
-				req[i] = normalizeHostKindArg(strArg(m, "required_host_kind"))
+				extract(m, i)
 			}
 		}
 	case []map[string]any:
 		pref = make([]string, len(list))
 		req = make([]string, len(list))
+		host = make([]string, len(list))
+		provFam = make([]string, len(list))
 		for i, m := range list {
-			pref[i] = normalizeHostKindArg(strArg(m, "preferred_host_kind"))
-			req[i] = normalizeHostKindArg(strArg(m, "required_host_kind"))
+			extract(m, i)
 		}
 	}
-	return pref, req
+	return pref, req, host, provFam
 }
 
 func extractMemberStrategies(raw any) []string {
@@ -4166,6 +4241,8 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		aliasStr(args, "from_swarm_id", "from")
 		aliasStr(args, "to_swarm_id", "to")
 		aliasStr(args, "reason", "rationale")
+	case "nex_decision_eval":
+		aliasStr(args, "prompt", "input")
 	case "nex_steer":
 		aliasStr(args, "content", "payload", "text")
 		aliasStr(args, "directive_id", "id")
@@ -5732,4 +5809,435 @@ func (e *Executor) swarmTotalTokens(snap *swarm.SwarmSnapshot) uint64 {
 		best = live
 	}
 	return best
+}
+
+func (e *Executor) remoteControlBridge() swarm.RemoteControlBridge {
+	if e == nil || e.Swarms == nil {
+		return nil
+	}
+	return e.Swarms.RemoteControlBridge()
+}
+
+func (e *Executor) resolveRemoteAttachment(callerConvID, explicitSwarmID, toolName, action, taskName, gateID string) (swarm.RemoteAttachment, bool) {
+	if e == nil || e.Swarms == nil {
+		return swarm.RemoteAttachment{}, false
+	}
+	switch toolName {
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_federation_peers", "nex_workspace", "nex_verify_run", DashboardLinkTool:
+		return swarm.RemoteAttachment{}, false
+	}
+	store, err := e.Swarms.RemoteAttachmentStore()
+	if err != nil || store == nil {
+		return swarm.RemoteAttachment{}, false
+	}
+	if explicitSwarmID != "" {
+		if _, localExists := e.Swarms.GetSwarm(explicitSwarmID); localExists {
+			return swarm.RemoteAttachment{}, false
+		}
+		if callerConvID != "" {
+			if att, ok := store.Get(callerConvID, explicitSwarmID); ok {
+				return att, true
+			}
+			for _, att := range store.ListByConv(callerConvID) {
+				if att.RemoteSwarmID == explicitSwarmID || att.SwarmID == explicitSwarmID {
+					return att, true
+				}
+			}
+		}
+		if e.AllowUnverified && callerConvID == "" {
+			var match swarm.RemoteAttachment
+			hits := 0
+			for _, att := range store.List() {
+				if att.SwarmID == explicitSwarmID || att.RemoteSwarmID == explicitSwarmID {
+					match = att
+					hits++
+				}
+			}
+			if hits == 1 {
+				return match, true
+			}
+		}
+		return swarm.RemoteAttachment{}, false
+	}
+	if callerConvID == "" {
+		return swarm.RemoteAttachment{}, false
+	}
+	if _, localErr := e.Swarms.ResolveTargetSwarm(callerConvID, "", toolName, action, taskName, gateID); localErr == nil {
+		return swarm.RemoteAttachment{}, false
+	}
+	atts := store.ListByConv(callerConvID)
+	if len(atts) == 1 {
+		if _, localExists := e.Swarms.GetSwarm(atts[0].SwarmID); !localExists {
+			return atts[0], true
+		}
+	}
+	return swarm.RemoteAttachment{}, false
+}
+
+func (e *Executor) tryProxyRemoteSwarmCall(ctx context.Context, name, callerConvID string, args map[string]any) (CallResult, bool) {
+	att, attached := e.resolveRemoteAttachment(
+		callerConvID,
+		strArg(args, "swarm_id"),
+		name,
+		strArg(args, "action"),
+		strArg(args, "task_name"),
+		strArg(args, "gate_id"),
+	)
+	if !attached {
+		return CallResult{}, false
+	}
+	bridge := e.remoteControlBridge()
+	if bridge == nil {
+		return errResult(swarm.ErrRemoteControlUnavailable), true
+	}
+	remoteSwarmID := nonEmpty(strings.TrimSpace(att.RemoteSwarmID), strings.TrimSpace(att.SwarmID))
+	paramsMap := make(map[string]any, len(args)+1)
+	for k, v := range args {
+		if !strings.HasPrefix(k, "_caller_") {
+			paramsMap[k] = v
+		}
+	}
+	paramsMap["swarm_id"] = remoteSwarmID
+	rawParams, err := json.Marshal(paramsMap)
+	if err != nil {
+		return errResult(fmt.Errorf("marshal remote swarm RPC params: %w", err)), true
+	}
+	rpcRes, err := bridge.CallRemoteSwarmRPC(ctx, att.Peer, swarm.RemoteSwarmRPCRequest{
+		SwarmID:      remoteSwarmID,
+		Method:       name,
+		MemberName:   att.MemberName,
+		ConvID:       callerConvID,
+		SessionToken: att.SessionToken,
+		Params:       rawParams,
+	})
+	if err != nil {
+		return errResult(err), true
+	}
+	if !rpcRes.OK {
+		return errResult(errors.New(nonEmpty(rpcRes.Error, "remote swarm RPC failed"))), true
+	}
+	if len(rpcRes.Result) == 0 {
+		return CallResult{
+			Content: []ContentBlock{{Type: "text", Text: fmt.Sprintf("Proxied `%s` to remote swarm `%s` via peer `%s` (ok).", name, remoteSwarmID, att.Peer)}},
+		}, true
+	}
+	var decoded any
+	if uErr := json.Unmarshal(rpcRes.Result, &decoded); uErr != nil {
+		return CallResult{
+			Content:           []ContentBlock{{Type: "text", Text: string(rpcRes.Result)}},
+			StructuredContent: string(rpcRes.Result),
+		}, true
+	}
+	if m, ok := decoded.(map[string]any); ok {
+		if _, hasContent := m["content"]; hasContent {
+			var parsed CallResult
+			if cErr := json.Unmarshal(rpcRes.Result, &parsed); cErr == nil && len(parsed.Content) > 0 {
+				return parsed, true
+			}
+		}
+	}
+	return CallResult{
+		Content:           []ContentBlock{{Type: "text", Text: string(rpcRes.Result)}},
+		StructuredContent: decoded,
+	}, true
+}
+
+func (e *Executor) dispatchRemoteSwarmInit(ctx context.Context, hostPeer, callerConvID string, req swarm.InitSwarmRequest) (any, string, error) {
+	bridge := e.remoteControlBridge()
+	if bridge == nil {
+		return nil, "", swarm.ErrRemoteControlUnavailable
+	}
+	initRes, err := bridge.InitRemoteSwarm(ctx, hostPeer, swarm.RemoteSwarmInitRequest{
+		InitRequest: req,
+		LocalConvID: callerConvID,
+		HostKind:    e.effectiveHost(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	store, err := e.Swarms.RemoteAttachmentStore()
+	if err != nil {
+		return nil, "", fmt.Errorf("open remote attachment store: %w", err)
+	}
+	localConv := nonEmpty(callerConvID, nonEmpty(initRes.CoordinatorID, "coord-"+initRes.SwarmID))
+	att := swarm.RemoteAttachment{
+		LocalConvID:   localConv,
+		SwarmID:       initRes.SwarmID,
+		Peer:          hostPeer,
+		RemoteSwarmID: initRes.SwarmID,
+		MemberName:    swarm.RoleCoordinator,
+		Role:          swarm.RoleCoordinator,
+		SessionToken:  initRes.SessionToken,
+		HostKind:      nonEmpty(initRes.HostKind, e.effectiveHost()),
+	}
+	if err := store.Set(att); err != nil {
+		return nil, "", fmt.Errorf("persist remote swarm attachment: %w", err)
+	}
+	out := map[string]any{
+		"swarm_id":       initRes.SwarmID,
+		"peer":           hostPeer,
+		"coordinator_id": initRes.CoordinatorID,
+		"host_kind":      att.HostKind,
+		"attached":       true,
+	}
+	if initRes.Summary != nil {
+		out["summary"] = initRes.Summary
+	}
+	txt := fmt.Sprintf("Initialized remote Nexum Swarm `%s` on peer `%s` (host_kind=`%s`, coordinator=`%s`, attached=`%s`).",
+		initRes.SwarmID, hostPeer, nonEmpty(att.HostKind, "unknown"), nonEmpty(initRes.CoordinatorID, "remote"), localConv)
+	return out, txt, nil
+}
+
+func (e *Executor) dispatchSwarmJoin(ctx context.Context, callerConvID string, args map[string]any) (any, string, error) {
+	action := strings.ToLower(nonEmpty(strArg(args, "action"), "list"))
+	peer := strArg(args, "peer")
+	targetSwarmID := strArg(args, "swarm_id")
+	switch action {
+	case "list":
+		if peer == "" {
+			return nil, "", errors.New("peer is required for nex_swarm_join action=\"list\"")
+		}
+		bridge := e.remoteControlBridge()
+		if bridge == nil {
+			return nil, "", swarm.ErrRemoteControlUnavailable
+		}
+		res, err := bridge.ListRemoteSwarms(ctx, peer, swarm.RemoteSwarmListRequest{
+			StatusFilter:  strArg(args, "status_filter"),
+			ParentSwarmID: nonEmpty(strArg(args, "parent_swarm_id"), targetSwarmID),
+			ActiveOnly:    boolArg(args, "active_only"),
+			Limit:         intArg(args, "limit"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Remote swarms on peer `%s` (host_kind=`%s`, **%d** found):\n", nonEmpty(res.Peer, peer), nonEmpty(res.HostKind, "unknown"), len(res.Swarms))
+		for _, s := range res.Swarms {
+			fmt.Fprintf(&b, "- `%s` status=`%s` title=%q tasks=%d members=%d\n", s.SwarmID, s.Status, s.Title, s.TaskCount, s.MemberCount)
+		}
+		return res, b.String(), nil
+
+	case "join":
+		if peer == "" {
+			return nil, "", errors.New("peer is required for nex_swarm_join action=\"join\"")
+		}
+		if targetSwarmID == "" {
+			return nil, "", errors.New("swarm_id is required for nex_swarm_join action=\"join\"")
+		}
+		bridge := e.remoteControlBridge()
+		if bridge == nil {
+			return nil, "", swarm.ErrRemoteControlUnavailable
+		}
+		role := strings.ToLower(nonEmpty(strArg(args, "role"), swarm.RoleWorker))
+		hostKind := swarm.NormalizeHostKind(nonEmpty(strArg(args, "host_kind"), e.effectiveHost()))
+		provFam := swarm.NormalizeProviderFamily(strArg(args, "provider_family"))
+		memberName := strings.TrimSpace(strArg(args, "name"))
+		if memberName == "" {
+			memberName = "ext-" + nonEmpty(hostKind, role)
+		}
+		capTags := strSliceArg(args, "capability_tags")
+		if provFam != "" {
+			tag := "provider_family:" + provFam
+			found := false
+			for _, ct := range capTags {
+				if ct == tag {
+					found = true
+					break
+				}
+			}
+			if !found {
+				capTags = append(capTags, tag)
+			}
+		}
+		joinRes, err := bridge.JoinRemoteSwarm(ctx, peer, swarm.JoinExternalMemberRequest{
+			SwarmID:        targetSwarmID,
+			MemberName:     memberName,
+			Role:           role,
+			Model:          strArg(args, "model"),
+			CapabilityTags: capTags,
+			Brief:          strArg(args, "brief"),
+			Peer:           peer,
+			HostKind:       hostKind,
+			RemoteConvID:   callerConvID,
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		store, sErr := e.Swarms.RemoteAttachmentStore()
+		if sErr != nil {
+			return nil, "", fmt.Errorf("open remote attachment store: %w", sErr)
+		}
+		enrolledName := memberName
+		enrolledRole := role
+		if joinRes.Member != nil {
+			enrolledName = nonEmpty(joinRes.Member.Name, enrolledName)
+			enrolledRole = nonEmpty(joinRes.Member.Role, enrolledRole)
+		}
+		localConv := nonEmpty(callerConvID, joinRes.ConvID)
+		resolvedSID := nonEmpty(joinRes.SwarmID, targetSwarmID)
+		att := swarm.RemoteAttachment{
+			LocalConvID:   localConv,
+			SwarmID:       resolvedSID,
+			Peer:          peer,
+			RemoteSwarmID: resolvedSID,
+			MemberName:    enrolledName,
+			Role:          enrolledRole,
+			SessionToken:  joinRes.SessionToken,
+			HostKind:      nonEmpty(joinRes.HostKind, hostKind),
+		}
+		if err := store.Set(att); err != nil {
+			return nil, "", fmt.Errorf("persist remote attachment: %w", err)
+		}
+		out := map[string]any{
+			"swarm_id":        resolvedSID,
+			"peer":            peer,
+			"member_name":     enrolledName,
+			"role":            enrolledRole,
+			"conv_id":         joinRes.ConvID,
+			"public_id":       joinRes.PublicID,
+			"host_kind":       att.HostKind,
+			"provider_family": provFam,
+			"attached":        true,
+			"joined_at":       joinRes.JoinedAt,
+		}
+		if joinRes.Member != nil {
+			out["member"] = joinRes.Member
+		}
+		txt := fmt.Sprintf("Joined remote swarm `%s` on peer `%s` as **@%s** (role=%s, host_kind=`%s`, conv=`%s`).",
+			resolvedSID, peer, enrolledName, enrolledRole, nonEmpty(att.HostKind, "unknown"), joinRes.ConvID)
+		return out, txt, nil
+
+	case "leave":
+		if targetSwarmID == "" {
+			return nil, "", errors.New("swarm_id is required for nex_swarm_join action=\"leave\"")
+		}
+		store, err := e.Swarms.RemoteAttachmentStore()
+		if err != nil {
+			return nil, "", err
+		}
+		convKey := callerConvID
+		if convKey == "" {
+			if e.AllowUnverified {
+				for _, att := range store.List() {
+					if att.SwarmID == targetSwarmID || att.RemoteSwarmID == targetSwarmID {
+						convKey = att.LocalConvID
+						break
+					}
+				}
+			}
+		}
+		if convKey == "" {
+			return nil, "", errors.New("caller_conv_id is required to detach remote swarm attachment")
+		}
+		if err := store.Delete(convKey, targetSwarmID); err != nil {
+			return nil, "", err
+		}
+		out := map[string]any{
+			"swarm_id":      targetSwarmID,
+			"local_conv_id": convKey,
+			"detached":      true,
+		}
+		return out, fmt.Sprintf("Detached `%s` from remote swarm `%s`.", convKey, targetSwarmID), nil
+
+	default:
+		return nil, "", fmt.Errorf("unsupported nex_swarm_join action %q (want list, join, or leave)", action)
+	}
+}
+
+func (e *Executor) dispatchDecisionEval(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	if e == nil || e.Swarms == nil {
+		return nil, "", errors.New("swarm manager unavailable")
+	}
+	var req swarm.DecisionEvalRequest
+	if err := remarshal(args, &req); err != nil {
+		return nil, "", err
+	}
+	prompt := strings.TrimSpace(strArg(args, "prompt"))
+	ctxText := strings.TrimSpace(strArg(args, "context"))
+	if swarmID == "" && callerConvID != "" {
+		if resolved, err := e.Swarms.ResolveTargetSwarm(callerConvID, "", "nex_decision_eval", "", req.TaskName, ""); err == nil {
+			swarmID = resolved
+		}
+	}
+	req.SwarmID = nonEmpty(strings.TrimSpace(req.SwarmID), swarmID)
+	combinedInput := nonEmpty(prompt, strings.TrimSpace(req.Input))
+	if ctxText != "" {
+		if combinedInput == "" {
+			combinedInput = ctxText
+		} else {
+			combinedInput += "\n\ncontext:\n" + ctxText
+		}
+	}
+	req.Input = combinedInput
+
+	if req.Spec == nil && len(req.Questions) == 0 && combinedInput != "" {
+		hookLow := strings.ToLower(strings.TrimSpace(req.Hook))
+		switch hookLow {
+		case decisions.HookCostRouter:
+			spec := decisions.BuildCostRouterPrompt(decisions.CostRouterInput{
+				TaskName:       req.TaskName,
+				Purpose:        nonEmpty(prompt, combinedInput),
+				ContextSummary: ctxText,
+			})
+			if req.Model != "" {
+				spec.Request.Model = req.Model
+			}
+			req.Spec = &spec
+		case decisions.HookDAGReflex:
+			spec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
+				RunID:        req.SwarmID,
+				NodeID:       req.TaskName,
+				NodeName:     req.TaskName,
+				ErrorMessage: nonEmpty(prompt, combinedInput),
+				TaskSummary:  ctxText,
+			})
+			if req.Model != "" {
+				spec.Request.Model = req.Model
+			}
+			req.Spec = &spec
+		case decisions.HookDissentTriage:
+			spec := decisions.BuildDissentTriagePrompt(decisions.DissentTriageInput{
+				SwarmID:       req.SwarmID,
+				TaskName:      req.TaskName,
+				Assessment:    nonEmpty(prompt, combinedInput),
+				ReportSummary: ctxText,
+			})
+			if req.Model != "" {
+				spec.Request.Model = req.Model
+			}
+			req.Spec = &spec
+		default:
+			instr := nonEmpty(prompt, "Evaluate this decision request.")
+			req.Questions = map[string]decisions.Question{
+				"decision": {
+					Instructions: []decisions.Content{decisions.NewTextContent(instr)},
+					Noul: &decisions.NoulQuestion{
+						Criteria: &decisions.NoulCriteria{
+							TrueDescription:  "Yes / approve / actionable given the prompt and context.",
+							FalseDescription: "No / reject / non-actionable given the prompt and context.",
+						},
+					},
+				},
+			}
+			if req.PrimaryQID == "" {
+				req.PrimaryQID = "decision"
+			}
+		}
+	}
+
+	res, err := e.Swarms.EvaluateDecision(ctx, req)
+	if err != nil {
+		return nil, "", err
+	}
+	txt := fmt.Sprintf("Decision eval `hook=%s` source=`%s` ok=`%t`", nonEmpty(res.Hook, req.Hook), res.Source, res.OK)
+	if res.PredictedLabel != "" {
+		txt += fmt.Sprintf(" prediction=`%s` (conf=%.2f)", res.PredictedLabel, res.Confidence)
+	}
+	if res.Peer != "" {
+		txt += fmt.Sprintf(" peer=`%s`", res.Peer)
+	}
+	if res.Error != "" {
+		txt += fmt.Sprintf(" note=%q", res.Error)
+	}
+	return res, txt, nil
 }

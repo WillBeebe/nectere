@@ -2,6 +2,7 @@ package comlinkbridge
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/coordinator"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -781,6 +783,10 @@ func (h *InboundDaemonHandler) ensureInboundCommitReady(
 		}
 	}
 
+	var packetMesh PacketMeshFetcher
+	if h != nil && h.fed != nil {
+		packetMesh = h.fed.PacketMeshFetcher()
+	}
 	if err := ApplyCodeSync(ctx, ApplyCodeSyncRequest{
 		RepoDir:        baseRepoDir,
 		SwarmID:        op.SwarmID,
@@ -791,6 +797,7 @@ func (h *InboundDaemonHandler) ensureInboundCommitReady(
 		TargetBranch:   "",
 		MaxBundleBytes: h.maxTransferBytes,
 		LocalGitRemote: h.gitRemote,
+		PacketMesh:     packetMesh,
 	}); err != nil {
 		return fmt.Errorf("apply incoming code_sync into base repo: %w", err)
 	}
@@ -2234,6 +2241,23 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		}
 	}
 
+	if h.isRunCanceled(handle) {
+		return false
+	}
+	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
+		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
+		if err != nil {
+			if h.isClosing() || h.isRunCanceled(handle) {
+				return false
+			}
+			log.Printf("[comlinkbridge/inbound_runner] packet_mesh task artifact verification failed (swarm=%s member=%s task=%s): %v",
+				op.SwarmID, memberNorm, op.TaskName, err)
+			sendFailure(fmt.Sprintf("remote worker packet_mesh artifact verification failed: %v", err), nil)
+			return true
+		}
+		op.ArtifactPreview = string(verified.Payload)
+	}
+
 	var taskWT *remoteTaskWorktree
 	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
 	if !op.ReadOnly || hasIncomingCS {
@@ -2269,14 +2293,8 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		AgentName:      agentName,
 		RequestedModel: resolved.Enum,
 		WorkspaceURIs:  wsURIs,
-		Tags: []string{
-			"nectere",
-			"comlink-remote-worker",
-			"swarm:" + op.SwarmID,
-			"member:" + memberNorm,
-			"task:" + op.TaskName,
-		},
-		Title: fmt.Sprintf("[Nectere Remote @%s] %s", memberNorm, truncateRunes(op.TaskName, 48)),
+		Tags:           BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, false, h.hasRemoteSingleTaskBridge(op.SwarmID)),
+		Title:          fmt.Sprintf("[Nectere Remote @%s] %s", memberNorm, truncateRunes(op.TaskName, 48)),
 	})
 	if err != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
@@ -2511,6 +2529,20 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return false
 	}
 
+	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
+		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
+		if err != nil {
+			if h.isClosing() || h.isRunCanceled(handle) {
+				return false
+			}
+			log.Printf("[comlinkbridge/inbound_runner] packet_mesh review artifact verification failed (swarm=%s member=%s task=%s): %v",
+				op.SwarmID, memberNorm, op.TaskName, err)
+			sendReview(true, fmt.Sprintf("fail-closed dissent: packet_mesh artifact verification failed: %v", err))
+			return true
+		}
+		op.ArtifactPreview = string(verified.Payload)
+	}
+
 	var reviewWT *remoteTaskWorktree
 	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
 	if hasIncomingCS {
@@ -2539,14 +2571,8 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		AgentName:      agentName,
 		RequestedModel: resolved.Enum,
 		WorkspaceURIs:  wsURIs,
-		Tags: []string{
-			"nectere",
-			"comlink-remote-verifier",
-			"swarm:" + op.SwarmID,
-			"member:" + memberNorm,
-			"task:" + op.TaskName,
-		},
-		Title: fmt.Sprintf("[Nectere Remote Review @%s] %s", memberNorm, truncateRunes(op.TaskName, 44)),
+		Tags:           BuildRemoteSingleTaskTags(op.SwarmID, op.MemberName, op.TaskName, true, h.hasRemoteSingleTaskBridge(op.SwarmID)),
+		Title:          fmt.Sprintf("[Nectere Remote Review @%s] %s", memberNorm, truncateRunes(op.TaskName, 44)),
 	})
 	if err != nil {
 		if h.isClosing() || h.isRunCanceled(handle) {
@@ -2849,61 +2875,283 @@ func cancelCascadesBounded(ls lsclient.API, cascadeIDs []string) {
 	wg.Wait()
 }
 
-// resolveInboundModel resolves the model in strict priority order:
-// ModelRequested -> ModelEnum -> ModelLabel -> default.
-func resolveInboundModel(ctx context.Context, ls lsclient.API, op remoteOpMessage, isVerifier bool) lsclient.ResolvedModel {
-	candidates := []string{
-		strings.TrimSpace(op.ModelRequested),
-		strings.TrimSpace(op.ModelEnum),
-		strings.TrimSpace(op.ModelLabel),
+func hasModelEnumMarker(s string) bool {
+	return strings.Contains(strings.ToUpper(strings.TrimSpace(s)), "MODEL_")
+}
+
+func isComposerHostModelID(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "composer" || strings.HasPrefix(low, "composer-")
+}
+
+func hasNonCodexInboundMarker(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
 	}
-	hasExplicit := false
-	for _, cand := range candidates {
+	for _, tok := range []string{
+		"gemini", "claude", "opus", "sonnet", "haiku",
+		"flash-lite", "flash lite", "flash-next", "flash next", "flash",
+		"pro-next", "pro next", "pro-max", "pro max", "pro-high", "pro high",
+		"pro-orchestrator", "pro orchestrator",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return low == "pro"
+}
+
+func isClaudeInboundModelID(s string) bool {
+	base := strings.TrimSpace(s)
+	if idx := strings.IndexAny(base, ":@["); idx >= 0 {
+		base = strings.TrimSpace(base[:idx])
+	}
+	return swarm.IsClaudeModelID(base)
+}
+
+func receivingHostKind(ls lsclient.API, models []lsclient.ModelInfo) string {
+	modelIDs := make([]string, 0, len(models))
+	hasModelEnum := false
+	for _, m := range models {
+		id := strings.TrimSpace(m.ModelEnum)
+		if id == "" {
+			continue
+		}
+		if hasModelEnumMarker(id) {
+			hasModelEnum = true
+		}
+		modelIDs = append(modelIDs, id)
+	}
+	if kinds := localHostKinds(ls, modelIDs); len(kinds) > 0 {
+		if hk := swarm.NormalizeHostKind(kinds[0]); hk != "" {
+			return hk
+		}
+	}
+	if hasModelEnum {
+		return harness.HostAntigravity
+	}
+	return ""
+}
+
+func catalogContainsModel(models []lsclient.ModelInfo, query string) bool {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return false
+	}
+	for _, m := range models {
+		if strings.EqualFold(strings.TrimSpace(m.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(m.Label), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func catalogContainsEnabledEnum(models []lsclient.ModelInfo, enum string) bool {
+	for _, m := range models {
+		if !m.Disabled && strings.EqualFold(strings.TrimSpace(m.ModelEnum), enum) {
+			return true
+		}
+	}
+	return false
+}
+
+func catalogLabelForEnum(models []lsclient.ModelInfo, enum string) string {
+	for _, m := range models {
+		if strings.EqualFold(strings.TrimSpace(m.ModelEnum), enum) {
+			return strings.TrimSpace(m.Label)
+		}
+	}
+	return ""
+}
+
+func isModelCandidateCompatibleWithHost(hostKind, cand string, models []lsclient.ModelInfo) bool {
+	trimmed := strings.TrimSpace(cand)
+	if trimmed == "" {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	isEnum := hasModelEnumMarker(trimmed)
+	if hostKind != "" && hostKind != harness.HostAntigravity && isEnum {
+		return false
+	}
+	switch hostKind {
+	case harness.HostAntigravity:
+		return !swarm.IsCodexModelID(trimmed) && !swarm.IsOpenCodeModelID(trimmed) && !isComposerHostModelID(trimmed)
+	case harness.HostCodex:
+		if swarm.IsOpenCodeModelID(trimmed) || isComposerHostModelID(trimmed) {
+			return false
+		}
+		if catalogContainsModel(models, trimmed) {
+			return true
+		}
+		if hasNonCodexInboundMarker(trimmed) {
+			return false
+		}
+		if _, _, fam, _, ok := swarm.CanonicalModelSpec(trimmed); ok && swarm.NormalizeProviderFamily(fam) != "openai" {
+			return false
+		}
+		switch low {
+		case "codex", "codex-default", "codex-mini", "mini", "openai-codex", "default":
+			return true
+		}
+		return swarm.IsCodexModelID(trimmed)
+	case harness.HostCursor:
+		return !swarm.IsOpenCodeModelID(trimmed)
+	case harness.HostClaude:
+		if swarm.IsOpenCodeModelID(trimmed) || isComposerHostModelID(trimmed) || swarm.IsCodexModelID(trimmed) {
+			return false
+		}
+		if catalogContainsModel(models, trimmed) {
+			return true
+		}
+		if _, _, fam, _, ok := swarm.CanonicalModelSpec(trimmed); ok && swarm.NormalizeProviderFamily(fam) != "anthropic" {
+			return false
+		}
+		return isClaudeInboundModelID(trimmed)
+	case harness.HostOpenCode:
+		return !isComposerHostModelID(trimmed)
+	default:
+		return true
+	}
+}
+
+func isResolvedModelCompatibleWithHost(hostKind string, res lsclient.ResolvedModel, models []lsclient.ModelInfo) bool {
+	enum := strings.TrimSpace(res.Enum)
+	label := strings.TrimSpace(res.Label)
+	if enum == "" && label == "" {
+		return false
+	}
+	if enum != "" {
+		lowEnum := strings.ToLower(enum)
+		if strings.HasPrefix(lowEnum, "auto:") {
+			return false
+		}
+		if lowEnum == "auto" {
+			return hostKind == harness.HostCursor || catalogContainsEnabledEnum(models, "auto")
+		}
+		if !isModelCandidateCompatibleWithHost(hostKind, enum, models) {
+			return false
+		}
+	}
+	return true
+}
+
+func pickDefaultEnabledModel(models []lsclient.ModelInfo, hostKind string) (lsclient.ResolvedModel, bool) {
+	var firstEnabled lsclient.ResolvedModel
+	for _, m := range models {
+		enum := strings.TrimSpace(m.ModelEnum)
+		if m.Disabled || enum == "" {
+			continue
+		}
+		cand := lsclient.ResolvedModel{Enum: enum, Label: strings.TrimSpace(m.Label)}
+		if !isResolvedModelCompatibleWithHost(hostKind, cand, models) {
+			continue
+		}
+		if m.IsDefault {
+			return cand, true
+		}
+		if firstEnabled.Enum == "" {
+			firstEnabled = cand
+		}
+	}
+	return firstEnabled, firstEnabled.Enum != ""
+}
+
+// resolveInboundModel resolves the inbound model against the receiving host's
+// compatibility rules and live catalog in order:
+// compatible explicit candidates (ModelRequested -> ModelEnum -> ModelLabel) ->
+// receiving host auto:<cost_tier> -> auto -> enabled IsDefault -> first enabled model.
+// Hardcoded "pro"/"flash" fallbacks run only on Antigravity when the live catalog is empty.
+func resolveInboundModel(ctx context.Context, ls lsclient.API, op remoteOpMessage, isVerifier bool) lsclient.ResolvedModel {
+	if isNilLS(ls) {
+		return lsclient.ResolvedModel{}
+	}
+	models, _ := ls.GetModels(ctx)
+	hostKind := receivingHostKind(ls, models)
+
+	tried := make(map[string]struct{}, 5)
+	tryResolve := func(raw string) (lsclient.ResolvedModel, bool) {
+		q := strings.TrimSpace(raw)
+		if q == "" {
+			return lsclient.ResolvedModel{}, false
+		}
+		key := strings.ToLower(q)
+		if _, seen := tried[key]; seen {
+			return lsclient.ResolvedModel{}, false
+		}
+		tried[key] = struct{}{}
+		res, err := ls.ResolveModel(ctx, q)
+		if err != nil {
+			return lsclient.ResolvedModel{}, false
+		}
+		res.Enum = strings.TrimSpace(res.Enum)
+		res.Label = strings.TrimSpace(res.Label)
+		if !isResolvedModelCompatibleWithHost(hostKind, res, models) {
+			return lsclient.ResolvedModel{}, false
+		}
+		if res.Enum != "" && res.Label == "" {
+			res.Label = catalogLabelForEnum(models, res.Enum)
+		}
+		return res, true
+	}
+
+	var requestedAutoTier string
+	for _, raw := range []string{op.ModelRequested, op.ModelEnum, op.ModelLabel} {
+		cand := strings.TrimSpace(raw)
 		if cand == "" {
 			continue
 		}
-		hasExplicit = true
-		if !isNilLS(ls) {
-			if res, err := ls.ResolveModel(ctx, cand); err == nil && (strings.TrimSpace(res.Enum) != "" || strings.TrimSpace(res.Label) != "") {
-				if strings.TrimSpace(res.Enum) == "" {
-					res.Enum = strings.TrimSpace(op.ModelEnum)
-				}
-				if strings.TrimSpace(res.Label) == "" {
-					res.Label = strings.TrimSpace(op.ModelLabel)
-				}
-				return res
+		low := strings.ToLower(cand)
+		if tier, ok := strings.CutPrefix(low, "auto:"); ok {
+			if norm := swarm.NormalizeCostTier(tier); norm != "" && requestedAutoTier == "" {
+				requestedAutoTier = norm
 			}
+			continue
+		}
+		if low == "auto" {
+			continue
+		}
+		if !isModelCandidateCompatibleWithHost(hostKind, cand, models) {
+			continue
+		}
+		if res, ok := tryResolve(cand); ok {
+			return res
 		}
 	}
-	if hasExplicit {
-		for _, cand := range candidates {
-			if cand == "" {
+
+	costTier := requestedAutoTier
+	if costTier == "" {
+		costTier = swarm.NormalizeCostTier(op.CostTier)
+	}
+	if costTier != "" {
+		if res, ok := tryResolve("auto:" + costTier); ok {
+			return res
+		}
+	}
+	if res, ok := tryResolve("auto"); ok {
+		return res
+	}
+	if def, ok := pickDefaultEnabledModel(models, hostKind); ok {
+		return def
+	}
+
+	// Offline Antigravity compatibility only (never pass hardcoded pro/flash or MODEL_* off Antigravity).
+	if hostKind == harness.HostAntigravity && len(models) == 0 {
+		for _, raw := range []string{op.ModelRequested, op.ModelEnum, op.ModelLabel} {
+			cand := strings.TrimSpace(raw)
+			if cand == "" || !isModelCandidateCompatibleWithHost(hostKind, cand, nil) {
 				continue
 			}
 			if cEnum, cLabel, _, _, ok := swarm.CanonicalModelSpec(cand); ok {
 				return lsclient.ResolvedModel{Enum: cEnum, Label: cLabel}
 			}
 		}
-		return lsclient.ResolvedModel{
-			Enum:  strings.TrimSpace(op.ModelEnum),
-			Label: nonEmptyString(op.ModelLabel, op.ModelRequested),
-		}
-	}
-
-	// No explicit model requested: resolve default from live catalog or role default alias.
-	if !isNilLS(ls) {
-		if models, err := ls.GetModels(ctx); err == nil {
-			for _, m := range models {
-				if !m.Disabled && m.IsDefault && strings.TrimSpace(m.ModelEnum) != "" {
-					return lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label}
-				}
-			}
-		}
 		defaultAlias := "pro"
 		if isVerifier {
 			defaultAlias = "flash"
 		}
-		if res, err := ls.ResolveModel(ctx, defaultAlias); err == nil && (strings.TrimSpace(res.Enum) != "" || strings.TrimSpace(res.Label) != "") {
+		if res, ok := tryResolve(defaultAlias); ok {
 			return res
 		}
 	}
@@ -2937,45 +3185,39 @@ func inferInboundProviderFamily(label, enum, requested string) string {
 		strings.Contains(joined, "pro-orchestrator") ||
 		slices.Contains(strings.Fields(joined), "pro"):
 		return "google"
-	case strings.Contains(joined, "openai") ||
+	case swarm.IsCodexModelID(enum) ||
+		swarm.IsCodexModelID(label) ||
+		strings.Contains(joined, "openai") ||
 		strings.Contains(joined, "gpt") ||
 		strings.Contains(joined, "o1-") ||
 		strings.Contains(joined, "o3-") ||
 		strings.Contains(joined, "o4-") ||
 		strings.Contains(joined, "codex"):
 		return "openai"
+	case isComposerHostModelID(enum) || isComposerHostModelID(label) || strings.Contains(joined, "composer"):
+		return "composer"
 	default:
+		if prov, _, ok := strings.Cut(strings.TrimSpace(enum), "/"); ok && strings.TrimSpace(prov) != "" && !hasModelEnumMarker(enum) {
+			if norm := swarm.NormalizeProviderFamily(prov); norm != "" {
+				return norm
+			}
+		}
 		return "other"
 	}
 }
 
-func buildInboundAttestation(op remoteOpMessage, resolved lsclient.ResolvedModel) *nex.ExecutionAttestation {
-	modelID := nonEmptyString(resolved.Enum,
-		nonEmptyString(resolved.Label,
-			nonEmptyString(op.ModelEnum,
-				nonEmptyString(op.ModelLabel, op.ModelRequested))))
-	family := inferInboundProviderFamily(
-		nonEmptyString(resolved.Label, op.ModelLabel),
-		nonEmptyString(resolved.Enum, op.ModelEnum),
-		op.ModelRequested,
-	)
-	costTier := swarm.NormalizeCostTier(op.CostTier)
-	switch costTier {
-	case swarm.CostTierTrivial, swarm.CostTierStandard, swarm.CostTierComplex, swarm.CostTierCritical:
-	default:
-		costTier = ""
-	}
-	if costTier == "" && (resolved.Label != "" || resolved.Enum != "" || op.ModelRequested != "" || op.ModelLabel != "" || op.ModelEnum != "") {
-		rank := swarm.InferModelCostRank(
-			nonEmptyString(resolved.Label, op.ModelLabel),
-			nonEmptyString(resolved.Enum, op.ModelEnum),
-			op.ModelRequested,
-		)
-		costTier = swarm.CostTierFromRank(rank)
-	}
-	if family == "" && modelID == "" && costTier == "" {
+// buildInboundAttestation stamps ExecutionAttestation strictly from the resolved
+// local model, ignoring op's requested/foreign model fields and cost tier so
+// cross-host fallback never fabricates a provider family, model ID, or tier.
+func buildInboundAttestation(_ remoteOpMessage, resolved lsclient.ResolvedModel) *nex.ExecutionAttestation {
+	resEnum := strings.TrimSpace(resolved.Enum)
+	resLabel := strings.TrimSpace(resolved.Label)
+	if resEnum == "" && resLabel == "" {
 		return nil
 	}
+	modelID := nonEmptyString(resEnum, resLabel)
+	family := inferInboundProviderFamily(resLabel, resEnum, "")
+	costTier := swarm.CostTierFromRank(swarm.InferModelCostRank(resLabel, resEnum, ""))
 	return &nex.ExecutionAttestation{
 		ProviderFamily: truncateRunes(strings.TrimSpace(family), 64),
 		ModelID:        truncateRunes(strings.TrimSpace(modelID), 128),
@@ -3751,4 +3993,50 @@ func sanitizeIDToken(s string) string {
 		}
 	}
 	return truncateRunes(b.String(), 40)
+}
+
+func (h *InboundDaemonHandler) hasRemoteSingleTaskBridge(swarmID string) bool {
+	if h == nil || h.swarms == nil {
+		return false
+	}
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" {
+		return false
+	}
+	_, enrolled := h.swarms.GetSwarmReadOnly(sid)
+	return enrolled
+}
+
+func (h *InboundDaemonHandler) fetchInboundArtifactPacket(
+	ctx context.Context,
+	meta InboundMessageContext,
+	ref RemoteArtifactPacketRef,
+	expectedSHA string,
+) (VerifiedRemoteArtifactPacket, error) {
+	if h == nil || h.fed == nil {
+		return VerifiedRemoteArtifactPacket{}, ErrPacketSpillUnavailable
+	}
+	fetcher := h.fed.PacketMeshFetcher()
+	if fetcher == nil {
+		return VerifiedRemoteArtifactPacket{}, ErrPacketSpillUnavailable
+	}
+	var expectedPub ed25519.PublicKey
+	if meta.PeerPub != nil && len(meta.PeerPub.Signing) == ed25519.PublicKeySize {
+		expectedPub = ed25519.PublicKey(slices.Clone(meta.PeerPub.Signing))
+	} else {
+		expectedPub = h.fed.peerDaemonPublicKey(meta.PeerNumber)
+	}
+	verified, err := FetchVerifiedRemoteArtifactPacket(ctx, FetchVerifiedRemoteArtifactPacketRequest{
+		Fetcher:           fetcher,
+		Ref:               ref,
+		ExpectedAuthorPub: expectedPub,
+		MaxBytes:          h.maxTransferBytes,
+	})
+	if err != nil {
+		return VerifiedRemoteArtifactPacket{}, err
+	}
+	if want := strings.TrimSpace(expectedSHA); want != "" && !strings.EqualFold(verified.Ref.TotalSHA256, want) {
+		return VerifiedRemoteArtifactPacket{}, fmt.Errorf("%w: artifact digest %s != expected %s", ErrPacketDigest, verified.Ref.TotalSHA256, want)
+	}
+	return verified, nil
 }

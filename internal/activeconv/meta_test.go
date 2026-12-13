@@ -399,3 +399,69 @@ func TestNormalizeToolName_MCPAndOpenCodePrefixes(t *testing.T) {
 	convID, ok, err := VerifyAndStripCaller("secret-key", "mcp_nectere_nex_witness_review", args)
 	acReq(t, err == nil && ok && convID == "conv-1", "cross-prefix caller verify failed: conv=%q ok=%v err=%v", convID, ok, err)
 }
+
+func TestDiscoverCodexRuntime_CrossHostOptInAndIsolation(t *testing.T) {
+	clearRuntimeEnv := func(t *testing.T, home string) {
+		t.Helper()
+		t.Setenv("HOME", home)
+		t.Setenv("CODEX_HOME", "")
+		t.Setenv("CLAUDE_PLUGIN_DATA", "")
+		t.Setenv("PLUGIN_DATA", "")
+		t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
+		t.Setenv("NECTERE_DATA_DIR", "")
+		t.Setenv("NECTERE_RUNTIME_FILE", "")
+		t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
+		t.Setenv(EnvAllowCrossHostRuntime, "")
+	}
+
+	home := t.TempDir()
+	clearRuntimeEnv(t, home)
+
+	agRTFile := filepath.Join(home, "ag-runtime.json")
+	writeJSONFile(t, agRTFile, RuntimeInfo{Port: 44101, Token: "ag-tok", Host: "antigravity", PID: os.Getpid()})
+	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", agRTFile)
+
+	coldCodexData := filepath.Join(home, "cold-codex")
+	t.Setenv("NECTERE_DATA_DIR", coldCodexData)
+
+	// Default isolated: missing Codex runtime does not fall back to Antigravity runtime.
+	acReq(t, !AllowCrossHostRuntime(), "AllowCrossHostRuntime should default false")
+	_, gotPath, err := DiscoverCodexRuntime()
+	acReq(t, errors.Is(err, os.ErrNotExist) && gotPath == filepath.Join(coldCodexData, "runtime.json"),
+		"default DiscoverCodexRuntime should isolate missing runtime: path=%q err=%v", gotPath, err)
+
+	// Explicitly disabled values keep isolation intact.
+	for _, v := range []string{"0", "false", "off", "no", "invalid"} {
+		t.Setenv(EnvAllowCrossHostRuntime, v)
+		acReq(t, !AllowCrossHostRuntime(), "AllowCrossHostRuntime(%q) should be false", v)
+		_, _, err := DiscoverCodexRuntime()
+		acReq(t, errors.Is(err, os.ErrNotExist), "DiscoverCodexRuntime with %q should remain isolated, got err=%v", v, err)
+	}
+
+	// Default isolated: direct non-codex host file is rejected.
+	t.Setenv(EnvAllowCrossHostRuntime, "")
+	t.Setenv("NECTERE_RUNTIME_FILE", agRTFile)
+	_, gotPath, err = DiscoverCodexRuntime()
+	acReq(t, err != nil && gotPath == agRTFile, "default DiscoverCodexRuntime should reject non-codex host file: path=%q err=%v", gotPath, err)
+
+	// Explicit NECTERE_ALLOW_CROSS_HOST_RUNTIME=1 allows fallback when Codex runtime is absent.
+	t.Setenv("NECTERE_RUNTIME_FILE", "")
+	t.Setenv(EnvAllowCrossHostRuntime, "1")
+	acReq(t, AllowCrossHostRuntime(), "AllowCrossHostRuntime(1) should be true")
+	rt, gotPath, err := DiscoverCodexRuntime()
+	acReq(t, err == nil && rt != nil && rt.Host == "antigravity" && rt.Port == 44101 && gotPath == agRTFile,
+		"DiscoverCodexRuntime cross-host fallback failed: rt=%+v path=%q err=%v", rt, gotPath, err)
+
+	// Explicit opt-in also accepts direct non-codex host in NECTERE_DATA_DIR/runtime.json.
+	acReq(t, os.MkdirAll(coldCodexData, 0o700) == nil, "mkdir coldCodexData")
+	codexDirectPath := filepath.Join(coldCodexData, "runtime.json")
+	writeJSONFile(t, codexDirectPath, RuntimeInfo{Port: 44102, Token: "claude-tok", Host: "claude", PID: os.Getpid()})
+	rt, gotPath, err = DiscoverCodexRuntime()
+	acReq(t, err == nil && rt != nil && rt.Host == "claude" && rt.Port == 44102 && gotPath == codexDirectPath,
+		"DiscoverCodexRuntime cross-host direct failed: rt=%+v path=%q err=%v", rt, gotPath, err)
+
+	// Invalid port is still rejected even with cross-host opt-in enabled.
+	writeJSONFile(t, codexDirectPath, RuntimeInfo{Port: 0, Token: "bad", Host: "claude"})
+	_, _, err = DiscoverCodexRuntime()
+	acReq(t, err != nil, "DiscoverCodexRuntime must reject port<=0 even when cross-host is enabled")
+}

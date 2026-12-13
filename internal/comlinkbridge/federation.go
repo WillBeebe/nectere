@@ -3,6 +3,7 @@ package comlinkbridge
 import (
 	"container/list"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -35,6 +36,7 @@ const (
 	ComlinkAgreementV2     = "comlink-agreement-v2"
 	ComlinkAgreementV3     = "comlink-agreement-v3"
 	ComlinkCapROCommitSync = "comlink/ro-commit-sync-v1"
+	ComlinkCapPacketMesh   = "packet_mesh"
 
 	defaultSyncedCommitTTL = 15 * time.Minute
 	defaultBundleCacheTTL  = 2 * time.Minute
@@ -97,6 +99,54 @@ const (
 	// EnvHostRoleHint sets the advertised HostCapacity.RoleHint ("general", "worker", "verifier_farm", "edge").
 	EnvHostRoleHint = "NECTERE_HOST_ROLE_HINT"
 )
+
+// IsDecisionEvalOp reports whether op is one of the Track 4 cross-host decision
+// evaluation wire ops (OpDecisionEval / OpDecisionEvalResp).
+func IsDecisionEvalOp(op string) bool {
+	return op == OpDecisionEval || op == OpDecisionEvalResp
+}
+
+// IsKnownFederationOp reports whether op is a registered Comlink wire op across
+// core execution, workspace bus, packet mesh, custody, remote control (Track 2),
+// or remote decision evaluation (Track 4).
+func IsKnownFederationOp(op string) bool {
+	switch op {
+	case OpHostHello,
+		OpHostHeartbeat,
+		OpHostCapacity,
+		OpRepoSyncProbe,
+		OpRepoSyncHeads,
+		OpTaskDispatch,
+		OpTaskDispatchBatch,
+		OpReviewRequest,
+		OpTaskCancel,
+		OpWorkReport,
+		OpWitnessReview,
+		OpAccordVoteRequest,
+		OpAccordVoteSubmit,
+		OpBoardDelta,
+		OpBlackboardPromote,
+		OpChildSwarmDispatch,
+		OpChildSwarmPrune,
+		OpChildRollupReturn,
+		OpArtifactChunk,
+		OpArtifactAck,
+		OpBackpressure,
+		OpWorkspaceAnnounce,
+		OpWorkspaceLeaseDelta,
+		OpWorkspaceMessage,
+		OpWorkspaceBlackboard,
+		OpWorkspaceDigest,
+		OpWorkspaceDigestReq,
+		OpCustodyApply,
+		OpCustodyApplyReply,
+		OpCustodyStatus,
+		OpCustodyStatusReply:
+		return true
+	default:
+		return IsRemoteControlOp(op) || IsDecisionEvalOp(op) || IsPacketOp(op)
+	}
+}
 
 func parseEnvTruthy(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -494,6 +544,9 @@ type remoteOpMessage struct {
 	// External custody RPC envelopes (OpCustodyApply / OpCustodyStatus)
 	CustodyRequestID string          `json:"custody_request_id,omitempty"`
 	CustodyPayload   json.RawMessage `json:"custody_payload,omitempty"`
+
+	// Track 3 verified packet_mesh artifact handoff reference (PacketKindWork / PacketKindReview / PacketKindBundle / PacketKindReplLog)
+	ArtifactPacketRef *RemoteArtifactPacketRef `json:"artifact_packet_ref,omitempty"`
 }
 
 type signedWorkspaceEventPayload struct {
@@ -2595,4 +2648,31 @@ func estimateDurationHistP95Ms(snap telemetry.DurationHistSnapshot) int64 {
 		return int64(snap.MaxNs / uint64(time.Millisecond))
 	}
 	return 60000
+}
+
+func (f *PeerSessions) peerSupportsPacketMesh(peerNum string) bool {
+	if f == nil || peerNum == "" {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c := f.circuits[peerNum]; c != nil {
+		return capabilitySliceContains(c.peerCapabilities, ComlinkCapPacketMesh) ||
+			capabilitySliceContains(c.capacity.Capabilities, ComlinkCapPacketMesh)
+	}
+	return false
+}
+
+func (f *PeerSessions) peerDaemonPublicKey(peerNum string) ed25519.PublicKey {
+	if f == nil || peerNum == "" {
+		return nil
+	}
+	f.mu.Lock()
+	c := f.circuits[peerNum]
+	var pub ed25519.PublicKey
+	if c != nil && c.peerPub != nil && len(c.peerPub.Signing) == ed25519.PublicKeySize {
+		pub = slices.Clone(c.peerPub.Signing)
+	}
+	f.mu.Unlock()
+	return pub
 }

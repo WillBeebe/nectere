@@ -1029,3 +1029,186 @@ func TestResolveCanonicalAgentsMarkdownLayout(t *testing.T) {
 		t.Fatalf("expected custom-builder from agents/<name>/agent.md to be read-write")
 	}
 }
+
+func TestDriver_ExecTokenResolverChildCoordinatorAndRemoteOnly(t *testing.T) {
+	dataDir := t.TempDir()
+	var tokMu sync.RWMutex
+	tokens := map[string]string{}
+	var remoteResolverCalls atomic.Int32
+	var remoteConvID atomic.Value
+
+	var reqMu sync.Mutex
+	mcpBySession := map[string][]byte{}
+	tr := &mockTransport{
+		turnHandler: func(req TurnRequest) (TurnStream, error) {
+			raw, err := os.ReadFile(filepath.Join(req.ConfigDir, "mcp.json"))
+			if err != nil {
+				return nil, err
+			}
+			reqMu.Lock()
+			mcpBySession[req.SessionID] = raw
+			reqMu.Unlock()
+			return newMockTurnStream(TurnEvent{Type: "result", Text: "ok"}), nil
+		},
+	}
+
+	drvRaw, err := harness.Open(context.Background(), harness.Config{
+		Host:    harness.HostCursor,
+		DataDir: dataDir,
+		MCPURL:  "http://127.0.0.1:44126/mcp",
+		ExecTokenResolver: func(convID string) string {
+			if rc, _ := remoteConvID.Load().(string); rc != "" && convID == rc {
+				remoteResolverCalls.Add(1)
+			}
+			tokMu.RLock()
+			defer tokMu.RUnlock()
+			return tokens[convID]
+		},
+		Options: map[string]any{"transport": tr},
+	})
+	if err != nil {
+		t.Fatalf("harness.Open: %v", err)
+	}
+	drv := drvRaw.(*Driver)
+	t.Cleanup(func() { _ = drv.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Local child coordinator + Comlink-spawned child coordinator bind late-minted tokens (registered after StartCascade).
+	localCoordID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "nexum-swarm:swm-local-child", "member:coordinator"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(local child coord): %v", err)
+	}
+	remoteCoordID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "comlink-remote-child-coordinator", "swarm:swm-remote-child", "parent:swm-parent", "member:coordinator"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(remote child coord): %v", err)
+	}
+	remOnlyID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "comlink-remote-worker", "swarm:swm-parent", "member:w-rem", "task:t3", "nectere-remote-only"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(remote-only): %v", err)
+	}
+	remoteConvID.Store(remOnlyID)
+
+	const (
+		localTok   = "nexexec1.local-child.sig1"
+		remoteTok1 = "nexexec1.remote-child.sig1"
+		remoteTok2 = "nexexec1.remote-child.sig2"
+		synthConv  = "comlink-child:swm-remote-synth:coordinator"
+		synthTok   = "nexexec1.remote-synth.sig1"
+	)
+	tokMu.Lock()
+	tokens[localCoordID] = "  " + localTok + "  "
+	tokens[remoteCoordID] = remoteTok1
+	tokens[synthConv] = synthTok
+	tokens[remOnlyID] = "nexexec1.must-not-be-used.sig"
+	tokMu.Unlock()
+
+	for _, cid := range []string{localCoordID, remoteCoordID, synthConv, remOnlyID} {
+		if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: cid, Prompt: "boot"}); err != nil {
+			t.Fatalf("SendUserCascadeMessage(%s): %v", cid, err)
+		}
+		if _, err := drv.WaitForConversationFullyIdle(ctx, cid, true); err != nil {
+			t.Fatalf("WaitForConversationFullyIdle(%s): %v", cid, err)
+		}
+	}
+
+	// Rotate remote child coordinator token and verify fresh resolution on subsequent turn.
+	tokMu.Lock()
+	tokens[remoteCoordID] = remoteTok2
+	tokMu.Unlock()
+	if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: remoteCoordID, Prompt: "next"}); err != nil {
+		t.Fatalf("SendUserCascadeMessage(rotated): %v", err)
+	}
+	if _, err := drv.WaitForConversationFullyIdle(ctx, remoteCoordID, true); err != nil {
+		t.Fatalf("WaitForConversationFullyIdle(rotated): %v", err)
+	}
+
+	// Control characters in resolved token fail closed to empty.
+	tokMu.Lock()
+	tokens[localCoordID] = "nexexec1.bad\ntoken"
+	tokMu.Unlock()
+	if err := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: localCoordID, Prompt: "bad-tok"}); err != nil {
+		t.Fatalf("SendUserCascadeMessage(bad-tok): %v", err)
+	}
+	if _, err := drv.WaitForConversationFullyIdle(ctx, localCoordID, true); err != nil {
+		t.Fatalf("WaitForConversationFullyIdle(bad-tok): %v", err)
+	}
+
+	tr.mu.Lock()
+	reqs := slices.Clone(tr.turnReqs)
+	tr.mu.Unlock()
+	if len(reqs) != 6 {
+		t.Fatalf("turnReqs count = %d, want 6", len(reqs))
+	}
+	wantTokens := []struct {
+		cid string
+		tok string
+	}{
+		{localCoordID, localTok},
+		{remoteCoordID, remoteTok1},
+		{synthConv, synthTok},
+		{remOnlyID, ""},
+		{remoteCoordID, remoteTok2},
+		{localCoordID, ""},
+	}
+	for i, w := range wantTokens {
+		if reqs[i].SessionID != w.cid || reqs[i].ExecToken != w.tok || reqs[i].ReadOnly {
+			t.Fatalf("turn[%d] = (sid=%q tok=%q ro=%v), want (sid=%q tok=%q ro=false)",
+				i, reqs[i].SessionID, reqs[i].ExecToken, reqs[i].ReadOnly, w.cid, w.tok)
+		}
+	}
+	if got := remoteResolverCalls.Load(); got != 0 {
+		t.Fatalf("expected ExecTokenResolver skipped for remote-only session, got %d calls", got)
+	}
+
+	reqMu.Lock()
+	remoteMCP := mcpBySession[remoteCoordID]
+	synthMCP := mcpBySession[synthConv]
+	remOnlyMCP := mcpBySession[remOnlyID]
+	badTokMCP := mcpBySession[localCoordID]
+	reqMu.Unlock()
+	for name, raw := range map[string][]byte{"remoteCoord": remoteMCP, "synthCoord": synthMCP} {
+		if !bytes.Contains(raw, []byte("${env:NECTERE_EXEC_TOKEN}")) {
+			t.Fatalf("%s mcp.json missing env token placeholder: %s", name, raw)
+		}
+		if bytes.Contains(raw, []byte("nexexec1.")) {
+			t.Fatalf("%s mcp.json leaked raw exec token: %s", name, raw)
+		}
+	}
+	for name, raw := range map[string][]byte{"remoteOnly": remOnlyMCP, "controlChar": badTokMCP} {
+		if bytes.Contains(raw, []byte("NECTERE_EXEC_TOKEN")) || bytes.Contains(raw, []byte("Authorization")) {
+			t.Fatalf("%s mcp.json unexpectedly configured Authorization header: %s", name, raw)
+		}
+	}
+
+	// Concurrent turn dispatch race check across remote child coordinator and remote-only session.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 6)
+	for range 3 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if e := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: remoteCoordID, Prompt: "ping"}); e != nil {
+				errCh <- e
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if e := drv.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: remOnlyID, Prompt: "ping"}); e != nil {
+				errCh <- e
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent SendUserCascadeMessage: %v", e)
+	}
+}

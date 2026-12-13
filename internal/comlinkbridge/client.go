@@ -117,7 +117,18 @@ func normalizeNectereOp(raw string) string {
 		OpWorkspaceMessage,
 		OpWorkspaceBlackboard,
 		OpWorkspaceDigest,
-		OpWorkspaceDigestReq:
+		OpWorkspaceDigestReq,
+		OpSwarmList,
+		OpSwarmListResp,
+		OpSwarmInit,
+		OpSwarmInitResp,
+		OpSwarmJoin,
+		OpSwarmJoinResp,
+		OpSwarmRPC,
+		OpSwarmRPCResp,
+		OpMemberWake,
+		OpDecisionEval,
+		OpDecisionEvalResp:
 		return raw
 	default:
 		return "other"

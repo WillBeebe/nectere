@@ -29,6 +29,94 @@ type remoteDelivery interface {
 	syncCommittedRepoToPeerSingleFlight(context.Context, string, string, string, string, int, string, string, string, []string, bool, bool) (CodeSyncSpec, string, func(error), error)
 }
 
+type packetMeshCapabilityProvider interface {
+	peerSupportsPacketMesh(peerNum string) bool
+}
+
+type packetMeshFetcherProvider interface {
+	PacketMeshFetcher() PacketMeshFetcher
+}
+
+func (f *RemoteOperations) tryPublishPacketMeshArtifact(
+	ctx context.Context,
+	peerNum, swarmID, taskID string,
+	generation uint64,
+	kind PacketKind,
+	finalSummary string,
+	payload []byte,
+) (*RemoteArtifactPacketRef, bool, error) {
+	if f == nil || f.delivery == nil {
+		return nil, false, nil
+	}
+	capProv, hasCap := f.delivery.(packetMeshCapabilityProvider)
+	if !hasCap || !capProv.peerSupportsPacketMesh(peerNum) {
+		return nil, false, nil
+	}
+	fetchProv, hasFetcher := f.delivery.(packetMeshFetcherProvider)
+	if !hasFetcher {
+		return nil, false, nil
+	}
+	fetcher := fetchProv.PacketMeshFetcher()
+	if fetcher == nil {
+		return nil, false, nil
+	}
+	priv, pub, authorID, err := resolveReviewOverflowSigningKey(f.delivery)
+	if err != nil {
+		return nil, true, err
+	}
+	ref, err := PublishRemoteArtifactPacket(ctx, PublishRemoteArtifactPacketRequest{
+		Fetcher:      fetcher,
+		SwarmID:      swarmID,
+		TaskID:       taskID,
+		Generation:   generation,
+		Kind:         kind,
+		FinalSummary: finalSummary,
+		AuthorID:     authorID,
+		AuthorPriv:   priv,
+		AuthorPub:    pub,
+		Payload:      payload,
+		MaxBytes:     f.maxTransferBytes,
+		Peers:        []string{peerNum},
+	})
+	if err != nil {
+		return nil, true, err
+	}
+	return &ref, true, nil
+}
+
+func (f *RemoteOperations) attachOversizedArtifact(
+	ctx context.Context,
+	peerNum, swarmID, memberName, taskName string,
+	generation uint64,
+	kind PacketKind,
+	finalSummary string,
+	artifactBytes []byte,
+	op *remoteOpMessage,
+) error {
+	if op == nil {
+		return errors.New("comlinkbridge: nil remote op")
+	}
+	ref, usedMesh, err := f.tryPublishPacketMeshArtifact(ctx, peerNum, swarmID, taskName, generation, kind, finalSummary, artifactBytes)
+	if err != nil {
+		return err
+	}
+	if usedMesh {
+		op.ArtifactPacketRef = ref
+		op.ArtifactSHA256 = ref.TotalSHA256
+		return nil
+	}
+	if kind == PacketKindReview {
+		return ErrFrameTooLarge
+	}
+	transferID, totalSHA, err := f.delivery.SendTransfer(ctx, peerNum, swarmID, memberName, taskName, ChunkKindArtifact, artifactBytes)
+	if err != nil {
+		return err
+	}
+	op.ArtifactTransferID = transferID
+	op.ArtifactSHA256 = totalSHA
+	return nil
+}
+
 func (f *RemoteOperations) prepareTaskForwardCodeSync(
 	ctx context.Context,
 	peerNum, swarmID, normMem string,
@@ -746,15 +834,12 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		return err
 	}
 
-	// Trigger 40 KiB chunking whenever the marshaled JSON frame exceeds 56,000 B.
+	// Trigger packet_mesh (when supported) or 40 KiB chunking whenever the marshaled JSON frame exceeds 56,000 B.
 	if ShouldChunkFrame(payload) {
-		transferID, totalSHA, err := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindArtifact, artifactBytes)
-		if err != nil {
+		if err := f.attachOversizedArtifact(ctx, peerNum, swarmID, normMem, task.Name, task.Generation, PacketKindWork, artifactDigest, artifactBytes, &op); err != nil {
 			return err
 		}
 		op.ArtifactPreview = ""
-		op.ArtifactTransferID = transferID
-		op.ArtifactSHA256 = totalSHA
 		payload, err = json.Marshal(op)
 		if err != nil {
 			return err
@@ -842,13 +927,10 @@ func (f *RemoteOperations) SendWorkReport(ctx context.Context, peer string, req 
 			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
 			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d with empty content", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
 		}
-		transferID, totalSHA, err := f.delivery.SendTransfer(ctx, peerNum, req.SwarmID, normMem, req.TaskName, ChunkKindArtifact, []byte(req.Content))
-		if err != nil {
+		if err := f.attachOversizedArtifact(ctx, peerNum, req.SwarmID, normMem, req.TaskName, req.Generation, PacketKindWork, req.Summary, []byte(req.Content), &op); err != nil {
 			return err
 		}
 		op.Content = ""
-		op.ArtifactTransferID = transferID
-		op.ArtifactSHA256 = totalSHA
 		payload, err = json.Marshal(op)
 		if err != nil {
 			return err
@@ -893,8 +975,20 @@ func (f *RemoteOperations) SendWitnessReview(ctx context.Context, peer string, r
 		return err
 	}
 	if ShouldChunkFrame(payload) {
-		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
-		return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		if req.Assessment != "" {
+			if err := f.attachOversizedArtifact(ctx, route.peerNumber, req.SwarmID, normMem, req.TaskName, 0, PacketKindReview, firstLineSummary(req.Assessment, 240), []byte(req.Assessment), &op); err == nil {
+				op.Assessment = ""
+				if p, mErr := json.Marshal(op); mErr == nil {
+					payload = p
+				}
+			} else if !errors.Is(err, ErrFrameTooLarge) {
+				return err
+			}
+		}
+		if ShouldChunkFrame(payload) {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrFrameTooLarge)
+			return fmt.Errorf("%w: frame %s size %d exceeds chunk trigger %d", ErrFrameTooLarge, op.NectereOp, len(payload), FrameChunkTriggerBytes)
+		}
 	}
 
 	return f.delivery.deliverOperation(ctx, route, op, payload, nil)

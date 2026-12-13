@@ -22,6 +22,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -104,6 +107,26 @@ type InboundDaemonOptions struct {
 	OnInboundBoardDelta        func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
 	OnRemoteArtifactReceived   func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
 	OnPeerProfile              func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
+
+	// Optional Track 2 remote control / OpSwarmRPC / OpMemberWake callback seams.
+	RemoteControlHandler *RemoteControlHandler
+	SwarmRPCHandler      SwarmRPCHandler
+}
+
+// SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
+// through InboundDaemonHandler.
+type SwarmRPCHandler = RemoteControlRPCHandler
+
+// RemoteControlHandler configures optional callback overrides on
+// InboundDaemonHandler for verified inbound OpSwarmList, OpSwarmInit,
+// OpSwarmJoin, OpSwarmRPC, and OpMemberWake operations. Any nil field falls
+// back to the attached *swarm.Manager and default handlers.
+type RemoteControlHandler struct {
+	OnSwarmList  func(ctx context.Context, req swarm.RemoteSwarmListRequest) ([]swarm.SwarmSummary, error)
+	OnSwarmInit  func(ctx context.Context, req swarm.InitSwarmRequest) (*swarm.SwarmSnapshot, error)
+	OnSwarmJoin  func(ctx context.Context, req swarm.JoinExternalMemberRequest) (*swarm.JoinExternalMemberResult, error)
+	OnSwarmRPC   SwarmRPCHandler
+	OnMemberWake RemoteControlWakeHandler
 }
 
 // RemoteChildDispatchPayload is the optional structured wrapper carried in
@@ -144,6 +167,10 @@ type InboundDaemonHandler struct {
 	execCtx    context.Context
 	execCancel context.CancelFunc
 	execWG     sync.WaitGroup
+
+	rcMu                 sync.RWMutex
+	remoteControlHandler *RemoteControlHandler
+	swarmRPCHandler      SwarmRPCHandler
 
 	mu                sync.Mutex
 	seenLocalNonces   map[string]time.Time
@@ -251,27 +278,29 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		NowFn:            clock,
 	})
 	h := &InboundDaemonHandler{
-		swarms:           swarms,
-		fed:              fed,
-		opts:             opts,
-		maxTransferBytes: maxXfer,
-		gitRemote:        gitRemote,
-		clock:            clock,
-		taskTimeout:      inboundTaskTimeoutFromEnv(opts.TaskTimeout),
-		waitPollInterval: inboundWaitPollInterval(opts.WaitPollInterval),
-		execSem:          make(chan struct{}, maxActive),
-		hostMetrics:      metrics,
-		execCtx:          execCtx,
-		execCancel:       execCancel,
-		seenLocalNonces:  make(map[string]time.Time),
-		localChildren:    make(map[string]*RemoteChildRecord),
-		returning:        make(map[string]bool),
-		inFlightExecs:    make(map[inboundExecKey]bool),
-		activeRuns:       make(map[inboundExecKey]*inboundRunHandle),
-		completedExecs:   make(map[inboundExecKey]time.Time),
-		activeCascades:   make(map[string]struct{}),
-		activeWorktrees:  make(map[string]activeRemoteWorktree),
-		watchNotify:      make(chan struct{}, 1),
+		swarms:               swarms,
+		fed:                  fed,
+		opts:                 opts,
+		maxTransferBytes:     maxXfer,
+		gitRemote:            gitRemote,
+		clock:                clock,
+		taskTimeout:          inboundTaskTimeoutFromEnv(opts.TaskTimeout),
+		waitPollInterval:     inboundWaitPollInterval(opts.WaitPollInterval),
+		execSem:              make(chan struct{}, maxActive),
+		hostMetrics:          metrics,
+		execCtx:              execCtx,
+		execCancel:           execCancel,
+		remoteControlHandler: cloneRemoteControlHandler(opts.RemoteControlHandler),
+		swarmRPCHandler:      opts.SwarmRPCHandler,
+		seenLocalNonces:      make(map[string]time.Time),
+		localChildren:        make(map[string]*RemoteChildRecord),
+		returning:            make(map[string]bool),
+		inFlightExecs:        make(map[inboundExecKey]bool),
+		activeRuns:           make(map[inboundExecKey]*inboundRunHandle),
+		completedExecs:       make(map[inboundExecKey]time.Time),
+		activeCascades:       make(map[string]struct{}),
+		activeWorktrees:      make(map[string]activeRemoteWorktree),
+		watchNotify:          make(chan struct{}, 1),
 	}
 	if fed != nil && strings.TrimSpace(opts.DataDir) != "" && fed.StatePath() == "" {
 		if err := fed.SetStateDir(opts.DataDir); err != nil {
@@ -314,6 +343,11 @@ func AttachInboundDaemonHandler(b *Bridge, swarms *swarm.Manager, opts InboundDa
 
 	swarms.SetFederationDispatcher(b.Federation)
 	swarms.SetWorkspaceMeshDispatcher(b.Federation)
+	swarms.SetRemoteControlBridge(b.Federation)
+	swarms.SetRemoteDecisionEvaluator(b.Federation)
+	if r := swarms.DecisionsRunner(); r != nil && b.Federation.DecisionsRunner() == nil {
+		b.Federation.SetDecisionsRunner(r)
+	}
 	h.AttachToFederation(b.ctx)
 	return h, nil
 }
@@ -337,6 +371,11 @@ func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	}
 	h.fed.SetInboundHooks(h.FederationHooks())
 	h.fed.SetLocalCapacityProvider(h.LocalCapacity)
+	h.fed.SetRemoteControlSwarmAPI(&daemonRemoteControlAPI{h: h})
+	h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
+	if h.hasExplicitSwarmRPCHandler() {
+		h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
+	}
 	h.StartWatcher(ctx)
 }
 
@@ -520,6 +559,357 @@ func (h *InboundDaemonHandler) HandlePeerProfile(ctx context.Context, peerNumber
 		return
 	}
 	h.opts.OnPeerProfile(ctx, peerNumber, profile, verified)
+}
+
+func cloneRemoteControlHandler(rc *RemoteControlHandler) *RemoteControlHandler {
+	if rc == nil {
+		return nil
+	}
+	cp := *rc
+	return &cp
+}
+
+func (h *InboundDaemonHandler) snapshotRemoteControlSeams() (*RemoteControlHandler, SwarmRPCHandler) {
+	if h == nil {
+		return nil, nil
+	}
+	h.rcMu.RLock()
+	rc := cloneRemoteControlHandler(h.remoteControlHandler)
+	rpcFn := h.swarmRPCHandler
+	h.rcMu.RUnlock()
+	return rc, rpcFn
+}
+
+func (h *InboundDaemonHandler) hasExplicitSwarmRPCHandler() bool {
+	rc, rpcFn := h.snapshotRemoteControlSeams()
+	return rpcFn != nil || (rc != nil && rc.OnSwarmRPC != nil)
+}
+
+// SetRemoteControlHandler installs or clears optional remote control callbacks
+// on h (for OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC, OpMemberWake).
+func (h *InboundDaemonHandler) SetRemoteControlHandler(rc *RemoteControlHandler) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	prevHasRPC := h.swarmRPCHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnSwarmRPC != nil)
+	h.remoteControlHandler = cloneRemoteControlHandler(rc)
+	hasRPC := h.swarmRPCHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnSwarmRPC != nil)
+	h.rcMu.Unlock()
+	if h.fed != nil {
+		h.fed.SetRemoteControlSwarmAPI(&daemonRemoteControlAPI{h: h})
+		h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
+		if hasRPC {
+			h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
+		} else if prevHasRPC {
+			h.fed.SetRemoteControlRPCHandler(nil)
+		}
+	}
+}
+
+// SetSwarmRPCHandler installs or clears the OpSwarmRPC callback on h and keeps
+// the underlying FederationBridge callback synchronized.
+func (h *InboundDaemonHandler) SetSwarmRPCHandler(fn SwarmRPCHandler) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	h.swarmRPCHandler = fn
+	hasRPC := h.swarmRPCHandler != nil || (h.remoteControlHandler != nil && h.remoteControlHandler.OnSwarmRPC != nil)
+	h.rcMu.Unlock()
+	if h.fed != nil {
+		if hasRPC {
+			h.fed.SetRemoteControlRPCHandler(h.HandleSwarmRPC)
+		} else {
+			h.fed.SetRemoteControlRPCHandler(nil)
+		}
+	}
+}
+
+// SetRemoteControlWakeHandler installs or clears a custom OpMemberWake callback on h.
+func (h *InboundDaemonHandler) SetRemoteControlWakeHandler(fn RemoteControlWakeHandler) {
+	if h == nil {
+		return
+	}
+	h.rcMu.Lock()
+	if fn == nil {
+		if h.remoteControlHandler != nil {
+			h.remoteControlHandler.OnMemberWake = nil
+		}
+	} else {
+		if h.remoteControlHandler == nil {
+			h.remoteControlHandler = &RemoteControlHandler{}
+		}
+		h.remoteControlHandler.OnMemberWake = fn
+	}
+	h.rcMu.Unlock()
+	if h.fed != nil {
+		h.fed.SetRemoteControlWakeHandler(h.HandleMemberWake)
+	}
+}
+
+// HandleSwarmRPC routes verified OpSwarmRPC requests to the registered
+// SwarmRPCHandler or RemoteControlHandler.OnSwarmRPC callback, falling back to
+// PeerSessions default swarm status/list RPC handling.
+func (h *InboundDaemonHandler) HandleSwarmRPC(ctx context.Context, meta InboundMessageContext, req swarm.RemoteSwarmRPCRequest) (swarm.RemoteSwarmRPCResult, error) {
+	if h == nil {
+		return swarm.RemoteSwarmRPCResult{}, errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	rc, rpcFn := h.snapshotRemoteControlSeams()
+	if rpcFn != nil {
+		return rpcFn(ctx, meta, req)
+	}
+	if rc != nil && rc.OnSwarmRPC != nil {
+		return rc.OnSwarmRPC(ctx, meta, req)
+	}
+	if h.fed != nil {
+		return h.fed.handleDefaultSwarmRPC(req)
+	}
+	return swarm.RemoteSwarmRPCResult{}, errors.New("comlinkbridge: federation bridge unavailable for OpSwarmRPC")
+}
+
+// HandleRemoteControlOp validates and dispatches an inbound Track 2 remote
+// control operation through the attached FederationBridge and h's callbacks.
+func (h *InboundDaemonHandler) HandleRemoteControlOp(ctx context.Context, peerNum, callID string, rawFrameLen int, op remoteOpMessage) error {
+	if h == nil || h.fed == nil {
+		return errors.New("comlinkbridge: federation bridge unavailable")
+	}
+	return h.fed.HandleRemoteControlOp(ctx, peerNum, callID, rawFrameLen, op)
+}
+
+type daemonRemoteControlAPI struct {
+	h *InboundDaemonHandler
+}
+
+func (a *daemonRemoteControlAPI) ListSwarmsSummary(req swarm.RemoteSwarmListRequest) []swarm.SwarmSummary {
+	if a == nil || a.h == nil {
+		return nil
+	}
+	rc, _ := a.h.snapshotRemoteControlSeams()
+	if rc != nil && rc.OnSwarmList != nil {
+		if list, err := rc.OnSwarmList(context.Background(), req); err == nil {
+			return list
+		}
+	}
+	if a.h.swarms != nil {
+		return a.h.swarms.ListSwarmsSummary(req)
+	}
+	return nil
+}
+
+func (a *daemonRemoteControlAPI) InitSwarm(ctx context.Context, req swarm.InitSwarmRequest) (*swarm.SwarmSnapshot, error) {
+	if a == nil || a.h == nil {
+		return nil, errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	rc, _ := a.h.snapshotRemoteControlSeams()
+	if rc != nil && rc.OnSwarmInit != nil {
+		return rc.OnSwarmInit(ctx, req)
+	}
+	if a.h.swarms == nil {
+		return nil, errors.New("comlinkbridge: swarm manager unavailable")
+	}
+	return a.h.swarms.InitSwarm(ctx, req)
+}
+
+func (a *daemonRemoteControlAPI) JoinExternalMember(ctx context.Context, req swarm.JoinExternalMemberRequest) (*swarm.JoinExternalMemberResult, error) {
+	if a == nil || a.h == nil {
+		return nil, errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	rc, _ := a.h.snapshotRemoteControlSeams()
+	if rc != nil && rc.OnSwarmJoin != nil {
+		return rc.OnSwarmJoin(ctx, req)
+	}
+	if a.h.swarms == nil {
+		return nil, errors.New("comlinkbridge: swarm manager unavailable")
+	}
+	return a.h.swarms.JoinExternalMember(ctx, req)
+}
+
+func (a *daemonRemoteControlAPI) WakeExternalMember(wake swarm.MemberWakeNotification) error {
+	if a == nil || a.h == nil {
+		return errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	return a.h.HandleMemberWake(context.Background(), InboundMessageContext{PeerNumber: wake.Peer}, wake)
+}
+
+func (a *daemonRemoteControlAPI) RemoteAttachmentStore() (*swarm.RemoteAttachmentStore, error) {
+	if a == nil || a.h == nil || a.h.swarms == nil {
+		return nil, errors.New("comlinkbridge: swarm manager unavailable")
+	}
+	return a.h.swarms.RemoteAttachmentStore()
+}
+
+// HandleMemberWake handles verified inbound OpMemberWake notifications by
+// delegating to any registered OnMemberWake callback, updating the conversation's
+// sharded active_convs metadata with wake unread/pending state, and waking the
+// attached local swarm member or thread/session.
+func (h *InboundDaemonHandler) HandleMemberWake(ctx context.Context, meta InboundMessageContext, wake swarm.MemberWakeNotification) error {
+	if h == nil {
+		return errors.New("comlinkbridge: daemon handler unavailable")
+	}
+	rc, _ := h.snapshotRemoteControlSeams()
+	if rc != nil && rc.OnMemberWake != nil {
+		return rc.OnMemberWake(ctx, meta, wake)
+	}
+
+	convID := strings.TrimSpace(wake.ConvID)
+	swarmID := strings.TrimSpace(wake.SwarmID)
+	memberName := normalizeMember(wake.MemberName)
+	peerNum := nonEmptyString(meta.PeerNumber, wake.Peer)
+	role := ""
+
+	if h.swarms != nil {
+		if store, sErr := h.swarms.RemoteAttachmentStore(); sErr == nil && store != nil {
+			var att swarm.RemoteAttachment
+			var found bool
+			if peerNum != "" || swarmID != "" {
+				att, found = store.FindByRemote(peerNum, swarmID, wake.MemberName)
+			}
+			if !found && convID != "" && swarmID != "" {
+				att, found = store.Get(convID, swarmID)
+			}
+			if found {
+				if convID == "" {
+					convID = strings.TrimSpace(att.LocalConvID)
+				}
+				if swarmID == "" {
+					swarmID = nonEmptyString(att.RemoteSwarmID, att.SwarmID)
+				}
+				if memberName == "" {
+					memberName = normalizeMember(att.MemberName)
+				}
+				role = strings.TrimSpace(att.Role)
+			}
+		}
+	}
+
+	if convID != "" && swarmID != "" {
+		if baseDir := h.resolveConvMetaDir(); baseDir != "" {
+			if err := updateActiveConvWakeShard(baseDir, convID, swarmID, memberName, role, wake.Seq); err != nil {
+				log.Printf("[comlinkbridge/daemon_handler] update active_convs wake shard (conv=%s swarm=%s): %v", convID, swarmID, err)
+			}
+		}
+	}
+
+	localSwarm := false
+	if h.swarms != nil && swarmID != "" {
+		if _, ok := h.swarms.GetSwarmReadOnly(swarmID); ok {
+			localSwarm = true
+		}
+	}
+	if localSwarm {
+		if wake.ConvID == "" {
+			wake.ConvID = convID
+		}
+		if wake.SwarmID == "" {
+			wake.SwarmID = swarmID
+		}
+		if wake.MemberName == "" {
+			wake.MemberName = memberName
+		}
+		return h.swarms.WakeExternalMember(wake)
+	}
+
+	if convID == "" {
+		return fmt.Errorf("comlinkbridge: cannot wake remote member %q in swarm %s without local conversation_id", wake.MemberName, swarmID)
+	}
+	if !isNilLS(h.opts.LS) && !h.isClosing() {
+		prompt := strings.TrimSpace(wake.ActionPrompt)
+		if prompt == "" {
+			prompt = fmt.Sprintf("[Nectere Remote Wake] Swarm %s (@%s, seq=%d, reason=%s): check remote swarm status/board and continue.",
+				swarmID, nonEmptyString(memberName, "member"), wake.Seq, nonEmptyString(wake.Reason, "wake"))
+		}
+		msgToken := sanitizeIDToken(meta.MsgID)
+		if msgToken == "" {
+			msgToken = generateRandomHex(6)
+		}
+		msgID := fmt.Sprintf("comlink-wake-%s-%s-%d-%s", sanitizeIDToken(swarmID), sanitizeIDToken(memberName), wake.Seq, msgToken)
+		sendCtx, cancel := boundedDetachedSendContext(ctx, h.execCtx, defaultInboundReportSendTimeout)
+		defer cancel()
+		if err := h.opts.LS.SendUserCascadeMessage(sendCtx, lsclient.SendMessageParams{
+			CascadeID:       convID,
+			Prompt:          prompt,
+			ClientMessageID: msgID,
+		}); err != nil {
+			return fmt.Errorf("comlinkbridge: wake attached session %q: %w", convID, err)
+		}
+	}
+	return nil
+}
+
+func (h *InboundDaemonHandler) resolveConvMetaDir() string {
+	if h == nil {
+		return ""
+	}
+	for _, candidate := range []string{
+		h.opts.DataDir,
+		os.Getenv("PLUGIN_DATA"),
+		os.Getenv("NECTERE_DATA_DIR"),
+	} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func updateActiveConvWakeShard(baseDir, convID, swarmID, memberName, role string, seq uint64) error {
+	prev, _, err := activeconv.ReadConvMeta(baseDir, convID)
+	if err != nil {
+		prev = activeconv.Meta{}
+	}
+	prev.ConversationID = convID
+	prev.AnyUnread = true
+	prev.AnyPendingAction = true
+
+	member := nonEmptyString(memberName, prev.MemberName)
+	resolvedRole := nonEmptyString(role, nonEmptyString(prev.Role, swarm.RoleWorker))
+	updatedEntry := false
+	for i := range prev.Swarms {
+		if prev.Swarms[i].SwarmID != swarmID {
+			continue
+		}
+		if member != "" {
+			prev.Swarms[i].MemberName = member
+		}
+		if prev.Swarms[i].Role == "" {
+			prev.Swarms[i].Role = resolvedRole
+		}
+		if prev.Swarms[i].Status == "" {
+			prev.Swarms[i].Status = swarm.SwarmStatusActive
+		}
+		if seq > prev.Swarms[i].BoardSeq {
+			prev.Swarms[i].BoardSeq = seq
+		}
+		if seq > prev.Swarms[i].RelevantBoardSeq {
+			prev.Swarms[i].RelevantBoardSeq = seq
+		}
+		prev.Swarms[i].HasPendingAction = true
+		updatedEntry = true
+		break
+	}
+	if !updatedEntry {
+		prev.Swarms = append(prev.Swarms, activeconv.SwarmMetaEntry{
+			SwarmID:          swarmID,
+			MemberName:       member,
+			Role:             resolvedRole,
+			Status:           swarm.SwarmStatusActive,
+			RelevantBoardSeq: seq,
+			BoardSeq:         seq,
+			HasPendingAction: true,
+		})
+	}
+	return activeconv.WriteConvMeta(baseDir, convID, prev)
+}
+
+func boundedDetachedSendContext(reqCtx, execCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if reqCtx != nil && reqCtx.Err() == nil {
+		base = reqCtx
+	} else if execCtx != nil && execCtx.Err() == nil {
+		base = execCtx
+	}
+	return context.WithTimeout(base, timeout)
 }
 
 // ListFederationPeers exposes FederationBridge's ranked live peer capability directory safely.
@@ -1692,6 +2082,21 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),
 	}
+	if h != nil && h.fed != nil && h.fed.PacketMeshFetcher() != nil && !capabilitySliceContains(capInfo.Capabilities, ComlinkCapPacketMesh) {
+		capInfo.Capabilities = append(capInfo.Capabilities, ComlinkCapPacketMesh)
+	}
+	var decRunner *decisions.ShadowRunner
+	if h != nil {
+		if h.fed != nil {
+			decRunner = h.fed.DecisionsRunner()
+		}
+		if decRunner == nil && h.swarms != nil {
+			decRunner = h.swarms.DecisionsRunner()
+		}
+	}
+	if isHealthyDecisionsRunner(decRunner) && !capabilitySliceContains(capInfo.Capabilities, CapabilityDecisionsAPI) {
+		capInfo.Capabilities = append(capInfo.Capabilities, CapabilityDecisionsAPI)
+	}
 	if h.gitRemote != "" || strings.TrimSpace(h.opts.GitRemote) != "" {
 		capInfo.SupportsGitRefRemote = true
 	}
@@ -2556,13 +2961,8 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 			startedCID, startErr := h.opts.LS.StartCascade(ctx, lsclient.StartCascadeParams{
 				RequestedModel: resolvedCoordModel.Enum,
 				WorkspaceURIs:  coordWorkspaces,
-				Tags: []string{
-					"nectere",
-					"comlink-remote-child-coordinator",
-					"swarm:" + childSwarmID,
-					"parent:" + swarmID,
-				},
-				Title: fmt.Sprintf("[Nectere Child Coordinator] %s", truncateRunes(coordTitle, 48)),
+				Tags:           BuildRemoteChildCoordinatorTags(childSwarmID, swarmID),
+				Title:          fmt.Sprintf("[Nectere Child Coordinator] %s", truncateRunes(coordTitle, 48)),
 			})
 			if startErr != nil {
 				return fmt.Errorf("comlinkbridge: auto-boot remote child coordinator StartCascade failed: %w", startErr)
@@ -2638,6 +3038,16 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 			cancelCascadeBounded(h.opts.LS, coordConvID)
 		}
 		return fmt.Errorf("bind remote parent peer: %w", err)
+	}
+	if _, tokErr := EnsureChildCoordinatorExecToken(h.swarms, childSwarmID, coordConvID, 0); tokErr != nil {
+		if errors.Is(tokErr, execauth.ErrMissingKey) {
+			log.Printf("[comlinkbridge/daemon_handler] skipping child coordinator exec token for %s: %v", childSwarmID, tokErr)
+		} else {
+			if autoBootCoord {
+				cancelCascadeBounded(h.opts.LS, coordConvID)
+			}
+			return fmt.Errorf("ensure child coordinator exec token: %w", tokErr)
+		}
 	}
 	if len(seedEntries) > 0 {
 		if err := h.swarms.SeedBlackboardSnapshot(childSwarmID, seedEntries); err != nil {
@@ -3501,6 +3911,10 @@ func (h *InboundDaemonHandler) applyCodeSyncSpec(ctx context.Context, peerNumber
 		}
 		bundleBytes = data
 	}
+	var packetMesh PacketMeshFetcher
+	if h.fed != nil {
+		packetMesh = h.fed.PacketMeshFetcher()
+	}
 	return ApplyCodeSync(ctx, ApplyCodeSyncRequest{
 		RepoDir:        repoDir,
 		SwarmID:        swarmID,
@@ -3510,7 +3924,18 @@ func (h *InboundDaemonHandler) applyCodeSyncSpec(ctx context.Context, peerNumber
 		BundleBytes:    bundleBytes,
 		MaxBundleBytes: h.maxTransferBytes,
 		LocalGitRemote: h.gitRemote,
+		PacketMesh:     packetMesh,
 	})
+}
+
+func isHealthyDecisionsRunner(r *decisions.ShadowRunner) bool {
+	if r == nil {
+		return false
+	}
+	if strings.TrimSpace(r.TransportName()) == "" {
+		return false
+	}
+	return r.Stats().QueueCap > 0
 }
 
 func parseChildDispatchPayload(raw json.RawMessage) (RemoteChildDispatchPayload, swarm.DelegationGrant, error) {

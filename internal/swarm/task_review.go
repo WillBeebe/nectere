@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
@@ -45,28 +46,133 @@ type WitnessReviewBatchResult struct {
 	Errors   []string      `json:"errors,omitempty"`
 }
 
-func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessReviewRequest, deferPersist bool) (*TaskRecord, []wakeRequest, []string, []siblingWitnessCancel, error) {
+type reviewDecisionEvent struct {
+	swarmID       string
+	dissentTriage *decisions.DissentTriageInput
+	dagReflex     *decisions.DAGReflexInput
+}
+
+func (m *Manager) snapshotReviewDecisionEventLocked(
+	ls *liveSwarm,
+	rec *TaskRecord,
+	caller string,
+	req WitnessReviewRequest,
+	revRec ReviewRecord,
+	effectiveDissent, isBlockPolicy bool,
+	settlement reviewpolicy.Settlement,
+) reviewDecisionEvent {
+	var ev reviewDecisionEvent
+	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil {
+		return ev
+	}
+	wantDissent := effectiveDissent && isBlockPolicy
+	wantSpecDefect := rec.ReportOutcome == nex.WorkSpecDefect
+	if !wantDissent && !wantSpecDefect {
+		return ev
+	}
+	sid := ls.aggregate.SwarmID()
+	ev.swarmID = sid
+	if wantDissent {
+		ev.dissentTriage = &decisions.DissentTriageInput{
+			SwarmID:             sid,
+			TaskName:            rec.Name,
+			DissentPolicy:       rec.DissentPolicy,
+			Witness:             caller,
+			Worker:              rec.Assignee,
+			ReviewSeverity:      string(revRec.ReviewSeverity),
+			Assessment:          req.Assessment,
+			ChallengeAssessment: strings.TrimSpace(req.ChallengeAssessment),
+			ReportSummary:       rec.ReportSummary,
+			Generation:          rec.Generation,
+		}
+	}
+	trigger := "witness_dissent"
+	switch {
+	case wantSpecDefect:
+		trigger = "spec_defect_reported"
+	case settlement == reviewpolicy.Exhausted:
+		trigger = "rework_exhausted"
+	}
+	downstream := 0
+	activeNodes := 0
+	tasks := ls.aggregate.Tasks()
+	for _, ot := range tasks {
+		if ot == nil {
+			continue
+		}
+		if ot.Status == TaskStatusActive {
+			activeNodes++
+		}
+		if ot.Name != rec.Name {
+			for _, d := range ot.PendingDeps {
+				if d.TaskName == rec.Name {
+					downstream++
+					break
+				}
+			}
+		}
+	}
+	maxRework, _ := effectiveReworkBudgetsLocked(ls)
+	ev.dagReflex = &decisions.DAGReflexInput{
+		RunID:           sid,
+		NodeID:          rec.Name,
+		NodeName:        rec.Name,
+		Agent:           caller,
+		SwarmGoal:       ls.aggregate.GoalPurpose(),
+		TriggerEvent:    trigger,
+		TaskSummary:     rec.Purpose,
+		ErrorMessage:    req.Assessment,
+		PartialOutput:   rec.ReportSummary,
+		Attempt:         int(max(1, rec.Generation)),
+		MaxRetries:      maxRework,
+		DownstreamCount: downstream,
+		ActiveNodes:     activeNodes,
+		TotalNodes:      ls.aggregate.TaskCount(),
+		DAGDepth:        ls.depth,
+	}
+	return ev
+}
+
+func (m *Manager) dispatchReviewDecisionEvents(events []reviewDecisionEvent) {
+	if m == nil || len(events) == 0 {
+		return
+	}
+	for _, ev := range events {
+		if ev.swarmID == "" {
+			continue
+		}
+		if ev.dissentTriage != nil {
+			m.TriggerDissentTriageAsync(ev.swarmID, *ev.dissentTriage)
+		}
+		if ev.dagReflex != nil {
+			m.TriggerDAGReflexAsync(ev.swarmID, *ev.dagReflex)
+		}
+	}
+}
+
+func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessReviewRequest, deferPersist bool) (*TaskRecord, []wakeRequest, []string, []siblingWitnessCancel, reviewDecisionEvent, error) {
+	var emptyDec reviewDecisionEvent
 	if req.Attestation != nil && strings.TrimSpace(req.Attestation.MetadataHash) != "" {
-		return nil, nil, nil, nil, errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
+		return nil, nil, nil, nil, emptyDec, errors.New("attestation.metadata_hash is server-computed and cannot be supplied by caller")
 	}
 	taskName := sanitizeName(req.TaskName)
 	challengeText := strings.TrimSpace(req.ChallengeAssessment)
 	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok {
-		return nil, nil, nil, nil, fmt.Errorf("task %q not found", req.TaskName)
+		return nil, nil, nil, nil, emptyDec, fmt.Errorf("task %q not found", req.TaskName)
 	}
 	if req.ExpectedReportHash != "" && req.ExpectedReportHash != rec.ReportHash {
-		return nil, nil, nil, nil, errors.New("review belongs to a previous report")
+		return nil, nil, nil, nil, emptyDec, errors.New("review belongs to a previous report")
 	}
 	if err := reviewpolicy.ValidateAssignment(rec, caller); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, emptyDec, err
 	}
 
 	existingIdx := slices.IndexFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == caller })
 	if existingIdx >= 0 {
 		challengeTok, challengeOwned, reserveErr := ls.acquireTaskOpLocked(taskName, 0)
 		if reserveErr != nil {
-			return nil, nil, nil, nil, reserveErr
+			return nil, nil, nil, nil, emptyDec, reserveErr
 		}
 		defer ls.releaseTaskOpLocked(taskName, challengeTok, challengeOwned)
 		now := time.Now().UTC()
@@ -75,7 +181,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 		next, challengeErr := ls.aggregate.CommitChallenge(taskName, lifecycle.VersionOf(rec), challengeTok, caller, challengeText, maxWitnessChallengeExchangesPerGen, now)
 		if challengeErr != nil {
-			return nil, nil, nil, nil, challengeErr
+			return nil, nil, nil, nil, emptyDec, challengeErr
 		}
 		rec = next
 		ls.aggregate.Touch(now)
@@ -99,18 +205,18 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		if !deferPersist {
 			m.scheduleDirtyFlushLocked(ls)
 		}
-		return rec, nil, nil, nil, nil
+		return rec, nil, nil, nil, emptyDec, nil
 	}
 
 	if strings.TrimSpace(req.Assessment) == "" {
-		return nil, nil, nil, nil, errors.New("assessment is required for witness review")
+		return nil, nil, nil, nil, emptyDec, errors.New("assessment is required for witness review")
 	}
 	if challengeText != "" {
 		if rec.ChallengeCount >= maxWitnessChallengeExchangesPerGen {
-			return nil, nil, nil, nil, fmt.Errorf("witness challenge cap (%d exchange per generation) already reached for task %q (gen %d)", maxWitnessChallengeExchangesPerGen, taskName, rec.Generation)
+			return nil, nil, nil, nil, emptyDec, fmt.Errorf("witness challenge cap (%d exchange per generation) already reached for task %q (gen %d)", maxWitnessChallengeExchangesPerGen, taskName, rec.Generation)
 		}
 		if !slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent != req.Dissent }) {
-			return nil, nil, nil, nil, fmt.Errorf("challenge_assessment requires a split witness verdict on task %q", taskName)
+			return nil, nil, nil, nil, emptyDec, fmt.Errorf("challenge_assessment requires a split witness verdict on task %q", taskName)
 		}
 	}
 	callerMem := ls.aggregate.Member(caller)
@@ -122,29 +228,29 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		identityFacts.CrossTreeDisjoint = ls.isCrossTreeWitnessDisjointLocked(caller, callerMem.PublicID, callerMem.ConversationID, assigneeMem)
 	}
 	if err := reviewpolicy.ValidateIdentity(taskName, caller, identityFacts); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, emptyDec, err
 	}
 	effProtoVer, normSeverity, policyErr := reviewpolicy.NormalizeGradedInput(reviewpolicy.GradedInput{
 		RequestedVersion: req.ProtocolVersion, TaskVersion: rec.ProtocolVersion, SwarmVersion: ls.aggregate.ProtocolVersion(),
 		Severity: req.ReviewSeverity, Score: req.ReviewScore, ChallengeDigest: req.ChallengeDigest, Dissent: req.Dissent,
 	})
 	if policyErr != nil {
-		return nil, nil, nil, nil, policyErr
+		return nil, nil, nil, nil, emptyDec, policyErr
 	}
 
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, 0)
 	if opErr != nil {
-		return nil, nil, nil, nil, opErr
+		return nil, nil, nil, nil, emptyDec, opErr
 	}
 	defer ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 
 	witVault := ls.memberVaultLocked(caller)
 	if witVault == nil {
-		return nil, nil, nil, nil, fmt.Errorf("witness @%s keyvault missing", caller)
+		return nil, nil, nil, nil, emptyDec, fmt.Errorf("witness @%s keyvault missing", caller)
 	}
 	witPub, ok, err := witVault.PublicKey(caller)
 	if err != nil || !ok {
-		return nil, nil, nil, nil, fmt.Errorf("witness @%s identity missing", caller)
+		return nil, nil, nil, nil, emptyDec, fmt.Errorf("witness @%s identity missing", caller)
 	}
 	witFamily := ""
 	if callerMem != nil {
@@ -212,7 +318,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		if journalReview != nil {
 			journalErr = ls.retainReviewLocked(journalReview, opTok, journalErr)
 		}
-		return nil, nil, nil, nil, journalErr
+		return nil, nil, nil, nil, emptyDec, journalErr
 	}
 
 	// Release ls.mu for protocol and host I/O while inFlightOps[taskName] serializes this task.
@@ -276,7 +382,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		if journalReview != nil {
 			ioErr = ls.retainReviewLocked(journalReview, opTok, ioErr)
 		}
-		return nil, nil, nil, nil, ioErr
+		return nil, nil, nil, nil, emptyDec, ioErr
 	}
 	now := time.Now().UTC()
 	if m != nil {
@@ -308,11 +414,11 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	}
 	if journalReview != nil {
 		if !journalReview.checkpoint.Member.MatchesEnrollment(ls.aggregate.Member(caller)) {
-			return nil, nil, nil, nil, ls.retainReviewLocked(journalReview, opTok, errors.New("review witness enrollment changed during commitment"))
+			return nil, nil, nil, nil, emptyDec, ls.retainReviewLocked(journalReview, opTok, errors.New("review witness enrollment changed during commitment"))
 		}
 		if err := journalReview.saveReceipt(savedReview{Commit: reviewCommit, Receipt: reviewReceipt, Record: revRec,
 			V3Blocking: v3ReviewMeta != nil && v3ReviewMeta.blocking, ProjectedAt: now}); err != nil {
-			return nil, nil, nil, nil, ls.retainReviewLocked(journalReview, opTok, err)
+			return nil, nil, nil, nil, emptyDec, ls.retainReviewLocked(journalReview, opTok, err)
 		}
 	}
 	reviewResult, transitionErr := ls.aggregate.CommitReview(taskName, opTok, lifecycle.ReviewTransition{
@@ -324,7 +430,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		if journalReview != nil {
 			transitionErr = ls.retainReviewLocked(journalReview, opTok, transitionErr)
 		}
-		return nil, nil, nil, nil, transitionErr
+		return nil, nil, nil, nil, emptyDec, transitionErr
 	}
 	rec = reviewResult.Task
 	revRec = rec.Reviews[len(rec.Reviews)-1]
@@ -433,7 +539,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		reviewBoardErr = errors.Join(reviewBoardErr, threadErr)
 	}
 	if err := ls.finishJournaledReviewLocked(journalReview, reviewBoardErr); err != nil {
-		return nil, nil, nil, nil, ls.retainReviewLocked(journalReview, opTok, err)
+		return nil, nil, nil, nil, emptyDec, ls.retainReviewLocked(journalReview, opTok, err)
 	}
 
 	// Collect unreviewed sibling witnesses for safe post-unlock early-cancel / supersede notice on first block_fast dissent.
@@ -459,6 +565,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	}
 
 	m.jevEnqueueWitnessSignalLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, anyBlockingDissent, allReviewed, fastRejectReady)
+	decEv := m.snapshotReviewDecisionEventLocked(ls, rec, caller, req, revRec, effectiveDissent, isBlockPolicy, reviewResult.Settlement)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onWitnessReviewLocked(ls, rec, caller, effectiveDissent, isBlockPolicy, allReviewed)
 	}
@@ -470,14 +577,14 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			if !deferPersist {
 				m.scheduleDirtyFlushLocked(ls)
 			}
-			return rec, nil, nil, siblingCancels, nil
+			return rec, nil, nil, siblingCancels, decEv, nil
 		}
 		// NX-1: Route WorkSpecDefect ("specification_defect_reported") cleanly out of blind
 		// AutoSettle accept/rework/escalation loops so @coordinator / spec-defect-renegotiator
 		// can renegotiate with disposition="renegotiate"|"refuse" and optional successor_specs[].
 		if reviewResult.Settlement == reviewpolicy.Renegotiate {
 			routedRec, routedWakes := m.routeWorkSpecDefectLocked(ls, rec, caller, verdictLabel, req.Assessment, entry.Seq, now, deferPersist)
-			return routedRec, routedWakes, nil, siblingCancels, nil
+			return routedRec, routedWakes, nil, siblingCancels, decEv, nil
 		}
 		if reviewResult.Settlement == reviewpolicy.Accept {
 			resolvedRec, _, resWakes, resAffected, resErr := m.resolveTaskLocked(ls, RoleCoordinator, ResolveTaskRequest{
@@ -510,10 +617,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 						})
 					}
 				}
-				return resolvedRec, resWakes, resAffected, siblingCancels, nil
+				return resolvedRec, resWakes, resAffected, siblingCancels, decEv, nil
 			}
 			if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
-				return nil, resWakes, resAffected, siblingCancels, resErr
+				return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
 			}
 			// Fall through to urgent coordinator wake on unexpected resolution error.
 		} else {
@@ -541,10 +648,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					liveCodexModels:      escalationModels,
 				}, false, false, deferPersist, opTok)
 				if resErr == nil {
-					return reclaimedRec, resWakes, resAffected, siblingCancels, nil
+					return reclaimedRec, resWakes, resAffected, siblingCancels, decEv, nil
 				}
 				if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
-					return nil, resWakes, resAffected, siblingCancels, resErr
+					return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
 				}
 			} else if m != nil {
 				// Rework or infra-retry budget exhausted even after escalation: surface a real human blocker.
@@ -626,19 +733,20 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			})
 		}
 	}
-	return rec, wakes, nil, siblingCancels, nil
+	return rec, wakes, nil, siblingCancels, decEv, nil
 }
 
 // WitnessReview signs a Nexum WitnessReview as the caller's persistent identity.
 // Flips status to TaskStatusReviewed and wakes @coordinator (or auto-settles under AutoSettle=true)
 // only when all RequiredWitnesses have reviewed or on blocking dissent.
 func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
+	m.ensureExternalWakeHook()
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
 		return nil, err
 	}
 	ls.mu.Lock()
-	cp, wakes, affectedSwarms, siblingCancels, err := m.witnessReviewLocked(ls, caller, req, false)
+	cp, wakes, affectedSwarms, siblingCancels, decEv, err := m.witnessReviewLocked(ls, caller, req, false)
 	shouldPostDispatch := err == nil && cp != nil && ls.aggregate.AutoSettle() && ls.aggregate.AutoDispatch() && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed)
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
@@ -646,6 +754,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.dispatchReviewDecisionEvents([]reviewDecisionEvent{decEv})
 	if len(siblingCancels) > 0 {
 		m.executeSiblingWitnessCancels(siblingCancels)
 	}
@@ -666,6 +775,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 // WitnessReviewBatch commits multiple signed WitnessReviews in one batched pass with a single
 // state persistence, optional AutoSettle/AutoDispatch, and coalesced coordinator wakes.
 func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessReviewBatchResult, error) {
+	m.ensureExternalWakeHook()
 	if len(req.Reviews) == 0 {
 		return nil, errors.New("at least one review is required")
 	}
@@ -678,11 +788,12 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	var wakes []wakeRequest
 	var affectedSwarms []string
 	var siblingCancels []siblingWitnessCancel
+	var decEvents []reviewDecisionEvent
 
 	ls.mu.Lock()
 	anySettled := false
 	for _, r := range req.Reviews {
-		cp, wks, aff, cancels, rErr := m.witnessReviewLocked(ls, caller, r, true)
+		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.TaskName, rErr))
 			continue
@@ -694,6 +805,9 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 		wakes = append(wakes, wks...)
 		affectedSwarms = append(affectedSwarms, aff...)
 		siblingCancels = append(siblingCancels, cancels...)
+		if decEv.swarmID != "" {
+			decEvents = append(decEvents, decEv)
+		}
 	}
 	shouldPostDispatch := anySettled && ls.aggregate.AutoSettle() && ls.aggregate.AutoDispatch()
 	if len(res.Reviewed) > 0 {
@@ -702,6 +816,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	m.dispatchReviewDecisionEvents(decEvents)
 
 	if len(siblingCancels) > 0 {
 		m.executeSiblingWitnessCancels(siblingCancels)

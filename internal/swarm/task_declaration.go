@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -89,9 +91,71 @@ func (m *Manager) CreateTask(req CreateTaskRequest) (*TaskRecord, error) {
 	return recs[0], nil
 }
 
+func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []string {
+	if m == nil || len(reqs) == 0 {
+		return nil
+	}
+	runner, remote, _ := m.snapshotDecisions()
+	if runner == nil && remote == nil {
+		return nil
+	}
+	var untagged []int
+	for i := range reqs {
+		if NormalizeCostTier(reqs[i].CostTier) == "" && strings.TrimSpace(reqs[i].Purpose) != "" {
+			untagged = append(untagged, i)
+		}
+	}
+	if len(untagged) == 0 {
+		return nil
+	}
+	tiers := make([]string, len(reqs))
+	evalOne := func(idx int) {
+		req := reqs[idx]
+		name := sanitizeName(req.Name)
+		if name == "" {
+			name = req.Name
+		}
+		baseline := SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		if !req.ReadOnly && (hasRawDirGlobOwnedPath(req.OwnedPaths) || HasMultiFileOwnedScope(req.OwnedPaths)) &&
+			HasConcurrencySignal(name, req.Purpose, "", req.CapabilityTags, req.OwnedPaths) {
+			baseline = CostTierComplex
+		}
+		dec := m.EvaluateCostTier(context.Background(), swarmID, decisions.CostRouterInput{
+			TaskName:           name,
+			Purpose:            req.Purpose,
+			AcceptanceCriteria: req.AcceptanceCriteria,
+			Agent:              nonEmpty(normalizeAgentArchetype(req.RequiredAgent), normalizeAgentArchetype(req.ReserveForAgent)),
+			CurrentTier:        baseline,
+			OwnedPaths:         req.OwnedPaths,
+			ReadOnly:           req.ReadOnly,
+		})
+		if dec.Applied && isCanonicalCostTier(dec.CostTier) {
+			tiers[idx] = dec.CostTier
+		}
+	}
+	if len(untagged) == 1 {
+		evalOne(untagged[0])
+		return tiers
+	}
+	sem := make(chan struct{}, min(4, len(untagged)))
+	var wg sync.WaitGroup
+	for _, idx := range untagged {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			evalOne(i)
+		}(idx)
+	}
+	wg.Wait()
+	return tiers
+}
+
 // CreateTasksBatch declares one or more tasks atomically using 2-pass dependency validation
 // + DFS cycle detection and chunk-safe rollback preserving already-committed GoalStore chunks.
 func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest) ([]*TaskRecord, error) {
+	m.ensureExternalWakeHook()
 	if len(reqs) == 0 {
 		return nil, errors.New("at least one task is required")
 	}
@@ -99,6 +163,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	if err != nil {
 		return nil, err
 	}
+	evaluatedTiers := m.evaluateCreateTaskCostTiers(ls.swarmID, reqs)
 
 	ls.mu.Lock()
 	unlocked := false
@@ -135,7 +200,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	}
 	prepared := make([]preparedTask, 0, len(reqs))
 	batchNames := make(map[string]bool, len(reqs))
-	for _, req := range reqs {
+	for idx, req := range reqs {
 		name := sanitizeName(req.Name)
 		if name == "" {
 			return nil, errors.New("task name is required")
@@ -209,6 +274,11 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		if costTier == "" && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
 			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
 			costTier = CostTierComplex
+		}
+		if NormalizeCostTier(req.CostTier) == "" && idx < len(evaluatedTiers) && evaluatedTiers[idx] != "" {
+			if costTier == "" || CostTierRank(evaluatedTiers[idx]) > CostTierRank(costTier) {
+				costTier = evaluatedTiers[idx]
+			}
 		}
 		batchNames[name] = true
 		prepared = append(prepared, preparedTask{

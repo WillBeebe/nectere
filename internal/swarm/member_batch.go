@@ -12,40 +12,44 @@ import (
 // SpawnMemberBatchRequest spawns multiple homogeneous workers (<name>-1..N) or
 // sharded per-task workers (<name>-1..len(Tasks)) with bounded LS concurrency.
 type SpawnMemberBatchRequest struct {
-	SwarmID          string   `json:"swarm_id"`
-	CallerConvID     string   `json:"caller_conv_id"`
-	Name             string   `json:"name"`
-	N                int      `json:"n,omitempty"`
-	Tasks            []string `json:"tasks,omitempty"`
-	Role             string   `json:"role,omitempty"`
-	Agent            string   `json:"agent,omitempty"`
-	QuotaClass       string   `json:"quota_class,omitempty"`
-	Permissions      []string `json:"permissions,omitempty"`
-	CapabilityTags   []string `json:"capability_tags,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	Workspace        string   `json:"workspace,omitempty"`
-	Transport        string   `json:"transport,omitempty"`
-	ComlinkPeer      string   `json:"comlink_peer,omitempty"`
-	PlacementPolicy  string   `json:"placement_policy,omitempty"`
-	ForkFrom         string   `json:"fork_from,omitempty"`
-	PermissionPolicy string   `json:"permission_policy,omitempty"`
-	Brief            string   `json:"brief"`
-	TaskPrefix       string   `json:"task_prefix,omitempty"`
-	Witness          string   `json:"witness,omitempty"`
-	WitnessPool      []string `json:"witness_pool,omitempty"`
-	WitnessStrategy  string   `json:"witness_strategy,omitempty"`
-	WitnessCount     int      `json:"witness_count,omitempty"`
-	StartParked      bool     `json:"start_parked,omitempty"`
-	StartImmediate   bool     `json:"start_immediate,omitempty"`
-	AllowSpillover   bool     `json:"allow_spillover,omitempty"`
-	AnnealingMode    string   `json:"annealing_mode,omitempty"`
-	ExplicitModelPin bool     `json:"explicit_model_pin,omitempty"`
-	Subscriptions    []string `json:"subscriptions,omitempty"`
+	SwarmID           string   `json:"swarm_id"`
+	CallerConvID      string   `json:"caller_conv_id"`
+	Name              string   `json:"name"`
+	N                 int      `json:"n,omitempty"`
+	Tasks             []string `json:"tasks,omitempty"`
+	Role              string   `json:"role,omitempty"`
+	Agent             string   `json:"agent,omitempty"`
+	QuotaClass        string   `json:"quota_class,omitempty"`
+	Permissions       []string `json:"permissions,omitempty"`
+	CapabilityTags    []string `json:"capability_tags,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	ProviderFamily    string   `json:"provider_family,omitempty"`
+	Workspace         string   `json:"workspace,omitempty"`
+	Transport         string   `json:"transport,omitempty"`
+	HostKind          string   `json:"host_kind,omitempty"`
+	PreferredHostKind string   `json:"preferred_host_kind,omitempty"`
+	ComlinkPeer       string   `json:"comlink_peer,omitempty"`
+	PlacementPolicy   string   `json:"placement_policy,omitempty"`
+	ForkFrom          string   `json:"fork_from,omitempty"`
+	PermissionPolicy  string   `json:"permission_policy,omitempty"`
+	Brief             string   `json:"brief"`
+	TaskPrefix        string   `json:"task_prefix,omitempty"`
+	Witness           string   `json:"witness,omitempty"`
+	WitnessPool       []string `json:"witness_pool,omitempty"`
+	WitnessStrategy   string   `json:"witness_strategy,omitempty"`
+	WitnessCount      int      `json:"witness_count,omitempty"`
+	StartParked       bool     `json:"start_parked,omitempty"`
+	StartImmediate    bool     `json:"start_immediate,omitempty"`
+	AllowSpillover    bool     `json:"allow_spillover,omitempty"`
+	AnnealingMode     string   `json:"annealing_mode,omitempty"`
+	ExplicitModelPin  bool     `json:"explicit_model_pin,omitempty"`
+	Subscriptions     []string `json:"subscriptions,omitempty"`
 }
 
 // SpawnMemberBatch spawns N or len(Tasks) named members concurrently (max 64 in flight),
 // batching KeyVault identity creation, coalescing state persistence, and distributing optional WitnessPool across tasks.
 func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequest) ([]*MemberRecord, error) {
+	m.ensureExternalWakeHook()
 	count := len(req.Tasks)
 	if count == 0 {
 		count = req.N
@@ -60,31 +64,34 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			wit = req.WitnessPool[0]
 		}
 		mem, err := m.SpawnMember(ctx, SpawnMemberRequest{
-			SwarmID:          req.SwarmID,
-			CallerConvID:     req.CallerConvID,
-			Name:             req.Name,
-			Role:             req.Role,
-			Agent:            req.Agent,
-			QuotaClass:       req.QuotaClass,
-			Permissions:      req.Permissions,
-			CapabilityTags:   req.CapabilityTags,
-			Model:            req.Model,
-			Workspace:        req.Workspace,
-			Transport:        req.Transport,
-			ComlinkPeer:      req.ComlinkPeer,
-			PlacementPolicy:  req.PlacementPolicy,
-			ForkFrom:         req.ForkFrom,
-			PermissionPolicy: req.PermissionPolicy,
-			Brief:            req.Brief,
-			TaskPrefix:       req.TaskPrefix,
-			TaskName:         taskName,
-			Witness:          wit,
-			StartParked:      req.StartParked,
-			StartImmediate:   req.StartImmediate,
-			AllowSpillover:   req.AllowSpillover,
-			AnnealingMode:    req.AnnealingMode,
-			ExplicitModelPin: req.ExplicitModelPin,
-			Subscriptions:    req.Subscriptions,
+			SwarmID:           req.SwarmID,
+			CallerConvID:      req.CallerConvID,
+			Name:              req.Name,
+			Role:              req.Role,
+			Agent:             req.Agent,
+			QuotaClass:        req.QuotaClass,
+			Permissions:       req.Permissions,
+			CapabilityTags:    req.CapabilityTags,
+			Model:             req.Model,
+			ProviderFamily:    req.ProviderFamily,
+			Workspace:         req.Workspace,
+			Transport:         req.Transport,
+			HostKind:          req.HostKind,
+			PreferredHostKind: req.PreferredHostKind,
+			ComlinkPeer:       req.ComlinkPeer,
+			PlacementPolicy:   req.PlacementPolicy,
+			ForkFrom:          req.ForkFrom,
+			PermissionPolicy:  req.PermissionPolicy,
+			Brief:             req.Brief,
+			TaskPrefix:        req.TaskPrefix,
+			TaskName:          taskName,
+			Witness:           wit,
+			StartParked:       req.StartParked,
+			StartImmediate:    req.StartImmediate,
+			AllowSpillover:    req.AllowSpillover,
+			AnnealingMode:     req.AnnealingMode,
+			ExplicitModelPin:  req.ExplicitModelPin,
+			Subscriptions:     req.Subscriptions,
 		})
 		if err != nil {
 			return nil, err
@@ -205,33 +212,36 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			}
 			routing := batchRouting{workerWidth: batchWidth, verifierSlot: existingVerifiers + idx, totalVerifiers: totalVer}
 			mem, err := m.spawnMemberInternalWithHints(ctx, SpawnMemberRequest{
-				SwarmID:          req.SwarmID,
-				CallerConvID:     req.CallerConvID,
-				Name:             memberName,
-				Role:             req.Role,
-				Agent:            req.Agent,
-				QuotaClass:       req.QuotaClass,
-				Permissions:      req.Permissions,
-				CapabilityTags:   req.CapabilityTags,
-				Model:            req.Model,
-				Workspace:        req.Workspace,
-				Transport:        req.Transport,
-				ComlinkPeer:      req.ComlinkPeer,
-				PlacementPolicy:  req.PlacementPolicy,
-				ForkFrom:         req.ForkFrom,
-				PermissionPolicy: req.PermissionPolicy,
-				Brief:            brief,
-				TaskPrefix:       req.TaskPrefix,
-				TaskName:         taskName,
-				Witness:          wit,
-				WitnessStrategy:  req.WitnessStrategy,
-				WitnessCount:     req.WitnessCount,
-				StartParked:      req.StartParked,
-				StartImmediate:   req.StartImmediate,
-				AllowSpillover:   req.AllowSpillover,
-				AnnealingMode:    req.AnnealingMode,
-				ExplicitModelPin: req.ExplicitModelPin,
-				Subscriptions:    req.Subscriptions,
+				SwarmID:           req.SwarmID,
+				CallerConvID:      req.CallerConvID,
+				Name:              memberName,
+				Role:              req.Role,
+				Agent:             req.Agent,
+				QuotaClass:        req.QuotaClass,
+				Permissions:       req.Permissions,
+				CapabilityTags:    req.CapabilityTags,
+				Model:             req.Model,
+				ProviderFamily:    req.ProviderFamily,
+				Workspace:         req.Workspace,
+				Transport:         req.Transport,
+				HostKind:          req.HostKind,
+				PreferredHostKind: req.PreferredHostKind,
+				ComlinkPeer:       req.ComlinkPeer,
+				PlacementPolicy:   req.PlacementPolicy,
+				ForkFrom:          req.ForkFrom,
+				PermissionPolicy:  req.PermissionPolicy,
+				Brief:             brief,
+				TaskPrefix:        req.TaskPrefix,
+				TaskName:          taskName,
+				Witness:           wit,
+				WitnessStrategy:   req.WitnessStrategy,
+				WitnessCount:      req.WitnessCount,
+				StartParked:       req.StartParked,
+				StartImmediate:    req.StartImmediate,
+				AllowSpillover:    req.AllowSpillover,
+				AnnealingMode:     req.AnnealingMode,
+				ExplicitModelPin:  req.ExplicitModelPin,
+				Subscriptions:     req.Subscriptions,
 			}, true, hoistedFork, &routing, nil, spawnModelHints{
 				workerWidth:      batchWidth,
 				hasWorkerWidth:   true,
@@ -278,6 +288,7 @@ type SpawnMembersMixedRequest struct {
 // SpawnMembersMixed enrolls all verifiers in req.Members first, then concurrently boots all
 // workers/planners (bounded sem=64, coalesced state write), returning members in original request order (preserving partial results on error).
 func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRequest) ([]*MemberRecord, error) {
+	m.ensureExternalWakeHook()
 	if len(req.Members) == 0 {
 		return nil, errors.New("at least one member is required in members[]")
 	}

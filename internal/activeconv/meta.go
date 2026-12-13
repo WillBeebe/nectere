@@ -617,9 +617,28 @@ func CodexDataDir() string {
 	return filepath.Join(os.TempDir(), "codex-nectere")
 }
 
+// EnvAllowCrossHostRuntime opts Codex runtime discovery into attaching to a
+// non-Codex runtime on the same host when explicitly enabled (e.g. "=1"). By
+// default Codex remains isolated to its own daemon.
+const EnvAllowCrossHostRuntime = "NECTERE_ALLOW_CROSS_HOST_RUNTIME"
+
+// AllowCrossHostRuntime reports whether NECTERE_ALLOW_CROSS_HOST_RUNTIME is
+// explicitly enabled.
+func AllowCrossHostRuntime() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvAllowCrossHostRuntime))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // DiscoverCodexRuntime keeps the Codex plugin on its own daemon even when the
-// Antigravity plugin has also published a runtime on this machine.
+// Antigravity plugin has also published a runtime on this machine, unless
+// NECTERE_ALLOW_CROSS_HOST_RUNTIME=1 explicitly opts into cross-host runtime
+// discovery.
 func DiscoverCodexRuntime() (*RuntimeInfo, string, error) {
+	crossHost := AllowCrossHostRuntime()
 	path := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
 	if path == "" {
 		dir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
@@ -630,13 +649,18 @@ func DiscoverCodexRuntime() (*RuntimeInfo, string, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if crossHost && errors.Is(err, os.ErrNotExist) {
+			if rt, fbPath, fbErr := DiscoverRuntime(); fbErr == nil {
+				return rt, fbPath, nil
+			}
+		}
 		return nil, path, err
 	}
 	var rt RuntimeInfo
 	if err := json.Unmarshal(raw, &rt); err != nil {
 		return nil, path, err
 	}
-	if rt.Port <= 0 || (rt.Host != "" && rt.Host != "codex") {
+	if rt.Port <= 0 || (!crossHost && rt.Host != "" && rt.Host != "codex") {
 		return nil, path, errors.New("invalid Codex daemon runtime")
 	}
 	return &rt, path, nil

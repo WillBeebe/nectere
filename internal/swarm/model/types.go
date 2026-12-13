@@ -144,6 +144,7 @@ type MemberRecord struct {
 	ModelEnum          string         `json:"model_enum,omitempty"`
 	ModelLabel         string         `json:"model_label,omitempty"`
 	ModelFamily        string         `json:"model_family,omitempty"`
+	ProviderFamily     string         `json:"provider_family,omitempty"`
 	CostTier           string         `json:"cost_tier,omitempty"`
 	BucketID           string         `json:"bucket_id,omitempty"`
 	OriginalModel      string         `json:"original_model,omitempty"`
@@ -151,6 +152,8 @@ type MemberRecord struct {
 	InitialModel       string         `json:"initial_model,omitempty"`
 	AnnealedFrom       string         `json:"annealed_from,omitempty"`
 	Transport          string         `json:"transport,omitempty"`
+	HostKind           string         `json:"host_kind,omitempty"`
+	PreferredHostKind  string         `json:"preferred_host_kind,omitempty"`
 	ComlinkPeer        string         `json:"comlink_peer,omitempty"`
 	ComlinkCallID      string         `json:"comlink_call_id,omitempty"`
 	ExecTokenID        string         `json:"exec_token_id,omitempty"`

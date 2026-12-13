@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
@@ -168,6 +169,11 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		}
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
+		swarms.SetRemoteControlBridge(b.Federation)
+		swarms.SetRemoteDecisionEvaluator(b.Federation)
+		if decRunner := swarms.DecisionsRunner(); decRunner != nil && b.Federation != nil && b.Federation.DecisionsRunner() == nil {
+			b.Federation.SetDecisionsRunner(decRunner)
+		}
 		WireExternalCustodian(swarms, b)
 		if dh, dhErr := AttachInboundDaemonHandler(b, swarms, InboundDaemonOptions{
 			DataDir:                  dataDir,
@@ -263,6 +269,11 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 		}
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
+		swarms.SetRemoteControlBridge(b.Federation)
+		swarms.SetRemoteDecisionEvaluator(b.Federation)
+		if decRunner := swarms.DecisionsRunner(); decRunner != nil && b.Federation != nil && b.Federation.DecisionsRunner() == nil {
+			b.Federation.SetDecisionsRunner(decRunner)
+		}
 		WireExternalCustodian(swarms, b)
 	}
 	b.Federation.StartBackground(ctx)
@@ -275,6 +286,73 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 // its terminal remote child completion watcher. Safe to call multiple times.
 func (b *Bridge) AttachDaemonHandler(swarms *swarm.Manager, opts InboundDaemonOptions) (*InboundDaemonHandler, error) {
 	return AttachInboundDaemonHandler(b, swarms, opts)
+}
+
+// SetDecisionsRunner attaches (or clears when r == nil) the ShadowRunner used
+// for inbound OpDecisionEval frames and advertises CapabilityDecisionsAPI when healthy.
+func (b *Bridge) SetDecisionsRunner(r *decisions.ShadowRunner) {
+	if b == nil || b.Federation == nil {
+		return
+	}
+	b.Federation.SetDecisionsRunner(r)
+}
+
+// DecisionsRunner returns the ShadowRunner currently attached to b.Federation, or nil.
+func (b *Bridge) DecisionsRunner() *decisions.ShadowRunner {
+	if b == nil || b.Federation == nil {
+		return nil
+	}
+	return b.Federation.DecisionsRunner()
+}
+
+// SetPacketMeshFetcher attaches (or clears when fetcher == nil) the PacketMeshFetcher
+// used for Track 2 RPC spills and Track 3 packet_mesh artifact transfers.
+func (b *Bridge) SetPacketMeshFetcher(fetcher PacketMeshFetcher) {
+	if b == nil || b.Federation == nil {
+		return
+	}
+	b.Federation.SetPacketMeshFetcher(fetcher)
+}
+
+// SetPacketRouter attaches (or clears when router == nil) the PacketRouter used
+// for inbound OpPacket* frames.
+func (b *Bridge) SetPacketRouter(router *PacketRouter) {
+	if b == nil || b.Federation == nil {
+		return
+	}
+	b.Federation.SetPacketRouter(router)
+}
+
+// SetRemoteControlHandler configures the optional InboundDaemonHandler callback
+// seam for OpSwarmList/Init/Join/RPC and OpMemberWake.
+func (b *Bridge) SetRemoteControlHandler(rc *RemoteControlHandler) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	dh := b.DaemonHandler
+	b.mu.Unlock()
+	if dh != nil {
+		dh.SetRemoteControlHandler(rc)
+	}
+}
+
+// SetSwarmRPCHandler configures the OpSwarmRPC callback handler across b's
+// DaemonHandler and FederationBridge.
+func (b *Bridge) SetSwarmRPCHandler(fn SwarmRPCHandler) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	dh := b.DaemonHandler
+	b.mu.Unlock()
+	if dh != nil {
+		dh.SetSwarmRPCHandler(fn)
+		return
+	}
+	if b.Federation != nil {
+		b.Federation.SetRemoteControlRPCHandler(fn)
+	}
 }
 
 // SelectBestRemotePeer delegates to b.Federation.SelectBestRemotePeer safely.

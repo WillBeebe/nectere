@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	packetRouterMu sync.RWMutex
-	packetRouters  = make(map[weak.Pointer[PeerSessions]]*PacketRouter)
+	packetRouterMu    sync.RWMutex
+	packetRouters     = make(map[weak.Pointer[PeerSessions]]*PacketRouter)
+	inboundControlSem = make(chan struct{}, 64)
 )
 
 func cleanupPeerSessionsPacketRouter(wp weak.Pointer[PeerSessions]) {
@@ -586,8 +587,62 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleInboundPacketOp(ctx, peerNum, ev.Call, ev.Text, op)
 	case OpCustodyApply, OpCustodyApplyReply, OpCustodyStatus, OpCustodyStatusReply:
 		f.handleInboundCustodyOp(ctx, peerNum, ev.Call, len(ev.Text), op)
+	case OpSwarmListResp, OpSwarmInitResp, OpSwarmJoinResp, OpSwarmRPCResp:
+		if err := f.HandleRemoteControlOp(ctx, peerNum, ev.Call, len(ev.Text), op); err != nil {
+			log.Printf("[comlinkbridge/federation] remote control response %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
+		}
+	case OpMemberWake:
+		if err := f.HandleRemoteControlOp(ctx, peerNum, ev.Call, len(ev.Text), op); err != nil {
+			log.Printf("[comlinkbridge/federation] member wake (peer=%.16s swarm=%s): %v", peerNum, op.SwarmID, err)
+		}
+	case OpSwarmList, OpSwarmInit, OpSwarmJoin, OpSwarmRPC:
+		frameLen := len(ev.Text)
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, DefaultRemoteRPCTimeout+5*time.Second, func(runCtx context.Context) {
+			if err := f.HandleRemoteControlOp(runCtx, peerNum, callID, frameLen, op); err != nil {
+				log.Printf("[comlinkbridge/federation] remote control op %s (peer=%.16s): %v", op.NectereOp, peerNum, err)
+			}
+		})
+	case OpDecisionEvalResp:
+		if err := f.HandleDecisionEvalOp(ctx, peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] decision eval response (peer=%.16s): %v", peerNum, err)
+		}
+	case OpDecisionEval:
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, maxRemoteDecisionTimeout+2*time.Second, func(runCtx context.Context) {
+			if err := f.HandleDecisionEvalOp(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] decision eval op (peer=%.16s): %v", peerNum, err)
+			}
+		})
 	}
 	return true
+}
+
+func (f *PeerSessions) dispatchInboundControlAsync(parent context.Context, timeout time.Duration, fn func(context.Context)) {
+	if f == nil || fn == nil {
+		return
+	}
+	f.mu.Lock()
+	closed := f.closed
+	f.mu.Unlock()
+	if closed {
+		return
+	}
+	baseCtx := context.Background()
+	if parent != nil {
+		baseCtx = context.WithoutCancel(parent)
+	}
+	select {
+	case inboundControlSem <- struct{}{}:
+		go func() {
+			defer func() { <-inboundControlSem }()
+			runCtx, cancel := context.WithTimeout(baseCtx, timeout)
+			defer cancel()
+			fn(runCtx)
+		}()
+	default:
+		log.Printf("[comlinkbridge/federation] inbound control semaphore full; rejecting async op")
+	}
 }
 
 func (f *PeerSessions) handleInboundPacketOp(ctx context.Context, peerNum, callID, rawText string, op remoteOpMessage) {
@@ -1344,6 +1399,23 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 		return
 	}
 	content := op.Content
+	if op.ArtifactPacketRef != nil && content == "" {
+		pktRef := *op.ArtifactPacketRef
+		wantSHA := strings.TrimSpace(op.ArtifactSHA256)
+		f.mu.Unlock()
+		verified, vErr := f.fetchVerifiedInboundArtifact(ctx, peerNum, pktRef, wantSHA)
+		if vErr != nil {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected work_report packet_mesh artifact from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, vErr)
+			return
+		}
+		content = string(verified.Payload)
+		f.mu.Lock()
+		if f.closed || f.circuits[peerNum] == nil {
+			f.mu.Unlock()
+			return
+		}
+	}
 	var artXferKey string
 	if op.ArtifactTransferID != "" && content == "" {
 		artXferKey = scopedTransferKey(peerNum, op.ArtifactTransferID)
@@ -1539,7 +1611,7 @@ func (f *PeerSessions) handleWorkReport(ctx context.Context, peerNum, callID str
 	}
 }
 
-func (f *PeerSessions) handleWitnessReview(_ context.Context, peerNum, _ string, op remoteOpMessage) {
+func (f *PeerSessions) handleWitnessReview(ctx context.Context, peerNum, _ string, op remoteOpMessage) {
 	f.mu.Lock()
 	swarmID, memberName, authorized := f.resolveAuthorizedStreamLocked(peerNum, op)
 	f.mu.Unlock()
@@ -1551,7 +1623,40 @@ func (f *PeerSessions) handleWitnessReview(_ context.Context, peerNum, _ string,
 	if f.isDuplicateMsg(peerNum, op.MsgID) {
 		return
 	}
+	if op.ArtifactPacketRef != nil && strings.TrimSpace(op.Assessment) == "" {
+		verified, err := f.fetchVerifiedInboundArtifact(ctx, peerNum, *op.ArtifactPacketRef, op.ArtifactSHA256)
+		if err != nil {
+			telemetry.Default().Comlink.ObserveSentinelError(sentinelErrTransferChecksum)
+			log.Printf("[comlinkbridge/federation] rejected witness_review packet_mesh artifact from %.16s (swarm=%s task=%s): %v", peerNum, swarmID, op.TaskName, err)
+			return
+		}
+		op.Assessment = string(verified.Payload)
+	}
 	f.operations.submitWitnessReview(swarmID, memberName, op)
+}
+
+func (f *PeerSessions) fetchVerifiedInboundArtifact(ctx context.Context, peerNum string, ref RemoteArtifactPacketRef, expectedSHA string) (VerifiedRemoteArtifactPacket, error) {
+	if f == nil {
+		return VerifiedRemoteArtifactPacket{}, errors.New("comlinkbridge: nil PeerSessions")
+	}
+	fetcher := f.PacketMeshFetcher()
+	if fetcher == nil {
+		return VerifiedRemoteArtifactPacket{}, ErrPacketSpillUnavailable
+	}
+	expectedPub := f.peerDaemonPublicKey(peerNum)
+	verified, err := FetchVerifiedRemoteArtifactPacket(ctx, FetchVerifiedRemoteArtifactPacketRequest{
+		Fetcher:           fetcher,
+		Ref:               ref,
+		ExpectedAuthorPub: expectedPub,
+		MaxBytes:          f.maxTransferBytes,
+	})
+	if err != nil {
+		return VerifiedRemoteArtifactPacket{}, err
+	}
+	if want := strings.TrimSpace(expectedSHA); want != "" && !strings.EqualFold(verified.Ref.TotalSHA256, want) {
+		return VerifiedRemoteArtifactPacket{}, fmt.Errorf("%w: artifact digest %s != expected %s", ErrPacketDigest, verified.Ref.TotalSHA256, want)
+	}
+	return verified, nil
 }
 
 func (f *PeerSessions) handleAccordVoteSubmit(ctx context.Context, peerNum, callID string, op remoteOpMessage) {

@@ -1259,6 +1259,180 @@ func TestDriver_StartCascadeIncludesMCPAuthAndSignedMemberHeaders(t *testing.T) 
 	}
 }
 
+func TestDriver_StartCascadeChildCoordinatorAndRemoteOnlyTags(t *testing.T) {
+	mock := newMockAppServer(t)
+	var mu sync.Mutex
+	var nextID atomic.Int64
+	captured := make(map[string]map[string]any)
+	mock.handler = func(id json.RawMessage, method string, params map[string]any) {
+		switch method {
+		case "initialize":
+			mock.respondResult(id, map[string]any{"capabilities": map[string]any{}})
+		case "thread/start", "thread/fork":
+			tid := fmt.Sprintf("thr-tag-%d", nextID.Add(1))
+			mu.Lock()
+			captured[tid] = params
+			mu.Unlock()
+			mock.respondResult(id, map[string]any{"thread": map[string]any{"id": tid}})
+		default:
+			if len(id) > 0 {
+				mock.respondResult(id, map[string]any{})
+			}
+		}
+	}
+	drv, err := harness.Open(context.Background(), harness.Config{
+		Host:      harness.HostCodex,
+		MCPURL:    "http://127.0.0.1:43210/mcp",
+		AuthToken: "sidecar-tok-2",
+		Options:   map[string]any{"transport": mock, "hmac_key": "hmac-secret-2"},
+	})
+	if err != nil {
+		t.Fatalf("harness.Open: %v", err)
+	}
+	defer func() { _ = drv.Close() }()
+
+	headersFor := func(tid string) map[string]any {
+		t.Helper()
+		mu.Lock()
+		params := captured[tid]
+		mu.Unlock()
+		cfg, _ := params["config"].(map[string]any)
+		mcps, _ := cfg["mcp_servers"].(map[string]any)
+		nec, _ := mcps["nectere"].(map[string]any)
+		hdrs, _ := nec["http_headers"].(map[string]any)
+		return hdrs
+	}
+
+	// 1. Comlink child coordinator with swarm:<child> + member:coordinator receives signed member headers.
+	coordID, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "comlink-remote-child-coordinator", "swarm:swm-child-9", "parent:swm-parent-1", "member:coordinator"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(child-coord): %v", err)
+	}
+	coordHdrs := headersFor(coordID)
+	wantCoordSig := activeconv.SignCaller("hmac-secret-2", "swm-child-9:coordinator", 0, "mcp_member_header")
+	if coordHdrs["X-Sidecar-Token"] != "sidecar-tok-2" ||
+		coordHdrs["X-Nectere-Swarm-ID"] != "swm-child-9" ||
+		coordHdrs["X-Nectere-Member"] != "coordinator" ||
+		coordHdrs["X-Nectere-Member-Sig"] != wantCoordSig {
+		t.Fatalf("unexpected child coordinator headers: %v", coordHdrs)
+	}
+
+	// 2. Unattached remote-only single task suppresses X-Nectere-Swarm-ID/Member/Sig while retaining X-Sidecar-Token.
+	for _, tc := range []struct {
+		name string
+		tags []string
+		fork string
+	}{
+		{
+			name: "remote_worker_swarm_tag",
+			tags: []string{"nectere", "comlink-remote-worker", "swarm:swm-parent-1", "member:w-rem", "task:t1", "nectere-remote-only"},
+		},
+		{
+			name: "remote_verifier_mixed_case",
+			tags: []string{"nectere", "comlink-remote-verifier", "nexum-swarm:swm-parent-1", "member:v-rem", " Nectere-Remote-Only "},
+		},
+		{
+			name: "remote_worker_fork",
+			tags: []string{"nectere", "comlink-remote-worker", "swarm:swm-parent-1", "member:w-rem", "nectere-remote-only"},
+			fork: coordID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tid, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+				Tags:       tc.tags,
+				ForkFromID: tc.fork,
+			})
+			if err != nil {
+				t.Fatalf("StartCascade(%s): %v", tc.name, err)
+			}
+			hdrs := headersFor(tid)
+			if hdrs["X-Sidecar-Token"] != "sidecar-tok-2" {
+				t.Fatalf("expected X-Sidecar-Token preserved, got %v", hdrs)
+			}
+			for _, forbidden := range []string{"X-Nectere-Swarm-ID", "X-Nectere-Member", "X-Nectere-Member-Sig"} {
+				if _, exists := hdrs[forbidden]; exists {
+					t.Fatalf("expected %s suppressed for remote-only tags %v, got %v", forbidden, tc.tags, hdrs)
+				}
+			}
+		})
+	}
+
+	// 3. Remote task with active RPC bridge (no nectere-remote-only) keeps signed headers.
+	bridgedID, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "comlink-remote-worker", "swarm:swm-parent-1", "member:w-bridged", "task:t2"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(bridged): %v", err)
+	}
+	bridgedHdrs := headersFor(bridgedID)
+	wantBridgedSig := activeconv.SignCaller("hmac-secret-2", "swm-parent-1:w-bridged", 0, "mcp_member_header")
+	if bridgedHdrs["X-Nectere-Swarm-ID"] != "swm-parent-1" || bridgedHdrs["X-Nectere-Member"] != "w-bridged" || bridgedHdrs["X-Nectere-Member-Sig"] != wantBridgedSig {
+		t.Fatalf("unexpected bridged worker headers: %v", bridgedHdrs)
+	}
+
+	// 4. nexum-swarm: takes precedence over swarm:, and swarm: without member: omits member headers.
+	precID, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+		Tags: []string{"swarm:swm-fallback", "nexum-swarm:swm-primary", "member:worker-p"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(precedence): %v", err)
+	}
+	if got := headersFor(precID)["X-Nectere-Swarm-ID"]; got != "swm-primary" {
+		t.Fatalf("X-Nectere-Swarm-ID = %v, want swm-primary", got)
+	}
+	supID, err := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+		Tags: []string{"nectere", "nexum-swarm-supervisor", "swarm:swm-sup-1"},
+	})
+	if err != nil {
+		t.Fatalf("StartCascade(supervisor): %v", err)
+	}
+	if _, exists := headersFor(supID)["X-Nectere-Swarm-ID"]; exists {
+		t.Fatalf("expected no member headers without member: tag, got %v", headersFor(supID))
+	}
+
+	// 5. Concurrent child-coordinator and remote-only thread starts remain isolated under -race.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := range 4 {
+		wg.Add(2)
+		go func(n int) {
+			defer wg.Done()
+			sw := fmt.Sprintf("swm-child-conc-%d", n)
+			tid, e := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+				Tags: []string{"nectere", "comlink-remote-child-coordinator", "swarm:" + sw, "member:coordinator"},
+			})
+			if e != nil {
+				errCh <- e
+				return
+			}
+			h := headersFor(tid)
+			if h["X-Nectere-Swarm-ID"] != sw || h["X-Nectere-Member"] != "coordinator" {
+				errCh <- fmt.Errorf("conc coord headers mismatch: %v", h)
+			}
+		}(i)
+		go func(n int) {
+			defer wg.Done()
+			tid, e := drv.StartCascade(context.Background(), lsclient.StartCascadeParams{
+				Tags: []string{"nectere", "comlink-remote-worker", fmt.Sprintf("swarm:swm-rem-%d", n), "member:w", "nectere-remote-only"},
+			})
+			if e != nil {
+				errCh <- e
+				return
+			}
+			if _, exists := headersFor(tid)["X-Nectere-Swarm-ID"]; exists {
+				errCh <- fmt.Errorf("conc remote-only leaked swarm header")
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatal(e)
+	}
+}
+
 func TestMain(m *testing.M) {
 	if os.Getenv("GO_WANT_CODEX_HELPER_PROCESS") == "1" {
 		runHelperCodexAppServer()

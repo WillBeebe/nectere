@@ -435,7 +435,7 @@ func (s *Server) bindMemberHeaderToMCPArgs(r *http.Request, toolName string, raw
 	args[activeconv.CallerConvField] = mem.ConversationID
 	args[activeconv.CallerStepField] = 0
 	args[activeconv.CallerSigField] = activeconv.SignCaller(signKey, mem.ConversationID, 0, normTool)
-	if explicitSwarm, _ := args["swarm_id"].(string); strings.TrimSpace(explicitSwarm) == "" && normTool != "nex_workspace" && normTool != "nex_federation_peers" && normTool != "nex_swarm_init" {
+	if explicitSwarm, _ := args["swarm_id"].(string); strings.TrimSpace(explicitSwarm) == "" && normTool != "nex_workspace" && normTool != "nex_federation_peers" && normTool != "nex_swarm_init" && normTool != "nex_swarm_join" {
 		args["swarm_id"] = vm.SwarmID
 	}
 	return args, ""

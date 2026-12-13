@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
@@ -254,6 +256,9 @@ func (m *Manager) selectSpawnHostForProfile(disp FederationDispatcher, req Remot
 	if m == nil {
 		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "swarm_manager_nil"}, errors.New("swarm manager unavailable")
 	}
+	req.RequiredHostKind = NormalizeHostKind(req.RequiredHostKind)
+	req.PreferredHostKind = NormalizeHostKind(req.PreferredHostKind)
+	req.ModelFamily = NormalizeProviderFamily(req.ModelFamily)
 	if !explicitLightOverride {
 		return m.selectHostForTaskProfile(req)
 	}
@@ -293,6 +298,601 @@ func (m *Manager) selectSpawnHostForProfile(disp FederationDispatcher, req Remot
 	// clearing TaskName prevents comlink_hooks re-inference while reusing its fallback/mesh_only checks.
 	req.TaskName = ""
 	return m.selectHostForTaskProfile(req)
+}
+
+func splitOpenCodeModelID(s string) (provider, modelID string, ok bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") || strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return "", "", false
+	}
+	prov, rest, found := strings.Cut(trimmed, "/")
+	prov = strings.TrimSpace(prov)
+	rest = strings.TrimSpace(rest)
+	if !found || prov == "" || rest == "" {
+		return "", "", false
+	}
+	return prov, rest, true
+}
+
+func isOpenCodeModelID(s string) bool {
+	_, _, ok := splitOpenCodeModelID(s)
+	return ok
+}
+
+func isComposerModelID(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return low == "composer" || strings.HasPrefix(low, "composer-")
+}
+
+func isClaudeModelID(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.Contains(trimmed, "/") || strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return false
+	}
+	base := strings.ToLower(trimmed)
+	if idx := strings.IndexAny(base, ":@["); idx >= 0 {
+		base = strings.TrimSpace(base[:idx])
+	}
+	switch base {
+	case "claude", "haiku", "sonnet", "opus":
+		return true
+	}
+	return strings.HasPrefix(base, "claude-") ||
+		strings.HasPrefix(base, "haiku-") ||
+		strings.HasPrefix(base, "sonnet-") ||
+		strings.HasPrefix(base, "opus-")
+}
+
+func isCursorModelID(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.EqualFold(trimmed, "auto") || strings.HasPrefix(strings.ToLower(trimmed), "auto:") {
+		return false
+	}
+	if strings.Contains(trimmed, "/") || strings.Contains(strings.ToUpper(trimmed), "MODEL_") || IsCodexModelID(trimmed) {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	return isComposerModelID(low) || strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gemini-")
+}
+
+func inferHostKindFromCatalog(models []lsclient.ModelInfo) string {
+	var hasAntigravity, hasOpenCode, hasCursor, hasCodex bool
+	nonEmptyCount, claudeCount := 0, 0
+	for _, mdl := range models {
+		id := strings.TrimSpace(mdl.ModelEnum)
+		if id == "" || strings.EqualFold(id, "auto") {
+			continue
+		}
+		nonEmptyCount++
+		if strings.Contains(strings.ToUpper(id), "MODEL_") {
+			hasAntigravity = true
+			continue
+		}
+		if isOpenCodeModelID(id) {
+			hasOpenCode = true
+		}
+		if isClaudeModelID(id) {
+			claudeCount++
+		}
+		if isCursorModelID(id) {
+			hasCursor = true
+		}
+		if IsCodexModelID(id) {
+			hasCodex = true
+		}
+	}
+	if hasAntigravity {
+		return harness.HostAntigravity
+	}
+	if nonEmptyCount == 0 {
+		return ""
+	}
+	switch {
+	case hasOpenCode:
+		return harness.HostOpenCode
+	case claudeCount == nonEmptyCount:
+		return harness.HostClaude
+	case hasCursor:
+		return harness.HostCursor
+	case hasCodex:
+		return harness.HostCodex
+	default:
+		return ""
+	}
+}
+
+func (m *Manager) localHostKind(liveModels []lsclient.ModelInfo) string {
+	meta := m.modelHost()
+	if hk := NormalizeHostKind(meta.Name); hk != "" {
+		return hk
+	}
+	if hk := NormalizeHostKind(meta.Capabilities.ModelProfile); hk != "" {
+		return hk
+	}
+	return inferHostKindFromCatalog(liveModels)
+}
+
+func strictHostKindForModel(rawModel string) string {
+	trimmed := strings.TrimSpace(rawModel)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
+		return harness.HostAntigravity
+	}
+	if isOpenCodeModelID(trimmed) {
+		return harness.HostOpenCode
+	}
+	if isComposerModelID(trimmed) {
+		return harness.HostCursor
+	}
+	return ""
+}
+
+func inferModelIDProviderFamily(label, enum, requested string) string {
+	for _, cand := range []string{enum, label, requested} {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed == "" {
+			continue
+		}
+		if _, _, fam, _, ok := CanonicalModelSpec(trimmed); ok && fam != "" {
+			if norm := NormalizeProviderFamily(fam); norm != "" && norm != "other" {
+				return norm
+			}
+		}
+	}
+	if fam := NormalizeProviderFamily(inferModelFamily(label, enum, requested)); fam != "" && fam != "other" {
+		return fam
+	}
+	for _, cand := range []string{enum, label, requested} {
+		if isComposerModelID(cand) {
+			return "composer"
+		}
+		if prov, _, ok := splitOpenCodeModelID(cand); ok {
+			if norm := NormalizeProviderFamily(prov); norm != "" && norm != "other" {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
+func inferRequestedProviderFamily(rawReqModel, reqProviderFamily string) string {
+	if norm := NormalizeProviderFamily(reqProviderFamily); norm != "" {
+		return norm
+	}
+	trimmed := strings.TrimSpace(rawReqModel)
+	low := strings.ToLower(trimmed)
+	if trimmed == "" || low == "auto" || strings.HasPrefix(low, "auto:") {
+		return ""
+	}
+	return inferModelIDProviderFamily("", "", trimmed)
+}
+
+func catalogHasModelExact(models []lsclient.ModelInfo, query string) bool {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return false
+	}
+	base := stripCodexEffortSuffix(q)
+	for _, mdl := range models {
+		if mdl.Disabled {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) ||
+			(base != "" && (strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), base) || strings.EqualFold(strings.TrimSpace(mdl.Label), base))) {
+			return true
+		}
+		for _, hint := range mdl.AliasHints {
+			if strings.EqualFold(strings.TrimSpace(hint), q) || (base != "" && strings.EqualFold(strings.TrimSpace(hint), base)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func catalogHasFamily(models []lsclient.ModelInfo, family string) bool {
+	want := NormalizeProviderFamily(family)
+	if want == "" {
+		return true
+	}
+	for _, mdl := range models {
+		if mdl.Disabled {
+			continue
+		}
+		if inferModelIDProviderFamily(mdl.Label, mdl.ModelEnum, "") == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isFamilySupportedLocally(localHK string, liveModels []lsclient.ModelInfo, family string) bool {
+	want := NormalizeProviderFamily(family)
+	if want == "" {
+		return true
+	}
+	if len(liveModels) > 0 {
+		return catalogHasFamily(liveModels, want)
+	}
+	switch localHK {
+	case harness.HostCodex:
+		return want == "openai"
+	case harness.HostAntigravity:
+		return want != "openai" && want != "composer"
+	case harness.HostClaude:
+		return want == "anthropic"
+	default:
+		return true
+	}
+}
+
+func isRequestForeignToLocal(localHK string, liveModels []lsclient.ModelInfo, reqHostKind, rawReqModel, requestedFamily string) bool {
+	if reqHostKind != "" && localHK != "" && reqHostKind != localHK {
+		return true
+	}
+	trimmed := strings.TrimSpace(rawReqModel)
+	low := strings.ToLower(trimmed)
+	isAuto := trimmed == "" || low == "auto" || strings.HasPrefix(low, "auto:")
+	if !isAuto {
+		if strictHK := strictHostKindForModel(trimmed); strictHK != "" && localHK != "" && strictHK != localHK {
+			return true
+		}
+		if !catalogHasModelExact(liveModels, trimmed) {
+			switch localHK {
+			case harness.HostAntigravity:
+				if IsCodexModelID(trimmed) {
+					return true
+				}
+			case harness.HostCodex:
+				if hasNonCodexModelMarker(trimmed) || low == "pro" || low == "flash" {
+					return true
+				}
+				if _, _, fam, _, ok := CanonicalModelSpec(trimmed); ok && NormalizeProviderFamily(fam) != "openai" {
+					return true
+				}
+			case harness.HostClaude:
+				if IsCodexModelID(trimmed) {
+					return true
+				}
+			}
+		}
+	}
+	if requestedFamily != "" && !isFamilySupportedLocally(localHK, liveModels, requestedFamily) {
+		return true
+	}
+	return false
+}
+
+func listOnlineFederationPeers(ctx context.Context, disp FederationDispatcher) ([]FederationPeerInfo, bool) {
+	dir, ok := disp.(FederationPeerDirectory)
+	if !ok || dir == nil {
+		return nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	peers, err := dir.ListFederationPeersForSwarm(ctx, FederationPeerQuery{RequireOnline: true})
+	if err != nil {
+		return nil, true
+	}
+	return peers, true
+}
+
+func lookupPeerHostKinds(peers []FederationPeerInfo, peerRef string) []string {
+	ref := strings.TrimSpace(peerRef)
+	if ref == "" || len(peers) == 0 {
+		return nil
+	}
+	refLow := strings.ToLower(ref)
+	var prefixMatch []string
+	prefixHits := 0
+	for i := range peers {
+		p := &peers[i]
+		if strings.EqualFold(strings.TrimSpace(p.PeerNumber), ref) ||
+			strings.EqualFold(strings.TrimSpace(p.PeerShortID), ref) ||
+			(strings.TrimSpace(p.HostLabel) != "" && strings.EqualFold(strings.TrimSpace(p.HostLabel), ref)) ||
+			(strings.TrimSpace(p.ProfileName) != "" && strings.EqualFold(strings.TrimSpace(p.ProfileName), ref)) {
+			return slices.Clone(p.HostKinds)
+		}
+		if len(refLow) >= 6 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.PeerNumber)), refLow) {
+			prefixMatch = p.HostKinds
+			prefixHits++
+		}
+	}
+	if prefixHits == 1 {
+		return slices.Clone(prefixMatch)
+	}
+	return nil
+}
+
+func peerHasHostKind(hostKinds []string, want string) bool {
+	normWant := NormalizeHostKind(want)
+	if normWant == "" {
+		return false
+	}
+	for _, raw := range hostKinds {
+		if NormalizeHostKind(raw) == normWant {
+			return true
+		}
+	}
+	return false
+}
+
+func selectPeerHostKind(peerHKs []string, localHK, modelHostHint, prefHostKind string) string {
+	var nonLocal []string
+	for _, raw := range peerHKs {
+		hk := NormalizeHostKind(raw)
+		if hk == "" || (localHK != "" && hk == localHK) || slices.Contains(nonLocal, hk) {
+			continue
+		}
+		nonLocal = append(nonLocal, hk)
+	}
+	if len(nonLocal) == 0 {
+		return ""
+	}
+	if modelHostHint != "" && slices.Contains(nonLocal, modelHostHint) {
+		return modelHostHint
+	}
+	if prefHostKind != "" && slices.Contains(nonLocal, prefHostKind) {
+		return prefHostKind
+	}
+	return nonLocal[0]
+}
+
+func peerFamilyQuotaPct(quotas map[string]int, family string) (int, bool) {
+	want := NormalizeProviderFamily(family)
+	if want == "" || len(quotas) == 0 {
+		return 0, false
+	}
+	best := 0
+	found := false
+	for k, pct := range quotas {
+		if NormalizeProviderFamily(k) == want {
+			if !found || pct > best {
+				best = pct
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
+func peerMatchesModel(p *FederationPeerInfo, rawModel string) bool {
+	q := strings.TrimSpace(rawModel)
+	if q == "" || len(p.Models) == 0 {
+		return false
+	}
+	base := stripCodexEffortSuffix(q)
+	cEnum, cLabel, _, _, hasCanonical := CanonicalModelSpec(q)
+	allowCanonical := hasCanonical && (len(p.HostKinds) == 0 || peerHasHostKind(p.HostKinds, harness.HostAntigravity))
+	for _, raw := range p.Models {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if strings.EqualFold(id, q) || (base != "" && strings.EqualFold(id, base)) {
+			return true
+		}
+		if allowCanonical && ((cEnum != "" && strings.EqualFold(id, cEnum)) || (cLabel != "" && strings.EqualFold(id, cLabel))) {
+			return true
+		}
+	}
+	return false
+}
+
+func peerModelsMatchFamily(models []string, family string) bool {
+	want := NormalizeProviderFamily(family)
+	if want == "" {
+		return false
+	}
+	for _, raw := range models {
+		id := strings.TrimSpace(raw)
+		if id == "" || strings.EqualFold(id, "auto") {
+			continue
+		}
+		if inferModelIDProviderFamily(id, id, "") == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hostKindFamilyAffinity(hostKind, family string) int {
+	switch hostKind {
+	case harness.HostAntigravity:
+		if family == "google" || family == "anthropic" {
+			return 200
+		}
+	case harness.HostCodex:
+		if family == "openai" {
+			return 200
+		}
+	case harness.HostClaude:
+		if family == "anthropic" {
+			return 200
+		}
+	case harness.HostCursor:
+		if family == "composer" {
+			return 200
+		}
+		if family == "anthropic" || family == "google" || family == "openai" {
+			return 100
+		}
+	case harness.HostOpenCode:
+		if family != "" && family != "composer" {
+			return 50
+		}
+	}
+	return 0
+}
+
+// matchForeignHostPeerKind inspects connected Comlink peers' HostKinds, Models,
+// and FamilyQuotaPct to infer a RequiredHostKind for a request unsupported locally.
+func matchForeignHostPeerKind(peers []FederationPeerInfo, localHK, prefHostKind, rawReqModel, requestedFamily string) (string, bool) {
+	if len(peers) == 0 {
+		return "", false
+	}
+	modelHostHint := strictHostKindForModel(rawReqModel)
+	cEnum, _, _, _, hasCanonical := CanonicalModelSpec(strings.TrimSpace(rawReqModel))
+	isAgyCanonical := hasCanonical && strings.Contains(strings.ToUpper(cEnum), "MODEL_")
+
+	bestHK := ""
+	bestPeer := ""
+	bestScore := 0
+	for i := range peers {
+		p := &peers[i]
+		if !p.Online || strings.TrimSpace(p.IneligibleReason) != "" {
+			continue
+		}
+		if p.MaxLocalWorkers > 0 && p.FreeSlots <= 0 {
+			continue
+		}
+		if modelHostHint != "" && !peerHasHostKind(p.HostKinds, modelHostHint) {
+			continue
+		}
+		candHK := selectPeerHostKind(p.HostKinds, localHK, modelHostHint, prefHostKind)
+		if candHK == "" {
+			continue
+		}
+		famPct, famKnown := peerFamilyQuotaPct(p.FamilyQuotaPct, requestedFamily)
+		if famKnown && famPct <= 0 {
+			continue
+		}
+		score := 0
+		if peerMatchesModel(p, rawReqModel) {
+			score += 1000
+		}
+		if modelHostHint != "" {
+			score += 600
+		}
+		if famKnown && famPct > 0 {
+			score += 400 + min(famPct, 100)
+		}
+		if requestedFamily != "" && peerModelsMatchFamily(p.Models, requestedFamily) {
+			score += 300
+		}
+		affinity := hostKindFamilyAffinity(candHK, requestedFamily)
+		hasCatalogMetadata := len(p.Models) > 0 || len(p.FamilyQuotaPct) > 0
+		if score == 0 && !hasCatalogMetadata && affinity > 0 {
+			score += affinity
+		} else if score > 0 && affinity > 0 {
+			score += affinity
+		}
+		if score == 0 {
+			continue
+		}
+		if isAgyCanonical && candHK == harness.HostAntigravity {
+			score += 200
+		}
+		if prefHostKind != "" && candHK == prefHostKind {
+			score += 250
+		}
+		if p.FreeSlots > 0 {
+			score += min(p.FreeSlots, 32)
+		}
+		if score > bestScore || (score == bestScore && (candHK < bestHK || (candHK == bestHK && p.PeerNumber < bestPeer))) {
+			bestScore = score
+			bestHK = candHK
+			bestPeer = p.PeerNumber
+		}
+	}
+	return bestHK, bestHK != ""
+}
+
+func isCrossHostComlinkTarget(localHK, requiredHK string, peerHKs []string, foreignToLocal bool) bool {
+	if requiredHK != "" {
+		return localHK == "" || requiredHK != localHK
+	}
+	var normPeer []string
+	for _, raw := range peerHKs {
+		if hk := NormalizeHostKind(raw); hk != "" {
+			normPeer = append(normPeer, hk)
+		}
+	}
+	if len(normPeer) > 0 {
+		if localHK != "" {
+			return !slices.Contains(normPeer, localHK)
+		}
+		return !slices.Contains(normPeer, harness.HostAntigravity)
+	}
+	return foreignToLocal
+}
+
+func resolveMemberHostKind(transportMode, localHK, requiredHK, prefHK string, peerHKs []string) string {
+	if transportMode == TransportExec {
+		return ""
+	}
+	if transportMode == TransportComlink {
+		if requiredHK != "" {
+			return requiredHK
+		}
+		if hk := selectPeerHostKind(peerHKs, localHK, "", prefHK); hk != "" {
+			return hk
+		}
+		for _, raw := range peerHKs {
+			if hk := NormalizeHostKind(raw); hk != "" {
+				return hk
+			}
+		}
+		return ""
+	}
+	return nonEmpty(requiredHK, localHK)
+}
+
+func resolveMemberProviderFamily(transportMode, effectiveQC, reqProviderFamily, modelFamily string) string {
+	if transportMode == TransportExec || effectiveQC == QuotaClassZeroToken {
+		return ""
+	}
+	if reqProviderFamily != "" {
+		return reqProviderFamily
+	}
+	norm := NormalizeProviderFamily(modelFamily)
+	if norm == "other" {
+		return ""
+	}
+	return norm
+}
+
+func deriveDeferredCostTier(rawReqModel string, isAutoReq, wasEmptyModelReq bool, role, effectiveQC, inferredTier string, inferredReadOnly bool, maxRankCap int) (string, int) {
+	var tier string
+	if rawTier, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(rawReqModel)), "auto:"); ok {
+		tier = NormalizeCostTier(rawTier)
+	}
+	if tier == "" {
+		tier = NormalizeCostTier(inferredTier)
+	}
+	if tier == "" && rawReqModel != "" && !isAutoReq {
+		if rank, ok := InferCodexModelRank(rawReqModel, rawReqModel, rawReqModel); ok && rank > 0 {
+			tier = CostTierFromRank(rank)
+		} else if _, _, _, cRank, ok := CanonicalModelSpec(rawReqModel); ok && cRank > 0 {
+			tier = CostTierFromRank(cRank)
+		} else if rank := InferModelCostRank(rawReqModel, rawReqModel, rawReqModel); rank > 0 {
+			tier = CostTierFromRank(rank)
+		}
+	}
+	if tier == "" {
+		if inferredReadOnly && !UsesVerifierReserve(effectiveQC, role) {
+			tier = CostTierTrivial
+		} else if def := quotaClassDefaultTier[EffectiveQuotaClass(effectiveQC, role)]; def != "" {
+			tier = def
+		} else if strings.EqualFold(strings.TrimSpace(role), RoleVerifier) {
+			tier = CostTierComplex
+		} else {
+			tier = CostTierStandard
+		}
+	}
+	rank := CostTierRank(tier)
+	if rank <= 0 {
+		rank = 2
+		tier = CostTierStandard
+	}
+	if (isAutoReq || wasEmptyModelReq) && maxRankCap > 0 && rank > maxRankCap {
+		rank = maxRankCap
+		tier = CostTierFromRank(rank)
+	}
+	return tier, rank
 }
 
 func isFlashTrustModelQuery(query string, models []lsclient.ModelInfo, bc *BucketQuotaController) bool {

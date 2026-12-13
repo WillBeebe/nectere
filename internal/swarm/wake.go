@@ -2,10 +2,14 @@ package swarm
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
-	"time"
 )
 
 const (
@@ -54,14 +58,41 @@ type wakeRequest struct {
 	dissenter    string
 	peer         string
 }
-type wakeRouter struct{ *swarmruntime.WakeRouter }
+type wakeRouter struct {
+	*swarmruntime.WakeRouter
+	extMu          sync.RWMutex
+	onExternalWake func(wakeRequest) bool
+	extSet         atomic.Bool
+}
 
 func newWakeRouter(ls lsclient.API, debounce time.Duration, onWake func(string, string, uint64, string)) *wakeRouter {
 	var h host.WakeHost
 	if ls != nil {
 		h = host.New(ls)
 	}
-	return &wakeRouter{swarmruntime.NewWakeRouter(h, debounce, onWake, MaxLocalActiveFromEnv(), nil)}
+	return &wakeRouter{WakeRouter: swarmruntime.NewWakeRouter(h, debounce, onWake, MaxLocalActiveFromEnv(), nil)}
+}
+
+func (w *wakeRouter) SetExternalWakeCallback(fn func(wakeRequest) bool) {
+	if w == nil {
+		return
+	}
+	w.extMu.Lock()
+	w.onExternalWake = fn
+	w.extMu.Unlock()
+	w.extSet.Store(fn != nil)
+}
+
+func (w *wakeRouter) EnsureExternalWakeCallback(fn func(wakeRequest) bool) {
+	if w == nil || fn == nil || w.extSet.Load() {
+		return
+	}
+	w.extMu.Lock()
+	if w.onExternalWake == nil {
+		w.onExternalWake = fn
+		w.extSet.Store(true)
+	}
+	w.extMu.Unlock()
 }
 func (r wakeRequest) runtimeRequest() swarmruntime.WakeRequest {
 	return swarmruntime.WakeRequest{
@@ -84,7 +115,42 @@ func (r wakeRequest) runtimeRequest() swarmruntime.WakeRequest {
 		Peer:         r.peer,
 	}
 }
-func (w *wakeRouter) ScheduleEvent(r wakeRequest) { w.WakeRouter.ScheduleEvent(r.runtimeRequest()) }
+func (w *wakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq uint64, reason string) {
+	if w == nil {
+		return
+	}
+	low := strings.ToLower(reason)
+	isCommitment := strings.Contains(low, "accord") ||
+		strings.Contains(low, "ballot") ||
+		strings.Contains(low, "review") ||
+		strings.Contains(low, "leased") ||
+		strings.Contains(low, "resolved") ||
+		strings.Contains(low, "dissent")
+	w.ScheduleEvent(wakeRequest{
+		swarmID:    swarmID,
+		memberName: memberName,
+		convID:     convID,
+		modelEnum:  modelEnum,
+		seq:        seq,
+		reason:     reason,
+		commitment: isCommitment,
+	})
+}
+
+func (w *wakeRouter) ScheduleEvent(r wakeRequest) {
+	if w == nil {
+		return
+	}
+	if w.extSet.Load() {
+		w.extMu.RLock()
+		fn := w.onExternalWake
+		w.extMu.RUnlock()
+		if fn != nil && fn(r) {
+			return
+		}
+	}
+	w.WakeRouter.ScheduleEvent(r.runtimeRequest())
+}
 func (w *wakeRouter) cachedSummaries(ctx context.Context, fresh bool) (map[string]lsclient.TrajectorySummary, error) {
 	return w.CachedSummaries(ctx, fresh)
 }

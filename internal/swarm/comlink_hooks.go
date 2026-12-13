@@ -283,6 +283,14 @@ func (m *Manager) SetFederationDispatcher(d FederationDispatcher) {
 	m.mu.Lock()
 	m.federationDispatcher = d
 	m.mu.Unlock()
+	if m != nil {
+		if m.RemoteControlBridge() == nil {
+			if rb, ok := d.(RemoteControlBridge); ok {
+				m.SetRemoteControlBridge(rb)
+			}
+		}
+		m.ensureExternalWakeHook()
+	}
 }
 
 // SetWorkspaceMeshDispatcher attaches an optional Comlink v2 Peer Workspace Bus mesh dispatcher.
@@ -867,4 +875,104 @@ func (m *Manager) EmitEscalation(swarmID string, ev AttentionEvent) error {
 	}
 	m.recordAttention(swarmID, ev)
 	return nil
+}
+
+func (m *Manager) ensureExternalWakeHook() {
+	if m == nil || m.waker == nil {
+		return
+	}
+	m.waker.EnsureExternalWakeCallback(m.dispatchExternalWakeRequest)
+}
+
+func (m *Manager) remoteControlBridgeOrFederation() RemoteControlBridge {
+	if m == nil {
+		return nil
+	}
+	if bridge := m.RemoteControlBridge(); bridge != nil {
+		return bridge
+	}
+	if bridge, ok := m.getFederationDispatcher().(RemoteControlBridge); ok {
+		return bridge
+	}
+	return nil
+}
+
+// WakeRemoteMember delivers an OpMemberWake notification to peer via the attached RemoteControlBridge.
+func (m *Manager) WakeRemoteMember(ctx context.Context, peer string, wake MemberWakeNotification) error {
+	if m == nil {
+		return errors.New("swarm manager unavailable")
+	}
+	bridge := m.remoteControlBridgeOrFederation()
+	if bridge == nil {
+		return ErrRemoteControlUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return bridge.WakeRemoteMember(ctx, strings.TrimSpace(peer), wake)
+}
+
+func (m *Manager) dispatchExternalWakeRequest(r wakeRequest) bool {
+	if m == nil || m.closing.Load() {
+		return false
+	}
+	convID := strings.TrimSpace(r.convID)
+	if convID == "" || isComlinkConvID(convID) {
+		return false
+	}
+	swarmID := strings.TrimSpace(r.swarmID)
+	if swarmID == "" {
+		return false
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || ls == nil {
+		return false
+	}
+	ls.mu.RLock()
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		return false
+	}
+	var mem *MemberRecord
+	if mn := normalizeMemberName(r.memberName); mn != "" {
+		mem = ls.aggregate.Member(mn)
+	}
+	if mem == nil {
+		for _, cand := range ls.aggregate.Members() {
+			if cand != nil && strings.TrimSpace(cand.ConversationID) == convID {
+				mem = cand
+				break
+			}
+		}
+	}
+	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || isComlinkConvID(mem.ConversationID) {
+		ls.mu.RUnlock()
+		return false
+	}
+	peer := nonEmpty(strings.TrimSpace(r.peer), strings.TrimSpace(mem.ComlinkPeer))
+	if peer == "" {
+		ls.mu.RUnlock()
+		return false
+	}
+	notif := MemberWakeNotification{
+		SwarmID:      nonEmpty(ls.aggregate.SwarmID(), swarmID),
+		MemberName:   nonEmpty(mem.Name, normalizeMemberName(r.memberName)),
+		ConvID:       nonEmpty(strings.TrimSpace(mem.ConversationID), convID),
+		Peer:         peer,
+		HostKind:     strings.TrimSpace(mem.HostKind),
+		Seq:          r.seq,
+		Reason:       nonEmpty(strings.TrimSpace(r.reason), "external_member_wake"),
+		ActionPrompt: strings.TrimSpace(r.actionPrompt),
+		Urgent:       r.urgent,
+	}
+	ls.mu.RUnlock()
+
+	if m.remoteControlBridgeOrFederation() == nil {
+		return false
+	}
+	return m.launchAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.WakeRemoteMember(ctx, peer, notif)
+	})
 }

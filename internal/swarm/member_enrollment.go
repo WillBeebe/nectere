@@ -29,9 +29,12 @@ type SpawnMemberRequest struct {
 	Permissions         []string `json:"permissions,omitempty"`
 	CapabilityTags      []string `json:"capability_tags,omitempty"`
 	Model               string   `json:"model,omitempty"`
-	Workspace           string   `json:"workspace,omitempty"`        // inherit (default) | worktree
-	Transport           string   `json:"transport,omitempty"`        // local (default) | comlink | exec | auto
-	ComlinkPeer         string   `json:"comlink_peer,omitempty"`     // 128-char Comlink number, saved contact name, or "auto"
+	ProviderFamily      string   `json:"provider_family,omitempty"`
+	Workspace           string   `json:"workspace,omitempty"`           // inherit (default) | worktree
+	Transport           string   `json:"transport,omitempty"`           // local (default) | comlink | exec | auto
+	HostKind            string   `json:"host_kind,omitempty"`           // required target host kind (e.g. antigravity, codex, cursor, claude, opencode)
+	PreferredHostKind   string   `json:"preferred_host_kind,omitempty"` // soft preferred target host kind
+	ComlinkPeer         string   `json:"comlink_peer,omitempty"`        // 128-char Comlink number, saved contact name, or "auto"
 	PlacementPolicy     string   `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
 	ExecTokenTTLSeconds int      `json:"exec_token_ttl_seconds,omitempty"`
 	ForkFrom            string   `json:"fork_from,omitempty"` // optional existing member name to fork
@@ -179,6 +182,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if transportMode == TransportAuto && !isAutoPeer {
 		transportMode = TransportComlink
 	}
+	reqHostKind := NormalizeHostKind(req.HostKind)
+	prefHostKind := NormalizeHostKind(req.PreferredHostKind)
+	reqProviderFamily := NormalizeProviderFamily(req.ProviderFamily)
 	if strings.TrimSpace(req.Brief) == "" {
 		return nil, errors.New("brief is required when spawning a member")
 	}
@@ -303,6 +309,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if multiFileConc && inferredTier == "" && !inferredReadOnly {
 		inferredTier = CostTierComplex
 	}
+	baseInferredTier := inferredTier
 	width := batchRouting{workerWidth: liveWorkersPre + 1, verifierSlot: liveVerifiersPre, totalVerifiers: liveVerifiersPre + 1}
 	if batch != nil {
 		width = *batch
@@ -310,197 +317,270 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if hints.hasWorkerWidth && hints.workerWidth > 0 {
 		width.workerWidth = hints.workerWidth
 	}
+	disp := m.getFederationDispatcher()
 	var liveModels []lsclient.ModelInfo
 	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && m.ls != nil {
 		var modelErr error
 		liveModels, modelErr = m.ls.GetModels(ctx)
 		if modelErr != nil {
 			if driver, ok := m.ls.(harness.Driver); ok && driver.DriverMeta().Name == harness.HostCodex {
-				return nil, fmt.Errorf("load Codex model catalog: %w", modelErr)
+				if transportMode == TransportLocal || disp == nil || reqHostKind == "" || reqHostKind == harness.HostCodex {
+					return nil, fmt.Errorf("load Codex model catalog: %w", modelErr)
+				}
 			}
 			liveModels = nil
 		}
 	}
+	localHK := m.localHostKind(liveModels)
 	codexCatalog := IsCodexModelCatalog(liveModels)
-	if transportMode == TransportExec {
-		// Style #3 executable agents consume 0 LLM tokens and bypass LS model resolution.
-		requestedModel = ""
-		modelLabel = "zero-token-exec"
-	} else if codexCatalog && (isAutoReq || wasEmptyModelReq) {
-		isAuto = true
-		var targetTier string
-		if tier, ok := strings.CutPrefix(strings.ToLower(rawReqModel), "auto:"); ok {
-			targetTier = NormalizeCostTier(tier)
-			if CostTierRank(targetTier) == 0 {
-				return nil, fmt.Errorf("unknown Codex task tier %q", tier)
-			}
-		} else {
-			taskTier := inferredTier
-			if inferredReadOnly && taskTier == "" && !UsesVerifierReserve(effectiveQC, role) {
-				taskTier = CostTierTrivial
-			}
-			targetTier = inferCodexTargetTier("auto", CascadeRequest{Role: role, QuotaClass: effectiveQC, CostTier: taskTier, WorkerWidth: width.workerWidth, NoWidthDowngrade: multiFileConc})
+	requestedFamily := inferRequestedProviderFamily(rawReqModel, reqProviderFamily)
+	effectiveRequiredHostKind := reqHostKind
+	foreignToLocal := false
+	var cachedPeers []FederationPeerInfo
+	peersLoaded := false
+	hasPeerDir := false
+	loadPeers := func() ([]FederationPeerInfo, bool) {
+		if !peersLoaded {
+			peersLoaded = true
+			cachedPeers, hasPeerDir = listOnlineFederationPeers(ctx, disp)
 		}
-		if maxRankCapPre > 0 && CostTierRank(targetTier) > maxRankCapPre {
-			targetTier = CostTierFromRank(maxRankCapPre)
-		}
-		inferredTier = targetTier
-		requestedModel = "auto:" + targetTier
-	} else {
-		if codexCatalog {
-			inferredTier = ""
-		}
-		if requestedModel == "" && effectiveQC != QuotaClassZeroToken {
-			descModel := ""
-			if agentDesc != nil {
-				descModel = strings.TrimSpace(agentDesc.Model)
-			}
-			isNonCriticalSpecialist := descModel != "" && (effectiveQC == QuotaClassTrivial ||
-				effectiveQC == QuotaClassStandard ||
-				(effectiveQC == QuotaClassWorker && InferModelCostRank("", "", descModel) <= 2))
-			if isNonCriticalSpecialist {
-				requestedModel = descModel
-				if maxRankCapPre > 0 && !req.ExplicitModelPin {
-					requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
+		return cachedPeers, hasPeerDir
+	}
+	var pinnedPeerHostKinds []string
+	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken {
+		foreignToLocal = isRequestForeignToLocal(localHK, liveModels, reqHostKind, rawReqModel, requestedFamily)
+		if transportMode != TransportLocal && disp != nil {
+			if transportMode == TransportComlink && !isAutoPeer {
+				peers, _ := loadPeers()
+				pinnedPeerHostKinds = lookupPeerHostKinds(peers, comlinkPeer)
+			} else if effectiveRequiredHostKind == "" && foreignToLocal {
+				peers, _ := loadPeers()
+				if detectedHK, ok := matchForeignHostPeerKind(peers, localHK, prefHostKind, rawReqModel, requestedFamily); ok {
+					effectiveRequiredHostKind = detectedHK
+				} else if strictHK := strictHostKindForModel(rawReqModel); strictHK != "" && strictHK != localHK {
+					effectiveRequiredHostKind = strictHK
 				}
-			} else {
-				requestedModel = "auto"
-				isAuto = true
 			}
-		}
-		if strings.HasPrefix(strings.ToLower(requestedModel), "auto:") {
-			isAuto = true
-			tierSpec := strings.TrimPrefix(strings.ToLower(requestedModel), "auto:")
-			inferredTier = NormalizeCostTier(tierSpec)
-			if mAlias := ModelForCostTier(tierSpec); mAlias != "" {
-				requestedModel = mAlias
-			}
-		}
-		if strings.EqualFold(requestedModel, "auto") {
-			isAuto = true
-			requestedModel = resolveAutoModelForTask(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, m.latencyTracker)
-		}
-		if isAuto && maxRankCapPre > 0 && requestedModel != "" {
-			requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
 		}
 	}
-	if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
-		if len(liveModels) > 0 {
-			if m.bucketCtrl != nil {
-				m.bucketCtrl.UpdateFromModels(liveModels)
-			}
-			if m.quotaCtrl != nil {
-				m.quotaCtrl.UpdateFromModels(liveModels)
-			}
-			isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
-			allowSpill := req.AllowSpillover || isAuto || (wasEmptyModelReq && !req.ExplicitModelPin) || (IsLiteCascadeQuery(requestedModel) && !req.ExplicitModelPin) || UsesVerifierReserve(effectiveQC, role) || isFlashTrustWorker
-			if !allowSpill && !req.ExplicitModelPin && inferModelFamily("", "", requestedModel) == "anthropic" &&
-				m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic") && !requireStrictCrossFamily {
-				allowSpill = true
-			}
-			dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
-				Requested:                requestedModel,
-				Role:                     role,
-				QuotaClass:               effectiveQC,
-				CostTier:                 inferredTier,
-				WorkerWidth:              width.workerWidth,
-				NoWidthDowngrade:         multiFileConc,
-				AllowSpillover:           allowSpill,
-				RequireStrictCrossFamily: requireStrictCrossFamily,
-				IsAuto:                   codexCatalog && isAuto,
-				AvoidCheckpoints:         avoidCheckpoints,
-				Buckets:                  m.bucketCtrl,
-				ModelProfile:             driverModelProfile(m.ls),
-				Congestion:               m.CongestionSnapshot(),
-			})
-			if cErr != nil {
-				if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
-					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
+	var modelFamily, costTier string
+	var modelRank int
+	localModelDeferred := false
+	applyDeferredModel := func() {
+		localModelDeferred = true
+		modelEnum = ""
+		modelLabel = ""
+		bucketID = ""
+		originalModel = ""
+		fallbackFrom3P = false
+		cascadeNote = ""
+		cascadeWarn = ""
+		costTier, modelRank = deriveDeferredCostTier(rawReqModel, isAutoReq, wasEmptyModelReq, role, effectiveQC, baseInferredTier, inferredReadOnly, maxRankCapPre)
+		if wasEmptyModelReq {
+			requestedModel = "auto:" + costTier
+		} else {
+			requestedModel = rawReqModel
+		}
+		modelFamily = requestedFamily
+	}
+	resolveLocal := func() error {
+		localModelDeferred = false
+		requestedModel = rawReqModel
+		isAuto = isAutoReq
+		inferredTier = inferredTierPre
+		if multiFileConc && inferredTier == "" && !inferredReadOnly {
+			inferredTier = CostTierComplex
+		}
+		modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel = "", "", "", "", "", ""
+		fallbackFrom3P = false
+		if transportMode == TransportExec {
+			// Style #3 executable agents consume 0 LLM tokens and bypass LS model resolution.
+			requestedModel = ""
+			modelLabel = "zero-token-exec"
+		} else if codexCatalog && (isAutoReq || wasEmptyModelReq) {
+			isAuto = true
+			var targetTier string
+			if tier, ok := strings.CutPrefix(strings.ToLower(rawReqModel), "auto:"); ok {
+				targetTier = NormalizeCostTier(tier)
+				if CostTierRank(targetTier) == 0 {
+					return fmt.Errorf("unknown Codex task tier %q", tier)
 				}
-				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
-				if rErr != nil {
-					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
-				}
-				modelEnum = res.Enum
-				modelLabel = res.Label
-				cascadeWarn = res.Warning
 			} else {
-				modelEnum = dec.Resolved.Enum
-				modelLabel = dec.Resolved.Label
-				bucketID = dec.BucketID
-				cascadeWarn = dec.Warning
-				if dec.FallbackFrom3P {
-					originalModel = requestedModel
-					fallbackFrom3P = true
+				taskTier := inferredTier
+				if inferredReadOnly && taskTier == "" && !UsesVerifierReserve(effectiveQC, role) {
+					taskTier = CostTierTrivial
 				}
-				if dec.Cascaded && dec.Alias != "" {
-					requestedModel = dec.Alias
+				targetTier = inferCodexTargetTier("auto", CascadeRequest{Role: role, QuotaClass: effectiveQC, CostTier: taskTier, WorkerWidth: width.workerWidth, NoWidthDowngrade: multiFileConc})
+			}
+			if maxRankCapPre > 0 && CostTierRank(targetTier) > maxRankCapPre {
+				targetTier = CostTierFromRank(maxRankCapPre)
+			}
+			inferredTier = targetTier
+			requestedModel = "auto:" + targetTier
+		} else {
+			if codexCatalog {
+				inferredTier = ""
+			}
+			if requestedModel == "" && effectiveQC != QuotaClassZeroToken {
+				descModel := ""
+				if agentDesc != nil {
+					descModel = strings.TrimSpace(agentDesc.Model)
 				}
-				if dec.Note != "" {
-					cascadeNote = dec.Note
+				isNonCriticalSpecialist := descModel != "" && (effectiveQC == QuotaClassTrivial ||
+					effectiveQC == QuotaClassStandard ||
+					(effectiveQC == QuotaClassWorker && InferModelCostRank("", "", descModel) <= 2))
+				if isNonCriticalSpecialist {
+					requestedModel = descModel
+					if maxRankCapPre > 0 && !req.ExplicitModelPin {
+						requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
+					}
+				} else {
+					requestedModel = "auto"
+					isAuto = true
 				}
-				if dec.FallbackFrom3P {
-					noteSuffix := " (Nexum witness identity separation workers ∩ reviewers = ∅ remains strictly enforced)"
-					if cascadeNote == "" {
-						cascadeNote = fmt.Sprintf("3P quota exhausted -> automatic Google fallback %s (%s)%s", modelLabel, requestedModel, noteSuffix)
-					} else if !strings.Contains(cascadeNote, "workers ∩ reviewers") {
-						cascadeNote += noteSuffix
+			}
+			if strings.HasPrefix(strings.ToLower(requestedModel), "auto:") {
+				isAuto = true
+				tierSpec := strings.TrimPrefix(strings.ToLower(requestedModel), "auto:")
+				inferredTier = NormalizeCostTier(tierSpec)
+				if mAlias := ModelForCostTier(tierSpec); mAlias != "" {
+					requestedModel = mAlias
+				}
+			}
+			if strings.EqualFold(requestedModel, "auto") {
+				isAuto = true
+				requestedModel = resolveAutoModelForTask(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, m.latencyTracker)
+			}
+			if isAuto && maxRankCapPre > 0 && requestedModel != "" {
+				requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
+			}
+		}
+		if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
+			if len(liveModels) > 0 {
+				if m.bucketCtrl != nil {
+					m.bucketCtrl.UpdateFromModels(liveModels)
+				}
+				if m.quotaCtrl != nil {
+					m.quotaCtrl.UpdateFromModels(liveModels)
+				}
+				isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
+				allowSpill := req.AllowSpillover || isAuto || (wasEmptyModelReq && !req.ExplicitModelPin) || (IsLiteCascadeQuery(requestedModel) && !req.ExplicitModelPin) || UsesVerifierReserve(effectiveQC, role) || isFlashTrustWorker
+				if !allowSpill && !req.ExplicitModelPin && inferModelFamily("", "", requestedModel) == "anthropic" &&
+					m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic") && !requireStrictCrossFamily {
+					allowSpill = true
+				}
+				dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+					Requested:                requestedModel,
+					Role:                     role,
+					QuotaClass:               effectiveQC,
+					CostTier:                 inferredTier,
+					WorkerWidth:              width.workerWidth,
+					NoWidthDowngrade:         multiFileConc,
+					AllowSpillover:           allowSpill,
+					RequireStrictCrossFamily: requireStrictCrossFamily,
+					IsAuto:                   codexCatalog && isAuto,
+					AvoidCheckpoints:         avoidCheckpoints,
+					Buckets:                  m.bucketCtrl,
+					ModelProfile:             driverModelProfile(m.ls),
+					Congestion:               m.CongestionSnapshot(),
+				})
+				if cErr != nil {
+					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+						return fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
+					}
+					res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+					if rErr != nil {
+						return fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+					}
+					modelEnum = res.Enum
+					modelLabel = res.Label
+					cascadeWarn = res.Warning
+				} else {
+					modelEnum = dec.Resolved.Enum
+					modelLabel = dec.Resolved.Label
+					bucketID = dec.BucketID
+					cascadeWarn = dec.Warning
+					if dec.FallbackFrom3P {
+						originalModel = requestedModel
+						fallbackFrom3P = true
+					}
+					if dec.Cascaded && dec.Alias != "" {
+						requestedModel = dec.Alias
+					}
+					if dec.Note != "" {
+						cascadeNote = dec.Note
+					}
+					if dec.FallbackFrom3P {
+						noteSuffix := " (Nexum witness identity separation workers ∩ reviewers = ∅ remains strictly enforced)"
+						if cascadeNote == "" {
+							cascadeNote = fmt.Sprintf("3P quota exhausted -> automatic Google fallback %s (%s)%s", modelLabel, requestedModel, noteSuffix)
+						} else if !strings.Contains(cascadeNote, "workers ∩ reviewers") {
+							cascadeNote += noteSuffix
+						}
 					}
 				}
-			}
-		} else {
-			if IsLiteCascadeQuery(requestedModel) {
-				res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
-				if rErr != nil {
-					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
-				}
-				modelEnum = res.Enum
-				modelLabel = res.Label
-				if cNote != "" {
-					requestedModel = resolvedAlias
-					cascadeNote = cNote
-				}
 			} else {
-				res, rErr := m.ls.ResolveModel(ctx, requestedModel)
-				if rErr != nil {
-					return nil, fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+				if IsLiteCascadeQuery(requestedModel) {
+					res, resolvedAlias, cNote, rErr := ResolveLiteWithCascade(ctx, m.ls, requestedModel)
+					if rErr != nil {
+						return fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+					}
+					modelEnum = res.Enum
+					modelLabel = res.Label
+					if cNote != "" {
+						requestedModel = resolvedAlias
+						cascadeNote = cNote
+					}
+				} else {
+					res, rErr := m.ls.ResolveModel(ctx, requestedModel)
+					if rErr != nil {
+						return fmt.Errorf("resolve model %q: %w", requestedModel, rErr)
+					}
+					modelEnum = res.Enum
+					modelLabel = res.Label
+					cascadeWarn = res.Warning
 				}
-				modelEnum = res.Enum
-				modelLabel = res.Label
-				cascadeWarn = res.Warning
 			}
 		}
-	}
-	if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && requestedModel != "" && modelEnum == "" {
-		if enum, label, _, _, ok := CanonicalModelSpec(requestedModel); ok {
-			modelEnum = enum
-			if modelLabel == "" {
-				modelLabel = label
+		if transportMode != TransportExec && effectiveQC != QuotaClassZeroToken && requestedModel != "" && modelEnum == "" {
+			if enum, label, _, _, ok := CanonicalModelSpec(requestedModel); ok {
+				modelEnum = enum
+				if modelLabel == "" {
+					modelLabel = label
+				}
 			}
 		}
+		modelFamily = inferModelFamily(modelLabel, modelEnum, requestedModel)
+		if transportMode == TransportExec {
+			modelFamily = "deterministic"
+		}
+		if bucketID == "" && transportMode != TransportExec && m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+			bucketID = m.bucketCtrl.BucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
+		}
+		modelRank = InferModelCostRank(modelLabel, modelEnum, requestedModel)
+		costTier = CostTierFromRank(modelRank)
+		if transportMode == TransportExec || effectiveQC == QuotaClassZeroToken {
+			modelRank = 1
+			costTier = "trivial"
+		}
+		return nil
 	}
-	modelFamily := inferModelFamily(modelLabel, modelEnum, requestedModel)
-	if transportMode == TransportExec {
-		modelFamily = "deterministic"
-	}
-	if bucketID == "" && transportMode != TransportExec && m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
-		bucketID = m.bucketCtrl.BucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
-	}
-	modelRank := InferModelCostRank(modelLabel, modelEnum, requestedModel)
-	costTier := CostTierFromRank(modelRank)
-	if transportMode == TransportExec || effectiveQC == QuotaClassZeroToken {
-		modelRank = 1
-		costTier = "trivial"
+	pinnedCrossHost := transportMode == TransportComlink && !isAutoPeer && isCrossHostComlinkTarget(localHK, effectiveRequiredHostKind, pinnedPeerHostKinds, foreignToLocal)
+	skipPrePlacementModelRes := transportMode != TransportExec && transportMode != TransportLocal && effectiveQC != QuotaClassZeroToken && disp != nil && (foreignToLocal || pinnedCrossHost)
+	if skipPrePlacementModelRes {
+		applyDeferredModel()
+	} else if err := resolveLocal(); err != nil {
+		return nil, err
 	}
 
 	resolvedPlacementPolicy := m.resolveEffectivePlacementPolicy(req.PlacementPolicy, swarmPlacementPolicy)
 	localUnderPressure := m.isLocalUnderPressure(modelFamily, bucketID, role, tracker)
 	explicitTransport := strings.ToLower(strings.TrimSpace(req.Transport))
 	explicitAutoPeer := strings.EqualFold(strings.TrimSpace(req.ComlinkPeer), "auto")
-	disp := m.getFederationDispatcher()
+	hasCrossHostHint := effectiveRequiredHostKind != "" || prefHostKind != "" || (foreignToLocal && !hasPeerDir)
 	_, hasProfileSel := disp.(RemoteHostProfileSelector)
 	_, hasTaskProfileSel := disp.(RemoteHostTaskProfileSelector)
-	if disp != nil && !hasProfileSel && !hasTaskProfileSel &&
+	if disp != nil && !hasProfileSel && !hasTaskProfileSel && !hasCrossHostHint &&
 		explicitTransport == "" && !explicitAutoPeer && transportMode == TransportAuto &&
 		resolvedPlacementPolicy == PlacementPolicyAutoResource && !spawnHeavyCompute && !localUnderPressure {
 		// Legacy pre-Mode-A dispatchers (AutoPeerSelector / RemoteHostPicker) offload
@@ -522,9 +602,10 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			taskKind = TaskKindBuildTest
 		}
 		routingBucketID := bucketID
-		if m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
+		if !localModelDeferred && m.bucketCtrl != nil && (modelEnum != "" || modelLabel != "" || requestedModel != "") {
 			routingBucketID = m.bucketCtrl.CanonicalBucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
 		}
+		routingFamily := nonEmpty(reqProviderFamily, modelFamily)
 		sel, selErr := m.selectSpawnHostForProfile(disp, RemoteHostProfileRequest{
 			SwarmID:            swarmID,
 			TaskName:           strings.TrimSpace(req.TaskName),
@@ -532,7 +613,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			HeavyCompute:       spawnHeavyCompute,
 			PlacementPolicy:    policyForProfile,
 			PreferredRole:      preferredRole,
-			ModelFamily:        modelFamily,
+			PreferredHostKind:  prefHostKind,
+			RequiredHostKind:   effectiveRequiredHostKind,
+			ModelFamily:        routingFamily,
 			ModelBucket:        routingBucketID,
 			LocalUnderPressure: localUnderPressure,
 		}, explicitLightOverride)
@@ -558,6 +641,33 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			comlinkPeer = ""
 		}
 	}
+	var targetPeerHostKinds []string
+	if transportMode == TransportComlink && effectiveQC != QuotaClassZeroToken {
+		if len(pinnedPeerHostKinds) > 0 && !isAutoPeer {
+			targetPeerHostKinds = pinnedPeerHostKinds
+		} else if disp != nil {
+			peers, _ := loadPeers()
+			targetPeerHostKinds = lookupPeerHostKinds(peers, comlinkPeer)
+		}
+		if isCrossHostComlinkTarget(localHK, effectiveRequiredHostKind, targetPeerHostKinds, foreignToLocal) {
+			applyDeferredModel()
+		} else if localModelDeferred {
+			if err := resolveLocal(); err != nil {
+				return nil, err
+			}
+		}
+	} else if transportMode == TransportLocal {
+		if reqHostKind != "" && localHK != "" && reqHostKind != localHK && explicitTransport != TransportLocal {
+			return nil, fmt.Errorf("required host_kind %q does not match local host %q and no eligible remote peer is available", reqHostKind, localHK)
+		}
+		if localModelDeferred {
+			if err := resolveLocal(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	memberHostKind := resolveMemberHostKind(transportMode, localHK, effectiveRequiredHostKind, prefHostKind, targetPeerHostKinds)
+	providerFamily := resolveMemberProviderFamily(transportMode, effectiveQC, reqProviderFamily, modelFamily)
 
 	var forkConvID string
 	var forkRootConvID string
@@ -645,26 +755,43 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		convID = "comlink:" + swarmID + ":" + name
 		if disp := m.getFederationDispatcher(); disp != nil {
 			cid, rerr := disp.RegisterRemoteMember(ctx, swarmID, &MemberRecord{
-				Name:           name,
-				Role:           role,
-				ConversationID: convID,
-				PublicID:       pub.ID(),
-				Transport:      TransportComlink,
-				ComlinkPeer:    comlinkPeer,
-				ModelRequested: requestedModel,
-				ModelEnum:      modelEnum,
-				ModelLabel:     modelLabel,
-				ModelFamily:    modelFamily,
-				CostTier:       costTier,
-				Brief:          req.Brief,
+				Name:              name,
+				Role:              role,
+				ConversationID:    convID,
+				PublicID:          pub.ID(),
+				Transport:         TransportComlink,
+				HostKind:          memberHostKind,
+				PreferredHostKind: prefHostKind,
+				ComlinkPeer:       comlinkPeer,
+				ModelRequested:    requestedModel,
+				ModelEnum:         modelEnum,
+				ModelLabel:        modelLabel,
+				ModelFamily:       modelFamily,
+				ProviderFamily:    providerFamily,
+				CostTier:          costTier,
+				Brief:             req.Brief,
 			})
 			if rerr != nil {
-				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly {
+				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly && !(reqHostKind != "" && localHK != "" && reqHostKind != localHK) {
 					log.Printf("[swarm] transport=auto remote registration failed for @%s on peer %q (%v); falling back to local scheduling", name, comlinkPeer, rerr)
 					transportMode = TransportLocal
 					comlinkPeer = ""
 					comlinkCallID = ""
 					convID = ""
+					if localModelDeferred {
+						if err := resolveLocal(); err != nil {
+							return nil, err
+						}
+						if !codexCatalog && rawReqModel == "" && maxRankCap > 0 && modelRank > maxRankCap {
+							modelRank = maxRankCap
+							costTier = CostTierFromRank(modelRank)
+						}
+						if err := checkModelRankCap(modelRank, maxRankCap); err != nil {
+							return nil, err
+						}
+					}
+					memberHostKind = resolveMemberHostKind(transportMode, localHK, reqHostKind, prefHostKind, nil)
+					providerFamily = resolveMemberProviderFamily(transportMode, effectiveQC, reqProviderFamily, modelFamily)
 					if hoistedFork == nil && strings.TrimSpace(req.ForkFrom) != "" {
 						ft, fErr := m.resolveForkTarget(ctx, ls, req.ForkFrom, wsMode, role)
 						if fErr != nil {
@@ -791,18 +918,21 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		PublicID:         pub.ID(),
 		ModelRequested:   requestedModel,
 		ModelEnum:        modelEnum,
-		ModelLabel:       modelLabel,
-		ModelFamily:      modelFamily,
-		CostTier:         costTier,
-		BucketID:         bucketID,
-		OriginalModel:    originalModel,
-		FallbackFrom3P:   fallbackFrom3P,
-		AllowSpillover:   req.AllowSpillover,
-		AnnealingMode:    effectiveMemberAnnealMode,
-		InitialModel:     initialModel,
-		ExplicitModelPin: explicitPin,
-		Transport:        transportMode,
-		ComlinkPeer:      comlinkPeer,
+		ModelLabel:        modelLabel,
+		ModelFamily:       modelFamily,
+		ProviderFamily:    providerFamily,
+		CostTier:          costTier,
+		BucketID:          bucketID,
+		OriginalModel:     originalModel,
+		FallbackFrom3P:    fallbackFrom3P,
+		AllowSpillover:    req.AllowSpillover,
+		AnnealingMode:     effectiveMemberAnnealMode,
+		InitialModel:      initialModel,
+		ExplicitModelPin:  explicitPin,
+		Transport:         transportMode,
+		HostKind:          memberHostKind,
+		PreferredHostKind: prefHostKind,
+		ComlinkPeer:       comlinkPeer,
 		ComlinkCallID:    comlinkCallID,
 		PermissionPolicy: policy,
 		WorkspaceMode:    wsMode,

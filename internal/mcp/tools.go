@@ -27,7 +27,7 @@ var (
 	})
 )
 
-// ToolDefinitions returns all 29 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
+// ToolDefinitions returns all 31 Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
 	return cachedToolDefinitions()
 }
@@ -188,10 +188,12 @@ func buildToolDefinitions() []ToolDef {
 		"permissions":          strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
 		"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
 		"model":                str(modelSelection),
+		"provider_family":      str("Optional target model provider family hint (e.g. 'google', 'anthropic', 'openai', 'composer')"),
 		"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced (default when swarm annealing_mode=balanced), or aggressive"),
 		"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 		"transport":            str("Execution transport: local (default Antigravity conversation), comlink (remote federated agent over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent with member-scoped execauth token), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 		"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+		"host_kind":            str("Optional hard remote host kind requirement for cross-host placement (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
 		"preferred_host_kind":  str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
 		"required_host_kind":   str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
 		"placement_policy":     enumStr("Optional per-member mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
@@ -287,6 +289,7 @@ func buildToolDefinitions() []ToolDef {
 					return s
 				}(),
 				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
+				"host_peer":         str("Optional remote Comlink v2 peer number, short ID, or saved contact name to initialize the swarm remotely via OpSwarmInit and attach this conversation"),
 				"path_lease_mode":   str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
 				"workspace_uris":    strArr("Optional workspace file:// URIs (defaults to current workspace)"),
 				"parent_swarm_id":   str("Optional parent swarm ID when sprouting a nested child swarm"),
@@ -345,7 +348,7 @@ func buildToolDefinitions() []ToolDef {
 				"swarm_id":             str("Optional swarm ID (inferred from conversation)"),
 				"name":                 str("Lowercase worker name or base prefix when n>1 or tasks[] is set (required unless members[] or pools[] is provided)"),
 				"members":              map[string]any{"type": "array", "description": "Heterogeneous batch spawn list (max 512): enrolls verifiers first (default start_parked=true), then boots workers/planners concurrently", "items": memberSpecItem},
-				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, preferred_host_kind, required_host_kind, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])", "items": poolSpecItem},
+				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, provider_family, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, host_kind, preferred_host_kind, required_host_kind, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])", "items": poolSpecItem},
 				"n":                    intP("Optional homogeneous worker count (spawns <name>-1..<name>-N concurrently, max 512; also accepts count alias)"),
 				"tasks":                strArr("Optional list of task names to shard across <name>-1..<name>-K (each claims one task atomically, max 512)"),
 				"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -354,10 +357,12 @@ func buildToolDefinitions() []ToolDef {
 				"permissions":          strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
 				"capability_tags":      strArr("Optional capability tags advertised by this member for specialist task matching"),
 				"model":                str(modelSelection),
+				"provider_family":      str("Optional target model provider family hint (e.g. 'google', 'anthropic', 'openai', 'composer')"),
 				"annealing_mode":       str("Optional per-member Reversible Annealing policy: off, balanced, or aggressive (defaults to swarm annealing_mode)"),
 				"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 				"transport":            str("Execution transport: local (default), comlink (remote federated worker/verifier over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 				"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+				"host_kind":            str("Optional hard remote host kind requirement for cross-host placement (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
 				"preferred_host_kind":  str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
 				"required_host_kind":   str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
 				"placement_policy":     enumStr("Mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only (fail closed when 0 eligible peers)", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
@@ -1098,6 +1103,44 @@ func buildToolDefinitions() []ToolDef {
 				"tree_sha256":      str("Optional workspace tree SHA-256 hint"),
 				"pkg_closure_hash": str("Optional package closure digest hint"),
 			}, "argv"),
+		},
+		{
+			Name:        "nex_swarm_join",
+			Description: "List, join, or leave swarms hosted on remote Comlink v2 peers over the composable mesh control plane (OpSwarmList / OpSwarmJoin / local attachment detach).",
+			InputSchema: obj(map[string]any{
+				"action":          enumStr("Action: list (default), join, or leave", "list", "join", "leave"),
+				"peer":            str("Remote Comlink v2 peer number, short ID, or saved contact name"),
+				"swarm_id":        str("Target remote swarm ID (required for join and leave)"),
+				"role":            str("Optional member role when action=join: worker (default), verifier, planner, or operator"),
+				"name":            str("Optional lowercase member name when action=join"),
+				"model":           str("Optional model ID or alias advertised when action=join"),
+				"host_kind":       str("Optional caller host kind (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
+				"provider_family": str("Optional provider family preference (e.g. 'google', 'anthropic', 'openai', 'composer')"),
+				"brief":           str("Optional capability brief sent when action=join"),
+				"capability_tags": strArr("Optional capability tags sent when action=join"),
+				"status_filter":   str("Optional swarm status filter when action=list"),
+				"parent_swarm_id": str("Optional parent swarm filter when action=list"),
+				"active_only":     boolP("Return only active swarms when action=list"),
+				"limit":           intP("Maximum swarms returned when action=list"),
+			}),
+		},
+		{
+			Name:        "nex_decision_eval",
+			Description: "Run an explicit bounded Beyond Decisions evaluation locally or over a Comlink decisions_api peer (Manager.EvaluateDecision).",
+			InputSchema: obj(map[string]any{
+				"hook":                str("Decision hook name (e.g. cost_router, dag_reflex, dissent_triage, goal_gate, branch_prune, custom)"),
+				"swarm_id":            str("Optional swarm ID context"),
+				"task_name":           str("Optional task name context"),
+				"prompt":              str("Decision prompt or primary input text"),
+				"context":             str("Optional structured or plain-text context appended to the decision input"),
+				"peer":                str("Optional explicit remote Comlink peer with decisions_api capability"),
+				"local_only":          boolP("Restrict evaluation to the local Beyond Decisions runner without remote peer fallback"),
+				"model":               str("Optional Beyond Decisions recipe model override"),
+				"primary_question_id": str("Optional primary question ID when supplying custom questions"),
+				"timeout_ms":          intP("Optional bounded timeout in milliseconds"),
+				"questions":           map[string]any{"type": "object", "description": "Optional typed Beyond Decisions question map ({qid: {instructions, choice|noul|score}})"},
+				"meta":                map[string]any{"type": "object", "description": "Optional ShadowMeta correlation metadata"},
+			}),
 		},
 	}
 }

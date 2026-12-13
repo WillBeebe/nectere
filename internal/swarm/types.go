@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
@@ -295,6 +296,39 @@ func UsesVerifierReserve(quotaClass, role string) bool {
 
 // NormalizePlacementPolicy canonicalizes a mesh placement policy string (default: auto_resource).
 func NormalizePlacementPolicy(raw string) string { return placement.NormalizePolicy(raw) }
+
+// NormalizeHostKind canonicalizes a host kind or alias via harness.NormalizeHost,
+// returning "" for empty, "auto", or "default" (unconstrained).
+func NormalizeHostKind(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	norm := harness.NormalizeHost(trimmed)
+	if norm == harness.HostAuto {
+		return ""
+	}
+	return norm
+}
+
+// NormalizeProviderFamily canonicalizes a model provider family name ("" / "auto" / "default" returns "").
+func NormalizeProviderFamily(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch low {
+	case "", "auto", "default":
+		return ""
+	case "google", "gemini":
+		return "google"
+	case "anthropic", "claude":
+		return "anthropic"
+	case "openai", "codex", "gpt":
+		return "openai"
+	case "composer":
+		return "composer"
+	default:
+		return low
+	}
+}
 
 // InferHeavyCompute reports whether name, purpose, or tags indicate CPU/RAM/disk-heavy build/test work.
 func InferHeavyCompute(name, purpose string, tags []string) bool {

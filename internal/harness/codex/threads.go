@@ -22,6 +22,7 @@ import (
 
 const (
 	maxRolloutBytes = 128 << 20 // 128 MiB ceiling matching swarm transcript archival
+	remoteOnlyTag   = "nectere-remote-only"
 )
 
 type pendingServerReq struct {
@@ -228,14 +229,16 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 			hdrs := map[string]string{
 				"X-Sidecar-Token": tok,
 			}
-			if swarmID, memberName := parseSwarmMemberTags(params.Tags); swarmID != "" && memberName != "" {
-				signKey := tok
-				if hk, ok := d.cfg.Options["hmac_key"].(string); ok && strings.TrimSpace(hk) != "" {
-					signKey = strings.TrimSpace(hk)
+			if !hasRemoteOnlyTag(params.Tags) {
+				if swarmID, memberName := parseSwarmMemberTags(params.Tags); swarmID != "" && memberName != "" {
+					signKey := tok
+					if hk, ok := d.cfg.Options["hmac_key"].(string); ok && strings.TrimSpace(hk) != "" {
+						signKey = strings.TrimSpace(hk)
+					}
+					hdrs["X-Nectere-Swarm-ID"] = swarmID
+					hdrs["X-Nectere-Member"] = memberName
+					hdrs["X-Nectere-Member-Sig"] = activeconv.SignCaller(signKey, swarmID+":"+memberName, 0, "mcp_member_header")
 				}
-				hdrs["X-Nectere-Swarm-ID"] = swarmID
-				hdrs["X-Nectere-Member"] = memberName
-				hdrs["X-Nectere-Member-Sig"] = activeconv.SignCaller(signKey, swarmID+":"+memberName, 0, "mcp_member_header")
 			}
 			mcpSrv["http_headers"] = hdrs
 		}
@@ -1645,10 +1648,25 @@ func int64Val(m map[string]any, keys ...string) int64 {
 	return 0
 }
 
+func hasRemoteOnlyTag(tags []string) bool {
+	for _, raw := range tags {
+		if strings.EqualFold(strings.TrimSpace(raw), remoteOnlyTag) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseSwarmMemberTags(tags []string) (swarmID, memberName string) {
+	hasNexumSwarm := false
 	for _, raw := range tags {
 		t := strings.TrimSpace(raw)
 		if id, ok := strings.CutPrefix(t, "nexum-swarm:"); ok {
+			if id = strings.TrimSpace(id); id != "" {
+				swarmID = id
+				hasNexumSwarm = true
+			}
+		} else if id, ok := strings.CutPrefix(t, "swarm:"); ok && !hasNexumSwarm {
 			if id = strings.TrimSpace(id); id != "" {
 				swarmID = id
 			}
