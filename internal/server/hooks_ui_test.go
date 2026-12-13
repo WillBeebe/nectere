@@ -193,10 +193,10 @@ func TestHandleHookPreInvocation_AttentionDeepLinkAndFiltering(t *testing.T) {
 	if got := h.Srv.buildPreInvocationUISteps(v3.ConversationID); len(got) != 0 {
 		t.Fatalf("killed member got %+v", got)
 	}
-	if pill := formatSwarmBoardPill("swm-empty", ""); !strings.Contains(pill, "Swarm `Nexum Swarm` (`swm-empty`)") {
+	if pill := formatSwarmBoardPill("swm-empty", "", true); !strings.Contains(pill, "Swarm `Nexum Swarm` (`swm-empty`)") {
 		t.Fatalf("pill fallback: %q", pill)
 	}
-	if banner := formatAttentionBanner("swm-empty", swarm.AttentionEvent{Kind: "pending_permission", MemberName: "w9"}); !strings.Contains(banner, "pending_permission (@w9)") {
+	if banner := formatAttentionBanner("swm-empty", swarm.AttentionEvent{Kind: "pending_permission", MemberName: "w9"}, true); !strings.Contains(banner, "pending_permission (@w9)") {
 		t.Fatalf("banner fallback: %q", banner)
 	}
 	_, err = h.Swarms.FinishSwarm(snap.SwarmID, coordConv, swarm.SwarmStatusCompleted)

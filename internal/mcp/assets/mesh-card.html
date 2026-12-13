@@ -6,6 +6,7 @@
 <title>Nectere Mesh Card</title>
 <style>
   /* __NECTERE_BASE_CSS__ */
+/* __NECTERE_LIST_CSS__ */
   .peer-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
   .peer-slot-ok { color: var(--color-text-success, var(--fb-ok-fg)); font-weight: 600; }
   .peer-slot-warn { color: var(--color-text-warning, var(--fb-warn-fg)); font-weight: 600; }
@@ -32,6 +33,7 @@
       </header>
     </section>
   </div>
+  <div id="board-note" class="status-note" role="status"></div>
 </main>
 <script>
 (function () {
@@ -320,7 +322,6 @@
     appName: "nectere-mesh-card",
     appVersion: "2.0.0",
     refreshTool: "nex_federation_peers",
-    getBoardURI: () => AUX_PANE_URI,
     getRefreshArgs: (_res, inp) => Object.assign({}, inp || {}),
     buildContextPayload,
     onRenderLoading: renderLoading,

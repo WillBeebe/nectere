@@ -195,6 +195,7 @@ type (
 		mux                *http.ServeMux
 		started            time.Time
 		events             *eventHub
+		appJSBundle        []byte
 		staticAssets       map[string]cachedStaticAsset
 		liveAssetsMu       sync.RWMutex
 		liveAssets         map[string]liveAssetCacheEntry
@@ -214,6 +215,8 @@ type (
 		pipelinesCache     []PipelineSummary
 		convMetaOnce       sync.Once
 		convMeta           atomic.Pointer[convMetaCache]
+		dashboardMu        sync.Mutex
+		dashboardLinks     map[string]dashboardLaunch
 		hookUIOnce         sync.Once
 		hookUICache        *hookUICache
 		prefsMu            sync.RWMutex
@@ -395,6 +398,7 @@ func (s *Server) runHandler(okCode int, fn func(context.Context, *engine.Manager
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /dashboard/open/{ticket}", s.openDashboard)
 	for _, st := range [][3]string{
 		{"GET /", "assets/index.html", "text/html; charset=utf-8"},
 		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
@@ -1849,6 +1853,10 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		Arguments map[string]any `json:"arguments"`
 	}
 	if !s.decodeBody(w, r, &req, "") {
+		return
+	}
+	if req.Name == mcp.DashboardLinkTool {
+		writeJSON(w, http.StatusOK, s.dashboardLink(r, req.Arguments))
 		return
 	}
 	boundArgs, bindErr := bindExecTokenToMCPArgs(r, req.Arguments)

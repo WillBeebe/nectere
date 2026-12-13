@@ -275,6 +275,11 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if !strings.Contains(string(skillRaw), "Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests)") {
 		t.Fatalf("codex SKILL.md missing 42-agent catalog summary")
 	}
+	for _, want := range []string{"after_seq", "wait_seconds=20", "Deliver the final report in the initiating chat", "nex_artifact_read(task_names=[...])"} {
+		if !strings.Contains(bodyStr, want) {
+			t.Fatalf("generated skill missing coordinator closeout guidance %q", want)
+		}
+	}
 }
 
 func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {

@@ -48,7 +48,7 @@
     if (!document.body) return;
     Object.assign(document.body.style, {
       margin: '0', padding: '0',
-      background: 'var(--background, #fafafa)', color: 'var(--foreground, #333)',
+      background: 'var(--surface-bg)', color: 'var(--ink-fg)',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     });
   };
@@ -203,7 +203,7 @@
       startConversation: (message, title) => postSidecarJSON('/_sidecar/new-conversation', { message, title }),
       getConversationMetadata: (convId) => postSidecarJSON('/_sidecar/get-conversation-metadata', { conversationId: convId }),
     },
-    ui: {
+    ui: window.parent === window && !injected ? undefined : {
       toggleAuxPane: (request) => postParent('toggle-aux-pane', request),
       toggleConversation: (convId, options) => postParent('toggle-conversation',
         options && typeof options === 'object' ? { conversationId: convId, ...options } : { conversationId: convId }),
@@ -223,7 +223,7 @@
       onArtifactCommentRemoved: (listener) => subscribeSet(artifactCommentRemovedListeners, listener),
       setTabTitle: (title) => postParent('set-tab-title', { title: typeof title === 'string' ? title : null }),
     },
-    auth: {
+    auth: window.parent === window && !injected ? undefined : {
       requestCredentialRefresh: () => postParent('request-credential-refresh'),
     },
   };

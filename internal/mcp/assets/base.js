@@ -86,15 +86,13 @@
   }
 
   function mountMCPApp(opts) {
-    let nextId = 1, hostCapabilities = {}, hostContext = {};
+    let nextId = 1, hostName = "", hostCapabilities = {}, hostContext = {};
     let lastToolInput = null, lastToolResult = null;
     let resizeObserver = null, resizeScheduled = false, lastW = 0, lastH = 0, windowResizeRaf = 0;
     const pending = new Map();
 
-    const contentEl = $("content"), btnBoard = $("btn-board"), btnRefresh = $("btn-refresh");
-    const btnAttach = $("btn-attach"), noteEl = $("action-note");
-
-    const setNote = (text) => { if (noteEl) noteEl.textContent = text || ""; };
+    const contentEl = $("content");
+    const setNote = (text) => { const note = $("action-note"); if (note) note.textContent = text; };
     const postRPC = (msg) => {
       if (window.parent && typeof window.parent.postMessage === "function") window.parent.postMessage(msg, "*");
     };
@@ -132,7 +130,6 @@
         }
         if (styleEl.textContent !== fontCss) styleEl.textContent = fontCss;
       }
-      if (btnAttach) btnAttach.hidden = !(hostCapabilities && hostCapabilities.updateModelContext);
     }
 
     function scheduleSizeReport() {
@@ -160,7 +157,7 @@
       setNote("Attaching…");
       try {
         await sendRequest("ui/update-model-context", {
-          content: [{ type: "text", text: ctxPayload.text, _meta: { "com.google.antigravity/ui": { label: ctxPayload.label } } }]
+          content: [{ type: "text", text: ctxPayload.text, _meta: hostName.includes("antigravity") ? { "com.google.antigravity/ui": { label: ctxPayload.label } } : undefined }]
         });
         setNote("Attached to prompt");
       } catch (err) {
@@ -171,20 +168,33 @@
     let refreshInFlight = false;
 
     async function openBoard() {
-      setNote("Opening board…");
+      const note = $("board-note");
+      if (note.textContent === "Opening board…") return;
+      note.textContent = "Opening board…";
       try {
-        const uri = opts.getBoardURI ? opts.getBoardURI(lastToolResult, lastToolInput) : AUX_PANE_URI;
-        const res = await sendRequest("com.google.antigravity/toggle-aux-pane", { tabType: "sidecarView", uri });
-        setNote(res && res.isError ? "AuxPane unavailable" : "");
-      } catch (_) {
-        setNote("AuxPane unavailable");
+        await initialized;
+        const args = opts.getBoardArgs ? opts.getBoardArgs(lastToolResult, lastToolInput) : {};
+        let result;
+        if (hostName.includes("antigravity") || hostCapabilities.experimental?.["com.google.antigravity/toggle-aux-pane"]) {
+          const uri = new URL(AUX_PANE_URI);
+          for (const [key, value] of Object.entries(args)) uri.searchParams.set(key === "swarm_id" ? "swarm" : key, value);
+          result = await sendRequest("com.google.antigravity/toggle-aux-pane", {tabType: "sidecarView", uri: uri.href});
+        } else {
+          if (!hostCapabilities.openLinks) throw new Error("This host cannot open dashboard links.");
+          const link = await sendRequest("tools/call", {name: "nex_dashboard_link", arguments: args});
+          if (link?.isError || !link?._meta?.dashboard_url) throw new Error("Could not get a local dashboard link.");
+          result = await sendRequest("ui/open-link", {url: link._meta.dashboard_url});
+        }
+        note.textContent = result?.isError ? "The host declined to open the dashboard." : "";
+      } catch (err) {
+        note.textContent = err.message || "Could not open the dashboard.";
       }
+      scheduleSizeReport();
     }
 
     async function refresh(extraArgs) {
       if (refreshInFlight) return false;
       refreshInFlight = true;
-      if (btnRefresh) btnRefresh.disabled = true;
       if (opts.onRefreshState) opts.onRefreshState(true);
       setNote("Refreshing…");
       try {
@@ -202,7 +212,6 @@
         return false;
       } finally {
         refreshInFlight = false;
-        if (btnRefresh) btnRefresh.disabled = false;
         if (opts.onRefreshState) opts.onRefreshState(false);
       }
     }
@@ -228,9 +237,6 @@
       }
     }
 
-    if (btnBoard) btnBoard.addEventListener("click", openBoard);
-    if (btnRefresh) btnRefresh.addEventListener("click", () => refresh());
-    if (btnAttach) btnAttach.addEventListener("click", () => attachContext(opts.buildContextPayload("")));
 
     window.addEventListener("message", (event) => {
       if (event.source && event.source !== window.parent) return;
@@ -290,13 +296,14 @@
       });
     });
 
-    (async function init() {
+    const initialized = (async function init() {
       try {
         const res = await sendRequest("ui/initialize", {
           protocolVersion: PROTOCOL_VERSION,
           appInfo: { name: opts.appName, version: opts.appVersion },
           appCapabilities: {}
         });
+        hostName = String(res?.hostInfo?.name || "").toLowerCase();
         hostCapabilities = (res && res.hostCapabilities) || {};
         hostContext = (res && res.hostContext) || {};
         applyHostContext(hostContext);

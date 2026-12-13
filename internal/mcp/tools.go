@@ -293,7 +293,9 @@ func buildToolDefinitions() []ToolDef {
 				"antigravity/alwaysLoad": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id": str("Optional swarm ID (inferred from current conversation when omitted)"),
+				"swarm_id":     str("Optional swarm ID (inferred from current conversation when omitted)"),
+				"after_seq":    intP("Previous swarm.board_seq returned by status. Pair with wait_seconds to keep the current conversation waiting for board activity."),
+				"wait_seconds": intP("Wait for a change from after_seq for up to 1–20 seconds. Default 0 returns immediately. Paused or finished swarms return immediately."),
 			}),
 		},
 		{
@@ -794,7 +796,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_wait",
-			Description: "Park cleanly in zero-token idle state until woken by an @mention, Nexum task/review commitment, or Accord ballot request. When swarm_id is omitted (when enrolled in >1 active swarm) or set to \"all\", atomically checks and parks across all active swarms via MarkWaitMulti (WakeModeEvents on child swarms, WakeModeMentions on parents). Refuses to park with parked=false, has_blocking=true when actionable work exists; parks cleanly with advisory note if holding active leases. End your turn right after parking.",
+			Description: "Park cleanly in zero-token idle state until woken by an @mention, Nexum task/review commitment, or Accord ballot request. When swarm_id is omitted (when enrolled in >1 active swarm) or set to \"all\", atomically checks and parks across all active swarms via MarkWaitMulti (WakeModeEvents on child swarms, WakeModeMentions on parents). Refuses to park with parked=false, has_blocking=true when actionable work exists; parks cleanly with advisory note if holding active leases. A Codex root coordinator with one active swarm stays in the current chat (parked=false). Use nex_swarm_status to wait for reports and deliver the final findings here. End your turn on parked=true.",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad": true,
 			},

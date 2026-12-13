@@ -163,7 +163,7 @@ func TestMCPHTTP_StreamableSessionToolsResourcesSSEAndDelete(t *testing.T) {
 		} `json:"result"`
 		Error *mcpRPCError `json:"error"`
 	}
-	if err := json.Unmarshal(toolsRaw, &toolsOut); err != nil || toolsOut.Error != nil || len(toolsOut.Result.Tools) != len(mcp.ToolDefinitions()) {
+	if err := json.Unmarshal(toolsRaw, &toolsOut); err != nil || toolsOut.Error != nil || len(toolsOut.Result.Tools) != len(mcp.AppToolDefinitions()) {
 		t.Fatalf("tools/list mismatch: err=%v rpcErr=%+v count=%d", err, toolsOut.Error, len(toolsOut.Result.Tools))
 	}
 

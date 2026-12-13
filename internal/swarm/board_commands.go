@@ -823,6 +823,55 @@ func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, 
 	return pw, maxMentionSeq
 }
 
+func memberWakeMode(requested, caller string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(requested))
+	switch mode {
+	case "":
+		if caller == RoleCoordinator {
+			return WakeModeEvents, nil
+		}
+		return WakeModeMentions, nil
+	case WakeModeMentions, WakeModeEvents, WakeModeAny:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", requested)
+	}
+}
+
+// CoordinatorWaitStatus inspects work and the board head together without parking
+// the coordinator or advancing its board cursor. Codex uses this to keep the
+// user-owned chat in the foreground while workers run.
+func (m *Manager) CoordinatorWaitStatus(swarmID, callerConvID, wakeMode string) (*WaitResult, uint64, error) {
+	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
+	if err != nil {
+		return nil, 0, err
+	}
+	mode, err := memberWakeMode(wakeMode, caller)
+	if err != nil {
+		return nil, 0, err
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	mem := ls.aggregate.Member(caller)
+	if ls.depth != 0 || mem == nil || mem.Role != RoleCoordinator || mem.ConversationID != callerConvID {
+		return nil, 0, errors.New("caller is not the root swarm coordinator")
+	}
+	if mem.WaitingExplicit {
+		// A coordinator resuming from an earlier parked turn has the same
+		// foreground ownership. Preserve unread board entries for its review.
+		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{
+			Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked,
+			WakeMode: mode, Now: m.nowForLineage().UTC(),
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		m.markDirtyLocked(ls)
+	}
+	pending, _ := ls.collectPendingWorkLocked(mem)
+	return &WaitResult{MemberRecord: cloneMember(mem), PendingWork: pending}, ls.aggregate.BoardSeq(), nil
+}
+
 // MarkWait atomically checks for blocking pending actionable work (reported/partially-reviewed
 // witness tasks, settleable coordinator resolves, uncast open Accord ballots, or unread direct
 // @caller mentions). If blocking pending work exists, it refuses to park (leaving WaitingExplicit=false)
@@ -833,16 +882,9 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 	if err != nil {
 		return nil, err
 	}
-	mode := strings.ToLower(strings.TrimSpace(wakeMode))
-	if mode == "" {
-		if caller == RoleCoordinator {
-			mode = WakeModeEvents
-		} else {
-			mode = WakeModeMentions
-		}
-	}
-	if mode != WakeModeMentions && mode != WakeModeEvents && mode != WakeModeAny {
-		return nil, fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", wakeMode)
+	mode, err := memberWakeMode(wakeMode, caller)
+	if err != nil {
+		return nil, err
 	}
 
 	if caller != RoleCoordinator {

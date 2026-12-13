@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1418,4 +1419,50 @@ assert(h3.includes("⏸ 1 On hold"), "local fallback should count held task");
 const segKeys3 = [...h3.matchAll(/data-step-key="([^"]+)"/g)].map((m) => m[1]);
 assert(segKeys3.length === 4, "local fallback must omit all 4 ghost segments, got " + segKeys3.length);
 `)
+}
+
+func TestCardOpensBoardThroughHost(t *testing.T) {
+	base, err := mcpAppAssetsFS.ReadFile(mcpAppBaseJSPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(base) + `
+const window = globalThis;
+const note = {textContent:""};
+const document = {getElementById:id=>id==="board-note"?note:null,documentElement:{},body:{}};
+let receive, hostName, refuse, calls;
+window.addEventListener = (event,fn) => {if(event==="message") receive=fn};
+const reply = (id,result) => receive({source:window.parent,data:{jsonrpc:"2.0",id,result}});
+window.parent = {postMessage(msg) {
+  if (!msg.id) return;
+  calls.push(msg);
+  const result = msg.method==="ui/initialize" ? {hostInfo:{name:hostName},hostCapabilities:{openLinks:{}}}
+    : msg.method==="tools/call" ? {_meta:{dashboard_url:"http://127.0.0.1:9000/dashboard/open/test"}}
+    : {isError:refuse};
+  reply(msg.id,result);
+}};
+for (const host of ["codex","cursor-fixture","Antigravity"]) {
+  hostName=host; calls=[]; refuse=false;
+  const app=mountMCPApp({getBoardArgs:()=>({swarm_id:"sample",subtab:"proofs"})});
+  await app.openBoard();
+  const methods=calls.map(c=>c.method).join(",");
+  if(host==="Antigravity") {
+    if(methods!=="ui/initialize,com.google.antigravity/toggle-aux-pane" || !calls[1].params.uri.includes("swarm=sample&subtab=proofs")) throw Error(methods);
+  } else {
+    if(methods!=="ui/initialize,tools/call,ui/open-link" || calls[1].params.name!=="nex_dashboard_link" || calls[1].params.arguments.subtab!=="proofs" || !calls[2].params.url.endsWith("/dashboard/open/test")) throw Error(methods);
+  }
+  refuse=true;
+  await app.openBoard();
+  if(!note.textContent.includes("declined")) throw Error("host rejection was silent");
+}
+`
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	cmd := exec.Command(node, "--input-type=module")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("card host navigation: %v %s", err, out)
+	}
 }

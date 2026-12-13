@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -534,8 +535,13 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if err != nil {
 			return nil, "", err
 		}
-		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=%s)",
-			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget, url.QueryEscape(snap.SwarmID))
+		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
+			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
+		if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
+			txt += "\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=" + url.QueryEscape(snap.SwarmID) + ")"
+		} else {
+			txt += "\n- **Live UI:** Select Open on the Nectere swarm card for the full board."
+		}
 		effPlacementPolicy := placementPolicy
 		if strings.TrimSpace(snap.PlacementPolicy) != "" {
 			effPlacementPolicy = swarm.NormalizePlacementPolicy(snap.PlacementPolicy)
@@ -583,6 +589,18 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return snap, txt, nil
 
 	case "nex_swarm_status":
+		waitSeconds, afterSeq := intArg(args, "wait_seconds"), intArg(args, "after_seq")
+		if waitSeconds < 0 || waitSeconds > 20 || afterSeq < 0 {
+			return nil, "", errors.New("wait_seconds must be between 0 and 20 and after_seq must be nonnegative")
+		}
+		if waitSeconds > 0 {
+			if args["after_seq"] == nil {
+				return nil, "", errors.New("pass the previous swarm.board_seq as after_seq when using wait_seconds")
+			}
+			if err := e.Swarms.WaitForBoardChange(ctx, swarmID, uint64(afterSeq), time.Duration(waitSeconds)*time.Second); err != nil {
+				return nil, "", err
+			}
+		}
 		snap, ok := e.Swarms.GetSwarm(swarmID)
 		if !ok {
 			return nil, "", fmt.Errorf("swarm %q not found", swarmID)
@@ -971,7 +989,19 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if waitScope == "" {
 			waitScope = swarmID
 		}
-		res, err := e.Swarms.MarkWaitMulti(callerConvID, waitScope, strArg(args, "wake_mode"))
+		wakeMode := strArg(args, "wake_mode")
+		if sid := e.foregroundCoordinatorSwarm(callerConvID, waitScope); sid != "" {
+			res, seq, err := e.Swarms.CoordinatorWaitStatus(sid, callerConvID, wakeMode)
+			if err != nil {
+				return nil, "", err
+			}
+			e.Swarms.RecordMCPActivity(callerConvID)
+			out := formatWaitStructured(res)
+			out["swarm_id"], out["board_seq"] = sid, seq
+			txt := fmt.Sprintf("Stay in this chat to deliver the swarm results. Read nex_swarm_status(swarm_id=%q) now. Review the reported artifacts and resolve authorized tasks. While waiting for workers or reviewers, call nex_swarm_status with this swarm_id, after_seq set to the latest status swarm.board_seq (currently %d), and wait_seconds=20. Finish the swarm once its tasks are settled, then reply here with the findings, files changed, and checks run.", sid, seq)
+			return out, txt, nil
+		}
+		res, err := e.Swarms.MarkWaitMulti(callerConvID, waitScope, wakeMode)
 		if err != nil {
 			return nil, "", err
 		}
@@ -3367,6 +3397,24 @@ func sliceArtifactBytes(raw []byte, offset, maxBytes int) ([]byte, bool) {
 		return sub[:maxBytes], true
 	}
 	return sub, false
+}
+
+// A Codex root coordinator can report to the user in its own turn. Workers and
+// coordinators with multiple enrollments continue to use the normal park/wake path.
+func (e *Executor) foregroundCoordinatorSwarm(callerConvID, scope string) string {
+	driver, ok := e.LS.(interface{ DriverMeta() harness.Meta })
+	if !ok || driver.DriverMeta().Name != harness.HostCodex {
+		return ""
+	}
+	members := e.Swarms.MembershipsForConversation(callerConvID)
+	if len(members) != 1 || members[0].Depth != 0 || members[0].Role != swarm.RoleCoordinator {
+		return ""
+	}
+	sid := members[0].SwarmID
+	if scope != "" && !strings.EqualFold(scope, "all") && scope != sid {
+		return ""
+	}
+	return sid
 }
 
 func formatWaitStructured(res *swarm.WaitResult) map[string]any {

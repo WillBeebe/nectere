@@ -824,7 +824,7 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": mcp.ToolDefinitions()},
+			Result:  map[string]any{"tools": mcp.AppToolDefinitions()},
 		}, false
 
 	case "prompts/list":
@@ -912,6 +912,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 				ID:      req.ID,
 				Error:   &mcpRPCError{Code: -32603, Message: "MCP executor unavailable"},
 			}, false
+		}
+		if params.Name == mcp.DashboardLinkTool {
+			return mcpRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: s.dashboardLink(r, params.Arguments)}, false
 		}
 		boundArgs, bindErr := bindExecTokenToMCPArgs(r, params.Arguments)
 		if bindErr == "" {
