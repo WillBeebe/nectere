@@ -1,9 +1,22 @@
 package comlinkbridge
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"log"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
+
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // completeSnapshot runs under the session lock. Allocate the revision before
@@ -193,14 +206,325 @@ func (o *RemoteOperations) submitWorkReport(swarmID, member, task, content strin
 	}
 	return true
 }
-func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remoteOpMessage) {
-	if o.swarms != nil {
-		if receipt, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, op.Assessment, op.Attestation); err != nil {
-			log.Printf("[comlinkbridge/federation] SubmitRemoteWitnessReview(%s/%s): %v", member, op.TaskName, err)
-		} else if receipt != nil {
-			if err := o.acknowledgeRemoteTask(swarmID, member, op.TaskName, receipt.Generation, receipt); err != nil {
-				log.Printf("[comlinkbridge/federation] witness receipt journal: %v", err)
+
+const (
+	reviewOverflowCacheMaxBytes   = 16 << 20
+	reviewOverflowCacheMaxEntries = 4096
+	reviewOverflowCacheTTL        = 30 * time.Minute
+)
+
+type daemonIdentityProvider interface {
+	daemonIdentity() nex.Identity
+}
+
+type reviewOverflowStore struct {
+	mu          sync.RWMutex
+	cache       *PacketCache
+	signKey     ed25519.PrivateKey
+	pubKey      ed25519.PublicKey
+	authorID    string
+	seals       map[string]PacketStreamSeal
+	fallbackSeq atomic.Uint64
+}
+
+func (s *reviewOverflowStore) packetCache() *PacketCache {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cache
+}
+
+func (s *reviewOverflowStore) signingCredentials() (ed25519.PrivateKey, ed25519.PublicKey, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.signKey, s.pubKey, s.authorID
+}
+
+func (s *reviewOverflowStore) authorPubKey() ed25519.PublicKey {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pubKey
+}
+
+func reviewOverflowSealKey(swarmID, streamID string) string {
+	return swarmID + "\x00" + streamID
+}
+
+func (s *reviewOverflowStore) putSeal(swarmID, streamID string, seal PacketStreamSeal) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.seals == nil {
+		s.seals = make(map[string]PacketStreamSeal)
+	}
+	s.seals[reviewOverflowSealKey(swarmID, streamID)] = seal.Clone()
+	s.mu.Unlock()
+}
+
+func (s *reviewOverflowStore) sealFor(swarmID, streamID string) (PacketStreamSeal, bool) {
+	if s == nil {
+		return PacketStreamSeal{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.seals == nil {
+		return PacketStreamSeal{}, false
+	}
+	seal, ok := s.seals[reviewOverflowSealKey(swarmID, streamID)]
+	if !ok {
+		return PacketStreamSeal{}, false
+	}
+	return seal.Clone(), true
+}
+
+func (s *reviewOverflowStore) nextFallbackSeq() uint64 {
+	return s.fallbackSeq.Add(1)
+}
+
+func (s *reviewOverflowStore) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cache := s.cache
+	s.cache = nil
+	s.seals = nil
+	s.mu.Unlock()
+	if cache != nil {
+		_ = cache.Close()
+	}
+}
+
+var (
+	reviewOverflowMu     sync.RWMutex
+	reviewOverflowStores = make(map[weak.Pointer[RemoteOperations]]*reviewOverflowStore)
+)
+
+func cleanupReviewOverflowStore(wp weak.Pointer[RemoteOperations]) {
+	reviewOverflowMu.Lock()
+	store := reviewOverflowStores[wp]
+	delete(reviewOverflowStores, wp)
+	reviewOverflowMu.Unlock()
+	store.close()
+}
+
+func resolveReviewOverflowSigningKey(delivery remoteDelivery) (ed25519.PrivateKey, ed25519.PublicKey, string, error) {
+	if prov, ok := delivery.(daemonIdentityProvider); ok && prov != nil {
+		id := prov.daemonIdentity()
+		if len(id.Signing) == ed25519.PrivateKeySize {
+			priv := ed25519.PrivateKey(slices.Clone(id.Signing))
+			if pub, ok := priv.Public().(ed25519.PublicKey); ok && len(pub) == ed25519.PublicKeySize {
+				return priv, pub, PacketAuthorID(pub), nil
 			}
 		}
 	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("comlinkbridge: generate ephemeral review overflow key: %w", err)
+	}
+	return priv, pub, PacketAuthorID(pub), nil
+}
+
+func (o *RemoteOperations) getReviewOverflowStore() *reviewOverflowStore {
+	if o == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(o)
+	wp := weak.Make(o)
+	reviewOverflowMu.RLock()
+	store := reviewOverflowStores[wp]
+	reviewOverflowMu.RUnlock()
+	return store
+}
+
+func (o *RemoteOperations) ensureReviewOverflowStore() (*reviewOverflowStore, error) {
+	if o == nil {
+		return nil, ErrPacketCacheClosed
+	}
+	defer runtime.KeepAlive(o)
+	wp := weak.Make(o)
+
+	reviewOverflowMu.RLock()
+	store := reviewOverflowStores[wp]
+	reviewOverflowMu.RUnlock()
+	if store != nil {
+		if store.packetCache() == nil {
+			return nil, ErrPacketCacheClosed
+		}
+		return store, nil
+	}
+
+	priv, pub, authorID, err := resolveReviewOverflowSigningKey(o.delivery)
+	if err != nil {
+		return nil, err
+	}
+	cache, err := NewPacketCache(PacketCacheConfig{
+		MaxMemoryBytes:   reviewOverflowCacheMaxBytes,
+		MaxMemoryEntries: reviewOverflowCacheMaxEntries,
+		TTL:              reviewOverflowCacheTTL,
+		DisableDiskSpill: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	candidate := &reviewOverflowStore{
+		cache:    cache,
+		signKey:  priv,
+		pubKey:   pub,
+		authorID: authorID,
+		seals:    make(map[string]PacketStreamSeal),
+	}
+
+	reviewOverflowMu.Lock()
+	if existing := reviewOverflowStores[wp]; existing != nil {
+		reviewOverflowMu.Unlock()
+		_ = cache.Close()
+		if existing.packetCache() == nil {
+			return nil, ErrPacketCacheClosed
+		}
+		return existing, nil
+	}
+	reviewOverflowStores[wp] = candidate
+	reviewOverflowMu.Unlock()
+
+	runtime.AddCleanup(o, cleanupReviewOverflowStore, wp)
+	return candidate, nil
+}
+
+func sanitizeReviewStreamSegment(s, fallback string, maxLen int) string {
+	var b strings.Builder
+	for i := 0; i < len(s) && b.Len() < maxLen; i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return fallback
+	}
+	return out
+}
+
+func deriveReviewOverflowStreamID(swarmID, taskName string, generation uint64, member, msgID string, fallbackSeq uint64) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\x00%s", swarmID, taskName, generation, member, msgID)
+	if strings.TrimSpace(msgID) == "" {
+		_, _ = fmt.Fprintf(h, "\x00%d", fallbackSeq)
+	}
+	sum := h.Sum(nil)
+	return fmt.Sprintf("rev-%s-%s-g%d-%s",
+		sanitizeReviewStreamSegment(swarmID, "swarm", 12),
+		sanitizeReviewStreamSegment(taskName, "task", 16),
+		generation,
+		hex.EncodeToString(sum[:8]),
+	)
+}
+
+func truncateValidUTF8ReviewFallback(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 {
+		// Find byte length of first rune if single rune exceeds limit.
+		for i := range s {
+			if i > 0 {
+				if i <= maxBytes {
+					return s[:i]
+				}
+				return ""
+			}
+		}
+		return ""
+	}
+	return s[:cut]
+}
+
+func (o *RemoteOperations) submitWitnessReview(swarmID, member string, op remoteOpMessage) {
+	if o == nil || o.swarms == nil {
+		return
+	}
+	defer runtime.KeepAlive(o)
+
+	assessment := op.Assessment
+	if len(assessment) > DefaultReviewInlineMaxBytes {
+		store, err := o.ensureReviewOverflowStore()
+		if err != nil {
+			log.Printf("[comlinkbridge/federation] review overflow store(%s/%s): %v", member, op.TaskName, err)
+			assessment = truncateValidUTF8ReviewFallback(assessment, DefaultReviewInlineMaxBytes)
+		} else if cache := store.packetCache(); cache == nil {
+			log.Printf("[comlinkbridge/federation] review overflow store(%s/%s): %v", member, op.TaskName, ErrPacketCacheClosed)
+			assessment = truncateValidUTF8ReviewFallback(assessment, DefaultReviewInlineMaxBytes)
+		} else {
+			var fallbackSeq uint64
+			if strings.TrimSpace(op.MsgID) == "" {
+				fallbackSeq = store.nextFallbackSeq()
+			}
+			streamID := deriveReviewOverflowStreamID(swarmID, op.TaskName, op.Generation, member, op.MsgID, fallbackSeq)
+			signKey, _, authorID := store.signingCredentials()
+			inlineSummary, packets, seal, encErr := EncodeOversizedReviewToCache(cache, streamID, authorID, signKey, op.Assessment, DefaultReviewInlineMaxBytes)
+			if encErr != nil {
+				log.Printf("[comlinkbridge/federation] review overflow encode(%s/%s stream=%s): %v", member, op.TaskName, streamID, encErr)
+				assessment = truncateValidUTF8ReviewFallback(assessment, DefaultReviewInlineMaxBytes)
+			} else {
+				store.putSeal(swarmID, streamID, seal)
+				log.Printf("[comlinkbridge/federation] review overflow cached swarm=%s task=%s gen=%d member=%s stream=%s root=%.12s packets=%d orig_bytes=%d inline_bytes=%d",
+					swarmID, op.TaskName, op.Generation, member, streamID, seal.MerkleRoot, len(packets), len(op.Assessment), len(inlineSummary))
+				assessment = inlineSummary
+			}
+		}
+	}
+
+	if receipt, err := o.swarms.SubmitRemoteWitnessReview(swarmID, member, op.TaskName, op.Dissent, assessment, op.Attestation); err != nil {
+		log.Printf("[comlinkbridge/federation] SubmitRemoteWitnessReview(%s/%s): %v", member, op.TaskName, err)
+	} else if receipt != nil {
+		if err := o.acknowledgeRemoteTask(swarmID, member, op.TaskName, receipt.Generation, receipt); err != nil {
+			log.Printf("[comlinkbridge/federation] witness receipt journal: %v", err)
+		}
+	}
+}
+
+// ReassembleCachedReview losslessly retrieves and verifies a cached oversized
+// witness review stored during remote witness delivery for (swarmID, streamID).
+func (o *RemoteOperations) ReassembleCachedReview(swarmID, streamID string) (string, bool, error) {
+	if o == nil || strings.TrimSpace(streamID) == "" {
+		return "", false, nil
+	}
+	defer runtime.KeepAlive(o)
+
+	store := o.getReviewOverflowStore()
+	if store == nil {
+		return "", false, nil
+	}
+	cache := store.packetCache()
+	if cache == nil {
+		return "", false, ErrPacketCacheClosed
+	}
+	seal, ok := store.sealFor(swarmID, streamID)
+	if !ok {
+		return "", false, nil
+	}
+	full, err := ReassembleReviewFromCache(cache, seal, store.authorPubKey())
+	if err != nil {
+		return "", true, err
+	}
+	return full, true, nil
 }

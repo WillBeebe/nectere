@@ -5,12 +5,72 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"weak"
+
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"log"
-	"strings"
-	"time"
 )
+
+var (
+	packetRouterMu sync.RWMutex
+	packetRouters  = make(map[weak.Pointer[PeerSessions]]*PacketRouter)
+)
+
+func cleanupPeerSessionsPacketRouter(wp weak.Pointer[PeerSessions]) {
+	packetRouterMu.Lock()
+	delete(packetRouters, wp)
+	packetRouterMu.Unlock()
+}
+
+// SetPacketRouter attaches an optional PacketRouter for inbound OpPacket*
+// frames on this PeerSessions bridge. Passing nil detaches any attached router.
+func (f *PeerSessions) SetPacketRouter(router *PacketRouter) {
+	if f == nil {
+		return
+	}
+	defer runtime.KeepAlive(f)
+	wp := weak.Make(f)
+	packetRouterMu.Lock()
+	_, existed := packetRouters[wp]
+	if router == nil {
+		delete(packetRouters, wp)
+		packetRouterMu.Unlock()
+		return
+	}
+	packetRouters[wp] = router
+	packetRouterMu.Unlock()
+	if !existed {
+		runtime.AddCleanup(f, cleanupPeerSessionsPacketRouter, wp)
+	}
+}
+
+// PacketRouter returns the optional PacketRouter currently attached to f, or nil.
+func (f *PeerSessions) PacketRouter() *PacketRouter {
+	if f == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(f)
+	wp := weak.Make(f)
+	packetRouterMu.RLock()
+	router := packetRouters[wp]
+	packetRouterMu.RUnlock()
+	return router
+}
+
+// ReassembleCachedReview retrieves and verifies the lossless full witness review
+// for (swarmID, streamID) cached during oversized remote review overflow handling.
+func (f *PeerSessions) ReassembleCachedReview(swarmID, streamID string) (string, bool, error) {
+	if f == nil || f.operations == nil {
+		return "", false, nil
+	}
+	defer runtime.KeepAlive(f)
+	return f.operations.ReassembleCachedReview(swarmID, streamID)
+}
 
 // HandleEvent processes live Comlink events belonging to federated hostCircuits.
 func (f *PeerSessions) HandleEvent(ctx context.Context, ev Event) bool {
@@ -522,8 +582,58 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 	case OpWorkspaceAnnounce, OpWorkspaceLeaseDelta, OpWorkspaceMessage, OpWorkspaceBlackboard,
 		OpWorkspaceDigest, OpWorkspaceDigestReq:
 		f.handleInboundWorkspaceOp(ctx, peerNum, ev.Call, len(ev.Text), op)
+	case OpPacketManifest, OpPacketData, OpPacketHave, OpPacketWant, OpPacketAck, OpPacketSeal:
+		f.handleInboundPacketOp(ctx, peerNum, ev.Call, ev.Text, op)
 	}
 	return true
+}
+
+func (f *PeerSessions) handleInboundPacketOp(ctx context.Context, peerNum, callID, rawText string, op remoteOpMessage) {
+	router := f.PacketRouter()
+	if router == nil {
+		return
+	}
+	env, err := UnmarshalPacketEnvelope([]byte(rawText))
+	if err != nil {
+		telemetry.Default().Comlink.ObserveSentinelError(disconnectReasonMalformedJSON)
+		log.Printf("[comlinkbridge/federation] rejected invalid packet op %q from %.16s: %v", op.NectereOp, peerNum, err)
+		return
+	}
+
+	laneIdx := 0
+	f.mu.Lock()
+	if cur := f.circuits[peerNum]; cur != nil && cur.dataLaneByCall != nil {
+		if lane := cur.dataLaneByCall[callID]; lane != nil {
+			for idx, cand := range cur.dataLanes {
+				if cand == lane {
+					laneIdx = idx
+					break
+				}
+			}
+		}
+	}
+	f.mu.Unlock()
+
+	msgID := env.MsgID
+	if msgID == "" {
+		msgID = op.MsgID
+	}
+	frame := MeshPacketFrame{
+		Envelope:   env,
+		MsgID:      msgID,
+		OriginPeer: peerNum,
+		FromPeer:   peerNum,
+		Lane:       laneIdx,
+		HopTTL:     DefaultMeshHopTTL,
+		HopCount:   0,
+		RoutePath:  []string{peerNum},
+	}
+	router.HandleDelivery(ctx, MeshPacketDelivery{
+		FromPeer:   peerNum,
+		Lane:       laneIdx,
+		ReceivedAt: time.Now().UTC(),
+		Frame:      frame,
+	})
 }
 
 func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage) {
