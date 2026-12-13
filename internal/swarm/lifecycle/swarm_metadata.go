@@ -152,6 +152,8 @@ func (a *Aggregate) EscalationLadder() []string { return slices.Clone(a.meta.Esc
 
 func (a *Aggregate) MaxAutoRework() int { return a.meta.MaxAutoRework }
 
+func (a *Aggregate) InfraRetryBudget() int { return a.meta.InfraRetryBudget }
+
 func (a *Aggregate) AnnealingMode() string { return a.meta.AnnealingMode }
 
 func (a *Aggregate) AutoDepthDecay() bool { return a.meta.AutoDepthDecay }

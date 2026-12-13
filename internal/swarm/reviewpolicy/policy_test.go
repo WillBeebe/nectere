@@ -9,6 +9,210 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+func TestIsInfraFailure(t *testing.T) {
+	tests := []struct {
+		name    string
+		task    *model.TaskRecord
+		reviews []model.ReviewRecord
+		want    bool
+	}{
+		{
+			name: "nil task",
+			want: false,
+		},
+		{
+			name: "failed_safely rpc context deadline exceeded",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "rpc error: code = DeadlineExceeded desc = context deadline exceeded",
+			},
+			want: true,
+		},
+		{
+			name: "failed_safely WaitForConversationFullyIdle timeout",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "worker stalled in WaitForConversationFullyIdle after 900s",
+			},
+			want: true,
+		},
+		{
+			name: "failed_safely gcert LOAS2 blade:sso credential error",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "gcert expired; LOAS2 handshake failed calling blade:sso",
+			},
+			want: true,
+		},
+		{
+			name: "failed_safely code_sync commit not materialized",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "code_sync abort: commit-not-materialized on remote host",
+			},
+			want: true,
+		},
+		{
+			name: "dissent review code_sync missing Deliverable Git Worktree",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "code_sync unpack failed: missing Deliverable Git Worktree on host"},
+			},
+			want: true,
+		},
+		{
+			name: "dissent review remote verifier fail-closed execution failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fail-closed dissent: remote verifier execution failed (exit status 1)"},
+			},
+			want: true,
+		},
+		{
+			name: "genuine code dissent stays code rework",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "unit test TestFoo failed: expected 3 got 2"},
+			},
+			want: false,
+		},
+		{
+			name: "failed_safely non-infra test failure stays code rework",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "go test ./internal/swarm failed on assertion mismatch",
+			},
+			want: false,
+		},
+		{
+			name: "spec defect overrides infra patterns",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkSpecDefect,
+				ReportSummary: "context deadline exceeded because spec requires impossible 0ms SLA",
+			},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fail-closed dissent: remote verifier execution failed"},
+			},
+			want: false,
+		},
+		{
+			name: "approving review with infra words is not infra dissent",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: false, Assessment: "LGTM even after previous context deadline exceeded"},
+			},
+			want: false,
+		},
+		{
+			name: "mixed infra dissent and genuine code dissent stays code rework",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fail-closed dissent: remote verifier execution failed"},
+				{Witness: "v2", Dissent: true, Assessment: "nil pointer dereference in HandleSettlement"},
+			},
+			want: false,
+		},
+		{
+			name: "code review mentioning WaitForConversationFullyIdle symbol is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "WaitForConversationFullyIdle caller ignores returned error"},
+			},
+			want: false,
+		},
+		{
+			name: "code review mentioning code_sync unpacker bug is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "missing unit test in code_sync unpacker"},
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsInfraFailure(tc.task, tc.reviews); got != tc.want {
+				t.Fatalf("IsInfraFailure() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecideSettlementInfraBudgetAndOverrides(t *testing.T) {
+	infraTask := func(infraCount, codeCount int, gen uint64) *model.TaskRecord {
+		return &model.TaskRecord{
+			Name:              "task",
+			DissentPolicy:     "block",
+			Generation:        gen,
+			InfraRetryCount:   infraCount,
+			CodeReworkCount:   codeCount,
+			RequiredWitnesses: []string{"w1"},
+			ReportOutcome:     nex.WorkFailedSafely,
+			ReportSummary:     "context deadline exceeded during remote run",
+			Reviews: []model.ReviewRecord{
+				{Witness: "w1", Dissent: true, Assessment: "worker failed_safely: context deadline exceeded"},
+			},
+		}
+	}
+	codeTask := func(infraCount, codeCount int, gen uint64) *model.TaskRecord {
+		return &model.TaskRecord{
+			Name:              "task",
+			DissentPolicy:     "block",
+			Generation:        gen,
+			InfraRetryCount:   infraCount,
+			CodeReworkCount:   codeCount,
+			RequiredWitnesses: []string{"w1"},
+			ReportOutcome:     nex.WorkCompleted,
+			Reviews: []model.ReviewRecord{
+				{Witness: "w1", Dissent: true, Assessment: "missing edge-case check"},
+			},
+		}
+	}
+
+	// Default InfraRetryBudget (3) settles InfraRetry for counts 0,1,2 and Exhausted at 3.
+	for count := 0; count < DefaultInfraRetryBudget; count++ {
+		task := infraTask(count, 0, uint64(count+1))
+		d := Evaluate(task, true, true, false)
+		if got := DecideSettlement(task, d, true, 0); got != InfraRetry {
+			t.Fatalf("infraCount=%d default settlement = %s, want %s", count, got, InfraRetry)
+		}
+	}
+	exhaustedInfra := infraTask(DefaultInfraRetryBudget, 0, uint64(DefaultInfraRetryBudget+1))
+	d := Evaluate(exhaustedInfra, true, true, false)
+	if got := DecideSettlement(exhaustedInfra, d, true, 0); got != Exhausted {
+		t.Fatalf("infraCount=%d default settlement = %s, want %s", DefaultInfraRetryBudget, got, Exhausted)
+	}
+
+	// After 3 infra retries, genuine code dissent still gets full DefaultMaxAutoRework (3) attempts.
+	for codeCount := 0; codeCount < DefaultMaxAutoRework; codeCount++ {
+		task := codeTask(DefaultInfraRetryBudget, codeCount, uint64(DefaultInfraRetryBudget+codeCount+1))
+		d := Evaluate(task, true, true, false)
+		if got := DecideSettlement(task, d, true, 0); got != Rework {
+			t.Fatalf("after infra retries codeCount=%d settlement = %s, want %s", codeCount, got, Rework)
+		}
+	}
+	exhaustedCode := codeTask(DefaultInfraRetryBudget, DefaultMaxAutoRework, uint64(DefaultInfraRetryBudget+DefaultMaxAutoRework+1))
+	d = Evaluate(exhaustedCode, true, true, false)
+	if got := DecideSettlement(exhaustedCode, d, true, 0); got != Exhausted {
+		t.Fatalf("codeCount=%d settlement = %s, want %s", DefaultMaxAutoRework, got, Exhausted)
+	}
+
+	// Explicit overrides for maxRework and infraBudget are respected independently.
+	if got := DecideSettlement(infraTask(1, 0, 2), Evaluate(infraTask(1, 0, 2), true, true, false), true, 3, 1); got != Exhausted {
+		t.Fatalf("explicit infraBudget=1 at count=1 = %s, want %s", got, Exhausted)
+	}
+	if got := DecideSettlement(infraTask(3, 0, 4), Evaluate(infraTask(3, 0, 4), true, true, false), true, 1, 5); got != InfraRetry {
+		t.Fatalf("explicit infraBudget=5 at count=3 = %s, want %s", got, InfraRetry)
+	}
+	if got := DecideSettlement(codeTask(0, 1, 2), Evaluate(codeTask(0, 1, 2), true, true, false), true, 1, 3); got != Exhausted {
+		t.Fatalf("explicit maxRework=1 at count=1 = %s, want %s", got, Exhausted)
+	}
+	if got := DecideSettlement(codeTask(0, 3, 4), Evaluate(codeTask(0, 3, 4), true, true, false), true, 5, 1); got != Rework {
+		t.Fatalf("explicit maxRework=5 at count=3 = %s, want %s", got, Rework)
+	}
+}
+
 func TestDecisionAndSettlementMatrix(t *testing.T) {
 	for _, tc := range []struct {
 		name, policy                            string
@@ -27,7 +231,8 @@ func TestDecisionAndSettlementMatrix(t *testing.T) {
 		{"v3 blocking overrides record", "record", true, true, true, false, true, 1, nex.WorkCompleted, Rework, true, false, false, true},
 		{"complete approval", "block", false, true, false, false, true, 1, nex.WorkCompleted, Accept, true, false, false, false},
 		{"default rework boundary", "block", true, true, false, false, true, 2, nex.WorkCompleted, Rework, true, false, false, true},
-		{"exhausted", "block", true, true, false, false, true, 3, nex.WorkCompleted, Exhausted, true, false, false, true},
+		{"default rework boundary gen 3", "block", true, true, false, false, true, 3, nex.WorkCompleted, Rework, true, false, false, true},
+		{"exhausted", "block", true, true, false, false, true, 4, nex.WorkCompleted, Exhausted, true, false, false, true},
 		{"spec defect approved", "block", false, true, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, false, false, false},
 		{"spec defect dissented", "block_fast", true, false, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, true, true, true},
 		{"manual", "block_fast", true, false, false, false, false, 1, nex.WorkCompleted, Manual, true, true, true, true},

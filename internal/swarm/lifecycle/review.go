@@ -31,14 +31,15 @@ type ReviewReceipt struct {
 }
 
 type ReviewTransition struct {
-	Expected   TaskVersion
-	Commit     ReviewCommit
-	Receipt    ReviewReceipt
-	Record     model.ReviewRecord
-	V3Blocking bool
-	Now        time.Time
-	Automatic  bool
-	MaxRework  int
+	Expected         TaskVersion
+	Commit           ReviewCommit
+	Receipt          ReviewReceipt
+	Record           model.ReviewRecord
+	V3Blocking       bool
+	Now              time.Time
+	Automatic        bool
+	MaxRework        int
+	InfraRetryBudget int
 }
 
 // ReviewResult describes policy effects; the legacy owner applies Task exactly
@@ -105,7 +106,14 @@ func projectReview(next *model.TaskRecord, in ReviewTransition) ReviewResult {
 		next.PriorSplitGeneration = next.Generation
 	}
 	next.UpdatedAt = in.Now
-	return ReviewResult{Task: next, Decision: d, Settlement: reviewpolicy.DecideSettlement(next, d, in.Automatic, in.MaxRework)}
+	settlement := reviewpolicy.DecideSettlement(next, d, in.Automatic, in.MaxRework, in.InfraRetryBudget)
+	switch settlement {
+	case reviewpolicy.InfraRetry:
+		next.InfraRetryCount++
+	case reviewpolicy.Rework:
+		next.CodeReworkCount++
+	}
+	return ReviewResult{Task: next, Decision: d, Settlement: settlement}
 }
 
 // ApplyChallenge updates a recorded review without a second protocol command.

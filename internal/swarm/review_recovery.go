@@ -258,7 +258,7 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 		}
 	} else {
 		result, err := ls.aggregate.CommitReview(task.Name, token, lifecycle.ReviewTransition{Expected: cp.Expected, Commit: commit, Receipt: receipt,
-			Record: op.saved.Record, V3Blocking: op.saved.V3Blocking, Now: op.saved.ProjectedAt, Automatic: ls.aggregate.AutoSettle(), MaxRework: ls.aggregate.MaxAutoRework()})
+			Record: op.saved.Record, V3Blocking: op.saved.V3Blocking, Now: op.saved.ProjectedAt, Automatic: ls.aggregate.AutoSettle(), MaxRework: ls.aggregate.MaxAutoRework(), InfraRetryBudget: ls.aggregate.InfraRetryBudget()})
 		if err != nil {
 			return ls.retainReviewLocked(op, token, err)
 		}

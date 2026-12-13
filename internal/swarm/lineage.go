@@ -25,6 +25,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -2011,7 +2012,11 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 	}
 	maxAutoRework := req.MaxAutoRework
 	if req.AutoSettle && maxAutoRework <= 0 {
-		maxAutoRework = 2
+		maxAutoRework = model.DefaultMaxAutoRework
+	}
+	infraRetryBudget := req.InfraRetryBudget
+	if req.AutoSettle && infraRetryBudget <= 0 {
+		infraRetryBudget = model.DefaultInfraRetryBudget
 	}
 
 	childLineage := &SwarmLineage{
@@ -2051,6 +2056,7 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 		AutoEscalate:             autoEscalate,
 		EscalationLadder:         escalationLadder,
 		MaxAutoRework:            maxAutoRework,
+		InfraRetryBudget:         infraRetryBudget,
 		AnnealingMode:            childAnnealMode,
 		AutoDepthDecay:           childAutoDepthDecay,
 		WTUOffloadCtxTokens:      childWTUCtx,
