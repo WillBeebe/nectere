@@ -1,8 +1,9 @@
-package mcp
+package mcp_test
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ func (s *profileHostKindStub) SelectHostForProfile(req swarm.RemoteHostProfileRe
 		if !p.Online || !p.Eligible {
 			continue
 		}
-		if req.RequiredHostKind != "" && !peerHasHostKind(p, req.RequiredHostKind) {
+		if req.RequiredHostKind != "" && !slices.ContainsFunc(p.HostKinds, func(hk string) bool { return strings.EqualFold(hk, req.RequiredHostKind) }) {
 			continue
 		}
 		matching = append(matching, p)
