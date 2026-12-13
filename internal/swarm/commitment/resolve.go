@@ -1,6 +1,7 @@
 package commitment
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -167,7 +168,21 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 				return cmd, sig, err == nil, err
 			})
 		if err != nil {
-			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ProtocolStore.Transact(resolve+return): %w", err)
+			if errors.Is(err, nex.ErrOperationConflict) {
+				existing, viewErr := a.Protocols.View(req.ProtocolID)
+				if viewErr == nil && existing.Phase == "complete" && existing.Resolution != nil && existing.Return != nil &&
+					existing.Resolution.Outcome == req.Outcome && existing.Resolution.ReportHash == req.ReportHash &&
+					existing.Return.Disposition == disposition {
+					view = existing
+					if existing.Height > h {
+						h = existing.Height
+					}
+					err = nil
+				}
+			}
+			if err != nil {
+				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ProtocolStore.Transact(resolve+return): %w", err)
+			}
 		}
 		receipt.FinalHead, receipt.FinalizeHeight = view.Head, h
 	}

@@ -3,6 +3,7 @@ package swarm
 import (
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -572,6 +573,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 
 	// Autonomous Nexum settlement (AutoSettle=true): settle reviewed tasks directly
 	// using @coordinator's Ed25519 key in vault, inheriting opTok seamlessly.
+	var autoSettleErr error
 	if ls.aggregate.AutoSettle() {
 		if reviewResult.Settlement == reviewpolicy.Wait {
 			if !deferPersist {
@@ -622,6 +624,8 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
 				return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
 			}
+			autoSettleErr = resErr
+			log.Printf("[swarm] auto-settle accept failed for %s/%s (gen %d): %v", ls.aggregate.SwarmID(), taskName, rec.Generation, resErr)
 			// Fall through to urgent coordinator wake on unexpected resolution error.
 		} else {
 			maxRework, infraBudget := effectiveReworkBudgetsLocked(ls)
@@ -653,6 +657,8 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 				if errors.Is(resErr, ErrSettlementOutcomeUnknown) || errors.Is(resErr, ErrClaimOutcomeUnknown) {
 					return nil, resWakes, resAffected, siblingCancels, emptyDec, resErr
 				}
+				autoSettleErr = resErr
+				log.Printf("[swarm] auto-settle reject failed for %s/%s (gen %d): %v", ls.aggregate.SwarmID(), taskName, rec.Generation, resErr)
 			} else if m != nil {
 				// Rework or infra-retry budget exhausted even after escalation: surface a real human blocker.
 				evID := fmt.Sprintf("rework-exhausted-%s-g%d-%d", taskName, rec.Generation, ls.aggregate.BoardSeq())
@@ -718,6 +724,10 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 				missing := missingRequiredWitnesses(rec)
 				actionHint = fmt.Sprintf("- EARLY BLOCKING DISSENT by @%s on %q (gen=%d, %d/%d reviewed; still awaiting %s): %s -> wait for remaining witness(es) before `nex_task_resolve(swarm_id=%q, outcome=\"reject\")` (Nexum requires all RequiredWitnesses before resolve), or abort early via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"incomplete\", reason=\"...\")`.",
 					caller, taskName, rec.Generation, len(rec.Reviews), len(rec.RequiredWitnesses), strings.Join(missing, ", "), truncateText(req.Assessment, 160), ls.aggregate.SwarmID(), ls.aggregate.SwarmID(), taskName)
+			}
+			if autoSettleErr != nil {
+				urgentWake = true
+				actionHint += fmt.Sprintf(" [auto-settle failed: %s]", truncateText(autoSettleErr.Error(), 240))
 			}
 			wakes = append(wakes, wakeRequest{
 				swarmID:      ls.aggregate.SwarmID(),

@@ -3,6 +3,8 @@ package swarm
 import (
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func TestRoleHealer_AttenuationAndWitnessBan(t *testing.T) {
@@ -218,4 +220,97 @@ func TestHealer_SwapStalledWitness_RefusesWhenDissentRecorded(t *testing.T) {
 		StalledWitness: v2.Name, ReplacementWitness: v3.Name, Reason: "v2 stalled",
 	})
 	wantErr(t, err, "already recorded dissent")
+}
+
+func TestHealer_SwapStalledWitness_StaticDependenciesAutoSettleAndFinalize(t *testing.T) {
+	h := newTestHarness(t, withNoLS(), withClock(time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC)))
+	f := h.initSwarm("conv-coord-healer-static-deps", "Healer Static Deps Swap Test",
+		"Verify static TaskSpec.Dependencies survive repeated witness swaps, AutoSettle, and ExportHandoffRaw",
+		func(r *InitSwarmRequest) { r.RequireStrictCrossFamily = true; r.AutoSettle = true })
+
+	spawn := func(name, role, model string) *MemberRecord {
+		return f.spawn(name, role, model, func(r *SpawnMemberRequest) { r.StartParked = role == RoleVerifier })
+	}
+	healer := spawn("healer-1", RoleHealer, "")
+	w1 := spawn("w1", RoleWorker, "pro")
+	vAnth1 := spawn("ver-anth-1", RoleVerifier, "opus-high")
+	vAnth2 := spawn("ver-anth-2", RoleVerifier, "opus-high")
+	vGoog1 := spawn("ver-goog-1", RoleVerifier, "pro")
+	vGoog2 := spawn("ver-goog-2", RoleVerifier, "pro")
+
+	// Settle upstream task u1 before declaring t_down so t_down anchors with static Dependencies.
+	f.task("u1", "Upstream prerequisite", func(r *CreateTaskRequest) {
+		r.Witnesses = []string{vAnth1.Name}
+	})
+	f.claim("u1", w1.Name)
+	f.report(w1.Name, "u1", "Upstream signed output content.")
+	f.review(vAnth1.Name, "u1", false, "Approved upstream deliverable.")
+	wantEq(t, f.state().Tasks["u1"].Status, TaskStatusAccepted, "u1 status")
+
+	down := f.task("t_down", "Downstream depending on already-accepted u1", func(r *CreateTaskRequest) {
+		r.DependsOn = []PendingTaskDep{{Input: "u1", TaskName: "u1", Outcome: nex.TaskAccepted, Slot: "output"}}
+		r.Witnesses = []string{vAnth1.Name, vGoog1.Name}
+	})
+
+	ls := f.live()
+	ls.mu.RLock()
+	goalID := ls.aggregate.NexumGoalID()
+	ls.mu.RUnlock()
+	stores, _, rel, err := ls.residency.Acquire()
+	noErr(t, err, "acquire stores for TaskSpec check")
+	taskSpec, err := stores.Goals.Task(goalID, down.TaskID)
+	rel()
+	noErr(t, err, "load t_down TaskSpec")
+	wantEq(t, len(taskSpec.Dependencies), 1, "static TaskSpec.Dependencies length")
+	wantEq(t, len(taskSpec.PlannedDependencies), 0, "TaskSpec.PlannedDependencies length")
+
+	f.claim("t_down", w1.Name)
+	f.report(w1.Name, "t_down", "Downstream deliverable consuming u1.")
+
+	// Swap stalled witness twice: gen 1 -> 2 -> 3.
+	h.advance(95 * time.Second)
+	res1, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_down",
+		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name, Reason: "ver-anth-1 stalled",
+	})
+	noErr(t, err, "first SwapStalledWitness")
+	wantTrue(t, res1.PriorGeneration == 1 && res1.NewGeneration == 2, "expected gen 1->2, got %d->%d", res1.PriorGeneration, res1.NewGeneration)
+
+	h.advance(95 * time.Second)
+	res2, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_down",
+		StalledWitness: vGoog1.Name, ReplacementWitness: vGoog2.Name, Reason: "ver-goog-1 stalled",
+	})
+	noErr(t, err, "second SwapStalledWitness")
+	wantTrue(t, res2.PriorGeneration == 2 && res2.NewGeneration == 3, "expected gen 2->3, got %d->%d", res2.PriorGeneration, res2.NewGeneration)
+
+	// Both gen-3 witnesses approve -> AutoSettle accepts t_down.
+	f.review(vAnth2.Name, "t_down", false, "Anthropic replacement approved gen 3.")
+	f.review(vGoog2.Name, "t_down", false, "Google replacement approved gen 3.")
+	settled := f.state().Tasks["t_down"]
+	wantEq(t, settled.Status, TaskStatusAccepted, "t_down status")
+	wantEq(t, settled.Generation, uint64(3), "t_down generation")
+	wantTrue(t, settled.Result != nil, "t_down finalized result missing")
+
+	claimReq, claimSig, ok := ls.vault.Claim(settled.ProtocolID)
+	wantTrue(t, ok, "missing claim signature for settled gen-3 protocol")
+	stores, _, rel, err = ls.residency.Acquire()
+	noErr(t, err, "acquire stores for ExportHandoffRaw")
+	handoff, err := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+	rel()
+	noErr(t, err, "ExportHandoffRaw t_down")
+	_, err = nex.VerifyTaskHandoff(handoff, settled.TaskID, nex.Hash(*settled.Result))
+	noErr(t, err, "VerifyTaskHandoff t_down")
+	wantTrue(t, handoff.Protocol.Spec.Return.AllowSuccessors, "expected AllowSuccessors=true on swapped ProtocolSpec")
+
+	var reportInputs []nex.NamedArtifact
+	for _, ev := range handoff.Protocol.Events {
+		if ev.Command.Action == "report" && ev.Command.Report != nil && ev.Command.Report.Manifest != nil {
+			reportInputs = ev.Command.Report.Manifest.Inputs
+		}
+	}
+	wantEq(t, len(reportInputs), 1, "deduplicated gen-3 Manifest.Inputs length")
+	wantEq(t, reportInputs[0].Name, taskSpec.Dependencies[0].Input, "manifest input name")
+	wantEq(t, reportInputs[0].Ref.Digest, taskSpec.Dependencies[0].Digest, "manifest input digest")
+	wantTrue(t, f.verifyProofs(false).AllVerified, "VerifySwarmProofs failed after repeated swaps")
 }

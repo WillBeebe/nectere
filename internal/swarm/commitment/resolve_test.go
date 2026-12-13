@@ -21,12 +21,16 @@ func (r resolveClaimReader) Claim(string) (nex.ClaimRequest, []byte, bool) {
 
 type resolveTraceCoordination struct {
 	ResolveCoordination
-	trace     *[]string
-	exportErr error
+	trace       *[]string
+	finalizeErr error
+	exportErr   error
 }
 
 func (s resolveTraceCoordination) Finalize(lease nex.TaskLease, head string, height uint64) (nex.TaskResult, error) {
 	*s.trace = append(*s.trace, "finalize")
+	if s.finalizeErr != nil {
+		return nex.TaskResult{}, s.finalizeErr
+	}
 	return s.ResolveCoordination.Finalize(lease, head, height)
 }
 
@@ -177,6 +181,84 @@ func TestResolveFailuresDoNotReturnSuccessReceipts(t *testing.T) {
 		}
 		if _, err := coord.ResolveCoordination.Finalize(req.Lease, view.Head, req.AttemptHeight); err != nil {
 			t.Fatalf("finalized result should remain discoverable: %v (%v)", err, *trace)
+		}
+	})
+}
+
+func TestResolveRetriesAfterCommittedProtocolConflict(t *testing.T) {
+	sentinel := errors.New("temporary finalize failure")
+
+	t.Run("matching retry with different reason resumes and succeeds", func(t *testing.T) {
+		adapter, req, _, _ := resolveFixture(t, "accept")
+		coord := adapter.Coordination.(resolveTraceCoordination)
+		coord.finalizeErr = sentinel
+		adapter.Coordination = coord
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, sentinel) {
+			t.Fatalf("first CommitResolve err = %v, want %v", err, sentinel)
+		}
+
+		coord.finalizeErr = nil
+		adapter.Coordination = coord
+		req.Reason = "retry with updated explanation"
+		req.AttemptHeight = 4 // lower than committed height 5; must raise to existing.Height
+		receipt, err := adapter.CommitResolve(req)
+		if err != nil {
+			t.Fatalf("retry CommitResolve failed: %v", err)
+		}
+		if receipt.Result.Outcome != nex.TaskAccepted || receipt.FinalizeHeight != 5 {
+			t.Fatalf("unexpected retry receipt: %+v", receipt)
+		}
+	})
+
+	t.Run("persistent finalize error is surfaced instead of ErrOperationConflict", func(t *testing.T) {
+		adapter, req, _, _ := resolveFixture(t, "accept")
+		coord := adapter.Coordination.(resolveTraceCoordination)
+		coord.finalizeErr = sentinel
+		adapter.Coordination = coord
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, sentinel) {
+			t.Fatalf("first CommitResolve err = %v, want %v", err, sentinel)
+		}
+
+		req.Reason = "retry while finalize remains broken"
+		_, err := adapter.CommitResolve(req)
+		if !errors.Is(err, sentinel) || errors.Is(err, nex.ErrOperationConflict) {
+			t.Fatalf("retry CommitResolve err = %v, want sentinel %v without ErrOperationConflict", err, sentinel)
+		}
+	})
+
+	t.Run("mismatched outcome still returns ErrOperationConflict", func(t *testing.T) {
+		adapter, req, _, _ := resolveFixture(t, "accept")
+		coord := adapter.Coordination.(resolveTraceCoordination)
+		coord.finalizeErr = sentinel
+		adapter.Coordination = coord
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, sentinel) {
+			t.Fatalf("first CommitResolve err = %v, want %v", err, sentinel)
+		}
+
+		coord.finalizeErr = nil
+		adapter.Coordination = coord
+		req.Outcome = "reject"
+		req.Reason = "conflicting reject"
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, nex.ErrOperationConflict) {
+			t.Fatalf("mismatched outcome err = %v, want ErrOperationConflict", err)
+		}
+	})
+
+	t.Run("mismatched disposition still returns ErrOperationConflict", func(t *testing.T) {
+		adapter, req, _, _ := resolveFixture(t, "reject")
+		coord := adapter.Coordination.(resolveTraceCoordination)
+		coord.finalizeErr = sentinel
+		adapter.Coordination = coord
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, sentinel) {
+			t.Fatalf("first CommitResolve err = %v, want %v", err, sentinel)
+		}
+
+		coord.finalizeErr = nil
+		adapter.Coordination = coord
+		req.Disposition = "refuse"
+		req.Reason = "conflicting disposition"
+		if _, err := adapter.CommitResolve(req); !errors.Is(err, nex.ErrOperationConflict) {
+			t.Fatalf("mismatched disposition err = %v, want ErrOperationConflict", err)
 		}
 	})
 }

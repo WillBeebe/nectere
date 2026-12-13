@@ -438,7 +438,7 @@ func buildSwapProtocolSpec(taskName string, p *healerSwapPlan, taskSpec nex.Task
 		Initiator: p.coordPub.ID(), Participants: p.participants, Roles: roles, WorkByHeight: p.workBy, ReturnByHeight: p.returnBy,
 		RequiredWitnesses: p.reqWitnessPubIDs, DissentPolicy: p.dissentPolicy, MaxEvents: 32,
 		Resources: []nex.ResourceLimit{{Resource: "tokens", Maximum: defaultProtocolTokenResourceLimit}},
-		Return:    nex.ReturnRequirements{SuccessArtifacts: taskSpec.Outputs, FailureArtifacts: taskSpec.FailureOutputs, AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"}},
+		Return:    nex.ReturnRequirements{SuccessArtifacts: taskSpec.Outputs, FailureArtifacts: taskSpec.FailureOutputs, AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"}, AllowSuccessors: true},
 	}
 }
 
@@ -594,7 +594,13 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				}
 			}
 			var inputs []nex.NamedArtifact
-			for _, dep := range resolvedDeps {
+			seenDeps := make(map[string]bool, len(p.pinnedDepsCopy)+len(taskSpec.Dependencies))
+			for _, dep := range append(slices.Clone(p.pinnedDepsCopy), taskSpec.Dependencies...) {
+				key := dep.Input + "\x00" + dep.Digest
+				if seenDeps[key] {
+					continue
+				}
+				seenDeps[key] = true
 				sz, mt := uint64(1), "application/octet-stream"
 				if p.artsStore != nil {
 					if raw, gErr := p.artsStore.GetByDigest(dep.Digest); gErr == nil && len(raw) > 0 {
