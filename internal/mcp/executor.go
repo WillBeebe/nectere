@@ -516,6 +516,15 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if err := remarshal(args, &req); err != nil {
 			return nil, "", err
 		}
+		if req.AutoPausePolicy != nil {
+			if req.AutoPausePolicy.MaxFailedTasks < 0 {
+				return nil, "", fmt.Errorf("auto_pause_policy.max_failed_tasks must be >= 0 (got %d)", req.AutoPausePolicy.MaxFailedTasks)
+			}
+			r := req.AutoPausePolicy.MaxIssueRatio
+			if math.IsNaN(r) || math.IsInf(r, 0) || r < 0 || r > 1.0 {
+				return nil, "", fmt.Errorf("auto_pause_policy.max_issue_ratio must be in [0.0, 1.0] (got %v)", r)
+			}
+		}
 		req.PlacementPolicy = placementPolicy
 		if strings.TrimSpace(req.GoalPurpose) == "" {
 			req.GoalPurpose = strArg(args, "goal")
@@ -552,6 +561,10 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		}
 		if snap.RequireStrictCrossFamily {
 			txt += "\n- **Strict Cross-Family:** `true`"
+		}
+		if ap := snap.AutoPausePolicy; ap != nil && (ap.MaxFailedTasks > 0 || ap.MaxIssueRatio > 0 || ap.PauseOnTamperedRationale) {
+			txt += fmt.Sprintf("\n- **Auto-Pause Policy:** max_failed_tasks=%d, max_issue_ratio=%.2f, pause_on_tampered_rationale=%t",
+				ap.MaxFailedTasks, ap.MaxIssueRatio, ap.PauseOnTamperedRationale)
 		}
 		if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 			(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
@@ -1514,6 +1527,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	}
 	txt := fmt.Sprintf("Spawned **@%s** (role=%s, agent=%s, model=%s, workspace=%s, state=%s, conv=`%s`, public_id=`%.12s`)",
 		mem.Name, mem.Role, mem.Agent, nonEmpty(mem.ModelLabel, "agent default"), mem.WorkspaceMode, stateNote, mem.ConversationID, mem.PublicID)
+	if len(mem.Permissions) > 0 {
+		txt += fmt.Sprintf("\n- Permissions: `%s`", strings.Join(mem.Permissions, ", "))
+	}
 	if topPlacementPolicy != "" {
 		txt += fmt.Sprintf("\n- Placement policy: `%s`", topPlacementPolicy)
 	}
@@ -2150,9 +2166,88 @@ func (e *Executor) dispatchWitnessReview(swarmID, callerConvID string, args map[
 	return out, txt, nil
 }
 
+func formatDagSurgeryPreviewText(prev *swarm.DagSurgeryPreview) string {
+	if prev == nil {
+		return "[DRY RUN] no changes"
+	}
+	target := nonEmpty(prev.TaskName, "swarm")
+	txt := fmt.Sprintf("[DRY RUN] %s `%s`: effective_total %d->%d (pending=%d->%d, blocked=%d->%d, held=%d->%d, skipped=%d->%d)",
+		prev.Action, target,
+		prev.EffectiveStatsBefore.EffectiveTotal, prev.EffectiveStatsAfter.EffectiveTotal,
+		prev.EffectiveStatsBefore.Pending, prev.EffectiveStatsAfter.Pending,
+		prev.EffectiveStatsBefore.Blocked, prev.EffectiveStatsAfter.Blocked,
+		prev.EffectiveStatsBefore.Held, prev.EffectiveStatsAfter.Held,
+		prev.EffectiveStatsBefore.Skipped, prev.EffectiveStatsAfter.Skipped,
+	)
+	if len(prev.WouldAffect) > 0 {
+		txt += fmt.Sprintf("; would_affect=[%s]", strings.Join(prev.WouldAffect, ", "))
+	}
+	if len(prev.WouldBypass) > 0 {
+		txt += fmt.Sprintf("; would_bypass=[%s]", strings.Join(prev.WouldBypass, ", "))
+	}
+	if len(prev.WouldUnlock) > 0 {
+		txt += fmt.Sprintf("; would_unlock=[%s]", strings.Join(prev.WouldUnlock, ", "))
+	}
+	if prev.SwarmPausedAfter != nil {
+		txt += fmt.Sprintf("; paused=%t", *prev.SwarmPausedAfter)
+	}
+	return txt + "."
+}
+
 func (e *Executor) dispatchTaskResolve(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	acceptAll := boolArg(args, "accept_all_reviewed")
 	rawTasks, hasTasks := args["tasks"]
+	dryRun := boolArg(args, "dry_run")
+	if dryRun {
+		if acceptAll || (hasTasks && rawTasks != nil) {
+			return nil, "", errors.New("dry_run=true on nex_task_resolve supports single-task DAG surgery outcomes skip | supersede | cancel")
+		}
+		var req swarm.ResolveTaskRequest
+		if err := remarshal(args, &req); err != nil {
+			return nil, "", err
+		}
+		var (
+			prev *swarm.DagSurgeryPreview
+			err  error
+		)
+		switch strings.ToLower(strings.TrimSpace(req.Outcome)) {
+		case "skip":
+			prev, err = e.Swarms.PreviewSkipTask(swarm.SkipTaskRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				TaskName:     req.TaskName,
+				Reason:       req.Reason,
+				SupersededBy: req.SupersededBy,
+				Cascade:      req.Cascade,
+				DryRun:       true,
+			})
+		case "supersede":
+			prev, err = e.Swarms.PreviewSupersedeTask(swarm.SkipTaskRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				TaskName:     req.TaskName,
+				Reason:       req.Reason,
+				SupersededBy: req.SupersededBy,
+				Cascade:      req.Cascade,
+				DryRun:       true,
+			})
+		case "cancel":
+			prev, err = e.Swarms.PreviewCancelTask(swarm.CancelTaskRequest{
+				SwarmID:      swarmID,
+				CallerConvID: callerConvID,
+				TaskName:     req.TaskName,
+				Reason:       req.Reason,
+				Cascade:      req.Cascade,
+				DryRun:       true,
+			})
+		default:
+			return nil, "", fmt.Errorf("dry_run=true on nex_task_resolve supports outcomes skip | supersede | cancel (got %q)", req.Outcome)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		return prev, formatDagSurgeryPreviewText(prev), nil
+	}
 	if acceptAll || (hasTasks && rawTasks != nil) {
 		var batchReq swarm.ResolveTasksBatchRequest
 		if err := remarshal(args, &batchReq); err != nil {
@@ -2237,6 +2332,7 @@ func (e *Executor) dispatchTaskResolve(swarmID, callerConvID string, args map[st
 
 func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	action := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+	dryRun := boolArg(args, "dry_run")
 	switch action {
 	case "split":
 		explicitHeavyPtrs := extractHeavyComputeItemPtrs(args["subtasks"])
@@ -2247,6 +2343,7 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		}
 		req.SwarmID = swarmID
 		req.CallerConvID = callerConvID
+		req.DryRun = dryRun
 		if rewireDownstreamPtr != nil {
 			req.RewireDownstream = rewireDownstreamPtr
 		}
@@ -2255,6 +2352,13 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 				req.Subtasks[i].HeavyCompute = explicitHeavyPtrs[i]
 			}
 			_ = autoAssignTaskCostTier(&req.Subtasks[i])
+		}
+		if dryRun {
+			prev, err := e.Swarms.PreviewSplitTask(req)
+			if err != nil {
+				return nil, "", err
+			}
+			return prev, formatDagSurgeryPreviewText(prev), nil
 		}
 		res, err := e.Swarms.SplitTask(req)
 		if err != nil {
@@ -2280,11 +2384,19 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		}
 		req.SwarmID = swarmID
 		req.CallerConvID = callerConvID
+		req.DryRun = dryRun
 		if _, hasDeps := args["depends_on"]; hasDeps {
 			req.ReplaceDependsOn = true
 		}
 		if _, hasGates := args["gate_dependencies"]; hasGates {
 			req.ReplaceGateDeps = true
+		}
+		if dryRun {
+			prev, err := e.Swarms.PreviewRewireTask(req)
+			if err != nil {
+				return nil, "", err
+			}
+			return prev, formatDagSurgeryPreviewText(prev), nil
 		}
 		rec, err := e.Swarms.RewireTask(req)
 		if err != nil {
@@ -2301,6 +2413,7 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		}
 		req.SwarmID = swarmID
 		req.CallerConvID = callerConvID
+		req.DryRun = dryRun
 		if _, hasOwned := args["owned_paths"]; hasOwned && req.OwnedPaths == nil {
 			req.OwnedPaths = []string{}
 		}
@@ -2309,6 +2422,13 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		}
 		if _, hasWit := args["required_witnesses"]; hasWit && req.Witnesses == nil {
 			req.Witnesses = []string{}
+		}
+		if dryRun {
+			prev, err := e.Swarms.PreviewUpdateTask(req)
+			if err != nil {
+				return nil, "", err
+			}
+			return prev, formatDagSurgeryPreviewText(prev), nil
 		}
 		rec, err := e.Swarms.UpdateTask(req)
 		if err != nil {
@@ -2320,6 +2440,13 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 
 	case "hold":
 		if boolArg(args, "swarm_wide") {
+			if dryRun {
+				prev, err := e.Swarms.PreviewSetSwarmPaused(swarmID, callerConvID, true, strArg(args, "reason"))
+				if err != nil {
+					return nil, "", err
+				}
+				return prev, formatDagSurgeryPreviewText(prev), nil
+			}
 			sum, err := e.Swarms.SetSwarmPaused(swarmID, callerConvID, true, strArg(args, "reason"))
 			if err != nil {
 				return nil, "", err
@@ -2330,12 +2457,21 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		if taskName == "" {
 			return nil, "", errors.New("task_name is required for nex_task_mutate(action=\"hold\") unless swarm_wide=true")
 		}
-		rec, err := e.Swarms.HoldTask(swarm.HoldTaskRequest{
+		holdReq := swarm.HoldTaskRequest{
 			SwarmID:      swarmID,
 			CallerConvID: callerConvID,
 			TaskName:     taskName,
 			Reason:       strArg(args, "reason"),
-		})
+			DryRun:       dryRun,
+		}
+		if dryRun {
+			prev, err := e.Swarms.PreviewHoldTask(holdReq)
+			if err != nil {
+				return nil, "", err
+			}
+			return prev, formatDagSurgeryPreviewText(prev), nil
+		}
+		rec, err := e.Swarms.HoldTask(holdReq)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2343,6 +2479,13 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 
 	case "resume":
 		if boolArg(args, "swarm_wide") {
+			if dryRun {
+				prev, err := e.Swarms.PreviewSetSwarmPaused(swarmID, callerConvID, false, strArg(args, "reason"))
+				if err != nil {
+					return nil, "", err
+				}
+				return prev, formatDagSurgeryPreviewText(prev), nil
+			}
 			sum, err := e.Swarms.SetSwarmPaused(swarmID, callerConvID, false, strArg(args, "reason"))
 			if err != nil {
 				return nil, "", err
@@ -2353,12 +2496,21 @@ func (e *Executor) dispatchTaskMutate(swarmID, callerConvID string, args map[str
 		if taskName == "" {
 			return nil, "", errors.New("task_name is required for nex_task_mutate(action=\"resume\") unless swarm_wide=true")
 		}
-		rec, err := e.Swarms.ResumeTask(swarm.HoldTaskRequest{
+		resReq := swarm.HoldTaskRequest{
 			SwarmID:      swarmID,
 			CallerConvID: callerConvID,
 			TaskName:     taskName,
 			Reason:       strArg(args, "reason"),
-		})
+			DryRun:       dryRun,
+		}
+		if dryRun {
+			prev, err := e.Swarms.PreviewResumeTask(resReq)
+			if err != nil {
+				return nil, "", err
+			}
+			return prev, formatDagSurgeryPreviewText(prev), nil
+		}
+		rec, err := e.Swarms.ResumeTask(resReq)
 		if err != nil {
 			return nil, "", err
 		}
@@ -3508,7 +3660,8 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		aliasAny(args, "infra_retry_budget", "max_infra_retries")
 		aliasAny(args, "recursion", "recursion_policy")
 		aliasAny(args, "budget", "tree_budget")
-		for _, subKey := range []string{"recursion", "budget"} {
+		aliasAny(args, "auto_pause_policy", "auto_pause")
+		for _, subKey := range []string{"recursion", "budget", "auto_pause_policy"} {
 			if sub, ok := args[subKey].(map[string]any); ok {
 				cp := make(map[string]any, len(sub))
 				for k, v := range sub {

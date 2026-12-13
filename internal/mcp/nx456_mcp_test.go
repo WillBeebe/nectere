@@ -9,15 +9,22 @@ import (
 func TestNX456_MCPToolsBudgetTransferSteerAndPrefixSteal(t *testing.T) {
 	assertToolProps(t, "nex_budget_transfer")
 	assertToolProps(t, "nex_steer")
-	assertToolProps(t, "nex_swarm_init", "allow_prefix_steal_after_sec")
+	assertToolProps(t, "nex_swarm_init", "allow_prefix_steal_after_sec", "auto_pause_policy")
+	assertToolProps(t, "nex_worker_spawn", "permissions")
 
 	h, coordConv := newMCPTestHarness(t), "conv-mcp-coord"
-	snap := h.init(t, coordConv, "MCP NX456 Swarm", "Test MCP nex_budget_transfer, nex_steer, and AllowPrefixStealAfterSec", map[string]any{
+	h.assertErr(t, coordConv, "nex_swarm_init", map[string]any{
+		"title": "Bad AutoPause", "goal_purpose": "Verify ratio bounds",
+		"auto_pause_policy": map[string]any{"max_issue_ratio": 1.5},
+	}, "max_issue_ratio")
+	snap := h.init(t, coordConv, "MCP NX456 Swarm", "Test MCP nex_budget_transfer, nex_steer, auto_pause_policy, and AllowPrefixStealAfterSec", map[string]any{
 		"allow_prefix_steal_after_sec": 45, "constitutional_l0": "Immutable L0 MCP Constitution",
-		"recursion_policy": map[string]any{"max_depth": 3, "allow_parallel_branches": true},
-		"tree_budget":      map[string]any{"max_tokens": 10000},
+		"auto_pause_policy": map[string]any{"max_failed_tasks": 3, "max_issue_ratio": 0.5, "pause_on_tampered_rationale": true},
+		"recursion_policy":  map[string]any{"max_depth": 3, "allow_parallel_branches": true},
+		"tree_budget":       map[string]any{"max_tokens": 10000},
 	})
-	if snap.AllowPrefixStealAfterSec != 45 || snap.ConstitutionalL0 != "Immutable L0 MCP Constitution" {
+	if snap.AllowPrefixStealAfterSec != 45 || snap.ConstitutionalL0 != "Immutable L0 MCP Constitution" ||
+		snap.AutoPausePolicy == nil || snap.AutoPausePolicy.MaxFailedTasks != 3 || snap.AutoPausePolicy.MaxIssueRatio != 0.5 || !snap.AutoPausePolicy.PauseOnTamperedRationale {
 		t.Fatalf("unexpected init snap: %+v", snap)
 	}
 	sid := snap.SwarmID
@@ -25,7 +32,7 @@ func TestNX456_MCPToolsBudgetTransferSteerAndPrefixSteal(t *testing.T) {
 		{"name": "w1", "role": swarm.RoleWorker, "capability_tags": []string{"go"}, "brief": "w1"},
 		{"name": "v1", "role": swarm.RoleVerifier, "brief": "v1"},
 		{"name": "broker1", "role": swarm.RoleBroker, "brief": "broker1"},
-		{"name": "op1", "role": swarm.RoleOperator, "brief": "op1"},
+		{"name": "op1", "role": swarm.RoleOperator, "permissions": []string{swarm.PermitSteer}, "brief": "op1"},
 	})
 	w1Conv, v1Conv, broker1Conv, op1Conv := convs["w1"], convs["v1"], convs["broker1"], convs["op1"]
 
@@ -60,9 +67,10 @@ func TestNX456_MCPToolsBudgetTransferSteerAndPrefixSteal(t *testing.T) {
 		t.Fatalf("unexpected budget status: %+v", bStatus)
 	}
 
-	// nex_steer L0 lock & worker guard fail closed; L1 + L3 set, compose, revoke, list.
+	// nex_steer L0 lock, worker guard, & PermitSteer L3..L5 cap fail closed; L1 + L3 set, compose, revoke, list.
 	h.assertErr(t, coordConv, "nex_steer", map[string]any{"swarm_id": sid, "action": "set", "layer": 0, "op": "replace", "content": "bypass L0"}, "constitutional")
 	h.assertErr(t, w1Conv, "nex_steer", map[string]any{"swarm_id": sid, "action": "set", "layer": 2, "content": "worker sneak"}, "")
+	h.assertErr(t, op1Conv, "nex_steer", map[string]any{"swarm_id": sid, "action": "set", "layer": 2, "content": "operator L2 disallowed"}, "layers 3..5")
 	h.runAll(t, sid,
 		stepMCP{coordConv, "nex_steer", map[string]any{"action": "set", "directive_id": "mcp-l1", "layer": 1, "op": "append", "priority": 10, "content": "Always cite file:line."}},
 		stepMCP{op1Conv, "nex_steer", map[string]any{"action": "set", "directive_id": "mcp-l3-go", "layer": 3, "op": "replace", "priority": 5, "selector": map[string]any{"roles": []string{"worker"}, "tags": []string{"go"}}, "content": "Zero new go.mod deps."}},
