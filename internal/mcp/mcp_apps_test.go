@@ -1883,9 +1883,13 @@ runPromise((async () => {
       requestDisplayMode: async (p) => { oaCalls.push({ op: "displayMode", p }); return { mode: p.mode }; },
       notifyIntrinsicHeight: (h) => { oaCalls.push({ op: "height", h }); },
     };
-  }, async ({ posted, attrs, cssProps, elMap }) => {
+  }, async ({ posted, attrs, cssProps, elMap, replyRPC }) => {
     await Promise.resolve();
-    assert(!posted.some((m) => m.method === "ui/initialize"), "window.openai mode skips ui/initialize RPC");
+    assert(posted.filter(m => m.method === "ui/initialize").length === 1, "Codex must initialize even with window.openai");
+    assert(!posted.some(m => m.method === "ui/notifications/initialized"), "must wait for host response");
+    replyRPC("ui/initialize", {hostInfo:{name:"Codex"},hostCapabilities:{openLinks:{}}});
+    await Promise.resolve();
+    assert(posted.filter(m => m.method === "ui/notifications/initialized").length === 1, "Codex sandbox waits for initialized");
     assert(attrs["data-theme"] === "dark" && cssProps["--sa-top"] === "6px", "window.openai applied theme and safeArea");
     assert(elMap.content.innerHTML.includes("OpenAI Bridge Swarm"), "window.openai hydrated toolOutput immediately");
     assert(oaCalls.some((c) => c.op === "height" && c.h === 620), "notifyIntrinsicHeight clamped to maxHeight=620");
@@ -1895,6 +1899,22 @@ runPromise((async () => {
     assert(oaCalls.some((c) => c.op === "sendFollowUp" && c.p.prompt.includes("Refreshed") && c.p.prompt.includes("swm-oa-1")), "attachContext routed to sendFollowUpMessage");
     await elMap["btn-board"].click();
     assert(oaCalls.some((c) => c.op === "displayMode" && c.p.mode === "fullscreen") && attrs["data-display-mode"] === "fullscreen", "openBoard routed to requestDisplayMode");
+  });
+
+  // A globals update after negotiation must not turn an attach into a new chat turn.
+  let followUps = 0;
+  await runHostHarness(() => {
+    globalThis.openai = { theme: "light", sendFollowUpMessage: async () => { followUps++; } };
+  }, async ({ posted, listeners, elMap, replyRPC }) => {
+    replyRPC("ui/initialize", { hostCapabilities: { updateModelContext: {} }, hostContext: { availableDisplayModes: ["inline", "pip"] } });
+    await Promise.resolve();
+    for (const fn of listeners["openai:set_globals"]) fn({});
+    const attaching = elMap["btn-attach"].click();
+    assert(posted.some(m => m.method === "ui/update-model-context"), "late globals must preserve context attachment");
+    replyRPC("ui/update-model-context", {});
+    await attaching;
+    assert(followUps === 0, "attach must not send a new message");
+    assert(elMap["btn-board"].textContent === "Expand", "late globals must preserve host display modes");
   });
 
   // 6. Claude / OpenCode pip display mode fallback (availableDisplayModes includes "pip" without "fullscreen").

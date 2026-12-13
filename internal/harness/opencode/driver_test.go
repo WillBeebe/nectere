@@ -1354,8 +1354,11 @@ func runHelperOpenCode() {
 		os.Exit(4)
 	}
 	if wantWD := os.Getenv("OPENCODE_TEST_EXPECT_WORKDIR"); wantWD != "" {
-		wd, _ := os.Getwd()
-		if wd != wantWD {
+		wd, wdErr := os.Getwd()
+		// macOS can report /private/var for a workspace opened through /var.
+		actual, statErr := os.Stat(wd)
+		expected, wantErr := os.Stat(wantWD)
+		if wdErr != nil || statErr != nil || wantErr != nil || !os.SameFile(actual, expected) {
 			fmt.Fprintf(os.Stderr, "cmd.Dir = %q, want %q\n", wd, wantWD)
 			os.Exit(5)
 		}

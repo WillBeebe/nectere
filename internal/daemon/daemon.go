@@ -807,9 +807,13 @@ func probeHealth(ctx context.Context, rt *activeconv.RuntimeInfo, timeout time.D
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("health HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if readErr != nil {
+		// An empty body is treated as healthy below, so a reset mid-body must not be.
+		return nil, fmt.Errorf("read /api/health: %w", readErr)
 	}
 	var health map[string]any
 	if len(bytes.TrimSpace(body)) > 0 {

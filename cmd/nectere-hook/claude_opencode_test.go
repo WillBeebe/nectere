@@ -172,6 +172,9 @@ func TestClaudeOpenCode_WorkerBearerBypass(t *testing.T) {
 
 func TestClaudeHook_PreToolUseAndLifecycle(t *testing.T) {
 	baseDir, rtPath := setupClaudeOpenCodeHookEnv(t)
+	// Claude hooks discover only the Claude daemon runtime (never the
+	// Antigravity one under ~/.gemini), so publish it in CLAUDE_PLUGIN_DATA.
+	t.Setenv("CLAUDE_PLUGIN_DATA", baseDir)
 	wsDir := t.TempDir()
 	convID := "claude-conv-1"
 	rootConvID := "claude-root-1"

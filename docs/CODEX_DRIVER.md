@@ -1,6 +1,30 @@
 # Nectere Multi-Host Driver Architecture & OpenAI Codex Plugin Guide
 
-Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across both **Antigravity** (`HostAntigravity`) and **OpenAI Codex CLI / Desktop** (`HostCodex`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, a standalone browser dashboard and transcript viewer, dual-format lifecycle hooks (`cmd/nectere-hook`), host-aware model/tier routing, cross-family / Comlink federation interop, and an **Agent Plugins 1.0.0** bundle under `codex/`.
+Nectere supports running interactive **Nexum v3.3.0** multi-agent swarms across both **Antigravity** (`HostAntigravity`) and **OpenAI Codex CLI / Desktop** (`HostCodex`) using a unified Go driver abstraction (`internal/harness`), a self-managed local daemon (`internal/daemon` + `dag-ctl daemon`), **Streamable HTTP MCP** (`/mcp`) with member-scoped `execauth` bearer identity, a standalone browser dashboard and transcript viewer, dual-format lifecycle hooks (`cmd/nectere-hook`), host-aware model/tier routing, cross-family / Comlink federation interop, and an **Agent Plugins 1.0.0** bundle under `codex/`.
+
+---
+
+## Driving Antigravity from Codex
+
+The key to driving Antigravity from Codex is `nex_swarm_init(host_peer=...)`, followed by worker calls targeting the returned remote swarm ID.
+
+Keep the local coordination swarm and the attached Antigravity swarm separate. Use an approved full Comlink number for the peer. Configure Codex's worker allowlist and Antigravity's parent and operator allowlists before attaching.
+
+1. From Codex, check `nex_swarm_join(action="list", peer=peer_number)`. An empty list is a successful reply.
+2. Call `nex_swarm_init(host_peer=peer_number, placement_policy="local_only", ...)`. Confirm the attachment and save the returned `swarm_id` as `remote_id`.
+3. Read `nex_worker_manage(action="models", swarm_id=remote_id)`. Use the current model identifier from Antigravity. These identifiers can change between host versions.
+4. Create the task with `nex_task_create(swarm_id=remote_id, ...)`. Spawn with `nex_worker_spawn(swarm_id=remote_id, transport="local", model=chosen_id, allow_spillover=false, ...)`. The worker runs locally **on Antigravity**. Codex remains the coordinator.
+5. Use `remote_id` to check progress, read the results and resolve the task. Verify the work before finishing the remote swarm. Detach with `nex_swarm_join(action="leave", swarm_id=remote_id)` and finish any local swarm separately.
+
+### Choosing a route
+
+Leave `NECTERE_COMLINK_LOCAL_CONFIG` unset for the public exchange at `https://api.comlink.fyi/mcp`. For a same-machine pair, set it in each host's `nectere.env` to the absolute path of that handset's private JSON file. Use a handset supporting `mcp --local-config`. Create a short, shared directory owned by the same OS user with mode 0700. Keep each file at mode 0600.
+
+```json
+{"dir":"/absolute/private/ipc","peers":["FULL_NUMBER_OF_OTHER_HOST"],"only":false}
+```
+
+With `only=false`, listed numbers use Unix sockets for outgoing calls and discovery. Other numbers use the exchange. A listed peer that is unavailable stays unavailable. With `only=true`, both handsets can work offline after enrollment. This requires explicit pairing on both sides. Local calls check the pinned issuer and the peer's identity locally and cannot observe public revocations while offline. Remove a local pairing on both sides and restart the handsets to revoke local access. Public inbound policy and Nectere permissions remain separate.
 
 ---
 

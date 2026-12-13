@@ -666,6 +666,150 @@ func DiscoverCodexRuntime() (*RuntimeInfo, string, error) {
 	return &rt, path, nil
 }
 
+// ClaudeDataDir resolves the default daemon directory for the Claude plugin,
+// matching daemon.defaultHostDataDir(HostClaude): CLAUDE_PLUGIN_DATA, then
+// $CLAUDE_CONFIG_DIR/plugin_data/claude-nectere, then
+// ~/.claude/plugin_data/claude-nectere.
+func ClaudeDataDir() string {
+	if d := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA")); d != "" {
+		return filepath.Clean(d)
+	}
+	if cfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfg != "" {
+		return filepath.Join(filepath.Clean(cfg), "plugin_data", "claude-nectere")
+	}
+	home, _ := os.UserHomeDir()
+	if dir := DefaultClaudeDataDir(home); dir != "" {
+		return dir
+	}
+	return filepath.Join(os.TempDir(), "claude-nectere")
+}
+
+// DiscoverClaudeRuntime keeps the Claude plugin on its own daemon. Without it,
+// the generic DiscoverRuntime fallback scan visits ~/.gemini/* before
+// ~/.claude/plugin_data and returns the first live runtime, so a concurrently
+// running Antigravity daemon would hijack every Claude nex_* call (Gemini model
+// catalog, wrong host profile, wrong signing token). Cross-host attachment
+// still requires NECTERE_ALLOW_CROSS_HOST_RUNTIME=1.
+func DiscoverClaudeRuntime() (*RuntimeInfo, string, error) {
+	crossHost := AllowCrossHostRuntime()
+	path := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
+	if path == "" {
+		dir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+		if dir == "" {
+			dir = ClaudeDataDir()
+		}
+		path = filepath.Join(dir, "runtime.json")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if crossHost && errors.Is(err, os.ErrNotExist) {
+			if rt, fbPath, fbErr := DiscoverRuntime(); fbErr == nil {
+				return rt, fbPath, nil
+			}
+		}
+		return nil, path, err
+	}
+	var rt RuntimeInfo
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return nil, path, err
+	}
+	if rt.Port <= 0 || (!crossHost && rt.Host != "" && rt.Host != "claude") {
+		return nil, path, errors.New("invalid Claude daemon runtime")
+	}
+	return &rt, path, nil
+}
+
+func isAntigravityRuntimeHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "", "antigravity", "agy", AntigravityHostID:
+		return true
+	default:
+		return false
+	}
+}
+
+// DiscoverAntigravityRuntime keeps Antigravity's nectere-mcp on its own daemon
+// even when Codex, Claude, Cursor, or OpenCode daemons are concurrently live on
+// the same laptop (unless NECTERE_ALLOW_CROSS_HOST_RUNTIME=1 is explicitly set).
+func DiscoverAntigravityRuntime() (*RuntimeInfo, string, error) {
+	crossHost := AllowCrossHostRuntime()
+	for _, envKey := range []string{"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE"} {
+		if p := strings.TrimSpace(os.Getenv(envKey)); p != "" {
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			var rt RuntimeInfo
+			if err := json.Unmarshal(raw, &rt); err != nil || rt.Port <= 0 {
+				continue
+			}
+			if !crossHost && !isAntigravityRuntimeHost(rt.Host) {
+				return nil, p, errors.New("invalid Antigravity daemon runtime")
+			}
+			return &rt, p, nil
+		}
+	}
+
+	var paths []string
+	for _, key := range []string{"NECTERE_DATA_DIR", "PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
+		if d := strings.TrimSpace(os.Getenv(key)); d != "" {
+			paths = addCleanUniquePath(paths, filepath.Join(d, "runtime.json"))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, appDir := range knownAppDataDirs {
+			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "plugin_data", "nectere", "runtime.json"))
+			paths = addCleanUniquePath(paths, filepath.Join(home, ".gemini", appDir, "sidecar_data", "nectere", "dag_runner", "data", "runtime.json"))
+		}
+	}
+
+	var bestLive, bestAny *RuntimeInfo
+	var bestLivePath, bestAnyPath string
+	var lastErr error
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var rt RuntimeInfo
+		if err := json.Unmarshal(raw, &rt); err != nil || rt.Port <= 0 {
+			lastErr = fmt.Errorf("invalid runtime.json at %q", p)
+			continue
+		}
+		if !crossHost && !isAntigravityRuntimeHost(rt.Host) {
+			lastErr = errors.New("invalid Antigravity daemon runtime")
+			continue
+		}
+		if (rt.PID > 0 && syscall.Kill(rt.PID, 0) == nil) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
+			if bestLive == nil || rt.StartedAt.After(bestLive.StartedAt) {
+				cp := rt
+				bestLive, bestLivePath = &cp, p
+			}
+			continue
+		}
+		if bestAny == nil || rt.StartedAt.After(bestAny.StartedAt) {
+			cp := rt
+			bestAny, bestAnyPath = &cp, p
+		}
+	}
+	if bestLive != nil {
+		return bestLive, bestLivePath, nil
+	}
+	if crossHost {
+		if rt, fbPath, fbErr := DiscoverRuntime(); fbErr == nil {
+			return rt, fbPath, nil
+		}
+	}
+	if bestAny != nil {
+		return bestAny, bestAnyPath, nil
+	}
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return nil, "", fmt.Errorf("discover Antigravity dag-runner runtime: %w", lastErr)
+}
+
 // ResolveBrainDir resolves <appDataDir>/brain from plugin/data dirs or ~/.gemini/* fallback.
 func ResolveBrainDir(pluginDataDir, dataDir, home string) string {
 	for _, cand := range []string{pluginDataDir, dataDir} {
