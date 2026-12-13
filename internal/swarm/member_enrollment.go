@@ -81,11 +81,22 @@ func (m *Manager) SpawnMember(ctx context.Context, req SpawnMemberRequest) (*Mem
 	return m.spawnMemberInternalWithGate(ctx, req, false, nil, false, nil)
 }
 
+type spawnModelHints struct {
+	workerWidth      int
+	hasWorkerWidth   bool
+	multiFileConc    bool
+	hasMultiFileConc bool
+}
+
 func (m *Manager) spawnMemberInternal(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool) (*MemberRecord, error) {
-	return m.spawnMemberInternalWithGate(ctx, req, deferPersist, hoistedFork, fromAuto, nil)
+	return m.spawnMemberInternalWithHints(ctx, req, deferPersist, hoistedFork, fromAuto, nil, spawnModelHints{})
 }
 
 func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool, preCommitGate <-chan struct{}) (*MemberRecord, error) {
+	return m.spawnMemberInternalWithHints(ctx, req, deferPersist, hoistedFork, fromAuto, preCommitGate, spawnModelHints{})
+}
+
+func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMemberRequest, deferPersist bool, hoistedFork *hoistedForkTarget, fromAuto bool, preCommitGate <-chan struct{}, hints spawnModelHints) (*MemberRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
 		return nil, err
@@ -204,7 +215,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	swarmAnnealMode := ls.aggregate.AnnealingMode()
 	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
 	maxRankCapPre := ls.maxCostTierRankLocked()
-	inferredTierPre, inferredReadOnlyPre := ls.inferSpawnTaskContextLocked(req.TaskName, req.TaskPrefix)
+	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
 	liveWorkersPre := 0
 	liveVerifiersPre := 0
@@ -282,9 +293,16 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 	explicitPin := req.ExplicitModelPin || (rawReqModel != "" && !isAutoReq && !fromAuto)
 	requestedModel := rawReqModel
 	isAuto := fromAuto
-	inferredTier := ""
-	inferredReadOnly := false
-	effectiveWorkerWidth := 1
+	inferredTier := inferredTierPre
+	inferredReadOnly := inferredReadOnlyPre
+	multiFileConc := inferredMultiFileConcPre || (hints.hasMultiFileConc && hints.multiFileConc)
+	if multiFileConc && inferredTier == "" && !inferredReadOnly {
+		inferredTier = CostTierComplex
+	}
+	effectiveWorkerWidth := liveWorkersPre + 1
+	if hints.hasWorkerWidth && hints.workerWidth > 0 {
+		effectiveWorkerWidth = hints.workerWidth
+	}
 	if transportMode == TransportExec {
 		// Style #3 executable agents consume 0 LLM tokens and bypass LS model resolution.
 		requestedModel = ""
@@ -300,7 +318,6 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				(effectiveQC == QuotaClassWorker && InferModelCostRank("", "", descModel) <= 2))
 			if isNonCriticalSpecialist {
 				requestedModel = descModel
-				inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
 				if maxRankCapPre > 0 && !req.ExplicitModelPin {
 					requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
 				}
@@ -319,9 +336,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 		}
 		if strings.EqualFold(requestedModel, "auto") {
 			isAuto = true
-			inferredTier, inferredReadOnly = inferredTierPre, inferredReadOnlyPre
-			effectiveWorkerWidth = liveWorkersPre + 1
-			requestedModel = resolveAutoModelWithReadOnly(role, effectiveQC, effectiveWorkerWidth, liveVerifiersPre, liveVerifiersPre+1, inferredTier, inferredReadOnly, m.latencyTracker)
+			requestedModel = resolveAutoModelForTask(role, effectiveQC, effectiveWorkerWidth, liveVerifiersPre, liveVerifiersPre+1, inferredTier, inferredReadOnly, multiFileConc, m.latencyTracker)
 		}
 		if (isAuto || fromAuto) && maxRankCapPre > 0 && requestedModel != "" {
 			requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
@@ -349,6 +364,7 @@ func (m *Manager) spawnMemberInternalWithGate(ctx context.Context, req SpawnMemb
 				QuotaClass:               effectiveQC,
 				CostTier:                 inferredTier,
 				WorkerWidth:              effectiveWorkerWidth,
+				NoWidthDowngrade:         multiFileConc,
 				AllowSpillover:           allowSpill,
 				RequireStrictCrossFamily: requireStrictCrossFamily,
 				IsAuto:                   false,

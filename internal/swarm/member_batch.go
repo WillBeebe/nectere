@@ -127,12 +127,13 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 	}
 	slotTiers := make([]string, count)
 	slotReadOnly := make([]bool, count)
+	slotMultiFileConc := make([]bool, count)
 	for i := 0; i < count; i++ {
 		tn := ""
 		if i < len(req.Tasks) {
 			tn = strings.TrimSpace(req.Tasks[i])
 		}
-		slotTiers[i], slotReadOnly[i] = ls.inferSpawnTaskContextLocked(tn, req.TaskPrefix)
+		slotTiers[i], slotReadOnly[i], slotMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(tn, req.TaskPrefix, fmt.Sprintf("%s-%d", base, i+1), req.Brief, req.CapabilityTags, nil)
 	}
 	ls.mu.Unlock()
 	// Pre-resolve width-aware auto model tiering across the whole batch before goroutines launch.
@@ -210,6 +211,10 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			slotModel := req.Model
 			slotAllowSpill := req.AllowSpillover
 			slotFromAuto := false
+			batchWidth := existingWorkers + count
+			if batchRole == RoleVerifier {
+				batchWidth = existingWorkers
+			}
 			if strings.EqualFold(strings.TrimSpace(slotModel), "auto") {
 				slotAllowSpill = true
 				slotFromAuto = true
@@ -217,12 +222,12 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				if batchRole == RoleVerifier {
 					totalVer += count
 				}
-				slotModel = resolveAutoModelWithReadOnly(batchRole, batchQC, existingWorkers+count, existingVerifiers+idx, totalVer, slotTiers[idx], slotReadOnly[idx], m.latencyTracker)
+				slotModel = resolveAutoModelForTask(batchRole, batchQC, batchWidth, existingVerifiers+idx, totalVer, slotTiers[idx], slotReadOnly[idx], slotMultiFileConc[idx], m.latencyTracker)
 			} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(slotModel)), "auto:") {
 				slotAllowSpill = true
 				slotFromAuto = true
 			}
-			mem, err := m.spawnMemberInternal(ctx, SpawnMemberRequest{
+			mem, err := m.spawnMemberInternalWithHints(ctx, SpawnMemberRequest{
 				SwarmID:          req.SwarmID,
 				CallerConvID:     req.CallerConvID,
 				Name:             memberName,
@@ -250,7 +255,12 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 				AnnealingMode:    req.AnnealingMode,
 				ExplicitModelPin: req.ExplicitModelPin,
 				Subscriptions:    req.Subscriptions,
-			}, true, hoistedFork, slotFromAuto)
+			}, true, hoistedFork, slotFromAuto, nil, spawnModelHints{
+				workerWidth:      batchWidth,
+				hasWorkerWidth:   true,
+				multiFileConc:    slotMultiFileConc[idx],
+				hasMultiFileConc: true,
+			})
 			out[idx] = mem
 			errs[idx] = err
 		}(i)
@@ -388,8 +398,9 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	}
 	memberTiers := make([]string, len(req.Members))
 	memberReadOnly := make([]bool, len(req.Members))
+	memberMultiFileConc := make([]bool, len(req.Members))
 	for i, mr := range req.Members {
-		memberTiers[i], memberReadOnly[i] = ls.inferSpawnTaskContextLocked(mr.TaskName, mr.TaskPrefix)
+		memberTiers[i], memberReadOnly[i], memberMultiFileConc[i] = ls.inferSpawnTaskRoutingLocked(mr.TaskName, mr.TaskPrefix, mr.Name, mr.Brief, mr.CapabilityTags, mr.ScopedPaths)
 	}
 	ls.mu.Unlock()
 	totalWorkerWidth := existingWorkers + len(explicitWorkerIdxs) + len(poolWorkerIdxs)
@@ -430,7 +441,7 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		if strings.EqualFold(strings.TrimSpace(sub.Model), "auto") {
 			sub.AllowSpillover = true
 			subFromAuto = true
-			sub.Model = resolveAutoModelWithReadOnly(subRole, subQC, totalWorkerWidth, existingVerifiers+p, existingVerifiers+len(verifierIdxs), memberTiers[idx], memberReadOnly[idx], m.latencyTracker)
+			sub.Model = resolveAutoModelForTask(subRole, subQC, totalWorkerWidth, existingVerifiers+p, existingVerifiers+len(verifierIdxs), memberTiers[idx], memberReadOnly[idx], memberMultiFileConc[idx], m.latencyTracker)
 		} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sub.Model)), "auto:") {
 			sub.AllowSpillover = true
 			subFromAuto = true
@@ -442,7 +453,12 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		if strings.TrimSpace(sub.ForkFrom) != "" {
 			ft = hoistedForks[normalizeMemberName(sub.ForkFrom)]
 		}
-		mem, sErr := m.spawnMemberInternalWithGate(ctx, sub, true, ft, subFromAuto, gate)
+		mem, sErr := m.spawnMemberInternalWithHints(ctx, sub, true, ft, subFromAuto, gate, spawnModelHints{
+			workerWidth:      totalWorkerWidth,
+			hasWorkerWidth:   true,
+			multiFileConc:    memberMultiFileConc[idx],
+			hasMultiFileConc: true,
+		})
 		out[idx] = mem
 		errs[idx] = sErr
 	}
