@@ -528,8 +528,12 @@ func TestRemoteCancelModeA_WatchdogExpiredChildSwarmAndHasActiveChildGuard(t *te
 	fed.mu.Lock()
 	gotCancels := slices.Clone(fed.cancels)
 	fed.mu.Unlock()
-	wantEq(t, len(gotCancels), 1, "expected 1 CancelRemoteTask for expired child swarm remote task")
-	rc := gotCancels[0]
+	wantEq(t, len(gotCancels), 2, "expected member-wide teardown cancel and task-scoped expired child cancel")
+	teardown := gotCancels[0]
+	wantTrue(t, teardown.SwarmID == child.id && teardown.Peer == "peer-child-1" && teardown.MemberName == cWorker.Name &&
+		teardown.TaskName == "" && teardown.Generation == 0 && teardown.Reason == "swarm_teardown",
+		"unexpected teardown CancelRemoteTask: %+v", teardown)
+	rc := gotCancels[1]
 	wantTrue(t, rc.SwarmID == child.id && rc.Peer == "peer-child-1" && rc.MemberName == cWorker.Name &&
 		rc.TaskName == "t_child_work" && rc.Generation == 1 && rc.ConvID == cWorker.ConversationID &&
 		rc.Reason == "child_swarm_ttl_expired",
