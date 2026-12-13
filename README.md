@@ -1,6 +1,8 @@
 # Nectere
 
-Nectere is an Antigravity plugin for running multi-agent swarms and declarative DAGs. A coordinator assigns work, a worker reports an artifact, and an independent witness signs a review. The sidecar embeds Nexum v3.1.0 to verify the resulting handoff.
+Nectere is an Antigravity plugin for running multi-agent swarms and declarative DAGs. A coordinator assigns work, a worker reports an artifact, and an independent witness signs a review. The sidecar embeds [Nexum](https://github.com/WillBeebe/nexum) to verify the resulting handoff.
+
+For collaboration across hosts, [Comlink](https://github.com/WillBeebe/comlink-client) connects approved peers over encrypted calls. The [ecosystem roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md) describes the shared plan and runnable examples.
 
 ## Your first swarm
 
