@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -124,26 +125,14 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	var process *SubprocessConfig
 	if tr == nil {
-		bin := firstNonEmpty(cfg.CodexBin, envVal(cfg, "NECTERE_CODEX_BIN"), "codex")
-		extraEnv := cfg.CloneEnvMap()
-		if extraEnv == nil {
-			extraEnv = make(map[string]string)
-		}
-		if cfg.MCPURL != "" && extraEnv["NECTERE_MCP_URL"] == "" {
-			extraEnv["NECTERE_MCP_URL"] = cfg.MCPURL
-		}
+		subCfg := buildSubprocessConfig(cfg)
+		process = &subCfg
 		var err error
-		process = &SubprocessConfig{
-			Binary:   bin,
-			Args:     slices.Clone(cfg.CodexArgs),
-			WorkDir:  cfg.WorkspaceDir,
-			ExtraEnv: extraEnv,
-		}
 		tr, err = StartSubprocessTransport(ctx, *process)
 		if err != nil {
 			return nil, err
 		}
-		endpoint = firstNonEmpty(endpoint, "stdio://"+filepath.Base(bin))
+		endpoint = firstNonEmpty(endpoint, "stdio://"+filepath.Base(process.Binary))
 	}
 
 	drv := New(tr, WithConfig(cfg), WithEndpoint(endpoint))
@@ -376,6 +365,109 @@ func readYAMLSystemPrompt(path string) string {
 			out = append(out, l[indent:])
 		}
 		return strings.TrimSpace(strings.Join(out, "\n"))
+	}
+	return ""
+}
+
+type codexAPIModeEnvSpec struct {
+	envKey     string
+	optionKeys []string
+	allowBool  bool
+}
+
+var codexAPIModeEnvSpecs = []codexAPIModeEnvSpec{
+	{envKey: "OPENAI_BASE_URL", optionKeys: []string{"OPENAI_BASE_URL", "openai_base_url"}},
+	{envKey: "OPENAI_API_KEY", optionKeys: []string{"OPENAI_API_KEY", "openai_api_key"}},
+	{
+		envKey:     "NECTERE_OPENAI_ZDR_ATTESTED",
+		optionKeys: []string{"NECTERE_OPENAI_ZDR_ATTESTED", "nectere_openai_zdr_attested", "openai_zdr_attested"},
+		allowBool:  true,
+	},
+}
+
+// buildSubprocessConfig builds the SubprocessConfig for spawning `codex app-server`,
+// forwarding Codex API-mode env vars while stripping host/sidecar secrets.
+func buildSubprocessConfig(cfg harness.Config) SubprocessConfig {
+	bin := firstNonEmpty(cfg.CodexBin, envVal(cfg, "NECTERE_CODEX_BIN"), "codex")
+	extraEnv := make(map[string]string, len(cfg.ExtraEnv)+len(codexAPIModeEnvSpecs)+1)
+	for k, v := range cfg.ExtraEnv {
+		if isBlockedSubprocessEnvKey(k) {
+			continue
+		}
+		extraEnv[k] = v
+	}
+	if cfg.MCPURL != "" && extraEnv["NECTERE_MCP_URL"] == "" {
+		extraEnv["NECTERE_MCP_URL"] = cfg.MCPURL
+	}
+	for _, spec := range codexAPIModeEnvSpecs {
+		if val, found := takeEnvKeyFold(extraEnv, spec.envKey); found {
+			extraEnv[spec.envKey] = val
+			continue
+		}
+		if val := resolveOptionEnvVal(cfg.Options, spec.optionKeys, spec.allowBool); val != "" {
+			extraEnv[spec.envKey] = val
+			continue
+		}
+		if val := envVal(cfg, spec.envKey); val != "" {
+			extraEnv[spec.envKey] = val
+		}
+	}
+	return SubprocessConfig{
+		Binary:   bin,
+		Args:     slices.Clone(cfg.CodexArgs),
+		WorkDir:  cfg.WorkspaceDir,
+		ExtraEnv: extraEnv,
+	}
+}
+
+func isBlockedSubprocessEnvKey(key string) bool {
+	k := strings.TrimSpace(key)
+	if k == "" || strings.ContainsAny(k, "=\x00") {
+		return true
+	}
+	return len(activeconv.SanitizedSubprocessEnv([]string{k + "=1"}, nil)) == 0
+}
+
+func takeEnvKeyFold(env map[string]string, canonical string) (string, bool) {
+	if v, ok := env[canonical]; ok {
+		return v, true
+	}
+	var found bool
+	var val string
+	for k, v := range env {
+		if strings.EqualFold(strings.TrimSpace(k), canonical) {
+			delete(env, k)
+			if !found || strings.TrimSpace(v) != "" {
+				val = v
+				found = true
+			}
+		}
+	}
+	return val, found
+}
+
+func resolveOptionEnvVal(opts map[string]any, keys []string, allowBool bool) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	for _, k := range keys {
+		raw, ok := opts[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case string:
+			if t := strings.TrimSpace(v); t != "" {
+				return t
+			}
+		case bool:
+			if allowBool {
+				if v {
+					return "1"
+				}
+				return "0"
+			}
+		}
 	}
 	return ""
 }
