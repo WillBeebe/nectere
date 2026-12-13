@@ -325,12 +325,22 @@ func CloneTreeBudget(b *TreeBudget) *TreeBudget {
 	return &cp
 }
 
+// CloneAutoPausePolicy preserves the detached-copy behavior of the public swarm view.
+func CloneAutoPausePolicy(p *AutoPausePolicy) *AutoPausePolicy {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 type clonedSnapBox struct {
-	snap SwarmSnapshot
-	rm   SwarmRuntimeMetrics
-	lin  SwarmLineage
-	rec  RecursionPolicy
-	bud  TreeBudget
+	snap  SwarmSnapshot
+	rm    SwarmRuntimeMetrics
+	lin   SwarmLineage
+	rec   RecursionPolicy
+	bud   TreeBudget
+	pause AutoPausePolicy
 }
 
 func cloneStringsInto(slab []string, pos *int, src []string) []string {
@@ -457,6 +467,10 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 	if st.Budget != nil {
 		box.bud = *st.Budget
 		cp.Budget = &box.bud
+	}
+	if st.AutoPausePolicy != nil {
+		box.pause = *st.AutoPausePolicy
+		cp.AutoPausePolicy = &box.pause
 	}
 	cp.EscalationLadder = cloneStringsInto(strSlab, &strPos, st.EscalationLadder)
 	cp.SteeringDirectives = ClonePersistedSteerDirectives(st.SteeringDirectives)

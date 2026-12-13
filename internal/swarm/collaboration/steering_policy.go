@@ -22,9 +22,15 @@ func BuildConstitutionalL0(swarmID, goalPurpose, constraints, explicitL0 string)
 	return text, hex.EncodeToString(sum[:])
 }
 
-func CanIssueSteerDirective(role string) bool {
-	r := strings.ToLower(strings.TrimSpace(role))
-	return r == model.RoleCoordinator || r == model.RoleOperator
+func CanIssueSteerDirective(mem *model.MemberRecord) bool {
+	if mem == nil || mem.State == model.MemberStateKilled {
+		return false
+	}
+	r := strings.ToLower(strings.TrimSpace(mem.Role))
+	if r == model.RoleCoordinator {
+		return true
+	}
+	return r == model.RoleOperator && slices.Contains(mem.Permissions, model.PermitSteer)
 }
 
 func BuildMemberAgentProfile(mem *model.MemberRecord, override *AgentProfileInput) nex.AgentProfile {
@@ -45,11 +51,22 @@ func BuildMemberAgentProfile(mem *model.MemberRecord, override *AgentProfileInpu
 }
 
 func VerifySteerDirectives(dirs []PersistedSteerDirective, authorities []nex.SteerAuthority, height uint64, each func(PersistedSteerDirective, error)) {
+	VerifySteerDirectivesWithCoordinator(dirs, authorities, "", height, each)
+}
+
+func VerifySteerDirectivesWithCoordinator(dirs []PersistedSteerDirective, authorities []nex.SteerAuthority, coordIssuerID string, height uint64, each func(PersistedSteerDirective, error)) {
 	for _, entry := range dirs {
 		var payload []byte
 		if entry.Signed.Directive.Op != nex.SteerRevoke {
 			payload = []byte(entry.Content)
 		}
-		each(entry, nex.VerifySteerDirective(entry.Signed, authorities, height, payload))
+		vErr := nex.VerifySteerDirective(entry.Signed, authorities, height, payload)
+		if vErr == nil {
+			d := entry.Signed.Directive
+			if coordIssuerID != "" && d.Issuer != coordIssuerID && (d.Layer < 3 || d.Layer > 5) {
+				vErr = fmt.Errorf("%w: non-coordinator operator steering is capped to layers 3..5 (got layer=%d)", nex.ErrSteerUnauthorized, d.Layer)
+			}
+		}
+		each(entry, vErr)
 	}
 }
