@@ -28,7 +28,7 @@ func (s *profileHostKindStub) SelectHostForProfile(req swarm.RemoteHostProfileRe
 
 	var matching []swarm.FederationPeerInfo
 	for _, p := range s.peers {
-		if !p.Online || !p.Eligible {
+		if !p.Online || (!p.Eligible && !(req.SpreadBatch && p.IneligibleReason == "insufficient_free_slots")) {
 			continue
 		}
 		if req.RequiredHostKind != "" && !slices.ContainsFunc(p.HostKinds, func(hk string) bool { return strings.EqualFold(hk, req.RequiredHostKind) }) {
@@ -181,5 +181,34 @@ func TestExecutor_HostKindPoolAndBatchDeferAutoToProfileSelector(t *testing.T) {
 	}
 	if len(bCounts) < 2 {
 		t.Fatalf("batch spawn with preferred_host_kind pinned to one peer: %v", bCounts)
+	}
+
+	// SAT5: saturated peers (FreeSlots=0, IneligibleReason=insufficient_free_slots) still
+	// defer auto to the profile selector so oversubscribed pools can queue instead of failing early.
+	for i := range stub.peers {
+		if slices.Contains(stub.peers[i].HostKinds, "jetski") {
+			stub.peers[i].FreeSlots = 0
+			stub.peers[i].Eligible = false
+			stub.peers[i].IneligibleReason = "insufficient_free_slots"
+		}
+	}
+	satRes := h.Exec.Execute(context.Background(), "nex_worker_spawn", map[string]any{
+		"caller_conv_id": coordConv,
+		"swarm_id":       sid,
+		"pools": []map[string]any{
+			{
+				"name":               "sat",
+				"n":                  4,
+				"brief":              "queue on full peers",
+				"transport":          "comlink",
+				"comlink_peer":       "auto",
+				"required_host_kind": "jetski",
+				"placement_policy":   "mesh_only",
+				"start_parked":       true,
+			},
+		},
+	})
+	if satRes.IsError {
+		t.Fatalf("saturated pools[] spawn with required_host_kind failed early: %s", firstText(satRes))
 	}
 }

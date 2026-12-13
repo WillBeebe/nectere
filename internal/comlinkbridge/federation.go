@@ -2404,15 +2404,9 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 			usedSlots = capInfo.MaxLocalWorkers - capInfo.FreeSlots
 		}
 		if usedSlots > 0 {
-			usedPen := int64(usedSlots) * 18
-			maxPen := int64(600)
-			if scaled := int64(capInfo.MaxLocalWorkers) * 18; scaled > maxPen {
-				maxPen = scaled
-			}
-			if usedPen > maxPen {
-				usedPen = maxPen
-			}
-			score -= usedPen
+			// Keep the per-slot penalty uncapped for SpreadBatch so oversubscribed
+			// waves (usedSlots > MaxLocalWorkers) keep spreading evenly across hosts.
+			score -= int64(usedSlots) * 18
 		}
 	}
 	return score, degraded, ""
@@ -2455,6 +2449,37 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 	}
 	for i := range peers {
 		evalOne(&peers[i])
+	}
+
+	if len(ranked) == 0 && profile.SpreadBatch && profile.MinFreeSlots <= 1 && !cfg.isZeroTokenModeB {
+		hasFullRemote := false
+		for _, r := range rejected {
+			if !r.IsLocal && r.Reason == "insufficient_free_slots" {
+				hasFullRemote = true
+				break
+			}
+		}
+		if hasFullRemote {
+			// Remote InboundDaemonHandler bounds live execution via execSem and starts
+			// taskTimeout only after acquisition, so oversubscribed batch spawns can queue
+			// across otherwise-healthy full peers without relaxing any other safety gate.
+			queueCfg := cfg
+			queueCfg.minFree = 0
+			for i := range peers {
+				h := &peers[i]
+				sc, deg, rej := scoreSingleCandidate(h, &queueCfg, &profile)
+				if rej != "" {
+					continue
+				}
+				ranked = append(ranked, ScoredHostCandidate{
+					PeerID:   strings.TrimSpace(h.PeerID),
+					IsLocal:  false,
+					Score:    sc,
+					Degraded: deg,
+					Capacity: h.Capacity,
+				})
+			}
+		}
 	}
 
 	slices.SortFunc(ranked, func(a, b ScoredHostCandidate) int {

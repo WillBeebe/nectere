@@ -252,11 +252,11 @@ func (m *Manager) isLocalUnderPressure(modelFamily, bucketID, role string, track
 // (swarm, member) so a retried spawn replaces its own reservation instead of adding one.
 func spawnSlotReservationKey(swarmID, memberName string) string {
 	swarmID = strings.TrimSpace(swarmID)
-	memberName = strings.TrimSpace(memberName)
+	memberName = strings.ToLower(strings.TrimSpace(memberName))
 	if swarmID == "" || memberName == "" {
 		return ""
 	}
-	return "spawn:" + swarmID + "/" + memberName
+	return swarmID + ":" + memberName
 }
 
 // selectSpawnHostForProfile delegates spawn placement to m.selectHostForTaskProfile,

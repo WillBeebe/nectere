@@ -192,3 +192,76 @@ func TestSelectHostForProfile_SpreadBatchSurvivesMidBurstHeartbeat(t *testing.T)
 		t.Fatalf("expected peer[0] %.16s after min-hold heartbeat retirement, got %.16s", peers[0], got)
 	}
 }
+
+// TestSelectHostForProfile_SpreadBatchOversubscribesEvenly guards SAT1/SAT2: once a
+// batch/pool spawn fills all FreeSlots across eligible remote peers (e.g. 420 members on
+// 4x64=256 slots), remaining spawns queue evenly across otherwise-healthy full peers
+// instead of failing closed or piling onto one peer, while solo and Mode B spawns still
+// respect FreeSlots >= 1 and host-kind/safety filters remain fail-closed.
+func TestSelectHostForProfile_SpreadBatchOversubscribesEvenly(t *testing.T) {
+	fed, peers, now := seedUniformSpreadBridge(t, 250, 4, 64)
+	// Add a 5th idle peer advertising a different host kind; it must never be picked.
+	wrongPeer := syntheticPeerNumber(255)
+	seedAutoRoutingCircuit(fed, wrongPeer, "call-cspread-wrong", HostCapacity{
+		HostLabel: "wrong-kind", MaxLocalWorkers: 64, FreeSlots: 64, CPUCores: 64, CPUIdlePct: 99,
+		MemTotalBytes: 118 << 30, MemAvailBytes: 107 << 30, DiskFreeBytes: 300 << 30,
+		RoleHint: "worker", HostKinds: []string{"cursor"}, SupportsGitRefRemote: true,
+		FamilyQuotaPct: map[string]int{"google": 95}, BucketQuotaPct: map[string]int{"gemini-flash-next": 95},
+		AcceptsSelf: true, UpdatedAt: now,
+	})
+
+	const total = 420
+	picked := make(map[string]int, len(peers))
+	for i := 0; i < total; i++ {
+		res := fed.SelectHostForProfile(TaskProfile{
+			SwarmID:          "swm-sat-420",
+			TaskKind:         TaskKindLLMWorker,
+			PlacementPolicy:  PlacementPolicyMeshOnly,
+			PreferredRole:    "worker",
+			RequiredHostKind: "jetski",
+			ModelFamily:      "google",
+			ModelBucket:      "gemini-flash-next",
+			SpreadBatch:      true,
+			ReserveSlotKey:   fmt.Sprintf("swm-sat-420:m-%d", i),
+			Now:              now,
+		})
+		if res.Winner == nil || res.Winner.IsLocal {
+			t.Fatalf("iter %d: expected remote winner, got %+v", i, res)
+		}
+		if res.Winner.PeerID == wrongPeer {
+			t.Fatalf("iter %d: picked peer with mismatched host kind", i)
+		}
+		picked[res.Winner.PeerID]++
+	}
+	for _, p := range peers {
+		if got := picked[p]; got < 100 || got > 110 {
+			t.Fatalf("peer %.16s got %d/%d oversubscribed spawns, want 100..110 (all=%v)", p, got, total, picked)
+		}
+	}
+
+	// Non-batch spawn still fails closed when all matching peers have FreeSlots == 0.
+	solo := fed.SelectHostForProfile(TaskProfile{
+		SwarmID:          "swm-sat-420",
+		TaskKind:         TaskKindLLMWorker,
+		PlacementPolicy:  PlacementPolicyMeshOnly,
+		RequiredHostKind: "jetski",
+		Now:              now,
+	})
+	if solo.Winner != nil || solo.FailClosedError == "" {
+		t.Fatalf("expected solo spawn to fail closed when fleet is full, got %+v", solo)
+	}
+
+	// Zero-token Mode B batch spawn also still fails closed when fleet is full.
+	modeB := fed.SelectHostForProfile(TaskProfile{
+		SwarmID:          "swm-sat-420",
+		TaskKind:         TaskKindBuildTest,
+		PlacementPolicy:  PlacementPolicyMeshOnly,
+		RequiredHostKind: "jetski",
+		SpreadBatch:      true,
+		ReserveSlotKey:   "swm-sat-420:b-0",
+		Now:              now,
+	})
+	if modeB.Winner != nil || modeB.FailClosedError == "" {
+		t.Fatalf("expected Mode B batch spawn to fail closed when fleet is full, got %+v", modeB)
+	}
+}

@@ -138,8 +138,8 @@ func TestSpawnBatch_AutoPeerSpreadsAndReservesSlots(t *testing.T) {
 }
 
 func TestSpawnSlotReservationKey(t *testing.T) {
-	if got := spawnSlotReservationKey(" swm-1 ", " w-1 "); got != "spawn:swm-1/w-1" {
-		t.Fatalf("spawnSlotReservationKey = %q, want %q", got, "spawn:swm-1/w-1")
+	if got := spawnSlotReservationKey(" swm-1 ", " W-1 "); got != "swm-1:w-1" {
+		t.Fatalf("spawnSlotReservationKey = %q, want %q", got, "swm-1:w-1")
 	}
 	if got := spawnSlotReservationKey("", "w-1"); got != "" {
 		t.Fatalf("spawnSlotReservationKey(empty swarm) = %q, want empty", got)

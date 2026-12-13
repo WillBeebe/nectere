@@ -475,6 +475,62 @@ func TestRemoteCancelModeA_WatchdogStalledComlinkActiveAndWitness(t *testing.T) 
 		wantEq(t, len(gotCancels), 1, "expected 1 CancelRemoteTask after 10m remote witness grace")
 		wantEq(t, gotCancels[0].Reason, "watchdog_witness_stall_timeout", "cancel reason")
 	})
+
+	t.Run("OnlineComlinkWitnessDeferredWhilePeerSaturatedOrQueued", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 11, 4, 20, 0, 0, time.UTC)
+		h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+		f := h.initSwarm("conv-wd-rc-wit-sat", "Watchdog Saturated Witness", "Do not cancel queued remote review while peer is saturated or earlier review holds witness")
+		fed := &cl1ProfileSelectFed{
+			dirPeers: []FederationPeerInfo{{PeerNumber: "peer-wit-sat", State: "online", Online: true, MaxLocalWorkers: 64, FreeSlots: 0}},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		wLocal := f.spawn("w-local-sat", RoleWorker, "")
+		vRemote := f.spawn("v-remote-wit-sat", RoleVerifier, "", func(r *SpawnMemberRequest) {
+			r.Transport = TransportComlink
+			r.ComlinkPeer = "peer-wit-sat"
+			r.StartParked = true
+		})
+		for i, tn := range []string{"t_sat_1", "t_sat_2"} {
+			f.task(tn, "Queued remote review", func(r *CreateTaskRequest) { r.Witnesses = []string{vRemote.Name} })
+			f.claim(tn, wLocal.Name)
+			f.report("w-local-sat", tn, "ready")
+			repAt := t0.Add(-time.Duration(60-i*5) * time.Second)
+			ls := f.live()
+			ls.mu.Lock()
+			mutateTaskForTest(ls, tn, func(task *TaskRecord) { task.ReportedAt = &repAt; task.UpdatedAt = repAt })
+			ls.mu.Unlock()
+		}
+
+		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
+		defer wd.Stop()
+		wd.SetWitnessStallTimeout(defaultWitnessStallTimeout)
+		wd.SetWitnessEscalateTimeout(defaultWitnessEscalateTimeout)
+		wd.SetActiveStallTimeout(10 * time.Second)
+
+		// Advance 12m in 4m ticks while peer stays saturated: neither review should cancel.
+		for range 4 {
+			wd.tick()
+			wd.Join()
+			h.advance(4 * time.Minute)
+		}
+		fed.mu.Lock()
+		wantEq(t, len(fed.cancels), 0, "saturated online peer must not cancel queued remote reviews at 12m")
+		fed.dirPeers[0].FreeSlots = 10
+		fed.mu.Unlock()
+
+		// Once peer clears saturation, t_sat_1 starts its fresh 10m grace while t_sat_2 stays deferred behind it.
+		wd.tick()
+		wd.Join()
+		h.advance(11 * time.Minute)
+		wd.tick()
+		wd.Join()
+		fed.mu.Lock()
+		gotCancels := slices.Clone(fed.cancels)
+		fed.mu.Unlock()
+		wantEq(t, len(gotCancels), 1, "expected only head-of-queue t_sat_1 to cancel once peer has free slots")
+		wantEq(t, gotCancels[0].TaskName, "t_sat_1", "expected oldest review to cancel first")
+	})
 }
 
 func TestRemoteCancelModeA_WatchdogExpiredChildSwarmAndHasActiveChildGuard(t *testing.T) {
