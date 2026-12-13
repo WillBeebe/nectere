@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1480,7 +1481,71 @@ var (
 	standardPurposeKeywords       = wordSet("test tests testing unit doc docs documentation docstring comment comments markdown readme changelog typo typos format formatting gofmt cleanup chore rename renaming config configs yaml json schema fixture fixtures mock mocks stub stubs helper helpers validate validation verify verification standard routine straightforward minor")
 	mutatingTaskKeywords          = wordSet("implement implements implemented implementing impl fix fixes fixed fixing hotfix patch patches patched patching edit edits edited editing modify modifies modified modifying write writes writing update updates updating upgrade upgrades upgrading integrate integrates integrating integration deploy deploys deployed deploying debug debugging add adds adding create creates creating remove delete build builds building")
 	complexOrCriticalTaskKeywords = wordSet("architect architecture architectural design redesign refactor refactors refactored refactoring migrate migrates migrated migration rewrite rewrites rewriting security vulnerability auth oauth cryptographic crypto consensus accord concurrency concurrent race deadlock mutex distributed protocol compiler scheduler engine core kernel critical complex deep synthesize synthesis")
+	concurrencySignalKeywords     = wordSet("concurrency concurrent concurrently lockfree waitfree race races racing racy mutex mutexes rwmutex rwlock spinlock deadlock deadlocks livelock semaphore semaphores waitgroup atomic atomics atomically ha failover quorum consensus replication replicate replicated federation federated federate comlink comlinkbridge comlinkd")
 )
+
+// HasMultiFileOwnedScope reports whether ownedPaths spans >=3 distinct paths
+// or includes a recursive directory glob ("/**" or "**", including sanitized ".").
+func HasMultiFileOwnedScope(ownedPaths []string) bool {
+	if len(ownedPaths) == 0 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(ownedPaths))
+	for _, raw := range ownedPaths {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		if p == "." || p == "**" || strings.HasSuffix(p, "/**") || strings.Contains(p, "/**/") || strings.HasSuffix(p, "/**/*") || strings.Contains(p, "**") {
+			return true
+		}
+		norm := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
+		if norm == "" {
+			continue
+		}
+		seen[norm] = struct{}{}
+	}
+	return len(seen) >= 3
+}
+
+// HasConcurrencySignal reports whether task metadata carries concurrency,
+// lock-free, race, mutex, atomic, HA, consensus, replication, comlink, or
+// federation signals.
+func HasConcurrencySignal(taskName, purpose, brief string, extra ...[]string) bool {
+	checkText := func(raw string) bool {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if low == "" {
+			return false
+		}
+		if containsAny(low,
+			"lock-free", "lock free", "wait-free", "wait free",
+			"race-condition", "race condition", "data-race", "data race",
+			"high-availability", "high availability", "compare-and-swap",
+			"split-brain", "split brain", "comlink",
+		) {
+			return true
+		}
+		return hasAnyRoutingToken(tokenizeModelText(low), concurrencySignalKeywords)
+	}
+	if checkText(taskName) || checkText(purpose) || checkText(brief) {
+		return true
+	}
+	for _, list := range extra {
+		for _, item := range list {
+			if checkText(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsMultiFileConcurrencyTask reports whether a task combines multi-file owned
+// scope (>=3 owned paths or '/**' dir glob) with concurrency/HA/consensus/
+// replication/comlink/federation signals.
+func IsMultiFileConcurrencyTask(taskName, purpose, brief string, ownedPaths, capabilityTags []string) bool {
+	return HasMultiFileOwnedScope(ownedPaths) && HasConcurrencySignal(taskName, purpose, brief, capabilityTags, ownedPaths)
+}
 
 func hasAnyRoutingToken(tokens, dict map[string]bool) bool {
 	for tok := range tokens {
@@ -1524,13 +1589,13 @@ func SuggestLiteCostTier(taskName, purpose string) bool {
 }
 
 // SuggestAutoTaskCostTier infers an automatic cost tier ("trivial", "standard", or "")
-// for untagged tasks without overriding complex/critical signals.
+// for untagged tasks without overriding complex/critical or concurrency signals.
 func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
 	if SuggestLiteCostTier(taskName, purpose) || readOnly {
 		return CostTierTrivial
 	}
 	name, purposeLow, purpTok, isComplex, isMutating := classifyTaskText(taskName, purpose)
-	if isComplex {
+	if isComplex || HasConcurrencySignal(taskName, purpose, "") {
 		return ""
 	}
 	if hasPrefixOrBase(name, standardTaskPrefixes) || isMutating || hasAnyRoutingToken(purpTok, standardPurposeKeywords) ||
@@ -2047,6 +2112,7 @@ type CascadeRequest struct {
 	QuotaClass               string
 	CostTier                 string
 	WorkerWidth              int
+	NoWidthDowngrade         bool
 	AllowSpillover           bool
 	AllowWTUForTrivial       bool
 	RequireStrictCrossFamily bool
@@ -2511,8 +2577,8 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		profileName = "critical"
 	case (isAuto && effectiveTier == CostTierStandard) || (reqEnum != "" && reqRank == 2):
 		profileName = "standard"
-	case (reqKnown && reqRank == 3 && !prof.isWTUOffloadBucket(reqEntry.bucketID) && !prof.isProNextBucket(reqEntry.bucketID)) ||
-		(isAuto && req.WorkerWidth >= 6):
+	case (reqKnown && reqRank == 3 && !prof.isWTUOffloadBucket(reqEntry.bucketID) && !prof.isProNextBucket(reqEntry.bucketID) && !req.NoWidthDowngrade) ||
+		(isAuto && req.WorkerWidth >= 6 && !req.NoWidthDowngrade):
 		profileName = "complex-wide"
 	}
 
@@ -2951,6 +3017,15 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if prof.isProNextBucket(primBV.meta.BucketID) && prof.isFlashNextBucket(candBV.meta.BucketID) && !primDegraded && candBV.quotaKnown && candBV.quotaPct <= primBV.quotaPct {
 				continue
 			}
+			// Guard 3: When NoWidthDowngrade is set (e.g. multi-file concurrency tasks),
+			// do not let Headroom x TTR scoring demote a healthy R3/R4 primary below R3.
+			if req.NoWidthDowngrade && !primDegraded && (!primBV.quotaKnown || primBV.quotaPct > aimdLowQuotaPct) {
+				primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+				candRank := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias)
+				if primRank >= 3 && candRank < 3 {
+					continue
+				}
+			}
 			if s := scoreCascadeCandidate(eval, cand, max(1, idx-sameBucketSkipped), req, primFull, primBV.meta.BucketID); s > bestScore {
 				bestScore, bestModel, bestAlias, bestIdx = s, cand, rung.alias, idx
 			}
@@ -3013,6 +3088,7 @@ type VerticalEscalationRequest struct {
 	Role                     string
 	QuotaClass               string
 	MaxRank                  int
+	JumpToCeiling            bool
 	RequireStrictCrossFamily bool
 	AvoidCheckpoints         []string
 	CustomLadder             []string
@@ -3072,8 +3148,18 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			return "", "", "", "", "", false, false
 		}
 		targetRank := min(curRank, maxRank)
+		if req.JumpToCeiling {
+			targetRank = maxRank
+		}
 		if res, fbAlias, found := GoogleFallbackFor3P(targetRank, req.AvoidCheckpoints, req.Models, req.Buckets, req.Congestion); found {
-			return fbAlias, res.Enum, res.Label, "google", fmt.Sprintf("3P exhausted during %s -> equivalent-rank Google fallback %s (%s)", phase, res.Label, fbAlias), true, true
+			if prof.inferCostRank(res.Label, res.Enum, fbAlias) <= maxRank {
+				return fbAlias, res.Enum, res.Label, "google", fmt.Sprintf("3P exhausted during %s -> equivalent-rank Google fallback %s (%s)", phase, res.Label, fbAlias), true, true
+			}
+		}
+		if req.JumpToCeiling && targetRank != min(curRank, maxRank) {
+			if res, fbAlias, found := GoogleFallbackFor3P(min(curRank, maxRank), req.AvoidCheckpoints, req.Models, req.Buckets, req.Congestion); found && prof.inferCostRank(res.Label, res.Enum, fbAlias) <= maxRank {
+				return fbAlias, res.Enum, res.Label, "google", fmt.Sprintf("3P exhausted during %s -> equivalent-rank Google fallback %s (%s)", phase, res.Label, fbAlias), true, true
+			}
 		}
 		return "", "", "", "", "", false, false
 	}
@@ -3088,6 +3174,36 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			}
 		}
 		var fb *[4]string
+		if req.JumpToCeiling {
+			for i := len(req.CustomLadder) - 1; i >= startIdx; i-- {
+				rung := strings.TrimSpace(req.CustomLadder[i])
+				if rung == "" {
+					continue
+				}
+				nEnum, nLabel, nFam, nRank, known := resolveModelOrInfer(rung)
+				if (curEnum != "" && strings.EqualFold(nEnum, curEnum)) || (!matchedCur && nRank <= curRank) || (req.MaxRank > 0 && nRank > req.MaxRank) {
+					continue
+				}
+				m, avail := isAvailable(nEnum, !UsesVerifierReserve(req.QuotaClass, req.Role) && nFam == "anthropic")
+				if !avail {
+					if hasCatalog || known {
+						continue
+					}
+					m = lsclient.ModelInfo{ModelEnum: nEnum, Label: nLabel}
+				}
+				m.Label = nonEmpty(m.Label, nLabel)
+				if isHealthy(m) {
+					return rung, m.ModelEnum, m.Label, nFam, "jump-to-ceiling escalation on custom ladder -> " + rung, false, true
+				}
+				if fb == nil {
+					fb = &[4]string{rung, m.ModelEnum, m.Label, nFam}
+				}
+			}
+			if fb != nil {
+				return fb[0], fb[1], fb[2], fb[3], "jump-to-ceiling escalation on custom ladder (degraded fallback) -> " + fb[0], false, true
+			}
+			return "", "", "", "", "", false, false
+		}
 		for _, raw := range req.CustomLadder[startIdx:] {
 			rung := strings.TrimSpace(raw)
 			if rung == "" {
@@ -3141,6 +3257,47 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 					start = i
 				}
 			}
+			if req.JumpToCeiling {
+				var fb *[4]string
+				for i := len(ladder) - 1; i >= start; i-- {
+					step := ladder[i]
+					if req.MaxRank > 0 && step.rank > req.MaxRank {
+						continue
+					}
+					var peerEnums []string
+					for _, p := range prof.opCMap[strings.ToUpper(step.enum)] {
+						peerEnums = append(peerEnums, p.enum)
+					}
+					if m, avail := isAvailable(step.enum, false); avail {
+						if isHealthy(m) {
+							return step.alias, m.ModelEnum, m.Label, "anthropic", "verifier jump-to-ceiling escalation -> " + step.alias, false, true
+						}
+						if bv := eval.bucketOfModel(m); bv == nil || !bv.quotaKnown || bv.quotaPct > DefaultUpWeight3PFloorPct {
+							if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
+								return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier jump-to-ceiling escalation (3P degraded, > 40%) -> " + pal, false, true
+							}
+						}
+						if fb == nil {
+							fb = &[4]string{step.alias, m.ModelEnum, m.Label, "verifier jump-to-ceiling escalation (degraded fallback) -> " + step.alias}
+						}
+						continue
+					}
+					if hasCatalog && allPrimaryAnthropicDisabled(eval) {
+						if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
+							return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier jump-to-ceiling escalation (3P primary outage) -> " + pal, false, true
+						}
+						if fb == nil {
+							if pm, pal, pok := pickAnthPeers(peerEnums, false, false); pok {
+								fb = &[4]string{pal, pm.ModelEnum, pm.Label, "verifier jump-to-ceiling escalation (3P primary outage, degraded fallback) -> " + pal}
+							}
+						}
+					}
+				}
+				if fb != nil {
+					return fb[0], fb[1], fb[2], "anthropic", fb[3], false, true
+				}
+				return "", "", "", "", "", false, false
+			}
 			for _, step := range ladder[start:] {
 				if req.MaxRank > 0 && step.rank > req.MaxRank {
 					continue
@@ -3167,17 +3324,40 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		}
 		// Rank-4 non-ProNext Google verifier (e.g. secondary flash_trust) can step up to ProNext.
 		curEntry, curKnown := prof.lookupAny(curEnum, curLabel, curReq)
-		if curRank == 4 && curKnown && !prof.isProNextBucket(curEntry.bucketID) && (req.MaxRank == 0 || req.MaxRank >= 4) {
-			var proNextEnums []string
+		proNextVerifierEnums := func() []string {
+			var out []string
 			for _, en := range prof.googleByRank[4] {
 				if e, ok := prof.entryByUpperEnum[strings.ToUpper(en)]; ok && prof.isProNextBucket(e.bucketID) {
 					if prof.isOrchestratorModel(en) {
-						proNextEnums = append([]string{en}, proNextEnums...)
+						out = append([]string{en}, out...)
 					} else {
-						proNextEnums = append(proNextEnums, en)
+						out = append(out, en)
 					}
 				}
 			}
+			return out
+		}
+		if req.JumpToCeiling {
+			proNextEnums := proNextVerifierEnums()
+			for _, wh := range []bool{true, false} {
+				for r := maxRank; r >= max(2, curRank); r-- {
+					if r == 4 && (curRank < 4 || (curKnown && !prof.isProNextBucket(curEntry.bucketID))) {
+						if m, al, found := pickGoogle(proNextEnums, wh); found {
+							return al, m.ModelEnum, m.Label, "google", "google verifier jump-to-ceiling escalation -> " + al, false, true
+						}
+					}
+					if r <= curRank {
+						continue
+					}
+					if m, al, found := pickGoogle(prof.googleByRank[r], wh); found {
+						return al, m.ModelEnum, m.Label, "google", "google verifier jump-to-ceiling escalation -> " + al, false, true
+					}
+				}
+			}
+			return "", "", "", "", "", false, false
+		}
+		if curRank == 4 && curKnown && !prof.isProNextBucket(curEntry.bucketID) && (req.MaxRank == 0 || req.MaxRank >= 4) {
+			proNextEnums := proNextVerifierEnums()
 			for _, wh := range []bool{true, false} {
 				if m, al, found := pickGoogle(proNextEnums, wh); found {
 					return al, m.ModelEnum, m.Label, "google", "google verifier escalation -> " + al, false, true
@@ -3200,7 +3380,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	if al, en, lb, fm, nt, fb, found := try3PFallback("worker escalation"); found {
 		return al, en, lb, fm, nt, fb, true
 	}
-	if curRank == 1 && hasCatalog && (req.MaxRank == 0 || req.MaxRank >= 2) {
+	if !req.JumpToCeiling && curRank == 1 && hasCatalog && (req.MaxRank == 0 || req.MaxRank >= 2) {
 		if curM, found := eval.modelByEnum(curEnum); found {
 			curBV := eval.bucketOfModel(curM)
 			if curM.Disabled || (curBV != nil && eval.isBucketFrozenForFloor(curBV, LiteQuotaFloorPct())) {
@@ -3209,6 +3389,57 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				}
 			}
 		}
+	}
+	if req.JumpToCeiling {
+		for r := maxRank; r >= max(2, curRank+1); r-- {
+			if m, al, found := pickGoogle(prof.googleByRank[r], true); found {
+				return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker jump-to-ceiling escalation R%d->R%d -> %s", curRank, r, al), false, true
+			}
+			if hasCatalog {
+				if m, al, ok := pickAnthPeers(prof.anthPrimaryByRank[r], true, true); ok {
+					return al, m.ModelEnum, m.Label, "anthropic", fmt.Sprintf("worker jump-to-ceiling escalation R%d->R%d (all Google R%d unavailable, 3P > 40%% overflow) -> %s", curRank, r, r, al), false, true
+				}
+				if _, _, anyAnth := pickAnthPeers(prof.anthPrimaryByRank[r], true, false); anyAnth {
+					if fm, al, ok := pickAnthPeers(prof.anthPeerByRank[r], true, true); ok {
+						return al, fm.ModelEnum, fm.Label, "anthropic", fmt.Sprintf("worker jump-to-ceiling escalation R%d->R%d (3P > 40%% congestion peer) -> %s", curRank, r, al), false, true
+					}
+				}
+			}
+		}
+		for r := maxRank; r >= max(2, curRank+1); r-- {
+			if m, al, found := pickGoogle(prof.googleByRank[r], false); found {
+				return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker jump-to-ceiling escalation R%d->R%d (degraded fallback) -> %s", curRank, r, al), false, true
+			}
+		}
+		if curFam == "anthropic" && curRank == 4 && maxRank >= 4 {
+			for i, step := range prof.anthVerifierLadder {
+				if strings.EqualFold(step.enum, curEnum) && i+1 < len(prof.anthVerifierLadder) {
+					var fb struct {
+						alias string
+						m     lsclient.ModelInfo
+					}
+					for j := len(prof.anthVerifierLadder) - 1; j > i; j-- {
+						next := prof.anthVerifierLadder[j]
+						if next.rank > maxRank {
+							continue
+						}
+						if m, avail := isAvailable(next.enum, true); avail {
+							if isHealthy(m) {
+								return next.alias, m.ModelEnum, m.Label, "anthropic", "worker jump-to-ceiling escalation to " + next.alias + " ceiling", false, true
+							}
+							if fb.alias == "" {
+								fb.alias, fb.m = next.alias, m
+							}
+						}
+					}
+					if fb.alias != "" {
+						return fb.alias, fb.m.ModelEnum, fb.m.Label, "anthropic", "worker jump-to-ceiling escalation to " + fb.alias + " ceiling (degraded fallback)", false, true
+					}
+					break
+				}
+			}
+		}
+		return "", "", "", "", "", false, false
 	}
 	for r := max(2, curRank+1); r <= maxRank; r++ {
 		if m, al, found := pickGoogle(prof.googleByRank[r], true); found {

@@ -514,15 +514,16 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 					if am := ls.aggregate.Member(rec.Assignee); am != nil {
 						prevAnnealStep = am.AnnealStep
 					}
-					if newLabel, escalated := m.escalateMemberLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1)); escalated {
-						if am := ls.aggregate.Member(rec.Assignee); am != nil && (am.AnnealStep < prevAnnealStep || (am.AnnealBlockedGen > 0 && am.AnnealBlockedGen >= rec.Generation)) {
+					jumpToCeiling := rec.Generation <= 1 && shouldJumpToCeilingOnDissentLocked(ls, rec)
+					if newLabel, escalated := m.escalateMemberWithOptionsLocked(ls, rec.Assignee, fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, rec.Generation+1), jumpToCeiling); escalated {
+						if am := ls.aggregate.Member(rec.Assignee); am != nil && (jumpToCeiling || am.AnnealStep < prevAnnealStep || (am.AnnealBlockedGen > 0 && am.AnnealBlockedGen >= rec.Generation)) {
 							if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
 								*am = *next
 							}
 						}
 						escNote = fmt.Sprintf(" [auto-escalated @%s -> %s]", rec.Assignee, newLabel)
 						ls.dirtySet.MarkMember(rec.Assignee)
-					} else if am := ls.aggregate.Member(rec.Assignee); am != nil && am.AnnealBlockedGen > 0 && am.AnnealBlockedGen == rec.Generation {
+					} else if am := ls.aggregate.Member(rec.Assignee); am != nil && ((am.AnnealBlockedGen > 0 && am.AnnealBlockedGen == rec.Generation) || (jumpToCeiling && am.AnnealBlockedGen < rec.Generation+1)) {
 						if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), rec.Generation+1); err == nil {
 							*am = *next
 						}
@@ -792,4 +793,15 @@ func (m *Manager) PendingReviewsForMember(swarmID, callerConvID string) []string
 		}
 	}
 	return pending
+}
+
+func shouldJumpToCeilingOnDissentLocked(ls *liveSwarm, rec *TaskRecord) bool {
+	if ls == nil || rec == nil || rec.ReadOnly {
+		return false
+	}
+	switch NormalizeCostTier(rec.CostTier) {
+	case CostTierComplex, CostTierCritical:
+		return true
+	}
+	return isTaskRecordMultiFileConcurrency(ls.swarmID, rec)
 }

@@ -11,18 +11,42 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
 
-// inferPrefixTaskContextLocked infers unanimous non-empty CostTier and whether all
-// matching unclaimed/waiting tasks under taskPrefix are ReadOnly without non-trivial tiers.
-func inferPrefixTaskContextLocked(tasks map[string]*TaskRecord, taskPrefix string) (string, bool) {
+func isTaskRecordMultiFileConcurrency(swarmID string, t *TaskRecord) bool {
+	if t == nil || t.ReadOnly {
+		return false
+	}
+	if !HasMultiFileOwnedScope(t.OwnedPaths) && !hasSwarmDirGlobTask(swarmID, t.Name) {
+		return false
+	}
+	return HasConcurrencySignal(t.Name, t.Purpose, "", t.CapabilityTags, t.OwnedPaths)
+}
+
+func (ls *liveSwarm) isTaskNameMultiFileConcurrencyLocked(taskName string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return false
+	}
+	rawTask := strings.TrimSpace(taskName)
+	if rawTask == "" {
+		return false
+	}
+	t := ls.aggregate.Task(sanitizeName(rawTask))
+	if t == nil {
+		t = ls.aggregate.Task(rawTask)
+	}
+	return isTaskRecordMultiFileConcurrency(ls.swarmID, t)
+}
+
+func inferPrefixTaskRoutingLocked(swarmID string, tasks map[string]*TaskRecord, taskPrefix string) (tier string, readOnly bool, multiFileConc bool) {
 	pfx := sanitizeName(taskPrefix)
 	if pfx == "" {
-		return "", false
+		return "", false, false
 	}
 	unanimous := ""
 	mixedTier := false
 	hasEmptyTier := false
 	allReadOnly := true
 	anyNonTrivial := false
+	allMultiConc := true
 	matched := 0
 	for _, t := range tasks {
 		if t == nil || t.Assignee != "" || !strings.HasPrefix(t.Name, pfx) {
@@ -37,47 +61,113 @@ func inferPrefixTaskContextLocked(tasks map[string]*TaskRecord, taskPrefix strin
 		if !t.ReadOnly {
 			allReadOnly = false
 		}
-		tier := NormalizeCostTier(t.CostTier)
-		if tier == "" {
+		if !isTaskRecordMultiFileConcurrency(swarmID, t) {
+			allMultiConc = false
+		}
+		tTier := NormalizeCostTier(t.CostTier)
+		if tTier == "" {
 			hasEmptyTier = true
 			continue
 		}
-		if tier != CostTierTrivial {
+		if tTier != CostTierTrivial {
 			anyNonTrivial = true
 		}
 		if unanimous == "" {
-			unanimous = tier
-		} else if unanimous != tier {
+			unanimous = tTier
+		} else if unanimous != tTier {
 			mixedTier = true
 		}
 	}
 	if matched == 0 {
-		return "", false
+		return "", false, false
 	}
 	outTier := unanimous
 	if mixedTier || hasEmptyTier {
 		outTier = ""
 	}
-	return outTier, allReadOnly && !anyNonTrivial
+	readOnly = allReadOnly && !anyNonTrivial
+	if allMultiConc && !readOnly {
+		multiFileConc = true
+		if outTier == "" {
+			outTier = CostTierComplex
+		}
+	}
+	return outTier, readOnly, multiFileConc
+}
+
+// inferPrefixTaskContextLocked infers unanimous non-empty CostTier and whether all
+// matching unclaimed/waiting tasks under taskPrefix are ReadOnly without non-trivial tiers.
+func inferPrefixTaskContextLocked(tasks map[string]*TaskRecord, taskPrefix string) (string, bool) {
+	tier, readOnly, _ := inferPrefixTaskRoutingLocked("", tasks, taskPrefix)
+	return tier, readOnly
 }
 
 // inferSpawnTaskContextLocked infers unanimous task CostTier and whether the target
 // task(s) are ReadOnly with empty/trivial tier. Caller MUST hold ls.mu; performs no RPCs.
 func (ls *liveSwarm) inferSpawnTaskContextLocked(taskName, taskPrefix string) (string, bool) {
-	if ls == nil || !ls.aggregate.Hydrated() {
-		return "", false
-	}
-	if rawTask := strings.TrimSpace(taskName); rawTask != "" {
-		t := ls.aggregate.Task(sanitizeName(rawTask))
-		if t == nil {
-			t = ls.aggregate.Task(rawTask)
+	tier, readOnly, _ := ls.inferSpawnTaskRoutingLocked(taskName, taskPrefix, "", "", nil, nil)
+	return tier, readOnly
+}
+
+// inferSpawnTaskRoutingLocked infers task CostTier, ReadOnly, and whether the target
+// task(s) (or fallback scoped paths + brief/tags) classify as multi-file concurrency work.
+// Caller MUST hold ls.mu; performs no RPCs.
+func (ls *liveSwarm) inferSpawnTaskRoutingLocked(taskName, taskPrefix, memberName, brief string, tags, scopedPaths []string) (tier string, readOnly bool, multiFileConc bool) {
+	if ls != nil && ls.aggregate.Hydrated() {
+		if rawTask := strings.TrimSpace(taskName); rawTask != "" {
+			t := ls.aggregate.Task(sanitizeName(rawTask))
+			if t == nil {
+				t = ls.aggregate.Task(rawTask)
+			}
+			if t != nil {
+				tTier := NormalizeCostTier(t.CostTier)
+				if isTaskRecordMultiFileConcurrency(ls.swarmID, t) {
+					if tTier == "" {
+						tTier = CostTierComplex
+					}
+					return tTier, t.ReadOnly, true
+				}
+				return tTier, t.ReadOnly, false
+			}
+		} else if strings.TrimSpace(taskPrefix) != "" {
+			tTier, ro, conc := inferPrefixTaskRoutingLocked(ls.swarmID, ls.aggregate.Tasks(), taskPrefix)
+			if tTier != "" || ro || conc {
+				return tTier, ro, conc
+			}
+		} else {
+			// When a pool worker spawns without TaskName/TaskPrefix, elevate only if all
+			// currently unclaimed/waiting tasks in the swarm classify as multi-file concurrency.
+			matched, allConc, allCritical := 0, true, true
+			for _, t := range ls.aggregate.Tasks() {
+				if t == nil || t.Assignee != "" {
+					continue
+				}
+				switch t.Status {
+				case TaskStatusUnclaimed, TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingPaths:
+				default:
+					continue
+				}
+				matched++
+				if !isTaskRecordMultiFileConcurrency(ls.swarmID, t) {
+					allConc = false
+					break
+				}
+				if NormalizeCostTier(t.CostTier) != CostTierCritical {
+					allCritical = false
+				}
+			}
+			if matched > 0 && allConc {
+				if allCritical {
+					return CostTierCritical, false, true
+				}
+				return CostTierComplex, false, true
+			}
 		}
-		if t != nil {
-			return NormalizeCostTier(t.CostTier), t.ReadOnly
-		}
-		return "", false
 	}
-	return inferPrefixTaskContextLocked(ls.aggregate.Tasks(), taskPrefix)
+	if IsMultiFileConcurrencyTask(memberName, brief, "", scopedPaths, tags) {
+		return CostTierComplex, false, true
+	}
+	return "", false, false
 }
 
 // inferSpawnHeavyComputeLocked resolves whether the target task(s) or member brief

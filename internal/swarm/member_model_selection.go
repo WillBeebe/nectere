@@ -316,6 +316,25 @@ func isWTUMemberModel(mem *MemberRecord) bool {
 	return false
 }
 
+func memberTaskIsMultiFileConcurrencyLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || mem == nil {
+		return false
+	}
+	if strings.TrimSpace(taskName) != "" {
+		return ls.isTaskNameMultiFileConcurrencyLocked(taskName)
+	}
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Assignee == mem.Name && (t.Status == TaskStatusActive || t.Status == TaskStatusReported) {
+			return isTaskRecordMultiFileConcurrency(ls.swarmID, t)
+		}
+	}
+	if mem.TaskPrefix != "" {
+		_, _, conc := inferPrefixTaskRoutingLocked(ls.swarmID, ls.aggregate.Tasks(), mem.TaskPrefix)
+		return conc
+	}
+	return false
+}
+
 func memberAnnealTaskContextLocked(ls *liveSwarm, mem *MemberRecord, taskName string) (readOnly bool, costTier string) {
 	if ls == nil || !ls.aggregate.Hydrated() || mem == nil {
 		return false, ""
@@ -549,6 +568,8 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	effectiveMinRank := minRank
 	if taskReadOnly && effectiveMinRank > 2 {
 		effectiveMinRank = 2
+	} else if memberTaskIsMultiFileConcurrencyLocked(ls, mem, taskName) && effectiveMinRank < 3 {
+		effectiveMinRank = 3
 	}
 	if effectiveMinRank > 0 && newRank < effectiveMinRank {
 		return false, ""
@@ -652,6 +673,14 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 // rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
 // RequireStrictCrossFamily is set) without killing its conversation.
 func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string) (string, bool) {
+	return manager.escalateMemberWithOptionsLocked(ls, memberName, reason, false)
+}
+
+// escalateMemberWithOptionsLocked promotes memberName up the capability ladder
+// (or symmetrically re-heats an annealed member back toward AnnealedFrom/InitialModel)
+// via SelectNextVerticalRung. When jumpToCeiling is true, it jumps directly to the
+// highest healthy rung under maxCostTierRankLocked instead of stepping 1 rung at a time.
+func (manager *Manager) escalateMemberWithOptionsLocked(ls *liveSwarm, memberName, reason string, jumpToCeiling bool) (string, bool) {
 	mem := ls.aggregate.Member(memberName)
 	if mem == nil || mem.State == MemberStateKilled {
 		return "", false
@@ -670,6 +699,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		}
 		cong = manager.CongestionSnapshot()
 	}
+	reheatedLabel := ""
 	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
 		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
 		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveModelSpecForSwarm(reheatQuery, models, bc); rOK &&
@@ -727,7 +757,14 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 					Detail:     reason,
 				})
 
-				return nextLabel, true
+				ceilingRank := maxRank
+				if ceilingRank <= 0 {
+					ceilingRank = 4
+				}
+				if !jumpToCeiling || nextRank >= ceilingRank {
+					return nextLabel, true
+				}
+				reheatedLabel = nextLabel
 			}
 		}
 	}
@@ -753,7 +790,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		// (neither present in models nor tracked in BucketQuotaController), synthesize a neutral
 		// entry so SelectNextVerticalRung still honors the canonical ladder while still enforcing
 		// MaxRank and skipping any actually-frozen/disabled catalog rungs.
-		if !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
+		if !jumpToCeiling && !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
 			if _, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder()); defOK && defFam == "google" {
 				defInModels := false
 				for _, m := range models {
@@ -785,6 +822,7 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
 		MaxRank:                  maxRank,
+		JumpToCeiling:            jumpToCeiling,
 		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(),
 		AvoidCheckpoints:         avoidCheckpoints,
 		CustomLadder:             customLadder,
@@ -794,14 +832,29 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 	})
 	if !ok {
 		if strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
+			return "", false
+		}
+		if jumpToCeiling {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		// Offline/sparse-catalog fallback clamped strictly to maxCostTierRankLocked().
 		a2, e2, l2, f2, ok2 := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder())
 		if !ok2 {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		if maxRank > 0 && InferModelCostRank(l2, e2, a2) > maxRank {
+			if reheatedLabel != "" {
+				return reheatedLabel, true
+			}
 			return "", false
 		}
 		if hasLiveCatalog {
@@ -826,6 +879,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		alias, nextEnum, nextLabel, nextFam, ok = a2, e2, l2, f2, true
 	}
 	if !ok {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
 		return "", false
 	}
 
@@ -846,6 +902,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, Now: now,
 	})
 	if err != nil {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
 		return "", false
 	}
 	*mem = *next
@@ -855,6 +914,9 @@ func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason s
 		"from_model": prevLabel,
 		"to_model":   nextLabel,
 		"to_enum":    nextEnum,
+	}
+	if jumpToCeiling {
+		meta["jump_to_ceiling"] = "true"
 	}
 	if alias != "" {
 		meta["to_alias"] = alias

@@ -296,7 +296,7 @@ func isCodexModelHealthy(eval *cascadeEvalContext, m lsclient.ModelInfo, allowDe
 
 func inferCodexTargetTier(requestedTrim string, req CascadeRequest) string {
 	if tier := NormalizeCostTier(req.CostTier); tier != "" {
-		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 {
+		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 && !req.NoWidthDowngrade {
 			return CostTierStandard
 		}
 		return tier
@@ -312,7 +312,7 @@ func inferCodexTargetTier(requestedTrim string, req CascadeRequest) string {
 	}
 	if _, _, _, cRank, ok := CanonicalModelSpec(requestedTrim); ok {
 		tier := CostTierFromRank(cRank)
-		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 {
+		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 && !req.NoWidthDowngrade {
 			return CostTierStandard
 		}
 		return tier
@@ -321,7 +321,7 @@ func inferCodexTargetTier(requestedTrim string, req CascadeRequest) string {
 		return CostTierFromRank(InferModelCostRank(requestedTrim, requestedTrim, requestedTrim))
 	}
 	if tier := quotaClassDefaultTier[EffectiveQuotaClass(req.QuotaClass, req.Role)]; tier != "" {
-		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 {
+		if req.Role == RoleWorker && tier == CostTierComplex && req.WorkerWidth >= 6 && !req.NoWidthDowngrade {
 			return CostTierStandard
 		}
 		return tier
@@ -509,6 +509,37 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 	}
 
 	if len(req.Models) == 0 {
+		if req.JumpToCeiling {
+			ladder := req.CustomLadder
+			if isDefaultEscalationLadder(ladder) {
+				ladder = DefaultCodexEscalationLadder
+			}
+			curID := nonEmpty(curEnum, nonEmpty(curReq, curLabel))
+			startIdx := 0
+			matchedCur := false
+			for i, rung := range ladder {
+				if strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(curID)) ||
+					strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(curReq)) {
+					startIdx, matchedCur = i+1, true
+					break
+				}
+			}
+			for i := len(ladder) - 1; i >= startIdx; i-- {
+				r := strings.TrimSpace(ladder[i])
+				if r == "" || strings.EqualFold(r, curID) {
+					continue
+				}
+				rk, known := InferCodexModelRank(r, r, r)
+				if (!matchedCur && known && rk <= curRank) || (known && rk > maxRank) {
+					continue
+				}
+				if !known && InferModelCostRank(r, r, r) > maxRank {
+					continue
+				}
+				return r, r, r, "openai", "codex jump-to-ceiling escalation -> " + r, false, true
+			}
+			return "", "", "", "", "", false, false
+		}
 		al, en, lb, fam, found := nextCodexOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
 		if !found {
 			return "", "", "", "", "", false, false
@@ -521,6 +552,30 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 
 	eval := buildCascadeEvalContext(req.Models, req.Buckets, req.Congestion, time.Time{})
 	avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
+	if req.JumpToCeiling {
+		for _, pass := range []struct{ respectAvoid, disallowDegraded bool }{
+			{true, true},
+			{false, true},
+			{true, false},
+			{false, false},
+		} {
+			for r := maxRank; r >= max(2, curRank+1); r-- {
+				var avoidSet map[string]bool
+				if pass.respectAvoid {
+					avoidSet = avoid
+				}
+				if best, found := pickBestCodexAtRank(eval, req.Models, r, curEnum, avoidSet, pass.disallowDegraded); found {
+					suffix := ""
+					if !pass.disallowDegraded {
+						suffix = " (degraded fallback)"
+					}
+					return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+						fmt.Sprintf("codex jump-to-ceiling escalation R%d->R%d%s -> %s", curRank, r, suffix, best.ModelEnum), false, true
+				}
+			}
+		}
+		return "", "", "", "", "", false, false
+	}
 	for r := max(2, curRank+1); r <= maxRank; r++ {
 		for _, pass := range []struct{ respectAvoid, disallowDegraded bool }{
 			{true, true},

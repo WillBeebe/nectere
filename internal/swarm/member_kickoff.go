@@ -188,12 +188,28 @@ func resolveAutoModelWithQuotaClass(role, quotaClass string, effectiveWorkerWidt
 // resolveAutoModelWithReadOnly routes untagged or trivial ReadOnly worker spawns to flash-lite
 // while keeping resolveAutoModelWithQuotaClass compatible for existing callers and tests.
 func resolveAutoModelWithReadOnly(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly bool, lt *LatencyTracker) string {
+	return resolveAutoModelForTask(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, taskReadOnly, false, lt)
+}
+
+// resolveAutoModelForTask routes auto model selection while keeping multi-file
+// concurrency workers at R3/R4 without width>=6 downgrade.
+func resolveAutoModelForTask(role, quotaClass string, effectiveWorkerWidth, verifierSlot, totalVerifiers int, taskCostTier string, taskReadOnly, multiFileConcurrency bool, lt *LatencyTracker) string {
 	qc := EffectiveQuotaClass(quotaClass, role)
 	normTier := NormalizeCostTier(taskCostTier)
 	if taskReadOnly && (normTier == "" || normTier == CostTierTrivial) && qc != QuotaClassZeroToken && qc != QuotaClassVerifier {
 		return nonEmpty(ModelForCostTier(CostTierTrivial), "flash-lite")
 	}
-	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, taskCostTier, lt)
+	if multiFileConcurrency && !taskReadOnly && qc != QuotaClassZeroToken && qc != QuotaClassVerifier && qc != QuotaClassTrivial {
+		if normTier == "" {
+			normTier = CostTierComplex
+		}
+		if normTier == CostTierComplex {
+			prof := currentCompiledProfile()
+			criticalAlias := nonEmpty(prof.modelForTier(CostTierCritical), "pro-max")
+			return nonEmpty(prof.cascadePrimaryAlias("complex-deep"), criticalAlias)
+		}
+	}
+	return resolveAutoModelWithQuotaClass(role, quotaClass, effectiveWorkerWidth, verifierSlot, totalVerifiers, normTier, lt)
 }
 
 func resolveSwarmAnnealingConfig(autoSettle bool, rawMode string, autoDepthDecayPtr *bool, rawWTUCtx int, inheritMode string, hasInheritDepthDecay bool, inheritDepthDecay bool, inheritWTUCtx int) (mode string, autoDepthDecay bool, wtuCtx int, err error) {
