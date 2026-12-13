@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "claude-nectere",
   "display_name": "Nectere",
-  "version": "1.4.0",
-  "description": "Nectere v1.4.0 for Claude Desktop — interactive Nexum v3.1.0 multi-agent Swarm orchestration with 29 MCP tools, SEP-1865 inline ui:// cards, self-managed local daemon, Comlink v3 federation, and verifiable Accords.",
+  "version": "1.5.0",
+  "description": "Nectere v1.5.0 for Claude Desktop — interactive Nexum v3.1.0 multi-agent Swarm orchestration with 29 MCP tools, SEP-1865 inline ui:// cards, self-managed local daemon, Comlink v3 federation, and verifiable Accords.",
   "author": {
     "name": "Will Beebe"
   },
