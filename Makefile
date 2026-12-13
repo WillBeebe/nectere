@@ -409,29 +409,40 @@ install-opencode:
 	rm -rf $(OPENCODE_PLUGIN_LINK)
 	cp -RP $(OPENCODE_DIST_STAGE) $(OPENCODE_PLUGIN_LINK)
 	@echo "Installed OpenCode plugin bundle: $(OPENCODE_PLUGIN_LINK)"
-	@if [ -L "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts" ] || [ ! -e "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts" ]; then \
-		ln -sfn "$(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts" "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts"; \
-		echo "Linked OpenCode plugin: $(OPENCODE_CONFIG_BASE)/plugins/nectere.ts -> $(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts"; \
-	else \
-		echo "Preserved existing non-symlink $(OPENCODE_CONFIG_BASE)/plugins/nectere.ts; link manually to $(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts if desired."; \
-	fi
+	@rm -f "$(OPENCODE_CONFIG_BASE)/plugins/nectere.ts"
+	@rm -rf "$(OPENCODE_CONFIG_BASE)/plugins/nectere"
+	@mkdir -p "$(OPENCODE_CONFIG_BASE)/plugins/nectere"
+	@cp "$(OPENCODE_PLUGIN_LINK)/plugins/nectere.ts" "$(OPENCODE_CONFIG_BASE)/plugins/nectere/index.ts"
+	@printf '%s\n' \
+		'{' \
+		'  "name": "nectere",' \
+		'  "private": true,' \
+		'  "type": "module",' \
+		'  "exports": { ".": "./index.ts" }' \
+		'}' > "$(OPENCODE_CONFIG_BASE)/plugins/nectere/package.json"
+	@echo "Installed OpenCode V2 plugin package: $(OPENCODE_CONFIG_BASE)/plugins/nectere"
+	@mkdir -p "$(OPENCODE_CONFIG_BASE)/commands" "$(OPENCODE_CONFIG_BASE)/skills"
+	@cp "$(OPENCODE_PLUGIN_LINK)/commands/nectere.md" "$(OPENCODE_CONFIG_BASE)/commands/nectere.md"
+	@rm -rf "$(OPENCODE_CONFIG_BASE)/skills/nectere"
+	@cp -R "$(OPENCODE_PLUGIN_LINK)/skills/nectere" "$(OPENCODE_CONFIG_BASE)/skills/nectere"
+	@echo "Installed OpenCode /nectere command and nectere skill"
 	@if [ ! -e "$(OPENCODE_CONFIG_BASE)/opencode.json" ] && [ ! -L "$(OPENCODE_CONFIG_BASE)/opencode.json" ]; then \
 		printf '%s\n' \
 			'import json, os, sys' \
 			'cfg_path, plugin_root = sys.argv[1], os.path.abspath(sys.argv[2])' \
 			'os.makedirs(os.path.dirname(os.path.abspath(cfg_path)), exist_ok=True)' \
-			'doc = {"$$schema": "https://opencode.ai/config.json", "mcp": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "enabled": True, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}' \
+			'doc = {"$$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
 			'with open(cfg_path, "w", encoding="utf-8") as f:' \
 			'    json.dump(doc, f, indent=2)' \
 			'    f.write("\n")' \
 			| python3 - "$(OPENCODE_CONFIG_BASE)/opencode.json" "$(OPENCODE_PLUGIN_LINK)"; \
 		echo "Wrote OpenCode config: $(OPENCODE_CONFIG_BASE)/opencode.json"; \
 	else \
-		echo "Existing $(OPENCODE_CONFIG_BASE)/opencode.json left untouched. Ensure mcp.nectere includes:"; \
+		echo "Existing $(OPENCODE_CONFIG_BASE)/opencode.json left untouched. Ensure mcp.servers.nectere includes:"; \
 		printf '%s\n' \
 			'import json, os, sys' \
 			'plugin_root = os.path.abspath(sys.argv[1])' \
-			'snippet = {"mcp": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "enabled": True, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}' \
+			'snippet = {"mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
 			'print(json.dumps(snippet, indent=2))' \
 			| python3 - "$(OPENCODE_PLUGIN_LINK)"; \
 	fi

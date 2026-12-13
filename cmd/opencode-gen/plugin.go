@@ -128,7 +128,9 @@ function isNectereToolName(toolName: string): boolean {
   if (!n) return false;
   if (n.startsWith("nex_")) return true;
   if (n.startsWith("nectere_nex_")) return true;
+  if (n.startsWith("nectere:nex_")) return true;
   if (n.includes("_nectere_nex_") || n.includes("-nectere_nex_")) return true;
+  if (n.includes("nectere_nex_")) return true;
   if (n.startsWith("mcp__") && n.includes("nectere")) return true;
   if (n.startsWith("mcp_nectere_")) return true;
   if (n.startsWith("mcp:") && n.includes("nectere")) return true;
