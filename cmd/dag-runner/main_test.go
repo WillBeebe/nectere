@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
@@ -231,4 +234,271 @@ func TestOfflineJevExperimentsCLI_EmptyAndPopulatedFilters(t *testing.T) {
 		filtRep.Cohorts[0].CheckpointGroup == "alpha" &&
 		len(filtRep.Cohorts[0].Treatments) == 1 && filtRep.Cohorts[0].Treatments[0].N == 1,
 		"unexpected filtRep: %+v", filtRep)
+}
+
+func TestParseRunnerFlags_HostOptions(t *testing.T) {
+	cases := []struct {
+		arg  string
+		want string
+	}{
+		{"auto", harness.HostAuto},
+		{"antigravity", harness.HostAntigravity},
+		{"codex", harness.HostCodex},
+		{"cursor", harness.HostCursor},
+		{"cursor-cli", harness.HostCursor},
+		{"claude", harness.HostClaude},
+		{"claude-code", harness.HostClaude},
+		{"opencode", harness.HostOpenCode},
+		{"opencode-cli", harness.HostOpenCode},
+	}
+	for _, tc := range cases {
+		opts, ver, err := parseRunnerFlags([]string{"--host", tc.arg})
+		drReq(t, err == nil && !ver && opts.Host == tc.want, "parseRunnerFlags(--host %q) = (%+v, %v, %v), want host %q", tc.arg, opts, ver, err, tc.want)
+	}
+
+	_, _, err := parseRunnerFlags([]string{"--host", "bogus-host"})
+	drReq(t, err != nil, "expected error for unsupported --host")
+	for _, token := range []string{"auto", "antigravity", "codex", "cursor", "claude", "opencode"} {
+		drReq(t, strings.Contains(err.Error(), token), "error %q missing supported host %q", err.Error(), token)
+	}
+}
+
+func TestInferPluginRoot_EnvAndMarkers(t *testing.T) {
+	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")
+
+	// Env precedence: PLUGIN_ROOT > CURSOR_PLUGIN_ROOT > CLAUDE_PLUGIN_ROOT.
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-root")
+	drReq(t, inferPluginRoot("") == "/tmp/claude-root", "got %q", inferPluginRoot(""))
+
+	t.Setenv("CURSOR_PLUGIN_ROOT", "/tmp/cursor-root")
+	drReq(t, inferPluginRoot("") == "/tmp/cursor-root", "got %q", inferPluginRoot(""))
+
+	t.Setenv("PLUGIN_ROOT", "/tmp/generic-root")
+	drReq(t, inferPluginRoot("") == "/tmp/generic-root", "got %q", inferPluginRoot(""))
+
+	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")
+
+	// Marker-based discovery from binary path under <root>/bin/dag-runner.
+	markers := []string{
+		"plugin.json",
+		filepath.Join(".codex-plugin", "plugin.json"),
+		filepath.Join("codex", "plugin.json"),
+		filepath.Join(".cursor-plugin", "plugin.json"),
+		filepath.Join("cursor", ".cursor-plugin", "plugin.json"),
+		filepath.Join(".claude-plugin", "plugin.json"),
+		filepath.Join("claude", ".claude-plugin", "plugin.json"),
+		filepath.Join("opencode", "opencode.json"),
+		"opencode.json",
+		"agents",
+	}
+	for _, marker := range markers {
+		root := t.TempDir()
+		target := filepath.Join(root, marker)
+		if marker == "agents" {
+			drReq(t, os.MkdirAll(target, 0o755) == nil, "mkdir %s", target)
+		} else {
+			drReq(t, os.MkdirAll(filepath.Dir(target), 0o755) == nil, "mkdir parent %s", target)
+			drReq(t, os.WriteFile(target, []byte("{}\n"), 0o644) == nil, "write %s", target)
+		}
+		exePath := filepath.Join(root, "bin", "dag-runner")
+		got := inferPluginRoot(exePath)
+		drReq(t, got == root, "marker %q: inferPluginRoot(%q) = %q, want %q", marker, exePath, got, root)
+	}
+}
+
+func TestResolveRunnerPaths_PerHostDataAndAgents(t *testing.T) {
+	home := t.TempDir()
+	root := t.TempDir()
+	unsetTestEnvs(t,
+		"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT",
+		"PLUGIN_DATA", "NECTERE_DATA_DIR", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"CODEX_HOME", "CURSOR_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR",
+		"XDG_DATA_HOME", "NECTERE_HOST",
+	)
+	t.Setenv("HOME", home)
+	t.Setenv("PLUGIN_ROOT", root)
+
+	for _, sub := range []string{"codex/agents", "cursor/agents", "claude/agents", "opencode/agents", "agents"} {
+		drReq(t, os.MkdirAll(filepath.Join(root, sub), 0o755) == nil, "mkdir %s", sub)
+	}
+
+	// Default home-based paths.
+	_, gotData, gotPD, gotAgents := resolveRunnerPaths(harness.HostCursor, "")
+	drReq(t, gotData == activeconv.DefaultCursorDataDir(home) && gotPD == gotData && gotAgents == filepath.Join(root, "cursor", "agents"),
+		"cursor default: data=%q pd=%q agents=%q", gotData, gotPD, gotAgents)
+
+	_, gotData, gotPD, gotAgents = resolveRunnerPaths(harness.HostClaude, "")
+	drReq(t, gotData == activeconv.DefaultClaudeDataDir(home) && gotPD == gotData && gotAgents == filepath.Join(root, "claude", "agents"),
+		"claude default: data=%q pd=%q agents=%q", gotData, gotPD, gotAgents)
+
+	_, gotData, gotPD, gotAgents = resolveRunnerPaths(harness.HostOpenCode, "")
+	drReq(t, gotData == activeconv.DefaultOpenCodeDataDir(home) && gotPD == gotData && gotAgents == filepath.Join(root, "opencode", "agents"),
+		"opencode default: data=%q pd=%q agents=%q", gotData, gotPD, gotAgents)
+
+	// Per-host *_CONFIG_DIR overrides.
+	cursorCfg := filepath.Join(t.TempDir(), "cursor-cfg")
+	claudeCfg := filepath.Join(t.TempDir(), "claude-cfg")
+	openCodeCfg := filepath.Join(t.TempDir(), "opencode-cfg")
+	t.Setenv("CURSOR_CONFIG_DIR", cursorCfg)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeCfg)
+	t.Setenv("OPENCODE_CONFIG_DIR", openCodeCfg)
+
+	_, gotData, _, _ = resolveRunnerPaths(harness.HostCursor, "")
+	drReq(t, gotData == filepath.Join(cursorCfg, "plugin_data", "cursor-nectere"), "cursor cfg data=%q", gotData)
+
+	_, gotData, _, _ = resolveRunnerPaths(harness.HostClaude, "")
+	drReq(t, gotData == filepath.Join(claudeCfg, "plugin_data", "claude-nectere"), "claude cfg data=%q", gotData)
+
+	_, gotData, _, _ = resolveRunnerPaths(harness.HostOpenCode, "")
+	drReq(t, gotData == filepath.Join(openCodeCfg, "plugin_data", "opencode-nectere"), "opencode cfg data=%q", gotData)
+
+	// Fallback to <root>/agents when host-specific agents dir does not exist.
+	plainRoot := t.TempDir()
+	t.Setenv("PLUGIN_ROOT", plainRoot)
+	_, _, _, gotAgents = resolveRunnerPaths(harness.HostClaude, "")
+	drReq(t, gotAgents == filepath.Join(plainRoot, "agents"), "fallback agents=%q", gotAgents)
+}
+
+func TestBuildDriverConfig_ApprovalPolicyOptionsAndExecTokenResolver(t *testing.T) {
+	unsetTestEnvs(t,
+		"NECTERE_CODEX_APPROVAL_POLICY",
+		"NECTERE_CURSOR_APPROVAL_POLICY",
+		"NECTERE_CLAUDE_APPROVAL_POLICY",
+		"NECTERE_OPENCODE_APPROVAL_POLICY",
+		"NECTERE_CURSOR_BIN",
+		"NECTERE_CLAUDE_BIN",
+		"NECTERE_CLAUDE_EFFORT",
+		"NECTERE_OPENCODE_BIN",
+		"NECTERE_OPENCODE_TRANSPORT",
+		"NECTERE_OPENCODE_URL",
+		"NECTERE_OPENCODE_ATTACH",
+	)
+
+	// Empty env leaves Options with only hmac_key (no empty entries).
+	emptyOpts := buildDriverOptions("hmac-test")
+	drReq(t, len(emptyOpts) == 1 && emptyOpts["hmac_key"] == "hmac-test", "unexpected emptyOpts: %#v", emptyOpts)
+
+	// Per-host approval policies do not bleed across hosts.
+	t.Setenv("NECTERE_CODEX_APPROVAL_POLICY", "on-request")
+	t.Setenv("NECTERE_CURSOR_APPROVAL_POLICY", "force")
+	t.Setenv("NECTERE_CLAUDE_APPROVAL_POLICY", "acceptEdits")
+	t.Setenv("NECTERE_OPENCODE_APPROVAL_POLICY", "allow")
+	drReq(t, resolveApprovalPolicy(harness.HostCodex) == "on-request", "codex policy")
+	drReq(t, resolveApprovalPolicy(harness.HostCursor) == "force", "cursor policy")
+	drReq(t, resolveApprovalPolicy(harness.HostClaude) == "acceptEdits", "claude policy")
+	drReq(t, resolveApprovalPolicy(harness.HostOpenCode) == "allow", "opencode policy")
+	drReq(t, resolveApprovalPolicy(harness.HostAntigravity) == "", "antigravity policy must be empty")
+
+	// NECTERE_OPENCODE_ATTACH falls back to NECTERE_OPENCODE_URL when unset.
+	t.Setenv("NECTERE_CURSOR_BIN", "/usr/local/bin/agent")
+	t.Setenv("NECTERE_CLAUDE_BIN", "/usr/local/bin/claude")
+	t.Setenv("NECTERE_CLAUDE_EFFORT", "high")
+	t.Setenv("NECTERE_OPENCODE_BIN", "/usr/local/bin/opencode")
+	t.Setenv("NECTERE_OPENCODE_TRANSPORT", "acp")
+	t.Setenv("NECTERE_OPENCODE_URL", "http://127.0.0.1:4096")
+
+	var smRef atomic.Pointer[swarm.Manager]
+	cfg := buildDriverConfig(harness.HostOpenCode, "/root", "/data", "/pdata", "/agents", "http://127.0.0.1:18080/mcp", "tok-1", "hmac-1", &smRef)
+	drReq(t, cfg.CursorBin == "/usr/local/bin/agent", "CursorBin=%q", cfg.CursorBin)
+	drReq(t, cfg.ClaudeBin == "/usr/local/bin/claude", "ClaudeBin=%q", cfg.ClaudeBin)
+	drReq(t, cfg.OpenCodeBin == "/usr/local/bin/opencode", "OpenCodeBin=%q", cfg.OpenCodeBin)
+	drReq(t, cfg.ApprovalPolicy == "allow", "ApprovalPolicy=%q", cfg.ApprovalPolicy)
+	drReq(t, cfg.AuthToken == "", "non-codex AuthToken should be empty, got %q", cfg.AuthToken)
+	drReq(t, cfg.Options["hmac_key"] == "hmac-1" &&
+		cfg.Options["claude_bin"] == "/usr/local/bin/claude" &&
+		cfg.Options["claude_effort"] == "high" &&
+		cfg.Options["opencode_bin"] == "/usr/local/bin/opencode" &&
+		cfg.Options["opencode_transport"] == "acp" &&
+		cfg.Options["opencode_url"] == "http://127.0.0.1:4096" &&
+		cfg.Options["opencode_attach"] == "http://127.0.0.1:4096",
+		"unexpected cfg.Options: %#v", cfg.Options)
+
+	// Explicit NECTERE_OPENCODE_ATTACH overrides NECTERE_OPENCODE_URL fallback.
+	t.Setenv("NECTERE_OPENCODE_ATTACH", "http://127.0.0.1:4097")
+	attachOpts := buildDriverOptions("hmac-1")
+	drReq(t, attachOpts["opencode_url"] == "http://127.0.0.1:4096" && attachOpts["opencode_attach"] == "http://127.0.0.1:4097",
+		"attach override opts: %#v", attachOpts)
+
+	// Codex receives bearer AuthToken; ExecTokenResolver is nil-safe before and after swarmMgrRef store.
+	codexCfg := buildDriverConfig(harness.HostCodex, "/root", "/data", "/pdata", "/agents", "http://127.0.0.1:18080/mcp", "tok-codex", "hmac-1", &smRef)
+	drReq(t, codexCfg.AuthToken == "tok-codex", "codex AuthToken=%q", codexCfg.AuthToken)
+	drReq(t, cfg.ExecTokenResolver != nil && cfg.ExecTokenResolver("conv-missing") == "", "ExecTokenResolver before store")
+
+	dataDir := t.TempDir()
+	sm, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer sm.Close()
+	smRef.Store(sm)
+	drReq(t, cfg.ExecTokenResolver("conv-missing") == "", "ExecTokenResolver for unknown conv")
+}
+
+func TestReadPortableAgentMarkdownBody_BOMAndFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+
+	// UTF-8 BOM + CRLF frontmatter + body.
+	bomPath := filepath.Join(dir, "worker.md")
+	drReq(t, os.WriteFile(bomPath, []byte("\xef\xbb\xbf---\r\nname: worker\r\ndescription: test\r\n---\r\n\r\nYou are a worker.\r\n"), 0o644) == nil, "write bomPath")
+	drReq(t, readPortableAgentMarkdownBody(bomPath) == "You are a worker.", "got %q", readPortableAgentMarkdownBody(bomPath))
+
+	// Frontmatter-only file ending with trailing "\n---" returns empty string.
+	emptyBodyPath := filepath.Join(dir, "empty.md")
+	drReq(t, os.WriteFile(emptyBodyPath, []byte("---\nname: empty\n---"), 0o644) == nil, "write emptyBodyPath")
+	drReq(t, readPortableAgentMarkdownBody(emptyBodyPath) == "", "got %q", readPortableAgentMarkdownBody(emptyBodyPath))
+
+	// Plain markdown without frontmatter returns trimmed body.
+	plainPath := filepath.Join(dir, "plain.md")
+	drReq(t, os.WriteFile(plainPath, []byte("\xef\xbb\xbf  Plain body  \r\n"), 0o644) == nil, "write plainPath")
+	drReq(t, readPortableAgentMarkdownBody(plainPath) == "Plain body", "got %q", readPortableAgentMarkdownBody(plainPath))
+
+	// resolveAgentPrompt uses <agentsDir>/<name>.md fallback when no .toml is present.
+	drReq(t, resolveAgentPrompt(nil, "", dir, "worker") == "You are a worker.", "resolveAgentPrompt md fallback")
+
+	// When <agentsDir>/<name>.toml exists, Codex TOML takes precedence and returns "".
+	drReq(t, os.WriteFile(filepath.Join(dir, "worker.toml"), []byte("developer_instructions = 'hi'\n"), 0o644) == nil, "write toml")
+	drReq(t, resolveAgentPrompt(nil, "", dir, "worker") == "", "resolveAgentPrompt toml precedence")
+}
+
+func TestOfflineDriverMeta_AllHosts(t *testing.T) {
+	cases := []struct {
+		host        string
+		display     string
+		auxPane     bool
+		proactive   bool
+		streamHTTP  bool
+		threadFork  bool
+		crossFamily bool
+	}{
+		{harness.HostAntigravity, "Antigravity (offline)", true, true, false, true, true},
+		{harness.HostCodex, "OpenAI Codex (offline)", false, false, true, true, false},
+		{harness.HostCursor, "Cursor Agent (offline)", false, false, true, false, true},
+		{harness.HostClaude, "Claude Code (offline)", false, false, true, true, false},
+		{harness.HostOpenCode, "OpenCode (offline)", false, false, true, true, true},
+	}
+	for _, tc := range cases {
+		meta := newOfflineDriver(tc.host).DriverMeta()
+		drReq(t, meta.Name == tc.host && meta.DisplayName == tc.display && !meta.Connected,
+			"host=%s meta=%+v", tc.host, meta)
+		c := meta.Capabilities
+		drReq(t, c.SupportsAuxPane == tc.auxPane &&
+			c.SupportsProactiveQuota == tc.proactive &&
+			c.SupportsStreamableHTTPMCP == tc.streamHTTP &&
+			c.SupportsThreadFork == tc.threadFork &&
+			c.SupportsTranscriptRead &&
+			c.CrossFamilyNative == tc.crossFamily &&
+			c.ModelProfile == tc.host,
+			"host=%s caps=%+v", tc.host, c)
+	}
+}
+
+func TestHarnessDriversRegistered(t *testing.T) {
+	registered := harness.Registered()
+	for _, host := range []string{
+		harness.HostAntigravity,
+		harness.HostCodex,
+		harness.HostCursor,
+		harness.HostClaude,
+		harness.HostOpenCode,
+	} {
+		drReq(t, slices.Contains(registered, host), "expected host %q in harness.Registered()=%v", host, registered)
+	}
 }

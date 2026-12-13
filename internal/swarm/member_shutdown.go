@@ -404,7 +404,7 @@ func (m *Manager) killMemberEnrollment(ctx context.Context, swarmID, callerConvI
 		ls.mu.Unlock()
 		return &KillMemberResult{Member: memCopy, WorktreeStatus: wtStatus, ArchivedTranscript: archivedPath}, fmt.Errorf("member @%s changed while teardown was in progress", target)
 	}
-	if !isShared && (transport == TransportExec || activeconv.IsExecConvID(convID)) {
+	if !isShared && (transport == TransportExec || activeconv.IsExecConvID(convID) || (memCopy != nil && (memCopy.ExecTokenID != "" || memCopy.ExecTokenGeneration > 0))) {
 		m.revokeExecMember(sid, target)
 	}
 	now := time.Now().UTC()
@@ -676,7 +676,7 @@ func (m *Manager) KillMembersBatch(ctx context.Context, req KillMembersBatchRequ
 		}
 		mem := ls.aggregate.Member(oc.target.name)
 		if mem != nil {
-			if !oc.shared && (mem.Transport == TransportExec || activeconv.IsExecConvID(mem.ConversationID)) {
+			if !oc.shared && (mem.Transport == TransportExec || activeconv.IsExecConvID(mem.ConversationID) || mem.ExecTokenID != "" || mem.ExecTokenGeneration > 0) {
 				m.revokeExecMember(sid, oc.target.name)
 			}
 			updated, killErr := ls.aggregate.FinalizeMemberTeardown(oc.target.reservation.lease, now)

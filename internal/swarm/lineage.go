@@ -1187,18 +1187,26 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 		}
 	case "cross_family":
 		byFam := make(map[string][]poolVerifierInfo)
+		nonAutoEligible := make([]poolVerifierInfo, 0, len(eligible))
 		for _, pv := range eligible {
-			fam := pv.ModelFamily
+			fam := strings.ToLower(strings.TrimSpace(pv.ModelFamily))
+			if fam == "" {
+				fam = inferModelFamily(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested)
+			}
 			if fam == "" {
 				fam = "other"
 			}
+			if fam == "auto" {
+				continue
+			}
+			nonAutoEligible = append(nonAutoEligible, pv)
 			byFam[fam] = append(byFam[fam], pv)
 		}
 		for fam := range byFam {
 			sortPool(byFam[fam])
 		}
 		picked := make(map[string]bool, wantCount)
-		for _, fam := range []string{"anthropic", "google", "other"} {
+		for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
 			if len(chosen) >= wantCount {
 				break
 			}
@@ -1209,7 +1217,7 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 		}
 		if len(chosen) < wantCount {
 			var rem []poolVerifierInfo
-			for _, pv := range eligible {
+			for _, pv := range nonAutoEligible {
 				if !picked[pv.Name] {
 					rem = append(rem, pv)
 				}
@@ -3027,12 +3035,15 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 				_ = disp.CloseRemoteMember(cCtx, sid, mt.memCopy)
 				cancel()
 			}
-		} else if mt.transport == TransportExec || activeconv.IsExecConvID(mt.convID) {
-			m.revokeExecMember(sid, mt.name)
-		} else if m.ls != nil && mt.convID != "" {
-			cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = m.ls.CancelCascadeInvocation(cCtx, mt.convID, true)
-			cancel()
+		} else {
+			if mt.transport == TransportExec || activeconv.IsExecConvID(mt.convID) || (mt.memCopy != nil && (mt.memCopy.ExecTokenID != "" || mt.memCopy.ExecTokenGeneration > 0)) {
+				m.revokeExecMember(sid, mt.name)
+			}
+			if mt.transport != TransportExec && !activeconv.IsExecConvID(mt.convID) && m.ls != nil && mt.convID != "" {
+				cCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = m.ls.CancelCascadeInvocation(cCtx, mt.convID, true)
+				cancel()
+			}
 		}
 	}
 
@@ -4997,6 +5008,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 						AllowSpillover:           true,
 						RequireStrictCrossFamily: true,
 						Buckets:                  m.bucketCtrl,
+						ModelProfile:             driverModelProfile(m.ls),
 						Congestion:               congSnap,
 					})
 					if rErr != nil || dec.Resolved.Enum == "" || dec.Family != "anthropic" || dec.FallbackFrom3P {

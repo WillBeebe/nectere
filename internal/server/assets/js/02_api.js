@@ -103,6 +103,13 @@
   const postJson = (path, body = {}) => (N.api?.fetch || api)(path, { method: 'POST', body: JSON.stringify(body) });
   let cachedDriver = null;
   let driverPromise = null;
+  function isSidecarHosted() {
+    const sc = window.sidecar;
+    if (!sc) return false;
+    if (sc.isHosted === false) return false;
+    if (cachedDriver?.capabilities?.supports_aux_pane === false) return false;
+    return typeof sc.isHosted === 'boolean' ? sc.isHosted : true;
+  }
   async function getDriver(opts = {}) {
     const force = Boolean(opts && opts.force);
     if (!force && cachedDriver) return cachedDriver;
@@ -404,7 +411,7 @@
   function openConversation(convId, opts = {}) {
     const clean = String(convId || '').trim();
     if (!clean) return;
-    if (window.sidecar?.ui?.toggleConversation && !opts?.forceViewer) {
+    if (isSidecarHosted() && window.sidecar?.ui?.toggleConversation && !opts?.forceViewer) {
       return window.sidecar.ui.toggleConversation(clean, isAuxView ? { split: 'left' } : { split: 'right', replace: true });
     }
     if (openTranscriptViewer(clean, opts)) return;
@@ -412,13 +419,35 @@
   }
   function openWorkspaceFile(pathOrUri) {
     if (!pathOrUri) return false;
-    const uri = String(pathOrUri).startsWith('file://') ? String(pathOrUri) : `file://${pathOrUri}`;
-    if (window.sidecar?.ui?.toggleAuxPane) {
+    const raw = String(pathOrUri).trim();
+    const uri = raw.startsWith('file://') ? raw : `file://${raw}`;
+    if (isSidecarHosted() && window.sidecar?.ui?.toggleAuxPane) {
       window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri });
       return true;
     }
-    N.ui?.showToast('Open Nectere inside Antigravity to inspect workspace files natively.', { variant: 'warn' });
-    return false;
+    let filePath = uri.replace(/^file:\/\//i, '');
+    try { filePath = decodeURIComponent(filePath); } catch (_) {}
+    filePath = filePath.replace(/\\/g, '/');
+    if (/^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
+    const drv = String(cachedDriver?.name || cachedDriver?.capabilities?.model_profile || '').toLowerCase();
+    const scheme = drv === 'cursor' ? 'cursor' : 'vscode';
+    const deepUrl = `${scheme}://file/${encodeURI(filePath)}`;
+    let opened = false;
+    if (typeof window.open === 'function') {
+      try {
+        window.open(deepUrl, '_blank', 'noopener');
+        opened = true;
+      } catch (_) {}
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      Promise.resolve(navigator.clipboard.writeText(filePath)).catch(() => {});
+    }
+    const label = scheme === 'cursor' ? 'Cursor' : 'VS Code';
+    N.ui?.showToast?.(
+      opened ? `Opening in ${label}: ${N.fmt.redactPaths(filePath)}` : `Copied path: ${N.fmt.redactPaths(filePath)}`,
+      { variant: 'info', durationMs: 2800 }
+    );
+    return opened;
   }
   function resolveOwnedPathUri(relPath, workspaceUris) {
     const clean = String(relPath || '').trim();
@@ -430,9 +459,32 @@
     const trimmed = base.replace(/\/+$/, '');
     return `${trimmed.startsWith('file://') ? trimmed : `file://${trimmed}`}/${clean.replace(/^\.\/+/, '')}`;
   }
+  function copyTextWithToast(text, okMsg, warnMsg) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      return Promise.resolve(navigator.clipboard.writeText(text)).then(
+        () => {
+          N.ui?.showToast?.(okMsg, { variant: 'ok', durationMs: 2800 });
+          return true;
+        },
+        () => {
+          N.ui?.showToast?.(warnMsg, { variant: 'warn', durationMs: 3500 });
+          return false;
+        }
+      );
+    }
+    N.ui?.showToast?.(warnMsg, { variant: 'warn', durationMs: 3500 });
+    return Promise.resolve(false);
+  }
   async function handoffToChat({ prompt, targetConvId = '', title = 'Nectere follow-up' }) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) return;
+    if (!isSidecarHosted()) {
+      return copyTextWithToast(
+        cleanPrompt,
+        'Copied prompt to clipboard — paste into your chat.',
+        'Clipboard unavailable — copy the prompt manually.'
+      );
+    }
     const destConv = targetConvId || currentConvId();
     try {
       if (destConv) {
@@ -448,13 +500,17 @@
       if (newId) openConversation(newId);
       N.ui?.showToast('Started conversation in chat.', { variant: 'ok', durationMs: 2800 });
     } catch (err) {
-      if (window.sidecar?.ui?.addArtifactComment) {
+      if (isSidecarHosted() && window.sidecar?.ui?.addArtifactComment) {
         window.sidecar.ui.addArtifactComment({
           uri: 'sidecar://nectere/dag_runner/', comment: cleanPrompt, pageTitle: title, fallbackConversationId: destConv || undefined,
         });
         return N.ui?.showToast('Staged prompt as a note in your chat composer.', { variant: 'info', durationMs: 4000 });
       }
-      N.ui?.showToast(`Could not reach chat: ${N.fmt.redactPaths(err.message)}`, { variant: 'err' });
+      return copyTextWithToast(
+        cleanPrompt,
+        'Copied prompt to clipboard — paste into your chat.',
+        `Could not reach chat: ${N.fmt.redactPaths(err.message)}`
+      );
     }
   }
   let lastTabTitle = '';
@@ -462,10 +518,11 @@
     const next = title || 'Nectere';
     if (next === lastTabTitle) return;
     lastTabTitle = next;
-    window.sidecar?.ui?.setTabTitle?.(next);
+    if (typeof document !== 'undefined') document.title = next;
+    if (isSidecarHosted()) window.sidecar?.ui?.setTabTitle?.(next);
   }
   function requestCredentialRefresh() {
-    if (window.sidecar?.auth?.requestCredentialRefresh) {
+    if (isSidecarHosted() && window.sidecar?.auth?.requestCredentialRefresh) {
       window.sidecar.auth.requestCredentialRefresh();
       N.ui?.showToast('Requested credential refresh from Antigravity.', { variant: 'info', durationMs: 3500 });
     } else N.ui?.showToast('Reload the Nectere panel to refresh session credentials.', { variant: 'warn' });
@@ -959,7 +1016,8 @@
     subList, flatRow, disclosure, diagCallout, er, toggleSet, syncElapsed, delegateClick, bindActivatedRows, bindSeg,
   };
   N.api = {
-    urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId,
+    urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId, isSidecarHosted,
+    getCachedDriver: () => cachedDriver,
     fetch: api, postJson, getDriver, getTranscript, openTranscriptViewer, closeTranscriptViewer,
     openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
     requestCredentialRefresh, createEventStream, normalizeWorkspaceKey, createUsageSync,

@@ -149,9 +149,42 @@ func (m *Manager) buildAndStoreExecEnvelope(req execauth.MintRequest, rotate boo
 	if m.execEnvelopes == nil {
 		m.execEnvelopes = make(map[string]activeconv.ExecAuthEnvelope)
 	}
-	m.execEnvelopes[execEnvelopeMapKey(req.SwarmID, req.MemberName)] = env
+	k := execEnvelopeMapKey(req.SwarmID, req.MemberName)
+	if old, ok := m.execEnvelopes[k]; ok && m.execEnvelopesByConv != nil {
+		if oldCID := strings.TrimSpace(old.ConversationID); oldCID != "" && oldCID != strings.TrimSpace(env.ConversationID) {
+			delete(m.execEnvelopesByConv, oldCID)
+		}
+	}
+	m.execEnvelopes[k] = env
+	if cid := strings.TrimSpace(env.ConversationID); cid != "" {
+		if m.execEnvelopesByConv == nil {
+			m.execEnvelopesByConv = make(map[string]activeconv.ExecAuthEnvelope)
+		}
+		m.execEnvelopesByConv[cid] = env
+	}
 	m.execAuthMu.Unlock()
 	return env, claims, nil
+}
+
+// LookupExecTokenByConv returns the active minted bearer exec token bound to convID.
+func (m *Manager) LookupExecTokenByConv(convID string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return "", false
+	}
+	m.execAuthMu.RLock()
+	env, ok := m.execEnvelopesByConv[cid]
+	m.execAuthMu.RUnlock()
+	if !ok || strings.TrimSpace(env.ExecToken) == "" {
+		return "", false
+	}
+	if !env.ExpiresAt.IsZero() && time.Now().UTC().After(env.ExpiresAt) {
+		return "", false
+	}
+	return env.ExecToken, true
 }
 
 func (m *Manager) mintExecAuthForMember(swarmID, memberName, role, pubID, convID, wsRoot string, ttl time.Duration, previousGeneration uint64, replacement bool) (activeconv.ExecAuthEnvelope, execauth.Claims, error) {
@@ -190,8 +223,10 @@ func (m *Manager) rotateExecTokenForEnrollment(swarmID, memberName string, ttl t
 	if enrolled.Name != "" && !enrolled.Matches(mem) {
 		return activeconv.ExecAuthEnvelope{}, errors.New("executable enrollment changed")
 	}
-	if mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) {
-		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s in swarm %q is not a Style #3 executable member", name, swarmID)
+	isHTTPMCPLLM := mem.Transport != TransportComlink &&
+		(mem.ExecTokenID != "" || mem.ExecTokenGeneration > 0 || driverNeedsHTTPMCPExecAuth(m.ls))
+	if mem.Transport != TransportExec && !activeconv.IsExecConvID(mem.ConversationID) && !isHTTPMCPLLM {
+		return activeconv.ExecAuthEnvelope{}, fmt.Errorf("member @%s in swarm %q is not an exec-auth eligible member", name, swarmID)
 	}
 	if mem.ExecTokenGeneration == ^uint64(0) {
 		return activeconv.ExecAuthEnvelope{}, errors.New("execauth: token generation exhausted")
@@ -238,6 +273,11 @@ func (m *Manager) revokeExecMember(swarmID, memberName string) {
 	m.execAuthMu.Lock()
 	iss := m.execAuth
 	if k != "" && m.execEnvelopes != nil {
+		if old, ok := m.execEnvelopes[k]; ok && m.execEnvelopesByConv != nil {
+			if cid := strings.TrimSpace(old.ConversationID); cid != "" {
+				delete(m.execEnvelopesByConv, cid)
+			}
+		}
 		delete(m.execEnvelopes, k)
 	}
 	m.execAuthMu.Unlock()
@@ -256,8 +296,11 @@ func (m *Manager) revokeExecSwarm(swarmID string) {
 	prefix := strings.TrimSpace(swarmID) + "\x00"
 	m.execAuthMu.Lock()
 	iss := m.execAuth
-	for k := range m.execEnvelopes {
+	for k, old := range m.execEnvelopes {
 		if strings.HasPrefix(k, prefix) {
+			if cid := strings.TrimSpace(old.ConversationID); cid != "" && m.execEnvelopesByConv != nil {
+				delete(m.execEnvelopesByConv, cid)
+			}
 			delete(m.execEnvelopes, k)
 		}
 	}

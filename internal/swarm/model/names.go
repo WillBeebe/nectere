@@ -32,6 +32,8 @@ func InferModelFamily(label, enum, requested string) string {
 		strings.Contains(joined, "o4-") ||
 		strings.Contains(joined, "codex"):
 		return "openai"
+	case strings.Contains(joined, "composer"):
+		return "composer"
 	default:
 		return "other"
 	}

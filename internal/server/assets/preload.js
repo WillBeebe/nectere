@@ -9,6 +9,7 @@
   const strOr = (v) => (typeof v === 'string' ? v : null);
   const token = (injected && strOr(injected.token)) ?? params.get('token');
   const conversationId = (injected && strOr(injected.conversationId)) ?? params.get('conversationId');
+  const isHosted = Boolean(window.parent && window.parent !== window) && Boolean(injected || params.get('conversationId'));
 
   let currentWorkspaceUris = [];
   let hasInitialWorkspace = false;
@@ -183,10 +184,11 @@
   };
 
   window.sidecar = {
+    isHosted,
     conversationId,
     fetch: secureFetch,
     async getWorkspaceUris() {
-      if (window.parent === window) return [];
+      if (!isHosted && !hasInitialWorkspace) return [];
       await initialWorkspacePromise;
       return [...currentWorkspaceUris];
     },

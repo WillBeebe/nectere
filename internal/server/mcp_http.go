@@ -349,6 +349,28 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 	return r, http.StatusUnauthorized, "unauthorized"
 }
 
+// isSidecarHeaderAuth reports whether r was authenticated directly via the
+// X-Sidecar-Token header (and not a member-scoped exec bearer token, query
+// token, or Authorization Bearer fallback).
+func (s *Server) isSidecarHeaderAuth(r *http.Request) bool {
+	if s == nil || r == nil {
+		return false
+	}
+	if _, isExec := execContextFromRequest(r); isExec {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)) != "" {
+		return false
+	}
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		if execauth.IsExecToken(strings.TrimSpace(authz[7:])) {
+			return false
+		}
+	}
+	got := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
+	return got != "" && s.isTokenValid(got)
+}
+
 type mcpMemberCtxKey struct{}
 
 type verifiedMCPMember struct {
@@ -794,6 +816,11 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 				"subscribe":   false,
 				"listChanged": false,
 			},
+			"extensions": map[string]any{
+				"io.modelcontextprotocol/ui": map[string]any{
+					"mimeTypes": []string{mcp.MCPAppMimeType},
+				},
+			},
 		}
 		if cfg, ok := comlinkbridge.ConfigFromEnv(); ok {
 			caps["experimental"] = map[string]any{
@@ -928,7 +955,11 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 			}, true
 		}
 
-		res := s.executeMCPToolCall(r.Context(), params.Name, boundArgs)
+		execCtx := r.Context()
+		if s.isSidecarHeaderAuth(r) {
+			execCtx = mcp.WithSidecarTokenAuth(execCtx)
+		}
+		res := s.executeMCPToolCall(execCtx, params.Name, boundArgs)
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,

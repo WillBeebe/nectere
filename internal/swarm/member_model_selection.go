@@ -631,6 +631,7 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		TaskCostTier:   taskCostTier,
 		Models:         models,
 		Buckets:        bc,
+		ModelProfile:   driverModelProfile(m.ls),
 		Congestion:     cong,
 	})
 	if !ok || nextEnum == "" || strings.EqualFold(nextEnum, mem.ModelEnum) {
@@ -884,7 +885,9 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
 	}
 	var customLadder []string
-	if len(ls.aggregate.EscalationLadder()) > 0 && !isDefaultEscalationLadder(ls.aggregate.EscalationLadder()) {
+	if len(ls.aggregate.EscalationLadder()) > 0 &&
+		!isDefaultEscalationLadder(ls.aggregate.EscalationLadder()) &&
+		!slices.Equal(ls.aggregate.EscalationLadder(), DefaultCursorEscalationLadder) {
 		customLadder = ls.aggregate.EscalationLadder()
 	}
 
@@ -940,6 +943,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		CustomLadder:             customLadder,
 		Models:                   evalModels,
 		Buckets:                  bc,
+		ModelProfile:             driverModelProfile(manager.ls),
 		Congestion:               cong,
 	})
 	if !ok {
@@ -1117,6 +1121,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		LastSwitchAt:             mem.LastModelSwitchAt,
 		HorizontalSwitches:       mem.HorizontalSwitches,
 		Buckets:                  m.bucketCtrl,
+		ModelProfile:             driverModelProfile(m.ls),
 		Congestion:               m.CongestionSnapshot(),
 	})
 	if err != nil || dec.Resolved.Enum == "" || strings.EqualFold(dec.Resolved.Enum, mem.ModelEnum) {

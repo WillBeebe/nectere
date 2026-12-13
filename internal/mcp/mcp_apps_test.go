@@ -77,6 +77,35 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 				t.Fatalf("tool %s has _meta.ui without resourceUri: %+v", d.Name, uiMap)
 			}
 			gotUI[d.Name] = uri
+			if flatURI, _ := meta["ui/resourceUri"].(string); flatURI != uri {
+				t.Fatalf("tool %s _meta[\"ui/resourceUri\"] = %q, want %q", d.Name, flatURI, uri)
+			}
+			if tpl, _ := meta["openai/outputTemplate"].(string); tpl != uri {
+				t.Fatalf("tool %s _meta[\"openai/outputTemplate\"] = %q, want %q", d.Name, tpl, uri)
+			}
+			if acc, _ := meta["openai/widgetAccessible"].(bool); !acc {
+				t.Fatalf("tool %s _meta[\"openai/widgetAccessible\"] = %v, want true", d.Name, meta["openai/widgetAccessible"])
+			}
+			if pb, _ := meta["openai/widgetPrefersBorder"].(bool); !pb {
+				t.Fatalf("tool %s _meta[\"openai/widgetPrefersBorder\"] = %v, want true", d.Name, meta["openai/widgetPrefersBorder"])
+			}
+		} else {
+			if _, hasFlat := meta["ui/resourceUri"]; hasFlat {
+				t.Fatalf("tool %s must not declare flat _meta[\"ui/resourceUri\"] without _meta.ui", d.Name)
+			}
+			if _, hasTpl := meta["openai/outputTemplate"]; hasTpl {
+				t.Fatalf("tool %s must not declare _meta[\"openai/outputTemplate\"] without _meta.ui", d.Name)
+			}
+		}
+		if d.Name == "nex_swarm_status" {
+			if acc, _ := meta["openai/widgetAccessible"].(bool); !acc {
+				t.Fatalf("nex_swarm_status _meta[\"openai/widgetAccessible\"] = %v, want true", meta["openai/widgetAccessible"])
+			}
+			for _, forbidden := range []string{"ui", "ui/resourceUri", "openai/outputTemplate", "openai/widgetPrefersBorder"} {
+				if _, exists := meta[forbidden]; exists {
+					t.Fatalf("nex_swarm_status must not declare _meta[%q]", forbidden)
+				}
+			}
 		}
 	}
 
@@ -296,13 +325,43 @@ func TestMCPAppResources_ListReadAndContentContracts(t *testing.T) {
 
 func assertPrefersBorderTrue(t *testing.T, uri string, meta map[string]any) {
 	t.Helper()
-	uiMap, ok := meta["ui"].(map[string]any)
-	if !ok {
-		t.Fatalf("resource %s missing _meta.ui: %+v", uri, meta)
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal meta for %s: %v", uri, err)
 	}
-	pb, ok := uiMap["prefersBorder"].(bool)
-	if !ok || !pb {
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal meta for %s: %v", uri, err)
+	}
+	uiMap, ok := wire["ui"].(map[string]any)
+	if !ok {
+		t.Fatalf("resource %s missing _meta.ui: %+v", uri, wire)
+	}
+	if pb, ok := uiMap["prefersBorder"].(bool); !ok || !pb {
 		t.Fatalf("resource %s _meta.ui.prefersBorder = %v, want true", uri, uiMap["prefersBorder"])
+	}
+	csp, ok := uiMap["csp"].(map[string]any)
+	if !ok {
+		t.Fatalf("resource %s missing _meta.ui.csp: %+v", uri, uiMap)
+	}
+	for _, k := range []string{"connectDomains", "resourceDomains"} {
+		arr, ok := csp[k].([]any)
+		if !ok || len(arr) != 0 {
+			t.Fatalf("resource %s _meta.ui.csp.%s = %#v, want empty JSON array []", uri, k, csp[k])
+		}
+	}
+	if pb, ok := wire["openai/widgetPrefersBorder"].(bool); !ok || !pb {
+		t.Fatalf("resource %s _meta[\"openai/widgetPrefersBorder\"] = %v, want true", uri, wire["openai/widgetPrefersBorder"])
+	}
+	oaiCSP, ok := wire["openai/widgetCSP"].(map[string]any)
+	if !ok {
+		t.Fatalf("resource %s missing _meta[\"openai/widgetCSP\"]: %+v", uri, wire)
+	}
+	for _, k := range []string{"connect_domains", "resource_domains"} {
+		arr, ok := oaiCSP[k].([]any)
+		if !ok || len(arr) != 0 {
+			t.Fatalf("resource %s _meta[\"openai/widgetCSP\"].%s = %#v, want empty JSON array []", uri, k, oaiCSP[k])
+		}
 	}
 }
 
@@ -1465,4 +1524,468 @@ for (const host of ["codex","cursor-fixture","Antigravity"]) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("card host navigation: %v %s", err, out)
 	}
+}
+
+func TestMCPApp_PortableBridgeAndOpenAIAdapterJS(t *testing.T) {
+	baseCSSBytes, err := mcpAppAssetsFS.ReadFile(mcpAppBaseCSSPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseCSS := string(baseCSSBytes)
+	for _, tok := range []string{"--sa-top", "--sa-right", "--sa-bottom", "--sa-left", `:root[data-display-mode="fullscreen"] .list-scroll`} {
+		if !strings.Contains(baseCSS, tok) {
+			t.Fatalf("base.css missing portable host token %q", tok)
+		}
+	}
+
+	for _, uri := range []string{MCPAppSwarmCardURI, MCPAppProofCardURI, MCPAppMeshCardURI} {
+		res, err := ReadMCPAppResource(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Text) >= MCPAppMaxHTMLBytes {
+			t.Fatalf("composed %s %d >= %d", uri, len(res.Text), MCPAppMaxHTMLBytes)
+		}
+		t.Logf("composed %s: %d bytes (< %d)", uri, len(res.Text), MCPAppMaxHTMLBytes)
+	}
+
+	swarmRes, err := ReadMCPAppResource(MCPAppSwarmCardURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sStart, sEnd := strings.LastIndex(swarmRes.Text, "<script>"), strings.LastIndex(swarmRes.Text, "</script>")
+	if sStart < 0 || sEnd <= sStart {
+		t.Fatal("swarm-card.html missing script")
+	}
+	swarmJS := swarmRes.Text[sStart+len("<script>") : sEnd]
+
+	harnessPrefix := `
+const assert = (c, m) => { if (!c) throw new Error("ASSERT: " + m); };
+const runHostHarness = async (setupFn, bodyFn) => {
+  const posted = [];
+  const attrs = {};
+  const cssProps = {};
+  const listeners = {};
+  const elAttrs = (el) => {
+    el._attrs = {};
+    el.setAttribute = (k, v) => { el._attrs[k] = String(v); if (k === "hidden") el.hidden = true; };
+    el.getAttribute = (k) => (k in el._attrs ? el._attrs[k] : null);
+    el.removeAttribute = (k) => { delete el._attrs[k]; if (k === "hidden") el.hidden = false; };
+  };
+  const mkEl = (id) => {
+    const ls = {};
+    let _html = "";
+    const el = {
+      id, value: "", textContent: id === "btn-board" ? "Open" : "", hidden: false, disabled: false, style: {},
+      _openBoards: [], _folds: [], _views: [], _dynByAct: {},
+      addEventListener: (ev, fn) => { (ls[ev] = ls[ev] || []).push(fn); },
+      getBoundingClientRect: () => ({ height: globalThis.__mockAppHeight || 320 }),
+      querySelector: (sel) => {
+        if (id === "content") {
+          const m = /^\[data-act="([^"]+)"\]$/.exec(sel);
+          if (m) return el._dynByAct[m[1]] || (m[1] === "open-board" ? el._openBoards[0] : null) || null;
+        }
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === '[data-act="open-board"]') {
+          return el._openBoards.length ? el._openBoards : (elMap["open-board-inline"] ? [elMap["open-board-inline"]] : []);
+        }
+        if (sel === '[data-act="toggle-fold"]') return el._folds;
+        if (sel === '[data-view]') return el._views;
+        return [];
+      },
+      click: async () => { for (const f of (ls.click || [])) await f({ target: el }); },
+    };
+    elAttrs(el);
+    Object.defineProperty(el, "innerHTML", {
+      get: () => _html,
+      set: (v) => {
+        _html = String(v || "");
+        if (id !== "content") return;
+        el._openBoards = [];
+        el._folds = [];
+        el._views = [];
+        el._dynByAct = {};
+        for (const m of _html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)) {
+          const rawAttrs = m[1] || "", inner = m[2].replace(/<[^>]+>/g, "");
+          const actM = /data-act="([^"]+)"/.exec(rawAttrs);
+          const viewM = /data-view="([^"]+)"/.exec(rawAttrs);
+          const b = mkEl(actM ? ("dyn-" + actM[1]) : (viewM ? ("dyn-view-" + viewM[1]) : "dyn-btn"));
+          b.textContent = inner;
+          b.hidden = /\bhidden\b/i.test(rawAttrs);
+          if (viewM) b.setAttribute("data-view", viewM[1]);
+          if (actM) {
+            b.setAttribute("data-act", actM[1]);
+            if (actM[1] === "open-board") el._openBoards.push(b);
+            else if (actM[1] === "toggle-fold") el._folds.push(b);
+            else el._dynByAct[actM[1]] = b;
+          }
+          if (viewM) el._views.push(b);
+        }
+      },
+    });
+    return el;
+  };
+  const elMap = {
+    content: mkEl("content"),
+    "btn-board": mkEl("btn-board"),
+    "btn-refresh": mkEl("btn-refresh"),
+    "btn-attach": mkEl("btn-attach"),
+    "action-note": mkEl("action-note"),
+    "open-board-inline": mkEl("open-board-inline"),
+    app: mkEl("app"),
+  };
+  globalThis.__mockAppHeight = 320;
+  delete globalThis.openai;
+  globalThis.window = globalThis;
+  globalThis.parent = { postMessage: (msg) => posted.push(msg) };
+  globalThis.ResizeObserver = undefined;
+  globalThis.setTimeout = () => 1;
+  globalThis.clearTimeout = () => {};
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+  globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+  globalThis.document = {
+    documentElement: {
+      style: { setProperty: (k, v) => { cssProps[k] = v; } },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] || null,
+      clientWidth: 640,
+      getBoundingClientRect: () => ({ height: globalThis.__mockAppHeight || 320 }),
+    },
+    body: { scrollHeight: 320 },
+    head: { appendChild: () => {} },
+    visibilityState: "visible",
+    getElementById: (id) => elMap[id] || null,
+    createElement: () => mkEl("dyn"),
+  };
+  globalThis.addEventListener = (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); };
+  if (setupFn) setupFn({ posted, attrs, cssProps, listeners, elMap });
+  ` + swarmJS + `
+  const replyRPC = (method, resultOrFn) => {
+    const req = posted.find((m) => m.method === method && m.id !== undefined);
+    if (!req) return null;
+    const res = typeof resultOrFn === "function" ? resultOrFn(req) : resultOrFn;
+    (listeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: req.id, result: res } }));
+    return req;
+  };
+  const replyAll = (handlerFn) => {
+    for (const m of posted.slice()) {
+      if (m.method && m.id !== undefined && !m._replied) {
+        m._replied = true;
+        const r = handlerFn(m);
+        if (r !== undefined) {
+          (listeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", id: m.id, result: r } }));
+        }
+      }
+    }
+  };
+  const sendNotif = (method, params) => {
+    (listeners.message || []).forEach((fn) => fn({ source: window.parent, data: { jsonrpc: "2.0", method, params } }));
+  };
+  await bodyFn({ posted, attrs, cssProps, listeners, elMap, replyRPC, replyAll, sendNotif });
+};
+`
+
+	runGJSTestScript(t, harnessPrefix+`
+const runPromise = (p) => {
+  let done = false, err = null;
+  p.then(() => { done = true; }, (e) => { err = e; done = true; });
+  if (typeof imports !== "undefined" && imports.gi && imports.gi.GLib) {
+    const ctx = imports.gi.GLib.MainContext.default();
+    while (!done) ctx.iteration(true);
+  }
+  if (err) throw err;
+};
+runPromise((async () => {
+  // 1. Cursor / non-Antigravity host: fullscreen fallback, safeAreaInsets, maxHeight clamping, stripped _meta, ui/message fallback.
+  await runHostHarness(null, async ({ posted, attrs, cssProps, elMap, replyRPC, replyAll, sendNotif }) => {
+    replyRPC("ui/initialize", {
+      hostInfo: { name: "Cursor", version: "2.6.0" },
+      hostCapabilities: { updateModelContext: {}, message: {}, openLinks: {} },
+      hostContext: {
+        theme: "dark",
+        displayMode: "inline",
+        availableDisplayModes: ["inline", "fullscreen"],
+        containerDimensions: { maxHeight: 540 },
+        safeAreaInsets: { top: 12, right: 8, bottom: 16, left: 4 },
+      },
+    });
+    await Promise.resolve();
+    assert(attrs["data-theme"] === "dark", "theme applied");
+    assert(attrs["data-display-mode"] === "inline", "display mode inline");
+    assert(cssProps["--sa-top"] === "12px" && cssProps["--sa-right"] === "8px" && cssProps["--sa-bottom"] === "16px" && cssProps["--sa-left"] === "4px", "safeAreaInsets CSS vars applied");
+    assert(elMap["btn-board"].hidden === false && elMap["btn-board"].textContent === "Expand", "fullscreen fallback sets btn-board Expand");
+    assert(elMap["btn-attach"].hidden === false, "attach button enabled when updateModelContext supported");
+    assert(elMap["open-board-inline"].hidden === false && elMap["open-board-inline"].textContent === "Expand", "inline [data-act=open-board] shows Expand");
+
+    // Size clamping to containerDimensions.maxHeight (540 < 800).
+    posted.length = 0;
+    globalThis.__mockAppHeight = 950;
+    sendNotif("ui/notifications/host-context-changed", { containerDimensions: { maxHeight: 540 } });
+    const sz = posted.find((m) => m.method === "ui/notifications/size-changed");
+    assert(sz && sz.params.height === 540, "height clamped to containerDimensions.maxHeight=540, got " + (sz && sz.params.height));
+
+    // Default maxHeight=800 when containerDimensions.maxHeight omitted.
+    posted.length = 0;
+    globalThis.__mockAppHeight = 950;
+    sendNotif("ui/notifications/host-context-changed", { containerDimensions: {} });
+    const szDef = posted.find((m) => m.method === "ui/notifications/size-changed");
+    assert(szDef && szDef.params.height === 800, "default clamp 800, got " + (szDef && szDef.params.height));
+
+    // Clicking btn-board sends ui/request-display-mode fullscreen (NEVER com.google.antigravity/toggle-aux-pane).
+    posted.length = 0;
+    const pOpen = elMap["btn-board"].click();
+    replyAll((m) => m.method === "ui/request-display-mode" ? { mode: m.params.mode } : undefined);
+    await pOpen;
+    assert(!posted.some((m) => m.method === "com.google.antigravity/toggle-aux-pane"), "Cursor host must never invoke toggle-aux-pane");
+    assert(posted.some((m) => m.method === "ui/request-display-mode" && m.params.mode === "fullscreen"), "sent ui/request-display-mode fullscreen");
+    assert(attrs["data-display-mode"] === "fullscreen" && elMap["btn-board"].textContent === "Collapse", "entered fullscreen Collapse");
+
+    // Local re-renders (toggle-fold, data-view TD/LR) replace content.innerHTML with fresh Open HTML;
+    // sr() must re-apply su() so dynamic [data-act="open-board"] retains Collapse/Expand and does not revert to Open.
+    sendNotif("ui/notifications/tool-result", {
+      structuredContent: {
+        swarm: {
+          swarm_id: "swm-rerender-1", title: "Cursor Re-render Swarm", status: "active",
+          task_order: ["t1"], tasks: { t1: { name: "t1", status: "active", assignee: "w1" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "GPT-5" } },
+        },
+        ready_tasks: [],
+      },
+    });
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "tool-result preserves fullscreen Collapse on rendered open-board");
+    const lrBtn = elMap.content._views.find((v) => v.getAttribute("data-view") === "LR");
+    assert(Boolean(lrBtn), "expected LR view toggle button when graphOpen=true");
+    await lrBtn.click();
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "data-view LR re-render preserves Collapse");
+    await elMap.content._folds[0].click();
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "toggle-fold collapse re-render preserves Collapse (not Open)");
+    await elMap.content._folds[0].click();
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse" && elMap.content._openBoards[0].hidden === false, "toggle-fold expand re-render preserves Collapse (not Open)");
+
+    // Stripped Antigravity _meta on non-Antigravity ui/update-model-context.
+    posted.length = 0;
+    const pAtt = elMap["btn-attach"].click();
+    replyAll((m) => m.method === "ui/update-model-context" ? {} : undefined);
+    await pAtt;
+    const upd = posted.find((m) => m.method === "ui/update-model-context");
+    assert(upd && upd.params.content[0].text.includes("swm-rerender-1") && !upd.params.content[0]._meta, "stripped _meta on non-Antigravity ui/update-model-context");
+  });
+
+  // 2. Host with only message + openLinks (no aux, no fullscreen/pip, no updateModelContext):
+  // blocks sidecar: URIs on non-Antigravity hosts, allows https dashboard_url via ui/open-link.
+  await runHostHarness(null, async ({ posted, elMap, replyRPC, replyAll, sendNotif }) => {
+    replyRPC("ui/initialize", {
+      hostInfo: { name: "Cursor-LinkOnly" },
+      hostCapabilities: { message: {}, openLinks: {} },
+      hostContext: { availableDisplayModes: ["inline"] },
+    });
+    await Promise.resolve();
+    assert(elMap["btn-board"].hidden === false && elMap["btn-board"].textContent === "Open", "openLinks keeps btn-board visible");
+    assert(elMap["btn-attach"].hidden === false, "attach button enabled via message capability");
+
+    // Without an external dashboard_url, fallback URL is sidecar://... which MUST be blocked on non-Antigravity hosts.
+    posted.length = 0;
+    await elMap["btn-board"].click();
+    assert(!posted.some((m) => m.method === "ui/open-link"), "non-Antigravity host must block ui/open-link for sidecar: URI");
+    assert(elMap["action-note"].textContent === "Link unavailable", "blocked sidecar: URI sets Link unavailable note");
+
+    // With an http(s) dashboard_url in tool-result, ui/open-link succeeds.
+    sendNotif("ui/notifications/tool-result", {
+      structuredContent: {
+        dashboard_url: "https://nectere.local/board",
+        swarm: { swarm_id: "swm-link-1", title: "Link Swarm", status: "active", task_order: [], tasks: {}, members: {} },
+        ready_tasks: [],
+      },
+    });
+    posted.length = 0;
+    const pBoard = elMap["btn-board"].click();
+    replyAll((m) => m.method === "ui/open-link" ? {} : undefined);
+    await pBoard;
+    assert(posted.some((m) => m.method === "ui/open-link" && m.params.url === "https://nectere.local/board"), "fallback to ui/open-link for https dashboard_url");
+
+    posted.length = 0;
+    const pMsg = elMap["btn-attach"].click();
+    replyAll((m) => m.method === "ui/message" ? {} : undefined);
+    await pMsg;
+    const msgReq = posted.find((m) => m.method === "ui/message");
+    assert(msgReq && msgReq.params.role === "user" && msgReq.params.content[0].text.includes("swm-link-1"), "fallback to ui/message");
+  });
+
+  // 3. Minimal host (no aux, no fullscreen/pip, no openLinks): hides btnBoard and keeps it hidden across local re-renders.
+  await runHostHarness(null, async ({ elMap, replyRPC, sendNotif }) => {
+    replyRPC("ui/initialize", {
+      hostInfo: { name: "MinimalHost" },
+      hostCapabilities: {},
+      hostContext: {},
+    });
+    await Promise.resolve();
+    assert(elMap["btn-board"].hidden === true && elMap["open-board-inline"].hidden === true, "minimal host hides board buttons");
+    sendNotif("ui/notifications/tool-result", {
+      structuredContent: {
+        swarm: {
+          swarm_id: "swm-min-1", title: "Minimal Re-render Swarm", status: "active",
+          task_order: ["t1"], tasks: { t1: { name: "t1", status: "active", assignee: "w1" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "GPT-5" } },
+        },
+        ready_tasks: [],
+      },
+    });
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].hidden === true && elMap.content._openBoards[0].getAttribute("hidden") !== null, "minimal host hides dynamic open-board after tool-result");
+    await elMap.content._folds[0].click();
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].hidden === true && elMap.content._openBoards[0].getAttribute("hidden") !== null, "minimal host keeps dynamic open-board hidden after toggle-fold re-render");
+  });
+
+  // 4. Antigravity host keeps toggle-aux-pane & _meta["com.google.antigravity/ui"].
+  await runHostHarness(null, async ({ posted, elMap, replyRPC, replyAll }) => {
+    replyRPC("ui/initialize", {
+      hostInfo: { name: "Antigravity" },
+      hostCapabilities: { updateModelContext: {}, experimental: { "com.google.antigravity/toggle-aux-pane": {} } },
+      hostContext: {},
+    });
+    await Promise.resolve();
+    assert(elMap["btn-board"].hidden === false && elMap["btn-board"].textContent === "Open", "Antigravity keeps Open");
+    posted.length = 0;
+    const pAux = elMap["btn-board"].click();
+    replyAll((m) => m.method === "com.google.antigravity/toggle-aux-pane" ? {} : undefined);
+    await pAux;
+    assert(posted.some((m) => m.method === "com.google.antigravity/toggle-aux-pane"), "Antigravity calls toggle-aux-pane");
+    posted.length = 0;
+    const pAtt = elMap["btn-attach"].click();
+    replyAll((m) => m.method === "ui/update-model-context" ? {} : undefined);
+    await pAtt;
+    const upd = posted.find((m) => m.method === "ui/update-model-context");
+    assert(upd && upd.params.content[0]._meta && upd.params.content[0]._meta["com.google.antigravity/ui"].label === "Nectere Swarm", "Antigravity preserves _meta");
+  });
+
+  // 5. ChatGPT window.openai dual-bridge adapter.
+  const oaCalls = [];
+  await runHostHarness(() => {
+    globalThis.__mockAppHeight = 700;
+    globalThis.openai = {
+      theme: "dark",
+      displayMode: "inline",
+      maxHeight: 620,
+      safeArea: { insets: { top: 6, right: 0, bottom: 10, left: 0 } },
+      toolInput: { swarm_id: "swm-oa-1" },
+      toolOutput: {
+        swarm: {
+          swarm_id: "swm-oa-1", title: "OpenAI Bridge Swarm", status: "active",
+          task_order: ["t1"], tasks: { t1: { name: "t1", status: "active", assignee: "w1" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "GPT-5" } },
+        },
+        ready_tasks: [],
+      },
+      callTool: async (name, args) => { oaCalls.push({ op: "callTool", name, args }); return { structuredContent: { swarm: { swarm_id: "swm-oa-1", title: "Refreshed", status: "completed", task_order: [], tasks: {}, members: {} } } }; },
+      sendFollowUpMessage: async (p) => { oaCalls.push({ op: "sendFollowUp", p }); },
+      requestDisplayMode: async (p) => { oaCalls.push({ op: "displayMode", p }); return { mode: p.mode }; },
+      notifyIntrinsicHeight: (h) => { oaCalls.push({ op: "height", h }); },
+    };
+  }, async ({ posted, attrs, cssProps, elMap }) => {
+    await Promise.resolve();
+    assert(!posted.some((m) => m.method === "ui/initialize"), "window.openai mode skips ui/initialize RPC");
+    assert(attrs["data-theme"] === "dark" && cssProps["--sa-top"] === "6px", "window.openai applied theme and safeArea");
+    assert(elMap.content.innerHTML.includes("OpenAI Bridge Swarm"), "window.openai hydrated toolOutput immediately");
+    assert(oaCalls.some((c) => c.op === "height" && c.h === 620), "notifyIntrinsicHeight clamped to maxHeight=620");
+    await elMap["btn-refresh"].click();
+    assert(oaCalls.some((c) => c.op === "callTool" && c.name === "nex_swarm_status"), "refresh routed to window.openai.callTool");
+    await elMap["btn-attach"].click();
+    assert(oaCalls.some((c) => c.op === "sendFollowUp" && c.p.prompt.includes("Refreshed") && c.p.prompt.includes("swm-oa-1")), "attachContext routed to sendFollowUpMessage");
+    await elMap["btn-board"].click();
+    assert(oaCalls.some((c) => c.op === "displayMode" && c.p.mode === "fullscreen") && attrs["data-display-mode"] === "fullscreen", "openBoard routed to requestDisplayMode");
+  });
+
+  // 6. Claude / OpenCode pip display mode fallback (availableDisplayModes includes "pip" without "fullscreen").
+  await runHostHarness(null, async ({ posted, attrs, elMap, replyRPC, replyAll, sendNotif }) => {
+    replyRPC("ui/initialize", {
+      hostInfo: { name: "Claude", version: "1.0" },
+      hostCapabilities: { openLinks: {} },
+      hostContext: {
+        theme: "light",
+        displayMode: "inline",
+        availableDisplayModes: ["inline", "pip"],
+      },
+    });
+    await Promise.resolve();
+    assert(elMap["btn-board"].hidden === false && elMap["btn-board"].textContent === "Expand", "pip fallback sets btn-board Expand");
+    assert(elMap["btn-board"].getAttribute("aria-label") === "Expand card to pip", "pip aria-label Expand card to pip");
+
+    posted.length = 0;
+    const pPip = elMap["btn-board"].click();
+    replyAll((m) => m.method === "ui/request-display-mode" ? { mode: m.params.mode } : undefined);
+    await pPip;
+    assert(!posted.some((m) => m.method === "com.google.antigravity/toggle-aux-pane"), "pip host must never invoke toggle-aux-pane");
+    assert(posted.some((m) => m.method === "ui/request-display-mode" && m.params.mode === "pip"), "sent ui/request-display-mode pip");
+    assert(attrs["data-display-mode"] === "pip" && elMap["btn-board"].textContent === "Collapse", "entered pip Collapse");
+    assert(elMap["btn-board"].getAttribute("aria-label") === "Exit pip", "pip aria-label Exit pip");
+
+    sendNotif("ui/notifications/tool-result", {
+      structuredContent: {
+        swarm: {
+          swarm_id: "swm-pip-1", title: "PiP Swarm", status: "active",
+          task_order: ["t1"], tasks: { t1: { name: "t1", status: "active", assignee: "w1" } },
+          members: { w1: { name: "w1", role: "worker", model_label: "Claude" } },
+        },
+        ready_tasks: [],
+      },
+    });
+    assert(elMap.content._openBoards.length === 1 && elMap.content._openBoards[0].textContent === "Collapse", "tool-result preserves pip Collapse on rendered open-board");
+
+    posted.length = 0;
+    const pInline = elMap["btn-board"].click();
+    replyAll((m) => m.method === "ui/request-display-mode" ? { mode: m.params.mode } : undefined);
+    await pInline;
+    assert(posted.some((m) => m.method === "ui/request-display-mode" && m.params.mode === "inline"), "toggled pip back to inline");
+    assert(attrs["data-display-mode"] === "inline" && elMap["btn-board"].textContent === "Expand", "returned to inline Expand");
+  });
+
+  // 7. Non-Antigravity window.openai openExternal guard blocks sidecar: URIs and allows https URLs.
+  const extCalls = [];
+  await runHostHarness(() => {
+    globalThis.openai = {
+      theme: "light",
+      displayMode: "inline",
+      toolOutput: {
+        swarm: { swarm_id: "swm-ext-1", title: "OpenExternal Guard", status: "active", task_order: [], tasks: {}, members: {} },
+        ready_tasks: [],
+      },
+      openExternal: async (p) => { extCalls.push(p); },
+    };
+  }, async ({ elMap }) => {
+    await Promise.resolve();
+    await elMap["btn-board"].click();
+    assert(extCalls.length === 0, "openExternal must block sidecar: URI on non-Antigravity host");
+    assert(elMap["action-note"].textContent === "Link unavailable", "openExternal sidecar: block sets Link unavailable note");
+
+    globalThis.openai.toolOutput = {
+      dashboard_url: "https://nectere.local/ext-board",
+      swarm: { swarm_id: "swm-ext-1", title: "OpenExternal Guard", status: "active", task_order: [], tasks: {}, members: {} },
+      ready_tasks: [],
+    };
+    globalThis.openai.openExternal = async (p) => { extCalls.push(p); };
+    // Trigger syncOA via openai:set_globals listener
+    await elMap["btn-board"].click();
+    assert(extCalls.length === 0, "still blocked before set_globals updates toolOutput");
+  });
+  const extCalls2 = [];
+  await runHostHarness(() => {
+    globalThis.openai = {
+      theme: "light",
+      displayMode: "inline",
+      toolOutput: {
+        dashboard_url: "https://nectere.local/ext-board",
+        swarm: { swarm_id: "swm-ext-2", title: "OpenExternal HTTPS", status: "active", task_order: [], tasks: {}, members: {} },
+        ready_tasks: [],
+      },
+      openExternal: async (p) => { extCalls2.push(p); },
+    };
+  }, async ({ elMap }) => {
+    await Promise.resolve();
+    await elMap["btn-board"].click();
+    assert(extCalls2.length === 1 && extCalls2[0].href === "https://nectere.local/ext-board", "openExternal allows https dashboard_url");
+  });
+})());
+`)
 }

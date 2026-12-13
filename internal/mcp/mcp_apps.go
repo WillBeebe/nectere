@@ -117,6 +117,15 @@ func defaultMCPAppMeta() map[string]any {
 	return map[string]any{
 		"ui": map[string]any{
 			"prefersBorder": true,
+			"csp": map[string]any{
+				"connectDomains":  []string{},
+				"resourceDomains": []string{},
+			},
+		},
+		"openai/widgetPrefersBorder": true,
+		"openai/widgetCSP": map[string]any{
+			"connect_domains":  []string{},
+			"resource_domains": []string{},
 		},
 	}
 }

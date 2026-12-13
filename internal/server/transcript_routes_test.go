@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,6 +58,7 @@ type mockCodexDriverLS struct {
 	meta        mockStructuralMeta
 	transcripts map[string]*mockStructuralTranscript
 	txErr       error
+	tailCalls   int
 }
 
 func (m *mockCodexDriverLS) DriverMeta() mockStructuralMeta {
@@ -71,6 +73,19 @@ func (m *mockCodexDriverLS) GetTranscript(_ context.Context, convID string) (*mo
 		return tr, nil
 	}
 	return nil, errors.New("thread not found: " + convID)
+}
+
+func (m *mockCodexDriverLS) GetTranscriptTail(ctx context.Context, convID string, limit int) (*mockStructuralTranscript, error) {
+	m.tailCalls++
+	tr, err := m.GetTranscript(ctx, convID)
+	if err != nil || tr == nil {
+		return tr, err
+	}
+	cp := *tr
+	if limit > 0 && len(tr.Items) > limit {
+		cp.Items = append([]mockStructuralTranscriptItem(nil), tr.Items[len(tr.Items)-limit:]...)
+	}
+	return &cp, nil
 }
 
 func TestDriverAndTranscriptRoutes_FallbackAntigravity(t *testing.T) {
@@ -221,11 +236,11 @@ func TestDriverAndTranscriptRoutes_StructuralDriverProvider(t *testing.T) {
 		t.Fatalf("codex transcript mismatch: %+v", gotTr)
 	}
 
-	// Tail limit on structural transcript.
+	// Tail limit preserves GetTranscriptTail invocation when limit > 0.
 	var tailTr transcriptPayload
 	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/thr-codex-1?limit=2", nil, &tailTr)
-	if len(tailTr.Items) != 2 || tailTr.Items[0].ID != "i2" {
-		t.Fatalf("tail transcript mismatch: %+v", tailTr.Items)
+	if len(tailTr.Items) != 2 || tailTr.Items[0].ID != "i2" || drv.tailCalls != 1 {
+		t.Fatalf("tail transcript mismatch: items=%+v tailCalls=%d", tailTr.Items, drv.tailCalls)
 	}
 
 	// Unknown thread maps to 404.
@@ -234,6 +249,84 @@ func TestDriverAndTranscriptRoutes_StructuralDriverProvider(t *testing.T) {
 	// Verify exact JSON field names match harness.Meta / harness.Transcript contract.
 	rawMeta, _ := json.Marshal(gotMeta)
 	assertContainsAll(t, "driver json", string(rawMeta), `"supports_aux_pane":false`, `"supports_streamable_http_mcp":true`, `"supports_transcript_read":true`, `"model_profile":"codex"`)
+}
+
+func TestTranscriptRoute_ArchivedMemberFallback(t *testing.T) {
+	drv := &mockCodexDriverLS{
+		meta: mockStructuralMeta{
+			Name:      "cursor",
+			Connected: true,
+			Capabilities: mockStructuralCaps{
+				SupportsAuxPane:        false,
+				SupportsTranscriptRead: true,
+				CrossFamilyNative:      true,
+				ModelProfile:           "cursor",
+			},
+		},
+		transcripts: map[string]*mockStructuralTranscript{},
+	}
+	appRoot := t.TempDir()
+	h := newMCPTestServer(t, true, func(c *Config) {
+		c.DataDir = filepath.Join(appRoot, "sidecar_data")
+		c.LS = drv
+		c.Token = "tok-arch-fb"
+	})
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title:             "Archived Transcript Swarm",
+		GoalPurpose:       "Verify archived transcript fallback after KillMember",
+		CoordinatorConvID: "conv-arch-coord",
+	})
+	mem := mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: "conv-arch-coord",
+		Name:         "w-arch",
+		Role:         swarm.RoleWorker,
+		Brief:        "Work then get killed",
+	})
+	rawJSONL := strings.Join([]string{
+		`{"step":1,"type":"CORTEX_STEP_TYPE_USER_INPUT","timestamp":"2026-12-12T03:00:00Z","userInput":{"items":[{"text":"implement cursor card"}]}}`,
+		`{"type":"function_call","call_id":"call_1","name":"nex_work_report","status":"completed","output":"done"}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"cursor archived reply"}]}}`,
+	}, "\n") + "\n"
+	mustWriteTestFile(t, filepath.Join(appRoot, "brain", mem.ConversationID, ".system_generated", "logs", "transcript.jsonl"), []byte(rawJSONL))
+	kRes, err := h.Swarms.KillMember(context.Background(), snap.SwarmID, "conv-arch-coord", "w-arch", false)
+	if err != nil {
+		t.Fatalf("KillMember: %v", err)
+	}
+	if kRes.ArchivedTranscript == "" {
+		t.Fatalf("expected non-empty ArchivedTranscript path after KillMember")
+	}
+
+	ts := mustLiveServer(t, h.Handler)
+	var gotTr transcriptPayload
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/"+mem.ConversationID, nil, &gotTr)
+	if gotTr.ConversationID != mem.ConversationID || gotTr.Driver != "cursor" || gotTr.Status != "archived" ||
+		!strings.Contains(gotTr.Title, "@w-arch") || len(gotTr.Items) != 3 {
+		t.Fatalf("archived transcript mismatch: %+v", gotTr)
+	}
+	if gotTr.Items[0].Role != "user" || gotTr.Items[0].Text != "implement cursor card" ||
+		gotTr.Items[1].ToolName != "nex_work_report" ||
+		gotTr.Items[2].Role != "assistant" || gotTr.Items[2].Text != "cursor archived reply" {
+		t.Fatalf("archived transcript parsed items mismatch: %+v", gotTr.Items)
+	}
+
+	var tailTr transcriptPayload
+	mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/transcripts/"+mem.ConversationID+"?limit=1", nil, &tailTr)
+	if len(tailTr.Items) != 1 || tailTr.Items[0].Text != "cursor archived reply" {
+		t.Fatalf("archived transcript limit=1 mismatch: %+v", tailTr.Items)
+	}
+
+	// Verify fallback also works when LS is nil (archived exists -> 200; missing -> 503).
+	nilSrv := New(Config{PluginRoot: h.PluginRoot, DataDir: h.DataDir, Token: h.Token, LS: nil, Swarms: h.Swarms})
+	defer nilSrv.Close()
+	nilSrv.RegisterDriverAndMCPRoutes(nilSrv.mux)
+	nilTS := mustLiveServer(t, nilSrv.Handler())
+	var offTr transcriptPayload
+	mustLiveOK(t, h, nilTS.URL, http.MethodGet, "/api/transcripts/"+mem.ConversationID, nil, &offTr)
+	if offTr.Status != "archived" || len(offTr.Items) != 3 {
+		t.Fatalf("nil-LS archived fallback mismatch: %+v", offTr)
+	}
+	liveCheck(t, h, nilTS.URL, http.MethodGet, "/api/transcripts/conv-never-archived", nil, http.StatusServiceUnavailable)
 }
 
 func TestTranscriptViewerJS_StandaloneBrowserAndAntigravityHost(t *testing.T) {
@@ -291,10 +384,20 @@ function makeRichEl(tagName, id) {
   return el;
 }
 
+globalThis.Headers ??= class HeadersMock {
+  constructor(init) { this._m = new Map(Object.entries(init || {}).map(([k, v]) => [k.toLowerCase(), String(v)])); }
+  has(k) { return this._m.has(String(k).toLowerCase()); }
+  get(k) { const v = this._m.get(String(k).toLowerCase()); return v === undefined ? null : v; }
+  set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+};
+const openedUrls = [];
 const headEl = makeRichEl('HEAD', '__head');
 const bodyEl = makeRichEl('BODY', '__body');
 globalThis.document = {
+  readyState: 'complete',
+  title: '',
   hidden: false,
+  documentElement: makeRichEl('HTML', '__html'),
   head: headEl,
   body: bodyEl,
   getElementById: (id) => domById[id] || null,
@@ -308,14 +411,18 @@ Object.defineProperty(globalThis, 'navigator', {
   configurable: true,
   value: { clipboard: { writeText: async (txt) => { clipboardWrites.push(txt); } } },
 });
+globalThis.window.parent = globalThis.window;
+globalThis.window.addEventListener = () => {};
+globalThis.window.open = (u, t, f) => { openedUrls.push({ u, t, f }); return {}; };
 globalThis.window.location = { search: '?token=tok-browser-1&swarm=swm-1', pathname: '/' };
+let mockDriverResp = { name: 'cursor', display_name: 'Cursor', connected: true, capabilities: { supports_aux_pane: false } };
 globalThis.fetch = (url, opts) => {
   const u = String(url);
-  assert(opts?.headers?.['X-Sidecar-Token'] === 'tok-browser-1', 'fetch attaches X-Sidecar-Token from ?token=');
+  assert(opts?.headers?.get?.('X-Sidecar-Token') === 'tok-browser-1' || opts?.headers?.['X-Sidecar-Token'] === 'tok-browser-1', 'fetch attaches X-Sidecar-Token from ?token=');
   if (u === '/api/driver') {
     return Promise.resolve({
       ok: true, status: 200,
-      json: async () => ({ name: 'codex', display_name: 'OpenAI Codex', connected: true, capabilities: { supports_aux_pane: false } }),
+      json: async () => mockDriverResp,
     });
   }
   if (u.startsWith('/api/transcripts/')) {
@@ -323,7 +430,7 @@ globalThis.fetch = (url, opts) => {
       ok: true, status: 200,
       json: async () => ({
         conversation_id: 'thr-codex-9',
-        driver: 'codex',
+        driver: mockDriverResp.name,
         title: 'Worker <script>alert(1)</script> /home/user/repo/a.go',
         status: 'running',
         updated_at: '2026-12-12T02:45:00Z',
@@ -341,10 +448,23 @@ globalThis.fetch = (url, opts) => {
 const N = window.__nectere;
 N.ui = { showToast: (msg, opts) => toastCalls.push({ msg, opts }) };
 
-// 1. Standalone browser mode (no window.sidecar.ui.toggleConversation): opens transcript viewer modal.
-N.api.openConversation('thr-codex-9');
-
 runPromise((async () => {
+  // 0. preload.js in standalone browser sets window.sidecar.isHosted === false and omits sidecar.ui/auth.
+  assert(window.sidecar && window.sidecar.isHosted === false, 'standalone preload.js exposes isHosted=false');
+  assert(window.sidecar.ui === undefined && window.sidecar.auth === undefined, 'standalone preload.js omits ui and auth helpers');
+  const wsUris = await window.sidecar.getWorkspaceUris();
+  assert(Array.isArray(wsUris) && wsUris.length === 0, 'standalone getWorkspaceUris resolves [] immediately');
+
+  const hasHostedGuard = typeof N.api.isSidecarHosted === 'function';
+  if (hasHostedGuard) {
+    assert(N.api.isSidecarHosted() === false, 'isSidecarHosted() false when isHosted=false');
+  } else {
+    // Compatibility until 02_api.js ports isSidecarHosted() on its sibling branch.
+    delete window.sidecar;
+  }
+
+  // 1. Standalone browser mode: opens transcript viewer modal instead of posting toggleConversation.
+  N.api.openConversation('thr-codex-9');
   for (let i = 0; i < 40 && !domById['tx-viewer-body']?.innerHTML?.includes('nex_work_report'); i += 1) {
     await Promise.resolve();
   }
@@ -353,13 +473,40 @@ runPromise((async () => {
   assert(dlg && dlg.open === true, 'standalone openConversation opened transcript dialog');
   assert(appendedStyles.length === 1 && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.\d+)?px/i.test(appendedStyles[0].textContent), 'injected styles respect >=12px font size');
   assert(domById['tx-viewer-title'].textContent.includes('<script>alert(1)</script>') === true, 'textContent safely stores title (got: ' + domById['tx-viewer-title'].textContent + ', body: ' + domById['tx-viewer-body'].innerHTML + ')');
-  assert(domById['tx-viewer-pills'].innerHTML.includes('OpenAI Codex') && domById['tx-viewer-pills'].innerHTML.includes('running'), 'pills render the driver display name and status');
+  assert(domById['tx-viewer-pills'].innerHTML.toLowerCase().includes('cursor') && domById['tx-viewer-pills'].innerHTML.includes('running'), 'pills render driver and status');
   const bodyMarkup = domById['tx-viewer-body'].innerHTML;
   assert(bodyMarkup.includes('nex_work_report'), 'transcript body renders tool_name');
   assert(!bodyMarkup.includes('<b>ok</b>') && bodyMarkup.includes('&lt;b&gt;ok&lt;/b&gt;'), 'transcript body HTML-escapes item text');
   assert(!bodyMarkup.includes('/home/user/repo/secret.go') && bodyMarkup.includes('secret.go'), 'transcript body redacts local home path');
 
+  if (hasHostedGuard) {
+    // setTabTitle updates document.title in standalone browser.
+    N.api.setTabTitle('Nectere · 1/2 active');
+    assert(document.title === 'Nectere · 1/2 active', 'setTabTitle sets document.title');
+
+    // openWorkspaceFile opens cursor://file/ for cursor driver and vscode://file/ for codex driver.
+    assert(N.api.openWorkspaceFile('/Users/example/repo/a.go') === true, 'cursor openWorkspaceFile returns true');
+    assert(openedUrls.at(-1)?.u === 'cursor://file//Users/example/repo/a.go', 'cursor deep link mismatch: ' + openedUrls.at(-1)?.u);
+    mockDriverResp = { name: 'codex', display_name: 'OpenAI Codex', connected: true, capabilities: { supports_aux_pane: false } };
+    await N.api.getDriver({ force: true });
+    assert(N.api.openWorkspaceFile('file:///Users/example/repo/b.go') === true, 'codex openWorkspaceFile returns true');
+    assert(openedUrls.at(-1)?.u === 'vscode://file//Users/example/repo/b.go', 'vscode deep link mismatch: ' + openedUrls.at(-1)?.u);
+
+    // handoffToChat degrades to clipboard copy + toast in standalone browser.
+    clipboardWrites.length = 0;
+    toastCalls.length = 0;
+    await N.api.handoffToChat({ prompt: 'Diagnose cursor task' });
+    assert(clipboardWrites.length === 1 && clipboardWrites[0] === 'Diagnose cursor task', 'handoffToChat copied prompt to clipboard');
+    assert(toastCalls.some((t) => t.opts?.variant === 'ok' && t.msg.includes('clipboard')), 'handoffToChat showed clipboard toast');
+
+    // requestCredentialRefresh shows reload toast instead of posting to parent.
+    toastCalls.length = 0;
+    N.api.requestCredentialRefresh();
+    assert(toastCalls.some((t) => t.opts?.variant === 'warn' && t.msg.includes('Reload')), 'standalone requestCredentialRefresh shows warn toast');
+  }
+
   // Copy button writes formatted transcript to clipboard.
+  clipboardWrites.length = 0;
   domById['btn-tx-copy'].dispatchClick();
   await Promise.resolve();
   assert(clipboardWrites.length === 1 && clipboardWrites[0].includes('nex_work_report'), 'copy writes transcript to clipboard');
@@ -368,10 +515,24 @@ runPromise((async () => {
   domById['btn-tx-close'].dispatchClick();
   assert(dlg.open === false && clearedTimers.length >= 1, 'closing transcript viewer clears timer');
 
-  // 2. Inside Antigravity host (window.sidecar.ui.toggleConversation present): delegates natively unless forceViewer=true.
-  window.sidecar = { ui: { toggleConversation: (cid, opts) => hostToggleCalls.push({ cid, opts }) } };
-  N.api.openConversation('conv-antigravity-1');
-  assert(hostToggleCalls.length === 1 && hostToggleCalls[0].cid === 'conv-antigravity-1' && dlg.open === false, 'Antigravity host delegates to toggleConversation');
+  if (hasHostedGuard) {
+    // 2. Hosted iframe with supports_aux_pane=false still blocks toggleConversation and reaches openTranscriptViewer.
+    window.sidecar = { isHosted: true, fetch: window.sidecar.fetch, ui: { toggleConversation: (cid, opts) => hostToggleCalls.push({ cid, opts }) } };
+    N.api.openConversation('thr-codex-9');
+    assert(hostToggleCalls.length === 0 && dlg.open === true, 'supports_aux_pane=false blocks toggleConversation even when isHosted=true');
+    N.api.closeTranscriptViewer();
+
+    // 3. Inside Antigravity host (isHosted=true AND supports_aux_pane=true): delegates natively unless forceViewer=true.
+    mockDriverResp = { name: 'antigravity', display_name: 'Antigravity', connected: true, capabilities: { supports_aux_pane: true } };
+    await N.api.getDriver({ force: true });
+    N.api.openConversation('conv-antigravity-1');
+    assert(hostToggleCalls.length === 1 && hostToggleCalls[0].cid === 'conv-antigravity-1' && dlg.open === false, 'Antigravity host delegates to toggleConversation');
+  } else {
+    // 2. Inside Antigravity host (window.sidecar.ui.toggleConversation present): delegates natively unless forceViewer=true.
+    window.sidecar = { ui: { toggleConversation: (cid, opts) => hostToggleCalls.push({ cid, opts }) } };
+    N.api.openConversation('conv-antigravity-1');
+    assert(hostToggleCalls.length === 1 && hostToggleCalls[0].cid === 'conv-antigravity-1' && dlg.open === false, 'Antigravity host delegates to toggleConversation');
+  }
 
   N.api.openConversation('thr-codex-9', { forceViewer: true });
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
@@ -381,6 +542,28 @@ runPromise((async () => {
 })());
 `
 	runJSHarness(t, "transcript_viewer_ui",
-		[]string{"assets/js/01_format.js", "assets/js/02_api.js"},
+		[]string{"assets/preload.js", "assets/js/01_format.js", "assets/js/02_api.js"},
+		true, prelude, body)
+}
+
+func TestTranscriptPreloadHostedDetection(t *testing.T) {
+	prelude := jsDOMShim + `
+globalThis.document = {
+  readyState: 'complete',
+  documentElement: makeEl('__html', ''),
+  body: makeEl('__body', ''),
+  addEventListener: () => {},
+};
+globalThis.window.parent = { postMessage: () => {} };
+globalThis.window.addEventListener = () => {};
+globalThis.window.location = { search: '?token=tok-hosted-1&conversationId=conv-hosted-1', pathname: '/' };
+`
+	body := `
+assert(window.sidecar && window.sidecar.isHosted === true, 'hosted iframe with conversationId sets isHosted=true');
+assert(window.sidecar.conversationId === 'conv-hosted-1', 'hosted preload preserves conversationId');
+assert(typeof window.sidecar.ui?.toggleConversation === 'function', 'hosted preload attaches ui helpers');
+`
+	runJSHarness(t, "preload_hosted_detection",
+		[]string{"assets/preload.js"},
 		true, prelude, body)
 }

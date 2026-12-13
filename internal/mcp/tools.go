@@ -180,7 +180,7 @@ func buildToolDefinitions() []ToolDef {
 	}
 
 	const modelSelection = "Optional model ID or alias from nex_worker_manage(action=models). Use 'auto' to inherit the bound task's cost_tier, or 'auto:<tier>' for trivial, standard, complex or critical. Codex chooses an available model and supported reasoning effort for the tier. Antigravity uses its quota-aware cascade (e.g. flash-lite, flash-next, pro-next)."
-	memberSpecItem := obj(map[string]any{
+	memberSpecProps := map[string]any{
 		"name":                 str("Lowercase unique member name (e.g. ver-a, coder-1)"),
 		"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
 		"agent":                str("Optional custom agent name (defaults to nexum-worker, nexum-verifier, or liveness-deadlock-healer; resolves role/quota_class/capability_tags via AgentRegistry)"),
@@ -192,6 +192,8 @@ func buildToolDefinitions() []ToolDef {
 		"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 		"transport":            str("Execution transport: local (default Antigravity conversation), comlink (remote federated agent over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent with member-scoped execauth token), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 		"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+		"preferred_host_kind":  str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
+		"required_host_kind":   str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
 		"placement_policy":     enumStr("Optional per-member mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 		"fork_from":            str("Optional existing member name whose conversation history to fork"),
 		"permission_policy":    str("Optional per-member override: yolo, bounded_research, or strict"),
@@ -208,7 +210,17 @@ func buildToolDefinitions() []ToolDef {
 		"scoped_paths":         strArr("Optional relative paths for scoped dirty snapshot / disjoint worktree creation when workspace='worktree'"),
 		"include_dirty_paths":  boolP("When workspace='worktree' and scoped_paths[] is set, snapshot only matching dirty files via temporary GIT_INDEX_FILE without mutating main HEAD or .git/index"),
 		"allow_disjoint_dirty": boolP("Allow worktree creation when base checkout has dirty files disjoint from scoped_paths (auto-enabled when scoped_paths[] is set)"),
-	}, "name", "brief")
+	}
+	memberSpecItem := obj(memberSpecProps, "name", "brief")
+	poolSpecProps := make(map[string]any, len(memberSpecProps)+4)
+	for k, v := range memberSpecProps {
+		poolSpecProps[k] = v
+	}
+	poolSpecProps["n"] = intP("Optional homogeneous worker count for this pool")
+	poolSpecProps["count"] = intP("Alias for n")
+	poolSpecProps["tasks"] = strArr("Optional list of task names to shard across members in this pool")
+	poolSpecProps["witness_pool"] = strArr("Optional verifier pool distributed across tasks[] in this pool")
+	poolSpecItem := obj(poolSpecProps)
 
 	return []ToolDef{
 		{
@@ -218,6 +230,10 @@ func buildToolDefinitions() []ToolDef {
 				"ui": map[string]any{
 					"resourceUri": MCPAppSwarmCardURI,
 				},
+				"ui/resourceUri":             MCPAppSwarmCardURI,
+				"openai/outputTemplate":      MCPAppSwarmCardURI,
+				"openai/widgetAccessible":    true,
+				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
 				"title":                        str("Short human-readable swarm title"),
@@ -313,7 +329,8 @@ func buildToolDefinitions() []ToolDef {
 			Name:        "nex_swarm_status",
 			Description: "Inspect the live Nexum Swarm roster, models, active TaskLeases, ready tasks (CoordinationStore.ReadyTasks), unified effective_stats & orphan_hints, DiscoverSwarmGoal reclaimable/dependency/gate mismatch diagnostics, open Accords, and Zero-HITL attention log. ONLY call from a conversation that started or is actively enrolled in a Nexum Swarm (never call for unrelated sibling swarms shown in <nectere_workspace>).",
 			Meta: map[string]any{
-				"antigravity/alwaysLoad": true,
+				"antigravity/alwaysLoad":  true,
+				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":     str("Optional swarm ID (inferred from current conversation when omitted)"),
@@ -328,7 +345,7 @@ func buildToolDefinitions() []ToolDef {
 				"swarm_id":             str("Optional swarm ID (inferred from conversation)"),
 				"name":                 str("Lowercase worker name or base prefix when n>1 or tasks[] is set (required unless members[] or pools[] is provided)"),
 				"members":              map[string]any{"type": "array", "description": "Heterogeneous batch spawn list (max 512): enrolls verifiers first (default start_parked=true), then boots workers/planners concurrently", "items": memberSpecItem},
-				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])"},
+				"pools":                map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 512 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, preferred_host_kind, required_host_kind, placement_policy, start_parked, allow_spillover, workspace, subscriptions[])", "items": poolSpecItem},
 				"n":                    intP("Optional homogeneous worker count (spawns <name>-1..<name>-N concurrently, max 512; also accepts count alias)"),
 				"tasks":                strArr("Optional list of task names to shard across <name>-1..<name>-K (each claims one task atomically, max 512)"),
 				"role":                 str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
@@ -341,6 +358,8 @@ func buildToolDefinitions() []ToolDef {
 				"workspace":            str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
 				"transport":            str("Execution transport: local (default), comlink (remote federated worker/verifier over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
 				"comlink_peer":         str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
+				"preferred_host_kind":  str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
+				"required_host_kind":   str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
 				"placement_policy":     enumStr("Mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only (fail closed when 0 eligible peers)", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
 				"fork_from":            str("Optional existing member name whose conversation history to fork"),
 				"permission_policy":    str("Optional override: yolo, bounded_research, or strict"),
@@ -460,7 +479,8 @@ func buildToolDefinitions() []ToolDef {
 			Name:        "nex_work_report",
 			Description: "Submit a leased worker's deliverable into the content-addressed SHA-256 ArtifactStore and sign a Nexum ProtocolVersionV2 WorkReport with verified EvidenceManifest (attaching ChildSwarmProofRollups for delegated child swarms). Wakes required witnesses, reports remaining ready_tasks, and supports compound claim_next_ready=true or park=true (multi-swarm aware).",
 			Meta: map[string]any{
-				"antigravity/alwaysLoad": true,
+				"antigravity/alwaysLoad":  true,
+				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":                str("Optional swarm ID"),
@@ -782,7 +802,8 @@ func buildToolDefinitions() []ToolDef {
 			Name:        "nex_board_read",
 			Description: "Read Discussion Plane messages and Nexum Commitment Cards (leases, SHA-256 reports, witness reviews, Accords) with unread-aware defaults, author/task/accord/channel/thread/intent/kind/action/mention filters, format=compact|full|digest, optional artifact previews, and explicit mode/truncation/cursor metadata. Advances your LastReadSeq cursor ONLY on unfiltered reads (filtered reads—including channel/thread/intent filters—never advance LastReadSeq; tail mode advances to head_seq; forward mode advances only to the last returned entry seq).",
 			Meta: map[string]any{
-				"antigravity/alwaysLoad": true,
+				"antigravity/alwaysLoad":  true,
+				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":        str("Optional swarm ID"),
@@ -821,7 +842,8 @@ func buildToolDefinitions() []ToolDef {
 			Name:        "nex_wait",
 			Description: "Park cleanly in zero-token idle state until woken by an @mention, Nexum task/review commitment, or Accord ballot request. When swarm_id is omitted (when enrolled in >1 active swarm) or set to \"all\", atomically checks and parks across all active swarms via MarkWaitMulti (WakeModeEvents on child swarms, WakeModeMentions on parents). Refuses to park with parked=false, has_blocking=true when actionable work exists; parks cleanly with advisory note if holding active leases. A Codex root coordinator with one active swarm stays in the current chat (parked=false). Use nex_swarm_status to wait for reports and deliver the final findings here. End your turn on parked=true.",
 			Meta: map[string]any{
-				"antigravity/alwaysLoad": true,
+				"antigravity/alwaysLoad":  true,
+				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":  str("Optional swarm ID, or \"all\" to park across all active swarms (defaults to \"all\" when enrolled in >1 active swarm)"),
@@ -940,6 +962,10 @@ func buildToolDefinitions() []ToolDef {
 				"ui": map[string]any{
 					"resourceUri": MCPAppProofCardURI,
 				},
+				"ui/resourceUri":             MCPAppProofCardURI,
+				"openai/outputTemplate":      MCPAppProofCardURI,
+				"openai/widgetAccessible":    true,
+				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":                  str("Optional swarm ID (required when unverified or enrolled in multiple swarms)"),
@@ -985,12 +1011,18 @@ func buildToolDefinitions() []ToolDef {
 				"ui": map[string]any{
 					"resourceUri": MCPAppMeshCardURI,
 				},
+				"ui/resourceUri":             MCPAppMeshCardURI,
+				"openai/outputTemplate":      MCPAppMeshCardURI,
+				"openai/widgetAccessible":    true,
+				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
 				"swarm_id":                 str("Optional swarm ID context (not required; federation peer directory is global across the daemon)"),
 				"target_family":            str("Optional model family filter/ranking boost (e.g. 'google', 'anthropic')"),
 				"target_bucket":            str("Optional virtual quota bucket filter/ranking boost"),
 				"preferred_role":           str("Optional preferred host role hint ('general', 'worker', 'verifier_farm', 'edge')"),
+				"preferred_host_kind":      str("Optional preferred remote host kind ranking boost (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
+				"required_host_kind":       str("Optional required remote host kind filter (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
 				"require_git_ref":          boolP("Require remote host git_ref support (default false)"),
 				"require_online":           boolP("Return only online verified circuits (default false)"),
 				"require_verified_profile": boolP("Return only peers with Ed25519-verified introduction.Profile records (default false)"),

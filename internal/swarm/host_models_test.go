@@ -310,3 +310,96 @@ func TestCodexNamedFamiliesSelectAvailableGenerationAndEffort(t *testing.T) {
 		t.Errorf("independent checkpoint selection = %+v, %v", dec, err)
 	}
 }
+
+func makeCursorTestCatalog(now time.Time) []lsclient.ModelInfo {
+	r := now.Add(8 * time.Hour).UTC().Format(time.RFC3339)
+	return []lsclient.ModelInfo{
+		{ModelEnum: "auto", Label: "Auto", BucketID: "cursor-auto", QuotaKnown: true, QuotaPct: 100, ResetTime: r},
+		{ModelEnum: "composer-2-fast", Label: "Composer 2 Fast", BucketID: "cursor-composer", QuotaKnown: true, QuotaPct: 90, ResetTime: r},
+		{ModelEnum: "gemini-3-flash", Label: "Gemini 3 Flash", BucketID: "cursor-google", QuotaKnown: true, QuotaPct: 90, ResetTime: r, IsDefault: true},
+		{ModelEnum: "claude-4.6-sonnet", Label: "Claude 4.6 Sonnet", BucketID: "cursor-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r},
+		{ModelEnum: "claude-4.6-opus-max", Label: "Claude 4.6 Opus Max", BucketID: "cursor-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r},
+		{ModelEnum: "gpt-5.4", Label: "GPT-5.4", BucketID: "cursor-openai", QuotaKnown: true, QuotaPct: 85, ResetTime: r},
+	}
+}
+
+func TestCursorModelIDCatalogIsolationAndComposerFamily(t *testing.T) {
+	if fam := inferModelFamily("Composer 2 Fast", "composer-2-fast", ""); fam != "composer" {
+		t.Fatalf("inferModelFamily(composer-2-fast) = %q, want composer", fam)
+	}
+	if fam := inferModelFamily("Auto", "auto", ""); fam != "auto" {
+		t.Fatalf("inferModelFamily(auto) = %q, want auto", fam)
+	}
+	for _, id := range []string{"composer-2-fast", "composer-2", "gemini-3-flash", "claude-4.6-sonnet", "claude-4.6-opus-max"} {
+		if !IsCursorModelID(id) {
+			t.Fatalf("IsCursorModelID(%q) = false, want true", id)
+		}
+	}
+	for _, non := range []string{
+		"", "auto", "auto:trivial", "gpt-5.4",
+		"anthropic/claude-sonnet-5-5", "google/gemini-3-flash", "openai/gpt-5.4", "custom/composer-2",
+		"MODEL_GEMINI_FLASH", "flash-lite", "flash-next", "pro-next", "opus-high", "haiku", "sonnet", "opus",
+	} {
+		if IsCursorModelID(non) {
+			t.Fatalf("IsCursorModelID(%q) = true, want false", non)
+		}
+	}
+
+	now := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
+	cursorCat := makeCursorTestCatalog(now)
+	if !IsCursorModelCatalog(cursorCat, "") || !IsCursorModelCatalog(cursorCat, "cursor") {
+		t.Fatal("expected IsCursorModelCatalog=true for Cursor catalog")
+	}
+	for _, otherProf := range []string{"claude", "opencode", "codex", "antigravity"} {
+		if IsCursorModelCatalog(cursorCat, otherProf) {
+			t.Fatalf("IsCursorModelCatalog(cursorCat, %q) = true, want false", otherProf)
+		}
+	}
+	if IsCursorModelCatalog(makePublicDefaultTestCatalog(now), "cursor") ||
+		IsCursorModelCatalog(makeOpenCodeTestCatalog(now), "") ||
+		IsCursorModelCatalog(makeOpenCodeTestCatalog(now), "cursor") ||
+		IsCursorModelCatalog(makeClaudeTestCatalog(now), "claude") ||
+		IsCursorModelCatalog(makeCodexTestCatalog(now), "") {
+		t.Fatal("expected non-Cursor catalogs to remain isolated from IsCursorModelCatalog")
+	}
+	if !IsCursorModelCatalog(makeCodexTestCatalog(now), "cursor") {
+		t.Fatal("expected gpt-only catalog with profile=cursor to return IsCursorModelCatalog=true")
+	}
+
+	// Cursor cascade, escalation, and annealing.
+	for _, tc := range []struct {
+		tier, want string
+	}{
+		{CostTierTrivial, "composer-2-fast"},
+		{CostTierStandard, "gemini-3-flash"},
+		{CostTierComplex, "claude-4.6-sonnet"},
+		{CostTierCritical, "claude-4.6-opus-max"},
+	} {
+		dec, err := ResolveModelWithCascadeFromModels(cursorCat, CascadeRequest{
+			Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: tc.tier, ModelProfile: "cursor", Now: now,
+		})
+		if err != nil || dec.Resolved.Enum != tc.want {
+			t.Fatalf("Cursor auto %s = (%+v, %v), want %q", tc.tier, dec, err, tc.want)
+		}
+	}
+
+	// Vertical escalation and annealing across Cursor catalog.
+	if _, en, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+		CurrentEnum: "composer-2-fast", Role: RoleWorker, Models: cursorCat, ModelProfile: "cursor",
+	}); !ok || en != "gemini-3-flash" {
+		t.Fatalf("Cursor vertical escalation from composer-2-fast = (%q,%v), want gemini-3-flash", en, ok)
+	}
+	if _, en, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+		CurrentEnum: "claude-4.6-sonnet", Role: RoleWorker, Models: cursorCat, ModelProfile: "cursor",
+	}); !ok || en != "claude-4.6-opus-max" {
+		t.Fatalf("Cursor vertical escalation from claude-4.6-sonnet = (%q,%v), want claude-4.6-opus-max", en, ok)
+	}
+	if _, en, _, _, _, ok := SelectNextAnnealRung(AnnealingRequest{
+		CurrentEnum: "claude-4.6-opus-max", Role: RoleWorker, WarmLease: true, Models: cursorCat, ModelProfile: "cursor",
+	}); !ok || en != "gemini-3-flash" {
+		t.Fatalf("Cursor anneal from claude-4.6-opus-max = (%q,%v), want gemini-3-flash", en, ok)
+	}
+	if _, en, _, _, ok := NextEscalationTarget("composer-2-fast", "", "", nil); !ok || en != "gemini-3-flash" {
+		t.Fatalf("NextEscalationTarget(composer-2-fast) = (%q,%v), want gemini-3-flash", en, ok)
+	}
+}

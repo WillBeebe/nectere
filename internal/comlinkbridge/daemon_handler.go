@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/metrics"
 	"sort"
@@ -1673,6 +1674,9 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		HostLabel:                 hostLabel,
 		AcceptsSelf:               acceptsSelf,
 		DualLaneReady:             dualLaneReady,
+		NexumVersion:              NexumProtocolVersion,
+		AgreementProtocol:         ComlinkAgreementV3,
+		Capabilities:              DefaultFederationCapabilities(),
 		CPUCores:                  metricsSnap.CPUCores,
 		Load1mMilli:               metricsSnap.Load1mMilli,
 		CPUIdlePct:                metricsSnap.CPUIdlePct,
@@ -1692,6 +1696,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		capInfo.SupportsGitRefRemote = true
 	}
 	if h.swarms == nil {
+		capInfo.HostKinds = localHostKinds(h.opts.LS, nil)
 		return capInfo
 	}
 
@@ -1733,18 +1738,26 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		}
 	}
 
+	capInfo.HostKinds = localHostKinds(h.opts.LS, capInfo.Models)
 	if qc := h.swarms.QuotaController(); qc != nil {
-		for _, fam := range []string{"google", "anthropic"} {
+		for _, fam := range []string{"google", "anthropic", "openai", "composer"} {
+			_, exists := famPct[fam]
 			if qc.IsFrozen(fam) {
 				if famPct == nil {
 					famPct = make(map[string]int, 2)
 				}
 				famPct[fam] = 0
-			} else if _, exists := famPct[fam]; !exists && qc.Window(fam) > 0 {
-				if famPct == nil {
-					famPct = make(map[string]int, 2)
+				continue
+			}
+			if !exists && qc.Window(fam) > 0 {
+				advertise := fam == "google" || fam == "anthropic" ||
+					(fam == "openai" && (sliceContainsFold(capInfo.HostKinds, "codex") || sliceContainsFold(capInfo.HostKinds, "opencode") || sliceContainsFold(capInfo.HostKinds, "openai")))
+				if advertise {
+					if famPct == nil {
+						famPct = make(map[string]int, 2)
+					}
+					famPct[fam] = 100
 				}
-				famPct[fam] = 100
 			}
 		}
 	}
@@ -1765,6 +1778,86 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		}
 	}
 	return capInfo
+}
+
+func localHostKinds(ls lsclient.API, modelIDs []string) []string {
+	var kinds []string
+	addKind := func(raw string) {
+		k := strings.ToLower(strings.TrimSpace(raw))
+		if k == "" || sliceContainsFold(kinds, k) {
+			return
+		}
+		kinds = append(kinds, k)
+	}
+	if ls != nil {
+		v := reflect.ValueOf(ls)
+		if v.IsValid() && !(v.Kind() == reflect.Ptr && v.IsNil()) {
+			if fn := v.MethodByName("DriverMeta"); fn.IsValid() && fn.Type().NumIn() == 0 && fn.Type().NumOut() >= 1 {
+				out := fn.Call(nil)
+				if len(out) > 0 && out[0].IsValid() {
+					meta := out[0]
+					if meta.Kind() == reflect.Ptr && !meta.IsNil() {
+						meta = meta.Elem()
+					}
+					if meta.Kind() == reflect.Struct {
+						if nf := meta.FieldByName("Name"); nf.IsValid() && nf.Kind() == reflect.String {
+							addKind(nf.String())
+						}
+						caps := meta.FieldByName("Capabilities")
+						if caps.IsValid() && caps.Kind() == reflect.Struct {
+							if mpField := caps.FieldByName("ModelProfile"); mpField.IsValid() && mpField.Kind() == reflect.String {
+								addKind(mpField.String())
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(kinds) == 0 && len(modelIDs) > 0 {
+		hasPlaceholder := false
+		hasOpenCode := false
+		hasCursor := false
+		hasCodex := false
+		nonEmptyCount := 0
+		claudeCount := 0
+		for _, raw := range modelIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || strings.EqualFold(id, "auto") {
+				continue
+			}
+			nonEmptyCount++
+			up := strings.ToUpper(id)
+			if strings.Contains(up, "MODEL_PLACEHOLDER_") || strings.Contains(up, "MODEL_CLAUDE_") {
+				hasPlaceholder = true
+			}
+			if swarm.IsOpenCodeModelID(id) {
+				hasOpenCode = true
+			}
+			if swarm.IsClaudeModelID(id) {
+				claudeCount++
+			}
+			if swarm.IsCursorModelID(id) {
+				hasCursor = true
+			}
+			if swarm.IsCodexModelID(id) {
+				hasCodex = true
+			}
+		}
+		if !hasPlaceholder && nonEmptyCount > 0 {
+			switch {
+			case hasOpenCode:
+				addKind("opencode")
+			case claudeCount == nonEmptyCount:
+				addKind("claude")
+			case hasCursor:
+				addKind("cursor")
+			case hasCodex:
+				addKind("codex")
+			}
+		}
+	}
+	return kinds
 }
 
 func (h *InboundDaemonHandler) maybeWarmModelCatalogAsync() {

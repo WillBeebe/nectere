@@ -19,14 +19,17 @@ func (f *PeerSessions) PickHostForTaskFamily(modelFamily string) (string, int, b
 // SelectBestRemotePeerForTask implements swarm.RemotePeerSelector.
 func (f *PeerSessions) SelectBestRemotePeerForTask(req swarm.RemotePeerSelectionRequest) (string, bool) {
 	return f.SelectBestRemotePeer(PeerSelectionRequest{
-		TargetFamily:  req.TargetFamily,
-		TargetBucket:  req.TargetBucket,
-		PreferredRole: req.PreferredRole,
-		RequireGitRef: req.RequireGitRef,
-		MinFreeSlots:  req.MinFreeSlots,
-		MaxStaleness:  req.MaxStaleness,
-		ExcludePeers:  req.ExcludePeers,
-		Now:           req.Now,
+		TargetFamily:         req.TargetFamily,
+		TargetBucket:         req.TargetBucket,
+		PreferredRole:        req.PreferredRole,
+		PreferredHostKind:    req.PreferredHostKind,
+		RequiredHostKind:     req.RequiredHostKind,
+		RequiredCapabilities: req.RequiredCapabilities,
+		RequireGitRef:        req.RequireGitRef,
+		MinFreeSlots:         req.MinFreeSlots,
+		MaxStaleness:         req.MaxStaleness,
+		ExcludePeers:         req.ExcludePeers,
+		Now:                  req.Now,
 	})
 }
 
@@ -316,23 +319,26 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 // swarm.RemoteHostProfileSelection.
 func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileRequest) swarm.RemoteHostProfileSelection {
 	profile := TaskProfile{
-		SwarmID:            req.SwarmID,
-		TaskKind:           req.TaskKind,
-		HeavyCompute:       req.HeavyCompute,
-		PlacementPolicy:    req.PlacementPolicy,
-		PreferredRole:      req.PreferredRole,
-		ModelFamily:        req.ModelFamily,
-		ModelBucket:        req.ModelBucket,
-		RepoFP:             req.RepoFP,
-		StickyPeer:         req.StickyPeer,
-		RequireGitRef:      req.RequireGitRef,
-		MinFreeSlots:       req.MinFreeSlots,
-		MinAvailRAMBytes:   req.MinAvailRAMBytes,
-		MaxStaleness:       req.MaxStaleness,
-		LocalUnderPressure: req.LocalUnderPressure,
-		SpreadBatch:        req.SpreadBatch,
-		ReserveSlotKey:     req.ReserveSlotKey,
-		Now:                req.Now,
+		SwarmID:              req.SwarmID,
+		TaskKind:             req.TaskKind,
+		HeavyCompute:         req.HeavyCompute,
+		PlacementPolicy:      req.PlacementPolicy,
+		PreferredRole:        req.PreferredRole,
+		PreferredHostKind:    req.PreferredHostKind,
+		RequiredHostKind:     req.RequiredHostKind,
+		RequiredCapabilities: req.RequiredCapabilities,
+		ModelFamily:          req.ModelFamily,
+		ModelBucket:          req.ModelBucket,
+		RepoFP:               req.RepoFP,
+		StickyPeer:           req.StickyPeer,
+		RequireGitRef:        req.RequireGitRef,
+		MinFreeSlots:         req.MinFreeSlots,
+		MinAvailRAMBytes:     req.MinAvailRAMBytes,
+		MaxStaleness:         req.MaxStaleness,
+		LocalUnderPressure:   req.LocalUnderPressure,
+		SpreadBatch:          req.SpreadBatch,
+		ReserveSlotKey:       req.ReserveSlotKey,
+		Now:                  req.Now,
 	}
 	res := f.SelectHostForProfile(profile)
 	out := swarm.RemoteHostProfileSelection{
@@ -400,20 +406,23 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 	}
 
 	profile := TaskProfile{
-		SwarmID:          req.SwarmID,
-		TaskKind:         req.TaskKind,
-		HeavyCompute:     req.HeavyCompute,
-		PlacementPolicy:  PlacementPolicyMeshOnly,
-		PreferredRole:    req.PreferredRole,
-		ModelFamily:      req.TargetFamily,
-		ModelBucket:      req.TargetBucket,
-		RepoFP:           req.RepoFP,
-		StickyPeer:       req.StickyPeer,
-		RequireGitRef:    req.RequireGitRef,
-		MinFreeSlots:     req.MinFreeSlots,
-		MinAvailRAMBytes: req.MinAvailRAMBytes,
-		MaxStaleness:     req.MaxStaleness,
-		Now:              now,
+		SwarmID:              req.SwarmID,
+		TaskKind:             req.TaskKind,
+		HeavyCompute:         req.HeavyCompute,
+		PlacementPolicy:      PlacementPolicyMeshOnly,
+		PreferredRole:        req.PreferredRole,
+		PreferredHostKind:    req.PreferredHostKind,
+		RequiredHostKind:     req.RequiredHostKind,
+		RequiredCapabilities: req.RequiredCapabilities,
+		ModelFamily:          req.TargetFamily,
+		ModelBucket:          req.TargetBucket,
+		RepoFP:               req.RepoFP,
+		StickyPeer:           req.StickyPeer,
+		RequireGitRef:        req.RequireGitRef,
+		MinFreeSlots:         req.MinFreeSlots,
+		MinAvailRAMBytes:     req.MinAvailRAMBytes,
+		MaxStaleness:         req.MaxStaleness,
+		Now:                  now,
 	}
 	cfg := prepareScoreHostConfig(&profile)
 

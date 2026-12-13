@@ -648,6 +648,9 @@ func (f *PeerSessions) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySn
 			ent.acceptsSelf = c.peerAcceptsSelf
 			ent.supportsAgreementV3 = c.capacity.AgreementProtocol == ComlinkAgreementV3 || c.peerAgreementProtocol == ComlinkAgreementV3
 			ent.baseCapacity = cloneHostCapacity(c.capacity)
+			if len(c.peerCapabilities) > 0 {
+				ent.baseCapacity.Capabilities = mergeCapabilities(ent.baseCapacity.Capabilities, c.peerCapabilities)
+			}
 			if resMap := f.slotReservations[peerNum]; len(resMap) > 0 {
 				resList := make([]virtualSlotReservation, 0, len(resMap))
 				for _, res := range resMap {
@@ -658,7 +661,7 @@ func (f *PeerSessions) buildPeerDirSnapshotLocked(muGen uint64) *peerDirectorySn
 				}
 				ent.reservations = resList
 			}
-			if isWS && c.state == CircuitOnline && c.protoVersion == ComlinkProtoV2 && c.helloVerified && c.callID != "" {
+			if isWS && c.state == CircuitOnline && (c.protoVersion == ComlinkProtoV2 || c.protoVersion == ComlinkProtoV3) && c.helloVerified && c.callID != "" {
 				snap.onlineWSPeers++
 			}
 		} else {
@@ -850,19 +853,25 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 		return []swarm.FederationPeerInfo{}, nil
 	}
 
-	usePreScored := minFree == 0 && targetFamily == "" && targetBucket == "" && prefRole == "" && !req.RequireGitRef
+	usePreScored := minFree == 0 && targetFamily == "" && targetBucket == "" && prefRole == "" && !req.RequireGitRef &&
+		strings.TrimSpace(req.PreferredHostKind) == "" &&
+		strings.TrimSpace(req.RequiredHostKind) == "" &&
+		len(req.RequiredCapabilities) == 0
 	var scoreProfile TaskProfile
 	var scoreCfg scoreHostConfig
 	if !usePreScored {
 		scoreProfile = TaskProfile{
-			PlacementPolicy: PlacementPolicyMeshOnly,
-			PreferredRole:   prefRole,
-			ModelFamily:     targetFamily,
-			ModelBucket:     targetBucket,
-			RequireGitRef:   req.RequireGitRef,
-			MinFreeSlots:    minFree,
-			MaxStaleness:    maxStale,
-			Now:             now,
+			PlacementPolicy:      PlacementPolicyMeshOnly,
+			PreferredRole:        prefRole,
+			PreferredHostKind:    req.PreferredHostKind,
+			RequiredHostKind:     req.RequiredHostKind,
+			RequiredCapabilities: req.RequiredCapabilities,
+			ModelFamily:          targetFamily,
+			ModelBucket:          targetBucket,
+			RequireGitRef:        req.RequireGitRef,
+			MinFreeSlots:         minFree,
+			MaxStaleness:         maxStale,
+			Now:                  now,
 		}
 		scoreCfg = prepareScoreHostConfig(&scoreProfile)
 	}
@@ -939,6 +948,7 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			info.RoleHint = capInfo.RoleHint
 			// Share immutable read-only slices/maps directly from the atomic peerDirectorySnapshot
 			// (already deep-cloned on snapshot publication; callers treat returned info as read-only).
+			info.HostKinds = capInfo.HostKinds
 			info.Models = capInfo.Models
 			info.FamilyQuotaPct = capInfo.FamilyQuotaPct
 			info.BucketQuotaPct = capInfo.BucketQuotaPct
@@ -1097,7 +1107,7 @@ func evaluateEntryEligibilityWithConfig(
 	if ent.state != CircuitOnline {
 		return false, "circuit_" + string(ent.state), 0
 	}
-	if ent.protoVersion != ComlinkProtoV2 {
+	if ent.protoVersion != ComlinkProtoV2 && ent.protoVersion != ComlinkProtoV3 {
 		return false, fmt.Sprintf("proto_v%d", ent.protoVersion), 0
 	}
 	if !ent.helloVerified {

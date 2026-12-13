@@ -410,6 +410,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				IsAuto:                   codexCatalog && isAuto,
 				AvoidCheckpoints:         avoidCheckpoints,
 				Buckets:                  m.bucketCtrl,
+				ModelProfile:             driverModelProfile(m.ls),
 				Congestion:               m.CongestionSnapshot(),
 			})
 			if cErr != nil {
@@ -895,10 +896,13 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 		return nil, fmt.Errorf("member @%s already exists in swarm %s", name, ls.aggregate.SwarmID())
 	}
-	if transportMode == TransportExec {
+	needsHTTPMCPExecAuth := transportMode != TransportComlink && transportMode != TransportExec && driverNeedsHTTPMCPExecAuth(m.ls) && convID != "" && !activeconv.IsSyntheticConvID(convID)
+	if transportMode == TransportExec || needsHTTPMCPExecAuth {
 		// Issuer rotation changes authority immediately, so mint only after the
 		// final enrollment checks, while the same lock protects publication.
 		// This is local cryptography; no host or worktree I/O occurs under ls.mu.
+		// For HTTP-MCP non-Antigravity LLM members (e.g. Cursor), MemberRecord.ConversationID
+		// is committed and flushed before the driver kicks off via Continue/SendUserCascadeMessage.
 		var previousGeneration uint64
 		previous := ls.aggregate.Member(name)
 		if previous != nil {
@@ -920,6 +924,14 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			if wtInfo != nil {
 				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
 			}
+			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+				cancel()
+			}
+			if needsHTTPMCPExecAuth {
+				return nil, fmt.Errorf("mint HTTP-MCP exec auth token for @%s: %w", name, mintErr)
+			}
 			return nil, fmt.Errorf("mint Style #3 exec auth token for @%s: %w", name, mintErr)
 		}
 		exp := time.Unix(claims.ExpiresAt, 0).UTC()
@@ -931,6 +943,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	// so late-spawned members skip stale prior entries on their first unread_only board read.
 	enrolled, enrollErr := ls.aggregate.EnrollMember(rec, now)
 	if enrollErr != nil {
+		if transportMode == TransportExec || needsHTTPMCPExecAuth {
+			m.revokeExecMember(swarmID, name)
+		}
 		ls.mu.Unlock()
 		return nil, enrollErr
 	}

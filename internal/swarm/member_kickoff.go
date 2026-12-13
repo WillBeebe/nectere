@@ -79,8 +79,8 @@ Workspace: %s%s
 		name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, boardSeq, caller, brief, rules)
 }
 
-// inferModelFamily classifies a member's model into "anthropic", "google", "openai", or "other"
-// for cross-family witness pooling (e.g., guaranteeing >=1 Anthropic + >=1 Google reviewer per task).
+// inferModelFamily classifies a member's model into "anthropic", "google", "openai",
+// "composer", "auto", or "other" for cross-family witness pooling and quota buckets.
 func inferModelFamily(label, enum, requested string) string {
 	return inferModelFamilyWithProfile(label, enum, requested, nil)
 }
@@ -95,7 +95,26 @@ func inferModelFamilyWithProfile(label, enum, requested string, prof *compiledPr
 	if fam := prof.inferFamily(label, enum, requested); fam != "" {
 		return fam
 	}
+	if isAutoModelFamilyQuery(label, enum, requested) {
+		return "auto"
+	}
 	return "other"
+}
+
+func isAutoModelFamilyQuery(label, enum, requested string) bool {
+	for _, s := range []string{label, enum, requested} {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" {
+			continue
+		}
+		if low == "auto" || strings.HasPrefix(low, "auto:") {
+			return true
+		}
+		if tok := tokenizeModelText(low); tok["auto"] {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveAutoModel applies task-tier and width-aware automatic model tiering when model=="auto":

@@ -57,14 +57,17 @@ type FederationDispatcher = swarmruntime.FederationDispatcher
 
 // RemotePeerSelectionRequest mirrors comlinkbridge.PeerSelectionRequest without a reverse dependency.
 type RemotePeerSelectionRequest struct {
-	TargetFamily  string
-	TargetBucket  string
-	PreferredRole string
-	RequireGitRef bool
-	MinFreeSlots  int
-	MaxStaleness  time.Duration
-	ExcludePeers  map[string]bool
-	Now           time.Time
+	TargetFamily         string
+	TargetBucket         string
+	PreferredRole        string
+	PreferredHostKind    string
+	RequiredHostKind     string
+	RequiredCapabilities []string
+	RequireGitRef        bool
+	MinFreeSlots         int
+	MaxStaleness         time.Duration
+	ExcludePeers         map[string]bool
+	Now                  time.Time
 }
 
 // RemotePeerSelector is an optional extension of FederationDispatcher exposing SelectBestRemotePeerForTask.
@@ -79,24 +82,27 @@ type RemoteHostPicker interface {
 
 // RemoteHostProfileRequest mirrors comlinkbridge.TaskProfile without introducing a reverse dependency.
 type RemoteHostProfileRequest struct {
-	SwarmID            string        `json:"swarm_id,omitempty"`
-	TaskName           string        `json:"task_name,omitempty"`
-	TaskKind           string        `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
-	HeavyCompute       bool          `json:"heavy_compute,omitempty"`
-	PlacementPolicy    string        `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
-	PreferredRole      string        `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
-	ModelFamily        string        `json:"model_family,omitempty"`
-	ModelBucket        string        `json:"model_bucket,omitempty"`
-	RepoFP             string        `json:"repo_fp,omitempty"`
-	StickyPeer         string        `json:"sticky_peer,omitempty"`
-	RequireGitRef      bool          `json:"require_git_ref,omitempty"`
-	MinFreeSlots       int           `json:"min_free_slots,omitempty"`
-	MinAvailRAMBytes   uint64        `json:"min_avail_ram_bytes,omitempty"`
-	MaxStaleness       time.Duration `json:"max_staleness,omitempty"`
-	LocalUnderPressure bool          `json:"local_under_pressure,omitempty"`
-	ReserveSlotKey     string        `json:"reserve_slot_key,omitempty"`
-	SpreadBatch        bool          `json:"spread_batch,omitempty"`
-	Now                time.Time     `json:"now,omitempty"`
+	SwarmID              string        `json:"swarm_id,omitempty"`
+	TaskName             string        `json:"task_name,omitempty"`
+	TaskKind             string        `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
+	HeavyCompute         bool          `json:"heavy_compute,omitempty"`
+	PlacementPolicy      string        `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	PreferredRole        string        `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
+	PreferredHostKind    string        `json:"preferred_host_kind,omitempty"`
+	RequiredHostKind     string        `json:"required_host_kind,omitempty"`
+	RequiredCapabilities []string      `json:"required_capabilities,omitempty"`
+	ModelFamily          string        `json:"model_family,omitempty"`
+	ModelBucket          string        `json:"model_bucket,omitempty"`
+	RepoFP               string        `json:"repo_fp,omitempty"`
+	StickyPeer           string        `json:"sticky_peer,omitempty"`
+	RequireGitRef        bool          `json:"require_git_ref,omitempty"`
+	MinFreeSlots         int           `json:"min_free_slots,omitempty"`
+	MinAvailRAMBytes     uint64        `json:"min_avail_ram_bytes,omitempty"`
+	MaxStaleness         time.Duration `json:"max_staleness,omitempty"`
+	LocalUnderPressure   bool          `json:"local_under_pressure,omitempty"`
+	ReserveSlotKey       string        `json:"reserve_slot_key,omitempty"`
+	SpreadBatch          bool          `json:"spread_batch,omitempty"`
+	Now                  time.Time     `json:"now,omitempty"`
 }
 
 // RemoteHostProfileSelection captures a unified ScoreHost placement outcome (local vs remote peer).
@@ -137,6 +143,9 @@ type FederationPeerQuery struct {
 	TargetFamily           string        `json:"target_family,omitempty"`
 	TargetBucket           string        `json:"target_bucket,omitempty"`
 	PreferredRole          string        `json:"preferred_role,omitempty"`
+	PreferredHostKind      string        `json:"preferred_host_kind,omitempty"`
+	RequiredHostKind       string        `json:"required_host_kind,omitempty"`
+	RequiredCapabilities   []string      `json:"required_capabilities,omitempty"`
 	RequireGitRef          bool          `json:"require_git_ref,omitempty"`
 	RequireOnline          bool          `json:"require_online,omitempty"`
 	RequireVerifiedProfile bool          `json:"require_verified_profile,omitempty"`
@@ -175,6 +184,7 @@ type FederationPeerInfo struct {
 	ActiveSwarms         int            `json:"active_swarms,omitempty"`
 	FreeSlots            int            `json:"free_slots"`
 	RoleHint             string         `json:"role_hint,omitempty"`
+	HostKinds            []string       `json:"host_kinds,omitempty"`
 	Models               []string       `json:"models,omitempty"`
 	FamilyQuotaPct       map[string]int `json:"family_quota_pct,omitempty"`
 	BucketQuotaPct       map[string]int `json:"bucket_quota_pct,omitempty"`
@@ -502,13 +512,16 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	}
 	if sel, ok := disp.(RemotePeerSelector); ok {
 		peer, found := sel.SelectBestRemotePeerForTask(RemotePeerSelectionRequest{
-			TargetFamily:  req.ModelFamily,
-			TargetBucket:  req.ModelBucket,
-			PreferredRole: req.PreferredRole,
-			RequireGitRef: req.RequireGitRef,
-			MinFreeSlots:  req.MinFreeSlots,
-			MaxStaleness:  req.MaxStaleness,
-			Now:           req.Now,
+			TargetFamily:         req.ModelFamily,
+			TargetBucket:         req.ModelBucket,
+			PreferredRole:        req.PreferredRole,
+			PreferredHostKind:    req.PreferredHostKind,
+			RequiredHostKind:     req.RequiredHostKind,
+			RequiredCapabilities: req.RequiredCapabilities,
+			RequireGitRef:        req.RequireGitRef,
+			MinFreeSlots:         req.MinFreeSlots,
+			MaxStaleness:         req.MaxStaleness,
+			Now:                  req.Now,
 		})
 		if found && strings.TrimSpace(peer) != "" {
 			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Reason: "legacy_remote_peer_selector"}, nil

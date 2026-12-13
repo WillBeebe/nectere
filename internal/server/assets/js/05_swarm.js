@@ -915,12 +915,20 @@
             activate: true,
             ...(typeof bbCount === 'number' ? { blackboardCount: bbCount } : {}),
           }));
+          if (Array.isArray(sw.workspace_uris) && sw.workspace_uris.length
+              && !(N.selectors?.selectWorkspaceUris?.(N.store.getState()) || []).length
+              && N.actions?.workspaceUrisSet) {
+            dispatch(N.actions.workspaceUrisSet(sw.workspace_uris));
+          }
         } else {
           dispatch(N.actions.activeSwarmCleared());
         }
       } else {
         S.activeSwarm = sw || null;
         S.activeSwarmReady = ready || [];
+        if (Array.isArray(sw?.workspace_uris) && sw.workspace_uris.length && !(S.workspaceUris || []).length) {
+          S.workspaceUris = [...sw.workspace_uris];
+        }
       }
       markSynced();
     };

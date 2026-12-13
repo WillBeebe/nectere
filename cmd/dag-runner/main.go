@@ -31,7 +31,10 @@ import (
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/harness/antigravity"
+	_ "github.com/WillBeebe/nectere/internal/harness/claude"
 	_ "github.com/WillBeebe/nectere/internal/harness/codex"
+	_ "github.com/WillBeebe/nectere/internal/harness/cursor"
+	_ "github.com/WillBeebe/nectere/internal/harness/opencode"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
@@ -98,7 +101,7 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 	fs := flag.NewFlagSet("dag-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|antigravity|codex)")
+	fs.StringVar(&opts.Host, "host", harness.HostAuto, "host runtime driver (auto|antigravity|codex|cursor|claude|opencode)")
 	fs.BoolVar(&opts.Daemon, "daemon", false, "run in self-managed daemon mode")
 	fs.BoolVar(&opts.SwarmGraphs, "swarm-graphs", false, "print aggregated swarm DAG graph & mutation metrics JSON and exit")
 	fs.BoolVar(&opts.JevReport, "jev-report", false, "print Jev Beyond Decisions shadow scorecard JSON and exit")
@@ -180,22 +183,35 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
-	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex:
+	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode:
 		opts.Host = norm
 		return opts, false, nil
 	default:
-		return opts, false, fmt.Errorf("unsupported --host %q (want auto|antigravity|codex)", opts.Host)
+		return opts, false, fmt.Errorf("unsupported --host %q (want auto|antigravity|codex|cursor|claude|opencode)", opts.Host)
 	}
 }
 
 func inferPluginRoot(exePath string) string {
-	if envRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); envRoot != "" {
-		return filepath.Clean(envRoot)
+	for _, envKey := range []string{"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"} {
+		if envRoot := strings.TrimSpace(os.Getenv(envKey)); envRoot != "" {
+			return filepath.Clean(envRoot)
+		}
 	}
 	if strings.TrimSpace(exePath) != "" {
 		cur := filepath.Dir(filepath.Clean(exePath))
 		for depth := 0; depth < 3; depth++ {
-			for _, marker := range []string{"plugin.json", filepath.Join("codex", "plugin.json"), "agents"} {
+			for _, marker := range []string{
+				"plugin.json",
+				filepath.Join(".codex-plugin", "plugin.json"),
+				filepath.Join("codex", "plugin.json"),
+				filepath.Join(".cursor-plugin", "plugin.json"),
+				filepath.Join("cursor", ".cursor-plugin", "plugin.json"),
+				filepath.Join(".claude-plugin", "plugin.json"),
+				filepath.Join("claude", ".claude-plugin", "plugin.json"),
+				filepath.Join("opencode", "opencode.json"),
+				"opencode.json",
+				"agents",
+			} {
 				if _, err := os.Stat(filepath.Join(cur, marker)); err == nil {
 					return cur
 				}
@@ -224,16 +240,40 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 	if dataDir == "" {
 		if pluginDataDir != "" {
 			dataDir = pluginDataDir
-		} else if resolvedHost == harness.HostCodex {
-			if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
-				dataDir = filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
-			} else {
-				home, _ := os.UserHomeDir()
-				dataDir = activeconv.DefaultCodexDataDir(home)
-			}
 		} else {
-			home, _ := os.UserHomeDir()
-			dataDir = activeconv.DefaultSidecarDataDir(home)
+			switch resolvedHost {
+			case harness.HostCodex:
+				if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+					dataDir = filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
+				} else {
+					home, _ := os.UserHomeDir()
+					dataDir = activeconv.DefaultCodexDataDir(home)
+				}
+			case harness.HostCursor:
+				if cursorCfg := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR")); cursorCfg != "" {
+					dataDir = filepath.Join(filepath.Clean(cursorCfg), "plugin_data", "cursor-nectere")
+				} else {
+					home, _ := os.UserHomeDir()
+					dataDir = activeconv.DefaultCursorDataDir(home)
+				}
+			case harness.HostClaude:
+				if claudeCfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); claudeCfg != "" {
+					dataDir = filepath.Join(filepath.Clean(claudeCfg), "plugin_data", "claude-nectere")
+				} else {
+					home, _ := os.UserHomeDir()
+					dataDir = activeconv.DefaultClaudeDataDir(home)
+				}
+			case harness.HostOpenCode:
+				if openCodeCfg := strings.TrimSpace(os.Getenv("OPENCODE_CONFIG_DIR")); openCodeCfg != "" {
+					dataDir = filepath.Join(filepath.Clean(openCodeCfg), "plugin_data", "opencode-nectere")
+				} else {
+					home, _ := os.UserHomeDir()
+					dataDir = activeconv.DefaultOpenCodeDataDir(home)
+				}
+			default:
+				home, _ := os.UserHomeDir()
+				dataDir = activeconv.DefaultSidecarDataDir(home)
+			}
 		}
 	}
 	if pluginDataDir == "" {
@@ -241,10 +281,20 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 	}
 
 	if pluginRoot != "" {
-		if resolvedHost == harness.HostCodex {
-			codexAgents := filepath.Join(pluginRoot, "codex", "agents")
-			if info, err := os.Stat(codexAgents); err == nil && info.IsDir() {
-				agentsDir = codexAgents
+		var hostAgents string
+		switch resolvedHost {
+		case harness.HostCodex:
+			hostAgents = filepath.Join(pluginRoot, "codex", "agents")
+		case harness.HostCursor:
+			hostAgents = filepath.Join(pluginRoot, "cursor", "agents")
+		case harness.HostClaude:
+			hostAgents = filepath.Join(pluginRoot, "claude", "agents")
+		case harness.HostOpenCode:
+			hostAgents = filepath.Join(pluginRoot, "opencode", "agents")
+		}
+		if hostAgents != "" {
+			if info, err := os.Stat(hostAgents); err == nil && info.IsDir() {
+				agentsDir = hostAgents
 			}
 		}
 		if agentsDir == "" {
@@ -252,6 +302,90 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 		}
 	}
 	return pluginRoot, dataDir, pluginDataDir, agentsDir
+}
+
+func resolveApprovalPolicy(host string) string {
+	switch host {
+	case harness.HostCodex:
+		return strings.TrimSpace(os.Getenv("NECTERE_CODEX_APPROVAL_POLICY"))
+	case harness.HostCursor:
+		return strings.TrimSpace(os.Getenv("NECTERE_CURSOR_APPROVAL_POLICY"))
+	case harness.HostClaude:
+		return strings.TrimSpace(os.Getenv("NECTERE_CLAUDE_APPROVAL_POLICY"))
+	case harness.HostOpenCode:
+		return strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_APPROVAL_POLICY"))
+	default:
+		return ""
+	}
+}
+
+func buildDriverOptions(hmacKey string) map[string]any {
+	opts := make(map[string]any, 7)
+	if strings.TrimSpace(hmacKey) != "" {
+		opts["hmac_key"] = hmacKey
+	}
+	if v := strings.TrimSpace(os.Getenv("NECTERE_CLAUDE_BIN")); v != "" {
+		opts["claude_bin"] = v
+	}
+	if v := strings.TrimSpace(os.Getenv("NECTERE_CLAUDE_EFFORT")); v != "" {
+		opts["claude_effort"] = v
+	}
+	if v := strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_BIN")); v != "" {
+		opts["opencode_bin"] = v
+	}
+	if v := strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_TRANSPORT")); v != "" {
+		opts["opencode_transport"] = v
+	}
+	openCodeURL := strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_URL"))
+	if openCodeURL != "" {
+		opts["opencode_url"] = openCodeURL
+	}
+	if openCodeAttach := strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_ATTACH")); openCodeAttach != "" {
+		opts["opencode_attach"] = openCodeAttach
+	} else if openCodeURL != "" {
+		opts["opencode_attach"] = openCodeURL
+	}
+	return opts
+}
+
+func buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpURL, token, hmacKey string, swarmMgrRef *atomic.Pointer[swarm.Manager]) harness.Config {
+	cfg := harness.Config{
+		Host:           host,
+		PluginRoot:     pluginRoot,
+		DataDir:        dataDir,
+		PluginDataDir:  pluginDataDir,
+		AgentsDir:      agentsDir,
+		CursorBin:      strings.TrimSpace(os.Getenv("NECTERE_CURSOR_BIN")),
+		ClaudeBin:      strings.TrimSpace(os.Getenv("NECTERE_CLAUDE_BIN")),
+		OpenCodeBin:    strings.TrimSpace(os.Getenv("NECTERE_OPENCODE_BIN")),
+		MCPURL:         mcpURL,
+		ApprovalPolicy: resolveApprovalPolicy(host),
+		Options:        buildDriverOptions(hmacKey),
+		AgentPromptResolver: func(agentName string) string {
+			var sm *swarm.Manager
+			if swarmMgrRef != nil {
+				sm = swarmMgrRef.Load()
+			}
+			return resolveAgentPrompt(sm, pluginRoot, agentsDir, agentName)
+		},
+		ExecTokenResolver: func(convID string) string {
+			if swarmMgrRef == nil {
+				return ""
+			}
+			sm := swarmMgrRef.Load()
+			if sm == nil {
+				return ""
+			}
+			tok, _ := sm.LookupExecTokenByConv(convID)
+			return tok
+		},
+	}
+	if host == harness.HostCodex {
+		// Spawned Codex threads use this bearer for sidecar MCP. Antigravity reads
+		// its language-server CSRF token from ANTIGRAVITY_CSRF_TOKEN.
+		cfg.AuthToken = token
+	}
+	return cfg
 }
 
 func registerProfileHostAliases() {
@@ -398,26 +532,7 @@ func main() {
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", actualPort)
 
 	var swarmMgrRef atomic.Pointer[swarm.Manager]
-	driverCfg := harness.Config{
-		Host:           host,
-		PluginRoot:     pluginRoot,
-		DataDir:        dataDir,
-		PluginDataDir:  pluginDataDir,
-		AgentsDir:      agentsDir,
-		MCPURL:         mcpURL,
-		ApprovalPolicy: strings.TrimSpace(os.Getenv("NECTERE_CODEX_APPROVAL_POLICY")),
-		Options: map[string]any{
-			"hmac_key": hmacKey,
-		},
-		AgentPromptResolver: func(agentName string) string {
-			return resolveAgentPrompt(swarmMgrRef.Load(), pluginRoot, agentsDir, agentName)
-		},
-	}
-	if host == harness.HostCodex {
-		// Spawned Codex threads use this bearer for sidecar MCP. Antigravity reads
-		// its language-server CSRF token from ANTIGRAVITY_CSRF_TOKEN.
-		driverCfg.AuthToken = token
-	}
+	driverCfg := buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpURL, token, hmacKey, &swarmMgrRef)
 	drvCtx, drvCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	drv := openRuntimeDriver(drvCtx, driverCfg)
 	drvCancel()
@@ -516,6 +631,8 @@ func main() {
 		BuildBroker:            broker,
 		LS:                     drv,
 		DataDir:                dataDir,
+		Host:                   host,
+		DashboardBaseURL:       fmt.Sprintf("http://127.0.0.1:%d", actualPort),
 		Token:                  token,
 		HMACKey:                hmacKey,
 		PreviousToken:          prevToken,
@@ -674,10 +791,14 @@ func resolveAgentPrompt(sm *swarm.Manager, pluginRoot, agentsDir, agentName stri
 	}
 	// If a Codex agent TOML exists under agentsDir, return empty string so
 	// internal/harness/codex reads its developer_instructions directly;
+	// if a portable markdown subagent exists under agentsDir, use its body directly;
 	// otherwise fall back to AgentRegistry config.yaml / portable agent.md.
 	if agentsDir != "" {
 		if info, err := os.Stat(filepath.Join(agentsDir, name+".toml")); err == nil && !info.IsDir() {
 			return ""
+		}
+		if prompt := readPortableAgentMarkdownBody(filepath.Join(agentsDir, name+".md")); prompt != "" {
+			return prompt
 		}
 	}
 	if sm != nil {
@@ -752,10 +873,14 @@ func readPortableAgentMarkdownBody(path string) string {
 	if err != nil {
 		return ""
 	}
-	norm := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	norm := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"), "\r\n", "\n")
 	if strings.HasPrefix(norm, "---\n") {
-		if parts := strings.SplitN(norm, "---\n", 3); len(parts) == 3 {
-			return strings.TrimSpace(parts[2])
+		rest := norm[len("---\n"):]
+		if endIdx := strings.Index(rest, "\n---\n"); endIdx >= 0 {
+			return strings.TrimSpace(rest[endIdx+len("\n---\n"):])
+		}
+		if strings.HasSuffix(rest, "\n---") {
+			return ""
 		}
 	}
 	return strings.TrimSpace(norm)
@@ -779,12 +904,35 @@ func (d *offlineDriver) DriverMeta() harness.Meta {
 	proactiveQuota := true
 	crossFamily := true
 	streamHTTP := false
-	if d.host == harness.HostCodex {
+	threadFork := true
+	switch d.host {
+	case harness.HostCodex:
 		display = "OpenAI Codex (offline)"
 		auxPane = false
 		proactiveQuota = false
 		crossFamily = false
 		streamHTTP = true
+	case harness.HostCursor:
+		display = "Cursor Agent (offline)"
+		auxPane = false
+		proactiveQuota = false
+		crossFamily = true
+		streamHTTP = true
+		threadFork = false
+	case harness.HostClaude:
+		display = "Claude Code (offline)"
+		auxPane = false
+		proactiveQuota = false
+		crossFamily = false
+		streamHTTP = true
+		threadFork = true
+	case harness.HostOpenCode:
+		display = "OpenCode (offline)"
+		auxPane = false
+		proactiveQuota = false
+		crossFamily = true
+		streamHTTP = true
+		threadFork = true
 	}
 	return harness.Meta{
 		Name:        d.host,
@@ -794,7 +942,7 @@ func (d *offlineDriver) DriverMeta() harness.Meta {
 			SupportsAuxPane:           auxPane,
 			SupportsProactiveQuota:    proactiveQuota,
 			SupportsStreamableHTTPMCP: streamHTTP,
-			SupportsThreadFork:        true,
+			SupportsThreadFork:        threadFork,
 			SupportsTranscriptRead:    true,
 			CrossFamilyNative:         crossFamily,
 			ModelProfile:              d.host,

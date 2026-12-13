@@ -192,6 +192,7 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 			case "cross_family":
 				loads := computeLoads()
 				byFamily := make(map[string][]string)
+				nonAutoVerifiers := make([]string, 0, len(verifiers))
 				for _, v := range verifiers {
 					mem := ls.aggregate.Member(v)
 					fam := ""
@@ -201,10 +202,18 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 							fam = inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
 						}
 					}
+					fam = strings.ToLower(strings.TrimSpace(fam))
 					if fam == "" {
 						fam = "other"
 					}
+					if fam == "auto" {
+						continue
+					}
+					nonAutoVerifiers = append(nonAutoVerifiers, v)
 					byFamily[fam] = append(byFamily[fam], v)
+				}
+				if len(nonAutoVerifiers) == 0 {
+					return nil
 				}
 				rrOffset := ls.witnessRR
 				ls.witnessRR++
@@ -261,7 +270,7 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 						}
 						return ""
 					}
-					ordered := slices.Clone(verifiers)
+					ordered := slices.Clone(nonAutoVerifiers)
 					n := len(ordered)
 					pos := make(map[string]int, n)
 					shift := int(rrOffset % uint64(n))
@@ -327,9 +336,9 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 					if ls.aggregate.RequireStrictCrossFamily() && !hasHealthyNonFallbackAnth {
 						return nil
 					}
-					// Pass 1: guarantee cross-family representation (Anthropic + Google first, then other families).
+					// Pass 1: guarantee cross-family representation across concrete families.
 					picked := make(map[string]bool, wantCount)
-					for _, fam := range []string{"anthropic", "google", "other"} {
+					for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
 						if len(witnessNames) >= wantCount {
 							break
 						}
@@ -340,8 +349,8 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 					}
 					// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
 					if len(witnessNames) < wantCount {
-						rem := make([]string, 0, len(verifiers))
-						for _, v := range verifiers {
+						rem := make([]string, 0, len(nonAutoVerifiers))
+						for _, v := range nonAutoVerifiers {
 							if !picked[v] {
 								rem = append(rem, v)
 							}

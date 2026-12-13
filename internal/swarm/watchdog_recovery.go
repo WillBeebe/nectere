@@ -399,7 +399,7 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 						AllowSpillover: true, RequireStrictCrossFamily: strictCF,
 						WarmLease: memSnap.KickoffDelivered, CurrentEnum: memSnap.ModelEnum, CurrentLabel: memSnap.ModelLabel,
 						LastSwitchAt: memSnap.LastModelSwitchAt, HorizontalSwitches: memSnap.HorizontalSwitches,
-						Buckets: m.bucketCtrl, Congestion: m.CongestionSnapshot(),
+						Buckets: m.bucketCtrl, ModelProfile: driverModelProfile(m.ls), Congestion: m.CongestionSnapshot(),
 					}); dErr == nil && dec.Resolved.Enum != "" && !strings.EqualFold(dec.Resolved.Enum, memSnap.ModelEnum) {
 						cascadedRes = dec.Resolved
 						cascadedAlias = nonEmpty(dec.Alias, dec.Resolved.Enum)

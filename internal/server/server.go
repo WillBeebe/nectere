@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/engine"
@@ -110,6 +111,18 @@ type (
 			ID, Name string
 			Args     map[string]any
 		} `json:"toolCall"`
+	}
+	hookCursorPreToolReq struct {
+		ConversationID     string   `json:"conversation_id"`
+		RootConversationID string   `json:"root_conversation_id,omitempty"`
+		ToolName           string   `json:"tool_name"`
+		ArgsSHA256         string   `json:"args_sha256"`
+		AltArgsSHA256      string   `json:"alt_args_sha256,omitempty"`
+		GenerationID       string   `json:"generation_id,omitempty"`
+		ToolUseID          string   `json:"tool_use_id,omitempty"`
+		MCPServerName      string   `json:"mcp_server_name,omitempty"`
+		HookEventName      string   `json:"hook_event_name,omitempty"`
+		WorkspacePaths     []string `json:"workspace_paths,omitempty"`
 	}
 	wsMsgReq struct {
 		WSKey         string                      `json:"ws_key"`
@@ -632,6 +645,8 @@ func (s *Server) routes() {
 			return injectStepsMap(buildHookInjectSteps(m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum), s.buildPreInvocationUISteps(req.ConversationID)))
 		})},
 		{"POST /api/hooks/post-tool-use", s.handleHookPostToolUse},
+		{"POST /api/hooks/cursor-pre-tool", s.handleHookCursorPreTool},
+		{"POST /api/hooks/pre-tool-ticket", s.handleHookCursorPreTool},
 		{"POST /api/hooks/stop", hookHandler(s, func(m *swarm.Manager, req struct {
 			ConversationID string `json:"conversationId"`
 		}) map[string]any {
@@ -1896,7 +1911,11 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	res := s.cfg.MCP.Execute(r.Context(), req.Name, boundArgs)
+	execCtx := r.Context()
+	if s.isSidecarHeaderAuth(r) {
+		execCtx = mcp.WithSidecarTokenAuth(execCtx)
+	}
+	res := s.cfg.MCP.Execute(execCtx, req.Name, boundArgs)
 	dur := time.Since(start)
 	if res.IsError {
 		errMsg, kind := firstMCPText(res), "mcp_error"
@@ -2037,6 +2056,58 @@ func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
 		combined = strings.TrimRight(req.Result, "\r\n") + "\n\n" + adv.AdvisoryText
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"overwriteResult": combined})
+}
+
+func (s *Server) handleHookCursorPreTool(w http.ResponseWriter, r *http.Request) {
+	if !s.isSidecarHeaderAuth(r) {
+		writeErr(w, http.StatusUnauthorized, "X-Sidecar-Token header required")
+		return
+	}
+	if s.cfg.MCP == nil {
+		writeErr(w, http.StatusServiceUnavailable, "MCP executor unavailable")
+		return
+	}
+	if r.Body == nil {
+		writeErr(w, http.StatusBadRequest, "request body is required")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		writeErr(w, http.StatusBadRequest, "request body is required")
+		return
+	}
+	var req hookCursorPreToolReq
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.ConversationID) == "" || activeconv.IsSyntheticConvID(req.ConversationID) {
+		writeErr(w, http.StatusBadRequest, "conversation_id must be a non-empty non-synthetic conversation ID")
+		return
+	}
+	ticket := mcp.CursorPreToolTicket{
+		ConversationID:     req.ConversationID,
+		RootConversationID: req.RootConversationID,
+		ToolName:           req.ToolName,
+		ArgsSHA256:         req.ArgsSHA256,
+		AltArgsSHA256:      req.AltArgsSHA256,
+		GenerationID:       req.GenerationID,
+		ToolUseID:          req.ToolUseID,
+		WorkspacePaths:     req.WorkspacePaths,
+	}
+	if err := s.cfg.MCP.RegisterCursorTicket(ticket); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"tool_name":          mcp.NormalizeCursorTicketToolName(req.ToolName),
+		"expires_in_seconds": int(mcp.CursorTicketDefaultTTL / time.Second),
+	})
 }
 
 func sanitizeWorkspaceLabel(raw string) string {

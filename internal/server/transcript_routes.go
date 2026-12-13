@@ -1,12 +1,18 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,15 +123,19 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	meta := s.resolveDriverMeta(r.Context())
+	driverName := firstNonEmpty(meta.Name, activeconv.AntigravityHostID)
+
 	if s.cfg.LS == nil {
+		if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
+			writeJSON(w, http.StatusOK, tr)
+			return
+		}
 		writeErr(w, http.StatusServiceUnavailable, "language server unavailable")
 		return
 	}
 
-	meta := s.resolveDriverMeta(r.Context())
-	driverName := firstNonEmpty(meta.Name, activeconv.AntigravityHostID)
-
-	if tr, hasMethod, err := reflectGetTranscript(r.Context(), s.cfg.LS, convID); hasMethod {
+	if tr, hasMethod, err := reflectGetTranscriptTail(r.Context(), s.cfg.LS, convID, limit); hasMethod {
 		if err == nil && tr != nil {
 			tr.ConversationID = firstNonEmpty(tr.ConversationID, convID)
 			tr.Driver = firstNonEmpty(tr.Driver, driverName)
@@ -136,6 +146,10 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil && !containsAnyFold(err.Error(), "unsupported", "not implemented") {
+			if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
+				writeJSON(w, http.StatusOK, tr)
+				return
+			}
 			writeErr(w, statusForTranscriptErr(err), err.Error())
 			return
 		}
@@ -143,8 +157,12 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 
 	snap, err := s.cfg.LS.GetCascadeTrajectory(r.Context(), convID)
 	if err != nil {
-		if tr, ok := s.summaryTranscriptFallback(r.Context(), convID, driverName); ok {
+		if tr, ok := s.summaryTranscriptFallback(r.Context(), convID, driverName, limit); ok {
 			applyTranscriptLimit(tr, limit)
+			writeJSON(w, http.StatusOK, tr)
+			return
+		}
+		if tr, ok := s.archivedTranscriptFallback(convID, driverName, limit); ok {
 			writeJSON(w, http.StatusOK, tr)
 			return
 		}
@@ -156,7 +174,279 @@ func (s *Server) handleGetTranscript(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tr)
 }
 
-func (s *Server) summaryTranscriptFallback(ctx context.Context, convID, driverName string) (*transcriptPayload, bool) {
+func (s *Server) archivedTranscriptFallback(convID, driverName string, limit int) (*transcriptPayload, bool) {
+	if s == nil || s.cfg.Swarms == nil || strings.TrimSpace(convID) == "" {
+		return nil, false
+	}
+	tryRead := func(swarmID, swarmTitle, memberName, updatedAt string) (*transcriptPayload, bool) {
+		if swarmID == "" || memberName == "" {
+			return nil, false
+		}
+		raw, _, err := s.cfg.Swarms.ReadArchivedTranscript(swarmID, memberName)
+		if err != nil {
+			return nil, false
+		}
+		items := parseArchivedTranscriptReader(bytes.NewReader(raw), limit)
+		return &transcriptPayload{
+			ConversationID: convID,
+			Driver:         driverName,
+			Title:          "@" + memberName + " (" + firstNonEmpty(swarmTitle, swarmID) + ")",
+			Status:         "archived",
+			UpdatedAt:      updatedAt,
+			Items:          nonNilSlice(items),
+		}, true
+	}
+
+	if snap, memberName, ok := s.cfg.Swarms.ResolveByConversation(convID); ok && snap != nil && memberName != "" {
+		updatedAt := ""
+		if mem := snap.Members[memberName]; mem != nil && !mem.LastActiveAt.IsZero() {
+			updatedAt = mem.LastActiveAt.UTC().Format(time.RFC3339)
+		} else if !snap.UpdatedAt.IsZero() {
+			updatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		if tr, hit := tryRead(snap.SwarmID, snap.Title, memberName, updatedAt); hit {
+			return tr, true
+		}
+	}
+
+	// Killed members are removed from the live byConv index, so scan persisted swarms newest-first.
+	for _, snap := range s.cfg.Swarms.ListSwarms() {
+		if snap == nil || len(snap.Members) == 0 {
+			continue
+		}
+		for _, mName := range slices.Sorted(maps.Keys(snap.Members)) {
+			mem := snap.Members[mName]
+			if mem == nil || mem.ConversationID != convID {
+				continue
+			}
+			updatedAt := ""
+			if !mem.LastActiveAt.IsZero() {
+				updatedAt = mem.LastActiveAt.UTC().Format(time.RFC3339)
+			} else if !snap.UpdatedAt.IsZero() {
+				updatedAt = snap.UpdatedAt.UTC().Format(time.RFC3339)
+			}
+			if tr, hit := tryRead(snap.SwarmID, snap.Title, mem.Name, updatedAt); hit {
+				return tr, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func parseArchivedTranscriptReader(r io.Reader, limit int) []transcriptItem {
+	if r == nil {
+		return nil
+	}
+	br := bufio.NewReaderSize(r, 32*1024)
+	var (
+		items   []transcriptItem
+		ring    []transcriptItem
+		ringIdx int
+		ringCnt int
+	)
+	if limit > 0 {
+		ring = make([]transcriptItem, limit)
+	}
+	for idx := 0; ; {
+		lineBytes, err := br.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(lineBytes); len(trimmed) > 0 {
+			item := parseArchivedTranscriptLine(idx, trimmed)
+			idx++
+			if limit > 0 {
+				ring[ringIdx] = item
+				ringIdx = (ringIdx + 1) % limit
+				if ringCnt < limit {
+					ringCnt++
+				}
+			} else {
+				items = append(items, item)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if limit > 0 {
+		if ringCnt == 0 {
+			return nil
+		}
+		out := make([]transcriptItem, ringCnt)
+		start := 0
+		if ringCnt == limit {
+			start = ringIdx
+		}
+		for i := range ringCnt {
+			out[i] = ring[(start+i)%limit]
+		}
+		return out
+	}
+	return items
+}
+
+func parseArchivedTranscriptLine(index int, line []byte) transcriptItem {
+	var obj map[string]any
+	if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
+		return transcriptItem{
+			ID:   "line-" + strconv.Itoa(index),
+			Kind: "raw",
+			Text: string(line),
+		}
+	}
+	item := transcriptItem{
+		ID:        archivedFirstStr(obj, "id", "item_id", "call_id", "step_id"),
+		Kind:      archivedFirstStr(obj, "kind", "type", "event"),
+		Role:      archivedFirstStr(obj, "role", "author"),
+		ToolName:  archivedFirstStr(obj, "tool_name", "tool", "name"),
+		Status:    archivedFirstStr(obj, "status"),
+		Timestamp: archivedFirstStr(obj, "timestamp", "ts", "created_at", "time"),
+	}
+	if payload, ok := obj["payload"].(map[string]any); ok {
+		item.ID = firstNonEmpty(item.ID, archivedFirstStr(payload, "id", "item_id", "call_id"))
+		if item.Kind == "" || item.Kind == "response_item" || item.Kind == "event_msg" {
+			item.Kind = firstNonEmpty(archivedFirstStr(payload, "type", "kind"), item.Kind)
+		}
+		item.Role = firstNonEmpty(item.Role, archivedFirstStr(payload, "role", "author"))
+		item.ToolName = firstNonEmpty(item.ToolName, archivedFirstStr(payload, "tool_name", "tool", "name"))
+		item.Status = firstNonEmpty(item.Status, archivedFirstStr(payload, "status"))
+		item.Timestamp = firstNonEmpty(item.Timestamp, archivedFirstStr(payload, "timestamp", "ts", "created_at", "time"))
+	}
+	if tc, ok := obj["toolCall"].(map[string]any); ok {
+		item.ToolName = firstNonEmpty(item.ToolName, archivedFirstStr(tc, "name", "toolName", "tool"))
+		item.ID = firstNonEmpty(item.ID, archivedFirstStr(tc, "id", "callId"))
+	}
+	if item.ID == "" {
+		if stepNum, ok := archivedStepIndex(obj); ok {
+			item.ID = "step-" + stepNum
+		}
+	}
+	item.Text = extractArchivedTranscriptText(obj)
+	if item.Role == "" {
+		item.Role = inferArchivedRoleFromKind(item.Kind)
+	}
+	return item
+}
+
+func archivedStepIndex(obj map[string]any) (string, bool) {
+	for _, key := range []string{"step", "stepIndex", "step_index"} {
+		switch v := obj[key].(type) {
+		case float64:
+			return strconv.FormatInt(int64(v), 10), true
+		case int:
+			return strconv.Itoa(v), true
+		case int64:
+			return strconv.FormatInt(v, 10), true
+		case json.Number:
+			if s := strings.TrimSpace(v.String()); s != "" {
+				return s, true
+			}
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
+func archivedFirstStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok {
+			if t := strings.TrimSpace(s); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func extractArchivedTranscriptText(obj map[string]any) string {
+	if direct := archivedFirstStr(obj, "text", "msg", "message", "output", "summary"); direct != "" {
+		return direct
+	}
+	if s, ok := obj["content"].(string); ok && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	if msgMap, ok := obj["message"].(map[string]any); ok {
+		if t := extractArchivedTranscriptText(msgMap); t != "" {
+			return t
+		}
+	}
+	if pr, ok := obj["plannerResponse"].(map[string]any); ok {
+		if t := archivedFirstStr(pr, "modifiedResponse", "response"); t != "" {
+			return t
+		}
+	}
+	if ui, ok := obj["userInput"].(map[string]any); ok {
+		if t := archivedFirstStr(ui, "userResponse", "text"); t != "" {
+			return t
+		}
+		if parts, ok := ui["items"].([]any); ok {
+			if joined := joinArchivedContentText(parts); joined != "" {
+				return joined
+			}
+		}
+	}
+	if rc, ok := obj["runCommand"].(map[string]any); ok {
+		if t := archivedFirstStr(rc, "commandLine", "command", "combinedOutput"); t != "" {
+			return t
+		}
+	}
+	if em, ok := obj["errorMessage"].(map[string]any); ok {
+		if inner, ok := em["error"].(map[string]any); ok {
+			if t := archivedFirstStr(inner, "userErrorMessage", "message"); t != "" {
+				return t
+			}
+		}
+	}
+	if payload, ok := obj["payload"].(map[string]any); ok {
+		if t := extractArchivedTranscriptText(payload); t != "" {
+			return t
+		}
+	}
+	if parts, ok := obj["content"].([]any); ok {
+		if joined := joinArchivedContentText(parts); joined != "" {
+			return joined
+		}
+	}
+	return ""
+}
+
+func joinArchivedContentText(parts []any) string {
+	var b strings.Builder
+	for _, p := range parts {
+		m, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t := archivedFirstStr(m, "text", "message"); t != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(t)
+		}
+	}
+	return b.String()
+}
+
+func inferArchivedRoleFromKind(kind string) string {
+	low := strings.ToLower(strings.TrimSpace(kind))
+	switch {
+	case low == "":
+		return ""
+	case strings.Contains(low, "user_input") || strings.Contains(low, "user_message") || low == "usermessage" || low == "user":
+		return "user"
+	case strings.Contains(low, "planner_response") || strings.Contains(low, "agent_message") || low == "agentmessage" || low == "assistant":
+		return "assistant"
+	case strings.Contains(low, "tool") || strings.Contains(low, "command") || strings.Contains(low, "function_call"):
+		return "tool"
+	case strings.Contains(low, "system") || strings.Contains(low, "error"):
+		return "system"
+	default:
+		return ""
+	}
+}
+
+func (s *Server) summaryTranscriptFallback(ctx context.Context, convID, driverName string, limit int) (*transcriptPayload, bool) {
 	if s == nil || s.cfg.LS == nil {
 		return nil, false
 	}
@@ -167,13 +457,15 @@ func (s *Server) summaryTranscriptFallback(ctx context.Context, convID, driverNa
 			for _, ws := range sum.WaitingSteps {
 				items = append(items, waitingStepToTranscriptItem(ws))
 			}
-			return &transcriptPayload{
+			tr := &transcriptPayload{
 				ConversationID: firstNonEmpty(sum.CascadeID, convID),
 				Driver:         driverName,
 				Title:          s.swarmConvTitle(convID),
 				Status:         sum.Status,
 				Items:          items,
-			}, true
+			}
+			applyTranscriptLimit(tr, limit)
+			return tr, true
 		}
 	}
 	return nil, false
@@ -334,6 +626,32 @@ func reflectDriverMeta(target any) (driverMeta, bool) {
 	return meta, true
 }
 
+// reflectGetTranscriptTail invokes GetTranscriptTail(ctx, convID, limit)
+// structurally when limit > 0 and the driver implements harness.TailTranscriptProvider,
+// falling back to GetTranscript(ctx, convID) otherwise.
+func reflectGetTranscriptTail(ctx context.Context, target any, convID string, limit int) (*transcriptPayload, bool, error) {
+	if target == nil {
+		return nil, false, nil
+	}
+	v := reflect.ValueOf(target)
+	if !v.IsValid() || (v.Kind() == reflect.Ptr && v.IsNil()) {
+		return nil, false, nil
+	}
+	if limit > 0 {
+		if m := v.MethodByName("GetTranscriptTail"); m.IsValid() {
+			mt := m.Type()
+			ctxType := reflect.TypeFor[context.Context]()
+			errType := reflect.TypeFor[error]()
+			if mt.NumIn() == 3 && ctxType.AssignableTo(mt.In(0)) && mt.In(1).Kind() == reflect.String &&
+				mt.In(2).Kind() == reflect.Int && mt.NumOut() == 2 && mt.Out(1).Implements(errType) {
+				outs := m.Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(convID), reflect.ValueOf(limit)})
+				return decodeReflectedTranscript(outs)
+			}
+		}
+	}
+	return reflectGetTranscript(ctx, target, convID)
+}
+
 // reflectGetTranscript invokes GetTranscript(ctx, convID) structurally on any
 // driver implementing harness.TranscriptProvider without importing internal/harness.
 func reflectGetTranscript(ctx context.Context, target any, convID string) (*transcriptPayload, bool, error) {
@@ -356,6 +674,10 @@ func reflectGetTranscript(ctx context.Context, target any, convID string) (*tran
 		return nil, false, nil
 	}
 	outs := m.Call([]reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(convID)})
+	return decodeReflectedTranscript(outs)
+}
+
+func decodeReflectedTranscript(outs []reflect.Value) (*transcriptPayload, bool, error) {
 	if !outs[1].IsNil() {
 		return nil, true, outs[1].Interface().(error)
 	}

@@ -1031,8 +1031,13 @@ func (f *PeerSessions) handleHeartbeatOrCapacity(ctx context.Context, peerNum, c
 		if c.peerAgreementProtocol == "" && strings.TrimSpace(incoming.AgreementProtocol) != "" {
 			c.peerAgreementProtocol = strings.TrimSpace(incoming.AgreementProtocol)
 		}
+		if len(incoming.HostKinds) == 0 && len(prevCap.HostKinds) > 0 {
+			incoming.HostKinds = append([]string(nil), prevCap.HostKinds...)
+		}
 		if len(incoming.Capabilities) > 0 {
 			c.peerCapabilities = mergeCapabilities(c.peerCapabilities, incoming.Capabilities)
+		} else if len(prevCap.Capabilities) > 0 {
+			incoming.Capabilities = append([]string(nil), prevCap.Capabilities...)
 		}
 		incoming.UpdatedAt = now
 		c.capacity = incoming

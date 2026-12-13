@@ -131,12 +131,15 @@ type Executor struct {
 	BuildBroker            *buildbroker.Broker
 	LS                     lsclient.API
 	DataDir                string
+	Host                   string // optional active host driver ID (falls back to LS DriverMeta().Name when empty)
+	DashboardBaseURL       string // optional tokenless local dashboard base URL (e.g. "http://127.0.0.1:18080")
 	Token                  string
 	HMACKey                string
 	PreviousToken          string
 	PreviousTokenExpiresAt time.Time
-	ExecAuth               *execauth.Issuer // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
-	AllowUnverified        bool             // test-only override when hooks aren't attached
+	ExecAuth               *execauth.Issuer   // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
+	CursorTickets          *CursorTicketStore // optional bounded-LRU 30s single-use hook ticket store (lazily created when nil)
+	AllowUnverified        bool               // test-only override when hooks aren't attached
 
 	execIssuerMu    sync.Mutex
 	fallbackIssuer  *execauth.Issuer
@@ -144,8 +147,139 @@ type Executor struct {
 	fallbackPrev    string
 	fallbackPrevExp time.Time
 
+	cursorTicketMu sync.Mutex
+
 	cardGenMu sync.Mutex
 	cardGens  map[string]uint64
+}
+
+func (e *Executor) cursorTicketStore() *CursorTicketStore {
+	if e == nil {
+		return nil
+	}
+	e.cursorTicketMu.Lock()
+	defer e.cursorTicketMu.Unlock()
+	if e.CursorTickets == nil {
+		e.CursorTickets = NewCursorTicketStore(CursorTicketDefaultTTL, CursorTicketMaxEntries, nil)
+	}
+	return e.CursorTickets
+}
+
+func (e *Executor) cursorTicketStoreIfInit() *CursorTicketStore {
+	if e == nil {
+		return nil
+	}
+	e.cursorTicketMu.Lock()
+	st := e.CursorTickets
+	e.cursorTicketMu.Unlock()
+	return st
+}
+
+// RegisterCursorTicket validates and stores a single-use pre-tool ticket
+// for subsequent consumption by an X-Sidecar-Token-authenticated MCP tool call.
+func (e *Executor) RegisterCursorTicket(t CursorPreToolTicket) error {
+	if e == nil {
+		return errors.New("mcp executor unavailable")
+	}
+	return e.cursorTicketStore().Store(t)
+}
+
+func (e *Executor) consumeCursorTicket(toolName string, args map[string]any) (CursorTicketIdentity, bool) {
+	st := e.cursorTicketStoreIfInit()
+	if st == nil {
+		return CursorTicketIdentity{}, false
+	}
+	digest := CanonicalArgsSHA256(args)
+	if digest == "" {
+		return CursorTicketIdentity{}, false
+	}
+	return st.Consume(toolName, digest)
+}
+
+func maybeAttachTicketWorkspaceURIs(toolName string, args map[string]any, wsPaths []string) {
+	if (toolName != "nex_swarm_init" && toolName != "nex_workspace") || len(wsPaths) == 0 || args == nil {
+		return
+	}
+	if _, exists := args["workspace_uris"]; exists {
+		return
+	}
+	uris := make([]string, 0, len(wsPaths))
+	for _, p := range wsPaths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "file://") {
+			p = "file://" + p
+		}
+		uris = append(uris, p)
+	}
+	if len(uris) > 0 {
+		args["workspace_uris"] = uris
+	}
+}
+
+func (e *Executor) effectiveHost() string {
+	if e == nil {
+		return ""
+	}
+	if h := strings.ToLower(strings.TrimSpace(e.Host)); h != "" {
+		return h
+	}
+	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok {
+		return strings.ToLower(strings.TrimSpace(driver.DriverMeta().Name))
+	}
+	return ""
+}
+
+func (e *Executor) isAntigravityHost() bool {
+	host := e.effectiveHost()
+	return host == "antigravity" || host == harness.HostAntigravity
+}
+
+func sanitizeDashboardBaseURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/")
+}
+
+func (e *Executor) dashboardURLForTool(ctx context.Context, hasExecTokField bool, toolName, swarmID string) string {
+	if e == nil || hasExecTokField || !isSidecarTokenAuth(ctx) || e.isAntigravityHost() {
+		return ""
+	}
+	base := sanitizeDashboardBaseURL(e.DashboardBaseURL)
+	if base == "" {
+		return ""
+	}
+	switch toolName {
+	case "nex_swarm_init":
+		if id := strings.TrimSpace(swarmID); id != "" {
+			return base + "/?swarm=" + url.QueryEscape(id)
+		}
+		return base + "/"
+	case "nex_proof_export":
+		if id := strings.TrimSpace(swarmID); id != "" {
+			return base + "/?swarm=" + url.QueryEscape(id) + "&subtab=proofs"
+		}
+		return base + "/?subtab=proofs"
+	case "nex_federation_peers":
+		return base + "/"
+	default:
+		return ""
+	}
 }
 
 func cardGenKey(convID, swarmID string) string {
@@ -342,15 +476,27 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		callerRootConvID = ""
 	} else if verified {
 		callerRootConvID = rawRootConv
-	} else {
+	} else if isSidecarTokenAuth(ctx) {
+		// Interactive hook fallback: consume a single-use 30s
+		// (normalizedTool, canonicalArgsSHA256) ticket ONLY on X-Sidecar-Token
+		// calls lacking _caller_exec_token and _caller_sig.
+		if id, ok := e.consumeCursorTicket(name, args); ok {
+			callerConvID = id.ConversationID
+			callerRootConvID = id.RootConversationID
+			verified = true
+			maybeAttachTicketWorkspaceURIs(name, args, id.WorkspacePaths)
+		}
+	}
+	if !verified && !hasExecTokField {
 		if e.AllowUnverified {
 			if fallback := strArg(args, "caller_conv_id"); fallback != "" {
 				callerConvID = fallback
 			}
 			callerRootConvID = nonEmpty(rawRootConv, strArg(args, "root_conv_id"))
 		} else {
-			// Without a signed PreToolUse hook stamp or valid member-scoped exec token,
-			// block privileged role mutations so a caller can never spoof another member's identity.
+			// Without a signed PreToolUse hook stamp, valid single-use pre-tool hook ticket,
+			// or valid member-scoped exec token, block privileged role mutations so a caller
+			// can never spoof another member's identity.
 			switch name {
 			case "nex_swarm_status", "nex_board_read", "nex_artifact_read", "nex_proof_export", "nex_federation_peers":
 				// Read-only lookups allowed with explicit swarm_id (or globally for nex_federation_peers).
@@ -414,6 +560,9 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			"card_gen":        gen,
 			"latest_card_gen": gen,
 		}
+		if dashURL := e.dashboardURLForTool(ctx, hasExecTokField, name, initSwarmID); dashURL != "" {
+			meta["dashboard_url"] = dashURL
+		}
 	case "nex_swarm_status", "nex_federation_peers", "nex_proof_export":
 		prefs := LoadUIPrefs(e.DataDir)
 		meta = map[string]any{"ui_prefs": prefs}
@@ -429,6 +578,22 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		if name == "nex_federation_peers" && e.Swarms != nil {
 			if effPolicy := strings.TrimSpace(e.Swarms.DefaultPlacementPolicy()); effPolicy != "" {
 				structuredExtra = map[string]any{"mesh_placement_policy": effPolicy}
+			}
+		}
+		if name == "nex_proof_export" || name == "nex_federation_peers" {
+			targetSwarmID := strArg(args, "swarm_id")
+			switch b := data.(type) {
+			case *swarm.ProofExportBundle:
+				if b != nil && strings.TrimSpace(b.SwarmID) != "" {
+					targetSwarmID = b.SwarmID
+				}
+			case *swarm.V3ProofExportBundle:
+				if b != nil && strings.TrimSpace(b.SwarmID) != "" {
+					targetSwarmID = b.SwarmID
+				}
+			}
+			if dashURL := e.dashboardURLForTool(ctx, hasExecTokField, name, targetSwarmID); dashURL != "" {
+				meta["dashboard_url"] = dashURL
 			}
 		}
 	}
@@ -1208,6 +1373,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topAnnealingMode := strArg(args, "annealing_mode")
 	topTransport := strArg(args, "transport")
 	topComlinkPeer := strArg(args, "comlink_peer")
+	topPreferredHostKind := normalizeHostKindArg(strArg(args, "preferred_host_kind"))
+	topRequiredHostKind := normalizeHostKindArg(strArg(args, "required_host_kind"))
 	topScopedPaths := strSliceArg(args, "scoped_paths")
 	topIncludeDirty := boolArg(args, "include_dirty_paths")
 	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
@@ -1216,6 +1383,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	if rawPools, ok := args["pools"]; ok && rawPools != nil {
 		type poolSpawnItem struct {
 			swarm.SpawnMemberBatchRequest
+			PreferredHostKind  string   `json:"preferred_host_kind,omitempty"`
+			RequiredHostKind   string   `json:"required_host_kind,omitempty"`
 			ScopedPaths        []string `json:"scoped_paths,omitempty"`
 			IncludeDirtyPaths  bool     `json:"include_dirty_paths,omitempty"`
 			AllowDisjointDirty bool     `json:"allow_disjoint_dirty,omitempty"`
@@ -1243,6 +1412,16 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				}
 				incDirty := p.IncludeDirtyPaths || topIncludeDirty
 				allowDisjoint := p.AllowDisjointDirty || topAllowDisjoint
+				poolTransport, poolPeer, hkErr := e.resolveWorkerHostKind(
+					ctx,
+					nonEmpty(p.Transport, topTransport),
+					nonEmpty(p.ComlinkPeer, topComlinkPeer),
+					nonEmpty(normalizeHostKindArg(p.RequiredHostKind), topRequiredHostKind),
+					nonEmpty(normalizeHostKindArg(p.PreferredHostKind), topPreferredHostKind),
+				)
+				if hkErr != nil {
+					return nil, "", hkErr
+				}
 				for i := 0; i < count; i++ {
 					mName := p.Name
 					if count > 1 || len(p.Tasks) > 1 {
@@ -1273,8 +1452,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						CapabilityTags:     append([]string(nil), p.CapabilityTags...),
 						Model:              p.Model,
 						Workspace:          p.Workspace,
-						Transport:          nonEmpty(p.Transport, topTransport),
-						ComlinkPeer:        nonEmpty(p.ComlinkPeer, topComlinkPeer),
+						Transport:          poolTransport,
+						ComlinkPeer:        poolPeer,
 						PlacementPolicy:    nonEmpty(p.PlacementPolicy, topPlacementPolicy),
 						ForkFrom:           p.ForkFrom,
 						PermissionPolicy:   p.PermissionPolicy,
@@ -1342,6 +1521,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			mixedReq.SwarmID = swarmID
 			mixedReq.CallerConvID = callerConvID
 			memberStrategies := extractMemberStrategies(rawMembers)
+			memberPrefHK, memberReqHK := extractMemberHostKinds(rawMembers)
 			for i := range mixedReq.Members {
 				strat := topStrategy
 				if i < len(memberStrategies) && memberStrategies[i] != "" {
@@ -1365,6 +1545,20 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				if mixedReq.Members[i].ComlinkPeer == "" && topComlinkPeer != "" {
 					mixedReq.Members[i].ComlinkPeer = topComlinkPeer
 				}
+				mPrefHK := topPreferredHostKind
+				if i < len(memberPrefHK) && memberPrefHK[i] != "" {
+					mPrefHK = memberPrefHK[i]
+				}
+				mReqHK := topRequiredHostKind
+				if i < len(memberReqHK) && memberReqHK[i] != "" {
+					mReqHK = memberReqHK[i]
+				}
+				resolvedTr, resolvedPeer, hkErr := e.resolveWorkerHostKind(ctx, mixedReq.Members[i].Transport, mixedReq.Members[i].ComlinkPeer, mReqHK, mPrefHK)
+				if hkErr != nil {
+					return nil, "", hkErr
+				}
+				mixedReq.Members[i].Transport = resolvedTr
+				mixedReq.Members[i].ComlinkPeer = resolvedPeer
 				if mixedReq.Members[i].PlacementPolicy == "" && topPlacementPolicy != "" {
 					mixedReq.Members[i].PlacementPolicy = topPlacementPolicy
 				}
@@ -1427,6 +1621,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	topWitnesses := strSliceArg(args, "witnesses")
 	hasScopedOpts := len(topScopedPaths) > 0 || topIncludeDirty || topAllowDisjoint
 	if batchReq.N > 1 || len(batchReq.Tasks) > 1 || (len(batchReq.Tasks) == 1 && len(topWitnesses) == 0 && !hasScopedOpts) {
+		resolvedBatchTransport, resolvedBatchPeer, hkErr := e.resolveWorkerHostKind(ctx, nonEmpty(batchReq.Transport, topTransport), nonEmpty(batchReq.ComlinkPeer, topComlinkPeer), topRequiredHostKind, topPreferredHostKind)
+		if hkErr != nil {
+			return nil, "", hkErr
+		}
+		batchReq.Transport = resolvedBatchTransport
+		batchReq.ComlinkPeer = resolvedBatchPeer
 		if len(batchReq.WitnessPool) == 0 && len(topWitnesses) > 0 && (batchReq.N > 1 || len(batchReq.Tasks) > 1) {
 			batchReq.WitnessPool = topWitnesses
 		}
@@ -1458,8 +1658,8 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 			if strings.EqualFold(strat, "all_verifiers") {
 				allVers = e.collectSpawnVerifiers(swarmID, nil, "")
 			}
-			transport := strArg(args, "transport")
-			comlinkPeer := strArg(args, "comlink_peer")
+			transport := resolvedBatchTransport
+			comlinkPeer := resolvedBatchPeer
 			expanded := make([]swarm.SpawnMemberRequest, 0, count)
 			for i := 0; i < count; i++ {
 				tName := ""
@@ -1560,6 +1760,12 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	req.SwarmID = swarmID
 	req.CallerConvID = callerConvID
 	req.PlacementPolicy = nonEmpty(strings.TrimSpace(req.PlacementPolicy), topPlacementPolicy)
+	resolvedTransport, resolvedPeer, hkErr := e.resolveWorkerHostKind(ctx, req.Transport, req.ComlinkPeer, topRequiredHostKind, topPreferredHostKind)
+	if hkErr != nil {
+		return nil, "", hkErr
+	}
+	req.Transport = resolvedTransport
+	req.ComlinkPeer = resolvedPeer
 	mem, err := e.Swarms.SpawnMember(ctx, req)
 	if err != nil {
 		return nil, "", err
@@ -1580,6 +1786,140 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 		txt += fmt.Sprintf("\n- Git worktree: `%s` (branch `%s`)", mem.Worktree.Path, mem.Worktree.Branch)
 	}
 	return mem, txt, nil
+}
+
+func normalizeHostKindArg(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func peerHasHostKind(p swarm.FederationPeerInfo, hk string) bool {
+	if hk == "" {
+		return true
+	}
+	for _, k := range p.HostKinds {
+		if strings.EqualFold(strings.TrimSpace(k), hk) {
+			return true
+		}
+	}
+	return false
+}
+
+func peerIsOnlineForHostKind(p swarm.FederationPeerInfo) bool {
+	if p.Online {
+		return true
+	}
+	st := strings.ToLower(strings.TrimSpace(p.State))
+	if st == "offline" || st == "closed" {
+		return false
+	}
+	return p.Eligible
+}
+
+func peerMatchesExplicitTarget(p swarm.FederationPeerInfo, target string) bool {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return false
+	}
+	for _, cand := range []string{p.PeerNumber, p.PeerShortID, p.HostLabel, p.ProfileName} {
+		if c := strings.TrimSpace(cand); c != "" && strings.EqualFold(c, t) {
+			return true
+		}
+	}
+	if len(t) >= 8 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.PeerNumber)), strings.ToLower(t)) {
+		return true
+	}
+	return false
+}
+
+func (e *Executor) resolveWorkerHostKind(ctx context.Context, transport, comlinkPeer, reqHKRaw, prefHKRaw string) (string, string, error) {
+	reqHK := normalizeHostKindArg(reqHKRaw)
+	prefHK := normalizeHostKindArg(prefHKRaw)
+	if reqHK == "" && prefHK == "" {
+		return transport, comlinkPeer, nil
+	}
+	tr := strings.ToLower(strings.TrimSpace(transport))
+	peer := strings.TrimSpace(comlinkPeer)
+	if reqHK != "" {
+		if tr == swarm.TransportLocal || tr == swarm.TransportExec {
+			return "", "", fmt.Errorf("required_host_kind %q is incompatible with transport=%q", reqHK, tr)
+		}
+		if e == nil || e.Swarms == nil {
+			return "", "", fmt.Errorf("required_host_kind %q failed: swarm manager unavailable", reqHK)
+		}
+		snap, err := e.Swarms.ListFederationPeers(ctx, swarm.FederationPeerQuery{
+			RequiredHostKind:  reqHK,
+			PreferredHostKind: prefHK,
+			RequireOnline:     true,
+			MinFreeSlots:      1,
+		})
+		if err != nil {
+			return "", "", fmt.Errorf("required_host_kind %q peer lookup failed: %w", reqHK, err)
+		}
+		if peer == "" || strings.EqualFold(peer, "auto") {
+			for _, p := range snap.Peers {
+				if p.Eligible && peerIsOnlineForHostKind(p) && peerHasHostKind(p, reqHK) {
+					if chosen := nonEmpty(strings.TrimSpace(p.PeerNumber), strings.TrimSpace(p.PeerShortID)); chosen != "" {
+						return transport, chosen, nil
+					}
+				}
+			}
+			return "", "", fmt.Errorf("no eligible online Comlink peer with required_host_kind=%q and >=1 free slot", reqHK)
+		}
+		for _, p := range snap.Peers {
+			if peerMatchesExplicitTarget(p, peer) && peerIsOnlineForHostKind(p) && peerHasHostKind(p, reqHK) {
+				return transport, peer, nil
+			}
+		}
+		return "", "", fmt.Errorf("comlink_peer %q is not an online peer advertising required_host_kind=%q", peer, reqHK)
+	}
+	if tr == swarm.TransportLocal || tr == swarm.TransportExec {
+		return transport, comlinkPeer, nil
+	}
+	if peer != "" && !strings.EqualFold(peer, "auto") {
+		return transport, comlinkPeer, nil
+	}
+	if e == nil || e.Swarms == nil {
+		return transport, comlinkPeer, nil
+	}
+	snap, err := e.Swarms.ListFederationPeers(ctx, swarm.FederationPeerQuery{
+		PreferredHostKind: prefHK,
+		RequireOnline:     true,
+		MinFreeSlots:      1,
+	})
+	if err != nil {
+		return transport, comlinkPeer, nil
+	}
+	for _, p := range snap.Peers {
+		if p.Eligible && peerIsOnlineForHostKind(p) && peerHasHostKind(p, prefHK) {
+			if chosen := nonEmpty(strings.TrimSpace(p.PeerNumber), strings.TrimSpace(p.PeerShortID)); chosen != "" {
+				return transport, chosen, nil
+			}
+		}
+	}
+	return transport, comlinkPeer, nil
+}
+
+func extractMemberHostKinds(raw any) ([]string, []string) {
+	var pref, req []string
+	switch list := raw.(type) {
+	case []any:
+		pref = make([]string, len(list))
+		req = make([]string, len(list))
+		for i, el := range list {
+			if m, ok := el.(map[string]any); ok {
+				pref[i] = normalizeHostKindArg(strArg(m, "preferred_host_kind"))
+				req[i] = normalizeHostKindArg(strArg(m, "required_host_kind"))
+			}
+		}
+	case []map[string]any:
+		pref = make([]string, len(list))
+		req = make([]string, len(list))
+		for i, m := range list {
+			pref[i] = normalizeHostKindArg(strArg(m, "preferred_host_kind"))
+			req[i] = normalizeHostKindArg(strArg(m, "required_host_kind"))
+		}
+	}
+	return pref, req
 }
 
 func extractMemberStrategies(raw any) []string {
@@ -4978,6 +5318,8 @@ func (e *Executor) dispatchFederationPeers(ctx context.Context, args map[string]
 		TargetFamily:           strArg(args, "target_family"),
 		TargetBucket:           strArg(args, "target_bucket"),
 		PreferredRole:          strArg(args, "preferred_role"),
+		PreferredHostKind:      normalizeHostKindArg(strArg(args, "preferred_host_kind")),
+		RequiredHostKind:       normalizeHostKindArg(strArg(args, "required_host_kind")),
 		RequireGitRef:          boolArg(args, "require_git_ref"),
 		RequireOnline:          boolArg(args, "require_online"),
 		RequireVerifiedProfile: boolArg(args, "require_verified_profile"),

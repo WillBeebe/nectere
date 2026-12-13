@@ -333,7 +333,36 @@
     }
     syncSseSwarmId();
   };
-  window.sidecar?.getWorkspaceUris?.().then((u) => Array.isArray(u) && applyWorkspaceUris(u)).catch(() => {});
+  const currentWorkspaceUris = () => (N.store
+    ? (N.selectors?.selectWorkspaceUris?.(N.store.getState()) || [])
+    : (S.workspaceUris || []));
+  const toWorkspaceUri = (raw) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    if (clean.startsWith('file://')) return clean;
+    return clean.startsWith('/') ? `file://${clean}` : clean;
+  };
+  async function hydrateWorkspaceUrisFallback() {
+    if (currentWorkspaceUris().length) return;
+    const activeSw = N.store ? N.selectors?.selectActiveSwarm?.(N.store.getState()) : S.activeSwarm;
+    if (Array.isArray(activeSw?.workspace_uris) && activeSw.workspace_uris.length) {
+      applyWorkspaceUris(activeSw.workspace_uris);
+      return;
+    }
+    try {
+      const resp = await N.api.listWorkspaces?.();
+      if (currentWorkspaceUris().length) return;
+      const uris = Array.from(new Set((resp?.workspaces || []).map((w) => toWorkspaceUri(w?.ws_key)).filter(Boolean)));
+      if (uris.length) applyWorkspaceUris(uris);
+    } catch (_) {}
+  }
+  if (window.sidecar?.getWorkspaceUris) {
+    window.sidecar.getWorkspaceUris()
+      .then((u) => (Array.isArray(u) && u.length ? applyWorkspaceUris(u) : hydrateWorkspaceUrisFallback()))
+      .catch(() => hydrateWorkspaceUrisFallback());
+  } else {
+    void hydrateWorkspaceUrisFallback();
+  }
   window.sidecar?.onWorkspaceChange?.(applyWorkspaceUris);
   const reflowAll = () => {
     N.ui.syncSheetBodyPadding();
@@ -511,11 +540,13 @@
     eventStream.resume();
     syncNow();
   });
+  N.api.getDriver?.().catch(() => {});
   refreshHealth(true);
   loadModels();
   loadPrefs();
   if (deepLinkSubTab && deepLinkSubTab !== 'overview') switchSubTab(deepLinkSubTab);
   N.swarm.refresh({ priority: 'high' }).then(() => {
+    void hydrateWorkspaceUrisFallback();
     if (deepLinkSubTab === 'proofs' && isProofVerifyNeeded()) {
       N.swarm.runVerify(false);
     }

@@ -221,6 +221,7 @@ type HostCapacity struct {
 	NexumVersion              string            `json:"nexum_version,omitempty"`
 	AgreementProtocol         string            `json:"agreement_protocol,omitempty"`
 	Capabilities              []string          `json:"capabilities,omitempty"`
+	HostKinds                 []string          `json:"host_kinds,omitempty"`
 	RTTMs                     int64             `json:"rtt_ms,omitempty"`
 	UpdatedAt                 time.Time         `json:"updated_at,omitempty"`
 	HostLabel                 string            `json:"host_label,omitempty"`
@@ -260,6 +261,9 @@ func cloneHostCapacity(c HostCapacity) HostCapacity {
 	}
 	if len(c.Capabilities) > 0 {
 		out.Capabilities = append([]string(nil), c.Capabilities...)
+	}
+	if len(c.HostKinds) > 0 {
+		out.HostKinds = append([]string(nil), c.HostKinds...)
 	}
 	if len(c.WarmRepoFingerprints) > 0 {
 		out.WarmRepoFingerprints = append([]string(nil), c.WarmRepoFingerprints...)
@@ -1995,23 +1999,26 @@ func NormalizePlacementPolicy(raw string) string {
 
 // TaskProfile describes workload resource, quota, and locality demands for ScoreHost.
 type TaskProfile struct {
-	SwarmID            string
-	TaskKind           string // "llm_worker" (default) | "verifier" | "build_test" | "gate_witness"
-	HeavyCompute       bool
-	PlacementPolicy    string // "local_only" | "auto_resource" (default) | "prefer_mesh" | "mesh_only"
-	PreferredRole      string // "general" | "worker" | "verifier_farm" | "edge"
-	ModelFamily        string
-	ModelBucket        string
-	RepoFP             string
-	StickyPeer         string // prior winning PeerID ("local" or 128-char peer number)
-	RequireGitRef      bool
-	MinFreeSlots       int
-	MinAvailRAMBytes   uint64
-	MaxStaleness       time.Duration
-	LocalUnderPressure bool
-	SpreadBatch        bool   // when true (batch/pool spawns), bypass 45s sticky hold & apply per-slot load spreading
-	ReserveSlotKey     string // optional virtual slot reservation key recorded atomically on selection
-	Now                time.Time
+	SwarmID              string
+	TaskKind             string // "llm_worker" (default) | "verifier" | "build_test" | "gate_witness"
+	HeavyCompute         bool
+	PlacementPolicy      string // "local_only" | "auto_resource" (default) | "prefer_mesh" | "mesh_only"
+	PreferredRole        string // "general" | "worker" | "verifier_farm" | "edge"
+	PreferredHostKind    string
+	RequiredHostKind     string
+	RequiredCapabilities []string
+	ModelFamily          string
+	ModelBucket          string
+	RepoFP               string
+	StickyPeer           string // prior winning PeerID ("local" or 128-char peer number)
+	RequireGitRef        bool
+	MinFreeSlots         int
+	MinAvailRAMBytes     uint64
+	MaxStaleness         time.Duration
+	LocalUnderPressure   bool
+	SpreadBatch          bool   // when true (batch/pool spawns), bypass 45s sticky hold & apply per-slot load spreading
+	ReserveSlotKey       string // optional virtual slot reservation key recorded atomically on selection
+	Now                  time.Time
 }
 
 // HostCandidate represents the local host (IsLocal=true) or a candidate remote peer.
@@ -2135,6 +2142,32 @@ func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 	}
 }
 
+func sliceContainsFold(haystack []string, needle string) bool {
+	n := strings.TrimSpace(needle)
+	if n == "" {
+		return false
+	}
+	for _, item := range haystack {
+		if strings.EqualFold(strings.TrimSpace(item), n) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAllCapabilitiesFold(caps, required []string) bool {
+	for _, req := range required {
+		r := strings.TrimSpace(req)
+		if r == "" {
+			continue
+		}
+		if !sliceContainsFold(caps, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // scoreSingleCandidate evaluates one host candidate with zero heap allocations.
 // Returns rejectReason != "" when ineligible.
 func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskProfile) (score int64, degraded bool, rejectReason string) {
@@ -2158,7 +2191,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		if !h.Online {
 			return 0, false, "offline"
 		}
-		if h.ProtoVersion != ComlinkProtoV2 {
+		if h.ProtoVersion != ComlinkProtoV2 && h.ProtoVersion != ComlinkProtoV3 {
 			return 0, false, "proto_v2_required"
 		}
 		if !h.HelloVerified {
@@ -2179,6 +2212,13 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		if profile.RequireGitRef && !capInfo.SupportsGitRefRemote {
 			return 0, false, "missing_git_ref_remote"
 		}
+	}
+
+	if reqHK := strings.TrimSpace(profile.RequiredHostKind); reqHK != "" && !sliceContainsFold(capInfo.HostKinds, reqHK) {
+		return 0, false, "host_kind_mismatch"
+	}
+	if len(profile.RequiredCapabilities) > 0 && !hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities) {
+		return 0, false, "missing_required_capability"
 	}
 
 	legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
@@ -2261,6 +2301,9 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 
 	if capInfo.SupportsGitRefRemote {
 		score += 75
+	}
+	if prefHK := strings.TrimSpace(profile.PreferredHostKind); prefHK != "" && sliceContainsFold(capInfo.HostKinds, prefHK) {
+		score += 140
 	}
 	if profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP) {
 		score += 150
@@ -2475,20 +2518,23 @@ func extractHostQuotaPct(m map[string]int, explicitKey string) (int, bool) {
 // PeerSelectionRequest describes target workload constraints for choosing the
 // healthiest online, verified v2 remote Comlink host peer.
 type PeerSelectionRequest struct {
-	TargetFamily     string
-	TargetBucket     string
-	PreferredRole    string // e.g. "general", "worker", "verifier_farm", "edge"
-	RequireGitRef    bool
-	MinFreeSlots     int           // defaults to 1 when <= 0
-	MaxStaleness     time.Duration // defaults to 90s when <= 0
-	ExcludePeers     map[string]bool
-	Now              time.Time // optional clock override (defaults to time.Now())
-	SwarmID          string
-	TaskKind         string
-	HeavyCompute     bool
-	RepoFP           string
-	StickyPeer       string
-	MinAvailRAMBytes uint64
+	TargetFamily         string
+	TargetBucket         string
+	PreferredRole        string // e.g. "general", "worker", "verifier_farm", "edge"
+	PreferredHostKind    string
+	RequiredHostKind     string
+	RequiredCapabilities []string
+	RequireGitRef        bool
+	MinFreeSlots         int           // defaults to 1 when <= 0
+	MaxStaleness         time.Duration // defaults to 90s when <= 0
+	ExcludePeers         map[string]bool
+	Now                  time.Time // optional clock override (defaults to time.Now())
+	SwarmID              string
+	TaskKind             string
+	HeavyCompute         bool
+	RepoFP               string
+	StickyPeer           string
+	MinAvailRAMBytes     uint64
 }
 
 func collectRemoteCandidatesFromSnapshot(snap *peerDirectorySnapshot, exclude map[string]bool, now time.Time) []HostCandidate {

@@ -209,6 +209,7 @@ type Manager struct {
 	execAuth                *execauth.Issuer
 	sidecarURL              string
 	execEnvelopes           map[string]activeconv.ExecAuthEnvelope
+	execEnvelopesByConv     map[string]activeconv.ExecAuthEnvelope
 	effects                 *effectManagerState
 	memberActivityNano      sync.Map // interned "conv:<cid>" | "mem:<sid>|<name>" -> *atomic.Int64
 	mcpSuccessSeq           sync.Map // convID -> *atomic.Uint64
