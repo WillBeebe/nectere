@@ -344,8 +344,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		if maxRankCapPre > 0 && CostTierRank(targetTier) > maxRankCapPre {
 			targetTier = CostTierFromRank(maxRankCapPre)
 		}
+		inferredTier = targetTier
 		requestedModel = "auto:" + targetTier
 	} else {
+		if codexCatalog {
+			inferredTier = ""
+		}
 		if requestedModel == "" && effectiveQC != QuotaClassZeroToken {
 			descModel := ""
 			if agentDesc != nil {
