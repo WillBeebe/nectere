@@ -28,6 +28,7 @@ const (
 	CongestionStaleDuration    = 15 * time.Minute
 	CongestionSWRCacheTTL      = 30 * time.Second
 	CongestionNegativeCooldown = 60 * time.Second
+	congestionCacheEntryTTL    = 5 * time.Minute
 	DegradedArmShareThreshold  = 0.50
 	PoolOverlapThreshold       = 0.50
 
@@ -66,6 +67,7 @@ type CongestionSnapshot struct {
 type cachedPickerEntry struct {
 	mtimeNS, size int64
 	valid         bool
+	cachedAt      time.Time
 	snap          CongestionSnapshot
 }
 
@@ -211,6 +213,7 @@ func (l *CongestionLoader) Snapshot() CongestionSnapshot {
 	}
 	now := l.now()
 	l.mu.Lock()
+	l.pruneCacheLocked(now)
 	if (l.swrTTL > 0 || l.negCooldown > 0) && l.hasSnapCache {
 		age, cached, ttl, neg, async := now.Sub(l.cachedSnapAt), l.cachedSnap, l.swrTTL, l.negCooldown, l.asyncSWR
 		if cached.Available && ttl > 0 && age >= 0 && age < ttl {
@@ -273,9 +276,69 @@ func (l *CongestionLoader) refreshAndStore(now time.Time) CongestionSnapshot {
 func (l *CongestionLoader) storeTopSnapshot(snap CongestionSnapshot, now time.Time) {
 	l.mu.Lock()
 	if l.swrTTL > 0 || l.negCooldown > 0 {
-		l.cachedSnap, l.cachedSnapAt, l.hasSnapCache = snap, now, true
+		l.cachedSnap, l.cachedSnapAt, l.hasSnapCache = compactCongestionSnapshotIfStale(snap, now), now, true
 	}
 	l.mu.Unlock()
+}
+
+func compactCongestionSnapshotIfStale(snap CongestionSnapshot, now time.Time) CongestionSnapshot {
+	if snap.Available && !snap.GeneratedAt.IsZero() && now.Sub(snap.GeneratedAt) > CongestionStaleDuration {
+		return CongestionSnapshot{
+			Available:   true,
+			Stale:       true,
+			SourcePath:  snap.SourcePath,
+			GeneratedAt: snap.GeneratedAt,
+		}
+	}
+	return snap
+}
+
+// PruneExpired evicts TTL-expired CongestionLoader.cache entries and compacts or
+// releases stale snapshots so idle loaders do not retain parsed picker maps.
+func (l *CongestionLoader) PruneExpired(now time.Time) int {
+	if l == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = l.now()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pruneCacheLocked(now)
+}
+
+func (l *CongestionLoader) pruneCacheLocked(now time.Time) int {
+	evicted := 0
+	for p, entry := range l.cache {
+		expired := !entry.cachedAt.IsZero() && now.Sub(entry.cachedAt) > congestionCacheEntryTTL
+		stale := entry.valid && entry.snap.Available && !entry.snap.GeneratedAt.IsZero() && now.Sub(entry.snap.GeneratedAt) > CongestionStaleDuration
+		if expired || stale {
+			delete(l.cache, p)
+			evicted++
+		}
+	}
+	if evicted > 0 && len(l.cache) == 0 {
+		l.cache = make(map[string]cachedPickerEntry)
+	}
+	negCleared := 0
+	for p, until := range l.negMissUntil {
+		if !now.Before(until) {
+			delete(l.negMissUntil, p)
+			negCleared++
+		}
+	}
+	if negCleared > 0 && len(l.negMissUntil) == 0 {
+		l.negMissUntil = make(map[string]time.Time)
+	}
+	if l.hasSnapCache {
+		if !l.cachedSnapAt.IsZero() && now.Sub(l.cachedSnapAt) > congestionCacheEntryTTL {
+			l.hasSnapCache = false
+			l.cachedSnap = CongestionSnapshot{}
+		} else {
+			l.cachedSnap = compactCongestionSnapshotIfStale(l.cachedSnap, now)
+		}
+	}
+	return evicted
 }
 
 func finalizeCongestionSnapshot(best CongestionSnapshot, now time.Time) CongestionSnapshot {
@@ -314,6 +377,7 @@ func (l *CongestionLoader) loadPathAt(path string, now time.Time) (CongestionSna
 
 	mtimeNS, size := st.ModTime().UnixNano(), st.Size()
 	l.mu.Lock()
+	l.pruneCacheLocked(now)
 	delete(l.negMissUntil, path)
 	if entry, ok := l.cache[path]; ok && entry.mtimeNS == mtimeNS && entry.size == size {
 		l.mu.Unlock()
@@ -322,7 +386,7 @@ func (l *CongestionLoader) loadPathAt(path string, now time.Time) (CongestionSna
 	l.mu.Unlock()
 
 	if size > MaxCongestionPickerBytes {
-		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
+		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false, now)
 		return CongestionSnapshot{}, false
 	}
 	f, err := os.Open(path)
@@ -337,23 +401,28 @@ func (l *CongestionLoader) loadPathAt(path string, now time.Time) (CongestionSna
 	if fst, err := f.Stat(); err == nil {
 		mtimeNS, size = fst.ModTime().UnixNano(), fst.Size()
 		if size > MaxCongestionPickerBytes {
-			l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
+			l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false, now)
 			return CongestionSnapshot{}, false
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxCongestionPickerBytes+1))
 	if err != nil || len(raw) > MaxCongestionPickerBytes {
-		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false)
+		l.storeCache(path, mtimeNS, size, CongestionSnapshot{}, false, now)
 		return CongestionSnapshot{}, false
 	}
 	snap, ok := parseCongestionPicker(path, raw)
-	l.storeCache(path, mtimeNS, size, snap, ok)
+	l.storeCache(path, mtimeNS, size, snap, ok, now)
 	return snap, ok
 }
 
-func (l *CongestionLoader) storeCache(path string, mtimeNS, size int64, snap CongestionSnapshot, valid bool) {
+func (l *CongestionLoader) storeCache(path string, mtimeNS, size int64, snap CongestionSnapshot, valid bool, now time.Time) {
+	snap = compactCongestionSnapshotIfStale(snap, now)
 	l.mu.Lock()
-	l.cache[path] = cachedPickerEntry{mtimeNS: mtimeNS, size: size, valid: valid, snap: snap}
+	l.pruneCacheLocked(now)
+	if l.cache == nil {
+		l.cache = make(map[string]cachedPickerEntry)
+	}
+	l.cache[path] = cachedPickerEntry{mtimeNS: mtimeNS, size: size, valid: valid, cachedAt: now, snap: snap}
 	l.mu.Unlock()
 }
 
@@ -396,12 +465,36 @@ type rawArm struct {
 	Share      *float64 `json:"share"`
 }
 
-func buildPoolCongestion(displayName, servingPool string, rp rawPool, deg float64, weights map[string]float64) PoolCongestion {
+func packPoolMetrics(rp rawPool) (waitS, turnS, stallP, errP, effP *float64) {
+	src := [5]*float64{rp.WaitMeanS, rp.TurnMeanS, rp.StallPct, rp.ErrPct, rp.EffPct}
+	hasAny := false
+	for _, p := range src {
+		if p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return nil, nil, nil, nil, nil
+	}
+	var buf [5]float64
+	dst := [5]**float64{&waitS, &turnS, &stallP, &errP, &effP}
+	for i, p := range src {
+		if p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) {
+			buf[i] = *p
+			*dst[i] = &buf[i]
+		}
+	}
+	return waitS, turnS, stallP, errP, effP
+}
+
+func buildPoolCongestion(displayName, servingPool string, rp rawPool, deg float64, weights map[string]float64, intern func(string) string) PoolCongestion {
+	waitS, turnS, stallP, errP, effP := packPoolMetrics(rp)
 	return PoolCongestion{
-		Name: displayName, ServingPool: servingPool, Bucket: strings.TrimSpace(rp.Bucket), RerollMode: strings.TrimSpace(rp.RerollMode),
+		Name: displayName, ServingPool: intern(servingPool), Bucket: intern(strings.TrimSpace(rp.Bucket)), RerollMode: intern(strings.TrimSpace(rp.RerollMode)),
 		Is3P: rp.Is3P, IsComposite: rp.IsComposite,
-		WaitMeanS: sanitizeFloatPtr(rp.WaitMeanS), TurnMeanS: sanitizeFloatPtr(rp.TurnMeanS),
-		StallPct: sanitizeFloatPtr(rp.StallPct), ErrPct: sanitizeFloatPtr(rp.ErrPct), EffPct: sanitizeFloatPtr(rp.EffPct),
+		WaitMeanS: waitS, TurnMeanS: turnS,
+		StallPct: stallP, ErrPct: errP, EffPct: effP,
 		DegradedArmShare: deg, ArmWeights: weights,
 	}
 }
@@ -441,6 +534,27 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 	pools := make(map[string]PoolCongestion, len(poolKeys))
 	nonCompByNorm := make(map[string]PoolCongestion, len(poolKeys))
 	allByNorm := make(map[string]PoolCongestion, len(poolKeys))
+	internBuf := make(map[string]string, len(poolKeys)*2)
+	intern := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if v, ok := internBuf[s]; ok {
+			return v
+		}
+		internBuf[s] = s
+		return s
+	}
+	singleArmWeights := make(map[string]map[string]float64, len(poolKeys))
+	getSingleArm := func(sp string) map[string]float64 {
+		sp = intern(sp)
+		if w, ok := singleArmWeights[sp]; ok {
+			return w
+		}
+		w := map[string]float64{sp: 1.0}
+		singleArmWeights[sp] = w
+		return w
+	}
 
 	for _, key := range poolKeys {
 		rp := doc.Pools[key]
@@ -454,11 +568,12 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		if compSize[root] > 1 {
 			servingPool = compMin[root]
 		}
+		servingPool = intern(servingPool)
 		deg := 0.0
 		if isDegradedStatus(rp.Bucket, rp.RerollMode) {
 			deg = 1.0
 		}
-		pc := buildPoolCongestion(displayName, servingPool, rp, deg, map[string]float64{servingPool: 1.0})
+		pc := buildPoolCongestion(displayName, servingPool, rp, deg, getSingleArm(servingPool), intern)
 		pools[key], nonCompByNorm[normSelf], allByNorm[normSelf] = pc, pc, pc
 		if nk := normalizePoolName(key); nk != "" {
 			nonCompByNorm[nk], allByNorm[nk] = pc, pc
@@ -473,14 +588,14 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		displayName := cmp.Or(strings.TrimSpace(rp.Name), strings.TrimSpace(key))
 		normSelf := normalizePoolName(displayName)
 		armWeights, deg := resolveCompositeArms(rp.Arms, nonCompByNorm, uf, compMin, compSize)
-		servingPool := dominantPool(armWeights, normSelf)
+		servingPool := intern(dominantPool(armWeights, normSelf))
 		if len(armWeights) == 0 {
-			armWeights = map[string]float64{servingPool: 1.0}
+			armWeights = getSingleArm(servingPool)
 			if isDegradedStatus(rp.Bucket, rp.RerollMode) {
 				deg = 1.0
 			}
 		}
-		pc := buildPoolCongestion(displayName, servingPool, rp, deg, armWeights)
+		pc := buildPoolCongestion(displayName, servingPool, rp, deg, armWeights, intern)
 		pools[key], allByNorm[normSelf] = pc, pc
 		if nk := normalizePoolName(key); nk != "" {
 			allByNorm[nk] = pc
@@ -505,7 +620,7 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		return ki < kj
 	})
 
-	byEnum := make(map[string]PoolCongestion, len(poolKeys)*2)
+	byEnum := make(map[string]PoolCongestion, len(poolKeys))
 	putEnum := func(k string, pc PoolCongestion) {
 		if k != "" {
 			if _, ok := byEnum[k]; !ok {
@@ -527,7 +642,7 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		}
 	}
 
-	byLabel := make(map[string]PoolCongestion, len(poolKeys)+len(doc.DropdownLabelMap)+len(doc.RawModelMap))
+	byLabel := make(map[string]PoolCongestion, len(poolKeys)*2)
 	for _, key := range poolKeys {
 		pc := pools[key]
 		for _, rawK := range []string{key, pc.Name} {
@@ -782,13 +897,6 @@ func isDegradedStatus(bucket, rerollMode string) bool {
 	return strings.EqualFold(strings.TrimSpace(bucket), "degraded") || strings.EqualFold(strings.TrimSpace(rerollMode), "switch")
 }
 func isPosFinite(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p > 0 }
-func sanitizeFloatPtr(p *float64) *float64 {
-	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
-		return nil
-	}
-	v := *p
-	return &v
-}
 
 type unionFind map[string]string
 

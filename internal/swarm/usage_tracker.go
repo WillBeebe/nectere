@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	MaxUsageCacheEntries  = 32768
+	MaxUsageCacheEntries  = 512
 	UsageFetchWorkers     = 24
 	UsageTransitivePasses = 12
 	UsagePerConvTimeout   = 1500 * time.Millisecond

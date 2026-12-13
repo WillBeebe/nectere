@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -128,6 +129,159 @@ func ConfigurePaillierKeyPool(size int) int             { return v3.ConfigurePai
 func DefaultPaillierKeyPoolStats() PaillierKeyPoolStats { return v3.DefaultPaillierKeyPoolStats() }
 func WarmPaillierKeyPool()                              { v3.WarmPaillierKeyPool() }
 
+const maxAccordCacheEntries = 64
+
+type boundedSyncLRUEntry[V any] struct {
+	key string
+	val V
+}
+
+type boundedSyncLRU[V any] struct {
+	mu       sync.Mutex
+	maxSize  int
+	canEvict func(V) bool
+	onEvict  func(string)
+	ll       *list.List
+	entries  map[string]*list.Element
+}
+
+func newBoundedSyncLRU[V any](maxSize int) *boundedSyncLRU[V] {
+	return &boundedSyncLRU[V]{
+		maxSize: maxSize,
+		ll:      list.New(),
+		entries: make(map[string]*list.Element),
+	}
+}
+
+func (c *boundedSyncLRU[V]) Load(key string) (any, bool) {
+	if c == nil || key == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.entries[key]; ok {
+		c.ll.MoveToFront(el)
+		return el.Value.(*boundedSyncLRUEntry[V]).val, true
+	}
+	return nil, false
+}
+
+func (c *boundedSyncLRU[V]) Store(key string, val V) {
+	if c == nil || key == "" {
+		return
+	}
+	var evictedKeys []string
+	var onEvict func(string)
+	c.mu.Lock()
+	if c.entries == nil {
+		c.ll = list.New()
+		c.entries = make(map[string]*list.Element)
+	}
+	if el, ok := c.entries[key]; ok {
+		el.Value.(*boundedSyncLRUEntry[V]).val = val
+		c.ll.MoveToFront(el)
+		c.mu.Unlock()
+		return
+	}
+	el := c.ll.PushFront(&boundedSyncLRUEntry[V]{key: key, val: val})
+	c.entries[key] = el
+	limit := c.maxSize
+	if limit <= 0 {
+		limit = maxAccordCacheEntries
+	}
+	onEvict = c.onEvict
+	for len(c.entries) > limit {
+		var victim *list.Element
+		if c.canEvict == nil {
+			victim = c.ll.Back()
+		} else {
+			for cur := c.ll.Back(); cur != nil; cur = cur.Prev() {
+				if c.canEvict(cur.Value.(*boundedSyncLRUEntry[V]).val) {
+					victim = cur
+					break
+				}
+			}
+		}
+		if victim == nil {
+			break
+		}
+		vKey := victim.Value.(*boundedSyncLRUEntry[V]).key
+		c.ll.Remove(victim)
+		delete(c.entries, vKey)
+		if onEvict != nil {
+			evictedKeys = append(evictedKeys, vKey)
+		}
+	}
+	c.mu.Unlock()
+	for _, k := range evictedKeys {
+		onEvict(k)
+	}
+}
+
+func (c *boundedSyncLRU[V]) Delete(key string) {
+	if c == nil || key == "" {
+		return
+	}
+	c.mu.Lock()
+	onEvict := c.onEvict
+	removed := false
+	if el, ok := c.entries[key]; ok {
+		c.ll.Remove(el)
+		delete(c.entries, key)
+		removed = true
+	}
+	c.mu.Unlock()
+	if removed && onEvict != nil {
+		onEvict(key)
+	}
+}
+
+func (c *boundedSyncLRU[V]) Len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+type accordProposalPolicy struct {
+	mu             sync.Mutex
+	requireClose   bool
+	minProposals   int
+	deadline       time.Time
+	genesisOptions int
+	closed         bool
+}
+
+// Package-level immutable AccordSpec LRU cache keyed by swarmID + ":" + accordID,
+// mirroring evictions into v3.DefaultAccordSupport() so neither cache grows unboundedly.
+var accordSpecCache = &boundedSyncLRU[nex.AccordSpec]{
+	maxSize: maxAccordCacheEntries,
+	onEvict: func(key string) { v3.DefaultAccordSupport().ForgetSpec(key) },
+	ll:      list.New(),
+	entries: make(map[string]*list.Element),
+}
+
+// Package-level proposal-phase metadata LRU cache keyed by swarmID + ":" + accordID.
+// Bounded at maxAccordCacheEntries for closed/evictable entries while NEVER evicting
+// active unclosed proposal policies so bb-22c fail-open can never re-occur.
+var accordProposalMeta = &boundedSyncLRU[*accordProposalPolicy]{
+	maxSize: maxAccordCacheEntries,
+	canEvict: func(pol *accordProposalPolicy) bool {
+		if pol == nil {
+			return true
+		}
+		pol.mu.Lock()
+		closed := pol.closed
+		pol.mu.Unlock()
+		return closed
+	},
+	onEvict: func(key string) { v3.DefaultAccordSupport().ForgetProposal(key) },
+	ll:      list.New(),
+	entries: make(map[string]*list.Element),
+}
+
 func accordCacheKey(swarmID, accordID string) string {
 	return swarmID + ":" + accordID
 }
@@ -144,7 +298,18 @@ func rehydrateAccordProposalPolicies(swarmID string, accords map[string]*AccordR
 			continue
 		}
 		pp := ac.ProposalPolicy
-		v3.DefaultAccordSupport().StoreProposal(accordCacheKey(swarmID, ac.AccordID), v3.ProposalPolicy{
+		if ac.Phase != "" && ac.Phase != nex.AccordPhaseOpen && pp.Closed {
+			continue
+		}
+		key := accordCacheKey(swarmID, ac.AccordID)
+		accordProposalMeta.Store(key, &accordProposalPolicy{
+			requireClose:   pp.RequireClose,
+			minProposals:   pp.MinProposals,
+			deadline:       pp.Deadline,
+			genesisOptions: pp.GenesisOptions,
+			closed:         pp.Closed,
+		})
+		v3.DefaultAccordSupport().StoreProposal(key, v3.ProposalPolicy{
 			RequireClose:   pp.RequireClose,
 			MinProposals:   pp.MinProposals,
 			Deadline:       pp.Deadline,
@@ -158,7 +323,9 @@ func cacheAccordSpec(swarmID, accordID string, spec nex.AccordSpec) {
 	if swarmID == "" || accordID == "" {
 		return
 	}
-	v3.DefaultAccordSupport().StoreSpec(accordCacheKey(swarmID, accordID), spec)
+	key := accordCacheKey(swarmID, accordID)
+	accordSpecCache.Store(key, spec)
+	v3.DefaultAccordSupport().StoreSpec(key, spec)
 }
 
 func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.AccordSpec, error) {
@@ -175,12 +342,14 @@ func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.AccordS
 func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string) (nex.AccordSpec, error) {
 	key := accordCacheKey(swarmID, accordID)
 	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
+		_, _ = accordSpecCache.Load(key)
 		return cached, nil
 	}
 	spec, err := loadAccordSpecFromStores(stores, accordID)
 	if err != nil {
 		return nex.AccordSpec{}, err
 	}
+	accordSpecCache.Store(key, spec)
 	v3.DefaultAccordSupport().StoreSpec(key, spec)
 	return spec, nil
 }
@@ -188,6 +357,7 @@ func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string)
 func (m *Manager) loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.AccordSpec, error) {
 	key := accordCacheKey(ls.aggregate.SwarmID(), accordID)
 	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
+		_, _ = accordSpecCache.Load(key)
 		return cached, nil
 	}
 	stores, _, releaseStores, err := ls.residency.Acquire()
@@ -199,6 +369,7 @@ func (m *Manager) loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.Acco
 	if err != nil {
 		return nex.AccordSpec{}, err
 	}
+	accordSpecCache.Store(key, bundle.Spec)
 	v3.DefaultAccordSupport().StoreSpec(key, bundle.Spec)
 	return bundle.Spec, nil
 }
@@ -331,11 +502,11 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		return nil, fmt.Errorf("accord supports at most %d options (got %d)", maxAccordOptions, len(req.Options))
 	}
 
-	// Acquire 3072-bit Paillier key COMPLETELY OUTSIDE ls.mu using the pre-warmed async pool.
+	// Acquire 3072-bit Paillier key COMPLETELY OUTSIDE ls.mu using the lazy-warmed async pool.
 	var tallyKey *nex.SealedTallyKey
 	tallyKeyUsed := false
-	pool := getDefaultPaillierPool()
 	if privacy == nex.BallotPrivacySealedPaillier {
+		pool := getDefaultPaillierPool()
 		tk, err := pool.Acquire()
 		if err != nil {
 			return nil, fmt.Errorf("generate Paillier tally key: %w", err)
@@ -1110,7 +1281,14 @@ func (ls *liveSwarm) applyAccordProposalPolicyLocked(rec *AccordRecord, req Open
 		ThresholdT:             rec.ThresholdT,
 		ThresholdN:             rec.ThresholdN,
 	}
-	v3.DefaultAccordSupport().StoreProposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID), v3.ProposalPolicy{
+	key := accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID)
+	accordProposalMeta.Store(key, &accordProposalPolicy{
+		requireClose:   requireClose,
+		minProposals:   req.MinProposals,
+		deadline:       deadline,
+		genesisOptions: genesisCount,
+	})
+	v3.DefaultAccordSupport().StoreProposal(key, v3.ProposalPolicy{
 		RequireClose:   requireClose,
 		MinProposals:   req.MinProposals,
 		Deadline:       deadline,
@@ -2055,11 +2233,19 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 	}
-	if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID)); ok {
-		if pol.Closed {
+	propKey := accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID)
+	if rawPol, ok := accordProposalMeta.Load(propKey); ok {
+		pol := rawPol.(*accordProposalPolicy)
+		pol.mu.Lock()
+		closed := pol.closed
+		pol.mu.Unlock()
+		if closed {
 			ls.mu.Unlock()
 			return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 		}
+	} else if pol, ok := v3.DefaultAccordSupport().Proposal(propKey); ok && pol.Closed {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("proposal window closed for accord %q", gateID)
 	}
 
 	opt, cleanSpec, err := ls.buildAccordOptionLocked(gateID, coordPub, req.Option, uint32(len(rec.Options)+1), req.Guard, req.Binding, req.ExtraMandatoryRoles)
@@ -2244,7 +2430,14 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 			FreezeCommitmentDigest: rec.FreezeCommitmentDigest,
 		}
 	}
-	v3.DefaultAccordSupport().CloseProposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID))
+	closeKey := accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID)
+	if rawPol, ok := accordProposalMeta.Load(closeKey); ok {
+		pol := rawPol.(*accordProposalPolicy)
+		pol.mu.Lock()
+		pol.closed = true
+		pol.mu.Unlock()
+	}
+	v3.DefaultAccordSupport().CloseProposal(closeKey)
 	if rec.Height < rec.ProposalByHeight {
 		rec.Height = rec.ProposalByHeight
 	}
@@ -2848,6 +3041,35 @@ func checkProposalWindowBeforeVoteLocked(swarmID string, rec *AccordRecord) erro
 		deadline = rec.ProposalPolicy.Deadline
 		genesisOptions = rec.ProposalPolicy.GenesisOptions
 		closed = rec.ProposalPolicy.Closed
+		if swarmID != "" && rec.AccordID != "" && !closed {
+			key := accordCacheKey(swarmID, rec.AccordID)
+			if _, ok := accordProposalMeta.Load(key); !ok {
+				accordProposalMeta.Store(key, &accordProposalPolicy{
+					requireClose:   requireClose,
+					minProposals:   minProposals,
+					deadline:       deadline,
+					genesisOptions: genesisOptions,
+					closed:         closed,
+				})
+				v3.DefaultAccordSupport().StoreProposal(key, v3.ProposalPolicy{
+					RequireClose:   requireClose,
+					MinProposals:   minProposals,
+					Deadline:       deadline,
+					GenesisOptions: genesisOptions,
+					Closed:         closed,
+				})
+			}
+		}
+	} else if rawPol, ok := accordProposalMeta.Load(accordCacheKey(swarmID, rec.AccordID)); ok {
+		hasPolicy = true
+		pol := rawPol.(*accordProposalPolicy)
+		pol.mu.Lock()
+		requireClose = pol.requireClose
+		minProposals = pol.minProposals
+		deadline = pol.deadline
+		genesisOptions = pol.genesisOptions
+		closed = pol.closed
+		pol.mu.Unlock()
 	} else if pol, ok := v3.DefaultAccordSupport().Proposal(accordCacheKey(swarmID, rec.AccordID)); ok {
 		hasPolicy = true
 		requireClose = pol.RequireClose

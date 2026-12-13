@@ -5,6 +5,10 @@ import (
 )
 
 func (m *Manager) markDirtyLocked(ls *liveSwarm) {
+	if m != nil {
+		ls.snapshots.bindSummaries(&m.summaries)
+	}
+	ls.snapshots.invalidatePublished()
 	ls.dirtySet.MarkAll()
 	ls.taskMutationSeq.Add(1)
 	ls.dirty.Store(true)
@@ -20,6 +24,10 @@ func (m *Manager) markDirtyLocked(ls *liveSwarm) {
 }
 
 func (m *Manager) markDirtyCursorLocked(ls *liveSwarm, memberName string) {
+	if m != nil {
+		ls.snapshots.bindSummaries(&m.summaries)
+	}
+	ls.snapshots.invalidatePublished()
 	ls.dirtySet.MarkMemberCursor(memberName)
 	ls.dirty.Store(true)
 	ls.idxDirty.Store(true)
@@ -32,6 +40,10 @@ func (m *Manager) markDirtyCursorLocked(ls *liveSwarm, memberName string) {
 }
 
 func (m *Manager) markDirtyMemberLocked(ls *liveSwarm, memberName string) {
+	if m != nil {
+		ls.snapshots.bindSummaries(&m.summaries)
+	}
+	ls.snapshots.invalidatePublished()
 	ls.dirtySet.MarkMember(memberName)
 	ls.dirty.Store(true)
 	ls.idxDirty.Store(true)
@@ -49,6 +61,10 @@ func (m *Manager) scheduleDirtyFlushLocked(ls *liveSwarm) {
 	if ls == nil || !ls.aggregate.Hydrated() {
 		return
 	}
+	if m != nil {
+		ls.snapshots.bindSummaries(&m.summaries)
+	}
+	ls.snapshots.invalidatePublished()
 	if ls.dirtySet.All || len(ls.dirtySet.Tasks) > 0 || len(ls.dirtySet.DeletedTasks) > 0 || len(ls.dirtySet.Accords) > 0 || len(ls.dirtySet.DeletedAccords) > 0 {
 		ls.taskMutationSeq.Add(1)
 	}
@@ -62,13 +78,61 @@ func (m *Manager) scheduleDirtyFlushLocked(ls *liveSwarm) {
 	}
 }
 
+func (ls *liveSwarm) resetBoardCacheLocked() {
+	ls.boardCache = nil
+	ls.boardBuf = nil
+	ls.boardHead = 0
+	ls.boardLoaded = false
+	ls.boardLoadedAtomic.Store(false)
+}
+
 func (ls *liveSwarm) trimBoardCacheLocked() {
 	if len(ls.boardCache) <= MaxBoardCacheEntries {
 		return
 	}
-	trimmed := make([]BoardEntry, MaxBoardCacheEntries)
-	copy(trimmed, ls.boardCache[len(ls.boardCache)-MaxBoardCacheEntries:])
-	ls.boardCache = trimmed
+	tail := ls.boardCache[len(ls.boardCache)-MaxBoardCacheEntries:]
+	if len(ls.boardBuf) < MaxBoardCacheEntries+boardCacheRingSlack {
+		ls.boardBuf = make([]BoardEntry, MaxBoardCacheEntries+boardCacheRingSlack)
+	} else {
+		clear(ls.boardBuf[MaxBoardCacheEntries:])
+	}
+	copy(ls.boardBuf[:MaxBoardCacheEntries], tail)
+	ls.boardHead = 0
+	ls.boardCache = ls.boardBuf[:MaxBoardCacheEntries]
+}
+
+// appendBoardCacheLocked appends e into the bounded 512-entry LRU boardCache using
+// a fixed-capacity in-place sliding ring buffer (0 B/post, 0 allocs/post past 512 entries)
+// while keeping ls.boardCache[0..len-1] contiguous and chronologically ordered.
+func (ls *liveSwarm) appendBoardCacheLocked(e BoardEntry) {
+	if len(ls.boardCache) < MaxBoardCacheEntries {
+		if len(ls.boardCache) == cap(ls.boardCache) && cap(ls.boardCache) > 0 {
+			nextCap := cap(ls.boardCache) * 2
+			if nextCap > MaxBoardCacheEntries {
+				nextCap = MaxBoardCacheEntries
+			}
+			grown := make([]BoardEntry, len(ls.boardCache), nextCap)
+			copy(grown, ls.boardCache)
+			ls.boardCache = grown
+		}
+		ls.boardCache = append(ls.boardCache, e)
+		return
+	}
+	const ringSize = MaxBoardCacheEntries + boardCacheRingSlack
+	if len(ls.boardBuf) < ringSize {
+		ls.boardBuf = make([]BoardEntry, ringSize)
+		copy(ls.boardBuf[:MaxBoardCacheEntries], ls.boardCache[len(ls.boardCache)-MaxBoardCacheEntries:])
+		ls.boardHead = 0
+	} else if ls.boardHead >= boardCacheRingSlack {
+		copy(ls.boardBuf[:MaxBoardCacheEntries], ls.boardBuf[ls.boardHead:ls.boardHead+MaxBoardCacheEntries])
+		clear(ls.boardBuf[MaxBoardCacheEntries : ls.boardHead+MaxBoardCacheEntries])
+		ls.boardHead = 0
+	}
+	// Zero the evicted oldest slot immediately so its strings/maps become GC-eligible.
+	ls.boardBuf[ls.boardHead] = BoardEntry{}
+	ls.boardBuf[ls.boardHead+MaxBoardCacheEntries] = e
+	ls.boardHead++
+	ls.boardCache = ls.boardBuf[ls.boardHead : ls.boardHead+MaxBoardCacheEntries]
 }
 
 func (ls *liveSwarm) ensureStateStoreLocked() SwarmStateStore {
@@ -80,10 +144,14 @@ func (ls *liveSwarm) ensureStateStoreLocked() SwarmStateStore {
 }
 
 func (m *Manager) appendBoardLocked(ls *liveSwarm, e BoardEntry) (BoardEntry, error) {
+	if m != nil {
+		ls.snapshots.bindSummaries(&m.summaries)
+	}
 	stStore := ls.ensureStateStoreLocked()
 	if ls.sqlState == nil && !ls.boardLoaded {
 		_, _ = ls.readBoardLocked()
 	}
+	ls.snapshots.invalidatePublished()
 	e = ls.aggregate.AllocateBoardEntry(e, time.Now().UTC())
 	if err := stStore.AppendBoard(e); err != nil {
 		return e, err
@@ -93,8 +161,7 @@ func (m *Manager) appendBoardLocked(ls *liveSwarm, e BoardEntry) (BoardEntry, er
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, e.Timestamp)
 	}
 	if ls.boardLoaded || ls.sqlState == nil {
-		ls.boardCache = append(ls.boardCache, e)
-		ls.trimBoardCacheLocked()
+		ls.appendBoardCacheLocked(e)
 		ls.boardLoaded = true
 		ls.boardLoadedAtomic.Store(true)
 	}
@@ -121,7 +188,11 @@ func (ls *liveSwarm) readBoardRLocked(sinceSeq uint64) ([]BoardEntry, error) {
 		return ls.boardCache, nil
 	}
 	if ls.sqlState != nil {
-		return ls.sqlState.QueryBoard(BoardPageQuery{SinceSeq: sinceSeq, Tail: sinceSeq == 0, Limit: MaxBoardCacheEntries})
+		out, err := ls.sqlState.QueryBoard(BoardPageQuery{SinceSeq: sinceSeq, Tail: sinceSeq == 0, Limit: MaxBoardCacheEntries})
+		if !ls.active.Load() && ls.residency != nil {
+			_ = ls.residency.ReleaseIdleDB()
+		}
+		return out, err
 	}
 	return ls.boardCache, nil
 }
@@ -132,10 +203,14 @@ func (ls *liveSwarm) readBoardLocked() ([]BoardEntry, error) {
 	}
 	stStore := ls.ensureStateStoreLocked()
 	out, err := stStore.QueryBoard(BoardPageQuery{Tail: true, Limit: MaxBoardCacheEntries})
+	if ls.sqlState != nil && !ls.active.Load() && ls.residency != nil {
+		_ = ls.residency.ReleaseIdleDB()
+	}
 	if err != nil {
 		return out, err
 	}
 	ls.boardCache = out
+	ls.boardHead = 0
 	ls.trimBoardCacheLocked()
 	ls.boardLoaded = true
 	ls.boardLoadedAtomic.Store(true)
@@ -160,7 +235,11 @@ func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
 	if dirty.Empty() {
 		dirty = SwarmDirtySet{All: true}
 	}
-	if err := stStore.SaveDirty(ls.dirtySnapshotLocked(stStore, dirty), dirty); err != nil {
+	err := stStore.SaveDirty(ls.dirtySnapshotLocked(stStore, dirty), dirty)
+	if ls.sqlState != nil && !ls.active.Load() && ls.residency != nil {
+		_ = ls.residency.ReleaseIdleDB()
+	}
+	if err != nil {
 		return err
 	}
 	ls.dirtySet.Reset()
