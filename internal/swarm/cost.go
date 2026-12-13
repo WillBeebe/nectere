@@ -963,14 +963,30 @@ func (cp *compiledProfile) canonicalAliasForModel(m lsclient.ModelInfo) string {
 	return strings.TrimSpace(m.ModelEnum)
 }
 
+// hasExplicitXAIMarker reports whether normalized model text explicitly references xAI or Grok.
+// Note: "vertexai" ends in "xai", so "xai" is matched only on tokenized boundaries while "grok" matches substrings.
+func hasExplicitXAIMarker(joined string) bool {
+	low := strings.ToLower(strings.TrimSpace(joined))
+	if low == "" {
+		return false
+	}
+	if strings.Contains(low, "grok") {
+		return true
+	}
+	return tokenizeModelText(low)["xai"]
+}
+
 func (cp *compiledProfile) hasExplicitNonGoogleMarker(joined string) bool {
-	if containsAny(joined, "anthropic", "claude", "opus", "sonnet", "haiku", "openai", "gpt", "codex", "o1-", "o3-", "o4-") {
+	if containsAny(joined, "anthropic", "claude", "opus", "sonnet", "haiku", "openai", "gpt", "codex", "o1-", "o3-", "o4-") || hasExplicitXAIMarker(joined) {
 		return true
 	}
 	return len(cp.nonGoogleMarkers) > 0 && containsAny(joined, cp.nonGoogleMarkers...)
 }
 
 func (cp *compiledProfile) hasNonOpenAIMarker(low string) bool {
+	if hasExplicitXAIMarker(low) {
+		return true
+	}
 	if e, ok := cp.lookup(low); ok && e.family != "" && e.family != "openai" {
 		return true
 	}
@@ -987,6 +1003,9 @@ func (cp *compiledProfile) inferFamily(label, enum, requested string) string {
 	}
 	if !cp.hasExplicitNonGoogleMarker(joined) && (containsAny(joined, cp.liteMatchers...) || containsAny(joined, cp.nextGenLiteMatchers...)) {
 		return "google"
+	}
+	if hasExplicitXAIMarker(joined) {
+		return "xai"
 	}
 	bestLen, bestFam := 0, ""
 	for _, s := range cp.models {
@@ -1251,7 +1270,10 @@ func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEnt
 	}
 	joined := modelSearchText(m, true)
 	family := inferModelFamilyWithProfile(label, enum, "", cp)
-	if (isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other" {
+	switch {
+	case family == "other" && hasExplicitXAIMarker(joined):
+		family = "xai"
+	case (isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) || containsAny(joined, "gpt", "o1-", "o3-", "o4-", "codex", "openai")) && family == "other":
 		family = "openai"
 	}
 	rank := 3
@@ -1653,10 +1675,72 @@ func (c *FamilyQuotaController) UpdateFromModels(models []lsclient.ModelInfo) {
 
 // SpilloverModel selects an equivalent-tier worker model alias in an unfrozen
 // alternate family when the current (or preferred) family is frozen.
+var crossFamilyPairs = map[string]string{
+	"google":    "anthropic",
+	"anthropic": "google",
+	"xai":       "google",
+	"openai":    "google",
+}
+
+func normalizeCrossFamilyName(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "google", "gemini":
+		return "google"
+	case "anthropic", "claude":
+		return "anthropic"
+	case "xai", "grok":
+		return "xai"
+	case "openai", "gpt", "codex":
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+// CrossFamilyPair returns the preferred opposing family for cross-family pairing,
+// spillover, and witness selection. Non-Google families ("anthropic", "xai", "openai")
+// pair with "google"; "google" pairs with "anthropic".
+func CrossFamilyPair(family string) string {
+	fam := normalizeCrossFamilyName(family)
+	if fam == "" {
+		_, _, inferred, _, _ := resolveModelOrInfer(family)
+		if inferred == "" || inferred == "other" {
+			inferred = inferModelFamily(family, family, family)
+		}
+		fam = normalizeCrossFamilyName(inferred)
+	}
+	return crossFamilyPairs[fam]
+}
+
+// AreCrossFamily reports whether two model IDs or family names belong to distinct
+// recognized families suitable for independent cross-family pairing.
+func AreCrossFamily(a, b string) bool {
+	resolveFam := func(s string) string {
+		if fam := normalizeCrossFamilyName(s); fam != "" {
+			return fam
+		}
+		_, _, fam, _, _ := resolveModelOrInfer(s)
+		if fam == "" || fam == "other" {
+			fam = inferModelFamily(s, s, s)
+		}
+		return normalizeCrossFamilyName(fam)
+	}
+	fa, fb := resolveFam(a), resolveFam(b)
+	return fa != "" && fb != "" && fa != fb
+}
+
 func SpilloverModel(currentModel, preferredFamily string, qc *FamilyQuotaController) string {
 	_, _, curFam, curRank, _ := resolveModelOrInfer(currentModel)
-	alt := map[string]string{"google": "anthropic", "anthropic": "google"}
+	if curFam == "" || curFam == "other" {
+		if inferred := inferModelFamily(currentModel, currentModel, currentModel); inferred != "" && inferred != "other" {
+			curFam = inferred
+		}
+	}
+	alt := crossFamilyPairs
 	pref, target := normalizeQuotaFamily(preferredFamily), ""
+	if pref == "" && hasExplicitXAIMarker(preferredFamily) {
+		pref = "xai"
+	}
 	switch {
 	case pref != "" && qc != nil && qc.IsFrozen(pref):
 		target = alt[pref]
@@ -1675,6 +1759,9 @@ func SpilloverModel(currentModel, preferredFamily string, qc *FamilyQuotaControl
 			return m
 		}
 		return "opus-high"
+	}
+	if target != "google" {
+		return ""
 	}
 	return ModelForCostTier(CostTierFromRank(curRank))
 }
@@ -2571,7 +2658,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 	switch {
 	case verifier && reqFam == "google":
 		profileName = "google-verifier"
-	case verifier:
+	case verifier && (reqFam == "" || reqFam == "anthropic"):
 		profileName = "anthropic-verifier"
 	case reqFam == "anthropic":
 		profileName = "3p-worker"
