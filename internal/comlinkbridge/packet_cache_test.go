@@ -1102,3 +1102,564 @@ func TestPacket_CacheConcurrentRace(t *testing.T) {
 		t.Fatalf("final bounds exceeded: %+v", finalStats)
 	}
 }
+
+func TestPacket_CacheDeduplicatedBlobRAMEvictionAndPromotion(t *testing.T) {
+	pub, priv := genTestEd25519(t)
+	sharedPayload := bytes.Repeat([]byte("M"), 4096)
+	otherPayload := bytes.Repeat([]byte("N"), 1024)
+
+	makePktWithTask := func(swarmID, streamID, taskID string, seq uint64, payload []byte) SignedPacket {
+		t.Helper()
+		pkt, err := SignPacket(priv, SignedPacket{
+			Version:      PacketWireVersion,
+			StreamID:     streamID,
+			SwarmID:      swarmID,
+			TaskID:       taskID,
+			Kind:         PacketKindArtifact,
+			Seq:          seq,
+			Total:        10,
+			Payload:      payload,
+			TimestampUTC: time.Date(2026, 12, 13, 1, 0, int(seq%60), 0, time.UTC).Format(time.RFC3339Nano),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket: %v", err)
+		}
+		return pkt
+	}
+
+	t.Run("insert_evicts_last_ram_ref_exceeds_cap_disable_spill", func(t *testing.T) {
+		p0 := makePktWithTask("swm-ram", "s0", "", 0, sharedPayload)
+		ov0 := packetEntryOverhead(p0.HeaderCopy())
+		maxMem := ov0 + int64(len(sharedPayload))
+
+		c, err := NewPacketCache(PacketCacheConfig{
+			MaxMemoryBytes:   maxMem,
+			DisableDiskSpill: true,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache: %v", err)
+		}
+		defer c.Close()
+
+		if inserted, err := c.Insert(p0, pub); !inserted || err != nil {
+			t.Fatalf("Insert(p0): (%v, %v)", inserted, err)
+		}
+
+		// p1 shares PayloadSHA256 with p0, but its larger overhead means once p0 is
+		// evicted (dropping blob.ramRefs to 0), p1 + blob.size exceeds maxMem.
+		p1 := makePktWithTask("swm-ram", "s1", strings.Repeat("t", 120), 0, sharedPayload)
+		if inserted, err := c.Insert(p1, pub); inserted || !errors.Is(err, ErrPacketCacheFull) {
+			t.Fatalf("Insert(p1) = (%v, %v), want (false, ErrPacketCacheFull)", inserted, err)
+		}
+		st := c.Stats()
+		if st.RAMBytes != 0 || st.RAMEntries != 0 || st.UniqueBlobs != 0 {
+			t.Fatalf("expected empty cache after eviction+reject, got %+v", st)
+		}
+	})
+
+	t.Run("insert_evicts_last_ram_ref_loops_and_reindexes_blob", func(t *testing.T) {
+		for _, disableSpill := range []bool{true, false} {
+			name := "spill_enabled"
+			if disableSpill {
+				name = "spill_disabled"
+			}
+			t.Run(name, func(t *testing.T) {
+				p0 := makePktWithTask("swm-ram", "s0", "", 0, sharedPayload)
+				pOther := makePktWithTask("swm-ram", "s-other", "", 0, otherPayload)
+				p2 := makePktWithTask("swm-ram", "s2", strings.Repeat("x", 160), 0, sharedPayload)
+				ov0 := packetEntryOverhead(p0.HeaderCopy())
+				ovOther := packetEntryOverhead(pOther.HeaderCopy())
+				ov2 := packetEntryOverhead(p2.HeaderCopy())
+				maxMem := ov0 + int64(len(sharedPayload)) + ovOther + int64(len(otherPayload))
+
+				c, err := NewPacketCache(PacketCacheConfig{
+					BaseDir:          t.TempDir(),
+					MaxMemoryBytes:   maxMem,
+					DisableDiskSpill: disableSpill,
+				})
+				if err != nil {
+					t.Fatalf("NewPacketCache: %v", err)
+				}
+				defer c.Close()
+
+				if inserted, err := c.Insert(p0, pub); !inserted || err != nil {
+					t.Fatalf("Insert(p0): (%v, %v)", inserted, err)
+				}
+				if inserted, err := c.Insert(pOther, pub); !inserted || err != nil {
+					t.Fatalf("Insert(pOther): (%v, %v)", inserted, err)
+				}
+
+				// Pass 1 sees blob.ramRefs == 1 (neededRAM = ov2) and evicts p0, dropping
+				// blob.ramRefs to 0. Pass 2 must re-check ramRefs == 0, add blob.size,
+				// and also evict pOther so RAMBytes stays == ov2 + len(sharedPayload) <= maxMem.
+				if inserted, err := c.Insert(p2, pub); !inserted || err != nil {
+					t.Fatalf("Insert(p2): (%v, %v)", inserted, err)
+				}
+				st := c.Stats()
+				wantRAM := ov2 + int64(len(sharedPayload))
+				if st.RAMBytes != wantRAM || st.RAMBytes > maxMem {
+					t.Fatalf("RAMBytes = %d (maxMem=%d), want exact %d (%+v)", st.RAMBytes, maxMem, wantRAM, st)
+				}
+				if st.RAMEntries != 1 {
+					t.Fatalf("RAMEntries = %d, want 1 (%+v)", st.RAMEntries, st)
+				}
+				wantBlobs := 1
+				if !disableSpill {
+					wantBlobs = 2
+				}
+				if st.UniqueBlobs != wantBlobs {
+					t.Fatalf("UniqueBlobs = %d, want %d (%+v)", st.UniqueBlobs, wantBlobs, st)
+				}
+				got2, ok, err := c.Get("swm-ram", "s2", 0)
+				if err != nil || !ok || !bytes.Equal(got2.Payload, sharedPayload) {
+					t.Fatalf("Get(p2) = (ok=%v, err=%v), want intact payload", ok, err)
+				}
+
+				// Confirm blob remained indexed in c.blobs so inserting p3 shares p2's blob
+				// (adding only ov3, keeping UniqueBlobs == 1 under spill_disabled).
+				p3 := makePktWithTask("swm-ram", "s3", "", 0, sharedPayload)
+				ov3 := packetEntryOverhead(p3.HeaderCopy())
+				if inserted, err := c.Insert(p3, pub); !inserted || err != nil {
+					t.Fatalf("Insert(p3): (%v, %v)", inserted, err)
+				}
+				st3 := c.Stats()
+				if st3.RAMEntries != 2 || st3.UniqueBlobs != wantBlobs || st3.RAMBytes != wantRAM+ov3 || st3.RAMBytes > maxMem {
+					t.Fatalf("expected p3 to deduplicate against re-indexed blob: %+v", st3)
+				}
+			})
+		}
+	})
+
+	t.Run("materialize_promotion_rechecks_ram_refs_and_enforces_cap", func(t *testing.T) {
+		// Part A: promotion evicts shared RAM ref, loops to spill filler, and accounts blob.size.
+		pFiller := makePktWithTask("swm-mat", "s-fill", "", 0, otherPayload)
+		pInRAM := makePktWithTask("swm-mat", "s-ram", "", 0, sharedPayload)
+		pDisk := makePktWithTask("swm-mat", "s-disk", strings.Repeat("d", 160), 0, sharedPayload)
+		ovSmall := packetEntryOverhead(pInRAM.HeaderCopy())
+		ovFiller := packetEntryOverhead(pFiller.HeaderCopy())
+		ovDisk := packetEntryOverhead(pDisk.HeaderCopy())
+		maxMem := ovSmall + int64(len(sharedPayload)) + ovFiller + int64(len(otherPayload))
+
+		c, err := NewPacketCache(PacketCacheConfig{
+			BaseDir:        t.TempDir(),
+			MaxMemoryBytes: maxMem,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache: %v", err)
+		}
+		defer c.Close()
+
+		if ok, err := c.Insert(pDisk, pub); !ok || err != nil {
+			t.Fatalf("Insert(pDisk): (%v, %v)", ok, err)
+		}
+		if ok, err := c.Insert(pFiller, pub); !ok || err != nil {
+			t.Fatalf("Insert(pFiller): (%v, %v)", ok, err)
+		}
+		if ok, err := c.Insert(pInRAM, pub); !ok || err != nil {
+			t.Fatalf("Insert(pInRAM): (%v, %v)", ok, err)
+		}
+		// Touch pFiller so pInRAM is the oldest entry at ramLRU.Back().
+		if _, ok, err := c.Get("swm-mat", "s-fill", 0); err != nil || !ok {
+			t.Fatalf("Get(pFiller): ok=%v err=%v", ok, err)
+		}
+
+		gotDisk, ok, err := c.Get("swm-mat", "s-disk", 0)
+		if err != nil || !ok || !bytes.Equal(gotDisk.Payload, sharedPayload) {
+			t.Fatalf("Get(pDisk) = (ok=%v, err=%v), want intact payload", ok, err)
+		}
+		st := c.Stats()
+		wantRAM := ovDisk + int64(len(sharedPayload))
+		if st.RAMBytes != wantRAM || st.RAMBytes > maxMem {
+			t.Fatalf("RAMBytes after promotion = %d (maxMem=%d), want %d (%+v)", st.RAMBytes, maxMem, wantRAM, st)
+		}
+
+		// Part B: promotion evicts shared RAM ref, making neededRAM > maxMem; must stay on disk
+		// and respect MaxDiskEntries == 1.
+		pSmall := makePktWithTask("swm-mat2", "s-small", "", 0, sharedPayload)
+		pBigHdr := makePktWithTask("swm-mat2", "s-bighdr", strings.Repeat("b", 120), 0, sharedPayload)
+		ovS := packetEntryOverhead(pSmall.HeaderCopy())
+		maxMemTight := ovS + int64(len(sharedPayload)) + 50
+		c2, err := NewPacketCache(PacketCacheConfig{
+			BaseDir:        t.TempDir(),
+			MaxMemoryBytes: maxMemTight,
+			MaxDiskEntries: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache(c2): %v", err)
+		}
+		defer c2.Close()
+
+		if ok, err := c2.Insert(pBigHdr, pub); !ok || err != nil {
+			t.Fatalf("Insert(pBigHdr): (%v, %v)", ok, err)
+		}
+		if ok, err := c2.Insert(pSmall, pub); !ok || err != nil {
+			t.Fatalf("Insert(pSmall): (%v, %v)", ok, err)
+		}
+		for pass := 0; pass < 2; pass++ {
+			got, ok, err := c2.Get("swm-mat2", "s-bighdr", 0)
+			if err != nil || !ok || !bytes.Equal(got.Payload, sharedPayload) {
+				t.Fatalf("pass %d Get(pBigHdr) = (ok=%v, err=%v)", pass, ok, err)
+			}
+			st2 := c2.Stats()
+			if st2.RAMBytes > maxMemTight || st2.DiskEntries > 1 {
+				t.Fatalf("pass %d bounds exceeded: %+v", pass, st2)
+			}
+		}
+	})
+}
+
+func TestPacket_CacheDeduplicatedBlobMaxDiskEntriesEviction(t *testing.T) {
+	pub, priv := genTestEd25519(t)
+	sharedA := bytes.Repeat([]byte("A"), 4096)
+	otherB := bytes.Repeat([]byte("B"), 4096)
+
+	t.Run("direct_disk_max_disk_entries_1_rewrites_spill_file", func(t *testing.T) {
+		c, err := NewPacketCache(PacketCacheConfig{
+			BaseDir:        t.TempDir(),
+			MaxMemoryBytes: 1024, // smaller than payload so entries go straight to disk
+			MaxDiskBytes:   8192,
+			MaxDiskEntries: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache: %v", err)
+		}
+		defer c.Close()
+
+		p0 := makeSignedTestPacket(t, priv, "swm-d", "stream-d", PacketKindBundle, 0, 2, "", sharedA)
+		p1 := makeSignedTestPacket(t, priv, "swm-d", "stream-d", PacketKindBundle, 1, 2, "", sharedA)
+		if ok, err := c.Insert(p0, pub); !ok || err != nil {
+			t.Fatalf("Insert(p0): (%v, %v)", ok, err)
+		}
+		if ok, err := c.Insert(p1, pub); !ok || err != nil {
+			t.Fatalf("Insert(p1): (%v, %v)", ok, err)
+		}
+
+		st := c.Stats()
+		if st.DiskEntries != 1 || st.UniqueBlobs != 1 || st.DiskBytes != int64(len(sharedA)) {
+			t.Fatalf("unexpected disk stats after dedup eviction: %+v", st)
+		}
+		if _, ok, err := c.Get("swm-d", "stream-d", 0); ok || err != nil {
+			t.Fatalf("expected evicted p0 miss, got ok=%v err=%v", ok, err)
+		}
+		got1, ok, err := c.Get("swm-d", "stream-d", 1)
+		if err != nil || !ok || !bytes.Equal(got1.Payload, sharedA) {
+			t.Fatalf("Get(p1) = (ok=%v, err=%v), want intact sharedA bytes", ok, err)
+		}
+		gotSHA, ok, err := c.GetBySHA256("swm-d", p1.PayloadSHA256)
+		if err != nil || !ok || !bytes.Equal(gotSHA.Payload, sharedA) {
+			t.Fatalf("GetBySHA256(p1) = (ok=%v, err=%v), want intact sharedA bytes", ok, err)
+		}
+	})
+
+	t.Run("max_disk_entries_2_and_ram_spill_eviction", func(t *testing.T) {
+		c, err := NewPacketCache(PacketCacheConfig{
+			BaseDir:        t.TempDir(),
+			MaxMemoryBytes: 1024,
+			MaxDiskBytes:   8192,
+			MaxDiskEntries: 2,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache: %v", err)
+		}
+		defer c.Close()
+
+		p0 := makeSignedTestPacket(t, priv, "swm-d2", "stream-d2", PacketKindBundle, 0, 3, "", sharedA)
+		p1 := makeSignedTestPacket(t, priv, "swm-d2", "stream-d2", PacketKindBundle, 1, 3, "", otherB)
+		p2 := makeSignedTestPacket(t, priv, "swm-d2", "stream-d2", PacketKindBundle, 2, 3, "", sharedA)
+		for i, pkt := range []SignedPacket{p0, p1, p2} {
+			if ok, err := c.Insert(pkt, pub); !ok || err != nil {
+				t.Fatalf("Insert(%d): (%v, %v)", i, ok, err)
+			}
+		}
+
+		st := c.Stats()
+		if st.DiskEntries != 2 || st.UniqueBlobs != 2 || st.DiskBytes != 8192 {
+			t.Fatalf("unexpected stats with MaxDiskEntries=2: %+v", st)
+		}
+		for _, tc := range []struct {
+			seq  uint64
+			want []byte
+		}{{1, otherB}, {2, sharedA}} {
+			got, ok, err := c.Get("swm-d2", "stream-d2", tc.seq)
+			if err != nil || !ok || !bytes.Equal(got.Payload, tc.want) {
+				t.Fatalf("Get(seq=%d) = (ok=%v, err=%v), want intact bytes", tc.seq, ok, err)
+			}
+		}
+
+		// Also exercise RAM-to-disk spill path into MaxDiskEntries=1 across shared blobs.
+		pSample := makeSignedTestPacket(t, priv, "swm-d3", "stream-d3", PacketKindBundle, 0, 3, "", sharedA)
+		ov := packetEntryOverhead(pSample.HeaderCopy())
+		c3, err := NewPacketCache(PacketCacheConfig{
+			BaseDir:        t.TempDir(),
+			MaxMemoryBytes: ov + int64(len(sharedA)) + 64,
+			MaxDiskBytes:   8192,
+			MaxDiskEntries: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewPacketCache(c3): %v", err)
+		}
+		defer c3.Close()
+
+		for seq := uint64(0); seq < 3; seq++ {
+			pkt := makeSignedTestPacket(t, priv, "swm-d3", "stream-d3", PacketKindBundle, seq, 3, "", sharedA)
+			if ok, err := c3.Insert(pkt, pub); !ok || err != nil {
+				t.Fatalf("c3.Insert(seq=%d): (%v, %v)", seq, ok, err)
+			}
+		}
+		st3 := c3.Stats()
+		if st3.DiskEntries != 1 || st3.RAMEntries != 1 || st3.UniqueBlobs != 1 || st3.DiskBytes != 4096 {
+			t.Fatalf("unexpected c3 stats after RAM-spill dedup eviction: %+v", st3)
+		}
+		for _, seq := range []uint64{1, 2} {
+			got, ok, err := c3.Get("swm-d3", "stream-d3", seq)
+			if err != nil || !ok || !bytes.Equal(got.Payload, sharedA) {
+				t.Fatalf("c3.Get(seq=%d) = (ok=%v, err=%v), want intact bytes", seq, ok, err)
+			}
+		}
+	})
+}
+
+func TestPacket_CacheRevokeSwarmAndDeleteStreamClearsStreamSwarms(t *testing.T) {
+	pubA, privA := genTestEd25519(t)
+	pubB, privB := genTestEd25519(t)
+
+	c, err := NewPacketCache(PacketCacheConfig{
+		BaseDir:         t.TempDir(),
+		MaxMemoryBytes:  64 << 10,
+		EnforceSwarmACL: true,
+		RequireSwarmID:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewPacketCache: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.AllowSwarm("swm-a", pubA); err != nil {
+		t.Fatalf("AllowSwarm(swm-a): %v", err)
+	}
+	if err := c.AllowSwarm("swm-b", pubB); err != nil {
+		t.Fatalf("AllowSwarm(swm-b): %v", err)
+	}
+
+	// 1. DeleteStream on a stream with BOTH manifest and entries must clear streamSwarms.
+	manA1, pktsA1, _, err := PacketizePayload(privA, PacketStreamConfig{
+		StreamID: "reusable-stream",
+		SwarmID:  "swm-a",
+		Kind:     PacketKindWork,
+	}, []byte("swarm-a-payload"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(a1): %v", err)
+	}
+	if err := c.RegisterManifest("swm-a", manA1, pubA); err != nil {
+		t.Fatalf("RegisterManifest(a1): %v", err)
+	}
+	if ok, err := c.Insert(pktsA1[0], pubA); !ok || err != nil {
+		t.Fatalf("Insert(a1): (%v, %v)", ok, err)
+	}
+	if removed, err := c.DeleteStream("swm-a", "reusable-stream"); err != nil || removed != 1 {
+		t.Fatalf("DeleteStream(swm-a, reusable-stream) = (%d, %v), want (1, nil)", removed, err)
+	}
+	c.mu.Lock()
+	_, stillBound := c.streamSwarms["reusable-stream"]
+	c.mu.Unlock()
+	if stillBound {
+		t.Fatal("streamSwarms retained reusable-stream after DeleteStream")
+	}
+
+	// Another swarm can now claim the deleted streamID cleanly.
+	manB1, pktsB1, _, err := PacketizePayload(privB, PacketStreamConfig{
+		StreamID: "reusable-stream",
+		SwarmID:  "swm-b",
+		Kind:     PacketKindWork,
+	}, []byte("swarm-b-payload"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(b1): %v", err)
+	}
+	if err := c.RegisterManifest("swm-b", manB1, pubB); err != nil {
+		t.Fatalf("RegisterManifest(b1 after DeleteStream): %v", err)
+	}
+	if ok, err := c.Insert(pktsB1[0], pubB); !ok || err != nil {
+		t.Fatalf("Insert(b1 after DeleteStream): (%v, %v)", ok, err)
+	}
+
+	// 2. DeleteStream on a manifest-only stream (0 cached packets) must also clear streamSwarms.
+	manAOnly, _, _, err := PacketizePayload(privA, PacketStreamConfig{
+		StreamID: "manifest-only-stream",
+		SwarmID:  "swm-a",
+		Kind:     PacketKindReview,
+	}, []byte("manifest-only"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(manifest-only): %v", err)
+	}
+	if err := c.RegisterManifest("swm-a", manAOnly, pubA); err != nil {
+		t.Fatalf("RegisterManifest(manifest-only): %v", err)
+	}
+	if removed, err := c.DeleteStream("swm-a", "manifest-only-stream"); err != nil || removed != 0 {
+		t.Fatalf("DeleteStream(manifest-only) = (%d, %v), want (0, nil)", removed, err)
+	}
+	manBOnly, pktsBOnly, _, err := PacketizePayload(privB, PacketStreamConfig{
+		StreamID: "manifest-only-stream",
+		SwarmID:  "swm-b",
+		Kind:     PacketKindReview,
+	}, []byte("swarm-b-took-over"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(b-only): %v", err)
+	}
+	if err := c.RegisterManifest("swm-b", manBOnly, pubB); err != nil {
+		t.Fatalf("RegisterManifest(b-only): %v", err)
+	}
+	if ok, err := c.Insert(pktsBOnly[0], pubB); !ok || err != nil {
+		t.Fatalf("Insert(b-only): (%v, %v)", ok, err)
+	}
+
+	// 3. RevokeSwarm must delete manifests BEFORE entries and purge streamSwarms for both
+	// populated streams and manifest-only streams.
+	manARev1, pktsARev1, _, err := PacketizePayload(privA, PacketStreamConfig{
+		StreamID: "revoked-stream-1",
+		SwarmID:  "swm-a",
+		Kind:     PacketKindAudit,
+	}, []byte("revoked-1"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(rev1): %v", err)
+	}
+	manARev2, _, _, err := PacketizePayload(privA, PacketStreamConfig{
+		StreamID: "revoked-stream-2",
+		SwarmID:  "swm-a",
+		Kind:     PacketKindAudit,
+	}, []byte("revoked-2"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(rev2): %v", err)
+	}
+	if err := c.RegisterManifest("swm-a", manARev1, pubA); err != nil {
+		t.Fatalf("RegisterManifest(rev1): %v", err)
+	}
+	if ok, err := c.Insert(pktsARev1[0], pubA); !ok || err != nil {
+		t.Fatalf("Insert(rev1): (%v, %v)", ok, err)
+	}
+	if err := c.RegisterManifest("swm-a", manARev2, pubA); err != nil {
+		t.Fatalf("RegisterManifest(rev2): %v", err)
+	}
+
+	if purged := c.RevokeSwarm("swm-a"); purged != 1 {
+		t.Fatalf("RevokeSwarm(swm-a) = %d, want 1", purged)
+	}
+	c.mu.Lock()
+	_, bound1 := c.streamSwarms["revoked-stream-1"]
+	_, bound2 := c.streamSwarms["revoked-stream-2"]
+	c.mu.Unlock()
+	if bound1 || bound2 {
+		t.Fatalf("streamSwarms retained revoked swarm streams: bound1=%v bound2=%v", bound1, bound2)
+	}
+
+	manBRev1, pktsBRev1, _, err := PacketizePayload(privB, PacketStreamConfig{
+		StreamID: "revoked-stream-1",
+		SwarmID:  "swm-b",
+		Kind:     PacketKindAudit,
+	}, []byte("swm-b-reclaims-revoked-stream"))
+	if err != nil {
+		t.Fatalf("PacketizePayload(b-rev1): %v", err)
+	}
+	if err := c.RegisterManifest("swm-b", manBRev1, pubB); err != nil {
+		t.Fatalf("RegisterManifest(b-rev1 after RevokeSwarm): %v", err)
+	}
+	if ok, err := c.Insert(pktsBRev1[0], pubB); !ok || err != nil {
+		t.Fatalf("Insert(b-rev1 after RevokeSwarm): (%v, %v)", ok, err)
+	}
+}
+
+func TestPacket_CacheDedupEvictionConcurrentRace(t *testing.T) {
+	pubA, privA := genTestEd25519(t)
+	pubB, privB := genTestEd25519(t)
+
+	const maxMem = 10 * 1024
+	const maxDisk = 12 * 1024
+	const maxDiskEntries = 2
+
+	c, err := NewPacketCache(PacketCacheConfig{
+		BaseDir:         t.TempDir(),
+		MaxMemoryBytes:  maxMem,
+		MaxDiskBytes:    maxDisk,
+		MaxDiskEntries:  maxDiskEntries,
+		EnforceSwarmACL: true,
+		RequireSwarmID:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewPacketCache: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.AllowSwarm("swm-ca", pubA); err != nil {
+		t.Fatalf("AllowSwarm(swm-ca): %v", err)
+	}
+	if err := c.AllowSwarm("swm-cb", pubB); err != nil {
+		t.Fatalf("AllowSwarm(swm-cb): %v", err)
+	}
+
+	payloads := [][]byte{
+		bytes.Repeat([]byte("1"), 4096),
+		bytes.Repeat([]byte("2"), 4096),
+		bytes.Repeat([]byte("3"), 4096),
+	}
+
+	const numPkts = 12
+	pktsA := make([]SignedPacket, numPkts)
+	pktsB := make([]SignedPacket, numPkts)
+	for i := 0; i < numPkts; i++ {
+		pl := payloads[i%len(payloads)]
+		pktsA[i] = makeSignedTestPacket(t, privA, "swm-ca", fmt.Sprintf("ca-%d", i%3), PacketKindBundle, uint64(i), numPkts, "", pl)
+		pktsB[i] = makeSignedTestPacket(t, privB, "swm-cb", fmt.Sprintf("cb-%d", i%3), PacketKindBundle, uint64(i), numPkts, "", pl)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 10; g++ {
+		worker := g
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for iter := 0; iter < 50; iter++ {
+				idx := (worker*5 + iter) % numPkts
+				switch worker % 4 {
+				case 0:
+					if _, err := c.Insert(pktsA[idx], pubA); err != nil {
+						t.Errorf("Insert(ca, %d): %v", idx, err)
+					}
+				case 1:
+					if _, err := c.Insert(pktsB[idx], pubB); err != nil {
+						t.Errorf("Insert(cb, %d): %v", idx, err)
+					}
+				case 2:
+					if got, ok, err := c.Get("swm-ca", pktsA[idx].StreamID, pktsA[idx].Seq); err != nil {
+						t.Errorf("Get(ca, %d): %v", idx, err)
+					} else if ok && !bytes.Equal(got.Payload, pktsA[idx].Payload) {
+						t.Errorf("corrupted dedup payload for ca seq=%d", pktsA[idx].Seq)
+					}
+					if gotB, ok, err := c.GetBySHA256("swm-cb", pktsB[idx].PayloadSHA256); err != nil {
+						t.Errorf("GetBySHA256(cb, %d): %v", idx, err)
+					} else if ok && !bytes.Equal(gotB.Payload, pktsB[idx].Payload) {
+						t.Errorf("corrupted dedup payload for cb sha seq=%d", pktsB[idx].Seq)
+					}
+				case 3:
+					if iter%10 == 0 {
+						_, _ = c.DeleteStream("swm-ca", pktsA[idx].StreamID)
+					}
+					st := c.Stats()
+					if st.RAMBytes > maxMem {
+						t.Errorf("concurrent RAMBytes=%d > maxMem=%d", st.RAMBytes, maxMem)
+					}
+					if st.DiskBytes > maxDisk {
+						t.Errorf("concurrent DiskBytes=%d > maxDisk=%d", st.DiskBytes, maxDisk)
+					}
+					if st.DiskEntries > maxDiskEntries {
+						t.Errorf("concurrent DiskEntries=%d > maxDiskEntries=%d", st.DiskEntries, maxDiskEntries)
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	final := c.Stats()
+	if final.RAMBytes > maxMem || final.DiskBytes > maxDisk || final.DiskEntries > maxDiskEntries {
+		t.Fatalf("final bounds exceeded: %+v", final)
+	}
+}
