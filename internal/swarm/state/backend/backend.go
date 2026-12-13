@@ -132,6 +132,17 @@ func closeStoresLease(stores *NexumStores, lease *SwarmDBLease) error {
 	return firstErr
 }
 
+func closeStoresLeaseAndRetireIfIdle(stores *NexumStores, lease *SwarmDBLease) error {
+	var firstErr error
+	if stores != nil {
+		firstErr = stores.Close()
+	}
+	if lease != nil {
+		firstErr = cmp.Or(firstErr, lease.releaseAndRetireIfIdle())
+	}
+	return firstErr
+}
+
 func closeNonNilDBs(clearSchema bool, dbs ...*sql.DB) error {
 	var firstErr error
 	var prev *sql.DB
@@ -991,6 +1002,15 @@ func (l *SwarmDBLease) Release() error {
 	}
 	return l.backend.releaseHandle(l.handle)
 }
+func (l *SwarmDBLease) releaseAndRetireIfIdle() error {
+	if l == nil || !l.released.CompareAndSwap(false, true) || l.sharedDB != nil || l.handle == nil || l.backend == nil {
+		return nil
+	}
+	if l.projectionResidency != nil {
+		return l.projectionResidency.releaseProjectionLease(l)
+	}
+	return l.backend.releaseHandleWithPolicy(l.handle, true)
+}
 func (l *SwarmDBLease) PageCacheStats() (int64, int64, int) {
 	if l == nil || l.handle == nil {
 		return 0, 0, 0
@@ -1010,6 +1030,11 @@ func (l *SwarmDBLease) ApplyPageCacheBudget(targetTotalBytes int64) (int64, int6
 	return l.handle.applyPageCacheBudget(targetTotalBytes)
 }
 
+type closingPoolWait struct {
+	count int
+	done  chan struct{}
+}
+
 type SQLStoreBackend struct {
 	mu, sharedSchemaMu             sync.Mutex
 	baseDir, driver, dsn           string
@@ -1019,6 +1044,7 @@ type SQLStoreBackend struct {
 	ownsSharedDB, ownsSharedReadDB bool
 	closed, sharedStateSchemaInit  bool
 	handles                        map[string]*swarmDBHandle
+	closing                        map[string]*closingPoolWait
 	dbOwners                       map[string]string
 }
 
@@ -1307,6 +1333,12 @@ func (b *SQLStoreBackend) AcquireSwarmDB(swarmID string, depth int) (*SwarmDBLea
 			continue
 		}
 		ownerID, openDepth := b.resolveDBOwnerLocked(swarmID, depth)
+		if w := b.closing[ownerID]; w != nil {
+			waitCh := w.done
+			b.mu.Unlock()
+			<-waitCh
+			continue
+		}
 		var dbPath string
 		if b.baseDir != "" && ownerID != "" {
 			dbPath = filepath.Join(b.baseDir, ownerID, "nexum.db")
@@ -1353,12 +1385,25 @@ func (b *SQLStoreBackend) AcquireExistingSwarmDB(swarmID string) (*SwarmDBLease,
 	return lease, ok
 }
 
+func (b *SQLStoreBackend) finishClosingPool(ownerID string) {
+	b.mu.Lock()
+	if w := b.closing[ownerID]; w != nil {
+		w.count--
+		if w.count == 0 {
+			delete(b.closing, ownerID)
+			close(w.done)
+		}
+	}
+	b.mu.Unlock()
+}
+
 func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() bool) error {
 	if b == nil || h == nil {
 		return nil
 	}
 	b.mu.Lock()
 	shouldClose := onLock()
+	var closingKey string
 	if shouldClose {
 		if b.handles[h.swarmID] == h {
 			delete(b.handles, h.swarmID)
@@ -1366,6 +1411,16 @@ func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() boo
 		shouldClose = h.readyDone && h.inFlight == 0 && !h.closed
 		if shouldClose {
 			h.closed = true
+			closingKey = h.swarmID
+			if b.closing == nil {
+				b.closing = make(map[string]*closingPoolWait)
+			}
+			w := b.closing[closingKey]
+			if w == nil {
+				w = &closingPoolWait{done: make(chan struct{})}
+				b.closing[closingKey] = w
+			}
+			w.count++
 			for k, owner := range b.dbOwners {
 				if k == h.swarmID || owner == h.swarmID {
 					delete(b.dbOwners, k)
@@ -1375,6 +1430,7 @@ func (b *SQLStoreBackend) closeRetiredHandle(h *swarmDBHandle, onLock func() boo
 	}
 	b.mu.Unlock()
 	if shouldClose {
+		defer b.finishClosingPool(closingKey)
 		return h.closeDBsWithMode(false)
 	}
 	return nil
@@ -1415,7 +1471,7 @@ func (b *SQLStoreBackend) CloseSwarmDB(swarmID string) error {
 		return nil
 	}
 	return b.closeRetiredHandle(h, func() bool {
-		if ownerID != swarmID && h.inFlight > 1 {
+		if ownerID != swarmID && h.inFlight > 0 {
 			return false
 		}
 		h.closing = true

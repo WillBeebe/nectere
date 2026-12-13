@@ -227,13 +227,10 @@ func (e *Residency) Pin() func() {
 func (e *Residency) detachLocked() (*NexumStores, *SwarmDBLease) {
 	stores, lease := e.stores, e.storesLease
 	e.stores, e.storesLease, e.storesClosing, e.storesCapBytes = nil, nil, false, 0
-	if lease != nil {
-		_ = CloseSwarmDB(e.registry.backend, e.swarmID)
-	}
 	return stores, lease
 }
 func (e *Residency) closeDetached(stores *NexumStores, lease *SwarmDBLease) error {
-	err := CloseStoresLease(stores, lease)
+	err := closeStoresLeaseAndRetireIfIdle(stores, lease)
 	if prev := e.lastCheckedCacheBytes.Swap(0); prev != 0 {
 		adjustRegistryCacheTotal(e.registry, -prev)
 	}
@@ -248,15 +245,14 @@ func (e *Residency) releaseFn(stores *NexumStores, trigger, closeIdle bool) func
 				e.storesRefs--
 			}
 			closeNow := (e.storesClosing || (e.releaseOnIdle && closeIdle)) && e.storesRefs == 0
-			var closeStores *NexumStores
-			var closeLease *SwarmDBLease
 			if closeNow {
-				closeStores, closeLease = e.detachLocked()
+				closeStores, closeLease := e.detachLocked()
+				_ = e.closeDetached(closeStores, closeLease)
+				e.storesMu.Unlock()
+				return
 			}
 			e.storesMu.Unlock()
-			if closeNow {
-				_ = e.closeDetached(closeStores, closeLease)
-			} else if trigger {
+			if trigger {
 				e.registry.maybeTriggerCacheRebalance(e, stores)
 			}
 		})
@@ -274,11 +270,15 @@ func (e *Residency) MarkClosing() error {
 		return nil
 	}
 	stores, lease := e.detachLocked()
-	e.storesMu.Unlock()
 	err := e.closeDetached(stores, lease)
 	if lease == nil {
-		err = cmp.Or(err, CloseSwarmDB(e.registry.backend, e.swarmID))
+		if _, ok := e.registry.backend.(interface{ CloseIdleSwarmDB(string) error }); ok {
+			err = cmp.Or(err, e.releaseIdleDBLocked())
+		} else {
+			err = cmp.Or(err, CloseSwarmDB(e.registry.backend, e.swarmID))
+		}
 	}
+	e.storesMu.Unlock()
 	return err
 }
 func (e *Residency) ReleaseIdleDB() error {
