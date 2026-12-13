@@ -168,6 +168,7 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		}
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
+		WireExternalCustodian(swarms, b)
 		if dh, dhErr := AttachInboundDaemonHandler(b, swarms, InboundDaemonOptions{
 			DataDir:                  dataDir,
 			DefaultGitDir:            strings.TrimSpace(os.Getenv(EnvComlinkDefaultGitDir)),
@@ -262,6 +263,7 @@ func StartWithClientOptions(parent context.Context, client *Client, events chan 
 		}
 		swarms.SetFederationDispatcher(b.Federation)
 		swarms.SetWorkspaceMeshDispatcher(b.Federation)
+		WireExternalCustodian(swarms, b)
 	}
 	b.Federation.StartBackground(ctx)
 	b.startWorkerPool()

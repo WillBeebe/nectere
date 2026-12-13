@@ -33,14 +33,14 @@ const (
 	MaxPacketSummaryBytes = 4096
 	MaxPacketStreamCount  = uint64(1 << 20)
 
-	// Cryptographic domain separators matching Nexum v3.2 packet codecs.
+	// Cryptographic domain separators matching Nexum v3.3 packet codecs.
 	PacketSignatureDomain    = "nexum/packet/v1\x00"
 	PacketHashDomain         = "nexum/packet/hash/v1\x00"
 	PacketGenesisDomain      = "nexum/packet/genesis/v1\x00"
 	PacketMerkleLeafDomain   = "nexum/packet-merkle-leaf/v1\x00"
 	PacketMerkleNodeDomain   = "nexum/packet-merkle-node/v1\x00"
 	PacketManifestSignDomain = "nexum/packet-manifest/v1\x00"
-	PacketSealSignDomain     = "nexum/packet-seal-sig/v1\x00"
+	PacketSealSignDomain     = nex.PacketSealSigDomain
 	PacketSealRootDomain     = "nexum/packet-seal-root/v1\x00"
 )
 
@@ -757,6 +757,7 @@ type PacketManifest struct {
 	TotalSHA256  string     `json:"total_sha256,omitempty"`
 	MerkleRoot   string     `json:"merkle_root,omitempty"`
 	GenesisHash  string     `json:"genesis_hash,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
 	TimestampUTC string     `json:"timestamp_utc"`
 	AuthorID     string     `json:"author_id"`
 	AuthorPubKey []byte     `json:"author_pub_key"`
@@ -784,6 +785,7 @@ type packetManifestSignPayload struct {
 	TotalSHA256  string     `json:"total_sha256,omitempty"`
 	MerkleRoot   string     `json:"merkle_root,omitempty"`
 	GenesisHash  string     `json:"genesis_hash,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
 	TimestampUTC string     `json:"timestamp_utc"`
 	AuthorID     string     `json:"author_id"`
 	AuthorPubKey []byte     `json:"author_pub_key"`
@@ -803,6 +805,7 @@ func (m PacketManifest) signingBytes() ([]byte, error) {
 		TotalSHA256:  m.TotalSHA256,
 		MerkleRoot:   m.MerkleRoot,
 		GenesisHash:  m.GenesisHash,
+		Summary:      m.Summary,
 		TimestampUTC: m.TimestampUTC,
 		AuthorID:     m.AuthorID,
 		AuthorPubKey: m.AuthorPubKey,
@@ -842,6 +845,9 @@ func (m PacketManifest) Validate() error {
 	}
 	if m.GenesisHash != "" && !isValidSHA256Hex(m.GenesisHash) {
 		return fmt.Errorf("%w: malformed genesis_hash", ErrPacketManifest)
+	}
+	if len(m.Summary) > MaxPacketSummaryBytes || !validPacketUTF8NoControl(m.Summary) {
+		return fmt.Errorf("%w: invalid summary", ErrPacketManifest)
 	}
 	if _, err := parsePacketTimestampUTC(m.TimestampUTC); err != nil {
 		return fmt.Errorf("%w: %v", ErrPacketManifest, err)
