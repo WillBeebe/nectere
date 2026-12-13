@@ -1436,9 +1436,6 @@ func (b *SQLStoreBackend) CloseIdleSwarmDB(swarmID string) error {
 		return nil
 	}
 	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
-	if ownerID != swarmID {
-		delete(b.dbOwners, swarmID)
-	}
 	h := b.handles[ownerID]
 	b.mu.Unlock()
 	if h == nil {
@@ -1463,9 +1460,6 @@ func (b *SQLStoreBackend) HasOpenSwarmDB(swarmID string) bool {
 		return true
 	}
 	ownerID, _ := b.resolveDBOwnerLocked(swarmID, 0)
-	if ownerID != swarmID {
-		delete(b.dbOwners, swarmID)
-	}
 	h := b.handles[ownerID]
 	return h != nil && h.readyDone && !h.closing && !h.closed
 }

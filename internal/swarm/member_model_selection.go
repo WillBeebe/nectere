@@ -34,6 +34,7 @@ func (m *Manager) registerBlackboardAnnealHook(swarmID string) {
 		}
 		ls.mu.Lock()
 		if ls.aggregate.ApplyContractPosted(lifecycle.ContractPostedCommand{Author: author, Kind: entry.Kind, CreatedAt: entry.CreatedAt}) {
+			ls.snapshots.invalidatePublished()
 			ls.dirtySet.MarkMember(author)
 			ls.dirty.Store(true)
 		}
@@ -55,6 +56,7 @@ func (m *Manager) markMemberStepAnnealEligible(swarmID, memberName, expectedConv
 			eligible, threshold := memberStepAnnealingPolicyLocked(ls, mem)
 			if eligible && stepCount >= threshold {
 				if _, err := ls.aggregate.MarkMemberStepAnnealEligible(lifecycle.ObserveEnrollment(mem)); err == nil {
+					ls.snapshots.invalidatePublished()
 					ls.dirtySet.MarkMember(memberName)
 					ls.dirty.Store(true)
 				}
