@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,14 @@ const (
 	maxProbeWorkspaceURIs       = 8
 	maxRepoSearchRoots          = 16
 	maxRepoSearchEntries        = 64
+
+	// maxPriorOutSeedScan bounds how many prior generations ResolvePriorCleanOutRef
+	// probes (newest first) so a pathological generation counter never fans out into
+	// an unbounded number of git subprocesses.
+	maxPriorOutSeedScan = 256
+	// seedShortSHALen is the abbreviated commit length rendered in seed log lines and
+	// the remote worker pre-seed prompt note.
+	seedShortSHALen = 12
 )
 
 // RepoSearchRootsFromEnv returns deduplicated existing directory roots searched
@@ -253,6 +262,20 @@ type CodeSyncSpec struct {
 	RefName         string `json:"ref_name,omitempty"`
 	TransferID      string `json:"transfer_id,omitempty"`
 	RelMount        string `json:"rel_mount,omitempty"`
+	// SeedRef / SeedGeneration are stamped on forward (Direction="in") task_dispatch specs
+	// when a gen+1 worktree is pre-seeded from the prior clean deliverable ref
+	// refs/nectere/<swarm>/<task>/g<SeedGeneration>/out; CommitSHA is then that deliverable
+	// commit instead of the parent's base HEAD. Both are empty/zero on unseeded specs.
+	SeedRef        string `json:"seed_ref,omitempty"`
+	SeedGeneration int    `json:"seed_generation,omitempty"`
+}
+
+// PriorOutSeed identifies the newest prior clean deliverable ref that a gen+1 task
+// dispatch can be pre-seeded from.
+type PriorOutSeed struct {
+	RefName    string // refs/nectere/<swarm>/<task>/g<Generation>/out
+	CommitSHA  string // verified commit the ref resolves to
+	Generation int    // prior generation that produced the deliverable
 }
 
 // PrepareCodeSyncRequest configures sender-side code-sync packaging (dispatch or return).
@@ -626,6 +649,137 @@ func findCommonBaseForRev(ctx context.Context, repoDir, targetRev string, peerTi
 	return "", ErrNoCommonGitBase
 }
 
+// shortSeedSHA abbreviates a validated commit SHA for log lines and prompt notes.
+func shortSeedSHA(sha string) string {
+	sha = strings.TrimSpace(sha)
+	if len(sha) > seedShortSHALen {
+		return sha[:seedShortSHALen]
+	}
+	return sha
+}
+
+// ValidateCodeSyncSeed verifies the optional gen+1 seed provenance carried on a forward
+// CodeSyncSpec. SeedRef and SeedGeneration must be set together, SeedGeneration must be a
+// strictly prior generation (1 <= SeedGeneration < generation), and SeedRef must be exactly
+// refs/nectere/<swarmID>/<taskName>/g<SeedGeneration>/out. Because the validated ref is
+// rebuilt from regex-constrained components, it is safe to render into a worker prompt.
+// Unseeded specs (both fields empty/zero) are always valid.
+func ValidateCodeSyncSeed(spec CodeSyncSpec, swarmID, taskName string, generation int) error {
+	seedRef := strings.TrimSpace(spec.SeedRef)
+	if seedRef == "" && spec.SeedGeneration == 0 {
+		return nil
+	}
+	if seedRef == "" || spec.SeedGeneration < 1 {
+		return fmt.Errorf("%w: code_sync seed requires both seed_ref and seed_generation (ref=%q gen=%d)", ErrInvalidGitSpec, spec.SeedRef, spec.SeedGeneration)
+	}
+	if spec.SeedGeneration >= generation {
+		return fmt.Errorf("%w: code_sync seed generation %d is not prior to dispatch generation %d", ErrInvalidGitSpec, spec.SeedGeneration, generation)
+	}
+	wantRef, err := BuildDisjointRefName(swarmID, taskName, spec.SeedGeneration, CodeSyncDirectionOut)
+	if err != nil {
+		return err
+	}
+	if spec.SeedRef != wantRef {
+		return fmt.Errorf("%w: code_sync seed_ref %q does not match expected %q", ErrInvalidGitSpec, spec.SeedRef, wantRef)
+	}
+	return nil
+}
+
+func resolveTreeSHA(ctx context.Context, repoDir, rev string) (string, error) {
+	out, err := runHardenedGit(ctx, repoDir, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}", "--")
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) == 0 {
+		return "", fmt.Errorf("%w: empty tree resolution for %q", ErrInvalidGitSpec, rev)
+	}
+	sha := strings.TrimSpace(lines[0])
+	if err := ValidateGitSHA(sha); err != nil {
+		return "", err
+	}
+	return sha, nil
+}
+
+// ResolvePriorCleanOutRef returns the newest prior clean deliverable ref
+// refs/nectere/<swarmID>/<taskName>/g<prev>/out for prev = generation-1 down to 1, or
+// (nil, nil) when generation <= 1 or no usable prior deliverable exists (the caller then
+// seeds from base HEAD exactly as a gen=1 dispatch does).
+//
+// A prior generation is skipped when:
+//   - its out ref is absent or does not `git rev-parse --verify` to a commit. Remote
+//     workers only return reverse code_sync on completed/attempted outcomes, so prior
+//     failed_safely and timed-out attempts never leave an out ref behind;
+//   - its out commit shares no history with HEAD (not a deliverable of this checkout);
+//   - its out commit is already contained in HEAD, or its tree is identical to the tree
+//     of its merge-base with HEAD (an empty-diff attempt): seeding from it would add
+//     nothing over base HEAD and could roll the worker back to a stale base.
+//
+// It never mutates the repository (read-only rev-parse / merge-base probes).
+func ResolvePriorCleanOutRef(ctx context.Context, repoDir, swarmID, taskName string, generation int) (*PriorOutSeed, error) {
+	if generation <= 1 || strings.TrimSpace(repoDir) == "" {
+		return nil, nil
+	}
+	if err := validateGitRefComponents(swarmID, taskName, generation); err != nil {
+		return nil, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	headSHA, err := resolveCommitSHA(ctx, repoDir, "HEAD")
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	probes := 0
+	for prev := generation - 1; prev >= 1 && probes < maxPriorOutSeedScan; prev-- {
+		probes++
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		prevRef, rErr := BuildDisjointRefName(swarmID, taskName, prev, CodeSyncDirectionOut)
+		if rErr != nil || prevRef == "" {
+			continue
+		}
+		outSHA, shaErr := resolveCommitSHA(ctx, repoDir, prevRef)
+		if shaErr != nil || outSHA == "" {
+			continue // absent ref: prior failed_safely / timed-out attempt (or never dispatched remotely)
+		}
+		if outSHA == headSHA {
+			continue // nothing beyond base HEAD
+		}
+		baseOut, mbErr := runHardenedGit(ctx, repoDir, "merge-base", "--", headSHA, outSHA)
+		if mbErr != nil {
+			continue // unrelated history
+		}
+		mergeBase := ""
+		for _, line := range strings.Split(baseOut, "\n") {
+			if cand := strings.TrimSpace(line); ValidateGitSHA(cand) == nil {
+				mergeBase = cand
+				break
+			}
+		}
+		if mergeBase == "" || mergeBase == outSHA {
+			continue // already contained in HEAD (landed or empty attempt)
+		}
+		outTree, tErr := resolveTreeSHA(ctx, repoDir, outSHA)
+		if tErr != nil {
+			continue
+		}
+		baseTree, tErr := resolveTreeSHA(ctx, repoDir, mergeBase)
+		if tErr != nil {
+			continue
+		}
+		if outTree == baseTree {
+			continue // empty-diff attempt
+		}
+		return &PriorOutSeed{RefName: prevRef, CommitSHA: outSHA, Generation: prev}, nil
+	}
+	return nil, nil
+}
+
 // PrepareCodeSync executes sender-side hybrid Option E2 code synchronization:
 //   - "none": no-op.
 //   - "git_bundle" (default): checks dirty tree (fail closed unless AutoCheckpoint),
@@ -633,6 +787,10 @@ func findCommonBaseForRev(ctx context.Context, repoDir, targetRev string, peerTi
 //     materializes temporary ref refs/nectere/tmp/<id> (handling detached HEAD),
 //     packs incremental <commonBase>..refs/nectere/tmp/<id>, enforces MaxBundleBytes,
 //     and falls back to "git_ref" ONLY when BOTH hosts explicitly configured NECTERE_COMLINK_GIT_REMOTE.
+//     When that size-based git_ref promotion push is declined by the remote (e.g. GH007
+//     email-privacy rejection, read-only/offline remote, server hook error) and the bundle
+//     still fits MaxBundleBytes, it logs and returns the already-built git_bundle instead of
+//     aborting, so the transfer stays on E2EE Comlink.
 //   - "git_ref": explicit opt-in push to disjoint leaf ref refs/nectere/<swarm>/<task>/g<gen>/(in|out).
 func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*PreparedCodeSync, error) {
 	mode := strings.TrimSpace(req.Mode)
@@ -820,7 +978,19 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	preferBundle := isInteractiveAuthGitRemote(ctx, req.RepoDir, localRemote)
 	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold)
 	if !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
-		return pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		pushed, pushErr := pushDisjointGitRefLocked(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		if pushErr == nil {
+			return pushed, nil
+		}
+		// The git_ref promotion is only an optimization while the bundle still fits the Comlink
+		// transfer cap. A declined push (GH007 email-privacy rejection, read-only or offline
+		// remote, server-side hook error) must not abort the sync: fall back to the bundle that
+		// was already built above. Oversized bundles have no Comlink fallback and stay fail-closed.
+		if info.Size() > maxBytes || (ctx != nil && ctx.Err() != nil) {
+			return nil, pushErr
+		}
+		log.Printf("[comlinkbridge/git_sync] git_ref promotion push declined (swarm=%s task=%s gen=%d dir=%s remote=%s): %v; falling back to git_bundle over Comlink (%d bytes <= %d)",
+			req.SwarmID, req.TaskName, req.Generation, req.Direction, localRemote, pushErr, info.Size(), maxBytes)
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, info.Size(), maxBytes)
@@ -895,6 +1065,11 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 		if err := ValidateGitBranchName(req.TargetBranch); err != nil {
 			return err
 		}
+	}
+	// Gen+1 seed provenance is rendered into the remote worker prompt, so reject any spec
+	// whose seed_ref is not exactly this task's strictly-prior g<prev>/out ref.
+	if err := ValidateCodeSyncSeed(req.Spec, req.SwarmID, req.TaskName, req.Generation); err != nil {
+		return err
 	}
 	isolatedRef, err := buildIsolatedBundleFetchRef(req.SwarmID, req.TaskName, req.Generation)
 	if err != nil {

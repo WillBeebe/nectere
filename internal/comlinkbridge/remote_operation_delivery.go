@@ -127,20 +127,59 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			MaxBundleBytes:           f.maxTransferBytes,
 			PeerSupportsGitRefRemote: peerSupportsGitRef,
 		}
-		switch {
-		case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
-			// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
-			// NEVER mutating parent HEAD or .git/index.
-			prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
-			prepReq.AutoCheckpoint = true
-		case f.autoCheckpointWorkspace:
-			// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
-			prepReq.ScopedPaths = []string{"."}
-			prepReq.AutoCheckpoint = true
-		default:
-			prepReq.AutoCheckpoint = false
+
+		// Gen+1 rework: seed the remote worktree from the newest prior clean deliverable
+		// refs/nectere/<swarm>/<task>/g<prev>/out (TargetRev = prevOutRef) instead of base HEAD,
+		// so the worker patches the previous attempt incrementally rather than rewriting it.
+		// TargetRev bundles that exact commit and leaves parent HEAD/.git/index untouched.
+		var prepared *PreparedCodeSync
+		var prepErr error
+		var seed *PriorOutSeed
+		if gen > 1 {
+			cand, seedErr := ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
+			if seedErr != nil {
+				log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed lookup failed (swarm=%s task=%s gen=%d repo=%s): %v; using base HEAD",
+					swarmID, task.Name, gen, repo.fp, seedErr)
+			} else if cand != nil {
+				seedReq := prepReq
+				seedReq.TargetRev = cand.RefName
+				seedReq.AutoCheckpoint = false
+				seeded, seededErr := PrepareCodeSync(ctx, seedReq)
+				switch {
+				case seededErr != nil:
+					if ctx.Err() != nil {
+						abortReleases(seededErr)
+						return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, seededErr)
+					}
+					log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed from %s (%s) failed (swarm=%s task=%s gen=%d): %v; falling back to base HEAD",
+						cand.RefName, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, gen, seededErr)
+				case seeded == nil || seeded.Spec.Mode == "" || seeded.Spec.Mode == CodeSyncModeNone || seeded.Spec.CommitSHA != cand.CommitSHA:
+					log.Printf("[comlinkbridge/federation] task_dispatch gen+1 seed from %s (%s) produced no matching sync (swarm=%s task=%s gen=%d); falling back to base HEAD",
+						cand.RefName, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, gen)
+				default:
+					prepared, seed = seeded, cand
+					log.Printf("[comlinkbridge/federation] task_dispatch gen=%d seeded from g%d/out (%s) (swarm=%s task=%s repo=%s)",
+						gen, cand.Generation, shortSeedSHA(cand.CommitSHA), swarmID, task.Name, repo.fp)
+				}
+			}
 		}
-		prepared, prepErr := PrepareCodeSync(ctx, prepReq)
+		if seed == nil {
+			// Gen 1, or no prior clean out ref: base HEAD (+ optional ephemeral scoped snapshot).
+			switch {
+			case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
+				// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
+				// NEVER mutating parent HEAD or .git/index.
+				prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+				prepReq.AutoCheckpoint = true
+			case f.autoCheckpointWorkspace:
+				// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
+				prepReq.ScopedPaths = []string{"."}
+				prepReq.AutoCheckpoint = true
+			default:
+				prepReq.AutoCheckpoint = false
+			}
+			prepared, prepErr = PrepareCodeSync(ctx, prepReq)
+		}
 		if prepErr != nil {
 			abortReleases(prepErr)
 			return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
@@ -151,6 +190,12 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		specCopy := prepared.Spec
 		if specCopy.RepoFingerprint == "" {
 			specCopy.RepoFingerprint = repo.fp
+		}
+		if seed != nil {
+			// Seed provenance travels on the spec so the remote host can tell the worker its
+			// worktree is pre-seeded from g<prev>/out (validated by ValidateCodeSyncSeed).
+			specCopy.SeedRef = seed.RefName
+			specCopy.SeedGeneration = seed.Generation
 		}
 		if len(prepared.BundleBytes) > 0 {
 			xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
@@ -319,6 +364,145 @@ func (f *RemoteOperations) prepareReviewForwardCodeSync(
 	return primary, primarySHA, specs, shaMap, err
 }
 
+// reviewCodeSyncMaxAttempts and reviewCodeSyncRetryBackoff bound the in-dispatch retry of
+// transient review code_sync failures (repo_sync_probe timeouts, chunk transfer hiccups,
+// transient git errors). The swarm layer retries the whole dispatch on top of this.
+const reviewCodeSyncMaxAttempts = 3
+
+func reviewCodeSyncRetryBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	return time.Duration(attempt*attempt) * 250 * time.Millisecond
+}
+
+// isPermanentReviewCodeSyncError reports failures that an immediate retry cannot fix.
+func isPermanentReviewCodeSyncError(err error) bool {
+	return errors.Is(err, ErrInvalidGitSpec) ||
+		errors.Is(err, ErrBundleTooLarge) ||
+		errors.Is(err, ErrNoCommonGitBase) ||
+		errors.Is(err, ErrDirtyWorktree) ||
+		errors.Is(err, ErrGitRefRemoteDisabled)
+}
+
+// resolveReviewDeliverableSHA returns the commit a witness must inspect for task generation
+// gen in repoDir: refs/nectere/<swarm>/<task>/g<gen>/out, else the newest prior out ref
+// (g<gen-1>..g1). It returns "" when the task has no remote worker deliverable commit.
+func resolveReviewDeliverableSHA(ctx context.Context, repoDir, swarmID, taskName string, gen int) string {
+	for g := gen; g >= 1; g-- {
+		ref, rErr := BuildDisjointRefName(swarmID, taskName, g, CodeSyncDirectionOut)
+		if rErr != nil || ref == "" {
+			continue
+		}
+		if sha, shaErr := resolveCommitSHA(ctx, repoDir, ref); shaErr == nil && sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// reviewDeliverableTargetSHA reports the deliverable commit (if any) that a review_request
+// for task MUST carry code_sync for. It probes on a short detached context so an expired
+// dispatch deadline can never be mistaken for "no deliverable".
+func reviewDeliverableTargetSHA(ctx context.Context, swarmID string, task *swarm.TaskRecord, wsURIs []string) string {
+	if task == nil || len(wsURIs) == 0 {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	repos, err := resolveAllLocalGitReposFromURIs(probeCtx, wsURIs)
+	if err != nil {
+		return ""
+	}
+	gen := int(task.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	for _, repo := range repos {
+		if sha := resolveReviewDeliverableSHA(probeCtx, repo.dir, swarmID, task.Name, gen); sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// prepareReviewForwardCodeSyncWithRetry wraps prepareReviewForwardCodeSyncWithRelease with a
+// bounded retry for transient failures so one flaky probe or chunk transfer never strips the
+// deliverable from a witness review.
+func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRetry(
+	ctx context.Context,
+	peerNum, swarmID, normMem string,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	peerSupportsGitRef, peerSupportsROSync bool,
+) (*CodeSyncSpec, string, []CodeSyncSpec, map[string]string, func(error), error) {
+	var lastErr error
+	for attempt := 1; attempt <= reviewCodeSyncMaxAttempts; attempt++ {
+		primary, primarySHA, specs, shaMap, rel, err := f.prepareReviewForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
+		if err == nil {
+			return primary, primarySHA, specs, shaMap, rel, nil
+		}
+		if rel != nil {
+			rel(err)
+		}
+		lastErr = err
+		if ctx.Err() != nil || isPermanentReviewCodeSyncError(err) || attempt == reviewCodeSyncMaxAttempts {
+			break
+		}
+		taskName := ""
+		if task != nil {
+			taskName = task.Name
+		}
+		log.Printf("[comlinkbridge/federation] review_request code_sync attempt %d/%d failed (swarm=%s member=%s task=%s): %v; retrying",
+			attempt, reviewCodeSyncMaxAttempts, swarmID, normMem, taskName, err)
+		timer := time.NewTimer(reviewCodeSyncRetryBackoff(attempt))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, "", nil, nil, nil, lastErr
+		}
+	}
+	return nil, "", nil, nil, nil, lastErr
+}
+
+// reviewRouteOnlineWait / reviewRouteOnlinePoll bound how long DispatchRemoteReview waits for
+// a not-yet-online v2 verifier circuit before refusing to queue a code-less review of an
+// existing deliverable commit.
+const (
+	reviewRouteOnlineWait = 8 * time.Second
+	reviewRouteOnlinePoll = 200 * time.Millisecond
+)
+
+// awaitReviewRouteOnline re-resolves the verifier route until it can send now (or stops being
+// a v2 route), the wait elapses, or ctx is done, and returns the freshest route observed.
+func (f *RemoteOperations) awaitReviewRouteOnline(ctx context.Context, swarmID string, mem *swarm.MemberRecord, route operationRoute) operationRoute {
+	deadline := time.NewTimer(reviewRouteOnlineWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(reviewRouteOnlinePoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return route
+		case <-deadline.C:
+			return route
+		case <-tick.C:
+			next, err := f.delivery.memberRoute(swarmID, mem, true)
+			if err != nil {
+				return route
+			}
+			route = next
+			if route.canSendNow || route.protoVersion != ComlinkProtoV2 {
+				return route
+			}
+		}
+	}
+}
+
 func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	ctx context.Context,
 	peerNum, swarmID, normMem string,
@@ -337,7 +521,6 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	if gen <= 0 {
 		gen = 1
 	}
-	outRef, _ := BuildDisjointRefName(swarmID, task.Name, gen, CodeSyncDirectionOut)
 
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
@@ -349,21 +532,9 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
-		targetSHA := ""
-		if outRef != "" {
-			if sha, shaErr := resolveCommitSHA(ctx, repo.dir, outRef); shaErr == nil {
-				targetSHA = sha
-			}
-		}
-		// If swap_stalled_witness rolled task generation forward (g1 -> g2) without a new
-		// worker run, fall back to the newest prior landed worker out ref (g<gen-1>..g1).
-		for prevGen := gen - 1; targetSHA == "" && prevGen >= 1; prevGen-- {
-			if prevRef, rErr := BuildDisjointRefName(swarmID, task.Name, prevGen, CodeSyncDirectionOut); rErr == nil && prevRef != "" {
-				if sha, shaErr := resolveCommitSHA(ctx, repo.dir, prevRef); shaErr == nil {
-					targetSHA = sha
-				}
-			}
-		}
+		// Worker deliverable for this generation; if swap_stalled_witness rolled task generation
+		// forward (g1 -> g2) without a new worker run, the newest prior landed out ref (g<gen-1>..g1).
+		targetSHA := resolveReviewDeliverableSHA(ctx, repo.dir, swarmID, task.Name, gen)
 
 		// Local-worker writable deliverable (no remote reverse code_sync ref): ephemerally snapshot
 		// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
@@ -474,9 +645,23 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 	if err != nil {
 		return err
 	}
+	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
+
+	// A v2 verifier circuit that is not online yet would get this frame queued and later
+	// flushed without any git_bundle transfer, i.e. a code-less review the witness cannot
+	// materialize. When a deliverable commit exists, wait briefly for the circuit, then fail
+	// the dispatch (the swarm layer retries and escalates) rather than queue CodeSync: nil.
+	if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+			route = f.awaitReviewRouteOnline(ctx, swarmID, mem, route)
+			if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+				return fmt.Errorf("comlinkbridge: review_request for deliverable %s cannot carry code_sync while the peer circuit is not online (swarm=%s member=%s task=%s gen=%d); refusing to queue review without code",
+					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
+			}
+		}
+	}
 	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 
-	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
 	costTier := mem.CostTier
 	if costTier == "" {
 		costTier = task.CostTier
@@ -498,9 +683,30 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 	}()
 	if canSendNow && protoVer == ComlinkProtoV2 {
 		var csErr error
-		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, releaseSync, csErr = f.prepareReviewForwardCodeSyncWithRelease(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
+		codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs, releaseSync, csErr = f.prepareReviewForwardCodeSyncWithRetry(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef, peerSupportsROSync)
 		if csErr != nil {
-			log.Printf("[comlinkbridge/federation] review_request code_sync skipped (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+			codeSyncSpec, codeSyncSHA, codeSyncs, codeSyncSHAs = nil, "", nil, nil
+		}
+		if codeSyncSpec == nil {
+			// A witness that receives review_request without code_sync cannot materialize the
+			// worker's commit. When a deliverable commit exists, fail the dispatch (the swarm
+			// layer retries and escalates) instead of silently sending CodeSync: nil.
+			if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+				if csErr == nil {
+					csErr = errors.New("code_sync preparation produced no spec")
+				}
+				return fmt.Errorf("comlinkbridge: review_request code_sync failed for deliverable %s (swarm=%s member=%s task=%s gen=%d); refusing to dispatch review without code: %w",
+					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation, csErr)
+			}
+			if csErr != nil {
+				log.Printf("[comlinkbridge/federation] review_request code_sync skipped, no deliverable commit to sync (swarm=%s member=%s task=%s): %v", swarmID, normMem, task.Name, csErr)
+			}
+		}
+	} else if protoVer != ComlinkProtoV2 {
+		// Legacy v1 peers have no code_sync channel at all; make the degraded review loud.
+		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+			log.Printf("[comlinkbridge/federation] WARNING review_request to v1 peer cannot carry code_sync for deliverable %s (swarm=%s member=%s task=%s gen=%d)",
+				shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
 		}
 	}
 
