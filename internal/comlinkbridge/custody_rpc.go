@@ -1039,11 +1039,18 @@ func (f *PeerSessions) sendSignedCustodyApplyError(
 	if client == nil || callID == "" || !validCustodyToken(reqID, MaxCustodyIDBytes, false) {
 		return
 	}
+	if !validCustodyToken(idemKey, MaxCustodyIDBytes, true) {
+		idemKey = ""
+	}
+	custodianID := cmp.Or(selfID, "custodian")
+	if !validCustodyTextToken(custodianID, MaxCustodyIDBytes, false) {
+		custodianID = "custodian"
+	}
 	resp := CustodyApplyResponse{
 		RequestID:       reqID,
 		IdempotencyKey:  idemKey,
 		Confirmed:       false,
-		CustodianPeerID: cmp.Or(selfID, "custodian"),
+		CustodianPeerID: custodianID,
 		Error:           truncateCustodyError(errMsg),
 		TimestampUTC:    time.Now().UTC().Format(time.RFC3339Nano),
 	}
@@ -1744,12 +1751,12 @@ func (c *ComlinkExternalCustodian) ApplyEffect(ctx context.Context, req swarm.Ex
 		return swarm.ExternalCustodianApplyResult{}, fmt.Errorf("%w: payload_sha256 %q != expected %q",
 			swarm.ErrExternalCustodianPolicy, resp.PayloadSHA256, applyReq.Claim.PayloadSHA256)
 	}
+	if !resp.Confirmed {
+		return swarm.ExternalCustodianApplyResult{}, mapCustodianRejectError(resp.Error)
+	}
 	if requireActionCard && !resp.ActionCardVerified {
 		return swarm.ExternalCustodianApplyResult{}, fmt.Errorf("%w: %s",
 			swarm.ErrExternalCustodianActionCard, cmp.Or(resp.Error, "custodian did not verify ActionCard approval"))
-	}
-	if !resp.Confirmed {
-		return swarm.ExternalCustodianApplyResult{}, mapCustodianRejectError(resp.Error)
 	}
 	if resp.PolicyHash == "" {
 		return swarm.ExternalCustodianApplyResult{}, fmt.Errorf("%w: custodian confirmed without policy_hash", swarm.ErrExternalCustodianPolicy)
@@ -1942,11 +1949,13 @@ func mapCustodianRejectError(errText string) error {
 		return fmt.Errorf("%w: %s", swarm.ErrExternalCustodianActionCard, cmp.Or(errText, "action card required"))
 	case strings.Contains(lower, "policy") ||
 		strings.Contains(lower, "sod") ||
+		strings.Contains(lower, "separation of duties") ||
 		strings.Contains(lower, "witness") ||
 		strings.Contains(lower, "dark") ||
 		strings.Contains(lower, "disallowed") ||
 		strings.Contains(lower, "payload") ||
 		strings.Contains(lower, "expired") ||
+		strings.Contains(lower, "validity window") ||
 		strings.Contains(lower, "claim"):
 		return fmt.Errorf("%w: %s", swarm.ErrExternalCustodianPolicy, cmp.Or(errText, "custody policy rejected"))
 	default:

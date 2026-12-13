@@ -768,6 +768,35 @@ func TestCustodyRPCDispatchAndFailClosed(t *testing.T) {
 		t.Fatalf("expected ErrCustodyHandlerUnset message, got %q", applyResp.Error)
 	}
 
+	// Malformed IdempotencyKey with nil handler MUST still return a validly signed ErrCustodyHandlerUnset reply.
+	badIdemRaw, _, _, err := parentBridge.Federation.PeerSessions.invokeCustodyRPC(
+		ctx,
+		custodianNum,
+		OpCustodyApply,
+		OpCustodyApplyReply,
+		"req-unset-bad-idem",
+		CustodyApplyRequest{
+			RequestID:      "req-unset-bad-idem",
+			IdempotencyKey: "bad idem key",
+			SourcePeer:     parentNum,
+			Namespace:      nex.CustodyNamespaceGitPush,
+			Claim:          gitClaim,
+		},
+	)
+	if err != nil {
+		t.Fatalf("invokeCustodyRPC (unset handler, malformed idemKey) error = %v", err)
+	}
+	var badIdemResp CustodyApplyResponse
+	if err := json.Unmarshal(badIdemRaw, &badIdemResp); err != nil {
+		t.Fatalf("unmarshal badIdemResp: %v", err)
+	}
+	if err := VerifyCustodyApplyResponseWithPublic(badIdemResp, custodianPub); err != nil {
+		t.Fatalf("expected signed ErrCustodyHandlerUnset response even with malformed idemKey, got verify err: %v", err)
+	}
+	if badIdemResp.Confirmed || badIdemResp.IdempotencyKey != "" || !strings.Contains(badIdemResp.Error, ErrCustodyHandlerUnset.Error()) {
+		t.Fatalf("unexpected badIdemResp = %+v", badIdemResp)
+	}
+
 	statusResp, err := parentBridge.Federation.SendCustodyStatus(ctx, custodianNum, CustodyStatusRequest{
 		RequestID:      "st-unset-1",
 		SwarmID:        "swm-cust-1",
@@ -960,10 +989,11 @@ func TestCustodyComlinkExternalCustodianContract(t *testing.T) {
 	wp := newTestCustodyWitnesses(t)
 	policyHash := testSHA256Hex([]byte("strict-boundary-policy-v1"))
 	var (
-		mu             sync.Mutex
-		forcedErrSig   bool
-		overridePolicy string
-		appliedState   = make(map[string]CustodyApplyResponse)
+		mu                     sync.Mutex
+		forcedErrSig           bool
+		forcedDropCardVerified bool
+		overridePolicy         string
+		appliedState           = make(map[string]CustodyApplyResponse)
 	)
 
 	custodianBridge.Federation.SetCustodyHandler(&recordingCustodyHandler{
@@ -988,10 +1018,14 @@ func TestCustodyComlinkExternalCustodianContract(t *testing.T) {
 
 			mu.Lock()
 			useBadSig := forcedErrSig
+			dropCardVerified := forcedDropCardVerified
 			pol := overridePolicy
 			mu.Unlock()
 			if pol == "" {
 				pol = policyHash
+			}
+			if dropCardVerified {
+				cardOK = false
 			}
 
 			resp := CustodyApplyResponse{
@@ -1237,7 +1271,74 @@ func TestCustodyComlinkExternalCustodianContract(t *testing.T) {
 	forcedErrSig = false
 	mu.Unlock()
 
-	// 6. Unset custodian handler during live RPC fails closed with ErrExternalCustodianUnavailable.
+	// 6. Remote SoD/policy rejection on release with a valid signed ActionCard
+	// MUST map to ErrExternalCustodianPolicy (never misclassified as ErrExternalCustodianActionCard).
+	relSoDClaim := makeSignedCustodyClaim(t, nex.CustodyNamespaceRelease, swarmID, "idem-rel-sod", []byte(`{"v":"sod"}`), wp, now)
+	relSoDClaim.BrokerID = relSoDClaim.AuthorPub.ID() // triggers nex.ErrCustodySoDViolation remotely
+	_, relSoDWire := signTestCustodyActionCardReply(t, ownerPriv, relSoDClaim, "approve", now)
+	if _, err := parentSwarms.EnqueueExternalEffect(ctx, swarm.EnqueueExternalEffectRequest{
+		SwarmID:        swarmID,
+		CallerConvID:   coordConv,
+		EffectID:       "eff-rel-sod",
+		Namespace:      swarm.EffectNamespaceRelease,
+		EffectType:     "publish_release",
+		Target:         "github:release/sod",
+		IdempotencyKey: "idem-rel-sod",
+		Payload: marshalPayload(map[string]any{
+			"claim":                 relSoDClaim,
+			"action_card_reply_raw": string(relSoDWire),
+		}),
+	}); err != nil {
+		t.Fatalf("EnqueueExternalEffect release SoD reject: %v", err)
+	}
+	if _, err := parentSwarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
+		SwarmID:      swarmID,
+		CallerConvID: coordConv,
+		EffectID:     "eff-rel-sod",
+	}); !errors.Is(err, swarm.ErrExternalCustodianPolicy) || errors.Is(err, swarm.ErrExternalCustodianActionCard) {
+		t.Fatalf("expected ErrExternalCustodianPolicy (and not ActionCard) for remote release SoD rejection, got %v", err)
+	}
+	if curRelSoD, gErr := parentSwarms.GetExternalEffect(swarmID, coordConv, "eff-rel-sod"); gErr != nil || curRelSoD.Confirmed {
+		t.Fatalf("remote SoD rejection effect must NOT confirm: rec=%+v err=%v", curRelSoD, gErr)
+	}
+
+	// 7. Confirmed=true with ActionCardVerified=false on release MUST still fail closed with ErrExternalCustodianActionCard.
+	mu.Lock()
+	forcedDropCardVerified = true
+	mu.Unlock()
+	relUnverifiedCardClaim := makeSignedCustodyClaim(t, nex.CustodyNamespaceRelease, swarmID, "idem-rel-unverified-card", []byte(`{"v":"unverified-card"}`), wp, now)
+	_, relUnverifiedCardWire := signTestCustodyActionCardReply(t, ownerPriv, relUnverifiedCardClaim, "approve", now)
+	if _, err := parentSwarms.EnqueueExternalEffect(ctx, swarm.EnqueueExternalEffectRequest{
+		SwarmID:        swarmID,
+		CallerConvID:   coordConv,
+		EffectID:       "eff-rel-unverified-card",
+		Namespace:      swarm.EffectNamespaceRelease,
+		EffectType:     "publish_release",
+		Target:         "github:release/unverified-card",
+		IdempotencyKey: "idem-rel-unverified-card",
+		Payload: marshalPayload(map[string]any{
+			"claim":                 relUnverifiedCardClaim,
+			"action_card_reply_raw": string(relUnverifiedCardWire),
+		}),
+	}); err != nil {
+		t.Fatalf("EnqueueExternalEffect release unverified card: %v", err)
+	}
+	if _, err := parentSwarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
+		SwarmID:      swarmID,
+		CallerConvID: coordConv,
+		EffectID:     "eff-rel-unverified-card",
+	}); !errors.Is(err, swarm.ErrExternalCustodianActionCard) {
+		t.Fatalf("expected ErrExternalCustodianActionCard when Confirmed=true with ActionCardVerified=false, got %v", err)
+	}
+	if curUnvCard, gErr := parentSwarms.GetExternalEffect(swarmID, coordConv, "eff-rel-unverified-card"); gErr != nil || curUnvCard.Confirmed {
+		t.Fatalf("ActionCardVerified=false release effect must NOT confirm: rec=%+v err=%v", curUnvCard, gErr)
+	}
+	mu.Lock()
+	forcedDropCardVerified = false
+	mu.Unlock()
+
+	// 8. Unset custodian handler during live RPC fails closed with ErrExternalCustodianUnavailable
+	// on BOTH git_push and release (with valid ActionCard).
 	custodianBridge.Federation.SetCustodyHandler(nil)
 	gitUnsetClaim := makeSignedCustodyClaim(t, nex.CustodyNamespaceGitPush, swarmID, "idem-git-unset", []byte(`{"ref":"refs/heads/unset"}`), wp, now)
 	if _, err := parentSwarms.EnqueueExternalEffect(ctx, swarm.EnqueueExternalEffectRequest{
@@ -1250,13 +1351,41 @@ func TestCustodyComlinkExternalCustodianContract(t *testing.T) {
 		IdempotencyKey: "idem-git-unset",
 		Payload:        marshalPayload(map[string]any{"claim": gitUnsetClaim}),
 	}); err != nil {
-		t.Fatalf("EnqueueExternalEffect unset: %v", err)
+		t.Fatalf("EnqueueExternalEffect unset git_push: %v", err)
 	}
 	if _, err := parentSwarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
 		SwarmID:      swarmID,
 		CallerConvID: coordConv,
 		EffectID:     "eff-git-unset",
 	}); !errors.Is(err, swarm.ErrExternalCustodianUnavailable) {
-		t.Fatalf("expected ErrExternalCustodianUnavailable when custodian handler unset, got %v", err)
+		t.Fatalf("expected ErrExternalCustodianUnavailable when custodian handler unset on git_push, got %v", err)
+	}
+
+	relUnsetClaim := makeSignedCustodyClaim(t, nex.CustodyNamespaceRelease, swarmID, "idem-rel-unset", []byte(`{"v":"unset"}`), wp, now)
+	_, relUnsetWire := signTestCustodyActionCardReply(t, ownerPriv, relUnsetClaim, "approve", now)
+	if _, err := parentSwarms.EnqueueExternalEffect(ctx, swarm.EnqueueExternalEffectRequest{
+		SwarmID:        swarmID,
+		CallerConvID:   coordConv,
+		EffectID:       "eff-rel-unset",
+		Namespace:      swarm.EffectNamespaceRelease,
+		EffectType:     "publish_release",
+		Target:         "github:release/unset",
+		IdempotencyKey: "idem-rel-unset",
+		Payload: marshalPayload(map[string]any{
+			"claim":                 relUnsetClaim,
+			"action_card_reply_raw": string(relUnsetWire),
+		}),
+	}); err != nil {
+		t.Fatalf("EnqueueExternalEffect unset release: %v", err)
+	}
+	if _, err := parentSwarms.ApplyExternalEffect(ctx, swarm.ApplyExternalEffectRequest{
+		SwarmID:      swarmID,
+		CallerConvID: coordConv,
+		EffectID:     "eff-rel-unset",
+	}); !errors.Is(err, swarm.ErrExternalCustodianUnavailable) || errors.Is(err, swarm.ErrExternalCustodianActionCard) {
+		t.Fatalf("expected ErrExternalCustodianUnavailable (and not ActionCard) when custodian handler unset on release, got %v", err)
+	}
+	if curRelUnset, gErr := parentSwarms.GetExternalEffect(swarmID, coordConv, "eff-rel-unset"); gErr != nil || curRelUnset.Confirmed {
+		t.Fatalf("unset handler release effect must NOT confirm: rec=%+v err=%v", curRelUnset, gErr)
 	}
 }
