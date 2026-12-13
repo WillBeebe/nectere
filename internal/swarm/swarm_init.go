@@ -35,6 +35,7 @@ type InitSwarmRequest struct {
 	DefaultWitnessCount      int              `json:"default_witness_count,omitempty"`
 	RequireStrictCrossFamily bool             `json:"require_strict_cross_family,omitempty"`
 	AllowPrefixStealAfterSec int              `json:"allow_prefix_steal_after_sec,omitempty"`
+	AutoPausePolicy          *AutoPausePolicy `json:"auto_pause_policy,omitempty"`
 	ConstitutionalL0         string           `json:"constitutional_l0,omitempty"`
 	PathLeaseMode            string           `json:"path_lease_mode,omitempty"`
 	PlacementPolicy          string           `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
@@ -220,6 +221,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	if allowPrefixStealAfterSec < 0 {
 		allowPrefixStealAfterSec = 0
 	}
+	autoPausePolicy := normalizeAutoPausePolicy(req.AutoPausePolicy)
 	swarmPlacementPolicy := ""
 	if strings.TrimSpace(req.PlacementPolicy) != "" {
 		swarmPlacementPolicy = NormalizePlacementPolicy(req.PlacementPolicy)
@@ -245,6 +247,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		DefaultWitnessCount:      req.DefaultWitnessCount,
 		RequireStrictCrossFamily: req.RequireStrictCrossFamily,
 		AllowPrefixStealAfterSec: allowPrefixStealAfterSec,
+		AutoPausePolicy:          autoPausePolicy,
 		PathLeaseMode:            pathLeaseMode,
 		ConstitutionalL0:         rootL0,
 		ConstitutionalL0Hash:     rootL0Hash,

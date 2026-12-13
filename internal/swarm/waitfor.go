@@ -127,11 +127,16 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 		stallRootIdx[node] = append(stallRootIdx[node], len(stalls))
 		stalls = append(stalls, WaitForStall{Kind: kind, Node: node, StalledSec: stalledSec, Detail: fmt.Sprintf(format, args...)})
 	}
-	addMemberEdge := func(tID, memberName, reason, orphanKind, detailFmt string, args ...any) {
+	addMemberEdge := func(tID, memberName, reason, orphanKind, killedFmt, detachedFmt string, args ...any) {
 		mID := "member:" + memberName
-		if mem := snap.Members[memberName]; mem == nil || mem.State == MemberStateKilled {
+		mem := snap.Members[memberName]
+		switch {
+		case mem == nil || mem.State == MemberStateKilled:
 			upsertNode(mID, "member", memberName, MemberStateKilled, "", time.Time{})
-			addStall(orphanKind, tID, 0, detailFmt, args...)
+			addStall(orphanKind, tID, 0, killedFmt, args...)
+		case mem.State == MemberStateMCPDetached:
+			upsertNode(mID, "member", memberName, MemberStateMCPDetached, mem.Role, mem.LastActiveAt)
+			addStall(orphanKind, tID, 0, detachedFmt, args...)
 		}
 		addEdge(tID, mID, reason)
 	}
@@ -164,7 +169,7 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 			continue
 		}
 		for _, dep := range t.PendingDeps {
-			upName := strings.TrimSpace(dep.TaskName)
+			upName := strings.TrimSpace(cmp.Or(dep.TaskName, dep.Input))
 			if upName == "" {
 				continue
 			}
@@ -172,6 +177,9 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 			if up == nil {
 				addEdge(tID, "task:"+upName, "dep")
 				upsertNode("task:"+upName, "task", upName, "missing", "", time.Time{})
+			} else if strings.EqualFold(strings.TrimSpace(dep.OnSkip), "continue") && IsTaskOmittedFromActiveTotal(up.Status) {
+				// Soft-skipped dependency unlocked via on_skip="continue"; no blocking wait-for edge.
+				continue
 			} else if !isWaitForTerminalTaskStatus(up.Status) {
 				addEdge(tID, "task:"+upName, "dep")
 			} else if want := cmp.Or(dep.Outcome, nex.TaskAccepted); !taskStatusMatchesOutcome(up.Status, want) {
@@ -203,7 +211,10 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 			}
 		}
 		if t.Status == TaskStatusActive && t.Assignee != "" {
-			addMemberEdge(tID, t.Assignee, "assignee", "orphan_assignee", "active task %q assigned to killed/missing member @%s", t.Name, t.Assignee)
+			addMemberEdge(tID, t.Assignee, "assignee", "orphan_assignee",
+				"active task %q assigned to killed/missing member @%s",
+				"active task %q assigned to mcp_detached member @%s",
+				t.Name, t.Assignee)
 		}
 		if t.Status == TaskStatusReported || t.Status == TaskStatusReviewed {
 			reviewed := make(map[string]bool, len(t.Reviews))
@@ -212,13 +223,22 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 			}
 			for _, wn := range t.RequiredWitnesses {
 				if !reviewed[wn] {
-					addMemberEdge(tID, wn, "witness_review", "orphan_witness", "reported task %q waiting on killed/missing witness @%s", t.Name, wn)
+					addMemberEdge(tID, wn, "witness_review", "orphan_witness",
+						"reported task %q waiting on killed/missing witness @%s",
+						"reported task %q waiting on mcp_detached witness @%s",
+						t.Name, wn)
 				}
 			}
 		}
-		if !t.UpdatedAt.IsZero() && (t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed || t.Status == TaskStatusWaitingPaths) {
-			if age := now.Sub(t.UpdatedAt); age >= stallThreshold {
-				addStall("stalled_task", tID, int64(age.Seconds()), "task %q has remained in status=%s for %ds (>= %ds)", t.Name, t.Status, int64(age.Seconds()), int64(stallThreshold.Seconds()))
+		if t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed || t.Status == TaskStatusWaitingPaths || t.Status == TaskStatusWaitingHold {
+			stallSince := t.UpdatedAt
+			if stallSince.IsZero() && t.PhaseEnteredAt != nil {
+				stallSince = *t.PhaseEnteredAt
+			}
+			if !stallSince.IsZero() {
+				if age := now.Sub(stallSince); age >= stallThreshold {
+					addStall("stalled_task", tID, int64(age.Seconds()), "task %q has remained in status=%s for %ds (>= %ds)", t.Name, t.Status, int64(age.Seconds()), int64(stallThreshold.Seconds()))
+				}
 			}
 		}
 	}
@@ -259,6 +279,25 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 		}
 	}
 
+	if snap.Paused && (snap.Status == "" || strings.EqualFold(strings.TrimSpace(snap.Status), SwarmStatusActive)) {
+		pausedSince := snap.UpdatedAt
+		if pausedSince.IsZero() {
+			pausedSince = snap.CreatedAt
+		}
+		if !pausedSince.IsZero() {
+			if age := now.Sub(pausedSince); age >= stallThreshold {
+				swNodeID := "swarm:" + snap.SwarmID
+				upsertNode(swNodeID, "swarm", snap.SwarmID, "paused", "", pausedSince)
+				for _, tn := range snap.TaskOrder {
+					if t := snap.Tasks[tn]; t != nil && !isWaitForTerminalTaskStatus(t.Status) {
+						addEdge("task:"+t.Name, swNodeID, "swarm_paused")
+					}
+				}
+				addStall("paused_swarm", swNodeID, int64(age.Seconds()), "zombie paused swarm %q has remained paused for %ds (>= %ds)", snap.SwarmID, int64(age.Seconds()), int64(stallThreshold.Seconds()))
+			}
+		}
+	}
+
 	sortedIDs := slices.Sorted(maps.Keys(nodesByID))
 	rep.Nodes = make([]WaitForNode, 0, len(sortedIDs))
 	for _, id := range sortedIDs {
@@ -285,19 +324,32 @@ func BuildWaitForGraph(snap *SwarmSnapshot, now time.Time, stallThreshold time.D
 }
 
 func isWaitForTerminalTaskStatus(status string) bool {
-	return status == TaskStatusAccepted || status == TaskStatusRejected || status == TaskStatusIncomplete
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case TaskStatusAccepted,
+		TaskStatusRejected,
+		TaskStatusIncomplete,
+		TaskStatusSkipped,
+		TaskStatusCancelled,
+		TaskStatusSuperseded,
+		TaskStatusBypassed,
+		TaskStatusBlocked:
+		return true
+	default:
+		return false
+	}
 }
 
 func taskStatusMatchesOutcome(status string, want nex.TaskOutcome) bool {
+	norm := strings.ToLower(strings.TrimSpace(status))
 	switch want {
 	case nex.TaskAccepted:
-		return status == TaskStatusAccepted
+		return norm == TaskStatusAccepted
 	case nex.TaskRejected:
-		return status == TaskStatusRejected
+		return norm == TaskStatusRejected
 	case nex.TaskIncomplete:
-		return status == TaskStatusIncomplete
+		return norm == TaskStatusIncomplete
 	default:
-		return status == string(want)
+		return norm == strings.ToLower(strings.TrimSpace(string(want)))
 	}
 }
 

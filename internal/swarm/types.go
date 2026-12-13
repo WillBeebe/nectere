@@ -29,6 +29,11 @@ const (
 	RoleActuator                         = model.RoleActuator
 	PermitAssignWitnesses                = model.PermitAssignWitnesses
 	PermitExternalEffects                = model.PermitExternalEffects
+	PermitSteer                          = model.PermitSteer
+	TaskKindLLMWorker                    = model.TaskKindLLMWorker
+	TaskKindVerifier                     = model.TaskKindVerifier
+	TaskKindBuildTest                    = model.TaskKindBuildTest
+	TaskKindGateWitness                  = model.TaskKindGateWitness
 	QuotaClassZeroToken                  = model.QuotaClassZeroToken
 	QuotaClassTrivial                    = model.QuotaClassTrivial
 	QuotaClassStandard                   = model.QuotaClassStandard
@@ -131,6 +136,7 @@ type AttentionQuestionAnswer = model.AttentionQuestionAnswer
 type AttentionEvent = model.AttentionEvent
 type SwarmSnapshot = model.SwarmSnapshot
 type SwarmRuntimeMetrics = model.SwarmRuntimeMetrics
+type AutoPausePolicy = model.AutoPausePolicy
 type ProofVerificationItem = model.ProofVerificationItem
 type SwarmProofReport = model.SwarmProofReport
 type TaskRef = model.TaskRef
@@ -196,8 +202,8 @@ func NormalizeMemberPermissions(perms []string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if p != PermitAssignWitnesses && p != PermitExternalEffects {
-			return nil, fmt.Errorf("unknown member permission %q (valid: %s, %s)", raw, PermitAssignWitnesses, PermitExternalEffects)
+		if p != PermitAssignWitnesses && p != PermitExternalEffects && p != PermitSteer {
+			return nil, fmt.Errorf("unknown member permission %q (valid: %s, %s, %s)", raw, PermitAssignWitnesses, PermitExternalEffects, PermitSteer)
 		}
 		if !slices.Contains(out, p) {
 			out = append(out, p)
