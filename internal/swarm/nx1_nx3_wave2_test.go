@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -919,8 +918,18 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 		t.Fatalf("concurrent keygen exceeded semaphore bound 2: maxObserved=%d", maxObserved.Load())
 	}
 
-	// 3. Real 3072-bit 4-key pre-warm pool + <1ms concurrent Acquire + Release!
-	realPool := newPaillierKeyPool(4, 2)
+	// A warm acquisition must complete even when replacement keys cannot
+	// be generated. Block refills after the four real keys are available.
+	var generated atomic.Int32
+	stopRefill := make(chan struct{})
+	defer close(stopRefill)
+	realPool := v3.NewPaillierKeyPoolForTesting(4, 2, func() (*nex.SealedTallyKey, error) {
+		if generated.Add(1) <= 4 {
+			return nex.NewSealedTallyKey(3072)
+		}
+		<-stopRefill
+		return nil, errors.New("test finished")
+	})
 	realPool.Warm()
 	deadline = time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
@@ -933,30 +942,33 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 		t.Fatalf("expected 4 pre-warmed 3072-bit Paillier keys, got %d", got)
 	}
 
+	type acquisition struct {
+		key *nex.SealedTallyKey
+		err error
+	}
 	keys := make([]*nex.SealedTallyKey, 4)
-	var wg sync.WaitGroup
-	var acqErr atomic.Value
-	start := time.Now()
-	for i := 0; i < 4; i++ {
-		idx := i
-		wg.Add(1)
+	results := make(chan acquisition, len(keys))
+	for range keys {
 		go func() {
-			defer wg.Done()
-			tk, aErr := realPool.Acquire()
-			if aErr != nil {
-				acqErr.Store(aErr)
-				return
-			}
-			keys[idx] = tk
+			key, err := realPool.Acquire()
+			results <- acquisition{key, err}
 		}()
 	}
-	wg.Wait()
-	elapsed := time.Since(start)
-	if v := acqErr.Load(); v != nil {
-		t.Fatalf("concurrent Acquire failed: %v", v)
+	// Guard against a deadlock without timing goroutine scheduling under -race.
+	timeout := time.After(5 * time.Second)
+	for i := range keys {
+		select {
+		case result := <-results:
+			if result.err != nil {
+				t.Fatalf("concurrent Acquire failed: %v", result.err)
+			}
+			keys[i] = result.key
+		case <-timeout:
+			t.Fatalf("only %d warm acquisitions completed while refills were blocked", i)
+		}
 	}
-	if elapsed > 20*time.Millisecond {
-		t.Fatalf("expected 4 pre-warmed Paillier keys acquired immediately, took %v", elapsed)
+	if got := realPool.Stats().Available; got != 0 {
+		t.Fatalf("expected all four warm keys to be consumed, got %d remaining", got)
 	}
 
 	// Verify all 4 acquired keys are distinct valid 3072-bit keys.
@@ -972,8 +984,11 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 		seenPub[pubHash] = true
 	}
 
-	// Release one unused key back into pool and verify no panic/race.
+	// No background refill can account for the newly available key.
 	realPool.Release(keys[0])
+	if got := realPool.Stats().Available; got != 1 {
+		t.Fatalf("expected one released key, got %d available", got)
+	}
 }
 
 func TestNX3_RaisedScaleCaps_VotersTasksGates(t *testing.T) {
