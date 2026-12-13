@@ -86,6 +86,10 @@ const (
 	OpWorkspaceBlackboard = "workspace_blackboard"
 	OpWorkspaceDigest     = "workspace_digest"
 	OpWorkspaceDigestReq  = "workspace_digest_req"
+	OpCustodyApply        = "custody_apply"
+	OpCustodyApplyReply   = "custody_apply_reply"
+	OpCustodyStatus       = "custody_status"
+	OpCustodyStatusReply  = "custody_status_reply"
 
 	// EnvComlinkDualLane enables an optional second Comlink callID per peer circuit
 	// dedicated to bulk OpArtifactChunk / OpArtifactAck frames (up to 64 peers per 128-call handset).
@@ -482,6 +486,10 @@ type remoteOpMessage struct {
 	RequestFullSync        bool              `json:"request_full_sync,omitempty"`
 	WorkspaceDigests       map[string]string `json:"workspace_digests,omitempty"`
 	WorkspacePrefixes      []string          `json:"workspace_prefixes,omitempty"`
+
+	// External custody RPC envelopes (OpCustodyApply / OpCustodyStatus)
+	CustodyRequestID string          `json:"custody_request_id,omitempty"`
+	CustodyPayload   json.RawMessage `json:"custody_payload,omitempty"`
 }
 
 type signedWorkspaceEventPayload struct {

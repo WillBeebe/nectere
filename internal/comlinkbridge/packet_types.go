@@ -33,14 +33,14 @@ const (
 	MaxPacketSummaryBytes = 4096
 	MaxPacketStreamCount  = uint64(1 << 20)
 
-	// Cryptographic domain separators matching Nexum v3.2 packet codecs.
+	// Cryptographic domain separators matching Nexum v3.3 packet codecs.
 	PacketSignatureDomain    = "nexum/packet/v1\x00"
 	PacketHashDomain         = "nexum/packet/hash/v1\x00"
 	PacketGenesisDomain      = "nexum/packet/genesis/v1\x00"
 	PacketMerkleLeafDomain   = "nexum/packet-merkle-leaf/v1\x00"
 	PacketMerkleNodeDomain   = "nexum/packet-merkle-node/v1\x00"
 	PacketManifestSignDomain = "nexum/packet-manifest/v1\x00"
-	PacketSealSignDomain     = "nexum/packet-seal/v1\x00"
+	PacketSealSignDomain     = nex.PacketSealSigDomain
 	PacketSealRootDomain     = "nexum/packet-seal-root/v1\x00"
 )
 
@@ -53,6 +53,7 @@ var (
 	ErrPacketManifest    = errors.New("comlinkbridge: invalid packet manifest")
 	ErrPacketSeal        = errors.New("comlinkbridge: invalid packet stream seal")
 	ErrPacketTooLarge    = errors.New("comlinkbridge: packet payload exceeds limit")
+	ErrPacketKindDenied  = errors.New("comlinkbridge: packet kind denied by policy")
 )
 
 // PacketKind classifies Comlink Nexum packet streams.
@@ -98,6 +99,85 @@ func (k PacketKind) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// IsDarkPacketKind reports whether k is a sensitive dark-plane packet kind
+// (transcript or repl_log) that must never be exposed to custody or witness peers.
+func IsDarkPacketKind(k PacketKind) bool {
+	return k == PacketKindTranscript || k == PacketKindReplLog
+}
+
+// DefaultCustodyAllowedKinds returns the default PacketKind allowlist for
+// custody and witness peers.
+func DefaultCustodyAllowedKinds() []PacketKind {
+	return []PacketKind{
+		PacketKindBundle,
+		PacketKindRelease,
+		PacketKindArtifact,
+		PacketKindReview,
+		PacketKindAudit,
+	}
+}
+
+// DefaultCustodyKindPolicy returns the fail-closed custody/witness PacketKindPolicy
+// permitting {bundle, release, artifact, review, audit} and explicitly denying
+// {transcript, repl_log}.
+func DefaultCustodyKindPolicy() PacketKindPolicy {
+	return PacketKindPolicy{
+		AllowedKinds: DefaultCustodyAllowedKinds(),
+		DeniedKinds:  []PacketKind{PacketKindTranscript, PacketKindReplLog},
+	}
+}
+
+// PacketKindPolicy restricts which PacketKind values are permitted.
+// DeniedKinds always takes precedence over AllowedKinds; a non-empty
+// AllowedKinds rejects any kind not explicitly listed.
+type PacketKindPolicy struct {
+	AllowedKinds []PacketKind `json:"allowed_kinds,omitempty"`
+	DeniedKinds  []PacketKind `json:"denied_kinds,omitempty"`
+}
+
+// Clone returns a deep detached copy of p.
+func (p PacketKindPolicy) Clone() PacketKindPolicy {
+	return PacketKindPolicy{
+		AllowedKinds: slices.Clone(p.AllowedKinds),
+		DeniedKinds:  slices.Clone(p.DeniedKinds),
+	}
+}
+
+// IsEmpty reports whether p configures neither an allowlist nor a denylist.
+func (p PacketKindPolicy) IsEmpty() bool {
+	return len(p.AllowedKinds) == 0 && len(p.DeniedKinds) == 0
+}
+
+// Validate checks that every PacketKind listed in AllowedKinds and DeniedKinds is valid.
+func (p PacketKindPolicy) Validate() error {
+	for _, k := range p.AllowedKinds {
+		if !k.Valid() {
+			return fmt.Errorf("%w: invalid allowed packet kind %q", ErrInvalidPacket, k)
+		}
+	}
+	for _, k := range p.DeniedKinds {
+		if !k.Valid() {
+			return fmt.Errorf("%w: invalid denied packet kind %q", ErrInvalidPacket, k)
+		}
+	}
+	return nil
+}
+
+// Allows checks whether k is permitted by p, failing closed with ErrInvalidPacket
+// for unrecognized kinds and ErrPacketKindDenied when denied by policy.
+func (p PacketKindPolicy) Allows(k PacketKind) error {
+	if !k.Valid() {
+		return fmt.Errorf("%w: invalid packet kind %q", ErrInvalidPacket, k)
+	}
+	if slices.Contains(p.DeniedKinds, k) {
+		return fmt.Errorf("%w: packet kind %q denied", ErrPacketKindDenied, k)
+	}
+	if len(p.AllowedKinds) > 0 && !slices.Contains(p.AllowedKinds, k) {
+		return fmt.Errorf("%w: packet kind %q not in allowed kinds", ErrPacketKindDenied, k)
+	}
+	return nil
 }
 
 // PacketMerkleProof carries an O(log N) domain-separated Merkle inclusion proof
@@ -677,6 +757,7 @@ type PacketManifest struct {
 	TotalSHA256  string     `json:"total_sha256,omitempty"`
 	MerkleRoot   string     `json:"merkle_root,omitempty"`
 	GenesisHash  string     `json:"genesis_hash,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
 	TimestampUTC string     `json:"timestamp_utc"`
 	AuthorID     string     `json:"author_id"`
 	AuthorPubKey []byte     `json:"author_pub_key"`
@@ -704,6 +785,7 @@ type packetManifestSignPayload struct {
 	TotalSHA256  string     `json:"total_sha256,omitempty"`
 	MerkleRoot   string     `json:"merkle_root,omitempty"`
 	GenesisHash  string     `json:"genesis_hash,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
 	TimestampUTC string     `json:"timestamp_utc"`
 	AuthorID     string     `json:"author_id"`
 	AuthorPubKey []byte     `json:"author_pub_key"`
@@ -723,6 +805,7 @@ func (m PacketManifest) signingBytes() ([]byte, error) {
 		TotalSHA256:  m.TotalSHA256,
 		MerkleRoot:   m.MerkleRoot,
 		GenesisHash:  m.GenesisHash,
+		Summary:      m.Summary,
 		TimestampUTC: m.TimestampUTC,
 		AuthorID:     m.AuthorID,
 		AuthorPubKey: m.AuthorPubKey,
@@ -762,6 +845,9 @@ func (m PacketManifest) Validate() error {
 	}
 	if m.GenesisHash != "" && !isValidSHA256Hex(m.GenesisHash) {
 		return fmt.Errorf("%w: malformed genesis_hash", ErrPacketManifest)
+	}
+	if len(m.Summary) > MaxPacketSummaryBytes || !validPacketUTF8NoControl(m.Summary) {
+		return fmt.Errorf("%w: invalid summary", ErrPacketManifest)
 	}
 	if _, err := parsePacketTimestampUTC(m.TimestampUTC); err != nil {
 		return fmt.Errorf("%w: %v", ErrPacketManifest, err)
