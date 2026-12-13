@@ -6,7 +6,7 @@
   "author": "Will Beebe",
   "homepage": "https://github.com/WillBeebe/nectere",
   "repository": "https://github.com/WillBeebe/nectere",
-  "description": "Nectere v1.2.3 for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (31 LLM subagent TOMLs + 7 zero-token Style #3 exec manifests = 38 shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
+  "description": "Nectere v1.2.3 for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (32 LLM subagent TOMLs + 10 zero-token Style #3 exec manifests = 42 shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
   "keywords": [
     "codex",
     "swarm",

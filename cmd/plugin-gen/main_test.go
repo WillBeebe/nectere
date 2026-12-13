@@ -76,9 +76,9 @@ func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
 		t.Fatalf("Generate(overlay): %v", err)
 	}
 
-	// Expect 31 LLM agents * 2 files (agent.json + config.yaml) + 7 Style #3 exec agents * 1 file = 69 files.
-	if len(files) < 60 {
-		t.Fatalf("expected >=60 overlay files, got %d", len(files))
+	// Expect 32 LLM agents * 2 files (agent.json + config.yaml) + 10 Style #3 exec agents * 1 file = 74 files.
+	if len(files) != 74 {
+		t.Fatalf("expected 74 overlay files (32*2 + 10), got %d", len(files))
 	}
 
 	// 1. Validate nexum-worker (main agent with explicit agent_model_overrides, mixins, extra_builtin_tools, MCP rewrite).
@@ -198,6 +198,20 @@ func TestGenerateOverlay_ProfileDrivenRendering(t *testing.T) {
 	if !bytes.Contains(execRaw, []byte(`"command_spec"`)) {
 		t.Fatalf("zero-token-gate-witness/agent.json missing command_spec")
 	}
+	for _, slug := range []string{"bft-authority-node", "brokered-verify-worker", "threshold-decrypt-custodian"} {
+		if raw, ok := files[slug+"/agent.json"]; !ok || !bytes.Contains(raw, []byte(`"command_spec"`)) {
+			t.Fatalf("missing Style #3 %s/agent.json", slug)
+		}
+		if _, hasYAML := files[slug+"/config.yaml"]; hasYAML {
+			t.Fatalf("Style #3 exec agent %s must not emit config.yaml", slug)
+		}
+	}
+	if _, ok := files["dynamic-steering-controller/agent.json"]; !ok {
+		t.Fatalf("missing dynamic-steering-controller/agent.json")
+	}
+	if _, ok := files["dynamic-steering-controller/config.yaml"]; !ok {
+		t.Fatalf("missing dynamic-steering-controller/config.yaml")
+	}
 
 	// 5. WriteDir + CheckDir round-trip & drift detection.
 	outDir := filepath.Join(t.TempDir(), "overlay-agents")
@@ -228,7 +242,7 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate(%s): %v", target, err)
 			}
-			if len(files) < 35 {
+			if len(files) < 47 {
 				t.Fatalf("Generate(%s) produced too few files: %d", target, len(files))
 			}
 
@@ -259,13 +273,30 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 
 			switch target {
 			case TargetAntigravity:
-				for _, want := range []string{"plugin.json", "agents/nexum-worker/agent.md", "agents/zero-token-gate-witness/agent.json", "sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json", "rules/nectere-routing.md", "skills/nectere/SKILL.md"} {
+				for _, want := range []string{
+					"plugin.json", "agents/nexum-worker/agent.md",
+					"agents/dynamic-steering-controller/agent.md",
+					"agents/zero-token-gate-witness/agent.json",
+					"agents/bft-authority-node/agent.json",
+					"agents/brokered-verify-worker/agent.json",
+					"agents/threshold-decrypt-custodian/agent.json",
+					"sidecars/dag_runner/executable-agents/zero-token-gate-witness/agent.json",
+					"sidecars/dag_runner/executable-agents/bft-authority-node/agent.json",
+					"rules/nectere-routing.md", "skills/nectere/SKILL.md",
+				} {
 					if _, ok := files[want]; !ok {
 						t.Fatalf("antigravity bundle missing %s", want)
 					}
 				}
 			case TargetCodex:
-				for _, want := range []string{"plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md", "agents/nexum-worker.toml", "agents/zero-token-gate-witness/agent.json"} {
+				for _, want := range []string{
+					"plugin.json", ".mcp.json", "hooks.json", "AGENTS.md", "skills/nectere/SKILL.md",
+					"agents/nexum-worker.toml", "agents/dynamic-steering-controller.toml",
+					"agents/zero-token-gate-witness/agent.json",
+					"agents/bft-authority-node/agent.json",
+					"agents/brokered-verify-worker/agent.json",
+					"agents/threshold-decrypt-custodian/agent.json",
+				} {
 					if _, ok := files[want]; !ok {
 						t.Fatalf("codex bundle missing %s", want)
 					}
@@ -280,7 +311,11 @@ func TestGenerateAllTargets_AntigravityCodexCursor(t *testing.T) {
 					"skills/nectere/SKILL.md",
 					"skills/nectere/references/routing-and-cascades.md",
 					"agents/nexum-worker.md",
+					"agents/dynamic-steering-controller.md",
 					"agents/zero-token-gate-witness/agent.json",
+					"agents/bft-authority-node/agent.json",
+					"agents/brokered-verify-worker/agent.json",
+					"agents/threshold-decrypt-custodian/agent.json",
 				} {
 					if _, ok := files[want]; !ok {
 						t.Fatalf("cursor bundle missing %s", want)
@@ -310,6 +345,9 @@ func TestGenerateCursor_FullBundleAndProfileSeam(t *testing.T) {
 	if pm.Name != "cursor-nectere" || pm.Author.Name == "" || pm.Hooks != "./hooks/hooks.json" || pm.MCPServers != "./.mcp.json" {
 		t.Fatalf("unexpected cursor plugin manifest: %+v", pm)
 	}
+	if !strings.Contains(pm.Description, "32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
+		t.Fatalf("cursor plugin manifest description missing 42-agent summary: %q", pm.Description)
+	}
 
 	var mcpCfg hostMCPConfig
 	if err := json.Unmarshal(files[".mcp.json"], &mcpCfg); err != nil {
@@ -336,6 +374,7 @@ func TestGenerateCursor_FullBundleAndProfileSeam(t *testing.T) {
 	}{
 		{"micro-shard-scout", "fast", true},
 		{"nexum-verifier", "inherit", true},
+		{"dynamic-steering-controller", "inherit", true},
 		{"nexum-worker", "inherit", false},
 	} {
 		fmStr, body := splitYAMLFrontmatter(string(files["agents/"+tc.slug+".md"]))
@@ -419,6 +458,28 @@ func TestConcurrentGenerateRace(t *testing.T) {
 	for err := range errs {
 		if err != nil {
 			t.Fatalf("concurrent generate error: %v", err)
+		}
+	}
+}
+
+func TestInferDefaultRole(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wantRole string
+	}{
+		{"dynamic-steering-controller", "operator"},
+		{"bft-authority-node", "operator"},
+		{"threshold-decrypt-custodian", "operator"},
+		{"brokered-verify-worker", "worker"},
+		{"comlink-mesh-broker", "broker"},
+		{"throughput-pacer-daemon", "operator"},
+		{"tree-budget-treasurer", "operator"},
+		{"comlink-event-sentinel", "operator"},
+		{"constitutional-invariant-guardian", "verifier"},
+		{"capability-auction-dispatcher", "broker"},
+	} {
+		if got := inferDefaultRole(canonicalAgent{Name: tc.name}); got != tc.wantRole {
+			t.Errorf("inferDefaultRole(%q) = %q, want %q", tc.name, got, tc.wantRole)
 		}
 	}
 }

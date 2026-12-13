@@ -180,6 +180,9 @@ func TestGeneratedCursorManifestsAndSchemas(t *testing.T) {
 	if pm.Name != "cursor-nectere" || pm.Version != wantVer || strings.TrimSpace(pm.Author.Name) == "" {
 		t.Fatalf("unexpected cursor plugin manifest: %+v want version %q", pm, wantVer)
 	}
+	if !strings.Contains(pm.Description, "32 LLM subagent profiles + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
+		t.Fatalf("cursor/.cursor-plugin/plugin.json description missing 42-agent summary: %q", pm.Description)
+	}
 	for label, rel := range map[string]string{
 		"logo":       pm.Logo,
 		"rules":      pm.Rules,
@@ -294,6 +297,9 @@ func TestGeneratedCursorManifestsAndSchemas(t *testing.T) {
 		t.Fatalf("cursor SKILL.md body length %d out of bounds", len(skillBody))
 	}
 	assertNoCursorLeaks(t, "cursor/skills/nectere/SKILL.md", skillRaw)
+	if !strings.Contains(skillRaw, "Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests)") {
+		t.Fatalf("cursor SKILL.md missing 42-agent catalog summary")
+	}
 	for _, refName := range []string{"routing-and-cascades.md", "specialist-agents-and-scale.md", "workspace-bus-and-accords.md"} {
 		refRaw := string(mustReadFile(t, filepath.Join(cursorDir, "skills", "nectere", "references", refName)))
 		assertNoCursorLeaks(t, "cursor/skills/nectere/references/"+refName, refRaw)
@@ -321,8 +327,8 @@ func TestGeneratedCursorAgents_MDsAndExecJSONs(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) < 31 || len(execSlugs) < 7 {
-		t.Fatalf("unexpected repo agent counts: llm=%d exec=%d", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 32 || len(execSlugs) != 10 {
+		t.Fatalf("unexpected repo agent counts: llm=%d exec=%d (want 32 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
 	}
 
 	entries, err := os.ReadDir(cursorAgentsDir)
@@ -435,6 +441,22 @@ func TestGeneratedCursorAgents_MDsAndExecJSONs(t *testing.T) {
 	if bySlug["micro-shard-scout"].Model != "fast" || bySlug["context-compactor-reducer"].Model != "fast" {
 		t.Fatalf("expected micro-shard-scout and context-compactor-reducer to use model: fast")
 	}
+	if bySlug["dynamic-steering-controller"].Model != "inherit" || !bySlug["dynamic-steering-controller"].Readonly {
+		t.Fatalf("expected dynamic-steering-controller to use model: inherit, readonly: true, got %+v", bySlug["dynamic-steering-controller"])
+	}
+	if !strings.Contains(string(mustReadFile(t, filepath.Join(cursorAgentsDir, "dynamic-steering-controller.md"))), `default_role = "operator"`) {
+		t.Fatalf("dynamic-steering-controller.md missing default_role = \"operator\"")
+	}
+	for slug, wantRole := range map[string]string{
+		"bft-authority-node":          "operator",
+		"brokered-verify-worker":      "worker",
+		"threshold-decrypt-custodian": "operator",
+	} {
+		desc, ok := reg.Get(slug)
+		if !ok || desc.DefaultRole != wantRole {
+			t.Fatalf("%s DefaultRole=%q ok=%v, want %q", slug, desc.DefaultRole, ok, wantRole)
+		}
+	}
 	if !bySlug["nexum-verifier"].Readonly || bySlug["nexum-worker"].Readonly {
 		t.Fatalf("unexpected readonly flags: verifier=%v worker=%v", bySlug["nexum-verifier"].Readonly, bySlug["nexum-worker"].Readonly)
 	}
@@ -471,6 +493,28 @@ func TestConcurrentGenerateRace(t *testing.T) {
 	for err := range errs {
 		if err != nil {
 			t.Fatalf("concurrent generate error: %v", err)
+		}
+	}
+}
+
+func TestInferDefaultRole(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wantRole string
+	}{
+		{"dynamic-steering-controller", "operator"},
+		{"bft-authority-node", "operator"},
+		{"threshold-decrypt-custodian", "operator"},
+		{"brokered-verify-worker", "worker"},
+		{"comlink-mesh-broker", "broker"},
+		{"throughput-pacer-daemon", "operator"},
+		{"tree-budget-treasurer", "operator"},
+		{"comlink-event-sentinel", "operator"},
+		{"constitutional-invariant-guardian", "verifier"},
+		{"capability-auction-dispatcher", "broker"},
+	} {
+		if got := inferDefaultRole(agentSpec{Name: tc.name}); got != tc.wantRole {
+			t.Errorf("inferDefaultRole(%q) = %q, want %q", tc.name, got, tc.wantRole)
 		}
 	}
 }

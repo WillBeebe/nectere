@@ -257,7 +257,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	files["hooks.json"] = hooksBytes
 
 	files["AGENTS.md"] = []byte(buildAgentsMarkdown(version, agents))
-	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill)))
+	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill), agents))
 
 	for _, a := range agents {
 		if a.IsExecutable {
@@ -677,19 +677,39 @@ func inferDefaultRole(spec agentSpec) string {
 		return "coordinator"
 	case strings.Contains(spec.Name, "verifier") || strings.Contains(spec.Name, "witness") ||
 		spec.Name == "red-team-auditor" || spec.Name == "sealed-veto-councilor" ||
-		spec.Name == "split-verdict-mediator":
+		spec.Name == "split-verdict-mediator" || spec.Name == "constitutional-invariant-guardian":
 		return "verifier"
 	case strings.Contains(spec.Name, "healer"):
 		return "healer"
-	case strings.Contains(spec.Name, "broker"):
+	case spec.Name == "brokered-verify-worker" || strings.Contains(spec.Name, "verify-worker"):
+		return "worker"
+	case strings.Contains(spec.Name, "broker") || spec.Name == "capability-auction-dispatcher":
 		return "broker"
-	case strings.Contains(spec.Name, "actuator"):
+	case strings.Contains(spec.Name, "actuator") || spec.Name == "binding-actuation-executor":
 		return "actuator"
-	case strings.Contains(spec.Name, "planner") || spec.Name == "accord-stage-architect":
+	case strings.Contains(spec.Name, "pacer") || strings.Contains(spec.Name, "treasurer") ||
+		strings.Contains(spec.Name, "sentinel") || strings.Contains(spec.Name, "steering") ||
+		strings.Contains(spec.Name, "authority") || strings.Contains(spec.Name, "custodian") ||
+		strings.Contains(spec.Name, "operator"):
+		return "operator"
+	case strings.Contains(spec.Name, "planner") || spec.Name == "accord-stage-architect" ||
+		spec.Name == "workspace-conflict-arbiter" || spec.Name == "topology-dag-refactorer" ||
+		spec.Name == "spec-defect-renegotiator" || spec.Name == "cross-repo-conductor":
 		return "planner"
 	default:
 		return "worker"
 	}
+}
+
+func countAgentKinds(agents []agentSpec) (llmCount, execCount int) {
+	for _, a := range agents {
+		if a.IsExecutable {
+			execCount++
+		} else {
+			llmCount++
+		}
+	}
+	return llmCount, execCount
 }
 
 func codexSandboxMode(spec agentSpec) string {
@@ -986,14 +1006,7 @@ func formatTOMLMultilineBasicString(s string) string {
 }
 
 func buildPluginManifest(version string, meta rootPluginMeta, agents []agentSpec) codexPluginManifest {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
+	llmCount, execCount := countAgentKinds(agents)
 	desc := fmt.Sprintf(
 		"Nectere v%s for OpenAI Codex — interactive Nexum v3.1.0 multi-agent Swarm orchestration (%d LLM subagent TOMLs + %d zero-token Style #3 exec manifests = %d shipped agents, 29 MCP tools via Streamable HTTP /mcp & stdio, self-managed daemon lifecycle, dual-format Codex/Antigravity hooks, host model/tier routing, and verifiable Public / Sealed Paillier / Threshold Paillier Accords).",
 		version, llmCount, execCount, len(agents),
@@ -1096,14 +1109,7 @@ func buildHooksConfig() codexHooksConfig {
 }
 
 func buildAgentsMarkdown(version string, agents []agentSpec) string {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
+	llmCount, execCount := countAgentKinds(agents)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — Codex Agent Plugins 1.0.0 Guide\n\n", version)
 	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.\n\n")
@@ -1154,10 +1160,13 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	return b.String()
 }
 
-func adaptSkillForCodex(raw string) string {
+func adaptSkillForCodex(raw string, agents []agentSpec) string {
 	fm, body := splitYAMLFrontmatter(raw)
 	fm = strings.ReplaceAll(fm, "live AuxPane visualization", "standalone browser dashboard & transcript visualization")
 	body = strings.ReplaceAll(body, "\r\n", "\n")
+
+	llmCount, execCount := countAgentKinds(agents)
+	catalogSummary := fmt.Sprintf("Full %d-agent catalog (`%d` LLM `.toml` profiles + `%d` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.", len(agents), llmCount, execCount)
 
 	replacements := []struct {
 		old string
@@ -1201,11 +1210,11 @@ func adaptSkillForCodex(raw string) string {
 		},
 		{
 			"Full 42-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.",
+			catalogSummary,
 		},
 		{
 			"Full 38-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
-			"Full 38-agent catalog (`31` LLM `.toml` profiles + `7` Style #3 `agent.json` exec manifests): `codex/AGENTS.md` and `skills/nectere/references/specialist-agents-and-scale.md`.",
+			catalogSummary,
 		},
 		{
 			"(full fields: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):",
