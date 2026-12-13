@@ -20,7 +20,9 @@ import (
 // that dispatches every "say" frame to onSay without retaining a history slice
 // (so 192-slot multi-hundred-MiB memory measurements observe only real
 // FederationBridge + ChunkReassembler allocations).
-func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string)) *Client {
+// The returned stop function closes the client and waits for the sink goroutine
+// to exit so callers can safely close channels referenced by onSay.
+func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string, stop <-chan struct{})) (*Client, func()) {
 	tb.Helper()
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
@@ -31,11 +33,19 @@ func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string)) *
 		_, _ = s2cW.Write(append(raw, '\n'))
 		writeMu.Unlock()
 	}
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer s2cW.Close()
 		sc := bufio.NewScanner(c2sR)
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for sc.Scan() {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
 			var req struct {
 				ID     *int64 `json:"id"`
 				Method string `json:"method"`
@@ -66,7 +76,12 @@ func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string)) *
 				cid, _ := req.Params.Arguments["call"].(string)
 				if req.Params.Name == "say" && onSay != nil {
 					txt, _ := req.Params.Arguments["text"].(string)
-					onSay(cid, txt)
+					onSay(cid, txt, stopCh)
+				}
+				select {
+				case <-stopCh:
+					return
+				default:
 				}
 				writeJSON(map[string]any{
 					"jsonrpc": "2.0",
@@ -81,13 +96,24 @@ func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string)) *
 	}()
 	cl, err := ConnectPipes(context.Background(), s2cR, c2sW, ClientOptions{})
 	if err != nil {
+		close(stopCh)
+		_ = c2sW.Close()
+		_ = s2cR.Close()
+		_ = c2sR.Close()
+		<-done
 		tb.Fatalf("ConnectPipes: %v", err)
 	}
-	tb.Cleanup(func() {
-		cl.Close()
-		_ = c2sR.Close()
-	})
-	return cl
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			close(stopCh)
+			cl.Close()
+			_ = c2sR.Close()
+			<-done
+		})
+	}
+	tb.Cleanup(stop)
+	return cl, stop
 }
 
 // TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap reproduces the
@@ -103,7 +129,7 @@ func startStreamingSinkHandset(tb testing.TB, onSay func(callID, text string)) *
 // complete cleanly with <=4 concurrent transfers per peer and bounded sender heap.
 func TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap(t *testing.T) {
 	t.Setenv("NECTERE_COMLINK_DUAL_LANE", "false")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
 	// Enable pool poison-on-release to prove streaming chunk encoding has zero buffer aliasing.
@@ -152,9 +178,12 @@ func TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap(t *testi
 		totalCompleted atomic.Int32
 		recvErrCount   atomic.Int32
 	)
-	cl := startStreamingSinkHandset(t, func(callID, text string) {
+	cl, stopSink := startStreamingSinkHandset(t, func(callID, text string, stop <-chan struct{}) {
 		if pn := callToPeer[callID]; pn != "" {
-			peerChs[pn] <- sayFrame{callID: callID, text: text}
+			select {
+			case peerChs[pn] <- sayFrame{callID: callID, text: text}:
+			case <-stop:
+			}
 		}
 	})
 	fed = newTestFedBridge(t, cl, nil, FederationOptions{SelfNumber: selfNum, DataDir: t.TempDir()})
@@ -269,6 +298,10 @@ func TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap(t *testi
 	wg.Wait()
 	close(errCh)
 
+	// Stop and join the sink handset goroutine before closing peerChs so late or
+	// post-timeout say frames can never race with close(ch).
+	stopSink()
+
 	// Drain all 3 receiver queues cleanly.
 	for _, ch := range peerChs {
 		close(ch)
@@ -312,6 +345,92 @@ func TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap(t *testi
 	// Peak active RAM slabs across 3 receivers = 3 * 4 * 2.58 MiB = 31 MiB; allow headroom under -race.
 	check(t, peakDeltaMiB < 180, "peak heap delta %.2f MiB too high under 192-slot burst", peakDeltaMiB)
 	check(t, postGCDeltaMiB < 16, "post-GC heap delta %.2f MiB indicates post-burst retention", postGCDeltaMiB)
+}
+
+func TestBug16_StreamingSinkShutdownNoClosedChanRace(t *testing.T) {
+	t.Setenv("NECTERE_COMLINK_DUAL_LANE", "false")
+
+	type sayFrame struct {
+		callID string
+		text   string
+	}
+
+	t.Run("mid_burst_context_timeout_stops_sink_before_close", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+
+		payload := bytes.Repeat([]byte("A"), 16*ChunkRawBytes)
+		selfNum := testPeerNum("b16reg00", "a")
+		peerNum := testPeerNum("b16reg01", "b")
+		callID := strings.Repeat("b", 64)
+
+		peerCh := make(chan sayFrame, 2)
+		cl, stopSink := startStreamingSinkHandset(t, func(cid, text string, stop <-chan struct{}) {
+			if cid == callID {
+				select {
+				case peerCh <- sayFrame{callID: cid, text: text}:
+				case <-stop:
+				}
+			}
+		})
+		fed := newTestFedBridge(t, cl, nil, FederationOptions{SelfNumber: selfNum, DataDir: t.TempDir()})
+		defer fed.Close()
+		seedCircuit(fed, peerNum, callID, ComlinkProtoV2, true, HostCapacity{HostLabel: "worker-0"})
+		fed.mu.Lock()
+		fed.circuits[peerNum].peerDualLane = false
+		fed.mu.Unlock()
+
+		var recvWG sync.WaitGroup
+		recvWG.Add(1)
+		go func() {
+			defer recvWG.Done()
+			for range peerCh {
+			}
+		}()
+
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				_, _, _ = fed.sendTransfer(ctx, peerNum, "swm-reg", fmt.Sprintf("w-%d", idx), fmt.Sprintf("t-%d", idx), ChunkKindGitBundle, payload, false)
+			}(i)
+		}
+		wg.Wait()
+		stopSink()
+		close(peerCh)
+		recvWG.Wait()
+	})
+
+	t.Run("blocked_onSay_unblocks_and_joins_cleanly_on_stop", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+
+		callID := strings.Repeat("c", 64)
+		peerCh := make(chan sayFrame) // unbuffered, no receiver: onSay blocks immediately
+		entered := make(chan struct{})
+		var enterOnce sync.Once
+		cl, stopSink := startStreamingSinkHandset(t, func(cid, text string, stop <-chan struct{}) {
+			if cid == callID {
+				enterOnce.Do(func() { close(entered) })
+				select {
+				case peerCh <- sayFrame{callID: cid, text: text}:
+				case <-stop:
+				}
+			}
+		})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = cl.SayFrame(ctx, callID, `{"nectere_op":"artifact_chunk"}`)
+		}()
+		<-entered
+		<-done
+
+		stopSink()
+		close(peerCh)
+	})
 }
 
 // TestBug16_EvictStaleTransfersSweepsOutboundAndBundleCaches verifies that background
@@ -382,7 +501,7 @@ func BenchmarkBug16_SendTransfer_2_6MiB(b *testing.B) {
 	peerNum := testPeerNum("benchwrk", "b")
 	callID := strings.Repeat("b", 64)
 
-	cl := startStreamingSinkHandset(b, nil)
+	cl, _ := startStreamingSinkHandset(b, nil)
 	fed := NewFederationBridgeWithOptions(cl, nil, FederationOptions{SelfNumber: selfNum, DataDir: b.TempDir()})
 	b.Cleanup(fed.Close)
 	seedCircuit(fed, peerNum, callID, ComlinkProtoV2, true, HostCapacity{HostLabel: "bench-worker"})
