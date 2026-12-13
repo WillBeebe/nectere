@@ -1,11 +1,13 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ResolveCaller maps a conversationID (or explicit swarmID + memberName fallback) to hydrated liveSwarm + memberName.
@@ -293,6 +295,42 @@ func (m *Manager) overlayAtomicLastActiveShallow(pub *SwarmSnapshot) *SwarmSnaps
 		cp.Members = members
 	}
 	return &cp
+}
+
+// WaitForBoardChange waits for a new board head, a paused or finished swarm, or
+// the supplied interval. Timeout is a normal opportunity to read status again.
+func (m *Manager) WaitForBoardChange(ctx context.Context, swarmID string, afterSeq uint64, interval time.Duration) error {
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil {
+		return err
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := m.lockHydrated(ls); err != nil {
+			return err
+		}
+		if ls.aggregate.BoardSeq() != afterSeq || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+			ls.mu.Unlock()
+			return nil
+		}
+		if ls.boardChanged == nil {
+			ls.boardChanged = make(chan struct{})
+		}
+		changed := ls.boardChanged
+		ls.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return ctx.Err()
+		case <-changed:
+			// Recheck after the writer commits or rolls back the board mutation.
+		}
+	}
 }
 
 // GetSwarmReadOnly returns an immutable versioned copy-on-write snapshot of swarmID without hydrating

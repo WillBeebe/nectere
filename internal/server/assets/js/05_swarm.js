@@ -3592,7 +3592,7 @@
       const extraKv = extraRowsHtml.length ? `<div class="kv-grid" style="margin-bottom:0;">${kvDivs(extraRowsHtml)}</div>` : '';
       const ownedPathsRow = chipRow('Write Leases', (t.owned_paths || []).map((p) => {
         const u = N.api.resolveOwnedPathUri(p, sw.workspace_uris);
-        return u ? btnHtml('path-chip mono', `data-open-file="${esc(u)}" title="Open in native viewer"`, `${esc(p)} ↗`) : pill('mono', p);
+        return u && window.sidecar?.ui?.toggleAuxPane ? btnHtml('path-chip mono', `data-open-file="${esc(u)}" title="Open in native viewer"`, `${esc(p)} ↗`) : pill('mono', p);
       }).join(''));
       const childIds = Array.from(new Set([...(t.delegated_child_swarm_id ? [t.delegated_child_swarm_id] : []), ...(t.child_swarm_ids || [])]));
       const childSwarmsRow = chipRow('Sub-swarms', childIds.map((cid, idx) => {

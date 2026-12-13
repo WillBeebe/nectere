@@ -83,6 +83,7 @@ type liveSwarm struct {
 	statePath      string
 	boardCache     []BoardEntry
 	boardBuf       []BoardEntry
+	boardChanged   chan struct{} // guarded by mu; shared by waiters at the current board head
 	readyCache     []string
 	readyCacheKey  string
 	readyCacheMeta readyTasksCacheKey

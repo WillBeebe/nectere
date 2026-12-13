@@ -34,8 +34,8 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** powered by
    - **Nested, path-lease & Wave-2 options:** `path_lease_mode` (`"downgrade_to_read_on_report"` default | `"hold_through_review"` | `"release_on_report"`), `parent_swarm_id`, `parent_task_name`, `budget_share`, `inherit_verifiers` (default `true` for children), `idle_ttl_seconds` (`900`), `ttl_seconds`, `path_envelope` (NX-5 attenuated `SubLease`), `recursion_policy`, `tree_budget` (NX-4 `chargeledger`), `allow_prefix_steal_after_sec` (`0` = disabled), and `constitutional_l0` (immutable Layer-0 root locked by `ErrConstitutionalLock`).
    - **Storage/caches & Nexum v3.0.0 scale options (`NX-6` / `v3`):** `goal_store_mode` (`"default"` | `"sharded"` or `NECTERE_GOAL_STORE=sharded` with `shard_count`), `protocol_version` (`2` | `3`), `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`), SQLite WAL with lock-free `readDB` pools (`NECTERE_STORE_BACKEND=sqlite`), or PostgreSQL (`NECTERE_POSTGRES_DSN`).
    - `PreToolUse` (`./bin/nectere-hook --format=codex pre-tool-use`) automatically signs stdio caller identity and attaches `workspace_uris`; spawned `codex app-server` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.
-2. **Surface the live standalone Board & Transcript Viewer URL (`dag-ctl daemon url`):**
-   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).
+2. **Open the standalone board.**
+   - Select **Open** on the swarm card to view this swarm, its proofs, and worker transcripts. For CLI sessions, run `dag-ctl daemon url --host codex` locally.
 3. Optional: inspect live availability/quota via `nex_worker_manage(action="models")`.
 
 ---
@@ -106,8 +106,9 @@ Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` ex
    - `nex_board_post(text=..., task_name=..., accord_gate_id=..., channel=..., thread_id=..., intent=..., ttl_hops=..., silent=..., notify=[...])` — channels (`contracts`, `hazards`, `task:<name>`, `domain:<name>`), intents (`fyi`, `contract`, `request_reply`, `critique`), monotonic `ttl_hops` (downgrades to `silent: true` at `0`).
    - `nex_board_read(unread_only=true, kinds=[...], actions=[...], channel=..., thread_id=..., intent=..., mention="me", format="compact", limit=50)` (`"compact"` | `"full"` | `"digest"`; filtered reads never advance `LastReadSeq`).
    - Typed blackboard: `nex_blackboard_put(kind=..., domain=..., title=..., body=..., promote_to_parent=..., notify_channel=...)` (`finding` | `contract` | `hazard` | `interface_reservation`) and `nex_blackboard_query(kind=..., domain=..., status=..., file=..., include_ancestors=true)` (defaults `include_ancestors=true` at `depth > 0`).
-2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**
-   - Call `nex_wait(swarm_id="all", wake_mode="events")` (modes: `"mentions"`, `"events"`, `"any"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.
+2. **Follow the swarm in the initiating chat.**
+   - Give launch updates as progress messages. Call `nex_swarm_status(swarm_id=...)` and act on reviews, blockers, or completed tasks. While workers are running, call it again with `after_seq` set to the last `swarm.board_seq` and `wait_seconds=20`. A timeout returns a fresh status. Continue in this turn until the outcome is ready or the user needs to act.
+   - Background workers, verifiers, and child coordinators may park with `nex_wait` and end their turn.
    - Under `block_fast`, the first blocking dissent posts `silent: true` to `witness:<task>` and cancels idle sibling witnesses; split verdicts inject calibration into gen-2 review briefs.
 3. **Report, Review & Settle:**
    - Worker: `nex_work_report(task_name=..., content=..., summary=..., outcome="completed", slot="output", additional_slots={...}, streaming_seal_signed=true, causal_stage_id=..., child_swarm_ids=[...], auto_finish_children=true, park=true)` (supports hash-chained `streaming_checkpoints` / `streaming_report` + `speculative_group`; or `claim_next_ready=true`).
@@ -131,7 +132,7 @@ Use a real Nexum Accord for architecture choices, quality gates, or disputed tra
 
 1. **Land worktrees before killing workers:** Inspect worker branches and cherry-pick, merge, or call `nex_worker_manage(action="merge_child", child_swarm_id=...)` first.
 2. **Prune & close:** Prune unneeded child branches via `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` (prefix `"tournament_eliminated"` for tournament losers). Finish and kill members via `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` (or `action="kill"`).
-3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via the browser dashboard **Proofs** tab or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).
+3. **Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran.
 
 ---
 

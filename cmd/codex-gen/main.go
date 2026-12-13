@@ -238,7 +238,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 		return nil, fmt.Errorf("read skills/nectere/SKILL.md: %w", err)
 	}
 
-	files := make(map[string][]byte, 5+len(agents))
+	files := make(map[string][]byte, 6+len(agents))
 
 	pluginBytes, err := marshalCanonicalJSON(buildPluginManifest(version, meta, agents))
 	if err != nil {
@@ -260,6 +260,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 
 	files["AGENTS.md"] = []byte(buildAgentsMarkdown(version, agents))
 	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill), agents))
+	files["skills/nectere/agents/openai.yaml"] = []byte("interface:\n  display_name: Nectere\n")
 
 	for _, a := range agents {
 		if a.IsExecutable {
@@ -1132,14 +1133,14 @@ func buildAgentsMarkdown(version string, agents []agentSpec) string {
 	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
 	b.WriteString("  - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.\n")
 	b.WriteString("- **Standalone Browser Dashboard & Transcript Viewer:**\n")
-	b.WriteString("  - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).\n")
+	b.WriteString("  - Use **Open** on the Nectere card for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).\n")
 	b.WriteString("- **Dual-Format Lifecycle Hooks (`codex/hooks.json`):**\n")
 	b.WriteString("  - `./bin/nectere-hook --format=codex` handles `session-start`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, and `stop` using Codex snake_case JSON stdin and structured `hookSpecificOutput` / `{\"decision\":\"block\",\"reason\":\"...\"}` outputs.\n")
 	b.WriteString("- **Codex Model & Tier Routing (`internal/swarm/host_models.go`):**\n")
 	b.WriteString("  - Set `cost_tier` on tasks and pass `model: \"auto\"` on worker spawn. Nectere chooses an eligible model and reasoning effort from the live Codex `model/list`. The preferred families for trivial, standard, complex and critical tasks are Luna, Terra, Sol and Astra respectively. Inspect the current catalog with `nex_worker_manage(action=\"models\")`.\n\n")
 	b.WriteString("## Core Nexum Protocol Rules\n\n")
 	b.WriteString("1. **Work Reports (`nex_work_report`):** Keep `content` `<= 200 lines` with cited `file:line` and test evidence; use `outcome=\"specification_defect_reported\"` when criteria contradict repo reality.\n")
-	b.WriteString("2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id=\"all\", wake_mode=\"mentions\"|\"events\"|\"any\")` and end your turn cleanly; never poll with `sleep` or timers.\n")
+	b.WriteString("2. **Return results to the user.** In the chat that launched a swarm, follow its tasks with `nex_swarm_status`. While work is in flight, pass the last `swarm.board_seq` as `after_seq` and `wait_seconds=20`. Read the report artifacts, complete the configured reviews, and summarize findings, file changes, and verification in that chat. Background members may park with `nex_wait`.\n")
 	b.WriteString("3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.\n\n")
 	fmt.Fprintf(&b, "## Bundled LLM Agent Profiles (`codex/agents/*.toml`, %d Total)\n\n", llmCount)
 	b.WriteString("| Agent | Default Role | Effort | Sandbox | Artifact |\n")
@@ -1205,11 +1206,15 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		},
 		{
 			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere Board](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
-			"2. **Surface the live standalone Board & Transcript Viewer URL (`dag-ctl daemon url`):**\n   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).",
+			"2. **Open the standalone board.**\n   - Select **Open** on the swarm card to view this swarm, its proofs, and worker transcripts. For CLI sessions, run `dag-ctl daemon url --host codex` locally.",
+		},
+		{
+			"2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**\n   - Call `nex_wait(swarm_id=\"all\", wake_mode=\"events\")` (modes: `\"mentions\"`, `\"events\"`, `\"any\"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.",
+			"2. **Follow the swarm in the initiating chat.**\n   - Give launch updates as progress messages. Call `nex_swarm_status(swarm_id=...)` and act on reviews, blockers, or completed tasks. While workers are running, call it again with `after_seq` set to the last `swarm.board_seq` and `wait_seconds=20`. A timeout returns a fresh status. Continue in this turn until the outcome is ready or the user needs to act.\n   - Background workers, verifiers, and child coordinators may park with `nex_wait` and end their turn.",
 		},
 		{
 			"3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via AuxPane **Proofs** or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).",
-			"3. **Final report:** Summarize verified deliverables, Accord outcomes, and offline verification via the browser dashboard **Proofs** tab or `dag-ctl swarm verify --recursive <swarm_id>` (`swarm tree`, `swarm prune`).",
+			"3. **Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran.",
 		},
 		{
 			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",

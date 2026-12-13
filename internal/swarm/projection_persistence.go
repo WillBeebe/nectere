@@ -156,6 +156,10 @@ func (m *Manager) appendBoardLocked(ls *liveSwarm, e BoardEntry) (BoardEntry, er
 	if err := stStore.AppendBoard(e); err != nil {
 		return e, err
 	}
+	if ls.boardChanged != nil {
+		close(ls.boardChanged)
+		ls.boardChanged = nil
+	}
 	ls.lastActivityUnixNano.Store(e.Timestamp.UnixNano())
 	if ls.treeTracker != nil {
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, e.Timestamp)

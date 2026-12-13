@@ -17,7 +17,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
   - Commands: `dag-ctl daemon start|status|stop|url [--host codex|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).
   - Data directory: `$CODEX_HOME/plugin_data/codex-nectere` (fallback `~/.codex/plugin_data/codex-nectere`), overridden by `NECTERE_DATA_DIR`.
 - **Standalone Browser Dashboard & Transcript Viewer:**
-  - Open `dag-ctl daemon url` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).
+  - Use **Open** on the Nectere card for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`).
 - **Dual-Format Lifecycle Hooks (`codex/hooks.json`):**
   - `./bin/nectere-hook --format=codex` handles `session-start`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, and `stop` using Codex snake_case JSON stdin and structured `hookSpecificOutput` / `{"decision":"block","reason":"..."}` outputs.
 - **Codex Model & Tier Routing (`internal/swarm/host_models.go`):**
@@ -26,7 +26,7 @@ You are operating inside **Nectere**, an embedded **Nexum v3.1.0** multi-agent s
 ## Core Nexum Protocol Rules
 
 1. **Work Reports (`nex_work_report`):** Keep `content` `<= 200 lines` with cited `file:line` and test evidence; use `outcome="specification_defect_reported"` when criteria contradict repo reality.
-2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id="all", wake_mode="mentions"|"events"|"any")` and end your turn cleanly; never poll with `sleep` or timers.
+2. **Return results to the user.** In the chat that launched a swarm, follow its tasks with `nex_swarm_status`. While work is in flight, pass the last `swarm.board_seq` as `after_seq` and `wait_seconds=20`. Read the report artifacts, complete the configured reviews, and summarize findings, file changes, and verification in that chat. Background members may park with `nex_wait`.
 3. **Dirty Workspace Etiquette (`nex_workspace`):** Never revert peer dirty files, run `git add -A`, or run `git checkout -- .` when sibling sessions are active.
 
 ## Bundled LLM Agent Profiles (`codex/agents/*.toml`, 32 Total)

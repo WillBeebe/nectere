@@ -6,6 +6,7 @@
 <title>Nectere Proof Card</title>
 <style>
   /* __NECTERE_BASE_CSS__ */
+/* __NECTERE_LIST_CSS__ */
   .guard-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
   .proof-sec { display: flex; flex-direction: column; gap: 6px; }
 </style>
@@ -29,6 +30,7 @@
       </header>
     </section>
   </div>
+  <div id="board-note" class="status-note" role="status"></div>
 </main>
 <script>
 (function () {
@@ -266,10 +268,10 @@
     appName: "nectere-proof-card",
     appVersion: "2.0.0",
     refreshTool: "nex_proof_export",
-    getBoardURI: (res, inp) => {
+    getBoardArgs: (res, inp) => {
       const sc = res && res.structuredContent;
       const sid = (sc && sc.swarm_id) || (inp && inp.swarm_id) || "";
-      return sid ? AUX_PANE_URI + "&swarm=" + encodeURIComponent(sid) + "&subtab=proofs" : AUX_PANE_URI;
+      return sid ? {swarm_id: sid, subtab: "proofs"} : {subtab: "proofs"};
     },
     getRefreshArgs: (res, inp) => {
       const args = Object.assign({}, inp || {});

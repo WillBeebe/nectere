@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
@@ -107,6 +108,10 @@ func (s *Server) buildPreInvocationUISteps(convID string) []hookInjectedStep {
 	mdStep := func(md string) hookInjectedStep {
 		return hookInjectedStep{SystemMessage: &hookSystemMessage{Metadata: map[string]string{"user_markdown": md}}}
 	}
+	nativeBoard := true // Legacy Antigravity clients predate driver metadata.
+	if driver, ok := s.cfg.LS.(interface{ DriverMeta() harness.Meta }); ok {
+		nativeBoard = driver.DriverMeta().Capabilities.SupportsAuxPane
+	}
 	cache, seen := s.hookNoticeCache(), make(map[string]bool, len(mems))
 	var steps []hookInjectedStep
 	attentionEmitted := 0
@@ -120,7 +125,7 @@ func (s *Server) buildPreInvocationUISteps(convID string) []hookInjectedStep {
 			continue
 		}
 		if cache.markOnce(hookNoticeKey{convID: convID, kind: hookNoticeSwarmPill, entityID: snap.SwarmID}) {
-			steps = append(steps, mdStep(formatSwarmBoardPill(snap.SwarmID, snap.Title)))
+			steps = append(steps, mdStep(formatSwarmBoardPill(snap.SwarmID, snap.Title, nativeBoard)))
 		}
 		for _, ev := range snap.Attention {
 			if attentionEmitted >= maxHookUIAttentionCards {
@@ -128,7 +133,7 @@ func (s *Server) buildPreInvocationUISteps(convID string) []hookInjectedStep {
 			}
 			eid := snap.SwarmID + ":" + firstNonEmpty(ev.ID, fmt.Sprintf("%s:%s:%s", strings.TrimSpace(ev.Kind), strings.TrimSpace(ev.MemberName), strings.TrimSpace(ev.Summary)))
 			if ev.Pending && swarm.IsEscalatableAttentionKind(ev.Kind) && cache.markOnce(hookNoticeKey{convID: convID, kind: hookNoticeAttention, entityID: eid}) {
-				steps = append(steps, mdStep(formatAttentionBanner(snap.SwarmID, ev)))
+				steps = append(steps, mdStep(formatAttentionBanner(snap.SwarmID, ev, nativeBoard)))
 				attentionEmitted++
 			}
 		}
@@ -174,13 +179,20 @@ func swarmAuxLink(swarmID string) string {
 	return nectereBoardAuxURI
 }
 
-func formatSwarmBoardPill(swarmID, title string) string {
-	cleanTitle := strings.ReplaceAll(firstNonEmpty(sanitizeInlineSummary(title, maxHookUITitleRunes), "Nexum Swarm"), "`", "'")
-	cleanID := strings.ReplaceAll(sanitizeInlineSummary(swarmID, 64), "`", "'")
-	return fmt.Sprintf("> **[Open Nectere Board](%s)** · Swarm `%s` (`%s`)", swarmAuxLink(swarmID), cleanTitle, cleanID)
+func hookBoardAction(swarmID, label string, native bool) string {
+	if native {
+		return "[" + label + "](" + swarmAuxLink(swarmID) + ")"
+	}
+	return "Select Open on the Nectere card"
 }
 
-func formatAttentionBanner(swarmID string, ev swarm.AttentionEvent) string {
+func formatSwarmBoardPill(swarmID, title string, native bool) string {
+	cleanTitle := strings.ReplaceAll(firstNonEmpty(sanitizeInlineSummary(title, maxHookUITitleRunes), "Nexum Swarm"), "`", "'")
+	cleanID := strings.ReplaceAll(sanitizeInlineSummary(swarmID, 64), "`", "'")
+	return fmt.Sprintf("> **%s** · Swarm `%s` (`%s`)", hookBoardAction(swarmID, "Open Nectere Board", native), cleanTitle, cleanID)
+}
+
+func formatAttentionBanner(swarmID string, ev swarm.AttentionEvent, native bool) string {
 	summary := sanitizeInlineSummary(ev.Summary, maxHookUISummaryRunes)
 	if summary == "" {
 		kind, member := sanitizeInlineSummary(ev.Kind, 48), sanitizeInlineSummary(ev.MemberName, 40)
@@ -189,7 +201,7 @@ func formatAttentionBanner(swarmID string, ev swarm.AttentionEvent) string {
 			summary = fmt.Sprintf("%s (@%s)", kind, member)
 		}
 	}
-	return fmt.Sprintf("> **Nectere Action Needed:** %s · [Inspect in Nectere](%s)", summary, swarmAuxLink(swarmID))
+	return fmt.Sprintf("> **Nectere Action Needed:** %s · %s", summary, hookBoardAction(swarmID, "Inspect in Nectere", native))
 }
 
 func sanitizeInlineSummary(raw string, maxRunes int) string {

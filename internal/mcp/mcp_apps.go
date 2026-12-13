@@ -37,7 +37,7 @@ const (
 // ErrResourceNotFound indicates a requested MCP resource URI is unknown.
 var ErrResourceNotFound = errors.New("resource not found")
 
-//go:embed assets/swarm-card.html assets/mesh-card.html assets/proof-card.html assets/base.css assets/base.js
+//go:embed assets/swarm-card.html assets/mesh-card.html assets/proof-card.html assets/base.css assets/list.css assets/base.js
 var mcpAppAssetsFS embed.FS
 
 const (
@@ -46,6 +46,20 @@ const (
 	mcpAppBaseCSSMarker = "/* __NECTERE_BASE_CSS__ */"
 	mcpAppBaseJSMarker  = "/* __NECTERE_BASE_JS__ */"
 )
+
+const DashboardLinkTool = "nex_dashboard_link"
+
+// AppToolDefinitions adds the card-only navigation action to the model tools.
+func AppToolDefinitions() []ToolDef {
+	return append(ToolDefinitions(), ToolDef{
+		Name: DashboardLinkTool, Description: "Prepare a single-use link to the local Nectere board.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"swarm_id": map[string]any{"type": "string"},
+			"subtab":   map[string]any{"type": "string", "enum": []string{"proofs"}},
+		}},
+		Meta: map[string]any{"ui": map[string]any{"visibility": []string{"app"}}},
+	})
+}
 
 // ResourceDef matches the MCP 2025-03-26 resources/list Resource entry with
 // SEP-1865 _meta.ui preferences.
@@ -275,6 +289,13 @@ func composeMCPAppHTML(uri string, raw []byte) ([]byte, error) {
 			return nil, fmt.Errorf("read embedded base CSS %q for %q: %w", mcpAppBaseCSSPath, uri, err)
 		}
 		text = strings.ReplaceAll(text, mcpAppBaseCSSMarker, string(cssBytes))
+	}
+	if strings.Contains(text, "/* __NECTERE_LIST_CSS__ */") {
+		css, err := readMCPAsset("assets/list.css")
+		if err != nil {
+			return nil, err
+		}
+		text = strings.ReplaceAll(text, "/* __NECTERE_LIST_CSS__ */", string(css))
 	}
 	if strings.Contains(text, mcpAppBaseJSMarker) {
 		jsBytes, err := readMCPAsset(mcpAppBaseJSPath)
