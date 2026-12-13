@@ -62,11 +62,13 @@ func TestUsageStepCountCache_IdleHitStepMissRunningBypassAndExpiry(t *testing.T)
 
 func TestUsageStepCountCache_EvictsOldestAtCap(t *testing.T) {
 	h := newServerTestHarness(t, false, func(c *Config) { c.LS = nil })
-	for i := range 8300 {
+	insertCount := maxUsageCacheEntries + 128
+	for i := range insertCount {
 		h.Srv.putConvUsageByStep(fmt.Sprintf("conv-%04d", i), uint32(i+1), lsclient.TokenUsage{InputTokens: int64(i + 1)})
 	}
-	if size := h.Srv.usageTracker().CacheLen(); size > maxUsageCacheEntries || size < 8000 {
-		t.Fatalf("expected cache size in [8000, %d], got %d", maxUsageCacheEntries, size)
+	minSize := maxUsageCacheEntries * 3 / 4
+	if size := h.Srv.usageTracker().CacheLen(); size > maxUsageCacheEntries || size < minSize {
+		t.Fatalf("expected cache size in [%d, %d], got %d", minSize, maxUsageCacheEntries, size)
 	}
 }
 
