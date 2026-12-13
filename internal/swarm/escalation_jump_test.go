@@ -219,17 +219,18 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 func TestEscalationJump_Codex_JumpToCeilingAndWidthNoDowngrade(t *testing.T) {
 	now := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
 	models := makeCodexTestCatalog(now)
+	bc := newBucketCtrlAt(now, models)
 
 	// R1 -> R4 gpt-5.4 ceiling directly.
 	al, en, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, JumpToCeiling: true, Models: models,
+		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, JumpToCeiling: true, Models: models, Buckets: bc,
 	})
 	wantTrue(t, ok && al == "gpt-5.4" && en == "gpt-5.4" && fam == "openai",
 		"codex R1->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
 
 	// MaxRank=3 caps at gpt-5.3-codex.
 	al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, MaxRank: 3, JumpToCeiling: true, Models: models,
+		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, MaxRank: 3, JumpToCeiling: true, Models: models, Buckets: bc,
 	})
 	wantTrue(t, ok && al == "gpt-5.3-codex" && en == "gpt-5.3-codex" && fam == "openai",
 		"codex MaxRank=3 got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -242,7 +243,7 @@ func TestEscalationJump_Codex_JumpToCeilingAndWidthNoDowngrade(t *testing.T) {
 		},
 	}
 	al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, JumpToCeiling: true, Models: models, Congestion: cong,
+		CurrentEnum: "gpt-5.1-codex-mini", Role: RoleWorker, JumpToCeiling: true, Models: models, Buckets: bc, Congestion: cong,
 	})
 	wantTrue(t, ok && al == "gpt-5.3-codex" && en == "gpt-5.3-codex",
 		"codex healthy-first over degraded R4 got (%q,%q,%v)", al, en, ok)
