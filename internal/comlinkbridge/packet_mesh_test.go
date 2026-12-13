@@ -1008,3 +1008,479 @@ func TestPacketMesh_ConcurrentChaosRace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type recordedWantSend struct {
+	peer      string
+	lane      int
+	attemptID uint64
+	seqs      []uint64
+}
+
+type failingWantTransport struct {
+	MeshPacketTransport
+	mu        sync.Mutex
+	failPeer  string
+	failErr   error
+	sentWants []recordedWantSend
+}
+
+func (w *failingWantTransport) Send(ctx context.Context, peerID string, lane int, frame MeshPacketFrame) error {
+	if frame.Envelope.NectereOp == OpPacketWant && frame.Envelope.Want != nil {
+		var seqs []uint64
+		for _, r := range frame.Envelope.Want.Ranges {
+			for seq := r.Start; seq < r.End; seq++ {
+				seqs = append(seqs, seq)
+			}
+		}
+		w.mu.Lock()
+		w.sentWants = append(w.sentWants, recordedWantSend{
+			peer:      peerID,
+			lane:      lane,
+			attemptID: frame.AttemptID,
+			seqs:      seqs,
+		})
+		shouldFail := w.failPeer != "" && peerID == w.failPeer
+		failErr := w.failErr
+		w.mu.Unlock()
+		if shouldFail {
+			return failErr
+		}
+	}
+	return w.MeshPacketTransport.Send(ctx, peerID, lane, frame)
+}
+
+func TestPacketSwarm_DropRecoveryAndAttemptTracking(t *testing.T) {
+	t.Run("stale_scheduler_migration_drops_excess_and_orphans_cleanly", func(t *testing.T) {
+		const (
+			swarmID  = "swm-migrate"
+			streamID = "stream-migrate"
+		)
+		pub, _ := genTestEd25519(t)
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+
+		rx := mustMeshNode(t, mesh, "rx", swarmID, pub, nil, func(cfg *PacketSwarmConfig) {
+			cfg.SchedulerConfig = PacketSchedulerConfig{
+				LanesPerPeer: 4,
+				InitialRTT:   10 * time.Millisecond,
+				MinRTO:       50 * time.Millisecond,
+				InitialCwnd:  1.0,
+				MaxCwnd:      8.0,
+				BaseBackoff:  15 * time.Millisecond,
+			}
+		})
+		_ = mustMeshNode(t, mesh, "peerA", swarmID, pub, nil, nil)
+		mesh.ConnectBidirectional("rx", "peerA", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+
+		fc := newFetchCoordinator(rx, FetchStreamRequest{SwarmID: swarmID, StreamID: streamID}, newFetchObserver())
+		base := time.Now().UTC()
+		sched := fc.ensurePeerScheduler("peerA", base)
+
+		// Ramp cwnd above fresh InitialCwnd (4 total across 4 lanes) by completing 8 warm-up chunks.
+		for seq := uint64(100); seq < 108; seq++ {
+			if !sched.EnqueueChunk(seq, DefaultPacketMTU) {
+				t.Fatalf("warmup enqueue %d failed", seq)
+			}
+			got := sched.NextAssignments(base, 1)
+			if len(got) != 1 {
+				t.Fatalf("warmup assign %d got %d", seq, len(got))
+			}
+			if res := sched.MarkAck(got[0].AttemptID, base.Add(2*time.Millisecond)); !res.Accepted {
+				t.Fatalf("warmup ack %d rejected: %+v", seq, res)
+			}
+		}
+
+		// Dispatch 6 live attempts onto ramped peerA (exceeds fresh InitialCwnd capacity of 4).
+		for seq := uint64(0); seq < 6; seq++ {
+			t0 := base.Add(3*time.Millisecond + time.Duration(seq+1)*100*time.Microsecond)
+			if !sched.EnqueueChunk(seq, DefaultPacketMTU) {
+				t.Fatalf("live enqueue %d failed", seq)
+			}
+			got := sched.NextAssignments(t0, 1)
+			if len(got) != 1 || got[0].ChunkSeq != seq {
+				t.Fatalf("live assign %d unexpected: %+v", seq, got)
+			}
+			a := got[0]
+			att := &activeFetchAttempt{
+				attemptID:    a.AttemptID,
+				seq:          seq,
+				peerID:       "peerA",
+				lane:         a.Lane,
+				dispatchedAt: t0,
+				pathSRTT:     a.PathSRTT,
+			}
+			fc.peerAttemptMeta[peerAttemptKey{peerID: "peerA", attemptID: a.AttemptID}] = att
+			fc.activeBySeq[seq] = append(fc.activeBySeq[seq], att)
+		}
+
+		// Inject verified (seq 6) and rejected (seq 7) orphans plus stale pending seq 6.
+		orphanVerified := &activeFetchAttempt{attemptID: 9001, seq: 6, peerID: "peerA", lane: 0, dispatchedAt: base}
+		fc.peerAttemptMeta[peerAttemptKey{peerID: "peerA", attemptID: 9001}] = orphanVerified
+		fc.activeBySeq[6] = []*activeFetchAttempt{orphanVerified}
+		fc.verifiedSeqs[6] = true
+
+		orphanRejected := &activeFetchAttempt{attemptID: 9002, seq: 7, peerID: "peerA", lane: 1, dispatchedAt: base}
+		fc.peerAttemptMeta[peerAttemptKey{peerID: "peerA", attemptID: 9002}] = orphanRejected
+		fc.activeBySeq[7] = []*activeFetchAttempt{orphanRejected}
+		fc.rejectedByPeer["peerA"] = map[uint64]bool{7: true}
+
+		sched.EnqueueChunk(6, DefaultPacketMTU)
+		fc.recordRequeued("peerA", []uint64{6})
+
+		fresh := fc.cleanPeerSchedulerForSeq("peerA", 10, true, base.Add(10*time.Millisecond))
+		if fresh.PendingCount() != 0 {
+			t.Fatalf("expected fresh PendingCount=0 after rebuild, got %d", fresh.PendingCount())
+		}
+		if len(fc.activeBySeq[6]) != 0 || len(fc.activeBySeq[7]) != 0 {
+			t.Fatalf("expected verified/rejected orphans cleared from activeBySeq, got seq6=%d seq7=%d",
+				len(fc.activeBySeq[6]), len(fc.activeBySeq[7]))
+		}
+		// Only 4 newest attempts (seq 2..5) fit fresh InitialCwnd=1.0*4=4; seq 0..1 must be cleanly removed.
+		for seq := uint64(0); seq < 2; seq++ {
+			if len(fc.activeBySeq[seq]) != 0 {
+				t.Fatalf("expected unmigrated attempt seq %d removed from activeBySeq, got %+v", seq, fc.activeBySeq[seq])
+			}
+		}
+		if len(fc.peerAttemptMeta) != 4 {
+			t.Fatalf("expected 4 surviving peerAttemptMeta entries, got %d", len(fc.peerAttemptMeta))
+		}
+		for seq := uint64(2); seq < 6; seq++ {
+			atts := fc.activeBySeq[seq]
+			if len(atts) != 1 {
+				t.Fatalf("expected 1 surviving attempt for seq %d, got %d", seq, len(atts))
+			}
+			att := atts[0]
+			if fc.peerAttemptMeta[peerAttemptKey{peerID: "peerA", attemptID: att.attemptID}] != att {
+				t.Fatalf("peerAttemptMeta mismatch for seq %d attempt %d", seq, att.attemptID)
+			}
+			ack := fresh.MarkAck(att.attemptID, base.Add(12*time.Millisecond))
+			if !ack.Accepted || ack.ChunkSeq != seq {
+				t.Fatalf("expected fresh MarkAck(seq=%d, id=%d) accepted with matching seq, got %+v",
+					seq, att.attemptID, ack)
+			}
+		}
+	})
+
+	t.Run("cross_peer_attempt_id_isolation", func(t *testing.T) {
+		const (
+			swarmID  = "swm-cross-id"
+			streamID = "stream-cross-id"
+		)
+		pub, _ := genTestEd25519(t)
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+
+		rx := mustMeshNode(t, mesh, "rx", swarmID, pub, nil, func(cfg *PacketSwarmConfig) {
+			cfg.SchedulerConfig = PacketSchedulerConfig{
+				LanesPerPeer: 4,
+				InitialRTT:   10 * time.Millisecond,
+				MinRTO:       40 * time.Millisecond,
+				InitialCwnd:  2.0,
+			}
+		})
+		_ = mustMeshNode(t, mesh, "peerA", swarmID, pub, nil, nil)
+		_ = mustMeshNode(t, mesh, "peerB", swarmID, pub, nil, nil)
+		mesh.ConnectBidirectional("rx", "peerA", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+		mesh.ConnectBidirectional("rx", "peerB", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+
+		fc := newFetchCoordinator(rx, FetchStreamRequest{SwarmID: swarmID, StreamID: streamID}, newFetchObserver())
+		base := time.Now().UTC()
+
+		enq := func(peer string, a PacketAssignment) {
+			att := &activeFetchAttempt{
+				attemptID:    a.AttemptID,
+				seq:          a.ChunkSeq,
+				peerID:       peer,
+				lane:         a.Lane,
+				dispatchedAt: a.DispatchedAt,
+				pathSRTT:     a.PathSRTT,
+			}
+			fc.peerAttemptMeta[peerAttemptKey{peerID: peer, attemptID: a.AttemptID}] = att
+			fc.activeBySeq[a.ChunkSeq] = append(fc.activeBySeq[a.ChunkSeq], att)
+		}
+		if !fc.assignPeerChunk("peerA", 0, DefaultPacketMTU, base, enq) {
+			t.Fatal("assign peerA seq 0 failed")
+		}
+		if !fc.assignPeerChunk("peerB", 1, DefaultPacketMTU, base.Add(30*time.Millisecond), enq) {
+			t.Fatal("assign peerB seq 1 failed")
+		}
+		if len(fc.peerAttemptMeta) != 2 {
+			t.Fatalf("expected 2 distinct peerAttemptMeta entries despite AttemptID=1 on both peers, got %d", len(fc.peerAttemptMeta))
+		}
+
+		fc.sweepSchedulerTimeouts(base.Add(50 * time.Millisecond))
+		if len(fc.activeBySeq[0]) != 0 {
+			t.Fatalf("expected timed-out peerA seq 0 cleared, got %+v", fc.activeBySeq[0])
+		}
+		if len(fc.activeBySeq[1]) != 1 || fc.activeBySeq[1][0].peerID != "peerB" {
+			t.Fatalf("expected peerB seq 1 unaffected by peerA timeout, got %+v", fc.activeBySeq[1])
+		}
+	})
+
+	t.Run("mid_pass_rebuild_renumbering_and_sendwant_failure", func(t *testing.T) {
+		const (
+			swarmID  = "swm-midpass"
+			streamID = "stream-midpass"
+		)
+		pub, priv := genTestEd25519(t)
+
+		runScenario := func(failSend bool) {
+			mesh := NewInMemoryPacketMesh(4)
+			t.Cleanup(func() { _ = mesh.Close() })
+
+			epRx := mesh.AddNode("rx")
+			wantWrap := &failingWantTransport{
+				MeshPacketTransport: epRx,
+				failErr:             ErrMeshPeerUnreachable,
+			}
+			if failSend {
+				wantWrap.failPeer = "peerA"
+			}
+
+			cache, err := NewPacketCache(PacketCacheConfig{
+				DisableDiskSpill: true,
+				EnforceSwarmACL:  true,
+				RequireSwarmID:   true,
+			})
+			if err != nil {
+				t.Fatalf("NewPacketCache: %v", err)
+			}
+			t.Cleanup(func() { _ = cache.Close() })
+			if err := cache.AllowSwarm(swarmID, pub); err != nil {
+				t.Fatalf("AllowSwarm: %v", err)
+			}
+			rx, err := NewPacketSwarm(PacketSwarmConfig{
+				NodeID:    "rx",
+				Transport: wantWrap,
+				Cache:     cache,
+				SchedulerConfig: PacketSchedulerConfig{
+					LanesPerPeer: 4,
+					InitialRTT:   20 * time.Millisecond,
+					MinRTO:       60 * time.Millisecond,
+					InitialCwnd:  1.0, // fresh rebuild capacity = 4 across 4 lanes
+					MaxCwnd:      8.0,
+				},
+				SeedHoldoff:        300 * time.Millisecond,
+				HaveDiscoveryGrace: 20 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("NewPacketSwarm: %v", err)
+			}
+			t.Cleanup(func() { _ = rx.Close() })
+			if err := rx.TrustAuthor(swarmID, "", pub); err != nil {
+				t.Fatalf("TrustAuthor: %v", err)
+			}
+
+			peerA := mustMeshNode(t, mesh, "peerA", swarmID, pub, priv, nil)
+			peerB := mustMeshNode(t, mesh, "peerB", swarmID, pub, priv, nil)
+			mesh.ConnectBidirectional("rx", "peerA", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+			mesh.ConnectBidirectional("rx", "peerB", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+
+			payload, _ := makeDeterministicPayload(16 * DefaultPacketMTU)
+			mf, _, _, err := PacketizePayload(priv, PacketStreamConfig{
+				StreamID: streamID,
+				SwarmID:  swarmID,
+				Kind:     PacketKindArtifact,
+			}, payload)
+			if err != nil {
+				t.Fatalf("PacketizePayload: %v", err)
+			}
+			if err := rx.Router().RegisterLocalManifest(swarmID, mf, pub); err != nil {
+				t.Fatalf("RegisterLocalManifest: %v", err)
+			}
+
+			// Advertise seqs 1..5 and 7 on peerA, and seq 6 only on peerB.
+			haveA, err := NewPacketHaveBitset(streamID, swarmID, 0, 16, []uint64{1, 2, 3, 4, 5, 7})
+			if err != nil {
+				t.Fatalf("NewPacketHaveBitset(A): %v", err)
+			}
+			haveB, err := NewPacketHaveBitset(streamID, swarmID, 0, 16, []uint64{6})
+			if err != nil {
+				t.Fatalf("NewPacketHaveBitset(B): %v", err)
+			}
+			rx.Router().HandleDelivery(context.Background(), MeshPacketDelivery{
+				FromPeer: "peerA",
+				Frame: MeshPacketFrame{
+					Envelope:  NewPacketHaveEnvelope("h-a", time.Now().UnixMilli(), haveA),
+					MsgID:     "h-a",
+					HopTTL:    1,
+					RoutePath: []string{"peerA"},
+				},
+			})
+			rx.Router().HandleDelivery(context.Background(), MeshPacketDelivery{
+				FromPeer: "peerB",
+				Frame: MeshPacketFrame{
+					Envelope:  NewPacketHaveEnvelope("h-b", time.Now().UnixMilli(), haveB),
+					MsgID:     "h-b",
+					HopTTL:    1,
+					RoutePath: []string{"peerB"},
+				},
+			})
+			_ = peerA
+			_ = peerB
+
+			fc := newFetchCoordinator(rx, FetchStreamRequest{SwarmID: swarmID, StreamID: streamID}, newFetchObserver())
+			base := time.Now().UTC()
+			schedA := fc.ensurePeerScheduler("peerA", base)
+
+			// Ramp peerA cwnd >= 2 per lane (8 slots) so Phase 1 can dispatch 5 items (1..5),
+			// then inject stale pending seq 6 on peerA so peerB claiming 6 triggers mid-pass rebuild on 7.
+			for seq := uint64(100); seq < 108; seq++ {
+				schedA.EnqueueChunk(seq, DefaultPacketMTU)
+				got := schedA.NextAssignments(base, 1)
+				if len(got) != 1 {
+					t.Fatalf("warmup assign %d failed", seq)
+				}
+				_ = schedA.MarkAck(got[0].AttemptID, base.Add(2*time.Millisecond))
+			}
+			schedA.EnqueueChunk(6, DefaultPacketMTU)
+			fc.recordRequeued("peerA", []uint64{6})
+
+			passNow := base.Add(10 * time.Millisecond)
+			fc.dispatchPendingAndHedges(context.Background(), []uint64{1, 2, 3, 4, 5, 6, 7}, &mf, passNow)
+
+			if failSend {
+				// On SendWant failure to peerA, all surviving peerA attempts must be removed and MarkedLost.
+				for seq := uint64(1); seq <= 5; seq++ {
+					if len(fc.activeBySeq[seq]) != 0 {
+						t.Fatalf("expected seq %d cleared on SendWant failure, got %+v", seq, fc.activeBySeq[seq])
+					}
+				}
+				if fc.peerScheds["peerA"].InFlightCount() != 0 {
+					t.Fatalf("expected peerA InFlightCount=0 after SendWant failure, got %d",
+						fc.peerScheds["peerA"].InFlightCount())
+				}
+				for seq := uint64(1); seq <= 4; seq++ {
+					if !fc.peerRequeued["peerA"][seq] {
+						t.Fatalf("expected failed seq %d recorded in peerRequeued[peerA]", seq)
+					}
+				}
+				if len(fc.activeBySeq[6]) != 1 || fc.activeBySeq[6][0].peerID != "peerB" {
+					t.Fatalf("expected peerB seq 6 unaffected, got %+v", fc.activeBySeq[6])
+				}
+				return
+			}
+
+			// Mid-pass rebuild drops seq 5 (5th item > fresh InitialCwnd 4) and renumbers 1..4 to AttemptIDs 1..4.
+			if len(fc.activeBySeq[5]) != 0 {
+				t.Fatalf("expected dropped seq 5 removed from activeBySeq, got %+v", fc.activeBySeq[5])
+			}
+			wantWrap.mu.Lock()
+			sent := slices.Clone(wantWrap.sentWants)
+			wantWrap.mu.Unlock()
+
+			var peerAWantSeqs []uint64
+			for _, w := range sent {
+				if w.peer != "peerA" {
+					continue
+				}
+				peerAWantSeqs = append(peerAWantSeqs, w.seqs...)
+				if len(w.seqs) != 1 {
+					t.Fatalf("expected 1 seq per lane on fresh 4-lane cwnd=1, got %v", w.seqs)
+				}
+				att := fc.activeBySeq[w.seqs[0]][0]
+				if w.attemptID != att.attemptID || w.lane != att.lane {
+					t.Fatalf("stale Want metadata for seq %d: sent (lane=%d, attempt=%d), current (lane=%d, attempt=%d)",
+						w.seqs[0], w.lane, w.attemptID, att.lane, att.attemptID)
+				}
+			}
+			slices.Sort(peerAWantSeqs)
+			if !slices.Equal(peerAWantSeqs, []uint64{1, 2, 3, 4}) {
+				t.Fatalf("expected OpPacketWant only for surviving seqs [1 2 3 4] (never dropped seq 5), got %v", peerAWantSeqs)
+			}
+		}
+
+		runScenario(false)
+		runScenario(true)
+	})
+
+	t.Run("skipped_assignment_and_batched_reject_isolation", func(t *testing.T) {
+		const (
+			swarmID  = "swm-skip-reject"
+			streamID = "stream-skip-reject"
+		)
+		pub, priv := genTestEd25519(t)
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+
+		rx := mustMeshNode(t, mesh, "rx", swarmID, pub, nil, nil)
+		_ = mustMeshNode(t, mesh, "peerA", swarmID, pub, priv, nil)
+		mesh.ConnectBidirectional("rx", "peerA", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+
+		_, pkts, _, err := PacketizePayload(priv, PacketStreamConfig{
+			StreamID: streamID,
+			SwarmID:  swarmID,
+			Kind:     PacketKindArtifact,
+		}, bytes.Repeat([]byte("a"), 3*DefaultPacketMTU))
+		if err != nil {
+			t.Fatalf("PacketizePayload: %v", err)
+		}
+		if _, err := rx.Cache().InsertForSwarm(swarmID, pkts[2], pub); err != nil {
+			t.Fatalf("InsertForSwarm: %v", err)
+		}
+
+		fc := newFetchCoordinator(rx, FetchStreamRequest{SwarmID: swarmID, StreamID: streamID}, newFetchObserver())
+		base := time.Now().UTC()
+		sched := fc.ensurePeerScheduler("peerA", base)
+
+		// Put cached seq 2 in pendingHeap and assign seq 2 -> must skip without leaking cwnd or penalizing peerA.
+		sched.EnqueueChunk(2, DefaultPacketMTU)
+		fc.recordRequeued("peerA", []uint64{2})
+		if fc.assignPeerChunk("peerA", 2, DefaultPacketMTU, base, func(string, PacketAssignment) {
+			t.Fatal("unexpected dispatch for already-cached seq 2")
+		}) {
+			t.Fatal("expected assignPeerChunk to return false for cached seq 2")
+		}
+		ps, ok := fc.ensurePeerScheduler("peerA", base).PeerStats("peerA")
+		if !ok || ps.InFlight != 0 || ps.TotalLosses != 0 || ps.HealthScore < 0.99 {
+			t.Fatalf("expected zero leaked inFlight and zero false loss penalty, got %+v", ps)
+		}
+
+		// Dispatch seq 0 (AttemptID=1) and seq 1 (AttemptID=2), then inject reject for seq 1 carrying AttemptID=1.
+		var att0, att1 *activeFetchAttempt
+		enq := func(peer string, a PacketAssignment) {
+			att := &activeFetchAttempt{
+				attemptID:    a.AttemptID,
+				seq:          a.ChunkSeq,
+				peerID:       peer,
+				lane:         a.Lane,
+				dispatchedAt: base,
+				pathSRTT:     a.PathSRTT,
+			}
+			fc.peerAttemptMeta[peerAttemptKey{peerID: peer, attemptID: a.AttemptID}] = att
+			fc.activeBySeq[a.ChunkSeq] = append(fc.activeBySeq[a.ChunkSeq], att)
+			if a.ChunkSeq == 0 {
+				att0 = att
+			} else {
+				att1 = att
+			}
+		}
+		if !fc.assignPeerChunk("peerA", 0, DefaultPacketMTU, base, enq) {
+			t.Fatal("assign seq 0 failed")
+		}
+		if !fc.assignPeerChunk("peerA", 1, DefaultPacketMTU, base, enq) {
+			t.Fatal("assign seq 1 failed")
+		}
+		fc.obs.push(fetchStreamEvent{
+			kind: "reject",
+			reject: &RouterPacketRejectEvent{
+				SwarmID:   swarmID,
+				StreamID:  streamID,
+				Seq:       1,
+				FromPeer:  "peerA",
+				Lane:      att1.lane,
+				AttemptID: att0.attemptID, // batched firstAttempt ID belongs to seq 0, not seq 1
+				Reason:    "bad signature",
+				At:        base.Add(5 * time.Millisecond),
+			},
+		})
+		fc.drainObserverEvents(base.Add(5 * time.Millisecond))
+
+		if len(fc.activeBySeq[0]) != 1 || fc.activeBySeq[0][0] != att0 {
+			t.Fatalf("expected seq 0 attempt preserved when batched AttemptID belonged to seq 0, got %+v", fc.activeBySeq[0])
+		}
+		if len(fc.activeBySeq[1]) != 0 || fc.peerAttemptMeta[peerAttemptKey{peerID: "peerA", attemptID: att1.attemptID}] != nil {
+			t.Fatalf("expected rejected seq 1 attempt removed cleanly, got active=%+v", fc.activeBySeq[1])
+		}
+	})
+}

@@ -1040,6 +1040,11 @@ type activeFetchAttempt struct {
 	pathSRTT     time.Duration
 }
 
+type peerAttemptKey struct {
+	peerID    string
+	attemptID uint64
+}
+
 type fetchCoordinator struct {
 	swarm *PacketSwarm
 	req   FetchStreamRequest
@@ -1050,7 +1055,7 @@ type fetchCoordinator struct {
 	peerScheds      map[string]*MultipathPacketScheduler
 	peerRequeued    map[string]map[uint64]bool
 	rejectedByPeer  map[string]map[uint64]bool
-	peerAttemptMeta map[uint64]*activeFetchAttempt
+	peerAttemptMeta map[peerAttemptKey]*activeFetchAttempt
 	activeBySeq     map[uint64][]*activeFetchAttempt
 	verifiedSeqs    map[uint64]bool
 	quarantined     map[string]bool
@@ -1075,7 +1080,7 @@ func newFetchCoordinator(s *PacketSwarm, req FetchStreamRequest, obs *fetchObser
 		peerScheds:      make(map[string]*MultipathPacketScheduler),
 		peerRequeued:    make(map[string]map[uint64]bool),
 		rejectedByPeer:  make(map[string]map[uint64]bool),
-		peerAttemptMeta: make(map[uint64]*activeFetchAttempt),
+		peerAttemptMeta: make(map[peerAttemptKey]*activeFetchAttempt),
 		activeBySeq:     make(map[uint64][]*activeFetchAttempt),
 		verifiedSeqs:    make(map[uint64]bool),
 		quarantined:     make(map[string]bool),
@@ -1101,14 +1106,23 @@ func (f *fetchCoordinator) ensurePeerScheduler(peerID string, now time.Time) *Mu
 }
 
 func (f *fetchCoordinator) cleanPeerSchedulerIfStale(peerID string, now time.Time) *MultipathPacketScheduler {
+	return f.cleanPeerSchedulerForSeq(peerID, 0, false, now)
+}
+
+func (f *fetchCoordinator) cleanPeerSchedulerForSeq(peerID string, targetSeq uint64, hasTarget bool, now time.Time) *MultipathPacketScheduler {
 	sched := f.ensurePeerScheduler(peerID, now)
-	requeued := f.peerRequeued[peerID]
-	if len(requeued) == 0 || sched.PendingCount() == 0 {
+	if sched.PendingCount() == 0 {
+		delete(f.peerRequeued, peerID)
 		return sched
 	}
-	hasStale := false
+	requeued := f.peerRequeued[peerID]
+	hasStale := len(requeued) == 0
 	for seq := range requeued {
-		if f.verifiedSeqs[seq] || f.rejectedByPeer[peerID][seq] || f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, seq) {
+		if f.verifiedSeqs[seq] ||
+			f.rejectedByPeer[peerID][seq] ||
+			f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, seq) ||
+			len(f.activeBySeq[seq]) > 0 ||
+			(hasTarget && seq < targetSeq) {
 			hasStale = true
 			break
 		}
@@ -1116,7 +1130,11 @@ func (f *fetchCoordinator) cleanPeerSchedulerIfStale(peerID string, now time.Tim
 	if !hasStale {
 		return sched
 	}
+	return f.rebuildPeerScheduler(peerID, now)
+}
 
+func (f *fetchCoordinator) rebuildPeerScheduler(peerID string, now time.Time) *MultipathPacketScheduler {
+	sched := f.ensurePeerScheduler(peerID, now)
 	// Preserve measured per-lane SRTT, Byzantine strike/quarantine state, and any
 	// remaining live in-flight attempts cleanly while purging stale chunks from pendingHeap.
 	oldStats, hasStats := sched.PeerStats(peerID)
@@ -1128,29 +1146,139 @@ func (f *fetchCoordinator) cleanPeerSchedulerIfStale(peerID string, now time.Tim
 				fresh.SeedLaneRTT(peerID, ls.Lane, ls.SRTT)
 			}
 		}
-		for i := uint64(0); i < oldStats.TotalInvalidSigs; i++ {
-			fresh.MarkInvalidSignature(peerID, 0, 0, now, "preserved penalty")
+	}
+
+	// Detach all tracked attempts for peerID before reassigning fresh AttemptIDs so
+	// renumbered AttemptIDs never collide with old map keys during migration.
+	var peerAtts []*activeFetchAttempt
+	seenPtrs := make(map[*activeFetchAttempt]bool)
+	for k, att := range f.peerAttemptMeta {
+		if k.peerID == peerID || (att != nil && att.peerID == peerID) {
+			delete(f.peerAttemptMeta, k)
+			if att != nil && !seenPtrs[att] {
+				seenPtrs[att] = true
+				peerAtts = append(peerAtts, att)
+			}
+		}
+	}
+	// Defensively clear any un-indexed activeBySeq orphans owned by peerID.
+	for _, list := range f.activeBySeq {
+		for _, att := range list {
+			if att != nil && att.peerID == peerID && !seenPtrs[att] {
+				f.unlinkActiveBySeq(att)
+			}
 		}
 	}
 
-	var liveAtts []*activeFetchAttempt
-	for _, att := range f.peerAttemptMeta {
-		if att != nil && att.peerID == peerID && !f.verifiedSeqs[att.seq] && !f.rejectedByPeer[peerID][att.seq] {
-			liveAtts = append(liveAtts, att)
+	isQuarantined := f.quarantined[peerID] || f.swarm.router.IsPeerQuarantined(peerID) || (hasStats && oldStats.Quarantined)
+	if isQuarantined {
+		f.quarantined[peerID] = true
+		for _, att := range peerAtts {
+			f.unlinkActiveBySeq(att)
 		}
+		strikes := uint64(0)
+		if hasStats {
+			strikes = oldStats.TotalInvalidSigs
+		}
+		if minStrikes := uint64(f.swarm.schedCfg.ByzantineQuarantineThreshold); strikes < minStrikes {
+			strikes = minStrikes
+		}
+		for i := uint64(0); i < strikes; i++ {
+			fresh.MarkInvalidSignature(peerID, 0, 0, now, "preserved quarantine")
+		}
+		delete(f.peerRequeued, peerID)
+		f.peerScheds[peerID] = fresh
+		return fresh
 	}
-	sort.Slice(liveAtts, func(i, j int) bool { return liveAtts[i].seq < liveAtts[j].seq })
+
+	var candidates []*activeFetchAttempt
+	for _, att := range peerAtts {
+		if f.verifiedSeqs[att.seq] || f.rejectedByPeer[peerID][att.seq] || f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, att.seq) {
+			f.unlinkActiveBySeq(att)
+			continue
+		}
+		candidates = append(candidates, att)
+	}
+
+	// Keep at most one active attempt per seq on peerID before migrating into fresh.
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].seq != candidates[j].seq {
+			return candidates[i].seq < candidates[j].seq
+		}
+		if !candidates[i].dispatchedAt.Equal(candidates[j].dispatchedAt) {
+			return candidates[i].dispatchedAt.Before(candidates[j].dispatchedAt)
+		}
+		return candidates[i].attemptID < candidates[j].attemptID
+	})
+	liveAtts := make([]*activeFetchAttempt, 0, len(candidates))
+	for _, att := range candidates {
+		if len(liveAtts) > 0 && liveAtts[len(liveAtts)-1].seq == att.seq {
+			f.unlinkActiveBySeq(att)
+			continue
+		}
+		liveAtts = append(liveAtts, att)
+	}
+
+	// Migrate newest dispatchedAt first so NextAssignments(dispatchAt, 1) never
+	// sweeps timeouts or triggers self-hedging on previously migrated attempts.
+	sort.Slice(liveAtts, func(i, j int) bool {
+		if !liveAtts[i].dispatchedAt.Equal(liveAtts[j].dispatchedAt) {
+			return liveAtts[i].dispatchedAt.After(liveAtts[j].dispatchedAt)
+		}
+		return liveAtts[i].seq < liveAtts[j].seq
+	})
+
 	for _, att := range liveAtts {
-		delete(f.peerAttemptMeta, att.attemptID)
-		fresh.EnqueueChunk(att.seq, f.swarm.schedCfg.DefaultChunkBytes)
-		if migrated := fresh.NextAssignments(att.dispatchedAt, 1); len(migrated) > 0 {
-			att.attemptID = migrated[0].AttemptID
-			att.lane = migrated[0].Lane
-			att.pathSRTT = migrated[0].PathSRTT
-			f.peerAttemptMeta[att.attemptID] = att
+		ps, ok := fresh.PeerStats(peerID)
+		if !ok || peerAvailableCwnd(ps) <= 0 {
+			f.unlinkActiveBySeq(att)
+			continue
+		}
+		dispatchAt := att.dispatchedAt
+		if dispatchAt.IsZero() {
+			dispatchAt = now
+		}
+		if !fresh.EnqueueChunk(att.seq, f.swarm.schedCfg.DefaultChunkBytes) {
+			f.unlinkActiveBySeq(att)
+			continue
+		}
+		migrated := fresh.NextAssignments(dispatchAt, 1)
+		matched := false
+		for _, m := range migrated {
+			if m.ChunkSeq == att.seq {
+				att.attemptID = m.AttemptID
+				att.lane = m.Lane
+				att.pathSRTT = m.PathSRTT
+				f.peerAttemptMeta[peerAttemptKey{peerID: peerID, attemptID: att.attemptID}] = att
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			f.unlinkActiveBySeq(att)
 		}
 	}
-	delete(f.peerRequeued, peerID)
+
+	if hasStats && oldStats.TotalInvalidSigs > 0 {
+		penaltyAt := time.Unix(1, 0)
+		if !oldStats.BackoffUntil.IsZero() && now.Before(oldStats.BackoffUntil) {
+			penaltyAt = now
+		}
+		for i := uint64(0); i < oldStats.TotalInvalidSigs; i++ {
+			fresh.MarkInvalidSignature(peerID, 0, 0, penaltyAt, "preserved penalty")
+		}
+	}
+
+	if fresh.PendingCount() == 0 {
+		delete(f.peerRequeued, peerID)
+	} else {
+		f.peerRequeued[peerID] = make(map[uint64]bool)
+		for _, att := range liveAtts {
+			if _, active := f.peerAttemptMeta[peerAttemptKey{peerID: peerID, attemptID: att.attemptID}]; !active {
+				f.peerRequeued[peerID][att.seq] = true
+			}
+		}
+	}
 	f.peerScheds[peerID] = fresh
 	return fresh
 }
@@ -1267,7 +1395,13 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 				sched := f.ensurePeerScheduler(rej.FromPeer, now)
 				attID := rej.AttemptID
 				lane := rej.Lane
-				if attID == 0 {
+				if attID != 0 {
+					att := f.peerAttemptMeta[peerAttemptKey{peerID: rej.FromPeer, attemptID: attID}]
+					if att == nil || (rej.StreamID == f.req.StreamID && att.seq != rej.Seq) {
+						attID = 0
+					}
+				}
+				if attID == 0 && rej.StreamID == f.req.StreamID {
 					for _, att := range f.activeBySeq[rej.Seq] {
 						if att.peerID == rej.FromPeer {
 							attID = att.attemptID
@@ -1280,13 +1414,20 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 				if res.Recorded {
 					f.recordRequeued(rej.FromPeer, res.RequeuedChunks)
 					for _, c := range res.CancelledAttempts {
-						f.removeAttemptRecord(c.AttemptID)
+						f.removeAttemptRecord(c.PeerID, c.AttemptID)
 					}
 					if attID != 0 {
-						f.removeAttemptRecord(attID)
+						f.removeAttemptRecord(rej.FromPeer, attID)
 					}
 					if res.Quarantined {
 						f.quarantined[rej.FromPeer] = true
+					}
+				}
+				if rej.StreamID == f.req.StreamID {
+					for _, att := range slices.Clone(f.activeBySeq[rej.Seq]) {
+						if att.peerID == rej.FromPeer {
+							f.removeAttemptRecord(att.peerID, att.attemptID)
+						}
 					}
 				}
 			}
@@ -1302,16 +1443,26 @@ func (f *fetchCoordinator) drainObserverEvents(now time.Time) {
 
 func (f *fetchCoordinator) sweepSchedulerTimeouts(now time.Time) {
 	for peerID, sched := range f.peerScheds {
-		losses := sched.SweepTimeouts(now)
-		for _, loss := range losses {
-			if loss.Recorded {
-				f.removeAttemptRecord(loss.AttemptID)
-				if loss.Requeued {
-					f.recordRequeued(peerID, []uint64{loss.ChunkSeq})
-				}
+		f.sweepPeerTimeouts(peerID, sched, now)
+	}
+}
+
+func (f *fetchCoordinator) sweepPeerTimeouts(peerID string, sched *MultipathPacketScheduler, now time.Time) bool {
+	if sched == nil {
+		return false
+	}
+	losses := sched.SweepTimeouts(now)
+	swept := false
+	for _, loss := range losses {
+		if loss.Recorded {
+			swept = true
+			f.removeAttemptRecord(peerID, loss.AttemptID)
+			if loss.Requeued {
+				f.recordRequeued(peerID, []uint64{loss.ChunkSeq})
 			}
 		}
 	}
+	return swept
 }
 
 func (f *fetchCoordinator) recordRequeued(peerID string, seqs []uint64) {
@@ -1328,15 +1479,24 @@ func (f *fetchCoordinator) recordRequeued(peerID string, seqs []uint64) {
 	}
 }
 
-func (f *fetchCoordinator) removeAttemptRecord(attemptID uint64) {
-	att := f.peerAttemptMeta[attemptID]
+func (f *fetchCoordinator) clearRequeuedSeq(peerID string, seq uint64) {
+	m := f.peerRequeued[peerID]
+	if m == nil {
+		return
+	}
+	delete(m, seq)
+	if len(m) == 0 {
+		delete(f.peerRequeued, peerID)
+	}
+}
+
+func (f *fetchCoordinator) unlinkActiveBySeq(att *activeFetchAttempt) {
 	if att == nil {
 		return
 	}
-	delete(f.peerAttemptMeta, attemptID)
 	list := f.activeBySeq[att.seq]
 	for i, cur := range list {
-		if cur.attemptID == attemptID {
+		if cur == att {
 			f.activeBySeq[att.seq] = append(list[:i], list[i+1:]...)
 			break
 		}
@@ -1346,11 +1506,72 @@ func (f *fetchCoordinator) removeAttemptRecord(attemptID uint64) {
 	}
 }
 
+func (f *fetchCoordinator) removeAttemptRecord(peerID string, attemptID uint64) {
+	if peerID == "" || attemptID == 0 {
+		return
+	}
+	key := peerAttemptKey{peerID: peerID, attemptID: attemptID}
+	att := f.peerAttemptMeta[key]
+	if att == nil {
+		return
+	}
+	delete(f.peerAttemptMeta, key)
+	f.unlinkActiveBySeq(att)
+}
+
 func (f *fetchCoordinator) clearAttemptsForSeq(seq uint64) {
 	for _, att := range f.activeBySeq[seq] {
-		delete(f.peerAttemptMeta, att.attemptID)
+		delete(f.peerAttemptMeta, peerAttemptKey{peerID: att.peerID, attemptID: att.attemptID})
 	}
 	delete(f.activeBySeq, seq)
+}
+
+func (f *fetchCoordinator) assignPeerChunk(
+	peerID string,
+	seq uint64,
+	chunkSize int,
+	now time.Time,
+	onAssigned func(peer string, a PacketAssignment),
+) bool {
+	if f.verifiedSeqs[seq] || f.rejectedByPeer[peerID][seq] || f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, seq) {
+		return false
+	}
+	sched := f.cleanPeerSchedulerForSeq(peerID, seq, true, now)
+	if f.sweepPeerTimeouts(peerID, sched, now) {
+		sched = f.cleanPeerSchedulerForSeq(peerID, seq, true, now)
+	}
+	ps, ok := sched.PeerStats(peerID)
+	if !ok || ps.Quarantined || (!ps.BackoffUntil.IsZero() && now.Before(ps.BackoffUntil)) || peerAvailableCwnd(ps) <= 0 {
+		return false
+	}
+	if !sched.EnqueueChunk(seq, chunkSize) && sched.PendingCount() == 0 {
+		return false
+	}
+	assignments := sched.NextAssignments(now, 1)
+	if len(assignments) == 0 {
+		if sched.PendingCount() > 0 {
+			f.rebuildPeerScheduler(peerID, now)
+		}
+		return false
+	}
+	assigned := false
+	needsRebuild := false
+	for _, a := range assignments {
+		f.clearRequeuedSeq(peerID, a.ChunkSeq)
+		if a.ChunkSeq != seq || a.IsHedge ||
+			f.verifiedSeqs[a.ChunkSeq] ||
+			f.rejectedByPeer[peerID][a.ChunkSeq] ||
+			f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, a.ChunkSeq) {
+			needsRebuild = true
+			continue
+		}
+		onAssigned(peerID, a)
+		assigned = true
+	}
+	if needsRebuild || sched.PendingCount() > 0 {
+		f.rebuildPeerScheduler(peerID, now)
+	}
+	return assigned
 }
 
 func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missingSeqs []uint64, mf *PacketManifest, now time.Time) {
@@ -1371,16 +1592,7 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 		chunkSize = mf.PayloadMTU
 	}
 
-	type wantDispatchKey struct {
-		peer string
-		lane int
-	}
-	type wantDispatchBatch struct {
-		seqs         []uint64
-		firstAttempt uint64
-	}
-	batches := make(map[wantDispatchKey]*wantDispatchBatch)
-
+	var dispatched []*activeFetchAttempt
 	enqueueDispatch := func(peer string, a PacketAssignment) {
 		att := &activeFetchAttempt{
 			attemptID:    a.AttemptID,
@@ -1390,15 +1602,9 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 			dispatchedAt: now,
 			pathSRTT:     a.PathSRTT,
 		}
-		f.peerAttemptMeta[a.AttemptID] = att
+		f.peerAttemptMeta[peerAttemptKey{peerID: peer, attemptID: a.AttemptID}] = att
 		f.activeBySeq[a.ChunkSeq] = append(f.activeBySeq[a.ChunkSeq], att)
-		k := wantDispatchKey{peer: peer, lane: a.Lane}
-		b := batches[k]
-		if b == nil {
-			b = &wantDispatchBatch{firstAttempt: a.AttemptID}
-			batches[k] = b
-		}
-		b.seqs = append(b.seqs, a.ChunkSeq)
+		dispatched = append(dispatched, att)
 	}
 
 	// Phase 1: Assign all unassigned missing chunks to highest-scoring eligible peers.
@@ -1412,20 +1618,7 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 		if !ok {
 			continue
 		}
-		sched := f.cleanPeerSchedulerIfStale(bestPeer, now)
-		if !sched.EnqueueChunk(seq, chunkSize) {
-			// If seq already in pendingHeap (e.g. from prior MarkLoss on same peer), try popping.
-			if sched.PendingCount() == 0 {
-				continue
-			}
-		}
-		assignments := sched.NextAssignments(now, 1)
-		for _, a := range assignments {
-			if f.verifiedSeqs[a.ChunkSeq] || f.rejectedByPeer[bestPeer][a.ChunkSeq] || f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, a.ChunkSeq) {
-				continue
-			}
-			enqueueDispatch(bestPeer, a)
-		}
+		f.assignPeerChunk(bestPeer, seq, chunkSize, now, enqueueDispatch)
 	}
 
 	// Phase 2: Hedged tail-packet stealing when pending work is empty or active attempts stall.
@@ -1433,6 +1626,9 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 	hedgeMult := f.swarm.schedCfg.HedgeRTTMultiplier
 	if unassignedCount == 0 || len(f.activeBySeq) > 0 {
 		for _, seq := range missingSeqs {
+			if f.verifiedSeqs[seq] || f.swarm.cache.Has(f.req.SwarmID, f.req.StreamID, seq) {
+				continue
+			}
 			atts := f.activeBySeq[seq]
 			if len(atts) == 0 || len(atts) >= 1+maxHedges {
 				continue
@@ -1445,7 +1641,7 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 			if !ok {
 				continue
 			}
-			altSched := f.cleanPeerSchedulerIfStale(altPeer, now)
+			altSched := f.cleanPeerSchedulerForSeq(altPeer, seq, true, now)
 			altStats, hasAlt := altSched.PeerStats(altPeer)
 			if !hasAlt {
 				continue
@@ -1466,31 +1662,77 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 			if !stalledSelf && !fastSteal {
 				continue
 			}
-			if !altSched.EnqueueChunk(seq, chunkSize) && altSched.PendingCount() == 0 {
-				continue
-			}
-			assignments := altSched.NextAssignments(now, 1)
-			for _, a := range assignments {
-				if f.verifiedSeqs[a.ChunkSeq] || f.rejectedByPeer[altPeer][a.ChunkSeq] {
-					continue
-				}
+			f.assignPeerChunk(altPeer, seq, chunkSize, now, func(peer string, a PacketAssignment) {
 				f.hedgesIssued++
-				enqueueDispatch(altPeer, a)
-			}
+				enqueueDispatch(peer, a)
+			})
 		}
 	}
 
+	// Build grouped OpPacketWant batches after Phase 1 and Phase 2 finish so any
+	// mid-pass rebuildPeerScheduler renumbering or eviction is reflected accurately.
+	type wantDispatchKey struct {
+		peer string
+		lane int
+	}
+	batches := make(map[wantDispatchKey][]*activeFetchAttempt)
+	var batchKeys []wantDispatchKey
+	for _, att := range dispatched {
+		if att == nil {
+			continue
+		}
+		key := peerAttemptKey{peerID: att.peerID, attemptID: att.attemptID}
+		if f.peerAttemptMeta[key] != att {
+			continue
+		}
+		k := wantDispatchKey{peer: att.peerID, lane: att.lane}
+		if _, exists := batches[k]; !exists {
+			batchKeys = append(batchKeys, k)
+		}
+		batches[k] = append(batches[k], att)
+	}
+	sort.Slice(batchKeys, func(i, j int) bool {
+		if batchKeys[i].peer != batchKeys[j].peer {
+			return batchKeys[i].peer < batchKeys[j].peer
+		}
+		return batchKeys[i].lane < batchKeys[j].lane
+	})
+
 	// Flush grouped OpPacketWant frames across assigned (peer, lane) paths.
-	for k, batch := range batches {
-		slices.Sort(batch.seqs)
-		for off := 0; off < len(batch.seqs); off += defaultWantBatchLimit {
-			end := min(off+defaultWantBatchLimit, len(batch.seqs))
-			ranges := seqsToPacketRanges(batch.seqs[off:end])
-			want, err := NewPacketWant(f.req.StreamID, f.req.SwarmID, ranges, uint64(end-off), now.UnixMilli())
+	for _, k := range batchKeys {
+		batchAtts := batches[k]
+		sort.Slice(batchAtts, func(i, j int) bool {
+			return batchAtts[i].seq < batchAtts[j].seq
+		})
+		for off := 0; off < len(batchAtts); off += defaultWantBatchLimit {
+			end := min(off+defaultWantBatchLimit, len(batchAtts))
+			chunkAtts := batchAtts[off:end]
+			seqs := make([]uint64, len(chunkAtts))
+			for i, att := range chunkAtts {
+				seqs[i] = att.seq
+			}
+			ranges := seqsToPacketRanges(seqs)
+			want, err := NewPacketWant(f.req.StreamID, f.req.SwarmID, ranges, uint64(len(chunkAtts)), now.UnixMilli())
 			if err != nil {
+				f.failDispatchedBatch(k.peer, chunkAtts, now)
 				continue
 			}
-			_ = f.swarm.router.SendWant(ctx, k.peer, k.lane, batch.firstAttempt, want, f.swarm.cfg.DefaultHopTTL)
+			if err := f.swarm.router.SendWant(ctx, k.peer, k.lane, chunkAtts[0].attemptID, want, f.swarm.cfg.DefaultHopTTL); err != nil {
+				f.failDispatchedBatch(k.peer, chunkAtts, now)
+			}
+		}
+	}
+}
+
+func (f *fetchCoordinator) failDispatchedBatch(peerID string, atts []*activeFetchAttempt, now time.Time) {
+	sched := f.peerScheds[peerID]
+	for _, att := range atts {
+		f.removeAttemptRecord(att.peerID, att.attemptID)
+		if sched != nil {
+			loss := sched.MarkLoss(att.attemptID, now)
+			if loss.Recorded && loss.Requeued {
+				f.recordRequeued(peerID, []uint64{loss.ChunkSeq})
+			}
 		}
 	}
 }
