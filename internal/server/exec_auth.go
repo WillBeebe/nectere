@@ -112,6 +112,8 @@ func bindExecTokenToMCPArgs(r *http.Request, args map[string]any) (map[string]an
 //   - POST /api/verify/run (allowlisted BuildBroker verification for workers & read-only verifiers)
 //   - GET /api/health
 //   - GET /api/swarms/{id} and read-only subresources strictly for {id} == boundSwarmID
+//   - GET /api/swarms/{id}/authority/status and POST /api/swarms/{id}/authority/{proposal,vote,view-change,checkpoint}
+//     strictly for {id} == boundSwarmID (further enforced by authority handlers requiring AuthorityMembers)
 //
 // Operator mutating routes (/tasks/*/skip|cancel|hold|resume, /archive, /api/worktrees/prune)
 // and /api/worktrees remain strictly forbidden for exec tokens.
@@ -123,10 +125,7 @@ func isExecAllowedHTTPRequest(r *http.Request, boundSwarmID string) bool {
 	if r.Method == http.MethodPost && (path == "/api/mcp/call" || path == "/api/verify/run") {
 		return true
 	}
-	if r.Method != http.MethodGet {
-		return false
-	}
-	if path == "/api/health" {
+	if r.Method == http.MethodGet && path == "/api/health" {
 		return true
 	}
 	const prefix = "/api/swarms/"
@@ -134,17 +133,24 @@ func isExecAllowedHTTPRequest(r *http.Request, boundSwarmID string) bool {
 		return false
 	}
 	rest := strings.TrimPrefix(path, prefix)
-	if rest == boundSwarmID {
+	if r.Method == http.MethodGet && rest == boundSwarmID {
 		return true
 	}
 	if !strings.HasPrefix(rest, boundSwarmID+"/") {
 		return false
 	}
 	sub := strings.TrimPrefix(rest, boundSwarmID+"/")
-	switch sub {
-	case "usage", "board", "blackboard", "stats", "telemetry", "discovery", "waitfor":
-		return true
-	default:
-		return false
+	switch r.Method {
+	case http.MethodGet:
+		switch sub {
+		case "usage", "board", "blackboard", "stats", "telemetry", "discovery", "waitfor", "authority/status":
+			return true
+		}
+	case http.MethodPost:
+		switch sub {
+		case "authority/proposal", "authority/vote", "authority/view-change", "authority/checkpoint":
+			return true
+		}
 	}
+	return false
 }

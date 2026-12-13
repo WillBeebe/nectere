@@ -1,0 +1,15 @@
+{
+  "name": "threshold-decrypt-custodian",
+  "description": "Zero-LLM-token deterministic Style #3 executable (t,n)-Threshold Paillier share custodian isolating a single authority secret share (zero single-host private-key custody), verifying frozen TwoPhaseThresholdSnapshot commitments, and contributing Chaum-Pedersen partial decryptions via nex_accord_resolve (contribute_partial=true) over member-scoped nexexec1.* auth (Nexum v3.1.0, RoleOperator).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "default_role": "operator",
+  "quota_class": "zero_token",
+  "capability_tags": ["threshold_paillier", "partial_decryption", "chaum_pedersen", "zero_token"],
+  "command_spec": {
+    "command": "bin/nectere-exec",
+    "args": ["--role", "threshold-custodian"],
+    "protocol": "ndjson"
+  }
+}

@@ -20,6 +20,7 @@ type execRoleSpec struct {
 
 var execRoleSpecs = []execRoleSpec{
 	{binaryName: "nectere-actuator", shortName: "actuator", newEngine: func() execagents.Engine { return execagents.NewActuatorEngine() }},
+	{binaryName: "nectere-bft-authority", shortName: "bft-authority", newEngine: func() execagents.Engine { return execagents.NewBFTAuthorityEngine() }},
 	{binaryName: "nectere-budget-treasurer", shortName: "budget-treasurer", newEngine: func() execagents.Engine { return execagents.NewBudgetTreasurerEngine() }},
 	{binaryName: "nectere-event-sentinel", shortName: "event-sentinel", newEngine: func() execagents.Engine { return execagents.NewEventSentinelEngine() }},
 	{binaryName: "nectere-gate-witness", shortName: "gate-witness", newEngine: func() execagents.Engine { return execagents.NewGateWitnessEngine() }},
@@ -27,6 +28,8 @@ var execRoleSpecs = []execRoleSpec{
 	{binaryName: "nectere-mesh-broker", shortName: "mesh-broker", newEngine: func() execagents.Engine { return execagents.NewMeshBrokerEngine() }},
 	{binaryName: "nectere-pacer", shortName: "pacer", newEngine: func() execagents.Engine { return execagents.NewPacerEngine() }},
 	{binaryName: "nectere-proof-verifier", shortName: "proof-verifier", newEngine: func() execagents.Engine { return execagents.NewProofVerifierEngine() }},
+	{binaryName: "nectere-threshold-custodian", shortName: "threshold-custodian", newEngine: func() execagents.Engine { return execagents.NewThresholdCustodianEngine() }},
+	{binaryName: "nectere-verify-worker", shortName: "verify-worker", newEngine: func() execagents.Engine { return execagents.NewVerifyWorkerEngine() }},
 }
 
 var execRolesByName = func() map[string]execRoleSpec {
@@ -59,7 +62,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// Fast-path: busybox/multicall symlink dispatch via filepath.Base(os.Args[0]).
-	// Matches all 8 cmd/nectere-*/main.go entrypoints with exact CLI/exit parity.
+	// Matches all 11 Style #3 exec role binaries with exact CLI/exit parity.
 	if spec, ok := matchArgv0Role(argv0); ok {
 		return execagents.RunCLI(spec.binaryName, spec.newEngine(), args, stdin, stdout, stderr)
 	}

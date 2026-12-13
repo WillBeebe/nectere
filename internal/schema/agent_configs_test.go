@@ -33,7 +33,7 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Validate all 38 shipped agents: 31 portable LLM agents (agent.md-only) + 7 Style #3 executable agents (agent.json).
+	// 1. Validate all 42 shipped agents: 32 portable LLM agents (agent.md-only) + 10 Style #3 executable agents (agent.json).
 	coreMainAgents := []string{
 		"dag-coordinator",
 		"swarm-researcher",
@@ -43,10 +43,13 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 		"nexum-verifier",
 	}
 	style3Agents := []string{
+		"bft-authority-node",
 		"binding-actuation-executor",
+		"brokered-verify-worker",
 		"comlink-event-sentinel",
 		"comlink-mesh-broker",
 		"crypto-proof-verifier",
+		"threshold-decrypt-custodian",
 		"throughput-pacer-daemon",
 		"tree-budget-treasurer",
 		"zero-token-gate-witness",
@@ -142,7 +145,8 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 			}
 		}
 		if name == "red-team-auditor" || name == "dag-coordinator" || name == "nexum-verifier" ||
-			name == "constitutional-invariant-guardian" || name == "capability-auction-dispatcher" {
+			name == "constitutional-invariant-guardian" || name == "capability-auction-dispatcher" ||
+			name == "dynamic-steering-controller" {
 			for _, forbidden := range readOnlyForbiddenTools {
 				if slices.Contains(fm.Tools, forbidden) {
 					t.Fatalf("read-only agent.md %s must not mount %s", name, forbidden)
@@ -165,8 +169,11 @@ func TestShippedAgentConfigsAndPipelines(t *testing.T) {
 			t.Fatalf("missing required Style #3 agent %q", s3)
 		}
 	}
-	if len(discovered) != 38 {
-		t.Fatalf("expected 38 shipped agents, got %d", len(discovered))
+	if !discovered["dynamic-steering-controller"] {
+		t.Fatalf("missing required shipped agent %q", "dynamic-steering-controller")
+	}
+	if len(discovered) != 42 {
+		t.Fatalf("expected 42 shipped agents, got %d", len(discovered))
 	}
 
 	// 2. Validate plugin manifests (plugin.json, mcp_config.json, hooks.json, sidecar.json).

@@ -515,6 +515,8 @@ func InferDefaultRoleForAgent(agentName string, _ []string) string {
 		return RoleVerifier
 	case containsAny("planner"):
 		return RolePlanner
+	case ag == "brokered-verify-worker" || containsAny("verify-worker"):
+		return RoleWorker
 	case containsAny("broker", "arbiter", "renegotiator", "auction", "dispatcher"):
 		return RoleBroker
 	case containsAny("healer", "salvager", "liveness"):
@@ -523,7 +525,7 @@ func InferDefaultRoleForAgent(agentName string, _ []string) string {
 		return RoleAccordCompiler
 	case containsAny("actuator", "actuation", "sandbox-hw"):
 		return RoleActuator
-	case containsAny("operator", "pacer", "treasurer", "merge-train", "conductor", "refactorer", "sentinel"):
+	case containsAny("operator", "pacer", "treasurer", "merge-train", "conductor", "refactorer", "sentinel", "steering", "authority", "custodian"):
 		return RoleOperator
 	default:
 		return RoleWorker
