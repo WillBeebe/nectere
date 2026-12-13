@@ -91,6 +91,7 @@ func startCustomHookListener(t *testing.T, fn func(path, token string, body map[
 }
 
 func TestCursorHookCLIAndDetectFormat(t *testing.T) {
+	clearHostDetectEnv(t)
 	t.Setenv("NECTERE_HOOK_FORMAT", "cursor")
 	fmtFlag, ev, _, ver := parseHookCLI([]string{"beforeSubmitPrompt"})
 	hookReq(t, !ver && fmtFlag == hookFormatCursor && ev == "before-submit-prompt", "env format got (%q,%q)", fmtFlag, ev)

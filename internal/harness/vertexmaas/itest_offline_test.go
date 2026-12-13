@@ -377,13 +377,18 @@ func TestHost_VertexMaaS_RegistrationAndOfflineSafety(t *testing.T) {
 		harness.RegisterAlias(harness.HostVertexMaaS, harness.HostCodex)
 	}()
 
-	t.Setenv(harness.EnvHost, "")
-	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
-	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
-	t.Setenv("ANTIGRAVITY_SIDECAR_UI_TOKEN", "")
-	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
-	t.Setenv("NECTERE_RUNTIME_FILE", "")
-	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
+	// Every interactive host has precedence over endpoint-only discovery.
+	// Keep the test independent of the editor or CLI running go test.
+	for _, key := range []string{
+		harness.EnvHost, "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+		"CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_APP_SERVER_URL", "CODEX_CI", "CODEX_MANAGED_BY_NPM", "CODEX_HOME",
+		"CURSOR_AGENT", "CURSOR_CLI", "CURSOR_TRACE_ID", "CURSOR_CONFIG_DIR", "CURSOR_INVOKED_AS", "CURSOR_API_KEY", "TERM_PROGRAM",
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_SESSION_ID",
+		"OPENCODE", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_SERVER_URL", "OPENCODE_BIN_PATH",
+	} {
+		t.Setenv(key, "")
+	}
 	t.Setenv(vertexmaas.EnvVertexMaaSEndpoint, "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi")
 	if got := harness.ResolveHost(""); got != harness.HostVertexMaaS {
 		t.Fatalf("ResolveHost with %s = %q, want %q", vertexmaas.EnvVertexMaaSEndpoint, got, harness.HostVertexMaaS)

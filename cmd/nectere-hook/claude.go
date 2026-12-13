@@ -143,6 +143,7 @@ func handleClaudeHook(event, rawCLIEvent string, raw []byte) (map[string]any, in
 	if err != nil {
 		return map[string]any{}, 0
 	}
+	in.claude = true
 	if event == "" && in.HookEventName != "" {
 		event = normalizeHookEvent(in.HookEventName)
 	}

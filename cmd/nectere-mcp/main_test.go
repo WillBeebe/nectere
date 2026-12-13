@@ -531,3 +531,30 @@ func TestShouldAutoStartDaemon_ClaudeAndOpenCode(t *testing.T) {
 	mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostOpenCode, "ensureDaemonRunning(opencode) err=%v rt=%+v", err, rt)
 	mcpReq(t, gotOpts.Host == daemon.HostOpenCode && gotOpts.PluginRoot == "/tmp/opencode-nectere-bundle" && gotOpts.DataDir == "", "gotOpts(opencode)=%+v", gotOpts)
 }
+
+func TestForwardToolPayload_InvalidatesAndRetriesOnCallerIdentityRejection(t *testing.T) {
+	wrongSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"isError":true,"content":[{"type":"text","text":"Error: caller identity verification failed: nectere mcp: invalid caller identity signature"}]}`)
+	}))
+	defer wrongSrv.Close()
+
+	rightSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"isError":false,"content":[{"type":"text","text":"ok-from-right-daemon"}]}`)
+	}))
+	defer rightSrv.Close()
+
+	var discoveries atomic.Int64
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		if discoveries.Add(1) == 1 {
+			return &mcp.RuntimeInfo{Port: serverPort(t, wrongSrv), Token: "wrong"}, "/tmp/wrong/runtime.json", nil
+		}
+		return &mcp.RuntimeInfo{Port: serverPort(t, rightSrv), Token: "right"}, "/tmp/right/runtime.json", nil
+	}, func() (comlinkbridge.Config, bool) { return comlinkbridge.Config{}, false })
+
+	res := b.forwardToolCall("nex_federation_peers", map[string]any{})
+	mcpReq(t, !res.IsError && len(res.Content) == 1 && res.Content[0].Text == "ok-from-right-daemon",
+		"expected invalidation + retry onto right daemon, got %+v (discoveries=%d)", res, discoveries.Load())
+	mcpReq(t, discoveries.Load() == 2, "expected 2 runtime discoveries, got %d", discoveries.Load())
+}

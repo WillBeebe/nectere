@@ -289,7 +289,7 @@ func buildToolDefinitions() []ToolDef {
 					return s
 				}(),
 				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
-				"host_peer":         str("Optional remote Comlink v2 peer number, short ID, or saved contact name to initialize the swarm remotely via OpSwarmInit and attach this conversation"),
+				"host_peer":         str("Remote Comlink peer number or approved contact name. Creates the swarm on that host and attaches this conversation. Pass the returned swarm_id explicitly to subsequent task, worker and status calls. transport=local on that swarm runs workers on the remote host."),
 				"path_lease_mode":   str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
 				"workspace_uris":    strArr("Optional workspace file:// URIs (defaults to current workspace)"),
 				"parent_swarm_id":   str("Optional parent swarm ID when sprouting a nested child swarm"),

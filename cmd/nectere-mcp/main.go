@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,6 +155,14 @@ func newMCPBridge() *mcpBridge {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
 	case daemon.HostCodex, "openai-codex":
 		discover = activeconv.DiscoverCodexRuntime
+	case daemon.HostClaude, "claude-code", "claude-cli":
+		discover = activeconv.DiscoverClaudeRuntime
+	case daemon.HostAntigravity, "agy", "antigravity":
+		discover = activeconv.DiscoverAntigravityRuntime
+	case "":
+		if hasAntigravityRuntimeMarkers() {
+			discover = activeconv.DiscoverAntigravityRuntime
+		}
 	}
 	return &mcpBridge{
 		httpClient: &http.Client{
@@ -171,6 +180,43 @@ func newMCPBridge() *mcpBridge {
 		retryBase:       400 * time.Millisecond,
 		probeTimeout:    defaultComlinkProbeTTL,
 	}
+}
+
+func hasAntigravityRuntimeMarkers() bool {
+	for _, key := range []string{
+		"ANTIGRAVITY_LS_ADDRESS",
+		"ANTIGRAVITY_CSRF_TOKEN",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"ANTIGRAVITY_DAG_RUNTIME_FILE",
+	} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	if d := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); d != "" {
+		sl := filepath.ToSlash(d)
+		if strings.Contains(sl, "/.gemini/") {
+			return true
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		if strings.Contains(filepath.ToSlash(exe), "/.gemini/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isCallerIdentityRejection(out mcp.CallResult) bool {
+	if !out.IsError {
+		return false
+	}
+	for _, blk := range out.Content {
+		if strings.Contains(blk.Text, "caller identity verification failed") {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldAutoStartDaemon() bool {
@@ -846,6 +892,16 @@ func (b *mcpBridge) forwardToolPayload(payload []byte) mcp.CallResult {
 		}
 		out, err := readToolReply(resp)
 		if err == nil {
+			// Caller HMAC identity rejection happens pre-dispatch; invalidate
+			// any stale/wrong-daemon cached runtime so sidecar restarts or key
+			// rotations recover immediately instead of staying wedged.
+			if isCallerIdentityRejection(out) {
+				b.invalidateRuntime(rt)
+				if attempt < 3 {
+					lastErr = errors.New("caller identity verification failed")
+					continue
+				}
+			}
 			return out
 		}
 		b.invalidateRuntime(rt)

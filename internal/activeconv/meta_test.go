@@ -465,3 +465,82 @@ func TestDiscoverCodexRuntime_CrossHostOptInAndIsolation(t *testing.T) {
 	_, _, err = DiscoverCodexRuntime()
 	acReq(t, err != nil, "DiscoverCodexRuntime must reject port<=0 even when cross-host is enabled")
 }
+
+func TestDiscoverClaudeRuntime_IgnoresLiveAntigravityRuntime(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CODEX_HOME", "CLAUDE_PLUGIN_DATA", "CLAUDE_CONFIG_DIR", "PLUGIN_DATA",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "NECTERE_DATA_DIR", "NECTERE_RUNTIME_FILE",
+		"ANTIGRAVITY_DAG_RUNTIME_FILE", EnvAllowCrossHostRuntime} {
+		t.Setenv(k, "")
+	}
+
+	// A live Antigravity runtime in the ~/.gemini fallback path must not win.
+	agDir := filepath.Join(home, ".gemini", knownAppDataDirs[0], "plugin_data", "nectere")
+	acReq(t, os.MkdirAll(agDir, 0o700) == nil, "mkdir agDir")
+	writeJSONFile(t, filepath.Join(agDir, "runtime.json"), RuntimeInfo{Port: 52321, Token: "ag", Host: "antigravity", PID: os.Getpid()})
+
+	_, _, err := DiscoverClaudeRuntime()
+	acReq(t, errors.Is(err, os.ErrNotExist), "cold Claude runtime must stay isolated, got err=%v", err)
+
+	claudeDir := DefaultClaudeDataDir(home)
+	acReq(t, os.MkdirAll(claudeDir, 0o700) == nil, "mkdir claudeDir")
+	claudePath := filepath.Join(claudeDir, "runtime.json")
+	writeJSONFile(t, claudePath, RuntimeInfo{Port: 53167, Token: "cl", Host: "claude", PID: os.Getpid()})
+	rt, gotPath, err := DiscoverClaudeRuntime()
+	acReq(t, err == nil && rt != nil && rt.Port == 53167 && gotPath == claudePath,
+		"DiscoverClaudeRuntime: rt=%+v path=%q err=%v", rt, gotPath, err)
+
+	// Non-claude host file in the Claude slot is rejected without opt-in.
+	writeJSONFile(t, claudePath, RuntimeInfo{Port: 1, Token: "x", Host: "antigravity", PID: os.Getpid()})
+	_, _, err = DiscoverClaudeRuntime()
+	acReq(t, err != nil, "DiscoverClaudeRuntime must reject non-claude host runtime")
+
+	// CLAUDE_PLUGIN_DATA takes precedence.
+	custom := filepath.Join(home, "custom")
+	acReq(t, os.MkdirAll(custom, 0o700) == nil, "mkdir custom")
+	writeJSONFile(t, filepath.Join(custom, "runtime.json"), RuntimeInfo{Port: 9, Token: "c", Host: "claude"})
+	t.Setenv("CLAUDE_PLUGIN_DATA", custom)
+	rt, _, err = DiscoverClaudeRuntime()
+	acReq(t, err == nil && rt.Port == 9, "CLAUDE_PLUGIN_DATA precedence: rt=%+v err=%v", rt, err)
+}
+
+func TestDiscoverAntigravityRuntime_IgnoresLiveCodexAndClaudeRuntimes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CODEX_HOME", "CLAUDE_PLUGIN_DATA", "CLAUDE_CONFIG_DIR", "PLUGIN_DATA",
+		"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "NECTERE_DATA_DIR", "NECTERE_RUNTIME_FILE",
+		"ANTIGRAVITY_DAG_RUNTIME_FILE", EnvAllowCrossHostRuntime} {
+		t.Setenv(k, "")
+	}
+
+	// Live Codex and Claude runtimes must NOT hijack Antigravity when AGY is cold or restarting.
+	codexDir := DefaultCodexDataDir(home)
+	acReq(t, os.MkdirAll(codexDir, 0o700) == nil, "mkdir codexDir")
+	writeJSONFile(t, filepath.Join(codexDir, "runtime.json"), RuntimeInfo{Port: 51542, Token: "cdx", Host: "codex", PID: os.Getpid(), StartedAt: time.Now().UTC()})
+	claudeDir := DefaultClaudeDataDir(home)
+	acReq(t, os.MkdirAll(claudeDir, 0o700) == nil, "mkdir claudeDir")
+	writeJSONFile(t, filepath.Join(claudeDir, "runtime.json"), RuntimeInfo{Port: 53167, Token: "cl", Host: "claude", PID: os.Getpid(), StartedAt: time.Now().UTC()})
+
+	_, _, err := DiscoverAntigravityRuntime()
+	acReq(t, errors.Is(err, os.ErrNotExist), "cold Antigravity runtime must stay isolated from Codex/Claude, got err=%v", err)
+
+	// Stale (dead PID) Antigravity runtime must still beat live Codex/Claude rather than crossing hosts.
+	agSidecarDir := filepath.Join(home, ".gemini", knownAppDataDirs[0], "sidecar_data", "nectere", "dag_runner", "data")
+	acReq(t, os.MkdirAll(agSidecarDir, 0o700) == nil, "mkdir agSidecarDir")
+	agPath := filepath.Join(agSidecarDir, "runtime.json")
+	writeJSONFile(t, agPath, RuntimeInfo{Port: 52118, Token: "ag-stale", Host: AntigravityHostID, PID: 999999999, StartedAt: time.Now().UTC().Add(-time.Minute)})
+	rt, gotPath, err := DiscoverAntigravityRuntime()
+	acReq(t, err == nil && rt != nil && rt.Port == 52118 && gotPath == agPath, "stale AGY runtime should not fall through to Codex/Claude: rt=%+v path=%q err=%v", rt, gotPath, err)
+
+	// Live Antigravity runtime wins once respawned.
+	writeJSONFile(t, agPath, RuntimeInfo{Port: 52321, Token: "ag-live", Host: AntigravityHostID, PID: os.Getpid(), StartedAt: time.Now().UTC()})
+	rt, gotPath, err = DiscoverAntigravityRuntime()
+	acReq(t, err == nil && rt != nil && rt.Port == 52321 && gotPath == agPath, "live AGY runtime: rt=%+v path=%q err=%v", rt, gotPath, err)
+
+	// Explicit cross-host opt-in allows fallback when AGY is absent.
+	acReq(t, os.Remove(agPath) == nil, "remove agPath")
+	t.Setenv(EnvAllowCrossHostRuntime, "1")
+	rt, _, err = DiscoverAntigravityRuntime()
+	acReq(t, err == nil && rt != nil && (rt.Host == "codex" || rt.Host == "claude"), "cross-host opt-in should allow fallback: rt=%+v err=%v", rt, err)
+}

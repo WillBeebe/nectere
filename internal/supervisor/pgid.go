@@ -440,7 +440,7 @@ func (s *PGIDStore) ReapOrphanPGIDs(ctx context.Context, opts ReapOptions) (Reap
 	}
 	pgidMinStartUnix := opts.pgidMinStartUnix
 	if pgidMinStartUnix == nil {
-		pgidMinStartUnix = linuxPGIDMinStartUnix
+		pgidMinStartUnix = systemPGIDMinStartUnix
 	}
 	signalPGID := opts.signalPGID
 	if signalPGID == nil {
@@ -479,15 +479,23 @@ func (s *PGIDStore) ReapOrphanPGIDs(ctx context.Context, opts ReapOptions) (Reap
 			continue
 		}
 
-		// Guard 4: protect against OS PID/PGID reuse by checking kernel start timestamp when available.
-		if rec.StartTSUnix > 0 {
-			if actualStart, ok := pgidMinStartUnix(rec.PGID); ok {
-				if actualStart > rec.StartTSUnix+60 || actualStart < rec.StartTSUnix-300 {
-					report.SkippedSafety = append(report.SkippedSafety, rec)
-					_ = s.Delete(ctx, rec.ID)
-					continue
-				}
+		// Verify the group before each signal. A failed kernel lookup may
+		// be transient, so retain that record for a later cleanup attempt.
+		verified := func() bool {
+			start, ok := pgidMinStartUnix(rec.PGID)
+			if !ok || start <= 0 || rec.StartTSUnix <= 0 {
+				report.SkippedSafety = append(report.SkippedSafety, rec)
+				return false
 			}
+			if start > rec.StartTSUnix+60 || start < rec.StartTSUnix-300 {
+				report.SkippedSafety = append(report.SkippedSafety, rec)
+				_ = s.Delete(ctx, rec.ID)
+				return false
+			}
+			return true
+		}
+		if !verified() {
+			continue
 		}
 
 		// Guard 5: optional caller predicate.
@@ -512,6 +520,9 @@ func (s *PGIDStore) ReapOrphanPGIDs(ctx context.Context, opts ReapOptions) (Reap
 			continue
 		}
 
+		if !verified() {
+			continue
+		}
 		if err := signalPGID(rec.PGID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			report.Errors = append(report.Errors, fmt.Sprintf("SIGKILL -%d (%s): %v", rec.PGID, rec.ID, err))
 			continue
@@ -559,38 +570,6 @@ func isPGIDAliveOS(pgid int) bool {
 	}
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// linuxPGIDMinStartUnix inspects /proc/<pid>/stat on Linux to estimate the oldest
-// start timestamp (Unix seconds) among live processes belonging to pgid.
-func linuxPGIDMinStartUnix(pgid int) (int64, bool) {
-	btime, ok := readProcBootTimeUnix()
-	if !ok {
-		return 0, false
-	}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0, false
-	}
-	var minStart int64
-	found := false
-	for _, ent := range entries {
-		name := ent.Name()
-		if !ent.IsDir() || !isASCIIAllDigits(name) {
-			continue
-		}
-		pidPGID, startTicks, ok := readProcStatPGIDAndStart("/proc/" + name + "/stat")
-		if !ok || pidPGID != pgid {
-			continue
-		}
-		// Linux /proc/<pid>/stat starttime is always reported in USER_HZ (100 ticks/sec).
-		startUnix := btime + int64(startTicks/100)
-		if !found || startUnix < minStart {
-			minStart = startUnix
-			found = true
-		}
-	}
-	return minStart, found
 }
 
 func readProcBootTimeUnix() (int64, bool) {

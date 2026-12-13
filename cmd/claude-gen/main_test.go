@@ -214,7 +214,6 @@ func TestGeneratedClaudeManifestsAndSchemas(t *testing.T) {
 	}
 	for label, rel := range map[string]string{
 		"skills":     pm.Skills,
-		"agents":     pm.Agents,
 		"hooks":      pm.Hooks,
 		"mcpServers": pm.MCPServers,
 	} {
@@ -225,6 +224,34 @@ func TestGeneratedClaudeManifestsAndSchemas(t *testing.T) {
 		if _, err := os.Stat(target); err != nil {
 			t.Fatalf("plugin.json %s target %s missing: %v", label, target, err)
 		}
+	}
+
+	// Claude Code 2.1+ requires plugin.json "agents" to list ./-relative .md
+	// files; a directory string is rejected ("must end with .md").
+	if _, isList := rawMap["agents"].([]any); !isList {
+		t.Fatalf("plugin.json agents must be a JSON array of .md paths, got: %#v", rawMap["agents"])
+	}
+	if len(pm.Agents) == 0 {
+		t.Fatalf("plugin.json agents must not be empty")
+	}
+	if !slices.IsSorted(pm.Agents) {
+		t.Fatalf("plugin.json agents must be sorted: %v", pm.Agents)
+	}
+	for _, rel := range pm.Agents {
+		if !strings.HasPrefix(rel, "./agents/") || !strings.HasSuffix(rel, ".md") || strings.Contains(rel, "..") {
+			t.Fatalf("plugin.json agents entry %q must be ./agents/<name>.md without '..'", rel)
+		}
+		target := filepath.Join(claudeDir, filepath.FromSlash(strings.TrimPrefix(rel, "./")))
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("plugin.json agents target %s missing: %v", target, err)
+		}
+	}
+	mdOnDisk, err := filepath.Glob(filepath.Join(claudeDir, "agents", "*.md"))
+	if err != nil {
+		t.Fatalf("glob claude/agents/*.md: %v", err)
+	}
+	if len(mdOnDisk) != len(pm.Agents) {
+		t.Fatalf("plugin.json lists %d agents, claude/agents has %d .md files", len(pm.Agents), len(mdOnDisk))
 	}
 
 	// 2. Validate claude/.mcp.json.

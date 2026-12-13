@@ -232,6 +232,7 @@ type Event struct {
 // Config configures the optional persistent Comlink handset bridge.
 type Config struct {
 	HandsetBinary           string
+	LocalConfig             string
 	StateDir                string
 	DataDir                 string
 	Endpoint                string
@@ -294,6 +295,7 @@ func ConfigFromEnv() (Config, bool) {
 	}
 	return Config{
 		HandsetBinary:           bin,
+		LocalConfig:             strings.TrimSpace(os.Getenv("NECTERE_COMLINK_LOCAL_CONFIG")),
 		StateDir:                state,
 		DataDir:                 dataDir,
 		Endpoint:                endpoint,
@@ -806,6 +808,13 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 	}
 	if maxCalls > 1 {
 		args = append(args, "--max-calls", strconv.Itoa(maxCalls))
+	}
+	if cfg.LocalConfig != "" {
+		if !filepath.IsAbs(cfg.LocalConfig) {
+			cancel()
+			return nil, errors.New("comlinkbridge: absolute local pairing config required")
+		}
+		args = append(args, "--local-config", cfg.LocalConfig)
 	}
 	cmd := exec.CommandContext(ctx, cfg.HandsetBinary, args...)
 	cmd.Env = activeconv.SanitizedSubprocessEnv(os.Environ(), nil)
