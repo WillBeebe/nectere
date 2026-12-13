@@ -525,8 +525,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if err != nil {
 			return nil, "", err
 		}
-		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=%s)",
-			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, url.QueryEscape(snap.SwarmID))
+		txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)\n- **Live UI:** [Open Nectere Board](sidecar://nectere/dag_runner/?view=aux&swarm=%s)",
+			snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget, url.QueryEscape(snap.SwarmID))
 		effPlacementPolicy := placementPolicy
 		if strings.TrimSpace(snap.PlacementPolicy) != "" {
 			effPlacementPolicy = swarm.NormalizePlacementPolicy(snap.PlacementPolicy)
@@ -3505,6 +3505,7 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 
 	switch name {
 	case "nex_swarm_init":
+		aliasAny(args, "infra_retry_budget", "max_infra_retries")
 		aliasAny(args, "recursion", "recursion_policy")
 		aliasAny(args, "budget", "tree_budget")
 		for _, subKey := range []string{"recursion", "budget"} {

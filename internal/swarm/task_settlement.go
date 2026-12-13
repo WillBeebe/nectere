@@ -34,6 +34,7 @@ type ResolveTaskRequest struct {
 	WakeAssignee         bool     `json:"wake_assignee,omitempty"`   // when reject without AutoReclaim, optionally notify assignee
 	AutoSettled          bool     `json:"-"`                         // internal marker for engine auto-settlement board metadata
 	autoEscalateOnRework bool
+	isInfraRetry         bool
 	dissentAssessment    string
 }
 
@@ -398,6 +399,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if req.AutoSettled {
 			meta["auto_settled"] = "true"
 		}
+		if req.isInfraRetry {
+			meta["infra_retry"] = "true"
+		}
 		if settlementJournal != nil {
 			meta["operation_id"] = settlementJournal.record.OperationID
 		}
@@ -474,18 +478,19 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		//  - Never auto-escalate trivial/read_only micro-shard-scout workers on spec_defect / missing-file dissent.
 		if am != nil {
 			nextGen := rec.Generation + 1
-			if am.AnnealBlockedGen < nextGen {
+			if (!req.isInfraRetry || rec.CodeReworkCount > 0) && am.AnnealBlockedGen < nextGen {
 				if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), nextGen); err == nil {
 					*am = *next
 				}
 				ls.dirtySet.MarkMember(autoReclaimAssignee)
 			}
-			if req.autoEscalateOnRework {
+			if req.autoEscalateOnRework && !req.isInfraRetry {
 				skipScoutSpecDefect := isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment) &&
 					isTrivialReadOnlyScoutMemberOrTask(am, rec)
 				if !skipScoutSpecDefect {
 					escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
-					jumpToCeiling := rec.Generation <= 1 && shouldJumpToCeilingOnDissentLocked(ls, rec)
+					isFirstCodeRework := rec.CodeReworkCount <= 1 && int(rec.Generation)-rec.InfraRetryCount <= 1
+					jumpToCeiling := isFirstCodeRework && shouldJumpToCeilingOnDissentLocked(ls, rec)
 					if autoReclaimAssignee == priorAssignee || am.AnnealStep > 0 || jumpToCeiling {
 						if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, jumpToCeiling); escalated {
 							if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -27,6 +28,7 @@ type InitSwarmRequest struct {
 	AutoEscalate             *bool            `json:"auto_escalate,omitempty"`
 	EscalationLadder         []string         `json:"escalation_ladder,omitempty"`
 	MaxAutoRework            int              `json:"max_auto_rework,omitempty"`
+	InfraRetryBudget         int              `json:"infra_retry_budget,omitempty"`
 	AnnealingMode            string           `json:"annealing_mode,omitempty"`
 	AutoDepthDecay           *bool            `json:"auto_depth_decay,omitempty"`
 	WTUOffloadCtxTokens      int              `json:"wtu_offload_ctx_tokens,omitempty"`
@@ -215,7 +217,11 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	}
 	maxAutoRework := req.MaxAutoRework
 	if req.AutoSettle && maxAutoRework <= 0 {
-		maxAutoRework = 2
+		maxAutoRework = model.DefaultMaxAutoRework
+	}
+	infraRetryBudget := req.InfraRetryBudget
+	if req.AutoSettle && infraRetryBudget <= 0 {
+		infraRetryBudget = model.DefaultInfraRetryBudget
 	}
 	allowPrefixStealAfterSec := req.AllowPrefixStealAfterSec
 	if allowPrefixStealAfterSec < 0 {
@@ -240,6 +246,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		AutoEscalate:             autoEscalate,
 		EscalationLadder:         escalationLadder,
 		MaxAutoRework:            maxAutoRework,
+		InfraRetryBudget:         infraRetryBudget,
 		AnnealingMode:            annealingMode,
 		AutoDepthDecay:           autoDepthDecay,
 		WTUOffloadCtxTokens:      wtuOffloadCtx,

@@ -104,6 +104,8 @@ const (
 	RunawayChildFailWindow                      = 10 * time.Second
 	PruneDispositionTournamentEliminated        = "tournament_eliminated"
 	MaxBoardCacheEntries                        = 512
+	DefaultMaxAutoRework                        = 3
+	DefaultInfraRetryBudget                     = 3
 	LazyVerifierAutoScaleQueue                  = 4
 	LazyVerifierAutoScaleCooldown               = 30 * time.Second
 	MaxPoolVerifiersPerFamily                   = 8
@@ -329,6 +331,8 @@ type TaskRecord struct {
 	PriorSplitGeneration  uint64 `json:"prior_split_generation,omitempty"`
 	EpochHeight           uint64 `json:"epoch_height,omitempty"`
 	ChallengeCount        int    `json:"challenge_count,omitempty"`
+	InfraRetryCount       int    `json:"infra_retry_count,omitempty"`
+	CodeReworkCount       int    `json:"code_rework_count,omitempty"`
 	ProtocolVersion       int    `json:"protocol_version,omitempty"`
 	StreamingChunks       int    `json:"streaming_chunks,omitempty"`
 	SpecRevision          int    `json:"spec_revision,omitempty"`
@@ -594,6 +598,7 @@ type SwarmSnapshot struct {
 	BoardSeq                 uint64 `json:"board_seq"`
 	EpochHeight              uint64 `json:"epoch_height,omitempty"`
 	MaxAutoRework            int    `json:"max_auto_rework,omitempty"`
+	InfraRetryBudget         int    `json:"infra_retry_budget,omitempty"`
 	WTUOffloadCtxTokens      int    `json:"wtu_offload_ctx_tokens,omitempty"`
 	DefaultWitnessCount      int    `json:"default_witness_count,omitempty"`
 	AllowPrefixStealAfterSec int    `json:"allow_prefix_steal_after_sec,omitempty"`
