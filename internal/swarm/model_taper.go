@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -405,19 +406,53 @@ func classifyTaperCategoryAndGroup(label, enum, requested string, readOnly, allo
 	}
 }
 
-func isMemberProtectedFromTaper(mem *MemberRecord) bool {
+func isMemberHardPinnedFromTaper(mem *MemberRecord) bool {
+	return mem != nil && mem.ExplicitModelPin && !mem.AllowSpillover
+}
+
+// isMemberProtectedFromStartTaper gates task-start routing and taper trial recording.
+// Remote Comlink workers are eligible (routing updates MemberRecord prior to remote
+// task_dispatch without needing local LS session state); coordinators, verifiers,
+// and zero-token/exec members remain unconditionally excluded.
+func isMemberProtectedFromStartTaper(mem *MemberRecord) bool {
 	if mem == nil || mem.State == MemberStateKilled {
 		return true
 	}
 	if mem.Name == RoleCoordinator || mem.Role == RoleCoordinator || mem.Role == RoleVerifier || UsesVerifierReserve(mem.QuotaClass, mem.Role) {
 		return true
 	}
-	if mem.Transport == TransportExec || mem.Transport == TransportComlink ||
+	if mem.Transport == TransportExec ||
 		EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken ||
-		isComlinkConvID(mem.ConversationID) || activeconv.IsExecConvID(mem.ConversationID) {
+		activeconv.IsExecConvID(mem.ConversationID) {
 		return true
 	}
 	return false
+}
+
+// isMemberProtectedFromTaper additionally excludes remote Comlink workers from
+// mid-task tapering, which requires local LS SessionState inspection and interruption.
+func isMemberProtectedFromTaper(mem *MemberRecord) bool {
+	if isMemberProtectedFromStartTaper(mem) {
+		return true
+	}
+	return mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID)
+}
+
+func (c *dynamicModelController) currentMemberTokenUsage(ls *liveSwarm, mem *MemberRecord) (usage lsclient.TokenUsage, ok bool, isRemote bool) {
+	if c == nil || c.mgr == nil || mem == nil || mem.ConversationID == "" {
+		return lsclient.TokenUsage{}, false, false
+	}
+	if mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID) {
+		if ls == nil || ls.treeTracker == nil {
+			return lsclient.TokenUsage{}, false, true
+		}
+		rt := ls.treeTracker.RemoteTokensForConvs([]string{mem.ConversationID})
+		return lsclient.TokenUsage{InputTokens: int64(min(rt, uint64(math.MaxInt64)))}, true, true
+	}
+	if c.mgr.usageTracker == nil {
+		return lsclient.TokenUsage{}, false, false
+	}
+	return c.mgr.usageTracker.HighWater(mem.ConversationID), true, false
 }
 
 func strategyForCategory(cat string) string {
@@ -762,10 +797,7 @@ func (c *dynamicModelController) needsStartEvalLocked(ls *liveSwarm, rec *TaskRe
 	if !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
 		return false
 	}
-	if isMemberProtectedFromTaper(mem) {
-		return false
-	}
-	if pol.Mode == TaperModeActive && mem.ExplicitModelPin && !mem.AllowSpillover {
+	if isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		return false
 	}
 	cat, _ := classifyTaperCategoryAndGroup(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested, rec.ReadOnly, pol.AllowLiteTail)
@@ -794,7 +826,7 @@ func (c *dynamicModelController) prepareClaimTask(ls *liveSwarm, caller string, 
 		assignee = caller
 	}
 	mem := ls.aggregate.Member(assignee)
-	if mem == nil || isMemberProtectedFromTaper(mem) {
+	if mem == nil || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		ls.mu.RUnlock()
 		return
 	}
@@ -887,7 +919,7 @@ func (c *dynamicModelController) preEvaluateReadyTasks(ls *liveSwarm) {
 		}
 	}
 	for _, mem := range ls.aggregate.Members() {
-		if mem != nil && IsDispatchableWorkerRole(mem.Role) && mem.State == MemberStateWaiting && !busy[mem.Name] && !isMemberProtectedFromTaper(mem) {
+		if mem != nil && IsDispatchableWorkerRole(mem.Role) && mem.State == MemberStateWaiting && !busy[mem.Name] && !isMemberProtectedFromStartTaper(mem) && !isMemberHardPinnedFromTaper(mem) {
 			idleWorkers = append(idleWorkers, mem)
 		}
 	}
@@ -997,7 +1029,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	}
 	normMem := normalizeMemberName(memberName)
 	mem := ls.aggregate.Member(normMem)
-	if rec == nil || mem == nil || isMemberProtectedFromTaper(mem) {
+	if rec == nil || mem == nil || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		ls.mu.RUnlock()
 		return nil, nil
 	}
@@ -1258,7 +1290,7 @@ func (c *dynamicModelController) resolveApplicablePreparedStartLocked(
 		normAssignee = normalizeMemberName(caller)
 	}
 	mem := ls.aggregate.Member(normAssignee)
-	if mem == nil || mem.State == MemberStateKilled || isMemberProtectedFromTaper(mem) || (mem.ExplicitModelPin && !mem.AllowSpillover) {
+	if mem == nil || mem.State == MemberStateKilled || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		return nil, nil, nil, 0, false
 	}
 	normTask := sanitizeName(taskName)
@@ -1333,7 +1365,7 @@ func (c *dynamicModelController) shouldSuppressLegacyAnnealLocked(ls *liveSwarm,
 		return false
 	}
 	pol := c.effectivePolicyLocked(ls)
-	if !isTaperActuatingMode(pol.Mode) || isMemberProtectedFromTaper(mem) || (mem.ExplicitModelPin && !mem.AllowSpillover) {
+	if !isTaperActuatingMode(pol.Mode) || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		return false
 	}
 	var (
@@ -1466,7 +1498,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 		return
 	}
 	pol := c.effectivePolicyLocked(ls)
-	if !isTaperEnabledMode(pol.Mode) || isMemberProtectedFromTaper(mem) {
+	if !isTaperEnabledMode(pol.Mode) || isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) {
 		return
 	}
 	cat, cpGroup := classifyTaperCategoryAndGroup(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested, rec.ReadOnly, pol.AllowLiteTail)
@@ -1479,10 +1511,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 	arm, _ := AssignExperimentArm(swarmID+":"+rec.Name, pol.TreatmentPct)
 	now := c.nowUTC()
 
-	var curUsage lsclient.TokenUsage
-	if c.mgr.usageTracker != nil && mem.ConversationID != "" {
-		curUsage = c.mgr.usageTracker.HighWater(mem.ConversationID)
-	}
+	curUsage, _, _ := c.currentMemberTokenUsage(ls, mem)
 
 	c.mu.Lock()
 	startKey := taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}
@@ -1574,12 +1603,7 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 		return
 	}
 	key := taperTaskKey{swarmID: ls.aggregate.SwarmID(), taskName: rec.Name}
-	var curUsage lsclient.TokenUsage
-	var hasUsage bool
-	if mem != nil && mem.ConversationID != "" && c.mgr.usageTracker != nil {
-		curUsage = c.mgr.usageTracker.HighWater(mem.ConversationID)
-		hasUsage = true
-	}
+	curUsage, hasUsage, isRemote := c.currentMemberTokenUsage(ls, mem)
 
 	c.mu.Lock()
 	st := c.trials[key]
@@ -1599,6 +1623,13 @@ func (c *dynamicModelController) onTaskReportedLocked(ls *liveSwarm, rec *TaskRe
 		}
 		if hasUsage {
 			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested)
+			if isRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && !strings.Contains(st.Notes, "remote_total_tokens_only") {
+				if st.Notes == "" {
+					st.Notes = "remote_total_tokens_only"
+				} else {
+					st.Notes += "; remote_total_tokens_only"
+				}
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -1773,12 +1804,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		return
 	}
 
-	var curUsage lsclient.TokenUsage
-	var hasUsage bool
-	if mem != nil && mem.ConversationID != "" && c.mgr.usageTracker != nil {
-		curUsage = c.mgr.usageTracker.HighWater(mem.ConversationID)
-		hasUsage = true
-	}
+	curUsage, hasUsage, isRemote := c.currentMemberTokenUsage(ls, mem)
 
 	now := c.nowUTC()
 	var payload *taperTrialFlushPayload
@@ -1799,6 +1825,13 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		}
 		if hasUsage {
 			accountUsageDeltaLocked(st, curUsage, st.CurrentEnum, st.CurrentLabel, st.CurrentRequested)
+			if isRemote && st.TaskUsage.InputTokens > 0 && st.TaskUsage.OutputTokens == 0 && st.TaskUsage.CacheReadTokens == 0 && !strings.Contains(st.Notes, "remote_total_tokens_only") {
+				if st.Notes == "" {
+					st.Notes = "remote_total_tokens_only"
+				} else {
+					st.Notes += "; remote_total_tokens_only"
+				}
+			}
 		}
 
 		accepted := outcome == "accept"

@@ -96,6 +96,8 @@ func NormalizeTaperMode(raw string) string {
 		return TaperModeOff
 	case TaperModeShadow, "dry_run", "dry-run", "observe", "default":
 		return TaperModeShadow
+	case TaperModeAB:
+		return TaperModeAB
 	case TaperModeActive, "on", "enabled", "enable", "live", "enforce", "true", "1":
 		return TaperModeActive
 	default:
