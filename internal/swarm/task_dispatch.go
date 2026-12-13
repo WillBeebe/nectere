@@ -143,6 +143,19 @@ func memberCostRank(mem *MemberRecord) int {
 	return InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
 }
 
+func (ls *liveSwarm) isReadOnlyWorkerBlockedFromWritableTaskLocked(mem *MemberRecord, t *TaskRecord) bool {
+	if ls == nil || !ls.aggregate.Hydrated() || mem == nil || t == nil || t.ReadOnly {
+		return false
+	}
+	if !ls.aggregate.MemberPriorTaskWasReadOnly(mem.Name) {
+		return false
+	}
+	if mem.TaskPrefix != "" && strings.HasPrefix(t.Name, mem.TaskPrefix) {
+		return false
+	}
+	return true
+}
+
 // findAutoDispatchTaskForWorkerLocked returns the best unclaimed ready, non-conflicting task
 // eligible for mem (honoring mem.TaskPrefix, dedicated prefix pools, and cost-optimal tier matching
 // so cheap tasks route to cheap workers and critical tasks stay reserved for capable tiers).
@@ -200,6 +213,9 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 			continue
 		}
 		if !memberMatchesTaskRequirements(mem, t) {
+			continue
+		}
+		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
 			continue
 		}
 		isStolen := false
@@ -531,6 +547,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				if !memberMatchesTaskRequirements(cw, t) {
 					continue
 				}
+				if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(cw, t) {
+					continue
+				}
 				if _, ok := isPrefixEligible(cw); !ok {
 					continue
 				}
@@ -554,6 +573,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				continue
 			}
 			if !memberMatchesTaskRequirements(curW, t) {
+				continue
+			}
+			if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(curW, t) {
 				continue
 			}
 			wRank := memberCostRank(curW)
