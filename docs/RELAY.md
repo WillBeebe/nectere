@@ -193,7 +193,7 @@ In default Comlink v3 mode, `nectere-relay` starts an embedded Comlink v3 `Feder
 Remote Nectere daemons reject all inbound remote swarm control ops (`OpSwarmList`, `OpSwarmInit`, `OpSwarmJoin`, `OpSwarmRPC`, `OpOperatorRead`) fail-closed unless the relay's Comlink peer number is explicitly authorized in **`NECTERE_COMLINK_ALLOWED_OPERATORS`**:
 
 ```bash
-# On each workstation / Cloudtop running dag-runner:
+# On each host running dag-runner:
 export NECTERE_COMLINK_ALLOWED_OPERATORS="<relay_peer_128>=<relay_ed25519_pub_64hex>"
 ```
 
