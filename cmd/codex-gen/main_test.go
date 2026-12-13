@@ -139,6 +139,9 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if pm.Name != "codex-nectere" || pm.Version != wantVer {
 		t.Fatalf("unexpected plugin name/version: %+v want version %q", pm, wantVer)
 	}
+	if !strings.Contains(pm.Description, "32 LLM subagent TOMLs + 10 zero-token Style #3 exec manifests = 42 shipped agents") {
+		t.Fatalf("codex/plugin.json description missing 42-agent summary: %q", pm.Description)
+	}
 	for label, rel := range map[string]string{
 		"skills":       pm.Skills,
 		"mcpServers":   pm.MCPServers,
@@ -210,7 +213,17 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read codex/AGENTS.md: %v", err)
 	}
-	for _, tok := range []string{"dag-ctl daemon", "POST|GET|DELETE http://127.0.0.1:<port>/mcp", "Authorization: Bearer nexexec1.*", "nectere-hook --format=codex", "nex_work_report", "nex_wait", "agents/zero-token-gate-witness/agent.json", "agents/nexum-worker.toml"} {
+	for _, tok := range []string{
+		"dag-ctl daemon", "POST|GET|DELETE http://127.0.0.1:<port>/mcp",
+		"Authorization: Bearer nexexec1.*", "nectere-hook --format=codex",
+		"nex_work_report", "nex_wait",
+		"32 Total", "10 Total",
+		"agents/zero-token-gate-witness/agent.json", "agents/nexum-worker.toml",
+		"agents/dynamic-steering-controller.toml",
+		"agents/bft-authority-node/agent.json",
+		"agents/brokered-verify-worker/agent.json",
+		"agents/threshold-decrypt-custodian/agent.json",
+	} {
 		if !strings.Contains(string(agentsMD), tok) {
 			t.Fatalf("codex/AGENTS.md missing %q", tok)
 		}
@@ -238,6 +251,9 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 	}
 	if leaks := findHostLeaks(string(skillRaw)); len(leaks) > 0 {
 		t.Fatalf("codex SKILL.md leaked host tool/model references: %v", leaks)
+	}
+	if !strings.Contains(string(skillRaw), "Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` exec manifests)") {
+		t.Fatalf("codex SKILL.md missing 42-agent catalog summary")
 	}
 }
 
@@ -274,8 +290,8 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 	}
 	slices.Sort(llmSlugs)
 	slices.Sort(execSlugs)
-	if len(llmSlugs) < 30 || len(execSlugs) < 7 {
-		t.Fatalf("unexpected agent split: llm=%d exec=%d (want >=30 LLM and >=7 exec)", len(llmSlugs), len(execSlugs))
+	if len(llmSlugs) != 32 || len(execSlugs) != 10 {
+		t.Fatalf("unexpected agent split: llm=%d exec=%d (want 32 LLM and 10 exec)", len(llmSlugs), len(execSlugs))
 	}
 
 	codexAgentsDir := filepath.Join(root, "codex", "agents")
@@ -367,6 +383,7 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 		"red-team-auditor",
 		"micro-shard-scout",
 		"constitutional-invariant-guardian",
+		"dynamic-steering-controller",
 	}
 	for _, slug := range readOnlyExpected {
 		if got := parsed[slug]["sandbox_mode"]; got != "read-only" {
@@ -396,8 +413,36 @@ func TestGeneratedCodexAgents_TOMLsAndExecJSONs(t *testing.T) {
 	if parsed["nexum-worker"]["model_reasoning_effort"] != "high" {
 		t.Fatalf("nexum-worker effort=%q want high", parsed["nexum-worker"]["model_reasoning_effort"])
 	}
+	if parsed["dynamic-steering-controller"]["model_reasoning_effort"] != "medium" {
+		t.Fatalf("dynamic-steering-controller effort=%q want medium", parsed["dynamic-steering-controller"]["model_reasoning_effort"])
+	}
+	if !bytes.Contains(mustReadFile(t, filepath.Join(codexAgentsDir, "dynamic-steering-controller.toml")), []byte("# Role: operator | Sandbox: read-only")) {
+		t.Fatalf("dynamic-steering-controller.toml missing operator role header")
+	}
 	if !strings.Contains(parsed["nexum-worker"]["developer_instructions"], "## Peer Workspace Bus") {
 		t.Fatalf("nexum-worker.toml missing Peer Workspace Bus section from agents_portable")
+	}
+}
+
+func TestInferDefaultRole(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wantRole string
+	}{
+		{"dynamic-steering-controller", "operator"},
+		{"bft-authority-node", "operator"},
+		{"threshold-decrypt-custodian", "operator"},
+		{"brokered-verify-worker", "worker"},
+		{"comlink-mesh-broker", "broker"},
+		{"throughput-pacer-daemon", "operator"},
+		{"tree-budget-treasurer", "operator"},
+		{"comlink-event-sentinel", "operator"},
+		{"constitutional-invariant-guardian", "verifier"},
+		{"capability-auction-dispatcher", "broker"},
+	} {
+		if got := inferDefaultRole(agentSpec{Name: tc.name}); got != tc.wantRole {
+			t.Errorf("inferDefaultRole(%q) = %q, want %q", tc.name, got, tc.wantRole)
+		}
 	}
 }
 

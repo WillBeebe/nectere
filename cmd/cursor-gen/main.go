@@ -574,11 +574,16 @@ func inferDefaultRole(a agentSpec) string {
 		return "verifier"
 	case strings.Contains(a.Name, "healer"):
 		return "healer"
+	case a.Name == "brokered-verify-worker" || strings.Contains(a.Name, "verify-worker"):
+		return "worker"
 	case strings.Contains(a.Name, "broker") || a.Name == "capability-auction-dispatcher":
 		return "broker"
 	case strings.Contains(a.Name, "actuator") || a.Name == "binding-actuation-executor":
 		return "actuator"
-	case strings.Contains(a.Name, "pacer") || strings.Contains(a.Name, "treasurer") || strings.Contains(a.Name, "sentinel"):
+	case strings.Contains(a.Name, "pacer") || strings.Contains(a.Name, "treasurer") ||
+		strings.Contains(a.Name, "sentinel") || strings.Contains(a.Name, "steering") ||
+		strings.Contains(a.Name, "authority") || strings.Contains(a.Name, "custodian") ||
+		strings.Contains(a.Name, "operator"):
 		return "operator"
 	case strings.Contains(a.Name, "planner") || a.Name == "accord-stage-architect" ||
 		a.Name == "workspace-conflict-arbiter" || a.Name == "topology-dag-refactorer" ||
