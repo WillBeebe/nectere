@@ -3268,14 +3268,15 @@ func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string, review
 	} else {
 		b.WriteString("(empty artifact payload)\n")
 	}
-	b.WriteString(`
+	fmt.Fprintf(&b, `
 ## Remote Comlink Witness Review Protocol (MANDATORY)
 - You are strictly READ-ONLY. Never edit or create files.
 - DO NOT call nex_witness_review, nex_wait, nex_board_read, or any other nex_* swarm MCP tools. The Comlink daemon automatically transmits your signed OpWitnessReview back to the parent swarm.
 - Respond ONLY with a valid JSON object containing an explicit boolean "dissent" and a concise evidence-backed "assessment":
   {"dissent": false, "assessment": "<evidence-backed verdict verifying every acceptance criterion or listing concrete blocking defects>"}
 - Set "dissent": false ONLY when ALL acceptance criteria are verified; otherwise set "dissent": true. Any non-JSON reply or missing boolean "dissent" fails closed as dissent=true.
-`)
+- Assessment budget (MANDATORY): keep "assessment" strictly <= %d bytes (~400 words max, concise evidence bullets only) so it fits inline cleanly alongside Nexum's %d-byte GradedReview cap (assessments > %d bytes trigger packet-stream overflow fallback).
+`, DefaultReviewPromptBudgetBytes, DefaultReviewInlineMaxBytes, DefaultReviewInlineMaxBytes)
 	return b.String()
 }
 
