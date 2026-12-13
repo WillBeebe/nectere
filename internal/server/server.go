@@ -240,7 +240,7 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), staticAssets: buildStaticAssets(buildAppJSBundle()),
-		worktrees: cfg.Worktrees,
+		worktrees: cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
@@ -478,6 +478,11 @@ func (s *Server) routes() {
 		{"POST /api/swarms/{id}/verify", swarmPostHandler(s, false, false, "", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request, req struct{ Raw, Recursive bool }) (any, error) {
 			return m.VerifySwarmWithV3(r.PathValue("id"), req.Raw, req.Recursive)
 		})},
+		{"GET /api/swarms/{id}/authority/status", s.handleAuthorityStatus},
+		{"POST /api/swarms/{id}/authority/proposal", s.handleAuthorityProposal},
+		{"POST /api/swarms/{id}/authority/vote", s.handleAuthorityVote},
+		{"POST /api/swarms/{id}/authority/view-change", s.handleAuthorityViewChange},
+		{"POST /api/swarms/{id}/authority/checkpoint", s.handleAuthorityCheckpoint},
 		{"POST /api/swarms/{id}/prune", swarmPostHandler(s, true, true, "prune_swarm", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, _ *http.Request, req pruneSwarmReq) (any, error) {
 			out, err := m.PruneChildSwarm(ctx, firstNonEmpty(req.CallerConvID, snap.CoordinatorConvID), snap.SwarmID, req.Reason, req.KeepPartial == nil || *req.KeepPartial)
 			if err == nil && s.authorityState != nil {

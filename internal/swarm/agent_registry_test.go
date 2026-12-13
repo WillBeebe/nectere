@@ -13,7 +13,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 	noErr(t, err, "abs root")
 	reg, err := LoadAgentRegistry(filepath.Join(root, "agents"))
 	noErr(t, err, "LoadAgentRegistry")
-	wantEq(t, reg.Len(), 38, "shipped agent count")
+	wantEq(t, reg.Len(), 42, "shipped agent count")
 
 	for _, tc := range []struct {
 		name, style, model, role, quota, cmd  string
@@ -31,6 +31,10 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 		{"constitutional-invariant-guardian", "subagent", "", RoleVerifier, "", "", false, true, true, true},
 		{"capability-auction-dispatcher", "subagent", "", RoleBroker, "", "", false, true, true, true},
 		{"external-ci-incident-responder", "subagent", "", RoleWorker, "", "", false, true, true, false},
+		{"brokered-verify-worker", "executable", "", RoleWorker, QuotaClassZeroToken, "bin/nectere-exec", false, true, true, false},
+		{"threshold-decrypt-custodian", "executable", "", RoleOperator, QuotaClassZeroToken, "bin/nectere-exec", false, true, true, false},
+		{"bft-authority-node", "executable", "", RoleOperator, QuotaClassZeroToken, "bin/nectere-exec", false, true, true, false},
+		{"dynamic-steering-controller", "subagent", "", RoleOperator, QuotaClassStandard, "", false, true, true, true},
 	} {
 		d, ok := reg.Get(tc.name)
 		wantTrue(t, ok, "missing agent %q", tc.name)
@@ -62,10 +66,35 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 		t.Fatalf("unexpected arbiter flags: %+v", arb)
 	}
 
+	for _, execTC := range []struct {
+		name, roleArg, wantRole, wantTag string
+	}{
+		{"brokered-verify-worker", "verify-worker", RoleWorker, "verify_run"},
+		{"threshold-decrypt-custodian", "threshold-custodian", RoleOperator, "threshold_paillier"},
+		{"bft-authority-node", "bft-authority", RoleOperator, "bft_authority"},
+	} {
+		d, ok := reg.Get(execTC.name)
+		wantTrue(t, ok && d.CommandSpec != nil, "missing executable spec for %s", execTC.name)
+		wantEq(t, d.CommandSpec.EffectiveCommand(), "bin/nectere-exec", execTC.name, "cmd")
+		wantEq(t, d.CommandSpec.Protocol, "ndjson", execTC.name, "protocol")
+		wantTrue(t, slices.Equal(d.CommandSpec.Args, []string{"--role", execTC.roleArg}), "%s args=%v", execTC.name, d.CommandSpec.Args)
+		wantTrue(t, slices.Contains(d.CapabilityTags, execTC.wantTag), "%s missing tag %q in %v", execTC.name, execTC.wantTag, d.CapabilityTags)
+		resolvedRole, fromReg := reg.ResolveRole(execTC.name)
+		wantTrue(t, fromReg && resolvedRole == execTC.wantRole, "%s ResolveRole=(%q,%v), want (%q,true)", execTC.name, resolvedRole, fromReg, execTC.wantRole)
+	}
+	if dsc, ok := reg.Get("dynamic-steering-controller"); !ok || !dsc.ReadOnly || dsc.MainAgent || !dsc.Subagent || !dsc.Hidden ||
+		dsc.DefaultRole != RoleOperator || dsc.DefaultPermissionPolicy != schema.PermissionPolicyBoundedResearch ||
+		!slices.Contains(dsc.CapabilityTags, "permit_steer") || !slices.Contains(dsc.CapabilityTags, "read_only") {
+		t.Fatalf("unexpected dynamic-steering-controller descriptor: ok=%v %+v", ok, dsc)
+	}
+
 	for slug, wantRole := range map[string]string{
 		"binding-actuation-executor": RoleActuator, "comlink-mesh-broker": RoleBroker,
 		"comlink-event-sentinel": RoleOperator, "constitutional-invariant-guardian": RoleVerifier,
 		"capability-auction-dispatcher": RoleBroker, "external-ci-incident-responder": RoleWorker,
+		"brokered-verify-worker": RoleWorker, "threshold-decrypt-custodian": RoleOperator,
+		"bft-authority-node": RoleOperator, "dynamic-steering-controller": RoleOperator,
+		"custom-planner-agent": RolePlanner,
 		"custom-auction-agent": RoleBroker, "custom-dispatcher-agent": RoleBroker,
 		"custom-incident-agent": RoleWorker, "custom-responder-agent": RoleWorker,
 	} {
@@ -73,6 +102,7 @@ func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {
 	}
 
 	list := reg.List()
+	wantEq(t, len(list), 42, "List() count")
 	for i := 1; i < len(list); i++ {
 		wantTrue(t, list[i-1].Name < list[i].Name, "List() not sorted: %q >= %q", list[i-1].Name, list[i].Name)
 	}
