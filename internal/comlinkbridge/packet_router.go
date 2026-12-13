@@ -694,6 +694,8 @@ type PacketRouterConfig struct {
 	DedupTTL                     time.Duration
 	PendingWantTTL               time.Duration
 	Now                          func() time.Time
+	DefaultKindPolicy            *PacketKindPolicy
+	PeerKindPolicies             map[string]*PacketKindPolicy
 
 	OnManifest func(RouterManifestEvent)
 	OnPacket   func(RouterPacketVerifyEvent)
@@ -842,27 +844,31 @@ type PacketRouter struct {
 	unsubFn   func()
 	msgSeq    atomic.Uint64
 
-	mu              sync.Mutex
-	closed          bool
-	seenMsgs        *routerDedupCache
-	seenData        *routerDedupCache
-	seenWants       *routerDedupCache
-	manifests       map[routerStreamKey]PacketManifest
-	manifestMeta    map[routerStreamKey]routerManifestRouteInfo
-	seals           map[routerStreamKey]PacketStreamSeal
-	pinnedAuthors   map[routerStreamKey]ed25519.PublicKey
-	trustedAuthors  map[string]map[string][]ed25519.PublicKey // swarmID -> authorID ("" = any) -> keys
-	peerHave        map[string]map[routerStreamKey]map[uint64]bool
-	pendingWants    map[routerSeqKey][]pendingWantWaiter
-	upstreamWants   map[routerSeqKey]*activeUpstreamWant
-	badSeqPeers     map[routerSeqKey]map[string]bool
-	peerHealth      map[string]*routerPeerHealth
-	onManifestHooks []func(RouterManifestEvent)
-	onPacketHooks   []func(RouterPacketVerifyEvent)
-	onHaveHooks     []func(RouterHaveEvent)
-	onSealHooks     []func(RouterSealEvent)
-	onAckHooks      []func(RouterAckEvent)
-	onRejectHooks   []func(RouterPacketRejectEvent)
+	mu                sync.Mutex
+	closed            bool
+	seenMsgs          *routerDedupCache
+	seenData          *routerDedupCache
+	seenWants         *routerDedupCache
+	manifests         map[routerStreamKey]PacketManifest
+	manifestMeta      map[routerStreamKey]routerManifestRouteInfo
+	seals             map[routerStreamKey]PacketStreamSeal
+	pinnedAuthors     map[routerStreamKey]ed25519.PublicKey
+	trustedAuthors    map[string]map[string][]ed25519.PublicKey // swarmID -> authorID ("" = any) -> keys
+	peerHave          map[string]map[routerStreamKey]map[uint64]bool
+	pendingWants      map[routerSeqKey][]pendingWantWaiter
+	upstreamWants     map[routerSeqKey]*activeUpstreamWant
+	badSeqPeers       map[routerSeqKey]map[string]bool
+	peerHealth        map[string]*routerPeerHealth
+	defaultKindPolicy *PacketKindPolicy
+	peerKindPolicies  map[string]*PacketKindPolicy
+	streamKinds       map[routerStreamKey]PacketKind
+	streamKindOrder   []routerStreamKey
+	onManifestHooks   []func(RouterManifestEvent)
+	onPacketHooks     []func(RouterPacketVerifyEvent)
+	onHaveHooks       []func(RouterHaveEvent)
+	onSealHooks       []func(RouterSealEvent)
+	onAckHooks        []func(RouterAckEvent)
+	onRejectHooks     []func(RouterPacketRejectEvent)
 
 	stats routerAtomicStats
 }
@@ -932,25 +938,53 @@ func NewPacketRouter(cfg PacketRouterConfig) (*PacketRouter, error) {
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
+	if cfg.DefaultKindPolicy != nil {
+		if err := cfg.DefaultKindPolicy.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	for peerID, pol := range cfg.PeerKindPolicies {
+		if !validPacketToken(strings.TrimSpace(peerID), false) {
+			return nil, fmt.Errorf("%w: invalid peer_id %q in PeerKindPolicies", ErrInvalidPacket, peerID)
+		}
+		if pol != nil {
+			if err := pol.Validate(); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	r := &PacketRouter{
-		cfg:            cfg,
-		nodeID:         nodeID,
-		cache:          cfg.Cache,
-		transport:      cfg.Transport,
-		seenMsgs:       newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
-		seenData:       newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
-		seenWants:      newRouterDedupCache(cfg.DedupCap, 250*time.Millisecond),
-		manifests:      make(map[routerStreamKey]PacketManifest),
-		manifestMeta:   make(map[routerStreamKey]routerManifestRouteInfo),
-		seals:          make(map[routerStreamKey]PacketStreamSeal),
-		pinnedAuthors:  make(map[routerStreamKey]ed25519.PublicKey),
-		trustedAuthors: make(map[string]map[string][]ed25519.PublicKey),
-		peerHave:       make(map[string]map[routerStreamKey]map[uint64]bool),
-		pendingWants:   make(map[routerSeqKey][]pendingWantWaiter),
-		upstreamWants:  make(map[routerSeqKey]*activeUpstreamWant),
-		badSeqPeers:    make(map[routerSeqKey]map[string]bool),
-		peerHealth:     make(map[string]*routerPeerHealth),
+		cfg:              cfg,
+		nodeID:           nodeID,
+		cache:            cfg.Cache,
+		transport:        cfg.Transport,
+		seenMsgs:         newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
+		seenData:         newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
+		seenWants:        newRouterDedupCache(cfg.DedupCap, 250*time.Millisecond),
+		manifests:        make(map[routerStreamKey]PacketManifest),
+		manifestMeta:     make(map[routerStreamKey]routerManifestRouteInfo),
+		seals:            make(map[routerStreamKey]PacketStreamSeal),
+		pinnedAuthors:    make(map[routerStreamKey]ed25519.PublicKey),
+		trustedAuthors:   make(map[string]map[string][]ed25519.PublicKey),
+		peerHave:         make(map[string]map[routerStreamKey]map[uint64]bool),
+		pendingWants:     make(map[routerSeqKey][]pendingWantWaiter),
+		upstreamWants:    make(map[routerSeqKey]*activeUpstreamWant),
+		badSeqPeers:      make(map[routerSeqKey]map[string]bool),
+		peerHealth:       make(map[string]*routerPeerHealth),
+		peerKindPolicies: make(map[string]*PacketKindPolicy),
+		streamKinds:      make(map[routerStreamKey]PacketKind),
+	}
+	if cfg.DefaultKindPolicy != nil && !cfg.DefaultKindPolicy.IsEmpty() {
+		cp := cfg.DefaultKindPolicy.Clone()
+		r.defaultKindPolicy = &cp
+	}
+	for peerID, pol := range cfg.PeerKindPolicies {
+		pid := strings.TrimSpace(peerID)
+		if pol != nil && !pol.IsEmpty() {
+			cp := pol.Clone()
+			r.peerKindPolicies[pid] = &cp
+		}
 	}
 	if cfg.OnManifest != nil {
 		r.onManifestHooks = append(r.onManifestHooks, cfg.OnManifest)
@@ -1180,6 +1214,324 @@ func (r *PacketRouter) UnquarantinePeer(peerID string) {
 	delete(r.peerHealth, peerID)
 }
 
+// SetDefaultKindPolicy sets (or clears when nil/empty) the node-default PacketKindPolicy
+// enforced across all peers on this router.
+func (r *PacketRouter) SetDefaultKindPolicy(policy *PacketKindPolicy) error {
+	if r == nil {
+		return ErrMeshRouterClosed
+	}
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return ErrMeshRouterClosed
+	}
+	if policy == nil || policy.IsEmpty() {
+		r.defaultKindPolicy = nil
+		return nil
+	}
+	cp := policy.Clone()
+	r.defaultKindPolicy = &cp
+	return nil
+}
+
+// DefaultKindPolicy returns a clone of the node-default PacketKindPolicy, or nil if unset.
+func (r *PacketRouter) DefaultKindPolicy() *PacketKindPolicy {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.defaultKindPolicy == nil || r.defaultKindPolicy.IsEmpty() {
+		return nil
+	}
+	cp := r.defaultKindPolicy.Clone()
+	return &cp
+}
+
+// SetPeerKindPolicy sets (or clears when nil/empty) a peer-scoped PacketKindPolicy
+// intersected with the node-default policy for peerID.
+func (r *PacketRouter) SetPeerKindPolicy(peerID string, policy *PacketKindPolicy) error {
+	if r == nil {
+		return ErrMeshRouterClosed
+	}
+	peerID = strings.TrimSpace(peerID)
+	if !validPacketToken(peerID, false) {
+		return fmt.Errorf("%w: invalid peer_id %q", ErrInvalidPacket, peerID)
+	}
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return ErrMeshRouterClosed
+	}
+	if policy == nil || policy.IsEmpty() {
+		delete(r.peerKindPolicies, peerID)
+		return nil
+	}
+	cp := policy.Clone()
+	r.peerKindPolicies[peerID] = &cp
+	return nil
+}
+
+// PeerKindPolicy returns a clone of the effective PacketKindPolicy for peerID, or nil if unrestricted.
+func (r *PacketRouter) PeerKindPolicy(peerID string) *PacketKindPolicy {
+	if r == nil {
+		return nil
+	}
+	return r.effectiveKindPolicy(strings.TrimSpace(peerID))
+}
+
+// StreamKind returns the verified PacketKind known for (swarmID, streamID), if any.
+func (r *PacketRouter) StreamKind(swarmID, streamID string) (PacketKind, bool) {
+	if r == nil {
+		return "", false
+	}
+	return r.lookupStreamKind(routerStreamKey{SwarmID: swarmID, StreamID: streamID})
+}
+
+// EvictStream clears router manifest, seal, pinned author, route metadata, and streamKind state
+// for (swarmID, streamID).
+func (r *PacketRouter) EvictStream(swarmID, streamID string) {
+	if r == nil {
+		return
+	}
+	sk := routerStreamKey{SwarmID: swarmID, StreamID: streamID}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.manifests, sk)
+	delete(r.manifestMeta, sk)
+	delete(r.seals, sk)
+	delete(r.pinnedAuthors, sk)
+	delete(r.streamKinds, sk)
+	for i := 0; i < len(r.streamKindOrder); i++ {
+		if r.streamKindOrder[i] == sk {
+			r.streamKindOrder = append(r.streamKindOrder[:i], r.streamKindOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+// FilterAllowedPeers returns the subset of peers whose effective PacketKindPolicy permits kind.
+func (r *PacketRouter) FilterAllowedPeers(kind PacketKind, peers []string) []string {
+	if r == nil || len(peers) == 0 {
+		return peers
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.defaultKindPolicy == nil && len(r.peerKindPolicies) == 0 {
+		return peers
+	}
+	out := make([]string, 0, len(peers))
+	for _, p := range peers {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || trimmed == r.nodeID {
+			continue
+		}
+		if r.checkPeerKindLocked(trimmed, kind) == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (r *PacketRouter) filterAllowedPeersForStream(sk routerStreamKey, peers []string) []string {
+	if r == nil || len(peers) == 0 {
+		return peers
+	}
+	r.mu.Lock()
+	noPolicies := r.defaultKindPolicy == nil && len(r.peerKindPolicies) == 0
+	r.mu.Unlock()
+	if noPolicies {
+		return peers
+	}
+	kind, hasKind := r.lookupStreamKind(sk)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.defaultKindPolicy == nil && len(r.peerKindPolicies) == 0 {
+		return peers
+	}
+	out := make([]string, 0, len(peers))
+	for _, p := range peers {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || trimmed == r.nodeID {
+			continue
+		}
+		pol := r.effectiveKindPolicyLocked(trimmed)
+		if pol != nil {
+			if hasKind {
+				if pol.Allows(kind) != nil {
+					continue
+				}
+			} else if len(pol.AllowedKinds) > 0 {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func intersectKindPolicies(a, b PacketKindPolicy) PacketKindPolicy {
+	var denied []PacketKind
+	addDenied := func(k PacketKind) {
+		if k.Valid() && !slices.Contains(denied, k) {
+			denied = append(denied, k)
+		}
+	}
+	for _, k := range a.DeniedKinds {
+		addDenied(k)
+	}
+	for _, k := range b.DeniedKinds {
+		addDenied(k)
+	}
+	if len(a.AllowedKinds) == 0 && len(b.AllowedKinds) == 0 {
+		return PacketKindPolicy{DeniedKinds: denied}
+	}
+	var allowed []PacketKind
+	for _, k := range AllPacketKinds() {
+		if slices.Contains(denied, k) {
+			continue
+		}
+		if len(a.AllowedKinds) > 0 && !slices.Contains(a.AllowedKinds, k) {
+			continue
+		}
+		if len(b.AllowedKinds) > 0 && !slices.Contains(b.AllowedKinds, k) {
+			continue
+		}
+		allowed = append(allowed, k)
+	}
+	if len(allowed) == 0 {
+		// Disjoint non-empty allowlists must deny all kinds rather than turning
+		// into an empty AllowedKinds slice (which means allow-all).
+		return PacketKindPolicy{DeniedKinds: AllPacketKinds()}
+	}
+	return PacketKindPolicy{
+		AllowedKinds: allowed,
+		DeniedKinds:  denied,
+	}
+}
+
+func (r *PacketRouter) effectiveKindPolicyLocked(peerID string) *PacketKindPolicy {
+	def := r.defaultKindPolicy
+	if def != nil && def.IsEmpty() {
+		def = nil
+	}
+	var peer *PacketKindPolicy
+	if peerID != "" {
+		peer = r.peerKindPolicies[peerID]
+		if peer != nil && peer.IsEmpty() {
+			peer = nil
+		}
+	}
+	if def == nil && peer == nil {
+		return nil
+	}
+	if def == nil {
+		cp := peer.Clone()
+		return &cp
+	}
+	if peer == nil {
+		cp := def.Clone()
+		return &cp
+	}
+	merged := intersectKindPolicies(*def, *peer)
+	return &merged
+}
+
+func (r *PacketRouter) effectiveKindPolicy(peerID string) *PacketKindPolicy {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.defaultKindPolicy == nil && len(r.peerKindPolicies) == 0 {
+		return nil
+	}
+	return r.effectiveKindPolicyLocked(peerID)
+}
+
+func (r *PacketRouter) checkPeerKindLocked(peerID string, kind PacketKind) error {
+	pol := r.effectiveKindPolicyLocked(peerID)
+	if pol == nil {
+		return nil
+	}
+	return pol.Allows(kind)
+}
+
+func (r *PacketRouter) checkPeerKindPolicy(peerID string, kind PacketKind) error {
+	r.mu.Lock()
+	if r.defaultKindPolicy == nil && len(r.peerKindPolicies) == 0 {
+		r.mu.Unlock()
+		return nil
+	}
+	err := r.checkPeerKindLocked(peerID, kind)
+	r.mu.Unlock()
+	return err
+}
+
+func (r *PacketRouter) recordStreamKindLocked(sk routerStreamKey, kind PacketKind) {
+	if !kind.Valid() || sk.StreamID == "" {
+		return
+	}
+	if existing, ok := r.streamKinds[sk]; ok {
+		if existing != kind {
+			r.streamKinds[sk] = kind
+		}
+		return
+	}
+	for len(r.streamKinds) >= defaultRouterDedupCap && len(r.streamKindOrder) > 0 {
+		victim := r.streamKindOrder[0]
+		r.streamKindOrder = r.streamKindOrder[1:]
+		delete(r.streamKinds, victim)
+	}
+	r.streamKinds[sk] = kind
+	r.streamKindOrder = append(r.streamKindOrder, sk)
+}
+
+func (r *PacketRouter) recordStreamKind(sk routerStreamKey, kind PacketKind) {
+	if !kind.Valid() || sk.StreamID == "" {
+		return
+	}
+	r.mu.Lock()
+	r.recordStreamKindLocked(sk, kind)
+	r.mu.Unlock()
+}
+
+func (r *PacketRouter) lookupStreamKindLocked(sk routerStreamKey) (PacketKind, bool) {
+	if k, ok := r.streamKinds[sk]; ok && k.Valid() {
+		return k, true
+	}
+	if mf, ok := r.manifests[sk]; ok && mf.Kind.Valid() {
+		return mf.Kind, true
+	}
+	if seal, ok := r.seals[sk]; ok && seal.Kind.Valid() {
+		return seal.Kind, true
+	}
+	return "", false
+}
+
+func (r *PacketRouter) lookupStreamKind(sk routerStreamKey) (PacketKind, bool) {
+	r.mu.Lock()
+	k, ok := r.lookupStreamKindLocked(sk)
+	r.mu.Unlock()
+	if ok {
+		return k, true
+	}
+	if r.cache != nil {
+		if pkt, cached, err := r.cache.Get(sk.SwarmID, sk.StreamID, 0); err == nil && cached && pkt.Kind.Valid() {
+			r.recordStreamKind(sk, pkt.Kind)
+			return pkt.Kind, true
+		}
+	}
+	return "", false
+}
+
 // Stats returns a point-in-time snapshot of router metrics.
 func (r *PacketRouter) Stats() PacketRouterStats {
 	if r == nil {
@@ -1289,7 +1641,11 @@ func (r *PacketRouter) BroadcastManifest(ctx context.Context, manifest PacketMan
 		HopCount:   0,
 		RoutePath:  []string{r.nodeID},
 	}
-	return r.sendToPeers(ctx, peers, 0, frame)
+	targets := r.FilterAllowedPeers(manifest.Kind, peers)
+	if len(targets) == 0 {
+		return nil
+	}
+	return r.sendToPeers(ctx, targets, 0, frame)
 }
 
 // BroadcastSeal announces a verified PacketStreamSeal across the target peers (or all neighbors).
@@ -1324,7 +1680,11 @@ func (r *PacketRouter) BroadcastSeal(ctx context.Context, seal PacketStreamSeal,
 		HopCount:   0,
 		RoutePath:  []string{r.nodeID},
 	}
-	return r.sendToPeers(ctx, peers, 0, frame)
+	targets := r.FilterAllowedPeers(seal.Kind, peers)
+	if len(targets) == 0 {
+		return nil
+	}
+	return r.sendToPeers(ctx, targets, 0, frame)
 }
 
 // BroadcastHave builds and emits a 1-hop OpPacketHave (RLE/bitset auto-selected) to peers.
@@ -1354,7 +1714,11 @@ func (r *PacketRouter) BroadcastHave(ctx context.Context, swarmID, streamID stri
 		HopCount:   0,
 		RoutePath:  []string{r.nodeID},
 	}
-	return r.sendToPeers(ctx, peers, 0, frame)
+	targets := r.filterAllowedPeersForStream(routerStreamKey{SwarmID: swarmID, StreamID: streamID}, peers)
+	if len(targets) == 0 {
+		return nil
+	}
+	return r.sendToPeers(ctx, targets, 0, frame)
 }
 
 // SendPacket transmits a single SignedPacket to peerID over lane with hop TTL & relay flag.
@@ -1363,6 +1727,9 @@ func (r *PacketRouter) SendPacket(ctx context.Context, peerID string, lane int, 
 		return ErrMeshRouterClosed
 	}
 	if err := pkt.Validate(); err != nil {
+		return err
+	}
+	if err := r.checkPeerKindPolicy(peerID, pkt.Kind); err != nil {
 		return err
 	}
 	ttl := r.effectiveHopTTL(hopTTL)
@@ -1429,7 +1796,11 @@ func (r *PacketRouter) BroadcastPacket(ctx context.Context, pkt SignedPacket, la
 		RoutePath:    []string{r.nodeID},
 		RelayRequest: relay,
 	}
-	return r.sendToPeers(ctx, peers, lane, frame)
+	targets := r.FilterAllowedPeers(pkt.Kind, peers)
+	if len(targets) == 0 {
+		return nil
+	}
+	return r.sendToPeers(ctx, targets, lane, frame)
 }
 
 // SendWant transmits an OpPacketWant request to peerID on lane.
@@ -1439,6 +1810,13 @@ func (r *PacketRouter) SendWant(ctx context.Context, peerID string, lane int, at
 	}
 	if err := want.Validate(); err != nil {
 		return err
+	}
+	if pol := r.effectiveKindPolicy(peerID); pol != nil {
+		if kind, ok := r.lookupStreamKind(routerStreamKey{SwarmID: want.SwarmID, StreamID: want.StreamID}); ok {
+			if err := pol.Allows(kind); err != nil {
+				return err
+			}
+		}
 	}
 	ttl := r.effectiveHopTTL(hopTTL)
 	msgID := r.nextMsgID("want")
@@ -1667,6 +2045,7 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 				hopCount:   hopCount,
 			}
 		}
+		r.recordStreamKindLocked(sk, manifest.Kind)
 		return nil
 	}
 	r.manifests[sk] = manifest.Clone()
@@ -1675,6 +2054,7 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 		originPeer: originPeer,
 		hopCount:   hopCount,
 	}
+	r.recordStreamKindLocked(sk, manifest.Kind)
 	return nil
 }
 
@@ -1740,15 +2120,21 @@ func (r *PacketRouter) verifyAndStoreSeal(swarmID string, seal PacketStreamSeal,
 		if existing.SealedRootDigest != seal.SealedRootDigest {
 			return fmt.Errorf("%w: conflicting stream seal", ErrPacketSeal)
 		}
+		r.recordStreamKindLocked(sk, seal.Kind)
 		return nil
 	}
 	r.seals[sk] = seal.Clone()
+	r.recordStreamKindLocked(sk, seal.Kind)
 	return nil
 }
 
 func (r *PacketRouter) handleManifest(ctx context.Context, del MeshPacketDelivery, frame MeshPacketFrame, now time.Time) {
 	mf := frame.Envelope.Manifest
 	r.stats.manifestsReceived.Add(1)
+	if err := r.checkPeerKindPolicy(del.FromPeer, mf.Kind); err != nil {
+		r.recordKindPolicyReject(ctx, mf.SwarmID, mf.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "manifest kind denied by policy", err)
+		return
+	}
 	if err := r.verifyAndStoreManifest(mf.SwarmID, *mf, mf.AuthorPubKey, del.FromPeer, frame.OriginPeer, frame.HopCount); err != nil {
 		r.recordReject(ctx, mf.SwarmID, mf.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "invalid manifest", err)
 		return
@@ -1765,7 +2151,7 @@ func (r *PacketRouter) handleManifest(ctx context.Context, del MeshPacketDeliver
 	})
 
 	if frame.HopTTL > 1 {
-		targets := r.forwardTargets(del.FromPeer, frame.RoutePath, "", nil)
+		targets := r.forwardTargetsForKind(mf.Kind, del.FromPeer, frame.RoutePath, "", nil)
 		if len(targets) > 0 {
 			fwd := frame.Clone()
 			fwd.HopTTL--
@@ -1781,6 +2167,10 @@ func (r *PacketRouter) handleManifest(ctx context.Context, del MeshPacketDeliver
 
 func (r *PacketRouter) handleSeal(ctx context.Context, del MeshPacketDelivery, frame MeshPacketFrame, now time.Time) {
 	seal := frame.Envelope.Seal
+	if err := r.checkPeerKindPolicy(del.FromPeer, seal.Kind); err != nil {
+		r.recordKindPolicyReject(ctx, seal.SwarmID, seal.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "seal kind denied by policy", err)
+		return
+	}
 	if err := r.verifyAndStoreSeal(seal.SwarmID, *seal, seal.AuthorPubKey); err != nil {
 		r.recordReject(ctx, seal.SwarmID, seal.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "invalid stream seal", err)
 		return
@@ -1798,7 +2188,7 @@ func (r *PacketRouter) handleSeal(ctx context.Context, del MeshPacketDelivery, f
 	})
 
 	if frame.HopTTL > 1 {
-		targets := r.forwardTargets(del.FromPeer, frame.RoutePath, "", nil)
+		targets := r.forwardTargetsForKind(seal.Kind, del.FromPeer, frame.RoutePath, "", nil)
 		if len(targets) > 0 {
 			fwd := frame.Clone()
 			fwd.HopTTL--
@@ -1819,9 +2209,19 @@ func (r *PacketRouter) handleHave(ctx context.Context, del MeshPacketDelivery, f
 		r.recordReject(ctx, h.SwarmID, h.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "malformed packet_have", err)
 		return
 	}
-	r.stats.havesReceived.Add(1)
-
 	sk := routerStreamKey{SwarmID: h.SwarmID, StreamID: h.StreamID}
+	if pol := r.effectiveKindPolicy(del.FromPeer); pol != nil {
+		kind, hasKind := r.lookupStreamKind(sk)
+		if hasKind {
+			if pErr := pol.Allows(kind); pErr != nil {
+				r.recordKindPolicyReject(ctx, h.SwarmID, h.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "packet_have kind denied by policy", pErr)
+				return
+			}
+		} else if len(pol.AllowedKinds) > 0 {
+			return
+		}
+	}
+	r.stats.havesReceived.Add(1)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -1968,6 +2368,11 @@ func (r *PacketRouter) verifyIncomingPacketFailClosed(pkt SignedPacket) (ed25519
 func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, frame MeshPacketFrame, now time.Time) {
 	pkt := *frame.Envelope.Packet
 
+	if err := r.checkPeerKindPolicy(del.FromPeer, pkt.Kind); err != nil {
+		r.recordKindPolicyReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, "packet kind denied by policy", err)
+		return
+	}
+
 	// Fail-closed cryptographic & Merkle verification BEFORE touching cache or forwarding.
 	authorPub, err := r.verifyIncomingPacketFailClosed(pkt)
 	if err != nil {
@@ -1981,6 +2386,7 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
 		return
 	}
+	r.recordStreamKind(routerStreamKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID}, pkt.Kind)
 	r.stats.packetsVerified.Add(1)
 
 	r.emitPacket(RouterPacketVerifyEvent{
@@ -2012,6 +2418,9 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		if w.hopTTL <= 0 || slices.Contains(frame.RoutePath, w.peer) {
 			continue
 		}
+		if r.checkPeerKindPolicy(w.peer, pkt.Kind) != nil {
+			continue
+		}
 		deliveredPeers[w.peer] = true
 		fwd := frame.Clone()
 		fwd.MsgID = r.nextMsgID("dp")
@@ -2039,7 +2448,7 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		dup := r.seenData.checkAndMark(dataKey, now)
 		r.mu.Unlock()
 		if !dup {
-			targets := r.forwardTargets(del.FromPeer, frame.RoutePath, frame.TargetPeer, deliveredPeers)
+			targets := r.forwardTargetsForKind(pkt.Kind, del.FromPeer, frame.RoutePath, frame.TargetPeer, deliveredPeers)
 			if len(targets) > 0 {
 				fwd := frame.Clone()
 				fwd.MsgID = r.nextMsgID("dt")
@@ -2065,7 +2474,7 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 			r.stats.loopsSuppressed.Add(1)
 			return
 		}
-		targets := r.forwardTargets(del.FromPeer, frame.RoutePath, "", deliveredPeers)
+		targets := r.forwardTargetsForKind(pkt.Kind, del.FromPeer, frame.RoutePath, "", deliveredPeers)
 		if len(targets) > 0 {
 			fwd := frame.Clone()
 			fwd.MsgID = r.nextMsgID("dr")
@@ -2083,6 +2492,22 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 func (r *PacketRouter) handleWant(ctx context.Context, del MeshPacketDelivery, frame MeshPacketFrame, now time.Time) {
 	want := frame.Envelope.Want
 	r.stats.wantsReceived.Add(1)
+	sk := routerStreamKey{SwarmID: want.SwarmID, StreamID: want.StreamID}
+
+	pol := r.effectiveKindPolicy(del.FromPeer)
+	var (
+		streamKind PacketKind
+		hasKind    bool
+	)
+	if pol != nil {
+		streamKind, hasKind = r.lookupStreamKind(sk)
+		if hasKind {
+			if err := pol.Allows(streamKind); err != nil {
+				r.recordKindPolicyReject(ctx, want.SwarmID, want.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "want stream kind denied by policy", err)
+				return
+			}
+		}
+	}
 
 	budget := uint64(defaultRouterWantFanoutCap)
 	if want.MaxPackets > 0 && want.MaxPackets < budget {
@@ -2103,6 +2528,25 @@ func (r *PacketRouter) handleWant(ctx context.Context, del MeshPacketDelivery, f
 		}
 		if consumed >= budget {
 			break
+		}
+	}
+
+	if pol != nil {
+		for _, pkt := range replies {
+			if !hasKind {
+				streamKind = pkt.Kind
+				hasKind = true
+			}
+			if err := pol.Allows(pkt.Kind); err != nil {
+				r.recordKindPolicyReject(ctx, want.SwarmID, want.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, "want cached packet kind denied by policy", err)
+				return
+			}
+		}
+		if hasKind {
+			r.recordStreamKind(sk, streamKind)
+		} else if len(pol.AllowedKinds) > 0 {
+			r.recordKindPolicyReject(ctx, want.SwarmID, want.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "want denied: unknown stream kind under allowlist policy", ErrPacketKindDenied)
+			return
 		}
 	}
 
@@ -2133,7 +2577,6 @@ func (r *PacketRouter) handleWant(ctx context.Context, del MeshPacketDelivery, f
 	if origin == "" {
 		origin = del.FromPeer
 	}
-	sk := routerStreamKey{SwarmID: want.SwarmID, StreamID: want.StreamID}
 	byUpstream := make(map[string][]uint64)
 
 	r.mu.Lock()
@@ -2142,6 +2585,9 @@ func (r *PacketRouter) handleWant(ctx context.Context, del MeshPacketDelivery, f
 		return
 	}
 	r.evictExpiredPendingWantsLocked(now)
+	if !hasKind {
+		streamKind, hasKind = r.lookupStreamKindLocked(sk)
+	}
 	neighbors := r.transport.Peers()
 	for _, seq := range missing {
 		seqKey := routerSeqKey{SwarmID: want.SwarmID, StreamID: want.StreamID, Seq: seq}
@@ -2187,10 +2633,10 @@ func (r *PacketRouter) handleWant(ctx context.Context, del MeshPacketDelivery, f
 		if upEntry != nil && len(upEntry.triedPeers) > 0 {
 			exclude = upEntry.triedPeers
 		}
-		chosenUp := r.pickUpstreamPeersLocked(sk, seq, neighbors, del.FromPeer, frame.RoutePath, origin, exclude)
+		chosenUp := r.pickUpstreamPeersLocked(sk, seq, streamKind, hasKind, neighbors, del.FromPeer, frame.RoutePath, origin, exclude)
 		if len(chosenUp) == 0 && len(exclude) > 0 {
 			// All upstream paths were previously tried (e.g. packet loss on single path): allow retrying all valid upstreams.
-			chosenUp = r.pickUpstreamPeersLocked(sk, seq, neighbors, del.FromPeer, frame.RoutePath, origin, nil)
+			chosenUp = r.pickUpstreamPeersLocked(sk, seq, streamKind, hasKind, neighbors, del.FromPeer, frame.RoutePath, origin, nil)
 		}
 		if len(chosenUp) == 0 {
 			continue
@@ -2255,6 +2701,21 @@ func (r *PacketRouter) failoverPendingWantUpstream(ctx context.Context, swarmID,
 		r.mu.Unlock()
 		return
 	}
+	streamKind, hasKind := r.lookupStreamKindLocked(sk)
+	if hasKind {
+		hasAllowedWaiter := false
+		for _, w := range waiters {
+			if r.checkPeerKindLocked(w.peer, streamKind) == nil {
+				hasAllowedWaiter = true
+				break
+			}
+		}
+		if !hasAllowedWaiter {
+			delete(r.pendingWants, seqKey)
+			r.mu.Unlock()
+			return
+		}
+	}
 	up := r.upstreamWants[seqKey]
 	var excludeTried map[string]bool
 	if up != nil {
@@ -2286,7 +2747,7 @@ func (r *PacketRouter) failoverPendingWantUpstream(ctx context.Context, swarmID,
 	}
 
 	neighbors := r.transport.Peers()
-	chosen := r.pickUpstreamPeersLocked(sk, seq, neighbors, skipFrom, routePath, origin, excludeTried)
+	chosen := r.pickUpstreamPeersLocked(sk, seq, streamKind, hasKind, neighbors, skipFrom, routePath, origin, excludeTried)
 	if len(chosen) == 0 {
 		r.mu.Unlock()
 		return
@@ -2329,6 +2790,8 @@ func (r *PacketRouter) failoverPendingWantUpstream(ctx context.Context, swarmID,
 func (r *PacketRouter) pickUpstreamPeersLocked(
 	sk routerStreamKey,
 	seq uint64,
+	streamKind PacketKind,
+	hasKind bool,
 	neighbors []string,
 	fromPeer string,
 	routePath []string,
@@ -2358,6 +2821,13 @@ func (r *PacketRouter) pickUpstreamPeersLocked(
 		if ph := r.peerHealth[p]; ph != nil && ph.quarantined {
 			continue
 		}
+		if hasKind {
+			if r.checkPeerKindLocked(p, streamKind) != nil {
+				continue
+			}
+		} else if pol := r.effectiveKindPolicyLocked(p); pol != nil && len(pol.AllowedKinds) > 0 {
+			continue
+		}
 		if byStream := r.peerHave[p]; byStream != nil && byStream[sk][seq] {
 			havePeers = append(havePeers, p)
 		} else {
@@ -2379,6 +2849,13 @@ func (r *PacketRouter) pickUpstreamPeersLocked(
 	}
 	sort.Strings(fallbackPeers)
 	return fallbackPeers
+}
+
+func (r *PacketRouter) forwardTargetsForKind(kind PacketKind, fromPeer string, routePath []string, targetPeer string, alreadyDelivered map[string]bool) []string {
+	if targetPeer != "" && r.checkPeerKindPolicy(targetPeer, kind) != nil {
+		return nil
+	}
+	return r.FilterAllowedPeers(kind, r.forwardTargets(fromPeer, routePath, targetPeer, alreadyDelivered))
 }
 
 func (r *PacketRouter) forwardTargets(fromPeer string, routePath []string, targetPeer string, alreadyDelivered map[string]bool) []string {
@@ -2449,6 +2926,21 @@ func (r *PacketRouter) recordReject(_ context.Context, swarmID, streamID string,
 	hooks := slices.Clone(r.onRejectHooks)
 	r.mu.Unlock()
 
+	emitRejectHooks(swarmID, streamID, seq, fromPeer, lane, attemptID, reason, err, now, hooks)
+}
+
+func (r *PacketRouter) recordKindPolicyReject(_ context.Context, swarmID, streamID string, seq uint64, fromPeer string, lane int, attemptID uint64, reason string, err error) {
+	r.stats.rejectedPackets.Add(1)
+	now := r.nowUTC()
+
+	r.mu.Lock()
+	hooks := slices.Clone(r.onRejectHooks)
+	r.mu.Unlock()
+
+	emitRejectHooks(swarmID, streamID, seq, fromPeer, lane, attemptID, reason, err, now, hooks)
+}
+
+func emitRejectHooks(swarmID, streamID string, seq uint64, fromPeer string, lane int, attemptID uint64, reason string, err error, now time.Time, hooks []func(RouterPacketRejectEvent)) {
 	ev := RouterPacketRejectEvent{
 		SwarmID:   swarmID,
 		StreamID:  streamID,
