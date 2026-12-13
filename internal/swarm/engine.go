@@ -119,6 +119,7 @@ type liveSwarm struct {
 
 	// Pointer-free scalar, mutex, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
+	dispatchMu           sync.Mutex // serializes off-lock auto-dispatch passes strictly outside mu; never nested across swarms
 	bbMu                 sync.Mutex
 	v3Mu                 sync.Mutex
 	witnessRR            uint64

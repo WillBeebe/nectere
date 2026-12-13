@@ -800,6 +800,7 @@ func (m *Manager) runPostSettlementAutoDispatch(ls *liveSwarm) {
 	if m.dynamicModel != nil {
 		m.dynamicModel.preEvaluateReadyTasks(ls)
 	}
+	ls.dispatchMu.Lock()
 	ls.mu.Lock()
 	var dWakes []wakeRequest
 	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive && ls.aggregate.AutoDispatch() {
@@ -810,6 +811,7 @@ func (m *Manager) runPostSettlementAutoDispatch(ls *liveSwarm) {
 	}
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
+	ls.dispatchMu.Unlock()
 	m.runPostUnlockEffects(eff)
 	if len(dWakes) > 0 {
 		m.scheduleActiveConvsSync()
@@ -943,6 +945,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 		if m.dynamicModel != nil {
 			m.dynamicModel.preEvaluateReadyTasks(ls)
 		}
+		ls.dispatchMu.Lock()
 		ls.mu.Lock()
 		if ls.aggregate.Status() == SwarmStatusActive {
 			w1 := m.drainWaitingPathsLocked(ls, false)
@@ -960,6 +963,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 		}
 		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()
+		ls.dispatchMu.Unlock()
 		m.runPostUnlockEffects(eff)
 	}
 	if anyChanged {

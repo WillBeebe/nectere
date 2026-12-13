@@ -4982,6 +4982,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 	anyDispatched := false
 	for _, item := range active {
 		ls := item.ls
+		ls.dispatchMu.Lock()
 		ls.mu.Lock()
 		if ls.aggregate.Status() == SwarmStatusActive {
 			// Auto-restore idle/parked fallback verifiers to their original 3P model once 3P quota recovers (>2% and not disabled).
@@ -5164,6 +5165,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 		}
 		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()
+		ls.dispatchMu.Unlock()
 		m.runPostUnlockEffects(eff)
 	}
 	if len(retireTargets) > 0 {

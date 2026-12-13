@@ -79,10 +79,11 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 
 	t.Run("public_default_catalog", func(t *testing.T) {
 		cat := makePublicDefaultTestCatalog(now)
+		catBC := newBucketCtrlAt(now, cat)
 		// R1 -> R4 Pro Max ceiling directly.
 		al, en, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentRequested: "flash-lite", CurrentEnum: "flash-lite", Role: RoleWorker,
-			JumpToCeiling: true, Models: cat,
+			JumpToCeiling: true, Models: cat, Buckets: catBC,
 		})
 		wantTrue(t, ok && al == "pro-max" && en == "pro-max" && fam == "google",
 			"R1->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -90,7 +91,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// R2 -> R4 Pro Max ceiling directly.
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentRequested: "flash", CurrentEnum: "flash", Role: RoleWorker,
-			JumpToCeiling: true, Models: cat,
+			JumpToCeiling: true, Models: cat, Buckets: catBC,
 		})
 		wantTrue(t, ok && al == "pro-max" && en == "pro-max" && fam == "google",
 			"R2->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -98,7 +99,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// MaxRank=3 caps jump-to-ceiling at R3 Pro.
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentRequested: "flash-lite", CurrentEnum: "flash-lite", Role: RoleWorker,
-			MaxRank: 3, JumpToCeiling: true, Models: cat,
+			MaxRank: 3, JumpToCeiling: true, Models: cat, Buckets: catBC,
 		})
 		wantTrue(t, ok && al == "pro" && en == "pro" && fam == "google",
 			"MaxRank=3 got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -106,7 +107,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// Verifier Google jumps R2 -> R4 Pro Max.
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentRequested: "flash", CurrentEnum: "flash", Role: RoleVerifier, QuotaClass: QuotaClassVerifier,
-			JumpToCeiling: true, Models: cat,
+			JumpToCeiling: true, Models: cat, Buckets: catBC,
 		})
 		wantTrue(t, ok && al == "pro-max" && en == "pro-max" && fam == "google",
 			"verifier Google R2->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -114,7 +115,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// Verifier Anthropic jumps opus-low -> opus-max ceiling in public_default.
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentRequested: "opus-low", CurrentEnum: "opus-low", Role: RoleVerifier, QuotaClass: QuotaClassVerifier,
-			JumpToCeiling: true, Models: cat,
+			JumpToCeiling: true, Models: cat, Buckets: catBC,
 		})
 		wantTrue(t, ok && al == "opus-max" && en == "opus-max" && fam == "anthropic",
 			"verifier Anth R2->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -132,27 +133,28 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 
 		// Healthy catalog: R1 -> R4 Pro Max/Pro Next directly, vs JumpToCeiling=false single step -> R2 Flash Next.
 		healthy := makeFullCascadeTestCatalog(now)
+		healthyBC := newBucketCtrlAt(now, healthy)
 		al, en, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: healthy,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, ok && al == "pro-next" && en == synthCodeProNext && fam == "google", "synth R1->ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
 
 		alStep, enStep, _, _, _, _, okStep := SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: false, Models: healthy,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: false, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, okStep && alStep == "flash-next" && enStep == synthCodeFlashNext, "single-step control got (%q,%q,%v)", alStep, enStep, okStep)
 
 		// Google R4 exhausted/disabled with 3P > 40% overflows to R4 Anthropic ceiling; with 3P <= 40% reserve falls back to healthy R3 Google Alpha High.
 		noR4With3POverflow := makeCatalogWith(now, map[string]float64{synthBucketProNext: 1, synthBucket3P: 50}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4With3POverflow,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4With3POverflow, Buckets: newBucketCtrlAt(now, noR4With3POverflow),
 		})
 		wantTrue(t, ok && al == "opus-high" && en == synthCodeOpusHigh && fam == "anthropic",
 			"R4 3P overflow fallback got (%q,%q,%q,%v)", al, en, fam, ok)
 
 		noR4 := makeCatalogWith(now, map[string]float64{synthBucketProNext: 1, synthBucket3P: 35}, synthCodeAlphaXHigh, synthCodeBetaXHigh)
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: noR4, Buckets: newBucketCtrlAt(now, noR4),
 		})
 		wantTrue(t, ok && al == "alpha-high" && en == synthCodeAlphaHigh && fam == "google",
 			"quota fallback got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -164,7 +166,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 			poolRow{enum: synthCodeProOrch, pool: synthBucketProNext, bucket: synthBucketProNext, deg: 0.9},
 		)
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: degradedR4Cat, Congestion: congR4,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: degradedR4Cat, Buckets: newBucketCtrlAt(now, degradedR4Cat), Congestion: congR4,
 		})
 		wantTrue(t, ok && al == "alpha-high" && en == synthCodeAlphaHigh,
 			"healthy-first R3 over degraded R4 got (%q,%q,%v)", al, en, ok)
@@ -175,14 +177,14 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 			{Label: "Gemini Pro Next", ModelEnum: synthCodeProNext, BucketID: synthBucketProNext, QuotaKnown: true, QuotaPct: 70},
 		}
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: onlyDegradedR4, Congestion: congR4,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, JumpToCeiling: true, Models: onlyDegradedR4, Buckets: newBucketCtrlAt(now, onlyDegradedR4), Congestion: congR4,
 		})
 		wantTrue(t, ok && al == "pro-next" && en == synthCodeProNext,
 			"degraded R4 fallback got (%q,%q,%v)", al, en, ok)
 
 		// MaxRank=3 caps jump-to-ceiling at R3 even when Pro Next is healthy.
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, Role: RoleWorker, MaxRank: 3, JumpToCeiling: true, Models: healthy,
+			CurrentEnum: synthCodeLite, Role: RoleWorker, MaxRank: 3, JumpToCeiling: true, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, ok && al == "alpha-high" && en == synthCodeAlphaHigh,
 			"synth MaxRank=3 got (%q,%q,%v)", al, en, ok)
@@ -190,7 +192,7 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// Anthropic verifier opus-low jumps to opus-max ceiling.
 		al, en, _, fam, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: synthCodeOpusLow, Role: RoleVerifier, QuotaClass: QuotaClassVerifier,
-			JumpToCeiling: true, Models: healthy,
+			JumpToCeiling: true, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, ok && al == "opus-max" && en == synthCodeOpusMax && fam == "anthropic",
 			"synth Anth verifier ceiling got (%q,%q,%q,%v)", al, en, fam, ok)
@@ -198,17 +200,17 @@ func TestEscalationJump_SelectNextVerticalRung_JumpToCeiling(t *testing.T) {
 		// CustomLadder jump-to-ceiling picks highest healthy rung <= MaxRank.
 		ladder := []string{"flash-lite", "flash-next", "alpha-high", "pro-next"}
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, CustomLadder: ladder, JumpToCeiling: true, Models: healthy,
+			CurrentEnum: synthCodeLite, CustomLadder: ladder, JumpToCeiling: true, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, ok && al == "pro-next" && en == synthCodeProNext, "custom ladder ceiling got (%q,%q,%v)", al, en, ok)
 
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, CustomLadder: ladder, MaxRank: 3, JumpToCeiling: true, Models: healthy,
+			CurrentEnum: synthCodeLite, CustomLadder: ladder, MaxRank: 3, JumpToCeiling: true, Models: healthy, Buckets: healthyBC,
 		})
 		wantTrue(t, ok && al == "alpha-high" && en == synthCodeAlphaHigh, "custom ladder MaxRank=3 got (%q,%q,%v)", al, en, ok)
 
 		al, en, _, _, _, _, ok = SelectNextVerticalRung(VerticalEscalationRequest{
-			CurrentEnum: synthCodeLite, CustomLadder: ladder, JumpToCeiling: true, Models: healthy, Congestion: congR4,
+			CurrentEnum: synthCodeLite, CustomLadder: ladder, JumpToCeiling: true, Models: healthy, Buckets: healthyBC, Congestion: congR4,
 		})
 		wantTrue(t, ok && al == "alpha-high" && en == synthCodeAlphaHigh, "custom ladder healthy-first got (%q,%q,%v)", al, en, ok)
 	})

@@ -212,7 +212,7 @@ func TestJev_AllEightSwarmSurfacesAndCorrelation(t *testing.T) {
 		r.PermissionPolicy = schema.PermissionPolicyStrict
 	})
 	v1 := f.spawn("v1", RoleVerifier, "flash-next")
-	v2 := f.spawn("v2", RoleVerifier, "pro-max")
+	v2 := f.spawn("v2", RoleVerifier, "pro")
 
 	// plan_lint + cost_router (SuggestAutoTaskCostTier trivial for scan_files, explicit critical clamped to complex by MaxCostTierRank=3).
 	f.tasks(

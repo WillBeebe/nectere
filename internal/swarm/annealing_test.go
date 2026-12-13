@@ -143,7 +143,7 @@ func TestResolveAutoModel_TierMatchedVerifiersAndNarrowWorkers(t *testing.T) {
 func TestSpatialAutoDepthDecayAndGrantEnforcement(t *testing.T) {
 	h, _ := newAnnealHarness(t)
 	f0 := h.initSwarm("conv-depth-root", "Depth Root", "AutoDepthDecay", func(r *InitSwarmRequest) {
-		r.AutoSettle, r.Recursion = true, &RecursionPolicy{MaxDepth: 5, MaxChildrenPerNode: 5, MaxActiveSwarms: 16}
+		r.AutoSettle, r.AutoDispatch, r.Recursion = true, boolPtr(false), &RecursionPolicy{MaxDepth: 5, MaxChildrenPerNode: 5, MaxActiveSwarms: 16}
 	})
 	wantTrue(t, f0.snap.AutoDepthDecay && f0.snap.AnnealingMode == AnnealingModeBalanced, "InitSwarm root: %+v", f0.snap)
 	sproutChild := func(parent *swarmFixture, wName, wModel, verModel, tName, path, title string, readOnly bool, rec *RecursionPolicy) (*swarmFixture, *MemberRecord) {
@@ -188,7 +188,9 @@ func TestSpatialAutoDepthDecayAndGrantEnforcement(t *testing.T) {
 	wantTrue(t, InferModelCostRank(w2.ModelLabel, w2.ModelEnum, w2.ModelRequested) <= 2, "d2 auto worker rank > 2")
 	rep := f0.verifyTree(false)
 	wantTrue(t, rep.GoalPlanVerified && rep.DelegationVerified && rep.CrossTreeIndependent, "VerifySwarmTree failed: %+v", rep)
-	fND := h.initSwarm("conv-nd", "NoDecay", "NoDecay", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDepthDecay = true, boolPtr(false) })
+	fND := h.initSwarm("conv-nd", "NoDecay", "NoDecay", func(r *InitSwarmRequest) {
+		r.AutoSettle, r.AutoDispatch, r.AutoDepthDecay = true, boolPtr(false), boolPtr(false)
+	})
 	cND, _ := sproutChild(fND, "wnd", "pro-next", "", "tnd", "nd/**", "NoDecayChild", false, nil)
 	wantTrue(t, cND.snap.Recursion == nil || cND.snap.Recursion.MaxCostTierRank == 0, "expected MaxCostTierRank=0 when AutoDepthDecay=false")
 }
