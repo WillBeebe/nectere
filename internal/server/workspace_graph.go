@@ -764,12 +764,10 @@ func capitalizeFirst(s string) string {
 var (
 	elementPaletteKeys = []string{"ti", "kr", "ar", "xe", "c", "b", "si", "ga", "he", "li", "h", "ne"}
 	elementFullNames   = map[string]string{
-		"hydrogen": "h",
 		"helium":   "he",
 		"lithium":  "li",
 		"boron":    "b",
 		"carbon":   "c",
-		"neon":     "ne",
 		"silicon":  "si",
 		"argon":    "ar",
 		"titanium": "ti",

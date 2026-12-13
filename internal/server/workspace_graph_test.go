@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -381,12 +382,28 @@ func TestServer_WorkspaceGraphEndpoint(t *testing.T) {
 		if len(got.Solos) != 1 || got.Solos[0].ConvID != "conv-solo-1" || got.Solos[0].Label != "solo-fixer" {
 			t.Fatalf("expected solo session conv-solo-1, got %+v", got.Solos)
 		}
+		soloSessionID := got.Solos[0].SessionID
+		if soloSessionID == "" {
+			t.Fatalf("expected non-empty solo session_id, got %+v", got.Solos[0])
+		}
 		if len(got.Remotes) != 1 || got.Remotes[0].HostLabel != "edge-build-02" || got.Remotes[0].Title != "Remote Verifier Mesh" {
 			t.Fatalf("expected 1 remote session edge-build-02, got %+v", got.Remotes)
 		}
 
 		// Verify links: bus handoff (alpha->beta), lineage (alpha->child), overlap (overlap_notice + multi-owner leases + dirty files).
 		var hasBusHandoff, hasLineage bool
+		hasOverlapPair := func(a, b, wantPath string) bool {
+			wantFrom, wantTo := a, b
+			if wantFrom > wantTo {
+				wantFrom, wantTo = wantTo, wantFrom
+			}
+			for _, lk := range got.Links {
+				if lk.Kind == wsGraphLinkOverlap && lk.From == wantFrom && lk.To == wantTo && slices.Contains(lk.Paths, wantPath) {
+					return true
+				}
+			}
+			return false
+		}
 		overlapLinkCount := 0
 		for _, lk := range got.Links {
 			switch lk.Kind {
@@ -408,8 +425,17 @@ func TestServer_WorkspaceGraphEndpoint(t *testing.T) {
 		if !hasLineage {
 			t.Fatalf("expected lineage link %s -> %s, links=%+v", alphaSnap.SwarmID, childSnap.SwarmID, got.Links)
 		}
-		if overlapLinkCount == 0 {
-			t.Fatalf("expected overlap links, got %+v", got.Links)
+		if overlapLinkCount < 3 {
+			t.Fatalf("expected >=3 overlap links, got %d: %+v", overlapLinkCount, got.Links)
+		}
+		if !hasOverlapPair(alphaSnap.SwarmID, soloSessionID, "pkg/core/impl.go") {
+			t.Fatalf("expected overlap link pair (%s, %s) on pkg/core/impl.go, links=%+v", alphaSnap.SwarmID, soloSessionID, got.Links)
+		}
+		if !hasOverlapPair(alphaSnap.SwarmID, betaSnap.SwarmID, "pkg/shared/contract.go") {
+			t.Fatalf("expected overlap link pair (%s, %s) on pkg/shared/contract.go, links=%+v", alphaSnap.SwarmID, betaSnap.SwarmID, got.Links)
+		}
+		if !hasOverlapPair(betaSnap.SwarmID, soloSessionID, "pkg/dirty/shared_dirty.go") {
+			t.Fatalf("expected overlap link pair (%s, %s) on pkg/dirty/shared_dirty.go, links=%+v", betaSnap.SwarmID, soloSessionID, got.Links)
 		}
 
 		overlapByPath := map[string]WorkspaceGraphOverlap{}
@@ -427,6 +453,76 @@ func TestServer_WorkspaceGraphEndpoint(t *testing.T) {
 		// (c) From dirty file attributed to multiple owners (solo claim + beta lease) on pkg/dirty/shared_dirty.go
 		if ov, ok := overlapByPath["pkg/dirty/shared_dirty.go"]; !ok || len(ov.Owners) < 2 {
 			t.Fatalf("expected multi-owner dirty-file overlap on pkg/dirty/shared_dirty.go, overlaps=%+v", got.Overlaps)
+		}
+
+		// Verify ?swarm_id= resolves the workspace cleanly without ?ws=.
+		var bySwarmHint WorkspaceGraphResponse
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/workspaces/graph?swarm_id="+alphaSnap.SwarmID, nil, &bySwarmHint)
+		if bySwarmHint.WSKey != got.WSKey || len(bySwarmHint.Swarms) != len(got.Swarms) {
+			t.Fatalf("?swarm_id=%s without ?ws= returned ws_key=%q swarms=%d, want ws_key=%q swarms=%d",
+				alphaSnap.SwarmID, bySwarmHint.WSKey, len(bySwarmHint.Swarms), got.WSKey, len(got.Swarms))
+		}
+	})
+
+	t.Run("swarm_id_workspace_resolution_without_ws", func(t *testing.T) {
+		repoA := initTestGitRepoForWorktrees(t)
+		repoB := initTestGitRepoForWorktrees(t)
+		wsKeyA := activeconv.NormalizeWorkspaceKey(repoA)
+		wsKeyB := activeconv.NormalizeWorkspaceKey(repoB)
+		if wsKeyA == "" {
+			wsKeyA = repoA
+		}
+		if wsKeyB == "" {
+			wsKeyB = repoB
+		}
+
+		h := newServerTestHarness(t, true, func(c *Config) {
+			c.Token = "ws-graph-swarm-hint-tok"
+		})
+		ts := mustLiveServer(t, h.Handler)
+		ctx := t.Context()
+		autoDispatch := false
+
+		// Give repoA 2 swarms so default scoring prefers repoA over repoB (1 swarm).
+		swA1, err := h.Swarms.InitSwarm(ctx, swarm.InitSwarmRequest{
+			Title: "RepoA One", GoalPurpose: "Primary A1", WorkspaceURIs: []string{"file://" + repoA},
+			CoordinatorConvID: "conv-a1", CoordinatorModel: "Gemini 2.5 Pro", AutoDispatch: &autoDispatch,
+		})
+		if err != nil {
+			t.Fatalf("InitSwarm A1: %v", err)
+		}
+		if _, err := h.Swarms.InitSwarm(ctx, swarm.InitSwarmRequest{
+			Title: "RepoA Two", GoalPurpose: "Primary A2", WorkspaceURIs: []string{"file://" + repoA},
+			CoordinatorConvID: "conv-a2", CoordinatorModel: "Gemini 2.5 Flash", AutoDispatch: &autoDispatch,
+		}); err != nil {
+			t.Fatalf("InitSwarm A2: %v", err)
+		}
+		swB1, err := h.Swarms.InitSwarm(ctx, swarm.InitSwarmRequest{
+			Title: "RepoB One", GoalPurpose: "Secondary B1", WorkspaceURIs: []string{"file://" + repoB},
+			CoordinatorConvID: "conv-b1", CoordinatorModel: "Claude Sonnet 4.6", AutoDispatch: &autoDispatch,
+		})
+		if err != nil {
+			t.Fatalf("InitSwarm B1: %v", err)
+		}
+
+		var defaultResp WorkspaceGraphResponse
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/workspaces/graph", nil, &defaultResp)
+		if defaultResp.WSKey != wsKeyA {
+			t.Fatalf("default workspace got %q, want highest-activity %q", defaultResp.WSKey, wsKeyA)
+		}
+
+		var resolvedB WorkspaceGraphResponse
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/workspaces/graph?swarm_id="+swB1.SwarmID, nil, &resolvedB)
+		if resolvedB.WSKey != wsKeyB || len(resolvedB.Swarms) != 1 || resolvedB.Swarms[0].SwarmID != swB1.SwarmID {
+			t.Fatalf("?swarm_id=%s without ?ws= resolved to ws_key=%q swarms=%+v, want ws_key=%q swarm=%s",
+				swB1.SwarmID, resolvedB.WSKey, resolvedB.Swarms, wsKeyB, swB1.SwarmID)
+		}
+
+		var resolvedA WorkspaceGraphResponse
+		mustLiveOK(t, h, ts.URL, http.MethodGet, "/api/workspaces/graph?swarm="+swA1.SwarmID, nil, &resolvedA)
+		if resolvedA.WSKey != wsKeyA || len(resolvedA.Swarms) != 2 {
+			t.Fatalf("?swarm=%s without ?ws= resolved to ws_key=%q swarms=%d, want ws_key=%q swarms=2",
+				swA1.SwarmID, resolvedA.WSKey, len(resolvedA.Swarms), wsKeyA)
 		}
 	})
 
@@ -590,25 +686,33 @@ func TestWorkspaceGraph_EmbeddedContracts(t *testing.T) {
 		}
 	}
 
-	// 5) >=12px font-size floor across styles.css AND /app.js (CSS, inline styles, JS/SVG attributes).
+	// 5) >=12px font-size floor across styles.css AND /app.js (CSS, inline styles, JS/SVG attributes, including quoted 'font-size': 12).
 	fontReList := []*regexp.Regexp{
-		regexp.MustCompile(`(?i)font-size\s*[:=]\s*["']?([0-9]+(?:\.[0-9]+)?)(?:px)?`),
-		regexp.MustCompile(`(?i)fontSize\s*[:=]\s*["']?([0-9]+(?:\.[0-9]+)?)`),
+		regexp.MustCompile(`(?i)["']?font-size["']?\s*[:=]\s*["']?([0-9]+(?:\.[0-9]+)?)(?:px)?`),
+		regexp.MustCompile(`(?i)["']?fontSize["']?\s*[:=]\s*["']?([0-9]+(?:\.[0-9]+)?)`),
 	}
+	wsGraphFontCount := 0
 	for _, asset := range []struct {
 		name string
 		src  string
 	}{
 		{"/styles.css", stylesCSS},
 		{"/app.js", appJS},
+		{"06_workspace_graph.js", wsGraphJS},
 	} {
 		for _, re := range fontReList {
 			for _, m := range re.FindAllStringSubmatch(asset.src, -1) {
+				if asset.name == "06_workspace_graph.js" {
+					wsGraphFontCount++
+				}
 				if sz, err := strconv.ParseFloat(m[1], 64); err == nil && sz < 12.0 {
 					t.Errorf("%s has sub-12px font size: %q", asset.name, m[0])
 				}
 			}
 		}
+	}
+	if wsGraphFontCount == 0 {
+		t.Errorf("expected quoted 'font-size' matches in 06_workspace_graph.js, got 0")
 	}
 
 	// 6) Zero --vscode-*, zero alert/confirm/prompt, zero forbidden internal strings.
