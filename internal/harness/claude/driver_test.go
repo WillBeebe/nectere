@@ -424,7 +424,7 @@ func TestBuildCLIArgsAndPermissionModes(t *testing.T) {
 		SessionID:      "22222222-2222-4222-8222-222222222222",
 		ForkFromID:     "11111111-1111-4111-8111-111111111111",
 		ReadOnly:       true,
-		ApprovalPolicy: "yolo", // ReadOnly must enforce plan + disallowedTools over yolo!
+		ApprovalPolicy: "yolo", // Standalone read-only sessions stay in plan mode.
 	}, nil)
 	wantForkPrefix := []string{
 		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -436,6 +436,29 @@ func TestBuildCLIArgsAndPermissionModes(t *testing.T) {
 	}
 	if !slices.Equal(fork, wantForkPrefix) {
 		t.Fatalf("fork readonly args = %v, want %v", fork, wantForkPrefix)
+	}
+
+	scoped := TurnRequest{ReadOnly: true, ApprovalPolicy: "yolo", MCPURL: "http://127.0.0.1:44200/mcp", ExecToken: "test", ConfigDir: t.TempDir()}
+	for _, test := range []struct {
+		name   string
+		change func(*TurnRequest)
+	}{
+		{"no token", func(r *TurnRequest) { r.ExecToken = " " }},
+		{"no URL", func(r *TurnRequest) { r.MCPURL = "" }},
+		{"no config", func(r *TurnRequest) { r.ConfigDir = "" }},
+		{"explicit plan", func(r *TurnRequest) { r.ApprovalPolicy = "plan" }},
+		{"strict", func(r *TurnRequest) { r.ApprovalPolicy = "strict" }},
+	} {
+		req := scoped
+		test.change(&req)
+		if mode, _, allow := resolveEffectivePermissionMode(req); mode != "plan" || allow != "" {
+			t.Fatalf("%s: mode %q allowed %q", test.name, mode, allow)
+		}
+	}
+	wantTools := "Read,Grep,Glob,LS,mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_blackboard_query," +
+		"mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait,mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review"
+	if mode, deny, allow := resolveEffectivePermissionMode(scoped); mode != "dontAsk" || deny != "Bash,Edit,Write,NotebookEdit" || allow != wantTools {
+		t.Fatalf("scoped read-only mode %q denied %q allowed %q", mode, deny, allow)
 	}
 
 	// Verbatim permission modes: auto, acceptEdits, dontAsk, default.
@@ -1055,7 +1078,7 @@ func TestCLISubprocess_FakeClaudeFlagsEnvStdinRateLimitAndProcessGroupCancel(t *
 	dataDir := t.TempDir()
 	wsDir := t.TempDir()
 
-	// 1. Verify worker (yolo), verifier (plan + disallowedTools), stdin prompt, env hygiene, and fork.
+	// 1. Verify worker (yolo), verifier (scoped tools), stdin prompt, env hygiene, and fork.
 	drvRaw, err := harness.Open(context.Background(), harness.Config{
 		Host:           harness.HostClaude,
 		DataDir:        dataDir,
@@ -1109,7 +1132,7 @@ func TestCLISubprocess_FakeClaudeFlagsEnvStdinRateLimitAndProcessGroupCancel(t *
 		t.Fatalf("worker usage = %+v err=%v", usage, err)
 	}
 
-	// Read-only verifier must get --permission-mode plan --disallowedTools Edit,Write,NotebookEdit even with policy=yolo!
+	// Read-only verifier must get --permission-mode dontAsk with --disallowedTools Bash,Edit,Write,NotebookEdit and the nectere allow-list even with policy=yolo!
 	verID, err := drv.StartCascade(ctx, lsclient.StartCascadeParams{
 		AgentName:      "nexum-verifier",
 		RequestedModel: "sonnet",
@@ -1337,11 +1360,18 @@ func runHelperClaude() {
 
 	var prefix string
 	switch permMode {
-	case "plan":
+	case "dontAsk":
 		dIdx := slices.Index(args, "--disallowedTools")
-		if dIdx < 0 || dIdx+1 >= len(args) || args[dIdx+1] != "Edit,Write,NotebookEdit" {
-			fmt.Fprintf(os.Stderr, "plan mode missing --disallowedTools Edit,Write,NotebookEdit: %v\n", args)
+		if dIdx < 0 || dIdx+1 >= len(args) || args[dIdx+1] != "Bash,Edit,Write,NotebookEdit" {
+			fmt.Fprintf(os.Stderr, "read-only mode missing --disallowedTools Bash,Edit,Write,NotebookEdit: %v\n", args)
 			os.Exit(6)
+		}
+		// Read-only workers must still be able to call the nectere MCP tools to
+		// report; plan mode blocks them even when allow-listed.
+		aIdx := slices.Index(args, "--allowedTools")
+		if aIdx < 0 || aIdx+1 >= len(args) || args[aIdx+1] != readOnlyAllowedTools {
+			fmt.Fprintf(os.Stderr, "read-only mode missing scoped reporting tools: %v\n", args)
+			os.Exit(7)
 		}
 		prefix = "plan-ok:"
 	case "bypassPermissions":

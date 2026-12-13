@@ -294,6 +294,7 @@ func TestJevReplay_40SwarmStratifiedAndAll5Hooks(t *testing.T) {
 	dbDir := t.TempDir()
 	tr := &telMockDecisionTransport{}
 	cfg := decisions.DefaultConfig(dbDir)
+	cfg.Mode = decisions.ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	runner, err := decisions.NewShadowRunner(cfg)
@@ -414,6 +415,7 @@ func TestJevReplay_SQLiteStoreAndGroundTruthSignals(t *testing.T) {
 	// DryRun must NOT create or mutate any ShadowRunner store.
 	dbDir := t.TempDir()
 	cfg := decisions.DefaultConfig(dbDir)
+	cfg.Mode = decisions.ModeShadow
 	tr := &telMockDecisionTransport{}
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
@@ -488,6 +490,7 @@ func TestJevReplay_ValidationCancellationAndConcurrency(t *testing.T) {
 	// Concurrent dry-run + runner replays under -race.
 	seed45StratifiedSwarms(t, validDir)
 	cfg := decisions.DefaultConfig(t.TempDir())
+	cfg.Mode = decisions.ModeShadow
 	cfg.Transport = &telMockDecisionTransport{}
 	cfg.MaxQPS = -1
 	runner, err := decisions.NewShadowRunner(cfg)

@@ -143,16 +143,11 @@ func isInfraFailureText(raw string, isFailedSafely bool) bool {
 
 func isInfraCredentialText(low string) bool {
 	for _, needle := range []string{
-		"gcert",
-		"loas2",
-		"loas 2",
-		"loas_",
-		"loas credential",
-		"blade:sso",
-		"blade sso",
 		"sso credential",
 		"credential expired",
 		"credentials expired",
+		"certificate expired",
+		"auth token expired",
 	} {
 		if strings.Contains(low, needle) {
 			return true

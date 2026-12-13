@@ -180,6 +180,7 @@ func TestTelemetryJevExperimentsEndpoint_SwarmsRunnerFiltersAndIsolation(t *test
 	tr := &telMockDecisionTransport{}
 	dataDir := t.TempDir()
 	cfg := decisions.DefaultConfig(dataDir)
+	cfg.Mode = decisions.ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	runner, err := decisions.NewShadowRunner(cfg)

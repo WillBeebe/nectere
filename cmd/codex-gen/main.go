@@ -1268,6 +1268,14 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 	}
 
 	body = rewriteModelAndToolTokens(body)
+	const remoteGuide = "### Driving Antigravity from Codex over Comlink\n\n" +
+		"Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the **returned remote swarm ID** to every worker and task call. " +
+		"Keep any local coordination swarm ID separate. Omitting the ID can target the local swarm.\n\n" +
+		"1. Check the paired number with `nex_swarm_join(action=\"list\", peer=...)`. An empty list is a valid reply.\n" +
+		"2. Initialize with `host_peer` and `placement_policy=\"local_only\"`. Confirm `attached=true` and save `swarm_id` as `remote_id`.\n" +
+		"3. Read `nex_worker_manage(action=\"models\", swarm_id=remote_id)`, create the task there, then call `nex_worker_spawn(swarm_id=remote_id, transport=\"local\", ...)`. Local here means the Antigravity host. For a requested model, pin its catalog ID and disable spillover.\n" +
+		"4. Use `remote_id` for status, artifact reads, review, resolution and finish. Detach with `nex_swarm_join(action=\"leave\", swarm_id=remote_id)`. Close any local swarm separately.\n\n"
+	body = strings.Replace(body, "## Step 3 —", remoteGuide+"## Step 3 —", 1)
 
 	// Update Step 3 pool spawn example to Codex models instead of flash-lite/flash-next.
 	body = strings.ReplaceAll(body, `{"name": "ver-opus-low", "role": "verifier", "model": "cross-family verifier", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (trivial/standard)"},`, `{"name": "ver-primary", "role": "verifier", "model": "auto", "n": 1, "start_parked": true, "brief": "Cross-family / distinct-checkpoint witness (trivial/standard)"},`)

@@ -197,7 +197,7 @@ func TestBug16_192ConcurrentUnupgradedTransfersZeroThrashAndBoundedHeap(t *testi
 		fed.mu.Unlock()
 	}
 
-	// Spin up 3 independent simulated remote worker receivers (one per Cloudtop).
+	// Spin up 3 independent simulated remote worker receivers (one per host).
 	var recvWG sync.WaitGroup
 	for _, peerNum := range peers {
 		pn := peerNum

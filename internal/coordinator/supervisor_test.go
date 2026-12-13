@@ -262,6 +262,7 @@ func (m *mockJevTransport) CreateDecision(ctx context.Context, req decisions.Cre
 func newTestShadowRunner(t *testing.T, tr decisions.Transport) *decisions.ShadowRunner {
 	t.Helper()
 	cfg := decisions.DefaultConfig(t.TempDir())
+	cfg.Mode = decisions.ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	cfg.ABSampleRate = 0
@@ -613,6 +614,7 @@ func TestSupervisor_JevShadow_ZeroImpactOnHangErrorsAndClosedRunner(t *testing.T
 		},
 	}
 	hangCfg := decisions.DefaultConfig(t.TempDir())
+	hangCfg.Mode = decisions.ModeShadow
 	hangCfg.Transport = hangingTr
 	hangCfg.MaxQPS = -1
 	hangRunner, err := decisions.NewShadowRunner(hangCfg)

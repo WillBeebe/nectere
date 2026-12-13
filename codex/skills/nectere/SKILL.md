@@ -90,6 +90,15 @@ Full 42-agent catalog (`32` LLM `.toml` profiles + `10` Style #3 `agent.json` ex
 
 ---
 
+### Driving Antigravity from Codex over Comlink
+
+Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the **returned remote swarm ID** to every worker and task call. Keep any local coordination swarm ID separate. Omitting the ID can target the local swarm.
+
+1. Check the paired number with `nex_swarm_join(action="list", peer=...)`. An empty list is a valid reply.
+2. Initialize with `host_peer` and `placement_policy="local_only"`. Confirm `attached=true` and save `swarm_id` as `remote_id`.
+3. Read `nex_worker_manage(action="models", swarm_id=remote_id)`, create the task there, then call `nex_worker_spawn(swarm_id=remote_id, transport="local", ...)`. Local here means the Antigravity host. For a requested model, pin its catalog ID and disable spillover.
+4. Use `remote_id` for status, artifact reads, review, resolution and finish. Detach with `nex_swarm_join(action="leave", swarm_id=remote_id)`. Close any local swarm separately.
+
 ## Step 3 — Declare Tasks & Single-Call Spawn
 
 1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.

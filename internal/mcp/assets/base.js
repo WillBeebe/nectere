@@ -23,8 +23,31 @@ async function pp(pt){if(!ob(pt))return null;if(opts.onRefreshState)opts.onRefre
 on(bb,"click",obd);on(br,"click",()=>rfh());on(ba,"click",()=>ac(opts.buildContextPayload("")));
 on(W,"message",(ev)=>{if(ev.source&&ev.source!==W.parent)return;const m=ev.data;if(!ob(m)||m.jsonrpc!=="2.0")return;const hiD=m.id!==undefined&&m.id!==null;if(!m.method&&hiD){const e=pm.get(m.id);if(!e)return;clearTimeout(e.timer);pm.delete(m.id);if(m.error){const er=new Error(m.error.message||"RPC error");er.code=m.error.code;e.reject(er);}else e.resolve(m.result);return;}if(m.method&&hiD){if(m.method==="ping"||m.method==="ui/resource-teardown"){if(m.method==="ui/resource-teardown"){if(opts.onTeardown)opts.onTeardown();if(ro)ro.disconnect();pm.forEach((e)=>clearTimeout(e.timer));pm.clear();}post({jsonrpc:"2.0",id:m.id,result:{}});}else post({jsonrpc:"2.0",id:m.id,error:{code:-32601,message:"Method not found: "+m.method}});return;}if(m.method==="ui/notifications/host-context-changed"){Object.assign(hx,m.params||{});ah(hx);sr();}else if(m.method==="ui/notifications/tool-input"||m.method==="ui/notifications/tool-input-partial"){ti=(m.params&&m.params.arguments)||{};if(!tr)opts.onRenderLoading(ti);}else if(m.method==="ui/notifications/tool-result"){tr=m.params||{};rr(tr);}else if(m.method==="ui/notifications/tool-cancelled")sn("Cancelled"+(m.params&&m.params.reason?": "+m.params.reason:""));});
 on(W,"resize",()=>{if(wr)return;const raf=typeof requestAnimationFrame==="function"?requestAnimationFrame:(f)=>setTimeout(f,16);wr=raf(()=>{wr=0;if(opts.onResize)opts.onResize(tr);sr();});});
-function syncOA(){const o=oa();if(!ob(o))return;hr=true;hc={serverTools:fn(o.callTool),openLinks:fn(o.openExternal),message:fn(o.sendFollowUpMessage)};Object.assign(hx,{theme:o.theme==="dark"||o.theme==="light"?o.theme:hx.theme,displayMode:o.displayMode||hx.displayMode||"inline",availableDisplayModes:fn(o.requestDisplayMode)?["inline",FS]:["inline"],containerDimensions:o.maxHeight?{maxHeight:o.maxHeight}:hx.containerDimensions,safeAreaInsets:(o.safeArea&&o.safeArea.insets)||hx.safeAreaInsets});ah(hx);if(o.toolInput&&!ti){ti=o.toolInput;if(!tr&&o.toolOutput===undefined)opts.onRenderLoading(ti);}if(o.toolOutput!==undefined&&o.toolOutput!==null){const out=o.toolOutput;tr=(ob(out)&&("structuredContent" in out||"content" in out))?out:{structuredContent:out,_meta:o.toolResponseMetadata};rr(tr);}sr();}
-const ip=(async function init(){if(isOA()){await Promise.resolve();syncOA();on(W,"openai:set_globals",syncOA);}else{try{const r=await req("ui/initialize",{protocolVersion:PROTOCOL_VERSION,appInfo:{name:opts.appName,version:opts.appVersion},appCapabilities:{}});hi=(r&&r.hostInfo)||{};hc=(r&&r.hostCapabilities)||{};hx=(r&&r.hostContext)||{};hr=true;ah(hx);ntf("ui/notifications/initialized",{});}catch(_){hr=true;su();sn("Host bridge offline");}}if(typeof ResizeObserver==="function"&&$("app")){ro=new ResizeObserver(sr);ro.observe($("app"));}sr();})();
+function syncOA(){const o=oa();if(!ob(o))return;hr=true;Object.assign(hx,{theme:o.theme==="dark"||o.theme==="light"?o.theme:hx.theme,displayMode:o.displayMode||hx.displayMode||"inline",availableDisplayModes:fn(o.requestDisplayMode)?["inline",FS]:(hx.availableDisplayModes||["inline"]),containerDimensions:o.maxHeight?{maxHeight:o.maxHeight}:hx.containerDimensions,safeAreaInsets:(o.safeArea&&o.safeArea.insets)||hx.safeAreaInsets});ah(hx);if(o.toolInput&&!ti){ti=o.toolInput;if(!tr&&o.toolOutput===undefined)opts.onRenderLoading(ti);}if(o.toolOutput!==undefined&&o.toolOutput!==null){const out=o.toolOutput;tr=(ob(out)&&("structuredContent" in out||"content" in out))?out:{structuredContent:out,_meta:o.toolResponseMetadata};rr(tr);}sr();}
+// Codex can inject window.openai before its MCP Apps sandbox is ready.
+// Complete the parent handshake even when the compatibility API is present.
+const ip=(async function init(){
+  const legacy=isOA();
+  const handshake=req("ui/initialize",{protocolVersion:PROTOCOL_VERSION,appInfo:{name:opts.appName,version:opts.appVersion},appCapabilities:{}});
+  if(legacy){
+    on(W,"openai:set_globals",syncOA);
+    Promise.resolve().then(syncOA).catch(()=>sn("Waiting for host data"));
+  }
+  try{
+    const r=await handshake;
+    hi=(r&&r.hostInfo)||{};
+    // Keep negotiated capabilities separate from the live window.openai methods.
+    hc=(r&&r.hostCapabilities)||{};
+    hx=Object.assign({},hx,r&&r.hostContext);
+    hr=true;
+    ntf("ui/notifications/initialized",{});
+    ah(hx);
+  }catch(_){
+    hr=true;
+    su();
+    if(!legacy)sn("Host bridge offline");
+  }
+  if(typeof ResizeObserver==="function"&&$("app")){ro=new ResizeObserver(sr);ro.observe($("app"));}sr();})();
 return{contentEl:ce,setNote:sn,syncUI:su,scheduleSizeReport:sr,attachContext:ac,openBoard:obd,refresh:rfh,persistUIPrefs:pp,isRefreshing:()=>rf,canAttach:ca,getLastToolInput:()=>ti,getLastToolResult:()=>tr};
 }
 const persistUIPrefs=(h,p)=>h&&typeof h.persistUIPrefs==="function"?h.persistUIPrefs(p):Promise.resolve(null);

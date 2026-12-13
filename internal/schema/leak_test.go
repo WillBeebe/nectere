@@ -36,6 +36,7 @@ const (
 	ruleModelCodename = "internal_model_codename" // codename in a model context; never allowlisted
 	ruleHomePath      = "hardcoded_home_path"     // absolute workstation home directories
 	ruleBrand         = "internal_brand"          // legacy product brand
+	ruleInternalInfra = "internal_infra"          // internal auth, RPC, workstation, and tooling names
 )
 
 // internalModelCodes lists every internal M-code model identifier (M<code>)
@@ -127,6 +128,13 @@ var (
 	corpHostRe        = regexp.MustCompile(`corp\.goog(?:le\.com)?|user\.git\.corp|googleplex\.com|\.googlers\.com`)
 	internalFSPathRe  = regexp.MustCompile(`/google/(?:data|bin|src)(?:/|[^a-z0-9_.-]|$)`)
 	internalBrandRe   = regexp.MustCompile(`jet[\s_-]?ski`)
+	internalBladeRe   = regexp.MustCompile(`(?:^|[^a-z])(blade\s*:\s*[a-z]|blade\s+sso)`)
+
+	internalInfraSubstrings = []string{
+		"gcert", "prodcert", "uberproxy", "cloudtop", "g3doc", "buganizer",
+		"developer-transform", "shared-g3-gemini-quota", "beyond-api-gateway", "decision-snap",
+	}
+	internalInfraWords = map[string]bool{"loas": true, "citc": true}
 
 	codenameAlt            = strings.Join(internalCodenames, "|")
 	codenameModelContextRe = regexp.MustCompile(
@@ -380,6 +388,23 @@ func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent
 				record(ruleBrand, m)
 			}
 		}
+		for _, tok := range internalInfraSubstrings {
+			if strings.Contains(lower, tok) {
+				record(ruleInternalInfra, tok)
+			}
+		}
+		if strings.Contains(lower, "loas") || strings.Contains(lower, "citc") {
+			for _, word := range identifierWords(cand) {
+				if internalInfraWords[word] {
+					record(ruleInternalInfra, word)
+				}
+			}
+		}
+		if strings.Contains(lower, "blade") {
+			for _, m := range internalBladeRe.FindAllStringSubmatch(lower, -1) {
+				record(ruleInternalInfra, m[1])
+			}
+		}
 	}
 	for name := range lineVocab {
 		res.vocabHits[name]++
@@ -592,6 +617,21 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"internal/activeconv/meta.go", `DisplayName = "jetski"`, ruleBrand},
 		{"README.md", `Built for JetSki.`, ruleBrand},
 		{"README.md", `the jet-ski plugin`, ruleBrand},
+		// Internal auth, RPC, workstation, and tooling names.
+		{"internal/server/assets/js/03_ui.js", `Refresh credentials if gcert expired.`, ruleInternalInfra},
+		{"internal/foo.go", `reason := "gcert_expired"`, ruleInternalInfra},
+		{"internal/foo.go", `err := "LOAS2 handshake failed"`, ruleInternalInfra},
+		{"internal/foo.go", `path := "/run/loas/creds"`, ruleInternalInfra},
+		{"docs/guide.md", `run prodcertstatus or check uberproxy`, ruleInternalInfra},
+		{"internal/foo.go", `target := "blade:sso"`, ruleInternalInfra},
+		{"internal/foo.go", `msg := "blade sso expired"`, ruleInternalInfra},
+		{"internal/foo.go", `target := "blade:other-service"`, ruleInternalInfra},
+		{"internal/foo.go", `label := "cloudtop-64c"`, ruleInternalInfra},
+		{"docs/guide.md", `see g3doc, citc workspace, or buganizer`, ruleInternalInfra},
+		{"internal/foo.go", `url := "blade%3Asso"`, ruleInternalInfra},
+		{"internal/foo.go", `bucket := "developer-transform/shared-g3-gemini-quota"`, ruleInternalInfra},
+		{"internal/foo.go", `host := "beyond-api-gateway"`, ruleInternalInfra},
+		{"internal/foo.go", `svc := "decision-snap.service"`, ruleInternalInfra},
 		// go.mod / go.work replace directives.
 		{"go.mod", `replace github.com/WillBeebe/nexum/v2 => ../nexum`, ruleGoModReplace},
 		{"go.mod", `replace (`, ruleGoModReplace},
@@ -619,7 +659,8 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"docs/guide.md", `/home/$USER/x, /Users/<you>/y and $HOME/z are placeholders`},
 		{"docs/guide.md", `https://cloud.google.com/docs and https://github.com/google/uuid`},
 		{"README.md", `Apache-2.0 open-source plugin for Antigravity by WillBeebe.`},
-		// Ordinary words that merely contain a codename fragment.
+		// Ordinary words that merely contain a codename or infra fragment.
+		{"internal/foo.go", `const explicitConv, explicitCount = "a", 1`},
 		{"LICENSE", `      means any form of electronic, verbal, or written communication sent`},
 		{"docs/guide.md", `an affable narrator told ineffable fables about neonatal electronics`},
 		{"internal/foo_test.go", `t.Run("EnvEnabledAutoBindsRoutesBulkAndKeepsPrimaryOnlineOnAnswer", func(t *testing.T) {`},

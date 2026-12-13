@@ -27,6 +27,7 @@ func (m *mockBridgeDecisionTransport) CreateDecision(ctx context.Context, req de
 func newBridgeTestDecisionRunner(t *testing.T, tr decisions.Transport) *decisions.ShadowRunner {
 	t.Helper()
 	cfg := decisions.DefaultConfig("")
+	cfg.Mode = decisions.ModeShadow
 	cfg.DBPath = ""
 	cfg.Transport = tr
 	cfg.ABSampleRate = 0

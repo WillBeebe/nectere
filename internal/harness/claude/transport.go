@@ -287,27 +287,42 @@ func filterClaudeEnv(env []string) []string {
 	return out
 }
 
-func resolveEffectivePermissionMode(req TurnRequest) (mode string, disallowedTools string) {
-	if req.ReadOnly || isStrictPolicy(req.ApprovalPolicy) {
-		return "plan", "Edit,Write,NotebookEdit"
+// Plan mode prevents a leased worker from submitting its result. Only a
+// worker with a scoped MCP configuration and execution token gets reporting
+// tools. The daemon still checks the role and lease on each request.
+const readOnlyAllowedTools = "Read,Grep,Glob,LS," +
+	"mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_blackboard_query," +
+	"mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait," +
+	"mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review"
+
+func resolveEffectivePermissionMode(req TurnRequest) (mode, disallowedTools, allowedTools string) {
+	if isStrictPolicy(req.ApprovalPolicy) {
+		return "plan", "Edit,Write,NotebookEdit", ""
+	}
+	if req.ReadOnly {
+		if strings.TrimSpace(req.MCPURL) == "" || strings.TrimSpace(req.ExecToken) == "" ||
+			(strings.TrimSpace(req.MCPConfigPath) == "" && strings.TrimSpace(req.ConfigDir) == "") {
+			return "plan", "Edit,Write,NotebookEdit", ""
+		}
+		return "dontAsk", "Bash,Edit,Write,NotebookEdit", readOnlyAllowedTools
 	}
 	raw := strings.TrimSpace(req.ApprovalPolicy)
 	if raw == "" {
-		return "", ""
+		return "", "", ""
 	}
 	switch strings.ToLower(raw) {
 	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions":
-		return "bypassPermissions", ""
+		return "bypassPermissions", "", ""
 	case "auto":
-		return "auto", ""
+		return "auto", "", ""
 	case "acceptedits", "accept-edits", "accept_edits":
-		return "acceptEdits", ""
+		return "acceptEdits", "", ""
 	case "dontask", "dont-ask", "dont_ask":
-		return "dontAsk", ""
+		return "dontAsk", "", ""
 	case "default":
-		return "default", ""
+		return "default", "", ""
 	default:
-		return raw, ""
+		return raw, "", ""
 	}
 }
 
@@ -376,12 +391,15 @@ func BuildCLIArgs(req TurnRequest, extraArgs []string) []string {
 		args = append(args, "--effort", effort)
 	}
 
-	permMode, disallowed := resolveEffectivePermissionMode(req)
+	permMode, disallowed, allowed := resolveEffectivePermissionMode(req)
 	if permMode != "" {
 		args = append(args, "--permission-mode", permMode)
 	}
 	if disallowed != "" {
 		args = append(args, "--disallowedTools", disallowed)
+	}
+	if allowed != "" {
+		args = append(args, "--allowedTools", allowed)
 	}
 
 	for _, a := range extraArgs {
@@ -402,7 +420,7 @@ func (c *CLITransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStre
 		}
 	}
 
-	permMode, _ := resolveEffectivePermissionMode(req)
+	permMode, _, _ := resolveEffectivePermissionMode(req)
 	if err := validatePermissionForUID(permMode, c.geteuid()); err != nil {
 		return nil, err
 	}

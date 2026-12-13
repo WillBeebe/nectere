@@ -231,3 +231,41 @@ func TestPGIDStore_ReapOrphanPGIDs_RealAndSafetyGuards(t *testing.T) {
 		t.Fatal("expected other-live-owner row preserved when owner is alive")
 	}
 }
+
+func TestPGIDStore_UnknownStartTimeDefersCleanup(t *testing.T) {
+	for _, stage := range []string{"before term", "before kill"} {
+		t.Run(stage, func(t *testing.T) {
+			store, err := OpenPGIDStore(filepath.Join(t.TempDir(), "children.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			ctx := context.Background()
+			rec := ChildProcRecord{ID: "retry", OwnerPID: os.Getpid(), PGID: 9999998, StartTSUnix: time.Now().Unix()}
+			if err := store.Upsert(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			var signals []syscall.Signal
+			report, err := store.ReapOrphanPGIDs(ctx, ReapOptions{
+				GracePeriod: time.Millisecond,
+				isPGIDAlive: func(int) bool { return true },
+				pgidMinStartUnix: func(int) (int64, bool) {
+					if stage == "before kill" && len(signals) == 0 {
+						return rec.StartTSUnix, true
+					}
+					return 0, false
+				},
+				signalPGID: func(_ int, sig syscall.Signal) error { signals = append(signals, sig); return nil },
+			})
+			if err != nil || len(report.SkippedSafety) != 1 || len(report.Reaped) != 0 {
+				t.Fatalf("report=%+v err=%v", report, err)
+			}
+			if stage == "before term" && len(signals) != 0 || stage == "before kill" && (len(signals) != 1 || signals[0] != syscall.SIGTERM) {
+				t.Fatalf("unexpected signals: %v", signals)
+			}
+			if _, ok, err := store.Get(ctx, rec.ID); err != nil || !ok {
+				t.Fatalf("missing retry record: %v", err)
+			}
+		})
+	}
+}

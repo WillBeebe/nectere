@@ -170,6 +170,7 @@ func TestEvaluateSync_PrimarySecondaryAnswersAndAsyncStorePersist(t *testing.T) 
 	}
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = tr
 	cfg.MaxQPS = -1
 	cfg.ABSampleRate = 0
@@ -251,6 +252,7 @@ func TestEvaluateSync_TimeoutFailOpenRateLimitFallbackABAndNoLeak(t *testing.T) 
 		},
 	}
 	cfg := DefaultConfig(t.TempDir())
+	cfg.Mode = ModeShadow
 	cfg.Transport = slowTr
 	cfg.MaxQPS = -1
 	rSlow, err := NewShadowRunner(cfg)
@@ -298,6 +300,7 @@ func TestEvaluateSync_TimeoutFailOpenRateLimitFallbackABAndNoLeak(t *testing.T) 
 		},
 	}
 	qpsCfg := DefaultConfig(t.TempDir())
+	qpsCfg.Mode = ModeShadow
 	qpsCfg.Transport = fastTr
 	qpsCfg.MaxQPS = 4.0 // 250ms per slot
 	rQPS, err := NewShadowRunner(qpsCfg)
@@ -347,6 +350,7 @@ func TestEvaluateSync_TimeoutFailOpenRateLimitFallbackABAndNoLeak(t *testing.T) 
 		},
 	}
 	abCfg := DefaultConfig(t.TempDir())
+	abCfg.Mode = ModeShadow
 	abCfg.Transport = abTr
 	abCfg.MaxQPS = -1
 	abCfg.ABSampleRate = 0.10
@@ -392,6 +396,7 @@ func TestEvaluateSync_TimeoutFailOpenRateLimitFallbackABAndNoLeak(t *testing.T) 
 
 	// 4) Concurrent EvaluateSync + Close under -race.
 	raceCfg := DefaultConfig(t.TempDir())
+	raceCfg.Mode = ModeShadow
 	raceCfg.Transport = fastTr
 	raceCfg.MaxQPS = -1
 	rRace, err := NewShadowRunner(raceCfg)

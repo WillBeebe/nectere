@@ -503,6 +503,10 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 			f.mu.Unlock()
 			return true
 		}
+		if op.NectereOp == OpHostHello {
+			f.tryPromotePendingLaneToPrimary(ctx, peerNum, ev.Call, ev.From, op)
+			return true
+		}
 		if op.NectereOp == OpArtifactChunk || op.NectereOp == OpArtifactAck {
 			f.mu.Lock()
 			if cur := f.circuits[peerNum]; cur != nil {
@@ -936,6 +940,14 @@ func (f *PeerSessions) handleHostHello(ctx context.Context, peerNum, callID, evF
 }
 
 func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage) {
+	f.tryPromoteSecondaryToPrimary(ctx, peerNum, callID, evFrom, op, false)
+}
+
+func (f *PeerSessions) tryPromotePendingLaneToPrimary(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage) {
+	f.tryPromoteSecondaryToPrimary(ctx, peerNum, callID, evFrom, op, true)
+}
+
+func (f *PeerSessions) tryPromoteSecondaryToPrimary(ctx context.Context, peerNum, callID, evFrom string, op remoteOpMessage, fromPending bool) {
 	if (op.ProtoVersion != ComlinkProtoV2 && op.ProtoVersion != ComlinkProtoV3) || op.DaemonPub == nil || op.DaemonPub.Validate() != nil || len(op.HelloNonce) < 16 {
 		telemetry.Default().Comlink.ObserveSentinelError(sentinelErrUnauthorizedStream)
 		return
@@ -950,7 +962,16 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 	wkPin, hasWorkerAllow := f.allowedWorkers[peerNum]
 	wsPin, hasWSAllow := f.workspacePeers[peerNum]
 	c := f.circuits[peerNum]
-	if c == nil || c.bulkCallID != callID || c.bulkConfirmed {
+	if c == nil {
+		f.mu.Unlock()
+		return
+	}
+	if fromPending {
+		if c.pendingInboundLanes == nil || c.pendingInboundLanes[callID].IsZero() {
+			f.mu.Unlock()
+			return
+		}
+	} else if c.bulkCallID != callID || c.bulkConfirmed {
 		f.mu.Unlock()
 		return
 	}
@@ -988,7 +1009,16 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 	var client *Client
 	f.mu.Lock()
 	c = f.circuits[peerNum]
-	if c == nil || c.bulkCallID != callID || c.bulkConfirmed {
+	if c == nil {
+		f.mu.Unlock()
+		return
+	}
+	if fromPending {
+		if c.pendingInboundLanes == nil || c.pendingInboundLanes[callID].IsZero() {
+			f.mu.Unlock()
+			return
+		}
+	} else if c.bulkCallID != callID || c.bulkConfirmed {
 		f.mu.Unlock()
 		return
 	}
@@ -1004,9 +1034,13 @@ func (f *PeerSessions) tryPromoteUnconfirmedBulkToPrimary(ctx context.Context, p
 		c.helloTimer.Stop()
 		c.helloTimer = nil
 	}
-	c.bulkCallID = ""
-	c.bulkInbound = false
-	c.bulkConfirmed = false
+	if fromPending {
+		delete(c.pendingInboundLanes, callID)
+	} else {
+		c.bulkCallID = ""
+		c.bulkInbound = false
+		c.bulkConfirmed = false
+	}
 	c.callID = callID
 	c.inbound = true
 	resetHandshakeStateLocked(c)

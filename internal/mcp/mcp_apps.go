@@ -94,14 +94,14 @@ var mcpAppSpecs = []mcpAppSpec{
 		URI:         MCPAppSwarmCardURI,
 		Name:        "nectere-swarm-card",
 		Title:       "Nectere Swarm Card",
-		Description: "Inline Nexum Swarm status card displaying progress, tasks, remote Cloudtop hosts, witnesses, Accords, and attention alerts.",
+		Description: "Inline Nexum Swarm status card displaying progress, tasks, remote peer hosts, witnesses, Accords, and attention alerts.",
 		AssetPath:   "assets/swarm-card.html",
 	},
 	{
 		URI:         MCPAppMeshCardURI,
 		Name:        "nectere-mesh-card",
 		Title:       "Nectere Mesh Card",
-		Description: "Inline Comlink v2 federation peer directory card showing Cloudtop peers, capacity slots, latency, git_ref, DualLane, and outcomes_v1 status.",
+		Description: "Inline Comlink v2 federation peer directory card showing remote peers, capacity slots, latency, git_ref, DualLane, and outcomes_v1 status.",
 		AssetPath:   "assets/mesh-card.html",
 	},
 	{

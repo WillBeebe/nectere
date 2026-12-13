@@ -168,6 +168,7 @@ type hookInput struct {
 	Error                string        `json:"error,omitempty"`
 	ToolCall             *hookToolCall `json:"toolCall"`
 	codex                bool
+	claude               bool
 }
 
 func main() {
@@ -316,6 +317,9 @@ func handlePreToolUse(in hookInput) map[string]any {
 func (in hookInput) discoverRuntime() (*activeconv.RuntimeInfo, string, error) {
 	if in.codex {
 		return activeconv.DiscoverCodexRuntime()
+	}
+	if in.claude {
+		return activeconv.DiscoverClaudeRuntime()
 	}
 	return activeconv.DiscoverRuntime()
 }
@@ -612,11 +616,6 @@ func hasWorkspaceMarker(wsKey string) bool {
 func callSidecarHook(path string, in hookInput, timeout time.Duration) map[string]any {
 	rt, _, err := in.discoverRuntime()
 	return callSidecarJSONWithRuntime(path, in, timeout, rt, err)
-}
-
-func callSidecarJSON(path string, payloadObj any, timeout time.Duration) map[string]any {
-	rt, _, err := activeconv.DiscoverRuntime()
-	return callSidecarJSONWithRuntime(path, payloadObj, timeout, rt, err)
 }
 
 func callSidecarJSONWithRuntime(path string, payloadObj any, timeout time.Duration, rt *activeconv.RuntimeInfo, err error) map[string]any {

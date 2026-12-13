@@ -2013,7 +2013,7 @@
         activeTask: isDormant ? 'offline (opt-in)' : (uiState.nc4HeavySim && heavyTarget === 1 ? '⚡ AUTO-ROUTED: heavy_compute race test ✓' : '14 / 64 slots · ready'),
       },
       {
-        name: 'Remote Cloudtop · GPU (16c)',
+        name: 'Remote Host · GPU (16c)',
         role: 'Verifier Farm + Parallel Integration Pool',
         score: isDormant ? 'OFFLINE' : 'ScoreHost: 84',
         cpuIdle: isDormant ? 'dormant' : '88% idle',

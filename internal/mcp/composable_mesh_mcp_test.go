@@ -857,6 +857,7 @@ func TestComposableMeshMCP_AttachedRemoteDecisionEvalBypassesOpSwarmRPC(t *testi
 	h.Mgr.SetRemoteDecisionEvaluator(deval)
 
 	cfg := decisions.DefaultConfig("")
+	cfg.Mode = decisions.ModeShadow
 	cfg.DBPath = ""
 	cfg.Transport = mcpLocalDecisionTransport{}
 	cfg.ABSampleRate = 0

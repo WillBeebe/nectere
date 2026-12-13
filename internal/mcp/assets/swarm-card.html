@@ -593,14 +593,14 @@
       html+=n.isGhost?pillHTML(n.ghostBadge,"pill-ghost"):(n.isHeld?pillHTML("⏸ On hold","pill-warn"):pillHTML(n.raw.status,statusTone(n.raw.status)));
       if(n.raw.assignee)html+=pillHTML("@"+n.raw.assignee);
       const tb=resolveModelBadge(n.member||n.raw,modelIconPack);if(tb.fullLabel)html+=pillHTML(tb.fullLabel);
-      if(n.hostTag)html+=pillHTML("Cloudtop: "+n.hostTag,"pill-info");
+      if(n.hostTag)html+=pillHTML("Host: "+n.hostTag,"pill-info");
       if(n.pips&&n.pips.length>0)html+='<span class="meta-row" title="Witness reviews">'+n.pips.map((p)=>'<span class="wit-pip" data-verdict="'+esc(p.state)+'" title="@'+esc(p.name)+": "+esc(p.state)+'"></span>').join("")+"</span>";
     }else if(n.kind==="accord"&&n.raw){
       html+=pillHTML(n.raw.privacy||"public",n.accordType==="sealed"?"pill-sealed":"")+pillHTML(n.raw.phase||"open",statusTone(n.raw.phase));
     }else if(n.raw){
       html+=pillHTML(n.raw.state||"active",statusTone(n.raw.state));
       const mb=resolveModelBadge(n.member||n.raw,modelIconPack);if(mb.fullLabel)html+=pillHTML(mb.fullLabel);
-      if(n.hostTag)html+=pillHTML("Cloudtop: "+n.hostTag,"pill-info");
+      if(n.hostTag)html+=pillHTML("Host: "+n.hostTag,"pill-info");
     }
     html+='</div><div class="btn-group">'+(canAttach?'<button type="button" class="mini-btn" data-act="attach-node" title="Attach this node to your chat prompt for steering">Attach node</button>':"")+'<button type="button" class="mini-btn ghost-btn" data-act="clear-select" aria-label="Close">✕</button></div></div>';
     if(n.raw&&n.raw.purpose)html+='<div class="inspector-purpose">'+esc(trimText(n.raw.purpose,200))+"</div>";
@@ -691,7 +691,7 @@
     const lines=[hdr,"Status: "+(snap.status||"active")+(snap.paused?" (On hold)":"")+" | Progress: "+prog];
     for(const n of st.taskOrder.slice(0,20)){
       const t=tasksMap[n];if(!t)continue;
-      const m=t.assignee&&members[t.assignee]?members[t.assignee]:null,peer=m&&m.comlink_peer?" cloudtop="+m.comlink_peer:"";
+      const m=t.assignee&&members[t.assignee]?members[t.assignee]:null,peer=m&&m.comlink_peer?" peer="+m.comlink_peer:"";
       lines.push("- "+n+": "+t.status+(t.assignee?" (@"+t.assignee+peer+")":"")+" witnesses="+(Array.isArray(t.reviews)?t.reviews.length:0)+"/"+(Array.isArray(t.required_witnesses)?t.required_witnesses.length:0));
     }
     return{label:"Swarm: "+(snap.title?shortHex(snap.title,28):(snap.swarm_id||"Swarm"))+" ("+st.accepted+"/"+st.effectiveTotal+")",text:lines.join("\n")};

@@ -677,6 +677,7 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 
 	// 3. Fail open to FallbackDecider when primary transport fails.
 	cfgFB := decisions.DefaultConfig(t.TempDir())
+	cfgFB.Mode = decisions.ModeShadow
 	cfgFB.Transport = &jevMockTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return decisions.CreateDecisionResponse{}, decisions.ErrDecisionsUnavailable

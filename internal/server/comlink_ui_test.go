@@ -202,7 +202,7 @@ assert(domIds['freshness-mesh-peers'].innerHTML.includes('data-progress-style="e
 N.ui.setProgressStyle('breakout', { persist: false });
 assertHidden('healthy', 'btn-popover-refresh-creds', 'connection-banner');
 
-nextFetchHandler = () => mkMesh([{ ...mkAlpha(), supports_git_ref_remote: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'laptop-edge', online: false, state: 'reconnecting', hello_verified: false, ineligible_reason: 'gcert_expired', free_slots: 0, max_local_workers: 8, rtt_ms: 85 }], true, 1);
+nextFetchHandler = () => mkMesh([{ ...mkAlpha(), supports_git_ref_remote: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'laptop-edge', online: false, state: 'reconnecting', hello_verified: false, ineligible_reason: 'auth_expired', free_slots: 0, max_local_workers: 8, rtt_ms: 85 }], true, 1);
 await N.refreshFederationPeers(true);
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-err'), 'degraded badge');
 assertShown('degraded', 'btn-popover-refresh-creds', 'connection-banner', 'btn-refresh-creds');
@@ -212,7 +212,17 @@ assert(credRefreshCalls === 2, '2 refresh calls');
 nextFetchHandler = () => mkMesh([mkAlpha(), { peer_number: 'mother00gamma00011112222', peer_short_id: 'mother00gamma000', profile_name: 'desk-linux', online: false, state: 'offline', ineligible_reason: 'no_circuit', free_slots: 0, max_local_workers: 8 }], false, 1);
 await N.refreshFederationPeers(true);
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-warn') && domIds['connection-banner'].classList.contains('warn'), 'offline warn');
-assertShown('offline', 'connection-banner', 'btn-popover-refresh-creds', 'btn-refresh-creds');
+assertShown('offline', 'connection-banner');
+assertHidden('offline hides cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds');
+assert(domIds['connection-banner-text'].textContent.includes('Check that remote peers are running and reachable.'), 'generic offline hint');
+assert(domIds['freshness-mesh-alert'].textContent.includes('Check that remote peers are running and reachable.'), 'generic popover hint');
+assert(!/fido2|\bssh\b/i.test(domIds['connection-banner-text'].textContent + ' ' + domIds['freshness-mesh-alert'].textContent), 'no transport-specific cred hint in default UI');
+
+N.state.health = { ls_connected: true, mesh_degraded_hint: 'Check custom VPN session.' };
+N.ui.renderFederationMesh();
+N.ui.syncConnectionBanner();
+assert(domIds['connection-banner-text'].textContent.includes('Check custom VPN session.'), 'overlay banner hint');
+assert(domIds['freshness-mesh-alert'].textContent.includes('Check custom VPN session.'), 'overlay popover hint');
 })());
 `
 	runJSHarness(t, "comlink_ui_runtime_test",

@@ -18,7 +18,7 @@ type TextprotoMapping struct {
 }
 
 // MarshalQuotaBucketExtensionTextproto builds the Stubby request_extensions_file
-// payload for Beyond's QuotaBucketExtension (e.g. "developer-transform/shared-g3-gemini-quota").
+// payload for Beyond's QuotaBucketExtension (e.g. "my-team/my-quota-bucket").
 func MarshalQuotaBucketExtensionTextproto(bucket string) (string, error) {
 	b := strings.TrimSpace(bucket)
 	team, name, ok := strings.Cut(b, "/")

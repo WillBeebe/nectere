@@ -930,6 +930,31 @@ func (wb *workspaceBus) applyRepoAndEnsureRoomLocked(rHydrated *workspaceRoom, w
 	return r
 }
 
+// maxRoomLogLineBytes caps a single room-log line, matching the previous
+// bufio.Scanner limit.
+const maxRoomLogLineBytes = 4 * 1024 * 1024
+
+// readBoundedLine returns the next '\n'-terminated line from br. A line longer
+// than max is consumed through its newline without being retained and reported
+// as tooLong, so a corrupt log cannot force unbounded allocation. At EOF it
+// returns any final unterminated line together with the read error.
+func readBoundedLine(br *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, rerr := br.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(chunk) > max {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return line, tooLong, rerr
+	}
+}
+
 // hydrateRoom loads a room's marker and JSONL log strictly outside wb.mu.
 func (wb *workspaceBus) hydrateRoom(wsKey string) *workspaceRoom {
 	norm := activeconv.NormalizeWorkspaceKey(wsKey)
@@ -956,11 +981,20 @@ func (wb *workspaceBus) hydrateRoom(wsKey string) *workspaceRoom {
 			if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
 				approxBytes = info.Size()
 				if f, err := os.Open(p); err == nil {
-					sc := bufio.NewScanner(f)
-					sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-					for sc.Scan() {
+					// bufio.Scanner stops silently at the first over-long line, which
+					// would drop every later event and regress busSeq/lastHash (reusing
+					// Seq numbers and forking the hash chain on the next publish). Read
+					// line by line, discarding any line over maxRoomLogLineBytes without
+					// buffering it, so one oversized/corrupt entry is skipped while the
+					// rest of the log is still replayed and memory stays bounded.
+					br := bufio.NewReaderSize(f, 64*1024)
+					for {
+						raw, tooLong, readErr := readBoundedLine(br, maxRoomLogLineBytes)
+						if readErr != nil && len(raw) == 0 && !tooLong {
+							break
+						}
 						var ev WorkspaceEvent
-						if line := bytes.TrimSpace(sc.Bytes()); len(line) > 0 && json.Unmarshal(line, &ev) == nil {
+						if line := bytes.TrimSpace(raw); !tooLong && len(line) > 0 && json.Unmarshal(line, &ev) == nil {
 							busSeq = max(busSeq, ev.Seq)
 							lastHash = cmp.Or(ev.EntrySHA256, lastHash)
 							if ev.OriginMsgID != "" {
@@ -972,6 +1006,9 @@ func (wb *workspaceBus) hydrateRoom(wsKey string) *workspaceRoom {
 							if ev.Kind != workspaceEventCompactionBoundary {
 								events = append(events, ev)
 							}
+						}
+						if readErr != nil {
+							break
 						}
 					}
 					_ = f.Close()

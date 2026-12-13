@@ -599,7 +599,8 @@ func postPreToolTicketToEndpoint(endpoint string, cin cursorHookInput, in hookIn
 		HookEventName:      firstNonEmptyStr(cin.HookEventName, "preToolUse"),
 		WorkspacePaths:     in.WorkspacePaths,
 	}
-	return callSidecarJSON(endpoint, req, 120*time.Millisecond)
+	rt, _, err := in.discoverRuntime()
+	return callSidecarJSONWithRuntime(endpoint, req, 120*time.Millisecond, rt, err)
 }
 
 func cursorCanonicalArgsSHA256(args map[string]any) string {

@@ -52,7 +52,17 @@ func setupHookEnv(t *testing.T) (baseDir, rtPath string) {
 	t.Setenv("ANTIGRAVITY_DAG_RUNTIME_FILE", "")
 	t.Setenv("NECTERE_HOOK_FORMAT", "")
 	t.Setenv("NECTERE_WORKSPACE_TRACK_SOLO", "")
+	clearHostDetectEnv(t)
 	return baseDir, rtPath
+}
+
+// clearHostDetectEnv clears the env vars host auto-detection reads so the
+// suite behaves the same when run from inside Claude Code or OpenCode.
+func clearHostDetectEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range append(append([]string{}, claudeHookEnvKeys...), openCodeHookEnvKeys...) {
+		t.Setenv(k, "")
+	}
 }
 
 func writeRuntimeJSON(t *testing.T, path string, rt activeconv.RuntimeInfo) {

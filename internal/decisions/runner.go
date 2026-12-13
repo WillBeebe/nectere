@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 // Config configures ShadowRunner, Transport, and SQLite Store behavior.
@@ -51,19 +53,22 @@ type Config struct {
 	ActiveHooksSet         bool
 }
 
-// DefaultConfig returns production defaults for ShadowRunner.
+// DefaultConfig returns defaults for ShadowRunner seeded from the active ModelProfile.
+// Public installs default to ModeOff with empty proxy, Stubby target, and quota bucket so
+// nothing is probed unless explicitly configured via profile or environment variables.
 func DefaultConfig(dataDir string) Config {
+	prof := modelprofile.Active()
 	return Config{
-		Mode:                   ModeShadow,
+		Mode:                   normalizeMode(prof.DecisionsDefaultMode),
 		Model:                  DefaultModel,
 		FallbackModel:          FallbackModel,
 		ABModel:                DefaultABModel,
 		ABSampleRate:           DefaultABSampleRate,
-		QuotaBucket:            DefaultQuotaBucket,
+		QuotaBucket:            prof.DecisionsQuotaBucket,
 		TransportKind:          TransportAuto,
-		LocalProxyURL:          DefaultLocalProxyURL,
+		LocalProxyURL:          prof.DecisionsLocalProxyURL,
 		StubbyBin:              "stubby",
-		StubbyTarget:           DefaultStubbyTarget,
+		StubbyTarget:           prof.DecisionsStubbyTarget,
 		HTTPBaseURL:            DefaultHTTPBaseURL,
 		DBPath:                 ResolveShadowDBPath(dataDir),
 		ActiveHooks:            []string{HookCostRouter, HookDAGReflex, HookDissentTriage},
@@ -91,12 +96,12 @@ func firstNonEmptyEnv(keys ...string) string {
 
 func normalizeMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", ModeShadow, "on", "true", "1", "yes":
+	case ModeShadow, "on", "true", "1", "yes":
 		return ModeShadow
-	case ModeOff, "disabled", "false", "0", "no", "none":
+	case "", ModeOff, "disabled", "false", "0", "no", "none":
 		return ModeOff
 	default:
-		return ModeShadow
+		return ModeOff
 	}
 }
 
@@ -340,7 +345,7 @@ func (l *qpsLimiter) reserve(now time.Time) time.Duration {
 // Returns nil when mode=off.
 func NewShadowRunnerFromEnv(dataDir string) *ShadowRunner {
 	cfg := ConfigFromEnv(dataDir)
-	if strings.EqualFold(strings.TrimSpace(cfg.Mode), ModeOff) {
+	if normalizeMode(cfg.Mode) == ModeOff {
 		return nil
 	}
 	r, err := NewShadowRunner(cfg)
@@ -357,9 +362,9 @@ func NewShadowRunnerFromEnv(dataDir string) *ShadowRunner {
 }
 
 // NewShadowRunner constructs and starts a bounded ShadowRunner with cfg.
-// Returns (nil, nil) if cfg.Mode is explicitly ModeOff.
+// Returns (nil, nil) unless cfg.Mode enables shadow mode.
 func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
-	if normalizeMode(cfg.Mode) == ModeOff && strings.TrimSpace(cfg.Mode) != "" {
+	if normalizeMode(cfg.Mode) == ModeOff {
 		return nil, nil
 	}
 	model := strings.TrimSpace(cfg.Model)
@@ -381,9 +386,6 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 	abRate = max(0.0, min(1.0, abRate))
 
 	quotaBucket := strings.TrimSpace(cfg.QuotaBucket)
-	if quotaBucket == "" {
-		quotaBucket = DefaultQuotaBucket
-	}
 	maxQPS := cfg.MaxQPS
 	if maxQPS == 0 {
 		maxQPS = DefaultMaxQPS
@@ -460,10 +462,7 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 				Deadline:    callTimeout,
 			})
 		default:
-			proxyURL := cfg.LocalProxyURL
-			if strings.TrimSpace(cfg.TransportKind) == "" && proxyURL == "" {
-				proxyURL = DefaultLocalProxyURL
-			}
+			proxyURL := strings.TrimSpace(cfg.LocalProxyURL)
 			transport = NewAutoTransport(AutoTransportConfig{
 				LocalProxyURL: proxyURL,
 				QuotaBucket:   quotaBucket,

@@ -314,7 +314,7 @@ func TestContextServe_Search(t *testing.T) {
 func TestContextServe_ResolveUri(t *testing.T) {
 	srv := (&mockContextSidecar{
 		swarms:     []map[string]any{{"swarm_id": "swm-1", "title": "Swarm One", "status": "active"}},
-		peers:      []map[string]any{{"peer_short_id": "p-1", "host_label": "cloudtop-1", "online": true}},
+		peers:      []map[string]any{{"peer_short_id": "p-1", "host_label": "worker-1", "online": true}},
 		pipelines:  []map[string]any{{"id": "pipe-1", "name": "Pipe One"}},
 		workspaces: []map[string]any{{"ws_key": "/tmp/ws-proj", "branch": "main"}},
 	}).start(t)

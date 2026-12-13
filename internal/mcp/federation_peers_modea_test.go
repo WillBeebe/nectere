@@ -393,7 +393,7 @@ func TestFederationPeersModeA_RichTelemetryDisplayAndIneligibleReasons(t *testin
 			{
 				PeerNumber:                "+15550000002",
 				PeerShortID:               "peer2",
-				HostLabel:                 "cloudtop-64c",
+				HostLabel:                 "worker-64c",
 				State:                     "READY",
 				Online:                    true,
 				Eligible:                  true,
@@ -465,7 +465,7 @@ func TestFederationPeersModeA_RichTelemetryDisplayAndIneligibleReasons(t *testin
 		"1/3 eligible (3 total)",
 		`host_label="local-devbox"`,
 		"self=+15550000001",
-		"- cloudtop-64c (`peer2`)",
+		"- worker-64c (`peer2`)",
 		"state=READY (eligible)",
 		"score=1324 free_slots=6/8 role=worker",
 		"cpu=64c idle=94% load=1.25 psi=0.4%",
@@ -498,7 +498,7 @@ func TestFederationPeersModeA_RichTelemetryDisplayAndIneligibleReasons(t *testin
 	if snap.Count != 3 || snap.EligibleCount != 1 || snap.HostLabel != "local-devbox" {
 		t.Fatalf("unexpected header counts/label: %+v", snap)
 	}
-	if len(snap.Peers) != 3 || snap.Peers[0].HostLabel != "cloudtop-64c" || snap.Peers[0].CPUCores != 64 || !snap.Peers[0].DualLaneReady {
+	if len(snap.Peers) != 3 || snap.Peers[0].HostLabel != "worker-64c" || snap.Peers[0].CPUCores != 64 || !snap.Peers[0].DualLaneReady {
 		t.Fatalf("unexpected peer[0] snapshot: %+v", snap.Peers)
 	}
 	if txt := firstText(res); !strings.Contains(txt, "Comlink Federation Peers: 1/3 eligible (3 total)") {
@@ -538,7 +538,7 @@ func TestModeAEndToEnd_PlacementPolicyHeavyComputeAndFederationPeers(t *testing.
 			{
 				PeerNumber:  remotePeerID,
 				PeerShortID: "mother009999",
-				HostLabel:   "cloudtop-remote",
+				HostLabel:   "worker-remote",
 				State:       "online",
 				Online:      true,
 				Eligible:    true,

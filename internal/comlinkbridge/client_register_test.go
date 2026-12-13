@@ -76,3 +76,17 @@ func TestClientRegister(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalPairingConfig(t *testing.T) {
+	t.Setenv("NECTERE_COMLINK_HANDSET", "/handset")
+	t.Setenv("NECTERE_COMLINK_STATE", "/state")
+	t.Setenv("NECTERE_COMLINK_LOCAL_CONFIG", " /state/local.json ")
+	cfg, ok := ConfigFromEnv()
+	if !ok || cfg.LocalConfig != "/state/local.json" {
+		t.Fatal("missing local pairing config")
+	}
+	cfg.LocalConfig = "relative"
+	if _, err := ConnectSubprocess(context.Background(), cfg, ClientOptions{}); err == nil || err.Error() != "comlinkbridge: absolute local pairing config required" {
+		t.Fatal("relative config accepted", err)
+	}
+}
