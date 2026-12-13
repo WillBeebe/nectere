@@ -606,6 +606,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			routingBucketID = m.bucketCtrl.CanonicalBucketForModel(nonEmpty(modelEnum, requestedModel), modelLabel)
 		}
 		routingFamily := nonEmpty(reqProviderFamily, modelFamily)
+		// Batch and pool spawns select a host for many members within milliseconds, long
+		// before the chosen peer's next capacity heartbeat. Without a virtual slot
+		// reservation every selection sees the same stale FreeSlots, and without
+		// SpreadBatch the per-swarm sticky host pins the whole batch to the first winner,
+		// so a 100-member pool lands on one 64-slot peer. Reserve a slot per member on
+		// every auto-routed remote spawn, and spread when the spawn is part of a batch.
 		sel, selErr := m.selectSpawnHostForProfile(disp, RemoteHostProfileRequest{
 			SwarmID:            swarmID,
 			TaskName:           strings.TrimSpace(req.TaskName),
@@ -618,6 +624,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			ModelFamily:        routingFamily,
 			ModelBucket:        routingBucketID,
 			LocalUnderPressure: localUnderPressure,
+			SpreadBatch:        batch != nil,
+			ReserveSlotKey:     spawnSlotReservationKey(swarmID, name),
 		}, explicitLightOverride)
 		if selErr != nil {
 			if transportMode == TransportComlink {
