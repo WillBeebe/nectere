@@ -584,6 +584,8 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 		f.handleInboundWorkspaceOp(ctx, peerNum, ev.Call, len(ev.Text), op)
 	case OpPacketManifest, OpPacketData, OpPacketHave, OpPacketWant, OpPacketAck, OpPacketSeal:
 		f.handleInboundPacketOp(ctx, peerNum, ev.Call, ev.Text, op)
+	case OpCustodyApply, OpCustodyApplyReply, OpCustodyStatus, OpCustodyStatusReply:
+		f.handleInboundCustodyOp(ctx, peerNum, ev.Call, len(ev.Text), op)
 	}
 	return true
 }
