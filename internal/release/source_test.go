@@ -42,8 +42,8 @@ func buildSignedTestRelease(t *testing.T, dir, version, channel, baseURL string)
 		Rollout:   DefaultRolloutPolicy(),
 		Platforms: map[string]PlatformBundle{
 			plat: {
-				URL:  strings.TrimRight(baseURL, "/") + "/" + tarName,
-				URLs: []string{"gs://example-bucket/releases/" + tarName},
+				URL:    strings.TrimRight(baseURL, "/") + "/" + tarName,
+				URLs:   []string{"gs://example-bucket/releases/" + tarName},
 				SHA256: tarSHA,
 				Size:   tarSize,
 				Binaries: map[string]string{

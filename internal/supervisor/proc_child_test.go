@@ -245,16 +245,16 @@ func TestProcChild_Setsid_PortReuseAndFallback_RuntimePreservation_DrainAndPGID(
 	}
 
 	proc, err := NewProcChild(ProcConfig{
-		ID:            "sidecar",
-		Kind:          "sidecar",
-		Command:       exe,
-		Dir:           dir,
-		RuntimeFile:   rtPath,
-		LogFile:       filepath.Join(dir, "sidecar.log"),
+		ID:             "sidecar",
+		Kind:           "sidecar",
+		Command:        exe,
+		Dir:            dir,
+		RuntimeFile:    rtPath,
+		LogFile:        filepath.Join(dir, "sidecar.log"),
 		StartupTimeout: 5 * time.Second,
 		DrainTimeout:   2 * time.Second,
 		ShutdownGrace:  2 * time.Second,
-		PGIDStore:     pgidDB,
+		PGIDStore:      pgidDB,
 		Env: []string{
 			"NECTERE_SUP_TEST_HELPER=sidecar_mock",
 			"NECTERE_SUP_TEST_RUNTIME_FILE=" + rtPath,

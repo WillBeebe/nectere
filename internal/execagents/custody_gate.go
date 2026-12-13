@@ -30,7 +30,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/release"
 	"github.com/WillBeebe/nexum/v3/nex"
-	_ "modernc.org/sqlite"
 )
 
 const (
