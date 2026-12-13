@@ -562,32 +562,36 @@ func (m *Manager) escalateStalledActiveTask(sa stalledActiveTask, cause string) 
 
 func (m *Manager) reconcilePendingWake(pw pendingWakeMember) {
 	ls, err := m.getLiveShallow(pw.swarmID)
-	if err != nil || m.waker == nil {
+	waker := m.waker
+	if err != nil || waker == nil {
 		return
 	}
 	ls.mu.RLock()
-	defer ls.mu.RUnlock()
 	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		ls.mu.RUnlock()
 		return
 	}
 	mem := ls.aggregate.Member(pw.memberName)
 	if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != pw.convID || mem.PendingWakeSeq < pw.pendingWakeSeq || mem.PendingWakeSeq <= mem.LastReadSeq || mem.PendingWakeSeq <= mem.LastWokenSeq {
+		ls.mu.RUnlock()
 		return
 	}
-	// Admission only takes the runtime queue lock; it invokes no callbacks or
-	// host I/O. Keep enrollment validation and queue admission in one read lock.
-	pw.pendingWakeSeq = mem.PendingWakeSeq
-	pw.modelEnum = mem.ModelEnum
-	m.waker.ScheduleEvent(wakeRequest{
+	req := wakeRequest{
 		swarmID:    pw.swarmID,
 		memberName: pw.memberName,
 		convID:     pw.convID,
-		modelEnum:  pw.modelEnum,
-		seq:        pw.pendingWakeSeq,
-		reason:     fmt.Sprintf("reconciled missed wake through #%d while IDLE", pw.pendingWakeSeq),
+		modelEnum:  mem.ModelEnum,
+		seq:        mem.PendingWakeSeq,
+		reason:     fmt.Sprintf("reconciled missed wake through #%d while IDLE", mem.PendingWakeSeq),
 		urgent:     true,
 		commitment: true,
-	})
+	}
+	ls.mu.RUnlock()
+
+	// Release ls.mu before scheduling: wakeRouter.ScheduleEvent may invoke
+	// onExternalWake (dispatchExternalWakeRequest), which acquires ls.mu.RLock()
+	// and deadlocks if a concurrent writer waits on ls.mu.Lock().
+	waker.ScheduleEvent(req)
 }
 
 func (m *Manager) rewakeStalledWitness(sr stalledReviewTask, uw stalledWitnessInfo) {

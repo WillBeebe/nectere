@@ -573,13 +573,13 @@ func TestRemoteControlJoinExternalMember_VaultConsistencyAndSoDEdgeCases(t *test
 
 	// 5. Reject conflicting req.PublicID against an existing vaulted key for the same MemberName.
 	if _, err := h.mgr.JoinExternalMember(h.ctx, JoinExternalMemberRequest{
-		SwarmID:      f.id,
-		MemberName:   opDec.Name,
-		Role:         RoleOperator,
+		SwarmID:        f.id,
+		MemberName:     opDec.Name,
+		Role:           RoleOperator,
 		ActorRoleClass: ActorClassDecider,
-		Peer:         "peer-evil",
-		PublicID:     "different-forged-pub-id",
-		RemoteConvID: opDec.ConversationID,
+		Peer:           "peer-evil",
+		PublicID:       "different-forged-pub-id",
+		RemoteConvID:   opDec.ConversationID,
 	}); !errors.Is(err, nex.ErrCausalSoDViolation) {
 		t.Fatalf("expected ErrCausalSoDViolation when req.PublicID mismatches existing vault key for same member name, got: %v", err)
 	}

@@ -35,7 +35,7 @@ type SpawnMemberRequest struct {
 	HostKind            string   `json:"host_kind,omitempty"`           // required target host kind (e.g. antigravity, codex, cursor, claude, opencode)
 	PreferredHostKind   string   `json:"preferred_host_kind,omitempty"` // soft preferred target host kind
 	ComlinkPeer         string   `json:"comlink_peer,omitempty"`        // 128-char Comlink number, saved contact name, or "auto"
-	PlacementPolicy     string   `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	PlacementPolicy     string   `json:"placement_policy,omitempty"`    // local_only | auto_resource | prefer_mesh | mesh_only
 	ExecTokenTTLSeconds int      `json:"exec_token_ttl_seconds,omitempty"`
 	ForkFrom            string   `json:"fork_from,omitempty"` // optional existing member name to fork
 	PermissionPolicy    string   `json:"permission_policy,omitempty"`
@@ -906,18 +906,18 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		initialModel = nonEmpty(requestedModel, nonEmpty(modelEnum, modelLabel))
 	}
 	rec := &MemberRecord{
-		Name:             name,
-		Role:             role,
-		Agent:            agentName,
-		QuotaClass:       effectiveQC,
-		Permissions:      normPerms,
-		CapabilityTags:   mergedCapTags,
-		ConversationID:   convID,
-		ForkSourceConvID: forkConvID,
-		ForkRootConvID:   forkRootConvID,
-		PublicID:         pub.ID(),
-		ModelRequested:   requestedModel,
-		ModelEnum:        modelEnum,
+		Name:              name,
+		Role:              role,
+		Agent:             agentName,
+		QuotaClass:        effectiveQC,
+		Permissions:       normPerms,
+		CapabilityTags:    mergedCapTags,
+		ConversationID:    convID,
+		ForkSourceConvID:  forkConvID,
+		ForkRootConvID:    forkRootConvID,
+		PublicID:          pub.ID(),
+		ModelRequested:    requestedModel,
+		ModelEnum:         modelEnum,
 		ModelLabel:        modelLabel,
 		ModelFamily:       modelFamily,
 		ProviderFamily:    providerFamily,
@@ -933,20 +933,20 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		HostKind:          memberHostKind,
 		PreferredHostKind: prefHostKind,
 		ComlinkPeer:       comlinkPeer,
-		ComlinkCallID:    comlinkCallID,
-		PermissionPolicy: policy,
-		WorkspaceMode:    wsMode,
-		Worktree:         wtInfo,
-		State:            initState,
-		WakeMode:         WakeModeMentions,
-		WaitingExplicit:  waitingExplicit,
-		StartParked:      shouldStartParked,
-		KickoffDelivered: kickoffDelivered,
-		Brief:            req.Brief,
-		TaskPrefix:       sanitizeName(req.TaskPrefix),
-		Subscriptions:    defaultMemberSubscriptions(req.Subscriptions...),
-		CreatedAt:        now,
-		LastActiveAt:     now,
+		ComlinkCallID:     comlinkCallID,
+		PermissionPolicy:  policy,
+		WorkspaceMode:     wsMode,
+		Worktree:          wtInfo,
+		State:             initState,
+		WakeMode:          WakeModeMentions,
+		WaitingExplicit:   waitingExplicit,
+		StartParked:       shouldStartParked,
+		KickoffDelivered:  kickoffDelivered,
+		Brief:             req.Brief,
+		TaskPrefix:        sanitizeName(req.TaskPrefix),
+		Subscriptions:     defaultMemberSubscriptions(req.Subscriptions...),
+		CreatedAt:         now,
+		LastActiveAt:      now,
 	}
 
 	spawnPrefix := fmt.Sprintf("@%s (%s, model=%s, workspace=%s", name, role, nonEmpty(modelLabel, "agent default"), wsMode)

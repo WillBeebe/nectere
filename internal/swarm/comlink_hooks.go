@@ -912,6 +912,12 @@ func (m *Manager) WakeRemoteMember(ctx context.Context, peer string, wake Member
 	return bridge.WakeRemoteMember(ctx, strings.TrimSpace(peer), wake)
 }
 
+// dispatchExternalWakeRequest forwards wakes for non-synthetic TransportComlink
+// members through the remote control bridge (or federation dispatcher).
+// Callers MUST NOT hold any liveSwarm.mu (read or write lock) or Manager.mu,
+// because getLiveShallow and member lookup acquire Manager.mu.RLock and
+// liveSwarm.mu.RLock (and may acquire liveSwarm.mu.Lock during hydration),
+// deadlocking on recursive read locking if a writer waits on liveSwarm.mu.Lock.
 func (m *Manager) dispatchExternalWakeRequest(r wakeRequest) bool {
 	if m == nil || m.closing.Load() {
 		return false

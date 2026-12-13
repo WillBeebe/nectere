@@ -115,6 +115,9 @@ func (r wakeRequest) runtimeRequest() swarmruntime.WakeRequest {
 		Peer:         r.peer,
 	}
 }
+
+// Schedule converts a wake reason into a wakeRequest and delegates to ScheduleEvent.
+// Callers MUST NOT hold any liveSwarm.mu (read or write lock) or Manager.mu.
 func (w *wakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq uint64, reason string) {
 	if w == nil {
 		return
@@ -137,6 +140,10 @@ func (w *wakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq
 	})
 }
 
+// ScheduleEvent routes r through onExternalWake when installed, falling back to
+// the embedded runtime WakeRouter queue. Callers MUST NOT hold any liveSwarm.mu
+// (read or write lock) or Manager.mu, because onExternalWake (e.g.
+// Manager.dispatchExternalWakeRequest) may acquire both synchronously.
 func (w *wakeRouter) ScheduleEvent(r wakeRequest) {
 	if w == nil {
 		return

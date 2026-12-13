@@ -1,10 +1,14 @@
 package swarm
 
 import (
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"reflect"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 )
 
 func TestWakeObservationRejectsReplacedConversation(t *testing.T) {
@@ -93,6 +97,121 @@ func TestPendingWakeReconciliationRejectsStaleObservation(t *testing.T) {
 				t.Fatalf("wake admission=%v for %s snapshot", got, mode)
 			}
 		})
+	}
+}
+
+func TestReconcilePendingWake_NoDeadlockWithWaitingWriter(t *testing.T) {
+	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	f := h.initSwarm("coord", "wake deadlock", "release ls.mu before ScheduleEvent")
+	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
+	waker := newWakeRouter(h.ls, time.Hour, nil)
+	waker.SetAdaptiveDebounces(time.Hour, time.Hour, time.Hour)
+	h.mgr.waker = waker
+	defer waker.Stop()
+
+	live := f.live()
+	live.mu.Lock()
+	mem := live.aggregate.Member(worker.Name)
+	mem.PendingWakeSeq, mem.LastReadSeq, mem.LastWokenSeq = 44, 3, 3
+	pw := pendingWakeMember{
+		swarmID:        f.id,
+		memberName:     worker.Name,
+		convID:         worker.ConversationID,
+		pendingWakeSeq: 44,
+	}
+	mutateMemberForTest(live, worker.Name, func(m *MemberRecord) { *m = *mem })
+	live.mu.Unlock()
+
+	h.mgr.ensureExternalWakeHook()
+	waker.extMu.RLock()
+	installed := waker.onExternalWake
+	waker.extMu.RUnlock()
+	if installed == nil {
+		t.Fatal("ensureExternalWakeHook did not install onExternalWake callback")
+	}
+
+	enteredCallback := make(chan struct{})
+	proceedDispatch := make(chan struct{})
+	var enteredOnce sync.Once
+	var proceedOnce sync.Once
+	defer proceedOnce.Do(func() { close(proceedDispatch) })
+	var dispatched atomic.Bool
+	waker.SetExternalWakeCallback(func(r wakeRequest) bool {
+		enteredOnce.Do(func() { close(enteredCallback) })
+		<-proceedDispatch
+		handled := installed(r)
+		dispatched.Store(true)
+		return handled
+	})
+
+	// Hold an independent read lock so the concurrent writer stays queued on
+	// live.mu.Lock() when onExternalWake runs. If reconcilePendingWake still
+	// held live.mu.RLock() across ScheduleEvent, releasing this outer read lock
+	// would leave reconcilePendingWake and the writer permanently deadlocked.
+	live.mu.RLock()
+	outerReadHeld := true
+	defer func() {
+		if outerReadHeld {
+			live.mu.RUnlock()
+		}
+	}()
+
+	reconcileDone := make(chan struct{})
+	go func() {
+		defer close(reconcileDone)
+		h.mgr.reconcilePendingWake(pw)
+	}()
+
+	select {
+	case <-enteredCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for reconcilePendingWake to enter onExternalWake")
+	}
+
+	writerDone := make(chan struct{})
+	var writerAcquired atomic.Bool
+	go func() {
+		defer close(writerDone)
+		live.mu.Lock()
+		writerAcquired.Store(true)
+		live.mu.Unlock()
+	}()
+
+	// Wait deterministically until Go's RWMutex marks the writer as pending.
+	deadline := time.Now().Add(5 * time.Second)
+	for live.mu.TryRLock() {
+		live.mu.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for concurrent writer to block on live.mu.Lock")
+		}
+		runtime.Gosched()
+	}
+
+	proceedOnce.Do(func() { close(proceedDispatch) })
+	select {
+	case <-reconcileDone:
+		t.Fatal("dispatchExternalWakeRequest returned while outer RLock and pending writer blocked live.mu")
+	case <-time.After(15 * time.Millisecond):
+	}
+
+	outerReadHeld = false
+	live.mu.RUnlock()
+
+	select {
+	case <-writerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: concurrent writer stayed blocked on live.mu.Lock")
+	}
+	select {
+	case <-reconcileDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: reconcilePendingWake stayed blocked in dispatchExternalWakeRequest")
+	}
+	if !writerAcquired.Load() || !dispatched.Load() {
+		t.Fatalf("expected writerAcquired and dispatched both true, got writer=%v dispatched=%v", writerAcquired.Load(), dispatched.Load())
+	}
+	if !waker.Pending(f.id, worker.Name) {
+		t.Fatalf("expected pending wake queued for %s after dispatchExternalWakeRequest returned false", worker.Name)
 	}
 }
 
