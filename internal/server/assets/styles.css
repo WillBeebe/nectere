@@ -3685,15 +3685,381 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
   }
 }
 
+@keyframes ws-arc-dash {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -28; }
+}
+
+:root {
+  --ws-glass-bg: color-mix(in srgb, var(--surface-card) 78%, transparent);
+  --ws-glass-strong: color-mix(in srgb, var(--surface-card) 90%, transparent);
+  --ws-portal-fill: color-mix(in srgb, var(--surface-card) 72%, transparent);
+  --ws-task-fill: color-mix(in srgb, var(--surface-secondary) 84%, transparent);
+  --ws-metro-rail-fill: color-mix(in srgb, var(--surface-secondary) 76%, transparent);
+  --ws-hover-fill: color-mix(in srgb, var(--accent-primary) 16%, var(--surface-card));
+}
+
+.graph-float-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  pointer-events: auto;
+}
+
+.ws-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-card);
+  background: var(--ws-glass-bg);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-scope-badge.has-dirty,
+.ws-scope-badge.is-warn {
+  border-color: var(--warn-border);
+  background: color-mix(in srgb, var(--warn-tint) 60%, var(--ws-glass-bg));
+  color: var(--warn-fg);
+}
+
+.ws-graph-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+  background: transparent;
+}
+
+.ws-graph-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.ws-graph-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  shape-rendering: geometricPrecision;
+}
+
+.ws-portal-card {
+  cursor: pointer;
+  transition: opacity 0.18s ease, filter 0.18s ease;
+}
+
+.ws-portal-card.is-dimmed,
+.ws-metro-lane.is-dimmed,
+.ws-link-arc.is-dimmed {
+  opacity: 0.28;
+}
+
+.ws-portal-glass,
+.ws-dock-glass,
+.ws-metro-lane-bg {
+  fill: var(--ws-portal-fill);
+}
+
+.ws-metro-header-bg,
+.ws-metro-rail-bg {
+  fill: var(--ws-metro-rail-fill);
+  stroke: var(--line-card);
+  stroke-width: 1;
+}
+
+.ws-metro-guide-line {
+  stroke: var(--line);
+  stroke-width: 1;
+  opacity: 0.6;
+}
+
+.ws-task-card-bg,
+.ws-metro-pill-bg,
+.ws-dock-chip-bg,
+.ws-mini-empty-box {
+  fill: var(--ws-task-fill);
+}
+
+.ws-mini-empty-box {
+  stroke: var(--line-card);
+  stroke-dasharray: 4 4;
+}
+
+.ws-portal-title,
+.ws-task-title,
+.ws-dock-chip-text,
+.ws-dive-btn-label {
+  fill: var(--ink-fg);
+}
+
+.ws-portal-meta,
+.ws-dock-title,
+.ws-metro-col-title {
+  fill: var(--ink-secondary);
+}
+
+.ws-wave-label,
+.ws-svg-muted {
+  fill: var(--ink-muted);
+}
+
+.ws-dive-btn {
+  cursor: pointer;
+}
+
+.ws-dive-btn-bg {
+  fill: var(--accent-subtle);
+  stroke: var(--line-card);
+  stroke-width: 1;
+  transition: fill 0.15s ease, stroke 0.15s ease;
+}
+
+.ws-dive-btn:hover .ws-dive-btn-bg,
+.ws-dive-btn:focus-visible .ws-dive-btn-bg {
+  fill: var(--ws-hover-fill);
+  stroke: var(--accent-primary);
+}
+
+.ws-dock-chip {
+  cursor: pointer;
+}
+
+.ws-link-pill-bg {
+  fill: var(--ws-glass-strong);
+}
+
+.ws-link-arc.is-bus .ws-link-pill-text {
+  fill: var(--info-fg);
+}
+
+.ws-link-arc.is-overlap .ws-link-pill-text {
+  fill: var(--warn-fg);
+}
+
+.ws-link-arc.is-lineage .ws-link-pill-text {
+  fill: var(--sealed-fg);
+}
+
+.ws-arc-flow {
+  animation: ws-arc-dash 1.8s linear infinite;
+}
+
+.ws-graph-hud {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-card);
+  background: var(--ws-glass-bg);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.ws-graph-hud-stats,
+.ws-graph-hud-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.ws-hud-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--ws-glass-strong);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ws-hud-chip.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn-fg);
+}
+
+.ws-graph-hud-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-fg);
+}
+
+.ws-graph-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-card);
+  background: var(--ws-glass-strong);
+  color: var(--ink-fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ws-graph-hud-btn:hover {
+  background: var(--ws-hover-fill);
+  border-color: var(--accent-primary);
+}
+
+.ws-graph-hud-btn.is-focus {
+  border-color: var(--info-border);
+  background: var(--info-tint);
+  color: var(--info-fg);
+}
+
+.ws-graph-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.ws-graph-empty-title {
+  color: var(--ink-fg);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ws-graph-empty-sub {
+  color: var(--ink-secondary);
+  font-size: 13px;
+  max-width: 420px;
+}
+
+.switcher-ws-graph-btn,
+.peers-ws-graph-btn,
+.peers-ov-metro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-card);
+  background: var(--ws-glass-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ink-fg);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.switcher-ws-graph-btn:hover,
+.peers-ws-graph-btn:hover {
+  background: var(--ws-hover-fill);
+  border-color: var(--accent-primary);
+}
+
+.switcher-ws-graph-btn.is-active,
+.switcher-ws-graph-btn[aria-pressed="true"],
+.peers-ws-graph-btn.is-active,
+.peers-ws-graph-btn[aria-pressed="true"] {
+  background: var(--info-tint);
+  border-color: var(--info-border);
+  color: var(--info-fg);
+}
+
+.peers-ov-metro-btn {
+  border-color: var(--warn-border);
+  background: color-mix(in srgb, var(--warn-tint) 65%, var(--ws-glass-bg));
+  color: var(--warn-fg);
+}
+
+.peers-ov-metro-btn:hover {
+  background: var(--warn-tint);
+  border-color: var(--warn-fg);
+}
+
+@media (max-width: 520px) {
+  .graph-float-left {
+    width: 100%;
+    gap: 6px;
+  }
+  .ws-scope-badge {
+    max-width: 100%;
+    font-size: 12px;
+    padding: 3px 8px;
+  }
+  .ws-graph-hud {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .ws-graph-hud-stats {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .switcher-ws-graph-btn,
+  .peers-ws-graph-btn,
+  .peers-ov-metro-btn {
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .status-dot.ok, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
-  .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier {
+  .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier,
+  .ws-arc-flow {
     animation: none !important;
   }
   .glyph-spinner-arc { animation: none !important; opacity: 0.9; }
   .glyph-spinner-static { opacity: 1; }
   .g-edge.is-feeding path { animation: none !important; stroke-dasharray: 4 3; }
   .g-node.state-echo .node-echo { animation: none !important; opacity: 0 !important; }
-  .dock-chevron { transition: none !important; }
+  .dock-chevron, .ws-portal-card, .ws-dive-btn-bg, .switcher-ws-graph-btn, .peers-ws-graph-btn, .peers-ov-metro-btn {
+    transition: none !important;
+  }
   *, *::before, *::after { transition-duration: 0.01ms !important; }
 }

@@ -991,6 +991,7 @@
     getSwarmUsage: (id, inc = true) => api(`/api/swarms/${encodeURIComponent(id)}/usage${inc ? '?include_children=true' : ''}`),
     fetchUsageCached, lruGetUsage, lruSetUsage, onUsageShare,
     listWorkspaces: (ws = '') => api(`/api/workspaces${buildQS([['ws', ws]])}`),
+    getWorkspaceGraph: (ws = '') => api('/api/workspaces/graph' + buildQS([['ws', ws]])),
     getWorkspaceEvents: (ws, sinceSeq = 0, limit = 50, o = {}) => api(`/api/workspaces/events${buildQS([
       ['ws', ws], ['since_seq', sinceSeq], ['limit', limit], ['kind', o.kind], ['path', o.path], ['from', o.from],
     ])}`),

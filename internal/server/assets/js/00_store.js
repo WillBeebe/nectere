@@ -29,6 +29,9 @@
   const VALID_BOARD_KINDS = new Set(['all', 'commitment', 'chat']);
   const VALID_BB_KINDS = new Set(['', 'contract', 'hazard', 'finding', 'interface_reservation']);
   const VALID_SWITCHER_FILTERS = new Set(['all', 'issues', 'done', 'archived']);
+  const VALID_GRAPH_SCOPES = new Set(['swarm', 'workspace']);
+  const VALID_WS_GRAPH_LAYOUTS = new Set(['portals', 'metro']);
+  const WS_GRAPH_LAYOUT_STORAGE_KEY = 'nectere.wsGraphLayout';
 
   const EMPTY_ARR = Object.freeze([]);
   const EMPTY_OBJ = Object.freeze({});
@@ -76,6 +79,26 @@
     } catch (_) {
       return null;
     }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (root.localStorage && typeof root.localStorage.setItem === 'function') {
+        root.localStorage.setItem(key, String(val));
+      }
+    } catch (_) {
+      // Ignore storage quota or sandbox errors cleanly.
+    }
+  }
+
+  function normalizeGraphScope(scope) {
+    const clean = String(scope || '').trim().toLowerCase();
+    return VALID_GRAPH_SCOPES.has(clean) ? clean : 'swarm';
+  }
+
+  function normalizeWsGraphLayout(layout) {
+    const clean = String(layout || '').trim().toLowerCase();
+    return VALID_WS_GRAPH_LAYOUTS.has(clean) ? clean : 'portals';
   }
 
   function readBootParams() {
@@ -236,6 +259,9 @@
     WORKSPACE_ACTIVE_REPORT_SET: 'WORKSPACE_ACTIVE_REPORT_SET',
     WORKSPACE_PEERS_OPEN_SET: 'WORKSPACE_PEERS_OPEN_SET',
     WORKSPACE_EVENTS_LOADED: 'WORKSPACE_EVENTS_LOADED',
+    WORKSPACE_GRAPH_LOADING: 'WORKSPACE_GRAPH_LOADING',
+    WORKSPACE_GRAPH_LOADED: 'WORKSPACE_GRAPH_LOADED',
+    WORKSPACE_GRAPH_FAILED: 'WORKSPACE_GRAPH_FAILED',
 
     MESH_LOADED: 'MESH_LOADED',
     MESH_ERROR: 'MESH_ERROR',
@@ -254,6 +280,9 @@
 
     UI_SUBTAB_SET: 'UI_SUBTAB_SET',
     UI_UPDATED: 'UI_UPDATED',
+    GRAPH_SCOPE_SET: 'GRAPH_SCOPE_SET',
+    WS_GRAPH_LAYOUT_SET: 'WS_GRAPH_LAYOUT_SET',
+    WS_GRAPH_FOCUS_SET: 'WS_GRAPH_FOCUS_SET',
     ATTENTION_DRAFT_SET: 'ATTENTION_DRAFT_SET',
     ATTENTION_DRAFT_DELETED: 'ATTENTION_DRAFT_DELETED',
     ATTENTION_DRAFTS_SET: 'ATTENTION_DRAFTS_SET',
@@ -327,6 +356,49 @@
     workspaceEventsLoaded: (wsKey, events, headSeq, opts = {}) => ({
       type: TYPES.WORKSPACE_EVENTS_LOADED, wsKey, events: Array.isArray(events) ? events : [], headSeq, ...opts,
     }),
+    workspaceGraphLoading: (wsKey = '', loading = true) => {
+      if (typeof wsKey === 'boolean') {
+        return { type: TYPES.WORKSPACE_GRAPH_LOADING, wsKey: '', loading: wsKey };
+      }
+      return { type: TYPES.WORKSPACE_GRAPH_LOADING, wsKey: String(wsKey || ''), loading: Boolean(loading) };
+    },
+    workspaceGraphLoaded: (wsKeyOrGraph, maybeGraph, opts = {}) => {
+      if (wsKeyOrGraph && typeof wsKeyOrGraph === 'object') {
+        const graph = wsKeyOrGraph;
+        const opt = (maybeGraph && typeof maybeGraph === 'object') ? maybeGraph : {};
+        return {
+          type: TYPES.WORKSPACE_GRAPH_LOADED,
+          wsKey: String(opt.wsKey || graph.ws_key || ''),
+          graph,
+          ...opt,
+        };
+      }
+      return {
+        type: TYPES.WORKSPACE_GRAPH_LOADED,
+        wsKey: String(wsKeyOrGraph || maybeGraph?.ws_key || ''),
+        graph: (maybeGraph && typeof maybeGraph === 'object') ? maybeGraph : null,
+        ...(opts || {}),
+      };
+    },
+    workspaceGraphFailed: (errOrWsKey, maybeErrOrOpts = {}, maybeOpts = {}) => {
+      if (typeof maybeErrOrOpts === 'string') {
+        return {
+          type: TYPES.WORKSPACE_GRAPH_FAILED,
+          wsKey: String(errOrWsKey || ''),
+          error: maybeErrOrOpts || 'Failed to load workspace graph',
+          ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}),
+        };
+      }
+      const opts = (maybeErrOrOpts && typeof maybeErrOrOpts === 'object') ? maybeErrOrOpts : {};
+      const errMsg = (errOrWsKey && typeof errOrWsKey === 'object' && 'message' in errOrWsKey)
+        ? errOrWsKey.message
+        : errOrWsKey;
+      return {
+        type: TYPES.WORKSPACE_GRAPH_FAILED,
+        error: String(errMsg || opts.error || 'Failed to load workspace graph'),
+        ...opts,
+      };
+    },
 
     meshLoaded: (snap, error = '', updatedAt = Date.now()) => ({ type: TYPES.MESH_LOADED, snap: snap || null, error, updatedAt }),
     meshError: (error, opts = {}) => ({ type: TYPES.MESH_ERROR, error: String(error || ''), ...opts }),
@@ -345,6 +417,13 @@
 
     uiSubtabSet: (subtab) => ({ type: TYPES.UI_SUBTAB_SET, subtab }),
     uiUpdated: (patch = {}) => ({ type: TYPES.UI_UPDATED, patch }),
+    graphScopeSet: (scope) => ({ type: TYPES.GRAPH_SCOPE_SET, scope: normalizeGraphScope(scope) }),
+    wsGraphLayoutSet: (layout, opts = {}) => {
+      const normalized = normalizeWsGraphLayout(layout);
+      if (opts?.persist !== false) safeStorageSet(WS_GRAPH_LAYOUT_STORAGE_KEY, normalized);
+      return { type: TYPES.WS_GRAPH_LAYOUT_SET, layout: normalized };
+    },
+    wsGraphFocusSet: (focus) => ({ type: TYPES.WS_GRAPH_FOCUS_SET, focus: String(focus || '').trim() }),
     attentionDraftSet: (eventId, draft) => ({ type: TYPES.ATTENTION_DRAFT_SET, eventId, draft }),
     attentionDraftDeleted: (eventId) => ({ type: TYPES.ATTENTION_DRAFT_DELETED, eventId }),
     attentionDraftsSet: (drafts) => ({ type: TYPES.ATTENTION_DRAFTS_SET, drafts: drafts || {} }),
@@ -406,6 +485,11 @@
         eventsWsKey: '',
         eventsHeadSeq: 0,
         eventsLoaded: false,
+        graph: null,
+        graphWsKey: '',
+        graphAt: 0,
+        graphLoading: false,
+        graphError: '',
       },
       mesh: {
         snap: null,
@@ -455,6 +539,9 @@
         boardTargetSwarmId: null,
         bbTargetSwarmId: null,
         proofTargetSwarmId: null,
+        graphScope: 'swarm',
+        wsGraphLayout: normalizeWsGraphLayout(safeStorageGet(WS_GRAPH_LAYOUT_STORAGE_KEY)),
+        wsGraphFocus: '',
       },
     };
     if (!overrides || typeof overrides !== 'object') return base;
@@ -1240,6 +1327,36 @@
           eventsLoaded: true,
         };
       }
+      case TYPES.WORKSPACE_GRAPH_LOADING: {
+        const loading = action.loading === undefined ? true : Boolean(action.loading);
+        const wsKey = hasOwn(action, 'wsKey') && action.wsKey ? String(action.wsKey) : state.graphWsKey;
+        const nextError = loading ? '' : state.graphError;
+        if (state.graphLoading === loading && state.graphWsKey === wsKey && state.graphError === nextError) return state;
+        return { ...state, graphLoading: loading, graphWsKey: wsKey, graphError: nextError };
+      }
+      case TYPES.WORKSPACE_GRAPH_LOADED: {
+        const graph = (action.graph && typeof action.graph === 'object') ? action.graph : null;
+        const wsKey = String(action.wsKey || graph?.ws_key || state.graphWsKey || '');
+        const graphAt = Number(action.graphAt || action.at || Date.now());
+        return {
+          ...state,
+          graph,
+          graphWsKey: wsKey,
+          graphAt,
+          graphLoading: false,
+          graphError: '',
+        };
+      }
+      case TYPES.WORKSPACE_GRAPH_FAILED: {
+        const wsKey = hasOwn(action, 'wsKey') && action.wsKey !== undefined ? String(action.wsKey || '') : state.graphWsKey;
+        const err = String(action.error || 'Failed to load workspace graph');
+        return {
+          ...state,
+          graphWsKey: wsKey,
+          graphLoading: false,
+          graphError: err,
+        };
+      }
       case TYPES.HYDRATE_LEGACY_STATE: {
         const raw = action.raw || {};
         const next = { ...state };
@@ -1252,6 +1369,11 @@
         if (hasOwn(raw, 'wsEventsWsKey')) next.eventsWsKey = String(raw.wsEventsWsKey || '');
         if (hasOwn(raw, 'wsEventsHeadSeq')) next.eventsHeadSeq = Number(raw.wsEventsHeadSeq || 0);
         if (hasOwn(raw, 'wsEventsLoaded')) next.eventsLoaded = Boolean(raw.wsEventsLoaded);
+        if (hasOwn(raw, 'wsGraph')) next.graph = (raw.wsGraph && typeof raw.wsGraph === 'object') ? raw.wsGraph : null;
+        if (hasOwn(raw, 'wsGraphWsKey')) next.graphWsKey = String(raw.wsGraphWsKey || '');
+        if (hasOwn(raw, 'wsGraphAt')) next.graphAt = Number(raw.wsGraphAt || 0);
+        if (hasOwn(raw, 'wsGraphLoading')) next.graphLoading = Boolean(raw.wsGraphLoading);
+        if (hasOwn(raw, 'wsGraphError')) next.graphError = String(raw.wsGraphError || '');
         return shallowEqual(state, next) ? state : next;
       }
       default:
@@ -1469,7 +1591,22 @@
         if (hasOwn(p, 'boardTargetSwarmId')) next.boardTargetSwarmId = p.boardTargetSwarmId || null;
         if (hasOwn(p, 'bbTargetSwarmId')) next.bbTargetSwarmId = p.bbTargetSwarmId || null;
         if (hasOwn(p, 'proofTargetSwarmId')) next.proofTargetSwarmId = p.proofTargetSwarmId || null;
+        if (hasOwn(p, 'graphScope')) next.graphScope = normalizeGraphScope(p.graphScope);
+        if (hasOwn(p, 'wsGraphLayout')) next.wsGraphLayout = normalizeWsGraphLayout(p.wsGraphLayout);
+        if (hasOwn(p, 'wsGraphFocus')) next.wsGraphFocus = String(p.wsGraphFocus || '').trim();
         return shallowEqual(state, next) ? state : next;
+      }
+      case TYPES.GRAPH_SCOPE_SET: {
+        const scope = normalizeGraphScope(action.scope);
+        return state.graphScope === scope ? state : { ...state, graphScope: scope };
+      }
+      case TYPES.WS_GRAPH_LAYOUT_SET: {
+        const layout = normalizeWsGraphLayout(action.layout);
+        return state.wsGraphLayout === layout ? state : { ...state, wsGraphLayout: layout };
+      }
+      case TYPES.WS_GRAPH_FOCUS_SET: {
+        const focus = String(action.focus || '').trim();
+        return state.wsGraphFocus === focus ? state : { ...state, wsGraphFocus: focus };
       }
       case TYPES.BOARD_FILTER_CHANGED: {
         if (action.kind === undefined || !VALID_BOARD_KINDS.has(action.kind) || state.boardKind === action.kind) {
@@ -1575,6 +1712,9 @@
         if (hasOwn(raw, 'boardSwarmId')) next.boardTargetSwarmId = raw.boardSwarmId || null;
         if (hasOwn(raw, 'bbSwarmId')) next.bbTargetSwarmId = raw.bbSwarmId || null;
         if (hasOwn(raw, 'proofSwarmId')) next.proofTargetSwarmId = raw.proofSwarmId || null;
+        if (hasOwn(raw, 'graphScope')) next.graphScope = normalizeGraphScope(raw.graphScope);
+        if (hasOwn(raw, 'wsGraphLayout')) next.wsGraphLayout = normalizeWsGraphLayout(raw.wsGraphLayout);
+        if (hasOwn(raw, 'wsGraphFocus')) next.wsGraphFocus = String(raw.wsGraphFocus || '').trim();
         return shallowEqual(state, next) ? state : next;
       }
       default:
@@ -1917,12 +2057,16 @@
 
   const selectWorkspace = (state) => state.workspace;
   const selectWorkspaceUris = (state) => state.workspace.uris;
+  const selectWorkspaceGraph = (state) => state.workspace.graph;
   const selectMesh = (state) => state.mesh;
   const selectHealth = (state) => state.health;
   const selectModels = (state) => state.health.models;
   const selectPrefs = (state) => state.prefs;
   const selectEffectiveMeshPlacementPolicy = (state) => state.prefs.meshPlacementPolicy || 'auto_resource';
   const selectUI = (state) => state.ui;
+  const selectGraphScope = (state) => state.ui.graphScope || 'swarm';
+  const selectWsGraphLayout = (state) => state.ui.wsGraphLayout || 'portals';
+  const selectWsGraphFocus = (state) => state.ui.wsGraphFocus || '';
 
   const selectPendingAttention = createSelector(
     [selectActiveSwarm],
@@ -1986,12 +2130,16 @@
     selectSubtabCounts,
     selectWorkspace,
     selectWorkspaceUris,
+    selectWorkspaceGraph,
     selectMesh,
     selectHealth,
     selectModels,
     selectPrefs,
     selectEffectiveMeshPlacementPolicy,
     selectUI,
+    selectGraphScope,
+    selectWsGraphLayout,
+    selectWsGraphFocus,
     selectPendingAttention,
     selectSseStreamFilterParams,
   };
@@ -2470,6 +2618,15 @@
       if (wsKey) storeInstance.dispatch(actions.workspaceEventsLoaded(wsKey, [], Number(v || 0)));
     });
     def('wsEventsLoaded', () => st().workspace.eventsLoaded, () => {});
+    def('wsGraph', () => st().workspace.graph, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(st().workspace.graphWsKey || v?.ws_key || '', v || null)));
+    def('wsGraphWsKey', () => st().workspace.graphWsKey, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(String(v || ''), st().workspace.graph, { graphAt: st().workspace.graphAt })));
+    def('wsGraphAt', () => st().workspace.graphAt, (v) => storeInstance.dispatch(actions.workspaceGraphLoaded(st().workspace.graphWsKey, st().workspace.graph, { graphAt: Number(v || 0) })));
+    def('wsGraphLoading', () => st().workspace.graphLoading, (v) => storeInstance.dispatch(actions.workspaceGraphLoading(st().workspace.graphWsKey, Boolean(v))));
+    def('wsGraphError', () => st().workspace.graphError, (v) => {
+      const msg = String(v || '');
+      if (msg) storeInstance.dispatch(actions.workspaceGraphFailed(msg));
+      else storeInstance.dispatch(actions.workspaceGraphLoading(st().workspace.graphWsKey, false));
+    });
 
     // prefs & ui
     def('uiPrefs', () => uiPrefsProxy, (v) => storeInstance.dispatch(actions.prefsUpdated(v || {}, { fromServer: true })));
@@ -2479,6 +2636,9 @@
     def('overviewScope', () => st().ui.overviewScope, (v) => storeInstance.dispatch(actions.uiUpdated({ overviewScope: v })));
     def('memberStateFilter', () => st().ui.memberStateFilter, (v) => storeInstance.dispatch(actions.uiUpdated({ memberStateFilter: v })));
     def('switcherFilter', () => st().ui.switcherFilter, (v) => storeInstance.dispatch(actions.uiUpdated({ switcherFilter: v })));
+    def('graphScope', () => st().ui.graphScope, (v) => storeInstance.dispatch(actions.graphScopeSet(v)));
+    def('wsGraphLayout', () => st().ui.wsGraphLayout, (v) => storeInstance.dispatch(actions.wsGraphLayoutSet(v)));
+    def('wsGraphFocus', () => st().ui.wsGraphFocus, (v) => storeInstance.dispatch(actions.wsGraphFocusSet(v)));
     def('attentionDrafts', () => attentionDraftsProxy, (v) => storeInstance.dispatch(actions.attentionDraftsSet(v)));
     def('expandedMembers', () => expandedMembersProxy, () => {});
 
