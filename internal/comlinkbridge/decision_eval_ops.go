@@ -230,8 +230,16 @@ func (f *PeerSessions) EvaluateRemoteDecision(ctx context.Context, peer string, 
 
 	var timeoutMs int64
 	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl).Milliseconds(); rem > 0 {
-			timeoutMs = rem
+		rem := time.Until(dl)
+		if rem <= 0 {
+			if err := ctx.Err(); err != nil {
+				return decisions.SyncDecisionResult{}, peerNum, err
+			}
+			return decisions.SyncDecisionResult{}, peerNum, context.DeadlineExceeded
+		}
+		timeoutMs = rem.Milliseconds()
+		if rem%time.Millisecond != 0 {
+			timeoutMs++
 		}
 	}
 	reqID := "deval-" + generateRandomHex(12)
@@ -287,11 +295,26 @@ func (f *PeerSessions) EvaluateRemoteDecision(ctx context.Context, peer string, 
 	select {
 	case resp := <-ch:
 		if resp.Error != "" {
-			return resp.Result, peerNum, errors.New(resp.Error)
+			return resp.Result, peerNum, decodeDecisionEvalWireError(resp.Error)
 		}
 		return resp.Result, peerNum, nil
 	case <-ctx.Done():
 		return decisions.SyncDecisionResult{}, peerNum, ctx.Err()
+	}
+}
+
+func decodeDecisionEvalWireError(errText string) error {
+	switch {
+	case errText == context.DeadlineExceeded.Error():
+		return context.DeadlineExceeded
+	case strings.Contains(errText, context.DeadlineExceeded.Error()):
+		return fmt.Errorf("%w: %s", context.DeadlineExceeded, errText)
+	case errText == context.Canceled.Error():
+		return context.Canceled
+	case strings.Contains(errText, context.Canceled.Error()):
+		return fmt.Errorf("%w: %s", context.Canceled, errText)
+	default:
+		return errors.New(errText)
 	}
 }
 

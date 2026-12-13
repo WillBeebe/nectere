@@ -430,3 +430,91 @@ func TestDecisionEvalOps_ConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDecisionEvalOps_RemoteContextErrorPreserved(t *testing.T) {
+	check(t, errors.Is(decodeDecisionEvalWireError("context deadline exceeded"), context.DeadlineExceeded), "exact deadline error")
+	check(t, errors.Is(decodeDecisionEvalWireError("transport: context deadline exceeded"), context.DeadlineExceeded), "wrapped deadline error")
+	check(t, errors.Is(decodeDecisionEvalWireError("context canceled"), context.Canceled), "exact canceled error")
+	check(t, errors.Is(decodeDecisionEvalWireError("transport: context canceled"), context.Canceled), "wrapped canceled error")
+	plain := decodeDecisionEvalWireError("boom")
+	check(t, plain.Error() == "boom" && !errors.Is(plain, context.DeadlineExceeded) && !errors.Is(plain, context.Canceled), "plain error: %v", plain)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	callerNum := testPeerNum("ctx", "a")
+	decNum := testPeerNum("ctx", "b")
+	callerID, callerPub := mustID(t)
+	decID, decPub := mustID(t)
+
+	clientA, srvA := startFakeHandsetWithOpts(t, callerNum, nil, ClientOptions{})
+	clientB, srvB := startFakeHandsetWithOpts(t, decNum, nil, ClientOptions{})
+	mustReg(t, clientA, 32)
+	mustReg(t, clientB, 32)
+
+	caller := NewFederationBridgeWithOptions(clientA, nil, FederationOptions{
+		SelfNumber:        callerNum,
+		DaemonIdentity:    &callerID,
+		AllowedWorkersRaw: decNum + "=" + decPub.ID(),
+	})
+	defer caller.Close()
+	responder := NewFederationBridgeWithOptions(clientB, nil, FederationOptions{
+		SelfNumber:        decNum,
+		DaemonIdentity:    &decID,
+		AllowedParentsRaw: callerNum + "=" + callerPub.ID(),
+	})
+	defer responder.Close()
+
+	seedVerifiedDecisionCircuit(caller, decNum, "call-ab", decPub.ID(), ComlinkProtoV3, 4, []string{CapabilityDecisionsAPI})
+	seedVerifiedDecisionCircuit(responder, callerNum, "call-ba", callerPub.ID(), ComlinkProtoV3, 4, nil)
+
+	// Return DeadlineExceeded remotely well before caller's 5s ctx expires.
+	runner := newBridgeTestDecisionRunner(t, &mockBridgeDecisionTransport{
+		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
+			return decisions.CreateDecisionResponse{}, context.DeadlineExceeded
+		},
+	})
+	responder.SetDecisionsRunner(runner)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case s := <-srvA.sayCh:
+				var op remoteOpMessage
+				if json.Unmarshal([]byte(s.Text), &op) == nil {
+					_ = responder.HandleDecisionEvalOp(ctx, callerNum, "call-ba", op)
+				}
+			}
+		}
+	}()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case s := <-srvB.sayCh:
+				var op remoteOpMessage
+				if json.Unmarshal([]byte(s.Text), &op) == nil {
+					_ = caller.HandleDecisionEvalOp(ctx, decNum, "call-ab", op)
+				}
+			}
+		}
+	}()
+
+	spec := decisions.BuildCostRouterPrompt(decisions.CostRouterInput{TaskName: "t_to", Purpose: "remote timeout"})
+	_, _, err := caller.EvaluateRemoteDecision(ctx, decNum, spec, decisions.ShadowMeta{})
+	check(t, errors.Is(err, context.DeadlineExceeded), "expected DeadlineExceeded from remote wire reply, got %v", err)
+
+	// Already-expired deadline fails immediately without sending a frame.
+	expiredCtx, expiredCancel := context.WithDeadline(ctx, time.Now().Add(-time.Millisecond))
+	defer expiredCancel()
+	_, _, expErr := caller.EvaluateRemoteDecision(expiredCtx, decNum, spec, decisions.ShadowMeta{})
+	check(t, errors.Is(expErr, context.DeadlineExceeded), "expected DeadlineExceeded for expired ctx, got %v", expErr)
+	select {
+	case s := <-srvA.sayCh:
+		t.Fatalf("unexpected frame sent for expired ctx: %+v", s)
+	default:
+	}
+}
