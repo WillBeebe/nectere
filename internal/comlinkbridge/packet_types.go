@@ -1210,7 +1210,7 @@ func VerifyPacketStreamComplete(manifest *PacketManifest, packets []SignedPacket
 		}
 		if manifest.StreamID != seal.StreamID || manifest.SwarmID != seal.SwarmID ||
 			manifest.TaskID != seal.TaskID || manifest.Generation != seal.Generation ||
-			manifest.Kind != seal.Kind {
+			manifest.Kind != seal.Kind || manifest.AuthorID != seal.AuthorID {
 			return fmt.Errorf("%w: manifest/seal metadata mismatch", ErrPacketManifest)
 		}
 		if manifest.TotalPackets > 0 && manifest.TotalPackets != seal.TotalPackets {
@@ -1227,20 +1227,34 @@ func VerifyPacketStreamComplete(manifest *PacketManifest, packets []SignedPacket
 		}
 	}
 
-	if packets[0].StreamID != seal.StreamID || packets[0].SwarmID != seal.SwarmID ||
-		packets[0].TaskID != seal.TaskID || packets[0].Generation != seal.Generation ||
-		packets[0].Kind != seal.Kind {
-		return fmt.Errorf("%w: packet/seal stream metadata mismatch", ErrPacketSeal)
-	}
-
 	hashes := make([]string, len(packets))
 	payloadHasher := sha256.New()
 	var totalBytes uint64
 	for i := range packets {
-		h := packets[i].PacketHash()
+		pkt := packets[i]
+		if pkt.StreamID != seal.StreamID || pkt.SwarmID != seal.SwarmID ||
+			pkt.TaskID != seal.TaskID || pkt.Generation != seal.Generation ||
+			pkt.Kind != seal.Kind {
+			return fmt.Errorf("%w: packet/seal stream metadata mismatch at seq %d", ErrPacketSeal, i)
+		}
+		if pkt.AuthorID != seal.AuthorID {
+			return fmt.Errorf("%w: packet/seal author_id mismatch at seq %d", ErrPacketSignature, i)
+		}
+		if pkt.Total > 0 && pkt.Total != seal.TotalPackets {
+			return fmt.Errorf("%w: packet total %d != seal %d at seq %d", ErrPacketSeal, pkt.Total, seal.TotalPackets, i)
+		}
+		if manifest != nil && manifest.MerkleRoot != "" && pkt.Total != seal.TotalPackets {
+			return fmt.Errorf("%w: static stream packet total %d != seal %d at seq %d", ErrPacketSeal, pkt.Total, seal.TotalPackets, i)
+		}
+		if pkt.MerkleProof != nil {
+			if err := VerifySignedPacketMerkleProof(pkt, seal.MerkleRoot, seal.TotalPackets); err != nil {
+				return err
+			}
+		}
+		h := pkt.PacketHash()
 		hashes[i] = h
-		totalBytes += uint64(len(packets[i].Payload))
-		_, _ = payloadHasher.Write(packets[i].Payload)
+		totalBytes += uint64(len(pkt.Payload))
+		_, _ = payloadHasher.Write(pkt.Payload)
 	}
 	if totalBytes != seal.TotalBytes {
 		return fmt.Errorf("%w: total bytes %d != seal %d", ErrPacketSeal, totalBytes, seal.TotalBytes)

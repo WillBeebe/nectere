@@ -1484,3 +1484,595 @@ func TestPacketSwarm_DropRecoveryAndAttemptTracking(t *testing.T) {
 		}
 	})
 }
+
+func makeLiveTrickleFixture(
+	t *testing.T,
+	priv ed25519.PrivateKey,
+	swarmID, streamID, taskID string,
+	gen uint64,
+	kind PacketKind,
+	chunks [][]byte,
+) (PacketManifest, []SignedPacket, PacketStreamSeal) {
+	t.Helper()
+	mf, err := SignPacketManifest(priv, PacketManifest{
+		Version:      PacketWireVersion,
+		StreamID:     streamID,
+		SwarmID:      swarmID,
+		TaskID:       taskID,
+		Generation:   gen,
+		Kind:         kind,
+		TotalPackets: 0,
+		TotalBytes:   0,
+		PayloadMTU:   512,
+		GenesisHash:  GenesisPacketHash(streamID),
+	})
+	if err != nil {
+		t.Fatalf("SignPacketManifest: %v", err)
+	}
+	pkts := make([]SignedPacket, len(chunks))
+	hashes := make([]string, len(chunks))
+	hasher := sha256.New()
+	var totalBytes uint64
+	prev := GenesisPacketHash(streamID)
+	for i, chunk := range chunks {
+		pkt, sErr := SignPacket(priv, SignedPacket{
+			Version:        PacketWireVersion,
+			StreamID:       streamID,
+			SwarmID:        swarmID,
+			TaskID:         taskID,
+			Generation:     gen,
+			Kind:           kind,
+			Seq:            uint64(i),
+			Total:          0,
+			MaxPayloadSize: 512,
+			PrevPacketHash: prev,
+			Payload:        chunk,
+		})
+		if sErr != nil {
+			t.Fatalf("SignPacket(%d): %v", i, sErr)
+		}
+		h := pkt.PacketHash()
+		pkts[i] = pkt
+		hashes[i] = h
+		prev = h
+		totalBytes += uint64(len(chunk))
+		_, _ = hasher.Write(chunk)
+	}
+	root, err := ComputePacketMerkleRoot(hashes)
+	if err != nil {
+		t.Fatalf("ComputePacketMerkleRoot: %v", err)
+	}
+	seal, err := SignPacketStreamSeal(priv, PacketStreamSeal{
+		Version:      PacketWireVersion,
+		StreamID:     streamID,
+		SwarmID:      swarmID,
+		TaskID:       taskID,
+		Generation:   gen,
+		Kind:         kind,
+		TotalPackets: uint64(len(pkts)),
+		TotalBytes:   totalBytes,
+		TotalSHA256:  hex.EncodeToString(hasher.Sum(nil)),
+		MerkleRoot:   root,
+		ChainTipHash: hashes[len(hashes)-1],
+		FinalSummary: "sealed",
+	})
+	if err != nil {
+		t.Fatalf("SignPacketStreamSeal: %v", err)
+	}
+	return mf, pkts, seal
+}
+
+func deliverFrameDirect(ctx context.Context, r *PacketRouter, fromPeer, msgID string, env PacketWireEnvelope, relay bool) {
+	r.HandleDelivery(ctx, MeshPacketDelivery{
+		FromPeer: fromPeer,
+		Lane:     0,
+		Frame: MeshPacketFrame{
+			Envelope:     env,
+			MsgID:        msgID,
+			OriginPeer:   fromPeer,
+			FromPeer:     fromPeer,
+			HopTTL:       4,
+			RoutePath:    []string{fromPeer},
+			RelayRequest: relay,
+		},
+	})
+}
+
+func TestPacketRouter_SealedLiveTrickle_FailClosed(t *testing.T) {
+	const swarmID = "swm-sealed-live"
+	ctx := context.Background()
+
+	newNode := func(t *testing.T, id string, trusted ...ed25519.PublicKey) *PacketSwarm {
+		t.Helper()
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+		var first ed25519.PublicKey
+		if len(trusted) > 0 {
+			first = trusted[0]
+		}
+		sw := mustMeshNode(t, mesh, id, swarmID, first, nil, func(cfg *PacketSwarmConfig) {
+			cfg.RouterConfig.RequirePinnedAuthor = true
+			cfg.RouterConfig.ByzantineQuarantineThreshold = 100
+		})
+		for _, k := range trusted[1:] {
+			if err := sw.AllowSwarm(swarmID, k); err != nil {
+				t.Fatalf("AllowSwarm extra key: %v", err)
+			}
+		}
+		return sw
+	}
+
+	t.Run("single_packet_seal_before_manifest_and_packet", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		rx := newNode(t, "rx", pub)
+		mf, pkts, seal := makeLiveTrickleFixture(t, priv, swarmID, "live-1-nomf", "task-1", 1, PacketKindReplLog, [][]byte{[]byte("wal-0\n")})
+		nowMs := time.Now().UnixMilli()
+
+		deliverFrameDirect(ctx, rx.Router(), "seed", "seal-1", NewPacketSealEnvelope("seal-1", nowMs, seal), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "pkt-0", NewPacketDataEnvelope("pkt-0", nowMs, pkts[0]), true)
+
+		if !rx.Cache().Has(swarmID, "live-1-nomf", 0) {
+			t.Fatal("expected tip live trickle packet matching seal.ChainTipHash to be cached")
+		}
+		if got := rx.Router().Stats(); got.PacketsVerified != 1 || got.RejectedPackets != 0 {
+			t.Fatalf("unexpected stats: %+v", got)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "mf-1", NewPacketManifestEnvelope("mf-1", nowMs, mf), false)
+		if _, ok := rx.Router().Manifest(swarmID, "live-1-nomf"); !ok {
+			t.Fatal("expected matching open live manifest accepted after seal")
+		}
+	})
+
+	t.Run("single_packet_seal_then_open_manifest_then_packet", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		rx := newNode(t, "rx", pub)
+		mf, pkts, seal := makeLiveTrickleFixture(t, priv, swarmID, "live-1-openmf", "task-1", 1, PacketKindReplLog, [][]byte{[]byte("wal-0\n")})
+		nowMs := time.Now().UnixMilli()
+
+		deliverFrameDirect(ctx, rx.Router(), "seed", "seal-1", NewPacketSealEnvelope("seal-1", nowMs, seal), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "mf-1", NewPacketManifestEnvelope("mf-1", nowMs, mf), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "pkt-0", NewPacketDataEnvelope("pkt-0", nowMs, pkts[0]), true)
+
+		if !rx.Cache().Has(swarmID, "live-1-openmf", 0) || rx.Router().Stats().RejectedPackets != 0 {
+			t.Fatalf("expected live packet accepted with open manifest + seal, stats=%+v", rx.Router().Stats())
+		}
+	})
+
+	t.Run("multi_packet_seal_before_packets_staged_until_tip_and_relayed", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+		relay := mustMeshNode(t, mesh, "relay", swarmID, pub, nil, nil)
+		normal := mustMeshNode(t, mesh, "normal", swarmID, pub, nil, nil)
+		mesh.ConnectBidirectional("relay", "normal", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+
+		chunks := [][]byte{[]byte("entry-0\n"), []byte("entry-1\n"), []byte("entry-2\n")}
+		mf, pkts, seal := makeLiveTrickleFixture(t, priv, swarmID, "live-3-ooo", "task-3", 2, PacketKindReplLog, chunks)
+		nowMs := time.Now().UnixMilli()
+
+		// Deliver seal, then non-tip pkt0 and pkt1 before tip pkt2 (with no manifest yet).
+		deliverFrameDirect(ctx, relay.Router(), "seed", "seal-3", NewPacketSealEnvelope("seal-3", nowMs, seal), false)
+		deliverFrameDirect(ctx, relay.Router(), "seed", "pkt-0", NewPacketDataEnvelope("pkt-0", nowMs, pkts[0]), true)
+		deliverFrameDirect(ctx, relay.Router(), "seed", "pkt-1", NewPacketDataEnvelope("pkt-1", nowMs, pkts[1]), true)
+
+		if relay.Cache().Has(swarmID, "live-3-ooo", 0) || relay.Cache().Has(swarmID, "live-3-ooo", 1) {
+			t.Fatal("unanchored non-tip live packets must not enter cache before chain tip linkage")
+		}
+		if st := relay.Router().Stats(); st.PacketsVerified != 0 || st.PacketsForwarded != 0 || st.RejectedPackets != 0 {
+			t.Fatalf("expected unanchored non-tip live packets staged silently off-cache, got %+v", st)
+		}
+
+		// Delivering tip pkt2 anchors pkt2 -> pkt1 -> pkt0 and relays all three to normal.
+		deliverFrameDirect(ctx, relay.Router(), "seed", "pkt-2", NewPacketDataEnvelope("pkt-2", nowMs, pkts[2]), true)
+		deliverFrameDirect(ctx, relay.Router(), "seed", "mf-3", NewPacketManifestEnvelope("mf-3", nowMs, mf), false)
+
+		if st := relay.Router().Stats(); st.PacketsVerified != 3 || st.RejectedPackets != 0 {
+			t.Fatalf("expected all 3 live packets verified after tip arrival, got %+v", st)
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		res, err := normal.FetchStream(fetchCtx, FetchStreamRequest{
+			SwarmID:           swarmID,
+			StreamID:          "live-3-ooo",
+			ExpectedAuthorPub: pub,
+			WaitForSeal:       true,
+		})
+		if err != nil || !res.Verified || string(res.Payload) != "entry-0\nentry-1\nentry-2\n" {
+			t.Fatalf("normal FetchStream failed: err=%v verified=%v payload=%q", err, res.Verified, string(res.Payload))
+		}
+	})
+
+	t.Run("live_seal_backfills_merkle_proofs_for_late_pull", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		mesh := NewInMemoryPacketMesh(4)
+		t.Cleanup(func() { _ = mesh.Close() })
+		seed := mustMeshNode(t, mesh, "seed", swarmID, pub, priv, nil)
+
+		live, err := seed.OpenLiveStream(ctx, LiveStreamRequest{
+			StreamID:   "live-backfill",
+			SwarmID:    swarmID,
+			Kind:       PacketKindReplLog,
+			MTU:        512,
+			AuthorPriv: priv,
+		})
+		if err != nil {
+			t.Fatalf("OpenLiveStream: %v", err)
+		}
+		for i := range 3 {
+			if _, err := live.PushPacket(ctx, []byte(fmt.Sprintf("row-%d\n", i))); err != nil {
+				t.Fatalf("PushPacket(%d): %v", i, err)
+			}
+		}
+		seal, err := live.Seal(ctx, "done")
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		for seq := range uint64(3) {
+			pkt, ok, gErr := seed.Cache().Get(swarmID, "live-backfill", seq)
+			if gErr != nil || !ok {
+				t.Fatalf("seed cache missing seq %d: ok=%v err=%v", seq, ok, gErr)
+			}
+			if err := VerifySignedPacketMerkleProof(pkt, seal.MerkleRoot, seal.TotalPackets); err != nil {
+				t.Fatalf("expected backfilled MerkleProof for seq %d, got %v", seq, err)
+			}
+		}
+	})
+
+	t.Run("reject_static_stripped_proof_and_static_manifest_bypass", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		rx := newNode(t, "rx", pub)
+		nowMs := time.Now().UnixMilli()
+
+		// 1. Static packet with stripped MerkleProof (no manifest, seal present).
+		_, staticPkts, staticSeal, err := PacketizePayload(priv, PacketStreamConfig{
+			StreamID: "static-nomf",
+			SwarmID:  swarmID,
+			Kind:     PacketKindArtifact,
+		}, []byte("static-payload"))
+		if err != nil {
+			t.Fatalf("PacketizePayload: %v", err)
+		}
+		stripped := staticPkts[0].Clone()
+		stripped.MerkleProof = nil
+		deliverFrameDirect(ctx, rx.Router(), "seed", "s-seal", NewPacketSealEnvelope("s-seal", nowMs, staticSeal), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "s-pkt0", NewPacketDataEnvelope("s-pkt0", nowMs, stripped), false)
+		if rx.Cache().Has(swarmID, "static-nomf", 0) || rx.Router().Stats().RejectedPackets != 1 {
+			t.Fatalf("stripped static packet must be rejected, stats=%+v", rx.Router().Stats())
+		}
+
+		// 2. Static packet with stripped MerkleProof even before manifest or seal.
+		_, prePkts, _, err := PacketizePayload(priv, PacketStreamConfig{
+			StreamID: "static-pre",
+			SwarmID:  swarmID,
+			Kind:     PacketKindArtifact,
+		}, []byte("static-pre"))
+		if err != nil {
+			t.Fatalf("PacketizePayload(pre): %v", err)
+		}
+		preStripped := prePkts[0].Clone()
+		preStripped.MerkleProof = nil
+		deliverFrameDirect(ctx, rx.Router(), "seed", "sp-pkt0", NewPacketDataEnvelope("sp-pkt0", nowMs, preStripped), false)
+		if rx.Cache().Has(swarmID, "static-pre", 0) || rx.Router().Stats().RejectedPackets != 2 {
+			t.Fatalf("pre-manifest stripped static packet must be rejected, stats=%+v", rx.Router().Stats())
+		}
+
+		// 3. Static manifest (MerkleRoot != "") must reject Total==0 MerkleProof==nil even matching ChainTipHash.
+		_, livePkts, liveSeal := makeLiveTrickleFixture(t, priv, swarmID, "static-mf-live-pkt", "t", 1, PacketKindArtifact, [][]byte{[]byte("x")})
+		staticMF, err := SignPacketManifest(priv, PacketManifest{
+			Version:      PacketWireVersion,
+			StreamID:     "static-mf-live-pkt",
+			SwarmID:      swarmID,
+			TaskID:       "t",
+			Generation:   1,
+			Kind:         PacketKindArtifact,
+			TotalPackets: 1,
+			TotalBytes:   liveSeal.TotalBytes,
+			PayloadMTU:   512,
+			TotalSHA256:  liveSeal.TotalSHA256,
+			MerkleRoot:   liveSeal.MerkleRoot,
+			GenesisHash:  GenesisPacketHash("static-mf-live-pkt"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacketManifest(static): %v", err)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "sm-mf", NewPacketManifestEnvelope("sm-mf", nowMs, staticMF), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "sm-seal", NewPacketSealEnvelope("sm-seal", nowMs, liveSeal), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "sm-pkt0", NewPacketDataEnvelope("sm-pkt0", nowMs, livePkts[0]), false)
+		if rx.Cache().Has(swarmID, "static-mf-live-pkt", 0) || rx.Router().Stats().RejectedPackets != 3 {
+			t.Fatalf("proofless packet under static manifest must be rejected, stats=%+v", rx.Router().Stats())
+		}
+
+		// 4. Staged non-tip packet is purged and rejected when a static manifest arrives.
+		_, live3Pkts, live3Seal := makeLiveTrickleFixture(t, priv, swarmID, "stage-then-static", "t", 1, PacketKindArtifact, [][]byte{[]byte("a"), []byte("b"), []byte("c")})
+		static3MF, err := SignPacketManifest(priv, PacketManifest{
+			Version:      PacketWireVersion,
+			StreamID:     "stage-then-static",
+			SwarmID:      swarmID,
+			TaskID:       "t",
+			Generation:   1,
+			Kind:         PacketKindArtifact,
+			TotalPackets: 3,
+			TotalBytes:   live3Seal.TotalBytes,
+			PayloadMTU:   512,
+			TotalSHA256:  live3Seal.TotalSHA256,
+			MerkleRoot:   live3Seal.MerkleRoot,
+			GenesisHash:  GenesisPacketHash("stage-then-static"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacketManifest(static3): %v", err)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "st-seal", NewPacketSealEnvelope("st-seal", nowMs, live3Seal), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "st-pkt0", NewPacketDataEnvelope("st-pkt0", nowMs, live3Pkts[0]), false)
+		if rx.Cache().Has(swarmID, "stage-then-static", 0) {
+			t.Fatal("staged packet must not be cached")
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "st-mf", NewPacketManifestEnvelope("st-mf", nowMs, static3MF), false)
+		if rx.Cache().Has(swarmID, "stage-then-static", 0) || rx.Router().Stats().RejectedPackets != 4 {
+			t.Fatalf("staged packet must be purged and rejected on static manifest, stats=%+v", rx.Router().Stats())
+		}
+	})
+
+	t.Run("reject_wrong_tip_author_untrusted_metadata_oob_and_proof_tamper", func(t *testing.T) {
+		pubA, privA := genTestEd25519(t)
+		pubB, privB := genTestEd25519(t)
+		_, roguePriv := genTestEd25519(t)
+		rx := newNode(t, "rx", pubA, pubB)
+		nowMs := time.Now().UnixMilli()
+
+		_, pkts, seal := makeLiveTrickleFixture(t, privA, swarmID, "strict-1", "task-ok", 7, PacketKindReplLog, [][]byte{[]byte("good")})
+		deliverFrameDirect(ctx, rx.Router(), "seed", "seal", NewPacketSealEnvelope("seal", nowMs, seal), false)
+
+		expectReject := func(name string, pkt SignedPacket) {
+			t.Helper()
+			before := rx.Router().Stats().RejectedPackets
+			deliverFrameDirect(ctx, rx.Router(), "evil", "msg-"+name, NewPacketDataEnvelope("msg-"+name, nowMs, pkt), false)
+			if rx.Router().Stats().RejectedPackets != before+1 {
+				t.Fatalf("%s: expected RejectedPackets=%d, got %d", name, before+1, rx.Router().Stats().RejectedPackets)
+			}
+			if rx.Cache().Has(pkt.SwarmID, pkt.StreamID, pkt.Seq) {
+				t.Fatalf("%s: rejected packet unexpectedly cached", name)
+			}
+		}
+
+		mustSign := func(p SignedPacket) SignedPacket {
+			t.Helper()
+			s, err := SignPacket(privA, p)
+			if err != nil {
+				t.Fatalf("SignPacket: %v", err)
+			}
+			return s
+		}
+
+		// Wrong tip hash (same trusted author, Total==0, MerkleProof==nil).
+		expectReject("wrong-tip", mustSign(SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-ok", Generation: 7,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("strict-1"), Payload: []byte("evil"),
+		}))
+
+		// Wrong trusted author (pubB is trusted in swarm, but seal is by pubA).
+		wrongAuthor, err := SignPacket(privB, SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-ok", Generation: 7,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("strict-1"), Payload: []byte("good"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(pubB): %v", err)
+		}
+		expectReject("wrong-trusted-author", wrongAuthor)
+
+		// Untrusted rogue author on unmanifested/unsealed stream.
+		roguePkt, err := SignPacket(roguePriv, SignedPacket{
+			StreamID: "unsealed-rogue", SwarmID: swarmID, Kind: PacketKindReplLog,
+			Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("unsealed-rogue"), Payload: []byte("rogue"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(rogue): %v", err)
+		}
+		expectReject("untrusted-unmanifested", roguePkt)
+
+		// Empty non-nil MerkleProof on unmanifested/unsealed stream.
+		emptyProofUnsealed := mustSign(SignedPacket{
+			StreamID: "unsealed-empty-proof", SwarmID: swarmID, Kind: PacketKindReplLog,
+			Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("unsealed-empty-proof"), Payload: []byte("x"),
+		})
+		emptyProofUnsealed.MerkleProof = &PacketMerkleProof{}
+		expectReject("unsealed-empty-proof", emptyProofUnsealed)
+
+		// Metadata mismatches against seal (task_id, generation, kind).
+		expectReject("bad-task", mustSign(SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-wrong", Generation: 7,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("strict-1"), Payload: []byte("good"),
+		}))
+		expectReject("bad-gen", mustSign(SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-ok", Generation: 8,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("strict-1"), Payload: []byte("good"),
+		}))
+		expectReject("bad-kind", mustSign(SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-ok", Generation: 7,
+			Kind: PacketKindArtifact, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("strict-1"), Payload: []byte("good"),
+		}))
+
+		// Out-of-bounds seq >= seal.TotalPackets.
+		expectReject("oob-seq", mustSign(SignedPacket{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-ok", Generation: 7,
+			Kind: PacketKindReplLog, Seq: 1, Total: 0, PrevPacketHash: pkts[0].PacketHash(), Payload: []byte("extra"),
+		}))
+
+		// Non-nil empty and tampered MerkleProof attached to otherwise-matching tip packet.
+		withEmptyProof := pkts[0].Clone()
+		withEmptyProof.MerkleProof = &PacketMerkleProof{}
+		expectReject("empty-proof-struct", withEmptyProof)
+
+		withBadRoot := pkts[0].Clone()
+		withBadRoot.MerkleProof = &PacketMerkleProof{Index: 0, LeafCount: 1, Siblings: []string{}, Root: hex.EncodeToString(bytes.Repeat([]byte{0xaa}, 32))}
+		expectReject("tampered-proof-root", withBadRoot)
+
+		withExtraSib := pkts[0].Clone()
+		withExtraSib.MerkleProof = &PacketMerkleProof{Index: 0, LeafCount: 1, Siblings: []string{hex.EncodeToString(bytes.Repeat([]byte{0xbb}, 32))}, Root: seal.MerkleRoot}
+		expectReject("tampered-proof-siblings", withExtraSib)
+
+		// Conflicting manifest arriving after seal must be rejected.
+		rejBeforeMF := rx.Router().Stats().RejectedPackets
+		badMF, err := SignPacketManifest(privA, PacketManifest{
+			StreamID: "strict-1", SwarmID: swarmID, TaskID: "task-wrong", Generation: 7,
+			Kind: PacketKindReplLog, PayloadMTU: 512,
+		})
+		if err != nil {
+			t.Fatalf("SignPacketManifest(badMF): %v", err)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "evil", "bad-mf", NewPacketManifestEnvelope("bad-mf", nowMs, badMF), false)
+		if rx.Router().Stats().RejectedPackets != rejBeforeMF+1 {
+			t.Fatal("expected conflicting post-seal manifest rejected")
+		}
+		if _, ok := rx.Router().Manifest(swarmID, "strict-1"); ok {
+			t.Fatal("conflicting post-seal manifest must not be stored")
+		}
+	})
+
+	t.Run("reject_equivocated_non_tip_and_pre_seal_packets", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		rx := newNode(t, "rx", pub)
+		nowMs := time.Now().UnixMilli()
+
+		// Non-tip equivocation in a 3-packet sealed live stream.
+		_, realPkts, seal3 := makeLiveTrickleFixture(t, priv, swarmID, "equiv-3", "t", 1, PacketKindReplLog, [][]byte{[]byte("r0"), []byte("r1"), []byte("r2")})
+		evil0, err := SignPacket(priv, SignedPacket{
+			StreamID: "equiv-3", SwarmID: swarmID, TaskID: "t", Generation: 1,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("equiv-3"), Payload: []byte("EVIL0"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(evil0): %v", err)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "e3-seal", NewPacketSealEnvelope("e3-seal", nowMs, seal3), false)
+		deliverFrameDirect(ctx, rx.Router(), "evil", "e3-evil0", NewPacketDataEnvelope("e3-evil0", nowMs, evil0), false)
+		if rx.Cache().Has(swarmID, "equiv-3", 0) || rx.Router().Stats().PacketsVerified != 0 {
+			t.Fatal("equivocated non-tip packet must not be cached or marked verified")
+		}
+		// Conflicting candidate at same staged seq rejected immediately.
+		deliverFrameDirect(ctx, rx.Router(), "seed", "e3-real0-early", NewPacketDataEnvelope("e3-real0-early", nowMs, realPkts[0]), false)
+		if rx.Router().Stats().RejectedPackets != 1 {
+			t.Fatalf("expected conflict rejection for duplicate differing staged seq 0, stats=%+v", rx.Router().Stats())
+		}
+		// Arriving tip + pkt1 anchor the true chain and evict+reject staged evil0.
+		deliverFrameDirect(ctx, rx.Router(), "seed", "e3-real2", NewPacketDataEnvelope("e3-real2", nowMs, realPkts[2]), false)
+		deliverFrameDirect(ctx, rx.Router(), "seed", "e3-real1", NewPacketDataEnvelope("e3-real1", nowMs, realPkts[1]), false)
+		if rx.Cache().Has(swarmID, "equiv-3", 0) {
+			t.Fatal("equivocated staged seq 0 must be evicted when pkt1 links")
+		}
+		if rx.Router().Stats().RejectedPackets != 2 {
+			t.Fatalf("expected staged evil0 rejection upon mismatch with pkt1.PrevPacketHash, stats=%+v", rx.Router().Stats())
+		}
+		// True real0 is now accepted and matches seal.
+		deliverFrameDirect(ctx, rx.Router(), "seed", "e3-real0", NewPacketDataEnvelope("e3-real0", nowMs, realPkts[0]), false)
+		got0, ok, gErr := rx.Cache().Get(swarmID, "equiv-3", 0)
+		if gErr != nil || !ok || string(got0.Payload) != "r0" {
+			t.Fatalf("expected genuine seq 0 cached after evil0 eviction, ok=%v err=%v payload=%q", ok, gErr, string(got0.Payload))
+		}
+
+		// Pre-seal equivocated tip packet is evicted once seal arrives.
+		_, real1, seal1 := makeLiveTrickleFixture(t, priv, swarmID, "equiv-pre", "t", 1, PacketKindReplLog, [][]byte{[]byte("truth")})
+		evilPre, err := SignPacket(priv, SignedPacket{
+			StreamID: "equiv-pre", SwarmID: swarmID, TaskID: "t", Generation: 1,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("equiv-pre"), Payload: []byte("lie"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(evilPre): %v", err)
+		}
+		deliverFrameDirect(ctx, rx.Router(), "evil", "ep-evil", NewPacketDataEnvelope("ep-evil", nowMs, evilPre), false)
+		if !rx.Cache().Has(swarmID, "equiv-pre", 0) {
+			t.Fatal("expected pre-seal signed packet cached prior to seal")
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "ep-seal", NewPacketSealEnvelope("ep-seal", nowMs, seal1), false)
+		if rx.Cache().Has(swarmID, "equiv-pre", 0) {
+			t.Fatal("expected pre-seal equivocated packet evicted upon seal storage")
+		}
+		deliverFrameDirect(ctx, rx.Router(), "seed", "ep-real", NewPacketDataEnvelope("ep-real", nowMs, real1[0]), false)
+		gotPre, ok, gErr := rx.Cache().Get(swarmID, "equiv-pre", 0)
+		if gErr != nil || !ok || string(gotPre.Payload) != "truth" {
+			t.Fatalf("expected real tip packet accepted after eviction, ok=%v err=%v payload=%q", ok, gErr, string(gotPre.Payload))
+		}
+	})
+
+	t.Run("verify_packet_stream_complete_checks_every_packet_metadata_and_proof", func(t *testing.T) {
+		pub, priv := genTestEd25519(t)
+		p0, err := SignPacket(priv, SignedPacket{
+			StreamID: "meta-2", SwarmID: swarmID, TaskID: "t1", Generation: 1,
+			Kind: PacketKindReplLog, Seq: 0, Total: 0, PrevPacketHash: GenesisPacketHash("meta-2"), Payload: []byte("a"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(p0): %v", err)
+		}
+		p1, err := SignPacket(priv, SignedPacket{
+			StreamID: "meta-2", SwarmID: swarmID, TaskID: "t2", Generation: 1,
+			Kind: PacketKindReplLog, Seq: 1, Total: 0, PrevPacketHash: p0.PacketHash(), Payload: []byte("b"),
+		})
+		if err != nil {
+			t.Fatalf("SignPacket(p1): %v", err)
+		}
+		root, err := ComputePacketMerkleRoot([]string{p0.PacketHash(), p1.PacketHash()})
+		if err != nil {
+			t.Fatalf("ComputePacketMerkleRoot: %v", err)
+		}
+		sum := sha256.Sum256([]byte("ab"))
+		seal, err := SignPacketStreamSeal(priv, PacketStreamSeal{
+			StreamID: "meta-2", SwarmID: swarmID, TaskID: "t1", Generation: 1,
+			Kind: PacketKindReplLog, TotalPackets: 2, TotalBytes: 2,
+			TotalSHA256: hex.EncodeToString(sum[:]), MerkleRoot: root, ChainTipHash: p1.PacketHash(),
+		})
+		if err != nil {
+			t.Fatalf("SignPacketStreamSeal: %v", err)
+		}
+		if err := VerifyPacketStreamComplete(nil, []SignedPacket{p0, p1}, seal, pub); err == nil {
+			t.Fatal("expected VerifyPacketStreamComplete to reject mismatched task_id on packet seq 1")
+		}
+
+		mf, validPkts, validSeal := makeLiveTrickleFixture(t, priv, swarmID, "proof-2", "t1", 1, PacketKindReplLog, [][]byte{[]byte("a"), []byte("b")})
+		validPkts[0].MerkleProof = &PacketMerkleProof{}
+		if err := VerifyPacketStreamComplete(&mf, validPkts, validSeal, pub); err == nil {
+			t.Fatal("expected VerifyPacketStreamComplete to reject malformed non-nil MerkleProof")
+		}
+	})
+}
+
+func TestPacketSwarm_OneXSeed_DirectOriginHoldsOffSiblingHairpin(t *testing.T) {
+	const (
+		swarmID  = "swm-holdoff-hairpin"
+		streamID = "stream-holdoff"
+	)
+	pub, priv := genTestEd25519(t)
+	mesh := NewInMemoryPacketMesh(4)
+	t.Cleanup(func() { _ = mesh.Close() })
+
+	seed := mustMeshNode(t, mesh, "seed", swarmID, pub, priv, nil)
+	n0 := mustMeshNode(t, mesh, "n0", swarmID, pub, nil, nil)
+	_ = mustMeshNode(t, mesh, "n1", swarmID, pub, nil, nil)
+	mesh.ConnectBidirectional("seed", "n0", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+	mesh.ConnectBidirectional("n0", "n1", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+	mesh.ConnectBidirectional("seed", "n1", &InMemoryMeshLinkOptions{Latency: 1 * time.Millisecond})
+	_ = seed
+
+	mf, _, _, err := PacketizePayload(priv, PacketStreamConfig{
+		StreamID: streamID,
+		SwarmID:  swarmID,
+		Kind:     PacketKindBundle,
+	}, bytes.Repeat([]byte("z"), 4*DefaultPacketMTU))
+	if err != nil {
+		t.Fatalf("PacketizePayload: %v", err)
+	}
+	deliverFrameDirect(context.Background(), n0.Router(), "seed", "mf-holdoff", NewPacketManifestEnvelope("mf-holdoff", time.Now().UnixMilli(), mf), false)
+
+	fc := newFetchCoordinator(n0, FetchStreamRequest{SwarmID: swarmID, StreamID: streamID}, newFetchObserver())
+	base := fc.startAt
+	neighbors := []string{"n1", "seed"}
+
+	// Past HaveDiscoveryGrace (20ms) and even past startAt+SeedHoldoff (300ms) while
+	// lastProgressAt remains fresh: must NOT select seed OR non-Have sibling n1.
+	fc.lastProgressAt = base.Add(350 * time.Millisecond)
+	fc.lastHaveAt = base.Add(350 * time.Millisecond)
+	if peer, ok := fc.selectBestPeerForSeq(1, neighbors, 0, "seed", base.Add(400*time.Millisecond), nil, false); ok {
+		t.Fatalf("expected holdoff while directly connected to seed with recent progress, picked %q", peer)
+	}
+	// Once SeedHoldoff elapses with no progress, fallback unlocks cleanly.
+	if _, ok := fc.selectBestPeerForSeq(1, neighbors, 0, "seed", base.Add(660*time.Millisecond), nil, false); !ok {
+		t.Fatal("expected fallback peer selection once SeedHoldoff elapsed without progress")
+	}
+}

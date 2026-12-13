@@ -25,11 +25,15 @@ const (
 	// MaxMeshHopTTL caps externally supplied HopTTL values to prevent forwarding loops.
 	MaxMeshHopTTL = 32
 
-	defaultRouterDedupCap       = 65536
-	defaultRouterDedupTTL       = 2 * time.Minute
-	defaultRouterPendingWantTTL = 30 * time.Second
-	defaultRouterWantFanoutCap  = 4096
+	defaultRouterDedupCap         = 65536
+	defaultRouterDedupTTL         = 2 * time.Minute
+	defaultRouterPendingWantTTL   = 30 * time.Second
+	defaultRouterWantFanoutCap    = 4096
+	maxPendingSealedLivePerStream = 64
+	maxPendingSealedLiveBytes     = 4 << 20 // 4 MiB
 )
+
+var errSealedLivePacketDeferred = fmt.Errorf("%w: live trickle packet awaits sealed chain tip linkage", ErrPacketMerkleProof)
 
 var (
 	ErrMeshTransportClosed  = errors.New("comlinkbridge: mesh packet transport closed")
@@ -832,6 +836,16 @@ type routerPeerHealth struct {
 	quarantined bool
 }
 
+type pendingSealedLiveEntry struct {
+	del            MeshPacketDelivery
+	frame          MeshPacketFrame
+	pktHash        string
+	authorPub      ed25519.PublicKey
+	sizeBytes      int64
+	expiresAt      time.Time
+	alreadyEmitted bool
+}
+
 // PacketRouter implements zero-trust multi-hop relay routing for OpPacketManifest,
 // OpPacketWant, OpPacketData, OpPacketHave, OpPacketAck, and OpPacketSeal with
 // hop TTL enforcement, loop suppression, fail-closed Ed25519 + Merkle verification,
@@ -844,31 +858,36 @@ type PacketRouter struct {
 	unsubFn   func()
 	msgSeq    atomic.Uint64
 
-	mu                sync.Mutex
-	closed            bool
-	seenMsgs          *routerDedupCache
-	seenData          *routerDedupCache
-	seenWants         *routerDedupCache
-	manifests         map[routerStreamKey]PacketManifest
-	manifestMeta      map[routerStreamKey]routerManifestRouteInfo
-	seals             map[routerStreamKey]PacketStreamSeal
-	pinnedAuthors     map[routerStreamKey]ed25519.PublicKey
-	trustedAuthors    map[string]map[string][]ed25519.PublicKey // swarmID -> authorID ("" = any) -> keys
-	peerHave          map[string]map[routerStreamKey]map[uint64]bool
-	pendingWants      map[routerSeqKey][]pendingWantWaiter
-	upstreamWants     map[routerSeqKey]*activeUpstreamWant
-	badSeqPeers       map[routerSeqKey]map[string]bool
-	peerHealth        map[string]*routerPeerHealth
-	defaultKindPolicy *PacketKindPolicy
-	peerKindPolicies  map[string]*PacketKindPolicy
-	streamKinds       map[routerStreamKey]PacketKind
-	streamKindOrder   []routerStreamKey
-	onManifestHooks   []func(RouterManifestEvent)
-	onPacketHooks     []func(RouterPacketVerifyEvent)
-	onHaveHooks       []func(RouterHaveEvent)
-	onSealHooks       []func(RouterSealEvent)
-	onAckHooks        []func(RouterAckEvent)
-	onRejectHooks     []func(RouterPacketRejectEvent)
+	mu                     sync.Mutex
+	closed                 bool
+	seenMsgs               *routerDedupCache
+	seenData               *routerDedupCache
+	seenWants              *routerDedupCache
+	manifests              map[routerStreamKey]PacketManifest
+	manifestMeta           map[routerStreamKey]routerManifestRouteInfo
+	seals                  map[routerStreamKey]PacketStreamSeal
+	sealMeta               map[routerStreamKey]routerManifestRouteInfo
+	sealReconciled         map[routerStreamKey]bool
+	sealedLiveExpected     map[routerStreamKey]map[uint64]string
+	pendingSealedLive      map[routerStreamKey]map[uint64]pendingSealedLiveEntry
+	pendingSealedLiveBytes int64
+	pinnedAuthors          map[routerStreamKey]ed25519.PublicKey
+	trustedAuthors         map[string]map[string][]ed25519.PublicKey // swarmID -> authorID ("" = any) -> keys
+	peerHave               map[string]map[routerStreamKey]map[uint64]bool
+	pendingWants           map[routerSeqKey][]pendingWantWaiter
+	upstreamWants          map[routerSeqKey]*activeUpstreamWant
+	badSeqPeers            map[routerSeqKey]map[string]bool
+	peerHealth             map[string]*routerPeerHealth
+	defaultKindPolicy      *PacketKindPolicy
+	peerKindPolicies       map[string]*PacketKindPolicy
+	streamKinds            map[routerStreamKey]PacketKind
+	streamKindOrder        []routerStreamKey
+	onManifestHooks        []func(RouterManifestEvent)
+	onPacketHooks          []func(RouterPacketVerifyEvent)
+	onHaveHooks            []func(RouterHaveEvent)
+	onSealHooks            []func(RouterSealEvent)
+	onAckHooks             []func(RouterAckEvent)
+	onRejectHooks          []func(RouterPacketRejectEvent)
 
 	stats routerAtomicStats
 }
@@ -955,25 +974,29 @@ func NewPacketRouter(cfg PacketRouterConfig) (*PacketRouter, error) {
 	}
 
 	r := &PacketRouter{
-		cfg:              cfg,
-		nodeID:           nodeID,
-		cache:            cfg.Cache,
-		transport:        cfg.Transport,
-		seenMsgs:         newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
-		seenData:         newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
-		seenWants:        newRouterDedupCache(cfg.DedupCap, 250*time.Millisecond),
-		manifests:        make(map[routerStreamKey]PacketManifest),
-		manifestMeta:     make(map[routerStreamKey]routerManifestRouteInfo),
-		seals:            make(map[routerStreamKey]PacketStreamSeal),
-		pinnedAuthors:    make(map[routerStreamKey]ed25519.PublicKey),
-		trustedAuthors:   make(map[string]map[string][]ed25519.PublicKey),
-		peerHave:         make(map[string]map[routerStreamKey]map[uint64]bool),
-		pendingWants:     make(map[routerSeqKey][]pendingWantWaiter),
-		upstreamWants:    make(map[routerSeqKey]*activeUpstreamWant),
-		badSeqPeers:      make(map[routerSeqKey]map[string]bool),
-		peerHealth:       make(map[string]*routerPeerHealth),
-		peerKindPolicies: make(map[string]*PacketKindPolicy),
-		streamKinds:      make(map[routerStreamKey]PacketKind),
+		cfg:                cfg,
+		nodeID:             nodeID,
+		cache:              cfg.Cache,
+		transport:          cfg.Transport,
+		seenMsgs:           newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
+		seenData:           newRouterDedupCache(cfg.DedupCap, cfg.DedupTTL),
+		seenWants:          newRouterDedupCache(cfg.DedupCap, 250*time.Millisecond),
+		manifests:          make(map[routerStreamKey]PacketManifest),
+		manifestMeta:       make(map[routerStreamKey]routerManifestRouteInfo),
+		seals:              make(map[routerStreamKey]PacketStreamSeal),
+		sealMeta:           make(map[routerStreamKey]routerManifestRouteInfo),
+		sealReconciled:     make(map[routerStreamKey]bool),
+		sealedLiveExpected: make(map[routerStreamKey]map[uint64]string),
+		pendingSealedLive:  make(map[routerStreamKey]map[uint64]pendingSealedLiveEntry),
+		pinnedAuthors:      make(map[routerStreamKey]ed25519.PublicKey),
+		trustedAuthors:     make(map[string]map[string][]ed25519.PublicKey),
+		peerHave:           make(map[string]map[routerStreamKey]map[uint64]bool),
+		pendingWants:       make(map[routerSeqKey][]pendingWantWaiter),
+		upstreamWants:      make(map[routerSeqKey]*activeUpstreamWant),
+		badSeqPeers:        make(map[routerSeqKey]map[string]bool),
+		peerHealth:         make(map[string]*routerPeerHealth),
+		peerKindPolicies:   make(map[string]*PacketKindPolicy),
+		streamKinds:        make(map[routerStreamKey]PacketKind),
 	}
 	if cfg.DefaultKindPolicy != nil && !cfg.DefaultKindPolicy.IsEmpty() {
 		cp := cfg.DefaultKindPolicy.Clone()
@@ -1022,6 +1045,10 @@ func (r *PacketRouter) Close() error {
 	r.closed = true
 	unsub := r.unsubFn
 	r.unsubFn = nil
+	r.pendingSealedLive = make(map[routerStreamKey]map[uint64]pendingSealedLiveEntry)
+	r.pendingSealedLiveBytes = 0
+	r.sealedLiveExpected = make(map[routerStreamKey]map[uint64]string)
+	r.sealReconciled = make(map[routerStreamKey]bool)
 	r.mu.Unlock()
 
 	if unsub != nil {
@@ -1095,10 +1122,7 @@ func (r *PacketRouter) RegisterLocalManifest(swarmID string, manifest PacketMani
 	if len(expectedAuthorPub) == 0 {
 		expectedAuthorPub = manifest.AuthorPubKey
 	}
-	if err := r.verifyAndStoreManifest(swarmID, manifest, expectedAuthorPub, "", r.nodeID, 0); err != nil {
-		return err
-	}
-	return nil
+	return r.verifyAndStoreManifest(context.Background(), swarmID, manifest, expectedAuthorPub, "", r.nodeID, 0)
 }
 
 // RegisterLocalSeal verifies and stores a locally generated/fetched PacketStreamSeal.
@@ -1109,7 +1133,7 @@ func (r *PacketRouter) RegisterLocalSeal(swarmID string, seal PacketStreamSeal, 
 	if len(expectedAuthorPub) == 0 {
 		expectedAuthorPub = seal.AuthorPubKey
 	}
-	return r.verifyAndStoreSeal(swarmID, seal, expectedAuthorPub)
+	return r.verifyAndStoreSeal(context.Background(), swarmID, seal, expectedAuthorPub, "", r.nodeID, 0, r.nowUTC())
 }
 
 // Manifest returns the verified PacketManifest for (swarmID, streamID) if known.
@@ -1134,6 +1158,20 @@ func (r *PacketRouter) ManifestRouteInfo(swarmID, streamID string) (fromPeer, or
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	info, exists := r.manifestMeta[routerStreamKey{SwarmID: swarmID, StreamID: streamID}]
+	if !exists {
+		return "", "", 0, false
+	}
+	return info.fromPeer, info.originPeer, info.hopCount, true
+}
+
+// SealRouteInfo reports whether the seal arrived via multi-hop relay and from which neighbor.
+func (r *PacketRouter) SealRouteInfo(swarmID, streamID string) (fromPeer, originPeer string, hopCount int, ok bool) {
+	if r == nil {
+		return "", "", 0, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	info, exists := r.sealMeta[routerStreamKey{SwarmID: swarmID, StreamID: streamID}]
 	if !exists {
 		return "", "", 0, false
 	}
@@ -1310,6 +1348,10 @@ func (r *PacketRouter) EvictStream(swarmID, streamID string) {
 	delete(r.manifests, sk)
 	delete(r.manifestMeta, sk)
 	delete(r.seals, sk)
+	delete(r.sealMeta, sk)
+	delete(r.sealReconciled, sk)
+	delete(r.sealedLiveExpected, sk)
+	r.purgePendingSealedLiveStreamLocked(sk)
 	delete(r.pinnedAuthors, sk)
 	delete(r.streamKinds, sk)
 	for i := 0; i < len(r.streamKindOrder); i++ {
@@ -1951,6 +1993,12 @@ func (r *PacketRouter) resolveCandidateAuthorKeys(swarmID, streamID, authorID st
 		}
 		return []ed25519.PublicKey{slices.Clone(mf.AuthorPubKey)}, true, nil
 	}
+	if seal, hasSeal := r.seals[sk]; hasSeal && len(seal.AuthorPubKey) > 0 {
+		if len(presentedPub) > 0 && !bytes.Equal(seal.AuthorPubKey, presentedPub) {
+			return nil, true, fmt.Errorf("%w: presented key does not match seal author", ErrPacketSignature)
+		}
+		return []ed25519.PublicKey{slices.Clone(seal.AuthorPubKey)}, true, nil
+	}
 
 	var trusted []ed25519.PublicKey
 	collect := func(s string) {
@@ -1980,9 +2028,66 @@ func (r *PacketRouter) resolveCandidateAuthorKeys(swarmID, streamID, authorID st
 	return nil, false, nil
 }
 
-func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketManifest, presentedPub ed25519.PublicKey, fromPeer, originPeer string, hopCount int) error {
+func isOpenLiveManifest(mf PacketManifest) bool {
+	return mf.TotalPackets == 0 && mf.TotalBytes == 0 && mf.TotalSHA256 == "" && mf.MerkleRoot == ""
+}
+
+func verifySinglePacketSealMerkleRoot(pktHash, expectedRoot string) error {
+	return VerifyPacketMerkleProof(pktHash, PacketMerkleProof{
+		Index:     0,
+		LeafCount: 1,
+	}, expectedRoot)
+}
+
+func verifyManifestMatchesSealMetadata(mf PacketManifest, seal PacketStreamSeal, mfPub ed25519.PublicKey, metaErr error) error {
+	if mf.TaskID != seal.TaskID || mf.Generation != seal.Generation || mf.Kind != seal.Kind {
+		return fmt.Errorf("%w: seal metadata mismatch against manifest", metaErr)
+	}
+	if subtle.ConstantTimeCompare(mfPub, seal.AuthorPubKey) != 1 || mf.AuthorID != seal.AuthorID {
+		return fmt.Errorf("%w: seal author mismatch against manifest", ErrPacketSignature)
+	}
+	if mf.TotalPackets > 0 && mf.TotalPackets != seal.TotalPackets {
+		return fmt.Errorf("%w: seal total_packets %d != manifest %d", metaErr, seal.TotalPackets, mf.TotalPackets)
+	}
+	if mf.TotalBytes > 0 && mf.TotalBytes != seal.TotalBytes {
+		return fmt.Errorf("%w: seal total_bytes %d != manifest %d", metaErr, seal.TotalBytes, mf.TotalBytes)
+	}
+	if mf.TotalSHA256 != "" && subtle.ConstantTimeCompare([]byte(mf.TotalSHA256), []byte(seal.TotalSHA256)) != 1 {
+		return fmt.Errorf("%w: seal total_sha256 mismatch against manifest", metaErr)
+	}
+	if mf.MerkleRoot != "" && subtle.ConstantTimeCompare([]byte(mf.MerkleRoot), []byte(seal.MerkleRoot)) != 1 {
+		return fmt.Errorf("%w: seal merkle_root mismatch against manifest", metaErr)
+	}
+	if mf.GenesisHash != "" && subtle.ConstantTimeCompare([]byte(mf.GenesisHash), []byte(GenesisPacketHash(mf.StreamID))) != 1 {
+		return fmt.Errorf("%w: manifest genesis_hash mismatch", metaErr)
+	}
+	return nil
+}
+
+func verifyPacketMatchesSealMetadata(pkt SignedPacket, authorPub ed25519.PublicKey, seal PacketStreamSeal) error {
+	if pkt.StreamID != seal.StreamID || pkt.SwarmID != seal.SwarmID ||
+		pkt.TaskID != seal.TaskID || pkt.Generation != seal.Generation ||
+		pkt.Kind != seal.Kind {
+		return fmt.Errorf("%w: packet metadata mismatch against seal", ErrPacketSeal)
+	}
+	if subtle.ConstantTimeCompare(authorPub, seal.AuthorPubKey) != 1 || pkt.AuthorID != seal.AuthorID {
+		return fmt.Errorf("%w: packet author mismatch against seal", ErrPacketSignature)
+	}
+	if pkt.Seq >= seal.TotalPackets {
+		return fmt.Errorf("%w: seq %d >= seal total_packets %d", ErrPacketSeal, pkt.Seq, seal.TotalPackets)
+	}
+	if pkt.Total > 0 && pkt.Total != seal.TotalPackets {
+		return fmt.Errorf("%w: packet total %d != seal total_packets %d", ErrPacketSeal, pkt.Total, seal.TotalPackets)
+	}
+	return nil
+}
+
+func (r *PacketRouter) verifyAndStoreManifest(ctx context.Context, swarmID string, manifest PacketManifest, presentedPub ed25519.PublicKey, fromPeer, originPeer string, hopCount int) error {
 	if manifest.SwarmID != swarmID {
 		return fmt.Errorf("%w: manifest swarm_id %q != %q", ErrPacketCacheACL, manifest.SwarmID, swarmID)
+	}
+	if manifest.GenesisHash != "" && subtle.ConstantTimeCompare([]byte(manifest.GenesisHash), []byte(GenesisPacketHash(manifest.StreamID))) != 1 {
+		return fmt.Errorf("%w: manifest genesis_hash mismatch", ErrPacketManifest)
 	}
 	candidates, pinned, err := r.resolveCandidateAuthorKeys(swarmID, manifest.StreamID, manifest.AuthorID, presentedPub)
 	if err != nil {
@@ -2012,6 +2117,16 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 		verifiedPub = slices.Clone(manifest.AuthorPubKey)
 	}
 
+	sk := routerStreamKey{SwarmID: swarmID, StreamID: manifest.StreamID}
+	r.mu.Lock()
+	if snapSeal, hasSeal := r.seals[sk]; hasSeal {
+		if err := verifyManifestMatchesSealMetadata(manifest, snapSeal, verifiedPub, ErrPacketManifest); err != nil {
+			r.mu.Unlock()
+			return err
+		}
+	}
+	r.mu.Unlock()
+
 	if err := r.cache.RegisterManifest(swarmID, manifest, verifiedPub); err != nil {
 		// PacketCache.RegisterManifest evicts invalid pre-manifest packets and returns the first
 		// mismatch error before storing the manifest; retry once unless it was a manifest conflict.
@@ -2024,17 +2139,27 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 		}
 	}
 
-	sk := routerStreamKey{SwarmID: swarmID, StreamID: manifest.StreamID}
+	var purged []pendingSealedLiveEntry
+	var reconcileSeal *PacketStreamSeal
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return ErrMeshRouterClosed
+	}
+	snapSeal, hasSeal := r.seals[sk]
+	if hasSeal {
+		if err := verifyManifestMatchesSealMetadata(manifest, snapSeal, verifiedPub, ErrPacketManifest); err != nil {
+			r.mu.Unlock()
+			return err
+		}
 	}
 	if existing, exists := r.manifests[sk]; exists {
 		if existing.MerkleRoot != "" && manifest.MerkleRoot != "" && existing.MerkleRoot != manifest.MerkleRoot {
+			r.mu.Unlock()
 			return fmt.Errorf("%w: conflicting manifest merkle_root", ErrPacketCacheConflict)
 		}
 		if !bytes.Equal(existing.AuthorPubKey, manifest.AuthorPubKey) {
+			r.mu.Unlock()
 			return fmt.Errorf("%w: conflicting manifest author", ErrPacketCacheConflict)
 		}
 		// Keep earliest route metadata if already stored, unless new is closer.
@@ -2046,6 +2171,7 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 			}
 		}
 		r.recordStreamKindLocked(sk, manifest.Kind)
+		r.mu.Unlock()
 		return nil
 	}
 	r.manifests[sk] = manifest.Clone()
@@ -2054,11 +2180,27 @@ func (r *PacketRouter) verifyAndStoreManifest(swarmID string, manifest PacketMan
 		originPeer: originPeer,
 		hopCount:   hopCount,
 	}
+	if !isOpenLiveManifest(manifest) {
+		purged = r.purgePendingSealedLiveStreamLocked(sk)
+		delete(r.sealedLiveExpected, sk)
+		if hasSeal {
+			cp := snapSeal.Clone()
+			reconcileSeal = &cp
+		}
+	}
 	r.recordStreamKindLocked(sk, manifest.Kind)
+	r.mu.Unlock()
+
+	if len(purged) > 0 {
+		r.rejectPurgedPendingSealedLive(ctx, purged, r.nowUTC(), "static manifest requires merkle_proof", ErrPacketMerkleProof)
+	}
+	if reconcileSeal != nil {
+		r.reconcileCachedPacketsWithSeal(ctx, sk, *reconcileSeal, r.nowUTC())
+	}
 	return nil
 }
 
-func (r *PacketRouter) verifyAndStoreSeal(swarmID string, seal PacketStreamSeal, presentedPub ed25519.PublicKey) error {
+func (r *PacketRouter) verifyAndStoreSeal(ctx context.Context, swarmID string, seal PacketStreamSeal, presentedPub ed25519.PublicKey, fromPeer, originPeer string, hopCount int, now time.Time) error {
 	if seal.SwarmID != swarmID {
 		return fmt.Errorf("%w: seal swarm_id %q != %q", ErrPacketCacheACL, seal.SwarmID, swarmID)
 	}
@@ -2092,39 +2234,57 @@ func (r *PacketRouter) verifyAndStoreSeal(swarmID string, seal PacketStreamSeal,
 
 	sk := routerStreamKey{SwarmID: swarmID, StreamID: seal.StreamID}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return ErrMeshRouterClosed
 	}
-	if mf, hasMF := r.manifests[sk]; hasMF {
-		if mf.TaskID != seal.TaskID || mf.Generation != seal.Generation || mf.Kind != seal.Kind {
-			return fmt.Errorf("%w: seal metadata mismatch against manifest", ErrPacketSeal)
+	mf, hasMF := r.manifests[sk]
+	if hasMF {
+		if err := verifyManifestMatchesSealMetadata(mf, seal, mf.AuthorPubKey, ErrPacketSeal); err != nil {
+			r.mu.Unlock()
+			return err
 		}
-		if !bytes.Equal(mf.AuthorPubKey, verifiedPub) {
+		if subtle.ConstantTimeCompare(mf.AuthorPubKey, verifiedPub) != 1 {
+			r.mu.Unlock()
 			return fmt.Errorf("%w: seal author mismatch against manifest", ErrPacketSignature)
-		}
-		if mf.TotalPackets > 0 && mf.TotalPackets != seal.TotalPackets {
-			return fmt.Errorf("%w: seal total_packets %d != manifest %d", ErrPacketSeal, seal.TotalPackets, mf.TotalPackets)
-		}
-		if mf.TotalBytes > 0 && mf.TotalBytes != seal.TotalBytes {
-			return fmt.Errorf("%w: seal total_bytes %d != manifest %d", ErrPacketSeal, seal.TotalBytes, mf.TotalBytes)
-		}
-		if mf.TotalSHA256 != "" && subtle.ConstantTimeCompare([]byte(mf.TotalSHA256), []byte(seal.TotalSHA256)) != 1 {
-			return fmt.Errorf("%w: seal total_sha256 mismatch against manifest", ErrPacketSeal)
-		}
-		if mf.MerkleRoot != "" && subtle.ConstantTimeCompare([]byte(mf.MerkleRoot), []byte(seal.MerkleRoot)) != 1 {
-			return fmt.Errorf("%w: seal merkle_root mismatch against manifest", ErrPacketSeal)
 		}
 	}
 	if existing, exists := r.seals[sk]; exists {
-		if existing.SealedRootDigest != seal.SealedRootDigest {
+		if subtle.ConstantTimeCompare([]byte(existing.SealedRootDigest), []byte(seal.SealedRootDigest)) != 1 {
+			r.mu.Unlock()
 			return fmt.Errorf("%w: conflicting stream seal", ErrPacketSeal)
 		}
+		if subtle.ConstantTimeCompare(existing.AuthorPubKey, verifiedPub) != 1 || existing.AuthorID != seal.AuthorID {
+			r.mu.Unlock()
+			return fmt.Errorf("%w: conflicting seal author", ErrPacketSignature)
+		}
+		if info, hasInfo := r.sealMeta[sk]; !hasInfo || (hopCount < info.hopCount && fromPeer != "") {
+			r.sealMeta[sk] = routerManifestRouteInfo{
+				fromPeer:   fromPeer,
+				originPeer: originPeer,
+				hopCount:   hopCount,
+			}
+		}
 		r.recordStreamKindLocked(sk, seal.Kind)
+		r.mu.Unlock()
 		return nil
 	}
 	r.seals[sk] = seal.Clone()
+	r.sealMeta[sk] = routerManifestRouteInfo{
+		fromPeer:   fromPeer,
+		originPeer: originPeer,
+		hopCount:   hopCount,
+	}
+	r.sealReconciled[sk] = false
+	if !hasMF || isOpenLiveManifest(mf) {
+		r.sealedLiveExpected[sk] = map[uint64]string{
+			seal.TotalPackets - 1: seal.ChainTipHash,
+		}
+	}
 	r.recordStreamKindLocked(sk, seal.Kind)
+	r.mu.Unlock()
+
+	r.reconcileCachedPacketsWithSeal(ctx, sk, seal, now)
 	return nil
 }
 
@@ -2135,7 +2295,7 @@ func (r *PacketRouter) handleManifest(ctx context.Context, del MeshPacketDeliver
 		r.recordKindPolicyReject(ctx, mf.SwarmID, mf.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "manifest kind denied by policy", err)
 		return
 	}
-	if err := r.verifyAndStoreManifest(mf.SwarmID, *mf, mf.AuthorPubKey, del.FromPeer, frame.OriginPeer, frame.HopCount); err != nil {
+	if err := r.verifyAndStoreManifest(ctx, mf.SwarmID, *mf, mf.AuthorPubKey, del.FromPeer, frame.OriginPeer, frame.HopCount); err != nil {
 		r.recordReject(ctx, mf.SwarmID, mf.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "invalid manifest", err)
 		return
 	}
@@ -2171,7 +2331,7 @@ func (r *PacketRouter) handleSeal(ctx context.Context, del MeshPacketDelivery, f
 		r.recordKindPolicyReject(ctx, seal.SwarmID, seal.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "seal kind denied by policy", err)
 		return
 	}
-	if err := r.verifyAndStoreSeal(seal.SwarmID, *seal, seal.AuthorPubKey); err != nil {
+	if err := r.verifyAndStoreSeal(ctx, seal.SwarmID, *seal, seal.AuthorPubKey, del.FromPeer, frame.OriginPeer, frame.HopCount, now); err != nil {
 		r.recordReject(ctx, seal.SwarmID, seal.StreamID, 0, del.FromPeer, del.Lane, frame.AttemptID, "invalid stream seal", err)
 		return
 	}
@@ -2270,13 +2430,222 @@ func (r *PacketRouter) handleAck(_ context.Context, del MeshPacketDelivery, fram
 	}
 }
 
+func (r *PacketRouter) removePendingSealedLiveLocked(sk routerStreamKey, seq uint64) (pendingSealedLiveEntry, bool) {
+	byStream := r.pendingSealedLive[sk]
+	if byStream == nil {
+		return pendingSealedLiveEntry{}, false
+	}
+	ent, ok := byStream[seq]
+	if !ok {
+		return pendingSealedLiveEntry{}, false
+	}
+	delete(byStream, seq)
+	r.pendingSealedLiveBytes = max(r.pendingSealedLiveBytes-ent.sizeBytes, 0)
+	if len(byStream) == 0 {
+		delete(r.pendingSealedLive, sk)
+	}
+	return ent, true
+}
+
+func (r *PacketRouter) purgePendingSealedLiveStreamLocked(sk routerStreamKey) []pendingSealedLiveEntry {
+	byStream := r.pendingSealedLive[sk]
+	if len(byStream) == 0 {
+		return nil
+	}
+	out := make([]pendingSealedLiveEntry, 0, len(byStream))
+	for _, ent := range byStream {
+		r.pendingSealedLiveBytes = max(r.pendingSealedLiveBytes-ent.sizeBytes, 0)
+		out = append(out, ent)
+	}
+	delete(r.pendingSealedLive, sk)
+	return out
+}
+
+func (r *PacketRouter) evictExpiredPendingSealedLiveLocked(now time.Time) {
+	for sk, byStream := range r.pendingSealedLive {
+		for seq, ent := range byStream {
+			if !ent.expiresAt.IsZero() && !now.Before(ent.expiresAt) {
+				delete(byStream, seq)
+				r.pendingSealedLiveBytes = max(r.pendingSealedLiveBytes-ent.sizeBytes, 0)
+			}
+		}
+		if len(byStream) == 0 {
+			delete(r.pendingSealedLive, sk)
+		}
+	}
+}
+
+func (r *PacketRouter) rejectPurgedPendingSealedLive(ctx context.Context, purged []pendingSealedLiveEntry, now time.Time, reason string, err error) {
+	for _, ent := range purged {
+		pkt := ent.frame.Envelope.Packet
+		if pkt == nil {
+			continue
+		}
+		r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, ent.del.FromPeer, ent.del.Lane, ent.frame.AttemptID, reason, err)
+		if ent.del.FromPeer != "" {
+			r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, ent.del.FromPeer, now)
+		}
+	}
+}
+
+func (r *PacketRouter) stagePendingSealedLive(sk routerStreamKey, entry pendingSealedLiveEntry, now time.Time) (staged bool, retry bool, err error) {
+	pkt := entry.frame.Envelope.Packet
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false, false, ErrMeshRouterClosed
+	}
+	r.evictExpiredPendingSealedLiveLocked(now)
+	if mf, hasMF := r.manifests[sk]; hasMF && !isOpenLiveManifest(mf) {
+		return false, false, fmt.Errorf("%w: missing merkle_proof on static stream packet seq %d", ErrPacketMerkleProof, pkt.Seq)
+	}
+	seal, hasSeal := r.seals[sk]
+	if !hasSeal {
+		return false, true, nil
+	}
+	if pkt.Seq >= seal.TotalPackets {
+		return false, false, fmt.Errorf("%w: seq %d >= seal total_packets %d", ErrPacketSeal, pkt.Seq, seal.TotalPackets)
+	}
+	if pkt.Seq == seal.TotalPackets-1 {
+		return false, true, nil
+	}
+	if exp := r.sealedLiveExpected[sk]; exp != nil {
+		if _, ok := exp[pkt.Seq]; ok {
+			return false, true, nil
+		}
+	}
+	byStream := r.pendingSealedLive[sk]
+	if byStream != nil {
+		if existing, exists := byStream[pkt.Seq]; exists {
+			if subtle.ConstantTimeCompare([]byte(existing.pktHash), []byte(entry.pktHash)) == 1 {
+				if entry.expiresAt.After(existing.expiresAt) {
+					existing.expiresAt = entry.expiresAt
+					byStream[pkt.Seq] = existing
+				}
+				return true, false, nil
+			}
+			return false, false, fmt.Errorf("%w: conflicting unanchored live packet at (%s, %d)", ErrPacketCacheConflict, sk.StreamID, pkt.Seq)
+		}
+		if len(byStream) >= maxPendingSealedLivePerStream {
+			return false, false, fmt.Errorf("%w: pending sealed live buffer full for stream %q", ErrPacketMerkleProof, sk.StreamID)
+		}
+	}
+	if r.pendingSealedLiveBytes+entry.sizeBytes > maxPendingSealedLiveBytes {
+		return false, false, fmt.Errorf("%w: pending sealed live byte limit exceeded", ErrPacketMerkleProof)
+	}
+	if byStream == nil {
+		byStream = make(map[uint64]pendingSealedLiveEntry)
+		r.pendingSealedLive[sk] = byStream
+	}
+	byStream[pkt.Seq] = entry
+	r.pendingSealedLiveBytes += entry.sizeBytes
+	return true, false, nil
+}
+
+func (r *PacketRouter) reconcileCachedPacketsWithSeal(ctx context.Context, sk routerStreamKey, seal PacketStreamSeal, now time.Time) {
+	pkts, err := r.cache.StreamPackets(sk.SwarmID, sk.StreamID)
+	localExp := map[uint64]string{
+		seal.TotalPackets - 1: seal.ChainTipHash,
+	}
+	if err == nil {
+		for _, pkt := range pkts {
+			pktHash := pkt.PacketHash()
+			if pktHash == "" {
+				continue
+			}
+			if verifyPacketMatchesSealMetadata(pkt, pkt.AuthorPubKey, seal) != nil {
+				r.cache.DeleteEntryIfHash(sk.SwarmID, sk.StreamID, pkt.Seq, pktHash)
+				continue
+			}
+			r.mu.Lock()
+			mf, hasMF := r.manifests[sk]
+			staticMF := hasMF && !isOpenLiveManifest(mf)
+			r.mu.Unlock()
+
+			if pkt.MerkleProof != nil {
+				if VerifySignedPacketMerkleProof(pkt, seal.MerkleRoot, seal.TotalPackets) != nil {
+					r.cache.DeleteEntryIfHash(sk.SwarmID, sk.StreamID, pkt.Seq, pktHash)
+					continue
+				}
+				if !staticMF && pkt.Seq > 0 && isValidSHA256Hex(pkt.PrevPacketHash) {
+					localExp[pkt.Seq-1] = pkt.PrevPacketHash
+					r.mu.Lock()
+					if exp := r.sealedLiveExpected[sk]; exp != nil {
+						delete(exp, pkt.Seq)
+						exp[pkt.Seq-1] = pkt.PrevPacketHash
+					}
+					r.mu.Unlock()
+				}
+				continue
+			}
+			if pkt.Total > 0 || staticMF {
+				r.cache.DeleteEntryIfHash(sk.SwarmID, sk.StreamID, pkt.Seq, pktHash)
+				continue
+			}
+
+			expHash, hasExp := localExp[pkt.Seq]
+			validPrev := (pkt.Seq == 0 && subtle.ConstantTimeCompare([]byte(pkt.PrevPacketHash), []byte(GenesisPacketHash(pkt.StreamID))) == 1) ||
+				(pkt.Seq > 0 && isValidSHA256Hex(pkt.PrevPacketHash))
+			if hasExp {
+				hashOK := subtle.ConstantTimeCompare([]byte(pktHash), []byte(expHash)) == 1
+				singleOK := seal.TotalPackets != 1 || verifySinglePacketSealMerkleRoot(pktHash, seal.MerkleRoot) == nil
+				if validPrev && hashOK && singleOK {
+					if pkt.Seq > 0 {
+						localExp[pkt.Seq-1] = pkt.PrevPacketHash
+					}
+					r.mu.Lock()
+					if exp := r.sealedLiveExpected[sk]; exp != nil {
+						delete(exp, pkt.Seq)
+						if pkt.Seq > 0 {
+							exp[pkt.Seq-1] = pkt.PrevPacketHash
+						}
+					}
+					r.mu.Unlock()
+					continue
+				}
+				r.cache.DeleteEntryIfHash(sk.SwarmID, sk.StreamID, pkt.Seq, pktHash)
+				continue
+			}
+			// Pre-seal proof-less live packet not yet anchored to seal.ChainTipHash:
+			// evict from cache and stage off-cache until suffix linkage proves membership.
+			if r.cache.DeleteEntryIfHash(sk.SwarmID, sk.StreamID, pkt.Seq, pktHash) && validPrev {
+				cp := pkt.Clone()
+				env := NewPacketDataEnvelope("", now.UnixMilli(), cp)
+				_, _, _ = r.stagePendingSealedLive(sk, pendingSealedLiveEntry{
+					frame:          MeshPacketFrame{Envelope: env, OriginPeer: r.nodeID},
+					pktHash:        pktHash,
+					authorPub:      slices.Clone(cp.AuthorPubKey),
+					sizeBytes:      packetEntryOverhead(cp) + int64(len(cp.Payload)),
+					expiresAt:      now.Add(r.cfg.PendingWantTTL),
+					alreadyEmitted: true,
+				}, now)
+			}
+		}
+	}
+
+	r.mu.Lock()
+	if !r.closed {
+		if _, stillSealed := r.seals[sk]; stillSealed {
+			r.sealReconciled[sk] = true
+		}
+	}
+	r.mu.Unlock()
+
+	r.promotePendingSealedLive(ctx, sk, now)
+}
+
 func (r *PacketRouter) verifyIncomingPacketFailClosed(pkt SignedPacket) (ed25519.PublicKey, error) {
+	authorPub, _, _, _, err := r.verifyIncomingPacket(pkt)
+	return authorPub, err
+}
+
+func (r *PacketRouter) verifyIncomingPacket(pkt SignedPacket) (ed25519.PublicKey, string, bool, bool, error) {
 	if err := pkt.Validate(); err != nil {
-		return nil, err
+		return nil, "", false, false, err
 	}
 	candidates, pinned, err := r.resolveCandidateAuthorKeys(pkt.SwarmID, pkt.StreamID, pkt.AuthorID, pkt.AuthorPubKey)
 	if err != nil {
-		return nil, err
+		return nil, "", false, false, err
 	}
 	var authorPub ed25519.PublicKey
 	if pinned {
@@ -2293,76 +2662,155 @@ func (r *PacketRouter) verifyIncomingPacketFailClosed(pkt SignedPacket) (ed25519
 			if lastErr == nil {
 				lastErr = ErrPacketSignature
 			}
-			return nil, lastErr
+			return nil, "", false, false, lastErr
 		}
 	} else {
 		if err := VerifyPacket(pkt, pkt.AuthorPubKey); err != nil {
-			return nil, err
+			return nil, "", false, false, err
 		}
 		authorPub = slices.Clone(pkt.AuthorPubKey)
 	}
 
-	r.mu.Lock()
+	pktHash := pkt.PacketHash()
+	if pktHash == "" {
+		return nil, "", false, false, fmt.Errorf("%w: failed to compute packet hash", ErrInvalidPacket)
+	}
+
 	sk := routerStreamKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID}
+	r.mu.Lock()
 	mf, hasMF := r.manifests[sk]
 	seal, hasSeal := r.seals[sk]
+	sealReconciled := r.sealReconciled[sk]
+	var expectedLiveHash string
+	var hasExpectedLiveHash bool
+	if hasSeal {
+		if exp := r.sealedLiveExpected[sk]; exp != nil {
+			expectedLiveHash, hasExpectedLiveHash = exp[pkt.Seq]
+		}
+	}
 	r.mu.Unlock()
 
 	expectedRoot := ""
 	expectedTotal := uint64(0)
 	if hasMF {
-		if mf.TaskID != "" && pkt.TaskID != mf.TaskID {
-			return nil, fmt.Errorf("%w: packet task_id mismatch against manifest", ErrPacketManifest)
+		if pkt.TaskID != mf.TaskID {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: packet task_id mismatch against manifest", ErrPacketManifest)
 		}
-		if mf.Generation > 0 && pkt.Generation != mf.Generation {
-			return nil, fmt.Errorf("%w: packet generation mismatch against manifest", ErrPacketManifest)
+		if pkt.Generation != mf.Generation {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: packet generation mismatch against manifest", ErrPacketManifest)
 		}
 		if mf.Kind != pkt.Kind {
-			return nil, fmt.Errorf("%w: packet kind mismatch against manifest", ErrPacketManifest)
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: packet kind mismatch against manifest", ErrPacketManifest)
+		}
+		if subtle.ConstantTimeCompare(authorPub, mf.AuthorPubKey) != 1 || pkt.AuthorID != mf.AuthorID {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: packet author mismatch against manifest", ErrPacketSignature)
 		}
 		if mf.TotalPackets > 0 && pkt.Seq >= mf.TotalPackets {
-			return nil, fmt.Errorf("%w: seq %d >= total_packets %d", ErrPacketManifest, pkt.Seq, mf.TotalPackets)
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: seq %d >= total_packets %d", ErrPacketManifest, pkt.Seq, mf.TotalPackets)
+		}
+		if mf.TotalPackets > 0 && pkt.Total > 0 && pkt.Total != mf.TotalPackets {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: packet total %d != manifest total_packets %d", ErrPacketManifest, pkt.Total, mf.TotalPackets)
+		}
+		if mf.GenesisHash != "" && pkt.Seq == 0 && subtle.ConstantTimeCompare([]byte(pkt.PrevPacketHash), []byte(mf.GenesisHash)) != 1 {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: seq 0 prev_packet_hash != manifest genesis", ErrPacketChain)
 		}
 		if mf.MerkleRoot != "" {
 			expectedRoot = mf.MerkleRoot
 			expectedTotal = mf.TotalPackets
 		}
 	}
-	if expectedRoot == "" && hasSeal && seal.MerkleRoot != "" {
-		expectedRoot = seal.MerkleRoot
-		expectedTotal = seal.TotalPackets
-	}
-	if expectedRoot != "" {
-		if err := VerifySignedPacketMerkleProof(pkt, expectedRoot, expectedTotal); err != nil {
-			return nil, err
+	if hasSeal {
+		if err := verifyPacketMatchesSealMetadata(pkt, authorPub, seal); err != nil {
+			return nil, "", hasMF, hasSeal, err
 		}
-	} else if pkt.MerkleProof != nil && pkt.MerkleProof.Root != "" {
-		if err := VerifySignedPacketMerkleProof(pkt, pkt.MerkleProof.Root, pkt.Total); err != nil {
-			return nil, err
+		if expectedRoot == "" && seal.MerkleRoot != "" {
+			expectedRoot = seal.MerkleRoot
+			expectedTotal = seal.TotalPackets
 		}
 	}
 
-	// Verify PrevPacketHash chain link against genesis or adjacent cached packets.
 	if pkt.Seq == 0 {
 		wantGenesis := GenesisPacketHash(pkt.StreamID)
 		if subtle.ConstantTimeCompare([]byte(pkt.PrevPacketHash), []byte(wantGenesis)) != 1 {
-			return nil, fmt.Errorf("%w: seq 0 prev_packet_hash != genesis", ErrPacketChain)
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: seq 0 prev_packet_hash != genesis", ErrPacketChain)
 		}
-	} else {
+	}
+
+	// Proof-less live trickle packets (signed with Total == 0 and MerkleProof == nil)
+	// may arrive after OpPacketSeal overtakes them on the wire. Only accept them when
+	// no static manifest exists AND the packet hash is cryptographically anchored to
+	// seal.ChainTipHash (directly at seq == TotalPackets-1, with single-leaf Merkle
+	// root check when TotalPackets == 1, or via an unbroken backward chain recorded
+	// in sealedLiveExpected). Unanchored non-tip live packets fail closed with
+	// errSealedLivePacketDeferred so handleData stages them off-cache until linked.
+	liveSealedEligible := hasSeal && (!hasMF || isOpenLiveManifest(mf)) && pkt.Total == 0 && pkt.MerkleProof == nil
+	if liveSealedEligible {
+		if pkt.Seq > 0 && !isValidSHA256Hex(pkt.PrevPacketHash) {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: missing prev_packet_hash on live packet seq %d", ErrPacketChain, pkt.Seq)
+		}
+		if !hasExpectedLiveHash && pkt.Seq == seal.TotalPackets-1 {
+			expectedLiveHash = seal.ChainTipHash
+			hasExpectedLiveHash = true
+		}
+		anchored := false
+		if hasExpectedLiveHash {
+			if subtle.ConstantTimeCompare([]byte(pktHash), []byte(expectedLiveHash)) != 1 {
+				return nil, "", hasMF, hasSeal, fmt.Errorf("%w: sealed live packet seq %d hash mismatch", ErrPacketChain, pkt.Seq)
+			}
+			if seal.TotalPackets == 1 {
+				if err := verifySinglePacketSealMerkleRoot(pktHash, seal.MerkleRoot); err != nil {
+					return nil, "", hasMF, hasSeal, err
+				}
+			}
+			anchored = true
+		} else if sealReconciled {
+			if cachedPkt, ok, gErr := r.cache.Get(pkt.SwarmID, pkt.StreamID, pkt.Seq); gErr == nil && ok {
+				if subtle.ConstantTimeCompare([]byte(cachedPkt.PacketHash()), []byte(pktHash)) != 1 {
+					return nil, "", hasMF, hasSeal, fmt.Errorf("%w: conflicting sealed live packet at seq %d", ErrPacketCacheConflict, pkt.Seq)
+				}
+				anchored = true
+			}
+		}
+		if !anchored {
+			if pkt.Seq > 0 {
+				if prevPkt, ok, gErr := r.cache.Get(pkt.SwarmID, pkt.StreamID, pkt.Seq-1); gErr == nil && ok {
+					if subtle.ConstantTimeCompare([]byte(pkt.PrevPacketHash), []byte(prevPkt.PacketHash())) != 1 {
+						return nil, "", hasMF, hasSeal, fmt.Errorf("%w: prev_packet_hash break at seq %d", ErrPacketChain, pkt.Seq)
+					}
+				}
+			}
+			return authorPub, pktHash, hasMF, hasSeal, errSealedLivePacketDeferred
+		}
+	} else if expectedRoot != "" {
+		if err := VerifySignedPacketMerkleProof(pkt, expectedRoot, expectedTotal); err != nil {
+			return nil, "", hasMF, hasSeal, err
+		}
+	} else if pkt.MerkleProof != nil {
+		if pkt.MerkleProof.Root == "" {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: missing merkle_proof root on packet seq %d", ErrPacketMerkleProof, pkt.Seq)
+		}
+		if err := VerifySignedPacketMerkleProof(pkt, pkt.MerkleProof.Root, pkt.Total); err != nil {
+			return nil, "", hasMF, hasSeal, err
+		}
+	} else if pkt.Total > 0 {
+		return nil, "", hasMF, hasSeal, fmt.Errorf("%w: missing merkle_proof on fixed-size packet seq %d", ErrPacketMerkleProof, pkt.Seq)
+	}
+
+	// Verify PrevPacketHash chain links against adjacent cached packets.
+	if pkt.Seq > 0 {
 		if prevPkt, ok, gErr := r.cache.Get(pkt.SwarmID, pkt.StreamID, pkt.Seq-1); gErr == nil && ok {
 			wantPrev := prevPkt.PacketHash()
 			if subtle.ConstantTimeCompare([]byte(pkt.PrevPacketHash), []byte(wantPrev)) != 1 {
-				return nil, fmt.Errorf("%w: prev_packet_hash break at seq %d", ErrPacketChain, pkt.Seq)
-			}
-		}
-		if nextPkt, ok, gErr := r.cache.Get(pkt.SwarmID, pkt.StreamID, pkt.Seq+1); gErr == nil && ok {
-			curHash := pkt.PacketHash()
-			if subtle.ConstantTimeCompare([]byte(nextPkt.PrevPacketHash), []byte(curHash)) != 1 {
-				return nil, fmt.Errorf("%w: forward chain break at seq %d", ErrPacketChain, pkt.Seq)
+				return nil, "", hasMF, hasSeal, fmt.Errorf("%w: prev_packet_hash break at seq %d", ErrPacketChain, pkt.Seq)
 			}
 		}
 	}
-	return authorPub, nil
+	if nextPkt, ok, gErr := r.cache.Get(pkt.SwarmID, pkt.StreamID, pkt.Seq+1); gErr == nil && ok {
+		if subtle.ConstantTimeCompare([]byte(nextPkt.PrevPacketHash), []byte(pktHash)) != 1 {
+			return nil, "", hasMF, hasSeal, fmt.Errorf("%w: forward chain break at seq %d", ErrPacketChain, pkt.Seq)
+		}
+	}
+	return authorPub, pktHash, hasMF, hasSeal, nil
 }
 
 func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, frame MeshPacketFrame, now time.Time) {
@@ -2373,31 +2821,191 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		return
 	}
 
-	// Fail-closed cryptographic & Merkle verification BEFORE touching cache or forwarding.
-	authorPub, err := r.verifyIncomingPacketFailClosed(pkt)
-	if err != nil {
-		r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, err.Error(), err)
-		r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+	sk := routerStreamKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID}
+	for range 3 {
+		// Fail-closed cryptographic & Merkle/seal-chain verification BEFORE touching cache or forwarding.
+		authorPub, pktHash, hadMF, hadSeal, err := r.verifyIncomingPacket(pkt)
+		if errors.Is(err, errSealedLivePacketDeferred) {
+			entry := pendingSealedLiveEntry{
+				del:       del,
+				frame:     frame.Clone(),
+				pktHash:   pktHash,
+				authorPub: slices.Clone(authorPub),
+				sizeBytes: packetEntryOverhead(pkt) + int64(len(pkt.Payload)),
+				expiresAt: now.Add(r.cfg.PendingWantTTL),
+			}
+			staged, retry, stageErr := r.stagePendingSealedLive(sk, entry, now)
+			if retry {
+				continue
+			}
+			if stageErr != nil || !staged {
+				if stageErr == nil {
+					stageErr = errSealedLivePacketDeferred
+				}
+				r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, stageErr.Error(), stageErr)
+				r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+				return
+			}
+			// Guard against concurrent acceptance inserting pkt right before staging locked r.mu.
+			if r.cache.Has(pkt.SwarmID, pkt.StreamID, pkt.Seq) {
+				r.mu.Lock()
+				if cur, ok := r.pendingSealedLive[sk][pkt.Seq]; ok && subtle.ConstantTimeCompare([]byte(cur.pktHash), []byte(pktHash)) == 1 {
+					r.removePendingSealedLiveLocked(sk, pkt.Seq)
+					r.mu.Unlock()
+					continue
+				}
+				r.mu.Unlock()
+			}
+			return
+		}
+		if err != nil {
+			r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, err.Error(), err)
+			r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+			return
+		}
+		if r.commitAcceptedData(ctx, del, frame, authorPub, pktHash, hadMF, hadSeal, now, false) {
+			r.promotePendingSealedLive(ctx, sk, now)
+		}
 		return
 	}
+	r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, errSealedLivePacketDeferred.Error(), errSealedLivePacketDeferred)
+	r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+}
+
+func (r *PacketRouter) commitAcceptedData(
+	ctx context.Context,
+	del MeshPacketDelivery,
+	frame MeshPacketFrame,
+	authorPub ed25519.PublicKey,
+	pktHash string,
+	hadMF bool,
+	hadSeal bool,
+	now time.Time,
+	alreadyEmitted bool,
+) bool {
+	pkt := *frame.Envelope.Packet
+	sk := routerStreamKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID}
 
 	if _, insErr := r.cache.InsertForSwarm(pkt.SwarmID, pkt, authorPub); insErr != nil {
-		r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, insErr.Error(), insErr)
-		r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
-		return
+		if !alreadyEmitted {
+			r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, insErr.Error(), insErr)
+			r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+		}
+		return false
 	}
-	r.recordStreamKind(routerStreamKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID}, pkt.Kind)
-	r.stats.packetsVerified.Add(1)
 
-	r.emitPacket(RouterPacketVerifyEvent{
-		SwarmID:   pkt.SwarmID,
-		StreamID:  pkt.StreamID,
-		Packet:    pkt.Clone(),
-		FromPeer:  del.FromPeer,
-		Lane:      del.Lane,
-		AttemptID: frame.AttemptID,
-		At:        now,
-	})
+	// Close TOCTOU window if a manifest or seal was installed concurrently between
+	// verifyIncomingPacket and InsertForSwarm.
+	r.mu.Lock()
+	_, nowHasMF := r.manifests[sk]
+	_, nowHasSeal := r.seals[sk]
+	r.mu.Unlock()
+	if (!hadMF && nowHasMF) || (!hadSeal && nowHasSeal) {
+		_, _, _, _, reErr := r.verifyIncomingPacket(pkt)
+		if reErr != nil {
+			deleted := r.cache.DeleteEntryIfHash(pkt.SwarmID, pkt.StreamID, pkt.Seq, pktHash)
+			if errors.Is(reErr, errSealedLivePacketDeferred) && !deleted {
+				r.mu.Lock()
+				if cur, ok := r.pendingSealedLive[sk][pkt.Seq]; ok && subtle.ConstantTimeCompare([]byte(cur.pktHash), []byte(pktHash)) == 1 {
+					if cur.alreadyEmitted && !alreadyEmitted {
+						cur.del = del
+						cur.frame = frame.Clone()
+						cur.alreadyEmitted = false
+						r.pendingSealedLive[sk][pkt.Seq] = cur
+					}
+					r.mu.Unlock()
+					return false
+				}
+				r.mu.Unlock()
+			}
+			if errors.Is(reErr, errSealedLivePacketDeferred) && deleted {
+				staged, retry, stageErr := r.stagePendingSealedLive(sk, pendingSealedLiveEntry{
+					del:            del,
+					frame:          frame.Clone(),
+					pktHash:        pktHash,
+					authorPub:      slices.Clone(authorPub),
+					sizeBytes:      packetEntryOverhead(pkt) + int64(len(pkt.Payload)),
+					expiresAt:      now.Add(r.cfg.PendingWantTTL),
+					alreadyEmitted: alreadyEmitted,
+				}, now)
+				if staged {
+					return false
+				}
+				if retry {
+					if _, _, _, _, retryErr := r.verifyIncomingPacket(pkt); retryErr == nil {
+						if _, insRetryErr := r.cache.InsertForSwarm(pkt.SwarmID, pkt, authorPub); insRetryErr == nil {
+							reErr = nil
+						} else {
+							reErr = insRetryErr
+						}
+					} else {
+						reErr = retryErr
+					}
+				} else if stageErr != nil {
+					reErr = stageErr
+				}
+			}
+		}
+		if reErr != nil {
+			if !alreadyEmitted {
+				r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, del.Lane, frame.AttemptID, reErr.Error(), reErr)
+				r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, del.FromPeer, now)
+			}
+			return false
+		}
+	}
+
+	var conflictStaged *pendingSealedLiveEntry
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return false
+	}
+	if _, sealed := r.seals[sk]; sealed {
+		if staged, ok := r.removePendingSealedLiveLocked(sk, pkt.Seq); ok {
+			if subtle.ConstantTimeCompare([]byte(staged.pktHash), []byte(pktHash)) != 1 {
+				cp := staged
+				conflictStaged = &cp
+			}
+		}
+		curMF, hasCurMF := r.manifests[sk]
+		if !hasCurMF || isOpenLiveManifest(curMF) {
+			if exp := r.sealedLiveExpected[sk]; exp != nil {
+				delete(exp, pkt.Seq)
+				if pkt.Seq > 0 && isValidSHA256Hex(pkt.PrevPacketHash) {
+					exp[pkt.Seq-1] = pkt.PrevPacketHash
+				} else if len(exp) == 0 {
+					delete(r.sealedLiveExpected, sk)
+				}
+			}
+		}
+	}
+	r.mu.Unlock()
+
+	if conflictStaged != nil {
+		cpPkt := conflictStaged.frame.Envelope.Packet
+		if cpPkt != nil {
+			r.recordReject(ctx, cpPkt.SwarmID, cpPkt.StreamID, cpPkt.Seq, conflictStaged.del.FromPeer, conflictStaged.del.Lane, conflictStaged.frame.AttemptID, "staged sealed live packet conflicts with verified packet", ErrPacketCacheConflict)
+			if conflictStaged.del.FromPeer != "" {
+				r.failoverPendingWantUpstream(ctx, cpPkt.SwarmID, cpPkt.StreamID, cpPkt.Seq, conflictStaged.del.FromPeer, now)
+			}
+		}
+	}
+
+	if !alreadyEmitted {
+		r.recordStreamKind(sk, pkt.Kind)
+		r.stats.packetsVerified.Add(1)
+
+		r.emitPacket(RouterPacketVerifyEvent{
+			SwarmID:   pkt.SwarmID,
+			StreamID:  pkt.StreamID,
+			Packet:    pkt.Clone(),
+			FromPeer:  del.FromPeer,
+			Lane:      del.Lane,
+			AttemptID: frame.AttemptID,
+			At:        now,
+		})
+	}
 
 	// Satisfy any pending downstream OpPacketWant waiters (multi-hop PIT delivery).
 	seqKey := routerSeqKey{SwarmID: pkt.SwarmID, StreamID: pkt.StreamID, Seq: pkt.Seq}
@@ -2410,7 +3018,9 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 	r.mu.Unlock()
 
 	deliveredPeers := make(map[string]bool, len(waiters)+1)
-	deliveredPeers[del.FromPeer] = true
+	if del.FromPeer != "" {
+		deliveredPeers[del.FromPeer] = true
+	}
 	for _, w := range waiters {
 		if now.After(w.expiresAt) || w.peer == "" || w.peer == r.nodeID || deliveredPeers[w.peer] {
 			continue
@@ -2437,8 +3047,8 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		}
 	}
 
-	if frame.HopTTL <= 1 {
-		return
+	if alreadyEmitted || frame.HopTTL <= 1 {
+		return true
 	}
 
 	// Targeted forwarding if TargetPeer is another node not yet satisfied by pendingWants.
@@ -2461,7 +3071,7 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 				}
 			}
 		}
-		return
+		return true
 	}
 
 	// Unsolicited multi-hop trickle broadcast (when RelayRequest is true).
@@ -2472,7 +3082,7 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 		r.mu.Unlock()
 		if dup {
 			r.stats.loopsSuppressed.Add(1)
-			return
+			return true
 		}
 		targets := r.forwardTargetsForKind(pkt.Kind, del.FromPeer, frame.RoutePath, "", deliveredPeers)
 		if len(targets) > 0 {
@@ -2486,6 +3096,74 @@ func (r *PacketRouter) handleData(ctx context.Context, del MeshPacketDelivery, f
 				r.stats.packetsForwarded.Add(1)
 			}
 		}
+	}
+	return true
+}
+
+func (r *PacketRouter) promotePendingSealedLive(ctx context.Context, sk routerStreamKey, now time.Time) {
+	for {
+		var (
+			entry    pendingSealedLiveEntry
+			hasEntry bool
+			hasMF    bool
+			mismatch bool
+		)
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return
+		}
+		r.evictExpiredPendingSealedLiveLocked(now)
+		var mf PacketManifest
+		mf, hasMF = r.manifests[sk]
+		if hasMF && !isOpenLiveManifest(mf) {
+			purged := r.purgePendingSealedLiveStreamLocked(sk)
+			delete(r.sealedLiveExpected, sk)
+			r.mu.Unlock()
+			r.rejectPurgedPendingSealedLive(ctx, purged, now, "static manifest requires merkle_proof", ErrPacketMerkleProof)
+			return
+		}
+		seal, hasSeal := r.seals[sk]
+		exp := r.sealedLiveExpected[sk]
+		byStream := r.pendingSealedLive[sk]
+		if hasSeal && len(exp) > 0 && len(byStream) > 0 {
+			var bestSeq uint64
+			found := false
+			for seq := range exp {
+				if _, ok := byStream[seq]; ok && (!found || seq > bestSeq) {
+					bestSeq = seq
+					found = true
+				}
+			}
+			if found {
+				entry, hasEntry = r.removePendingSealedLiveLocked(sk, bestSeq)
+				wantHash := exp[bestSeq]
+				if subtle.ConstantTimeCompare([]byte(entry.pktHash), []byte(wantHash)) != 1 ||
+					(seal.TotalPackets == 1 && verifySinglePacketSealMerkleRoot(entry.pktHash, seal.MerkleRoot) != nil) {
+					mismatch = true
+				}
+			}
+		}
+		r.mu.Unlock()
+
+		if !hasEntry {
+			return
+		}
+		pkt := *entry.frame.Envelope.Packet
+		if mismatch {
+			r.recordReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, entry.del.FromPeer, entry.del.Lane, entry.frame.AttemptID, "sealed live packet hash mismatch", ErrPacketChain)
+			if entry.del.FromPeer != "" {
+				r.failoverPendingWantUpstream(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, entry.del.FromPeer, now)
+			}
+			continue
+		}
+		if !entry.alreadyEmitted {
+			if err := r.checkPeerKindPolicy(entry.del.FromPeer, pkt.Kind); err != nil {
+				r.recordKindPolicyReject(ctx, pkt.SwarmID, pkt.StreamID, pkt.Seq, entry.del.FromPeer, entry.del.Lane, entry.frame.AttemptID, "packet kind denied by policy", err)
+				continue
+			}
+		}
+		r.commitAcceptedData(ctx, entry.del, entry.frame, entry.authorPub, entry.pktHash, hasMF, true, now, entry.alreadyEmitted)
 	}
 }
 

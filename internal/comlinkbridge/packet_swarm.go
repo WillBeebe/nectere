@@ -646,9 +646,10 @@ func (s *PacketSwarm) PublishStream(ctx context.Context, req PublishStreamReques
 				return PublishStreamResult{}, err
 			}
 			pkt := packets[i]
-			lane := int(pkt.Seq % uint64(lanes))
 			for r := 0; r < rep; r++ {
-				target := peers[(int(pkt.Seq)+r)%len(peers)]
+				targetIdx := (int(pkt.Seq) + r) % len(peers)
+				target := peers[targetIdx]
+				lane := (int((pkt.Seq+uint64(r))/uint64(len(peers))) + targetIdx) % lanes
 				// HopTTL=1 and relay=false keep the 1x disjoint spray strictly 1-hop;
 				// peers advertise OpPacketHave and pull missing slices P2P.
 				if err := s.router.SendPacket(ctx, target, lane, pkt, 1, false); err != nil {
@@ -940,9 +941,15 @@ func (l *LivePacketStream) Seal(ctx context.Context, finalSummary string) (Packe
 	l.sealed = true
 	l.mu.Unlock()
 
-	root, err := ComputePacketMerkleRoot(hashes)
+	tree, err := BuildPacketMerkleTree(hashes)
 	if err != nil {
 		return PacketStreamSeal{}, err
+	}
+	root := tree.Root()
+	for seq := uint64(0); seq < totalPackets; seq++ {
+		if proof, pErr := tree.Proof(seq); pErr == nil {
+			l.swarm.cache.AttachMerkleProof(l.manifest.SwarmID, l.manifest.StreamID, seq, proof)
+		}
 	}
 
 	seal, err := SignPacketStreamSeal(l.priv, PacketStreamSeal{
@@ -1740,6 +1747,9 @@ func (f *fetchCoordinator) dispatchPendingAndHedges(ctx context.Context, missing
 		return
 	}
 	fromPeer, originPeer, mfHops, hasMFRoute := f.swarm.router.ManifestRouteInfo(f.req.SwarmID, f.req.StreamID)
+	if !hasMFRoute {
+		fromPeer, originPeer, mfHops, hasMFRoute = f.swarm.router.SealRouteInfo(f.req.SwarmID, f.req.StreamID)
+	}
 	manifestOriginPeer := ""
 	if hasMFRoute {
 		manifestOriginPeer = originPeer
@@ -1963,23 +1973,19 @@ func (f *fetchCoordinator) selectBestPeerForSeq(
 	// Only ask non-Have neighbors right away when this node has a single uplink
 	// (e.g. partitioned A<->B<->C) or after brief Have discovery grace on multi-peer meshes.
 	isSingleUplink := len(neighbors) == 1
-	isDirectRelay := mfHops > 0 && now.Sub(f.startAt) >= min(f.swarm.cfg.HaveDiscoveryGrace, 10*time.Millisecond)
+	hasDirectOrigin := manifestOriginPeer != "" && slices.Contains(neighbors, manifestOriginPeer)
+	isDirectRelay := mfHops > 0 && !hasDirectOrigin && now.Sub(f.startAt) >= min(f.swarm.cfg.HaveDiscoveryGrace, 10*time.Millisecond)
 	if !isSingleUplink && !isDirectRelay && (now.Sub(f.lastProgressAt) < f.swarm.cfg.HaveDiscoveryGrace || now.Sub(f.lastHaveAt) < f.swarm.cfg.HaveDiscoveryGrace) {
 		return "", false
 	}
-
-	filtered := make([]string, 0, len(relayCandidates))
-	for _, p := range relayCandidates {
-		if !isSingleUplink && p == manifestOriginPeer && now.Sub(f.startAt) < f.swarm.cfg.SeedHoldoff {
-			// Give P2P Have advertisements time to circulate before falling back onto seed.
-			continue
-		}
-		filtered = append(filtered, p)
-	}
-	if len(filtered) == 0 {
+	if !isSingleUplink && hasDirectOrigin && now.Sub(f.lastProgressAt) < f.swarm.cfg.SeedHoldoff {
+		// While directly connected to the stream origin and still making progress
+		// within SeedHoldoff, wait for peer OpPacketHave advertisements instead of
+		// querying the seed directly or sending speculative Wants to siblings that
+		// would relay upstream back to the seed.
 		return "", false
 	}
-	return f.pickHighestScorePeer(filtered, now)
+	return f.pickHighestScorePeer(relayCandidates, now)
 }
 
 func (f *fetchCoordinator) pickHighestScorePeer(candidates []string, now time.Time) (string, bool) {

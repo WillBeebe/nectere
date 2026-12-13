@@ -1195,6 +1195,123 @@ func (c *PacketCache) DeleteStream(swarmID, streamID string) (int, error) {
 	return removed, nil
 }
 
+// AttachMerkleProof validates and attaches proof to a cached packet header that
+// does not yet carry a MerkleProof (used when finalizing a live trickle stream).
+func (c *PacketCache) AttachMerkleProof(swarmID, streamID string, seq uint64, proof PacketMerkleProof) bool {
+	if c == nil || proof.Root == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.evictExpiredLocked(c.nowUTC())
+	if c.checkAccessLocked(swarmID, streamID, "", nil) != nil {
+		return false
+	}
+	ent, ok := c.entries[PacketCacheKey{SwarmID: swarmID, StreamID: streamID, Seq: seq}]
+	if !ok || ent.header.MerkleProof != nil {
+		return false
+	}
+	sk := packetStreamKey{SwarmID: swarmID, StreamID: streamID}
+	if mf, hasMF := c.manifests[sk]; hasMF && mf.MerkleRoot != "" {
+		if subtle.ConstantTimeCompare([]byte(proof.Root), []byte(mf.MerkleRoot)) != 1 {
+			return false
+		}
+		if mf.TotalPackets > 0 && proof.LeafCount != mf.TotalPackets {
+			return false
+		}
+	}
+	candidate := ent.header.HeaderCopy()
+	candidate.MerkleProof = proof.Clone()
+	if err := VerifySignedPacketMerkleProof(candidate, proof.Root, proof.LeafCount); err != nil {
+		return false
+	}
+	newOverhead := packetEntryOverhead(candidate)
+	delta := newOverhead - ent.overhead
+	if ent.inRAM && delta > 0 && c.ramBytes+delta > c.maxMemoryBytes {
+		if err := c.makeRAMRoomLocked(delta, 0, ent); err != nil {
+			return false
+		}
+	}
+	ent.header.MerkleProof = candidate.MerkleProof
+	if ent.inRAM {
+		c.ramBytes += delta
+	}
+	ent.overhead = newOverhead
+	return true
+}
+
+// StreamPackets returns cloned copies of all non-expired cached packets for
+// (swarmID, streamID), ordered by descending Seq.
+func (c *PacketCache) StreamPackets(swarmID, streamID string) ([]SignedPacket, error) {
+	if c == nil {
+		return nil, ErrPacketCacheClosed
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrPacketCacheClosed
+	}
+	now := c.nowUTC()
+	c.evictExpiredLocked(now)
+	if err := c.checkAccessLocked(swarmID, streamID, "", nil); err != nil {
+		return nil, err
+	}
+	st := c.streams[packetStreamKey{SwarmID: swarmID, StreamID: streamID}]
+	if len(st) == 0 {
+		return nil, nil
+	}
+	entries := make([]*packetCacheEntry, 0, len(st))
+	for _, ent := range st {
+		entries = append(entries, ent)
+	}
+	slices.SortFunc(entries, func(a, b *packetCacheEntry) int {
+		if a.key.Seq > b.key.Seq {
+			return -1
+		}
+		if a.key.Seq < b.key.Seq {
+			return 1
+		}
+		return 0
+	})
+	out := make([]SignedPacket, 0, len(entries))
+	for _, ent := range entries {
+		if _, exists := c.entries[ent.key]; !exists {
+			continue
+		}
+		pkt, ok, err := c.materializeEntryLocked(ent, now)
+		if err != nil || !ok {
+			continue
+		}
+		out = append(out, pkt)
+	}
+	return out, nil
+}
+
+// DeleteEntryIfHash removes the cached entry at (swarmID, streamID, seq) only if
+// its PacketHash matches packetHash.
+func (c *PacketCache) DeleteEntryIfHash(swarmID, streamID string, seq uint64, packetHash string) bool {
+	if c == nil || packetHash == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	ent, ok := c.entries[PacketCacheKey{SwarmID: swarmID, StreamID: streamID, Seq: seq}]
+	if !ok {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(ent.header.PacketHash()), []byte(packetHash)) != 1 {
+		return false
+	}
+	c.deleteEntryLocked(ent, false, false)
+	return true
+}
+
 func (c *PacketCache) deleteEntryLocked(ent *packetCacheEntry, isTTL, isCapacity bool) {
 	if ent == nil {
 		return
