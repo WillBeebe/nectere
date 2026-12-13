@@ -1104,9 +1104,7 @@ func pushDisjointGitRef(ctx context.Context, repoDir, localRemote, swarmID, task
 		if unlockDel, lErr := lockGitCommonDir(cleanupCtx, repoDir); lErr == nil {
 			_, _ = runHardenedGit(cleanupCtx, repoDir, "update-ref", "-d", "--", tmpRef)
 			unlockDel()
-			return
 		}
-		_, _ = runHardenedGit(cleanupCtx, repoDir, "update-ref", "-d", "--", tmpRef)
 	}()
 
 	refspec := fmt.Sprintf("+%s:%s", tmpRef, refName)
@@ -1205,30 +1203,46 @@ func ApplyCodeSync(ctx context.Context, req ApplyCodeSyncRequest) error {
 		if err := ValidateConfiguredGitRemote(ctx, req.RepoDir, localRemote); err != nil {
 			return err
 		}
-		refspec := fmt.Sprintf("+%s:%s", req.Spec.RefName, isolatedRef)
+		fetchRef := "refs/nectere/tmp/fetch-" + generateRandomHex(8)
+		fetchRefDeleted := false
+		defer func() {
+			if fetchRefDeleted {
+				return
+			}
+			cleanupBase := context.Background()
+			if ctx != nil {
+				cleanupBase = context.WithoutCancel(ctx)
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(cleanupBase, 5*time.Second)
+			defer cleanupCancel()
+			if unlockDel, lErr := lockGitCommonDir(cleanupCtx, req.RepoDir); lErr == nil {
+				_, _ = runHardenedGit(cleanupCtx, req.RepoDir, "update-ref", "-d", "--", fetchRef)
+				unlockDel()
+			}
+		}()
+		refspec := fmt.Sprintf("+%s:%s", req.Spec.RefName, fetchRef)
 		if _, err := runHardenedGit(ctx, req.RepoDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", localRemote, refspec); err != nil {
 			return fmt.Errorf("git fetch remote ref %s: %w", req.Spec.RefName, err)
 		}
-		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, isolatedRef)
+		verifiedSHA, err := resolveCommitSHA(ctx, req.RepoDir, fetchRef)
 		if err != nil {
-			return fmt.Errorf("verify isolated ref %s: %w", isolatedRef, err)
+			return fmt.Errorf("verify fetched ref %s: %w", fetchRef, err)
 		}
 		if verifiedSHA != req.Spec.CommitSHA {
-			if unlockDel, lErr := lockGitCommonDir(ctx, req.RepoDir); lErr == nil {
-				_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", isolatedRef)
-				unlockDel()
-			} else {
-				_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", isolatedRef)
-			}
 			return fmt.Errorf("%w: remote ref %s resolved to %s != expected %s", ErrInvalidGitSpec, req.Spec.RefName, verifiedSHA, req.Spec.CommitSHA)
 		}
+		unlockApply, err := lockGitCommonDir(ctx, req.RepoDir)
+		if err != nil {
+			return err
+		}
+		defer unlockApply()
+		if _, err := runHardenedGit(ctx, req.RepoDir, "update-ref", "--", isolatedRef, verifiedSHA); err != nil {
+			return fmt.Errorf("update isolated ref %s: %w", isolatedRef, err)
+		}
+		_, _ = runHardenedGit(ctx, req.RepoDir, "update-ref", "-d", "--", fetchRef)
+		fetchRefDeleted = true
 		if req.TargetBranch != "" {
-			unlockCheckout, err := lockGitCommonDir(ctx, req.RepoDir)
-			if err != nil {
-				return err
-			}
-			defer unlockCheckout()
-			if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, isolatedRef, "--"); err != nil {
+			if _, err := runHardenedGit(ctx, req.RepoDir, "checkout", "-B", req.TargetBranch, verifiedSHA, "--"); err != nil {
 				return fmt.Errorf("checkout %s: %w", req.TargetBranch, err)
 			}
 		}

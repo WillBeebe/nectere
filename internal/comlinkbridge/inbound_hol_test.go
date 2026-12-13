@@ -228,20 +228,68 @@ func TestApplyCodeSync_GitRefFetchDoesNotHoldCommonDirLock(t *testing.T) {
 
 	unlock, err := lockGitCommonDir(ctx, parentRepo)
 	must(t, err)
-	defer unlock()
+	var unlockOnce sync.Once
+	releaseLock := func() { unlockOnce.Do(unlock) }
+	defer releaseLock()
 
-	applyCtx, applyCancel := context.WithTimeout(ctx, 10*time.Second)
-	err = ApplyCodeSync(applyCtx, ApplyCodeSyncRequest{
+	fetchStarted := make(chan struct{})
+	var fetchOnce sync.Once
+	testGitArgObserverMu.Lock()
+	prevObs := testGitArgObserver
+	testGitArgObserver = func(args []string) {
+		if slices.Contains(args, "fetch") && slices.Contains(args, "--no-write-fetch-head") {
+			fetchOnce.Do(func() { close(fetchStarted) })
+		}
+		if prevObs != nil {
+			prevObs(args)
+		}
+	}
+	testGitArgObserverMu.Unlock()
+	defer func() {
+		testGitArgObserverMu.Lock()
+		testGitArgObserver = prevObs
+		testGitArgObserverMu.Unlock()
+	}()
+
+	applyErrCh := make(chan error, 1)
+	go func() {
+		applyCtx, applyCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer applyCancel()
+		applyErrCh <- ApplyCodeSync(applyCtx, ApplyCodeSyncRequest{
+			RepoDir:        parentRepo,
+			SwarmID:        "swm-cs3",
+			TaskName:       "t_ref",
+			Generation:     1,
+			Spec:           prep.Spec,
+			LocalGitRemote: "origin",
+		})
+	}()
+
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("git fetch blocked waiting for lockGitCommonDir")
+	}
+	releaseLock()
+	must(t, <-applyErrCh)
+
+	gotSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", "refs/nectere/in/swm-cs3/t_ref/g1^{commit}")
+	check(t, gotSHA == workerSHA, "isolated ref = %s, want %s", gotSHA, workerSHA)
+
+	// Mismatched CommitSHA must fail closed without clobbering the verified isolated ref or leaking temp fetch refs.
+	badSpec := prep.Spec
+	badSpec.CommitSHA = baseSHA
+	err = ApplyCodeSync(ctx, ApplyCodeSyncRequest{
 		RepoDir:        parentRepo,
 		SwarmID:        "swm-cs3",
 		TaskName:       "t_ref",
 		Generation:     1,
-		Spec:           prep.Spec,
+		Spec:           badSpec,
 		LocalGitRemote: "origin",
 	})
-	applyCancel()
-	must(t, err)
-
-	gotSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", "refs/nectere/in/swm-cs3/t_ref/g1^{commit}")
-	check(t, gotSHA == workerSHA, "isolated ref = %s, want %s", gotSHA, workerSHA)
+	check(t, errors.Is(err, ErrInvalidGitSpec), "expected ErrInvalidGitSpec on mismatch, got %v", err)
+	stillSHA := runRemoteCodingGit(t, parentRepo, "rev-parse", "--verify", "refs/nectere/in/swm-cs3/t_ref/g1^{commit}")
+	check(t, stillSHA == workerSHA, "mismatch clobbered isolated ref: got=%s want=%s", stillSHA, workerSHA)
+	leftover := runRemoteCodingGit(t, parentRepo, "for-each-ref", "refs/nectere/tmp")
+	check(t, leftover == "", "leaked temp fetch refs: %q", leftover)
 }
